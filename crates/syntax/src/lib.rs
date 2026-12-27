@@ -493,6 +493,8 @@ pub struct Derived {
     pub inner: Vec<Derived>,
     /// The function of the program that made them, and the file that declares it.
     pub by: Option<(String, u32)>,
+    /// The words of the options of the type that such a function has put into the text, and where the program writes them.
+    pub options: Vec<(std::ops::Range<u32>, Span)>,
 }
 
 impl Derived {

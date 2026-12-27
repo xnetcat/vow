@@ -216,6 +216,13 @@ pub(crate) fn has_var(t: &Term, idx: u32) -> bool {
     found
 }
 
+/// Whether a free variable occurs in `t`.
+pub(crate) fn has_variables(t: &Term) -> bool {
+    let mut found = false;
+    walk(t, 0, &mut |n, k| found |= matches!(n, Term::Var { idx, .. } if u64::from(*idx) >= u64::from(k)));
+    found
+}
+
 /// The binders of an arm for a constructor with `fields` that the kernel makes itself, below which `body` has bound `below` more
 /// variables: the name of each field that `body` uses, and `_` for the others. An unused variable with the name of a field could look
 /// like the constructor that a program meant to write there ([`Checker::looks_like_constructor`]).

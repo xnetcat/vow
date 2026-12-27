@@ -62,17 +62,60 @@ fn i128.try_sub(a: i128, b: i128) -> option.Option(i128) {
 
 type i128.Parts { parts(quotient: i128, rest: i64) }
 
-// The last `n` binary digits of a quotient, for `rest` below `d`, all without a sign.
-fn i128.halves(high: i64, rest: i64, low: i64, d: i64, n: i64) -> i128.Parts decreases n {
-  if n <= 0 {
-    i128.Parts.parts(i128.of_words(high, low), rest)
+// `q` and `r` for a digit of 32 bits: `q` was guessed from the upper half of the divisor alone and is at most two too large, which shows
+// where `q` times the lower half `few` is more than what is left. One less of `q` leaves `many` more.
+fn i128.fewer(q: i64, r: i64, next: i64, many: i64, few: i64, times: i64) -> i64 decreases times {
+  if 0 < times && r < 4294967296
+    && (
+      4294967296 <= q || u64.lt(u64.of_bits(i64.or(i64.shl(r, 32), next)), u64.of_bits(q *% few))
+    ) {
+    i128.fewer(q -% 1, r +% many, next, many, few, times - 1)
   } else {
-    let next = i64.or(i64.shl(rest, 1), i64.shr_u(low, 63));
-    if rest < 0 || u64.le(u64.of_bits(d), u64.of_bits(next)) {
-      i128.halves(high, next -% d, i64.or(i64.shl(low, 1), 1), d, n - 1)
-    } else {
-      i128.halves(high, next, i64.shl(low, 1), d, n - 1)
-    }
+    q
+  }
+}
+
+// `x` with every bit set below its highest one.
+fn i128.below(x: i64) -> i64 {
+  let x = i64.or(x, i64.shr_u(x, 1));
+  let x = i64.or(x, i64.shr_u(x, 2));
+  let x = i64.or(x, i64.shr_u(x, 4));
+  let x = i64.or(x, i64.shr_u(x, 8));
+  let x = i64.or(x, i64.shr_u(x, 16));
+  i64.or(x, i64.shr_u(x, 32))
+}
+
+// The next 32 bits of a quotient: of `rest` and the 32 bits of `next` behind it, by `d`, which has its highest bit and is more than `rest`.
+fn i128.digit(rest: i64, next: i64, d: i64) -> i64 {
+  let many = i64.shr_u(d, 32);
+  if 0 < many {
+    let q = u64.div(u64.of_bits(rest), u64.of_bits(many)).bits;
+    i128.fewer(q, rest -% q *% many, next, many, i64.and(d, 4294967295), 2)
+  } else {
+    0
+  }
+}
+
+// The quotient below 2^64 and the rest, for `rest` below `d`, all without a sign: two digits of 32 bits (Knuth's algorithm D).
+fn i128.low(high: i64, rest: i64, low: i64, d: i64) -> i128.Parts {
+  if 0 < d && d < 2147483648 {
+    let x = i64.or(i64.shl(rest, 32), i64.shr_u(low, 32));
+    let q = i64.div(x, d);
+    let y = i64.or(i64.shl(x -% q *% d, 32), i64.and(low, 4294967295));
+    let p = i64.div(y, d);
+    i128.Parts.parts(i128.of_words(high, i64.or(i64.shl(q, 32), p)), y -% p *% d)
+  } else {
+    let s = 64 -% i64.ctz(i128.below(d) +% 1);
+    let d = i64.shl(d, s);
+    let top = i64.or(i64.shl(rest, s), i64.shr_u(i64.shr_u(low, 63 -% s), 1));
+    let low = i64.shl(low, s);
+    let next = i64.shr_u(low, 32);
+    let q = i128.digit(top, next, d);
+    let top = i64.or(i64.shl(top, 32), next) -% q *% d;
+    let next = i64.and(low, 4294967295);
+    let p = i128.digit(top, next, d);
+    let rest = i64.or(i64.shl(top, 32), next) -% p *% d;
+    i128.Parts.parts(i128.of_words(high, i64.or(i64.shl(q, 32), p)), i64.shr_u(rest, s))
   }
 }
 
@@ -82,9 +125,13 @@ fn i128.divided(high: i64, low: i64, d: i64) -> i128.Parts where d != 0 {
   let by = u64.of_bits(d);
   if high == 0 {
     let l = u64.of_bits(low);
-    i128.Parts.parts(i128.of_words(0, u64.div(l, by).bits), u64.rem(l, by).bits)
+    let q = u64.div(l, by).bits;
+    i128.Parts.parts(i128.of_words(0, q), low -% q *% d)
+  } else if u64.lt(h, by) {
+    i128.low(0, high, low, d)
   } else {
-    i128.halves(u64.div(h, by).bits, u64.rem(h, by).bits, low, d, 64)
+    let q = u64.div(h, by).bits;
+    i128.low(q, high -% q *% d, low, d)
   }
 }
 
@@ -95,9 +142,7 @@ fn i128.negated(a: i128, yes: Bool) -> i128 { if yes { i128.sub_wraps(i128.of(0)
 fn i128.div_rem(a: i128, d: i64) -> i128.Parts where d != 0 {
   let size = i128.negated(a, a.high < 0);
   let parts(q, r) = i128.divided(size.high, size.low, if d < 0 { 0 -% d } else { d });
-  i128.Parts.parts(
-    i128.negated(q, i64.xor(a.high, d) < 0), if a.high < 0 { 0 -% r } else { r }
-  )
+  i128.Parts.parts(i128.negated(q, i64.xor(a.high, d) < 0), if a.high < 0 { 0 -% r } else { r })
 }
 
 // `a * b / d`, cut toward zero, if that is an `i64`.

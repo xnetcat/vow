@@ -538,6 +538,25 @@ fn what_row_refuses() {
     refusals("row", "std/row.vow", "type Shade { red }\ntype Mark { mark(n: i64) }\nfn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }\nproc Mark.of_value(ref v: sql.Value) -> sql.As(Mark) { let n = sql.read_int(v)?; sql.As.ok(Mark.mark(n)) }", &cases);
 }
 
+/// An error in what a `derive` makes of the argument of an option is told at that argument, for each of two that are the same, too.
+#[test]
+fn an_error_in_a_default_is_told_there() {
+    let dir = TempDir::new("default-place");
+    let of = |a: &str, b: &str| {
+        format!("import \"std/row.vow\";\ntype R {{\n  r(\n    id: i64 @default({a}),\n    n: i64 @default({b})\n  )\n}} derive (row)\nproc main() {{}}\n")
+    };
+    for (a, b, places) in [
+        ("nope", "1", vec!["use.vow:4:22"]),
+        ("1", "nope + 1", vec!["use.vow:5:21"]),
+        ("nope", "nope", vec!["use.vow:4:22", "use.vow:5:21"]),
+        ("\"a\"", "1", vec!["use.vow:4:22"]),
+    ] {
+        let out = checked(&dir, &[("use.vow", &of(a, b))]);
+        let told: Vec<&str> = out.stdout.lines().filter_map(|l| l.split(": error[").next().filter(|p| l.len() > p.len())).collect();
+        assert_eq!((out.status, &told), (Some(1), &places), "{a}, {b}: {}", out.stdout);
+    }
+}
+
 /// Numbers that a column cannot hold: 64 bits without a sign, and 128. What refines `i64` is an integer (`std/row.vow` in the tests).
 #[test]
 fn wide_numbers_are_no_cells() {
@@ -947,9 +966,77 @@ CALLS}
         // The pages of this server, programs, and pages that the program names.
         ("", "POST", pay, &["host: shop.example", "origin: https://Shop.example"], "", "[paid 7 100000] 200"),
         ("", "POST", pay, &["host: 127.0.0.1:9", "origin: https://shop.example", "sec-fetch-site: same-origin"], "", "[paid 7 100000] 200"),
+        // A page without TLS is one of this site only on this machine, or when the program says so.
+        ("", "POST", pay, &["host: shop.example", "origin: http://shop.example"], "", "403"),
+        ("", "POST", pay, &["host: 127.0.0.1:9", "origin: http://127.0.0.1:9"], "", "[paid 7 100000] 200"),
+        ("http://shop.example", "POST", pay, &["host: shop.example", "origin: http://shop.example"], "", "[paid 7 100000] 200"),
         ("", "POST", pay, &["host: shop.example"], "", "[paid 7 100000] 200"),
         ("", "POST", "/add", &["host: h", "Content-Type: Application/JSON; charset=utf-8"], "{\\\"name\\\":\\\"x\\\"}", "[x] 200"),
-        ("", "GET", "/pay/7", &["host: shop.example", "origin: http://evil.example", "sec-fetch-site: cross-site"], "", "[shown 7] 200"),
+        // A page of another site that shows a picture from here, or a script that asks. Following a link is no such page.
+        ("", "GET", "/pay/7", &["host: shop.example", "origin: http://evil.example", "sec-fetch-site: cross-site"], "", "403"),
+        ("", "GET", "/pay/7", &["host: shop.example", "origin: http://evil.example"], "", "403"),
+        (
+            "",
+            "GET",
+            "/pay/7",
+            &["host: shop.example", "sec-fetch-site: cross-site", "sec-fetch-mode: no-cors", "sec-fetch-dest: image"],
+            "",
+            "403",
+        ),
+        (
+            "",
+            "GET",
+            "/pay/7",
+            &["host: shop.example", "sec-fetch-site: same-site", "sec-fetch-mode: no-cors", "sec-fetch-dest: script"],
+            "",
+            "403",
+        ),
+        (
+            "",
+            "GET",
+            "/pay/7",
+            &["host: shop.example", "sec-fetch-site: cross-site", "sec-fetch-mode: navigate", "sec-fetch-dest: iframe"],
+            "",
+            "403",
+        ),
+        (
+            "",
+            "GET",
+            "/pay/7",
+            &["host: shop.example", "sec-fetch-site: cross-site", "sec-fetch-mode: navigate", "sec-fetch-dest: document"],
+            "",
+            "[shown 7] 200",
+        ),
+        (
+            "",
+            "POST",
+            pay,
+            &["host: shop.example", "sec-fetch-site: cross-site", "sec-fetch-mode: navigate", "sec-fetch-dest: document"],
+            "",
+            "403",
+        ),
+        (
+            "",
+            "GET",
+            "/pay/7",
+            &["host: shop.example", "sec-fetch-site: none", "sec-fetch-mode: navigate", "sec-fetch-dest: document"],
+            "",
+            "[shown 7] 200",
+        ),
+        (
+            "https://app.example",
+            "GET",
+            "/pay/7",
+            &["host: h", "origin: https://app.example", "sec-fetch-site: cross-site"],
+            "",
+            "[shown 7] 200",
+        ),
+        // Some proxies write the port of the scheme, which is the same as none. Another port is another server.
+        ("", "POST", pay, &["host: shop.example:443", "origin: https://shop.example"], "", "[paid 7 100000] 200"),
+        ("", "POST", pay, &["host: 127.0.0.1:80", "origin: http://127.0.0.1"], "", "[paid 7 100000] 200"),
+        ("", "POST", pay, &["host: shop.example:80", "origin: https://shop.example"], "", "403"),
+        ("", "POST", pay, &["host: 127.0.0.1:443", "origin: http://127.0.0.1"], "", "403"),
+        ("", "POST", pay, &["host: 127.0.0.1", "origin: http://127.0.0.1:81"], "", "403"),
         (
             "https://b.example https://app.example",
             "POST",

@@ -84,7 +84,6 @@ pub use here::profile;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod here {
     use std::collections::{BTreeMap, HashMap, HashSet};
-    use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
@@ -93,9 +92,9 @@ mod here {
     use super::trace::{self, Code, Frame, Seen, Weight};
     use super::{parse, Args, Failure};
     use crate::commands::{guide, test::verdict};
-    use crate::files::write_file;
+    use crate::files::{own_place, write_file};
     use crate::json::Json;
-    use crate::{build_with_symbols, check_loaded, load, new_checker, render, say, Target, WithSymbols, FIRST_USER_FILE};
+    use crate::{build_with_symbols, check_loaded, complain, load, new_checker, render, say, Target, WithSymbols, FIRST_USER_FILE};
 
     /// The first line of a page: a file that begins with it may be written again.
     const MARK: &str = "<!doctype html><!-- vow profile -->";
@@ -306,6 +305,9 @@ mod here {
             "-" => "profile.html".into(),
             f => Path::new(f).with_extension("profile.html"),
         });
+        if !given {
+            own_place(&out).map_err(Failure::Io)?;
+        }
         let own = std::fs::canonicalize(&out).ok();
         if own.is_some_and(|o| sources.contains(&o)) {
             return Err(Failure::Usage(format!("the page {} is a file of the program; choose another -o", out.display())));
@@ -381,7 +383,7 @@ mod here {
         if !args.heap && p.total.times < 20 {
             text += "these are too few to say much: give the program more to do\n";
         }
-        let _ = writeln!(std::io::stderr(), "{text}wrote {}", out.display());
+        complain!("{text}wrote {}", out.display());
         Ok(0)
     }
 

@@ -1,6 +1,5 @@
 // What SQLite does with values: numbers in texts, conversions, sums, and the functions of SQL. Part of std/sqlite.vow.
 
-import "std/calendar.vow";
 import "std/float.vow";
 import "std/math.vow";
 import "std/random.vow";
@@ -602,6 +601,22 @@ fn sqlite.negative(ref v: sql.Value) -> sql.Value {
   r
 }
 
+// A text or a blob has at most so many bytes, as in the C library. What a function or `||` would make is measured before it is made.
+fn sqlite.most_bytes() -> i64 { 1000000000 }
+
+fn sqlite.too_big() -> Str { "string or blob too big" }
+
+// The bytes of a value as a text; those of a number are few.
+fn sqlite.bytes_of(ref v: sql.Value) -> i64 {
+  match v {
+    null => 0,
+    int(n) => 20,
+    real(x) => 24,
+    text(s) => Str.len(s),
+    blob(s) => Str.len(s),
+  }
+}
+
 fn sqlite.concat(ref a: sql.Value, ref b: sql.Value) -> sql.Value {
   if sql.is_null(a) || sql.is_null(b) {
     sql.Value.null
@@ -747,330 +762,6 @@ proc sqlite.letters(ref s: Str) -> i64 {
   }
 }
 
-// ----- Dates -----
-//
-// A moment is thousandths of a second since 1970. What cannot be read gives null, as in SQLite.
-
-type sqlite.When { never, at(ms: i64) }
-
-fn sqlite.day_ms() -> i64 { 86400000 }
-
-// Two digits, -1 when they are none.
-fn sqlite.two(ref s: Str, i: i64) -> i64 {
-  let a = text.byte_at(s, i);
-  let b = text.byte_at(s, i + 1);
-  if text.is_digit(a) && text.is_digit(b) { (a - 48) * 10 + b - 48 } else { -1 }
-}
-
-// `10:20`, `10:20:30` or `10:20:30.456` and perhaps a zone, up to the end.
-proc sqlite.read_time(ref s: Str, i: i64) -> sqlite.When {
-  let h = sqlite.two(s, i);
-  let m = sqlite.two(s, i + 3);
-  if h in 0..24 && m in 0..60 && text.byte_at(s, i + 2) == ':' {
-    let more = text.byte_at(s, i + 5) == ':';
-    let sec = if more { sqlite.two(s, i + 6) } else { 0 };
-    let j = if more { i + 8 } else { i + 5 };
-    let dot = more && text.byte_at(s, j) == '.' && text.is_digit(text.byte_at(s, j + 1));
-    let end = if dot { sqlite.end_of_digits(s, j + 1) } else { j };
-    let part = if dot {
-      let t = std.append("0.", text.slice(s, j + 1, end));
-      let x = option.or(float.parse(t), 0.0);
-      Str.drop(t);
-      f64.to_i64(f64.floor(x *. 1000.0 +. 0.5))
-    } else {
-      0
-    };
-    let k = text.skip(s, end, false);
-    let sign = text.byte_at(s, k);
-    let zone = if sign == '+' || sign == '-' {
-      let a = sqlite.two(s, k + 1);
-      let b = sqlite.two(s, k + 4);
-      if a in 0..15 && b in 0..60 && text.byte_at(s, k + 3) == ':' {
-        let n = (a * 60 + b) * 60000;
-        if sign == '-' { -n } else { n }
-      } else {
-        9999999999
-      }
-    } else {
-      0
-    };
-    let k = if sign == '+' || sign == '-' {
-      k + 6
-    } else if text.lower_byte(sign) == 'z' {
-      k + 1
-    } else {
-      k
-    };
-    if sec in 0..60 && zone != 9999999999 && Str.len(s) <= text.skip(s, k, false) {
-      sqlite.When.at(((h * 60 + m) * 60 + sec) * 1000 + part - zone)
-    } else {
-      sqlite.When.never
-    }
-  } else {
-    sqlite.When.never
-  }
-}
-
-fn sqlite.of_julian(x: f64) -> sqlite.When {
-  if 0.0 <=. x && x <. 5373484.5 {
-    sqlite.When.at(f64.to_i64(x *. 86400000.0 +. 0.5) - 210866760000000)
-  } else {
-    sqlite.When.never
-  }
-}
-
-proc sqlite.read_moment(ref s: Str) -> sqlite.When {
-  if text.same_ignoring_case(s, "now") {
-    sqlite.When.at(i64.div(time.now(), 1000000))
-  } else if text.byte_at(s, 4) == '-' {
-    match calendar.date_at(s, 0) {
-      none => sqlite.When.never,
-      some(d) => {
-        let day = calendar.day(d) * sqlite.day_ms();
-        let i = if text.byte_at(s, 10) == 'T' { 11 } else { text.skip(s, 10, false) };
-        if Str.len(s) <= i {
-          sqlite.When.at(day)
-        } else {
-          match sqlite.read_time(s, i) {
-            at(ms) => sqlite.When.at(day + ms),
-            never => sqlite.When.never,
-          }
-        }
-      },
-    }
-  } else if text.byte_at(s, 2) == ':' {
-    match sqlite.read_time(s, 0) {
-      // Without a date it is the first of January 2000.
-      at(ms) => sqlite.When.at(10957 * sqlite.day_ms() + ms),
-      never => sqlite.When.never,
-    }
-  } else {
-    let x = sqlite.scan_number(s);
-    if x.all && x.from < x.to {
-      sqlite.of_julian(sqlite.scanned_real(s, x))
-    } else {
-      sqlite.When.never
-    }
-  }
-}
-
-fn sqlite.ms_date(ms: i64) -> calendar.Date {
-  calendar.date_of(time.floor_div(ms, sqlite.day_ms()))
-}
-
-fn sqlite.ms_clock(ms: i64) -> i64 { ms - sqlite.day_ms() * time.floor_div(ms, sqlite.day_ms()) }
-
-// Goes `n` months on. The 31st of a month that is shorter is a day of the next one.
-fn sqlite.add_month(ms: i64, n: i64) -> i64 {
-  let date(y, m, d) = sqlite.ms_date(ms);
-  let k = y * 12 + m - 1 + n;
-  let y = time.floor_div(k, 12);
-  let first = calendar.day(calendar.Date.date(y, k - 12 * y + 1, 1));
-  (first + d - 1) * sqlite.day_ms() + sqlite.ms_clock(ms)
-}
-
-// `+3 days`, `start of month` and so on.
-proc sqlite.modified(ms: i64, ref m: Str) -> sqlite.When {
-  let w = sqlite.lower(m);
-  let date(y, mo, d) = sqlite.ms_date(ms);
-  let start = ms - sqlite.ms_clock(ms);
-  let r = if w == "start of day" {
-    sqlite.When.at(start)
-  } else if w == "start of month" {
-    sqlite.When.at(start - (d - 1) * sqlite.day_ms())
-  } else if w == "start of year" {
-    sqlite.When.at(calendar.day(calendar.Date.date(y, 1, 1)) * sqlite.day_ms())
-  } else if w == "subsec" || w == "subsecond" || w == "utc" {
-    sqlite.When.at(ms)
-  } else if text.starts_with(w, "weekday ") {
-    let n = text.byte_at(w, 8) - 48;
-    let now = calendar.weekday(time.floor_div(ms, sqlite.day_ms()));
-    if n in 0..7 && Str.len(w) == 9 {
-      sqlite.When.at(ms + i64.rem(n - now + 7, 7) * sqlite.day_ms())
-    } else {
-      sqlite.When.never
-    }
-  } else {
-    let x = sqlite.scan_number(w);
-    if x.to <= x.from {
-      sqlite.When.never
-    } else {
-      let n = sqlite.scanned_real(w, x);
-      let i = text.skip(w, x.to, false);
-      let unit = text.slice(w, i, if text.ends_with(w, "s") { Str.len(w) - 1 } else { Str.len(w) });
-      let times = fn(k: f64) => {
-        let by = n *. k;
-        if f64.abs(by) <. 1.0e15 {
-          sqlite.When.at(ms + f64.to_i64(if by <. 0.0 { by -. 0.5 } else { by +. 0.5 }))
-        } else {
-          sqlite.When.never
-        }
-      };
-      let r = if unit == "day" {
-        times(86400000.0)
-      } else if unit == "hour" {
-        times(3600000.0)
-      } else if unit == "minute" {
-        times(60000.0)
-      } else if unit == "second" {
-        times(1000.0)
-      } else if (unit == "month" || unit == "year") && f64.abs(n) <. 200000.0 {
-        let k = f64.to_i64(n) * if unit == "year" { 12 } else { 1 };
-        let rest = n -. f64.trunc(n);
-        let days = f64.to_i64(rest *. if unit == "year" { 365.0 } else { 30.0 } *. 86400000.0);
-        sqlite.When.at(sqlite.add_month(ms, k) + days)
-      } else {
-        sqlite.When.never
-      };
-      Str.drop(unit);
-      r
-    }
-  };
-  Str.drop(w);
-  r
-}
-
-// The moment that the arguments from `i` on say: a time and what changes it.
-proc sqlite.moment(ref args: vec.Vec(sql.Value), i: i64) -> sqlite.When {
-  let first = if i in 0..vec.len(args) { sql.Value.clone(args[i]) } else { sql.Value.text("now") };
-  let unix = if i + 1 in 0..vec.len(args) {
-    let w = sqlite.text_of(args[i + 1]);
-    let r = if text.same_ignoring_case(w, "unixepoch") {
-      1
-    } else if text.same_ignoring_case(w, "auto") {
-      2
-    } else {
-      0
-    };
-    Str.drop(w);
-    r
-  } else {
-    0
-  };
-  let number = sqlite.is_int(first) || sqlite.is_real(first);
-  let x = sqlite.real_of(first);
-  let start = if sql.is_null(first) {
-    sqlite.When.never
-  } else if number && (unix == 1 || unix == 2 && !(0.0 <=. x && x <. 5373484.5)) {
-    if f64.abs(x) <. 1.0e12 {
-      sqlite.When.at(f64.to_i64(f64.floor(x *. 1000.0 +. 0.5)))
-    } else {
-      sqlite.When.never
-    }
-  } else if number {
-    sqlite.of_julian(x)
-  } else {
-    let w = sqlite.text_of(first);
-    let r = if unix == 1 {
-      sqlite.When.at(f64.to_i64(f64.floor(x *. 1000.0 +. 0.5)))
-    } else {
-      sqlite.read_moment(w)
-    };
-    Str.drop(w);
-    r
-  };
-  sql.Value.free(first);
-  loop (k: i64 = if 0 < unix { i + 2 } else { i + 1 }, t: sqlite.When = start) -> sqlite.When {
-    match t {
-      never => break(sqlite.When.never),
-      at(ms) => if k in 0..vec.len(args) {
-        // One step is less than 10^17, so a sum of them fits.
-        if sql.is_null(args[k]) || !(ms in - 4000000000000000000..4000000000000000000) {
-          break(sqlite.When.never)
-        } else {
-          let m = sqlite.text_of(args[k]);
-          let t = sqlite.modified(ms, m);
-          Str.drop(m);
-          continue(k + 1, t)
-        }
-      } else if ms in - 62167219200000..253402300800000 {
-        break(t)
-      } else {
-        break(sqlite.When.never)
-      },
-    }
-  }
-}
-
-fn sqlite.push_two(out: Str, n: i64) -> Str { time.push_padded(out, n, 2) }
-
-fn sqlite.push_clock(out: Str, ms: i64) -> Str {
-  let s = i64.div(sqlite.ms_clock(ms), 1000);
-  time.push_time(out, i64.div(s, 3600), i64.rem(i64.div(s, 60), 60), i64.rem(s, 60))
-}
-
-fn sqlite.julian(ms: i64) -> f64 { f64.from_i64(ms + 210866760000000) /. 86400000.0 }
-
-proc sqlite.strftime(ref f: Str, ms: i64) -> sql.Value {
-  let date(y, m, d) = sqlite.ms_date(ms);
-  let day = time.floor_div(ms, sqlite.day_ms());
-  let clock = sqlite.ms_clock(ms);
-  let of_year = day - calendar.day(calendar.Date.date(y, 1, 1));
-  let week = calendar.weekday(day);
-  let hour = i64.div(clock, 3600000);
-  loop (i: i64 = 0, out: Str = "") -> sql.Value {
-    let b = text.byte_at(f, i);
-    let c = text.byte_at(f, i + 1);
-    if b < 0 {
-      break(sql.Value.text(out))
-    } else if b != '%' {
-      continue(i + 1, text.push_byte(out, b))
-    } else if c == '%' {
-      continue(i + 2, Str.push(out, '%'))
-    } else if c == 'd' {
-      continue(i + 2, sqlite.push_two(out, d))
-    } else if c == 'e' {
-      let out = if d < 10 { Str.push(out, ' ') } else { out };
-      continue(i + 2, std.append(out, sqlite.int_text(d)))
-    } else if c == 'f' {
-      let out = Str.push(sqlite.push_two(out, i64.rem(i64.div(clock, 1000), 60)), '.');
-      continue(i + 2, time.push_padded(out, i64.rem(clock, 1000), 3))
-    } else if c == 'F' {
-      continue(i + 2, calendar.push_date(out, calendar.Date.date(y, m, d)))
-    } else if c == 'H' {
-      continue(i + 2, sqlite.push_two(out, hour))
-    } else if c == 'I' {
-      continue(
-        i + 2, sqlite.push_two(out, if i64.rem(hour, 12) == 0 { 12 } else { i64.rem(hour, 12) })
-      )
-    } else if c == 'j' {
-      continue(i + 2, time.push_padded(out, of_year + 1, 3))
-    } else if c == 'J' {
-      continue(i + 2, std.append(out, sqlite.real_text(sqlite.julian(ms))))
-    } else if c == 'm' {
-      continue(i + 2, sqlite.push_two(out, m))
-    } else if c == 'M' {
-      continue(i + 2, sqlite.push_two(out, i64.rem(i64.div(clock, 60000), 60)))
-    } else if c == 'p' {
-      continue(i + 2, std.append(out, if hour < 12 { "AM" } else { "PM" }))
-    } else if c == 'P' {
-      continue(i + 2, std.append(out, if hour < 12 { "am" } else { "pm" }))
-    } else if c == 'R' {
-      let out = Str.push(sqlite.push_two(out, hour), ':');
-      continue(i + 2, sqlite.push_two(out, i64.rem(i64.div(clock, 60000), 60)))
-    } else if c == 's' {
-      let n = time.floor_div(ms, 1000);
-      continue(i + 2, std.append(out, sqlite.int_text(n)))
-    } else if c == 'S' {
-      continue(i + 2, sqlite.push_two(out, i64.rem(i64.div(clock, 1000), 60)))
-    } else if c == 'T' {
-      continue(i + 2, sqlite.push_clock(out, ms))
-    } else if c == 'u' {
-      let n = if week == 0 { 7 } else { week };
-      continue(i + 2, std.append(out, sqlite.int_text(n)))
-    } else if c == 'w' {
-      continue(i + 2, std.append(out, sqlite.int_text(week)))
-    } else if c == 'W' {
-      continue(i + 2, sqlite.push_two(out, i64.div(of_year + 7 - i64.rem(week + 6, 7), 7)))
-    } else if c == 'Y' {
-      continue(i + 2, time.push_padded(out, y, 4))
-    } else {
-      Str.drop(out);
-      break(sql.Value.null)
-    }
-  }
-}
-
 // ----- The functions of SQL -----
 
 type sqlite.F {
@@ -1138,6 +829,9 @@ type sqlite.F {
   sqlite_version,
   likely,
   unlikely,
+  // `->` and `->>`, which have no name.
+  get,
+  get_text,
 } derive (eq, show)
 
 // A function and how many arguments it takes, `most` -1 for any number.
@@ -1224,25 +918,6 @@ fn sqlite.push_hex(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases S
     sqlite.push_hex(text.push_byte(out, digit(i64.and(b, 15))), s, i + 1)
   } else {
     out
-  }
-}
-
-fn sqlite.quoted(ref v: sql.Value) -> Str {
-  match v {
-    null => "NULL",
-    int(n) => sqlite.int_text(n),
-    real(x) => {
-      // Enough digits to read the same number again.
-      let s = sqlite.real_text(x);
-      if option.or(float.parse(s), 0.0) ==. x || !float.is_finite(x) {
-        s
-      } else {
-        let _ = Str.drop(s);
-        float.to_str(x)
-      }
-    },
-    text(s) => Str.push(sqlite.doubled("'", s, 0), '\''),
-    blob(s) => Str.push(sqlite.push_hex(std.append("X", "'"), s, 0), '\''),
   }
 }
 
@@ -1580,6 +1255,25 @@ proc sqlite.real_format(value: f64, c: i64, x: sqlite.Flags) -> Str {
   std.append(std.append(sign, sqlite.repeated("0", room)), out)
 }
 
+proc sqlite.quoted(ref v: sql.Value) -> Str {
+  match v {
+    null => "NULL",
+    int(n) => sqlite.int_text(n),
+    real(x) => {
+      // Enough digits to read the same number again.
+      let s = sqlite.real_text(x);
+      if option.or(float.parse(s), 0.0) ==. x || !float.is_finite(x) {
+        s
+      } else {
+        Str.drop(s);
+        sqlite.real_format(x, 'e', sqlite.Flags.flags(false, false, false, false, true, 0, 0, 20))
+      }
+    },
+    text(s) => Str.push(sqlite.doubled("'", s, 0), '\''),
+    blob(s) => Str.push(sqlite.push_hex(std.append("X", "'"), s, 0), '\''),
+  }
+}
+
 // `s` up to `n` letters or bytes; all when `n` is negative.
 proc sqlite.some_of(s: Str, n: i64, letters: Bool) -> Str {
   let whole = option.or(text.find_byte(s, 0, 0), Str.len(s));
@@ -1714,7 +1408,8 @@ proc sqlite.measure(ref f: Str, i: i64, ref args: vec.Vec(sql.Value), k: i64) ->
 // 1,000,000,000 bytes is null.
 proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
   let f = sqlite.some_of(sqlite.arg_text(args, 0), -1, false);
-  let most = 1000000000;
+  // The C library has a zero behind the text, and gives null for one that is too long.
+  let most = sqlite.most_bytes() - 1;
   let r = loop (i: i64 = 0, k: i64 = 1, out: Str = "") -> sql.Value {
     let b = text.byte_at(f, i);
     if most < Str.len(out) {
@@ -1750,6 +1445,9 @@ proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
         text.contains(has, "#"), text.contains(has, "!"), sign,
         if width < 0 { -width } else { width }, if dot && places < 0 { -places } else { places }
       );
+      // A real number has at most so many places there.
+      let real = text.byte_at(f, e) in "feEgG";
+      let x = if real { x with { places = std.min(x.places, 100000000) } } else { x };
       Str.drop(has);
       if most < x.width || most < x.places {
         Str.drop(out);
@@ -1817,30 +1515,6 @@ fn sqlite.keep_int(ref v: sql.Value, f: (x: f64) -> f64) -> sql.Value {
   }
 }
 
-proc sqlite.date_call(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> sql.Value {
-  let skip = f == sqlite.F.strftime;
-  match sqlite.moment(args, if skip { 1 } else { 0 }) {
-    never => sql.Value.null,
-    at(ms) => match f {
-      date => sql.Value.text(calendar.push_date("", sqlite.ms_date(ms))),
-      current_date => sql.Value.text(calendar.push_date("", sqlite.ms_date(ms))),
-      time => sql.Value.text(sqlite.push_clock("", ms)),
-      current_time => sql.Value.text(sqlite.push_clock("", ms)),
-      julianday => sql.Value.real(sqlite.julian(ms)),
-      unixepoch => sql.Value.int(time.floor_div(ms, 1000)),
-      strftime => {
-        let w = sqlite.arg_text(args, 0);
-        let r = if sqlite.arg_null(args, 0) { sql.Value.null } else { sqlite.strftime(w, ms) };
-        Str.drop(w);
-        r
-      },
-      _ => sql.Value.text(
-        sqlite.push_clock(Str.push(calendar.push_date("", sqlite.ms_date(ms)), ' '), ms)
-      ),
-    },
-  }
-}
-
 fn sqlite.logarithm(f: (x: f64) -> f64, x: f64) -> sql.Value {
   if 0.0 <. x { sqlite.math_value(f(x)) } else { sql.Value.null }
 }
@@ -1860,30 +1534,6 @@ fn sqlite.is_empty_arg(ref args: vec.Vec(sql.Value), i: i64) -> Bool {
   r
 }
 
-// Whether a function about the time has the present one as its argument.
-fn sqlite.is_now(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> Bool {
-  let i = match f {
-    current_time => 0,
-    current_date => 0,
-    current_timestamp => 0,
-    date => 0,
-    time => 0,
-    datetime => 0,
-    julianday => 0,
-    unixepoch => 0,
-    strftime => 1,
-    _ => -1,
-  };
-  if i in 0..vec.len(args) {
-    match args[i] {
-      text(s) => text.same_ignoring_case(s, "now"),
-      _ => false,
-    }
-  } else {
-    0 <= i
-  }
-}
-
 fn sqlite.is_least(ref args: vec.Vec(sql.Value)) -> Bool {
   if 0 < vec.len(args) {
     match args[0] {
@@ -1892,6 +1542,75 @@ fn sqlite.is_least(ref args: vec.Vec(sql.Value)) -> Bool {
     }
   } else {
     false
+  }
+}
+
+// How often `what` is in `s`.
+proc sqlite.times_in(ref s: Str, ref what: Str) -> i64 {
+  loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    match text.find(s, what, i) {
+      some(at) => if Str.len(what) == 0 { break(0) } else { continue(at + Str.len(what), n + 1) },
+      none => break(n),
+    }
+  }
+}
+
+// How many bytes more a blob or a text has when it is quoted, without what stands around it.
+proc sqlite.quotes_in(ref v: sql.Value) -> i64 {
+  match v {
+    text(s) => {
+      let quote = "'";
+      let n = sqlite.times_in(s, quote);
+      Str.drop(quote);
+      n - 1
+    },
+    blob(s) => Str.len(s) + 1,
+    _ => 0,
+  }
+}
+
+fn sqlite.arg_bytes(ref args: vec.Vec(sql.Value), i: i64) -> i64 {
+  if i in 0..vec.len(args) { sqlite.bytes_of(args[i]) } else { 0 }
+}
+
+// Whether the result of a function would have more bytes than a value may have. Some leave room for a zero behind it.
+proc sqlite.is_too_big(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> Bool {
+  let most = sqlite.most_bytes();
+  let size = sqlite.arg_bytes(args, 0);
+  match f {
+    zeroblob => most < sqlite.arg_int(args, 0),
+    randomblob => most < sqlite.arg_int(args, 0),
+    hex => most <= 2 * size,
+    quote => if 2 * size + 4 < most || !(0 in 0..vec.len(args)) {
+      false
+    } else {
+      most <= size + 3 + sqlite.quotes_in(args[0])
+    },
+    replace => {
+      let from = sqlite.arg_bytes(args, 1);
+      let to = sqlite.arg_bytes(args, 2);
+      if size <= most && (size + 1) * to <= most - size {
+        false
+      } else {
+        let s = sqlite.arg_text(args, 0);
+        let what = sqlite.arg_text(args, 1);
+        let by = sqlite.arg_text(args, 2);
+        let n = sqlite.times_in(s, what);
+        let r = most < Str.len(s) + n * (Str.len(by) - Str.len(what));
+        Str.drop(s);
+        Str.drop(what);
+        Str.drop(by);
+        r && 0 < from
+      }
+    },
+    concat => most < vec.fold(args, 0, fn(n, ref v) => n + sqlite.bytes_of(v)),
+    concat_ws => {
+      // The first one stands between each two of the others, so not at all when there is only one of these.
+      let all = vec.fold(args, 0, fn(n, ref v) => if sql.is_null(v) { n } else { n + 1 });
+      let sum = vec.fold(args, 0, fn(n, ref v) => n + sqlite.bytes_of(v));
+      !sqlite.arg_null(args, 0) && 1 < all && most < sum + (all - 3) * size
+    },
+    _ => false,
   }
 }
 
@@ -2118,7 +1837,7 @@ proc sqlite.trim_call(ref args: vec.Vec(sql.Value), left: Bool, right: Bool) -> 
 
 // Random bytes, null when the system has none to give.
 proc sqlite.random_bytes(n: i64) -> sql.Value {
-  loop (n: i64 = text.clamp(n, 1, 1000000000), out: Str = "") -> sql.Value {
+  loop (n: i64 = std.max(1, n), out: Str = "") -> sql.Value {
     if 0 < n {
       match random.seed() {
         ok(x) => continue(n - 8, sqlite.push_big(out, x, std.min(n, 8))),
@@ -2248,7 +1967,7 @@ proc sqlite.call(
     rtrim => sqlite.trim_call(args, false, true),
     random => sqlite.any_number(),
     randomblob => sqlite.random_bytes(sqlite.arg_int(args, 0)),
-    zeroblob => sql.Value.blob(sqlite.zeros(text.clamp(sqlite.arg_int(args, 0), 0, 1000000000))),
+    zeroblob => sql.Value.blob(sqlite.zeros(std.max(0, sqlite.arg_int(args, 0)))),
     format => if sqlite.arg_null(args, 0) { sql.Value.null } else { sqlite.format(args) },
     printf => if sqlite.arg_null(args, 0) { sql.Value.null } else { sqlite.format(args) },
     pi => sql.Value.real(math.pi()),
@@ -2258,15 +1977,6 @@ proc sqlite.call(
     sqlite_version => sql.Value.text("3.45.0"),
     likely => sqlite.arg(args, 0),
     unlikely => sqlite.arg(args, 0),
-    date => sqlite.date_call(f, args),
-    time => sqlite.date_call(f, args),
-    datetime => sqlite.date_call(f, args),
-    julianday => sqlite.date_call(f, args),
-    unixepoch => sqlite.date_call(f, args),
-    strftime => sqlite.date_call(f, args),
-    current_time => sqlite.date_call(f, args),
-    current_date => sqlite.date_call(f, args),
-    current_timestamp => sqlite.date_call(f, args),
     // The only one of them that says something about null.
     hex => if sqlite.arg_null(args, 0) { sql.Value.text("") } else { sqlite.call_plain(f, args) },
     _ => if sqlite.is_of_numbers(f) {

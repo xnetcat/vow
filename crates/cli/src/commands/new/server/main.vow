@@ -5,7 +5,12 @@ import "std/task.vow";
 import "NAME.vow";
 
 proc respond(w: http.Waiting, q: http.Request) -> http.Step {
-  let r = NAME.answer(q.method, q.target);
+  // Only for this machine, and not for the pages of other sites. A server with a name asks `http.is_own_as(w, q, "shop.example")`.
+  let r = if http.is_own(w, q) {
+    NAME.answer(q.method, q.target)
+  } else {
+    http.text(403, "this server is not asked under this name, or from another site\n")
+  };
   http.drop_request(q);
   http.Step.go(http.respond(w, r))
 }
@@ -25,9 +30,12 @@ proc main() -> i64 {
     error(code) => {
       Str.drop(port);
       fail(code)
-    }
+    },
   };
   print_line($"http://127.0.0.1:{port}/");
   Str.drop(port);
-  match http.serve(l, 8, http.limits(), respond) { ok => 0, error(code) => fail(code) }
+  match http.serve(l, 8, http.limits(), respond) {
+    ok => 0,
+    error(code) => fail(code),
+  }
 }

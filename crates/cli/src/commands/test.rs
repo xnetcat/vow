@@ -3,7 +3,7 @@
 //! values (`property.rs`), and with `--schedules` one with threads in many orders of them (`orders.rs`). One that passed before and can only pass again is not run
 //! (`remember.rs`).
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,6 +19,7 @@ use crate::host::{self, Program, Watch};
 use crate::json::Json;
 use crate::load::{self, is_package, package_dir};
 use crate::remember::{Always, Contents, Passed, Since, Store, Under};
+use crate::say::Printer;
 use crate::{build_test, build_tests, cache_dir, check_tests, codes, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
 
 /// What a test program exits with when the test returns `true` and `false`. Not 0 and 1,
@@ -164,7 +165,7 @@ pub(super) fn package_files(dir: &Path, wanted: impl Fn(&str) -> bool) -> Result
                     todo.push(path);
                 }
             } else if kind.is_file() && path.extension().is_some_and(|x| x == "vow") {
-                let text = crate::disk::read(&path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?;
+                let text = crate::disk::read_itself(&path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?;
                 if wanted(&String::from_utf8_lossy(&text)) {
                     let shown = cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).unwrap_or(&path);
                     found.push(shown.display().to_string());
@@ -897,7 +898,7 @@ fn report(args: &Args, outcomes: &[Outcome], jobs: &[Job], broken: &[(String, Ch
     let unchanged = outcomes.iter().filter(|o| o.unchanged).count();
     let ok = failed == 0 && broken.is_empty();
     let file = |i: usize| args.files.get(i).map_or("", String::as_str);
-    let mut out = std::io::stdout().lock();
+    let mut out = Printer(std::io::stdout().lock());
     if args.json {
         let tests = outcomes
             .iter()
@@ -941,10 +942,10 @@ fn report(args: &Args, outcomes: &[Outcome], jobs: &[Job], broken: &[(String, Ch
         let _ = writeln!(out, "{}", doc.encode());
         return u8::from(!ok);
     }
-    let mut err = std::io::stderr().lock();
+    let mut err = Printer(std::io::stderr().lock());
     for (f, c, diags) in broken {
         for d in diags {
-            let _ = err.write_all(render::human(d, &c.sources, f).as_bytes());
+            let _ = write!(err, "{}", render::human(d, &c.sources, f));
         }
         let _ = write!(err, "{f}: {} error(s), not tested\n{}", diags.len(), super::guide::more(diags));
     }

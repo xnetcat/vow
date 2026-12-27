@@ -54,7 +54,10 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 
 ## 2. Lexical structure
 
-- Source files are UTF-8. Comments run from `//` to the end of the line.
+- Source files are UTF-8, without a byte order mark. Comments run from `//` to the end of the line.
+- A line ends with a line feed, or with a carriage return and a line feed. A carriage return alone is `E0001`: many editors show it as
+  the end of a line. So are the characters that an editor does not show, but that change what it shows, in comments and strings too:
+  U+2028, U+2029, U+202a to U+202e and U+2066 to U+2069. A string writes them as an escape, `\r` or `\u{202e}`.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone is a binder that can never be referenced.
 - Integer literals: decimal digits, or hexadecimal ones after `0x`, optionally with `_` between
   digits: `1_000_000`, `0xff`. Range that of `i64`, so the largest is `0x7fff_ffff_ffff_ffff`.
@@ -533,7 +536,8 @@ type, an operation of a service, an `extern` and a `builtin` without `->`. `proc
 
 Expressions may nest at most 256 deep in the source and a declaration's core term at most 4000
 deep; beyond that is error `E0103`. What follows a `?` in its block is nested in it, so a function
-has at most about 250 of them one after another. Universe levels are at most `u32::MAX - 1`. The kernel
+has at most about 250 of them one after another. The parts of a chain of `&&` or `||` and those of a
+list behind `where` are not nested in each other: there can be some thousands, as far as the depth of the core term goes. Universe levels are at most `u32::MAX - 1`. The kernel
 spends at most a fixed number of evaluation and conversion steps on one declaration
 (20,000,000, and a nesting depth of 100,000); a declaration that needs more is rejected with
 `E2038`, never accepted. A `fn` without parameters is computed once in each declaration that uses it, however often it is used there. Each of these declarations
@@ -556,7 +560,7 @@ transitively (`E1015` otherwise, with a note naming the file to import). Each fi
 however often it is imported; it is identified by its canonical path (symbolic links and `..`
 resolved). An import cycle, an unreadable file and a path that is not a `.vow` file are `E4xxx`
 errors. An absolute path is `E4004`. A relative path may use `..` and may leave the root file's
-directory. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
+directory. A link in the place of a file, also of the root, may lead only to a file whose name ends in `.vow`, too. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
 The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
 ### 4.2 The standard library
@@ -609,7 +613,8 @@ fragment.
 `import "pkg:NAME/dir/file.vow";` names a file of the direct dependency `NAME` of the importing
 file's package (`E4024` otherwise). The part after `NAME/` has no `.` or `..`. A relative import
 of a file in a package must stay in that package (`E4026`), whether through `..`, a symbolic link
-or a nested package. Every name declared in an imported file of package `P` is `P` or starts
+or a nested package. The same goes for its `vow.pkg` and `vow.lock`: one that is a link to a file outside of the directory of the
+package is not read (`E4015`, `E4018`). Every name declared in an imported file of package `P` is `P` or starts
 with `P.` (`E4027`); in the program's own package, imported files may also declare `main` and
 `test.*`. The root file is not restricted. Packages may not contain `builtin` declarations
 (`E1012`). A dependency's `axiom`s are assumptions like the program's own: `vow check` lists them
@@ -623,7 +628,9 @@ SHA-256 of its contents. A build needs no lock for a package without dependencie
 lock that does not match the manifests is `E4018`. A build never uses the network: it reads git
 dependencies from the cache `$VOW_PKG_DIR` (default `$XDG_CACHE_HOME/vow/pkg`, else
 `~/.cache/vow/pkg`), hashes them every time (`E4021`, which lists the files), and compiles exactly
-the bytes it hashed. Path dependencies are read as they are and are not hashed.
+the bytes it hashed. The hash alone does not decide: `vow fetch` keeps the commit and its trees, as git has them, for
+each address, and a build proves from the 40 digits in `vow.pkg` that the files are those of this commit. Contents that the commit does not
+have are `E4021`, and a commit that this address never gave on this computer is `E4020`, whatever else is in the cache. Path dependencies are read as they are and are not hashed.
 
 **What is hashed:** every regular file below the package directory except anything named `.git`
 or `.vow-cache` and subdirectories with their own `vow.pkg`. A symbolic link or special file is
@@ -634,7 +641,9 @@ length, content (numbers are 8 bytes, little endian).
 `vow fetch` runs the system `git` without a shell, into a bare repository that is never checked
 out (no hooks, filters or line-ending conversion). A git package's repository root is the
 package; its dependencies must be git packages, and one fetched from a remote may not depend on
-a `file:` address. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
+a `file:` address. What one fetch brings is limited to 1 GiB on the disk and half an hour, for
+each process of `git` to 256 MiB of memory for one object, and on Linux and Windows to 4 GiB for all; a server that sends nothing for three minutes is given up. A package has at most 20,000 files and 64 MiB (`E4029`),
+and no two paths that differ only in their capitals, which are one on Windows and macOS. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
 
 ### 4.4 What a program reaches
 
@@ -1536,7 +1545,7 @@ same holds for a refinement of `i64`, and `p[i]` is `V.at`. A type with another 
 **`by derive`.** `instance std.Ord(D) by derive` compares the constructors in their order and then the fields from the first to the last, each by its own
 `std.Ord`. `instance std.Equal(D) by derive` takes the `D.eq` of `derive (eq)`. The laws are proved from those of the fields. `D` cannot contain itself or have more than 24
 constructors, unless none has a field that is compared, and the squares of the numbers of fields of its constructors are at most 2,500 in sum: 50 fields of one constructor, or 10 of each of 24. An order needs that there is no `D.le` yet (`E1129`).
-A type with `derive (eq)` and a field `Box(P)` for a refinement `P` has a `D.eq` that calls `P.eq`, for which these laws are not proved: write the field as `Box(V)`, or leave `derive (eq)` out and write the instance by hand. An
+A field can be a refinement, also one that the `where` of the constructor names, or a type such as `Box(P)` of one, if `Box` has the instance. An
 instance for a type that has a `D.eq` can also call it, `fn eq(a, b) { D.eq(a, b) }`, and prove the laws by hand; any other function is an error (`E1126`). For an interface of a program `by derive` takes the functions `D.f` that the type has.
 
 ```vow
@@ -2529,7 +2538,8 @@ as `wasm` in Node does. A program that reaches a socket, a `spawn` or a channel 
 ([`WEB.md`](WEB.md#a-module-for-wasi)).
 
 `--target component` makes a component of the exports, with a `.wit` file beside it. A program whose exports reach the streams, files,
-clocks, `spawn` or a channel is `E3900` there; hash maps are allowed ([`WEB.md`](WEB.md#a-component)).
+clocks, `spawn` or a channel is `E3900` there; hash maps are allowed. A host may drop a value of an owned type at any time, which frees it as a `?` would
+(6.9), so an export with an owned type that no function frees is `E3900`, too ([`WEB.md`](WEB.md#a-component)).
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static, unless it calls C. One for
@@ -2589,8 +2599,10 @@ a refinement type or out of it (5.11), the text says nothing. The comparison loo
 is the same and both checkers check the types.
 
 What an `interface` and an `instance` stand for, and the parameters behind `where T: Name` (5.14), are compared with the types that the
-interface says. So a law that was checked is the law in the file. Which instance a call in a statement takes follows from the type before it, and is compared, too. If that type
-has to be computed, the statement is listed as not compared. In every term, in bodies as well, both checkers refuse the function of an instance where it is the argument for another type or member.
+interface says. So a law that was checked is the law in the file. Which type a call in a statement takes its members for, `Size.size(p)` or `f(p)` with `where T: Size`, is compared, too, if the
+comparison looks through a refinement in the call: the type is the one that is written, or the one that the first argument with `T` in its type shows. The statement is
+listed as not compared if that type has to be computed, or if the result of the call is a `T`, a refinement is expected there and the argument is none: then the
+expected type decides (3.7). The interfaces of the operators have no instance for a refinement, so for them there is nothing to compare. In every term, in bodies as well, both checkers refuse the function of an instance where it is the argument for another type or member.
 
 Of an `extern "C"` declaration ([`FFI.md`](FFI.md)) three things are compared with the text: the terms, the type `NAME.Result`, and
 what C is told, which is no term: the width and the sign of each number, which pointers are lent and which C keeps, the library
@@ -2620,7 +2632,7 @@ vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MI
 vow bench [FILE...] [--filter TEXT] [--exact] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
 vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...
 vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache] | vow lint --rules [--json]
-vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]
+vow doc [FILE...] [-o DIR] [--markdown] [--check] [--run-examples] [--json] [--no-cache]
 vow profile FILE [--heap] [--seconds S] [-o OUT.html] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 vow effects FILE [--window] [--json]
 vow fmt FILE... [--light] [--check]
@@ -3020,7 +3032,7 @@ code is missing here):
 
 | Code | Meaning |
 |---|---|
-| `E0001` | A character that cannot start any token |
+| `E0001` | A character that cannot start any token, or one that no source text has: a carriage return alone, a byte order mark, a character that changes the direction of what is shown (2) |
 | `E0002` | An integer literal outside the range of i64 |
 | `E0003` | An integer literal with a misplaced `_` separator |
 | `E0004` | A string literal without a closing quote |
@@ -3267,7 +3279,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world or a type that nothing frees in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |

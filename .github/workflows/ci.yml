@@ -45,7 +45,8 @@ jobs:
           components: clippy rustfmt
           cache: clippy
       - run: ci/format.sh
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # `--locked`: also that `Cargo.lock` is what the manifests ask for.
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   test:
     name: test (${{ matrix.shard }}/5)
@@ -70,6 +71,7 @@ jobs:
         run: |
           command -v strace && command -v Xvfb && command -v weston || { sudo apt-get update && sudo apt-get install -y strace xvfb weston; }
           # What the library is compared with. The other platforms leave out what they do not have.
+          command -v jq && command -v gawk || { sudo apt-get update && sudo apt-get install -y jq gawk; }
           python3 ci/data_test.py --peers || {
             sudo apt-get update
             sudo apt-get install -y protobuf-compiler python3-cryptography python3-dateutil python3-jwt
@@ -77,9 +79,9 @@ jobs:
           # Some tests crash programs on purpose, hundreds of times: without a crash reporter.
           sudo sysctl -w kernel.core_pattern=core
           echo "VOW_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
-      - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,Xvfb,weston,browser,peers
+      - run: python3 ci/test.py --shard ${{ matrix.shard }}/5 --require node,git,strace,taskset,readelf,Xvfb,weston,browser,peers,jq,gawk
 
-  # Modules for WASI and components in a host that is not made of JavaScript.
+  # Modules for WASI and components in hosts that others wrote.
   wasmtime:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -103,6 +105,11 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/w.tar.xz" | sha256sum -c
           tar -xJf "$RUNNER_TEMP/w.tar.xz" -C "$RUNNER_TEMP"
           echo "VOW_WASMTIME=$RUNNER_TEMP/$NAME/wasmtime" >> "$GITHUB_ENV"
+      # Makes bindings of components for JavaScript, whose handles the collector ends.
+      - name: jco
+        run: |
+          npm install --prefix "$RUNNER_TEMP/jco" --ignore-scripts --no-audit --no-fund @bytecodealliance/jco@1.44.0
+          echo "VOW_JCO=$RUNNER_TEMP/jco/node_modules/.bin/jco" >> "$GITHUB_ENV"
       - run: cargo test -p vow-cli --test wasi --test component
 
   examples:

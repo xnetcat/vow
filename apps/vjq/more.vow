@@ -560,8 +560,9 @@ proc vjq.more.first_place(
 
 type vjq.more.Found : Own { found(m: vjq.value.Memory, r: regex.Compiled) }
 
-// The expression `re` from those that were compiled before, or compiled now.
-proc vjq.more.regex(m: vjq.value.Memory, ref re: Str) -> vjq.more.Found {
+// The expression `re` from those that were compiled before, or compiled now. With `some` it never matches nothing, and `re` has the
+// byte 255 in front, which no text has.
+proc vjq.more.regex(m: vjq.value.Memory, ref re: Str, some: Bool) -> vjq.more.Found {
   let memory(pool, tape, stack, error, run) = m;
   let running(
     frames, past, level, kept, labels, calls, next, regexes, out, files, raw, index, hits
@@ -594,7 +595,14 @@ proc vjq.more.regex(m: vjq.value.Memory, ref re: Str) -> vjq.more.Found {
           frames, past, level, kept, labels, calls, next, regexes, out, files, raw, index, hits
         ),
       ),
-      regex.compile(re)
+      if some {
+        let own = text.slice(re, 1, Str.len(re));
+        let r = regex.compile_some(own, false, false);
+        Str.drop(own);
+        r
+      } else {
+        regex.compile(re)
+      },
     )
   }
 }
@@ -726,7 +734,9 @@ proc vjq.more.push_group(
   vjq.run.push_made(vjq.read.pack(m, base, true))
 }
 
-// What is in the flags of `jq`: `g` is 1, `n` 2, and a letter that is no flag 4; the others go in front of the expression.
+// What is in the flags of `jq`: `g`, all matches, is 1; `n`, only matches with something in them, 2; a letter that is no flag 4; `x`,
+// without the spaces of the expression, 8. `i` and `p`, with which `.` takes a line feed, go in front of the expression as `i` and `s`.
+// `s` is about `^` and `$`, which are the ends of the text in any case.
 type vjq.more.Flags : Own { flags(front: Str, set: i64) }
 
 fn vjq.more.flags(ref f: Str, i: i64, front: Str, set: i64) -> vjq.more.Flags
@@ -739,10 +749,12 @@ fn vjq.more.flags(ref f: Str, i: i64, front: Str, set: i64) -> vjq.more.Flags
       vjq.more.flags(f, i + 1, front, i64.or(set, 2))
     } else if b == 'x' {
       vjq.more.flags(f, i + 1, front, i64.or(set, 8))
-    } else if b == 'i' || b == 's' {
-      vjq.more.flags(f, i + 1, Str.push(front, b), set)
+    } else if b == 'i' {
+      vjq.more.flags(f, i + 1, Str.push(front, 'i'), set)
     } else if b == 'p' {
-      vjq.more.flags(f, i + 1, Str.push(front, 's'), i64.or(set, 2))
+      vjq.more.flags(f, i + 1, Str.push(front, 's'), set)
+    } else if b == 's' {
+      vjq.more.flags(f, i + 1, front, set)
     } else {
       vjq.more.flags(f, i + 1, front, i64.or(set, 4))
     }
@@ -807,7 +819,9 @@ proc vjq.more.match_all(
       } else {
         json.push_all(Str.push(json.push_all("(?", front), ')'), e)
       };
-      let found(m, r) = vjq.more.regex(m, e);
+      let some = i64.and(set, 2) != 0;
+      let e = if some { json.push_all(text.push_byte("", 255), e) } else { e };
+      let found(m, r) = vjq.more.regex(m, e, some);
       match r {
         bad(_, why) => {
           Str.drop(e);
@@ -830,15 +844,7 @@ proc vjq.more.match_all(
               } else {
                 let a = vjq.read.stacked(v, i);
                 let count = count + vjq.more.count(s, at, a);
-                let empty = a == vjq.read.stacked(v, i + 1);
-                continue(
-                  i + n, a, count,
-                  if empty && 2 <= set {
-                    m
-                  } else {
-                    vjq.more.push_group(s, m, r, v, i, 0, a, count)
-                  },
-                )
+                continue(i + n, a, count, vjq.more.push_group(s, m, r, v, i, 0, a, count))
               }
             };
             vec.drop(v);
@@ -1137,8 +1143,14 @@ proc vjq.more.gmtime(ref src: Str, m: vjq.value.Memory, x: i64) -> vjq.value.Mad
     vjq.more.failed(m, "gmtime() requires numeric inputs")
   } else {
     let t = vjq.value.number(src, m, x);
-    let whole = f64.floor(t);
-    vjq.more.broken(m, vjq.run.whole(whole), t -. whole)
+    // As in jq: the whole seconds are cut off towards 0, and the rest is counted from the number below. Before 1970 these are two numbers.
+    let whole = f64.trunc(t);
+    // As in the C library, a year is a number of 32 bits, counted from 1900.
+    if -67768040609740800.0 <=. whole && whole <. 67768036191676800.0 {
+      vjq.more.broken(m, vjq.run.whole(whole), t -. f64.floor(t))
+    } else {
+      vjq.more.failed(m, "error converting number of seconds since epoch to datetime")
+    }
   }
 }
 
@@ -1332,7 +1344,10 @@ proc vjq.more.strftime(ref src: Str, m: vjq.value.Memory, x: i64, f: i64) -> vjq
   } else {
     vjq.more.ok(m, x)
   };
-  if !vjq.more.is_broken(m, x, 6) {
+  if m.error != 0 {
+    // The number is no time.
+    vjq.more.ok(m, 0)
+  } else if !vjq.more.is_broken(m, x, 6) {
     vjq.more.failed(m, "strftime/1 requires parsed datetime inputs")
   } else if !vjq.value.is_string(f) {
     vjq.more.failed(m, "strftime/1 requires a string format")
@@ -1558,7 +1573,6 @@ proc vjq.more.math(op: i64, x: f64) -> f64 {
     },
     43 => f64.trunc(x),
     44 => f64.abs(x),
-    45 => if x <. 0.0 { f64.neg(x) } else { x },
     46 => f64.sqrt(x),
     47 => math.cbrt(x),
     48 => math.exp(x),

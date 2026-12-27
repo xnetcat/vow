@@ -1,0 +1,112 @@
+// The letters beyond ASCII that are the same without regard to case, for `-i`.
+import "std/regex.vow";
+import "std/text.vow";
+import "std/unicode.vow";
+import "std/vec.vow";
+
+// Adds what is the same as `c`, going round from `at`. Of a character of ASCII only its other size counts, which is there already: with the
+// sign for Kelvin and the long s, no word with a `k` or an `s` in it could be found as a word.
+fn vgrep.add_circle(v: vec.Vec(regex.Range), c: i64, at: i64, left: i64) -> vec.Vec(regex.Range)
+  decreases left {
+  if left <= 0 || at == c {
+    v
+  } else {
+    vgrep.add_circle(regex.add(v, at, at), c, unicode.next_same(at), left - 1)
+  }
+}
+
+// Where to go on after `c`: the last letter with two sizes is 125251, and there are none between 72000 and 93000 or among ideographs.
+fn vgrep.next_letter(c: i64) -> i64 {
+  if 11600 <= c && c < 42500 {
+    42500
+  } else if 44032 <= c && c < 64000 {
+    64000
+  } else if 72000 <= c && c < 93000 {
+    93000
+  } else {
+    c + 1
+  }
+}
+
+fn vgrep.sizes_from(v: vec.Vec(regex.Range), c: i64, hi: i64, left: i64) -> vec.Vec(regex.Range)
+  decreases left {
+  if left <= 0 || hi < c {
+    v
+  } else {
+    vgrep.sizes_from(
+      vgrep.add_circle(v, c, unicode.next_same(c), 4), vgrep.next_letter(c), hi, left - 1
+    )
+  }
+}
+
+// Adds the letters that differ from those of `lo` to `hi` only in their size.
+fn vgrep.other_sizes(v: vec.Vec(regex.Range), lo: i64, hi: i64) -> vec.Vec(regex.Range) {
+  vgrep.sizes_from(v, std.max(lo, 128), std.min(hi, 125251), 125252)
+}
+
+// How many letters are the same as `c` without regard to case, with `c`.
+fn vgrep.circle_size(c: i64, at: i64, left: i64) -> i64 decreases left {
+  if left <= 0 || at == c { 1 } else { 1 + vgrep.circle_size(c, unicode.next_same(at), left - 1) }
+}
+
+// More texts than these are not made of a list of words.
+fn vgrep.most_sizes() -> i64 { 1000000 }
+
+// How many texts `vgrep.in_all_sizes` makes, or more than `vgrep.most_sizes` if they are too many.
+proc vgrep.count_sizes(ref words: vec.Vec(Str)) -> i64 {
+  for w in 0..vec.len(words) with all: i64 = 0 {
+    let n = loop (i: i64 = 0, n: i64 = 1) -> i64 where 0 <= i {
+      if i < Str.len(words[w]) && n <= vgrep.most_sizes() {
+        let char(c, next) = unicode.at(words[w], i);
+        continue(next, if c < 128 { n } else { n * vgrep.circle_size(c, unicode.next_same(c), 4) })
+      } else {
+        break(n)
+      }
+    };
+    std.min(all + n, vgrep.most_sizes() + 1)
+  }
+}
+
+// The words with each letter beyond ASCII in all its sizes: `né` and `nÉ` for `né`. Those of one word are next to each other.
+proc vgrep.in_all_sizes(ref words: vec.Vec(Str)) -> vec.Vec(Str) {
+  for w in 0..vec.len(words) with all: vec.Vec(Str) = vec.new() {
+    let first = vec.len(all);
+    // The texts from `first` on are what the word can be up to `i`.
+    loop (i: i64 = 0, all: vec.Vec(Str) = vec.push(all, "")) -> vec.Vec(Str) where 0 <= i {
+      if i < Str.len(words[w]) {
+        let char(c, next) = unicode.at(words[w], i);
+        let end = vec.len(all);
+        let all = loop (
+          at: i64 = unicode.next_same(c), left: i64 = 4, all: vec.Vec(Str) = all
+        ) -> vec.Vec(Str) {
+          if left <= 0 || c < 128 || at == c {
+            break(all)
+          } else {
+            let all = for k in first..end with all: vec.Vec(Str) = all {
+              if k in 0..vec.len(all) {
+                let more = text.push_char(Str.clone(all[k]), at);
+                vec.push(all, more)
+              } else {
+                all
+              }
+            };
+            continue(unicode.next_same(at), left - 1, all)
+          }
+        };
+        let all = for k in first..end with all: vec.Vec(Str) = all {
+          if k in 0..vec.len(all) {
+            let taken(all, x) = vec.swap(all, k, "");
+            let taken(all, none) = vec.swap(all, k, text.push_char(x, c));
+            Str.drop(none);
+            all
+          } else {
+            all
+          }
+        };
+        continue(next, all)
+      } else {
+        break(all)
+      }
+    }
+  }
+}

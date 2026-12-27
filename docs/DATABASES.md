@@ -50,7 +50,7 @@ proc main() -> i64 {
 ```
 
 A value is a `sql.Value`: `null`, `int`, `real`, `text` or `blob`. Values are parameters, `?` or `?1`, and never become part of the text of a
-query. A name that a program chooses, such as that of a table, goes through `sql.quoted`.
+query. A name that a program chooses, such as that of a table, goes through `sql.quoted`. One with a zero byte in it stays as it is, and both databases refuse the query.
 
 A type is a row when it has `T.columns`, `T.to_row` and `T.of_row`. `derive (row)` makes them ([`LIBRARY.md`](LIBRARY.md#stdrowvow)), and the first lines of `std/sql.vow` describe them for those who write them by hand. The columns of a query are found by their names,
 in any order. A missing column, a value of another type and an unexpected `null` are errors with the name of the column.
@@ -188,6 +188,9 @@ type, which is a field of type `sql.Value`, takes every value and null. What sta
 `integer` takes `smallint`, `integer`, `bigint` and `boolean` of the table, `real` takes these numbers, `real` and `double precision`, `blob` takes `bytea`, and `text` takes
 `numeric`, dates, times, `uuid` and `json` too.
 
+A list goes to PostgreSQL as one parameter, for `any` and `all`: `select name from users where id = any (?)` with `query.ints(query.none(), ids)`, where `ids` is a `vec.Vec(i64)`. `query.reals` and `query.texts` do
+the same. The query stays one text however many values there are, and an empty list is fine: nothing is in it. `id = any (select ..)` works, too. SQLite has no `any`.
+
 `query.postgres(text)` checks for PostgreSQL. Each of the two dialects accepts only the functions and types that its database has. A query that was checked for one is an error of the kind
 `unsupported` on a connection to the other, and is not sent.
 
@@ -197,22 +200,21 @@ need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compa
 The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
 
 A select in brackets can stand in place of a table, with a name behind it: `from (select ..) as x`. `filter (where ..)` stands behind `count` and its like, and `is [not] distinct from` compares with null as
-a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. For PostgreSQL
-it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
+a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. Both have `->` and `->>`; for SQLite nobody knows the type of what `->>` gives, so read it with `cast(doc ->> 'n' as integer)`. For PostgreSQL
+it knows `::type`, `is true` and `is false`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
 
 **It refuses** correct queries too. The message names the word or the sign that the check does not know. `sql.run`, `sql.all` and their like take every query, and errors come when it runs.
 
 | Refused | In its place |
 |---|---|
 | `union`, `with`, window functions | two queries, or a select in brackets |
-| `id = any (..)` | `id in (..)` |
+| `id = any (array[..])`, `id = any (?)` for SQLite | `id in (..)` |
 | `join .. using (id)` | `join .. on a.id = b.id` |
 | in PostgreSQL `group by lower(name)` | `group by 1`, the number of the column of the result |
 | `having` without `group by` | `select x.n from (select count(*) as n from t) as x where x.n > 5` |
 | `distinct on (..)` | `min` or `max` with `group by` |
 | `like '..' escape ?`, `limit 1 + 1` | a letter in quotes; a number or a parameter |
 | a function that it does not know, such as `group_concat`, `json_extract`, `date_trunc`, `extract`, `to_char`, `string_agg`, `greatest`, `gen_random_uuid` | the same in Vow, on the rows |
-| for SQLite `->` and `->>` | `std/sqlite.vow` does not have them; `std/json.vow` on the text |
 | in PostgreSQL `~`, `similar to`, `@>`, `collate`, arrays | `like` |
 | in PostgreSQL `current_date - 7`, `now() - created_at` | `current_date - interval '7 days'`; the difference in Vow |
 | in PostgreSQL `cast('1' as integer)` | `1` |
@@ -225,6 +227,8 @@ it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` 
 - whether the database has these tables. Make them from the same text, with `sql.script` or a step of `sql.migrate`;
 - whether rows keep to `check`, unique columns and foreign keys, whether a sum goes over 64 bits, and whether a text is a date or a uuid in PostgreSQL. These stay errors when the program runs;
 - in a schema for SQLite, the type of a default in brackets that is neither a literal nor one call of a known function: `default (1 + 2)`, `default (strftime('%s', 'now'))` and a function that the check does not know, such as `randomblob`, are taken for values of the column's type. `default ('bad')` at an `integer` column is seen: the column can hold every type then;
+- in SQLite, `null` out of numbers that are not: `9e999 - 9e999` and `0 * 9e999` are null there, and so is `w - w` when `w` is infinite. The check takes a difference, a sum and a product of `not null` columns for `not null`.
+  If a column can hold an infinite number, `coalesce(w - v, 0.0)` or a `check` on the column helps; otherwise the program gets the error `NOT NULL constraint failed` or a `mismatch` when it runs;
 - in PostgreSQL, whether a type with a name of your own is an array: `||` between it and a text is accepted;
 - what other programs wrote into a table of SQLite that is not `strict`: such a column takes values of any type. `sql.read_int` gives an error for a text in an `integer` column (`n: a whole number is expected and a text is there`).
 
@@ -245,21 +249,24 @@ schema for each group of tables that queries join, and put many queries into fun
 ## SQLite
 
 The files are those of SQLite 3, in both directions, with a rollback journal or a write-ahead log. SQL has joins, subqueries, common table expressions, `union`, groups,
-`returning`, `on conflict`, foreign keys, `check`, views, `alter table`, savepoints, and indexes on expressions or on some of the rows.
+`returning`, `on conflict`, foreign keys, `check`, views, `alter table`, `reindex`, savepoints, and indexes on expressions or on some of the rows.
 
-- **Not supported**, each with an error that says so: triggers, window functions, `right join`, tables `without rowid`, virtual tables such as full text search, and
-  text in UTF-16.
+- **Not supported**, each with an error that says so: triggers, window functions, `right join` and `full join`, tables `without rowid`, virtual tables such as full text search, temporary tables, columns that are
+  worked out from others (`generated always as`), `on conflict` at a column or a key of `create table` (say it in the statement), the functions for JSON (`->` and `->>` are there, on JSON and not on JSON5), `vacuum`, `analyze`, `explain`, `attach`, files with `auto_vacuum`, which
+  can only be read, and text in UTF-16.
+- **Limits** are those of the C library: 1,000,000,000 bytes in a value, 1000 operators in each other (`a or b or c` has two), 64 tables in a join, 500 selects joined by `union` and its like, and 2000 columns in a table, a key, an index or a result. Brackets and subqueries can stand in each other about 50 times.
+- **Time zones.** `localtime` and `utc` use the zone that the variable `TZ` or the file `/etc/localtime` names. When that cannot be read it is an error, where the C library takes UTC. Windows has no such file: set `TZ` to a rule there, such as `CET-1CEST,M3.5.0,M10.5.0/3`. An index or a `check` cannot use them.
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
   others can read until the commit.
-  A subquery in `update` sees the table as it was before the statement, where the C library shows it rows that are changed already. When several rows of
-  `update .. from` match, SQLite does not say which one counts, and it can be another one here.
+  When several rows of `update .. from` match, SQLite does not say which one counts, and it can be another one here.
+  `indexed by i` and `not indexed` are read and change nothing: the plan chooses the index, and a name that is not there is no error.
 - **Other results:** the last digits of a sum of real numbers; `sum` is an error when the whole numbers go over 64 bits, also when a real one follows; `1 or abs(-9223372036854775808)` is 1 and
-  no error; dates before the year 0 are null; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8; `printf('%.0f', 1.6)` is 2 (1 in
+  no error; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8, and on blobs where the C library was built to leave these out, as in Debian and Ubuntu; `printf('%.0f', 1.6)` is 2 (1 in
   SQLite 3.45.1), and digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which of `1` and `1.0`
   or `a` and `A` stands for a group. `insert or fail` and `insert or rollback` are errors, and so is a function that this module
-  does not have, such as `degrees`.
+  does not have, such as `degrees` and `timediff`.
 - **Errors of SQLite 3.45.1 that are not here:** `1 in (select a from t)` is null when `t` has a null and no 1, also with an index on `a desc` (0 there), and `pragma integrity_check` does not
-  complain about a `not null` column with a default that `alter table` added. `insert or replace` into a table that refers to itself does not accept a row whose partner is missing, and a statement
+  complain about a `not null` column with a default that `alter table` added. `insert or replace` and `update or replace` in a table that refers to itself do not accept a row whose partner is missing, and a statement
   that failed because of two foreign keys, one of them deferred, does not make a later `commit` fail.
 - **Deferred foreign keys** (`deferrable initially deferred`) are checked when the transaction commits. While a row still misses its partner, `create`, `drop` and `alter table` are refused.
 - **A table that this module cannot read, or cannot change** because it has a trigger or an index with an unknown function: a row that such a table refers to cannot be deleted, nor get another

@@ -26,6 +26,7 @@ pub mod load;
 pub mod measure;
 pub mod order;
 pub mod pkg;
+pub mod pool;
 pub mod remember;
 pub mod render;
 pub mod say;
@@ -156,6 +157,8 @@ const TESTED: &[&str] = &[
     "sqlite/change.vow",
     "sqlite/define.vow",
     "sqlite/edit.vow",
+    "sqlite/json.vow",
+    "sqlite/moment.vow",
     "sqlite/page.vow",
     "sqlite/pager.vow",
     "sqlite/parse.vow",
@@ -286,6 +289,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("eq.vow", include_str!("../../../std/eq.vow")),
     ("vec.vow", include_str!("../../../std/vec.vow")),
     ("sort.vow", include_str!("../../../std/sort.vow")),
+    ("sorted.vow", include_str!("../../../std/sorted.vow")),
     ("list.vow", include_str!("../../../std/list.vow")),
     ("table.vow", include_str!("../../../std/table.vow")),
     ("map.vow", include_str!("../../../std/map.vow")),
@@ -361,6 +365,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("url.vow", include_str!("../../../std/url.vow")),
     ("args.vow", include_str!("../../../std/args.vow")),
     ("regex.vow", include_str!("../../../std/regex.vow")),
+    ("ntt.vow", include_str!("../../../std/ntt.vow")),
     ("bigint.vow", include_str!("../../../std/bigint.vow")),
     ("decimal.vow", include_str!("../../../std/decimal.vow")),
     ("csv.vow", include_str!("../../../std/csv.vow")),
@@ -457,6 +462,8 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("sqlite/pager.vow", include_str!("../../../std/sqlite/pager.vow")),
     ("sqlite/tree.vow", include_str!("../../../std/sqlite/tree.vow")),
     ("sqlite/parse.vow", include_str!("../../../std/sqlite/parse.vow")),
+    ("sqlite/json.vow", include_str!("../../../std/sqlite/json.vow")),
+    ("sqlite/moment.vow", include_str!("../../../std/sqlite/moment.vow")),
     ("sqlite/value.vow", include_str!("../../../std/sqlite/value.vow")),
     ("sqlite/code.vow", include_str!("../../../std/sqlite/code.vow")),
     ("sqlite/bind.vow", include_str!("../../../std/sqlite/bind.vow")),
@@ -1214,6 +1221,8 @@ pub const NO_HOST: &str =
 /// proofs otherwise make unnecessary (`Options::bounds_checks`), whatever `options` says:
 /// an access outside the program's memory then stops it. (The checks know nothing about
 /// single blocks: a false axiom can still let a program overwrite its own data.)
+///
+/// [`component::build`] makes components, for which it adds to the program.
 pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
@@ -1222,7 +1231,8 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
         return build_wasm(checked, options);
     }
     if target == Target::Component {
-        return component::build(checked, "program", options).map(|c| c.bytes);
+        let msg = "internal error: a component is built by `component::build`, which declares what frees its resources";
+        return Err(vec![Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, msg)]);
     }
     if target == Target::Wasi {
         let program = vow_lower::lower_wasi(checked.given())?;

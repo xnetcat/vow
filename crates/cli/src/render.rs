@@ -5,7 +5,8 @@
 //! message or a note may quote a term or a literal of any size, and a source line may have
 //! any length. Texts are cut by [`bounded`] and source lines by [`excerpt`].
 
-use vow_core::shown::conditions;
+use vow_core::lines;
+use vow_core::shown::{conditions, visible, visible_name};
 use vow_core::Diag;
 
 use crate::json::Json;
@@ -51,14 +52,7 @@ pub struct Pos {
 /// The line and column of byte offset `at` in `text`. Offsets past the end, or inside a
 /// UTF-8 sequence, are clamped.
 pub fn position(text: &str, at: usize) -> Pos {
-    let mut at = at.min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    let before = &text[..at];
-    let line = before.matches('\n').count() + 1;
-    let start = before.rfind('\n').map_or(0, |i| i + 1);
-    let col = text[start..at].chars().count() + 1;
+    let (line, col) = lines::position(text, at);
     Pos { line, col }
 }
 
@@ -139,14 +133,16 @@ pub fn human(d: &Diag, sources: &[Source], fallback: &str) -> String {
 /// [`human`], with another word in the place of `error`.
 pub fn labelled(word: &str, d: &Diag, sources: &[Source], fallback: &str) -> String {
     let (path, pos) = locate(d, sources, fallback);
+    let path = visible_name(path);
     let (message, notes) = readable(d, sources.get(d.span.file as usize).map(|s| s.text.as_str()));
     let mut out = String::new();
     match pos {
         Some((start, end)) => {
             out.push_str(&format!("{path}:{}:{}: {word}[{}]: {}\n", start.line, start.col, d.code, message));
             let text = &sources[d.span.file as usize].text;
-            if let Some(line) = text.lines().nth(start.line - 1) {
-                let line = line.trim_end_matches('\r');
+            if let Some((_, line)) = lines::line(text, start.line) {
+                // What hides something in an editor would do so here.
+                let line = &visible(line).replace(|c| lines::hides(c) || c == '\u{feff}', "\u{fffd}");
                 let width = line.chars().count();
                 let first = start.col.min(width + 1);
                 let last = if end.line == start.line { end.col.max(first + 1) } else { width + 1 };

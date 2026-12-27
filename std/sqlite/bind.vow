@@ -837,8 +837,10 @@ proc sqlite.index_choice(
   if !sqlite.is_implied(v, x.where_, slot) {
     none
   } else {
-    loop (i: i64 = 0, rows: f64 = sqlite.table_rows(), times: f64 = 1.0) -> sqlite.Choice
-      where 0 <= i {
+    // Two terms can be about one column. A condition gives the key for one of them, `used`, and the next one goes on without it.
+    loop (
+      i: i64 = 0, rows: f64 = sqlite.table_rows(), times: f64 = 1.0, used: vec.Vec(i64) = vec.new()
+    ) -> sqlite.Choice where 0 <= i {
       let done = fn(
         same: i64, each: i64, lo: i64, hi: i64, rows: f64, times: f64
       ) => sqlite.Choice.choice(rows, 3.0 *. times +. 3.0 *. rows, 0.0, 3, k, same, each, lo, hi);
@@ -847,16 +849,19 @@ proc sqlite.index_choice(
         let by = sqlite.order_at(x.orders, i).collation;
         let same = sqlite.which(plans, v, term, by, bound, 1);
         let same = if same < 0 { sqlite.which(plans, v, term, by, bound, 2) } else { same };
+        let same = if vec.fold(used, false, fn(b, n) => b || n == same) { -1 } else { same };
         let last = i + 1 == vec.len(x.terms);
         let fewer = if last && x.unique { 1.0 } else { f64.max(2.0, rows *. 0.005) };
         if 0 <= same {
           sqlite.Code.free(term);
           if last {
+            vec.drop(used);
             break(done(i + 1, -1, -1, -1, fewer, times))
           } else {
-            continue(i + 1, fewer, times)
+            continue(i + 1, fewer, times, vec.push(used, same))
           }
         } else {
+          vec.drop(used);
           let each = sqlite.which(plans, v, term, by, bound, 3);
           let lo = sqlite.which(plans, v, term, by, bound, 4);
           let hi = sqlite.which(plans, v, term, by, bound, 5);
@@ -870,6 +875,7 @@ proc sqlite.index_choice(
           }
         }
       } else {
+        vec.drop(used);
         break(done(i, -1, -1, -1, rows, times))
       }
     }
@@ -984,7 +990,7 @@ proc sqlite.sim(
 // Whether table `slot` may come next: one that is joined with `left` comes after all that stand before it.
 fn sqlite.may_come(ref raws: vec.Vec(sqlite.Raw), slot: i64, bound: i64) -> Bool {
   if slot in 0..vec.len(raws) {
-    let early = sqlite.bit(slot) - 1;
+    let early = sqlite.bits_before(slot);
     i64.and(bound, sqlite.bit(slot)) == 0 && (!raws[slot].left || i64.and(bound, early) == early)
   } else {
     false
@@ -2181,13 +2187,8 @@ rec {
       } else if op == sqlite.Op.concat {
         sqlite.Coded.coded(b, sqlite.Code.concat(x, y))
       } else if op == sqlite.Op.get || op == sqlite.Op.get_text {
-        sqlite.Code.free(y);
-        sqlite.Coded.coded(
-          sqlite.refuse(
-            b, sql.Kind.unsupported, "`->` and the functions for JSON are not supported"
-          ),
-          x
-        )
+        let f = if op == sqlite.Op.get { sqlite.F.get } else { sqlite.F.get_text };
+        sqlite.Coded.coded(b, sqlite.Code.call(f, vec.push(vec.push(vec.new(sqlite.Code), x), y)))
       } else {
         sqlite.Coded.coded(b, sqlite.Code.math(op, x, y))
       }
@@ -2427,7 +2428,7 @@ rec {
   proc sqlite.bind_view(
     ref s: sqlite.Schema, b: sqlite.Binder, ref v: sqlite.View
   ) -> sqlite.Planned {
-    let parsed(p, x) = sqlite.parse(v.text);
+    let parsed(p, x) = sqlite.parse(v.text, false);
     if 40 < b.depth {
       sqlite.free_parser(p);
       sqlite.Statement.free(x);
@@ -2509,7 +2510,7 @@ rec {
           let raw(name, from, rel, width, left, on) = x;
           let conds(b, on) = sqlite.bind_conds(s, q, b, v[i].on, on);
           // What comes later is not there yet.
-          let late = i64.xor(sqlite.bit(i + 1) - 1, -1);
+          let late = i64.xor(sqlite.bits_before(i + 1), -1);
           let b = if i64.and(sqlite.fold_masks(on), late) == 0 {
             b
           } else {
@@ -2660,10 +2661,18 @@ rec {
       };
       let b = sqlite.push_scope(sqlite.deeper(b, 1), n, sums, false);
       let tables(b, raws, shown, conds) = sqlite.bind_tables(s, q, b, q[n].from, 0);
-      let b = if 60 < vec.len(raws) {
-        sqlite.refuse(b, sql.Kind.unsupported, "a query is about at most 60 tables")
+      let many = sqlite.most_tables() < vec.len(raws);
+      let b = if many {
+        sqlite.refuse(b, sql.Kind.wrong, "at most 64 tables in a join")
       } else {
         b
+      };
+      // Without a bit for each of them nobody can say in which order to read them.
+      let raws = if many {
+        vec.drain(raws, sqlite.Raw.free);
+        vec.new(sqlite.Raw)
+      } else {
+        raws
       };
       let b = sqlite.set_tables(b, shown);
       let tables(b, raws, none, conds) = sqlite.bind_ons(s, q, b, q[n].from, raws, conds);

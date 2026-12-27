@@ -16,8 +16,9 @@ use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
 use crate::env::{apps, global, spine, var};
 use crate::machine::Machine;
-use crate::member::{asked_of, is_of_values, short};
+use crate::member::{asked_of, is_of_operators, is_of_values, short};
 use crate::read::{Asked, Expr, Instance, Interface, Member, Says, Statement};
+use crate::shown::{has_open_lambda, Short};
 use crate::statement::{same_mult, Look, Means, Said, Statements, MOST_LAYERS};
 use crate::FUEL;
 
@@ -358,12 +359,13 @@ where
     }
 
     /// Whether `t` is the call of the member `path` with the arguments `given`; `None` when `path` is no member, or is
-    /// called like any other function, with all that it has.
+    /// called like any other function, with all that it has. `wrapped` is that of [`Short`].
     pub(crate) fn member_call(
         &mut self,
         path: &[&str],
         (names, given): (&[(usize, &str)], &[&'p Expr<'s>]),
         (core, args): (&TermRef, &[TermRef]),
+        wrapped: Option<bool>,
     ) -> Option<bool> {
         let (full, head) = self.meant_member(path)?;
         let (found, first) = match &**core {
@@ -385,6 +387,7 @@ where
             }
             _ => return Some(false),
         };
+        let is_known = head.is_some();
         if head.is_some_and(|h| h != found) || args.len() != first + full.member.params.len() {
             return Some(false);
         }
@@ -393,19 +396,69 @@ where
                 return Some(false);
             }
         }
+        // The values say which type is meant, unless it is written. The interfaces of the operators have no instance for a refinement, so
+        // for them it does not matter whether a value was taken out of one.
+        let is_open = !is_known && !is_of_operators(&full.name);
+        let before = self.passed;
         let own = &args[first..];
         let facts = full.member.params.iter().rev().take_while(|p| p.condition).count();
         // The type can be written in front, and the facts can be left out.
         let ways = [(0, 0), (0, facts), (1, 0), (1, facts)];
-        Some(ways.iter().enumerate().any(|(n, (ty, out))| {
+        let is_same = ways.iter().enumerate().find(|(n, (ty, out))| {
             let values = own.len() - out;
             given.len() == ty + values
-                && !ways[..n].contains(&(*ty, *out))
+                && !ways[..*n].contains(&(*ty, *out))
                 && (*ty == 0 || self.is_type_of(given[0], &full.name, &found, &args[..first]))
                 && names.iter().all(|(i, n)| i.checked_sub(*ty).and_then(|i| full.member.params.get(i)).is_some_and(|p| p.name == *n))
                 && given[*ty..].iter().zip(own).all(|(e, t)| self.same(e, t))
                 && own[values..].iter().all(|t| self.proved(t))
-        }))
+        });
+        let Some((_, (ty, _))) = is_same else { return Some(false) };
+        if !is_open || *ty == 1 || (self.passed == before && wrapped.is_none()) {
+            return Some(true);
+        }
+        let Some((want, _)) = self.type_of_member(&found, &args[..first]) else { return Some(false) };
+        let first = self.parameters(&full.name)?.checked_sub(own.len())?;
+        let call = Short { name: &full.name, first, given, core: own, wrapped };
+        Some(self.shows_left_out(&call, 0, &want, || is_open_for(&full.name)))
+    }
+
+    /// For the call of `name` with `args`, of which the first `first` that are written in the text are left out: whether the others
+    /// show the types among these that the function depends on. That is a type with members, and one that is the type of a parameter
+    /// of a lambda, which can call the members of its own.
+    pub(crate) fn left_out_types(
+        &mut self,
+        (name, first, wrapped): (&str, usize, Option<bool>),
+        given: &[&'p Expr<'s>],
+        args: &[TermRef],
+    ) -> bool {
+        let places = self.written_places(name, args.len());
+        let Some(all) = places.get(first).copied() else { return true };
+        let names = self.parameter_names(name).unwrap_or_default();
+        let is_lambda = has_open_lambda(given);
+        places[..first].iter().all(|i| {
+            let mut members = names.iter().skip(i + 1).take_while(|n| is_hidden(n)).filter_map(|n| Some(n.split_once('.')?.1));
+            let note: Box<dyn FnOnce() -> String> = match members.find(|m| !is_of_operators(m)) {
+                Some(member) => Box::new(|| is_open_for(member)),
+                None if is_lambda => Box::new(|| format!("the type that a call of `{name}` leaves out, which its arguments do not say")),
+                None => return true,
+            };
+            let call = Short { name, first: all, given, core: &args[all..], wrapped };
+            self.shows_left_out(&call, *i, &args[*i], note)
+        })
+    }
+
+    /// The places of the parameters that a text can give among the `n` of `name`: all but those for members.
+    pub(crate) fn written_places(&self, name: &str, n: usize) -> Vec<usize> {
+        let names = self.parameter_names(name).unwrap_or_default();
+        (0..n).filter(|i| names.get(*i).is_none_or(|n| !is_hidden(n))).collect()
+    }
+
+    /// The name of the member that `path` is, how many parameters it has without the type, and how many of these are facts at the end.
+    pub(crate) fn member_of(&self, path: &[&str]) -> Option<(String, usize, usize)> {
+        let (full, _) = self.meant_member(path)?;
+        let facts = full.member.params.iter().rev().take_while(|p| p.condition).count();
+        Some((full.name, full.member.params.len(), facts))
     }
 
     /// Whether `e` is written as the type whose member `head` is; when `e` has to be computed, that is noted.
@@ -415,7 +468,7 @@ where
         }
         let computed = self.computed_inside(e);
         if computed {
-            self.unsure.push(format!("the type whose `{full}` is meant, which is computed"));
+            self.unsure.push(is_meant(full));
         }
         computed
     }
@@ -423,21 +476,7 @@ where
     /// Whether `e` is written as the type whose member `head` is. The function of an instance has `first` as its first
     /// arguments: the parameters of the type, each with what is asked of it behind it.
     fn is_written_type_of(&mut self, e: &'p Expr<'s>, head: &Head, first: &[TermRef]) -> bool {
-        let (of, member) = match head {
-            Head::Function(name) => {
-                let (Some((Made::Instance(full, i), _)), Some(params)) = (self.all.made(name), self.parameter_names(name)) else {
-                    return false;
-                };
-                let of_type = first.iter().zip(&params).filter(|(_, p)| !is_hidden(p)).map(|(a, _)| a.clone()).collect::<Vec<_>>();
-                (apps(global(&i.of), &of_type), full.name.clone())
-            }
-            Head::Level(level) => {
-                let Some(h) = self.members.iter().find(|h| h.level == *level) else { return false };
-                let (of, member) = (h.of, h.member.clone());
-                let Some(idx) = self.depth.checked_sub(of + 1).and_then(|i| u32::try_from(i).ok()) else { return false };
-                (var(idx), member)
-            }
-        };
+        let Some((of, member)) = self.type_of_member(head, first) else { return false };
         // A refinement has the function of the type of its values.
         if is_of_values(&member) {
             if let Some((values, given)) = self.written_values(e) {
@@ -445,6 +484,24 @@ where
             }
         }
         self.same(e, &of)
+    }
+
+    /// The type whose member `head` is, and the name of the member. `first` is that of [`Self::is_written_type_of`].
+    fn type_of_member(&self, head: &Head, first: &[TermRef]) -> Option<(TermRef, String)> {
+        match head {
+            Head::Function(name) => {
+                let (Some((Made::Instance(full, i), _)), Some(params)) = (self.all.made(name), self.parameter_names(name)) else {
+                    return None;
+                };
+                let of_type = first.iter().zip(&params).filter(|(_, p)| !is_hidden(p)).map(|(a, _)| a.clone()).collect::<Vec<_>>();
+                Some((apps(global(&i.of), &of_type), full.name.clone()))
+            }
+            Head::Level(level) => {
+                let h = self.members.iter().find(|h| h.level == *level)?;
+                let idx = self.depth.checked_sub(h.of + 1).and_then(|i| u32::try_from(i).ok())?;
+                Some((var(idx), h.member.clone()))
+            }
+        }
     }
 
     /// For the refinement `e`, `P(a, b)`: the type of its values, where [`given`] stands for each argument, and the arguments.
@@ -570,13 +627,13 @@ where
                         }
                         let all: Vec<_> = args.iter().zip(&of).map(|(x, y)| self.same_type(x, y, MOST_LAYERS)).collect();
                         if !all.contains(&Some(false)) && all.contains(&None) {
-                            self.unsure.push(format!("the type whose `{full}` is meant, which is computed"));
+                            self.unsure.push(is_meant(full));
                         }
                         !all.contains(&Some(false))
                     }
                     Some((Named::Level(_), _)) => false,
                     None => {
-                        self.unsure.push(format!("the type whose `{full}` is meant, which is computed"));
+                        self.unsure.push(is_meant(full));
                         true
                     }
                 }
@@ -675,7 +732,7 @@ where
         Some(f.params.iter().map(|p| p.name.clone()).collect())
     }
 
-    fn parameters(&self, name: &str) -> Option<usize> {
+    pub(crate) fn parameters(&self, name: &str) -> Option<usize> {
         self.parameter_names(name).map(|p| p.len())
     }
 }
@@ -683,6 +740,16 @@ where
 /// Whether the next parameter is the one for the member `full` of the type parameter `of`.
 fn is_next<'c>(core: &mut Peekable<impl Iterator<Item = &'c Param>>, of: &str, full: &Full) -> bool {
     core.peek().is_some_and(|c| asked_of(&c.name, of) == Some(&full.name))
+}
+
+/// What is noted where nobody knows of which type the member `full` is.
+fn is_meant(full: &str) -> String {
+    format!("the type whose `{full}` is meant, which is computed")
+}
+
+/// The same where the arguments do not say it.
+fn is_open_for(full: &str) -> String {
+    format!("the type whose `{full}` is meant, which the arguments do not say")
 }
 
 /// Whether the parameter `name` stands for a member.

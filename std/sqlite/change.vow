@@ -20,30 +20,27 @@ type sqlite.Owed : Own {
   owed(rel: i64, key: i64, values: vec.Vec(sql.Value), child: Bool),
 } derive (free)
 
-// What a statement has done so far. `back`: the rows for `returning`. `drops`: the rows go with their table.
+// What a statement has done so far. `back`: the rows for `returning`. `drops`: the rows go with their table. `kept`: with `returning`,
+// which `keeps` says, the last row of the statement itself as it wrote or deleted it. A cascade can change that row again.
 type sqlite.Done : Own {
   done(
     count: i64, last: i64, back: sqlite.Held, owed: vec.Vec(sqlite.Owed), foreign: Bool, depth: i64,
-    drops: Bool
+    drops: Bool, keeps: Bool, kept: vec.Vec(sql.Value)
   ),
 }
 
 proc sqlite.free_done(x: sqlite.Done) {
-  let done(count, last, back, owed, foreign, depth, drops) = x;
+  let done(count, last, back, owed, foreign, depth, drops, keeps, kept) = x;
   sqlite.Held.free(back);
+  sqlite.free_values(kept);
   vec.free_all(owed, sqlite.Owed.free)
 }
 
 fn sqlite.counted(x: sqlite.Done, by: i64) -> sqlite.Done { x with { count = x.count + by } }
 
 fn sqlite.add_owed(x: sqlite.Done, o: sqlite.Owed) -> sqlite.Done {
-  let done(count, last, back, owed, foreign, depth, drops) = x;
-  sqlite.Done.done(count, last, back, vec.push(owed, o), foreign, depth, drops)
-}
-
-fn sqlite.add_back(x: sqlite.Done, v: vec.Vec(sql.Value)) -> sqlite.Done {
-  let done(count, last, back, owed, foreign, depth, drops) = x;
-  sqlite.Done.done(count, last, sqlite.push_cells(back, v), owed, foreign, depth, drops)
+  let done(count, last, back, owed, foreign, depth, drops, keeps, kept) = x;
+  sqlite.Done.done(count, last, back, vec.push(owed, o), foreign, depth, drops, keeps, kept)
 }
 
 // ----- Rows of a table -----
@@ -73,6 +70,18 @@ proc sqlite.put_cell(v: vec.Vec(sql.Value), k: i64, x: sql.Value) -> vec.Vec(sql
 
 fn sqlite.clone_values(ref v: vec.Vec(sql.Value)) -> vec.Vec(sql.Value) {
   vec.clone(v, sql.Value.clone)
+}
+
+// Keeps the row for `returning`.
+proc sqlite.keep_row(x: sqlite.Done, ref cells: vec.Vec(sql.Value)) -> sqlite.Done {
+  if x.keeps && x.depth == 0 {
+    let done(count, last, back, owed, foreign, depth, drops, keeps, kept) = x;
+    sqlite.free_values(kept);
+    let kept = sqlite.clone_values(cells);
+    sqlite.Done.done(count, last, back, owed, foreign, depth, drops, keeps, kept)
+  } else {
+    x
+  }
 }
 
 // A frame in which slot 0 is this row; `more` is the row of slot 1, if it has cells.
@@ -1215,7 +1224,23 @@ rec {
               );
               continue(new, old, done)
             } else {
-              continue(new, old, sqlite.remove_row(w, s, k, other, done))
+              let done = sqlite.remove_row(w, s, k, other, done);
+              // What referred to that row changed or went with it, which can be the row in question, too.
+              let there = vec.len(old) != 0;
+              let old = if there {
+                let row = sqlite.row_number(old);
+                sqlite.free_values(old);
+                sqlite.read_row(w.db, s.rels[k], row)
+              } else {
+                old
+              };
+              if there && vec.len(old) == 0 {
+                sqlite.free_values(old);
+                sqlite.free_values(new);
+                break(done)
+              } else {
+                continue(new, old, done)
+              }
             }
           } else {
             if clash == sqlite.Clash.abort {
@@ -1285,7 +1310,7 @@ rec {
       let both(new, old) = new;
       if there && before != row { sqlite.delete_row(w.db, s.rels[k].root, before) }
       let new = sqlite.store_row(w, s.rels[k], new);
-      let done = sqlite.owe_child(s, k, new, done);
+      let done = sqlite.owe_child(s, k, new, sqlite.keep_row(done, new));
       let done = if there { sqlite.follow(w, s, k, old, new, done) } else { done };
       sqlite.free_values(old);
       sqlite.free_values(new);

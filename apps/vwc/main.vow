@@ -5,12 +5,15 @@
 //
 // Several files, and the pieces of a large one, are counted at the same time.
 import "count.vow";
+import "pkg:posix/shown.vow";
 import "std/args.vow";
 import "std/encoding.vow";
 import "std/fs.vow";
 import "std/par.vow";
 
-type vwc.Options { options(lines: Bool, words: Bool, chars: Bool, bytes: Bool, width: Bool) }
+type vwc.Options {
+  options(lines: Bool, words: Bool, chars: Bool, bytes: Bool, width: Bool, screen: Bool),
+}
 
 // Whether counting lines and bytes is all that has to be done.
 fn vwc.simple(o: vwc.Options) -> Bool { !o.words && !o.chars }
@@ -299,7 +302,7 @@ proc vwc.line(o: vwc.Options, c: vwc.Count, width: i64, ref name: Str) {
     // A line for each file stays one.
     vwc.quoted(Str.concat(s, " '"), name, 0, false, Str.len(name) + 1)
   } else {
-    Str.concat(Str.push(s, ' '), name)
+    posix.push_name(Str.push(s, ' '), name, o.screen)
   };
   std.print_line(s);
 }
@@ -364,7 +367,7 @@ proc vwc.names(ref s: Str, input: Bool) -> vwc.Names {
 
 proc vwc.complain(ref name: Str, code: i64) {
   let why = io.message(code);
-  io.eprint_line($"vwc: {name}: {why}");
+  posix.complain("vwc", $"{name}: {why}");
   Str.drop(why);
 }
 
@@ -456,7 +459,7 @@ proc main() -> i64 {
         && !args.has(a, bytes) && !args.has(a, longest);
       let o = vwc.Options.options(
         none || args.has(a, lines), none || args.has(a, words), args.has(a, chars),
-        none || args.has(a, bytes), args.has(a, longest)
+        none || args.has(a, bytes), args.has(a, longest), posix.on_screen()
       );
       let how = args.or(a, total, "");
       let when = vwc.when(how);

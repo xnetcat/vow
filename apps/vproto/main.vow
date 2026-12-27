@@ -3,6 +3,7 @@ import "generate.vow";
 import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
 import "pkg:posix/replace.vow";
+import "pkg:posix/shown.vow";
 import "std/env.vow";
 import "std/fs.vow";
 import "std/json.vow";
@@ -41,14 +42,7 @@ proc vproto.on_one_line(ref s: Str) -> Str {
 }
 
 // One line, whatever the names of files are that `s` has in it.
-proc vproto.complain(s: Str) {
-  let shown = vproto.on_one_line(s);
-  let line = std.append(Str.concat("vproto: ", shown), "\n");
-  Str.drop(shown);
-  Str.drop(s);
-  io.eprint_str(line);
-  Str.drop(line)
-}
+proc vproto.complain(s: Str) { posix.complain("vproto", s) }
 
 // ----- The files -----
 
@@ -285,6 +279,25 @@ proc vproto.with_path(why: Str, ref paths: vec.Vec(Str)) -> Str {
 // An error or 0, and where the content is if that is not in its place.
 type vproto.Tried : Own { tried(code: i64, more: Str) }
 
+// Writes into what is there and is no regular file, such as a pipe.
+proc vproto.save_into(ref to: Str, ref s: Str) -> i64 {
+  match fs.open_with(to, 1, 0) {
+    error(code) => code,
+    ok(h) => {
+      let first = match fs.metadata_of_handle(h) {
+        error(code) => code,
+        ok(kind, _, _, _) => if kind == fs.file() {
+          posix.changed()
+        } else {
+          posix.code(io.write_all(h, s))
+        },
+      };
+      let last = posix.code(io.close(h));
+      if first != 0 { first } else { last }
+    },
+  }
+}
+
 // Puts `s` into a file in one step.
 proc vproto.save(ref to: Str, ref s: Str) -> i64 {
   let odd = match fs.metadata(to) {
@@ -292,27 +305,21 @@ proc vproto.save(ref to: Str, ref s: Str) -> i64 {
     error(_) => false,
   };
   let tried: vproto.Tried = if odd {
-    vproto.Tried.tried(posix.code(fs.write(to, s)), "")
+    vproto.Tried.tried(vproto.save_into(to, s), "")
   } else {
-    match posix.fresh(to, ".vproto", true, 438) {
+    match posix.fresh(to, ".vproto", true, 438, "") {
       error(code) => vproto.Tried.tried(code, ""),
-      ok(h, temp, place, over) => {
+      ok(h, old, x) => {
         let first = posix.code(io.write_all(h, s));
-        let last = posix.done_with(h, place, -1, over);
-        let code = if first != 0 {
-          first
-        } else if last != 0 {
-          last
-        } else {
-          posix.code(posix.replace(temp, place, over))
-        };
+        let finished(x, last) = posix.done_with(h, old, x, -1, false);
+        let before = if first != 0 { first } else { last };
+        let code = if before != 0 { before } else { posix.code(posix.replace(x)) };
         let more = if code == 0 {
           ""
         } else {
-          posix.give_up(temp, over && first == 0 && last == 0)
+          posix.give_up(x, if before != 0 { posix.changed() } else { code })
         };
-        Str.drop(temp);
-        Str.drop(place);
+        posix.New.free(x);
         vproto.Tried.tried(code, more)
       },
     }

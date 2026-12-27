@@ -829,6 +829,11 @@ impl Gen<'_> {
                 }
                 self.access(false, mem(*elem, Class::Int, false), r, addr);
             }
+            Inst::LoadShared { addr, .. } => self.access(true, a64low::SHARED, d, addr),
+            Inst::StoreShared { addr, val } => {
+                let r = self.reg(*val);
+                self.access(false, a64low::SHARED, r, addr);
+            }
             Inst::Check { wide, addr } => {
                 let end = if planted!(Word) {
                     RESERVED

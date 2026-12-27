@@ -98,3 +98,8 @@ fn a_null_as_a_number() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { que
 fn a_number_as_a_text() -> query.Args(query.Kinds.and(3, query.Kinds.nil)) { query.push(query.none(), 3, sql.Value.int(1)) }
 fn no_type() -> query.Args(query.Kinds.and(145, query.Kinds.nil)) { query.push(query.none(), 145, sql.Value.null) }
 fn a_null() -> query.Args(query.Kinds.and(17, query.Kinds.nil)) { query.push(query.none(), 17, sql.Value.null) }
+
+// Values under other types than their own cannot be put together by hand either.
+fn by_hand() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(sql.Value.null, query.Held.nil)) }
+fn one_too_few() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.nil) }
+fn one_too_many() -> query.Args(query.Kinds.nil) { query.Args.args(query.Held.and(sql.Value.int(1), query.Held.nil)) }

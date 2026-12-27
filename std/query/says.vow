@@ -175,10 +175,21 @@ fn query.told(v: query.Verdict) -> said.Text {
         said.Text.end
       ),
     ),
-    any(from, to) => query.say_at(
+    any(from, to, post) => query.say_at(
       from, to,
       said.Text.text(
-        "`: this check knows no `any (..)`; write `in (..)`, which does the same behind `=`",
+        if post {
+          "`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`"
+        } else {
+          "`: SQLite has no `any (..)`; write `in (..)`, which does the same behind `=`"
+        },
+        said.Text.end
+      ),
+    ),
+    many(from, to) => query.say_at(
+      from, to,
+      said.Text.text(
+        "`: a list of values stands in `any (?)` or `all (?)`, behind a comparison for PostgreSQL",
         said.Text.end
       ),
     ),

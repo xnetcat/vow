@@ -3,6 +3,7 @@
 // Each changes the rows of the first tree, and the schema is read again afterwards. `alter` then looks at what it made: a
 // text that means something else now, or that nobody can read, is an error, and nothing has happened.
 
+import "std/option.vow";
 import "std/sort.vow";
 import "std/sqlite/edit.vow";
 
@@ -162,9 +163,9 @@ fn sqlite.same_start(
 }
 
 // Whether the cursor is behind the last entry of the whole tree.
-fn sqlite.at_end(ref c: sqlite.Cursor, i: i64) -> Bool where 0 <= i decreases vec.len(c.at) - i {
-  if i < vec.len(c.at) && i < vec.len(c.pages) {
-    c.at[i] == sqlite.cells(c.pages[i], sqlite.top_of(c.pages[i])) && sqlite.at_end(c, i + 1)
+fn sqlite.at_end(ref c: sqlite.Cursor, i: i64) -> Bool where 0 <= i decreases vec.len(c.path) - i {
+  if i < vec.len(c.path) - 2 {
+    c.path[i + 1] == c.path[i + 2] && sqlite.at_end(c, i + 3)
   } else {
     true
   }
@@ -178,12 +179,12 @@ proc sqlite.put_run(
 ) -> i64 {
   if i in 0..vec.len(v) {
     let c = sqlite.path_to_entry(db, x.root, v[i], x.orders, true);
-    let last = vec.len(c.pages) - 1;
+    let last = sqlite.depth(c) - 1;
     if 0 <= last && sqlite.at_end(c, 0) {
-      let path = sqlite.path_of(c, x.root);
+      let path = sqlite.path_of(c);
       let page = sqlite.path_at(path, 2 * last);
       vec.drop(path);
-      let start = Str.clone(c.pages[last]);
+      let start = Str.clone(c.page);
       sqlite.drop_cursor(c);
       loop (s: Str = start, k: i64 = i) -> i64 where 0 <= k {
         let same = x.unique && i < k && k < vec.len(v)
@@ -289,7 +290,9 @@ proc sqlite.create_index_on(
 ) {
   let read(x, of, why) = sqlite.read_index(s, words);
   let k = sqlite.rel_named(s, table);
-  let bad = sqlite.is_wrong(w, why) || sqlite.is_wrong(w, sqlite.unchangeable(s, table));
+  let many = sqlite.most_columns() < vec.len(x.terms);
+  let bad = sqlite.is_wrong(w, why) || sqlite.is_wrong(w, sqlite.unchangeable(s, table))
+    || many && sqlite.is_wrong(w, $"an index has at most {sqlite.most_columns()} columns");
   if !bad && k in 0..vec.len(s.rels) {
     let root = sqlite.new_tree(w.db, false);
     let x = x with { root = root };
@@ -326,10 +329,36 @@ proc sqlite.clear_named(ref w: sqlite.Work, ref kind: Str, ref name: Str) {
   sqlite.Held.free(rows)
 }
 
+// Whether the file has an index `name` that a `create index` made. The schema does not know those that cannot be read.
+proc sqlite.has_index(ref w: sqlite.Work, ref name: Str) -> Bool {
+  let none = vec.new(sql.Value);
+  let rows = sqlite.read_table(w.db, 1, 5, none);
+  vec.free(none);
+  let has = for i in 0..rows.count with has: Bool = false {
+    let a = sqlite.cell_text(rows, i, 0);
+    let b = sqlite.cell_text(rows, i, 1);
+    let words = sqlite.cell_text(rows, i, 4);
+    let here = a == "index" && words != "" && text.same_ignoring_case(b, name);
+    Str.drop(a);
+    Str.drop(b);
+    Str.drop(words);
+    has || here
+  };
+  sqlite.Held.free(rows);
+  has
+}
+
 proc sqlite.drop_named(
   ref w: sqlite.Work, ref s: sqlite.Schema, ref kind: Str, ref name: Str, maybe: Bool, foreign: Bool
 ) {
   let is = sqlite.kind_named(s, name);
+  // To drop an index that cannot be read is what makes its table usable again.
+  let is = if is == "" && kind == "index" && sqlite.has_index(w, name) {
+    Str.drop(is);
+    "index"
+  } else {
+    is
+  };
   let low = sqlite.lower(name);
   let own = text.starts_with(low, "sqlite_");
   Str.drop(low);
@@ -354,7 +383,9 @@ proc sqlite.drop_named(
       let asked = foreign && sqlite.is_referred(s, k);
       if asked && sqlite.is_unknown(w, s, k) {} else if asked {
         // What refers to the rows is told, as if they were deleted one by one.
-        let done = sqlite.Done.done(0, 0, sqlite.no_set(), vec.new(), true, 0, true);
+        let done = sqlite.Done.done(
+          0, 0, sqlite.no_set(), vec.new(), true, 0, true, false, vec.new()
+        );
         let done = loop (done: sqlite.Done = done) -> sqlite.Done {
           let c = sqlite.first(w.db, s.rels[k].root);
           let end = sqlite.is_past(c) || !sqlite.fine(w.db);
@@ -383,6 +414,70 @@ proc sqlite.drop_named(
   Str.drop(is)
 }
 
+// ----- reindex -----
+
+fn sqlite.uses(ref v: vec.Vec(sqlite.Order), c: sqlite.Collation, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v) && (v[i].collation == c || sqlite.uses(v, c, i + 1))
+}
+
+// Whether `reindex name` is about the index `x` of the table `rel`. A collation goes before a table, and a table before an index.
+fn sqlite.is_meant(
+  ref x: sqlite.Index, ref rel: Str, ref name: Str, by: option.Option(sqlite.Collation), whole: Bool
+) -> Bool {
+  match by {
+    some(c) => sqlite.uses(x.orders, c, 0),
+    none => text.same_ignoring_case(if whole { rel } else { x.name }, name),
+  }
+}
+
+// Empties the indexes that `name` means, or `all`, and fills them again from their rows. Their first pages stay where they are, so the schema does,
+// too.
+proc sqlite.fill_again(
+  ref w: sqlite.Work, ref s: sqlite.Schema, ref name: Str, far: Bool, all: Bool
+) {
+  let low = sqlite.lower(name);
+  let by: option.Option(sqlite.Collation) = if far {
+    option.Option.none()
+  } else if low == "nocase" {
+    option.Option.some(sqlite.Collation.nocase)
+  } else if low == "rtrim" {
+    option.Option.some(sqlite.Collation.rtrim)
+  } else if low == "binary" {
+    option.Option.some(sqlite.Collation.binary)
+  } else {
+    option.Option.none()
+  };
+  Str.drop(low);
+  let whole = !all && 0 <= sqlite.rel_named(s, name);
+  let is = sqlite.kind_named(s, name);
+  let known = all || is != "" || option.is_some(by);
+  Str.drop(is);
+  if !known {
+    let there = sqlite.has_index(w, name);
+    sqlite.wrong(
+      w,
+      if there {
+        $"the index `{name}` cannot be read; `drop index` takes it away"
+      } else {
+        $"there is no table, index or collation `{name}`"
+      },
+    )
+  }
+  for k in 0..vec.len(s.rels) {
+    // An index that cannot be read is not among those of its table, which cannot be changed then.
+    let asked = all || whole && text.same_ignoring_case(s.rels[k].name, name);
+    if asked && 1 < s.rels[k].root && sqlite.is_wrong(w, sqlite.unchangeable(s, s.rels[k].name)) {}
+    for i in 0..vec.len(s.rels[k].indexes) {
+      let meant = all || sqlite.is_meant(s.rels[k].indexes[i], s.rels[k].name, name, by, whole);
+      if meant && sqlite.fine(w.db) && !sqlite.is_wrong(w, sqlite.unchangeable(s, s.rels[k].name)) {
+        sqlite.clear_tree(w.db, s.rels[k].indexes[i].root, false, 0);
+        sqlite.fill_index(w, s.rels[k], s.rels[k].indexes[i], s.rels[k].indexes[i].name)
+      }
+    }
+  }
+}
+
 // ----- alter -----
 
 fn sqlite.spans_of(ref x: sqlite.Statement) -> vec.Vec(sqlite.Token) {
@@ -397,7 +492,7 @@ fn sqlite.spans_of(ref x: sqlite.Statement) -> vec.Vec(sqlite.Token) {
 
 // Where the columns stand in the text of a table.
 proc sqlite.column_spans(ref words: Str) -> vec.Vec(sqlite.Token) {
-  let parsed(p, x) = sqlite.parse(words);
+  let parsed(p, x) = sqlite.parse(words, false);
   sqlite.free_parser(p);
   let r = sqlite.spans_of(x);
   sqlite.Statement.free(x);
@@ -433,6 +528,34 @@ proc sqlite.set_words(ref w: sqlite.Work, ref name: Str, words: Str) {
   sqlite.new_cookie(w.db)
 }
 
+// Why the C library could not read the table with this text, or "".
+proc sqlite.refused_text(ref s: sqlite.Schema, ref words: Str) -> Str {
+  let parsed(p, x) = sqlite.parse(words, true);
+  let why = Str.clone(p.why);
+  sqlite.free_parser(p);
+  match x {
+    create_table(name, table, maybe, kept, select) => {
+      let why = if why == "" {
+        Str.drop(why);
+        let rel(x, why) = sqlite.table_of(s, words);
+        let why = sqlite.pick_why(why, sqlite.wrong_table(x, table));
+        sqlite.Rel.free(x);
+        why
+      } else {
+        why
+      };
+      Str.drop(name);
+      Str.drop(kept);
+      sqlite.Table.free(table);
+      why
+    },
+    other => {
+      sqlite.Statement.free(other);
+      why
+    },
+  }
+}
+
 // Reads the schema again and compares: every table that could be used can be, and the table `name` has as many columns and
 // indexes as it should. Its place, or -1 after an error.
 proc sqlite.verified(
@@ -462,6 +585,11 @@ proc sqlite.verified(
         why
       };
       sqlite.wrong(w, $"the table `{name}` cannot be changed like this: {why}");
+      Str.drop(why)
+    } else {
+      // What is written has to be a text that `create table` takes, too.
+      let why = sqlite.refused_text(new, new.rels[k].text);
+      if why != "" { sqlite.wrong(w, $"the table `{name}` cannot be changed like this: {why}") }
       Str.drop(why)
     }
   } else {
@@ -690,6 +818,10 @@ proc sqlite.add_column_to(
     Str.drop(rest);
     if twice {
       sqlite.wrong(w, $"`{table}` has a column `{t.columns[0].name}` already")
+    } else if sqlite.most_columns() <= n {
+      sqlite.wrong(w, $"a table has at most {sqlite.most_columns()} columns")
+    } else if t.columns[0].odd {
+      sqlite.wrong(w, $"`{t.columns[0].kind}` is no type: numbers stand in its brackets")
     } else if 0 < vec.len(t.keys) {
       sqlite.wrong(w, "a column that is added later cannot be a key or unique")
     } else {
@@ -820,9 +952,9 @@ proc sqlite.define(
     ) {
       let words = if 0 <= plan { sqlite.words_for(name, p.columns) } else { Str.clone(words) };
       let rel(x, why) = sqlite.table_of(s, words);
-      Str.drop(words);
       let bad = sqlite.is_wrong(w, why) || sqlite.is_wrong(w, Str.clone(x.why))
-        || 0 > plan && sqlite.is_wrong(w, sqlite.wrong_table(x, table));
+        || sqlite.is_wrong(w, sqlite.refused_text(s, words));
+      Str.drop(words);
       if !bad { sqlite.create_table_from(w, s, p.plans, plan, x) }
       sqlite.Rel.free(x)
     },
@@ -842,6 +974,7 @@ proc sqlite.define(
     rename_column(table, column, to) => sqlite.rename_column_of(w, s, table, column, to),
     add_column(table, column, words) => sqlite.add_column_to(w, s, table, column, words, foreign),
     drop_column(table, column) => sqlite.drop_column_of(w, s, table, column),
+    reindex(name, far, all) => sqlite.fill_again(w, s, name, far, all),
     _ => sqlite.wrong(w, "this statement does not change the schema"),
   }
 }

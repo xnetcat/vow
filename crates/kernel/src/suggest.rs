@@ -11,14 +11,18 @@ use vow_core::{Decl, Ends, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRe
 use crate::auto::is_global;
 use crate::check::{Checker, Ctx};
 use crate::globals::{Global, Globals, Kind};
+use crate::hash::term_bytes;
 use crate::pretty::{render, unique_names};
 use crate::refine::is_refinement;
-use crate::search::{By, Induction, Left};
+use crate::search::{By, Induction, Left, AGAIN_LIMIT};
 use crate::term_util::{map_free, mk, spine, walk};
 use crate::value::{vglobal, vvar, Budget, Head, Val, V};
 
-/// Work for all notes on one declaration.
+/// Work for all notes on one declaration, and the most for one of them.
 const NOTES_LIMIT: u64 = 600_000;
+const NOTE_LIMIT: u64 = AGAIN_LIMIT;
+/// Work for values that make a goal false, before a search for its proof.
+const SOON_LIMIT: u64 = 10_000;
 /// Nodes of a goal that a lemma is written for.
 const MAX_STATED: usize = 120;
 /// Facts that a lemma has as conditions.
@@ -29,12 +33,15 @@ const MAX_VALUES: usize = 24;
 /// Numbers that are tried for every variable, and how many of those in the program are tried as well.
 const SMALL: [i64; 5] = [0, 1, 2, -1, 3];
 const MAX_NUMBERS: usize = 12;
-/// A variable that is in no context, for a value that is only looked at.
+/// A variable that is in no context, for a value of which nothing is known.
 const UNKNOWN: usize = usize::MAX / 2;
 /// Functions that are looked at for those that a goal reaches.
 const MAX_REACHED: usize = 500;
 /// Types inside of a type that are looked at for one that proves something.
 const MAX_TYPES: usize = 32;
+
+/// The variables of a statement with the values that make it false, as text.
+pub(crate) type Values = Option<Vec<(String, String)>>;
 
 /// A goal on its own: its variables, the facts about them, and what it says.
 struct Statement {
@@ -46,12 +53,34 @@ struct Statement {
     goal: TermRef,
 }
 
+/// See [`Checker::says`].
+#[derive(Clone, Copy, PartialEq)]
+enum Says {
+    Nothing,
+    /// Nothing, but it takes a value of a type around it to make one.
+    Itself,
+    Something,
+}
+
+impl Statement {
+    /// The same for the same statement about variables with the same names.
+    fn key(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let texts = self.names.iter().map(|n| n.as_bytes().to_vec());
+        for part in texts.chain(self.tys.iter().chain([&self.goal]).map(|t| term_bytes(t))) {
+            out.extend((part.len() as u64).to_le_bytes());
+            out.extend(part);
+        }
+        out
+    }
+}
+
 impl Checker<'_> {
     /// `f` with a part of the work for notes, which is counted apart from the work of checking: what is said when a proof fails does
     /// not change what checks.
     fn for_a_note<T>(&self, f: impl FnOnce(Rc<Budget>) -> T) -> T {
         let all = self.ev.budget.searches.notes.get_or_init(|| Budget::new(NOTES_LIMIT));
-        let part = Budget::new((NOTES_LIMIT / 4).min(all.limit() - all.used()));
+        let part = Budget::new(NOTE_LIMIT.min(all.limit() - all.used()));
         let r = f(part.clone());
         all.charge(part.used());
         r
@@ -60,18 +89,41 @@ impl Checker<'_> {
     /// Values of the variables for which `goal` computes to something false while every fact in scope computes to something true.
     /// There are none where a fact cannot be computed: it may be what excludes them.
     pub(crate) fn false_for(&self, ctx: &Ctx, goal: &V) -> Option<Vec<(String, String)>> {
-        let s = self.in_scope(ctx, goal)?;
-        // The solver finds the values for a goal about numbers alone.
-        self.functions_in(&s.goal).first()?;
-        self.refuted(&s)
+        self.refuted(&self.in_scope(ctx, goal)?)
+    }
+
+    /// Whether [`Checker::false_for`] finds something soon: then nothing proves `goal`, and a search would only take its whole time.
+    /// This is done before every search, also before those that find a proof, so it may take little, and nothing of what checking and
+    /// the notes may take: `SOON_LIMIT` is for all of it, and when that is spent the goal is not said to be false.
+    pub(crate) fn soon_false(&self, ctx: &Ctx, goal: &V) -> bool {
+        let work = self.ev.budget.part(SOON_LIMIT);
+        let scope = Checker::with_budget(self.ev.g, false, work.clone()).in_scope(ctx, goal);
+        let Some(s) = scope.filter(|_| !work.spent()) else { return false };
+        let key = s.key();
+        let known = self.ev.budget.searches.refuted.borrow().get(&key).map(Option::is_some);
+        known.unwrap_or_else(|| {
+            let found = self.refuted_within(&s, work);
+            let is_false = found.is_some();
+            // Nothing found in so little time says nothing.
+            if is_false {
+                self.ev.budget.searches.refuted.borrow_mut().insert(key, found);
+            }
+            is_false
+        })
     }
 
     /// Values of the variables that make `s` false.
-    fn refuted(&self, s: &Statement) -> Option<Vec<(String, String)>> {
-        self.for_a_note(|budget| self.refuted_within(s, budget))
+    fn refuted(&self, s: &Statement) -> Values {
+        let (key, known) = (s.key(), &self.ev.budget.searches.refuted);
+        if let Some(found) = known.borrow().get(&key) {
+            return found.clone();
+        }
+        let found = self.for_a_note(|budget| self.refuted_within(s, budget));
+        known.borrow_mut().insert(key, found.clone());
+        found
     }
 
-    fn refuted_within(&self, s: &Statement, budget: Rc<Budget>) -> Option<Vec<(String, String)>> {
+    fn refuted_within(&self, s: &Statement, budget: Rc<Budget>) -> Values {
         let (running, numbers) = self.that_run(s);
         let globals = running.as_ref().unwrap_or(self.ev.g);
         let ck = Checker::with_budget(globals, false, budget).for_search();
@@ -81,7 +133,7 @@ impl Checker<'_> {
         (1..4).find_map(|depth| {
             let mut env = Vec::new();
             ck.refute(s, &mut env, (depth, &numbers), &mut tried).then(|| {
-                let shown = env.iter().zip(&s.names).filter(|(v, _)| !matches!(&***v, Val::Refl(..)));
+                let shown = env.iter().zip(&s.names).filter(|(v, _)| !matches!(&***v, Val::Refl(..) | Val::Neu(Head::Var(_), _)));
                 shown.filter_map(|(v, n)| Some((n.to_string(), render(&*shows.ev.quote(0, &shows.as_written(v))?, &[])))).collect()
             })
         })
@@ -169,6 +221,14 @@ impl Checker<'_> {
         if matches!(&**ty, Val::Neu(Head::Global(n), args) if &**n == I64 && args.is_empty()) {
             return SMALL.iter().take(depth + 2).chain(numbers).map(|x| Rc::new(Val::Int(*x))).collect();
         }
+        if let Some(args) = self.array_type(ty) {
+            let has = |a: &V| match &**a {
+                Val::Int(n) => *n >= 0,
+                _ => !self.values(a, (depth, numbers)).is_empty(),
+            };
+            // Some array: nothing that looks into it has a value.
+            return if args.iter().all(has) { vec![vvar(UNKNOWN)] } else { Vec::new() };
+        }
         let Some((data, decl, args)) = self.data_type(ty) else { return Vec::new() };
         let mut out = Vec::new();
         for c in decl.ctors.iter().filter(|c| c.fields.is_empty() || depth > 0) {
@@ -245,7 +305,10 @@ impl Checker<'_> {
                 let Some(f) = self.as_lemma(&s, span) else { break };
                 let text = written(&f, s.params);
                 let helps = if before.as_ref() == Some(&text) { true } else { self.follows_with(&f, ctx, goal, span) };
-                if helps && before.as_ref() != Some(&text) && self.proves(&f, span) {
+                // Without what else is in scope the goal is not easier than it was for the search that failed.
+                let searched = !rest && self.ev.budget.searches.had_time();
+                let new = !(searched && self.is_own_goal(ctx, goal));
+                if helps && new && before.as_ref() != Some(&text) && self.proves(&f, span, searched) {
                     return Some((format!("hint: declare this lemma before, which `auto` proves and then uses here: {text}"), true));
                 }
                 // The lemma that is being checked is not one to write, and neither is one that says the goal again when there is
@@ -283,11 +346,28 @@ impl Checker<'_> {
         })
     }
 
-    /// Whether `auto` proves the lemma `f`, perhaps by induction.
-    fn proves(&self, f: &FnDecl, span: Span) -> bool {
+    /// Whether `goal` is what the lemma that is being checked says, about its parameters, and every induction was tried for it: that
+    /// is so when it does not say itself what decreases. Not if there is a fact in scope: without it the goal says more, and an
+    /// induction does not have to prove it for each smaller value.
+    fn is_own_goal(&self, ctx: &Ctx, goal: &V) -> bool {
+        let Some(own) = self.induction.as_ref().filter(|i| i.arity == ctx.depth() && self.rec.is_none()) else { return false };
+        let Some(g) = self.ev.g.get(&own.name) else { return false };
+        if ctx.tys.iter().any(|ty| self.says(ctx.depth(), ty)) {
+            return false;
+        }
+        let mut says = g.ty.clone();
+        for l in 0..own.arity {
+            let Val::Pi(.., rest) = &*says else { return false };
+            says = self.ev.inst(rest, vvar(l));
+        }
+        self.ev.conv(ctx.depth(), &says, goal)
+    }
+
+    /// Whether `auto` proves the lemma `f`, perhaps by induction; only by induction if `searched` says that it has no other proof.
+    fn proves(&self, f: &FnDecl, span: Span, searched: bool) -> bool {
         let g = self.with_lemma(f, false, span);
-        let prove = |by: Option<By>, budget: Rc<Budget>| {
-            let mut ck = Checker::with_budget(&g, false, budget.clone());
+        let stated = |budget: Rc<Budget>| {
+            let mut ck = Checker::with_budget(&g, false, budget);
             ck.again = true;
             let mut ctx = Ctx::default();
             for p in &f.params {
@@ -295,12 +375,19 @@ impl Checker<'_> {
                 ctx.push_var(p.name.clone(), p.mult, ty);
             }
             let goal = ck.eval(&ctx, &f.ret);
-            let tries = if by.is_none() { ck.inductions(&ctx, &goal, span) } else { Vec::new() };
-            ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
-            (ck.search_within(&ctx, &goal, (&[], &[]), span, budget).is_ok(), tries)
+            (ck, ctx, goal)
         };
-        let (proved, tries) = self.for_a_note(|budget| prove(None, budget));
-        proved || tries.into_iter().any(|by| self.for_a_note(|budget| prove(Some(by), budget)).0)
+        let prove = |by: Option<By>, budget: Rc<Budget>| {
+            let (mut ck, ctx, goal) = stated(budget.clone());
+            ck.induction = by.map(|by| Rc::new(Induction { name: f.name.clone(), arity: f.params.len(), by }));
+            ck.search_within(&ctx, &goal, (&[], &[]), span, budget).is_ok()
+        };
+        let tries = |budget: Rc<Budget>| {
+            let (ck, ctx, goal) = stated(budget);
+            ck.inductions(&ctx, &goal, span)
+        };
+        (!searched && self.for_a_note(|budget| prove(None, budget)))
+            || self.for_a_note(tries).into_iter().any(|by| self.for_a_note(|budget| prove(Some(by), budget)))
     }
 
     /// `goal` with the variables that it mentions, and with `facts` the facts that are about these alone.
@@ -316,15 +403,16 @@ impl Checker<'_> {
     }
 
     /// `goal` with every fact in scope and the variables in them. Each fact stands as soon as its variables are there. `None` if there is a
-    /// fact that is a function, or one that is too large.
+    /// fact that is a function, or one that is too large, and for a goal about numbers alone: the solver finds the values for that.
     fn in_scope(&self, ctx: &Ctx, goal: &V) -> Option<Statement> {
         let d = ctx.depth();
         let goal = self.stated(d, goal)?;
+        self.functions_in(&goal).first()?;
         let mut all = free(&goal, d);
         for (l, ty) in ctx.tys.iter().enumerate() {
             match &**ty {
-                Val::Pi(..) if self.says(d, ty, &mut Vec::new()) => return None,
-                _ if self.says(d, ty, &mut Vec::new()) => {
+                Val::Pi(..) if self.says(d, ty) => return None,
+                _ if self.says(d, ty) => {
                     all.insert(l);
                 }
                 _ => {}
@@ -343,35 +431,74 @@ impl Checker<'_> {
         self.stating(ctx, &goal, &order, order.len())
     }
 
-    /// Whether a value of the type `ty` proves something: an equation, or a type that has one in it, or that may have no value.
-    /// `seen`: the types that were looked at, each with its arguments. After many it is said to prove something, which is the safe answer.
-    fn says(&self, d: usize, ty: &V, seen: &mut Vec<V>) -> bool {
-        match &**ty {
-            Val::Eq(..) => true,
-            Val::Neu(Head::Match(_), _) => true,
-            Val::Neu(Head::Global(n), _) => {
-                let Some(Kind::Data { .. }) = self.ev.g.get(n).map(|g| &g.kind) else { return false };
-                let Some((_, decl, args)) = self.data_type(ty) else { return false };
-                if seen.len() >= MAX_TYPES {
-                    return true;
-                }
-                if seen.iter().any(|t| self.ev.conv(d, t, ty)) {
-                    return false;
-                }
-                seen.push(ty.clone());
-                decl.ctors.is_empty()
-                    || decl.ctors.iter().any(|c| {
-                        let mut env = args.to_vec();
-                        c.fields.iter().any(|f| {
-                            let says = self.says(d, &self.ev.eval(&env, &f.ty), seen);
-                            env.push(vvar(UNKNOWN));
-                            says
-                        })
-                    })
-            }
-            Val::Pi(.., rest) => self.says(d, &self.ev.inst(rest, vvar(UNKNOWN)), seen),
-            _ => false,
+    /// Whether a value of the type `ty` proves something: an equation, or a type that has one in it, or that may have no value. `false`
+    /// only when it is known not to: what is overlooked here makes `auto` give up on a goal that it could prove (`soon_false`).
+    fn says(&self, d: usize, ty: &V) -> bool {
+        let known = &self.ev.budget.searches.says;
+        if let Some((_, says)) = known.borrow().get(&Rc::as_ptr(ty)) {
+            return *says;
         }
+        let says = self.says_of(d, ty, &mut Vec::new()) != Says::Nothing;
+        // Without steps the answer says nothing.
+        if !self.ev.budget.spent() {
+            known.borrow_mut().insert(Rc::as_ptr(ty), (ty.clone(), says));
+        }
+        says
+    }
+
+    /// `seen`: the types that were looked at, each with its arguments, and whether it is one that `ty` is a part of. After many, a type
+    /// is said to prove something, which is the safe answer.
+    fn says_of(&self, d: usize, ty: &V, seen: &mut Vec<(V, bool)>) -> Says {
+        match &**ty {
+            // A type variable stands for any type, also for one with values.
+            Val::Type(_) | Val::Own | Val::Neu(Head::Var(_), _) => Says::Nothing,
+            Val::Pi(.., rest) => self.says_of(d, &self.ev.inst(rest, vvar(UNKNOWN)), seen),
+            Val::Neu(Head::Global(n), _) => match self.ev.g.get(n).map(|g| &g.kind) {
+                Some(Kind::Data { .. }) => {
+                    let Some((_, decl, args)) = self.data_type(ty) else { return Says::Something };
+                    if seen.len() >= MAX_TYPES {
+                        return Says::Something;
+                    }
+                    if let Some((_, inside)) = seen.iter().find(|(t, _)| self.ev.conv(d, t, ty)) {
+                        return if *inside { Says::Itself } else { Says::Nothing };
+                    }
+                    let at = seen.len();
+                    seen.push((ty.clone(), true));
+                    // A value that can only be made of another one of its type cannot be made.
+                    let mut made = false;
+                    for c in &decl.ctors {
+                        let (mut env, mut first) = (args.to_vec(), true);
+                        for f in &c.fields {
+                            match self.says_of(d, &self.ev.eval(&env, &f.ty), seen) {
+                                Says::Something => return Says::Something,
+                                Says::Itself => first = false,
+                                Says::Nothing => {}
+                            }
+                            env.push(vvar(UNKNOWN));
+                        }
+                        made |= first;
+                    }
+                    seen[at].1 = false;
+                    if made {
+                        Says::Nothing
+                    } else {
+                        Says::Something
+                    }
+                }
+                Some(Kind::Opaque) if self.array_type(ty).is_none() => Says::Nothing,
+                // What a function computes for an unknown may be an equation, and an axiom may be a type without values.
+                _ => Says::Something,
+            },
+            _ => Says::Something,
+        }
+    }
+
+    /// The arguments of the array type `ty`, `Bytes(n)` or `Array(T, n)`. These are the `builtin type`s with parameters (std/builtins.vow).
+    /// Each has a value when no number among them is negative and the type of the elements has one.
+    fn array_type<'a>(&self, ty: &'a V) -> Option<&'a [V]> {
+        let Val::Neu(Head::Global(n), args) = &**ty else { return None };
+        let is_const = matches!(self.ev.g.get(n)?.decl.as_deref(), Some(Decl::TypeConst(_)));
+        (is_const && !args.is_empty()).then_some(args)
     }
 
     /// `v` as it is stated in a context of `d` variables, if it is not too long.

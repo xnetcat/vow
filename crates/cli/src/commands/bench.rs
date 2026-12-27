@@ -25,6 +25,7 @@ use super::test::{capture, package_files, scratch, spawn, verdict, FAIL, PASS};
 use super::Failure;
 use crate::host::{self, Numbers, Program, Watch};
 use crate::measure::{self, Counter};
+use crate::say::{visible_name, Printer};
 use crate::{build_test, check_loaded, load, new_checker, render, Checked, Target, FIRST_USER_FILE, NO_HOST};
 
 /// The least time of a sample, so that a look at the clock is nothing beside it.
@@ -765,7 +766,7 @@ pub fn bench(argv: &[String]) -> Result<u8, Failure> {
                 match build_test(&checked, target, &format!("{}{name}\"", vow_syntax::BENCH), (PASS, FAIL), &options) {
                     Ok(bytes) => {
                         if !args.json && std::io::stderr().is_terminal() {
-                            let _ = write!(std::io::stderr(), "\r\x1b[K{name} ..\r");
+                            let _ = write!(std::io::stderr(), "\r\x1b[K{} ..\r", visible_name(&name));
                         }
                         let key = (file.clone(), name);
                         let exe = args.save.as_deref().unwrap_or(dir.path()).join(format!("b{}", rows.len()));
@@ -813,10 +814,10 @@ pub fn bench(argv: &[String]) -> Result<u8, Failure> {
         crate::say!("{}", doc.encode());
         return Ok(u8::from(!ok));
     }
-    let mut err = std::io::stderr().lock();
+    let mut err = Printer(std::io::stderr().lock());
     for (f, c, diags) in &broken {
         for d in diags {
-            let _ = err.write_all(render::human(d, &c.sources, f).as_bytes());
+            let _ = write!(err, "{}", render::human(d, &c.sources, f));
         }
         let _ = write!(err, "{f}: {} error(s), not measured\n{}", diags.len(), super::guide::more(diags));
     }

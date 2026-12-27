@@ -713,14 +713,15 @@ proc take_json(s: Shelf, ref body: Str) -> Answer() {
 }
 
 proc route(s: Shelf, own: Bool, ref q: http.Request, ref path: Str) -> Answer() {
-  if Str.eq(q.method, "GET") {
+  // Any other site could make a browser send a form here, or read the book under a name of its own.
+  if !own { answer(s, http.text(403, "This is only for the page of this server.")) }
+  else if Str.eq(q.method, "GET") {
     if Str.eq(path, "/") { show_page(s, 200, "") } else {
       let r = match site.file(s.site, path) { some(file) => content.fit(q, file), none => http.text(404, "There is nothing here.") };
       answer(s, r)
     }
   }
-  // Only from a page of this server: any other site could make a browser send a form here.
-  else if !(Str.eq(q.method, "POST") && own) { answer(s, http.text(403, "This is only for the page of this server.")) }
+  else if !Str.eq(q.method, "POST") { answer(s, http.text(405, "")) }
   else if Str.eq(path, "/") { take_form(s, q.body) }
   else if Str.eq(path, "/entries") { take_json(s, q.body) }
   else { answer(s, http.text(404, "")) }
@@ -776,7 +777,12 @@ proc main() -> i64 {
   ([`HTTP.md`](HTTP.md)).
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
   this data, the page is corrected, and what the user has typed is kept.
-- `site.is_own(w, q)` is false for a request that the page of another site made, and on a server with TLS for one of a page without. Ask it before each request that changes something.
+- `site.is_own(w, q)` is true for a request that asks for this server as `localhost`, `127.0.0.1` or `[::1]` and that no page of another site made; on a server with TLS a page
+  without is another site. Following a link from another site to a page of yours is allowed, and nothing else: no picture, script or frame of yours in a page of theirs, also not of another
+  name under your domain. The table in [`HTTP.md`](HTTP.md#pages-of-other-sites) has each case, with old browsers. Ask it before every answer that is not for everybody, also to a `GET`: a page of another site can have its own name lead to this machine. **A server that
+  others reach under a name has to give it**: `site.is_own_as(w, q, "shop.example")`, with commas between several and without ports; behind a proxy that is the name which the proxy sends.
+- `page.start` is given the text of the script that `site.page` wrote, or `""`, whatever ids the view has. A script of your own finds what `html.data(id, json)` holds with
+  `document.querySelector("script#ID")`: an element of the view, or a heading in Markdown, can have the same id.
 - The page has a `content-security-policy` that allows scripts only from files of this server.
 - The book is in a cell (`std/shared.vow`), and one request after the other uses it. The threads wait for their clients outside of that, and a connection
   on which nothing comes holds none.
@@ -870,14 +876,14 @@ host has to give it. `--small` works as above.
 - WASI cannot say in which directory the program runs: `fs.current_dir` is the error 38, and so is `fs.real_path` of a path that does not begin with `/`.
 - WASI has times of files from 1970 on. A time that seems to be before December 1901 is taken for one after the year 2262, and is the last that an `i64` can say.
 - WASI has no permissions of files: `mode` in `fs.Metadata` is 0, a file that is created has those that the host chooses, and
-  `fs.set_mode` and `fs.set_owner` are the error 38, "function not implemented".
+  `fs.set_mode`, `fs.set_owner`, `fs.copy_access` and extended attributes are the error 38, "function not implemented".
 - WASI preview 1 has neither threads nor a way to open a socket. A program that reaches one of them does not build (`E3900`).
 - wasmtime takes a status from 126 on for an error of its own and ends with another one.
 
 ## A component
 
 ```text
-type Tally : Own { mk(name: Str, n: i64) }
+type Tally : Own { mk(name: Str, n: i64) } derive (free)
 
 export fn new(name: Str) -> Tally { Tally.mk(name, 0) }
 export fn add(t: Tally, n: i64) -> Tally { match t { mk(name, m) => Tally.mk(name, m + n) } }
@@ -915,7 +921,12 @@ world tally {
 
 - Without a linear type among the exports there is no interface, and the world exports the functions: `wasmtime run --invoke 'add(1, 2)' prog.wasm`.
 - WIT has small letters and `-`: `half.of` and `halfOf` are `half-of`. Two names that become one are `E3900`, also those of an `extern proc` and its host.
-- A host that drops a resource without giving it to a function that takes it leaks its memory, as with `loadVow`. Export a function that ends it.
+- A resource has a destructor. When a host drops a value that it owns, the value is freed as `?` would do it ([`LANGUAGE.md`](LANGUAGE.md#69-passing-a-failure-on)):
+  with `T.free`, `Bytes.drop`, `vec.free_all` and the like. A value that an export takes (`t: Tally`) belongs to the program, and the destructor does not free it.
+  Dropping a `borrow<t>` frees nothing. A host must not drop a value while a call that borrows it is running, for instance in an import that the call
+  uses: the canonical ABI forbids it, but jco 1.44.0 lets it happen, and the call then reads freed memory.
+- A type of an export that nothing frees is `E3900`, because its host may drop a value at any time. Write `derive (free)` at the type, or a `T.free` of your
+  own, which may be a `proc` and call the host.
 - A `Str` that is not UTF-8 ends the component when it is a result.
 - An export tests its conditions (`where`), which stand above it in the `.wit` file, and traps if one is false. One that cannot be tested is `E4048`.
 - The exports may use hash maps, whose secret is from `wasi:random`. Streams, files, clocks and threads are `E3900`, and so are more than 16 parameters

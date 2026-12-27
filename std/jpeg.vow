@@ -1381,12 +1381,14 @@ fn jpeg.all_low(ref low: Array(i64, 256), i: i64, end: i64, x: i64) -> Bool decr
   if i < end { 0 <= i && i < 256 && low[i] == x && jpeg.all_low(low, i + 1, end, x) } else { true }
 }
 
-// Whether a scan with one more bit of numbers finds them as it says, in the components `here`.
+// Whether a scan finds the numbers as it says, in the components `here`: with one more bit of them the bits above it, and otherwise nothing. So no
+// number comes twice, and the number of scans has an end.
 fn jpeg.follows(ref p: jpeg.Past, ref c: jpeg.Scan, here: i64, k: i64) -> Bool
   where 0 <= k decreases 4 - k {
-  if c.again && k < 4 {
+  if k < 4 {
     let not = i64.and(here, i64.shl(1, k)) == 0;
-    (not || jpeg.all_low(p.low, 64 * k + c.from, 64 * k + c.end + 1, c.low + 1))
+    let before = if c.again { c.low + 1 } else { -1 };
+    (not || jpeg.all_low(p.low, 64 * k + c.from, 64 * k + c.end + 1, before))
       && jpeg.follows(p, c, here, k + 1)
   } else {
     true

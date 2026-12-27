@@ -41,7 +41,7 @@ type sqlite.Said : Own { said(st: sqlite.State, a: sql.Answer) }
 
 proc sqlite.state_of(p: sqlite.Pager) -> sqlite.State {
   let w = sqlite.Work.work(
-    shared.new(p), shared.new(vec.new(sqlite.Known)), vec.new(), sqlite.Facts.facts(0, 0, 0)
+    shared.new(p), shared.new(sqlite.new_memo()), vec.new(), sqlite.Facts.facts(0, 0, 0)
   );
   sqlite.State.state(w, vec.new(), vec.new(), map.new(), 0, vec.new(), true, false, vec.new())
 }
@@ -50,7 +50,7 @@ proc sqlite.close_state(st: sqlite.State) {
   let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
   let work(db, known, args, facts) = w;
   shared.drop(db, sqlite.close_pager);
-  shared.drop(known, proc(v) => vec.free_all(v, sqlite.free_known));
+  shared.drop(known, proc(m) => sqlite.free_memo(m));
   sqlite.free_values(args);
   vec.drain(schema, sqlite.Schema.free);
   vec.drain(kept, sqlite.Kept.free);
@@ -140,6 +140,7 @@ proc sqlite.start(ref st: sqlite.State, write: Bool) {
     } else {
       p
     };
+    let p = if write { sqlite.need(p, 1) } else { p };
     let p = if write && sqlite.ok(p) && 0 != sqlite.peek(p, 1, 52) {
       sqlite.fail(p, sql.Kind.unsupported, "a database with `auto_vacuum` can only be read")
     } else {
@@ -410,7 +411,7 @@ proc sqlite.set_mode(st: sqlite.State, wal: Bool) -> sqlite.State {
     st, proc(p) => if sqlite.ok(p) && p.m.walled != wal {
       let p = sqlite.checkpoint(p);
       // This change goes through the journal, whatever the mode was, so that the head of the file itself says it.
-      let p = p with { m = p.m with { walled = false } };
+      let p = sqlite.need(p with { m = p.m with { walled = false } }, 1);
       let old = sqlite.peek(p, 1, 16);
       sqlite.poke(p, 1, 16, i64.or(i64.and(old, 4294901760), if wal { 514 } else { 257 }))
     } else {
@@ -500,7 +501,7 @@ proc sqlite.kind_text(ref kind: Str) -> Str {
 
 // The rows of `pragma table_info`.
 proc sqlite.table_cells(ref x: sqlite.Rel) -> vec.Vec(sql.Value) {
-  let parsed(p, t) = sqlite.parse(x.text);
+  let parsed(p, t) = sqlite.parse(x.text, false);
   sqlite.free_parser(p);
   let out = match t {
     create_table(name, table, maybe, words, select) => {
@@ -955,6 +956,18 @@ fn sqlite.is_plain_statement(ref x: sqlite.Statement) -> Bool {
   }
 }
 
+// A zero ends the text of a statement for the C library. In the text of a table it would end that, and no program could open the file.
+fn sqlite.without_zero(p: sqlite.Parser, ref words: Str) -> sqlite.Parser {
+  match text.find_byte(words, 0, 0) {
+    none => p,
+    some(at) => if sqlite.good(p) {
+      sqlite.complain(p, "the text of a query has a zero in it") with { at = at }
+    } else {
+      p
+    },
+  }
+}
+
 // Runs one statement. `keep`: its plan is remembered.
 proc sqlite.answer_query(
   st: sqlite.State, words: Str, args: vec.Vec(sql.Value), keep: Bool
@@ -964,8 +977,8 @@ proc sqlite.answer_query(
   let asked = if 0 <= i {
     vec.new(sqlite.Asking)
   } else {
-    let parsed(p, x) = sqlite.parse(words);
-    vec.push(vec.new(sqlite.Asking), sqlite.Asking.asking(p, x))
+    let parsed(p, x) = sqlite.parse(words, true);
+    vec.push(vec.new(sqlite.Asking), sqlite.Asking.asking(sqlite.without_zero(p, words), x))
   };
   let bad = vec.fold(asked, -1, fn(n, ref a) => if sqlite.good(a.p) { n } else { a.p.at });
   let plain = vec.fold(asked, false, fn(b, ref a) => sqlite.is_plain_statement(a.x));
@@ -1025,7 +1038,7 @@ proc sqlite.answer_query(
       let asked = if 0 < vec.len(asked) {
         asked
       } else {
-        let parsed(p, x) = sqlite.parse(words);
+        let parsed(p, x) = sqlite.parse(words, true);
         vec.push(asked, sqlite.Asking.asking(p, x))
       };
       if 0 < vec.len(asked) {

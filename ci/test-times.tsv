@@ -6,10 +6,11 @@ vow-cli:test:e2e	334
 vow-syntax:test:robust	291
 vow-cli:test:db	230
 vow-cli:lib:vow_cli	229
+vow-cli:test:stdlib	195
 vow-backend:test:par	174
-vow-cli:test:stdlib	170
 vow-cli:test:parallel	150
 vow-cli:test:crypto	136
+vow-cli:test:sqlite	120
 vow-lower:test:strangers	127
 vow-cli:test:wasm_threads	145
 vow-cli:test:validate	150
@@ -22,6 +23,7 @@ vow-cli:test:properties	104
 vow-cli:test:light	103
 vow-backend:test:random	102
 vow-lsp:test:engine	100
+vow-cli:test:work	130
 vow-cli:test:lsp	96
 vow-cli:test:term	90
 vow-lower:test:chan	90
@@ -37,7 +39,7 @@ vow-cli:test:again	80
 vow-cli:test:short	67
 vow-backend:test:simd	61
 vow-cli:test:fmt	61
-vow-cli:test:apps	400
+vow-cli:test:apps	480
 vow-recheck:test:agreement	33
 vow-recheck:test:fuzz	15
 vow-cli:test:tools	10
@@ -81,6 +83,7 @@ vow-arith:test:compare	23
 vow-cli:test:rename	22
 vow-arith:test:sound	21
 vow-cli:test:test_runner	20
+vow-cli:test:strange	20
 vow-cli:test:profile	20
 vow-backend:test:addresses	19
 vow-backend:test:vectors	18
@@ -128,6 +131,7 @@ vow-recheck:test:groups	7
 vow-recheck:test:instances	7
 vow-arith:test:robust	6
 vow-cli:test:derive	6
+vow-cli:test:first_check	6
 vow-cli:test:web	11
 vow-cli:test:wasi	11
 vow-lower:test:bytes	6
@@ -139,6 +143,7 @@ vow-cache:test:memory	5
 vow-cache:test:timing	5
 vow-cli:test:services	5
 vow-cli:test:surface	5
+vow-arith:test:asked	5
 vow-cli:test:threads	5
 vow-kernel:test:deep	5
 vow-linear:test:random	5
@@ -152,3 +157,4 @@ vow-cli:test:key	30
 vow-cli:test:sql_check	60
 vow-recheck:test:computed	12
 vow-recheck:test:constants	15
+vow-cli:test:component	14

@@ -67,6 +67,13 @@ fn vtoml_changes_files() {
     let path = format!("a{}", ".0".repeat(150));
     let (out, _, status) = say(&["set", "-", &path, "[1]"], &deep);
     assert_eq!((out.contains("[1]"), status), (true, Some(0)));
+    // What is no regular file has no text to change, and nobody waits for one that writes into a pipe.
+    assert!(Command::new("mkfifo").arg(files.join("pipe")).status().expect("mkfifo").success());
+    for args in [&["set", "pipe", "a", "2"][..], &["del", "pipe", "a"], &["fmt", "pipe"]] {
+        let out = run_cmd(Command::new(&exe).args(args).current_dir(&files), Duration::from_secs(60));
+        assert_eq!((out.stdout.as_str(), out.stderr.as_str()), ("", "vtoml: pipe: not a regular file\n"), "{args:?}");
+        assert_ne!(out.status, Some(0), "{args:?}");
+    }
     if cfg!(target_os = "linux") {
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("a device");
         let out =
