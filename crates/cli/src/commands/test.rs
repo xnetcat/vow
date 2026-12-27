@@ -44,6 +44,7 @@ struct Args {
     no_cache: bool,
     no_recheck: bool,
     no_opt: bool,
+    no_validate: bool,
     cases: u64,
     seed: u64,
     shrink: u64,
@@ -91,6 +92,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
         no_cache: false,
         no_recheck: false,
         no_opt: false,
+        no_validate: false,
         cases: property::DEFAULT_CASES,
         seed: 0,
         shrink: property::DEFAULT_SHRINK,
@@ -116,6 +118,7 @@ fn parse(argv: &[String]) -> Result<Args, Failure> {
             "--no-cache" => a.no_cache = true,
             "--no-recheck" => a.no_recheck = true,
             "--no-opt" => a.no_opt = true,
+            "--no-validate" => a.no_validate = true,
             "--rerun" => a.rerun = true,
             "--filter" => a.filter = Some(value(&mut it, arg)?),
             "--exact" => a.exact = true,
@@ -447,7 +450,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
     let _numbers = host::Numbers::hold().map_err(|e| Failure::Io(format!("cannot open /dev/null: {e}")))?;
     let scratch = scratch()?;
     let most_memory = (!host::LIMITS_MEMORY).then_some(args.memory.saturating_mul(1 << 20));
-    let options = vow_backend::Options { optimize: !args.no_opt, most_memory, ..Default::default() };
+    let options = vow_backend::Options { optimize: !args.no_opt, validate: !args.no_validate, most_memory, ..Default::default() };
     let store = (!args.no_cache && args.replay.is_none()).then(|| Store::open(&cache_dir())).flatten();
     let mut jobs = Vec::new();
     // The files as `Store::ran` names them.
@@ -777,6 +780,9 @@ fn again(args: &Args, file: &str, name: &str, f: &property::Failed) -> String {
     }
     if args.no_opt {
         line.push_str(" --no-opt");
+    }
+    if args.no_validate {
+        line.push_str(" --no-validate");
     }
     line
 }
