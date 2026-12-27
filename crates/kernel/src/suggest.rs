@@ -566,6 +566,7 @@ impl Checker<'_> {
             ret: s.goal.clone(),
             body: crate::build::auto(span),
             export: false,
+            compile: false,
             constant: false,
             member: None,
             decreases: None,

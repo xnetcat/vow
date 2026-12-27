@@ -10,6 +10,7 @@
 use crate::diag::Span;
 use crate::foreign::Foreign;
 use crate::term::{Mult, Name, TermRef};
+use crate::Term;
 use std::rc::Rc;
 
 #[derive(Clone, Debug)]
@@ -144,6 +145,8 @@ pub struct FnDecl {
     pub body: TermRef,
     /// `export`: callable by the host (LANGUAGE.md 9.4).
     pub export: bool,
+    /// `compile`: a lemma `Eq(T, f(x), g(x))` after which compiled programs call `g` where `f` is called (LANGUAGE.md 5.15).
+    pub compile: bool,
     /// `const`: no parameters, total, and the value belongs to the program, so that a linear one
     /// is only lent (LANGUAGE.md 3.7).
     pub constant: bool,
@@ -176,6 +179,26 @@ pub struct RecDecl {
 }
 
 impl FnDecl {
+    /// The `f` and `g` of a statement `Eq(T, f(x, ..), g(x, ..))` about functions of all of its parameters, in their order.
+    pub fn replaces(&self) -> Option<(Name, Name)> {
+        let Term::Eq { lhs, rhs, .. } = &*self.ret else { return None };
+        let called = |t: &TermRef| -> Option<Name> {
+            let mut head = t;
+            for i in 0..self.params.len() {
+                let Term::App { fun, arg, .. } = &**head else { return None };
+                if !matches!(&**arg, Term::Var { idx, .. } if *idx as usize == i) {
+                    return None;
+                }
+                head = fun;
+            }
+            match &**head {
+                Term::Global { name, .. } => Some(name.clone()),
+                _ => None,
+            }
+        };
+        Some((called(lhs)?, called(rhs)?))
+    }
+
     /// Whether the kernel declares `NAME.unfold` beside it.
     pub fn has_unfold(&self) -> bool {
         self.kind == FnKind::Total && self.decreases.is_some()

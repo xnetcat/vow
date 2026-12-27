@@ -91,6 +91,8 @@ fn start(tokens: &[Token], i: usize) -> Option<(Kind, usize)> {
         // A keyword without the rest is a declaration that is being written.
         Tok::Export | Tok::Extern | Tok::Builtin => Some(kind(i + 1).map_or((Kind::Fn, i), |k| (k, i + 1))),
         Tok::Type | Tok::Axiom => kind(i).map(|k| (k, i)),
+        // `compile fn`
+        Tok::Ident(ref w) if w == "compile" && tokens.get(i + 1).map(|t| &t.tok) == Some(&Tok::Fn) => Some((Kind::Fn, i + 1)),
         // These can be names elsewhere, but not before another one.
         Tok::Ident(ref w)
             if ["service", "interface", "instance"].contains(&w.as_str())

@@ -72,6 +72,7 @@ fn call(b: &ExternDecl, ret: &TermRef, extra: Option<(usize, TermRef)>) -> Decl 
         lends: None,
         body: app(gl(&b.name), &args),
         export: false,
+        compile: false,
         constant: false,
         member: None,
         ends: vow_core::Ends::Unsaid,

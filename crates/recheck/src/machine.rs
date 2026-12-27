@@ -85,6 +85,13 @@ impl Drop for Guard {
 
 type Equals = HashMap<(*const Term, *const Term), (TermRef, TermRef), Fast>;
 
+/// What the comparison of two terms comes to.
+enum Same {
+    Is(bool),
+    /// They are equal if these two are, and unequal if these are.
+    If(TermRef, TermRef),
+}
+
 /// What one substitution made of the parts of a term, by node and how many binders are around it.
 type Made = RefCell<HashMap<(*const Term, u32), TermRef, Fast>>;
 
@@ -1094,60 +1101,73 @@ impl<'g> Machine<'g> {
     /// The same within one comparison. A pair that is not equal is kept until it is over: where two calls have unequal arguments, their
     /// bodies are compared after them, and those have the arguments in them again. The variables that `under` adds have no
     /// definition, so in one comparison the number of variables in scope says which scope it is.
+    ///
+    /// Two calls whose other arguments are equal are equal if their last ones are. Those are compared here and not one level deeper, so a
+    /// number like `succ(succ(..))` or a list takes no stack for its length.
     fn conv_in(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         let _g = self.enter()?;
-        if self.syn_eq(a, b)? {
-            return Ok(true);
+        let (mut a, mut b) = (a.clone(), b.clone());
+        // The pairs whose answer is that for the one that is compared now.
+        let mut before = Vec::new();
+        let equal = loop {
+            if self.syn_eq(&a, &b)? {
+                break true;
+            }
+            if self.used_since(self.conv_from.get()) > FEW_PAIRS && matches!(&*a, Term::App { .. }) {
+                let key = (Rc::as_ptr(&a), Rc::as_ptr(&b), ctx.len());
+                if self.unequal.borrow().contains_key(&key) {
+                    break false;
+                }
+                before.push((key, (a.clone(), b.clone())));
+            }
+            match self.conv_parts(ctx, &a, &b)? {
+                Same::Is(answer) => break answer,
+                Same::If(x, y) => (a, b) = (x, y),
+            }
+        };
+        if !equal {
+            self.unequal.borrow_mut().extend(before);
         }
-        let key = (Rc::as_ptr(a), Rc::as_ptr(b), ctx.len());
-        let many = self.used_since(self.conv_from.get()) > FEW_PAIRS;
-        if many && self.unequal.borrow().contains_key(&key) {
-            return Ok(false);
-        }
-        let r = self.conv_parts(ctx, a, b)?;
-        if !r && many && matches!(&**a, Term::App { .. }) {
-            self.unequal.borrow_mut().insert(key, (a.clone(), b.clone()));
-        }
-        Ok(r)
+        Ok(equal)
     }
 
-    /// Two terms as deep as a long list go through this once for each level, and a page has little stack. So this is one with `conv_in`,
-    /// and what most levels do not need is a function of its own.
+    /// Compares two terms that are not the same as they stand. It is one function with `conv_in`: terms that are deep in another argument than
+    /// the last one take the stack of both for each level, and a page has little of it.
     #[inline(always)]
-    fn conv_parts(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+    fn conv_parts(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<Same> {
         if self.same_call(ctx, a, b, true)? {
-            return Ok(true);
+            return Ok(Same::Is(true));
         }
         let (was_a, was_b) = (a, b);
         let a = self.whnf(ctx, a)?;
         let b = self.whnf(ctx, b)?;
         if self.syn_eq(&a, &b)? {
-            return Ok(true);
+            return Ok(Same::Is(true));
         }
         if is_match(&a) && is_match(&b) && self.same_call(ctx, was_a, was_b, false)? {
-            return Ok(true);
+            return Ok(Same::Is(true));
         }
         let v0 = var(0);
         match (&*a, &*b) {
             (Term::Lam { body: b1, .. }, Term::Lam { body: b2, .. }) => {
-                return self.conv_below(ctx, b1, b2);
+                return self.conv_below(ctx, b1, b2).map(Same::Is);
             }
             (Term::Lam { body, .. }, _) => {
                 let other = app(self.shift(&b, 1)?, v0);
-                return self.conv_below(ctx, body, &other);
+                return self.conv_below(ctx, body, &other).map(Same::Is);
             }
             (_, Term::Lam { body, .. }) => {
                 let other = app(self.shift(&a, 1)?, v0);
-                return self.conv_below(ctx, &other, body);
+                return self.conv_below(ctx, &other, body).map(Same::Is);
             }
             _ => {}
         }
         if self.partial_fn(&a) || self.partial_fn(&b) {
             let x = app(self.shift(&a, 1)?, v0.clone());
             let y = app(self.shift(&b, 1)?, v0);
-            return self.conv_below(ctx, &x, &y);
+            return self.conv_below(ctx, &x, &y).map(Same::Is);
         }
-        Ok(match (&*a, &*b) {
+        Ok(Same::Is(match (&*a, &*b) {
             (Term::Type { level: i, .. }, Term::Type { level: j, .. }) => i == j,
             (Term::Own { .. }, Term::Own { .. }) | (Term::Auto { .. }, Term::Auto { .. }) => true,
             (Term::Int { value: i, .. }, Term::Int { value: j, .. }) => i == j,
@@ -1169,20 +1189,24 @@ impl<'g> Machine<'g> {
                 Term::App { .. } | Term::Var { .. } | Term::Global { .. } | Term::Match { .. } | Term::EqElim { .. } | Term::Field { .. },
                 _,
             ) => {
-                let (h1, s1) = spine(&a);
-                let (h2, s2) = spine(&b);
+                let (h1, mut s1) = spine(&a);
+                let (h2, mut s2) = spine(&b);
                 if s1.len() != s2.len() || !self.conv_head(ctx, &h1, &h2)? {
-                    return Ok(false);
+                    return Ok(Same::Is(false));
                 }
+                let last = s1.pop().zip(s2.pop());
                 for (x, y) in s1.iter().zip(&s2) {
                     if !self.conv_in(ctx, x, y)? {
-                        return Ok(false);
+                        return Ok(Same::Is(false));
                     }
                 }
-                true
+                match last {
+                    Some((x, y)) => return Ok(Same::If(x, y)),
+                    None => true,
+                }
             }
             _ => false,
-        })
+        }))
     }
 
     /// Whether `a` and `b` are equal below one more binder.

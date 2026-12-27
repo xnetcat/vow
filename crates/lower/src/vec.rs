@@ -63,7 +63,7 @@ impl Lowerer<'_> {
             let at = |i: usize| v[i].clone();
             Ok(match name {
                 VEC_NEW => rt::int(rt::EMPTY_STR),
-                VEC_LEN => rt::prim(PrimOp::Load64, v),
+                VEC_LEN => rt::prim(PrimOp::LoadLen, v),
                 VEC_AT => l.fns.vec_load(&l.types, elem, at(0), at(1)),
                 VEC_SET => {
                     let st = l.fns.vec_store(&l.types, elem, at(0), at(1), at(2));

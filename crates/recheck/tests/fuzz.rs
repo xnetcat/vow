@@ -736,6 +736,7 @@ fn a_type_where_one_that_is_owned_was_asked_for() {
                 ret: mk(ret),
                 body: mk(Term::Global { name: body.into(), span: Span::NONE }),
                 export: false,
+                compile: false,
                 constant: false,
                 lends: None,
                 decreases: None,
