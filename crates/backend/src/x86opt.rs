@@ -1656,7 +1656,10 @@ impl Gen<'_> {
         let first = self.a.code.len();
         i.into_iter().for_each(|i| self.inst(i, number));
         #[cfg(debug_assertions)]
-        if self.a.last >= first && self.a.last < self.a.code.len() && crate::faults::here(crate::faults::Fault::Last) {
+        if (first + 1..self.a.code.len()).contains(&self.a.last)
+            && i.is_some_and(crate::faults::of_one_value)
+            && crate::faults::here(crate::faults::Fault::Last)
+        {
             let last = self.a.last;
             self.a.code[last..].fill(0x90);
             self.a.marks.retain(|(at, m)| *at < last || !matches!(m, Mark::Pool(..)));

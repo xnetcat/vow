@@ -722,7 +722,7 @@ impl Gen<'_> {
         let first = self.a.words();
         i.into_iter().for_each(|i| self.inst(i));
         #[cfg(debug_assertions)]
-        if self.a.words() > first && crate::faults::here(crate::faults::Fault::Last) {
+        if self.a.words() > first + 1 && i.is_some_and(crate::faults::of_one_value) && crate::faults::here(crate::faults::Fault::Last) {
             self.a.forget_last();
         }
     }

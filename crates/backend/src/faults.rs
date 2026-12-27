@@ -84,7 +84,8 @@ pub enum Fault {
     Limit,
     /// An address that is only computed is 8 bytes further.
     Reach,
-    /// The last instruction of the machine in the code of one is missing, whatever its result was before that.
+    /// The last instruction of the machine in the code of one is missing, though those before it have read all operands: the
+    /// multiplication of `x * x` behind the move, or the count behind the turned bits.
     Last,
     /// Two bytes of a word that a condition gave are taken, of which only one is written. On x86-64.
     Part,
@@ -312,6 +313,15 @@ pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
         }
     }
     Some(i)
+}
+
+/// Whether the first step of the code of `i` reads all that it is made of: one value, once or twice.
+pub(crate) fn of_one_value(i: &Inst) -> bool {
+    let all = crate::told::operands(i, Some);
+    let one = all.iter().all(|o| matches!((o, all.first()), (Some(Op::V(a)), Some(Some(Op::V(b)))) if a == b));
+    let computes =
+        matches!(i, Inst::Bin { .. } | Inst::FBin { .. } | Inst::FUn { .. } | Inst::Ctz { .. } | Inst::Conv { .. } | Inst::Arm { .. });
+    computes && one && i.dst().is_some()
 }
 
 /// The address of the message for a sum that does not fit. `None`: nothing tests whether it does.

@@ -186,9 +186,6 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
         Fault::Address,
         Fault::Scale,
         Fault::Condition,
-        // The bit count, the multiplication, the mask: what the instruction is for, though the steps before it have read
-        // all of its operands.
-        Fault::Last,
         // x86-64 has no instruction that moves two words.
         Fault::Pair,
         // And ARM64 has no number for a byte that leaves the rest of a register as it was.
@@ -205,6 +202,41 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
         })
         .collect();
     finds(&programs, 3, &all, 15);
+}
+
+/// The last step is missing, and the ones before it have read all operands: the bit count, the multiplication of a number
+/// with itself, the mask for the sign of a float.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_a_last_step_that_is_missing() {
+    use vow_backend::faults::Fault;
+    use vow_backend::Target::{Arm64Linux, X86_64Linux, X86_64Windows};
+    const LAST: &str = r#"proc size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }
+fn bits(n: i64) -> i64 { i64.ctz(n) *% 100 +% i64.ctz(n +% 8) *% 10 +% i64.ctz(n *% 40) +% n }
+fn squares(n: i64) -> i64 { let a = n +% 1; let b = a *% a; let c = b *% b; a +% b *% 3 +% c *% 5 +% n }
+fn signs(x: f64) -> f64 {
+  let a = f64.neg(x);
+  let b = f64.abs(a -. 3.0);
+  let c = f64.neg(b *. 0.5);
+  a *. 2.0 +. b *. 3.0 +. c *. 5.0 +. x
+}
+fn powers(x: f64) -> f64 { let a = x *. x; let b = a *. a; let c = b +. b; x +. a *. 3.0 +. b *. 5.0 +. c *. 7.0 }
+proc main() {
+  let n = size("xxxxxxxxxxx");
+  let turns = loop (i: i64 = 0, s: i64 = 0) -> i64 {
+    if i < n { continue(i + 1, s *% 3 +% bits(i +% s) +% squares(i -% s)) } else { break(s) }
+  };
+  print_line(turns);
+  print_line(f64.to_i64(signs(f64.from_i64(n)) *. 8.0));
+  print_line(f64.to_i64(powers(f64.from_i64(n)) *. 8.0));
+}
+"#;
+    let dir = TempDir::new("last");
+    let path = dir.path("last.vow");
+    std::fs::write(&path, LAST).expect("write");
+    // ARM64 does the most of this in one step: only the bit count takes two.
+    finds(std::slice::from_ref(&path), 12, &[(Fault::Last, Arm64Linux)], 2);
+    finds(&[path], 12, &[X86_64Linux, X86_64Windows].map(|t| (Fault::Last, t)), 5);
 }
 
 /// The jump to the code for processors with AVX2: the wrong way round, or not there.
