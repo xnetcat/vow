@@ -1346,7 +1346,10 @@ rec {
     let low = sqlite.lower(name);
     Str.drop(name);
     let bad = t.kind == 1
-      && (sqlite.is_reserved(s, t) || sqlite.is_token(s, t, "nothing") || sqlite.is_clock(s, t));
+      && (
+        sqlite.is_reserved(s, t) || sqlite.is_token(s, t, "nothing")
+          || sqlite.is_token(s, t, "raise") || sqlite.is_clock(s, t)
+      );
     let p = sqlite.skip(sqlite.deny_word(p, bad), 2);
     let star = sqlite.at(s, p, "*");
     let distinct = sqlite.at(s, p, "distinct");
