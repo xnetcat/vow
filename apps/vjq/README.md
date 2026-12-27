@@ -57,7 +57,7 @@ changed where it stands when nothing else can see it, and names in a large objec
 
 ## Speed
 
-`python3 apps/bench.py vjq` makes 30 MB of JSON, records with 20 members, and measures: the median time of 3 runs, taken in turns on a machine with 8 processors
+Measured on 26 December 2026. `python3 apps/bench.py vjq` makes 30 MB of JSON, records with 20 members, and measures: the median time of 3 runs, taken in turns on a machine with 8 processors
 that was also busy with other work, the instructions without those of the kernel, and the most memory. `lines` has a record on each line, `list` has all in one
 array. The output was the same bytes in every row. jq uses one processor; vjq uses all of them for `lines`, except in the row with `inputs`.
 

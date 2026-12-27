@@ -59,7 +59,7 @@ proc main() {                               // or `proc main() -> i64`, for anot
 | `loop (i: i64 = 0) -> i64 { if i < n { continue(i + 1) } else { break(i) } }` | `while i < n { }` | there is no `while`. Prefer `for i in 0..n { .. }` to count and `for x in v { .. }` for elements |
 | `if n < 0 { 0 } else { n }` | `if n < 0 { return 0; } n` | the last expression is the value; there is no `return` |
 | `i64.div(n, 2) + i64.rem(n, 2)` | `n / 2 + n % 2` | both cut toward zero: -19 by 10 is -1, the rest -9. The divisor is proved not to be 0 |
-| `s == "a"` | `s == 'a'` | `==` is for two values of one type: `i64`, `Bool`, `Str`, or yours with `derive (eq)`; `'a'` is a number |
+| `s == "a"` | `s == 'a'` | `==` is for two values of one type: `i64`, `Bool`, `Str`, or yours with `derive (eq)` or `std.Equal`; `'a'` is a number |
 | `if b { 1 } else { 0 }` | `if b == 1 { 1 } else { 0 }` | a truth value is no number; `!b` is "not" |
 | `x *. 2.0 <. 1.0` | `x * 2.0 < 1.0` | operators on `f64` end with a dot |
 | `Str.len(s)` | `s.len()` | no methods |
@@ -95,11 +95,12 @@ A name that is used in a type is a parameter itself, which calls leave out: `fn 
 
 ## Types and operators
 
-`i64` is the only whole number. A result of `+` `-` `*` that does not fit **stops the program**; `+%` `-%` `*%` wrap, and so does `+` in a condition. The others are `f64`, `Bool`, `Unit`, `Str` (owned bytes), `Array(T, n)`, `Bytes(n)`,
+Arithmetic is on `i64`: a result of `+` `-` `*` that does not fit **stops the program**; `+%` `-%` `*%` wrap, and so does `+` in a condition. `u8` to `i32` and `usize` are ranges of it (`std/u8.vow`: `u8.check`, `u8.wrap`); `u64` and `i128` have functions and no operators (`u64.lt`, `i128.mul_div`). The others are `f64`, `Bool`, `Unit`, `Str` (owned bytes), `Array(T, n)`, `Bytes(n)`,
 your own types, `vec.Vec(T)` and the other containers.
 
 Operators from the loosest: `||`, `&&`, comparisons (`a < b < c` is an error), `+ -`, `*`, `!a -a`. For `f64` they are `+. -. *. /. <. <=. ==.` and so on.
 
+- For your own types: `instance std.Ord(D) by derive` gives `<=`, `instance std.Add(D) { fn add(a, b) { .. } }` gives `+` (also `std.Equal`, `std.Sub`, `std.Mul`, `std.Show`); `fn f(..) where T: std.Ord` compares a `T` ([`LANGUAGE.md`](LANGUAGE.md#514-interfaces-and-instances)).
 - Numbers: `std.min(a, b)`, `std.max(a, b)`, `std.abs(n)`. Bits: `i64.and(a, b)`, `i64.or`, `i64.xor`, `i64.shl`, `i64.shr_u`, `i64.shr_s`. `vow guide i64` has them all.
 - `'a'` is the number 97, so `s[i] == 'a'` compares a byte. `n in 1..=12` and `c in 'a'..='z'` test a range, `c in "+-*/"` one of several bytes.
 - Floats: `1.0`, `2.5e-3`; `f64.from_i64(n)`, `f64.to_i64(x)`, `f64.sqrt(x)`; `float.parse` and `float.to_fixed` are in `std/float.vow`, `math.sin` in `std/math.vow`.
@@ -649,7 +650,7 @@ is `std/site.vow`. All of it is in [`WEB.md`](WEB.md).
 - **`std/task.vow`** has many calls that wait: `task.all(n, limit, proc(i) => ..)` gives the results in order, and there are `task.race`, `task.retry` and `task.each`. A `task.Stop`
   ends waits: `task.new_for(ns)`, lent to `task.sleep`, `task.recv`, `net.dial_until`, `http.fetch_until`, and freed with `task.drop`.
 
-Deadlock is possible: never use a cell inside of a `shared.use` of the same cell, and take several in one order. `vow test FILE --schedules 1000` tries many orders of the threads.
+Deadlock is possible: never use a cell inside of a `shared.use` of the same cell, and take several in one order. `std/order.vow` has pools, pipelines, servers and locks that cannot (`order.pool`, `order.serve`, `order.run`). `vow test FILE --schedules 1000` tries many orders of the threads.
 
 ```vow
 import "std/shared.vow";
@@ -830,6 +831,7 @@ type json.As(T: Own) : Own { ok(value: T), error(why: Str) }
 | `net`, `http`, `tls`, `html`, `ui`, `site`, `work` | the network and pages |
 | `chan`, `shared`, `par`, `task` | threads |
 | `args` (command lines with `--help`), `log` | programs |
+| `sqlite`, `postgres`, `redis`, `kv`, `query` | databases; a query of `query` that does not fit the schema does not compile |
 | `gen`, `fake`, `fake_http`, `model` | tests; `model` goes through every state of a protocol |
 
 [`LIBRARY.md`](LIBRARY.md) has an example of each, [`COOKBOOK.md`](COOKBOOK.md) thirty whole programs.
@@ -837,7 +839,7 @@ type json.As(T: Own) : Own { ok(value: T), error(why: Str) }
 ## Diagnostics and what to change
 
 The first error counts; later ones often follow from it. When its message is not enough, `vow guide CODE` has a program with that error and its repair: for E0100, E0102, E1001, E1010,
-E2001, E2002, E2011, E2012, E2014, E2035, E2037, E2050, E2070 and E2501 to E2509. The others that come up:
+E2001, E2002, E2011, E2012, E2014, E2035, E2037, E2050, E2070, E2501 to E2506, E2508 to E2510 and E2553. The others that come up:
 
 | Code | What happened | Change |
 |---|---|---|
@@ -854,7 +856,7 @@ E2001, E2002, E2011, E2012, E2014, E2035, E2037, E2050, E2070 and E2501 to E2509
 ## What Vow cannot do
 
 - **Not caught:** a condition whose sum wraps (`start + nights <= 365` holds for the largest `start`: bound each number first), a loop or `proc` that never ends, recursion that is too deep (the program stops with `stack overflow`), deadlock.
-- **Not there:** assignment, exceptions, `return`, tuples, overloading, methods, two `fn`s that call each other, unsigned numbers.
+- **Not there:** assignment, exceptions, `return`, tuples, two functions with one name, methods.
 - **Strings** are bytes. Keys of hash maps are `Str` or `i64`; `std/ordmap.vow` takes any.
-- **Targets:** Linux and macOS, each on x86-64 and ARM64, and WebAssembly. Sockets and `extern "C"` only natively, `extern` without `"C"` only in WebAssembly.
+- **Targets:** Linux and macOS, each on x86-64 and ARM64, Windows on x86-64, and WebAssembly. Sockets and `extern "C"` only natively, `extern` without `"C"` only in WebAssembly.
 - **TLS** is 1.3 only, and nobody outside has audited its cryptography.

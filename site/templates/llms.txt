@@ -1,13 +1,13 @@
 # Vow
 
-> A small programming language. Before a program runs, the compiler proves that no index is out of bounds, nothing is divided by zero, no memory is used after it was freed, and what has to be freed is used up exactly once. One program, `vow`, checks, runs, tests and builds for Linux, macOS, WebAssembly and web pages.
+> A small programming language. Before a program runs, the compiler proves that no index is out of bounds, nothing is divided by zero, no memory is used after it was freed, and what has to be freed is used up exactly once. One program, `vow`, checks, runs, tests and builds for Linux, macOS, Windows, WebAssembly and web pages.
 
-Vow is young: nobody outside of the project has audited it, and there is no package registry. It looks like Rust, but there is no assignment, `while`, `return`, method or trait. `for i in 0..n { .. }` and `for x in v { .. }` are only for a `proc`; what changes from round to round stands after `with`. Do not guess the syntax.
+Vow is young: nobody outside of the project has audited it, and there is no package registry. It looks like Rust, but there is no assignment, `while`, `return` or method. What Rust calls a trait is an `interface`. `for i in 0..n { .. }` and `for x in v { .. }` are only for a `proc`; what changes from round to round stands after `with`. Do not guess the syntax.
 
 ## Set up and work
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh   # ~/.local/bin/vow; Linux, macOS
+curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh   # ~/.local/bin/vow; Linux, macOS. Windows: install.ps1
 vow new NAME    # a package, with the rules in AGENTS.md
 vow guide       # the guide for this version; begin with `vow guide instead library`
 ```

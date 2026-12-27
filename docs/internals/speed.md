@@ -2,7 +2,7 @@
 
 This part made the sort, the maps, the text functions, the allocator and the scalar code of the
 optimiser faster, by measurement. It says what a program can count on, what the numbers are,
-and what was tried and left out. [`../LIBRARY.md`](../LIBRARY.md) and [`../IO.md`](../IO.md) describe the libraries themselves.
+and what was tried and left out. [`../LIBRARY.md`](../LIBRARY.md) and [`../IO.md`](../IO.md) describe the libraries themselves. Times on this page were measured on 23 to 26 December 2026 unless it says otherwise.
 
 ## 1. What changed for a program
 
@@ -44,7 +44,7 @@ step by a comparison that the processor cannot predict. Now it is a quicksort:
 - *The division has no branch that depends on the elements.* Each one is exchanged with the border
   of the smaller ones, and the comparison only decides whether the border moves.
 - *Its order is not proved but checked.* A look at every two neighbours of the result is a proof that all
-  are in order (`sort.longer`). If one pair is not, the heapsort follows, whose proof stayed. So
+  are in order (`sort.check`). If one pair is not, the heapsort follows, whose proof stayed. So
   what `sort.sorted` returns is as strong as before: the result is ordered, and it is the argument after a
   list of exchanges.
 - *Its work is limited.* `sort.quick` gives up after about twice the comparisons that good pivots need
