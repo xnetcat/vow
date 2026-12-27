@@ -456,6 +456,26 @@ fn words_that_are_names() {
     }
 }
 
+/// `returning` gives a row as the statement wrote or deleted it, also when a foreign key of the row changes it once more. Subqueries see the
+/// table after the change, and one that is not about the row is asked once.
+#[test]
+fn returning_is_the_row_that_the_statement_wrote() {
+    answers(
+        "pragma foreign_keys = on; create table n(id integer primary key, up references n(id) on delete cascade on update cascade, v real);
+         insert into n values(1, 1, 1), (2, 1, 2), (3, 2, 3), (4, 4, 4), (5, null, 5);
+         update n set id = id + 10 where id in (1, 4) returning id, up, v, (select x.up from n x where x.id = n.id);
+         delete from n where id in (14, 5) returning id, up, (select count(*) from n x where x.id = n.id), (select count(*) from n);
+         select * from n;",
+        "11|1|1.0|11\n14|4|4.0|14\n5|NULL|0|4\n14|14|0|4\n2|11|2.0\n3|2|3.0\n11|11|1.0\n",
+    );
+    answers(
+        "pragma foreign_keys = on; create table p(id integer primary key); create table c(id integer primary key, pid references p(id) on delete set null);
+         insert into p values(1), (2); insert into c values(1, 1), (2, 1), (3, 2);
+         delete from p returning id, (select count(*) from c where pid is null), (select count(*) from p where id > 0);",
+        "1|2|1\n2|2|1\n",
+    );
+}
+
 /// `in (..)` goes through its values in the order of the index, as the C library does, whatever the list or the select has. An `update` sees it.
 #[test]
 fn values_of_in_come_in_their_order() {

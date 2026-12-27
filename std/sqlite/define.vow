@@ -383,7 +383,9 @@ proc sqlite.drop_named(
       let asked = foreign && sqlite.is_referred(s, k);
       if asked && sqlite.is_unknown(w, s, k) {} else if asked {
         // What refers to the rows is told, as if they were deleted one by one.
-        let done = sqlite.Done.done(0, 0, sqlite.no_set(), vec.new(), true, 0, true);
+        let done = sqlite.Done.done(
+          0, 0, sqlite.no_set(), vec.new(), true, 0, true, false, vec.new()
+        );
         let done = loop (done: sqlite.Done = done) -> sqlite.Done {
           let c = sqlite.first(w.db, s.rels[k].root);
           let end = sqlite.is_past(c) || !sqlite.fine(w.db);
