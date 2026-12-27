@@ -2534,7 +2534,8 @@ as `wasm` in Node does. A program that reaches a socket, a `spawn` or a channel 
 ([`WEB.md`](WEB.md#a-module-for-wasi)).
 
 `--target component` makes a component of the exports, with a `.wit` file beside it. A program whose exports reach the streams, files,
-clocks, `spawn` or a channel is `E3900` there; hash maps are allowed ([`WEB.md`](WEB.md#a-component)).
+clocks, `spawn` or a channel is `E3900` there; hash maps are allowed. A host may drop a value of an owned type at any time, which frees it as a `?` would
+(6.9), so an export with an owned type that no function frees is `E3900`, too ([`WEB.md`](WEB.md#a-component)).
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
 machine it runs on, as `vow run` and `vow test` do. An executable for Linux is static, unless it calls C. One for
@@ -3271,7 +3272,7 @@ code is missing here):
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world or a type that nothing frees in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |

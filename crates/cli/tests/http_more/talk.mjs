@@ -7,7 +7,7 @@ import https from "node:https";
 import net from "node:net";
 import readline from "node:readline";
 import zlib from "node:zlib";
-import { spawn } from "../outside/children.mjs";
+import { begin, freePort, spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
 const parts = (process.env.PARTS ?? "server,client,proxy,changes").split(",");
@@ -15,17 +15,11 @@ let checks = 0, wrong = 0;
 const check = (what, yes, saw) => { checks++; if (process.env.LOUD) console.error(what); if (!yes) { wrong++; console.log(`WRONG ${what}: ${JSON.stringify(saw)}`.slice(0, 1500)); } };
 const same = (what, got, want) => check(what, JSON.stringify(got) === JSON.stringify(want), { got, want });
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(s.address().port)));
-const freePort = async () => { const s = net.createServer(); const p = await listen(s); await new Promise((r) => s.close(r)); return p; };
 
 const LINES = Array.from({ length: 1000 }, (_, i) => `line ${i}\n`).join("");
 const BYTES = Buffer.from(Array.from({ length: 10000 }, (_, i) => (i * 7) % 251));
 
-async function serve() {
-  const port = await freePort();
-  const p = spawn(peer, ["serve", String(port)], { stdio: ["ignore", "pipe", "inherit"] });
-  await new Promise((r) => readline.createInterface({ input: p.stdout }).once("line", r));
-  return { p, port };
-}
+const serve = () => begin((port) => spawn(peer, ["serve", String(port)], { stdio: ["ignore", "pipe", "inherit"] }));
 
 const agent = new http.Agent({ keepAlive: true, maxSockets: 6 });
 function send(port, path, headers = {}, method = "GET", body = undefined, trailers = undefined) {
