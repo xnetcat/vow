@@ -3,6 +3,7 @@
 use crate::codes;
 use crate::habits;
 use crate::lines::{self, Lines};
+use vow_core::lines::{end as line_end, ends, hides};
 use vow_core::{Diag, Span};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,23 +258,27 @@ struct Value {
 pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
-    let mut i = 0;
+    unseen(file, src, diags);
+    // A mark of the byte order was reported with the characters that nobody sees.
+    let mut i = if src.starts_with(MARK) { MARK.len_utf8() } else { 0 };
     // The values of texts around the place, outermost first.
     let mut values: Vec<Value> = Vec::new();
     while i < bytes.len() {
         let start = i;
         let b = bytes[i];
         let tok = match b {
-            b'\n' if !values.is_empty() => {
+            _ if !values.is_empty() && ends(bytes, i) => {
                 // Only once: without its end nothing after it means what it seems to.
                 let text = values.first().map_or(start, |v| v.text);
                 let end = values.first().and_then(|v| v.lines).map(|l| l.close);
                 values.clear();
-                diags.push(Diag::new(
-                    codes::NEWLINE_IN_STRING,
-                    Span::new(file, pos(text), pos(i)),
-                    "line break in a value of a text: expected its `}` and the closing `\"` on the same line, found a line break",
-                ));
+                if b == b'\n' {
+                    diags.push(Diag::new(
+                        codes::NEWLINE_IN_STRING,
+                        Span::new(file, pos(text), pos(i)),
+                        "line break in a value of a text: expected its `}` and the closing `\"` on the same line, found a line break",
+                    ));
+                }
                 i = end.unwrap_or(i + 1);
                 Tok::Error
             }
@@ -282,9 +287,7 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                 continue;
             }
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
+                i = line_end(bytes, i);
                 continue;
             }
             b'r' if lines::hashes(bytes, i + 1).is_some() => {
@@ -484,6 +487,10 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
                         // advances over ASCII bytes or to a newline.
                         let c = src.get(i..).and_then(|s| s.chars().next()).unwrap_or('\u{FFFD}');
                         i += c.len_utf8().max(1);
+                        // `unseen` has told of these.
+                        if hides(c) {
+                            continue;
+                        }
                         let instead = habits::instead_of_char(c);
                         diags.push(Diag::new(
                             codes::UNEXPECTED_CHAR,
@@ -499,6 +506,48 @@ pub fn lex(file: u32, src: &str, diags: &mut Vec<Diag>) -> Vec<Token> {
     }
     out.push(Token { tok: Tok::Eof, span: Span::new(file, pos(bytes.len()), pos(bytes.len())) });
     out
+}
+
+/// The mark of the byte order, which some editors write at the start of a file.
+const MARK: char = '\u{feff}';
+
+/// Reports the characters of `src`, in comments and texts too, with which an editor shows something else than what is read:
+/// a carriage return that ends a line without a line feed, those of [`hides`], and a mark of the byte order at the start.
+fn unseen(file: u32, src: &str, diags: &mut Vec<Diag>) {
+    /// More are most likely the same mistake.
+    const MOST: usize = 20;
+    let bytes = src.as_bytes();
+    let mut bad = |i: usize, c: char, what: String| {
+        diags.push(Diag::new(codes::UNEXPECTED_CHAR, Span::new(file, pos(i), pos(i + c.len_utf8())), what));
+    };
+    if src.starts_with(MARK) {
+        bad(0, MARK, "a byte order mark (U+FEFF) at the start of the text: expected UTF-8 without one, found the bytes `ef bb bf`; save the file as \"UTF-8\", not as \"UTF-8 with BOM\"".into());
+    }
+    // Most blocks have neither of the two bytes, and this looks at a block at once.
+    let blocks = bytes.chunks(64).enumerate().filter(|(_, b)| b.iter().fold(false, |any, b| any | (*b == b'\r') | (*b == 0xe2)));
+    let places = blocks.flat_map(|(n, b)| (64 * n..).take(b.len())).filter_map(|i| match bytes[i] {
+        b'\r' => ends(bytes, i).then_some((i, '\r')),
+        0xe2 => src.get(i..)?.chars().next().filter(|c| hides(*c)).map(|c| (i, c)),
+        _ => None,
+    });
+    let mut returns = false;
+    for (i, c) in places.take(MOST) {
+        if c != '\r' {
+            let does = match c {
+                '\u{2028}' | '\u{2029}' => "some editors show as the end of a line",
+                _ => "changes the direction of the text after it on the screen",
+            };
+            let number = u32::from(c);
+            bad(i, c, format!("a character that nobody sees and that {does}: expected none in a program, found U+{number:04X}; in a text write `\\u{{{number:x}}}`"));
+        } else if !std::mem::replace(&mut returns, true) {
+            // Once: a file has it at the end of each line or of none.
+            bad(
+                i,
+                c,
+                "a carriage return without a line feed: expected LF or CR LF at the end of a line, found CR; in a text write `\\r`".into(),
+            );
+        }
+    }
 }
 
 /// The number `src[start..end]`, which starts with `0x`.
@@ -703,6 +752,8 @@ fn quoted(
                 i += 1;
                 break;
             }
+            // The carriage return was reported.
+            b'\r' if ends(bytes, i) => return (Tok::Error, i, false),
             b'\n' => {
                 diags.push(Diag::new(
                     codes::NEWLINE_IN_STRING,

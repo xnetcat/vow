@@ -1562,3 +1562,51 @@ fn a_function_is_passed_where_the_result_is_a_function_by_name() {
     let found = errors(any);
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// The own type of a declared function says what a parameter of a proc type leaves open, as that of a lambda does.
+#[test]
+fn a_function_by_name_says_the_types() {
+    prints(
+        r#"import "std/fun.vow";
+proc run(x: i64) -> i64 { x + 1 }
+proc add(ref env: Str, x: i64) -> i64 { Str.len(env) + x }
+proc drop(env: Str) -> Unit { Str.drop(env) }
+fn twice(x: i64) -> i64 { x + x }
+proc hold(s: Str) -> Str { s }
+proc of(ghost A: Type, x: A) -> A { x }
+proc ap(ghost A: Own, f: proc(x: A) -> A, a: A) -> A { f(a) }
+proc then(ghost A: Own, ghost B: Own, ghost C: Own, f: proc(x: A) -> B, g: proc(x: B) -> C, a: A) -> C { let b = f(a); g(b) }
+proc main() {
+  let f = fun.new("abc", add, drop);
+  let n = fun.call(f, 4);
+  fun.drop(f);
+  let s = ap(hold, "s");
+  let t = then(Str.from_i64, hold, 5);
+  print_line($"{n} {ap(run, 4)} {ap(twice, 4)} {s} {t} {ap(of(i64), 6)} {then(run, Str.from_i64, 1)}");
+  Str.drop(s);
+  Str.drop(t);
+}
+"#,
+        "7 5 8 s 5 6 2\n",
+    );
+    wrong(
+        "proc run(x: i64) -> i64 { x + 1 }\nproc ap(ghost A: Own, f: proc(x: A) -> A, a: A) -> A { f(a) }\nproc len(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }\n",
+        &[
+            ("proc f() -> Str { ap(run, \"a\") }", "E2002", "type mismatch"),
+            ("proc f() -> i64 { ap(len, \"a\") }", "E2002", "type mismatch"),
+        ],
+    );
+}
+
+/// A function with fewer parameters than the one that is wanted: the message is about these, and not about a call that nobody wrote.
+#[test]
+fn a_function_that_takes_too_little() {
+    let before = "fn sq(x: i64) -> i64 { x * x }\nproc ask(x: i64) -> i64 { x }\nproc each(n: i64, f: proc(i: i64, ghost l: 0 <= i) -> i64 where i < n) -> i64 { if 0 < n { f(0, auto, auto) } else { 0 } }\n";
+    for (f, word) in [("sq", "fn"), ("ask", "proc")] {
+        let out = errors(&format!("{before}proc f() -> i64 {{ each(3, {f}) }}\nproc main() {{}}\n"));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(out[0].1 == "E2007" && out[0].2.contains("takes 1 parameter, and a function of 3 is wanted here"), "{out:?}");
+        assert!(out[0].2.contains(&format!("hint: write `{word}(i, ghost _, ghost _) => {f}(i)`")), "{out:?}");
+        prints(&format!("{before}proc main() {{ print_line(each(3, {word}(i, ghost _, ghost _) => {f}(i))); }}\n"), "0\n");
+    }
+}

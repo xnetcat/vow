@@ -89,6 +89,7 @@ mod par;
 mod place;
 mod procs;
 mod read;
+mod shown;
 pub mod statement;
 mod termination;
 mod text;

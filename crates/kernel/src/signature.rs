@@ -5,12 +5,12 @@
 use vow_core::builtins::UNIT_UNIT;
 use vow_core::{Decl, Diag, Mult, Name, Param, Span, Term};
 
-use crate::check::Checker;
+use crate::check::{Checker, Ctx, R};
 use crate::codes::*;
 use crate::operators::operator;
-use crate::pretty::{mult_prefix, render_in};
+use crate::pretty::{mult_prefix, render as pretty, render_in};
 use crate::term_util::spine;
-use crate::value::{vbad, Val};
+use crate::value::{vbad, vvar, Head, Val, V};
 
 /// The longest signature that a note shows in full.
 const SHOWN: usize = 400;
@@ -223,6 +223,44 @@ impl Checker<'_> {
         let s = self.signature(head).filter(|s| s.params.len() < given)?;
         let message = format!("too many arguments for `{}`: expected {}, found {given}", s.name, s.params.len());
         Some(Diag::new(E_NOT_FUNCTION, at, message).note(format!("it is declared `{}`", s.text())))
+    }
+
+    /// Reports `arg`, a function of the type `ty`, where one of the type `dom` with more parameters is wanted. The lambda that calls
+    /// it would have too many arguments, which nobody wrote.
+    pub(crate) fn enough_parameters(&mut self, ctx: &Ctx, arg: &Term, ty: &V, dom: &V) -> R<()> {
+        let parameters = |of: &V| {
+            let (mut mults, mut depth, mut t) = (Vec::new(), ctx.depth(), of.clone());
+            while let Val::Pi(m, name, _, c) = &*t {
+                mults.push((*m, name.clone()));
+                let next = self.ev.inst(c, vvar(depth));
+                depth += 1;
+                t = next;
+            }
+            // What a variable stands for can be a function, too.
+            let done = !matches!(&*t, Val::Neu(h, _) if !matches!(h, Head::Global(_)));
+            (mults, done)
+        };
+        let ((has, done), (wants, _)) = (parameters(ty), parameters(dom));
+        if has.len() >= wants.len() || !done {
+            return Ok(());
+        }
+        let name = pretty(arg, &ctx.names);
+        let s = if has.len() == 1 { "" } else { "s" };
+        let message = format!("`{name}` takes {} parameter{s}, and a function of {} is wanted here", has.len(), wants.len());
+        let mut d = Diag::new(E_NOT_FUNCTION, arg.span(), message).note(format!("expected: {}", self.show(ctx, dom)));
+        if let Some(s) = self.signature(arg) {
+            d = d.note(format!("it is declared `{}`", s.text()));
+        }
+        let values: Vec<&str> = wants.iter().filter(|(m, _)| *m != Mult::Ghost).map(|(_, n)| &**n).collect();
+        let named = values.iter().enumerate().all(|(i, n)| *n != "_" && !values[..i].contains(n));
+        if named && values.len() == has.iter().filter(|(m, _)| *m != Mult::Ghost).count() {
+            let binder = |(m, n): &(Mult, Name)| if *m == Mult::Ghost { "ghost _".to_string() } else { format!("{}{n}", mult_prefix(*m)) };
+            let binders: Vec<String> = wants.iter().map(binder).collect();
+            let word = if self.is_proc_type(ctx.depth(), ty) || self.mentions_proc(arg) { "proc" } else { "fn" };
+            d = d.note(format!("hint: write `{word}({}) => {name}({})`", binders.join(", "), values.join(", ")));
+        }
+        self.diags.push(d);
+        Err(())
     }
 
     /// The error for a type that is used like one of its constructors.

@@ -323,6 +323,10 @@ impl Notes<'_> {
         }
         let mut change = Change::default();
         change.replace(sign.len() as u32, of.start, of.file, vec![format!("{{ {REFINED}({REFINED_VALUE}: ").as_str().into()]);
+        // A type with constructors has no `;` behind it.
+        if let Some(end) = self.next(of.end, ';') {
+            change.replace(end - 1, end, of.file, vec![]);
+        }
         self.add(change);
         self.facts(all, 1, of.start, of.end, None, ") }");
     }
@@ -722,6 +726,7 @@ fn escaped(bytes: &[u8]) -> String {
                 '\t' => out.push_str("\\t"),
                 '\r' => out.push_str("\\r"),
                 '\\' | '"' => out.extend(['\\', c]),
+                c if vow_core::lines::hides(c) => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
                 c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", u32::from(c))),
                 c => out.push(c),
             }
@@ -736,7 +741,7 @@ fn escaped(bytes: &[u8]) -> String {
 /// `\`.
 fn raw(inside: &str, bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
-    if inside.len() < text.len() + 2 || text.contains(char::is_control) {
+    if inside.len() < text.len() + 2 || text.contains(|c: char| c.is_control() || vow_core::lines::hides(c)) {
         return None;
     }
     // Only `\\` and `\"`.

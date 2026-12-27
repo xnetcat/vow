@@ -10,7 +10,7 @@
 //! A type can have a constructor with any name, `a0` and `fact_1` too. So the text calls constructor `n` `ctor_n`, and
 //! [`meant`] gives each variable a name that no file can have.
 
-use vow_core::builtins::{BOOL, REFINED};
+use vow_core::builtins::{BOOL, REFINED_VALUE};
 
 use crate::derive::Shape;
 
@@ -52,19 +52,25 @@ pub(super) fn meant(word: &str, shape: &Shape) -> Option<String> {
     (matches!(word, "p" | "fact_1" | "fact_2") || THREE.into_iter().any(is_field)).then(|| format!("%{word}"))
 }
 
-/// The constructor `ctor` with variables for the fields that are compared, if `used`. For a refinement it is the value in
-/// it, which its functions and those of the instance both compare: a proof has to look there even where it needs no value,
-/// or a comparison whose arm says `true` would wait for it.
+/// A field that is compared: its place, and how to get from its value to the one that is compared. A comparison of refinements
+/// is one of the values in them, which `x.self` reads. A `match` would not do here: the condition of the constructor
+/// mentions the field, and cannot follow it into the arm.
+#[derive(Clone)]
+struct Field {
+    place: usize,
+    inside: String,
+}
+
+impl Field {
+    /// What is compared of the value whose variables start with `x`.
+    fn of(&self, x: &str) -> String {
+        format!("{x}{}{}", self.place, self.inside)
+    }
+}
+
+/// The constructor `ctor` with variables for the fields that are compared, if `used`.
 fn pattern(shape: &Shape, ctor: usize, used: bool, value: &str) -> String {
-    let var = |(i, is_compared): (usize, &bool)| {
-        let layers = shape.layers.get(ctor).and_then(|l| l.get(i)).copied().unwrap_or(0);
-        let inside = if used { format!("{value}{i}") } else { "_".into() };
-        if *is_compared {
-            (0..layers).fold(inside, |v, _| format!("{REFINED}({v}, _)"))
-        } else {
-            "_".into()
-        }
-    };
+    let var = |(i, is_compared): (usize, &bool)| if used && *is_compared { format!("{value}{i}") } else { "_".into() };
     let vars: Vec<String> = shape.ctors[ctor].1.iter().enumerate().map(var).collect();
     if vars.is_empty() {
         format!("ctor_{ctor}")
@@ -83,44 +89,53 @@ fn matched(shape: &Shape, value: &str, arm: impl Fn(usize) -> (bool, String)) ->
 }
 
 impl Words {
-    fn compare(&self, field: usize, x: &str, y: &str) -> String {
-        format!("{}({x}{field}, {y}{field})", self.member)
+    fn compare(&self, field: &Field, x: &str, y: &str) -> String {
+        format!("{}({}, {})", self.member, field.of(x), field.of(y))
     }
 
     /// The comparison of `x` and `y` in `fields`, which are not none.
-    fn all(&self, fields: &[usize], x: &str, y: &str) -> String {
+    fn all(&self, fields: &[Field], x: &str, y: &str) -> String {
         let [first, rest @ ..] = fields else { return "true".into() };
         if rest.is_empty() {
-            return self.compare(*first, x, y);
+            return self.compare(first, x, y);
         }
-        let back = if self.both == ORDER.both { format!("{}, ", self.compare(*first, y, x)) } else { String::new() };
-        format!("{}({}, {back}{})", self.both, self.compare(*first, x, y), self.all(rest, x, y))
+        let back = if self.both == ORDER.both { format!("{}, ", self.compare(first, y, x)) } else { String::new() };
+        format!("{}({}, {back}{})", self.both, self.compare(first, x, y), self.all(rest, x, y))
     }
 
-    fn six(&self, fields: &[usize], of: [&str; 3]) -> String {
+    fn six(&self, fields: &[Field], of: [&str; 3]) -> String {
         PAIRS.map(|(i, k)| self.all(fields, of[i], of[k])).join(", ")
     }
 
     /// That the six comparisons go together, for `fields`, which are not none.
-    fn proof(&self, fields: &[usize], of: [&str; 3]) -> String {
-        let one = |f: usize| format!("{}({}{f}, {}{f}, {}{f})", self.one, of[0], of[1], of[2]);
+    fn proof(&self, fields: &[Field], of: [&str; 3]) -> String {
+        let one = |f: &Field| format!("{}({})", self.one, of.map(|x| f.of(x)).join(", "));
         match fields {
             [] => "auto".into(),
-            [f] => one(*f),
+            [f] => one(f),
             [f, rest @ ..] => {
-                format!("{}({}, {}, {}, {})", self.lemma, self.six(&[*f], of), self.six(rest, of), one(*f), self.proof(rest, of))
+                format!(
+                    "{}({}, {}, {}, {})",
+                    self.lemma,
+                    self.six(std::slice::from_ref(f), of),
+                    self.six(rest, of),
+                    one(f),
+                    self.proof(rest, of)
+                )
             }
         }
     }
 
     /// What `lemma` says for all fields, which are not none.
-    fn law(&self, lemma: &str, fields: &[usize], of: [&str; 3]) -> String {
+    fn law(&self, lemma: &str, fields: &[Field], of: [&str; 3]) -> String {
         format!("{lemma}({}, {})", self.six(fields, of), self.proof(fields, of))
     }
 }
 
-fn compared(shape: &Shape, ctor: usize) -> Vec<usize> {
-    shape.ctors[ctor].1.iter().enumerate().filter_map(|(i, used)| used.then_some(i)).collect()
+fn compared(shape: &Shape, ctor: usize) -> Vec<Field> {
+    let layers = |i: usize| shape.layers.get(ctor).and_then(|l| l.get(i)).copied().unwrap_or(0);
+    let field = |place: usize| Field { place, inside: format!(".{REFINED_VALUE}").repeat(layers(place)) };
+    shape.ctors[ctor].1.iter().enumerate().filter(|(_, used)| **used).map(|(i, _)| field(i)).collect()
 }
 
 /// What is true by the constructors alone.
@@ -197,13 +212,13 @@ pub(super) fn order(shape: &Shape) -> Result<String, String> {
         let le = if n < 2 { "true".to_string() } else { format!("({}) <= ({})", place("a"), place("b")) };
         return Ok(format!("fn le(a, b) {{ {le} }}"));
     }
-    let steps = |fields: &[usize]| {
+    let steps = |fields: &[Field]| {
         let Some((last, before)) = fields.split_last() else { return "true".to_string() };
-        before.iter().rev().fold(ORDER.compare(*last, "a", "b"), |rest, f| {
+        before.iter().rev().fold(ORDER.compare(last, "a", "b"), |rest, f| {
             format!(
                 "if {} {{ if {} {{ {rest} }} else {{ true }} }} else {{ false }}",
-                ORDER.compare(*f, "a", "b"),
-                ORDER.compare(*f, "b", "a")
+                ORDER.compare(f, "a", "b"),
+                ORDER.compare(f, "b", "a")
             )
         })
     };
@@ -222,17 +237,21 @@ pub(super) fn order(shape: &Shape) -> Result<String, String> {
 /// The laws of `std.Equal` for a type whose `D.eq` the word `eq` made; nothing where `auto` has to find them. `exact` is
 /// the lemma `D.eq_true`, if the type has it: equal values are the same one.
 pub(super) fn same(shape: &Shape, exact: Option<&str>) -> Result<Option<String>, String> {
-    if !shape.eq || shape.ctors.is_empty() {
+    if !shape.eq {
         return Ok(None);
+    }
+    if shape.ctors.is_empty() {
+        let none = "{ match a { } }";
+        return Ok(Some(format!("law eq_refl(a) {none}\nlaw eq_sym(a, b, _) {none}\nlaw eq_trans(a, b, c, _, _) {none}")));
     }
     possible(shape, exact.is_some())?;
     let refl = matched(shape, "a", |i| {
         let fields = compared(shape, i);
         let Some((last, before)) = fields.split_last() else { return (false, "auto".into()) };
-        let one = |f: usize| format!("std.Equal.eq_refl(a{f})");
-        let (text, _) = before.iter().rev().fold((one(*last), vec![*last]), |(proof, rest), f| {
-            let text = format!("std.both_hold({}, {}, {}, {proof})", SAME.compare(*f, "a", "a"), SAME.all(&rest, "a", "a"), one(*f));
-            (text, [vec![*f], rest].concat())
+        let one = |f: &Field| format!("std.Equal.eq_refl({})", f.of("a"));
+        let (text, _) = before.iter().rev().fold((one(last), vec![last.clone()]), |(proof, rest), f| {
+            let text = format!("std.both_hold({}, {}, {}, {proof})", SAME.compare(f, "a", "a"), SAME.all(&rest, "a", "a"), one(f));
+            (text, [vec![f.clone()], rest].concat())
         });
         (true, text)
     });

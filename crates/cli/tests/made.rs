@@ -538,6 +538,25 @@ fn what_row_refuses() {
     refusals("row", "std/row.vow", "type Shade { red }\ntype Mark { mark(n: i64) }\nfn Mark.to_value(x: Mark) -> sql.Value { sql.of_int(x.n) }\nproc Mark.of_value(ref v: sql.Value) -> sql.As(Mark) { let n = sql.read_int(v)?; sql.As.ok(Mark.mark(n)) }", &cases);
 }
 
+/// An error in what a `derive` makes of the argument of an option is told at that argument, for each of two that are the same, too.
+#[test]
+fn an_error_in_a_default_is_told_there() {
+    let dir = TempDir::new("default-place");
+    let of = |a: &str, b: &str| {
+        format!("import \"std/row.vow\";\ntype R {{\n  r(\n    id: i64 @default({a}),\n    n: i64 @default({b})\n  )\n}} derive (row)\nproc main() {{}}\n")
+    };
+    for (a, b, places) in [
+        ("nope", "1", vec!["use.vow:4:22"]),
+        ("1", "nope + 1", vec!["use.vow:5:21"]),
+        ("nope", "nope", vec!["use.vow:4:22", "use.vow:5:21"]),
+        ("\"a\"", "1", vec!["use.vow:4:22"]),
+    ] {
+        let out = checked(&dir, &[("use.vow", &of(a, b))]);
+        let told: Vec<&str> = out.stdout.lines().filter_map(|l| l.split(": error[").next().filter(|p| l.len() > p.len())).collect();
+        assert_eq!((out.status, &told), (Some(1), &places), "{a}, {b}: {}", out.stdout);
+    }
+}
+
 /// Numbers that a column cannot hold: 64 bits without a sign, and 128. What refines `i64` is an integer (`std/row.vow` in the tests).
 #[test]
 fn wide_numbers_are_no_cells() {

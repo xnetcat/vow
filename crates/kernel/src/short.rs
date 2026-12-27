@@ -184,6 +184,27 @@ impl Checker<'_> {
         }
     }
 
+    /// [`Checker::read`] for the proc type `pattern` and the type `ty` of a function that is declared: the result of that one is
+    /// not marked as that of a proc.
+    fn read_named(&self, outer: usize, pattern: &V, ty: &V, found: &mut [Option<V>]) {
+        let (mut p, mut t, mut d) = (pattern.clone(), ty.clone(), outer);
+        loop {
+            let next = match (&*p, &*t) {
+                (Val::Pi(m, _, a, pc), Val::Pi(n, _, b, tc)) if (*m == Mult::Ghost) == (*n == Mult::Ghost) => {
+                    self.read(outer, d, a, b, found);
+                    (self.ev.inst(pc, vvar(d)), self.ev.inst(tc, vvar(d)))
+                }
+                (Val::Pi(..), _) => return,
+                _ => break,
+            };
+            (p, t) = next;
+            d += 1;
+        }
+        if let Some(result) = proc_result(&p) {
+            self.read(outer, d, result, &t, found);
+        }
+    }
+
     /// Whether the type `ty` is a refinement or shows one as an argument, as `Array(Month, 3)` does.
     fn mentions_refinement(&self, ty: &V) -> bool {
         self.refined(ty).is_some()
@@ -589,6 +610,19 @@ impl Checker<'_> {
             let next = self.ev.inst(c, vvar(d));
             d += 1;
             parameters = next;
+        }
+        if open && !matches!(arg, Term::Lam { .. }) {
+            if let Some(ty) = self.type_passed_on(ctx, arg, dom, mode)? {
+                // Its own type says what the parameters are. Each time something more is known, so this ends.
+                let known = |call: &Call| call.found.iter().flatten().count();
+                let before = known(call);
+                self.read_named(ctx.depth(), dom, &ty, &mut call.found);
+                self.members_of(ctx, call)?;
+                if known(call) > before {
+                    let Some(now) = self.parameter(&call.ty, call.before(i)) else { return Err(()) };
+                    return self.read_argument(ctx, call, i, arg, &now.ty, (mode, pos));
+                }
+            }
         }
         let eta = if open || matches!(arg, Term::Lam { .. }) { None } else { self.proc_eta(ctx, arg, dom, mode)? };
         if let Some(lambda) = &eta {

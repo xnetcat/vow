@@ -34,7 +34,7 @@ pub struct Place {
     pub unit: usize,
 }
 
-/// Where the lines of a text start. The protocol ends a line at `\n`, `\r\n` or `\r`.
+/// Where the lines of a text start. The protocol ends a line at `\n`, `\r\n` or `\r`, as [`vow_core::lines`] does.
 pub struct Lines {
     starts: Vec<usize>,
     /// Whether each line has only characters of one byte, which are one unit in every encoding.
@@ -47,7 +47,7 @@ impl Lines {
         let b = text.as_bytes();
         let mut starts = vec![0];
         for (i, c) in b.iter().enumerate() {
-            if *c == b'\n' || (*c == b'\r' && b.get(i + 1) != Some(&b'\n')) {
+            if matches!(c, b'\n' | b'\r') && vow_core::lines::ends(b, i) {
                 starts.push(i + 1);
             }
         }
@@ -98,28 +98,18 @@ impl Lines {
     }
 }
 
-/// The byte at `line` and `col`, both from 1 and counted as `vow check` prints them: lines end at
-/// `\n`, columns are characters. `None` when the text has no such line, or the line no such
+/// The byte at `line` and `col`, both from 1 and counted as `vow check` prints them: columns are
+/// characters. `None` when the text has no such line, or the line no such
 /// column (one past its end is there).
 pub fn offset_of(text: &str, line: usize, col: usize) -> Option<usize> {
-    let mut start = 0;
-    for _ in 1..line {
-        start += text[start..].find('\n')? + 1;
-    }
-    let len = text[start..].find('\n').unwrap_or(text.len() - start);
-    let line_text = &text[start..start + len];
-    let ends = line_text.char_indices().map(|(i, _)| i).chain([len]);
+    let (start, line_text) = vow_core::lines::line(text, line)?;
+    let ends = line_text.char_indices().map(|(i, _)| i).chain([line_text.len()]);
     ends.into_iter().nth(col.checked_sub(1)?).map(|i| start + i)
 }
 
 /// Line and column of byte `at`, as `vow check` prints them.
 pub fn line_and_column(text: &str, at: usize) -> (usize, usize) {
-    let mut at = at.min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    (text[..at].matches('\n').count() + 1, text[start..at].chars().count() + 1)
+    vow_core::lines::position(text, at)
 }
 
 #[cfg(test)]
@@ -159,7 +149,7 @@ mod tests {
         assert_eq!(offset_of(TEXT, 1, 3), Some(5));
         assert_eq!(offset_of(TEXT, 2, 3), Some(11));
         assert_eq!((offset_of(TEXT, 2, 4), offset_of(TEXT, 9, 1), offset_of(TEXT, 1, 0)), (None, None, None));
-        for (at, _) in TEXT.char_indices() {
+        for (at, _) in TEXT.char_indices().filter(|(i, _)| *i != 7) {
             let (line, col) = line_and_column(TEXT, at);
             assert_eq!(offset_of(TEXT, line, col), Some(at));
         }
