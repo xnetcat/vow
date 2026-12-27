@@ -112,10 +112,27 @@ bytes together.
 
 A page of any site can make a browser send requests to any server, with the cookies of that server, and it can have its own name
 lead to this machine once it is loaded; the browser then shows it the answers. Ask `http.is_own(w, q)` before every answer that is
-not for everybody. It is true for a request that asks for this server as `localhost`, `127.0.0.1` or `[::1]`, and whose `origin`, if it
-has one, is this server. **A server that others reach under a name has to give it**: `http.is_own_as(w, q, "shop.example, localhost")`, with commas between
-the names and without ports; behind a proxy that is the name which the proxy sends. `websocket.accept`, `wire.answer`, `mcp.respond` and
-`site.is_own` have the same rule, and `websocket.accept_to`, `wire.answer_to`, `mcp.at` and `site.is_own_as` take the names.
+not for everybody. It is true when three things hold:
+
+- The request asks for this server as `localhost`, `127.0.0.1` or `[::1]`. **A server that others reach under a name has to give it**:
+  `http.is_own_as(w, q, "shop.example, localhost")`, with commas between the names and without ports; behind a proxy that is the name which the proxy sends.
+- Its `origin`, if it has one, is this server. The port of the scheme is the same as none.
+- What the browser says about it in `sec-fetch-site`, which no page can set, is none of another site:
+
+| `sec-fetch-site` | who asks | own |
+|---|---|---|
+| `same-origin` | a page of this server | yes |
+| `none` | nobody's page: an address that was typed, a bookmark | yes |
+| `cross-site`, `same-site`, or another word | a page of another site, of another name under the same domain, or of another port | only for a visit |
+| no such field | a program, a browser older than 2023, or any browser when the server has a name and no TLS | as `origin` and the name say |
+
+A visit is a `GET` or `HEAD` with `sec-fetch-mode: navigate` and `sec-fetch-dest: document`: somebody follows a link to here, and the answer is a page of its own. So links
+from other sites work, but no other site can put a picture, a script or a frame from here into its page. A `GET` changes nothing, then. A WebSocket is no visit, and its `origin` is always
+there. In the last line of the table a picture in a page of another site cannot be told from a program: use TLS, or a cookie with `SameSite`.
+
+`websocket.accept`, `mcp.respond` and `site.is_own` have this rule, and `websocket.accept_to`, `mcp.at` and `site.is_own_as` take the names. `wire.answer` and `wire.answer_to` have it, too, and
+`wire.answer_to` can let other origins in. They see no connection, so a page without TLS is one of the server only under the names of this machine, or when the browser says `same-origin`.
+Files that are for everybody, such as a picture that other sites may show, are answered before the question.
 
 ## Bodies in pieces
 

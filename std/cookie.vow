@@ -459,32 +459,48 @@ proc cookie.attributes(ref s: Str, at: i64) -> cookie.Said {
 
 fn cookie.is_over(ref c: cookie.Kept, now: i64) -> Bool { 0 <= c.until && c.until <= now }
 
-// The first `n` are those that stay.
-type cookie.Some : Own { some(v: vec.Vec(cookie.Kept), n: i64) }
+// The first `n` are those that stay. `at`: how many of them are older than the one that went for a new one, or -1.
+type cookie.Some : Own { some(v: vec.Vec(cookie.Kept), n: i64, at: i64) }
 
 // `v` without those that are over and without the one with the name, the domain and the path of `c`. The others keep their order.
-proc cookie.without(v: vec.Vec(cookie.Kept), ref c: cookie.Kept, now: i64) -> vec.Vec(cookie.Kept) {
-  let some(v, n) = loop (v: vec.Vec(cookie.Kept) = v, i: i64 = 0, n: i64 = 0) -> cookie.Some
-    where 0 <= i, 0 <= n, n <= i {
+proc cookie.without(v: vec.Vec(cookie.Kept), ref c: cookie.Kept, now: i64) -> cookie.Some {
+  let some(v, n, at) = loop (
+    v: vec.Vec(cookie.Kept) = v, i: i64 = 0, n: i64 = 0, at: i64 = -1
+  ) -> cookie.Some where 0 <= i, 0 <= n, n <= i {
     if i < vec.len(v) {
       let same = Str.eq(v[i].name, c.name) && Str.eq(v[i].domain, c.domain)
         && Str.eq(v[i].path, c.path) && v[i].alone == c.alone;
-      if same || cookie.is_over(v[i], now) {
-        continue(v, i + 1, n)
+      if cookie.is_over(v[i], now) {
+        continue(v, i + 1, n, at)
+      } else if same {
+        continue(v, i + 1, n, n)
       } else if n < i {
-        continue(if n < vec.len(v) { vec.exchange(v, n, i) } else { v }, i + 1, n + 1)
+        continue(if n < vec.len(v) { vec.exchange(v, n, i) } else { v }, i + 1, n + 1, at)
       } else {
-        continue(v, i + 1, n + 1)
+        continue(v, i + 1, n + 1, at)
       }
     } else {
-      break(cookie.Some.some(v, n))
+      break(cookie.Some.some(v, n, at))
     }
   };
-  loop (v: vec.Vec(cookie.Kept) = v) -> vec.Vec(cookie.Kept) {
+  let v = loop (v: vec.Vec(cookie.Kept) = v) -> vec.Vec(cookie.Kept) {
     if n < vec.len(v) && 0 < vec.len(v) {
       let taken(v, x) = vec.pop(v);
       cookie.Kept.free(x);
       continue(v)
+    } else {
+      break(v)
+    }
+  };
+  cookie.Some.some(v, n, at)
+}
+
+// `v` with `c` behind its first `at`.
+proc cookie.put_at(v: vec.Vec(cookie.Kept), c: cookie.Kept, at: i64) -> vec.Vec(cookie.Kept) {
+  let v = vec.push(v, c);
+  loop (i: i64 = vec.len(v) - 1, v: vec.Vec(cookie.Kept) = v) -> vec.Vec(cookie.Kept) {
+    if at < i && 0 < i && i < vec.len(v) {
+      continue(i - 1, vec.exchange(v, i - 1, i))
     } else {
       break(v)
     }
@@ -548,13 +564,15 @@ proc cookie.victim(ref v: vec.Vec(cookie.Kept), ref c: cookie.Kept, own: Bool) -
   }
 }
 
-// Puts `c` in the place of the one with the same name, domain and path.
+// Puts `c` in the place of the one with the same name, domain and path. It is as old as that one was, which decides what is sent first and what goes first.
 proc cookie.keep(j: cookie.Jar, c: cookie.Kept, now: i64) -> cookie.Jar {
   let jar(all) = j;
-  let all = cookie.without(all, c, now);
+  let some(all, n, at) = cookie.without(all, c, now);
   if cookie.is_over(c, now) {
     cookie.Kept.free(c);
     cookie.Jar.jar(all)
+  } else if 0 <= at {
+    cookie.Jar.jar(cookie.put_at(all, c, at))
   } else {
     let own = cookie.most_of_one() <= cookie.count(all, c.domain);
     if own || cookie.most() <= vec.len(all) {

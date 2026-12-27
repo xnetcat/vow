@@ -83,7 +83,7 @@ adds a prompt, which people choose from a list; its arguments are texts.
 addresses, `mcp.respond(s, w, q)` answers a request, for `http.serve_with`.
 
 - The rule is that of `http.is_own_as`. Requests for another host than `localhost`, `127.0.0.1` and `[::1]` get status 403, and so do those that a page of
-  another site has made. Otherwise a page in a browser could use the server through a name that points to 127.0.0.1.
+  another site has made ([`HTTP.md`](HTTP.md#pages-of-other-sites)). Otherwise a page in a browser could use the server through a name that points to 127.0.0.1.
   `mcp.at(s, "tools.example.org")` names other hosts.
 - There is no login. Look at the `authorization` of a request before `mcp.respond`, or let what stands before the
   server do it.

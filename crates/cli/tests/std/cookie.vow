@@ -262,6 +262,30 @@ proc test.how_many() -> Bool {
   a && b && c && d
 }
 
+// A cookie with a new value is as old as it was: it is sent where it was before, and goes when it did.
+proc test.a_new_value() -> Bool {
+  let to = "http://shop.example/";
+  let two = $"{to} a=1\n{to} b=2\n{to} a=3";
+  let more = $"{two}\n{to} c=4\n{to} b=5\n{to} c=6";
+  // One that was taken away is new when it comes again.
+  let again = $"{more}\n{to} a=; max-age=0\n{to} a=7";
+  // The same name with another path is another cookie.
+  let other = $"{again}\n{to} c=8; path=/x";
+  let r = gives(two, to, "a=3; b=2") && gives(more, to, "a=3; b=5; c=6")
+    && gives(again, to, "b=5; c=6; a=7")
+    && gives(other, "http://shop.example/x", "c=8; b=5; c=6; a=7");
+  Str.drop(two);
+  Str.drop(more);
+  Str.drop(again);
+  Str.drop(other);
+  let j = told(many(cookie.jar(), to, "p", 100, ""), to, "p0=new");
+  let full = vec.len(j.all) == 100 && j.all[0].value == "new";
+  let j = told(j, to, "last=1");
+  let gone = vec.len(j.all) == 100 && j.all[0].name == "p1";
+  cookie.empty(j);
+  r && full && gone
+}
+
 proc says(c: cookie.Cookie, ref want: Str) -> Bool {
   let got = match cookie.text(c) {
     none => "none",
