@@ -1468,6 +1468,22 @@ mod tests {
         let last = behind(1, Mult::Ghost, Term::Var { idx: 0, span: Span::NONE });
         assert!(matches!(&*Ev::new(&globals).eval(&[], &last), Val::Int(4950)));
     }
+
+    /// A number like `succ(succ(..))` and a list are as deep as they are long, and a page has little stack.
+    #[test]
+    fn a_long_chain_is_compared_on_one_level() {
+        let globals = crate::Env::new().globals;
+        let chain = |last: i64| (0..1000).fold(Rc::new(Val::Int(last)), |v: V, _| Rc::new(Val::Neu(Head::Global("succ".into()), vec![v])));
+        for (last, equal) in [(1, true), (2, false)] {
+            let ev = Ev::new(&globals);
+            let (a, b) = (chain(1), chain(last));
+            let (same, levels) = ev.budget.measured(|| ev.conv(0, &a, &b));
+            assert_eq!((same, levels), (equal, 1));
+            // Each pair is a step, so a comparison without end is given up.
+            assert!(ev.budget.used() >= 1000, "{}", ev.budget.used());
+        }
+    }
+
     /// Values that are kept have one limit for all of them, and are of the globals where they were computed.
     #[test]
     fn kept_values_are_few_and_of_one_place() {

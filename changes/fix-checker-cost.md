@@ -20,3 +20,5 @@
   was looked for by name, and counts only while the same is found. It was sound before, too: both checkers had checked that proof.
 - `auto` tries one of several lemmas that say the same. Copies used up its search.
 - An editor went on showing that `a == b` or `Rank.le(a, b)` has no function after `T.eq` or the instance was written in front of it.
+- Two long numbers of the form `succ(succ(..))`, or two long lists, are compared without a level of the stack for each part. In a page, where there is little of it, a proof about
+  them ended as `E2026` from about 1700 parts on.
