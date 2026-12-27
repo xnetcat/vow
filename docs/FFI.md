@@ -297,6 +297,8 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 ### Threads, stacks and failures
 
 - Every thread may call a library, and one at a time runs in it: the others wait. So a function that calls C must not wait for another thread that calls the library.
+- Two libraries of Vow in one process have a lock each. If a function of the first calls the second one through C, and on another thread a function of the second calls the first,
+  each thread can have the lock that the other one waits for, and both wait forever. Vow does not notice it. Let only one of the two call the other, or keep a lock of the host around every call from outside.
 - C that a function calls may call the library again.
 - `spawn`, channels and locks are `E3900` in a library. `par let` runs its parts one after the other.
 - A `fork` while another thread is in the library leaves the lock closed in the new process, where a call then waits forever: call `exec` there, or fork before

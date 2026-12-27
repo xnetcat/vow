@@ -75,5 +75,23 @@ calls.vow:99:113: error[E2035]: the arithmetic solver could not prove `query.is_
    |                                                                                                                 ^
   = goal: false
   = the goal is false
-17 error(s)
+calls.vow:103:129: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
+    |
+103 | fn by_hand() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(sql.Value.null, query.Held.nil)) }
+    |                                                                                                                                 ^
+  = goal: false
+  = the goal is false
+calls.vow:104:101: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
+    |
+104 | fn one_too_few() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.nil) }
+    |                                                                                                     ^
+  = goal: false
+  = the goal is false
+calls.vow:105:116: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
+    |
+105 | fn one_too_many() -> query.Args(query.Kinds.nil) { query.Args.args(query.Held.and(sql.Value.int(1), query.Held.nil)) }
+    |                                                                                                                    ^
+  = goal: false
+  = the goal is false
+20 error(s)
 more: vow guide E2035

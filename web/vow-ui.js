@@ -13,8 +13,8 @@
  *   page.stop();
  *
  * What is inside of the element belongs to the program. When a server has put the same page there as text, its
- * elements are kept, with what the user has already typed into them. The program is given the text of the element
- * with the id `vow-data` and the address.
+ * elements are kept, with what the user has already typed into them. The program is given the text of the `script`
+ * with the id `vow-data` that is not inside of the element, and the address.
  *
  * The page is a WebAssembly module that computes what to change; this file changes it. Everything that it is told
  * comes as one list of operations, described in std/ui.vow. It listens to each kind of event once, on the element
@@ -38,7 +38,7 @@ const setter = (name, of) => Object.getOwnPropertyDescriptor(of, name).set;
 const setText = setter("textContent", Node.prototype), setMarkup = setter("innerHTML", Element.prototype);
 const elementGetter = (name) => Object.getOwnPropertyDescriptor(Element.prototype, name).get;
 const nameOf = elementGetter("localName"), spaceOf = elementGetter("namespaceURI"), attributesOf = elementGetter("attributes"), markupOf = elementGetter("innerHTML");
-const { insertBefore, cloneNode } = Node.prototype;
+const { insertBefore, cloneNode, contains } = Node.prototype;
 const { setAttribute, setAttributeNS, removeAttribute, getAttribute, closest, remove, moveBefore } = Element.prototype;
 const removeNode = (n) => (kindOf.call(n) === 1 ? remove.call(n) : n.remove());
 
@@ -1051,7 +1051,9 @@ export async function mount(root, module, { name = "page", effects = {}, imports
   if (!moveBefore) root.addEventListener("scroll", onScroll, { capture: true, passive: true });
   if (app.uses?.("vow-ui", "paint")) kit = kitOf(root, { step, attempt, schedule, redraw: draw, keyName, encoder, touched, busy: () => applying || stopped });
   attempt(() => {
-    page = app.exports[`${name}.start`](document.getElementById("vow-data")?.textContent ?? "", address());
+    // The view may have elements with this id, too: from a text of a visitor.
+    const data = [...document.querySelectorAll("script#vow-data")].find((e) => !contains.call(root, e));
+    page = app.exports[`${name}.start`](data?.textContent ?? "", address());
     draw(true);
     // What the user did before the program ran is told as if it had happened now.
     for (const e of differing.splice(0)) {

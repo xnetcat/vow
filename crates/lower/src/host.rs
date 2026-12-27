@@ -128,6 +128,7 @@ impl Lowerer<'_> {
         let id = *self.handle_types.entry(key(&nf.term)).or_insert(next);
         if id == next {
             self.interface.types.push(nf.show());
+            self.handle_terms.push(nf.term.clone());
         }
         Some(HostType::Handle(id))
     }

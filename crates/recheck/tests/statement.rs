@@ -18,13 +18,22 @@ struct Checked {
     globals: Globals,
     env: Env,
     names: Vec<String>,
+    /// The members of groups after the first, of which each is a declaration of its own in `env`.
+    members: Vec<String>,
     texts: Vec<String>,
     derived: Vec<(Span, String)>,
 }
 
 impl Checked {
     fn new() -> Checked {
-        Checked { globals: Globals::with_builtins(), env: Env::new(), names: Vec::new(), texts: Vec::new(), derived: Vec::new() }
+        Checked {
+            globals: Globals::with_builtins(),
+            env: Env::new(),
+            names: Vec::new(),
+            members: Vec::new(),
+            texts: Vec::new(),
+            derived: Vec::new(),
+        }
     }
 
     fn add(&mut self, text: &str, library: bool) {
@@ -38,6 +47,7 @@ impl Checked {
         for d in &decls {
             self.env.check_decl(d).map_err(|e| format!("{e:?}"))?;
             self.names.push(d.name().to_string());
+            self.members.extend(d.fns().skip(1).map(|f| f.name.to_string()));
         }
         self.texts.push(text.to_string());
         self.derived.extend(derived.into_iter().map(|d| (d.span, d.text)));
@@ -63,7 +73,7 @@ impl Checked {
         }
         let declared = |n: &str| self.env.decl(n);
         let mut out: Vec<String> = s.unread().iter().map(|u| format!("unread `{}`: {}", u.name, u.what)).collect();
-        for name in &self.names {
+        for name in self.names.iter().chain(&self.members) {
             let Some(decl) = self.env.decl(name) else { continue };
             match s.compare(decl, &declared) {
                 Ok(unsure) => out.extend(unsure.iter().map(|u| format!("unread `{}`: {}", u.name, u.what))),
@@ -543,6 +553,18 @@ fn a_field_with_the_name_of_what_is_declared_later() {
             "type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }",
             vec!["type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }"],
         ),
+        // The signatures of a group are those before its members (5.9).
+        (
+            "rec {\n  proc g.a(g: A, ghost h: 0 <= g.n) -> i64 { g.n(1) }\n  proc g.n(k: i64) -> i64 where 0 <= k { k }\n}",
+            vec![
+                "rec {\n  proc g.a(g: A, ghost h: 0 <= g.m) -> i64 { g.n(1) }\n  proc g.n(k: i64) -> i64 where 0 <= k { k }\n}",
+                "proc g.n(k: i64) -> i64 where 0 <= k { k }\nproc g.a(g: A, ghost h: 0 <= g.n) -> i64 { g.n(1) }",
+            ],
+        ),
+        (
+            "rec {\n  fn k.m(j: i64) -> i64 decreases j { if j <= 0 { 0 } else { k.a(A.a(1, 1), j - 1) } }\n  fn k.a(k: A, j: i64) -> i64 where k.m == 1 decreases j { if j <= 0 { 0 } else { k.m(j - 1) } }\n}",
+            vec!["rec {\n  fn k.m(j: i64) -> i64 decreases j { if j <= 0 { 0 } else { k.a(A.a(1, 1), j - 1) } }\n  fn k.a(k: A, j: i64) -> i64 where k.n == 1 decreases j { if j <= 0 { 0 } else { k.m(j - 1) } }\n}"],
+        ),
         // A function that is there comes first (3.5), and so does the type itself.
         (
             "fn g.n(k: i64) -> i64 { k }\nfn f(g: A, ghost h: g.n(2) <= g.m) -> i64 { 0 }",
@@ -733,6 +755,29 @@ fn strange_texts_are_unread_and_do_no_harm() {
             assert!(!s.unread().is_empty() || text.starts_with("rec"), "{}", &text[..text.len().min(80)]);
         });
     }
+}
+
+/// A file with a character that an editor shows in another way than it is read is not compared at all, wherever the character is.
+#[test]
+fn a_file_with_hidden_characters_says_nothing() {
+    let text = "fn f(a: i64) -> i64 { // one\n  a\n}\n";
+    let with = |c: &str| {
+        let hidden = |at: &str| text.replacen(at, &format!("{at}{c}"), 1);
+        [hidden("one"), hidden(" a"), format!("{text}// {c}"), format!("{text}{c}")]
+    };
+    let mut all: Vec<String> = with("\r").into();
+    all.extend((0x2028..=0x202e).chain(0x2066..=0x2069).filter_map(char::from_u32).flat_map(|c| with(&c.to_string())));
+    all.push(format!("\u{feff}{text}"));
+    // Before a line feed the carriage return is the end of the line.
+    all.retain(|t| t != text && !t.contains("\r\n"));
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    pairs(&[(text, &all)]);
+    // These are not hidden, or end a line as LF does.
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add("// \u{2027}\u{202f}\u{2065}\u{206a}\u{e9}\r\nfn f(a: i64) -> i64 {\r\n  a // \u{200b}\r\n}\r\n", false);
+        assert_eq!(c.against(&c.texts), [""; 0]);
+    });
 }
 
 #[test]
@@ -1625,6 +1670,244 @@ fn f(ghost A: Own, ref k: G(A, i64, 3), ref l: G(A, i64, 3)) -> i64 where A: std
             ("std.Ord.le(G(A, i64, 3), k, l)", "std.Ord.le(A, k, l)"),
         ],
     );
+}
+
+/// Without a type in front the first value says whose member is meant. A refinement can have an instance of its own of an
+/// interface of the program, and nothing else tells `p` and `p.self` apart.
+#[test]
+fn the_values_say_which_member_is_meant() {
+    changes(
+        "interface Size(T: Type) { fn size(x: T) -> i64; fn of(n: i64, x: T) -> i64; }
+type V { v(x: i64) }
+type P = V where 0 < self.x
+type N = i64 where 0 < self
+type W(A: Type) { w(a: A, p: P) }
+instance Size(V) { fn size(a) { 1 } fn of(n, a) { n } }
+instance Size(P) { fn size(a) { 2 } fn of(n, a) { 0 } }
+instance Size(i64) { fn size(a) { a } fn of(n, a) { a } }
+instance Size(N) { fn size(a) { 5 } fn of(n, a) { a.self } }
+instance Size(W(A: Type)) where A: Size { fn size(a) { Size.size(a.a) } fn of(n, a) { n } }
+fn a(p: P) -> i64 where Size.size(p) == 2 { 1 }
+fn b(q: P) -> i64 where Size.size(q.self) == 1 { 1 }
+fn c(m: N) -> i64 where Size.of(3, m) == 3 { 1 }
+fn d(k: N) -> i64 where Size.of(3, k + 0) == 3 { 1 }
+fn e(w: W(N)) -> i64 where Size.size(w.p) == Size.size(w) { 1 }
+fn f(ghost A: Type, x: W(A)) -> i64 where A: Size, Size.size(x) == Size.size(x.a), Size.size(x.p.self) == 1 { 1 }
+fn g(c: Bool, r: V, v: V) -> i64 where Size.size(if c { r } else { v }) == 1, Size.size(match c { true => r, false => v }) == 1 { 1 }
+",
+        &[
+            ("Size.size(p) == 2", "Size.size(p.self) == 2"),
+            ("Size.size(q.self)", "Size.size(q)"),
+            ("Size.of(3, m)", "Size.of(3, m.self)"),
+            ("Size.of(3, k + 0)", "Size.of(3, k)"),
+            ("Size.size(w.p)", "Size.size(w.p.self)"),
+            ("Size.size(x.p.self)", "Size.size(x.p)"),
+        ],
+    );
+}
+
+/// The same where the member is that of a type parameter, or one that a function gets for a type that the call leaves out. A
+/// refinement of a refinement has the function of the same instance, for another type.
+#[test]
+fn the_values_say_for_which_type_a_function_is() {
+    changes(
+        "interface Size(T: Type) { fn size(x: T) -> i64; fn twin(x: T) -> T; fn first(x: T, y: T) -> i64; }
+type R(A: Type) = A where true
+type P = i64 where 0 < self
+type Q = P where self.self < 9
+type Box(A: Type) { box(x: A), empty }
+instance Size(i64) { fn size(a) { 1 } fn twin(a) { a } fn first(a, b) { a } }
+instance Size(P) { fn size(a) { 2 } fn twin(a) { a } fn first(a, b) { b.self } }
+instance Size(R(A: Type)) where A: Size { fn size(a) { 1 + Size.size(a.self) } fn twin(a) { a } fn first(a, b) { 0 } }
+instance Size(Box(A: Type)) where A: Size { fn size(a) { match a { box(x) => Size.size(x), empty => 0 } } fn twin(a) { a } fn first(a, b) { 0 } }
+fn gen(ghost T: Type, x: T) -> i64 where T: Size { Size.size(x) }
+fn both(ghost T: Type, ghost U: Type, x: T, y: U) -> i64 where T: Size, U: Size { Size.size(x) - Size.size(y) }
+fn id(ghost T: Type, x: T) -> T { x }
+fn ap(ghost T: Type, x: T, f: (x: T) -> i64) -> i64 { f(x) }
+fn low(p: P) -> Bool { p.self < 5 }
+fn a(ghost A: Type, r: R(A)) -> i64 where A: Size, Size.size(r.self) == 1 { 1 }
+fn b(ghost A: Type, s: R(A)) -> i64 where A: Size, Size.size(A, s) == 1 { 1 }
+fn c(ghost A: Type, t: R(R(A))) -> i64 where A: Size, Size.size(t.self) == 2 { 1 }
+fn d(ghost A: Type, u: R(R(A))) -> i64 where A: Size, Size.size(u.self.self) == 2 { 1 }
+fn e(v: P) -> i64 where gen(v.self) == 1 { 1 }
+fn f(w: P) -> i64 where gen(i64, w) == 1 { 1 }
+fn g(p: P, n: i64) -> i64 where both(n, p.self) == 1 { 1 }
+fn h(z: P) -> i64 where Size.size(id(z.self)) == 1 { 1 }
+fn i(k: P) -> i64 where gen(Box.box(k.self)) == 1 { 1 }
+fn j(l: P) -> i64 where 1 == { let q = l.self; Size.size(q) } { 1 }
+fn k(m: P) -> i64 where 1 == match Box.box(m.self) { box(x) => Size.size(x), empty => 1 } { 1 }
+fn l(o: P) -> i64 where ap(o.self, fn(x) => Size.size(x)) == 1 { 1 }
+fn m(c: Bool, x: P, y: P) -> i64 where Size.size(if c { x.self } else { y.self }) == 1 { 1 }
+fn n(x: P, y: Q) -> i64 where Size.first(x.self, y.self.self) == 1 { 1 }
+",
+        &[
+            ("Size.size(r.self)", "Size.size(r)"),
+            ("Size.size(A, s)", "Size.size(s)"),
+            ("Size.size(t.self)", "Size.size(t)"),
+            ("Size.size(t.self)", "Size.size(t.self.self)"),
+            ("Size.size(u.self.self)", "Size.size(u.self)"),
+            ("Size.size(u.self.self)", "Size.size(u)"),
+            ("gen(v.self)", "gen(v)"),
+            ("gen(i64, w)", "gen(w)"),
+            ("both(n, p.self)", "both(n, p)"),
+            ("Size.size(id(z.self))", "Size.size(id(z))"),
+            ("gen(Box.box(k.self))", "gen(Box.box(k))"),
+            ("let q = l.self;", "let q = l;"),
+            ("match Box.box(m.self)", "match Box.box(m)"),
+            ("ap(o.self, fn", "ap(o, fn"),
+            ("if c { x.self } else { y.self }", "if c { x } else { y }"),
+            ("Size.first(x.self, y.self.self)", "Size.first(x, y.self)"),
+        ],
+    );
+}
+
+/// The type that is expected can say which one is meant, and the value in the text has another one. Whatever is looked through inside of
+/// an operator, a `match` or an `if`, their types are known. None of these is a difference, and none is left out of the comparison.
+#[test]
+fn a_type_that_the_values_do_not_say_alone() {
+    changes(
+        "interface Size(T: Type) { fn size(x: T) -> i64; fn twin(x: T) -> T; }
+type V { v(x: i64) }
+type P = V where 0 < self.x
+type N = i64 where 0 < self
+instance Size(V) { fn size(a) { 1 } fn twin(a) { a } }
+instance Size(P) { fn size(a) { 2 } fn twin(a) { a } }
+instance Size(i64) { fn size(a) { a } fn twin(a) { a } }
+instance Size(Bool) { fn size(a) { 3 } fn twin(a) { a } }
+instance Size(f64) { fn size(a) { 4 } fn twin(a) { a } }
+instance std.Add(V) { fn add(a, b) { V.v(a.x + b.x) } }
+type F = f64 where self <. 2.0
+fn takes(p: P) -> i64 { p.x }
+fn max(ghost T: Type, a: T, b: T) -> T where T: std.Ord { if a <= b { b } else { a } }
+fn a(p: P, q: P) -> i64 where Size.size(p + q) == 1 { 1 }
+fn b(c: Bool, p: P, q: P) -> i64 where Size.size(if c { p + q } else { p + p }) == 1 { 1 }
+fn c(c: Bool, n: N, m: N) -> i64 where Size.size(match c { true => n + 1, false => m * 2 }) == 1 { 1 }
+fn d(n: N, m: N) -> i64 where Size.size(!(n < 3)) == 3, Size.size(n in 1..=m) == 3, Size.size(n == m || n < 2) == 3 { 1 }
+fn e(f: F) -> i64 where Size.size(f +. f) == 4 { 1 }
+fn f(n: N, ref s: Array(i64, 2)) -> i64 where Size.size(s[0] + n) == 1, Size.size(-n) == 1 { 1 }
+fn g(n: N, m: N) -> i64 where Size.size(max(i64, n, m)) == 1 { 1 }
+fn h(n: N) -> i64 where Size.size({ let k = n + 1; k * n }) == 1 { 1 }
+fn i(p: P) -> i64 where takes(Size.twin(p)) == 1, Size.size(Size.twin(p)) == 2 { 1 }
+",
+        &[("Size.size(p + q)", "Size.size(q + p)")],
+    );
+}
+
+/// Every way to take a value out of its refinements, in every call whose function depends on the type: what was checked for one is never
+/// what another one says, and always what it says itself.
+#[test]
+fn every_layer_of_a_refinement_in_every_call() {
+    let before = "interface Size(T: Type) { fn size(x: T) -> i64; fn twin(x: T) -> T; }
+type P = i64 where 0 < self
+type Q = P where self.self < 9
+type R(A: Type) = A where true
+type Box(A: Type) { box(x: A), empty }
+instance Size(i64) { fn size(a) { 1 } fn twin(a) { a } }
+instance Size(P) { fn size(a) { 2 } fn twin(a) { a } }
+instance Size(Q) { fn size(a) { 3 } fn twin(a) { a } }
+instance Size(R(A: Type)) where A: Size { fn size(a) { 1 + Size.size(a.self) } fn twin(a) { a } }
+instance Size(Box(A: Type)) where A: Size { fn size(a) { match a { box(x) => Size.size(x), empty => 0 } } fn twin(a) { a } }
+fn gen(ghost T: Type, x: T) -> i64 where T: Size { Size.size(x) }
+fn same(ghost T: Type, x: T) -> T where T: Size { Size.twin(x) }
+fn last(ghost U: Type, ghost T: Type, y: U, x: T) -> i64 where T: Size { Size.size(x) }
+fn id(ghost T: Type, x: T) -> T { x }
+fn ap(ghost T: Type, x: T, f: (x: T) -> i64) -> i64 { f(x) }
+";
+    let calls = [
+        "Size.size(X)",
+        "gen(X)",
+        "gen(x = X)",
+        "last(c, X)",
+        "last(X, X)",
+        "Size.size(id(X))",
+        "gen(id(id(X)))",
+        "Size.size(Size.twin(X))",
+        "gen(Size.twin(X))",
+        "Size.size(same(X))",
+        "gen(same(id(X)))",
+        "Size.size(Box.box(X))",
+        "gen(Box.box(id(X)))",
+        "gen(Size.twin(Box.box(X)))",
+        "Size.size(if c { X } else { X })",
+        "gen(if c { id(X) } else { X })",
+        "Size.size(match c { true => X, false => X })",
+        "Size.size({ let y = X; y })",
+        "gen({ let y = id(X); y })",
+        "{ let y = X; Size.size(y) }",
+        "{ let y = Box.box(X); gen(y) }",
+        "match Box.box(X) { box(y) => Size.size(y), empty => 0 }",
+        "gen(match Box.box(X) { box(y) => y, empty => X })",
+        "ap(X, fn(y) => Size.size(y))",
+        "ap(id(X), fn(y) => gen(y))",
+        "Size.size(Box.box(Box.box(X)))",
+        "1 + Size.size(X) * 2",
+        "(if Size.size(X) < 2 { 1 } else { 0 })",
+    ];
+    let families: [(&str, &[&str]); 5] = [
+        ("v: P", &["v", "v.self"]),
+        ("v: Q", &["v", "v.self", "v.self.self"]),
+        ("v: R(A)", &["v", "v.self"]),
+        ("v: R(R(A))", &["v", "v.self", "v.self.self"]),
+        ("v: R(Q)", &["v", "v.self", "v.self.self", "v.self.self.self"]),
+    ];
+    let of = |ty: &str, value: &str| {
+        let one = |(n, call): (usize, &&str)| {
+            format!("fn f{n}(ghost A: Type, {ty}, c: Bool) -> i64 where A: Size, 1 == {} {{ 1 }}\n", call.replace('X', value))
+        };
+        calls.iter().enumerate().map(one).collect::<String>()
+    };
+    vow_kernel::with_big_stack(|| {
+        let mut base = base();
+        base.add(before, false);
+        for (ty, values) in families {
+            for checked in values {
+                let mut c = base.clone();
+                c.add(&of(ty, checked), false);
+                for text in values {
+                    *c.texts.last_mut().expect("one") = of(ty, text);
+                    let found = c.against(&c.texts);
+                    let refused =
+                        (0..calls.len()).filter(|n| found.iter().any(|d| d.starts_with("E4109") && d.contains(&format!("`f{n}`"))));
+                    let refused: Vec<_> = refused.collect();
+                    let wanted: Vec<_> = if checked == text { Vec::new() } else { (0..calls.len()).collect() };
+                    assert_eq!(refused, wanted, "{ty}: `{checked}` was checked, and the text has `{text}`: {found:?}");
+                    assert!(checked != text || found.is_empty(), "{ty}, {text}: {found:?}");
+                }
+            }
+        }
+    });
+}
+
+/// Where a refinement is expected, the reader does not know whether that or the value says the type. That is listed, and is no error
+/// for the text itself.
+#[test]
+fn a_type_that_may_be_the_expected_one_is_listed() {
+    let before = "interface Size(T: Type) { fn twin(x: T) -> T; fn small(n: i64) -> T; }
+type V { v(x: i64) }
+type P = V where 0 <= self.x
+instance Size(V) { fn twin(a) { V.v(1) } fn small(n) { V.v(1) } }
+instance Size(P) { fn twin(a) { V.v(2) } fn small(n) { V.v(2) } }
+fn takes(p: P) -> i64 { p.self.x }
+";
+    vow_kernel::with_big_stack(|| {
+        let base = base();
+        for (checked, text) in [
+            ("takes(Size.twin(v))", "takes(Size.twin(v))"),
+            ("takes(Size.twin(V, v))", "takes(Size.twin(v))"),
+            ("takes(Size.small(V, 3))", "takes(Size.small(3))"),
+        ] {
+            let of = |call: &str| format!("{before}fn f(v: V) -> i64 where 0 <= v.x, {call} == {call} {{ 1 }}\n");
+            let mut c = base.clone();
+            c.add(&of(checked), false);
+            *c.texts.last_mut().expect("one") = of(text);
+            let found = c.against(&c.texts);
+            assert!(!found.is_empty() && found.iter().all(|d| d.starts_with("unread `f`: the type whose `Size.")), "{checked}: {found:?}");
+        }
+        // Here the call alone says it.
+        let mut c = base.clone();
+        c.add(&format!("{before}fn f(p: P) -> i64 where takes(Size.twin(p)) == takes(Size.small(3)) {{ 1 }}\n"), false);
+        assert_eq!(c.against(&c.texts), [""; 0]);
+    });
 }
 
 /// What the table below has for each type.

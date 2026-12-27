@@ -97,7 +97,7 @@ use vow_ir::{
 use vow_kernel::{pretty, Binding, Env};
 
 pub use blame::explain_levels;
-pub use component::World;
+pub use component::{resources, Resource, World};
 pub use host::{interface, Condition, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
 pub use library::{library_functions, LibraryFunction};
 pub use schedule::Site;
@@ -310,10 +310,11 @@ pub fn lower_wasi<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> {
     }
 }
 
-/// Lowers the exports of a program as a component with this name (`component.rs`), and says what it has and needs.
-pub fn lower_component<'a>(p: impl Into<Given<'a>>, name: &str) -> Result<(Program, World), Vec<Diag>> {
+/// Lowers the exports of a program as a component with this name (`component.rs`), and says what it has and needs. `drops`: for each of
+/// its [`resources`], the declaration in the environment that frees a value.
+pub fn lower_component<'a>(p: impl Into<Given<'a>>, name: &str, drops: &[Name]) -> Result<(Program, World), Vec<Diag>> {
     let p = p.into();
-    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component(name), own: p.own, at: p.at };
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component { name, drops }, own: p.own, at: p.at };
     let Lowered { program, has, world, .. } = on_big_stack(|| lower_places(p.env, view, Start::Exports, None, false))?;
     if has.spawn || has.channel {
         return Err(vec![lacks("a component has no threads, which `spawn` and channels need")]);
@@ -522,8 +523,17 @@ enum Outside<'a> {
     Vow,
     /// A host of WASI ([`wasi`]).
     Wasi,
-    /// One of components ([`component`]), with this name for it.
-    Component(&'a str),
+    /// One of components ([`component`]), with this name for it, and what it calls to drop a value of each type.
+    Component { name: &'a str, drops: &'a [Name] },
+}
+
+impl<'a> Outside<'a> {
+    fn drops(self) -> &'a [Name] {
+        match self {
+            Outside::Component { drops, .. } => drops,
+            Outside::Vow | Outside::Wasi => &[],
+        }
+    }
 }
 
 /// What makes a program one whose memory threads share, which needs the allocator for that.
@@ -628,15 +638,15 @@ fn lower_places(env: &Env, view: View<'_>, start: Start, library: Option<&[u32]>
         other => other,
     };
     let first = match start {
-        Start::Main => &["main"][..],
-        Start::Test(t) => t.names,
-        Start::Page | Start::Exports | Start::Library => &[],
+        Start::Main => vec!["main"],
+        Start::Test(t) => t.names.to_vec(),
+        Start::Page | Start::Exports | Start::Library => view.outside.drops().iter().map(|n| &**n).collect(),
     };
     let (replaced, wrong) = Replaced::of(env);
     if !wrong.is_empty() {
         return Err(wrong);
     }
-    let built = Rc::new(Built::of(env, &replaced, first, &exports));
+    let built = Rc::new(Built::of(env, &replaced, &first, &exports));
     let known = (&built, &Rc::new(replaced));
     let sites = || library.map(Sites::new);
     let lowered = lower_with(env, view, start, known, false, sites(), count)?;
@@ -663,7 +673,7 @@ fn lower_with(
     l.sites = sites;
     l.wasi = view.outside == Outside::Wasi;
     l.fns.threaded = threaded;
-    l.fns.silent = matches!(view.outside, Outside::Component(_));
+    l.fns.silent = matches!(view.outside, Outside::Component { .. });
     // Another program with exports than a library is a WebAssembly module, which has no way to do it.
     l.fns.gives_back = if view.exports && !matches!(start, Start::Library) { 0 } else { rt::back::PAGE };
     l.built = Some(built.clone());
@@ -684,6 +694,7 @@ fn lower_with(
     l.check_externs();
     if view.exports && !matches!(start, Start::Library) {
         l.exports();
+        l.destructors(view.outside.drops());
     }
     while let Some(id) = l.queue.pop_front() {
         if let Err(e) = l.lower_func(id) {
@@ -703,7 +714,7 @@ fn lower_with(
             l.exports.extend(exports);
             None
         }
-        Outside::Component(name) => Some(l.component(name).map_err(|what| vec![lacks(&what)])?),
+        Outside::Component { name, .. } => Some(l.component(name).map_err(|what| vec![lacks(&what)])?),
     };
     let data = l.fns.data();
     let places = l.sites.map_or(Vec::new(), |s| s.list);
@@ -977,6 +988,10 @@ struct Lowerer<'e> {
     exports: Vec<Export>,
     interface: Interface,
     handle_types: host::HandleTypes,
+    /// The types themselves, by their numbers.
+    handle_terms: Vec<TermRef>,
+    /// What a host of components calls to drop a value of each of them.
+    destructors: Vec<FuncId>,
     diags: Vec<Diag>,
     seen_diags: HashSet<(String, Span, String)>,
     concurrency: Concurrency,
@@ -1322,6 +1337,8 @@ impl<'e> Lowerer<'e> {
             exports: Vec::new(),
             interface: Interface::default(),
             handle_types: HashMap::new(),
+            handle_terms: Vec::new(),
+            destructors: Vec::new(),
             diags: Vec::new(),
             seen_diags: HashSet::new(),
             concurrency: Concurrency::default(),

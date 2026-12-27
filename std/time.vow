@@ -141,13 +141,18 @@ fn time.civil(ns: i64) -> time.Civil {
 
 // Appends `n` with zeros before it, so that it has at least `width` digits, up to 4.
 fn time.push_padded(s: Str, n: i64, width: i64) -> Str {
-  let d = Str.from_i64(n);
-  let zeros = "0000";
-  let s = text.append_range(s, zeros, 0, width - Str.len(d));
-  let s = Str.concat(s, d);
-  Str.drop(zeros);
-  Str.drop(d);
-  s
+  if width == 2 && 0 <= n && n < 100 {
+    // Every answer of a web server has a date, so this makes no text of its own.
+    text.push_byte(text.push_byte(s, 48 + i64.div(n, 10)), 48 + i64.rem(n, 10))
+  } else {
+    let d = Str.from_i64(n);
+    let zeros = "0000";
+    let s = text.append_range(s, zeros, 0, width - Str.len(d));
+    let s = Str.concat(s, d);
+    Str.drop(zeros);
+    Str.drop(d);
+    s
+  }
 }
 
 // `23:59:59`

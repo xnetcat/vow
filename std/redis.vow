@@ -637,8 +637,7 @@ proc redis.part(p: option.Owned(Str)) -> Str {
   }
 }
 
-// `redis://USER:PASSWORD@HOST:PORT/NUMBER`, all of it but the host as one likes; `rediss://` for TLS.
-proc redis.open(ref address: Str) -> redis.Opened {
+proc redis.open_whole(ref address: Str) -> redis.Opened {
   match url.parse(address) {
     bad(at) => redis.Opened.error(redis.Error.address($"the address is wrong at character {at}")),
     ok(u) => {
@@ -681,6 +680,19 @@ proc redis.open(ref address: Str) -> redis.Opened {
         )
       }
     },
+  }
+}
+
+// `redis://USER:PASSWORD@HOST:PORT/NUMBER`, all of it but the host as one likes; `rediss://` for TLS.
+proc redis.open(ref address: Str) -> redis.Opened {
+  if url.is_split_wrong(address) {
+    redis.Opened.error(
+      redis.Error.address(
+        "in the user and the password of an address the characters @ : / ? # [ ] % are written as %40 %3A %2F %3F %23 %5B %5D %25",
+      ),
+    )
+  } else {
+    redis.open_whole(address)
   }
 }
 
@@ -785,22 +797,26 @@ proc redis.subscribe_all(ref c: redis.Conn, ref pattern: Str) -> redis.Done {
   }
 }
 
-// Where the thing that begins at `i` ends, or -1 when a part of it is still to come. What is wrong counts as whole:
-// `redis.read` gives the error.
-proc redis.whole(ref w: peer.Peer, i: i64) -> i64 {
-  loop (i: i64 = i, left: i64 = 1) -> i64 {
+// How much of an answer was looked at: the thing at `i` is the next of `left` that are still to come, and its line has no end before `j`.
+type redis.Seen { seen(i: i64, left: i64, j: i64) }
+
+fn redis.unseen() -> redis.Seen { redis.Seen.seen(0, 1, 0) }
+
+// Goes on where `x` ends. When nothing is left the answer is whole. What is wrong counts as whole: `redis.read` gives the error.
+proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
+  loop (i: i64 = x.i, left: i64 = x.left, j: i64 = x.j) -> redis.Seen {
     if left <= 0 {
-      break(i)
+      break(redis.Seen.seen(i, 0, i))
     } else {
-      let to = loop (j: i64 = i) -> i64 {
+      let to = loop (j: i64 = j) -> i64 {
         let b = peer.byte(w, j);
         if b < 0 || b == '\r' || 65600 < j - i { break(j) } else { continue(j + 1) }
       };
       let kind = peer.byte(w, i);
       if peer.byte(w, to) < 0 || peer.byte(w, to + 1) < 0 {
-        break(-1)
+        break(redis.Seen.seen(i, left, to))
       } else if peer.byte(w, to) != '\r' {
-        break(to)
+        break(redis.Seen.seen(to, 0, to))
       } else {
         let s = peer.piece(w, i + 1, to);
         let n = std.min(option.or(text.parse_i64(s), 0), w.most);
@@ -808,21 +824,21 @@ proc redis.whole(ref w: peer.Peer, i: i64) -> i64 {
         let next = to + 2;
         if kind == '$' || kind == '!' || kind == '=' {
           if n < 0 {
-            continue(next, left - 1)
+            continue(next, left - 1, next)
           } else if peer.held(w) < next + n + 2 && n < w.most - 2 {
-            break(-1)
+            break(redis.Seen.seen(i, left, to))
           } else {
-            continue(next + n + 2, left - 1)
+            continue(next + n + 2, left - 1, next + n + 2)
           }
         } else if kind == '*' || kind == '~' || kind == '>' || kind == '%' {
           let n = std.max(0, n);
           if redis.most_values() < n {
-            break(next)
+            break(redis.Seen.seen(next, 0, next))
           } else {
-            continue(next, left - 1 + if kind == '%' { 2 * n } else { n })
+            continue(next, left - 1 + if kind == '%' { 2 * n } else { n }, next)
           }
         } else {
-          continue(next, left - 1)
+          continue(next, left - 1, next)
         }
       }
     }
@@ -833,8 +849,11 @@ proc redis.whole(ref w: peer.Peer, i: i64) -> i64 {
 proc redis.wait(ref c: redis.Conn, wait: i64) -> redis.Heard {
   let until = time.after(time.monotonic(), wait);
   shared.use(c.s, until, proc(s, until) => {
-    loop (s: redis.State = s) -> shared.Did(redis.State, redis.Heard) {
+    loop (s: redis.State = s, x: redis.Seen = redis.unseen()) -> shared.Did(
+      redis.State, redis.Heard
+    ) {
       let state(w, notes, hears, marks) = s;
+      let x = if deque.len(notes) == 0 { redis.look(w, x) } else { x };
       if 0 < deque.len(notes) {
         let popped(notes, x) = deque.pop_front(notes);
         let note(channel, value) = x;
@@ -846,16 +865,16 @@ proc redis.wait(ref c: redis.Conn, wait: i64) -> redis.Heard {
       } else if !peer.fine(w) {
         let e = redis.Error.lost(w.code);
         break(shared.Did.did(redis.State.state(w, notes, hears, marks), redis.Heard.error(e)))
-      } else if 0 < peer.held(w) && 0 <= redis.whole(w, 0) {
+      } else if x.left == 0 {
         let one(s, _, v) = redis.one(redis.State.state(w, notes, hears, marks));
         redis.free_value(v);
-        continue(s)
+        continue(s, redis.unseen())
       } else {
         let left = until - time.monotonic();
         if left <= 0 {
           break(shared.Did.did(redis.State.state(w, notes, hears, marks), redis.Heard.none))
         } else {
-          continue(redis.State.state(peer.more_for(w, left), notes, hears, marks))
+          continue(redis.State.state(peer.more_for(w, left), notes, hears, marks), x)
         }
       }
     }

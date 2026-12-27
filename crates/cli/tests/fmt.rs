@@ -541,3 +541,30 @@ fn the_command() {
     assert_eq!(vow(&["fmt"]).status, Some(2));
     assert_eq!(vow(&["fmt", "/nonexistent.vow"]).status, Some(2));
 }
+
+/// What an editor shows in another way than it is read is refused by every command alike, and the file stays as it is.
+#[test]
+fn a_file_with_hidden_characters() {
+    let dir = TempDir::new("hidden");
+    let file = dir.path("a.vow");
+    for (text, place, what) in [
+        ("\u{feff}proc main() {}\n", "1:1", "byte order mark"),
+        ("proc main() { // the end\r }\n", "1:25", "`\\r`"),
+        ("// one\r\nproc main() {}\n// a \u{202e}b\n", "3:6", "`\\u{202e}`"),
+    ] {
+        std::fs::write(&file, text).expect("write");
+        for args in [&["fmt"][..], &["fmt", "--check"], &["check"], &["expand"]] {
+            let o = vow(&[args, &[s(&file)]].concat());
+            let said = o.stdout + &o.stderr;
+            assert!(o.status == Some(1), "{args:?}: {:?} {said}", o.status);
+            assert!(said.contains(&format!("a.vow:{place}: error[E0001]")) && said.contains(what), "{args:?}: {said}");
+            assert!(!said.contains(['\u{202e}', '\u{feff}']), "{args:?}: {said}");
+            assert_eq!(std::fs::read_to_string(&file).expect("reads"), text);
+        }
+    }
+    // A program can have the characters, as escapes, and what `derive.quote` writes has them so too.
+    let text = "import \"std/derive.vow\";\nproc main() { print_line(derive.quote(\"a\\u{202e}b\\u{2069}\\r\\u{e9}\\u{2027}\")); }\n";
+    std::fs::write(&file, text).expect("write");
+    let o = vow(&["run", s(&file)]);
+    assert_eq!(o.stdout, "\"a\\xe2\\x80\\xaeb\\xe2\\x81\\xa9\\x0d\u{e9}\u{2027}\"\n", "{}", o.stderr);
+}

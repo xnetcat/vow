@@ -177,7 +177,9 @@ for (const bad of ["", " ", "a b", "a>", "a/", "1a", "-a", "a\0", "a\u00e9", "é
   assert.equal(got.tag, "refused-tag", bad);
   assert.deepEqual([...got.attrs], [["data-refused", clean(bad)]]);
 }
-for (const bad of ["", " ", "a b", "a>", "a/", "1a", "-a", ":a", ".a", "a\0", "é", "a=b", 'a"', "onclick", "ONCLICK", "onX", "on", "srcdoc", "SrcDoc", "a".repeat(256), "aé"]) {
+for (const bad of ["", " ", "a b", "a>", "a/", "1a", "-a", ":a", ".a", "a\0", "é", "a=b", 'a"', "onclick", "ONCLICK", "onX", "on", "srcdoc", "SrcDoc", "a".repeat(256), "aé",
+  // `xlink:` and a name: a browser refuses anything else.
+  "xlink:", "xlink:a:b", "xlink:1a", "xlink:-a", "xlink:.a", "xlink::a"]) {
   const got = parse(x.finish(x.attr(x.open(x.start(), "p"), bad, "pwned()")));
   assert.deepEqual([...got.attrs], [["data-refused", clean(bad)]], bad);
 }

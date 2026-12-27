@@ -1,0 +1,149 @@
+// `net WHAT` talks to one other side, as a server on port 80 or as a client of 127.0.0.1:81, and prints a number that depends on all that came.
+import "std/env.vow";
+import "std/postgres.vow";
+import "std/redis.vow";
+import "std/sse.vow";
+import "std/websocket.vow";
+
+fn limits() -> http.Limits {
+  http.Limits.mk(1000000, 1000000, 100000, 10000000, 1000000000, 100000000000, true)
+}
+
+proc hear(c: websocket.Conn(true), n: i64) -> i64 {
+  loop (c: websocket.Conn(true) = c, n: i64 = n) -> i64 {
+    match websocket.next(c) {
+      text(c, s) => {
+        let n = n + Str.len(s);
+        Str.drop(s);
+        continue(c, n)
+      },
+      binary(c, s) => {
+        let n = n + Str.len(s);
+        Str.drop(s);
+        continue(c, n)
+      },
+      closed(code, why) => {
+        Str.drop(why);
+        break(n)
+      },
+      error(code) => break(-code),
+    }
+  }
+}
+
+proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+  if q.target == "/room" {
+    match websocket.accept(w, q, "") {
+      refused(c) => http.Step.stop(c),
+      ok(c) => {
+        print_line($"{hear(c, 0)}");
+        http.Step.left
+      },
+    }
+  } else {
+    let cookies = http.get(q.headers, "cookie", "");
+    print_line($"{Str.len(q.body)} {Str.len(cookies)}");
+    Str.drop(cookies);
+    http.drop_request(q);
+    http.Step.stop(http.respond(w, http.text(200, "")))
+  }
+}
+
+proc serve() -> i64 {
+  match net.listen(net.local(80)) {
+    error(code) => code,
+    ok(l) => match http.serve(l, 1, limits(), answer) {
+      ok => 0,
+      error(code) => 0,
+    },
+  }
+}
+
+proc events() -> i64 {
+  let ok(c) = http.connect("127.0.0.1", 81, limits()) else { error(code) => -code };
+  match http.begin(c, "GET", "/", http.Headers.nil, "") {
+    error(code) => -code,
+    ok(d, status, headers) => {
+      http.drop_headers(headers);
+      loop (t: sse.Source = sse.listen(d), n: i64 = 0) -> i64 {
+        match sse.hear(t) {
+          some(t, name, id, data, retry) => {
+            let n = n + 1 + Str.len(data);
+            Str.drop(name);
+            Str.drop(id);
+            Str.drop(data);
+            continue(t, n)
+          },
+          end => break(n),
+          error(code) => break(-code),
+        }
+      }
+    },
+  }
+}
+
+proc fetched() -> i64 {
+  match http.fetch("http://127.0.0.1:81/", limits()) {
+    error(code) => -code,
+    ok(r) => {
+      let n = Str.len(r.body) + http.count(r.headers, "a");
+      http.drop_response(r);
+      n
+    },
+  }
+}
+
+proc note() -> i64 {
+  match redis.open("redis://127.0.0.1:81") {
+    error(e) => {
+      Str.drop(redis.message(e));
+      -1
+    },
+    ok(c) => {
+      let n = match redis.wait(c, 1000000000) {
+        some(channel, value) => {
+          Str.drop(channel);
+          let n = Str.len(value);
+          Str.drop(value);
+          n
+        },
+        none => 0,
+        error(e) => {
+          redis.Error.free(e);
+          -2
+        },
+      };
+      redis.close(c);
+      n
+    },
+  }
+}
+
+proc notices() -> i64 {
+  match postgres.open("postgres://u@127.0.0.1:81/d?sslmode=disable") {
+    error(e) => {
+      sql.Error.free(e);
+      -1
+    },
+    ok(c) => {
+      sql.close(c);
+      1
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let what = text.nth(args, 0, "");
+  text.drop_list(args);
+  let n = match what {
+    "sse" => events(),
+    "fetch" => fetched(),
+    "redis" => note(),
+    "postgres" => notices(),
+    _ => serve(),
+  };
+  print_line($"{n}");
+  Str.drop(what);
+  0
+}

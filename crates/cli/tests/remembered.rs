@@ -628,7 +628,7 @@ fn hashes_do_not_leave_the_library_unseen() {
     // The pages of a database are found by their number. `tree_page` changes the note that a page was looked at. `under_head` reads page 1.
     // The writers sort the numbers first (`sqlite.keys`). `make_room` counts pages: the proof that a difference of two numbers of entries fits
     // looks into the table.
-    let sqlite = ["find_row", "make_room", "page", "poke", "tree_page", "under_head", "write_journal", "write_log", "write_pages"]
+    let sqlite = ["find_row", "make_room", "page", "poke", "see", "tree_page", "under_head", "write_journal", "write_log", "write_pages"]
         .map(|n| format!("sqlite.{n}"));
     let mut seen = [&ui[..], &others[..], &lru[..], &bloom[..], &sqlite.each_ref().map(String::as_str)[..]].concat();
     seen.sort_unstable();
