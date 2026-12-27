@@ -202,11 +202,14 @@ def took(program, op, a, b, memory):
         return took_on_windows(program, op, a, b)
     import resource
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    run = subprocess.run(["sh", "-c", f'ulimit -t 20; ulimit -d {memory}; exec "$0"', os.path.abspath(program)],
-                         input=f"{op} {a.hex() or '-'} {b.hex() or '-'}\n".encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # macOS has the limit, too, but its own library says something about it, and does not count what matters here.
+    limits = f"ulimit -t 20; ulimit -d {memory}" if sys.platform == "linux" else "ulimit -t 20"
+    run = subprocess.run(["sh", "-c", f'{limits}; exec "$0"', os.path.abspath(program)],
+                         input=f"{op} {a.hex() or '-'} {b.hex() or '-'}\n".encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     good = run.returncode == 0
-    return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, good, bytes.fromhex(run.stdout.decode()) if good else run.stdout
+    said = bytes.fromhex(run.stdout.decode()) if good else run.stdout + run.stderr
+    return after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, good, said
 
 
 def long_ones(program):
