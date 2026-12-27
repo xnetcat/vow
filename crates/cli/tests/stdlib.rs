@@ -67,7 +67,13 @@ macro_rules! modules {
     };
 }
 
-modules! { cookie searches deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map api soa cells vt tui arena }
+modules! { cookie deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map api soa cells vt tui arena }
+
+/// Searches of several modules that may not go on beyond their part of a text.
+#[test]
+fn searches() {
+    passes("searches");
+}
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
