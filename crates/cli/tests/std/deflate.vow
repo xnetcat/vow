@@ -144,3 +144,100 @@ proc test.sizes_of_pictures_and_records() -> Bool {
   Str.drop(s);
   good
 }
+
+// `n` bytes that begin again after `period`: of two kinds by chance, or of all.
+fn again(n: i64, period: i64, two: Bool, i: i64, x: i64, out: Str) -> Str
+  where 0 <= i, 1 <= period decreases n - i {
+  if i < n {
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
+    let new = if two { 65 + i64.and(i64.shr_u(x, 40), 1) } else { i64.shr_u(x, 40) };
+    let b = if period <= i && i - period < Str.len(out) { out[i - period] } else { new };
+    again(n, period, two, i + 1, x, text.push_byte(out, b))
+  } else {
+    out
+  }
+}
+
+fn period_of(i: i64) -> i64 {
+  match i {
+    0 => 1,
+    1 => 2,
+    2 => 3,
+    3 => 7,
+    4 => 40,
+    5 => 100,
+    6 => 257,
+    7 => 400,
+    8 => 1000,
+    9 => 2500,
+    10 => 4000,
+    11 => 12000,
+    12 => 20000,
+    _ => 32000,
+  }
+}
+
+// What level 9 took for these before version 0.3.
+fn most_of(i: i64, two: Bool) -> i64 {
+  if two {
+    match i {
+      0 => 115,
+      1 => 115,
+      2 => 116,
+      3 => 169,
+      4 => 324,
+      5 => 389,
+      6 => 517,
+      7 => 555,
+      8 => 716,
+      9 => 1096,
+      10 => 1369,
+      11 => 15398,
+      12 => 15523,
+      _ => 15524,
+    }
+  } else {
+    match i {
+      0 => 115,
+      1 => 115,
+      2 => 118,
+      3 => 176,
+      4 => 373,
+      5 => 504,
+      6 => 784,
+      7 => 943,
+      8 => 1638,
+      9 => 3277,
+      10 => 4796,
+      11 => 12899,
+      12 => 20805,
+      _ => 32763,
+    }
+  }
+}
+
+// Of two kinds of bytes six are the same as others by chance all the time, and the period has to be found nevertheless.
+proc test.sizes_of_periods() -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    if i < 28 {
+      let k = i64.shr_u(i, 1);
+      let two = i64.and(i, 1) == 0;
+      let s = again(100000, period_of(k), two, 0, i, "");
+      let good = fits(s, 6, most_of(k, two) + 50) && fits(s, 9, most_of(k, two) + 50);
+      let p = deflate.push("", s, 6);
+      let back = comes_back(p, s);
+      Str.drop(s);
+      if good && back { continue(i + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
+}
+
+// Bytes of two kinds that never come again: the most is what level 9 took before version 0.3, plus one part in 200.
+proc test.sizes_of_two_kinds() -> Bool {
+  let s = again(65536, 65536, true, 0, 5, "");
+  let good = fits(s, 6, 10283) && fits(s, 9, 10283);
+  Str.drop(s);
+  good
+}

@@ -1,4 +1,4 @@
-// Deflate (RFC 1951) with its two formats, zlib (RFC 1950) and gzip (RFC 1952). `import "gzip.vow";`
+// Deflate (RFC 1951) with its two formats, zlib (RFC 1950) and gzip (RFC 1952). `import "std/gzip.vow";`
 //
 // A text at once: `gzip.compress(text, level)` and `gzip.decompress(text, most)` for gzip files and `Content-Encoding: gzip`,
 // `gzip.zlib` and `gzip.unzlib` for zlib, as in PNG files, `gzip.deflate` and `gzip.inflate` for the data without a header.

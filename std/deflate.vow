@@ -84,6 +84,7 @@ fn deflate.hash3(x: i64) -> i64 {
 
 // `long` has the last place with each hash of six bytes, times 2^16, and below it 16 other bits of the hash. `short` has the last
 // place with each hash of three bytes. `before` has for each of the last 32768 places the one before it with the same hash of six,
+// or of 8 or 12 bytes in a part whose `deflate.reach` is that,
 // and `near` for each of the last 8192 the one to try.
 type deflate.Places : Own {
   places(long: I32s(32768), short: I16s(32768), before: I16s(32768), near: I16s(8192)),
@@ -113,6 +114,78 @@ fn deflate.kinds(ref s: Str, i: i64, end: i64, c: Bytes(256), n: i64) -> i64
   } else {
     let _ = Bytes.drop(c);
     n
+  }
+}
+
+// How many pairs of the bytes from `i` to `end` are the same. `c` has no byte yet.
+fn deflate.pairs(ref s: Str, i: i64, end: i64, c: Bytes(256), n: i64) -> i64
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end {
+    let b = s[i];
+    let k = c[b];
+    deflate.pairs(s, i + 1, end, Bytes.set(c, b, i64.and(k + 1, 255)), n +% k)
+  } else {
+    let _ = Bytes.drop(c);
+    n
+  }
+}
+
+// At how many of the places `i`, `i + 4`, .. eight bytes are the same as those 12 behind them, as in pixels of one colour.
+fn deflate.flat(ref s: Str, i: i64, end: i64, n: i64) -> i64
+  where 0 <= i, end <= Str.len(s) - 24 decreases end - i {
+  if i < end {
+    let same = text.word(s, i) == text.word(s, i + 12);
+    if i <= end - 4 { deflate.flat(s, i + 4, end, if same { n +% 1 } else { n }) } else { n }
+  } else {
+    n
+  }
+}
+
+// By how many bytes places are found again: 6, but where a few bytes make up most of the data these are often the same by chance,
+// and it is 8 or 12. In 256 bytes there are 16,320 pairs if two bytes occur alike, 10,880 with three and 8,160 with four.
+fn deflate.reach(ref s: Str, i: i64) -> i64 where 0 <= i {
+  if i <= Str.len(s) - 256 {
+    let pairs = deflate.pairs(s, i, i + 256, Bytes.new(256, 0), 0);
+    if pairs <= 9500 || 36 < deflate.flat(s, i, i + 232, 0) {
+      6
+    } else {
+      if 13600 < pairs { 12 } else { 8 }
+    }
+  } else {
+    6
+  }
+}
+
+// Eight or twelve bytes from `i` on, whose word is `x`, times a number, for their hash.
+fn deflate.key(ref s: Str, i: i64, x: i64, reach: i64) -> i64 where 0 <= i, i <= Str.len(s) - 8 {
+  let y = if reach == 12 && i <= Str.len(s) - 12 { text.word(s, i + 4) } else { 0 };
+  let k = (x *% -7046029254386353131 +% y) *% -7046029254386353131;
+  i64.xor(k, i64.shr_u(k, 29)) *% -7046029254386353131
+}
+
+// `deflate.link` for a `reach` of 8 or 12.
+fn deflate.link_few(
+  ref s: Str, long: I32s(32768), short: I16s(32768), before: I16s(32768), near: I16s(8192),
+  reach: i64, i: i64, end: i64
+) -> deflate.Places
+  where 0 <= i, end <= Str.len(s) - 7 decreases end - i {
+  if i < end {
+    let x = text.word(s, i);
+    let k = deflate.key(s, i, x, reach);
+    let h = i64.and(i64.shr_u(k, 49), 32767);
+    let h3 = deflate.hash3(x);
+    let me = deflate.short(i);
+    let e = long[h];
+    let c = short[h3];
+    let entry = me * 65536 + i64.and(i64.shr_u(k, 33), 65535);
+    let c = if i64.and(i64.xor(e, entry), 65535) == 0 { i64.shr_s(e, 16) } else { c };
+    deflate.link_few(
+      s, I32s.set(long, h, entry), I16s.set(short, h3, me),
+      I16s.set(before, i64.and(i, 32767), i64.shr_s(e, 16)), I16s.set(near, i64.and(i, 8191), c),
+      reach, i + 1, end
+    )
+  } else {
+    deflate.Places.places(long, short, before, near)
   }
 }
 
@@ -1083,9 +1156,13 @@ fn deflate.part(
   let size = if n - from < 4096 { n - from } else { 4096 };
   let whole = if n - 7 - from < size { n - 7 - from } else { size };
   let places(long, short, before, near) = places;
-  let places(long, short, before, near) = deflate.link(
-    s, long, short, before, near, from, if round == 1 && 0 <= whole { from } else { from + whole }
-  );
+  let reach = deflate.reach(s, from);
+  let new = if round == 1 && 0 <= whole { from } else { from + whole };
+  let places(long, short, before, near) = if reach == 6 {
+    deflate.link(s, long, short, before, near, from, new)
+  } else {
+    deflate.link_few(s, long, short, before, near, reach, from, new)
+  };
   // The end of a block needs a word too, so two or three bytes that occur alike have words of 1.5 and 2 bits.
   let kinds = deflate.kinds(
     s, from, from + (if size < 256 { size } else { 256 }), Bytes.new(256, 0), 0
