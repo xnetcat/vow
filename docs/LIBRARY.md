@@ -546,9 +546,9 @@ is. So there is nothing that looks ahead or back, and no `\1`. The first lines o
 | `regex.each(A, r, s, start, f)` | Goes through the matches without their groups, which is faster: `f(acc, s, from, to)` gives `regex.On.on(A, acc, next)`, and `next` is where the search goes on; -1 ends it. |
 | `regex.each_after(A, r, s, from, start, f)` | The same from the first match on that starts at byte `from` or later. |
 | `regex.each_groups(A, r, s, from, start, f)` | The same with the groups: `f(acc, s, groups)`. |
-| `regex.compile_with(p, fold, lines)` | As `compile`; with `fold` small and capital letters are the same, with `lines` a match is within one line and `^` and `$` are its ends. |
+| `regex.compile_with(p, fold, lines)` | As `compile`; with `fold` small and capital letters are the same, with `lines` a match is within one line, whose ends are `^` and `$`, and also `\A` and `\z`. |
+| `regex.compile_folded(p, fold, lines)` | The same, where `fold` and `(?i)` are for the letters of all languages: `é` finds `É`. A letter of ASCII finds only ASCII. |
 | `regex.compile_some(p, fold, lines)` | The same without empty matches: where `p` would match nothing, its next way that takes something counts. `x*\|b` finds the `b` in `ab`. |
-| `regex.compile_letters(p, fold, lines, letters)` | `compile_with` without regard to case for more than ASCII: `letters(v, lo, hi)` adds to `v`, with `regex.add(v, a, b)`, the characters that are the same as one of `lo` to `hi`. `unicode.next_same` knows them. |
 | `regex.replace(r, s, by)`, `regex.replace_by(r, s, f)` | Replaces all matches: `by` can have `$1`, `${name}`, `$0` and `$$`; `f` appends what it wants. |
 | `regex.split(r, s)`, `regex.escape(s)` | What stands between the matches; an expression for `s` itself. |
 
@@ -583,9 +583,36 @@ proc main() {
 
 `examples/links.vow` finds the links in a text and writes others.
 
-If every match has one of a few words in it, as those of `[a-z]+_(get|put)` have, the words are found with vectors and only what is
-around them is read ([numbers](VECTORS.md#what-it-brings)). So a word in an expression makes it fast, also in the middle, and with `(?i)`.
-The next best is a beginning with few different bytes, such as a quote or a digit.
+`\d`, `\w`, `\s`, `\b` and `(?i)` are for ASCII. After `(?u)` the first three and `(?i)` are for all languages:
+
+```vow
+import "std/regex.vow";
+
+proc main() {
+  match regex.compile("(?iu)élan \\w+") {
+    ok(r) => {
+      print_line(regex.replace(r, "ÉLAN VITAL, Élan été", "<$0>"));
+      regex.free(r)
+    },
+    bad(at, why) => {
+      print_line(why);
+      Str.drop(why)
+    },
+  };
+}
+// prints: <ÉLAN VITAL>, <Élan été>
+```
+
+There is no `\b` for the words of all languages: under `(?u)` it is an error, and `(?-u:\b)` is that of ASCII.
+
+A program has at most 20,000 instructions, and `{n}` writes what it repeats `n` times; `compile` says `bad` for more. `\w` of all languages takes
+more than 2,200 of them: `(?u)\w{8}` fits and `(?u)\w{9}` does not. For `(?u)\d` the most is 113, for `(?u)\s` 1249, for `\w` of ASCII 9998.
+`compile_some` writes an expression that can match nothing twice, so half as much fits.
+
+A text is read once, forwards. Some expressions are faster than that, because vectors find where to read
+([numbers](VECTORS.md#what-it-brings)): those with a word that every match has, also in the middle and with `(?i)`; with a few
+places that few bytes fit, as `0x[0-9a-f]{8}`; with one class, as `\w+`; and those whose matches all end at the end of the text or
+of a line, as `\s+$`. The next best is a beginning with few different bytes, such as a quote.
 
 ### `std/search.vow`
 
