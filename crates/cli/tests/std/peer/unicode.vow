@@ -2,10 +2,10 @@
 import "cases.vow";
 import "std/unicode.vow";
 
-// All of a character: its category, whether it is part of a word, its digit, and its other forms.
+// All of a character: its category, whether it is part of a word, its digit, its other forms, and what the rule for `Σ` asks of it.
 fn one(out: Str, c: i64) -> Str {
   let category = unicode.Category.show(unicode.category(c));
-  let r = $"{out}{category} {unicode.is_word(c)} {unicode.is_space(c)} {unicode.digit(c)} {unicode.next_same(c)} {unicode.fold_char(c)} {unicode.columns(c)};";
+  let r = $"{out}{category} {unicode.is_word(c)} {unicode.is_space(c)} {unicode.digit(c)} {unicode.next_same(c)} {unicode.fold_char(c)} {unicode.columns(c)} {unicode.is_cased(c)} {unicode.is_passed(c)};";
   let _ = Str.drop(out);
   let _ = Str.drop(category);
   r

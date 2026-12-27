@@ -11,7 +11,6 @@
 // The words that every match must have are looked for with vectors in the whole text of a file (std/regex.vow); lines are
 // only made where a match is.
 import "find.vow";
-import "letters.vow";
 import "types.vow";
 import "pkg:posix/shown.vow";
 import "pkg:walk/ignore.vow";
@@ -22,6 +21,7 @@ import "std/fs.vow";
 import "std/regex.vow";
 import "std/task.vow";
 import "std/time.vow";
+import "std/unicode.vow";
 
 // Whether something is piped into the program.
 proc vgrep.has_input() -> Bool {
@@ -47,11 +47,17 @@ fn vgrep.has_capital(ref p: Str, plain: Bool, i: i64, left: i64) -> Bool decreas
     false
   } else if 'A' <= c && c <= 'Z' {
     true
+  } else if 127 < c {
+    match encoding.char_at(p, i) {
+      char(c, n) => unicode.is_upper(c) || vgrep.has_capital(p, plain, i + n, left - 1),
+      bad(_) => vgrep.has_capital(p, plain, i + 1, left - 1),
+      done => false,
+    }
   } else if plain {
     vgrep.has_capital(p, plain, i + 1, left - 1)
   } else if c == '\\' {
     match regex.escape_at(p, i + 1) {
-      char(c, j) => 'A' <= c && c <= 'Z' || vgrep.has_capital(p, plain, j, left - 1),
+      char(c, j) => unicode.is_upper(c) || vgrep.has_capital(p, plain, j, left - 1),
       kind(_, j) => vgrep.has_capital(p, plain, j, left - 1),
       look(_, j) => vgrep.has_capital(p, plain, j, left - 1),
       back => vgrep.has_capital(p, plain, i + 2, left - 1),
@@ -140,18 +146,25 @@ proc vgrep.is_word(ref p: Str, plain: Bool) -> Bool {
   }
 }
 
-// Whether the expressions are words, and so many that words.vow finds them faster than one expression. With `fold` it gets
-// each letter beyond ASCII in all sizes, which must not be too many.
+// Whether `s` has a byte that is not ASCII at `i` or later.
+fn vgrep.is_foreign(ref s: Str, i: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  i < Str.len(s) && (127 < s[i] || vgrep.is_foreign(s, i + 1))
+}
+
+// Whether the expressions are words, and so many that words.vow finds them faster than one expression. With `fold` it knows the letters of ASCII only.
 proc vgrep.are_words(ref v: vec.Vec(Str), plain: Bool, fold: Bool) -> Bool {
   vgrep.few() < vec.len(v)
     && loop (i: i64 = 0) -> Bool where 0 <= i {
       if i < vec.len(v) {
-        if vgrep.is_word(v[i], plain) { continue(i + 1) } else { break(false) }
+        if vgrep.is_word(v[i], plain) && !(fold && vgrep.is_foreign(v[i], 0)) {
+          continue(i + 1)
+        } else {
+          break(false)
+        }
       } else {
         break(true)
       }
     }
-    && (!fold || vgrep.count_sizes(v) <= vgrep.most_sizes())
 }
 
 proc vgrep.complain(s: Str) -> i64 {
@@ -493,9 +506,7 @@ proc main() -> i64 {
   let added(p, plain) = args.flag(
     p, "fixed-strings", "F", "The expressions are texts to find as they are."
   );
-  let added(p, fold) = args.flag(
-    p, "ignore-case", "i", "Small and capital letters (of ASCII) are the same."
-  );
+  let added(p, fold) = args.flag(p, "ignore-case", "i", "Small and capital letters are the same.");
   let added(p, smart) = args.flag(
     p, "smart-case", "S", "The same, unless an expression has a capital letter."
   );
@@ -773,7 +784,7 @@ proc main() -> i64 {
           regex.compile("")
         } else if plain || vec.len(patterns) == 1 && how == 0 || vgrep.all_whole(patterns) {
           let p = vgrep.joined(patterns, plain, how);
-          let r = regex.compile_letters(p, fold, true, vgrep.other_sizes);
+          let r = regex.compile_folded(p, fold, true);
           Str.drop(p);
           r
         } else {
