@@ -11,7 +11,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/arith`, the solver behind `auto` | 3,443 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
-| `crates/validate`, the check of the machine code | 4,648 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
+| `crates/validate`, the check of the machine code | 5,315 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,583 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 469 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
@@ -30,8 +30,12 @@ Also trusted:
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
 - Not the allocation of registers for x86-64 and ARM64, on Linux, macOS and Windows alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
-  value is not where it is needed, a call destroys a register that is still in use, a jump goes elsewhere, a load or store uses another address, or a comparison of
-  64-bit integers asks something else. It does not check what other instructions compute, that an address is in bounds, nor the passes before.
+  value is not where it is needed, a call destroys a register that is still in use, a jump goes elsewhere, also by a table, a load or store uses another address or fills the register in another way, a comparison of
+  64-bit integers asks something else, or a word of the runtime is read from another place.
+- What that check does not compare. An instruction that computes something else from the right operands passes: `+` for `-`, a division with a sign for one without, `a - b` as `b - a`, another
+  width, and any comparison of floats. So does code of several steps that leaves out one in the middle but still uses all operands, and the value of an integer with fewer than 64 bits that
+  is stored. It believes the program that a `match` without a last arm gets no other number, and it takes any end of the program as that of a bounds check. It does not check that an address is
+  in bounds, what vector loops do with memory, the runtime, nor the passes before the allocation. Tests alone stand behind all of these.
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,700 lines that do there what the kernel does on Linux.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the

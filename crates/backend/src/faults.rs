@@ -63,10 +63,31 @@ pub enum Fault {
     Message,
     /// A function gives back less of the stack than it took.
     Frame,
+    /// The flags are taken for those of a comparison with the same second operand, which has another first one.
+    Stale,
+    /// The code in front of a jump table lets a number without an entry through, asks nothing, or takes the number for one with a
+    /// sign.
+    Bound,
+    Unbounded,
+    Signed,
+    /// The jump is by another entry of the table.
+    Entry,
+    /// A number of fewer than 64 bits is loaded with a sign instead of without, or the other way round.
+    Extend,
+    /// The last step of a result is missing, or the one in front of a division or a store.
+    Step,
+    /// A condition that is known goes to the wrong side.
+    Side,
+    /// Another word of the runtime is read.
+    Word,
+    /// The end of the memory is taken for a part of it.
+    Limit,
+    /// An address that is only computed is 8 bytes further.
+    Reach,
 }
 
 /// Those that are made in programs.
-pub const ALL: [Fault; 24] = [
+pub const ALL: [Fault; 35] = [
     Fault::Register,
     Fault::Slot,
     Fault::Constant,
@@ -91,6 +112,17 @@ pub const ALL: [Fault; 24] = [
     Fault::Unstopped,
     Fault::Message,
     Fault::Frame,
+    Fault::Stale,
+    Fault::Bound,
+    Fault::Unbounded,
+    Fault::Signed,
+    Fault::Entry,
+    Fault::Extend,
+    Fault::Step,
+    Fault::Side,
+    Fault::Word,
+    Fault::Limit,
+    Fault::Reach,
 ];
 
 thread_local! {

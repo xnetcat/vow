@@ -3,7 +3,7 @@
 //! jump goes. So code that writes its result elsewhere, leaves an operand out, or takes something for an operand that has
 //! been overwritten is found, though every register that it reads may be one of an operand.
 
-use crate::machine::{Address, Flags, Flow, Item, Slot, Step, Write, LANES, SP};
+use crate::machine::{Address, Flags, Flow, Item, Shape, Slot, Step, Write, LANES, SP};
 
 /// Operands, one bit each.
 pub(crate) type Set = u64;
@@ -30,6 +30,7 @@ struct Word {
     from: Set,
     /// What it is, if it is a constant that the code has made.
     is: Option<u64>,
+    shape: Shape,
     /// Which of its bytes the code has written on every way, one bit each. Kept for words of the stack.
     wrote: u8,
 }
@@ -60,6 +61,8 @@ pub(crate) struct Origins {
     /// By what it has jumped, if it has.
     pub(crate) went: Set,
     pub(crate) jumps: bool,
+    /// On x86-64: `rdx` is the upper half of the number with a sign whose lower half is in `rax`.
+    pub(crate) wide: bool,
 }
 
 impl Origins {
@@ -87,14 +90,14 @@ impl Origins {
     fn add(&mut self, cell: Cell, from: Set, wrote: u8) {
         match self.words.iter_mut().find(|w| w.cell == cell) {
             Some(w) => (w.from, w.is, w.wrote) = (w.from | from, None, w.wrote | wrote),
-            None => self.words.push(Word { cell, from, is: None, wrote }),
+            None => self.words.push(Word { cell, from, is: None, shape: Shape::Whole, wrote }),
         }
     }
 
-    fn put(&mut self, cell: Cell, from: Set, is: Option<u64>) {
+    fn put(&mut self, cell: Cell, from: Set, is: Option<u64>, shape: Shape) {
         match self.words.iter_mut().find(|w| w.cell == cell) {
-            Some(w) => (w.from, w.is, w.wrote) = (from, is, u8::MAX),
-            None => self.words.push(Word { cell, from, is, wrote: u8::MAX }),
+            Some(w) => (w.from, w.is, w.shape, w.wrote) = (from, is, shape, u8::MAX),
+            None => self.words.push(Word { cell, from, is, shape, wrote: u8::MAX }),
         }
     }
 
@@ -105,6 +108,11 @@ impl Origins {
     /// What this word of a register is made of.
     pub(crate) fn of(&self, r: u8, lane: u8) -> Set {
         self.word(cell(r, lane)).map_or(ELSE, |w| w.from)
+    }
+
+    /// Whether this word of a register is a whole one: see [`Shape`].
+    pub(crate) fn shape(&self, r: u8) -> Shape {
+        self.word(cell(r, 0)).map_or(Shape::Whole, |w| w.shape)
     }
 
     /// All words of a register that are known, or [`ELSE`].
@@ -168,7 +176,7 @@ impl Origins {
         if s.zero {
             from |= equal(0);
         }
-        let mut new: [(Set, Option<u64>); 8] = [(0, None); 8];
+        let mut new: [(Set, Option<u64>, Shape); 8] = [(0, None, Shape::Whole); 8];
         for (n, w) in new.iter_mut().zip(&s.writes) {
             let is = match w.from {
                 Item::Const(k) => Some(k),
@@ -189,22 +197,37 @@ impl Origins {
                 Item::Xor(Slot::Reg(a, x), Slot::Reg(b, y)) => self.of(a, x) | self.of(b, y),
                 _ => from,
             };
-            *n = (set | is.map_or(0, equal), is);
+            let shape = match w.from {
+                Item::Of(Slot::Reg(r, 0)) => self.shape(r),
+                Item::Of(Slot::At(a)) => near(a).and_then(|at| self.word(STACK + at)).map_or(Shape::Whole, |w| w.shape),
+                Item::Unknown => match (s.shape, w.to) {
+                    // The other bytes were 0 before.
+                    (Shape::Low, Slot::Reg(r, 0)) if self.made(r) == Some(0) => Shape::Whole,
+                    (shape, Slot::Reg(_, 0)) => shape,
+                    _ => Shape::Whole,
+                },
+                _ => Shape::Whole,
+            };
+            *n = (set | is.map_or(0, equal), is, shape);
         }
-        for ((set, is), Write { to, bytes, .. }) in new.into_iter().zip(&s.writes) {
+        const RAX: u8 = 0;
+        const RDX: u8 = 2;
+        let halves = |w: &Write| matches!(w.to, Slot::Reg(RAX | RDX, 0));
+        self.wide = s.widens || self.wide && !s.writes.iter().any(halves);
+        for ((set, is, shape), Write { to, bytes, .. }) in new.into_iter().zip(&s.writes) {
             match *to {
                 Slot::Reg(r, lane) => {
                     // What nobody knows, in a copy as before it, is not of the operand in the other words.
                     let unknown = lane > 0 && set == ELSE;
                     match unknown {
                         true => self.words.retain(|w| w.cell != cell(r, lane)),
-                        false => self.put(cell(r, lane), set, is),
+                        false => self.put(cell(r, lane), set, is, shape),
                     }
                     self.some |= 1 << r;
                     self.every |= 1 << r;
                 }
                 Slot::At(a) => match near(a) {
-                    Some(at) if *bytes == 8 => self.put(STACK + at, set, is),
+                    Some(at) if *bytes == 8 => self.put(STACK + at, set, is, shape),
                     Some(at) => {
                         let part = ((1u16 << (*bytes).min(8)) - 1) << (at & 7);
                         self.add(STACK + (at & !7), set, part as u8);
@@ -232,6 +255,7 @@ impl Origins {
             let Some(o) = other.word(w.cell) else { return false };
             w.from |= o.from;
             w.is = w.is.filter(|_| w.is == o.is);
+            w.shape = if w.shape == Shape::Whole { o.shape } else { w.shape };
             w.wrote &= o.wrote;
             true
         });
@@ -243,5 +267,6 @@ impl Origins {
         self.stores &= other.stores;
         self.went |= other.went;
         self.jumps |= other.jumps;
+        self.wide &= other.wide;
     }
 }

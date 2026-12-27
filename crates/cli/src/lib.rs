@@ -1376,7 +1376,7 @@ fn emit<T>(
             vow_backend::ErrorKind::Miscompiled => {
                 Diag::new(codes::E_MISCOMPILED, Span::NONE, "a mistake of the compiler: the machine code is not that of the program")
                     .note(e.message)
-                    .note("the program is not at fault, and nothing was written; `--no-validate` leaves this check out, in `vow check` with `--stack`; where there is `--no-opt`, that compiles it in another way, and for x86-64 without this check")
+                    .note("the program is not at fault, and nothing was written")
             }
             _ => Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, "internal error: code generation failed").note(e.message),
         }]

@@ -5,7 +5,7 @@
 //! word. A computation makes a new token, a move copies one.
 
 use crate::origin::Origins;
-use crate::Is;
+use crate::{Extend, Is, Segment};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -67,6 +67,18 @@ pub(crate) struct Write {
     pub(crate) from: Item,
 }
 
+/// How much of a word a register has that an instruction has written: whether something is still to be done before it is
+/// the value of a result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Shape {
+    #[default]
+    Whole,
+    /// A float of 32 bits.
+    Single,
+    /// Only the lowest bytes are new.
+    Low,
+}
+
 /// Where the next instruction is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Flow {
@@ -119,6 +131,21 @@ pub(crate) struct Step {
     pub(crate) reads: u64,
     /// What is read from memory: where, and how many bytes.
     pub(crate) load: Option<(Address, u16)>,
+    /// What becomes of a number of fewer than 8 bytes that it loads. `None`: something that no load of the graph does.
+    pub(crate) extend: Option<Extend>,
+    /// What it writes to a register is not a whole word yet: [`Shape`].
+    pub(crate) shape: Shape,
+    /// The address that it computes, or the sum of two registers in the same form, whose second one is in `added`.
+    pub(crate) sum: Option<Address>,
+    pub(crate) added: Option<(Reg, u8)>,
+    /// The register to which it adds the 8 bytes that it loads.
+    pub(crate) onto: Option<Reg>,
+    /// It divides what is in `rdx` and `rax` as one number with a sign, or makes the upper half of that out of `rax`.
+    pub(crate) divides: bool,
+    pub(crate) widens: bool,
+    /// The address in memory is relative to a segment of the thread, and nothing is added to it but the register that
+    /// [`Address::base`] says.
+    pub(crate) segment: Option<Segment>,
     pub(crate) sp: SpChange,
     pub(crate) flow: Flow,
     /// The register that is added to the address in memory, and by how many bits it is shifted. None although
@@ -154,6 +181,14 @@ impl Default for Step {
             writes: Vec::new(),
             reads: 0,
             load: None,
+            extend: None,
+            shape: Shape::Whole,
+            sum: None,
+            added: None,
+            onto: None,
+            divides: false,
+            widens: false,
+            segment: None,
             sp: SpChange::Add(0),
             flow: Flow::Next,
             scaled: None,
@@ -436,8 +471,11 @@ pub(crate) struct State {
     pub(crate) sp: i64,
     /// The words that the flags are about.
     pub(crate) flags: Vec<Token>,
-    /// What they say, if it is how two words compare, or the bits that both have with 0.
-    pub(crate) test: Option<(bool, Token, Token)>,
+    /// What they say, if it is how two words compare, or the bits that both have with 0. A word that has several names has
+    /// one of these with each: all of them are true.
+    pub(crate) tests: Vec<(bool, Token, Token)>,
+    /// The address of a word of the runtime that the next instruction reads, and what it holds.
+    pub(crate) word: Option<(Address, Token)>,
     /// What the words are made of since the code of an instruction began.
     pub(crate) made: Origins,
 }
@@ -457,7 +495,15 @@ pub(crate) enum Where {
 
 impl Default for State {
     fn default() -> State {
-        State { regs: vec![NOTHING; REGS * LANES], stack: Stack::default(), sp: 0, flags: Vec::new(), test: None, made: Origins::default() }
+        State {
+            regs: vec![NOTHING; REGS * LANES],
+            stack: Stack::default(),
+            sp: 0,
+            flags: Vec::new(),
+            tests: Vec::new(),
+            word: None,
+            made: Origins::default(),
+        }
     }
 }
 
@@ -468,7 +514,8 @@ impl State {
         self.stack.0.clear();
         self.sp = 0;
         self.flags.clear();
-        self.test = None;
+        self.tests.clear();
+        self.word = None;
         self.made.clear();
     }
 
@@ -483,7 +530,7 @@ impl State {
         if self.flags != other.flags {
             self.flags.clear();
         }
-        self.test = self.test.filter(|t| other.test == Some(*t));
+        self.tests.retain(|t| other.tests.contains(t));
         self.made.meet(&other.made);
         self.sp == other.sp
     }
@@ -516,6 +563,9 @@ impl State {
 
     /// The word in memory at `a`, if it is known.
     pub(crate) fn load(&self, a: Address, tokens: &mut Tokens, around: &Around) -> Option<Token> {
+        if let Some((_, t)) = self.word.filter(|w| w.0 == a) {
+            return Some(t);
+        }
         if !a.index {
             if let Some(k) = around.secret(a.base, a.disp) {
                 let still = |r| tokens.kind(self.reg(r, 0)) == Kind::Entry(u16::from(r) * LANES as u16);
@@ -644,10 +694,12 @@ impl State {
             *t = self.item(w.from, tokens, around).unwrap_or_else(|| tokens.fresh());
         }
         if s.flags != Flags::Keep {
-            self.test = match s.against_zero {
+            let test = match s.against_zero {
                 true => Some((false, found[0], tokens.of(Kind::Const(0)))),
                 false => self.compares(s, tokens, around),
             };
+            self.tests.clear();
+            self.tests.extend(test);
         }
         match s.flags {
             Flags::Keep => {}

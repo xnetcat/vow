@@ -62,6 +62,17 @@
 //! bytes, results, aborts, termination and effect order are the same in both modes, and so is
 //! the interface of a Wasm module.
 
+/// Whether a mistake of this kind ([`faults::Fault`]) is to be made here: never but in the tests that count them.
+macro_rules! planted {
+    ($kind:ident) => {{
+        #[cfg(debug_assertions)]
+        let planted = crate::faults::here(crate::faults::Fault::$kind);
+        #[cfg(not(debug_assertions))]
+        let planted = false;
+        planted
+    }};
+}
+
 mod a64;
 mod a64c;
 mod a64low;

@@ -36,6 +36,16 @@ enum Cmd {
     Run,
 }
 
+impl Cmd {
+    fn name(self) -> &'static str {
+        match self {
+            Cmd::Check => "check",
+            Cmd::Build => "build",
+            Cmd::Run => "run",
+        }
+    }
+}
+
 /// The processor that a program may expect.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cpu {
@@ -382,13 +392,14 @@ fn run() -> ExitCode {
             web::explain_window(&mut checked, &loaded);
         }
         checked.code = again.as_ref().and_then(|_| vow_cli::code::Code::open(&cache_dir()));
-        let mut made = make(&args, &checked, page.as_ref())?;
+        let around = |diags| commands::help::ways_around(args.cmd.name(), diags);
+        let mut made = make(&args, &checked, page.as_ref())?.map_err(around);
         let mut found = Found::default();
         if (args.stack || args.waits) && checked.ok() {
             let (diags, all) = find(&args, &checked)?;
             found = all;
             if !diags.is_empty() {
-                made = Err(diags);
+                made = Err(around(diags));
             }
         }
         Ok((checked, made, found))
@@ -445,11 +456,7 @@ fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
         return None;
     }
     let target = args.target.or(if args.cmd == Cmd::Run { Target::host() } else { None });
-    let command = match args.cmd {
-        Cmd::Check => "check",
-        Cmd::Build => "build",
-        Cmd::Run => "run",
-    };
+    let command = args.cmd.name();
     let options = format!("{command} {:?} {} {} {:?}", target, args.json, args.no_recheck, options(args));
     let checks = (args.stack, args.most, args.ends, args.waits);
     let more = format!("{} {} {} {checks:?} {:?}", args.window, args.symbols, args.loader, Target::host());

@@ -2,8 +2,8 @@
 //! gets to know what it reads and what it overwrites. Instructions that the compiler never makes are refused, so that
 //! an error in this table shows.
 
-use crate::machine::{Address, Flags, Flow, Item, Reg, Slot, SpChange, Step, SP};
-use crate::Is;
+use crate::machine::{Address, Flags, Flow, Item, Reg, Shape, Slot, SpChange, Step, SP};
+use crate::{Extend, Is, Segment};
 
 /// The first register for floats.
 pub(crate) const XMM: Reg = 16;
@@ -141,6 +141,7 @@ impl Decoder<'_, '_> {
             // The scale is in the upper bits of the byte behind this one.
             let shift = self.c.bytes[self.c.at + 1] >> 6;
             self.s.scaled = (!self.p.segment).then_some((i, shift));
+            self.s.segment = None;
         }
         let (reg, rm) = modrm(&mut self.c, self.p, after)?;
         if let Rm::M(Address { base: Some(b), .. }) = rm {
@@ -177,6 +178,9 @@ impl Decoder<'_, '_> {
             },
             Rm::R(r) => {
                 let r = if bytes == 1 && !self.p.rex && r >= 4 { r - 4 } else { r };
+                if bytes < 4 {
+                    self.s.shape = Shape::Low;
+                }
                 let whole = bytes == 8 || bytes == 4 && matches!(from, Item::Const(_));
                 self.s.reg(r, if whole { from } else { Item::Unknown });
             }
@@ -227,6 +231,12 @@ impl Decoder<'_, '_> {
                 if let (0, Rm::R(x), Rm::R(y)) = (group, to, from) {
                     // A sum of two that are the same is a shift by 1.
                     self.s.immediate = (x == y).then_some(1);
+                    if bytes == 8 && ![x, y].contains(&RSP) {
+                        (self.s.sum, self.s.added) = (Some(Address { base: Some(x), index: true, disp: 0 }), Some((y, 0)));
+                    }
+                }
+                if let (0, Rm::R(x), Rm::M(_), 8) = (group, to, from, bytes) {
+                    self.s.onto = Some(x);
                 }
                 if group != 7 {
                     self.write(to, bytes, Item::Unknown)?;
@@ -250,6 +260,7 @@ impl Decoder<'_, '_> {
             0x63 => {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(rm, 4);
+                self.s.extend = self.p.w.then_some(Extend::Sign);
                 self.write(Rm::R(reg), 8, Item::Unknown)
             }
             0x69 | 0x6B => {
@@ -313,12 +324,16 @@ impl Decoder<'_, '_> {
             0x8A | 0x8B => {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(rm, bytes);
+                self.s.extend = (bytes == 4).then_some(Extend::Zero);
                 self.write(Rm::R(reg), bytes, if bytes == 8 { Self::slot(rm) } else { Item::Unknown })
             }
             0x8D => {
                 let (reg, rm) = self.modrm(0)?;
                 let Rm::M(a) = rm else { return Err("`lea` of a register".into()) };
                 self.s.immediate = Some(a.disp);
+                if self.p.w && !self.p.segment {
+                    (self.s.sum, self.s.added) = (Some(a), self.s.scaled);
+                }
                 let from = match a.base {
                     _ if a.index || !self.p.w => Item::Unknown,
                     Some(b) => Item::Sum(b, a.disp),
@@ -345,6 +360,7 @@ impl Decoder<'_, '_> {
                 Ok(())
             }
             0x99 => {
+                self.s.widens = self.p.w;
                 self.s.read(RAX);
                 self.s.reg(RDX, Item::Unknown);
                 Ok(())
@@ -442,6 +458,7 @@ impl Decoder<'_, '_> {
                             if matches!(rm, Rm::R(RAX | RDX)) {
                                 return Err("it divides by a register that holds what is divided".into());
                             }
+                            self.s.divides = group == 7;
                         }
                         self.s.reg(RAX, Item::Unknown);
                         self.s.reg(RDX, Item::Unknown);
@@ -582,6 +599,10 @@ impl Decoder<'_, '_> {
             0xB6 | 0xB7 | 0xBE | 0xBF => {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(rm, 1 + u16::from(op & 1));
+                self.s.extend = match op {
+                    0xB6 | 0xB7 => Some(Extend::Zero),
+                    _ => self.p.w.then_some(Extend::Sign),
+                };
                 self.write(Rm::R(reg), 8, Item::Unknown)
             }
             _ => {
@@ -687,6 +708,13 @@ impl Decoder<'_, '_> {
         let after = usize::from(matches!(op, 0x70..=0x73 | 0xC2 | 0xC4..=0xC6));
         let (reg, rm) = self.modrm(after)?;
         self.c.at += after;
+        // `movss`, `cvtss2sd` and `cvtsd2ss`, and what else computes with one number of 32 bits.
+        if matches!((op, x.pp), (0x10 | 0x5A, 2)) {
+            self.s.extend = Some(Extend::Single);
+        }
+        if matches!((op, x.pp), (0x10 | 0x2A | 0x51..=0x59 | 0x5C..=0x5F, 2) | (0x5A, 3)) {
+            self.s.shape = Shape::Single;
+        }
         match op {
             // Moves of whole registers, and of one number: from memory that clears the rest.
             0x10 | 0x28 | 0x6F if !matches!(x.pp, 2 | 3) || op == 0x6F => {
@@ -912,7 +940,10 @@ pub(crate) fn decode(bytes: &[u8], here: u64, gs: bool, s: &mut Step) -> Result<
             0xF3 => d.p.rep = true,
             0xF2 => d.p.repne = true,
             0x65 if gs => d.s.gs = true,
-            0x64 | 0x65 => d.p.segment = true,
+            b @ (0x64 | 0x65) => {
+                d.p.segment = true;
+                d.s.segment = Some(if b == 0x64 { Segment::Fs } else { Segment::Gs });
+            }
             0xF0 => {}
             b @ 0x40..=0x4F => {
                 (d.p.w, d.p.r, d.p.x, d.p.b, d.p.rex) = (b & 8 != 0, b >> 2 & 1, b >> 1 & 1, b & 1, true);

@@ -172,11 +172,9 @@ fn it_finds_mistakes_of_the_compiler() {
 #[cfg(debug_assertions)]
 #[test]
 fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
-    use vow_backend::faults::{with, Fault};
+    use vow_backend::faults::Fault;
     use vow_backend::Target::{Arm64Linux, X86_64Windows};
-    const PLACES: usize = 3;
     let programs: Vec<_> = examples().into_iter().step_by(3).collect();
-    let lowered = in_parallel(&programs, |path| lowered(path));
     let kinds = [
         Fault::Nothing,
         Fault::Operand,
@@ -193,16 +191,32 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
     ];
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Windows)]);
     let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Pair, X86_64Windows)).collect();
-    let counts = in_parallel(&all, |(fault, target)| {
+    finds(&programs, 3, &all, 20);
+}
+
+/// Makes one mistake at up to `places` places of each program, for each kind and target of `all`. There have to be `least` of a
+/// kind that change the code, and nearly all of these are refused.
+#[cfg(debug_assertions)]
+fn finds(programs: &[PathBuf], most: usize, all: &[(vow_backend::faults::Fault, vow_backend::Target)], least: usize) {
+    use vow_backend::faults::{with, Fault};
+    let lowered = in_parallel(programs, |path| lowered(path));
+    let counts = in_parallel(all, |(fault, target)| {
         let (mut made, mut found) = (0, 0);
         for (path, program) in programs.iter().zip(&lowered) {
             let build = |at, validate| {
-                let options = vow_backend::Options { validate, ..Default::default() };
+                let options = vow_backend::Options {
+                    validate,
+                    // What only a program with an axiom has.
+                    bounds_checks: *fault == Fault::Limit,
+                    // The optimiser leaves no condition on two constants.
+                    optimize: *fault != Fault::Side,
+                    ..Default::default()
+                };
                 with(*fault, at, || vow_backend::emit_native(program, &options, *target))
             };
             let (right, places) = build(usize::MAX, false);
             let right = right.expect("a program without a mistake");
-            for at in (0..places).step_by((places / PLACES).max(1)).take(PLACES) {
+            for at in (0..places).step_by((places / most).max(1)).take(most) {
                 match build(at, false).0 {
                     Ok(code) if code != right => made += 1,
                     _ => continue,
@@ -217,8 +231,75 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
         (made, found)
     });
     for ((fault, target), (made, found)) in all.iter().zip(counts) {
-        assert!(made >= 20 && 100 * found >= 95 * made, "{fault:?} for {target:?}: {found} of {made}");
+        assert!(made >= least && 100 * found >= 95 * made, "{fault:?} for {target:?}: {found} of {made}");
     }
+}
+
+/// The same for single steps of an instruction, in a program that has all of them.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_mistakes_in_single_steps_for_arm64_and_windows() {
+    use vow_backend::faults::Fault;
+    use vow_backend::Target::{Arm64Linux, X86_64Windows};
+    const STEPS: &str = r#"proc size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }
+proc by_number(n: i64) -> i64 {
+  match n { 0 => 5, 1 => 17, 2 => n *% 31, 3 => n -% 100, 4 => 77, 5 => n *% n, 6 => 1, other => 1000 +% other }
+}
+proc again(n: i64) -> i64 {
+  match n +% 1 { 0 => 9, 1 => n, 2 => 34, 3 => n *% 7, 4 => 78, 5 => n -% 5, other => other *% 3 }
+}
+proc known(n: i64) -> i64 {
+  let k = 3;
+  let a = if k < 5 { n + 1 } else { n + 1000 };
+  let b = if k == 4 { n + 7 } else { n *% 3 };
+  let c = if k <= 2 { a } else { b };
+  a *% 100 +% b *% 10 +% c
+}
+proc turns(n: i64) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 {
+    if i < n { continue(i + 1, s *% 3 +% by_number(i -% 1) +% again(i -% 2) +% known(i)) } else { break(s) }
+  }
+}
+proc floats(n: i64) -> f64 {
+  let a = F32s.new(16, 0.3);
+  let a = loop (i: i64 = 0, a: F32s(16) = a) -> F32s(16) where 0 <= i {
+    if i < 16 {
+      let x = F32s.get(a, i) *. 1.7 +. f64.from_i64(i *% n);
+      continue(i + 1, F32s.set(a, i, x))
+    } else { break(a) }
+  };
+  let sum = loop (i: i64 = 0, s: f64 = 0.0) -> f64 where 0 <= i {
+    if i < 16 { continue(i + 1, s *. 0.9 +. F32s.get(a, 15 - i)) } else { break(s) }
+  };
+  F32s.drop(a);
+  sum
+}
+proc main() {
+  let n = size("xxxxxxxxxxx");
+  print_line(turns(n));
+  print_line(i64.div(n *% 1000, 3) +% i64.rem(n *% 5, 7) +% i64.rem(n -% 100, 9));
+  print_line(f64.to_i64(floats(n) *. 1000.0));
+}
+"#;
+    let dir = TempDir::new("steps");
+    let path = dir.path("steps.vow");
+    std::fs::write(&path, STEPS).expect("write");
+    let kinds = [
+        Fault::Bound,
+        Fault::Unbounded,
+        Fault::Signed,
+        Fault::Entry,
+        Fault::Extend,
+        Fault::Step,
+        Fault::Side,
+        Fault::Word,
+        Fault::Limit,
+        Fault::Reach,
+    ];
+    let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Windows)]);
+    // Without the optimiser the code for x86-64 is not compared.
+    let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Side, X86_64Windows)).collect();
+    finds(&[path, root().join("examples/links.vow")], 12, &all, 10);
 }
 
 #[test]
@@ -287,7 +368,25 @@ fn a_mistake_of_the_compiler_is_an_error_and_not_a_program() {
     let refused = (0..places).find_map(|at| build(at).0.err()).expect("a mistake that matters");
     let [d] = &refused[..] else { panic!("{refused:?}") };
     assert_eq!(d.code, "E4120", "{d:?}");
-    assert!(d.notes.iter().any(|n| n.contains("--no-validate")), "{d:?}");
+    assert!(!d.notes.iter().any(|n| n.contains("--")), "it does not know which command that was: {d:?}");
+    // Each command names the options that it has, and no other one.
+    for (command, options) in [
+        ("build", &["--no-validate", "--no-opt"][..]),
+        ("run", &["--no-validate", "--no-opt"]),
+        ("test", &["--no-validate", "--no-opt"]),
+        ("check", &["--no-validate"]),
+        ("bench", &["--no-opt"]),
+        ("profile", &["--no-opt"]),
+        ("doc", &[]),
+    ] {
+        use vow_cli::commands::help;
+        let notes = help::ways_around(command, refused.clone())[0].notes.concat();
+        let usage = help::of(command).expect("a command");
+        for option in ["--no-validate", "--no-opt"] {
+            assert_eq!(notes.contains(option), options.contains(&option), "{command}: {notes}");
+            assert_eq!(usage.contains(option), options.contains(&option), "{command}: {usage}");
+        }
+    }
     // `vow check --stack` makes machine code, too, and leaves the check out if it is told so.
     let stack = |at, validate| {
         with(Fault::Destroyed, at, || {

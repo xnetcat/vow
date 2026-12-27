@@ -5,7 +5,7 @@
 //! The emitters keep a [`Told`] while they write a function if the program is to be checked. `L` is a label of
 //! theirs.
 
-use crate::a64::Else;
+use crate::a64::{Else, Shift};
 use crate::a64low::{ArmOp, MEMORY};
 use crate::layout::Layout;
 use crate::mir::{Addr, BinOp, Cc, Cfg, Class, Elem, Fun, Inst, Op, RtFn, Term, WideOp, B, V};
@@ -14,7 +14,10 @@ use crate::vector::Kernel;
 use crate::x86par::Routine;
 use crate::{BackendError, Counts, ErrorKind};
 use vow_ir::{Program, Ty, SYS_TABLE};
-use vow_validate::{Access, Arg, Block, Compiled, Does, Edge, End, Function, Is, List, Memory, Place, Point, Stop, Stub, Test, Value};
+use vow_validate::{
+    Access, Arg, Block, Compiled, Does, Edge, End, Extend, From, Function, Hop, Is, List, Memory, Place, Point, Stop, Stub, Test, Value,
+    Word,
+};
 
 /// The bytes at the start of a function's own part of the stack that a call puts there.
 const PUSHED_X86: i64 = 8;
@@ -141,12 +144,39 @@ fn condition(i: &Inst) -> Option<Test> {
     }
 }
 
+/// `a` without any access there.
+fn address(a: &Addr) -> Access {
+    let (base, index) = (arg(a.base), arg(a.index));
+    Access { base, index, shift: a.shift, disp: a.disp, bytes: 0, extend: Extend::Whole, load: false, store: false, value: None }
+}
+
+/// The result of `i`, if the condition that decides it is known.
+fn is(i: &Inst, known: Known) -> Option<Arg> {
+    match i {
+        Inst::Set { cond, .. } => known(*cond).map(|holds| Arg::Const(holds.into())),
+        // Of two floats the lower or higher one may be computed, whether it is known or not.
+        Inst::Select { cond, t, f, .. } if !cond.cc.float() => known(*cond).map(|holds| arg(if holds { *t } else { *f })),
+        _ => None,
+    }
+}
+
+/// A word of the runtime that one load of 8 bytes reads.
+pub(crate) fn word(from: From, disp: i64) -> Vec<Hop> {
+    vec![Hop { from, disp, bytes: 8, segment: None }]
+}
+
 fn memory(i: &Inst) -> Memory {
     let at = |a: &Addr, elem: Elem, load, store: Option<Op>| {
         // A binary32 number is made of the value first, and of a smaller integer only the lowest bytes are written.
         let value = store.filter(|_| elem.bytes() >= 8).map(arg);
-        let (base, index, bytes) = (arg(a.base), arg(a.index), elem.bytes() as u16);
-        Memory::Access(Box::new(Access { base, index, shift: a.shift, disp: a.disp, bytes, load, store: store.is_some(), value }))
+        let bytes = elem.bytes() as u16;
+        let extend = match elem {
+            Elem::U8 => Extend::Zero,
+            Elem::I16 | Elem::I32 => Extend::Sign,
+            Elem::F32 => Extend::Single,
+            Elem::Word | Elem::Pair | Elem::Quad | Elem::Shared => Extend::Whole,
+        };
+        Memory::Access(Box::new(Access { bytes, extend, load, store: store.is_some(), value, ..address(a) }))
     };
     match i {
         Inst::Load { .. } | Inst::LoadAs { .. } => i.access().map_or(Memory::Nothing, |(a, elem)| at(a, elem, true, None)),
@@ -158,7 +188,13 @@ fn memory(i: &Inst) -> Memory {
             Memory::Access(a) => Memory::Access(Box::new(Access { store: true, ..*a })),
             other => other,
         },
-        Inst::Check { .. } | Inst::MemSize { .. } | Inst::Own { .. } => Memory::Runtime,
+        Inst::Check { wide, .. } => Memory::Below(if *wide { Word::Size7 } else { Word::Size }),
+        Inst::MemSize { .. } => Memory::Runtime(Word::Size),
+        Inst::Own { .. } => Memory::Runtime(Word::Own),
+        Inst::Lea { addr, .. } => Memory::Address(Box::new(address(addr))),
+        Inst::Arm { op: ArmOp::Shifted { op: BinOp::Add, shift: Shift::Lsl, by, .. }, args: [base, index, ..], .. } => {
+            Memory::Address(Box::new(address(&Addr { base: *base, index: *index, shift: *by, disp: 0 })))
+        }
         _ => Memory::Nothing,
     }
 }
@@ -170,13 +206,10 @@ fn edge(e: &crate::mir::Edge) -> Edge {
 fn end(t: &Term, known: Known) -> End {
     match t {
         Term::Jmp(e) => End::Jump(edge(e)),
-        Term::Br { cond, t, f } => End::Branch {
-            args: args([&cond.a, &cond.b]),
-            edges: [edge(t), edge(f)],
-            known: known(*cond).is_some(),
-            test: test(cond.test, cond.cc),
-        },
-        Term::Switch { v, edges, .. } => End::Switch { arg: arg(*v), edges: edges.iter().map(edge).collect() },
+        Term::Br { cond, t, f } => {
+            End::Branch { args: args([&cond.a, &cond.b]), edges: [edge(t), edge(f)], known: known(*cond), test: test(cond.test, cond.cc) }
+        }
+        Term::Switch { v, edges, exact } => End::Switch { arg: arg(*v), edges: edges.iter().map(edge).collect(), exact: *exact },
         Term::Ret(vals) => End::Ret(args(vals)),
         Term::Tail { func, args: a } => End::Tail(*func, args(a)),
         Term::Exit(v) => End::Exit(arg(*v)),
@@ -278,6 +311,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kerne
                 beside,
                 test: condition(i),
                 memory: memory(i),
+                is: is(i, known),
                 stops: stops(i, m.arm64),
             }
         });
