@@ -2,7 +2,7 @@
 
 Each section gives the rule, why it is sound, and what checks it. The rules of ownership that
 they build on are in [`LANGUAGE.md`](LANGUAGE.md) section 7; how the threads of a program share the
-runtime, with the table of memory orders, is in [`internals/threads.md`](internals/threads.md).
+runtime, with the table of memory orders, is in [`internals/threads.md`](internals/threads.md). Times on this page were measured on 23 and 24 December 2026 unless it says otherwise.
 
 A program of this language cannot have a data race. That is not a new check: a value that can
 change or be freed has one owner, a borrowed one is only read, and the two forms below keep it
@@ -798,7 +798,7 @@ const status = await app.main();
 
 ## 6. Limits
 
-- Deadlock is possible with channels (section 3) and with cells, which are channels (section 4). It is not with `par let` alone or with the locks of `std/order.vow`. Section 8 has the tool that looks for it.
+- Deadlock is possible with channels (section 3) and with cells, which are channels (section 4). It is not with `par let` alone or with the locks and channels of `std/order.vow`. Section 8 has the tool that looks for it.
 - A `par let` helps only when its branches do enough work. The compiler makes plain calls of one in which at most one call can take
   long: of functions without a loop and without calls. It knows nothing else about how long a call takes.
 - Blocks above 256 KB (large arrays, long strings) are allocated and freed under one lock. A program whose
@@ -886,7 +886,7 @@ other programs, so there is no waiting for one either.
   For a computation that is cut into pieces use `std/par.vow`, for calls that wait use a group.
 - **A stop is final**, and a wait with a token that is stopped ends at once, even when there is something to receive. When `s` is stopped before `task.all_ok` has begun all calls, it still makes the
   others, with a token that is stopped, because each number needs a result.
-- **What is not used costs next to nothing.** `chan.recv`, `net.read` and the others do not know tokens, and a program that does not reach `std/task.vow` has nothing of it. Two things that are
+- **What is not used costs next to nothing.** `chan.recv`, `io.read` and the others do not know tokens, and a program that does not reach `std/task.vow` has nothing of it. Two things that are
   shared changed a little: a thread that goes to sleep first looks whether there is a limit, and `http.serve`, which has its loop in common with `http.serve_until`, runs 23 more instructions for a request, of
   18,300. What a token costs is at the end of this section.
 

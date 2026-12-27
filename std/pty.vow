@@ -11,7 +11,7 @@
 //   }
 //
 // What the program writes goes into a `vt.Screen`, `p.screen`, which also answers what programs ask a terminal. For the bytes themselves use
-// `pty.open`. Works in native programs on Linux and macOS; elsewhere it is the error `io.unsupported()`.
+// `pty.open`. Works in native programs; elsewhere it is the error `io.unsupported()`.
 
 import "std/cells.vow";
 import "std/process.vow";

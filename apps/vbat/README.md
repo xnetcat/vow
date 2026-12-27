@@ -38,7 +38,7 @@ What is different from `bat`:
 
 ## Speed
 
-`python3 apps/bench.py --runs 2 --size 4 vbat` prints these tables: medians of two runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 2 --size 4 vbat` prints these tables: medians of two runs on a virtual machine with much other work on it, so the
 instructions say more than the times. The colours are other ones than those of bat, which knows far more about each language and takes most of its time for that, without colours, too.
 
 ### A C file of 0.8 MB

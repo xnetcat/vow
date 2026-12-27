@@ -81,7 +81,7 @@ extern "C" fn start() {
 extern "C" fn proofs() {
     let pack = INPUT.with(|i| std::mem::take(&mut *i.borrow_mut()));
     let done = play(|p| p.use_proofs(pack));
-    share(ANSWER, done.map_or_else(|e| Json::Str(e), |()| Json::Null).encode().into_bytes());
+    share(ANSWER, done.map_or_else(Json::Str, |()| Json::Null).encode().into_bytes());
 }
 
 /// Says which declaration the next `step` checks: what identifies it, and its name. Both are empty when it does

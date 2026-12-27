@@ -132,6 +132,33 @@ proc index(ref c: sql.Conn, ref path: Str) {
   Str.drop(p)
 }
 
+proc number(v: io.Value) -> i64 {
+  match v {
+    ok(n) => n,
+    error(code) => 0 - code,
+  }
+}
+
+proc sees(ref b: disk.Disk, what: Str) {
+  let read = number(disk.locked(b, 0, fs.Lock.read, 0, 1));
+  let write = number(disk.locked(b, 0, fs.Lock.write, 0, 1));
+  print_line($"{what}: {read} {write}");
+  Str.drop(what)
+}
+
+// Which locks of `a` are in the way of a lock of `b`, by its kind.
+proc kinds(a: disk.Disk, b: disk.Disk) {
+  let opened(a, first) = disk.open(a, "", true);
+  let opened(b, second) = disk.open(b, "", true);
+  sees(b, "none");
+  disk.lock(a, 0, fs.Lock.read, 0, 1);
+  sees(b, "read");
+  disk.lock(a, 0, fs.Lock.write, 0, 1);
+  sees(b, "write");
+  disk.drop(a);
+  disk.drop(b)
+}
+
 // A store on a disk that loses what was not synced.
 proc later() {
   let w = disk.world();
@@ -236,6 +263,12 @@ proc main() -> i64 {
   text.drop_list(args);
   let r = if name == "later" {
     later();
+    0
+  } else if name == "kinds" {
+    kinds(disk.real("locks"), disk.real("locks"));
+    let w = disk.world();
+    kinds(disk.fake(w, "locks"), disk.fake(w, "locks"));
+    disk.world_drop(w);
     0
   } else if name == "big" {
     big(path);

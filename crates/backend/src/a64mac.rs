@@ -786,11 +786,13 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         SysOp::Setsockopt => set_option(rt, asm),
         SysOp::Poll => poll(rt, asm),
         SysOp::Pipe => {
-            // The one flag there is: both ends are closed when the program runs another. [16]: the ends
+            // Both ends are always closed when the program runs another. [16]: the ends, [24]: the flags
             let failed = asm.label();
             asm.add_imm(SP, SP, -32);
             asm.put(store(Mem::X, 0, SP, 16));
+            asm.put(store(Mem::X, 1, SP, 24));
             asm.put(a64::logic_imm(Logic::And, 9, 1, !(1 << SOCK_CLOEXEC)));
+            asm.put(a64::logic_imm(Logic::And, 9, 9, !(1 << SOCK_NONBLOCK)));
             asm.mov_imm(0, -EINVAL);
             asm.jump_not_zero(9, failed);
             asm.put(load(Mem::X, 0, SP, 16));
@@ -801,6 +803,14 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
                 asm.put(load(Mem::W, 0, 9, end));
                 asm.mov_imm(9, 1);
                 fcntl(rt, asm, F_SETFD);
+                let waits = asm.label();
+                asm.put(load(Mem::X, 10, SP, 24));
+                asm.jump_bit(false, 10, SOCK_NONBLOCK, waits);
+                asm.put(load(Mem::X, 9, SP, 16));
+                asm.put(load(Mem::W, 0, 9, end));
+                asm.mov_imm(9, O_NONBLOCK as i64);
+                fcntl(rt, asm, F_SETFL);
+                asm.bind(waits);
             }
             asm.mov_imm(0, 0);
             asm.bind(failed);
