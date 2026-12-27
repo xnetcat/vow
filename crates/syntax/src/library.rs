@@ -16,12 +16,11 @@ pub struct LibraryNames {
     pub is_text: fn(&str) -> bool,
 }
 
-/// What is known of a file whose path is that of a module of the library.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Edited {
-    module: &'static str,
-    /// The error is one for the whole file.
-    told: bool,
+const COPY: &str = "and this file is an edited copy of its std/";
+
+/// Whether `d` is the error of an edited copy.
+pub(crate) fn is_of_a_copy(d: &Diag) -> bool {
+    d.code == codes::DUPLICATE_DECL && d.message.contains(COPY)
 }
 
 /// Whether `name` is `of` and something after a full stop.
@@ -37,7 +36,12 @@ impl Globals {
 
     /// Says that `file` is where the library keeps `module`: somebody reads or edits the library itself.
     pub fn is_at(&mut self, file: u32, module: &'static str) {
-        self.edited.insert(file, Edited { module, told: false });
+        self.edited.insert(file, module);
+    }
+
+    /// Whether somebody said so ([`Globals::is_at`]).
+    pub(crate) fn is_at_module(&self, file: u32) -> bool {
+        self.edited.contains_key(&file)
     }
 
     /// Notes what `src`, the text of `file`, is.
@@ -56,9 +60,10 @@ impl Globals {
             return false;
         };
         let Some(module) = (library.module)(name) else { return false };
-        if let Some(e) = self.edited.get_mut(&vis.file) {
-            if !std::mem::replace(&mut e.told, true) {
-                let message = format!("duplicate declaration: `{name}` is a name of the library, and this file is an edited copy of its std/{}", e.module);
+        if let Some(module) = self.edited.get(&vis.file) {
+            // The error is one for the whole file.
+            if !diags.iter().any(is_of_a_copy) {
+                let message = format!("duplicate declaration: `{name}` is a name of the library, {COPY}{module}");
                 let note = "this `vow` has another text of that file built in; build it again to check this one".to_string();
                 diags.push(Diag::new(codes::DUPLICATE_DECL, span, message).note(note));
             }

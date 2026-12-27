@@ -2347,16 +2347,25 @@ fn a_program_declares_nothing_that_this_checker_looks_for() {
             ("type vec { at(n: i64), other }", "vec.at"),
         ] {
             let mut c = base.clone();
+            (c.names, c.members) = (Vec::new(), Vec::new());
             c.add(text, true);
             assert_eq!(c.against(&c.texts), Vec::<String>::new(), "of the library: {text}");
             let file = u32::try_from(c.texts.len() - 1).expect("few files");
             let mut s = Statements::default();
             for (n, t) in (0..).zip(&c.texts) {
-                if n == file { s.read_program(n, t) } else { s.read(n, t) }
+                if n == file {
+                    s.read_program(n, t)
+                } else {
+                    s.read(n, t)
+                }
             }
-            let decl = c.names.iter().rev().find_map(|n| c.env.decl(n)).expect("a declaration");
-            let found = s.compare(decl, &|n: &str| c.env.decl(n)).expect_err("a name of the library");
-            assert!(found[0].code == "E4109" && found[0].message.starts_with(&format!("`{name}` is a name of the library")), "{text}: {found:?}");
+            let decls = c.names.iter().chain(&c.members).filter_map(|n| c.env.decl(n));
+            let found: Vec<_> = decls.filter_map(|d| s.compare(d, &|n: &str| c.env.decl(n)).err()).flatten().collect();
+            assert!(!found.is_empty(), "{text}");
+            assert!(
+                found[0].code == "E4109" && found[0].message.starts_with(&format!("`{name}` is a name of the library")),
+                "{text}: {found:?}"
+            );
         }
     });
 }

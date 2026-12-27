@@ -143,7 +143,6 @@ pub(crate) fn compare_all<'d>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
 
     use super::*;
     use crate::{load, new_checker, parse_loaded, FIRST_USER_FILE};

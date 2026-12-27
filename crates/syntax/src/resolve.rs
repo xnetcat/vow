@@ -728,6 +728,9 @@ impl<'a> Resolver<'a> {
             let message = format!("`{}` would hide what `{i}` gives the operators: expected another name, or `by derive` in that instance after this function, found a second one", id.name);
             self.error(codes::INSTANCE_HIDDEN, id.span, message);
             false
+        } else if self.globals.is_at_module(self.vis.file) && self.of_library(&id.name, id.span) {
+            // Of `std/std.vow`, too, whose names are reserved.
+            !self.globals.is_taken(&id.name)
         } else if let Some(prefix) =
             self.globals.reserved_prefix(&id.name).filter(|_| !self.allow_builtin && !self.globals.is_member(&id.name))
         {

@@ -215,6 +215,8 @@ fn edits_leave_what_vow_check_says() {
         let mut start = std::fs::read_to_string(&path).expect("a file");
         // Something that takes more than one byte, or unit, in every line.
         start = start.replacen("// ", "// é𝕏ß ", 12);
+        // An edited copy of a file of the library has an error, unless its names are its own.
+        start = start.replace("list.", "rows.");
         let capabilities = format!(r#"{{"general":{{"positionEncodings":["{encoding}"]}}}}"#);
         let mut c = Client::start(&repository(), &capabilities, &[]);
         assert_eq!(c.encoding.name(), *encoding);
@@ -2136,12 +2138,12 @@ fn a_long_session_has_bounded_memory() {
     };
     let dir = directory("long");
     let mut c = Client::start(&dir, "{}", &[]);
-    let start = std::fs::read_to_string(repository().join("std/list.vow")).expect("a file");
+    let start = std::fs::read_to_string(repository().join("std/list.vow")).expect("a file").replace("list.", "rows.");
     let uri = c.open(&dir.join("a.vow"), &start);
     let mut early = None;
     for i in 0..1500 {
         // Always another text and another declaration.
-        let text = format!("{start}\nfn extra{i}(n: i64) -> i64 {{ n + {i} }}\nfn more{i}(l: list.List(i64)) -> list.List(i64) {{ l }}\n");
+        let text = format!("{start}\nfn extra{i}(n: i64) -> i64 {{ n + {i} }}\nfn more{i}(l: rows.List(i64)) -> rows.List(i64) {{ l }}\n");
         c.set(&uri, &text);
         // An editor asks for the colours of every version.
         c.request("textDocument/semanticTokens/full", &c.about(&uri, "")).expect("tokens");

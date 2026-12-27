@@ -89,7 +89,8 @@ fn has_window<'l>(library: &'l BTreeMap<String, String>, file: &'l str, known: &
         return *known;
     }
     let (file, text) = library.get_key_value(file).unwrap_or_else(|| panic!("std/{file} is imported and not there"));
-    let has = file == WINDOW || imported(file, text).iter().any(|i| has_window(library, library.get_key_value(i).map_or("", |(n, _)| n), known));
+    let has =
+        file == WINDOW || imported(file, text).iter().any(|i| has_window(library, library.get_key_value(i).map_or("", |(n, _)| n), known));
     known.insert(file, has);
     has
 }

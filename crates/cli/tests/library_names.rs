@@ -97,8 +97,7 @@ fn every_kind_of_declaration() {
             continue;
         }
         for before in ["", "import \"std/deque.vow\";\n", "import \"std/heap.vow\";\nimport \"std/path.vow\";\nimport \"std/fs.vow\";\n"] {
-            let c = if text.contains("c.int") { "import \"std/c.vow\";\n" } else { "" };
-            w.put("a.vow", &format!("{before}{c}{text}\nproc main() -> i64 {{ 0 }}\n"));
+            w.put("a.vow", &format!("{before}{text}\nproc main() -> i64 {{ 0 }}\n"));
             let (names, said) = w.taken("a.vow");
             assert_eq!(names.first().map(String::as_str), Some(name), "{before}{text}\n{said}");
             assert!(said.contains(&format!("which the library declares in std/{file}")), "{said}");
@@ -149,7 +148,10 @@ fn what_the_error_says() {
 fn in_every_file_of_a_program() {
     let own = "fn vec.table_one(ghost T: Type, x: i64) -> i64 { x }\n";
     let main = "import \"near.vow\";\nproc main() -> i64 { 0 }\n";
-    let w = World::new("names-files", &[("far.vow", "fn far.x(n: i64) -> i64 { n }\n"), ("near.vow", "import \"far.vow\";\n"), ("a.vow", main)]);
+    let w = World::new(
+        "names-files",
+        &[("far.vow", "fn far.x(n: i64) -> i64 { n }\n"), ("near.vow", "import \"far.vow\";\n"), ("a.vow", main)],
+    );
     w.ok(&["check", "a.vow"]);
     w.ok(&["check", "a.vow"]);
     w.put("far.vow", own);
@@ -194,7 +196,7 @@ fn a_literal_has_one_meaning() {
         w.put("a.vow", &format!("{before}{own}{main}"));
         assert_eq!(w.taken("a.vow").0, ["vec.table_one"]);
     }
-    w.put("a.vow", main);
+    w.put("a.vow", &format!("import \"std/vec.vow\";\n{main}"));
     assert_eq!(w.vow(&["run", "a.vow"]).status, Some(7));
 }
 
@@ -219,28 +221,36 @@ fn the_table_is_searched_right() {
 #[test]
 fn a_file_of_the_library_as_the_root() {
     let w = World::new("names-root", &[]);
-    let main = |text: &str| check_loaded(new_checker(true, true), &load::load(&w.put("std/some.vow", text).to_string_lossy(), None, FIRST_USER_FILE).expect("loads"));
+    let main = |text: &str| {
+        check_loaded(
+            new_checker(true, true),
+            &load::load(&w.put("std/some.vow", text).to_string_lossy(), None, FIRST_USER_FILE).expect("loads"),
+        )
+    };
     for module in ["option.vow", "path.vow", "http.vow", "ui/dom.vow"] {
         let text = modules().find(|m| m.0 == module).expect("a module").1;
         let c = main(text);
         assert!(c.ok(), "{module}: {:?}", c.diags);
     }
-    // These are always there, or before `std` is reserved.
-    let never = ["builtins.vow", "std.vow", "operators.vow"];
-    for (module, text) in modules().filter(|(m, _)| !never.contains(m)) {
+    for (module, text) in modules() {
         for path in [format!("std/{module}"), "x.vow".to_string()] {
             let codes = front(&path, text);
             assert!(codes.iter().all(|(c, _)| *c != "E1003"), "{path}: {codes:?}");
         }
         let edited = format!("{text}\n// One more line.\n");
-        let codes: Vec<_> = front(&format!("std/{module}"), &edited).into_iter().filter(|(c, _)| *c == "E1003").collect();
+        // All that is said, and once.
+        let codes = front(&format!("std/{module}"), &edited);
         let names = all().filter(|(_, m)| *m == module).count();
         let copy = format!("and this file is an edited copy of its std/{module}");
         // `ui/window.vow` has the names of `ui/dom.vow`.
         let [(_, said)] = &codes[..] else { panic!("{module}, {names} names: {codes:?}") };
         assert!(said.ends_with(&copy), "{said}");
-        // Elsewhere it is a program that has these names.
+        // Elsewhere it is a program that has these names. Those of two files are reserved for all but the library.
         let codes = front("x.vow", &edited);
+        if ["std.vow", "operators.vow"].contains(&module) {
+            assert!(codes.iter().any(|(c, _)| *c == "E1011"), "{module}: {codes:?}");
+            continue;
+        }
         assert!(codes.iter().any(|(c, m)| *c == "E1003" && m.contains("which the library declares in std/")), "{module}: {codes:?}");
     }
     // What is said of an edited copy, and a file of one's own at such a place.
