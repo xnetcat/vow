@@ -2,7 +2,8 @@
 //! `tests/validate.rs` of the `vow` command. The allocator or an emitter does one thing wrong, at one place of a program.
 //! They are in builds with debug assertions only, and there only when a test asks for one.
 
-use crate::mir::{Class, Cond, Fun, Inst, Op, V};
+use crate::a64low::ArmOp;
+use crate::mir::{Cc, Class, Cond, Fun, Inst, Op, Term, V};
 use crate::ra::{Alloc, Loc, Machine, Set};
 use crate::{ErrorKind, Options, Target};
 use std::cell::Cell;
@@ -40,6 +41,12 @@ pub enum Fault {
     Split,
     /// A word is read from the place next to it on the stack.
     Load,
+    /// A load or store in the memory of the program is 8 bytes further.
+    Address,
+    /// Its index is scaled in another way.
+    Scale,
+    /// A condition between integers is another one: `<=` for `<`, `!=` for `==`.
+    Condition,
     /// An instruction has no code.
     Nothing,
     /// It reads its first operand twice, and not the second one.
@@ -56,10 +63,41 @@ pub enum Fault {
     Message,
     /// A function gives back less of the stack than it took.
     Frame,
+    /// The flags are taken for those of a comparison with the same second operand, which has another first one.
+    Stale,
+    /// The code in front of a jump table lets a number without an entry through, asks nothing, or takes the number for one with a
+    /// sign.
+    Bound,
+    Unbounded,
+    Signed,
+    /// The jump is by another entry of the table.
+    Entry,
+    /// A number of fewer than 64 bits is loaded with a sign instead of without, or the other way round.
+    Extend,
+    /// The last step of a result is missing, or the one in front of a division or a store.
+    Step,
+    /// A condition that is known goes to the wrong side.
+    Side,
+    /// Another word of the runtime is read.
+    Word,
+    /// The end of the memory is taken for a part of it.
+    Limit,
+    /// An address that is only computed is 8 bytes further.
+    Reach,
+    /// The last instruction of the machine in the code of one is missing, though those before it have read all operands: the
+    /// multiplication of `x * x` behind the move, or the count behind the turned bits.
+    Last,
+    /// Two bytes of a word that a condition gave are taken, of which only one is written. On x86-64.
+    Part,
+    /// A field that has to be 0 is not, so that no processor has the instruction. On x86-64.
+    Field,
+    /// The code for AVX2 runs where the processor does not have it, or its test has no jump behind it.
+    Unable,
+    Unasked,
 }
 
 /// Those that are made in programs.
-pub const ALL: [Fault; 21] = [
+pub const ALL: [Fault; 40] = [
     Fault::Register,
     Fault::Slot,
     Fault::Constant,
@@ -73,6 +111,9 @@ pub const ALL: [Fault; 21] = [
     Fault::Edge,
     Fault::Split,
     Fault::Load,
+    Fault::Address,
+    Fault::Scale,
+    Fault::Condition,
     Fault::Nothing,
     Fault::Operand,
     Fault::Immediate,
@@ -81,6 +122,22 @@ pub const ALL: [Fault; 21] = [
     Fault::Unstopped,
     Fault::Message,
     Fault::Frame,
+    Fault::Stale,
+    Fault::Bound,
+    Fault::Unbounded,
+    Fault::Signed,
+    Fault::Entry,
+    Fault::Extend,
+    Fault::Step,
+    Fault::Side,
+    Fault::Word,
+    Fault::Limit,
+    Fault::Reach,
+    Fault::Last,
+    Fault::Part,
+    Fault::Field,
+    Fault::Unable,
+    Fault::Unasked,
 ];
 
 thread_local! {
@@ -164,6 +221,60 @@ pub(crate) fn allocation(a: &mut Alloc, named: Option<&mut Fun>, names: V, m: &M
     }
 }
 
+/// The faults of the code of single instructions. `f` is the function without other names, if there are none.
+pub(crate) fn code(named: &mut Option<Fun>, f: &Fun, arm64: bool) {
+    if !matches!(PLAN.get().0, Some(Fault::Address | Fault::Scale | Fault::Condition)) {
+        return;
+    }
+    for b in &mut named.get_or_insert_with(|| f.clone()).blocks {
+        for i in &mut b.insts {
+            // A byte has no other scale on ARM64: that bit of the instruction is a shift by 0 there.
+            let scaled = !arm64 || i.access().is_some_and(|(_, elem)| elem.bytes() > 1);
+            match i {
+                Inst::Load { addr, .. }
+                | Inst::Store { addr, .. }
+                | Inst::LoadAs { addr, .. }
+                | Inst::StoreAs { addr, .. }
+                | Inst::BinMem { addr, .. }
+                | Inst::FBinMem { addr, .. }
+                | Inst::Update { addr, .. } => {
+                    if here(Fault::Address) {
+                        addr.disp += 8;
+                    }
+                    if scaled && matches!(addr.index, Op::V(_)) && here(Fault::Scale) {
+                        addr.shift ^= 3;
+                    }
+                }
+                Inst::Set { cond, .. } | Inst::Select { cond, .. } => condition(&mut cond.cc),
+                Inst::Arm { op: ArmOp::Choose { cc, .. }, .. } => condition(cc),
+                _ => {}
+            }
+        }
+        if let Term::Br { cond, .. } = &mut b.term {
+            condition(&mut cond.cc);
+        }
+    }
+}
+
+fn condition(cc: &mut Cc) {
+    let other = match *cc {
+        Cc::E => Cc::Ne,
+        Cc::Ne => Cc::E,
+        Cc::L => Cc::Le,
+        Cc::Le => Cc::L,
+        Cc::G => Cc::Ge,
+        Cc::Ge => Cc::G,
+        Cc::UL => Cc::ULe,
+        Cc::ULe => Cc::UL,
+        Cc::UG => Cc::UGe,
+        Cc::UGe => Cc::UG,
+        Cc::FEq | Cc::FNe | Cc::FLt | Cc::FNlt | Cc::FLe | Cc::FNle => return,
+    };
+    if here(Fault::Condition) {
+        *cc = other;
+    }
+}
+
 fn split(f: &mut Fun, names: V) {
     for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
         if let Inst::Copy { dst, src: src @ Op::V(_) } = i {
@@ -202,6 +313,15 @@ pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
         }
     }
     Some(i)
+}
+
+/// Whether the first step of the code of `i` reads all that it is made of: one value, once or twice. The last one of a conversion
+/// is a jump for numbers that do not fit, which the validator does not look at.
+pub(crate) fn of_one_value(i: &Inst) -> bool {
+    let all = crate::told::operands(i, Some);
+    let one = all.iter().all(|o| matches!((o, all.first()), (Some(Op::V(a)), Some(Some(Op::V(b)))) if a == b));
+    let computes = matches!(i, Inst::Bin { .. } | Inst::FBin { .. } | Inst::FUn { .. } | Inst::Ctz { .. } | Inst::Arm { .. });
+    computes && one && i.dst().is_some()
 }
 
 /// The address of the message for a sum that does not fit. `None`: nothing tests whether it does.

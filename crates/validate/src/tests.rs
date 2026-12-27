@@ -2,6 +2,9 @@
 
 use crate::*;
 
+mod exact;
+mod steps;
+
 const ORIGIN: u64 = 0x40_0000;
 /// Registers of x86-64.
 const RAX: u8 = 0;
@@ -23,11 +26,17 @@ fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
         args: args.iter().map(|v| Arg::Value(*v)).collect(),
         results: results.to_vec().into(),
         compares: false,
+        test: None,
+        memory: Memory::Nothing,
+        is: None,
         loose: 0,
         count: None,
+        word: None,
         same: None,
         beside: 0,
         stops: None,
+        steps: &[],
+        words: &[],
     }
 }
 
@@ -85,6 +94,9 @@ fn image<'a>(arch: Arch, code: &'a [u8], functions: Vec<Compiled>) -> Image<'a> 
         below: if arch == Arch::Arm64 { 0 } else { 128 },
         secret: (None, 0),
         secret_words: 0,
+        memory: (None, 0),
+        gs: false,
+        runtime: Runtime::default(),
     }
 }
 
@@ -253,7 +265,7 @@ fn turns(body: &str, places: [u8; 2]) -> Result<Report, Fault> {
             Block {
                 params: vec![2, 3],
                 insts: vec![],
-                end: End::Branch { args: vec![v(2), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: false },
+                end: End::Branch { args: vec![v(2), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: None, test: None },
             },
             block(vec![inst(Does::Compute, &[3], &[4]), inst(Does::Compute, &[2], &[5])], End::Jump(edge(1, vec![v(5), v(4)]))),
             block(vec![], End::Ret(vec![v(3)])),
@@ -307,7 +319,7 @@ fn apart(last: &str) -> Result<Report, Fault> {
             Block {
                 params: vec![1, 2],
                 insts: vec![],
-                end: End::Branch { args: vec![v(1), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: false },
+                end: End::Branch { args: vec![v(1), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: None, test: None },
             },
             block(vec![inst(Does::Compute, &[2, 1], &[3])], End::Jump(edge(1, vec![v(1), v(3)]))),
             block(vec![], End::Ret(vec![v(2)])),
@@ -354,11 +366,157 @@ fn alone(text: &str, from: u8, to: u8) -> Result<Report, Fault> {
 #[test]
 fn a_scalar_with_one_operand_reads_one_register() {
     // cvtsd2ss xmm15, xmm0, and with VEX, where a third register gives the bits above the result; the same for sqrtsd.
-    for text in ["f2 44 0f 5a f8", "c5 03 5a f8", "f2 44 0f 51 f8", "c5 03 51 f8"] {
+    // The first two are floats of 32 bits, so cvtss2sd xmm15, xmm15 follows, without which the result is not whole.
+    for text in ["f2 44 0f 5a f8 f3 45 0f 5a ff", "c5 03 5a f8 f3 45 0f 5a ff", "f2 44 0f 51 f8", "c5 03 51 f8"] {
         alone(text, 16, 31).unwrap();
     }
+    fails(alone("f2 44 0f 5a f8", 16, 31), "not a whole word");
     // vaddsd xmm15, xmm15, xmm0
     fails(alone("c5 03 58 f8", 16, 31), "it reads xmm15, where no operand is");
+}
+
+/// `f(p, i, x)` with one store of `x` at `p + 8 i + 16`, or a load from there into rax.
+fn access(text: &str, bytes: u16, load: bool) -> Result<Report, Fault> {
+    access_in(false, text, bytes, load)
+}
+
+/// The same, in a library if `gs`.
+fn access_in(gs: bool, text: &str, bytes: u16, load: bool) -> Result<Report, Fault> {
+    access_at((None, 0x100), gs, text, bytes, load)
+}
+
+/// The same, in the memory at `memory`. If that is in a register, `p` is 0 and not there.
+fn access_at(memory: (Option<Reg>, i64), gs: bool, text: &str, bytes: u16, load: bool) -> Result<Report, Fault> {
+    let c = code(ORIGIN, &[(text, true), ("c3", true)]);
+    let (does, results, places) = if load { (Does::Compute, vec![3], reg(&[RAX])) } else { (Does::Effect, vec![], vec![]) };
+    let v = Arg::Value;
+    let value = (!load && bytes == 8).then_some(v(2));
+    let (base, place) = if memory.0.is_some() { (Arg::Const(0), Place::Const([0; 2])) } else { (v(0), Place::Reg(RDI)) };
+    let at = Access {
+        base,
+        index: v(1),
+        shift: 3,
+        disp: 16,
+        bytes,
+        extend: if bytes < 8 { Extend::Sign } else { Extend::Whole },
+        load,
+        store: !load,
+        value,
+    };
+    let mut args = vec![base, v(1)];
+    args.extend((!load).then_some(v(2)));
+    let one =
+        Inst { args: args.into(), results: results.clone().into(), memory: Memory::Access(Box::new(at)), loose: 1, ..inst(does, &[], &[]) };
+    let end = End::Ret(results.iter().map(|r| v(*r)).collect());
+    let source = Function { name: "access".into(), words: vec![1; 4], params: vec![0, 1, 2], blocks: vec![block(vec![one], end)] };
+    let mut from = reg(if load { &[RDI, RSI] } else { &[RDI, RSI, RCX] });
+    from[0] = place;
+    let f = simple(0, ORIGIN, &c, source, [reg(&[RDI, RSI, RCX]), places.clone()], vec![[from, places], [vec![], vec![]]]);
+    let mut image = image(Arch::X86_64, &c.bytes, vec![f]);
+    (image.memory, image.gs) = (memory, gs);
+    image.always.extend(memory.0);
+    check(&image)
+}
+
+#[test]
+fn memory_is_touched_where_the_graph_does() {
+    // mov [rdi + 8 * rsi + 0x110], rcx, and mov rax from there
+    let (store, load) = ("48 89 8c f7 10 01 00 00", "48 8b 84 f7 10 01 00 00");
+    access(store, 8, false).unwrap();
+    access(load, 8, true).unwrap();
+    // Eight bytes further, without the scale, and with the registers in the other order.
+    for wrong in ["48 89 8c f7 18 01 00 00", "48 89 8c 37 10 01 00 00", "48 89 8c fe 10 01 00 00"] {
+        fails(access(wrong, 8, false), "writes 8 bytes in memory where the graph does not");
+    }
+    fails(access("48 8b 84 f7 18 01 00 00", 8, true), "reads 8 bytes in memory where the graph does not");
+    // One of eight bytes where the graph has one of four, and the other way round.
+    fails(access(store, 4, false), "writes 8 bytes in memory where the graph does not");
+    fails(access("89 8c f7 10 01 00 00", 8, false), "does not read or write all");
+    // The pointer instead of the value, and nothing.
+    fails(access("48 89 bc f7 10 01 00 00", 8, false), "does not write v2 to memory");
+    fails(access("90", 8, false), "does not read or write all");
+}
+
+#[test]
+fn a_comparison_outlasts_an_instruction_with_jumps_inside() {
+    // cmp x0, #0; then the quotient of both: cbnz x1, .+8; <inside>; sdiv x2, x0, x1; then b.le .+8; ret; ret
+    let after = |inside: &str| {
+        let parts = [("1f 00 00 f1", false), (&*format!("41 00 00 b5 {inside} 02 0c c1 9a"), true), ("4d 00 00 54", true)];
+        let c = code(ORIGIN, &[&parts[..], &[("c0 03 5f d6", true); 2]].concat());
+        let edge = |to| Edge { to, args: vec![] };
+        let args = vec![Arg::Value(0), Arg::Const(0)];
+        let test = Some(Test { and: false, is: Is::LessOrSame, made: false });
+        let first = block(vec![inst(Does::Compute, &[0, 1], &[2])], End::Branch { args, edges: [edge(2), edge(1)], known: None, test });
+        let back = || block(vec![], End::Ret(vec![Arg::Value(2)]));
+        let source = Function { name: "after".into(), words: vec![1; 3], params: vec![0, 1], blocks: vec![first, back(), back()] };
+        let places = [
+            (0, 0, reg(&[0, 1]), reg(&[2])),
+            (0, 1, vec![Place::Reg(0), Place::Const([0, 0])], vec![]),
+            (1, 0, vec![], vec![]),
+            (2, 0, vec![], vec![]),
+        ];
+        let points = places.into_iter().zip(&c.parts);
+        let points = points.map(|((block, first, args, results), (from, to))| Point {
+            block,
+            first,
+            count: 1,
+            from: *from,
+            to: *to,
+            args: args.into(),
+            results: results.into(),
+        });
+        let blocks = [ORIGIN, c.parts[2].0, c.parts[3].0].map(Some).to_vec();
+        let f =
+            Compiled { number: 0, start: ORIGIN, params: reg(&[0, 1]), results: Some(reg(&[2])), blocks, points: points.collect(), source };
+        check(&image(Arch::Arm64, &c.bytes, vec![f]))
+    };
+    // nop, and cmp x1, #1
+    after("1f 20 03 d5").unwrap();
+    fails(after("3f 04 00 f1"), "goes by a comparison, and the last one was not of operand 0");
+}
+
+#[test]
+fn a_copy_of_one_word_to_all_of_a_register_reads_one() {
+    // vpbroadcastq, vpbroadcastd and vbroadcasti128 ymm0, [rdi + 8 * rsi + 0x110]
+    let load = |text, bytes| {
+        let mut step = crate::machine::Step::default();
+        crate::x86::decode(&hex(text), ORIGIN, false, &mut step).unwrap();
+        assert_eq!(step.load.map(|x| x.1), Some(bytes), "{text}");
+    };
+    load("c4 e2 7d 59 84 f7 10 01 00 00", 8);
+    load("c4 e2 7d 58 84 f7 10 01 00 00", 4);
+    load("c4 e2 7d 5a 84 f7 10 01 00 00", 16);
+    // vpmovsxdq: four halves of words.
+    load("c4 e2 7d 25 84 f7 10 01 00 00", 16);
+}
+
+#[test]
+fn memory_is_relative_to_the_register_that_has_its_address() {
+    let of = |text: &str, load| access_at((Some(15), 0), false, text, 8, load);
+    // mov [r15 + 8 * rsi + 0x10], rcx, and mov rax from there
+    of("49 89 4c f7 10", false).unwrap();
+    of("49 8b 44 f7 10", true).unwrap();
+    // Eight bytes further, without r15, and with r15 scaled and not the operand.
+    for wrong in ["49 89 4c f7 18", "48 89 0c f5 10 00 00 00", "4a 89 4c fe 10"] {
+        fails(of(wrong, false), "writes 8 bytes in memory where the graph does not");
+    }
+    fails(of("48 8b 04 f5 10 00 00 00", true), "reads 8 bytes in memory where the graph does not");
+    // Relative to rdi.
+    fails(of("48 89 4c f7 10", false), "rdi");
+}
+
+#[test]
+fn memory_of_a_library_is_in_its_segment() {
+    for (plain, load) in [("48 89 8c f7 10 01 00 00", false), ("48 8b 84 f7 10 01 00 00", true)] {
+        let own = format!("65 {plain}");
+        access_in(true, &own, 8, load).unwrap();
+        fails(access_in(true, plain, 8, load), "in memory where the graph does not");
+        fails(access(&own, 8, load), "in memory where the graph does not");
+        // Relative to `fs`.
+        fails(access_in(true, &format!("64 {plain}"), 8, load), "in memory where the graph does not");
+    }
+    // mov gs:[rsp], rcx, which is not the stack.
+    fails(access_in(true, "65 48 89 0c 24", 8, false), "looks for the stack in the segment");
 }
 
 #[test]
@@ -376,7 +534,8 @@ fn what_nobody_knows_is_an_error() {
 /// of the two numbers, in rcx.
 fn twice(set: &str, choice: &str) -> Result<Report, Fault> {
     let c = code(ORIGIN, &[(set, true), (choice, true), ("c3", true)]);
-    let one = |args: &[Value], result| Inst { compares: true, ..inst(Does::Compute, args, &[result]) };
+    let test = Some(Test { and: false, is: Is::Less, made: false });
+    let one = |args: &[Value], result| Inst { compares: true, test, ..inst(Does::Compute, args, &[result]) };
     let insts = vec![one(&[0, 1], 3), one(&[0, 1, 2, 0], 4)];
     let end = End::Ret(vec![Arg::Value(3), Arg::Value(4)]);
     let source = Function { name: "twice".into(), words: vec![1; 5], params: vec![0, 1, 2], blocks: vec![block(insts, end)] };
@@ -399,6 +558,112 @@ fn a_comparison_is_used_again_only_while_the_flags_are_there() {
 }
 
 #[test]
+fn a_condition_is_that_of_the_graph() {
+    let (set, choice) = ("48 39 f7 0f 9c c1 0f b6 c9", "48 89 f8 48 0f 4c c2");
+    // The same with the operands exchanged: cmp rsi, rdi; setg cl, and cmovg. And with the opposite: mov rax, rdx;
+    // cmovge rax, rdi.
+    twice("48 39 fe 0f 9f c1 0f b6 c9", "48 89 f8 48 0f 4f c2").unwrap();
+    twice(set, "48 89 d0 48 0f 4d c7").unwrap();
+    // setge, setb, and setl with the operands exchanged.
+    fails(twice("48 39 f7 0f 9d c1 0f b6 c9", choice), "the wrong one of two values");
+    fails(twice("48 39 f7 0f 92 c1 0f b6 c9", choice), "not the condition of the graph");
+    fails(twice("48 39 fe 0f 9c c1 0f b6 c9", choice), "not the condition of the graph");
+    // cmovge, cmovle, and cmovl with the values exchanged.
+    fails(twice(set, "48 89 f8 48 0f 4d c2"), "the wrong one of two values");
+    fails(twice(set, "48 89 f8 48 0f 4e c2"), "not the condition of the graph");
+    fails(twice(set, "48 89 d0 48 0f 4c c7"), "the wrong one of two values");
+    // The sign alone: sets, cmovs.
+    fails(twice("48 39 f7 0f 98 c1 0f b6 c9", choice), "a condition that nobody knows");
+    fails(twice(set, "48 89 f8 48 0f 48 c2"), "a condition that nobody knows");
+    // Half of the bits: cmp edi, esi.
+    fails(twice("39 f7 0f 9c c1 0f b6 c9", choice), "nobody knows");
+}
+
+/// The answer to `a is b`, or with `and` to `(a & b) is 0`.
+fn answer((and, a, b, is): (bool, u64, u64, Is)) -> bool {
+    let (a, b) = if and { (a & b, 0) } else { (a, b) };
+    // As the code itself has it, and once more.
+    assert_eq!(is.holds(a, b), other_answer(a, b, is));
+    is.holds(a, b)
+}
+
+fn other_answer(a: u64, b: u64, is: Is) -> bool {
+    let (x, y) = (a as i64, b as i64);
+    match is {
+        Is::Same => a == b,
+        Is::Different => a != b,
+        Is::Less => x < y,
+        Is::LessOrSame => x <= y,
+        Is::More => x > y,
+        Is::MoreOrSame => x >= y,
+        Is::Below => a < b,
+        Is::BelowOrSame => a <= b,
+        Is::Above => a > b,
+        Is::AboveOrSame => a >= b,
+    }
+}
+
+#[test]
+fn a_question_in_its_plain_form_has_the_same_answer() {
+    use crate::machine::{Kind, Tokens};
+    const ALL: [Is; 10] = [
+        Is::Same,
+        Is::Different,
+        Is::Less,
+        Is::LessOrSame,
+        Is::More,
+        Is::MoreOrSame,
+        Is::Below,
+        Is::BelowOrSame,
+        Is::Above,
+        Is::AboveOrSame,
+    ];
+    let top = 1 << 63;
+    let numbers = [0, 1, 2, 5, top - 1, top, top + 1, u64::MAX - 1, u64::MAX];
+    let mut asked = 0;
+    for (x, y) in numbers.iter().flat_map(|x| numbers.iter().map(move |y| (*x, *y))) {
+        // Which of the two are constants for the validator.
+        for known in 0..4 {
+            let mut tokens = Tokens::default();
+            let mut token = |k, constant: bool| if constant { tokens.of(Kind::Const(k)) } else { tokens.fresh() };
+            let (a, b) = (token(x, known & 1 == 1), token(y, known & 2 == 2));
+            for (is, and) in ALL.into_iter().flat_map(|is| [(is, false), (is, true)]) {
+                for (t, u, k, l) in [(a, b, x, y), (b, a, y, x), (a, a, x, x)] {
+                    let (now, c, d, plain) = crate::question::plain(&mut tokens, (and, t, u, is));
+                    let value = |t| match tokens.kind(t) {
+                        Kind::Const(k) => k,
+                        _ if t == a => x,
+                        _ => y,
+                    };
+                    assert_eq!(answer((and, k, l, is)), answer((now, value(c), value(d), plain)), "{is:?} {and} {k:#x} {l:#x}");
+                    asked += 1;
+                }
+                assert_ne!(answer((and, x, y, is)), answer((and, x, y, is.not())));
+            }
+        }
+    }
+    assert_eq!(asked, 81 * 4 * 20 * 3);
+    // Asked of a constant, too, `test x, x` is `x == 0`.
+    let mut tokens = Tokens::default();
+    let [x, zero] = [7, 0].map(|k| tokens.of(Kind::Const(k)));
+    let forms = [(true, x, x), (false, x, zero)].map(|(and, x, y)| crate::question::plain(&mut tokens, (and, x, y, Is::Same)));
+    assert_eq!(forms[0], forms[1]);
+}
+
+#[test]
+fn what_flags_say_is_lost_where_ways_meet() {
+    let mut tokens = crate::machine::Tokens::default();
+    let mut a = crate::machine::State::default();
+    let mut b = a.clone();
+    (a.tests, b.tests) = (vec![(false, 1, 2), (false, 3, 2)], vec![(false, 2, 1), (false, 3, 2)]);
+    let same = a.clone();
+    a.meet(&same, &mut tokens);
+    assert_eq!(a.tests.len(), 2);
+    a.meet(&b, &mut tokens);
+    assert_eq!(a.tests, [(false, 3, 2)]);
+}
+
+#[test]
 fn an_operand_is_not_read_after_something_else_is_there() {
     // The sum of rax, which is what `g` returns, and rsi. The code needs rcx for itself: mov rcx, rax; add rcx, rsi;
     // mov rax, rcx.
@@ -416,12 +681,17 @@ fn an_operand_is_not_read_after_something_else_is_there() {
 
 /// `f(x) = if x == 0 { x } else { x }` on ARM64, with the branch that reaches far: `cbnz` over a jump by x16 to the
 /// second block, `more` in between, and then what fills the room in front of the first block.
-fn far(more: &str, target: u8, fill: &str) -> Result<Report, Fault> {
+fn far(is: Option<Is>, more: &str, target: u8, fill: &str) -> Result<Report, Fault> {
     // cbnz x0, .+20; <more>; adrp x16, .; add x16, x16, #target; br x16; <fill>; first: ret; second: ret
     let bytes = hex(&format!("a0 00 00 b5 {more} 10 00 00 90 10 {:02x} 00 91 00 02 1f d6 {fill} c0 03 5f d6 c0 03 5f d6", 2 | target << 2));
     let [first, second] = [24, 28].map(|k| ORIGIN + k);
     let edge = |to| Edge { to, args: vec![] };
-    let end = End::Branch { args: vec![Arg::Value(0), Arg::Const(0)], edges: [edge(2), edge(1)], known: false };
+    let end = End::Branch {
+        args: vec![Arg::Value(0), Arg::Const(0)],
+        edges: [edge(2), edge(1)],
+        known: None,
+        test: is.map(|is| Test { and: false, is, made: false }),
+    };
     let back = || block(vec![], End::Ret(vec![Arg::Value(0)]));
     let source = Function { name: "far".into(), words: vec![1], params: vec![0], blocks: vec![block(vec![], end), back(), back()] };
     let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args: List::from(args), results: List::default() };
@@ -438,14 +708,18 @@ fn far(more: &str, target: u8, fill: &str) -> Result<Report, Fault> {
 #[test]
 fn a_branch_over_a_far_jump_ends_in_front_of_what_fills_the_room() {
     const NOP: &str = "1f 20 03 d5";
-    far(NOP, 28, NOP).unwrap();
+    far(None, NOP, 28, NOP).unwrap();
     // The far jump goes to the first block too.
-    fails(far(NOP, 24, NOP), "does not go to every block");
+    fails(far(None, NOP, 24, NOP), "does not go to every block");
     // mov x0, xzr on the way of the jump, and in front of the first block.
-    fails(far("e0 03 1f aa", 28, NOP), "x0");
-    fails(far(NOP, 28, "e0 03 1f aa"), "goes on behind the end");
+    fails(far(None, "e0 03 1f aa", 28, NOP), "x0");
+    fails(far(None, NOP, 28, "e0 03 1f aa"), "goes on behind the end");
+    // It is `x == 0` that goes far.
+    far(Some(Is::Same), NOP, 28, NOP).unwrap();
+    fails(far(Some(Is::Different), NOP, 28, NOP), "where no block begins");
+    fails(far(Some(Is::Less), NOP, 28, NOP), "not the condition of the graph");
     // The far jump goes behind both.
-    fails(far(NOP, 32, NOP), "where no block begins");
+    fails(far(None, NOP, 32, NOP), "where no block begins");
 }
 
 #[test]
@@ -475,7 +749,7 @@ fn by_table(jump: &str, at: usize, distances: [i64; 2]) -> Result<Report, Fault>
         bytes.extend((*to as i64 - table as i64 + more).to_le_bytes());
     }
     let edge = |to| Edge { to, args: vec![] };
-    let end = End::Switch { arg: Arg::Value(0), edges: vec![edge(1), edge(2)] };
+    let end = End::Switch { arg: Arg::Value(0), edges: vec![edge(1), edge(2)], exact: true };
     let back = || block(vec![], End::Ret(vec![Arg::Value(0)]));
     let source = Function { name: "by_table".into(), words: vec![1], params: vec![0], blocks: vec![block(vec![], end), back(), back()] };
     let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args: List::from(args), results: List::default() };
@@ -503,7 +777,7 @@ fn a_table_of_distances() {
     fails(by_table("48 8d 0d 00 00 00 00 48 03 0c f9 ff e7", 3, [0, 0]), "something else than an entry");
     fails(by_table("48 8d 0d 00 00 00 00 48 8b 04 f9 ff e1", 3, [0, 0]), "where no block begins");
     // Without the exchange it returns to what was in rax.
-    fails(by_table("50 48 8d 05 00 00 00 00 48 03 04 f8 c3", 4, [0, 0]), "returns to something else");
+    fails(by_table("50 48 8d 05 00 00 00 00 48 03 04 f8 c3", 4, [0, 0]), "something else than an entry");
 }
 
 #[test]
@@ -524,6 +798,15 @@ fn a_call_of_c_goes_to_the_code_of_that_function() {
     calls(5, RDI).unwrap();
     fails(calls(6, RDI), "it calls something else");
     fails(calls(5, RSI), "`c` does not find its arguments");
+}
+
+/// A load of `v` from the address in value 0 and `disp` bytes, or a store of it.
+fn word(load: bool, v: Value, disp: i64) -> Inst {
+    let value = (!load).then_some(Arg::Value(v));
+    let at =
+        Access { base: Arg::Value(0), index: Arg::Const(0), shift: 0, disp, bytes: 8, extend: Extend::Whole, load, store: !load, value };
+    let i = if load { inst(Does::Compute, &[0], &[v]) } else { inst(Does::Effect, &[0, v], &[]) };
+    Inst { memory: Memory::Access(Box::new(at)), ..i }
 }
 
 /// `f(x, y)`, one instruction of the graph from the first two registers to the third one.
@@ -575,12 +858,12 @@ fn every_operand_is_used() {
 #[test]
 fn a_store_stores() {
     // mov [rdi], rsi
-    let store = |text| two(Arch::X86_64, inst(Does::Effect, &[0, 1], &[]), text, [RDI, RSI, RAX], "c3");
+    let store = |text| two(Arch::X86_64, word(false, 1, 0), text, [RDI, RSI, RAX], "c3");
     store("48 89 37").unwrap();
-    fails(store(""), "there is no code for it");
+    fails(store(""), "does not read or write all");
     // mov rax, [rdi], and mov [rdi], rdi
-    fails(store("48 8b 07"), "there is no code for it");
-    fails(store("48 89 3f"), "the code does not use operand 1, v1");
+    fails(store("48 8b 07"), "reads 8 bytes in memory where the graph does not");
+    fails(store("48 89 3f"), "does not write v1 to memory");
 }
 
 #[test]
@@ -625,7 +908,7 @@ fn on_both_ways(arch: Arch, branch: &str, back: &str, y: u8) -> Result<Report, F
     let bytes = hex(&format!("{branch} {back} {back}"));
     let [first, second] = [ORIGIN + sizes[0], ORIGIN + sizes[0] + sizes[1]];
     let edge = |to| Edge { to, args: vec![] };
-    let end = End::Branch { args: vec![Arg::Value(1), Arg::Const(0)], edges: [edge(1), edge(2)], known: false };
+    let end = End::Branch { args: vec![Arg::Value(1), Arg::Const(0)], edges: [edge(1), edge(2)], known: None, test: None };
     let ret = || block(vec![], End::Ret(vec![Arg::Value(0)]));
     let source = Function { name: "both".into(), words: vec![1; 2], params: vec![0, 1], blocks: vec![block(vec![], end), ret(), ret()] };
     let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args: List::from(args), results: List::default() };
@@ -652,13 +935,11 @@ fn what_is_different_on_two_ways_is_nothing() {
 /// `f(p) = (p[0], p[1])` on ARM64, or `f(p, x, y)` that stores both there, by one instruction.
 fn pair(text: &str, load: bool, first: i64) -> Result<Report, Fault> {
     let c = code(ORIGIN, &[(text, true), ("c0 03 5f d6", true)]);
-    let one = |beside, i| Inst { beside, ..i };
+    let one = |beside, v| Inst { beside, ..word(load, v, beside) };
     let (insts, end, places) = if load {
-        let i = |v| inst(Does::Compute, &[0], &[v]);
-        (vec![one(first, i(1)), one(8 - first, i(2))], End::Ret(vec![Arg::Value(1), Arg::Value(2)]), [reg(&[2, 2]), reg(&[0, 1])])
+        (vec![one(first, 1), one(8 - first, 2)], End::Ret(vec![Arg::Value(1), Arg::Value(2)]), [reg(&[2, 2]), reg(&[0, 1])])
     } else {
-        let i = |v| inst(Does::Effect, &[0, v], &[]);
-        (vec![one(first, i(1)), one(8 - first, i(2))], End::Ret(vec![]), [reg(&[2, 0, 2, 1]), vec![]])
+        (vec![one(first, 1), one(8 - first, 2)], End::Ret(vec![]), [reg(&[2, 0, 2, 1]), vec![]])
     };
     let (params, results) = if load { (vec![0], reg(&[0, 1])) } else { (vec![0, 1, 2], vec![]) };
     let at = if load { reg(&[2]) } else { reg(&[2, 0, 1]) };
@@ -684,10 +965,12 @@ fn each_half_of_a_pair_has_its_register() {
     // ldp x0, x1, [x2] and stp x0, x1, [x2], and the same with the two exchanged.
     for (right, wrong, load) in [("40 04 40 a9", "41 00 40 a9", true), ("40 04 00 a9", "41 00 00 a9", false)] {
         pair(right, load, 0).unwrap();
-        fails(pair(wrong, load, 0), "one instruction does several of the graph");
+        // A store is compared with the value too.
+        let why = |v| if load { "one instruction does several of the graph".into() } else { format!("it does not write {v} to memory") };
+        fails(pair(wrong, load, 0), &why("v1"));
         // The first one of the graph is the one of the higher address.
         pair(wrong, load, 8).unwrap();
-        fails(pair(right, load, 8), "one instruction does several of the graph");
+        fails(pair(right, load, 8), &why("v2"));
     }
 }
 
@@ -747,7 +1030,12 @@ fn many(values: u32, branches: u32, last: u8) -> Result<Report, Fault> {
     // The value 0 is the parameter, 1 the number that decides, 2 and those behind it are on the stack, and the last one is the
     // new one of a turn.
     let new = values + 2;
-    let on = |k| End::Branch { args: vec![v(1), Arg::Const(0)], edges: [edge(branches + 2, vec![]), edge(k + 1, vec![])], known: false };
+    let on = |k| End::Branch {
+        args: vec![v(1), Arg::Const(0)],
+        edges: [edge(branches + 2, vec![]), edge(k + 1, vec![])],
+        known: None,
+        test: None,
+    };
     let mut blocks = vec![block(vec![], End::Jump(edge(1, vec![v(0); values as usize + 1])))];
     blocks.push(Block { params: (1..new).collect(), insts: vec![], end: on(1) });
     blocks.extend((2..=branches).map(|k| block(vec![], on(k))));
@@ -793,7 +1081,7 @@ fn stopping(arch: Arch, differs: bool, sum: &str, stub: &str) -> Result<Report, 
         Arch::X86_64 => ("c3", [RDI, RSI, RAX], RDI),
         Arch::Arm64 => ("c0 03 5f d6", [0, 1, 0], 0),
     };
-    let i = Inst { stops: Some(Stop { text: 0x1234, differs }), ..inst(Does::Effect, &[0, 1], &[2]) };
+    let i = Inst { stops: Some(Stop { text: 0x1234, differs, steps: &[] }), ..inst(Does::Effect, &[0, 1], &[2]) };
     let c = code(ORIGIN, &[(sum, true), (back, true), (stub, false)]);
     let [args, result] = [reg(&at[..2]), reg(&at[2..])];
     let end = End::Ret(vec![Arg::Value(2)]);
@@ -872,19 +1160,19 @@ fn what_is_below_where_the_stack_pointer_was_belongs_to_the_code() {
     // From a word next to the one it wrote.
     let other = "48 8d 64 24 80 48 89 7c 24 70 48 8b 44 24 78 48 01 f0";
     fails(windows(&format!("{other} {up}")), "it reads the stack 8 bytes below the operands, where it has put nothing");
-    // It may read r15, which holds the address of the memory, and may not change it: mov rax, [r15 + rdi]; add rax, rsi, and
+    // It may read r15, which holds the address of the memory, and may not change it: lea rax, [r15 + rdi]; add rax, rsi, and
     // with mov r15, rdi behind it.
-    let load = "49 8b 04 3f 48 01 f0";
-    windows(load).unwrap();
-    fails(sum(Arch::X86_64, load, [RDI, RSI, RAX]), "it reads r15, where no operand is");
-    fails(windows(&format!("{load} 49 89 ff")), "r15 belongs to the caller and is not given back");
+    let reads = "49 8d 04 3f 48 01 f0";
+    windows(reads).unwrap();
+    fails(sum(Arch::X86_64, reads, [RDI, RSI, RAX]), "it reads r15, where no operand is");
+    fails(windows(&format!("{reads} 49 89 ff")), "r15 belongs to the caller and is not given back");
 }
 
 /// A function without parameters whose only block has these instructions and gives back `gives` at `at`. The code in front
-/// of the last instruction is moves.
+/// of the last instruction is moves. `words`: how many each value has.
 fn made_of(
     insts: Vec<Inst>,
-    words: u8,
+    words: [u8; 3],
     gives: Arg,
     at: Place,
     parts: &[(&str, bool)],
@@ -892,7 +1180,7 @@ fn made_of(
 ) -> Result<Report, Fault> {
     let c = code(ORIGIN, parts);
     let count = insts.len() as u32 + 1;
-    let source = Function { name: "made".into(), words: vec![words; 3], params: vec![], blocks: vec![block(insts, End::Ret(vec![gives]))] };
+    let source = Function { name: "made".into(), words: words.to_vec(), params: vec![], blocks: vec![block(insts, End::Ret(vec![gives]))] };
     let mut f = simple(0, ORIGIN, &c, source, [vec![], vec![at]], places);
     // Constants have no code, so the parts are of the last ones.
     let without = count - f.points.len() as u32;
@@ -911,7 +1199,7 @@ fn both_words_of_a_constant_are_in_the_code() {
         let insts = vec![inst(Does::Const([1, 5]), &[], &[0]), inst(Does::Const([1, 6]), &[], &[1]), inst(Does::Compute, &[0, 1], &[2])];
         let at = vec![Place::Const([1, 5]), Place::Const([1, 6])];
         let places = vec![[at, reg(&[16])], [vec![], vec![]]];
-        made_of(insts, 2, Arg::Value(2), Place::Reg(16), &[(&format!("{first} {text}"), true), ("c3", true), (&data, false)], places)
+        made_of(insts, [2; 3], Arg::Value(2), Place::Reg(16), &[(&format!("{first} {text}"), true), ("c3", true), (&data, false)], places)
     };
     // paddq xmm0, [rip + 24]
     let second = "66 0f d4 05 18 00 00 00";
@@ -921,6 +1209,23 @@ fn both_words_of_a_constant_are_in_the_code() {
     fails(sum("66 0f d4 c0", [1, 6]), "does not use operand 1");
     fails(sum(second, [1, 7]), "does not use operand 1");
     fails(sum("f3 0f 7e 0d 18 00 00 00 66 0f d4 c1", [1, 6]), "does not use operand 1");
+}
+
+#[test]
+fn a_word_taken_out_of_a_constant_is_that_word() {
+    // Word `word` of [5, 7].
+    let taken = |text: &str, word: u8| {
+        let i = Inst { word: Some(word), ..inst(Does::Compute, &[0], &[1]) };
+        let places = vec![[vec![Place::Const([5, 7])], reg(&[RAX])], [vec![], vec![]]];
+        let insts = vec![inst(Does::Const([5, 7]), &[], &[0]), i];
+        made_of(insts, [2, 1, 1], Arg::Value(1), Place::Reg(RAX), &[(text, true), ("c3", true)], places)
+    };
+    // mov eax, 5 and mov eax, 7
+    let (first, second) = ("b8 05 00 00 00", "b8 07 00 00 00");
+    taken(first, 0).unwrap();
+    taken(second, 1).unwrap();
+    fails(taken(second, 0), "does not use operand 0");
+    fails(taken(first, 1), "does not use operand 0");
 }
 
 #[test]
@@ -954,7 +1259,7 @@ fn half_a_word_is_at_one_of_its_halves() {
         // mov rax, [rsp - 8]
         let text = format!("{parts} 48 8b 44 24 f8");
         let places = vec![[vec![], vec![]]];
-        made_of(vec![], 1, Arg::Const(0x2_0000_0001), Place::Reg(RAX), &[(&text, false), ("c3", true)], places)
+        made_of(vec![], [1; 3], Arg::Const(0x2_0000_0001), Place::Reg(RAX), &[(&text, false), ("c3", true)], places)
     };
     // mov dword [rsp - 8], 1; mov dword [rsp - 4], 2, and the other way round.
     word("c7 44 24 f8 01 00 00 00 c7 44 24 fc 02 00 00 00").unwrap();
@@ -978,7 +1283,7 @@ fn a_routine_for_arm64_returns_to_its_caller() {
 fn what_stands_behind_0f_ae_is_known() {
     let decode = |text: &str| {
         let mut s = crate::machine::Step::default();
-        crate::x86::decode(&hex(text), ORIGIN, &mut s).map(|()| (s.load.map(|l| l.1), s.writes.first().map(|w| w.bytes), s.len))
+        crate::x86::decode(&hex(text), ORIGIN, false, &mut s).map(|()| (s.load.map(|l| l.1), s.writes.first().map(|w| w.bytes), s.len))
     };
     // ldmxcsr and stmxcsr at [rsp + 8]; lfence, mfence, sfence
     assert_eq!(decode("0f ae 54 24 08"), Ok((Some(4), None, 5)));

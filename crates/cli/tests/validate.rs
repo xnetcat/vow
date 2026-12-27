@@ -172,17 +172,13 @@ fn it_finds_mistakes_of_the_compiler() {
 #[cfg(debug_assertions)]
 #[test]
 fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
-    use vow_backend::faults::{with, Fault};
+    use vow_backend::faults::Fault;
     use vow_backend::Target::{Arm64Linux, X86_64Windows};
-    const PLACES: usize = 3;
-    // Fewer say nothing.
-    const ENOUGH: usize = 20;
     // Every third example is enough for most kinds. The others are for a kind that has few places in those, so that the
     // numbers below do not depend on which examples there are.
     let all = examples();
     let first = all.len().div_ceil(3);
-    let programs: Vec<_> = (0..3).flat_map(|k| all.iter().skip(k).step_by(3)).collect();
-    let programs = in_parallel(&programs, |path| (*path, lowered(path)));
+    let programs: Vec<_> = (0..3).flat_map(|k| all.iter().skip(k).step_by(3).cloned()).collect();
     let kinds = [
         Fault::Nothing,
         Fault::Operand,
@@ -191,24 +187,101 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
         Fault::Unstopped,
         Fault::Message,
         Fault::Frame,
+        Fault::Address,
+        Fault::Scale,
+        Fault::Condition,
         // x86-64 has no instruction that moves two words.
         Fault::Pair,
+        // And ARM64 has no number for a byte that leaves the rest of a register as it was.
+        Fault::Part,
+        // Nor a field that says nothing.
+        Fault::Field,
     ];
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Windows)]);
-    let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Pair, X86_64Windows)).collect();
-    let counts = in_parallel(&all, |(fault, target)| {
+    let all: Vec<_> = all
+        .filter(|(f, t)| match f {
+            Fault::Pair => *t == Arm64Linux,
+            Fault::Part | Fault::Field => *t == X86_64Windows,
+            _ => true,
+        })
+        .collect();
+    finds(&programs, first, 3, &all, 20);
+}
+
+/// The last step is missing, and the ones before it have read all operands: the bit count, the multiplication of a number
+/// with itself, the mask for the sign of a float.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_a_last_step_that_is_missing() {
+    use vow_backend::faults::Fault;
+    use vow_backend::Target::{Arm64Linux, X86_64Linux, X86_64Windows};
+    const LAST: &str = r#"proc size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }
+fn bits(n: i64) -> i64 { i64.ctz(n) *% 100 +% i64.ctz(n +% 8) *% 10 +% i64.ctz(n *% 40) +% n }
+fn squares(n: i64) -> i64 { let a = n +% 1; let b = a *% a; let c = b *% b; a +% b *% 3 +% c *% 5 +% b *% c +% n }
+fn signs(x: f64) -> f64 {
+  let a = x +. 1.0;
+  let b = f64.neg(a);
+  let c = f64.abs(a);
+  let d = f64.neg(c);
+  a *. 2.0 +. b *. 3.0 +. c *. 5.0 +. d *. 7.0 +. b *. d
+}
+fn powers(x: f64) -> f64 { let a = x *. x; let b = a *. a; let c = b +. b; x +. a *. 3.0 +. b *. 5.0 +. c *. 7.0 +. a *. c }
+proc main() {
+  let n = size("xxxxxxxxxxx");
+  // Else the compiler works it out.
+  print_line(loop (i: i64 = 0, s: i64 = 0) -> i64 {
+    if i < n { continue(i + 1, s *% 3 +% bits(i +% s) +% squares(i -% s)) } else { break(s) }
+  });
+  print_line(loop (i: i64 = 0, s: f64 = 0.0) -> i64 {
+    if i < n { continue(i + 1, s *. 0.1 +. signs(f64.from_i64(i)) +. powers(s *. 0.01)) } else { break(f64.to_i64(s)) }
+  });
+}
+"#;
+    let dir = TempDir::new("last");
+    let path = dir.path("last.vow");
+    std::fs::write(&path, LAST).expect("write");
+    // ARM64 does the most of this in one step: only the bit count takes two.
+    finds(std::slice::from_ref(&path), 1, 12, &[(Fault::Last, Arm64Linux)], 2);
+    finds(&[path], 1, 12, &[X86_64Linux, X86_64Windows].map(|t| (Fault::Last, t)), 5);
+}
+
+/// The jump to the code for processors with AVX2: the wrong way round, or not there.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_code_that_runs_on_the_wrong_processor() {
+    use vow_backend::faults::Fault;
+    use vow_backend::Target::{X86_64Linux, X86_64Windows};
+    let programs = ["mandelbrot/mandelbrot.simd.vow", "nbody/nbody.simd.vow"].map(|p| root().join("bench/apps").join(p));
+    let all = [Fault::Unable, Fault::Unasked].iter().flat_map(|f| [(*f, X86_64Linux), (*f, X86_64Windows)]);
+    finds(&programs, 2, 5, &all.collect::<Vec<_>>(), 2);
+}
+
+/// Makes one mistake at up to `most` places of each program, for each kind and target of `all`. There have to be `least` of a
+/// kind that change the code, and nearly all of these are refused. The programs behind the `first` ones are for kinds that have fewer.
+#[cfg(debug_assertions)]
+fn finds(programs: &[PathBuf], first: usize, most: usize, all: &[(vow_backend::faults::Fault, vow_backend::Target)], least: usize) {
+    use vow_backend::faults::{with, Fault};
+    let lowered = in_parallel(programs, |path| lowered(path));
+    let counts = in_parallel(all, |(fault, target)| {
         let (mut made, mut found) = (0, 0);
-        for (k, (path, program)) in programs.iter().enumerate() {
-            if k >= first && made >= ENOUGH {
+        for (k, (path, program)) in programs.iter().zip(&lowered).enumerate() {
+            if k >= first && made >= least {
                 break;
             }
             let build = |at, validate| {
-                let options = vow_backend::Options { validate, ..Default::default() };
+                let options = vow_backend::Options {
+                    validate,
+                    // What only a program with an axiom has.
+                    bounds_checks: *fault == Fault::Limit,
+                    // The optimiser leaves no condition on two constants.
+                    optimize: *fault != Fault::Side,
+                    ..Default::default()
+                };
                 with(*fault, at, || vow_backend::emit_native(program, &options, *target))
             };
             let (right, places) = build(usize::MAX, false);
             let right = right.expect("a program without a mistake");
-            for at in (0..places).step_by((places / PLACES).max(1)).take(PLACES) {
+            for at in (0..places).step_by((places / most).max(1)).take(most) {
                 match build(at, false).0 {
                     Ok(code) if code != right => made += 1,
                     _ => continue,
@@ -223,8 +296,75 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
         (made, found)
     });
     for ((fault, target), (made, found)) in all.iter().zip(counts) {
-        assert!(made >= ENOUGH && 100 * found >= 95 * made, "{fault:?} for {target:?}: {found} of {made}");
+        assert!(made >= least && 100 * found >= 95 * made, "{fault:?} for {target:?}: {found} of {made}");
     }
+}
+
+/// The same for single steps of an instruction, in a program that has all of them.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_mistakes_in_single_steps_for_arm64_and_windows() {
+    use vow_backend::faults::Fault;
+    use vow_backend::Target::{Arm64Linux, X86_64Windows};
+    const STEPS: &str = r#"proc size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }
+proc by_number(n: i64) -> i64 {
+  match n { 0 => 5, 1 => 17, 2 => n *% 31, 3 => n -% 100, 4 => 77, 5 => n *% n, 6 => 1, other => 1000 +% other }
+}
+proc again(n: i64) -> i64 {
+  match n +% 1 { 0 => 9, 1 => n, 2 => 34, 3 => n *% 7, 4 => 78, 5 => n -% 5, other => other *% 3 }
+}
+proc known(n: i64) -> i64 {
+  let k = 3;
+  let a = if k < 5 { n + 1 } else { n + 1000 };
+  let b = if k == 4 { n + 7 } else { n *% 3 };
+  let c = if k <= 2 { a } else { b };
+  a *% 100 +% b *% 10 +% c
+}
+proc turns(n: i64) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 {
+    if i < n { continue(i + 1, s *% 3 +% by_number(i -% 1) +% again(i -% 2) +% known(i)) } else { break(s) }
+  }
+}
+proc floats(n: i64) -> f64 {
+  let a = F32s.new(16, 0.3);
+  let a = loop (i: i64 = 0, a: F32s(16) = a) -> F32s(16) where 0 <= i {
+    if i < 16 {
+      let x = F32s.get(a, i) *. 1.7 +. f64.from_i64(i *% n);
+      continue(i + 1, F32s.set(a, i, x))
+    } else { break(a) }
+  };
+  let sum = loop (i: i64 = 0, s: f64 = 0.0) -> f64 where 0 <= i {
+    if i < 16 { continue(i + 1, s *. 0.9 +. F32s.get(a, 15 - i)) } else { break(s) }
+  };
+  F32s.drop(a);
+  sum
+}
+proc main() {
+  let n = size("xxxxxxxxxxx");
+  print_line(turns(n));
+  print_line(i64.div(n *% 1000, 3) +% i64.rem(n *% 5, 7) +% i64.rem(n -% 100, 9));
+  print_line(f64.to_i64(floats(n) *. 1000.0));
+}
+"#;
+    let dir = TempDir::new("steps");
+    let path = dir.path("steps.vow");
+    std::fs::write(&path, STEPS).expect("write");
+    let kinds = [
+        Fault::Bound,
+        Fault::Unbounded,
+        Fault::Signed,
+        Fault::Entry,
+        Fault::Extend,
+        Fault::Step,
+        Fault::Side,
+        Fault::Word,
+        Fault::Limit,
+        Fault::Reach,
+    ];
+    let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Windows)]);
+    // Without the optimiser the code for x86-64 is not compared.
+    let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Side, X86_64Windows)).collect();
+    finds(&[path, root().join("examples/links.vow")], 2, 12, &all, 10);
 }
 
 #[test]
@@ -264,6 +404,16 @@ fn the_commands_say_what_was_compared_and_leave_it_out() {
     std::fs::write(&test, "proc test.one() -> Bool {\n  true\n}\n").expect("write");
     let ran = vow(&["test", s(&test), "--no-validate"]);
     assert_eq!(ran.status, Some(0), "{}{}", ran.stdout, ran.stderr);
+    // `vow check` makes machine code only to see how much stack it takes.
+    assert_eq!(vow(&["check", s(&file), "--no-validate"]).status, Some(2));
+    let [with, without] = [&[][..], &["--no-validate"]].map(|more| vow(&[&["check", s(&file), "--stack"], more].concat()));
+    assert!(with.status == Some(0) && with.stdout.contains("stack of main"), "{}{}", with.stdout, with.stderr);
+    assert_eq!(with.stdout.split_once("stack of").map(|x| x.1), without.stdout.split_once("stack of").map(|x| x.1));
+    // An error there does not take away what `--waits` has found.
+    for (json, says) in [(&[][..], "in a circle"), (&["--json"], "\"waits\":")] {
+        let both = vow(&[&["check", s(&file), "--stack", "--most", "1", "--waits"], json].concat());
+        assert!(both.status == Some(1) && both.stdout.contains(says), "{}{}", both.stdout, both.stderr);
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -283,7 +433,37 @@ fn a_mistake_of_the_compiler_is_an_error_and_not_a_program() {
     let refused = (0..places).find_map(|at| build(at).0.err()).expect("a mistake that matters");
     let [d] = &refused[..] else { panic!("{refused:?}") };
     assert_eq!(d.code, "E4120", "{d:?}");
-    assert!(d.notes.iter().any(|n| n.contains("--no-validate")), "{d:?}");
+    assert!(!d.notes.iter().any(|n| n.contains("--")), "it does not know which command that was: {d:?}");
+    // Each command names the options that it has, and no other one.
+    for (command, options) in [
+        ("build", &["--no-validate", "--no-opt"][..]),
+        ("run", &["--no-validate", "--no-opt"]),
+        ("test", &["--no-validate", "--no-opt"]),
+        ("check", &["--no-validate"]),
+        ("bench", &["--no-opt"]),
+        ("profile", &["--no-opt"]),
+        ("doc", &[]),
+    ] {
+        use vow_cli::commands::help;
+        let notes = help::ways_around(command, refused.clone())[0].notes.concat();
+        let usage = help::of(command).expect("a command");
+        for option in ["--no-validate", "--no-opt"] {
+            assert_eq!(notes.contains(option), options.contains(&option), "{command}: {notes}");
+            assert_eq!(usage.contains(option), options.contains(&option), "{command}: {usage}");
+        }
+    }
+    // `vow check --stack` makes machine code, too, and leaves the check out if it is told so.
+    let stack = |at, validate| {
+        with(Fault::Destroyed, at, || {
+            let loaded = vow_cli::load::load(s(&path), None, vow_cli::FIRST_USER_FILE).expect("read");
+            let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+            vow_cli::stack::Report::of(&checked, vow_cli::Target::LinuxX86_64, false, validate).map(|_| ())
+        })
+        .0
+    };
+    let (at, refused) = (0..places).find_map(|at| Some((at, stack(at, true).err()?))).expect("a mistake that matters");
+    assert_eq!(refused.iter().map(|d| d.code).collect::<Vec<_>>(), ["E4120"]);
+    stack(at, false).expect("a program that nobody has compared");
 }
 
 /// What the cache has was compared when it was made: a mistake is refused each time, whatever else the cache has, and a

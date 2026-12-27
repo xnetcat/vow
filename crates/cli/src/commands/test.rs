@@ -513,7 +513,7 @@ pub fn test(argv: &[String]) -> Result<u8, Failure> {
             waiting.push((contents.threads(&entry), jobs.len(), entry));
             jobs.push(Job { file: index, name, property, under, why, what: What::Unbuilt });
         }
-        diags.extend(build(&checked, target, &options, &scratch.0, waiting, &mut jobs)?);
+        diags.extend(super::help::ways_around("test", build(&checked, target, &options, &scratch.0, waiting, &mut jobs)?));
         drop((contents, effects));
         if !diags.is_empty() {
             broken.push((file.clone(), checked, diags));

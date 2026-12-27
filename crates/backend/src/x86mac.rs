@@ -51,7 +51,7 @@ const HANDLER: i32 = LOWEST;
 pub(crate) const LOWEST: i32 = HEAP - 0x2_4000;
 
 /// The word that belongs to a thread.
-const BLOCK: i32 = 0x30;
+pub(crate) const BLOCK: i32 = 0x30;
 
 const SIGBUS: i64 = 10;
 const SIGSEGV: i64 = 11;

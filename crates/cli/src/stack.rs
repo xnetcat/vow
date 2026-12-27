@@ -99,9 +99,10 @@ pub struct Report {
 impl Report {
     /// For a checked program built for `target`, a native one. One without a `main` that exports functions is a library for C. `window`: it
     /// is a page with its window, from what `load::load_window` gave; its `main` is what `vow build --window` starts.
-    pub fn of(checked: &Checked, target: Target, window: bool) -> Result<Report, Vec<Diag>> {
+    /// `validate`: `vow_backend::Options::validate`.
+    pub fn of(checked: &Checked, target: Target, window: bool, validate: bool) -> Result<Report, Vec<Diag>> {
         let env = checked.checker.env();
-        let options = vow_backend::Options::default();
+        let options = vow_backend::Options { validate, ..Default::default() };
         let functions = if env.decl("main").is_none() { library_functions(&vow_lower::interface(env)) } else { Vec::new() };
         if window || functions.is_empty() {
             let (program, nesting) = match window {
