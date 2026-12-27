@@ -583,6 +583,9 @@ fn a_value_that_is_a_little_too_long_is_not_made() {
         ("select length(hex(zeroblob(499999999)));", "999999998\n"),
         ("select length(hex(zeroblob(500000000)));", too_big),
         ("select length(quote(zeroblob(499999998)));", too_big),
+        // What stands between the values is not there when there is one value.
+        ("select length(concat_ws(zeroblob(1000000000), 'x', null)), concat_ws(null, zeroblob(1000000000), 'x') is null;", "1|1\n"),
+        ("select length(concat_ws(zeroblob(1000000000), 'x', ''));", too_big),
         (&format!("select length(group_concat(x, '')) {two};"), too_big),
     ] {
         assert_eq!(ask(long), want, "{long}");
