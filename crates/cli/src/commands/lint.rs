@@ -36,6 +36,8 @@ struct File {
     before: String,
     text: String,
     findings: Vec<Finding>,
+    /// Whether it was left out.
+    too_much: bool,
     fixed: usize,
 }
 
@@ -84,14 +86,14 @@ fn list(json: bool) {
 fn read(shown: String) -> Result<File, Failure> {
     let bytes = crate::disk::read_named(&shown).map_err(|e| Failure::Io(format!("cannot read {shown}: {e}")))?;
     let text = String::from_utf8(bytes).map_err(|_| Failure::Io(format!("{shown} is not valid UTF-8")))?;
-    Ok(File { path: identity(Path::new(&shown)), shown, before: text.clone(), text, findings: Vec::new(), fixed: 0 })
+    Ok(File { path: identity(Path::new(&shown)), shown, before: text.clone(), text, findings: Vec::new(), too_much: false, fixed: 0 })
 }
 
 /// How many entries of directories are looked at for the files that import one.
 const MAX_BESIDE: usize = 5_000;
 
-/// The other `.vow` files of the package of `path`, or of its directory, with their texts. `None` when one cannot be read or there are
-/// too many.
+/// The other `.vow` files of the package of `path`, or without one of its directory and those in it, with their texts. `None` when one
+/// cannot be read or there are too many.
 pub(super) fn beside(path: &Path) -> Option<Vec<(PathBuf, String)>> {
     let package = crate::load::package_dir(path);
     let (mut todo, mut out, mut seen) = (vec![package.as_deref().or(path.parent())?.to_path_buf()], Vec::new(), 0);
@@ -105,7 +107,7 @@ pub(super) fn beside(path: &Path) -> Option<Vec<(PathBuf, String)>> {
             let (at, kind) = (entry.path(), entry.file_type().ok()?);
             if kind.is_dir() {
                 // A package inside of this one has files of its own.
-                if package.is_some() && !entry.file_name().to_string_lossy().starts_with('.') && !crate::load::is_package(&at) {
+                if !entry.file_name().to_string_lossy().starts_with('.') && !crate::load::is_package(&at) {
                     todo.push(at);
                 }
             } else if at.extension().is_some_and(|x| x == "vow") && at != path {
@@ -183,8 +185,8 @@ pub fn lint(argv: &[String]) -> Result<u8, Failure> {
     }
     let dir = Driver.cache_dir(Some(Path::new(""))).filter(|_| args.cache);
     let engine = || Engine::new(Box::new(Driver), dir.as_deref(), true);
-    // Half the machine, for an editor and its server are often there, too.
-    let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8));
+    // Not the whole machine, for an editor and its server are often there, too, and each thread has the program for itself.
+    let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
     let helpers = Helpers { threads, engine: &engine };
     let mut session = Session::new(engine());
     let paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
@@ -200,7 +202,7 @@ pub fn lint(argv: &[String]) -> Result<u8, Failure> {
         };
         let mut changed = false;
         for (f, findings) in files.iter_mut().zip(found) {
-            f.findings = findings;
+            (f.findings, f.too_much) = (findings.findings, findings.too_much);
             if args.fix && round + 1 < MAX_ROUNDS {
                 let fixes = f.findings.iter().filter_map(|x| x.fix.as_ref());
                 let edits: Vec<_> = fixes.clone().flat_map(|x| x.edits.iter().cloned()).collect();
@@ -274,20 +276,31 @@ fn report(files: &[File], args: &Args) -> u8 {
         let changed =
             changed.map(|f| Json::Obj(vec![("file", Json::str(f.shown.clone())), ("fixes", Json::Num(f.fixed as i64))])).collect();
         let ok = ("ok", Json::Bool(left == 0));
+        let left_out = files.iter().filter(|f| f.too_much).map(|f| Json::str(f.shown.clone())).collect();
         say!(
             "{}",
-            Json::Obj(vec![ok, ("diagnostics", Json::Arr(Vec::new())), ("findings", Json::Arr(out)), ("fixed", Json::Arr(changed))])
-                .encode()
+            Json::Obj(vec![
+                ok,
+                ("diagnostics", Json::Arr(Vec::new())),
+                ("findings", Json::Arr(out)),
+                ("fixed", Json::Arr(changed)),
+                ("left_out", Json::Arr(left_out))
+            ])
+            .encode()
         );
         return u8::from(left > 0);
     }
     for f in files.iter().filter(|f| f.fixed > 0) {
         say!("{}: {} fixed", f.shown, f.fixed);
     }
+    for f in files.iter().filter(|f| f.too_much) {
+        complain!("{}: {}", f.shown, lint::TOO_MUCH);
+    }
+    let looked = files.iter().filter(|f| !f.too_much).count();
     let fixes = files.iter().flat_map(|f| &f.findings).filter(|x| x.fix.is_some()).count();
     match (left, fixes) {
         (0, _) if fixed > 0 => {}
-        (0, _) => say!("nothing found in {} file{}", files.len(), if files.len() == 1 { "" } else { "s" }),
+        (0, _) => say!("nothing found in {looked} file{}", if looked == 1 { "" } else { "s" }),
         (_, 0) => say!("{left} found"),
         _ => say!("{left} found; `vow lint --fix` takes care of {fixes}"),
     }

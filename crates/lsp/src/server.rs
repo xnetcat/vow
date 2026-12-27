@@ -749,7 +749,12 @@ impl<W: Write> Server<'_, W> {
                     self.publish(&other);
                 }
             }
-            self.linted.insert(path.to_path_buf(), (text, found?.into_iter().next().unwrap_or_default()));
+            let found = found?.into_iter().next().unwrap_or_default();
+            if found.too_much {
+                let text = Json::Str(format!("{}: {}", path.display(), lint::TOO_MUCH));
+                self.notify("window/logMessage", obj(vec![("type", Json::Num(2)), ("message", text)]));
+            }
+            self.linted.insert(path.to_path_buf(), (text, found.findings));
         }
         Ok(self.linted.get(path).map_or(&[], |l| &l.1))
     }

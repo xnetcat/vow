@@ -314,7 +314,7 @@ main.vow:10:14: warning[needless-copy]: this copies `s` only to look at it: `s` 
 
 | Rule | It finds | `--fix` |
 |---|---|---|
-| `unused-import` | an import that nothing in the file needs | removes it |
+| `unused-import` | an import that nothing in the file needs | removes it; in a file without `main` and tests only with `--rule unused-import`, because who imports that file has its imports, too |
 | `unused-variable` | a variable or a parameter that nothing uses | removes the `let`, or writes `_`; a parameter gets a `_` in front, also where a call names it |
 | `unused-declaration` | a declaration that nothing leads to from `main`, tests, benches, exports and what the package has for others | removes it |
 | `ignored-failure` | `e;` where `e` can be a failure, as `?` knows them | |
@@ -345,11 +345,14 @@ terms, before and after, are brought into one form, without proofs and with ever
 a copy that goes, the original has to have the same value; for an `if` that goes, the checkers have accepted that its condition is always the same.
 
 When a file that is not looked at imports one that is, what the fix would change for it is reported and stays: declarations that nothing uses, imports, a
-`proc` that could be a `fn`, names of parameters. `vow lint` looks for such files in the package, or without one in the same directory. If they
+`proc` that could be a `fn`, names of parameters. `vow lint` looks for such files in the package, or without one in the same directory and those in it. If they
 cannot be read, or there are more than 5000 entries, it is the same. `--rule` with the name of the rule makes these fixes, too.
 
-`--json` prints `{"ok", "diagnostics", "findings": [{"rule", "message", "file", "line", "col", "end_line", "end_col", "notes", "fix"}], "fixed": [{"file", "fixes"}]}`. `fix` is `null` or
+`--json` prints `{"ok", "diagnostics", "findings": [{"rule", "message", "file", "line", "col", "end_line", "end_col", "notes", "fix"}], "fixed": [{"file", "fixes"}], "left_out": [..]}`. `fix` is `null` or
 `{"title", "edits": [{"line", "col", "end_line", "end_col", "text"}]}`. When a file does not check, `diagnostics` has the errors as in `vow check --json`.
+
+A file whose trials take more than a fixed amount of work is left out, and a line on the standard error says so (`left_out` with `--json`). An editor gives a
+quarter of that, for it asks again after every change. Such a file has long procs with many places to look at.
 
 Trying takes time. On 26 December 2026 it took 0.1 s for the file above, 2 s for `std/html.vow`, then 1365 lines, and 48 s for `std/ui.vow`, then 1219, where one long proc has conditions that `auto` needs seconds
 for (a machine with 8 threads, half of which `vow lint` uses, that had other work to do).

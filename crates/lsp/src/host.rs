@@ -88,7 +88,7 @@ pub trait Host {
     /// file.
     fn shown(&self, d: &Diag, text: Option<&str>) -> (String, Vec<String>);
     /// The other files that can import the file `path`, by canonical path, with their texts: those of its package, or without one of its
-    /// directory. `None` when they are not known.
+    /// directory and those in it. `None` when they are not known.
     fn beside(&self, path: &Path) -> Option<Vec<(PathBuf, String)>>;
     /// A directory for copies of the library's files, which editors can open.
     fn library_dir(&self) -> Option<PathBuf>;

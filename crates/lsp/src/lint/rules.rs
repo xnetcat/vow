@@ -9,7 +9,7 @@ use vow_core::{Decl, FnKind, Mult, Span, Term};
 use vow_kernel::Env;
 use vow_syntax::Tok;
 
-use super::{whole_lines, Candidate, Finding, Fix, Next, Others, Verdict, PARAMETER};
+use super::{whole_lines, Candidate, Finding, Fix, Next, Others, Verdict, NEVER_HERE, PARAMETER};
 use crate::edits::Edits;
 use crate::engine::Analysis;
 use crate::names::{Names, Role, SiteKind, Use, UseKind};
@@ -113,7 +113,7 @@ pub fn candidates(files: &[File], own: usize, env: Option<&Env>, rules: &HashSet
 
 impl Rules<'_> {
     fn add(&mut self, rule: &'static str, at: Range<usize>, next: impl Fn(&[bool]) -> Next + 'static) {
-        self.out.push(Candidate { rule, at, next: Box::new(next), outward: false });
+        self.out.push(Candidate { rule, at, next: Box::new(next), outward: false, places: None });
     }
 
     /// Whether `name` is there for other files, and may have to stay as it is.
@@ -175,7 +175,7 @@ impl Rules<'_> {
             }
             let (edits, message) = (vec![(whole, String::new())], format!("nothing here needs `{path}`"));
             let next = move |_: &[bool]| certain(message.clone(), "Remove the import", edits.clone());
-            self.out.push(Candidate { rule: "unused-import", at: start..end, next: Box::new(next), outward: true });
+            self.out.push(Candidate { rule: "unused-import", at: start..end, next: Box::new(next), outward: true, places: None });
         }
     }
 
@@ -200,6 +200,8 @@ impl Rules<'_> {
                 Some(o) if self.text[o.start..].starts_with('{') => vec![(o.start + 1..o.start + 1, NEVER.into())],
                 Some(o) => vec![(o.start..o.start, format!("{{{NEVER} ")), (o.end..o.end, " }".into())],
             };
+            let shared = |edits: &Edits| edits.iter().map(|(at, new)| (at.clone(), new.replace(NEVER, NEVER_HERE))).collect::<Edits>();
+            let places = [shared(&then), shared(&other)];
             let step = self.names.steps.iter().find(|s| s.value == i.whole);
             let keep = |branch: &Range<usize>| -> Edits {
                 let text = self.part(branch);
@@ -255,6 +257,7 @@ impl Rules<'_> {
                 // The whole `if` never runs, or its condition calls a proc.
                 _ => never(),
             });
+            self.out.last_mut().into_iter().for_each(|c| c.places = Some(places.clone()));
         }
     }
 
@@ -404,7 +407,7 @@ impl Rules<'_> {
                         Next::Found(Verdict { message: message.clone(), help: None, fixes, certain: false })
                     };
                     // A call in another file can name it.
-                    self.out.push(Candidate { rule: "unused-variable", at, next: Box::new(next), outward: true });
+                    self.out.push(Candidate { rule: "unused-variable", at, next: Box::new(next), outward: true, places: None });
                 }
                 // What C gives back has a name for the reader.
                 Role::Field(_) | Role::Result(_) => {}
@@ -639,7 +642,7 @@ impl Rules<'_> {
                 let message = format!("`{name}` does nothing that a `fn` cannot; as one it can also be used in conditions and proofs");
                 certain(message, "Make it a `fn`", edits.clone())
             };
-            self.out.push(Candidate { rule: "could-be-fn", at, next: Box::new(next), outward: true });
+            self.out.push(Candidate { rule: "could-be-fn", at, next: Box::new(next), outward: true, places: None });
         }
     }
 

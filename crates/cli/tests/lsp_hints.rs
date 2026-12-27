@@ -290,3 +290,36 @@ fn findings_come_after_opening_and_saving() {
     assert!(c.diagnostics(&uri).is_empty());
     c.shut_down();
 }
+
+/// Long functions with something to look at in each line, and one that takes too much work: the server has bounded memory and goes on.
+#[test]
+fn lint_of_a_long_function_does_not_end_the_server() {
+    let dir = directory("lint-long");
+    let mut c = Client::start_with(&dir, "{}", r#"{"lint":true}"#, &[]);
+    let lines = |n: usize, line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
+    let ifs = |n| {
+        let all = lines(n, &|i| format!("  let _y{i} = if {i} < x {{ 1 }} else {{ 2 }};\n"));
+        format!("fn f(x: i64) -> i64 {{\n{all}  x\n}}\n")
+    };
+    for (name, text, found) in [
+        ("ones", format!("proc main() {{\n{}}}\n", lines(300, &|_| "  1;\n".into())), true),
+        ("ifs", ifs(800), false),
+        ("many", format!("proc main() {{\n{}}}\n", lines(2000, &|_| "  1;\n".into())), false),
+    ] {
+        let uri = c.open(&dir.join(format!("{name}.vow")), &text);
+        // The answer needs all that lint finds.
+        let params =
+            c.about(&uri, &format!(r#","range":{},"context":{{"diagnostics":[],"only":["source.fixAll"]}}"#, c.range(&text, &(0..0))));
+        let all = c.request("textDocument/codeAction", &params).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(all.items().len(), usize::from(found), "{name}");
+        c.close(&uri);
+    }
+    // Where the system says it, the most memory that it ever had.
+    let status = std::fs::read_to_string(format!("/proc/{}/status", c.id())).unwrap_or_default();
+    if let Some(most) = status.lines().find_map(|l| l.strip_prefix("VmHWM:")) {
+        let most: u64 = most.trim().trim_end_matches("kB").trim().parse().expect("a number");
+        println!("{most} kB at most");
+        assert!(most < 1_000_000, "{most} kB");
+    }
+    c.shut_down();
+}

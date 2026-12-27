@@ -1,0 +1,16 @@
+### Added
+
+- `vow check --waits` lists every operation that can wait for somebody: also a bell, a socket that is watched, a signal, and a file that has another end.
+
+### Changed
+
+- `process.start_once` of `std/process.vow` gives an `io.Value` and no longer the description of the program, in which there were addresses. `process.start` and the others are what they were.
+- `vow lint` and the editor give up a file that takes too much work, and say so: `left_out` in the output of `--json`.
+- The tools in `apps/` have the version of `vow`.
+
+### Fixed
+
+- `vow lint` and `vow lsp` needed memory with the square of the length of a function, and an editor lost its server.
+- `vow lint --fix` took out an import that another file needed, which imports the fixed one.
+- The hint of `E2002` names what does the same for values with one owner, such as `chan.send` for `chan.put`.
+- The value of an option that looks like an option, such as `--filter "--watch"`, is a value; the tool `test` of `vow mcp` refuses a `filter` that begins with `-`.

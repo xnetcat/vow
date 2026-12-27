@@ -11,15 +11,16 @@
 //!
 //! **Trials.** A change is tried in a copy of its declaration, which stands before the original under a name of its own and calls
 //! itself where the original does. So the originals stay as they are and nothing that uses them is checked again, each change
-//! has its own answer, and one pass over the file answers for all of them. What is found has to check together, too: first the changes of each
+//! has its own answer, and one pass over the file answers for many of them. What is found has to check together, too: first the changes of each
 //! declaration, in a copy, and in the end all of them in the text itself.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use vow_core::Decl;
+use vow_core::{Decl, Diag};
 use vow_kernel::Env;
 
 use crate::edits::Edits;
@@ -127,7 +128,12 @@ struct Candidate {
     next: Decide,
     /// Whether other files can notice the change.
     outward: bool,
+    /// Two changes that each say [`NEVER_HERE`] at one place. When neither of them checks, there is nothing to ask.
+    places: Option<[Edits; 2]>,
 }
+
+/// Checks only where nothing ever runs, and says nothing to what comes after it.
+const NEVER_HERE: &str = " ghost let _ = { ghost let _: Eq(Bool, true, false) = auto; Unit.unit };";
 
 struct Running {
     candidate: Candidate,
@@ -246,7 +252,31 @@ struct Trials<'s> {
     suffix: String,
     stop: Stop<'s>,
     helpers: Option<&'s Helpers<'s>>,
+    /// The work of the engine at which this ends.
+    until: u64,
+    /// Whether it came to that.
+    too_much: bool,
+    /// The bytes of copies that are checked at once.
+    at_once: usize,
 }
+
+/// The work for one file, in steps of the kernel ([`Engine::effort`]): so much takes two or three minutes of a processor. Trials of many places in a
+/// long declaration can take any time.
+pub const MOST_WORK: u64 = 1_000_000_000;
+/// The bytes of copies that all threads together check at once, for what the checkers know of them takes thousands of times the memory. A
+/// copy that is longer is alone.
+const AT_ONCE: usize = 64 << 10;
+
+/// What there is to say about a file.
+#[derive(Debug, Default)]
+pub struct Looked {
+    pub findings: Vec<Finding>,
+    /// Whether it was left out, because it would take more than [`MOST_WORK`].
+    pub too_much: bool,
+}
+
+/// What is said of a file with [`Looked::too_much`].
+pub const TOO_MUCH: &str = "this file takes too much work and was left out: its declarations are long and have many places to look at";
 
 /// Threads for the trials of a command that has the machine for itself.
 pub struct Helpers<'h> {
@@ -287,7 +317,39 @@ impl<'s> Trials<'s> {
         while names.text.contains(&suffix) {
             suffix.push('x');
         }
-        Trials { session, path, shown, text: names.text.clone(), before: None, units: units(names), suffix, stop, helpers }
+        let until = session.engine.effort().get().saturating_add(MOST_WORK);
+        let text = names.text.clone();
+        Trials {
+            session,
+            path,
+            shown,
+            text,
+            before: None,
+            units: units(names),
+            suffix,
+            stop,
+            helpers,
+            until,
+            too_much: false,
+            at_once: AT_ONCE,
+        }
+    }
+
+    /// Finishes the analysis of the open file `path`, as long as that is not too much work.
+    fn complete(&mut self, path: &Path) -> Result<Rc<Analysis>, Stopped> {
+        self.within(|engine, stop| engine.complete(path, stop))
+    }
+
+    /// Does something that ends when `stop` says so, or when there was too much work.
+    fn within<T>(&mut self, f: impl FnOnce(&mut Engine, Stop) -> Option<T>) -> Result<T, Stopped> {
+        let (work, until, over) = (self.session.engine.effort(), self.until, Cell::new(false));
+        let stop = || {
+            over.set(over.get() || work.get() > until);
+            over.get() || (self.stop)()
+        };
+        let done = if stop() { None } else { f(&mut self.session.engine, &stop) };
+        self.too_much |= over.get();
+        done.ok_or(Stopped)
     }
 
     /// Whether the whole file checks with `change`, and what is left of it does the same.
@@ -306,7 +368,7 @@ impl<'s> Trials<'s> {
 
     fn set(&mut self, text: &str) -> Result<Rc<Analysis>, Stopped> {
         self.session.engine.set_text(self.path, &self.shown, text.into());
-        self.session.engine.complete(self.path, self.stop).ok_or(Stopped)
+        self.complete(self.path)
     }
 
     /// The unit with `edits`, under other names.
@@ -342,23 +404,58 @@ impl<'s> Trials<'s> {
         let (path, shown, text) = (self.path, &*self.shown, &*self.text);
         // Every so-manyth, for those next to each other are about the same declaration and take equally long.
         let part = |n: usize| asked.iter().skip(n).step_by(threads).cloned().collect::<Vec<_>>();
+        let effort = self.session.engine.effort();
+        let (left, at_once) = (self.until.saturating_sub(effort.get()) / threads as u64, AT_ONCE / threads);
         let work = |n: usize| {
             let mut session = Session::new((helpers.engine)());
             for (p, text) in &open {
                 session.engine.set_text(p, &p.to_string_lossy(), text.as_str().into());
             }
             let names = Names::of(text.into());
-            Trials::new(&mut session, path, shown.to_string(), &names, &|| false, None).answers_here(&part(n))
+            let used = session.engine.effort();
+            let mut trials = Trials::new(&mut session, path, shown.to_string(), &names, &|| false, None);
+            // To read the program is no trial.
+            trials.set(text)?;
+            let before = used.get();
+            (trials.until, trials.at_once) = (before + left, at_once);
+            let answers = trials.answers_here(&part(n));
+            Ok((answers.ok(), used.get() - before))
         };
-        let parts: Vec<Result<Vec<bool>, Stopped>> = std::thread::scope(|s| {
+        let parts = std::thread::scope(|s| {
             let running: Vec<_> = (0..threads).map(|n| s.spawn(move || work(n))).collect();
-            running.into_iter().map(|r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
-        });
-        let parts = parts.into_iter().collect::<Result<Vec<_>, _>>()?;
+            running.into_iter().map(|r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect::<Result<Vec<_>, _>>()
+        })?;
+        // Nobody stops a thread but its share of the work.
+        effort.set(effort.get() + parts.iter().map(|p| p.1).sum::<u64>());
+        self.too_much |= parts.iter().any(|p| p.0.is_none());
+        let parts = parts.into_iter().map(|p| p.0).collect::<Option<Vec<_>>>().ok_or(Stopped)?;
         Ok((0..asked.len()).map(|i| parts[i % threads][i / threads]).collect())
     }
 
+    /// The same on this thread. What the checkers know of a copy is only kept for those that are checked at once.
     fn answers_here(&mut self, asked: &[(usize, Change)]) -> Result<Vec<bool>, Stopped> {
+        let mut order: Vec<usize> = (0..asked.len()).collect();
+        order.sort_by_key(|n| asked[*n].0);
+        let mut answers = vec![false; asked.len()];
+        let mut left = &order[..];
+        while !left.is_empty() {
+            let mut bytes = 0;
+            let fit = left.iter().take_while(|n| {
+                let at = &self.units[asked[**n].0].at;
+                bytes += at.end - at.start;
+                bytes <= self.at_once
+            });
+            let (now, later) = left.split_at(fit.count().max(1));
+            let part: Vec<(usize, Change)> = now.iter().map(|n| asked[*n].clone()).collect();
+            for (n, answer) in now.iter().zip(self.answers_at_once(&part)?) {
+                answers[*n] = answer;
+            }
+            left = later;
+        }
+        Ok(answers)
+    }
+
+    fn answers_at_once(&mut self, asked: &[(usize, Change)]) -> Result<Vec<bool>, Stopped> {
         let mut answers: Vec<Option<bool>> = vec![None; asked.len()];
         let copies: Vec<String> = asked.iter().enumerate().map(|(n, (unit, c))| self.copy(*unit, &c.edits, n)).collect();
         loop {
@@ -447,6 +544,7 @@ impl<'s> Trials<'s> {
                 }
             }
         }
+        self.leave_out_what_runs(&mut running)?;
         // By unit, in the order of the rules.
         let mut inside: BTreeMap<usize, Vec<(bool, Finding)>> = BTreeMap::new();
         while !running.is_empty() {
@@ -478,6 +576,88 @@ impl<'s> Trials<'s> {
             self.halves(good, &mut accepted, &mut found)?;
         }
         Ok(found)
+    }
+
+    /// Takes out the candidates with two places where something may run. One copy of each unit asks about all its places, so this takes as long as
+    /// a check, where a trial for each takes as long as many. That something never runs is asked again, alone.
+    fn leave_out_what_runs(&mut self, running: &mut Vec<(usize, Running)>) -> Result<(), Stopped> {
+        let mut by_unit: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (n, (unit, _)) in running.iter().enumerate().filter(|(_, (_, one))| one.candidate.places.is_some()) {
+            by_unit.entry(*unit).or_default().push(n);
+        }
+        if by_unit.is_empty() {
+            return Ok(());
+        }
+        let runs = self.what_runs(&by_unit, running)?;
+        let mut n = 0;
+        running.retain(|_| {
+            n += 1;
+            !runs.contains(&(n - 1))
+        });
+        Ok(())
+    }
+
+    /// The candidates of `by_unit`, which has their numbers in `running`, of which both places may run. In a declaration that is too much work for
+    /// the checker with the questions in it, that is all of them. None of them when the text has errors.
+    fn what_runs(&mut self, by_unit: &BTreeMap<usize, Vec<usize>>, running: &[(usize, Running)]) -> Result<HashSet<usize>, Stopped> {
+        let (mut text, mut done) = (String::new(), 0);
+        // Each copy, and each place in the text with its candidate.
+        let mut copies: Vec<(Range<usize>, &[usize])> = Vec::new();
+        let mut places: Vec<(Range<usize>, usize)> = Vec::new();
+        for (number, (unit, of)) in by_unit.iter().enumerate() {
+            let mut inner_first = of.clone();
+            // What ends at one byte ends from the inside to the outside, and what is inside begins later.
+            inner_first.sort_by_key(|n| std::cmp::Reverse(running[*n].1.candidate.at.start));
+            let (mut all, mut said) = (Edits::new(), Vec::new());
+            for n in inner_first {
+                for edits in running[n].1.candidate.places.iter().flatten() {
+                    said.extend(edits.iter().filter(|e| e.1.contains(NEVER_HERE)).map(|e| (e.0.start, n)));
+                    all.extend(edits.iter().cloned());
+                }
+            }
+            said.sort_by_key(|(at, _)| *at);
+            let copy = self.copy(*unit, &all, number);
+            let start = self.units[*unit].at.start;
+            text.push_str(&self.text[done..start]);
+            done = start;
+            let found: Vec<usize> = copy.match_indices(NEVER_HERE).map(|(at, _)| text.len() + at).collect();
+            if found.len() != said.len() {
+                return Ok(HashSet::new());
+            }
+            places.extend(found.iter().zip(said).map(|(at, (_, n))| (*at..at + NEVER_HERE.len(), n)));
+            copies.push((text.len()..text.len() + copy.len(), of));
+            text.push_str(&copy);
+            text.push('\n');
+        }
+        text.push_str(&self.text[done..]);
+        let (path, text) = (self.path, text.into());
+        let ranges: Vec<Range<usize>> = copies.iter().map(|c| c.0.clone()).collect();
+        // `None` also comes from a stop, and nobody else says why.
+        let mut stopped = false;
+        let wrong = self.within(|engine, stop| {
+            let wrong = engine.refusals(path, &text, &ranges, stop);
+            stopped = wrong.is_none() && stop();
+            Some(wrong)
+        })?;
+        if stopped {
+            return Err(Stopped);
+        }
+        let Some(wrong) = wrong else { return Ok(HashSet::new()) };
+        let gave_up = |code: &str| code == vow_kernel::codes::E_GAVE_UP || vow_cache::gave_up(code);
+        let within = |d: &Diag, r: &Range<usize>| r.contains(&(d.span.start as usize));
+        let mut runs = HashSet::new();
+        for (copy, of) in &copies {
+            if wrong.iter().any(|d| gave_up(d.code) && within(d, copy)) {
+                runs.extend(of.iter().copied());
+                continue;
+            }
+            let mut refused: HashMap<usize, usize> = HashMap::new();
+            for (at, n) in places.iter().filter(|(at, _)| copy.contains(&at.start)) {
+                *refused.entry(*n).or_default() += usize::from(wrong.iter().any(|d| within(d, at)));
+            }
+            runs.extend(refused.into_iter().filter(|(_, times)| *times == 2).map(|(n, _)| n));
+        }
+        Ok(runs)
     }
 
     /// For each unit those of its findings whose changes check together.
@@ -641,7 +821,7 @@ fn whole_lines(text: &str, at: &std::ops::Range<usize>) -> std::ops::Range<usize
 
 impl Session {
     /// What `rules` find in the open files `files`, in the order of each text. What one of them declares may be used in another.
-    /// The texts stay as they are.
+    /// The texts stay as they are. A file that would take too much work is left out.
     ///
     /// `named` are the rules that somebody named, whose fixes may take from a file what one that is not among `files` imports it for.
     pub fn lint(
@@ -651,7 +831,7 @@ impl Session {
         named: &HashSet<&'static str>,
         stop: Stop,
         helpers: Option<&Helpers>,
-    ) -> Result<Vec<Vec<Finding>>, Refused> {
+    ) -> Result<Vec<Looked>, Refused> {
         let (mut whole, mut envs): (Vec<rules::File>, Vec<Option<Env>>) = (Vec::new(), Vec::new());
         for path in files {
             let analysis = self.engine.complete(path, stop).ok_or(Refused::Stopped)?;
@@ -663,14 +843,22 @@ impl Session {
             envs.push(self.engine.checkers(path).map(|c| c.env().clone()));
             whole.push(rules::File { path: path.clone(), names: self.names(&text), analysis, others: Others::default() });
         }
-        for file in whole.iter_mut().filter(|f| f.is_program()) {
-            file.others = self.others(&file.path, files);
+        if rules.iter().any(|r| NOTICED.contains(r)) {
+            let mut known = HashMap::new();
+            for file in whole.iter_mut() {
+                file.others = self.others(&file.path, files, &mut known);
+                file.others.library = !file.is_program();
+            }
         }
         let mut out = Vec::new();
         for (n, file) in whole.iter().enumerate() {
             let shown = file.analysis.loaded.root().map(|f| f.path.clone()).unwrap_or_default();
             let text = file.names.text.clone();
             let mut trials = Trials::new(self, &file.path, shown, &file.names, stop, helpers);
+            if helpers.is_none() {
+                // Someone waits in an editor, and this runs again after every change.
+                trials.until -= MOST_WORK / 4 * 3;
+            }
             trials.before = envs[n].clone().map(|env| (file.analysis.clone(), env));
             let place = |at: usize| trials.units.iter().position(|u| u.at.start <= at && at < u.at.end);
             let candidates = rules::candidates(&whole, n, envs[n].as_ref(), rules);
@@ -692,14 +880,21 @@ impl Session {
                 }
                 Ok(found)
             });
+            let too_much = trials.too_much;
             // Whatever happened, the text is that of the caller again.
             self.engine.set_text(&file.path, &file.shown(), text);
-            let mut found = left?;
+            let mut found = match left {
+                Err(Stopped) if too_much => {
+                    out.push(Looked { findings: Vec::new(), too_much });
+                    continue;
+                }
+                left => left?,
+            };
             for f in found.iter_mut().filter(|f| file.others.need(f, named)) {
                 f.fix = None;
                 f.help = Some(file.others.why());
             }
-            out.push(found);
+            out.push(Looked { findings: found, too_much: false });
         }
         for path in files {
             self.engine.complete(path, stop).ok_or(Refused::Stopped)?;
@@ -745,7 +940,7 @@ impl Trials<'_> {
         let text = apply(&self.text, edits);
         self.session.engine.set_text(self.path, &self.shown, text.as_str().into());
         for f in outside {
-            let after = self.session.engine.complete(&f.path, self.stop).ok_or(Stopped)?;
+            let after = self.complete(&f.path)?;
             let Some(checkers) = self.session.engine.checkers(&f.path).filter(|_| after.diags.is_empty()) else { return Ok(false) };
             // Its text is the same, but a name in it could mean something else now.
             if !Same::new(checkers.env(), checkers.env(), not_library(&after)).all(&own_decls(&f.analysis), &own_decls(&after), &[]) {
@@ -792,6 +987,8 @@ pub struct Others {
     files: Vec<(String, Rc<Names>)>,
     /// Whether there may be more: a directory or a file cannot be read, or there are too many.
     unknown: bool,
+    /// The file is there for others to import, which can stand anywhere.
+    library: bool,
 }
 
 /// The rules whose fixes another file can notice that imports this one.
@@ -803,7 +1000,9 @@ impl Others {
         // A variable inside is nobody else's.
         let parameter = f.fix.as_ref().is_some_and(|x| x.title == PARAMETER);
         let noticed = NOTICED.contains(&f.rule) && (f.rule != "unused-variable" || parameter);
-        (self.unknown || !self.files.is_empty()) && f.fix.is_some() && noticed && !named.contains(f.rule)
+        // Who imports a file has what that imports, too. Of its declarations, the rules leave alone those that are for others.
+        let unknown = self.unknown || (self.library && f.rule == "unused-import");
+        (unknown || !self.files.is_empty()) && f.fix.is_some() && noticed && !named.contains(f.rule)
     }
 
     fn why(&self) -> String {
@@ -818,19 +1017,24 @@ impl Others {
 const PARAMETER: &str = "Begin its name with `_`";
 
 impl Session {
-    /// The files that import `path`, directly or through others, and are not among `looked`.
-    fn others(&mut self, path: &Path, looked: &[PathBuf]) -> Others {
-        let Some(all) = self.engine.host().beside(path) else { return Others { files: Vec::new(), unknown: true } };
+    /// The files that import `path`, directly or through others, and are not among `looked`. `known` has what each file imports, for the
+    /// next question.
+    fn others(&mut self, path: &Path, looked: &[PathBuf], known: &mut HashMap<PathBuf, Vec<PathBuf>>) -> Others {
+        let Some(all) = self.engine.host().beside(path) else { return Others { unknown: true, ..Others::default() } };
         // The files that each imports, of those that say so at all.
         let imports: Vec<(PathBuf, Vec<PathBuf>, String)> = all
             .into_iter()
             .map(|(p, text)| {
                 let text = self.engine.text(&p).map_or(text, |t| t.to_string());
+                if let Some(there) = known.get(&p) {
+                    return (p, there.clone(), text);
+                }
                 let names = if text.contains("import") { Names::of(text.as_str().into()).imports } else { Vec::new() };
                 let dir = p.parent().unwrap_or(Path::new("")).to_path_buf();
                 let there =
                     names.iter().filter(|(i, _)| !i.starts_with("std/")).filter_map(|(i, _)| crate::disk::canonicalize(dir.join(i)).ok());
-                let there = there.collect();
+                let there: Vec<PathBuf> = there.collect();
+                known.insert(p.clone(), there.clone());
                 (p, there, text)
             })
             .collect();
@@ -848,7 +1052,7 @@ impl Session {
         }
         let those = imports.iter().filter(|(p, _, _)| p != path && reached.contains(p.as_path()) && !looked.contains(p));
         let name = |p: &Path| p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        Others { files: those.map(|(p, _, text)| (name(p), Rc::new(Names::of(text.as_str().into())))).collect(), unknown: false }
+        Others { files: those.map(|(p, _, text)| (name(p), Rc::new(Names::of(text.as_str().into())))).collect(), ..Others::default() }
     }
 }
 

@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -462,11 +462,88 @@ fn random_programs_do_the_same_after_a_fix() {
     assert!(fixed > 100, "{fixed}");
 }
 
+/// The examples and the programs of the benchmarks, as they are: after `--fix` they check, and print what they did.
+#[test]
+fn programs_print_the_same_after_a_fix() {
+    let apps = root().join("bench/apps");
+    let benches = std::fs::read_dir(&apps).expect("the benchmarks").map(|e| e.expect("an entry").path());
+    let mut dirs: Vec<PathBuf> = benches.filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    dirs.push(root().join("examples"));
+    let mut programs: Vec<(PathBuf, String)> = dirs
+        .iter()
+        .flat_map(|dir| vow_files(dir))
+        .map(|p| (p.clone(), std::fs::read_to_string(&p).expect("read")))
+        // Each goes to a directory of its own. The other examples wait for somebody, or need a file.
+        .filter(|(_, text)| !text.lines().any(|l| l.starts_with("import \"") && !l.starts_with("import \"std/")))
+        // `x.tuned.vow` does what `x.vow` does.
+        .filter(|(p, _)| {
+            if p.starts_with(&apps) {
+                p.file_stem().is_some_and(|s| Path::new(s).extension().is_none())
+            } else {
+                p.with_extension("expected").exists()
+            }
+        })
+        .collect();
+    programs.sort_by_key(|(_, text)| std::cmp::Reverse(text.len()));
+    let (next, fixed) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some((path, text)) = programs.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) {
+                    let dir = TempDir::new("lint-programs");
+                    std::fs::write(dir.path("a.vow"), text).expect("write");
+                    let fix = lint(&dir.0, &["a.vow", "--fix", "--rule", "all"]);
+                    assert!(matches!(fix.code, Some(0 | 1)) && fix.stderr.is_empty(), "{}: {fix:?}", path.display());
+                    let now = std::fs::read_to_string(dir.path("a.vow")).expect("read");
+                    if now == *text {
+                        continue;
+                    }
+                    fixed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let run = || {
+                        let out = ran(&["run", "a.vow"], &dir.0);
+                        (out.code, out.stdout, out.stderr)
+                    };
+                    let after = run();
+                    std::fs::write(dir.path("a.vow"), text).expect("write");
+                    assert_eq!(after, run(), "{} became\n{now}", path.display());
+                }
+            });
+        }
+    });
+    let fixed = fixed.into_inner();
+    println!("{fixed} of {} programs were changed", programs.len());
+    assert!(programs.len() > 60 && fixed > 5, "{fixed} of {}", programs.len());
+}
+
 /// What a file has for one that is not looked at stays, unless somebody names the rule.
 #[test]
 fn a_file_that_others_import() {
     let dir = TempDir::new("lint-imported");
     let put = |name: &str, text: &str| std::fs::write(dir.path(name), text).expect("write");
+    // A file keeps what those that import it live from, unless somebody names the rule.
+    let through = |to: &str, from: &str, more: &[&str]| {
+        put("mid.vow", "import \"std/vec.vow\";\n\nfn mid(n: i64) -> i64 { n }\n");
+        put(to, &format!("import \"{from}\";\n\nproc main() -> i64 {{\n  let v = vec.push(vec.new(i64), mid(1));\n  let n = vec.len(v);\n  vec.drop(v);\n  n\n}}\n"));
+        let out = lint(&dir.0, &[&["mid.vow", "--fix"], more].concat());
+        assert_eq!(ran(&["check", to], &dir.0).code, Some(0), "{to}: {out:?}");
+        std::fs::remove_file(dir.path(to)).expect("it goes");
+        out
+    };
+    std::fs::create_dir_all(dir.path("tests/deep")).expect("a directory");
+    for more in [&[][..], &["--rule", "all"]] {
+        through("near.vow", "mid.vow", more);
+        through("tests/t.vow", "../mid.vow", more);
+        through("tests/deep/t.vow", "../../mid.vow", more);
+    }
+    let out = through("tests/t.vow", "../mid.vow", &[]);
+    assert!(out.stdout.contains("std/vec.vow"), "it is still said: {out:?}");
+    // Nobody imports it.
+    lint(&dir.0, &["mid.vow", "--fix", "--rule", "unused-import"]);
+    assert!(!std::fs::read_to_string(dir.path("mid.vow")).expect("read").contains("import"));
+    std::fs::remove_file(dir.path("mid.vow")).expect("it goes");
+    std::fs::remove_dir_all(dir.path("tests")).expect("it goes");
+
     let main = "import \"std/vec.vow\";\n\nfn helper(n: i64) -> i64 { n + 1 }\n\nfn spare() -> i64 { 1 }\n\nproc rest(n: i64) -> i64 { n }\n\nfn first(a: i64, b: i64) -> i64 { a }\n\nproc main() {\n  let x = 1;\n  print(rest(2) + first(1, 2));\n}\n";
     let left = |args: &[&str]| {
         put("main.vow", main);
@@ -491,11 +568,11 @@ fn a_file_that_others_import() {
     let (text, out) = left(&["main.vow", "other.vow", "--fix"]);
     assert!(text.contains("fn helper") && !text.contains("spare") && text.contains("fn rest") && !text.contains("import"), "{text}{out:?}");
     assert_eq!(ran(&["check", "other.vow"], &dir.0).code, Some(0), "{text}");
-    // Through a third file, of a package also from another directory.
+    // Through a third file, also from a directory below, with a package and without one.
     put("other.vow", "import \"main.vow\";\n");
     std::fs::create_dir(dir.path("tests")).expect("a directory");
     put("tests/third.vow", "import \"../other.vow\";\n\nfn three() -> i64 { spare() }\n");
-    assert!(!left(&["main.vow", "--fix", "--rule", "unused-declaration"]).0.contains("spare"));
+    assert!(left(&["main.vow", "--fix", "--rule", "unused-declaration"]).0.contains("spare"));
     put("vow.pkg", "package app\nversion 0.1.0\n");
     let (text, out) = left(&["main.vow", "--fix", "--rule", "unused-declaration"]);
     assert!(text.contains("spare") && !text.contains("helper"), "{text}{out:?}");
@@ -504,6 +581,38 @@ fn a_file_that_others_import() {
         std::fs::remove_file(dir.path(name)).expect("it goes");
     }
     assert!(!left(&["main.vow", "--fix"]).0.contains("helper"));
+}
+
+/// A long function with something to look at in each line: the memory is that of a check and some copies, and what takes too long is left out.
+#[test]
+fn a_long_function_does_not_take_all_memory() {
+    let lines = |n: usize, line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
+    let ifs = |n| {
+        format!(
+            "fn f(x: i64) -> i64 {{\n{}  x\n}}\n\nproc main() {{ print(f(1)); }}\n",
+            lines(n, &|i| format!("  let _y{i} = if {i} < x {{ 1 }} else {{ 2 }};\n"))
+        )
+    };
+    let ones = |n| format!("proc main() {{\n{}}}\n", lines(n, &|_| "  1;\n".into()));
+    let procs = lines(12, &|n| ones(1000).replace("main", &format!("p{n}")));
+    std::thread::scope(|s| {
+        for (name, text, found) in [("ifs", ifs(800), Some(0)), ("ones", ones(1000), Some(1000)), ("many", procs + &ones(1), None)] {
+            s.spawn(move || {
+                let dir = TempDir::new(&format!("lint-long-{name}"));
+                std::fs::write(dir.path("a.vow"), text).expect("write");
+                let mut c = Command::new("sh");
+                c.arg("-c").arg(format!(
+                    "{}exec {} lint a.vow --json --rule constant-condition,no-effect",
+                    if ULIMIT { "ulimit -v 6000000; " } else { "" },
+                    vow_bin()
+                ));
+                let out = run_cmd(c.current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, cache_dir()), Duration::from_secs(600));
+                assert!(matches!(out.status, Some(0 | 1)), "{name}: {:?} {}", out.status, out.stderr);
+                let count = node_json(&out.stdout, "j.left_out.length ? 'left out' : j.findings.length");
+                assert_eq!(count, found.map_or("left out".into(), |n: usize| n.to_string()), "{name}");
+            });
+        }
+    });
 }
 
 /// Either all files are changed or none.

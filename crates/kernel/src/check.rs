@@ -1956,6 +1956,9 @@ impl<'g> Checker<'g> {
         if is_hole(goal) {
             return Ok(e);
         }
+        if let Some(asked) = self.never_runs(ctx, goal, span) {
+            return asked;
+        }
         // A goal whose two sides are the same literal is proved by `refl`. This is the case
         // of every fact about literals, such as `0 <= 4`, which computes to
         // `Eq(Bool, true, true)`. The elaborated term is that `refl`, checked by the rule for

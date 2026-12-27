@@ -17,7 +17,7 @@
 //! not vanish while one declaration is being written. Those are the only diagnostics that
 //! `vow check` would not give at that moment.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -178,6 +178,9 @@ impl Loaded {
     }
 }
 
+/// What a byte of a declaration counts for beside the steps of the kernel: it is read, checked twice and kept.
+const STEPS_OF_A_BYTE: u64 = 20;
+
 /// What is known after some files.
 struct State {
     globals: Globals,
@@ -331,6 +334,8 @@ pub struct Engine {
     give_up_when: Option<vow_syntax::Stop>,
     /// Whether that ended something since [`Engine::take_given_up`].
     given_up: bool,
+    /// See [`Engine::effort`].
+    effort: Rc<Cell<u64>>,
 }
 
 /// The declarations of a text, what was derived in it, and what is wrong.
@@ -454,6 +459,7 @@ impl Engine {
             library: (Vec::new(), Vec::new()),
             panic_on: None,
             budget: Budget::in_editor(None),
+            effort: Rc::default(),
             give_up_when: None,
             given_up: false,
         }
@@ -501,6 +507,11 @@ impl Engine {
         self.library = (Vec::new(), Vec::new());
         self.looked = None;
         self.changed(true);
+    }
+
+    /// The work of all checks so far, in steps of the kernel. It grows while a check runs, for who wants to end one that takes too much.
+    pub fn effort(&self) -> Rc<Cell<u64>> {
+        self.effort.clone()
     }
 
     pub fn host(&self) -> &dyn Host {
@@ -1081,10 +1092,13 @@ impl Engine {
             return Ok(Checked { decl, elab: None, diags: vec![d], skipped: true });
         }
         let asked = decl.names().any(|n| self.panic_on.as_deref() == Some(&**n));
+        let before = checker.checked();
         let result = catch_unwind(AssertUnwindSafe(|| {
             assert!(!asked, "a test asked for a panic");
             vow_syntax::check_made(&decl, from, checker, CachedEnv::check_decl, CachedEnv::place)
         }));
+        let steps = if checker.checked() > before { checker.env().steps() } else { 0 };
+        self.effort.set(self.effort.get() + steps + STEPS_OF_A_BYTE * u64::from(span.end.saturating_sub(span.start)));
         let Ok(result) = result else {
             let message = format!("internal error: checking `{}` failed", decl.name());
             self.refuse(text, vow_kernel::codes::E_INTERNAL, message);
@@ -1360,6 +1374,36 @@ impl Engine {
             if !c.skipped {
                 let _ = checker.check_decl(&c.decl);
             }
+        }
+        Some(out)
+    }
+
+    /// What is wrong with each declaration of `text` that begins in one of `places`, also behind the first thing, if `text` were that of the
+    /// open file `path`. `None` when the front end has something against it, or `stop` said so.
+    pub fn refusals(&mut self, path: &Path, text: &Rc<str>, places: &[Range<usize>], stop: &dyn Fn() -> bool) -> Option<Vec<Diag>> {
+        let analysis = self.complete(path, stop)?;
+        let loaded = &analysis.loaded;
+        let state = self.state_after(loaded, &analysis.stages, analysis.stages.len().checked_sub(1)?)?;
+        let ((decls, _, front), mut checker) = self.front_of(state, loaded, loaded.root()?, text);
+        if !front.is_empty() {
+            return None;
+        }
+        checker.write_results(false);
+        let mut out = Vec::new();
+        for d in decls {
+            if stop() {
+                return None;
+            }
+            let mut steps = 0;
+            if places.iter().any(|p| p.contains(&(d.span().start as usize))) {
+                checker.settle_for(&d);
+                let (wrong, took) = checker.env().refusals(&d);
+                out.extend(wrong);
+                steps = took;
+            } else {
+                let _ = checker.check_decl(&d);
+            }
+            self.effort.set(self.effort.get() + steps + STEPS_OF_A_BYTE * u64::from(d.span().end.saturating_sub(d.span().start)));
         }
         Some(out)
     }
