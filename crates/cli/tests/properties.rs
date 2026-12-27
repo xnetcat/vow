@@ -53,13 +53,16 @@ fn the_smallest_values_are_found_from_everywhere() {
 /// end the search.
 #[test]
 fn mistakes_are_shown_with_small_values() {
-    // To fill a stack takes seconds when the machine is busy, so that test has more time, in a run of its own.
-    let (mut found, deep) = std::thread::scope(|scope| {
-        let deep = scope.spawn(|| failures("wrong.vow", &["--timeout", "60", "--filter", "test.too_deep"]));
-        (failures("wrong.vow", &["--timeout", "5", "--memory", "128"]), deep.join().expect("a run"))
-    });
-    found.retain(|f| !f.starts_with("too_deep "));
-    assert_eq!(deep, ["too_deep stack overflow: 1001"]);
+    // Each in a run of its own. Only the one that never ends waits for its time to be over; the others have as much as they need on a busy
+    // machine.
+    let found = |name: &str| {
+        let (time, memory) = match name {
+            "never_ends" => ("5", "128"),
+            "takes_all_memory" => ("120", "128"),
+            _ => ("120", "1024"),
+        };
+        failures("wrong.vow", &["--timeout", time, "--memory", memory, "--filter", &format!("test.{name}")])
+    };
     let expected = [
         "sort_keeps_all returned false: [0, 0]",
         "a_field_more_than_commas returned false: \",\"",
@@ -71,8 +74,22 @@ fn mistakes_are_shown_with_small_values() {
         "leap_years returned false: year(100)",
         "never_ends timed out after 5 s: [7]",
         "takes_all_memory out of memory (status 134): -1001",
+        "too_deep stack overflow: 1001",
     ];
-    assert_eq!(found, expected);
+    // None is forgotten here.
+    let text = std::fs::read_to_string(root().join("crates/cli/tests/properties/wrong.vow")).expect("read");
+    assert_eq!(text.lines().filter(|l| l.starts_with("proc test.")).count(), expected.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while let Some(line) = expected.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let name = line.split(' ').next().expect("a name");
+                    assert_eq!(found(name), [*line]);
+                }
+            });
+        }
+    });
 }
 
 const PLAIN: &str = r#"import "std/gen.vow";

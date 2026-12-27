@@ -703,7 +703,7 @@ fn a_small_repository_with_much_in_it_is_given_up_early() {
         w.package("app", "app", &format!("dep g git \"file://{}\" rev {rev}\n", bare.display()), &[]);
         let mut c = Command::new("sh");
         let limit = if ULIMIT { "ulimit -v 1500000 && " } else { "" };
-        c.arg("-c").arg(format!("{limit}exec {} fetch", vow_bin())).current_dir(w.path("app")).env("VOW_PKG_DIR", w.cache());
+        c.arg("-c").arg(format!("{limit}exec \"$0\" fetch")).arg(vow_bin()).current_dir(w.path("app")).env("VOW_PKG_DIR", w.cache());
         let start = std::time::Instant::now();
         let out = run_cmd(c.env("GIT_CONFIG_GLOBAL", "/dev/null"), Duration::from_secs(60));
         assert!(

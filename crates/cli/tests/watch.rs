@@ -40,7 +40,7 @@ impl Watching {
     fn until(&self, text: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         while !out.last().is_some_and(|l| l.contains(text)) {
-            match self.lines.recv_timeout(Duration::from_secs(60)) {
+            match self.lines.recv_timeout(PATIENCE) {
                 Ok(line) => out.push(line),
                 Err(e) => panic!("no `{text}` ({e}) in {out:#?}"),
             }

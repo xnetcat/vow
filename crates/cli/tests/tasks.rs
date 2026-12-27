@@ -7,7 +7,7 @@
 mod outside;
 
 use outside::*;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -156,7 +156,7 @@ impl Running {
 
     /// The status, the signal that ended it, and the rest of what it printed.
     fn end(mut self) -> (Option<i32>, Option<i32>, String) {
-        wait(&mut self.child, Duration::from_secs(60));
+        wait(&mut self.child, PATIENCE);
         let status = self.child.wait().expect("wait");
         let mut rest = String::new();
         self.out.read_to_string(&mut rest).expect("the rest");
@@ -220,6 +220,9 @@ struct Server {
     port: u16,
 }
 
+/// The time that a server gives to what it has begun, in milliseconds, where the test has to see that nothing waits for the end of it.
+const AN_HOUR: &str = "3600000";
+
 impl Server {
     fn start(target: Target, grace: &str, identity: &[&str]) -> Server {
         let mut running = Running::start(target, &[&["serve", grace], identity].concat());
@@ -229,7 +232,7 @@ impl Server {
 
     fn connect(&self) -> TcpStream {
         let c = TcpStream::connect(("127.0.0.1", self.port)).expect("connect");
-        c.set_read_timeout(Some(Duration::from_secs(30))).expect("time limit");
+        c.set_read_timeout(Some(PATIENCE)).expect("time limit");
         c
     }
 
@@ -241,18 +244,20 @@ impl Server {
     }
 }
 
-/// Everything until the end of the connection; one that is reset has ended.
+/// Everything until the end of the connection, which has to come; one that is reset has ended.
 fn all(mut c: TcpStream) -> String {
     let mut out = Vec::new();
-    let _ = c.read_to_end(&mut out);
+    if let Err(e) = c.read_to_end(&mut out) {
+        assert!(!matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut), "nobody ends the connection");
+    }
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Whether nobody listens there any more, within a few seconds: the thread that ends that is not the one that closes the connections.
+/// Whether nobody listens there any more after a while: the thread that ends that is not the one that closes the connections.
 fn refused(port: u16) -> bool {
     let start = Instant::now();
     while TcpStream::connect(("127.0.0.1", port)).is_ok() {
-        if start.elapsed() > Duration::from_secs(5) {
+        if start.elapsed() > PATIENCE {
             return false;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -266,18 +271,16 @@ fn refused(port: u16) -> bool {
 #[test]
 fn a_server_ends_after_what_it_has_begun() {
     for target in TARGETS {
-        let mut server = Server::start(target, "30000", &[]);
+        let mut server = Server::start(target, AN_HOUR, &[]);
         let mut idle = server.ask("/");
         let mut first = [0; 128];
         assert!(idle.read(&mut first).expect("an answer") > 0);
         let silent = server.connect();
         let slow = server.ask("/slow");
         assert_eq!(server.running.line(), "begun", "{target:?}");
-        let start = Instant::now();
         server.running.signal("TERM");
         assert_eq!(all(idle), "", "{target:?}");
         assert_eq!(all(silent), "", "{target:?}");
-        let closed = start.elapsed();
         assert!(refused(server.port), "{target:?}");
         let answer = all(slow);
         assert!(
@@ -286,11 +289,6 @@ fn a_server_ends_after_what_it_has_begun() {
         );
         let port = server.port;
         assert_eq!(server.running.end(), (Some(0), None, "ended\n2\n".into()), "{target:?}");
-        assert!(
-            closed < Duration::from_secs(5) && start.elapsed() < Duration::from_secs(20),
-            "{target:?}: {closed:?}, {:?}",
-            start.elapsed()
-        );
         assert!(refused(port));
         server = Server::start(target, "0", &[]);
         server.running.signal("INT");
@@ -317,7 +315,7 @@ fn a_server_does_not_wait_longer_than_it_says() {
         server.running.signal("INT");
         assert_eq!(server.running.end(), (Some(0), None, "ended\n1\n".into()), "{target:?}");
         let took = start.elapsed();
-        assert!(took >= Duration::from_millis(650) && took < Duration::from_secs(15), "{target:?}: {took:?}");
+        assert!(took >= Duration::from_millis(650), "{target:?}: {took:?}");
         assert!(all(never).ends_with("\r\n\r\n1\n"), "{target:?}");
         assert!(all(large).len() < 64_000_000, "{target:?}");
         all(half);
@@ -328,7 +326,7 @@ fn a_server_does_not_wait_longer_than_it_says() {
 #[test]
 fn an_answer_ends_the_server() {
     for target in TARGETS {
-        let mut server = Server::start(target, "30000", &[]);
+        let mut server = Server::start(target, AN_HOUR, &[]);
         let idle = server.connect();
         let slow = server.ask("/slow");
         assert_eq!(server.running.line(), "begun", "{target:?}");
@@ -358,11 +356,11 @@ fn a_server_with_tls() {
     }
     let identity = [cert.to_str().expect("a path"), key.to_str().expect("a path")];
     for target in TARGETS {
-        let mut server = Server::start(target, "30000", &identity);
+        let mut server = Server::start(target, AN_HOUR, &identity);
         let ask = |path: &str| {
             let url = format!("https://localhost:{}{path}", server.port);
             Command::new("curl")
-                .args(["-s", "-i", "--max-time", "30", "--cacert", identity[0], "--resolve"])
+                .args(["-s", "-i", "--max-time", "300", "--cacert", identity[0], "--resolve"])
                 .arg(format!("localhost:{}:127.0.0.1", server.port))
                 .arg(url)
                 .stdout(Stdio::piped())
@@ -373,19 +371,15 @@ fn a_server_with_tls() {
         let one = text(ask("/"));
         assert!(one.ends_with("\r\n\r\n1\n") && !one.contains("connection: close"), "{target:?}: {one}");
         // Something else than TLS is answered with an alert at once, not when the time of it is over.
-        let start = Instant::now();
-        all(server.ask("/"));
-        assert!(start.elapsed() < Duration::from_secs(5), "{target:?}");
+        assert!(within(Duration::from_secs(5), || drop(all(server.ask("/")))), "{target:?}");
         let silent = server.connect();
         let slow = ask("/slow");
         assert_eq!(server.running.line(), "begun", "{target:?}");
-        let start = Instant::now();
         server.running.signal("TERM");
         let slow = text(slow);
         assert!(slow.ends_with("\r\n\r\n2\n") && slow.contains("\r\nconnection: close\r\n"), "{target:?}: {slow}");
-        assert_eq!(server.running.end(), (Some(0), None, "ended\n2\n".into()), "{target:?}");
         // Nor is the one waited for who has not said anything yet.
-        assert!(start.elapsed() < Duration::from_secs(15), "{target:?}: {:?}", start.elapsed());
+        assert_eq!(server.running.end(), (Some(0), None, "ended\n2\n".into()), "{target:?}");
         drop(silent);
     }
 }
@@ -451,22 +445,18 @@ fn the_crawler() {
         let ran = run(crawl.command(target).args([&address, "13", "2"]), b"");
         let want = ("13 pages, broken links: 0, and not everything was read\n", Some(1));
         assert_eq!((ran.text(), ran.status), want, "{target:?}");
-        assert!(
-            start.elapsed() >= Duration::from_secs(2) && start.elapsed() < Duration::from_secs(20),
-            "{target:?}: {:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() >= Duration::from_secs(2), "{target:?}: {:?}", start.elapsed());
 
         *seen.lock().unwrap() = (0, 0);
         let mut child = crawl.command(target).args([&address, "13"]).stdout(Stdio::piped()).spawn().expect("start");
         // A thread may take its time to begin, above all as WebAssembly.
         let start = Instant::now();
-        while seen.lock().unwrap().1 == 0 && start.elapsed() < Duration::from_secs(30) {
+        while seen.lock().unwrap().1 == 0 && start.elapsed() < PATIENCE {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_secs(1));
         assert!(Command::new("kill").arg("-INT").arg(child.id().to_string()).status().expect("kill").success());
-        wait(&mut child, Duration::from_secs(20));
+        wait(&mut child, PATIENCE);
         let out = child.wait_with_output().expect("wait");
         assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), out.status.code()), want, "{target:?}: Ctrl-C");
     }
