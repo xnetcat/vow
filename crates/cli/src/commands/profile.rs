@@ -92,7 +92,7 @@ mod here {
     use super::trace::{self, Code, Frame, Seen, Weight};
     use super::{parse, Args, Failure};
     use crate::commands::{guide, test::verdict};
-    use crate::files::write_file;
+    use crate::files::{own_place, write_file};
     use crate::json::Json;
     use crate::{build_with_symbols, check_loaded, complain, load, new_checker, render, say, Target, WithSymbols, FIRST_USER_FILE};
 
@@ -305,6 +305,9 @@ mod here {
             "-" => "profile.html".into(),
             f => Path::new(f).with_extension("profile.html"),
         });
+        if !given {
+            own_place(&out).map_err(Failure::Io)?;
+        }
         let own = std::fs::canonicalize(&out).ok();
         if own.is_some_and(|o| sources.contains(&o)) {
             return Err(Failure::Usage(format!("the page {} is a file of the program; choose another -o", out.display())));

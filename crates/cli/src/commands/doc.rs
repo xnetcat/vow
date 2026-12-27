@@ -18,7 +18,7 @@ use vow_lsp::session::Session;
 use super::test::package_files;
 use super::{guide, project, Failure};
 use crate::effects::Effects;
-use crate::files::write_file;
+use crate::files::{own_place, write_file};
 use crate::json::Json;
 use crate::load::{self, LIBRARY};
 use crate::{axioms_used, check_tests, module_name, new_checker, render, say, Checked, FIRST_USER_FILE, STD_MODULES};
@@ -26,6 +26,8 @@ use crate::{axioms_used, check_tests, module_name, new_checker, render, say, Che
 struct Args {
     files: Vec<String>,
     out: PathBuf,
+    /// Whether `-o` named that.
+    named: bool,
     markdown: bool,
     check: bool,
     /// Whether examples are run whatever they do.
@@ -90,12 +92,23 @@ impl Doc {
 }
 
 fn parse(argv: &[String]) -> Result<Args, Failure> {
-    let mut a =
-        Args { files: Vec::new(), out: PathBuf::from("doc"), markdown: false, check: false, every: false, json: false, cache: true };
+    let mut a = Args {
+        files: Vec::new(),
+        out: PathBuf::from("doc"),
+        named: false,
+        markdown: false,
+        check: false,
+        every: false,
+        json: false,
+        cache: true,
+    };
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "-o" => a.out = it.next().ok_or_else(|| Failure::Usage("missing value for `-o`".into()))?.into(),
+            "-o" => {
+                a.out = it.next().ok_or_else(|| Failure::Usage("missing value for `-o`".into()))?.into();
+                a.named = true;
+            }
             "--markdown" => a.markdown = true,
             "--check" => a.check = true,
             "--run-examples" => a.every = true,
@@ -451,6 +464,9 @@ const MARK: &str = "vow-doc.txt";
 /// Writes the pages. What an earlier run wrote is replaced; a directory with something else in it is left alone.
 fn write(args: &Args, doc: &Doc) -> Result<(), Failure> {
     let dir = &args.out;
+    if !args.named {
+        own_place(dir).map_err(Failure::Io)?;
+    }
     let fail = |e: std::io::Error| Failure::Io(format!("cannot write {}: {e}", dir.display()));
     let before = match std::fs::read_dir(dir) {
         Ok(mut entries) => entries.next().is_some(),

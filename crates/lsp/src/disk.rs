@@ -6,7 +6,8 @@
 //!
 //! **Which file is read.** A path that a project gives can lead anywhere: a link is as easy to put into a repository as a file. So the
 //! readers here find out where a path leads, judge that, and open what they judged: [`read_itself`] follows no link, and one that comes
-//! into the way meanwhile is an error. With [`ONLY_IN_VAR`] none of them reads outside of that directory.
+//! into the way meanwhile is an error. A link leads only to a file whose name ends in `.vow` ([`is_source`]), for a diagnostic shows lines of
+//! what is read, also when it is no source. With [`ONLY_IN_VAR`] none of them reads outside of that directory.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -47,6 +48,15 @@ pub fn refused(path: &Path) -> Option<String> {
     let inside = canonicalize(path).unwrap_or(plain).starts_with(&only);
     (!inside).then(|| outside_of(&only))
 }
+
+/// Whether a link may lead to the file `whole`, which has no link in its path: its name ends in `.vow`. It can be anywhere, for sources are
+/// laid out as links by many tools.
+pub fn is_source(whole: &Path) -> bool {
+    whole.extension().is_some_and(|e| e == "vow")
+}
+
+/// Why it is not read otherwise.
+pub const NO_SOURCE: &str = "it is a link to a file whose name does not end in `.vow`";
 
 /// The text of the file `name` of the package in the directory `dir`, `vow.pkg` or `vow.lock`: the path that it has without links, and what
 /// is in it. It belongs to the package only if it is in its directory, whatever a link of this name leads to.
@@ -179,8 +189,8 @@ mod real {
         found
     }
 
-    /// The bytes of a source file that something else than the command line names. It is a regular
-    /// file: a device may have no end, and a pipe nobody who writes to it.
+    /// The bytes of a source file, wherever a link in its place leads, if that is a source. It is a regular file: a device may have no end, and
+    /// a pipe nobody who writes to it.
     pub fn read(path: impl AsRef<Path>) -> Result<Vec<u8>> {
         answered(path.as_ref(), read_here(path.as_ref()))
     }
@@ -192,7 +202,17 @@ mod real {
     }
 
     fn read_here(path: &Path) -> Result<Vec<u8>> {
-        itself(&canonical(path)?)
+        let whole = canonical(path)?;
+        // What has the name that was asked for is no link. That is seen in the answer, for the disk can say something else when it is asked again.
+        let own = |name| directory_of(path).map(|dir| dir.join(name));
+        if !super::is_source(&whole) && path.file_name().is_some_and(|name| own(name).is_ok_and(|own| own != whole)) {
+            return Err(Error::new(ErrorKind::PermissionDenied, super::NO_SOURCE));
+        }
+        itself(&whole)
+    }
+
+    fn directory_of(path: &Path) -> Result<PathBuf> {
+        canonical(path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")))
     }
 
     fn itself(whole: &Path) -> Result<Vec<u8>> {
@@ -218,17 +238,19 @@ mod real {
         bytes(file)
     }
 
-    /// The bytes of the source file `path` that the command line names, which can be a pipe.
+    /// [`read`] for a path that the command line names, which can be a pipe or a device: `mkfifo a`, `/dev/stdin`, and `<(..)` of a shell. The
+    /// last two are links, to what this process has open, and such links are only in directories of the system. A link in any other
+    /// directory is one that a project can have.
     pub fn read_named(path: impl AsRef<Path>) -> Result<Vec<u8>> {
         let path = path.as_ref();
-        if super::only_in().is_some() {
+        let stream = |m: std::fs::Metadata| !m.is_file() && !m.is_dir() && !m.is_symlink();
+        let of_system = || directory_of(path).is_ok_and(|d| cfg!(unix) && (d == Path::new("/dev") || d.starts_with("/proc")));
+        if super::only_in().is_some() || !(std::fs::symlink_metadata(path).is_ok_and(stream) || of_system()) {
             return read(path);
         }
         // What a pipe gives, it gives once.
-        if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
-            not_again();
-        }
-        answered(path, File::open(path).and_then(bytes))
+        not_again();
+        File::open(path).and_then(bytes)
     }
 
     fn bytes(file: File) -> Result<Vec<u8>> {
@@ -304,6 +326,45 @@ mod real {
             });
             assert_eq!(good + bad, 20_000, "the file behind the link was read");
             eprintln!("read {good} times, and {bad} times the path had changed");
+            std::fs::remove_dir_all(&dir).expect("rm");
+        }
+
+        /// A link in a project leads to a source or to nothing.
+        #[cfg(unix)]
+        #[test]
+        fn a_link_leads_to_a_source() {
+            use std::os::unix::fs::symlink;
+            let dir = std::env::temp_dir().join(format!("vow-links-{}", std::process::id()));
+            let own = dir.join("own");
+            std::fs::create_dir_all(&own).expect("mkdir");
+            for (name, text) in [("env", "secret"), ("other.vow", "source"), ("own/notes", "named")] {
+                std::fs::write(dir.join(name), text).expect("write");
+            }
+            let links = [
+                ("env.vow", "../env", None),
+                ("far.vow", "env.vow", None),
+                ("null.vow", "/dev/null", None),
+                ("stdin.vow", "/dev/stdin", None),
+                ("fd.vow", "/proc/self/fd/0", None),
+                ("vow", "../env", None),
+                ("gone.vow", "../gone.vow", None),
+                ("other.vow", "../other.vow", Some("source")),
+                ("other", "../other.vow", Some("source")),
+            ];
+            for (name, to, text) in links {
+                let link = own.join(name);
+                symlink(to, &link).expect("link");
+                for (how, got) in [("read", read(&link)), ("read_named", read_named(&link))] {
+                    assert_eq!(got.ok().as_deref(), text.map(str::as_bytes), "{how} {name}");
+                }
+            }
+            // A file is what somebody named, whatever its name; so is one in a directory that is a link.
+            symlink("own", dir.join("through")).expect("link");
+            for name in ["own/notes", "own/../own/./notes", "through/notes"] {
+                assert_eq!(read_named(dir.join(name)).expect(name), b"named");
+            }
+            assert_eq!(read_named(dir.join("own/..")).expect_err("a directory").kind(), ErrorKind::IsADirectory);
+            assert!(read_named("/dev/null").is_ok());
             std::fs::remove_dir_all(&dir).expect("rm");
         }
 
