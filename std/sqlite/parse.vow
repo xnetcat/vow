@@ -307,19 +307,20 @@ proc sqlite.unquoted(ref s: Str, from: i64, to: i64, q: i64) -> Str {
 
 type sqlite.With : Own { with_(name: Str, select: i64) } derive (free)
 
+// `new`: the text is a statement, and not one that a file has.
 type sqlite.Parser : Own {
   parser(
     tokens: vec.Vec(sqlite.Token), i: i64, selects: vec.Vec(sqlite.Select),
-    withs: vec.Vec(sqlite.With), params: vec.Vec(Str), why: Str, at: i64, high: i64
+    withs: vec.Vec(sqlite.With), params: vec.Vec(Str), why: Str, at: i64, high: i64, new: Bool
   ),
 }
 
-fn sqlite.parser(tokens: vec.Vec(sqlite.Token)) -> sqlite.Parser {
-  sqlite.Parser.parser(tokens, 0, vec.new(), vec.new(), vec.new(), "", -1, 0)
+fn sqlite.parser(tokens: vec.Vec(sqlite.Token), new: Bool) -> sqlite.Parser {
+  sqlite.Parser.parser(tokens, 0, vec.new(), vec.new(), vec.new(), "", -1, 0, new)
 }
 
 proc sqlite.free_parser(p: sqlite.Parser) {
-  let parser(tokens, i, selects, withs, params, why, at, high) = p;
+  let parser(tokens, i, selects, withs, params, why, at, high, new) = p;
   vec.drop(tokens);
   vec.drain(selects, sqlite.Select.free);
   vec.free_all(withs, sqlite.With.free);
@@ -339,10 +340,10 @@ fn sqlite.good(ref p: sqlite.Parser) -> Bool { p.at < 0 }
 fn sqlite.complain(p: sqlite.Parser, why: Str) -> sqlite.Parser {
   if p.at < 0 {
     let at = sqlite.peek_token(p, 0).from;
-    let parser(tokens, i, selects, withs, params, old, _, high) = p;
+    let parser(tokens, i, selects, withs, params, old, _, high, new) = p;
     let _ = Str.drop(old);
     let end = vec.len(tokens) - 1;
-    sqlite.Parser.parser(tokens, end, selects, withs, params, why, at, high)
+    sqlite.Parser.parser(tokens, end, selects, withs, params, why, at, high, new)
   } else {
     let _ = Str.drop(why);
     p
@@ -359,6 +360,17 @@ fn sqlite.same_letters(ref s: Str, from: i64, ref w: Str, i: i64) -> Bool
     }
   } else {
     true
+  }
+}
+
+// For what the C library does not take and an older version of this module did: a new statement is refused, and a file that has such a text can
+// still be read.
+fn sqlite.deny(p: sqlite.Parser, why: Str) -> sqlite.Parser {
+  if p.new {
+    sqlite.complain(p, why)
+  } else {
+    let _ = Str.drop(why);
+    p
   }
 }
 
@@ -415,10 +427,42 @@ fn sqlite.is_reserved(ref s: Str, t: sqlite.Token) -> Bool {
   vec.fold(sqlite.RESERVED, false, fn(b, ref w) => b || sqlite.is_token(s, t, w))
 }
 
+// A word that is no name where it stands.
+fn sqlite.deny_word(p: sqlite.Parser, bad: Bool) -> sqlite.Parser {
+  if bad { sqlite.deny(p, "this word is no name here without quotes") } else { p }
+}
+
+// The limits of the C library: selects that `union` and its like join, and columns of a table, a key or an index.
+fn sqlite.most_selects() -> i64 { 500 }
+fn sqlite.most_columns() -> i64 { 2000 }
+
 // Whether a name is here, also one that is a word of SQL elsewhere.
 fn sqlite.at_name(ref s: Str, ref p: sqlite.Parser) -> Bool {
   let t = sqlite.peek_token(p, 0);
   t.kind == 2 || t.kind == 1 && !sqlite.is_reserved(s, t)
+}
+
+// Words that are names only where nothing else can be: not for a type, and not for another name without `as`.
+const sqlite.JOINING: vec.Table(Str, _) = [
+  "left", "right", "full", "inner", "outer", "cross", "natural", "indexed"
+];
+
+fn sqlite.is_joining(ref s: Str, ref p: sqlite.Parser) -> Bool {
+  let t = sqlite.peek_token(p, 0);
+  vec.fold(sqlite.JOINING, false, fn(b, ref w) => b || sqlite.is_token(s, t, w))
+}
+
+fn sqlite.no_joining(ref s: Str, p: sqlite.Parser) -> sqlite.Parser {
+  let bad = sqlite.is_joining(s, p);
+  sqlite.deny_word(p, bad)
+}
+
+fn sqlite.is_clock(ref s: Str, t: sqlite.Token) -> Bool {
+  11 < t.to - t.from
+    && (
+      sqlite.is_token(s, t, "current_time") || sqlite.is_token(s, t, "current_date")
+        || sqlite.is_token(s, t, "current_timestamp")
+    )
 }
 
 type sqlite.Named : Own { named(p: sqlite.Parser, name: Str) }
@@ -436,6 +480,8 @@ proc sqlite.name(ref s: Str, p: sqlite.Parser) -> sqlite.Named {
   let t = sqlite.peek_token(p, 0);
   // SQLite takes a text for a name, too, where only a name can be.
   if sqlite.at_name(s, p) || t.kind == 3 {
+    let bad = sqlite.at(s, p, "nothing");
+    let p = sqlite.deny_word(p, bad);
     sqlite.Named.named(sqlite.skip(p, 1), sqlite.name_text(s, t))
   } else {
     let is = sqlite.token_text(s, t);
@@ -607,7 +653,7 @@ fn sqlite.index_of(ref v: vec.Vec(Str), ref name: Str, i: i64) -> i64
 
 proc sqlite.param(ref s: Str, p: sqlite.Parser, t: sqlite.Token) -> sqlite.Got {
   let w = text.slice(s, t.from, t.to);
-  let parser(tokens, i, selects, withs, params, why, at, high) = sqlite.skip(p, 1);
+  let parser(tokens, i, selects, withs, params, why, at, high, new) = sqlite.skip(p, 1);
   let number = if text.starts_with(w, "?") && 1 < Str.len(w) {
     let digits = text.slice(w, 1, Str.len(w));
     let n = option.or(text.parse_i64(digits), 0);
@@ -621,7 +667,7 @@ proc sqlite.param(ref s: Str, p: sqlite.Parser, t: sqlite.Token) -> sqlite.Got {
     let known = if w == "?" { -1 } else { sqlite.index_of(params, w, 0) };
     if 0 <= known {
       Str.drop(w);
-      let p = sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high);
+      let p = sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high, new);
       sqlite.Got.got(p, sqlite.Expr.param(known))
     } else {
       let n = vec.len(params);
@@ -633,7 +679,7 @@ proc sqlite.param(ref s: Str, p: sqlite.Parser, t: sqlite.Token) -> sqlite.Got {
           w
         },
       );
-      let p = sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high);
+      let p = sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high, new);
       sqlite.Got.got(p, sqlite.Expr.param(n))
     }
   } else {
@@ -641,7 +687,7 @@ proc sqlite.param(ref s: Str, p: sqlite.Parser, t: sqlite.Token) -> sqlite.Got {
     let params = loop (v: vec.Vec(Str) = params) -> vec.Vec(Str) {
       if vec.len(v) < number && number <= 32766 { continue(vec.push(v, "")) } else { break(v) }
     };
-    let p = sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high);
+    let p = sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high, new);
     let p = if number in 1..=32766 {
       p
     } else {
@@ -779,16 +825,16 @@ fn sqlite.empty_select() -> sqlite.Select {
 }
 
 fn sqlite.add_select(p: sqlite.Parser, x: sqlite.Select) -> sqlite.Chosen {
-  let parser(tokens, i, selects, withs, params, why, at, high) = p;
+  let parser(tokens, i, selects, withs, params, why, at, high, new) = p;
   let n = vec.len(selects);
   sqlite.Chosen.chosen(
-    sqlite.Parser.parser(tokens, i, vec.push(selects, x), withs, params, why, at, high), n
+    sqlite.Parser.parser(tokens, i, vec.push(selects, x), withs, params, why, at, high, new), n
   )
 }
 
 // Puts `x` in the place of select number `n`.
 proc sqlite.set_select(p: sqlite.Parser, n: i64, x: sqlite.Select) -> sqlite.Parser {
-  let parser(tokens, i, selects, withs, params, why, at, high) = p;
+  let parser(tokens, i, selects, withs, params, why, at, high, new) = p;
   let selects = if n in 0..vec.len(selects) {
     let taken(selects, old) = vec.swap(selects, n, x);
     sqlite.Select.free(old);
@@ -797,19 +843,19 @@ proc sqlite.set_select(p: sqlite.Parser, n: i64, x: sqlite.Select) -> sqlite.Par
     sqlite.Select.free(x);
     selects
   };
-  sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high)
+  sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high, new)
 }
 
 fn sqlite.add_with(p: sqlite.Parser, name: Str, n: i64) -> sqlite.Parser {
-  let parser(tokens, i, selects, withs, params, why, at, high) = p;
+  let parser(tokens, i, selects, withs, params, why, at, high, new) = p;
   let withs = vec.push(withs, sqlite.With.with_(name, n));
-  sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high)
+  sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high, new)
 }
 
 fn sqlite.cut_withs(p: sqlite.Parser, n: i64) -> sqlite.Parser {
-  let parser(tokens, i, selects, withs, params, why, at, high) = p;
+  let parser(tokens, i, selects, withs, params, why, at, high, new) = p;
   let withs = vec.truncate(withs, n, sqlite.With.free);
-  sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high)
+  sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high, new)
 }
 
 // The select that a name of `with` means, the last one first; -1 when it is none.
@@ -853,15 +899,16 @@ type sqlite.TakenSelect : Own { taken(p: sqlite.Parser, x: sqlite.Select) }
 
 // A select out of the list, with an empty one in its place.
 fn sqlite.take_select(p: sqlite.Parser, n: i64) -> sqlite.TakenSelect {
-  let parser(tokens, i, selects, withs, params, why, at, high) = p;
+  let parser(tokens, i, selects, withs, params, why, at, high, new) = p;
   if n in 0..vec.len(selects) {
     let taken(selects, x) = vec.swap(selects, n, sqlite.empty_select());
     sqlite.TakenSelect.taken(
-      sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high), x
+      sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high, new), x
     )
   } else {
     sqlite.TakenSelect.taken(
-      sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high), sqlite.empty_select()
+      sqlite.Parser.parser(tokens, i, selects, withs, params, why, at, high, new),
+      sqlite.empty_select()
     )
   }
 }
@@ -963,7 +1010,7 @@ proc sqlite.type_name(ref s: Str, p: sqlite.Parser) -> sqlite.Typed {
   let named(p, out) = loop (p: sqlite.Parser = p, out: Str = "") -> sqlite.Named {
     let quoted = sqlite.peek_token(p, 0).kind == 3;
     if (quoted || sqlite.at_name(s, p)) && !sqlite.at2(s, p, "generated", "always") {
-      let named(p, w) = sqlite.name(s, p);
+      let named(p, w) = sqlite.name(s, sqlite.no_joining(s, p));
       let out = if out == "" { out } else { Str.push(out, ' ') };
       continue(p, std.append(out, w))
     } else {
@@ -1003,9 +1050,10 @@ proc sqlite.alias(ref s: Str, p: sqlite.Parser) -> sqlite.Named {
   // These begin what follows a table.
   let ends = sqlite.at(s, p, "left") || sqlite.at(s, p, "inner") || sqlite.at(s, p, "cross")
     || sqlite.at(s, p, "natural") || sqlite.at(s, p, "right") || sqlite.at(s, p, "full")
-    || sqlite.at(s, p, "indexed") || sqlite.at(s, p, "window");
-  if called || sqlite.at_name(s, p) && !ends {
-    sqlite.name(s, p)
+    || sqlite.at(s, p, "indexed") || sqlite.at(s, p, "window") && sqlite.sees(s, p, 2, "as");
+  let quoted = sqlite.peek_token(p, 0).kind == 3;
+  if called || quoted || sqlite.at_name(s, p) && !ends {
+    sqlite.name(s, if called { p } else { sqlite.no_joining(s, p) })
   } else {
     sqlite.Named.named(p, "")
   }
@@ -1246,12 +1294,10 @@ rec {
     } else if sqlite.sees(s, p, 1, "(") && (t.kind == 1 || t.kind == 2) {
       sqlite.function(s, p, depth + 1)
     } else {
-      let clock = t.kind == 1 && !sqlite.sees(s, p, 1, ".")
-        && (
-          sqlite.at(s, p, "current_time") || sqlite.at(s, p, "current_date")
-            || sqlite.at(s, p, "current_timestamp")
-        );
-      let named(p, a) = sqlite.name(s, p);
+      let timed = sqlite.is_clock(s, t);
+      let clock = timed && !sqlite.sees(s, p, 1, ".");
+      let bad = timed && !clock || sqlite.is_token(s, t, "cast") || sqlite.is_token(s, t, "raise");
+      let named(p, a) = sqlite.name(s, sqlite.deny_word(p, bad));
       if clock {
         let low = sqlite.lower(a);
         Str.drop(a);
@@ -1297,10 +1343,13 @@ rec {
   }
 
   proc sqlite.function(ref s: Str, p: sqlite.Parser, depth: i64) -> sqlite.Got {
-    let name = sqlite.name_text(s, sqlite.peek_token(p, 0));
+    let t = sqlite.peek_token(p, 0);
+    let name = sqlite.name_text(s, t);
     let low = sqlite.lower(name);
     Str.drop(name);
-    let p = sqlite.skip(p, 2);
+    let bad = t.kind == 1
+      && (sqlite.is_reserved(s, t) || sqlite.is_token(s, t, "nothing") || sqlite.is_clock(s, t));
+    let p = sqlite.skip(sqlite.deny_word(p, bad), 2);
     let star = sqlite.at(s, p, "*");
     let distinct = sqlite.at(s, p, "distinct");
     let p = if star || distinct { sqlite.skip(p, 1) } else { p };
@@ -1379,6 +1428,12 @@ rec {
       if op == 0 {
         break(sqlite.Parted.parted(p, v))
       } else {
+        let many = sqlite.most_selects() - 1 <= vec.len(v);
+        let p = if many {
+          sqlite.deny(p, "too many terms in compound SELECT: 500 are the most")
+        } else {
+          p
+        };
         let chosen(p, n) = sqlite.simple(s, sqlite.skip(p, if op == 2 { 2 } else { 1 }), depth);
         continue(p, vec.push(v, sqlite.Part.part(op, n)))
       }
@@ -1483,6 +1538,12 @@ rec {
     loop (p: sqlite.Parser = p, v: vec.Vec(sqlite.Item) = vec.new()) -> sqlite.Items {
       let one(p, item) = sqlite.item(s, p, depth);
       let v = vec.push(v, item);
+      let many = vec.len(v) == sqlite.most_columns() + 1;
+      let p = if many {
+        sqlite.deny(p, "too many columns in result set: 2000 are the most")
+      } else {
+        p
+      };
       if sqlite.at(s, p, ",") {
         continue(sqlite.skip(p, 1), v)
       } else {
@@ -1506,6 +1567,7 @@ rec {
       let p = if called { sqlite.skip(p, 1) } else { p };
       let t = sqlite.peek_token(p, 0);
       if called || sqlite.at_name(s, p) || t.kind == 3 {
+        let p = if called { p } else { sqlite.no_joining(s, p) };
         let named(p, alias) = sqlite.name(s, p);
         sqlite.OneItem.one(p, sqlite.Item.item(e, alias, words))
       } else {
@@ -1728,28 +1790,27 @@ proc sqlite.referred(ref s: Str, p: sqlite.Parser, columns: vec.Vec(Str)) -> sql
   let names(p, to) = sqlite.maybe_list(s, p);
   loop (
     p: sqlite.Parser = p, columns: vec.Vec(Str) = columns, table: Str = table,
-    to: vec.Vec(Str) = to, deleted: i64 = 0, updated: i64 = 0, later: Bool = false
+    to: vec.Vec(Str) = to, deleted: i64 = 0, updated: i64 = 0, later: Bool = false,
+    ends: Bool = false
   ) -> sqlite.Referred {
-    if sqlite.at2(s, p, "on", "delete") {
+    // `ends`: `deferrable` was there, and it is the last.
+    let no = sqlite.at2(s, p, "not", "deferrable");
+    let removed = sqlite.at2(s, p, "on", "delete");
+    if removed || sqlite.at2(s, p, "on", "update") {
+      let p = if ends { sqlite.deny(p, "`on` stands in front of `deferrable`") } else { p };
       let action(p, n) = sqlite.action(s, sqlite.skip(p, 2));
-      continue(p, columns, table, to, n, updated, later)
-    } else if sqlite.at2(s, p, "on", "update") {
-      let action(p, n) = sqlite.action(s, sqlite.skip(p, 2));
-      continue(p, columns, table, to, deleted, n, later)
-    } else if sqlite.at2(s, p, "not", "deferrable") {
-      let p = sqlite.skip(p, 2);
-      let more = sqlite.at(s, p, "initially");
-      continue(
-        if more { sqlite.skip(p, 2) } else { p }, columns, table, to, deleted, updated, false
-      )
-    } else if sqlite.at(s, p, "deferrable") {
-      let p = sqlite.skip(p, 1);
+      if removed {
+        continue(p, columns, table, to, n, updated, later, ends)
+      } else {
+        continue(p, columns, table, to, deleted, n, later, ends)
+      }
+    } else if no || sqlite.at(s, p, "deferrable") {
+      let p = if ends { sqlite.deny(p, "`deferrable` is here twice") } else { p };
+      let p = sqlite.skip(p, if no { 2 } else { 1 });
       let waits = sqlite.at2(s, p, "initially", "deferred");
-      continue(
-        if waits { sqlite.skip(p, 2) } else { p }, columns, table, to, deleted, updated, waits
-      )
-    } else if sqlite.at2(s, p, "initially", "immediate") {
-      continue(sqlite.skip(p, 2), columns, table, to, deleted, updated, false)
+      let more = waits || sqlite.at2(s, p, "initially", "immediate");
+      let p = if more { sqlite.skip(p, 2) } else { p };
+      continue(p, columns, table, to, deleted, updated, waits && !no, true)
     } else {
       break(
         sqlite.Referred.referred(
@@ -1784,6 +1845,33 @@ fn sqlite.add_foreign(t: sqlite.Table, f: sqlite.Foreign) -> sqlite.Table {
 fn sqlite.add_column(t: sqlite.Table, c: sqlite.Column) -> sqlite.Table {
   let table(columns, keys, checks, foreign, counted, no_number, strict) = t;
   sqlite.Table.table(vec.push(columns, c), keys, checks, foreign, counted, no_number, strict)
+}
+
+// What stands behind `default`: a value, with a sign or without, an expression in brackets, or one word, which is a text. A `collate` or what
+// else follows belongs to the column.
+proc sqlite.default_value(ref s: Str, p: sqlite.Parser) -> sqlite.Got {
+  let less = sqlite.at(s, p, "-");
+  let signed = less || sqlite.at(s, p, "+");
+  let p = if signed { sqlite.skip(p, 1) } else { p };
+  let t = sqlite.peek_token(p, 0);
+  let truth = sqlite.at(s, p, "true") || sqlite.at(s, p, "false");
+  let more = sqlite.sees(s, p, 1, "(") || sqlite.sees(s, p, 1, ".");
+  let value = 3 <= t.kind && t.kind <= 6 || sqlite.at(s, p, "null") || sqlite.is_clock(s, t);
+  let word = !signed && !more && !value && !truth
+    && (sqlite.at_name(s, p) && !sqlite.is_joining(s, p) || sqlite.at(s, p, "indexed"));
+  if word {
+    let named(p, w) = sqlite.name(s, p);
+    sqlite.Got.got(p, sqlite.Expr.lit(sql.Value.text(w)))
+  } else {
+    let good = value || !signed && (truth && !more || sqlite.at(s, p, "("));
+    let p = if !good {
+      sqlite.deny(p, "a value or an expression in brackets is expected behind `default`")
+    } else {
+      p
+    };
+    let got(p, e) = sqlite.primary(s, p, 0);
+    sqlite.Got.got(p, if less { sqlite.Expr.un(sqlite.Unary.neg, e) } else { e })
+  }
 }
 
 proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabled {
@@ -1835,11 +1923,7 @@ proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabl
       continue(p, t, name, kind, collation, not_null, fallback, primary, generated, said)
     } else if sqlite.at(s, p, "default") {
       let from = sqlite.peek_token(p, 1).from;
-      // A `collate` behind it belongs to the column.
-      let less = sqlite.sees(s, p, 1, "-");
-      let signed = less || sqlite.sees(s, p, 1, "+");
-      let got(p, e) = sqlite.primary(s, sqlite.skip(p, if signed { 2 } else { 1 }), 0);
-      let e = if less { sqlite.Expr.un(sqlite.Unary.neg, e) } else { e };
+      let got(p, e) = sqlite.default_value(s, sqlite.skip(p, 1));
       vec.drain(fallback, sqlite.Expr.free);
       let said = sqlite.Token.token(1, from, sqlite.peek_token(p, -1).to);
       continue(p, t, name, kind, collation, not_null, sqlite.one_expr(e), primary, generated, said)
@@ -1848,6 +1932,12 @@ proc sqlite.column(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabl
       continue(p, t, name, kind, c, not_null, fallback, primary, generated, said)
     } else if sqlite.at(s, p, "references") {
       let referred(p, f) = sqlite.referred(s, sqlite.skip(p, 1), sqlite.one_name(name));
+      let bad = 1 < vec.len(f.to);
+      let p = if bad {
+        sqlite.deny(p, "a foreign key of one column refers to one column")
+      } else {
+        p
+      };
       let t = sqlite.add_foreign(t, f);
       continue(p, t, name, kind, collation, not_null, fallback, primary, generated, said)
     } else if sqlite.at2(s, p, "generated", "always") || sqlite.at2(s, p, "as", "(") {
@@ -1869,20 +1959,26 @@ fn sqlite.at_constraint(ref s: Str, ref p: sqlite.Parser) -> Bool {
 }
 
 proc sqlite.constraint(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.Tabled {
-  let p = if sqlite.at(s, p, "constraint") {
+  let called = sqlite.at(s, p, "constraint");
+  let p = if called {
     let named(p, w) = sqlite.name(s, sqlite.skip(p, 1));
     Str.drop(w);
     p
   } else {
     p
   };
-  if sqlite.at2(s, p, "primary", "key") || sqlite.at(s, p, "unique") {
+  if called && (sqlite.at(s, p, ",") || sqlite.at(s, p, ")") || sqlite.at(s, p, "constraint")) {
+    // A name without a rule.
+    sqlite.Tabled.tabled(p, t)
+  } else if sqlite.at2(s, p, "primary", "key") || sqlite.at(s, p, "unique") {
     let primary = sqlite.at(s, p, "primary");
     let p = sqlite.expect(s, sqlite.skip(p, if primary { 2 } else { 1 }), "(");
     let terms(p, v) = sqlite.term_list(s, p, 0);
     let counted = sqlite.at(s, p, "autoincrement");
     let p = if counted { sqlite.skip(p, 1) } else { p };
     let p = sqlite.no_clash(s, sqlite.expect(s, p, ")"));
+    let many = sqlite.most_columns() < vec.len(v);
+    let p = if many { sqlite.deny(p, "a key has at most 2000 columns") } else { p };
     let t = t with { counted = t.counted || counted };
     let v = sqlite.as_columns(v);
     sqlite.Tabled.tabled(p, sqlite.add_key(t, sqlite.Key.key(v, primary, true)))
@@ -1901,29 +1997,43 @@ proc sqlite.constraint(ref s: Str, p: sqlite.Parser, t: sqlite.Table) -> sqlite.
 // What stands between the brackets of `create table`, and behind them.
 proc sqlite.table_body(ref s: Str, p: sqlite.Parser) -> sqlite.Tabled {
   let tabled(p, t) = loop (
-    p: sqlite.Parser = sqlite.expect(s, p, "("), t: sqlite.Table = sqlite.empty_table()
+    p: sqlite.Parser = sqlite.expect(s, p, "("), t: sqlite.Table = sqlite.empty_table(),
+    rules: Bool = false
   ) -> sqlite.Tabled {
-    let tabled(p, t) = if sqlite.at_constraint(s, p) {
-      sqlite.constraint(s, p, t)
-    } else {
-      sqlite.column(s, p, t)
-    };
+    // The columns are first, and there is one at least.
+    let rule = sqlite.at_constraint(s, p);
+    let bad = if rule { vec.len(t.columns) == 0 } else { rules };
+    let p = if bad { sqlite.deny(p, "the rules for a table stand behind all columns") } else { p };
+    let tabled(p, t) = if rule { sqlite.constraint(s, p, t) } else { sqlite.column(s, p, t) };
     if sqlite.at(s, p, ",") {
-      continue(sqlite.skip(p, 1), t)
+      continue(sqlite.skip(p, 1), t, rule)
     } else if sqlite.at_constraint(s, p) {
-      // SQLite takes these without a comma, too.
-      continue(p, t)
+      // SQLite takes one rule behind another without a comma, too.
+      continue(
+        if !rule { sqlite.deny(p, "a comma is expected before this word") } else { p }, t, rule
+      )
     } else {
       break(sqlite.Tabled.tabled(sqlite.expect(s, p, ")"), t))
     }
   };
-  loop (p: sqlite.Parser = p, t: sqlite.Table = t) -> sqlite.Tabled {
-    if sqlite.at(s, p, ",") {
-      continue(sqlite.skip(p, 1), t)
-    } else if sqlite.at2(s, p, "without", "rowid") {
-      continue(sqlite.skip(p, 2), t with { no_number = true })
-    } else if sqlite.at(s, p, "strict") {
-      continue(sqlite.skip(p, 1), t with { strict = true })
+  // `strict, without rowid`: a comma between two, and one is behind each comma.
+  loop (p: sqlite.Parser = p, t: sqlite.Table = t, more: Bool = true) -> sqlite.Tabled {
+    let none = sqlite.at2(s, p, "without", "rowid");
+    if none || sqlite.at(s, p, "strict") {
+      let p = if !more { sqlite.deny(p, "a comma is expected before this word") } else { p };
+      let p = sqlite.skip(p, if none { 2 } else { 1 });
+      continue(p, if none { t with { no_number = true } } else { t with { strict = true } }, false)
+    } else if sqlite.at(s, p, ",") {
+      let p = sqlite.skip(p, 1);
+      let right = sqlite.at(s, p, "strict") || sqlite.at2(s, p, "without", "rowid");
+      continue(
+        if !right {
+          sqlite.deny(p, "`strict` or `without rowid` is expected behind the comma")
+        } else {
+          p
+        },
+        t, true
+      )
     } else {
       break(sqlite.Tabled.tabled(p, t))
     }
@@ -2093,11 +2203,11 @@ proc sqlite.delete(ref s: Str, p: sqlite.Parser) -> sqlite.Parsed {
 type sqlite.Maybe : Own { maybe(p: sqlite.Parser, yes: Bool) }
 
 fn sqlite.if_not_exists(ref s: Str, p: sqlite.Parser) -> sqlite.Maybe {
-  if sqlite.at2(s, p, "if", "not") {
-    sqlite.Maybe.maybe(sqlite.expect(s, sqlite.skip(p, 2), "exists"), true)
-  } else {
-    sqlite.Maybe.maybe(p, false)
-  }
+  let maybe = sqlite.at2(s, p, "if", "not");
+  let p = if maybe { sqlite.expect(s, sqlite.skip(p, 2), "exists") } else { p };
+  // The file has the name behind `create table`, where `if` is no name, whatever the statement had before it.
+  let bad = sqlite.at(s, p, "if");
+  sqlite.Maybe.maybe(if bad { sqlite.deny(p, "`if` is a name only with quotes") } else { p }, maybe)
 }
 
 // The text of a statement as the file keeps it: what is made, then the name and everything behind it.
@@ -2181,6 +2291,8 @@ proc sqlite.drop_statement(ref s: Str, p: sqlite.Parser) -> sqlite.Parsed {
     sqlite.skip(p, 1)
   };
   let maybe = sqlite.at2(s, p, "if", "exists");
+  let bad = !maybe && sqlite.at(s, p, "if");
+  let p = if bad { sqlite.deny(p, "`if exists` is expected") } else { p };
   let named(p, name) = sqlite.table_name(s, if maybe { sqlite.skip(p, 2) } else { p });
   sqlite.Parsed.parsed(p, sqlite.Statement.drop(kind, name, maybe))
 }
@@ -2310,9 +2422,9 @@ proc sqlite.any_statement(ref s: Str, p: sqlite.Parser) -> sqlite.Parsed {
   }
 }
 
-// One statement; behind it are `;` and nothing else.
-proc sqlite.parse(ref s: Str) -> sqlite.Parsed {
-  let p = sqlite.parser(sqlite.tokens(s));
+// One statement; behind it are `;` and nothing else. `new` as in `sqlite.Parser`.
+proc sqlite.parse(ref s: Str, new: Bool) -> sqlite.Parsed {
+  let p = sqlite.parser(sqlite.tokens(s), new);
   let parsed(p, x) = if sqlite.peek_token(p, 0).kind == 0 || sqlite.at(s, p, ";") {
     sqlite.Parsed.parsed(p, sqlite.Statement.none)
   } else {

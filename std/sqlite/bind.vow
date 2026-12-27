@@ -2428,7 +2428,7 @@ rec {
   proc sqlite.bind_view(
     ref s: sqlite.Schema, b: sqlite.Binder, ref v: sqlite.View
   ) -> sqlite.Planned {
-    let parsed(p, x) = sqlite.parse(v.text);
+    let parsed(p, x) = sqlite.parse(v.text, false);
     if 40 < b.depth {
       sqlite.free_parser(p);
       sqlite.Statement.free(x);

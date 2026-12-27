@@ -488,7 +488,7 @@ fn sqlite.spans_of(ref x: sqlite.Statement) -> vec.Vec(sqlite.Token) {
 
 // Where the columns stand in the text of a table.
 proc sqlite.column_spans(ref words: Str) -> vec.Vec(sqlite.Token) {
-  let parsed(p, x) = sqlite.parse(words);
+  let parsed(p, x) = sqlite.parse(words, false);
   sqlite.free_parser(p);
   let r = sqlite.spans_of(x);
   sqlite.Statement.free(x);
@@ -524,6 +524,34 @@ proc sqlite.set_words(ref w: sqlite.Work, ref name: Str, words: Str) {
   sqlite.new_cookie(w.db)
 }
 
+// Why the C library could not read the table with this text, or "".
+proc sqlite.refused_text(ref s: sqlite.Schema, ref words: Str) -> Str {
+  let parsed(p, x) = sqlite.parse(words, true);
+  let why = Str.clone(p.why);
+  sqlite.free_parser(p);
+  match x {
+    create_table(name, table, maybe, kept, select) => {
+      let why = if why == "" {
+        Str.drop(why);
+        let rel(x, why) = sqlite.table_of(s, words);
+        let why = sqlite.pick_why(why, sqlite.wrong_table(x, table));
+        sqlite.Rel.free(x);
+        why
+      } else {
+        why
+      };
+      Str.drop(name);
+      Str.drop(kept);
+      sqlite.Table.free(table);
+      why
+    },
+    other => {
+      sqlite.Statement.free(other);
+      why
+    },
+  }
+}
+
 // Reads the schema again and compares: every table that could be used can be, and the table `name` has as many columns and
 // indexes as it should. Its place, or -1 after an error.
 proc sqlite.verified(
@@ -553,6 +581,11 @@ proc sqlite.verified(
         why
       };
       sqlite.wrong(w, $"the table `{name}` cannot be changed like this: {why}");
+      Str.drop(why)
+    } else {
+      // What is written has to be a text that `create table` takes, too.
+      let why = sqlite.refused_text(new, new.rels[k].text);
+      if why != "" { sqlite.wrong(w, $"the table `{name}` cannot be changed like this: {why}") }
       Str.drop(why)
     }
   } else {
@@ -915,9 +948,9 @@ proc sqlite.define(
     ) {
       let words = if 0 <= plan { sqlite.words_for(name, p.columns) } else { Str.clone(words) };
       let rel(x, why) = sqlite.table_of(s, words);
-      Str.drop(words);
       let bad = sqlite.is_wrong(w, why) || sqlite.is_wrong(w, Str.clone(x.why))
-        || 0 > plan && sqlite.is_wrong(w, sqlite.wrong_table(x, table));
+        || sqlite.is_wrong(w, sqlite.refused_text(s, words));
+      Str.drop(words);
       if !bad { sqlite.create_table_from(w, s, p.plans, plan, x) }
       sqlite.Rel.free(x)
     },
