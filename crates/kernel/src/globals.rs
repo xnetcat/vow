@@ -9,6 +9,7 @@ use vow_core::later::{brings, Later};
 use vow_core::{Arith, DataDecl, Decl, Name, TermRef};
 
 use crate::ends::Group;
+use crate::sought::Sought;
 use crate::structural::Former;
 use crate::value::V;
 
@@ -160,6 +161,8 @@ pub(crate) struct Globals {
     here: Rc<Table>,
     before: Option<Before>,
     constants: Constants,
+    /// What was looked for by name since [`crate::Env::check_decl`] began. The copies that it makes ask for the same declaration.
+    pub sought: Rc<Sought>,
 }
 
 /// See [`Globals`].

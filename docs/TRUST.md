@@ -4,14 +4,14 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 12,124 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,607 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 12,545 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,638 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 9,643 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 9,974 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,563 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
-| `crates/validate`, the check of the machine code | 4,188 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
+| `crates/validate`, the check of the machine code | 5,933 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,586 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 474 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
@@ -35,8 +35,13 @@ Also trusted:
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
 - Not the allocation of registers for x86-64 and ARM64, on Linux, macOS and Windows alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
-  value is not where it is needed, a call destroys a register that is still in use, or a jump goes elsewhere. It does not check what an instruction computes, nor the
-  passes before.
+  value is not where it is needed, a call destroys a register that is still in use, a jump goes elsewhere, also by a table, a load or store uses another address or fills the register in another way, a comparison of
+  64-bit integers asks something else, a word of the runtime is read from another place, or the kind of step that an instruction is for, such as a multiplication, is not in its code.
+- What that check does not compare. An instruction that takes its operands in the wrong order passes, `b - a` for `a - b`, and so do a wrong amount of a shift that is part of another
+  instruction, any comparison of floats, and another order of lanes of 32 bits or fewer in a vector. So does code that does the same kind of step twice and leaves out one of them, or has one too many
+  ([the whole list](internals/validate.md#what-it-does-not-check)), and the value of an integer with fewer than 64 bits that
+  is stored. It believes the program that a `match` without a last arm gets no other number, and it takes any end of the program as that of a bounds check. It does not check that an address is
+  in bounds, what vector loops do with memory, the runtime, nor the passes before the allocation. Tests alone stand behind all of these.
 - That no vector, string or `Bytes` has more than 2^40 elements. The allocator gives no block above 2^40 bytes, and each element takes one or more. The laws of
   the library do not say it: `vec.push_is` allows a length up to the largest `i64`. The code generators use it to tell which sums of lengths fit. The interpreter in the tests looks at each length
   that is read.
@@ -75,6 +80,9 @@ Also trusted:
 - **What a `proc` does is not part of its meaning, but for whether it ends.** A proc never computes in a type, so a declaration that calls one depends on its type, and on what
   the kernel found in its body about its end ([`LANGUAGE.md`](LANGUAGE.md) 5.12): `ends`, `forever` or nothing. Both checkers keep to that; if
   one did not, a change in the body of a proc could go unnoticed by its callers.
+- **What `auto` looked for by name is part of an entry.** It tries the lemmas `f_..` about a function `f` of its goal within fixed limits, so a new one can make it miss a proof
+  that it found before. An entry of a declaration or a file has the names it asked for and the hash of what was found: which lemmas there are, and what they state. When
+  that is different now, the entry does not count, and what you see is what an empty cache gives.
 - **Files are compared by their SHA-256**, not by their times. The hash is of the text that was checked, also when the file changes during the run.
 - **Only what you wrote counts.** Each entry has a code (HMAC-SHA256) that is made with a key of yours: 32 random bytes in a file that only you can read, outside of
   every project. A `.vow-cache` that came with a cloned repository or an archive was written with another key, so nothing in it is used, and your own entries take its

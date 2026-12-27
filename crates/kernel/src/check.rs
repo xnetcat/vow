@@ -428,10 +428,21 @@ impl<'g> Checker<'g> {
 
     /// `quote` that uses only the names of the outermost `outer` variables.
     fn quote_named(&mut self, ctx: &Ctx, outer: usize, v: &V, span: Span) -> R<TermRef> {
-        match self.ev.quote_folded(ctx.depth(), &ctx.env[..outer], &ctx.tys, v) {
+        match self.ev.quote_kept(|| self.ev.quote_folded(ctx.depth(), &ctx.env[..outer], &ctx.tys, v)) {
             Some(t) => Ok(t),
-            None => self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out"),
+            None => self.too_large(span),
         }
+    }
+
+    fn too_large<T>(&mut self, span: Span) -> R<T> {
+        if !self.ev.kept_too_much() {
+            return self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out");
+        }
+        let message = format!("written out, the types in this declaration have more than {} parts together", crate::value::KEPT_LIMIT);
+        let hint = "hint: write the declaration as several, or give a large type that comes again a name, as a data type of its own";
+        let d = crate::deep_instance(&self.ev.budget, Diag::new(E_TOO_LARGE, span, message));
+        self.diags.push(d.note(hint));
+        Err(())
     }
 
     /// `quote` for a type that must not mention the innermost `k` variables. A folded call
@@ -447,9 +458,9 @@ impl<'g> Checker<'g> {
 
     /// The normal form of `v`, for comparing as text.
     fn normal_form(&mut self, ctx: &Ctx, v: &V, span: Span) -> R<TermRef> {
-        match self.ev.quote(ctx.depth(), v) {
+        match self.ev.quote_kept(|| self.ev.quote(ctx.depth(), v)) {
             Some(t) => Ok(t),
-            None => self.err(E_TOO_LARGE, span, "this normal form is too large for the kernel to write out"),
+            None => self.too_large(span),
         }
     }
 
@@ -972,7 +983,28 @@ impl<'g> Checker<'g> {
 
     /// A global or an application, with the proc call rules of sections 6.2 and 6.5.
     fn infer_spine(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        if self.ev.may_be_kept(t) && self.checked.is_none() && self.unwatched() {
+            return self.infer_once(ctx, t, mode, pos);
+        }
         self.infer_call(ctx, t, Vec::new(), mode, pos)
+    }
+
+    /// `infer_spine` of a term that may be one of the types that the evaluator keeps once: what it checked as at a place like this one.
+    #[inline(never)]
+    fn infer_once(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        if let Some(known) = self.ev.typed_once(ctx, t, mode, pos) {
+            self.expected = None;
+            return Ok(known);
+        }
+        let (notes, before) = ((self.diags.len(), self.converted.len()), self.ev.budget.used());
+        let budget = self.ev.budget.clone();
+        let (r, levels) = budget.measured(|| self.infer_call(ctx, t, Vec::new(), mode, pos));
+        let (e, ty) = r?;
+        if notes != (self.diags.len(), self.converted.len()) || budget.spent() {
+            return Ok((e, ty));
+        }
+        let e = self.ev.keep_typed(ctx, t, e, &ty, (mode, pos), (budget.used() - before, levels));
+        Ok((e, ty))
     }
 
     /// `infer_spine` where `given` are the first arguments that are not left out, elaborated,
@@ -1940,6 +1972,12 @@ impl<'g> Checker<'g> {
         self.folding(ctx, || self.proved_computed(ctx, goal))
     }
 
+    /// The same, where calls that took an arm on their way are opened (`Ev::opening`). The normal form may be out of reach: that of an
+    /// `eq` of nested types doubles with each level.
+    fn proved_opened(&self, ctx: &Ctx, goal: &V) -> bool {
+        self.ev.opened.get() && self.folding(ctx, || self.ev.opening(|| self.proved_computed(ctx, goal)))
+    }
+
     /// Whether the facts in scope prove `goal` when all are in normal form (outside of
     /// `folding`): a call of a function that is not recursive is then what its body computes to.
     fn proved_computed(&self, ctx: &Ctx, goal: &V) -> bool {
@@ -1976,12 +2014,16 @@ impl<'g> Checker<'g> {
                 }
             }
         }
+        self.ev.opened.set(false);
         if self.proved_shortly(ctx, goal) {
             return Ok(e);
         }
         let laws = self.laws(ctx, std::slice::from_ref(goal), false, span);
         if let Some(laws) = self.needed(ctx, &laws, goal, true) {
             return Ok(under_laws(&laws, e, span));
+        }
+        if self.proved_opened(ctx, goal) {
+            return Ok(e);
         }
         let Some(gt) = self.ev.quote(ctx.depth(), goal) else {
             return self.auto_unproved(ctx, &told(ctx, &laws), goal, (&argument, None), span);

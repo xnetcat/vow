@@ -1,5 +1,8 @@
 //! `vow help`, and `vow help CMD` or `vow CMD --help`: the usage of one command, what it does, its options and an example.
 
+use crate::codes::E_MISCOMPILED;
+use vow_core::Diag;
+
 /// A command as the help shows it.
 pub struct Command {
     pub name: &'static str,
@@ -140,10 +143,10 @@ const COMMON: &[&str] =
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
+        usage: "  vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES] [--no-validate]] [--json] [--watch] [--no-cache] [--no-recheck]",
         about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it. URL is as for `vow run`.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
-        options: &["--window", "--ends", "--waits", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
+        options: &["--window", "--ends", "--waits", "--stack", "--most", "--no-validate", "--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",
     },
     Command {
@@ -357,6 +360,24 @@ pub fn of(name: &str) -> Option<String> {
         out.push('\n');
     }
     Some(format!("{out}example: {}", c.example))
+}
+
+/// For a program that the check of the machine code refuses: which options of the command `name` leave the check out.
+pub fn ways_around(name: &str, mut diags: Vec<Diag>) -> Vec<Diag> {
+    let has = |option: &str| ALL.iter().any(|c| c.name == name && c.options.contains(&option));
+    let mut ways = Vec::new();
+    if has("--no-validate") {
+        ways.push("`--no-validate` leaves this check out");
+    }
+    if has("--no-opt") {
+        ways.push("`--no-opt` compiles it in another way, and for x86-64 without this check");
+    }
+    if !ways.is_empty() {
+        for d in diags.iter_mut().filter(|d| d.code == E_MISCOMPILED) {
+            d.notes.push(ways.join("; "));
+        }
+    }
+    diags
 }
 
 /// What follows the message about wrong arguments: the usage of the command, or of all when it is none.

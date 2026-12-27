@@ -1147,6 +1147,19 @@ pub fn check_all(programs: &[(String, Program)]) -> Vec<Outcome> {
     check_these(programs)
 }
 
+/// Builds each program for all processors and systems, with and without the optimiser, and runs none: the validator refuses
+/// no right program for one that is not here either.
+pub fn built_for_all(programs: &[(String, Program)]) {
+    parallel(programs, |(name, p)| {
+        for (target, optimize) in Target::NATIVE.into_iter().flat_map(|t| [(t, true), (t, false)]) {
+            let options = Options { optimize, most_memory: Some(1 << 30), ..Options::default() };
+            if let Err(e) = vow_backend::emit_native(p, &options, target) {
+                panic!("{name} for {target:?}, optimize: {optimize}: {e}");
+            }
+        }
+    });
+}
+
 /// `p` where some of the sums, differences and products end the program if they do not fit, each with one of a few messages.
 pub fn with_stops(p: &Program, rng: &mut Rng) -> Program {
     let mut p = p.clone();

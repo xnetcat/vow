@@ -548,6 +548,16 @@ at each use. All that the checker keeps for later declarations has at most 400,0
 too: each cell of a list can have a type of its own.
 A partial call copies the arguments that it was given before, and each one behind the eighth is a step.
 
+In `let y = P.p(x, x); let z = P.p(y, y);` the type of `z` has that of `x` four times, and each such `let` doubles it when it is written out. Both checkers keep such a type once, however
+often it stands in a declaration, if it is a data type applied to numbers, names, variables (up to 64 different ones) and other types of this kind. Every use pays the steps of the type as it is
+written out. A type with something else in it, such as `N(m +% 1)` or a function type, is written out each time. A type that would be longer than 1,000,000 parts when written out is `E2025`, and so is a
+declaration for which the kernel has to write more than 1,000,000 parts in all, where a type that is kept counts once.
+
+What a computation makes is limited by the steps alone. A declaration that uses up all 20,000,000 can take about 1 GB: with `fn e1(x: i64) -> i64 { e0(x) +% e0(x) }` and so on up to `e22`, a proof about `e22(x)` does.
+
+The second checker has 40,000,000 steps for a declaration (`E2691`), and its steps nest at most 200,000 deep (`E2690`). The message says what to do: split the declaration, or state in between what a
+part of it computes to.
+
 ## 4. Modules and packages
 
 ### 4.1 Imports
@@ -1483,7 +1493,8 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
 1. **`interface I(T: Own) where T: J { .. }`** is about one type `T`. `T: Own` allows every type, `T: Type` only those whose values may be
    copied. A member is a `fn`, which runs, or a `law`, which is a proof and is gone when the program runs. Each ends with `;`, or with a body
    that instances get if they do not write their own. A member uses those before it by their short names, and those of the `J` as `J.f`; the
-   name of one that comes later is an error (`E1120`), whatever has that name outside. A law
+   name of one that comes later is an error (`E1120`), whatever has that name outside. An `auto` in a member, in its type or in a body that is given
+   here, uses the last 32 laws before it, the members that it names, and what all of these name. A law further up has to be named. A law
    says a condition or an equation, `Eq(T, a, b)`, alone or as the result of a function type; its own conditions stand after `where`. Each member has a parameter, because the values tell which instance is meant.
 2. **`instance I(D) { fn f(a, b) { .. } law l(a) { .. } }`** has every `fn` without a body, and only names for the parameters: their types are those of the
    interface. A law that is not written is left to `auto` (8.1). What does not prove its law is an error like that of any other proof, with the law and the instance
@@ -1819,9 +1830,13 @@ and the solver treats what it cannot read as an unknown. The same text is the sa
 unknown never stands for two values. Two unknowns may be equal without the solver knowing; that
 can only make a proof fail, and then the normal forms are tried.
 
-The second checker tries three forms, one after the other: the terms as they stand, where only the
+Between these two forms the kernel tries a third: the short one, in which a call is opened when it came through at least one `match` on its way to the one that nothing
+decides. With `derive (eq)` on nested types `L3.eq(a, b)` is opened to the four calls of `L2.eq` that it makes, and these stay calls where their arguments are variables.
+The normal form has the body of the `eq` of every type below, twice at each level.
+
+The second checker tries four forms, one after the other: the terms as they stand, where only the
 variables that `let` defined are replaced, and only where they are operands; the computed form, in
-which a call that stops at a `match` stays a call; and the normal form. The middle one is what the
+which a call that stops at a `match` stays a call; the opened form; and the normal form. The second one is what the
 kernel reads first, and it is needed: written out, one call that nothing decides becomes a tree of
 `if`s. The obligations of `decreases` are proved in the same way. The forms are never mixed in one
 attempt.
@@ -2345,7 +2360,7 @@ When neither the facts nor the laws prove a goal that is an equation of any type
 - **Cases.** An open `if` or `match` in the goal is looked at in each of its cases.
 - **Lemmas.** Of every function `f` in the goal or the facts, the lemmas `f_..` whose result is an equation are used, where a law
   may be declared (8.2). Their arguments are found by comparing a call in the result of the lemma with those that are there, or one in its
-  conditions when the result has none, and their conditions have to follow. So `a == b` gives `Eq(T, a, b)` by the `T.eq_true` of `derive (eq)` (5.8). A parameter or a field of the type `(ghost k: i64) -> p(k)` is used like a lemma. For two values of a type
+  conditions when the result has none, and their conditions have to follow. Of several that say the same, one is used. So `a == b` gives `Eq(T, a, b)` by the `T.eq_true` of `derive (eq)` (5.8). A parameter or a field of the type `(ghost k: i64) -> p(k)` is used like a lemma. For two values of a type
   `D`, or of `m.D`, the lemma `D.ext` or `m.ext` that says when they are equal is: `vec.ext` for vectors.
 - **Induction.** The body of a lemma may use the lemma for something smaller: a part of the argument that a function in its
   result recurses on, or arguments for which the measure of such a function decreases.
@@ -2618,7 +2633,8 @@ and compares it with the terms that were checked: parameters, conditions, result
 operations of a service, the law of an `axiom`, and the type and the value of a constant, which proofs know (3.7). `E4109` is a difference, `E4110` a declaration that is only in
 the file or only among the checked ones. The text that `derive` writes is compared, too. The bodies of functions are not. A
 statement with a form that this parser does not know is no error; `vow check` lists it as `not compared with its
-file`.
+file`. The length of a statement does not matter: this parser stops at 20,000 operators, calls and `else` that nest in each other, and the first one refuses less than that
+as nested too deeply (`E0103`).
 
 A parameter whose type is computed, as `f: Op(true)` with a type function `Op`, was checked with the function type
 that comes out (5.5). For it the second checker computes the type from the text, and the two have to be equal by definition
@@ -2660,7 +2676,7 @@ used, `vow` takes that right away. If they can write to a cache with another nam
 ## 10. Tools
 
 ```sh
-vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
+vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES] [--no-validate]] [--json] [--watch] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
@@ -2745,7 +2761,8 @@ and what is waited for outside without a lock. `--json` adds `waits`, a list of 
 ### `vow check --stack`
 
 Says how much stack `main` and the thread that needs the most take at most, with the deepest way there, and which recursion has no bound
-(9.1). The numbers are those of a program that `vow build` makes for this machine.
+(9.1). The numbers are those of a program that `vow build` makes for this machine. Its machine code is checked as there (`E4120`), unless
+`--no-validate` says otherwise.
 
 A file without a `main` that has an `export` is taken as a library for C ([`FFI.md`](FFI.md)): there is one number for each function, as in
 `stack of series.add, called by C (linux-x86_64): at most 65800 bytes`. So much has to be left of the stack of the thread that calls it. 64 KB of it
@@ -3187,7 +3204,7 @@ code is missing here):
 | `E2022` | A match goal that cannot be generalised over the scrutinee because other hypotheses mention it |
 | `E2023` | A lambda whose binder multiplicity differs from the expected function type |
 | `E2024` | An Eq.elim motive that does not have type (y: A) -> Eq(A, a, y) -> Type(k) or Own |
-| `E2025` | A normal form the kernel must write out (an inferred let type, a match motive) exceeds its size limit |
+| `E2025` | A normal form the kernel must write out (an inferred let type, a match motive) exceeds its size limit, or all of them in one declaration do |
 | `E2026` | A declaration whose terms are nested more deeply than the kernel supports |
 | `E2027` | A string literal while `Str` is not a declared builtin type with no parameters of sort Own |
 | `E2028` | A data type in Type(n) with a non-ghost field of linear type |

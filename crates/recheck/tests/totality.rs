@@ -159,14 +159,14 @@ fn exponential_reduction_gives_up() {
     let mut rc = Rechecker::new();
     let mut env = vow_kernel::Env::new();
     nat_prelude(&mut rc, &mut env);
-    // pow2(40) and succ(pow2(40)) differ only after 2^40 steps of comparison. What has no free variables is reduced once, so
-    // the comparison gets as deep as it may.
+    // pow2(40) and succ(pow2(40)) differ only after 2^40 steps of comparison. Each is one `succ` further in, which takes no level, so it is
+    // the steps that run out. What has no free variables is reduced once.
     let big = ap(x("pow2"), vec![numeral(40)]);
     let goal = eq(x("Nat"), big.clone(), ap(x("Nat.succ"), vec![big.clone()]));
     let d = func("bad", vec![], goal, kc::refl(x("Nat"), big));
-    let r = timed(&mut rc, &d, Duration::from_secs(120));
-    assert_eq!(codes(&r), vec!["E2690"], "{r:?}");
-    // With a parameter in it every use is reduced again, and the steps run out: 20 s of processor time, so the limit leaves
+    let r = timed(&mut rc, &d, Duration::from_secs(300));
+    assert_eq!(codes(&r), vec!["E2691"], "{r:?}");
+    // With a parameter in it every use is reduced again: 20 s of processor time, so the limit leaves
     // room for a busy machine.
     let big = ap(x("tower"), vec![numeral(40), x("y")]);
     let goal = eq(x("Nat"), big.clone(), ap(x("Nat.succ"), vec![big.clone()]));

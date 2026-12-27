@@ -792,7 +792,7 @@ pub fn bench(argv: &[String]) -> Result<u8, Failure> {
                 }
             }
             if !diags.is_empty() {
-                broken.push((file.clone(), checked, diags));
+                broken.push((file.clone(), checked, super::help::ways_around("bench", diags)));
             }
         }
         if !args.json && std::io::stderr().is_terminal() {

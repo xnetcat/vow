@@ -340,7 +340,8 @@ mod here {
         let checked = check_loaded(new_checker(args.no_cache, !args.no_recheck), &loaded);
         let vectors = if args.no_simd { vow_backend::Vectors::Off } else { vow_backend::Vectors::Auto };
         let options = vow_backend::Options { optimize: !args.no_opt && !args.heap, vectors, ..Default::default() };
-        let built = match build_with_symbols(&checked, Target::LinuxX86_64, &options, true) {
+        let built = build_with_symbols(&checked, Target::LinuxX86_64, &options, true);
+        let built = match built.map_err(|diags| crate::commands::help::ways_around("profile", diags)) {
             Ok(b) => b,
             Err(diags) if args.json => {
                 let diags = diags.iter().map(|d| render::json(d, &checked.sources, &args.file)).collect();

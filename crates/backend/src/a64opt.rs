@@ -460,10 +460,11 @@ impl Gen<'_> {
     /// Sets the flags for `c`; returns what they have to say, or the outcome if it is known.
     fn compare(&mut self, c: Cond) -> Result<Flag, bool> {
         if let Some(known) = a64low::known(c) {
-            return Err(known);
+            return Err(known ^ planted!(Side));
         }
         let key = (c.test, c.a, c.b);
-        if self.flags != Some(key) {
+        let stale = self.flags.is_some_and(|(test, a, b)| a != c.a && (test, b) == (c.test, c.b));
+        if self.flags != Some(key) && !(stale && planted!(Stale)) {
             self.flags = Some(key);
             let a = self.reg(c.a);
             let word = match self.src(c.b) {
@@ -644,6 +645,8 @@ impl Gen<'_> {
             ArmOp::MulAdd | ArmOp::MulSub => a64::madd(op == ArmOp::MulSub, d, self.reg(a), self.reg(b), self.reg(c)),
             ArmOp::MulHigh => a64::smulh(d, self.reg(a), self.reg(b)),
             ArmOp::Shifted { op: op @ (BinOp::Add | BinOp::Sub), shift, by, .. } => {
+                let address = op == BinOp::Add && shift == Shift::Lsl && by > 0;
+                let by = if address && planted!(Reach) { by - 1 } else { by };
                 a64::addsub(op == BinOp::Sub, false, d, self.reg(a), self.reg(b), shift, by)
             }
             ArmOp::Shifted { op, not, shift, by } => a64::logic(logic_of(op), not, d, self.reg(a), self.reg(b), shift, by),
@@ -695,19 +698,33 @@ impl Gen<'_> {
         let made = changed.as_ref();
         #[cfg(not(debug_assertions))]
         let made = Some(i);
-        if self.told.is_none() || matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
+        if matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
             made.into_iter().for_each(|i| self.inst(i));
             return;
         }
         if told::only_moves(i) {
             self.inst(i);
-            return self.told.as_mut().expect("just looked").moves(i);
+            self.told.iter_mut().for_each(|t| t.moves(i));
+            return;
+        }
+        if self.told.is_none() {
+            return self.code_of(made);
         }
         let (args, results) = self.places(i);
         let from = self.here();
-        made.into_iter().for_each(|i| self.inst(i));
+        self.code_of(made);
         let to = self.here();
         self.told.as_mut().expect("just looked").code(1, (from, to), args, results);
+    }
+
+    fn code_of(&mut self, i: Option<&Inst>) {
+        #[cfg(debug_assertions)]
+        let first = self.a.words();
+        i.into_iter().for_each(|i| self.inst(i));
+        #[cfg(debug_assertions)]
+        if self.a.words() > first + 1 && i.is_some_and(crate::faults::of_one_value) && crate::faults::here(crate::faults::Fault::Last) {
+            self.a.forget_last();
+        }
     }
 
     /// [`Gen::pair`], and what the validator has to know of it: the two are one step.
@@ -799,11 +816,17 @@ impl Gen<'_> {
             Inst::Copy { src, .. } => self.load(d, self.src(*src)),
             Inst::Load { wide, addr, .. } => {
                 let class = if a64::is_float(d) { Class::Float } else { Class::Int };
-                self.access(true, mem(Elem::of(*wide), class, true), d, addr);
+                let m = mem(Elem::of(*wide), class, true);
+                self.access(true, m, d, addr);
             }
             Inst::LoadAs { elem, addr, .. } => {
-                self.access(true, mem(*elem, Class::Int, true), d, addr);
-                if *elem == Elem::F32 {
+                let m = match mem(*elem, Class::Int, true) {
+                    Mem::Sh if planted!(Extend) => Mem::H,
+                    Mem::Sw if planted!(Extend) => Mem::W,
+                    m => m,
+                };
+                self.access(true, m, d, addr);
+                if *elem == Elem::F32 && !planted!(Step) {
                     self.a.put(a64::widen(d, d));
                 }
             }
@@ -814,7 +837,7 @@ impl Gen<'_> {
             }
             Inst::StoreAs { elem, addr, val } => {
                 let mut r = self.reg(*val);
-                if *elem == Elem::F32 {
+                if *elem == Elem::F32 && !planted!(Step) {
                     self.a.put(a64::float1(F1::Narrow, FTEMP, r));
                     r = FTEMP;
                 }
@@ -826,14 +849,21 @@ impl Gen<'_> {
                 self.access(false, a64low::SHARED, r, addr);
             }
             Inst::Check { wide, addr } => {
-                self.a.put(a64::load(Mem::X, X16, MEMORY, if *wide { SIZE_7 } else { SIZE }));
+                let end = if planted!(Word) {
+                    RESERVED
+                } else if *wide {
+                    SIZE_7
+                } else {
+                    SIZE
+                };
+                self.a.put(a64::load(Mem::X, X16, MEMORY, end));
                 self.a.put(a64::cmp(self.reg(*addr), X16));
                 self.flags = None;
-                self.a.jump_if(Flag::Hs, self.rt.fault);
+                self.a.jump_if(if planted!(Limit) { Flag::Hi } else { Flag::Hs }, self.rt.fault);
             }
             Inst::Fits { op, a, b, text } => self.exact(*op, None, self.src(*a), self.src(*b), *text),
             Inst::Exact { op, a, b, text, .. } => self.exact(*op, Some(d), self.src(*a), self.src(*b), *text),
-            Inst::MemSize { .. } => self.a.put(a64::load(Mem::X, d, MEMORY, SIZE)),
+            Inst::MemSize { .. } => self.a.put(a64::load(Mem::X, d, MEMORY, if planted!(Word) { RESERVED } else { SIZE })),
             Inst::Secret { word, .. } => self.load(d, Src::Secret(*word)),
             Inst::Call { func, args, rets } => {
                 let to = |p: Place, skip: usize| match p {
@@ -1151,18 +1181,21 @@ impl Gen<'_> {
                     return;
                 }
                 let last = to.len() as u64 - 1;
-                if !exact {
-                    if a64::add_imm(last).is_some() {
+                if !exact && !planted!(Unbounded) {
+                    if a64::add_imm(last + 2).is_some() && planted!(Bound) {
+                        self.a.put(a64::cmp_imm(v, last + 2));
+                    } else if a64::add_imm(last).is_some() {
                         self.a.put(a64::cmp_imm(v, last));
                     } else {
                         self.a.mov_imm(X16, last as i64);
                         self.a.put(a64::cmp(v, X16));
                     }
-                    self.a.jump_if(Flag::Hs, self.to(to[last as usize]));
+                    self.a.jump_if(if planted!(Signed) { Flag::Ge } else { Flag::Hs }, self.to(to[last as usize]));
                 }
                 let table = self.a.label();
                 self.a.address(X17, table);
-                self.a.put(a64::access_at(true, Mem::Sw, X16, X17, v, true));
+                let wide = if planted!(Extend) { Mem::W } else { Mem::Sw };
+                self.a.put(a64::access_at(true, wide, X16, X17, v, !planted!(Entry)));
                 self.a.put(a64::add(X16, X17, X16));
                 self.a.put(a64::br(X16));
                 self.tables.push((table, to));
@@ -1306,6 +1339,8 @@ fn function(
     };
     #[cfg(debug_assertions)]
     crate::faults::allocation(&mut alloc, named.as_mut(), f.nv, &ARM64);
+    #[cfg(debug_assertions)]
+    crate::faults::code(&mut named, f, true);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
@@ -1611,6 +1646,13 @@ fn executable(
                     below: 0,
                     secret: (Some(MEMORY), SECRET),
                     secret_words: vow_ir::SECRET_WORDS,
+                    memory: (None, 0),
+                    gs: false,
+                    runtime: {
+                        let word = |r, at| told::word(vow_validate::From::Reg(r), at);
+                        let own = word(crate::a64par::BLOCK, crate::a64par::OWN);
+                        vow_validate::Runtime { size: word(MEMORY, SIZE), size_7: word(MEMORY, SIZE_7), own, processor: Vec::new() }
+                    },
                 },
             )
         }));

@@ -15,8 +15,18 @@
 //! - each result is written on every way through the code of its instruction, and made of all operands (`origin.rs`);
 //!   the same holds for what a store and a branch look at, and constants have to be in the code. An operand that
 //!   may be missing is in [`Inst::loose`];
+//! - the kinds of steps that the instruction is for are among those that made the result ([`Inst::steps`], [`work`]), and
+//!   where it only moves words, each word of the result is the right one ([`Inst::words`]);
+//! - it reads and writes the memory of the program where the graph does, and as much ([`Access`]), and extends a number of
+//!   fewer than 64 bits as the graph says; an address that is only computed is that of the graph, too;
+//! - a word of the runtime is read from the place where the runtime has it ([`Runtime`]), and an address that is compared
+//!   with the size of the memory ends the program if it is not below;
+//! - a jump, a choice or a result by a comparison of two integers of 64 bits asks what the graph asks ([`Test`]),
+//!   and if it is between two constants, takes the side that is right for them;
 //! - a sum that ends the program if its result does not fit does so, with its message ([`Inst::stops`]);
-//! - each jump goes to a block that follows in the graph, and each entry of a jump table to the right one;
+//! - a function that is there twice asks for the processor, and goes to the second one only if it has what that needs;
+//! - each jump goes to a block that follows in the graph, and each entry of a jump table to the right one; a jump by a table
+//!   is by the entry of the number, and only for numbers that have one;
 //! - a call passes its arguments and takes its results where the called function has them, and that is the function
 //!   of the graph, or the routine that has the number;
 //! - a function returns with the stack pointer and the return address it began with, gives back the registers that
@@ -27,8 +37,11 @@
 //!
 //! # What is not
 //!
-//! - Whether the bytes of an instruction compute what the graph says, from the operands that were checked.
-//! - Whether a conditional jump tests the right condition.
+//! - All of what the bytes of an instruction compute. That the kinds of steps are there is checked, but not in which order
+//!   they take the operands, by how much a step inside of another one shifts, nor that there is one too many.
+//! - Whether a conditional jump tests the right condition, but for those that compare two integers of 64 bits.
+//! - That there are no other numbers than those with an edge, where the graph says so ([`End::Switch`]).
+//! - That an address is within the memory of the program.
 //! - What the runtime does (allocation, output, threads). Its convention for calls is taken for granted.
 //!
 //! The model of memory is that of the compiler: a program's loads and stores do not touch the stack.
@@ -38,14 +51,17 @@ mod follow;
 mod list;
 mod machine;
 mod origin;
+mod question;
 mod routine;
 #[cfg(test)]
 mod tests;
+pub mod work;
 mod x86;
 
 pub use list::List;
 pub use machine::Reg;
 use std::collections::HashMap;
+use work::Works;
 
 /// The number of a value in [`Function::words`].
 pub type Value = u32;
@@ -99,14 +115,30 @@ pub struct Inst {
     pub loose: u32,
     /// The bits of the second operand that count, if it says how far to shift.
     pub count: Option<u64>,
+    /// The word of the first operand that the result is made of, if it is only one: 0 or 1.
+    pub word: Option<u8>,
     /// The result is this operand, so there may be no code if it goes where that is.
     pub same: Option<u8>,
     /// For several instructions with one code, which read or write words next to each other: where the word of this one
     /// is, in bytes from something that is the same for all of them.
     pub beside: i64,
+    /// What it asks of them, between integers. With two operands the result is 1 if it holds, else 0. With four it is the
+    /// third one if it holds, else the fourth one.
+    pub test: Option<Test>,
+    pub memory: Memory,
+    /// The result is this, as the condition that decides it is known before the program runs.
+    pub is: Option<Arg>,
     /// The program ends here if the result of the sum is not an integer of 64 bits.
     pub stops: Option<Stop>,
+    /// The kinds of steps that have to be among those to the result, or to what is stored, on every way to it. Each entry is a
+    /// choice of one of several. At most [`STEPS`] with those of [`Stop::steps`].
+    pub steps: &'static [Works],
+    /// The words of the result are these of the operands: which operand, and which word of it.
+    pub words: &'static [(u8, u8)],
 }
+
+/// The most entries in [`Inst::steps`] and [`Stop::steps`].
+pub const STEPS: usize = 8;
 
 /// How the program ends if a sum does not fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +148,161 @@ pub struct Stop {
     /// The code finds it out by a comparison of two words, which are different then, and not by the flag for an overflow:
     /// a product on ARM64.
     pub differs: bool,
+    /// As [`Inst::steps`], for what decides whether the program ends.
+    pub steps: &'static [Works],
+}
+
+/// A question about two integers `a` and `b`: `a is b`, or with `and`, `(a & b) is 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Test {
+    pub and: bool,
+    pub is: Is,
+    /// The result is not the last operand if it does not hold, but something made of it.
+    pub made: bool,
+}
+
+/// How two integers compare. The last four take them as numbers without a sign.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Is {
+    Same,
+    Different,
+    Less,
+    LessOrSame,
+    More,
+    MoreOrSame,
+    Below,
+    BelowOrSame,
+    Above,
+    AboveOrSame,
+}
+
+impl Is {
+    /// The opposite.
+    fn not(self) -> Is {
+        match self {
+            Is::Same => Is::Different,
+            Is::Different => Is::Same,
+            Is::Less => Is::MoreOrSame,
+            Is::LessOrSame => Is::More,
+            Is::More => Is::LessOrSame,
+            Is::MoreOrSame => Is::Less,
+            Is::Below => Is::AboveOrSame,
+            Is::BelowOrSame => Is::Above,
+            Is::Above => Is::BelowOrSame,
+            Is::AboveOrSame => Is::Below,
+        }
+    }
+
+    /// The same question with the numbers exchanged.
+    fn turned(self) -> Is {
+        match self {
+            Is::Less => Is::More,
+            Is::LessOrSame => Is::MoreOrSame,
+            Is::More => Is::Less,
+            Is::MoreOrSame => Is::LessOrSame,
+            Is::Below => Is::Above,
+            Is::BelowOrSame => Is::AboveOrSame,
+            Is::Above => Is::Below,
+            Is::AboveOrSame => Is::BelowOrSame,
+            same => same,
+        }
+    }
+}
+
+/// What an instruction does in memory besides its own function's part of the stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Memory {
+    Nothing,
+    /// The result is this word, which belongs to the runtime.
+    Runtime(Word),
+    /// The program ends if the operand is not below this word, as a number without a sign.
+    Below(Word),
+    Access(Box<Access>),
+    /// It touches none, but the result is the address that the access has, without what [`Image::memory`] adds.
+    Address(Box<Access>),
+}
+
+/// A word that belongs to the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Word {
+    /// How many bytes the memory has, and 7 fewer, which is the end for the address of a word.
+    Size,
+    Size7,
+    /// What the thread knows itself by.
+    Own,
+}
+
+/// Where the words of the runtime are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Runtime {
+    pub size: Vec<Hop>,
+    pub size_7: Vec<Hop>,
+    pub own: Vec<Hop>,
+    /// The byte that says whether the processor has what the code of a function for some processors only needs.
+    pub processor: Vec<Hop>,
+}
+
+impl Runtime {
+    fn of(&self, word: Word) -> &[Hop] {
+        match word {
+            Word::Size => &self.size,
+            Word::Size7 => &self.size_7,
+            Word::Own => &self.own,
+        }
+    }
+}
+
+/// One load on the way to a word of the runtime. The last one reads the word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hop {
+    pub from: From,
+    pub disp: i64,
+    pub bytes: u16,
+    pub segment: Option<Segment>,
+}
+
+/// To what the address of a [`Hop`] is relative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum From {
+    Nothing,
+    /// One of the registers that never change.
+    Reg(Reg),
+    /// What the load before this one has read.
+    Last,
+}
+
+/// A segment of x86-64 that belongs to the thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Segment {
+    Fs,
+    Gs,
+}
+
+/// How a number in memory becomes a value of 64 bits, or a value such a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extend {
+    /// It has as many bits.
+    Whole,
+    /// Zeros above it, or copies of its highest bit.
+    Zero,
+    Sign,
+    /// It is a float of 32 bits.
+    Single,
+}
+
+/// One load or store in the memory of the program, at `base + (index << shift) + disp` relative to [`Image::memory`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Access {
+    pub base: Arg,
+    pub index: Arg,
+    pub shift: u8,
+    pub disp: i64,
+    pub bytes: u16,
+    pub extend: Extend,
+    pub load: bool,
+    pub store: bool,
+    /// The value of 64 bits that a store writes as it is, if it is one of that kind.
+    pub value: Option<Arg>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,17 +334,21 @@ pub struct Edge {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
     Jump(Edge),
-    /// Goes to the first one if a condition on the operands holds. `known`: it depends on constants only, so the code
-    /// may have one of the ways only.
+    /// Goes to the first one if a condition on the operands holds. `known`: whether it does, if it depends on constants only.
+    /// Then the code may have this way only.
     Branch {
         args: Vec<Arg>,
         edges: [Edge; 2],
-        known: bool,
+        known: Option<bool>,
+        /// The condition, if it is one between integers.
+        test: Option<Test>,
     },
-    /// Goes to the edge of this number.
+    /// Goes to the edge of this number, and for a number without an edge, without a sign, to the last one. `exact`: there are
+    /// no such numbers, which is what the program says, and the code need not ask.
     Switch {
         arg: Arg,
         edges: Vec<Edge>,
+        exact: bool,
     },
     Ret(Vec<Arg>),
     /// Returns what the function of this number does.
@@ -256,6 +447,12 @@ pub struct Image<'a> {
     /// Where the words of the secret are: relative to a register, or absolute.
     pub secret: (Option<Reg>, i64),
     pub secret_words: u8,
+    /// What the code adds to the addresses in the memory of the program, if no value of the graph has that in it: what one
+    /// of the registers holds that never change ([`Image::always`]), and a constant.
+    pub memory: (Option<Reg>, i64),
+    /// The memory is relative to the segment register `gs`, as in a library for x86-64.
+    pub gs: bool,
+    pub runtime: Runtime,
 }
 
 /// What was checked.
@@ -271,11 +468,13 @@ pub struct Report {
     pub unseen: usize,
     /// The most words that were told apart at one time, on which the memory depends that this takes.
     pub tokens: usize,
+    /// The conditions between integers that were compared with the graph.
+    pub conditions: usize,
 }
 
 impl Report {
     /// That of no program.
-    pub const NOTHING: Report = Report { functions: 0, instructions: 0, steps: 0, constants: 0, unseen: 0, tokens: 0 };
+    pub const NOTHING: Report = Report { functions: 0, instructions: 0, steps: 0, constants: 0, unseen: 0, tokens: 0, conditions: 0 };
 }
 
 /// Why the code is not that of the graph.

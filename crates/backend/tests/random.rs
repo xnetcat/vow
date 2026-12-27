@@ -862,6 +862,27 @@ fn chosen_seeds() {
     programs.chunks(500).for_each(|c| drop(check_all(c)));
 }
 
+/// Those whose code may be for another processor, and with sums that end the program.
+fn for_all(seeds: std::ops::Range<u64>) {
+    let one = |s: u64| {
+        let p = print_result(Gen::program(s));
+        [(format!("seed {s}"), p.clone()), (format!("seed {s}, with stops"), with_stops(&p, &mut Rng(s)))]
+    };
+    seeds.step_by(200).for_each(|from| built_for_all(&(from..from + 200).flat_map(one).collect::<Vec<_>>()));
+}
+
+#[test]
+fn random_programs_for_every_target() {
+    for_all(0..200);
+}
+
+/// `VOW_SEEDS=from..to` in steps of 200 (manual).
+#[test]
+#[ignore]
+fn chosen_seeds_for_every_target() {
+    for_all(seeds());
+}
+
 /// The compiler makes one mistake at one place of a random program ([`vow_backend::faults`]). Of the programs that
 /// then do something else, the validator has to find 95 in 100; those that do the same anyway do not count.
 /// `VOW_FAULTS=n`: that many of each kind (manual).

@@ -225,7 +225,7 @@ fn a_window_has_no_bound() {
         assert!(checked.ok(), "{:?}", checked.diags);
         for target in targets {
             assert_eq!(window_host(target), window_host(targets[0]));
-            let report = Report::of(&checked, target, true).unwrap_or_else(|d| panic!("{d:?}"));
+            let report = Report::of(&checked, target, true, true).unwrap_or_else(|d| panic!("{d:?}"));
             let (need, way) = report.main.as_ref().expect("a thread for the window");
             let text = report.text(&checked);
             assert!(need.is_none() && !way.is_empty() && report.exports.is_empty() && report.threads.is_none(), "{text}");
