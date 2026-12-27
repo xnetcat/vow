@@ -5,12 +5,12 @@
 //! `vow fetch` finds the files in this way, and keeps the objects in the cache as a record of what an address gave for a commit.
 //! A build takes an entry of the cache only when such a record of the very address and commit proves its files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::manifest::MANIFEST;
-use super::tree::{component_error, is_excluded_name, Tree, MAX_FILES};
+use super::tree::{component_error, folded, is_excluded_name, Tree, MAX_FILES};
 use vow_core::sha256::{hex, sha256};
 
 /// The most names that are read in the trees of a commit, with those that do not belong to the package.
@@ -173,6 +173,8 @@ pub fn files_of(
     let root = root.and_then(|n| std::str::from_utf8(n).ok()).ok_or_else(|| format!("the commit {rev} is damaged"))?.to_string();
     let mut trees: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let (mut files, mut seen, mut names) = (Vec::new(), 0, 0);
+    // Each path of a file or a directory, by what it is where capitals do not count.
+    let mut taken: HashMap<String, String> = HashMap::new();
     let mut todo = vec![(root, String::new())];
     while let Some((name, prefix)) = todo.pop() {
         if !trees.contains_key(&name) {
@@ -203,6 +205,11 @@ pub fn files_of(
             // A submodule is not part of the package.
             if e.is == Is::Submodule || is_excluded_name(e.name) {
                 continue;
+            }
+            if let Some(other) = taken.insert(folded(&path), path.clone()).filter(|other| *other != path) {
+                return Err(format!(
+                    "`{other}` and `{path}` differ only in their capitals, which Windows and macOS take for the same name"
+                ));
             }
             match e.is {
                 Is::Tree => todo.push((e.object, format!("{path}/"))),
@@ -401,6 +408,36 @@ mod tests {
             assert_ne!(known(&cache, "file:///a", &rev, &tree(&good)), Known::Proved, "changed at {i}");
         }
         std::fs::remove_dir_all(&cache).expect("rm");
+    }
+
+    #[test]
+    fn two_names_that_are_one_elsewhere_are_refused() {
+        let mut s = Store::default();
+        let file = s.put("blob", b"a".to_vec());
+        let sub = s.put("tree", entry("100644", "x.vow", &file));
+        let same = [("D", "d"), ("a.vow", "A.vow"), ("\u{212a}.vow", "k.vow"), ("É", "é"), ("Straße", "STRASSE"), ("σ", "ς")];
+        for (a, b) in same {
+            for modes in [["100644", "100644"], ["40000", "40000"], ["40000", "100644"]] {
+                let object = |mode: &str| if mode == "40000" { &sub } else { &file }.clone();
+                let rev = s.commit(&[(modes[0], a, &object(modes[0])), (modes[1], b, &object(modes[1])), ("100644", MANIFEST, &file)]);
+                let said = s.files(&rev).expect_err(a);
+                assert!(said.contains(&format!("`{a}` and `{b}` differ only in their capitals")), "{said}");
+            }
+        }
+        for name in ["VOW.pkg", "vow.p\u{212a}g"] {
+            let rev = s.commit(&[("100644", name, &file), ("100644", MANIFEST, &file)]);
+            assert!(s.files(&rev).expect_err(name).contains("only in its capitals"), "{name}");
+        }
+        // The same name in two directories, and letters that no system takes for each other.
+        let rev = s.commit(&[
+            ("40000", "a", &sub),
+            ("40000", "b", &sub),
+            ("100644", "ı", &file),
+            ("100644", "i", &file),
+            ("100644", "ab", &file),
+            ("160000", "AB", &file),
+        ]);
+        assert_eq!(s.files(&rev).map(|f| f.0.len()), Ok(5));
     }
 
     #[test]

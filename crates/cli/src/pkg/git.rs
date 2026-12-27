@@ -29,6 +29,10 @@ const CLEARED: &[&str] = &[
     "GIT_SHALLOW_FILE",
 ];
 
+/// The most memory that `git` takes for one thing, such as an object that it unpacks: a few bytes can be a commit of a gigabyte. No file
+/// of a package has more than a quarter of that. It is the only limit of memory that macOS has.
+const MOST_AT_ONCE: &str = "256m";
+
 fn git(repo: &Path) -> Command {
     let mut c = Command::new("git");
     for var in CLEARED {
@@ -37,6 +41,7 @@ fn git(repo: &Path) -> Command {
     c.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ALLOW_PROTOCOL", "file:https:ssh")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_ALLOC_LIMIT", MOST_AT_ONCE)
         .arg("--git-dir")
         .arg(repo)
         .args(["-c", "core.hooksPath=/dev/null", "-c", "fetch.fsckObjects=true", "-c", "fetch.recurseSubmodules=false"])
@@ -76,13 +81,15 @@ fn redact(text: &str) -> String {
 struct Limits {
     /// Of the disk, in bytes.
     disk: u64,
-    /// Of memory, for each process, where the system can limit it.
+    /// Of memory, for each process, where the system can limit it (see [`MOST_AT_ONCE`]).
     memory: u64,
     time: Duration,
+    /// How long the server may send nothing at all.
+    silence: Duration,
 }
 
 /// The limits for everybody: a package has 64 MiB, but the commit can have more, and some servers give only whole branches.
-const LIMITS: Limits = Limits { disk: 1 << 30, memory: 4 << 30, time: Duration::from_secs(1800) };
+const LIMITS: Limits = Limits { disk: 1 << 30, memory: 4 << 30, time: Duration::from_secs(1800), silence: Duration::from_secs(180) };
 
 /// Settings that keep `git` within such limits: everything goes to one file as it comes, large files are not taken into memory, and a
 /// server that sends nothing for a minute is given up.
@@ -130,10 +137,10 @@ fn size_of(dir: &Path) -> u64 {
 fn run_within(mut c: Command, repo: &Path, limits: Limits) -> Result<(), Failed> {
     use crate::host;
     c.stdout(Stdio::null()).stderr(Stdio::piped());
-    host::limit(&mut c, limits.memory, limits.time.as_secs());
-    host::limit_files(&mut c, limits.disk);
+    let group = host::Group::new(&mut c, limits.memory, limits.time.as_secs(), limits.disk);
     let start = Instant::now();
     let mut child = c.spawn().map_err(|e| Failed::Git(format!("cannot run git: {e}")))?;
+    group.started(&child);
     let said = Arc::new(Mutex::new(Vec::new()));
     let reads = child.stderr.take().map(|mut err| {
         let said = said.clone();
@@ -149,6 +156,9 @@ fn run_within(mut c: Command, repo: &Path, limits: Limits) -> Result<(), Failed>
     });
     let too_much = || Failed::Limit(format!("the repository gives more than {} MiB for this commit", limits.disk >> 20));
     let mut looked = start;
+    // `git` counts how long nothing comes only when something has come.
+    let before = size_of(repo);
+    let mut silent = true;
     let status = loop {
         let why = match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -156,9 +166,14 @@ fn run_within(mut c: Command, repo: &Path, limits: Limits) -> Result<(), Failed>
             Ok(None) if start.elapsed() > limits.time => {
                 Failed::Limit(format!("it takes more than {} minutes", limits.time.as_secs().div_ceil(60)))
             }
+            Ok(None) if silent && start.elapsed() > limits.silence => {
+                Failed::Limit(format!("the server has sent nothing for {} seconds", limits.silence.as_secs()))
+            }
             Ok(None) if looked.elapsed() > Duration::from_millis(200) => {
                 looked = Instant::now();
-                if size_of(repo) < limits.disk {
+                let now = size_of(repo);
+                silent &= now == before;
+                if now < limits.disk {
                     continue;
                 }
                 too_much()
@@ -168,8 +183,7 @@ fn run_within(mut c: Command, repo: &Path, limits: Limits) -> Result<(), Failed>
                 continue;
             }
         };
-        // It ends its own programs then. An `ssh` ends when it can write to nobody, or when the server hangs up.
-        host::ask_to_end(&child);
+        group.ask_to_end(&child);
         for _ in 0..200 {
             if matches!(child.try_wait(), Ok(None)) {
                 std::thread::sleep(Duration::from_millis(5));
@@ -187,7 +201,7 @@ fn run_within(mut c: Command, repo: &Path, limits: Limits) -> Result<(), Failed>
         return Err(too_much());
     }
     // Its text is there by now. The end of it comes when the last process has ended that could write more, and an `ssh` lives as long as the server
-    // wants: nobody waits for that.
+    // wants, but on Windows: nobody waits for that.
     let start = Instant::now();
     while reads.as_ref().is_some_and(|r| !r.is_finished()) && start.elapsed() < Duration::from_secs(1) {
         std::thread::sleep(Duration::from_millis(5));
@@ -353,13 +367,14 @@ mod tests {
         // A part of a file, as it stands in a pack without compression; and names of branches.
         let zeros: Vec<u8> = [&[0, 0xff, 0xff, 0, 0][..], &[0; 65535]].concat().repeat(16);
         let names: String = (0..4000).map(|i| line(format!("{rev} refs/heads/{i}{}\n", "x".repeat(900)))).collect();
-        let limits = Limits { disk: 8 << 20, memory: 512 << 20, time: Duration::from_secs(60) };
+        let limits = Limits { disk: 8 << 20, memory: 512 << 20, time: Duration::from_secs(60), silence: Duration::from_secs(60) };
         for (name, first, then, limits, says) in [
             ("endless", pack, zeros, limits, "more than 8 MiB"),
             ("names", hello.into_bytes(), names.into_bytes(), limits, ""),
             // `git` ends at once, and what it started stays.
             ("stays", b"0003".to_vec(), Vec::new(), limits, "bad line length"),
-            ("silent", Vec::new(), Vec::new(), Limits { time: Duration::from_secs(1), ..limits }, "more than 1 minutes"),
+            ("late", Vec::new(), Vec::new(), Limits { time: Duration::from_secs(1), ..limits }, "more than 1 minutes"),
+            ("silent", Vec::new(), Vec::new(), Limits { silence: Duration::from_secs(1), ..limits }, "nothing for 1 seconds"),
         ] {
             // Only Linux limits the memory of a process.
             if name == "names" && !crate::host::LIMITS_MEMORY {
@@ -388,7 +403,7 @@ mod tests {
             assert!(size_of(&repo) <= 9 << 20, "{name} left {} bytes", size_of(&repo));
             eprintln!("{name}: given up after {:?}: {said}", start.elapsed());
             // The server goes when nobody listens. One that says nothing does not notice.
-            if ["silent", "stays"].contains(&name) {
+            if ["silent", "late", "stays"].contains(&name) {
                 continue;
             }
             let runs = || {
@@ -401,6 +416,29 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
+        std::fs::remove_dir_all(&dir).expect("rm");
+    }
+
+    /// The largest file of a package fits, and an object of many times that does not.
+    #[test]
+    fn one_object_does_not_take_all_memory() {
+        let dir = std::env::temp_dir().join(format!("vow-git-most-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let hash = |bytes: u64| {
+            let mut c = git(&dir);
+            c.args(["hash-object", "--stdin"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+            let mut child = c.spawn().expect("git");
+            let mut input = child.stdin.take().expect("a pipe");
+            // It may end before it has read all.
+            let _ = std::io::copy(&mut std::io::repeat(b'a').take(bytes), &mut input);
+            drop(input);
+            let out = child.wait_with_output().expect("git");
+            (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        assert_eq!(hash(MAX_BYTES), (true, String::new()));
+        let (ok, said) = hash(600 << 20);
+        assert!(!ok && said.contains("over limit"), "{said}");
         std::fs::remove_dir_all(&dir).expect("rm");
     }
 
