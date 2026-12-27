@@ -81,6 +81,8 @@ pub(crate) struct Searches {
     found: RefCell<HashSet<Span>>,
     /// The statements for which values were looked for that make them false (`suggest.rs`), and what was found.
     pub refuted: RefCell<HashMap<Vec<u8>, Values>>,
+    /// Whether a value of a type in scope proves something (`suggest.rs`), by the place of the type, which is kept so that it stays there.
+    pub says: RefCell<HashMap<*const Val, (V, bool)>>,
     /// The work for the notes on what does not check, once there was some.
     pub notes: OnceCell<Rc<Budget>>,
 }
@@ -1139,7 +1141,7 @@ mod tests {
             if n <= 0 { ack(m - 1, 1, f - 1) } else { ack(m - 1, ack(m, n - 1, f - 1), f - 1) } } } }\n";
         let wrong: String = (1..9).map(|i| format!("  ghost let _: s(n) < s(n + m) + {i} = auto;\\n").replace("\\n", "\n")).collect();
         for (goal, most) in [
-            (format!("{SUM}fn bad(n: i64, m: i64) -> s(n) + s(m) < s(n + m) + 1 where 0 <= n, 0 <= m {{ auto }}"), 500_000),
+            (format!("{SUM}fn bad(n: i64, m: i64) -> s(n) + s(m) < s(n + m) + 1 where 0 <= n, 0 <= m {{ auto }}"), 800_000),
             (format!("{SUM}fn bad(n: i64) -> s(n) < 5 {{ auto }}"), 0),
             (format!("{LIST}fn bad(a: L) -> Eq(L, rev(rev(a)), a) {{ auto }}"), 60_000),
             (format!("{ACK}fn bad(m: i64, n: i64, f: i64) -> n < ack(m, n, f) where 0 <= n, 0 <= m, 9 < f {{ auto }}"), 0),

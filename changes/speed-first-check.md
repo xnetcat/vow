@@ -1,7 +1,8 @@
 ### Speed
 
 - **The first check of a program**, with nothing in the cache, takes about half the time that it took before. An `auto` that fails on a goal with a function takes about a third of it or
-  less.
+  less. `auto` no longer looks for a proof of a goal that is false for small values, so an axiom that contradicts a computation, such as one that says `s(n) == 5`, does not prove it any more. Its proof can
+  still be written out.
 
 ### Fixed
 

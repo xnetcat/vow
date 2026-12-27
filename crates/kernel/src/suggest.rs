@@ -89,21 +89,20 @@ impl Checker<'_> {
     /// Values of the variables for which `goal` computes to something false while every fact in scope computes to something true.
     /// There are none where a fact cannot be computed: it may be what excludes them.
     pub(crate) fn false_for(&self, ctx: &Ctx, goal: &V) -> Option<Vec<(String, String)>> {
-        let s = self.in_scope(ctx, goal)?;
-        // The solver finds the values for a goal about numbers alone.
-        self.functions_in(&s.goal).first()?;
-        self.refuted(&s)
+        self.refuted(&self.in_scope(ctx, goal)?)
     }
 
     /// Whether [`Checker::false_for`] finds something soon: then nothing proves `goal`, and a search would only take its whole time.
-    /// This is done before every search, also before those that find a proof, so it may take little, and nothing of what the
-    /// notes may take.
+    /// This is done before every search, also before those that find a proof, so it may take little, and nothing of what checking and
+    /// the notes may take: `SOON_LIMIT` is for all of it, and when that is spent the goal is not said to be false.
     pub(crate) fn soon_false(&self, ctx: &Ctx, goal: &V) -> bool {
-        let Some(s) = self.in_scope(ctx, goal).filter(|s| !self.functions_in(&s.goal).is_empty()) else { return false };
+        let work = self.ev.budget.part(SOON_LIMIT);
+        let scope = Checker::with_budget(self.ev.g, false, work.clone()).in_scope(ctx, goal);
+        let Some(s) = scope.filter(|_| !work.spent()) else { return false };
         let key = s.key();
         let known = self.ev.budget.searches.refuted.borrow().get(&key).map(Option::is_some);
         known.unwrap_or_else(|| {
-            let found = self.refuted_within(&s, Budget::new(SOON_LIMIT));
+            let found = self.refuted_within(&s, work);
             let is_false = found.is_some();
             // Nothing found in so little time says nothing.
             if is_false {
@@ -348,10 +347,14 @@ impl Checker<'_> {
     }
 
     /// Whether `goal` is what the lemma that is being checked says, about its parameters, and every induction was tried for it: that
-    /// is so when it does not say itself what decreases.
+    /// is so when it does not say itself what decreases. Not if there is a fact in scope: without it the goal says more, and an
+    /// induction does not have to prove it for each smaller value.
     fn is_own_goal(&self, ctx: &Ctx, goal: &V) -> bool {
         let Some(own) = self.induction.as_ref().filter(|i| i.arity == ctx.depth() && self.rec.is_none()) else { return false };
         let Some(g) = self.ev.g.get(&own.name) else { return false };
+        if ctx.tys.iter().any(|ty| self.says(ctx.depth(), ty)) {
+            return false;
+        }
         let mut says = g.ty.clone();
         for l in 0..own.arity {
             let Val::Pi(.., rest) = &*says else { return false };
@@ -400,10 +403,11 @@ impl Checker<'_> {
     }
 
     /// `goal` with every fact in scope and the variables in them. Each fact stands as soon as its variables are there. `None` if there is a
-    /// fact that is a function, or one that is too large.
+    /// fact that is a function, or one that is too large, and for a goal about numbers alone: the solver finds the values for that.
     fn in_scope(&self, ctx: &Ctx, goal: &V) -> Option<Statement> {
         let d = ctx.depth();
         let goal = self.stated(d, goal)?;
+        self.functions_in(&goal).first()?;
         let mut all = free(&goal, d);
         for (l, ty) in ctx.tys.iter().enumerate() {
             match &**ty {
@@ -430,7 +434,16 @@ impl Checker<'_> {
     /// Whether a value of the type `ty` proves something: an equation, or a type that has one in it, or that may have no value. `false`
     /// only when it is known not to: what is overlooked here makes `auto` give up on a goal that it could prove (`soon_false`).
     fn says(&self, d: usize, ty: &V) -> bool {
-        self.says_of(d, ty, &mut Vec::new()) != Says::Nothing
+        let known = &self.ev.budget.searches.says;
+        if let Some((_, says)) = known.borrow().get(&Rc::as_ptr(ty)) {
+            return *says;
+        }
+        let says = self.says_of(d, ty, &mut Vec::new()) != Says::Nothing;
+        // Without steps the answer says nothing.
+        if !self.ev.budget.spent() {
+            known.borrow_mut().insert(Rc::as_ptr(ty), (ty.clone(), says));
+        }
+        says
     }
 
     /// `seen`: the types that were looked at, each with its arguments, and whether it is one that `ty` is a part of. After many, a type
