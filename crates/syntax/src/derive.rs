@@ -1236,7 +1236,10 @@ impl<'a> Gen<'a> {
     fn eq(&mut self, ctors: &[Ctor]) -> String {
         let out = self.header("eq", &self.first(), "Bool");
         // As the operator for a refinement compares: a law about it holds for this function too, wherever it stands.
-        if let (true, [c]) = (self.refines, ctors) {
+        // The operator goes by the constructor, so a refinement that is written in full (`vow expand`) has the same one.
+        let refines =
+            |c: &Ctor| matches!(c.fields.as_slice(), [v, h] if c.name == REFINED && v.name == REFINED_VALUE && !v.ghost && h.ghost);
+        if let Some(c) = ctors.first().filter(|c| ctors.len() == 1 && refines(c)) {
             let values = ["a", "b"].map(|x| format!("{}.{REFINED_VALUE}", self.var(x)));
             let names = self.names(c, "a");
             let same = self.apply(Op::Eq, &c.fields[0], c.fields[0].ty, &names, &values).map(|p| p.text).unwrap_or_default();
