@@ -594,7 +594,7 @@ proc client.part_end(ref s: Str, i: i64) -> i64 {
 // Where the host and the port of an address end; without them where the path begins.
 proc client.after_host(ref s: Str) -> i64 {
   let first = client.part_end(s, 0);
-  let at = option.or(text.find_byte_in(s, ':', 0, first), -1) + 1;
+  let at = option.or(text.find_byte_until(s, ':', 0, first), -1) + 1;
   if text.matches_at(s, "//", at) { client.part_end(s, at + 2) } else { at }
 }
 
