@@ -108,6 +108,7 @@ pub(crate) enum Link {
 pub(crate) struct Function<'s> {
     pub is_proc: bool,
     pub export: bool,
+    pub compile: bool,
     /// The conditions of `where` are the last.
     pub params: Vec<Param<'s>>,
     pub ret: Option<Expr<'s>>,
@@ -594,7 +595,7 @@ impl<'s> Reader<'s> {
                     },
                 };
             let bench = self.is_word("bench") && matches!(self.toks.get(self.at + 1).map(|t| &t.tok), Some(Tok::Text(_)));
-            if depth == 0 && end && (bench || matches!(self.peek(), Tok::Word(w) if FIRST.contains(w))) {
+            if depth == 0 && end && (bench || self.at_compile() || matches!(self.peek(), Tok::Word(w) if FIRST.contains(w))) {
                 return;
             }
             match self.peek() {
@@ -608,6 +609,11 @@ impl<'s> Reader<'s> {
 
     // ----- declarations -------------------------------------------------------------
 
+    /// Before `compile fn`. Alone the word is a name.
+    fn at_compile(&self) -> bool {
+        self.is_word("compile") && matches!(self.toks.get(self.at + 1).map(|t| &t.tok), Some(Tok::Word("fn")))
+    }
+
     fn declaration(&mut self) -> R<Option<Statement<'s>>> {
         let from = self.at;
         self.name.clear();
@@ -618,11 +624,13 @@ impl<'s> Reader<'s> {
             return Ok(None);
         }
         let export = self.word("export");
+        let compile = !export && self.at_compile();
+        self.at += usize::from(compile);
         let word = self.identifier()?;
         let (name, says) = match word {
             "fn" | "proc" => {
                 let name = self.named()?;
-                let f = self.function(word == "proc", export)?;
+                let f = Function { compile, ..self.function(word == "proc", export)? };
                 let span = self.span(from);
                 self.skip_body()?;
                 return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives(), group: None }));
@@ -635,6 +643,7 @@ impl<'s> Reader<'s> {
                 let f = Function {
                     is_proc: true,
                     export,
+                    compile: false,
                     params: Vec::new(),
                     ret,
                     lends: None,
@@ -827,7 +836,7 @@ impl<'s> Reader<'s> {
                 decreases = Some(self.expr()?);
             }
         }
-        Ok(Function { is_proc, export, params, ret, lends, needs, decreases, ends, link: Link::Body })
+        Ok(Function { is_proc, export, compile: false, params, ret, lends, needs, decreases, ends, link: Link::Body })
     }
 
     /// `where lo: a, b`: ghost parameters.

@@ -1,0 +1,7 @@
+// expect: E3072
+// `twice` wraps around, and `twice.fast` would end the program for a large number.
+fn twice(n: i64) -> i64 { 2 *% n }
+fn twice.fast(n: i64) -> i64 { n + n }
+compile fn twice.fast_is(n: i64) -> Eq(i64, twice(n), twice.fast(n)) { auto }
+
+proc main() -> i64 { twice(3) }

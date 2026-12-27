@@ -278,7 +278,7 @@ pub(crate) fn mult_prefix(m: Mult) -> &'static str {
 }
 
 /// `x` for `x.self`, the value in a refinement: a program writes it that way, too.
-fn unrefined(t: &Term) -> Option<&Term> {
+pub(crate) fn unrefined(t: &Term) -> Option<&Term> {
     let Term::Match { arms, .. } = t else { return None };
     let (scrut, field) = field_access(t)?;
     (&**field == REFINED_VALUE && arms.first().is_some_and(|a| &*a.ctor == REFINED)).then_some(scrut)

@@ -130,7 +130,7 @@ impl Is {
             Decl::Extern(e) if matches!(e.link, Link::C(_)) => Is::OfC,
             Decl::Extern(_) => Is::Builtin,
             Decl::TypeConst(_) => Is::Opaque,
-            _ if d.fns().any(|f| f.export) => Is::Export,
+            _ if d.fns().any(|f| f.export || f.compile) => Is::Export,
             _ => Is::Other,
         }
     }

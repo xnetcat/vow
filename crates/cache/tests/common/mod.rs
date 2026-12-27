@@ -237,6 +237,7 @@ pub fn probes(env: &Env, names: &[Name]) -> Vec<Decl> {
                 params: Vec::new(),
                 ret: ty.clone(),
                 body,
+                compile: false,
                 export: false,
                 constant: false,
                 member: None,

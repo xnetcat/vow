@@ -296,7 +296,7 @@ impl Runner {
             Some((path, text)) => place_in(path, text, at),
             None => self.file(at.file).map_or_else(|| "vow".into(), |f| place_in(&f.path, &f.text, at)),
         };
-        let program = vow_lower::lower_test(vow_lower::Given { env: &env, own: None, at: Some(&place) }, START, 0, 1)
+        let program = vow_lower::lower_test(vow_lower::Given { env: &env, own: None, packages: None, at: Some(&place) }, START, 0, 1)
             .map_err(|ds| cannot(ds.iter().take(1).map(|d| format!("{}: {}", d.code, d.message)).collect()))?;
         ValidProgram::new(program).map_err(|e| cannot(vec![e.message]))
     }

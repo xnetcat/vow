@@ -93,6 +93,11 @@ pub struct Loaded {
 }
 
 impl LoadedFile {
+    /// `""` for a file of a program that is no package.
+    pub fn package_name(&self) -> &str {
+        self.package.as_ref().map_or("", |p| &p.name)
+    }
+
     /// What `+`, `-` and `*` do in it when a result may not be an `i64`.
     pub fn overflow(&self) -> Overflow {
         match &self.package {
@@ -107,6 +112,12 @@ impl Loaded {
     /// Whether the program was loaded to show itself in a window ([`load_window`]).
     pub fn is_window(&self) -> bool {
         self.files.iter().any(|f| f.library && f.path == WINDOW_FILE)
+    }
+
+    /// Which package each file is of, for the rules about the whole program.
+    pub fn packages(&self) -> vow_lower::Packages {
+        let own = (self.first_file..).zip(&self.files).filter(|(_, f)| !f.library);
+        own.map(|(n, f)| (n, f.package_name().to_string())).collect()
     }
 
     pub fn file(&self, number: u32) -> Option<&LoadedFile> {

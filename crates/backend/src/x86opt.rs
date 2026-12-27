@@ -1822,7 +1822,7 @@ impl Gen<'_> {
                     }
                     Elem::Pair => sse(&mut self.a, 0, false, 0x10, d, m), // movups
                     Elem::Quad => vex(&mut self.a, true, false, Form(0, 1, 0x10), d, 0, m),
-                    Elem::U8 | Elem::Word => unreachable!("an `Inst::Load`"),
+                    Elem::U8 | Elem::Word | Elem::Length => unreachable!("an `Inst::Load`"),
                 }
             }
             Inst::StoreAs { elem, addr, val } => {
@@ -1852,7 +1852,7 @@ impl Gen<'_> {
                         sse(&mut self.a, SD, false, 0x5A, FTEMP, Rm::R(in_reg(s))); // cvtsd2ss
                         sse(&mut self.a, SS, false, 0x11, FTEMP, m); // movss
                     }
-                    (Elem::U8 | Elem::Word, _) => unreachable!("an `Inst::Store`"),
+                    (Elem::U8 | Elem::Word | Elem::Length, _) => unreachable!("an `Inst::Store`"),
                 }
             }
             // A `mov` of an aligned word is whole, and in order with the others.

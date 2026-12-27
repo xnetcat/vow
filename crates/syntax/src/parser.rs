@@ -87,6 +87,7 @@ const LAW: &str = "law";
 const ENDS: &str = "ends";
 const BY: &str = "by";
 const FOREVER: &str = "forever";
+const COMPILE: &str = "compile";
 
 /// `let pattern = value else { others };`.
 struct LetPattern {
@@ -273,7 +274,7 @@ pub fn parse_noting(toks: &[Token], diags: &mut Vec<Diag>) -> (Vec<Item>, Vec<Pa
                 p.pos = start + 1;
                 p.recover_import();
             }
-        } else if is_decl_start(p.cur()) || p.at_named() || p.at_bench() || p.at_const() {
+        } else if is_decl_start(p.cur()) || p.at_named() || p.at_bench() || p.at_const() || p.at_compile() {
             match p.whole_decl() {
                 Ok(d) => items.push(Item::Decl(Box::new(d))),
                 Err(header) => items.push(Item::Failed(header)),
@@ -345,6 +346,7 @@ impl<'a> Parser<'a> {
             && !self.at_named()
             && !self.at_bench()
             && !self.at_const()
+            && !self.at_compile()
         {
             let semi = self.at(&Tok::Semi);
             self.bump();
@@ -465,7 +467,11 @@ impl<'a> Parser<'a> {
         let mut open = 0usize;
         while !self.at(&Tok::Eof) {
             match self.cur() {
-                Tok::Ident(_) if self.at_group() || self.at_named() || self.at_bench() || (open == 0 && self.at_const()) => return,
+                Tok::Ident(_)
+                    if self.at_group() || self.at_named() || self.at_bench() || (open == 0 && (self.at_const() || self.at_compile())) =>
+                {
+                    return
+                }
                 Tok::LBrace => {
                     open += 1;
                     self.pos += 1;
@@ -498,6 +504,11 @@ impl<'a> Parser<'a> {
     /// Whether `bench "name"` starts here. Elsewhere `bench` is a name, which no text follows.
     fn at_bench(&self) -> bool {
         self.at_word("bench") && matches!(self.peek(1), Tok::Str(_))
+    }
+
+    /// Whether `compile fn` starts here. Elsewhere `compile` is a name, which no `fn` follows.
+    fn at_compile(&self) -> bool {
+        self.at_word(COMPILE) && *self.peek(1) == Tok::Fn
     }
 
     /// Whether `const NAME :` starts here. Elsewhere `const` is a name.
@@ -550,6 +561,7 @@ impl<'a> Parser<'a> {
             let keyword = match (&self.tok_at(start).tok, &self.tok_at(start + 1).tok) {
                 (Tok::Extern, Tok::Str(_)) => start + 2,
                 (Tok::Export | Tok::Extern | Tok::Builtin, _) => start + 1,
+                (Tok::Ident(w), Tok::Fn) if w == COMPILE => start + 1,
                 _ => start,
             };
             let there = keyword > start && matches!(self.tok_at(keyword).tok, Tok::Fn | Tok::Proc | Tok::Type);
@@ -561,7 +573,7 @@ impl<'a> Parser<'a> {
 
     /// Steps over the rest of an interface or an instance: its members start like declarations.
     fn over_members(&mut self) {
-        let next = |p: &Self| is_decl_start(p.cur()) || p.at_named() || p.at_bench() || p.at_const() || p.at_group();
+        let next = |p: &Self| is_decl_start(p.cur()) || p.at_named() || p.at_bench() || p.at_const() || p.at_compile() || p.at_group();
         while !matches!(self.cur(), Tok::Eof | Tok::LBrace) && !next(self) {
             self.bump();
         }
@@ -670,6 +682,14 @@ impl<'a> Parser<'a> {
             _ if self.at_named() => self.instance_decl(),
             _ if self.at_bench() => self.bench_decl(),
             _ if self.at_const() => self.const_decl(),
+            _ if self.at_compile() => {
+                let start = self.bump();
+                let mut d = self.fn_decl(start, false)?;
+                if let Decl::Fn { compile, .. } = &mut d {
+                    *compile = true;
+                }
+                Ok(d)
+            }
             _ => self.fail("a declaration"),
         }
     }
@@ -1277,7 +1297,21 @@ impl<'a> Parser<'a> {
         }
         self.exit = main;
         let body = self.block()?;
-        Ok(Decl::Fn { kind, name, params, ret, lends, decreases, ends, body, export, needs, constant: false, span: self.since(start) })
+        Ok(Decl::Fn {
+            kind,
+            name,
+            params,
+            ret,
+            lends,
+            decreases,
+            ends,
+            body,
+            export,
+            compile: false,
+            needs,
+            constant: false,
+            span: self.since(start),
+        })
     }
 
     /// `"const" path ":" expr "=" (expr | list) ";"`, `list = "[" (expr ",")* "]"`, at `const`.
@@ -1307,6 +1341,7 @@ impl<'a> Parser<'a> {
             ends: Ends::Unsaid,
             body,
             export: false,
+            compile: false,
             needs: Vec::new(),
             constant: true,
             span,
@@ -1400,6 +1435,7 @@ impl<'a> Parser<'a> {
             ends: Ends::Unsaid,
             body,
             export: false,
+            compile: false,
             needs: Vec::new(),
             constant: false,
             span: self.since(start),

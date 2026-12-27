@@ -1,0 +1,6 @@
+// expect: E3071
+// `std.abs` belongs to the library, and this file must not change what others get from it.
+fn abs(a: i64) -> i64 { if 0 <= a { a } else { 0 -% a } }
+compile fn abs_is(a: i64) -> Eq(i64, std.abs(a), abs(a)) { auto }
+
+proc main() -> i64 { std.abs(-3) }

@@ -4,15 +4,15 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 11,999 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,606 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 12,071 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,607 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 9,574 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 9,643 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,563 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 5,933 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,584 lines | read or write anywhere, in a program that calls C or in a library |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,586 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 474 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 
@@ -36,12 +36,21 @@ Also trusted:
   checks, so a mistake there can corrupt memory.
 - Not the allocation of registers for x86-64 and ARM64, on Linux, macOS and Windows alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
   value is not where it is needed, a call destroys a register that is still in use, a jump goes elsewhere, also by a table, a load or store uses another address or fills the register in another way, a comparison of
-  64-bit integers asks something else, or a word of the runtime is read from another place, or the kind of step that an instruction is for, such as a multiplication, is not in its code.
+  64-bit integers asks something else, a word of the runtime is read from another place, or the kind of step that an instruction is for, such as a multiplication, is not in its code.
 - What that check does not compare. An instruction that takes its operands in the wrong order passes, `b - a` for `a - b`, and so do a wrong amount of a shift that is part of another
   instruction, any comparison of floats, and another order of lanes of 32 bits or fewer in a vector. So does code that does the same kind of step twice and leaves out one of them, or has one too many
   ([the whole list](internals/validate.md#what-it-does-not-check)), and the value of an integer with fewer than 64 bits that
   is stored. It believes the program that a `match` without a last arm gets no other number, and it takes any end of the program as that of a bounds check. It does not check that an address is
   in bounds, what vector loops do with memory, the runtime, nor the passes before the allocation. Tests alone stand behind all of these.
+- That no vector, string or `Bytes` has more than 2^40 elements. The allocator gives no block above 2^40 bytes, and each element takes one or more. The laws of
+  the library do not say it: `vec.push_is` allows a length up to the largest `i64`. The code generators use it to tell which sums of lengths fit. The interpreter in the tests looks at each length
+  that is read.
+- That a sum has no test where the intervals say that it fits (`crates/backend/src/range.rs`), and that a loop has none behind the test that puts its first
+  numbers below a power of two (`range/room.rs`). A mistake there gives a wrong number, or an index that was proved for another one. `crates/backend/tests/room.rs` compares
+  such loops with the interpreter, with numbers that start at the edge.
+- Which function runs instead of which, after `compile fn` ([Language](LANGUAGE.md#515-a-function-that-runs-as-another)): both checkers accept the proof and compare
+  the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so
+  no checker says whether `g` can end a program where `f` does not. The lowering does (`E3072`), and it lets nobody replace a function of another package (`E3071`).
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,700 lines that do there what the kernel does on Linux.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the

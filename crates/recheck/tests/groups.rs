@@ -85,6 +85,7 @@ fn proc_of(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> FnDec
         ret,
         body,
         export: false,
+        compile: false,
         constant: false,
         member: None,
         decreases: None,

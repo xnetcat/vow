@@ -191,7 +191,7 @@ pub const FIT_TRIES: i64 = 8;
 /// The memory grows by at least this many bytes at a time.
 pub const GROW_MIN: i64 = 1 << 20;
 /// The largest block: anything bigger is out of memory on every target.
-pub const MAX_REQUEST: i64 = 1 << 40;
+pub const MAX_REQUEST: i64 = vow_ir::MAX_LEN;
 /// The offset of the bytes in a string block.
 pub const STR_BYTES: i64 = 16;
 /// `Array.new` tests whether an element is all zero if it has at most this many words.

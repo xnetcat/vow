@@ -596,7 +596,12 @@ where
             Says::Constant { ty, value } => return self.constant(f, ty, value),
             _ => return Err("the kind of the declaration".into()),
         };
-        if f.constant || w.is_proc != (f.kind == FnKind::Proc) || w.export != f.export || w.link != read::Link::Body {
+        if f.constant
+            || w.is_proc != (f.kind == FnKind::Proc)
+            || w.export != f.export
+            || w.compile != f.compile
+            || w.link != read::Link::Body
+        {
             return Err("the kind of the declaration".into());
         }
         let started = w.export || s.name == "main" || (s.name.starts_with("test.") && w.params.is_empty());
@@ -623,7 +628,7 @@ where
 
     /// Its value is compared, too, because proofs know it.
     fn constant(&mut self, f: &FnDecl, ty: &'p Expr<'s>, value: &'p Value<'s>) -> Said {
-        if !f.constant || f.kind != FnKind::Total || f.export || !f.params.is_empty() {
+        if !f.constant || f.kind != FnKind::Total || f.export || f.compile || !f.params.is_empty() {
             return Err("the kind of the declaration".into());
         }
         if !self.same(ty, &f.ret) {

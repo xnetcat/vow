@@ -174,7 +174,11 @@ fn it_finds_mistakes_of_the_compiler() {
 fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
     use vow_backend::faults::Fault;
     use vow_backend::Target::{Arm64Linux, X86_64Windows};
-    let programs: Vec<_> = examples().into_iter().step_by(3).collect();
+    // Every third example is enough for most kinds. The others are for a kind that has few places in those, so that the
+    // numbers below do not depend on which examples there are.
+    let all = examples();
+    let first = all.len().div_ceil(3);
+    let programs: Vec<_> = (0..3).flat_map(|k| all.iter().skip(k).step_by(3).cloned()).collect();
     let kinds = [
         Fault::Nothing,
         Fault::Operand,
@@ -201,7 +205,7 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
             _ => true,
         })
         .collect();
-    finds(&programs, 3, &all, 15);
+    finds(&programs, first, 3, &all, 20);
 }
 
 /// The last step is missing, and the ones before it have read all operands: the bit count, the multiplication of a number
@@ -235,8 +239,8 @@ proc main() {
     let path = dir.path("last.vow");
     std::fs::write(&path, LAST).expect("write");
     // ARM64 does the most of this in one step: only the bit count takes two.
-    finds(std::slice::from_ref(&path), 12, &[(Fault::Last, Arm64Linux)], 2);
-    finds(&[path], 12, &[X86_64Linux, X86_64Windows].map(|t| (Fault::Last, t)), 5);
+    finds(std::slice::from_ref(&path), 1, 12, &[(Fault::Last, Arm64Linux)], 2);
+    finds(&[path], 1, 12, &[X86_64Linux, X86_64Windows].map(|t| (Fault::Last, t)), 5);
 }
 
 /// The jump to the code for processors with AVX2: the wrong way round, or not there.
@@ -247,18 +251,21 @@ fn it_finds_code_that_runs_on_the_wrong_processor() {
     use vow_backend::Target::{X86_64Linux, X86_64Windows};
     let programs = ["mandelbrot/mandelbrot.simd.vow", "nbody/nbody.simd.vow"].map(|p| root().join("bench/apps").join(p));
     let all = [Fault::Unable, Fault::Unasked].iter().flat_map(|f| [(*f, X86_64Linux), (*f, X86_64Windows)]);
-    finds(&programs, 5, &all.collect::<Vec<_>>(), 2);
+    finds(&programs, 2, 5, &all.collect::<Vec<_>>(), 2);
 }
 
-/// Makes one mistake at up to `places` places of each program, for each kind and target of `all`. There have to be `least` of a
-/// kind that change the code, and nearly all of these are refused.
+/// Makes one mistake at up to `most` places of each program, for each kind and target of `all`. There have to be `least` of a
+/// kind that change the code, and nearly all of these are refused. The programs behind the `first` ones are for kinds that have fewer.
 #[cfg(debug_assertions)]
-fn finds(programs: &[PathBuf], most: usize, all: &[(vow_backend::faults::Fault, vow_backend::Target)], least: usize) {
+fn finds(programs: &[PathBuf], first: usize, most: usize, all: &[(vow_backend::faults::Fault, vow_backend::Target)], least: usize) {
     use vow_backend::faults::{with, Fault};
     let lowered = in_parallel(programs, |path| lowered(path));
     let counts = in_parallel(all, |(fault, target)| {
         let (mut made, mut found) = (0, 0);
-        for (path, program) in programs.iter().zip(&lowered) {
+        for (k, (path, program)) in programs.iter().zip(&lowered).enumerate() {
+            if k >= first && made >= least {
+                break;
+            }
             let build = |at, validate| {
                 let options = vow_backend::Options {
                     validate,
@@ -355,7 +362,7 @@ proc main() {
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Windows)]);
     // Without the optimiser the code for x86-64 is not compared.
     let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Side, X86_64Windows)).collect();
-    finds(&[path, root().join("examples/links.vow")], 12, &all, 10);
+    finds(&[path, root().join("examples/links.vow")], 2, 12, &all, 10);
 }
 
 #[test]

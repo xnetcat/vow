@@ -174,12 +174,12 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
             }
         }
         (Elem::F32, _) => Mem::S,
-        (Elem::Word, Class::Int) => Mem::X,
+        (Elem::Word | Elem::Length, Class::Int) => Mem::X,
         (Elem::Word, Class::Float) => Mem::D,
         // At any address: this needs no multiple of 16.
         (Elem::Pair, _) => Mem::Q,
         (Elem::Quad, _) => unreachable!("`simd::lanewise::lower` makes halves"),
-        (Elem::Word, Class::Pair | Class::Quad) => unreachable!("one number"),
+        (Elem::Word, Class::Pair | Class::Quad) | (Elem::Length, _) => unreachable!("one number, and a length is an integer"),
     }
 }
 
