@@ -104,13 +104,15 @@ fn zip.dos(seconds: i64) -> i64 {
 
 // ----- The directory -----
 
-// `method`: 0 stored, 8 deflate. `packed`: how many bytes it takes; `at`: where it begins in the file.
+// `method`: 0 stored, 8 deflate. `packed`: how many bytes it takes; `at`: where it begins in the file. `raw`: its name for programs that do
+// not know the field with the name in UTF-8, if that is another one than `e.name`, or "".
 type zip.Entry : Own {
-  entry(e: archive.Entry, method: i64, flags: i64, crc: i64, packed: i64, at: i64),
+  entry(e: archive.Entry, method: i64, flags: i64, crc: i64, packed: i64, at: i64, raw: Str),
 }
 
 fn zip.free_entry(x: zip.Entry) -> Unit {
-  let entry(e, _, _, _, _, _) = x;
+  let entry(e, _, _, _, _, _, raw) = x;
+  let _ = Str.drop(raw);
   archive.free(e)
 }
 
@@ -220,44 +222,45 @@ fn zip.extra(ref s: Str, i: i64, end: i64, x: zip.Extra) -> zip.Extra
 }
 
 // The name in the field 0x7075 of the extra fields `s[i .. end]`, which programs write that have no other way to say it in UTF-8, or "". It
-// counts for the `n` bytes from `at` on, the name in front of the fields, whose checksum it has.
-fn zip.path_field(ref s: Str, i: i64, end: i64, at: i64, n: i64) -> Str
-  where 0 <= i decreases end - i {
+// counts for the name in front of the fields that has the checksum `sum`.
+fn zip.path_field(ref s: Str, i: i64, end: i64, sum: i64) -> Str where 0 <= i decreases end - i {
   if end <= Str.len(s) && i + 4 < end && i < end {
     let k = i64.and(zip.number(s, i + 2, 2), 65535);
     let j = i + 4;
     if end - j < k {
       ""
     } else if zip.number(s, i, 2) == 0x7075 && 5 < k && text.byte_at(s, j) == 1
-      && zip.number(s, j + 1, 4) == checksum.crc32_more(0, s, at, at + n) {
+      && zip.number(s, j + 1, 4) == sum {
       text.slice(s, j + 5, j + k)
     } else {
-      zip.path_field(s, j + k, end, at, n)
+      zip.path_field(s, j + k, end, sum)
     }
   } else {
     ""
   }
 }
 
-// The name of `n` bytes from `i` on, behind which are `nx` bytes of extra fields, as other programs have it; "" if there are two of them.
-fn zip.full_name(ref s: Str, i: i64, n: i64, nx: i64, flags: i64) -> Str {
+// `raw` as in `zip.Entry`.
+type zip.Names : Own { names(name: Str, raw: Str) }
+
+// The name of `n` bytes from `i` on, behind which are `nx` bytes of extra fields, as other programs have it; "" if both are in UTF-8 and differ.
+fn zip.full_name(ref s: Str, i: i64, n: i64, nx: i64, flags: i64) -> zip.Names {
   let name = zip.name(s, i, n, flags);
   if nx < 10 {
-    name
+    zip.Names.names(name, "")
   } else {
-    let path = zip.path_field(s, if 0 <= i + n { i + n } else { 0 }, i + n + nx, i, n);
-    if Str.len(path) == 0 {
+    // Once for all fields: there can be thousands of them behind a long name.
+    let sum = checksum.crc32_more(0, s, i, i + n);
+    let path = zip.path_field(s, if 0 <= i + n { i + n } else { 0 }, i + n + nx, sum);
+    if Str.len(path) == 0 || Str.eq(path, name) {
       let _ = Str.drop(path);
-      name
+      zip.Names.names(name, "")
+    } else if i64.and(flags, 2048) == 0 {
+      zip.Names.names(path, name)
     } else {
-      let one = i64.and(flags, 2048) == 0 || Str.eq(path, name);
+      let _ = Str.drop(path);
       let _ = Str.drop(name);
-      if one {
-        path
-      } else {
-        let _ = Str.drop(path);
-        ""
-      }
+      zip.Names.names("", "")
     }
   }
 }
@@ -287,7 +290,7 @@ fn zip.entries(
         zip.seconds(zip.number(s, i + 14, 2), zip.number(s, i + 12, 2))
       ),
     );
-    let name = zip.full_name(s, i + 46, n, nx, flags);
+    let names(name, raw) = zip.full_name(s, i + 46, n, nx, flags);
     let named = n == 0 || 0 < Str.len(name);
     // The higher half has what Unix says of a file, if the entry was made there or on a Mac.
     let system = text.byte_at(s, i + 5);
@@ -314,7 +317,7 @@ fn zip.entries(
       v,
       zip.Entry.entry(
         archive.Entry.entry(name, kind, size, mode, modified, ""), zip.number(s, i + 10, 2), flags,
-        zip.number(s, i + 16, 4), packed, place
+        zip.number(s, i + 16, 4), packed, place, raw
       ),
     );
     if !named {
@@ -519,12 +522,13 @@ proc zip.data_of(ref a: zip.Archive, ref x: zip.Entry) -> zip.Data {
           Str.drop(s);
           continue(30 + k + nx)
         } else {
-          let name = zip.full_name(s, 30, k, nx, x.flags);
+          let names(name, raw) = zip.full_name(s, 30, k, nx, x.flags);
           let i = 30 + k;
-          let same = zip.number(s, 0, 4) == 0x04034b50 && Str.eq(name, x.e.name) && 0 <= i
-            && zip.same(s, i, i + nx, x);
+          let same = zip.number(s, 0, 4) == 0x04034b50 && Str.eq(name, x.e.name)
+            && Str.eq(raw, x.raw) && 0 <= i && zip.same(s, i, i + nx, x);
           let at = x.at + i + nx;
           Str.drop(name);
+          Str.drop(raw);
           Str.drop(s);
           break(
             if !same || a.end - at < x.packed {

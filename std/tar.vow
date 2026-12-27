@@ -434,9 +434,10 @@ fn tar.in_more(r: tar.Reader) -> tar.Turned {
   if Str.len(input) - i < left + pad {
     tar.lacks(tar.Reader.reader(input, i, ended, phase, left, pad, m))
   } else {
-    // Of two headers some programs believe the first and some the last.
-    let name = Str.clone(m.name);
-    let target = Str.clone(m.target);
+    // Of two headers some programs believe the first and some the last. Only what this one can change is kept to be compared: a name can have a
+    // million bytes, and thousands of headers may follow it.
+    let name = if phase == 3 || phase == 4 { Str.clone(m.name) } else { "" };
+    let target = if phase == 3 || phase == 5 { Str.clone(m.target) } else { "" };
     let twice = phase == 3 && m.about == 3;
     let told(m, why) = if phase == 3 {
       tar.records(input, i, i + left, m, false)
