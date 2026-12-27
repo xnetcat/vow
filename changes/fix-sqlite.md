@@ -14,6 +14,7 @@
   table, `strict strict`, names like `if`, `left`, `cast` and `nothing` where they are none, `default abs(1)` without brackets, expressions in `primary key` and `unique`, `rowid` and `t.a` in an index, `decimal(x)`, a
   foreign key of one column to two, more than 2,000 columns in a table, a key or an index, and more than 500 selects joined by `union`. `alter table` reads what it wrote as a new `create table` before it is done. Files
   that have one of these are still read, and `drop index` now drops an index that cannot be read. `default abc` is the text `abc`, `t window` and `t 'x'` name a table, and `constraint c` may stand alone, as in the C library.
+- SQLite: a table that is looked up by `in (..)` is gone through in the order of the values, as in the C library, and not in that of the list. An `update` with a subquery about the same table can see the difference.
 - SQLite: `alter table .. rename` finds a name in single quotes, as in `references t('a')` or `on 't'(a)`. It stayed the old one, so that a foreign key was about a column that is not there.
 - SQLite: the functions of dates give what the C library gives. `date('2023-02-30')` was null and is `2023-03-02`; the modifier `utc` did nothing; `localtime`, `%k`, `%l` and years before 0 were null;
   `subsec` was ignored; `unixepoch` took any text. `localtime` and `utc` use the zone of `TZ` or `/etc/localtime`, and an error says so when it cannot be read. An index or a check with them is refused, as one with `now` is.
