@@ -10,6 +10,10 @@
 //! | a linear type `T` | a resource `t`, given away | the number of a handle, exchanged for the address of the value |
 //! | `ref T` | `borrow<t>` | the address |
 //!
+//! Each resource has a destructor, `[dtor]t`, which frees the value that a host drops. The canonical ABI calls it for every handle of
+//! the kind `own` that ends, also for one that the component ends itself because an export takes the value. That one is not to be
+//! freed again, so a word in memory is 1 while such a handle ends, and then the destructor does nothing.
+//!
 //! The host writes a string into memory that `cabi_realloc` gives it, and that is the inside of a `Str`, so nothing is
 //! copied. Without resources the functions belong to the world itself, and with them to an interface, as only
 //! that can have types.
@@ -60,6 +64,30 @@ impl World {
     }
 }
 
+/// A type whose values the host of a component owns.
+pub struct Resource {
+    /// As a program writes it.
+    pub name: String,
+    pub ty: TermRef,
+    /// The first export with it.
+    pub at: Span,
+}
+
+/// The types that are resources in the component of a checked program, in the order of [`World::resources`].
+pub fn resources(env: &Env) -> Vec<Resource> {
+    on_big_stack(|| {
+        let mut l = Lowerer::new(env);
+        let mut out: Vec<Resource> = Vec::new();
+        for f in l.export_decls() {
+            if l.export_sig(&f).is_ok() {
+                let new = l.interface.types.iter().zip(&l.handle_terms).skip(out.len());
+                out.extend(new.map(|(name, ty)| Resource { name: name.clone(), ty: ty.clone(), at: f.span }).collect::<Vec<_>>());
+            }
+        }
+        out
+    })
+}
+
 /// Where random numbers come from: the interface and its function.
 pub const RANDOM: (&str, &str) = ("wasi:random/random@0.2.0", "get-random-u64");
 
@@ -90,6 +118,27 @@ pub fn kebab(name: &str) -> String {
 }
 
 impl Lowerer<'_> {
+    /// Instantiates the functions that free the values of the resources. `drops`: their declarations.
+    pub(crate) fn destructors(&mut self, drops: &[Name]) {
+        for (i, name) in drops.iter().enumerate() {
+            match self.destructor(i, name) {
+                Ok(func) => self.destructors.push(func),
+                Err(d) => self.push_diag(d),
+            }
+        }
+    }
+
+    fn destructor(&mut self, resource: usize, name: &Name) -> LResult<FuncId> {
+        let Some(Decl::Fn(f)) = self.env.decl(name).cloned() else {
+            return Err(internal(Span::NONE, format!("no function `{name}` frees a resource")));
+        };
+        let sig = self.export_sig(&f)?;
+        if sig.params != [(HostType::Handle(resource), false)] || sig.ret != HostType::Unit {
+            return Err(internal(f.span, format!("`{name}` does not free the resource {resource}")));
+        }
+        self.export_entry(&f, &sig, false)
+    }
+
     /// Puts the functions of a component in the place of the exports, once everything is lowered. Says what of the program
     /// a component cannot have, if there is anything.
     pub(crate) fn component(&mut self, name: &str) -> Result<World, String> {
@@ -105,10 +154,19 @@ impl Lowerer<'_> {
             );
         }
         self.exports.clear();
+        if self.destructors.len() != world.resources.len() {
+            return Err("a resource has no destructor (a mistake in vow)".into());
+        }
         let strings = made.iter().any(|(e, _)| e.ret == HostType::Str || e.params.iter().any(|(t, _)| *t == HostType::Str));
         // Where a result of two numbers is given back.
         let area = if strings { self.fns.static_block(&[0; 8]) } else { 0 };
+        let takes = made.iter().any(|(e, _)| e.params.iter().any(|(t, borrowed)| matches!(t, HostType::Handle(_)) && !borrowed));
+        let taking = takes.then(|| self.fns.static_block(&[0; 8]));
         let place = world.path().map_or(String::new(), |p| p + "#");
+        for (name, free) in world.resources.iter().zip(self.destructors.clone()) {
+            let func = self.canonical_destructor(name, free, taking);
+            self.exports.push(Export { name: canonical("4", "", &format!("{place}{}", destructor_of(name))), func });
+        }
         for (sig, func) in &made {
             let f = WitFunc {
                 conditions: sig.conditions.iter().map(|c| c.text.clone()).collect(),
@@ -116,7 +174,7 @@ impl Lowerer<'_> {
                 params: sig.params.iter().zip(&sig.names).map(|((t, borrowed), n)| (kebab(n), wit(t, *borrowed))).collect(),
                 ret: (sig.ret != HostType::Unit).then(|| wit(&sig.ret, false)),
             };
-            self.canonical_export(&f, &world, &place, *func, area)?;
+            self.canonical_export(&f, &world, &place, *func, (area, taking))?;
             world.functions.push(f);
         }
         if made.iter().any(|(e, _)| e.params.iter().any(|(t, _)| *t == HostType::Str)) {
@@ -162,7 +220,29 @@ impl Lowerer<'_> {
         ImportId(at as u32)
     }
 
-    fn canonical_export(&mut self, f: &WitFunc, world: &World, place: &str, target: FuncId, area: i64) -> Result<(), String> {
+    /// What the host calls when a handle of the resource `name` ends, with the value: `free`, unless the word at `taking` says that an
+    /// export has the value.
+    fn canonical_destructor(&mut self, name: &str, free: FuncId, taking: Option<i64>) -> FuncId {
+        let steps = Steps::new(&[Ty::I64]);
+        let free = call(free, vec![steps.p(0)]);
+        let body = match taking {
+            Some(at) => if_(eq(load(int(at)), int(0)), free, Expr::Unit, Ty::Unit),
+            None => free,
+        };
+        let id = self.fns.reserve();
+        self.fns.define(id, steps.fb.finish(&format!("component {}", destructor_of(name)), Ty::Unit, body));
+        id
+    }
+
+    /// `area`: where a result of two numbers is given back. `taking`: the word that is 1 while a handle ends whose value the program has.
+    fn canonical_export(
+        &mut self,
+        f: &WitFunc,
+        world: &World,
+        place: &str,
+        target: FuncId,
+        (area, taking): (i64, Option<i64>),
+    ) -> Result<(), String> {
         let (mut types, mut kinds) = (Vec::new(), String::new());
         for (_, t) in &f.params {
             match t {
@@ -196,12 +276,15 @@ impl Lowerer<'_> {
                         s
                     }
                     Wit::Own(r) => {
-                        // The program has the value from now on, and the handle ends.
+                        // The program has the value from now on. The handle ends, which calls the destructor before it returns.
                         let name = &world.resources[*r];
                         let rep = self.canonical_import(&module, &format!("[resource-rep]{name}"), "4", "4");
                         let drop = self.canonical_import(&module, &format!("[resource-drop]{name}"), "4", "");
                         let value = b.set(Expr::CallImport { import: rep, args: vec![given.clone()] });
+                        let mark = |n: i64| taking.map_or(Expr::Unit, |at| store(int(at), int(n)));
+                        b.run(mark(1));
                         b.run(Expr::CallImport { import: drop, args: vec![given] });
+                        b.run(mark(0));
                         value
                     }
                 });
@@ -360,7 +443,8 @@ impl Lowerer<'_> {
         }
         world.random = secret.is_some();
         match uses {
-            Some(()) => Err("its exports reach the outside world (output, files, clocks), which a component of Vow has not".into()),
+            Some(()) => Err("its exports, or what frees their values, reach the outside world (output, files, clocks), which a component of Vow has not"
+                .into()),
             None => Ok(()),
         }
     }
@@ -384,6 +468,11 @@ impl Lowerer<'_> {
             steps.fb.finish("component.secret", Ty::I64, body)
         })
     }
+}
+
+/// The export of the module that is the destructor of the resource `name`, without the interface before it.
+pub fn destructor_of(name: &str) -> String {
+    format!("[dtor]{name}")
 }
 
 fn wit(t: &HostType, borrowed: bool) -> Wit {

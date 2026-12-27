@@ -113,3 +113,39 @@ proc test.merges_that_add_nothing_have_a_limit() -> Bool {
   let long = too_much(many(t, "*a", 100000, "]}\n"));
   too_much(s) && long
 }
+
+proc repeated(ref piece: Str, n: i64, out: Str) -> Str {
+  for i in 0..n with out: Str = out { Str.concat(out, piece) }
+}
+
+proc joined(a: Str, b: Str) -> Str { std.append(a, b) }
+
+// All that an alias brings counts: names, tags, what is empty, and what the documents before have used up.
+proc test.aliases_have_a_limit() -> Bool {
+  let long = Str.concat(repeated("x", 100000, "a: &a "), "\nb: [");
+  let names = too_much(many(Str.clone(long), "{*a : 1}", 200, "]\n"));
+  let some = many(long, "*a", 90, "]\n");
+  let tag = Str.concat(repeated("x", 100000, "a: &a !"), " 1\nb: [");
+  let tags = too_much(many(tag, "*a", 200, "]\n"));
+  let nothing = Str.concat(repeated("- \n", 20000, "a: &a\n"), "b: [");
+  let nothings = too_much(many(nothing, "*a", 1000, "]\n"));
+  let objects = too_much(many(many("a: &a [", "{}", 10000, "]\nb: ["), "{<<: *a}", 2000, "]\n"));
+  let one = match yaml.parse(some) {
+    ok(x) => {
+      json.free(x);
+      true
+    },
+    error(_) => false,
+  };
+  let three = Str.concat(joined(Str.clone(some), joined("---\n", Str.clone(some))), "---\n");
+  let three = joined(three, some);
+  let all = match yaml.parse_all(three) {
+    ok(v) => {
+      vec.drain(v, json.free);
+      false
+    },
+    error(error(what, _)) => what == 16,
+  };
+  Str.drop(three);
+  names && tags && nothings && objects && one && all
+}

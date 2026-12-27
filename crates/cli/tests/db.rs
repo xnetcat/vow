@@ -1321,6 +1321,24 @@ fn an_address_that_is_wrong_shows_no_password() {
     }
 }
 
+/// An address in which the user or the password was cut off is not one of another server, with that part of the password as the host or the port.
+#[test]
+fn an_address_that_was_cut_leads_nowhere() {
+    let dir = Dir::new("cut");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let port = listener.local_addr().expect("address").port();
+    for scheme in ["postgres", "redis", "rediss"] {
+        for c in ["#", "?", "/"] {
+            let address = format!("{scheme}://127.0.0.1:{port}{c}geheim@127.0.0.1:1/0");
+            let ran = db(if scheme == "postgres" { "postgres" } else { "redis" }).run(Target::Native, &[&address], b"", &dir.0);
+            let text = String::from_utf8_lossy(&[ran.stdout, ran.stderr].concat()).into_owned();
+            assert!(matches!(ran.status, Some(1 | 2)) && text.contains("%23") && !text.contains("geheim"), "{address}: {text}");
+            assert!(listener.accept().is_err(), "{address}: somebody was asked");
+        }
+    }
+}
+
 /// `?` is a parameter outside of texts, names and comments only, also where a text has backslashes.
 #[test]
 fn where_parameters_are() {
@@ -1558,6 +1576,23 @@ fn checked_queries_of_derived_rows() {
         let want = "1 Ada a b true true text(\"007\") 0\n2 Bob a b false false null 1\nanother database\n";
         assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}");
     }
+}
+
+/// A list is one parameter: a text that PostgreSQL reads as an array, whatever the values have in them.
+#[test]
+fn lists_for_postgres() {
+    let dir = Dir::new("lists");
+    let ran = db("lists").run(Target::Native, &[""; 0], b"", &dir.0);
+    let want = "{-9223372036854775808,7}\n{0.1,1.0e300,-Infinity,NaN}\n{\"a\\\"b\\\\,{} c\",\"\",\"NULL\"}\n{}\n";
+    assert_eq!((ran.status, ran.text()), (Some(0), want));
+    let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
+        eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
+        return;
+    };
+    let ran = db("lists").run(Target::Native, &[&address], b"", &dir.0);
+    let want = "ints: 1 5000000000\nno ints:\nnot in none: 1 2 3 5000000000\ntexts: 2 3 5000000000\nvarchar: 2 3\nreals: 1 5000000000\n\
+         less than inf: 1 2 5000000000\nnumeric: 5000000000\nuuid: 1\nsmall: 3 5000000000\n";
+    assert_eq!((ran.status, ran.text()), (Some(0), want));
 }
 
 // ----- Files ----------------------------------------------------------------------------

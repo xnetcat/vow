@@ -239,6 +239,17 @@ impl Program {
         self.interpret_in(None, setup)
     }
 
+    /// The same with at most `steps` steps, see `Interpreter::set_steps`: what `steps` of the interpreter gives afterwards is left of them.
+    pub fn interpret_counted(&self, steps: u64, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, i64) {
+        let mut it = Interpreter::new(&self.ir).expect("valid program");
+        it.set_fuel(4_000_000_000);
+        it.set_steps(steps);
+        setup(it.world_mut());
+        let exit = it.run_main().unwrap_or_else(|e| panic!("{}: {e}", self.path.display()));
+        let Exit::Return(result) = exit else { panic!("{}: {exit:?}", self.path.display()) };
+        (it, result)
+    }
+
     /// Both together.
     pub fn interpret_in(&self, order: Option<u64>, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, i64) {
         let (it, exit) = self.interpret_order(order, setup);
@@ -343,8 +354,7 @@ pub fn run_for(seconds: u32, exe: &Path, args: &[&str], dir: &Path, stdin: &[u8]
 #[cfg(windows)]
 pub fn run_for(seconds: u32, exe: &Path, args: &[&str], dir: &Path, stdin: &[u8]) -> Ran {
     let (piped, limit) = (Stdio::piped, Duration::from_secs(seconds.into()));
-    let mut child =
-        Command::new(exe).args(args).current_dir(dir).stdin(piped()).stdout(piped()).stderr(piped()).spawn().expect("start");
+    let mut child = Command::new(exe).args(args).current_dir(dir).stdin(piped()).stdout(piped()).stderr(piped()).spawn().expect("start");
     // The program may end without reading everything.
     let _ = child.stdin.take().expect("stdin").write_all(stdin);
     while child.try_wait().expect("wait").is_none() {

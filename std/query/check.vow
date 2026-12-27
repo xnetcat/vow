@@ -340,8 +340,10 @@ type query.Verdict {
   held(from: i64, to: i64),
   // A word or a sign that this check does not know in this place. `quotes`: as a name it needs them.
   strange(from: i64, to: i64, quotes: Bool),
-  // `any (..)`, for which `in (..)` does the same.
-  any(from: i64, to: i64),
+  // `any (..)` with something else in its brackets than a select or a list, or in SQLite, which has none.
+  any(from: i64, to: i64, post: Bool),
+  // A list of values that does not stand in `any (?)`.
+  many(from: i64, to: i64),
   // A select in `from` without a name, and one with two columns of the name `name`.
   nameless(from: i64, to: i64),
   same_names(from: i64, to: i64, name: query.Word),
@@ -543,7 +545,7 @@ fn query.odd(t: query.Tok) -> query.St {
     if query.is_strange(t) || t.kind == query.NAME {
       query.Verdict.strange(t.from, t.to, t.kind == query.HELD_WORD)
     } else if t.kind == query.HELD_WORD && t.code == query.ANY_OF {
-      query.Verdict.any(t.from, t.to)
+      query.Verdict.any(t.from, t.to, true)
     } else if t.kind == query.HELD_WORD {
       query.Verdict.held(t.from, t.to)
     } else {
@@ -609,6 +611,8 @@ fn query.simple(e: query.Env, t: query.Tok) -> i64 {
     if k < 0 {
       // There are too few, which `query.ended` says.
       if e.post { 5 } else { 0 }
+    } else if query.is_many(k) {
+      k
     } else if e.post {
       i64.or(k, 96)
     } else if query.base(k) == 6 {
@@ -644,7 +648,7 @@ fn query.strength(post: Bool, t: query.Tok) -> i64 {
     } else if c == 31868 {
       if post { 5 } else { 8 }
     } else if c == query.ARROW || c == query.ARROW_TEXT {
-      5
+      if post { 5 } else { 8 }
     } else if c == ':' {
       10
     } else {
@@ -900,7 +904,9 @@ fn query.call(
   let arity = query.arity(e.post, if t.kind == query.NAME { t.code } else { 0 });
   let sum = query.is_sum(t);
   let inside = query.Scope.mark(query.INSIDE, query.depth(sc), query.Groups.nil, sc);
-  if arity.most < 0 {
+  if arity.most < 0 && t.code == query.ANY_OF {
+    query.stop(query.Verdict.any(t.from, t.to, e.post))
+  } else if arity.most < 0 {
     query.stop(query.Verdict.no_function(t.from, t.to))
   } else if sum && (query.marked(sc, query.PLAIN) || query.marked(sc, query.INSIDE)) {
     query.stop(query.Verdict.misplaced(t.from, t.to))
@@ -1015,6 +1021,8 @@ fn query.do_expr(
   if 0 <= k {
     if t.kind == query.PARAM && t.code == 0 {
       query.stop(query.Verdict.reused(t.from, t.to))
+    } else if query.is_many(k) {
+      query.stop(query.Verdict.many(t.from, t.to))
     } else {
       query.go(t.next, k, seen, then)
     }
@@ -1140,6 +1148,38 @@ fn query.turned(
   }
 }
 
+// `any`, `some` and `all` of PostgreSQL.
+fn query.is_each(t: query.Tok) -> Bool { query.is(t, query.ANY_OF) || query.is(t, query.ALL) }
+
+// Behind a comparison: `any (select ..)`, or `any (?)` with a parameter that is a list. `word`: `any` or `all`. A list has no null in it.
+fn query.each(
+  e: query.Env, sc: query.Scope, word: query.Tok, kind: i64, from: i64, seen: i64, then: query.Work
+) -> query.St {
+  let a = query.tok(word.next);
+  let b = query.tok(a.next);
+  let c = query.tok(b.next);
+  let k = if b.kind == query.PARAM { query.param_kind(e.kinds, b.code -% 1) } else { 0 };
+  let one = i64.or(i64.and(k, 15), 96);
+  if !query.is_sign(a, '(') {
+    query.odd(a)
+  } else if query.is(b, query.SELECT) {
+    query.go(b.next, 0, seen, query.Work.select(sc, query.Work.among(kind, from, then)))
+  } else if b.kind == query.PARAM && b.code == 0 {
+    query.stop(query.Verdict.reused(b.from, b.to))
+  } else if !query.is_sign(c, ')') || !query.is_many(k) && 0 <= k {
+    query.stop(query.Verdict.any(word.from, word.to, true))
+  } else if k < 0 {
+    // There are too few, which `query.ended` says.
+    query.compared(true, c.next, query.truth(true) + query.nulls(kind, 0), seen, then)
+  } else if query.is_loose(kind) {
+    query.stop(query.Verdict.untyped(from, c.to))
+  } else if query.compares(kind, one) {
+    query.compared(true, c.next, query.truth(true) + query.nulls(kind, 0), seen, then)
+  } else {
+    query.unfit(from, c.next, kind, one)
+  }
+}
+
 // The signs behind a value of the type `kind`.
 fn query.do_signs(
   e: query.Env, sc: query.Scope, min: i64, from: i64, i: query.Toks, kind: i64, seen: i64,
@@ -1211,6 +1251,8 @@ fn query.do_signs(
     } else if query.is(t, query.NOT)
       && !(query.is(u, query.LIKE) || query.is(u, query.ILIKE) || query.is(u, query.GLOB)) {
       query.odd(u)
+    } else if e.post && k == 4 && t.kind == query.SIGN && query.is_each(query.tok(t.next)) {
+      query.each(e, sc, query.tok(t.next), kind, from, seen, then)
     } else {
       query.go(
         u.next, 0, seen, query.Work.expr(sc, k + 1, query.Work.right(u, k, kind, from, then))
@@ -1261,6 +1303,13 @@ fn query.do_right(
         query.compared(post, i, query.truth(post) + (if same { 0 } else { null }), seen, rest)
       }
     } else { query.unfit(from, i, a, b) }
+  } else if (t.code == query.ARROW || t.code == query.ARROW_TEXT) && !post {
+    // The text of a value, or the value, of which nobody knows the type.
+    if query.base(a) != 5 && query.is_like(a) && (query.is_like(b) || query.base(b) == 1) {
+      query.go(i, if t.code == query.ARROW { 19 } else { 16 }, seen, rest)
+    } else {
+      query.unfit(from, i, a, b)
+    }
   } else if t.code == query.ARROW || t.code == query.ARROW_TEXT {
     let y = query.base(b);
     if query.base(a) == 11 && !query.is_loose(a) && (y == 3 || y == 1 && !query.is_loose(b)) {
@@ -2075,6 +2124,7 @@ fn query.is_limit(e: query.Env, t: query.Tok) -> Bool {
   let k = query.simple(e, t);
   t.kind == query.WHOLE
     || t.kind == query.PARAM && query.is_whole(query.base(k)) && !query.may_null(k) && 0 < t.code
+      && !query.is_many(k)
 }
 
 // The names of the select `deep` alone: SQLite finds no others in `group by` and `order by`.

@@ -875,7 +875,7 @@ proc main() -> i64 {
 | `gzip.zlib(s, level)`, `gzip.unzlib(s, most)` | The zlib format, as in PNG and in HTTP's `deflate`. |
 | `gzip.deflate(s, level)`, `gzip.inflate(s, most)` | The data without a header and a checksum, as in zip files. |
 | `gzip.checked(s, level)` | `gzip.compress` with a proof: `ok(packed)` has `gzip.gives(packed, s)`, that it unpacks to `s`. |
-| `gzip.packing(format, level)`, `gzip.unpacking(format)` | A stream for data that comes in pieces or does not fit into memory. `format` is `gzip.Format.gzip`, `zlib` or `raw`. |
+| `gzip.packing(format, level)`, `gzip.unpacking(format)` | A stream for data that comes in pieces or does not fit into memory. `format` is `gzip.Format.gzip`, `zlib` or `raw`. It refuses a header (a name, a comment) that has not come to its end after 100,000 bytes, which `gzip.decompress` reads. |
 | `gzip.pack_file(from, to, level)`, `gzip.unpack_file(from, to)` | From one open file to another. |
 | `gzip.crc32(s)`, `gzip.adler32(s)` | The checksums, from 0 to 4294967295. More are in `std/checksum.vow` (9). |
 
@@ -1423,12 +1423,14 @@ terminal and a page for one such type.
 
 - 403: any request whose `host`, without the port, is not a name of the server. A page can have its own name lead to this machine once it is loaded; the browser then takes the
   server for the site of the page and shows it every answer. **A server that others reach under a name has to give it**, with `wire.answer_to("shop.example", "", q, route)`; behind a
-  proxy that is the name which the proxy sends. For an own router there is `http.is_asked_as(q, hosts)`.
+  proxy that is the name which the proxy sends. For an own router there is `http.is_own_as(w, q, hosts)`, which also looks at the origin.
 - 415: a body that does not say that it is `application/json`, which a form cannot say.
-- 403: anything but a `GET` or `HEAD` whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`. A program such as `curl` sends neither header and is
-  answered. For pages of `sites` to read the answers, the program has to add the headers for that and to answer `OPTIONS`.
+- 403: any request whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`, unless somebody follows a link to here
+  ([`HTTP.md`](HTTP.md#pages-of-other-sites)). When the browser does not mark it, an origin with `http://` counts only under the names of this machine: a server without TLS that others reach under a name gives itself as one of `sites`, `"http://shop.lan"`. A program such as `curl` sends neither header and is
+  answered. For pages of `sites` to read the answers, the program has to add the headers for that and to answer `OPTIONS`. They ask with a script (`fetch`); a picture or a `<script>` in such a
+  page does not say which site it is in, and is refused.
 
-A `GET` comes through from everywhere, so a call that changes something is a `@post`, `@put`, `@patch` or `@delete`, never a `@get`. `Shop.route` itself sees no headers and tests none of this.
+A `GET` comes through from a link in any page, so a call that changes something is a `@post`, `@put`, `@patch` or `@delete`, never a `@get`. `Shop.route` itself sees no headers and tests none of this.
 
 **What JSON cannot say.** With an infinity or a `NaN` in a call nothing is sent: `Shop.call.one` gives `failed(0, ..)`, and `Shop.request` gives a request without a method, which `wire.send` does not send. In the
 answer of a server it is 500. An object with the same member twice is 400, like a field that is twice in a query.
@@ -2100,6 +2102,9 @@ An `archive.Entry` has the fields `name` (a `Str`, as it stands in the archive),
 | `tar.directory(w, name, mode, modified)`, `tar.link(w, name, target, modified)`, `tar.finish(w)` | Like `file` they need a writer that lacks nothing. `finish` gives the last bytes. |
 | `tar.take(w)` | What was made so far, as `taken(w, piece)`. |
 
+Links, directories, devices and pipes have no data, whatever length their header has. `bad(why)` answers where Python's tarfile, GNU tar and others read different things: a pax
+header that gives one of these a length, a file with data whose name ends with `/`, and two headers in front of one entry that give it two names.
+
 ustar, pax and the headers of GNU for long names are read. Files with holes in GNU's format are refused.
 
 ```vow
@@ -2154,6 +2159,10 @@ proc main() {
 | `zip.directory(w, name, mode, modified)`, `zip.link(w, name, target, modified)` | A name may have 65535 bytes, that of a directory 65534. The types ask for that. |
 | `zip.begin_file(w, name, level, mode, modified)`, `zip.data(f, s)`, `zip.end_file(f)` | A file whose bytes come in pieces. `end_file` gives the writer back. |
 | `zip.take(w)`, `zip.take_file(f)`, `zip.finish(w)` | What was made so far, and the last bytes. |
+
+`zip.open` answers with every entry of the directory, or with `bad(why)`: an archive is refused if its end says another number of entries, if it has two ends or two
+directories, or if its records for large numbers say something else than the others. An archive from before these records may have more than 65535 entries, and its end
+the last 16 bits of their number. `zip.read` and `zip.each` refuse an entry about which the bytes in front of its data say something else than the directory.
 
 Entries are stored or packed with deflate, and may have more than 4 GB. Encrypted entries, other methods, and archives in which entries lie on top of each other are
 refused. More bytes than the directory says never come out of an entry.
@@ -2220,7 +2229,8 @@ Samples of 16 bits become the nearest of 8. Gamma, colour profiles, animation an
 picture of any size: `most` is compared with the claim, and memory is only taken once all rows are there, or for JPEG once the file is long enough for its blocks.
 A GIF file may lay a small picture on a large canvas, so `gif.open` takes four bytes for each pixel of the canvas at once: `most` is the only limit there.
 
-A JPEG file that is cut or damaged is an error, where other programs show half a picture. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the
+A progressive JPEG file brings each bit of a number once, which are at most 882 scans for each component, and each scan goes over the whole picture: 12 kB took
+2.5 s for 1000 by 1000 pixels. A JPEG file that is cut or damaged is an error, where other programs show half a picture. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the
 camera was held (Exif) is not looked at. JPEG has no alpha: `jpeg.write` lays a picture with some upon white.
 GIF files are not written, and WebP is neither read nor written.
 

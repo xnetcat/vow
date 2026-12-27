@@ -1,7 +1,8 @@
 // The types of values in a query, for std/query.vow: `import "std/query/types.vow";`
 //
 // A kind is one of the types below, and 16 more when the value may be null. For PostgreSQL, 32 more for a value without a type of its own:
-// the server gives a text in quotes or a parameter the type of what it stands beside. 64 more: it is a parameter.
+// the server gives a text in quotes or a parameter the type of what it stands beside. 64 more: it is a parameter. 256 more: the parameter is
+// a list of values of this type, for `any (?)`.
 
 import "std/query/words.vow";
 
@@ -49,6 +50,10 @@ const query.NULLS: i64 = 16;
 const query.LOOSE: i64 = 32;
 
 const query.GIVEN: i64 = 64;
+
+const query.MANY: i64 = 256;
+
+fn query.is_many(k: i64) -> Bool { 0 < k && i64.and(k, 256) != 0 }
 
 fn query.base(k: i64) -> i64 { i64.and(k, 15) }
 

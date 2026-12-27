@@ -171,7 +171,7 @@ update products set active = not active where id = 1
 update products set category_id = default where id = 1
     `default` cannot stand here: it is a word of SQL, and a name only in quotes
 select id from products where id = any(array[1, 2])
-    `any`: this check knows no `any (..)`; write `in (..)`, which does the same behind `=`
+    `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
 select lower(email) from users where lower(email) = 'a'
     good text
 select id from users where email ~ '^a'
