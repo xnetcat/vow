@@ -490,6 +490,8 @@ mod tests {
                 most_memory: None,
                 deletes_itself: false,
                 library: false,
+                validate: false,
+                counts: None,
                 memory: Some((0x2000_0000, 1 << 30)),
             };
             let mut rt = Runtime::new(&mut arm, way, &uses, false, &records);

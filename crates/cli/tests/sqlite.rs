@@ -72,7 +72,6 @@ impl Rng {
 /// the list of unused pages, was written back after a page had been taken or given back; and the only row of the schema that was not
 /// on page 1 left an empty page when it was deleted. Both are damage.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_schema_that_changes_does_no_damage() {
     let churn = |size: usize| {
         let dir = Dir::new("churn");
@@ -101,7 +100,6 @@ fn a_schema_that_changes_does_no_damage() {
 
 /// Each statement on the text of a table that is longer than a page, with and without unused pages.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_long_definition_can_change() {
     let dir = Dir::new("definitions");
     for (size, long) in [(512, "x".repeat(700)), (4096, "x".repeat(4200)), (4096, "x".repeat(13000))] {
@@ -128,7 +126,6 @@ fn a_long_definition_can_change() {
 
 /// `integrity_check` sees an empty page below another one, which the C library takes for damage.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn an_empty_page_in_a_tree_is_damage() {
     let dir = Dir::new("empty");
     // The text does not fit beside the head of the file, so its row is on a page below page 1.
@@ -147,7 +144,6 @@ fn an_empty_page_in_a_tree_is_damage() {
 /// A file whose pages have a map (`auto_vacuum`) is read and never written, also by the first statement on a connection, which has not
 /// read page 1 yet.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_file_with_auto_vacuum_is_not_written() {
     let dir = Dir::new("vacuum");
     assert_eq!(shell(&dir, "a.db", "create table t(a); insert into t values(7);"), "");
@@ -182,7 +178,6 @@ fn answers(text: &str, want: &str) {
 /// The new values of a row come from the row as it is when its turn comes: `or replace` or a foreign key can have changed it, or put
 /// another row in its place. They were worked out for all rows first, and a row got values of two others.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn an_update_never_mixes_two_rows() {
     let rows = "create table t(id integer primary key, name text, n int); insert into t values (1,'ann',10),(2,'bob',20),(3,'cat',30);";
     for (change, want) in [
@@ -216,7 +211,6 @@ fn an_update_never_mixes_two_rows() {
 
 /// An index may name a column twice. One condition was taken for both and the second key was null: no row was found.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn an_index_that_names_a_column_twice() {
     for terms in ["b, b", "b desc, b", "b, b desc", "b, b collate binary desc", "b, b collate nocase", "b, a, b", "b, b, a", "a, a, b, b"] {
         let text = format!(
@@ -231,7 +225,6 @@ fn an_index_that_names_a_column_twice() {
 
 /// The number after the greatest one, also when that is below 0; with `autoincrement` it is above 0.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn the_number_after_negative_ones() {
     let ask = "insert into t(v) values ('b'),('c'); select * from t order by id;";
     answers(&format!("create table t(id integer primary key, v); insert into t values(-5,'a'); {ask}"), "-5|a\n-4|b\n-3|c\n");
@@ -252,7 +245,6 @@ fn the_number_after_negative_ones() {
 /// What the C library cannot read in a schema makes the whole file useless for it. `create` refuses that. A text in quotes that stands
 /// alone in an index or a key is the name of a column.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_schema_is_one_that_the_c_library_reads() {
     let table = "create table t(id integer primary key, a, b text); insert into t values(1,1,'x'),(2,2,'y');";
     let many = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>().join(", ");
@@ -323,7 +315,6 @@ fn a_schema_is_one_that_the_c_library_reads() {
 /// A text in single quotes is the name of a column where no text can be: alone in an index, `unique` and `primary key`, in a foreign key,
 /// and where a column begins. `alter table` finds it there, and leaves what is a text.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_name_in_single_quotes_changes_with_the_others() {
     for (made, want) in [
         ("create table t(a, b); create index i on t('a')", "t(\"c\", b)|i on t(\"c\")"),
@@ -361,7 +352,6 @@ fn a_name_in_single_quotes_changes_with_the_others() {
 
 /// An index whose words nobody can read stops every write of its table. Older versions could make one, and `drop index` is the way out.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn an_index_that_cannot_be_read_can_be_dropped() {
     let dir = Dir::new("unread");
     let made = "create table t(a, abc); insert into t values(1, 2),(3, 4); create index i on t(abc); create index k on t(a);";
@@ -388,7 +378,7 @@ fn an_index_that_cannot_be_read_can_be_dropped() {
 /// The functions of dates give what they give in the C library, also for a day that the month does not have, for a year before 0 and for
 /// `localtime` and `utc`. They were null, or another time, without an error.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+#[cfg_attr(windows, ignore = "Windows has no files of time zones")]
 fn dates_are_those_of_the_c_library() {
     let cases = [
         ("date('2023-02-30')", "2023-03-02"),
@@ -498,7 +488,6 @@ fn dates_are_those_of_the_c_library() {
 
 /// The limits of the C library for what is deep or wide. A long chain of operators ended the program, and so did a join of 64 tables.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_deep_expression_and_a_wide_join_have_limits() {
     let table = "create table t(a, b); insert into t values(1, 'x'),(2, 'y');";
     let too_deep = "Error: wrong: Expression tree is too large (maximum depth 1000)";
@@ -547,7 +536,6 @@ fn a_deep_expression_and_a_wide_join_have_limits() {
 /// A value has at most 1,000,000,000 bytes. What would be longer is an error before it is made: `replace` took 40 GB for one of these,
 /// and `zeroblob` gave a shorter one.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_value_that_is_too_long_is_not_made() {
     let ask = |text: &str| shell(&Dir::new("long"), "a.db", text);
     for (long, more) in [
@@ -594,7 +582,6 @@ fn a_value_that_is_a_little_too_long_is_not_made() {
 
 /// `sql.quoted` left a zero byte out, so one name became another, and SQLite took a text with one: no other program could open the file.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_zero_in_a_name_is_refused() {
     let dir = Dir::new("zero");
     let ran = program("crates/cli/tests/db/zero.vow").run(Target::Native, &["a.db"], b"", &dir.0);

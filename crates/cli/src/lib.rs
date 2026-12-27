@@ -646,12 +646,11 @@ pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::Second
 }
 
 /// A part of the cache that was opened. If it cannot be used, that is said, once in each run, and everything goes on without it.
-/// Where there is none for anybody (docs/TRUST.md), nobody wants to read that each time.
 pub fn usable<T>(opened: std::io::Result<T>) -> Option<T> {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     opened
         .inspect_err(|e| {
-            if vow_cache::possible() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 complain!("warning: the cache, or a part of it, cannot be used: {e}");
             }
         })
@@ -1377,6 +1376,11 @@ fn emit<T>(
         vec![match e.kind {
             vow_backend::ErrorKind::Unsupported => {
                 Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))
+            }
+            vow_backend::ErrorKind::Miscompiled => {
+                Diag::new(codes::E_MISCOMPILED, Span::NONE, "a mistake of the compiler: the machine code is not that of the program")
+                    .note(e.message)
+                    .note("the program is not at fault, and nothing was written; `--no-opt` compiles it in another way, and for x86-64 without this check, as `--no-validate` does in any case")
             }
             _ => Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, "internal error: code generation failed").note(e.message),
         }]

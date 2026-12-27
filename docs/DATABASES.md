@@ -9,7 +9,7 @@
 | `std/redis.vow` | Redis |
 | `std/kv.vow` | keys and values in one file, without SQL |
 
-`std/sqlite.vow` and `std/kv.vow` need locks of files. A program for Windows that reaches them does not build yet (`E3900`), and in WebAssembly they give `io.unsupported()`.
+`std/sqlite.vow` and `std/kv.vow` need locks of files. In WebAssembly they give `io.unsupported()`.
 
 All of them are written in Vow; no library of C is loaded. `vow guide sqlite` lists the functions of a module with their types. `std/disk.vow` and `std/peer.vow` are parts that several of them use. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module is tested against is in `crates/cli/tests/db.rs`.
@@ -252,7 +252,7 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
   worked out from others (`generated always as`), `on conflict` at a column or a key of `create table` (say it in the statement), the functions for JSON (`->` and `->>` are there, on JSON and not on JSON5), `vacuum`, `analyze`, `explain`, `attach`, files with `auto_vacuum`, which
   can only be read, and text in UTF-16.
 - **Limits** are those of the C library: 1,000,000,000 bytes in a value, 1000 operators in each other (`a or b or c` has two), 64 tables in a join and 2000 columns. Brackets and subqueries can stand in each other about 50 times.
-- **Time zones.** `localtime` and `utc` use the zone that the variable `TZ` or the file `/etc/localtime` names. When that cannot be read it is an error, where the C library takes UTC. An index or a `check` cannot use them.
+- **Time zones.** `localtime` and `utc` use the zone that the variable `TZ` or the file `/etc/localtime` names. When that cannot be read it is an error, where the C library takes UTC. Windows has no such file: set `TZ` to a rule there, such as `CET-1CEST,M3.5.0,M10.5.0/3`. An index or a `check` cannot use them.
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
   others can read until the commit.
   When several rows of `update .. from` match, SQLite does not say which one counts, and it can be another one here.
@@ -271,7 +271,8 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
   rule, too. SQLite 3.45.1 finds others then: a text `2.0` that refers to the number 2 makes `on delete cascade` an error, and with a number in a column without a type that refers to a text the row stays without its partner.
 - **Several processes.** They can use one file, also together with programs that use the C library. One writes at a time. In the mode `wal` readers wait for each other too, because
   the shared memory of SQLite is not used. `pragma busy_timeout = 5000` says how many milliseconds to wait. For the same reason a program with the C library that has a file in the mode
-  `wal` open keeps this module out, for reading too: the answer is `busy` until it closes the file. With a rollback journal both take turns.
+  `wal` open keeps this module out, for reading too: the answer is `busy` until it closes the file. With a rollback journal both take turns,
+  also when that program leaves its journal there (`truncate` and `persist`).
 - **Files beside the database** (`-journal`, `-wal`) have the mode of the database, whatever the umask of the process is. When root writes a database of another user, they belong to root, where the C library gives them to
   that user. A symbolic link is followed first, so they stand beside the
   file that it leads to.
