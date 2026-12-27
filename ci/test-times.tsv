@@ -10,6 +10,7 @@ vow-backend:test:par	174
 vow-cli:test:stdlib	170
 vow-cli:test:parallel	150
 vow-cli:test:crypto	136
+vow-cli:test:sqlite	120
 vow-lower:test:strangers	127
 vow-cli:test:wasm_threads	145
 vow-cli:test:validate	150
@@ -81,6 +82,7 @@ vow-arith:test:compare	23
 vow-cli:test:rename	22
 vow-arith:test:sound	21
 vow-cli:test:test_runner	20
+vow-cli:test:strange	20
 vow-cli:test:profile	20
 vow-backend:test:addresses	19
 vow-backend:test:vectors	18

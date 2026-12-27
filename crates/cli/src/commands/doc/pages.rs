@@ -190,12 +190,17 @@ fn trust(doc: &Doc, code: impl Fn(&str) -> String) -> String {
         1 => " The example in the comments was run.".into(),
         n => format!(" The {n} examples in the comments were run."),
     };
+    let not_run = match doc.not_run.len() {
+        0 => String::new(),
+        1 => " One example that does something outside of its process was only checked.".into(),
+        n => format!(" {n} examples that do something outside of their process were only checked."),
+    };
     let built_in = match sorted(doc, |e| e.built_in.iter().map(String::as_str).collect()).len() {
         0 => String::new(),
         1 => " It rests on one law of what is built into the language.".into(),
         n => format!(" It rests on {n} laws of what is built into the language."),
     };
-    format!("Both checkers accept every declaration here. {axioms}{built_in}{examples}")
+    format!("Both checkers accept every declaration here. {axioms}{built_in}{examples}{not_run}")
 }
 
 pub fn html(doc: &Doc) -> Vec<(String, String)> {

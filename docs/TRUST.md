@@ -96,6 +96,33 @@ Also trusted:
 An entry of a file or a run is a shorter way to what the entries of the declarations said before. Neither makes something count that would not have counted declaration by
 declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`, `code.rs` or `again.rs` of `crates/cli/src`. A release should be built with `--no-cache`.
 
+## Which commands run a program
+
+| Command | What it runs of a project |
+|---|---|
+| `vow run`, `vow profile` | the program, with your rights |
+| `vow test`, `vow bench`, and the tool `test` of `vow mcp` | the tests and measurements, with your rights. `vow bench --against DIR` runs the executables in `DIR`, `vow bench -- COMMAND` the command |
+| `vow doc --run-examples` | every example in the comments, with your rights |
+| `vow doc` | the examples that do nothing outside of their own process, in a process with limits of time and, on Linux, of memory; the others are checked and not run |
+| `vow check`, `build`, `lint`, `fmt`, `expand`, `effects`, `query`, `lsp`, `add`, `fetch`, and the other tools of `vow mcp` | no program. A `derive` that the project has, and what a proof computes, is evaluated in the compiler, where there are no files, no network and no other programs, within limits |
+
+The lenses **Run**, **Run test** and **Run benchmark** of an editor start `vow run`, `vow test` and `vow bench` when you click them. `vow add` and `vow fetch` start `git`, which runs nothing of what it fetches.
+
+For all of them a project is only text. They read the file that you name, what is in the directory of the project, what its `vow.pkg` names as a path, and what an import names with `..`:
+
+- **A link in the place of a source file**, also of the one that you name, is followed only to a file whose name ends in `.vow`. That file can be anywhere, since many
+  tools lay out sources as links; so its lines can be in a message. A link to any other file, to a pipe or to a device is an error.
+  When you name a file with a directory in its path, such as `d/env`, that file is read, also when `d` is a link: you asked for it.
+- **A link in the place of a `vow.pkg` or a `vow.lock`** is followed only inside of the directory of its package. But a source that a link leads to
+  belongs to the package in which it is, so the `vow.pkg` there is read, too, and a line of it can be in a message.
+- **`vow fmt` and `vow lint --fix` do not write through a link that leads out of the project**: out of the package that the file is in by its path, and of each package around that one. Without a
+  package it is the directory of the file. A path such as `link/../a.vow` has to stay in the project both for the system, which follows the link first, and by its
+  names. Name the file itself to change it.
+- **Without `-o` nothing is written to a place that is a link**: `vow doc`, `vow build` and `vow profile` ask for `-o` then.
+- **`vow mcp` reads nothing outside of its directory**, wherever a link leads.
+
+Control characters in names, sources and the output of tests are printed as signs such as `␛`, so that a project cannot give commands to your terminal.
+
 ## What a check does not say
 
 - **A number may be too large.** Where nothing proves that a sum, a difference or a product fits into an `i64`, the program tests it and ends if it does

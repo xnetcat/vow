@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::Failure;
-use crate::files::{mode_of, write_file};
+use crate::files::{mode_of, to_rewrite, write_file};
 use crate::fmt::{format_file, format_light, FormatError};
 use crate::{complain, render, say, Source};
 
@@ -55,10 +55,11 @@ pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
             status = 1;
             continue;
         }
+        let fail = |e: std::io::Error| Failure::Io(format!("cannot write {file}: {e}"));
         // A symbolic link stays one: the file it leads to is rewritten.
-        let target = std::fs::canonicalize(path).map_err(io)?;
-        let mode = mode_of(&target).map_err(io)?;
-        write_file(&target, out.as_bytes(), mode).map_err(|e| Failure::Io(format!("cannot write {file}: {e}")))?;
+        let target = to_rewrite(path).map_err(fail)?;
+        let mode = mode_of(&target).map_err(fail)?;
+        write_file(&target, out.as_bytes(), mode).map_err(fail)?;
         say!("formatted {file}");
     }
     Ok(status)

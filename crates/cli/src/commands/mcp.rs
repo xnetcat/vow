@@ -434,7 +434,7 @@ impl Runner {
 
     /// Where the text of a line begins, for a client that names only the line.
     fn first_column(&self, file: &str, line: i64) -> i64 {
-        let text = std::fs::read_to_string(self.dir.join(file)).unwrap_or_default();
+        let text = disk::read_to_string(self.dir.join(file)).unwrap_or_default();
         let line = usize::try_from(line - 1).ok().and_then(|n| text.lines().nth(n)).unwrap_or_default();
         line.chars().take_while(|c| c.is_whitespace()).count() as i64 + 1
     }

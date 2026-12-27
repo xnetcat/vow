@@ -30,12 +30,12 @@ pub fn current_package() -> Result<PathBuf, Failure> {
 
 /// The name of the package at `dir`, if its manifest has one.
 pub fn name(dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join(MANIFEST)).ok()?;
+    let text = disk::read_of_package(dir, MANIFEST).ok()?;
     manifest::parse_manifest(0, &text).ok().map(|m| m.name)
 }
 
-fn read(path: &Path) -> Result<String, Failure> {
-    std::fs::read_to_string(path).map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))
+fn read_manifest(dir: &Path) -> Result<String, Failure> {
+    disk::read_of_package(dir, MANIFEST).map_err(|e| Failure::Io(format!("cannot read {}: {e}", dir.join(MANIFEST).display())))
 }
 
 fn write(path: &Path, text: &str) -> Result<(), Failure> {
@@ -47,7 +47,7 @@ fn write(path: &Path, text: &str) -> Result<(), Failure> {
 fn current_lock(dir: &Path, sources: &mut Sources) -> Result<Option<Lock>, Failure> {
     let path = dir.join(LOCK);
     // Only one that is not there is none: one that cannot be looked at would be overwritten.
-    let text = match std::fs::read_to_string(&path) {
+    let text = match disk::read_of_package(dir, LOCK) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         read => read.map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?,
     };
@@ -84,7 +84,7 @@ pub fn fetch(args: &[String]) -> Result<u8, Failure> {
         return Err(Failure::Usage(format!("unexpected argument `{a}`")));
     }
     let dir = current_package()?;
-    let text = read(&dir.join(MANIFEST))?;
+    let text = read_manifest(&dir)?;
     let (_, graph, old) = resolve_fetching(&dir, &text)?;
     write_lock(&dir, &graph, old.as_ref())?;
     Ok(0)
@@ -141,7 +141,7 @@ pub fn add(args: &[String]) -> Result<u8, Failure> {
         _ => return Err(usage("give either --path DIR, or --git URL and --rev COMMIT")),
     };
     let manifest_path = dir.join(MANIFEST);
-    let text = read(&manifest_path)?;
+    let text = read_manifest(&dir)?;
     let new = manifest::set_dep(&text, &name, &source);
     let (_, graph, old) = resolve_fetching(&dir, &new)?;
     if new != text {

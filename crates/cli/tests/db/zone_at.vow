@@ -1,0 +1,20 @@
+// The zone in a file, as `localtime` takes `/etc/localtime`: 1 when it is there and cannot be read, 0 when it is not there and UTC counts.
+import "std/sqlite/moment.vow";
+
+proc told(ref path: Str) -> i64 {
+  match sqlite.zone_at(path) {
+    ok(z) => {
+      zone.free(z);
+      0
+    },
+    missing => 2,
+    broken => 1,
+  }
+}
+
+// A directory is there, and nobody reads it as a file.
+// prints: 1 0
+proc main() -> i64 {
+  print_line($"{told(".")} {told("no/such/file")}");
+  0
+}
