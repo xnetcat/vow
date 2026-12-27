@@ -129,6 +129,14 @@ fn vreplace_loses_nothing() {
     // Killed before the first is in place: all are as they were.
     let mut child = start(&["a"]);
     wait_for(1);
+    // The new file is there before its text is.
+    let whole = || left_over(&files).iter().all(|p| std::fs::read(p).is_ok_and(|t| t == b"new a, and more"));
+    for _ in 0..600 {
+        if whole() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     child.kill().expect("the end");
     child.wait().expect("the end");
     assert_eq!(read("a"), "old a, and more");

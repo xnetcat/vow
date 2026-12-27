@@ -556,7 +556,7 @@ transitively (`E1015` otherwise, with a note naming the file to import). Each fi
 however often it is imported; it is identified by its canonical path (symbolic links and `..`
 resolved). An import cycle, an unreadable file and a path that is not a `.vow` file are `E4xxx`
 errors. An absolute path is `E4004`. A relative path may use `..` and may leave the root file's
-directory. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
+directory. A link in the place of a file, also of the root, may lead only to a file whose name ends in `.vow`, too. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
 The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
 ### 4.2 The standard library
@@ -609,7 +609,8 @@ fragment.
 `import "pkg:NAME/dir/file.vow";` names a file of the direct dependency `NAME` of the importing
 file's package (`E4024` otherwise). The part after `NAME/` has no `.` or `..`. A relative import
 of a file in a package must stay in that package (`E4026`), whether through `..`, a symbolic link
-or a nested package. Every name declared in an imported file of package `P` is `P` or starts
+or a nested package. The same goes for its `vow.pkg` and `vow.lock`: one that is a link to a file outside of the directory of the
+package is not read (`E4015`, `E4018`). Every name declared in an imported file of package `P` is `P` or starts
 with `P.` (`E4027`); in the program's own package, imported files may also declare `main` and
 `test.*`. The root file is not restricted. Packages may not contain `builtin` declarations
 (`E1012`). A dependency's `axiom`s are assumptions like the program's own: `vow check` lists them
@@ -623,7 +624,9 @@ SHA-256 of its contents. A build needs no lock for a package without dependencie
 lock that does not match the manifests is `E4018`. A build never uses the network: it reads git
 dependencies from the cache `$VOW_PKG_DIR` (default `$XDG_CACHE_HOME/vow/pkg`, else
 `~/.cache/vow/pkg`), hashes them every time (`E4021`, which lists the files), and compiles exactly
-the bytes it hashed. Path dependencies are read as they are and are not hashed.
+the bytes it hashed. The hash alone does not decide: `vow fetch` keeps the commit and its trees, as git has them, for
+each address, and a build proves from the 40 digits in `vow.pkg` that the files are those of this commit. Contents that the commit does not
+have are `E4021`, and a commit that this address never gave on this computer is `E4020`, whatever else is in the cache. Path dependencies are read as they are and are not hashed.
 
 **What is hashed:** every regular file below the package directory except anything named `.git`
 or `.vow-cache` and subdirectories with their own `vow.pkg`. A symbolic link or special file is
@@ -634,7 +637,9 @@ length, content (numbers are 8 bytes, little endian).
 `vow fetch` runs the system `git` without a shell, into a bare repository that is never checked
 out (no hooks, filters or line-ending conversion). A git package's repository root is the
 package; its dependencies must be git packages, and one fetched from a remote may not depend on
-a `file:` address. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
+a `file:` address. What one fetch brings is limited to 1 GiB on the disk and half an hour, for
+each process of `git` to 256 MiB of memory for one object, and on Linux and Windows to 4 GiB for all; a server that sends nothing for three minutes is given up. A package has at most 20,000 files and 64 MiB (`E4029`),
+and no two paths that differ only in their capitals, which are one on Windows and macOS. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
 
 ### 4.4 What a program reaches
 
@@ -2621,7 +2626,7 @@ vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MI
 vow bench [FILE...] [--filter TEXT] [--exact] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
 vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...
 vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache] | vow lint --rules [--json]
-vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]
+vow doc [FILE...] [-o DIR] [--markdown] [--check] [--run-examples] [--json] [--no-cache]
 vow profile FILE [--heap] [--seconds S] [-o OUT.html] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
 vow effects FILE [--window] [--json]
 vow fmt FILE... [--light] [--check]

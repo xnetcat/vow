@@ -87,7 +87,7 @@ pub fn escape(s: &str, out: &mut String) {
             '\u{0C}' => out.push_str("\\f"),
             // Control characters, and the line separators that some JavaScript parsers
             // reject inside string literals.
-            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' || c == '\u{7F}' => {
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' || vow_core::shown::is_command(c) => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),

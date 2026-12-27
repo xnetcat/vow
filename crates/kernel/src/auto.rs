@@ -42,7 +42,7 @@
 //! whether the number of the scrutinee is 1.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_arith::{Exact, Expr, Fact, Rel, Unknown};
@@ -52,7 +52,7 @@ use vow_core::builtins::{
 };
 use vow_core::{Name, Term, TermRef};
 
-use crate::globals::Globals;
+use crate::globals::{Fast, Globals};
 use crate::hash::term_bytes_without;
 use crate::term_util::{has_hole, map_free, spine, walk};
 use crate::value::{vvar, Ev, Head, Val, V};
@@ -64,9 +64,9 @@ pub struct Atoms<'g> {
     /// The globals that the terms mention.
     globals: Option<&'g Globals>,
     /// Which parameters of a global are proofs (`proof_params`).
-    proofs: RefCell<HashMap<Name, Rc<[bool]>>>,
-    ids: HashMap<Vec<u8>, u32>,
-    flags: HashMap<Vec<u8>, u32>,
+    proofs: RefCell<HashMap<Name, Rc<[bool]>, Fast>>,
+    ids: HashMap<Vec<u8>, u32, Fast>,
+    flags: HashMap<Vec<u8>, u32, Fast>,
     /// What each stands for, by number, for diagnostics and laws.
     atom_terms: Vec<TermRef>,
     flag_terms: Vec<TermRef>,
@@ -381,8 +381,8 @@ fn prove_in_stages(hyps: &[Fact], goal: &Fact, solve: &mut dyn FnMut(&[Fact], &F
     }
 }
 
-/// The unknowns of a fact.
-pub(crate) fn unknowns(f: &Fact) -> HashSet<Unknown> {
+/// The unknowns of a fact, in the order of their numbers: a message is about the first that fits.
+pub(crate) fn unknowns(f: &Fact) -> BTreeSet<Unknown> {
     let split = |a: u32| if a > u32::MAX / 2 { Unknown::Flag(u32::MAX - a) } else { Unknown::Atom(a) };
     atoms_of(f).into_iter().map(split).collect()
 }

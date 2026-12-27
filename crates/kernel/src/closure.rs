@@ -25,7 +25,7 @@ use vow_core::{DataDecl, Name, Span, Term, TermRef};
 use crate::auto::{self, is_global, Atoms};
 use crate::build::{self, Applied, Changed};
 use crate::check::{Checker, Ctx, Mode, Pos};
-use crate::globals::{data_decl, Kind};
+use crate::globals::{data_decl, Fast, Kind};
 use crate::hash::term_bytes;
 use crate::term_util::{app, global, has_var, map_free, mk, shift, tree_size, unshift, var};
 use crate::value::{vglobal, vvar, Head, Stuck, Val, V};
@@ -155,11 +155,11 @@ pub(crate) struct Closure<'c, 'g> {
     pub ck: &'c Checker<'g>,
     pub ctx: &'c Ctx,
     pub span: Span,
-    functions: HashMap<(Vec<u8>, usize), Option<Rc<Function>>>,
+    functions: HashMap<(Vec<u8>, usize), Option<Rc<Function>>, Fast>,
     /// The types of what is applied and neither a global nor a variable: a field that is a function.
-    heads: HashMap<Vec<u8>, Option<V>>,
+    heads: HashMap<Vec<u8>, Option<V>, Fast>,
     pub nodes: Vec<Node>,
-    ids: HashMap<Vec<u8>, usize>,
+    ids: HashMap<Vec<u8>, usize, Fast>,
     /// The class of a node, and the node of a class that a constructor made.
     rep: Vec<usize>,
     made: Vec<Option<usize>>,
@@ -175,10 +175,10 @@ pub(crate) struct Closure<'c, 'g> {
     pub truth: [usize; 2],
     /// What nodes that are made now need.
     pub needs: Rc<[Need]>,
-    ready: HashSet<usize>,
+    ready: HashSet<usize, Fast>,
     steps: Vec<(TermRef, TermRef)>,
-    step_of: HashMap<usize, u32>,
-    explained: HashMap<(usize, usize), TermRef>,
+    step_of: HashMap<usize, u32, Fast>,
+    explained: HashMap<(usize, usize), TermRef, Fast>,
 }
 
 impl<'c, 'g> Closure<'c, 'g> {
@@ -187,10 +187,10 @@ impl<'c, 'g> Closure<'c, 'g> {
             ck,
             ctx,
             span,
-            functions: HashMap::new(),
-            heads: HashMap::new(),
+            functions: HashMap::default(),
+            heads: HashMap::default(),
             nodes: Vec::new(),
-            ids: HashMap::new(),
+            ids: HashMap::default(),
             rep: Vec::new(),
             made: Vec::new(),
             up: Vec::new(),
@@ -202,10 +202,10 @@ impl<'c, 'g> Closure<'c, 'g> {
             asked: 0,
             truth: [0, 0],
             needs: Rc::from([]),
-            ready: HashSet::new(),
+            ready: HashSet::default(),
             steps: Vec::new(),
-            step_of: HashMap::new(),
-            explained: HashMap::new(),
+            step_of: HashMap::default(),
+            explained: HashMap::default(),
         };
         c.truth = [c.add(&vglobal(BOOL_FALSE), &vglobal(BOOL), false)?, c.add(&vglobal(BOOL_TRUE), &vglobal(BOOL), false)?];
         Some(c)
@@ -536,7 +536,7 @@ impl<'c, 'g> Closure<'c, 'g> {
     pub fn close(&mut self) {
         loop {
             let mut changed = false;
-            let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
+            let mut seen: HashMap<Vec<u8>, usize, Fast> = HashMap::default();
             for i in 0..self.nodes.len() {
                 let Some(s) = self.signature(i) else { continue };
                 let first = *seen.entry(s).or_insert(i);
