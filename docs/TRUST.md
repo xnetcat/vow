@@ -11,6 +11,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/arith`, the solver behind `auto` | 3,443 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
+| `crates/validate`, the check of the machine code | 4,188 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,583 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 469 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
@@ -28,6 +29,9 @@ Also trusted:
   `vow check` lists it as such.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
+- Not the allocation of registers for x86-64 and ARM64, on Linux, macOS and Windows alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
+  value is not where it is needed, a call destroys a register that is still in use, or a jump goes elsewhere. It does not check what an instruction computes, nor the
+  passes before.
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,700 lines that do there what the kernel does on Linux.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the
@@ -48,7 +52,7 @@ Also trusted:
 | a file | the same of all its declarations | the same text and names from the files that it imports, and everything it mentions means the same |
 | what a `derive` of the program made | the function gave this text for the type, in so many steps | the same type, and the same text of the file with the function and of all that it imports |
 | a comparison | the second parser read the same in the file as was checked | the same file, and all that it asked about other files is answered the same |
-| code | this is what the code generator makes of the program | the same lowered program, target and options |
+| code | this is what the code generator makes of the program, and [the check of the machine code](internals/validate.md) accepted it, unless it is [one that is not compared](internals/validate.md#the-check-of-the-machine-code) | the same lowered program, target and options, `--no-validate` among them |
 | a run | what the command said and built | the same command and options in the same directory, and the same files at the same paths |
 
 - **Every entry belongs to one compiler.** The key has a hash of the sources of both checkers, and that of all others a hash of the whole compiler with its library.

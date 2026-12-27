@@ -52,6 +52,8 @@ struct Args {
     no_recheck: bool,
     no_opt: bool,
     no_simd: bool,
+    no_validate: bool,
+    counts: bool,
     cpu: Option<Cpu>,
     threads: bool,
     /// `vow check`: say how much stack the program needs, and how much it may.
@@ -116,6 +118,8 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
         no_recheck: false,
         no_opt: false,
         no_simd: false,
+        no_validate: false,
+        counts: false,
         cpu: None,
         threads: false,
         stack: false,
@@ -152,6 +156,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
             }
             "--no-opt" if cmd != Cmd::Check => args.no_opt = true,
             "--no-simd" if cmd != Cmd::Check => args.no_simd = true,
+            "--no-validate" if cmd != Cmd::Check => args.no_validate = true,
             "--cpu" if cmd != Cmd::Check => {
                 args.cpu = Some(match it.next().map(String::as_str) {
                     Some("native") => Cpu::Native,
@@ -160,6 +165,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
                     None => return Err("--cpu needs a value: native or avx2".into()),
                 });
             }
+            "--counts" if cmd == Cmd::Build => args.counts = true,
             "--threads" if cmd == Cmd::Build => args.threads = true,
             "--window" => args.window = true,
             "--loader" if cmd == Cmd::Build => args.loader = true,
@@ -431,7 +437,8 @@ fn read_part(path: &Option<String>) -> Part {
 /// Where runs like this one are kept: with the same file, command and options.
 fn again(args: &Args, page: Option<&(Part, Part)>) -> Option<Again> {
     let testing = cfg!(debug_assertions) && std::env::var_os(vow_cli::testing::REJECT_VAR).is_some();
-    if args.no_cache || testing {
+    // What is counted is counted while the code is made.
+    if args.no_cache || args.counts || testing {
         return None;
     }
     let target = args.target.or(if args.cmd == Cmd::Run { Target::host() } else { None });
@@ -722,7 +729,37 @@ fn options(args: &Args) -> vow_backend::Options {
         _ => vow_backend::Vectors::Auto,
     };
     let (threads, small, stoppable) = (args.threads, args.small, args.stoppable);
-    vow_backend::Options { optimize: !args.no_opt, vectors, threads, small, stoppable, ..Default::default() }
+    let counts = args.counts.then_some(&COUNTS);
+    vow_backend::Options {
+        optimize: !args.no_opt,
+        vectors,
+        threads,
+        small,
+        stoppable,
+        validate: !args.no_validate,
+        counts,
+        ..Default::default()
+    }
+}
+
+/// What the check of the machine code has compared, for `--counts`.
+static COUNTS: vow_backend::Counts = vow_backend::Counts::new(vow_backend::Compared::NOTHING);
+
+/// Prints it, if there is a check of what was built.
+fn say_counts(args: &Args) {
+    let Some(c) = COUNTS.lock().ok().filter(|_| args.counts && !args.json) else { return };
+    if c.functions == 0 {
+        let why = match args.target {
+            _ if args.no_validate => "--no-validate leaves that out",
+            Some(target) if target.is_wasm() => "WebAssembly has no registers, which is what the check is for",
+            _ if args.no_opt => "with --no-opt the values of a program for x86-64 are on the stack only",
+            _ => "a function is too large for the optimising code generator, so all of it is made as with --no-opt",
+        };
+        return say!("the machine code was not compared with the program: {why}");
+    }
+    let constants = c.constants + c.unseen;
+    say!("compared {} instructions in {} functions with {} of the machine", c.instructions, c.functions, c.steps);
+    say!("of {constants} constants in them {} are in the code, and {} were not compared", c.constants, c.unseen);
 }
 
 fn mode(target: Target) -> u32 {
@@ -826,6 +863,7 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
                     say!("wrote {} ({} bytes)", dir.join(name).display(), bytes.len());
                 }
             }
+            say_counts(args);
         }
         (Cmd::Build, Some(target)) => {
             return match (args.emit, ran.files.as_slice()) {
@@ -882,6 +920,7 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
         let beside: String = beside.iter().map(|(name, _)| format!(", and {name} beside it")).collect();
         say!("wrote {} ({} bytes){beside}", out.display(), there.unwrap_or(bytes.len()));
     }
+    say_counts(args);
     ExitCode::SUCCESS
 }
 
@@ -908,6 +947,7 @@ fn write_library(args: &Args, ran: &Ran, (kind, bytes): (library::Kind, &[u8]), 
     if !args.json {
         say!("wrote {} ({} bytes), and {name} beside it", out.display(), bytes.len());
     }
+    say_counts(args);
     ExitCode::SUCCESS
 }
 
