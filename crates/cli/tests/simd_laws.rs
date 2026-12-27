@@ -250,7 +250,9 @@ type Mode = (&'static str, &'static [&'static str]);
 /// its `simd.has` rules out.
 fn wrong(table: &str, kinds: &[&str], only: &str, modes: &[Mode]) -> (Vec<String>, String) {
     let dir = TempDir::new("simd-laws");
-    std::fs::write(dir.path("table.vow"), table).expect("write");
+    // Another table is one of a program, which has names of its own.
+    let own = |text: &str| if table == TABLE { text.to_string() } else { with_own_names(text) };
+    std::fs::write(dir.path("table.vow"), own(table)).expect("write");
     let cases: Vec<Case> = kinds.iter().flat_map(|k| operations(k).into_iter().chain(memory(k))).filter(|c| c.of.contains(only)).collect();
 
     // An operation that a type does not have cannot be used in the axiom: `simd.has` computes to `false`.
@@ -281,7 +283,7 @@ fn wrong(table: &str, kinds: &[&str], only: &str, modes: &[Mode]) -> (Vec<String
     }
     let check = |name: &str, text: &str| {
         let file = dir.path(name);
-        std::fs::write(&file, text).expect("write");
+        std::fs::write(&file, own(text)).expect("write");
         let loaded = vow_cli::load::load(s(&file), None, vow_cli::FIRST_USER_FILE).expect("read");
         let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
         let first: Vec<String> = checked.diags.iter().take(3).map(|d| format!("{d:?}")).collect();
@@ -372,6 +374,7 @@ fn wrong(table: &str, kinds: &[&str], only: &str, modes: &[Mode]) -> (Vec<String
         tried += 1;
     }
     write!(program, "proc main() {{\n{main}  print_line({tried})\n}}\n").unwrap();
+    let program = own(&program);
     // In a law `+` wraps around, and here it is computed.
     std::fs::write(dir.path("vow.pkg"), "package laws\nversion 0.1.0\noverflow wrap\n").expect("write");
     let file = dir.path("program.vow");
@@ -445,6 +448,24 @@ fn the_axioms_hold_for_32_bytes_of_integers() {
 #[test]
 fn the_axioms_hold_for_floats() {
     holds(&FLOATS);
+}
+
+/// `text` with other names for all that `std/laws/simd.vow` declares.
+fn with_own_names(text: &str) -> String {
+    let of_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    let own = |word: &str| match vow_cli::library_names::module_of(word) {
+        Some("laws/simd.vow") => format!("own_{word}"),
+        _ => word.to_string(),
+    };
+    let (mut out, mut rest) = (String::new(), text);
+    while !rest.is_empty() {
+        let (word, after) = rest.split_at(rest.find(|c| !of_name(c)).unwrap_or(rest.len()));
+        out += &own(word);
+        let (other, after) = after.split_at(after.find(of_name).unwrap_or(after.len()));
+        out += other;
+        rest = after;
+    }
+    out
 }
 
 /// The text of the declaration `name` of the table with `bad` for `right`, however the lines are broken.

@@ -175,8 +175,14 @@ fn what_a_derive_of_the_program_writes() {
     let w = World::new("names-derive", &[("make.vow", derive), ("a.vow", main)]);
     let out = w.vow(&["check", "a.vow"]);
     assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
-    w.put("make.vow", &derive.replace("heap.len", "{d.name}.len"));
+    let right = derive.replace("heap.len", "{d.name}.len");
+    w.put("make.vow", &right);
     w.ok(&["check", "a.vow"]);
+    // One with a name of the library in its own file is not run.
+    w.put("make.vow", &format!("{right}fn heap.len(n: i64) -> i64 {{ n }}\n"));
+    let (names, said) = w.taken("a.vow");
+    assert_eq!(names, ["heap.len"], "{said}");
+    assert!(!said.contains("E2") && !said.contains("T.len"), "{said}");
 }
 
 /// The library means its own `vec.Vec` and `vec.table_one` by a literal, so a program has none.

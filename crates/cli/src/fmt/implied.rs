@@ -9,7 +9,6 @@ use vow_core::{Decl, Span};
 use vow_syntax::{parse_file, parse_file_noting, Globals, ParseOptions};
 
 use super::FormatError;
-use crate::library_names::LIBRARY_NAMES;
 use crate::{derives, disk_cache, load, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
 
 /// `src`, the text of the file `path`, without what it could leave out. One with a comment inside stays.
@@ -45,7 +44,6 @@ fn resolve(path: &str, src: &str, open: load::Open) -> Option<(Vec<[u8; 32]>, Ve
         parse_file(&mut globals, i as u32, text, &options).ok()?;
     }
     globals.reserve_prefix(STD_PREFIX);
-    globals.reserve_names(LIBRARY_NAMES);
     let mut own: Vec<Decl> = Vec::new();
     let mut written = Vec::new();
     for &file in &loaded.order {

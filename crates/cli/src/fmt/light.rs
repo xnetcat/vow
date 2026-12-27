@@ -13,7 +13,6 @@ use vow_kernel::{decl_hash, sha256, Env};
 use vow_syntax::{item_spans, parse_file, parse_file_changing, parse_file_expanding, Globals, ParseOptions, Wanted};
 
 use super::FormatError;
-use crate::library_names::LIBRARY_NAMES;
 use crate::{derives, disk_cache, load, new_checker, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
 
 /// What the declarations of a file see: everything before them.
@@ -63,7 +62,6 @@ impl Before {
         }
         if always == STD_FILES.len() {
             globals.reserve_prefix(STD_PREFIX);
-            globals.reserve_names(LIBRARY_NAMES);
         }
         let file = loaded.first_file;
         let sees = |n: u32| (0..FIRST_USER_FILE).chain(loaded.transitive_imports(n)).collect::<HashSet<u32>>();
