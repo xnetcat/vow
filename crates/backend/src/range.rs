@@ -4,17 +4,20 @@
 //! The function is walked along its dominator tree, computing the interval of each value
 //! from those of its operands, where the conditions that led to a block narrow what they
 //! compare. The intervals of block parameters start with what comes in from outside the
-//! loop and grow until nothing changes. One that keeps growing is widened to the next of 0
-//! and the ends of `i64`: a counter that starts at 0 and is below something wherever it is
-//! increased comes out as at least 0.
+//! loop and grow until nothing changes. One that keeps growing is widened to the next of 0,
+//! the ends of 32 bits and those of `i64`: a counter that starts at 0 and is below something wherever it is
+//! increased comes out as at least 0. A last look at what then comes in for each parameter takes back what widening gave
+//! away without need: `x & 65535` is below 65536 whatever `x` is.
 //!
 //! What is known of parameters and of the results of calls comes from the whole program
 //! ([`calls`]).
 
 pub(crate) mod calls;
+pub(crate) mod copies;
 mod loops;
+pub(crate) mod room;
 
-use crate::mir::{Addr, BinOp, Block, Cc, Cfg, Cond, Edge, Fun, Inst, Map, Op, Term, B, V};
+use crate::mir::{Addr, BinOp, Block, Cc, Cfg, Cond, Edge, Elem, Fun, Inst, Lists, Map, Op, Term, B, V};
 use calls::Found;
 use loops::Link;
 
@@ -71,17 +74,24 @@ impl Range {
         }
     }
 
-    /// This one, which `old` has grown to, with the ends that moved taken to the next of 0 and those of `i64`.
+    /// This one, which `old` has grown to, with the ends that moved taken to the next of 0, the ends of 32 bits and those
+    /// of `i64`. A remainder that goes into the next product, as in `h = (h * 31 + x) % m`, settles in 32 bits, and never
+    /// without them: with any `h` the product is any number.
     fn widened(self, old: Range) -> Range {
+        const LOW: i64 = -(1 << 32);
+        const HIGH: i64 = (1 << 32) - 1;
         Range {
-            lo: if self.lo >= old.lo {
-                self.lo
-            } else if self.lo >= 0 {
-                0
-            } else {
-                i64::MIN
+            lo: match self.lo {
+                lo if lo >= old.lo => lo,
+                0.. => 0,
+                LOW.. => LOW,
+                _ => i64::MIN,
             },
-            hi: if self.hi <= old.hi { self.hi } else { i64::MAX },
+            hi: match self.hi {
+                hi if hi <= old.hi => hi,
+                ..=HIGH => HIGH,
+                _ => i64::MAX,
+            },
         }
     }
 
@@ -191,6 +201,8 @@ pub(crate) struct Walk<'a> {
     /// What narrowing replaced, to be put back on the way up the dominator tree.
     undo: Vec<(V, Range)>,
     params: Vec<Param>,
+    /// While the intervals are narrowed: what came in for each parameter, given those in `params`.
+    fresh: Option<Vec<Option<Range>>>,
     /// The blocks that something leads to. The others never run.
     reached: Vec<bool>,
     changed: bool,
@@ -234,13 +246,14 @@ pub(crate) fn dividends(f: &Fun, cfg: &Cfg, variables: bool) -> Map<V, Range> {
     Walk::new(f, cfg, 0).map_or(Map::default(), |w| w.dividends)
 }
 
-/// Takes away the tests ([`Inst::Fits`]) that always hold, and makes comparisons of the others if `written`. Returns whether
-/// something changed.
+/// Takes away the tests ([`Inst::Fits`]) that always hold, and the branches that always go one way. Makes comparisons of the other
+/// tests if `written`. Returns whether something changed.
 pub(crate) fn drop_checks(f: &mut Fun, written: bool) -> bool {
     let tests = |f: &Fun| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Fits { .. })));
-    if !tests(f) {
+    if !tests(f) && (written || !f.blocks.iter().any(|b| matches!(b.term, Term::Br { .. }))) {
         return false;
     }
+    let mut ways: Vec<(B, bool)> = Vec::new();
     // `Some`: the intervals of the operands of a test that stays.
     type Operands = Option<(Range, Range)>;
     let mut found: Vec<(B, usize, Operands)> = Vec::new();
@@ -271,7 +284,16 @@ pub(crate) fn drop_checks(f: &mut Fun, written: bool) -> bool {
             }
             w.step(i);
         }
+        if let Term::Br { cond, .. } = &f.blocks[b as usize].term {
+            ways.extend(w.decided(*cond).map(|holds| (b, holds)));
+        }
         stack.extend(children[b as usize].iter().map(|c| (*c, None)));
+    }
+    for (b, holds) in &ways {
+        let term = &mut f.blocks[*b as usize].term;
+        if let Term::Br { t, f, .. } = term {
+            *term = Term::Jmp(if *holds { t } else { f }.clone());
+        }
     }
     // From the last one of each block to the first.
     let mut stops = Map::default();
@@ -281,7 +303,16 @@ pub(crate) fn drop_checks(f: &mut Fun, written: bool) -> bool {
             Some(ranges) => crate::overflow::write_out(f, (*b, *k), *ranges, &mut stops),
         }
     }
-    !found.is_empty()
+    !found.is_empty() || !ways.is_empty()
+}
+
+/// Makes ordinary loads of those of lengths, once nobody asks any more between which numbers they lie.
+pub(crate) fn plain_lengths(f: &mut Fun) {
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Inst::LoadAs { elem: Elem::Length, dst, addr } = *i {
+            *i = Inst::Load { wide: true, dst, addr };
+        }
+    }
 }
 
 impl<'a> Walk<'a> {
@@ -312,6 +343,7 @@ impl<'a> Walk<'a> {
             now: vec![ALL; n],
             undo: Vec::new(),
             params: vec![Param::default(); n],
+            fresh: None,
             reached: vec![false; f.blocks.len()],
             changed: true,
             dividends: Map::default(),
@@ -326,29 +358,53 @@ impl<'a> Walk<'a> {
         f.params.iter().zip(given).for_each(|(p, r)| w.now[*p as usize] = *r);
         let children = cfg.children(f.blocks.len());
         for _ in 0..(MAX_VISITS / size).clamp(4, MAX_WALKS) {
-            w.changed = false;
-            w.found = find.then(Found::default);
-            // (block, next child, length of `undo` before the block)
-            let mut stack: Vec<(B, usize, usize)> = vec![(0, 0, 0)];
-            while let Some(&(b, child, mark)) = stack.last() {
-                // Every way to a child leads through the end of the block.
-                let ends = child > 0 || w.block(b);
-                match children[b as usize].get(child) {
-                    Some(&c) if ends => {
-                        stack.last_mut().expect("non-empty").1 += 1;
-                        stack.push((c, 0, w.undo.len()));
-                    }
-                    _ => {
-                        w.restore(mark);
-                        stack.pop();
-                    }
-                }
-            }
+            w.over(&children, find);
             if !w.changed {
+                if w.params.iter().any(|p| p.changes > PATIENCE) {
+                    w.narrowed(&children, find);
+                }
                 return Some(w);
             }
         }
         None
+    }
+
+    /// One walk over the function.
+    fn over(&mut self, children: &Lists<B>, find: bool) {
+        self.changed = false;
+        self.found = find.then(Found::default);
+        // (block, next child, length of `undo` before the block)
+        let mut stack: Vec<(B, usize, usize)> = vec![(0, 0, 0)];
+        while let Some(&(b, child, mark)) = stack.last() {
+            // Every way to a child leads through the end of the block.
+            let ends = child > 0 || self.block(b);
+            match children[b as usize].get(child) {
+                Some(&c) if ends => {
+                    stack.last_mut().expect("non-empty").1 += 1;
+                    stack.push((c, 0, self.undo.len()));
+                }
+                _ => {
+                    self.restore(mark);
+                    stack.pop();
+                }
+            }
+        }
+    }
+
+    /// Takes for each parameter what comes in when all of them lie in the intervals that were found. They do, in every
+    /// execution, so each value that comes in lies in this interval, too. The second walk goes on from there.
+    fn narrowed(&mut self, children: &Lists<B>, find: bool) {
+        self.fresh = Some(vec![None; self.params.len()]);
+        self.over(children, false);
+        for (p, r) in self.params.iter_mut().zip(self.fresh.take().unwrap_or_default()) {
+            if let (Some(old), Some(r)) = (p.range, r) {
+                p.range = Some(old.within(r.lo, r.hi));
+            }
+        }
+        // What this one finds is only read by whoever asked for the walk: it changes no parameter.
+        self.fresh = Some(vec![None; self.params.len()]);
+        self.over(children, find);
+        self.fresh = None;
     }
 
     /// Goes to the start of block `b`, whose immediate dominator was left last; returns what
@@ -413,6 +469,38 @@ impl<'a> Walk<'a> {
             self.undo.push((v, self.now[v as usize]));
             self.now[v as usize] = r;
             self.linked(v);
+        }
+    }
+
+    /// Whether `c` holds, if the intervals tell.
+    fn decided(&self, c: Cond) -> Option<bool> {
+        if c.test || c.cc.float() {
+            return None;
+        }
+        let (a, b) = (self.at(c.a), self.at(c.b));
+        let less = |a: Range, b: Range| if a.hi < b.lo { Some(true) } else { (a.lo >= b.hi).then_some(false) };
+        let not = |x: Option<bool>| x.map(|x| !x);
+        // The order without sign is that of numbers that are not negative.
+        let known = a.nonneg() && b.nonneg();
+        match c.cc {
+            Cc::E | Cc::Ne => {
+                let apart = a.hi < b.lo || b.hi < a.lo;
+                let equal = if apart { Some(false) } else { (a.lo == a.hi && a == b).then_some(true) };
+                if c.cc == Cc::E {
+                    equal
+                } else {
+                    not(equal)
+                }
+            }
+            Cc::L => less(a, b),
+            Cc::Ge => not(less(a, b)),
+            Cc::G => less(b, a),
+            Cc::Le => not(less(b, a)),
+            Cc::UL if known => less(a, b),
+            Cc::UGe if known => not(less(a, b)),
+            Cc::UG if known => less(b, a),
+            Cc::ULe if known => not(less(b, a)),
+            _ => None,
         }
     }
 
@@ -594,6 +682,11 @@ impl<'a> Walk<'a> {
         self.changed |= !std::mem::replace(&mut self.reached[e.to as usize], true);
         for (p, a) in self.f.blocks[e.to as usize].params.iter().zip(&e.args) {
             let r = self.at(*a);
+            if let Some(fresh) = &mut self.fresh {
+                let x = &mut fresh[*p as usize];
+                *x = Some(x.map_or(r, |x| x.join(r)));
+                continue;
+            }
             let s = &mut self.params[*p as usize];
             let Some(old) = s.range else {
                 (s.range, self.changed) = (Some(r), true);
@@ -662,6 +755,7 @@ mod tests {
                         now: vec![a, b],
                         undo: vec![],
                         params: vec![],
+                        fresh: None,
                         reached: vec![],
                         changed: false,
                         dividends: Map::default(),

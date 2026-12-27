@@ -685,6 +685,9 @@ pub(crate) enum Elem {
     Pair,
     /// Two pairs, for a [`Class::Quad`].
     Quad,
+    /// A word that is a length (`PrimOp::LoadLen`), from 0 to [`vow_ir::MAX_LEN`]. Only until the tests of sums are looked at:
+    /// [`crate::range::plain_lengths`] makes ordinary loads of them, so that the emitters do not see them.
+    Length,
 }
 
 impl Elem {
@@ -693,7 +696,7 @@ impl Elem {
             Elem::U8 => 1,
             Elem::I16 => 2,
             Elem::I32 | Elem::F32 => 4,
-            Elem::Word => 8,
+            Elem::Word | Elem::Length => 8,
             Elem::Pair => 16,
             Elem::Quad => 32,
         }
@@ -718,12 +721,22 @@ impl Elem {
         }
     }
 
+    /// What is known of a word is known of a length, and the other way round.
+    pub(crate) fn plain(self) -> Elem {
+        if self == Elem::Length {
+            Elem::Word
+        } else {
+            self
+        }
+    }
+
     /// The intervals of the integers it can hold: what is read lies in it.
     pub(crate) fn range(self) -> (i64, i64) {
         match self {
             Elem::U8 => (0, 255),
             Elem::I16 => (i16::MIN.into(), i16::MAX.into()),
             Elem::I32 => (i32::MIN.into(), i32::MAX.into()),
+            Elem::Length => (0, vow_ir::MAX_LEN),
             Elem::F32 | Elem::Word | Elem::Pair | Elem::Quad => (i64::MIN, i64::MAX),
         }
     }
@@ -2040,6 +2053,10 @@ impl Builder<'_> {
                 self.check(a[0], true)?;
                 self.push(Inst::StoreShared { addr: Addr::of(a[0]), val: a[1] })?;
                 return Ok(vec![]);
+            }
+            PrimOp::LoadLen => {
+                self.check(a[0], true)?;
+                Inst::LoadAs { elem: Elem::Length, dst, addr: Addr::of(a[0]) }
             }
             PrimOp::Load64 | PrimOp::Load8 | PrimOp::FLoad => {
                 let wide = op != PrimOp::Load8;

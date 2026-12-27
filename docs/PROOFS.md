@@ -241,6 +241,31 @@ proc main() {
 - `auto` shows it for the smallest numbers, and for each other number from the smaller ones. This is called **induction**.
 - State both sides. With `0 <= half(n)` alone, `half(n - 2) + 1` could be too large for an `i64`.
 
+## Prove the simple one, run the fast one
+
+State what you want with a simple function, write a fast one, and prove that both are equal. `compile` before that lemma makes the program call the
+fast one wherever the simple one is written:
+
+```vow
+fn power(base: i64, n: i64) -> i64 decreases n { if n <= 0 { 1 } else { power(base, n - 1) *% base } }
+
+fn power.onto(base: i64, n: i64, acc: i64) -> i64 decreases n {
+  if n <= 0 { acc } else { power.onto(base, n - 1, base *% acc) }
+}
+
+// Says enough for its own induction: it is about every `acc`.
+fn power.onto_is(base: i64, n: i64, acc: i64) -> Eq(i64, power.onto(base, n, acc), power(base, n) *% acc) { auto }
+
+fn power.fast(base: i64, n: i64) -> i64 { power.onto(base, n, 1) }
+compile fn power.fast_is(base: i64, n: i64) -> Eq(i64, power(base, n), power.fast(base, n)) { auto }
+
+proc main() { print_line(power(3, 20)); }
+// prints: 3486784401
+```
+
+Your other proofs are about `power` and stay as they are. If you change `power.fast` and it is no longer equal, the program is not accepted.
+[`examples/faster.vow`](../examples/faster.vow) does it with a proof in steps, and [`LANGUAGE.md`](LANGUAGE.md) 5.15 has the rules.
+
 ## When you are stuck
 
 - **See what is known.** Write `ghost let _: 0 <= i = ?;` anywhere. The message lists the goal and every fact there.

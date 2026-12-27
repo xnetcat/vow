@@ -347,6 +347,7 @@ fn assembled(d: &DataDecl) -> Vec<Mutant> {
                 ret: applied(global(d.name.to_string()), d.params.len(), n),
                 body: applied(global(format!("{}.{}", d.name, c.name)), all, n),
                 export: false,
+                compile: false,
                 constant: false,
                 member: None,
                 decreases: None,

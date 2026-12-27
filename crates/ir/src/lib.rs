@@ -409,6 +409,10 @@ pub enum PrimOp {
     /// `(addr: I64, value: I64) -> Unit`: as `Store64`, of a word at a multiple of 8 that
     /// other threads may be reading with `LoadWord`
     StoreWord,
+    /// `(addr: I64) -> I64`: as `Load64`, of a word that holds how many elements or bytes are in the block there: a
+    /// number from 0 to [`MAX_LEN`]. The producer promises that, and the interpreter looks. The code generators use it to
+    /// tell which sums of lengths fit.
+    LoadLen,
     /// `(I64) -> I64`: how many zeros are below the lowest bit that is set; 64 for 0
     Ctz,
     /// `(I64, I64, text: I64) -> I64`: as `Add`, `Sub` and `Mul` if the exact result is an `I64`. If it is not, the
@@ -420,6 +424,9 @@ pub enum PrimOp {
     /// `simd.rs`.
     Simd(Simd),
 }
+
+/// The most elements that a block of memory holds, each of a byte or more: no program gets a larger block than that.
+pub const MAX_LEN: i64 = 1 << 40;
 
 /// How many words the secret of a process has.
 pub const SECRET_WORDS: u8 = 5;

@@ -25,6 +25,8 @@ pub struct ProgramFile {
     pub fixed: bool,
     /// What `+`, `-` and `*` do in it when a result may not be an `i64`.
     pub overflow: Overflow,
+    /// The package it is of, `""` if the program is none.
+    pub package: String,
     /// The files that it imports, directly or not.
     pub imports: Vec<u32>,
 }

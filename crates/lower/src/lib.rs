@@ -48,6 +48,7 @@
 mod blame;
 mod built;
 mod chan;
+mod compile;
 pub mod component;
 mod constant;
 mod foreign;
@@ -102,6 +103,7 @@ pub use library::{library_functions, LibraryFunction};
 pub use schedule::Site;
 
 use built::Built;
+use compile::Replaced;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 pub use nest::{Nesting, Origin};
 pub use order::{for_use as order_for_use, Wait};
@@ -142,6 +144,9 @@ pub mod codes {
     pub const E_NOT_THERE: &str = "E3900";
     pub const E_FOREIGN_FUNCTION: &str = "E4045";
     pub const E_EXPORT_PROMISE: &str = "E4048";
+    pub const E_COMPILE_WHICH: &str = "E3070";
+    pub const E_COMPILE_OTHERS: &str = "E3071";
+    pub const E_COMPILE_ENDS: &str = "E3072";
 
     // E3050 was for `spawn` and channels on a target without threads, and there is none any more.
 
@@ -177,6 +182,9 @@ pub mod codes {
         (E_ORDER_BY_HAND, "a turn, a lock or an end of a channel of `std/order.vow` that a program makes or takes apart itself"),
         (E_TURN_LEAVES, "a turn of `std/order.vow`, or an end of a channel with one in it, that is given to another thread, or kept in a cell, a list or a stored function"),
         (E_EXPORT_PROMISE, "an `export` for a WebAssembly module with a condition that cannot be tested while it runs"),
+        (E_COMPILE_WHICH, "two `compile fn`s for one function, or one whose second function needs the first while it runs"),
+        (E_COMPILE_OTHERS, "a `compile fn` that replaces a function of another package or of the library"),
+        (E_COMPILE_ENDS, "a `compile fn` whose second function has a sum that can end the program, where the first has none"),
         (E_FOREIGN_FUNCTION, "a proc given to C that uses a variable from outside, or a value that C cannot keep in one word"),
     ];
 }
@@ -190,9 +198,15 @@ pub struct Given<'a> {
     pub env: &'a Env,
     /// The numbers of the user's files. `None`: nobody knows.
     pub own: Option<&'a HashSet<u32>>,
+    /// `None`: nobody knows.
+    pub packages: Option<&'a Packages>,
     /// How a program that ends itself names a place in its text. `None`: it names none.
     pub at: Option<&'a dyn Places>,
 }
+
+/// The package of each of the user's files, by number. The files of a program that is no package have the name `""`, and those of the
+/// library are not here.
+pub type Packages = HashMap<u32, String>;
 
 /// The places in the text of a program: `main.vow:12:9`.
 pub trait Places {
@@ -207,7 +221,7 @@ impl<F: Fn(Span) -> String> Places for F {
 
 impl<'a> From<&'a Env> for Given<'a> {
     fn from(env: &'a Env) -> Given<'a> {
-        Given { env, own: None, at: None }
+        Given { env, own: None, packages: None, at: None }
     }
 }
 
@@ -422,7 +436,7 @@ fn count_native(p: Given, start: Start) -> Result<(Program, Nesting), Vec<Diag>>
 /// arguments is only there for `vow test`. What else [`lower`] refuses is not found here.
 pub fn check_whole<'a>(p: impl Into<Given<'a>>, window: Option<&str>) -> Vec<Diag> {
     let p = p.into();
-    let mut diags = check_interface(p.env);
+    let mut diags = check_interface(p);
     if !order::used(p) {
         return diags;
     }
@@ -568,7 +582,8 @@ struct TestEntry<'a> {
 /// and every `extern proc` and every `export` in `env` against the rules of the host
 /// interface (9.4), whether or not `main` reaches it, without lowering
 /// anything. These are the checks [`lower`] makes: it reports the same diagnostics. A part of [`check_whole`].
-pub fn check_interface(env: &Env) -> Vec<Diag> {
+pub fn check_interface<'a>(p: impl Into<Given<'a>>) -> Vec<Diag> {
+    let Given { env, packages, .. } = p.into();
     on_big_stack(|| {
         let mut l = Lowerer::new(env);
         if let Some(Decl::Fn(f)) = env.decl("main") {
@@ -577,6 +592,8 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
             }
         }
         l.check_externs();
+        l.diags.extend(packages.map_or(Vec::new(), |p| compile::others(env, p)));
+        l.diags.extend(compile::Replaced::of(env).1);
         for f in l.export_decls() {
             if let Err(d) = l.export_sig(&f) {
                 l.push_diag(d);
@@ -625,12 +642,17 @@ fn lower_places(env: &Env, view: View<'_>, start: Start, library: Option<&[u32]>
         Start::Test(t) => t.names.to_vec(),
         Start::Page | Start::Exports | Start::Library => view.outside.drops().iter().map(|n| &**n).collect(),
     };
-    let built = Rc::new(Built::of(env, &first, &exports));
+    let (replaced, wrong) = Replaced::of(env);
+    if !wrong.is_empty() {
+        return Err(wrong);
+    }
+    let built = Rc::new(Built::of(env, &replaced, &first, &exports));
+    let known = (&built, &Rc::new(replaced));
     let sites = || library.map(Sites::new);
-    let lowered = lower_with(env, view, start, &built, false, sites(), count)?;
+    let lowered = lower_with(env, view, start, known, false, sites(), count)?;
     if view.threads.needed(lowered.has) {
         // Only now is it known that the program needs the allocator for threads.
-        return lower_with(env, view, start, &built, true, sites(), count);
+        return lower_with(env, view, start, known, true, sites(), count);
     }
     Ok(lowered)
 }
@@ -640,12 +662,13 @@ fn lower_with(
     env: &Env,
     view: View<'_>,
     start: Start,
-    built: &Rc<Built>,
+    (built, replaced): (&Rc<Built>, &Rc<Replaced>),
     threaded: bool,
     sites: Option<Sites>,
     count: bool,
 ) -> Result<Lowered, Vec<Diag>> {
     let mut l = Lowerer::new(env);
+    l.replaced = replaced.clone();
     l.at = view.at;
     l.sites = sites;
     l.wasi = view.outside == Outside::Wasi;
@@ -702,7 +725,7 @@ fn lower_with(
     if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
         return Err(vec![d]);
     }
-    let given = Given { env, own: view.own, at: view.at };
+    let given = Given { env, own: view.own, packages: None, at: view.at };
     let left = order::turn_leaves(given, &program, &l.fns.in_memory, &l.sources);
     if let Some(d) = left.or_else(|| order::turn_in_turn(given, &program, &l.sources)) {
         return Err(vec![d]);
@@ -739,10 +762,10 @@ fn lower_with(
             let same: Vec<_> = filled.iter().map(holes::Filled::versions).collect();
             let nesting = match &joined {
                 _ if !count => Nesting::default(),
-                None => Lowerer::nesting(env, &l.sources, &l.templates, &program, &same, None),
+                None => Lowerer::nesting((env, &l.replaced), &l.sources, &l.templates, &program, &same, None),
                 Some((before, made)) => {
-                    let before = Lowerer::nesting(env, &l.sources, &l.templates, before, &same, None);
-                    Lowerer::nesting(env, &l.sources, &l.templates, &program, &same, Some((&before, made)))
+                    let before = Lowerer::nesting((env, &l.replaced), &l.sources, &l.templates, before, &same, None);
+                    Lowerer::nesting((env, &l.replaced), &l.sources, &l.templates, &program, &same, Some((&before, made)))
                 }
             };
             Ok(Lowered { program, places, has, nesting, world, waits: l.waits, outside: l.outside, sources: l.sources })
@@ -983,6 +1006,7 @@ struct Lowerer<'e> {
     main_span: Span,
     /// The constructors that the program can build; `None` when nothing is lowered.
     built: Option<Rc<Built>>,
+    replaced: Rc<Replaced>,
     stored: stored::Stored,
     /// The program is for a host of WASI.
     wasi: bool,
@@ -1256,6 +1280,35 @@ impl Context {
     }
 }
 
+/// The multiplicities of the parameters of a global function or constructor.
+fn mults_of(env: &Env, name: &str) -> Option<Vec<Mult>> {
+    if env.is_derived(name) {
+        // `f.unfold`: every parameter is ghost.
+        return match env.decl(name)? {
+            Decl::Fn(f) => Some(vec![Mult::Ghost; f.params.len()]),
+            _ => None,
+        };
+    }
+    if overflow::overflowing(name).is_some() {
+        return Some(vec![Mult::Many; 2]);
+    }
+    if let Some((op, n)) = prim(name) {
+        return Some(prim_mults(op, n));
+    }
+    match env.decl(name)? {
+        Decl::Fn(f) => Some(f.params.iter().map(|p| p.mult).collect()),
+        Decl::Extern(e) => Some(e.params.iter().map(|p| p.mult).collect()),
+        Decl::Data(d) if *d.name != *name => {
+            let bare = name.rsplit('.').next().unwrap_or(name);
+            let c = d.ctors.iter().find(|c| &*c.name == bare)?;
+            let mut out = vec![Mult::Ghost; d.params.len()];
+            out.extend(c.fields.iter().map(|f| f.mult));
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 /// A pseudo-global that `walk_globals` reports for `loop`, `continue` and `break`: they
 /// are effects, like a proc call. Not a valid identifier, so no declaration has it.
 const LOOP_MARK: &str = "<loop>";
@@ -1295,6 +1348,7 @@ impl<'e> Lowerer<'e> {
             sources: nest::Sources::default(),
             main_span: Span::NONE,
             built: None,
+            replaced: Rc::default(),
             stored: stored::Stored::default(),
             wasi: false,
             sites: None,
@@ -1564,31 +1618,7 @@ impl<'e> Lowerer<'e> {
 
     /// The multiplicities of the parameters of a global function or constructor.
     fn param_mults(&self, name: &str) -> Option<Vec<Mult>> {
-        if self.env.is_derived(name) {
-            // `f.unfold`: every parameter is ghost.
-            return match self.env.decl(name)? {
-                Decl::Fn(f) => Some(vec![Mult::Ghost; f.params.len()]),
-                _ => None,
-            };
-        }
-        if overflow::overflowing(name).is_some() {
-            return Some(vec![Mult::Many; 2]);
-        }
-        if let Some((op, n)) = prim(name) {
-            return Some(prim_mults(op, n));
-        }
-        match self.env.decl(name)? {
-            Decl::Fn(f) => Some(f.params.iter().map(|p| p.mult).collect()),
-            Decl::Extern(e) => Some(e.params.iter().map(|p| p.mult).collect()),
-            Decl::Data(d) if *d.name != *name => {
-                let bare = name.rsplit('.').next().unwrap_or(name);
-                let c = d.ctors.iter().find(|c| &*c.name == bare)?;
-                let mut out = vec![Mult::Ghost; d.params.len()];
-                out.extend(c.fields.iter().map(|f| f.mult));
-                Some(out)
-            }
-            _ => None,
-        }
+        mults_of(self.env, name)
     }
 
     /// Whether the runtime positions of `t` (in scope of `cx` and `k` more binders)
@@ -1998,6 +2028,14 @@ impl<'e> Lowerer<'e> {
     /// The instance of `f` called with `args` (terms in `caller`'s context).
     /// Also returns how each argument is passed to it.
     fn func_instance(&mut self, f: &FnDecl, caller: &Cx, args: &[&TermRef], span: Span) -> LResult<(FuncId, Vec<ArgPos>)> {
+        let replaced = self.replaced.clone();
+        let f = match replaced.get(&f.name) {
+            same if *same == f.name => f,
+            other => match self.env.decl(other) {
+                Some(Decl::Fn(g)) => g,
+                _ => return Err(internal(span, format!("`{other}`, which replaces `{}`, is no function", f.name))),
+            },
+        };
         // The type arguments that depend on variables of the caller, in its scope. What they
         // depend on comes before the parameters: the instance is for all values of it.
         let mut open: Vec<TermRef> = Vec::new();
@@ -2548,7 +2586,9 @@ impl<'e> Lowerer<'e> {
                     let st = l.fns.store_elem(&l.types, elem, at(v[0].clone(), v[1].clone()), v[2].clone());
                     return Ok(cx.seq(st, v[0].clone()));
                 }
-                ARRAY_LEN | BYTES_LEN | STR_LEN => return Ok(rt::prim(PrimOp::Load64, v)),
+                // An array whose elements take no memory may have any length.
+                ARRAY_LEN => return Ok(rt::prim(PrimOp::Load64, v)),
+                BYTES_LEN | STR_LEN => return Ok(rt::prim(PrimOp::LoadLen, v)),
                 BYTES_GET | STR_BYTE => return Ok(rt::load8(byte_at(v[0].clone(), v[1].clone()))),
                 BYTES_SET => {
                     let st = rt::store8(byte_at(v[0].clone(), v[1].clone()), v[2].clone());

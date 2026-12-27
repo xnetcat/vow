@@ -402,3 +402,30 @@ proc main() -> i64 { if even(100000) { 0 } else { 1 } }
 "#]);
     assert_eq!(of(&all, "even+odd").0, 1, "{all:#?}");
 }
+
+/// `outer` is written with `via`, and what runs in the circle is `via.deep`, which has calls below that of `k` and more than one of them
+/// active. The number for `outer` stays, and those for the others are never too small.
+#[test]
+fn a_function_that_is_replaced_in_a_circle() {
+    let text = r#"
+fn via(k: (x: i64) -> i64, n: i64) -> i64 { k(n) }
+fn via.down(k: (x: i64) -> i64, n: i64, left: i64) -> i64 where left <= 7 decreases left {
+  if left <= 0 { k(n) } else { via.down(k, n, left - 1) +% 0 }
+}
+fn via.down_is(k: (x: i64) -> i64, n: i64, left: i64) -> Eq(i64, via.down(k, n, left), k(n)) where left <= 7 decreases left {
+  if left <= 0 { auto } else { let h = via.down_is(k, n, left - 1); auto }
+}
+fn via.deep(k: (x: i64) -> i64, n: i64) -> i64 { via.down(k, n, 7) }
+fn via.deep_is(k: (x: i64) -> i64, n: i64) -> Eq(i64, via(k, n), via.deep(k, n)) { via.down_is(k, n, 7); auto }
+fn outer(n: i64) -> i64 where n <= 4 decreases n { if n <= 0 { 0 } else { via(fn(x: i64) => outer(n - 1), n) + 1 } }
+proc main() -> i64 { outer(4) }
+"#;
+    let slow = counted(&[text]);
+    assert_eq!(of(&slow, "outer"), (5, 5));
+    let all = counted(&[&text.replace("fn via.deep_is", "compile fn via.deep_is")]);
+    assert_eq!(of(&all, "outer"), (5, 5));
+    assert!(!all.iter().any(|(f, ..)| f == "via"), "{all:#?}");
+    let (n, d) = of(&all, "via.down");
+    assert_eq!(d, 4 * 8);
+    assert!(d <= n, "{n}");
+}

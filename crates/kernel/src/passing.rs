@@ -432,6 +432,7 @@ impl Checker<'_> {
             lends: None,
             body: free.term(0, &|v| v),
             export: false,
+            compile: false,
             constant: false,
             decreases: None,
             ends: Ends::Unsaid,

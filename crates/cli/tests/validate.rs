@@ -175,8 +175,14 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
     use vow_backend::faults::{with, Fault};
     use vow_backend::Target::{Arm64Linux, X86_64Windows};
     const PLACES: usize = 3;
-    let programs: Vec<_> = examples().into_iter().step_by(3).collect();
-    let lowered = in_parallel(&programs, |path| lowered(path));
+    // Fewer say nothing.
+    const ENOUGH: usize = 20;
+    // Every third example is enough for most kinds. The others are for a kind that has few places in those, so that the
+    // numbers below do not depend on which examples there are.
+    let all = examples();
+    let first = all.len().div_ceil(3);
+    let programs: Vec<_> = (0..3).flat_map(|k| all.iter().skip(k).step_by(3)).collect();
+    let programs = in_parallel(&programs, |path| (*path, lowered(path)));
     let kinds = [
         Fault::Nothing,
         Fault::Operand,
@@ -192,7 +198,10 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
     let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Pair, X86_64Windows)).collect();
     let counts = in_parallel(&all, |(fault, target)| {
         let (mut made, mut found) = (0, 0);
-        for (path, program) in programs.iter().zip(&lowered) {
+        for (k, (path, program)) in programs.iter().enumerate() {
+            if k >= first && made >= ENOUGH {
+                break;
+            }
             let build = |at, validate| {
                 let options = vow_backend::Options { validate, ..Default::default() };
                 with(*fault, at, || vow_backend::emit_native(program, &options, *target))
@@ -214,7 +223,7 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
         (made, found)
     });
     for ((fault, target), (made, found)) in all.iter().zip(counts) {
-        assert!(made >= 20 && 100 * found >= 95 * made, "{fault:?} for {target:?}: {found} of {made}");
+        assert!(made >= ENOUGH && 100 * found >= 95 * made, "{fault:?} for {target:?}: {found} of {made}");
     }
 }
 

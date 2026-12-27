@@ -951,6 +951,7 @@ impl Formatter<'_> {
             Some(Tok::Ident(w)) if ["service", "interface", "instance", "law"].contains(&&**w) => {
                 matches!(rest.get(1).and_then(kind), Some(Tok::Ident(_)))
             }
+            Some(Tok::Ident(w)) if &**w == "compile" => rest.get(1).and_then(kind) == Some(&Tok::Fn),
             Some(Tok::Ident(w)) if &**w == "bench" => matches!(rest.get(1).and_then(kind), Some(Tok::Str(_))),
             Some(Tok::Ident(w)) if &**w == "const" => {
                 let name = rest.iter().skip(1).map(kind).take_while(|t| matches!(t, Some(Tok::Ident(_) | Tok::Dot))).count();
@@ -961,8 +962,9 @@ impl Formatter<'_> {
         let mut i = 0;
         while i < nodes.len() {
             let mut end = i + 1;
-            // `export fn`, `extern proc` and `builtin type` are one start.
-            if matches!(kind(&nodes[i]), Some(Tok::Export | Tok::Extern | Tok::Builtin)) {
+            // `export fn`, `compile fn`, `extern proc` and `builtin type` are one start.
+            let compile = matches!(kind(&nodes[i]), Some(Tok::Ident(w)) if &**w == "compile");
+            if compile || matches!(kind(&nodes[i]), Some(Tok::Export | Tok::Extern | Tok::Builtin)) {
                 end += 1;
                 // `extern "C" type`
                 if matches!(nodes.get(i + 1).and_then(kind), Some(Tok::Str(_))) {

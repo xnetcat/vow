@@ -176,7 +176,7 @@ impl<'a> Measure<'a> {
                     PrimOp::Load16 | PrimOp::Load32 | PrimOp::Store16 | PrimOp::Store32 => self.scratch(sd.saturating_add(2)),
                     PrimOp::FLoad32 | PrimOp::FStore32 => self.scratch(sd.saturating_add(2)),
                     PrimOp::FLoad | PrimOp::FStore | PrimOp::FToBits => self.scratch(sd.saturating_add(2)),
-                    PrimOp::LoadWord | PrimOp::StoreWord => self.scratch(sd.saturating_add(2)),
+                    PrimOp::LoadLen | PrimOp::LoadWord | PrimOp::StoreWord => self.scratch(sd.saturating_add(2)),
                     _ => {}
                 }
                 self.bytes(96, if is_float(*op) { 128 } else { 64 });

@@ -130,6 +130,7 @@ impl Uses {
     fn note(&mut self, op: PrimOp) {
         match op {
             PrimOp::Load64
+            | PrimOp::LoadLen
             | PrimOp::Store64
             | PrimOp::Load8
             | PrimOp::Store8
@@ -235,7 +236,9 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => (&[Ty::I64, Ty::I64, Ty::I64], Ty::I64),
         PrimOp::Eq | PrimOp::Lt | PrimOp::Le => (&[Ty::I64, Ty::I64], Ty::Bool),
         PrimOp::PrintI64 | PrimOp::Abort => (&[Ty::I64], Ty::Unit),
-        PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 | PrimOp::MemGrow | PrimOp::Ctz => (&[Ty::I64], Ty::I64),
+        PrimOp::Load64 | PrimOp::LoadLen | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 | PrimOp::MemGrow | PrimOp::Ctz => {
+            (&[Ty::I64], Ty::I64)
+        }
         PrimOp::Store64 | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::PrintBytes => (&[Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::Fill64 => (&[Ty::I64, Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::MemSize => (&[], Ty::I64),

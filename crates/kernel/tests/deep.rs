@@ -34,6 +34,7 @@ fn func_raw(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl
         ret,
         body,
         export: false,
+        compile: false,
         constant: false,
         member: None,
         decreases: None,
