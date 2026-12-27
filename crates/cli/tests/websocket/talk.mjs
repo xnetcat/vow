@@ -102,6 +102,10 @@ const handshakes = async (s) => {
   const p = (o, path = "/echo") => hello(path, o, s.port);
   await Promise.all([
     [101, p({ Origin: `http://127.0.0.1:${s.port}` })], [403, p({ Origin: "http://elsewhere.test" })], [403, p({ Origin: "null" })],
+    // Under a name that the server was not told it could be the site of that page.
+    [403, p({ Host: `elsewhere.test:${s.port}`, Origin: `http://elsewhere.test:${s.port}` })], [403, p({ Host: "elsewhere.test" })], [101, p({ Host: "localhost:1" })],
+    [101, p({ Host: "shop.test", Origin: "http://shop.test" }, "/named")], [403, p({ Host: "shop.test", Origin: "http://elsewhere.test" }, "/named")], [403, p({}, "/named")],
+    [101, p({ Host: "elsewhere.test" }, "/any")],
     [101, p({ Origin: "http://elsewhere.test" }, "/any")], [426, p({ "Sec-WebSocket-Version": "8" })], [426, p({ "Sec-WebSocket-Version": null })],
     [400, p({ "Sec-WebSocket-Key": null })], [400, p({ "Sec-WebSocket-Key": "c2hvcnQ=" })], [400, p({ "Sec-WebSocket-Key": `${KEY}\r\nSec-WebSocket-Key: ${KEY}` })],
     [426, p({ Upgrade: "h2c" })], [426, p({ Upgrade: null })], [426, p({ Connection: "keep-alive" })], [101, p({ Connection: "keep-alive, Upgrade", Upgrade: "WebSocket" })],

@@ -548,17 +548,18 @@ proc sqlite.set_sequence(
   }
 }
 
-// Adds what `returning` wants of row `row` as it is now.
+// Adds what `returning` wants of the row that was kept. Subqueries see the database after the change.
 proc sqlite.give_back(
-  ref w: sqlite.Work, ref s: sqlite.Schema, ref plans: vec.Vec(sqlite.Plan), k: i64, row: i64,
-  ref back: vec.Vec(sqlite.Code), done: sqlite.Done
+  ref w: sqlite.Work, ref plans: vec.Vec(sqlite.Plan), ref back: vec.Vec(sqlite.Code),
+  done: sqlite.Done
 ) -> sqlite.Done {
-  if 0 < vec.len(back) && k in 0..vec.len(s.rels) {
-    let cells = sqlite.read_row(w.db, s.rels[k], row);
-    let f = sqlite.row_frame(cells, vec.new(), false);
+  if 0 < vec.len(back) {
+    let done(count, last, held, owed, foreign, depth, drops, keeps, kept) = done;
+    let f = sqlite.row_frame(kept, vec.new(), false);
     let v = sqlite.eval_all(w, plans, f, back);
-    sqlite.free_frame(f);
-    sqlite.add_back(done, v)
+    let kept = sqlite.cells_back(f);
+    let held = sqlite.push_cells(held, v);
+    sqlite.Done.done(count, last, held, owed, foreign, depth, drops, keeps, kept)
   } else {
     done
   }
@@ -593,11 +594,10 @@ proc sqlite.insert_row(
   ref back: vec.Vec(sqlite.Code), done: sqlite.Done
 ) -> sqlite.Done {
   if k in 0..vec.len(s.rels) {
-    let row = sqlite.row_number(cells);
     let before = done.count;
     if vec.len(ups) == 0 {
       let done = sqlite.replace_row(w, s, k, vec.new(), cells, clash, done);
-      if before < done.count { sqlite.give_back(w, s, plans, k, row, back, done) } else { done }
+      if before < done.count { sqlite.give_back(w, plans, back, done) } else { done }
     } else {
       let checked(cells, good) = sqlite.checked(w, s.rels[k], cells, clash);
       let clashing(cells, u, other) = sqlite.clash_up(w, s.rels[k], cells, ups);
@@ -616,13 +616,8 @@ proc sqlite.insert_row(
           sqlite.free_frame(f);
           if wanted {
             let new = sqlite.changed_row(w, s.rels[k], sqlite.clone_values(old), ups[u].columns, v);
-            let row = sqlite.row_number(new);
             let done = sqlite.replace_row(w, s, k, old, new, sqlite.Clash.abort, done);
-            if before < done.count {
-              sqlite.give_back(w, s, plans, k, row, back, done)
-            } else {
-              done
-            }
+            if before < done.count { sqlite.give_back(w, plans, back, done) } else { done }
           } else {
             vec.free_all(v, sql.Value.free);
             sqlite.free_values(old);
@@ -631,7 +626,7 @@ proc sqlite.insert_row(
         }
       } else {
         let done = sqlite.replace_row(w, s, k, vec.new(), cells, clash, done);
-        if before < done.count { sqlite.give_back(w, s, plans, k, row, back, done) } else { done }
+        if before < done.count { sqlite.give_back(w, plans, back, done) } else { done }
       }
     }
   } else {
@@ -749,12 +744,11 @@ proc sqlite.run_update(
               sqlite.Both.both(v, sqlite.cells_back(f))
             };
             let new = sqlite.changed_row(w, s.rels[k], sqlite.clone_values(old), columns, v);
-            let row = sqlite.row_number(new);
             let before = done.count;
             if sqlite.fine(w.db) {
               let done = sqlite.replace_row(w, s, k, old, new, clash, done);
               let done = if before < done.count {
-                sqlite.give_back(w, s, plans, k, row, back, done)
+                sqlite.give_back(w, plans, back, done)
               } else {
                 done
               };
@@ -817,8 +811,9 @@ proc sqlite.run_delete(
             vec.free(old);
             continue(i + 1, done)
           } else {
-            let done = sqlite.give_back(w, s, plans, k, row, back, done);
-            continue(i + 1, sqlite.counted(sqlite.remove_row(w, s, k, old, done), 1))
+            let done = sqlite.keep_row(done, old);
+            let done = sqlite.counted(sqlite.remove_row(w, s, k, old, done), 1);
+            continue(i + 1, sqlite.give_back(w, plans, back, done))
           }
         } else {
           break(done)
@@ -836,7 +831,8 @@ proc sqlite.run_delete(
 proc sqlite.finished(
   ref w: sqlite.Work, ref s: sqlite.Schema, x: sqlite.Done, wait: Bool
 ) -> sqlite.Result {
-  let done(count, last, back, owed, foreign, depth, drops) = x;
+  let done(count, last, back, owed, foreign, depth, drops, _, kept) = x;
+  sqlite.free_values(kept);
   let later = sqlite.settle_owed(w, s, owed, wait);
   sqlite.Result.result(back, count, last, later)
 }
@@ -845,9 +841,15 @@ proc sqlite.finished(
 proc sqlite.run_change(
   ref w: sqlite.Work, ref s: sqlite.Schema, ref x: sqlite.Prepared, foreign: Bool, wait: Bool
 ) -> sqlite.Result {
+  let keeps = match x.what {
+    insert(_, _, _, _, _, _, back) => 0 < vec.len(back),
+    update(_, _, _, _, _, _, back) => 0 < vec.len(back),
+    delete(_, _, _, back) => 0 < vec.len(back),
+    _ => false,
+  };
   let done = sqlite.Done.done(
     0, w.facts.last, sqlite.Held.held(vec.len(x.columns), 0, vec.new()), vec.new(), foreign, 0,
-    false
+    false, keeps, vec.new()
   );
   match x.what {
     rows(plan) => {

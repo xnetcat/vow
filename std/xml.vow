@@ -7,7 +7,8 @@
 // A document that breaks a rule of the language is refused: an element that is not closed, a second root, an attribute that comes twice, a
 // character that XML does not have. Comments and instructions inside the root are kept, those outside are read over.
 //
-// What is written reads as the same again, but for what XML does not have: that becomes U+FFFD. Names are written as they are.
+// What is written reads as the same again, but for what XML does not have: a character becomes U+FFFD, `--` in a comment and `?>` in an instruction
+// get a space between them, and white space at the beginning of an instruction's text is left out. Names are written as they are.
 //
 // What a DOCTYPE says is read over, too. So nothing is ever fetched, no text grows by entities that stand for others, and
 // an entity that is not one of `&lt; &gt; &amp; &apos; &quot;` or a number is an error. The text is UTF-8; another
@@ -805,7 +806,9 @@ proc xml.put(out: Str, ref x: xml.Node, indent: i64) -> Str {
     comment(s) => Str.concat(xml.put_apart(Str.concat(out, "<!--"), s, '-', '-'), "-->"),
     instruction(name, s) => {
       let out = Str.concat(Str.concat(out, "<?"), name);
+      let s = text.slice(s, xml.blank(s, 0), Str.len(s));
       let out = if 0 < Str.len(s) { xml.put_apart(Str.push(out, ' '), s, '?', '>') } else { out };
+      Str.drop(s);
       Str.concat(out, "?>")
     },
     element(name, attributes, children) => {

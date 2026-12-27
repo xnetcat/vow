@@ -359,21 +359,45 @@ fn what_cannot_be_freed() {
         .expect("a file is left open");
     assert_eq!(d.iter().map(|d| d.code).collect::<Vec<_>>(), ["E2062"]);
     assert!(d[0].message.contains("closing an `io.Handle` can fail, and `io.close` says so"), "{d:?}");
-    for (free, t) in [
-        ("fn V.free(ref v: V) -> Unit { Unit.unit }", "V"),
-        ("fn V.free(ghost v: V) -> Unit { Unit.unit }", "V"),
-        ("fn V.free(v: V) -> Str { let v(s) = v; s }", "vec.Vec(V)"),
+    // The message says how the function is declared, and how it would have to be.
+    for (free, t, is) in [
+        ("fn V.free(ref v: V) -> Unit { Unit.unit }", "V", "V.free(ref v: V) -> Unit"),
+        ("fn V.free(ghost v: V) -> Unit { Unit.unit }", "V", "V.free(ghost v: V) -> Unit"),
+        ("fn V.free(v: V) -> Str { let v(s) = v; s }", "vec.Vec(V)", "V.free(v: V) -> Str"),
         // A result that says that something went wrong.
-        ("fn V.free(v: V) -> Done { let v(s) = v; Str.drop(s); Done.ok }", "V"),
-        ("fn V.free(v: V, n: i64) -> Unit { let v(s) = v; Str.drop(s) }", "Res(V, Str)"),
-        ("fn V.free() -> Unit { Unit.unit }", "V"),
+        ("fn V.free(v: V) -> Done { let v(s) = v; Str.drop(s); Done.ok }", "V", "V.free(v: V) -> Done"),
+        ("fn V.free(v: V, n: i64) -> Unit { let v(s) = v; Str.drop(s) }", "Res(V, Str)", "V.free(v: V, n: i64) -> Unit"),
+        ("fn V.free() -> Unit { Unit.unit }", "V", "V.free()"),
+        (
+            "fn V.free(v: V) -> Unit where 1 <= 2 { let v(s) = v; Str.drop(s) }",
+            "V",
+            "V.free(v: V, ghost _: Eq(Bool, 1 <= 2, true)) -> Unit`; nothing proves its condition `Eq(Bool, 1 <= 2, true)` where a value is freed",
+        ),
     ] {
-        refused(
-            &format!("type V : Own {{ v(s: Str) }}\n{free}\n{}", f(t)),
-            "E2062",
-            &["`V.free` does not take the value and give a `Unit`"],
-        );
+        let why = format!("cannot free it: it has to be `V.free(x: V) -> Unit`, and is `{is}");
+        refused(&format!("type V : Own {{ v(s: Str) }}\n{free}\n{}", f(t)), "E2062", &[&why]);
     }
+    // The parameters of the type come first, and what frees the elements last.
+    let sized = "type S(ghost n: i64) : Own { s(b: Bytes(n)) }\nfn S.free(x: S(64)) -> Unit { let s(b) = x; Bytes.drop(64, b) }\n";
+    let why = "it has to be `S.free(ghost n: i64, x: S(n)) -> Unit`, and is `S.free(x: S(64)) -> Unit`";
+    refused(&format!("{sized}{}", f("S(64)")), "E2062", &[why]);
+    let boxed = "type Box(A: Own) : Own { box(a: A) }\nfn Box.free(ghost A: Own, b: Box(A), n: i64, drop: (x: A) -> Unit) -> Unit { let box(a) = b; drop(a) }\n";
+    let why = "it has to be `Box.free(ghost A: Own, x: Box(A), free_A: (x: A) -> Unit) -> Unit`, and is `Box.free(ghost A: Own, b: Box(A), n: i64,";
+    for t in ["Box(Str)", "Box(Loud)"] {
+        refused(&format!("{boxed}{}", f(t)), "E2062", &[why]);
+    }
+    // One that takes a `fn` for the elements, and only a proc frees them. The proc is the one that somebody wrote.
+    let boxed = "type Box(A: Own) : Own { box(a: A) }\nfn Box.free(ghost A: Own, b: Box(A), drop: (x: A) -> Unit) -> Unit { let box(a) = b; drop(a) }\n";
+    let why = "`Box.free` takes a `fn` for what it holds, which the proc `Loud.free` frees: make that a `fn`, or declare a proc `Box.free_with` that takes a proc, as `derive (free)` does";
+    for t in ["Box(Loud)", "Box(vec.Vec(Loud))", "vec.Vec(Box(Loud))"] {
+        refused(&format!("{boxed}{}", f(t)), "E2062", &[why]);
+    }
+    // `map.drain` takes a proc, and `deque` has none like it.
+    check_files(&files(&f("map.Map(Loud)"))).expect("a proc frees them");
+    let text = f("deque.Deque(Loud)");
+    let d = check_files(&[&FILES[..], &["std/deque.vow", TYPES, &text]].concat()).err().expect("nothing frees them");
+    let why = "`deque.free` takes a `fn` for what it holds, which the proc `Loud.free` frees: make that a `fn`, or hold the `deque.Deque(Loud)` in a type of your own, whose `T.free` takes it apart";
+    assert!(d.len() == 1 && d[0].code == "E2062" && d[0].message.contains(why), "{d:?}");
     refused(
         &format!("type V : Own {{ v(s: Str) }}\nfn V.free(n: i64) -> Unit {{ Unit.unit }}\n{}", f("V")),
         "E2062",

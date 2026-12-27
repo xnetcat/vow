@@ -1423,12 +1423,14 @@ terminal and a page for one such type.
 
 - 403: any request whose `host`, without the port, is not a name of the server. A page can have its own name lead to this machine once it is loaded; the browser then takes the
   server for the site of the page and shows it every answer. **A server that others reach under a name has to give it**, with `wire.answer_to("shop.example", "", q, route)`; behind a
-  proxy that is the name which the proxy sends. For an own router there is `http.is_asked_as(q, hosts)`.
+  proxy that is the name which the proxy sends. For an own router there is `http.is_own_as(w, q, hosts)`, which also looks at the origin.
 - 415: a body that does not say that it is `application/json`, which a form cannot say.
-- 403: anything but a `GET` or `HEAD` whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`. A program such as `curl` sends neither header and is
-  answered. For pages of `sites` to read the answers, the program has to add the headers for that and to answer `OPTIONS`.
+- 403: any request whose `origin` is not that of the server (`host`), or that a browser marks as `sec-fetch-site: cross-site` or `same-site`, unless somebody follows a link to here
+  ([`HTTP.md`](HTTP.md#pages-of-other-sites)). When the browser does not mark it, an origin with `http://` counts only under the names of this machine: a server without TLS that others reach under a name gives itself as one of `sites`, `"http://shop.lan"`. A program such as `curl` sends neither header and is
+  answered. For pages of `sites` to read the answers, the program has to add the headers for that and to answer `OPTIONS`. They ask with a script (`fetch`); a picture or a `<script>` in such a
+  page does not say which site it is in, and is refused.
 
-A `GET` comes through from everywhere, so a call that changes something is a `@post`, `@put`, `@patch` or `@delete`, never a `@get`. `Shop.route` itself sees no headers and tests none of this.
+A `GET` comes through from a link in any page, so a call that changes something is a `@post`, `@put`, `@patch` or `@delete`, never a `@get`. `Shop.route` itself sees no headers and tests none of this.
 
 **What JSON cannot say.** With an infinity or a `NaN` in a call nothing is sent: `Shop.call.one` gives `failed(0, ..)`, and `Shop.request` gives a request without a method, which `wire.send` does not send. In the
 answer of a server it is 500. An object with the same member twice is 400, like a field that is twice in a query.

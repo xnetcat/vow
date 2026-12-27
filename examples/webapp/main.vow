@@ -20,9 +20,7 @@ import "std/shared.vow";
 import "view.vow";
 
 // `seat`: the last one that was given to a page.
-type Server : Own {
-  server(site: site.Site, board: Board, file: Str, port: i64, seat: i64),
-} derive (free)
+type Server : Own { server(site: site.Site, board: Board, file: Str, seat: i64) } derive (free)
 
 // ----- The file -----
 
@@ -81,16 +79,16 @@ proc server.change(s: Server, c: Change) -> Changed {
       Changed.failed(s, why)
     },
   };
-  let server(site, board, file, port, seat) = s;
+  let server(site, board, file, seat) = s;
   let new = board.apply(copy, c);
   match board.save(new, file) {
     ok => {
       Board.free(board);
-      Changed.ok(Server.server(site, new, file, port, seat))
+      Changed.ok(Server.server(site, new, file, seat))
     },
     error(code) => {
       Board.free(new);
-      Changed.failed(Server.server(site, board, file, port, seat), io.message(code))
+      Changed.failed(Server.server(site, board, file, seat), io.message(code))
     },
   }
 }
@@ -124,7 +122,7 @@ proc seat_after(last: i64) -> i64 {
 
 // The page with the jobs as they are now.
 proc show_page(s: Server, ref target: Str, entry: Entry, status: i64) -> Answer() {
-  let server(site, board, file, port, seat) = s;
+  let server(site, board, file, seat) = s;
   let seat = seat_after(seat);
   let m = model.first(board, seat, filter.of(target), entry);
   let mk(was, headers, body) = site.page(site, "", view(m), model.data(m));
@@ -134,7 +132,7 @@ proc show_page(s: Server, ref target: Str, entry: Entry, status: i64) -> Answer(
   Filter.free(filter);
   Net.free(net);
   Note.free(note);
-  answer(Server.server(site, board, file, port, seat), http.Response.mk(status, headers, body))
+  answer(Server.server(site, board, file, seat), http.Response.mk(status, headers, body))
 }
 
 proc field_of(ref form: Str, name: Str) -> Str {
@@ -149,9 +147,9 @@ proc field_of(ref form: Str, name: Str) -> Str {
 proc add_from_form(s: Server, ref form: Str) -> Answer() {
   let title = field_of(form, "title");
   let who = field_of(form, "who");
-  let server(site, board, file, port, last) = s;
+  let server(site, board, file, last) = s;
   let seat = seat_after(last);
-  let s = Server.server(site, board, file, port, seat);
+  let s = Server.server(site, board, file, seat);
   match job.check(seat * 4096, Str.clone(title), Str.clone(who), false) {
     failed(why) => show_page(s, "/", Entry.entry(title, who, why), 422),
     ok(j) => {
@@ -190,14 +188,6 @@ proc header_is(ref q: http.Request, ref name: Str, what: Str) -> Bool {
   r
 }
 
-// Whether the request is for this server by the name that only this machine has for it, and does not come from a page of
-// another site: a page anywhere can make a browser on this machine send requests here.
-proc is_ours(ref w: http.Waiting, ref q: http.Request, port: i64) -> Bool {
-  let known = header_is(q, "host", $"127.0.0.1:{port}")
-    || header_is(q, "host", $"localhost:{port}");
-  known && site.is_own(w, q)
-}
-
 // The jobs, unless the request says that it has them in the version that they have.
 proc jobs_since(s: Server, ref target: Str) -> Answer() {
   let version = match http.query(target, "version") {
@@ -229,6 +219,7 @@ proc file_of(ref s: site.Site, ref path: Str, get: Bool) -> http.Response {
 proc route(s: Server, ours: Bool, ref q: http.Request, ref path: Str) -> Answer() {
   let get = is(q.method, "GET") || is(q.method, "HEAD");
   let post = is(q.method, "POST");
+  // Pages of other sites can make a browser on this machine send requests here, also under a name of theirs.
   if !ours {
     answer(s, plain(403, "This request does not come from the page of this server."))
   } else if is(path, "/") {
@@ -269,7 +260,7 @@ fn Jobs() -> Own { shared.Cell(Server) }
 // Answers with the jobs to itself. The answer is the last one of its connection, so that no page keeps a thread.
 proc turn(jobs: Jobs(), w: http.Waiting, q: http.Request) -> http.Turn(Jobs()) {
   let mk(status, headers, body) = shared.use(
-    jobs, q, proc(s, q) => answer_to(s, is_ours(w, q, s.port), q)
+    jobs, q, proc(s, q) => answer_to(s, site.is_own(w, q), q)
   );
   http.Turn.go(
     Jobs(), jobs,
@@ -290,12 +281,12 @@ proc run(site: site.Site, file: Str, board: Board, l: net.Listener) -> i64 {
   let ok(a) = net.listener_address(l) else {
     error(code) => {
       net.close_listener(l);
-      Server.free(Server.server(site, board, file, 0, 0));
+      Server.free(Server.server(site, board, file, 0));
       fail("the address: ", io.message(code))
     },
   };
   std.print_line(http.put(http.put("http://", net.show(a)), "/"));
-  let jobs = shared.new(Server.server(site, board, file, net.port(a), 0));
+  let jobs = shared.new(Server.server(site, board, file, 0));
   // As many connections at the same time: a browser opens up to six, some before it needs them.
   let r = http.serve_with(
     Jobs(), Jobs(), l, 24, http.limits(), jobs, proc(ref jobs: Jobs()) => shared.clone(jobs), turn,
@@ -316,7 +307,7 @@ proc start(site: site.Site, file: Str, port: i64) -> i64 {
     },
     ok(board) => match net.listen(net.local(port)) {
       error(code) => {
-        Server.free(Server.server(site, board, file, 0, 0));
+        Server.free(Server.server(site, board, file, 0));
         fail("listening: ", io.message(code))
       },
       ok(l) => run(site, file, board, l),

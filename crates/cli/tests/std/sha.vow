@@ -1,0 +1,86 @@
+// `std/crypto/sha1.vow` and `std/crypto/sha2.vow`: the hashes of the first 0 to 299 bytes of a text and of 1000 bytes, hashed
+// together, are what `hashlib` of Python 3.12 gives. So every length around the end of a block is there.
+import "std/crypto/sha1.vow";
+import "std/crypto/sha2.vow";
+import "std/encoding.vow";
+
+fn mixed(i: i64, x: i64, r: Str) -> Str decreases i {
+  if 0 < i {
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
+    mixed(i - 1, x, text.push_byte(r, i64.shr_u(x, 40)))
+  } else {
+    r
+  }
+}
+
+proc hash(kind: i64, ref s: Str) -> Str { if kind == 1 { sha1.of(s) } else { sha2.of(kind, s) } }
+
+proc all_lengths(kind: i64, ref want: Str) -> Bool {
+  let s = mixed(1000, 1, "");
+  let all = loop (n: i64 = 0, all: Str = "") -> Str {
+    if n <= 300 {
+      let part = text.slice(s, 0, if n < 300 { n } else { 1000 });
+      let h = hash(kind, part);
+      Str.drop(part);
+      let all = Str.concat(all, h);
+      Str.drop(h);
+      continue(n + 1, all)
+    } else {
+      break(all)
+    }
+  };
+  let h = hash(kind, all);
+  let x = encoding.hex(h);
+  let good = Str.eq(x, want);
+  Str.drop(s);
+  Str.drop(all);
+  Str.drop(h);
+  Str.drop(x);
+  good
+}
+
+// The same text whole and in pieces of 1 to 200 bytes.
+proc in_pieces(kind: i64) -> Bool {
+  let s = mixed(1000, 2, "");
+  let whole = sha2.of(kind, s);
+  let good = loop (size: i64 = 1) -> Bool {
+    if size <= 200 {
+      let h = loop (at: i64 = 0, h: sha2.Hasher = sha2.new(kind)) -> Str {
+        if at < 1000 {
+          let part = text.slice(s, at, if at + size < 1000 { at + size } else { 1000 });
+          let h = sha2.add(h, part);
+          Str.drop(part);
+          continue(at + size, h)
+        } else {
+          break(sha2.finish(h))
+        }
+      };
+      let same = Str.eq(h, whole);
+      Str.drop(h);
+      if same { continue(size + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  };
+  Str.drop(s);
+  Str.drop(whole);
+  good
+}
+
+proc test.sha1() -> Bool { all_lengths(1, "3d3ffc177082f9e25ffa08e84bfbffdd865a5003") }
+proc test.sha256() -> Bool {
+  all_lengths(256, "c8911809b5e04fd16e8f99d625580ae92682bdd5a9352bd6291bff6ab942568f")
+}
+proc test.sha384() -> Bool {
+  all_lengths(
+    384,
+    "963a5d12fecb8d0d04ef9e8f4dfc33137af6c41b66cc5b6ca58836b1329582fd0e838091a70c3a5f5860db61b5113a65",
+  )
+}
+proc test.sha512() -> Bool {
+  all_lengths(
+    512,
+    "a09ce58ee062e8ae399f29895ae3467fbde000bceb1b02bef1ed9cf82a95cb3c223800d47daac99cd17f86a762c0c39c3d5e00249a279483926e976dde4c818d",
+  )
+}
+proc test.pieces() -> Bool { in_pieces(256) && in_pieces(384) && in_pieces(512) }

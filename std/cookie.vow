@@ -1,12 +1,13 @@
-// Cookies (RFC 6265). `import "std/cookie.vow";`
+// Cookies (RFC 6265bis). `import "std/cookie.vow";`
 //
 //     let r = cookie.add(r, cookie.for_days(cookie.new("session", id), 30));     // Path=/, Secure, HttpOnly, SameSite=Lax
 //     match cookie.get(q.headers, "session") { some(id) => .., none => .. }
 //
 // A client changes its cookies as it likes: put a random number there (`cookie.secret`) and keep what it stands for on the server.
 //
-// `cookie.Jar` keeps the cookies of servers for a client. It has no list of the domains under which anybody can register a name, such as `co.uk`: a cookie
-// for one of these with a dot in it is kept, as one for a domain of the server is.
+// `cookie.Jar` keeps the cookies of servers for a client, by the rules that browsers have. What it does not do: it has no list of the domains under
+// which anybody can register a name. A cookie for a domain without a dot, such as `com`, is not kept, but one for `co.uk` is. It keeps no cookies without
+// a name, and it does not know from which site a request comes, so `SameSite` only says what may be kept.
 
 import "std/http.vow";
 import "std/calendar.vow";
@@ -76,6 +77,28 @@ proc cookie.is_value(ref s: Str) -> Bool {
   }
 }
 
+// Whether `s` begins with `what`, in upper or lower case.
+proc cookie.starts(ref s: Str, ref what: Str) -> Bool {
+  let start = text.slice(s, 0, Str.len(what));
+  let r = text.same_ignoring_case(start, what);
+  Str.drop(start);
+  r
+}
+
+// Whether a cookie with these parts is kept by browsers: `__Secure-` and `__Host-` at the beginning of a name are promises about the rest, and one that goes
+// along from other sites has to be `Secure`. `whole`: only for the host that sets it, and for all of its paths.
+proc cookie.is_kept(ref name: Str, secure: Bool, whole: Bool, everywhere: Bool) -> Bool {
+  if secure {
+    whole || !cookie.starts(name, "__host-")
+  } else {
+    !everywhere && !cookie.starts(name, "__host-") && !cookie.starts(name, "__secure-")
+  }
+}
+
+// The bytes that a name and its value have together at most, and those of a path or a domain.
+fn cookie.most_bytes() -> i64 { 4096 }
+fn cookie.most_part() -> i64 { 1024 }
+
 // Whether `s` can be the path or the domain.
 proc cookie.is_part(ref s: Str) -> Bool {
   loop (i: i64 = 0) -> Bool {
@@ -90,12 +113,21 @@ proc cookie.is_part(ref s: Str) -> Bool {
   }
 }
 
-// What the field `set-cookie` says. `none` when the name is no token, or a byte in the value, the path or the domain is not allowed there: write other texts
-// with `encoding.percent`.
+// What the field `set-cookie` says. `none` when browsers would not keep it as it is: the name is no token, a byte in the value, the path or the domain is not
+// allowed there (write other texts with `encoding.percent`), name and value are longer than 4096 bytes together or one of the others than 1024, the name
+// begins with `__Secure-` or `__Host-` and the rest does not fit, or it goes to other sites (`none`) and is not `secure`.
 proc cookie.text(c: cookie.Cookie) -> option.Owned(Str) {
   let cookie(name, value, path, domain, age, secure, hidden, site) = c;
   let good = http.is_token(name, 0, Str.len(name)) && cookie.is_value(value) && cookie.is_part(path)
-    && cookie.is_part(domain);
+    && cookie.is_part(domain) && Str.len(name) + Str.len(value) <= cookie.most_bytes()
+    && Str.len(path) <= cookie.most_part() && Str.len(domain) <= cookie.most_part()
+    && cookie.is_kept(
+      name, secure, Str.len(domain) == 0 && Str.eq(path, "/"), match site {
+        none => true,
+        lax => false,
+        strict => false,
+      },
+    );
   if !good {
     Str.drop(name);
     Str.drop(value);
@@ -190,14 +222,6 @@ proc cookie.get(ref hs: http.Headers, ref name: Str) -> option.Owned(Str) {
 
 // ----- For a client -----
 
-// Whether `s` begins with `what`, in upper or lower case.
-proc cookie.starts(ref s: Str, ref what: Str) -> Bool {
-  let start = text.slice(s, 0, Str.len(what));
-  let r = text.same_ignoring_case(start, what);
-  Str.drop(start);
-  r
-}
-
 // `alone`: only for the host `domain`, and for no name under it. `until`: seconds since 1970, or -1 for as long as the jar is there.
 type cookie.Kept : Own {
   kept(name: Str, value: Str, domain: Str, alone: Bool, path: Str, secure: Bool, until: i64),
@@ -212,8 +236,12 @@ proc cookie.empty(j: cookie.Jar) {
   vec.free_all(all, cookie.Kept.free)
 }
 
-// Cookies that a jar keeps: the oldest go first. One host has at most a tenth.
-fn cookie.most() -> i64 { 1000 }
+// Cookies that a jar keeps, and those of one domain. When there are more the oldest goes, and one that is `Secure` only when all are.
+fn cookie.most() -> i64 { 3000 }
+fn cookie.most_of_one() -> i64 { 100 }
+
+// The seconds that a cookie is kept at most: 400 days.
+fn cookie.longest() -> i64 { 34560000 }
 
 proc cookie.is_address(ref host: Str) -> Bool {
   option.is_some(text.find_byte(host, ':', 0)) || match net.parse_ip(host, 0) {
@@ -256,11 +284,136 @@ proc cookie.directory(ref path: Str) -> Str {
   if end == 0 { "/" } else { text.slice(path, 0, end) }
 }
 
-// The attributes of a cookie, from `at` on.
-type cookie.Said : Own { said(domain: Str, path: Str, secure: Bool, age: i64, date: i64) }
+// ----- Dates -----
+
+// What stands between the parts of a date.
+fn cookie.is_between(b: i64) -> Bool {
+  b == 9 || 32 <= b && b <= 47 || 59 <= b && b <= 64 || 91 <= b && b <= 96 || 123 <= b && b <= 126
+}
+
+// The number of up to `most` digits that begins at `i`, and where it ends. -1: there is none, or it has more digits.
+type cookie.Number { number(n: i64, to: i64) }
+
+proc cookie.number(ref s: Str, i: i64, most: i64) -> cookie.Number {
+  loop (at: i64 = i, n: i64 = 0) -> cookie.Number {
+    let b = text.byte_at(s, at);
+    if !text.is_digit(b) {
+      break(cookie.Number.number(if at == i { -1 } else { n }, at))
+    } else if most <= at - i {
+      break(cookie.Number.number(-1, at))
+    } else {
+      continue(at + 1, 10 * n + b - '0')
+    }
+  }
+}
+
+// The time of day `12:34:56` at `i` in seconds, -1 when there is something else and -2 when there is no such time.
+proc cookie.clock(ref s: Str, i: i64) -> i64 {
+  let h = cookie.number(s, i, 2);
+  let m = cookie.number(s, h.to + 1, 2);
+  let last = cookie.number(s, m.to + 1, 2);
+  if h.n < 0 || text.byte_at(s, h.to) != ':' || m.n < 0 || text.byte_at(s, m.to) != ':'
+    || last.n < 0 {
+    -1
+  } else if 23 < h.n || 59 < m.n || 59 < last.n {
+    -2
+  } else {
+    3600 * h.n + 60 * m.n + last.n
+  }
+}
+
+// The month whose name begins at `i`, from 1 on, or -1.
+proc cookie.month(ref s: Str, i: i64) -> i64 {
+  let a = text.lower_byte(text.byte_at(s, i));
+  let b = text.lower_byte(text.byte_at(s, i + 1));
+  let c = text.lower_byte(text.byte_at(s, i + 2));
+  let names = "janfebmaraprmayjunjulaugsepoctnovdec";
+  let month = loop (k: i64 = 0) -> i64 {
+    if 12 <= k {
+      break(-1)
+    } else if text.byte_at(names, 3 * k) == a && text.byte_at(names, 3 * k + 1) == b
+      && text.byte_at(names, 3 * k + 2) == c {
+      break(k + 1)
+    } else {
+      continue(k + 1)
+    }
+  };
+  Str.drop(names);
+  month
+}
+
+// The date of a cookie in seconds since 1970, or -1. Servers have written dates in many ways, so this only looks for a time, a day, a month and a year, in
+// the order in which they come. One before 1970 is 0.
+proc cookie.date(ref s: Str) -> i64 {
+  loop (i: i64 = 0, clock: i64 = -1, day: i64 = -1, month: i64 = -1, year: i64 = -1) -> i64 {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      let y = if 70 <= year && year <= 99 {
+        year + 1900
+      } else if 0 <= year && year <= 69 {
+        year + 2000
+      } else {
+        year
+      };
+      let d = calendar.Date.date(y, month, day);
+      break(
+        if clock < 0 || month < 0 || y < 1601 || !calendar.is_date(d) {
+          -1
+        } else {
+          std.max(0, calendar.day(d) * 86400 + clock)
+        }
+      )
+    } else if cookie.is_between(b) {
+      continue(i + 1, clock, day, month, year)
+    } else {
+      let end = loop (j: i64 = i) -> i64 {
+        let b = text.byte_at(s, j);
+        if b < 0 || cookie.is_between(b) { break(j) } else { continue(j + 1) }
+      };
+      let c = if clock == -1 { cookie.clock(s, i) } else { -1 };
+      let d = if day < 0 { cookie.number(s, i, 2).n } else { -1 };
+      let m = if month < 0 { cookie.month(s, i) } else { -1 };
+      let y = cookie.number(s, i, 4);
+      if c != -1 {
+        continue(end, c, day, month, year)
+      } else if 0 <= d {
+        continue(end, clock, d, month, year)
+      } else if 0 <= m {
+        continue(end, clock, day, m, year)
+      } else if year < 0 && 0 <= y.n && 2 <= y.to - i {
+        continue(end, clock, day, month, y.n)
+      } else {
+        continue(end, clock, day, month, year)
+      }
+    }
+  }
+}
+
+// What `max-age` says, in seconds: `old` when it is no number, 0 for one below 0, and `cookie.longest` for all above it.
+proc cookie.age(ref s: Str, old: i64) -> i64 {
+  let from = if text.byte_at(s, 0) == '-' { 1 } else { 0 };
+  loop (i: i64 = from, n: i64 = 0) -> i64 {
+    let b = text.byte_at(s, i);
+    if text.is_digit(b) {
+      continue(i + 1, std.min(10 * n + b - '0', cookie.longest()))
+    } else {
+      break(if 0 <= b || i == from { old } else if from == 1 { 0 } else { n })
+    }
+  }
+}
+
+// ----- What an answer sets -----
+
+// The attributes of a cookie, from `at` on. `age` and `date`: -1 when they are not said. `everywhere`: it goes along from other sites. The last one of a
+// name counts.
+type cookie.Said : Own {
+  said(domain: Str, path: Str, secure: Bool, age: i64, date: i64, everywhere: Bool),
+}
 
 proc cookie.attributes(ref s: Str, at: i64) -> cookie.Said {
-  loop (at: i64 = at, r: cookie.Said = cookie.Said.said("", "", false, -1, -1)) -> cookie.Said {
+  loop (
+    at: i64 = at, r: cookie.Said = cookie.Said.said("", "", false, -1, -1, false)
+  ) -> cookie.Said {
     if Str.len(s) <= at {
       break(r)
     } else {
@@ -272,35 +425,31 @@ proc cookie.attributes(ref s: Str, at: i64) -> cookie.Said {
       let raw = text.slice(s, equals + 1, end);
       let value = text.trim(raw);
       Str.drop(raw);
-      let said(domain, path, secure, age, date) = r;
-      let r = if http.is(key, "domain") && 0 < Str.len(value) {
+      let said(domain, path, secure, age, date, everywhere) = r;
+      let r = if cookie.most_part() < Str.len(value) {
+        Str.drop(value);
+        cookie.Said.said(domain, path, secure, age, date, everywhere)
+      } else if http.is(key, "domain") {
         Str.drop(domain);
         let from = if text.byte_at(value, 0) == '.' { 1 } else { 0 };
         let d = text.slice(value, from, Str.len(value));
         Str.drop(value);
-        cookie.Said.said(d, path, secure, age, date)
+        cookie.Said.said(url.lower(d), path, secure, age, date, everywhere)
       } else if http.is(key, "path") {
         Str.drop(path);
-        cookie.Said.said(domain, value, secure, age, date)
-      } else if http.is(key, "max-age") {
-        let n = match text.parse_i64(value) {
-          none => age,
-          some(n) => if n < 0 { 0 } else if 3153600000 < n { 3153600000 } else { n },
-        };
-        Str.drop(value);
-        cookie.Said.said(domain, path, secure, n, date)
-      } else if http.is(key, "expires") {
-        let year = time.civil(time.now()).year;
-        let d = match calendar.parse_http(value, year) {
-          none => date,
-          some(m) => if m.seconds < 0 { 0 } else { m.seconds },
-        };
-        Str.drop(value);
-        cookie.Said.said(domain, path, secure, age, d)
+        cookie.Said.said(domain, value, secure, age, date, everywhere)
       } else {
+        let age = if http.is(key, "max-age") { cookie.age(value, age) } else { age };
+        let said = if http.is(key, "expires") { cookie.date(value) } else { -1 };
+        let date = if said < 0 { date } else { said };
         let secure = secure || http.is(key, "secure");
+        let everywhere = if http.is(key, "samesite") {
+          text.same_ignoring_case(value, "none")
+        } else {
+          everywhere
+        };
         Str.drop(value);
-        cookie.Said.said(domain, path, secure, age, date)
+        cookie.Said.said(domain, path, secure, age, date, everywhere)
       };
       Str.drop(key);
       continue(end, r)
@@ -308,103 +457,184 @@ proc cookie.attributes(ref s: Str, at: i64) -> cookie.Said {
   }
 }
 
-// `v` without its element `i`.
-proc cookie.cut(v: vec.Vec(cookie.Kept), i: i64) -> vec.Vec(cookie.Kept) {
-  if 0 <= i && i < vec.len(v) {
-    let v = loop (j: i64 = i, v: vec.Vec(cookie.Kept) = v) -> vec.Vec(cookie.Kept) where 0 <= j {
-      if j < vec.len(v) - 1 { continue(j + 1, vec.exchange(v, j, j + 1)) } else { break(v) }
-    };
-    if 0 < vec.len(v) {
-      match vec.pop(v) {
-        taken(v, x) => {
-          cookie.Kept.free(x);
-          v
-        },
+fn cookie.is_over(ref c: cookie.Kept, now: i64) -> Bool { 0 <= c.until && c.until <= now }
+
+// The first `n` are those that stay. `at`: how many of them are older than the one that went for a new one, or -1.
+type cookie.Some : Own { some(v: vec.Vec(cookie.Kept), n: i64, at: i64) }
+
+// `v` without those that are over and without the one with the name, the domain and the path of `c`. The others keep their order.
+proc cookie.without(v: vec.Vec(cookie.Kept), ref c: cookie.Kept, now: i64) -> cookie.Some {
+  let some(v, n, at) = loop (
+    v: vec.Vec(cookie.Kept) = v, i: i64 = 0, n: i64 = 0, at: i64 = -1
+  ) -> cookie.Some where 0 <= i, 0 <= n, n <= i {
+    if i < vec.len(v) {
+      let same = Str.eq(v[i].name, c.name) && Str.eq(v[i].domain, c.domain)
+        && Str.eq(v[i].path, c.path) && v[i].alone == c.alone;
+      if cookie.is_over(v[i], now) {
+        continue(v, i + 1, n, at)
+      } else if same {
+        continue(v, i + 1, n, n)
+      } else if n < i {
+        continue(if n < vec.len(v) { vec.exchange(v, n, i) } else { v }, i + 1, n + 1, at)
+      } else {
+        continue(v, i + 1, n + 1, at)
       }
     } else {
-      v
+      break(cookie.Some.some(v, n, at))
     }
+  };
+  let v = loop (v: vec.Vec(cookie.Kept) = v) -> vec.Vec(cookie.Kept) {
+    if n < vec.len(v) && 0 < vec.len(v) {
+      let taken(v, x) = vec.pop(v);
+      cookie.Kept.free(x);
+      continue(v)
+    } else {
+      break(v)
+    }
+  };
+  cookie.Some.some(v, n, at)
+}
+
+// `v` with `c` behind its first `at`.
+proc cookie.put_at(v: vec.Vec(cookie.Kept), c: cookie.Kept, at: i64) -> vec.Vec(cookie.Kept) {
+  let v = vec.push(v, c);
+  loop (i: i64 = vec.len(v) - 1, v: vec.Vec(cookie.Kept) = v) -> vec.Vec(cookie.Kept) {
+    if at < i && 0 < i && i < vec.len(v) {
+      continue(i - 1, vec.exchange(v, i - 1, i))
+    } else {
+      break(v)
+    }
+  }
+}
+
+// `v` without its element `i`.
+proc cookie.cut(v: vec.Vec(cookie.Kept), i: i64) -> vec.Vec(cookie.Kept) {
+  let v = loop (j: i64 = i, v: vec.Vec(cookie.Kept) = v) -> vec.Vec(cookie.Kept) {
+    if 0 <= j && j < vec.len(v) - 1 { continue(j + 1, vec.exchange(v, j, j + 1)) } else { break(v) }
+  };
+  if 0 < vec.len(v) {
+    let taken(v, x) = vec.pop(v);
+    cookie.Kept.free(x);
+    v
   } else {
     v
   }
 }
 
-// Puts `c` in the place of the one with the same name, domain and path.
-proc cookie.keep(j: cookie.Jar, c: cookie.Kept, now: i64) -> cookie.Jar {
-  let jar(all) = j;
-  let over = 0 <= c.until && c.until <= now;
-  let all = loop (i: i64 = 0, all: vec.Vec(cookie.Kept) = all) -> vec.Vec(cookie.Kept)
-    where 0 <= i {
-    if i < vec.len(all) {
-      let same = Str.eq(all[i].name, c.name) && Str.eq(all[i].domain, c.domain)
-        && Str.eq(all[i].path, c.path);
-      let old = 0 <= all[i].until && all[i].until <= now;
-      if same || old {
-        // The order of the others stays.
-        continue(i, cookie.cut(all, i))
-      } else {
-        continue(i + 1, all)
-      }
+// Whether `c`, which came without TLS, would hide or replace a cookie that is `Secure`.
+proc cookie.hides(ref v: vec.Vec(cookie.Kept), ref c: cookie.Kept, now: i64) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(v) {
+      let hides = v[i].secure && Str.eq(v[i].name, c.name) && !cookie.is_over(v[i], now)
+        && (cookie.is_under(v[i].domain, c.domain) || cookie.is_under(c.domain, v[i].domain))
+        && cookie.is_in(c.path, v[i].path);
+      if hides { break(true) } else { continue(i + 1) }
     } else {
-      break(all)
+      break(false)
     }
-  };
-  if over {
-    cookie.Kept.free(c);
-    cookie.Jar.jar(all)
-  } else {
-    let own = loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
-      if i < vec.len(all) {
-        continue(i + 1, if Str.eq(all[i].domain, c.domain) { n + 1 } else { n })
-      } else {
-        break(n)
-      }
-    };
-    let all = if 100 <= own {
-      let first = loop (i: i64 = 0) -> i64 where 0 <= i {
-        if i < vec.len(all) {
-          if Str.eq(all[i].domain, c.domain) { break(i) } else { continue(i + 1) }
-        } else {
-          break(0)
-        }
-      };
-      cookie.cut(all, first)
-    } else if cookie.most() <= vec.len(all) {
-      cookie.cut(all, 0)
-    } else {
-      all
-    };
-    cookie.Jar.jar(vec.push(all, c))
   }
 }
 
-// Keeps what one `set-cookie` of an answer says. `host` and `path` are those that were asked, and `secure` says whether that was over TLS.
+// How many cookies there are for `domain`.
+proc cookie.count(ref v: vec.Vec(cookie.Kept), ref domain: Str) -> i64 {
+  loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) {
+      continue(i + 1, if Str.eq(v[i].domain, domain) { n + 1 } else { n })
+    } else {
+      break(n)
+    }
+  }
+}
+
+// Which one goes for `c`, or -1 when `c` has to: the first that is not `Secure`, else the first, but only for one that is `Secure` itself. `own`: only one
+// of the same domain.
+proc cookie.victim(ref v: vec.Vec(cookie.Kept), ref c: cookie.Kept, own: Bool) -> i64 {
+  loop (i: i64 = 0, first: i64 = -1) -> i64 where 0 <= i {
+    if i < vec.len(v) {
+      if own && !Str.eq(v[i].domain, c.domain) {
+        continue(i + 1, first)
+      } else if v[i].secure {
+        continue(i + 1, if first < 0 { i } else { first })
+      } else {
+        break(i)
+      }
+    } else {
+      break(if c.secure { first } else { -1 })
+    }
+  }
+}
+
+// Puts `c` in the place of the one with the same name, domain and path. It is as old as that one was, which decides what is sent first and what goes first.
+proc cookie.keep(j: cookie.Jar, c: cookie.Kept, now: i64) -> cookie.Jar {
+  let jar(all) = j;
+  let some(all, n, at) = cookie.without(all, c, now);
+  if cookie.is_over(c, now) {
+    cookie.Kept.free(c);
+    cookie.Jar.jar(all)
+  } else if 0 <= at {
+    cookie.Jar.jar(cookie.put_at(all, c, at))
+  } else {
+    let own = cookie.most_of_one() <= cookie.count(all, c.domain);
+    if own || cookie.most() <= vec.len(all) {
+      let i = cookie.victim(all, c, own);
+      if i < 0 {
+        cookie.Kept.free(c);
+        cookie.Jar.jar(all)
+      } else {
+        cookie.Jar.jar(vec.push(cookie.cut(all, i), c))
+      }
+    } else {
+      cookie.Jar.jar(vec.push(all, c))
+    }
+  }
+}
+
+// Whether there is a control character other than a tab in `s`.
+proc cookie.has_control(ref s: Str) -> Bool {
+  loop (i: i64 = 0) -> Bool {
+    let b = text.byte_at(s, i);
+    if b < 0 {
+      break(false)
+    } else if b < 32 && b != 9 || b == 127 {
+      break(true)
+    } else {
+      continue(i + 1)
+    }
+  }
+}
+
+// Whether `domain` can be that of a cookie for more than one host: ASCII with a dot in it. One without a dot has all sites under it.
+proc cookie.is_shared(ref domain: Str) -> Bool {
+  let dot = option.or(text.find_byte(domain, '.', 0), -1);
+  0 <= dot && dot < Str.len(domain) - 1 && cookie.is_part(domain)
+}
+
+// Keeps what one `set-cookie` of an answer says. `host` and `path` are those that were asked, and `secure` says whether that was over TLS. An answer
+// without TLS, which others may have written, neither sets nor deletes nor hides a cookie that is `Secure`.
 proc cookie.hear(
   j: cookie.Jar, ref host: Str, ref path: Str, secure: Bool, ref s: Str
 ) -> cookie.Jar {
   let now = time.floor_div(time.now(), 1000000000);
   let end = option.or(text.find_byte(s, ';', 0), Str.len(s));
-  let equals = option.or(text.find_byte(s, '=', 0), -1);
+  let equals = option.or(text.find_byte_until(s, '=', 0, end), -1);
   let raw = text.slice(s, 0, equals);
   let name = text.trim(raw);
   Str.drop(raw);
   let raw = text.slice(s, equals + 1, end);
   let value = text.trim(raw);
   Str.drop(raw);
-  let said(domain, own, only_secure, age, date) = cookie.attributes(s, end);
-  let alone = Str.len(domain) == 0;
-  // A domain without a dot is that of all sites under it.
-  let fits = alone
-    || cookie.is_under(host, domain)
-      && (option.is_some(text.find_byte(domain, '.', 0)) || Str.eq(domain, host));
-  // Prefixes by which a server knows that nobody else has set it.
-  let kept = !cookie.starts(name, "__secure-") || only_secure;
-  let kept = kept && (!cookie.starts(name, "__host-") || only_secure && alone && Str.eq(own, "/"));
-  let good = 0 < equals && equals < end && 0 < Str.len(name) && Str.len(s) <= 8192 && fits && kept
-    && (secure || !only_secure);
+  let said(domain, own, only_secure, age, date, everywhere) = cookie.attributes(s, end);
+  // For a domain that is the host itself and has no dot, the cookie is one for this host alone.
+  let alone = Str.len(domain) == 0
+    || !cookie.is_shared(domain) && text.same_ignoring_case(domain, host);
+  let fits = alone || cookie.is_shared(domain) && cookie.is_under(host, domain);
+  let good = 0 < equals && 0 < Str.len(name)
+    && Str.len(name) + Str.len(value) <= cookie.most_bytes() && !cookie.has_control(s) && fits
+    && (secure || !only_secure)
+    && cookie.is_kept(name, only_secure, alone && Str.eq(own, "/"), everywhere);
   let domain = if alone {
     Str.drop(domain);
-    Str.clone(host)
+    url.lower(Str.clone(host))
   } else {
     domain
   };
@@ -414,9 +644,9 @@ proc cookie.hear(
     Str.drop(own);
     cookie.directory(path)
   };
-  let until = if 0 <= age { now + age } else { date };
-  let c = cookie.Kept.kept(name, value, url.lower(domain), alone, own, only_secure, until);
-  if good {
+  let until = if 0 <= age { now + age } else { std.min(date, now + cookie.longest()) };
+  let c = cookie.Kept.kept(name, value, domain, alone, own, only_secure, until);
+  if good && (secure || !cookie.hides(j.all, c, now)) {
     cookie.keep(j, c, now)
   } else {
     cookie.Kept.free(c);
@@ -447,7 +677,7 @@ proc cookie.goes(ref c: cookie.Kept, ref host: Str, ref path: Str, secure: Bool,
   } else {
     cookie.is_under(host, c.domain)
   };
-  there && cookie.is_in(path, c.path) && (secure || !c.secure) && (c.until < 0 || now < c.until)
+  there && cookie.is_in(path, c.path) && (secure || !c.secure) && !cookie.is_over(c, now)
 }
 
 // What the field `cookie` of a request to `host` says, those for the longest paths first; "" when there are none.

@@ -363,7 +363,8 @@ fn copied(ref s: option.Owned(tls.Session)) -> option.Owned(tls.Session) {
     none => tls.no_session(),
     some(s) => option.Owned.some(
       tls.Session.mk(
-        s.suite, Str.clone(s.key), Str.clone(s.ticket), s.add, s.since, s.until, Str.clone(s.host)
+        s.suite, Str.clone(s.key), Str.clone(s.ticket), s.add, s.since, s.until, Str.clone(s.host),
+        s.checked
       ),
     ),
   }
@@ -560,7 +561,7 @@ proc shake(ref w: World, turn: i64, change: Change) -> Both {
   let begun = if w.twice {
     begin_wrong(w.host, w.protocol, old)
   } else {
-    tls.begin(w.host, w.protocol, old)
+    tls.begin(w.host, w.protocol, old, w.strict)
   };
   let ok(c, hello) = begun else {
     error(code) => Both.mk(Client.failed(code), Server.failed(code), 0, 0),
@@ -1281,6 +1282,10 @@ proc late_messages(ref l: net.Listener, port: i64) -> Unit {
       continue(kind + 1)
     }
   }
+}
+
+// The same for messages, records and ends of a connection that are wrong in one way each.
+proc wrong_messages(ref l: net.Listener, port: i64) -> Unit {
   {
     let mk(c, s) = two(l, port, 0);
     finds(Two.mk(sent_message(c, tls.framed(24, "\x02")), s), "a wish that is none", 2047)
@@ -1437,7 +1442,7 @@ proc idle_records(ref l: net.Listener, port: i64) -> Unit {
 // hello again, or the error. `group`: whether another key is wished for, too.
 proc cookie(ref content: Str, group: Bool) -> i64 {
   let host = "localhost";
-  let r = match tls.begin(host, "", tls.no_session()) {
+  let r = match tls.begin(host, "", tls.no_session(), false) {
     error(code) => code,
     ok(c, hello) => {
       let s = Str.concat(
@@ -1554,32 +1559,36 @@ proc comes_to(
   drop_world(w)
 }
 
-type Edit { key, ticket, host, old, suite, add }
+type Edit { key, ticket, host, old, suite, add, checked(until: i64) }
 
 // A session that somebody has changed.
 fn edited(s: option.Owned(tls.Session), e: Edit) -> option.Owned(tls.Session) {
   match s {
     none => tls.no_session(),
     some(s) => {
-      let mk(suite, key, ticket, add, since, until, host) = s;
+      let mk(suite, key, ticket, add, since, until, host, checked) = s;
       let s = match e {
         key => {
           Str.drop(key);
-          tls.Session.mk(suite, "0123456789abcdef0123456789abcdef", ticket, add, since, until, host)
+          tls.Session.mk(
+            suite, "0123456789abcdef0123456789abcdef", ticket, add, since, until, host, checked
+          )
         },
         ticket => {
           let n = Str.len(ticket);
           tls.Session.mk(
-            suite, key, text.push_byte(text.truncate(ticket, n - 1), 7), add, since, until, host
+            suite, key, text.push_byte(text.truncate(ticket, n - 1), 7), add, since, until, host,
+            checked
           )
         },
         host => {
           Str.drop(host);
-          tls.Session.mk(suite, key, ticket, add, since, until, "another.test")
+          tls.Session.mk(suite, key, ticket, add, since, until, "another.test", checked)
         },
-        old => tls.Session.mk(suite, key, ticket, add, since, 1000000000, host),
-        suite => tls.Session.mk(4866, key, ticket, add, since, until, host),
-        add => tls.Session.mk(suite, key, ticket, 4294967295, since, until, host),
+        old => tls.Session.mk(suite, key, ticket, add, since, 1000000000, host, checked),
+        suite => tls.Session.mk(4866, key, ticket, add, since, until, host, checked),
+        checked(until1) => tls.Session.mk(suite, key, ticket, add, since, until, host, until1),
+        add => tls.Session.mk(suite, key, ticket, 4294967295, since, until, host, checked),
       };
       option.Owned.some(s)
     },
@@ -1645,6 +1654,24 @@ proc sessions(ref id: tls.Identity, ref other: tls.Identity, ref roots: x509.Poo
   comes_to(
     with_old(world(id, roots, host, ""), edited(copied(old), Edit.add)), "with another age", 0, 5,
     false, false, ""
+  );
+  // Who has to see that the certificate was not revoked goes on only with a session that knows it. This server does not say it.
+  expect("what a server without an answer has shown", tls.checked_of(old), 0);
+  comes_to(
+    with_strict(
+      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() + 1000)))
+    ),
+    "strict, with a session that knows", 0, 5, false, false, ""
+  );
+  comes_to(
+    with_strict(with_old(world(id, roots, host, ""), copied(old))),
+    "strict, with a session that does not know", 4011, 0, false, false, ""
+  );
+  comes_to(
+    with_strict(
+      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() - 1)))
+    ),
+    "strict, with a session that knew", 4011, 0, false, false, ""
   );
   // The proof is made with another hash than the server's.
   comes_to(
@@ -1753,7 +1780,7 @@ proc protocols(ref id: tls.Identity, ref roots: x509.Pool) -> Unit {
 proc hello_with(
   ref old: option.Owned(tls.Session), suite: i64, ref index: Str, again: Bool
 ) -> i64 {
-  match tls.begin("localhost", "", copied(old)) {
+  match tls.begin("localhost", "", copied(old), false) {
     error(code) => code,
     ok(c, hello) => {
       let s = if again {
@@ -1835,7 +1862,7 @@ proc answers(ref id: tls.Identity, ref roots: x509.Pool) -> Unit {
 // A ticket in place of others that a client must not keep.
 proc kept(ref m: Str) -> i64 {
   let a = tls.About.mk(
-    "", "", "", tls.Source.some(4865, ecdsa.repeated(32, 1), "localhost", 9000000000),
+    "", "", "", tls.Source.some(4865, ecdsa.repeated(32, 1), "localhost", 9000000000, 0),
     tls.no_session()
   );
   match tls.keep(m, 0, Str.len(m), a) {
@@ -2012,6 +2039,7 @@ proc late() -> Unit {
         error(code) => 0,
       };
       late_messages(l, port);
+      wrong_messages(l, port);
       idle_records(l, port);
       cookies();
       net.close_listener(l);

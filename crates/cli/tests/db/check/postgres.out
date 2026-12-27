@@ -552,3 +552,71 @@ update r set i = 1
     `i = 1`: a whole number and an array, `bit`, `tsvector` or `tsquery` do not fit together
 insert into r(id, a, t, i, n, s) values (1, '{}', '{}', '{}', '::1', '')
     a new row needs a value for the column `k`, which is `not null` and has no default
+select id from g where id = any(?)
+    good big
+select id from g where id = any (?) and n > 1 and name <> all (?)
+    good big
+select id = any(?), n = any(?), n < some(?), name = 'a' from g
+    `n < some(?)`: a whole number and a real number do not fit together
+select id from g where not score >= all(?) or u = any(?)
+    good big
+select id from g where id = any(select n from g)
+    good big
+select id = any(select n from g), id > all (select id from g) from g
+    good bool? bool
+select id from g where id = any(select name from g)
+    `id = any(select name from g)`: a whole number of 64 bits and a text do not fit together
+select id from g where id = any(select id, n from g)
+    the number of values is 2, and what is wanted is 1
+select id from g where id = any(?)
+    `id = any(?)`: a whole number of 64 bits and a text do not fit together
+select id from g where name = any(?)
+    `name = any(?)`: a text and a whole number do not fit together
+select id from g where n = any(?)
+    `n = any(?)`: a whole number and a real number do not fit together
+select id from g where ok = any(?)
+    `ok = any(?)`: a boolean and a whole number do not fit together
+select id from g where tags = any(?)
+    `tags = any(?)`: an array, `bit`, `tsvector` or `tsquery` and a text do not fit together
+select id from g where 'a' = any(?)
+    `'a' = any(?)`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select id from g where ? = any(?)
+    `? = any(?)`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select id from g where null = any(?)
+    `null = any(?)`: null and a text do not fit together
+select id from g where id = any(?)
+    `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
+select id from g where id = any(?)
+    the number of parameters of the query is 1, and the number of values is 0
+select id from g where id = any(tags)
+    `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
+select id from g where id = any(array[1, 2])
+    `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
+select id from g where id = any(?, ?)
+    `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
+select id from g where id = any ?
+    `?` cannot stand here
+select id from g where id = any(?) = true
+    `=` cannot stand here
+select id from g where id in (?)
+    `?`: a list of values stands in `any (?)` or `all (?)`, behind a comparison for PostgreSQL
+select id from g where id = ?
+    `?`: a list of values stands in `any (?)` or `all (?)`, behind a comparison for PostgreSQL
+select id from g limit ?
+    `?` cannot stand here
+select ? from g
+    `?`: a list of values stands in `any (?)` or `all (?)`, behind a comparison for PostgreSQL
+insert into g(id, name, tags) values (1, 'a', ?)
+    `?`: a list of values stands in `any (?)` or `all (?)`, behind a comparison for PostgreSQL
+select id from g where name like any(?)
+    `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
+select any(id) from g
+    `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
+select id from g where all(select ok from g)
+    `all` cannot stand here: it is a word of SQL, and a name only in quotes
+select all id from g
+    `all` cannot stand here: it is a word of SQL, and a name only in quotes
+select id + any(?) from g
+    `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
+select id from g where id = any(?1) and n = all(?1)
+    `?1`: for PostgreSQL each parameter stands once and in its order; write `?`

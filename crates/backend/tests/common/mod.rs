@@ -503,7 +503,7 @@ pub fn expected_interface(p: &Program) -> (String, String) {
         imports.push("vow.print_bytes:function".to_string());
     }
     let stops = [PrimOp::AddOrStop, PrimOp::SubOrStop, PrimOp::MulOrStop];
-    if used.contains(&PrimOp::Abort) || used.contains(&PrimOp::MemGrow) || stops.iter().any(|op| used.contains(op)) {
+    if used.contains(&PrimOp::Abort) || stops.iter().any(|op| used.contains(op)) {
         imports.push("vow.abort:function".to_string());
     }
     if sys {

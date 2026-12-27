@@ -627,21 +627,28 @@ fn a_program_is_not_out_of_memory_while_there_are_free_blocks() {
     fits(29 * KB / 10, REST + 300, &[Take(0..60, 50 * KB), Free(0..60), Take(0..1, 29 * MB / 10)]);
     // Small ones, in lists, spares and the store.
     fits(28 * KB / 10, REST + 300, &[Take(0..6000, 480), Free(0..6000), Take(0..1, 28 * MB / 10)]);
-    // Small ones in holes that have no room for a region: 2.3 MB in 40 of them, for 34,000 blocks of 64 bytes.
+    // The store, which has less than half of the heap here, for blocks that are no larger than a region.
+    fits(12 * KB + 6000 * 480 / KB, REST + 300, &[Take(0..4, 3 * MB), Take(10..6010, 480), Free(10..6010), Take(7000..7050, 50_000)]);
+    // Small ones in holes that have no room for a region: 2.4 MB in 40 of them, for 34,000 blocks of 64 bytes. They need not one page more
+    // than the program had before, so there is no room for a last region either.
     let holes = [Take(0..240, 60_000), FreeEach(6, 0..240), Take(300..34_300, 64)];
-    fits(240 * 60_000 / KB, REST + 200, &holes);
+    let least = |steps: &[Step]| (200..400).find(|pages| steps_within(pages << 16, steps).0 == Exit::Return(0)).expect("enough");
+    assert_eq!(least(&holes), least(&holes[..2]));
+    // The same where a region is the first for which there is no more memory.
+    let has = after(&holes[..2]).len() as i64;
+    assert_eq!(steps_within(has, &holes).0, Exit::Return(0));
     // Holes of 102,464 bytes, from two blocks each, for 100,000 bytes, which are rounded up to 106,528.
     let mut steps: Vec<Step> =
         (0..40).flat_map(|k| [98_336, 4128, 4128].into_iter().zip(3 * k..).map(|(size, at)| Take(at..at + 1, size))).collect();
     steps.extend([FreeEach(3, 0..120), FreeEach(3, 1..120), Take(200..240, 100_000)]);
     fits(40 * (102_464 + 4128) / KB, REST, &steps);
     // The only hole that is large enough comes after more of its class than are looked at otherwise.
-    let small = |k: i64| Take(2 * k..2 * k + 1, 2_300_000);
+    let small = |k: i64| Take(2 * k..2 * k + 1, 2_380_000);
     let apart = |k: i64| Take(2 * k + 1..2 * k + 2, 4000);
-    let mut steps = vec![Take(100..101, 2_400_000), Take(101..102, 4000)];
+    let mut steps = vec![Take(100..101, 2_600_000), Take(101..102, 4000)];
     steps.extend((0..12).flat_map(|k| [small(k), apart(k)]));
-    steps.extend([Free(100..101), FreeEach(2, 0..24), Take(200..201, 2_390_000)]);
-    fits((12 * 2_300_000 + 2_400_000) / KB, REST + 200, &steps);
+    steps.extend([Free(100..101), FreeEach(2, 0..24), Take(200..201, 2_590_000)]);
+    fits((12 * 2_380_000 + 2_600_000) / KB, REST + 200, &steps);
 }
 
 /// Common blocks are used again as they are: the same requests over and over need no more memory, and not the lock of the heap.

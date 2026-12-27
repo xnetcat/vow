@@ -9,9 +9,9 @@ use vow_backend::Options;
 use vow_cli::component::{build, Component};
 
 fn made(name: &str, text: &str) -> Component {
-    let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", text);
+    let mut checked = vow_cli::check_program(vow_cli::new_checker(true, true), "p.vow", text);
     assert!(checked.ok(), "{:?}", checked.diags);
-    let c = build(&checked, name, &Options::default()).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    let c = build(&mut checked, name, &Options::default()).unwrap_or_else(|d| panic!("{name}: {d:?}"));
     if let Some(tool) = tool() {
         same_as_theirs(&tool, name, &c);
     }
@@ -72,7 +72,7 @@ const PROGRAMS: [(&str, &str); 6] = [
     ("texts", "export fn twice(ref s: Str) -> Str { Str.concat(Str.clone(s), s) }\nexport fn len(s: Str, func: i64) -> i64 { let n = Str.len(s); Str.drop(s); n + func }\n"),
     (
         "tallies",
-        "type Tally : Own { mk(n: i64, name: Str) }\n\
+        "type Tally : Own { mk(n: i64, name: Str) } derive (free)\n\
          export fn tally.new(name: Str) -> Tally { Tally.mk(0, name) }\n\
          export fn tally.add(t: Tally, n: i64) -> Tally { match t { mk(m, name) => Tally.mk(m + n, name) } }\n\
          export fn tally.count(ref t: Tally) -> i64 { match t { mk(n, name) => n } }\n\
@@ -85,7 +85,7 @@ const PROGRAMS: [(&str, &str); 6] = [
     ),
     (
         "api",
-        "import \"std/map.vow\";\ntype Future : Own { mk(n: i64) }\n\
+        "import \"std/map.vow\";\ntype Future : Own { mk(n: i64) } derive (free)\n\
          extern proc now() -> i64 = \"clock\" \"now\";\n\
          export proc new() -> Future { Future.mk(now() + table.secret1()) }\nexport fn list(o: Future) -> vec.Vec(i64) { match o { mk(n) => vec.push(vec.new(i64), n) } }\n\
          export fn len(ref v: vec.Vec(i64)) -> i64 { vec.len(v) }\nexport fn free(v: vec.Vec(i64)) -> Unit { vec.drop(v) }\n\
@@ -128,12 +128,17 @@ fn components_are_those_of_another_tool() {
         made(name, text);
     }
     // Names that are taken elsewhere: the interface, the world, the memory of the module in an interface, and those of the runtime.
-    let state = "type T : Own { mk(n: i64) }\nextern proc next() -> i64 = \"HOST\" \"next\";\nexport proc begin() -> T { T.mk(next()) }\n\
+    let state = "type T : Own { mk(n: i64) } derive (free)\nextern proc next() -> i64 = \"HOST\" \"next\";\nexport proc begin() -> T { T.mk(next()) }\n\
                  export fn Memory(ref t: T) -> i64 { match t { mk(n) => n } }\nexport fn cabi_realloc(t: T) -> i64 { match t { mk(n) => n } }\n";
     for host in ["api", "names", "functions", "begin", "t", "wasi:random/random@0.2.0"] {
         made("names", &state.replace("HOST", host));
         made("api", &state.replace("HOST", host));
     }
+    // Numbers from 64 on take a byte more in some places, and those from 128 on in all.
+    let many: String = (0..130)
+        .map(|i| format!("type T{i} : Own {{ t(n: i64) }} derive (free)\nexport fn make{i}(n: i64) -> T{i} {{ T{i}.t(n) }}\n"))
+        .collect();
+    made("many", &many);
 }
 
 /// Runs `script` with the module of a component: `host(imports)` starts it and does what the canonical ABI says of strings and resources.
@@ -195,7 +200,7 @@ fn too_long_strings() {
 /// A resource is the value itself whatever it is made of, and a handle ends when its value is given away.
 #[test]
 fn resources() {
-    let text = "type Wide : Own { mk(n: i64) }\ntype Flag : Own { off, on }\ntype Pair : Own { two(a: i64, b: f64) }\n\
+    let text = "type Wide : Own { mk(n: i64) } derive (free)\ntype Flag : Own { off, on } derive (free)\ntype Pair : Own { two(a: i64, b: f64) } derive (free)\n\
         export fn new.wide(n: i64) -> Wide { Wide.mk(n) }\nexport fn see(ref w: Wide) -> i64 { match w { mk(n) => n } }\n\
         export fn unwide(w: Wide) -> i64 { match w { mk(n) => n } }\n\
         export fn new.flag(b: Bool) -> Flag { if b { Flag.on } else { Flag.off } }\n\
@@ -262,7 +267,7 @@ fn refusals() {
         ("extern proc say(ref s: Str) = \"a\" \"b\";\nexport proc f(ref s: Str) { say(s); }\n".into(), "takes a string"),
         ("export fn a.b(n: i64) -> i64 { n }\nexport fn a_b(n: i64) -> i64 { n }\n".into(), "two names of the program are `a-b`"),
         ("export fn f(a_b: i64, aB: i64) -> i64 { a_b }\n".into(), "two parameters of `f` are `a-b`"),
-        ("type Tally : Own { mk(n: i64) }\nexport fn tally(n: i64) -> Tally { Tally.mk(n) }\n".into(), "two names of the program are `tally`"),
+        ("type Tally : Own { mk(n: i64) } derive (free)\nexport fn tally(n: i64) -> Tally { Tally.mk(n) }\n".into(), "two names of the program are `tally`"),
         (
             "extern proc a() -> i64 = \"h\" \"x_y\";\nextern proc b() -> i64 = \"h\" \"xY\";\nexport proc f() -> i64 { a() + b() }\n".into(),
             "\"x_y\" and \"xY\" of the host \"h\" are both `x-y`",
@@ -276,11 +281,16 @@ fn refusals() {
             "the hosts \"x/y\" and \"x:y\" are both `x-y`",
         ),
         ("export fn Memory(n: i64) -> i64 { n }\n".into(), "which is the name that its memory has"),
+        (
+            "type Log : Own { log(n: i64) }\nproc Log.free(l: Log) { match l { log(n) => io.print_i64(n) } }\nexport fn log.new() -> Log { Log.log(1) }\n"
+                .into(),
+            "what frees their values, reach the outside world",
+        ),
     ];
     for (text, want) in cases {
-        let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", &text);
+        let mut checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", &text);
         assert!(checked.ok(), "{text}{:?}", checked.diags);
-        let Err(d) = build(&checked, "p", &Options::default()) else { panic!("built: {text}") };
+        let Err(d) = build(&mut checked, "p", &Options::default()) else { panic!("built: {text}") };
         assert!(d[0].code == "E3900" && d[0].message.contains(want), "{text}{d:?}");
     }
 }
@@ -323,8 +333,8 @@ fn components_in_wasmtime() {
     let dir = Dir::new("wasmtime");
     for (name, text) in PROGRAMS {
         for small in [false, true] {
-            let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", text);
-            let c = build(&checked, name, &Options { small, ..Options::default() }).expect("build");
+            let mut checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", text);
+            let c = build(&mut checked, name, &Options { small, ..Options::default() }).expect("build");
             std::fs::write(dir.path(&format!("{name}.wasm")), c.bytes).expect("write");
             let ran = run(Command::new(&wasmtime).args(["compile", "-o", "out.cwasm", &format!("{name}.wasm")]).current_dir(&dir.0), b"");
             assert_eq!(ran.status, Some(0), "{name}: {}", String::from_utf8_lossy(&ran.stderr));
@@ -352,6 +362,31 @@ fn components_in_wasmtime() {
     assert!(ran.status == Some(0) && ran.text().trim().parse::<i64>().is_ok(), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
+/// Resources in a host that somebody else wrote: with the path of `jco` in `VOW_JCO`, as CI has it. It makes bindings for JavaScript,
+/// whose handles end by `Symbol.dispose` or when the collector finds them.
+#[test]
+fn resources_in_jco() {
+    let Some(jco) = std::env::var_os("VOW_JCO") else {
+        println!("skipped: VOW_JCO is not set");
+        return;
+    };
+    let text = "import \"std/vec.vow\";\ntype Tally : Own { tally(name: Str, all: vec.Vec(Str), n: i64) } derive (free)\n\
+        extern proc ask(n: i64) -> i64 = \"host\" \"ask\";\n\
+        export fn make(ref name: Str, n: i64) -> Tally { Tally.tally(Str.clone(name), vec.push(vec.new(Str), Str.clone(name)), n) }\n\
+        export proc see(ref t: Tally) -> i64 { match t { tally(name, all, n) => ask(n) } }\n\
+        export fn add(t: Tally, n: i64) -> Tally { match t { tally(name, all, m) => Tally.tally(name, all, m + n) } }\n\
+        export proc end(t: Tally) -> Str {\n  match t { tally(name, all, n) => {\n    let m = ask(n);\n    vec.free_all(all, Str.drop);\n\
+        let s = $\"{name} {m}\";\n    Str.drop(name);\n    s\n  } }\n}\n";
+    let dir = Dir::new("jco");
+    std::fs::write(dir.path("kept.wasm"), made("kept", text).bytes).expect("write");
+    std::fs::write(dir.path("test.mjs"), include_str!("component_jco.mjs")).expect("write");
+    let args = ["transpile", "kept.wasm", "-o", "out", "--instantiation", "sync", "-q"];
+    let ran = run(Command::new(jco).args(args).current_dir(&dir.0), b"");
+    assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+    let ran = run(Command::new("node").args(["--expose-gc", "test.mjs"]).current_dir(&dir.0), b"");
+    assert_eq!((ran.status, ran.text()), (Some(0), "0 0\n1000 1000 1000 1000 true 0 0\n"), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
 /// The other side proves nothing, so an export tests its conditions. A component has no standard error to say which was false.
 #[test]
 fn an_export_tests_its_conditions() {
@@ -364,4 +399,207 @@ fn an_export_tests_its_conditions() {
 const traps = async (n) => { const { f } = await host(); try { f.half(n); return false; } catch (e) { return e instanceof WebAssembly.RuntimeError; } };
 say(f.half(6n), await traps(1n), await traps(101n));\n";
     assert_eq!(in_node("conditions", text, script), "3 true true\n");
+}
+
+/// A host that drops a handle has given up the value, and nothing of it is left. An export that takes a value frees it once: the
+/// destructor of the handle that ends then does nothing.
+#[test]
+fn a_dropped_handle_is_freed() {
+    let text = "export fn make(n: i64) -> Bytes(65536) { Bytes.new(65536, i64.and(n, 255)) }\nexport fn first(ref b: Bytes(65536)) -> i64 { b[0] }\n\
+                export fn end(b: Bytes(65536)) -> i64 { let n = b[0]; Bytes.drop(b); n }\n\
+                export fn same(b: Bytes(65536)) -> Bytes(65536) { b }\n";
+    let script = r#"const { f, value, drop, live, blocks, memory } = await host();
+say(blocks());
+for (let i = 0; i < 20; i++) drop("bytes-n65536", f.make(1n));
+const before = memory.buffer.byteLength;
+for (let i = 0; i < 10000; i++) drop("bytes-n65536", f.make(1n));
+say(blocks(), memory.buffer.byteLength === before);
+let sum = 0n;
+const kept = [];
+for (let i = 0; i < 3000; i++) {
+  let h = f.make(BigInt(i % 200));
+  if (i % 4 === 3) h = f.same(h);
+  sum += f.first(value(h));
+  if (i % 3 === 0) sum -= f.end(h);
+  else if (i % 3 === 1) (drop("bytes-n65536", h), (sum -= BigInt(i % 200)));
+  else kept.push([h, BigInt(i % 200)]);
+  if (kept.length > 9) {
+    const [old, n] = kept.shift();
+    if (f.first(value(old)) !== n) throw new Error(`${i}`);
+    sum -= f.end(old);
+  }
+}
+say(live(), blocks().split(" ")[0]);
+for (const [h, n] of kept) (drop("bytes-n65536", h), (sum -= n));
+say(sum, live(), blocks(), memory.buffer.byteLength < before + 32 * 65536);"#;
+    assert_eq!(in_node("dropped", text, script), "0 0\n0 0 true\n9 9\n0 0 0 0 true\n");
+}
+
+/// Whatever a value holds is freed as the program would do it, for every type that can be a resource.
+#[test]
+fn destructors_of_every_type() {
+    let text = "import \"std/vec.vow\";\nimport \"std/map.vow\";\nimport \"std/option.vow\";\n\
+        type Leaf : Own { leaf(name: Str), none } derive (free)\n\
+        type Tree(T: Own) : Own { node(here: T, more: vec.Vec(Leaf), left: Tree(T), right: Tree(T)), end } derive (free)\n\
+        type Got : Own { ok(text: Str), error(why: vec.Vec(Str)) }\n\
+        const size: i64 = 40;\n\
+        extern proc freed(n: i64) = \"host\" \"freed\";\n\
+        type Told : Own { told(n: i64, s: Str) }\n\
+        proc Told.free(t: Told) { match t { told(n, s) => { Str.drop(s); freed(n) } } }\n\
+        fn leaves(ref s: Str) -> vec.Vec(Leaf) { vec.push(vec.push(vec.new(Leaf), Leaf.leaf(Str.clone(s))), Leaf.none) }\n\
+        export fn a(n: i64) -> Array(i64, 40) { Array.new(i64, 40, n) }\n\
+        export fn a.again(n: i64) -> Array(i64, size) { Array.new(i64, size, n) }\n\
+        export fn a.end(a: Array(i64, size)) -> i64 { let n = a[39]; Array.drop(a); n }\n\
+        export fn b(n: i64) -> Bytes(0) { Bytes.new(0, 0) }\n\
+        export fn c(ref s: Str) -> vec.Vec(Str) { vec.push(vec.push(vec.new(Str), Str.clone(s)), Str.clone(s)) }\n\
+        export fn d(ref s: Str) -> vec.Vec(vec.Vec(Str)) { vec.push(vec.new(vec.Vec(Str)), vec.push(vec.new(Str), Str.clone(s))) }\n\
+        export fn e(n: i64) -> vec.Vec(i64) { vec.push(vec.new(i64), n) }\n\
+        export fn g(ref s: Str) -> Tree(Str) {\n\
+          Tree.node(Str.clone(s), leaves(s), Tree.node(Str.clone(s), leaves(s), Tree.end(), Tree.end()), Tree.end())\n\
+        }\n\
+        export fn h(ref s: Str, good: Bool) -> Got { if good { Got.ok(Str.clone(s)) } else { Got.error(vec.push(vec.new(Str), Str.clone(s))) } }\n\
+        export fn i(ref s: Str, some: Bool) -> option.Owned(Str) { if some { option.Owned.some(Str.clone(s)) } else { option.Owned.none() } }\n\
+        export fn j(ref s: Str, n: i64) -> Told { Told.told(n, Str.clone(s)) }\n\
+        export proc j.end(t: Told) { Told.free(t) }\n\
+        export proc k(ref s: Str) -> map.Map(Str) {\n\
+          match map.insert(map.new(Str), Str.clone(s), Str.clone(s)) { fresh(m) => m, replaced(m, old) => { Str.drop(old); m } }\n\
+        }\n";
+    let script = r#"const told = [];
+const { f, value, given, live, blocks, drop } = await host({
+  host: { freed: (n) => void told.push(n) },
+  "wasi:random/random@0.2.0": { "get-random-u64": () => 7n },
+});
+const s = () => given("a text that is longer than a word");
+const kinds = { a: ["array-i64-n40", 1n], b: ["bytes-n0", 1n], e: ["vec-vec-i64", 1n], c: ["vec-vec-str"], d: ["vec-vec-vec-vec-str"],
+  g: ["tree-str"], k: ["table-table-str-str"], h: ["got", 1, 0], i: ["option-owned-str", 1, 0], j: ["told", 1n, 2n] };
+for (const [name, [type, ...more]] of Object.entries(kinds)) {
+  const makes = more.length ? more : [undefined];
+  for (const m of [...makes, ...makes]) {
+    const args = typeof m === "bigint" && name !== "j" ? [m] : m === undefined ? s() : [...s(), m];
+    const some = [f[name](...args)];
+    const full = blocks();
+    drop(type, some[0]);
+    if (blocks() !== "0 0") throw new Error(`${name}: ${full} and then ${blocks()}`);
+  }
+}
+say(told.join(" "));
+// One type by two names is one resource.
+drop("array-i64-n40", f["a-again"](5n));
+say(f["a-end"](f.a(7n)), f["a-end"](f["a-again"](8n)));
+f["j-end"](f.j(...s(), 9n));
+say(told.at(-1), told.length, live(), blocks());"#;
+    assert_eq!(in_node("every-type", text, script), "1 2 1 2\n7 8\n9 5 0 0 0\n");
+}
+
+/// A host may make and drop handles while an export runs and has called it. What the export has is not touched by that.
+#[test]
+fn a_handle_dropped_while_an_export_runs() {
+    let text = "import \"std/vec.vow\";\ntype Note : Own { note(text: Str, n: i64) } derive (free)\n\
+                extern proc ask(n: i64) -> i64 = \"host\" \"ask\";\n\
+                export fn new(s: Str, n: i64) -> Note { Note.note(s, n) }\n\
+                export proc see(ref a: Note) -> Str { match a { note(text, n) => { let m = ask(n); $\"{text} {n} {m}\" } } }\n\
+                export proc take(a: Note) -> Str { match a { note(text, n) => { let m = ask(n); let s = $\"{text} {n} {m}\"; Str.drop(text); s } } }\n";
+    let script = r#"let within = () => 0n;
+const h = await host({ host: { ask: (n) => within(n) } });
+const make = (n) => h.f.new(...h.given(`note number ${n}`), BigInt(n));
+let other = make(1);
+const mine = make(2);
+within = (n) => {
+  h.drop("note", other);
+  for (let i = 0; i < 50; i++) h.drop("note", make(i + 100));
+  other = make(3);
+  return n * 10n;
+};
+say(h.text("see", h.value(mine)));
+say(h.text("take", mine));
+say(h.text("take", make(4)), h.live());
+h.drop("note", other);
+say(h.live(), h.blocks());"#;
+    assert_eq!(in_node("within", text, script), "note number 2 2 20\nnote number 2 2 20\nnote number 4 4 40 1\n0 0 0\n");
+}
+
+/// A resource whose value nothing frees is refused, and the message says at which export and what to write.
+#[test]
+fn a_resource_that_nothing_frees() {
+    for (types, made, why) in [
+        ("type T : Own { t(n: i64) }", "T", "there is no `T.free` (`derive (free)` at the type declares one)"),
+        ("type T : Own { t(n: i64) }", "vec.Vec(T)", "there is no `T.free`"),
+        (
+            "type T : Own { t(n: i64) }\nfn T.free(t: T, n: i64) -> Unit { match t { t(_) => Unit.unit } }",
+            "T",
+            "it has to be `T.free(x: T) -> Unit`, and is `T.free(t: T, n: i64) -> Unit`",
+        ),
+        (
+            "type T : Own { t(n: i64) }\nfn T.free(ref t: T) -> Unit { Unit.unit }",
+            "T",
+            "it has to be `T.free(x: T) -> Unit`, and is `T.free(ref t: T) -> Unit`",
+        ),
+        (
+            "type T : Own { t(n: i64) }\nfn T.free(t: T) -> Unit where 1 <= 2 { match t { t(_) => Unit.unit } }",
+            "T",
+            "nothing proves its condition `Eq(Bool, 1 <= 2, true)` where a value is freed",
+        ),
+        (
+            "type S(ghost n: i64) : Own { s(b: Bytes(n)) }\nfn S.free(x: S(64)) -> Unit { match x { s(b) => Bytes.drop(64, b) } }",
+            "S(64)",
+            "it has to be `S.free(ghost n: i64, x: S(n)) -> Unit`, and is `S.free(x: S(64)) -> Unit`",
+        ),
+        (
+            "type Log : Own { log(n: i64) }\nextern proc gone(n: i64) = \"host\" \"gone\";\nproc Log.free(x: Log) { match x { log(n) => gone(n) } }",
+            "deque.Deque(Log)",
+            "`deque.free` takes a `fn` for what it holds, which the proc `Log.free` frees: make that a `fn`, or hold the `deque.Deque(Log)` in a type",
+        ),
+        ("type T : Own { t(n: i64) }", "arena.Arena(T)", "there is no `arena.Arena.free`: declare one at the type (`derive (free)`), or hold"),
+        ("type T : Own { t(n: i64) }\nfn T.free(n: i64) -> Unit { Unit.unit }", "T", "what would free it does not fit: type mismatch"),
+    ] {
+        let text = format!("import \"std/vec.vow\";\nimport \"std/deque.vow\";\nimport \"std/arena.vow\";\n{types}\nexport fn see(ref x: {made}) -> i64 {{ 1 }}\n");
+        let mut checked = vow_cli::check_program(vow_cli::new_checker(true, true), "p.vow", &text);
+        assert!(checked.ok(), "{text}{:?}", checked.diags);
+        let Err(d) = build(&mut checked, "p", &Options::default()) else { panic!("built: {text}") };
+        let at = &text[d[0].span.start as usize..];
+        assert!(d.len() == 1 && d[0].code == "E3900" && at.starts_with("export fn see"), "{at} {d:?}");
+        assert!(d[0].message.contains(&format!("`{made}` cannot be a resource")) && d[0].notes[0].contains(why), "{d:?}");
+    }
+}
+
+/// A destructor that only the second checker refuses is refused however often it is asked for: the kernel knows it from the first time on.
+#[test]
+fn both_checkers_have_to_accept_a_destructor() {
+    let second = vow_cli::testing::RejectNamed::new("[dtor]0");
+    let mut checked = vow_cli::check_program(vow_cli::new_checker_with(true, Some(Box::new(second))), "p.vow", PROGRAMS[2].1);
+    assert!(checked.ok(), "{:?}", checked.diags);
+    for round in 0..3 {
+        let Err(d) = build(&mut checked, "p", &Options::default()) else { panic!("built in round {round}") };
+        assert!(d.len() == 1 && d[0].message.contains("rejected by the test second checker"), "{round}: {d:?}");
+    }
+}
+
+/// What these messages advise builds, and frees every value.
+#[test]
+fn what_is_advised_frees() {
+    let sized = "type S(ghost n: i64) : Own { s(b: Bytes(n)) }\nfn S.free(ghost n: i64, x: S(n)) -> Unit { match x { s(b) => Bytes.drop(n, b) } }\n\
+                 export fn make() -> S(64) { S.s(Bytes.new(64, 1)) }\n";
+    let script =
+        "const { f, drop, live, blocks } = await host();\nfor (let i = 0; i < 100; i++) drop(\"s-n64\", f.make());\nsay(live(), blocks());";
+    assert_eq!(in_node("sized", sized, script), "0 0 0\n");
+    let held = "import \"std/deque.vow\";\nimport \"std/vec.vow\";\ntype Log : Own { log(n: i64) }\nextern proc gone(n: i64) = \"host\" \"gone\";\n\
+                proc Log.free(x: Log) { match x { log(n) => gone(n) } }\ntype Logs : Own { logs(all: deque.Deque(Log)) }\n\
+                proc Logs.free(x: Logs) {\n  let logs(all) = x;\n  let deque(front, back, dry) = all;\n  vec.drain(front, Log.free);\n  vec.drain(back, Log.free)\n}\n\
+                export fn make() -> Logs { Logs.logs(deque.push_back(deque.push_back(deque.new(Log), Log.log(1)), Log.log(2))) }\n";
+    let script = "let gone = 0n;\nconst { f, drop, live, blocks } = await host({ host: { gone: (n) => { gone += n; } } });\n\
+                  for (let i = 0; i < 100; i++) drop(\"logs\", f.make());\nsay(live(), blocks(), gone);";
+    assert_eq!(in_node("held", held, script), "0 0 0 300\n");
+    let boxed = "type Log : Own { log(n: i64) }\nextern proc gone(n: i64) = \"host\" \"gone\";\nproc Log.free(x: Log) { match x { log(n) => gone(n) } }\n\
+                 type Box(A: Own) : Own { box(a: A) }\nfn Box.free(ghost A: Own, b: Box(A), drop: (x: A) -> Unit) -> Unit { match b { box(a) => drop(a) } }\n\
+                 proc Box.free_with(ghost A: Own, b: Box(A), drop: proc(x: A)) { match b { box(a) => drop(a) } }\n\
+                 export fn make() -> Box(Log) { Box.box(Log.log(3)) }\n";
+    assert_eq!(in_node("boxed", boxed, &script.replace("logs", "box-log")), "0 0 0 300\n");
+}
+
+/// A component without resources has nothing for them.
+#[test]
+fn no_resources_no_destructors() {
+    let has = |c: &Component| [&b"[dtor]"[..], b"$imports", b"resource"].map(|w| c.bytes.windows(w.len()).any(|b| b == w));
+    assert_eq!(has(&made("numbers", PROGRAMS[0].1)), [false; 3]);
+    assert_eq!(has(&made("tallies", PROGRAMS[2].1)), [true; 3]);
 }

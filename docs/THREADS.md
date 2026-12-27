@@ -803,7 +803,7 @@ const status = await app.main();
   long: of functions without a loop and without calls. It knows nothing else about how long a call takes.
 - Blocks above 2 MB (large arrays, long strings) are allocated and freed under one lock. A program whose
   threads do little else does not get faster with more of them. Those between 256 KB and 2 MB
-  go into lists for all threads, with a short lock of their own. Smaller ones stay with the thread that frees them, for its next
+  go into lists for all threads, with a short lock of their own: a quarter of what the program holds in such blocks, or 4 MB. Smaller ones stay with the thread that frees them, for its next
   requests: those above 1 KB up to 4 MB in all, or its part of a quarter of the heap. When there is no room for such a block, the small ones that threads have
   freed are put together first, all at once: about 30 ms for a million of them, in which the others wait if they need the lock.
 - Measure what threads bring with 1, 2 and 4 processors (`taskset -c 0-3` on Linux); `bench/RESULTS.md` has two programs,

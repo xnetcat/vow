@@ -442,7 +442,7 @@ fn text.part_trim(ref p: text.Part) -> ref text.Part decreases text.part_len(p) 
 fn text.digits(
   ref s: Str, i: i64, end: i64, m: i64, negative: Bool, first: Bool
 ) -> option.Option(i64)
-  where 0 <= i, end <= Str.len(s) decreases end - i {
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
   if i < end {
     let d = s[i] - 48;
     if d < 0 {

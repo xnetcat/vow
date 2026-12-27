@@ -512,6 +512,12 @@ impl<'a> Writer<'a> {
                     self.cast(e, "varchar(3)")
                 }
                 6 if self.post => format!("({} ->> {})", self.typed(Json, "jsonb"), self.r.pick(&["'a'", "0", "'b'", "-1"])),
+                5 if self.r.one_in(2) => {
+                    // Nobody knows what is in a column, so the text that is JSON stands there.
+                    let doc = self.r.pick(&["'{\"a\":1,\"b\":[2.5,null,\"x\"]}'", "'[true,{\"a\":\"y\"}]'", "'7'", "null"]);
+                    let path = self.r.pick(&["'a'", "'$.b[1]'", "'$[1].a'", "'$'", "0", "-1", "null"]);
+                    format!("({doc} {} {path})", self.r.pick(&["->", "->>"]))
+                }
                 5 => {
                     let k = self.any();
                     format!("hex({})", self.expr(k, d))

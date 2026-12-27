@@ -19,6 +19,9 @@ type ocsp.Said {
   useless,
 }
 
+// The same, with the time, in seconds since 1970 began, until which the answer is good.
+type ocsp.Found { good(until: i64), revoked, useless }
+
 // How far the clocks may be apart, in seconds.
 fn ocsp.apart() -> i64 { 300 }
 
@@ -110,8 +113,8 @@ proc ocsp.is_strange(ref s: Str, at: i64, end: i64) -> Bool {
 //   singleExtensions [1] OPTIONAL }
 proc ocsp.single(
   ref s: Str, a: i64, b: i64, ref p: Str, c: x509.Cert, ref t: Str, by: x509.Cert, now: i64
-) -> ocsp.Said {
-  let none = ocsp.Said.useless;
+) -> ocsp.Found {
+  let none = ocsp.Found.useless;
   let ok(t1, a1, b1) = der.expect(s, 48, a, b) else { bad => none };
   let ok(status, a2, b2) = der.item(s, b1, b) else { bad => none };
   let ok(t3, a3, b3) = der.expect(s, 24, b2, b) else { bad => none };
@@ -124,9 +127,9 @@ proc ocsp.single(
     || !ocsp.is_about(s, a1, b1, p, c, t, by) {
     none
   } else if status == 128 && a2 == b2 {
-    ocsp.Said.good
+    ocsp.Found.good(until)
   } else if status == 161 {
-    ocsp.Said.revoked
+    ocsp.Found.revoked
   } else {
     none
   }
@@ -180,8 +183,8 @@ proc ocsp.is_signed(
 //   SEQUENCE OF SingleResponse, [1] extensions OPTIONAL }
 proc ocsp.read(
   ref s: Str, ref p: Str, c: x509.Cert, ref t: Str, by: x509.Cert, now: i64
-) -> ocsp.Said {
-  let none = ocsp.Said.useless;
+) -> ocsp.Found {
+  let none = ocsp.Found.useless;
   let n = Str.len(s);
   let ok(t0, a0, b0) = der.only(s, 48, 0, n) else { bad => none };
   let ok(t1, a1, b1) = der.expect(s, 10, a0, b0) else { bad => none };
@@ -218,14 +221,14 @@ proc ocsp.read(
     let said = if (t10 != 161 && t10 != 162) || ocsp.is_strange(s, b12, b7) {
       none
     } else {
-      loop (at: i64 = a12, left: i64 = 64) -> ocsp.Said {
+      loop (at: i64 = a12, left: i64 = 64) -> ocsp.Found {
         if at == b12 || left == 0 {
           break(none)
         } else {
           let ok(tag, a, b) = der.expect(s, 48, at, b12) else { bad => break(none) };
           match ocsp.single(s, a, b, p, c, t, by, now) {
-            good => break(ocsp.Said.good),
-            revoked => break(ocsp.Said.revoked),
+            good(until) => break(ocsp.Found.good(until)),
+            revoked => break(ocsp.Found.revoked),
             useless => continue(b, left - 1),
           }
         }
@@ -259,20 +262,29 @@ proc ocsp.issuer(ref p: x509.Pool, c: x509.Cert, ref t: x509.Pool) -> i64 {
   }
 }
 
-// What the answer `s`, in DER, says about the first certificate of `sent`, which has been checked with `roots` before.
-proc ocsp.check(ref s: Str, ref sent: x509.Pool, ref roots: x509.Pool, now: i64) -> ocsp.Said {
-  let some(c) = x509.cert(sent, 0) else { none => ocsp.Said.useless };
+// What the answer `s`, in DER, says about the first certificate of `sent`, which has been checked with `roots` before, and until when.
+proc ocsp.look(ref s: Str, ref sent: x509.Pool, ref roots: x509.Pool, now: i64) -> ocsp.Found {
+  let some(c) = x509.cert(sent, 0) else { none => ocsp.Found.useless };
   let i = ocsp.issuer(sent, c, roots);
   let j = if i < 0 { ocsp.issuer(sent, c, sent) } else { -1 };
   if 0 <= i {
     match x509.cert(roots, i) {
-      none => ocsp.Said.useless,
+      none => ocsp.Found.useless,
       some(by) => ocsp.read(s, sent.s, c, roots.s, by, now),
     }
   } else {
     match x509.cert(sent, j) {
-      none => ocsp.Said.useless,
+      none => ocsp.Found.useless,
       some(by) => ocsp.read(s, sent.s, c, sent.s, by, now),
     }
+  }
+}
+
+// `ocsp.look` without the time.
+proc ocsp.check(ref s: Str, ref sent: x509.Pool, ref roots: x509.Pool, now: i64) -> ocsp.Said {
+  match ocsp.look(s, sent, roots, now) {
+    good(until) => ocsp.Said.good,
+    revoked => ocsp.Said.revoked,
+    useless => ocsp.Said.useless,
   }
 }

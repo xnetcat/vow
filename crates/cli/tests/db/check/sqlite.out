@@ -590,3 +590,35 @@ select n from d => n text not null
     good text
 insert into d(id) values (1)
     a new row needs a value for the column `l`, which is `not null` and has no default
+select id from g where id = any(?)
+    `any`: SQLite has no `any (..)`; write `in (..)`, which does the same behind `=`
+select id from g where id in (?)
+    `?`: a list of values stands in `any (?)` or `all (?)`, behind a comparison for PostgreSQL
+select id from g where id = all(select id from g)
+    `all` cannot stand here: it is a word of SQL, and a name only in quotes
+select id from g limit ?
+    `?` cannot stand here
+insert into g(name) values (?)
+    `?`: a list of values stands in `any (?)` or `all (?)`, behind a comparison for PostgreSQL
+select doc -> 'a', doc ->> '$.a.b[1]', note ->> 'a', doc -> 'a' ->> 'b' from d
+    good text? any? any? any?
+select id from d where doc ->> 'n' = 7 and doc -> 'n' = '7' and doc ->> ? = ?
+    good int
+select doc ->> 'n' || 'x', cast(doc ->> 'n' as integer) + 1, doc ->> 'n' + 1 from d
+    good text? int? real?
+select doc ->> n, doc ->> 0 from d
+    good any? any?
+select doc ->> 1.5 from d
+    `doc ->> 1.5`: a text and a real number do not fit together
+select n ->> 'a' from d
+    `n ->> 'a'`: a whole number and a text do not fit together
+select raw -> 'a' from d
+    `raw -> 'a'`: a blob and a text do not fit together
+select doc -> raw from d
+    `doc -> raw`: a text and a blob do not fit together
+select doc -> null from d
+    good text?
+update d set doc = doc -> 'a' where id = 1
+    `doc = doc -> 'a'` may be null, and the column `doc` is `not null`
+select json_extract(doc, '$.a') from d
+    `json_extract`: this check knows no such function for this database; `sql.run` and its like take a query unchecked

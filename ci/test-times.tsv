@@ -23,6 +23,7 @@ vow-cli:test:properties	104
 vow-cli:test:light	103
 vow-backend:test:random	102
 vow-lsp:test:engine	100
+vow-cli:test:work	130
 vow-cli:test:lsp	96
 vow-cli:test:term	90
 vow-lower:test:chan	90
@@ -156,3 +157,4 @@ vow-cli:test:key	30
 vow-cli:test:sql_check	60
 vow-recheck:test:computed	12
 vow-recheck:test:constants	15
+vow-cli:test:component	14
