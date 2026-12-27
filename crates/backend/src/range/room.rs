@@ -468,8 +468,8 @@ mod tests {
         // `i <= n` always holds: the counter wraps round.
         let always = choice(prim(Le, vec![local(0), local(1)]), again(next(), huge()), local(2));
         assert!(of(always, start(i64::MAX - 9, i64::MAX))[0] > 0);
-        // So it does after one round, wherever it starts, and then there is another one.
-        let far = prim(Add, vec![local(0), Expr::Int(i64::MAX - (1 << 31))]);
+        // So it may after one round also where it starts below 2^31, the least that is asked for, and then there is another one.
+        let far = prim(Add, vec![local(0), Expr::Int(i64::MAX - (1 << 30))]);
         let few = stop(AddOrStop, local(2), byte(local(0)));
         assert!(of(choice(below(), again(far, few), local(2)), [any(24), any(8), any(16)])[0] > 0);
         // The counter runs away from its limit.
