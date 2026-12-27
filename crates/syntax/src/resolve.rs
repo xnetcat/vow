@@ -300,6 +300,7 @@ pub(crate) fn resolve_items(
                                 made: None,
                                 inner: Vec::new(),
                                 by: None,
+                                options: Vec::new(),
                             });
                         }
                     }
@@ -485,7 +486,16 @@ fn property(globals: &mut Globals, d: &ast::Decl, file: File, derived: &mut Vec<
             let of = globals.tested.take();
             let out = written_for(globals, &text, name.span, crate::TEST_WORD, file, diags);
             globals.tested = of;
-            derived.push(Derived { data, word: crate::TEST_WORD.into(), span: name.span, text, made: None, inner: Vec::new(), by: None });
+            derived.push(Derived {
+                data,
+                word: crate::TEST_WORD.into(),
+                span: name.span,
+                text,
+                made: None,
+                inner: Vec::new(),
+                by: None,
+                options: Vec::new(),
+            });
             out
         }
     }

@@ -107,7 +107,7 @@ impl Entry {
             let (data, word, text) = (text(from)?, text(from)?, text(from)?);
             let (start, end) = take(from)?.split_first_chunk::<4>()?;
             let span = Span { file, start: u32::from_le_bytes(*start), end: u32::from_le_bytes(end.try_into().ok()?) };
-            Some(Derived { data, word, span, text, made: None, inner: Vec::new(), by: None })
+            Some(Derived { data, word, span, text, made: None, inner: Vec::new(), by: None, options: Vec::new() })
         })?;
         let marks = take_list(from, |from| Some((text(from)?, hash(from)?)))?;
         let asked = take_list(from, |from| Some((text(from)?, (maybe(from)?, maybe(from)?))))?;
@@ -208,7 +208,7 @@ pub fn compare(
 
 /// The texts that `derive` made, by file. Those in a text stand after it.
 pub fn made<'d>(derived: impl Iterator<Item = &'d Derived>) -> HashMap<u32, Vec<Derived>> {
-    let alone = |d: &Derived| Derived { made: None, inner: Vec::new(), by: None, ..d.clone() };
+    let alone = |d: &Derived| Derived { made: None, inner: Vec::new(), by: None, options: Vec::new(), ..d.clone() };
     by_file(derived.flat_map(Derived::all)).into_iter().map(|(file, all)| (file, all.into_iter().map(alone).collect())).collect()
 }
 
@@ -230,6 +230,7 @@ mod tests {
                 made: None,
                 inner: Vec::new(),
                 by: None,
+                options: Vec::new(),
             }],
             marks: vec![("a".into(), [1; 32])],
             asked: vec![("x".into(), (None, None)), ("y".into(), (Some([2; 32]), None)), ("z".into(), (Some([3; 32]), Some([4; 32])))],

@@ -11,11 +11,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use vow_core::builtins::GlobalKind;
-use vow_core::{Decl, Diag, Overflow, Span};
+use vow_core::{lines, Decl, Diag, Overflow, Span};
 
 use crate::ast::{self, Ident, Place};
 use crate::derive::{given, place, plain as as_given, WORDS};
@@ -337,7 +338,8 @@ pub(crate) fn make(
         diags.push(Diag::new(codes::DERIVE_RUN, word.span, message));
         return None;
     }
-    let of = Of { word: &word.name, span: word.span, data: &name.name, text };
+    let options_there = options_in(d, file.src, text);
+    let of = Of { word: &word.name, span: word.span, data: &name.name, text, options: &options_there };
     // It sees what its own file sees, too. A name means the same everywhere, so nothing is mistaken for something else.
     let its: HashSet<u32> = globals.sees.get(&from).into_iter().flat_map(|s| s.iter().copied()).chain([from]).collect();
     let seen: Option<HashSet<u32>> = vis.visible.map(|v| v.union(&its).copied().collect());
@@ -360,7 +362,16 @@ pub(crate) fn make(
         i.made = i.made.take().map(|m| exact(&m.0, 0));
     }
     let by = Some((function, from));
-    let derived = Derived { data: name.name.clone(), word: word.name.clone(), span: word.span, text: text.to_string(), made, inner, by };
+    let derived = Derived {
+        data: name.name.clone(),
+        word: word.name.clone(),
+        span: word.span,
+        text: text.to_string(),
+        made,
+        inner,
+        by,
+        options: options_there,
+    };
     Some(Made { decls: moved, derived, options })
 }
 
@@ -407,25 +418,63 @@ struct Of<'a> {
     span: Span,
     data: &'a str,
     text: &'a str,
+    options: &'a [(Range<u32>, Span)],
 }
 
 impl Of<'_> {
     fn placed(&self, d: Diag) -> Diag {
-        placed(d, self.word, self.data, self.span, self.text)
+        placed(d, self)
     }
 }
 
-/// `d`, which may point into `text`, at the word instead, with the line that it is about.
-fn placed(mut d: Diag, word: &str, data: &str, at: Span, text: &str) -> Diag {
+/// The places in `text`, which a `derive` made for `d`, with a value of an option of `d`, each word on its own, and where the
+/// value is written. Where it cannot be told which option a place is from, or whether it is from one, it is left out.
+fn options_in(d: &ast::Decl, src: &str, text: &str) -> Vec<(Range<u32>, Span)> {
+    let ast::Decl::Data { attrs, .. } = d else { return Vec::new() };
+    let words = |text: &str, at: u32| -> Vec<(Tok, Range<u32>)> {
+        let all = lexer::lex(0, text, &mut Vec::new()).into_iter().filter(|t| t.tok != Tok::Eof);
+        all.map(|t| (t.tok, t.span.start + at..t.span.end + at)).collect()
+    };
+    let same = |a: &[(Tok, Range<u32>)], b: &[(Tok, Range<u32>)]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.0 == y.0);
+    let args = attrs.iter().flat_map(|a| &a.args).map(|e| (e, src.get(e.span.start as usize..e.span.end as usize).unwrap_or("")));
+    let args: Vec<_> = args.map(|(e, text)| (e.span.file, words(text, e.span.start))).filter(|(_, w)| !w.is_empty()).collect();
+    if args.is_empty() {
+        return Vec::new();
+    }
+    let made = words(text, 0);
+    let mut out = Vec::new();
+    for (k, (file, arg)) in args.iter().enumerate() {
+        let alike: Vec<usize> = (0..args.len()).filter(|i| same(&args[*i].1, arg)).collect();
+        let places: Vec<_> = made.windows(arg.len()).filter(|w| same(w, arg)).collect();
+        let mine = match alike.iter().position(|i| *i == k) {
+            Some(nth) if places.len() == alike.len() => &places[nth..=nth],
+            // A literal can stand there for other reasons.
+            _ if alike.len() == 1 && arg.iter().any(|(t, _)| matches!(t, Tok::Ident(_))) => &places[..],
+            _ => &[],
+        };
+        for place in mine {
+            out.extend(place.iter().zip(arg).map(|((_, there), (_, here))| (there.clone(), Span::new(*file, here.start, here.end))));
+        }
+    }
+    out.sort_by_key(|(there, _)| there.start);
+    out
+}
+
+/// `d`, which may point into the text of `of`, at the word instead, or at the option that the place is from, with the line that it
+/// is about.
+fn placed(mut d: Diag, of: &Of) -> Diag {
     if d.span.file != MADE_FILE {
         return d;
     }
-    let start = (d.span.start as usize).min(text.len());
-    let line = text.as_bytes()[..start].iter().filter(|b| **b == b'\n').count();
-    let shown = text.lines().nth(line).unwrap_or("").trim();
+    let Of { word, data, text, .. } = of;
+    let written = |at: u32| of.options.iter().find(|(there, _)| there.contains(&at)).map(|(_, here)| *here);
+    let option = written(d.span.start).zip(written(d.span.end.max(d.span.start + 1) - 1)).filter(|(a, b)| a.start <= b.start);
+    let at = option.map_or(of.span, |(a, b)| a.to(b));
+    let line = lines::line_of(text, d.span.start as usize).0;
+    let shown = lines::line(text, line).map_or("", |(_, l)| l.trim());
     d.span = at;
     d.inside = None;
-    d.notes.insert(0, format!("in line {} of what `derive ({word})` made for `{data}`: {}", line + 1, cut(&plain(shown), 160)));
+    d.notes.insert(0, format!("in line {} of what `derive ({word})` made for `{data}`: {}", line, cut(&plain(shown), 160)));
     d.notes.push("`vow expand` prints all of it".into());
     d
 }
@@ -448,9 +497,8 @@ fn with_lines(note: &str, text: &str) -> String {
     let one = |word: &str| {
         let range = word.trim_end_matches(|c: char| !c.is_ascii_digit());
         let start = range.split_once("..")?.0.parse::<u32>().ok()?.checked_sub(MADE_AT)?;
-        let before = text.get(..(start as usize).min(text.len()))?;
-        let column = before.lines().next_back().filter(|_| !before.ends_with('\n')).map_or(0, |l| l.chars().count()) + 1;
-        Some(format!("line {}, column {column} of what was made{}", before.matches('\n').count() + 1, &word[range.len()..]))
+        let (line, column) = lines::position(text, start as usize);
+        Some(format!("line {line}, column {column} of what was made{}", &word[range.len()..]))
     };
     words.map(|w| one(w).unwrap_or_else(|| w.to_string())).collect()
 }
@@ -479,7 +527,7 @@ pub fn check_made<C: ?Sized>(
         match from {
             Some(f) if d.span.file == MADE_FILE => {
                 d.notes.iter_mut().for_each(|n| *n = with_lines(n, &f.text));
-                placed(d, &f.word, &f.data, f.span, &f.text)
+                placed(d, &Of { word: &f.word, span: f.span, data: &f.data, text: &f.text, options: &f.options })
             }
             Some(f) => d.note(crate::derived_note(&f.word)),
             None => d,
