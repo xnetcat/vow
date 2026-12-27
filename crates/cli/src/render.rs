@@ -5,7 +5,7 @@
 //! message or a note may quote a term or a literal of any size, and a source line may have
 //! any length. Texts are cut by [`bounded`] and source lines by [`excerpt`].
 
-use vow_core::shown::conditions;
+use vow_core::shown::{conditions, visible, visible_name};
 use vow_core::Diag;
 
 use crate::json::Json;
@@ -139,6 +139,7 @@ pub fn human(d: &Diag, sources: &[Source], fallback: &str) -> String {
 /// [`human`], with another word in the place of `error`.
 pub fn labelled(word: &str, d: &Diag, sources: &[Source], fallback: &str) -> String {
     let (path, pos) = locate(d, sources, fallback);
+    let path = visible_name(path);
     let (message, notes) = readable(d, sources.get(d.span.file as usize).map(|s| s.text.as_str()));
     let mut out = String::new();
     match pos {
@@ -146,7 +147,7 @@ pub fn labelled(word: &str, d: &Diag, sources: &[Source], fallback: &str) -> Str
             out.push_str(&format!("{path}:{}:{}: {word}[{}]: {}\n", start.line, start.col, d.code, message));
             let text = &sources[d.span.file as usize].text;
             if let Some(line) = text.lines().nth(start.line - 1) {
-                let line = line.trim_end_matches('\r');
+                let line = &*visible(line.trim_end_matches('\r'));
                 let width = line.chars().count();
                 let first = start.col.min(width + 1);
                 let last = if end.line == start.line { end.col.max(first + 1) } else { width + 1 };

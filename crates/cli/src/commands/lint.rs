@@ -13,7 +13,7 @@ use vow_lsp::session::Session;
 use super::lsp::Driver;
 use super::test::package_files;
 use super::Failure;
-use crate::files::{mode_of, write_file};
+use crate::files::{mode_of, to_rewrite, write_file};
 use crate::{complain, render, say, Source};
 
 /// A fix can make room for another one: a variable that only an unused one needed.
@@ -136,7 +136,8 @@ impl Drop for Ready<'_> {
 /// Writes the new text of `file` beside it, unless it cannot be written or somebody else changed it meanwhile.
 fn prepare(file: &File) -> Result<Ready<'_>, Failure> {
     let fail = |e: std::io::Error| Failure::Io(format!("cannot write {}: {e}; nothing was changed", file.shown));
-    if std::fs::read(&file.path).map_err(fail)? != file.before.as_bytes() {
+    let path = to_rewrite(Path::new(&file.shown)).map_err(fail)?;
+    if path != file.path || crate::disk::read_itself(&path).map_err(fail)? != file.before.as_bytes() {
         return Err(Failure::Io(format!("{} changed while it was looked at; nothing was changed", file.shown)));
     }
     // One that is read-only is meant to stay as it is, though its directory would let it be replaced.
