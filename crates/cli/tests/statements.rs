@@ -141,3 +141,14 @@ fn types_with_options_and_what_a_derive_makes_are_read() {
     assert_eq!(diags, Vec::<String>::new());
     assert_eq!(said.unread, []);
 }
+
+/// A statement can be as long as it likes: only an expression that is too deep is not read.
+#[test]
+fn a_long_statement_is_compared() {
+    let sum = vec!["x"; 900].join(" + ");
+    let facts: String = (0..30).map(|i| format!(", p{i}: {sum} <= {i} || {i} < {sum}")).collect();
+    let text = format!("fn f(x: i64) -> i64 where {} {{ x }}\nproc main() {{ }}\n", &facts[2..]);
+    let (said, diags) = said(&text, true);
+    assert_eq!(diags, Vec::<String>::new());
+    assert_eq!(said.unread, []);
+}

@@ -842,6 +842,7 @@ impl Checker<'_> {
     /// [`Checker::function_of`], but what comes after them is ghost: the facts, which a call leaves out.
     fn element_function(&self, of: &str, what: &str, params: usize, span: Span) -> Option<String> {
         let name = format!("{of}.{what}");
+        self.ev.g.sought.name(of, &name);
         let decl = |name: &str| self.ev.g.get(name)?.decl.as_deref();
         let (Decl::Fn(f), Some(of)) = (decl(&name)?, decl(of)) else { return None };
         let near = f.span.file == of.span().file || f.span.file == span.file;
@@ -1087,6 +1088,7 @@ impl Checker<'_> {
     /// form, so that nothing else in a program decides what a file means.
     fn function_of(&self, of: &str, what: &str, values: usize, span: Span) -> (String, Option<usize>) {
         let show = format!("{of}.{what}");
+        self.ev.g.sought.name(of, &show);
         let decl = |name: &str| self.ev.g.get(name)?.decl.as_deref();
         let params = match (decl(&show), decl(of)) {
             (Some(Decl::Fn(f)), Some(of)) if f.kind == FnKind::Total => {

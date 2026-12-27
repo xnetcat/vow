@@ -259,6 +259,19 @@ proc main() -> i64 { 0 }
     }
   },
 
+  async "a long chain is compared"({ play }) {
+    // The numbers here have 2744 `succ` in each other. With one level of the stack for each, a worker of Chrome has too little of it.
+    const product = "mul(few(), mul(few(), few()))";
+    const said = await play.check(`type Nat { zero, succ(n: Nat) }
+fn add(n: Nat, m: Nat) -> Nat { match n { zero => m, succ(k) => Nat.succ(add(k, m)) } }
+fn mul(n: Nat, m: Nat) -> Nat { match n { zero => Nat.zero, succ(k) => add(m, mul(k, m)) } }
+fn few() -> Nat { ${"Nat.succ(".repeat(14)}Nat.zero${")".repeat(14)} }
+fn same(ghost h: Eq(Nat, ${product}, mul(mul(few(), few()), few()))) -> i64 { 1 }
+fn chain() -> i64 { same(refl(Nat, ${product})) }
+`);
+    assert(said.ok, said.diagnostics[0]?.message);
+  },
+
   async "what takes too long is given up"({ startPlay, base, slow }) {
     // `slow` takes 1.4 seconds in the fastest browser so far, and no declaration can take much more: the kernel gives up
     // itself after so many steps.

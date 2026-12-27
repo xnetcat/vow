@@ -557,6 +557,11 @@ fn campaign(n: usize, seed: u64) -> Report {
 
 /// Runs `n` mutants of `programs`, each made by one of `ops`.
 fn campaign_with(programs: Vec<Program>, ops: &'static [&'static str], n: usize, seed: u64) -> Report {
+    campaign_of(programs, ops, n, seed, Decl::clone)
+}
+
+/// The same with `last` of each mutant.
+fn campaign_of(programs: Vec<Program>, ops: &'static [&'static str], n: usize, seed: u64, last: fn(&Decl) -> Decl) -> Report {
     let elaborated: Vec<(String, Vec<Decl>)> = vow_kernel::with_big_stack(|| {
         // Elaborating needs the kernel; the result is moved back as plain data.
         Carry(programs.iter().filter_map(elaborate).map(|e| (e.name, e.decls)).collect::<Vec<_>>())
@@ -592,7 +597,7 @@ fn campaign_with(programs: Vec<Program>, ops: &'static [&'static str], n: usize,
                     let Some(m) = mutate(&mut rng, d, &p, op) else { continue };
                     made += 1;
                     id += 1;
-                    let m = rename(&m, &format!("{}~m{id}", d.name()));
+                    let m = rename(&last(&m), &format!("{}~m{id}", d.name()));
                     rep.mutants += 1;
                     let kernel = env.check_decl(&m);
                     let mine = rc.add(&m);
@@ -766,6 +771,72 @@ fn fuzz_interfaces() {
     assert_eq!(programs.len(), 2, "the library and the program with interfaces");
     let rep = campaign_with(programs, OPS_HERE, 4_000, 0x5EED_0002);
     print(&rep);
+    let bad = unexplained(&rep);
+    assert!(bad.is_empty(), "unexplained disagreements: {bad:#?}");
+}
+
+/// `d` with one node for all applications, names, numbers and variables that are the same, in whatever scope they stand.
+fn all_shared(d: &Decl) -> Decl {
+    #[derive(PartialEq, Eq, Hash)]
+    enum Node {
+        Var(u32),
+        Global(Name),
+        Int(i64),
+        App(*const Term, *const Term),
+    }
+    fn share(t: &TermRef, known: &mut HashMap<Node, TermRef>) -> TermRef {
+        let parts: Vec<TermRef> = children(t).iter().map(|c| share(c, known)).collect();
+        let node = match (&**t, &parts[..]) {
+            (Term::Var { idx, .. }, _) => Node::Var(*idx),
+            (Term::Global { name, .. }, _) => Node::Global(name.clone()),
+            (Term::Int { value, .. }, _) => Node::Int(*value),
+            (Term::App { .. }, [f, a]) => Node::App(Rc::as_ptr(f), Rc::as_ptr(a)),
+            _ => return with_children(t, parts),
+        };
+        known.entry(node).or_insert_with(|| with_children(t, parts)).clone()
+    }
+    let mut known = HashMap::new();
+    map_terms(d, &mut |t| share(t, &mut known))
+}
+
+/// Both checkers keep what a term is by its address. Here every equal part of a mutant is one term, also in different scopes: what holds
+/// for it in one place must not be taken for true in another.
+#[test]
+fn fuzz_shared_types() {
+    const TEXT: &str = "
+        type P(A: Type, B: Type) { p(a: A, b: B) }
+        type Q(A: Type, n: i64) { q(a: A) }
+        type E0 { a(x: i64), b } derive (eq)
+        type E1 { a(x: E0, y: E0), b } derive (eq)
+        type E2 { a(x: E1, y: E1), b } derive (eq)
+        fn one(ghost A: Type, ghost B: Type, a: A, b: B) -> P(P(P(A, B), P(A, B)), P(P(A, B), P(A, B))) {
+          let x = P.p(a, b); let y = P.p(x, x); P.p(y, y)
+        }
+        fn other(ghost B: Type, ghost A: Type, b: B, a: A) -> P(P(P(A, B), P(A, B)), P(P(A, B), P(A, B))) {
+          let x = P.p(a, b); let y = P.p(x, x); P.p(y, y)
+        }
+        fn first(ghost A: Type, x: P(P(A, A), P(A, A))) -> A { match x { p(y, _) => match y { p(a, _) => a } } }
+        fn numbers(ghost n: i64, ghost m: i64, x: Q(P(Q(i64, n), Q(i64, m)), n), y: Q(P(Q(i64, n), Q(i64, m)), n)) -> P(Q(P(Q(i64, n), Q(i64, m)), n), Q(P(Q(i64, n), Q(i64, m)), n)) {
+          P.p(x, y)
+        }
+        fn under(ghost A: Type, ghost B: Type, f: (x: P(A, B)) -> P(B, A), x: P(A, B)) -> P(P(A, B), P(B, A)) { P.p(x, f(x)) }
+        fn same(a: E1, b: E1, c: E1, h: E2.eq(E2.a(a, b), E2.a(c, b))) -> E1.eq(a, c) { auto }
+        fn twice(a: E1, b: E1) -> Eq(Bool, E2.eq(E2.a(a, a), E2.a(b, b)), E1.eq(a, b) && E1.eq(a, b)) { auto }
+        fn count(x: i64) -> i64 { let y = x +% 1; let z = y +% y; z +% z }
+        fn counted(x: i64) -> Eq(i64, count(x), 4 *% x +% 4) { auto }
+        ";
+    let program = || Program { name: "shared".into(), sources: vec![TEXT.into()], file: false };
+    let whole = vow_kernel::with_big_stack(move || {
+        elaborate(&program()).map(|e| (e.kernel_rejected, e.decls.last().map(|d| d.name().to_string())))
+    });
+    assert_eq!(whole, Some((0, Some("counted".to_string()))), "the program is right");
+    const OPS_HERE: &[&str] = &["replace-subterm", "swap-args", "change-global", "change-var", "change-var", "change-int", "alter-motive"];
+    // Each declaration gets as many mutants as any other, so the program is there several times.
+    let mut programs = vec![Program { name: "std".into(), sources: vec![], file: false }];
+    programs.extend((0..10).map(|_| program()));
+    let rep = campaign_of(programs, OPS_HERE, 6_000, 0x5EED_0003, all_shared);
+    print(&rep);
+    assert!(rep.both_accept > 100 && rep.both_reject > 1_000);
     let bad = unexplained(&rep);
     assert!(bad.is_empty(), "unexplained disagreements: {bad:#?}");
 }
