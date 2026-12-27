@@ -344,6 +344,19 @@ fn sqlite.with_u16(s: Str, at: i64, x: i64) -> Str {
   }
 }
 
+// `s` with the head of the file as it is now, in the place of its first 100 bytes.
+fn sqlite.under_head(ref p: sqlite.Pager, s: Str) -> Str {
+  match intmap.find(p.pages, 1) {
+    absent => s,
+    at(i) => {
+      let new = text.append_range(text.with_capacity(Str.len(s)), p.pages.values[i], 0, 100);
+      let new = text.append_range(new, s, 100, Str.len(s));
+      let _ = Str.drop(s);
+      new
+    },
+  }
+}
+
 // Writes a number into a page, such as one of the head of the file.
 proc sqlite.poke(p: sqlite.Pager, n: i64, at: i64, x: i64) -> sqlite.Pager {
   let p = sqlite.need(p, n);
@@ -369,7 +382,7 @@ proc sqlite.poke(p: sqlite.Pager, n: i64, at: i64, x: i64) -> sqlite.Pager {
   }
 }
 
-// A number of four bytes in a page, 0 after an error.
+// A number of four bytes in a page that is in memory (`sqlite.need`), 0 after an error.
 proc sqlite.peek(ref p: sqlite.Pager, n: i64, at: i64) -> i64 {
   intmap.look(p.pages, n, 0, fn(ref s) => sqlite.u32(s, at))
 }
