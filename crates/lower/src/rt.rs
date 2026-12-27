@@ -1152,13 +1152,18 @@ impl FnTable {
     /// The address of a static string holding `bytes`: a block that is there when the
     /// program starts (see [`FnTable::data`]). It is only ever borrowed.
     pub(crate) fn static_str(&mut self, bytes: &[u8]) -> Expr {
+        self.static_str_for(bytes, bytes.len())
+    }
+
+    /// [`FnTable::static_str`] in a block that has room for `room` bytes, not fewer than there are.
+    pub(crate) fn static_str_for(&mut self, bytes: &[u8], room: usize) -> Expr {
         if bytes.is_empty() {
             return int(EMPTY_STR);
         }
         if let Some(at) = self.static_strs.get(bytes) {
             return int(*at);
         }
-        let size = (str_block(bytes.len() as i64) + 31) & !31;
+        let size = (str_block(room as i64) + 31) & !31;
         let at = self.static_block(&[&(bytes.len() as i64).to_le_bytes(), &(size - STR_BYTES - 8).to_le_bytes(), bytes].concat());
         self.static_strs.insert(bytes.to_vec(), at);
         int(at)

@@ -746,6 +746,9 @@ fn a_large_block_is_freed_without_an_area() {
 /// less than an eighth: for all sizes.
 #[test]
 fn the_classes_of_large_blocks() {
+    // As in a real program.
+    const { assert!(DOUBLINGS >= KEPT_DOUBLINGS) };
+    let (limit, classes) = (KEPT_FIRST + (SMALL_LIMIT << DOUBLINGS), 8 * DOUBLINGS + 1);
     let mut t = FnTable { threaded: true, gives_back: 256, ..FnTable::default() };
     let main = t.reserve();
     let sizes = t.memo("test.sizes", |_, me| {
@@ -762,25 +765,20 @@ fn the_classes_of_large_blocks() {
                     check(eq(kept_class(first.clone()), k.clone()), 4),
                     check(eq(kept_class(add(first.clone(), int(16))), k.clone()), 5),
                     check(eq(kept_class(sub(first, int(16))), sub(k.clone(), int(1))), 6),
-                    check(le(k, int(KEPT_CLASSES)), 7),
+                    check(le(k, int(classes)), 7),
                     check(
-                        if_(
-                            le(int(0), kept_class(size.clone())),
-                            lt(kept_class(size.clone()), int(KEPT_CLASSES)),
-                            Expr::Bool(false),
-                            Ty::Bool,
-                        ),
+                        if_(le(int(0), kept_class(size.clone())), lt(kept_class(size.clone()), int(classes)), Expr::Bool(false), Ty::Bool),
                         8,
                     ),
                 ];
                 fb.seqs(steps, call(me, vec![add(size.clone(), int(16))]))
             })
         });
-        fb.finish("test.sizes", Ty::Unit, if_(lt(size, int(KEPT_LIMIT)), one, Expr::Unit, Ty::Unit))
+        fb.finish("test.sizes", Ty::Unit, if_(lt(size, int(limit)), one, Expr::Unit, Ty::Unit))
     });
     let mut fb = Fb::new(&[]);
     // `2^k` bytes of a vector are the first size of a class.
-    let exact = (10..18).map(|k| check(eq(kept_size(kept_class(int(str_block(1 << k)))), int(str_block(1 << k))), 9));
+    let exact = (10..10 + DOUBLINGS).map(|k| check(eq(kept_size(kept_class(int(str_block(1 << k)))), int(str_block(1 << k))), 9));
     let body = fb.seqs(exact.chain([call(sizes, vec![int(SMALL_LIMIT)])]).collect(), int(0));
     t.define(main, fb.finish("main", Ty::I64, body));
     let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();

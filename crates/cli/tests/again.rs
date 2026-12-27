@@ -362,7 +362,7 @@ fn what_was_built_is_there_again_whatever_happened_to_it() {
 #[test]
 fn code_is_made_again_only_for_another_program() {
     let (dir, cache) = start("code");
-    let code = || files(&cache.join("code-1"));
+    let code = || files(&cache.join("code-2"));
     let built = |what: &str, args: &[&str]| -> Vec<u8> {
         let (status, _, err, built) = same_without_cache(&dir.0, &cache, args, what);
         assert_eq!(status, Some(0), "{what}: {err}");
@@ -376,10 +376,8 @@ fn code_is_made_again_only_for_another_program() {
     let plain = build();
     let no_opt = [&plain[..], &["--no-opt"]].concat();
     let wasm = ["build", "main.vow", "-o", "built", "--target", "wasm"];
-    let cases: [(&str, String, bool, &[&str]); 7] = [
+    let cases: [(&str, String, bool, &[&str]); 6] = [
         ("a comment", format!("{num}// Numbers.\n"), true, &plain),
-        // The program says in which line a sum does not fit.
-        ("a line above a sum", format!("// Numbers.\n{num}"), false, &plain),
         ("a proof", num.replace("0 <= num.up(x) { auto }", "0 <= num.up(x) { if x < 0 { auto } else { auto } }"), true, &plain),
         ("something nobody uses", format!("{num}\nfn num.more(x: i64) -> i64 {{ x * 3 }}\n"), true, &plain),
         ("a function", num.replace("{ x + x }", "{ x + x + x }"), false, &plain),
@@ -392,6 +390,31 @@ fn code_is_made_again_only_for_another_program() {
         let bytes = built(what, args);
         assert_eq!((bytes == first, code().len() - entries.len()), (same, usize::from(!same)), "{what}");
         entries = code();
+    }
+}
+
+/// A program says in which line a sum does not fit, and that is no reason to make its code again: for every target, what comes
+/// from the entry of another line is what the compiler makes, byte for byte (`same_without_cache`), also in a signed file for macOS.
+#[test]
+fn code_is_not_made_again_for_another_line() {
+    let (dir, cache) = start("lines");
+    let num = program()["lib/num.vow"].clone();
+    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "wasm"] {
+        let args = ["build", "main.vow", "-o", "built", "--target", target];
+        let mut files_made = Vec::new();
+        let mut entries = 0;
+        // From one digit to three.
+        for (k, lines) in [0, 1, 30, 200].into_iter().enumerate() {
+            std::fs::write(dir.path("lib/num.vow"), format!("{}{num}", "// Numbers.\n".repeat(lines))).expect("write");
+            let (status, _, err, built) = same_without_cache(&dir.0, &cache, &args, &format!("{lines} lines for {target}"));
+            assert_eq!(status, Some(0), "{err}");
+            files_made.push(built.expect("built"));
+            let now = files(&cache.join("code-2")).len();
+            assert!(k == 0 || now == entries, "{lines} lines more made the code for {target} again");
+            entries = now;
+        }
+        files_made.dedup();
+        assert_eq!(files_made.len(), 4, "the lines are in the program for {target}");
     }
 }
 

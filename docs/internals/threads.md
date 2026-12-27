@@ -81,13 +81,14 @@ another only frees goes round, and the memory of such a pair does not grow. The 
 a program with threads may use up to twice the memory of its largest live data, and 64 KiB for each thread
 and size of block.
 
-Blocks from 1 to 256 KiB stay with the thread that frees them, too, in a list for each of 64 classes of sizes, and
+Blocks from 1 KiB to 2 MiB stay with the thread that frees them, too, in a list for each of 88 classes of sizes, and
 the thread looks there before it goes to the shared heap. A request is rounded up to the size with which a class begins, at most an
 eighth more, so any block of the class will do. A thread keeps at most 4 MiB in this way, or its part of a quarter of the heap if that is more.
 When it has more it gives half of it back in one go, the largest blocks first, and when the heap would have to grow
 for a thread that keeps more than 4 MiB, it gives back all of them before. Larger requests go to the shared heap under the lock. `bench/threads/blocks.vow` replaces buffers of 1 to
 32 KB: on an Apple M4, eight threads take 1.5 times the cycles of one for it, and took 12 times as many when
-each of these requests needed the lock. The memory grows from any thread;
+each of these requests needed the lock. Until the limit was raised from 256 KiB, six threads that replace buffers of 320 to 800 KB made
+84,846 `futex` calls in 600,000 rounds on x86-64, and took 424 ms of processor time and 226 MB; now it is 9,623, 61 ms and 90 MB. The memory grows from any thread;
 the size is stored before an address behind the old end is given out.
 
 **Memory goes back to the system** in programs for Linux and macOS, with threads or without (`crates/lower/src/rt/back.rs`). Each time 16 MiB

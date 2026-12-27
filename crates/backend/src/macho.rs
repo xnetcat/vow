@@ -426,10 +426,7 @@ fn file(code: &[u8], imports: &Imports, plan: &Plan) -> Vec<u8> {
         });
     }
     // LC_UUID: the same for the same program, in the form of a UUID made from a hash.
-    let mut id = sha256(code);
-    id[6] = id[6] & 0x0F | 0x50;
-    id[8] = id[8] & 0x3F | 0x80;
-    command(0x1B, &|c| c.0.extend(&id[..16]));
+    command(0x1B, &|c| c.0.extend(id_of(code)));
     command(0x32, &|c| c.u32s(&[1, OLDEST, OLDEST, 0])); // LC_BUILD_VERSION, for macOS
     if front == 1 {
         // LC_MAIN. Without a size the system goes by the limit, which may be lower than what is needed. Nobody gets less than
@@ -501,6 +498,42 @@ fn chained_fixups(imports: &Imports, text: u64, before: u32, segments: u32) -> O
     }
     out.0.extend(text);
     out
+}
+
+/// The UUID of a program with this code.
+fn id_of(code: &[u8]) -> [u8; 16] {
+    let mut id = sha256(code);
+    id[6] = id[6] & 0x0F | 0x50;
+    id[8] = id[8] & 0x3F | 0x80;
+    *id.first_chunk().expect("32 bytes")
+}
+
+/// Gives a file of [`file`] whose code was changed the UUID and the signature that belong to it. `None`: it is no such file.
+pub(crate) fn sign_again(file: &mut [u8]) -> Option<()> {
+    let word = |file: &[u8], at: usize| Some(u32::from_le_bytes(*file.get(at..)?.first_chunk()?) as usize);
+    let count = word(file, 16)?;
+    let (mut at, mut code, mut id, mut signature) = (32, None, None, None);
+    for _ in 0..count {
+        let size = word(file, at + 4)?;
+        match word(file, at)? {
+            // The first section of the segment with the headers.
+            0x19 if file.get(at + 8..at + 24)?.starts_with(b"__TEXT\0") => {
+                code = Some((word(file, at + 72 + 48)?, word(file, at + 72 + 40)?))
+            }
+            0x1B => id = Some(at + 8),
+            0x1D => signature = Some(word(file, at + 8)?),
+            _ => {}
+        }
+        at = at.checked_add(size.max(8))?;
+    }
+    let ((start, size), signature) = (code?, signature?);
+    let new = id_of(file.get(start..start.checked_add(size)?)?);
+    file.get_mut(id?..)?.first_chunk_mut().map(|c| *c = new)?;
+    let (signed, rest) = file.split_at_mut_checked(signature)?;
+    let hashes = rest.get_mut(20 + DIRECTORY + IDENTITY.len()..)?;
+    (hashes.len() == HASH * signed.len().div_ceil(SIGNED)).then_some(())?;
+    hashes.chunks_mut(HASH).zip(signed.chunks(SIGNED)).for_each(|(h, page)| h.copy_from_slice(&sha256(page)));
+    Some(())
 }
 
 /// What the signature calls the program.

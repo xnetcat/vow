@@ -12,6 +12,7 @@ use vow_core::{Mult, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
+use crate::pretty::render as pretty;
 use crate::term_util::{mk, shift, spine};
 use crate::value::{vvar, Head, Val, V};
 
@@ -140,7 +141,33 @@ impl Checker<'_> {
         if !matches!(*t, Val::Pi(..)) || self.is_proc_type(ctx.depth(), &t) {
             return Ok(None);
         }
+        self.leaves_none_out(ctx, arg, &t, dom)?;
         self.expanded(ctx, arg, dom).map(Some)
+    }
+
+    /// Whether `arg`, a function of the type `ty`, may go on alone where a proc of the type `dom` is expected. It may not if it has
+    /// more parameters and those that are too many are the ones at the start that a call leaves out: the name of a function is not a
+    /// call. The error says how to write one.
+    fn leaves_none_out(&mut self, ctx: &Ctx, arg: &Term, ty: &V, dom: &V) -> R<()> {
+        let parameters = |of: &V| {
+            let (mut all, mut t) = (Vec::new(), of.clone());
+            while let Val::Pi(m, name, _, c) = &*t.clone() {
+                all.push((*m, name.clone()));
+                t = self.ev.inst(c, vvar(ctx.depth() + all.len() - 1));
+            }
+            all
+        };
+        let (has, gets) = (parameters(ty), parameters(dom));
+        let Some(more) = has.len().checked_sub(gets.len()).filter(|n| *n > 0) else { return Ok(()) };
+        if !has[..more].iter().all(|(m, _)| *m == Mult::Ghost) {
+            return Ok(());
+        }
+        let left: Vec<String> = has[..more].iter().map(|(_, n)| format!("`{n}`")).collect();
+        let names: Vec<&str> = has[more..].iter().map(|(_, n)| &**n).collect();
+        let (left, names, what) = (left.join(", "), names.join(", "), pretty(arg, &ctx.names));
+        let failed = self.mismatch(ctx, arg.span(), dom, ty);
+        self.note_last(format!("hint: only a call can leave out {left}: write `proc({names}) => {what}({names})`"));
+        failed
     }
 
     /// The lambda that calls `arg`, a function of the type `dom`.

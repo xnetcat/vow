@@ -105,7 +105,7 @@
 //! | `a + 1040` | how many bytes they may have |
 //! | `a + 1024 + s` | the spare for `s` bytes, or 0 |
 //! | `a + 2048 + s` | the first batch of the area's list in the store for `s` bytes, or 0 (used with the lock held) |
-//! | `a + 3072 + 8 k` | the first kept block of class `k`, or 0, for k from 0 to 64, and 0 for the three behind them. No request takes one of class 0, which is below 1056 bytes: small blocks with a rest of 16 bytes |
+//! | `a + 3072 + 8 k` | the first kept block of class `k`, or 0, for k below [`KEPT_CLASSES`], and 0 for the three behind them. No request takes one of class 0, which is below 1056 bytes: small blocks with a rest of 16 bytes |
 //!
 //! The first word of a block in a list is the next one, or 0; the second word of the first
 //! block of a batch in the store is the first block of the next batch.
@@ -139,9 +139,13 @@ pub const STORED: i64 = 2 * SMALL_LIMIT;
 pub const KEPT: i64 = 3 * SMALL_LIMIT;
 /// The bytes by which the classes of their sizes are moved up.
 const KEPT_FIRST: i64 = 32;
-/// Blocks below this size are kept: eight doublings above `SMALL_LIMIT`.
-pub const KEPT_LIMIT: i64 = KEPT_FIRST + (SMALL_LIMIT << 8);
-pub const KEPT_CLASSES: i64 = 65;
+/// The doublings above `SMALL_LIMIT` of which blocks are kept: up to 2 MiB, half of what every thread may keep.
+const DOUBLINGS: i64 = 11;
+/// (The tests of this module have small heaps, and blocks of both kinds in them.)
+const KEPT_DOUBLINGS: i64 = if cfg!(test) { 8 } else { DOUBLINGS };
+/// Blocks below this size are kept.
+pub const KEPT_LIMIT: i64 = KEPT_FIRST + (SMALL_LIMIT << KEPT_DOUBLINGS);
+pub const KEPT_CLASSES: i64 = 8 * KEPT_DOUBLINGS + 1;
 /// So many classes above that of a request are looked at.
 const KEPT_NEXT: i64 = 2;
 /// What each thread may keep in large blocks, however small the heap is: 4 MiB, about as much as in small ones.

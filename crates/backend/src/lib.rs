@@ -524,6 +524,14 @@ pub fn emit_native(program: &Program, options: &Options, target: Target) -> Resu
     emit_native_and_stack(program, options, target).map(|(bytes, _)| bytes)
 }
 
+/// Makes `file`, an executable that was emitted for `target`, whole again after its data was written over. `None`: it is none.
+pub fn data_changed(file: &mut [u8], target: Target) -> Option<()> {
+    match target {
+        Target::Arm64Macos | Target::X86_64Macos => macho::sign_again(file),
+        _ => Some(()),
+    }
+}
+
 /// [`emit_native`], and how much stack the program needs.
 pub fn emit_native_and_stack(program: &Program, options: &Options, target: Target) -> Result<(Vec<u8>, StackUse), BackendError> {
     match target {

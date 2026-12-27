@@ -227,6 +227,30 @@ impl Program {
         String::from_utf8_lossy(found.unwrap_or(b"a number does not fit")).trim_end().to_string()
     }
 
+    /// The messages of the program ([`PrimOp::AddOrStop`]), each once: which piece of the data it is in, and where in that. It is two
+    /// words, its length and how many bytes there is room for, and those bytes. They are all that says at which place in its text the
+    /// program ends itself: nothing else of a program depends on them.
+    pub fn messages(&self) -> Vec<(usize, std::ops::Range<usize>)> {
+        let mut at = std::collections::BTreeSet::new();
+        for f in &self.funcs {
+            f.body.each(&mut |e| {
+                if let Expr::Prim { op: PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop, args } = e {
+                    at.extend(args.get(2).and_then(|a| if let Expr::Int(at) = a { Some(*at) } else { None }));
+                }
+            });
+        }
+        let place = |at: i64| {
+            let piece = self.data.partition_point(|(from, _)| *from <= at).checked_sub(1)?;
+            let (from, bytes) = &self.data[piece];
+            let start = usize::try_from(at - from).ok()?;
+            let word = |k: usize| usize::try_from(i64::from_le_bytes(*bytes.get(start + 8 * k..)?.first_chunk()?)).ok();
+            let (length, room) = (word(0)?, word(1)?);
+            let end = (start + 16).checked_add(room).filter(|end| length <= room && *end <= bytes.len())?;
+            Some((piece, start..end))
+        };
+        at.into_iter().filter_map(place).collect()
+    }
+
     /// The functions that are called from outside, besides `main`: the exports, and those that a function
     /// of C gets.
     pub fn entries(&self) -> impl Iterator<Item = FuncId> + '_ {
@@ -484,6 +508,31 @@ pub enum Expr {
         func: FuncId,
         args: Vec<Expr>,
     },
+}
+
+impl Expr {
+    /// Calls `f` for this expression and every one in it.
+    pub fn each<'e>(&'e self, f: &mut dyn FnMut(&'e Expr)) {
+        f(self);
+        match self {
+            Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
+            Expr::Let { val, body, .. } => [val, body].into_iter().for_each(|e| e.each(f)),
+            Expr::Call { args, .. }
+            | Expr::Spawn { args, .. }
+            | Expr::Prim { args, .. }
+            | Expr::CallImport { args, .. }
+            | Expr::Ctor { args, .. } => args.iter().for_each(|e| e.each(f)),
+            Expr::If { cond, then, els, .. } => [cond, then, els].into_iter().for_each(|e| e.each(f)),
+            Expr::Match { scrut, arms, .. } => {
+                scrut.each(f);
+                arms.iter().for_each(|a| a.body.each(f));
+            }
+            Expr::Par { calls, body } => {
+                calls.iter().flat_map(|c| &c.args).for_each(|e| e.each(f));
+                body.each(f);
+            }
+        }
+    }
 }
 
 /// One call of a [`Expr::Par`] and the local that gets its result, assigned like that of a

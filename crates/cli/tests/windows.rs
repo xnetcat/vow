@@ -293,7 +293,7 @@ fn what_is_remembered() {
     let second = vow(key, &["check", "main.vow"]);
     assert!(first.contains(" 0 reused") && !second.contains(" 0 reused") && second.contains(" 0 re-checked"), "{first}{second}");
     assert_eq!([(); 2].map(|_| vow(key, &["run", "main.vow"])), ["8"; 2]);
-    assert!(entries("runs-1") > 0 && entries("code-1") > 0);
+    assert!(entries("runs-1") > 0 && entries("code-2") > 0);
     // Another key finds nothing.
     assert_eq!(vow(Some("another key, also of more than 32"), &["check", "main.vow"]), first);
     // A program that was built is there again, also when something else is in its place by now.

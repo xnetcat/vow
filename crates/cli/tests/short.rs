@@ -948,6 +948,25 @@ proc main() needs Clock {
     );
 }
 
+/// The name of a function that has a parameter which calls leave out is no `proc` without it, and the message says what is.
+#[test]
+fn a_function_with_a_parameter_that_calls_leave_out_is_passed() {
+    let before = "import \"std/chan.vow\";\nimport \"std/vec.vow\";\n";
+    let hint = "hint: only a call can leave out `T`: write `proc(v) => vec.drop(v)`";
+    let vectors = "proc f(r: chan.Receiver(vec.Vec(i64)))";
+    wrong(
+        before,
+        &[
+            (&format!("{vectors} {{ chan.finish(r, vec.drop) }}"), "E2002", hint),
+            ("proc f(v: vec.Vec(vec.Vec(i64))) { vec.drain(v, vec.drop) }", "E2002", hint),
+        ],
+    );
+    for free in ["proc(v) => vec.drop(v)", "vec.drop(i64)"] {
+        let found = errors(&format!("{before}{vectors} {{ chan.finish(r, {free}) }}\n"));
+        assert!(found.is_empty(), "{free}: {found:?}");
+    }
+}
+
 /// The place decides, so a name that is wrong there is an error, whatever else it is the name of.
 #[test]
 fn wrong_names_of_arguments() {

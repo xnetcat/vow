@@ -97,7 +97,7 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a
   string after an append that may have made room.
-- **`trees` gains less from four processors than C and Rust do** (on x86-64), and threads allocate blocks above 256 KB under one lock.
+- **`trees` gains less from four processors than C and Rust do** (on x86-64), and threads allocate blocks above 2 MB under one lock.
 - **Blocks under 1 KB that a program has freed stay with it** until it allocates more than it ever had; only then are they merged, and only
   free space of 1 MiB in one piece goes back to the system. WebAssembly gives nothing back.
 - **The heap asks for pages of 2 MB, and Linux searches for them while the program waits.** That is what the kernel does for `MADV_HUGEPAGE` with its
