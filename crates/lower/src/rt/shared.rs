@@ -32,8 +32,15 @@
 //! allows, it gives half of them to the heap at once, the largest blocks first. It may keep [`KEPT_LEAST`] bytes,
 //! or its part of a quarter of the heap if that is more.
 //!
+//! Blocks from there up to [`COMMON_LIMIT`] bytes are *common*: whoever frees one puts it in a list for all threads, eight for each doubling
+//! again, and whoever needs one looks there first, for one that is large enough and at most a quarter too large. These lists have a lock of their own, at
+//! [`COMMON_LOCK`], which is held for a few instructions, where that of the heap is held while blocks are merged and pages go back to the system. No thread has
+//! blocks of these sizes for itself, because a few of them are as much as all else that it keeps. There may be a quarter of the
+//! heap of them, or [`COMMON_LEAST`] bytes for each area; if there are more, half of them go to the heap. Whoever holds the lock of the
+//! heap may take this one, and never the other way round.
+//!
 //! Levels 2 and 4 are used only with the lock at [`HEAP_LOCK`] held. All blocks of the first
-//! three levels, and those that threads keep, are marked in use, as those of the quick lists are.
+//! three levels, those that threads keep, and the common ones, are marked in use, as those of the quick lists are.
 //!
 //! A block may be freed by another thread than the one that allocated it: it goes to the
 //! records of the thread that frees it. When one thread allocates and another frees for
@@ -43,8 +50,10 @@
 //! heap top would rise although the store holds more than half of the heap (or anything, for
 //! a request above [`REGION`] bytes). So while the heap grows, the store holds at most as
 //! much as everything else: threads that keep what they free cost at most twice the memory.
-//! And `rt.more` first gives back the large blocks that the thread keeps which needs memory, if
-//! they have more than [`KEPT_LEAST`] bytes or the request is not for a size that is kept.
+//! And `rt.more` gives back the large blocks that the thread keeps which needs memory, if
+//! they have more than [`KEPT_LEAST`] bytes or the request is not for a size that is kept, and the common ones if they have
+//! more than [`COMMON_LEAST`] bytes. Before the memory itself grows, all of that goes back, and what else this thread has for later:
+//! `rt.more` says what follows from that for a program that may have no more.
 //!
 //! Cutting from fresh memory when many small free blocks lie about would let the heap grow
 //! without need. A new region is therefore only taken when some free block has room for it,
@@ -60,6 +69,8 @@
 //!   has the same size in it.
 //! - The numbers of batches from [`STORE_BASE`] on are written with the lock held, and read without
 //!   it by a thread that wants to know whether there is one: with `StoreWord` and `LoadWord`, too.
+//! - What is about the common blocks from [`COMMON_BYTES`] on, and the first two words of each of them, belong to who holds their lock. Their sizes
+//!   are read from the second word, and not from the header, in which the heap may be setting a flag.
 //! - The first header of a region is the only one whose owner changes the size: with the lock
 //!   held.
 //! - [`EMPTY_STR`] and [`NOWHERE`] are never written.
@@ -82,12 +93,18 @@
 //! | [`AREAS`] (4552) | the first area, or 0 |
 //! | [`IDLE_AREAS`] (4560) | the first area that no thread has, or 0 |
 //! | [`AREA_COUNT`] (4568) | how many areas there are |
+//! | [`LAST_TRY`] (4576) | 1 while `rt.more` tries again |
 //! | [`STORE_BASE`] (4608) + s / 2 | the number of batches of blocks of `s` bytes in the store |
-//! | [`SHARED_HEAP_START`] (5120) .. | blocks |
+//! | [`COMMON_LOCK`] (5120) | the lock of the common lists |
+//! | [`COMMON_BYTES`] (5184) | the bytes of the common blocks |
+//! | [`COMMON_BLOCKS`] (5192) | their number |
+//! | [`COMMON_MOST`] (5200) | how many bytes there may be |
+//! | [`COMMON`] (5208) + 8 k | the first common block of class `k` + 65, or 0, for k from 0 to 23, and 0 behind them |
+//! | [`SHARED_HEAP_START`] (5440) .. | blocks |
 //!
 //! The addresses below [`QUICK_BASE`] are used as `rt` says, with the lock held.
 //! [`LIVE_BLOCKS`] and [`LIVE_BYTES`] count the blocks that the threads hold, those in their
-//! records included; `rt.settle`, which runs when `main` is done, takes the latter off, so
+//! records included, and the common ones; `rt.settle`, which runs when `main` is done, takes the latter off, so
 //! that the counters are exact at the end.
 //!
 //! The thread's word (`PrimOp::Own`) is the address of its area less [`NOWHERE`], so that it
@@ -105,7 +122,7 @@
 //! | `a + 1040` | how many bytes they may have |
 //! | `a + 1024 + s` | the spare for `s` bytes, or 0 |
 //! | `a + 2048 + s` | the first batch of the area's list in the store for `s` bytes, or 0 (used with the lock held) |
-//! | `a + 3072 + 8 k` | the first kept block of class `k`, or 0, for k below [`KEPT_CLASSES`], and 0 for the three behind them. No request takes one of class 0, which is below 1056 bytes: small blocks with a rest of 16 bytes |
+//! | `a + 3072 + 8 k` | the first kept block of class `k`, or 0, for k from 0 to 64, and 0 for the three behind them. No request takes one of class 0, which is below 1056 bytes: small blocks with a rest of 16 bytes |
 //!
 //! The first word of a block in a list is the next one, or 0; the second word of the first
 //! block of a batch in the store is the first block of the next batch.
@@ -118,8 +135,16 @@ pub const STORE_BYTES: i64 = HEAP_LOCK + 64;
 pub const AREAS: i64 = STORE_BYTES + 8;
 pub const IDLE_AREAS: i64 = STORE_BYTES + 16;
 pub const AREA_COUNT: i64 = STORE_BYTES + 24;
+/// Whether `rt.more` has given back all it could, and what it does now is the last try.
+const LAST_TRY: i64 = STORE_BYTES + 32;
 pub const STORE_BASE: i64 = STORE_BYTES + 64;
-pub const SHARED_HEAP_START: i64 = STORE_BASE + SMALL_LIMIT / 2;
+pub const COMMON_LOCK: i64 = STORE_BASE + SMALL_LIMIT / 2;
+pub const COMMON_BYTES: i64 = COMMON_LOCK + 64;
+pub const COMMON_BLOCKS: i64 = COMMON_BYTES + 8;
+/// How many bytes the common lists may have, or less than [`COMMON_LEAST`].
+const COMMON_MOST: i64 = COMMON_BYTES + 16;
+pub const COMMON: i64 = COMMON_BYTES + 24;
+pub const SHARED_HEAP_START: i64 = (COMMON + 8 * (COMMON_CLASSES + 1) + 63) & -64;
 /// The bytes from which a thread cuts small blocks: 2^16, where a size class begins that is
 /// the first of a group.
 pub const REGION: i64 = 1 << 16;
@@ -139,13 +164,14 @@ pub const STORED: i64 = 2 * SMALL_LIMIT;
 pub const KEPT: i64 = 3 * SMALL_LIMIT;
 /// The bytes by which the classes of their sizes are moved up.
 const KEPT_FIRST: i64 = 32;
-/// The doublings above `SMALL_LIMIT` of which blocks are kept: up to 2 MiB, half of what every thread may keep.
-const DOUBLINGS: i64 = 11;
-/// (The tests of this module have small heaps, and blocks of both kinds in them.)
-const KEPT_DOUBLINGS: i64 = if cfg!(test) { 8 } else { DOUBLINGS };
-/// Blocks below this size are kept.
-pub const KEPT_LIMIT: i64 = KEPT_FIRST + (SMALL_LIMIT << KEPT_DOUBLINGS);
-pub const KEPT_CLASSES: i64 = 8 * KEPT_DOUBLINGS + 1;
+/// Blocks below this size are kept: eight doublings above `SMALL_LIMIT`.
+pub const KEPT_LIMIT: i64 = KEPT_FIRST + (SMALL_LIMIT << 8);
+pub const KEPT_CLASSES: i64 = 65;
+/// Blocks from [`KEPT_LIMIT`] up to this size are common: three doublings more.
+pub const COMMON_LIMIT: i64 = KEPT_FIRST + (SMALL_LIMIT << 11);
+pub const COMMON_CLASSES: i64 = 24;
+/// What the common lists may have, however small the heap is, for each area.
+const COMMON_LEAST: i64 = 1 << 22;
 /// So many classes above that of a request are looked at.
 const KEPT_NEXT: i64 = 2;
 /// What each thread may keep in large blocks, however small the heap is: 4 MiB, about as much as in small ones.
@@ -165,7 +191,8 @@ pub const KEPT_BYTES: i64 = SPARES;
 pub const KEPT_BLOCKS: i64 = SPARES + 8;
 const KEPT_MOST: i64 = SPARES + 16;
 
-const _: () = assert!(HEAP_LOCK % 64 == 0 && STORE_BYTES % 64 == 0 && SHARED_HEAP_START % 32 == 0 && AREA_BLOCK % 32 == 0);
+const _: () = assert!(HEAP_LOCK % 64 == 0 && STORE_BYTES % 64 == 0 && COMMON_LOCK % 64 == 0);
+const _: () = assert!(SHARED_HEAP_START == 5440 && SHARED_HEAP_START % 32 == 0 && AREA_BLOCK % 32 == 0);
 
 fn own() -> Expr {
     prim(PrimOp::Own, vec![])
@@ -202,6 +229,31 @@ fn kept_size(k: Expr) -> Expr {
 /// The list of class `k` in the area that the thread's word `own` stands for.
 fn kept_list(own: Expr, k: Expr) -> Expr {
     add(own, add(mul(k, int(8)), int(NOWHERE + KEPT)))
+}
+
+/// The common list for blocks of `size` bytes, from [`KEPT_LIMIT`] up to [`COMMON_LIMIT`].
+fn common_list(size: Expr) -> Expr {
+    add(int(COMMON - 8 * KEPT_CLASSES), mul(kept_class(size), int(8)))
+}
+
+/// Takes the first block `p` out of the common list at `at`, with the lock of these lists held.
+fn uncommon(at: Expr, p: Expr) -> Vec<Expr> {
+    let size = load(add(p.clone(), int(8)));
+    vec![store(at, load(p)), count(COMMON_BYTES, sub(int(0), size)), count(COMMON_BLOCKS, int(-1))]
+}
+
+fn lock_common() -> Expr {
+    prim(PrimOp::Lock, vec![int(COMMON_LOCK)])
+}
+
+fn unlock_common() -> Expr {
+    prim(PrimOp::Unlock, vec![int(COMMON_LOCK)])
+}
+
+/// `then`, an `I64`, with the lock of the common lists held.
+fn in_common(fb: &mut Fb, then: Expr) -> Expr {
+    let result = fb.let_(Ty::I64, then, |fb, r| fb.seq(unlock_common(), r));
+    fb.seq(lock_common(), result)
 }
 
 /// Takes the first block `p` of `size` bytes out of the list of kept ones at `at`, in the area at `a`.
@@ -687,10 +739,105 @@ impl FnTable {
         })
     }
 
+    /// `rt.take_common(own, total) -> p`: an allocation of `KEPT_LIMIT <= total < COMMON_LIMIT` bytes. It takes the first block of its own class if
+    /// that is large enough, or the first of the next class, at most a quarter too large. The size is not rounded up.
+    fn take_common(&mut self) -> FuncId {
+        self.memo("rt.take_common", |t, _| {
+            let fresh = t.fresh_large();
+            let mut fb = Fb::new(&[Ty::I64; 2]);
+            let (own, total) = (fb.p(0), fb.p(1));
+            let found = fb.let_(Ty::I64, common_list(total.clone()), |fb, at| {
+                let mut take = |at: Expr, fits: &dyn Fn(Expr) -> Expr, or: Expr| {
+                    fb.let_(Ty::I64, load(at.clone()), |fb, p| {
+                        let taken = fb.seqs(uncommon(at, p.clone()), p.clone());
+                        if_(ne0(p.clone(), fits(p), Expr::Bool(false), Ty::Bool), taken, or, Ty::I64)
+                    })
+                };
+                let next = take(add(at.clone(), int(8)), &|_| Expr::Bool(true), int(0));
+                take(at, &|p| le(total.clone(), load(add(p, int(8)))), next)
+            });
+            let found = in_common(&mut fb, found);
+            let body = fb.let_(Ty::I64, found, |fb, p| {
+                // Somebody had it, so nothing in it is untouched.
+                let used = store(add(own.clone(), int(NOWHERE + UNTOUCHED)), int(i64::MAX));
+                ne0(p.clone(), fb.seq(used, p), call(fresh, vec![own, total]), Ty::I64)
+            });
+            fb.finish("rt.take_common", Ty::I64, body)
+        })
+    }
+
+    /// `rt.give_common(p, size) -> Unit`: frees a block of `KEPT_LIMIT <= size < COMMON_LIMIT` bytes.
+    fn give_common(&mut self) -> FuncId {
+        self.memo("rt.give_common", |t, _| {
+            let half = t.half_common();
+            let mut fb = Fb::new(&[Ty::I64; 2]);
+            let (p, size) = (fb.p(0), fb.p(1));
+            let put = fb.let_(Ty::I64, common_list(size.clone()), |fb, at| {
+                let first = vec![store(p.clone(), load(at.clone())), store(at, p.clone()), count(COMMON_BLOCKS, int(1))];
+                let bytes = vec![count(COMMON_BYTES, size.clone())];
+                let most = max(fb, load(int(COMMON_MOST)), int(COMMON_LEAST));
+                fb.seqs(first.into_iter().chain(bytes).collect(), sub(load(int(COMMON_BYTES)), most))
+            });
+            let over = in_common(&mut fb, put);
+            let body = fb.let_(Ty::I64, over, |_, over| if_(lt(int(0), over), call(half, vec![]), Expr::Unit, Ty::Unit));
+            // Before the lock is taken: a page that went back to the system is not awaited with it held.
+            let body = fb.seq(store(add(p, int(8)), size), body);
+            fb.finish("rt.give_common", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.half_common() -> Unit`: gives half of the common blocks to the heap. From then on there may be a quarter of the heap of them.
+    fn half_common(&mut self) -> FuncId {
+        self.memo("rt.half_common", |t, _| {
+            let empty = t.empty_common();
+            let mut fb = Fb::new(&[]);
+            let quarter = prim(PrimOp::ShrU, vec![sub(load(int(HEAP_TOP)), int(SHARED_HEAP_START)), int(2)]);
+            let most = max(&mut fb, quarter, mul(load(int(AREA_COUNT)), int(COMMON_LEAST)));
+            let half = prim(PrimOp::ShrU, vec![load(int(COMMON_BYTES)), int(1)]);
+            let half = fb.seq(store(int(COMMON_MOST), most), half);
+            let half = in_common(&mut fb, half);
+            let give = fb.let_(Ty::I64, half, |_, half| call(empty, vec![half]));
+            let body = fb.seqs(vec![lock(), give], unlock());
+            fb.finish("rt.half_common", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.empty_common(most) -> Unit`: gives common blocks to the heap, the largest first, until there are at most `most >= 0` bytes of them.
+    /// The lock of the heap is held, that of the lists only to take each: others need not wait for the heap.
+    pub(super) fn empty_common(&mut self) -> FuncId {
+        self.memo("rt.empty_common", |t, me| {
+            let (release, last) = (t.release(), t.last_common());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let most = fb.p(0);
+            let any =
+                if_(lt(most.clone(), load(int(COMMON_BYTES))), call(last, vec![int(COMMON + 8 * (COMMON_CLASSES - 1))]), int(0), Ty::I64);
+            let any = in_common(&mut fb, any);
+            let body = fb.let_(Ty::I64, any, |fb, p| {
+                let b = sub(p.clone(), int(8));
+                let mut steps = uncount(size_of(load(b.clone())));
+                steps.push(call(release, vec![b]));
+                ne0(p, fb.seqs(steps, call(me, vec![most])), Expr::Unit, Ty::Unit)
+            });
+            fb.finish("rt.empty_common", Ty::Unit, body)
+        })
+    }
+
+    /// `rt.last_common(at) -> p`: takes a block from the common list at `at` or, if that is empty, from one before it. There is one.
+    fn last_common(&mut self) -> FuncId {
+        self.memo("rt.last_common", |_, me| {
+            let mut fb = Fb::new(&[Ty::I64]);
+            let at = fb.p(0);
+            let body = fb.let_(Ty::I64, load(at.clone()), |fb, p| {
+                ne0(p.clone(), fb.seqs(uncommon(at.clone(), p.clone()), p), call(me, vec![sub(at, int(8))]), Ty::I64)
+            });
+            fb.finish("rt.last_common", Ty::I64, body)
+        })
+    }
+
     /// `rt.large(total) -> p`: an allocation of `SMALL_LIMIT <= total <= MAX_REQUEST` bytes.
     pub(super) fn large(&mut self) -> FuncId {
         self.memo("rt.large", |t, _| {
-            let (area, taken, fresh) = (t.area(), t.take_kept(), t.fresh_large());
+            let (area, taken, fresh, common) = (t.area(), t.take_kept(), t.fresh_large(), t.take_common());
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
             let body = fb.let_(Ty::I64, call(area, vec![]), |fb, own| {
@@ -708,7 +855,9 @@ impl FnTable {
                         from
                     })
                 });
-                if_(lt(total.clone(), int(KEPT_LIMIT)), kept, call(fresh, vec![own, total]), Ty::I64)
+                let args = vec![own, total.clone()];
+                let larger = if_(lt(total.clone(), int(COMMON_LIMIT)), call(common, args.clone()), call(fresh, args), Ty::I64);
+                if_(lt(total, int(KEPT_LIMIT)), kept, larger, Ty::I64)
             });
             fb.finish("rt.large", Ty::I64, body)
         })
@@ -751,7 +900,7 @@ impl FnTable {
     /// `rt.free_large(p, size) -> Unit`: frees a block of `size >= SMALL_LIMIT` bytes.
     pub(super) fn free_large(&mut self) -> FuncId {
         self.memo("rt.free_large", |t, _| {
-            let (area, give, give_half) = (t.area(), t.give_large(), t.give_half());
+            let (area, give, give_half, common) = (t.area(), t.give_large(), t.give_half(), t.give_common());
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (p, size) = (fb.p(0), fb.p(1));
             let keep = fb.let_(Ty::I64, call(area, vec![]), |fb, own| {
@@ -767,9 +916,9 @@ impl FnTable {
                 fb.seq(put, counted)
             });
             // A thread that has no area makes none for this: that needs memory, and there may be none left.
-            let gives = call(give, vec![p, size.clone()]);
-            let kept = if_(lt(size, int(KEPT_LIMIT)), keep, gives.clone(), Ty::Unit);
-            let body = ne0(own(), kept, gives, Ty::Unit);
+            let gives = call(give, vec![p.clone(), size.clone()]);
+            let larger = if_(lt(size.clone(), int(COMMON_LIMIT)), call(common, vec![p, size.clone()]), gives.clone(), Ty::Unit);
+            let body = if_(lt(size, int(KEPT_LIMIT)), ne0(own(), keep, gives, Ty::Unit), larger, Ty::Unit);
             fb.finish("rt.free_large", Ty::Unit, body)
         })
     }
@@ -841,28 +990,63 @@ impl FnTable {
         })
     }
 
-    /// `rt.more(total) -> block` with a store: it is given back first when it holds more than
-    /// it may while the heap top rises. Before that, the large blocks that this thread keeps are.
+    /// `rt.more(total) -> block` with a store. While there is memory above the heap top, only what has more than it may is given back
+    /// first: the large blocks that this thread keeps, the common ones, and the store.
+    ///
+    /// Where the memory itself would have to grow, all of these go back whatever they have, and all else that this thread has for
+    /// later. `MemGrow` ends a program that may have no more, so this is what is promised: a program is not out of memory while a
+    /// free block that would do is with the thread that asks, in the store, or of [`KEPT_LIMIT`] bytes and more. What other threads have in
+    /// their own lists nobody can take from them without a lock for each of their operations. That is, for each thread, at most
+    /// two batches of each small size, a region, and blocks below [`KEPT_LIMIT`] for [`KEPT_LEAST`] bytes or a part of a quarter of the heap.
+    /// A thread that ends or blocks for ever does not matter for the common blocks, only for these.
+    ///
+    /// It tries again once. Other threads may free common blocks meanwhile, which is why it does not look whether there are any left.
     pub(super) fn more_shared(&mut self) -> FuncId {
         self.memo("rt.more", |t, _| {
             let (bump, empty, kept, take) = (t.bump(), t.empty_store(), t.empty_kept(), t.take());
+            let (common, own_all) = (t.empty_common(), t.empty_own());
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
+            let area = || add(own(), int(NOWHERE));
+            let unless = |c: Expr, e: Expr| if_(c, Expr::Unit, e, Ty::Unit);
+            let no_store = |fb: &mut Fb| fb.seq(call(empty, vec![load(int(AREAS))]), store(int(STORE_BYTES), int(0)));
+
+            let everything =
+                vec![ne0(own(), call(own_all, vec![area()]), Expr::Unit, Ty::Unit), call(common, vec![int(0)]), no_store(&mut fb)];
+            let limit = if_(lt(total.clone(), int(KEPT_LIMIT)), int(KEPT_LEAST), int(0), Ty::I64);
+            let last = add(area(), int(KEPT + 8 * (KEPT_CLASSES - 1)));
+            let mine = unless(le(load(add(area(), int(KEPT_BYTES))), limit), call(kept, vec![area(), last, int(0)]));
+            // Without an area the word that would be read is the lock.
+            let mine = ne0(own(), mine, Expr::Unit, Ty::Unit);
+            let ours = in_common(&mut fb, load(int(COMMON_BYTES)));
+            let ours = fb.let_(Ty::I64, ours, |_, n| unless(le(n, int(COMMON_LEAST)), call(common, vec![int(0)])));
             let limit = max(&mut fb, store_limit(), int(QUICK_LIMIT));
             let limit = if_(le(total.clone(), int(REGION)), limit, int(0), Ty::I64);
-            let first = call(empty, vec![load(int(AREAS))]);
-            let again = fb.seqs(vec![first, store(int(STORE_BYTES), int(0))], call(take, vec![total.clone()]));
-            let store = if_(lt(limit, load(int(STORE_BYTES))), again, call(bump, vec![total.clone()]), Ty::I64);
-            let body = fb.let_(Ty::I64, own(), |fb, own| {
-                let a = add(own.clone(), int(NOWHERE));
-                let last = add(a.clone(), int(KEPT + 8 * (KEPT_CLASSES - 1)));
-                let given_back = fb.seq(call(kept, vec![a.clone(), last, int(0)]), call(take, vec![total.clone()]));
-                // Without an area the word that would be read is the lock.
-                let keeps = ne0(own, load(add(a, int(KEPT_BYTES))), int(0), Ty::I64);
-                let limit = if_(lt(total.clone(), int(KEPT_LIMIT)), int(KEPT_LEAST), int(0), Ty::I64);
-                if_(lt(limit, keeps), given_back, store, Ty::I64)
-            });
+            let stored = unless(le(load(int(STORE_BYTES)), limit), no_store(&mut fb));
+
+            let grows = lt(prim(PrimOp::MemSize, vec![]), add(load(int(HEAP_TOP)), total.clone()));
+            let give = if_(grows, fb.seqs(everything, Expr::Unit), fb.seqs(vec![mine, ours, stored], Expr::Unit), Ty::Unit);
+            let again = fb.let_(Ty::I64, call(take, vec![total.clone()]), |fb, b| fb.seq(store(int(LAST_TRY), int(0)), b));
+            let first = fb.seqs(vec![give, store(int(LAST_TRY), int(1))], again);
+            let body = ne0(load(int(LAST_TRY)), call(bump, vec![total]), first, Ty::I64);
             fb.finish("rt.more", Ty::I64, body)
+        })
+    }
+
+    /// `rt.empty_own(a) -> Unit`: gives all that the thread with the area at `a` has for later to the heap.
+    fn empty_own(&mut self) -> FuncId {
+        self.memo("rt.empty_own", |t, _| {
+            let (empty, kept, release) = (t.empty_records(), t.empty_kept(), t.release());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let a = fb.p(0);
+            let region = add(a.clone(), int(REGION_AT));
+            let steps = vec![
+                fb.let_(Ty::I64, load(region.clone()), |_, b| ne0(b.clone(), call(release, vec![b]), Expr::Unit, Ty::Unit)),
+                store(region, int(0)),
+                call(empty, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
+            ];
+            let body = fb.seqs(steps, call(kept, vec![a.clone(), add(a, int(KEPT + 8 * (KEPT_CLASSES - 1))), int(0)]));
+            fb.finish("rt.empty_own", Ty::Unit, body)
         })
     }
 
@@ -916,20 +1100,14 @@ impl FnTable {
     /// needs one. It is the last thing a thread does: its word still names the area.
     pub(crate) fn leave(&mut self) -> FuncId {
         self.memo("rt.leave", |t, _| {
-            let (empty, kept, release) = (t.empty_records(), t.empty_kept(), t.release());
+            let empty = t.empty_own();
             let mut fb = Fb::new(&[]);
             let body = fb.let_(Ty::I64, own(), |fb, own| {
                 let gone = fb.let_(Ty::I64, add(own.clone(), int(NOWHERE)), |fb, a| {
-                    let region = fb.let_(Ty::I64, load(add(a.clone(), int(REGION_AT))), |_, b| {
-                        ne0(b.clone(), call(release, vec![b]), Expr::Unit, Ty::Unit)
-                    });
                     fb.seqs(
                         vec![
                             lock(),
-                            region,
-                            store(add(a.clone(), int(REGION_AT)), int(0)),
-                            call(empty, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
-                            call(kept, vec![a.clone(), add(a.clone(), int(KEPT + 8 * (KEPT_CLASSES - 1))), int(0)]),
+                            call(empty, vec![a.clone()]),
                             store(add(a.clone(), int(NEXT_IDLE)), load(int(IDLE_AREAS))),
                             store(int(IDLE_AREAS), a),
                         ],
@@ -1008,7 +1186,11 @@ impl FnTable {
                 fb.finish("rt.settle_areas", Ty::Unit, body)
             });
             let mut fb = Fb::new(&[]);
-            let body = fb.seq(lock(), call(areas, vec![load(int(AREAS))]));
+            let less = |n: i64| sub(int(0), load(int(n)));
+            let common =
+                vec![lock_common(), count(LIVE_BLOCKS, less(COMMON_BLOCKS)), count(LIVE_BYTES, less(COMMON_BYTES)), unlock_common()];
+            let steps = [vec![lock()], common].concat();
+            let body = fb.seqs(steps, call(areas, vec![load(int(AREAS))]));
             fb.finish("rt.settle", Ty::Unit, body)
         })
     }

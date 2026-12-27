@@ -63,11 +63,16 @@ fn pick(x: Expr, shift: i64, n: i64) -> Expr {
 /// The program of `main`: starts the threads, waits for them, frees what is left, and gives
 /// all that is cached back to the heap. Its result is 0 when only areas are left.
 fn program(s: &Shape) -> Program {
-    program_for(s, 256)
+    program_for(s, 256, false)
+}
+
+/// The same with blocks of `KEPT_LIMIT` bytes and more, of which only the first and the last word are looked at, and none is larger than `spread` says.
+fn sparse(s: &Shape) -> Program {
+    program_for(s, 256, true)
 }
 
 /// The same with pages of so many bytes, which a real system does not have as small as those of `program`.
-fn program_for(s: &Shape, page: i64) -> Program {
+fn program_for(s: &Shape, page: i64, sparse: bool) -> Program {
     let mut t = FnTable { threaded: true, gives_back: page, ..FnTable::default() };
     let main = t.reserve();
     let (alloc, free, fill, leave) = (t.alloc(), t.free(), t.fill(), t.leave());
@@ -89,6 +94,10 @@ fn program_for(s: &Shape, page: i64) -> Program {
         let n = fb.p(0);
         let size = block_size(&mut fb, n);
         let body = t.new_block(&mut fb, call(alloc, vec![size]), |_, fb, p, from| {
+            if sparse {
+                let last = sub(end_of(p.clone()), int(8));
+                return fb.seqs(vec![store(p.clone(), p.clone()), store(last, p.clone())], p);
+            }
             let words = div(sub(end_of(p.clone()), p.clone()), 8);
             let zeros = call(fill, vec![p.clone(), words.clone(), int(0), from.clone()]);
             let seen = call(all_equal, vec![p.clone(), end_of(p.clone()), int(0), int(NOT_ZERO)]);
@@ -100,7 +109,12 @@ fn program_for(s: &Shape, page: i64) -> Program {
     let drop = t.memo("test.drop", |_, _| {
         let mut fb = Fb::new(&[Ty::I64]);
         let p = fb.p(0);
-        let intact = call(all_equal, vec![p.clone(), end_of(p.clone()), p.clone(), int(OVERWRITTEN)]);
+        let is = |at: Expr| check(eq(load(at), p.clone()), OVERWRITTEN);
+        let intact = if sparse {
+            fb.seq(is(p.clone()), is(sub(end_of(p.clone()), int(8))))
+        } else {
+            call(all_equal, vec![p.clone(), end_of(p.clone()), p.clone(), int(OVERWRITTEN)])
+        };
         let both = fb.seq(intact, call(free, vec![p.clone()]));
         let body = ne0(p, both, Expr::Unit, Ty::Unit);
         fb.finish("test.drop", Ty::Unit, body)
@@ -111,9 +125,10 @@ fn program_for(s: &Shape, page: i64) -> Program {
         let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64, Ty::I64, Ty::I64]);
         let (table, x, left, kept, often) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3), fb.p(4));
         let one = step(&mut fb, x, |fb, x| {
-            let small = add(int(24), pick(x.clone(), 8, s.spread));
+            let least = if sparse { KEPT_LIMIT } else { 24 };
+            let small = add(int(least), pick(x.clone(), 8, s.spread + 24 - least));
             let big = add(int(24), pick(x.clone(), 8, 40 * s.spread + 1200));
-            let large = eq(pick(x.clone(), 40, 16), int(if s.one_way { 16 } else { 0 }));
+            let large = eq(pick(x.clone(), 40, 16), int(if s.one_way || sparse { 16 } else { 0 }));
             let bytes = if_(large, big, small, Ty::I64);
             let wanted = lt(pick(x.clone(), 32, 16), often.clone());
             fb.let_(Ty::I64, if_(wanted, call(new, vec![bytes]), int(0), Ty::I64), |fb, p| {
@@ -176,7 +191,7 @@ fn program_for(s: &Shape, page: i64) -> Program {
         let body = if_(lt(slot, end), one, Expr::Unit, Ty::Unit);
         fb.finish("test.clear", Ty::Unit, body)
     });
-    let (empty, settle) = (t.empty_store(), t.settle());
+    let (empty, common, settle) = (t.empty_store(), t.empty_common(), t.settle());
     let body = {
         let mut fb = Fb::new(&[]);
         let bytes = SLOTS + 8 * s.slots;
@@ -202,13 +217,16 @@ fn program_for(s: &Shape, page: i64) -> Program {
             // each of the sizes for each thread; and the areas. The store may hold as much.
             let sizes = s.spread / 16 + 3;
             let live = (s.slots + 2 * s.threads) * (s.spread + 40) + (s.slots / 8 + 64) * (40 * s.spread + 1300);
-            let bound = 2 * (2 * live + (2 * s.threads + 1) * (REGION + 2 * BATCH * sizes + AREA_BLOCK));
+            // Common blocks, too, where there are blocks so large.
+            let common_blocks = if sparse || 40 * s.spread + 1300 > KEPT_LIMIT { COMMON_LEAST } else { 0 };
+            let bound = 2 * (2 * live + (2 * s.threads + 1) * (REGION + 2 * BATCH * sizes + AREA_BLOCK + common_blocks));
             let top = load(int(USED_END));
             let top = max(fb, top, load(int(HEAP_TOP)));
             steps.push(check(lt(top, int(SHARED_HEAP_START + bound)), TOO_LARGE));
             steps.push(call(leave, vec![]));
             steps.push(call(empty, vec![load(int(AREAS))]));
             steps.push(store(int(STORE_BYTES), int(0)));
+            steps.push(call(common, vec![int(0)]));
             steps.push(call(settle, vec![]));
             let none = if_(eq(load(int(LIVE_BLOCKS)), int(0)), eq(load(int(LIVE_BYTES)), int(0)), Expr::Bool(false), Ty::Bool);
             steps.push(check(none, LEAKED));
@@ -246,6 +264,8 @@ fn check_heap(mem: &[u8], threads: i64) {
         assert!((0..KEPT_CLASSES + 3).all(|k| word(mem, a + KEPT + 8 * k) == 0), "a large block is left in a list");
         a = word(mem, a + NEXT);
     }
+    assert_eq!((word(mem, COMMON_BYTES), word(mem, COMMON_BLOCKS), word(mem, LAST_TRY)), (0, 0, 0), "common blocks are left");
+    assert!((0..=COMMON_CLASSES).all(|k| word(mem, COMMON + 8 * k) == 0), "a common block is left in a list");
     // Each thread starts its successor before it gives its area back, and may take long for that: then there are more than two
     // for each of those that run at once. In one of 400 orders of `threads_come_and_go` three threads had eight.
     assert!(!areas.is_empty() && areas.len() as i64 <= 4 * threads + 1, "{} areas", areas.len());
@@ -317,6 +337,7 @@ fn no_data_race() {
             scope.spawn(move || race(&program(&s), s.threads * s.turns, 100 * i as u64..100 * i as u64 + 16));
         }
         scope.spawn(|| race(&neighbours(100), 2, 0..16));
+        scope.spawn(|| race(&sparse(&Shape { ops: 150, slots: 5, spread: 900_000, ..shape }), 3, 700..732));
         scope.spawn(|| {
             let modules = modules(&batches(100));
             for seed in 0..40 {
@@ -460,8 +481,11 @@ fn batches(turns: i64) -> Program {
 }
 
 fn interpret(s: &Shape, seed: u64) {
-    let p = program(s);
-    let mut it = Interpreter::new(&p).expect("valid program");
+    interpret_program(&program(s), s, seed);
+}
+
+fn interpret_program(p: &Program, s: &Shape, seed: u64) {
+    let mut it = Interpreter::new(p).expect("valid program");
     it.set_schedule(seed);
     let exit = it.run_main().unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
     assert_eq!(exit, Exit::Return(0), "seed {seed}");
@@ -485,6 +509,100 @@ fn interrupted_anywhere() {
         let (threads, fill) = (2 + seed as i64 % 3, 6 + seed as i64 % 9);
         interpret(&Shape { threads, turns: 1, ops: 150, slots: 1 + seed as i64 % 20, fill, one_way: false, spread }, seed * 0x9e37_79b9);
     }
+}
+
+/// Blocks that all threads have together, and some that are too large for that, with the limits of real programs.
+#[test]
+fn common_blocks() {
+    let shape = Shape { threads: 3, turns: 1, ops: 400, slots: 12, fill: 9, one_way: false, spread: COMMON_LIMIT + 200_000 };
+    let one_way = Shape { threads: 4, one_way: true, slots: 8, spread: 1_200_000, ..shape };
+    let turns = Shape { threads: 3, turns: 8, ops: 20, spread: 500_000, ..shape };
+    for s in [shape, one_way, turns] {
+        let p = sparse(&s);
+        for seed in 0..12 {
+            interpret_program(&p, &s, seed * 0x5_1234_5677);
+        }
+    }
+}
+
+enum Step {
+    /// Puts a block of so many bytes in the slots of this range.
+    Take(std::ops::Range<i64>, i64),
+    /// Frees them.
+    Free(std::ops::Range<i64>),
+    /// What follows is done by a thread that has no area yet.
+    Another,
+}
+use Step::*;
+
+/// The memory that a program has after it took and freed blocks, in KiB.
+fn memory_after(steps: &[Step]) -> i64 {
+    const TABLE: i64 = 32;
+    let mut t = FnTable { threaded: true, gives_back: 256, ..FnTable::default() };
+    let main = t.reserve();
+    let (alloc, free) = (t.alloc(), t.free());
+    let slot = |table: &Expr, k: Expr| add(table.clone(), mul(k, int(8)));
+    let each = |t: &mut FnTable, name: &str, one: &dyn Fn(&Fb, Expr) -> Expr| {
+        t.memo(name, |_, me| {
+            let mut fb = Fb::new(&[Ty::I64; 4]);
+            let (table, k, end, size) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
+            let one = one(&fb, slot(&table, k.clone()));
+            let step = fb.seq(one, call(me, vec![table, add(k.clone(), int(1)), end.clone(), size]));
+            fb.finish(name, Ty::Unit, if_(lt(k, end), step, Expr::Unit, Ty::Unit))
+        })
+    };
+    let take = each(&mut t, "test.take", &|fb, at| store(at, call(alloc, vec![fb.p(3)])));
+    let drop = each(&mut t, "test.drop", &|_, at| call(free, vec![load(at)]));
+    let mut fb = Fb::new(&[]);
+    let body = fb.let_(Ty::I64, call(alloc, vec![int(COMMON_LIMIT + 1024)]), |fb, table| {
+        let steps = steps.iter().map(|s| match s {
+            Take(k, size) => call(take, vec![table.clone(), int(TABLE + k.start), int(TABLE + k.end), int(str_block(*size))]),
+            Free(k) => call(drop, vec![table.clone(), int(TABLE + k.start), int(TABLE + k.end), int(0)]),
+            Another => prim(PrimOp::SetOwn, vec![int(0)]),
+        });
+        let steps = steps.collect();
+        fb.seqs(steps, int(0))
+    });
+    t.define(main, fb.finish("main", Ty::I64, body));
+    let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();
+    let p = Program { types: vec![], funcs, main, imports: vec![], exports: vec![], data: vec![] };
+    vow_backend::validate(&p).expect("a valid program");
+    let mut it = Interpreter::new(&p).expect("valid program");
+    assert_eq!(it.run_main().expect("runs"), Exit::Return(0));
+    it.memory().len() as i64 >> 10
+}
+
+/// Before the memory grows, free blocks are used, whatever size is asked for and whatever kind they are of: a program that may have
+/// no more memory would end there ([`FnTable::more_shared`]).
+#[test]
+fn memory_does_not_grow_while_there_are_free_blocks() {
+    // What the table, one more step of the memory, and areas and rests take at most.
+    const MORE: i64 = 2048 + 1024 + 300;
+    const MB: i64 = 1 << 20;
+    let fits = |kib: i64, steps: &[Step]| {
+        let has = memory_after(steps);
+        assert!((kib..=kib + MORE).contains(&has), "{has} KiB for {kib}");
+    };
+    // 40 MB stay. Two blocks of 1.9 MB are freed, and six of 1 MB are asked for, by the same thread or by another.
+    let held = || Take(0..10, 4 * MB);
+    fits(46 * 1024, &[held(), Take(10..12, 19 * MB / 10), Free(10..12), Take(12..18, MB)]);
+    fits(46 * 1024, &[held(), Take(10..12, 19 * MB / 10), Free(10..12), Another, Take(12..18, MB)]);
+    // Many of 300 KB, freed by a thread that blocks for ever then.
+    fits(12 * 1024, &[Take(0..40, 300 << 10), Free(0..40), Another, Take(0..10, 12 * MB / 10)]);
+    // Those that a thread keeps for itself, for one that it does not.
+    fits(3 * 1024, &[Take(0..60, 50 << 10), Free(0..60), Take(0..1, 29 * MB / 10)]);
+    // Small ones, in lists, spares and the store.
+    fits(3 * 1024, &[Take(0..6000, 480), Free(0..6000), Take(0..1, 28 * MB / 10)]);
+}
+
+/// Common blocks are used again as they are: the same requests over and over need no more memory, and not the lock of the heap.
+#[test]
+fn common_blocks_are_taken_again() {
+    let once = [Take(0..4, 700_000), Free(0..4)];
+    let again: Vec<Step> = (0..20).flat_map(|_| [Free(0..4), Another, Take(0..4, 700_000)]).collect();
+    let first = [Take(0..4, 700_000)];
+    let all: Vec<Step> = first.into_iter().chain(again).collect();
+    assert_eq!(memory_after(&all), memory_after(&once));
 }
 
 /// Blocks of one size, enough of them that batches move through the store.
@@ -630,7 +748,7 @@ fn native(s: &Shape, runs: usize) {
     let Some(host) = vow_backend::Target::host() else {
         return println!("skipped: there is no native target for this machine");
     };
-    let p = program_for(s, back::PAGE);
+    let p = program_for(s, back::PAGE, false);
     for optimize in [true, false] {
         let elf = vow_backend::emit_native(&p, &Options { optimize, bounds_checks: false, ..Options::default() }, host)
             .expect("emit an executable");
@@ -746,9 +864,8 @@ fn a_large_block_is_freed_without_an_area() {
 /// less than an eighth: for all sizes.
 #[test]
 fn the_classes_of_large_blocks() {
-    // As in a real program.
-    const { assert!(DOUBLINGS >= KEPT_DOUBLINGS) };
-    let (limit, classes) = (KEPT_FIRST + (SMALL_LIMIT << DOUBLINGS), 8 * DOUBLINGS + 1);
+    // Those that threads keep, and the common ones behind them.
+    let (limit, classes) = (COMMON_LIMIT, KEPT_CLASSES + COMMON_CLASSES);
     let mut t = FnTable { threaded: true, gives_back: 256, ..FnTable::default() };
     let main = t.reserve();
     let sizes = t.memo("test.sizes", |_, me| {
@@ -778,7 +895,7 @@ fn the_classes_of_large_blocks() {
     });
     let mut fb = Fb::new(&[]);
     // `2^k` bytes of a vector are the first size of a class.
-    let exact = (10..10 + DOUBLINGS).map(|k| check(eq(kept_size(kept_class(int(str_block(1 << k)))), int(str_block(1 << k))), 9));
+    let exact = (10..21).map(|k| check(eq(kept_size(kept_class(int(str_block(1 << k)))), int(str_block(1 << k))), 9));
     let body = fb.seqs(exact.chain([call(sizes, vec![int(SMALL_LIMIT)])]).collect(), int(0));
     t.define(main, fb.finish("main", Ty::I64, body));
     let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();

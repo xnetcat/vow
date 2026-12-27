@@ -965,6 +965,21 @@ fn a_function_with_a_parameter_that_calls_leave_out_is_passed() {
         let found = errors(&format!("{before}{vectors} {{ chan.finish(r, {free}) }}\n"));
         assert!(found.is_empty(), "{free}: {found:?}");
     }
+    // Such a call has to be right: what no argument says cannot be left out, and what is wrong with an argument stays wrong.
+    let functions = "fn f(ghost n: i64, x: i64) -> i64 { x }\nproc g(ghost T: Type, v: vec.Vec(T), n: i64) -> i64 { vec.drop(v); n }\n\
+                     proc take(g: proc(a: i64) -> i64) -> i64 { g(1) }\nproc both(g: proc(a: Str, n: i64) -> i64) -> i64 { g(\"\", 1) }\n";
+    for (line, expected) in [("proc h() -> i64 { take(f) }", "E2002"), ("proc h() -> i64 { both(g) }", "E2015")] {
+        let found = errors(&format!("{before}{functions}{line}\n"));
+        let [(_, code, text)] = &found[..] else { panic!("{line}: {found:?}") };
+        assert!(code == expected && !text.contains("can leave out"), "{line}: {text}");
+    }
+    // A parameter without a name gets one, and what is written there is right, also for what is lent.
+    let before = "import \"std/vec.vow\";\nfn size(ghost T: Type, ref _: vec.Vec(T), n: i64, ghost k: i64) -> i64 { n }\n\
+                  proc take(g: proc(ref v: vec.Vec(i64), n: i64, ghost k: i64) -> i64) { }\n";
+    let lambda = "proc(ref x0, n, ghost k) => size(x0, n, k)";
+    wrong(before, &[("proc h() { take(size) }", "E2002", &format!("write `{lambda}`"))]);
+    let found = errors(&format!("{before}proc h() {{ take({lambda}) }}\n"));
+    assert!(found.is_empty(), "{found:?}");
 }
 
 /// The place decides, so a name that is wrong there is an error, whatever else it is the name of.
@@ -1506,4 +1521,17 @@ proc main() {
 "#,
         "9 5 15\n",
     );
+}
+
+/// The type of a result can be a function by another name, and then a function has more parameters than the `proc` shows.
+#[test]
+fn a_function_is_passed_where_the_result_is_a_function_by_name() {
+    let src = "fn Step() -> Type { (x: i64) -> i64 }\nfn f(ghost n: i64, x: i64) -> i64 { x }\n\
+               proc take(g: proc(n: i64) -> Step()) -> i64 { let h = g(1); h(2) }\nproc h() -> i64 { take(f) }\n";
+    let found = errors(src);
+    assert!(found.is_empty(), "{found:?}");
+    let any = "proc give(ghost R: Type, g: proc(n: i64) -> R) -> R { g(1) }\nfn f(ghost n: i64, x: i64) -> i64 { x }\n\
+               proc h() -> i64 { let k = give((x: i64) -> i64, f); k(2) }\n";
+    let found = errors(any);
+    assert!(found.is_empty(), "{found:?}");
 }

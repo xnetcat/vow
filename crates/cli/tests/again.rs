@@ -397,25 +397,39 @@ fn code_is_made_again_only_for_another_program() {
 /// from the entry of another line is what the compiler makes, byte for byte (`same_without_cache`), also in a signed file for macOS.
 #[test]
 fn code_is_not_made_again_for_another_line() {
-    let (dir, cache) = start("lines");
-    let num = program()["lib/num.vow"].clone();
-    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "wasm"] {
-        let args = ["build", "main.vow", "-o", "built", "--target", target];
-        let mut files_made = Vec::new();
-        let mut entries = 0;
-        // From one digit to three.
-        for (k, lines) in [0, 1, 30, 200].into_iter().enumerate() {
-            std::fs::write(dir.path("lib/num.vow"), format!("{}{num}", "// Numbers.\n".repeat(lines))).expect("write");
-            let (status, _, err, built) = same_without_cache(&dir.0, &cache, &args, &format!("{lines} lines for {target}"));
-            assert_eq!(status, Some(0), "{err}");
-            files_made.push(built.expect("built"));
-            let now = files(&cache.join("code-2")).len();
-            assert!(k == 0 || now == entries, "{lines} lines more made the code for {target} again");
-            entries = now;
+    let programs = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "wasm"].map(|t| (t, vec![]));
+    let libraries = ["linux-x86_64", "macos-arm64"].iter().flat_map(|t| ["obj", "lib", "shared"].map(|kind| (*t, vec!["--emit", kind])));
+    let all: Vec<_> = programs.into_iter().chain(libraries).collect();
+    let run = |part: usize| {
+        for (k, (target, more)) in all.iter().enumerate().filter(|(k, _)| k % 3 == part) {
+            another_line(&format!("lines-{k}"), target, more);
         }
-        files_made.dedup();
-        assert_eq!(files_made.len(), 4, "the lines are in the program for {target}");
+    };
+    std::thread::scope(|scope| (0..3).for_each(|part| drop(scope.spawn(move || run(part)))));
+}
+
+fn another_line(tag: &str, target: &str, more: &[&str]) {
+    let (dir, cache) = start(tag);
+    let num = program()["lib/num.vow"].clone();
+    let main = program()["main.vow"].clone();
+    if !more.is_empty() {
+        // A library has what it exports.
+        std::fs::write(dir.path("main.vow"), format!("{main}\nexport proc sum(n: i64) -> i64 {{ num.sum(n) }}\n")).expect("write");
     }
+    let args = [&["build", "main.vow", "-o", "built", "--target", target], more].concat();
+    let (mut files_made, mut entries) = (Vec::new(), 0);
+    // From one digit to three.
+    for (k, lines) in [0, 1, 30, 200].into_iter().enumerate() {
+        std::fs::write(dir.path("lib/num.vow"), format!("{}{num}", "// Numbers.\n".repeat(lines))).expect("write");
+        let (status, _, err, built) = same_without_cache(&dir.0, &cache, &args, &format!("{lines} lines for {target} {more:?}"));
+        assert_eq!(status, Some(0), "{err}");
+        files_made.push(built.expect("built"));
+        let now = files(&cache.join("code-2")).len();
+        assert!(k == 0 || now == entries, "{lines} lines more made the code for {target} {more:?} again");
+        entries = now;
+    }
+    files_made.dedup();
+    assert_eq!(files_made.len(), 4, "the lines are in the program for {target} {more:?}");
 }
 
 #[test]

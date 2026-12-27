@@ -525,12 +525,11 @@ impl FnTable {
 
     /// The functions of the allocator that call each other, with how often each is active at once at most.
     ///
-    /// - [`FnTable::more`] tries again after it has given back what kept it from raising the heap top, for each such thing once. In
-    ///   a program with threads that are two, and the lock is held meanwhile.
+    /// - [`FnTable::more`] tries again, once, after it has given back what kept it from raising the heap top. In a program with threads the
+    ///   lock is held meanwhile.
     /// - `rt.slice` begins again without a region when what is left of it is too small. That gets a new one, which is not.
     pub(crate) fn tries(&self) -> impl Iterator<Item = (FuncId, u64)> + '_ {
-        let most = if self.threaded { 3 } else { 2 };
-        let tries = ["rt.take", "rt.search", "rt.more"].map(|k| (k, most));
+        let tries = ["rt.take", "rt.search", "rt.more"].map(|k| (k, 2));
         let regions = ["rt.slice", "rt.cut", "rt.refill"].map(|k| (k, 2));
         tries.into_iter().chain(regions).filter_map(|(k, n)| self.memo.get(k).map(|id| (*id, n)))
     }

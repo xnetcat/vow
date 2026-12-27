@@ -508,9 +508,14 @@ fn id_of(code: &[u8]) -> [u8; 16] {
     *id.first_chunk().expect("32 bytes")
 }
 
-/// Gives a file of [`file`] whose code was changed the UUID and the signature that belong to it. `None`: it is no such file.
+/// Gives a file whose code was changed the UUID and the signature that belong to it: one of [`file`]. An object file
+/// and an archive have neither. `None`: it is none of these.
 pub(crate) fn sign_again(file: &mut [u8]) -> Option<()> {
     let word = |file: &[u8], at: usize| Some(u32::from_le_bytes(*file.get(at..)?.first_chunk()?) as usize);
+    const MH_OBJECT: usize = 1;
+    if file.starts_with(b"!<arch>\n") || word(file, 0)? == 0xFEED_FACF && word(file, 12)? == MH_OBJECT {
+        return Some(());
+    }
     let count = word(file, 16)?;
     let (mut at, mut code, mut id, mut signature) = (32, None, None, None);
     for _ in 0..count {

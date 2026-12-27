@@ -7,13 +7,13 @@
 //! type `B`.
 
 use vow_core::builtins::PROC;
-use vow_core::{Mult, Span, Term, TermRef};
+use vow_core::{Mult, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
 use crate::pretty::render as pretty;
-use crate::term_util::{mk, shift, spine};
+use crate::term_util::{has_var, mk, shift, spine};
 use crate::value::{vvar, Head, Val, V};
 
 /// `B` when `ty` is `proc(B)`.
@@ -117,57 +117,86 @@ impl Checker<'_> {
         if mode == Mode::Ghost || !matches!(**dom, Val::Pi(..)) || !self.is_proc_type(ctx.depth(), dom) {
             return Ok(None);
         }
+        match self.type_by_name(ctx, arg) {
+            Some(t) if matches!(*t, Val::Pi(..)) && !self.is_proc_type(ctx.depth(), &t) => self.expanded(ctx, arg, dom).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// The type of `arg`, if it is a function by its name, possibly applied to ghost arguments.
+    fn type_by_name(&self, ctx: &Ctx, arg: &Term) -> Option<V> {
         let (head, args) = spine(arg);
-        let ty = match head {
-            Term::Global { name, .. } => match self.ev.g.get(name) {
-                Some(g) if matches!(g.kind, Kind::Proc { .. } | Kind::Fn { .. } | Kind::Builtin(_) | Kind::Ctor { .. }) => g.ty.clone(),
-                _ => return Ok(None),
-            },
-            Term::Var { idx, .. } if args.is_empty() => match ctx.depth().checked_sub(*idx as usize + 1).and_then(|l| ctx.tys.get(l)) {
-                Some(t) => t.clone(),
-                None => return Ok(None),
-            },
-            _ => return Ok(None),
+        let mut t = match head {
+            Term::Global { name, .. } => {
+                let g = self.ev.g.get(name)?;
+                matches!(g.kind, Kind::Proc { .. } | Kind::Fn { .. } | Kind::Builtin(_) | Kind::Ctor { .. }).then(|| g.ty.clone())?
+            }
+            Term::Var { idx, .. } if args.is_empty() => {
+                let level = ctx.depth().checked_sub(*idx as usize + 1)?;
+                ctx.tys.get(level)?.clone()
+            }
+            _ => return None,
         };
         // Only ghost arguments may be given already: a value would be computed at each call.
-        let mut t = ty.clone();
         for _ in &args {
             let next = match &*t {
                 Val::Pi(Mult::Ghost, _, _, c) => self.ev.inst(c, vvar(ctx.depth())),
-                _ => return Ok(None),
+                _ => return None,
             };
             t = next;
         }
-        if !matches!(*t, Val::Pi(..)) || self.is_proc_type(ctx.depth(), &t) {
-            return Ok(None);
-        }
-        self.leaves_none_out(ctx, arg, &t, dom)?;
-        self.expanded(ctx, arg, dom).map(Some)
+        Some(t)
     }
 
-    /// Whether `arg`, a function of the type `ty`, may go on alone where a proc of the type `dom` is expected. It may not if it has
-    /// more parameters and those that are too many are the ones at the start that a call leaves out: the name of a function is not a
-    /// call. The error says how to write one.
-    fn leaves_none_out(&mut self, ctx: &Ctx, arg: &Term, ty: &V, dom: &V) -> R<()> {
+    /// `arg` was refused where a proc of the type `dom` is expected, with what comes after the first `before` errors. If only its
+    /// first parameters are too many, and a call without them is right, the error says so instead: the name of a
+    /// function is not a call. Whether such a call is right is not guessed: it is checked.
+    pub(crate) fn note_left_out(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, (mode, pos): (Mode, Pos), before: usize) {
+        let Some(ty) = self.type_by_name(ctx, arg) else { return };
+        // Each with whether a later type mentions it.
         let parameters = |of: &V| {
             let (mut all, mut t) = (Vec::new(), of.clone());
-            while let Val::Pi(m, name, _, c) = &*t.clone() {
-                all.push((*m, name.clone()));
-                t = self.ev.inst(c, vvar(ctx.depth() + all.len() - 1));
+            while let Val::Pi(m, name, d, c) = &*t.clone() {
+                let sort = matches!(**d, Val::Type(_) | Val::Own);
+                t = self.ev.inst(c, vvar(ctx.depth() + all.len()));
+                all.push((*m, name.clone(), sort || has_var(&c.body, 0)));
             }
             all
         };
-        let (has, gets) = (parameters(ty), parameters(dom));
-        let Some(more) = has.len().checked_sub(gets.len()).filter(|n| *n > 0) else { return Ok(()) };
-        if !has[..more].iter().all(|(m, _)| *m == Mult::Ghost) {
-            return Ok(());
+        let (has, gets) = (parameters(&ty), parameters(dom));
+        let Some(more) = has.len().checked_sub(gets.len()).filter(|n| *n > 0) else { return };
+        // Were there more that follow from others, a call would leave out all of them or none (docs/LANGUAGE.md 3.7).
+        if has[..more].iter().any(|(m, ..)| *m != Mult::Ghost) || has[more..].iter().any(|(_, _, follows)| *follows) {
+            return;
         }
-        let left: Vec<String> = has[..more].iter().map(|(_, n)| format!("`{n}`")).collect();
-        let names: Vec<&str> = has[more..].iter().map(|(_, n)| &**n).collect();
-        let (left, names, what) = (left.join(", "), names.join(", "), pretty(arg, &ctx.names));
-        let failed = self.mismatch(ctx, arg.span(), dom, ty);
-        self.note_last(format!("hint: only a call can leave out {left}: write `proc({names}) => {what}({names})`"));
-        failed
+        let span = arg.span();
+        let short = (0..more).fold(mk(arg.clone()), |fun, _| mk(Term::App { fun, arg: mk(Term::LeftOut { span }), span }));
+        let errors = self.diags.split_off(before);
+        let lambda = self.expanded(ctx, &short, dom).and_then(|l| self.check(ctx, &l, dom, mode, pos).map(|_| l));
+        self.diags.truncate(before);
+        let Ok(mut lambda) = lambda else {
+            self.diags.extend(errors);
+            return;
+        };
+        let left: Vec<String> = has[..more].iter().map(|(_, n, _)| format!("`{n}`")).collect();
+        let name = |(k, (_, n, _)): (usize, &(Mult, Name, bool))| if &**n == "_" { format!("x{k}") } else { n.to_string() };
+        let names: Vec<String> = has[more..].iter().enumerate().map(name).collect();
+        // A lambda says how it takes what is lent or only there for the checker; the call does not.
+        let mut binders = Vec::new();
+        for n in &names {
+            let Term::Lam { mult, body, .. } = &*lambda else { break };
+            binders.push(match mult {
+                Mult::Ref => format!("ref {n}"),
+                Mult::Ghost => format!("ghost {n}"),
+                _ => n.clone(),
+            });
+            lambda = body.clone();
+        }
+        let binders = binders.join(", ");
+        let names = names.join(", ");
+        let (left, what) = (left.join(", "), pretty(arg, &ctx.names));
+        let _ = self.mismatch::<()>(ctx, span, dom, &ty);
+        self.note_last(format!("hint: only a call can leave out {left}: write `proc({binders}) => {what}({names})`"));
     }
 
     /// The lambda that calls `arg`, a function of the type `dom`.
