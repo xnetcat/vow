@@ -211,6 +211,11 @@ impl Budget {
         Budget::with(self.limit, self.watch.clone(), self.finds.clone(), self.searches.clone())
     }
 
+    /// `limit` steps that are not taken from this one, for work on the same declaration.
+    pub fn part(&self, limit: u64) -> Rc<Budget> {
+        Budget::with(limit, None, None, self.searches.clone())
+    }
+
     /// What is left of this one, from the level that it is at, for a value that is computed apart.
     fn rest(&self) -> Rc<Budget> {
         let rest = Budget::with(self.left.get(), self.watch.clone(), self.finds.clone(), self.searches.clone());

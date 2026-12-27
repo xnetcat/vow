@@ -4,7 +4,7 @@ The trusted code that the rules of [`../THREADS.md`](../THREADS.md) rely on: the
 (`crates/backend/src/x86par.rs`; `a64par.rs`, which does the same on ARM64 Linux and macOS; and `wasmpar.rs` for WebAssembly), the allocator (`crates/lower/src/rt/shared.rs`) and channels
 (`crates/lower/src/rt/chan.rs`). Each of the files begins with the details; this is the whole. A program that
 reaches no `par let` with two calls worth it, no `spawn` and no channel has none of it:
-its machine code is the one it had before threads existed.
+its machine code is the one it had before threads existed. Times on this page were measured on 25 December 2026 unless it says otherwise.
 
 **The pool.** The first `par let` that offers a call to other threads starts one thread for each processor the process may use
 (`sched_getaffinity`; on macOS, that are on) less one. The thread that reaches a `par let` puts all calls but the first on a list of its own, makes the first call,
@@ -51,15 +51,18 @@ read whole. So every row is an atomic write that an atomic read sees, with the p
 | an event of a channel | `i64.atomic.store` of the number, under the lock, then `memory.atomic.notify` | `memory.atomic.wait64` with the number seen under the lock |
 | the header of a block, whose lowest bit another thread changes under the lock of the shared heap while the owner reads the size without it | `i64.atomic.store` | `i64.atomic.load` |
 | how many full lists the store has, which is looked at before the lock is taken | `i64.atomic.store` | `i64.atomic.load` |
+| whether a token was stopped | `i64.atomic.store`, under the lock of the token | `i64.atomic.load` |
 | the size of the memory, and how often it grew | `i64.atomic.store` and `i32.atomic.rmw.add`, under a lock | `i64.atomic.load`, `i32.atomic.load` |
 | the data that a program starts with | copied by the first instance, then `i32.atomic.store` | `i32.atomic.load`, before an instance runs anything |
 
-The rows with the event, the header and the store are words that are read without the lock under which they are written. The runtime
+The rows with the event, the header, the store and the token are words that are read without the lock under which they are written. The runtime
 library accesses them with `LoadWord` and `StoreWord` of the IR. On x86-64 those are the `mov` that was there before, since a plain load and
 store of an aligned word are whole and ordered; in WebAssembly they are atomic. An access of 16 bytes has no such promise on any
-processor, so the optimiser has a kind of access of its own for these words (`Elem::Shared` in `mir.rs`): it is
-never half of a pair (`slp.rs`) or part of a vector loop, no store before it is left out because of one behind it, and no pair
-is made of accesses on both sides of it.
+processor, so the optimiser has two instructions of its own for these words (`LoadShared` and `StoreShared` in `mir.rs`), which the passes
+for loads and stores do not know. Each happens where the program has it and as often. A loop that asks `task.flag` reads the word in every round, also when
+nothing in the loop writes to memory, and what one read gave is not taken for the next one. Such an access is never half of a pair (`slp.rs`) or
+part of a vector loop, and no store before it is left out because of one behind it. Up to 0.2.1 the read was a load like others for the pass that moves
+loads out of loops, so a loop that wrote nothing asked once and could miss that it was stopped.
 
 The optimiser treats every such operation, and a `Par` and a `Spawn`, as one that may read and
 write all memory: no load or store moves across it, and nothing that was read before is

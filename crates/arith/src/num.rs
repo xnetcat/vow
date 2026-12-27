@@ -283,8 +283,12 @@ impl std::hash::Hasher for FastHasher {
         self.0.rotate_left(26)
     }
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u64(u64::from(b));
+        let (parts, rest) = bytes.as_chunks();
+        for part in parts {
+            self.write_u64(u64::from_le_bytes(*part));
+        }
+        for b in rest {
+            self.write_u64(u64::from(*b));
         }
     }
     fn write_u8(&mut self, n: u8) {

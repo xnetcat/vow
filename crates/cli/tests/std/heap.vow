@@ -259,3 +259,58 @@ proc test.pop_first_gives_the_value_that_stood_first() -> Bool {
     false
   }
 }
+
+// ----- Two levels at a time -----
+
+fn odd_order(x: i64, y: i64) -> Bool { i64.rem(x, 7) <= i64.rem(y, 3) }
+
+fn fell(le: (ref x: i64, ref y: i64) -> Bool, v: vec.Vec(i64), i: i64) -> vec.Vec(i64) where 0 <= i {
+  ghost let goal: vec.Vec(i64) = heap.down(i64, le, vec.len(v), v, i).value;
+  let fell(w) = heap.fast(
+    i64, le, vec.len(v), v, i, goal, auto, auto, refl(vec.Vec(i64), goal)
+  );
+  w
+}
+
+fn went(le: (ref x: i64, ref y: i64) -> Bool, v: vec.Vec(i64), i: i64) -> vec.Vec(i64) where 0 <= i {
+  let sized(w) = heap.down(i64, le, vec.len(v), v, i);
+  w
+}
+
+fn same(ref v: vec.Vec(i64), ref w: vec.Vec(i64), i: i64) -> Bool where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) && i < vec.len(w) {
+    v[i] == w[i] && same(v, w, i + 1)
+  } else {
+    vec.len(v) == vec.len(w)
+  }
+}
+
+proc same_fall(le: (ref x: i64, ref y: i64) -> Bool, n: i64, seed: i64, i: i64) -> Bool where 0 <= i, 0 <= n, n < 1000 {
+  let v = fell(le, random_vec(n, seed, 1 + n), i);
+  let w = went(le, random_vec(n, seed, 1 + n), i);
+  let ok = same(v, w, 0);
+  vec.drop(v);
+  vec.drop(w);
+  ok
+}
+
+// The items stand where one level at a time puts them, for vectors that are no heaps and for an order that is none.
+proc test.two_levels_at_a_time_do_the_same() -> Bool {
+  loop (n: i64 = 1, ok: Bool = true) -> Bool where 1 <= n {
+    if n < 150 {
+      let ok = loop (i: i64 = 0, ok: Bool = ok) -> Bool where 0 <= i {
+        if i < 12 {
+          let a = same_fall(up, n, n * 20 + i, i);
+          let b = same_fall(odd_order, n, n * 20 + i, i);
+          let c = same_fall(never, n, n, i * 13);
+          continue(i + 1, ok && a && b && c)
+        } else {
+          break(ok)
+        }
+      };
+      continue(n + 1, ok)
+    } else {
+      break(ok)
+    }
+  }
+}

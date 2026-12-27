@@ -556,7 +556,7 @@ transitively (`E1015` otherwise, with a note naming the file to import). Each fi
 however often it is imported; it is identified by its canonical path (symbolic links and `..`
 resolved). An import cycle, an unreadable file and a path that is not a `.vow` file are `E4xxx`
 errors. An absolute path is `E4004`. A relative path may use `..` and may leave the root file's
-directory. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
+directory. A link in the place of a file, also of the root, may lead only to a file whose name ends in `.vow`, too. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
 The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
 ### 4.2 The standard library
@@ -571,12 +571,13 @@ one name, so any of them can be imported beside each other. A module
 may contain `builtin` declarations; its axioms count as library laws.
 
 The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
-`ordmap`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i128`, `usize`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
+`ordmap`, `arena`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `deflate`, `inflate`, `lz`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i128`, `usize`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `fun` (5.7), `hash` (5.8), `said` (8.1), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`
-([`THREADS.md`](THREADS.md)), `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `sql`, `query`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
-([`DATABASES.md`](DATABASES.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)).
+([`IO.md`](IO.md)), `client`, `content`, `cookie`, `multipart`, `sse`, `websocket`, `http2`, `hpack`, `watch` ([`HTTP.md`](HTTP.md)), `mcp` ([`MCP.md`](MCP.md)), `fun` (5.7), `hash` (5.8), `said` (8.1), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`, `task`, `order`
+([`THREADS.md`](THREADS.md)), `work`, `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `derive`, `cli`, `row`, `api`, `soa` ([`DERIVE.md`](DERIVE.md)), `sums` ([`VECTORS.md`](VECTORS.md)), `sql`, `query`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
+([`DATABASES.md`](DATABASES.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)). `brotli_words`, `mdtables`, `unitables`, `zones`,
+`zstd_pack` and `zstd_unpack` are parts of others.
 
 ### 4.3 Packages
 
@@ -608,7 +609,8 @@ fragment.
 `import "pkg:NAME/dir/file.vow";` names a file of the direct dependency `NAME` of the importing
 file's package (`E4024` otherwise). The part after `NAME/` has no `.` or `..`. A relative import
 of a file in a package must stay in that package (`E4026`), whether through `..`, a symbolic link
-or a nested package. Every name declared in an imported file of package `P` is `P` or starts
+or a nested package. The same goes for its `vow.pkg` and `vow.lock`: one that is a link to a file outside of the directory of the
+package is not read (`E4015`, `E4018`). Every name declared in an imported file of package `P` is `P` or starts
 with `P.` (`E4027`); in the program's own package, imported files may also declare `main` and
 `test.*`. The root file is not restricted. Packages may not contain `builtin` declarations
 (`E1012`). A dependency's `axiom`s are assumptions like the program's own: `vow check` lists them
@@ -622,7 +624,9 @@ SHA-256 of its contents. A build needs no lock for a package without dependencie
 lock that does not match the manifests is `E4018`. A build never uses the network: it reads git
 dependencies from the cache `$VOW_PKG_DIR` (default `$XDG_CACHE_HOME/vow/pkg`, else
 `~/.cache/vow/pkg`), hashes them every time (`E4021`, which lists the files), and compiles exactly
-the bytes it hashed. Path dependencies are read as they are and are not hashed.
+the bytes it hashed. The hash alone does not decide: `vow fetch` keeps the commit and its trees, as git has them, for
+each address, and a build proves from the 40 digits in `vow.pkg` that the files are those of this commit. Contents that the commit does not
+have are `E4021`, and a commit that this address never gave on this computer is `E4020`, whatever else is in the cache. Path dependencies are read as they are and are not hashed.
 
 **What is hashed:** every regular file below the package directory except anything named `.git`
 or `.vow-cache` and subdirectories with their own `vow.pkg`. A symbolic link or special file is
@@ -633,7 +637,9 @@ length, content (numbers are 8 bytes, little endian).
 `vow fetch` runs the system `git` without a shell, into a bare repository that is never checked
 out (no hooks, filters or line-ending conversion). A git package's repository root is the
 package; its dependencies must be git packages, and one fetched from a remote may not depend on
-a `file:` address. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
+a `file:` address. What one fetch brings is limited to 1 GiB on the disk and half an hour, for
+each process of `git` to 256 MiB of memory for one object, and on Linux and Windows to 4 GiB for all; a server that sends nothing for three minutes is given up. A package has at most 20,000 files and 64 MiB (`E4029`),
+and no two paths that differ only in their capitals, which are one on Windows and macOS. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
 
 ### 4.4 What a program reaches
 
@@ -2165,7 +2171,7 @@ What this leaves out, and why:
   view: that field is a block on the heap, which nobody would free (`E2552`). So with `type Expr : Own { num(n: i64), add(a: Expr, b: Expr) }`
   `Expr.num(1)` can be a view, `Expr.add(x, y)` cannot. Ghost fields do not count.
 - A new value inside a view would have no owner: `if b { p.a } else { Str.from_i64(1) }` is `E2506`.
-- A view cannot be changed. To change a part, take it out, change it and put it back (`vec.replace`, `x with { f = e }`).
+- A view cannot be changed. To change a part, take it out, change it and put it back (`vec.swap`, `x with { f = e }`).
 - A function `-> ref T` is called by its name and with all its arguments (`E2051`); a function type has no such arrow.
   A branch of a `par let` borrows views and gives none (`E2050`), and a thread borrows nothing (`E2533`).
 - In types and proofs the arrow means nothing: `longer(p)` is the text.
@@ -2512,7 +2518,8 @@ Lowering (`crates/lower`) does this:
 |---|---|---|---|---|---|
 | Streams, arguments, environment | yes | yes | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | yes | yes | `io.unsupported()` |
-| Locks of files: `fs.lock`, so `std/sqlite.vow` and `std/kv.vow` | yes | yes | `E3900` when reached | `io.unsupported()` | `io.unsupported()` |
+| Locks of files: `fs.lock`, so `std/sqlite.vow` and `std/kv.vow` | yes | yes | yes, with [differences](internals/windows.md) | `io.unsupported()` | `io.unsupported()` |
+| Other programs and terminals: `std/process.vow`, `std/term.vow`, `std/pty.vow` | yes | yes | yes | `io.unsupported()` | `io.unsupported()` |
 | Clocks, random bytes | yes | yes | yes | yes | yes |
 | Waiting | yes | yes | yes | yes | in a worker |
 | Sockets, so `net` and `http` | yes | yes | yes | in workers | `io.unsupported()` |
@@ -2607,7 +2614,7 @@ used, `vow` takes that right away. If they can write to a cache with another nam
 ## 10. Tools
 
 ```sh
-vow check FILE [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
+vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
@@ -2618,16 +2625,17 @@ vow test [FILE...] [--filter TEXT] [--exact] [--json] [--timeout S] [--memory MI
 vow bench [FILE...] [--filter TEXT] [--exact] [--within PERCENT] [--seconds S] [--save DIR] [--against DIR] [--json] [--no-cache] [--no-recheck] [--no-opt]
 vow bench [--within PERCENT] [--seconds S] [--json] -- CMD.. [-- CMD..]...
 vow lint [FILE...] [--fix] [--rule NAME[,NAME]...] [--json] [--watch] [--no-cache] | vow lint --rules [--json]
-vow doc [FILE...] [-o DIR] [--markdown] [--check] [--json] [--no-cache]
+vow doc [FILE...] [-o DIR] [--markdown] [--check] [--run-examples] [--json] [--no-cache]
 vow profile FILE [--heap] [--seconds S] [-o OUT.html] [--json] [--no-cache] [--no-recheck] [--no-opt] [--no-simd] [-- ARG...]
-vow effects FILE [--json]
+vow effects FILE [--window] [--json]
 vow fmt FILE... [--light] [--check]
 vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
 vow lsp
 vow new NAME [--cli | --lib | --server | --page]
 vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
-vow guide [TOPIC... | CODE... | --list]
+vow guide [TOPIC... | CODE... | MODULE... | FUNCTION... | --list]
+vow mcp [DIR] [--timeout SECONDS]
 vow help [COMMAND] | vow COMMAND --help
 vow completions bash|zsh|fish
 vow update [--check]
@@ -2702,7 +2710,7 @@ stack of main (linux-x86_64): at most 4728 bytes
 ```
 
 `fib 24 x 26`: one call takes 24 bytes, and at most 26 are active at once. The 4096 bytes that the runtime may take are in the
-sum; on ARM64 Linux it is 18 KB, on macOS 64 KB, and on Windows 70 to 145 KB by what the program does, for functions of the system. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
+sum; on ARM64 Linux it is 18 KB, on macOS 64 KB, and on Windows 70 to 150 KB by what the program does, for functions of the system. A program that also adds up a tree has no bound, and `x ?` stands where nobody knows how many calls there are:
 
 ```text
 stack of main (linux-x86_64): no bound
@@ -3258,13 +3266,12 @@ code is missing here):
 | `E3013` | A function or data type needs too many instances: it calls itself with ever new type or function arguments |
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.4) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.4) |
-| `E3016` | A parameter ranging over linear types (`Own`) at run time: no polymorphism over linear types |
 | `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
 | `E3056` | An `export` function with more than one linear parameter besides strings |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
-| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component, locks of files for Windows |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -3336,7 +3343,7 @@ code is missing here):
   ([`LIBRARY.md`](LIBRARY.md)), and a field of one of them takes 64 bits (narrow arrays store them narrowly); `f32`; no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
-- Protection against deadlock and against endless loops in a `proc`. Of the stack, only a program whose recursion has a bound is safe (9.1).
+- Protection against deadlock, but for the locks, channels and shapes of `std/order.vow`, and against endless loops in a `proc` that does not say `ends`. Of the stack, only a program whose recursion has a bound is safe (9.1).
 - Native targets other than Linux and macOS on x86-64 and ARM64 and Windows on x86-64; sockets in a browser.
 
 ## Reference: every operator, builtin and form

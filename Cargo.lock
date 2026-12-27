@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "vow-arith"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "vow-backend"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vow-core",
  "vow-ir",
@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "vow-cache"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vow-core",
  "vow-kernel",
@@ -27,8 +27,9 @@ dependencies = [
 
 [[package]]
 name = "vow-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
+ "vow-arith",
  "vow-backend",
  "vow-cache",
  "vow-core",
@@ -43,15 +44,15 @@ dependencies = [
 
 [[package]]
 name = "vow-core"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "vow-ir"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "vow-kernel"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vow-arith",
  "vow-core",
@@ -61,14 +62,14 @@ dependencies = [
 
 [[package]]
 name = "vow-linear"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vow-core",
 ]
 
 [[package]]
 name = "vow-lower"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vow-backend",
  "vow-core",
@@ -80,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "vow-lsp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vow-cache",
  "vow-cli",
@@ -93,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "vow-play"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vow-backend",
  "vow-cache",
@@ -107,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "vow-recheck"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vow-arith",
  "vow-core",
@@ -117,11 +118,11 @@ dependencies = [
 
 [[package]]
 name = "vow-syntax"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vow-core",
 ]
 
 [[package]]
 name = "vow-validate"
-version = "0.2.0"
+version = "0.2.1"

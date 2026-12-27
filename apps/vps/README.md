@@ -40,7 +40,7 @@ What is different from `ps`:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 vps` prints this table: medians of three runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 vps` prints this table: medians of three runs on a virtual machine with much other work on it, so the
 instructions say more than the times. The machine had some 730 processes, and they changed from run to run, which is why the outputs differ.
 
 ### The processes of this machine

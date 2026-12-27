@@ -3,7 +3,7 @@
 `vow build --target macos-arm64` and `--target linux-arm64` make programs for ARM64, on every machine and
 without an assembler, a linker or `codesign`. A program does the same there as on x86-64 Linux, byte
 for byte: what it prints, its error numbers, its exit status, and how it ends when the stack or the
-memory runs out.
+memory runs out. Times on this page were measured on 24 and 25 December 2026 unless it says otherwise.
 
 ## Guide
 
@@ -206,7 +206,7 @@ use at the same time, with who writes it, who reads it, and the order that takes
 | the size of the memory | under the lock of growth: plain | every check of an address: plain | who has an address got it after the memory grew |
 | the word of an event (`Wait`) | the program, under a lock | `Wait`: plain | it only decides whether to sleep; what follows is read under the lock |
 | the number of files that are made up (macOS) | under their lock | plain | 0 says that this file is not one: who opened it sees at least 1 |
-| what the allocator and channels read without their lock (`LoadWord`, `StoreWord`): the header of a block, the number of full lists, the number of an event | under the lock: plain | plain | each value is whole, as an aligned `ldr` and `str` are; what follows from it is read under the lock, or is the same for all values |
+| what the allocator and channels read without their lock (`LoadWord`, `StoreWord`): the header of a block, the number of full lists, the number of an event, whether a token was stopped | under the lock: plain | plain | each value is whole, as an aligned `ldr` and `str` are; what follows from it is read under the lock, or is the same for all values. Who sees that a token was stopped and takes the lock of a channel afterwards finds there what was sent before the stop: giving the lock back keeps the earlier read in front of it |
 | `KEY` and `LINK` of a block that sleeps (macOS) | under the mutex of the list | the same | |
 
 A lock taken by `swp` and one taken by `cas` are the same for this. A thread that is made sees what its maker did before, by
@@ -220,7 +220,7 @@ A lock taken by `swp` and one taken by `cas` are the same for this. A thread tha
   the acquire of `IDLE` in a push, the acquire of `QUEUE` in `look`, the change of `IDLE` by a thread that goes to sleep, the release and the acquire
   of `STATUS`, the release of `unlock`, and (once in six runs) the acquire of `lock`.
 - For the others the processor kept the order by itself. `ci/arm_orders.py` goes through every execution that
-  the architecture allows, for 15 short programs, one for each line of reasoning above. With the orders of the table nothing bad can happen;
+  the architecture allows, for 16 short programs, one for each line of reasoning above. With the orders of the table nothing bad can happen;
   without one, for each that is needed, it can. It reads the orders in `a64par.rs`: its list `SITES` has each access there with the order it has to have and
   what it is called in the short programs. It fails if an order is another one, and if an access is new or gone. Whoever changes one changes `SITES`.
 

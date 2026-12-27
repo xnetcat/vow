@@ -22,11 +22,12 @@ vtoml: config.toml: line 2, column 5: a value is expected here
 - `get` prints JSON for all but texts and dates; with `-j` for those, too.
 
 After each change the new text is read again and compared with the old one. If anything but the path says something else, the file stays as it is. The new file is
-written beside the old one, down to the disk, with its permissions and its owner, and gets its name in one step. If somebody has changed the old one since it was read, that stays, and the status
-is 1. Two `set` at the same time can still lose one of the values, in the moment between that look and the new name: there is no lock.
+written beside the old one, down to the disk, with its owner and its rights ([more](../README.md#files-that-a-tool-writes-again)), and gets its name in one step. If somebody has changed the old one since it was read, that stays, and the status
+is 1. Two `set` at the same time can still lose one of the values, in the moment between that look and the new name: there is no lock. What is no regular file, such as a pipe, is refused before it is read.
 
 `fmt` writes `name = value` with one blank, no blanks at the beginning and the end of lines, one empty line at most, and one before each table. A list keeps its lines, moved in by two blanks;
 names lose quotes that they do not need. Texts, numbers and dates stay as they are written.
+The lines end as the first one does, with CRLF or LF, except in a text of many lines.
 
 What is missing:
 
@@ -37,7 +38,7 @@ What is missing:
 
 ## Speed
 
-`python3 apps/bench.py --runs 2 --size 4 vtoml` prints these tables: medians of two runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 2 --size 4 vtoml` prints these tables: medians of two runs on a virtual machine with much other work on it, so the
 instructions say more than the times. Python has no writer for TOML in its library, so the two others have nothing beside them.
 
 ### A lock file with 1,600 packages

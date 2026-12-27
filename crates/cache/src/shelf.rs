@@ -233,9 +233,8 @@ pub(crate) fn write(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let n = NAMES.fetch_add(1, Ordering::Relaxed);
     let new = dir.join(format!(".tmp-{}-{n}", std::process::id()));
     let r = (|| {
-        let mut f = File::create_new(&new)?;
-        f.write_all(bytes)?;
-        drop(f);
+        // Closed before it is renamed.
+        File::create_new(&new)?.write_all(bytes)?;
         fs::rename(&new, path)
     })();
     if r.is_err() {

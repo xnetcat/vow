@@ -139,7 +139,7 @@
   <div class="title"><h2>Speed</h2><p>Proofs are gone from the finished program, and so are the checks they replace. The ropes are processor cycles; C from <code>clang -O3</code> is 1.</p></div>
   <div class="bar"><div class="tabs" role="group" aria-label="Where it runs"><button type="button" data-on="x86" aria-pressed="true">x86-64</button><button type="button" data-on="arm" aria-pressed="false">ARM64</button><button type="button" data-on="wasm" aria-pressed="false">WebAssembly</button></div>
     <label class="choose">Program <select aria-label="Program"><option>Mean of all 17</option></select></label></div>
-  <figure><div class="stage full"><canvas aria-hidden="true"></canvas></div><figcaption>The geometric mean of 17 programs. Shorter is faster. On an AMD EPYC, against clang -O3. Tuned by hand means another algorithm or vector instructions; in Vow every proof is still checked.</figcaption></figure>
+  <figure><div class="stage full"><canvas aria-hidden="true"></canvas></div><figcaption>The geometric mean of 17 programs. Shorter is faster. Against clang -O3, measured on 23 to 25 December 2026; x86-64 on an AMD EPYC. Tuned by hand means another algorithm or vector instructions; in Vow every proof is still checked.</figcaption></figure>
   <details><summary>All programs as a table</summary><div class="scroll"></div></details>
 </section>
 
@@ -177,11 +177,11 @@
   <table>
     <thead><tr><th scope="col">Part</th><th scope="col">Size</th><th scope="col">What a mistake in it could do</th></tr></thead>
     <tbody>
-      <tr><th scope="row">The checker</th><td>11,818 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
-      <tr><th scope="row">The search for proofs</th><td>2,499 lines</td><td>Miss a proof. It is not trusted: both checkers check what it finds</td></tr>
+      <tr><th scope="row">The checker</th><td>11,825 lines</td><td>Accept a false proof, if the second checker does too</td></tr>
+      <tr><th scope="row">The search for proofs</th><td>2,606 lines</td><td>Miss a proof. It is not trusted: both checkers check what it finds</td></tr>
       <tr><th scope="row">Short forms</th><td>444 lines</td><td>Change what a program means. No false proof: both checkers check what they stand for</td></tr>
       <tr><th scope="row">The second checker</th><td>9,196 lines</td><td>Nothing alone: both have to agree</td></tr>
-      <tr><th scope="row">The arithmetic solver</th><td>3,443 lines</td><td>Accept a false fact. Both checkers take its word</td></tr>
+      <tr><th scope="row">The arithmetic solver</th><td>3,560 lines</td><td>Accept a false fact. Both checkers take its word</td></tr>
       <tr><th scope="row">The ownership checker</th><td>1,555 lines</td><td>Let memory be freed twice, or used after that, if the second ownership checker does too</td></tr>
       <tr><th scope="row">The second ownership checker</th><td>1,331 lines</td><td>Nothing alone: both have to agree</td></tr>
       <tr><th scope="row">Laws of arrays, text and vectors</th><td>38 axioms</td><td>State something about memory that is not so</td></tr>

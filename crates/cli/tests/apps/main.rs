@@ -11,6 +11,12 @@ mod damage;
 #[cfg(unix)]
 mod install;
 #[cfg(unix)]
+mod like;
+mod names;
+mod rights;
+#[cfg(unix)]
+mod swapped;
+#[cfg(unix)]
 mod vawk;
 #[cfg(unix)]
 mod vbat;
@@ -45,7 +51,9 @@ mod vtoml;
 #[cfg(unix)]
 mod vwc;
 
-use std::io::{Read, Write};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};

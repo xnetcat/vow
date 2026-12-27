@@ -458,3 +458,128 @@ fn random_equations_at_length() {
         t.join().expect("a goal that is false, or one that only one checker accepts");
     }
 }
+
+/// A goal is said to be false, and not looked for, only when every value in scope can be there: `auto` proves the first goals with
+/// what the length of an array says, and the others have a proof that is only not found.
+#[test]
+fn values_agree_with_every_type_in_scope() {
+    vow_kernel::with_big_stack(|| {
+        const HEAD: &str = "type N { zero, succ(n: N) }
+fn clamp(n: i64) -> i64 { if n < 0 { 0 } else { n } }
+fn s(n: i64) -> i64 decreases n { if n <= 0 { n } else { s(n - 1) + n } }
+fn pos(n: N) -> Bool { match n { zero => false, succ(m) => true } }
+fn Odd(n: N) -> Type { match n { zero => Eq(Bool, false, true), succ(m) => match m { zero => Unit, succ(k) => Odd(k) } } }
+fn P(n: i64) -> Type decreases n { if n <= 0 { Eq(Bool, false, true) } else { if n == 1 { Unit } else { P(n - 1) } } }
+axiom Held : i64 -> Type;
+type Hold { hold(n: i64, ghost ok: Held(n)) }
+type Two(T: Type) { two(a: T, b: T) }
+type Never { more(x: Never) }
+type Nor { more(x: Two(Nor), n: i64) }
+";
+        for scope in ["ref b: Bytes(n)", "ref b: Array(i64, n)", "ghost b: I32s(n)", "ghost T: Type, ref b: Array(T, n)"] {
+            let all = check(&format!("{HEAD}fn f(ghost n: i64, {scope}) -> Eq(i64, s(clamp(n)) + n * n, s(n) + n * n) {{ auto }}"));
+            assert!(all.iter().all(|r| r.1.is_ok()), "{scope}: {all:?}");
+        }
+        for (scope, goal) in [
+            ("n: N, ghost h: Odd(n)", "Eq(Bool, pos(n), true)"),
+            ("n: i64, ghost h: P(n)", "0 < s(n)"),
+            ("ghost n: i64, ghost h: Held(n)", "0 < s(n)"),
+            ("ghost n: i64, h: Hold", "0 < s(n)"),
+            ("n: i64, ghost h: (i: i64) -> Bytes(i)", "0 < s(n)"),
+            ("n: i64, x: Never", "0 < s(n)"),
+            ("n: i64, x: Nor", "0 < s(n)"),
+        ] {
+            let said = notes(&format!("{HEAD}fn f({scope}) -> {goal} {{ auto }}")).join("\n");
+            assert!(!said.contains("the goal is false when n = "), "{scope}\n{said}");
+        }
+        // These have values, so that the goal is false for some.
+        for (scope, values) in [
+            ("ghost n: i64, ref b: Bytes(n)", "n = 5"),
+            ("n: i64, x: N, y: Two(Two(i64))", "n = 5"),
+            ("n: i64, ghost T: Type, x: T, y: Two(T), f: (x: T) -> T", "n = 5"),
+            ("n: i64, x: Str, f: (i: i64) -> N", "n = 5"),
+        ] {
+            let said = notes(&format!("{HEAD}fn f({scope}) -> s(n) < 5 {{ auto }}")).join("\n");
+            assert!(said.contains(&format!("the goal is false when {values}")), "{scope}\n{said}");
+        }
+    });
+}
+
+/// Where several functions could be named, a message names the same one in every run.
+#[test]
+fn a_message_is_the_same_in_every_run() {
+    vow_kernel::with_big_stack(|| {
+        let funs: String =
+            (0..6).map(|i| format!("fn g{i}(l: L) -> i64 {{ match l {{ nil => {i}, cons(h, t) => g{i}(t) * 2 }} }}\n")).collect();
+        let text = format!(
+            "{LISTS}{funs}fn f(ghost p: L -> L, l: L) -> g0(p(l)) + g1(p(l)) + g2(p(l)) + g3(p(l)) < g4(p(l)) + g5(p(l)) {{ auto }}"
+        );
+        let first = notes(&text);
+        assert!(first.iter().any(|n| n.contains("knows no more about `g0`")), "{first:?}");
+        assert!((0..8).all(|_| notes(&text) == first));
+    });
+}
+
+/// What was found for a goal about one instance says nothing about the same goal for another one, in the same declaration too. The
+/// functions of an instance that is not known have no values.
+#[test]
+fn values_are_those_of_the_instance() {
+    vow_kernel::with_big_stack(|| {
+        const HEAD: &str = "interface R(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law le_refl(a: T) -> le(a, a); }
+type Up { up(v: i64) }
+type Down { down(v: i64) }
+instance R(Up) { fn le(a, b) { a.v <= b.v } }
+instance R(Down) { fn le(a, b) { b.v <= a.v } }
+fn count(ghost T: Type, a: T, b: T, l: L) -> i64 where T: R { match l { nil => 0, cons(h, t) => count(a, b, t) + (if R.le(a, b) { 1 } else { 0 }) } }
+fn length(l: L) -> i64 { match l { nil => 0, cons(h, t) => length(t) + 1 } }
+fn count_up(ghost l: L) -> Eq(i64, count(Up.up(1), Up.up(2), l), length(l)) { auto }
+fn count_down(ghost l: L) -> Eq(i64, count(Down.down(1), Down.down(2), l), 0) { auto }
+";
+        let (up, down) = ("Eq(i64, count(Up.up(1), Up.up(2), l), length(l))", "Eq(i64, count(Down.down(1), Down.down(2), l), length(l))");
+        let same = "fn same(ghost T: Type, a: T, l: L) -> Eq(i64, count(a, a, l), length(l)) where T: R { auto }";
+        let all = check(&format!("{LISTS}{HEAD}{same}"));
+        assert!(all.iter().all(|r| r.1.is_ok()), "{all:?}");
+        for (first, second) in [(up, down), (down, up)] {
+            let said = notes(&format!("{LISTS}{HEAD}fn f(l: L) -> i64 {{ ghost let a: {first} = auto; ghost let b: {second} = auto; 0 }}"));
+            assert!(said.iter().any(|n| n.starts_with("goal: Eq(i64, count(Down, ")), "{said:?}");
+            let is_false = |n: &String| n.starts_with("the goal is false") && n.ends_with(" when l = L.cons(0, L.nil)");
+            assert!(said.iter().any(is_false), "{said:?}");
+        }
+        for goal in ["Eq(i64, count(a, a, l), 0)", "Eq(i64, count(a, b, l), length(l))"] {
+            let said = notes(&format!("{LISTS}{HEAD}fn f(ghost T: Type, a: T, b: T, l: L) -> {goal} where T: R {{ auto }}")).join("\n");
+            assert!(said.contains("left to prove") && !said.contains("the goal is false when"), "{goal}\n{said}");
+        }
+    });
+}
+
+/// What is found out before a search takes no steps of the declaration, however much is in scope.
+#[test]
+fn a_large_scope_costs_no_proof() {
+    vow_kernel::with_big_stack(|| {
+        let types: String = (1..28).map(|i| format!("type R{i} {{ r{i}(a: R{}, b: R{}) }}\n", i - 1, i - 1)).collect();
+        let scope: String = (0..150).map(|i| format!(", ghost x{i}: R27")).collect();
+        let goals = "  ghost let _: Eq(L, same(a), a) = auto;\n".repeat(200);
+        let all = check(&format!(
+            "type L {{ nil, cons(h: i64, t: L) }}
+fn same(a: L) -> L {{ match a {{ nil => L.nil, cons(h, t) => L.cons(h, t) }} }}
+type R0 {{ r0(a: i64, b: i64) }}
+{types}fn f(a: L{scope}) -> i64 {{
+{goals}  0
+}}"
+        ));
+        assert!(all.iter().all(|r| r.1.is_ok()), "{:?}", all.iter().find(|r| r.1.is_err()));
+    });
+}
+
+/// A goal with a condition does not follow from a search for it: the lemma without the condition can have a proof that it has not.
+#[test]
+fn a_condition_hides_no_lemma() {
+    vow_kernel::with_big_stack(|| {
+        let goal = "fn f(a: L) -> Eq(L, app(a, L.nil), a) where 0 < len(a) { auto }";
+        let said = notes(&format!("{LISTS}{goal}")).join("\n");
+        let lemma = "fn app_is(ghost a: L) -> Eq(L, app(a, L.nil), a) { auto }";
+        assert!(said.contains("which `auto` proves and then uses here") && said.contains(lemma), "{said}");
+        let all = check(&format!("{LISTS}{lemma}\n{goal}"));
+        assert!(all.iter().all(|r| r.1.is_ok()), "{all:?}");
+    });
+}

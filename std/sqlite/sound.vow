@@ -75,6 +75,9 @@ proc sqlite.audit_tree(
     let usable = sqlite.usable(db);
     let r = if !sqlite.is_tree(kind) || sqlite.is_table(kind) != table {
       sqlite.High.high(sqlite.note(a, $"page {n} is no page of its tree"), 0)
+    } else if count == 0 && (0 < depth || n != 1 && !sqlite.is_leaf(kind)) {
+      // Page 1 alone may have one page below it and no cell. An empty root is a leaf.
+      sqlite.High.high(sqlite.note(a, $"page {n} is empty"), 0)
     } else if usable < top + sqlite.head_size(kind) + 2 * count {
       sqlite.High.high(sqlite.note(a, $"page {n} has more cells than fit"), 0)
     } else {

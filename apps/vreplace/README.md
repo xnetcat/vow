@@ -31,16 +31,16 @@ and `$$` is a dollar. A replacement with a group that the expression does not ha
 
 The new contents of all files are written beside them first, and only then take their places, each in one step. So:
 
-- If it is interrupted or the disk is full, each file has its old content or its new one. A file `.vreplaceXXXXXX` can be left beside it.
+- If it is interrupted or the disk is full, each file has its old content or its new one, but for one that has to be written over (below), which can be cut off, with its whole new content beside it. A file `.vreplaceXXXXXX` can be left beside it.
 - If the machine itself stops, by a loss of power, what was written last may not be on the disk yet. The system can then have the new name of a file without its
   content, as after `sed -i`. With `--sync`, vreplace waits until each new content is on the disk before any file takes its place, and each file has its old content or
   its new one then, too.
 - A file that somebody changed after it was read stays as it is, and the status is 1. Between the last look and the new name there is a moment in which a change would be
   lost.
-- The new file gets the permissions, the owner and the group of the old one. If the system does not let you give a file to its owner, the new file is yours, without setuid
-  and setgid. Access lists and extended attributes are not kept, as with `sed -i`.
+- The new file gets the permissions, the owner, the group, the access list and the extended attributes of the old one. Where it cannot have them, for example because the file belongs
+  to somebody else, the old file is written over, or stays as it is with the status 1 ([more](../README.md#files-that-a-tool-writes-again)).
 - What a link leads to is changed, and the link stays. If its directory takes no new file, the file is written over, with the new content on the disk beside the link until that is done.
-- A file with several names becomes a new file under the name that vreplace was given, or that it found. Under the other names the old one stays, as with `sed -i`.
+- A file with several names becomes a new file under the name that vreplace was given, or that it found. Under the other names the old one stays, as with `sed -i`; if it is written over, they have the new content, too.
 - A file whose content would be the same is not touched.
 
 What is different from `sd`:
@@ -52,7 +52,7 @@ What is different from `sd`:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 4 vreplace` prints these tables: medians of three runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 4 vreplace` prints these tables: medians of three runs on a virtual machine with much other work on it, so the
 instructions say more than the times. In place, vreplace writes all new contents before the first file gets one; with `--sync` it also waits for the disk at each file, which `sed -i` and `perl -i` do not.
 A pause of the disk shows in these times.
 

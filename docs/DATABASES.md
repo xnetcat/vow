@@ -9,7 +9,7 @@
 | `std/redis.vow` | Redis |
 | `std/kv.vow` | keys and values in one file, without SQL |
 
-`std/sqlite.vow` and `std/kv.vow` need locks of files. A program for Windows that reaches them does not build yet (`E3900`), and in WebAssembly they give `io.unsupported()`.
+`std/sqlite.vow` and `std/kv.vow` need locks of files. In WebAssembly they give `io.unsupported()`.
 
 All of them are written in Vow; no library of C is loaded. `vow guide sqlite` lists the functions of a module with their types. `std/disk.vow` and `std/peer.vow` are parts that several of them use. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module is tested against is in `crates/cli/tests/db.rs`.
@@ -50,7 +50,7 @@ proc main() -> i64 {
 ```
 
 A value is a `sql.Value`: `null`, `int`, `real`, `text` or `blob`. Values are parameters, `?` or `?1`, and never become part of the text of a
-query. A name that a program chooses, such as that of a table, goes through `sql.quoted`.
+query. A name that a program chooses, such as that of a table, goes through `sql.quoted`. One with a zero byte in it stays as it is, and both databases refuse the query.
 
 A type is a row when it has `T.columns`, `T.to_row` and `T.of_row`. `derive (row)` makes them ([`LIBRARY.md`](LIBRARY.md#stdrowvow)), and the first lines of `std/sql.vow` describe them for those who write them by hand. The columns of a query are found by their names,
 in any order. A missing column, a value of another type and an unexpected `null` are errors with the name of the column.
@@ -225,6 +225,8 @@ it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` 
 - whether the database has these tables. Make them from the same text, with `sql.script` or a step of `sql.migrate`;
 - whether rows keep to `check`, unique columns and foreign keys, whether a sum goes over 64 bits, and whether a text is a date or a uuid in PostgreSQL. These stay errors when the program runs;
 - in a schema for SQLite, the type of a default in brackets that is neither a literal nor one call of a known function: `default (1 + 2)`, `default (strftime('%s', 'now'))` and a function that the check does not know, such as `randomblob`, are taken for values of the column's type. `default ('bad')` at an `integer` column is seen: the column can hold every type then;
+- in SQLite, `null` out of numbers that are not: `9e999 - 9e999` and `0 * 9e999` are null there, and so is `w - w` when `w` is infinite. The check takes a difference, a sum and a product of `not null` columns for `not null`.
+  If a column can hold an infinite number, `coalesce(w - v, 0.0)` or a `check` on the column helps; otherwise the program gets the error `NOT NULL constraint failed` or a `mismatch` when it runs;
 - in PostgreSQL, whether a type with a name of your own is an array: `||` between it and a text is accepted;
 - what other programs wrote into a table of SQLite that is not `strict`: such a column takes values of any type. `sql.read_int` gives an error for a text in an `integer` column (`n: a whole number is expected and a text is there`).
 
@@ -247,19 +249,21 @@ schema for each group of tables that queries join, and put many queries into fun
 The files are those of SQLite 3, in both directions, with a rollback journal or a write-ahead log. SQL has joins, subqueries, common table expressions, `union`, groups,
 `returning`, `on conflict`, foreign keys, `check`, views, `alter table`, savepoints, and indexes on expressions or on some of the rows.
 
-- **Not supported**, each with an error that says so: triggers, window functions, `right join`, tables `without rowid`, virtual tables such as full text search, and
-  text in UTF-16.
+- **Not supported**, each with an error that says so: triggers, window functions, `right join` and `full join`, tables `without rowid`, virtual tables such as full text search, temporary tables, columns that are
+  worked out from others (`generated always as`), `on conflict` at a column or a key of `create table` (say it in the statement), JSON, `vacuum`, `reindex`, `analyze`, `explain`, `attach`, files with `auto_vacuum`, which
+  can only be read, and text in UTF-16.
+- **Limits** are those of the C library: 1,000,000,000 bytes in a value, 1000 operators in each other (`a or b or c` has two), 64 tables in a join, 500 selects joined by `union` and its like, and 2000 columns in a table, a key, an index or a result. Brackets and subqueries can stand in each other about 50 times.
+- **Time zones.** `localtime` and `utc` use the zone that the variable `TZ` or the file `/etc/localtime` names. When that cannot be read it is an error, where the C library takes UTC. Windows has no such file: set `TZ` to a rule there, such as `CET-1CEST,M3.5.0,M10.5.0/3`. An index or a `check` cannot use them.
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
   others can read until the commit.
-  A subquery in `update` sees the table as it was before the statement, where the C library shows it rows that are changed already. When several rows of
-  `update .. from` match, SQLite does not say which one counts, and it can be another one here.
+  When several rows of `update .. from` match, SQLite does not say which one counts, and it can be another one here.
 - **Other results:** the last digits of a sum of real numbers; `sum` is an error when the whole numbers go over 64 bits, also when a real one follows; `1 or abs(-9223372036854775808)` is 1 and
-  no error; dates before the year 0 are null; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8; `printf('%.0f', 1.6)` is 2 (1 in
+  no error; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8, and on blobs where the C library was built to leave these out, as in Debian and Ubuntu; `printf('%.0f', 1.6)` is 2 (1 in
   SQLite 3.45.1), and digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which of `1` and `1.0`
   or `a` and `A` stands for a group. `insert or fail` and `insert or rollback` are errors, and so is a function that this module
-  does not have, such as `degrees`.
+  does not have, such as `degrees` and `timediff`.
 - **Errors of SQLite 3.45.1 that are not here:** `1 in (select a from t)` is null when `t` has a null and no 1, also with an index on `a desc` (0 there), and `pragma integrity_check` does not
-  complain about a `not null` column with a default that `alter table` added. `insert or replace` into a table that refers to itself does not accept a row whose partner is missing, and a statement
+  complain about a `not null` column with a default that `alter table` added. `insert or replace` and `update or replace` in a table that refers to itself do not accept a row whose partner is missing, and a statement
   that failed because of two foreign keys, one of them deferred, does not make a later `commit` fail.
 - **Deferred foreign keys** (`deferrable initially deferred`) are checked when the transaction commits. While a row still misses its partner, `create`, `drop` and `alter table` are refused.
 - **A table that this module cannot read, or cannot change** because it has a trigger or an index with an unknown function: a row that such a table refers to cannot be deleted, nor get another
@@ -268,7 +272,8 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
   rule, too. SQLite 3.45.1 finds others then: a text `2.0` that refers to the number 2 makes `on delete cascade` an error, and with a number in a column without a type that refers to a text the row stays without its partner.
 - **Several processes.** They can use one file, also together with programs that use the C library. One writes at a time. In the mode `wal` readers wait for each other too, because
   the shared memory of SQLite is not used. `pragma busy_timeout = 5000` says how many milliseconds to wait. For the same reason a program with the C library that has a file in the mode
-  `wal` open keeps this module out, for reading too: the answer is `busy` until it closes the file. With a rollback journal both take turns.
+  `wal` open keeps this module out, for reading too: the answer is `busy` until it closes the file. With a rollback journal both take turns,
+  also when that program leaves its journal there (`truncate` and `persist`).
 - **Files beside the database** (`-journal`, `-wal`) have the mode of the database, whatever the umask of the process is. When root writes a database of another user, they belong to root, where the C library gives them to
   that user. A symbolic link is followed first, so they stand beside the
   file that it leads to.

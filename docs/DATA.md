@@ -1,7 +1,7 @@
 # Dates, languages, formats, numbers and search
 
 Modules for data that comes from outside or goes there. [`LIBRARY.md`](LIBRARY.md) has the containers, plain text and the other modules. The examples are checked by
-`crates/cli/tests/guide.rs`; what each module is tested against stands in its first lines.
+`crates/cli/tests/guide.rs`; what each module is tested against stands in its first lines. Times on this page were measured on 25 December 2026 unless it says otherwise.
 
 ## 1. Dates
 

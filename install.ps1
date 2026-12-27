@@ -7,7 +7,7 @@
 # administrator. The sums come from the same place as the archive: they catch a broken download,
 # not a release that someone has tampered with.
 #
-#   $env:VOW_VERSION      a tag such as v0.2.0 (default: the latest release)
+#   $env:VOW_VERSION      a tag such as v0.2.1 (default: the latest release)
 #   $env:VOW_INSTALL_DIR  where to put `vow.exe`
 #   $env:VOW_BASE_URL     where the two files are, instead of the release on GitHub
 #   $env:VOW_KEEP_PATH    set to 1, PATH stays as it is
@@ -115,18 +115,31 @@ function Install-Vow {
     }
     # A program that is running can be renamed but not replaced; the next install removes it.
     Get-ChildItem -LiteralPath $dir -Filter '.vow-*.old' -Force | Remove-Item -Force -ErrorAction SilentlyContinue
+    # The new program was running a moment ago, and Windows or a virus scanner can still have it open.
+    $move = {
+      param($from, $into)
+      for ($i = 0; $true; $i++) {
+        try {
+          [IO.File]::Move($from, $into)
+          return
+        } catch {
+          if ($i -ge 50) { throw }
+        }
+        Start-Sleep -Milliseconds 100
+      }
+    }
     $put = {
       param($name)
       $to = Join-Path $dir $name
       $old = $null
       if (Test-Path -LiteralPath $to) {
         $old = Join-Path $dir ('.vow-' + [Guid]::NewGuid().ToString('N') + '.old')
-        [IO.File]::Move($to, $old)
+        & $move $to $old
       }
       try {
-        [IO.File]::Move((Join-Path $staged $name), $to)
+        & $move (Join-Path $staged $name) $to
       } catch {
-        if ($old) { [IO.File]::Move($old, $to) }
+        if ($old) { & $move $old $to }
         throw
       }
       if ($old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }

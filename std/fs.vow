@@ -85,6 +85,34 @@ builtin proc fs.set_mode_once(ref h: io.Handle, mode: i64) -> io.Done;
 // `fchown(h, uid, gid)`
 builtin proc fs.set_owner_once(ref h: io.Handle, uid: i64, gid: i64) -> io.Done;
 
+// `fgetxattr(h, name, b, len)`: the value of an extended attribute. Safe: the
+// first `len` bytes of `b` exist, and the name ends as in `fs.open_once`.
+builtin proc fs.attribute_once(
+  ghost n: i64, ref h: io.Handle, ref name: Str, b: Bytes(n), len: i64, ghost last: i64
+) -> io.Read(n, len)
+  where 0 <= len, len <= n, lo: 0 <= last, hi: last < Str.len(name),
+    Str.byte(name, last, lo, hi) == 0;
+
+// `fsetxattr(h, name, value, len, 0)`. Safe: the first `len` bytes of `value` exist, and the name ends as in `fs.open_once`.
+builtin proc fs.set_attribute_once(
+  ref h: io.Handle, ref name: Str, ref value: Str, len: i64, ghost last: i64
+) -> io.Done
+  where 0 <= len, len <= Str.len(value), lo: 0 <= last, hi: last < Str.len(name),
+    Str.byte(name, last, lo, hi) == 0;
+
+// `flistxattr(h, b, len)`: the names of the extended attributes, each with a zero byte behind it. Safe: the first `len` bytes of `b` exist.
+builtin proc fs.attributes_once(
+  ghost n: i64, ref h: io.Handle, b: Bytes(n), len: i64
+) -> io.Read(n, len)
+  where 0 <= len, len <= n;
+
+// `fremovexattr(h, name)`. Safe: the name ends as in `fs.open_once`.
+builtin proc fs.remove_attribute_once(ref h: io.Handle, ref name: Str, ghost last: i64) -> io.Done
+  where lo: 0 <= last, hi: last < Str.len(name), Str.byte(name, last, lo, hi) == 0;
+
+// The second file gets the access list of the first. The error 38 on Linux, where that is an extended attribute.
+builtin proc fs.copy_access_once(ref from: io.Handle, ref to: io.Handle) -> io.Done;
+
 builtin proc fs.rename_once(
   ref from: Str, ref to: Str, ghost flast: i64, ghost flo: 0 <= flast,
   ghost fhi: flast < Str.len(from), ghost fzero: Str.byte(from, flast, flo, fhi) == 0,
@@ -440,7 +468,11 @@ fn fs.lock_bytes(kind: fs.Lock, first: i64, count: i64) -> Bytes(32) {
 //
 // The lock belongs to the open file, also between two files that one program has opened, and ends when that is closed. Programs
 // only keep to it when they ask, too. It works with the locks of `fcntl` that other programs take, such as SQLite.
-// `io.unsupported()` in WebAssembly, as Node has no locks. A program for Windows that reaches this does not build (`E3900`).
+// `io.unsupported()` in WebAssembly, as Node has no locks.
+//
+// On Windows it works with the locks of `LockFileEx`, also those of SQLite, and three things differ. Others get an error when they read bytes that have a
+// `write` lock, or write bytes that have any. A part of a `write` lock cannot be given back or become `read`: `io.unsupported()`, and nothing changes. A `read`
+// lock is given back for a moment while it becomes `write`; if somebody else takes the bytes just then the error is 37, and the `read` lock is lost, too.
 proc fs.lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Done {
   let b = fs.lock_bytes(kind, first, count);
   let r = loop () -> io.Done {
@@ -458,7 +490,8 @@ proc fs.lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Done
   r
 }
 
-// 1 when another open file has a lock that `fs.lock` with the same arguments would fail for, else 0. It takes no lock.
+// 1 when another open file has a lock that `fs.lock` with the same arguments would fail for, else 0. It takes no lock, but on Windows for a moment, in which
+// others do not get it. There it cannot say whether others have a `read` lock where this file has one: `io.unsupported()`.
 proc fs.find_lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Value {
   loop () -> io.Value {
     match fs.find_lock_once(h, fs.lock_bytes(kind, first, count)) {
@@ -576,6 +609,18 @@ proc fs.current_dir() -> io.Text {
   }
 }
 
+// Whether paths from the root on begin with a disk or a machine here, as `fs.current_dir` says: on Windows.
+proc fs.has_disks() -> Bool {
+  match fs.current_dir() {
+    ok(dir) => {
+      let has = 0 < fs.disk_end(dir);
+      Str.drop(dir);
+      has
+    },
+    error(code) => false,
+  }
+}
+
 // Where a symbolic link leads, as it is written in the link. `io.invalid()` for what is no link, and for nothing else but a path with a byte 0. On
 // Windows a link may lead to a disk by its number; the path is then the one by which the system calls that place, or the error is 95.
 proc fs.read_link(ref path: Str) -> io.Text {
@@ -613,17 +658,38 @@ fn fs.turned(ref p: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(p
   }
 }
 
-// `p` as Windows reads it: `\` separates names, too, `\\?\` in front says nothing, and `a/..` is nothing, whatever `a` is.
-fn fs.for_windows(p: Str) -> Str {
+// `p`, which Windows wrote, with `/` between the names and without a `\\?\` in front that says nothing. `\\server` keeps its two.
+fn fs.with_slashes(p: Str) -> Str {
   let q = if text.starts_with(p, "\\\\") { fs.turned(p, 2, "\\\\") } else { fs.turned(p, 0, "") };
   let _ = Str.drop(p);
   let n = Str.len(q);
-  let r = if text.starts_with(q, "\\\\?/UNC/") {
-    text.append_range("\\\\", q, 8, n)
+  if text.starts_with(q, "\\\\?/UNC/") {
+    let r = text.append_range("\\\\", q, 8, n);
+    let _ = Str.drop(q);
+    r
+  } else if text.starts_with(q, "\\\\?/") {
+    let r = text.slice(q, 4, n);
+    // Before anything but a disk it says where to look.
+    if path.has_disk(r) {
+      let _ = Str.drop(q);
+      r
+    } else {
+      let _ = Str.drop(r);
+      q
+    }
   } else {
-    text.slice(q, if text.starts_with(q, "\\\\?/") { 4 } else { 0 }, n)
-  };
-  let _ = Str.drop(q);
+    q
+  }
+}
+
+// A path that did not come from this library, such as an argument or a variable, as the library writes paths. On Windows `src\a` is `src/a`, `\\?\C:\a` is
+// `C:/a` and `\\server\share\a` is `\\server/share/a`, so that `std/path.vow` finds the names in it. Elsewhere it is `p`, since a `\` is a character of a name.
+// `fs.open` and all others take both forms.
+proc fs.from_system(p: Str) -> Str { if fs.has_disks() { fs.with_slashes(p) } else { p } }
+
+// `p` as Windows reads it: `a/..` is nothing, whatever `a` is.
+fn fs.for_windows(p: Str) -> Str {
+  let r = fs.with_slashes(p);
   let end = fs.disk_end(r);
   let names = text.slice(r, end, Str.len(r));
   let clean = path.normal(names);
@@ -894,4 +960,101 @@ service fs.Files {
   rename(ref from: Str, ref to: Str) -> io.Done = fs.rename,
   list(ref path: Str) -> fs.Names = fs.list,
   sync(ref path: Str) -> io.Done = fs.sync_path,
+}
+
+// ----- Extended attributes and access lists -----
+
+// The names of the extended attributes of an open file, such as `user.note` and `security.selinux`. The error 95 where the file system
+// has none, and 38 where the program cannot ask, as in WebAssembly.
+proc fs.attributes(ref h: io.Handle) -> fs.Names {
+  // Linux gives no more than that.
+  match fs.attributes_once(h, Bytes.new(65536, 0), 65536) {
+    error(b, code) => {
+      Bytes.drop(b);
+      fs.Names.error(code)
+    },
+    ok(b, count) => {
+      let s = text.append_bytes("", 65536, b, 0, count);
+      Bytes.drop(b);
+      let r = loop (at: i64 = 0, names: text.List = text.List.nil) -> text.List {
+        match text.find_byte(s, 0, at) {
+          some(end) => continue(end + 1, text.List.cons(text.slice(s, at, end), names)),
+          none => break(names),
+        }
+      };
+      Str.drop(s);
+      fs.Names.ok(text.reverse(r))
+    },
+  }
+}
+
+// The error for an extended attribute that is not there.
+fn fs.no_attribute() -> i64 { 61 }
+
+// The value of an extended attribute. `fs.no_attribute()` when the file has none of this name, and `io.invalid()` for a name with a zero byte.
+proc fs.attribute(ref h: io.Handle, ref name: Str) -> io.Text {
+  let ok(p, last, _, _) = fs.path(name) else { bad => io.Text.error(io.invalid()) };
+  let r = match fs.attribute_once(65536, h, p, Bytes.new(65536, 0), 65536, last) {
+    error(b, code) => {
+      Bytes.drop(b);
+      io.Text.error(code)
+    },
+    ok(b, count) => {
+      let s = text.append_bytes("", 65536, b, 0, count);
+      Bytes.drop(b);
+      io.Text.ok(s)
+    },
+  };
+  Str.drop(p);
+  r
+}
+
+// Gives an open file an extended attribute, in place of one with this name.
+proc fs.set_attribute(ref h: io.Handle, ref name: Str, ref value: Str) -> io.Done {
+  let ok(p, last, _, _) = fs.path(name) else { bad => io.Done.error(io.invalid()) };
+  let r = fs.set_attribute_once(h, p, value, Str.len(value), last);
+  Str.drop(p);
+  r
+}
+
+// Takes an extended attribute away. `fs.no_attribute()` when there is none of this name.
+proc fs.remove_attribute(ref h: io.Handle, ref name: Str) -> io.Done {
+  let ok(p, last, _, _) = fs.path(name) else { bad => io.Done.error(io.invalid()) };
+  let r = fs.remove_attribute_once(h, p, last);
+  Str.drop(p);
+  r
+}
+
+// The list of access rights of `from` becomes that of `to`: who else than the owner, the group and the others may do what. It is the ACL of
+// POSIX on Linux, that of macOS, and the DACL on Windows. If `from` has none, `to` has none afterwards, also not one from its directory.
+// Both are files: on Windows a directory is the error `io.invalid()`.
+// `fs.set_owner` comes before it and `fs.set_mode` after it. On Linux the list has the permissions, too, and the bits of the group in a mode are
+// then the most that anybody in the list may do: with the mode alone of such a file, the group could get more than it had.
+proc fs.copy_access(ref from: io.Handle, ref to: io.Handle) -> io.Done {
+  match fs.copy_access_once(from, to) {
+    ok => io.Done.ok,
+    error(code) => if code != io.unsupported() {
+      io.Done.error(code)
+    } else {
+      match fs.attribute(from, "system.posix_acl_access") {
+        ok(list) => {
+          let r = fs.set_attribute(to, "system.posix_acl_access", list);
+          Str.drop(list);
+          r
+        },
+        error(code) => if code != fs.no_attribute() && code != 95 {
+          io.Done.error(code)
+        } else {
+          match fs.remove_attribute(to, "system.posix_acl_access") {
+            ok => io.Done.ok,
+            error(code) => if code == fs.no_attribute() || code == 95 {
+              io.Done.ok
+            } else {
+              io.Done.error(code)
+            },
+          }
+        },
+      }
+    },
+  }
 }

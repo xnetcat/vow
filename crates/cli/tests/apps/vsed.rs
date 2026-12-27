@@ -153,3 +153,44 @@ fn vsed_changes_files_and_loses_none() {
         assert_eq!(out.status.code(), Some(4));
     }
 }
+
+/// A suffix that gives the name of the file itself: there is no copy, and the file is changed.
+#[test]
+#[cfg(unix)]
+fn a_copy_under_the_name_of_the_file() {
+    let (top, files) = place("vsed_own_name");
+    let exe = top.path("vsed");
+    build("vsed", &exe, &[]);
+    let read = |name: &str| std::fs::read_to_string(files.join(name)).expect("a file");
+    let is_link = |name: &str| files.join(name).symlink_metadata().expect("a file").is_symlink();
+    let sorted = || {
+        let entries = std::fs::read_dir(&files).expect("a directory");
+        let mut names: Vec<String> = entries.map(|e| e.expect("an entry").file_name().into_string().expect("text")).collect();
+        names.sort();
+        names
+    };
+    let work: [(&[&str], [&str; 3], bool); 9] = [
+        // `f`, `f2`, which is another name of `f`, and whether `fl` still is one to `f`.
+        (&["-i*", "s/x/y/", "f"], ["y\n", "x\n", "y\n"], true),
+        (&["-i./*", "s/x/y/", "f"], ["y\n", "x\n", "y\n"], true),
+        (&["-i*", "s/x/y/", "./f"], ["y\n", "x\n", "y\n"], true),
+        (&["-i*", "s/x/y/", "fl"], ["x\n", "x\n", "y\n"], false),
+        (&["-i./*", "s/x/y/", "fl"], ["x\n", "x\n", "y\n"], false),
+        (&["--follow-symlinks", "-i*", "s/x/y/", "fl"], ["y\n", "x\n", "y\n"], true),
+        (&["--follow-symlinks", "-i./*", "s/x/y/", "fl"], ["y\n", "x\n", "y\n"], true),
+        // Another name of the same file is no such name.
+        (&["-i2", "s/x/y/", "f"], ["y\n", "x\n", "y\n"], true),
+        (&["-il", "s/x/y/", "f"], ["y\n", "x\n", "x\n"], false),
+    ];
+    for (args, want, linked) in work {
+        for name in sorted() {
+            std::fs::remove_file(files.join(name)).expect("a file");
+        }
+        std::fs::write(files.join("f"), "x\n").expect("a file");
+        std::fs::hard_link(files.join("f"), files.join("f2")).expect("a name");
+        std::os::unix::fs::symlink("f", files.join("fl")).expect("a link");
+        assert_eq!(say(&mut Command::new(&exe), args, b"", &files), (String::new(), String::new(), Some(0)), "{args:?}");
+        assert_eq!(([read("f"), read("f2"), read("fl")], is_link("fl")), (want.map(String::from), linked), "{args:?}");
+        assert_eq!(sorted(), ["f", "f2", "fl"], "{args:?}");
+    }
+}

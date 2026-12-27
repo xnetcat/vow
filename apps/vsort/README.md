@@ -18,6 +18,7 @@ What is different from `sort`:
 - The order is always that of the bytes, as `sort` has it with `LC_ALL=C`. `-M` knows the English names of the months.
 - `-g` reads numbers as an `f64`. GNU sort has 80 bits on x86-64: it tells numbers apart that differ after the 16th digit, and `1e310` from `inf`. Hexadecimal numbers
   are 0 here.
+- With `-o` and an input of the same name, both have to be the same file still when the input is opened; otherwise that is an error.
 - `-m` sorts the files, although they are in order already.
 - `-R`, `--files0-from`, `--parallel`, `--batch-size`, `--compress-program`, `--debug`, `--sort=WORD` and `--check=WORD` are missing.
 - Errors are said in other words, on the standard error.
@@ -27,7 +28,7 @@ numbers of `-g` above.
 
 ## Speed
 
-The files are made by `bench.py`; `python3 apps/bench.py --size 50 vsort` prints this table: medians of 5 runs on 8 threads of a virtual machine that was busy with
+Measured on 26 December 2026. The files are made by `bench.py`; `python3 apps/bench.py --size 50 vsort` prints this table: medians of 5 runs on 8 threads of a virtual machine that was busy with
 other work, about 30 programs at a time. `sort` runs with `LC_ALL=C`. `sort` was faster in six of the seven rows, because of the column "kernel", which is what the
 system did for the program: `vsort` asks for memory in pages of 2 MB, and the memory of this machine was so scattered that the system searched for them in vain.
 

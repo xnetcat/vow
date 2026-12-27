@@ -1,8 +1,8 @@
 # vawk
 
 `vawk [OPTION]... 'PROGRAM' [FILE | NAME=VALUE]...` runs programs in the language of POSIX awk and prints what gawk 5.2 prints: patterns and ranges,
-fields and records with their variables, arrays, functions of your own, `printf`, `getline`, files by name, and of gawk `nextfile`, `gensub`, `systime`,
-`length(array)`, `**` and regular expressions as `RS`. The options are `-F -v -f -b`.
+fields and records with their variables, arrays, functions of your own, `printf`, `getline`, files by name, and of gawk `nextfile`, `gensub`, `systime`, `strtonum`,
+`and`, `or`, `xor`, `lshift`, `rshift`, `compl`, `length(array)`, `**` and regular expressions as `RS`. The options are `-F -v -f -b`.
 
 ```sh
 vawk '{ n[$1] += $2 } END { for (k in n) print k, n[k] }' sales
@@ -24,6 +24,7 @@ What is different from gawk:
 - Commands are refused (`system`, `print | "sort"`, `"date" | getline`): a program in Vow cannot start another one.
 - `for (k in a)` goes through the keys in the order in which they were put in. gawk has an order of its own.
 - `rand` gives other numbers than gawk; the same ones each time without `srand`, as there.
+- `NF` is a whole number: after `NF = "2x"` it is 2, and in gawk the text.
 - Missing of gawk: `switch`, `BEGINFILE` and `ENDFILE`, `FPAT`, `FIELDWIDTHS`, `IGNORECASE`, `RT`, `@include`, `asort`, `strftime`, arrays in arrays, `|&` and `/inet`.
 - A pattern that can match nothing does not split a character: `gsub(/x*/, "-")` counts two places in `é`, where gawk counts three.
 - What waits to be written goes out before the program waits for its input, so `tail -f log | vawk ..` shows each line at once.
@@ -35,7 +36,7 @@ What is different from gawk:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 25 vawk` prints this table: medians of three runs on a virtual machine with other work on it, so the instructions
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 25 vawk` prints this table: medians of three runs on a virtual machine with other work on it, so the instructions
 say more than the times. mawk counts bytes where vawk and gawk count characters.
 
 ### A file of 20 MB with 500,000 lines

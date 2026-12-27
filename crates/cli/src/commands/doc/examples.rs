@@ -3,17 +3,21 @@
 //!
 //! An example is checked in a file of its own beside the module, which it imports. It is not written: only the checker gets it. Its lines are those that
 //! it has in the module, so that a diagnostic shows the place there.
+//!
+//! Whoever makes the pages of a project need not know what its comments do. So an example is run only if it does nothing outside of its own
+//! process ([`why_not`]), or with `--run-examples`.
 
 use std::process::Stdio;
 
-use vow_core::{Diag, Span};
+use vow_core::{Diag, Name, Span};
 
 use super::Known;
 use crate::commands::test::{capture, scratch, spawn, verdict};
 use crate::commands::Failure;
+use crate::effects::{Effects, Kind, Kinds};
 use crate::files::write_file;
 use crate::load::{self, LIBRARY};
-use crate::{build, build_test, check_tests, codes, host, new_checker, Checked, Source, Target, FIRST_USER_FILE, NO_HOST};
+use crate::{axioms_used, build, build_test, check_tests, codes, host, new_checker, Checked, Source, Target, FIRST_USER_FILE, NO_HOST};
 
 const PASS: u8 = 100;
 const FAIL: u8 = 101;
@@ -21,8 +25,20 @@ const FAIL: u8 = 101;
 const TIME: u64 = 10;
 const MEMORY: u64 = 1 << 30;
 
+/// What an example can do and does nothing to anybody: what it prints is caught here, and its input is empty.
+const WITHIN: [Kind; 7] = [Kind::Output, Kind::Input, Kind::Arguments, Kind::Clock, Kind::Random, Kind::Threads, Kind::Wait];
+
+/// An example that was checked and not run.
+pub struct NotRun {
+    pub file: String,
+    pub line: usize,
+    /// What it reaches, as `vow.pkg` has it, or the axioms that it rests on.
+    pub why: Vec<String>,
+}
+
 pub struct Ran {
     pub count: usize,
+    pub not_run: Vec<NotRun>,
     pub wrong: Vec<(Checked, String, Vec<Diag>)>,
 }
 
@@ -107,9 +123,35 @@ fn back(d: &mut Diag, own: &str, text: &str) {
     }
 }
 
-pub fn run(all: &[Known], no_cache: bool) -> Result<Ran, Failure> {
-    let mut ran = Ran { count: 0, wrong: Vec::new() };
-    let mut dir = None;
+/// Where a program begins that is made of an example: a test, or the `main` of one with declarations, if it has one.
+fn entry(checked: &Checked, program: bool) -> Option<&'static str> {
+    let main = || checked.user_decls.iter().any(|d| &**d.name() == "main").then_some("main");
+    if program {
+        main()
+    } else {
+        Some("test.example")
+    }
+}
+
+/// Why the example that begins at `entry` is not run unless somebody asks for it: what it reaches outside of its process. An axiom of the
+/// project counts, too: with a false one a program can do what no declaration says.
+fn why_not(checked: &Checked, loaded: &load::Loaded, entry: &str) -> Vec<String> {
+    let env = checked.checker.env();
+    let effects = Effects::new(checked, loaded);
+    let reached = effects.reach(&[Name::from(entry)], &|_, _| false).kinds().without(Kinds::of(&WITHIN));
+    let mut why: Vec<String> = reached.iter().map(|k| k.word().to_string()).collect();
+    if let Some(d) = env.decl(entry) {
+        let (_, axioms) = axioms_used(env, std::slice::from_ref(d));
+        let written = |a: &String| env.decl(a).is_some_and(|d| !effects.is_library(d.span().file));
+        why.extend(axioms.into_iter().filter(written).map(|a| format!("the axiom `{a}`")));
+    }
+    why
+}
+
+/// Checks the examples and tries them. With `every`, those are run, too, that do something outside of their process.
+pub fn run(all: &[Known], no_cache: bool, every: bool) -> Result<Ran, Failure> {
+    let mut ran = Ran { count: 0, not_run: Vec::new(), wrong: Vec::new() };
+    let (mut dir, mut n) = (None, 0);
     for k in all {
         let text = &k.names.text;
         for e in examples(text) {
@@ -118,7 +160,7 @@ pub fn run(all: &[Known], no_cache: bool) -> Result<Ran, Failure> {
                 dir = Some(scratch()?);
             }
             let dir = dir.as_ref().map(|d| d.path()).unwrap_or(std::path::Path::new("."));
-            ran.count += 1;
+            n += 1;
             // Beside the module, so that relative imports mean the same.
             let base = k.shown.rsplit('/').next().unwrap_or(&k.shown);
             let (import, root) = match k.shown.strip_prefix(LIBRARY) {
@@ -144,7 +186,18 @@ pub fn run(all: &[Known], no_cache: bool) -> Result<Ran, Failure> {
                 Span::new(FIRST_USER_FILE, (start + lead).min(end) as u32, end as u32)
             };
             if diags.is_empty() {
-                diags = tried(&checked, target, program, &e, dir, ran.count, at)?;
+                let entry = entry(&checked, program);
+                let why = entry.filter(|_| !every).map(|e| why_not(&checked, &loaded, e)).unwrap_or_default();
+                if why.is_empty() {
+                    ran.count += 1;
+                    diags = match entry {
+                        Some(_) => tried(&checked, target, program, &e, dir, n, at)?,
+                        // Declarations alone say something when they check.
+                        None => Vec::new(),
+                    };
+                } else {
+                    ran.not_run.push(NotRun { file: k.shown.clone(), line: e.first + 1, why });
+                }
             }
             if !diags.is_empty() {
                 ran.wrong.push((checked, k.shown.clone(), diags));
@@ -164,11 +217,9 @@ fn tried(
     n: usize,
     at: Span,
 ) -> Result<Vec<Diag>, Failure> {
-    let options = vow_backend::Options::default();
-    let has_main = checked.user_decls.iter().any(|d| &**d.name() == "main");
+    let most_memory = (!host::LIMITS_MEMORY).then_some(MEMORY);
+    let options = vow_backend::Options { most_memory, ..Default::default() };
     let built = match program {
-        // Declarations alone say something when they check.
-        true if !has_main => return Ok(Vec::new()),
         true => build(checked, target, &options),
         false => build_test(checked, target, "test.example", (PASS, FAIL), &options),
     };

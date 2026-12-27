@@ -4,17 +4,17 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 11,818 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,499 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 11,825 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,606 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
 | `crates/recheck`, the second checker | 9,196 lines | written separately; it checks every declaration that the first one accepts |
-| `crates/arith`, the solver behind `auto` | 3,443 lines | accept a false fact; both checkers use it |
+| `crates/arith`, the solver behind `auto` | 3,560 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 4,188 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,588 lines | read or write anywhere, in a program that calls C or in a library |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,583 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
-| trusted `builtin`s in `std/` | 469 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 474 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 
 The other short forms are part of the first row. For types like `i64 where 0 <= self`, named arguments and `==`, the first checker builds finished terms and compares the types itself. If it left out
 a comparison, only the second checker would find it.
@@ -27,12 +27,15 @@ Also trusted:
   rests on the first checker, as far as the types do not say it. What a function gets for `where T: Rank` is checked by both.
 - What a statement says about a member of an interface for a type that has to be computed, `Rank.le` for `Op(true)`. It is not compared with its file, and
   `vow check` lists it as such.
+- What the solver keeps of its answers while `vow` runs (`asked.rs` in `crates/arith`). Both checkers put the same questions to the same solver, and what one of them
+  asked is not worked out again for the other. An answer counts for a question that is the same in every byte. Nothing of this is written to a file.
+- What gives `vow` its own memory: `crates/cli/src/pool.rs`, and for large blocks the system.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
 - Not the allocation of registers for x86-64 and ARM64, on Linux, macOS and Windows alike: [a separate check](internals/validate.md), which runs in all builds [but these](internals/validate.md#the-check-of-the-machine-code), follows the finished machine code and refuses it if a
   value is not where it is needed, a call destroys a register that is still in use, or a jump goes elsewhere. It does not check what an instruction computes, nor the
   passes before.
-- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 2,700 lines that do there what the kernel does on Linux.
+- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,700 lines that do there what the kernel does on Linux.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the
   declaration says is compared a second time, too.) A mistake in one of them can read or write
@@ -65,14 +68,15 @@ Also trusted:
 - **Only what you wrote counts.** Each entry has a code (HMAC-SHA256) that is made with a key of yours: 32 random bytes in a file that only you can read, outside of
   every project. A `.vow-cache` that came with a cloned repository or an archive was written with another key, so nothing in it is used, and your own entries take its
   place. An entry that is cut, changed or under another name counts as none, too.
-- **The key** is `~/.local/state/vow/key`, or `$XDG_STATE_HOME/vow/key`, and on macOS `~/Library/Application Support/vow/key`. The first command that needs it makes it.
+- **The key** is `~/.local/state/vow/key`, or `$XDG_STATE_HOME/vow/key`, on macOS `~/Library/Application Support/vow/key`, and on Windows
+  `%LOCALAPPDATA%\vow-key\key`. The first command that needs it makes it.
   If you delete it, everything is checked once more. `vow` says so and works without a cache if there is no key and none can be made, if the mode of the file lets others read or
   write it, or if the directory that it would be made in belongs to another user, as with `sudo` in the home of who called it. It does not look at access control lists,
   which macOS and some Linux systems have besides the mode.
-- **On Windows there is no such file.** `vow` would have to ask there who made it and who can read it, and does not do that yet. So nothing is kept, and each run checks everything, as with
-  `--no-cache`. With a key in `VOW_CACHE_KEY` there is a cache as elsewhere, but `vow` does not look at who can write to its directories.
+- **On Windows** the key and its directory get a list that gives rights to you alone. `vow` refuses a key if it belongs to another user, or if its list gives any right to
+  somebody other than you, the system and the administrators, who can take every file. It does not look at who can write to the directories of the cache: entries of others lack your key.
 - **A key that is with the program is refused**, because it can have come with it: files that you unpacked belong to you. With links resolved, that is a key below the directory that
-  holds the cache, below the one that `vow` runs in, or below one with a `vow.pkg`. One place counts always: the usual one that is named above, `.local/state` or `Library/Application Support`, in the home that the system's list
+  holds the cache, below the one that `vow` runs in, or below one with a `vow.pkg`. One place counts always: the usual one that is named above, `.local/state`, `Library/Application Support` or `AppData\Local`, in the home that the system's list
   of users has for you. `$HOME` does not decide that. So a program directly in your home, or in `/` of a container, has a cache, and a directory with a program that is only
   declared to be the home has none. `vow` says so then, and `VOW_CACHE_KEY` can hold a key.
 - **Who has the key can write entries**: make a program "check", and choose what `vow run` runs. That is every program that runs as you, which could also change your sources
@@ -89,6 +93,33 @@ Also trusted:
 
 An entry of a file or a run is a shorter way to what the entries of the declarations said before. Neither makes something count that would not have counted declaration by
 declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`, `code.rs` or `again.rs` of `crates/cli/src`. A release should be built with `--no-cache`.
+
+## Which commands run a program
+
+| Command | What it runs of a project |
+|---|---|
+| `vow run`, `vow profile` | the program, with your rights |
+| `vow test`, `vow bench`, and the tool `test` of `vow mcp` | the tests and measurements, with your rights. `vow bench --against DIR` runs the executables in `DIR`, `vow bench -- COMMAND` the command |
+| `vow doc --run-examples` | every example in the comments, with your rights |
+| `vow doc` | the examples that do nothing outside of their own process, in a process with limits of time and, on Linux, of memory; the others are checked and not run |
+| `vow check`, `build`, `lint`, `fmt`, `expand`, `effects`, `query`, `lsp`, `add`, `fetch`, and the other tools of `vow mcp` | no program. A `derive` that the project has, and what a proof computes, is evaluated in the compiler, where there are no files, no network and no other programs, within limits |
+
+The lenses **Run**, **Run test** and **Run benchmark** of an editor start `vow run`, `vow test` and `vow bench` when you click them. `vow add` and `vow fetch` start `git`, which runs nothing of what it fetches.
+
+For all of them a project is only text. They read the file that you name, what is in the directory of the project, what its `vow.pkg` names as a path, and what an import names with `..`:
+
+- **A link in the place of a source file**, also of the one that you name, is followed only to a file whose name ends in `.vow`. That file can be anywhere, since many
+  tools lay out sources as links; so its lines can be in a message. A link to any other file, to a pipe or to a device is an error.
+  When you name a file with a directory in its path, such as `d/env`, that file is read, also when `d` is a link: you asked for it.
+- **A link in the place of a `vow.pkg` or a `vow.lock`** is followed only inside of the directory of its package. But a source that a link leads to
+  belongs to the package in which it is, so the `vow.pkg` there is read, too, and a line of it can be in a message.
+- **`vow fmt` and `vow lint --fix` do not write through a link that leads out of the project**: out of the package that the file is in by its path, and of each package around that one. Without a
+  package it is the directory of the file. A path such as `link/../a.vow` has to stay in the project both for the system, which follows the link first, and by its
+  names. Name the file itself to change it.
+- **Without `-o` nothing is written to a place that is a link**: `vow doc`, `vow build` and `vow profile` ask for `-o` then.
+- **`vow mcp` reads nothing outside of its directory**, wherever a link leads.
+
+Control characters in names, sources and the output of tests are printed as signs such as `␛`, so that a project cannot give commands to your terminal.
 
 ## What a check does not say
 

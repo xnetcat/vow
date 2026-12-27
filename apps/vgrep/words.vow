@@ -6,6 +6,7 @@
 // begins with. Of these the one that was given first counts, as in an expression with `|`.
 //
 // The time is linear in the text when the words are short; a word of `m` bytes can take `m` steps at each place of a text that is made for it.
+import "letters.vow";
 import "std/regex.vow";
 import "std/sort.vow";
 import "std/text.vow";
@@ -174,7 +175,14 @@ fn vgrep.unused_bits(n: i64, shift: i64) -> i64 decreases shift {
 
 // None of `given` is empty.
 proc vgrep.words(ref given: vec.Vec(Str), fold: Bool, how: i64) -> vgrep.Words {
-  let v = vgrep.in_order(given, fold);
+  let v = if fold {
+    let all = vgrep.in_all_sizes(given);
+    let v = vgrep.in_order(all, fold);
+    vec.free_all(all, Str.drop);
+    v
+  } else {
+    vgrep.in_order(given, fold)
+  };
   let up = vgrep.ups(v);
   let first = vgrep.firsts(v);
   let shift = vgrep.unused_bits(vec.len(v), 17);
