@@ -910,6 +910,102 @@ fn sqlite.token_of(ref v: vec.Vec(sqlite.Token), i: i64) -> sqlite.Token {
   if i in 0..vec.len(v) { v[i] } else { sqlite.Token.token(0, 0, 0) }
 }
 
+// Whether `t` is `name` in quotes for texts, `'a'`: a name only where no text can be.
+proc sqlite.is_text_here(ref s: Str, t: sqlite.Token, ref name: Str) -> Bool {
+  if t.kind == 3 {
+    let w = sqlite.name_text(s, t);
+    let r = text.same_ignoring_case(w, name);
+    Str.drop(w);
+    r
+  } else {
+    false
+  }
+}
+
+// Whether the text that is token `i` of a table or an index is the name of a column, as `sqlite.as_columns` and `sqlite.name` read it:
+// behind a point, where a column begins, in the brackets of `foreign key` and `references`, and alone or with one `collate` in those of
+// `primary key`, `unique` and an index.
+proc sqlite.is_column_text(ref s: Str, ref v: vec.Vec(sqlite.Token), i: i64, index: Bool) -> Bool {
+  // The bracket of the list.
+  let open = loop (k: i64 = i - 1, depth: i64 = 0) -> i64 {
+    if k < 0 {
+      break(-1)
+    } else if sqlite.is_token(s, sqlite.token_of(v, k), ")") {
+      continue(k - 1, depth + 1)
+    } else if !sqlite.is_token(s, sqlite.token_of(v, k), "(") {
+      continue(k - 1, depth)
+    } else if 0 < depth {
+      continue(k - 1, depth - 1)
+    } else if sqlite.is_token(s, sqlite.token_of(v, k - 1), "(")
+      || sqlite.is_token(s, sqlite.token_of(v, k - 1), ",") {
+      continue(k - 1, 0)
+    } else {
+      break(k)
+    }
+  };
+  // How many more brackets are open at `i`, all of them directly before it, or -1.
+  let inner = for k in open + 1..i with n: i64 = 0 {
+    if sqlite.is_token(s, sqlite.token_of(v, k), "(") {
+      n + 1
+    } else if sqlite.is_token(s, sqlite.token_of(v, k), ")") {
+      n - 1
+    } else {
+      n
+    }
+  };
+  let more = loop (k: i64 = i - 1, n: i64 = 0) -> i64 {
+    if k == open || sqlite.is_token(s, sqlite.token_of(v, k), ",") {
+      break(if n == inner { n } else { -1 })
+    } else if sqlite.is_token(s, sqlite.token_of(v, k), "(") {
+      continue(k - 1, n + 1)
+    } else {
+      break(-1)
+    }
+  };
+  let before = sqlite.token_of(v, open - 1);
+  let first = sqlite.token_of(v, open - 2);
+  // Whether this is the first list of the statement: the columns of the table, or the terms of the index.
+  let outer = loop (k: i64 = 0) -> Bool {
+    if k < open {
+      if sqlite.is_token(s, sqlite.token_of(v, k), "(") { break(false) } else { continue(k + 1) }
+    } else {
+      break(true)
+    }
+  };
+  let terms = sqlite.is_token(s, before, "unique")
+    || sqlite.is_token(s, before, "key") && sqlite.is_token(s, first, "primary") || outer && index;
+  let names = sqlite.is_token(s, before, "key") && sqlite.is_token(s, first, "foreign")
+    || sqlite.is_token(s, first, "references") || outer && !index;
+  if sqlite.is_token(s, sqlite.token_of(v, i - 1), ".") {
+    true
+  } else if open < 0 || more < 0 {
+    false
+  } else if names {
+    more == 0
+  } else if terms {
+    // Behind it: its brackets, one `collate`, and the end of the term.
+    loop (k: i64 = i + 1, more: i64 = more, once: Bool = true) -> Bool {
+      if 0 < more && sqlite.is_token(s, sqlite.token_of(v, k), ")") {
+        continue(k + 1, more - 1, once)
+      } else if once && sqlite.is_token(s, sqlite.token_of(v, k), "collate") {
+        continue(k + 2, more, false)
+      } else {
+        let t = sqlite.token_of(v, k);
+        break(
+          more == 0
+            && (
+              sqlite.is_token(s, t, ",") || sqlite.is_token(s, t, ")")
+                || sqlite.is_token(s, t, "asc") || sqlite.is_token(s, t, "desc")
+                || sqlite.is_token(s, t, "nulls")
+            )
+        )
+      }
+    }
+  } else {
+    false
+  }
+}
+
 // `s`, the text of a table or an index, where the table `old` is called `new`. It is behind `table`, `on` and `references`, and
 // before a point.
 proc sqlite.table_renamed(ref s: Str, ref old: Str, ref new: Str, first: Bool) -> Str {
@@ -922,7 +1018,7 @@ proc sqlite.table_renamed(ref s: Str, ref old: Str, ref new: Str, first: Bool) -
       let is_on = index && !on && sqlite.is_token(s, before, "on");
       let place = i == 2 && first || is_on || sqlite.is_token(s, before, "references")
         || sqlite.is_token(s, sqlite.token_of(v, i + 1), ".") && !sqlite.is_token(s, before, ".");
-      if place && sqlite.is_name_here(s, v[i], old) {
+      if place && (sqlite.is_name_here(s, v[i], old) || sqlite.is_text_here(s, v[i], old)) {
         let q = sql.quoted(new);
         let out = std.append(text.append_range(out, s, at, v[i].from), q);
         continue(i + 1, v[i].to, out, on || is_on)
@@ -958,7 +1054,11 @@ proc sqlite.column_renamed(
       let depth = if open { depth + 1 } else if close { depth - 1 } else { depth };
       let named = sqlite.is_token(s, before, "references");
       let of = if named {
-        if sqlite.is_name_here(s, v[i], table) { 1 } else { 2 }
+        if sqlite.is_name_here(s, v[i], table) || sqlite.is_text_here(s, v[i], table) {
+          1
+        } else {
+          2
+        }
       } else if of != 0 && (close && depth == base || !open && depth == base) {
         0
       } else {
@@ -971,7 +1071,9 @@ proc sqlite.column_renamed(
         && !sqlite.is_token(s, before, "collate") && !sqlite.is_token(s, before, "as")
         && !sqlite.is_token(s, sqlite.token_of(v, i + 1), "(");
       let wanted = inside && (if of == 0 { own } else { of == 1 });
-      if wanted && sqlite.is_name_here(s, v[i], old) {
+      let text_ = wanted && sqlite.is_text_here(s, v[i], old)
+        && sqlite.is_column_text(s, v, i, index);
+      if wanted && (text_ || sqlite.is_name_here(s, v[i], old)) {
         let q = sql.quoted(new);
         continue(
           i + 1, v[i].to, std.append(text.append_range(out, s, at, v[i].from), q), of, depth, base,

@@ -10,6 +10,7 @@
 - SQLite: a text in quotes that stands alone in an index, a `primary key` or a `unique` is the name of a column, as in the C library. `create index i on t('abc')` made a file that the C library could not open.
   An index like `on t('email')`, where the column is there, had the text in it and not the column: drop it and create it again. `create` also refuses the other schemas that Vow took and the C library cannot
   read: expressions in `primary key` and `unique`, `rowid` and `t.a` in an index, `decimal(x)`, and more than 2,000 columns. Files that have one are still read, and `drop index` now drops an index that cannot be read.
+- SQLite: `alter table .. rename` finds a name in single quotes, as in `references t('a')` or `on 't'(a)`. It stayed the old one, so that a foreign key was about a column that is not there.
 - SQLite: the functions of dates give what the C library gives. `date('2023-02-30')` was null and is `2023-03-02`; the modifier `utc` did nothing; `localtime`, `%k`, `%l` and years before 0 were null;
   `subsec` was ignored; `unixepoch` took any text. `localtime` and `utc` use the zone of `TZ` or `/etc/localtime`, and an error says so when it cannot be read. An index or a check with them is refused, as one with `now` is.
   `now` is one moment for a whole statement. An index on a date that an older version wrote can have other values: `reindex` is not there, so drop it and create it again.
