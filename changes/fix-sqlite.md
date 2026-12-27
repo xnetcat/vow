@@ -8,8 +8,12 @@
 - SQLite: an index that names a column twice, `on t(b, b)`, hid rows from `where b = ..`, from joins and from `delete`.
 - SQLite: the first number for a new row after negative ones is the greatest plus one, as in SQLite. It was 1.
 - SQLite: a text in quotes that stands alone in an index, a `primary key` or a `unique` is the name of a column, as in the C library. `create index i on t('abc')` made a file that the C library could not open.
-  An index like `on t('email')`, where the column is there, had the text in it and not the column: drop it and create it again. `create` also refuses the other schemas that Vow took and the C library cannot
-  read: expressions in `primary key` and `unique`, `rowid` and `t.a` in an index, `decimal(x)`, and more than 2,000 columns. Files that have one are still read, and `drop index` now drops an index that cannot be read.
+  An index like `on t('email')`, where the column is there, had the text in it and not the column: drop it and create it again. A table with `unique('email')` or `primary key('email')` that an older version made misses
+  rows in the same way: create a new table and copy the rows with `insert into .. select`.
+- SQLite: `create table`, `create index`, `create view` and `alter table` refuse what the C library does not take. Each of these made a file that it could not open: a type like `varchar(10)` in a column added to a `strict`
+  table, `strict strict`, names like `if`, `left`, `cast` and `nothing` where they are none, `default abs(1)` without brackets, expressions in `primary key` and `unique`, `rowid` and `t.a` in an index, `decimal(x)`, a
+  foreign key of one column to two, more than 2,000 columns in a table, a key or an index, and more than 500 selects joined by `union`. `alter table` reads what it wrote as a new `create table` before it is done. Files
+  that have one of these are still read, and `drop index` now drops an index that cannot be read. `default abc` is the text `abc`, `t window` and `t 'x'` name a table, and `constraint c` may stand alone, as in the C library.
 - SQLite: `alter table .. rename` finds a name in single quotes, as in `references t('a')` or `on 't'(a)`. It stayed the old one, so that a foreign key was about a column that is not there.
 - SQLite: the functions of dates give what the C library gives. `date('2023-02-30')` was null and is `2023-03-02`; the modifier `utc` did nothing; `localtime`, `%k`, `%l` and years before 0 were null;
   `subsec` was ignored; `unixepoch` took any text. `localtime` and `utc` use the zone of `TZ` or `/etc/localtime`, and an error says so when it cannot be read. An index or a check with them is refused, as one with `now` is.

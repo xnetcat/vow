@@ -508,7 +508,7 @@ type sqlite.IndexRead : Own { read(x: sqlite.Index, table: Str, why: Str) }
 
 // The index that a `create index` makes for the tables that are there, without a page.
 proc sqlite.read_index(ref s: sqlite.Schema, ref words: Str) -> sqlite.IndexRead {
-  let parsed(p, x) = sqlite.parse(words);
+  let parsed(p, x) = sqlite.parse(words, false);
   let why = Str.clone(p.why);
   sqlite.free_parser(p);
   match x {
@@ -558,7 +558,7 @@ proc sqlite.read_index(ref s: sqlite.Schema, ref words: Str) -> sqlite.IndexRead
 
 // The table that a `create table` says.
 proc sqlite.table_of(ref s: sqlite.Schema, ref words: Str) -> sqlite.Rel2 {
-  let parsed(p, x) = sqlite.parse(words);
+  let parsed(p, x) = sqlite.parse(words, false);
   let why = Str.clone(p.why);
   sqlite.free_parser(p);
   match x {
@@ -761,8 +761,6 @@ proc sqlite.refused_name(ref s: sqlite.Schema, ref name: Str) -> Str {
 }
 
 // The most columns that a table or an index can have.
-fn sqlite.most_columns() -> i64 { 2000 }
-
 // What is wrong with a new table, or "".
 proc sqlite.wrong_table(ref x: sqlite.Rel, ref t: sqlite.Table) -> Str {
   let twice = loop (i: i64 = 0) -> i64 where 0 <= i {

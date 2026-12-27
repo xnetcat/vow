@@ -18,6 +18,14 @@ fn in_c(dir: &Dir, file: &str, text: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
 }
 
+/// The same from the standard input: it goes on in the next line behind an error, and the text can be long.
+fn in_c_lines(dir: &Dir, text: &str) -> Option<String> {
+    std::fs::write(dir.path("lines.sql"), text).unwrap();
+    let input = std::fs::File::open(dir.path("lines.sql")).unwrap();
+    let out = Command::new("sqlite3").args(["-batch", ":memory:"]).stdin(input).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// Whether the C library is there in the version that the answers are from. An older one does not know all functions.
 fn same_version(dir: &Dir) -> bool {
     in_c(dir, "version.db", "select sqlite_version()").as_deref() == Some("3.45.1\n")
@@ -309,6 +317,142 @@ fn a_schema_is_one_that_the_c_library_reads() {
         if let Some(c) = in_c(&dir, "a.db", ask) {
             assert_eq!(c, want, "the C library: {what}");
         }
+    }
+}
+
+/// `create` and `alter` take nothing that the C library cannot open afterwards.
+#[test]
+fn a_new_schema_is_one_that_the_c_library_takes() {
+    let columns = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>().join(", ");
+    let selects = |n: usize| vec!["select 1"; n].join(" union all ");
+    let (all, more) = (columns(2000), columns(2000) + ", c0");
+    for (script, good) in [
+        ("create table t(a int) strict; alter table t add column b varchar(10);", false),
+        ("create table t(a int) strict; alter table t add column b;", false),
+        ("create table t(a int) strict; alter table t add column b text;", true),
+        ("create table t(a int) strict strict;", false),
+        ("create table t(a int) strict, strict;", true),
+        ("create table t(a int) strict,;", false),
+        ("create table if(a);", false),
+        ("create table \"if\"(a);", true),
+        ("create table t(a left);", false),
+        ("create table left(left, a int);", true),
+        ("create table t(nothing);", false),
+        ("create table t(\"cast\"); create index i on t(cast);", false),
+        ("create table t(\"cast\"); create index i on t(\"cast\");", true),
+        ("create view v as select 1 left;", false),
+        ("create view v as select 1 as left;", true),
+        ("create table t(a); alter table t add column b references c(x, y);", false),
+        ("create table t(a, b references c(x, y));", false),
+        ("create table t(a, b references c(x));", true),
+        ("create table t(a default abs(1));", false),
+        ("create table t(a default (abs(1)), b default abc, c default -1.5, d default current_date);", true),
+        ("create table t(\"rowid\" int, u, primary key(\"rowid\", u)); alter table t drop column \"rowid\";", false),
+        ("create table t(a int(0x10), b decimal(.5));", true),
+        ("create table t(a, constraint c);", true),
+        ("create table t(a, unique(a), b);", false),
+        ("create table t(a, foreign key(a) references c(x) deferrable deferrable);", false),
+        ("create table t(a, foreign key(a) references c(x) deferrable on delete cascade);", false),
+        ("create table t(a references c(x) initially deferred);", false),
+        ("create table t(a references c(x) on delete cascade on update set null not deferrable initially deferred);", true),
+        ("create table t(a foreign key(a) references c(x));", false),
+        ("create table t(a constraint c, b constraint d not null constraint e);", true),
+        ("create table t(a, b, unique(a) check(b > 1), foreign key(a) references c(x));", true),
+        ("create view v as select where(1);", false),
+        ("create view v as select nothing(1);", false),
+        (&format!("create table t({all}, primary key({all}));"), true),
+        (&format!("create table t({all}, primary key({more}));"), false),
+        (&format!("create table t({all}, unique({more}));"), false),
+        (&format!("create table t({all}); create index i on t({more});"), false),
+        (&format!("create view v as {};", selects(500)), true),
+        (&format!("create view v as {};", selects(501)), false),
+        (&format!("{};", selects(501)), false),
+    ] {
+        let (dir, short) = (Dir::new("new-schema"), &script[..script.len().min(120)]);
+        assert_eq!(!shell(&dir, "a.db", script).contains("Error: wrong: "), good, "{short}");
+        is_whole(&dir, "a.db", short);
+        if same_version(&dir) {
+            assert_eq!(!in_c(&dir, "c.db", script).expect("an answer").contains("rror"), good, "the C library: {short}");
+        }
+    }
+    answers(
+        "create table t(a, b default abc); insert into t(a) values (1); select b, typeof(b) from t window; select a from t 'x';",
+        "abc|text\n1\n",
+    );
+}
+
+/// A file that has such a text already, as older versions wrote them, can be read, and its rows can go to another table.
+#[test]
+fn a_schema_that_the_c_library_refuses_is_still_read() {
+    let dir = Dir::new("old-schema");
+    let made = "create table t(a int) strict, strict; insert into t values(1), (2); create table u(x \"left\"); insert into u values(3);";
+    assert_eq!(shell(&dir, "a.db", made), "");
+    let mut bytes = std::fs::read(dir.path("a.db")).unwrap();
+    for (from, to) in [(&b"strict, strict"[..], &b"strict  strict"[..]), (b"x \"left\"", b"x  left ")] {
+        let at = bytes.windows(from.len()).position(|w| w == from).expect("the text is in the file");
+        bytes[at..at + to.len()].copy_from_slice(to);
+    }
+    std::fs::write(dir.path("a.db"), bytes).unwrap();
+    if let Some(c) = in_c(&dir, "a.db", "select * from t") {
+        assert!(c.contains("malformed"), "{c}");
+    }
+    let moved = "select sum(a) from t; select x from u; insert into t values(4); create table w as select a from t; drop table t; drop table u; select sum(a) from w;";
+    assert_eq!(shell(&dir, "a.db", moved), "3\n3\n7\n");
+    is_whole(&dir, "a.db", moved);
+}
+
+/// Every word of SQL in the places where a name can be: both say the same.
+#[test]
+fn words_that_are_names() {
+    let words = "abort action add after all alter always analyze and as asc attach autoincrement before begin between by cascade case cast check collate column commit conflict constraint create cross current current_date current_time current_timestamp database default deferrable deferred delete desc detach distinct do drop each else end escape except exclude exclusive exists explain fail filter first following for foreign from full generated glob group groups having if ignore immediate in index indexed initially inner insert instead intersect into is isnull join key last left like limit match materialized natural no not nothing notnull null nulls of offset on or order others outer over partition plan pragma preceding primary query raise range recursive references regexp reindex release rename replace restrict returning right rollback row rows savepoint select set table temp temporary then ties to transaction trigger unbounded union unique update using vacuum values view virtual when where window with without strict rowid";
+    let places = [
+        "create table W(a)",
+        "create table if not exists W(a)",
+        "create table u(W)",
+        "create table u(a, W text)",
+        "create table u(a W)",
+        "create table u(a int W, b)",
+        "create table u(a W(3))",
+        "create index W on t(a)",
+        "create table u(\"W\"); create index i on u(W)",
+        "create table u(\"W\", a); create index i on u(a) where W > 1",
+        "create table u(\"W\" check(W > 1))",
+        "create table u(a references W(a))",
+        "create table u(a constraint W not null)",
+        "create table u(a default W)",
+        "create view W as select 1 as x",
+        "create view v(W) as select 1",
+        "create view v as select a as W from t",
+        "create view v as select a W from t",
+        "create view v as select a from t as W",
+        "create view v as select a from t W where a = 1",
+        "create view v as with W as (select 1) select * from W",
+        "alter table t rename to W",
+        "alter table t rename column a to W",
+        "alter table t add column W int",
+    ];
+    // C takes these: a rule for a foreign key where none is.
+    let known = ["create table u(a deferrable)", "create table u(a int deferrable, b)"];
+    let mut script = String::from("create table t(a, b);\n");
+    let mut cases = Vec::new();
+    for place in places {
+        for word in words.split(' ') {
+            let case = place.replace('W', word);
+            if !known.contains(&case.as_str()) {
+                script.push_str(&format!("begin;\n{case};\nselect 'made ' || count(*) from sqlite_master;\nrollback;\n"));
+                cases.push(case);
+            }
+        }
+    }
+    let dir = Dir::new("words");
+    let made = |out: &str| out.lines().filter(|l| l.starts_with("made ")).map(String::from).collect::<Vec<_>>();
+    let ours = made(&shell(&dir, "", &script));
+    assert_eq!(ours.len(), cases.len());
+    if same_version(&dir) {
+        let c = made(&in_c_lines(&dir, &script).expect("an answer"));
+        assert_eq!(c.len(), cases.len());
+        let other: Vec<_> = cases.iter().zip(ours.iter().zip(&c)).filter(|(_, (a, b))| a != b).collect();
+        assert!(other.is_empty(), "{other:?}");
     }
 }
 
