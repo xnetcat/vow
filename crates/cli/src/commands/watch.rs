@@ -30,10 +30,36 @@ pub const WATCH: &str = "--watch";
 type Stamp = (Option<SystemTime>, u64, u64);
 type Seen = BTreeMap<PathBuf, Stamp>;
 
+/// The options of the commands here that take a value.
+const VALUES: &[&str] = &[
+    "--filter",
+    "--timeout",
+    "--memory",
+    "--jobs",
+    "--cases",
+    "--seed",
+    "--shrink",
+    "--schedules",
+    "--order",
+    "--replay",
+    "--std",
+    "--most",
+    "--rule",
+];
+
+/// The arguments, each with whether it is the value of the option before it, and then it is no option itself.
+fn words(argv: &[String]) -> impl Iterator<Item = (&String, bool)> {
+    argv.iter().scan(false, |next, a| {
+        let value = std::mem::take(next);
+        *next = !value && VALUES.contains(&a.as_str());
+        Some((a, value))
+    })
+}
+
 /// Whether the command `argv` is to be repeated. What follows `--` belongs to a program.
 pub fn asked(argv: &[String]) -> bool {
     matches!(argv.first().map(String::as_str), Some("check" | "test" | "lint"))
-        && argv.iter().take_while(|a| *a != "--").any(|a| a == WATCH)
+        && words(argv).filter(|(_, value)| !value).take_while(|(a, _)| *a != "--").any(|(a, _)| a == WATCH)
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -106,24 +132,13 @@ impl Places {
 
 fn start(argv: &[String]) -> Result<Child, Failure> {
     let me = std::env::current_exe().map_err(|e| Failure::Io(format!("cannot find the program itself: {e}")))?;
-    let args = argv.iter().filter(|a| *a != WATCH);
+    let args = words(argv).filter(|(a, value)| *value || *a != WATCH).map(|(a, _)| a);
     Command::new(me).args(args).spawn().map_err(|e| Failure::Io(format!("cannot start a round: {e}")))
 }
 
-/// The files that the options of the command name, by the options that take a value.
+/// The files that the command names.
 fn roots(argv: &[String]) -> Vec<PathBuf> {
-    const VALUES: &[&str] =
-        &["--filter", "--timeout", "--memory", "--jobs", "--cases", "--seed", "--shrink", "--schedules", "--order", "--replay", "--std"];
-    let mut out = Vec::new();
-    let mut it = argv.iter().skip(1);
-    while let Some(a) = it.next() {
-        if VALUES.contains(&a.as_str()) {
-            it.next();
-        } else if !a.starts_with('-') {
-            out.push(PathBuf::from(a));
-        }
-    }
-    out
+    words(argv).skip(1).filter(|(a, value)| !value && !a.starts_with('-')).map(|(a, _)| PathBuf::from(a)).collect()
 }
 
 /// Repeats the command until something ends this process.
@@ -133,7 +148,7 @@ pub fn watch(argv: &[String]) -> Result<u8, Failure> {
         // Any file of the package stands for it.
         roots.push(super::project::current_package()?.join(MANIFEST));
     }
-    let screen = std::io::stdout().is_terminal() && !argv.iter().any(|a| a == "--json");
+    let screen = std::io::stdout().is_terminal() && !words(argv).any(|(a, value)| !value && a == "--json");
     let mut places = Places::of(&roots);
     let mut seen = places.look();
     if seen.is_empty() {
@@ -191,6 +206,18 @@ mod tests {
     fn only_its_own_option_repeats_a_command() {
         assert!(asked(&words("check a.vow --watch")) && asked(&words("test --watch")));
         assert!(!asked(&words("check a.vow")) && !asked(&words("run a.vow -- --watch")) && !asked(&words("fmt --watch")));
+    }
+
+    #[test]
+    fn the_value_of_an_option_is_no_option() {
+        assert!(!asked(&words("test a.vow --filter --watch")) && asked(&words("test --filter --watch --watch")));
+        assert!(!asked(&words("lint --rule --watch")) && asked(&words("test --filter -- --watch")));
+        // Every option with a value is known here.
+        for c in super::super::help::ALL.iter().filter(|c| ["check", "test", "lint"].contains(&c.name)) {
+            for name in c.words() {
+                assert_eq!(c.takes_value(name), VALUES.contains(&name), "`{name}` of `vow {}`", c.name);
+            }
+        }
     }
 
     #[test]
