@@ -607,6 +607,43 @@ proc posix.give_up(ref x: posix.New, code: i64) -> Str {
   }
 }
 
+// The directory in which the last part of a path is.
+proc posix.directory_of(ref path: Str) -> Str {
+  let n = posix.name_start(path);
+  if n == 0 { "." } else { text.slice(path, 0, n) }
+}
+
+// Whether both paths are one name of one file: `f` and `./f`, but not two names of a file.
+proc posix.is_same_name(ref a: Str, ref b: Str) -> Bool {
+  let x = posix.stamp_at(a);
+  let y = posix.stamp_at(b);
+  let same = posix.same_part(x, y, 0, 16);
+  let names = posix.stamp_names(x);
+  Str.drop(x);
+  Str.drop(y);
+  if !same || names == 1 {
+    same
+  } else {
+    let s = text.slice(a, posix.name_start(a), Str.len(a));
+    let t = text.slice(b, posix.name_start(b), Str.len(b));
+    let named = s == t;
+    Str.drop(s);
+    Str.drop(t);
+    let c = posix.directory_of(a);
+    let d = posix.directory_of(b);
+    let beside = match posix.file_state(c) {
+      none(_) => false,
+      state(_, _, _, _, device, inode, _) => match posix.file_state(d) {
+        none(_) => false,
+        state(_, _, _, _, other, node, _) => device == other && inode == node,
+      },
+    };
+    Str.drop(c);
+    Str.drop(d);
+    named && beside
+  }
+}
+
 // A copy of the file that `x` replaces, with all that `posix.fresh` keeps, that takes the name `to` in one step. `posix.copy_not_kept()` if it cannot have
 // all of it.
 proc posix.backup(ref x: posix.New, ref to: Str, ref word: Str) -> io.Done {

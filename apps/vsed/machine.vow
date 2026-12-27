@@ -131,7 +131,12 @@ proc vsed.put_in_place(ref path: Str, ref x: posix.New, failed: i64, ref o: vsed
   } else {
     // Beside the file that changes, which can be the one behind a link. The file keeps its name until the new one takes it.
     let backup = vsed.backup(x.to, o.suffix);
-    let code = posix.code(posix.backup(x, backup, "sed"));
+    // With `-i'*'` it is the file itself: there is no copy then, as with GNU sed.
+    let code = if posix.is_same_name(backup, x.to) {
+      0
+    } else {
+      posix.code(posix.backup(x, backup, "sed"))
+    };
     Str.drop(backup);
     code
   };
