@@ -755,11 +755,18 @@ impl Engine {
         Pass { loaded, keys, stages, current: None }
     }
 
-    /// Checks `files`, each of which comes after what it imports. `None` when `stop` said so.
-    fn run(&mut self, files: Vec<LoadedFile>, rules: &Rc<dyn Rules>, stop: &dyn Fn() -> bool) -> Option<Vec<Rc<Stage>>> {
+    /// Checks `files`, each of which comes after what it imports. `None` when `stop` said so. `apart` is what the program of its own
+    /// imports says: among `files` can be modules that only another one needs.
+    fn run(
+        &mut self,
+        files: Vec<LoadedFile>,
+        apart: HashMap<u32, Apart>,
+        rules: &Rc<dyn Rules>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<Rc<Stage>>> {
         let order = (0..files.len() as u32).collect();
         let program = Program { first: 0, files: Vec::new(), order, diags: Vec::new(), rules: rules.clone() };
-        let mut pass = self.pass(Rc::new(Loaded::new(program, files)));
+        let mut pass = self.pass(Rc::new(Loaded { program, files, apart }));
         self.new_budget();
         while !stop() {
             match self.advance(&mut pass) {
@@ -789,7 +796,7 @@ impl Engine {
         if let Some(stages) = if open { None } else { self.behind_library(loaded, stop) } {
             return Some(stages);
         }
-        let mut stages = self.run(loaded.order().cloned().collect(), &loaded.program.rules, stop)?;
+        let mut stages = self.run(loaded.order().cloned().collect(), loaded.apart.clone(), &loaded.program.rules, stop)?;
         stages.retain(|s| loaded.files.iter().any(|f| f.file == s.report.file && !f.library));
         Some(stages)
     }
@@ -803,7 +810,7 @@ impl Engine {
         let new: Vec<LoadedFile> = new.collect();
         if !new.is_empty() {
             files.extend(new);
-            self.library = (files.clone(), self.run(files.clone(), rules, stop)?);
+            self.library = (files.clone(), self.run(files.clone(), HashMap::new(), rules, stop)?);
         }
         // Programs start behind the last one. The states of the others are for open files.
         for s in self.library.1.iter().rev().skip(1).filter(|s| Rc::strong_count(s) == 1) {
@@ -811,7 +818,7 @@ impl Engine {
         }
         let library = files.len();
         files.extend(loaded.order().filter(|f| !f.library).cloned());
-        let stages = self.run(files, rules, stop)?.split_off(library);
+        let stages = self.run(files, loaded.apart.clone(), rules, stop)?.split_off(library);
         stages.iter().all(|s| s.report.front.is_empty()).then_some(stages)
     }
 

@@ -200,7 +200,7 @@ fn passed(
         }
         let elaborated = checker.check_decl(d)?;
         if d.span().file == file && !parsed.members.is_empty() {
-            out.extend(from_instances(parsed, &elaborated, shown));
+            out.extend(from_instances(parsed, &elaborated, shown).into_iter().map(|(at, text)| (at, shown::written(&text).into())));
         }
     }
     Ok(out)

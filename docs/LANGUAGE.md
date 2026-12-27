@@ -568,9 +568,11 @@ import "std/fs.vow";
 fn path.join(ref a: Str, ref b: Str) -> Str { $"{a}/{b}" }
 
 proc main() -> i64 { print_line(path.join("x", "y")); print_line(path.extension("a.txt")); 0 }
+// prints: x/y
+// prints: .txt
 ```
 
-It prints `x/y` and `.txt`. In every file that sees the program's declaration the name means that one, from the first line on.
+In every file that sees the program's declaration the name means that one, from the first line on.
 In all others, as in `std/fs.vow`, it means the library's, and so does what a short form or `auto` finds there. The
 rest of the module can be used as before. It is `E1003` if the declaring file, or any file that sees it, imports the module
 itself. Two files of a program never have one name, and neither can a program declare a name of `std/builtins.vow` or `std/std.vow`.
