@@ -362,6 +362,31 @@ fn components_in_wasmtime() {
     assert!(ran.status == Some(0) && ran.text().trim().parse::<i64>().is_ok(), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
+/// Resources in a host that somebody else wrote: with the path of `jco` in `VOW_JCO`, as CI has it. It makes bindings for JavaScript,
+/// whose handles end by `Symbol.dispose` or when the collector finds them.
+#[test]
+fn resources_in_jco() {
+    let Some(jco) = std::env::var_os("VOW_JCO") else {
+        println!("skipped: VOW_JCO is not set");
+        return;
+    };
+    let text = "import \"std/vec.vow\";\ntype Tally : Own { tally(name: Str, all: vec.Vec(Str), n: i64) } derive (free)\n\
+        extern proc ask(n: i64) -> i64 = \"host\" \"ask\";\n\
+        export fn make(ref name: Str, n: i64) -> Tally { Tally.tally(Str.clone(name), vec.push(vec.new(Str), Str.clone(name)), n) }\n\
+        export proc see(ref t: Tally) -> i64 { match t { tally(name, all, n) => ask(n) } }\n\
+        export fn add(t: Tally, n: i64) -> Tally { match t { tally(name, all, m) => Tally.tally(name, all, m + n) } }\n\
+        export proc end(t: Tally) -> Str {\n  match t { tally(name, all, n) => {\n    let m = ask(n);\n    vec.free_all(all, Str.drop);\n\
+        let s = $\"{name} {m}\";\n    Str.drop(name);\n    s\n  } }\n}\n";
+    let dir = Dir::new("jco");
+    std::fs::write(dir.path("kept.wasm"), made("kept", text).bytes).expect("write");
+    std::fs::write(dir.path("test.mjs"), include_str!("component_jco.mjs")).expect("write");
+    let args = ["transpile", "kept.wasm", "-o", "out", "--instantiation", "sync", "-q"];
+    let ran = run(Command::new(jco).args(args).current_dir(&dir.0), b"");
+    assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+    let ran = run(Command::new("node").args(["--expose-gc", "test.mjs"]).current_dir(&dir.0), b"");
+    assert_eq!((ran.status, ran.text()), (Some(0), "0 0\n1000 1000 1000 1000 true 0 0\n"), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
 /// The other side proves nothing, so an export tests its conditions. A component has no standard error to say which was false.
 #[test]
 fn an_export_tests_its_conditions() {
@@ -502,11 +527,31 @@ fn a_resource_that_nothing_frees() {
         (
             "type T : Own { t(n: i64) }\nfn T.free(t: T, n: i64) -> Unit { match t { t(_) => Unit.unit } }",
             "T",
-            "`T.free` does not take the value",
+            "it has to be `T.free(x: T) -> Unit`, and is `T.free(t: T, n: i64) -> Unit`",
         ),
-        ("type T : Own { t(n: i64) }\nfn T.free(ref t: T) -> Unit { Unit.unit }", "T", "`T.free` does not take the value"),
+        (
+            "type T : Own { t(n: i64) }\nfn T.free(ref t: T) -> Unit { Unit.unit }",
+            "T",
+            "it has to be `T.free(x: T) -> Unit`, and is `T.free(ref t: T) -> Unit`",
+        ),
+        (
+            "type T : Own { t(n: i64) }\nfn T.free(t: T) -> Unit where 1 <= 2 { match t { t(_) => Unit.unit } }",
+            "T",
+            "nothing proves its condition `Eq(Bool, 1 <= 2, true)` where a value is freed",
+        ),
+        (
+            "type S(ghost n: i64) : Own { s(b: Bytes(n)) }\nfn S.free(x: S(64)) -> Unit { match x { s(b) => Bytes.drop(64, b) } }",
+            "S(64)",
+            "it has to be `S.free(ghost n: i64, x: S(n)) -> Unit`, and is `S.free(x: S(64)) -> Unit`",
+        ),
+        (
+            "type Log : Own { log(n: i64) }\nextern proc gone(n: i64) = \"host\" \"gone\";\nproc Log.free(x: Log) { match x { log(n) => gone(n) } }",
+            "deque.Deque(Log)",
+            "`deque.free` takes a `fn` for what it holds, which the proc `Log.free` frees: make that a `fn`, or hold the `deque.Deque(Log)` in a type",
+        ),
+        ("type T : Own { t(n: i64) }", "arena.Arena(T)", "there is no `arena.Arena.free`: declare one at the type (`derive (free)`), or hold"),
     ] {
-        let text = format!("import \"std/vec.vow\";\n{types}\nexport fn see(ref x: {made}) -> i64 {{ 1 }}\n");
+        let text = format!("import \"std/vec.vow\";\nimport \"std/deque.vow\";\nimport \"std/arena.vow\";\n{types}\nexport fn see(ref x: {made}) -> i64 {{ 1 }}\n");
         let mut checked = vow_cli::check_program(vow_cli::new_checker(true, true), "p.vow", &text);
         assert!(checked.ok(), "{text}{:?}", checked.diags);
         let Err(d) = build(&mut checked, "p", &Options::default()) else { panic!("built: {text}") };
@@ -514,6 +559,28 @@ fn a_resource_that_nothing_frees() {
         assert!(d.len() == 1 && d[0].code == "E3900" && at.starts_with("export fn see"), "{at} {d:?}");
         assert!(d[0].message.contains(&format!("`{made}` cannot be a resource")) && d[0].notes[0].contains(why), "{d:?}");
     }
+}
+
+/// What these messages advise builds, and frees every value.
+#[test]
+fn what_is_advised_frees() {
+    let sized = "type S(ghost n: i64) : Own { s(b: Bytes(n)) }\nfn S.free(ghost n: i64, x: S(n)) -> Unit { match x { s(b) => Bytes.drop(n, b) } }\n\
+                 export fn make() -> S(64) { S.s(Bytes.new(64, 1)) }\n";
+    let script =
+        "const { f, drop, live, blocks } = await host();\nfor (let i = 0; i < 100; i++) drop(\"s-n64\", f.make());\nsay(live(), blocks());";
+    assert_eq!(in_node("sized", sized, script), "0 0 0\n");
+    let held = "import \"std/deque.vow\";\nimport \"std/vec.vow\";\ntype Log : Own { log(n: i64) }\nextern proc gone(n: i64) = \"host\" \"gone\";\n\
+                proc Log.free(x: Log) { match x { log(n) => gone(n) } }\ntype Logs : Own { logs(all: deque.Deque(Log)) }\n\
+                proc Logs.free(x: Logs) {\n  let logs(all) = x;\n  let deque(front, back, dry) = all;\n  vec.drain(front, Log.free);\n  vec.drain(back, Log.free)\n}\n\
+                export fn make() -> Logs { Logs.logs(deque.push_back(deque.push_back(deque.new(Log), Log.log(1)), Log.log(2))) }\n";
+    let script = "let gone = 0n;\nconst { f, drop, live, blocks } = await host({ host: { gone: (n) => { gone += n; } } });\n\
+                  for (let i = 0; i < 100; i++) drop(\"logs\", f.make());\nsay(live(), blocks(), gone);";
+    assert_eq!(in_node("held", held, script), "0 0 0 300\n");
+    let boxed = "type Log : Own { log(n: i64) }\nextern proc gone(n: i64) = \"host\" \"gone\";\nproc Log.free(x: Log) { match x { log(n) => gone(n) } }\n\
+                 type Box(A: Own) : Own { box(a: A) }\nfn Box.free(ghost A: Own, b: Box(A), drop: (x: A) -> Unit) -> Unit { match b { box(a) => drop(a) } }\n\
+                 proc Box.free_with(ghost A: Own, b: Box(A), drop: proc(x: A)) { match b { box(a) => drop(a) } }\n\
+                 export fn make() -> Box(Log) { Box.box(Log.log(3)) }\n";
+    assert_eq!(in_node("boxed", boxed, &script.replace("logs", "box-log")), "0 0 0 300\n");
 }
 
 /// A component without resources has nothing for them.

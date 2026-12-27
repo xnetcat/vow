@@ -125,6 +125,13 @@ impl Checker<'_> {
         Some(Signature { name: name.to_string(), params, ret: ret.map(|r| format!("{lent}{}", render_in(r, &mut scope))) })
     }
 
+    /// The parameters of `head` as they are declared, and all of its declaration.
+    pub(crate) fn declared(&self, head: &Term) -> Option<(Vec<String>, String)> {
+        let s = self.signature(head)?;
+        let text = s.text();
+        Some((s.params, text))
+    }
+
     /// The name of the function `head` and the names of its parameters.
     pub(crate) fn parameter_names(&self, head: &Term) -> Option<(Name, Vec<Name>)> {
         let Term::Global { name, .. } = head else { return None };

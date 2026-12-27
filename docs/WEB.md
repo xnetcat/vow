@@ -917,7 +917,8 @@ world tally {
 - WIT has small letters and `-`: `half.of` and `halfOf` are `half-of`. Two names that become one are `E3900`, also those of an `extern proc` and its host.
 - A resource has a destructor. When a host drops a value that it owns, the value is freed as `?` would do it ([`LANGUAGE.md`](LANGUAGE.md#69-passing-a-failure-on)):
   with `T.free`, `Bytes.drop`, `vec.free_all` and the like. A value that an export takes (`t: Tally`) belongs to the program, and the destructor does not free it.
-  Dropping a `borrow<t>` frees nothing.
+  Dropping a `borrow<t>` frees nothing. A host must not drop a value while a call that borrows it is running, for instance in an import that the call
+  uses: the canonical ABI forbids it, but jco 1.44.0 lets it happen, and the call then reads freed memory.
 - A type of an export that nothing frees is `E3900`, because its host may drop a value at any time. Write `derive (free)` at the type, or a `T.free` of your
   own, which may be a `proc` and call the host.
 - A `Str` that is not UTF-8 ends the component when it is a result.
