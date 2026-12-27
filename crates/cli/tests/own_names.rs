@@ -313,6 +313,7 @@ fn a_law_of_the_library_says_nothing_about_a_function_of_the_program() {
 /// Functions that call each other are declared together, and the second checker finds each of them and its law by its own name.
 #[test]
 fn a_member_of_a_group() {
+    // In `same`, `path.join.unfold` is the law of the function, and no field of the parameter `path`.
     let group = "import \"std/fs.vow\";
 rec {
   fn path.even(n: i64) -> Bool decreases n { if n <= 0 { true } else { path.join(n - 1) } }
@@ -320,6 +321,9 @@ rec {
 }
 fn path.join_step(n: i64) -> Eq(Bool, path.join(n), if n <= 0 { false } else { path.even(n - 1) }) { path.join.unfold(n) }
 type path.Odd { odd(n: i64, ghost is: path.join(n)) }
+fn same(path: i64, n: i64) -> Eq(Eq(Bool, path.join(n), if n <= 0 { false } else { path.even(n - 1) }), path.join.unfold(n), path.join.unfold(n)) {
+  refl(Eq(Bool, path.join(n), if n <= 0 { false } else { path.even(n - 1) }), path.join.unfold(n))
+}
 ";
     let main = "import \"group.vow\";
 fn again(n: i64, ghost h: path.join(n)) -> path.Odd { path.Odd.odd(n, h) }
