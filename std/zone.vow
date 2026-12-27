@@ -550,8 +550,10 @@ fn zone.of_file(ref s: Str, name: Str) -> zone.Opened {
     let kinds = zone.read_kinds(s, kinds, h.kinds, vec.new());
     let foot = text.slice(s, end + 1, Str.len(s) - 1);
     let names = text.slice(s, names, names + h.names);
-    let good = zone.in_order(times, 1) && zone.all_below(to, h.kinds, 0)
-      && zone.kinds_good(kinds, h.names, 0) && (!new || zone.has_foot(s, end));
+    // The last name ends with a zero, too: the names in the rule come behind it.
+    let good = text.byte_at(names, h.names - 1) == 0 && zone.in_order(times, 1)
+      && zone.all_below(to, h.kinds, 0) && zone.kinds_good(kinds, h.names, 0)
+      && (!new || zone.has_foot(s, end));
     let ruled(names, rule, ruled) = if new && 0 < Str.len(foot) {
       zone.rule_of(foot, names)
     } else {

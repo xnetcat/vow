@@ -1,0 +1,112 @@
+// Answers for `ci/data_test.py damaged`: what a reader makes of the bytes in `a`, which are often no text in its format. `json`, `toml` and
+// `yaml` write what they read, `zone` says what holds at the times in `b`, and the others whether there is something.
+import "cases.vow";
+import "std/cbor.vow";
+import "std/csv.vow";
+import "std/json.vow";
+import "std/msgpack.vow";
+import "std/protobuf.vow";
+import "std/toml.vow";
+import "std/xml.vow";
+import "std/yaml.vow";
+import "std/zone.vow";
+
+fn failed(why: Str) -> Str { std.append("error: ", why) }
+
+proc of_zone(ref a: Str, ref times: Str) -> Str {
+  match zone.of_file(a, "x") {
+    missing => "error: missing",
+    broken => "error: broken",
+    ok(z) => {
+      let l = text.to_vec(text.split(times, " "));
+      let out = for t in l with out: Str = "" {
+        let k = zone.kind_at(z, option.or(text.parse_i64(t), 0));
+        let name = zone.label(z, k);
+        let out = std.append(out, $"{k.offset} {name}\0");
+        Str.drop(name);
+        out
+      };
+      vec.free_all(l, Str.drop);
+      zone.free(z);
+      out
+    },
+  }
+}
+
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = match op {
+    "json" => match json.parse(a) {
+      ok(v) => json.to_str(v),
+      error(e) => failed(json.message(a, e)),
+    },
+    "toml" => match toml.parse(a) {
+      ok(v) => toml.to_str(v),
+      error(e) => failed(toml.message(a, e)),
+    },
+    "yaml" => match yaml.parse_all(a) {
+      ok(v) => {
+        vec.drain(v, json.free);
+        "ok"
+      },
+      error(e) => failed(yaml.message(a, e)),
+    },
+    "xml" => match xml.parse(a) {
+      ok(v) => {
+        xml.Node.free(v);
+        "ok"
+      },
+      error(e) => failed(xml.message(a, e)),
+    },
+    "msgpack" => match msgpack.parse(a) {
+      ok(v) => {
+        pack.free(v);
+        "ok"
+      },
+      error(_) => "error",
+    },
+    "cbor" => match cbor.parse(a) {
+      ok(v) => {
+        pack.free(v);
+        "ok"
+      },
+      error(_) => "error",
+    },
+    "csv" => match csv.parse(a, ',') {
+      ok(rows) => {
+        csv.free_rows(rows);
+        "ok"
+      },
+      bad(_, why) => failed(why),
+    },
+    "proto" => match protobuf.schema(a) {
+      ok(p) => {
+        protobuf.free(p);
+        "ok"
+      },
+      error(why) => failed(why),
+    },
+    "decode" => match protobuf.schema(b) {
+      ok(p) => {
+        let r = match protobuf.decode(p, "M", a) {
+          ok(v) => {
+            json.free(v);
+            "ok"
+          },
+          error(why) => failed(why),
+        };
+        protobuf.free(p);
+        r
+      },
+      error(why) => failed(why),
+    },
+    "zone" => of_zone(a, b),
+    _ => "no such format",
+  };
+  Str.drop(a);
+  Str.drop(b);
+  let h = encoding.hex(r);
+  Str.drop(r);
+  h
+}
+
+proc main() -> i64 { cases.run(answer) }

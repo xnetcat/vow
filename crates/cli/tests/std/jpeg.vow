@@ -242,3 +242,19 @@ proc test.a_table_that_is_replaced() -> Bool {
   Str.drop(s);
   r
 }
+
+// Numbers that came come no second time, so the number of scans has an end.
+proc test.a_first_scan_that_is_repeated() -> Bool {
+  let wrong = "the header of a scan is wrong";
+  let code = fn(s: Str) => jpeg.push_part(
+    s, 0xc4, "\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  );
+  let s = push_scan(progressive(16), 0, 0, 0, "\x4f");
+  let first = is(told(ended(push_scan(Str.clone(s), 0, 0, 0, "\x4f")), 64), wrong);
+  let s = push_scan(code(s), 1, 5, 0, "\x7f");
+  let others = is(told(ended(push_scan(Str.clone(s), 1, 5, 0, "\x7f")), 64), wrong)
+    && is(told(ended(push_scan(Str.clone(s), 5, 63, 0, "\x7f")), 64), wrong);
+  let good = is(told(ended(push_scan(s, 6, 63, 0, "\x7f")), 64), "ok");
+  Str.drop(wrong);
+  first && others && good
+}
