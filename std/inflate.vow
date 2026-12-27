@@ -480,10 +480,13 @@ fn inflate.run(
   where 0 <= base, base <= at, stop <= cap - 640, 0 <= cap {
   let i = i64.shr_u(p, 3);
   if 0 <= i && i <= Str.len(s) - 8 {
-    let bits = i64.shr_u(text.word(s, i), i64.and(p, 7));
+    let gone = i64.and(p, 7);
+    let bits = i64.shr_u(text.word(s, i), gone);
+    // `inflate.turn` needs 56 bits, and takes its numbers of bits modulo 64.
+    let read = if gone == 0 { 7 } else { 8 };
     inflate.turn(
-      s, t, lit_words, dist_words, cap, b, base, at, stop, i + 7, Str.len(s) - 8, bits,
-      56 - i64.and(p, 7), t[i64.and(bits, 2047)]
+      s, t, lit_words, dist_words, cap, b, base, at, stop, i + read, Str.len(s) - 8, bits,
+      8 * read - gone, t[i64.and(bits, 2047)]
     )
   } else {
     inflate.Run.run(b, at, p, 2)
