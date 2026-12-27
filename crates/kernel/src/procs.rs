@@ -116,18 +116,7 @@ impl Checker<'_> {
         if mode == Mode::Ghost || !matches!(**dom, Val::Pi(..)) || !self.is_proc_type(ctx.depth(), dom) {
             return Ok(None);
         }
-        let (head, args) = spine(arg);
-        let ty = match head {
-            Term::Global { name, .. } => match self.ev.g.get(name) {
-                Some(g) if matches!(g.kind, Kind::Proc { .. } | Kind::Fn { .. } | Kind::Builtin(_) | Kind::Ctor { .. }) => g.ty.clone(),
-                _ => return Ok(None),
-            },
-            Term::Var { idx, .. } if args.is_empty() => match ctx.depth().checked_sub(*idx as usize + 1).and_then(|l| ctx.tys.get(l)) {
-                Some(t) => t.clone(),
-                None => return Ok(None),
-            },
-            _ => return Ok(None),
-        };
+        let (Some(ty), args) = (self.named_type(ctx, arg), spine(arg).1) else { return Ok(None) };
         // Only ghost arguments may be given already: a value would be computed at each call.
         let mut t = ty.clone();
         for _ in &args {
@@ -141,6 +130,39 @@ impl Checker<'_> {
             return Ok(None);
         }
         self.expanded(ctx, arg, dom).map(Some)
+    }
+
+    /// The type of the function whose name `arg` starts with.
+    fn named_type(&self, ctx: &Ctx, arg: &Term) -> Option<V> {
+        let (head, args) = spine(arg);
+        match head {
+            Term::Global { name, .. } => {
+                let of_function = |k: &Kind| matches!(k, Kind::Proc { .. } | Kind::Fn { .. } | Kind::Builtin(_) | Kind::Ctor { .. });
+                self.ev.g.get(name).filter(|g| of_function(&g.kind)).map(|g| g.ty.clone())
+            }
+            Term::Var { idx, .. } if args.is_empty() => ctx.depth().checked_sub(*idx as usize + 1).and_then(|l| ctx.tys.get(l)).cloned(),
+            _ => None,
+        }
+    }
+
+    /// The type of `arg`, the name of a function that is not of a proc type, possibly applied to its ghost arguments, where
+    /// `dom` is a proc type.
+    pub(crate) fn type_passed_on(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, mode: Mode) -> R<Option<V>> {
+        if mode == Mode::Ghost || !self.is_proc_type(ctx.depth(), dom) {
+            return Ok(None);
+        }
+        let Some(mut ty) = self.named_type(ctx, arg) else { return Ok(None) };
+        for (a, _) in spine(arg).1 {
+            let next = match &*ty {
+                Val::Pi(Mult::Ghost, _, of, c) => {
+                    let e = self.check_arg(ctx, a, of, Mode::Ghost, Pos::Other)?;
+                    self.ev.inst(c, self.eval(ctx, &e))
+                }
+                _ => return Ok(None),
+            };
+            ty = next;
+        }
+        Ok(Some(ty).filter(|ty| !self.is_proc_type(ctx.depth(), ty)))
     }
 
     /// The lambda that calls `arg`, a function of the type `dom`.
