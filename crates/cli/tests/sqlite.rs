@@ -871,7 +871,8 @@ fn reindex_fills_an_index_again() {
             is_whole(&dir, "a.db", "reindex that is taken back");
         }
     }
-    for name in ["nobody", "main.nocase"] {
+    // An empty name is one, and not all of them.
+    for name in ["nobody", "main.nocase", "\"\"", "main.\"\""] {
         let wrong = shell(&dir, "a.db", &format!("reindex {name};"));
         assert!(wrong.contains("there is no table, index or collation `"), "{name}: {wrong}");
     }
