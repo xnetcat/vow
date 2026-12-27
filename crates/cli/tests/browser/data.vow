@@ -1,0 +1,71 @@
+// A page whose view has elements with the ids that the page itself uses. `main SITE KIND DATA` prints what `site.page` answers for it.
+import "std/env.vow";
+import "std/md.vow";
+import "std/site.vow";
+import "std/ui.vow";
+
+type Model : Own { model(data: Str, kind: Str) } derive (free)
+type Msg { nothing }
+
+fn of_text(s: Str) -> html.Node(Msg) { html.unchecked_html(html.el(Msg, "article"), s) }
+
+// What somebody else wrote is in it.
+fn foreign(ref kind: Str) -> html.Node(Msg) {
+  match kind {
+    "attribute" => html.text(html.attr(html.el(Msg, "p"), "id", "vow-data"), "foreign"),
+    "heading" => of_text("<h1 id=\"vow-data\">vow data</h1>\n<h1 id=\"app\">app</h1>\n"),
+    "script" => html.add(html.el(Msg, "p"), html.data("vow-data", "\"foreign\"")),
+    _ => html.el(Msg, "p"),
+  }
+}
+
+fn view(ref s: Model) -> html.Node(Msg) {
+  html.add(
+    html.add(html.el(Msg, "main"), foreign(s.kind)), html.show(html.el(Msg, "output"), s.data)
+  )
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.done(Model.model(Str.clone(data), text.slice(url, 2, Str.len(url))))
+}
+
+proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) { ui.done(s) }
+
+export proc page.start(data: Str, url: Str) -> ui.Page(Model, Msg) { ui.start(data, url, init) }
+
+export proc page.step(p: ui.Page(Model, Msg), event: Str) -> ui.Page(Model, Msg) {
+  ui.step(p, event, update, view)
+}
+
+export proc page.stop(p: ui.Page(Model, Msg)) { ui.stop(p, Model.free) }
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let dir = text.nth(args, 0, "");
+  let m = Model.model(text.nth(args, 2, ""), text.nth(args, 1, ""));
+  text.drop_list(args);
+  // The headings are those of a text in Markdown.
+  let d = md.parse("# vow data\n\n# app\n");
+  let made = md.to_html(d);
+  md.free(d);
+  let same = made == "<h1 id=\"vow-data\">vow data</h1>\n<h1 id=\"app\">app</h1>\n";
+  Str.drop(made);
+  let opened = site.open(dir);
+  Str.drop(dir);
+  let r = match opened {
+    failed(why) => {
+      io.eprint_line(why);
+      1
+    },
+    ok(s) => {
+      let mk(status, headers, body) = site.page(s, "", view(m), Str.clone(m.data));
+      http.drop_headers(headers);
+      site.free(s);
+      print(body);
+      Str.drop(body);
+      if same { 0 } else { 2 }
+    },
+  };
+  Model.free(m);
+  r
+}

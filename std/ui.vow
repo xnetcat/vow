@@ -994,7 +994,7 @@ proc ui.run(
   }
 }
 
-// The page before it is shown for the first time. `data`: the text of the element with the id `vow-data` (`html.data`), or
+// The page before it is shown for the first time. `data`: the text of the `script` with the id `vow-data` (`html.data`) outside of the page, or
 // "". `url`: the path, query and fragment of the address.
 proc ui.start(
   ghost S: Own, ghost M: Type, data: Str, url: Str,

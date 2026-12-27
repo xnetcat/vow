@@ -5,7 +5,7 @@ import { Browser, findBrowser } from "./cdp.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { loadVow } from "../../../../web/vow.js";
@@ -327,6 +327,25 @@ const saved = (page) => page.until("document.querySelector('.state').textContent
 const note = (page) => page.eval("document.querySelector('.note p').textContent");
 
 const parts = {
+  // What pages of other sites can do: lead to here, and nothing else. For a browser `localhost` is another site than `127.0.0.1`, and another port another
+  // origin of the same site.
+  async elsewhere() {
+    const other = createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end(`<title>Other</title><a href="${server.url}">There</a>`); });
+    await new Promise((r) => other.listen(0, "127.0.0.1", r));
+    const page = await newPage();
+    const load = (tag, name, path) => `new Promise((r) => { const e = document.createElement("${tag}"); e.onload = () => r("there"); e.onerror = () => r("refused"); e.${name} = "${new URL(path, server.url)}"; document.body.append(e); })`;
+    for (const host of ["localhost", "127.0.0.1"]) {
+      await page.goto(`http://${host}:${other.address().port}/`);
+      assert.equal(await page.eval(load("script", "src", "/vow.js")), "refused", `a script in a page of ${host}`);
+      await page.click("a");
+      await page.until("document.querySelectorAll('.job, #app *').length > 0 && document.title !== 'Other'");
+      assert.equal(await page.eval(load("script", "src", "/vow.js")), "there", "a script in a page of the server");
+    }
+    // The refused ones are in the console, as they should be.
+    page.errors.length = 0;
+    other.close();
+    return page;
+  },
   // The server's elements are kept as they are, and nothing on the page needs what its policy forbids.
   async adoption() {
     const page = await pageWith("/?who=Ben");

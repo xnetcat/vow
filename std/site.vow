@@ -324,10 +324,14 @@ proc site.file(ref s: site.Site, ref path: Str) -> option.Owned(http.Response) {
   r
 }
 
-// Whether the request comes from a page of this server, or from none (a program, an address that was typed): a page of any
-// site can make a browser send a form here, with what the browser keeps for this server. For a request that changes
-// something, this must be true.
+// Whether the request asks for this server as `localhost`, `127.0.0.1` or `[::1]`, and comes from a page of this server or from none (a program, an
+// address that was typed). Ask this before every answer that is not for everybody, see `http.is_own`.
 proc site.is_own(ref w: http.Waiting, ref q: http.Request) -> Bool { http.is_own(w, q) }
+
+// The same for a server with the names `hosts`, with commas between them and without ports: `"shop.example, localhost"`.
+proc site.is_own_as(ref w: http.Waiting, ref q: http.Request, ref hosts: Str) -> Bool {
+  http.is_own_as(w, q, hosts)
+}
 
 // What a page may load and run: only what comes from the same server, scripts only from files. `style` attributes work.
 fn site.policy() -> Str {

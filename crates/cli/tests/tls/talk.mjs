@@ -342,7 +342,7 @@ const sessions = async () => {
   {
     const r = await run(PEER, ["again", ids.p256.chain, ids.p256.key, roots, mine.p256.chain, mine.p256.key]);
     const lines = r.out.toString().trim().split("\n"), bad = lines.filter((l) => !l.startsWith("ok "));
-    check("in memory", clean(r) && r.err === "" && lines.length === 132 && bad.length === 0, r.err + bad.join("; ") + lines.length);
+    check("in memory", clean(r) && r.err === "" && lines.length === 140 && bad.length === 0, r.err + bad.join("; ") + lines.length);
   }
   // Our client comes back to OpenSSL's server, which has to say that it knows it.
   for (const suite of suites) for (const args of [[], ["-stateless"], ["-groups", "P-256"], ["-no_ticket"]]) {
@@ -439,6 +439,11 @@ const answers = async () => {
     const s = await serve(server, { status: file() });
     const r = await revisit(s.port, { count: 1, strict });
     check(`answers, both ours: ${what}`, clean(r) && r.said === want, r.said + (await s.end).err);
+    if (want !== "new") continue;
+    // A session keeps what the answer said, and so does the one after it.
+    const again = await serve(server, { status: file(), count: 3 });
+    const seen = await revisit(again.port, { count: 3, strict });
+    check(`answers, sessions: ${what}`, clean(seen) && seen.said.replaceAll(" ,", ",").trimEnd() === "new, resumed, resumed", seen.said + (await again.end).err);
   }
   // Nobody is told who has not asked.
   for (const [args, want] of [[["-status"], "OCSP Response Status: successful"], [[], ""]]) {

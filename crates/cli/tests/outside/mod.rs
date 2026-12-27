@@ -236,6 +236,17 @@ impl Program {
         self.interpret_in(None, setup)
     }
 
+    /// The same with at most `steps` steps, see `Interpreter::set_steps`: what `steps` of the interpreter gives afterwards is left of them.
+    pub fn interpret_counted(&self, steps: u64, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, i64) {
+        let mut it = Interpreter::new(&self.ir).expect("valid program");
+        it.set_fuel(4_000_000_000);
+        it.set_steps(steps);
+        setup(it.world_mut());
+        let exit = it.run_main().unwrap_or_else(|e| panic!("{}: {e}", self.path.display()));
+        let Exit::Return(result) = exit else { panic!("{}: {exit:?}", self.path.display()) };
+        (it, result)
+    }
+
     /// Both together.
     pub fn interpret_in(&self, order: Option<u64>, setup: impl FnOnce(&mut World)) -> (Interpreter<'_, 'static>, i64) {
         let (it, exit) = self.interpret_order(order, setup);

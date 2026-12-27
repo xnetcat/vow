@@ -292,6 +292,20 @@ fn one_description_of_an_api_works_on_three_sides() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The view of a page from a server has the ids that the page itself uses: from a visitor's name, or a heading in Markdown.
+#[test]
+fn a_page_is_given_the_data_of_its_server() {
+    let dir = work_dir("data-build");
+    let source = root().join("crates/cli/tests/browser/data.vow");
+    let (site, program) = (dir.join("site"), dir.join("program"));
+    let res = build_site(&source, &site, &["--base", "/"]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let res = vow(&["build", source.to_str().unwrap(), "--target", native(), "-o", program.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    script("data", &[&program, &site], 120);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The complete application in docs/WEB.md: one file, built for the server and as a page.
 #[test]
 fn the_application_in_the_guide_works() {

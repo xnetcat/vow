@@ -28,17 +28,27 @@ proc peer.pieces(p: websocket.Piece, ref s: Str) -> websocket.Sent {
       let p = websocket.piece(p, part);
       Str.drop(part);
       continue(p, at + 1000)
-    } else { break(websocket.done(p)) }
+    } else {
+      break(websocket.done(p))
+    }
   }
 }
 
-proc peer.ended(why: Str, code: i64) { io.eprint_line($"{why} {code}"); Str.drop(why) }
+proc peer.ended(why: Str, code: i64) {
+  io.eprint_line($"{why} {code}");
+  Str.drop(why)
+}
 
 proc peer.back(c: websocket.Conn(true), ref s: Str, form: i64) -> websocket.Sent {
-  if form == 1 { peer.pieces(websocket.start(c, true), s) }
-  else if form == 2 { peer.pieces(websocket.start(c, false), s) }
-  else if form == 3 { websocket.send_text(c, s) }
-  else { websocket.send(c, s) }
+  if form == 1 {
+    peer.pieces(websocket.start(c, true), s)
+  } else if form == 2 {
+    peer.pieces(websocket.start(c, false), s)
+  } else if form == 3 {
+    websocket.send_text(c, s)
+  } else {
+    websocket.send(c, s)
+  }
 }
 
 proc peer.echo(c: websocket.Conn(true), pieces: Bool, ref seen: shared.Cell(i64)) {
@@ -48,14 +58,20 @@ proc peer.echo(c: websocket.Conn(true), pieces: Bool, ref seen: shared.Cell(i64)
         peer.count(seen, 1);
         let r = peer.back(c, s, if pieces { 1 } else { 3 });
         Str.drop(s);
-        match r { ok(c) => continue(c), error(code) => break(peer.ended("sending", code)) }
-      }
+        match r {
+          ok(c) => continue(c),
+          error(code) => break(peer.ended("sending", code)),
+        }
+      },
       binary(c, s) => {
         peer.count(seen, 1);
         let r = peer.back(c, s, if pieces { 2 } else { 4 });
         Str.drop(s);
-        match r { ok(c) => continue(c), error(code) => break(peer.ended("sending", code)) }
-      }
+        match r {
+          ok(c) => continue(c),
+          error(code) => break(peer.ended("sending", code)),
+        }
+      },
       closed(code, why) => break(peer.ended(http.put("closed: ", why), code)),
       error(code) => break(peer.ended("error", code)),
     }
@@ -69,7 +85,10 @@ proc peer.push(s: websocket.Sender, name: i64) {
     let r = websocket.post_text(s, t);
     Str.drop(t);
     match r {
-      ok => { time.sleep(1000000); continue(i + 1) }
+      ok => {
+        time.sleep(1000000);
+        continue(i + 1)
+      },
       error(code) => break(peer.ended("pushed until", code)),
     }
   }
@@ -83,7 +102,7 @@ proc peer.pushes(c: websocket.Conn(true), ref seen: shared.Cell(i64)) {
       spawn peer.push(websocket.clone_sender(s), 1);
       spawn peer.push(s, 2);
       peer.echo(c, false, seen)
-    }
+    },
   }
 }
 
@@ -92,25 +111,38 @@ proc peer.leaves(c: websocket.Conn(true)) {
     error(code) => peer.ended("finish", code),
     ok(c) => loop (c: websocket.Conn(false) = c) -> Unit {
       match websocket.next(c) {
-        text(c, s) => { peer.ended(http.put("late: ", s), 0); continue(c) }
-        binary(c, s) => { Str.drop(s); continue(c) }
+        text(c, s) => {
+          peer.ended(http.put("late: ", s), 0);
+          continue(c)
+        },
+        binary(c, s) => {
+          Str.drop(s);
+          continue(c)
+        },
         closed(code, why) => break(peer.ended(http.put("closed: ", why), code)),
         error(code) => break(peer.ended("error", code)),
       }
-    }
+    },
   }
 }
 
 fn peer.Seen() -> Own { shared.Cell(i64) }
 
-proc peer.talk(seen: peer.Seen(), ref path: Str, c: websocket.Conn(true)) -> http.Turn(peer.Seen()) {
+proc peer.talk(seen: peer.Seen(), ref path: Str, c: websocket.Conn(true)) -> http.Turn(
+  peer.Seen()
+) {
   let p = websocket.protocol(c);
   if 0 < Str.len(p) { io.eprint_line($"protocol {p}") }
   Str.drop(p);
-  if Str.eq(path, "/pieces") { peer.echo(c, true, seen) }
-  else if Str.eq(path, "/push") { peer.pushes(c, seen) }
-  else if Str.eq(path, "/leave") { peer.leaves(c) }
-  else { peer.echo(c, false, seen) }
+  if Str.eq(path, "/pieces") {
+    peer.echo(c, true, seen)
+  } else if Str.eq(path, "/push") {
+    peer.pushes(c, seen)
+  } else if Str.eq(path, "/leave") {
+    peer.leaves(c)
+  } else {
+    peer.echo(c, false, seen)
+  }
   http.Turn.left(seen)
 }
 
@@ -124,7 +156,13 @@ proc peer.answer(seen: peer.Seen(), w: http.Waiting, q: http.Request) -> http.Tu
     http.drop_request(q);
     http.Turn.stop(seen, http.respond(w, http.text(200, "bye")))
   } else {
-    let a = if Str.eq(path, "/any") { websocket.accept_any(w, q, "") } else { websocket.accept(w, q, "one, two") };
+    let a = if Str.eq(path, "/any") {
+      websocket.accept_any(w, q, "")
+    } else if Str.eq(path, "/named") {
+      websocket.accept_to("shop.test", w, q, "")
+    } else {
+      websocket.accept(w, q, "one, two")
+    };
     match a {
       refused(c) => http.Turn.go(seen, c),
       ok(c) => peer.talk(seen, path, c),
@@ -137,16 +175,25 @@ proc peer.answer(seen: peer.Seen(), w: http.Waiting, q: http.Request) -> http.Tu
 proc peer.unsee(s: peer.Seen()) { shared.drop(s, proc(n) => Unit.unit) }
 
 proc peer.server(ref args: text.List) -> i64 {
-  let l = http.with_body(http.with_times(http.limits(), peer.number(args, 2) * 1000000, peer.number(args, 3) * 1000000), peer.number(args, 4));
+  let l = http.with_body(
+    http.with_times(http.limits(), peer.number(args, 2) * 1000000, peer.number(args, 3) * 1000000),
+    peer.number(args, 4)
+  );
   let threads = peer.number(args, 1);
   match net.listen(net.local(0)) {
     error(code) => code,
     ok(s) => {
-      match net.listener_address(s) { ok(a) => print_line(net.port(a)), error(code) => Unit.unit };
+      match net.listener_address(s) {
+        ok(a) => print_line(net.port(a)),
+        error(code) => Unit.unit,
+      }
       io.flush();
       let seen = shared.new(0);
       let r = if text.length(args) < 7 {
-        http.serve_with(peer.Seen(), peer.Seen(), s, threads, l, seen, proc(ref c: peer.Seen()) => shared.clone(c), peer.answer, peer.unsee)
+        http.serve_with(
+          peer.Seen(), peer.Seen(), s, threads, l, seen,
+          proc(ref c: peer.Seen()) => shared.clone(c), peer.answer, peer.unsee
+        )
       } else {
         let chain = peer.arg(args, 5);
         let key = peer.arg(args, 6);
@@ -154,18 +201,29 @@ proc peer.server(ref args: text.List) -> i64 {
         Str.drop(chain);
         Str.drop(key);
         match id {
-          error(code) => { net.close_listener(s); io.Done.error(code) }
-          ok(id) => http.serve_secure_with(peer.Seen(), peer.Seen(), s, id, threads, l, seen, proc(ref c: peer.Seen()) => shared.clone(c), peer.answer, peer.unsee),
+          error(code) => {
+            net.close_listener(s);
+            io.Done.error(code)
+          },
+          ok(id) => http.serve_secure_with(
+            peer.Seen(), peer.Seen(), s, id, threads, l, seen,
+            proc(ref c: peer.Seen()) => shared.clone(c), peer.answer, peer.unsee
+          ),
         }
       };
       peer.unsee(seen);
-      match r { ok => 0, error(code) => code }
-    }
+      match r {
+        ok => 0,
+        error(code) => code,
+      }
+    },
   }
 }
 
 proc peer.connect(ref url: Str, ref roots: Str) -> websocket.Connected {
-  if Str.len(roots) == 0 { websocket.connect(url, "one", http.limits()) } else {
+  if Str.len(roots) == 0 {
+    websocket.connect(url, "one", http.limits())
+  } else {
     let whole = Str.concat("https", "");
     let rest = text.slice(url, 3, Str.len(url));
     let whole = http.put(whole, rest);
@@ -183,18 +241,25 @@ proc peer.connect(ref url: Str, ref roots: Str) -> websocket.Connected {
               error(code) => websocket.Connected.error(code),
               ok(c) => websocket.over(c, target, "one", http.Headers.nil),
             }
-          }
+          },
         };
         Str.drop(host);
         Str.drop(target);
         r
-      }
+      },
     }
   }
 }
 
 proc peer.filled(size: i64) -> Str {
-  loop (s: Str = "") -> Str { if Str.len(s) < size { let c = 'a' + i64.rem(Str.len(s), 26); continue(text.push_byte(s, c)) } else { break(s) } }
+  loop (s: Str = "") -> Str {
+    if Str.len(s) < size {
+      let c = 'a' + i64.rem(Str.len(s), 26);
+      continue(text.push_byte(s, c))
+    } else {
+      break(s)
+    }
+  }
 }
 
 proc peer.client(ref args: text.List) -> i64 {
@@ -204,29 +269,64 @@ proc peer.client(ref args: text.List) -> i64 {
   Str.drop(url);
   Str.drop(roots);
   match r {
-    refused(status) => { print_line($"refused {status}"); 1 }
-    error(code) => { print_line($"error {code}"); 1 }
+    refused(status) => {
+      print_line($"refused {status}");
+      1
+    },
+    error(code) => {
+      print_line($"error {code}");
+      1
+    },
     ok(c) => {
       let s = peer.filled(peer.number(args, 3));
       let count = peer.number(args, 2);
       let code = loop (c: websocket.Conn(true) = c, i: i64 = 0) -> i64 {
         if i == count {
-          match websocket.close(c) { ok => { print_line("closed"); break(0) }, error(code) => { print_line($"close {code}"); break(1) } }
+          match websocket.close(c) {
+            ok => {
+              print_line("closed");
+              break(0)
+            },
+            error(code) => {
+              print_line($"close {code}");
+              break(1)
+            },
+          }
         } else {
           match if i64.and(i, 1) == 0 { websocket.send(c, s) } else { websocket.send_text(c, s) } {
-            error(code) => { print_line($"sending {code}"); break(1) }
+            error(code) => {
+              print_line($"sending {code}");
+              break(1)
+            },
             ok(c) => match websocket.next(c) {
-              text(c, t) => { let same = Str.eq(s, t); Str.drop(t); if !same { print_line("other text") } else {} continue(c, i + 1) }
-              binary(c, t) => { let same = Str.eq(s, t); Str.drop(t); if !same { print_line("other bytes") } else {} continue(c, i + 1) }
-              closed(code, why) => { print_line($"closed {code} {why}"); Str.drop(why); break(1) }
-              error(code) => { print_line($"error {code}"); break(1) }
-            }
+              text(c, t) => {
+                let same = Str.eq(s, t);
+                Str.drop(t);
+                if !same { print_line("other text") }
+                continue(c, i + 1)
+              },
+              binary(c, t) => {
+                let same = Str.eq(s, t);
+                Str.drop(t);
+                if !same { print_line("other bytes") }
+                continue(c, i + 1)
+              },
+              closed(code, why) => {
+                print_line($"closed {code} {why}");
+                Str.drop(why);
+                break(1)
+              },
+              error(code) => {
+                print_line($"error {code}");
+                break(1)
+              },
+            },
           }
         }
       };
       Str.drop(s);
       code
-    }
+    },
   }
 }
 
@@ -239,6 +339,6 @@ proc main() -> i64 {
       Str.drop(mode);
       text.drop_list(args);
       r
-    }
+    },
   }
 }

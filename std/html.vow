@@ -677,11 +677,21 @@ fn html.is_img(ghost M: Type, ref e: html.Node(M)) -> Bool {
   if e.tag == 3 { html.pack(e.body, 0, 3) == 6778217 } else { false }
 }
 
+// Whether `name` begins with `xlink:` and what follows is no name of its own. A browser takes the two apart and throws for such a one.
+fn html.is_bad_link(ref name: Str, w: i64) -> Bool {
+  if i64.and(w, 281474976710655) == 64233088314488 {
+    let first = i64.or(text.byte_at(name, 6), 32);
+    first < 97 || 122 < first && first != 127 || option.is_some(text.find_byte(name, ':', 6))
+  } else {
+    false
+  }
+}
+
 // `e` with the attribute `name`, in place of one with the same name.
 fn html.attr(ghost M: Type, e: html.Node(M), name: Str, value: Str) -> html.Node(M) {
   let n = html.name(name, true);
   let w = n.word;
-  if n.ok {
+  if n.ok && !html.is_bad_link(name, w) {
     if html.is_refused(name, w, value) {
       Str.drop(value);
       html.refuse(e, name)
@@ -1102,6 +1112,10 @@ fn html.unchecked_script(ghost M: Type, code: Str) -> html.Node(M) {
 
 // A `script` element that runs nothing and holds the JSON text `json`, which a script or `ui.start` can read
 // as the text of the element with this `id`. `<` is written as an escape of JSON, so any JSON text is safe here.
+//
+// Another element of the page can have the same id: one that the view gives it, or a heading of a text in Markdown. So a script looks for a `script`
+// with the id, `document.querySelector("script#ID")`, and not for any element: neither `html.el` nor Markdown makes one. `ui.start` is given the
+// data so.
 fn html.data(ghost M: Type, id: Str, json: Str) -> html.Node(M) {
   let e = html.script_with(M, json, true);
   Str.drop(json);
@@ -1300,8 +1314,7 @@ proc html.field(ref form: Str, name: Str) -> option.Owned(Str) {
       break(option.Owned.none())
     } else {
       let end = option.or(text.find_byte(form, 38, at), Str.len(form));
-      let equals = option.or(text.find_byte(form, 61, at), end);
-      let equals = if equals < end { equals } else { end };
+      let equals = option.or(text.find_byte_until(form, 61, at, end), end);
       let key = html.form_text(form, at, equals);
       let same = if at < end { text.compare(key, name) == 0 } else { false };
       Str.drop(key);

@@ -337,8 +337,10 @@ proc main() -> i64 {
   reads from it, and sending on it does not compile. `websocket.close` also waits for the answer. After `closed` and
   `error` there is no connection any more.
 - **Who may connect.** A page of any site can open a WebSocket to any server, with the cookies of that server.
-  `websocket.accept` refuses it with 403 when the request names another origin than the server's own;
-  `websocket.accept_any` does not look. Both answer 426 or 400 themselves when the request is for no WebSocket.
+  `websocket.accept` refuses it with 403 when the request names another origin than the server's own, and also when it asks
+  for another host than `localhost`, `127.0.0.1` and `[::1]`, for a page can have its own name lead to this machine. **A server
+  that others reach under a name has to give it**: `websocket.accept_to("shop.example", w, q, "")`.
+  `websocket.accept_any` does not look. All answer 426 or 400 themselves when the request is for no WebSocket.
 - **Limits** are those of `http.Limits`: `body` for a message, `total` for one to come after it has begun. After `wait`
   without a word the other side is asked whether it is still there, and after as long again it is `io.timed_out()`.
 - **What is wrong** ends the connection with the code that RFC 6455 has for it: a frame without a mask from a client or with

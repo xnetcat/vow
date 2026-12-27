@@ -4,31 +4,66 @@ import "std/text.vow";
 import "std/random.vow";
 
 fn word_by_bytes(ref s: Str, i: i64, k: i64) -> i64 decreases k {
-  if 0 < k with some { i64.or(word_by_bytes(s, i, k - 1), i64.shl(text.byte_at(s, i + (k - 1)), (k - 1) * 8)) } else { 0 }
+  if 0 < k with some {
+    i64.or(word_by_bytes(s, i, k - 1), i64.shl(text.byte_at(s, i + (k - 1)), (k - 1) * 8))
+  } else {
+    0
+  }
 }
 
 proc common_by_bytes(ref a: Str, i: i64, ref b: Str, j: i64, n: i64) -> i64 {
   loop (k: i64 = 0) -> i64 {
-    if k < n { if text.byte_at(a, i + k) == text.byte_at(b, j + k) { continue(k + 1) } else { break(k) } } else { break(k) }
+    if k < n {
+      if text.byte_at(a, i + k) == text.byte_at(b, j + k) { continue(k + 1) } else { break(k) }
+    } else {
+      break(k)
+    }
   }
 }
 
 // 1 when the results differ.
 proc check_words(ref a: Str, i: i64) -> i64 {
   if 0 <= i with lo {
-    if i <= Str.len(a) - 8 with hi { if text.word(a, i, lo, hi) == word_by_bytes(a, i, 8) { 0 } else { 1 } } else { 0 }
-  } else { 0 }
+    if i <= Str.len(a) - 8 with hi {
+      if text.word(a, i, lo, hi) == word_by_bytes(a, i, 8) { 0 } else { 1 }
+    } else {
+      0
+    }
+  } else {
+    0
+  }
 }
 
 proc check_common(ref a: Str, i: i64, ref b: Str, j: i64) -> i64 {
   let left = Str.len(a) - i;
   let right = Str.len(b) - j;
   let n = if left < right { left } else { right };
-  if 0 <= i with ilo { if 0 <= j with jlo { if 0 <= n with some {
-    if n <= Str.len(a) - i with ihi { if n <= Str.len(b) - j with jhi {
-      if text.common(a, i, b, j, n, ilo, jlo, some, ihi, jhi) == common_by_bytes(a, i, b, j, n) { 0 } else { 1 }
-    } else { 1 } } else { 1 }
-  } else { 0 } } else { 0 } } else { 0 }
+  if 0 <= i with ilo {
+    if 0 <= j with jlo {
+      if 0 <= n with some {
+        if n <= Str.len(a) - i with ihi {
+          if n <= Str.len(b) - j with jhi {
+            if text.common(a, i, b, j, n, ilo, jlo, some, ihi, jhi)
+              == common_by_bytes(a, i, b, j, n) {
+              0
+            } else {
+              1
+            }
+          } else {
+            1
+          }
+        } else {
+          1
+        }
+      } else {
+        0
+      }
+    } else {
+      0
+    }
+  } else {
+    0
+  }
 }
 
 // `n` bytes of only two values, so that long common parts happen.
@@ -37,7 +72,9 @@ proc letters(n: i64, seed: i64) -> Str {
     if i < n {
       let x = (x * 6364136223846793005) + 1442695040888963407;
       continue(i + 1, text.push_byte(s, if i64.shr_u(x, 59) == 0 { 200 } else { 97 }), x)
-    } else { break(s) }
+    } else {
+      break(s)
+    }
   }
 }
 
@@ -47,14 +84,36 @@ proc alike(n: i64, seed: i64) -> Str {
     if i < n {
       let x = (x * 6364136223846793005) + 1442695040888963407;
       continue(i + 1, text.push_byte(s, i64.xor(97, i64.and(i64.shr_u(x, 40), 129))), x)
-    } else { break(s) }
+    } else {
+      break(s)
+    }
   }
 }
 
 // The first place of `what` from `i` on, one place after the other; -1 without one.
 proc place_of(ref s: Str, ref what: Str, i: i64) -> i64 {
   loop (i: i64 = i) -> i64 {
-    if text.matches_at(s, what, i) { break(i) } else if i < Str.len(s) { continue(i + 1) } else { break(-1) }
+    if text.matches_at(s, what, i) {
+      break(i)
+    } else if i < Str.len(s) {
+      continue(i + 1)
+    } else {
+      break(-1)
+    }
+  }
+}
+
+// How often `text.find_byte_until` says something else, up to every place, when the byte `b` stands next at `is`.
+proc check_in(ref s: Str, b: i64, i: i64, is: i64) -> i64 {
+  loop (to: i64 = -1, wrong: i64 = 0) -> i64 {
+    if to <= Str.len(s) + 9 {
+      let want = if is < to { is } else { -1 };
+      let got = option.or(i64, text.find_byte_until(s, b, i, to), -1);
+      let low = if i == 0 { option.or(i64, text.find_byte_until(s, b, -5, to), -1) } else { want };
+      continue(to + 1, if got == want && low == want { wrong } else { wrong + 1 })
+    } else {
+      break(wrong)
+    }
   }
 }
 
@@ -64,9 +123,16 @@ proc check_find(ref s: Str, ref what: Str) -> i64 {
     if i <= Str.len(s) {
       let is = place_of(s, what, i);
       let w = if option.or(i64, text.find(s, what, i), -1) == is { wrong } else { wrong + 1 };
-      let one = if Str.len(what) == 1 { option.or(i64, text.find_byte(s, text.byte_at(what, 0), i), -1) } else { is };
+      let one = if Str.len(what) == 1 {
+        option.or(i64, text.find_byte(s, text.byte_at(what, 0), i), -1)
+      } else {
+        is
+      };
+      let w = if Str.len(what) == 1 { w + check_in(s, text.byte_at(what, 0), i, is) } else { w };
       continue(i + 1, if one == is { w } else { w + 1 })
-    } else { break(wrong) }
+    } else {
+      break(wrong)
+    }
   }
 }
 
@@ -80,7 +146,9 @@ proc check_pieces(ref s: Str, n: i64) -> i64 {
       Str.drop(there);
       Str.drop(other);
       continue(k + 1, wrong + w)
-    } else { break(wrong) }
+    } else {
+      break(wrong)
+    }
   }
 }
 
@@ -90,13 +158,22 @@ proc main() -> i64 {
       let a = letters(n, n);
       let b = letters(n + 3, n + 100);
       let w = loop (i: i64 = 0, w: i64 = 0) -> i64 {
-        if i <= n { continue(i + 1, w + check_words(a, i) + check_common(a, i, b, 0) + check_common(a, i, b, 3) + check_common(a, 0, a, i)) }
-        else { break(w) }
+        if i <= n {
+          continue(
+            i + 1,
+            w + check_words(a, i) + check_common(a, i, b, 0) + check_common(a, i, b, 3)
+              + check_common(a, 0, a, i),
+          )
+        } else {
+          break(w)
+        }
       };
       Str.drop(a);
       Str.drop(b);
       continue(n + 1, wrong + w)
-    } else { break(wrong) }
+    } else {
+      break(wrong)
+    }
   };
   io.print_i64(wrong);
   // Words come back as they were appended, whatever was there before.
@@ -105,13 +182,25 @@ proc main() -> i64 {
       let x = (n * 6364136223846793005) - 1442695040888963407;
       let s = text.push_word(text.push_word(letters(n, 5), x), i64.xor(x, 0 - 1));
       ghost let len = Str.len_nonneg(s);
-      let w = if 0 <= n with lo { if n <= Str.len(s) - 16 with hi {
-        if text.word(s, n, lo, auto) == x { if text.word(s, n + 8, auto, auto) == i64.xor(x, 0 - 1) { 0 } else { 1 } } else { 1 }
-      } else { 1 } } else { 1 };
+      let w = if 0 <= n with lo {
+        if n <= Str.len(s) - 16 with hi {
+          if text.word(s, n, lo) == x {
+            if text.word(s, n + 8) == i64.xor(x, 0 - 1) { 0 } else { 1 }
+          } else {
+            1
+          }
+        } else {
+          1
+        }
+      } else {
+        1
+      };
       let w = if Str.len(s) == n + 16 { w } else { 1 };
       Str.drop(s);
       continue(n + 1, wrong + w)
-    } else { break(wrong) }
+    } else {
+      break(wrong)
+    }
   };
   io.print_i64(back);
   // Every character is written and recognised, and what is no character is not.
@@ -122,14 +211,21 @@ proc main() -> i64 {
       let whole = if n == Str.len(s) { n } else { 0 - 1000000000 };
       Str.drop(s);
       continue(c + 7, sum + whole)
-    } else { break(sum) }
+    } else {
+      break(sum)
+    }
   };
   io.print_i64(lengths);
   // Lengths of what is replaced by one U+FFFD, as the encoding standard counts them.
   let bad = "\x80\xc0\xaf\xe0\x80\xbf\xf0\x80\x80\xf4\x90\xed\xa0\xf0\x9f\x98a\xe2\x82";
   loop (i: i64 = 0) -> Unit {
-    if i < Str.len(bad) { io.print_i64(text.utf8_at(bad, i)); continue(i + 1) } else { break(Unit.unit) }
-  };
+    if i < Str.len(bad) {
+      io.print_i64(text.utf8_at(bad, i));
+      continue(i + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
   io.print_i64(text.utf8_end(bad));
   Str.drop(bad);
   let good = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80";
@@ -150,7 +246,9 @@ proc main() -> i64 {
       let w = check_pieces(s, 1) + check_pieces(s, 2) + check_pieces(s, 5) + check_pieces(s, 11);
       Str.drop(s);
       continue(n + 1, wrong + w)
-    } else { break(wrong) }
+    } else {
+      break(wrong)
+    }
   };
   io.print_i64(lost);
   0
