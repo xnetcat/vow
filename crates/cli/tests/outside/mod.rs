@@ -105,6 +105,9 @@ pub fn source(name: &str, text: &str) -> &'static Program {
     p
 }
 
+/// How long a test waits for what has to come. When that is over it never comes: a busy machine takes less.
+pub const PATIENCE: Duration = Duration::from_secs(300);
+
 /// Waits for a child, and kills it after `limit`.
 pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
     wait_saying(child, limit, String::new)
@@ -199,7 +202,7 @@ pub fn run(cmd: &mut Command, stdin: &[u8]) -> Ran {
             // The program may end without reading everything.
             let _ = input.write_all(stdin);
         });
-        wait_saying(&mut child, Duration::from_secs(120), || {
+        wait_saying(&mut child, PATIENCE, || {
             // What was written before it was killed is on its way.
             std::thread::sleep(Duration::from_millis(200));
             let text = |v: &Mutex<Vec<u8>>| String::from_utf8_lossy(&v.lock().expect("no panic")).into_owned();
@@ -318,6 +321,15 @@ impl Program {
         }
         ran
     }
+}
+
+/// Whether `f` is ever done within `limit`: what waits for longer is not, and on a busy machine only some of the tries take that long.
+pub fn within(limit: Duration, mut f: impl FnMut()) -> bool {
+    (0..20).any(|_| {
+        let start = Instant::now();
+        f();
+        start.elapsed() < limit
+    })
 }
 
 /// Runs `exe`, which may use a processor for a second.

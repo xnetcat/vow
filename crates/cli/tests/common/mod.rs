@@ -110,7 +110,8 @@ pub fn cache_dir() -> &'static Path {
     })
 }
 
-/// Runs a command, killing it after `limit`.
+/// Runs a command, killing it after `limit`, or after [`PATIENCE`] when that is longer: what a test has to say about time it measures itself.
+/// On Linux that is processor time, and six times as much by the clock.
 pub fn run_cmd(cmd: &mut Command, limit: Duration) -> Out {
     run_child(cmd.stdin(Stdio::null()), limit, |_| ())
 }
@@ -147,12 +148,12 @@ fn run_child(cmd: &mut Command, limit: Duration, started: impl FnOnce(&mut std::
         let _ = se.read_to_end(&mut s);
         s
     });
-    let start = Instant::now();
+    let (start, limit) = (Instant::now(), limit.max(PATIENCE));
     let mut timed_out = false;
     let status = loop {
         match child.try_wait().expect("wait") {
             Some(s) => break s,
-            None if start.elapsed() > limit => {
+            None if start.elapsed() > limit && (worked(child.id()).is_none_or(|w| w > limit) || start.elapsed() > 6 * limit) => {
                 timed_out = true;
                 let _ = child.kill();
                 break child.wait().expect("wait after kill");
@@ -165,8 +166,21 @@ fn run_child(cmd: &mut Command, limit: Duration, started: impl FnOnce(&mut std::
     Out { status: status.code(), stdout, stderr, timed_out }
 }
 
+/// The processor time of a process and of those that it waited for. A program without an end uses it up, and a machine with a lot to do gives
+/// others little of it. `None` where the system does not say it like this.
+fn worked(pid: u32) -> Option<Duration> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name of the program is in parentheses and can have any signs. The fields after it begin with the third.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let ticks: u64 = fields.get(11..15)?.iter().filter_map(|f| f.parse::<u64>().ok()).sum();
+    Some(Duration::from_millis(ticks * 10))
+}
+
+/// How long a test waits for what has to come. When that is over it never comes: a busy machine takes less.
+pub const PATIENCE: Duration = Duration::from_secs(300);
+
 pub fn vow(args: &[&str]) -> Out {
-    run_cmd(Command::new(vow_bin()).args(args), Duration::from_secs(120))
+    run_cmd(Command::new(vow_bin()).args(args), PATIENCE)
 }
 
 /// The command that runs a WebAssembly module as a program (`tests/program.mjs`) in `engine`, one of [`engines`].

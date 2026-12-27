@@ -17,6 +17,7 @@ mod terms;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use common::root;
@@ -250,7 +251,8 @@ fn declarations(shard: usize, shards: usize, of: &str, mut ran: Option<&mut usiz
 }
 
 /// The part `shard` of `shards` of the work.
-fn study(shard: usize, shards: usize, w: &Wanted, until: Instant) -> Found {
+fn study(shard: usize, shards: usize, w: &Wanted) -> Found {
+    let until = Instant::now() + Duration::from_secs(w.seconds);
     let mut found = Found::default();
     // On a busy machine it goes on until there are enough changes with the right types to say something.
     let least = if w.each == 0 && w.of.is_empty() { ENOUGH / shards + 1 } else { 0 };
@@ -396,13 +398,39 @@ fn compare(found: &mut Found, path: &str, m: Mutant, env: &Env, second: &Recheck
     }
 }
 
-/// Runs `part` with the number of each part of the work, at most `most` at the same time, and adds up what they find.
-fn in_parts(most: usize, part: impl Fn(usize, usize) -> Found + Sync) -> Found {
-    let shards = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, most);
+/// How many parts of the work run at the same time, over all tests: each has the whole library for itself, which takes a gigabyte.
+const AT_ONCE: usize = 3;
+static FREE: (Mutex<usize>, Condvar) = (Mutex::new(AT_ONCE), Condvar::new());
+
+/// The right to run a part of the work.
+struct Turn;
+
+impl Turn {
+    fn take() -> Turn {
+        let mut free = FREE.1.wait_while(FREE.0.lock().expect("nothing fails with it"), |n| *n == 0).expect("nothing fails with it");
+        *free -= 1;
+        Turn
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *FREE.0.lock().expect("nothing fails with it") += 1;
+        FREE.1.notify_one();
+    }
+}
+
+/// Runs `part` with the number of each part of the work, each when it has a turn, and adds up what they find.
+fn in_parts(part: impl Fn(usize, usize) -> Found + Sync) -> Found {
+    let shards = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, AT_ONCE);
     let mut found = Found::default();
     std::thread::scope(|s| {
         let part = &part;
-        let parts: Vec<_> = (0..shards).map(|i| s.spawn(move || vow_kernel::with_big_stack(|| part(i, shards)))).collect();
+        let run = move |i| {
+            let _turn = Turn::take();
+            vow_kernel::with_big_stack(|| part(i, shards))
+        };
+        let parts: Vec<_> = (0..shards).map(|i| s.spawn(move || run(i))).collect();
         for p in parts {
             found.add(p.join().expect("a part of the work"));
         }
@@ -434,8 +462,7 @@ impl Found {
 #[test]
 fn both_checkers_and_the_heap_agree_on_changed_programs() {
     let w = wanted();
-    let until = Instant::now() + Duration::from_secs(w.seconds);
-    let found = in_parts(3, |i, shards| study(i, shards, &w, until));
+    let found = in_parts(|i, shards| study(i, shards, &w));
     found.report();
     assert!(w.each != 0 || !w.of.is_empty() || found.sum(1) >= ENOUGH, "too few changes have the right types: {}", found.sum(1));
 }
@@ -444,7 +471,7 @@ fn both_checkers_and_the_heap_agree_on_changed_programs() {
 /// new value has a block that nobody frees must not depend on the speed of the machine.
 #[test]
 fn both_checkers_agree_on_every_new_value_given_as_a_view() {
-    let found = in_parts(6, |shard, shards| {
+    let found = in_parts(|shard, shards| {
         let mut found = Found::default();
         declarations(shard, shards, "", None, &mut |at| {
             let (mut env, mut second) = (at.env.clone(), at.second.clone());
