@@ -1,8 +1,8 @@
 # Programs and terminals
 
-Starting other programs, asking the person at the keyboard, and programs that fill the terminal. All of it works on Linux (x86-64, ARM64) and on macOS
-(ARM64, Intel). In WebAssembly everything here is the error `io.unsupported()`, except `std/vt.vow` and `std/cells.vow`, which need no system. So it is on
-Windows for now ([what is missing there](internals/windows.md#what-is-missing)).
+Starting other programs, asking the person at the keyboard, and programs that fill the terminal. All of it works on Linux (x86-64, ARM64), on macOS
+(ARM64, Intel) and on Windows, where [some things differ](internals/windows.md). In WebAssembly everything here is the error `io.unsupported()`, except `std/vt.vow` and
+`std/cells.vow`, which need no system.
 
 | Import | Has |
 |---|---|
@@ -55,6 +55,9 @@ out late. It gets its three streams and no other file of this program. `process.
 `process.output`, `process.feed`, and `process.run` and `process.wait` of a program with pipes read until the pipes are closed. A program that the child
 leaves behind can keep them open, as in `process.shell("sleep 60 & echo done")`: give that one other streams (`>/dev/null 2>&1`).
 `process.wait_until` returns when the child itself has ended, or when the token is stopped, such as one of `task.new_for(ns)`.
+
+On Windows an argument for a batch file (`.bat`, `.cmd`) that `cmd.exe` could take for an order is `io.invalid()`, and the file does not start. `process.shell` needs a
+`/bin/sh`, which is not there. `process.signal` ends a child and cannot ask it; the group of `process.group` gets a Ctrl-Break.
 
 `vow effects` calls this `programs`, also when a program ends itself with `process.exit`, and a package can leave it out of its `allow` ([`LANGUAGE.md`](LANGUAGE.md#44-what-a-program-reaches)).
 
@@ -130,7 +133,7 @@ proc main() {
   only draws the lines that can be seen.
 - **Colours** are those of the theme in what the terminal has: all, 256, 16, or none with `NO_COLOR`. It is asked whether its background is dark.
 - **Effects.** `tui.run_as` takes a proc that does the program's own effects (`ui.custom`), each on a thread of its own, and `ui.fetch` as the kind `fetch`. `ui.store` keeps a file for each key in
-  `$XDG_STATE_HOME` or `~/.local/state`. `ui.go`, `ui.load` and others about addresses do nothing.
+  `$XDG_STATE_HOME` or `~/.local/state`, on Windows `%LOCALAPPDATA%` if there is no `HOME`. `ui.go`, `ui.load` and others about addresses do nothing.
 
 Only cells that changed are written. When the size changes, all are.
 
@@ -176,7 +179,9 @@ does that, because both have the same name.
 There is one exception to `kill -9`: on macOS, a program that leads its session, as under `std/pty.vow`, `ssh -t HOST PROGRAM` or in a window that a terminal opens for it alone. The system takes the
 terminal away from everybody when that one ends. Started from a shell, a program does not lead the session.
 
-`term.suspend` does what `Ctrl+z` does elsewhere, and `tui.run` calls it for that key: every program of the job stops, such as `yes | ./app`.
+On Windows no small process waits. The program restores the console itself at every end but one: when another program ends it with `TerminateProcess`, as the task manager does.
+
+`term.suspend` does what `Ctrl+z` does elsewhere, and `tui.run` calls it for that key: every program of the job stops, such as `yes | ./app`. On Windows it does nothing.
 
 An event is a key, pasted text (which can hold anything and is never taken for keys), the mouse, a new size, or the attention of the user that comes and goes.
 

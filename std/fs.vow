@@ -440,7 +440,11 @@ fn fs.lock_bytes(kind: fs.Lock, first: i64, count: i64) -> Bytes(32) {
 //
 // The lock belongs to the open file, also between two files that one program has opened, and ends when that is closed. Programs
 // only keep to it when they ask, too. It works with the locks of `fcntl` that other programs take, such as SQLite.
-// `io.unsupported()` in WebAssembly, as Node has no locks. A program for Windows that reaches this does not build (`E3900`).
+// `io.unsupported()` in WebAssembly, as Node has no locks.
+//
+// On Windows it works with the locks of `LockFileEx`, also those of SQLite, and three things differ. Others get an error when they read bytes that have a
+// `write` lock, or write bytes that have any. A part of a `write` lock cannot be given back or become `read`: `io.unsupported()`, and nothing changes. A `read`
+// lock is given back for a moment while it becomes `write`; if somebody else takes the bytes just then the error is 37, and the `read` lock is lost, too.
 proc fs.lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Done {
   let b = fs.lock_bytes(kind, first, count);
   let r = loop () -> io.Done {
@@ -458,7 +462,8 @@ proc fs.lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Done
   r
 }
 
-// 1 when another open file has a lock that `fs.lock` with the same arguments would fail for, else 0. It takes no lock.
+// 1 when another open file has a lock that `fs.lock` with the same arguments would fail for, else 0. It takes no lock, but on Windows for a moment, in which
+// others do not get it. There it cannot say whether others have a `read` lock where this file has one: `io.unsupported()`.
 proc fs.find_lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Value {
   loop () -> io.Value {
     match fs.find_lock_once(h, fs.lock_bytes(kind, first, count)) {
@@ -576,6 +581,18 @@ proc fs.current_dir() -> io.Text {
   }
 }
 
+// Whether paths from the root on begin with a disk or a machine here, as `fs.current_dir` says: on Windows.
+proc fs.has_disks() -> Bool {
+  match fs.current_dir() {
+    ok(dir) => {
+      let has = 0 < fs.disk_end(dir);
+      Str.drop(dir);
+      has
+    },
+    error(code) => false,
+  }
+}
+
 // Where a symbolic link leads, as it is written in the link. `io.invalid()` for what is no link, and for nothing else but a path with a byte 0. On
 // Windows a link may lead to a disk by its number; the path is then the one by which the system calls that place, or the error is 95.
 proc fs.read_link(ref path: Str) -> io.Text {
@@ -613,17 +630,38 @@ fn fs.turned(ref p: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(p
   }
 }
 
-// `p` as Windows reads it: `\` separates names, too, `\\?\` in front says nothing, and `a/..` is nothing, whatever `a` is.
-fn fs.for_windows(p: Str) -> Str {
+// `p`, which Windows wrote, with `/` between the names and without a `\\?\` in front that says nothing. `\\server` keeps its two.
+fn fs.with_slashes(p: Str) -> Str {
   let q = if text.starts_with(p, "\\\\") { fs.turned(p, 2, "\\\\") } else { fs.turned(p, 0, "") };
   let _ = Str.drop(p);
   let n = Str.len(q);
-  let r = if text.starts_with(q, "\\\\?/UNC/") {
-    text.append_range("\\\\", q, 8, n)
+  if text.starts_with(q, "\\\\?/UNC/") {
+    let r = text.append_range("\\\\", q, 8, n);
+    let _ = Str.drop(q);
+    r
+  } else if text.starts_with(q, "\\\\?/") {
+    let r = text.slice(q, 4, n);
+    // Before anything but a disk it says where to look.
+    if path.has_disk(r) {
+      let _ = Str.drop(q);
+      r
+    } else {
+      let _ = Str.drop(r);
+      q
+    }
   } else {
-    text.slice(q, if text.starts_with(q, "\\\\?/") { 4 } else { 0 }, n)
-  };
-  let _ = Str.drop(q);
+    q
+  }
+}
+
+// A path that did not come from this library, such as an argument or a variable, as the library writes paths. On Windows `src\a` is `src/a`, `\\?\C:\a` is
+// `C:/a` and `\\server\share\a` is `\\server/share/a`, so that `std/path.vow` finds the names in it. Elsewhere it is `p`, since a `\` is a character of a name.
+// `fs.open` and all others take both forms.
+proc fs.from_system(p: Str) -> Str { if fs.has_disks() { fs.with_slashes(p) } else { p } }
+
+// `p` as Windows reads it: `a/..` is nothing, whatever `a` is.
+fn fs.for_windows(p: Str) -> Str {
+  let r = fs.with_slashes(p);
   let end = fs.disk_end(r);
   let names = text.slice(r, end, Str.len(r));
   let clean = path.normal(names);

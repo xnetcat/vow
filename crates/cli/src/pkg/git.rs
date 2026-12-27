@@ -155,7 +155,7 @@ fn read_blobs(repo: &Path, files: &[(String, String)]) -> Result<Tree, String> {
     let mut c = git(repo);
     c.args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = c.spawn().map_err(|e| format!("cannot run git: {e}"))?;
-    let mut input = child.stdin.take().ok_or("no pipe to git")?;
+    let input = child.stdin.as_mut().ok_or("no pipe to git")?;
     let mut output = BufReader::new(child.stdout.take().ok_or("no pipe from git")?);
     let mut tree = Tree::default();
     let mut bytes = 0u64;
@@ -186,10 +186,10 @@ fn read_blobs(repo: &Path, files: &[(String, String)]) -> Result<Tree, String> {
             break;
         }
     }
-    drop(input);
     if result.is_err() {
         let _ = child.kill();
     }
+    // Closes the pipe to git first.
     let _ = child.wait();
     result.map(|()| tree)
 }
