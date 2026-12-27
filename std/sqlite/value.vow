@@ -829,6 +829,9 @@ type sqlite.F {
   sqlite_version,
   likely,
   unlikely,
+  // `->` and `->>`, which have no name.
+  get,
+  get_text,
 } derive (eq, show)
 
 // A function and how many arguments it takes, `most` -1 for any number.

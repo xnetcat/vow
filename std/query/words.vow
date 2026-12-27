@@ -690,7 +690,7 @@ fn query.cut_arrow(ref s: Str, post: Bool, st: query.Lex) -> query.Lex {
   let long = query.at(s, st.i +% 2) == '>';
   let to = if long { st.i +% 3 } else { st.i +% 2 };
   let d = query.at(s, to);
-  if !post || query.in_sign(d) && d != '+' && d != '-' {
+  if post && query.in_sign(d) && d != '+' && d != '-' {
     query.strange_sign(s, st)
   } else {
     query.cut(

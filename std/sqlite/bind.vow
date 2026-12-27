@@ -2187,13 +2187,8 @@ rec {
       } else if op == sqlite.Op.concat {
         sqlite.Coded.coded(b, sqlite.Code.concat(x, y))
       } else if op == sqlite.Op.get || op == sqlite.Op.get_text {
-        sqlite.Code.free(y);
-        sqlite.Coded.coded(
-          sqlite.refuse(
-            b, sql.Kind.unsupported, "`->` and the functions for JSON are not supported"
-          ),
-          x
-        )
+        let f = if op == sqlite.Op.get { sqlite.F.get } else { sqlite.F.get_text };
+        sqlite.Coded.coded(b, sqlite.Code.call(f, vec.push(vec.push(vec.new(sqlite.Code), x), y)))
       } else {
         sqlite.Coded.coded(b, sqlite.Code.math(op, x, y))
       }

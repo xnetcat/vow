@@ -489,7 +489,7 @@ fn random_queries(seeds: std::ops::Range<u64>, each: usize, there: Option<&str>)
     let forms: &[&str] = if post {
         &["as w0", "filter (", "distinct from", "is true", " escape ", ")::", "interval '", " ->> ", " for update", " using ", " u0 "]
     } else {
-        &["as w0", "filter (", "distinct from", "is true", " escape ", " glob ", " collate ", "or ignore", "replace into", " u0 "]
+        &["as w0", "filter (", "distinct from", "is true", " escape ", " glob ", " collate ", " ->> ", "or ignore", "replace into", " u0 "]
     };
     let count = |f: &str| asked.iter().filter(|a| a.query.contains(f)).count();
     println!("{}", forms.iter().map(|f| format!("{} with `{f}`", count(f))).collect::<Vec<_>>().join(", "));

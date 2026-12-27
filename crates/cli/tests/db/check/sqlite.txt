@@ -322,3 +322,16 @@ Q	select id from g where id in (?)	[i{1}
 Q	select id from g where id = all(select id from g)
 Q	select id from g limit ?	[i{1}
 Q	insert into g(name) values (?)	[t{a}
+L	create table d(id integer primary key, doc text not null, note text, n integer not null, raw blob)
+X	insert into d values (1, '{"a":{"b":[1,2.5]},"n":7}', null, 0, null)
+Q	select doc -> 'a', doc ->> '$.a.b[1]', note ->> 'a', doc -> 'a' ->> 'b' from d
+Q	select id from d where doc ->> 'n' = 7 and doc -> 'n' = '7' and doc ->> ? = ?	tn	i7
+Q	select doc ->> 'n' || 'x', cast(doc ->> 'n' as integer) + 1, doc ->> 'n' + 1 from d
+Q	select doc ->> n, doc ->> 0 from d
+Q	select doc ->> 1.5 from d
+Q	select n ->> 'a' from d
+Q	select raw -> 'a' from d
+Q	select doc -> raw from d
+Q	select doc -> null from d
+Q	update d set doc = doc -> 'a' where id = 1
+Q	select json_extract(doc, '$.a') from d

@@ -648,7 +648,7 @@ fn query.strength(post: Bool, t: query.Tok) -> i64 {
     } else if c == 31868 {
       if post { 5 } else { 8 }
     } else if c == query.ARROW || c == query.ARROW_TEXT {
-      5
+      if post { 5 } else { 8 }
     } else if c == ':' {
       10
     } else {
@@ -1303,6 +1303,13 @@ fn query.do_right(
         query.compared(post, i, query.truth(post) + (if same { 0 } else { null }), seen, rest)
       }
     } else { query.unfit(from, i, a, b) }
+  } else if (t.code == query.ARROW || t.code == query.ARROW_TEXT) && !post {
+    // The text of a value, or the value, of which nobody knows the type.
+    if query.base(a) != 5 && query.is_like(a) && (query.is_like(b) || query.base(b) == 1) {
+      query.go(i, if t.code == query.ARROW { 19 } else { 16 }, seen, rest)
+    } else {
+      query.unfit(from, i, a, b)
+    }
   } else if t.code == query.ARROW || t.code == query.ARROW_TEXT {
     let y = query.base(b);
     if query.base(a) == 11 && !query.is_loose(a) && (y == 3 || y == 1 && !query.is_loose(b)) {

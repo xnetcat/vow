@@ -466,7 +466,7 @@ fn dates_are_those_of_the_c_library() {
     let ran = run(vow.arg("a.db").current_dir(&dir.0).env("TZ", "/no/such/zone"), b"select date('2024-01-01', 'utc');");
     assert_eq!(ran.lossy(), "Error: unsupported: the time zone of this machine cannot be read, which `localtime` and `utc` need\n");
     // The same for `/etc/localtime`, when it is there and cannot be read.
-    let ran = program("crates/cli/tests/db/zone_at.vow").run(Target::Native, &[], b"", &dir.0);
+    let ran = program("crates/cli/tests/db/zone_at.vow").run::<&str>(Target::Native, &[], b"", &dir.0);
     assert_eq!(ran.lossy(), "1 0\n");
     // What is another value tomorrow, or on another machine, is not for an index or a check.
     let table = "create table t(a); insert into t values('2024-01-01');";
@@ -624,7 +624,6 @@ fn spoil(dir: &Dir, file: &str, from: &str, n: usize, to: &str) {
 
 /// `reindex` fills indexes again from the rows: all, those of a table, one, or those with a collation. Nothing else changes.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn reindex_fills_an_index_again() {
     let dir = Dir::new("reindex");
     let made = "create table t(a unique, b); create index i on t(b collate nocase) where b > ''; create table u(a);
@@ -671,7 +670,6 @@ fn reindex_fills_an_index_again() {
 
 /// Two rows that are the same for a unique index are an error, and the file is as it was.
 #[test]
-#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn reindex_finds_two_rows_with_one_key() {
     let dir = Dir::new("reindex-unique");
     let made = "create table t(a unique, b); create index i on t(b); insert into t values ('first', 1), ('other', 2);";
@@ -681,4 +679,63 @@ fn reindex_finds_two_rows_with_one_key() {
     let got = shell(&dir, "a.db", "reindex;");
     assert!(got.contains("unique: two rows of `t` have the same values"), "{got}");
     assert!(before == std::fs::read(dir.path("a.db")).expect("read"), "the file changed");
+}
+
+/// `->` and `->>` on texts that are JSON, with the paths of the C library.
+#[test]
+fn values_out_of_json() {
+    let doc = r#"'{"a":[1,{"b":2.50},"x\u0041\n"],"a b":null,"n":{"n":true},"7":7,"":0,"a":9}'"#;
+    let cases = [
+        ("->", "'a'", r#"[1,{"b":2.50},"x\u0041\n"]"#),
+        ("->>", "'$.a[1]'", r#"{"b":2.50}"#),
+        ("->", "'$.a[1].b'", "2.50"),
+        ("->>", "'$.a[1].b'", "2.5"),
+        ("->", "'$.a[2]'", r#""x\u0041\n""#),
+        ("->>", "'$.a[#-1]'", "xA\n"),
+        ("->", "'$.a[#-4]'", "NULL"),
+        ("->", "'a b'", "null"),
+        ("->>", "'$.\"a b\"'", "NULL"),
+        ("->>", "'$.n.n'", "1"),
+        ("->", "'$.n.n'", "true"),
+        ("->>", "7", "NULL"),
+        ("->>", "'$.7'", "7"),
+        ("->>", "'$.\"\"'", "0"),
+        ("->", "'none'", "NULL"),
+        ("->", "null", "NULL"),
+    ];
+    let ask: String = cases.iter().map(|(sign, path, _)| format!("select {doc} {sign} {path};\n")).collect();
+    let want: String = cases.iter().map(|(.., want)| format!("{want}\n")).collect();
+    answers(&ask, &want);
+    answers(
+        "select '[1,[2,3]]' ->> 0, '[1,[2,3]]' ->> '[1]', '[1,[2,3]]' -> 1 ->> 1, '[1,[2,3]]' -> -1, ' [ 1 , { } ] ' -> '$', 5 ->> '$', null -> 'a';",
+        "1|[2,3]|3|NULL|[1,{}]|5|NULL\n",
+    );
+    answers(
+        r#"select typeof('[1]' ->> 0), typeof('[1.0]' ->> 0), typeof('["1"]' ->> 0), typeof('[1]' -> 0), typeof('[9223372036854775808]' ->> 0), '["\ud83d\ude00\u00e9"]' ->> 0;"#,
+        "integer|real|text|text|real|\u{1F600}\u{e9}\n",
+    );
+    // They are as strong as `||`, and hold in an index.
+    answers(
+        r#"create table t(j); insert into t values('{"a":2,"b":"x"}'),('{"a":10}'),('{}'); create index i on t(j ->> 'a');
+           select j ->> 'a' + 1 from t where j ->> 'a' > 2; select '{"a":1}' ->> 'a' || 'b', j ->> 'b' from t where j ->> 'a' = 2; pragma integrity_check;"#,
+        "11\n1b|x\nok\n",
+    );
+    let deep = |n: usize| format!("select length('{}{}' -> '$');", "[".repeat(n), "]".repeat(n));
+    answers(&deep(1000), "2000\n");
+    let (one_more, many) = (deep(1001), deep(400_000));
+    for (text, why) in [
+        (&one_more[..], "malformed JSON"),
+        (&many, "malformed JSON"),
+        ("select '{a:1}' -> 'a';", "malformed JSON"),
+        ("select '[1,]' -> 5;", "malformed JSON"),
+        ("select '[01]' -> null;", "malformed JSON"),
+        ("select '[1]]' -> 0;", "malformed JSON"),
+        ("select '' -> 'a';", "malformed JSON"),
+        ("select '[\"\t\"]' -> 0;", "malformed JSON"),
+        ("select '{}' -> '$a';", "bad JSON path: '$a'"),
+        ("select '[1]' -> '$[1';", "bad JSON path: '$[1'"),
+        ("select '[1]' -> '';", "bad JSON path: ''"),
+    ] {
+        assert_eq!(shell(&Dir::new("json"), "", text), format!("Error: wrong: {why}\n"), "{}", &text[..text.len().min(60)]);
+    }
 }

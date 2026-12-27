@@ -197,22 +197,21 @@ need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compa
 The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
 
 A select in brackets can stand in place of a table, with a name behind it: `from (select ..) as x`. `filter (where ..)` stands behind `count` and its like, and `is [not] distinct from` compares with null as
-a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. For PostgreSQL
-it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
+a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. Both have `->` and `->>`. For PostgreSQL
+it knows `::type`, `is true` and `is false`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
 
 **It refuses** correct queries too. The message names the word or the sign that the check does not know. `sql.run`, `sql.all` and their like take every query, and errors come when it runs.
 
 | Refused | In its place |
 |---|---|
 | `union`, `with`, window functions | two queries, or a select in brackets |
-| `id = any (..)` | `id in (..)` |
+| `id = any (array[..])`, `id = any (?)` for SQLite | `id in (..)` |
 | `join .. using (id)` | `join .. on a.id = b.id` |
 | in PostgreSQL `group by lower(name)` | `group by 1`, the number of the column of the result |
 | `having` without `group by` | `select x.n from (select count(*) as n from t) as x where x.n > 5` |
 | `distinct on (..)` | `min` or `max` with `group by` |
 | `like '..' escape ?`, `limit 1 + 1` | a letter in quotes; a number or a parameter |
 | a function that it does not know, such as `group_concat`, `json_extract`, `date_trunc`, `extract`, `to_char`, `string_agg`, `greatest`, `gen_random_uuid` | the same in Vow, on the rows |
-| for SQLite `->` and `->>` | `std/sqlite.vow` does not have them; `std/json.vow` on the text |
 | in PostgreSQL `~`, `similar to`, `@>`, `collate`, arrays | `like` |
 | in PostgreSQL `current_date - 7`, `now() - created_at` | `current_date - interval '7 days'`; the difference in Vow |
 | in PostgreSQL `cast('1' as integer)` | `1` |
@@ -250,7 +249,7 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
 `returning`, `on conflict`, foreign keys, `check`, views, `alter table`, `reindex`, savepoints, and indexes on expressions or on some of the rows.
 
 - **Not supported**, each with an error that says so: triggers, window functions, `right join` and `full join`, tables `without rowid`, virtual tables such as full text search, temporary tables, columns that are
-  worked out from others (`generated always as`), `on conflict` at a column or a key of `create table` (say it in the statement), JSON, `vacuum`, `analyze`, `explain`, `attach`, files with `auto_vacuum`, which
+  worked out from others (`generated always as`), `on conflict` at a column or a key of `create table` (say it in the statement), the functions for JSON (`->` and `->>` are there, on JSON and not on JSON5), `vacuum`, `analyze`, `explain`, `attach`, files with `auto_vacuum`, which
   can only be read, and text in UTF-16.
 - **Limits** are those of the C library: 1,000,000,000 bytes in a value, 1000 operators in each other (`a or b or c` has two), 64 tables in a join and 2000 columns. Brackets and subqueries can stand in each other about 50 times.
 - **Time zones.** `localtime` and `utc` use the zone that the variable `TZ` or the file `/etc/localtime` names. When that cannot be read it is an error, where the C library takes UTC. An index or a `check` cannot use them.
