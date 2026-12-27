@@ -766,6 +766,7 @@ fn script(engine: &str) -> Command {
     if engine == "deno" {
         c.args(["run", "--allow-read", "--allow-env"]);
     }
+    ends_alone(&mut c, 2 * RUN_LIMIT);
     c
 }
 
@@ -881,8 +882,30 @@ pub fn run_wasm_batch_in(engine: &str, modules: &[Vec<u8>]) -> Vec<Result<Outcom
 
 /// The command that starts the program at `path`.
 pub fn program(path: &Path) -> Command {
-    Command::new(path)
+    let mut program = Command::new(path);
+    ends_alone(&mut program, 2 * RUN_LIMIT);
+    program
 }
+
+/// The system ends what `command` starts after `limit`, also when the test that would have done it is gone: a program that never ends
+/// takes a processor until somebody finds it. The limit goes over to what a shell starts with `exec`.
+#[cfg(unix)]
+pub fn ends_alone(command: &mut Command, limit: std::time::Duration) {
+    extern "C" {
+        fn alarm(seconds: std::ffi::c_uint) -> std::ffi::c_uint;
+    }
+    let seconds = limit.as_secs() as std::ffi::c_uint;
+    // Safety: between fork and exec this calls nothing but `alarm`, which POSIX allows there.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(command, move || {
+            alarm(seconds);
+            Ok(())
+        });
+    }
+}
+
+#[cfg(windows)]
+pub fn ends_alone(_: &mut Command, _: std::time::Duration) {}
 
 /// How a program ended: its status, or the signal that ended it. Windows has numbers for the same faults.
 pub fn ended(status: std::process::ExitStatus) -> (Option<i32>, Option<i32>) {
@@ -911,6 +934,7 @@ pub fn run_elf_limited(elf: &[u8], limit_kib: Option<u64>) -> Result<(Vec<u8>, i
             Some(kib) => {
                 let mut c = Command::new("sh");
                 c.arg("-c").arg(format!("ulimit -v {} && exec '{}'", kib, path.display()));
+                ends_alone(&mut c, 2 * RUN_LIMIT);
                 c
             }
         };

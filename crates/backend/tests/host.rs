@@ -265,3 +265,14 @@ fn the_plain_interpreter_entry_point_refuses_imports() {
     let err = interp_session(&p, &[("main", vec![])], None).unwrap_err();
     assert!(err.message.contains("env.missing failed"), "{}", err);
 }
+
+/// Twelve programs of a test that was stopped took five processors for ten hours: nobody was left to end them.
+#[cfg(unix)]
+#[test]
+fn a_program_without_its_test_ends() {
+    let mut endless = std::process::Command::new("sh");
+    endless.args(["-c", "while :; do :; done"]);
+    ends_alone(&mut endless, std::time::Duration::from_secs(1));
+    let ended = common::ended(endless.status().expect("start sh"));
+    assert_eq!(ended, (None, Some(14)), "by `SIGALRM`");
+}
