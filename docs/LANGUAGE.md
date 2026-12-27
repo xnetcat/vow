@@ -54,7 +54,10 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 
 ## 2. Lexical structure
 
-- Source files are UTF-8. Comments run from `//` to the end of the line.
+- Source files are UTF-8, without a byte order mark. Comments run from `//` to the end of the line.
+- A line ends with a line feed, or with a carriage return and a line feed. A carriage return alone is `E0001`: many editors show it as
+  the end of a line. So are the characters that an editor does not show, but that change what it shows, in comments and strings too:
+  U+2028, U+2029, U+202a to U+202e and U+2066 to U+2069. A string writes them as an escape, `\r` or `\u{202e}`.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone is a binder that can never be referenced.
 - Integer literals: decimal digits, or hexadecimal ones after `0x`, optionally with `_` between
   digits: `1_000_000`, `0xff`. Range that of `i64`, so the largest is `0x7fff_ffff_ffff_ffff`.
@@ -3016,7 +3019,7 @@ code is missing here):
 
 | Code | Meaning |
 |---|---|
-| `E0001` | A character that cannot start any token |
+| `E0001` | A character that cannot start any token, or one that no source text has: a carriage return alone, a byte order mark, a character that changes the direction of what is shown (2) |
 | `E0002` | An integer literal outside the range of i64 |
 | `E0003` | An integer literal with a misplaced `_` separator |
 | `E0004` | A string literal without a closing quote |

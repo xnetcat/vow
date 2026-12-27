@@ -722,6 +722,7 @@ fn escaped(bytes: &[u8]) -> String {
                 '\t' => out.push_str("\\t"),
                 '\r' => out.push_str("\\r"),
                 '\\' | '"' => out.extend(['\\', c]),
+                c if vow_core::lines::hides(c) => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
                 c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", u32::from(c))),
                 c => out.push(c),
             }
@@ -736,7 +737,7 @@ fn escaped(bytes: &[u8]) -> String {
 /// `\`.
 fn raw(inside: &str, bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
-    if inside.len() < text.len() + 2 || text.contains(char::is_control) {
+    if inside.len() < text.len() + 2 || text.contains(|c: char| c.is_control() || vow_core::lines::hides(c)) {
         return None;
     }
     // Only `\\` and `\"`.

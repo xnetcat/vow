@@ -735,6 +735,29 @@ fn strange_texts_are_unread_and_do_no_harm() {
     }
 }
 
+/// A file with a character that an editor shows in another way than it is read is not compared at all, wherever the character is.
+#[test]
+fn a_file_with_hidden_characters_says_nothing() {
+    let text = "fn f(a: i64) -> i64 { // one\n  a\n}\n";
+    let with = |c: &str| {
+        let hidden = |at: &str| text.replacen(at, &format!("{at}{c}"), 1);
+        [hidden("one"), hidden(" a"), format!("{text}// {c}"), format!("{text}{c}")]
+    };
+    let mut all: Vec<String> = with("\r").into();
+    all.extend((0x2028..=0x202e).chain(0x2066..=0x2069).filter_map(char::from_u32).flat_map(|c| with(&c.to_string())));
+    all.push(format!("\u{feff}{text}"));
+    // Before a line feed the carriage return is the end of the line.
+    all.retain(|t| t != text && !t.contains("\r\n"));
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    pairs(&[(text, &all)]);
+    // These are not hidden, or end a line as LF does.
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add("// \u{2027}\u{202f}\u{2065}\u{206a}\u{e9}\r\nfn f(a: i64) -> i64 {\r\n  a // \u{200b}\r\n}\r\n", false);
+        assert_eq!(c.against(&c.texts), [""; 0]);
+    });
+}
+
 #[test]
 fn exports_are_told_in_their_own_words() {
     let text = "export proc f(a: i64, // how many\n  s: Str) -> Str { s }\nfn g() -> i64 { 1 }";

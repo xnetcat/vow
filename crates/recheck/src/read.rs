@@ -315,7 +315,7 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
                 continue;
             }
             b'/' if src.get(i + 1) == Some(&b'/') => {
-                while src.get(i).is_some_and(|c| *c != b'\n') {
+                while src.get(i).is_some_and(|_| !text::ends_line(src, i)) {
                     i += 1;
                 }
                 continue;
@@ -419,6 +419,15 @@ pub fn words(text: &str) -> String {
 
 /// What the declarations of `text` say, in their order.
 pub(crate) fn statements(of: Origin, text: &str) -> (Vec<Statement<'_>>, Vec<Unread>) {
+    if let Some((at, what)) = text::not_as_shown(text) {
+        let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
+        let span = match of {
+            Origin::File(file) => Span { file, start: n(at), end: n(at + 1) },
+            Origin::Derive(span) => span,
+        };
+        // Nothing of it is compared, so that a declaration of the file has no statement (E4110).
+        return (Vec::new(), vec![Unread { span, name: String::new(), what: what.to_string() }]);
+    }
     let mut r = Reader { of, toks: tokens(text), at: 0, depth: 0, links: 0, name: String::new() };
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     let mut group = false;

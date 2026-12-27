@@ -45,6 +45,6 @@ pub fn point(d: &mut Diag, sources: &[Source<'_>]) {
     }
     let text = String::from_utf8_lossy(&inside.text);
     let p = position(&text, inside.from);
-    let line = text.lines().nth(p.line - 1).unwrap_or("");
+    let line = vow_core::lines::line(&text, p.line).map_or("", |(_, line)| line);
     d.notes.push(bounded(format!("in line {} of the text, at column {}: {line}", p.line, p.col)));
 }
