@@ -90,6 +90,12 @@ fn vec() {
     passes("ip");
 }
 
+/// Searches of several modules that may not go on beyond their part of a text.
+#[test]
+fn searches() {
+    passes("searches");
+}
+
 /// The keys and the colours of a terminal. The rest of `std/term.vow` needs one: `tests/term.rs`.
 #[test]
 fn term() {
@@ -125,7 +131,7 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif streams_like_one_call pieces }
 
 /// Uses of the library that its types are there to refuse: each file in `tests/std/rejected` fails with the code in its first line only.
 #[test]
@@ -166,7 +172,7 @@ macro_rules! pythons {
     )*};
 }
 
-pythons! { zone_like_python zone dates_like_python dates cron_like_python cron yaml_like_python yaml msgpack_like_python msgpack cbor_like_python cbor protobuf_like_python protobuf xml_like_python xml jwt_like_python jwt rational_like_python rational matrix_like_python matrix stats_like_python stats fft_like_python fft graph_like_python graph lru_like_python lru trie_like_python trie bloom_like_python bloom fuzzy_like_python fuzzy rrule_like_python rrule grammar_like_python grammar jsonrpc_like_python jsonrpc }
+pythons! { zone_like_python zone dates_like_python dates cron_like_python cron yaml_like_python yaml msgpack_like_python msgpack cbor_like_python cbor protobuf_like_python protobuf xml_like_python xml jwt_like_python jwt rational_like_python rational matrix_like_python matrix stats_like_python stats fft_like_python fft graph_like_python graph lru_like_python lru trie_like_python trie bloom_like_python bloom fuzzy_like_python fuzzy rrule_like_python rrule grammar_like_python grammar jsonrpc_like_python jsonrpc damaged_like_python damaged }
 
 /// Every function of these modules that docs/LIBRARY.md and docs/DATA.md name is declared, in the module or among its laws.
 #[test]

@@ -82,8 +82,7 @@ proc content.quality(ref s: Str) -> i64 {
 proc content.wanted(ref s: Str, ref what: Str, missing: i64) -> i64 {
   loop (at: i64 = 0, own: i64 = -1, any: i64 = -1) -> i64 {
     let end = option.or(text.find_byte(s, ',', at), Str.len(s));
-    let mark = option.or(text.find_byte(s, ';', at), end);
-    let mark = if mark < end { mark } else { end };
+    let mark = option.or(text.find_byte_until(s, ';', at, end), end);
     let raw = text.slice(s, at, mark);
     let name = text.trim(raw);
     Str.drop(raw);
