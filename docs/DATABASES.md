@@ -259,6 +259,7 @@ The files are those of SQLite 3, in both directions, with a rollback journal or 
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
   others can read until the commit.
   When several rows of `update .. from` match, SQLite does not say which one counts, and it can be another one here.
+  `indexed by i` and `not indexed` are read and change nothing: the plan chooses the index, and a name that is not there is no error.
 - **Other results:** the last digits of a sum of real numbers; `sum` is an error when the whole numbers go over 64 bits, also when a real one follows; `1 or abs(-9223372036854775808)` is 1 and
   no error; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8, and on blobs where the C library was built to leave these out, as in Debian and Ubuntu; `printf('%.0f', 1.6)` is 2 (1 in
   SQLite 3.45.1), and digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which of `1` and `1.0`

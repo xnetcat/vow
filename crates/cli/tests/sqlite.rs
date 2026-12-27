@@ -459,6 +459,20 @@ fn words_that_are_names() {
     }
 }
 
+/// `indexed by` and `not indexed` stand behind the table of `update` and `delete`, too.
+#[test]
+fn update_and_delete_may_name_an_index() {
+    answers(
+        "create table t(a, b); create index i on t(a); insert into t values(1, 1), (2, 2), (3, 3), (4, 4);
+         update t indexed by i set b = b + 10 where a = 1 returning *;
+         update or ignore t as x not indexed set b = x.b + 20 where x.a = 2;
+         delete from t indexed by i where a = 3 returning a;
+         delete from main.t as y not indexed where y.a = 4;
+         select * from t indexed by i order by a;",
+        "1|11\n3\n1|11\n2|22\n",
+    );
+}
+
 /// `returning` gives a row as the statement wrote or deleted it, also when a foreign key of the row changes it once more. Subqueries see the
 /// table after the change, and one that is not about the row is asked once.
 #[test]

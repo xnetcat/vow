@@ -1059,6 +1059,19 @@ proc sqlite.alias(ref s: Str, p: sqlite.Parser) -> sqlite.Named {
   }
 }
 
+// Goes past `indexed by i` and `not indexed`. Which index is used is for the plan to say.
+proc sqlite.past_hint(ref s: Str, p: sqlite.Parser) -> sqlite.Parser {
+  if sqlite.at2(s, p, "indexed", "by") {
+    let named(p, index) = sqlite.name(s, sqlite.skip(p, 2));
+    Str.drop(index);
+    p
+  } else if sqlite.at2(s, p, "not", "indexed") {
+    sqlite.skip(p, 2)
+  } else {
+    p
+  }
+}
+
 // A name, perhaps with `main.` before it.
 proc sqlite.table_name(ref s: Str, p: sqlite.Parser) -> sqlite.Named {
   let named(p, a) = sqlite.name(s, p);
@@ -1674,15 +1687,7 @@ rec {
         p
       };
       let named(p, alias) = sqlite.alias(s, p);
-      let p = if sqlite.at2(s, p, "indexed", "by") {
-        let named(p, index) = sqlite.name(s, sqlite.skip(p, 2));
-        Str.drop(index);
-        p
-      } else if sqlite.at2(s, p, "not", "indexed") {
-        sqlite.skip(p, 2)
-      } else {
-        p
-      };
+      let p = sqlite.past_hint(s, p);
       let n = if far { -1 } else { sqlite.with_named(p.withs, name, vec.len(p.withs)) };
       sqlite.Sources.sources(
         p,
@@ -2184,7 +2189,7 @@ proc sqlite.update(ref s: Str, p: sqlite.Parser) -> sqlite.Parsed {
   let clashed(p, c) = sqlite.clash(s, p);
   let named(p, table) = sqlite.table_name(s, p);
   let named(p, alias) = sqlite.alias(s, p);
-  let sets(p, sets) = sqlite.set_list(s, p);
+  let sets(p, sets) = sqlite.set_list(s, sqlite.past_hint(s, p));
   let sources(p, from) = if sqlite.at(s, p, "from") {
     sqlite.source_list(s, sqlite.skip(p, 1), 0)
   } else {
@@ -2198,7 +2203,7 @@ proc sqlite.update(ref s: Str, p: sqlite.Parser) -> sqlite.Parsed {
 proc sqlite.delete(ref s: Str, p: sqlite.Parser) -> sqlite.Parsed {
   let named(p, table) = sqlite.table_name(s, sqlite.expect(s, p, "from"));
   let named(p, alias) = sqlite.alias(s, p);
-  let exprs(p, where_) = sqlite.clause(s, p, "where", 0);
+  let exprs(p, where_) = sqlite.clause(s, sqlite.past_hint(s, p), "where", 0);
   let items(p, back) = sqlite.returning(s, p);
   sqlite.Parsed.parsed(p, sqlite.Statement.delete(table, alias, where_, back))
 }

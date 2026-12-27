@@ -8,3 +8,4 @@
 - SQLite: a search in an index copies one page and not one for each level. It takes about 5 % less time with pages of 4 KB and 22 % less with 64 KB.
 - SQLite: `returning` gives a row as the statement wrote it, as in the C library. When a foreign key of the row led back to it, the values were those after the cascade. A subquery in `delete .. returning` sees the table
   without the row; it saw it before.
+- SQLite: `update` and `delete` take `indexed by i` and `not indexed` behind the table, as `select` did. A view with `raise(..)`, which only a trigger can have, is refused: the C library could not open the file.
