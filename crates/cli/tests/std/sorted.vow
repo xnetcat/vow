@@ -1,0 +1,158 @@
+// `std/sorted.vow` against `std/sort.vow`: numbers of each type in every kind of disorder, and values that own memory.
+import "std/sorted.vow";
+import "std/random.vow";
+
+fn value(kind: i64, i: i64, n: i64, x: i64) -> i64 {
+  let r = i64.shr_u(x, 20);
+  match kind {
+    0 => x,
+    1 => i64.and(r, 15),
+    2 => if i64.and(r, 255) == 0 { x } else { i64.and(r, 1048575) },
+    3 => if i64.and(r, 255) == 0 { r } else { i * 1000 },
+    4 => n - i,
+    5 => i64.shl(1, i64.and(r, 63)) +% i64.and(i64.shr_u(x, 40), 255),
+    6 => i64.shl(i64.and(r, 1048575), 40),
+    7 => if i < n - 10 { i } else { 5 },
+    8 => i64.xor(i, 1),
+    9 => i64.and(r, 1048575) * i64.and(i64.shr_u(x, 45), 262143),
+    10 => 7,
+    11 => if i64.and(r, 1) == 0 { -9223372036854775808 } else { 9223372036854775807 },
+    12 => -9223372036854775808 + i64.and(r, 3),
+    _ => if i < i64.div(n, 2) { i } else { i - i64.div(n, 2) },
+  }
+}
+
+proc numbers(kind: i64, n: i64, seed: i64) -> vec.Vec(i64) {
+  for i in 0..n with v: vec.Vec(i64) = vec.new() {
+    vec.push(v, value(kind, i, n, (i + seed + 1) *% 6364136223846793005 *% 1442695040888963407))
+  }
+}
+
+// Every number of `v` through `f`.
+proc made(ghost T: Own, v: vec.Vec(i64), f: (x: i64) -> T) -> vec.Vec(T) {
+  let w = for x in v with w: vec.Vec(T) = vec.new() { vec.push(w, f(x)) };
+  let _ = vec.drop(v);
+  w
+}
+proc sum(v: vec.Vec(i64), f: (x: i64) -> i64) -> i64 {
+  let n = for x in v with n: i64 = 0 { n +% f(x) };
+  let _ = vec.drop(v);
+  n
+}
+
+proc same(v: vec.Vec(i64), w: vec.Vec(i64)) -> Bool {
+  let n = vec.len(v);
+  let ok = for i in 0..n with ok: Bool = n == vec.len(w) {
+    ok && 0 <= i && i < vec.len(v) && i < vec.len(w) && v[i] == w[i]
+  };
+  vec.drop(v);
+  vec.drop(w);
+  ok
+}
+
+proc test.all_kinds_and_lengths() -> Bool {
+  for kind in 0..14 with ok: Bool = true {
+    for n in 0..140 with ok: Bool = ok {
+      ok && same(sorted.vec(numbers(kind, n, n)), sort.vec(numbers(kind, n, n), fn(a, b) => a <= b))
+    }
+  }
+}
+
+// Around the sizes at which the tables grow, two passes are no longer enough, and the vector is parted first.
+proc test.long_ones() -> Bool {
+  for kind in 0..14 with ok: Bool = true {
+    let ok = ok
+      && same(
+        sorted.vec(numbers(kind, 4095, 1)), sort.vec(numbers(kind, 4095, 1), fn(a, b) => a <= b)
+      );
+    let ok = ok
+      && same(
+        sorted.vec(numbers(kind, 4096, 2)), sort.vec(numbers(kind, 4096, 2), fn(a, b) => a <= b)
+      );
+    let ok = ok
+      && same(
+        sorted.vec(numbers(kind, 32768, 3)), sort.vec(numbers(kind, 32768, 3), fn(a, b) => a <= b)
+      );
+    let ok = ok
+      && same(
+        sorted.vec(numbers(kind, 32769, 4)), sort.vec(numbers(kind, 32769, 4), fn(a, b) => a <= b)
+      );
+    ok
+      && same(
+        sorted.vec(numbers(kind, 100000, 5)), sort.vec(numbers(kind, 100000, 5), fn(a, b) => a <= b)
+      )
+  }
+}
+
+// A type that is made of `i64` sorts like it.
+proc test.narrow_ones() -> Bool {
+  for n in 70..400 with ok: Bool = true {
+    let v = made(u8, numbers(0, n, n), u8.wrap);
+    let w = made(i16, numbers(0, n, n), i16.wrap);
+    let v = sorted.vec(v);
+    let w = sorted.vec(w);
+    let ok = for i in 1..n with ok: Bool = ok && vec.len(v) == n && vec.len(w) == n {
+      ok && 1 <= i && i < vec.len(v) && i < vec.len(w) && v[i - 1] <= v[i] && w[i - 1] <= w[i]
+    };
+    let a = for x in v with a: i64 = 0 { a + x };
+    let b = for x in w with b: i64 = 0 { b + x };
+    let c = sum(numbers(0, n, n), fn(x) => u8.wrap(x));
+    let d = sum(numbers(0, n, n), fn(x) => i16.wrap(x));
+    vec.drop(v);
+    vec.drop(w);
+    ok && a == c && b == d
+  }
+}
+
+// The numbers from 2^63 on come last.
+proc test.u64_has_no_sign() -> Bool {
+  for n in 0..300 with ok: Bool = true {
+    let v = made(numbers(0, n, n), fn(x) => u64.of_bits(x));
+    let v = sorted.u64(v);
+    let ok = for i in 1..n with ok: Bool = ok && vec.len(v) == n {
+      ok && 1 <= i && i < vec.len(v) && u64.le(v[i - 1], v[i])
+    };
+    let a = for x in v with a: i64 = 0 { a +% x.bits *% x.bits };
+    let b = sum(numbers(0, n, n), fn(x) => x *% x);
+    vec.drop(v);
+    ok && a == b
+  }
+}
+
+// Each text is there again, and freed once: `vow test` counts what stays.
+type Name : Own { of(last: Str, age: i64) }
+instance std.Ord(Name) by derive
+instance sorted.Order(Name) {}
+
+proc test.values_that_own_memory() -> Bool {
+  for n in 0..150 with ok: Bool = true {
+    let v = made(numbers(1, n, n), fn(x) => Name.of(Str.from_i64(x), i64.and(x *% 7, 3)));
+    let s = made(numbers(1, n, n), fn(x) => Str.from_i64(x));
+    let v = sorted.vec(v);
+    let s = sorted.vec(s);
+    let ok = for i in 1..n with ok: Bool = ok && vec.len(v) == n && vec.len(s) == n {
+      ok && 1 <= i && i < vec.len(v) && i < vec.len(s) && v[i - 1] <= v[i] && s[i - 1] <= s[i]
+        && Str.eq(v[i].last, s[i])
+    };
+    vec.free_all(v, fn(x) => match x { of(s, a) => Str.drop(s) });
+    vec.free_all(s, fn(s) => Str.drop(s));
+    ok
+  }
+}
+
+// What the proof says, used.
+fn first_is_least(v: vec.Vec(i64)) -> Bool {
+  let sorted(w, len, swaps, is, ordered) = sorted.sort(v);
+  let n = vec.len(w);
+  let ok = if 2 < n {
+    ghost let _: Eq(Bool, w[0] <= w[2], true) = ordered(
+      sorted.order(i64), 0, 2, auto, auto, auto, auto, auto
+    );
+    w[0] <= w[2]
+  } else {
+    true
+  };
+  vec.drop(w);
+  ok
+}
+proc test.the_proof() -> Bool { first_is_least(numbers(0, 500, 1)) }

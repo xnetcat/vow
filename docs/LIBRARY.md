@@ -297,6 +297,47 @@ asks for: `sort.i64_order()`, `sort.str_order()`, `sort.key_order(T, key)` for t
 that `key` gives, and `sort.both_order(T, first, second, a, b)` for two keys. `examples/records.vow`
 uses one.
 
+### `std/sorted.vow`
+
+`sorted.vec(v)` sorts by the `std.Ord` of the type, without a comparison as an argument, and `sorted.sort(v)` also gives the proofs of
+`sort.sorted`, a `sort.Sorted`. `i64`, `u8` to `u32`, `i8` to `i32`, `usize`, `Bool` and `Str` are ready for it; another type needs
+`instance sorted.Order(D) {}` beside its `std.Ord`. `sorted.u64(v)` sorts a `vec.Vec(u64)`. `sorted.order(T)` is the `sort.Preorder` that
+`ordered` asks for.
+
+Whole numbers are placed by their digits. Per number that takes, in cycles (random numbers, x86-64):
+
+| numbers | `sort.vec` | `sorted.vec` | `sort_unstable` of Rust |
+|---:|---:|---:|---:|
+| 48 | 38 | 38 | 28 |
+| 256 | 58 | 27 | 32 |
+| 1,000 | 62 | 22 | 40 |
+| 10,000 | 66 | 21 | 41 |
+| 1,000,000 | 90 | 34 | 65 |
+
+It takes up to 512 KiB of memory for the time of the call. Take `sort.vec` for numbers with few different values: random zeros and ones
+cost it 6 to 9 cycles each and `sorted.vec` 12 to 29. Numbers that spread like powers of two (`1 << r` for random `r`) are the worst case of
+`sorted.vec`, with up to about 125 cycles each, several times those of `sort.vec`. For equal values that can be told apart it does not keep the order; `sort.stable` does.
+
+```vow
+import "std/sorted.vow";
+
+type Player : Own { player(score: i64, name: Str) }
+instance std.Ord(Player) by derive
+instance sorted.Order(Player) {}
+
+// prints: 1 3 9
+// prints: Al
+proc main() {
+  let v = sorted.vec(vec.push(vec.push(vec.push(vec.new(i64), 9), 1), 3));
+  if vec.len(v) == 3 { print_line($"{v[0]} {v[1]} {v[2]}") }
+  vec.drop(v);
+  let w = vec.push(vec.push(vec.new(Player), Player.player(7, "Bo")), Player.player(5, "Al"));
+  let w = sorted.vec(w);
+  if 0 < vec.len(w) { print_line(w[0].name) }
+  vec.free_all(w, fn(p) => match p { player(score, name) => Str.drop(name) });
+}
+```
+
 ## 3. More containers
 
 | Module | What it is | A step takes |
@@ -506,6 +547,8 @@ is. So there is nothing that looks ahead or back, and no `\1`. The first lines o
 | `regex.each_after(A, r, s, from, start, f)` | The same from the first match on that starts at byte `from` or later. |
 | `regex.each_groups(A, r, s, from, start, f)` | The same with the groups: `f(acc, s, groups)`. |
 | `regex.compile_with(p, fold, lines)` | As `compile`; with `fold` small and capital letters are the same, with `lines` a match is within one line and `^` and `$` are its ends. |
+| `regex.compile_some(p, fold, lines)` | The same without empty matches: where `p` would match nothing, its next way that takes something counts. `x*\|b` finds the `b` in `ab`. |
+| `regex.compile_letters(p, fold, lines, letters)` | `compile_with` without regard to case for more than ASCII: `letters(v, lo, hi)` adds to `v`, with `regex.add(v, a, b)`, the characters that are the same as one of `lo` to `hi`. `unicode.next_same` knows them. |
 | `regex.replace(r, s, by)`, `regex.replace_by(r, s, f)` | Replaces all matches: `by` can have `$1`, `${name}`, `$0` and `$$`; `f` appends what it wants. |
 | `regex.split(r, s)`, `regex.escape(s)` | What stands between the matches; an expression for `s` itself. |
 
@@ -913,7 +956,8 @@ proc main() {
 }
 ```
 
-`examples/pi.vow` calculates digits of pi.
+`examples/pi.vow` calculates digits of pi. Products of more than about 220,000 bits go through an exact transform (`std/ntt.vow`), and so do shorter ones, from
+80,000 bits on, where their length suits it. So a million digits are multiplied, divided, read and printed in well under a second.
 
 `std/laws/bigint.vow` has proofs that `of`, `add`, `sub`, `neg` and `compare` are right, for programs that prove something about
 their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(a)`, two natural numbers of `std/laws/natural.vow`:

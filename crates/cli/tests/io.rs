@@ -612,6 +612,36 @@ fn the_mode_and_the_owner_of_an_open_file() {
     assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{}", String::from_utf8_lossy(&ran.stderr));
 }
 
+/// Extended attributes. The access list of a file is in the tests of the tools that keep it (`apps/rights.rs`).
+#[test]
+fn the_attributes_of_an_open_file() {
+    let p = program("crates/cli/tests/outside/attributes.vow");
+    let want = "list: 0\nset: ok\nempty: ok\nagain: ok\nzero: 22\nlist: 2\none: 1 bytes, 1\ntwo: 0 bytes, \nnone: 61\nzero: 22\n\
+        remove: ok\ngone: 61\nzero: 22\nlist: 1\naccess: ok\n";
+    for target in [Target::Native, Target::Plain] {
+        let dir = Dir::new("attributes");
+        let ran = p.run(target, &[] as &[&str], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+    // In the interpreter's world files have none, and in WebAssembly nobody can ask.
+    let without = |code: &str, access: &str| {
+        let all = want.replace(": ok", &format!(": {code}")).replace(": 61", &format!(": {code}"));
+        let lines = all.lines().map(|l| match l.split_once(": ") {
+            Some(("list" | "one" | "two", _)) => format!("{}: {code}\n", l.split(':').next().expect("a word")),
+            Some(("access", _)) => format!("access: {access}\n"),
+            _ => format!("{l}\n"),
+        });
+        lines.collect::<String>()
+    };
+    let (it, result) = p.interpret(|w| w.set_args(&["attributes"]));
+    assert_eq!((String::from_utf8_lossy(it.output()).into_owned(), result), (without("95", "ok"), 0));
+    for target in [Target::Loaded, Target::Wasi] {
+        let dir = Dir::new("attributes");
+        let ran = p.run(target, &[] as &[&str], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (&without("38", "38")[..], Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
 /// Where a program runs, and paths without links, are what the system says, whatever `PWD` is. Rust's library says the same.
 #[test]
 fn paths_without_links() {

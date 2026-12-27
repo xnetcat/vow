@@ -29,6 +29,7 @@ dependencies = [
 name = "vow-cli"
 version = "0.2.1"
 dependencies = [
+ "vow-arith",
  "vow-backend",
  "vow-cache",
  "vow-core",
@@ -124,4 +125,4 @@ dependencies = [
 
 [[package]]
 name = "vow-validate"
-version = "0.2.0"
+version = "0.2.1"

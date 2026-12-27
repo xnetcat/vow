@@ -62,7 +62,13 @@ fn vsort_prints_what_sort_prints() {
     std::fs::write(files.join("same"), "b\nc\na").expect("a file");
     assert_eq!(say(&mut Command::new(&exe), &["same", "-o", "same"], b"", &files), (String::new(), String::new(), Some(0)));
     assert_eq!(std::fs::read_to_string(files.join("same")).expect("it is there"), "a\nb\nc\n");
-    // What cannot be read changes nothing.
+    // What cannot be read changes nothing, and nothing new is made.
+    for args in [&["same", "nothing", "-o", "new"][..], &["nothing", "-o", "new"], &["new", "-o", "new"]] {
+        let (_, err, status) = say(&mut Command::new(&exe), args, b"", &files);
+        let name = if args[0] == "new" { "new" } else { "nothing" };
+        assert_eq!((err, status), (format!("vsort: {name}: no such file or directory\n"), Some(2)), "{args:?}");
+        assert!(!files.join("new").exists(), "{args:?}");
+    }
     assert_eq!(say(&mut Command::new(&exe), &["same", "nothing", "-o", "same"], b"", &files).2, Some(2));
     assert_eq!(std::fs::read_to_string(files.join("same")).expect("it is there"), "a\nb\nc\n");
 

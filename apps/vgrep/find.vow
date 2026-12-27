@@ -1,5 +1,6 @@
 // Searches files, the input and directories, and prints what is found in the order of the names.
 import "print.vow";
+import "pkg:posix/shown.vow";
 import "pkg:walk/walk.vow";
 import "std/fs.vow";
 import "std/io.vow";
@@ -136,7 +137,7 @@ proc vgrep.failed(k: vgrep.Sink, ref name: Str, code: i64) -> vgrep.Sink {
   } else {
     io.message(code)
   };
-  let line = $"vgrep: {name}: {why}\n";
+  let line = posix.message("vgrep", $"{name}: {why}");
   Str.drop(why);
   k with { errors = json.push_all(k.errors, line) }
 }
@@ -201,7 +202,7 @@ proc vgrep.deliver(
         let head = if c.o.show == 3 {
           vgrep.begun(name)
         } else {
-          Str.push(vgrep.put_name("", name, c.o.color), if c.o.null { 0 } else { 10 })
+          Str.push(vgrep.put_name("", name, c.o), if c.o.null { 0 } else { 10 })
         };
         let k = vgrep.emit(c, k, head);
         let n = Str.len(head);
@@ -240,7 +241,7 @@ proc vgrep.close(
     let line = if !at.opened {
       ""
     } else if c.o.show == 0 {
-      let s = if c.o.names { json.push_all(vgrep.put_name("", name, c.o.color), ": ") } else { "" };
+      let s = if c.o.names { json.push_all(vgrep.put_name("", name, c.o), ": ") } else { "" };
       json.push_all(
         vgrep.put_named(
           s,
@@ -268,16 +269,16 @@ proc vgrep.close(
     vgrep.free_put(p);
     let show = c.o.show;
     let line = if at.lines != 0 && show == 1 || at.lines == 0 && show == 4 {
-      Str.push(vgrep.put_name("", name, c.o.color), if c.o.null { 0 } else { 10 })
+      Str.push(vgrep.put_name("", name, c.o), if c.o.null { 0 } else { 10 })
     } else if show == 2 && (0 < at.lines || c.o.zero) {
       let s = if c.o.names {
-        Str.push(vgrep.put_name("", name, c.o.color), if c.o.null { 0 } else { ':' })
+        Str.push(vgrep.put_name("", name, c.o), if c.o.null { 0 } else { ':' })
       } else {
         ""
       };
       Str.push(std.push_i64(s, if c.o.each && !c.o.invert { at.matches } else { at.lines }), 10)
     } else if show == 0 && 0 <= zero && 0 < at.lines {
-      let s = if c.o.names { json.push_all(vgrep.put_name("", name, c.o.color), ": ") } else { "" };
+      let s = if c.o.names { json.push_all(vgrep.put_name("", name, c.o), ": ") } else { "" };
       json.push_all(
         vgrep.put_named(s, "binary file matches (found \"\\0\" byte around offset ", zero), ")\n"
       )
@@ -827,7 +828,7 @@ proc vgrep.name(ref c: vgrep.Job, k: vgrep.Sink, ref path: Str, at: walk.Place) 
     }
   );
   if fits {
-    let line = Str.push(vgrep.put_name("", path, c.o.color), if c.o.null { 0 } else { 10 });
+    let line = Str.push(vgrep.put_name("", path, c.o), if c.o.null { 0 } else { 10 });
     let k = if c.o.show == 5 { k } else { vgrep.emit(c, k, line) };
     Str.drop(line);
     if c.o.show == 5 { task.stop(c.stop) }

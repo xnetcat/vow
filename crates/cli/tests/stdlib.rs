@@ -64,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { cookie deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map api soa cells vt tui arena }
+modules! { cookie deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort sorted map api soa cells vt tui arena }
 
 /// The numbers of a fixed width.
 #[test]
@@ -74,6 +74,12 @@ fn widths() {
     }
     passes("widths");
     passes("widths_ends");
+}
+
+/// The transform behind long products, which `tests/std/bigint.vow` tests.
+#[test]
+fn ntt() {
+    adds_nothing_to_trust("ntt");
 }
 
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
@@ -182,7 +188,7 @@ fn the_library_text_names_what_is_there() {
         let mut source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
         source += &std::fs::read_to_string(root().join(format!("std/laws/{module}.vow"))).unwrap_or_default();
         let item = item.split('.').next().unwrap_or(item);
-        let declared = ["fn", "proc", "type", "service", "const"].iter().any(|k| {
+        let declared = ["fn", "proc", "type", "service", "const", "interface"].iter().any(|k| {
             source.lines().any(|l| {
                 l.strip_prefix(&format!("{k} {module}.{item}"))
                     .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))

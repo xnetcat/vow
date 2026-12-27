@@ -40,8 +40,14 @@ proc sqlite.tree_page(ref db: sqlite.Db(), n: i64, steps: i64) -> Str {
   })
 }
 
+// Page `n` is `s` from now on. The first 100 bytes of page 1 are the head of the file, with the list of unused pages. They belong to
+// no tree and stay as they are, whatever `s` has there: it can be made of a copy that is older than the last page taken or given back.
 proc sqlite.put(ref db: sqlite.Db(), n: i64, s: Str) {
-  shared.use(db, s, proc(p, s) => shared.Did.did(sqlite.store(p, n, s), Unit.unit))
+  shared.use(db, s, proc(p, s) => {
+    let p = if n == 1 { sqlite.need(p, 1) } else { p };
+    let s = if n == 1 { sqlite.under_head(p, s) } else { s };
+    shared.Did.did(sqlite.store(p, n, s), Unit.unit)
+  })
 }
 
 // A new page, 0 after an error.
@@ -759,12 +765,8 @@ fn sqlite.with_child(x: sqlite.Node, i: i64, child: i64) -> sqlite.Node {
 proc sqlite.write_node(
   ref db: sqlite.Db(), page: i64, kind: i64, ref cells: vec.Vec(Str), from: i64, to: i64, right: i64
 ) {
-  let head = if page == 1 {
-    let p = sqlite.page(db, 1);
-    text.truncate(p, 100)
-  } else {
-    ""
-  };
+  // `sqlite.put` keeps the head of the file.
+  let head = if page == 1 { sqlite.zeros(100) } else { "" };
   let size = shared.read(db, Unit.unit, proc(ref p, u) => p.m.size);
   let s = sqlite.build(head, kind, cells, from, to, right, size, sqlite.usable(db));
   Str.drop(head);
@@ -895,9 +897,11 @@ proc sqlite.settle(
     let above = sqlite.node_of(db, sqlite.path_at(path, 2 * level - 2));
     let i = sqlite.path_at(path, 2 * level - 1);
     if vec.len(above.cells) == 0 {
-      sqlite.drop_node(above);
+      // Only page 1 has one page below it, as it has less room. It takes the cells of that one as soon as they fit: an empty page
+      // below a root is damage to the C library.
       sqlite.write_node(db, page, kind, cells, 0, n, right);
-      vec.free_all(cells, Str.drop)
+      vec.free_all(cells, Str.drop);
+      sqlite.settle(db, path, level - 1, above, false)
     } else {
       // Together with the page before it, or the one after it.
       let j = std.max(i - 1, 0);

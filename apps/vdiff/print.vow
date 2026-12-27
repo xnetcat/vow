@@ -37,7 +37,7 @@ fn vdiff.on(out: Str, color: Bool, code: i64) -> Str {
 
 fn vdiff.off(out: Str, color: Bool) -> Str { if color { Str.concat(out, "\x1b[0m") } else { out } }
 
-// Bytes from `from` up to `to`, with spaces for tabs. What follows a carriage return in the line begins with the mark again.
+// Bytes from `from` up to `to`, with spaces for tabs. What follows a carriage return in the line begins with `mark` again.
 proc vdiff.expanded(out: Str, ref s: Str, from: i64, to: i64, tab: i64, ref mark: Str) -> Str {
   loop (i: i64 = from, column: i64 = 0, out: Str = out) -> Str {
     if to <= i {
@@ -70,15 +70,15 @@ proc vdiff.expanded(out: Str, ref s: Str, from: i64, to: i64, tab: i64, ref mark
   }
 }
 
-// Lines `i` up to `end`, each behind `mark`, which stands for itself and one space or tab where the form has one.
+// Lines `i` up to `end`, each behind `mark`, which stands for itself and one space or tab where the form has one (`wide`).
 proc vdiff.push(
   out: Str, ref f: vdiff.File, i: i64, end: i64, ref mark: Str, wide: Bool, color: Bool, code: i64,
   style: vdiff.Style
 ) -> Str {
-  let again = if wide || style.tab_first {
+  let again = if wide {
     Str.push(Str.clone(mark), if style.tab_first { '\t' } else { ' ' })
   } else {
-    Str.clone(mark)
+    ""
   };
   let r = loop (i: i64 = i, out: Str = out) -> Str {
     if end <= i {
@@ -90,7 +90,9 @@ proc vdiff.push(
       let stop = if closed { to - 1 } else { to };
       let blank = style.bare_empty && stop == from;
       let out = vdiff.on(out, color, code);
-      let out = if mark == " " && (blank || style.tab_first) { out } else { Str.concat(out, mark) };
+      // The space of a line that is in both files stands before the tab only where the marks have two columns.
+      let bare = mark == " " && (blank || style.tab_first && !wide);
+      let out = if bare { out } else { Str.concat(out, mark) };
       let out = if blank || (!wide && !style.tab_first) {
         out
       } else {
@@ -147,7 +149,7 @@ proc vdiff.normal(
 }
 
 // A command for `ed`. A line that is a single point would end what is inserted: it goes in as two points, and a command takes one away.
-proc vdiff.ed(out: Str, ref b: vdiff.File, e: diff.Edit) -> Str {
+proc vdiff.ed(out: Str, ref b: vdiff.File, e: diff.Edit, style: vdiff.Style) -> Str {
   let out = Str.push(text.push_byte(vdiff.lines_of(out, e.at, e.old), vdiff.letter(e)), '\n');
   if e.new == 0 {
     out
@@ -163,10 +165,13 @@ proc vdiff.ed(out: Str, ref b: vdiff.File, e: diff.Edit) -> Str {
           && (to - from == 1 || text.byte_at(b.s, from + 1) == '\n') {
           continue(i + 1, false, Str.concat(out, "..\n.\ns/.//\n"))
         } else {
-          let out = text.append_range(out, b.s, from, to);
-          continue(
-            i + 1, true, if text.byte_at(b.s, to - 1) == '\n' { out } else { Str.push(out, '\n') }
-          )
+          let stop = if text.byte_at(b.s, to - 1) == '\n' { to - 1 } else { to };
+          let out = if style.expand {
+            vdiff.expanded(out, b.s, from, stop, style.tab, "")
+          } else {
+            text.append_range(out, b.s, from, stop)
+          };
+          continue(i + 1, true, Str.push(out, '\n'))
         }
       }
     }
