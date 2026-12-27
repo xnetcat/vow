@@ -100,11 +100,7 @@ proc sse.next(ref s: Str, at: i64) -> sse.Next {
           break(sse.Next.some(name, id, data, retry, next))
         }
       } else {
-        let found = text.find_byte(s, ':', at);
-        let colon = match found {
-          none => end,
-          some(i) => if i < end { i } else { end },
-        };
+        let colon = option.or(text.find_byte_until(s, ':', at, end), end);
         let from = if text.byte_at(s, colon + 1) == ' ' { colon + 2 } else { colon + 1 };
         let value = text.slice(s, from, end);
         if sse.names(s, at, colon, "data") {

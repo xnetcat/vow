@@ -86,14 +86,14 @@ proc test.damaged() -> Bool {
   let good = is(told(""), "no zip file, or the end of one is missing")
     && is(told(text.slice("PK\x05\x06", 0, 4)), "no zip file, or the end of one is missing")
     && is(told(changed(sample(), 86, 'X')), wrong) && is(told(changed(sample(), 81, 'c')), other)
-    && is(told(changed(sample(), 144 + 8, 1)), locked)
-    && is(told(changed(sample(), 144 + 10, 12)), method)
+    && is(told(changed(changed(sample(), 51 + 6, 1), 144 + 8, 1)), locked)
+    && is(told(changed(changed(sample(), 51 + 8, 12), 144 + 10, 12)), method)
   // The second entry where the first one is.
   && is(
     told(changed(changed(sample(), 144 + 42, 0), 144 + 20, 50)),
     "entries of the zip file lie on top of each other"
   ) && is(told(changed(sample(), 144 + 20, 200)), "the directory of the zip file is wrong")
-    && is(told(changed(sample(), 191 + 10, 3)), "the directory of the zip file is wrong")
+    && is(told(changed(sample(), 191 + 10, 3)), "a zip file in several parts")
     && is(told(changed(sample(), 191 + 16, 200)), "the directory of the zip file is wrong");
   Str.drop(hello);
   Str.drop(wrong);
@@ -110,7 +110,8 @@ fn large(count: i64, size: i64, at: i64) -> Str {
   let s = deflate.push_bytes(deflate.push_bytes(s, count, 8), count, 8);
   let s = deflate.push_bytes(deflate.push_bytes(s, size, 8), at, 8);
   let s = Str.concat(
-    s, "PK\x06\x07\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00"
+    deflate.push_bytes(Str.concat(s, "PK\x06\x07\x00\x00\x00\x00"), at +% size, 8),
+    "\x01\x00\x00\x00"
   );
   Str.concat(
     s, "PK\x05\x06\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00"
@@ -222,4 +223,183 @@ proc test.the_longest_name() -> Bool {
   };
   Str.drop(name);
   r
+}
+
+// `s` with the bytes of `by` at `i`.
+fn put_at(s: Str, i: i64, ref by: Str) -> Str {
+  let r = text.append_range(text.slice(s, 0, i), by, 0, Str.len(by));
+  let r = text.append_range(r, s, i + Str.len(by), Str.len(s));
+  let _ = Str.drop(s);
+  r
+}
+
+// An end that says `count` entries in `size` bytes from `at` on, before a comment of `comment` bytes.
+fn end_of(count: i64, size: i64, at: i64, comment: i64) -> Str {
+  let s = Str.concat("PK\x05\x06", "\x00\x00\x00\x00");
+  let s = deflate.push_bytes(deflate.push_bytes(s, count, 2), count, 2);
+  deflate.push_bytes(deflate.push_bytes(deflate.push_bytes(s, size, 4), at, 4), comment, 2)
+}
+
+// `s` without its last `n` bytes and with `end` there. The sample has a directory of 104 bytes from 87 on, and 57 of them are the first entry.
+fn with_end(s: Str, n: i64, end: Str) -> Str {
+  let r = Str.concat(text.truncate(s, std.max(Str.len(s) - n, 0)), end);
+  let _ = Str.drop(end);
+  r
+}
+
+// No entry is left out: the directory has as many as the end says.
+proc test.the_number_of_entries() -> Bool {
+  let other = "the zip file has another number of entries than it says";
+  let good = is(told(with_end(sample(), 22, end_of(1, 104, 87, 0))), other)
+    && is(told(with_end(sample(), 22, end_of(0, 104, 87, 0))), other)
+    && is(told(with_end(sample(), 22, end_of(3, 104, 87, 0))), other)
+  // The directory is only the second entry, or nothing, for those who go back from the end.
+  && is(told(with_end(sample(), 22, end_of(1, 47, 87, 0))), "the zip file has two directories")
+    && is(told(with_end(sample(), 22, end_of(0, 0, 87, 0))), "the zip file has two directories")
+  // Two entries and a part of nothing.
+  && is(
+    told(with_end(sample(), 22, stream.joined("PK\x01\x02", end_of(2, 108, 87, 0)))),
+    "the directory of the zip file is wrong"
+  )
+  // A last comment that is longer than the directory.
+  && is(told(changed(sample(), 144 + 32, 1)), "the directory of the zip file is wrong");
+  Str.drop(other);
+  good
+}
+
+// How many entries there are, or -1.
+proc entries(s: Str) -> i64 {
+  match zip.open_text(s) {
+    error(_) => -1,
+    bad(why) => {
+      Str.drop(why);
+      -1
+    },
+    ok(a) => {
+      let n = vec.len(a.entries);
+      zip.close(a);
+      n
+    },
+  }
+}
+
+// Before there were records for large numbers the count was cut to 16 bits, and all entries are there.
+proc test.more_entries_than_the_count_has_room_for() -> Bool {
+  let w = loop (i: i64 = 0, w: zip.Writer = zip.writer()) -> zip.Writer {
+    if i < 65538 {
+      continue(i + 1, zip.put(w, "a", "", gzip.Level.fast, 0x81a4, 0))
+    } else {
+      break(w)
+    }
+  };
+  let s = zip.finish(w);
+  let record = Str.len(s) - 98;
+  let size = zip.number(s, record + 40, 8);
+  let at = zip.number(s, record + 48, 8);
+  let old = with_end(Str.clone(s), 98, end_of(2, size, at, 0));
+  let less = with_end(Str.clone(s), 98, end_of(1, size, at, 0));
+  // The record for large numbers has room for all of it.
+  let lie = put_at(put_at(Str.clone(s), record + 24, "\x02\x00\x00"), record + 32, "\x02\x00\x00");
+  let all = entries(s);
+  let cut = entries(old);
+  let less = entries(less);
+  let lie = entries(lie);
+  all == 65538 && cut == 65538 && less == -1 && lie == -1
+}
+
+// Programs take the last end that they find, also one in the comment of the true one.
+proc test.two_ends() -> Bool {
+  let two = with_end(sample(), 22, end_of(2, 104, 87, 26));
+  let two = Str.concat(stream.joined(two, end_of(0, 0, 0, 0)), "rest");
+  let whole = with_end(sample(), 22, end_of(2, 104, 87, 20));
+  let whole = Str.concat(whole, "PK\x05\x06 is no other end");
+  let refused = is(told(two), "the zip file has two ends");
+  let same = "file a/hello.txt 416 1798202096:hello hello hello hello\nfile b 420 1798202096:plain\n";
+  let good = is(told(whole), same);
+  Str.drop(same);
+  refused && good
+}
+
+// The record for large numbers and the last one say the same, or the last one says that the other counts.
+proc test.two_records() -> Bool {
+  let both = "the end of the zip file says two things about its directory";
+  let made = fn(count: i64, size: i64, at: i64, last: Str) => with_end(
+    stream.joined(text.truncate(sample(), 191), large(count, size, at)), 22, last
+  );
+  let same = "file a/hello.txt 416 1798202096:hello hello hello hello\nfile b 420 1798202096:plain\n";
+  let good = is(told(made(2, 104, 87, end_of(2, 104, 87, 0))), same)
+    && is(told(made(2, 104, 87, end_of(65535, 0xffffffff, 0xffffffff, 0))), same)
+    && is(told(made(2, 104, 87, end_of(1, 104, 87, 0))), both)
+    && is(told(made(2, 104, 87, end_of(2, 47, 87, 0))), both)
+    && is(told(made(2, 104, 87, end_of(2, 104, 88, 0))), both)
+  // The record itself is not where the one behind it says, or not there.
+  && is(told(changed(made(2, 104, 87, end_of(2, 104, 87, 0)), 191 + 56 + 8, 1)), both)
+    && is(told(changed(made(2, 104, 87, end_of(2, 104, 87, 0)), 191, 'Q')), both)
+    && is(told(changed(made(2, 104, 87, end_of(2, 104, 87, 0)), 191 + 4, 45)), both)
+    && is(
+      told(changed(made(2, 104, 87, end_of(2, 104, 87, 0)), 191 + 24, 1)),
+      "a zip file in several parts"
+    )
+    && is(
+      told(made(1, 104, 87, end_of(65535, 104, 87, 0))),
+      "the zip file has another number of entries than it says"
+    );
+  Str.drop(both);
+  Str.drop(same);
+  good
+}
+
+// Programs that read from the front believe what stands before the data, and others the directory.
+proc test.what_stands_before_the_data() -> Bool {
+  let hello = "file a/hello.txt 416 1798202096:hello hello hello hello\n";
+  let other = Str.concat(
+    Str.clone(hello), "file b 420 1798202096:an entry is not what the directory says\n"
+  );
+  // Of the second entry, at 51: that it is encrypted, the method, the checksum, how long it is packed and unpacked.
+  let good = is(told(changed(sample(), 51 + 6, 1)), other)
+    && is(told(changed(sample(), 51 + 8, 8)), other)
+    && is(told(changed(sample(), 51 + 14, 0)), other)
+    && is(told(changed(sample(), 51 + 18, 4)), other)
+    && is(told(changed(sample(), 51 + 22, 6)), other);
+  // Bit 3 says that the numbers are behind the data.
+  let behind = Str.concat(Str.clone(hello), "file b 420 1798202096:plain\n");
+  let good = good && is(told(changed(changed(sample(), 51 + 6, 8), 51 + 18, 0)), behind);
+  Str.drop(behind);
+  Str.drop(hello);
+  Str.drop(other);
+  good
+}
+
+// An entry that is called `raw`, and `path` in the field for names in UTF-8, before the data and in the directory.
+fn named(ref raw: Str, ref path: Str, ref front: Str, flags: i64) -> Str {
+  let field = fn(ref path: Str) => {
+    let x = deflate.push_bytes("", 0x7075 + 65536 * (Str.len(path) + 5), 4);
+    let x = deflate.push_bytes(deflate.push_bytes(x, 1, 1), checksum.crc32(raw), 4);
+    text.append_range(x, path, 0, Str.len(path))
+  };
+  let a = field(front);
+  let b = field(path);
+  let n = Str.len(raw);
+  let about = fn(s: Str, extra: i64) => zip.push_fields(
+    s, 20, flags, 0, 0x210000, 0, 0, 0, n, extra
+  );
+  let s = about("PK\x03\x04", Str.len(a));
+  let s = zip.append(text.append_range(s, raw, 0, n), a);
+  let at = Str.len(s);
+  let s = about(Str.concat(s, "PK\x01\x02\x14\x00"), Str.len(b));
+  let s = deflate.push_bytes(deflate.push_bytes(s, 0, 8), 0, 6);
+  let s = zip.append(text.append_range(s, raw, 0, n), b);
+  let size = Str.len(s) - at;
+  stream.joined(s, end_of(1, size, at, 0))
+}
+
+// Python, unzip and 7z know an entry by the name in this field.
+proc test.the_name_in_utf8() -> Bool {
+  is(told(named("raw", "\xc3\xa4", "\xc3\xa4", 0)), "file \xc3\xa4 420 315532800:\n")
+    && is(told(named("raw", "raw", "raw", 2048)), "file raw 420 315532800:\n")
+    && is(told(named("raw", "other", "other", 2048)), "an entry of the zip file has two names")
+    && is(
+      told(named("raw", "one", "two", 0)),
+      "file one 420 315532800:an entry is not what the directory says\n"
+    )
 }

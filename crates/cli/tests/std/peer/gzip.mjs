@@ -101,6 +101,59 @@ for (let i = 0; i < 60; i++) {
   same("sraw", s, String(1 + random(300)), shown(all, most));
 }
 
+// Blocks that no packer makes: words of all lengths up to 15 bits for literals, lengths and distances, with all the bits that can be added to them. A block
+// begins at any bit, and its first symbols may take as many bits as there can be.
+const shuffled = (list) => { for (let i = list.length - 1; i > 0; i--) { const k = random(i + 1); [list[i], list[k]] = [list[k], list[i]]; } return list; };
+function code(used, size) {
+  const deep = random(3), sizes = [1, 1], all = Array(size).fill(0);
+  while (sizes.length < used.length) {
+    let i = random(3) < deep ? sizes.length - 1 : random(sizes.length);
+    if (sizes[i] > 14) i = sizes.findIndex((n) => n < 15);
+    const n = sizes.splice(i, 1)[0] + 1;
+    sizes.push(n, n);
+  }
+  shuffled(used).forEach((symbol, i) => { all[symbol] = sizes[i]; });
+  const words = Array(size).fill(0);
+  for (let n = 1, word = 0; n < 16; n++, word <<= 1) all.forEach((m, symbol) => { if (m === n) words[symbol] = word++; });
+  return { all, words, used };
+}
+function by_hand(blocks) {
+  const bits = [], put = (x, n) => { for (let i = 0; i < n; i++) bits.push((x >>> i) & 1); };
+  const word = (c, symbol) => { for (let i = c.all[symbol] - 1; i >= 0; i--) bits.push((c.words[symbol] >>> i) & 1); };
+  const added = (n) => put(random(3) ? (1 << n) - 1 - random(Math.min(1 << n, 3)) : random(1 << n), n);
+  for (let k = 0; k < blocks; k++) {
+    const some = (n, from, count) => shuffled(Array.from({ length: count }, (_, i) => from + i)).slice(0, n);
+    const lit = code([...some(1 + random(200), 0, 256), 256, ...some(1 + random(29), 257, 29)], 286), dist = code(some(2 + random(29), 0, 30), 30);
+    // The sizes themselves: a word of 4 bits for each of 0 to 15.
+    put((k + 1 === blocks ? 1 : 0) + 4, 3); put(29, 5); put(29, 5); put(15, 4);
+    for (let i = 0; i < 19; i++) put(i < 3 ? 0 : 4, 3);
+    for (const n of [...lit.all, ...dist.all]) for (let i = 3; i >= 0; i--) bits.push((n >> i) & 1);
+    const more = (i) => (i < 8 || i === 28 ? 0 : (i >> 2) - 1), far = (d) => (d < 4 ? 0 : (d >> 1) - 1);
+    const copy = (symbol, d) => { word(lit, symbol); added(more(symbol - 257)); word(dist, d); added(far(d)); };
+    // The one with the most bits, whose word is in the table for the next 11 bits.
+    const most_of = (c, from, to, extra, limit) => c.used.filter((x) => x >= from && x < to && c.all[x] <= limit).sort((a, b) => c.all[b] + extra(b) - c.all[a] - extra(a))[0];
+    const worst = [most_of(lit, 0, 256, () => 0, 11), most_of(lit, 257, 286, (x) => more(x - 257), 11), most_of(dist, 0, 30, far, 15)];
+    if (random(4) && worst.every((x) => x !== undefined)) { word(lit, worst[0]); copy(worst[1], worst[2]); }
+    for (let n = random(40); n > 0; n--) {
+      const symbol = pick(lit.used);
+      if (symbol < 256) word(lit, symbol);
+      else if (symbol > 256) copy(symbol, pick(dist.used));
+    }
+    word(lit, 256);
+  }
+  const out = Buffer.alloc((bits.length + 7) >> 3);
+  bits.forEach((x, i) => { out[i >> 3] |= x << (i & 7); });
+  return out;
+}
+for (let i = 0; i < 100; i++) {
+  // A window full before them, so that every distance is one.
+  const s = Buffer.concat([Buffer.from([0, 0, 128, 255, 127]), bytes(32_768), by_hand(1 + random(60)), Buffer.alloc(i & 15)]);
+  const all = zlib.inflateRawSync(s), cut = s.subarray(0, s.length - (i & 15));
+  same("raw", cut, String(most), shown(inflate(cut), most));
+  same("sraw", cut, String(pick([1, 7, 1000, 40_000])), shown(all, most));
+  for (let k = 0; k < 3; k++) { const bad = damaged(cut); same("raw", bad, String(most), shown(inflate(bad), most)); }
+}
+
 // More than the window and more than a piece: the buffer slides while unpacking and while packing.
 for (const b of [pieces(200_000, words), bytes(400_000), Buffer.alloc(3_000_000, 7), Buffer.concat([bytes(32_768), pieces(9000, words), bytes(9), Buffer.alloc(300_000, "ab"), bytes(32_768)])]) {
   const twice = Buffer.concat([b, b.subarray(1000, 34_000), b]);
