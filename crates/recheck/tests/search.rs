@@ -551,3 +551,35 @@ fn count_down(ghost l: L) -> Eq(i64, count(Down.down(1), Down.down(2), l), 0) { 
         }
     });
 }
+
+/// What is found out before a search takes no steps of the declaration, however much is in scope.
+#[test]
+fn a_large_scope_costs_no_proof() {
+    vow_kernel::with_big_stack(|| {
+        let types: String = (1..28).map(|i| format!("type R{i} {{ r{i}(a: R{}, b: R{}) }}\n", i - 1, i - 1)).collect();
+        let scope: String = (0..150).map(|i| format!(", ghost x{i}: R27")).collect();
+        let goals = "  ghost let _: Eq(L, same(a), a) = auto;\n".repeat(200);
+        let all = check(&format!(
+            "type L {{ nil, cons(h: i64, t: L) }}
+fn same(a: L) -> L {{ match a {{ nil => L.nil, cons(h, t) => L.cons(h, t) }} }}
+type R0 {{ r0(a: i64, b: i64) }}
+{types}fn f(a: L{scope}) -> i64 {{
+{goals}  0
+}}"
+        ));
+        assert!(all.iter().all(|r| r.1.is_ok()), "{:?}", all.iter().find(|r| r.1.is_err()));
+    });
+}
+
+/// A goal with a condition does not follow from a search for it: the lemma without the condition can have a proof that it has not.
+#[test]
+fn a_condition_hides_no_lemma() {
+    vow_kernel::with_big_stack(|| {
+        let goal = "fn f(a: L) -> Eq(L, app(a, L.nil), a) where 0 < len(a) { auto }";
+        let said = notes(&format!("{LISTS}{goal}")).join("\n");
+        let lemma = "fn app_is(ghost a: L) -> Eq(L, app(a, L.nil), a) { auto }";
+        assert!(said.contains("which `auto` proves and then uses here") && said.contains(lemma), "{said}");
+        let all = check(&format!("{LISTS}{lemma}\n{goal}"));
+        assert!(all.iter().all(|r| r.1.is_ok()), "{all:?}");
+    });
+}

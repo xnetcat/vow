@@ -3,14 +3,21 @@
 //!
 //! Blocks of up to [`MOST`] bytes come from here, and all others from the system. Each thread has a list of free blocks for every
 //! multiple of [`UNIT`] bytes. It takes the first one, or cuts one off a large piece of memory. A block that is freed goes to the
-//! front of the list of the thread that frees it, whichever made it. No thread looks at the lists of another, so there is nothing to
-//! lock. The pieces are never given back to the system before the program ends, but the lists of a thread that ends go to the next one that
-//! starts ([`LEFT`]).
+//! front of the list of the thread that frees it, whichever made it. No thread looks at the lists of another, so nearly always there is
+//! nothing to lock.
+//!
+//! The pieces are not given back to the system before the program ends. What bounds them, also in a program that runs for days:
+//!
+//! - A list has at most two chains of [`chain`] blocks, 64 kB in all. A thread that frees more than it takes gives every other chain to
+//!   [`SHARED`], and a thread whose list is empty takes one from there before it cuts a new block. So it does not matter that one thread
+//!   makes what another frees.
+//! - The lists of a thread that ends go to `SHARED`, and the next one that starts takes them. So there are as many as there were threads at
+//!   one time, however many there were in all.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::*};
 
 /// The alignment of every block, and what the sizes are multiples of.
 const UNIT: usize = 16;
@@ -21,6 +28,11 @@ const MOST: usize = SIZES * UNIT;
 const FIRST_PIECE: usize = 1 << 16;
 const LARGEST_PIECE: usize = 1 << 20;
 
+/// The blocks in a chain of list `n`: 32 kB.
+const fn chain(n: usize) -> usize {
+    (1 << 15) / ((n + 1) * UNIT)
+}
+
 /// The allocator of `vow`, for `#[global_allocator]`.
 pub struct Pools;
 
@@ -29,6 +41,8 @@ type Block = *mut Next;
 
 struct Next {
     next: Block,
+    /// Of the first block of a chain in [`SHARED`]: the next chain. In all others it says nothing.
+    chain: Block,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -36,12 +50,22 @@ enum State {
     /// The thread has asked for nothing yet.
     New,
     Running,
-    /// Its lists are in [`LEFT`]. Other values of the thread can still be dropped.
+    /// Its lists are in [`SHARED`]. Other values of the thread can still be dropped.
     Ended,
 }
 
+/// The free blocks of one size.
+#[derive(Clone, Copy)]
+struct List {
+    first: Block,
+    /// How many can be put in before there is a chain, or fewer. Before the first block, and when the thread has ended, 0.
+    room: usize,
+    /// A chain for later, or null.
+    spare: Block,
+}
+
 struct Pool {
-    free: [Block; SIZES],
+    lists: [List; SIZES],
     /// What is left of the last piece.
     piece: *mut u8,
     bytes: usize,
@@ -49,14 +73,70 @@ struct Pool {
     state: State,
 }
 
-/// The lists of a thread that ended, in a block of its own.
+/// The lists of a thread that ended, in memory of the system.
 struct Left {
     pool: Pool,
     next: *mut Left,
 }
 
-/// Those of all threads that ended and that no other thread took.
-static LEFT: AtomicPtr<Left> = AtomicPtr::new(null_mut());
+/// What belongs to no thread. Only who has the lock changes it. Whether there is a chain can be looked at without it.
+struct Shared {
+    lock: AtomicBool,
+    /// Those of all threads that ended and that no other thread took.
+    left: AtomicPtr<Left>,
+    /// By size, the first block of the first chain.
+    chains: [AtomicPtr<Next>; SIZES],
+}
+
+static SHARED: Shared =
+    Shared { lock: AtomicBool::new(false), left: AtomicPtr::new(null_mut()), chains: [const { AtomicPtr::new(null_mut()) }; SIZES] };
+
+impl Shared {
+    /// Runs `f`, a few steps that do not panic and ask for no memory, while no other thread is in here. A `Mutex` can ask for memory.
+    fn locked<R>(&self, f: impl FnOnce() -> R) -> R {
+        let mut tries = 0;
+        while self.lock.compare_exchange_weak(false, true, Acquire, Relaxed).is_err() {
+            tries += 1;
+            // Who has the lock may not be running.
+            if tries % 64 == 0 {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+        let r = f();
+        self.lock.store(false, Release);
+        r
+    }
+
+    /// Gives a chain of blocks for list `n` away.
+    ///
+    /// # Safety
+    ///
+    /// They are blocks of that size, linked, and nobody uses them.
+    unsafe fn give(&self, n: usize, chain: Block) {
+        self.locked(|| {
+            // SAFETY: it is a block that is ours.
+            unsafe { (*chain).chain = self.chains[n].load(Relaxed) };
+            self.chains[n].store(chain, Relaxed);
+        });
+    }
+
+    /// A chain for list `n`, or null.
+    fn get(&self, n: usize) -> Block {
+        if self.chains[n].load(Relaxed).is_null() {
+            return null_mut();
+        }
+        self.locked(|| {
+            let chain = self.chains[n].load(Relaxed);
+            if !chain.is_null() {
+                // SAFETY: what is in `chains` was put there by `give`, and nobody else takes it meanwhile.
+                self.chains[n].store(unsafe { (*chain).chain }, Relaxed);
+            }
+            chain
+        })
+    }
+}
 
 thread_local! {
     // Neither needs memory to be made, and the first has nothing to drop, so it is there until the thread is gone.
@@ -81,20 +161,26 @@ fn list(layout: Layout) -> Option<usize> {
     (last < MOST && layout.align() <= UNIT).then_some(last / UNIT)
 }
 
+impl List {
+    const EMPTY: List = List { first: null_mut(), room: 0, spare: null_mut() };
+}
+
 impl Pool {
     const fn new() -> Pool {
-        Pool { free: [null_mut(); SIZES], piece: null_mut(), bytes: 0, next_piece: FIRST_PIECE, state: State::New }
+        Pool { lists: [List::EMPTY; SIZES], piece: null_mut(), bytes: 0, next_piece: FIRST_PIECE, state: State::New }
     }
 
     /// A block for list `n`, or null if the system has no memory.
     #[inline(always)]
     fn take(&mut self, n: usize) -> *mut u8 {
-        let block = self.free[n];
+        let list = &mut self.lists[n];
+        let block = list.first;
         if block.is_null() {
-            return self.cut(n);
+            return self.refill(n);
         }
         // SAFETY: what is in a list is a block that nobody uses, with the address of the next one in it (`put`).
-        self.free[n] = unsafe { (*block).next };
+        list.first = unsafe { (*block).next };
+        list.room += 1;
         block.cast()
     }
 
@@ -106,27 +192,83 @@ impl Pool {
     #[inline(always)]
     unsafe fn put(&mut self, n: usize, block: *mut u8) {
         let block: Block = block.cast();
+        if self.lists[n].room == 0 && !self.make_room(n) {
+            // SAFETY: a chain of one, which is ours by what the caller says.
+            unsafe {
+                (&raw mut (*block).next).write(null_mut());
+                return SHARED.give(n, block);
+            }
+        }
+        let list = &mut self.lists[n];
         // SAFETY: it is large enough and aligned (`UNIT`), and ours by what the caller says.
-        unsafe { block.write(Next { next: self.free[n] }) };
-        self.free[n] = block;
+        unsafe { (&raw mut (*block).next).write(list.first) };
+        list.first = block;
+        list.room -= 1;
+    }
+
+    /// Puts the chain of list `n`, which is full, aside, and gives the one away that was there. `false` if the thread has ended and hands
+    /// nothing on any more.
+    #[cold]
+    #[inline(never)]
+    fn make_room(&mut self, n: usize) -> bool {
+        if self.state == State::Ended {
+            return false;
+        }
+        let list = &mut self.lists[n];
+        list.room = chain(n);
+        if list.first.is_null() {
+            return true;
+        }
+        let before = std::mem::replace(&mut list.spare, std::mem::replace(&mut list.first, null_mut()));
+        if !before.is_null() {
+            // SAFETY: it was a chain of this list.
+            unsafe { SHARED.give(n, before) };
+        }
+        true
     }
 
     /// A block for list `n`, which is empty.
     #[cold]
     #[inline(never)]
-    fn cut(&mut self, n: usize) -> *mut u8 {
-        let size = (n + 1) * UNIT;
+    fn refill(&mut self, n: usize) -> *mut u8 {
         if self.state == State::Ended {
-            // Nobody hands on what this thread gets now. A block of the system can go to a list like any other.
-            // SAFETY: the layout is not of 0 bytes.
-            return unsafe { System.alloc(piece(size)) };
+            let block = SHARED.get(n);
+            // SAFETY: what is in `block` is as in `take`, and the layout is not of 0 bytes. A block of the system can go to a list like
+            // any other.
+            unsafe {
+                if block.is_null() {
+                    return System.alloc(piece((n + 1) * UNIT));
+                }
+                if !(*block).next.is_null() {
+                    SHARED.give(n, (*block).next);
+                }
+            }
+            return block.cast();
         }
+        let list = &mut self.lists[n];
+        let mut chain_of = std::mem::replace(&mut list.spare, null_mut());
+        if chain_of.is_null() {
+            chain_of = SHARED.get(n);
+        }
+        if chain_of.is_null() {
+            list.room = chain(n);
+            return self.cut((n + 1) * UNIT);
+        }
+        // One of a thread that ended can be shorter. Then it is put aside sooner.
+        (list.first, list.room) = (chain_of, 0);
+        self.take(n)
+    }
+
+    /// `size` new bytes, or null.
+    fn cut(&mut self, size: usize) -> *mut u8 {
         if self.bytes < size {
             // SAFETY: the layout is not of 0 bytes.
             let new = unsafe { System.alloc(piece(self.next_piece)) };
             if new.is_null() {
                 return new;
             }
+            #[cfg(test)]
+            tests::FROM_SYSTEM.fetch_add(self.next_piece, Relaxed);
             // The rest of the last one is less than the largest block, and is lost.
             (self.piece, self.bytes) = (new, self.next_piece);
             self.next_piece = (self.next_piece * 2).min(LARGEST_PIECE);
@@ -140,36 +282,37 @@ impl Pool {
 
     /// Takes the lists of a thread that ended, if there is one. It has none of its own yet.
     fn take_over(&mut self) {
-        // All of them at once: with one at a time it could be gone and back while this thread looks at it.
-        let first = LEFT.swap(null_mut(), Ordering::Acquire);
-        if first.is_null() {
-            return;
-        }
-        // SAFETY: what is in `LEFT` was made by `hand_on`, and now belongs to this thread alone.
-        unsafe {
-            let Left { pool, next } = first.read();
-            *self = pool;
-            self.put(LIST_OF_LEFT, first.cast());
-            if !next.is_null() {
-                let mut last = next;
-                while !(*last).next.is_null() {
-                    last = (*last).next;
-                }
-                leave(next, last);
+        let left = SHARED.locked(|| {
+            let left = SHARED.left.load(Relaxed);
+            if !left.is_null() {
+                // SAFETY: what is in `left` was made by `hand_on`, and nobody else takes it meanwhile.
+                SHARED.left.store(unsafe { (*left).next }, Relaxed);
+            }
+            left
+        });
+        if !left.is_null() {
+            // SAFETY: it belongs to this thread alone now, and the memory came from the system for this layout.
+            unsafe {
+                *self = left.read().pool;
+                System.dealloc(left.cast(), Layout::new::<Left>());
             }
         }
     }
 
     /// Puts all lists where the next thread finds them.
     fn hand_on(&mut self) {
-        let left: *mut Left = self.take(LIST_OF_LEFT).cast();
         let pool = std::mem::replace(self, Pool { state: State::Ended, ..Pool::new() });
+        // SAFETY: the layout is not of 0 bytes.
+        let left: *mut Left = unsafe { System.alloc(Layout::new::<Left>()) }.cast();
+        // If there is no memory for it, the lists are lost.
         if !left.is_null() {
-            // SAFETY: a new block that is large enough (`LIST_OF_LEFT`).
-            unsafe {
-                left.write(Left { pool, next: null_mut() });
-                leave(left, left);
-            }
+            // SAFETY: new memory for a `Left`, which nobody else has before it is in `SHARED`.
+            unsafe { left.write(Left { pool, next: null_mut() }) };
+            SHARED.locked(|| {
+                // SAFETY: as above.
+                unsafe { (*left).next = SHARED.left.load(Relaxed) };
+                SHARED.left.store(left, Relaxed);
+            });
         }
     }
 }
@@ -191,7 +334,7 @@ unsafe fn start(pool: *mut Pool) {
     // If the thread is ending already, there is nothing to hand on later.
     if END.try_with(|_| ()).is_err() {
         // SAFETY: as above.
-        unsafe { (*pool).state = State::Ended };
+        unsafe { (*pool).hand_on() };
     }
 }
 
@@ -210,26 +353,7 @@ fn with_pool<R>(f: impl FnOnce(&mut Pool) -> R) -> R {
     })
 }
 
-/// The list with blocks for a `Left`.
-const LIST_OF_LEFT: usize = (size_of::<Left>() - 1) / UNIT;
-const _: () = assert!(LIST_OF_LEFT < SIZES && align_of::<Left>() <= UNIT && size_of::<Next>() <= UNIT);
-
-/// Puts what is linked from `first` to `last` into [`LEFT`].
-///
-/// # Safety
-///
-/// They belong to this thread alone.
-unsafe fn leave(first: *mut Left, last: *mut Left) {
-    let mut before = LEFT.load(Ordering::Relaxed);
-    loop {
-        // SAFETY: nobody else has it yet.
-        unsafe { (*last).next = before };
-        match LEFT.compare_exchange_weak(before, first, Ordering::Release, Ordering::Relaxed) {
-            Ok(_) => return,
-            Err(now) => before = now,
-        }
-    }
-}
+const _: () = assert!(size_of::<Next>() <= UNIT && align_of::<Next>() <= UNIT && chain(SIZES - 1) > 1);
 
 /// The layout of a piece with `bytes`, a multiple of `UNIT`.
 fn piece(bytes: usize) -> Layout {
@@ -298,7 +422,18 @@ unsafe impl GlobalAlloc for Pools {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::channel;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc::{channel, sync_channel};
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The bytes of all pieces.
+    pub(super) static FROM_SYSTEM: AtomicUsize = AtomicUsize::new(0);
+
+    /// One test at a time, so that each can say what it took from the system.
+    fn alone() -> MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// A block whose bytes all say which one it is.
     struct Mine {
@@ -376,6 +511,7 @@ mod tests {
 
     #[test]
     fn no_block_is_part_of_another() {
+        let _alone = alone();
         let mut random = Random(1);
         let mut all: Vec<Mine> = Vec::new();
         for _ in 0..200_000 {
@@ -395,6 +531,7 @@ mod tests {
 
     #[test]
     fn blocks_go_from_thread_to_thread() {
+        let _alone = alone();
         let (back, returned) = channel::<Mine>();
         std::thread::scope(|scope| {
             for i in 0..4 {
@@ -430,27 +567,69 @@ mod tests {
         });
     }
 
-    /// A pool of this test alone would not see what `LEFT` does, so it looks for the addresses.
+    /// What the system has to give for `rounds` of `round` after the first `rounds`, in bytes.
+    fn taken_later(rounds: usize, mut round: impl FnMut()) -> usize {
+        (0..rounds).for_each(|_| round());
+        let before = FROM_SYSTEM.load(Relaxed);
+        (0..rounds).for_each(|_| round());
+        FROM_SYSTEM.load(Relaxed) - before
+    }
+
+    /// Threads that start at the same time each find the lists of one that ended.
     #[test]
-    fn the_next_thread_gets_what_one_leaves() {
-        let mut pages = std::collections::HashSet::new();
-        let mut bytes = 0;
-        for i in 0..300 {
-            let used = std::thread::spawn(move || {
-                let mut random = Random(i);
-                let all: Vec<Mine> = (0..500).map(|_| Mine::new(1 + random.below(MOST), 8, 7)).collect();
-                let at: Vec<usize> = all.iter().map(|b| b.at.addr() >> 12).collect();
-                let bytes: usize = all.iter().map(|b| b.layout.size()).sum();
-                all.into_iter().for_each(Mine::free);
-                (at, bytes)
+    fn rounds_of_threads_take_no_more_memory() {
+        let _alone = alone();
+        let taken = taken_later(500, || {
+            std::thread::scope(|scope| {
+                for i in 0..8 {
+                    scope.spawn(move || {
+                        let mut random = Random(i);
+                        let all: Vec<Mine> = (0..100).map(|_| Mine::new(1 + random.below(MOST), 8, 7)).collect();
+                        all.into_iter().for_each(Mine::free);
+                    });
+                }
             });
-            let (at, n) = used.join().expect("no panic");
-            pages.extend(at);
-            bytes += n;
+        });
+        // 4,000 threads with a first piece each would be 250 MB. How many of a round run at one time is not always the same.
+        assert!(taken <= 8 * LARGEST_PIECE, "{taken}");
+    }
+
+    /// One thread makes what another one frees, as long as both run.
+    #[test]
+    fn what_another_thread_frees_is_used_again() {
+        let _alone = alone();
+        let (to, from) = sync_channel::<Vec<Mine>>(1);
+        let other = std::thread::spawn(move || from.into_iter().flatten().for_each(Mine::free));
+        // 25 MB in each half.
+        let taken = taken_later(500, || to.send((0..100).map(|i| Mine::new(512, 8, i)).collect()).expect("receiver"));
+        drop(to);
+        other.join().expect("no panic");
+        assert!(taken <= 2 * LARGEST_PIECE, "{taken}");
+    }
+
+    /// Values of a thread are dropped, and new ones are made, after its lists were handed on.
+    #[test]
+    fn what_a_thread_does_at_its_end_takes_no_more_memory() {
+        struct Late(Vec<Mine>);
+        impl Drop for Late {
+            fn drop(&mut self) {
+                self.0.drain(..).for_each(Mine::free);
+                (0..50).for_each(|_| Mine::new(300, 8, 9).free());
+            }
         }
-        // The other tests run beside it, so it is not always the same memory. It is far less than 300 times that of one thread.
-        let seen = pages.len() << 12;
-        assert!(seen < bytes / 10, "{seen} bytes of pages for {bytes} bytes");
+        thread_local!(static LATE: UnsafeCell<Late> = const { UnsafeCell::new(Late(Vec::new())) });
+        let _alone = alone();
+        let taken = taken_later(500, || {
+            let used = std::thread::spawn(|| {
+                // It was asked for before the pool of the thread was, so it is dropped after it on some systems, and before on others.
+                LATE.with(|l| l.get());
+                let all = (0..100).map(|i| Mine::new(300, 8, i)).collect();
+                // SAFETY: only this thread has it, and there is no other reference.
+                LATE.with(|l| unsafe { (*l.get()).0 = all });
+            });
+            used.join().expect("no panic");
+        });
+        assert!(taken <= LARGEST_PIECE, "{taken}");
     }
 
     #[test]
