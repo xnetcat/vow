@@ -663,6 +663,11 @@ impl Gen<'_> {
                 }
                 self.access(false, mem(*elem, Class::Int, false), r, addr);
             }
+            Inst::LoadShared { addr, .. } => self.access(true, a64low::SHARED, d, addr),
+            Inst::StoreShared { addr, val } => {
+                let r = self.reg(*val);
+                self.access(false, a64low::SHARED, r, addr);
+            }
             Inst::Check { wide, addr } => {
                 self.a.put(a64::load(Mem::X, X16, MEMORY, if *wide { SIZE_7 } else { SIZE }));
                 self.a.put(a64::cmp(self.reg(*addr), X16));

@@ -1681,7 +1681,6 @@ impl Gen<'_> {
                     }
                     Elem::Pair => sse(&mut self.a, 0, false, 0x10, d, m), // movups
                     Elem::Quad => vex(&mut self.a, true, false, Form(0, 1, 0x10), d, 0, m),
-                    Elem::Shared => mov_r_rm(&mut self.a, d, m),
                     Elem::U8 | Elem::Word => unreachable!("an `Inst::Load`"),
                 }
             }
@@ -1705,16 +1704,27 @@ impl Gen<'_> {
                     (Elem::I32, s) => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
                     (Elem::Pair, s) => sse(&mut self.a, 0, false, 0x11, in_reg(s), m), // movups
                     (Elem::Quad, s) => vex(&mut self.a, true, false, Form(0, 1, 0x11), in_reg(s), 0, m),
-                    (Elem::Shared, Src::I(v)) => {
-                        enc(&mut self.a, true, false, &[0xC7], 0, m);
-                        self.a.put(&(v as i32).to_le_bytes());
-                    }
-                    (Elem::Shared, s) => mov_rm_r(&mut self.a, m, in_reg(s)),
                     (Elem::F32, s) => {
                         sse(&mut self.a, SD, false, 0x5A, FTEMP, Rm::R(in_reg(s))); // cvtsd2ss
                         sse(&mut self.a, SS, false, 0x11, FTEMP, m); // movss
                     }
                     (Elem::U8 | Elem::Word, _) => unreachable!("an `Inst::Store`"),
+                }
+            }
+            // A `mov` of an aligned word is whole, and in order with the others.
+            Inst::LoadShared { dst, addr } => {
+                let Some(d) = self.dst(*dst) else { return };
+                let m = self.heap(*addr);
+                mov_r_rm(&mut self.a, d, m);
+            }
+            Inst::StoreShared { addr, val } => {
+                let m = self.heap(*addr);
+                match self.src(*val) {
+                    Src::I(v) => {
+                        enc(&mut self.a, true, false, &[0xC7], 0, m);
+                        self.a.put(&(v as i32).to_le_bytes());
+                    }
+                    s => mov_rm_r(&mut self.a, m, in_reg(s)),
                 }
             }
             Inst::Update { op, addr, val } => {
@@ -2140,7 +2150,7 @@ impl Gen<'_> {
                 // Moves leave the flags alone, except for zeroing a register.
                 let kept = match inst {
                     Inst::Load { .. } | Inst::Store { .. } | Inst::Lea { .. } | Inst::Secret { .. } => true,
-                    Inst::LoadAs { .. } | Inst::StoreAs { .. } => true,
+                    Inst::LoadAs { .. } | Inst::StoreAs { .. } | Inst::LoadShared { .. } | Inst::StoreShared { .. } => true,
                     Inst::Const { val, .. } => *val != 0,
                     Inst::Copy { src, .. } => !matches!(self.src(*src), Src::I(_)),
                     Inst::Select { cond, .. } | Inst::Set { cond, .. } => cond.known().is_none(),

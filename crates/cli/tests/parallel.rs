@@ -1164,6 +1164,78 @@ proc main() -> i64 {
     built("groups", src).prints(5, 0, &(round.repeat(20) + "1\n"));
 }
 
+/// Loops that write nothing and ask in every round whether they are to stop: each hears it, though the optimiser knows no store that
+/// could change the word. The other thread stops a token only after the loop's thread has said that it is about to begin, and some time
+/// later, so a loop that asks once in front of its first round never ends (a finding in 0.2.1).
+#[test]
+fn a_loop_that_writes_nothing_hears_a_stop() {
+    let src = "
+import \"std/task.vow\";
+import \"std/chan.vow\";
+import \"std/vec.vow\";
+proc stopper(come: chan.Receiver(i64), s: task.Stop) -> Unit {
+  let t = task.new();
+  match chan.recv(i64, come) { closed => Unit.unit, got(ns) => { let _ = task.sleep(t, ns); Unit.unit } };
+  chan.drop(i64, come);
+  task.drop(t);
+  task.stop(s);
+  task.drop(s)
+}
+// Only asks.
+proc asks(ref s: task.Stop) -> i64 {
+  loop (n: i64 = 0) -> i64 { if task.flag(s) { break(n) } else { continue(n + 1) } }
+}
+// Works meanwhile, and could end by itself, after years.
+proc works(ref s: task.Stop) -> i64 {
+  loop (i: i64 = 0, x: i64 = 7) -> i64 {
+    if task.flag(s) { break(x) } else if i == 1000000000000000000 { break(0 - 1) } else { continue(i + 1, i64.xor(x, i)) }
+  }
+}
+// Asks one token after the other; the first is never stopped.
+proc asks_two(ref never: task.Stop, ref s: task.Stop) -> i64 {
+  loop (n: i64 = 0) -> i64 {
+    if task.flag(never) { break(0 - 1) } else if task.stopped(s) { break(n) } else { continue(n + 1) }
+  }
+}
+// Asks in the outer one of two loops, and the inner one only reads memory.
+proc adds(ref s: task.Stop, ref v: vec.Vec(i64)) -> i64 {
+  loop (sum: i64 = 0) -> i64 {
+    if task.flag(s) { break(sum) } else { continue(sum + vec.fold(i64, i64, v, 0, fn(a: i64, ref x: i64) => a + x)) }
+  }
+}
+proc round(which: i64, ref never: task.Stop, ref v: vec.Vec(i64)) -> Unit {
+  let s = task.new();
+  let ends(send, come) = chan.new(i64, 1);
+  spawn stopper(come, task.share(s));
+  chan.put(i64, send, 60000000);
+  let n = if which == 0 { asks(s) } else if which == 1 { works(s) } else if which == 2 { asks_two(never, s) } else { adds(s, v) };
+  io.print_i64(which);
+  // What the loop gives is used.
+  if n == 0 - 1 { io.print_str(\"it ended by itself\\n\") } else { Unit.unit };
+  chan.close(i64, send);
+  task.drop(s)
+}
+proc main() -> i64 {
+  let never = task.new();
+  let v = vec.push(i64, vec.push(i64, vec.push(i64, vec.new(i64), 3), 4), 6);
+  loop (which: i64 = 0) -> Unit { if which == 4 { break(Unit.unit) } else { round(which, never, v); continue(which + 1) } };
+  vec.drop(i64, v);
+  task.drop(never);
+  0
+}";
+    let program = built("asks", src);
+    program.prints(1, 0, "0\n1\n2\n3\n");
+    // With other instructions for vectors.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        let out = vow(&["build", s(&program.dir.path("p.vow")), "--target", native(), "--cpu", "avx2", "-o", s(&program.dir.path("avx2"))]);
+        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+        let out = run_cmd(&mut program.on("avx2", SEVERAL), LIMIT);
+        assert!(!out.timed_out, "with AVX2 it hangs");
+        assert_eq!((out.status, &*out.stdout), (Some(0), "0\n1\n2\n3\n"), "{}", out.stderr);
+    }
+}
+
 /// A program that has freed large blocks gives their pages to the system while it runs on, and can use the addresses again.
 #[test]
 fn memory_goes_back_to_the_system() {

@@ -92,7 +92,9 @@
 //! only read it, or all of them do it with `LoadWord`, `StoreWord` and `Wait` at the same address,
 //! a multiple of 8. A `LoadWord` then gives a value that the word had before or after, whole, and
 //! nothing else follows from which it is. (With `Load64` it could be half of each: a processor
-//! or an engine may take two steps for it.)
+//! or an engine may take two steps for it.) Each `LoadWord` is a read of its own, made where the program has it: a loop that does nothing
+//! but evaluate one sees in the end what another thread wrote. A backend may leave one out only if its value is not used, and
+//! a `StoreWord` never.
 //! What orders two accesses is: the start of a `Par` before its calls, and its calls before
 //! what follows it; a `Spawn` before the thread it starts; and an `Unlock` before the next
 //! `Lock` at that address that returns. So a backend may treat loads and
