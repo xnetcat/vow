@@ -112,3 +112,14 @@ fn a_member_has_what_it_names() {
     // Without its name it is too far away.
     assert_eq!(cost(&text("auto")).codes.first(), Some(&"E2035"));
 }
+
+/// `e18(0)` calls `e0` 2^18 times, each time with what the call before gave.
+#[test]
+fn both_checkers_compute_a_long_chain_of_calls() {
+    let calls = |last: i64| {
+        let e: String = (1..=18).map(|i| format!("fn e{i}(x: i64) -> i64 {{ e{0}(e{0}(x)) }}\n", i - 1)).collect();
+        format!("fn e0(x: i64) -> i64 {{ x + 1 }}\n{e}fn t() -> Eq(i64, e18(0), {last}) {{ auto }}")
+    };
+    within("a chain", &calls(1 << 18), None, 250, 30_000);
+    assert_eq!(cost(&calls((1 << 18) + 1)).codes, ["E2035"]);
+}

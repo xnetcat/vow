@@ -129,7 +129,8 @@ impl<'g> Machine<'g> {
     pub fn reach(&self, levels: u32) -> R<()> {
         let d = self.depth.get().saturating_add(levels);
         if d > MAX_DEPTH {
-            return Err(Diag::new(E_TOO_DEEP, self.span.get(), "recursion limit of the rechecker reached; not verified"));
+            let message = format!("steps nested more than {MAX_DEPTH} deep; gave up, not verified");
+            return Err(WHEN_IT_IS_TOO_MUCH.iter().fold(Diag::new(E_TOO_DEEP, self.span.get(), message), |d, hint| d.note(*hint)));
         }
         if d > self.deepest.get() {
             self.deepest.set(d);

@@ -5,4 +5,6 @@
 
 ### Fixed
 
+- The second checker refused `e18(0) == 262144`, where each `e` calls the one before it twice, with `E2690`. When a computation nests too deep it now computes numbers before the call that they are for.
+  Where the limit is still reached, the message says what to do.
 - **The statement of a declaration is compared with its file however long it is.** One with more than 20,000 operators was listed as not compared.

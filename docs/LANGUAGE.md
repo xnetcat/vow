@@ -544,6 +544,9 @@ at each use. All that the checker keeps for later declarations has at most 400,0
 too: each cell of a list can have a type of its own.
 A partial call copies the arguments that it was given before, and each one behind the eighth is a step.
 
+The second checker has 40,000,000 steps for a declaration (`E2691`), and its steps nest at most 200,000 deep (`E2690`). The message says what to do: split the declaration, or state in between what a
+part of it computes to.
+
 ## 4. Modules and packages
 
 ### 4.1 Imports
