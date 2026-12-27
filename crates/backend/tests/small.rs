@@ -5,10 +5,6 @@
 
 mod common;
 use common::*;
-use vow_backend::{Options, Target};
-
-/// Those without a system of their own: the code of a function is the same but for how it gets to its memory.
-const TARGETS: [Target; 4] = [Target::X86_64Linux, Target::Arm64Linux, Target::X86_64Windows, Target::Arm64Macos];
 
 struct Gen {
     rng: Rng,
@@ -120,14 +116,7 @@ impl Gen {
 
 fn check_part(seeds: std::ops::Range<u64>) {
     let programs: Vec<_> = seeds.map(|seed| (format!("seed {seed}"), Gen::program(seed))).collect();
-    parallel(&programs, |(name, p)| {
-        for (target, optimize) in TARGETS.into_iter().flat_map(|t| [(t, true), (t, false)]) {
-            let options = Options { optimize, most_memory: Some(1 << 24), ..Options::default() };
-            if let Err(e) = vow_backend::emit_native(p, &options, target) {
-                panic!("{name} for {target:?}, optimize: {optimize}: {e}");
-            }
-        }
-    });
+    built_for_all(&programs);
     // Another machine runs them too, but fewer: that is what the other tests of random programs are for.
     check_all(&programs[..programs.len() / 4]);
 }

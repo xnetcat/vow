@@ -3,6 +3,7 @@
 use crate::*;
 
 mod exact;
+mod steps;
 
 const ORIGIN: u64 = 0x40_0000;
 /// Registers of x86-64.
@@ -34,6 +35,8 @@ fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
         same: None,
         beside: 0,
         stops: None,
+        steps: &[],
+        words: &[],
     }
 }
 
@@ -1078,7 +1081,7 @@ fn stopping(arch: Arch, differs: bool, sum: &str, stub: &str) -> Result<Report, 
         Arch::X86_64 => ("c3", [RDI, RSI, RAX], RDI),
         Arch::Arm64 => ("c0 03 5f d6", [0, 1, 0], 0),
     };
-    let i = Inst { stops: Some(Stop { text: 0x1234, differs }), ..inst(Does::Effect, &[0, 1], &[2]) };
+    let i = Inst { stops: Some(Stop { text: 0x1234, differs, steps: &[] }), ..inst(Does::Effect, &[0, 1], &[2]) };
     let c = code(ORIGIN, &[(sum, true), (back, true), (stub, false)]);
     let [args, result] = [reg(&at[..2]), reg(&at[2..])];
     let end = End::Ret(vec![Arg::Value(2)]);

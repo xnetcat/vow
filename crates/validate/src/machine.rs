@@ -4,7 +4,8 @@
 //! What a register or a place on the stack holds is a [`Token`]. Two places with the same token hold the same
 //! word. A computation makes a new token, a move copies one.
 
-use crate::origin::Origins;
+use crate::origin::{Origins, Wants};
+use crate::work::Works;
 use crate::{Extend, Is, Segment};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -172,6 +173,11 @@ pub(crate) struct Step {
     pub(crate) immediate: Option<i64>,
     /// It computes with 0, or compares with it, without a constant that says so.
     pub(crate) zero: bool,
+    /// What it computes, if that is something that the graph asks for: all that it writes, but for the second word if that
+    /// is something else (`apart`), and with `lowest` only the lowest word of a register.
+    pub(crate) work: Works,
+    pub(crate) apart: Option<Works>,
+    pub(crate) lowest: bool,
 }
 
 impl Default for Step {
@@ -203,6 +209,9 @@ impl Default for Step {
             picks: None,
             immediate: None,
             zero: false,
+            work: 0,
+            apart: None,
+            lowest: false,
         }
     }
 }
@@ -531,7 +540,7 @@ impl State {
             self.flags.clear();
         }
         self.tests.retain(|t| other.tests.contains(t));
-        self.made.meet(&other.made);
+        self.made.meet(&other.made, &Wants::default());
         self.sp == other.sp
     }
 

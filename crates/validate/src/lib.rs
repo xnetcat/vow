@@ -15,6 +15,8 @@
 //! - each result is written on every way through the code of its instruction, and made of all operands (`origin.rs`);
 //!   the same holds for what a store and a branch look at, and constants have to be in the code. An operand that
 //!   may be missing is in [`Inst::loose`];
+//! - the kinds of steps that the instruction is for are among those that made the result ([`Inst::steps`], [`work`]), and
+//!   where it only moves words, each word of the result is the right one ([`Inst::words`]);
 //! - it reads and writes the memory of the program where the graph does, and as much ([`Access`]), and extends a number of
 //!   fewer than 64 bits as the graph says; an address that is only computed is that of the graph, too;
 //! - a word of the runtime is read from the place where the runtime has it ([`Runtime`]), and an address that is compared
@@ -22,6 +24,7 @@
 //! - a jump, a choice or a result by a comparison of two integers of 64 bits asks what the graph asks ([`Test`]),
 //!   and if it is between two constants, takes the side that is right for them;
 //! - a sum that ends the program if its result does not fit does so, with its message ([`Inst::stops`]);
+//! - a function that is there twice asks for the processor, and goes to the second one only if it has what that needs;
 //! - each jump goes to a block that follows in the graph, and each entry of a jump table to the right one; a jump by a table
 //!   is by the entry of the number, and only for numbers that have one;
 //! - a call passes its arguments and takes its results where the called function has them, and that is the function
@@ -34,8 +37,8 @@
 //!
 //! # What is not
 //!
-//! - Whether the bytes of an instruction compute what the graph says, from the operands that were checked. Of the steps in
-//!   between only these are looked at: a result is a whole word, and a division has both halves of what it divides.
+//! - All of what the bytes of an instruction compute. That the kinds of steps are there is checked, but not in which order
+//!   they take the operands, by how much a step inside of another one shifts, nor that there is one too many.
 //! - Whether a conditional jump tests the right condition, but for those that compare two integers of 64 bits.
 //! - That there are no other numbers than those with an edge, where the graph says so ([`End::Switch`]).
 //! - That an address is within the memory of the program.
@@ -52,11 +55,13 @@ mod question;
 mod routine;
 #[cfg(test)]
 mod tests;
+pub mod work;
 mod x86;
 
 pub use list::List;
 pub use machine::Reg;
 use std::collections::HashMap;
+use work::Works;
 
 /// The number of a value in [`Function::words`].
 pub type Value = u32;
@@ -125,7 +130,15 @@ pub struct Inst {
     pub is: Option<Arg>,
     /// The program ends here if the result of the sum is not an integer of 64 bits.
     pub stops: Option<Stop>,
+    /// The kinds of steps that have to be among those to the result, or to what is stored, on every way to it. Each entry is a
+    /// choice of one of several. At most [`STEPS`] with those of [`Stop::steps`].
+    pub steps: &'static [Works],
+    /// The words of the result are these of the operands: which operand, and which word of it.
+    pub words: &'static [(u8, u8)],
 }
+
+/// The most entries in [`Inst::steps`] and [`Stop::steps`].
+pub const STEPS: usize = 8;
 
 /// How the program ends if a sum does not fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +148,8 @@ pub struct Stop {
     /// The code finds it out by a comparison of two words, which are different then, and not by the flag for an overflow:
     /// a product on ARM64.
     pub differs: bool,
+    /// As [`Inst::steps`], for what decides whether the program ends.
+    pub steps: &'static [Works],
 }
 
 /// A question about two integers `a` and `b`: `a is b`, or with `and`, `(a & b) is 0`.

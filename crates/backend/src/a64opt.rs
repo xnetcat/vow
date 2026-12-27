@@ -698,19 +698,33 @@ impl Gen<'_> {
         let made = changed.as_ref();
         #[cfg(not(debug_assertions))]
         let made = Some(i);
-        if self.told.is_none() || matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
+        if matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
             made.into_iter().for_each(|i| self.inst(i));
             return;
         }
         if told::only_moves(i) {
             self.inst(i);
-            return self.told.as_mut().expect("just looked").moves(i);
+            self.told.iter_mut().for_each(|t| t.moves(i));
+            return;
+        }
+        if self.told.is_none() {
+            return self.code_of(made);
         }
         let (args, results) = self.places(i);
         let from = self.here();
-        made.into_iter().for_each(|i| self.inst(i));
+        self.code_of(made);
         let to = self.here();
         self.told.as_mut().expect("just looked").code(1, (from, to), args, results);
+    }
+
+    fn code_of(&mut self, i: Option<&Inst>) {
+        #[cfg(debug_assertions)]
+        let first = self.a.words();
+        i.into_iter().for_each(|i| self.inst(i));
+        #[cfg(debug_assertions)]
+        if self.a.words() > first && crate::faults::here(crate::faults::Fault::Last) {
+            self.a.forget_last();
+        }
     }
 
     /// [`Gen::pair`], and what the validator has to know of it: the two are one step.

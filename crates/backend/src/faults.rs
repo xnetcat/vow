@@ -84,10 +84,19 @@ pub enum Fault {
     Limit,
     /// An address that is only computed is 8 bytes further.
     Reach,
+    /// The last instruction of the machine in the code of one is missing, whatever its result was before that.
+    Last,
+    /// Two bytes of a word that a condition gave are taken, of which only one is written. On x86-64.
+    Part,
+    /// A field that has to be 0 is not, so that no processor has the instruction. On x86-64.
+    Field,
+    /// The code for AVX2 runs where the processor does not have it, or its test has no jump behind it.
+    Unable,
+    Unasked,
 }
 
 /// Those that are made in programs.
-pub const ALL: [Fault; 35] = [
+pub const ALL: [Fault; 40] = [
     Fault::Register,
     Fault::Slot,
     Fault::Constant,
@@ -123,6 +132,11 @@ pub const ALL: [Fault; 35] = [
     Fault::Word,
     Fault::Limit,
     Fault::Reach,
+    Fault::Last,
+    Fault::Part,
+    Fault::Field,
+    Fault::Unable,
+    Fault::Unasked,
 ];
 
 thread_local! {

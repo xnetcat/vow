@@ -186,12 +186,36 @@ fn it_finds_mistakes_in_instructions_for_arm64_and_windows() {
         Fault::Address,
         Fault::Scale,
         Fault::Condition,
+        // The bit count, the multiplication, the mask: what the instruction is for, though the steps before it have read
+        // all of its operands.
+        Fault::Last,
         // x86-64 has no instruction that moves two words.
         Fault::Pair,
+        // And ARM64 has no number for a byte that leaves the rest of a register as it was.
+        Fault::Part,
+        // Nor a field that says nothing.
+        Fault::Field,
     ];
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Windows)]);
-    let all: Vec<_> = all.filter(|(f, t)| (*f, *t) != (Fault::Pair, X86_64Windows)).collect();
-    finds(&programs, 3, &all, 20);
+    let all: Vec<_> = all
+        .filter(|(f, t)| match f {
+            Fault::Pair => *t == Arm64Linux,
+            Fault::Part | Fault::Field => *t == X86_64Windows,
+            _ => true,
+        })
+        .collect();
+    finds(&programs, 3, &all, 15);
+}
+
+/// The jump to the code for processors with AVX2: the wrong way round, or not there.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_code_that_runs_on_the_wrong_processor() {
+    use vow_backend::faults::Fault;
+    use vow_backend::Target::{X86_64Linux, X86_64Windows};
+    let programs = ["mandelbrot/mandelbrot.simd.vow", "nbody/nbody.simd.vow"].map(|p| root().join("bench/apps").join(p));
+    let all = [Fault::Unable, Fault::Unasked].iter().flat_map(|f| [(*f, X86_64Linux), (*f, X86_64Windows)]);
+    finds(&programs, 5, &all.collect::<Vec<_>>(), 2);
 }
 
 /// Makes one mistake at up to `places` places of each program, for each kind and target of `all`. There have to be `least` of a

@@ -10,11 +10,11 @@ use crate::machine::{
     Address, Around, Flags, Flow, Item, Kept, Kind, Shape, Slot, SpChange, State, Step, Token, Tokens, Where, Write, LANES, NOTHING, REGS,
     SP,
 };
-use crate::origin::{Known, Origins, Set, BEFORE, ELSE};
+use crate::origin::{Known, Origins, Set, Wants, BEFORE, ELSE};
 use crate::question::{same, Numbers, Question};
 use crate::{
-    arm64, x86, Access, Arch, Arg, Compiled, Does, Edge, End, Extend, Fault, From, Hop, Image, Inst, Is, Memory, Place, Point, Reg, Report,
-    Stop, Test, Value,
+    arm64, work, x86, Access, Arch, Arg, Compiled, Does, Edge, End, Extend, Fault, From, Hop, Image, Inst, Is, Memory, Place, Point, Reg,
+    Report, Stop, Test, Value,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -94,6 +94,7 @@ struct About {
     count: Option<u64>,
     word: Option<u8>,
     compares: bool,
+    steps: Wants,
 }
 
 struct Program<'a> {
@@ -101,6 +102,9 @@ struct Program<'a> {
     at: HashMap<u64, usize>,
     /// The last place in the list for each number.
     last: HashMap<u32, usize>,
+    /// The first one. Of a function that is there twice that is the one for all processors: calls go to it, and it asks which
+    /// one this is.
+    first: HashMap<u32, usize>,
     kept: HashMap<u32, Kept>,
     /// Where the results of each function are, for a function that ends in tail calls only those of the called one.
     /// One that is not here never returns.
@@ -115,6 +119,7 @@ pub(crate) fn program(image: &Image, leaves: HashMap<u64, Kept>) -> Result<Repor
         image,
         at: image.functions.iter().enumerate().map(|(k, f)| (f.start, k)).collect(),
         last: image.functions.iter().enumerate().map(|(k, f)| (f.number, k)).collect(),
+        first: image.functions.iter().enumerate().rev().map(|(k, f)| (f.number, k)).collect(),
         kept: HashMap::new(),
         results: results(image)?,
         leaves,
@@ -178,7 +183,7 @@ impl Program<'_> {
 
     /// The name of what begins at `to` and where it finds its arguments, if it is number `n`.
     fn callee(&self, n: u32, to: u64) -> Option<(&str, &[Place])> {
-        let function = self.at.get(&to).map(|k| &self.image.functions[*k]).filter(|f| f.number == n);
+        let function = self.at.get(&to).filter(|k| self.first.get(&n) == Some(*k)).map(|k| &self.image.functions[*k]);
         let stub = || self.image.stubs.iter().find(|s| (s.number, s.start) == (n, to));
         function.map(|f| (&f.source.name[..], &f.params[..])).or_else(|| stub().map(|s| (&s.name[..], &s.params[..])))
     }
@@ -312,6 +317,8 @@ struct Follower<'a> {
     /// The operands that are constants, and those that the code has to read.
     known: Vec<Known>,
     needs: Set,
+    /// The steps that it has to have.
+    wants: Wants,
     /// How many constants are in the code, and how many are not.
     seen: (usize, usize),
     step: Step,
@@ -386,6 +393,7 @@ impl<'a> Follower<'a> {
             all: room.all,
             known: Vec::new(),
             needs: 0,
+            wants: Wants::default(),
             seen: (0, 0),
             step: Step::default(),
             steps: 0,
@@ -832,19 +840,31 @@ impl<'a> Follower<'a> {
         let first = f.blocks.first().copied().flatten().ok_or("its first block has no code")?;
         // A word of the runtime says which processor this is.
         (self.hops, self.hop) = (&self.p.image.runtime.processor, 0);
+        // There is code for another processor, too, if this is not that.
+        let last = self.p.last.get(&f.number).copied().filter(|k| *k != self.me && self.p.first.get(&f.number) == Some(&self.me));
+        let (mut asked, mut jumps) = (false, false);
         let mut at = f.start;
         while at < first {
             let next = self.decode(at)?;
             match self.step.flow {
-                Flow::Next => self.run(at)?,
-                // There is code for another processor, too.
+                Flow::Next => {
+                    let before = self.hop;
+                    self.run(at)?;
+                    // `cmp` of the word with 0.
+                    let zero = self.step.immediate == Some(0) && work::is(self.step.work, work::SUB) && self.step.writes.is_empty();
+                    asked = zero && self.hop > before && self.hop == self.hops.len() || asked && self.step.flags == Flags::Keep;
+                }
                 Flow::Branch(to) => {
-                    let other = self.p.at.get(&to).map(|k| &self.p.image.functions[*k]);
-                    let same = other.is_some_and(|o| o.number == f.number && o.params == f.params);
+                    let other = last.map(|k| &self.p.image.functions[k]);
+                    let same = other.is_some_and(|o| o.start == to && o.params == f.params);
                     let untouched = self.cells.iter().all(|c| self.tokens.kind(self.state.regs[*c as usize]) == Kind::Entry(*c));
                     if !same || !untouched || self.state.sp != 0 {
                         return Err("it jumps to something else before it has begun".into());
                     }
+                    if !asked || !self.step.not_zero || jumps {
+                        return Err("it goes to its code for some processors only, and not because this is one of them".into());
+                    }
+                    jumps = true;
                 }
                 _ => return Err("it ends before it has begun".into()),
             }
@@ -852,6 +872,9 @@ impl<'a> Follower<'a> {
         }
         if at != first {
             return Err("an instruction begins within another one".into());
+        }
+        if last.is_some() && !jumps {
+            return Err("nothing asks whether this is a processor for its other code".into());
         }
         self.hops = &[];
         self.arrive(0)
@@ -1082,7 +1105,10 @@ impl<'a> Follower<'a> {
         let call = insts.iter().map(|i| i.does).find(|d| matches!(d, Does::Call(_) | Does::Routine(_)));
         let mut from = args_of(insts);
         let about = match insts {
-            [i] => About { loose: i.loose, count: i.count, word: i.word, compares: i.compares },
+            [i] => {
+                let steps = Wants::new(i.steps.iter().chain(i.stops.iter().flat_map(|s| s.steps)).copied())?;
+                About { loose: i.loose, count: i.count, word: i.word, compares: i.compares, steps }
+            }
             _ => About::default(),
         };
         // What a call does is not of its operands: it has them where they belong, and the result is new.
@@ -1131,6 +1157,12 @@ impl<'a> Follower<'a> {
                 return Err(OTHER_SIDE.into());
             }
         }
+        for ((k, from), lane) in i.words.iter().zip(0..).filter(|_| place != Place::Nowhere) {
+            let want = i.args.get(usize::from(*k)).map(|a| self.arg(*a, *from));
+            if want.is_none() || self.found(place, lane, self.state.sp) != want {
+                return Err(format!("word {lane} of the result is not word {from} of operand {k}"));
+            }
+        }
         if let Some(a) = i.is.filter(|_| place != Place::Nowhere) {
             self.expect(a, place, self.state.sp, format_args!("the result, whose condition is known,"))?;
         }
@@ -1155,7 +1187,8 @@ impl<'a> Follower<'a> {
     /// Before the code of an instruction with these operands: where they are.
     /// The others are those of the instruction.
     fn begin(&mut self, args: &mut dyn Iterator<Item = Arg>, places: &[Place], about: About) {
-        let About { loose, count, word, compares } = about;
+        let About { loose, count, word, compares, steps } = about;
+        self.wants = steps;
         let mut made = std::mem::take(&mut self.state.made);
         made.clear();
         self.known.clear();
@@ -1236,7 +1269,7 @@ impl<'a> Follower<'a> {
             crate::machine::Where::Fixed(at) => self.around.word(at),
             _ => None,
         };
-        made.step(&self.step, self.state.sp, &self.known, word);
+        made.step(&self.step, self.state.sp, &self.known, &self.wants, word);
         Ok(())
     }
 
@@ -1271,6 +1304,7 @@ impl<'a> Follower<'a> {
     fn made(&mut self, i: &Inst, p: &Point) -> Result<(), String> {
         let made = std::mem::take(&mut self.state.made);
         let mut from = 0;
+        let steps = i.steps.len();
         if i.stops.is_some() && !made.jumps {
             return Err("nothing asks whether the result fits".into());
         }
@@ -1279,11 +1313,15 @@ impl<'a> Follower<'a> {
                 return Err("there is no code for it".into());
             }
             from = made.stored | made.went;
+            if made.stores {
+                self.did(made.stored_by, 0, steps)?;
+            }
         }
         if i.stops.is_some() {
             if made.went & BEFORE != 0 {
                 return Err("it asks a comparison from before whether the result fits".into());
             }
+            self.did(made.went_by, steps, usize::MAX)?;
             if !made.stores && p.results.iter().all(|r| *r == Place::Nowhere) {
                 return self.whole(made.went, i.loose, &i.args);
             }
@@ -1297,7 +1335,12 @@ impl<'a> Follower<'a> {
                 Place::Reg(r) if words.end == 1 && made.every >> r & 1 == 1 && made.shape(r) != Shape::Whole => {
                     return Err(format!("what it leaves in {} is not a whole word yet", register(self.p.image.arch, r)));
                 }
-                Place::Reg(r) if made.every >> r & 1 == 1 => from |= words.fold(0, |m, lane| m | made.of(r, lane)),
+                Place::Reg(r) if made.every >> r & 1 == 1 => {
+                    for lane in words {
+                        from |= made.of(r, lane);
+                        self.did(made.by(&self.wants, r, lane), 0, steps)?;
+                    }
+                }
                 Place::Reg(_) if i.same.and_then(|k| p.args.get(k as usize)) == Some(place) => return Ok(()),
                 Place::Reg(r) => {
                     let on = if made.some >> r & 1 == 1 { " on every way" } else { "" };
@@ -1306,7 +1349,10 @@ impl<'a> Follower<'a> {
                 Place::Stack(at) => {
                     let at = self.state.sp + at;
                     if made.wrote(at, 8 * i64::from(words.end)) {
-                        from |= words.fold(0, |m, lane| m | made.stack(at + 8 * i64::from(lane), 8));
+                        for at in words.map(|lane| at + 8 * i64::from(lane)) {
+                            from |= made.stack(at, 8);
+                            self.did(made.stack_by(&self.wants, at), 0, steps)?;
+                        }
                     } else if i.same.and_then(|k| p.args.get(k as usize)) == Some(place) {
                         return Ok(());
                     } else {
@@ -1322,6 +1368,15 @@ impl<'a> Follower<'a> {
         }
         self.state.made = made;
         self.whole(from, i.loose, &i.args)
+    }
+
+    /// Refuses code without one of the steps that the instruction has to have, from number `first` on, if `have` says which
+    /// there are.
+    fn did(&self, have: u8, first: usize, end: usize) -> Result<(), String> {
+        match self.wants.missing(have, first, end) {
+            Some(step) => Err(format!("the step that the instruction is for is not among those of its code: {}", work::name(step))),
+            None => Ok(()),
+        }
     }
 
     /// Several instructions that one of the machine does: each has the word that is so far behind the first one's.
@@ -1807,7 +1862,7 @@ impl<'a> Follower<'a> {
                     }
                     Some((old, _)) => {
                         let before = old.clone();
-                        old.meet(&made);
+                        old.meet(&made, &self.wants);
                         *old != before
                     }
                 };

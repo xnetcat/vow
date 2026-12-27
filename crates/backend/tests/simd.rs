@@ -1042,6 +1042,18 @@ fn a_large_frame_of_vectors() {
     compare_all(&[many(40, true), many(300, false), many(1050, true)]);
 }
 
+#[test]
+fn random_programs_with_vectors_for_every_target() {
+    built_for_all(&(0..200).map(|s| (format!("seed {s}"), random(s, s % 2 == 1))).collect::<Vec<_>>());
+}
+
+/// `VOW_SEEDS=FROM..TO cargo test --release … -- --ignored`
+#[test]
+#[ignore = "as many as asked for"]
+fn more_random_programs_with_vectors_for_every_target() {
+    built_for_all(&seeds().map(|s| (format!("seed {s}"), random(s, s % 2 == 1))).collect::<Vec<_>>());
+}
+
 /// `VOW_SEEDS=FROM..TO cargo test --release … -- --ignored`
 #[test]
 #[ignore = "as many as asked for"]

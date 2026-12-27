@@ -184,6 +184,9 @@ pub(crate) trait Code {
     /// The four bytes that say where entry `k` of the pool is, relative to what follows them.
     fn put_pool(&mut self, k: u32);
 
+    /// The bytes of another instruction follow, from its prefix on.
+    fn begins(&mut self) {}
+
     /// [`Body::vex`]
     fn vex(&self) -> Option<bool> {
         None
@@ -258,6 +261,7 @@ fn segment(a: &mut impl Code, rm: Rm, address: bool) -> Rm {
 /// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field. If an immediate follows a
 /// constant from the pool, [`Body::imm`] writes it.
 pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: Rm) {
+    a.begins();
     let rm = segment(a, rm, opcode == [LEA]);
     let (x, b) = match rm {
         // The numbers of the registers for floats have one bit more.
@@ -335,6 +339,7 @@ pub(crate) struct Form(pub(crate) u8, pub(crate) u8, pub(crate) u8);
 /// 64-bit integers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vex(a: &mut impl Code, wide: bool, w: bool, Form(pp, map, op): Form, reg: u8, v: u8, rm: Rm) {
+    a.begins();
     let rm = segment(a, rm, false);
     let (x, b) = match rm {
         Rm::R(r) => (0, (r >> 3) & 1),
@@ -367,6 +372,7 @@ fn sse(a: &mut impl Code, prefix: u8, w: bool, opcode: u8, reg: u8, rm: Rm) {
         };
         return vex(a, false, w, Form(pp, 1, opcode), reg, v, rm);
     }
+    a.begins();
     if prefix != 0 {
         a.put(&[prefix]);
     }
@@ -507,6 +513,9 @@ pub(crate) struct Body {
     pub(crate) reach: Reach,
     /// Its registers may hold pointers, as those of a vector loop do where the memory is relative to `r15`.
     pub(crate) pointers: bool,
+    /// Where the last instruction begins, for a mistake on purpose.
+    #[cfg(debug_assertions)]
+    last: usize,
     /// The instructions of the prologue, by where each one ends in it, for [`Mark::Stack`].
     steps: Vec<(u8, x86win::Step)>,
 }
@@ -520,6 +529,14 @@ impl Code for Body {
 
     fn put_pool(&mut self, k: u32) {
         self.mark(Mark::Pool(k, 0));
+    }
+
+    #[cfg(debug_assertions)]
+    fn begins(&mut self) {
+        // Not again behind a prefix.
+        if !matches!(self.code[self.last.min(self.code.len())..], [0x66 | 0xF2 | 0xF3]) {
+            self.last = self.code.len();
+        }
     }
 
     fn vex(&self) -> Option<bool> {
@@ -1615,19 +1632,35 @@ impl Gen<'_> {
         let made = changed.as_ref();
         #[cfg(not(debug_assertions))]
         let made = Some(i);
-        if self.told.is_none() || matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
+        if matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
             made.into_iter().for_each(|i| self.inst(i, number));
             return;
         }
         if told::only_moves(i) {
             self.inst(i, number);
-            return self.told.as_mut().expect("just looked").moves(i);
+            self.told.iter_mut().for_each(|t| t.moves(i));
+            return;
+        }
+        if self.told.is_none() {
+            return self.code_of(made, number);
         }
         let (args, results) = self.places(i);
         let from = self.here();
-        made.into_iter().for_each(|i| self.inst(i, number));
+        self.code_of(made, number);
         let to = self.here();
         self.told.as_mut().expect("just looked").code(1, (from, to), args, results);
+    }
+
+    fn code_of(&mut self, i: Option<&Inst>, number: u32) {
+        #[cfg(debug_assertions)]
+        let first = self.a.code.len();
+        i.into_iter().for_each(|i| self.inst(i, number));
+        #[cfg(debug_assertions)]
+        if self.a.last >= first && self.a.last < self.a.code.len() && crate::faults::here(crate::faults::Fault::Last) {
+            let last = self.a.last;
+            self.a.code[last..].fill(0x90);
+            self.a.marks.retain(|(at, m)| *at < last || !matches!(m, Mark::Pool(..)));
+        }
     }
 
     fn inst(&mut self, i: &Inst, number: u32) {
@@ -1675,6 +1708,7 @@ impl Gen<'_> {
                 let Some(d) = self.dst(*dst) else { return };
                 let rm = self.src(*a).rm();
                 // `tzcnt`, or on processors without it `bsf`: they differ for 0 only.
+                self.a.begins();
                 self.a.put(&[0xF3]);
                 enc(&mut self.a, true, false, &[0x0F, 0xBC], d, rm);
             }
@@ -1695,7 +1729,7 @@ impl Gen<'_> {
                         let (Test::One(cc) | Test::Either(cc, _) | Test::Both(cc, _)) = test;
                         enc(&mut self.a, false, d >= 4, &[0x0F, 0x90 | cc], 0, Rm::R(d)); // setcc d8
                         if !planted!(Step) {
-                            enc(&mut self.a, false, d >= 4, &[0x0F, 0xB6], d, Rm::R(d));
+                            enc(&mut self.a, false, d >= 4, &[0x0F, if planted!(Part) { 0xB7 } else { 0xB6 }], d, Rm::R(d));
                             // movzx d32, d8
                         }
                         if test != Test::One(cc) {
@@ -1760,11 +1794,11 @@ impl Gen<'_> {
                 let m = self.heap(*addr);
                 match (self.src(*val), *wide) {
                     (Src::I(v), true) => {
-                        enc(&mut self.a, true, false, &[0xC7], 0, m);
+                        enc(&mut self.a, true, false, &[0xC7], if planted!(Field) { 4 } else { 0 }, m);
                         self.a.put(&(v as i32).to_le_bytes());
                     }
                     (Src::I(v), false) => {
-                        enc(&mut self.a, false, false, &[0xC6], 0, m);
+                        enc(&mut self.a, false, false, &[0xC6], if planted!(Field) { 2 } else { 0 }, m);
                         self.a.put(&[v as u8]);
                     }
                     (s, true) => mov_rm_r(&mut self.a, m, in_reg(s)),
@@ -2696,7 +2730,9 @@ pub(crate) fn emit(
             if let (Some(to), None) = (second, label) {
                 enc(&mut asm, false, false, &[0x80], 7, vector::x86::AVX2); // cmp byte [AVX2], 0
                 asm.bytes(&[0]);
-                asm.jcc(CC_NE, to);
+                if !planted!(Unasked) {
+                    asm.jcc(if planted!(Unable) { CC_E } else { CC_NE }, to);
+                }
             }
             // What a call of itself destroys is not known before both are there.
             destroys[i] = CALLER_SAVED;

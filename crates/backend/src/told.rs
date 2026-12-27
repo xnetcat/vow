@@ -19,6 +19,8 @@ use vow_validate::{
     Word,
 };
 
+mod steps;
+
 /// The bytes at the start of a function's own part of the stack that a call puts there.
 const PUSHED_X86: i64 = 8;
 
@@ -281,7 +283,7 @@ fn stops(i: &Inst, arm64: bool) -> Option<Stop> {
         Inst::BinMem { op, text, .. } | Inst::Update { op, text, .. } => (op, (*text)?),
         _ => return None,
     };
-    Some(Stop { text: text as u64, differs: arm64 && *op == BinOp::Mul })
+    Some(Stop { text: text as u64, differs: arm64 && *op == BinOp::Mul, steps: steps::of_stop(i, arm64) })
 }
 
 /// The graph of `f`. Blocks that nothing reaches are there without what is in them.
@@ -315,6 +317,8 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kerne
                 memory: memory(i),
                 is: is(i, known),
                 stops: stops(i, m.arm64),
+                steps: steps::of(i, matches!(i, Inst::Set { cond, .. } | Inst::Select { cond, .. } if known(*cond).is_some()), m.arm64),
+                words: steps::words(i),
             }
         });
         blocks[b as usize] = Block { params: from.params.clone(), insts: insts.collect(), end: end(&from.term, known) };

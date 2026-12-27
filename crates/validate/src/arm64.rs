@@ -2,6 +2,7 @@
 //! and overwrites, and nothing that the compiler never makes.
 
 use crate::machine::{Address, Flags, Flow, Item, Reg, Shape, Slot, SpChange, Step, Write, SP};
+use crate::work::{self, Works};
 use crate::{Extend, Is};
 
 /// The first register for floats.
@@ -155,6 +156,7 @@ impl Decoder<'_> {
                 let k = i64::from(bits(w, 10, 12)) << (12 * bits(w, 22, 1));
                 let k = if bits(w, 30, 1) == 1 { -k } else { k };
                 self.s.immediate = Some(k);
+                self.s.work = pick(bits(w, 30, 1) == 1, work::SUB, work::ADD) | word(whole);
                 let base = self.base(n);
                 let from = if whole { Item::Sum(base, k) } else { Item::Unknown };
                 match (d, bits(w, 29, 1)) {
@@ -174,6 +176,7 @@ impl Decoder<'_> {
                 self.read(n);
                 self.s.immediate = bitmask(w).map(|k| k as i64);
                 let op = bits(w, 29, 2);
+                self.s.work = [work::AND, work::OR, work::XOR, work::AND][op as usize] | word(whole);
                 let from = if op == 1 && n == 31 && whole { bitmask(w).map_or(Item::Unknown, Item::Const) } else { Item::Unknown };
                 match (d, op) {
                     (31, 3) => self.s.compared = bitmask(w).filter(|_| whole).map(|k| (true, general(n), Item::Const(k))),
@@ -205,6 +208,17 @@ impl Decoder<'_> {
                 }
                 self.read(n);
                 let (from, last) = (i64::from(bits(w, 16, 6)), i64::from(bits(w, 10, 6)));
+                self.s.work = word(whole)
+                    | match (bits(w, 29, 2), last) {
+                        (1, _) => 0,
+                        (0, _) if last == 31 + 32 * i64::from(whole) => work::SHR_S,
+                        (_, _) if last == 31 + 32 * i64::from(whole) => work::SHR_U,
+                        (_, _) if last + 1 == from => work::SHL,
+                        (0, _) if last < from => work::UP_S,
+                        (_, _) if last < from => work::UP_U,
+                        (0, _) => work::SIGNS,
+                        _ => work::ZEROS,
+                    };
                 // To the right, or to the left.
                 self.s.immediate = Some(if last == 63 { from } else { 63 - last });
                 if bits(w, 29, 2) == 1 {
@@ -221,6 +235,7 @@ impl Decoder<'_> {
                 // Bits of two registers, or of one that turns them to the right.
                 let (width, by) = (32 << bits(w, 31, 1), i64::from(bits(w, 10, 6)));
                 self.s.immediate = (n == self.field(16)).then_some(width - by);
+                self.s.work = pick(n == self.field(16), work::ROT, 0) | word(whole);
                 self.write(d, Item::Unknown);
             }
             _ => return Err(self.unknown()),
@@ -538,6 +553,53 @@ impl Decoder<'_> {
         }
     }
 
+    /// What an instruction of [`Decoder::register`] computes.
+    fn computes(&self) -> Works {
+        let w = self.w;
+        let shift = if bits(w, 10, 6) == 0 { 0 } else { [work::SHL, work::SHR_U, work::SHR_S, work::ROT][bits(w, 22, 2) as usize] };
+        match bits(w, 21, 8) {
+            _ if w & 0x1F00_0000 == 0x0A00_0000 => {
+                let not = bits(w, 21, 1) == 1;
+                shift
+                    | match bits(w, 29, 2) {
+                        0 | 3 => pick(not, work::AND_NOT, work::AND),
+                        1 => pick(not, work::OR_NOT, work::OR),
+                        _ => pick(not, work::XOR_NOT, work::XOR),
+                    }
+            }
+            _ if w & 0x1F00_0000 == 0x0B00_0000 => shift | pick(bits(w, 30, 1) == 1, work::SUB, work::ADD),
+            0xD4 => match (bits(w, 30, 1), bits(w, 10, 1)) {
+                (0, 0) => work::CHOOSE,
+                (0, _) => work::CHOOSE_INC,
+                (_, 0) => work::CHOOSE_INV,
+                _ => work::CHOOSE_NEG,
+            },
+            0xD6 if bits(w, 30, 1) == 1 => match bits(w, 10, 6) {
+                0 => work::REVERSE,
+                4 => work::CLZ,
+                _ => 0,
+            },
+            0xD6 => match bits(w, 10, 6) {
+                2 => work::DIV_U,
+                3 => work::DIV,
+                8 => work::SHL,
+                9 => work::SHR_U,
+                10 => work::SHR_S,
+                11 => work::ROT,
+                _ => 0,
+            },
+            _ if w & 0x1F00_0000 == 0x1B00_0000 => match (bits(w, 21, 3), bits(w, 15, 1)) {
+                (0, 0) if self.field(10) == 31 => work::MUL,
+                (0, 0) => work::MUL_ADD,
+                (0, _) => work::MUL_SUB,
+                (2, 0) => work::HIGH,
+                (6, 0) => work::HIGH_U,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
     fn register(&mut self) -> Result<(), String> {
         let (w, d, n, m) = (self.w, self.field(0), self.field(5), self.field(16));
         let whole = w >> 31 == 1;
@@ -550,6 +612,7 @@ impl Decoder<'_> {
             self.read(m);
             let base = self.base(n);
             let plain = whole && base == SP && bits(w, 10, 6) == 0b01_1000;
+            self.s.work = pick(less, work::SUB, work::ADD) | word(whole);
             match d {
                 31 if flags => {}
                 31 => self.s.sp = if plain { SpChange::Reg(m as Reg, less) } else { SpChange::Unknown },
@@ -561,6 +624,7 @@ impl Decoder<'_> {
             return Err(self.unknown());
         }
         self.read(n);
+        self.s.work = self.computes() | word(whole);
         let mut from = Item::Unknown;
         // `cmp` and `tst` of two registers as they are.
         if whole && d == 31 && bits(w, 22, 2) == 0 && bits(w, 10, 6) == 0 && bits(w, 21, 1) == 0 {
@@ -577,6 +641,7 @@ impl Decoder<'_> {
                 self.read(m);
                 if w & 0xFFE0_FFE0 == 0xAA00_03E0 {
                     from = general(m);
+                    self.s.work = 0;
                 }
                 // The inverse: `eor` with all bits.
                 if n == 31 && bits(w, 21, 1) == 1 {
@@ -723,6 +788,12 @@ impl Decoder<'_> {
                 if !matches!(op, 2 | 3 | 7) {
                     self.s.shape = Shape::Whole;
                 }
+                self.s.work = word(whole && double)
+                    | match (mode, op) {
+                        (0, 2) => work::FROM_INT,
+                        (3, 0) => work::TO_INT,
+                        _ => 0,
+                    };
                 match (mode, op) {
                     (0, 2 | 3) => {
                         self.read(n);
@@ -752,6 +823,19 @@ impl Decoder<'_> {
                     (5, false) => self.s.shape = Shape::Whole,
                     _ => return Err(self.unknown()),
                 }
+                self.s.work = word(double)
+                    | match bits(w, 15, 6) {
+                        1 => work::FABS,
+                        2 => work::FNEG,
+                        3 => work::SQRT,
+                        4 => work::SINGLE,
+                        5 => work::DOUBLE,
+                        8 => work::NEAREST,
+                        9 => work::UP,
+                        10 => work::DOWN,
+                        11 => work::CUT,
+                        _ => 0,
+                    };
                 self.read_v(n);
                 let same = double && bits(w, 15, 6) == 0;
                 self.write_v(d, if same { v(n, 0) } else { Item::Unknown }, zero);
@@ -777,6 +861,8 @@ impl Decoder<'_> {
                     self.write_v(d, from, zero);
                 }
                 (_, two) if two == 3 || two == 2 && bits(w, 12, 4) < 9 => {
+                    let all = [work::FMUL, work::FDIV, work::FADD, work::FSUB, work::FMAX, work::FMIN, 0, 0, 0];
+                    self.s.work = word(double) | if two == 3 { work::CHOOSE } else { all[bits(w, 12, 4) as usize] };
                     self.read_v(n);
                     self.read_v(m);
                     self.write_v(d, Item::Unknown, zero);
@@ -800,6 +886,11 @@ impl Decoder<'_> {
             if !there {
                 return Err(self.unknown());
             }
+            self.s.work = match (bits(w, 29, 1), four) {
+                (0, 5) => work::SIGNS | work::width(bytes),
+                (0, 7) => work::ZEROS | work::width(bytes),
+                _ => work::ORDER,
+            };
             // The lane, if it is a whole word.
             let lane = (five & 15 == 8).then_some((five >> 4) as u8);
             let word = |r: u32| lane.map_or(Item::Unknown, |lane| v(r, lane));
@@ -845,6 +936,7 @@ impl Decoder<'_> {
                 return Err(self.unknown());
             }
             self.read_v(n);
+            self.s.work = work::ORDER;
             self.s.shape = if five & 15 == 8 { Shape::Whole } else { Shape::Single };
             self.write_v(d, if five & 15 == 8 { v(n, (five >> 4) as u8) } else { Item::Unknown }, zero);
             return Ok(());
@@ -867,6 +959,14 @@ impl Decoder<'_> {
             let (field, left) = (bits(w, 16, 7), matches!(bits(w, 11, 5), 0b01010 | 0b10100));
             let width = 1 << (31 - field.max(1).leading_zeros());
             self.s.immediate = Some(i64::from(if left { field - width } else { 2 * width - field }));
+            let (one, half) = (bits(w, 29, 1) == 1, pick(bits(w, 30, 1) == 1, work::UPPER, work::LOWER));
+            self.s.work = work::width(width as u16 / 8)
+                | match bits(w, 11, 5) {
+                    0 => pick(one, work::SHR_U, work::SHR_S),
+                    10 if !one => work::SHL,
+                    20 => half | pick(one, work::ZEROS, work::SIGNS),
+                    _ => 0,
+                };
             if bits(w, 30, 1) == 1 && matches!(bits(w, 11, 5), 0b10000 | 0b10001) {
                 self.read_v(d);
             }
@@ -884,6 +984,7 @@ impl Decoder<'_> {
             return Ok(());
         }
         self.read_v(n);
+        self.s.work = self.lanes();
         // Two registers, or all lanes of one: there is no `m`.
         let two = bits(w, 21, 1) == 1 && bits(w, 10, 2) == 2 && matches!(bits(w, 17, 4), 0 | 8);
         let into = match (two, bits(w, 10, 6)) {
@@ -901,9 +1002,84 @@ impl Decoder<'_> {
         if into {
             self.read_v(d);
         }
-        self.write_v(d, Item::Unknown, Item::Unknown);
+        // Words in another order.
+        let (low, high) = match (bits(w, 29, 1), bits(w, 10, 2), bits(w, 22, 2)) {
+            // `ext` by 8 bytes.
+            (1, 0 | 2, _) if bits(w, 21, 1) == 0 && bits(w, 30, 1) == 1 && bits(w, 11, 4) == 8 => (v(n, 1), v(m, 0)),
+            // The even ones, or the lower ones.
+            (0, 2, 3) if bits(w, 21, 1) == 0 && bits(w, 14, 1) == 0 => (v(n, 0), v(m, 0)),
+            (0, 2, 3) if bits(w, 21, 1) == 0 => (v(n, 1), v(m, 1)),
+            _ => (Item::Unknown, Item::Unknown),
+        };
+        self.write_v(d, low, high);
         Ok(())
     }
+
+    /// What an instruction for whole vectors computes.
+    fn lanes(&self) -> Works {
+        let w = self.w;
+        let (one, all, size) = (bits(w, 29, 1) == 1, bits(w, 30, 1) == 1, bits(w, 22, 2));
+        let (upper, double) = (size & 2 == 2, word(size & 1 == 1));
+        let lane = work::width(1 << size);
+        let either = |x, y| pick(one, y, x);
+        match (bits(w, 21, 1), bits(w, 10, 2)) {
+            (1, 2) => match (bits(w, 12, 5), one, upper) {
+                (0b10100, false, _) => work::NARROW | lane,
+                (0b10010, true, _) => work::NARROW_U | lane,
+                (0b10110, false, _) => work::SINGLE,
+                (0b10111, false, _) => work::DOUBLE | pick(all, work::UPPER, work::LOWER),
+                (0b01111, ..) => double | either(work::FABS, work::FNEG),
+                (0b11111, true, _) => double | work::SQRT,
+                (0b11000, false, _) => double | pick(upper, work::UP, work::NEAREST),
+                (0b11001, false, _) => double | pick(upper, work::CUT, work::DOWN),
+                (0b11101, false, _) => double | work::FROM_INT,
+                _ => 0,
+            },
+            (1, 0) => 0,
+            (1, _) => match (bits(w, 11, 5), upper) {
+                (3, _) => match (one, size) {
+                    (false, 0) => work::AND,
+                    (false, 1) => work::AND_NOT,
+                    (false, 2) => work::OR,
+                    (false, _) => work::OR_NOT,
+                    (true, 0) => work::XOR,
+                    (true, _) => work::BLEND,
+                },
+                (1, _) => lane | either(work::ADD_SAT, work::ADD_SAT_U),
+                (5, _) => lane | either(work::SUB_SAT, work::SUB_SAT_U),
+                (6, _) => lane | either(work::MORE, work::MORE_U),
+                (8, _) => lane | either(work::SHIFT_S, work::SHIFT_U),
+                (12, _) => lane | either(work::MAX, work::MAX_U),
+                (13, _) => lane | either(work::MIN, work::MIN_U),
+                (16, _) => lane | either(work::ADD, work::SUB),
+                (17, _) if one => lane | work::EQ,
+                (19, _) if !one => lane | work::MUL,
+                (23, _) => lane | work::PAIRS,
+                (26, _) if !one => double | pick(upper, work::FSUB, work::FADD),
+                (27, _) if one => double | work::FMUL,
+                (28, false) => double | either(work::FEQ, work::FLE),
+                (28, true) if one => double | work::FLT,
+                (30, _) if !one => double | pick(upper, work::FMIN, work::FMAX),
+                (31, false) if one => double | work::FDIV,
+                _ => 0,
+            },
+            (0, 0) if !one => work::TABLE,
+            _ => work::ORDER,
+        }
+    }
+}
+
+fn pick(yes: bool, x: Works, y: Works) -> Works {
+    if yes {
+        x
+    } else {
+        y
+    }
+}
+
+/// The width of a whole register, or of half of one.
+fn word(whole: bool) -> Works {
+    pick(whole, work::W64, work::W32)
 }
 
 /// Reads the instruction at the start of `bytes`, whose address is `here`.

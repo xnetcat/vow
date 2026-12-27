@@ -1,8 +1,10 @@
 //! What an instruction of x86-64 does, from its bytes. Moves are followed exactly; of everything else the validator
-//! gets to know what it reads and what it overwrites. Instructions that the compiler never makes are refused, so that
-//! an error in this table shows.
+//! gets to know what it reads, what it overwrites and which kind of step it is (`work.rs`). Instructions that the compiler never
+//! makes are refused, so that an error in this table shows, and so are bytes that no processor with AVX2 knows: a
+//! field with a number that means nothing, or a prefix where there is none.
 
 use crate::machine::{Address, Flags, Flow, Item, Reg, Shape, Slot, SpChange, Step, SP};
+use crate::work::{self, width, Works};
 use crate::{Extend, Is, Segment};
 
 /// The first register for floats.
@@ -79,6 +81,7 @@ struct Bits {
     operand: bool,
     rep: bool,
     repne: bool,
+    lock: bool,
     /// Relative to a segment that belongs to the thread.
     segment: bool,
 }
@@ -206,6 +209,7 @@ impl Decoder<'_, '_> {
             // add, or, adc, sbb, and, sub, xor, cmp
             0x00..=0x3F if op & 7 < 6 => {
                 let (group, form) = (op >> 3, op & 7);
+                self.s.work = sum(group) | width(bytes);
                 if form >= 4 {
                     let k = self.c.imm(if form == 4 { 1 } else { self.size().min(4) as usize })?;
                     self.s.immediate = Some(k);
@@ -261,12 +265,14 @@ impl Decoder<'_, '_> {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(rm, 4);
                 self.s.extend = self.p.w.then_some(Extend::Sign);
+                self.s.work = if self.p.w { work::SIGNS | work::W32 } else { 0 };
                 self.write(Rm::R(reg), 8, Item::Unknown)
             }
             0x69 | 0x6B => {
                 let after = if op == 0x6B { 1 } else { self.size().min(4) as usize };
                 let (reg, rm) = self.modrm(after)?;
                 self.s.immediate = Some(self.c.imm(after)?);
+                self.s.work = work::MUL | width(self.size());
                 self.read(rm, self.size());
                 self.write(Rm::R(reg), 8, Item::Unknown)
             }
@@ -284,6 +290,7 @@ impl Decoder<'_, '_> {
                 self.s.immediate = Some(k);
                 self.read(rm, bytes);
                 self.s.against_zero = matches!(group & 7, 1 | 4 | 6) && bytes == 8;
+                self.s.work = sum(group & 7) | width(bytes);
                 let from = match (group & 7, rm) {
                     (7, _) => {
                         self.s.compared = (bytes == 8).then(|| (false, Self::slot(rm), Item::Const(k as u64)));
@@ -305,6 +312,7 @@ impl Decoder<'_, '_> {
                 self.read(Rm::R(reg), bytes);
                 self.read(rm, bytes);
                 self.s.compared = (bytes == 8).then(|| (true, Self::slot(rm), Self::slot(Rm::R(reg))));
+                self.s.work = work::AND | width(bytes);
                 self.s.zero = true;
                 Ok(())
             }
@@ -325,12 +333,14 @@ impl Decoder<'_, '_> {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(rm, bytes);
                 self.s.extend = (bytes == 4).then_some(Extend::Zero);
+                self.s.work = if bytes == 4 { work::ZEROS | work::W32 } else { 0 };
                 self.write(Rm::R(reg), bytes, if bytes == 8 { Self::slot(rm) } else { Item::Unknown })
             }
             0x8D => {
                 let (reg, rm) = self.modrm(0)?;
                 let Rm::M(a) = rm else { return Err("`lea` of a register".into()) };
                 self.s.immediate = Some(a.disp);
+                self.s.work = work::ADD | width(self.size());
                 if self.p.w && !self.p.segment {
                     (self.s.sum, self.s.added) = (Some(a), self.s.scaled);
                 }
@@ -343,7 +353,10 @@ impl Decoder<'_, '_> {
             }
             0x8F => {
                 // Its address is that after the stack pointer has moved.
-                let (_, rm) = self.modrm(0)?;
+                let (group, rm) = self.modrm(0)?;
+                if group & 7 != 0 {
+                    return Err(self.unknown(op));
+                }
                 let rm = match rm {
                     Rm::M(a) if a.base == Some(SP) => Rm::M(a.plus(8)),
                     other => other,
@@ -353,7 +366,8 @@ impl Decoder<'_, '_> {
                 self.s.sp = SpChange::Add(8);
                 Ok(())
             }
-            0x90 => Ok(()),
+            // With the bit that makes it another register it is an exchange.
+            0x90 if self.p.b == 0 => Ok(()),
             0x98 => {
                 self.s.read(RAX);
                 self.s.reg(RAX, Item::Unknown);
@@ -389,7 +403,17 @@ impl Decoder<'_, '_> {
             }
             0xC0 | 0xC1 | 0xD0..=0xD3 => {
                 let after = usize::from(op < 0xD0);
-                let (_, rm) = self.modrm(after)?;
+                let (group, rm) = self.modrm(after)?;
+                self.s.work = width(bytes)
+                    | match group & 7 {
+                        0 => work::ROT,
+                        1 => 0,
+                        4 => work::SHL,
+                        5 => work::SHR_U,
+                        7 => work::SHR_S,
+                        // Two depend on the carry, and one is none.
+                        _ => return Err(self.unknown(op)),
+                    };
                 self.s.immediate = match op {
                     0xC0 | 0xC1 => Some(self.c.imm(1)?),
                     0xD0 | 0xD1 => Some(1),
@@ -407,7 +431,10 @@ impl Decoder<'_, '_> {
             }
             0xC6 | 0xC7 => {
                 let after = if op == 0xC6 { 1 } else { self.size().min(4) as usize };
-                let (_, rm) = self.modrm(after)?;
+                let (group, rm) = self.modrm(after)?;
+                if group & 7 != 0 {
+                    return Err(self.unknown(op));
+                }
                 let k = self.c.imm(after)?;
                 self.write(rm, bytes, Item::Const(if bytes == 4 { k as u32 as u64 } else { k as u64 }))
             }
@@ -429,16 +456,29 @@ impl Decoder<'_, '_> {
             0xF6 | 0xF7 => {
                 // Only the test has an immediate, and only its number says so.
                 let group = *self.c.bytes.get(self.c.at).ok_or("the code ends within an instruction")? >> 3 & 7;
+                let whole = if self.p.w { work::W64 } else { 0 };
+                let short = if bytes == 4 { work::W32 } else { 0 };
                 let after = match (group, op) {
-                    (0 | 1, 0xF6) => 1,
-                    (0 | 1, _) => self.size().min(4) as usize,
+                    (0, 0xF6) => 1,
+                    (0, _) => self.size().min(4) as usize,
+                    // Products and quotients of bytes are in other registers.
+                    (1, _) | (4.., 0xF6) => return Err(self.unknown(op)),
                     _ => 0,
+                };
+                (self.s.work, self.s.apart) = match group {
+                    0 => (work::AND | width(bytes), None),
+                    3 => (work::SUB | width(bytes), None),
+                    4 if self.p.w => (work::MUL | whole, Some(work::HIGH_U | whole)),
+                    5 if self.p.w => (work::MUL | whole, Some(work::HIGH | whole)),
+                    6 if short != 0 => (work::DIV_U | short, Some(work::REM_U | short)),
+                    7 if self.p.w => (work::DIV | whole, Some(work::REM | whole)),
+                    _ => (0, Some(0)),
                 };
                 let (_, rm) = self.modrm(after)?;
                 self.s.immediate = if after > 0 { Some(self.c.imm(after)?) } else { None };
                 self.read(rm, bytes);
                 match group {
-                    0 | 1 => {
+                    0 => {
                         let k = self.s.immediate.unwrap_or(0);
                         // The bits above those of a smaller operand count for nothing.
                         let mask = if bytes == 8 { k as u64 } else { k as u64 & ((1 << (8 * bytes)) - 1) };
@@ -471,6 +511,7 @@ impl Decoder<'_, '_> {
                 match (group & 7, rm) {
                     (0 | 1, _) => {
                         self.s.immediate = Some(1);
+                        self.s.work = width(bytes) | if group & 7 == 0 { work::ADD } else { work::SUB };
                         self.read(rm, bytes);
                         self.write(rm, bytes, Item::Unknown)
                     }
@@ -527,11 +568,16 @@ impl Decoder<'_, '_> {
             }
             // `xgetbv`
             0x01 => {
-                self.c.u8()?;
+                if self.c.u8()? != 0xD0 {
+                    return Err(self.unknown(op));
+                }
                 [RAX, RDX].into_iter().for_each(|r| self.s.reg(r, Item::Unknown));
                 Ok(())
             }
-            0x1F => self.modrm(0).map(|_| ()),
+            0x1F => match self.modrm(0)?.0 & 7 {
+                0 => Ok(()),
+                _ => Err(self.unknown(op)),
+            },
             0x31 | 0xA2 => {
                 let all: &[Reg] = if op == 0x31 { &[RAX, RDX] } else { &[RAX, RBX, RCX, RDX] };
                 all.iter().for_each(|r| self.s.reg(*r, Item::Unknown));
@@ -541,6 +587,7 @@ impl Decoder<'_, '_> {
                 let (reg, rm) = self.modrm(0)?;
                 self.s.read(reg);
                 self.read(rm, size);
+                self.s.work = work::CHOOSE | width(size);
                 self.s.picks = (size == 8).then(|| (Self::slot(rm), Self::slot(Rm::R(reg))));
                 self.write(Rm::R(reg), 8, Item::Unknown)
             }
@@ -552,7 +599,11 @@ impl Decoder<'_, '_> {
                 Ok(())
             }
             0x90..=0x9F => {
-                let (_, rm) = self.modrm(0)?;
+                let (group, rm) = self.modrm(0)?;
+                if group & 7 != 0 {
+                    return Err(self.unknown(op));
+                }
+                self.s.work = work::SET;
                 self.write(rm, 1, Item::Unknown)
             }
             // `bt`
@@ -570,12 +621,17 @@ impl Decoder<'_, '_> {
                     Ok(())
                 }
                 (3, rm @ Rm::M(_)) => self.write(rm, 4, Item::Unknown),
-                (5..=7, Rm::R(_)) => Ok(()),
+                (5..=7, Rm::R(0)) => Ok(()),
                 _ => Err(self.unknown(op)),
             },
-            // `imul`, `bsf`, `bsr`, `tzcnt`
-            0xAF | 0xBC | 0xBD => {
+            // `imul`, `bsf`, `tzcnt`
+            0xAF | 0xBC => {
                 let (reg, rm) = self.modrm(0)?;
+                self.s.work = match op {
+                    0xAF => work::MUL | width(size),
+                    _ if self.p.rep => work::CTZ | width(size),
+                    _ => 0,
+                };
                 if op == 0xAF {
                     self.s.read(reg);
                 }
@@ -599,12 +655,15 @@ impl Decoder<'_, '_> {
             0xB6 | 0xB7 | 0xBE | 0xBF => {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(rm, 1 + u16::from(op & 1));
+                self.s.work = width(1 + u16::from(op & 1)) | if op < 0xB8 { work::ZEROS } else { work::SIGNS };
                 self.s.extend = match op {
                     0xB6 | 0xB7 => Some(Extend::Zero),
                     _ => self.p.w.then_some(Extend::Sign),
                 };
                 self.write(Rm::R(reg), 8, Item::Unknown)
             }
+            // They are of 0F 38 and 0F 3A, which the compiler has with VEX only.
+            0x38 | 0x3A => Err(self.unknown(op)),
             _ => {
                 let pp = match self.p {
                     Bits { rep: true, .. } => 2,
@@ -637,6 +696,11 @@ impl Decoder<'_, '_> {
 
     /// The instructions on the registers for floats, with and without VEX.
     fn vector(&mut self, op: u8, x: Vex) -> Result<(), String> {
+        let m = if op == 0x77 && x.map == 1 { 0 } else { *self.c.bytes.get(self.c.at).ok_or("the code ends within an instruction")? };
+        if !exists(op, x, self.p.w, m >> 3 & 7, m >> 6 == 3) {
+            return Err(self.unknown(op));
+        }
+        self.s.lowest = (x.map, op) == (3, 0x0B) || x.map == 1 && x.pp >= 2 && matches!(op, 0x2A | 0x51 | 0x58..=0x5F | 0xC2);
         let all: u16 = if x.wide { 32 } else { 16 };
         let of = |rm: Rm| {
             move |lane: u8| match rm {
@@ -652,25 +716,27 @@ impl Decoder<'_, '_> {
         if x.map == 3 {
             let (reg, rm) = self.modrm(1)?;
             let k = self.c.u8()?;
+            self.s.work = computes(op, x, self.p.w, reg & 7, k);
             // Out of a register: the operand that may be in memory is written.
-            if matches!(op, 0x14..=0x17 | 0x19 | 0x39) {
+            if op == 0x39 {
                 self.s.read(XMM + reg);
                 match rm {
-                    Rm::R(r) if matches!(op, 0x19 | 0x39) => self.wide_write(r, Vex { wide: false, ..x }, |_| Item::Unknown),
-                    Rm::R(r) => self.s.reg(r, Item::Unknown),
-                    Rm::M(a) => {
-                        let bytes = if matches!(op, 0x19 | 0x39) { 16 } else { 8 };
-                        self.s.writes.push(crate::machine::Write { to: Slot::At(a), bytes, from: Item::Unknown });
-                    }
+                    Rm::R(r) => self.wide_write(r, Vex { wide: false, ..x }, |_| Item::Unknown),
+                    Rm::M(a) => self.s.writes.push(crate::machine::Write { to: Slot::At(a), bytes: 16, from: Item::Unknown }),
                 }
                 return Ok(());
             }
-            self.wide_read(rm, all);
-            // `vpermq`, `vpermpd` and the shuffles of one operand have no second one.
-            if !matches!(op, 0x00 | 0x01 | 0x04 | 0x05 | 0x08 | 0x09) {
+            // A byte or a number of an integer register, or of memory.
+            if let 0x20 | 0x22 = op {
+                self.read(rm, if op == 0x20 { 1 } else { self.size() });
+            } else {
+                self.wide_read(rm, if op == 0x38 { 16 } else { all });
+            }
+            // `vpermq` and the roundings of all lanes have no second one.
+            if !matches!(op, 0x00 | 0x08 | 0x09) {
                 self.s.read(XMM + x.v);
             }
-            if matches!(op, 0x4A..=0x4C) {
+            if op == 0x4C {
                 self.s.read(XMM + (k >> 4));
             }
             self.wide_write(reg, x, |_| Item::Unknown);
@@ -678,6 +744,7 @@ impl Decoder<'_, '_> {
         }
         if x.map == 2 {
             let (reg, rm) = self.modrm(0)?;
+            self.s.work = computes(op, x, self.p.w, reg & 7, 0);
             let bytes = match op {
                 0x78 => 1,
                 0x79 => 2,
@@ -698,16 +765,13 @@ impl Decoder<'_, '_> {
             return Ok(());
         }
         if op == 0x77 {
-            // `vzeroupper`
-            if x.legacy || x.wide {
-                return Err(self.unknown(op));
-            }
-            // Written by the caller of this: a step has room for a few words only.
+            // `vzeroupper`. Written by the caller of this: a step has room for a few words only.
             return Ok(());
         }
         let after = usize::from(matches!(op, 0x70..=0x73 | 0xC2 | 0xC4..=0xC6));
         let (reg, rm) = self.modrm(after)?;
-        self.c.at += after;
+        let k = if after == 1 { self.c.u8()? } else { 0 };
+        self.s.work = computes(op, x, self.p.w, reg & 7, k);
         // `movss`, `cvtss2sd` and `cvtsd2ss`, and what else computes with one number of 32 bits.
         if matches!((op, x.pp), (0x10 | 0x5A, 2)) {
             self.s.extend = Some(Extend::Single);
@@ -789,7 +853,7 @@ impl Decoder<'_, '_> {
             // Shifts by a constant: with VEX the result has a register of its own.
             0x71..=0x73 => {
                 let Rm::R(r) = rm else { return Err(self.unknown(op)) };
-                self.s.immediate = self.c.bytes.get(self.c.at - 1).map(|k| i64::from(*k));
+                self.s.immediate = Some(k.into());
                 self.s.read(XMM + r);
                 self.wide_write(if x.legacy { r } else { x.v }, x, |_| Item::Unknown);
             }
@@ -828,7 +892,20 @@ impl Decoder<'_, '_> {
                 if !alone && !(matches!(op, 0x51 | 0x5A) && matches!(x.pp, 2 | 3)) {
                     self.s.read(XMM + if x.legacy { reg } else { x.v });
                 }
-                self.wide_write(reg, x, |_| Item::Unknown);
+                // Whole words in another order.
+                let first = of(Rm::R(if x.legacy { reg } else { x.v }));
+                self.wide_write(reg, x, |lane| match (op, x.pp, lane) {
+                    _ if x.wide => Item::Unknown,
+                    (0x14 | 0x6C, 1, 0) => first(0),
+                    (0x14 | 0x6C, 1, _) => of(rm)(0),
+                    (0x15 | 0x6D, 1, 0) => first(1),
+                    (0x15 | 0x6D, 1, _) => of(rm)(1),
+                    (0x16, 1, 0) => first(0),
+                    (0x16, 1, _) | (0x12, 3, _) => of(rm)(0),
+                    (0xC6, 1, 0) => first(k & 1),
+                    (0xC6, 1, _) => of(rm)(k >> 1 & 1),
+                    _ => Item::Unknown,
+                });
             }
             _ => return Err(self.unknown(op)),
         }
@@ -854,6 +931,189 @@ impl Decoder<'_, '_> {
             return Err(self.unknown(op));
         }
         self.vector(op, x)
+    }
+
+    /// Whether the prefixes that were read are ones that mean something in front of this opcode.
+    fn prefixes(&self, op: u8) -> bool {
+        let p = self.p;
+        let byte = |k: usize| self.c.bytes.get(self.c.at + k).copied().unwrap_or(0);
+        let (two, group) = (if op == 0x0F { Some(byte(0)) } else { None }, byte(0) >> 3 & 7);
+        if p.lock {
+            // Something is read from memory and written there.
+            let m = byte(usize::from(two.is_some()));
+            let whole = match (op, two) {
+                (_, Some(op)) => matches!(op, 0xB0 | 0xB1 | 0xC0 | 0xC1),
+                (0x00..=0x37, _) => op & 7 < 2,
+                (0x80 | 0x81 | 0x83, _) => group != 7,
+                (0x86 | 0x87, _) => true,
+                (0xF6 | 0xF7, _) => matches!(group, 2 | 3),
+                (0xFE | 0xFF, _) => group < 2,
+                _ => false,
+            };
+            if !whole || m >> 6 == 3 {
+                return false;
+            }
+        }
+        if p.operand && (p.rep || p.repne) || p.rep && p.repne {
+            return false;
+        }
+        match (op, two) {
+            // A VEX prefix has all of them in it.
+            (0xC4 | 0xC5, _) => !(p.operand || p.rep || p.repne || p.rex),
+            (_, Some(0xBC)) => !p.repne && !p.operand,
+            (_, Some(0x1F | 0xA3 | 0xB1 | 0xC1)) => !p.rep && !p.repne,
+            (_, Some(0x01 | 0x05 | 0x0B | 0x31 | 0x40..=0x4F | 0x80..=0x9F | 0xA2 | 0xAF | 0xB0 | 0xB6 | 0xB7 | 0xBE | 0xBF | 0xC0)) => {
+                !(p.operand || p.rep || p.repne)
+            }
+            (_, Some(_)) => true,
+            (0xA4 | 0xA5 | 0xAA | 0xAB, _) => !p.repne && !p.operand,
+            _ if p.rep || p.repne => false,
+            _ if !p.operand => true,
+            (0x00..=0x3F, _) => op & 1 == 1,
+            (0xFF, _) => group < 2,
+            _ => matches!(
+                op,
+                0x69 | 0x6B | 0x81 | 0x83 | 0x85 | 0x87 | 0x89 | 0x8B | 0x90 | 0xA9 | 0xB8..=0xBF | 0xC1 | 0xC7 | 0xD1 | 0xD3 | 0xF7
+            ),
+        }
+    }
+}
+
+/// add, or, adc, sbb, and, sub, xor, cmp
+fn sum(group: u8) -> Works {
+    [work::ADD, work::OR, 0, 0, work::AND, work::SUB, work::XOR, work::SUB][usize::from(group)]
+}
+
+/// Whether a processor with AVX2 has this instruction on the registers for floats, and the compiler makes it. `field`: the
+/// number that `modrm` has for a register. `reg`: the operand that may be in memory is a register.
+fn exists(op: u8, x: Vex, w: bool, field: u8, reg: bool) -> bool {
+    let (single, both) = (x.pp >= 2, x.pp < 2);
+    // Whether it is there, whether it has a third operand, and whether that of 32 bytes is there and the one of 16.
+    let (there, three, wide, small) = match (x.map, op) {
+        // Between two registers the one for a single number has three operands with VEX, which nothing here knows.
+        (1, 0x10 | 0x11) => (both || x.legacy || !reg, false, both, true),
+        (1, 0x12) => (x.pp == 3, false, true, true),
+        (1, 0x14 | 0x15 | 0x54..=0x57 | 0xC6) => (both, true, true, true),
+        (1, 0x16) => (x.pp == 1 && !reg, true, false, true),
+        (1, 0x28 | 0x29) => (both, false, true, true),
+        (1, 0x2A) => (single, true, false, true),
+        (1, 0x2C) => (single, false, false, true),
+        (1, 0x2E) => (both, false, false, true),
+        (1, 0x50) => (both && reg, false, true, true),
+        (1, 0x51 | 0x5A) => (true, single, both, true),
+        (1, 0x58 | 0x59 | 0x5C..=0x5F | 0xC2) => (true, true, both, true),
+        (1, 0x5B) => (x.pp == 0, false, true, true),
+        (1, 0x6E | 0xD6) => (x.pp == 1, false, false, true),
+        (1, 0x6F | 0x7F) => (matches!(x.pp, 1 | 2), false, true, true),
+        (1, 0x70) => (x.pp > 0, false, true, true),
+        (1, 0x71 | 0x72) => (x.pp == 1 && reg && matches!(field, 2 | 4 | 6), true, true, true),
+        (1, 0x73) => (x.pp == 1 && reg && matches!(field, 2 | 3 | 6 | 7), true, true, true),
+        (1, 0x77) => (x.pp == 0 && !x.legacy, false, false, true),
+        (1, 0x7E) => (matches!(x.pp, 1 | 2), false, false, true),
+        (1, 0xC4) => (x.pp == 1, true, false, true),
+        (1, 0xD7) => (x.pp == 1 && reg, false, true, true),
+        (1, 0xE6) => (x.pp == 2, false, true, true),
+        (1, 0x60..=0x6D | 0x74..=0x76 | 0xD1..=0xD5 | 0xD8..=0xE5 | 0xE8..=0xEF | 0xF1..=0xF6 | 0xF8..=0xFE) => {
+            (x.pp == 1, true, true, true)
+        }
+        (2, 0x00 | 0x28 | 0x29 | 0x2B | 0x37..=0x40) => (x.pp == 1, true, true, true),
+        (2, 0x19) => (x.pp == 1 && !w, false, true, false),
+        (2, 0x5A) => (x.pp == 1 && !w && !reg, false, true, false),
+        (2, 0x58 | 0x59 | 0x78 | 0x79) => (x.pp == 1 && !w, false, true, true),
+        (2, 0x20..=0x25 | 0x30..=0x35) => (x.pp == 1, false, true, true),
+        (3, 0x00) => (x.pp == 1 && w, false, true, false),
+        (3, 0x08 | 0x09) => (x.pp == 1, false, true, true),
+        (3, 0x0B | 0x20 | 0x22) => (x.pp == 1, true, false, true),
+        (3, 0x38) => (x.pp == 1 && !w, true, true, false),
+        (3, 0x39) => (x.pp == 1 && !w, false, true, false),
+        (3, 0x4C) => (x.pp == 1 && !w, true, true, true),
+        _ => (false, false, false, false),
+    };
+    // A field that nothing is in has only ones, which are 0 here.
+    there && (three || x.v == 0) && if x.wide { wide } else { small }
+}
+
+/// What such an instruction computes. `field`: as in [`exists`]. `k`: the constant behind it, if there is one.
+fn computes(op: u8, x: Vex, w: bool, field: u8, k: u8) -> Works {
+    let float = if x.pp & 1 == 0 { work::W32 } else { work::W64 };
+    let int = if w { work::W64 } else { work::W32 };
+    // The width that the last bits of many opcodes say.
+    let lane = width(1 << (op & 3));
+    match (x.map, op) {
+        (1, 0x14 | 0x60 | 0x61 | 0x62 | 0x6C) => work::ORDER | work::LOWER,
+        (1, 0x15 | 0x68 | 0x69 | 0x6A | 0x6D) => work::ORDER | work::UPPER,
+        (1, 0x12 | 0x16 | 0x70 | 0xC6) => work::ORDER,
+        (1, 0x2A) => work::FROM_INT | int,
+        (1, 0x2C) if x.pp == 3 => work::TO_INT | int,
+        (1, 0x50) => work::MASK | float,
+        (1, 0xD7) => work::MASK | work::W8,
+        (1, 0x51) => work::SQRT | float,
+        (1, 0x54 | 0xDB) => work::AND,
+        (1, 0x55 | 0xDF) => work::AND_NOT,
+        (1, 0x56 | 0xEB) => work::OR,
+        (1, 0x57 | 0xEF) => work::XOR,
+        (1, 0x58) => work::FADD | float,
+        (1, 0x59) => work::FMUL | float,
+        (1, 0x5C) => work::FSUB | float,
+        (1, 0x5D) => work::FMIN | float,
+        (1, 0x5E) => work::FDIV | float,
+        (1, 0x5F) => work::FMAX | float,
+        // From the width that it says to the other one.
+        (1, 0x5A) if x.pp & 1 == 0 => work::DOUBLE,
+        (1, 0x5A) => work::SINGLE,
+        (1, 0x5B) => work::FROM_INT | work::W32,
+        (1, 0x63) => work::NARROW | work::W8,
+        (1, 0x67) => work::NARROW_U | work::W8,
+        (1, 0x6B) => work::NARROW | work::W16,
+        (1, 0x64..=0x66) => work::MORE | lane,
+        (1, 0x74..=0x76) => work::EQ | lane,
+        (1, 0x71..=0x73) => {
+            lane | match field {
+                2 => work::SHR_U,
+                4 => work::SHR_S,
+                6 => work::SHL,
+                // Of all bytes together.
+                _ => 0,
+            }
+        }
+        (1, 0xD1..=0xD3) => work::SHR_U | lane,
+        (1, 0xE1 | 0xE2) => work::SHR_S | lane,
+        (1, 0xF1..=0xF3) => work::SHL | lane,
+        (1, 0xC2) => float | [work::FEQ, work::FLT, work::FLE].get(usize::from(k)).copied().unwrap_or(0),
+        (1, 0xD4) => work::ADD | work::W64,
+        (1, 0xFC..=0xFE) => work::ADD | lane,
+        (1, 0xF8..=0xFB) => work::SUB | lane,
+        (1, 0xD5) => work::MUL | work::W16,
+        (1, 0xF4) => work::MUL_LONG | work::W32,
+        (1, 0xDA) => work::MIN_U | work::W8,
+        (1, 0xDE) => work::MAX_U | work::W8,
+        (1, 0xEA) => work::MIN | work::W16,
+        (1, 0xEE) => work::MAX | work::W16,
+        (1, 0xDC | 0xDD) => work::ADD_SAT_U | lane,
+        (1, 0xEC | 0xED) => work::ADD_SAT | lane,
+        (1, 0xD8 | 0xD9) => work::SUB_SAT_U | lane,
+        (1, 0xE8 | 0xE9) => work::SUB_SAT | lane,
+        (2, 0x00) => work::TABLE,
+        (2, 0x29) => work::EQ | work::W64,
+        (2, 0x37) => work::MORE | work::W64,
+        (2, 0x38) => work::MIN | work::W8,
+        (2, 0x39) => work::MIN | work::W32,
+        (2, 0x3A) => work::MIN_U | work::W16,
+        (2, 0x3B) => work::MIN_U | work::W32,
+        (2, 0x3C) => work::MAX | work::W8,
+        (2, 0x3D) => work::MAX | work::W32,
+        (2, 0x3E) => work::MAX_U | work::W16,
+        (2, 0x3F) => work::MAX_U | work::W32,
+        (2, 0x40) => work::MUL | work::W32,
+        (2, 0x19 | 0x58 | 0x59 | 0x5A | 0x78 | 0x79) | (3, 0x00) => work::ORDER,
+        // As the constant says, and not as a register for all of them.
+        (3, 0x08 | 0x09 | 0x0B) if k & 4 == 0 => {
+            let lane = if op == 0x08 { work::W32 } else { work::W64 };
+            lane | [work::NEAREST, work::DOWN, work::UP, work::CUT][usize::from(k & 3)]
+        }
+        (3, 0x38 | 0x39) => work::ORDER | if k & 1 == 1 { work::UPPER } else { work::LOWER },
+        (3, 0x4C) => work::BLEND,
+        _ => 0,
     }
 }
 
@@ -936,15 +1196,15 @@ pub(crate) fn decode(bytes: &[u8], here: u64, gs: bool, s: &mut Step) -> Result<
     let mut d = Decoder { c: Reader { bytes, at: 0, here }, p: Bits::default(), s };
     let op = loop {
         match d.c.u8()? {
-            0x66 => d.p.operand = true,
-            0xF3 => d.p.rep = true,
-            0xF2 => d.p.repne = true,
-            0x65 if gs => d.s.gs = true,
-            b @ (0x64 | 0x65) => {
+            0x66 if !d.p.operand => d.p.operand = true,
+            0xF3 if !d.p.rep => d.p.rep = true,
+            0xF2 if !d.p.repne => d.p.repne = true,
+            0x65 if gs && !d.s.gs => d.s.gs = true,
+            b @ (0x64 | 0x65) if !d.p.segment && !d.s.gs => {
                 d.p.segment = true;
                 d.s.segment = Some(if b == 0x64 { Segment::Fs } else { Segment::Gs });
             }
-            0xF0 => {}
+            0xF0 if !d.p.lock => d.p.lock = true,
             b @ 0x40..=0x4F => {
                 (d.p.w, d.p.r, d.p.x, d.p.b, d.p.rex) = (b & 8 != 0, b >> 2 & 1, b >> 1 & 1, b & 1, true);
                 break d.c.u8()?;
@@ -953,6 +1213,9 @@ pub(crate) fn decode(bytes: &[u8], here: u64, gs: bool, s: &mut Step) -> Result<
         }
     };
     let from = d.c.at;
+    if !d.prefixes(op) {
+        return Err(d.unknown(op));
+    }
     match op {
         0x0F => d.two()?,
         0xC4 | 0xC5 => d.vex(op == 0xC4)?,
