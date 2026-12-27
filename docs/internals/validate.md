@@ -124,5 +124,7 @@ The check has a limit of its own: in `crates/backend/tests/bench.rs` a build of 
 `vow build --counts` prints how many instructions were compared, and how many constants were found in the code. The number of constants that were not compared is
 that of the exceptions above. With `--json` it prints neither.
 
+`vow check --stack` makes the machine code to see how much stack it takes, and checks it, too, unless it has `--no-validate`.
+
 When the validator refuses a program that is right, `vow build --no-validate` builds it. That is a bug of the validator: it does not know an instruction or
 a way to write code. The message has the function and the address, and the block and the instruction if it is about one.

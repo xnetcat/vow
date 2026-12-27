@@ -102,6 +102,8 @@ pub struct Inst {
     pub loose: u32,
     /// The bits of the second operand that count, if it says how far to shift.
     pub count: Option<u64>,
+    /// The word of the first operand that the result is made of, if it is only one: 0 or 1.
+    pub word: Option<u8>,
     /// The result is this operand, so there may be no code if it goes where that is.
     pub same: Option<u8>,
     /// For several instructions with one code, which read or write words next to each other: where the word of this one

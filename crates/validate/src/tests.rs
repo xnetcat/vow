@@ -27,6 +27,7 @@ fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
         memory: Memory::Nothing,
         loose: 0,
         count: None,
+        word: None,
         same: None,
         beside: 0,
         stops: None,
@@ -1142,10 +1143,10 @@ fn what_is_below_where_the_stack_pointer_was_belongs_to_the_code() {
 }
 
 /// A function without parameters whose only block has these instructions and gives back `gives` at `at`. The code in front
-/// of the last instruction is moves.
+/// of the last instruction is moves. `words`: how many each value has.
 fn made_of(
     insts: Vec<Inst>,
-    words: u8,
+    words: [u8; 3],
     gives: Arg,
     at: Place,
     parts: &[(&str, bool)],
@@ -1153,7 +1154,7 @@ fn made_of(
 ) -> Result<Report, Fault> {
     let c = code(ORIGIN, parts);
     let count = insts.len() as u32 + 1;
-    let source = Function { name: "made".into(), words: vec![words; 3], params: vec![], blocks: vec![block(insts, End::Ret(vec![gives]))] };
+    let source = Function { name: "made".into(), words: words.to_vec(), params: vec![], blocks: vec![block(insts, End::Ret(vec![gives]))] };
     let mut f = simple(0, ORIGIN, &c, source, [vec![], vec![at]], places);
     // Constants have no code, so the parts are of the last ones.
     let without = count - f.points.len() as u32;
@@ -1172,7 +1173,7 @@ fn both_words_of_a_constant_are_in_the_code() {
         let insts = vec![inst(Does::Const([1, 5]), &[], &[0]), inst(Does::Const([1, 6]), &[], &[1]), inst(Does::Compute, &[0, 1], &[2])];
         let at = vec![Place::Const([1, 5]), Place::Const([1, 6])];
         let places = vec![[at, reg(&[16])], [vec![], vec![]]];
-        made_of(insts, 2, Arg::Value(2), Place::Reg(16), &[(&format!("{first} {text}"), true), ("c3", true), (&data, false)], places)
+        made_of(insts, [2; 3], Arg::Value(2), Place::Reg(16), &[(&format!("{first} {text}"), true), ("c3", true), (&data, false)], places)
     };
     // paddq xmm0, [rip + 24]
     let second = "66 0f d4 05 18 00 00 00";
@@ -1182,6 +1183,23 @@ fn both_words_of_a_constant_are_in_the_code() {
     fails(sum("66 0f d4 c0", [1, 6]), "does not use operand 1");
     fails(sum(second, [1, 7]), "does not use operand 1");
     fails(sum("f3 0f 7e 0d 18 00 00 00 66 0f d4 c1", [1, 6]), "does not use operand 1");
+}
+
+#[test]
+fn a_word_taken_out_of_a_constant_is_that_word() {
+    // Word `word` of [5, 7].
+    let taken = |text: &str, word: u8| {
+        let i = Inst { word: Some(word), ..inst(Does::Compute, &[0], &[1]) };
+        let places = vec![[vec![Place::Const([5, 7])], reg(&[RAX])], [vec![], vec![]]];
+        let insts = vec![inst(Does::Const([5, 7]), &[], &[0]), i];
+        made_of(insts, [2, 1, 1], Arg::Value(1), Place::Reg(RAX), &[(text, true), ("c3", true)], places)
+    };
+    // mov eax, 5 and mov eax, 7
+    let (first, second) = ("b8 05 00 00 00", "b8 07 00 00 00");
+    taken(first, 0).unwrap();
+    taken(second, 1).unwrap();
+    fails(taken(second, 0), "does not use operand 0");
+    fails(taken(first, 1), "does not use operand 0");
 }
 
 #[test]
@@ -1215,7 +1233,7 @@ fn half_a_word_is_at_one_of_its_halves() {
         // mov rax, [rsp - 8]
         let text = format!("{parts} 48 8b 44 24 f8");
         let places = vec![[vec![], vec![]]];
-        made_of(vec![], 1, Arg::Const(0x2_0000_0001), Place::Reg(RAX), &[(&text, false), ("c3", true)], places)
+        made_of(vec![], [1; 3], Arg::Const(0x2_0000_0001), Place::Reg(RAX), &[(&text, false), ("c3", true)], places)
     };
     // mov dword [rsp - 8], 1; mov dword [rsp - 4], 2, and the other way round.
     word("c7 44 24 f8 01 00 00 00 c7 44 24 fc 02 00 00 00").unwrap();

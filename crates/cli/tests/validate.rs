@@ -258,6 +258,16 @@ fn the_commands_say_what_was_compared_and_leave_it_out() {
     std::fs::write(&test, "proc test.one() -> Bool {\n  true\n}\n").expect("write");
     let ran = vow(&["test", s(&test), "--no-validate"]);
     assert_eq!(ran.status, Some(0), "{}{}", ran.stdout, ran.stderr);
+    // `vow check` makes machine code only to see how much stack it takes.
+    assert_eq!(vow(&["check", s(&file), "--no-validate"]).status, Some(2));
+    let [with, without] = [&[][..], &["--no-validate"]].map(|more| vow(&[&["check", s(&file), "--stack"], more].concat()));
+    assert!(with.status == Some(0) && with.stdout.contains("stack of main"), "{}{}", with.stdout, with.stderr);
+    assert_eq!(with.stdout.split_once("stack of").map(|x| x.1), without.stdout.split_once("stack of").map(|x| x.1));
+    // An error there does not take away what `--waits` has found.
+    for (json, says) in [(&[][..], "in a circle"), (&["--json"], "\"waits\":")] {
+        let both = vow(&[&["check", s(&file), "--stack", "--most", "1", "--waits"], json].concat());
+        assert!(both.status == Some(1) && both.stdout.contains(says), "{}{}", both.stdout, both.stderr);
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -278,6 +288,18 @@ fn a_mistake_of_the_compiler_is_an_error_and_not_a_program() {
     let [d] = &refused[..] else { panic!("{refused:?}") };
     assert_eq!(d.code, "E4120", "{d:?}");
     assert!(d.notes.iter().any(|n| n.contains("--no-validate")), "{d:?}");
+    // `vow check --stack` makes machine code, too, and leaves the check out if it is told so.
+    let stack = |at, validate| {
+        with(Fault::Destroyed, at, || {
+            let loaded = vow_cli::load::load(s(&path), None, vow_cli::FIRST_USER_FILE).expect("read");
+            let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+            vow_cli::stack::Report::of(&checked, vow_cli::Target::LinuxX86_64, false, validate).map(|_| ())
+        })
+        .0
+    };
+    let (at, refused) = (0..places).find_map(|at| Some((at, stack(at, true).err()?))).expect("a mistake that matters");
+    assert_eq!(refused.iter().map(|d| d.code).collect::<Vec<_>>(), ["E4120"]);
+    stack(at, false).expect("a program that nobody has compared");
 }
 
 /// What the cache has was compared when it was made: a mistake is refused each time, whatever else the cache has, and a

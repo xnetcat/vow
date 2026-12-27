@@ -63,6 +63,15 @@ fn second(k: usize) -> Set {
     operand(k) << SECOND
 }
 
+/// What [`Follower::begin`] has to know of an instruction beside its operands: the fields of [`Inst`] with these names.
+#[derive(Default)]
+struct About {
+    loose: u32,
+    count: Option<u64>,
+    word: Option<u8>,
+    compares: bool,
+}
+
 struct Program<'a> {
     image: &'a Image<'a>,
     at: HashMap<u64, usize>,
@@ -1007,7 +1016,10 @@ impl<'a> Follower<'a> {
         }
         let call = insts.iter().map(|i| i.does).find(|d| matches!(d, Does::Call(_) | Does::Routine(_)));
         let mut from = args_of(insts);
-        let about = if let [one] = insts { (one.loose, one.count, one.compares) } else { (0, None, false) };
+        let about = match insts {
+            [i] => About { loose: i.loose, count: i.count, word: i.word, compares: i.compares },
+            _ => About::default(),
+        };
         // What a call does is not of its operands: it has them where they belong, and the result is new.
         if call.is_some() {
             from.by_ref().for_each(drop);
@@ -1038,7 +1050,8 @@ impl<'a> Follower<'a> {
 
     /// Before the code of an instruction with these operands: where they are.
     /// The others are those of the instruction.
-    fn begin(&mut self, args: &mut dyn Iterator<Item = Arg>, places: &[Place], (loose, count, compares): (u32, Option<u64>, bool)) {
+    fn begin(&mut self, args: &mut dyn Iterator<Item = Arg>, places: &[Place], about: About) {
+        let About { loose, count, word, compares } = about;
         let mut made = std::mem::take(&mut self.state.made);
         made.clear();
         self.known.clear();
@@ -1046,6 +1059,9 @@ impl<'a> Follower<'a> {
         let mut all = std::mem::take(&mut self.all);
         all.clear();
         all.extend(args.zip(places).map(|(a, p)| (a, *p, self.arg(a, 0))));
+        if let (Some(k), Some((_, Place::Const(words), _))) = (word, all.first_mut()) {
+            *words = [words[usize::from(k)], 0];
+        }
         // Only a constant of two words has a second one that the code has to have, too.
         let bit =
             |k: usize, p: &Place| if matches!(p, Place::Const([_, more]) if *more != 0) { operand(k) | second(k) } else { operand(k) };
@@ -1796,7 +1812,7 @@ impl<'a> Follower<'a> {
         let tests = matches!(end, End::Branch { .. } | End::Switch { .. });
         self.tables = matches!(end, End::Switch { .. });
         if tests {
-            self.begin(&mut args.iter().copied(), &p.args, (0, None, matches!(end, End::Branch { .. })));
+            self.begin(&mut args.iter().copied(), &p.args, About { compares: matches!(end, End::Branch { .. }), ..About::default() });
         }
         let mut by = 0;
         let mut may = p.args.iter().fold(self.always(), |m, a| if let Place::Reg(r) = a { m | 1 << r } else { m });

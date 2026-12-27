@@ -2607,7 +2607,7 @@ used, `vow` takes that right away. If they can write to a cache with another nam
 ## 10. Tools
 
 ```sh
-vow check FILE [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]
+vow check FILE [--window] [--ends] [--waits] [--stack [--most BYTES] [--no-validate]] [--json] [--watch] [--no-cache] [--no-recheck]
 vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
@@ -2690,7 +2690,8 @@ and what is waited for outside without a lock. `--json` adds `waits`, a list of 
 ### `vow check --stack`
 
 Says how much stack `main` and the thread that needs the most take at most, with the deepest way there, and which recursion has no bound
-(9.1). The numbers are those of a program that `vow build` makes for this machine.
+(9.1). The numbers are those of a program that `vow build` makes for this machine. Its machine code is checked as there (`E4120`), unless
+`--no-validate` says otherwise.
 
 A file without a `main` that has an `export` is taken as a library for C ([`FFI.md`](FFI.md)): there is one number for each function, as in
 `stack of series.add, called by C (linux-x86_64): at most 65800 bytes`. So much has to be left of the stack of the thread that calls it. 64 KB of it

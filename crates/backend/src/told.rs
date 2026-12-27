@@ -273,6 +273,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kerne
                 compares,
                 loose: loose(i, known),
                 count: count(i),
+                word: if let Inst::Wide { op: WideOp::Lane(_, k), .. } = i { Some(*k) } else { None },
                 same: same(i, known),
                 beside,
                 test: condition(i),
