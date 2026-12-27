@@ -26,8 +26,11 @@ fn grows(what: &str, make: &dyn Fn(usize) -> Vec<u8>, run: &dyn Fn(Vec<u8>) -> (
 const STEPS: u64 = 1 << 60;
 
 fn parse(what: &str, input: Vec<u8>) -> (u64, String) {
-    let p = program("crates/cli/tests/work/parse.vow");
-    counted(p, |w| {
+    read_by("crates/cli/tests/work/parse.vow", what, input)
+}
+
+fn read_by(file: &str, what: &str, input: Vec<u8>) -> (u64, String) {
+    counted(program(file), |w| {
         w.set_args(&["parse", what]);
         w.set_stdin(input);
     })
@@ -83,6 +86,42 @@ fn texts() {
     grows("one long line of events", &after("data: ", "a", "\n\n"), &|s| parse("sse", s), &mut wrong);
     for part in ["a&", "a=b&", "a"] {
         grows(&format!("http.query {part:?}"), &after("/?", part, "&last=1"), &|s| parse("query", s), &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The parsers of formats: many short parts, many that are open and never end, and many that look like the one that is sought.
+#[test]
+fn formats() {
+    let mut wrong = Vec::new();
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("field", "", "a&", "last=1"),
+        ("field", "", "&", "last=1"),
+        ("field", "", "a=b&", "last=1"),
+        ("field", "last=", "%41", ""),
+        ("json", "[", "[1],", "1]"),
+        ("json", "\"", "\\u0041", "\""),
+        ("yaml", "", "- a\n", ""),
+        ("yaml", "", "- &a b\n- *a\n", ""),
+        ("yaml", "a: \"", "b ", "\""),
+        ("toml", "", "# a\n", ""),
+        ("toml", "a=[", "1,", "]"),
+        ("xml", "<a>", "<b/>", "</a>"),
+        ("xml", "<a>", "&amp;", "</a>"),
+        ("csv", "", "\"a\",b\n", ""),
+        ("pem", "", "-----BEGIN X-----\n-----END X-----\n", ""),
+        ("url", "http://a/", "/..", ""),
+        ("md", "", "[", ""),
+        ("md", "", "*a ", ""),
+        ("md", "", "`a``", ""),
+        ("md", "", "<!-- a\n", ""),
+        ("md", "", "<?a ", ""),
+        ("md", "", "[a]: b\n", ""),
+    ];
+    for (what, first, part, last) in cases {
+        let make = |n| [first.as_bytes(), &repeated(part, n, last)].concat();
+        let read = |s| read_by("crates/cli/tests/work/formats.vow", what, s);
+        grows(&format!("{what} {part:?}"), &make, &read, &mut wrong);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

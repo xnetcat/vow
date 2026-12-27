@@ -3563,26 +3563,82 @@ proc http.finish_with(t: http.Stream, trailers: http.Headers) -> http.Conn {
 // Ends the answer.
 proc http.finish(t: http.Stream) -> http.Conn { http.finish_with(t, http.Headers.nil) }
 
+// Whether `origin` is the address that `host` names, over TLS or not. The port of the scheme is the same as none: some proxies write `shop.example:443`, and
+// no browser does.
+proc http.is_address(ref origin: Str, secure: Bool, ref host: Str) -> Bool {
+  let scheme = if secure { "https://" } else { "http://" };
+  let port = if secure { ":443" } else { ":80" };
+  let begin = Str.len(scheme);
+  let from_end = Str.len(origin) - (if text.ends_with(origin, port) { Str.len(port) } else { 0 });
+  let host_end = Str.len(host) - (if text.ends_with(host, port) { Str.len(port) } else { 0 });
+  let name = text.slice(host, 0, host_end);
+  let r = text.starts_with(origin, scheme) && 0 < host_end
+    && text.part_same(text.part(origin, begin, from_end), name);
+  Str.drop(scheme);
+  Str.drop(port);
+  Str.drop(name);
+  r
+}
+
+// What a browser says about where a request comes from, in fields that no page can set.
+type http.Fetched {
+  // Nothing: a program, a browser of before 2023, or one that asks a server without TLS under another name than those of this machine.
+  untold,
+  // A page of the same address, or no page: an address that was typed, a bookmark.
+  own,
+  // Somebody follows a link of another page to here, and sees the answer as a page of its own.
+  visit,
+  // Another site puts the answer into its page, or sends something here; also another part of the same site, `same-site`.
+  other,
+}
+
+// The value of the field `name`, or nothing when it is not there exactly once.
+proc http.sole(ref hs: http.Headers, ref name: Str) -> Str {
+  if http.count(hs, name) == 1 { http.get(hs, name, "") } else { "" }
+}
+
+proc http.fetched(ref q: http.Request) -> http.Fetched {
+  let site = http.sole(q.headers, "sec-fetch-site");
+  let mode = http.sole(q.headers, "sec-fetch-mode");
+  let to = http.sole(q.headers, "sec-fetch-dest");
+  let r = if http.count(q.headers, "sec-fetch-site") == 0 {
+    http.Fetched.untold
+  } else if site == "same-origin" || site == "none" {
+    http.Fetched.own
+  } else if (q.method == "GET" || q.method == "HEAD") && mode == "navigate" && to == "document" {
+    http.Fetched.visit
+  } else {
+    http.Fetched.other
+  };
+  Str.drop(site);
+  Str.drop(mode);
+  Str.drop(to);
+  r
+}
+
 // `http.is_own` for a server with the names `hosts`, with commas between them and without ports: `"shop.example, localhost"`. A page that came without TLS is none of a server with TLS, also under the same name: on its way anybody could have
 // changed it. A server without TLS cannot tell, since a proxy with TLS may be in front of it.
 proc http.is_own_as(ref w: http.Waiting, ref q: http.Request, ref hosts: Str) -> Bool {
   let from = http.get(q.headers, "origin", "");
   let to = http.get(q.headers, "host", "");
   let given = http.count(q.headers, "origin");
-  let plain = Str.concat("http://", to);
-  let secure = Str.concat("https://", to);
-  let same = Str.eq(from, secure) || Str.eq(from, plain) && !http.wire_secure(w.i.w);
+  let same = http.is_address(from, true, to)
+    || !http.wire_secure(w.i.w) && http.is_address(from, false, to);
   Str.drop(from);
   Str.drop(to);
-  Str.drop(plain);
-  Str.drop(secure);
-  (given == 0 || given == 1 && same) && http.is_asked_as(q, hosts)
+  let other = match http.fetched(q) {
+    other => true,
+    _ => false,
+  };
+  (given == 0 || given == 1 && same) && !other && http.is_asked_as(q, hosts)
 }
 
 // Whether the request asks for this server as `localhost`, `127.0.0.1` or `[::1]`, and comes from a page of this server or from none (a program, an
-// address that was typed). A page of any site can make a browser send a form here, with what the browser keeps for this server, and can have its own
-// name lead here (see `http.is_asked_as`). Ask this before every answer that is not for everybody, also to a `GET`. A server with a name of its
-// own takes `http.is_own_as`.
+// address that was typed). A page of any site can make a browser send a form here or fetch a picture, with what the browser keeps for this server, and can
+// have its own name lead here (see `http.is_asked_as`). Ask this before every answer that is not for everybody, also to a `GET`. A server with a name of
+// its own takes `http.is_own_as`.
+//
+// It is also true when somebody follows a link of another site to here: a `GET` whose answer becomes a page of its own. So a `GET` changes nothing.
 proc http.is_own(ref w: http.Waiting, ref q: http.Request) -> Bool {
   let hosts = http.local_names();
   let r = http.is_own_as(w, q, hosts);

@@ -778,7 +778,8 @@ proc main() -> i64 {
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
   this data, the page is corrected, and what the user has typed is kept.
 - `site.is_own(w, q)` is true for a request that asks for this server as `localhost`, `127.0.0.1` or `[::1]` and that no page of another site made; on a server with TLS a page
-  without is another site. Ask it before every answer that is not for everybody, also to a `GET`: a page of another site can have its own name lead to this machine. **A server that
+  without is another site. Following a link from another site to a page of yours is allowed, and nothing else: no picture, script or frame of yours in a page of theirs, also not of another
+  name under your domain. The table in [`HTTP.md`](HTTP.md#pages-of-other-sites) has each case, with old browsers. Ask it before every answer that is not for everybody, also to a `GET`: a page of another site can have its own name lead to this machine. **A server that
   others reach under a name has to give it**: `site.is_own_as(w, q, "shop.example")`, with commas between several and without ports; behind a proxy that is the name which the proxy sends.
 - `page.start` is given the text of the script that `site.page` wrote, or `""`, whatever ids the view has. A script of your own finds what `html.data(id, json)` holds with
   `document.querySelector("script#ID")`: an element of the view, or a heading in Markdown, can have the same id.

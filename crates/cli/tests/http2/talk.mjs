@@ -144,6 +144,22 @@ if (parts.includes("server")) {
         same(`${v}: asked as ${host} ${more}`, await curl(v, "-H", `host: ${host}:${s.port}`, ...more, `${url}/own`), own);
         same(`${v}: asked as ${host} ${more}, by a server with a name`, await curl(v, "-H", `host: ${host}:${s.port}`, ...more, `${url}/named`), named);
       }
+  // What a browser says of a page of another site, of one of another part of this site, and of a link that somebody follows.
+  const fetched = (site, mode, to) => ["-H", `sec-fetch-site: ${site}`, "-H", `sec-fetch-mode: ${mode}`, "-H", `sec-fetch-dest: ${to}`];
+  for (const [what, more, want] of [
+    ["a picture of this site", fetched("same-origin", "no-cors", "image"), "own"], ["an address that was typed", fetched("none", "navigate", "document"), "own"],
+    ["a picture in another site", fetched("cross-site", "no-cors", "image"), "another"], ["a picture in a part of this site", fetched("same-site", "no-cors", "image"), "another"],
+    ["a frame in another site", fetched("cross-site", "navigate", "iframe"), "another"], ["a link", fetched("cross-site", "navigate", "document"), "own"],
+    ["a link in a part of this site", fetched("same-site", "navigate", "document"), "own"], ["a form of another site", ["-d", "a=b", ...fetched("cross-site", "navigate", "document")], "another"],
+    ["a WebSocket of another site", fetched("cross-site", "websocket", "empty"), "another"], ["a WebSocket of this site", ["-H", `origin: ${url}`, ...fetched("same-origin", "websocket", "empty")], "own"],
+    ["a word that nobody knows", fetched("near", "no-cors", "image"), "another"], ["two words", ["-H", "sec-fetch-site: same-origin", ...fetched("cross-site", "no-cors", "image")], "another"],
+    ["a link that says another origin", ["-H", "origin: http://other.test", ...fetched("cross-site", "navigate", "document")], "another"],
+  ]) for (const v of versions("--http2-prior-knowledge")) same(`${v}: ${what}`, await curl(v, ...more, `${url}/own`), want);
+  // Some proxies write the port of the scheme behind the name, and a browser never does.
+  for (const [host, from, want] of [
+    ["shop.test:443", "https://shop.test", "own"], ["shop.test:80", "http://shop.test", "own"], ["shop.test", "https://shop.test:443", "own"], ["[::1]:443", "https://[::1]", "own"],
+    ["shop.test:80", "https://shop.test", "another"], ["shop.test:443", "http://shop.test", "another"], ["shop.test:4430", "https://shop.test", "another"], ["shop.test:443", "https://", "another"],
+  ]) for (const v of versions("--http2-prior-knowledge")) same(`${v}: ${from} at ${host}`, await curl(v, "-H", `host: ${host}`, "-H", `origin: ${from}`, `${url}/named`), want);
   const nowhere = windows ? "NUL" : "/dev/null";
   if (curlHasTwo) same("curl: two on one connection", await curl("--http2-prior-knowledge", "-w", "%{http_version} %{num_connects};", "-o", nowhere, `${url}/a`, "-o", nowhere, `${url}/b`), "2 1;2 0;");
   fs.writeFileSync(`${dir}/big`, bytes(2000000));
