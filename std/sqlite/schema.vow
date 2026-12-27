@@ -763,32 +763,6 @@ proc sqlite.refused_name(ref s: sqlite.Schema, ref name: Str) -> Str {
 // The most columns that a table or an index can have.
 fn sqlite.most_columns() -> i64 { 2000 }
 
-// Whether what stands in brackets behind the name of a type is one number or two, as in `decimal(10, -2)`. The C library reads nothing
-// else, and then not one table of the file.
-proc sqlite.is_type(ref kind: Str) -> Bool {
-  match text.find_byte(kind, '(', 0) {
-    none => true,
-    some(open) => {
-      let inside = text.slice(kind, open + 1, Str.len(kind) - 1);
-      let parts = text.to_vec(text.split(inside, ","));
-      Str.drop(inside);
-      let good = for x in parts with good: Bool = vec.len(parts) < 3 {
-        let w = text.trim(x);
-        let sign = text.byte_at(w, 0) == '+' || text.byte_at(w, 0) == '-';
-        let i = if sign { text.skip(w, 1, false) } else { 0 };
-        let digits = text.slice(w, i, Str.len(w));
-        let m = sqlite.scan_number(digits);
-        let is = m.all && m.from < m.to && text.is_digit(text.byte_at(digits, 0));
-        Str.drop(digits);
-        Str.drop(w);
-        good && is
-      };
-      vec.free_all(parts, Str.drop);
-      good
-    },
-  }
-}
-
 // What is wrong with a new table, or "".
 proc sqlite.wrong_table(ref x: sqlite.Rel, ref t: sqlite.Table) -> Str {
   let twice = loop (i: i64 = 0) -> i64 where 0 <= i {
@@ -818,8 +792,8 @@ proc sqlite.wrong_table(ref x: sqlite.Rel, ref t: sqlite.Table) -> Str {
       || vec.len(f.to) != 0 && vec.len(f.to) != vec.len(f.columns),
   );
   let untyped = loop (i: i64 = 0) -> i64 where 0 <= i {
-    if i < vec.len(x.kinds) {
-      if sqlite.is_type(x.kinds[i]) { continue(i + 1) } else { break(i) }
+    if i < vec.len(t.columns) {
+      if t.columns[i].odd { break(i) } else { continue(i + 1) }
     } else {
       break(-1)
     }
@@ -829,8 +803,8 @@ proc sqlite.wrong_table(ref x: sqlite.Rel, ref t: sqlite.Table) -> Str {
     fn(b, ref k) => b
       || vec.fold(k.terms, false, fn(b, ref y) => b || sqlite.term_column(y.e, x.columns) < 0),
   );
-  if untyped in 0..vec.len(x.kinds) {
-    $"`{x.kinds[untyped]}` is no type: numbers stand in its brackets"
+  if untyped in 0..vec.len(t.columns) {
+    $"`{t.columns[untyped].kind}` is no type: numbers stand in its brackets"
   } else if sqlite.most_columns() < vec.len(x.columns) {
     $"a table has at most {sqlite.most_columns()} columns"
   } else if odd_key {
