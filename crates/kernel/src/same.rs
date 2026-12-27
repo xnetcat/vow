@@ -75,12 +75,15 @@ impl Same {
     }
 }
 
+/// The address of a value, and the length of the context where that counts.
+type Place = (usize, Option<usize>);
+
 #[derive(Default)]
 pub(crate) struct Table {
     all: HashMap<Key, Rc<Same>, Fast>,
     terms: HashMap<usize, Rc<Same>, Fast>,
-    /// By the address of a value, which is held here, and the length of the context.
-    values: HashMap<(usize, Option<usize>), (V, Rc<Same>), Fast>,
+    /// With each value, so that no other gets its address.
+    values: HashMap<Place, (V, Rc<Same>), Fast>,
 }
 
 /// Which addresses `Table::terms` may have, by a few of their bits: most terms that are evaluated are not in it.

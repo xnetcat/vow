@@ -20,20 +20,23 @@ use crate::machine::{Ctx, R};
 /// The variables in one type. One with more of them is checked each time.
 const MOST_VARIABLES: usize = 8;
 
+/// What a variable is: its type and how it is bound.
+type Bound = (TermRef, Mult);
+
 struct Known {
     /// Holds the address.
     _term: TermRef,
     /// The indices of its variables, ascending.
     vars: Vec<u32>,
     /// What it is under which types of these.
-    found: Vec<(Mode, Vec<(TermRef, Mult)>, TermRef)>,
+    found: Vec<(Mode, Vec<Bound>, TermRef)>,
 }
 
 #[derive(Default)]
 pub(crate) struct Types(HashMap<*const Term, Known, Fast>);
 
 /// The type of the variable `idx` and how it is bound, if the type has no variables itself and the variable no value.
-fn plain(c: &Checker, ctx: &Ctx, idx: u32) -> R<Option<(TermRef, Mult)>> {
+fn plain(c: &Checker, ctx: &Ctx, idx: u32) -> R<Option<Bound>> {
     let Some(e) = ctx.get(idx) else { return Ok(None) };
     Ok((e.def.is_none() && c.m.fv(&e.ty)? == 0).then(|| (e.ty.clone(), e.mult)))
 }
@@ -63,7 +66,7 @@ impl Checker<'_> {
             let Some(v) = plain(self, ctx, *idx)? else { return Ok(None) };
             here.push(v);
         }
-        let same = |of: &[(TermRef, Mult)]| of.iter().zip(&here).all(|((a, m), (b, n))| Rc::ptr_eq(a, b) && m == n);
+        let same = |of: &[Bound]| of.iter().zip(&here).all(|((a, m), (b, n))| Rc::ptr_eq(a, b) && m == n);
         Ok(k.found.iter().find(|(m, of, _)| *m == mode && same(of)).map(|(_, _, ty)| ty.clone()))
     }
 
