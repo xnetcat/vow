@@ -610,3 +610,75 @@ fn a_zero_in_a_name_is_refused() {
     }
     is_whole(&dir, "a.db", "names with a zero");
 }
+
+// ----- reindex --------------------------------------------------------------------------
+
+/// Writes `to` over place number `n` of `from` in the file, as another program or a fault might.
+fn spoil(dir: &Dir, file: &str, from: &str, n: usize, to: &str) {
+    let mut bytes = std::fs::read(dir.path(file)).expect("read");
+    let places: Vec<usize> = (0..bytes.len() - from.len()).filter(|&i| bytes[i..].starts_with(from.as_bytes())).collect();
+    assert!(n < places.len(), "{from} stands at {places:?}");
+    bytes[places[n]..places[n] + to.len()].copy_from_slice(to.as_bytes());
+    std::fs::write(dir.path(file), bytes).expect("write");
+}
+
+/// `reindex` fills indexes again from the rows: all, those of a table, one, or those with a collation. Nothing else changes.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn reindex_fills_an_index_again() {
+    let dir = Dir::new("reindex");
+    let made = "create table t(a unique, b); create index i on t(b collate nocase) where b > ''; create table u(a);
+                insert into t values ('first', 'second'), ('third', 'fourth'); insert into u values ('fifth');
+                with recursive c(n) as (select 1 union all select n + 1 from c where n < 3000) insert into u select n from c;
+                create index j on u(a desc);";
+    // The name that is given, and the indexes that it means: of `t.a`, `t.b` and `u.a`.
+    for (name, repaired) in [
+        ("", [true, true, true]),
+        ("t", [true, true, false]),
+        ("main.\"T\"", [true, true, false]),
+        ("I", [false, true, false]),
+        ("sqlite_autoindex_t_1", [true, false, false]),
+        ("nocase", [false, true, false]),
+        ("binary", [true, false, true]),
+        ("rtrim", [false, false, false]),
+        ("u", [false, false, true]),
+        ("sqlite_schema", [false, false, false]),
+    ] {
+        let _ = std::fs::remove_file(dir.path("a.db"));
+        assert_eq!(shell(&dir, "a.db", made), "");
+        let words = ["first", "second", "fifth"];
+        for (word, wrong) in words.iter().zip(["fir5t", "sec0nd", "f1fth"]) {
+            // The row of a table stands before the entries of its indexes, which came later into the file.
+            spoil(&dir, "a.db", word, 1, wrong);
+        }
+        assert_ne!(shell(&dir, "a.db", "pragma integrity_check;"), "ok\n", "{name}");
+        let of = "select count(*) from t where a = 'first'; select count(*) from t where b = 'second' collate nocase and b > '';
+                  select count(*) from u where a = 'fifth';";
+        assert_eq!(shell(&dir, "a.db", of), "0\n0\n0\n", "{name}: before");
+        let want = repaired.map(|r| if r { "1\n" } else { "0\n" }).concat();
+        assert_eq!(shell(&dir, "a.db", &format!("reindex {name};{of}")), want, "{name}");
+        if repaired.iter().all(|r| *r) {
+            is_whole(&dir, "a.db", "reindex");
+            assert_eq!(shell(&dir, "a.db", "begin; reindex; delete from u; rollback; select count(*) from u;"), "3001\n");
+            is_whole(&dir, "a.db", "reindex that is taken back");
+        }
+    }
+    for name in ["nobody", "main.nocase"] {
+        let wrong = shell(&dir, "a.db", &format!("reindex {name};"));
+        assert!(wrong.contains("there is no table, index or collation `"), "{name}: {wrong}");
+    }
+}
+
+/// Two rows that are the same for a unique index are an error, and the file is as it was.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn reindex_finds_two_rows_with_one_key() {
+    let dir = Dir::new("reindex-unique");
+    let made = "create table t(a unique, b); create index i on t(b); insert into t values ('first', 1), ('other', 2);";
+    assert_eq!(shell(&dir, "a.db", made), "");
+    spoil(&dir, "a.db", "other", 0, "first");
+    let before = std::fs::read(dir.path("a.db")).expect("read");
+    let got = shell(&dir, "a.db", "reindex;");
+    assert!(got.contains("unique: two rows of `t` have the same values"), "{got}");
+    assert!(before == std::fs::read(dir.path("a.db")).expect("read"), "the file changed");
+}

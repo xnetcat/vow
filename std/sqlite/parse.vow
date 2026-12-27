@@ -164,6 +164,8 @@ type sqlite.Statement : Own {
   rename_column(table: Str, column: Str, to: Str),
   add_column(table: Str, column: sqlite.Table, text: Str),
   drop_column(table: Str, column: Str),
+  // A collation, a table or an index, or "" for every index. `far`: with `main.` before it, which no collation has.
+  reindex(name: Str, far: Bool),
   begin(write: Bool),
   commit,
   rollback(to: Str),
@@ -2253,6 +2255,12 @@ proc sqlite.other_statement(ref s: Str, p: sqlite.Parser) -> sqlite.Parsed {
     sqlite.Parsed.parsed(p, sqlite.Statement.release(name))
   } else if sqlite.at(s, p, "pragma") {
     sqlite.pragma(s, sqlite.skip(p, 1))
+  } else if sqlite.at(s, p, "reindex") {
+    let p = sqlite.skip(p, 1);
+    let all = sqlite.peek_token(p, 0).kind == 0 || sqlite.at(s, p, ";");
+    let far = sqlite.sees(s, p, 1, ".");
+    let named(p, name) = if all { sqlite.Named.named(p, "") } else { sqlite.table_name(s, p) };
+    sqlite.Parsed.parsed(p, sqlite.Statement.reindex(name, far))
   } else {
     let what = sqlite.token_text(s, sqlite.peek_token(p, 0));
     let why = $"a statement does not begin with `{what}`, or it is one that is not supported";

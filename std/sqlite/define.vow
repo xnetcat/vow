@@ -3,6 +3,7 @@
 // Each changes the rows of the first tree, and the schema is read again afterwards. `alter` then looks at what it made: a
 // text that means something else now, or that nobody can read, is an error, and nothing has happened.
 
+import "std/option.vow";
 import "std/sort.vow";
 import "std/sqlite/edit.vow";
 
@@ -409,6 +410,68 @@ proc sqlite.drop_named(
     sqlite.drop_schema_rows(w.db, kind, name)
   }
   Str.drop(is)
+}
+
+// ----- reindex -----
+
+fn sqlite.uses(ref v: vec.Vec(sqlite.Order), c: sqlite.Collation, i: i64) -> Bool
+  where 0 <= i decreases vec.len(v) - i {
+  i < vec.len(v) && (v[i].collation == c || sqlite.uses(v, c, i + 1))
+}
+
+// Whether `reindex name` is about the index `x` of the table `rel`. A collation goes before a table, and a table before an index.
+fn sqlite.is_meant(
+  ref x: sqlite.Index, ref rel: Str, ref name: Str, by: option.Option(sqlite.Collation), whole: Bool
+) -> Bool {
+  match by {
+    some(c) => sqlite.uses(x.orders, c, 0),
+    none => name == "" || text.same_ignoring_case(if whole { rel } else { x.name }, name),
+  }
+}
+
+// Empties the indexes that `name` means and fills them again from their rows. Their first pages stay where they are, so the schema does,
+// too.
+proc sqlite.fill_again(ref w: sqlite.Work, ref s: sqlite.Schema, ref name: Str, far: Bool) {
+  let low = sqlite.lower(name);
+  let by: option.Option(sqlite.Collation) = if far {
+    option.Option.none()
+  } else if low == "nocase" {
+    option.Option.some(sqlite.Collation.nocase)
+  } else if low == "rtrim" {
+    option.Option.some(sqlite.Collation.rtrim)
+  } else if low == "binary" {
+    option.Option.some(sqlite.Collation.binary)
+  } else {
+    option.Option.none()
+  };
+  Str.drop(low);
+  let whole = 0 <= sqlite.rel_named(s, name);
+  let is = sqlite.kind_named(s, name);
+  let known = name == "" || is != "" || option.is_some(by);
+  Str.drop(is);
+  if !known {
+    let there = sqlite.has_index(w, name);
+    sqlite.wrong(
+      w,
+      if there {
+        $"the index `{name}` cannot be read; `drop index` takes it away"
+      } else {
+        $"there is no table, index or collation `{name}`"
+      },
+    )
+  }
+  for k in 0..vec.len(s.rels) {
+    // An index that cannot be read is not among those of its table, which cannot be changed then.
+    let asked = name == "" || whole && text.same_ignoring_case(s.rels[k].name, name);
+    if asked && 1 < s.rels[k].root && sqlite.is_wrong(w, sqlite.unchangeable(s, s.rels[k].name)) {}
+    for i in 0..vec.len(s.rels[k].indexes) {
+      let meant = sqlite.is_meant(s.rels[k].indexes[i], s.rels[k].name, name, by, whole);
+      if meant && sqlite.fine(w.db) && !sqlite.is_wrong(w, sqlite.unchangeable(s, s.rels[k].name)) {
+        sqlite.clear_tree(w.db, s.rels[k].indexes[i].root, false, 0);
+        sqlite.fill_index(w, s.rels[k], s.rels[k].indexes[i], s.rels[k].indexes[i].name)
+      }
+    }
+  }
 }
 
 // ----- alter -----
@@ -874,6 +937,7 @@ proc sqlite.define(
     rename_column(table, column, to) => sqlite.rename_column_of(w, s, table, column, to),
     add_column(table, column, words) => sqlite.add_column_to(w, s, table, column, words, foreign),
     drop_column(table, column) => sqlite.drop_column_of(w, s, table, column),
+    reindex(name, far) => sqlite.fill_again(w, s, name, far),
     _ => sqlite.wrong(w, "this statement does not change the schema"),
   }
 }
