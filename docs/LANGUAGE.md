@@ -2568,7 +2568,8 @@ and compares it with the terms that were checked: parameters, conditions, result
 operations of a service, the law of an `axiom`, and the type and the value of a constant, which proofs know (3.7). `E4109` is a difference, `E4110` a declaration that is only in
 the file or only among the checked ones. The text that `derive` writes is compared, too. The bodies of functions are not. A
 statement with a form that this parser does not know is no error; `vow check` lists it as `not compared with its
-file`.
+file`. The length of a statement does not matter: this parser stops at 20,000 operators, calls and `else` that nest in each other, and the first one refuses less than that
+as nested too deeply (`E0103`).
 
 A parameter whose type is computed, as `f: Op(true)` with a type function `Op`, was checked with the function type
 that comes out (5.5). For it the second checker computes the type from the text, and the two have to be equal by definition
