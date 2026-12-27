@@ -177,8 +177,29 @@ def floods():
     return out
 
 
+def took_on_windows(program, op, a, b):
+    """[`took`], where there is neither `ulimit` nor `resource`: the system knows the time of a process until its handle is closed."""
+    import ctypes
+    from ctypes import wintypes
+    run = subprocess.Popen([os.path.abspath(program)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        said, _ = run.communicate(f"{op} {a.hex() or '-'} {b.hex() or '-'}\n".encode(), timeout=60)
+    except subprocess.TimeoutExpired:
+        run.kill()
+        run.communicate()
+        return 60, False, b"no end"
+    born, gone, kernel, user = (wintypes.FILETIME() for _ in range(4))
+    if not ctypes.windll.kernel32.GetProcessTimes(wintypes.HANDLE(int(run._handle)), *map(ctypes.byref, (born, gone, kernel, user))):
+        raise ctypes.WinError()
+    seconds = sum((t.dwHighDateTime << 32) + t.dwLowDateTime for t in (kernel, user)) / 1e7
+    good = run.returncode == 0
+    return seconds, good, bytes.fromhex(said.decode()) if good else said
+
+
 def took(program, op, a, b, memory):
-    """Seconds of the processor, and the answer or what was said instead of one. `memory`: the kB that it may have; Linux counts, macOS does not."""
+    """Seconds of the processor, and the answer or what was said instead of one. `memory`: the kB that it may have; only Linux counts them."""
+    if sys.platform == "win32":
+        return took_on_windows(program, op, a, b)
     import resource
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     run = subprocess.run(["sh", "-c", f'ulimit -t 20; ulimit -d {memory}; exec "$0"', os.path.abspath(program)],
