@@ -739,3 +739,30 @@ fn values_out_of_json() {
         assert_eq!(shell(&Dir::new("json"), "", text), format!("Error: wrong: {why}\n"), "{}", &text[..text.len().min(60)]);
     }
 }
+
+/// A cursor has a copy of the page it is at, and looks at the pages above again when it comes back to them. A walk over an index of several
+/// levels, in which some entries go over their page, is the same as a sorted list without the index, in both directions.
+#[test]
+fn a_walk_over_an_index_is_a_sorted_list() {
+    let dir = Dir::new("walk");
+    let rows = "with recursive c(n) as (select 1 union all select n + 1 from c where n < 4000)
+        insert into t select n, case when n % 40 = 0 then printf('%0900d', n) when n % 7 = 0 then null else n * 7919 % 1000 end from c;";
+    assert_eq!(shell(&dir, "a.db", &format!("create table t(id integer primary key, a); create index i on t(a); {rows}")), "");
+    for sign in ["", " desc"] {
+        for rule in ["a >= 0", "a between 100 and 900", "a > 990", "a is null", "a > '0'", "a = 500", "a < 0"] {
+            let list = |a: &str| {
+                let from = format!("select id, a from t where {} order by {a}{sign}, id{sign}", rule.replacen('a', a, 1));
+                shell(&dir, "a.db", &format!("select id, length(a) from ({from});"))
+            };
+            assert_eq!(list("a"), list("+a"), "{rule}{sign}");
+        }
+    }
+    // The same after half of the rows are gone, and the entries above the leaves with them.
+    let gone = "delete from t where id % 2 = 0; delete from t where a between 300 and 700;";
+    assert_eq!(shell(&dir, "a.db", &format!("{gone} select count(*) from t where a >= 0;")), "1029\n");
+    assert_eq!(
+        shell(&dir, "a.db", "select count(*) from t; select count(*), count(a) from (select a from t order by a desc);"),
+        "1315\n1315|1029\n"
+    );
+    is_whole(&dir, "a.db", "half of the rows are gone");
+}

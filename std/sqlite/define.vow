@@ -163,9 +163,9 @@ fn sqlite.same_start(
 }
 
 // Whether the cursor is behind the last entry of the whole tree.
-fn sqlite.at_end(ref c: sqlite.Cursor, i: i64) -> Bool where 0 <= i decreases vec.len(c.at) - i {
-  if i < vec.len(c.at) && i < vec.len(c.pages) {
-    c.at[i] == sqlite.cells(c.pages[i], sqlite.top_of(c.pages[i])) && sqlite.at_end(c, i + 1)
+fn sqlite.at_end(ref c: sqlite.Cursor, i: i64) -> Bool where 0 <= i decreases vec.len(c.path) - i {
+  if i < vec.len(c.path) - 2 {
+    c.path[i + 1] == c.path[i + 2] && sqlite.at_end(c, i + 3)
   } else {
     true
   }
@@ -179,12 +179,12 @@ proc sqlite.put_run(
 ) -> i64 {
   if i in 0..vec.len(v) {
     let c = sqlite.path_to_entry(db, x.root, v[i], x.orders, true);
-    let last = vec.len(c.pages) - 1;
+    let last = sqlite.depth(c) - 1;
     if 0 <= last && sqlite.at_end(c, 0) {
-      let path = sqlite.path_of(c, x.root);
+      let path = sqlite.path_of(c);
       let page = sqlite.path_at(path, 2 * last);
       vec.drop(path);
-      let start = Str.clone(c.pages[last]);
+      let start = Str.clone(c.page);
       sqlite.drop_cursor(c);
       loop (s: Str = start, k: i64 = i) -> i64 where 0 <= k {
         let same = x.unique && i < k && k < vec.len(v)
