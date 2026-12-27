@@ -94,8 +94,17 @@ declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`
 
 The lenses **Run**, **Run test** and **Run benchmark** of an editor start `vow run`, `vow test` and `vow bench` when you click them. `vow add` and `vow fetch` start `git`, which runs nothing of what it fetches.
 
-For all of them a project is only text. They read what is in its directory, what its `vow.pkg` names as a path, and what an import names with `..`; a link that leads to anything else is an error, and `vow mcp` reads nothing outside of
-its directory. Control characters in names, sources and the output of tests are printed as signs such as `␛`, so that a project cannot give commands to your terminal.
+For all of them a project is only text. They read the file that you name, what is in the directory of the project, what its `vow.pkg` names as a path, and what an import names with `..`:
+
+- **A link in the place of a source file**, also of the one that you name, is followed only to a file whose name ends in `.vow`. That file can be anywhere, since many
+  tools lay out sources as links; so its lines can be in a message. A link to any other file, to a pipe or to a device is an error.
+- **A link in the place of a `vow.pkg` or a `vow.lock`** is followed only inside of the directory of its package.
+- **`vow fmt` and `vow lint --fix` do not write through a link that leads out of the project**: out of the package that the file is in by its path, and of each package around that one. Without a
+  package it is the directory of the file. Name the file itself to change it.
+- **Without `-o` nothing is written to a place that is a link**: `vow doc`, `vow build` and `vow profile` ask for `-o` then.
+- **`vow mcp` reads nothing outside of its directory**, wherever a link leads.
+
+Control characters in names, sources and the output of tests are printed as signs such as `␛`, so that a project cannot give commands to your terminal.
 
 ## What a check does not say
 

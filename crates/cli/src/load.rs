@@ -717,8 +717,8 @@ impl Loader<'_> {
             From::Disk(package) => package,
         };
         // The name in the import ends so already: only a link gets here. It can lead to any file, whose lines a diagnostic would show.
-        if canon.extension().is_none_or(|e| e != "vow") {
-            let msg = format!("cannot read imported file `{display}`: it is a link to a file whose name does not end in `.vow`");
+        if !disk::is_source(&canon) {
+            let msg = format!("cannot read imported file `{display}`: {}", disk::NO_SOURCE);
             self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));
             return None;
         }

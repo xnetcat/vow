@@ -541,7 +541,7 @@ transitively (`E1015` otherwise, with a note naming the file to import). Each fi
 however often it is imported; it is identified by its canonical path (symbolic links and `..`
 resolved). An import cycle, an unreadable file and a path that is not a `.vow` file are `E4xxx`
 errors. An absolute path is `E4004`. A relative path may use `..` and may leave the root file's
-directory. A link in the place of a file may lead only to a file whose name ends in `.vow`, too. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
+directory. A link in the place of a file, also of the root, may lead only to a file whose name ends in `.vow`, too. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
 The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
 ### 4.2 The standard library
@@ -618,8 +618,9 @@ length, content (numbers are 8 bytes, little endian).
 `vow fetch` runs the system `git` without a shell, into a bare repository that is never checked
 out (no hooks, filters or line-ending conversion). A git package's repository root is the
 package; its dependencies must be git packages, and one fetched from a remote may not depend on
-a `file:` address. What one fetch brings is limited to 1 GiB on the disk and half an hour, on Linux also to 4 GiB of memory for
-each process of `git`; a package has at most 20,000 files and 64 MiB (`E4029`). Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
+a `file:` address. What one fetch brings is limited to 1 GiB on the disk and half an hour, for
+each process of `git` to 256 MiB of memory for one object, and on Linux and Windows to 4 GiB for all; a server that sends nothing for three minutes is given up. A package has at most 20,000 files and 64 MiB (`E4029`),
+and no two paths that differ only in their capitals, which are one on Windows and macOS. Git's own configuration (credential helpers, proxies, `insteadOf`) applies.
 
 ### 4.4 What a program reaches
 

@@ -154,6 +154,156 @@ fn a_command_shows_nothing_that_a_link_of_the_project_leads_to() {
     }
 }
 
+/// The file that the command line names can be a link of the project like any other.
+#[test]
+fn a_command_does_not_look_at_what_its_file_only_points_to() {
+    let p = Project::new("strange-named");
+    let valid = format!("fn {SECRET}() -> i64 {{ 1 }}\nproc   main() {{ 1; print({SECRET}()); }}\n");
+    p.put("away/env", &valid);
+    p.link("../away/token", "in/text.vow");
+    p.link("../away/env", "in/valid.vow");
+    p.link("valid.vow", "in/link.vow");
+    p.link("../away", "in/dir");
+    p.link("../../away/env", "in/deep/env.vow");
+    p.link("/dev/stdin", "in/stdin.vow");
+    let commands: [&[&str]; 19] = [
+        &["check"],
+        &["check", "--json"],
+        &["check", "--no-cache"],
+        &["build"],
+        &["run"],
+        &["test"],
+        &["bench"],
+        &["doc"],
+        &["doc", "--check"],
+        &["lint"],
+        &["lint", "--fix"],
+        &["fmt"],
+        &["fmt", "--check"],
+        &["fmt", "--light"],
+        &["expand"],
+        &["effects"],
+        &["query", "--symbols"],
+        &["query", "--at", "1:4"],
+        &["profile"],
+    ];
+    for command in commands {
+        for file in ["text.vow", "valid.vow", "link.vow", "deep/env.vow", "stdin.vow"] {
+            let (name, options) = command.split_first().expect("a command");
+            let o = p.vow("in", &[&[*name, file][..], options].concat());
+            let says = format!("{}{}", o.stdout, o.stderr);
+            assert!(!says.contains("sk_live"), "{command:?} {file}: {says}");
+            let elsewhere = *name == "profile" && says.contains("runs on Linux on x86-64 only");
+            let why = "it is a link to a file whose name does not end in `.vow`";
+            // `vow test` looks first whether it is a file.
+            let no_file = *name == "test" && file == "stdin.vow" && says.contains("cannot be read");
+            assert!(o.status != Some(0) && (says.contains(why) || elsewhere || no_file), "{command:?} {file}: {says}");
+        }
+    }
+    assert_eq!(std::fs::read_to_string(p.path("away/env")).expect("read"), valid);
+    // What the user names is read, whatever its name: a file, and what a shell opens.
+    p.put("in/notes", MAIN);
+    let script = r#""$0" check notes && "$0" check /dev/stdin < notes && cat notes | "$0" check /dev/stdin"#;
+    let mut c = Command::new("sh");
+    c.args(["-c", script, vow_bin()]).current_dir(p.path("in")).env("VOW_CACHE_DIR", p.path("cache"));
+    let o = run_cmd(&mut c, Duration::from_secs(120));
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+}
+
+/// A link to a source file elsewhere is read. A command that changes files leaves it as it is, and says where it leads.
+#[test]
+fn a_file_outside_of_the_project_is_not_rewritten() {
+    const UGLY: &str = "proc   main() { 1; print(2); }\n";
+    let p = Project::new("strange-rewrite");
+    for f in ["away/a.vow", "victim/a.vow", "bare/a.vow", "app/real/a.vow", "plain/real.vow"] {
+        p.put(f, UGLY);
+    }
+    for f in ["app/vow.pkg", "victim/vow.pkg"] {
+        p.put(f, PKG);
+    }
+    p.link("../away/a.vow", "app/file.vow");
+    p.link("../away", "app/dir");
+    // A package that is reached through a link of another one, and is not in it.
+    p.link("../victim", "app/victim");
+    p.link("real/a.vow", "app/own.vow");
+    p.link("real", "app/own");
+    p.link("../away/a.vow", "plain/file.vow");
+    p.link("../bare", "plain/dir");
+    p.link("real.vow", "plain/own.vow");
+    p.link("app", "to_app");
+    let text = |f: &str| std::fs::read_to_string(p.path(f)).expect("read");
+    let whole = |f: &str| p.path(f).to_string_lossy().into_owned();
+    let elsewhere = [
+        ("app", "file.vow".to_string(), "away/a.vow"),
+        ("app", "dir/a.vow".into(), "away/a.vow"),
+        ("app", "victim/a.vow".into(), "victim/a.vow"),
+        ("app/real", "../file.vow".into(), "away/a.vow"),
+        ("", "app/file.vow".into(), "away/a.vow"),
+        ("", whole("app/victim/a.vow"), "victim/a.vow"),
+        ("", "to_app/file.vow".into(), "away/a.vow"),
+        ("plain", "file.vow".into(), "away/a.vow"),
+        ("plain", "dir/a.vow".into(), "bare/a.vow"),
+        ("", whole("plain/file.vow"), "away/a.vow"),
+        ("", "plain/file.vow".into(), "away/a.vow"),
+    ];
+    for command in [&["fmt"][..], &["fmt", "--light"], &["lint", "--fix"]] {
+        for (dir, file, leads) in &elsewhere {
+            let o = p.vow(dir, &[command, &[file]].concat());
+            assert_eq!(o.status, Some(2), "{command:?} {file} in {dir}: {}{}", o.stdout, o.stderr);
+            assert!(o.stderr.contains(&format!("it leads to {}, which is not in ", whole(leads))), "{command:?} {file}: {}", o.stderr);
+            assert_eq!(text(leads), UGLY, "{command:?} {file} in {dir}");
+        }
+        let own = [
+            ("app", "own.vow".to_string(), "app/real/a.vow"),
+            ("app", "own/a.vow".into(), "app/real/a.vow"),
+            ("", "to_app/own.vow".into(), "app/real/a.vow"),
+            ("plain", "own.vow".into(), "plain/real.vow"),
+            ("app", "../away/a.vow".into(), "away/a.vow"),
+            ("app", whole("victim/a.vow"), "victim/a.vow"),
+        ];
+        for (dir, file, leads) in own {
+            let o = p.vow(dir, &[command, &[&file]].concat());
+            assert!(o.status != Some(2) && text(leads) != UGLY, "{command:?} {file} in {dir}: {}{}", o.stdout, o.stderr);
+            p.put(leads, UGLY);
+        }
+        assert!(p.path("app/own.vow").symlink_metadata().expect("there").is_symlink());
+    }
+    let o = p.vow("app", &["check", "file.vow"]);
+    assert_eq!(o.status, Some(0), "it is read: {}", o.stderr);
+}
+
+/// Without `-o` nothing goes through a link, which the project can have.
+#[test]
+fn what_nobody_named_is_not_written_through_a_link() {
+    let p = Project::new("strange-out");
+    p.put("in/a.vow", "// One.\nfn one() -> i64 { 1 }\n\nproc main() { print(one()); }\n");
+    assert_eq!(p.vow("in", &["new", "--page", "shop"]).status, Some(0));
+    std::fs::create_dir(p.path("empty")).expect("mkdir");
+    let mut cases = vec![
+        ("doc", &["doc", "a.vow"][..]),
+        ("doc", &["doc", "a.vow", "--markdown"]),
+        ("shop/main-web", &["build", "shop/main.vow", "--target", "web"]),
+        ("a", &["build", "a.vow", "--target", "linux-x86_64"]),
+        ("a.wasm", &["build", "a.vow", "--target", "wasm"]),
+    ];
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        cases.push(("a.profile.html", &["profile", "a.vow"]));
+    }
+    for (name, command) in cases {
+        for to in ["empty", "empty/new"] {
+            p.link(s(&p.path(to)), &format!("in/{name}"));
+            let o = p.vow("in", command);
+            assert_eq!(o.status, Some(2), "{command:?}: {}{}", o.stdout, o.stderr);
+            assert!(o.stderr.contains(&format!("{name} is a link; choose where to write with -o")), "{command:?}: {}", o.stderr);
+            assert_eq!(std::fs::read_dir(p.path("empty")).expect("read").count(), 0, "{command:?}");
+            std::fs::remove_file(p.path(&format!("in/{name}"))).expect("rm");
+        }
+    }
+    p.link("../empty", "in/doc");
+    let o = p.vow("in", &["doc", "a.vow", "-o", "doc"]);
+    assert!(o.status == Some(0) && p.path("empty/index.html").exists(), "{}", o.stderr);
+}
+
 /// A link that stays in the project, or leads to a source file of somebody else's, means what it meant.
 #[test]
 fn links_to_source_files_go_on_working() {

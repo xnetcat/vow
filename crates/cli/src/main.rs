@@ -11,7 +11,7 @@ use vow_cli::again::{Again, Ran};
 use vow_cli::commands::{guide, help, remote};
 use vow_cli::effects::Effects;
 use vow_cli::ends;
-use vow_cli::files::{same_file, write_file};
+use vow_cli::files::{own_place, same_file, write_file};
 use vow_cli::json::Json;
 use vow_cli::order;
 use vow_cli::stack::Report;
@@ -811,6 +811,12 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
         show(ran);
         return ExitCode::from(if args.cmd == Cmd::Run { RUN_NOT_BUILT } else { 1 });
     }
+    if let (Cmd::Build, Some(target), None) = (args.cmd, args.target, &args.out) {
+        if let Err(why) = own_place(&output_path(args, target)) {
+            complain!("vow: {why}");
+            return ExitCode::from(2);
+        }
+    }
     match (args.cmd, args.target) {
         (Cmd::Check, _) => show(ran),
         (Cmd::Run, _) => return start(args, ran),
@@ -860,7 +866,7 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
         }
         let second = |text: &[u8]| String::from_utf8_lossy(text).lines().nth(1).map(str::to_string);
         let ours = |old: &[u8]| second(old) == second(text);
-        if path.symlink_metadata().is_ok() && !std::fs::read(&path).is_ok_and(|old| ours(&old)) {
+        if path.symlink_metadata().is_ok_and(|m| !m.is_file() || !std::fs::read(&path).is_ok_and(|old| ours(&old))) {
             complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());
             return ExitCode::from(2);
         }
@@ -894,7 +900,7 @@ fn write_library(args: &Args, ran: &Ran, (kind, bytes): (library::Kind, &[u8]), 
         return ExitCode::from(2);
     }
     let ours = |old: &[u8]| old.starts_with(library::MARK.as_bytes());
-    if header.symlink_metadata().is_ok() && !std::fs::read(&header).is_ok_and(|old| ours(&old)) {
+    if header.symlink_metadata().is_ok_and(|m| !m.is_file() || !std::fs::read(&header).is_ok_and(|old| ours(&old))) {
         complain!("vow: {} is there already and is not from `vow build`; move it, or write the library elsewhere", header.display());
         return ExitCode::from(2);
     }
