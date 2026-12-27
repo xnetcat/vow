@@ -532,9 +532,26 @@ fn sqlite.megabyte() -> i64 { 1048576 }
 
 type sqlite.Out : Own { out(p: sqlite.Pager, s: Str, at: i64) }
 
+// Takes away what is in the journal of an earlier transaction, for good. A crash could leave the start of the new one with the rest of that one
+// behind it, whose pages would be put back.
+proc sqlite.empty_journal(p: sqlite.Pager) -> sqlite.Pager {
+  if sqlite.ok(p) {
+    match disk.size(p.d, p.m.journal) {
+      error(code) => sqlite.fail_io(p, code),
+      ok(0) => p,
+      ok(_) => {
+        let r = disk.resize(p.d, p.m.journal, 0);
+        sqlite.sync_file(sqlite.check(p, r), p.m.journal)
+      },
+    }
+  } else {
+    p
+  }
+}
+
 // Writes the old pages. The number of them comes last, after everything else is there for good.
 proc sqlite.write_journal(p: sqlite.Pager) -> sqlite.Pager {
-  let p = sqlite.open_journal(p, true);
+  let p = sqlite.empty_journal(sqlite.open_journal(p, true));
   let start = match random.seed() {
     ok(x) => i64.and(x, 4294967295),
     error(code) => 0,
@@ -601,11 +618,16 @@ proc sqlite.write_pages(p: sqlite.Pager) -> sqlite.Pager {
   p
 }
 
+// The transaction has happened as soon as its journal is gone, or empty. In its modes `truncate` and `persist` the C library keeps the journal open,
+// and then Windows does not remove it.
 proc sqlite.remove_journal(p: sqlite.Pager) -> sqlite.Pager {
   let p = sqlite.close_journal(p);
   if sqlite.ok(p) {
-    let r = disk.remove(p.d, "-journal");
-    sqlite.sync_names(sqlite.check(p, r))
+    match disk.remove_or_empty(p.d, "-journal") {
+      error(code) => sqlite.fail_io(p, code),
+      ok(0) => p,
+      ok(_) => sqlite.sync_names(p),
+    }
   } else {
     p
   }
@@ -737,15 +759,23 @@ proc sqlite.play_all(p: sqlite.Pager, end: i64) -> sqlite.Pager {
   sqlite.remove_journal(sqlite.sync_file(p, p.m.file))
 }
 
-// Undoes what a writer left half done. For somebody with the exclusive lock.
+// Undoes what a writer left half done. For somebody with the exclusive lock. A journal beside an empty file is from another one that had its
+// name, or from the first transaction.
 proc sqlite.undo(p: sqlite.Pager) -> sqlite.Pager {
   let p = sqlite.open_journal(p, false);
   match disk.size(p.d, p.m.journal) {
     error(code) => sqlite.fail_io(p, code),
-    ok(end) => match sqlite.is_over(p, end) {
-      error(code) => sqlite.fail_io(p, code),
-      ok(1) => sqlite.remove_journal(p),
-      ok(_) => sqlite.play_all(p, end),
+    ok(end) => {
+      let over = match disk.size(p.d, p.m.file) {
+        ok(0) => io.Value.ok(1),
+        ok(_) => sqlite.is_over(p, end),
+        error(code) => io.Value.error(code),
+      };
+      match over {
+        error(code) => sqlite.fail_io(p, code),
+        ok(1) => sqlite.remove_journal(p),
+        ok(_) => sqlite.play_all(p, end),
+      }
     },
   }
 }
@@ -1099,15 +1129,38 @@ fn sqlite.set_lock(p: sqlite.Pager, lock: i64) -> sqlite.Pager {
   p with { m = p.m with { lock = lock } }
 }
 
-// Whether somebody stopped in the middle: there is a journal, and nobody is writing.
+// Whether there is a journal with something to undo. One that is over can stay, empty or with zeros at its start: the modes `truncate` and `persist` of
+// the C library leave them. Zeros are also there until the whole journal is, and before that nobody touches the file.
+proc sqlite.has_journal(ref p: sqlite.Pager) -> io.Value {
+  match disk.first_byte(p.d, "-journal") {
+    ok(b) => io.Value.ok(if b == 0 { 0 } else { 1 }),
+    error(code) => if code == io.not_found() { io.Value.ok(0) } else { io.Value.error(code) },
+  }
+}
+
+// Whether somebody stopped in the middle: there is such a journal, and nobody is writing. For somebody who reads. Whoever begins to write after the
+// question is no danger: they read, too, so that the exclusive lock cannot be had.
 proc sqlite.is_hot(ref p: sqlite.Pager) -> io.Value {
   if disk.exists(p.d, "-journal") {
-    match disk.locked(p.d, p.m.file, sqlite.pending() + 1, 1) {
+    match disk.locked(p.d, p.m.file, fs.Lock.read, sqlite.pending() + 1, 1) {
       error(code) => io.Value.error(code),
-      ok(n) => io.Value.ok(1 - n),
+      ok(0) => sqlite.has_journal(p),
+      ok(_) => io.Value.ok(0),
     }
   } else {
     io.Value.ok(0)
+  }
+}
+
+proc sqlite.undo_if_any(p: sqlite.Pager) -> sqlite.Pager {
+  if sqlite.ok(p) {
+    match sqlite.has_journal(p) {
+      error(code) => sqlite.fail_io(p, code),
+      ok(0) => p,
+      ok(_) => sqlite.undo(p),
+    }
+  } else {
+    p
   }
 }
 
@@ -1145,7 +1198,7 @@ proc sqlite.no_index(p: sqlite.Pager) -> sqlite.Pager {
           ok => io.Done.ok,
           // A file that can only be read cannot be locked like this, but asked.
           error(code) => if code == io.bad_handle() {
-            match disk.locked(d, n, 128, 1) {
+            match disk.locked(d, n, fs.Lock.write, 128, 1) {
               ok(0) => io.Done.ok,
               ok(_) => io.Done.error(io.timed_out()),
               error(code) => io.Done.error(code),
@@ -1190,13 +1243,8 @@ proc sqlite.look(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
         error(code) => sqlite.fail_io(p, code),
         ok(0) => p,
         ok(_) => {
-          let p = sqlite.exclusive(p);
           // Somebody else may have done it before the lock was free.
-          let p = if sqlite.ok(p) && disk.exists(p.d, "-journal") {
-            sqlite.undo(sqlite.forget(p))
-          } else {
-            p
-          };
+          let p = sqlite.undo_if_any(sqlite.forget(sqlite.exclusive(p)));
           if sqlite.ok(p) {
             disk.lock(p.d, p.m.file, fs.Lock.read, sqlite.pending() + 2, 510);
             disk.lock(p.d, p.m.file, fs.Lock.none, sqlite.pending(), 1);
@@ -1429,7 +1477,7 @@ proc sqlite.failed(p: sqlite.Pager) -> sqlite.Pager {
   let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   let p = sqlite.Pager.pager(d, m, pages, dirty, frames, saves, vec.new(), vetted);
   let p = sqlite.close_journal(p);
-  let p = if disk.exists(p.d, "-journal") { sqlite.undo(p) } else { p };
+  let p = sqlite.undo_if_any(p);
   let pager(d, m, pages, dirty, frames, saves, none, vetted) = sqlite.forget(p);
   vec.free_all(none, sql.Error.free);
   sqlite.end(
@@ -1485,7 +1533,7 @@ proc sqlite.commit(p: sqlite.Pager) -> sqlite.Pager {
       } else {
         // The file was not touched.
         let p = sqlite.close_journal(p);
-        disk.remove(p.d, "-journal");
+        disk.remove_or_empty(p.d, "-journal");
         sqlite.undo_keeping(p)
       }
     }

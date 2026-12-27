@@ -2538,17 +2538,31 @@ fn tui.name_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str
 // A name with only letters, digits, `-` and `_`; other bytes are `%` and two digits.
 fn tui.file_name(ref s: Str) -> Str { tui.name_from("", s, 0) }
 
+// The variable `name` and `rest` behind it, if it is a path from the root on, else an empty text.
+proc tui.folder(ref name: Str, ref rest: Str) -> Str {
+  let p = fs.from_system(term.var(name));
+  if text.byte_at(p, 0) == '/' || (0 < fs.disk_end(p) && fs.has_disks()) {
+    Str.concat(p, rest)
+  } else {
+    Str.drop(p);
+    ""
+  }
+}
+
 // Where `ui.store` keeps a text: a file of its own for each key in the user's folder for such things.
 proc tui.file(ref name: Str, ref key: Str) -> Str {
-  let state = term.var("XDG_STATE_HOME");
-  let dir = if text.byte_at(state, 0) == '/' {
+  let state = tui.folder("XDG_STATE_HOME", "");
+  let dir = if Str.len(state) != 0 {
     state
   } else {
     Str.drop(state);
-    let home = term.var("HOME");
-    let dir = if text.byte_at(home, 0) == '/' { $"{home}/.local/state" } else { "" };
-    Str.drop(home);
-    dir
+    let home = tui.folder("HOME", "/.local/state");
+    if Str.len(home) == 0 && fs.has_disks() {
+      Str.drop(home);
+      tui.folder("LOCALAPPDATA", "")
+    } else {
+      home
+    }
   };
   if Str.len(name) == 0 || Str.len(dir) == 0 {
     Str.drop(dir);
