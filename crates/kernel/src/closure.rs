@@ -36,6 +36,9 @@ const MAX_NODES: usize = 600;
 const MAX_GIVEN: usize = 400;
 /// The nodes of one term.
 const MAX_TERM: usize = 20_000;
+/// The nodes of the terms of all nodes, in bytes of their keys: about 15 for each. In `f(f(f(x)))` the term of each call has those of
+/// the calls in it.
+const MAX_BYTES: usize = 4_000_000;
 /// Questions to the solver for one goal, and the work on each.
 const MAX_ASKED: usize = 96;
 const MAX_WORK: u64 = 8_000;
@@ -160,6 +163,10 @@ pub(crate) struct Closure<'c, 'g> {
     heads: HashMap<Vec<u8>, Option<V>, Fast>,
     pub nodes: Vec<Node>,
     ids: HashMap<Vec<u8>, usize, Fast>,
+    /// How many nodes are being added now, one for a part of the other.
+    around: usize,
+    /// The length of the keys of all that was added.
+    bytes: usize,
     /// The class of a node, and the node of a class that a constructor made.
     rep: Vec<usize>,
     made: Vec<Option<usize>>,
@@ -191,6 +198,8 @@ impl<'c, 'g> Closure<'c, 'g> {
             heads: HashMap::default(),
             nodes: Vec::new(),
             ids: HashMap::default(),
+            around: 0,
+            bytes: 0,
             rep: Vec::new(),
             made: Vec::new(),
             up: Vec::new(),
@@ -289,6 +298,13 @@ impl<'c, 'g> Closure<'c, 'g> {
 
     /// The node of `v`, which has the type `ty`.
     pub fn add(&mut self, v: &V, ty: &V, of_goal: bool) -> Option<usize> {
+        self.around += 1;
+        let i = self.add_here(v, ty, of_goal);
+        self.around -= 1;
+        i
+    }
+
+    fn add_here(&mut self, v: &V, ty: &V, of_goal: bool) -> Option<usize> {
         let t = self.write(v)?;
         let key = term_bytes(&t);
         if let Some(&i) = self.ids.get(&key) {
@@ -296,6 +312,11 @@ impl<'c, 'g> Closure<'c, 'g> {
                 self.mark(i);
             }
             return Some(i);
+        }
+        // Each call around this one needs a node, too, and holds what it wrote until then.
+        self.bytes += key.len();
+        if self.nodes.len() + self.around > MAX_NODES || self.bytes > MAX_BYTES {
+            return None;
         }
         let written = self.write(ty)?;
         let (mut call, mut choice, mut rest, mut ctor) = (None, None, None, None);

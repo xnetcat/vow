@@ -123,3 +123,12 @@ fn both_checkers_compute_a_long_chain_of_calls() {
     within("a chain", &calls(1 << 18), None, 250, 30_000);
     assert_eq!(cost(&calls((1 << 18) + 1)).codes, ["E2035"]);
 }
+
+/// The search for a proof writes out each call in a call. It once did so for all of them before it saw that they are too many.
+#[test]
+fn a_search_about_many_calls_in_each_other_stays_small() {
+    let e: String = (1..=12).map(|i| format!("fn e{i}(x: i64) -> i64 {{ e{0}(e{0}(x)) }}\n", i - 1)).collect();
+    let text = format!("fn e0(x: i64) -> i64 {{ x + 1 }}\n{e}fn t(x: i64) -> Eq(i64, e12(x), x + 4096) {{ auto }}");
+    let c = cost(&text);
+    assert!(c.megabytes <= 300, "{c:?}");
+}
