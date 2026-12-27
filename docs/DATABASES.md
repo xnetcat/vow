@@ -188,6 +188,9 @@ type, which is a field of type `sql.Value`, takes every value and null. What sta
 `integer` takes `smallint`, `integer`, `bigint` and `boolean` of the table, `real` takes these numbers, `real` and `double precision`, `blob` takes `bytea`, and `text` takes
 `numeric`, dates, times, `uuid` and `json` too.
 
+A list goes to PostgreSQL as one parameter, for `any` and `all`: `select name from users where id = any (?)` with `query.ints(query.none(), ids)`, where `ids` is a `vec.Vec(i64)`. `query.reals` and `query.texts` do
+the same. The query stays one text however many values there are, and an empty list is fine: nothing is in it. `id = any (select ..)` works, too. SQLite has no `any`.
+
 `query.postgres(text)` checks for PostgreSQL. Each of the two dialects accepts only the functions and types that its database has. A query that was checked for one is an error of the kind
 `unsupported` on a connection to the other, and is not sent.
 
@@ -197,22 +200,21 @@ need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compa
 The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
 
 A select in brackets can stand in place of a table, with a name behind it: `from (select ..) as x`. `filter (where ..)` stands behind `count` and its like, and `is [not] distinct from` compares with null as
-a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. For PostgreSQL
-it knows `::type`, `is true` and `is false`, `->` and `->>`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
+a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. Both have `->` and `->>`; for SQLite nobody knows the type of what `->>` gives, so read it with `cast(doc ->> 'n' as integer)`. For PostgreSQL
+it knows `::type`, `is true` and `is false`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
 
 **It refuses** correct queries too. The message names the word or the sign that the check does not know. `sql.run`, `sql.all` and their like take every query, and errors come when it runs.
 
 | Refused | In its place |
 |---|---|
 | `union`, `with`, window functions | two queries, or a select in brackets |
-| `id = any (..)` | `id in (..)` |
+| `id = any (array[..])`, `id = any (?)` for SQLite | `id in (..)` |
 | `join .. using (id)` | `join .. on a.id = b.id` |
 | in PostgreSQL `group by lower(name)` | `group by 1`, the number of the column of the result |
 | `having` without `group by` | `select x.n from (select count(*) as n from t) as x where x.n > 5` |
 | `distinct on (..)` | `min` or `max` with `group by` |
 | `like '..' escape ?`, `limit 1 + 1` | a letter in quotes; a number or a parameter |
 | a function that it does not know, such as `group_concat`, `json_extract`, `date_trunc`, `extract`, `to_char`, `string_agg`, `greatest`, `gen_random_uuid` | the same in Vow, on the rows |
-| for SQLite `->` and `->>` | `std/sqlite.vow` does not have them; `std/json.vow` on the text |
 | in PostgreSQL `~`, `similar to`, `@>`, `collate`, arrays | `like` |
 | in PostgreSQL `current_date - 7`, `now() - created_at` | `current_date - interval '7 days'`; the difference in Vow |
 | in PostgreSQL `cast('1' as integer)` | `1` |
@@ -247,16 +249,17 @@ schema for each group of tables that queries join, and put many queries into fun
 ## SQLite
 
 The files are those of SQLite 3, in both directions, with a rollback journal or a write-ahead log. SQL has joins, subqueries, common table expressions, `union`, groups,
-`returning`, `on conflict`, foreign keys, `check`, views, `alter table`, savepoints, and indexes on expressions or on some of the rows.
+`returning`, `on conflict`, foreign keys, `check`, views, `alter table`, `reindex`, savepoints, and indexes on expressions or on some of the rows.
 
 - **Not supported**, each with an error that says so: triggers, window functions, `right join` and `full join`, tables `without rowid`, virtual tables such as full text search, temporary tables, columns that are
-  worked out from others (`generated always as`), `on conflict` at a column or a key of `create table` (say it in the statement), JSON, `vacuum`, `reindex`, `analyze`, `explain`, `attach`, files with `auto_vacuum`, which
+  worked out from others (`generated always as`), `on conflict` at a column or a key of `create table` (say it in the statement), the functions for JSON (`->` and `->>` are there, on JSON and not on JSON5), `vacuum`, `analyze`, `explain`, `attach`, files with `auto_vacuum`, which
   can only be read, and text in UTF-16.
 - **Limits** are those of the C library: 1,000,000,000 bytes in a value, 1000 operators in each other (`a or b or c` has two), 64 tables in a join, 500 selects joined by `union` and its like, and 2000 columns in a table, a key, an index or a result. Brackets and subqueries can stand in each other about 50 times.
 - **Time zones.** `localtime` and `utc` use the zone that the variable `TZ` or the file `/etc/localtime` names. When that cannot be read it is an error, where the C library takes UTC. Windows has no such file: set `TZ` to a rule there, such as `CET-1CEST,M3.5.0,M10.5.0/3`. An index or a `check` cannot use them.
 - **Other than in the C library:** foreign keys are checked unless `pragma foreign_keys = off`, and a missing parameter is an error. `begin exclusive` is `begin immediate`:
   others can read until the commit.
   When several rows of `update .. from` match, SQLite does not say which one counts, and it can be another one here.
+  `indexed by i` and `not indexed` are read and change nothing: the plan chooses the index, and a name that is not there is no error.
 - **Other results:** the last digits of a sum of real numbers; `sum` is an error when the whole numbers go over 64 bits, also when a real one follows; `1 or abs(-9223372036854775808)` is 1 and
   no error; `substr` with positions near the greatest number; `like` and `glob` on text that is not UTF-8, and on blobs where the C library was built to leave these out, as in Debian and Ubuntu; `printf('%.0f', 1.6)` is 2 (1 in
   SQLite 3.45.1), and digits behind the 17th that `!` asks for; the numbers of new rows after the greatest one was used; the order of rows without `order by`, and what depends on it: which of `1` and `1.0`

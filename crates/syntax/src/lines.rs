@@ -5,6 +5,7 @@
 //! that starts with the closing quotes. The value of a text `$"""` cannot span lines, so such a
 //! line is never inside of one.
 
+use vow_core::lines::{end as line_end, ends};
 use vow_core::{Diag, Span};
 
 use crate::codes;
@@ -38,11 +39,6 @@ pub(crate) fn starts(bytes: &[u8], i: usize) -> bool {
 pub(crate) fn hashes(bytes: &[u8], i: usize) -> Option<usize> {
     let n = bytes.get(i..)?.iter().take_while(|b| **b == b'#').count();
     (bytes.get(i + n) == Some(&b'"')).then_some(n)
-}
-
-/// The line feed from `i` on, or the end of the source.
-fn line_end(bytes: &[u8], i: usize) -> usize {
-    i + bytes.get(i..).unwrap_or(&[]).iter().take_while(|b| **b != b'\n').count()
 }
 
 /// Just after the string whose text starts at `i`, or the end of the line. `text`: it has values.
@@ -214,9 +210,8 @@ impl Lines {
     /// If a line ends at `i`, the place of its line feed.
     pub fn line_feed(&self, bytes: &[u8], i: usize) -> Option<usize> {
         match bytes.get(i) {
-            Some(b'\n') => Some(i),
             Some(b'\r') if bytes.get(i + 1) == Some(&b'\n') => Some(i + 1),
-            _ => None,
+            _ => ends(bytes, i).then_some(i),
         }
     }
 }
@@ -280,7 +275,10 @@ pub(crate) fn raw(
                     format!("line break in string literal: expected a closing `{shown}` on the same line, found a line break (a string over several lines starts with `r\"\"\"`)"),
                 )
             };
-            diags.push(Diag::new(code, Span::new(file, pos(start), pos(line)), what));
+            // A carriage return that ends the line was reported.
+            if bytes.get(line) != Some(&b'\r') {
+                diags.push(Diag::new(code, Span::new(file, pos(start), pos(line)), what));
+            }
             (Tok::Error, line)
         }
     }

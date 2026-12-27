@@ -29,6 +29,16 @@ enum From {
 /// A store: its first byte, counted from what the address is counted from, how many bytes, and how often it runs.
 type Stored = (i64, i64, u64);
 
+/// Where a store is, and how many bytes it writes.
+fn store(i: &Inst) -> Option<(&Addr, i64)> {
+    match i {
+        Inst::Store { wide, addr, .. } => Some((addr, Elem::of(*wide).bytes())),
+        Inst::StoreAs { elem, addr, .. } => Some((addr, elem.bytes())),
+        Inst::StoreShared { addr, .. } => Some((addr, Elem::Word.bytes())),
+        _ => None,
+    }
+}
+
 pub(crate) struct Recent {
     /// For each value that is another one and a constant: these.
     sums: Vec<Option<(From, i64)>>,
@@ -90,11 +100,10 @@ impl Recent {
         }
         for &b in &cfg.rpo {
             let l = cfg.loop_of[b as usize];
-            for i in f.blocks[b as usize].insts.iter().filter(|i| l != NONE && matches!(i, Inst::Store { .. } | Inst::StoreAs { .. })) {
-                let (addr, elem) = i.access().expect("a store");
+            for (addr, bytes) in f.blocks[b as usize].insts.iter().filter(|_| l != NONE).filter_map(store) {
                 if let Some((from, at)) = r.address(addr) {
                     if let Some(from) = r.stays(from) {
-                        r.stored.entry((l, from)).or_default().push((at, elem.bytes(), freq[b as usize]));
+                        r.stored.entry((l, from)).or_default().push((at, bytes, freq[b as usize]));
                     }
                 }
             }
@@ -137,9 +146,9 @@ impl Recent {
         let meets = |to: i64, bytes: i64| to < at.saturating_add(16) && at < to.saturating_add(bytes);
         let before = &f.blocks[b as usize].insts[k.saturating_sub(WINDOW)..k];
         let here = |i: &Inst| {
-            let (addr, elem): (&Addr, Elem) = i.access()?;
+            let (addr, bytes) = store(i)?;
             let (other, to) = self.address(addr)?;
-            Some(matches!(i, Inst::Store { .. } | Inst::StoreAs { .. }) && other == from && meets(to, elem.bytes()))
+            Some(other == from && meets(to, bytes))
         };
         if before.iter().any(|i| here(i) == Some(true)) {
             return true;

@@ -868,9 +868,10 @@ impl<'g> Checker<'g> {
                     let before = self.diags.len();
                     let r = self.check(ctx, body, &bgoal, mode, Pos::Other);
                     self.lam_depth -= 1;
-                    // A proc called in what is not yet a body: most often a parameter is missing.
-                    if let (Err(()), Val::Pi(m, next, ..), Some(d)) = (&r, &*bgoal, self.diags.get(before)) {
-                        if d.code == E_PROC_PLACEMENT {
+                    // A proc called in what is not yet a body, or a value where a function is wanted: most often a parameter is missing.
+                    let last = !matches!(&**body, Term::Lam { .. });
+                    if let (true, Err(()), Val::Pi(m, next, ..), Some(d)) = (last, &r, &*bgoal, self.diags.get(before)) {
+                        if d.code == E_PROC_PLACEMENT || d.code == E_MISMATCH && d.span == body.span() {
                             let note = format!("expected: one more parameter, `{}{next}`", mult_prefix(*m));
                             self.diags[before].notes.push(note);
                         }

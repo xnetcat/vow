@@ -8,7 +8,7 @@ mod history;
 use common::shapes::*;
 use common::*;
 use history::old_proves;
-use vow_arith::{prove_width_counted, Fact};
+use vow_arith::{prove_width, prove_width_counted, Fact};
 
 /// Proved within this many steps of the 400,000 that there are.
 const STEPS: u64 = 60_000;
@@ -91,4 +91,26 @@ fn goals_of_real_programs() {
             }
         }
     }
+}
+
+/// `x != 0 && x != 1 && ..` with `n` parts, as a fact.
+fn long(n: i64) -> Fact {
+    let part = |i| Fact { rel: Rel::Eq, lhs: a(0), rhs: Expr::Const(i), holds: false };
+    let first = Expr::If(Box::new(part(n)), Box::new(Expr::Const(1)), Box::new(Expr::Const(0)));
+    let all = (0..n).rev().fold(first, |rest, i| Expr::If(Box::new(part(i)), Box::new(rest), Box::new(Expr::Const(0))));
+    Fact { rel: Rel::Eq, lhs: all, rhs: Expr::Const(1), holds: true }
+}
+
+/// A goal that is a hypothesis is proved, also when it is larger than what the solver takes apart; one that is only like it is not.
+#[test]
+fn a_hypothesis_of_any_length() {
+    for n in [3, 150, 1500] {
+        let fact = long(n);
+        assert!(proved(&[lt(a(1), a(2)), fact.clone()], &fact), "{n}");
+        assert!(!proved(std::slice::from_ref(&fact), &long(n + 1)), "{n}");
+        assert!(!proved(std::slice::from_ref(&fact), &Fact { holds: false, ..fact.clone() }), "{n}");
+        assert!(!proved(&[], &fact), "{n}");
+    }
+    let fact = long(3);
+    assert!(!prove_width(65, std::slice::from_ref(&fact), &fact));
 }

@@ -693,13 +693,13 @@ select id is not false from users
 select interval '1 day'
     `interval`: there is no table here that could have such a column
 select data->>'a' from products
-    `->>`: this check does not know this here; `sql.run` and its like take a query unchecked
+    `data->>'a'`: a blob and a text do not fit together
 select data->'a' from products
-    `->`: this check does not know this here; `sql.run` and its like take a query unchecked
+    `data->'a'`: a blob and a text do not fit together
 select date '2020-01-01'
     `date`: there is no table here that could have such a column
 select id from users where id = any(select user_id from orders)
-    `any`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+    `any`: SQLite has no `any (..)`; write `in (..)`, which does the same behind `=`
 select coalesce((select count(*) from orders), 0)
     good int
 select (select count(*) from orders where user_id = users.id) from users

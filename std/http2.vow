@@ -653,6 +653,17 @@ proc http2.on_headers(c: http2.State, flags: i64, id: i64, ref s: Str, now: i64)
   }
 }
 
+// Whether a stream would have more room than there is a number for in the protocol, when that of all grows by `by`.
+proc http2.is_too_wide(ref v: vec.Vec(http2.Stream), by: i64) -> Bool {
+  loop (i: i64 = 0) -> Bool where 0 <= i {
+    if i < vec.len(v) {
+      if 2147483647 - by < vec.at(v, i).out.room { break(true) } else { continue(i + 1) }
+    } else {
+      break(false)
+    }
+  }
+}
+
 // The room of all streams changes with the room of a new one.
 proc http2.widen(v: vec.Vec(http2.Stream), by: i64) -> vec.Vec(http2.Stream) {
   loop (v: vec.Vec(http2.Stream) = v, w: vec.Vec(http2.Stream) = vec.new()) -> vec.Vec(
@@ -687,7 +698,7 @@ proc http2.on_setting(c: http2.State, name: i64, value: i64) -> http2.State {
       c
     },
     3 => http2.with_theirs(c, http2.Theirs.mk(first, frame, value, room, last)),
-    4 => if 2147483647 < value {
+    4 => if 2147483647 < value || http2.is_too_wide(c.v, value - first) {
       http2.goodbye(c, http2.flow_error())
     } else {
       let mk(v, theirs, ours, in, out, s, block, open, flags, patience, fault, most, count) = c;

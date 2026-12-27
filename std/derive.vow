@@ -146,11 +146,25 @@ fn derive.is_record(ref d: derive.Data) -> Bool { vec.len(d.ctors) == 1 }
 
 // ----- Writing -----
 
+// Whether at `i` a character starts that no source text may have: U+2028 to U+202e and U+2066 to U+2069.
+fn derive.unseen(ref s: Str, i: i64) -> Bool {
+  if 0 <= i && i < Str.len(s) - 2 {
+    s[i] == 0xe2
+      && (
+        s[i + 1] == 0x80 && s[i + 2] in 0xa8..=0xae || s[i + 1] == 0x81 && s[i + 2] in 0xa6..=0xa9
+      )
+  } else {
+    false
+  }
+}
+
 // `out` with `s` as it stands between the quotation marks of a literal, also one with `{..}` in it.
 fn derive.escape_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
     let b = s[i];
-    let out = if b == '"' || b == '\\' || b < 32 || b == 127 {
+    let hidden = b >= 128
+      && (derive.unseen(s, i) || derive.unseen(s, i - 1) || derive.unseen(s, i - 2));
+    let out = if b == '"' || b == '\\' || b < 32 || b == 127 || hidden {
       let d = i64.shr_u(b, 4);
       Str.push(
         Str.push(Str.push(Str.push(out, '\\'), 'x'), text.hex_byte(d)),

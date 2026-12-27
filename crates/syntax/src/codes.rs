@@ -2,7 +2,8 @@
 //! parser, `E1xxx` codes from name resolution and desugaring. Codes are stable: never
 //! reuse or renumber one.
 
-/// A character that cannot start any token.
+/// A character that cannot start any token, or that no source text may have: a lone carriage return, a control of the
+/// direction of writing, a line separator, or a byte order mark.
 pub const UNEXPECTED_CHAR: &str = "E0001";
 /// An integer literal outside the range of `i64`.
 pub const INT_OUT_OF_RANGE: &str = "E0002";

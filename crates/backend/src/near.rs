@@ -54,6 +54,8 @@ pub(crate) fn access(i: &mut Inst) -> Option<&mut Addr> {
         | Inst::LoadAs { addr, .. }
         | Inst::Store { addr, .. }
         | Inst::StoreAs { addr, .. }
+        | Inst::LoadShared { addr, .. }
+        | Inst::StoreShared { addr, .. }
         | Inst::BinMem { addr, .. }
         | Inst::Update { addr, .. }
         | Inst::FBinMem { addr, .. } => Some(addr),
@@ -148,6 +150,7 @@ fn round(f: &mut Fun, cfg: &Cfg, freq: &[u64]) -> bool {
                 }
                 if let Inst::Store { val: Op::V(v), .. }
                 | Inst::StoreAs { val: Op::V(v), .. }
+                | Inst::StoreShared { val: Op::V(v), .. }
                 | Inst::Update { val: Op::V(v), .. }
                 | Inst::BinMem { a: Op::V(v), .. } = i
                 {
@@ -249,8 +252,11 @@ fn apply(f: &mut Fun, cfg: &Cfg, moved: &mut Vec<bool>) {
                 if addr.shift > 0 {
                     needed(f, moved, &mut addr.index);
                 }
-                if let Inst::Store { val: o, .. } | Inst::StoreAs { val: o, .. } | Inst::Update { val: o, .. } | Inst::BinMem { a: o, .. } =
-                    &mut i
+                if let Inst::Store { val: o, .. }
+                | Inst::StoreAs { val: o, .. }
+                | Inst::StoreShared { val: o, .. }
+                | Inst::Update { val: o, .. }
+                | Inst::BinMem { a: o, .. } = &mut i
                 {
                     needed(f, moved, o);
                 }

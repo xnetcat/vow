@@ -360,6 +360,16 @@ fn a_new_schema_is_one_that_the_c_library_takes() {
         ("create table t(a, b, unique(a) check(b > 1), foreign key(a) references c(x));", true),
         ("create view v as select where(1);", false),
         ("create view v as select nothing(1);", false),
+        ("create table t(a); create view v as select raise(a) from t;", false),
+        ("create table t(a); create view v as select a from t where raise(a, 1);", false),
+        ("create table t(a); create view v as select \"raise\"(a) from t;", true),
+        ("create table t(a check(cast(a as decimal(x)) > 0));", false),
+        ("create table t(a check(cast(a as 'decimal'(x)) > 0));", false),
+        ("create table t(a default (cast(1 as int(x))));", false),
+        ("create table t(a); create index i on t(cast(a as int(x)));", false),
+        ("create table t(a); create index i on t(a) where cast(a as int(x)) > 0;", false),
+        ("create view v as select cast(1 as decimal(x));", false),
+        ("create view v as select cast(1 as decimal(10, -2)), cast(2 as 'x'(3)), cast(3 as \"int(x)\"), cast(4 as ) as d;", true),
         (&format!("create table t({all}, primary key({all}));"), true),
         (&format!("create table t({all}, primary key({more}));"), false),
         (&format!("create table t({all}, unique({more}));"), false),
@@ -379,16 +389,26 @@ fn a_new_schema_is_one_that_the_c_library_takes() {
         "create table t(a, b default abc); insert into t(a) values (1); select b, typeof(b) from t window; select a from t 'x';",
         "abc|text\n1\n",
     );
+    // The smallest whole number is one with its sign only.
+    answers(
+        "create table t(a default -9223372036854775808, b text default -9223372036854775808, c default ( 1 + 2 ), d default (-9223372036854775808), e default - 5, f default +5, g default (3), x);
+         insert into t(x) values(1); select typeof(a), a, b, c, typeof(d), e, f from t; pragma table_info(t);",
+        "integer|-9223372036854775808|-9223372036854775808|3|integer|-5|5\n\
+         0|a||0|-9223372036854775808|0\n1|b|TEXT|0|-9223372036854775808|0\n2|c||0|1 + 2|0\n3|d||0|-9223372036854775808|0\n\
+         4|e||0|- 5|0\n5|f||0|+5|0\n6|g||0|3|0\n7|x||0|NULL|0\n",
+    );
 }
 
 /// A file that has such a text already, as older versions wrote them, can be read, and its rows can go to another table.
 #[test]
 fn a_schema_that_the_c_library_refuses_is_still_read() {
     let dir = Dir::new("old-schema");
-    let made = "create table t(a int) strict, strict; insert into t values(1), (2); create table u(x \"left\"); insert into u values(3);";
+    let made =
+        "create table t(a int) strict, strict; insert into t values(1), (2); create table u(x \"left\", y); insert into u values(3, 4); \
+                create view v as select cast('5x' as int(8)) as z;";
     assert_eq!(shell(&dir, "a.db", made), "");
     let mut bytes = std::fs::read(dir.path("a.db")).unwrap();
-    for (from, to) in [(&b"strict, strict"[..], &b"strict  strict"[..]), (b"x \"left\"", b"x  left ")] {
+    for (from, to) in [(&b"strict, strict"[..], &b"strict  strict"[..]), (b"x \"left\"", b"x  left "), (b"int(8)", b"int(x)")] {
         let at = bytes.windows(from.len()).position(|w| w == from).expect("the text is in the file");
         bytes[at..at + to.len()].copy_from_slice(to);
     }
@@ -396,6 +416,8 @@ fn a_schema_that_the_c_library_refuses_is_still_read() {
     if let Some(c) = in_c(&dir, "a.db", "select * from t") {
         assert!(c.contains("malformed"), "{c}");
     }
+    let columns = shell(&dir, "a.db", "pragma table_info(u); select z from v; drop view v;");
+    assert_eq!(columns, "0|x|left|0|NULL|0\n1|y||0|NULL|0\n5\n");
     let moved = "select sum(a) from t; select x from u; insert into t values(4); create table w as select a from t; drop table t; drop table u; select sum(a) from w;";
     assert_eq!(shell(&dir, "a.db", moved), "3\n3\n7\n");
     is_whole(&dir, "a.db", moved);
@@ -454,6 +476,40 @@ fn words_that_are_names() {
         let other: Vec<_> = cases.iter().zip(ours.iter().zip(&c)).filter(|(_, (a, b))| a != b).collect();
         assert!(other.is_empty(), "{other:?}");
     }
+}
+
+/// `indexed by` and `not indexed` stand behind the table of `update` and `delete`, too.
+#[test]
+fn update_and_delete_may_name_an_index() {
+    answers(
+        "create table t(a, b); create index i on t(a); insert into t values(1, 1), (2, 2), (3, 3), (4, 4);
+         update t indexed by i set b = b + 10 where a = 1 returning *;
+         update or ignore t as x not indexed set b = x.b + 20 where x.a = 2;
+         delete from t indexed by i where a = 3 returning a;
+         delete from main.t as y not indexed where y.a = 4;
+         select * from t indexed by i order by a;",
+        "1|11\n3\n1|11\n2|22\n",
+    );
+}
+
+/// `returning` gives a row as the statement wrote or deleted it, also when a foreign key of the row changes it once more. Subqueries see the
+/// table after the change, and one that is not about the row is asked once.
+#[test]
+fn returning_is_the_row_that_the_statement_wrote() {
+    answers(
+        "pragma foreign_keys = on; create table n(id integer primary key, up references n(id) on delete cascade on update cascade, v real);
+         insert into n values(1, 1, 1), (2, 1, 2), (3, 2, 3), (4, 4, 4), (5, null, 5);
+         update n set id = id + 10 where id in (1, 4) returning id, up, v, (select x.up from n x where x.id = n.id);
+         delete from n where id in (14, 5) returning id, up, (select count(*) from n x where x.id = n.id), (select count(*) from n);
+         select * from n;",
+        "11|1|1.0|11\n14|4|4.0|14\n5|NULL|0|4\n14|14|0|4\n2|11|2.0\n3|2|3.0\n11|11|1.0\n",
+    );
+    answers(
+        "pragma foreign_keys = on; create table p(id integer primary key); create table c(id integer primary key, pid references p(id) on delete set null);
+         insert into p values(1), (2); insert into c values(1, 1), (2, 1), (3, 2);
+         delete from p returning id, (select count(*) from c where pid is null), (select count(*) from p where id > 0);",
+        "1|2|1\n2|2|1\n",
+    );
 }
 
 /// `in (..)` goes through its values in the order of the index, as the C library does, whatever the list or the select has. An `update` sees it.
@@ -762,4 +818,161 @@ fn a_zero_in_a_name_is_refused() {
         assert!(got.starts_with("Error: wrong: the text of a query has a zero in it (line 1, column "), "{got}");
     }
     is_whole(&dir, "a.db", "names with a zero");
+}
+
+// ----- reindex --------------------------------------------------------------------------
+
+/// Writes `to` over place number `n` of `from` in the file, as another program or a fault might.
+fn spoil(dir: &Dir, file: &str, from: &str, n: usize, to: &str) {
+    let mut bytes = std::fs::read(dir.path(file)).expect("read");
+    let places: Vec<usize> = (0..bytes.len() - from.len()).filter(|&i| bytes[i..].starts_with(from.as_bytes())).collect();
+    assert!(n < places.len(), "{from} stands at {places:?}");
+    bytes[places[n]..places[n] + to.len()].copy_from_slice(to.as_bytes());
+    std::fs::write(dir.path(file), bytes).expect("write");
+}
+
+/// `reindex` fills indexes again from the rows: all, those of a table, one, or those with a collation. Nothing else changes.
+#[test]
+fn reindex_fills_an_index_again() {
+    let dir = Dir::new("reindex");
+    let made = "create table t(a unique, b); create index i on t(b collate nocase) where b > ''; create table u(a);
+                insert into t values ('first', 'second'), ('third', 'fourth'); insert into u values ('fifth');
+                with recursive c(n) as (select 1 union all select n + 1 from c where n < 3000) insert into u select n from c;
+                create index j on u(a desc);";
+    // The name that is given, and the indexes that it means: of `t.a`, `t.b` and `u.a`.
+    for (name, repaired) in [
+        ("", [true, true, true]),
+        ("t", [true, true, false]),
+        ("main.\"T\"", [true, true, false]),
+        ("I", [false, true, false]),
+        ("sqlite_autoindex_t_1", [true, false, false]),
+        ("nocase", [false, true, false]),
+        ("binary", [true, false, true]),
+        ("rtrim", [false, false, false]),
+        ("u", [false, false, true]),
+        ("sqlite_schema", [false, false, false]),
+    ] {
+        let _ = std::fs::remove_file(dir.path("a.db"));
+        assert_eq!(shell(&dir, "a.db", made), "");
+        let words = ["first", "second", "fifth"];
+        for (word, wrong) in words.iter().zip(["fir5t", "sec0nd", "f1fth"]) {
+            // The row of a table stands before the entries of its indexes, which came later into the file.
+            spoil(&dir, "a.db", word, 1, wrong);
+        }
+        assert_ne!(shell(&dir, "a.db", "pragma integrity_check;"), "ok\n", "{name}");
+        let of = "select count(*) from t where a = 'first'; select count(*) from t where b = 'second' collate nocase and b > '';
+                  select count(*) from u where a = 'fifth';";
+        assert_eq!(shell(&dir, "a.db", of), "0\n0\n0\n", "{name}: before");
+        let want = repaired.map(|r| if r { "1\n" } else { "0\n" }).concat();
+        assert_eq!(shell(&dir, "a.db", &format!("reindex {name};{of}")), want, "{name}");
+        if repaired.iter().all(|r| *r) {
+            is_whole(&dir, "a.db", "reindex");
+            assert_eq!(shell(&dir, "a.db", "begin; reindex; delete from u; rollback; select count(*) from u;"), "3001\n");
+            is_whole(&dir, "a.db", "reindex that is taken back");
+        }
+    }
+    // An empty name is one, and not all of them.
+    for name in ["nobody", "main.nocase", "\"\"", "main.\"\""] {
+        let wrong = shell(&dir, "a.db", &format!("reindex {name};"));
+        assert!(wrong.contains("there is no table, index or collation `"), "{name}: {wrong}");
+    }
+}
+
+/// Two rows that are the same for a unique index are an error, and the file is as it was.
+#[test]
+fn reindex_finds_two_rows_with_one_key() {
+    let dir = Dir::new("reindex-unique");
+    let made = "create table t(a unique, b); create index i on t(b); insert into t values ('first', 1), ('other', 2);";
+    assert_eq!(shell(&dir, "a.db", made), "");
+    spoil(&dir, "a.db", "other", 0, "first");
+    let before = std::fs::read(dir.path("a.db")).expect("read");
+    let got = shell(&dir, "a.db", "reindex;");
+    assert!(got.contains("unique: two rows of `t` have the same values"), "{got}");
+    assert!(before == std::fs::read(dir.path("a.db")).expect("read"), "the file changed");
+}
+
+/// `->` and `->>` on texts that are JSON, with the paths of the C library.
+#[test]
+fn values_out_of_json() {
+    let doc = r#"'{"a":[1,{"b":2.50},"x\u0041\n"],"a b":null,"n":{"n":true},"7":7,"":0,"a":9}'"#;
+    let cases = [
+        ("->", "'a'", r#"[1,{"b":2.50},"x\u0041\n"]"#),
+        ("->>", "'$.a[1]'", r#"{"b":2.50}"#),
+        ("->", "'$.a[1].b'", "2.50"),
+        ("->>", "'$.a[1].b'", "2.5"),
+        ("->", "'$.a[2]'", r#""x\u0041\n""#),
+        ("->>", "'$.a[#-1]'", "xA\n"),
+        ("->", "'$.a[#-4]'", "NULL"),
+        ("->", "'a b'", "null"),
+        ("->>", "'$.\"a b\"'", "NULL"),
+        ("->>", "'$.n.n'", "1"),
+        ("->", "'$.n.n'", "true"),
+        ("->>", "7", "NULL"),
+        ("->>", "'$.7'", "7"),
+        ("->>", "'$.\"\"'", "0"),
+        ("->", "'none'", "NULL"),
+        ("->", "null", "NULL"),
+    ];
+    let ask: String = cases.iter().map(|(sign, path, _)| format!("select {doc} {sign} {path};\n")).collect();
+    let want: String = cases.iter().map(|(.., want)| format!("{want}\n")).collect();
+    answers(&ask, &want);
+    answers(
+        "select '[1,[2,3]]' ->> 0, '[1,[2,3]]' ->> '[1]', '[1,[2,3]]' -> 1 ->> 1, '[1,[2,3]]' -> -1, ' [ 1 , { } ] ' -> '$', 5 ->> '$', null -> 'a';",
+        "1|[2,3]|3|NULL|[1,{}]|5|NULL\n",
+    );
+    answers(
+        r#"select typeof('[1]' ->> 0), typeof('[1.0]' ->> 0), typeof('["1"]' ->> 0), typeof('[1]' -> 0), typeof('[9223372036854775808]' ->> 0), '["\ud83d\ude00\u00e9"]' ->> 0;"#,
+        "integer|real|text|text|real|\u{1F600}\u{e9}\n",
+    );
+    // They are as strong as `||`, and hold in an index.
+    answers(
+        r#"create table t(j); insert into t values('{"a":2,"b":"x"}'),('{"a":10}'),('{}'); create index i on t(j ->> 'a');
+           select j ->> 'a' + 1 from t where j ->> 'a' > 2; select '{"a":1}' ->> 'a' || 'b', j ->> 'b' from t where j ->> 'a' = 2; pragma integrity_check;"#,
+        "11\n1b|x\nok\n",
+    );
+    let deep = |n: usize| format!("select length('{}{}' -> '$');", "[".repeat(n), "]".repeat(n));
+    answers(&deep(1000), "2000\n");
+    let (one_more, many) = (deep(1001), deep(400_000));
+    for (text, why) in [
+        (&one_more[..], "malformed JSON"),
+        (&many, "malformed JSON"),
+        ("select '{a:1}' -> 'a';", "malformed JSON"),
+        ("select '[1,]' -> 5;", "malformed JSON"),
+        ("select '[01]' -> null;", "malformed JSON"),
+        ("select '[1]]' -> 0;", "malformed JSON"),
+        ("select '' -> 'a';", "malformed JSON"),
+        ("select '[\"\t\"]' -> 0;", "malformed JSON"),
+        ("select '{}' -> '$a';", "bad JSON path: '$a'"),
+        ("select '[1]' -> '$[1';", "bad JSON path: '$[1'"),
+        ("select '[1]' -> '';", "bad JSON path: ''"),
+    ] {
+        assert_eq!(shell(&Dir::new("json"), "", text), format!("Error: wrong: {why}\n"), "{}", &text[..text.len().min(60)]);
+    }
+}
+
+/// A cursor has a copy of the page it is at, and looks at the pages above again when it comes back to them. A walk over an index of several
+/// levels, in which some entries go over their page, is the same as a sorted list without the index, in both directions.
+#[test]
+fn a_walk_over_an_index_is_a_sorted_list() {
+    let dir = Dir::new("walk");
+    let rows = "with recursive c(n) as (select 1 union all select n + 1 from c where n < 4000)
+        insert into t select n, case when n % 40 = 0 then printf('%0900d', n) when n % 7 = 0 then null else n * 7919 % 1000 end from c;";
+    assert_eq!(shell(&dir, "a.db", &format!("create table t(id integer primary key, a); create index i on t(a); {rows}")), "");
+    for sign in ["", " desc"] {
+        for rule in ["a >= 0", "a between 100 and 900", "a > 990", "a is null", "a > '0'", "a = 500", "a < 0"] {
+            let list = |a: &str| {
+                let from = format!("select id, a from t where {} order by {a}{sign}, id{sign}", rule.replacen('a', a, 1));
+                shell(&dir, "a.db", &format!("select id, length(a) from ({from});"))
+            };
+            assert_eq!(list("a"), list("+a"), "{rule}{sign}");
+        }
+    }
+    // The same after half of the rows are gone, and the entries above the leaves with them.
+    let gone = "delete from t where id % 2 = 0; delete from t where a between 300 and 700;";
+    assert_eq!(shell(&dir, "a.db", &format!("{gone} select count(*) from t where a >= 0;")), "1029\n");
+    assert_eq!(
+        shell(&dir, "a.db", "select count(*) from t; select count(*), count(a) from (select a from t order by a desc);"),
+        "1315\n1315|1029\n"
+    );
+    is_whole(&dir, "a.db", "half of the rows are gone");
 }

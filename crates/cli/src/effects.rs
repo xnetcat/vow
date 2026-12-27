@@ -565,9 +565,9 @@ pub fn check_limits(effects: &Effects) -> Vec<Diag> {
             // The last place in the text of the package itself; none when the program calls its `extern proc`.
             let its = |s: &&Step| effects.file(s.span.file).and_then(|f| f.package.as_ref()).is_some_and(|p| p.name == limit.package);
             let at = way.iter().rev().find(its).or(way.last()).map_or(Span::NONE, |s| s.span);
-            let (file, line) = loaded.file(limit.span.file).map_or((MANIFEST, 0), |f| {
-                (f.path.as_str(), f.text.as_bytes().iter().take(limit.span.start as usize).filter(|b| **b == b'\n').count() + 1)
-            });
+            let (file, line) = loaded
+                .file(limit.span.file)
+                .map_or((MANIFEST, 0), |f| (f.path.as_str(), vow_core::lines::line_of(&f.text, limit.span.start as usize).0));
             let what = if *kind == Kind::Window { format!("a program with this kind {WINDOW}") } else { shown(way) };
             out.push(
                 Diag::new(codes::E_NOT_ALLOWED, at, format!("package `{}` reaches `{}`, which is not allowed", limit.package, kind.word()))

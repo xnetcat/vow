@@ -1,6 +1,8 @@
 // The programs that a script starts. They end with the script, however it ends, and the script ends after `LIMIT_MS`: a peer that
 // waits for ever would otherwise hold the test. Then, and after an exception, it says what each program had said.
 import { execFileSync, spawn as start } from "node:child_process";
+import net from "node:net";
+import readline from "node:readline";
 
 /** The memory that a program has now, in KB. Linux and macOS have the same `ps`; only Linux has `/proc`. */
 export const memory = (p) => {
@@ -44,7 +46,8 @@ const tell = () => {
   }
 };
 
-process.on("exit", () => { for (const { p, over } of all) if (over === "still running") p.kill("SIGKILL"); });
+// 13: Node has nothing left to do, and the script still waits for something.
+process.on("exit", (code) => { if (code === 13) tell(); for (const { p, over } of all) if (over === "still running") p.kill("SIGKILL"); });
 process.on("uncaughtException", (e) => { console.log(e); tell(); process.exit(1); });
 const limit = Number(process.env.LIMIT_MS ?? 0);
 if (limit) setTimeout(() => {
@@ -52,3 +55,19 @@ if (limit) setTimeout(() => {
   tell();
   process.exit(1);
 }, limit).unref();
+
+export const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
+
+// `start` gets a port and starts a program that opens it and then prints a line; `said` has its lines. Something else can take the port after it
+// was found free. The program ends then, and gets another one.
+export async function begin(start, tries = 10) {
+  const port = await freePort();
+  const p = start(port), said = [];
+  const up = await new Promise((r) => {
+    readline.createInterface({ input: p.stdout }).on("line", (l) => { said.push(l); r(true); });
+    p.on("close", () => r(false));
+  });
+  if (up) return { p, port, said };
+  if (tries <= 1) throw new Error("the server ended before it said that it is there");
+  return begin(start, tries - 1);
+}

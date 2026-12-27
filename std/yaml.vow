@@ -16,7 +16,7 @@
 // not kept.
 //
 // Refused, with the place: a name that comes twice in an object, more than 256 levels, and aliases that make a short text stand for more than about
-// ten million values. A `]` or `}` may stand as far left as the name of its list, which the specification does not allow and all other readers do.
+// ten million values, for all documents of the text together. A `]` or `}` may stand as far left as the name of its list, which the specification does not allow and all other readers do.
 //
 // Tested: with the test suite of YAML (`ci/yaml_test.py`); what is written reads back as the same, here and with PyYAML; damaged texts.
 
@@ -1095,19 +1095,20 @@ proc yaml.meaning(ref s: Str) -> json.Value {
 // The value whose first event is at `i`, and the event after it. `left` is how much more aliases may stand for.
 type yaml.Built : Own { built(v: json.Value, i: i64, left: i64), failed(what: i64, at: i64) }
 
-type yaml.Named : Own { named(name: Str, i: i64), failed(what: i64, at: i64) }
+// `copied`: an alias brought the name.
+type yaml.Named : Own { named(name: Str, i: i64, copied: Bool), failed(what: i64, at: i64) }
 
 // The name in an object whose first event is at `i`.
 proc yaml.build_name(ref e: vec.Vec(yaml.Event), i: i64) -> yaml.Named {
   if 0 <= i && i < vec.len(e) {
     match e[i].kind {
-      plain(s) => yaml.Named.named(Str.clone(s), i + 1),
-      string(s) => yaml.Named.named(Str.clone(s), i + 1),
-      empty => yaml.Named.named("", i + 1),
+      plain(s) => yaml.Named.named(Str.clone(s), i + 1, false),
+      string(s) => yaml.Named.named(Str.clone(s), i + 1, false),
+      empty => yaml.Named.named("", i + 1, false),
       tag(_) => yaml.build_name(e, i + 1),
       nothing => yaml.build_name(e, i + 1),
       alias(target) => match yaml.build_name(e, if target < i { target } else { -1 }) {
-        named(name, _) => yaml.Named.named(name, i + 1),
+        named(name, _, _) => yaml.Named.named(name, i + 1, true),
         failed(what, _) => yaml.Named.failed(what, e[i].at),
       },
       _ => yaml.Named.failed(14, e[i].at),
@@ -1203,7 +1204,7 @@ fn yaml.is_merge(ref e: vec.Vec(yaml.Event), i: i64) -> Bool {
   }
 }
 
-// `copied`: the value is what an alias stands for, and counts.
+// `copied`: the value or the name is what an alias stands for, and counts with all of its `n` bytes, or events that are read over.
 fn yaml.cost(left: i64, copied: Bool, n: i64) -> i64 { if copied { left - 1 - n } else { left } }
 
 type yaml.Filled : Own { filled(m: yaml.Members, i: i64, left: i64), failed(what: i64, at: i64) }
@@ -1265,8 +1266,8 @@ rec {
       } else {
         match yaml.build_name(e, i) {
           failed(what, at) => break(yaml.fail_members(m, what, at)),
-          named(name, next) => {
-            let left = yaml.cost(left, copied, Str.len(name));
+          named(name, next, by_alias) => {
+            let left = yaml.cost(left, copied || by_alias, Str.len(name));
             let r = if yaml.taken(m, name) {
               Str.drop(name);
               if weak {
@@ -1347,7 +1348,8 @@ rec {
             } else {
               match yaml.merge(m, e, i, false, left, depth) {
                 failed(what, at) => break(yaml.Filled.failed(what, at)),
-                filled(m, _, left) => continue(m, yaml.skip_value(e, i), left),
+                // An object without members takes a step, too.
+                filled(m, _, left) => continue(m, yaml.skip_value(e, i), left - 1),
               }
             }
           }
@@ -1388,7 +1390,7 @@ rec {
     } else if 0 <= i && i < vec.len(e) {
       match e[i].kind {
         nothing => yaml.build(e, i + 1, copied, left, depth),
-        empty => yaml.Built.built(json.Value.null, i + 1, left),
+        empty => yaml.Built.built(json.Value.null, i + 1, yaml.cost(left, copied, 0)),
         plain(s) => yaml.Built.built(yaml.meaning(s), i + 1, yaml.cost(left, copied, Str.len(s))),
         string(s) => yaml.Built.built(
           json.Value.text(Str.clone(s)), i + 1, yaml.cost(left, copied, Str.len(s))
@@ -1439,7 +1441,8 @@ rec {
           yaml.cost(left, copied, Str.len(s))
         ),
         empty => yaml.Built.built(
-          if kind == 1 { json.Value.text("") } else { json.Value.null }, i + 1, left
+          if kind == 1 { json.Value.text("") } else { json.Value.null }, i + 1,
+          yaml.cost(left, copied, 0)
         ),
         _ => yaml.build(e, i, copied, left, depth),
       }
@@ -1449,7 +1452,9 @@ rec {
     match r {
       failed(what, at) => yaml.Built.failed(what, at),
       built(v, next, left) => if kind == 0 {
-        yaml.Built.built(json.put(json.object(), Str.clone(name), v), next, left)
+        yaml.Built.built(
+          json.put(json.object(), Str.clone(name), v), next, yaml.cost(left, copied, Str.len(name))
+        )
       } else {
         let v = if kind == 3 {
           match json.maybe_int(v) {
@@ -1546,11 +1551,10 @@ proc yaml.directives(ref s: Str, p: yaml.Place) -> yaml.Directives {
 // Reads the documents in `s`, which has no carriage return; a second one is refused if `one`.
 proc yaml.documents(ref s: Str, one: Bool) -> yaml.Documents {
   let start = if text.starts_with(s, "\u{feff}") { 3 } else { 0 };
-  let limit = 10000000 + 10 * Str.len(s);
-  // `free`: a document without `---` may begin, as at the start and after a `...`.
+  // `free`: a document without `---` may begin, as at the start and after a `...`. `left`: how much the aliases of all that follow may stand for.
   loop (
     out: vec.Vec(json.Value) = vec.new(), p: yaml.Place = yaml.blank(s, start, start),
-    free: Bool = true
+    free: Bool = true, left: i64 = 10000000 + 10 * Str.len(s)
   ) -> yaml.Documents {
     let fail: proc(out: vec.Vec(json.Value), what: i64, at: i64) -> yaml.Documents = proc(
       out, what, at
@@ -1563,7 +1567,7 @@ proc yaml.documents(ref s: Str, one: Bool) -> yaml.Documents {
     } else if p.i == p.line && yaml.marker(s, p.i) && text.byte_at(s, p.i) == '.' {
       let next = yaml.blank(s, p.i + 3, p.line);
       if next.fresh || Str.len(s) <= next.i {
-        continue(out, next, true)
+        continue(out, next, true, left)
       } else {
         break(fail(out, 4, next.i))
       }
@@ -1591,11 +1595,11 @@ proc yaml.documents(ref s: Str, one: Bool) -> yaml.Documents {
                 break(fail(out, what, at))
               },
               step(x, p) => {
-                let r = yaml.build(x.events, 0, false, limit, 300);
+                let r = yaml.build(x.events, 0, false, left, 300);
                 yaml.free_work(x);
                 match r {
                   failed(what, at) => break(fail(out, what, at)),
-                  built(v, _, _) => continue(vec.push(out, v), p, false),
+                  built(v, _, left) => continue(vec.push(out, v), p, false, left),
                 }
               },
             }

@@ -1,0 +1,186 @@
+// Each unpacker as one call and as a stream that is fed pieces of random sizes: the two have to agree about every input, also a damaged one.
+import "cases.vow";
+import "streams.vow";
+import "std/brotli.vow";
+import "std/gzip.vow";
+import "std/lz4.vow";
+import "std/snappy.vow";
+import "std/xz.vow";
+import "std/zstd.vow";
+
+const pieces.most: i64 = 30000000;
+
+fn pieces.behind(word: Str, s: Str) -> Str {
+  let r = Str.concat(word, s);
+  let _ = Str.drop(s);
+  r
+}
+
+fn pieces.shown(most: i64, r: stream.Unpacked(most)) -> Str {
+  match r {
+    ok(s) => pieces.behind("ok ", s),
+    too_long => "long",
+    bad(why) => pieces.behind("bad ", why),
+  }
+}
+
+fn pieces.of_gzip(most: i64, r: gzip.Unpacked(most)) -> Str {
+  match r {
+    ok(s) => pieces.behind("ok ", s),
+    too_long => "long",
+    bad(why) => pieces.behind("bad ", why),
+  }
+}
+
+fn pieces.random(seed: i64) -> i64 {
+  i64.and(seed *% 6364136223846793005 +% 1442695040888963407, 0x7fffffffffffffff)
+}
+
+// The size of the next piece: often none or one, sometimes more than all formats keep together. A seed below 0 stands for pieces of `-seed` bytes.
+fn pieces.size(seed: i64) -> i64 {
+  if seed < 0 {
+    0 - seed
+  } else {
+    let r = i64.shr_u(seed, 33);
+    let kind = i64.rem(r, 8);
+    let r = i64.shr_u(r, 3);
+    if kind == 0 {
+      0
+    } else if kind < 4 {
+      1 + i64.rem(r, 3)
+    } else if kind < 7 {
+      i64.rem(r, 300)
+    } else {
+      i64.rem(r, 100000)
+    }
+  }
+}
+
+proc pieces.through(
+  ghost U: Own, u: U, ref s: Str, seed: i64, feed: (u: U, s: Str) -> U, end: (u: U) -> U,
+  next: (u: U) -> stream.Step(U), free: (u: U) -> Unit
+) -> Str {
+  loop (u: U = u, i: i64 = 0, seed: i64 = seed, ended: Bool = false, out: Str = "ok ") -> Str {
+    match next(u) {
+      some(u, piece) => if Str.len(piece) == 0 {
+        free(u);
+        Str.drop(piece);
+        Str.drop(out);
+        break("a piece with nothing in it")
+      } else if pieces.most + 3 < Str.len(out) + Str.len(piece) {
+        free(u);
+        Str.drop(piece);
+        Str.drop(out);
+        break("long")
+      } else {
+        let out = Str.concat(out, piece);
+        Str.drop(piece);
+        continue(u, i, seed, ended, out)
+      },
+      wants(u) => if ended {
+        free(u);
+        Str.drop(out);
+        break("it wants more after the end")
+      } else if i < Str.len(s) {
+        let j = i + pieces.size(seed);
+        continue(
+          feed(u, text.slice(s, i, j)), j, if seed < 0 { seed } else { pieces.random(seed) }, false,
+          out
+        )
+      } else {
+        continue(end(u), i, seed, true, out)
+      },
+      done => break(out),
+      bad(why) => {
+        Str.drop(out);
+        break(pieces.behind("bad ", why))
+      },
+    }
+  }
+}
+
+proc pieces.streamed(how: i64, ref a: Str, seed: i64) -> Str {
+  if how == 'g' {
+    pieces.through(
+      gzip.unpacking(gzip.Format.gzip), a, seed, gzip.feed, gzip.end, gzip.next, gzip.free
+    )
+  } else if how == 'z' {
+    pieces.through(
+      gzip.unpacking(gzip.Format.zlib), a, seed, gzip.feed, gzip.end, gzip.next, gzip.free
+    )
+  } else if how == 'r' {
+    pieces.through(
+      gzip.unpacking(gzip.Format.raw), a, seed, gzip.feed, gzip.end, gzip.next, gzip.free
+    )
+  } else if how == 'x' {
+    pieces.through(xz.unpacking(), a, seed, xz.feed, xz.end, xz.next, xz.free)
+  } else if how == 'b' {
+    pieces.through(brotli.unpacking(), a, seed, brotli.feed, brotli.end, brotli.next, brotli.free)
+  } else if how == 's' {
+    pieces.through(zstd.unpacking(), a, seed, zstd.feed, zstd.end, zstd.next, zstd.free)
+  } else if how == 'l' {
+    pieces.through(lz4.unpacking(), a, seed, lz4.feed, lz4.end, lz4.next, lz4.free)
+  } else {
+    pieces.through(snappy.unpacking(), a, seed, snappy.feed, snappy.end, snappy.next, snappy.free)
+  }
+}
+
+proc pieces.whole(how: i64, ref a: Str) -> Str {
+  let most = pieces.most;
+  if how == 'g' {
+    pieces.of_gzip(most, gzip.decompress(a, most))
+  } else if how == 'z' {
+    pieces.of_gzip(most, gzip.unzlib(a, most))
+  } else if how == 'r' {
+    pieces.of_gzip(most, gzip.inflate(a, most))
+  } else if how == 'x' {
+    pieces.shown(most, xz.decompress(a, most))
+  } else if how == 'b' {
+    pieces.shown(most, brotli.decompress(a, most))
+  } else if how == 's' {
+    pieces.shown(most, zstd.decompress(a, most))
+  } else if how == 'l' {
+    pieces.shown(most, lz4.decompress(a, most))
+  } else {
+    pieces.shown(most, snappy.decompress(a, most))
+  }
+}
+
+// `P`, `L`, `S`: packs `a` for Zstandard, LZ4 or Snappy. Else `a` unpacked in both ways, `b` the seed for the sizes: what both of them say, or what each says.
+proc answer(ref op: Str, a: Str, b: Str) -> Str {
+  let how = text.byte_at(op, 0);
+  let r = if how == 'P' {
+    streams.hex(zstd.compress(a, zstd.Level.usual))
+  } else if how == 'L' {
+    streams.hex(lz4.compress(a))
+  } else if how == 'S' {
+    streams.hex(snappy.compress(a))
+  } else {
+    let whole = pieces.whole(how, a);
+    let parts = pieces.streamed(how, a, streams.number(b));
+    if Str.eq(whole, parts) {
+      Str.drop(parts);
+      if text.byte_at(whole, 0) == 'o' {
+        let r = streams.hex(text.slice(whole, 3, Str.len(whole)));
+        Str.drop(whole);
+        r
+      } else {
+        whole
+      }
+    } else {
+      let a = streams.hex(text.slice(whole, 0, 60));
+      let b = streams.hex(text.slice(parts, 0, 60));
+      let r = $"differ {Str.len(whole)} {a} {Str.len(parts)} {b}";
+      Str.drop(a);
+      Str.drop(b);
+      Str.drop(whole);
+      Str.drop(parts);
+      r
+    }
+  };
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

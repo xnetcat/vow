@@ -41,7 +41,7 @@ use crate::hash::term_bytes;
 use crate::pretty::{render as pretty, unique_names};
 use crate::rest::is_fact;
 use crate::suggest::false_when;
-use crate::term_util::{app, global, has_var, map_free, mk, shift, spine, var, walk};
+use crate::term_util::{app, global, has_var, has_variables, map_free, mk, shift, spine, var, walk};
 use crate::value::{vglobal, vvar, Head, Val, V};
 
 /// What the name of a law adds to that of the function it is about.
@@ -479,6 +479,8 @@ impl Checker<'_> {
         let found = std::panic::catch_unwind(|| explain(&facts, &goal)).unwrap_or_default();
         let own = auto::unknowns(&goal);
         let show = |u: Unknown| atoms.term(u).map(|t| pretty(t, &ctx.names));
+        // A term without variables has one value, and what the solver has for it is a guess.
+        let fixed = own.iter().filter_map(|u| atoms.term(*u)).find(|t| !has_variables(t));
         let mut wraps = false;
         if let Some(mut values) = found.counterexample {
             // Equations that the solver does not read and that do not hold by computing, with these values for the variables.
@@ -522,10 +524,13 @@ impl Checker<'_> {
                     let more = if unread.len() > 1 { format!(" and {} more facts", unread.len() - 1) } else { String::new() };
                     format!("; it did not look at `{}`{more}", self.show_fact(ctx, &ctx.tys[*l]))
                 });
-                if except.is_some() || called(&goal, &atoms).is_some() {
+                if except.is_some() || fixed.is_some() || called(&goal, &atoms).is_some() {
                     d.values.clear();
                     let except = except.unwrap_or_default();
                     d = d.note(format!("the solver cannot exclude {shown}, for which the goal is false{except}"));
+                    if let Some(t) = fixed {
+                        d = d.note(format!("`{}` is not computed here, so its value is unknown", pretty(t, &ctx.names)));
+                    }
                 } else {
                     d = d.note(format!("the goal is false{holding} when {shown}"));
                 }

@@ -6,8 +6,8 @@ vow-cli:test:e2e	334
 vow-syntax:test:robust	291
 vow-cli:test:db	230
 vow-cli:lib:vow_cli	229
+vow-cli:test:stdlib	195
 vow-backend:test:par	174
-vow-cli:test:stdlib	170
 vow-cli:test:parallel	150
 vow-cli:test:crypto	136
 vow-cli:test:sqlite	120
@@ -23,6 +23,7 @@ vow-cli:test:properties	104
 vow-cli:test:light	103
 vow-backend:test:random	102
 vow-lsp:test:engine	100
+vow-cli:test:work	130
 vow-cli:test:lsp	96
 vow-cli:test:term	90
 vow-lower:test:chan	90
@@ -156,3 +157,4 @@ vow-cli:test:key	30
 vow-cli:test:sql_check	60
 vow-recheck:test:computed	12
 vow-recheck:test:constants	15
+vow-cli:test:component	14

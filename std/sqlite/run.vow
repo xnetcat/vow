@@ -3,6 +3,7 @@
 import "std/map.vow";
 import "std/sort.vow";
 import "std/sqlite/bind.vow";
+import "std/sqlite/json.vow";
 import "std/sqlite/moment.vow";
 import "std/sqlite/tree.vow";
 
@@ -249,6 +250,28 @@ proc sqlite.know_time(ref w: sqlite.Work, zone: Bool) -> i64 {
     let good = !zone || sqlite.is_here(here);
     shared.Did.did(sqlite.Memo.memo(v, now, here), if good { now } else { -1 })
   })
+}
+
+// `x -> path`, or `x ->> path` when `plain`. The C library reads both up to their first zero byte.
+proc sqlite.taken(ref w: sqlite.Work, args: vec.Vec(sql.Value), plain: Bool) -> sql.Value {
+  let r = if sqlite.arg_null(args, 0) {
+    sqlite.Taken.value(sql.Value.null)
+  } else {
+    let s = sqlite.word(args, 0);
+    let path = sqlite.word(args, 1);
+    let r = sqlite.json_get(s, path, sqlite.arg_null(args, 1), plain);
+    Str.drop(s);
+    Str.drop(path);
+    r
+  };
+  sqlite.free_values(args);
+  match r {
+    value(v) => v,
+    wrong(why) => {
+      sqlite.set_fault(w.db, sql.Kind.wrong, why);
+      sql.Value.null
+    },
+  }
 }
 
 // A function about dates. `pure`: in an index or a check, whose value may not be another one tomorrow, or on another machine.
@@ -1593,6 +1616,8 @@ rec {
           let v = sqlite.eval_all(w, plans, f, args);
           if 0 <= sqlite.time_place(func) {
             sqlite.told_time(w, f.pure, func, v)
+          } else if func == sqlite.F.get || func == sqlite.F.get_text {
+            sqlite.taken(w, v, func == sqlite.F.get_text)
           } else {
             if func == sqlite.F.abs && sqlite.is_least(v) {
               sqlite.set_fault(w.db, sql.Kind.wrong, "`abs` of the least number is too great")

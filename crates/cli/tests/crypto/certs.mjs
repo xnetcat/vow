@@ -40,6 +40,13 @@ const algorithms = {
   "sha1-rsa": seq(oid("1.2.840.113549.1.1.5"), tlv(5)), "sha256-ec": seq(oid("1.2.840.10045.4.3.2")), "sha384-ec": seq(oid("1.2.840.10045.4.3.3")), "sha512-ec": seq(oid("1.2.840.10045.4.3.4")),
   "ed25519": seq(oid("1.3.101.112")),
 };
+// RSA-PSS: `hash` is 256, 384 or 512, `mask` the hash of its mask, `salt` the length of the salt. `bare`: without the empty parameters.
+const pss = (hash, { mask = hash, salt = hash / 8, bare = false, more = [] } = {}) => {
+  const digest = (n) => seq(oid(`2.16.840.1.101.3.4.2.${{ 256: 1, 384: 2, 512: 3 }[n]}`), bare ? [] : tlv(5));
+  const how = `pss-${hash}-${mask}-${salt}-${bare}-${more.length}`;
+  algorithms[how] = seq(oid("1.2.840.113549.1.1.10"), seq(tlv(160, digest(hash)), tlv(161, seq(oid("1.2.840.113549.1.1.8"), digest(mask))), tlv(162, int(salt)), more));
+  return how;
+};
 
 // ----- Extensions -----
 
@@ -69,9 +76,9 @@ const algorithm = (by) => {
   const { asymmetricKeyType: type, asymmetricKeyDetails: details } = by.privateKey;
   return type === "ed25519" ? "ed25519" : type === "rsa" ? "sha256-rsa" : details.namedCurve === "secp384r1" ? "sha384-ec" : "sha256-ec";
 };
-const sign = (alg, body, by) => crypto.sign(alg === "ed25519" ? null : alg.split("-")[0], body, by.privateKey);
+const sign = (alg, body, by) => alg.startsWith("pss-") ? crypto.sign(`sha${alg.split("-")[1]}`, body, { key: by.privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: Number(alg.split("-")[3]) }) : crypto.sign(alg === "ed25519" ? null : alg.split("-")[0], body, by.privateKey);
 
-// Signs with the key of `by`; `subject` and `issuer` are common names. `signature`: takes this for one.
+// Signs with the key of `by`; `subject` and `issuer` are common names. `signature`: takes this for one; `sign`: signs in this way, whatever it says.
 export const certificate = (o) => {
   const by = o.by ?? o.key;
   const how = o.alg ?? algorithm(by), alg = algorithms[how];
@@ -79,7 +86,7 @@ export const certificate = (o) => {
   const body = seq(
     version === 1 ? [] : tlv(160, int(version - 1)), tlv(2, o.serial ?? [1, serial++ & 255, 7]), o.inner ? algorithms[o.inner] : alg, name(o.issuer), seq(time(o.from ?? NOW - 86400), time(o.to ?? NOW + 86400)),
     name(o.subject), o.spki ?? o.key.publicKey.export({ format: "der", type: "spki" }), o.exts ? tlv(163, seq(...o.exts)) : []);
-  return seq(body, alg, tlv(3, [0], o.signature ?? sign(how, body, by)));
+  return seq(body, alg, tlv(3, [0], o.signature ?? sign(o.sign ?? how, body, by)));
 };
 
 // ----- Answers about certificates (OCSP) -----
@@ -107,7 +114,7 @@ export const file = (...ders) => ders.map((d) => pem("CERTIFICATE", d)).join("")
 
 const text = (s) => Buffer.from(s, "latin1").toString("hex") || "-";
 const [UNKNOWN, SIGNATURE, EXPIRED, NOT_YET, NAME, USE, STRANGE, FORBIDDEN, UNREADABLE, COSTLY] = [
-  "the certificate comes from nobody who is trusted", "the signature of a certificate is wrong", "a certificate has expired", "a certificate is not valid yet",
+  "the certificate comes from nobody who is trusted", "the signature of a certificate is wrong, or of a kind that is not known", "a certificate has expired", "a certificate is not valid yet",
   "the certificate is for another name", "a certificate may not be used for this", "a certificate has a critical part that is not understood",
   "a certificate has a name that its issuer may not give", "the certificate cannot be read", "the certificates take too much work to check"];
 
@@ -208,6 +215,17 @@ const main = () => {
     const top = certificate({ subject: "root", issuer: "root", key: by, exts: [ca(), signs] });
     ask("fine", host, [top], [direct({ key, by, alg, exts: site })]);
   }
+  for (const hash of [256, 384, 512]) for (const bare of [false, true]) ask("fine", host, [root], [direct({ key: lk, alg: pss(hash, { bare }), exts: site })]);
+  ask("fine", host, [root], [l, middle({ alg: pss(384) })]);
+  // One hash for everything, and a salt that is as long: OpenSSL takes others, too.
+  for (const alg of [pss(256, { salt: 20 }), pss(256, { salt: 48 }), pss(384, { salt: 32 }), pss(256, { mask: 384 }), pss(512, { mask: 256 }), pss(256, { more: tlv(163, int(1)) })])
+    ask(SIGNATURE, host, [root], [direct({ alg })]);
+  // The parameters are right, and the signature is of another kind, of another salt, or of a key that makes none.
+  ask(SIGNATURE, host, [root], [direct({ alg: pss(256), sign: "sha256-rsa" })]);
+  ask(SIGNATURE, host, [root], [direct({ alg: "sha256-rsa", sign: pss(256) })]);
+  ask(SIGNATURE, host, [root], [direct({ alg: pss(256), sign: pss(256, { salt: 48 }) })]);
+  ask(SIGNATURE, host, [root], [direct({ alg: pss(256), sign: pss(384) })]);
+  ask(SIGNATURE, host, [certificate({ subject: "root", issuer: "root", key: lk, exts: [ca(), signs] })], [direct({ by: lk, alg: pss(256), sign: "sha256-ec" })]);
   ask("fine", host, [certificate({ subject: "root", issuer: "root", key: rk, version: 1 })], [l, m]);
   // (`true`: OpenSSL finds no way here. It does not try another one after the first.)
   // Two certificates have the name of the issuer, and only one the key; and two that signs each other.
@@ -379,6 +397,10 @@ const main = () => {
     answered("revoked", said({ ...o, status: "revoked" }));
     answered("useless", said({ ...o, status: "unknown" }));
   }
+  // Signed with RSA-PSS.
+  const plain = direct({}), pssSaid = (alg) => ocsp(plain, "root", rk, { alg });
+  for (const hash of [256, 384, 512]) answered("good", pssSaid(pss(hash)), [plain]);
+  answered("useless", pssSaid(pss(256, { salt: 20 })), [plain]);
   for (const [what, o] of Object.entries({
     old: { to: NOW - 301 }, future: { from: NOW + 301 }, endless: { to: null }, "another serial": { serial: [5] }, "another name": { named: "root" }, "another key": { keyed: rk }, "another hash": { hash: "sha384" },
     "signed by another": { by: ek }, "signed by the certificate itself": { by: lk }, "no answer": { result: 1 }, "another type": { type: oid("1.3.6.1.5.5.7.48.1.2") }, "critical": { exts: [ext("1.2.3", seq(), true)] },

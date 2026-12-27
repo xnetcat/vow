@@ -550,7 +550,7 @@ impl Session {
                     }
                     for (at, certain) in self.uses(candidate, f, &[*target], stop)? {
                         if !certain {
-                            let line = file.names.text[..at.start].matches('\n').count() + 1;
+                            let line = vow_core::lines::line_of(&file.names.text, at.start).0;
                             let place = format!("line {line} of {}", file.canon.display());
                             return because(format!("it is not certain whether `{}` in {place} is this one", &file.names.text[at]));
                         }

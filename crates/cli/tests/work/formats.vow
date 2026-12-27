@@ -1,0 +1,156 @@
+// `formats WHAT` reads the standard input with one parser of a format and prints a number; -1 when it is none. `work.rs` counts the steps.
+import "std/crypto/pem.vow";
+import "std/csv.vow";
+import "std/diff.vow";
+import "std/env.vow";
+import "std/html.vow";
+import "std/json.vow";
+import "std/md.vow";
+import "std/protobuf.vow";
+import "std/regex.vow";
+import "std/toml.vow";
+import "std/url.vow";
+import "std/vt.vow";
+import "std/xml.vow";
+import "std/yaml.vow";
+
+proc field(ref s: Str) -> i64 {
+  match html.field(s, "last") {
+    none => -1,
+    some(v) => {
+      let n = Str.len(v);
+      Str.drop(v);
+      n
+    },
+  }
+}
+
+proc page(ref s: Str) -> i64 {
+  let d = md.parse(s);
+  let out = md.to_html(d);
+  md.free(d);
+  let n = Str.len(out);
+  Str.drop(out);
+  n
+}
+
+proc blocks(ref s: Str) -> i64 {
+  loop (at: i64 = 0, n: i64 = 0) -> i64 {
+    match pem.find(s, "X", at) {
+      ok(der, next) => {
+        Str.drop(der);
+        continue(next, n + 1)
+      },
+      bad => break(-1),
+      none => break(n),
+    }
+  }
+}
+
+proc screen(ref s: Str) -> i64 {
+  let v = vt.feed(vt.new(80, 24), s);
+  vt.Screen.free(v);
+  1
+}
+
+proc read(ref what: Str, ref s: Str) -> i64 {
+  match what {
+    "field" => field(s),
+    "md" => page(s),
+    "pem" => blocks(s),
+    "vt" => screen(s),
+    "json" => match json.parse(s) {
+      ok(v) => {
+        json.free(v);
+        1
+      },
+      error(e) => -1,
+    },
+    "yaml" => match yaml.parse(s) {
+      ok(v) => {
+        json.free(v);
+        1
+      },
+      error(e) => -1,
+    },
+    "toml" => match toml.parse(s) {
+      ok(v) => {
+        toml.free(v);
+        1
+      },
+      error(e) => -1,
+    },
+    "xml" => match xml.parse(s) {
+      ok(v) => {
+        xml.Node.free(v);
+        1
+      },
+      error(e) => -1,
+    },
+    "csv" => match csv.parse(s, ',') {
+      ok(rows) => {
+        let n = vec.len(rows);
+        csv.free_rows(rows);
+        n
+      },
+      bad(line, why) => {
+        Str.drop(why);
+        -1
+      },
+    },
+    "url" => match url.parse(s) {
+      ok(u) => {
+        url.free(u);
+        1
+      },
+      bad(at) => -1,
+    },
+    "patch" => match diff.apply("a\n", s) {
+      ok(t) => {
+        Str.drop(t);
+        1
+      },
+      error(line, why) => {
+        Str.drop(why);
+        -1
+      },
+    },
+    "proto" => match protobuf.schema(s) {
+      ok(p) => {
+        protobuf.free(p);
+        1
+      },
+      error(e) => {
+        Str.drop(e);
+        -1
+      },
+    },
+    "regex" => match regex.compile(s) {
+      ok(r) => {
+        regex.free(r);
+        1
+      },
+      bad(at, why) => {
+        Str.drop(why);
+        -1
+      },
+    },
+    _ => -2,
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let what = text.nth(args, 0, "");
+  text.drop_list(args);
+  let r = match io.read_stdin() {
+    error(code) => code,
+    ok(s) => {
+      print_line($"{read(what, s)}");
+      Str.drop(s);
+      0
+    },
+  };
+  Str.drop(what);
+  r
+}
