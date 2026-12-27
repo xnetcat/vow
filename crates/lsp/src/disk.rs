@@ -167,15 +167,32 @@ mod real {
         })
     }
 
+    /// What `ask` says. While another file takes the place of one, Windows refuses that one for a moment, and is asked again.
+    fn settled<T>(ask: impl Fn() -> Result<T>) -> Result<T> {
+        for _ in 0..if cfg!(windows) { 20 } else { 0 } {
+            match ask() {
+                // A file that is closed to us says the same, and goes on to.
+                Err(e) if e.raw_os_error() == Some(super::REFUSED) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                said => return said,
+            }
+        }
+        ask()
+    }
+
     #[cfg(not(windows))]
     use std::fs::canonicalize as canonical;
 
     /// The canonical path, `C:\a` and not `\\?\C:\a` where both mean the same: people read it, and editors send the first.
     #[cfg(windows)]
     fn canonical(path: impl AsRef<Path>) -> Result<PathBuf> {
-        let canon = std::fs::canonicalize(path)?;
-        let plain = canon.to_str().and_then(super::without_marker).map(Into::into);
-        Ok(plain.unwrap_or(canon))
+        settled(|| {
+            let canon = std::fs::canonicalize(&path)?;
+            if super::is_deleted(&canon) {
+                return Err(Error::from_raw_os_error(super::REFUSED));
+            }
+            let plain = canon.to_str().and_then(super::without_marker).map(Into::into);
+            Ok(plain.unwrap_or(canon))
+        })
     }
 
     pub fn canonicalize(path: impl AsRef<Path>) -> Result<PathBuf> {
@@ -219,7 +236,7 @@ mod real {
         // The disks of these systems have a file under more names than one: with other capitals, with `é` as one sign or as two, or cut short.
         let other_name = cfg!(any(windows, target_vendor = "apple"))
             && whole.parent() == Some(&*dir)
-            && std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_symlink());
+            && settled(|| std::fs::symlink_metadata(path)).is_ok_and(|m| !m.is_symlink());
         !other_name
     }
 
@@ -228,6 +245,10 @@ mod real {
     }
 
     fn itself(whole: &Path) -> Result<Vec<u8>> {
+        settled(|| at_once(whole))
+    }
+
+    fn at_once(whole: &Path) -> Result<Vec<u8>> {
         if let Some(only) = super::only_in().filter(|only| !whole.starts_with(only)) {
             return Err(Error::new(ErrorKind::PermissionDenied, super::outside_of(&only)));
         }
@@ -288,7 +309,7 @@ mod real {
     }
 
     fn is_entry_here(path: &Path) -> bool {
-        path.symlink_metadata().is_ok_and(|m| !m.is_dir())
+        settled(|| path.symlink_metadata()).is_ok_and(|m| !m.is_dir())
     }
 
     #[cfg(test)]
@@ -326,6 +347,44 @@ mod real {
                     assert_eq!(read_named(dir.join("sub/LINK")).expect_err("a link").to_string(), crate::disk::NO_SOURCE);
                 }
             }
+            std::fs::remove_dir_all(&dir).expect("rm");
+        }
+
+        /// An editor writes a new file and gives it the name of the old one. Who reads meanwhile gets one of the two.
+        #[test]
+        fn a_file_that_is_replaced_meanwhile_is_read() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let dir = std::env::temp_dir().join(format!("vow-replaced-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let dir = canonicalize(&dir).expect("own");
+            let file = dir.join("a.vow");
+            std::fs::write(&file, "0").expect("write");
+            let stop = AtomicBool::new(false);
+            let mut wrong = std::collections::BTreeMap::new();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    for i in 0.. {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::fs::write(dir.join("new"), (i % 2).to_string()).expect("write");
+                        std::fs::rename(dir.join("new"), &file).expect("mv");
+                    }
+                });
+                for _ in 0..5_000 {
+                    let whole = canonicalize(&file).map_or_else(|e| e.to_string(), |p| p.display().to_string());
+                    if whole != file.display().to_string() {
+                        *wrong.entry(whole).or_insert(0) += 1;
+                    }
+                    for got in [read(&file), read_named(&file), read_itself(&file)] {
+                        if !got.as_ref().is_ok_and(|b| b == b"0" || b == b"1") {
+                            *wrong.entry(format!("{got:?}")).or_insert(0) += 1;
+                        }
+                    }
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            assert!(wrong.is_empty(), "{wrong:#?}");
             std::fs::remove_dir_all(&dir).expect("rm");
         }
 
@@ -583,6 +642,8 @@ mod exact {
         let plain = is.to_str().and_then(super::without_marker).map(PathBuf::from);
         if is == whole || plain.as_deref() == Some(whole) {
             Ok(file)
+        } else if super::is_deleted(&is) {
+            Err(Error::from_raw_os_error(super::REFUSED))
         } else {
             Err(Error::other("its path changed while it was read"))
         }
@@ -650,6 +711,18 @@ mod given {
 #[cfg(target_arch = "wasm32")]
 pub fn not_again() {}
 
+/// `ERROR_ACCESS_DENIED`, which Windows also says of a file that is being deleted.
+#[cfg(not(target_arch = "wasm32"))]
+const REFUSED: i32 = 5;
+
+/// Whether the path of an open file says that it was deleted since, or that another one took its place. NTFS keeps such a file in a directory
+/// of its own until nobody has it open, so its path says nothing of where the name leads that it was opened by.
+#[cfg(any(windows, test))]
+fn is_deleted(whole: &Path) -> bool {
+    let mut names = whole.components().filter(|c| matches!(c, Component::Normal(_)));
+    names.next().is_some_and(|c| c.as_os_str() == "$Extend") && names.next().is_some_and(|c| c.as_os_str() == "$Deleted")
+}
+
 /// The path without the `\\?\` of Windows, if it means the same: a disk, short enough, and no name that would be a device or
 /// would be written another way.
 #[cfg(any(windows, test))]
@@ -685,6 +758,13 @@ mod tests {
         for kept in [r"\\?\UNC\server\a", r"\\?\C:\nul.vow", r"\\?\C:\COM1\a", r"\\?\C:\a.\b", r"\\?\C:\a ", r"C:\a", &long] {
             assert_eq!(without_marker(kept), None, "{kept}");
         }
+    }
+
+    #[test]
+    fn the_path_of_a_deleted_file_is_known() {
+        let deleted = |p: &str| super::is_deleted(super::Path::new(p));
+        assert!(deleted("/$Extend/$Deleted/0056000000000A8D3C1E"));
+        assert!(!deleted("/a/$Extend/$Deleted/00") && !deleted("/$Extend/a.vow") && !deleted("/$Deleted") && !deleted("/"));
     }
 
     use super::given::*;

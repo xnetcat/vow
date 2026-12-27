@@ -54,6 +54,7 @@ SQLite or the network, that unpack deflate (gzip, zip, PNG), or whose loops ask 
   or whose rights they took could be another file than the one they read. `vsort -o` opens its file before it reads, and writes into that one. If one of its inputs cannot be opened, it makes no file.
 - `install.ps1` stopped with "used by another process" when Windows or a virus scanner still had the new `vow.exe` open. It now tries again for five seconds;
   the old version stays when that is not enough.
+- On Windows, `vow` said of a file that an editor replaced at that very moment that it is a link to a file whose name does not end in `.vow`. It reads the new file now.
 
 ### The standard library
 

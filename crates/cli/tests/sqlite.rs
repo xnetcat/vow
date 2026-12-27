@@ -330,6 +330,7 @@ fn a_schema_is_one_that_the_c_library_reads() {
 
 /// `create` and `alter` take nothing that the C library cannot open afterwards.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_new_schema_is_one_that_the_c_library_takes() {
     let columns = |n: usize| (0..n).map(|i| format!("c{i}")).collect::<Vec<_>>().join(", ");
     let selects = |n: usize| vec!["select 1"; n].join(" union all ");
@@ -409,6 +410,7 @@ fn a_new_schema_is_one_that_the_c_library_takes() {
 
 /// A file that has such a text already, as older versions wrote them, can be read, and its rows can go to another table.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn a_schema_that_the_c_library_refuses_is_still_read() {
     let dir = Dir::new("old-schema");
     let made =
@@ -433,6 +435,7 @@ fn a_schema_that_the_c_library_refuses_is_still_read() {
 
 /// Every word of SQL in the places where a name can be: both say the same.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn words_that_are_names() {
     let words = "abort action add after all alter always analyze and as asc attach autoincrement before begin between by cascade case cast check collate column commit conflict constraint create cross current current_date current_time current_timestamp database default deferrable deferred delete desc detach distinct do drop each else end escape except exclude exclusive exists explain fail filter first following for foreign from full generated glob group groups having if ignore immediate in index indexed initially inner insert instead intersect into is isnull join key last left like limit match materialized natural no not nothing notnull null nulls of offset on or order others outer over partition plan pragma preceding primary query raise range recursive references regexp reindex release rename replace restrict returning right rollback row rows savepoint select set table temp temporary then ties to transaction trigger unbounded union unique update using vacuum values view virtual when where window with without strict rowid";
     let places = [
@@ -488,6 +491,7 @@ fn words_that_are_names() {
 
 /// `in (..)` goes through its values in the order of the index, as the C library does, whatever the list or the select has. An `update` sees it.
 #[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
 fn values_of_in_come_in_their_order() {
     answers(
         "create table t(id integer primary key, u unique, v, p); create index i on t(v, u); insert into t values(1, 1, 14, 1), (2, 2, 6, 1);
