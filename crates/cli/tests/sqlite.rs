@@ -315,6 +315,45 @@ fn a_schema_is_one_that_the_c_library_reads() {
     }
 }
 
+/// A text in single quotes is the name of a column where no text can be: alone in an index, `unique` and `primary key`, in a foreign key,
+/// and where a column begins. `alter table` finds it there, and leaves what is a text.
+#[test]
+#[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
+fn a_name_in_single_quotes_changes_with_the_others() {
+    for (made, want) in [
+        ("create table t(a, b); create index i on t('a')", "t(\"c\", b)|i on t(\"c\")"),
+        ("create table t(a, b, unique('A'))", "t(\"c\", b, unique(\"c\"))|NULL"),
+        ("create table t(a, b, primary key(b, 'a' collate nocase desc))", "t(\"c\", b, primary key(b, \"c\" collate nocase desc))|NULL"),
+        ("create table t('a' 'a', b 'a')", "t(\"c\" 'a', b 'a')"),
+        (
+            "create table t(a, b default 'a' check (b in ('a') or b > ('a') or (b, 'a') = ('a', b)), constraint 'a' unique(b))",
+            "t(\"c\", b default 'a' check (b in ('a') or b > ('a') or (b, 'a') = ('a', b)), constraint 'a' unique(b))|NULL",
+        ),
+        (
+            "create table t(a, b); create index i on t(('a' collate nocase), lower('a'), (('a')), 'a' || 'a', ('a') || b, b || ('a')) where 'a' < b",
+            "t(\"c\", b)|i on t((\"c\" collate nocase), lower('a'), ((\"c\")), 'a' || 'a', ('a') || b, b || ('a')) where 'a' < b",
+        ),
+        ("create table t(a, b); create index i on t(('a' collate nocase) collate binary)", "t(\"c\", b)|i on t(('a' collate nocase) collate binary)"),
+        (
+            "create table t(a unique, b); create table u(a references 't'('a'), b, foreign key('a') references t('a'))",
+            "t(\"c\" unique, b)|NULL|u(a references 't'(\"c\"), b, foreign key('a') references t(\"c\"))",
+        ),
+    ] {
+        let dir = Dir::new("quoted");
+        let ask = "select replace(replace(sql, 'CREATE TABLE ', ''), 'CREATE INDEX ', '') from sqlite_schema";
+        let got = shell(&dir, "a.db", &format!("{made}; alter table t rename column a to c; {ask};"));
+        assert_eq!(got.trim_end().replace('\n', "|"), want, "{made}");
+        is_whole(&dir, "a.db", made);
+    }
+    // The name of the table, too.
+    let made = "create table 't'(a primary key); create index i on 't'(a); create table u(a references 't'); insert into t values ('t');";
+    let dir = Dir::new("quoted-table");
+    let ask = "alter table t rename to v; select sql from sqlite_schema where sql > ''; select a from v where a = 't'";
+    let want = "CREATE TABLE \"v\"(a primary key)\nCREATE INDEX i on \"v\"(a)\nCREATE TABLE u(a references \"v\")\nt\n";
+    assert_eq!(shell(&dir, "a.db", &format!("{made} {ask};")), want);
+    is_whole(&dir, "a.db", made);
+}
+
 /// An index whose words nobody can read stops every write of its table. Older versions could make one, and `drop index` is the way out.
 #[test]
 #[cfg_attr(windows, ignore = "programs for Windows have no locks of files yet")]
