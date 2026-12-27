@@ -391,6 +391,10 @@ impl Runner {
             "test" => {
                 out.extend(file);
                 if let Some(f) = args.get("filter").as_str() {
+                    // No name has a `-`, and the command could take it for an option.
+                    if f.starts_with('-') {
+                        return Err(format!("No test has `{f}` in its name."));
+                    }
                     out.extend(["--filter".into(), f.into()]);
                 }
             }

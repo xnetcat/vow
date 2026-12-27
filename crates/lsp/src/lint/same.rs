@@ -7,10 +7,14 @@
 //! - ghosts, proofs, names of variables and places in the text;
 //! - where a value without an effect is computed: a `let` of one is written out where it is used, and is gone where nobody does. So a
 //!   value may move out of a loop and an unused one may go, and a call of a proc may do neither;
-//! - how statements are nested: `{ a; b }; c` is `a; b; c`;
+//! - how statements are nested: `{ a; b }; c` is `a; b; c`, and `f(g(x))` is `let y = g(x); f(y)`, for operands are computed first, from the left;
 //! - copies: `T.clone(x)` is `x`, for the clones of the library and those that rebuild their argument part by part. Another function
 //!   with such a name is a function;
 //! - the branch of an `if` that a fix takes out ([`Claim`]), when its condition has no effect. That the branch never runs, the checkers have accepted before.
+//!
+//! A value can also end the program: the test of a sum, a difference or a product that nothing shows to fit (docs/LANGUAGE.md 5.13). A `fn` ends
+//! and calls no proc, so nothing else in it can. What reaches such a test, itself or through a `fn` that it calls or passes on, is no value without an
+//! effect: it stays, in its place among the others. Memory and the stack can run out, and that is not looked at: a program may need less after a fix.
 //!
 //! What is not known counts as an effect, and what is too large as different.
 
@@ -19,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use vow_core::builtins::{I64, PROC, UNIT};
+use vow_core::builtins::{I64, OVERFLOWING, PROC, UNIT};
 use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Run, Term};
 use vow_kernel::Env;
 
@@ -66,10 +70,12 @@ enum Node {
 #[derive(Clone)]
 enum Bound<'t> {
     Erased,
-    /// A value that is only known when the program runs. `calls`: whether a call of it can have an effect. `copies`: it is asked to be a clone.
+    /// A value that is only known when the program runs. `calls`: whether a call of it can have an effect. `function`: whether it is a function
+    /// that somebody else gives, and so may end the program. `copies`: it is asked to be a clone.
     Var {
         level: usize,
         calls: bool,
+        function: bool,
         copies: bool,
     },
     /// A value without an effect, which stands where it is used. What it is there depends on the number of variables around that place.
@@ -77,6 +83,12 @@ enum Bound<'t> {
         term: &'t Term,
         scope: Scope<'t>,
         known: Rc<RefCell<HashMap<usize, Id>>>,
+    },
+    /// The same of a term whose operands are these, because one of them does something and comes before it.
+    Made {
+        term: &'t Term,
+        operands: Rc<Vec<Bound<'t>>>,
+        scope: Scope<'t>,
     },
 }
 
@@ -102,12 +114,26 @@ fn at<'s, 't>(scope: &'s Scope<'t>, idx: u32) -> Option<&'s Bound<'t>> {
 
 /// A sum with a proof that it fits is the same as one that is tested: a change can only let the checker find the proof, or lose it.
 fn tested(name: &Name) -> Name {
-    match &**name {
-        "i64.add_exact" => "i64.add_or_stop".into(),
-        "i64.sub_exact" => "i64.sub_or_stop".into(),
-        "i64.mul_exact" => "i64.mul_or_stop".into(),
-        _ => name.clone(),
-    }
+    OVERFLOWING.iter().find(|o| *o.exact == **name).map_or_else(|| name.clone(), |o| o.or_stop.into())
+}
+
+/// Whether two programs do the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    No,
+    /// They would, if every sum in them did fit.
+    UnlessItStops,
+}
+
+/// Which sums count as something that can end the program.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Stops {
+    /// Those with a test. One with a proof is a value like others.
+    Tested,
+    /// Those with a proof, too: a change can let the checker find a proof or lose it, and then all sums have to stay where they are.
+    All,
+    None,
 }
 
 /// A call as its function and all its arguments.
@@ -140,7 +166,10 @@ pub struct Same<'e> {
     nodes: RefCell<HashMap<Node, Id>>,
     /// Which parameters of a global exist when the program runs.
     params: RefCell<HashMap<Name, Rc<Vec<bool>>>>,
-    clones: RefCell<HashMap<Name, bool>>,
+    clones: RefCell<HashMap<(Name, Stops), bool>>,
+    stops: Cell<Stops>,
+    /// Whether a call of a `fn` can come to a sum with a test.
+    stopping: RefCell<HashMap<Name, bool>>,
     unknown: Cell<usize>,
     steps: Cell<usize>,
 }
@@ -154,6 +183,8 @@ impl<'e> Same<'e> {
             nodes: RefCell::default(),
             params: RefCell::default(),
             clones: RefCell::default(),
+            stops: Cell::new(Stops::Tested),
+            stopping: RefCell::default(),
             unknown: Cell::new(0),
             steps: Cell::new(0),
         }
@@ -165,8 +196,25 @@ impl<'e> Same<'e> {
     }
 
     /// Whether the declarations `after` do what `before` did, for which `claims` hold.
-    pub fn all(&self, before: &[&Decl], after: &[&Decl], claims: &[Claim]) -> bool {
-        before.len() == after.len() && before.iter().zip(after).all(|(b, a)| self.whole(b, claims) == self.whole(a, &[]))
+    pub fn all(&self, before: &[&Decl], after: &[&Decl], claims: &[Claim]) -> Answer {
+        if before.len() != after.len() {
+            return Answer::No;
+        }
+        let same = |stops: Stops, b: &Decl, a: &Decl| {
+            self.stops.set(stops);
+            self.whole(b, claims) == self.whole(a, &[])
+        };
+        let mut answer = Answer::Yes;
+        for (b, a) in before.iter().zip(after) {
+            if same(Stops::Tested, b, a) || same(Stops::All, b, a) {
+                continue;
+            }
+            if !same(Stops::None, b, a) {
+                return Answer::No;
+            }
+            answer = Answer::UnlessItStops;
+        }
+        answer
     }
 
     /// The name that `name` has in the original.
@@ -249,6 +297,78 @@ impl<'e> Same<'e> {
         }
     }
 
+    /// Whether a value of the type `ty` is a function. No data has one in it when a program runs (`E3003`).
+    fn is_function(&self, ty: &Term) -> bool {
+        match spine(ty).0 {
+            Term::Global { name, .. } => **name == *PROC || self.function(name).is_some(),
+            Term::Type { .. } | Term::Own { .. } | Term::Eq { .. } | Term::Var { .. } => false,
+            _ => true,
+        }
+    }
+
+    /// Whether a call of the `fn` `name` can end the program, when the functions that are passed to it cannot.
+    fn stops(&self, name: &Name) -> bool {
+        let is = |tests: &dyn Fn(&vow_core::builtins::Overflowing) -> bool| OVERFLOWING.iter().any(tests);
+        match self.stops.get() {
+            Stops::None => return false,
+            Stops::All if is(&|o| *o.exact == **name) => return true,
+            _ => {}
+        }
+        if let Some(k) = self.stopping.borrow().get(name) {
+            return *k;
+        }
+        let (mut seen, mut todo) = (HashSet::from([name.clone()]), vec![name.clone()]);
+        let mut found = false;
+        while let Some(next) = todo.pop() {
+            if is(&|o| *o.or_stop == *next) || self.stopping.borrow().get(&next) == Some(&true) {
+                found = true;
+                break;
+            }
+            let Some(f) = self.function(&next).filter(|f| !super::rules::proves(&f.ret)) else { continue };
+            let mut named = Vec::new();
+            if !self.named(&f.body, &mut named) {
+                found = true;
+                break;
+            }
+            todo.extend(named.into_iter().filter(|n| seen.insert(n.clone())));
+        }
+        let mut stopping = self.stopping.borrow_mut();
+        if found {
+            stopping.insert(name.clone(), true);
+        } else {
+            stopping.extend(seen.into_iter().map(|n| (n, false)));
+        }
+        found
+    }
+
+    /// Adds to `out` the globals in the parts of `t` that run. `false` when there is a part of which that is not known.
+    fn named(&self, t: &Term, out: &mut Vec<Name>) -> bool {
+        match t {
+            Term::Global { name, .. } => {
+                out.push(name.clone());
+                true
+            }
+            Term::App { .. } => {
+                let (head, args) = spine(t);
+                let runs = if let Term::Global { name, .. } = head { self.runs(name) } else { Rc::default() };
+                let mut args = args.into_iter().enumerate().filter(|(i, _)| runs.get(*i).copied().unwrap_or(true));
+                self.named(head, out) && args.all(|(_, a)| self.named(a, out))
+            }
+            Term::Let { mult, val, body, .. } => (*mult == Mult::Ghost || self.named(val, out)) && self.named(body, out),
+            Term::Match { scrut, arms, .. } => self.named(scrut, out) && arms.iter().all(|a| self.named(&a.body, out)),
+            Term::Lam { body, .. } => self.named(body, out),
+            Term::EqElim { base, .. } => self.named(base, out),
+            Term::Loop { vars, body, .. } => {
+                vars.iter().filter(|v| v.mult != Mult::Ghost).all(|v| self.named(&v.init, out)) && self.named(body, out)
+            }
+            Term::Continue { args, .. } => args.iter().all(|a| self.named(a, out)),
+            Term::Break { value, .. } => self.named(value, out),
+            Term::Var { .. } | Term::Type { .. } | Term::Own { .. } | Term::Pi { .. } | Term::Eq { .. } => true,
+            Term::Int { .. } | Term::Float { .. } | Term::Str { .. } | Term::Refl { .. } | Term::Auto { .. } => true,
+            Term::Hole { .. } | Term::Field { .. } | Term::LeftOut { .. } | Term::ByType { .. } => false,
+        }
+    }
+
     /// Whether the arguments of the global `name` exist when the program runs. A type does, for it says how a value is laid out.
     fn runs(&self, name: &Name) -> Rc<Vec<bool>> {
         if let Some(k) = self.params.borrow().get(name) {
@@ -271,7 +391,9 @@ impl<'e> Same<'e> {
         if !name.ends_with(".clone") {
             return false;
         }
-        if let Some(k) = self.clones.borrow().get(name) {
+        // A clone with a sum in it is one only where that cannot end the program.
+        let key = (name.clone(), self.stops.get());
+        if let Some(k) = self.clones.borrow().get(&key) {
             return *k;
         }
         let total = |d: &Decl| match d {
@@ -283,9 +405,9 @@ impl<'e> Same<'e> {
             return true;
         }
         // It ends, so it may be taken for one where it calls itself for a part.
-        self.clones.borrow_mut().insert(name.clone(), true);
+        self.clones.borrow_mut().insert(key.clone(), true);
         let is = self.function(name).is_some_and(|f| self.rebuilds(f));
-        self.clones.borrow_mut().insert(name.clone(), is);
+        self.clones.borrow_mut().insert(key, is);
         is
     }
 
@@ -300,7 +422,7 @@ impl<'e> Same<'e> {
             } else if p.mult != Mult::Ghost && !function {
                 return false;
             }
-            scope = with(&scope, Bound::Var { level, calls: !function, copies: function });
+            scope = with(&scope, Bound::Var { level, calls: !function, function: false, copies: function });
         }
         let level = f.params.len();
         let Some(first) = first.map(|l| self.node(Node::Var(l))) else { return false };
@@ -345,7 +467,7 @@ impl One<'_, '_> {
             let ty = self.term(&p.ty, &scope, level);
             out.push(self.all.text(if named { format!("{} {:?}", p.name, p.mult) } else { format!("{:?}", p.mult) }));
             out.push(ty);
-            scope = with(&scope, Bound::Var { level, calls: is_proc(&p.ty), copies: false });
+            scope = with(&scope, Bound::Var { level, calls: is_proc(&p.ty), function: self.all.is_function(&p.ty), copies: false });
             level += 1;
         }
         (out, scope, level)
@@ -373,43 +495,71 @@ impl One<'_, '_> {
         Node::Parts(parts)
     }
 
-    /// Whether `t` has an effect, or may not end, in `scope`.
+    /// Whether a call of the function `t` can end the program. Of what is no function this says nothing.
+    fn stops(&self, t: &Term, scope: &Scope) -> bool {
+        match t {
+            _ if self.all.stops.get() == Stops::None => false,
+            Term::Global { name, .. } => self.all.stops(name),
+            Term::Lam { dom, body, .. } => {
+                let var = Bound::Var { level: 0, calls: is_proc(dom), function: self.all.is_function(dom), copies: false };
+                self.acts(body, &with(scope, var))
+            }
+            Term::Var { idx, .. } => match at(scope, *idx) {
+                Some(Bound::Var { function, .. }) => *function,
+                Some(Bound::Value { term, scope, .. }) => self.stops(term, scope),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether `t` has an effect, can end the program or may not end, in `scope`.
     fn acts(&self, t: &Term, scope: &Scope) -> bool {
         self.all.steps.set(self.all.steps.get() + 1);
         if self.all.steps.get() > MAX_STEPS {
             return true;
         }
-        let var = |calls: bool| Bound::Var { level: 0, calls, copies: false };
+        let var = |ty: Option<&Term>| Bound::Var {
+            level: 0,
+            calls: ty.is_none_or(is_proc),
+            function: ty.is_some_and(|t| self.all.is_function(t)),
+            copies: false,
+        };
         match t {
-            Term::App { .. } => {
-                let (head, args) = spine(t);
-                let calls = match head {
-                    Term::Global { name, .. } => self.all.calls(name),
-                    Term::Var { idx, .. } => self.calls(at(scope, *idx)),
-                    _ => true,
-                };
-                calls || args.into_iter().any(|a| self.acts(a, scope))
+            Term::App { .. } | Term::Match { .. } => {
+                self.acts_itself(t, scope) || self.operands(t).into_iter().any(|o| self.acts(o, scope))
             }
             Term::Let { mult, ty, val, body, run, .. } => {
-                *run != Run::Here
-                    || (*mult != Mult::Ghost && self.acts(val, scope))
-                    || self.acts(body, &with(scope, var(ty.as_ref().is_none_or(|t| is_proc(t)))))
-            }
-            Term::Match { scrut, arms, eq_name, .. } => {
-                self.acts(scrut, scope)
-                    || arms.iter().any(|a| {
-                        let mut inner = scope.clone();
-                        for _ in 0..a.binders.len() + usize::from(eq_name.is_some()) {
-                            inner = with(&inner, var(true));
-                        }
-                        self.acts(&a.body, &inner)
-                    })
+                *run != Run::Here || (*mult != Mult::Ghost && self.acts(val, scope)) || self.acts(body, &with(scope, var(ty.as_deref())))
             }
             Term::EqElim { base, .. } => self.acts(base, scope),
             // Making a function calls nothing.
             Term::Lam { .. } | Term::Pi { .. } | Term::Eq { .. } | Term::Refl { .. } | Term::Auto { .. } => false,
             Term::Var { .. } | Term::Global { .. } | Term::Type { .. } | Term::Own { .. } => false,
             Term::Int { .. } | Term::Float { .. } | Term::Str { .. } => false,
+            _ => true,
+        }
+    }
+
+    /// The same of `t` without its operands.
+    fn acts_itself(&self, t: &Term, scope: &Scope) -> bool {
+        match t {
+            Term::App { .. } => {
+                let head = spine(t).0;
+                let calls = match head {
+                    Term::Global { name, .. } => self.all.calls(name),
+                    Term::Var { idx, .. } => self.calls(at(scope, *idx)),
+                    _ => true,
+                };
+                calls || self.stops(head, scope) || self.operands(t).into_iter().any(|a| self.stops(a, scope))
+            }
+            Term::Match { arms, eq_name, .. } => arms.iter().any(|a| {
+                let mut inner = scope.clone();
+                for _ in 0..a.binders.len() + usize::from(eq_name.is_some()) {
+                    inner = with(&inner, Bound::Var { level: 0, calls: true, function: false, copies: false });
+                }
+                self.acts(&a.body, &inner)
+            }),
             _ => true,
         }
     }
@@ -437,7 +587,7 @@ impl One<'_, '_> {
                 _ => false,
             },
             Term::Lam { body, .. } => {
-                let inner = with(scope, Bound::Var { level, calls: true, copies: false });
+                let inner = with(scope, Bound::Var { level, calls: true, function: false, copies: false });
                 self.term(body, &inner, level + 1) == self.all.node(Node::Var(level))
             }
             _ => false,
@@ -481,18 +631,18 @@ impl One<'_, '_> {
         let value = |t: &'t Term| Bound::Value { term: t, scope: scope.clone(), known: Rc::default() };
         match t {
             Term::Let { mult, ty, val, body, run, .. } => {
-                let calls = ty.as_ref().is_none_or(|t| is_proc(t));
+                let (calls, function) = (ty.as_ref().is_none_or(|t| is_proc(t)), ty.as_ref().is_some_and(|t| self.all.is_function(t)));
                 let (bound, level) = if *mult == Mult::Ghost || (*run == Run::Here && !self.acts(val, scope)) {
                     (value(val), level)
                 } else if *run == Run::Here {
                     match self.steps(val, scope, level, steps) {
-                        (Bound::Var { level, copies, .. }, after) => (Bound::Var { level, calls, copies }, after),
+                        (Bound::Var { level, copies, .. }, after) => (Bound::Var { level, calls, function, copies }, after),
                         other => other,
                     }
                 } else {
                     let val = self.term(val, scope, level);
                     steps.push(self.all.node(Node::Marked(*run, val)));
-                    (Bound::Var { level, calls, copies: false }, level + 1)
+                    (Bound::Var { level, calls, function, copies: false }, level + 1)
                 };
                 self.steps(body, &with(scope, bound), level, steps)
             }
@@ -501,14 +651,41 @@ impl One<'_, '_> {
                 Some((branch, false)) if !self.acts(scrut, scope) => self.steps(branch, scope, level, steps),
                 _ => {
                     steps.push(self.all.unknown());
-                    (Bound::Var { level, calls: true, copies: false }, level + 1)
+                    (Bound::Var { level, calls: true, function: false, copies: false }, level + 1)
                 }
             },
             _ if !self.acts(t, scope) => (value(t), level),
             _ => {
-                steps.push(self.term(t, scope, level));
-                (Bound::Var { level, calls: true, copies: false }, level + 1)
+                let mut level = level;
+                let mut bounds = Vec::new();
+                for of in self.operands(t) {
+                    let (bound, after) = self.steps(of, scope, level, steps);
+                    bounds.push(bound);
+                    level = after;
+                }
+                if !self.acts_itself(t, scope) {
+                    return (Bound::Made { term: t, operands: bounds.into(), scope: scope.clone() }, level);
+                }
+                let operands = bounds.iter().map(|b| self.bound(b, level)).collect();
+                steps.push(self.made(t, operands, scope, level));
+                (Bound::Var { level, calls: true, function: false, copies: false }, level + 1)
             }
+        }
+    }
+
+    /// What is computed before the rest of `t`, from the left, and exists when the program runs.
+    fn operands<'t>(&self, t: &'t Term) -> Vec<&'t Term> {
+        match t {
+            Term::App { .. } => {
+                let (head, args) = spine(t);
+                let runs = if let Term::Global { name, .. } = head { self.all.runs(name) } else { Rc::default() };
+                args.into_iter().enumerate().filter(|(i, _)| runs.get(*i).copied().unwrap_or(true)).map(|(_, a)| a).collect()
+            }
+            Term::Match { scrut, .. } => vec![scrut],
+            Term::Loop { vars, .. } => vars.iter().filter(|v| v.mult != Mult::Ghost).map(|v| &*v.init).collect(),
+            Term::Continue { args, .. } => args.iter().map(|a| &**a).collect(),
+            Term::Break { value, .. } => vec![value],
+            _ => Vec::new(),
         }
     }
 
@@ -530,10 +707,11 @@ impl One<'_, '_> {
     }
 
     /// What stands for the variable `b` where there are `level` of them.
-    fn bound(&self, b: &Bound, level: usize) -> Id {
+    fn bound<'t>(&self, b: &Bound<'t>, level: usize) -> Id {
         match b {
             Bound::Erased => self.all.node(Node::Erased),
             Bound::Var { level, .. } => self.all.node(Node::Var(*level)),
+            Bound::Made { term, operands, scope } => self.made(term, operands.iter().map(|o| self.bound(o, level)).collect(), scope, level),
             Bound::Value { term, scope, known } => {
                 if let Some(id) = known.borrow().get(&level) {
                     return *id;
@@ -552,7 +730,7 @@ impl One<'_, '_> {
         if all.steps.get() > MAX_STEPS {
             return all.unknown();
         }
-        let var = |calls: bool| Bound::Var { level, calls, copies: false };
+        let var = |ty: &Term| Bound::Var { level, calls: is_proc(ty), function: all.is_function(ty), copies: false };
         let node = match t {
             Term::Var { idx, .. } => return at(scope, *idx).map_or_else(|| all.unknown(), |b| self.bound(b, level)),
             Term::Global { name, .. } => Node::Global(tested(&all.original(name))),
@@ -565,33 +743,48 @@ impl One<'_, '_> {
             Term::Eq { ty, lhs, rhs, .. } => Node::Parts([ty, lhs, rhs].map(|t| self.term(t, scope, level)).to_vec()),
             Term::Pi { mult, dom, cod, .. } => {
                 let dom_id = self.term(dom, scope, level);
-                Node::Pi(*mult, dom_id, self.term(cod, &with(scope, var(is_proc(dom))), level + 1))
+                Node::Pi(*mult, dom_id, self.term(cod, &with(scope, var(dom)), level + 1))
             }
             Term::Lam { mult, dom, body, .. } => {
                 let kind = all.text(format!("{mult:?}"));
-                Node::Lam(kind, self.term(body, &with(scope, var(is_proc(dom))), level + 1))
+                Node::Lam(kind, self.term(body, &with(scope, var(dom)), level + 1))
             }
             Term::App { .. } => {
                 let (head, args) = spine(t);
                 if let Some(of) = self.copied(head, &args, scope, level) {
                     return self.term(of, scope, level);
                 }
-                let runs = if let Term::Global { name, .. } = head { all.runs(name) } else { Rc::default() };
-                let there = |i: usize| runs.get(i).copied().unwrap_or(true);
-                let kept: Vec<&'t Term> = args.into_iter().enumerate().filter(|(i, _)| there(*i)).map(|(_, a)| a).collect();
-                let head = self.term(head, scope, level);
-                Node::App(head, kept.into_iter().map(|a| self.term(a, scope, level)).collect())
+                return self.with_operands(t, scope, level);
             }
             Term::Let { .. } => return self.block(t, scope, level),
-            Term::Match { scrut, arms, eq_name, .. } => {
-                if self.claimed(t).is_some() {
-                    return self.block(t, scope, level);
-                }
-                let scrut = self.term(scrut, scope, level);
+            Term::Match { .. } if self.claimed(t).is_some() => return self.block(t, scope, level),
+            Term::Match { .. } | Term::Loop { .. } | Term::Continue { .. } | Term::Break { .. } => {
+                return self.with_operands(t, scope, level)
+            }
+            Term::Hole { .. } | Term::Field { .. } | Term::LeftOut { .. } | Term::ByType { .. } => return all.unknown(),
+        };
+        all.node(node)
+    }
+
+    /// A term with operands: with a step for each of them that does something.
+    fn with_operands<'t>(&self, t: &'t Term, scope: &Scope<'t>, level: usize) -> Id {
+        let operands = self.operands(t);
+        if operands.iter().any(|o| self.acts(o, scope)) {
+            return self.block(t, scope, level);
+        }
+        self.made(t, operands.into_iter().map(|o| self.term(o, scope, level)).collect(), scope, level)
+    }
+
+    /// The term `t` with these for its operands.
+    fn made<'t>(&self, t: &'t Term, operands: Vec<Id>, scope: &Scope<'t>, level: usize) -> Id {
+        let all = self.all;
+        let node = match t {
+            Term::App { .. } => Node::App(self.term(spine(t).0, scope, level), operands),
+            Term::Match { arms, eq_name, .. } => {
                 let arm = |a: &'t vow_core::Arm| {
                     let (mut inner, mut level) = (scope.clone(), level);
                     for _ in &a.binders {
-                        inner = with(&inner, Bound::Var { level, calls: true, copies: false });
+                        inner = with(&inner, Bound::Var { level, calls: true, function: false, copies: false });
                         level += 1;
                     }
                     if eq_name.is_some() {
@@ -599,21 +792,23 @@ impl One<'_, '_> {
                     }
                     (a.ctor.clone(), a.binders.len(), self.term(&a.body, &inner, level))
                 };
-                Node::Match(scrut, arms.iter().map(arm).collect())
+                Node::Match(operands.first().copied().unwrap_or_else(|| all.unknown()), arms.iter().map(arm).collect())
             }
             Term::Loop { vars, body, .. } => {
-                let ghost = |v: &vow_core::LoopVar| v.mult == Mult::Ghost;
-                let inits = vars.iter().map(|v| if ghost(v) { all.node(Node::Erased) } else { self.term(&v.init, scope, level) }).collect();
+                let mut operands = operands.into_iter();
+                let mut init = |v: &vow_core::LoopVar| if v.mult == Mult::Ghost { None } else { operands.next() };
+                let inits = vars.iter().map(|v| init(v).unwrap_or_else(|| all.node(Node::Erased))).collect();
                 let (mut inner, mut level) = (scope.clone(), level);
                 for v in vars {
-                    inner = with(&inner, Bound::Var { level, calls: is_proc(&v.ty), copies: false });
+                    let var = Bound::Var { level, calls: is_proc(&v.ty), function: all.is_function(&v.ty), copies: false };
+                    inner = with(&inner, var);
                     level += 1;
                 }
                 Node::Loop(inits, self.term(body, &inner, level))
             }
-            Term::Continue { args, .. } => Node::Continue(args.iter().map(|a| self.term(a, scope, level)).collect()),
-            Term::Break { value, .. } => Node::Break(self.term(value, scope, level)),
-            Term::Hole { .. } | Term::Field { .. } | Term::LeftOut { .. } | Term::ByType { .. } => return all.unknown(),
+            Term::Continue { .. } => Node::Continue(operands),
+            Term::Break { .. } => Node::Break(operands.first().copied().unwrap_or_else(|| all.unknown())),
+            _ => return self.term(t, scope, level),
         };
         all.node(node)
     }
