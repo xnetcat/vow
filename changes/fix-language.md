@@ -13,8 +13,8 @@
 - A signature in a `rec` group reads the field of a parameter also where a later member of the group has that path as its name. It was `E1008`.
 - `auto` proves a condition that stands in the same words among the facts, however many parts it has. With more than about 95 it did not, so `T.check` and
   `derive (json)` of a type with such a condition were `E2035`.
-- The second checker compares which instance `I.f(a, b)` means in a statement also if no type is written there. Of a type and a refinement of it that both have an
-  instance of the same interface it could have been the other one.
+- The second checker compares for which type `I.f(a, b)`, or a function with `where T: I`, is called in a statement also if no type is written there. Of a type and a
+  refinement of it that both have an instance of the same interface it could have been the other one.
 
 ### The library
 

@@ -7,7 +7,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/kernel`, the type checker | 11,917 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,606 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 9,266 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 9,574 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,563 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
@@ -23,11 +23,12 @@ Also trusted:
 
 - The parser and what it rewrites, for the bodies of functions. Both checkers see its output, so a mistake there is a mistake for both. The
   statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
-  In a statement `Rank.le(a, b)` is compared with the type that is written in front or, without one, with the type of the first value of the type in question.
+  In a statement, `Rank.le(a, b)` and a call `least(a, b)` of a function with `where T: Rank` are compared with the type that is written in front or, without
+  one, with the type that the arguments show.
   In a body such a call is the call of a function like any other: that it is the one of the right type
   rests on the first checker, as far as the types do not say it. What a function gets for `where T: Rank` is checked by both.
-- What a statement says about a member of an interface for a type that has to be computed, `Rank.le` for `Op(true)`. It is not compared with its file, and
-  `vow check` lists it as such.
+- What a statement says about a member of an interface for a type that has to be computed, `Rank.le` for `Op(true)`, or that the type which is expected can
+  have decided ([Language](LANGUAGE.md#96-checking-and-trust)). It is not compared with its file, and `vow check` lists it as such.
 - What the solver keeps of its answers while `vow` runs (`asked.rs` in `crates/arith`). Both checkers put the same questions to the same solver, and what one of them
   asked is not worked out again for the other. An answer counts for a question that is the same in every byte. Nothing of this is written to a file.
 - What gives `vow` its own memory: `crates/cli/src/pool.rs`, and for large blocks the system.

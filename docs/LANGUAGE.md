@@ -2593,8 +2593,10 @@ a refinement type or out of it (5.11), the text says nothing. The comparison loo
 is the same and both checkers check the types.
 
 What an `interface` and an `instance` stand for, and the parameters behind `where T: Name` (5.14), are compared with the types that the
-interface says. So a law that was checked is the law in the file. Which instance a call in a statement takes follows from the type before it, or from the first value of that type, and is compared, too. If that type
-has to be computed, the statement is listed as not compared. In every term, in bodies as well, both checkers refuse the function of an instance where it is the argument for another type or member.
+interface says. So a law that was checked is the law in the file. Which type a call in a statement takes its members for, `Size.size(p)` or `f(p)` with `where T: Size`, is compared, too, if the
+comparison looks through a refinement in the call: the type is the one that is written, or the one that the first argument with `T` in its type shows. The statement is
+listed as not compared if that type has to be computed, or if the result of the call is a `T`, a refinement is expected there and the argument is none: then the
+expected type decides (3.7). The interfaces of the operators have no instance for a refinement, so for them there is nothing to compare. In every term, in bodies as well, both checkers refuse the function of an instance where it is the argument for another type or member.
 
 Of an `extern "C"` declaration ([`FFI.md`](FFI.md)) three things are compared with the text: the terms, the type `NAME.Result`, and
 what C is told, which is no term: the width and the sign of each number, which pointers are lent and which C keeps, the library
