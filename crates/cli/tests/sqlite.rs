@@ -267,6 +267,11 @@ fn a_schema_is_one_that_the_c_library_reads() {
         "create table u(a, unique(rowid))",
         "create table u(a decimal(x))",
         "create table u(a decimal(1, 2, 3))",
+        "create table u(a decimal(1 2))",
+        "create table u(a decimal(-))",
+        "create table u(a decimal(1,))",
+        "create table u(a decimal(+-1))",
+        "create table u(a 'x' (y))",
         "alter table t add column c decimal(x)",
         &format!("create table u({})", many(2001)),
         &format!("create index i on t({})", vec!["a"; 2001].join(", ")),
@@ -290,6 +295,14 @@ fn a_schema_is_one_that_the_c_library_reads() {
         ),
         ("create table u(a integer, b, primary key('a')); insert into u values(7, 'z')", "select rowid from u", "7\n"),
         ("create table u(a decimal(10, -5), b varchar( 7 ), c real(+1.5)); insert into u values(1, 2, 3)", "select * from u", "1|2|3.0\n"),
+        // Any number, and in quotes any name.
+        ("create table u(a decimal(.5, -1.), b decimal(0x10), c int(1e3)); insert into u values(1, 2, 3)", "select * from u", "1|2|3\n"),
+        (
+            "create table u(a \"decimal(x)\", b [x](3), c 'big int', d 'char(' (2)); insert into u values('1', 2, '3', 4)",
+            "select a + 1, typeof(c), typeof(d) from u",
+            "2|integer|text\n",
+        ),
+        ("alter table t add column c \"decimal(x)\"", "select count(*) from t", "2\n"),
         (&format!("create table u({}); insert into u(c1999) values(4)", many(2000)), "select c1999 from u", "4\n"),
     ] {
         let dir = Dir::new("taken");

@@ -720,7 +720,7 @@ proc sqlite.add_column_to(
       sqlite.wrong(w, $"`{table}` has a column `{t.columns[0].name}` already")
     } else if sqlite.most_columns() <= n {
       sqlite.wrong(w, $"a table has at most {sqlite.most_columns()} columns")
-    } else if !sqlite.is_type(t.columns[0].kind) {
+    } else if t.columns[0].odd {
       sqlite.wrong(w, $"`{t.columns[0].kind}` is no type: numbers stand in its brackets")
     } else if 0 < vec.len(t.keys) {
       sqlite.wrong(w, "a column that is added later cannot be a key or unique")
