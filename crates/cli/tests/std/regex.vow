@@ -961,11 +961,15 @@ fn lines(ref p: Str, ref s: Str) -> Str {
 proc test.lines() -> Bool {
   is(lines("a\\s*b?", "a \nb\nxA  b a\n\na"), "a |A  b|a|")
     && is(lines("[^x]+", "ab\ncx\nx"), "ab|c|") && is(lines("^a$", "a\nba\na"), "a|a|")
-    && is(lines("(?-m:a$)", "a\na"), "a|") && is(lines("(?s:.+)", "ab\nc"), "ab|c|")
+    && is(lines("(?-m:a$)", "a\na"), "a|a|") && is(lines("(?s:.+)", "ab\nc"), "ab|c|")
     && is(lines("a(?-i:B)", "ab\naB\nAB"), "aB|AB|")
     && is(lines("a\\nb", "a\nb"), "bad 2 there is no line feed in a line")
     && is(lines("\\W", "\n \n-"), " |-|")
     && is(lines("a[\\n]", ""), "bad 4 there is no line feed in a line")
+  // The line is the text.
+  && is(lines("\\A[a-z]", "ab\ncd\n1"), "a|c|") && is(lines("[a-z]\\z", "ab\ncd\n1"), "b|d|")
+    && is(lines("\\Aa\\z|\\Ab", "a\nba\nab\na"), "a|b|a|") && is(lines("(?-m:^)b", "ab\nb"), "b|")
+    && is(lines("\\A\\z", "ab\n\nc"), "|")
 }
 
 // ----- What once went wrong -----
@@ -1263,8 +1267,9 @@ proc test.unicode_on_demand() -> Bool {
     && found("(?iu)ÉLAN", "un élan", "3-8") && found("(?iu)[à-ý]+", "ÀÝ×÷", "0-4 6-8")
     && found("(?iu)straſſe", "STRASSE", "0-7") && found("(?iu)k", "K\u{212a}", "0-1 1-4")
     && found("(?iu)σ", "Σςσ", "0-2 2-4 4-6") && found("(?u:\\w)\\w", "éa éé", "0-3")
-    && found("(?iu-u)É", "é", "") && found("(?iu)[^é]", "Éa", "2-3")
-    && found("(?u)\\w(?-u:\\b)", "é a", "3-4")
+    && found("(?u)\\w", "\u{40100}\u{401ef}\u{e0100}", "8-12")
+    && found("(?u)\\w{8}", "éééé日本語ü", "0-19") && found("(?iu-u)É", "é", "")
+    && found("(?iu)[^é]", "Éa", "2-3") && found("(?u)\\w(?-u:\\b)", "é a", "3-4")
     && found(
       "(?u)a\\b", "a",
       "bad 5 with (?u) there is no \\b for the words of all languages; write (?-u:\\b) for that of ASCII",

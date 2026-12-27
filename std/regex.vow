@@ -1244,6 +1244,8 @@ fn regex.one(c: i64, flags: i64) -> vec.Vec(regex.Range) {
 // Something that is true or not at a position. It cannot be repeated.
 fn regex.look(b: regex.Build, i: i64, s: regex.State, kind: i64) -> regex.Step {
   let n = regex.size(b);
+  // For an expression for what is in one line, the line is the text: `\A` and `\z` are its ends.
+  let kind = if kind < 2 && regex.has(s.flags, 8) { kind + 2 } else { kind };
   regex.after(regex.emit(b, regex.Inst.look(kind, n + 1)), i, s, -1, true)
 }
 
@@ -4213,8 +4215,8 @@ fn regex.compile_flags(ref p: Str, flags: i64, some: Bool) -> regex.Compiled {
   }
 }
 
-// The regular expression `p`, as if `(?i)` stood in front of it if `fold`. With `lines` it is for what is in one line: `^` and `$` are where
-// lines begin and end, as with `(?m)`, and nothing takes a line feed, not even `\s` or `[^a]`. Then no match has parts of two
+// The regular expression `p`, as if `(?i)` stood in front of it if `fold`. With `lines` it is for what is in one line: `^` and `\A` are where
+// lines begin, `$` and `\z` where they end, and nothing takes a line feed, not even `\s` or `[^a]`. Then no match has parts of two
 // lines, and a text of many lines can be searched at once.
 fn regex.compile_with(ref p: Str, fold: Bool, lines: Bool) -> regex.Compiled {
   regex.compile_flags(p, (if fold { 1 } else { 0 }) + (if lines { 10 } else { 0 }), false)

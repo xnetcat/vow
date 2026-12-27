@@ -3924,6 +3924,7 @@ in	\nx y\n\n
 out	1:1:
 out	2:1:x
 out	3:1:
+status	0
 
 # Letters beyond ASCII without regard to case: alone, in a class, by number, and among many words.
 file	.sizes/t	Élan élan\nTHÉ thé\nẞ ß SS\nΣ σ ς\nǆ ǅ Ǆ\nИ и\nЖ\nœ\n日\n
@@ -4022,4 +4023,62 @@ status	0
 run	-i	-c	k
 in	K\n\xe2\x84\xaa\n
 out	1
+status	0
+# In a search by lines the line is the text: `\A` and `\z` are its ends, and so are `^` and `$` with (?-m).
+run	-c	\\z
+in	abc\ndef\n\na\n
+out	4
+status	0
+run	-c	\\A
+in	abc\ndef\n\na\n
+out	4
+status	0
+run	-n	c\\z
+in	abc\ndef\n\na\n
+out	1:abc
+status	0
+run	-c	\\Ad
+in	abc\ndef\n\na\n
+out	1
+status	0
+run	-n	\\A\\z
+in	abc\ndef\n\na\n
+out	3:
+status	0
+run	-vn	^\\z
+in	abc\ndef\n\na\n
+out	1:abc
+out	2:def
+out	4:a
+status	0
+run	-xn	\\Aa\\z|f
+in	abc\ndef\n\na\n
+out	4:a
+status	0
+run	-n	(?-m)^d
+in	abc\ndef\n\na\n
+out	2:def
+status	0
+run	-on	(?-m:[a-z]$)
+in	abc\ndef\n\na\n
+out	1:c
+out	2:f
+out	4:a
+status	0
+run	-r	<$0>	f\\z
+in	abc\ndef\n\na\n
+out	de<f>
+status	0
+run	-c	-e	\\z	-e	x
+in	abc\ndef\n\na\n
+out	4
+status	0
+# ours: a match of `\A` is printed alone, where ripgrep 14.1 prints the whole line with -o and replaces nothing with -r.
+run	-on	\\Ad
+in	abc\ndef\n\na\n
+out	2:d
+status	0
+run	-r	<$0>	\\A.\\z
+in	abc\ndef\n\na\n
+out	<a>
 status	0

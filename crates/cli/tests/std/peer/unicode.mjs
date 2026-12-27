@@ -9,7 +9,7 @@ if (process.versions.unicode !== VERSION) {
 
 const names = "Lu Ll Lt Lm Lo Mn Mc Me Nd Nl No Pc Pd Ps Pe Pi Pf Po Sm Sc Sk So Zs Zl Zp Cc Cf Cs Co Cn".split(" ");
 const kinds = names.map((n) => [n.toLowerCase(), new RegExp(`^\\p{${n}}$`, "u")]);
-const word = /^[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]$/u, space = /^\p{White_Space}$/u, digits = /^\p{Nd}$/u;
+const word = /^[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]$/u, space = /^\p{White_Space}$/u, digits = /^\p{Nd}$/u, letter = /^\p{Cased}$/u, passed = /^\p{Case_Ignorable}$/u;
 const known = [];
 // The simple folding, by comparing with the letters that `(?i)` takes for the same: the lowest one of them stands for all.
 const cased = [];
@@ -44,7 +44,8 @@ const circle = new Map(), lowest = new Map();
   }
 }
 let start = 0;
-const ranges = [[0, 0xd800], [0xe000, 0xe100], [0xf8f0, 0x32400], [0xe0000, 0xe0200], [0xefff0, 0xf0010], [0xffff0, 0x100010], [0x10fff0, 0x110000]];
+// All planes: those from 0x40000 to 0xdffff have nothing, and once they were taken for marks and signs of the plane 0xe0000.
+const ranges = [[0, 0xd800], [0xe000, 0x110000]];
 let last = "";
 for (const [from, to] of ranges) for (let at = from; at < to; at += 256) {
   const chars = Array.from({ length: Math.min(256, to - at) }, (_, i) => at + i), want = [];
@@ -52,13 +53,13 @@ for (const [from, to] of ranges) for (let at = from; at < to; at += 256) {
     const s = String.fromCodePoint(c), kind = kinds.find((k) => k[1].test(s))[0];
     if (digits.test(s)) { if (last !== "nd" || c !== known.at(-1) + 1) start = c; known.push(c); }
     last = kind;
-    want.push([kind, word.test(s), space.test(s), digits.test(s) ? (c - start) % 10 : -1, circle.get(c) ?? c]);
+    want.push([kind, word.test(s), space.test(s), digits.test(s) ? (c - start) % 10 : -1, circle.get(c) ?? c, letter.test(s), passed.test(s)]);
   }
   same("chars", String(at), String(chars.length), (got) => {
     const all = got.split(";").slice(0, -1);
     return all.length === chars.length && all.every((x, i) => {
       const y = x.split(" "), w = want[i], c = chars[i], alike = lowest.get(c) ?? [c];
-      const good = w.join(" ") === y.slice(0, 5).join(" ") && alike.includes(+y[5]);
+      const good = w.join(" ") === [...y.slice(0, 5), ...y.slice(7)].join(" ") && alike.includes(+y[5]);
       if (!good) console.log(`${c.toString(16)}: got ${x}, want ${w.join(" ")}`);
       return good;
     });

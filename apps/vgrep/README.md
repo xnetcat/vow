@@ -43,6 +43,8 @@ On a screen it prints colours, headings and the numbers of lines, as ripgrep doe
 - Rules are read from files of at most 16 MB. A `.gitignore` that is a pipe or a device has none; ripgrep waits for it.
 - `core.excludesFile` of git is not read. A rule with a path in a `.gitignore` above the directory where the search
   begins holds there, as in git; in ripgrep 14.1 it does not.
+- `\A` and `\z` are `^` and `$`. ripgrep 14.1 finds the same lines with them, but `-o`, `--column`, `--count-matches` and `-r` take them for the ends
+  of the text there: `rg -o '\Ad'` prints `def`, `vgrep` prints `d`.
 - `zz.*foo|fo+` finds all of `zz foo`, as in Perl; ripgrep 14.1 finds `foo`.
 
 ## Speed
