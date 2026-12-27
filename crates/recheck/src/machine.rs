@@ -1434,6 +1434,51 @@ mod tests {
         g
     }
 
+    /// `2^levels` different applications to `last`, so a substitution or a comparison that begins with them keeps what comes after them.
+    fn many(levels: u32, last: &TermRef) -> TermRef {
+        if levels == 0 {
+            return ap(global("pure"), last.clone());
+        }
+        ap(many(levels - 1, last), many(levels - 1, last))
+    }
+
+    /// The same term stands outside of a function and in it, where its first variable is the parameter.
+    #[test]
+    fn a_term_below_a_binder_is_another_one() {
+        let g = globals();
+        let m = Machine::new(&g, 1_000_000, S);
+        let shared = ap(ap(global("pure"), var(0)), var(1));
+        let body = ap(ap(ap(many(10, &var(0)), shared.clone()), lam(shared.clone())), shared);
+        let outside = ap(ap(global("pure"), int(7)), var(0));
+        let below = ap(ap(global("pure"), var(0)), int(7));
+        let want = ap(ap(ap(many(10, &int(7)), outside.clone()), lam(below)), outside);
+        let made = m.subst1(&body, &int(7)).expect("enough fuel");
+        assert!(m.syn_eq(&made, &want).expect("enough fuel"));
+        // Both uses in the same scope are one term, so the table was in use.
+        let Term::App { fun, arg: last, .. } = &*made else { panic!("an application") };
+        let Term::App { fun, .. } = &**fun else { panic!("an application") };
+        let Term::App { arg: first, .. } = &**fun else { panic!("an application") };
+        assert!(Rc::ptr_eq(first, last));
+    }
+
+    /// A comparison keeps pairs that are the same. One that is not stays unequal however often it is asked for.
+    #[test]
+    fn unequal_terms_stay_unequal() {
+        let g = globals();
+        let m = Machine::new(&g, 1_000_000, S);
+        let pair = |n: i64| ap(ap(global("pure"), int(n)), int(1));
+        let (one, two, other) = (pair(1), pair(1), pair(2));
+        let whole = |last: &TermRef| ap(ap(many(6, &int(0)), last.clone()), last.clone());
+        let (a, b, c) = (whole(&one), whole(&two), whole(&other));
+        for _ in 0..3 {
+            assert!(m.syn_eq(&a, &b).expect("enough fuel"));
+            assert!(!m.syn_eq(&a, &c).expect("enough fuel"));
+            assert!(!m.syn_eq(&c, &b).expect("enough fuel"));
+        }
+        let kept = |x: &TermRef, y: &TermRef| m.equals.borrow().contains_key(&(Rc::as_ptr(x), Rc::as_ptr(y)));
+        assert!(kept(&one, &two), "the table was in use");
+    }
+
     /// A `let` is only replaced by its value when running it does nothing: a proc or a loop in it, however deep, keeps it.
     #[test]
     fn a_let_that_acts_is_not_replaced() {
