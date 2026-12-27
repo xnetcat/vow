@@ -23,7 +23,7 @@ use crate::codes::*;
 use crate::computed::*;
 use crate::env::{spine, var};
 use crate::foreign::RESULT;
-use crate::interfaces::{is_hidden, About, Hidden, Made};
+use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
 use crate::machine::Machine;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
 use crate::FUEL;
@@ -312,7 +312,9 @@ pub(crate) struct Look<'p, 's, 'd> {
     /// The parameters that stand for members of an interface.
     pub(crate) members: Vec<Hidden>,
     /// The members of the interface whose text is read.
-    pub(crate) about: Option<About>,
+    pub(crate) about: Option<About<'p, 's>>,
+    /// The members of the interfaces that were asked for, by the name of the interface.
+    pub(crate) listed: HashMap<String, Rc<Vec<Full<'p, 's>>>>,
 }
 
 /// The most forms that one declaration can have there. More than one way to look at a term could multiply.
@@ -383,6 +385,7 @@ where
             typed: 0,
             members: Vec::new(),
             about: None,
+            listed: HashMap::new(),
         }
     }
 

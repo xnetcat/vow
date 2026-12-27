@@ -11,6 +11,7 @@
 //! that is in scope where the parameter stands can be meant.
 
 use std::iter::Peekable;
+use std::rc::Rc;
 
 use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Param, Span, Term, TermRef};
 
@@ -55,12 +56,17 @@ enum Head {
     Level(usize),
     /// The function of an instance.
     Function(String),
+    /// The declaration has no parameter for it. So it is an error to mention it: the name of the member means nothing else there.
+    Missing,
 }
 
 /// The members that the text of an interface can mention, while it is read.
 #[derive(Clone)]
-pub(crate) struct About {
-    members: Vec<(String, Head)>,
+pub(crate) struct About<'p, 's> {
+    /// Those of its interface.
+    own: Rc<Vec<Full<'p, 's>>>,
+    /// What those are that are known, of this and of other interfaces.
+    known: Rc<Vec<(String, Head)>>,
 }
 
 /// What a type is called.
@@ -194,7 +200,7 @@ where
         all_of_them: bool,
     ) -> Said {
         let all = self.all;
-        let mut done: Vec<(String, Head)> = Vec::new();
+        let mut done: Rc<Vec<(String, Head)>> = Rc::default();
         for a in asks.iter().filter(|a| a.of == name) {
             for full in all.members(&a.interface) {
                 if done.iter().any(|(n, _)| *n == full.name) {
@@ -202,6 +208,7 @@ where
                 }
                 let bad = || Err(format!("the parameter for `{}` of `{name}`", full.name));
                 if !all_of_them && !is_next(core, name, &full) {
+                    Rc::make_mut(&mut done).push((full.name, Head::Missing));
                     continue;
                 }
                 let Some(c) = core.next() else { return bad() };
@@ -212,7 +219,7 @@ where
                 let level = self.depth;
                 self.bind("_", Some(&c.ty));
                 self.members.push(Hidden { level, member: full.name.clone(), of });
-                done.push((full.name, Head::Level(level)));
+                Rc::make_mut(&mut done).push((full.name, Head::Level(level)));
             }
         }
         Ok(())
@@ -220,11 +227,12 @@ where
 
     /// Whether `t` is the type of the member `full` at the type parameter of the level `of`, for which `known` are the
     /// members before it.
-    fn stands_for_member(&mut self, full: &Full<'p, 's>, of: usize, known: &[(String, Head)], t: &TermRef) -> bool {
+    fn stands_for_member(&mut self, full: &Full<'p, 's>, of: usize, known: &Rc<Vec<(String, Head)>>, t: &TermRef) -> bool {
         let around = self.names.len();
         self.names.push(("", Means::Barrier));
         self.names.push((full.of.param.name, Means::Variable(of)));
-        let about = self.about.replace(self.about(&full.name, known));
+        let about = self.about(&full.name, known);
+        let about = self.about.replace(about);
         let same = self.arrows(&full.member.params, t, &mut |l, t| l.same(&full.member.ret, t));
         self.about = about;
         self.names.truncate(around);
@@ -232,10 +240,17 @@ where
     }
 
     /// Those of `known` that the text of the member `name` can mention: the ones of its interface.
-    fn about(&self, name: &str, known: &[(String, Head)]) -> About {
+    fn about(&mut self, name: &str, known: &Rc<Vec<(String, Head)>>) -> About<'p, 's> {
         let interface = name.rsplit_once('.').map_or("", |(i, _)| i);
-        let own = self.all.members(interface);
-        About { members: own.iter().filter_map(|f| known.iter().find(|(n, _)| *n == f.name)).cloned().collect() }
+        let own = match self.listed.get(interface) {
+            Some(own) => own.clone(),
+            None => {
+                let own = Rc::new(self.all.members(interface));
+                self.listed.insert(interface.to_string(), own.clone());
+                own
+            }
+        };
+        About { own, known: known.clone() }
     }
 
     /// Whether `f` is what the member stands for.
@@ -259,7 +274,7 @@ where
         let members = self.all.members(interface);
         let mut names = None;
         let mut decreases = None;
-        let known: Vec<(String, Head)> = match made {
+        let known: Rc<Vec<(String, Head)>> = match made {
             Made::Member(_) | Made::Default(_) => {
                 let param = &full.of.param;
                 let Some(c) = core.next() else { return Err("its parameters".into()) };
@@ -268,12 +283,14 @@ where
                 }
                 self.names.push(("", Means::Barrier));
                 self.bind(param.name, Some(&c.ty));
-                let mut known: Vec<(String, Head)> = Vec::new();
+                let mut known: Rc<Vec<(String, Head)>> = Rc::default();
+                // Only those that it needs are parameters, and the member itself always is.
                 let itself = usize::from(matches!(made, Made::Member(_)));
                 let n = members.iter().position(|m| m.name == full.name).unwrap_or(0) + itself;
                 for m in &members[..n] {
                     let bad = || Err(format!("the parameter for `{}`", m.name));
-                    if itself == 0 && !is_next(&mut core, param.name, m) {
+                    if m.name != full.name && !is_next(&mut core, param.name, m) {
+                        Rc::make_mut(&mut known).push((m.name.clone(), Head::Missing));
                         continue;
                     }
                     let Some(c) = core.next() else { return bad() };
@@ -284,7 +301,7 @@ where
                     let level = self.depth;
                     self.bind("_", Some(&c.ty));
                     self.members.push(Hidden { level, member: m.name.clone(), of: 0 });
-                    known.push((m.name.clone(), Head::Level(level)));
+                    Rc::make_mut(&mut known).push((m.name.clone(), Head::Level(level)));
                 }
                 known
             }
@@ -307,10 +324,11 @@ where
                 }
                 names = written.map(|w| (around, &w.params));
                 decreases = written.and_then(|w| w.decreases.as_ref());
-                members.iter().map(|m| (m.name.clone(), Head::Function(format!("{}.{}", i.of, m.name)))).collect()
+                Rc::new(members.iter().map(|m| (m.name.clone(), Head::Function(format!("{}.{}", i.of, m.name)))).collect())
             }
         };
-        self.about = Some(self.about(&full.name, &known));
+        let about = self.about(&full.name, &known);
+        self.about = Some(about);
         let first = self.depth;
         for (k, p) in full.member.params.iter().enumerate() {
             let bad = || Err(format!("the parameter `{}`", p.name));
@@ -345,9 +363,8 @@ where
             // In the types that are given to an interface its members have no short names.
             let inside = self.names.iter().any(|(_, m)| matches!(m, Means::Barrier));
             if inside && path.len() == 1 && self.variable(path[0]).is_none() {
-                let short = |full: &str| full.rsplit_once('.').is_some_and(|(_, m)| m == name);
-                let (full, head) = about.members.iter().find(|(n, _)| short(n))?;
-                return Some((all.member(full)?, Some(head.clone())));
+                let mut named = about.own.iter().filter(|f| f.member.name == name);
+                return named.find_map(|f| about.known.iter().find(|(n, _)| *n == f.name).map(|(_, head)| (f.clone(), Some(head.clone()))));
             }
         }
         (path.len() > 1).then(|| all.member(&name)).flatten().map(|full| (full, None))
@@ -496,6 +513,7 @@ where
                 let of_type = first.iter().zip(&params).filter(|(_, p)| !is_hidden(p)).map(|(a, _)| a.clone()).collect::<Vec<_>>();
                 Some((apps(global(&i.of), &of_type), full.name.clone()))
             }
+            Head::Missing => None,
             Head::Level(level) => {
                 let h = self.members.iter().find(|h| h.level == *level)?;
                 let idx = self.depth.checked_sub(h.of + 1).and_then(|i| u32::try_from(i).ok())?;

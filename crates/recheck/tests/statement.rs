@@ -457,6 +457,16 @@ fn a_long_table() {
 }
 
 /// 3.5: a function or a type comes before a variable, and a constant after it.
+/// The parts of a statement stand beside each other, too. One that is different among thousands is found.
+#[test]
+fn a_long_statement() {
+    let sum = vec!["x"; 900].join(" + ");
+    let facts: Vec<String> = (0..25).map(|i| format!("p{i}: {sum} <= {i} || {i} < {sum}")).collect();
+    let text = format!("fn f(x: i64, y: i64) -> i64 where {} {{ x }}\n", facts.join(", "));
+    let other = text[..text.rfind("+ x").expect("a sum")].to_string() + "+ y { x }\n";
+    pairs(&[(&text, &[&other])]);
+}
+
 #[test]
 fn a_variable_and_a_constant() {
     const HEAD: &str =

@@ -26,6 +26,16 @@ pub(crate) const MAX_DEPTH: u32 = 200_000;
 /// How many arms of a `match` are looked at for one step more.
 const ARMS_PER_STEP: usize = 32;
 
+type Unequal = HashMap<(*const Term, *const Term, usize), (TermRef, TermRef), Fast>;
+
+/// How far a term is computed (`Machine::written`).
+#[derive(Clone, Copy)]
+enum Form {
+    Full,
+    Short,
+    Open,
+}
+
 /// One local variable.
 #[derive(Clone, Debug)]
 pub(crate) struct Entry {
@@ -73,6 +83,44 @@ impl Drop for Guard {
     }
 }
 
+type Equals = HashMap<(*const Term, *const Term), (TermRef, TermRef), Fast>;
+
+/// What the comparison of two terms comes to.
+enum Same {
+    Is(bool),
+    /// They are equal if these two are, and unequal if these are.
+    If(TermRef, TermRef),
+}
+
+/// What one substitution made of the parts of a term, by node and how many binders are around it.
+type Made = RefCell<HashMap<(*const Term, u32), TermRef, Fast>>;
+
+/// Whether `t` is a `match` or one that is applied to arguments.
+fn is_match(mut t: &TermRef) -> bool {
+    while let Term::App { fun, .. } = &**t {
+        t = fun;
+    }
+    matches!(**t, Term::Match { .. })
+}
+
+/// A substitution that has used more fuel keeps what it makes of those that stand in several places: a term can be small and have
+/// more parts than there is memory when it is read as a tree.
+const FEW_PARTS: u64 = 1_000;
+
+/// The same for a comparison, which keeps pairs of terms.
+const FEW_PAIRS: u64 = 64;
+
+/// One substitution (`Machine::rebind`).
+struct Subst<'a> {
+    /// How many variables get a value.
+    n: u32,
+    vals: &'a [TermRef],
+    lift: u32,
+    /// The fuel that there was at its start.
+    fuel: u64,
+    made: Made,
+}
+
 pub(crate) struct Machine<'g> {
     pub g: &'g Globals,
     fuel: Cell<u64>,
@@ -91,6 +139,19 @@ pub(crate) struct Machine<'g> {
     /// same in every context, and a substitution hands it on without a copy. So an argument that
     /// is used many times is reduced once.
     closed: RefCell<HashMap<*const Term, (TermRef, TermRef), Fast>>,
+    /// Pairs of terms that `syn_eq` found the same, by node, and the terms. What it says holds in every context.
+    equals: RefCell<Equals>,
+    /// Pairs that `conv` found unequal in the comparison that runs now, with the number of variables in scope. The terms are kept, so
+    /// that no other gets their address.
+    unequal: RefCell<Unequal>,
+    /// The fuel that there was when the comparison by `conv` that runs now began.
+    conv_from: Cell<u64>,
+    /// Whether `whnf_short` left a call as it is.
+    left_one: Cell<bool>,
+    /// Whether `nf_open` opened a call.
+    opened_one: Cell<bool>,
+    /// The same for `syn_eq`.
+    syn_eq_from: Cell<u64>,
     /// Which parameters of a global are proofs: see `equal_but_proofs`.
     proofs: RefCell<HashMap<Name, Rc<[bool]>>>,
 }
@@ -116,6 +177,12 @@ impl<'g> Machine<'g> {
             paid: Paid::default(),
             fv_memo: RefCell::new(HashMap::default()),
             closed: RefCell::default(),
+            equals: RefCell::default(),
+            unequal: RefCell::default(),
+            conv_from: Cell::new(0),
+            left_one: Cell::new(false),
+            opened_one: Cell::new(false),
+            syn_eq_from: Cell::new(0),
             proofs: RefCell::default(),
         }
     }
@@ -129,7 +196,8 @@ impl<'g> Machine<'g> {
     pub fn reach(&self, levels: u32) -> R<()> {
         let d = self.depth.get().saturating_add(levels);
         if d > MAX_DEPTH {
-            return Err(Diag::new(E_TOO_DEEP, self.span.get(), "recursion limit of the rechecker reached; not verified"));
+            let message = format!("steps nested more than {MAX_DEPTH} deep; gave up, not verified");
+            return Err(WHEN_IT_IS_TOO_MUCH.iter().fold(Diag::new(E_TOO_DEEP, self.span.get(), message), |d, hint| d.note(*hint)));
         }
         if d > self.deepest.get() {
             self.deepest.set(d);
@@ -158,6 +226,11 @@ impl<'g> Machine<'g> {
         Ok(())
     }
 
+    /// The fuel that was used since `then` was left.
+    fn used_since(&self, then: u64) -> u64 {
+        then.wrapping_sub(self.fuel.get())
+    }
+
     /// The arm for the constructor `name`, which is mostly at the place `at`, that of the constructor in its type. To look through many
     /// others costs fuel.
     pub fn arm<'a>(&self, arms: &'a [Arm], at: usize, name: &Name) -> R<Option<&'a Arm>> {
@@ -179,7 +252,7 @@ impl<'g> Machine<'g> {
             return Ok(t.clone());
         }
         let n = u32::try_from(vals.len()).map_err(|_| self.internal("too many values"))?;
-        self.rb(t, 0, n, vals, lift)
+        self.rb(t, 0, &Subst { n, vals, lift, fuel: self.fuel.get(), made: Made::default() })
     }
 
     pub fn shift(&self, t: &TermRef, by: u32) -> R<TermRef> {
@@ -316,13 +389,32 @@ impl<'g> Machine<'g> {
         Ok((v, acts))
     }
 
-    fn rb(&self, t: &TermRef, c: u32, n: u32, vals: &[TermRef], lift: u32) -> R<TermRef> {
+    /// `t` below `c` binders of what `s` is for.
+    fn rb(&self, t: &TermRef, c: u32, s: &Subst) -> R<TermRef> {
         let _g = self.enter()?;
         self.tick(1)?;
         if self.fv(t)? <= c {
             return Ok(t.clone());
         }
-        let f = |x: &TermRef, k: u32| self.rb(x, c.saturating_add(k), n, vals, lift);
+        let shared = self.used_since(s.fuel) > FEW_PARTS && Rc::strong_count(t) > 1 && matches!(**t, Term::App { .. });
+        // The term is held by the one that the substitution is made in, so its address stays its own.
+        let key = (Rc::as_ptr(t), c);
+        if shared {
+            if let Some(made) = s.made.borrow().get(&key) {
+                return Ok(made.clone());
+            }
+        }
+        let made = self.rb_parts(t, c, s)?;
+        if shared {
+            s.made.borrow_mut().insert(key, made.clone());
+        }
+        Ok(made)
+    }
+
+    #[inline(always)]
+    fn rb_parts(&self, t: &TermRef, c: u32, s: &Subst) -> R<TermRef> {
+        let Subst { n, vals, lift, .. } = *s;
+        let f = |x: &TermRef, k: u32| self.rb(x, c.saturating_add(k), s);
         let out = match &**t {
             Term::Var { idx, span } => {
                 let j = *idx;
@@ -507,6 +599,7 @@ impl<'g> Machine<'g> {
     /// Syntactic equality up to names, spans and the ownership marks that `conv` ignores as
     /// well (alpha-equivalence on de Bruijn terms).
     pub fn syn_eq(&self, a: &TermRef, b: &TermRef) -> R<bool> {
+        self.syn_eq_from.set(self.fuel.get());
         self.equal(a, b, false)
     }
 
@@ -545,6 +638,25 @@ impl<'g> Machine<'g> {
         if Rc::ptr_eq(a, b) {
             return Ok(true);
         }
+        // Only what stands in several places on both sides can come again. The first parts are compared as they stand.
+        let again = self.used_since(self.syn_eq_from.get()) > FEW_PAIRS
+            && !but_proofs
+            && matches!(**a, Term::App { .. })
+            && Rc::strong_count(a) > 1
+            && Rc::strong_count(b) > 1;
+        let key = (Rc::as_ptr(a), Rc::as_ptr(b));
+        if again && self.equals.borrow().contains_key(&key) {
+            return Ok(true);
+        }
+        let equal = self.equal_parts(a, b, but_proofs)?;
+        if again && equal {
+            self.equals.borrow_mut().insert(key, (a.clone(), b.clone()));
+        }
+        Ok(equal)
+    }
+
+    #[inline(always)]
+    fn equal_parts(&self, a: &TermRef, b: &TermRef, but_proofs: bool) -> R<bool> {
         let _g = self.enter()?;
         self.tick(1)?;
         let e = |x: &TermRef, y: &TermRef| self.equal(x, y, but_proofs);
@@ -871,12 +983,54 @@ impl<'g> Machine<'g> {
         }
     }
 
+    /// Whether the body of the function `name` starts with a `match` on a parameter whose argument here is a constructor.
+    fn takes_an_arm(&self, ctx: &Ctx, name: &Name, args: &[TermRef]) -> R<bool> {
+        let Some(Kind::Fn { body: Some(body), arity, .. }) = self.g.get(name).map(|g| &g.kind) else { return Ok(false) };
+        let (mut body, mut bound) = (body, 0);
+        while let Term::Let { body: rest, .. } = &**body {
+            (body, bound) = (rest, bound + 1);
+        }
+        let Term::Match { scrut, .. } = &**body else { return Ok(false) };
+        let Term::Var { idx, .. } = &**scrut else { return Ok(false) };
+        let Some(a) = (arity + bound).checked_sub(*idx as usize + 1).and_then(|i| args.get(..*arity)?.get(i)) else { return Ok(false) };
+        Ok(self.ctor_app(&self.whnf(ctx, a)?).is_some())
+    }
+
+    /// The same as `whnf_short`, but a call that took an arm of one `match` before it came to a stop at another is what it came to:
+    /// `eq(P.p(a, b), P.p(c, d))` is `eq(a, c) && eq(b, d)`. The second value says whether an arm was taken.
+    fn whnf_open(&self, ctx: &Ctx, t: &TermRef) -> R<(TermRef, bool)> {
+        let _g = self.enter()?;
+        let (mut t, mut took) = (self.whnf_short(ctx, t)?, false);
+        loop {
+            self.tick(1)?;
+            let (head, args) = spine(&t);
+            t = match &*head {
+                Term::Global { name, .. } => {
+                    let Some(value) = self.unfold(ctx, name, &args)? else { return Ok((t, took)) };
+                    let arm = self.takes_an_arm(ctx, name, &args)?;
+                    let (value, more) = self.whnf_open(ctx, &value)?;
+                    if is_match(&value) && !arm && !more {
+                        return Ok((t, took));
+                    }
+                    return Ok((value, true));
+                }
+                Term::Match { .. } => match self.step(ctx, &head)? {
+                    Some(next) => {
+                        took = true;
+                        apps(next, &args)
+                    }
+                    None => return Ok((t, took)),
+                },
+                _ => return Ok((t, took)),
+            };
+        }
+    }
+
     /// Weak-head normal form, except that a call of a `fn` that comes to a stop at a `match`,
     /// because nothing decides it, is left as the call; and so is a variable that is defined as
     /// a stuck `match`, but for a number. When functions call one another, it is the last call.
     fn whnf_short(&self, ctx: &Ctx, t: &TermRef) -> R<TermRef> {
         let _g = self.enter()?;
-        let is_match = |t: &TermRef| matches!(&*spine(t).0, Term::Match { .. });
         let mut t = t.clone();
         loop {
             self.tick(1)?;
@@ -902,7 +1056,11 @@ impl<'g> Machine<'g> {
                 Term::Global { name, .. } => {
                     let Some(value) = self.unfold(ctx, name, &args)? else { return Ok(t) };
                     let value = self.whnf_short(ctx, &value)?;
-                    return Ok(if is_match(&value) { t } else { value });
+                    if !is_match(&value) {
+                        return Ok(value);
+                    }
+                    self.left_one.set(true);
+                    return Ok(t);
                 }
                 Term::Lam { body, .. } if !args.is_empty() => apps(self.subst1(body, &args[0])?, &args[1..]),
                 _ => match self.step(ctx, &head)? {
@@ -934,74 +1092,127 @@ impl<'g> Machine<'g> {
     /// Definitional equality (LANGUAGE.md 5.4): untyped, by weak-head reduction of both
     /// sides, with eta for functions and any two `auto` proofs equal (8.1).
     pub fn conv(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+        self.conv_from.set(self.fuel.get());
+        let r = self.conv_in(ctx, a, b);
+        self.unequal.borrow_mut().clear();
+        r
+    }
+
+    /// The same within one comparison. A pair that is not equal is kept until it is over: where two calls have unequal arguments, their
+    /// bodies are compared after them, and those have the arguments in them again. The variables that `under` adds have no
+    /// definition, so in one comparison the number of variables in scope says which scope it is.
+    ///
+    /// Two calls whose other arguments are equal are equal if their last ones are. Those are compared here and not one level deeper, so a
+    /// number like `succ(succ(..))` or a list takes no stack for its length.
+    fn conv_in(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         let _g = self.enter()?;
-        if self.syn_eq(a, b)? {
-            return Ok(true);
+        let (mut a, mut b) = (a.clone(), b.clone());
+        // The pairs whose answer is that for the one that is compared now.
+        let mut before = Vec::new();
+        let equal = loop {
+            if self.syn_eq(&a, &b)? {
+                break true;
+            }
+            if self.used_since(self.conv_from.get()) > FEW_PAIRS && matches!(&*a, Term::App { .. }) {
+                let key = (Rc::as_ptr(&a), Rc::as_ptr(&b), ctx.len());
+                if self.unequal.borrow().contains_key(&key) {
+                    break false;
+                }
+                before.push((key, (a.clone(), b.clone())));
+            }
+            match self.conv_parts(ctx, &a, &b)? {
+                Same::Is(answer) => break answer,
+                Same::If(x, y) => (a, b) = (x, y),
+            }
+        };
+        if !equal {
+            self.unequal.borrow_mut().extend(before);
         }
-        if self.same_member(ctx, a, b)? {
-            return Ok(true);
+        Ok(equal)
+    }
+
+    /// Compares two terms that are not the same as they stand. It is one function with `conv_in`: terms that are deep in another argument than
+    /// the last one take the stack of both for each level, and a page has little of it.
+    #[inline(always)]
+    fn conv_parts(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<Same> {
+        if self.same_call(ctx, a, b, true)? {
+            return Ok(Same::Is(true));
         }
+        let (was_a, was_b) = (a, b);
         let a = self.whnf(ctx, a)?;
         let b = self.whnf(ctx, b)?;
         if self.syn_eq(&a, &b)? {
-            return Ok(true);
+            return Ok(Same::Is(true));
+        }
+        if is_match(&a) && is_match(&b) && self.same_call(ctx, was_a, was_b, false)? {
+            return Ok(Same::Is(true));
         }
         let v0 = var(0);
         match (&*a, &*b) {
             (Term::Lam { body: b1, .. }, Term::Lam { body: b2, .. }) => {
-                return self.under(ctx, 1, |c| self.conv(c, b1, b2));
+                return self.conv_below(ctx, b1, b2).map(Same::Is);
             }
             (Term::Lam { body, .. }, _) => {
                 let other = app(self.shift(&b, 1)?, v0);
-                return self.under(ctx, 1, |c| self.conv(c, body, &other));
+                return self.conv_below(ctx, body, &other).map(Same::Is);
             }
             (_, Term::Lam { body, .. }) => {
                 let other = app(self.shift(&a, 1)?, v0);
-                return self.under(ctx, 1, |c| self.conv(c, &other, body));
+                return self.conv_below(ctx, &other, body).map(Same::Is);
             }
             _ => {}
         }
         if self.partial_fn(&a) || self.partial_fn(&b) {
             let x = app(self.shift(&a, 1)?, v0.clone());
             let y = app(self.shift(&b, 1)?, v0);
-            return self.under(ctx, 1, |c| self.conv(c, &x, &y));
+            return self.conv_below(ctx, &x, &y).map(Same::Is);
         }
-        Ok(match (&*a, &*b) {
+        Ok(Same::Is(match (&*a, &*b) {
             (Term::Type { level: i, .. }, Term::Type { level: j, .. }) => i == j,
             (Term::Own { .. }, Term::Own { .. }) | (Term::Auto { .. }, Term::Auto { .. }) => true,
             (Term::Int { value: i, .. }, Term::Int { value: j, .. }) => i == j,
             (Term::Str { bytes: x, .. }, Term::Str { bytes: y, .. }) => x == y,
             (Term::Float { bits: x, .. }, Term::Float { bits: y, .. }) => same_float(*x, *y),
             (Term::Pi { mult: m1, dom: d1, cod: c1, .. }, Term::Pi { mult: m2, dom: d2, cod: c2, .. }) => {
-                same_kind(*m1, *m2) && self.conv(ctx, d1, d2)? && self.under(ctx, 1, |c| self.conv(c, c1, c2))?
+                same_kind(*m1, *m2) && self.conv_in(ctx, d1, d2)? && self.conv_below(ctx, c1, c2)?
             }
             (Term::Eq { ty: t1, lhs: l1, rhs: r1, .. }, Term::Eq { ty: t2, lhs: l2, rhs: r2, .. }) => {
-                self.conv(ctx, t1, t2)? && self.conv(ctx, l1, l2)? && self.conv(ctx, r1, r2)?
+                self.conv_in(ctx, t1, t2)? && self.conv_in(ctx, l1, l2)? && self.conv_in(ctx, r1, r2)?
             }
             (Term::Refl { ty: t1, val: v1, .. }, Term::Refl { ty: t2, val: v2, .. }) => {
-                self.conv(ctx, t1, t2)? && self.conv(ctx, v1, v2)?
+                self.conv_in(ctx, t1, t2)? && self.conv_in(ctx, v1, v2)?
             }
             (Term::Let { val: v1, body: b1, .. }, Term::Let { val: v2, body: b2, .. }) => {
-                self.conv(ctx, v1, v2)? && self.under(ctx, 1, |c| self.conv(c, b1, b2))?
+                self.conv_in(ctx, v1, v2)? && self.conv_below(ctx, b1, b2)?
             }
             (
                 Term::App { .. } | Term::Var { .. } | Term::Global { .. } | Term::Match { .. } | Term::EqElim { .. } | Term::Field { .. },
                 _,
             ) => {
-                let (h1, s1) = spine(&a);
-                let (h2, s2) = spine(&b);
+                let (h1, mut s1) = spine(&a);
+                let (h2, mut s2) = spine(&b);
                 if s1.len() != s2.len() || !self.conv_head(ctx, &h1, &h2)? {
-                    return Ok(false);
+                    return Ok(Same::Is(false));
                 }
+                let last = s1.pop().zip(s2.pop());
                 for (x, y) in s1.iter().zip(&s2) {
-                    if !self.conv(ctx, x, y)? {
-                        return Ok(false);
+                    if !self.conv_in(ctx, x, y)? {
+                        return Ok(Same::Is(false));
                     }
                 }
-                true
+                match last {
+                    Some((x, y)) => return Ok(Same::If(x, y)),
+                    None => true,
+                }
             }
             _ => false,
-        })
+        }))
+    }
+
+    /// Whether `a` and `b` are equal below one more binder.
+    #[inline(never)]
+    fn conv_below(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+        self.under(ctx, 1, |c| self.conv_in(c, a, b))
     }
 
     /// What `t` calls and with which arguments, also where it is a lambda around the call that gets them.
@@ -1018,17 +1229,18 @@ impl<'g> Machine<'g> {
         Ok((head, args))
     }
 
-    /// Whether `a` and `b` call the same member of an instance with equal arguments. The body of one for a nested type
-    /// has that of the next one in it, so it is only looked at when this is not enough.
-    fn same_member(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
+    /// Whether `a` and `b` call the same function, or the same `member` of an instance, with equal arguments. Then they are equal. The body of one for
+    /// a nested type has that of the next one in it, so it is only looked at when this is not enough.
+    #[inline(never)]
+    fn same_call(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef, member: bool) -> R<bool> {
         let ((f, x), (g, y)) = (self.called(a)?, self.called(b)?);
         let (Term::Global { name: f, .. }, Term::Global { name: g, .. }) = (&*f, &*g) else { return Ok(false) };
-        let is_member = |n: &Name| matches!(self.g.get(n).map(|g| &g.kind), Some(Kind::Fn { member: Some(_), .. }));
-        if f != g || x.len() != y.len() || !is_member(f) {
+        let is = |n: &Name| matches!(self.g.get(n).map(|g| &g.kind), Some(Kind::Fn { member: m, .. }) if m.is_some() == member);
+        if f != g || x.len() != y.len() || !is(f) {
             return Ok(false);
         }
         for (x, y) in x.iter().zip(&y) {
-            if !self.conv(ctx, x, y)? {
+            if !self.conv_in(ctx, x, y)? {
                 return Ok(false);
             }
         }
@@ -1036,6 +1248,7 @@ impl<'g> Machine<'g> {
     }
 
     /// Compares two heads of neutral spines (both already in weak-head normal form).
+    #[inline(never)]
     fn conv_head(&self, ctx: &mut Ctx, a: &TermRef, b: &TermRef) -> R<bool> {
         Ok(match (&**a, &**b) {
             (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) => i == j,
@@ -1047,7 +1260,7 @@ impl<'g> Machine<'g> {
                     return Ok(false);
                 }
                 for (x, y) in x.args.iter().zip(&y.args) {
-                    if !self.conv(ctx, x, y)? {
+                    if !self.conv_in(ctx, x, y)? {
                         return Ok(false);
                     }
                 }
@@ -1057,23 +1270,23 @@ impl<'g> Machine<'g> {
                 Term::EqElim { ty: a1, lhs: b1, rhs: c1, motive: d1, proof: e1, base: f1, .. },
                 Term::EqElim { ty: a2, lhs: b2, rhs: c2, motive: d2, proof: e2, base: f2, .. },
             ) => {
-                self.conv(ctx, a1, a2)?
-                    && self.conv(ctx, b1, b2)?
-                    && self.conv(ctx, c1, c2)?
-                    && self.conv(ctx, d1, d2)?
-                    && self.conv(ctx, e1, e2)?
-                    && self.conv(ctx, f1, f2)?
+                self.conv_in(ctx, a1, a2)?
+                    && self.conv_in(ctx, b1, b2)?
+                    && self.conv_in(ctx, c1, c2)?
+                    && self.conv_in(ctx, d1, d2)?
+                    && self.conv_in(ctx, e1, e2)?
+                    && self.conv_in(ctx, f1, f2)?
             }
             (
                 Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. },
                 Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. },
             ) => {
-                if a1.len() != a2.len() || !self.conv(ctx, s1, s2)? {
+                if a1.len() != a2.len() || !self.conv_in(ctx, s1, s2)? {
                     return Ok(false);
                 }
                 match (m1, m2) {
                     (Some(x), Some(y)) => {
-                        if !self.under(ctx, 1, |c| self.conv(c, &x.body, &y.body))? {
+                        if !self.conv_below(ctx, &x.body, &y.body)? {
                             return Ok(false);
                         }
                     }
@@ -1091,7 +1304,7 @@ impl<'g> Machine<'g> {
                     let proof = q1.is_some() || q2.is_some();
                     let arm = |a: &Arm, has: bool| self.shift(&a.body, u32::from(proof && !has));
                     let (bx, by) = (arm(x, q1.is_some())?, arm(y, q2.is_some())?);
-                    if !self.under(ctx, arm_binders(x, proof) as usize, |c| self.conv(c, &bx, &by))? {
+                    if !self.under(ctx, arm_binders(x, proof) as usize, |c| self.conv_in(c, &bx, &by))? {
                         return Ok(false);
                     }
                 }
@@ -1103,19 +1316,42 @@ impl<'g> Machine<'g> {
 
     /// Full normal form (used for the arithmetic facts of LANGUAGE.md 8.1).
     pub fn nf(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
-        self.written(ctx, t, false)
+        self.written(ctx, t, Form::Full)
     }
 
     /// `t` with every part of it in the form of `whnf_short`. It is equal to `t` by definition.
     pub fn nf_short(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
-        self.written(ctx, t, true)
+        self.written(ctx, t, Form::Short)
     }
 
-    /// `t` with every part of it in weak-head normal form, or in the short one.
-    fn written(&self, ctx: &mut Ctx, t: &TermRef, short: bool) -> R<TermRef> {
+    /// `t` with every part of it in the form of `whnf_open`. It is equal to `t` by definition.
+    pub fn nf_open(&self, ctx: &mut Ctx, t: &TermRef) -> R<TermRef> {
+        self.written(ctx, t, Form::Open)
+    }
+
+    /// Whether `nf_short` left a call as it is since this was last asked. If not, `nf_open` gives the same.
+    pub fn left_a_call(&self) -> bool {
+        self.left_one.take()
+    }
+
+    /// Whether `nf_open` opened a call since this was last asked. If not, it gave what `nf_short` gives.
+    pub fn opened_a_call(&self) -> bool {
+        self.opened_one.take()
+    }
+
+    /// `t` with every part of it in weak-head normal form, or in one of the short ones.
+    fn written(&self, ctx: &mut Ctx, t: &TermRef, form: Form) -> R<TermRef> {
         let _g = self.enter()?;
-        let go = |c: &mut Ctx, t: &TermRef| self.written(c, t, short);
-        let t = if short { self.whnf_short(ctx, t)? } else { self.whnf(ctx, t)? };
+        let go = |c: &mut Ctx, t: &TermRef| self.written(c, t, form);
+        let t = match form {
+            Form::Full => self.whnf(ctx, t)?,
+            Form::Short => self.whnf_short(ctx, t)?,
+            Form::Open => {
+                let (t, took) = self.whnf_open(ctx, t)?;
+                self.opened_one.set(self.opened_one.get() || took);
+                t
+            }
+        };
         let out = match &*t {
             Term::Var { .. }
             | Term::Global { .. }
@@ -1231,6 +1467,51 @@ mod tests {
             g.insert(name.into(), Global { ty: global(I64), kind, lends: None });
         }
         g
+    }
+
+    /// `2^levels` different applications to `last`, so a substitution or a comparison that begins with them keeps what comes after them.
+    fn many(levels: u32, last: &TermRef) -> TermRef {
+        if levels == 0 {
+            return ap(global("pure"), last.clone());
+        }
+        ap(many(levels - 1, last), many(levels - 1, last))
+    }
+
+    /// The same term stands outside of a function and in it, where its first variable is the parameter.
+    #[test]
+    fn a_term_below_a_binder_is_another_one() {
+        let g = globals();
+        let m = Machine::new(&g, 1_000_000, S);
+        let shared = ap(ap(global("pure"), var(0)), var(1));
+        let body = ap(ap(ap(many(10, &var(0)), shared.clone()), lam(shared.clone())), shared);
+        let outside = ap(ap(global("pure"), int(7)), var(0));
+        let below = ap(ap(global("pure"), var(0)), int(7));
+        let want = ap(ap(ap(many(10, &int(7)), outside.clone()), lam(below)), outside);
+        let made = m.subst1(&body, &int(7)).expect("enough fuel");
+        assert!(m.syn_eq(&made, &want).expect("enough fuel"));
+        // Both uses in the same scope are one term, so the table was in use.
+        let Term::App { fun, arg: last, .. } = &*made else { panic!("an application") };
+        let Term::App { fun, .. } = &**fun else { panic!("an application") };
+        let Term::App { arg: first, .. } = &**fun else { panic!("an application") };
+        assert!(Rc::ptr_eq(first, last));
+    }
+
+    /// A comparison keeps pairs that are the same. One that is not stays unequal however often it is asked for.
+    #[test]
+    fn unequal_terms_stay_unequal() {
+        let g = globals();
+        let m = Machine::new(&g, 1_000_000, S);
+        let pair = |n: i64| ap(ap(global("pure"), int(n)), int(1));
+        let (one, two, other) = (pair(1), pair(1), pair(2));
+        let whole = |last: &TermRef| ap(ap(many(6, &int(0)), last.clone()), last.clone());
+        let (a, b, c) = (whole(&one), whole(&two), whole(&other));
+        for _ in 0..3 {
+            assert!(m.syn_eq(&a, &b).expect("enough fuel"));
+            assert!(!m.syn_eq(&a, &c).expect("enough fuel"));
+            assert!(!m.syn_eq(&c, &b).expect("enough fuel"));
+        }
+        let kept = |x: &TermRef, y: &TermRef| m.equals.borrow().contains_key(&(Rc::as_ptr(x), Rc::as_ptr(y)));
+        assert!(kept(&one, &two), "the table was in use");
     }
 
     /// A `let` is only replaced by its value when running it does nothing: a proc or a loop in it, however deep, keeps it.

@@ -85,16 +85,16 @@ fn a_constant_that_goes_too_deep_is_not_computed_again_for_each_that_asks_for_it
         format!("{TREES}{first}\n{all}fn claim() -> Eq(i64, c{n}(), {claim}) {{ refl(i64, {claim}) }}")
     };
     let first = "fn c0() -> i64 { size(many(twice(twice(twice(twice(twice(t12()))))), N.z)) }";
-    // The second checker puts off the numbers here, and goes through all of them at the end.
-    let sums: String = (0..40).map(|i| format!("let a{} = a{i} + 1; ", i + 1)).collect();
+    // The second checker puts off what is no number, and goes through all of it at the end.
+    let turns: String = (0..40).map(|i| format!("let a{} = turn(a{i}); ", i + 1)).collect();
     let second = format!(
-        "type P {{ p(ctl: i64, acc: i64) }}
-fn twist(a: i64) -> i64 {{ if a < 1000000000 {{ 1 }} else {{ -1000 }} }}
-fn step(q: P) -> P {{ let p(c, b) = q; let a0 = twist(b) + b - 1; {sums}P.p(c + 1, a40) }}
+        "type P {{ p(acc: N) }}
+fn turn(n: N) -> N {{ match n {{ z => N.s(N.z), s(_) => N.z }} }}
+fn step(q: P) -> P {{ let p(a0) = q; {turns}P.p(a40) }}
 fn run(t: T, q: P) -> P {{ match t {{ leaf => step(q), two(a, b) => run(b, run(a, q)) }} }}
-fn c0() -> i64 {{ run(twice(t12()), P.p(0, 0)).acc }}"
+fn c0() -> i64 {{ match run(twice(t12()), P.p(N.z)).acc {{ z => 5, s(_) => 6 }} }}"
     );
-    for (what, start, claim) in [("first: E2038", first, "131072"), ("second: E2690", &*second, "327680")] {
+    for (what, start, claim) in [("first: E2038", first, "131072"), ("second: E2690", &*second, "5")] {
         let begun = Instant::now();
         let one = said(&chain(start, 1, claim), &[]);
         let took = begun.elapsed();

@@ -45,7 +45,7 @@ use crate::term_util::{app, global, has_var, has_variables, map_free, mk, shift,
 use crate::value::{vglobal, vvar, Head, Val, V};
 
 /// What the name of a law adds to that of the function it is about.
-const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
+pub(crate) const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
 /// Laws used for one goal.
 const MAX_LAWS: usize = 32;
 /// Laws shown when a goal was not proved, those nearest to it.
@@ -276,6 +276,9 @@ impl Checker<'_> {
                 self.facts_of_fields(t, span, &mut proofs);
                 out.extend(proofs.drain(..).map(|p| (p, None)));
                 let (Term::Global { name, .. }, args) = spine(t) else { continue };
+                if !args.is_empty() {
+                    self.ev.g.sought.usual(name);
+                }
                 for law in LAWS {
                     let law = format!("{name}_{law}");
                     if !args.is_empty() && known(&law, name) {
@@ -286,7 +289,11 @@ impl Checker<'_> {
                 let law = format!("{name}_{}", made.rsplit('.').next().unwrap_or(&made));
                 // The law that says what the value is in every case has no condition that a chain of calls would have to prove again
                 // for each of them.
-                if let Some(law) = [format!("{law}_is"), law].into_iter().find(|law| known(law, name)) {
+                let asked = |law: &str| {
+                    self.ev.g.sought.name(name, law);
+                    known(law, name)
+                };
+                if let Some(law) = [format!("{law}_is"), law].into_iter().find(|law| asked(law)) {
                     let beyond = self.facts_beyond(&law, given.len());
                     let call = given.into_iter().fold(global(&law), app);
                     let call = (0..beyond).fold(call, |f, _| app(f, mk(Term::Auto { span })));
@@ -296,7 +303,11 @@ impl Checker<'_> {
             for (l, ty) in ctx.tys.iter().enumerate() {
                 let Val::Neu(Head::Global(name), args) = &**ty else { continue };
                 let law = format!("{name}.len_nonneg");
-                if args.is_empty() || !known(&law, name) {
+                if args.is_empty() {
+                    continue;
+                }
+                self.ev.g.sought.name(name, &law);
+                if !known(&law, name) {
                     continue;
                 }
                 let Some(args) = args.iter().map(|a| self.ev.quote(d, a)).collect::<Option<Vec<_>>>() else { continue };

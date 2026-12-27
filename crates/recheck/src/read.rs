@@ -382,8 +382,9 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
 /// Deeper expressions in a statement are not read (LANGUAGE.md 3.8 has the same limit).
 const DEEPEST: u32 = 256;
 
-/// The most operators, calls and other parts of one declaration that nest without brackets. What the parser accepts
-/// has fewer on every path; this keeps the recursion over an expression within a large stack.
+/// The most operators, calls and other parts of an expression on one path from its root. What the parser accepts has fewer; this keeps
+/// the recursion over an expression within a large stack. Parts beside each other do not count together, so a statement can be as long
+/// as it likes.
 const LONGEST: u32 = 20_000;
 
 struct Reader<'s> {
@@ -391,7 +392,10 @@ struct Reader<'s> {
     toks: Vec<Token<'s>>,
     at: usize,
     depth: u32,
-    links: u32,
+    /// The parts around the one that is read.
+    above: u32,
+    /// The most parts on a path through what was read since `part` began.
+    reach: u32,
     /// The name of the declaration that is being read.
     name: String,
 }
@@ -431,7 +435,7 @@ pub(crate) fn statements(of: Origin, text: &str) -> (Vec<Statement<'_>>, Vec<Unr
         // Nothing of it is compared, so that a declaration of the file has no statement (E4110).
         return (Vec::new(), vec![Unread { span, name: String::new(), what: what.to_string() }]);
     }
-    let mut r = Reader { of, toks: tokens(text), at: 0, depth: 0, links: 0, name: String::new() };
+    let mut r = Reader { of, toks: tokens(text), at: 0, depth: 0, above: 0, reach: 0, name: String::new() };
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     let mut group = None;
     while *r.peek() != Tok::End {
@@ -617,7 +621,7 @@ impl<'s> Reader<'s> {
     fn declaration(&mut self) -> R<Option<Statement<'s>>> {
         let from = self.at;
         self.name.clear();
-        self.links = 0;
+        (self.above, self.reach) = (0, 0);
         if self.word("import") {
             self.text()?;
             self.need(";")?;
@@ -680,12 +684,7 @@ impl<'s> Reader<'s> {
                 let mut ty = self.expr()?;
                 self.need("=")?;
                 let value = if self.sign("[") {
-                    // The elements stand beside each other, so each can be as long as a whole statement.
-                    let links = self.links;
-                    let elements = self.list("]", |r| {
-                        r.links = links;
-                        r.expr()
-                    })?;
+                    let elements = self.list("]", Self::expr)?;
                     counted(&mut ty, elements.len());
                     Value::Table(elements)
                 } else {
@@ -1070,9 +1069,26 @@ impl<'s> Reader<'s> {
         if self.depth > DEEPEST {
             return self.unread("an expression that is nested too deep");
         }
-        let e = self.expr_at_depth();
+        let e = self.part(Self::expr_at_depth);
         self.depth -= 1;
         e
+    }
+
+    /// Reads one of several parts that stand beside each other.
+    fn part<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let beside = std::mem::replace(&mut self.reach, self.above);
+        let r = f(self);
+        self.reach = self.reach.max(beside);
+        r
+    }
+
+    /// Reads a part that is one deeper than what is read now.
+    fn below<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        self.above += 1;
+        self.within(self.above)?;
+        let r = self.part(f);
+        self.above -= 1;
+        r
     }
 
     /// Whether the `(` here starts the parameters of a function type.
@@ -1121,11 +1137,15 @@ impl<'s> Reader<'s> {
         Ok(Binder { mult, name, ty })
     }
 
-    /// Counts a part that nests without a bracket around it.
+    /// Counts a part around all that `part` has read.
     fn link(&mut self) -> R<()> {
-        self.links += 1;
-        if self.links > LONGEST {
-            return self.unread("a statement that is too long");
+        self.reach += 1;
+        self.within(self.reach)
+    }
+
+    fn within(&self, parts: u32) -> R<()> {
+        if parts > LONGEST {
+            return self.unread("an expression with too many operators");
         }
         Ok(())
     }
@@ -1147,7 +1167,7 @@ impl<'s> Reader<'s> {
         match self.operator(&["||"]) {
             Some(op) => {
                 self.link()?;
-                Ok(Expr::Two(op, Box::new(a), Box::new(self.or()?)))
+                Ok(Expr::Two(op, Box::new(a), Box::new(self.below(Self::or)?)))
             }
             None => Ok(a),
         }
@@ -1158,7 +1178,7 @@ impl<'s> Reader<'s> {
         match self.operator(&["&&"]) {
             Some(op) => {
                 self.link()?;
-                Ok(Expr::Two(op, Box::new(a), Box::new(self.and()?)))
+                Ok(Expr::Two(op, Box::new(a), Box::new(self.below(Self::and)?)))
             }
             None => Ok(a),
         }
@@ -1172,15 +1192,15 @@ impl<'s> Reader<'s> {
                 self.at += 1;
                 return Ok(Expr::Among(Box::new(a), bytes));
             }
-            let lo = Box::new(self.sum()?);
+            let lo = Box::new(self.part(Self::sum)?);
             let closed = !self.sign("..");
             if closed {
                 self.need("..=")?;
             }
-            return Ok(Expr::Within { value: Box::new(a), lo, hi: Box::new(self.sum()?), closed });
+            return Ok(Expr::Within { value: Box::new(a), lo, hi: Box::new(self.part(Self::sum)?), closed });
         }
         match self.operator(&["==", "!=", "<", "<=", ">", ">=", "==.", "!=.", "<.", "<=.", ">.", ">=."]) {
-            Some(op) => Ok(Expr::Two(op, Box::new(a), Box::new(self.sum()?))),
+            Some(op) => Ok(Expr::Two(op, Box::new(a), Box::new(self.part(Self::sum)?))),
             None => Ok(a),
         }
     }
@@ -1188,8 +1208,8 @@ impl<'s> Reader<'s> {
     fn sum(&mut self) -> R<Expr<'s>> {
         let mut a = self.product()?;
         while let Some(op) = self.operator(&["+", "-", "+%", "-%", "+.", "-."]) {
+            a = Expr::Two(op, Box::new(a), Box::new(self.part(Self::product)?));
             self.link()?;
-            a = Expr::Two(op, Box::new(a), Box::new(self.product()?));
         }
         Ok(a)
     }
@@ -1197,8 +1217,8 @@ impl<'s> Reader<'s> {
     fn product(&mut self) -> R<Expr<'s>> {
         let mut a = self.unary()?;
         while let Some(op) = self.operator(&["*", "*%", "*.", "/."]) {
+            a = Expr::Two(op, Box::new(a), Box::new(self.part(Self::unary)?));
             self.link()?;
-            a = Expr::Two(op, Box::new(a), Box::new(self.unary()?));
         }
         Ok(a)
     }
@@ -1345,21 +1365,21 @@ impl<'s> Reader<'s> {
             }
             lets.push((false, "_", None, Box::new(e)));
         };
-        self.links = self.links.saturating_add(u32::try_from(lets.len()).unwrap_or(u32::MAX));
+        self.reach = self.reach.saturating_add(u32::try_from(lets.len()).unwrap_or(u32::MAX));
+        self.within(self.reach)?;
         let wrap = |body: Expr<'s>, (ghost, name, ty, val)| Expr::Let { ghost, name, ty, val, body: Box::new(body) };
         Ok(lets.into_iter().rev().fold(last, wrap))
     }
 
     fn choice(&mut self) -> R<Expr<'s>> {
-        self.link()?;
         self.at += 1;
         let cond = Box::new(self.expr()?);
         let with = if self.word("with") { Some(self.identifier()?) } else { None };
-        let yes = Box::new(self.block()?);
+        let yes = Box::new(self.below(Self::block)?);
         let no = Box::new(match (self.word("else"), self.is_word("if")) {
             (false, _) => Expr::Unit,
-            (true, true) => self.choice()?,
-            (true, false) => self.block()?,
+            (true, true) => self.below(Self::choice)?,
+            (true, false) => self.below(Self::block)?,
         });
         Ok(Expr::If { cond, with, yes, no })
     }

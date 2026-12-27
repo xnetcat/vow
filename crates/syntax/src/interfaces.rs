@@ -21,7 +21,7 @@
 //!
 //! In the types that are copied from an interface the names are marked as in [`crate::services`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::builtins::{GlobalKind, BOOL, I64};
@@ -70,6 +70,8 @@ pub(crate) struct Known {
     ret: Expr,
     /// Whether the function `Ord.le.default` exists.
     default: bool,
+    /// The last parts of the names in its types.
+    names: Rc<HashSet<String>>,
 }
 
 impl Known {
@@ -402,6 +404,30 @@ fn passed(params: &[Param], span: Span) -> Vec<Expr> {
     params.iter().map(arg).collect()
 }
 
+/// How many laws before a member it always has. Those further up it has if it names them.
+const NEAR_LAWS: usize = 32;
+
+/// The last parts of the names in what this is handed.
+#[derive(Default)]
+struct Mentioned(HashSet<String>);
+
+impl Pass for Mentioned {
+    fn expr(&mut self, e: &mut Expr) {
+        if let ExprKind::Name(n) | ExprKind::Field { field: Ident { name: n, .. }, .. } = &e.kind {
+            self.0.insert(n.rsplit('.').next().unwrap_or(n).to_string());
+        }
+        walk::parts(self, e);
+    }
+
+    fn bind(&mut self, _: &mut Ident) {}
+
+    fn mark(&self) -> usize {
+        0
+    }
+
+    fn leave(&mut self, _: usize) {}
+}
+
 /// An interface whose members are being declared.
 pub(crate) struct Opened {
     name: Ident,
@@ -535,8 +561,38 @@ impl Opened {
         }
     }
 
-    /// The parameters of a declaration about the first members, before its own.
-    fn first(&self, members: &[Known]) -> (Vec<Param>, Bounds) {
+    /// The members before one that it needs, when its text has these names: those it names, those that these name, and so on. A law can
+    /// also be used without a name, by an `auto`. So the last [`NEAR_LAWS`] of them are here in any case: with all of them the text of an
+    /// interface would grow with the square of the number of its laws. An operator names the function that it calls neither, so those of
+    /// the library are here, too.
+    fn needed(&self, names: &HashSet<String>, all: impl Fn(&Known) -> bool) -> Vec<&Known> {
+        let members = &self.interface.members;
+        let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, k) in members.iter().enumerate() {
+            by_name.entry(k.name()).or_default().push(i);
+        }
+        let mut near = NEAR_LAWS;
+        let mut needed: Vec<bool> = Vec::with_capacity(members.len());
+        for k in members.iter().rev() {
+            let is_near = k.law && near > 0;
+            near -= usize::from(is_near);
+            needed.push(is_near || all(k) || !k.law && k.full.starts_with("std."));
+        }
+        needed.reverse();
+        let mut todo: Vec<&HashSet<String>> = vec![names];
+        todo.extend(members.iter().zip(&needed).filter(|(_, n)| **n).map(|(k, _)| &*k.names));
+        while let Some(names) = todo.pop() {
+            for i in names.iter().filter_map(|n| by_name.get(&**n)).flatten() {
+                if !std::mem::replace(&mut needed[*i], true) {
+                    todo.push(&members[*i].names);
+                }
+            }
+        }
+        members.iter().zip(needed).filter(|(_, n)| *n).map(|(k, _)| k).collect()
+    }
+
+    /// The parameters of a declaration about these members, before its own.
+    fn first(&self, members: &[&Known]) -> (Vec<Param>, Bounds) {
         let mut params = vec![Param { mult: Mult::Ghost, ..self.param.clone() }];
         let of = named(self.param.name.name.clone(), self.param.span);
         params.extend(members.iter().map(|k| Param {
@@ -586,9 +642,12 @@ impl Opened {
         let mut r = Recorder { globals: env.globals, vis: env.vis, service, names: Vec::new(), next: 0 };
         walk::params(&mut r, &mut params);
         r.expr(&mut ret);
-        let known = Known { full: full.clone(), law: m.law, params, facts, ret, default: m.body.is_some() };
-        let mut members = self.interface.members.clone();
-        members.push(known.clone());
+        let mut names = Mentioned::default();
+        params.iter_mut().for_each(|p| names.expr(&mut p.ty));
+        names.expr(&mut ret);
+        let known = Known { full: full.clone(), law: m.law, params, facts, ret, default: m.body.is_some(), names: Rc::new(names.0) };
+        let mut members = self.needed(&known.names, |_| false);
+        members.push(&known);
         let (mut all, bounds) = self.first(&members);
         let var = named(format!("{}.{full}", self.param.name.name), m.name.span);
         let body = call(var, passed(&own_params, m.name.span), m.name.span);
@@ -601,9 +660,14 @@ impl Opened {
     /// The function that an instance without `m` gets.
     pub(crate) fn default(&self, m: &Member) -> Option<(Made, Bounds)> {
         let body = m.body.clone()?;
-        let body = if m.law { proved(body, &m.ret) } else { body };
-        let (mut all, bounds) = self.first(&self.interface.members);
-        all.extend(Self::params(m));
+        let mut body = if m.law { proved(body, &m.ret) } else { body };
+        let (mut own, mut ret) = (Self::params(m), m.ret.clone());
+        let mut names = Mentioned::default();
+        own.iter_mut().for_each(|p| names.expr(&mut p.ty));
+        [&mut ret, &mut body].into_iter().for_each(|e| names.expr(e));
+        // What a function asks for that the body calls is not in the text. It can only be of another interface.
+        let (mut all, bounds) = self.first(&self.needed(&names.0, |k| k.interface() != self.name.name));
+        all.extend(own);
         let name = format!("{}.{}.default", self.name.name, m.name.name);
         let decl = function(name, m.name.span, all, m.ret.clone(), None, body, m.span);
         Some((Made { decl, own: self.own(), note: None, member: None }, bounds))
