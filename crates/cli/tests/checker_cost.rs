@@ -166,6 +166,33 @@ fn derived_equality_does_not_double() {
     let ty = |i: usize| format!("type T{i} {{ a(x: T{0}, y: T{0}), b }} derive (eq)\n", i - 1);
     let text = format!("type T0 {{ a(x: i64), b }} derive (eq)\n{}", (1..=14).map(ty).collect::<String>());
     within("14 levels", &text, None, 30, 2_000);
+    // The second constructor has one field, so its arm is the call for that and no `&&` of two. Then the types took twice as much for
+    // each level, and from the thirteenth and the tenth on the proofs that `derive` writes were refused.
+    let one = |i: usize, a: &str| format!("type T{i} {{ a({}), b(y: T{1}) }} derive (eq)\n", a.replace('#', &format!("T{}", i - 1)), i - 1);
+    for (name, a) in [("two fields and one", "x: #, y: #"), ("three fields and one", "x: #, y: #, z: #"), ("one and one", "x: #")] {
+        let text = format!("type T0 {{ a(x: i64), b }} derive (eq)\n{}", (1..=20).map(|i| one(i, a)).collect::<String>());
+        within(name, &text, None, 30, 2_000);
+    }
+}
+
+/// What is written for a goal about calls that end in each other is equal to what stands there, for true and for false ones.
+#[test]
+fn a_call_that_an_arm_ends_in_is_written_as_itself() {
+    let with = |goal: &str| {
+        cost(&format!(
+            "type A {{ a(x: i64), b }} derive (eq)
+             type B {{ a(x: A, y: A), b(y: A) }} derive (eq)
+             type C {{ a(x: B, y: B), b(y: B) }} derive (eq)
+             fn t(p: A, q: A, r: A, h: C.eq(C.b(B.b(p)), C.b(B.b(q))), k: C.eq(C.a(B.b(p), B.b(q)), C.a(B.b(q), B.b(r)))) -> {goal} {{ auto }}"
+        ))
+        .codes
+    };
+    for goal in ["A.eq(p, q)", "B.eq(B.b(p), B.b(q))", "C.eq(C.b(B.b(p)), C.b(B.b(q)))", "A.eq(q, r)", "B.eq(B.a(p, q), B.a(q, r))"] {
+        assert_eq!(with(goal), [""; 0], "{goal}");
+    }
+    for goal in ["Eq(Bool, A.eq(p, q), false)", "Eq(Bool, C.eq(C.b(B.b(p)), C.a(B.b(q), B.b(q))), true)", "B.eq(B.b(p), B.a(p, q))"] {
+        assert_ne!(with(goal), [""; 0], "{goal}");
+    }
 }
 
 /// `e18(0)` calls `e0` 2^18 times, each time with what the call before gave.

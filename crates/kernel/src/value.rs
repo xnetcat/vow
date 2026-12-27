@@ -111,6 +111,8 @@ pub(crate) struct Stuck {
     pub call: Option<(Name, Vec<V>)>,
     /// Whether the call took an arm of another `match` before it came to this one. Then the `match` says more than the call.
     pub decided: bool,
+    /// The last call that came to this one before any took an arm, if `call` is another. This `match` is the value of that one, too.
+    pub inner: Option<Box<(Name, Vec<V>)>>,
     pub scrut: V,
     pub scrut_ty: V,
     pub eq_name: Option<Name>,
@@ -672,6 +674,7 @@ impl<'g> Ev<'g> {
         let stuck = Stuck {
             call: None,
             decided: false,
+            inner: None,
             borrow: *borrow,
             scrut,
             scrut_ty: self.eval_in(env, st),
@@ -779,8 +782,11 @@ impl<'g> Ev<'g> {
                     // could otherwise be made to contain itself.
                     if let Some(Val::Neu(Head::Match(m), rest)) = Rc::get_mut(&mut v) {
                         if let (Some(m), true) = (Rc::get_mut(m), rest.is_empty()) {
-                            m.decided |= !starts_at(body, m);
-                            m.call = Some((name, sp));
+                            let inner = m.call.replace((name, sp));
+                            if !m.decided && !starts_at(body, m) {
+                                m.decided = true;
+                                m.inner = inner.map(Box::new);
+                            }
                             return v;
                         }
                     }
@@ -1003,7 +1009,8 @@ impl<'g> Ev<'g> {
 
     /// Runs `f`, which is within `folding`. In it, a call that took an arm of a `match` before it came to a stop at another is written as that
     /// one, with its parts still written shortly: `eq(P.p(a, b), P.p(c, d))` as `eq(a, c) && eq(b, d)`, and not as all that the two calls
-    /// in it stand for. `opened` says afterwards whether there was such a call; without one `f` gives what it gives without this.
+    /// in it stand for. If the arm is a call that took none, it is written as that: `eq(P.q(a), P.q(b))` as `eq(a, b)`. `opened` says
+    /// afterwards whether there was such a call; without one `f` gives what it gives without this.
     pub fn opening<T>(&self, f: impl FnOnce() -> T) -> T {
         self.open.set(true);
         let r = f();
@@ -1020,13 +1027,14 @@ impl<'g> Ev<'g> {
             return Some(Some(var(u32::try_from(d - 1 - l).unwrap_or(u32::MAX))));
         }
         let Val::Neu(Head::Match(m), sp) = &**v else { return None };
-        let (name, args) = m.call.as_ref()?;
+        let mut call = m.call.as_ref()?;
         if m.decided {
             self.opened.set(true);
             if self.open.get() {
-                return None;
+                call = m.inner.as_deref()?;
             }
         }
+        let (name, args) = call;
         let mut t = global(name);
         for a in args.iter().chain(sp) {
             match self.q(d, a) {
