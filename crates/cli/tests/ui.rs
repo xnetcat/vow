@@ -167,7 +167,7 @@ fn a_page_is_a_directory_of_files_with_hashes_in_their_names() {
         (names(&foreign), std::fs::read_to_string(foreign.join("index.html")).unwrap()),
         (vec!["index.html".to_string()], "<p>mine</p>".to_string())
     );
-    // Nor is one that is not UTF-8, that cannot be read, or that is a link to nothing: only no file is no page.
+    // Nor is one that is not UTF-8, that cannot be read, or that is a link, to nothing or to a page of ours: only no file is no page.
     let page = foreign.join("index.html");
     let refused = |what: &str| {
         let res = build_site(&source, &foreign, &options);
@@ -187,9 +187,11 @@ fn a_page_is_a_directory_of_files_with_hashes_in_their_names() {
     std::fs::create_dir(&page).unwrap();
     refused("index.html that cannot be read (Is a directory");
     std::fs::remove_dir(&page).unwrap();
-    std::os::unix::fs::symlink("elsewhere", &page).unwrap();
-    refused("index.html that cannot be read (No such file");
-    std::fs::remove_file(&page).unwrap();
+    for to in ["elsewhere".into(), out.join("index.html")] {
+        std::os::unix::fs::symlink(to, &page).unwrap();
+        refused("index.html that `vow build` did not write");
+        std::fs::remove_file(&page).unwrap();
+    }
     // The files of another program can have names like ours: only those that the page of the build before names go.
     let other = "app.0123456789abcdef.js";
     std::fs::write(foreign.join(other), "x").unwrap();
