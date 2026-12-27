@@ -62,6 +62,30 @@ fn tools() -> Vec<String> {
     names
 }
 
+/// The tools go out with `vow` and say the version of it. A release changes the number in all of them.
+#[test]
+fn the_tools_have_the_version_of_vow() {
+    let version = env!("CARGO_PKG_VERSION");
+    let mut wrong = Vec::new();
+    for dir in std::fs::read_dir(root().join("apps")).expect("apps").map(|e| e.expect("an entry").path()) {
+        let tool = dir.file_name().expect("a name").to_string_lossy().into_owned();
+        for name in ["vow.pkg", "vow.lock", "main.vow", "README.md", "cases.txt"] {
+            let text = std::fs::read(dir.join(name)).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            for (n, line) in text.lines().enumerate() {
+                // In the others `version` can be of something else, such as in an example.
+                let of_package = name.starts_with("vow.").then(|| "version ".to_string());
+                for before in of_package.into_iter().chain([format!("{tool} ")]) {
+                    let said = line.split(&before).skip(1).map(|t| t.split(|c: char| !c.is_ascii_digit() && c != '.').next().unwrap_or(""));
+                    let numbers = said.filter(|v| v.split('.').filter(|p| !p.is_empty()).count() == 3);
+                    wrong.extend(numbers.filter(|v| *v != version).map(|v| format!("apps/{tool}/{name}:{}: {v}", n + 1)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "vow has the version {version}:\n{}", wrong.join("\n"));
+}
+
 /// A tool is found by its directory: the archive of the release, `apps/cases.py` and `apps/bench.py` have no lists.
 #[test]
 fn every_tool_is_complete() {
