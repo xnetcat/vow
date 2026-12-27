@@ -637,8 +637,7 @@ proc redis.part(p: option.Owned(Str)) -> Str {
   }
 }
 
-// `redis://USER:PASSWORD@HOST:PORT/NUMBER`, all of it but the host as one likes; `rediss://` for TLS.
-proc redis.open(ref address: Str) -> redis.Opened {
+proc redis.open_whole(ref address: Str) -> redis.Opened {
   match url.parse(address) {
     bad(at) => redis.Opened.error(redis.Error.address($"the address is wrong at character {at}")),
     ok(u) => {
@@ -681,6 +680,19 @@ proc redis.open(ref address: Str) -> redis.Opened {
         )
       }
     },
+  }
+}
+
+// `redis://USER:PASSWORD@HOST:PORT/NUMBER`, all of it but the host as one likes; `rediss://` for TLS.
+proc redis.open(ref address: Str) -> redis.Opened {
+  if url.is_split_wrong(address) {
+    redis.Opened.error(
+      redis.Error.address(
+        "in the user and the password of an address the characters @ : / ? # [ ] % are written as %40 %3A %2F %3F %23 %5B %5D %25",
+      ),
+    )
+  } else {
+    redis.open_whole(address)
   }
 }
 

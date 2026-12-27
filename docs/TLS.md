@@ -181,7 +181,7 @@ goodbye.
 | Ciphers | AES-128-GCM with SHA-256, AES-256-GCM with SHA-384, ChaCha20-Poly1305 with SHA-256. A client names AES-128 first when its processor has instructions for AES, else ChaCha20. A server takes the client's first, or ChaCha20 when it has no such instructions |
 | Key exchange | X25519 together with ML-KEM-768 (`X25519MLKEM768`); X25519; P-256. A client sends keys for the first two |
 | Signatures of either side | ECDSA with P-256 and P-384, Ed25519, RSA-PSS |
-| Signatures in certificates | the same, and RSA PKCS #1 v1.5; with SHA-256, SHA-384 or SHA-512 |
+| Signatures in certificates | the same, and RSA PKCS #1 v1.5; with SHA-256, SHA-384 or SHA-512. RSA-PSS with the same hash for its mask and a salt as long as the hash, as in TLS |
 | Extensions | the server's name (SNI), protocols (ALPN: `h2` and `http/1.1` for HTTP), a cookie for the second hello, tickets with a new key exchange, an answer about the certificate (OCSP) |
 | After the handshake | new keys (KeyUpdate) when asked and after 8,388,608 records; one ticket for each connection; the goodbye (`close_notify`) in both directions |
 

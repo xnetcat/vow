@@ -11,6 +11,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { ca, certificate, file, names, ocsp, pair, pem, purposes, staple, usage, CLIENT, SERVER } from "../crypto/certs.mjs";
 import { spawn } from "../outside/children.mjs";
+import { honest, lies as liesOf, listen as liar } from "./liar.mjs";
 
 const [PEER, DIR, SEED = "1", STEP = "17"] = process.argv.slice(2);
 const step = Number(STEP);
@@ -1072,7 +1073,28 @@ const web = async () => {
   check("fetch, nobody is there", nobody.code === 1 && nobody.err === "fetching: connection refused\n", nobody.err);
 };
 
-const all = { withServers, refusals, withClients, big, memory, sessions, clients, answers, hybrid, attacks, early, waits, web };
+// Servers with the right keys that say something wrong with them.
+const lies = async () => {
+  for (const [kind, scheme, tells] of [["P-256", 0x0403, true], ["2048", 0x0804, true], ["Ed25519", 0x0807, false]]) {
+    const key = pair(kind, 3), chain = [leaf({ key }), between];
+    const list = [...Object.entries(honest).map(([what, lie]) => [what, lie, true]), ...(tells ? Object.entries(liesOf(pair(kind, 5), kind === "2048")).map(([what, lie]) => [what, lie, false]) : [])];
+    // A few at a time.
+    await Promise.all([0, 1, 2, 3].map(async (n) => {
+      for (const [what, lie, fine] of list.filter((_, i) => i % 4 === n)) {
+        const s = await liar(chain, key, scheme, lie);
+        for (let turn = 0; turn < (what.includes("another connection") ? 2 : 1); turn++) {
+          const r = await client(s.port, { limit: 20000 });
+          const lines = r.err.trim().split("\n"), in_ = lines[0] === "connected", after = Object.keys(lie).join() === "sent";
+          check(`a server with ${kind}: ${what}`, clean(r) && (fine ? r.err === "connected\n" && r.out.toString() === "hello" : in_ === after && lines.at(-1).includes(": ")), `${r.code} ${r.signal} ${r.err} ${r.out}`);
+          if (process.env.LOUD) console.error(`${kind}: ${what}: ${lines.join("; ")}`);
+        }
+        s.stop();
+      }
+    }));
+  }
+};
+
+const all = { withServers, refusals, withClients, big, memory, sessions, clients, answers, hybrid, lies, attacks, early, waits, web };
 for (const part of (process.env.PARTS ?? Object.keys(all).filter((p) => p !== "web" || process.env.SERVER).join(",")).split(",")) await all[part]();
 console.log(`${checks} checks, ${wrong} wrong`);
 process.exit(wrong ? 1 : 0);
