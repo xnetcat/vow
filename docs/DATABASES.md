@@ -188,6 +188,9 @@ type, which is a field of type `sql.Value`, takes every value and null. What sta
 `integer` takes `smallint`, `integer`, `bigint` and `boolean` of the table, `real` takes these numbers, `real` and `double precision`, `blob` takes `bytea`, and `text` takes
 `numeric`, dates, times, `uuid` and `json` too.
 
+A list goes to PostgreSQL as one parameter, for `any` and `all`: `select name from users where id = any (?)` with `query.ints(query.none(), ids)`, where `ids` is a `vec.Vec(i64)`. `query.reals` and `query.texts` do
+the same. The query stays one text however many values there are, and an empty list is fine: nothing is in it. `id = any (select ..)` works, too. SQLite has no `any`.
+
 `query.postgres(text)` checks for PostgreSQL. Each of the two dialects accepts only the functions and types that its database has. A query that was checked for one is an error of the kind
 `unsupported` on a connection to the other, and is not sent.
 
@@ -197,7 +200,7 @@ need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compa
 The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
 
 A select in brackets can stand in place of a table, with a name behind it: `from (select ..) as x`. `filter (where ..)` stands behind `count` and its like, and `is [not] distinct from` compares with null as
-a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. Both have `->` and `->>`. For PostgreSQL
+a value. For SQLite the check also knows `insert or ignore`, `insert or replace`, `replace into`, `update .. from`, `glob`, `escape`, `is` with any value, and `collate nocase`, `binary` and `rtrim`. Both have `->` and `->>`; for SQLite nobody knows the type of what `->>` gives, so read it with `cast(doc ->> 'n' as integer)`. For PostgreSQL
 it knows `::type`, `is true` and `is false`, `interval '1 day'` with `+`, `-` and `*`, `update .. from`, `delete .. using`, and `for update` or `for share` with `of t`, `nowait` and `skip locked`.
 
 **It refuses** correct queries too. The message names the word or the sign that the check does not know. `sql.run`, `sql.all` and their like take every query, and errors come when it runs.

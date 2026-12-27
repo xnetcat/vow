@@ -1562,6 +1562,23 @@ fn checked_queries_of_derived_rows() {
     }
 }
 
+/// A list is one parameter: a text that PostgreSQL reads as an array, whatever the values have in them.
+#[test]
+fn lists_for_postgres() {
+    let dir = Dir::new("lists");
+    let ran = db("lists").run(Target::Native, &[""; 0], b"", &dir.0);
+    let want = "{-9223372036854775808,7}\n{0.1,1.0e300,-Infinity,NaN}\n{\"a\\\"b\\\\,{} c\",\"\",\"NULL\"}\n{}\n";
+    assert_eq!((ran.status, ran.text()), (Some(0), want));
+    let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
+        eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
+        return;
+    };
+    let ran = db("lists").run(Target::Native, &[&address], b"", &dir.0);
+    let want = "ints: 1 5000000000\nno ints:\nnot in none: 1 2 3 5000000000\ntexts: 2 3 5000000000\nvarchar: 2 3\nreals: 1 5000000000\n\
+         less than inf: 1 2 5000000000\nnumeric: 5000000000\nuuid: 1\nsmall: 3 5000000000\n";
+    assert_eq!((ran.status, ran.text()), (Some(0), want));
+}
+
 // ----- Files ----------------------------------------------------------------------------
 
 /// `fs.resize`, `fs.lock` and `fs.find_lock` with two handles of one file.
