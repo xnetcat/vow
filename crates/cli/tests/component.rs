@@ -550,6 +550,7 @@ fn a_resource_that_nothing_frees() {
             "`deque.free` takes a `fn` for what it holds, which the proc `Log.free` frees: make that a `fn`, or hold the `deque.Deque(Log)` in a type",
         ),
         ("type T : Own { t(n: i64) }", "arena.Arena(T)", "there is no `arena.Arena.free`: declare one at the type (`derive (free)`), or hold"),
+        ("type T : Own { t(n: i64) }\nfn T.free(n: i64) -> Unit { Unit.unit }", "T", "what would free it does not fit: type mismatch"),
     ] {
         let text = format!("import \"std/vec.vow\";\nimport \"std/deque.vow\";\nimport \"std/arena.vow\";\n{types}\nexport fn see(ref x: {made}) -> i64 {{ 1 }}\n");
         let mut checked = vow_cli::check_program(vow_cli::new_checker(true, true), "p.vow", &text);
@@ -558,6 +559,18 @@ fn a_resource_that_nothing_frees() {
         let at = &text[d[0].span.start as usize..];
         assert!(d.len() == 1 && d[0].code == "E3900" && at.starts_with("export fn see"), "{at} {d:?}");
         assert!(d[0].message.contains(&format!("`{made}` cannot be a resource")) && d[0].notes[0].contains(why), "{d:?}");
+    }
+}
+
+/// A destructor that only the second checker refuses is refused however often it is asked for: the kernel knows it from the first time on.
+#[test]
+fn both_checkers_have_to_accept_a_destructor() {
+    let second = vow_cli::testing::RejectNamed::new("[dtor]0");
+    let mut checked = vow_cli::check_program(vow_cli::new_checker_with(true, Some(Box::new(second))), "p.vow", PROGRAMS[2].1);
+    assert!(checked.ok(), "{:?}", checked.diags);
+    for round in 0..3 {
+        let Err(d) = build(&mut checked, "p", &Options::default()) else { panic!("built in round {round}") };
+        assert!(d.len() == 1 && d[0].message.contains("rejected by the test second checker"), "{round}: {d:?}");
     }
 }
 

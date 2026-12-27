@@ -38,7 +38,14 @@ fn destructors(checked: &mut Checked) -> Result<Vec<Name>, Vec<Diag>> {
             let made = checked.checker.env().freeing(&name, &r.ty, r.at);
             let made = made.map_err(|why| vec![no_destructor(&r, why)]).and_then(|d| {
                 checked.declarations += 1;
-                checked.checker.check_decl(&d)
+                checked.checker.check_decl(&d).map_err(|refused| match &refused[..] {
+                    // A `T.free` that takes something else. Where the kernel has it, the second checker refused it, which is no matter of types.
+                    [first, ..] if !checked.checker.env().is_checked(&name) => {
+                        let why = format!("what would free it does not fit: {}", first.message);
+                        vec![first.notes.iter().fold(no_destructor(&r, why), |d, n| d.note(n.clone()))]
+                    }
+                    _ => refused,
+                })
             });
             if let Err(diags) = made {
                 wrong.extend(diags);
@@ -48,10 +55,11 @@ fn destructors(checked: &mut Checked) -> Result<Vec<Name>, Vec<Diag>> {
         names.push(name);
     }
     if wrong.is_empty() {
-        Ok(names)
-    } else {
-        Err(wrong)
+        return Ok(names);
     }
+    // The kernel knows the ones that only the second checker refused, so another build would not ask again.
+    checked.diags.extend_from_slice(&wrong);
+    Err(wrong)
 }
 
 fn no_destructor(r: &vow_lower::Resource, why: String) -> Diag {
