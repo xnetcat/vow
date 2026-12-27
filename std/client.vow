@@ -696,9 +696,6 @@ proc client.same_place(ref a: Str, ref b: Str) -> Bool {
 // The code of `too many levels of symbolic links`, for redirections without an end.
 fn client.goes_round() -> i64 { 40 }
 
-// The code of `protocol error`, for a redirection to something that is no address, or to several.
-fn client.leads_wrong() -> i64 { 71 }
-
 // The fields of a request without those that are only for the place that it was meant for.
 proc client.for_others(hs: http.Headers) -> http.Headers {
   let hs = content.without(hs, "authorization", http.Headers.nil);
@@ -752,9 +749,7 @@ proc client.begin(
           Str.drop(to);
           http.leave(d);
           http.drop_headers(given);
-          break(
-            client.Begun.error(c, if wrong { client.leads_wrong() } else { client.goes_round() })
-          )
+          break(client.Begun.error(c, if wrong { io.malformed() } else { client.goes_round() }))
         } else if !c.down && http.scheme(url) == 8 && http.scheme(next) == 7 {
           Str.drop(method);
           http.drop_headers(headers);

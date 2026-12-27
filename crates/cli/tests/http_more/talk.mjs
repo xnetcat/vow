@@ -240,7 +240,7 @@ if (parts.includes("client")) {
   same("302 to a path", [r.status ?? r.error, a.last().url, r.url], [200, "/b%5B1%5D%20c/%C3%A9?x", `${A}/b%5B1%5D%20c/%C3%A9?x#a%23b%7C`]);
   // A host has none of them: nobody is asked, and the answer does not pass for a page.
   const had = a.seen.length;
-  for (const to of ["http://a|b/", "//a b/", "http://[::1/", `http://x\\@${A.slice(7)}/`, "http://a:b/"]) check(`302 to ${to}`, /protocol/i.test((r = await ask({ url: `${A}/302?to=${encodeURIComponent(to)}` })).error ?? ""), r);
+  for (const to of ["http://a|b/", "//a b/", "http://[::1/", `http://x\\@${A.slice(7)}/`, "http://a:b/"]) check(`302 to ${to}`, /malformed/.test((r = await ask({ url: `${A}/302?to=${encodeURIComponent(to)}` })).error ?? ""), r);
   same("only the first address was asked", a.seen.length, had + 5);
   // Another scheme is for the program.
   for (const to of ["ftp://x/", "javascript:1", "", "file:///etc/passwd"]) same(`302 to ${to}`, code(await ask({ url: `${A}/302?to=${encodeURIComponent(to)}` })), to === "" ? "too many symbolic links" : 302);
