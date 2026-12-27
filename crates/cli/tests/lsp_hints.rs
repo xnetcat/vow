@@ -211,7 +211,7 @@ fn buttons_for_what_can_run() {
     c.shut_down();
 }
 
-const WITH_FINDINGS: &str = "fn f(n: i64) -> i64 {\n  let unused = n * 3;\n  let other = n * 4;\n  n + 1\n}\n";
+const WITH_FINDINGS: &str = "fn f(n: i64) -> i64 {\n  let unused = n *% 3;\n  let other = n *% 4;\n  n + 1\n}\n";
 
 /// The codes of the diagnostics of `uri` once there are as many as `count`.
 fn told(c: &mut Client, uri: &str, count: usize) -> Vec<String> {
@@ -246,7 +246,7 @@ fn findings_come_after_opening_and_saving() {
         .expect("actions");
     assert_eq!(one.items().len(), 1);
     let fixed = c.edited(one.items()[0].get("edit"));
-    assert_eq!(fixed[&uri], WITH_FINDINGS.replace("  let unused = n * 3;\n", ""));
+    assert_eq!(fixed[&uri], WITH_FINDINGS.replace("  let unused = n *% 3;\n", ""));
     let all = |c: &mut Client, uri: &str| {
         let text = c.texts[uri].0.clone();
         let params =
@@ -288,5 +288,59 @@ fn findings_come_after_opening_and_saving() {
     std::thread::sleep(std::time::Duration::from_millis(1500));
     c.request("textDocument/documentSymbol", &c.about(&uri, "")).expect("symbols");
     assert!(c.diagnostics(&uri).is_empty());
+    c.shut_down();
+}
+
+/// A sum that may not fit can end the program, so no action takes it out. The finding says so.
+#[test]
+fn no_action_takes_out_what_can_end_the_program() {
+    let dir = directory("lint-stops");
+    let mut c = Client::start_with(&dir, "{}", r#"{"lint":true}"#, &[]);
+    let text = "proc work(n: i64) {\n  let unused = n + n;\n  n * 3;\n  n +% 1;\n  print(1);\n}\n\nproc main() { work(2); }\n";
+    let uri = c.open(&dir.join("a.vow"), text);
+    let start = |s: &str| text.find(s).expect("it is there");
+    let mut asked = |at: usize, only: &str| -> String {
+        let params = c.about(&uri, &format!(r#","range":{},"context":{{"diagnostics":[],"only":["{only}"]}}"#, c.range(text, &(at..at))));
+        format!("{:?}", c.request("textDocument/codeAction", &params).expect("actions").items())
+    };
+    let all = asked(0, "source.fixAll");
+    assert_eq!(all.matches("newText").count(), 2, "{all}");
+    let (unused, product, wraps) =
+        (asked(start("unused"), "quickfix"), asked(start("n * 3"), "quickfix"), asked(start("n +%"), "quickfix"));
+    assert!(unused.contains("Write `_`") && !unused.contains("Remove it"), "{unused}");
+    assert!(product == "[]" && wraps.contains("Remove it"), "{product}\n{wraps}");
+    c.shut_down();
+}
+
+/// Long functions with something to look at in each line, and one that takes too much work: the server has bounded memory and goes on.
+#[test]
+fn lint_of_a_long_function_does_not_end_the_server() {
+    let dir = directory("lint-long");
+    let mut c = Client::start_with(&dir, "{}", r#"{"lint":true}"#, &[]);
+    let lines = |n: usize, line: &dyn Fn(usize) -> String| (0..n).map(line).collect::<String>();
+    let ifs = |n| {
+        let all = lines(n, &|i| format!("  let _y{i} = if {i} < x {{ 1 }} else {{ 2 }};\n"));
+        format!("fn f(x: i64) -> i64 {{\n{all}  x\n}}\n")
+    };
+    for (name, text, found) in [
+        ("ones", format!("proc main() {{\n{}}}\n", lines(300, &|_| "  1;\n".into())), true),
+        ("ifs", ifs(800), false),
+        ("many", format!("proc main() {{\n{}}}\n", lines(2000, &|_| "  1;\n".into())), false),
+    ] {
+        let uri = c.open(&dir.join(format!("{name}.vow")), &text);
+        // The answer needs all that lint finds.
+        let params =
+            c.about(&uri, &format!(r#","range":{},"context":{{"diagnostics":[],"only":["source.fixAll"]}}"#, c.range(&text, &(0..0))));
+        let all = c.request("textDocument/codeAction", &params).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(all.items().len(), usize::from(found), "{name}");
+        c.close(&uri);
+    }
+    // Where the system says it, the most memory that it ever had.
+    let status = std::fs::read_to_string(format!("/proc/{}/status", c.id())).unwrap_or_default();
+    if let Some(most) = status.lines().find_map(|l| l.strip_prefix("VmHWM:")) {
+        let most: u64 = most.trim().trim_end_matches("kB").trim().parse().expect("a number");
+        println!("{most} kB at most");
+        assert!(most < 1_000_000, "{most} kB");
+    }
     c.shut_down();
 }

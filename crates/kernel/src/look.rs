@@ -9,22 +9,27 @@
 //! thrown away. Every other check has no watch, and then `infer` and `check` are the rules of
 //! `check.rs` and nothing else.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE};
 use vow_core::rewrite::{Found, Slot};
-use vow_core::{Decl, Mult, Span, Term, TermRef};
+use vow_core::{Decl, Diag, Mult, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R, SHOW_LIMIT, TOO_LARGE};
+use crate::codes::E_AUTO_GOAL;
 use crate::globals::data_decl;
 use crate::passing::Passed;
 use crate::pretty::{mult_prefix, render_in, unique_names, written};
 use crate::proofs::Proof;
 use crate::stack;
 use crate::term_util::{mk, spine, walk};
-use crate::value::{Head, Val, V};
+use crate::value::{Budget, Head, Val, V};
 use crate::Env;
+
+/// The steps that the question may take whether anything runs at a place ([`Env::refusals`]).
+const ASK_LIMIT: u64 = 200_000;
 
 /// A type as it is shown, and the data type it is, if it is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +107,8 @@ pub(crate) struct Watch {
 pub(crate) enum Notes {
     /// The place looked at and what was seen there so far.
     Place { at: Span, seen: Box<RefCell<Option<Seen>>> },
+    /// It is only asked what does not check ([`Env::refusals`]): the steps that the questions took.
+    Refusals(Cell<u64>),
     /// What was proved so far (`proofs.rs`).
     Proofs(RefCell<Vec<Proof>>),
 }
@@ -181,7 +188,28 @@ impl Checker<'_> {
 
     /// Whether a place is watched, in a term of the source: laws are not that.
     pub(crate) fn watched(&self) -> bool {
-        matches!(self.ev.budget.watch.as_deref(), Some(Watch { notes: Notes::Place { .. }, .. })) && self.in_laws == 0
+        matches!(self.ev.budget.watch.as_deref(), Some(Watch { notes: Notes::Place { .. } | Notes::Refusals(_), .. })) && self.in_laws == 0
+    }
+
+    /// Whether anything ever runs here, when that is what `goal` asks ([`Env::refusals`]): `Eq(Bool, true, false)` holds only where nothing does.
+    /// Each question has a few steps of its own. After a row of `let x = if ..`, each of which doubles the cases, an answer can take all the
+    /// steps of the declaration, and then nothing would be known about its other places.
+    pub(crate) fn never_runs(&mut self, ctx: &Ctx, goal: &V, span: Span) -> Option<R<TermRef>> {
+        let is = |v: &V, name: &str| matches!(&**v, Val::Neu(Head::Global(n), args) if args.is_empty() && **n == *name);
+        let Some(Watch { notes: Notes::Refusals(steps), .. }) = self.ev.budget.watch.as_deref() else { return None };
+        if !matches!(&**goal, Val::Eq(_, x, y) if is(x, BOOL_TRUE) && is(y, BOOL_FALSE)) {
+            return None;
+        }
+        let budget = Budget::new(ASK_LIMIT);
+        let mut own = Checker::with_budget(self.ev.g, false, budget.clone());
+        // Nobody reads why it does not hold.
+        own.quiet = true;
+        let proof = own.auto(ctx, goal, None, span);
+        steps.set(steps.get() + budget.used());
+        Some(match proof {
+            Ok(e) if own.diags.is_empty() && !budget.spent() => Ok(e),
+            _ => self.err(E_AUTO_GOAL, span, "something may run here"),
+        })
     }
 
     /// Whether nobody takes notes of what is checked.
@@ -340,6 +368,20 @@ impl Env {
             env.finds = Some(finds.clone());
             let _ = env.check_decl(decl);
             finds.take()
+        })
+    }
+
+    /// Everything that is wrong with `decl`, a declaration that this environment does not have yet, also behind the first thing: a value that
+    /// does not check counts as a hole. An `auto` with the goal `Eq(Bool, true, false)` asks if anything ever runs there, and gets a few
+    /// steps of its own. The environment stays as it is. Also how many steps all that took.
+    pub fn refusals(&self, decl: &Decl) -> (Vec<Diag>, u64) {
+        stack::on_big_stack(|| {
+            let watch = Rc::new(Watch::new(Notes::Refusals(Cell::default())));
+            let mut env = self.clone();
+            env.watch = Some(watch.clone());
+            let wrong = env.check_decl(decl).err().unwrap_or_default();
+            let asked = if let Notes::Refusals(steps) = &watch.notes { steps.get() } else { 0 };
+            (wrong, env.steps() + asked)
         })
     }
 

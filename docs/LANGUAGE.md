@@ -2752,7 +2752,8 @@ If there is none, it says that every wait for a lock, a channel, a cell or a tok
 other in a circle there. It looks at what `main` reaches, and with `--window` at what the window of a page does.
 
 A second list has the places that wait for something outside of the program while the thread may have a lock of `std/order.vow`: a
-connection, bytes from a socket, a file or a terminal. Who is to send them may need that lock.
+connection, a bell or another of the things of `std/watch.vow`, a signal, a file to open (a FIFO waits for its other side), and bytes from a
+socket, a file or a terminal. Who is to send them may need that lock.
 
 The last line says what is not looked at: a loop that asks again and again (`task.stopped`), writing, other processes, C,
 and what is waited for outside without a lock. `--json` adds `waits`, a list of `{"name", "file", "line", "column", "way", "outside"}`.

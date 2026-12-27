@@ -310,11 +310,12 @@ main.vow:10:14: warning[needless-copy]: this copies `s` only to look at it: `s` 
 2 found; `vow lint --fix` takes care of 2
 ```
 
-`vow lint` looks at the files, without files at those of the package here. They have to check. Exit status 1 when something is left.
+`vow lint` looks at the files, without files at those of the package here. They have to check. Exit status 1 when something is left, or when a file was left out because it
+takes too much work.
 
 | Rule | It finds | `--fix` |
 |---|---|---|
-| `unused-import` | an import that nothing in the file needs | removes it |
+| `unused-import` | an import that nothing in the file needs | removes it; in a file without `main` and tests only with `--rule unused-import`, because who imports that file has its imports, too |
 | `unused-variable` | a variable or a parameter that nothing uses | removes the `let`, or writes `_`; a parameter gets a `_` in front, also where a call names it |
 | `unused-declaration` | a declaration that nothing leads to from `main`, tests, benches, exports and what the package has for others | removes it |
 | `ignored-failure` | `e;` where `e` can be a failure, as `?` knows them | |
@@ -344,12 +345,21 @@ A fix is only offered when the program does the same after it. The kernel has ev
 terms, before and after, are brought into one form, without proofs and with every value without an effect written out where it is used, and have to be equal. For
 a copy that goes, the original has to have the same value; for an `if` that goes, the checkers have accepted that its condition is always the same.
 
-When a file that is not looked at imports one that is, what the fix would change for it is reported and stays: declarations that nothing uses, imports, a
-`proc` that could be a `fn`, names of parameters. `vow lint` looks for such files in the package, or without one in the same directory. If they
-cannot be read, or there are more than 5000 entries, it is the same. `--rule` with the name of the rule makes these fixes, too.
+A value can also end the program: a sum, a difference or a product that nothing shows to fit ([LANGUAGE.md](LANGUAGE.md) 5.13), also one in a `fn` that is called or
+passed on. No fix takes such a value out, moves it, or takes out a condition with one. The finding stays, and says so; an unused variable is still replaced by
+`_`. Where the numbers are bounded, as with `where n in 0..100`, the sum cannot end the program, and the fix is there. A loop and a call of a proc always stay.
+That a program needs less memory after a fix, or less of the stack, does not count as a difference.
 
-`--json` prints `{"ok", "diagnostics", "findings": [{"rule", "message", "file", "line", "col", "end_line", "end_col", "notes", "fix"}], "fixed": [{"file", "fixes"}]}`. `fix` is `null` or
+When a file that is not looked at imports one that is, what the fix would change for it is reported and stays: declarations that nothing uses, imports, a
+`proc` that could be a `fn`, names of parameters. `vow lint` looks for such files in the package, or without one in the same directory and those in it. If they
+cannot be read, or there are more than 5000 entries or 32 MiB of text, it is the same. `--rule` with the name of the rule makes these fixes, too. A file somewhere else is not found:
+when there is no package, the file has no `main`, and a fix changed something that such a file can use, a line says that.
+
+`--json` prints `{"ok", "diagnostics", "findings": [{"rule", "message", "file", "line", "col", "end_line", "end_col", "notes", "fix"}], "fixed": [{"file", "fixes"}], "left_out": [..]}`. `fix` is `null` or
 `{"title", "edits": [{"line", "col", "end_line", "end_col", "text"}]}`. When a file does not check, `diagnostics` has the errors as in `vow check --json`.
+
+A file whose trials take more than a fixed amount of work is left out. Nothing is known about it then, so the command fails with status 1 and `"ok": false`: a line on the
+standard error names the file (`left_out` with `--json`), and the last line counts them. An editor gives a quarter of that work, for it asks again after every change. Such a file has long procs with many places to look at.
 
 Trying takes time. On 26 December 2026 it took 0.1 s for the file above, 2 s for `std/html.vow`, then 1365 lines, and 48 s for `std/ui.vow`, then 1219, where one long proc has conditions that `auto` needs seconds
 for (a machine with 8 threads, half of which `vow lint` uses, that had other work to do).

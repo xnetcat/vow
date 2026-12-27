@@ -85,6 +85,8 @@ pub use look::{Look, Shown, Variable};
 pub use passing::{passes_on, Passed};
 pub use pretty::pretty;
 pub use proofs::{Consumed, Proof, Proofs};
+#[doc(hidden)]
+pub use short::FOR_OWNED;
 pub use sought::{Asked, Questions};
 pub use stack::with_big_stack;
 

@@ -26,10 +26,6 @@ const BAD_ANSWER: i64 = 5;
 const ADDRESS_BYTES: i64 = 28;
 const ADDRESS_LENGTH: i64 = 32;
 
-/// The operations that may wait for as long as nobody answers: `vow check --waits` lists them where the thread may have a lock. Writing
-/// waits, too, when a pipe or a connection is full, but it is what every `print_line` does.
-const WAITS: [&str; 5] = ["io.read_once", "io.read_text_once", "net.accept_once", "net.connect_once", "net.receive_from_once"];
-
 /// One operand of an operation, from the builtin's runtime arguments.
 #[derive(Clone, Copy)]
 enum A {
@@ -60,7 +56,23 @@ enum Give {
     Read(usize, usize),
     /// `ok(buffer, r)`, else `error(buffer, code)`.
     With(usize),
+    /// `ok(r)`, else `error(code)`. The operation leaves the string in a state that is not for the program, so it is freed.
+    Frees(usize),
 }
+
+/// Whether an operation may keep its thread. Every row says it, so a new one cannot forget it.
+#[derive(Clone, Copy, PartialEq)]
+enum Keeps {
+    /// It gives an answer at once, or as soon as the disk does.
+    No,
+    /// Until something outside of the program happens, which may be never: `vow check --waits` lists it where the thread may have a lock.
+    Outside,
+    /// It may, but is not listed, and why.
+    Unlisted(#[allow(dead_code)] &'static str),
+}
+
+/// A pipe or a connection can be full. That is what every `print_line` does.
+const WRITES: Keeps = Unlisted("writing");
 
 enum How {
     Op(SysOp, &'static [A], Give),
@@ -104,126 +116,132 @@ pub(crate) struct Builtin {
     /// The parameters of the declaration, and those that exist at run time.
     params: usize,
     runtime: usize,
+    keeps: Keeps,
     how: How,
 }
 
 use Give::*;
 use How::*;
+use Keeps::*;
 use A::*;
 
-const fn op(name: &'static str, params: usize, runtime: usize, op: SysOp, args: &'static [A], give: Give) -> Builtin {
-    Builtin { name, params, runtime, how: Op(op, args, give) }
+const fn op(name: &'static str, params: usize, runtime: usize, keeps: Keeps, op: SysOp, args: &'static [A], give: Give) -> Builtin {
+    Builtin { name, params, runtime, keeps, how: Op(op, args, give) }
 }
 
 const fn secret(name: &'static str, word: u8) -> Builtin {
-    Builtin { name, params: 0, runtime: 0, how: How::Secret(word) }
+    Builtin { name, params: 0, runtime: 0, keeps: No, how: How::Secret(word) }
 }
 
 /// Close-on-exec, for sockets.
 const CLOEXEC: A = K(0o2_000_000);
 
 const BUILTINS: &[Builtin] = &[
-    op("io.standard", 3, 1, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
-    op("io.read_once", 8, 4, SysOp::Read, &[V(0), At(1, 2), V(3)], Read(1, 3)),
-    op("io.write_once", 8, 4, SysOp::Write, &[V(0), At(1, 2), V(3)], Count(3)),
-    op("io.write_text_once", 7, 4, SysOp::Write, &[V(0), At(1, 2), V(3)], Count(3)),
-    Builtin { name: "io.read_text_once", params: 5, runtime: 3, how: ReadText },
-    op("io.close", 1, 1, SysOp::Close, &[V(0)], Done),
-    op("io.flush", 0, 0, SysOp::Write, &[K(1), K(0), K(0)], Done),
-    op("fs.open_once", 7, 3, SysOp::Open, &[Data(0, 0), V(1), V(2)], Handle),
-    op("fs.stat_once", 6, 2, SysOp::Stat, &[Data(0, 0), Data(1, 0)], Filled(1)),
-    op("fs.lstat_once", 6, 2, SysOp::Lstat, &[Data(0, 0), Data(1, 0)], Filled(1)),
-    op("fs.fstat_once", 2, 2, SysOp::Fstat, &[V(0), Data(1, 0)], Filled(1)),
-    op("fs.seek_once", 3, 3, SysOp::Lseek, &[V(0), V(1), V(2)], Value),
-    op("fs.sync_once", 1, 1, SysOp::Fsync, &[V(0)], Done),
-    op("fs.resize_once", 3, 2, SysOp::Truncate, &[V(0), V(1)], Done),
-    op("fs.lock_once", 2, 2, SysOp::Lock, &[V(0), K(SET_LOCK), Data(1, 0)], Done),
-    op("fs.find_lock_once", 2, 2, SysOp::FindLock, &[V(0), K(GET_LOCK), Data(1, 0)], Filled(1)),
-    op("fs.set_mode_once", 2, 2, SysOp::Fchmod, &[V(0), V(1)], Done),
-    op("fs.set_owner_once", 3, 3, SysOp::Fchown, &[V(0), V(1), V(2)], Done),
-    op("fs.attribute_once", 11, 4, SysOp::Getxattr, &[V(0), Data(1, 0), Data(2, 0), V(3)], Read(2, 3)),
-    op("fs.set_attribute_once", 10, 4, SysOp::Setxattr, &[V(0), Data(1, 0), Data(2, 0), V(3), K(0)], Done),
-    op("fs.attributes_once", 6, 3, SysOp::Listxattr, &[V(0), Data(1, 0), V(2)], Read(1, 2)),
-    op("fs.remove_attribute_once", 6, 2, SysOp::Removexattr, &[V(0), Data(1, 0)], Done),
-    op("fs.copy_access_once", 2, 2, SysOp::CopyAccess, &[V(0), V(1)], Done),
-    op("fs.rename_once", 10, 2, SysOp::Rename, &[Data(0, 0), Data(1, 0)], Done),
-    op("fs.mkdir_once", 6, 2, SysOp::Mkdir, &[Data(0, 0), V(1)], Done),
-    op("fs.rmdir_once", 5, 1, SysOp::Rmdir, &[Data(0, 0)], Done),
-    op("fs.unlink_once", 5, 1, SysOp::Unlink, &[Data(0, 0)], Done),
-    op("fs.entries_once", 6, 3, SysOp::Getdents, &[V(0), Data(1, 0), V(2)], Read(1, 2)),
-    op("fs.current_once", 5, 2, SysOp::Getcwd, &[Data(0, 0), V(1)], Read(0, 1)),
-    op("fs.read_link_once", 10, 3, SysOp::Readlink, &[Data(0, 0), Data(1, 0), V(2)], Read(1, 2)),
-    op("time.clock_once", 2, 2, SysOp::ClockGettime, &[V(0), Data(1, 0)], Filled(1)),
-    op("time.wait_once", 1, 1, SysOp::Sleep, &[K(1), K(1), Data(0, 0), K(0)], Done),
-    op("random.fill_once", 7, 3, SysOp::Getrandom, &[At(0, 1), V(2), K(0)], Read(0, 2)),
-    op("net.socket_once", 2, 2, SysOp::Socket, &[V(0), V(1), K(0)], Handle),
-    op("net.bind_once", 6, 3, SysOp::Bind, &[V(0), Data(1, 0), V(2)], Done),
-    op("net.connect_once", 6, 3, SysOp::Connect, &[V(0), Data(1, 0), V(2)], Done),
-    op("net.listen_once", 2, 2, SysOp::Listen, &[V(0), V(1)], Done),
-    op("net.accept_once", 1, 1, SysOp::Accept, &[V(0), K(0), K(0), CLOEXEC], Handle),
-    op("net.shutdown_once", 2, 2, SysOp::Shutdown, &[V(0), V(1)], Done),
-    op("net.option_once", 5, 4, SysOp::Setsockopt, &[V(0), V(1), V(2), Data(3, 0), K(16)], Done),
+    op("io.standard", 3, 1, No, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
+    op("io.read_once", 8, 4, Outside, SysOp::Read, &[V(0), At(1, 2), V(3)], Read(1, 3)),
+    op("io.write_once", 8, 4, WRITES, SysOp::Write, &[V(0), At(1, 2), V(3)], Count(3)),
+    op("io.write_text_once", 7, 4, WRITES, SysOp::Write, &[V(0), At(1, 2), V(3)], Count(3)),
+    Builtin { name: "io.read_text_once", params: 5, runtime: 3, keeps: Outside, how: ReadText },
+    op("io.close", 1, 1, No, SysOp::Close, &[V(0)], Done),
+    op("io.flush", 0, 0, WRITES, SysOp::Write, &[K(1), K(0), K(0)], Done),
+    // The one who opens a FIFO waits for the other side.
+    op("fs.open_once", 7, 3, Outside, SysOp::Open, &[Data(0, 0), V(1), V(2)], Handle),
+    op("fs.stat_once", 6, 2, No, SysOp::Stat, &[Data(0, 0), Data(1, 0)], Filled(1)),
+    op("fs.lstat_once", 6, 2, No, SysOp::Lstat, &[Data(0, 0), Data(1, 0)], Filled(1)),
+    op("fs.fstat_once", 2, 2, No, SysOp::Fstat, &[V(0), Data(1, 0)], Filled(1)),
+    op("fs.seek_once", 3, 3, No, SysOp::Lseek, &[V(0), V(1), V(2)], Value),
+    op("fs.sync_once", 1, 1, No, SysOp::Fsync, &[V(0)], Done),
+    op("fs.resize_once", 3, 2, No, SysOp::Truncate, &[V(0), V(1)], Done),
+    op("fs.lock_once", 2, 2, No, SysOp::Lock, &[V(0), K(SET_LOCK), Data(1, 0)], Done),
+    op("fs.find_lock_once", 2, 2, No, SysOp::FindLock, &[V(0), K(GET_LOCK), Data(1, 0)], Filled(1)),
+    op("fs.set_mode_once", 2, 2, No, SysOp::Fchmod, &[V(0), V(1)], Done),
+    op("fs.set_owner_once", 3, 3, No, SysOp::Fchown, &[V(0), V(1), V(2)], Done),
+    op("fs.attribute_once", 11, 4, No, SysOp::Getxattr, &[V(0), Data(1, 0), Data(2, 0), V(3)], Read(2, 3)),
+    op("fs.set_attribute_once", 10, 4, No, SysOp::Setxattr, &[V(0), Data(1, 0), Data(2, 0), V(3), K(0)], Done),
+    op("fs.attributes_once", 6, 3, No, SysOp::Listxattr, &[V(0), Data(1, 0), V(2)], Read(1, 2)),
+    op("fs.remove_attribute_once", 6, 2, No, SysOp::Removexattr, &[V(0), Data(1, 0)], Done),
+    op("fs.copy_access_once", 2, 2, No, SysOp::CopyAccess, &[V(0), V(1)], Done),
+    op("fs.rename_once", 10, 2, No, SysOp::Rename, &[Data(0, 0), Data(1, 0)], Done),
+    op("fs.mkdir_once", 6, 2, No, SysOp::Mkdir, &[Data(0, 0), V(1)], Done),
+    op("fs.rmdir_once", 5, 1, No, SysOp::Rmdir, &[Data(0, 0)], Done),
+    op("fs.unlink_once", 5, 1, No, SysOp::Unlink, &[Data(0, 0)], Done),
+    op("fs.entries_once", 6, 3, No, SysOp::Getdents, &[V(0), Data(1, 0), V(2)], Read(1, 2)),
+    op("fs.current_once", 5, 2, No, SysOp::Getcwd, &[Data(0, 0), V(1)], Read(0, 1)),
+    op("fs.read_link_once", 10, 3, No, SysOp::Readlink, &[Data(0, 0), Data(1, 0), V(2)], Read(1, 2)),
+    op("time.clock_once", 2, 2, No, SysOp::ClockGettime, &[V(0), Data(1, 0)], Filled(1)),
+    op("time.wait_once", 1, 1, Unlisted("it ends at a time that it is given"), SysOp::Sleep, &[K(1), K(1), Data(0, 0), K(0)], Done),
+    op("random.fill_once", 7, 3, Unlisted("only while the system starts"), SysOp::Getrandom, &[At(0, 1), V(2), K(0)], Read(0, 2)),
+    op("net.socket_once", 2, 2, No, SysOp::Socket, &[V(0), V(1), K(0)], Handle),
+    op("net.bind_once", 6, 3, No, SysOp::Bind, &[V(0), Data(1, 0), V(2)], Done),
+    op("net.connect_once", 6, 3, Outside, SysOp::Connect, &[V(0), Data(1, 0), V(2)], Done),
+    op("net.listen_once", 2, 2, No, SysOp::Listen, &[V(0), V(1)], Done),
+    op("net.accept_once", 1, 1, Outside, SysOp::Accept, &[V(0), K(0), K(0), CLOEXEC], Handle),
+    op("net.shutdown_once", 2, 2, No, SysOp::Shutdown, &[V(0), V(1)], Done),
+    op("net.option_once", 5, 4, No, SysOp::Setsockopt, &[V(0), V(1), V(2), Data(3, 0), K(16)], Done),
     Builtin {
         name: "net.near_once",
         params: 2,
         runtime: 2,
+        keeps: No,
         how: Address(1, SysOp::Getsockname, &[V(0), Data(1, 0), Data(1, ADDRESS_LENGTH)], Filled(1)),
     },
     Builtin {
         name: "net.far_once",
         params: 2,
         runtime: 2,
+        keeps: No,
         how: Address(1, SysOp::Getpeername, &[V(0), Data(1, 0), Data(1, ADDRESS_LENGTH)], Filled(1)),
     },
-    op("net.send_to_once", 12, 6, SysOp::Sendto, &[V(0), At(3, 4), V(5), K(0), Data(1, 0), V(2)], Count(5)),
+    op("net.send_to_once", 12, 6, WRITES, SysOp::Sendto, &[V(0), At(3, 4), V(5), K(0), Data(1, 0), V(2)], Count(5)),
     Builtin {
         name: "net.receive_from_once",
         params: 6,
         runtime: 3,
+        keeps: Outside,
         how: Address(1, SysOp::Recvfrom, &[V(0), Data(1, 40), V(2), K(0), Data(1, 0), Data(1, ADDRESS_LENGTH)], Read(1, 2)),
     },
-    Builtin { name: "text.append", params: 7, runtime: 4, how: Append },
-    Builtin { name: "text.append_bytes", params: 8, runtime: 4, how: Append },
-    Builtin { name: "text.cut", params: 4, runtime: 2, how: Cut },
-    Builtin { name: "text.with_capacity", params: 1, runtime: 1, how: WithCapacity },
-    Builtin { name: "text.push_word", params: 2, runtime: 2, how: PushWord },
-    Builtin { name: "text.word", params: 4, runtime: 2, how: Word },
-    Builtin { name: "text.common", params: 10, runtime: 5, how: Common },
-    op("net.share_once", 1, 1, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
+    Builtin { name: "text.append", params: 7, runtime: 4, keeps: No, how: Append },
+    Builtin { name: "text.append_bytes", params: 8, runtime: 4, keeps: No, how: Append },
+    Builtin { name: "text.cut", params: 4, runtime: 2, keeps: No, how: Cut },
+    Builtin { name: "text.with_capacity", params: 1, runtime: 1, keeps: No, how: WithCapacity },
+    Builtin { name: "text.push_word", params: 2, runtime: 2, keeps: No, how: PushWord },
+    Builtin { name: "text.word", params: 4, runtime: 2, keeps: No, how: Word },
+    Builtin { name: "text.common", params: 10, runtime: 5, keeps: No, how: Common },
+    op("net.share_once", 1, 1, No, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
     secret("table.secret0", 0),
     secret("table.secret1", 1),
     secret("table.secret2", 2),
     secret("table.secret3", 3),
     secret("table.secret4", 4),
-    Builtin { name: "table.word", params: 4, runtime: 2, how: Word },
-    Builtin { name: "table.tail", params: 1, runtime: 1, how: Tail },
-    Builtin { name: "word.load", params: 5, runtime: 2, how: Word },
-    Builtin { name: "word.store", params: 6, runtime: 3, how: SetWord },
-    Builtin { name: "net.number", params: 1, runtime: 1, how: Number },
+    Builtin { name: "table.word", params: 4, runtime: 2, keeps: No, how: Word },
+    Builtin { name: "table.tail", params: 1, runtime: 1, keeps: No, how: Tail },
+    Builtin { name: "word.load", params: 5, runtime: 2, keeps: No, how: Word },
+    Builtin { name: "word.store", params: 6, runtime: 3, keeps: No, how: SetWord },
+    Builtin { name: "net.number", params: 1, runtime: 1, keeps: No, how: Number },
     // How long to wait is in the first sixteen bytes, and the entries are behind it.
-    op("net.watch_once", 5, 2, SysOp::Watch, &[Data(0, 16), V(1), Data(0, 0), K(0), K(0)], Filled(0)),
-    op("hard.processor_once", 0, 0, SysOp::Processor, &[], Value),
-    op("hard.cipher_once", 10, 6, SysOp::Cipher, &[Data(0, 0), V(1), Data(2, 0), At(3, 4), V(5)], Filled(3)),
-    op("hard.multiply_once", 9, 5, SysOp::Multiply, &[Data(0, 0), Data(1, 0), At(2, 3), V(4)], Filled(0)),
-    op("hard.digest_once", 8, 4, SysOp::Digest, &[Data(0, 0), At(1, 2), V(3)], Filled(0)),
-    op("hard.digest_text_once", 7, 4, SysOp::Digest, &[Data(0, 0), At(1, 2), V(3)], Filled(0)),
-    op("task.mask_once", 2, 2, SysOp::Sigmask, &[V(0), Data(1, 0), K(0), K(8)], Done),
-    op("task.signal_once", 1, 1, SysOp::Sigwait, &[Data(0, 0), K(0), K(0), K(8)], Value),
-    op("net.blocking_once", 2, 2, SysOp::Nonblock, &[V(0), K(NONBLOCK), Data(1, 0)], Done),
-    Builtin { name: "process.pipe_once", params: 1, runtime: 1, how: Pair(SysOp::Pipe, &[Data(0, 0), CLOEXEC]) },
-    Builtin { name: "pty.open_once", params: 1, runtime: 1, how: Pair(SysOp::Pty, &[Data(0, 0)]) },
-    op("process.share", 1, 1, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
-    op("process.start_once", 8, 6, SysOp::Spawn, &[Data(0, 0), V(1), V(2), V(3), V(4), V(5)], With(0)),
-    op("process.wait_once", 3, 3, SysOp::Wait, &[V(0), Data(1, 0), V(2), K(0)], With(1)),
-    op("process.signal_once", 2, 2, SysOp::Kill, &[V(0), V(1)], Done),
-    op("process.id_once", 0, 0, SysOp::Getpid, &[], Value),
-    Builtin { name: "process.end", params: 1, runtime: 1, how: End },
-    op("term.screen_once", 3, 3, SysOp::Screen, &[V(0), Data(1, 0), V(2)], Filled(1)),
-    op("term.hold_once", 7, 5, SysOp::Hold, &[V(0), V(1), Data(2, 0), V(3), V(4)], Done),
-    op("term.release_once", 0, 0, SysOp::Release, &[], Done),
+    op("net.watch_once", 5, 2, Outside, SysOp::Watch, &[Data(0, 16), V(1), Data(0, 0), K(0), K(0)], Filled(0)),
+    op("hard.processor_once", 0, 0, No, SysOp::Processor, &[], Value),
+    op("hard.cipher_once", 10, 6, No, SysOp::Cipher, &[Data(0, 0), V(1), Data(2, 0), At(3, 4), V(5)], Filled(3)),
+    op("hard.multiply_once", 9, 5, No, SysOp::Multiply, &[Data(0, 0), Data(1, 0), At(2, 3), V(4)], Filled(0)),
+    op("hard.digest_once", 8, 4, No, SysOp::Digest, &[Data(0, 0), At(1, 2), V(3)], Filled(0)),
+    op("hard.digest_text_once", 7, 4, No, SysOp::Digest, &[Data(0, 0), At(1, 2), V(3)], Filled(0)),
+    op("task.mask_once", 2, 2, No, SysOp::Sigmask, &[V(0), Data(1, 0), K(0), K(8)], Done),
+    op("task.signal_once", 1, 1, Outside, SysOp::Sigwait, &[Data(0, 0), K(0), K(0), K(8)], Value),
+    op("net.blocking_once", 2, 2, No, SysOp::Nonblock, &[V(0), K(NONBLOCK), Data(1, 0)], Done),
+    Builtin { name: "process.pipe_once", params: 1, runtime: 1, keeps: No, how: Pair(SysOp::Pipe, &[Data(0, 0), CLOEXEC]) },
+    Builtin { name: "pty.open_once", params: 1, runtime: 1, keeps: No, how: Pair(SysOp::Pty, &[Data(0, 0)]) },
+    op("process.share", 1, 1, No, SysOp::Dup, &[V(0), K(1030), K(FIRST_HANDLE)], Handle),
+    op("process.start_once", 8, 6, No, SysOp::Spawn, &[Data(0, 0), V(1), V(2), V(3), V(4), V(5)], Frees(0)),
+    op("process.wait_once", 3, 3, Unlisted("other processes"), SysOp::Wait, &[V(0), Data(1, 0), V(2), K(0)], With(1)),
+    op("process.signal_once", 2, 2, No, SysOp::Kill, &[V(0), V(1)], Done),
+    op("process.id_once", 0, 0, No, SysOp::Getpid, &[], Value),
+    Builtin { name: "process.end", params: 1, runtime: 1, keeps: No, how: End },
+    op("term.screen_once", 3, 3, No, SysOp::Screen, &[V(0), Data(1, 0), V(2)], Filled(1)),
+    op("term.hold_once", 7, 5, No, SysOp::Hold, &[V(0), V(1), Data(2, 0), V(3), V(4)], Done),
+    op("term.release_once", 0, 0, No, SysOp::Release, &[], Done),
     // The two pipes that `vow test` gives to a test with parameters.
-    op("gen.requests_once", 0, 0, SysOp::Dup, &[K(3), K(1030), K(FIRST_HANDLE)], Handle),
-    op("gen.replies_once", 0, 0, SysOp::Dup, &[K(4), K(1030), K(FIRST_HANDLE)], Handle),
+    op("gen.requests_once", 0, 0, No, SysOp::Dup, &[K(3), K(1030), K(FIRST_HANDLE)], Handle),
+    op("gen.replies_once", 0, 0, No, SysOp::Dup, &[K(4), K(1030), K(FIRST_HANDLE)], Handle),
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Builtin> {
@@ -302,7 +320,7 @@ impl Lowerer<'_> {
         if args.len() != b.params || runtime != b.runtime {
             return Err(internal(span, b.name, "has no implementation for this signature"));
         }
-        if let (true, Some(f)) = (WAITS.contains(&b.name), self.lowering) {
+        if let (true, Some(f)) = (b.keeps == Outside, self.lowering) {
             self.outside.push((f, cx.span_or(span), b.name.to_string()));
         }
         let args: Vec<(&TermRef, ArgPos)> = args
@@ -362,14 +380,18 @@ impl Lowerer<'_> {
                     l.concurrency.socket |= *op == SysOp::Socket;
                     l.concurrency.opens |= *op == SysOp::Open;
                     let args = args.iter().map(|a| operand(*a, &v)).collect();
-                    let handle = matches!(give, Handle).then(|| l.fns.handle());
-                    let e = perform(cx, *op, args, *give, handle, &out, &v);
+                    let after = match give {
+                        Handle => After::Handle(l.fns.handle()),
+                        Frees(b) => After::Free(call(l.fns.str_drop(), vec![v[*b].clone()])),
+                        _ => After::Nothing,
+                    };
+                    let e = perform(cx, *op, args, *give, after, &out, &v);
                     l.announced(cx, b.name, span, &v, e)
                 }
                 Address(at, op, args, give) => {
                     let room = store(add(v[*at].clone(), int(STR_BYTES + ADDRESS_LENGTH)), int(ADDRESS_BYTES));
                     let args = args.iter().map(|a| operand(*a, &v)).collect();
-                    let rest = perform(cx, *op, args, *give, None, &out, &v);
+                    let rest = perform(cx, *op, args, *give, After::Nothing, &out, &v);
                     cx.seq(room, rest)
                 }
                 ReadText => cx.bind(load(v[1].clone()), |cx, len| {
@@ -401,7 +423,7 @@ impl Lowerer<'_> {
     fn outcome(&self, name: &str, give: Give, want: Rt, span: Span) -> LResult<Outcome> {
         let (ok, error) = match give {
             Done => (0, 1),
-            Value | Handle | Count(_) => (1, 1),
+            Value | Handle | Count(_) | Frees(_) => (1, 1),
             Filled(_) => (1, 2),
             Read(..) | With(_) => (2, 2),
         };
@@ -452,14 +474,23 @@ impl Lowerer<'_> {
     }
 }
 
+/// What is done right after an operation.
+enum After {
+    Nothing,
+    /// This function makes a number of at least 3 of its result.
+    Handle(FuncId),
+    Free(Expr),
+}
+
 /// Performs `op` and gives its result the form the library sees.
-fn perform(cx: &mut Cx, op: SysOp, args: Vec<Expr>, give: Give, handle: Option<FuncId>, out: &Outcome, v: &[Expr]) -> Expr {
+fn perform(cx: &mut Cx, op: SysOp, args: Vec<Expr>, give: Give, after: After, out: &Outcome, v: &[Expr]) -> Expr {
     let result = prim(PrimOp::Sys(op), args);
-    let result = match handle {
-        Some(f) => call(f, vec![result]),
-        None => result,
+    let (result, free) = match after {
+        After::Handle(f) => (call(f, vec![result]), None),
+        After::Free(e) => (result, Some(e)),
+        After::Nothing => (result, None),
     };
-    cx.bind(result, |_, r| {
+    cx.bind(result, |cx, r| {
         let ty = Ty::Data(out.ty);
         let code = sub(int(0), r.clone());
         let buffer = match give {
@@ -469,14 +500,18 @@ fn perform(cx: &mut Cx, op: SysOp, args: Vec<Expr>, give: Give, handle: Option<F
         let with = |value: Option<Expr>| buffer.clone().into_iter().chain(value).collect::<Vec<Expr>>();
         let ok = match give {
             Done | Filled(_) => out.ok(with(None)),
-            Value | Handle => out.ok(vec![r.clone()]),
+            Value | Handle | Frees(_) => out.ok(vec![r.clone()]),
             With(_) => out.ok(with(Some(r.clone()))),
             Count(most) | Read(_, most) => {
                 let bad = out.error(with(Some(int(BAD_ANSWER))));
                 if_(le(r.clone(), v[most].clone()), out.ok(with(Some(r.clone()))), bad, ty)
             }
         };
-        if_(lt(r, int(0)), out.error(with(Some(code))), ok, ty)
+        let given = if_(lt(r, int(0)), out.error(with(Some(code))), ok, ty);
+        match free {
+            Some(e) => cx.seq(e, given),
+            None => given,
+        }
     })
 }
 
