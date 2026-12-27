@@ -1538,7 +1538,7 @@ same holds for a refinement of `i64`, and `p[i]` is `V.at`. A type with another 
 **`by derive`.** `instance std.Ord(D) by derive` compares the constructors in their order and then the fields from the first to the last, each by its own
 `std.Ord`. `instance std.Equal(D) by derive` takes the `D.eq` of `derive (eq)`. The laws are proved from those of the fields. `D` cannot contain itself or have more than 24
 constructors, unless none has a field that is compared, and the squares of the numbers of fields of its constructors are at most 2,500 in sum: 50 fields of one constructor, or 10 of each of 24. An order needs that there is no `D.le` yet (`E1129`).
-A type with `derive (eq)` and a field `Box(P)` for a refinement `P` has a `D.eq` that calls `P.eq`, for which these laws are not proved: write the field as `Box(V)`, or leave `derive (eq)` out and write the instance by hand. An
+A field can be a refinement, also one that the `where` of the constructor names, or a type such as `Box(P)` of one, if `Box` has the instance. An
 instance for a type that has a `D.eq` can also call it, `fn eq(a, b) { D.eq(a, b) }`, and prove the laws by hand; any other function is an error (`E1126`). For an interface of a program `by derive` takes the functions `D.f` that the type has.
 
 ```vow

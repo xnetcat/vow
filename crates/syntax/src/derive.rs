@@ -1235,6 +1235,13 @@ impl<'a> Gen<'a> {
 
     fn eq(&mut self, ctors: &[Ctor]) -> String {
         let out = self.header("eq", &self.first(), "Bool");
+        // As the operator for a refinement compares: a law about it holds for this function too, wherever it stands.
+        if let (true, [c]) = (self.refines, ctors) {
+            let values = ["a", "b"].map(|x| format!("{}.{REFINED_VALUE}", self.var(x)));
+            let names = self.names(c, "a");
+            let same = self.apply(Op::Eq, &c.fields[0], c.fields[0].ty, &names, &values).map(|p| p.text).unwrap_or_default();
+            return out + &format!("  {same}\n}}\n");
+        }
         out + &self.both(ctors, "false", |g, c, names| {
             let last = c.last_self(g.data);
             let mut parts = Vec::new();

@@ -441,6 +441,23 @@ proc main() {
     assert_eq!(runs(text), "true false true false true false true false true true true\n");
 }
 
+/// The `eq` that `derive` writes for a refinement compares as the operator does, so the laws hold for a type around it as well.
+#[test]
+fn the_equality_of_a_type_around_a_refinement() {
+    let text = "type P = i64 where 0 < self derive (eq)
+type Q = P where self < 9 derive (eq)
+type Box(A: Type) { box(x: A) } derive (eq)
+instance std.Equal(Box(A: Type)) where A: std.Equal by derive
+type D { d(b: Box(P), c: Box(Box(Q))), e } derive (eq)
+instance std.Equal(D) by derive
+fn same(p: P, q: P) -> Eq(Bool, P.eq(p, q), p == q) { auto }
+fn eq(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Equal { p == q }
+fn d(n: P, m: Q) -> D { D.d(Box.box(n), Box.box(Box.box(m))) }
+proc main() { print_line($\"{eq(d(1, 2), d(1, 2))} {eq(d(1, 2), d(1, 3))} {d(2, 2) == d(1, 2)} {eq(d(1, 2), D.e)}\"); }
+";
+    assert_eq!(runs(text), "true false false false\n");
+}
+
 const SIZE: &str = "interface Size(T: Own) { fn size(u: Unit) -> i64; }\nfn sized(ghost T: Own, ref x: T) -> i64 where T: Size { Size.size(T, Unit.unit) }\n";
 
 /// Runs `files`, of which the first is the program: what it prints, or its errors.

@@ -237,8 +237,12 @@ pub(super) fn order(shape: &Shape) -> Result<String, String> {
 /// The laws of `std.Equal` for a type whose `D.eq` the word `eq` made; nothing where `auto` has to find them. `exact` is
 /// the lemma `D.eq_true`, if the type has it: equal values are the same one.
 pub(super) fn same(shape: &Shape, exact: Option<&str>) -> Result<Option<String>, String> {
-    if !shape.eq || shape.ctors.is_empty() {
+    if !shape.eq {
         return Ok(None);
+    }
+    if shape.ctors.is_empty() {
+        let none = "{ match a { } }";
+        return Ok(Some(format!("law eq_refl(a) {none}\nlaw eq_sym(a, b, _) {none}\nlaw eq_trans(a, b, c, _, _) {none}")));
     }
     possible(shape, exact.is_some())?;
     let refl = matched(shape, "a", |i| {
