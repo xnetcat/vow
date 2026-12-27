@@ -122,26 +122,50 @@ proc vtoml.at(ref v: toml.Value, ref path: Str, k: i64, quoted: Bool, left: i64)
 
 // ----- Files -----
 
-type vtoml.Read : Own { ok(s: Str, v: toml.Value), failed }
+// `stamp`: that of the file, if it is one that may change.
+type vtoml.Read : Own { ok(s: Str, v: toml.Value, stamp: Str), failed }
 
-proc vtoml.read(ref path: Str) -> vtoml.Read {
-  match (if path == "-" { io.read_stdin() } else { fs.read(path) }) {
+proc vtoml.read_from(ref path: Str, got: io.Text, stamp: Str) -> vtoml.Read {
+  match got {
     error(code) => {
+      Str.drop(stamp);
       let why = posix.error(code);
       vtoml.complain($"{path}: {why}");
       Str.drop(why);
       vtoml.Read.failed
     },
     ok(s) => match toml.parse(s) {
-      ok(v) => vtoml.Read.ok(s, v),
+      ok(v) => vtoml.Read.ok(s, v, stamp),
       error(e) => {
         let why = toml.message(s, e);
         vtoml.complain($"{path}: {why}");
         Str.drop(why);
         Str.drop(s);
+        Str.drop(stamp);
         vtoml.Read.failed
       },
     },
+  }
+}
+
+proc vtoml.read(ref path: Str) -> vtoml.Read {
+  vtoml.read_from(path, if path == "-" { io.read_stdin() } else { fs.read(path) }, "")
+}
+
+// The same. Unless it is only read, `path` has to be a regular file.
+proc vtoml.read_for(ref path: Str, only_read: Bool) -> vtoml.Read {
+  if only_read || path == "-" {
+    vtoml.read(path)
+  } else {
+    match posix.open_regular(path) {
+      error(code) => vtoml.read_from(path, io.Text.error(code), ""),
+      ok(h) => {
+        let stamp = posix.stamp(h);
+        let got = io.read_all(h);
+        io.close(h);
+        vtoml.read_from(path, got, stamp)
+      },
+    }
   }
 }
 
@@ -161,68 +185,67 @@ proc vtoml.print(s: Str) -> i64 {
   }
 }
 
-// Writes the file beside the old one, down to the disk, and gives it the name in one step, if the old one still says `old`.
-proc vtoml.store(ref path: Str, ref old: Str, s: Str) -> i64 {
-  let code = match posix.fresh(path, ".vtoml", true, 438) {
-    error(code) => {
-      Str.drop(s);
-      code
-    },
-    ok(h, temp, to, over) => {
-      let first = posix.code(io.write_all(h, s));
-      Str.drop(s);
-      let last = posix.done_with(h, to, over, -1, true);
-      let changed = match fs.read(to) {
+// Whether the open file does not say `old` any more.
+proc vtoml.is_other(ref h: option.Owned(io.Handle), ref old: Str) -> Bool {
+  match h {
+    none => true,
+    some(h) => match fs.seek(h, 0) {
+      error(_) => true,
+      ok(_) => match io.read_all(h) {
+        error(_) => true,
         ok(now) => {
           let r = now != old;
           Str.drop(now);
           r
         },
-        error(_) => true,
-      };
-      let code = if first != 0 {
-        first
-      } else if last != 0 {
-        last
-      } else if changed {
-        -1
-      } else {
-        posix.code(posix.replace(temp, to, over))
-      };
+      },
+    },
+  }
+}
+
+// Writes the file beside the old one, down to the disk, and gives it the name in one step, if the old one is still that of the stamp and says `old`.
+proc vtoml.store(ref path: Str, ref old: Str, s: Str, ref stamp: Str) -> i64 {
+  let code = match posix.fresh(path, ".vtoml", true, 438, stamp) {
+    error(code) => {
+      Str.drop(s);
+      code
+    },
+    ok(h, file, x) => {
+      let first = posix.code(io.write_all(h, s));
+      Str.drop(s);
+      let first = if first == 0 && vtoml.is_other(file, old) { posix.changed() } else { first };
+      let finished(x, last) = posix.done_with(h, file, x, -1, true);
+      let before = if first != 0 { first } else { last };
+      let code = if before != 0 { before } else { posix.code(posix.replace(x)) };
       if code != 0 {
-        let more = posix.give_up(temp, over && first == 0 && last == 0 && !changed);
+        let more = posix.give_up(x, if before != 0 { posix.changed() } else { code });
         if 0 < Str.len(more) {
           vtoml.complain($"{path}{more}");
         }
         Str.drop(more);
       }
-      Str.drop(temp);
-      Str.drop(to);
+      posix.New.free(x);
       code
     },
   };
   if code == 0 {
     0
   } else {
-    let why = if code < 0 {
-      "it has changed in the meantime, and stays as it is"
-    } else {
-      posix.error(code)
-    };
+    let why = posix.error(code);
     vtoml.complain($"{path}: {why}");
     Str.drop(why);
     1
   }
 }
 
-proc vtoml.finish(ref path: Str, old: Str, s: Str, print: Bool) -> i64 {
+proc vtoml.finish(ref path: Str, old: Str, s: Str, ref stamp: Str, print: Bool) -> i64 {
   let r = if print || path == "-" {
     vtoml.print(s)
   } else if s == old {
     Str.drop(s);
     0
   } else {
-    vtoml.store(path, old, s)
+    vtoml.store(path, old, s, stamp)
   };
   Str.drop(old);
   r
@@ -259,8 +282,9 @@ proc vtoml.get(ref file: Str, ref where: Str, quoted: Bool) -> i64 {
     ok(path) => {
       let r = match vtoml.read(file) {
         failed => 1,
-        ok(s, v) => {
+        ok(s, v, stamp) => {
           Str.drop(s);
+          Str.drop(stamp);
           let r = match vtoml.at(v, path, 0, quoted, 300) {
             ok(s) => vtoml.print(Str.push(s, '\n')),
             missing => {
@@ -324,9 +348,9 @@ proc vtoml.change(ref file: Str, ref where: Str, ref value: Str, print: Bool) ->
   match vtoml.path(where) {
     wrong => vtoml.wrong_use($"'{where}' is no path"),
     ok(path) => {
-      let r = match vtoml.read(file) {
+      let r = match vtoml.read_for(file, print) {
         failed => 1,
-        ok(s, v) => {
+        ok(s, v, stamp) => {
           let made = if value == "" { vtoml.del(s, path) } else { vtoml.set(s, path, value) };
           let r = match made {
             missing => {
@@ -361,7 +385,7 @@ proc vtoml.change(ref file: Str, ref where: Str, ref value: Str, print: Bool) ->
                 },
               };
               if good {
-                vtoml.finish(file, s, t, print)
+                vtoml.finish(file, s, t, stamp, print)
               } else {
                 Str.drop(s);
                 Str.drop(t);
@@ -372,6 +396,7 @@ proc vtoml.change(ref file: Str, ref where: Str, ref value: Str, print: Bool) ->
               }
             },
           };
+          Str.drop(stamp);
           toml.free(v);
           r
         },
@@ -398,9 +423,9 @@ proc vtoml.one_value(ref value: Str) -> Bool {
 
 proc vtoml.format(ref files: vec.Vec(Str), only_say: Bool, print: Bool) -> i64 {
   for i in 1..vec.len(files) with status: i64 = 0 {
-    match vtoml.read(files[i]) {
+    match vtoml.read_for(files[i], only_say || print) {
       failed => 2,
-      ok(s, v) => {
+      ok(s, v, stamp) => {
         let t = vtoml.shape(s);
         let good = match toml.parse(t) {
           error(_) => false,
@@ -422,8 +447,9 @@ proc vtoml.format(ref files: vec.Vec(Str), only_say: Bool, print: Bool) -> i64 {
           Str.drop(t);
           r
         } else {
-          vtoml.finish(files[i], s, t, print)
+          vtoml.finish(files[i], s, t, stamp, print)
         };
+        Str.drop(stamp);
         std.max(status, code)
       },
     }
@@ -434,8 +460,9 @@ proc vtoml.check(ref files: vec.Vec(Str)) -> i64 {
   for i in 1..vec.len(files) with status: i64 = 0 {
     match vtoml.read(files[i]) {
       failed => 1,
-      ok(s, v) => {
+      ok(s, v, stamp) => {
         Str.drop(s);
+        Str.drop(stamp);
         toml.free(v);
         status
       },

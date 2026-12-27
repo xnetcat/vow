@@ -33,6 +33,7 @@ fn posix.error(code: i64) -> Str {
     1000 => "a new file cannot have its owner, access rights and attributes, and it cannot be written over",
     1001 => "a copy of it cannot have its owner, access rights and attributes",
     1002 => "not a regular file",
+    1003 => "changed since it was read; it stays as it is",
     _ => io.message(code),
   }
 }

@@ -12,6 +12,8 @@ mod damage;
 mod install;
 mod rights;
 #[cfg(unix)]
+mod swapped;
+#[cfg(unix)]
 mod vawk;
 #[cfg(unix)]
 mod vbat;
