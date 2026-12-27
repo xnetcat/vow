@@ -7,7 +7,7 @@ import http2 from "node:http2";
 import net from "node:net";
 import readline from "node:readline";
 import { promisify } from "node:util";
-import { memory, spawn } from "../outside/children.mjs";
+import { begin, memory, spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
 const parts = (process.env.PARTS ?? "blocks,server,tls,client,wrong,floods,slow,drips").split(",");
@@ -16,7 +16,6 @@ let checks = 0, wrong = 0;
 const check = (what, yes, saw) => { checks++; if (process.env.LOUD) console.error(what); if (!yes) { wrong++; console.log(`WRONG ${what}: ${JSON.stringify(saw)}`.slice(0, 1200)); } };
 const same = (what, got, want) => check(what, JSON.stringify(got) === JSON.stringify(want), { got, want });
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(s.address().port)));
-const freePort = async () => { const s = net.createServer(); const p = await listen(s); await new Promise((r) => s.close(r)); return p; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bytes = (n) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = (i * 7) % 251; return b; };
 const windows = process.platform === "win32";
@@ -26,10 +25,7 @@ const versions = (two) => ["--http1.1", ...(curlHasTwo ? [two] : [])];
 const sum = (b, x = 0) => { for (const c of b) x = (x * 31 + c + 1) % 1000000007; return x; };
 
 async function serve({ threads = 4, wait = 5000, secure = false, old = false } = {}) {
-  const port = await freePort();
-  const p = spawn(peer, ["serve", port, threads, ...(secure ? [`${dir}/cert.pem`, `${dir}/key.pem`] : [])], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, WAIT: String(wait), ...(old ? { OLD: "1" } : {}) } });
-  const said = [];
-  await new Promise((r) => readline.createInterface({ input: p.stdout }).on("line", (l) => { said.push(l); r(); }));
+  const { p, port, said } = await begin((port) => spawn(peer, ["serve", port, threads, ...(secure ? [`${dir}/cert.pem`, `${dir}/key.pem`] : [])], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, WAIT: String(wait), ...(old ? { OLD: "1" } : {}) } }));
   const over = new Promise((r) => p.on("exit", r));
   return { p, port, said, over };
 }

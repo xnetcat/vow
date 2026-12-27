@@ -404,14 +404,16 @@ fn cpu_time() -> Duration {
     Duration::from_millis(ticks * 10)
 }
 
-/// The least processor time of three runs of `make`, which other work on the machine makes longer.
+/// The processor time of one run of `make`.
+fn time_of(make: impl Fn()) -> Duration {
+    let start = cpu_time();
+    make();
+    cpu_time() - start
+}
+
+/// The least of three runs of `make`, which other work on the machine makes longer.
 fn least_time(make: impl Fn()) -> Duration {
-    let one = || {
-        let start = cpu_time();
-        make();
-        cpu_time() - start
-    };
-    one().min(one()).min(one())
+    time_of(&make).min(time_of(&make)).min(time_of(&make))
 }
 
 #[test]
@@ -420,7 +422,7 @@ fn compile_time_of_a_few_thousand_functions() {
     vow_backend::validate(&p).unwrap();
     let native = |optimize, validate| {
         let options = vow_backend::Options { optimize, bounds_checks: true, validate, ..Default::default() };
-        least_time(|| drop(vow_backend::emit_native(&p, &options, host()).unwrap()))
+        drop(vow_backend::emit_native(&p, &options, host()).unwrap());
     };
     let mut report = Vec::new();
     let mut within = |what: String, took: Duration, limit: Duration| {
@@ -430,11 +432,19 @@ fn compile_time_of_a_few_thousand_functions() {
     for opt in MODES {
         let wasm = least_time(|| drop(emit_wasm_with(&p, opt).unwrap()));
         within(format!("wasm optimize {opt}"), wasm, Duration::from_secs(2));
-        within(format!("native optimize {opt}"), native(opt, false), Duration::from_secs(2));
+        within(format!("native optimize {opt}"), least_time(|| native(opt, false)), Duration::from_secs(2));
     }
-    // Following the code costs a part of what making it does, on every machine. It is about a third here.
-    let made = native(true, false);
-    within("native with the check".into(), native(true, true), made * 7 / 4);
+    // Following the code costs a part of what making it does, on every machine. It is about a third here. The two take turns, and
+    // there are more of them while it looks like too much: a slow stretch of the machine, or a slower core, is in one of the two only.
+    let (mut made, mut checked) = (Duration::MAX, Duration::MAX);
+    for round in 0..12 {
+        made = made.min(time_of(|| native(true, false)));
+        checked = checked.min(time_of(|| native(true, true)));
+        if round >= 2 && checked < made * 7 / 4 {
+            break;
+        }
+    }
+    within("native with the check".into(), checked, made * 7 / 4);
     eprintln!("compile time for {} functions: {}", p.funcs.len(), report.join(", "));
 }
 

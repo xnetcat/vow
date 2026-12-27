@@ -5,7 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import readline from "node:readline";
-import { spawn } from "../outside/children.mjs";
+import { begin, spawn } from "../outside/children.mjs";
 
 const [peer] = process.argv.slice(2);
 const parts = (process.env.PARTS ?? "http,stdio,client").split(",");
@@ -14,15 +14,11 @@ let checks = 0, wrong = 0;
 const check = (what, yes, saw) => { checks++; if (process.env.LOUD) console.error(what); if (!yes) { wrong++; console.log(`WRONG ${what}: ${JSON.stringify(saw)}`); } };
 const same = (what, got, want) => check(what, JSON.stringify(got) === JSON.stringify(want), { got, want });
 
-const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
-const serve = async () => {
-  const port = await freePort();
+const serve = () => begin((port) => {
   const p = spawn(peer, ["serve", String(port)]);
-  const lines = readline.createInterface({ input: p.stdout });
-  await new Promise((r) => lines.once("line", r));
   p.err = ""; p.stderr.on("data", (d) => (p.err += d));
-  return { p, port };
-};
+  return p;
+});
 const meta = (more = {}) => ({ [P + "protocolVersion"]: NOW, [P + "clientCapabilities"]: {}, ...more });
 
 function post(port, body, headers = {}, method = "POST", path = "/mcp", agent = false) {
