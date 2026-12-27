@@ -203,11 +203,28 @@ fn a_command_does_not_look_at_what_its_file_only_points_to() {
     assert_eq!(std::fs::read_to_string(p.path("away/env")).expect("read"), valid);
     // What the user names is read, whatever its name: a file, and what a shell opens.
     p.put("in/notes", MAIN);
-    let script = r#""$0" check notes && "$0" check /dev/stdin < notes && cat notes | "$0" check /dev/stdin"#;
-    let mut c = Command::new("sh");
-    c.args(["-c", script, vow_bin()]).current_dir(p.path("in")).env("VOW_CACHE_DIR", p.path("cache"));
-    let o = run_cmd(&mut c, Duration::from_secs(120));
-    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    let mut ways = vec![
+        ("sh", r#""$0" check notes"#),
+        ("sh", r#""$0" check /dev/stdin < notes"#),
+        ("sh", r#"cat notes | "$0" check /dev/stdin"#),
+        ("sh", r#""$0" check /dev/fd/0 < notes"#),
+        ("sh", r#""$0" check /dev/fd/3 3< notes"#),
+        ("sh", r#"cat notes | "$0" fmt --check /dev/fd/0"#),
+    ];
+    if Path::new("/bin/bash").exists() {
+        ways.push(("/bin/bash", r#""$0" check /dev/fd/3 3<<< "$(cat notes)""#));
+        ways.push(("/bin/bash", r#""$0" check <(cat notes)"#));
+    }
+    // A disk that has the file under this name, too.
+    if p.path("in/NOTES").exists() {
+        ways.push(("sh", r#""$0" check NOTES"#));
+    }
+    for (shell, script) in ways {
+        let mut c = Command::new(shell);
+        c.args(["-c", script, vow_bin()]).current_dir(p.path("in")).env("VOW_CACHE_DIR", p.path("cache"));
+        let o = run_cmd(&mut c, Duration::from_secs(120));
+        assert_eq!(o.status, Some(0), "{script}: {}{}", o.stdout, o.stderr);
+    }
 }
 
 /// A link to a source file elsewhere is read. A command that changes files leaves it as it is, and says where it leads.
@@ -215,7 +232,7 @@ fn a_command_does_not_look_at_what_its_file_only_points_to() {
 fn a_file_outside_of_the_project_is_not_rewritten() {
     const UGLY: &str = "proc   main() { 1; print(2); }\n";
     let p = Project::new("strange-rewrite");
-    for f in ["away/a.vow", "victim/a.vow", "bare/a.vow", "app/real/a.vow", "plain/real.vow"] {
+    for f in ["away/a.vow", "victim/a.vow", "bare/a.vow", "app/real/a.vow", "plain/real.vow", "private/dir/a.vow", "private/beside.vow"] {
         p.put(f, UGLY);
     }
     for f in ["app/vow.pkg", "victim/vow.pkg"] {
@@ -231,6 +248,9 @@ fn a_file_outside_of_the_project_is_not_rewritten() {
     p.link("../bare", "plain/dir");
     p.link("real.vow", "plain/own.vow");
     p.link("app", "to_app");
+    // For the system, `..` behind a link is the directory around what it leads to.
+    p.link("../private/dir", "app/d");
+    p.link("../private/dir", "plain/d");
     let text = |f: &str| std::fs::read_to_string(p.path(f)).expect("read");
     let whole = |f: &str| p.path(f).to_string_lossy().into_owned();
     let elsewhere = [
@@ -245,6 +265,12 @@ fn a_file_outside_of_the_project_is_not_rewritten() {
         ("plain", "dir/a.vow".into(), "bare/a.vow"),
         ("", whole("plain/file.vow"), "away/a.vow"),
         ("", "plain/file.vow".into(), "away/a.vow"),
+        ("app", "d/../beside.vow".into(), "private/beside.vow"),
+        ("app", "./real/../d/../dir/a.vow".into(), "private/dir/a.vow"),
+        ("", "app/d/../beside.vow".into(), "private/beside.vow"),
+        ("", whole("app/d/../beside.vow"), "private/beside.vow"),
+        ("plain", "d/../beside.vow".into(), "private/beside.vow"),
+        ("plain", "d/../../plain/d/../beside.vow".into(), "private/beside.vow"),
     ];
     for command in [&["fmt"][..], &["fmt", "--light"], &["lint", "--fix"]] {
         for (dir, file, leads) in &elsewhere {
@@ -258,6 +284,8 @@ fn a_file_outside_of_the_project_is_not_rewritten() {
             ("app", "own/a.vow".into(), "app/real/a.vow"),
             ("", "to_app/own.vow".into(), "app/real/a.vow"),
             ("plain", "own.vow".into(), "plain/real.vow"),
+            ("app", "own/../own.vow".into(), "app/real/a.vow"),
+            ("app/real", "../../to_app/own/a.vow".into(), "app/real/a.vow"),
             ("app", "../away/a.vow".into(), "away/a.vow"),
             ("app", whole("victim/a.vow"), "victim/a.vow"),
         ];

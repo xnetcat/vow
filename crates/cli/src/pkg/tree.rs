@@ -43,7 +43,9 @@ pub fn folded(path: &str) -> String {
     if path.is_ascii() {
         return path.to_ascii_lowercase();
     }
-    let same = |c: char| if c == 'ı' { vec![c] } else { c.to_uppercase().flat_map(char::to_lowercase).collect() };
+    // `ẞ` is only `ß` in small letters, and `ß` only `SS` in capitals.
+    let small = char::to_lowercase;
+    let same = |c: char| if c == 'ı' { vec![c] } else { small(c).flat_map(char::to_uppercase).flat_map(small).collect() };
     path.chars().flat_map(same).collect()
 }
 
@@ -187,30 +189,34 @@ pub fn remove_read_only(dir: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(dir)
 }
 
-/// Writes `tree` with everything inside of `dir` read-only, but not `dir` itself: `store` renames it.
+/// Why `name` could not be made in an empty directory.
+#[cfg(not(target_arch = "wasm32"))]
+fn taken(name: &str, e: std::io::Error) -> std::io::Error {
+    if e.kind() != std::io::ErrorKind::AlreadyExists {
+        return e;
+    }
+    std::io::Error::other(format!("this disk takes `{name}` for the same name as that of another file or directory of the package"))
+}
+
+/// Writes `tree` with everything inside of `dir` read-only, but not `dir` itself: `store` renames it. Each file and each directory is made
+/// new, so two names that this file system takes for one are an error, whatever its rules for names are.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_tree(tree: &Tree, dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir(dir)?;
-    let mut dirs = Vec::new();
+    let mut dirs = std::collections::BTreeSet::new();
     for (rel, data) in &tree.0 {
-        let path = dir.join(rel);
-        let parent = path.parent().unwrap_or(dir);
-        if !parent.is_dir() {
-            std::fs::create_dir_all(parent)?;
-            let mut d = parent;
-            while d != dir {
-                dirs.push(d.to_path_buf());
-                d = d.parent().unwrap_or(dir);
+        for (end, _) in rel.match_indices('/') {
+            if dirs.insert(&rel[..end]) {
+                std::fs::create_dir(dir.join(&rel[..end])).map_err(|e| taken(&rel[..end], e))?;
             }
         }
-        let mut f = with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o444).open(&path)?;
+        let mut new = std::fs::OpenOptions::new();
+        let mut f = with_mode(new.write(true).create_new(true), 0o444).open(dir.join(rel)).map_err(|e| taken(rel, e))?;
         f.write_all(data)?;
         f.sync_all()?;
     }
-    dirs.sort();
-    dirs.dedup();
     for d in dirs.iter().rev() {
-        set_mode(d, 0o555)?;
+        set_mode(&dir.join(d), 0o555)?;
     }
     Ok(())
 }
@@ -279,6 +285,37 @@ mod tests {
 
     fn tree(files: &[(&str, &str)]) -> Tree {
         Tree(files.iter().map(|(p, d)| (p.to_string(), d.as_bytes().to_vec())).collect())
+    }
+
+    #[test]
+    fn names_that_are_one_elsewhere_are_folded_to_one() {
+        for (a, b) in [("A", "a"), ("ẞ", "ß"), ("ẞ", "SS"), ("ß", "ss"), ("É", "é"), ("Σ", "ς"), ("K", "k")] {
+            assert_eq!(folded(a), folded(b), "{a} {b}");
+        }
+        for (a, b) in [("ı", "i"), ("a", "b"), ("é", "e"), ("a/b", "ab")] {
+            assert_ne!(folded(a), folded(b), "{a} {b}");
+        }
+    }
+
+    /// Names that a file system takes for one are an error when they are written, which says the second of them.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn two_names_that_are_one_here_are_not_stored() {
+        let base = std::env::temp_dir().join(format!("vow-one-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("a")).expect("mkdir");
+        if base.join("A").exists() {
+            let mut pairs = vec![(["A.vow", "a.vow"], "a.vow"), (["D/a.vow", "d/b.vow"], "d")];
+            if cfg!(target_os = "macos") {
+                pairs.extend([(["e\u{301}.vow", "\u{e9}.vow"], "\u{e9}.vow"), (["e\u{301}/a.vow", "\u{e9}/b.vow"], "\u{e9}")]);
+            }
+            for ([one, two], second) in pairs {
+                let said = store(&base.join("cache"), &tree(&[(one, "1"), (two, "2")])).expect_err(two);
+                assert!(said.contains(&format!("takes `{second}` for the same name")), "{said}");
+                assert_eq!(std::fs::read_dir(base.join("cache")).expect("dir").count(), 0, "nothing is left");
+            }
+        }
+        std::fs::remove_dir_all(&base).expect("rm");
     }
 
     /// Moving bytes between a name and its contents, or between two files, changes the hash.

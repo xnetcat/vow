@@ -203,12 +203,24 @@ mod real {
 
     fn read_here(path: &Path) -> Result<Vec<u8>> {
         let whole = canonical(path)?;
-        // What has the name that was asked for is no link. That is seen in the answer, for the disk can say something else when it is asked again.
-        let own = |name| directory_of(path).map(|dir| dir.join(name));
-        if !super::is_source(&whole) && path.file_name().is_some_and(|name| own(name).is_ok_and(|own| own != whole)) {
+        if !super::is_source(&whole) && path.file_name().is_some_and(|name| leads_on(path, name, &whole)) {
             return Err(Error::new(ErrorKind::PermissionDenied, super::NO_SOURCE));
         }
         itself(&whole)
+    }
+
+    /// Whether a link is in the place of the file `path`, which has this `name` and is `whole`.
+    fn leads_on(path: &Path, name: &std::ffi::OsStr, whole: &Path) -> bool {
+        // What has the name that was asked for is no link. That is seen in the answer, for the disk can say something else when it is asked again.
+        let Ok(dir) = directory_of(path) else { return false };
+        if dir.join(name) == *whole {
+            return false;
+        }
+        // The disks of these systems have a file under more names than one: with other capitals, with `é` as one sign or as two, or cut short.
+        let other_name = cfg!(any(windows, target_vendor = "apple"))
+            && whole.parent() == Some(&*dir)
+            && std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_symlink());
+        !other_name
     }
 
     fn directory_of(path: &Path) -> Result<PathBuf> {
@@ -244,13 +256,19 @@ mod real {
     pub fn read_named(path: impl AsRef<Path>) -> Result<Vec<u8>> {
         let path = path.as_ref();
         let stream = |m: std::fs::Metadata| !m.is_file() && !m.is_dir() && !m.is_symlink();
-        let of_system = || directory_of(path).is_ok_and(|d| cfg!(unix) && (d == Path::new("/dev") || d.starts_with("/proc")));
+        let of_system = || directory_of(path).is_ok_and(|dir| is_of_system(&dir));
         if super::only_in().is_some() || !(std::fs::symlink_metadata(path).is_ok_and(stream) || of_system()) {
             return read(path);
         }
         // What a pipe gives, it gives once.
         not_again();
         File::open(path).and_then(bytes)
+    }
+
+    /// Whether `dir`, a path without links, is a directory of the system that has what this process has open. On macOS that is `/dev/fd`: what
+    /// is there looks like the file that is open, and no path leads to it.
+    fn is_of_system(dir: &Path) -> bool {
+        cfg!(unix) && (dir == Path::new("/dev") || dir == Path::new("/dev/fd") || dir.starts_with("/proc"))
     }
 
     fn bytes(file: File) -> Result<Vec<u8>> {
@@ -276,6 +294,40 @@ mod real {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[cfg(unix)]
+        #[test]
+        fn what_a_process_has_open_is_of_the_system() {
+            let of_system = |dir: &str| is_of_system(Path::new(dir));
+            assert!(of_system("/dev") && of_system("/dev/fd") && of_system("/proc/7/fd"));
+            assert!(!of_system("/dev/shm") && !of_system("/dev/fd/3") && !of_system("/home/dev"));
+        }
+
+        /// A file with another name on the disk than the one that was asked for is still the file, and a link is still a link.
+        #[cfg(any(windows, target_vendor = "apple"))]
+        #[test]
+        fn a_name_with_other_capitals_is_no_link() {
+            let dir = std::env::temp_dir().join(format!("vow-capitals-{}", std::process::id()));
+            std::fs::create_dir_all(dir.join("Sub")).expect("mkdir");
+            std::fs::write(dir.join("Sub/plain"), "own").expect("write");
+            // A disk can tell them apart on these systems, too.
+            let one = dir.join("sub/PLAIN").exists();
+            if one {
+                for name in ["Sub/PLAIN", "sub/plain", "SUB/Plain"] {
+                    assert_eq!(read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")), b"own");
+                    assert_eq!(read_named(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")), b"own");
+                }
+            }
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink("plain", dir.join("Sub/link")).expect("link");
+                assert_eq!(read(dir.join("Sub/link")).expect_err("a link").to_string(), crate::disk::NO_SOURCE);
+                if one {
+                    assert_eq!(read_named(dir.join("sub/LINK")).expect_err("a link").to_string(), crate::disk::NO_SOURCE);
+                }
+            }
+            std::fs::remove_dir_all(&dir).expect("rm");
+        }
 
         /// Between the question where a path leads and reading it, somebody puts a link into it.
         #[cfg(unix)]

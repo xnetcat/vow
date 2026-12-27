@@ -45,31 +45,43 @@ pub fn can_replace(path: &Path) -> bool {
 ///
 /// The project is the package of `path`, by the directories in its name. One that is itself in a package, or reached through a link in
 /// one, has to be in all of them. Without a package it is the directory of the file, which is in the working directory when its name says so.
+///
+/// `link/../a.vow` is next to what the link leads to for the system, and next to the link for a reader. The file has to be in the projects of
+/// both.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn to_rewrite(path: &Path) -> std::io::Result<std::path::PathBuf> {
     use crate::disk::canonicalize;
     use std::path::Component;
     let whole = canonicalize(path)?;
     let here = canonicalize(std::env::current_dir()?)?;
-    let mut named = here.clone();
+    let (mut found, mut read) = (here.clone(), here.clone());
     for c in path.components() {
         match c {
             Component::ParentDir => {
-                named = canonicalize(&named)?;
-                named.pop();
+                found = canonicalize(&found)?;
+                found.pop();
+                read.pop();
             }
             Component::CurDir => {}
-            c => named.push(c),
+            c => {
+                found.push(c);
+                read.push(c);
+            }
         }
     }
-    let mut homes: Vec<&Path> = named.ancestors().skip(1).filter(|d| crate::load::is_package(d)).collect();
-    if homes.is_empty() {
-        homes.extend(named.parent());
-        // The directory of the file can be a link, too.
-        homes.extend(named.starts_with(&here).then_some(&*here));
+    let mut homes: Vec<&Path> = Vec::new();
+    for named in [&found, &read] {
+        let before = homes.len();
+        homes.extend(named.ancestors().skip(1).filter(|d| crate::load::is_package(d)));
+        if homes.len() == before {
+            homes.extend(named.parent());
+            // The directory of the file can be a link, too.
+            homes.extend(named.starts_with(&here).then_some(&*here));
+        }
     }
     for home in homes {
-        let home = canonicalize(home)?;
+        // One that is only in the name has no file in it.
+        let home = canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
         if !whole.starts_with(&home) {
             let why = format!("it leads to {}, which is not in {}; name that file to change it", whole.display(), home.display());
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why));

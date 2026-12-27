@@ -415,7 +415,8 @@ mod tests {
         let mut s = Store::default();
         let file = s.put("blob", b"a".to_vec());
         let sub = s.put("tree", entry("100644", "x.vow", &file));
-        let same = [("D", "d"), ("a.vow", "A.vow"), ("\u{212a}.vow", "k.vow"), ("É", "é"), ("Straße", "STRASSE"), ("σ", "ς")];
+        let same =
+            [("D", "d"), ("a.vow", "A.vow"), ("\u{212a}.vow", "k.vow"), ("É", "é"), ("Straße", "STRASSE"), ("Maẞ", "maß"), ("σ", "ς")];
         for (a, b) in same {
             for modes in [["100644", "100644"], ["40000", "40000"], ["40000", "100644"]] {
                 let object = |mode: &str| if mode == "40000" { &sub } else { &file }.clone();

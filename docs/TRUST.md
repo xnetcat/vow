@@ -107,9 +107,12 @@ For all of them a project is only text. They read the file that you name, what i
 
 - **A link in the place of a source file**, also of the one that you name, is followed only to a file whose name ends in `.vow`. That file can be anywhere, since many
   tools lay out sources as links; so its lines can be in a message. A link to any other file, to a pipe or to a device is an error.
-- **A link in the place of a `vow.pkg` or a `vow.lock`** is followed only inside of the directory of its package.
+  When you name a file with a directory in its path, such as `d/env`, that file is read, also when `d` is a link: you asked for it.
+- **A link in the place of a `vow.pkg` or a `vow.lock`** is followed only inside of the directory of its package. But a source that a link leads to
+  belongs to the package in which it is, so the `vow.pkg` there is read, too, and a line of it can be in a message.
 - **`vow fmt` and `vow lint --fix` do not write through a link that leads out of the project**: out of the package that the file is in by its path, and of each package around that one. Without a
-  package it is the directory of the file. Name the file itself to change it.
+  package it is the directory of the file. A path such as `link/../a.vow` has to stay in the project both for the system, which follows the link first, and by its
+  names. Name the file itself to change it.
 - **Without `-o` nothing is written to a place that is a link**: `vow doc`, `vow build` and `vow profile` ask for `-o` then.
 - **`vow mcp` reads nothing outside of its directory**, wherever a link leads.
 
