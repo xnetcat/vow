@@ -23,8 +23,23 @@ proc test.kinds() -> Bool {
     && unicode.is_punctuation(0x2014) && unicode.is_symbol(0x20ac)
 }
 
+// The planes 4 to 13 have no characters. U+40100 was taken for U+E0100, a mark.
+proc test.planes_without_characters() -> Bool {
+  loop (c: i64 = 0x3fffe) -> Bool {
+    if c < 0xe0000 {
+      let none = unicode.category_number(c) == 29 && !unicode.is_word(c) && !unicode.is_mark(c)
+        && !unicode.is_passed(c) && unicode.columns(c) == 1 && unicode.cluster_class(c) == 0
+        && unicode.word_class(c) == 0;
+      if none { continue(c + 1) } else { break(false) }
+    } else {
+      break(unicode.is_mark(0xe0100) && unicode.is_word(0xe01ef) && !unicode.is_word(0xe01f0))
+    }
+  }
+}
+
 proc test.case() -> Bool {
   is(unicode.upper("straße, ŉ ǆ"), "STRASSE, ʼN Ǆ") && is(unicode.lower("ΣΊΣΥΦΟΣ İ"), "σίσυφος i̇")
+    && is(unicode.lower("🅰Σ 🄰Σ 1Σ"), "🅰ς 🄰ς 1σ") && !unicode.is_cased(0x10781)
     && is(unicode.title("ǆ and don't"), "ǅ And Don't") && is(unicode.fold("ẞ"), "ss")
     && unicode.same_ignoring_case("ΜΆΪΟΣ", "μάϊος") && !unicode.same_ignoring_case("a", "b")
     && unicode.next_same('k') == 0x212a && unicode.next_same(0x212a) == 'K'
