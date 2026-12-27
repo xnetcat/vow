@@ -118,7 +118,7 @@ proc sse.go_on(ref s: Str, p: sse.Part, at: i64, seen: i64) -> sse.Step {
           break(sse.Step.some(name, id, data, retry, next))
         }
       } else {
-        let colon = option.or(text.find_byte_in(s, ':', at, end), end);
+        let colon = option.or(text.find_byte_until(s, ':', at, end), end);
         let from = if text.byte_at(s, colon + 1) == ' ' { colon + 2 } else { colon + 1 };
         let value = text.slice(s, from, end);
         if sse.names(s, at, colon, "data") {

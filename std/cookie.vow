@@ -180,7 +180,7 @@ proc cookie.add(r: http.Response, c: cookie.Cookie) -> http.Response {
 proc cookie.find(ref s: Str, ref name: Str) -> option.Owned(Str) {
   loop (at: i64 = 0) -> option.Owned(Str) {
     let end = option.or(text.find_byte(s, ';', at), Str.len(s));
-    let equals = option.or(text.find_byte_in(s, '=', at, end), end);
+    let equals = option.or(text.find_byte_until(s, '=', at, end), end);
     let raw = text.slice(s, at, equals);
     let key = text.trim(raw);
     Str.drop(raw);
@@ -418,7 +418,7 @@ proc cookie.attributes(ref s: Str, at: i64) -> cookie.Said {
       break(r)
     } else {
       let end = option.or(text.find_byte(s, ';', at + 1), Str.len(s));
-      let equals = option.or(text.find_byte_in(s, '=', at + 1, end), end);
+      let equals = option.or(text.find_byte_until(s, '=', at + 1, end), end);
       let raw = text.slice(s, at + 1, equals);
       let key = text.trim(raw);
       Str.drop(raw);
@@ -598,7 +598,7 @@ proc cookie.hear(
 ) -> cookie.Jar {
   let now = time.floor_div(time.now(), 1000000000);
   let end = option.or(text.find_byte(s, ';', 0), Str.len(s));
-  let equals = option.or(text.find_byte_in(s, '=', 0, end), -1);
+  let equals = option.or(text.find_byte_until(s, '=', 0, end), -1);
   let raw = text.slice(s, 0, equals);
   let name = text.trim(raw);
   Str.drop(raw);

@@ -1314,8 +1314,7 @@ proc html.field(ref form: Str, name: Str) -> option.Owned(Str) {
       break(option.Owned.none())
     } else {
       let end = option.or(text.find_byte(form, 38, at), Str.len(form));
-      let equals = option.or(text.find_byte(form, 61, at), end);
-      let equals = if equals < end { equals } else { end };
+      let equals = option.or(text.find_byte_until(form, 61, at, end), end);
       let key = html.form_text(form, at, equals);
       let same = if at < end { text.compare(key, name) == 0 } else { false };
       Str.drop(key);

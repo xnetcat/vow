@@ -832,7 +832,7 @@ proc main() -> i64 {
 | `gzip.zlib(s, level)`, `gzip.unzlib(s, most)` | The zlib format, as in PNG and in HTTP's `deflate`. |
 | `gzip.deflate(s, level)`, `gzip.inflate(s, most)` | The data without a header and a checksum, as in zip files. |
 | `gzip.checked(s, level)` | `gzip.compress` with a proof: `ok(packed)` has `gzip.gives(packed, s)`, that it unpacks to `s`. |
-| `gzip.packing(format, level)`, `gzip.unpacking(format)` | A stream for data that comes in pieces or does not fit into memory. `format` is `gzip.Format.gzip`, `zlib` or `raw`. |
+| `gzip.packing(format, level)`, `gzip.unpacking(format)` | A stream for data that comes in pieces or does not fit into memory. `format` is `gzip.Format.gzip`, `zlib` or `raw`. It refuses a header of more than 100,000 bytes (a name, a comment), which `gzip.decompress` reads. |
 | `gzip.pack_file(from, to, level)`, `gzip.unpack_file(from, to)` | From one open file to another. |
 | `gzip.crc32(s)`, `gzip.adler32(s)` | The checksums, from 0 to 4294967295. More are in `std/checksum.vow` (9). |
 
@@ -2057,6 +2057,9 @@ An `archive.Entry` has the fields `name` (a `Str`, as it stands in the archive),
 | `tar.directory(w, name, mode, modified)`, `tar.link(w, name, target, modified)`, `tar.finish(w)` | Like `file` they need a writer that lacks nothing. `finish` gives the last bytes. |
 | `tar.take(w)` | What was made so far, as `taken(w, piece)`. |
 
+Links, directories, devices and pipes have no data, whatever length their header has. `bad(why)` answers where Python's tarfile, GNU tar and others read different things: a pax
+header that gives one of these a length, a file with data whose name ends with `/`, and two headers in front of one entry that give it two names.
+
 ustar, pax and the headers of GNU for long names are read. Files with holes in GNU's format are refused.
 
 ```vow
@@ -2111,6 +2114,10 @@ proc main() {
 | `zip.directory(w, name, mode, modified)`, `zip.link(w, name, target, modified)` | A name may have 65535 bytes, that of a directory 65534. The types ask for that. |
 | `zip.begin_file(w, name, level, mode, modified)`, `zip.data(f, s)`, `zip.end_file(f)` | A file whose bytes come in pieces. `end_file` gives the writer back. |
 | `zip.take(w)`, `zip.take_file(f)`, `zip.finish(w)` | What was made so far, and the last bytes. |
+
+`zip.open` answers with every entry of the directory, or with `bad(why)`: an archive is refused if its end says another number of entries, if it has two ends or two
+directories, or if its records for large numbers say something else than the others. An archive from before these records may have more than 65535 entries, and its end
+the last 16 bits of their number. `zip.read` and `zip.each` refuse an entry about which the bytes in front of its data say something else than the directory.
 
 Entries are stored or packed with deflate, and may have more than 4 GB. Encrypted entries, other methods, and archives in which entries lie on top of each other are
 refused. More bytes than the directory says never come out of an entry.
@@ -2177,7 +2184,8 @@ Samples of 16 bits become the nearest of 8. Gamma, colour profiles, animation an
 picture of any size: `most` is compared with the claim, and memory is only taken once all rows are there, or for JPEG once the file is long enough for its blocks.
 A GIF file may lay a small picture on a large canvas, so `gif.open` takes four bytes for each pixel of the canvas at once: `most` is the only limit there.
 
-A JPEG file that is cut or damaged is an error, where other programs show half a picture. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the
+A progressive JPEG file brings each bit of a number once, which are at most 882 scans for each component, and each scan goes over the whole picture: 12 kB took
+2.5 s for 1000 by 1000 pixels. A JPEG file that is cut or damaged is an error, where other programs show half a picture. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the
 camera was held (Exif) is not looked at. JPEG has no alpha: `jpeg.write` lays a picture with some upon white.
 GIF files are not written, and WebP is neither read nor written.
 

@@ -25,4 +25,3 @@
 - `page.start` gets what `site.page` wrote for it, or `""`, also when an element or a heading of the page has the id `vow-data`.
 - `html.attr` refuses a name such as `xlink:a:b`, for which a browser throws an error. `std/xml.vow` writes an instruction without the white space at the beginning of its text, which no
   reader gives back.
-- `text.find_byte_in(s, b, from, to)` looks for a byte in a part of a text.

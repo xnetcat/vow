@@ -114,49 +114,72 @@ fn zip.free_entry(x: zip.Entry) -> Unit {
   archive.free(e)
 }
 
-// Where the directory is: `size` bytes at `at` with `count` entries, and all places in it count from `shift` on. `why`: "" or a reason.
-type zip.Place : Own { place(at: i64, size: i64, count: i64, shift: i64, why: Str) }
+// Where the directory is: `size` bytes at `at` with `count` entries, and all places in it count from `shift` on. `large`: whether the record for
+// large numbers says so; the other one has room for the lower 16 bits of `count` only. `why`: "" or a reason.
+type zip.Place : Own { place(at: i64, size: i64, count: i64, shift: i64, large: Bool, why: Str) }
 
-fn zip.no_place(why: Str) -> zip.Place { zip.Place.place(0, 0, 0, 0, why) }
+fn zip.no_place(why: Str) -> zip.Place { zip.Place.place(0, 0, 0, 0, false, why) }
 
-// The last record of the file, which a comment of up to 65535 bytes may follow, in its last bytes `s`; -1 if there is none.
-fn zip.last_record(ref s: Str, i: i64) -> i64 where i <= Str.len(s) decreases i {
+// The last record of the file, which a comment of up to 65535 bytes may follow, in its last bytes `s`; -1 if there is none, and -2 if
+// what looks like another one stands in the comment: other programs would take that one.
+fn zip.last_record(ref s: Str, i: i64, other: Bool) -> i64 where i <= Str.len(s) decreases i {
   if 0 <= i {
-    if text.byte_at(s, i) == 'P' && zip.number(s, i, 4) == 0x06054b50
-      && zip.number(s, i + 20, 2) == Str.len(s) - i - 22 {
-      i
+    let here = text.byte_at(s, i) == 'P' && zip.number(s, i, 4) == 0x06054b50;
+    if here && zip.number(s, i + 20, 2) == Str.len(s) - i - 22 {
+      if other { -2 } else { i }
     } else {
-      if 0 < i { zip.last_record(s, i - 1) } else { -1 }
+      if 0 < i { zip.last_record(s, i - 1, other || here && i <= Str.len(s) - 22) } else { -1 }
     }
   } else {
     -1
   }
 }
 
+// Whether a field of the last record leaves its number to the record for large ones, or says the same.
+fn zip.agrees(field: i64, most: i64, n: i64) -> Bool { field == most || field == n }
+
 // `s`: the last bytes of the file, which begin at `from`.
 fn zip.place(ref s: Str, from: i64) -> zip.Place {
-  let i = zip.last_record(s, Str.len(s));
+  let i = zip.last_record(s, Str.len(s), false);
   let disks = zip.number(s, i + 4, 4);
+  let here = zip.number(s, i + 8, 2);
   let count = zip.number(s, i + 10, 2);
   let size = zip.number(s, i + 12, 4);
   let at = zip.number(s, i + 16, 4);
   // The record for large numbers stands before the one that says where it is.
-  let j = if 20 <= i && zip.number(s, i - 20, 4) == 0x07064b50 { i - 76 } else { -1 };
-  let large = 0 <= j && zip.number(s, j, 4) == 0x06064b50;
-  let count = if large { zip.number(s, j + 32, 8) } else { count };
-  let size = if large { zip.number(s, j + 40, 8) } else { size };
-  let at = if large { zip.number(s, j + 48, 8) } else { at };
+  let large = 20 <= i && zip.number(s, i - 20, 4) == 0x07064b50;
+  let j = i - 76;
+  let count8 = zip.number(s, j + 32, 8);
+  let size8 = zip.number(s, j + 40, 8);
+  let at8 = zip.number(s, j + 48, 8);
+  let good = !large
+    || 0 <= j && zip.number(s, j, 4) == 0x06064b50 && zip.number(s, j + 4, 8) == 44
+      && zip.number(s, i - 12, 8) == at8 +% size8 && zip.agrees(count, 65535, count8)
+      && zip.agrees(size, 0xffffffff, size8) && zip.agrees(at, 0xffffffff, at8);
+  let parts = disks != 0 && disks != 0xffffffff || here != count
+    || large
+      && (
+        zip.number(s, i - 16, 4) != 0 || 1 < zip.number(s, i - 4, 4)
+          || zip.number(s, j + 16, 8) != 0 || zip.number(s, j + 24, 8) != count8
+      );
+  let count = if large { count8 } else { count };
+  let size = if large { size8 } else { size };
+  let at = if large { at8 } else { at };
   let end = from + (if large { j } else { i });
   let shift = end -% size -% at;
-  if i < 0 {
+  if i == -2 {
+    zip.no_place("the zip file has two ends")
+  } else if i < 0 {
     zip.no_place("no zip file, or the end of one is missing")
-  } else if disks != 0 && disks != 0xffffffff {
+  } else if !good {
+    zip.no_place("the end of the zip file says two things about its directory")
+  } else if parts {
     zip.no_place("a zip file in several parts")
   } else if size < 0 || at < 0 || end < size || shift < 0 || count < 0
     || i64.shr_u(size, 5) < count {
     zip.no_place("the directory of the zip file is wrong")
   } else {
-    zip.Place.place(end - size, size, count, shift, "")
+    zip.Place.place(end - size, size, count, shift, large, "")
   }
 }
 
@@ -196,16 +219,59 @@ fn zip.extra(ref s: Str, i: i64, end: i64, x: zip.Extra) -> zip.Extra
   }
 }
 
+// The name in the field 0x7075 of the extra fields `s[i .. end]`, which programs write that have no other way to say it in UTF-8, or "". It
+// counts for the `n` bytes from `at` on, the name in front of the fields, whose checksum it has.
+fn zip.path_field(ref s: Str, i: i64, end: i64, at: i64, n: i64) -> Str
+  where 0 <= i decreases end - i {
+  if end <= Str.len(s) && i + 4 < end && i < end {
+    let k = i64.and(zip.number(s, i + 2, 2), 65535);
+    let j = i + 4;
+    if end - j < k {
+      ""
+    } else if zip.number(s, i, 2) == 0x7075 && 5 < k && text.byte_at(s, j) == 1
+      && zip.number(s, j + 1, 4) == checksum.crc32_more(0, s, at, at + n) {
+      text.slice(s, j + 5, j + k)
+    } else {
+      zip.path_field(s, j + k, end, at, n)
+    }
+  } else {
+    ""
+  }
+}
+
+// The name of `n` bytes from `i` on, behind which are `nx` bytes of extra fields, as other programs have it; "" if there are two of them.
+fn zip.full_name(ref s: Str, i: i64, n: i64, nx: i64, flags: i64) -> Str {
+  let name = zip.name(s, i, n, flags);
+  if nx < 10 {
+    name
+  } else {
+    let path = zip.path_field(s, if 0 <= i + n { i + n } else { 0 }, i + n + nx, i, n);
+    if Str.len(path) == 0 {
+      let _ = Str.drop(path);
+      name
+    } else {
+      let one = i64.and(flags, 2048) == 0 || Str.eq(path, name);
+      let _ = Str.drop(name);
+      if one {
+        path
+      } else {
+        let _ = Str.drop(path);
+        ""
+      }
+    }
+  }
+}
+
 type zip.Entries : Own { entries(v: vec.Vec(zip.Entry), why: Str) }
 
-// The entries in the directory `s` from `i` on. `limit`: where the directory begins in the file, before which all data has to end.
+// The entries in the directory `s` from `i` on, which has to end with one. Nothing here asks how many there should be. `limit`: where the directory begins in the file, before which all data has to end.
 // `free`: how many bytes there are for the data of the entries that follow; if they need more, some lie on top of each other, which is how
 // small files are made that unpack to very large ones.
 fn zip.entries(
-  ref s: Str, i: i64, count: i64, shift: i64, limit: i64, free: i64, v: vec.Vec(zip.Entry)
+  ref s: Str, i: i64, shift: i64, limit: i64, free: i64, v: vec.Vec(zip.Entry)
 ) -> zip.Entries
-  where 0 <= i decreases count {
-  if count <= 0 {
+  where 0 <= i decreases Str.len(s) - i {
+  if i == Str.len(s) {
     zip.Entries.entries(v, "")
   } else if Str.len(s) - 46 < i || 0x1000000000000000 < i || zip.number(s, i, 4) != 0x02014b50 {
     zip.Entries.entries(v, "the directory of the zip file is wrong")
@@ -221,7 +287,8 @@ fn zip.entries(
         zip.seconds(zip.number(s, i + 14, 2), zip.number(s, i + 12, 2))
       ),
     );
-    let name = zip.name(s, i + 46, n, flags);
+    let name = zip.full_name(s, i + 46, n, nx, flags);
+    let named = n == 0 || 0 < Str.len(name);
     // The higher half has what Unix says of a file, if the entry was made there or on a Mac.
     let system = text.byte_at(s, i + 5);
     let mode = if system == 3 || system == 19 { zip.number(s, i + 40, 2) } else { 0 };
@@ -250,12 +317,16 @@ fn zip.entries(
         zip.number(s, i + 16, 4), packed, place
       ),
     );
-    if !good {
+    if !named {
+      zip.Entries.entries(v, "an entry of the zip file has two names")
+    } else if !good {
       zip.Entries.entries(v, "the directory of the zip file is wrong")
     } else if free < need {
       zip.Entries.entries(v, "entries of the zip file lie on top of each other")
+    } else if Str.len(s) - i - 46 < n + nx + nc {
+      zip.Entries.entries(v, "the directory of the zip file is wrong")
     } else {
-      zip.entries(s, i + 46 + n + nx + nc, count - 1, shift, limit, free - need, v)
+      zip.entries(s, i + 46 + n + nx + nc, shift, limit, free - need, v)
     }
   }
 }
@@ -319,6 +390,23 @@ proc zip.close(a: zip.Archive) {
   zip.close_source(from);
 }
 
+// Whether there is a directory where the end says one is, though that one has to be `shift` bytes further on because something stands in
+// front of the archive. Some programs read the one and some the other.
+proc zip.is_directory(ref x: zip.Source, at: i64, shift: i64) -> Bool {
+  if shift == 0 {
+    false
+  } else {
+    match zip.bytes(x, at, 4) {
+      error(_) => false,
+      ok(s) => {
+        let r = zip.number(s, 0, 4) == 0x02014b50;
+        Str.drop(s);
+        r
+      },
+    }
+  }
+}
+
 proc zip.open_source(x: zip.Source) -> zip.Opened {
   match zip.source_size(x) {
     error(code) => {
@@ -333,11 +421,15 @@ proc zip.open_source(x: zip.Source) -> zip.Opened {
           zip.Opened.error(code)
         },
         ok(tail) => {
-          let place(at, n, count, shift, why) = zip.place(tail, from);
+          let place(at, n, count, shift, large, why) = zip.place(tail, from);
           Str.drop(tail);
           if 0 < Str.len(why) {
             zip.close_source(x);
             zip.Opened.bad(why)
+          } else if zip.is_directory(x, at - shift, shift) {
+            Str.drop(why);
+            zip.close_source(x);
+            zip.Opened.bad("the zip file has two directories")
           } else {
             Str.drop(why);
             match zip.bytes(x, at, n) {
@@ -346,8 +438,17 @@ proc zip.open_source(x: zip.Source) -> zip.Opened {
                 zip.Opened.error(code)
               },
               ok(s) => {
-                let entries(v, why) = zip.entries(s, 0, count, shift, at, at, vec.new(zip.Entry));
+                let entries(v, why) = zip.entries(s, 0, shift, at, at, vec.new(zip.Entry));
+                let whole = Str.len(s) == n;
                 Str.drop(s);
+                let found = vec.len(v);
+                let same = found == count || !large && i64.and(found, 65535) == count;
+                let why = if Str.len(why) == 0 && !(whole && same) {
+                  Str.drop(why);
+                  "the zip file has another number of entries than it says"
+                } else {
+                  why
+                };
                 if 0 < Str.len(why) {
                   vec.free_all(v, zip.free_entry);
                   zip.close_source(x);
@@ -392,27 +493,53 @@ fn zip.find(ref a: zip.Archive, ref name: Str) -> option.Option(i64) {
 // Where the data of an entry begins, or a reason.
 type zip.Data : Own { ok(at: i64), bad(why: Str), error(code: i64) }
 
+// Whether what stands in front of the data, `s`, says the same of it as the directory. Its extra fields are `s[i .. end]`. Programs that read
+// from the front believe this and not the directory. The numbers may stand behind the data instead, if bit 3 of the flags says so.
+fn zip.same(ref s: Str, i: i64, end: i64, ref x: zip.Entry) -> Bool where 0 <= i {
+  let flags = zip.number(s, 6, 2);
+  let extra(size, packed, _, _) = zip.extra(
+    s, i, end, zip.Extra.extra(zip.number(s, 22, 4), zip.number(s, 18, 4), 0, 0)
+  );
+  i64.and(i64.xor(flags, x.flags), 1) == 0 && zip.number(s, 8, 2) == x.method
+    && (
+      i64.and(flags, 8) != 0
+        || zip.number(s, 14, 4) == x.crc && size == x.e.size && packed == x.packed
+    )
+}
+
 proc zip.data_of(ref a: zip.Archive, ref x: zip.Entry) -> zip.Data {
-  let n = Str.len(x.e.name);
-  match zip.bytes(a.from, x.at, 30 + 4 * n) {
-    error(code) => zip.Data.error(code),
-    ok(s) => {
-      let k = zip.number(s, 26, 2);
-      let name = zip.name(s, 30, k, x.flags);
-      let at = x.at + 30 + k + zip.number(s, 28, 2);
-      let same = zip.number(s, 0, 4) == 0x04034b50 && Str.eq(name, x.e.name);
-      Str.drop(name);
-      Str.drop(s);
-      if !same || a.end - at < x.packed {
-        zip.Data.bad("an entry is not what the directory says")
-      } else if i64.and(x.flags, 1) != 0 {
-        zip.Data.bad("it is encrypted")
-      } else if x.method != 0 && x.method != 8 {
-        zip.Data.bad("it is packed with a method that is not known here")
-      } else {
-        zip.Data.ok(at)
-      }
-    },
+  // `most`: how many bytes are read; the name and the extra fields seldom have more than the first number.
+  loop (most: i64 = 1024) -> zip.Data {
+    match zip.bytes(a.from, x.at, most) {
+      error(code) => break(zip.Data.error(code)),
+      ok(s) => {
+        let k = zip.number(s, 26, 2);
+        let nx = zip.number(s, 28, 2);
+        if most < 30 + k + nx {
+          Str.drop(s);
+          continue(30 + k + nx)
+        } else {
+          let name = zip.full_name(s, 30, k, nx, x.flags);
+          let i = 30 + k;
+          let same = zip.number(s, 0, 4) == 0x04034b50 && Str.eq(name, x.e.name) && 0 <= i
+            && zip.same(s, i, i + nx, x);
+          let at = x.at + i + nx;
+          Str.drop(name);
+          Str.drop(s);
+          break(
+            if !same || a.end - at < x.packed {
+              zip.Data.bad("an entry is not what the directory says")
+            } else if i64.and(x.flags, 1) != 0 {
+              zip.Data.bad("it is encrypted")
+            } else if x.method != 0 && x.method != 8 {
+              zip.Data.bad("it is packed with a method that is not known here")
+            } else {
+              zip.Data.ok(at)
+            }
+          )
+        }
+      },
+    }
   }
 }
 

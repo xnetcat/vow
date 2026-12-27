@@ -1,0 +1,99 @@
+// Searches in one part of a text. What a stranger sends may have a million parts without the byte that is looked for: a search that goes on
+// to the end of the text for each of them would need minutes, here and in `std/tar.vow` (`tar.vow`).
+import "std/content.vow";
+import "std/cookie.vow";
+import "std/html.vow";
+import "std/jsonrpc.vow";
+import "std/sse.vow";
+import "std/text.vow";
+
+proc repeated(ref piece: Str, n: i64) -> Str {
+  for i in 0..n with out: Str = "" { Str.concat(out, piece) }
+}
+
+// The same as a search byte by byte, at all places and with ends that are none.
+proc test.a_byte_up_to_an_end() -> Bool {
+  let s = "a:bcdefgh:ijklmnopqrstu:v";
+  let n = Str.len(s);
+  let r = for i in 0..41 * 41 with good: Bool = true {
+    let from = i64.div(i, 41) - 4;
+    let to = i64.rem(i, 41) - 4;
+    let want = loop (k: i64 = std.max(from, 0)) -> i64 {
+      if k < to && k < n {
+        if text.byte_at(s, k) == ':' { break(k) } else { continue(k + 1) }
+      } else {
+        break(-1)
+      }
+    };
+    good && option.or(text.find_byte_until(s, ':', from, to), -1) == want
+  };
+  Str.drop(s);
+  r
+}
+
+proc test.no_end_that_is_there() -> Bool {
+  let low = text.find_byte_until("a:b", ':', -9223372036854775808, -9223372036854775808);
+  let high = text.find_byte_until("a:b", ':', 9223372036854775807, 9223372036854775807);
+  let all = text.find_byte_until("a:b", ':', -9223372036854775808, 9223372036854775807);
+  option.or(low, -1) == -1 && option.or(high, -1) == -1 && option.or(all, -1) == 1
+}
+
+fn is_none(x: option.Owned(Str)) -> Bool {
+  match x {
+    none => true,
+    some(s) => {
+      let _ = Str.drop(s);
+      false
+    },
+  }
+}
+
+proc test.a_form() -> Bool {
+  let s = repeated("a&", 1000000);
+  let r = is_none(html.field(s, "b"));
+  Str.drop(s);
+  r
+}
+
+proc test.cookies() -> Bool {
+  let s = repeated("a;", 1000000);
+  let r = is_none(cookie.find(s, "b"));
+  let said(domain, path, secure, _, _, _) = cookie.attributes(s, 0);
+  let none = Str.len(domain) == 0 && Str.len(path) == 0 && !secure;
+  Str.drop(domain);
+  Str.drop(path);
+  Str.drop(s);
+  r && none
+}
+
+proc test.what_is_wanted() -> Bool {
+  let s = repeated("a,", 1000000);
+  let r = content.wanted(s, "b", 7);
+  Str.drop(s);
+  r == 7
+}
+
+proc test.events() -> Bool {
+  let s = repeated("a\n", 1000000);
+  let r = match sse.next(s, 0) {
+    none => true,
+    some(name, id, data, _, _) => {
+      Str.drop(name);
+      Str.drop(id);
+      Str.drop(data);
+      false
+    },
+  };
+  Str.drop(s);
+  r
+}
+
+proc test.fields_of_a_message() -> Bool {
+  let s = Str.concat(repeated("a\r\n", 1000000), "\r\n{}");
+  let r = match jsonrpc.unframe(s, 0, 100) {
+    bad => true,
+    _ => false,
+  };
+  Str.drop(s);
+  r
+}

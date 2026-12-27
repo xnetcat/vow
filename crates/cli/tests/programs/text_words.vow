@@ -103,13 +103,13 @@ proc place_of(ref s: Str, ref what: Str, i: i64) -> i64 {
   }
 }
 
-// How often `text.find_byte_in` says something else, up to every place, when the byte `b` stands next at `is`.
+// How often `text.find_byte_until` says something else, up to every place, when the byte `b` stands next at `is`.
 proc check_in(ref s: Str, b: i64, i: i64, is: i64) -> i64 {
   loop (to: i64 = -1, wrong: i64 = 0) -> i64 {
     if to <= Str.len(s) + 9 {
       let want = if is < to { is } else { -1 };
-      let got = option.or(i64, text.find_byte_in(s, b, i, to), -1);
-      let low = if i == 0 { option.or(i64, text.find_byte_in(s, b, -5, to), -1) } else { want };
+      let got = option.or(i64, text.find_byte_until(s, b, i, to), -1);
+      let low = if i == 0 { option.or(i64, text.find_byte_until(s, b, -5, to), -1) } else { want };
       continue(to + 1, if got == want && low == want { wrong } else { wrong + 1 })
     } else {
       break(wrong)
