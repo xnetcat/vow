@@ -82,6 +82,8 @@ pub use look::{Look, Shown, Variable};
 pub use passing::{passes_on, Passed};
 pub use pretty::pretty;
 pub use proofs::{Consumed, Proof, Proofs};
+#[doc(hidden)]
+pub use short::FOR_OWNED;
 pub use stack::with_big_stack;
 
 /// The checked declarations so far. A clone shares the terms, so it costs one table.
