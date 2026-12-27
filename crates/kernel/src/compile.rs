@@ -5,9 +5,12 @@
 //! passed in the same way. That no other lemma replaces `f`, and that `g` does not need `f`, is a question about
 //! the whole program, which `vow_lower` answers.
 
-use vow_core::{Decl, Diag, FnDecl, FnKind};
+use std::rc::Rc;
+
+use vow_core::{Decl, Diag, FnDecl, FnKind, Name, Term, TermRef};
 
 use crate::codes::E_COMPILE;
+use crate::pretty::{render, unrefined};
 use crate::{Budget, Checker, Ctx, Env};
 
 impl Env {
@@ -19,6 +22,15 @@ impl Env {
         let at = f.ret.span().to(f.ret.span());
         let refuse = |message: String, note: &str| Err(vec![Diag::new(E_COMPILE, at, message).note(note)]);
         let Some((from, to)) = f.replaces() else {
+            if let Some((from, to, ty)) = self.refined_results(f) {
+                let message =
+                    format!("`{}` says `compile`, and its statement is about the values inside of the results of type `{ty}`", f.name);
+                let call = |g: &str| format!("{g}({})", f.params.iter().map(|p| &*p.name).collect::<Vec<_>>().join(", "));
+                return refuse(
+                    message,
+                    &format!("the type in `Eq` has to be that of the results: `Eq({ty}, {}, {})`", call(&from), call(&to)),
+                );
+            }
             let message = format!("`{}` says `compile`, but its statement does not say which function to call for which other", f.name);
             return refuse(message, "expected `Eq(T, f(a, b), g(a, b))`, where `a, b` are all parameters of the lemma in their order");
         };
@@ -44,5 +56,25 @@ impl Env {
             return refuse(message, "both need the same parameters, with `ghost` and `ref` at the same places, and the same result");
         }
         Ok(())
+    }
+
+    /// `f`, `g` and the type `S` of their results if the statement is `Eq(T, f(x), g(x))` where `S` is a refinement of `T`.
+    fn refined_results(&self, f: &FnDecl) -> Option<(Name, Name, String)> {
+        let Term::Eq { ty, lhs, rhs, span } = &*f.ret else { return None };
+        let whole = |t: &TermRef| {
+            let mut t: &Term = unrefined(t)?;
+            while let Some(next) = unrefined(t) {
+                t = next;
+            }
+            Some(Rc::new(t.clone()))
+        };
+        let ret = Rc::new(Term::Eq { ty: ty.clone(), lhs: whole(lhs)?, rhs: whole(rhs)?, span: *span });
+        let (from, to) = FnDecl { ret, ..f.clone() }.replaces()?;
+        let result = |name: &str| match self.decl(name) {
+            Some(Decl::Fn(d)) => Some(render(&d.ret, &f.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>())),
+            _ => None,
+        };
+        let ty = result(&from)?;
+        (result(&to)? == ty).then_some((from, to, ty))
     }
 }

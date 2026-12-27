@@ -1577,17 +1577,24 @@ proc main() { print_line(sum(10_000_000)); }
 
 Without `compile` this program would need a place on the stack for each of the ten million calls. With it `main` calls `sum.fast`.
 
-- The statement has to be `Eq(T, f(a, b), g(a, b))`, where `a, b` are all parameters of the lemma in their order, without conditions. `f` and `g`
-  are `fn`s with a body and have the same type, with `ghost` and `ref` at the same places. Anything else is `E2720`.
+- The statement has to be `Eq(T, f(a, b), g(a, b))`, where `a, b` are all parameters of the lemma in their order. The lemma has no `where`: it has to hold for
+  every call of `f`. `f` and `g` are `fn`s with a body and have the same type, with `ghost` and `ref` at the same places. A condition that `f` has as a `ghost` parameter
+  is one of `g` and of the lemma, too. `T` is the type of the results as it is declared, also if it is a refinement. Anything else is `E2720`.
 - The lemma is checked like every other. A proof that is missing or wrong is the error that it always is, and then there is no program.
 - Proofs, types and `ghost` values keep seeing `f`. Nothing gets easier or harder to prove by it.
-- It holds for the whole program, in every file, also where `f` is given to a function or is an `export`. The lemma can stand in any file that the program
-  imports.
+- It holds for the whole program, in every file, also where `f` is given to a function or is an `export`. The lemma can stand in any file of the
+  package that declares `f`, and holds in a program that imports that file.
+- Nobody replaces a function of somebody else: `f` has to be declared in the same package as the lemma. The library is a package of its own, and the files of a
+  program without a `vow.pkg` belong together. Anything else is `E3071`. Who wants a faster function than one of the library calls their own.
 - One `f` can have one such lemma. A second one is `E3070`. If `g` has one, too, the last function in the row is called.
 - `g` must not call `f` while it runs, itself or through others: that call would be one of `g` again. This is `E3070`. The types, proofs and `ghost` values of
   `g`, such as the invariant of a loop, may name `f`.
-- For a proof `+` is the sum that wraps around (5.13). So `g` has to give the same number also where a sum does not fit, and a program stops where a sum of `g`
-  does not fit, not where one of `f` would. A formula such as `n * (n + 1) / 2` is not equal to `sum(n)` for a large `n`, and the compiler says so.
+- If no sum of `f` can end the program, then none of `g` may, or it is `E3072`: write `+%` in `g`, or prove that its sums fit. A sum, difference or product can end the
+  program if it has a test when it runs (5.13), in the function or in one that it calls. Both functions are taken as they are written, also if a function that they call is
+  replaced. What a function does that is given to them as an argument does not count. An instance
+  that they hand on to a generic function counts with all of its functions.
+- For a proof `+` is the sum that wraps around (5.13). So `g` has to give the same number also where a sum does not fit. If sums of both can end the program, it stops
+  where a sum of `g` does not fit, not where one of `f` would. A formula such as `n * (n + 1) / 2` is not equal to `sum(n)` for a large `n`, and the compiler says so.
 
 ## 6. Terms and typing
 
@@ -3301,6 +3308,8 @@ code is missing here):
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |
 | `E3070` | Two `compile fn`s for one function, or one whose second function needs the first while it runs (5.15) |
+| `E3071` | A `compile fn` that replaces a function of another package or of the library (5.15) |
+| `E3072` | A `compile fn` whose second function has a sum that can end the program, where the first has none (5.15) |
 | `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |

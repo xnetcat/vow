@@ -4,7 +4,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 11,860 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 11,889 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,500 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
 | `crates/recheck`, the second checker | 9,265 lines | written separately; it checks every declaration that the first one accepts |
@@ -39,7 +39,8 @@ Also trusted:
   numbers below a power of two (`range/room.rs`). A mistake there gives a wrong number, or an index that was proved for another one. `crates/backend/tests/room.rs` compares
   such loops with the interpreter, with numbers that start at the edge.
 - Which function runs instead of which, after `compile fn` ([Language](LANGUAGE.md#515-a-function-that-runs-as-another)): both checkers accept the proof and compare
-  the types, and the lowering reads the two names from the statement that they checked.
+  the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so
+  no checker says whether `g` can end a program where `f` does not. The lowering does (`E3072`), and it lets nobody replace a function of another package (`E3071`).
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,700 lines that do there what the kernel does on Linux.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the

@@ -182,6 +182,225 @@ fn owt(a: i64, b: i64) -> i64 {{ b + a }}\n{text}\nproc main() {{ print_line(f(1
     }
 }
 
+/// The type in the statement is that of the numbers in the results.
+#[test]
+fn results_with_a_condition() {
+    let text = "type S = i64 where self in 0..=9\nfn a(n: i64) -> S { 3 }\nfn b(n: i64) -> S { 1 + 2 }
+compile fn t(n: i64) -> Eq(TYPE, a(n), b(n)) { auto }\nproc main() { print_line(a(1)); }";
+    prints(&text.replace("TYPE", "S"), "3\n");
+    let out = run(&text.replace("TYPE", "i64"), &[]);
+    let says = "the type in `Eq` has to be that of the results: `Eq(S, a(n), b(n))`";
+    assert!(out.stderr.contains("error[E2720]") && out.stderr.contains(says), "{}", out.stderr);
+    // Here another type in the statement would not help.
+    let out = run(&text.replace("TYPE", "i64").replace("fn b(n: i64) -> S", "fn b(n: i64) -> i64"), &[]);
+    assert!(out.stderr.contains("error[E2720]") && !out.stderr.contains(says), "{}", out.stderr);
+}
+
+/// A condition can be a `ghost` parameter of all three.
+#[test]
+fn a_condition_as_a_parameter() {
+    let text = "
+fn f(n: i64, ghost h: 0 <= n) -> i64 { if n < 0 { 7 } else { n } }
+fn g(n: i64, ghost h: 0 <= n) -> i64 { n }
+compile fn g_is(n: i64, ghost h: 0 <= n) -> Eq(i64, f(n, h), g(n, h)) { auto }
+proc main() { print_line(f(5, auto)); }";
+    prints(text, "5\n");
+}
+
+const ABS: &str = "fn my.abs(a: i64) -> i64 { if a < 0 { 0 -% a } else { a } }\n";
+const LEAST: &str = "proc main() { print_line(my.abs(-9223372036854775808)); }\n";
+
+/// Where the first function gives a number for every argument, the second must not end the program.
+#[test]
+fn what_can_end_the_program() {
+    let is = "compile fn my.other_is(a: i64) -> Eq(i64, my.abs(a), my.other(a)) { auto }\n";
+    let refused = [
+        // Itself, through another function, in a lambda, with the name of the operation, and in an instance.
+        ("fn my.other(a: i64) -> i64 { if a < 0 { 0 - a } else { a } }", "my.other"),
+        ("fn less(a: i64) -> i64 { 0 - a }\nfn my.other(a: i64) -> i64 { if a < 0 { less(a) } else { a } }", "less"),
+        ("fn at(f: (x: i64) -> i64, a: i64) -> i64 { f(a) }\nfn my.other(a: i64) -> i64 { if a < 0 { at(fn(x: i64) => 0 - x, a) } else { a } }", "my.other"),
+        ("fn my.other(a: i64) -> i64 { if a < 0 { i64.sub_or_stop(0, a) } else { a } }", "my.other"),
+        (
+            "interface Less(T: Type) { fn less(a: T) -> T; }\ninstance Less(i64) { fn less(a) { 0 - a } }
+fn at(ghost T: Type, a: T) -> T where T: Less { Less.less(a) }\nfn my.other(a: i64) -> i64 { if a < 0 { at(a) } else { a } }",
+            "i64.Less.less",
+        ),
+    ];
+    for (other, at) in refused {
+        let out = run(&format!("{ABS}{other}\n{is}{LEAST}"), &[]);
+        let says = format!("`my.other` can end the program where `my.abs` cannot: a sum of `{at}` may not fit");
+        assert!(out.stderr.contains("error[E3072]") && out.stderr.contains(&says), "{other}\n{}", out.stderr);
+        assert_eq!(out.stdout, "");
+    }
+    let allowed = [
+        "fn my.other(a: i64) -> i64 { if a < 0 { 0 -% a } else { a } }",
+        // The sum is proved to fit.
+        "fn my.other(a: i64) -> i64 { if a == -9223372036854775808 { a } else if a < 0 { 0 - a } else { a } }",
+        // It is only there for a proof.
+        "fn my.other(a: i64) -> i64 { ghost let b = 0 - a; if a < 0 { 0 -% a } else { a } }",
+    ];
+    for other in allowed {
+        prints(&format!("{ABS}{other}\n{is}{LEAST}"), "-9223372036854775808\n");
+    }
+    // Here both can, but it is not the sum of the first that ends it.
+    let both =
+        "fn my.abs(a: i64) -> i64 { if a < 0 { 0 - a } else { a } }\nfn my.other(a: i64) -> i64 { if 0 <= a { a } else { 0 - a } }\n";
+    let out = run(&format!("{both}{is}{LEAST}"), &[]);
+    assert!(out.status != Some(0) && out.stderr.contains("t.vow:2:53: the difference does not fit"), "{}", out.stderr);
+}
+
+/// What a function does because of another replacement does not excuse one: each is compared as it is written.
+#[test]
+fn replacements_do_not_excuse_each_other() {
+    let text = "
+rec {
+  fn a(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { b(n - 1) } }
+  fn b(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { a(n - 1) } }
+}
+fn none(n: i64) -> i64 { let m = n + n; 0 }
+fn a2(n: i64) -> i64 { none(n) }
+fn b2(n: i64) -> i64 { none(n) }
+rec {
+  fn a_is(n: i64) -> Eq(i64, a(n), 0) decreases n { if n <= 0 { auto } else { b_is(n - 1); auto } }
+  fn b_is(n: i64) -> Eq(i64, b(n), 0) decreases n { if n <= 0 { auto } else { a_is(n - 1); auto } }
+}
+compile fn a2_is(n: i64) -> Eq(i64, a(n), a2(n)) { a_is(n); auto }
+compile fn b2_is(n: i64) -> Eq(i64, b(n), b2(n)) { b_is(n); auto }
+proc main() { print_line(a(1) + b(1)); }";
+    let out = run(text, &[]);
+    assert_eq!(out.stderr.matches("error[E3072]").count(), 2, "{}", out.stderr);
+}
+
+/// `vow` in `dir`, with the cache there.
+fn vow_at(dir: &TempDir, at: &str, args: &[&str]) -> Out {
+    run_cmd(std::process::Command::new(vow_bin()).args(args).current_dir(dir.path(at)), std::time::Duration::from_secs(120))
+}
+
+fn put(dir: &TempDir, name: &str, text: &str) {
+    let file = dir.path(name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+/// A file that is imported for something else does not change what the library does.
+#[test]
+fn functions_of_the_library() {
+    let main = "import \"lib.vow\";\nproc main() { print_line(lib.one() + std.abs(-9223372036854775808)); }\n";
+    for (minus, codes) in [("-", &["E3071", "E3072"][..]), ("-%", &["E3071"])] {
+        let dir = TempDir::new("compile-as-library");
+        let lib = format!(
+            "fn lib.one() -> i64 {{ 0 }}\nfn lib.abs(a: i64) -> i64 {{ if a < 0 {{ 0 {minus} a }} else {{ a }} }}
+compile fn lib.abs_is(a: i64) -> Eq(i64, std.abs(a), lib.abs(a)) {{ auto }}\n"
+        );
+        put(&dir, "lib.vow", &lib);
+        put(&dir, "main.vow", main);
+        // The second time from the cache.
+        for command in ["check", "run", "check", "run"] {
+            let out = vow_at(&dir, "", &[command, "main.vow"]);
+            assert!(out.status != Some(0) && out.stdout.is_empty(), "{}", out.stdout);
+            assert_eq!(out.stderr.matches("error[").count(), codes.len(), "{}", out.stderr);
+            assert!(codes.iter().all(|c| out.stderr.contains(&format!("error[{c}]"))), "{}", out.stderr);
+            assert!(out.stderr.contains("`lib.abs_is` replaces `std.abs`, which belongs to the library"), "{}", out.stderr);
+        }
+    }
+}
+
+/// Each package replaces its own functions, for all that use it, and nobody else's.
+#[test]
+fn functions_of_packages() {
+    for own in ["", "overflow prove\n", "overflow wrap\n"] {
+        let dir = TempDir::new("compile-as-packages");
+        let lib = "fn lib.abs(a: i64) -> i64 { if a < 0 { 0 -% a } else { a } }\nfn lib.slow(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { lib.slow(n - 1) +% 1 } }
+fn lib.fast(n: i64) -> i64 { if n <= 0 { 0 } else { n } }\nfn lib.same(n: i64) -> Eq(i64, lib.slow(n), lib.fast(n)) decreases n { if n <= 0 { auto } else { lib.same(n - 1); auto } }
+compile fn lib.fast_is(n: i64) -> Eq(i64, lib.slow(n), lib.fast(n)) { lib.same(n); auto }\n";
+        put(&dir, "lib/vow.pkg", &format!("package lib\nversion 0.1.0\n{own}"));
+        put(&dir, "lib/lib.vow", lib);
+        put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\n{own}dep lib path \"../lib\"\n"));
+        assert_eq!(vow_at(&dir, "app", &["fetch"]).status, Some(0));
+        let main =
+            "import \"pkg:lib/lib.vow\";\nproc main() { print_line(lib.slow(30_000_000)); print_line(std.abs(-9223372036854775808)); }\n";
+        put(&dir, "app/main.vow", main);
+        let out = vow_at(&dir, "app", &["run", "--no-opt", "main.vow"]);
+        assert_eq!((out.status, out.stdout.as_str()), (Some(0), "30000000\n-9223372036854775808\n"), "{own}{}", out.stderr);
+        // The program replaces a function of the package.
+        let mine = "fn app.abs(a: i64) -> i64 { if 0 <= a { a } else { 0 -% a } }\ncompile fn app.abs_is(a: i64) -> Eq(i64, lib.abs(a), app.abs(a)) { auto }\n";
+        put(&dir, "app/main.vow", &format!("{main}{mine}"));
+        let out = vow_at(&dir, "app", &["check", "main.vow"]);
+        assert!(
+            out.stderr.contains("error[E3071]") && out.stderr.contains("`lib.abs`, which belongs to package `lib`"),
+            "{own}{}",
+            out.stderr
+        );
+        // The package replaces one of the library, and has a sum that can end a program whatever its manifest says.
+        let theirs = "fn lib.other(a: i64) -> i64 { if a < 0 { i64.sub_or_stop(0, a) } else { a } }\ncompile fn lib.other_is(a: i64) -> Eq(i64, std.abs(a), lib.other(a)) { auto }\n";
+        put(&dir, "app/main.vow", main);
+        put(&dir, "lib/lib.vow", &format!("{lib}{theirs}"));
+        let out = vow_at(&dir, "app", &["run", "main.vow"]);
+        assert!(out.stdout.is_empty() && out.stderr.contains("error[E3071]") && out.stderr.contains("error[E3072]"), "{own}{}", out.stderr);
+        // It replaces its own function with that.
+        put(&dir, "lib/lib.vow", &format!("{lib}{}", theirs.replace("std.abs", "lib.abs")));
+        let out = vow_at(&dir, "app", &["run", "main.vow"]);
+        assert!(!out.stderr.contains("error[E3071]") && out.stderr.contains("error[E3072]"), "{own}{}", out.stderr);
+    }
+}
+
+/// The file with the lemma stays as it is, and what it is about changes. The cache knows the lemma, and hides nothing.
+#[test]
+fn the_cache_hides_nothing() {
+    let dir = TempDir::new("compile-as-cache");
+    let refused = |code: &str| {
+        for command in ["check", "run"] {
+            let out = vow_at(&dir, "app", &[command, "main.vow"]);
+            assert!(
+                out.status != Some(0) && out.stdout.is_empty() && out.stderr.contains(&format!("error[{code}]")),
+                "{code}: {}",
+                out.stderr
+            );
+        }
+    };
+    let good = || {
+        let out = vow_at(&dir, "app", &["run", "main.vow"]);
+        assert_eq!((out.status, out.stdout.as_str()), (Some(0), "-9223372036854775808\n"), "{}", out.stderr);
+    };
+    let other = "fn my.other(a: i64) -> i64 { if 0 <= a { a } else { 0 -% a } }\n";
+    let main = format!(
+        "import \"abs.vow\";\nimport \"other.vow\";\ncompile fn my.is(a: i64) -> Eq(i64, my.abs(a), my.other(a)) {{ auto }}\n{LEAST}"
+    );
+    put(&dir, "app/main.vow", &main);
+    put(&dir, "app/abs.vow", ABS);
+    put(&dir, "app/other.vow", other);
+    good();
+    // The second function, and back.
+    put(&dir, "app/other.vow", &other.replace("-%", "-"));
+    refused("E3072");
+    // Both can end the program, and then the first cannot again.
+    put(&dir, "app/abs.vow", &ABS.replace("-%", "-"));
+    let out = vow_at(&dir, "app", &["run", "main.vow"]);
+    assert!(out.stderr.contains("other.vow:1:53: the difference does not fit"), "{}", out.stderr);
+    put(&dir, "app/abs.vow", ABS);
+    refused("E3072");
+    put(&dir, "app/other.vow", other);
+    good();
+    // The first function moves into a package.
+    put(&dir, "app/vow.pkg", "package app\nversion 0.1.0\ndep my path \"../my\"\n");
+    put(&dir, "app/abs.vow", "import \"pkg:my/abs.vow\";\n");
+    put(&dir, "app/other.vow", "import \"pkg:my/other.vow\";\n");
+    put(&dir, "my/vow.pkg", "package my\nversion 0.1.0\n");
+    put(&dir, "my/abs.vow", ABS);
+    put(&dir, "my/other.vow", other);
+    assert_eq!(vow_at(&dir, "app", &["fetch"]).status, Some(0));
+    refused("E3071");
+    // Nothing but the manifest changes, and with it what `-` does.
+    let lemma = "import \"abs.vow\";\nimport \"other.vow\";\ncompile fn my.is(a: i64) -> Eq(i64, my.abs(a), my.other(a)) { auto }\n";
+    put(&dir, "my/is.vow", lemma);
+    put(&dir, "my/other.vow", &other.replace("-%", "-"));
+    put(&dir, "my/vow.pkg", "package my\nversion 0.1.0\noverflow wrap\n");
+    put(&dir, "app/main.vow", &format!("import \"pkg:my/is.vow\";\n{}", LEAST));
+    good();
+    put(&dir, "my/vow.pkg", "package my\nversion 0.1.0\noverflow trap\n");
+    refused("E3072");
+}
+
 /// Elsewhere `compile` is a name like any other.
 #[test]
 fn the_word_is_a_name() {

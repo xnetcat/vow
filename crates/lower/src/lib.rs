@@ -145,6 +145,8 @@ pub mod codes {
     pub const E_FOREIGN_FUNCTION: &str = "E4045";
     pub const E_EXPORT_PROMISE: &str = "E4048";
     pub const E_COMPILE_WHICH: &str = "E3070";
+    pub const E_COMPILE_OTHERS: &str = "E3071";
+    pub const E_COMPILE_ENDS: &str = "E3072";
 
     // E3050 was for `spawn` and channels on a target without threads, and there is none any more.
 
@@ -181,6 +183,8 @@ pub mod codes {
         (E_TURN_LEAVES, "a turn of `std/order.vow`, or an end of a channel with one in it, that is given to another thread, or kept in a cell, a list or a stored function"),
         (E_EXPORT_PROMISE, "an `export` for a WebAssembly module with a condition that cannot be tested while it runs"),
         (E_COMPILE_WHICH, "two `compile fn`s for one function, or one whose second function needs the first while it runs"),
+        (E_COMPILE_OTHERS, "a `compile fn` that replaces a function of another package or of the library"),
+        (E_COMPILE_ENDS, "a `compile fn` whose second function has a sum that can end the program, where the first has none"),
         (E_FOREIGN_FUNCTION, "a proc given to C that uses a variable from outside, or a value that C cannot keep in one word"),
     ];
 }
@@ -194,9 +198,15 @@ pub struct Given<'a> {
     pub env: &'a Env,
     /// The numbers of the user's files. `None`: nobody knows.
     pub own: Option<&'a HashSet<u32>>,
+    /// `None`: nobody knows.
+    pub packages: Option<&'a Packages>,
     /// How a program that ends itself names a place in its text. `None`: it names none.
     pub at: Option<&'a dyn Places>,
 }
+
+/// The package of each of the user's files, by number. The files of a program that is no package have the name `""`, and those of the
+/// library are not here.
+pub type Packages = HashMap<u32, String>;
 
 /// The places in the text of a program: `main.vow:12:9`.
 pub trait Places {
@@ -211,7 +221,7 @@ impl<F: Fn(Span) -> String> Places for F {
 
 impl<'a> From<&'a Env> for Given<'a> {
     fn from(env: &'a Env) -> Given<'a> {
-        Given { env, own: None, at: None }
+        Given { env, own: None, packages: None, at: None }
     }
 }
 
@@ -425,7 +435,7 @@ fn count_native(p: Given, start: Start) -> Result<(Program, Nesting), Vec<Diag>>
 /// arguments is only there for `vow test`. What else [`lower`] refuses is not found here.
 pub fn check_whole<'a>(p: impl Into<Given<'a>>, window: Option<&str>) -> Vec<Diag> {
     let p = p.into();
-    let mut diags = check_interface(p.env);
+    let mut diags = check_interface(p);
     if !order::used(p) {
         return diags;
     }
@@ -562,7 +572,8 @@ struct TestEntry<'a> {
 /// and every `extern proc` and every `export` in `env` against the rules of the host
 /// interface (9.4), whether or not `main` reaches it, without lowering
 /// anything. These are the checks [`lower`] makes: it reports the same diagnostics. A part of [`check_whole`].
-pub fn check_interface(env: &Env) -> Vec<Diag> {
+pub fn check_interface<'a>(p: impl Into<Given<'a>>) -> Vec<Diag> {
+    let Given { env, packages, .. } = p.into();
     on_big_stack(|| {
         let mut l = Lowerer::new(env);
         if let Some(Decl::Fn(f)) = env.decl("main") {
@@ -571,6 +582,7 @@ pub fn check_interface(env: &Env) -> Vec<Diag> {
             }
         }
         l.check_externs();
+        l.diags.extend(packages.map_or(Vec::new(), |p| compile::others(env, p)));
         l.diags.extend(compile::Replaced::of(env).1);
         for f in l.export_decls() {
             if let Err(d) = l.export_sig(&f) {
@@ -702,7 +714,7 @@ fn lower_with(
     if let (Start::Page, Some(d)) = (start, par::page_waits(&program, &l.waits)) {
         return Err(vec![d]);
     }
-    let given = Given { env, own: view.own, at: view.at };
+    let given = Given { env, own: view.own, packages: None, at: view.at };
     let left = order::turn_leaves(given, &program, &l.fns.in_memory, &l.sources);
     if let Some(d) = left.or_else(|| order::turn_in_turn(given, &program, &l.sources)) {
         return Err(vec![d]);
@@ -739,10 +751,10 @@ fn lower_with(
             let same: Vec<_> = filled.iter().map(holes::Filled::versions).collect();
             let nesting = match &joined {
                 _ if !count => Nesting::default(),
-                None => Lowerer::nesting(env, &l.sources, &l.templates, &program, &same, None),
+                None => Lowerer::nesting((env, &l.replaced), &l.sources, &l.templates, &program, &same, None),
                 Some((before, made)) => {
-                    let before = Lowerer::nesting(env, &l.sources, &l.templates, before, &same, None);
-                    Lowerer::nesting(env, &l.sources, &l.templates, &program, &same, Some((&before, made)))
+                    let before = Lowerer::nesting((env, &l.replaced), &l.sources, &l.templates, before, &same, None);
+                    Lowerer::nesting((env, &l.replaced), &l.sources, &l.templates, &program, &same, Some((&before, made)))
                 }
             };
             Ok(Lowered { program, places, has, nesting, world, waits: l.waits, outside: l.outside, sources: l.sources })

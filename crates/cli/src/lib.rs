@@ -733,7 +733,7 @@ impl vow_lower::Places for Checked {
 impl Checked {
     /// The program, for [`vow_lower`].
     pub fn given(&self) -> vow_lower::Given<'_> {
-        vow_lower::Given { env: self.checker.env(), own: Some(&self.own_files), at: Some(self) }
+        vow_lower::Given { env: self.checker.env(), own: Some(&self.own_files), packages: None, at: Some(self) }
     }
 
     pub fn ok(&self) -> bool {
@@ -789,6 +789,8 @@ pub struct Parsed {
     libraries: BTreeMap<String, Vec<pkg::manifest::LibraryFile>>,
     /// See [`load::Loaded::is_window`].
     window: bool,
+    /// See [`load::Loaded::packages`].
+    package_of: vow_lower::Packages,
 }
 
 /// Parses the standard library and the loaded files. Nothing is parsed when loading reported
@@ -857,13 +859,25 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
         }
     }
     let (libraries, window) = (loaded.ffi.clone(), loaded.is_window());
-    Parsed { sources, diags, decls, derived, members: globals.members(), packages, foreign, libraries, window }
+    Parsed {
+        sources,
+        diags,
+        decls,
+        derived,
+        members: globals.members(),
+        packages,
+        foreign,
+        libraries,
+        window,
+        package_of: loaded.packages(),
+    }
 }
 
 /// The rules about the whole of a program whose declarations are right, for each way of checking one. `own`: the files of the user.
-/// `window`: it was loaded with its window ([`load::load_window`]); a program may have a proc with the name of that start itself.
-pub(crate) fn check_whole(env: &vow_kernel::Env, own: &HashSet<u32>, window: bool) -> Vec<Diag> {
-    vow_lower::check_whole(vow_lower::Given { env, own: Some(own), at: None }, window.then_some(load::WINDOW_START))
+/// `packages`: [`load::Loaded::packages`]. `window`: it was loaded with its window ([`load::load_window`]); a program may have a proc with the name of that start itself.
+pub(crate) fn check_whole(env: &vow_kernel::Env, own: &HashSet<u32>, packages: &vow_lower::Packages, window: bool) -> Vec<Diag> {
+    let given = vow_lower::Given { env, own: Some(own), packages: Some(packages), at: None };
+    vow_lower::check_whole(given, window.then_some(load::WINDOW_START))
 }
 
 /// Parses the standard library and the loaded files, then checks every declaration in
@@ -895,7 +909,7 @@ fn point_inside(diags: &mut [Diag], sources: &[Source]) {
 }
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
-    let Parsed { sources, diags, decls, derived, members, packages, foreign, libraries, window } = parsed;
+    let Parsed { sources, diags, decls, derived, members, packages, foreign, libraries, window, package_of } = parsed;
     let made_by = effects::made_by(&derived);
     let mut checking = Checking { diags, members, ..Checking::default() };
     if checking.diags.is_empty() {
@@ -921,7 +935,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     // that checks is not refused for them by `build`. And those of `std/order.vow`.
     let own_files: HashSet<u32> = decls.iter().filter(|(user, _)| *user).map(|(_, d)| d.span().file).collect();
     if diags.is_empty() {
-        diags.extend(check_whole(checker.env(), &own_files, window));
+        diags.extend(check_whole(checker.env(), &own_files, &package_of, window));
     }
     let (axioms, laws) = axioms_used(checker.env(), &own);
     let packages = packages.into_values().collect();

@@ -6,15 +6,22 @@
 //! - Two lemmas for one `f` do not say which to take.
 //! - If `g` needs `f` while it runs, that call would be one of `g`, too, and the program might never end, although each of the two
 //!   functions does. What stands only in types and proofs of `g` does not run, and may name `f`.
+//! - Only the package that declares `f` can replace it. Otherwise a file that is imported for something else could change what a function
+//!   of somebody else does.
+//! - If no sum of `f` can end the program, none of `g` may. Both are taken as they are written, without any replacement, and that is enough for
+//!   the whole program. Say that a call leads through replacements to a sum that can end it, and look at the last of them, of `f` by `g`.
+//!   Behind it nothing is replaced, so `g` can end the program as it is written, and then so can `f`: the call also leads to such a sum with
+//!   one replacement less, and in the end with none.
 
 use std::collections::{HashMap, HashSet};
 
 use vow_core::{Decl, Diag, FnDecl, FnKind, Mult, Name, Term, TermRef};
 use vow_kernel::Env;
 
-use crate::codes::E_COMPILE_WHICH;
+use crate::codes::{E_COMPILE_ENDS, E_COMPILE_OTHERS, E_COMPILE_WHICH};
+use crate::overflow::{overflowing, Form};
 use crate::term::spine;
-use crate::{mults_of, on_big_stack};
+use crate::{mults_of, on_big_stack, Packages};
 
 /// Which function is called instead of which.
 #[derive(Default)]
@@ -35,7 +42,17 @@ impl Replaced {
             }
             first.is_none()
         });
+        let mut ends = Ends { env, known: HashMap::new() };
         for (f, from, to) in &lemmas {
+            if let Some(at) = on_big_stack(|| ends.of(to).filter(|_| ends.of(from).is_none())) {
+                let message = format!("`{to}` can end the program where `{from}` cannot: a sum of `{at}` may not fit into an `i64`");
+                let without = if at == *to { "" } else { ", or do without it" };
+                let note = format!(
+                    "write `+%`, `-%` or `*%` in `{at}`, which wrap around as the proof has it, or prove that its sums, differences and \
+                     products fit{without}"
+                );
+                diags.push(Diag::new(E_COMPILE_ENDS, f.span, message).note(note));
+            }
             if on_big_stack(|| all.needs(env, to, from)) {
                 let message =
                     format!("`{to}` calls `{from}` while it runs, itself or through others, and programs are to call `{to}` there");
@@ -80,6 +97,56 @@ impl Replaced {
             }
         }
         false
+    }
+}
+
+/// What is wrong with the lemmas because of who declares what. `packages`: see [`crate::Given`].
+pub(crate) fn others(env: &Env, packages: &Packages) -> Vec<Diag> {
+    let lemmas = env.linked().into_iter().filter_map(|d| if let Decl::Fn(f) = d { Some(f) } else { None }).filter(|f| f.compile);
+    let mut diags = Vec::new();
+    for f in lemmas {
+        let Some((from, to)) = f.replaces() else { continue };
+        let Some(d) = env.decl(&from) else { continue };
+        let (own, its) = (packages.get(&f.span.file), packages.get(&d.span().file));
+        if own == its {
+            continue;
+        }
+        let whose = match its.map(|p| &**p) {
+            None => "the library".to_string(),
+            Some("") => "the program".to_string(),
+            Some(p) => format!("package `{p}`"),
+        };
+        let message = format!("`{}` replaces `{from}`, which belongs to {whose}", f.name);
+        let note = format!("only a `compile fn` in the package that declares a function can replace it; call `{to}` where it is to run");
+        diags.push(Diag::new(E_COMPILE_OTHERS, f.span, message).note(note));
+    }
+    diags
+}
+
+/// Which functions can end the program because a sum does not fit.
+struct Ends<'a> {
+    env: &'a Env,
+    known: HashMap<Name, Option<Name>>,
+}
+
+impl Ends<'_> {
+    /// The function with a sum that nobody proved to fit, if running `start` as it is written can lead to one. A function that is given
+    /// to `start` belongs to who gives it. An instance that `start` hands on counts with all of its functions.
+    fn of(&mut self, start: &Name) -> Option<Name> {
+        if let Some(known) = self.known.get(start) {
+            return known.clone();
+        }
+        let mut seen: HashSet<Name> = HashSet::new();
+        let (mut todo, mut at) = (vec![start.clone()], None);
+        while let (Some(f), None) = (todo.pop(), &at) {
+            let Some(Decl::Fn(d)) = self.env.decl(&f).filter(|_| seen.insert(f.clone())) else { continue };
+            runs(self.env, &d.body, &mut Vec::new(), &mut |n| match overflowing(n) {
+                Some(Form::OrStop(_)) => at = Some(f.clone()),
+                _ => todo.push(n.clone()),
+            });
+        }
+        self.known.insert(start.clone(), at.clone());
+        at
     }
 }
 

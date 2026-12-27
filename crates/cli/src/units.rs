@@ -401,7 +401,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     point_inside(&mut diags, &sources);
     let own_files: HashSet<u32> = files.iter().filter(|f| !f.library).map(|f| f.number).collect();
     if diags.is_empty() {
-        diags.extend(crate::check_whole(checker.env(), &own_files, loaded.is_window()));
+        diags.extend(crate::check_whole(checker.env(), &own_files, &loaded.packages(), loaded.is_window()));
     }
     if let Some(d) = units.damaged() {
         folder.forget(&d.unit);
