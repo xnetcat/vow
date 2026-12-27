@@ -113,18 +113,30 @@ pub fn cache_dir() -> &'static Path {
 /// Runs a command, killing it after `limit`, or after [`PATIENCE`] when that is longer: what a test has to say about time it measures itself.
 /// On Linux that is processor time, and six times as much by the clock.
 pub fn run_cmd(cmd: &mut Command, limit: Duration) -> Out {
-    run_child(cmd.stdin(Stdio::null()), limit, |_| ())
+    run_child(cmd.stdin(Stdio::null()), Limit::Patient(limit), |_| ())
+}
+
+/// Runs a command that may well have no end, and kills it after exactly `limit` by the clock.
+pub fn run_until(cmd: &mut Command, limit: Duration) -> Out {
+    run_child(cmd.stdin(Stdio::null()), Limit::Exact(limit), |_| ())
 }
 
 /// The same, with a thread that has the standard input of the program, a pipe.
 pub fn run_fed(cmd: &mut Command, limit: Duration, feed: fn(std::process::ChildStdin)) -> Out {
-    run_child(cmd.stdin(Stdio::piped()), limit, move |child| {
+    run_child(cmd.stdin(Stdio::piped()), Limit::Patient(limit), move |child| {
         let stdin = child.stdin.take().expect("stdin");
         std::thread::spawn(move || feed(stdin));
     })
 }
 
-fn run_child(cmd: &mut Command, limit: Duration, started: impl FnOnce(&mut std::process::Child)) -> Out {
+/// When a command is killed.
+enum Limit {
+    /// It has an end, and is only killed when something is wrong: see [`run_cmd`].
+    Patient(Duration),
+    Exact(Duration),
+}
+
+fn run_child(cmd: &mut Command, limit: Limit, started: impl FnOnce(&mut std::process::Child)) -> Out {
     if !cmd.get_envs().any(|(name, _)| name == vow_cli::CACHE_DIR_VAR) {
         cmd.env(vow_cli::CACHE_DIR_VAR, cache_dir());
     }
@@ -148,12 +160,22 @@ fn run_child(cmd: &mut Command, limit: Duration, started: impl FnOnce(&mut std::
         let _ = se.read_to_end(&mut s);
         s
     });
-    let (start, limit) = (Instant::now(), limit.max(PATIENCE));
+    let start = Instant::now();
+    let over = |id: u32| {
+        let ran = start.elapsed();
+        match limit {
+            Limit::Exact(limit) => ran > limit,
+            Limit::Patient(limit) => {
+                let limit = limit.max(PATIENCE);
+                ran > limit && (worked(id).is_none_or(|w| w > limit) || ran > 6 * limit)
+            }
+        }
+    };
     let mut timed_out = false;
     let status = loop {
         match child.try_wait().expect("wait") {
             Some(s) => break s,
-            None if start.elapsed() > limit && (worked(child.id()).is_none_or(|w| w > limit) || start.elapsed() > 6 * limit) => {
+            None if over(child.id()) => {
                 timed_out = true;
                 let _ = child.kill();
                 break child.wait().expect("wait after kill");

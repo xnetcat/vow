@@ -61,8 +61,7 @@ fn sql(target: Target, dir: &Dir, file: &str, text: &str) -> String {
 
 /// The shell on `a.db`, which may use a processor for so many seconds. Without a status it used more.
 fn working(seconds: u32, dir: &Dir, text: &str) -> Ran {
-    let limit = format!("ulimit -t {seconds}; exec \"$0\" a.db");
-    run(Command::new("bash").arg("-c").arg(limit).arg(db("sh").build(Target::Native)).current_dir(&dir.0), text.as_bytes())
+    run_for(seconds, &db("sh").build(Target::Native), &["a.db"], &dir.0, text.as_bytes())
 }
 
 // ----- SQLite ---------------------------------------------------------------------------

@@ -332,27 +332,30 @@ pub fn within(limit: Duration, mut f: impl FnMut()) -> bool {
     })
 }
 
-/// Runs `exe`, which may use a processor for a second.
+/// Runs `exe` in `dir`, which may use a processor for so many seconds. Little goes in and comes out. Without a status it used more.
 #[cfg(unix)]
-pub fn run_for_a_second(exe: &Path, stdin: &[u8]) -> Ran {
-    run(Command::new("bash").args(["-c", "ulimit -t 1; exec \"$0\""]).arg(exe), stdin)
+pub fn run_for(seconds: u32, exe: &Path, args: &[&str], dir: &Path, stdin: &[u8]) -> Ran {
+    let limit = format!("ulimit -t {seconds}; exec \"$0\" \"$@\"");
+    run(Command::new("bash").arg("-c").arg(limit).arg(exe).args(args).current_dir(dir), stdin)
 }
 
-/// Runs `exe`, which may use a processor for a second. Little goes in and comes out.
+/// The same. A `bash` that is found here may be that of a Linux which is not installed.
 #[cfg(windows)]
-pub fn run_for_a_second(exe: &Path, stdin: &[u8]) -> Ran {
-    let piped = Stdio::piped;
-    let mut child = Command::new(exe).stdin(piped()).stdout(piped()).stderr(piped()).spawn().expect("start");
-    child.stdin.take().expect("stdin").write_all(stdin).expect("write");
+pub fn run_for(seconds: u32, exe: &Path, args: &[&str], dir: &Path, stdin: &[u8]) -> Ran {
+    let (piped, limit) = (Stdio::piped, Duration::from_secs(seconds.into()));
+    let mut child =
+        Command::new(exe).args(args).current_dir(dir).stdin(piped()).stdout(piped()).stderr(piped()).spawn().expect("start");
+    // The program may end without reading everything.
+    let _ = child.stdin.take().expect("stdin").write_all(stdin);
     while child.try_wait().expect("wait").is_none() {
-        if usage(&child).0 > Duration::from_secs(1) {
+        if usage(&child).0 > limit {
             child.kill().expect("kill");
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     let used = usage(&child).0;
     let out = child.wait_with_output().expect("output");
-    assert!(used <= Duration::from_secs(1), "it used a processor for {used:?}");
+    assert!(used <= limit, "it used a processor for {used:?}");
     Ran { status: out.status.code(), stdout: out.stdout, stderr: out.stderr }
 }
 

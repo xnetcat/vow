@@ -137,7 +137,7 @@ fn it_finds_mistakes_of_the_compiler() {
         std::fs::write(&exe, code).expect("write");
         std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
         // While another thread starts a program, that one has the file open for writing, and the shell says 126.
-        let start = || run_cmd(std::process::Command::new("sh").args(["-c", limits]).arg(&exe).current_dir(&dir.0), LIMIT);
+        let start = || run_until(std::process::Command::new("sh").args(["-c", limits]).arg(&exe).current_dir(&dir.0), LIMIT);
         let mut out = start();
         while out.status == Some(126) && out.stderr.contains("busy") {
             out = start();

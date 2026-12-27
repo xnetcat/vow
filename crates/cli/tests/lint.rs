@@ -763,12 +763,11 @@ fn a_long_function_does_not_take_all_memory() {
             s.spawn(move || {
                 let dir = TempDir::new(&format!("lint-long-{name}"));
                 std::fs::write(dir.path("a.vow"), text).expect("write");
-                let mut c = Command::new("sh");
-                c.arg("-c").arg(format!(
-                    "{}exec {} lint a.vow --json --rule constant-condition,no-effect",
-                    if ULIMIT { "ulimit -v 6000000; " } else { "" },
-                    vow_bin()
-                ));
+                let mut c = Command::new(if ULIMIT { "sh" } else { vow_bin() });
+                if ULIMIT {
+                    c.args(["-c", "ulimit -v 6000000; exec \"$0\" \"$@\"", vow_bin()]);
+                }
+                c.args(["lint", "a.vow", "--json", "--rule", "constant-condition,no-effect"]);
                 let out = run_cmd(c.current_dir(&dir.0).env(vow_cli::CACHE_DIR_VAR, cache_dir()), Duration::from_secs(600));
                 // A file that nobody has looked at is not one with nothing in it.
                 assert_eq!(out.status, Some(i32::from(found != Some(0))), "{name}: {}", out.stderr);
