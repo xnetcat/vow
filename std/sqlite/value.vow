@@ -1602,9 +1602,10 @@ proc sqlite.is_too_big(f: sqlite.F, ref args: vec.Vec(sql.Value)) -> Bool {
     },
     concat => most < vec.fold(args, 0, fn(n, ref v) => n + sqlite.bytes_of(v)),
     concat_ws => {
+      // The first one stands between each two of the others, so not at all when there is only one of these.
       let all = vec.fold(args, 0, fn(n, ref v) => if sql.is_null(v) { n } else { n + 1 });
       let sum = vec.fold(args, 0, fn(n, ref v) => n + sqlite.bytes_of(v));
-      most < sum + std.max(0, all - 3) * size
+      !sqlite.arg_null(args, 0) && 1 < all && most < sum + (all - 3) * size
     },
     _ => false,
   }
