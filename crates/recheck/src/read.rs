@@ -232,6 +232,8 @@ pub(crate) struct Statement<'s> {
     pub span: Span,
     /// A `derive` wrote it.
     pub derived: bool,
+    /// Where the group (5.9) starts that it is in.
+    pub group: Option<usize>,
 }
 
 /// A declaration that this reader does not understand.
@@ -430,20 +432,20 @@ pub(crate) fn statements(of: Origin, text: &str) -> (Vec<Statement<'_>>, Vec<Unr
     }
     let mut r = Reader { of, toks: tokens(text), at: 0, depth: 0, links: 0, name: String::new() };
     let (mut out, mut unread) = (Vec::new(), Vec::new());
-    let mut group = false;
+    let mut group = None;
     while *r.peek() != Tok::End {
-        if group && r.sign("}") {
-            group = false;
+        if group.is_some() && r.sign("}") {
+            group = None;
             continue;
         }
-        if !group && r.is_word("rec") && r.sign_after("{") {
+        if group.is_none() && r.is_word("rec") && r.sign_after("{") {
+            group = Some(r.at);
             r.at += 2;
-            group = true;
             continue;
         }
         let from = r.at;
         match r.declaration() {
-            Ok(Some(s)) => out.push(s),
+            Ok(Some(s)) => out.push(Statement { group, ..s }),
             Ok(None) => {}
             Err(e) => {
                 unread.push(e);
@@ -623,7 +625,7 @@ impl<'s> Reader<'s> {
                 let f = self.function(word == "proc", export)?;
                 let span = self.span(from);
                 self.skip_body()?;
-                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives() }));
+                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives(), group: None }));
             }
             // `bench "name" { .. }` is a proc with this name (docs/TOOLS.md).
             "bench" => {
@@ -643,7 +645,7 @@ impl<'s> Reader<'s> {
                 };
                 let (name, span) = (self.name.clone(), self.span(from));
                 self.skip_body()?;
-                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives() }));
+                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives(), group: None }));
             }
             "type" => {
                 let name = self.named()?;
@@ -725,7 +727,7 @@ impl<'s> Reader<'s> {
                 return self.unread("no declaration");
             }
         };
-        Ok(Some(Statement { name, says, span: self.span(from), derived: self.derives() }))
+        Ok(Some(Statement { name, says, span: self.span(from), derived: self.derives(), group: None }))
     }
 
     /// After `extern "C"` (docs/FFI.md).

@@ -917,7 +917,10 @@ where
         if s.name == self.of.name {
             return s.name != name || !matches!(s.says, Says::Data { .. });
         }
-        s.span.file == self.of.span.file && s.span.start > self.of.span.start && !(s.derived && self.of.derived)
+        // The signatures of a group are read with what is declared before it.
+        let together =
+            s.group.is_some() && s.group == self.of.group && s.derived == self.of.derived && (!s.derived || s.span == self.of.span);
+        s.span.file == self.of.span.file && (together || s.span.start > self.of.span.start && !(s.derived && self.of.derived))
     }
 
     fn path(&mut self, path: &'p [&'s str], t: &TermRef) -> bool {

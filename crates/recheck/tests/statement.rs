@@ -18,13 +18,22 @@ struct Checked {
     globals: Globals,
     env: Env,
     names: Vec<String>,
+    /// The members of groups after the first, of which each is a declaration of its own in `env`.
+    members: Vec<String>,
     texts: Vec<String>,
     derived: Vec<(Span, String)>,
 }
 
 impl Checked {
     fn new() -> Checked {
-        Checked { globals: Globals::with_builtins(), env: Env::new(), names: Vec::new(), texts: Vec::new(), derived: Vec::new() }
+        Checked {
+            globals: Globals::with_builtins(),
+            env: Env::new(),
+            names: Vec::new(),
+            members: Vec::new(),
+            texts: Vec::new(),
+            derived: Vec::new(),
+        }
     }
 
     fn add(&mut self, text: &str, library: bool) {
@@ -38,6 +47,7 @@ impl Checked {
         for d in &decls {
             self.env.check_decl(d).map_err(|e| format!("{e:?}"))?;
             self.names.push(d.name().to_string());
+            self.members.extend(d.fns().skip(1).map(|f| f.name.to_string()));
         }
         self.texts.push(text.to_string());
         self.derived.extend(derived.into_iter().map(|d| (d.span, d.text)));
@@ -63,7 +73,7 @@ impl Checked {
         }
         let declared = |n: &str| self.env.decl(n);
         let mut out: Vec<String> = s.unread().iter().map(|u| format!("unread `{}`: {}", u.name, u.what)).collect();
-        for name in &self.names {
+        for name in self.names.iter().chain(&self.members) {
             let Some(decl) = self.env.decl(name) else { continue };
             match s.compare(decl, &declared) {
                 Ok(unsure) => out.extend(unsure.iter().map(|u| format!("unread `{}`: {}", u.name, u.what))),
@@ -542,6 +552,18 @@ fn a_field_with_the_name_of_what_is_declared_later() {
         (
             "type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }",
             vec!["type R { r(unfold: i64) }\ntype B { b(n: R) }\nfn g.n(k: i64) -> i64 decreases k { if k <= 0 { 0 } else { g.n(k - 1) } }\nfn f(g: B, ghost h: 0 <= g.n.unfold) -> i64 { 0 }"],
+        ),
+        // The signatures of a group are those before its members (5.9).
+        (
+            "rec {\n  proc g.a(g: A, ghost h: 0 <= g.n) -> i64 { g.n(1) }\n  proc g.n(k: i64) -> i64 where 0 <= k { k }\n}",
+            vec![
+                "rec {\n  proc g.a(g: A, ghost h: 0 <= g.m) -> i64 { g.n(1) }\n  proc g.n(k: i64) -> i64 where 0 <= k { k }\n}",
+                "proc g.n(k: i64) -> i64 where 0 <= k { k }\nproc g.a(g: A, ghost h: 0 <= g.n) -> i64 { g.n(1) }",
+            ],
+        ),
+        (
+            "rec {\n  fn k.m(j: i64) -> i64 decreases j { if j <= 0 { 0 } else { k.a(A.a(1, 1), j - 1) } }\n  fn k.a(k: A, j: i64) -> i64 where k.m == 1 decreases j { if j <= 0 { 0 } else { k.m(j - 1) } }\n}",
+            vec!["rec {\n  fn k.m(j: i64) -> i64 decreases j { if j <= 0 { 0 } else { k.a(A.a(1, 1), j - 1) } }\n  fn k.a(k: A, j: i64) -> i64 where k.n == 1 decreases j { if j <= 0 { 0 } else { k.m(j - 1) } }\n}"],
         ),
         // A function that is there comes first (3.5), and so does the type itself.
         (

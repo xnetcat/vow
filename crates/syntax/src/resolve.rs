@@ -149,7 +149,8 @@ pub(crate) fn resolve_items(
                     aliases: Vec::new(),
                     loops: Vec::new(),
                     size: false,
-                    signature: None,
+                    signature: false,
+                    members: members.iter().filter_map(|d| Some(function_name(d)?.to_string())).collect(),
                     later: &later,
                     lemmas: members.iter().filter_map(lemma).collect(),
                     diags,
@@ -249,7 +250,8 @@ pub(crate) fn resolve_items(
                     aliases: Vec::new(),
                     loops: Vec::new(),
                     size: false,
-                    signature: None,
+                    signature: false,
+                    members: function_name(&d).map(str::to_string).into_iter().collect(),
                     later: &later,
                     lemmas: lemma(&d).into_iter().collect(),
                     diags,
@@ -518,6 +520,14 @@ fn function_kind(item: &Item) -> Option<FnKind> {
     }
 }
 
+/// The name of the function that `d` declares.
+fn function_name(d: &ast::Decl) -> Option<&str> {
+    match d {
+        ast::Decl::Fn { name, .. } | ast::Decl::Extern { name, .. } => Some(&name.name),
+        _ => None,
+    }
+}
+
 fn declared_by(d: &ast::Decl) -> Vec<String> {
     match d {
         ast::Decl::Data { name, ctors, .. } => with_ctors(&name.name, ctors.iter().map(|c| c.name.name.as_str()).collect()),
@@ -607,8 +617,8 @@ enum Head {
     Part(usize),
     Underscore,
     Local(u32),
-    /// `x.f..` where `x` is this local variable and no visible global but a constant has that name, or only the function whose
-    /// signature this is.
+    /// `x.f..` where `x` is this local variable and no visible global but a constant has that name, or only a function that
+    /// cannot be mentioned in the signature that this is.
     Field(u32),
     Special(&'static str, usize),
     Global(GlobalKind),
@@ -631,8 +641,10 @@ struct Resolver<'a> {
     /// Whether the place is an argument in the type of a parameter, where an unknown name is most
     /// likely a size.
     size: bool,
-    /// The function whose signature this is: it can mention everything but itself.
-    signature: Option<String>,
+    /// Whether this is a signature. It can mention everything but the functions of `members`.
+    signature: bool,
+    /// The functions that are declared here: one, or those of a group.
+    members: HashSet<String>,
     /// The names that this file declares after the current declaration.
     later: &'a HashMap<String, Option<FnKind>>,
     /// The lemmas `f.unfold` of the functions that are being declared, which are there after them.
@@ -827,11 +839,11 @@ impl<'a> Resolver<'a> {
         if self.diags.len() == reported {
             unique::check(&mut body);
         }
-        self.signature = Some(id.name.clone());
+        self.signature = true;
         let core_params = self.params(&params);
         let ret = self.expr(&ret);
         let decreases = decreases.as_ref().map(|m| self.expr(m));
-        self.signature = None;
+        self.signature = false;
         let body = self.expr(&body);
         // A name reported there may have been moved to where it is unknown.
         let par: Vec<Span> = self.diags[reported..].iter().filter(|d| d.code == codes::PAR_EARLIER_RESULT).map(|d| d.span).collect();
@@ -956,10 +968,10 @@ impl<'a> Resolver<'a> {
                 if !allowed || self.too_deep(types.chain([(&ret, n)])) {
                     return None;
                 }
-                self.signature = Some(id.name.clone());
+                self.signature = true;
                 let core_params = self.params(&params);
                 let ret = self.expr(&ret);
-                self.signature = None;
+                self.signature = false;
                 self.locals.clear();
                 let lends = self.lends(lends.as_ref(), &params, None);
                 Some(Decl::Extern(ExternDecl { kind, name: name(&id.name), params: core_params, ret, lends, link, span }))
@@ -1064,7 +1076,7 @@ impl<'a> Resolver<'a> {
         // A constant looks like a field, so the variable or the shorter constant in front of it wins. A function does not: it
         // is called.
         let constant = self.globals.is_constant(path, self.vis);
-        if constant || self.signature.as_deref() == Some(path) || !matches!(found, Lookup::Found(_)) {
+        if constant || self.signature && self.members.contains(path) || !matches!(found, Lookup::Found(_)) {
             if let Some(i) = path.split_once('.').and_then(|(x, _)| self.lookup(x)) {
                 return Head::Field(i);
             }
