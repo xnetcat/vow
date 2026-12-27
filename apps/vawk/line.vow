@@ -18,7 +18,7 @@ fn vawk.free_separator(x: vawk.Separator) -> Unit {
 
 // `bounds` has where each field begins and ends. A field that was set lies in `extra`: then its beginning has `SET` added once for a text,
 // twice for a text that was read, and k + 3 times for the number `nums[k]`. `rest` is where splitting goes on, or -1. `whole`: 1 if `text` is what the
-// fields say, 2 if it is a text that the program made the line, which is no number then. `most`: when `extra` is longer it is worth to tidy it. `at`: the chosen field.
+// fields say, 2 if it is a text that the program made, also out of fields, which is no number then. `most`: when `extra` is longer it is worth to tidy it. `at`: the chosen field.
 type vawk.Line : Own {
   line(
     text: Str, extra: Str, spare: Str, bounds: vec.Vec(i64), nums: vec.Vec(f64), n: i64, rest: i64,
@@ -242,13 +242,14 @@ proc vawk.field_value(ref x: vawk.Line, k: i64) -> vawk.Value {
   }
 }
 
-// The line has `n` fields from now on. It was split to its end.
-proc vawk.with_count(x: vawk.Line, n: i64) -> vawk.Line {
-  let line(s, extra, spare, bounds, nums, old, rest, _, most, at) = x;
+// The line has `n` fields from now on. It was split to its end. Its text is what the fields say from now on, or, with `kept`, stays as it is.
+proc vawk.with_count(x: vawk.Line, n: i64, kept: Bool) -> vawk.Line {
+  let line(s, extra, spare, bounds, nums, old, rest, whole, most, at) = x;
   let bounds = for k in std.max(old, 0)..n with bounds: vec.Vec(i64) = bounds {
     vawk.add_bound(vawk.add_bound(bounds, 2 * k, 0), 2 * k + 1, 0)
   };
-  vawk.Line.line(s, extra, spare, bounds, nums, std.max(n, 0), rest, 0, most, at)
+  let whole = if kept { whole } else { 0 };
+  vawk.Line.line(s, extra, spare, bounds, nums, std.max(n, 0), rest, whole, most, at)
 }
 
 // Keeps of `extra` only what a field needs.
@@ -293,7 +294,7 @@ proc vawk.tidy(x: vawk.Line) -> vawk.Line {
 
 // Sets field `k` (from 1 on) of a line that was split to its end. `format` is for numbers.
 proc vawk.set_field(x: vawk.Line, k: i64, ref v: vawk.Value, ref format: Str) -> vawk.Line {
-  let x = if x.n < k { vawk.with_count(x, k) } else { x };
+  let x = if x.n < k { vawk.with_count(x, k, false) } else { x };
   let x = if x.most < Str.len(x.extra) { vawk.tidy(x) } else { x };
   let line(s, extra, spare, bounds, nums, n, rest, _, most, at) = x;
   let from = Str.len(extra);
@@ -321,7 +322,7 @@ proc vawk.set_field(x: vawk.Line, k: i64, ref v: vawk.Value, ref format: Str) ->
 
 type vawk.Joined : Own { joined(bounds: vec.Vec(i64), out: Str) }
 
-// Makes the line out of its fields again.
+// Makes the line out of its fields again. It is a text then, whatever the fields are.
 proc vawk.rejoin(x: vawk.Line, ref between: Str) -> vawk.Line {
   if x.whole != 0 {
     x
@@ -347,6 +348,6 @@ proc vawk.rejoin(x: vawk.Line, ref between: Str) -> vawk.Line {
       }
     };
     let joined(bounds, out) = joined;
-    vawk.Line.line(out, extra, s, bounds, nums, n, rest, 1, most, at)
+    vawk.Line.line(out, extra, s, bounds, nums, n, rest, 2, most, at)
   }
 }

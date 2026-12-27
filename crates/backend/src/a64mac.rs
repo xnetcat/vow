@@ -58,6 +58,7 @@ const MAC_SIGNALS: [u8; 32] =
 // The numbers of Linux that are given here.
 const EPERM: u64 = 1;
 const ENOENT: i64 = 2;
+const ENOMEM: i64 = 12;
 const EACCES: i64 = 13;
 const EBUSY: i64 = 16;
 const EEXIST: i64 = 17;
@@ -628,6 +629,27 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         }
         SysOp::Fchmod => rt.checked(asm, "_fchmod"),
         SysOp::Fchown => rt.checked(asm, "_fchown"),
+        // The functions here have two operands more: a place in the value, which is for a kind of attribute that Linux has not, and how
+        // links are followed.
+        SysOp::Getxattr => {
+            asm.mov_imm(4, 0);
+            asm.mov_imm(5, 0);
+            long(rt, asm, "_fgetxattr");
+        }
+        SysOp::Setxattr => {
+            asm.mov_imm(4, 0);
+            asm.mov_imm(5, 0);
+            rt.checked(asm, "_fsetxattr");
+        }
+        SysOp::Listxattr => {
+            asm.mov_imm(3, 0);
+            long(rt, asm, "_flistxattr");
+        }
+        SysOp::Removexattr => {
+            asm.mov_imm(2, 0);
+            rt.checked(asm, "_fremovexattr");
+        }
+        SysOp::CopyAccess => copy_access(rt, asm),
         SysOp::Rename => rename(rt, asm),
         SysOp::Mkdir => {
             // For the name of a file with a slash after it, Linux says that there is something.
@@ -987,6 +1009,71 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         SysOp::Spawn | SysOp::Screen | SysOp::Pty | SysOp::Hold | SysOp::Release => rt.several(asm, op),
     }
     asm.bind(done);
+}
+
+/// `x0` = the access list of the file `x0`, to be freed. If it has none, goes to `none`, and after an error to `out` with minus its number.
+fn access_list(rt: &mut Runtime, asm: &mut Asm, none: Label, out: Label) {
+    let there = asm.label();
+    rt.function(asm, "_acl_get_fd");
+    asm.jump_not_zero(0, there);
+    asm.mov_imm(0, -1);
+    rt.or_error(asm);
+    // Not every file system has such lists.
+    for error in [ENOENT, EOPNOTSUPP] {
+        asm.put(addsub_imm(false, true, ZR, 0, error as u64));
+        asm.jump_if(Cc::Eq, none);
+    }
+    asm.jump(out);
+    asm.bind(there);
+}
+
+/// What `cp -p` does for the list of `x0` and the file `x1`, and `chmod -N` for `x1` when `x0` has none.
+fn copy_access(rt: &mut Runtime, asm: &mut Asm) {
+    /// `FILESEC_ACL` and `_FILESEC_REMOVE_ACL`
+    const LIST: i64 = 5;
+    const REMOVE: i64 = 1;
+    let (none, fine, freed, out) = (asm.label(), asm.label(), asm.label(), asm.label());
+    // [0]: the files, [16]: what has to be freed, [24]: the result
+    asm.add_imm(SP, SP, -32);
+    keep(asm, 0, 1, 0);
+    access_list(rt, asm, none, out);
+    asm.put(store(Mem::X, 0, SP, 16));
+    asm.put(mov(1, 0));
+    asm.put(load(Mem::X, 0, SP, 8));
+    rt.checked(asm, "_acl_set_fd");
+    asm.put(store(Mem::X, 0, SP, 24));
+    asm.put(load(Mem::X, 0, SP, 16));
+    rt.function(asm, "_acl_free");
+    asm.put(load(Mem::X, 0, SP, 24));
+    asm.jump(out);
+    asm.bind(none);
+    asm.put(load(Mem::X, 0, SP, 8));
+    access_list(rt, asm, fine, out);
+    rt.function(asm, "_acl_free");
+    rt.function(asm, "_filesec_init");
+    asm.put(store(Mem::X, 0, SP, 16));
+    let some = asm.label();
+    asm.jump_not_zero(0, some);
+    asm.mov_imm(0, -ENOMEM);
+    asm.jump(out);
+    asm.bind(some);
+    asm.mov_imm(1, LIST);
+    asm.mov_imm(2, REMOVE);
+    rt.checked(asm, "_filesec_set_property");
+    asm.jump_not_zero(0, freed);
+    asm.put(load(Mem::X, 0, SP, 8));
+    asm.put(load(Mem::X, 1, SP, 16));
+    rt.checked(asm, "_fchmodx_np");
+    asm.bind(freed);
+    asm.put(store(Mem::X, 0, SP, 24));
+    asm.put(load(Mem::X, 0, SP, 16));
+    rt.function(asm, "_filesec_free");
+    asm.put(load(Mem::X, 0, SP, 24));
+    asm.jump(out);
+    asm.bind(fine);
+    asm.mov_imm(0, 0);
+    asm.bind(out);
+    asm.add_imm(SP, SP, 32);
 }
 
 /// Goes to `other` unless `x0` is minus the number of one of these errors.

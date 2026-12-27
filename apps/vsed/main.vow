@@ -110,7 +110,7 @@ proc vsed.start(x: vsed.Script, o: vsed.Options, how: vsed.How, names: vec.Vec(S
       let names = if vec.len(names) == 0 { vec.push(names, "-") } else { names };
       let src = posix.no_source();
       let src = if o.slow { src with { piece = 1 } } else { src };
-      let files = vsed.Files.files(names, 0, -1, src, "", "", false, 0);
+      let files = vsed.Files.files(names, 0, -1, src, posix.no_new(), option.Owned.none(), 0);
       let states = vsed.states(p);
       let out = if o.edit { vsed.nowhere() } else { posix.standard() };
       let m = vsed.Machine.machine(

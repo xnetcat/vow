@@ -1463,3 +1463,20 @@ run	set	-	a	2
 in	a=1 # one\x0a
 out	a=2 # one
 status	0
+
+# ours: a file has the line ends that its first line has, and what stands in a text stays as it is.
+run	fmt	-
+in	a=1\x0d\x0as = """x\x0ay\x0d\x0a"""\x0d\x0ab=2\x0d\x0a
+out	a = 1\x0d
+out	s = """x
+out	y\x0d
+out	"""\x0d
+out	b = 2\x0d
+status	0
+# ours
+run	fmt	-
+in	s="""x\x0d\x0ay"""\x0ab=2\x0a
+out	s = """x\x0d
+out	y"""
+out	b = 2
+status	0

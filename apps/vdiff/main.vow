@@ -90,6 +90,17 @@ proc vdiff.without_returns(s: Str) -> Str {
   }
 }
 
+// What messages call a file, and what stands in the header.
+type vdiff.Titled : Own { titled(name: Str, title: Str) }
+
+// What messages call the file `name`.
+fn vdiff.called(ref name: Str, label: option.Owned(Str)) -> Str {
+  match label {
+    some(s) => s,
+    none => Str.clone(name),
+  }
+}
+
 // `missing`: the file counts as an empty one.
 proc vdiff.open(
   name: Str, label: option.Owned(Str), missing: Bool, ref z: zone.Zone, ref how: vdiff.How
@@ -108,8 +119,11 @@ proc vdiff.open(
       vdiff.Opened.error(code)
     },
     ok(s) => {
-      let title = match label {
-        some(s) => s,
+      let titled(name, title) = match label {
+        some(s) => {
+          Str.drop(name);
+          vdiff.Titled.titled(Str.clone(s), s)
+        },
         none => {
           let modified = if missing {
             0
@@ -122,7 +136,8 @@ proc vdiff.open(
             }
           };
           let stamp = vdiff.stamp(z, modified);
-          std.append(vdiff.push_name("", name), stamp)
+          let title = std.append(vdiff.push_name("", name), stamp);
+          vdiff.Titled.titled(name, title)
         },
       };
       let s = if how.carriage { vdiff.without_returns(s) } else { s };
@@ -201,8 +216,17 @@ proc vdiff.pair(
   };
   let one = a != "-" && b != "-" && how.style.form != vdiff.Form.side && vdiff.kind(a) == fs.file()
     && vdiff.one_file(a, b);
-  let r = if one && how.style.form != vdiff.Form.ed {
-    if how.same { vdiff.say(t, $"Files {a} and {b} are identical") } else { t }
+  let r = if one {
+    if how.same {
+      let x = vdiff.called(a, label(0));
+      let y = vdiff.called(b, label(1));
+      let r = vdiff.say(t, $"Files {x} and {y} are identical");
+      Str.drop(x);
+      Str.drop(y);
+      r
+    } else {
+      t
+    }
   } else {
     match vdiff.open(Str.clone(a), label(0), old, z, how) {
       error(code) => vdiff.failed(t, a, code),

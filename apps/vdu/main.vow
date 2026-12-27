@@ -1,6 +1,7 @@
 // vdu: how much room files and directories take, as `du` of GNU says it, in the order of the names or of the sizes.
 import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
+import "pkg:posix/shown.vow";
 import "pkg:walk/glob.vow";
 import "std/calendar.vow";
 import "std/env.vow";
@@ -196,12 +197,12 @@ type vdu.How : Own {
   how(
     unit: vdu.Unit, all: Bool, depth: i64, apart: Bool, apparent: Bool, inodes: Bool, least: i64,
     most: i64, links: Bool, follow: Bool, first: Bool, one: Bool, zero: Bool, time: i64, style: i64,
-    sorted: Bool, many: Bool, exclude: vec.Vec(Str), zone: zone.Zone
+    sorted: Bool, many: Bool, screen: Bool, exclude: vec.Vec(Str), zone: zone.Zone
   ),
 }
 
 proc vdu.free_how(how: vdu.How) {
-  let how(unit, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, exclude, zone) = how;
+  let how(unit, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, exclude, zone) = how;
   vdu.Unit.free(unit);
   vec.free_all(exclude, Str.drop);
   zone.free(zone);
@@ -214,7 +215,7 @@ type vdu.State : Own {
   state(out: posix.Sink, seen: map.Map(i64), lines: vec.Vec(vdu.Line), failed: Bool),
 }
 
-proc vdu.complain(s: Str) { io.eprint_line(std.append("vdu: ", s)) }
+proc vdu.complain(s: Str) { posix.complain("vdu", s) }
 
 proc vdu.failed(s: vdu.State, ref what: Str, ref path: Str, code: i64) -> vdu.State {
   let state(out, seen, lines, _) = s;
@@ -253,7 +254,7 @@ proc vdu.print(s: vdu.State, size: i64, newest: i64, ref path: Str, ref how: vdu
         '\t'
       );
       let out = if how.time != 0 { vdu.push_time(out, newest, how) } else { out };
-      text.push_byte(Str.concat(out, path), if how.zero { 0 } else { '\n' })
+      text.push_byte(posix.push_name(out, path, how.screen), if how.zero { 0 } else { '\n' })
     };
     let state(out, seen, lines, failed) = s;
     if how.sorted {
@@ -530,7 +531,8 @@ proc vdu.start(options: vec.Vec(posix.Option), names: vec.Vec(Str), ref from: St
       unit, has("a"), if has("s") { 0 } else { depth }, has("S"), has("apparent-size") || has("b"),
       has("inodes"), if has("t") && !minus { bound } else { -9223372036854775808 },
       if minus { bound } else { 9223372036854775807 }, has("l"), has("L"), has("D") || has("H"),
-      has("x"), has("0"), time, style, has("sort"), 1 < vec.len(names), patterns, zone.local()
+      has("x"), has("0"), time, style, has("sort"), 1 < vec.len(names),
+      !has("0") && posix.on_screen(), patterns, zone.local()
     );
     let total = has("c");
     vec.free_all(options, posix.Option.free);

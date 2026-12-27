@@ -1,5 +1,6 @@
 // vps: prints the processes of a Linux machine, as ps does.
 import "pkg:posix/files.vow";
+import "pkg:posix/shown.vow";
 import "process.vow";
 import "std/calendar.vow";
 import "std/dates.vow";
@@ -1388,7 +1389,7 @@ proc vps.make(ref names: vec.Vec(Str), digits: i64, short: Bool) -> vps.Made {
 }
 
 proc vps.complain(s: Str) -> i64 {
-  io.eprint_line(std.append("vps: ", s));
+  posix.complain("vps", s);
   1
 }
 

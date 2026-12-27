@@ -3,6 +3,7 @@ import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
 import "pkg:posix/posix.vow";
 import "pkg:posix/replace.vow";
+import "pkg:posix/shown.vow";
 import "pkg:vdiff/compare.vow";
 import "pkg:walk/walk.vow";
 import "std/diff.vow";
@@ -41,7 +42,7 @@ fn vreplace.usage() -> Str { """
   The status is 0, or 1 after an error.
   """ }
 
-proc vreplace.complain(s: Str) { io.eprint_line(std.append("vreplace: ", s)) }
+proc vreplace.complain(s: Str) { posix.complain("vreplace", s) }
 
 // ----- Replacing in a text -----
 
@@ -127,44 +128,10 @@ fn vreplace.in_text(ref c: vreplace.Job, ref s: Str) -> vreplace.Edit {
 
 // ----- Files -----
 
-// What the system says about a file, without the time of the last use: it is the same as long as nobody writes to it. "" on an error.
-proc vreplace.state(ref path: Str) -> Str {
-  match fs.path(path) {
-    bad => "",
-    ok(p, last, _, _) => {
-      let r = match fs.stat_once(p, fs.stat_buffer(), last) {
-        ok(b) => {
-          let s = for i in 0..72 with s: Str = "" { text.push_byte(s, b[i]) };
-          let s = for i in 88..120 with s: Str = s { text.push_byte(s, b[i]) };
-          Bytes.drop(b);
-          s
-        },
-        error(b, _) => {
-          Bytes.drop(b);
-          ""
-        },
-      };
-      Str.drop(p);
-      r
-    },
-  }
-}
-
-// How many names the file with this state has.
-fn vreplace.names(ref state: Str) -> i64 { text.byte_at(state, 16) + 256 * text.byte_at(state, 17) }
-
-// Whether nobody changed a file between two of these states. Of a file with several names the number of names and the time of the last change of
-// anything do not count: they change when another of its names gets a new file.
-fn vreplace.same(ref a: Str, ref b: Str) -> Bool {
-  a == b
-    || 1 < vreplace.names(a) && Str.len(a) == 104 && Str.len(b) == 104
-      && diff.same_bytes(a, 0, b, 0, 16) && diff.same_bytes(a, 24, b, 24, 64)
-}
-
-// A file that has matches. `state`: what it was when it was read. `temp`: where its new content is; for `to` and `over` see `posix.Fresh`.
-// For a preview, `old` and `new` are both contents.
+// A file that has matches. `state`: the stamp of it when it was read. `x`: where its new content is, see `posix.New`. For a preview, `old` and `new`
+// are both contents.
 type vreplace.Change : Own {
-  change(path: Str, state: Str, temp: Str, to: Str, over: Bool, count: i64, old: Str, new: Str),
+  change(path: Str, state: Str, x: posix.New, count: i64, old: Str, new: Str),
 } derive (free)
 
 type vreplace.Found : Own { found(all: vec.Vec(vreplace.Change), errors: Str) }
@@ -173,7 +140,7 @@ proc vreplace.fresh(ref _c: vreplace.Job) -> vreplace.Found { vreplace.Found.fou
 
 proc vreplace.failed(r: vreplace.Found, ref path: Str, code: i64) -> vreplace.Found {
   let why = if code == walk.in_circles() { "a link in a circle" } else { posix.error(code) };
-  let line = $"vreplace: {path}: {why}\n";
+  let line = posix.message("vreplace", $"{path}: {why}");
   Str.drop(why);
   let r = r with { errors = Str.concat(r.errors, line) };
   Str.drop(line);
@@ -214,22 +181,46 @@ proc vreplace.join(a: vreplace.Found, b: vreplace.Found) -> vreplace.Found {
 }
 
 // Writes `s` beside the file, with `sync` down to the disk.
-type vreplace.Written : Own { ok(temp: Str, to: Str, over: Bool), error(code: i64) }
+type vreplace.Written : Own { ok(x: posix.New), error(code: i64) }
 
-proc vreplace.write(ref path: Str, ref s: Str, sync: Bool) -> vreplace.Written {
-  match posix.fresh(path, ".vreplace", true, 438) {
+proc vreplace.write(ref path: Str, ref s: Str, ref state: Str, sync: Bool) -> vreplace.Written {
+  match posix.fresh(path, ".vreplace", true, 438, state) {
     error(code) => vreplace.Written.error(code),
-    ok(h, temp, to, over) => {
+    ok(h, old, x) => {
       let first = posix.code(io.write_all(h, s));
-      let last = posix.done_with(h, to, -1, sync || over);
+      let finished(x, last) = posix.done_with(h, old, x, -1, sync);
       let code = if first == 0 { last } else { first };
       if code == 0 {
-        vreplace.Written.ok(temp, to, over)
+        vreplace.Written.ok(x)
       } else {
-        fs.remove(temp);
-        Str.drop(temp);
-        Str.drop(to);
+        fs.remove(x.temp);
+        posix.New.free(x);
         vreplace.Written.error(code)
+      }
+    },
+  }
+}
+
+type vreplace.Read : Own { ok(s: Str, state: Str), error(code: i64) }
+
+// What was no regular file to begin with is read as it is: only if there is something to replace it is an error.
+proc vreplace.read(ref path: Str, preview: Bool) -> vreplace.Read {
+  let odd = preview || match fs.metadata(path) {
+    ok(kind, _, _, _) => kind != fs.file(),
+    error(_) => false,
+  };
+  match if odd { fs.open(path) } else { posix.open_regular(path) } {
+    error(code) => vreplace.Read.error(code),
+    ok(h) => {
+      let state = posix.stamp(h);
+      let got = io.read_all(h);
+      io.close(h);
+      match got {
+        ok(s) => vreplace.Read.ok(s, state),
+        error(code) => {
+          Str.drop(state);
+          vreplace.Read.error(code)
+        },
       }
     },
   }
@@ -239,13 +230,9 @@ proc vreplace.write(ref path: Str, ref s: Str, sync: Bool) -> vreplace.Written {
 proc vreplace.in_file(
   ref c: vreplace.Job, r: vreplace.Found, ref path: Str, named: Bool
 ) -> vreplace.Found {
-  let state = vreplace.state(path);
-  match fs.read(path) {
-    error(code) => {
-      Str.drop(state);
-      vreplace.failed(r, path, code)
-    },
-    ok(s) => {
+  match vreplace.read(path, c.preview) {
+    error(code) => vreplace.failed(r, path, code),
+    ok(s, state) => {
       if !named && 0 <= option.or(text.find_byte(s, 0, 0), -1) {
         Str.drop(state);
         Str.drop(s);
@@ -261,25 +248,23 @@ proc vreplace.in_file(
           let found(all, errors) = r;
           vreplace.Found.found(
             vec.push(
-              all, vreplace.Change.change(Str.clone(path), state, "", "", false, count, s, new)
+              all, vreplace.Change.change(Str.clone(path), state, posix.no_new(), count, s, new)
             ),
             errors
           )
         } else {
           Str.drop(s);
-          let written = vreplace.write(path, new, c.sync);
+          let written = vreplace.write(path, new, state, c.sync);
           Str.drop(new);
           match written {
             error(code) => {
               Str.drop(state);
               vreplace.failed(r, path, code)
             },
-            ok(temp, to, over) => {
+            ok(x) => {
               let found(all, errors) = r;
               vreplace.Found.found(
-                vec.push(
-                  all, vreplace.Change.change(Str.clone(path), state, temp, to, over, count, "", "")
-                ),
+                vec.push(all, vreplace.Change.change(Str.clone(path), state, x, count, "", "")),
                 errors
               )
             },
@@ -378,26 +363,17 @@ proc vreplace.fault(ref path: Str, code: i64) {
 }
 
 // Puts one file in place. The new status.
-proc vreplace.settle(ref x: vreplace.Change, status: i64) -> i64 {
-  let state = vreplace.state(x.path);
-  let same = vreplace.same(x.state, state);
-  Str.drop(state);
-  if !same {
-    vreplace.complain($"{x.path}: changed since it was read; it stays as it is");
-    fs.remove(x.temp);
-    1
+proc vreplace.settle(ref c: vreplace.Change, status: i64) -> i64 {
+  let code = posix.code(posix.replace(c.x));
+  if code == 0 {
+    status
   } else {
-    let code = posix.code(posix.replace(x.temp, x.to, x.over));
-    if code == 0 {
-      status
-    } else {
-      let why = posix.error(code);
-      let more = posix.give_up(x.temp, x.over);
-      vreplace.complain($"{x.path}: {why}{more}");
-      Str.drop(more);
-      Str.drop(why);
-      1
-    }
+    let why = posix.error(code);
+    let more = posix.give_up(c.x, code);
+    vreplace.complain($"{c.path}: {why}{more}");
+    Str.drop(more);
+    Str.drop(why);
+    1
   }
 }
 
@@ -440,25 +416,29 @@ proc vreplace.finish(r: vreplace.Found, preview: Bool, show: vreplace.Show) -> i
       // The same file by another name or a second argument.
       let key = text.slice(x.state, 0, 16);
       // Each name of a file with several gets a new file.
-      let key = if vreplace.names(x.state) == 1 { key } else { std.append(key, path.normal(x.to)) };
+      let key = if posix.stamp_names(x.state) == 1 {
+        key
+      } else {
+        std.append(key, path.normal(x.x.to))
+      };
       let again = 0 <= map.get(seen, key, -1);
       let seen = if again { seen } else { map.set(seen, key, 1) };
       Str.drop(key);
       if again {
-        if 0 < Str.len(x.temp) {
-          fs.remove(x.temp);
+        if 0 < Str.len(x.x.temp) {
+          fs.remove(x.x.temp);
         }
         vreplace.Change.free(x);
         continue(v, seen, out, status)
       } else {
         let status = if preview { status } else { vreplace.settle(x, status) };
-        let change(path, state, temp, to, _, count, old, new) = x;
+        let change(path, state, x, count, old, new) = x;
         Str.drop(state);
-        Str.drop(temp);
-        Str.drop(to);
+        posix.New.free(x);
         let out = if show.count || show.names {
           let line = text.push_byte(
-            Str.clone(path), if show.zero { 0 } else if show.count { ':' } else { '\n' }
+            if show.zero { Str.clone(path) } else { posix.for_screen(Str.clone(path)) },
+            if show.zero { 0 } else if show.count { ':' } else { '\n' }
           );
           let line = if show.count { Str.push(std.push_i64(line, count), '\n') } else { line };
           let out = posix.ease(out with { held = Str.concat(out.held, line) });
@@ -471,7 +451,7 @@ proc vreplace.finish(r: vreplace.Found, preview: Bool, show: vreplace.Show) -> i
           let a = vreplace.file(vreplace.title("a/", path), old);
           let b = vreplace.file(vreplace.title("b/", path), new);
           let told(out, _, _, _) = vdiff.files(
-            vdiff.Told.told(out, false, false, false), a, b, how
+            vdiff.Told.told(out, false, false, false), a, b, false, how
           );
           out
         } else {
@@ -509,7 +489,7 @@ proc vreplace.filter(ref c: vreplace.Job, show: vreplace.Show) -> i64 {
         let all = vec.push(
           vec.new(vreplace.Change),
           vreplace.Change.change(
-            "-", "", "", "", false, count, if count == 0 { Str.clone(new) } else { Str.clone(s) },
+            "-", "", posix.no_new(), count, if count == 0 { Str.clone(new) } else { Str.clone(s) },
             Str.clone(new)
           ),
         );
