@@ -4,6 +4,7 @@ import "lines.vow";
 import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
 import "pkg:posix/replace.vow";
+import "pkg:posix/shown.vow";
 import "shape.vow";
 import "std/env.vow";
 import "std/fs.vow";
@@ -29,7 +30,7 @@ fn vtoml.usage() -> Str { """
     -c, --check    with fmt: only names the files that would change, with the status 1
   """ }
 
-proc vtoml.complain(s: Str) { io.eprint_line(std.append("vtoml: ", s)) }
+proc vtoml.complain(s: Str) { posix.complain("vtoml", s) }
 
 proc vtoml.push_json(out: Str, ref v: toml.Value, left: i64) -> Str {
   let rest = left - 1;
@@ -145,6 +146,22 @@ proc vtoml.read(ref path: Str) -> vtoml.Read {
   }
 }
 
+// The same. Unless it is only read, `path` has to be a regular file: reading a pipe takes from it what nobody can put back.
+proc vtoml.read_for(ref path: Str, only_read: Bool) -> vtoml.Read {
+  let other = !only_read && path != "-" && match fs.metadata(path) {
+    ok(kind, _, _, _) => kind != fs.file() && kind != fs.directory(),
+    error(_) => false,
+  };
+  if other {
+    let why = posix.error(posix.not_regular());
+    vtoml.complain($"{path}: {why}");
+    Str.drop(why);
+    vtoml.Read.failed
+  } else {
+    vtoml.read(path)
+  }
+}
+
 // Prints `s`: 0, or 1 if that is not possible.
 proc vtoml.print(s: Str) -> i64 {
   let out = posix.standard();
@@ -171,7 +188,7 @@ proc vtoml.store(ref path: Str, ref old: Str, s: Str) -> i64 {
     ok(h, temp, to, over) => {
       let first = posix.code(io.write_all(h, s));
       Str.drop(s);
-      let last = posix.done_with(h, to, -1, true);
+      let last = posix.done_with(h, to, over, -1, true);
       let changed = match fs.read(to) {
         ok(now) => {
           let r = now != old;
@@ -324,7 +341,7 @@ proc vtoml.change(ref file: Str, ref where: Str, ref value: Str, print: Bool) ->
   match vtoml.path(where) {
     wrong => vtoml.wrong_use($"'{where}' is no path"),
     ok(path) => {
-      let r = match vtoml.read(file) {
+      let r = match vtoml.read_for(file, print) {
         failed => 1,
         ok(s, v) => {
           let made = if value == "" { vtoml.del(s, path) } else { vtoml.set(s, path, value) };
@@ -398,7 +415,7 @@ proc vtoml.one_value(ref value: Str) -> Bool {
 
 proc vtoml.format(ref files: vec.Vec(Str), only_say: Bool, print: Bool) -> i64 {
   for i in 1..vec.len(files) with status: i64 = 0 {
-    match vtoml.read(files[i]) {
+    match vtoml.read_for(files[i], only_say || print) {
       failed => 2,
       ok(s, v) => {
         let t = vtoml.shape(s);

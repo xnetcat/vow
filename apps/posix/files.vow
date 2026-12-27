@@ -29,6 +29,10 @@ fn posix.error(code: i64) -> Str {
     36 => "File name too long",
     39 => "Directory not empty",
     40 => "Too many levels of symbolic links",
+    // Of `replace.vow`.
+    1000 => "a new file cannot have its owner, access rights and attributes, and it cannot be written over",
+    1001 => "a copy of it cannot have its owner, access rights and attributes",
+    1002 => "not a regular file",
     _ => io.message(code),
   }
 }

@@ -1241,8 +1241,8 @@ proc test.the_letters_of_unicode() -> Bool {
     }
   }
 }
-fn folded(ref p: Str, ref s: Str) -> Bool {
-  match regex.compile_folded(p, true) {
+fn finds_folded(ref p: Str, fold: Bool, ref s: Str) -> Bool {
+  match regex.compile_folded(p, fold, true) {
     bad(_, why) => {
       let u = Str.drop(why);
       false
@@ -1254,6 +1254,7 @@ fn folded(ref p: Str, ref s: Str) -> Bool {
     },
   }
 }
+fn folded(ref p: Str, ref s: Str) -> Bool { finds_folded(p, true, s) }
 proc test.unicode_on_demand() -> Bool {
   // Without the flag nothing is different from before.
   found("\\w+", "né 1", "0-1 4-5") && found("(?i)É", "é", "") && found("\\d", "٣", "")
@@ -1268,5 +1269,72 @@ proc test.unicode_on_demand() -> Bool {
       "(?u)a\\b", "a",
       "bad 5 with (?u) there is no \\b for the words of all languages; write (?-u:\\b) for that of ASCII",
     ) && folded("élan", "ÉLAN") && folded("[à-é]lan\\b", "Élan") && !folded("k", "\u{212a}")
-    && !folded("\\w", "é") && folded("\u{212a}", "k")
+    && !folded("\\w", "é") && folded("\u{212a}", "k") && finds_folded("(?i:É)", false, "é")
+    && !finds_folded("(?i:a)É", false, "aé") && folded("^\\x{c9}$", "é") && !folded("[^é]", "Éé")
+    && folded("ü", "Ü")
+}
+
+// ----- Without empty matches -----
+
+fn push_ends(out: Str, ref g: vec.Vec(i64), i: i64) -> Str where 0 <= i decreases vec.len(g) - i {
+  if i < vec.len(g) && i < 4 {
+    push_ends(Str.push(std.push_i64(out, g[i]), if i == 1 { '|' } else { ' ' }), g, i + 1)
+  } else {
+    out
+  }
+}
+
+// Without empty matches: where each match and its first group begin and end. jq 1.7 says the same of these with the flags `gn`.
+proc some_of(ref p: Str, ref s: Str) -> Str {
+  match regex.compile_some(p, false, false) {
+    bad(_, why) => why,
+    ok(r) => {
+      let out = regex.each_groups(r, s, 0, "", fn(out: Str, ref s: Str, ref g) => {
+        let out = push_ends(out, g, 0);
+        regex.On.on(out, if 1 < vec.len(g) { g[1] } else { -1 })
+      });
+      let ok = regex.is_match(r, s) == (0 < Str.len(out));
+      regex.free(r);
+      if ok { out } else { Str.concat(out, "is_match") }
+    },
+  }
+}
+proc test.no_empty_match() -> Bool {
+  is(some_of("b*", "aabbab"), "2 4|5 6|") && is(some_of("x*|b", "aabbab"), "2 3|3 4|5 6|")
+    && is(some_of("b*?", "abb"), "1 2|2 3|") && is(some_of("(a??)b??", "ab"), "0 1|0 1 1 2|1 1 ")
+    && is(some_of("", "ab"), "") && is(some_of("^|$|\\b", "a b"), "")
+    && is(some_of("(x)?b?", "abxb"), "1 2|-1 -1 2 4|2 3 ") && is(some_of("ab|", "ab"), "0 2|")
+    && is(some_of("\\b(|b+)\\b", "a bb"), "2 4|2 4 ")
+  // About a repetition of what can be nothing jq says something else.
+  && is(some_of("(a*)*", "baab"), "1 3|1 3 ") && is(some_of("(|a)+", "aa"), "0 2|1 2 ")
+}
+
+// The same where vectors, the ends of lines and the table for groups do the work, at each distance around the sizes of vectors.
+proc test.no_empty_match_anywhere() -> Bool {
+  loop (k: i64 = 0) -> Bool {
+    if k < 140 {
+      let gap = times("-", k);
+      let s = $"{gap}ab1{gap}";
+      let at = $"{k} {k + 3}|";
+      let same = is(some_of("[a-z0-9]*", s), at) && is(some_of("(?:ab1)?", s), at)
+        && is(some_of("(?:ab1|)", s), at) && is(some_of("(?:x|ab1)*", s), at);
+      let end = $"{gap}  \n\n{gap} ";
+      let last = $"{2 * k + 4} {2 * k + 5}|";
+      let spaces = $"{k} {k + 2}|{2 * k + 4} {2 * k + 5}|";
+      let ends = is(some_of("(?m) *$", end), spaces) && is(some_of("(?m)^$", end), "")
+        && is(some_of(" *$", end), last) && is(some_of("$", end), "");
+      let two = $"{k} {k + 3}|{k} {k + 2} ";
+      let groups = is(some_of("([a-z]*)(\\d?)", s), two);
+      Str.drop(gap);
+      Str.drop(s);
+      Str.drop(at);
+      Str.drop(end);
+      Str.drop(spaces);
+      Str.drop(last);
+      Str.drop(two);
+      if same && ends && groups { continue(k + 1) } else { break(false) }
+    } else {
+      break(true)
+    }
+  }
 }

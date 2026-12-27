@@ -2671,6 +2671,8 @@ out	.marks/late
 out	.marks/only
 out	.marks/two
 out	.rgignore
+out	.sizes/t
+out	.sizes/w
 out	by_git
 out	cc.t
 out	code/Makefile
@@ -2777,6 +2779,8 @@ out	.marks/late
 out	.marks/only
 out	.marks/two
 out	.rgignore
+out	.sizes/t
+out	.sizes/w
 out	a.o
 out	ac.t
 out	build/x
@@ -3857,35 +3861,7 @@ out	code/x.py:return
 out	code/x{y:ha
 status	0
 
-# -i is for the letters of all languages.
-run	-i	-o	-n	\xc3\x89LAN
-in	un \xc3\xa9lan\n\xc3\x89lan et \xc3\x89LAN\nelan\n
-out	1:\xc3\xa9lan
-out	2:\xc3\x89lan
-out	2:\xc3\x89LAN
-status	0
-
-run	-i	-o	[\xc3\xa0-\xc3\xa9]+
-in	\xc3\x80\xc3\xa9E \xc3\x9f\n
-out	\xc3\x80\xc3\xa9
-status	0
-
-run	-i	-F	-n	\xce\xa3
-in	\xcf\x82\n\xcf\x83\ns\n
-out	1:\xcf\x82
-out	2:\xcf\x83
-status	0
-
-run	-i	\xc3\xa9	text/words
-out	caf\xc3\xa9 au lait
-status	0
-
-run	-S	-n	\xc3\xa9
-in	\xc3\x89\n\xc3\xa9\n
-out	1:\xc3\x89
-out	2:\xc3\xa9
-status	0
-
+# A capital letter beyond ASCII ends -S, and one among many words is found in both sizes.
 run	-S	-n	\xc3\x89
 in	\xc3\x89\n\xc3\xa9\n
 out	1:\xc3\x89
@@ -3894,12 +3870,6 @@ status	0
 run	-i	-c	-f	text/foreign
 in	\xc3\x89 1\nw07\n\xc3\xa9 2\nW19\n
 out	4
-status	0
-
-# ours: a letter of ASCII is the same as another one of ASCII only.
-run	-i	-c	k
-in	k\nK\n\xe2\x84\xaa\n
-out	2
 status	0
 
 # Words that can be nothing, also on empty lines.
@@ -3954,4 +3924,102 @@ in	\nx y\n\n
 out	1:1:
 out	2:1:x
 out	3:1:
+
+# Letters beyond ASCII without regard to case: alone, in a class, by number, and among many words.
+file	.sizes/t	Élan élan\nTHÉ thé\nẞ ß SS\nΣ σ ς\nǆ ǅ Ǆ\nИ и\nЖ\nœ\n日\n
+file	.sizes/w	zz0\nzz1\nzz2\nzz3\nzz4\nzz5\nzz6\nzz7\nzz8\nzz9\nzz10\nzz11\nzz12\nzz13\nzz14\nzz15\nzz16\nzz17\nzz18\nzz19\nzz20\nzz21\né\nи\nσ\n
+run	-i	É	.sizes/t
+out	\xc3\x89lan \xc3\xa9lan
+out	TH\xc3\x89 th\xc3\xa9
+status	0
+run	-i	-o	[à-é]l	.sizes/t
+out	\xc3\x89l
+out	\xc3\xa9l
+status	0
+run	-i	-o	[^éa-z ]	.sizes/t
+out	\xe1\xba\x9e
+out	\xc3\x9f
+out	\xce\xa3
+out	\xcf\x83
+out	\xcf\x82
+out	\xc7\x86
+out	\xc7\x85
+out	\xc7\x84
+out	\xd0\x98
+out	\xd0\xb8
+out	\xd0\x96
+out	\xc5\x93
+out	\xe6\x97\xa5
+status	0
+run	-i	-o	\\x{e9}	.sizes/t
+out	\xc3\x89
+out	\xc3\xa9
+out	\xc3\x89
+out	\xc3\xa9
+status	0
+run	-i	-c	ß	.sizes/t
+out	1
+status	0
+run	-i	-o	ς	.sizes/t
+out	\xce\xa3
+out	\xcf\x83
+out	\xcf\x82
+status	0
+run	-i	-o	ǆ	.sizes/t
+out	\xc7\x86
+out	\xc7\x85
+out	\xc7\x84
+status	0
+run	-iF	ж	.sizes/t
+out	\xd0\x96
+status	0
+run	-S	é	.sizes/t
+out	\xc3\x89lan \xc3\xa9lan
+out	TH\xc3\x89 th\xc3\xa9
+status	0
+run	-S	É	.sizes/t
+out	\xc3\x89lan \xc3\xa9lan
+out	TH\xc3\x89 th\xc3\xa9
+status	0
+run	-o	(?i:É)|и	.sizes/t
+out	\xc3\x89
+out	\xc3\xa9
+out	\xc3\x89
+out	\xc3\xa9
+out	\xd0\xb8
+status	0
+run	-i	-o	thÉ|И	.sizes/t
+out	TH\xc3\x89
+out	th\xc3\xa9
+out	\xd0\x98
+out	\xd0\xb8
+status	0
+run	-i	-o	-F	-f	.sizes/w	.sizes/t
+out	\xc3\x89
+out	\xc3\xa9
+out	\xc3\x89
+out	\xc3\xa9
+out	\xce\xa3
+out	\xcf\x83
+out	\xcf\x82
+out	\xd0\x98
+out	\xd0\xb8
+status	0
+run	-o	-F	-f	.sizes/w	.sizes/t
+out	\xc3\xa9
+out	\xc3\xa9
+out	\xcf\x83
+out	\xd0\xb8
+status	0
+run	-i	-v	-F	-f	.sizes/w	.sizes/t
+out	\xe1\xba\x9e \xc3\x9f SS
+out	\xc7\x86 \xc7\x85 \xc7\x84
+out	\xd0\x96
+out	\xc5\x93
+out	\xe6\x97\xa5
+status	0
+# ours: a word with a `k` or an `s` is looked for without the sign for Kelvin and the long s.
+run	-i	-c	k
+in	K\n\xe2\x84\xaa\n
+out	1
 status	0

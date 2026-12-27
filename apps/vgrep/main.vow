@@ -12,6 +12,7 @@
 // only made where a match is.
 import "find.vow";
 import "types.vow";
+import "pkg:posix/shown.vow";
 import "pkg:walk/ignore.vow";
 import "pkg:walk/walk.vow";
 import "std/args.vow";
@@ -29,26 +30,6 @@ proc vgrep.has_input() -> Bool {
     ok(h) => {
       let r = match fs.metadata_of_handle(h) {
         ok(kind, _, _, _) => kind == fs.file() || kind == fs.pipe() || kind == fs.socket(),
-        error(_) => false,
-      };
-      io.close(h);
-      r
-    },
-  }
-}
-
-// Whether somebody reads the output on a screen: it is a device, and not the one that forgets everything.
-proc vgrep.on_screen() -> Bool {
-  match io.stdout() {
-    error(_) => false,
-    ok(h) => {
-      let r = match fs.metadata_of_handle(h) {
-        ok(kind, _, _, _) => kind == fs.character_device() && match fs.leads_elsewhere(
-          "/dev/null", h
-        ) {
-          ok => true,
-          error(_) => false,
-        },
         error(_) => false,
       };
       io.close(h);
@@ -187,7 +168,7 @@ proc vgrep.are_words(ref v: vec.Vec(Str), plain: Bool, fold: Bool) -> Bool {
 }
 
 proc vgrep.complain(s: Str) -> i64 {
-  io.eprint_line(json.push_all("vgrep: ", s));
+  posix.complain("vgrep", s);
   2
 }
 
@@ -525,9 +506,7 @@ proc main() -> i64 {
   let added(p, plain) = args.flag(
     p, "fixed-strings", "F", "The expressions are texts to find as they are."
   );
-  let added(p, fold) = args.flag(
-    p, "ignore-case", "i", "Small and capital letters (of ASCII) are the same."
-  );
+  let added(p, fold) = args.flag(p, "ignore-case", "i", "Small and capital letters are the same.");
   let added(p, smart) = args.flag(
     p, "smart-case", "S", "The same, unless an expression has a capital letter."
   );
@@ -702,7 +681,8 @@ proc main() -> i64 {
       };
       vgrep.free_texts(read);
       let json_too = args.has(a, as_json);
-      let screen = args.has(a, pretty) || vgrep.on_screen();
+      let terminal = posix.on_screen();
+      let screen = args.has(a, pretty) || terminal;
       let when = args.or(a, color, "auto");
       let colors = args.has(a, pretty) || when == "always" || when == "ansi"
         || when == "auto" && screen;
@@ -751,7 +731,7 @@ proc main() -> i64 {
         args.has(a, zero),
         if args.has(a, as_text) { 2 } else if args.has(a, binary) || 2 < less { 1 } else { 0 },
         stat, replaces, args.or(a, by, ""), !args.has(a, joined) && !everything,
-        args.or(a, separator, "--"), largest
+        args.or(a, separator, "--"), largest, terminal
       );
       let types(globs, fault) = vgrep.rules_of(args.texts(a, globs), false, fault);
       let types(folded, fault) = vgrep.rules_of(args.texts(a, iglobs), true, fault);
@@ -804,11 +784,7 @@ proc main() -> i64 {
           regex.compile("")
         } else if plain || vec.len(patterns) == 1 && how == 0 || vgrep.all_whole(patterns) {
           let p = vgrep.joined(patterns, plain, how);
-          let r = if fold {
-            regex.compile_folded(p, true)
-          } else {
-            regex.compile_with(p, false, true)
-          };
+          let r = regex.compile_folded(p, fold, true);
           Str.drop(p);
           r
         } else {

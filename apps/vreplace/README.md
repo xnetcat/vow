@@ -37,8 +37,8 @@ The new contents of all files are written beside them first, and only then take 
   its new one then, too.
 - A file that somebody changed after it was read stays as it is, and the status is 1. Between the last look and the new name there is a moment in which a change would be
   lost.
-- The new file gets the permissions, the owner and the group of the old one. If the system does not let you give a file to its owner, the new file is yours, without setuid
-  and setgid. Access lists and extended attributes are not kept, as with `sed -i`.
+- The new file gets the permissions, the owner, the group, the access list and the extended attributes of the old one. Where it cannot have them, for example because the file belongs
+  to somebody else, the old file is written over, or stays as it is with the status 1 ([more](../README.md#files-that-a-tool-writes-again)).
 - What a link leads to is changed, and the link stays. If its directory takes no new file, the file is written over, with the new content on the disk beside the link until that is done.
 - A file with several names becomes a new file under the name that vreplace was given, or that it found. Under the other names the old one stays, as with `sed -i`.
 - A file whose content would be the same is not touched.

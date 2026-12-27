@@ -1,0 +1,15 @@
+### The compiler and the tools
+
+- `vjq`: `nth(n; f)` gives nothing when `f` ends before that place; it gave the last value. `limit` and `nth` with a number that is no whole one do as jq does. The flags `x` and `s` keep
+  matches of nothing, and `n` goes on to the next match that has something in it. A time beyond what a calendar has is an error. `abs` gives back what is no number.
+- `vawk`: a field that is only read, or in which `sub` and `gsub` find nothing, leaves the line as it was. `$0` after a change of a field, and the keys of `for (k in a)`, are texts in a comparison.
+  New are `and`, `or`, `xor`, `lshift`, `rshift`, `compl` and `strtonum`, and `getline` puts a line into a field that is not there yet.
+- `vsed`: a `*` behind `\<`, `\>`, `\b`, `\B`, `` \` `` or `\'` is a character, and so is a `^`.
+- `vdiff`: `-T`, `-t`, `-e`, `-y`, `-s`, `-a` and `--label` together print what GNU diff prints.
+- `vtoml`: `set`, `del` and `fmt` refuse what is no regular file, and `fmt` settles in one pass in files with CRLF.
+- All tools print names of files without what a terminal would obey: in messages, and on a terminal also in the output.
+- Four of the tools are compared with jq, gawk, GNU sed and GNU diff on random work in each run of the tests.
+
+### The standard library
+
+- `regex.compile_some`: an expression without its empty matches.

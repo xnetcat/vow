@@ -82,6 +82,8 @@ dll ntdll {
   u32 RtlWaitOnAddress(word, old, size, limit);
   u32 RtlWakeAddressSingle(word);
   u32 RtlWakeAddressAll(word);
+  u32 NtQuerySecurityObject(handle, what, to, room, needed);
+  u32 NtSetSecurityObject(handle, what, from);
 }
 
 dll ws2_32 {
@@ -1033,7 +1035,11 @@ fn sys_open(text, flags, mode) {
   // A new file is new: a link that leads nowhere is there, too, and Windows would make the file that it leads to.
   if flags & 0x20000 || disposition == 1 { how = how | LINK_ITSELF; }
   if creates && mode & 0x80 == 0 { how = how | IS_READ_ONLY; }
-  let handle = CreateFileW(to, access | ATTRIBUTES, SHARE, 0, disposition, how, 0);
+  let share = SHARE;
+  // A new file that is for its owner alone gets the rights that its directory gives. Until it has others (`copy_access`) nobody can open it to
+  // read or write it, but it can be renamed and removed.
+  if disposition == 1 && mode & 0x1FF == 0x180 { share = 4; }
+  let handle = CreateFileW(to, access | ATTRIBUTES, share, 0, disposition, how, 0);
   if handle == -1 { return path_failure(to); }
   let kind = kind_of(handle);
   if kind == FILE {
@@ -1286,6 +1292,106 @@ fn sys_fchown(number, user, group) {
 }
 
 fn stays(who) { return who & 0xFFFFFFFF == 0 || who & 0xFFFFFFFF == 0xFFFFFFFF; }
+
+// Files here have no extended attributes. What NTFS calls so is something else.
+fn no_attributes(number) {
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  drop(d);
+  return -EOPNOTSUPP;
+}
+
+fn sys_getxattr(number, name, to, room) { return no_attributes(number); }
+
+fn sys_setxattr(number, name, from, count, zero) { return no_attributes(number); }
+
+fn sys_listxattr(number, to, room) { return no_attributes(number); }
+
+fn sys_removexattr(number, name) { return no_attributes(number); }
+
+// Who may do what with a file is in its DACL. The second file gets the one of the first.
+fn sys_copyaccess(from, to) {
+  let a = take(from);
+  if a == 0 { return -EBADF; }
+  let b = take(to);
+  let e = -EBADF;
+  if b {
+    e = -EINVAL;
+    if u32[a + KIND] == FILE && u32[b + KIND] == FILE { e = copy_access(u64[a + HANDLE], u64[b + HANDLE]); }
+    drop(b);
+  }
+  drop(a);
+  return e;
+}
+
+const READ_RIGHTS = 0x20000;
+const SET_RIGHTS = 0x40000;
+const DACL = 4;
+const PROTECTED = 0x1000;         // the directory gives nothing to this file
+const DESCRIPTOR = 0x10040;       // a DACL has less than 64 KiB, and in front of it are 20 bytes
+
+fn copy_access(from, to) {
+  let first = ReOpenFile(from, READ_RIGHTS, SHARE, 0);
+  if first == -1 { return failure(); }
+  let second = ReOpenFile(to, READ_RIGHTS | SET_RIGHTS, SHARE, 0);
+  let e = 0;
+  if second == -1 {
+    e = failure();
+  } else {
+    let old = allocate(DESCRIPTOR);
+    let new = allocate(DESCRIPTOR);
+    e = -ENOMEM;
+    if old && new { e = give_access(first, second, old, new); }
+    if old { free(old); }
+    if new { free(new); }
+    CloseHandle(second);
+  }
+  CloseHandle(first);
+  return e;
+}
+
+fn give_access(from, to, old, new) {
+  let needed[8];
+  if NtQuerySecurityObject(from, DACL, old, DESCRIPTOR, needed) { return -EACCES; }
+  if NtQuerySecurityObject(to, DACL, new, DESCRIPTOR, needed) { return -EACCES; }
+  if same_access(old, new) { return 0; }
+  // What the directory gave stays marked as such (0x400), which has to be asked for (0x100).
+  let control = u16[old + 2];
+  u16[old + 2] = control | (control & 0x400) >> 2;
+  if NtSetSecurityObject(to, DACL, old) { return -EACCES; }
+  if NtQuerySecurityObject(to, DACL, new, DESCRIPTOR, needed) { return -EACCES; }
+  if !same_access(old, new) { return -EOPNOTSUPP; }
+  return 0;
+}
+
+// Whether two descriptors have the same DACL, or none, which allows everything.
+fn same_access(a, b) {
+  if (u16[a + 2] ^ u16[b + 2]) & PROTECTED { return 0; }
+  let size = access_size(a);
+  if access_size(b) != size { return 0; }
+  a = a + u32[a + 16];
+  b = b + u32[b + 16];
+  let k = 8;
+  if size && u16[a + 4] != u16[b + 4] { return 0; }
+  while k < size {
+    if u8[a + k] != u8[b + k] { return 0; }
+    k = k + 1;
+  }
+  return 1;
+}
+
+// The bytes of the DACL that say something: its head and its entries. 0 when there is none.
+fn access_size(d) {
+  if u32[d + 16] == 0 { return 0; }
+  let list = d + u32[d + 16];
+  let size = 8;
+  let left = u16[list + 4];
+  while left > 0 && size < 0x10000 {
+    size = size + u16[list + size + 2];
+    left = left - 1;
+  }
+  return size;
+}
 
 // ---------------------------------------------------------------------------------------
 // What files are

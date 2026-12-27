@@ -4118,8 +4118,41 @@ fn regex.completed(
   r
 }
 
-// The program without its jumps.
-fn regex.finished(b: regex.Build, empty: Bool) -> regex.Regex {
+// Moves where the ranges lead by `by`.
+fn regex.shift_ranges(v: vec.Vec(regex.Range), i: i64, by: i64) -> vec.Vec(regex.Range)
+  decreases vec.len(v) - i {
+  if 0 <= i && i < vec.len(v) {
+    let x = v[i];
+    regex.shift_ranges(vec.set(v, i, regex.Range.range(x.lo, x.hi, x.to + by, x.sure)), i + 1, by)
+  } else {
+    v
+  }
+}
+
+// Writes the program `code` with all that it leads to moved by `by`. With `none` a match is no longer one: nothing goes on there.
+fn regex.shift_code(
+  ref code: vec.Vec(regex.Inst), i: i64, by: i64, none: Bool, r: vec.Vec(regex.Inst)
+) -> vec.Vec(regex.Inst)
+  where 0 <= i decreases vec.len(code) - i {
+  if i < vec.len(code) {
+    let x = match code[i] {
+      jump(to) => regex.Inst.jump(to + by),
+      split(a, b) => regex.Inst.split(a + by, b + by),
+      set(from, end) => regex.Inst.set(from, end),
+      save(slot, next) => regex.Inst.save(slot, next + by),
+      look(kind, next) => regex.Inst.look(kind, next + by),
+      done => if none { regex.Inst.set(0, 0) } else { regex.Inst.done },
+    };
+    regex.shift_code(code, i + 1, by, none, vec.push(r, x))
+  } else {
+    r
+  }
+}
+
+// The program without its jumps. With `some` it has no matches of nothing: it is there two times, and its first half, which has not taken a
+// byte yet, has no end. Each byte leads to the second half. All that is worked out from the program, as the tables and what they are
+// looked at for, is then without them, too.
+fn regex.finished(b: regex.Build, empty: Bool, some: Bool) -> regex.Regex {
   let build(code, ranges, frames, names, groups) = b;
   let _ = vec.drop(frames);
   let n = vec.len(code);
@@ -4131,11 +4164,20 @@ fn regex.finished(b: regex.Build, empty: Bool) -> regex.Regex {
   let _ = vec.drop(ranges);
   let _ = vec.drop(to);
   let _ = vec.drop(ranks);
-  regex.completed(code2, ranges2, names, groups, empty)
+  if some && empty {
+    let m = vec.len(code2);
+    let twice = regex.shift_code(
+      code2, 0, m, false, regex.shift_code(code2, 0, 0, true, vec.new())
+    );
+    let _ = vec.drop(code2);
+    regex.completed(twice, regex.shift_ranges(ranges2, 0, m), names, groups, false)
+  } else {
+    regex.completed(code2, ranges2, names, groups, empty)
+  }
 }
 
 // The regular expression `p` with these flags outside of all groups.
-fn regex.compile_flags(ref p: Str, flags: i64) -> regex.Compiled {
+fn regex.compile_flags(ref p: Str, flags: i64, some: Bool) -> regex.Compiled {
   let b = regex.Build.build(vec.new(), vec.new(), vec.new(), vec.new(), 0);
   // The whole match is group 0.
   let step = match regex.open(b, 0, 0, regex.State.state(0, -1, false, true), flags, 0) {
@@ -4154,7 +4196,9 @@ fn regex.compile_flags(ref p: Str, flags: i64) -> regex.Compiled {
         let taken(frames, f) = vec.pop(frames);
         let empty = f.empty || regex.so_far(s);
         match regex.close(regex.Build.build(code, ranges, frames, names, groups), f, i, s) {
-          step(b, _, _) => regex.Compiled.ok(regex.finished(regex.emit(b, regex.Inst.done), empty)),
+          step(b, _, _) => regex.Compiled.ok(
+            regex.finished(regex.emit(b, regex.Inst.done), empty, some)
+          ),
           bad(b, at, why) => {
             let _ = regex.free_build(b);
             regex.Compiled.bad(at, why)
@@ -4173,13 +4217,19 @@ fn regex.compile_flags(ref p: Str, flags: i64) -> regex.Compiled {
 // lines begin and end, as with `(?m)`, and nothing takes a line feed, not even `\s` or `[^a]`. Then no match has parts of two
 // lines, and a text of many lines can be searched at once.
 fn regex.compile_with(ref p: Str, fold: Bool, lines: Bool) -> regex.Compiled {
-  regex.compile_flags(p, (if fold { 1 } else { 0 }) + (if lines { 10 } else { 0 }))
+  regex.compile_flags(p, (if fold { 1 } else { 0 }) + (if lines { 10 } else { 0 }), false)
 }
 
-// As `regex.compile_with(p, true, lines)`, and letters beyond ASCII are the same without regard to case, too: `é` and `É`. The classes such as `\w`
+// The same, and where regard to case is off, by `fold` or `(?i)`, letters beyond ASCII are the same, too: `é` and `É`. The classes such as `\w`
 // stay those of ASCII, and so do its letters: `k` is not the sign for Kelvin, as it is with `(?iu)`.
-fn regex.compile_folded(ref p: Str, lines: Bool) -> regex.Compiled {
-  regex.compile_flags(p, 33 + (if lines { 10 } else { 0 }))
+fn regex.compile_folded(ref p: Str, fold: Bool, lines: Bool) -> regex.Compiled {
+  regex.compile_flags(p, (if fold { 33 } else { 32 }) + (if lines { 10 } else { 0 }), false)
+}
+
+// `regex.compile_with`, without the matches that have nothing in them: where the expression would match nothing, the search takes the next
+// way that takes something, as if the empty match had failed there.
+fn regex.compile_some(ref p: Str, fold: Bool, lines: Bool) -> regex.Compiled {
+  regex.compile_flags(p, (if fold { 1 } else { 0 }) + (if lines { 10 } else { 0 }), true)
 }
 
 // The regular expression `p`.

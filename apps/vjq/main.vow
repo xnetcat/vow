@@ -12,6 +12,7 @@
 // A text whose values stand on lines of their own is read on all processors, in pieces of whole lines. That a piece begins where a
 // value begins is not known before all pieces in front of it were read; if it does not, it is thrown away.
 import "eval.vow";
+import "pkg:posix/shown.vow";
 import "std/env.vow";
 import "std/fs.vow";
 import "std/par.vow";
@@ -70,13 +71,12 @@ proc vjq.complain(
   };
   let n = vjq.more.feeds(src, m, from, end);
   let line = if Str.len(name) == 0 {
-    json.push_all("vjq: error (at <unknown>)", name)
+    json.push_all("error (at <unknown>)", name)
   } else {
-    let line = json.push_all("vjq: error (at ", name);
+    let line = json.push_all("error (at ", name);
     Str.push(std.push_i64(Str.push(line, ':'), n), ')')
   };
-  let line = Str.push(json.push_all(line, why), 10);
-  let m = vjq.more.complain(m, line);
+  let m = vjq.more.complain(m, posix.message("vjq", json.push_all(line, why)));
   vjq.flush(
     m with {
       run = m.run with { out = m.run.out with { status = status, feeds = n, counted = end } },
@@ -349,8 +349,8 @@ proc vjq.read_file(ref path: Str) -> io.Text {
 // `r`, and a line that says why a file could not be read.
 proc vjq.unread_too(r: Str, ref path: Str, code: i64) -> Str {
   let s = if Str.len(path) == 0 { "the standard input" } else { Str.clone(path) };
-  let line = json.push_all(json.push_all(json.push_all(r, "vjq: error: could not open "), s), ": ");
-  Str.push(json.push_all(line, io.message(code)), 10)
+  let line = json.push_all(json.push_all("error: could not open ", s), ": ");
+  json.push_all(r, posix.message("vjq", json.push_all(line, io.message(code))))
 }
 
 proc vjq.unread(ref path: Str, code: i64) {
@@ -521,25 +521,6 @@ type vjq.Given : Own {
     files: vec.Vec(Str), filter: vec.Vec(Str), positional: vec.Vec(i64), from: Bool, rest: i64,
     wrong: Str
   ),
-}
-
-proc vjq.on_screen() -> Bool {
-  match io.stdout() {
-    error(_) => false,
-    ok(h) => {
-      let r = match fs.metadata_of_handle(h) {
-        ok(kind, _, _, _) => kind == fs.character_device() && match fs.leads_elsewhere(
-          "/dev/null", h
-        ) {
-          ok => true,
-          error(_) => false,
-        },
-        error(_) => false,
-      };
-      io.close(h);
-      r
-    },
-  }
 }
 
 fn vjq.refuse(g: vjq.Given, why: Str) -> vjq.Given {
@@ -851,13 +832,13 @@ proc vjq.start(g: vjq.Given) -> i64 {
       Str.drop(s);
       let p = vjq.Program.program(vjq.filter.Program.program(nodes, single, f, uses), values);
       let status = if 0 < Str.len(wrong) {
-        io.eprint_line(Str.concat($"vjq: error in the filter at byte {at - start}: ", wrong));
+        posix.complain("vjq", Str.concat($"error in the filter at byte {at - start}: ", wrong));
         vjq.value.free_out(vjq.value.free(m));
         3
       } else {
         match io.stdout() {
           error(code) => {
-            io.eprint_line(json.push_all("vjq: error: ", io.message(code)));
+            posix.complain("vjq", json.push_all("error: ", io.message(code)));
             vjq.value.free_out(vjq.value.free(m));
             2
           },
@@ -879,8 +860,8 @@ proc vjq.start(g: vjq.Given) -> i64 {
             vjq.value.free_out(o);
             // Nobody has to read all of it, but a full disk is an error.
             if lost != 0 && lost != io.broken_pipe() {
-              io.eprint_line(
-                json.push_all("vjq: error: writing the results failed: ", io.message(lost))
+              posix.complain(
+                "vjq", json.push_all("error: writing the results failed: ", io.message(lost))
               );
               2
             } else if how.status && status == 0 && !halted {
@@ -931,13 +912,13 @@ proc vjq.no_colour() -> Bool {
 proc main() -> i64 {
   match env.args() {
     error(code) => {
-      io.eprint_line(json.push_all("vjq: error: ", io.message(code)));
+      posix.complain("vjq", json.push_all("error: ", io.message(code)));
       2
     },
     ok(l) => {
       let l = vjq.arguments(l);
       let how = vjq.Options.options(10, false, 2, 0, false, false, false, false);
-      let how = if vjq.on_screen() && !vjq.no_colour() { vjq.with_style(how, 4) } else { how };
+      let how = if posix.on_screen() && !vjq.no_colour() { vjq.with_style(how, 4) } else { how };
       let m = vjq.value.new("", vec.new(), vjq.value.new_out(vjq.value.Sink.keep), vec.new());
       let g = vjq.options(
         vjq.Given.given(
@@ -954,7 +935,7 @@ proc main() -> i64 {
           io.print_str(usage);
           Str.drop(wrong)
         } else if 0 < Str.len(wrong) {
-          io.eprint_line(json.push_all("vjq: error: ", wrong))
+          posix.complain("vjq", json.push_all("error: ", wrong))
         } else {
           io.eprint_str(usage);
           Str.drop(wrong)

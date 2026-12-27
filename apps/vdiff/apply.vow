@@ -3,6 +3,7 @@
 import "compare.vow";
 import "pkg:posix/files.vow";
 import "pkg:posix/replace.vow";
+import "pkg:posix/shown.vow";
 import "script.vow";
 import "std/diff.vow";
 import "std/fs.vow";
@@ -14,12 +15,17 @@ import "std/vec.vow";
 type vdiff.Apply { apply(strip: i64, back: Bool, check: Bool, fuzz: i64) }
 
 // What becomes of a file. `old`: it is there now. `new`: it is there afterwards. `run`: 1 if it gets the permission to be run, 0 if it loses that, -1
-// if nothing changes. `temp`: where the new content waits. `device`, `inode`: which file it is.
+// if nothing changes. `temp`: where the new content waits, for a file that is written over if `over` (see `posix.Fresh`). `device`, `inode`: which file it is.
 type vdiff.Change : Own {
-  change(path: Str, s: Str, old: Bool, new: Bool, run: i64, temp: Str, device: i64, inode: i64),
+  change(
+    path: Str, s: Str, old: Bool, new: Bool, run: i64, temp: Str, device: i64, inode: i64,
+    over: Bool
+  ),
 } derive (free)
 
-fn vdiff.no_change() -> vdiff.Change { vdiff.Change.change("", "", false, false, -1, "", -1, -1) }
+fn vdiff.no_change() -> vdiff.Change {
+  vdiff.Change.change("", "", false, false, -1, "", -1, -1, false)
+}
 
 type vdiff.Work : Own { work(all: vec.Vec(vdiff.Change), index: map.Map(i64), failed: i64) }
 
@@ -479,7 +485,7 @@ proc vdiff.load(w: vdiff.Work, ref path: Str) -> vdiff.Loaded {
     match read {
       error(code) => if code == io.not_found() {
         let all = vec.push(
-          all, vdiff.Change.change(Str.clone(path), "", false, false, -1, "", -1, -1)
+          all, vdiff.Change.change(Str.clone(path), "", false, false, -1, "", -1, -1, false)
         );
         vdiff.Loaded.ok(vdiff.Work.work(all, map.set(index, path, k), failed), k)
       } else {
@@ -487,7 +493,7 @@ proc vdiff.load(w: vdiff.Work, ref path: Str) -> vdiff.Loaded {
       },
       ok(s) => {
         let all = vec.push(
-          all, vdiff.Change.change(Str.clone(path), s, true, true, -1, "", device, inode)
+          all, vdiff.Change.change(Str.clone(path), s, true, true, -1, "", device, inode, false)
         );
         vdiff.Loaded.ok(vdiff.Work.work(all, map.set(index, path, k), failed), k)
       },
@@ -599,11 +605,13 @@ proc vdiff.put_change(w: vdiff.Work, k: i64, s: Str, new: Bool, run: i64) -> vdi
   let work(all, index, failed) = w;
   if k in 0..vec.len(all) {
     let taken(all, before) = vec.swap(all, k, vdiff.no_change());
-    let change(path, was, old, _, ran, temp, device, inode) = before;
+    let change(path, was, old, _, ran, temp, device, inode, over) = before;
     Str.drop(was);
     let taken(all, none) = vec.swap(
       all, k,
-      vdiff.Change.change(path, s, old, new, if run < 0 { ran } else { run }, temp, device, inode)
+      vdiff.Change.change(
+        path, s, old, new, if run < 0 { ran } else { run }, temp, device, inode, over
+      ),
     );
     vdiff.Change.free(none);
     vdiff.Work.work(all, index, failed)
@@ -682,7 +690,9 @@ proc vdiff.work(ref patch: Str, how: vdiff.Apply) -> vdiff.Work {
         } else {
           Str.drop(why);
           print_line(
-            vdiff.push_quoted(if how.check { "checking file " } else { "patching file " }, path)
+            posix.for_screen(
+              vdiff.push_quoted(if how.check { "checking file " } else { "patching file " }, path)
+            ),
           );
           match vdiff.load(w, path) {
             error(w, why) => {
@@ -730,7 +740,14 @@ proc vdiff.work(ref patch: Str, how: vdiff.Apply) -> vdiff.Work {
   }
 }
 
-type vdiff.Written : Own { written(name: Str, code: i64) }
+type vdiff.Written : Own { written(name: Str, code: i64, over: Bool) }
+
+proc vdiff.has_names(ref path: Str) -> Bool {
+  match posix.file_state(path) {
+    none(_) => false,
+    state(_, _, _, _, _, _, names) => 1 < names,
+  }
+}
 
 // Writes the new contents beside the files; "" or the first error.
 proc vdiff.prepare(w: vdiff.Work) -> vdiff.Work {
@@ -738,10 +755,10 @@ proc vdiff.prepare(w: vdiff.Work) -> vdiff.Work {
   loop (k: i64 = 0, all: vec.Vec(vdiff.Change) = all, failed: i64 = failed) -> vdiff.Work {
     if k in 0..vec.len(all) && failed == 0 {
       let taken(all, c) = vec.swap(all, k, vdiff.no_change());
-      let change(path, s, old, new, run, temp, device, inode) = c;
+      let change(path, s, old, new, run, temp, device, inode, over) = c;
       if !new {
         let taken(all, x) = vec.swap(
-          all, k, vdiff.Change.change(path, s, old, new, run, temp, device, inode)
+          all, k, vdiff.Change.change(path, s, old, new, run, temp, device, inode, over)
         );
         vdiff.Change.free(x);
         continue(k + 1, all, failed)
@@ -761,22 +778,25 @@ proc vdiff.prepare(w: vdiff.Work) -> vdiff.Work {
           posix.fresh(path, ".vdiff", false, if run == 1 { 511 } else { 438 })
         };
         let filled: vdiff.Written = match r {
-          error(code) => vdiff.Written.written("", code),
-          ok(h, name, to, _) => {
-            let code = posix.code(io.write_all(h, s));
-            let last = posix.done_with(h, to, run, true);
+          error(code) => vdiff.Written.written("", code, false),
+          ok(h, name, to, over) => {
+            let first = posix.code(io.write_all(h, s));
+            let last = posix.done_with(h, to, over, run, true);
+            // A file with two names becomes two files here, which is not possible in its old place.
+            let several = over && vdiff.has_names(to);
             Str.drop(to);
-            vdiff.Written.written(name, if code == 0 { last } else { code })
+            let code = if first != 0 { first } else if several { posix.not_kept() } else { last };
+            vdiff.Written.written(name, code, over)
           },
         };
-        let written(temp, code) = filled;
+        let written(temp, code, over) = filled;
         if code != 0 {
           let why = posix.error(code);
           vdiff.complain($"{path}: {why}");
           Str.drop(why);
         }
         let taken(all, x) = vec.swap(
-          all, k, vdiff.Change.change(path, s, old, new, run, temp, device, inode)
+          all, k, vdiff.Change.change(path, s, old, new, run, temp, device, inode, over)
         );
         vdiff.Change.free(x);
         continue(k + 1, all, if code == 0 { failed } else { failed + 1 })
@@ -847,7 +867,7 @@ proc vdiff.apply_patch(ref patch: Str, how: vdiff.Apply) -> i64 {
       let done = if !ready {
         if 0 < Str.len(c.temp) { fs.remove(c.temp) } else { io.Done.ok }
       } else if c.new {
-        if c.old { posix.replace(c.temp, c.path, false) } else { vdiff.place_new(c.temp, c.path) }
+        if c.old { posix.replace(c.temp, c.path, c.over) } else { vdiff.place_new(c.temp, c.path) }
       } else if c.old {
         fs.remove(c.path)
       } else {
@@ -859,7 +879,9 @@ proc vdiff.apply_patch(ref patch: Str, how: vdiff.Apply) -> i64 {
           let why = posix.error(code);
           vdiff.complain($"{c.path}: {why}");
           if ready && c.new {
-            vdiff.complain($"{c.path} stays as it is; its new content is in {c.temp}");
+            let left = if c.over { "may be cut off" } else { "stays as it is" };
+            vdiff.complain($"{c.path} {left}; its new content is in {c.temp}");
+            Str.drop(left);
           }
           Str.drop(why);
           2

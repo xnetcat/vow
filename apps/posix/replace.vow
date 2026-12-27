@@ -5,6 +5,7 @@ import "std/fs.vow";
 import "std/path.vow";
 import "std/random.vow";
 import "std/text.vow";
+import "std/vec.vow";
 
 // ----- What a file is -----
 
@@ -47,6 +48,10 @@ proc posix.link_state(ref path: Str) -> posix.State {
   let s = posix.state_from(fs.lstat_once(p, fs.stat_buffer(), last, lo, hi));
   Str.drop(p);
   s
+}
+
+proc posix.handle_state(ref h: io.Handle) -> posix.State {
+  posix.state_from(fs.fstat_once(h, fs.stat_buffer()))
 }
 
 proc posix.is_link(ref path: Str) -> Bool {
@@ -99,6 +104,163 @@ fn posix.code(r: io.Done) -> i64 {
   }
 }
 
+// ----- What a new file has to have of the old one -----
+
+// Errors of the functions here that no system has; `posix.error` has their texts.
+fn posix.not_kept() -> i64 { 1000 }
+fn posix.copy_not_kept() -> i64 { 1001 }
+fn posix.not_regular() -> i64 { 1002 }
+
+// The attributes that are not copied: checksums that the system makes of the content, which program made the file, and the access list, which
+// `fs.copy_access` copies.
+fn posix.is_own_attribute(ref name: Str) -> Bool {
+  name == "security.ima" || name == "security.evm" || name == "com.apple.provenance"
+    || name == "system.posix_acl_access"
+}
+
+proc posix.is_done(r: io.Done) -> Bool {
+  match r {
+    ok => true,
+    error(_) => false,
+  }
+}
+
+proc posix.has_attribute(ref h: io.Handle, ref name: Str, ref value: Str) -> Bool {
+  match fs.attribute(h, name) {
+    error(_) => false,
+    ok(now) => {
+      let r = now == value;
+      Str.drop(now);
+      r
+    },
+  }
+}
+
+// Gives `to` the extended attributes of `from`, such as the label of SELinux. Whether it has all of them.
+proc posix.take_attributes(ref from: io.Handle, ref to: io.Handle) -> Bool {
+  match fs.attributes(from) {
+    // 95: the file system has none.
+    error(code) => code == 95,
+    ok(names) => {
+      let names = text.to_vec(names);
+      let all = for name in names with all: Bool = true {
+        if !all {
+          break(false)
+        } else if posix.is_own_attribute(name) {
+          true
+        } else {
+          match fs.attribute(from, name) {
+            error(_) => false,
+            ok(value) => {
+              let r = if posix.has_attribute(to, name, value) {
+                true
+              } else {
+                posix.is_done(fs.set_attribute(to, name, value))
+              };
+              Str.drop(value);
+              r
+            },
+          }
+        }
+      };
+      vec.free_all(names, Str.drop);
+      all
+    },
+  }
+}
+
+// Gives the file `h` the owner, the group, the access list, the attributes and the permissions of the open file `old`. In this order nobody can do
+// more with it at any time than with the old one, if `h` was for its owner alone before. Whether it has all of them.
+proc posix.take_from(ref old: io.Handle, ref h: io.Handle) -> Bool {
+  match posix.handle_state(old) {
+    none(_) => false,
+    state(kind, mode, uid, gid, _, _, _) => {
+      let owned = match posix.handle_state(h) {
+        none(_) => false,
+        // Setting them takes the bits for setuid and setgid away.
+        state(_, _, u, g, _, _, _) => if u == uid && g == gid {
+          true
+        } else {
+          posix.is_done(fs.set_owner(h, uid, gid))
+        },
+      };
+      if kind != fs.file() || !owned {
+        false
+      } else if !posix.is_done(fs.copy_access(old, h)) {
+        false
+      } else if !posix.take_attributes(old, h) {
+        false
+      } else if !posix.is_done(fs.set_mode(h, mode)) {
+        false
+      } else {
+        // Some systems say yes and leave a bit out.
+        match posix.handle_state(h) {
+          none(_) => false,
+          state(_, m, u, g, _, _, _) => m == mode && u == uid && g == gid,
+        }
+      }
+    },
+  }
+}
+
+// The same with the file at `to`.
+proc posix.take_rights(ref h: io.Handle, ref to: Str) -> Bool {
+  // `O_NONBLOCK`: a pipe that is there now does not hold the program up.
+  match fs.open_with(to, 2048, 0) {
+    error(_) => false,
+    ok(old) => {
+      let r = posix.take_from(old, h);
+      io.close(old);
+      r
+    },
+  }
+}
+
+// Whether a program that this user may start with the rights of the file's owner or group, or with others of its own, would lose them when it is
+// written: the system takes them away, and only its owner can give them back. `h`: a file of this user.
+proc posix.loses_rights(ref old: io.Handle, ref h: io.Handle) -> Bool {
+  match posix.handle_state(old) {
+    none(_) => true,
+    state(_, mode, uid, gid, _, _, _) => {
+      let special = i64.and(mode, 2048) != 0 || i64.and(mode, 1032) == 1032;
+      if special && !posix.is_done(fs.set_owner(h, uid, gid)) {
+        true
+      } else {
+        match fs.attribute(old, "security.capability") {
+          error(_) => false,
+          ok(s) => {
+            Str.drop(s);
+            true
+          },
+        }
+      }
+    },
+  }
+}
+
+// Whether the file at `to` can be written over, and stays what it is then.
+proc posix.can_write_over(ref h: io.Handle, ref to: Str) -> Bool {
+  match fs.open_with(to, 2049, 0) {
+    error(_) => false,
+    ok(w) => {
+      io.close(w);
+      match fs.open_with(to, 2048, 0) {
+        error(_) => false,
+        ok(old) => {
+          let r = !posix.loses_rights(old, h);
+          // The new file has the whole content for a while. Nobody shall read it by what its directory allows; on Linux the mode sees to that.
+          let private = match fs.copy_access_once(old, h) {
+            ok => true,
+            error(code) => code == io.unsupported(),
+          };
+          io.close(old);
+          r && private
+        },
+      }
+    },
+  }
+}
+
 // ----- The new file -----
 
 // `temp`: the path of the new file, and `to`: the one that it is for. `over`: beside `to` there can be no new file, so
@@ -146,65 +308,115 @@ proc posix.file_beside(ref path: Str, ref word: Str, mode: i64) -> posix.Beside 
   r
 }
 
-// A new file for the content that `path` shall get; `follow`: if that is a link, then the file it leads to. Until `posix.done_with` only its owner can
-// read it, unless there is no old file whose permissions it could get: then they are `new`, without what the umask forbids.
+// Takes back a file that `posix.file_beside` made.
+proc posix.unmake(h: io.Handle, temp: Str) {
+  io.close(h);
+  fs.remove(temp);
+  Str.drop(temp);
+}
+
+// A file beside `beside` for a content with which the file at `to` is written over then. Only its owner can read it.
+proc posix.fresh_over(ref beside: Str, ref word: Str, to: Str) -> posix.Fresh {
+  match posix.file_beside(beside, word, 384) {
+    error(code) => {
+      Str.drop(to);
+      posix.Fresh.error(code)
+    },
+    ok(h, temp) => if posix.can_write_over(h, to) {
+      posix.Fresh.ok(h, temp, to, true)
+    } else {
+      posix.unmake(h, temp);
+      Str.drop(to);
+      posix.Fresh.error(posix.not_kept())
+    },
+  }
+}
+
+// A new file for the content that `path` shall get; `follow`: if that is a link, then the file it leads to. It has the owner, the group, the access
+// list, the attributes and the permissions of the old file from here on, before there is anything in it. If this user cannot give it one of them, the
+// old file is written over (`over`), and if it would lose something by that, too, the error is `posix.not_kept()`. Without an old file the
+// permissions are `new`, without what the umask forbids.
 proc posix.fresh(ref path: Str, ref word: Str, follow: Bool, new: i64) -> posix.Fresh {
   let link = follow && posix.is_link(path);
   let to = if link { posix.behind_links(path) } else { Str.clone(path) };
+  // Without `follow` a link is replaced itself, and what it leads to says what the new file is.
+  let kind = match posix.file_state(to) {
+    state(kind, _, _, _, _, _, _) => kind,
+    none(_) => -1,
+  };
   if Str.len(to) == 0 {
     Str.drop(to);
     posix.Fresh.error(io.not_found())
+  } else if 0 <= kind && kind != fs.file() {
+    Str.drop(to);
+    posix.Fresh.error(posix.not_regular())
   } else {
-    let mode = match posix.file_state(to) {
-      state(_, _, _, _, _, _, _) => 384,
-      none(_) => new,
-    };
-    match posix.file_beside(to, word, mode) {
-      ok(h, temp) => posix.Fresh.ok(h, temp, to, false),
-      error(code) => if !link {
+    match posix.file_beside(to, word, if kind < 0 { new } else { 384 }) {
+      ok(h, temp) => if kind < 0 || posix.take_rights(h, to) {
+        posix.Fresh.ok(h, temp, to, false)
+      } else {
+        posix.unmake(h, temp);
+        let beside = Str.clone(to);
+        let r = posix.fresh_over(beside, word, to);
+        Str.drop(beside);
+        r
+      },
+      error(code) => if !link || kind < 0 {
         Str.drop(to);
         posix.Fresh.error(code)
       } else {
-        match posix.file_beside(path, word, mode) {
-          ok(h, temp) => posix.Fresh.ok(h, temp, to, true),
-          error(_) => {
-            Str.drop(to);
-            posix.Fresh.error(code)
-          },
+        match posix.fresh_over(path, word, to) {
+          ok(h, temp, to, over) => posix.Fresh.ok(h, temp, to, over),
+          error(other) => posix.Fresh.error(if other == posix.not_kept() { other } else { code }),
         }
       },
     }
   }
 }
 
-// Closes a new file, which is complete, after it got the owner, the group and the permissions of the file `to`, if that is there. Who is not
-// allowed to give a file away stays its owner, and then it does not run as him or as the group. `run`: 1 if everybody who can read it can also run it then, 0 if nobody can, -1 if that
-// stays as it is. `sync`: waits until the content is on the disk. The error, or 0.
-proc posix.done_with(h: io.Handle, ref to: Str, run: i64, sync: Bool) -> i64 {
-  let first = match posix.file_state(to) {
-    none(_) => 0,
-    state(_, mode, uid, gid, _, _, _) => {
-      let kept = match fs.set_owner(h, uid, gid) {
-        ok => true,
-        error(_) => {
-          fs.set_owner(h, -1, gid);
-          false
-        },
-      };
-      let mode = if kept { mode } else { i64.and(mode, 1023) };
-      let mode = if run == 1 {
-        i64.or(mode, i64.shr_u(i64.and(mode, 292), 2))
-      } else if run == 0 {
-        i64.and(mode, 4022)
+fn posix.with_run(mode: i64, run: i64) -> i64 {
+  if run == 1 {
+    i64.or(mode, i64.shr_u(i64.and(mode, 292), 2))
+  } else if run == 0 {
+    i64.and(mode, 4022)
+  } else {
+    mode
+  }
+}
+
+// Closes a new file of `posix.fresh`, which is complete. `run`: 1 if everybody who can read it can also run it then, 0 if nobody can, -1 if that
+// stays as it is; with `over` it has to be -1. `sync`: waits until the content is on the disk. The error, or 0.
+proc posix.done_with(h: io.Handle, ref to: Str, over: Bool, run: i64, sync: Bool) -> i64 {
+  let first = if over {
+    if run < 0 { 0 } else { posix.not_kept() }
+  } else {
+    match posix.file_state(to) {
+      none(_) => 0,
+      // Once more: writing takes the bits for setuid and setgid away, and somebody may have changed the old file meanwhile.
+      state(_, mode, _, _, _, _, _) => if !posix.take_rights(h, to) {
+        posix.not_kept()
+      } else if posix.with_run(mode, run) == mode {
+        0
       } else {
-        mode
-      };
-      posix.code(fs.set_mode(h, mode))
-    },
+        posix.code(fs.set_mode(h, posix.with_run(mode, run)))
+      },
+    }
   };
-  let second = if first == 0 && sync { posix.code(fs.sync(h)) } else { first };
+  let second = if first == 0 && (sync || over) { posix.code(fs.sync(h)) } else { first };
   let last = posix.code(io.close(h));
   if second == 0 { last } else { second }
+}
+
+// Whether a file that was written over has the permissions `mode` again.
+proc posix.give_back(ref h: io.Handle, mode: i64) -> Bool {
+  match posix.handle_state(h) {
+    none(_) => false,
+    state(_, now, _, _, _, _, _) => if now == mode {
+      true
+    } else {
+      posix.is_done(fs.set_mode(h, mode))
+    },
+  }
 }
 
 // Puts the file `temp`, which is complete and closed, at `to`, in one step. `over`: see `posix.Fresh`; then the old file is written over, and `temp` goes away
@@ -216,11 +428,19 @@ proc posix.replace(ref temp: Str, ref to: Str, over: Bool) -> io.Done {
     match fs.open(temp) {
       error(code) => io.Done.error(code),
       ok(from) => {
+        let mode = match posix.file_state(to) {
+          state(_, mode, _, _, _, _, _) => mode,
+          none(_) => -1,
+        };
         let r = match fs.open_with(to, 513, 438) {
           error(code) => io.Done.error(code),
           ok(h) => {
             let r = match fs.copy_all(from, h) {
-              ok(_) => fs.sync(h),
+              ok(_) => if 0 <= mode && !posix.give_back(h, mode) {
+                io.Done.error(posix.not_kept())
+              } else {
+                fs.sync(h)
+              },
               error(code) => io.Done.error(code),
             };
             match io.close(h) {
@@ -249,7 +469,7 @@ proc posix.give_up(ref temp: Str, over: Bool) -> Str {
   }
 }
 
-// A copy of a file, with its owner and its permissions, that takes the name `to` in one step.
+// A copy of a file, with all that `posix.fresh` keeps, that takes the name `to` in one step. `posix.copy_not_kept()` if it cannot have all of it.
 proc posix.backup(ref path: Str, ref to: Str, ref word: Str) -> io.Done {
   match fs.open(path) {
     error(code) => io.Done.error(code),
@@ -259,13 +479,25 @@ proc posix.backup(ref path: Str, ref to: Str, ref word: Str) -> io.Done {
         io.Done.error(code)
       },
       ok(h, temp) => {
-        let copied = match fs.copy_all(from, h) {
-          ok(_) => 0,
-          error(code) => code,
+        let copied = if !posix.take_from(from, h) {
+          posix.copy_not_kept()
+        } else {
+          match fs.copy_all(from, h) {
+            ok(_) => 0,
+            error(code) => code,
+          }
+        };
+        // Writing takes some of the rights away.
+        let kept = if copied != 0 {
+          copied
+        } else if posix.take_from(from, h) {
+          posix.code(fs.sync(h))
+        } else {
+          posix.copy_not_kept()
         };
         io.close(from);
-        let closed = posix.done_with(h, path, -1, true);
-        let code = if copied == 0 { closed } else { copied };
+        let closed = posix.code(io.close(h));
+        let code = if kept == 0 { closed } else { kept };
         let r = if code == 0 { fs.rename(temp, to) } else { io.Done.error(code) };
         let last = posix.code(r);
         if last != 0 {

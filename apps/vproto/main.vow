@@ -3,6 +3,7 @@ import "generate.vow";
 import "pkg:posix/files.vow";
 import "pkg:posix/options.vow";
 import "pkg:posix/replace.vow";
+import "pkg:posix/shown.vow";
 import "std/env.vow";
 import "std/fs.vow";
 import "std/json.vow";
@@ -41,14 +42,7 @@ proc vproto.on_one_line(ref s: Str) -> Str {
 }
 
 // One line, whatever the names of files are that `s` has in it.
-proc vproto.complain(s: Str) {
-  let shown = vproto.on_one_line(s);
-  let line = std.append(Str.concat("vproto: ", shown), "\n");
-  Str.drop(shown);
-  Str.drop(s);
-  io.eprint_str(line);
-  Str.drop(line)
-}
+proc vproto.complain(s: Str) { posix.complain("vproto", s) }
 
 // ----- The files -----
 
@@ -298,7 +292,7 @@ proc vproto.save(ref to: Str, ref s: Str) -> i64 {
       error(code) => vproto.Tried.tried(code, ""),
       ok(h, temp, place, over) => {
         let first = posix.code(io.write_all(h, s));
-        let last = posix.done_with(h, place, -1, over);
+        let last = posix.done_with(h, place, over, -1, false);
         let code = if first != 0 {
           first
         } else if last != 0 {

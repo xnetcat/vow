@@ -26,7 +26,7 @@ const vawk.KEYWORDS: vec.Table(Str, _) = [
 const vawk.BUILTINS: vec.Table(Str, _) = [
   "length", "substr", "index", "split", "sub", "gsub", "match", "sprintf", "sin", "cos", "atan2",
   "exp", "log", "sqrt", "int", "rand", "srand", "tolower", "toupper", "close", "fflush", "system",
-  "systime", "gensub"
+  "systime", "gensub", "and", "or", "xor", "lshift", "rshift", "compl", "strtonum"
 ];
 
 fn vawk.is_name(b: i64) -> Bool {

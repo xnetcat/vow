@@ -2,6 +2,7 @@
 import "script.vow";
 import "pkg:posix/files.vow";
 import "pkg:posix/replace.vow";
+import "pkg:posix/shown.vow";
 import "std/unicode.vow";
 
 type vsed.Options : Own {
@@ -46,7 +47,7 @@ type vsed.Machine : Own {
   ),
 }
 
-proc vsed.complain(s: Str) { io.eprint_line(std.append("vsed: ", s)) }
+proc vsed.complain(s: Str) { posix.complain("vsed", s) }
 
 // ----- Output -----
 
@@ -173,7 +174,7 @@ proc vsed.close_file(
     let sink(h, held, _, before) = posix.flush(out);
     Str.drop(held);
     let last = match h {
-      some(h) => posix.done_with(h, to, -1, true),
+      some(h) => posix.done_with(h, to, over, -1, true),
       none => 0,
     };
     let status = if status < 0 || lost != 0 {
@@ -237,7 +238,11 @@ proc vsed.next_file(
                 error(code) => {
                   io.close(h);
                   let why = posix.error(code);
-                  vsed.complain($"couldn't open temporary file beside {names[next]}: {why}");
+                  if code < posix.not_kept() {
+                    vsed.complain($"couldn't open temporary file beside {names[next]}: {why}");
+                  } else {
+                    vsed.complain($"cannot edit {names[next]}: {why}");
+                  }
                   Str.drop(why);
                   vsed.Moved.moved(
                     vsed.Files.files(names, next + 1, -1, src, temp, to, over, 4), out
