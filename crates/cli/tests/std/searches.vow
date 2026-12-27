@@ -58,7 +58,7 @@ proc test.a_form() -> Bool {
 proc test.cookies() -> Bool {
   let s = repeated("a;", 1000000);
   let r = is_none(cookie.find(s, "b"));
-  let said(domain, path, secure, _, _) = cookie.attributes(s, 0);
+  let said(domain, path, secure, _, _, _) = cookie.attributes(s, 0);
   let none = Str.len(domain) == 0 && Str.len(path) == 0 && !secure;
   Str.drop(domain);
   Str.drop(path);

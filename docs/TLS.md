@@ -136,7 +136,8 @@ signature. The keys come from the old session and from a new key exchange togeth
 tickets later cannot read what was said. `tls.take_session(c)` takes the session out of a connection of a client's after the first
 read, and `tls.connect_by` takes it as `old`. It is used once, only for the same name, and for seven days at most
 after the certificate was seen, however many sessions follow each other. Use it with the same `roots`: they are not
-asked again.
+asked again. With `strict` it is used only as long as an answer is good by which the server has shown that its certificate was not revoked;
+after that, or when it never did, there is a full handshake.
 
 The server keeps nothing. A ticket is the key of the session, encrypted with a key that is made when
 `tls.identity` reads the files, and it is good for a day. After a new start of the server, or at another server with the

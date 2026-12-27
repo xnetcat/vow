@@ -137,6 +137,29 @@ if (parts.includes("server")) {
   // A proxy with TLS may be in front of a server without it, so both forms of the name are its own.
   for (const [from, want] of [[url, "own"], [url.replace("http:", "https:"), "own"], ["http://other.test", "another"], ["null", "another"]])
     for (const v of versions("--http2-prior-knowledge")) same(`${v}: a page from ${from}`, await curl(v, "-H", `origin: ${from}`, `${url}/own`), want);
+  // Under a name that the server was not told it could be the site of that page: with its `origin` and without one.
+  for (const [host, own, named] of [["other.test", "another", "another"], ["127.0.0.1", "own", "another"], ["shop.test", "another", "own"], ["localhost.other.test", "another", "another"]])
+    for (const more of [[], ["-H", `origin: http://${host}:${s.port}`]])
+      for (const v of versions("--http2-prior-knowledge")) {
+        same(`${v}: asked as ${host} ${more}`, await curl(v, "-H", `host: ${host}:${s.port}`, ...more, `${url}/own`), own);
+        same(`${v}: asked as ${host} ${more}, by a server with a name`, await curl(v, "-H", `host: ${host}:${s.port}`, ...more, `${url}/named`), named);
+      }
+  // What a browser says of a page of another site, of one of another part of this site, and of a link that somebody follows.
+  const fetched = (site, mode, to) => ["-H", `sec-fetch-site: ${site}`, "-H", `sec-fetch-mode: ${mode}`, "-H", `sec-fetch-dest: ${to}`];
+  for (const [what, more, want] of [
+    ["a picture of this site", fetched("same-origin", "no-cors", "image"), "own"], ["an address that was typed", fetched("none", "navigate", "document"), "own"],
+    ["a picture in another site", fetched("cross-site", "no-cors", "image"), "another"], ["a picture in a part of this site", fetched("same-site", "no-cors", "image"), "another"],
+    ["a frame in another site", fetched("cross-site", "navigate", "iframe"), "another"], ["a link", fetched("cross-site", "navigate", "document"), "own"],
+    ["a link in a part of this site", fetched("same-site", "navigate", "document"), "own"], ["a form of another site", ["-d", "a=b", ...fetched("cross-site", "navigate", "document")], "another"],
+    ["a WebSocket of another site", fetched("cross-site", "websocket", "empty"), "another"], ["a WebSocket of this site", ["-H", `origin: ${url}`, ...fetched("same-origin", "websocket", "empty")], "own"],
+    ["a word that nobody knows", fetched("near", "no-cors", "image"), "another"], ["two words", ["-H", "sec-fetch-site: same-origin", ...fetched("cross-site", "no-cors", "image")], "another"],
+    ["a link that says another origin", ["-H", "origin: http://other.test", ...fetched("cross-site", "navigate", "document")], "another"],
+  ]) for (const v of versions("--http2-prior-knowledge")) same(`${v}: ${what}`, await curl(v, ...more, `${url}/own`), want);
+  // Some proxies write the port of the scheme behind the name, and a browser never does.
+  for (const [host, from, want] of [
+    ["shop.test:443", "https://shop.test", "own"], ["shop.test:80", "http://shop.test", "own"], ["shop.test", "https://shop.test:443", "own"], ["[::1]:443", "https://[::1]", "own"],
+    ["shop.test:80", "https://shop.test", "another"], ["shop.test:443", "http://shop.test", "another"], ["shop.test:4430", "https://shop.test", "another"], ["shop.test:443", "https://", "another"],
+  ]) for (const v of versions("--http2-prior-knowledge")) same(`${v}: ${from} at ${host}`, await curl(v, "-H", `host: ${host}`, "-H", `origin: ${from}`, `${url}/named`), want);
   const nowhere = windows ? "NUL" : "/dev/null";
   if (curlHasTwo) same("curl: two on one connection", await curl("--http2-prior-knowledge", "-w", "%{http_version} %{num_connects};", "-o", nowhere, `${url}/a`, "-o", nowhere, `${url}/b`), "2 1;2 0;");
   fs.writeFileSync(`${dir}/big`, bytes(2000000));
@@ -340,6 +363,9 @@ if (parts.includes("wrong")) {
     ["more padding than frame", frame(1, 13, 1, Buffer.concat([Buffer.from([200]), fields(get)])), 1], ["padding of DATA", [frame(1, 4, 1, fields(post)), frame(0, 8, 1, Buffer.from([4, 1, 2, 3]))], 1],
     ["padding without its length", [frame(1, 4, 1, fields(post)), frame(0, 8, 1)], 1], ["no block", frame(1, 5, 1, Buffer.from([0x80])), 9], ["a table that is too large", frame(1, 5, 1, Buffer.from([0x3f, 0xe2, 0x1f])), 9],
     ["a window of 0", frame(8, 0, 0, u32(0)), 1], ["a window over the largest number", frame(8, 0, 0, u32(0x7fffffff)), 3], ["WINDOW_UPDATE of 3 bytes", frame(8, 0, 0, Buffer.alloc(3)), 6],
+    // The setting counts for the streams that are there, too.
+    ["INITIAL_WINDOW_SIZE that makes the window of a stream too large", [frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0x7fffffff - 65535)), frame(4, 0, 0, setting(4, 65536))], 3],
+    ["INITIAL_WINDOW_SIZE that makes it too large later", [frame(4, 0, 0, setting(4, 0)), frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0x7ffffff0)), frame(4, 0, 0, setting(4, 16))], 3],
     ["INITIAL_WINDOW_SIZE too large", frame(4, 0, 0, setting(4, 0x80000000)), 3], ["MAX_FRAME_SIZE too small", frame(4, 0, 0, setting(5, 100)), 1], ["MAX_FRAME_SIZE too large", frame(4, 0, 0, setting(5, 16777216)), 1],
     ["ENABLE_PUSH 2", frame(4, 0, 0, setting(2, 2)), 1], ["PRIORITY of 4 bytes", frame(2, 0, 1, Buffer.alloc(4)), 6],
   ];
@@ -362,6 +388,7 @@ if (parts.includes("wrong")) {
     ["a length without its body", field({ ...post, "content-length": "5" }), [400]], ["more body than the length", [frame(1, 4, 1, fields({ ...post, "content-length": "2" })), frame(0, 1, 1, Buffer.from("abc"))], [400]],
     ["trailers that do not end", [frame(1, 4, 1, fields(post)), frame(1, 4, 1, fields({ "x-a": "1" }))], 1], ["trailers with a colon", [frame(1, 4, 1, fields(post)), frame(1, 5, 1, fields({ ":path": "/" }))], [400]],
     ["a window of 0 for a stream", [frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0))], 1], ["a window over the largest number for a stream", [frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0x7fffffff))], 3],
+    ["the largest window for a stream", [frame(1, 4, 1, fields(post)), frame(8, 0, 1, u32(0x7fffffff - 65535)), frame(4, 0, 0, setting(4, 65535)), frame(0, 1, 1)], [200]],
     ["padding, and a priority", frame(1, 45, 1, Buffer.concat([Buffer.from([3]), u32(0x80000003), Buffer.from([16]), fields(get), Buffer.alloc(3)])), [200]],
     ["frames nobody knows", [frame(77, 255, 1, Buffer.from("abc")), frame(1, 5, 1, fields(get))], [200]], ["a block in three pieces", [frame(1, 1, 1, fields(get).subarray(0, 10)), frame(9, 0, 1, fields(get).subarray(10, 20)), frame(9, 4, 1, fields(get).subarray(20))], [200]],
     ["fields of 70000 bytes", [frame(1, 1, 1, fields(get)), ...Array.from({ length: 4 }, (_, i) => frame(9, i === 3 ? 4 : 0, 1, Buffer.concat(Array.from({ length: 60 }, () => fields({ "x-a": "a".repeat(120) }))))), ], [431]],

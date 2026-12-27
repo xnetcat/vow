@@ -74,30 +74,48 @@ fn sse.names(ref s: Str, at: i64, colon: i64, ref name: Str) -> Bool {
   colon - at == Str.len(name) && text.matches_at(s, name, at)
 }
 
-// The next event after `at`. What is no event, such as a comment, is passed over. An event without a name is called "message".
-proc sse.next(ref s: Str, at: i64) -> sse.Next {
+// An event of which not all has come. `lines`: how many of its lines were data.
+type sse.Part : Own { part(name: Str, id: Str, data: Str, lines: i64, retry: i64) }
+
+fn sse.nothing() -> sse.Part { sse.Part.part("", "", "", 0, -1) }
+
+proc sse.drop_part(p: sse.Part) {
+  let part(name, id, data, lines, retry) = p;
+  Str.drop(name);
+  Str.drop(id);
+  Str.drop(data)
+}
+
+type sse.Step : Own {
+  // An event, and where the text behind it begins.
+  some(name: Str, id: Str, data: Str, retry: i64, next: i64),
+  // `p` has all whole lines. The line after them begins at `at`, and has no end before `seen`.
+  more(p: sse.Part, at: i64, seen: i64),
+}
+
+// Goes on with `p` at the line that begins at `at`, and that has no end before `seen`: every byte is looked at once, however many pieces it comes in.
+proc sse.go_on(ref s: Str, p: sse.Part, at: i64, seen: i64) -> sse.Step {
+  let part(name, id, data, lines, retry) = p;
   loop (
-    at: i64 = at, name: Str = "", id: Str = "", data: Str = "", lines: i64 = 0, retry: i64 = -1
-  ) -> sse.Next {
-    let end = sse.line_end(s, at);
+    at: i64 = at, seen: i64 = seen, name: Str = name, id: Str = id, data: Str = data,
+    lines: i64 = lines, retry: i64 = retry
+  ) -> sse.Step {
+    let end = sse.line_end(s, seen);
     // A CR at the very end may have its LF still to come. Behind the end of an event that would be an empty line, which says nothing.
     let half = end != at && text.byte_at(s, end) == '\r' && end + 1 == Str.len(s);
     let whole = end < Str.len(s) && !half;
     if !whole {
-      Str.drop(name);
-      Str.drop(id);
-      Str.drop(data);
-      break(sse.Next.none)
+      break(sse.Step.more(sse.Part.part(name, id, data, lines, retry), at, end))
     } else {
       let next = sse.after_line(s, end);
       if end == at {
         if lines == 0 {
           Str.drop(name);
           Str.drop(data);
-          continue(next, "", id, "", 0, retry)
+          continue(next, next, "", id, "", 0, retry)
         } else {
           let name = if Str.len(name) == 0 { http.put(name, "message") } else { name };
-          break(sse.Next.some(name, id, data, retry, next))
+          break(sse.Step.some(name, id, data, retry, next))
         }
       } else {
         let colon = option.or(text.find_byte_until(s, ':', at, end), end);
@@ -106,28 +124,40 @@ proc sse.next(ref s: Str, at: i64) -> sse.Next {
         if sse.names(s, at, colon, "data") {
           let data = if lines == 0 { data } else { text.push_byte(data, '\n') };
           let data = http.put(data, value);
-          continue(next, name, id, data, lines + 1, retry)
+          continue(next, next, name, id, data, lines + 1, retry)
         } else if sse.names(s, at, colon, "event") {
           Str.drop(name);
-          continue(next, value, id, data, lines, retry)
+          continue(next, next, value, id, data, lines, retry)
         } else if sse.names(s, at, colon, "id") {
           Str.drop(id);
-          continue(next, name, value, data, lines, retry)
+          continue(next, next, name, value, data, lines, retry)
         } else if sse.names(s, at, colon, "retry") {
           let n = option.or(text.parse_i64(value), retry);
           Str.drop(value);
-          continue(next, name, id, data, lines, if n < 0 { retry } else { n })
+          continue(next, next, name, id, data, lines, if n < 0 { retry } else { n })
         } else {
           Str.drop(value);
-          continue(next, name, id, data, lines, retry)
+          continue(next, next, name, id, data, lines, retry)
         }
       }
     }
   }
 }
 
-// Events that come on an answer: `client.begin` (`std/client.vow`) or `http.begin` gives the `http.Download`. `s`: what has come from `at` on.
-type sse.Source : Own { mk(d: http.Download, s: Str, at: i64) }
+// The next event after `at`. What is no event, such as a comment, is passed over. An event without a name is called "message".
+proc sse.next(ref s: Str, at: i64) -> sse.Next {
+  match sse.go_on(s, sse.nothing(), at, at) {
+    some(name, id, data, retry, next) => sse.Next.some(name, id, data, retry, next),
+    more(p, at, seen) => {
+      sse.drop_part(p);
+      sse.Next.none
+    },
+  }
+}
+
+// Events that come on an answer: `client.begin` (`std/client.vow`) or `http.begin` gives the `http.Download`. `s`: what has come, `p`: what
+// was understood of it before `at`; the rest up to `seen` has no end of a line.
+type sse.Source : Own { mk(d: http.Download, s: Str, p: sse.Part, at: i64, seen: i64) }
 
 type sse.Heard : Own {
   some(t: sse.Source, name: Str, id: Str, data: Str, retry: i64),
@@ -136,25 +166,26 @@ type sse.Heard : Own {
   error(code: i64),
 }
 
-proc sse.listen(d: http.Download) -> sse.Source { sse.Source.mk(d, "", 0) }
+proc sse.listen(d: http.Download) -> sse.Source { sse.Source.mk(d, "", sse.nothing(), 0, 0) }
 
 // Stops listening, and closes the connection.
 proc sse.stop(t: sse.Source) {
-  let mk(d, s, at) = t;
+  let mk(d, s, p, at, seen) = t;
   Str.drop(s);
+  sse.drop_part(p);
   http.leave(d)
 }
 
 // Waits for the next event. For all of them together `http.with_body` is the limit, and nothing may come for as long as `http.with_times` says.
 proc sse.hear(t: sse.Source) -> sse.Heard {
   loop (t: sse.Source = t) -> sse.Heard {
-    let mk(d, s, at) = t;
-    match sse.next(s, at) {
+    let mk(d, s, p, at, seen) = t;
+    match sse.go_on(s, p, at, seen) {
       some(name, id, data, retry, next) => break(
-        sse.Heard.some(sse.Source.mk(d, s, next), name, id, data, retry)
+        sse.Heard.some(sse.Source.mk(d, s, sse.nothing(), next, next), name, id, data, retry)
       ),
-      none => {
-        // What was heard is not kept.
+      more(p, at, seen) => {
+        // What was understood is not kept. What is left came last, so nothing is copied twice.
         let rest = if at == 0 {
           s
         } else {
@@ -163,15 +194,17 @@ proc sse.hear(t: sse.Source) -> sse.Heard {
           rest
         };
         match http.pull(d) {
-          some(d, more) => continue(sse.Source.mk(d, http.put(rest, more), 0)),
+          some(d, more) => continue(sse.Source.mk(d, http.put(rest, more), p, 0, seen - at)),
           end(c, trailers) => {
             Str.drop(rest);
+            sse.drop_part(p);
             http.drop_headers(trailers);
             http.close_client(c);
             break(sse.Heard.end)
           },
           error(code) => {
             Str.drop(rest);
+            sse.drop_part(p);
             break(sse.Heard.error(code))
           },
         }

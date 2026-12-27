@@ -103,7 +103,36 @@ proc main() -> i64 {
 A new cookie is for the whole site, over TLS only (browsers make an exception for `localhost`), out of reach of scripts,
 and not sent with a form of another site. `cookie.Cookie` has fields for all of this. `cookie.secret()` is a random name
 for a session. `cookie.gone(name)` takes a cookie away. A value may have visible ASCII without `"`, `,`, `;` and `\`;
-another one makes the answer a 500 and is never sent. Write other texts with `encoding.percent`.
+another one makes the answer a 500 and is never sent. Write other texts with `encoding.percent`. The answer is a 500, too, for a
+cookie that browsers would throw away: one whose name begins with `__Secure-` and that is not `secure`, one with `__Host-` that has
+a `domain` or another path than `/`, one with `cookie.Site.none` that is not `secure`, and one whose name and value have more than 4096
+bytes together.
+
+## Pages of other sites
+
+A page of any site can make a browser send requests to any server, with the cookies of that server, and it can have its own name
+lead to this machine once it is loaded; the browser then shows it the answers. Ask `http.is_own(w, q)` before every answer that is
+not for everybody. It is true when three things hold:
+
+- The request asks for this server as `localhost`, `127.0.0.1` or `[::1]`. **A server that others reach under a name has to give it**:
+  `http.is_own_as(w, q, "shop.example, localhost")`, with commas between the names and without ports; behind a proxy that is the name which the proxy sends.
+- Its `origin`, if it has one, is this server. The port of the scheme is the same as none.
+- What the browser says about it in `sec-fetch-site`, which no page can set, is none of another site:
+
+| `sec-fetch-site` | who asks | own |
+|---|---|---|
+| `same-origin` | a page of this server | yes |
+| `none` | nobody's page: an address that was typed, a bookmark | yes |
+| `cross-site`, `same-site`, or another word | a page of another site, of another name under the same domain, or of another port | only for a visit |
+| no such field | a program, a browser older than 2023, or any browser when the server has a name and no TLS | as `origin` and the name say |
+
+A visit is a `GET` or `HEAD` with `sec-fetch-mode: navigate` and `sec-fetch-dest: document`: somebody follows a link to here, and the answer is a page of its own. So links
+from other sites work, but no other site can put a picture, a script or a frame from here into its page. A `GET` changes nothing, then. A WebSocket is no visit, and its `origin` is always
+there. In the last line of the table a picture in a page of another site cannot be told from a program: use TLS, or a cookie with `SameSite`.
+
+`websocket.accept`, `mcp.respond` and `site.is_own` have this rule, and `websocket.accept_to`, `mcp.at` and `site.is_own_as` take the names. `wire.answer` and `wire.answer_to` have it, too, and
+`wire.answer_to` can let other origins in. They see no connection, so a page without TLS is one of the server only under the names of this machine, or when the browser says `same-origin`.
+Files that are for everybody, such as a picture that other sites may show, are answered before the question.
 
 ## Bodies in pieces
 
@@ -178,8 +207,10 @@ proc main() -> i64 {
   `cookie` and `host` do not go along. After too many the error is `too many symbolic links`. A server with TLS that sends
   the client on to an address without, `http://`, is not followed: the result is `downgrade(c, url)` with that address.
   `client.allow_http(c)` follows it.
-- **Cookies** that servers set are sent back to them, by the rules of browsers, as long as the client lives. It has no
-  list of the domains under which anybody can register a name.
+- **Cookies** that servers set are sent back to them, by the rules of browsers (RFC 6265bis), as long as the client lives, and
+  for 400 days at most. An answer without TLS neither sets nor deletes nor hides a cookie that is `Secure`. A cookie for a domain without a dot,
+  such as `com`, is not kept, but there is no list of the other domains under which anybody can register a name, such as `co.uk`. The client
+  keeps 3000 cookies, and 100 of one domain; those that are `Secure` go last.
 - **gzip** is asked for and unpacked. The limit for the body holds for the unpacked one.
 - **Proxies**: `client.via(c, "http://proxy:3128", "localhost, .example.org")`, or `client.with_env(c)` for `http_proxy`,
   `https_proxy` and `no_proxy`. `https://` goes through a tunnel, so that the proxy sees the name of the server and
