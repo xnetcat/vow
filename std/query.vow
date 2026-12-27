@@ -79,11 +79,8 @@ fn query.right.says(ref q: Str, ref columns: Str, v: query.Verdict) -> said.Text
 
 // ----- Asking -----
 
-// The values of the parameters, with their types in the type. The functions below make them, with values of these types. `query.Args.args`
-// is open to every file as long as a module cannot hide a constructor: whoever calls it answers for the types.
-type query.Args(kinds: query.Kinds) : Own { args(values: vec.Vec(sql.Value)) }
-
-fn query.none() -> query.Args(query.Kinds.nil) { query.Args.args(query.Kinds.nil, vec.new()) }
+// Values of parameters, the last one first.
+type query.Held : Own { nil, and(value: sql.Value, before: query.Held) }
 
 // Whether `v` is a value of the type `kind`, one of `std/query/types.vow`, and `null` only where that may be null.
 fn query.is_of(kind: i64, ref v: sql.Value) -> Bool {
@@ -97,11 +94,35 @@ fn query.is_of(kind: i64, ref v: sql.Value) -> Bool {
   }
 }
 
+// Whether each of `values` is one of its type in `kinds`, and there are as many of both.
+fn query.fit(kinds: query.Kinds, ref values: query.Held) -> Bool {
+  match kinds {
+    nil => match values {
+      nil => true,
+      and(v, more) => false,
+    },
+    and(kind, before) => match values {
+      nil => false,
+      and(v, more) => query.is_of(kind, v) && query.fit(before, more),
+    },
+  }
+}
+
+// The values of the parameters, with their types in the type. The functions below make them. Whoever calls the constructor has to
+// prove the same, so no program has values here that are not of these types.
+type query.Args(kinds: query.Kinds) : Own {
+  args(values: query.Held) where query.fit(kinds, values),
+}
+
+fn query.none() -> query.Args(query.Kinds.nil) { query.Args.args(query.Kinds.nil, query.Held.nil) }
+
 fn query.push(
   ghost before: query.Kinds, a: query.Args(before), kind: i64, v: sql.Value
 ) -> query.Args(query.Kinds.and(kind, before))
   where query.is_of(kind, v) {
-  match a { args(values) => query.Args.args(query.Kinds.and(kind, before), vec.push(values, v)) }
+  match a {
+    args(values) => query.Args.args(query.Kinds.and(kind, before), query.Held.and(v, values)),
+  }
 }
 
 fn query.int(ghost k: query.Kinds, a: query.Args(k), n: i64) -> query.Args(query.Kinds.and(1, k)) {
@@ -172,8 +193,16 @@ fn query.blob_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Owned(St
   }
 }
 
+// The values, the first one first.
+fn query.listed(h: query.Held) -> vec.Vec(sql.Value) {
+  match h {
+    nil => vec.new(),
+    and(v, before) => vec.push(query.listed(before), v),
+  }
+}
+
 fn query.values(ghost k: query.Kinds, a: query.Args(k)) -> vec.Vec(sql.Value) {
-  match a { args(values) => values }
+  match a { args(values) => query.listed(values) }
 }
 
 // Whether the database at `c` speaks the SQL that the schema is for.
