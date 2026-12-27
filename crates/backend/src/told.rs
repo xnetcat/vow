@@ -138,6 +138,7 @@ fn loose(i: &Inst, known: Known) -> u32 {
     match i {
         Inst::Lea { addr, .. } | Inst::Load { addr, .. } | Inst::LoadAs { addr, .. } => address(addr),
         Inst::Store { addr, .. } | Inst::StoreAs { addr, .. } | Inst::Update { addr, .. } => address(addr),
+        Inst::LoadShared { addr, .. } | Inst::StoreShared { addr, .. } => address(addr),
         Inst::BinMem { addr, .. } | Inst::FBinMem { addr, .. } => address(addr) << 1,
         // So is an operand that the operation does not have.
         Inst::Arm { args, .. } => zeros(args),
@@ -209,7 +210,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kerne
             let mut results: List<Value> = List::default();
             i.defs(|v| results.push(v));
             let compares = matches!(i, Inst::Set { .. } | Inst::Select { .. } | Inst::Arm { op: ArmOp::Choose { .. }, .. });
-            let beside = i.access().map_or(0, |(addr, _)| addr.disp);
+            let beside = i.address().map_or(0, |addr| addr.disp);
             vow_validate::Inst {
                 does: does(i, loops),
                 args: operands(i, arg),

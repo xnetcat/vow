@@ -174,15 +174,18 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
             }
         }
         (Elem::F32, _) => Mem::S,
-        // Every `ldr` and `str` of 64 bits at a multiple of 8 is whole, and more is not needed.
-        (Elem::Word | Elem::Shared, Class::Int) => Mem::X,
+        (Elem::Word, Class::Int) => Mem::X,
         (Elem::Word, Class::Float) => Mem::D,
         // At any address: this needs no multiple of 16.
         (Elem::Pair, _) => Mem::Q,
         (Elem::Quad, _) => unreachable!("`simd::lanewise::lower` makes halves"),
-        (Elem::Word, Class::Pair | Class::Quad) | (Elem::Shared, _) => unreachable!("one number, and a shared one is an integer"),
+        (Elem::Word, Class::Pair | Class::Quad) => unreachable!("one number"),
     }
 }
+
+/// How an [`Inst::LoadShared`] and an [`Inst::StoreShared`] are done: every `ldr` and `str` of 64 bits at a multiple
+/// of 8 is whole, and more is not needed.
+pub(crate) const SHARED: Mem = Mem::X;
 
 /// What is the same in accesses to the parts of one object.
 type Object = (Op, Op, u8);
@@ -213,7 +216,7 @@ fn homes(f: &Fun, cfg: &Cfg) -> Vec<B> {
 pub(crate) fn pointers(f: &mut Fun) {
     // The different constants added to each object, up to three.
     let mut parts: Map<Object, Vec<i64>> = Map::default();
-    for (a, _) in f.blocks.iter().flat_map(|b| &b.insts).filter_map(Inst::access) {
+    for a in f.blocks.iter().flat_map(|b| &b.insts).filter_map(Inst::address) {
         let seen = parts.entry((a.base, a.index, a.shift)).or_default();
         if seen.len() < 3 && !seen.contains(&a.disp) {
             seen.push(a.disp);
@@ -238,6 +241,7 @@ pub(crate) fn pointers(f: &mut Fun) {
                 Inst::LoadAs { elem, addr, .. } => (addr, mem(*elem, Class::Int, true)),
                 Inst::Store { wide, addr, val } => (addr, mem(Elem::of(*wide), store_class(val), false)),
                 Inst::StoreAs { elem, addr, .. } => (addr, mem(*elem, Class::Int, false)),
+                Inst::LoadShared { addr, .. } | Inst::StoreShared { addr, .. } => (addr, SHARED),
                 _ => {
                     out.push(i);
                     continue;
@@ -493,7 +497,8 @@ pub(crate) fn legalize(f: &mut Fun) {
                         Inst::Bin { op: BinOp::Add, dst: *dst, a: sum, b: k }
                     };
                 }
-                Inst::Load { .. } | Inst::LoadAs { .. } => {}
+                Inst::Load { .. } | Inst::LoadAs { .. } | Inst::LoadShared { .. } => {}
+                Inst::StoreShared { val, .. } => x.stored(val),
                 Inst::Store { wide, val, .. } => {
                     if let (false, Op::I(k)) = (&wide, &mut *val) {
                         *k &= 255;

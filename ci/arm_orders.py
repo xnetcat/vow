@@ -276,6 +276,17 @@ def lock_keeps_inside(weak):
     return allowed([one, two], {"x": 0, "lock": 1}, lambda r, m: r[1].get("l") == 0 and m["x"] == 1)
 
 
+def stopped_then_looked(weak):
+    """A value goes into a channel, and then a token is stopped, by a plain store. Who sees that, by a plain load, and takes the lock of the
+    channel afterwards finds the value: if its turn with the lock came first, the release at the end of it comes after the load."""
+    o = lambda s: s not in weak
+    take = [("RMW", "lock", "l", lambda v, r: 1 if v == 0 else None, o("lock"), N), ("IF", ["l"], lambda r: r["l"] == 0)]
+    give = [("RMW", "lock", "_", lambda v, r: 0, N, o("unlock"))]
+    stops = take + [("W", "value", 1, N)] + give + [("W", "flag", 1, N)]
+    asks = [("R", "flag", "f", N)] + take + [("R", "value", "v", N)] + give
+    return allowed([stops, asks], {"lock": 0, "value": 0, "flag": 0}, lambda r, m: r[1].get("f") == 1 and r[1].get("v") == 0)
+
+
 def push_and_sleep(weak):
     """The push sees that a thread sleeps, or the thread sees the record."""
     o = lambda s: s not in weak
@@ -357,6 +368,7 @@ TESTS = [
     (not_what_comes_after, ["await queue"], ["done"]),
     (lock, ["lock", "unlock"], []),
     (lock_keeps_inside, ["unlock"], ["lock"]),
+    (stopped_then_looked, ["lock", "unlock"], []),
     (push_and_sleep, ["push", "push looks at idle", "to sleep", "look"], []),
     (push_and_sleep_new_block, ["to sleep", "look at blocks"], []),
     (finder_and_sleeper, ["found"], ["to sleep acquires"]),
