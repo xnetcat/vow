@@ -357,10 +357,14 @@ pub fn run_for(seconds: u32, exe: &Path, args: &[&str], dir: &Path, stdin: &[u8]
     let mut child = Command::new(exe).args(args).current_dir(dir).stdin(piped()).stdout(piped()).stderr(piped()).spawn().expect("start");
     // The program may end without reading everything.
     let _ = child.stdin.take().expect("stdin").write_all(stdin);
+    let start = Instant::now();
     while child.try_wait().expect("wait").is_none() {
-        if usage(&child).0 > limit {
+        // One that waits for ever uses no processor.
+        let waits = start.elapsed() > PATIENCE;
+        if waits || usage(&child).0 > limit {
             child.kill().expect("kill");
         }
+        assert!(!waits, "it is there after {PATIENCE:?}");
         std::thread::sleep(Duration::from_millis(5));
     }
     let used = usage(&child).0;
