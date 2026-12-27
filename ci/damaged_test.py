@@ -267,7 +267,10 @@ def zones(rnd, same, times):
 
         def right(got, want=read(b)):
             got = bytes.fromhex(got)
-            return got.startswith(b"error: ") or want is None or all(w in (None, g) for w, g in zip(want, got.split(b"\0"), strict=False))
+            if got.startswith(b"error: "):
+                return True
+            *said, end = got.split(b"\0")
+            return end == b"" and len(said) == len(moments) and (want is None or all(w in (None, g) for w, g in zip(want, said)))
         same("zone", b, " ".join(map(str, moments)), right)
 
 

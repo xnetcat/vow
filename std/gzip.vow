@@ -401,8 +401,8 @@ fn gzip.lacks(x: gzip.In) -> gzip.Turned {
   }
 }
 
-// In front of a member. The header of a gzip file may have a name and a comment, which nobody looks at; one that is longer than
-// 100000 bytes is not taken for a header.
+// In front of a member. The header of a gzip file may have a name and a comment, which nobody looks at; what has no end after 100000 bytes
+// is not taken for a header.
 fn gzip.at_header(x: gzip.In) -> gzip.Turned {
   let in(format, st, input, ended, b, h) = x;
   let i = i64.shr_u(h.p + 7, 3);
