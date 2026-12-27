@@ -1473,7 +1473,8 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
 1. **`interface I(T: Own) where T: J { .. }`** is about one type `T`. `T: Own` allows every type, `T: Type` only those whose values may be
    copied. A member is a `fn`, which runs, or a `law`, which is a proof and is gone when the program runs. Each ends with `;`, or with a body
    that instances get if they do not write their own. A member uses those before it by their short names, and those of the `J` as `J.f`; the
-   name of one that comes later is an error (`E1120`), whatever has that name outside. A law
+   name of one that comes later is an error (`E1120`), whatever has that name outside. An `auto` in a member, in its type or in a body that is given
+   here, uses the last 32 laws before it, the members that it names, and what all of these name. A law further up has to be named. A law
    says a condition or an equation, `Eq(T, a, b)`, alone or as the result of a function type; its own conditions stand after `where`. Each member has a parameter, because the values tell which instance is meant.
 2. **`instance I(D) { fn f(a, b) { .. } law l(a) { .. } }`** has every `fn` without a body, and only names for the parameters: their types are those of the
    interface. A law that is not written is left to `auto` (8.1). What does not prove its law is an error like that of any other proof, with the law and the instance

@@ -1,0 +1,114 @@
+//! What small programs that are made to be large for the checkers take: the memory that a first check by both holds at most, and the
+//! blocks that it asks for. Neither depends on the machine. People check the code of others, in an editor and in CI.
+
+mod common;
+use common::root;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use vow_cli::{check_loaded, load, new_checker, FIRST_USER_FILE};
+
+struct Counting;
+
+thread_local! {
+    static BLOCKS: Cell<u64> = const { Cell::new(0) };
+    static HELD: Cell<i64> = const { Cell::new(0) };
+    static MOST: Cell<i64> = const { Cell::new(0) };
+}
+
+fn count(more: usize, less: usize) {
+    BLOCKS.with(|b| b.set(b.get() + 1));
+    let held = HELD.with(|h| {
+        h.set(h.get() + more as i64 - less as i64);
+        h.get()
+    });
+    MOST.with(|m| m.set(m.get().max(held)));
+}
+
+// SAFETY: all of it is done by `System`.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size(), 0);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        count(0, layout.size());
+        unsafe { System.dealloc(block, layout) }
+    }
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        count(size, layout.size());
+        unsafe { System.realloc(block, layout, size) }
+    }
+}
+
+#[global_allocator]
+static MEMORY: Counting = Counting;
+
+#[derive(Debug, Clone)]
+struct Cost {
+    /// The most that was held, in MB.
+    megabytes: i64,
+    /// Blocks taken and given back, in thousands.
+    blocks: u64,
+    codes: Vec<&'static str>,
+}
+
+/// The cost of a first check of the program `text`, on a thread that has done nothing yet.
+fn cost(text: &str) -> Cost {
+    let (root, text) = (root().join("checker_cost.vow"), text.to_string() + "\nproc main() -> i64 { 0 }\n");
+    let run = move || {
+        vow_kernel::with_big_stack(move || {
+            BLOCKS.with(|b| b.set(0));
+            HELD.with(|h| h.set(0));
+            MOST.with(|m| m.set(0));
+            let loaded =
+                load::load(&root.to_string_lossy(), Some(text), FIRST_USER_FILE).unwrap_or_else(|_| panic!("the program is not read"));
+            let checked = check_loaded(new_checker(true, true), &loaded);
+            let codes = checked.diags.iter().map(|d| d.code).collect();
+            Cost { megabytes: MOST.with(Cell::get) >> 20, blocks: BLOCKS.with(Cell::get) / 1000, codes }
+        })
+    };
+    std::thread::spawn(run).join().expect("no panic")
+}
+
+/// Checks that `text` is accepted, or refused with the code `code`, within these limits.
+fn within(name: &str, text: &str, code: Option<&str>, megabytes: i64, thousands: u64) {
+    let c = cost(text);
+    println!("{name}: {c:?}");
+    assert_eq!(c.codes.first().copied(), code, "{name}: {c:?}");
+    assert!(c.megabytes <= megabytes && c.blocks <= thousands, "{name}: {c:?}, and {megabytes} MB and {thousands} thousand are allowed");
+}
+
+#[test]
+fn an_interface_with_many_laws_takes_memory_with_their_number() {
+    let laws = |n: usize| {
+        let law = |i| format!("  law l{i}(a: T, b: T) -> Eq(T, op(a, b), op(b, a));\n");
+        format!("interface Many(T: Type) {{\n  fn op(a: T, b: T) -> T;\n{}}}\n", (0..n).map(law).collect::<String>())
+    };
+    within("300 laws", &laws(300), None, 80, 10_000);
+    let functions: String = (0..300).map(|i| format!("  fn f{i}(a: T, b: T) -> T;\n")).collect();
+    within("300 functions", &format!("interface Many(T: Type) {{\n{functions}}}\n"), None, 30, 4_000);
+}
+
+/// A member has the laws right before it, and those further up that it names, with what these name.
+#[test]
+fn a_member_has_what_it_names() {
+    let text = |used: &str| {
+        let many: String = (0..60).map(|i| format!("  law l{i}(a: T) -> op(a, a) || !op(a, a);\n")).collect();
+        format!(
+            "fn need(x: i64, ghost ok: 0 < x) -> i64 {{ x }}
+            interface I(T: Type) {{
+              fn size(a: T) -> i64;
+              fn op(a: T, b: T) -> Bool;
+              law pos(a: T) -> 0 < size(a);
+            {many}
+              law last(a: T) -> Eq(i64, need(size(a), {used}), size(a));
+            }}
+            instance I(i64) {{ fn size(a) {{ 1 }} fn op(a, b) {{ a <= b }} }}\n"
+        )
+    };
+    assert_eq!(cost(&text("pos(a)")).codes, [""; 0]);
+    // Without its name it is too far away.
+    assert_eq!(cost(&text("auto")).codes.first(), Some(&"E2035"));
+}
