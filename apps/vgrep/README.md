@@ -25,16 +25,15 @@ On a screen it prints colours, headings and the numbers of lines, as ripgrep doe
 
 ## Different from ripgrep
 
-- `\w`, `\d`, `\s` and `\b` are for ASCII; in ripgrep for all of Unicode. `-i`, `-S` and `(?i)` know the letters of all scripts, except that `k` and `s` do not find the
-  sign for Kelvin and the long `ſ`.
+- `\w`, `\d`, `\s`, `\b` and `-w` are for ASCII; in ripgrep for all of Unicode. `(?u)` in the expression makes the first three those of all
+  languages. `-i`, `-S` and `(?i)` are for the letters of all languages, except that `k` and `s` do not find the sign for Kelvin and the long `ſ`.
 - The files always come in the order of their names, which in ripgrep takes `--sort path` and one processor.
 - Not there: `-P`, `-U`, `-z`, `-E`, `--pre`, `--type-add`, `--colors`, `--hyperlink-format`, `-j`, and a configuration file. `taskset` keeps it to fewer processors.
 - An option with a value can only come once, and of options that contradict each other the order does not count: `-N` wins over `-n`, `-s` over `-i`,
   `-x` over `-w`.
 - More than 20 words, as `-F -f words` has them, are looked for by a method of their own, for any number of words. With an empty line among them they are
   one expression, which ends with "the expression is too large" from about 1,000 words on. Without `-F` they are words if none has a character that
-  means something in an expression. With `-i` each letter beyond ASCII is looked for in all sizes, so a word of eight such letters counts as 256 words; when that makes
-  more than a million, they are one expression, too.
+  means something in an expression. With `-i` and a letter beyond ASCII among them they are one expression, too.
 - With `-w` and `-x` and with several `-e` each expression has to be complete by itself: `a)|(b` is refused.
 - An expression can have `(?i)`, `(?m)`, `(?s)`, but not `(?x)`, `(?U)` or `\pL`; these are refused with an error.
 - Files in UTF-16 are taken for binary files. In a directory a file with a zero byte in its first 4 MB is left out;
@@ -44,6 +43,8 @@ On a screen it prints colours, headings and the numbers of lines, as ripgrep doe
 - Rules are read from files of at most 16 MB. A `.gitignore` that is a pipe or a device has none; ripgrep waits for it.
 - `core.excludesFile` of git is not read. A rule with a path in a `.gitignore` above the directory where the search
   begins holds there, as in git; in ripgrep 14.1 it does not.
+- `\A` and `\z` are `^` and `$`. ripgrep 14.1 finds the same lines with them, but `-o`, `--column`, `--count-matches` and `-r` take them for the ends
+  of the text there: `rg -o '\Ad'` prints `def`, `vgrep` prints `d`.
 - `zz.*foo|fo+` finds all of `zz foo`, as in Perl; ripgrep 14.1 finds `foo`.
 
 ## Speed

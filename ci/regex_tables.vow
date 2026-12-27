@@ -1,0 +1,19 @@
+// Prints what `std/unicode.vow` says of each character for `ci/regex_tables.py`: the character, 1 if it is a letter of a word plus 2 if it is a
+// digit, and the others that are the same without regard to case.
+import "std/unicode.vow";
+
+proc main() -> i64 {
+  loop (c: i64 = 0) -> i64 {
+    if c < 1114112 {
+      let kinds = (if unicode.is_word(c) { 1 } else { 0 })
+        + (if unicode.is_digit(c) { 2 } else { 0 });
+      let a = unicode.next_same(c);
+      let b = unicode.next_same(a);
+      let d = unicode.next_same(b);
+      if kinds != 0 || a != c { std.print_line($"{c} {kinds} {a} {b} {d}") }
+      continue(c + 1)
+    } else {
+      break(0)
+    }
+  }
+}

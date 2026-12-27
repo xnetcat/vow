@@ -60,8 +60,10 @@ fn unitables.number(ref s: Str, i: i64, n: i64, x: i64) -> i64 decreases n {
   }
 }
 
-// The characters from 0xe0000 on stand right behind 0x3ffff.
-fn unitables.squeezed(c: i64) -> i64 { if c < 917504 { c } else { c - 655360 } }
+// The characters from 0xe0000 on stand right behind 0x3ffff. None of those between is assigned, and they are like 0x3ffff.
+fn unitables.squeezed(c: i64) -> i64 {
+  if c < 262144 { c } else if c < 917504 { 262143 } else { c - 655360 }
+}
 
 fn unitables.letter(d: i64) -> i64 { if d < 57 { d + 35 } else { d + 36 } }
 

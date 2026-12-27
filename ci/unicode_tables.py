@@ -61,6 +61,8 @@ def runs(f):
         v = f(c)
         if not out or v != out[-1][1]:
             out.append((c, v))
+        # `unitables.squeezed` takes all of these for 0x3ffff.
+        assert not 0x40000 <= c < 0xE0000 or v == f(0x3FFFF), hex(c)
     return out
 
 
