@@ -1204,7 +1204,7 @@ impl Numberer<'_> {
     /// What a load of `elem` at `addr` into `dst` would give, if that is known.
     fn loaded(&self, elem: Elem, addr: &Addr, dst: V) -> Option<Op> {
         let class = self.classes.get(dst);
-        let same = |k: &&Known| k.addr == *addr && k.elem == elem && self.classes.of(k.val) == class;
+        let same = |k: &&Known| k.addr == *addr && k.elem == elem.plain() && self.classes.of(k.val) == class;
         self.known.iter().rev().find(same).map(|k| k.val)
     }
 
@@ -1275,7 +1275,7 @@ impl Numberer<'_> {
                     self.remember(Known { addr: *addr, elem: Elem::of(*wide), val: Op::V(*dst) });
                 }
                 Inst::LoadAs { elem, addr, dst } => {
-                    self.remember(Known { addr: *addr, elem: *elem, val: Op::V(*dst) });
+                    self.remember(Known { addr: *addr, elem: elem.plain(), val: Op::V(*dst) });
                 }
                 Inst::MemSize { dst } => self.size = Some(Op::V(*dst)),
                 // Read again each time.

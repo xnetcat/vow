@@ -24,6 +24,7 @@ mod build;
 mod check;
 mod closure;
 pub mod codes;
+mod compile;
 mod ends;
 mod globals;
 mod hash;
@@ -619,10 +620,11 @@ impl Env {
         self.with_before(|b| b.names())
     }
 
-    /// Those of [`Env::decls`] that the host sees, `extern` and `export`: the interface of a program.
+    /// Those of [`Env::decls`] that the host sees, `extern` and `export`: the interface of a program. And the lemmas that
+    /// say `compile`.
     pub fn linked(&self) -> Vec<&Decl> {
         let mut out = self.with_before(|b| b.linked());
-        out.retain(|d| matches!(d, Decl::Extern(_)) || matches!(d, Decl::Fn(f) if f.export));
+        out.retain(|d| matches!(d, Decl::Extern(_)) || matches!(d, Decl::Fn(f) if f.export || f.compile));
         out
     }
 
@@ -1022,6 +1024,7 @@ impl Env {
         let (elab, rec_arg) = self.check_proof(&open)?;
         let lemma = elab.has_unfold().then(|| unfold_name(&f.name));
         self.check_ownership(&elab)?;
+        self.check_compile(&elab)?;
         let elab = self.settled(elab, &ends::Group::default())?;
         let rc = Rc::new(Decl::Fn(elab.clone()));
         self.within_budget(f.span)?;

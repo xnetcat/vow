@@ -52,18 +52,20 @@ fn plus(a: (i128, i128), b: (i128, i128)) -> Option<(i128, i128)> {
 
 /// What a walk with the final intervals finds.
 #[derive(Default)]
-struct Seen {
+pub(super) struct Seen {
     /// The operands of the sums and differences.
     operands: Map<V, (Range, Range)>,
     /// For the parameters of the headers: what comes in from outside, and their interval at the end
     /// of the blocks that lead back.
-    first: Map<V, Range>,
+    pub(super) first: Map<V, Range>,
     last: Map<V, Range>,
+    /// The operands of the tests that sums fit, by their place.
+    pub(super) tests: Map<(B, u32), (Range, Range)>,
 }
 
-struct Finder<'a> {
+pub(super) struct Finder<'a> {
     f: &'a Fun,
-    seen: Seen,
+    pub(super) seen: Seen,
     /// The block of each value, and its place there: the instruction, or [`PARAM`] and the number of
     /// the parameter.
     def: Vec<(B, u32)>,
@@ -74,19 +76,20 @@ struct Finder<'a> {
 const PARAM: u32 = 1 << 31;
 const NONE: B = B::MAX;
 
+/// What [`Finder::added`] starts with.
+fn from(p: V) -> Map<V, Option<(i128, i128)>> {
+    let mut known = Map::default();
+    known.insert(p, Some((0, 0)));
+    known
+}
+
 /// The links of all loops of the function of `w`, which has walked over it.
 pub(super) fn find(w: &mut Walk) -> Vec<Link> {
-    let (f, cfg) = (w.f, w.cfg);
+    let cfg = w.cfg;
     if cfg.loops.is_empty() {
         return Vec::new();
     }
-    let seen = look(w);
-    let mut def = vec![(NONE, 0); f.nv as usize];
-    for (b, block) in (0..).zip(&f.blocks) {
-        (0..).zip(&block.params).for_each(|(k, p)| def[*p as usize] = (b, PARAM + k));
-        (0..).zip(&block.insts).for_each(|(k, i)| i.defs(|v| def[v as usize] = (b, k)));
-    }
-    let mut finder = Finder { f, seen, def, whole: Map::default() };
+    let mut finder = Finder::new(w);
     let mut links = Vec::new();
     // The loops inside first.
     for (l, header) in cfg.loops.iter().enumerate().rev().map(|(l, x)| (l as u32, x.header)) {
@@ -111,7 +114,10 @@ fn look(w: &mut Walk) -> Seen {
         }
         let mark = w.open(b);
         stack.push((b, Some(mark)));
-        for i in &f.blocks[b as usize].insts {
+        for (k, i) in (0..).zip(&f.blocks[b as usize].insts) {
+            if let Inst::Fits { a, b: c, .. } = i {
+                seen.tests.insert((b, k), (w.at(*a), w.at(*c)));
+            }
             if let Inst::Bin { op: BinOp::Add | BinOp::Sub, dst, a, b } = i {
                 seen.operands.insert(*dst, (w.at(*a), w.at(*b)));
             }
@@ -144,21 +150,46 @@ fn look(w: &mut Walk) -> Seen {
     seen
 }
 
-impl Finder<'_> {
+impl<'a> Finder<'a> {
+    pub(super) fn new(w: &mut Walk<'a>) -> Finder<'a> {
+        let (f, seen) = (w.f, look(w));
+        let mut def = vec![(NONE, 0); f.nv as usize];
+        for (b, block) in (0..).zip(&f.blocks) {
+            (0..).zip(&block.params).for_each(|(k, p)| def[*p as usize] = (b, PARAM + k));
+            (0..).zip(&block.insts).for_each(|(k, i)| i.defs(|v| def[v as usize] = (b, k)));
+        }
+        Finder { f, seen, def, whole: Map::default() }
+    }
+
+    /// The least and the most that each parameter of the header changes by in a round of loop `l`, `None` if the next value is not
+    /// computed from the one before.
+    pub(super) fn changes(&self, w: &Walk, l: u32, header: B) -> Vec<Option<(i128, i128)>> {
+        let (f, params) = (self.f, &self.f.blocks[header as usize].params);
+        let backs: Vec<B> =
+            w.cfg.preds[header as usize].iter().copied().filter(|p| w.cfg.dominates(header, *p) && w.reached[*p as usize]).collect();
+        let change = |k: usize| {
+            let ways = backs.iter().flat_map(|b| f.blocks[*b as usize].term.edges()).filter(|e| e.to == header);
+            self.join(w, (l, header), ways.map(|e| e.args[k]), &mut from(params[k]))
+        };
+        (0..params.len()).map(change).collect()
+    }
+
+    /// The least and the most that `o` is above the parameter `p` of the header in the same round.
+    pub(super) fn above(&self, w: &Walk, at: (u32, B), o: Op, p: V) -> Option<(i128, i128)> {
+        self.added(w, at, o, &mut from(p))
+    }
+
+    /// Whether `v` is defined in front of loop `l`.
+    pub(super) fn outside(&self, w: &Walk, l: u32, v: V) -> bool {
+        let b = self.def[v as usize].0;
+        b == NONE || !w.cfg.in_loop(b, l)
+    }
+
     /// Finds the counters of loop `l`, and what they say about its other parameters.
     fn carried(&mut self, w: &Walk, l: u32, header: B, links: &mut Vec<Link>) {
         let f = self.f;
         let params = &f.blocks[header as usize].params;
-        let backs: Vec<B> =
-            w.cfg.preds[header as usize].iter().copied().filter(|p| w.cfg.dominates(header, *p) && w.reached[*p as usize]).collect();
-        let added: Vec<Option<(i128, i128)>> = (0..params.len())
-            .map(|k| {
-                let mut known = Map::default();
-                known.insert(params[k], Some((0, 0)));
-                let ways = backs.iter().flat_map(|b| f.blocks[*b as usize].term.edges()).filter(|e| e.to == header);
-                self.join(w, (l, header), ways.map(|e| e.args[k]), &mut known)
-            })
-            .collect();
+        let added = self.changes(w, l, header);
         let mut rounds: Option<i128> = None;
         for (k, d) in added.iter().enumerate() {
             let (Some((lo, hi)), i) = (*d, params[k]) else { continue };

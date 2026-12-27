@@ -881,6 +881,34 @@ A number with a million decimal digits, in millions of instructions:
 
 `json.parse` of a number with 20 digits takes 2,200 instructions, 43,350 before. `maps`, `deque` and `sorting` are as they were.
 
+## Sums without a test, 27 December 2026
+
+Since version 0.2.0 a sum that is not proved to fit stops the program when it does not. With `overflow wrap` in `vow.pkg` the same sources take
+what they took on 25 December, so all of the difference was these tests: most of it because a loop with one is no loop of vectors. The table has
+the same sources by the compiler of 26 December and by this one ([how](../docs/internals/speed.md)), in millions of instructions, which hardly depend on
+what else the machine does, and in millions of cycles, the least of 3 to 9 alternating runs, which do: at a
+load of 50 to 80 for 12 logical processors, differences below a tenth mean nothing there.
+
+| App | 25 December | 26 December | now | | cycles, 26 December | now |
+|---|---:|---:|---:|---:|---:|---:|
+| wc, tuned | 89 | 2369 | 89 | -96% | 878 | 20 |
+| sieve, tuned | 115 | 462 | 116 | -75% | 101 | 40 |
+| deque | | 3878 | 3598 | -7.2% | 1348 | 1310 |
+| regex | | 4173 | 3886 | -6.9% | 1314 | 1251 |
+| gzip | | 4862 | 4535 | -6.7% | 2439 | 2336 |
+| ordmap | | 2422 | 2333 | -3.6% | 10862 | 10020 |
+| bigint | | 3651 | 3539 | -3.1% | 952 | 893 |
+| wordcount | 533 | 548 | 535 | -2.4% | 221 | 210 |
+| blur, tuned | | 249 | 243 | -2.1% | 56 | 54 |
+| json | 1724 | 1766 | 1737 | -1.7% | 494 | 490 |
+| maps | | 563 | 569 | +1.1% | 1254 | 1329 |
+| wordcount, tuned | 352 | 371 | 377 | +1.6% | 124 | 130 |
+| wc | 2202 | 2726 | 2726 | 0% | 583 | 649 |
+| editdist | 1699 | 1998 | 1998 | 0% | 711 | 710 |
+
+The other 24 are within 1.5% of what they were. `wc` and `editdist` keep their tests: they add up numbers that come from an array or from the round before,
+and nothing says how large those are.
+
 ## Compression, encodings and hashes, 27 December 2026
 
 `std/deflate.vow`, `std/inflate.vow`, `std/encoding.vow`, `std/crypto/sha1.vow`, `std/crypto/sha2.vow` and `std/checksum.vow` before and after, by the

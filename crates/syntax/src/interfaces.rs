@@ -373,6 +373,7 @@ fn function(name: String, at_: Span, params: Vec<Param>, ret: Expr, decreases: O
         ends: vow_core::Ends::Unsaid,
         body,
         export: false,
+        compile: false,
         constant: false,
         needs: Vec::new(),
         span,

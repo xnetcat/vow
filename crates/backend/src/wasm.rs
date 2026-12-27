@@ -1465,6 +1465,7 @@ impl<'a> FuncGen<'a> {
                 uleb(&mut self.code, u64::from(self.idx.threads().own));
             }
             // Where nothing starts a thread, there is no other that could write the word.
+            PrimOp::LoadLen => self.prim(PrimOp::Load64, sd),
             PrimOp::LoadWord if self.idx.threads.is_none() => self.prim(PrimOp::Load64, sd),
             PrimOp::StoreWord if self.idx.threads.is_none() => self.prim(PrimOp::Store64, sd),
             PrimOp::LoadWord => {

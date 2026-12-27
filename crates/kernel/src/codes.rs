@@ -39,6 +39,7 @@ pub const E_DECREASES: &str = "E2036";
 pub const E_DECREASES_UNPROVED: &str = "E2037";
 pub const E_ENDS: &str = "E2702";
 pub const E_ROUNDS: &str = "E2703";
+pub const E_COMPILE: &str = "E2720";
 pub const E_GAVE_UP: &str = "E2038";
 pub const E_NOT_PLACE: &str = "E2050";
 pub const E_PROJECTION_PARTIAL: &str = "E2051";
@@ -146,4 +147,5 @@ pub const ALL: &[(&str, &str)] = &[
     (E_NO_EQUALITY, "`a == b` or `a != b` for a type without a function that compares two of its values"),
     (E_ENDS, "a proc with `ends` in which something may go on for ever, or one with `forever` in which something other than such a loop may"),
     (E_ROUNDS, "a `continue` where the measure of a loop is not shown to get smaller; lists the goal and facts"),
+    (E_COMPILE, "a `compile fn` whose statement is not `Eq(T, f(x), g(x))` for two functions of the same type"),
 ];

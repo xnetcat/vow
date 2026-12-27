@@ -339,6 +339,7 @@ pub fn fn_decl(params: &[(&'static str, Mult)], body: TermRef) -> Decl {
         ret: hole(),
         body,
         export: false,
+        compile: false,
         constant: false,
         member: None,
         decreases: None,

@@ -95,6 +95,7 @@ pub struct LoadedFile {
     pub library: bool,
     hash: Hash,
     overflow: Overflow,
+    package: String,
     /// The files whose names it can use, besides its own.
     pub visible: Vec<u32>,
     /// Its age and size, when the text comes from the disk.
@@ -846,6 +847,7 @@ impl Engine {
                 library: f.library,
                 hash,
                 overflow: f.overflow,
+                package: f.package.clone(),
                 visible,
                 stamp: if f.fixed || open.is_some() || supposed { None } else { stamp(&f.canon) },
                 fixed: f.fixed,
@@ -923,7 +925,15 @@ impl Engine {
             // The text of an editor is not that of the disk.
             let stamp = f.stamp.filter(|_| text.is_none());
             let text = text.unwrap_or_else(|| f.text.clone());
-            files.push(LoadedFile { path: f.path.clone(), text, hash, visible: f.visible.clone(), stamp, ..*f });
+            files.push(LoadedFile {
+                path: f.path.clone(),
+                text,
+                hash,
+                package: f.package.clone(),
+                visible: f.visible.clone(),
+                stamp,
+                ..*f
+            });
         }
         let program = Program {
             first: old.program.first,
@@ -1151,7 +1161,9 @@ impl Engine {
             if let Some(state) = stages.last().and_then(|s| s.state.borrow().as_ref().map(|s| s.checker.env().clone())) {
                 // The same call as in `vow check`.
                 let own = loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect();
-                diags = vow_lower::check_whole(vow_lower::Given { env: &state, own: Some(&own), at: None }, None);
+                let packages = loaded.files.iter().filter(|f| !f.library).map(|f| (f.file, f.package.clone())).collect();
+                let given = vow_lower::Given { env: &state, own: Some(&own), packages: Some(&packages), at: None };
+                diags = vow_lower::check_whole(given, None);
                 if diags.is_empty() {
                     let derived: Vec<&Derived> = stages.iter().flat_map(|s| &*s.report.derived).collect();
                     diags = program.rules.limits(&state, &|file| loaded.number(file), &derived);
@@ -1395,7 +1407,8 @@ impl Engine {
 
     /// What the front end makes of `text` in the place of the text of `file`.
     fn front_of(&self, state: State, loaded: &Loaded, file: &LoadedFile, text: &Rc<str>) -> (Parsed, CachedEnv) {
-        let file = LoadedFile { text: text.clone(), path: String::new(), visible: file.visible.clone(), ..*file };
+        let file =
+            LoadedFile { text: text.clone(), path: String::new(), package: file.package.clone(), visible: file.visible.clone(), ..*file };
         let current = self.open_file(state, loaded, &file);
         ((current.todo.map(Rc::new).collect(), current.report.derived, current.report.front), current.state.checker)
     }

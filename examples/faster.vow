@@ -1,0 +1,49 @@
+// A function as it is defined, and a fast one that programs run instead.
+//
+// `fib` says what the numbers of Fibonacci are, and proofs are about it. `fib.fast` is a loop. `compile fn` states that both are
+// equal for every number, and with this proof each call of `fib` in the finished program is one of `fib.fast`.
+
+// Each call makes two more, so `fib(90)` would take centuries.
+fn fib(n: i64) -> i64 decreases n { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+
+// `a` and `b` are two neighbours; `k` more steps to go.
+fn fib.go(k: i64, a: i64, b: i64) -> i64 decreases k {
+  if k <= 1 { b } else { fib.go(k - 1, b, a + b) }
+}
+
+fn fib.fast(n: i64) -> i64 { if n < 2 { n } else { fib.go(n, 0, 1) } }
+
+fn fib_next(ghost n: i64) -> Eq(i64, fib(n + 2), fib(n) + fib(n + 1))
+  where 0 <= n, n < 9223372036854775806 {
+  auto
+}
+fn fib.go_step(k: i64, a: i64, b: i64) -> Eq(i64, fib.go(k, a, b), fib.go(k - 1, b, a + b))
+  where 1 < k {
+  auto
+}
+
+fn fib.go_is(k: i64, i: i64) -> Eq(i64, fib.go(k, fib(i), fib(i + 1)), fib(i + k))
+  where 1 <= k, 0 <= i, i <= 9223372036854775807 - k decreases k {
+  if k <= 1 {
+    auto
+  } else {
+    ghost let next = fib_next(i);
+    ghost let step = fib.go_step(k, fib(i), fib(i + 1));
+    ghost let rest = fib.go_is(k - 1, i + 1);
+    auto
+  }
+}
+
+compile fn fib.fast_is(n: i64) -> Eq(i64, fib(n), fib.fast(n)) {
+  if n < 2 {
+    auto
+  } else {
+    ghost let all = fib.go_is(n, 0);
+    auto
+  }
+}
+
+proc main() {
+  print_line(fib(30));
+  print_line(fib(90));
+}
