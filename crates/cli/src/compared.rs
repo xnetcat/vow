@@ -140,7 +140,7 @@ pub fn compare(
         keys.push(key);
         entries.push(entry);
     }
-    let mut texts = Texts::new(sources);
+    let mut texts = Texts::new(sources, files.iter().filter(|f| f.user).map(|f| f.number));
     for (i, f) in files.iter().enumerate().filter(|(i, _)| entries[*i].is_none()) {
         texts.read(f.number, &made[i]);
     }
@@ -175,7 +175,7 @@ pub fn compare(
                         }
                         env.decl(name)
                     };
-                    let decls = f.unit.declared().filter_map(|n| env.decl(n));
+                    let decls = f.unit.named().filter_map(|n| env.decl(n));
                     let of = texts.compare(f.number, decls, &declared);
                     let mut asked = texts.statements.asked();
                     asked.append(&mut seen.take());

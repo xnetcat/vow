@@ -1719,7 +1719,7 @@ fn references_in_files_that_are_not_open() {
     let of = |name: &str| uses.replace("NAME", name);
     let texts = [
         ("a.vow", format!("import \"std/heap.vow\";\nimport \"shop.vow\";\n{other}{}", of("take"))),
-        ("collides.vow", format!("import \"shop.vow\";\nfn heap.len(n: i64) -> i64 {{ n }}\n{other}{}", of("take"))),
+        ("collides.vow", format!("import \"shop.vow\";\nfn heap.size(n: i64) -> i64 {{ n }}\n{other}{}", of("take"))),
         ("only_other.vow", format!("import \"shop.vow\";\n{other}")),
         ("wrong.vow", format!("import \"shop.vow\";\nfn wrong() -> i64 {{ true }}\n{other}{}", of("take"))),
     ];

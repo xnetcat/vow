@@ -157,6 +157,14 @@ impl Host for Driver {
         STD_PREFIX
     }
 
+    fn library_names(&self) -> vow_syntax::LibraryNames {
+        crate::library_names::LIBRARY_NAMES
+    }
+
+    fn edited(&self, path: &Path, text: &str) -> Option<&'static str> {
+        crate::library_names::edited(path, text)
+    }
+
     fn load(&self, root: &str, text: &str, open: Open) -> Program {
         let loaded = load::load_to_read(root, Some(text.to_string()), FIRST_USER_FILE, open).unwrap_or_else(|_| {
             // Unreachable: the root's text is given.

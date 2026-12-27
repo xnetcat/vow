@@ -6,7 +6,7 @@ use std::rc::Rc;
 use vow_cache::Cache;
 use vow_core::{Decl, Diag, Overflow};
 use vow_kernel::Env;
-use vow_syntax::{Budget, DeriveFile, Derived, Derives};
+use vow_syntax::{Budget, DeriveFile, Derived, Derives, LibraryNames};
 
 /// The texts of the files that an editor has open, by canonical path.
 pub type Open<'a> = &'a dyn Fn(&Path) -> Option<String>;
@@ -80,6 +80,10 @@ pub trait Host {
     fn hidden_modules(&self) -> &'static [(&'static str, &'static str)];
     /// The first part of a name that only the library may use.
     fn reserved(&self) -> &'static str;
+    /// All names that the library declares: no program can have one.
+    fn library_names(&self) -> LibraryNames;
+    /// The module of the library that is kept at `path`, if it has another text than `text`.
+    fn edited(&self, path: &Path, text: &str) -> Option<&'static str>;
     /// Loads the program whose root is `root`, with the contents `text`.
     fn load(&self, root: &str, text: &str, open: Open) -> Program;
     /// What runs the `derive`s in `files`, which are in the order in which they are checked, as far as `budget` goes.

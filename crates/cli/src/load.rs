@@ -986,11 +986,72 @@ mod tests {
         assert_eq!(module("vec.vow", "// As `std.Ord` has it.\n"), 2);
     }
 
-    /// The files of the library and the names that each declares: those that a program can import, and those that show a page in a
-    /// window. Each of the two is read as one program, so a name that two files of it have is an error here.
-    fn declared() -> Vec<(&'static str, Vec<String>)> {
-        let mut out = Vec::new();
-        for modules in [crate::STD_MODULES, crate::WINDOW_MODULES] {
+    /// The table of names that no program may declare is that of the parser, for the programs that `declared` reads. It is made by the
+    /// build script, which finds the files and their order in another way.
+    #[test]
+    fn the_table_has_every_name_of_the_library() {
+        use crate::library_names::{all, module_of};
+        let mut found: HashMap<String, Vec<String>> = HashMap::new();
+        for (l, globals, decls) in read_library() {
+            let path = |file: u32| match l.file(file) {
+                Some(f) => f.path.strip_prefix("<std>/").map(str::to_string),
+                None => crate::STD_FILES.get(file as usize).and_then(|(p, _)| p.strip_prefix("<std>/")).map(str::to_string),
+            };
+            let mut add = |name: &str, file: u32| {
+                // The root of the test is no file of the library.
+                let files = found.entry(name.to_string()).or_default();
+                files.extend(path(file).filter(|p| !files.contains(p)));
+            };
+            globals.declared().for_each(|(name, file)| add(name, file));
+            // Everything that is a declaration for the checkers, and each constructor.
+            for d in &decls {
+                d.names().for_each(|n| add(n, d.span().file));
+                if let vow_core::Decl::Data(t) = d {
+                    t.ctors.iter().for_each(|c| add(&format!("{}.{}", t.name, c.name), t.span.file));
+                }
+            }
+        }
+        for (name, files) in &found {
+            let of = module_of(name).unwrap_or_else(|| panic!("`{name}` of {files:?} is not in the table"));
+            assert!(files.iter().any(|f| f == of), "{name}: {of} and not {files:?}");
+            let page = files.iter().all(|f| ["ui/dom.vow", "ui/window.vow"].contains(&f.as_str()));
+            assert!(files.len() == 1 || page, "{name}: {files:?}");
+        }
+        let more: Vec<_> = all().filter(|(n, _)| !found.contains_key(*n)).collect();
+        assert!(more.is_empty(), "nothing declares {more:?}");
+        // One of each kind, by hand.
+        for (name, file) in [
+            ("Str", "builtins.vow"),
+            ("std.append", "std.vow"),
+            ("std.Ord", "operators.vow"),
+            ("vec.Table", "vec.vow"),
+            ("vec.table_one", "vec.vow"),
+            ("vec.len_nonneg", "vec.vow"),
+            ("option.Option.some", "option.vow"),
+            ("heap.up.unfold", "heap.vow"),
+            ("u64", "u64.vow"),
+            ("path.is_absolute", "path.vow"),
+            ("dom.start", "ui/dom.vow"),
+            ("mac.app", "ui/mac.vow"),
+        ] {
+            assert_eq!(module_of(name), Some(file), "{name}");
+        }
+        // And what stands at the start of a line.
+        let words = ["fn", "proc", "type", "axiom", "const", "service", "interface"];
+        for (file, text) in crate::STD_FILES.iter().chain(crate::STD_MODULES).chain(crate::WINDOW_MODULES) {
+            for line in text.lines() {
+                let mut parts = line.split(' ').skip_while(|w| ["builtin", "extern", "export", "\"C\""].contains(w));
+                let name = parts.next().filter(|w| words.contains(w)).and_then(|_| parts.next()).unwrap_or_default();
+                let name = name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_')).next().unwrap_or_default();
+                assert!(name.is_empty() || module_of(name).is_some(), "{file}: {line}");
+            }
+        }
+    }
+
+    /// The files of the library, read as two programs: those that a program can import, and those that show a page in a window. A name
+    /// that two files of one have is an error here.
+    fn read_library() -> Vec<(Loaded, vow_syntax::Globals, Vec<vow_core::Decl>)> {
+        let read = |modules: &[(&str, &str)]| {
             let d = Dir::new("declared");
             // The path of a module that may import all others.
             let root = d.write("std/ui/desk.vow", &modules.iter().map(|(f, _)| format!("import \"std/{f}\";\n")).collect::<String>());
@@ -998,15 +1059,29 @@ mod tests {
             assert_eq!(codes(&l), [""; 0]);
             let mut globals = vow_syntax::Globals::with_builtins();
             let options = vow_syntax::ParseOptions { allow_builtin: true, visible: None };
+            let mut decls = Vec::new();
             for (i, (_, t)) in crate::STD_FILES.iter().enumerate() {
-                vow_syntax::parse_file(&mut globals, i as u32, t, &options).expect("parses");
+                decls.extend(vow_syntax::parse_file(&mut globals, i as u32, t, &options).expect("parses"));
             }
             for &f in &l.order {
                 let x = l.file(f).expect("file");
-                let decls = vow_syntax::parse_file(&mut globals, f, &x.text, &options).unwrap_or_else(|e| panic!("{}: {e:?}", x.path));
+                decls.extend(vow_syntax::parse_file(&mut globals, f, &x.text, &options).unwrap_or_else(|e| panic!("{}: {e:?}", x.path)));
+            }
+            (l, globals, decls)
+        };
+        vec![read(crate::STD_MODULES), read(crate::WINDOW_MODULES)]
+    }
+
+    /// The files of the library and the names that each declares.
+    fn declared() -> Vec<(&'static str, Vec<String>)> {
+        let mut out = Vec::new();
+        for ((l, globals, decls), modules) in read_library().into_iter().zip([crate::STD_MODULES, crate::WINDOW_MODULES]) {
+            for &f in &l.order {
+                let x = l.file(f).expect("file");
                 if let Some((file, _)) = modules.iter().find(|(f, _)| x.path == format!("<std>/{f}")) {
                     // A function of an instance has the name of its type, whichever file it is in.
-                    let own = decls.iter().flat_map(|d| d.names()).filter(|n| !globals.is_member(n));
+                    let of = decls.iter().filter(|d| d.span().file == f);
+                    let own = of.flat_map(|d| d.names()).filter(|n| !globals.is_member(n));
                     out.push((*file, own.map(|n| n.to_string()).collect()));
                 }
             }

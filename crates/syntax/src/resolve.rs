@@ -349,6 +349,10 @@ fn interface(globals: &mut Globals, d: ast::Decl, file: File, later: &HashMap<St
     let ast::Decl::Interface { name, params, bounds, members, .. } = d else { return Vec::new() };
     let known = |n: &str| later.contains_key(n);
     let mut out = Vec::new();
+    if globals.is_of_library(&name.name, name.span, file.vis, &known, diags) {
+        globals.interfaces.entry(name.name).or_insert_with(|| Rc::new(interfaces::Interface::failed(file.vis.file)));
+        return out;
+    }
     if globals.interfaces.contains_key(&name.name)
         || (!file.allow_builtin && globals.reserved_prefix(&name.name).is_some())
         || has_underscore_segment(&name.name)
@@ -734,6 +738,9 @@ impl<'a> Resolver<'a> {
                 format!("reserved name: expected a name outside `{prefix}` and `{prefix}.*`, which belong to the library that reserved them, found `{}`", id.name),
             );
             false
+        } else if self.of_library(&id.name, id.span) {
+            // One that is not there is declared all the same: what uses it has no error of its own.
+            !self.globals.is_taken(&id.name)
         } else if self.globals.is_taken(&id.name) {
             self.error(
                 codes::DUPLICATE_DECL,
@@ -744,6 +751,12 @@ impl<'a> Resolver<'a> {
         } else {
             true
         }
+    }
+
+    /// Reports a name of the library, and says whether it is one.
+    fn of_library(&mut self, name: &str, span: Span) -> bool {
+        let later = self.later;
+        self.globals.is_of_library(name, span, self.vis, &|n| later.contains_key(n), self.diags)
     }
 
     /// Reports a constant `a.b.c` beside another one `a.b`, whose field `c` has the same path.
@@ -942,6 +955,10 @@ impl<'a> Resolver<'a> {
                                 id.name, c.name.name
                             ),
                         );
+                    } else if ok && self.of_library(&full, c.name.span) {
+                        if !self.globals.is_taken(&full) {
+                            to_register.push((full, count(c.fields.len())));
+                        }
                     } else if ok && self.globals.is_taken(&full) {
                         self.error(
                             codes::DUPLICATE_DECL,
@@ -1024,7 +1041,7 @@ impl<'a> Resolver<'a> {
     /// measure.
     fn declare_unfold(&mut self, f: &str, params: u32, measure: Span) {
         let unfold = unfold_name(f);
-        if self.globals.is_taken(&unfold) {
+        if !self.of_library(&unfold, measure) && self.globals.is_taken(&unfold) {
             self.error(
                 codes::DUPLICATE_DECL,
                 measure,

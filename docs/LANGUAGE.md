@@ -563,6 +563,10 @@ errors. An absolute path is `E4004`. A relative path may use `..` and may leave 
 directory. A link in the place of a file, also of the root, may lead only to a file whose name ends in `.vow`, too. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
 The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
+No program declares a name that a file of the standard library declares, whether or not it imports that module (`E1003`). Only these names are taken:
+`fn heap.len` is an error, and `fn heap.weight` is none, because `std/heap.vow` has no `heap.weight`. A file with exactly the text of a module of the
+library may have its names; of an edited copy at `std/heap.vow` the error says that `vow` has to be built with it first.
+
 ### 4.2 The standard library
 
 `std/builtins.vow` and `std/std.vow` are always loaded, and `std/operators.vow` for a file that names one of its interfaces, such as `std.Ord` (5.14). Every
@@ -2616,7 +2620,8 @@ The parser and the elaborator run only once, and what they get wrong both checke
 reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
 and compares it with the terms that were checked: parameters, conditions, result, `decreases`, `needs`, the fields of a type, the
 operations of a service, the law of an `axiom`, and the type and the value of a constant, which proofs know (3.7). `E4109` is a difference, `E4110` a declaration that is only in
-the file or only among the checked ones. The text that `derive` writes is compared, too. The bodies of functions are not. A
+the file or only among the checked ones. A program that declares a name of the library for which this checker looks, such as `vec.Vec`, is `E4109`, too,
+and so is a name that two files declare. The text that `derive` writes is compared, too. The bodies of functions are not. A
 statement with a form that this parser does not know is no error; `vow check` lists it as `not compared with its
 file`.
 

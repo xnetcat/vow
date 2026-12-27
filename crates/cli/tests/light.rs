@@ -189,8 +189,8 @@ fn elements_by_number() {
     }
     let said = one("E2072", "fn t(n: i64) -> i64 { n[0] }");
     assert!(said.contains("actual: i64") && said.contains("`Array`"), "{said}");
-    // A type of the program that has the name of one of the library.
-    one("E2072", "type vec.Vec(T: Type) { mk(x: i64) }\nfn vec.at(ghost T: Type, v: vec.Vec(T), i: i64) -> i64 { 7 }\nfn t(v: vec.Vec(i64)) -> i64 { v[100] }");
+    // A type of the program is another one, whatever its functions are called.
+    one("E2072", "type my.Vec(T: Type) { mk(x: i64) }\nfn my.at(ghost T: Type, v: my.Vec(T), i: i64) -> i64 { 7 }\nfn t(v: my.Vec(i64)) -> i64 { v[100] }");
 }
 
 #[test]
@@ -658,7 +658,7 @@ fn the_text_of_a_float_is_the_one_of_the_library() {
         run_cmd(&mut c, std::time::Duration::from_secs(120))
     };
     let main = "proc main() { print_line(1.5); }\n";
-    let own = "fn float.push(s: Str, x: f64) -> Str { Str.concat(s, \"own\") }\n";
+    let own = "fn my_float.push(s: Str, x: f64) -> Str { Str.concat(s, \"own\") }\n";
     write("own.vow", own);
     write("lib.vow", "import \"std/float.vow\";\n");
     for refused in

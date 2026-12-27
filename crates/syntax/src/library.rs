@@ -1,0 +1,97 @@
+//! The names of the library, which no program declares (docs/LANGUAGE.md 4.1): whatever the compiler writes or looks for by name is there
+//! once. A program does not have to import a module for its names to be taken.
+
+use vow_core::{Diag, Span};
+
+use crate::{codes, Globals, Lookup, Vis};
+
+/// What a driver knows of the library without reading it. A module is named like `crypto/sha2.vow`.
+#[derive(Clone, Copy, Debug)]
+pub struct LibraryNames {
+    /// The module that declares a name.
+    pub module: fn(&str) -> Option<&'static str>,
+    /// Whether a program can import a module.
+    pub can_import: fn(&str) -> bool,
+    /// Whether a text is that of a module. A file with this text may declare the names in it, whatever its path is.
+    pub is_text: fn(&str) -> bool,
+}
+
+/// What is known of a file whose path is that of a module of the library.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Edited {
+    module: &'static str,
+    /// The error is one for the whole file.
+    told: bool,
+}
+
+/// Whether `name` is `of` and something after a full stop.
+fn is_under(name: &str, of: &str) -> bool {
+    name.strip_prefix(of).is_some_and(|rest| rest.starts_with('.'))
+}
+
+impl Globals {
+    /// From now on, a file that is not the library's may not declare one of `names` (`E1003`).
+    pub fn reserve_names(&mut self, names: LibraryNames) {
+        self.library_names = Some(names);
+    }
+
+    /// Says that `file` is where the library keeps `module`: somebody reads or edits the library itself.
+    pub fn is_at(&mut self, file: u32, module: &'static str) {
+        self.edited.insert(file, Edited { module, told: false });
+    }
+
+    /// Notes what `src`, the text of `file`, is.
+    pub(crate) fn note_text(&mut self, file: u32, src: &str) {
+        let same = self.library_names.is_some_and(|n| !self.library.contains(&file) && (n.is_text)(src));
+        if same {
+            self.copies.insert(file);
+        } else {
+            self.copies.remove(&file);
+        }
+    }
+
+    /// Reports `name`, which the file of `vis` declares at `span`, if it is one of the library. Whether it is.
+    pub(crate) fn is_of_library(&mut self, name: &str, span: Span, vis: Vis, later: &dyn Fn(&str) -> bool, diags: &mut Vec<Diag>) -> bool {
+        let Some(library) = self.library_names.filter(|_| !self.library.contains(&vis.file) && !self.copies.contains(&vis.file)) else {
+            return false;
+        };
+        let Some(module) = (library.module)(name) else { return false };
+        if let Some(e) = self.edited.get_mut(&vis.file) {
+            if !std::mem::replace(&mut e.told, true) {
+                let message = format!("duplicate declaration: `{name}` is a name of the library, and this file is an edited copy of its std/{}", e.module);
+                let note = "this `vow` has another text of that file built in; build it again to check this one".to_string();
+                diags.push(Diag::new(codes::DUPLICATE_DECL, span, message).note(note));
+            }
+            return true;
+        }
+        // What belongs to a type that has its error, such as a constructor, gets none of its own.
+        let said = |d: &Diag| d.code == codes::DUPLICATE_DECL && d.message.split('`').nth(1).is_some_and(|n| is_under(name, n));
+        if diags.iter().any(said) {
+            return true;
+        }
+        let there = matches!(self.lookup(name, vis), Lookup::Found(_)) || self.is_interface(name);
+        let import = match (library.can_import)(module) {
+            _ if there => "use what is there".to_string(),
+            true => format!("`import \"std/{module}\";` and use what is there"),
+            false => String::new(),
+        };
+        // A function of an instance has no name that could be another one.
+        let other = (!self.is_member(name)).then(|| {
+            let mut other = format!("my_{name}");
+            while self.is_taken(&other) || (library.module)(&other).is_some() || later(&other) {
+                other.insert_str(0, "my_");
+            }
+            format!("call yours another name, such as `{other}`")
+        });
+        let ways: Vec<String> = [Some(import).filter(|i| !i.is_empty()), other].into_iter().flatten().collect();
+        let message = format!("duplicate declaration: expected a new name, found `{name}`, which the library declares in std/{module}");
+        diags.push(Diag::new(codes::DUPLICATE_DECL, span, message).note(format!("hint: {}", ways.join(", or "))));
+        true
+    }
+
+    /// Each name that a file declared, with the number of the file. An interface has one, too.
+    pub fn declared(&self) -> impl Iterator<Item = (&str, u32)> {
+        let globals = self.map.iter().filter_map(|(n, (_, file))| Some((n.as_str(), (*file)?)));
+        globals.chain(self.interfaces.iter().map(|(n, i)| (n.as_str(), i.file)))
+    }
+}

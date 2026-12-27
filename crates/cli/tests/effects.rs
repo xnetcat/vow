@@ -107,14 +107,6 @@ fn nothing_hides_a_call() {
     }
 }
 
-/// The library's own procs are known by name, but only the library's.
-#[test]
-fn a_name_like_one_of_the_library_says_nothing() {
-    let before = "import \"std/time.vow\"; proc env.args() -> i64 { time.now() } proc fs.open_with(a: i64, flags: i64, b: i64) -> i64 { time.now() }";
-    assert_eq!(kinds(before, "let a = env.args()"), "clock");
-    assert_eq!(kinds(before, "let a = fs.open_with(0, 0, 0)"), "clock");
-}
-
 #[test]
 fn a_shortest_way_is_shown_for_each_start() {
     let text = "import \"std/fs.vow\";\nproc c() -> Bool { fs.exists(\"a\") }\nproc b() -> Bool { c() }\nproc a() -> Bool { let x = b(); c() }\n\

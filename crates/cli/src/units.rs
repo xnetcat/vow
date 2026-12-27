@@ -27,6 +27,7 @@ use vow_syntax::{derives_by_function, parse_file_expanding, Derived, Derives, Gl
 use crate::derives::Runner;
 use crate::effects::{made_by, MadeBy};
 use crate::foreign::{assumed, undeclared, Assumed};
+use crate::library_names::LIBRARY_NAMES;
 use crate::load::Loaded;
 use crate::remember::COMPILER;
 use crate::statements::Said;
@@ -194,6 +195,7 @@ impl<'a> Names<'a> {
         let visible = self.visible(seen);
         if i >= STD_FILES.len() {
             self.globals.reserve_prefix(STD_PREFIX);
+            self.globals.reserve_names(LIBRARY_NAMES);
         }
         let options = ParseOptions { allow_builtin: f.library, visible: Some(&visible) };
         let (decls, derived) = parse_file_expanding(&mut self.globals, f.number, f.text, &options).ok()?;

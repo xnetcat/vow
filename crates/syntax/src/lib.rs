@@ -19,6 +19,7 @@ mod hoist;
 mod implied;
 mod interfaces;
 mod lexer;
+mod library;
 mod lines;
 mod literal;
 mod long;
@@ -59,6 +60,7 @@ pub use made::{
     check_made, function as derive_function, not_one as not_a_derive, Budget, DeriveCall, DeriveFile, Derives, InPlace, Stop,
     DERIVE_MODULE, MADE_FILE, MOST_MADE, MOST_STEPS, MOST_STEPS_IN_EDITOR,
 };
+pub use library::LibraryNames;
 pub use notes::Wanted;
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 
@@ -97,6 +99,12 @@ pub struct Globals {
     tested: Option<u32>,
     /// The files of the standard library.
     library: HashSet<u32>,
+    /// What is asked for the names of the library, if a driver said it ([`Globals::reserve_names`]).
+    library_names: Option<LibraryNames>,
+    /// The files that are none of the library and have the text of one.
+    copies: HashSet<u32>,
+    /// The files at the path of one ([`Globals::is_at`]).
+    edited: HashMap<u32, library::Edited>,
     /// What `+`, `-` and `*` do in each file ([`Globals::set_overflow`]).
     overflow: HashMap<u32, Overflow>,
     /// What runs a `derive` of the program.
@@ -146,6 +154,9 @@ impl Globals {
             members: HashMap::new(),
             tested: None,
             library: HashSet::new(),
+            library_names: None,
+            copies: HashSet::new(),
+            edited: HashMap::new(),
             overflow: HashMap::new(),
             derives: made::Runner::default(),
             sees: HashMap::new(),
@@ -644,6 +655,7 @@ fn parse_file_noted(
     } else {
         globals.library.remove(&file);
     }
+    globals.note_text(file, src);
     let vis = Vis { file, visible: options.visible };
     if let Some(seen) = options.visible {
         globals.sees(file, seen);
