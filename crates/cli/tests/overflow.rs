@@ -343,16 +343,16 @@ proc main() {
 }
 
 /// No block of memory is so large that the lengths of two vectors do not fit together. An array of elements that take no room
-/// can have any length.
+/// can have any length. The number that is printed in between makes the program read the length again.
 #[test]
 fn lengths_of_arrays_of_nothing() {
     let n = "5_000_000_000_000_000_000";
     let main = format!(
-        "type One {{ one }}\nproc main() {{\n  let a = Array.new(One, {n}, One.one);\n  let n = Array.len(One, {n}, a);\n  Array.drop(One, {n}, a);\n  print_line(n);\n  print_line(n + n);\n}}\n"
+        "type One {{ one }}\nproc main() {{\n  let a = Array.new(One, {n}, One.one);\n  print_line(1);\n  let n = Array.len(One, {n}, a);\n  Array.drop(One, {n}, a);\n  print_line(n);\n  print_line(n + n);\n}}\n"
     );
     let out = everywhere(&files("overflow-lengths", &[("main.vow", &main)]));
-    assert_eq!((out.stdout.as_str(), out.status), ("5000000000000000000\n", Some(134)), "{}", out.stderr);
-    assert!(out.stderr.contains("main.vow:7:14: the sum does not fit into an `i64`"), "{}", out.stderr);
+    assert_eq!((out.stdout.as_str(), out.status), ("1\n5000000000000000000\n", Some(134)), "{}", out.stderr);
+    assert!(out.stderr.contains("main.vow:8:14: the sum does not fit into an `i64`"), "{}", out.stderr);
 }
 
 /// The value of a constant is part of its statement, which is read from the text a second time: with a proof or a test in it, it

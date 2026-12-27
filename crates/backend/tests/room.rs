@@ -57,15 +57,17 @@ impl Gen {
     fn part(&mut self, i: &Expr) -> (Expr, (i64, i64)) {
         let place = add(int(BYTES), and(i.clone(), int(255)));
         let byte = prim(PrimOp::Load8, vec![place]);
-        match self.rng.below(7) {
+        match self.rng.below(8) {
             0 => {
-                let c = self.pick(&[1, 1, 2, -1, 1000, -7, 1 << 20, 1 << 40, -(1 << 33)]);
+                let c = self.pick(&[1, 1, 2, -1, 1000, -7, 1 << 20, 1 << 40, -(1 << 33), 1 << 57, 1 << 60, -(1 << 58)]);
                 (int(c), (c, c))
             }
             1 | 2 => (if_(eq(byte, int(7)), int(1), int(0), Ty::I64), (0, 1)),
             3 => (if_(lt(byte, int(100)), int(3), int(-5), Ty::I64), (-5, 3)),
             4 => (prim(PrimOp::Shl, vec![byte, int(20)]), (0, 255 << 20)),
             5 => (sub(byte, int(128)), (-128, 127)),
+            // A few rounds are enough for it not to fit.
+            6 => (prim(PrimOp::Shl, vec![byte, int(52)]), (0, 255 << 52)),
             _ => (byte, (0, 255)),
         }
     }
@@ -74,7 +76,7 @@ impl Gen {
     fn next(&mut self, k: usize, i: &Expr, s: &Expr) -> Expr {
         let (part, (lo, hi)) = self.part(i);
         self.adds[k] = (lo.min(0), hi.max(0));
-        match self.rng.below(6) {
+        match self.rng.below(7) {
             0 => {
                 self.adds[k] = (-hi.max(0), -lo.min(0));
                 self.stop(PrimOp::SubOrStop, s.clone(), part)
@@ -82,7 +84,7 @@ impl Gen {
             1 => self.stop(PrimOp::AddOrStop, part, s.clone()),
             2 => {
                 let c = self.pick(&[1, -1, 50]);
-                self.adds[k] = (lo.min(0) + c.min(0), hi.max(0) + c.max(0));
+                self.adds[k] = (lo.min(0).saturating_add(c.min(0)), hi.max(0).saturating_add(c.max(0)));
                 let first = self.stop(PrimOp::AddOrStop, s.clone(), part);
                 self.stop(PrimOp::AddOrStop, first, int(c))
             }
@@ -90,6 +92,13 @@ impl Gen {
                 let byte = prim(PrimOp::Load8, vec![add(int(BYTES + 9), and(i.clone(), int(255)))]);
                 let sum = self.stop(PrimOp::AddOrStop, s.clone(), part);
                 if_(lt(byte, int(128)), sum, s.clone(), Ty::I64)
+            }
+            // A large number that comes and goes in the round.
+            4 => {
+                let c = self.pick(&[1 << 61, 1 << 62, I::MAX - 5, -(1 << 62), I::MIN + 1000]);
+                let first = self.stop(PrimOp::AddOrStop, s.clone(), int(c));
+                let back = self.stop(PrimOp::SubOrStop, first, int(c));
+                self.stop(PrimOp::AddOrStop, back, part)
             }
             _ => self.stop(PrimOp::AddOrStop, s.clone(), part),
         }
@@ -113,14 +122,14 @@ impl Gen {
     /// Numbers to start with, near those where something stops.
     fn row(&mut self, turns: i64, ahead: i64) -> Row {
         let g = self;
-        let far = turns * g.step + ahead;
+        let far = turns.saturating_mul(g.step).saturating_add(ahead);
         // The limit, and from there back to where the counter starts.
         let limit = match g.rng.below(10) {
             0 => I::MAX,
             1 => I::MIN,
             2 => (1i64 << (31 + g.rng.below(32))) + g.rng.below(5) as i64 - 2,
             3 => -(1i64 << (31 + g.rng.below(32))),
-            4 if g.up => I::MIN + far,
+            4 if g.up => I::MIN.saturating_add(far),
             4 => I::MAX - far,
             5 | 6 => far,
             7 => 0,
@@ -147,11 +156,11 @@ impl Gen {
         let rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut g = Gen { rng, up: true, step: 1, adds: [(0, 0); 2] };
         g.up = g.rng.chance(75);
-        g.step = g.pick(&[1, 1, 1, 2, 3, 16]);
+        g.step = g.pick(&[1, 1, 1, 1, 2, 2, 3, 16, 1 << 58, 1 << 60]);
         let turns = g.pick(&[0, 1, 2, 7, 9, 40, 130]);
         let mut pb = ProgramBuilder::new();
         let run = pb.declare("run", &[Ty::I64; INPUTS], Ty::I64);
-        let ahead = if g.rng.chance(25) { g.step * (1 + g.rng.below(3) as i64) } else { 0 };
+        let ahead = if g.rng.chance(25) { g.step.saturating_mul(1 + g.rng.below(3) as i64) } else { 0 };
         pb.define(run, |_, p| {
             let (i, n) = (&p[0], &p[1]);
             let by = if g.up { PrimOp::AddOrStop } else { PrimOp::SubOrStop };
@@ -163,7 +172,9 @@ impl Gen {
             };
             let next = (0..2).map(|k| g.next(k, i, &p[2 + k])).collect::<Vec<_>>();
             let x = if ahead == 0 { i.clone() } else { add(i.clone(), int(if g.up { ahead } else { -ahead })) };
-            let on = match (g.up, g.rng.below(2)) {
+            // Some run away from their limit, until a sum stops them.
+            let towards = g.up != (g.step > 1 << 50 && g.rng.chance(20));
+            let on = match (towards, g.rng.below(2)) {
                 (true, 0) => lt(x, n.clone()),
                 (true, _) => le(x, n.clone()),
                 (false, 0) => lt(n.clone(), x),
@@ -171,7 +182,17 @@ impl Gen {
             };
             let result = prim(PrimOp::Xor, vec![p[2].clone(), mul(p[3].clone(), int(31))]);
             let result = add(result, i.clone());
-            if_(on, call(run, [counted, n.clone()].into_iter().chain(next).collect()), result, Ty::I64)
+            let again = call(run, [counted, n.clone()].into_iter().chain(next).collect());
+            // Some go on for a while behind it.
+            let behind = if g.rng.chance(20) { if_(eq(and(i.clone(), int(16)), int(0)), again.clone(), result, Ty::I64) } else { result };
+            let whole = if_(on, again.clone(), behind, Ty::I64);
+            // And some do not look in each round.
+            if g.rng.chance(15) {
+                let byte = prim(PrimOp::Load8, vec![add(int(BYTES + 20), and(i.clone(), int(255)))]);
+                if_(lt(byte, int(100)), whole, again, Ty::I64)
+            } else {
+                whole
+            }
         });
         let inputs = g.row(turns, ahead);
         let known: Vec<bool> = (0..INPUTS).map(|_| g.rng.chance(20)).collect();
@@ -182,7 +203,7 @@ impl Gen {
             pb.define(each, |fb, p| {
                 let k = &p[0];
                 let at = |i: usize| add(int(ROW + 8 * i as i64), mul(k.clone(), int(8 * INPUTS as i64)));
-                let r = call(run, (0..INPUTS).map(|i| load64(at(i))).collect());
+                let r = call(run, (0..INPUTS).map(|i| if known[i] { int(inputs[i]) } else { load64(at(i)) }).collect());
                 let one = fb.let_(Ty::I64, r, |fb, r| fb.seq(print(r), call(each, vec![add(k.clone(), int(1))])));
                 if_(lt(k.clone(), load64(int(NUMBERS))), one, Expr::Unit, Ty::Unit)
             });

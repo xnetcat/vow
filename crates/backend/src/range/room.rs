@@ -437,6 +437,48 @@ mod tests {
         assert_eq!(tests(&after(other, [local(0), local(1), byte], [Expr::Int(0), any(8), any(16)])), [1, 0]);
     }
 
+    #[test]
+    fn rounds_are_only_counted_by_a_test_that_counts_them() {
+        const HUGE: i64 = 1 << 58;
+        let huge = || stop(AddOrStop, local(2), Expr::Int(HUGE));
+        let again = |i: Expr, x: Expr| Expr::Call { func: FuncId(0), args: vec![i, local(1), x] };
+        let choice = |cond: Expr, then: Expr, els: Expr| Expr::If {
+            cond: Box::new(cond),
+            then: Box::new(then),
+            els: Box::new(els),
+            result: Ty::I64,
+        };
+        let of = |body: Expr, start: [Expr; 3]| {
+            let f = Func { name: "f".into(), params: 3, locals: vec![Ty::I64; 3], ret: Ty::I64, body };
+            tests(&optimised(vec![f], Expr::Call { func: FuncId(0), args: start.into() }))
+        };
+        let next = || prim(Add, vec![local(0), Expr::Int(1)]);
+        let start = |i: i64, n: i64| [Expr::Int(i), Expr::Int(n), any(16)];
+        // Nine rounds, whichever way the test is written.
+        assert_eq!(of(choice(below(), again(next(), huge()), local(2)), start(0, 9)), [0, 1]);
+        assert_eq!(of(choice(prim(Le, vec![local(1), local(0)]), local(2), again(next(), huge())), start(0, 9)), [0, 1]);
+        // The limit is not known, and is looked at in front of the loop.
+        let few = stop(AddOrStop, local(2), byte(local(0)));
+        let from = [Expr::Int(0), any(8), Expr::Int(5)];
+        assert_eq!(of(choice(below(), again(next(), few), local(2)), from), [0, 1]);
+        // Only some rounds look at the counter.
+        let looks = prim(Eq, vec![byte(local(0)), Expr::Int(7)]);
+        let some = choice(looks, choice(below(), again(next(), huge()), local(2)), again(next(), huge()));
+        assert!(of(some, start(0, 9))[0] > 0);
+        // `i <= n` always holds: the counter wraps round.
+        let always = choice(prim(Le, vec![local(0), local(1)]), again(next(), huge()), local(2));
+        assert!(of(always, start(i64::MAX - 9, i64::MAX))[0] > 0);
+        // The counter runs away from its limit.
+        let away = || start(5, 3);
+        assert!(of(choice(prim(Lt, vec![local(1), local(0)]), again(next(), huge()), local(2)), away())[0] > 0);
+        assert!(of(choice(prim(Le, vec![local(0), local(1)]), local(2), again(next(), huge())), away())[0] > 0);
+        // What is added in a round, and more than that on the way.
+        let much = |c: i64| stop(SubOrStop, stop(AddOrStop, local(2), Expr::Int(c)), Expr::Int(c));
+        let step = |c: i64| again(next(), stop(AddOrStop, much(c), byte(local(0))));
+        assert_eq!(of(choice(below(), step(1 << 40), local(2)), start(0, 9))[0], 0);
+        assert!(of(choice(below(), step(i64::MAX - 5), local(2)), start(0, 9))[0] > 0);
+    }
+
     /// `x` was widened to any number, but `& 65535` keeps it small.
     #[test]
     fn a_state_that_is_masked_stays_small() {
