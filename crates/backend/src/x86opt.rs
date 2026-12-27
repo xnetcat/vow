@@ -184,6 +184,9 @@ pub(crate) trait Code {
     /// The four bytes that say where entry `k` of the pool is, relative to what follows them.
     fn put_pool(&mut self, k: u32);
 
+    /// The bytes of another instruction follow, from its prefix on.
+    fn begins(&mut self) {}
+
     /// [`Body::vex`]
     fn vex(&self) -> Option<bool> {
         None
@@ -258,6 +261,7 @@ fn segment(a: &mut impl Code, rm: Rm, address: bool) -> Rm {
 /// `[rex] opcode modrm [sib] [disp]` with `reg` in the ModRM reg field. If an immediate follows a
 /// constant from the pool, [`Body::imm`] writes it.
 pub(crate) fn enc(a: &mut impl Code, w: bool, byte_regs: bool, opcode: &[u8], reg: u8, rm: Rm) {
+    a.begins();
     let rm = segment(a, rm, opcode == [LEA]);
     let (x, b) = match rm {
         // The numbers of the registers for floats have one bit more.
@@ -335,6 +339,7 @@ pub(crate) struct Form(pub(crate) u8, pub(crate) u8, pub(crate) u8);
 /// 64-bit integers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vex(a: &mut impl Code, wide: bool, w: bool, Form(pp, map, op): Form, reg: u8, v: u8, rm: Rm) {
+    a.begins();
     let rm = segment(a, rm, false);
     let (x, b) = match rm {
         Rm::R(r) => (0, (r >> 3) & 1),
@@ -367,6 +372,7 @@ fn sse(a: &mut impl Code, prefix: u8, w: bool, opcode: u8, reg: u8, rm: Rm) {
         };
         return vex(a, false, w, Form(pp, 1, opcode), reg, v, rm);
     }
+    a.begins();
     if prefix != 0 {
         a.put(&[prefix]);
     }
@@ -507,6 +513,9 @@ pub(crate) struct Body {
     pub(crate) reach: Reach,
     /// Its registers may hold pointers, as those of a vector loop do where the memory is relative to `r15`.
     pub(crate) pointers: bool,
+    /// Where the last instruction begins, for a mistake on purpose.
+    #[cfg(debug_assertions)]
+    last: usize,
     /// The instructions of the prologue, by where each one ends in it, for [`Mark::Stack`].
     steps: Vec<(u8, x86win::Step)>,
 }
@@ -520,6 +529,14 @@ impl Code for Body {
 
     fn put_pool(&mut self, k: u32) {
         self.mark(Mark::Pool(k, 0));
+    }
+
+    #[cfg(debug_assertions)]
+    fn begins(&mut self) {
+        // Not again behind a prefix.
+        if !matches!(self.code[self.last.min(self.code.len())..], [0x66 | 0xF2 | 0xF3]) {
+            self.last = self.code.len();
+        }
     }
 
     fn vex(&self) -> Option<bool> {
@@ -756,7 +773,8 @@ impl Body {
                 Mark::Table { index, table } => {
                     assert!(self.reach == Reach::Fixed, "the address of a table in code that may be anywhere");
                     let to = table_at[table as usize] as i32;
-                    enc(asm, false, false, &[0xFF], 4, Rm::M { base: None, index: Some((index, 3)), disp: to });
+                    let by = if planted!(Entry) { 2 } else { 3 };
+                    enc(asm, false, false, &[0xFF], 4, Rm::M { base: None, index: Some((index, by)), disp: to });
                 }
                 Mark::TableAt(k) => asm.bytes(&(table_at[k as usize].wrapping_sub(here + 4) as i32).to_le_bytes()),
                 Mark::Pool(k, after) => asm.bytes(&(pool_at[k as usize].wrapping_sub(here + 4 + u64::from(after)) as i32).to_le_bytes()),
@@ -1224,7 +1242,8 @@ impl Gen<'_> {
         self.a.mark(Mark::TableAt(table));
         // add r, [r + index * 8]: from the code, not from the memory.
         self.a.put(&[0x48 | (r >> 3) << 2 | (index >> 3) << 1 | r >> 3, 0x03]);
-        modrm(&mut self.a, r, Rm::M { base: Some(r), index: Some((index, 3)), disp: 0 });
+        let by = if planted!(Entry) { 2 } else { 3 };
+        modrm(&mut self.a, r, Rm::M { base: Some(r), index: Some((index, by)), disp: 0 });
         if kept {
             self.a.put(&[0x48, 0x87, 0x04 | r << 3, 0x24]); // xchg r, [rsp]
             self.a.put(&[0xC3]);
@@ -1290,7 +1309,7 @@ impl Gen<'_> {
     /// Sets the flags for `c`; returns the x86 condition, or the outcome if it is known.
     fn compare(&mut self, c: Cond) -> Result<Test, bool> {
         if let Some(b) = c.known() {
-            return Err(b);
+            return Err(b ^ planted!(Side));
         }
         if c.cc.float() {
             return Ok(self.compare_floats(c));
@@ -1300,7 +1319,8 @@ impl Gen<'_> {
             std::mem::swap(&mut sa, &mut sb);
             cc = cc.swap();
         }
-        let same = self.flags.replace((c.test, c.a, c.b)) == self.flags;
+        let before = self.flags.replace((c.test, c.a, c.b));
+        let same = before == self.flags || before.is_some_and(|(test, _, b)| (test, b) == (c.test, c.b)) && planted!(Stale);
         match (c.test, sa, sb) {
             // An earlier comparison left the flags as they are.
             _ if same => {}
@@ -1612,19 +1632,38 @@ impl Gen<'_> {
         let made = changed.as_ref();
         #[cfg(not(debug_assertions))]
         let made = Some(i);
-        if self.told.is_none() || matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
+        if matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. }) {
             made.into_iter().for_each(|i| self.inst(i, number));
             return;
         }
         if told::only_moves(i) {
             self.inst(i, number);
-            return self.told.as_mut().expect("just looked").moves(i);
+            self.told.iter_mut().for_each(|t| t.moves(i));
+            return;
+        }
+        if self.told.is_none() {
+            return self.code_of(made, number);
         }
         let (args, results) = self.places(i);
         let from = self.here();
-        made.into_iter().for_each(|i| self.inst(i, number));
+        self.code_of(made, number);
         let to = self.here();
         self.told.as_mut().expect("just looked").code(1, (from, to), args, results);
+    }
+
+    fn code_of(&mut self, i: Option<&Inst>, number: u32) {
+        #[cfg(debug_assertions)]
+        let first = self.a.code.len();
+        i.into_iter().for_each(|i| self.inst(i, number));
+        #[cfg(debug_assertions)]
+        if (first + 1..self.a.code.len()).contains(&self.a.last)
+            && i.is_some_and(crate::faults::of_one_value)
+            && crate::faults::here(crate::faults::Fault::Last)
+        {
+            let last = self.a.last;
+            self.a.code[last..].fill(0x90);
+            self.a.marks.retain(|(at, m)| *at < last || !matches!(m, Mark::Pool(..)));
+        }
     }
 
     fn inst(&mut self, i: &Inst, number: u32) {
@@ -1672,12 +1711,17 @@ impl Gen<'_> {
                 let Some(d) = self.dst(*dst) else { return };
                 let rm = self.src(*a).rm();
                 // `tzcnt`, or on processors without it `bsf`: they differ for 0 only.
+                self.a.begins();
                 self.a.put(&[0xF3]);
                 enc(&mut self.a, true, false, &[0x0F, 0xBC], d, rm);
             }
             Inst::Lea { dst, addr } => {
                 let Some(d) = self.dst(*dst) else { return };
                 let m = self.rm(*addr);
+                let m = match m {
+                    Rm::M { base, index, disp } if planted!(Reach) => Rm::M { base, index, disp: disp + 8 },
+                    m => m,
+                };
                 enc(&mut self.a, true, false, &[LEA], d, m);
             }
             Inst::Set { dst, cond } => {
@@ -1687,7 +1731,10 @@ impl Gen<'_> {
                     Ok(test) => {
                         let (Test::One(cc) | Test::Either(cc, _) | Test::Both(cc, _)) = test;
                         enc(&mut self.a, false, d >= 4, &[0x0F, 0x90 | cc], 0, Rm::R(d)); // setcc d8
-                        enc(&mut self.a, false, d >= 4, &[0x0F, 0xB6], d, Rm::R(d)); // movzx d32, d8
+                        if !planted!(Step) {
+                            enc(&mut self.a, false, d >= 4, &[0x0F, if planted!(Part) { 0xB7 } else { 0xB6 }], d, Rm::R(d));
+                            // movzx d32, d8
+                        }
                         if test != Test::One(cc) {
                             // With a NaN the other half of the test decides.
                             let done = self.a.label();
@@ -1740,6 +1787,8 @@ impl Gen<'_> {
                 let m = self.heap(*addr);
                 if *wide {
                     mov_r_rm(&mut self.a, d, m);
+                } else if planted!(Extend) {
+                    enc(&mut self.a, true, false, &[0x0F, 0xBE], d, m); // movsx d64, byte
                 } else {
                     enc(&mut self.a, false, false, &[0x0F, 0xB6], d, m); // movzx d32, byte
                 }
@@ -1748,11 +1797,11 @@ impl Gen<'_> {
                 let m = self.heap(*addr);
                 match (self.src(*val), *wide) {
                     (Src::I(v), true) => {
-                        enc(&mut self.a, true, false, &[0xC7], 0, m);
+                        enc(&mut self.a, true, false, &[0xC7], if planted!(Field) { 4 } else { 0 }, m);
                         self.a.put(&(v as i32).to_le_bytes());
                     }
                     (Src::I(v), false) => {
-                        enc(&mut self.a, false, false, &[0xC6], 0, m);
+                        enc(&mut self.a, false, false, &[0xC6], if planted!(Field) { 2 } else { 0 }, m);
                         self.a.put(&[v as u8]);
                     }
                     (s, true) => mov_rm_r(&mut self.a, m, in_reg(s)),
@@ -1763,8 +1812,10 @@ impl Gen<'_> {
                 let m = self.heap(*addr);
                 let Some(d) = self.dst(*dst) else { return };
                 match elem {
-                    Elem::I16 => enc(&mut self.a, true, false, &[0x0F, 0xBF], d, m), // movsx d64, word
-                    Elem::I32 => enc(&mut self.a, true, false, &[0x63], d, m),       // movsxd d64, dword
+                    Elem::I16 if planted!(Extend) => enc(&mut self.a, false, false, &[0x0F, 0xB7], d, m), // movzx d32, word
+                    Elem::I32 if planted!(Extend) => enc(&mut self.a, false, false, &[0x8B], d, m),       // mov d32, dword
+                    Elem::I16 => enc(&mut self.a, true, false, &[0x0F, 0xBF], d, m),                      // movsx d64, word
+                    Elem::I32 => enc(&mut self.a, true, false, &[0x63], d, m),                            // movsxd d64, dword
                     Elem::F32 => {
                         sse(&mut self.a, 0, false, XORPS, d, Rm::R(d));
                         sse(&mut self.a, SS, false, 0x5A, d, m); // cvtss2sd
@@ -1795,6 +1846,9 @@ impl Gen<'_> {
                     (Elem::Pair, s) => sse(&mut self.a, 0, false, 0x11, in_reg(s), m), // movups
                     (Elem::Quad, s) => vex(&mut self.a, true, false, Form(0, 1, 0x11), in_reg(s), 0, m),
                     (Elem::F32, s) => {
+                        if planted!(Step) {
+                            return sse(&mut self.a, SS, false, 0x11, in_reg(s), m);
+                        }
                         sse(&mut self.a, SD, false, 0x5A, FTEMP, Rm::R(in_reg(s))); // cvtsd2ss
                         sse(&mut self.a, SS, false, 0x11, FTEMP, m); // movss
                     }
@@ -1828,9 +1882,16 @@ impl Gen<'_> {
             }
             Inst::Check { wide, addr } => {
                 let r = self.reg(*addr);
-                enc(&mut self.a, true, false, &[CMP], r, if *wide { SIZE_7 } else { SIZE });
+                let end = if planted!(Word) {
+                    RESERVED
+                } else if *wide {
+                    SIZE_7
+                } else {
+                    SIZE
+                };
+                enc(&mut self.a, true, false, &[CMP], r, end);
                 let to = self.rt.fault;
-                self.a.mark(Mark::Far { cc: CC_AE, to });
+                self.a.mark(Mark::Far { cc: if planted!(Limit) { CC_A } else { CC_AE }, to });
             }
             Inst::Exact { op, dst, a, b, text } if self.dst(*dst).is_some() => {
                 let d = self.dst(*dst).expect("tested above");
@@ -1849,7 +1910,7 @@ impl Gen<'_> {
             }
             Inst::MemSize { dst } => {
                 if let Some(d) = self.dst(*dst) {
-                    mov_r_rm(&mut self.a, d, SIZE);
+                    mov_r_rm(&mut self.a, d, if planted!(Word) { RESERVED } else { SIZE });
                 }
             }
             Inst::Secret { dst, word } => {
@@ -2175,7 +2236,9 @@ impl Gen<'_> {
         }
         self.a.jmp(done);
         self.a.bind(general);
-        self.a.put(&[0x48, 0x99]); // cqo
+        if !planted!(Step) {
+            self.a.put(&[0x48, 0x99]); // cqo
+        }
         enc(&mut self.a, true, false, &[0xF7], 7, b); // idiv b
         self.a.jmp(done);
         self.a.bind(narrow);
@@ -2399,9 +2462,9 @@ impl Gen<'_> {
                     }
                     return;
                 }
-                if !exact {
-                    alu_imm(&mut self.a, 7, Rm::R(v), to.len() as i32 - 1);
-                    self.a.jcc(CC_AE, to[to.len() - 1]);
+                if !exact && !planted!(Unbounded) {
+                    alu_imm(&mut self.a, 7, Rm::R(v), to.len() as i32 - 1 + 2 * i32::from(planted!(Bound)));
+                    self.a.jcc(if planted!(Signed) { CC_L ^ 1 } else { CC_AE }, to[to.len() - 1]);
                 }
                 let table = self.a.tables.len() as u32;
                 self.a.tables.push(to);
@@ -2670,7 +2733,9 @@ pub(crate) fn emit(
             if let (Some(to), None) = (second, label) {
                 enc(&mut asm, false, false, &[0x80], 7, vector::x86::AVX2); // cmp byte [AVX2], 0
                 asm.bytes(&[0]);
-                asm.jcc(CC_NE, to);
+                if !planted!(Unasked) {
+                    asm.jcc(if planted!(Unable) { CC_E } else { CC_NE }, to);
+                }
             }
             // What a call of itself destroys is not known before both are there.
             destroys[i] = CALLER_SAVED;
@@ -2704,6 +2769,7 @@ pub(crate) fn emit(
     x86::emit_data_bytes(&mut asm, program, &data, moves.then_some(origin));
     if options.validate {
         let ends = [rt.fault, rt.io.quit, abort_134];
+        let gs = asm.gs();
         let counts = options.counts;
         let exits = [(rt.io.quit, None), (abort_134, Some(134))];
         let leaves: Vec<Label> = loops.iter().map(|l| l.0).collect();
@@ -2738,6 +2804,9 @@ pub(crate) fn emit(
                     below: if windows { 0 } else { 128 },
                     secret: if windows { (Some(R15), i64::from(x86rt::SECRET) - i64::from(HEAP)) } else { (None, x86rt::SECRET.into()) },
                     secret_words: vow_ir::SECRET_WORDS,
+                    memory: if windows { (Some(R15), 0) } else { (None, HEAP.into()) },
+                    gs,
+                    runtime: runtime_words(mac.is_some(), windows),
                 },
             )
         }));
@@ -2755,6 +2824,26 @@ pub(crate) fn emit(
     }
     let code = asm.finish()?;
     Ok((x86::elf_with_bss(&code, segment), need))
+}
+
+/// Where the validator finds the words of the runtime that code of the program reads itself, as [`SIZE`] and
+/// `x86par::load_block` say it.
+fn runtime_words(mac: bool, windows: bool) -> vow_validate::Runtime {
+    use vow_validate::{From, Hop, Segment};
+    let word = |at: i32| if windows { told::word(From::Reg(R15), (at - HEAP).into()) } else { told::word(From::Nothing, at.into()) };
+    let own = i64::from(x86par::OWN);
+    let last = Hop { from: From::Last, disp: own, bytes: 8, segment: None };
+    let near = |segment, from, disp| Hop { from, disp, bytes: 8, segment: Some(segment) };
+    vow_validate::Runtime {
+        size: word(state::SIZE),
+        size_7: word(state::SIZE_7),
+        own: match (mac, windows) {
+            (true, _) => vec![near(Segment::Gs, From::Nothing, x86mac::BLOCK.into()), last],
+            (_, true) => [word(state::SLOT), vec![near(Segment::Gs, From::Last, 0), last]].concat(),
+            _ => vec![near(Segment::Fs, From::Nothing, own)],
+        },
+        processor: word(state::AVX2).into_iter().map(|h| Hop { bytes: 1, ..h }).collect(),
+    }
 }
 
 /// The edge (0 or 1) that `t` rarely takes: where two values are equal, as in the tests for
@@ -2859,6 +2948,8 @@ fn function(
     let (mut named, mut alloc) = split::allocate(f, &cfg, &order, &freq, frame, machine, &destroyed);
     #[cfg(debug_assertions)]
     crate::faults::allocation(&mut alloc, named.as_mut(), f.nv, machine);
+    #[cfg(debug_assertions)]
+    crate::faults::code(&mut named, f, false);
     let f = named.as_ref().unwrap_or(f);
 
     let mut out = 0usize;
@@ -3605,6 +3696,9 @@ mod tests {
                 below: 128,
                 secret: (None, x86rt::SECRET.into()),
                 secret_words: vow_ir::SECRET_WORDS,
+                memory: (None, HEAP.into()),
+                gs: false,
+                runtime: runtime_words(false, false),
             },
         )
     }

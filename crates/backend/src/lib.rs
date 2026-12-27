@@ -62,6 +62,17 @@
 //! bytes, results, aborts, termination and effect order are the same in both modes, and so is
 //! the interface of a Wasm module.
 
+/// Whether a mistake of this kind ([`faults::Fault`]) is to be made here: never but in the tests that count them.
+macro_rules! planted {
+    ($kind:ident) => {{
+        #[cfg(debug_assertions)]
+        let planted = crate::faults::here(crate::faults::Fault::$kind);
+        #[cfg(not(debug_assertions))]
+        let planted = false;
+        planted
+    }};
+}
+
 mod a64;
 mod a64c;
 mod a64low;
@@ -319,7 +330,7 @@ pub struct Options {
     /// Has `vow-validate` compare the finished machine code with the graph of each function, in optimised x86-64 code
     /// and in all ARM64 code. A difference is an error ([`ErrorKind::Miscompiled`]).
     pub validate: bool,
-    /// Where to put what it has compared.
+    /// Where to put what it has compared: nothing, if the program is one that it does not look at.
     pub counts: Option<&'static Counts>,
     /// How many calls of each function may be active at the same time on one stack, at most, by `FuncId`: as far as
     /// the producer knows it. 0, or no entry: it does not know. Only functions that call each other in a circle
@@ -374,6 +385,15 @@ impl Default for Options {
     }
 }
 
+impl Options {
+    /// At the start of each emitter: what an earlier program left in [`Options::counts`] is not of this one.
+    fn nothing_compared(&self) {
+        if let Some(mut counts) = self.counts.and_then(|c| c.lock().ok()) {
+            *counts = Compared::NOTHING;
+        }
+    }
+}
+
 /// The stack of a thread of the interpreted program, as large as that of the entry points.
 const STACK_BYTES: usize = vow_core::stack::STACK_SIZE;
 
@@ -392,7 +412,7 @@ fn on_big_stack<T: Send>(f: impl FnOnce() -> Result<T, BackendError> + Send) -> 
 /// assigned once, arm counts, acyclic types, main's signature, import and export
 /// signatures) and the implementation limits in [`limits`]. Target independent: if it
 /// accepts a program, [`emit_wasm`] succeeds on it, and so does [`emit_native`]
-/// unless the program has imports (see [`validate_for`]).
+/// unless the program has imports, or this backend makes a mistake (see [`validate_for`] for both).
 pub fn validate(program: &Program) -> Result<(), BackendError> {
     on_big_stack(|| check::validate(program).map(|_| ()))
 }
@@ -410,8 +430,8 @@ pub fn prim_result(op: vow_ir::PrimOp) -> vow_ir::Ty {
 
 /// [`validate`], plus what `target` cannot do: a program with any import is rejected for the
 /// native ones with [`ErrorKind::Unsupported`], and one that starts threads for those that have
-/// none. If this accepts a program,
-/// the emitter for `target` succeeds on it.
+/// none. If this accepts a program, the emitter for `target` succeeds on it, unless this backend makes a mistake that
+/// `vow-validate` finds in the machine code ([`Options::validate`], [`ErrorKind::Miscompiled`]).
 pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendError> {
     on_big_stack(|| check::validate_for(program, target).map(|_| ()))
 }
@@ -422,6 +442,7 @@ pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendErro
 /// exports, and `memory` when the program uses memory. See `wasm.rs`. A program that needs
 /// threads imports its memory and a few more things; see `wasmpar.rs`.
 pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
+    options.nothing_compared();
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::Wasm)?;
         let bare = validated.uses.crypt().then(|| crypt::without(program));
@@ -545,6 +566,7 @@ pub fn emit_native_and_stack(program: &Program, options: &Options, target: Targe
 
 /// [`emit_native`] for ARM64, with branches and addresses that reach as far as `reach` says.
 fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::Reach) -> Result<Native, BackendError> {
+    options.nothing_compared();
     let target = match os {
         a64rt::Os::Linux => Target::Arm64Linux,
         a64rt::Os::Mac => Target::Arm64Macos,
@@ -613,6 +635,7 @@ pub fn emit_elf_x86_64(program: &Program, options: &Options) -> Result<Vec<u8>, 
 
 /// [`emit_native_and_stack`] for x86-64.
 fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<Native, BackendError> {
+    options.nothing_compared();
     let system = match target {
         Target::X86_64Macos => x86::System::Mac(x86mac::Settings::new(options)),
         Target::X86_64Windows => x86::System::Windows(x86win::Settings::new(options)),
@@ -753,9 +776,23 @@ mod tests {
         // `vow build --counts` says whether the machine code was compared, and the plain emitter's is not.
         static COUNTS: Counts = Counts::new(Compared::NOTHING);
         let counting = Options { counts: Some(&COUNTS), ..options.clone() };
+        let compared = || COUNTS.lock().unwrap().functions;
         emit_elf_x86_64(&large, &counting).unwrap();
-        assert_eq!(COUNTS.lock().unwrap().functions, 0);
-        emit_elf_x86_64(&small, &counting).unwrap();
-        assert_eq!(COUNTS.lock().unwrap().functions, 1);
+        assert_eq!(compared(), 0);
+        // Nor does a program that is not compared leave the numbers of the one before it.
+        let unchecked = Options { validate: false, ..counting.clone() };
+        let emit = |options: &Options, target| emit_native(&small, options, target).unwrap();
+        let not_compared: [&dyn Fn() -> Vec<u8>; 4] = [
+            &|| emit_elf_x86_64(&large, &counting).unwrap(),
+            &|| emit_wasm(&small, &counting).unwrap(),
+            &|| emit(&unchecked, Target::X86_64Linux),
+            &|| emit(&unchecked, Target::Arm64Linux),
+        ];
+        for other in not_compared {
+            emit(&counting, Target::X86_64Linux);
+            assert_eq!(compared(), 1);
+            other();
+            assert_eq!(compared(), 0);
+        }
     }
 }
