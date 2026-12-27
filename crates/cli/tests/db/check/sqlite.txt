@@ -316,3 +316,9 @@ Q	select k from d	=k integer not null
 Q	select m from d	=m real not null
 Q	select n from d	=n text not null
 Q	insert into d(id) values (1)
+L	create table g(id integer primary key, name text)
+Q	select id from g where id = any(?)	[i{1}
+Q	select id from g where id in (?)	[i{1}
+Q	select id from g where id = all(select id from g)
+Q	select id from g limit ?	[i{1}
+Q	insert into g(name) values (?)	[t{a}

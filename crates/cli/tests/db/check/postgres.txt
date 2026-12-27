@@ -299,3 +299,38 @@ Q	update r set a = '{1,2}', i = '{}', n = ?	t1
 Q	update r set a = 1
 Q	update r set i = 1
 Q	insert into r(id, a, t, i, n, s) values (1, '{}', '{}', '{}', '::1', '')
+P	create table g(id bigint primary key, n integer, name text not null, score double precision, u uuid, tags text[], ok boolean)
+Q	select id from g where id = any(?)	[i{1}
+Q	select id from g where id = any (?) and n > 1 and name <> all (?)	[i{1}	[t{a}
+Q	select id = any(?), n = any(?), n < some(?), name = 'a' from g	[i{1}	[i{1}	[r{1.5}
+Q	select id from g where not score >= all(?) or u = any(?)	[r{1.5}	[t{}
+Q	select id from g where id = any(select n from g)
+Q	select id = any(select n from g), id > all (select id from g) from g
+Q	select id from g where id = any(select name from g)
+Q	select id from g where id = any(select id, n from g)
+Q	select id from g where id = any(?)	[t{1}
+Q	select id from g where name = any(?)	[i{1}
+Q	select id from g where n = any(?)	[r{1.5}
+Q	select id from g where ok = any(?)	[i{1}
+Q	select id from g where tags = any(?)	[t{a}
+Q	select id from g where 'a' = any(?)	[t{a}
+Q	select id from g where ? = any(?)	ta	[t{a}
+Q	select id from g where null = any(?)	[t{a}
+Q	select id from g where id = any(?)	i1
+Q	select id from g where id = any(?)
+Q	select id from g where id = any(tags)
+Q	select id from g where id = any(array[1, 2])
+Q	select id from g where id = any(?, ?)	[i{1}	[i{1}
+Q	select id from g where id = any ?	[i{1}
+Q	select id from g where id = any(?) = true	[i{1}
+Q	select id from g where id in (?)	[i{1}
+Q	select id from g where id = ?	[i{1}
+Q	select id from g limit ?	[i{1}
+Q	select ? from g	[i{1}
+Q	insert into g(id, name, tags) values (1, 'a', ?)	[t{a}
+Q	select id from g where name like any(?)	[t{a}
+Q	select any(id) from g
+Q	select id from g where all(select ok from g)
+Q	select all id from g
+Q	select id + any(?) from g	[i{1}
+Q	select id from g where id = any(?1) and n = all(?1)	[i{1}

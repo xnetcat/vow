@@ -154,8 +154,11 @@ fn kind(k: i64) -> String {
     format!("{name}{}{}", if k & 16 != 0 { "?" } else { "" }, if k & 96 != 0 { "~" } else { "" })
 }
 
-/// `i5`, `r2.5`, `tabc`, `b1`, `xff`: with a capital letter it may be null.
+/// `i5`, `r2.5`, `tabc`, `b1`, `xff`: with a capital letter it may be null. `[i{1,2}`: a list of whole numbers.
 fn given(v: &str) -> i64 {
+    if let Some(one) = v.strip_prefix('[') {
+        return 256 + given(one);
+    }
     let c = v.chars().next().unwrap_or('i');
     let base = match c.to_ascii_lowercase() {
         'i' => 1,
@@ -719,10 +722,20 @@ fn every_two_types_on_postgres() {
             }
         }
     }
+    for v in values.iter().filter(|v| !v.starts_with('?')) {
+        for how in ["= any", "<> all", "< some", ">= all"] {
+            queries.push((format!("select {v} {how} (select {v} from t) as x from t"), Vec::new()));
+            queries.extend(
+                ["[i{1,2}", "[r{0.5,Infinity}", "[t{}"].map(|l| (format!("select {v} {how} (?) as x from t"), vec![l.to_string()])),
+            );
+        }
+    }
     let (mut input, mut asked) = (format!("S {schema}\n"), Vec::new());
     for (q, values) in &queries {
         if check.ask(q, &values.iter().map(|v| given(v)).collect::<Vec<_>>(), "").is_ok() {
-            input.push_str(&format!("Q {q}{}\n", values.iter().map(|v| format!("\t{v}")).collect::<String>()));
+            // A list goes to the server as a text.
+            let said = values.iter().map(|v| v.strip_prefix('[').map_or(format!("\t{v}"), |l| format!("\tt{}", &l[1..])));
+            input.push_str(&format!("Q {q}{}\n", said.collect::<String>()));
             asked.push(q);
         }
     }
