@@ -101,7 +101,7 @@ use crate::x86rt::{self, Labels, Place};
 use crate::x86win;
 use vow_ir::{Expr, FuncId, Program};
 
-/// The routines that generated code calls, with operands in `rdi` and `rsi` and the result
+/// The routines that generated code calls, with operands in `rdi`, `rsi` and `rdx` and the result
 /// in `rax`. All destroy only what a call may.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Routine {
@@ -119,7 +119,7 @@ pub(crate) enum Routine {
     Start,
     Lock,
     Unlock,
-    /// Sleeps if the word at `rdi` is `rsi`.
+    /// Sleeps if the word at `rdi` is `rsi`, for `rdx` nanoseconds at most if that is not negative.
     Wait,
     /// Wakes up to `rsi` threads that sleep at `rdi`.
     Wake,
@@ -139,6 +139,27 @@ pub(crate) enum Routine {
 pub(crate) const ROUTINES: usize = 11;
 
 impl Routine {
+    /// Those that have code here.
+    pub(crate) const NATIVE: [Routine; ROUTINES] = {
+        use Routine::*;
+        [Open, Push, Pop, Await, Fresh, Start, Lock, Unlock, Wait, Wake, SetOwn]
+    };
+
+    /// How many operands it has.
+    pub(crate) fn takes(self) -> usize {
+        match self {
+            Routine::Pop | Routine::Fresh => 0,
+            Routine::Wake | Routine::Get | Routine::LoadWord => 2,
+            Routine::Wait | Routine::Put | Routine::StoreWord => 3,
+            _ => 1,
+        }
+    }
+
+    /// Whether it has a result.
+    pub(crate) fn gives(self) -> bool {
+        matches!(self, Routine::Open | Routine::Pop | Routine::Fresh | Routine::Get | Routine::LoadWord)
+    }
+
     /// Whether what this thread knows about memory may be outdated afterwards. (`Wake` and
     /// `Fresh` let no other thread write what this one reads.)
     pub(crate) fn synchronises(self) -> bool {

@@ -42,7 +42,7 @@ To try Vow without installing it, use the [playground](https://xnetcat.github.io
 | macOS on Intel processors | `vow-x86_64-apple-darwin.tar.gz` | from macOS 11; a program can use 32 GiB of memory at most |
 | Windows on x86-64 | `vow-x86_64-pc-windows-msvc.tar.gz` | from Windows 10, version 1809; on ARM64 from Windows 11, which runs programs for x86-64 |
 
-On Windows a program cannot call C, lock files (so no SQLite), start other programs or run a terminal interface yet ([the list](internals/windows.md#what-is-missing)).
+On Windows a program cannot call C and has no windows of its own yet ([the list](internals/windows.md#what-is-missing)).
 
 ## Other ways
 
@@ -89,6 +89,7 @@ rm -rf ~/Library/Application\ Support/vow  # on macOS
 `~/.cache/vow` has the packages that were fetched and a copy of the library for editors. `~/.local/state/vow`, on macOS `~/Library/Application Support/vow`, has the key that your
 `.vow-cache` directories are written with ([TRUST.md](TRUST.md)). If you built Vow from source, the first line is
 `cargo uninstall vow-cli`. On Windows the program is in `%LOCALAPPDATA%\Programs\Vow` and the packages in
-`%LOCALAPPDATA%\vow`. The directory `.vow-cache` where you ran `vow` remembers what was checked; you can delete it at any time. Windows has neither the key nor, without `VOW_CACHE_KEY`, that directory.
+`%LOCALAPPDATA%\vow`. The directory `.vow-cache` where you ran `vow` remembers what was checked; you can delete it at any time. The key is in
+`%LOCALAPPDATA%\vow-key`.
 
 Next: [A first program](FIRST.md), [editors](EDITORS.md), or [setting up an agent](AGENT_SETUP.md).
