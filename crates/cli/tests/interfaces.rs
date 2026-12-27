@@ -408,6 +408,39 @@ proc main() {
     assert_eq!(runs(text), "true false true false false <v3> v3 true\nfalse true true\n");
 }
 
+/// A field that is a refinement and that the condition of its constructor names: the proofs read the value in it and do not take it apart.
+#[test]
+fn a_condition_about_a_refined_field() {
+    let text = "type M = i64 where 0 < self derive (eq)
+type S : Own = Str where 0 < Str.len(self) derive (eq)
+type N = M where self < 90 derive (eq)
+type T { t(m: M) where 0 < m.self } derive (eq)
+type U : Own { u(m: M, n: N, s: S) where m.self < n && Str.len(s.self) < 9, v(n: N, k: i64) where n.self < k, none } derive (eq)
+type E {} derive (eq)
+type F { f, g(m: M) where m < 3 } derive (eq)
+instance std.Ord(T) by derive instance std.Equal(T) by derive
+instance std.Ord(U) by derive instance std.Equal(U) by derive
+instance std.Ord(E) by derive instance std.Equal(E) by derive
+instance std.Ord(F) by derive instance std.Equal(F) by derive
+fn le(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Ord { p <= q }
+fn eq(ghost T: Own, ref p: T, ref q: T) -> Bool where T: std.Equal { p == q }
+fn law(ghost a: U, ghost b: U) -> le(a, b) || le(b, a) { ghost let l = std.Ord.le_total(a, b); auto }
+fn none(e: E) -> Eq(Bool, eq(e, e), false) { match e {} }
+proc main() {
+  let p = T.t(3);
+  let q = T.t(4);
+  let a = U.u(2, 5, \"a\");
+  let b = U.u(2, 5, \"b\");
+  let c = U.v(5, 6);
+  print_line($\"{p < q} {q <= p} {eq(p, p)} {eq(p, q)} {le(a, b)} {le(b, a)} {eq(a, a)} {eq(a, b)} {le(b, c)} {le(c, U.none)} {F.g(1) < F.g(2)}\");
+  match a { u(_, _, s) => Str.drop(s), _ => {} }
+  match b { u(_, _, s) => Str.drop(s), _ => {} }
+  match c { u(_, _, s) => Str.drop(s), _ => {} }
+}
+";
+    assert_eq!(runs(text), "true false true false true false true false true true true\n");
+}
+
 const SIZE: &str = "interface Size(T: Own) { fn size(u: Unit) -> i64; }\nfn sized(ghost T: Own, ref x: T) -> i64 where T: Size { Size.size(T, Unit.unit) }\n";
 
 /// Runs `files`, of which the first is the program: what it prints, or its errors.
