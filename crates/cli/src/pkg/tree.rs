@@ -37,13 +37,23 @@ pub fn is_excluded_name(name: &str) -> bool {
     name.eq_ignore_ascii_case(".git") || name == ".vow-cache"
 }
 
+/// `path` as file systems compare it that take `A` for `a`, as those of Windows and macOS do: two paths with the same are one there.
+/// `ı` stays, which they do not take for `i`.
+pub fn folded(path: &str) -> String {
+    if path.is_ascii() {
+        return path.to_ascii_lowercase();
+    }
+    let same = |c: char| if c == 'ı' { vec![c] } else { c.to_uppercase().flat_map(char::to_lowercase).collect() };
+    path.chars().flat_map(same).collect()
+}
+
 /// Why `name` may not be one component of a path in a package.
 pub fn component_error(name: &str) -> Option<&'static str> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
         return Some("is not a file name");
     }
     // There it would be the manifest of another package, whose files do not count.
-    if name != MANIFEST && name.eq_ignore_ascii_case(MANIFEST) {
+    if name != MANIFEST && folded(name) == MANIFEST {
         return Some("differs from `vow.pkg` only in its capitals, which Windows and macOS take for the same name");
     }
     if cfg!(windows) && !fits_windows(name) {
