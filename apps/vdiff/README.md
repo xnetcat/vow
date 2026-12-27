@@ -42,7 +42,7 @@ What is different from GNU diff and patch:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 25 vdiff` prints this table: medians of three runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 25 vdiff` prints this table: medians of three runs on a virtual machine with much other work on it, so the
 instructions say more than the times. The time of vdiff in the kernel is that for memory: it asks for pages of 2 MB, and this machine has few of them free.
 
 ### A file of 25 MB with 500,000 lines

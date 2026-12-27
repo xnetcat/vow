@@ -1,5 +1,107 @@
 # Changelog
 
+## Not released yet
+
+### What has to be changed in a program from 0.2.0 or 0.2.1
+
+- **A sum, difference or product that does not fit into an `i64`** ends the program; before, it wrapped around. Where it is meant to wrap, write
+  `+%`, `-%` or `*%`, or put `overflow wrap` into `vow.pkg`.
+- `sql.conn(..)`, for a driver of your own, takes the dialect in front of the state, such as `sql.Dialect.other()` (`E1008`). The constructor
+  `sql.Conn.conn(..)` has the dialect in front, too, where it builds a connection (`E2002`) and in an arm of a `match` (`E2019`).
+- `text.hex_digits` takes a `text.Part` and not a `Str` (`E2002`): give it `text.whole(s)`.
+- A package may not be named like one of the new modules (`E4011`): `i8`, `i16`, `i32`, `i128`, `u8`, `u16`, `u32`, `u64`, `usize`, `operators`, `query`, `said`.
+- A program can no longer declare `i64.add_fits`, `i64.add_exact` or `i64.add_or_stop`, nor those of `sub` and `mul` (`E1003`).
+- The same holds for a new name of a module that the program imports: `net.part_v4`, `option.try_add`, `option.try_sub`, `option.try_mul`,
+  `row.within`, `row.reading`, `row.reader`, `row.is_narrow`, `row.is_own`, `sql.Dialect`, `sqlite.no_index`, `text.part_hex` and the new names of
+  `std/order.vow` (`E1003`).
+
+### The language and its checkers
+
+- `a + b`, `a - b`, `a * b` and `-a` no longer wrap around. Where the compiler proves that the result is an `i64`, nothing changes. Where it does not,
+  the program tests the result and ends with status 134 and the place: ``main.vow:3:11: the sum does not fit into an `i64` ``. One that never fits is the error
+  `E1150`.
+- `overflow prove` in `vow.pkg` accepts only results that are proved to fit, `overflow trap` is what holds without the line, and `overflow wrap` is what was
+  before. The line holds for the files of its own package. **A program that wants its sums to wrap around needs `+%`, `-%`, `*%` or this line.**
+- `a +% b`, `a -% b` and `a *% b` wrap around in every package.
+- `i64.add_fits(a, b)`, `i64.sub_fits` and `i64.mul_fits` tell whether the exact result is an `i64`, and `auto` knows what they mean.
+  `i64.add_or_stop(a, b)` and so on end the program under every setting.
+- In a condition `+`, `-` and `*` still wrap around, and so they do where `T.check`, `from_json`, `gen` or a test with parameters computes it.
+  `start + nights <= 365` alone holds for the largest `start`: bound each number first.
+- Interfaces with laws. `interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; law le_total(a: T, b: T) -> le(a, b) || le(b, a); }`
+  says what a type has to have, `instance Rank(Seat) { fn le(a, b) { .. } }` gives it for one, and
+  `fn least(ghost T: Type, a: T, b: T) -> T where T: Rank` asks for it. An instance with a law that is not proved does not compile. There is one instance for each type and
+  interface, in the file of one of them, and calls cost nothing: they are specialised like all functions that are given as arguments.
+- `+`, `-`, `*`, `<`, `<=`, `>`, `>=`, `==` and `$"{x}"` work for every type with an instance of `std.Add`, `std.Sub`, `std.Mul`, `std.Ord`,
+  `std.Equal` or `std.Show`, and in a function with `where T: std.Ord`. An order has to be total and transitive, or the program does not compile.
+- A refinement type uses the instances of the type of its values, so `p <= q` means the same in every function. An instance of these interfaces for the
+  refinement itself is an error.
+- `instance std.Ord(D) by derive` and `instance std.Equal(D) by derive` write the comparison of all fields with the proofs of its laws; `std.Equal` takes
+  the `D.eq` of `derive (eq)`.
+- `for x in v` and `v[i]` work for a type `D` with functions `D.len` and `D.at`. An `at` with the result `-> ref T` lends the element.
+- A type parameter without `ghost` in a function that runs is `E3006` at that parameter, also in a function with `where T: ..`, and the message says what to write.
+- A name that comes twice among the parameters of a member or of the type in `instance I(Pair(A: Own, A: Own))` is an error at the second one, and so is an instance of
+  an interface for `T: Type` for an owned type.
+- `fn`s may call each other: `rec { fn even(n: i64) -> Bool decreases n { .. odd(n - 1) .. } fn odd(n: i64) -> Bool decreases n { .. } }`. Each has a
+  measure of its own, and at a call that can come back the measure of the one that is called has to be smaller than that of the caller. Proofs use
+  them as other functions with `decreases` (`docs/LANGUAGE.md` 5.9).
+- Procs of a group that call each other in a circle and say what they end by (`ends by n`) have a stack bound in `vow check --stack` if their
+  measures have one (`docs/LANGUAGE.md` 9.1). Before, only calls that come last had one.
+- When a level is too low, `E2035` says which end of a channel waits for what, what other threads may wait for meanwhile, and what to change. When ends are given
+  back in the wrong order or not at all, `E2002` says which.
+- `E2709` is for everything in `std/order.vow` that docs/THREADS.md does not name.
+- `E2708`, `E2709` and `E2710` are about these ends and procs, too, and `vow check --waits` lists nothing for a program that waits only in them.
+- `f.says` beside a condition `f` is its message when it is not proved (`std/said.vow`).
+- The value of a function without parameters is computed once for a declaration in both checkers, and not once for each use. The checkers keep it for the next declaration, which pays the same steps for it.
+- The message of `f.says` has at most 65,536 bytes; without that limit it could take 8 GB. It points at the literal behind a name only when that name is in scope, and marks an escape at the end of a part completely.
+- A `match` finds the arm for a constructor at once when its arms are in the order of the type; before, it went through all of them and nobody paid for that. A partial call with more than eight arguments pays for each one that it copies: a file of 44 KB took 2.9 GB.
+- A true goal is no longer said to be false, and its proof given up, when the search for a counterexample runs out of steps in its last comparison.
+
+### The compiler and the tools
+
+- `vow.js`: a `VowAbort` says which sum of which line did not fit, in its message and as `reason`, and `app.main()` writes it to the standard error.
+- `vow lint` has the rule `condition-may-wrap`: a sum in the condition of a type that wraps around for some values, so that the condition holds for them.
+- `vow test` says which sum did not fit instead of `out of memory (status 134)`.
+- The released compiler stops with an internal error where a computation of its own does not fit, instead of going on with a wrong number.
+- `vow test` waits for the last answers of a test that ended its process. On a busy machine it named the wrong case, with "out of memory".
+- In an instance the language server knows the members of an interface of another file by their short names, and `where x: Eq(..)` names a condition also when a
+  parameter is called `x`.
+- In an editor a measure with braces, as in `decreases if n < 0 { 0 } else { n }`, belongs to the signature of its function. It was cut at the first `{`,
+  and in a `rec` group no fields were offered for the result of such a function that comes later.
+- The editor shows no errors in the files of the library when the cache of the user is behind a symbolic link.
+- `vow bench` takes up to eight runs, not five, when a comparison is still open at the end of its time. Before, one run that the system had held up was
+  enough for "no verdict", also when one program took twelve times as long as the other.
+
+### The standard library
+
+- `option.try_add`, `option.try_sub` and `option.try_mul` give an `Option`, `std.sat_add`, `std.sat_sub` and `std.sat_mul` the nearest number that fits.
+- `std/sqlite.vow`: `order by .. limit 9223372036854775807 offset 1` gives the rows and not none, and a very large negative `pragma cache_size` is a
+  large cache and not the smallest.
+- Threads that cannot wait for each other in a circle, without a level: `order.pool` (one thread gives jobs, workers do them, one thread reads the
+  results), `order.pipe` (a pipeline) and `order.serve` with `order.call` (a server that answers questions and is told to stop), in `std/order.vow`.
+- Channels with levels for other shapes: `order.open`, `order.send`, `order.recv`, `order.ask`, `order.next` and more. A thread may wait only above what it owes for
+  the ends that it holds, and anything else does not compile. They cost what `std/chan.vow` does.
+- `std/query.vow`: a query is checked against the text of a schema while the program is compiled, for SQLite or for PostgreSQL. A wrong name, type or number of parameters, or a `null` where none can be, does not compile, and the message points at the place in the query.
+- `floor` of a real number is a real number in `std/sqlite.vow`: read it with `sql.read_real`, or write `cast(floor(x) as integer)`. `group by 2`
+  counts the columns that `*` stands for.
+- `std/u8.vow`, `u16`, `u32`, `i8`, `i16`, `i32` and `usize`: numbers of a fixed width, as refinements of `i64`. A number goes in where its bounds are proved;
+  `u8.check(x)` tests, `u8.wrap(x)` keeps the lowest bits, and `u8.sat(x)` takes the nearest one. `u16.swap` and `u32.swap` change the order of the bytes.
+- `std/u64.vow`: whole numbers from 0 to 2^64 - 1 with their own comparison, division and decimal text.
+- `derive (row)`: a field with a type of `u8` to `usize` is a column `integer`, and a cell outside of its bounds is an error when it is read. `u64` and `i128` are refused.
+- `std/i128.vow`: the exact product of two `i64`, its quotients and its text. `i128.mul_div(a, b, d)` is `a * b / d` also where `a * b` is no `i64`.
+- `net.parse_v4` reads an address in one pass, with 62 % fewer instructions. `net.parse_v6` and the size of an HTTP chunk look at parts of the text where
+  they made copies, with 40 % and 45 % fewer. `net.part_v4` and `text.part_hex` read an address and a hexadecimal number from a `text.Part`.
+
+## 0.2.1 (26 December 2026)
+
+Two repairs. Nothing has to be changed in a program from 0.2.0.
+
+- SQLite with a write-ahead log (Linux and macOS): what Vow commits is no longer lost, and the database no longer gives an I/O error, when
+  another program that uses the C library was killed right before and the system has not yet taken away all of its locks. Vow waits for
+  them now, as `pragma busy_timeout` says. The time between the two locks is very short, so this was rare. Programs that use
+  `std/sqlite.vow` have to be built again.
+- On Windows, about one `vow` command in a thousand never ended on a busy machine, after it had done and printed everything: Windows
+  killed its second thread while that held a lock, and the first one waited for the lock. The second thread now ends first.
+
 ## 0.2.0 (26 December 2026)
 
 ### What has to be changed in a program from 0.1.0

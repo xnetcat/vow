@@ -3,7 +3,7 @@
 Containers and sorting (sections 1 to 3), text (section 4), numbers (section 5), programs (section 6) and tests (section 7). `vow check` proves everything
 in these modules except nine axioms about vectors; none of them adds an `axiom`. The examples are checked by
 `crates/cli/tests/guide.rs`, and what each module leaves to tests stands in its first lines.
-How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md).
+How the functions on text are made fast is in [`internals/speed.md`](internals/speed.md). Times on this page were measured on 26 December 2026 unless it says otherwise.
 
 The tables name every argument, types and sizes first. A call leaves those out when the others say them, and the proofs `..`
 always ([`LANGUAGE.md`](LANGUAGE.md) 3.6 and 3.7): `vec.push(T, v, x)` is called as `vec.push(v, x)`, `vec.at(T, v, i, ..)` as `v[i]`.
@@ -1780,7 +1780,7 @@ What `bench "name" { .. }` blocks call ([`TOOLS.md`](TOOLS.md), Measurements). O
 ## 8. Limits
 
 - A key in a map, and an element that `sort` compares, is compared by the function that is
-  given; there is no equality or order for every type.
+  given: the library asks for no instances of `std.Ord` or `std.Equal` yet ([`LANGUAGE.md`](LANGUAGE.md) 5.14).
 - `match` on a variable does not rewrite the facts already in scope about it: use
   `match x as y with h` and a lemma such as `eq.cong`.
 - A `ref` argument is a variable, a part of one or a string literal. The result of a call is bound

@@ -1,7 +1,7 @@
 # How small the values of a failed test get
 
 `vow test` looks for the smallest values for which a test with parameters fails ([`LANGUAGE.md`](../LANGUAGE.md) 10,
-[`LIBRARY.md`](../LIBRARY.md) 7). This is how it does that and what comes out.
+[`LIBRARY.md`](../LIBRARY.md) 7). This is how it does that and what comes out. Times on this page were measured on 24 December 2026 unless it says otherwise.
 
 ## The search
 

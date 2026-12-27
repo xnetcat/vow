@@ -52,7 +52,7 @@ What is different from `sd`:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 4 vreplace` prints these tables: medians of three runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 4 vreplace` prints these tables: medians of three runs on a virtual machine with much other work on it, so the
 instructions say more than the times. In place, vreplace writes all new contents before the first file gets one; with `--sync` it also waits for the disk at each file, which `sed -i` and `perl -i` do not.
 A pause of the disk shows in these times.
 

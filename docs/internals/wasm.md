@@ -2,7 +2,7 @@
 
 `vow build --target wasm` optimises as `--target linux-x86_64` does. Nothing changes in how a
 module is used: its imports, its exports and what they do are the same with and without
-`--no-opt`, and so is every byte of output.
+`--no-opt`, and so is every byte of output. Times on this page were measured on 26 December 2026 unless it says otherwise.
 
 ## Guide
 
