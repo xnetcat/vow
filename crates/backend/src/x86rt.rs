@@ -224,6 +224,15 @@ pub(crate) fn emit_call_flush(asm: &mut Asm, uses: &Uses, rt: &Labels, threads: 
     }
 }
 
+/// The same where the program says why it ends, so that only one thread says it: a second one waits here for ever, also in a
+/// program that prints nothing.
+pub(crate) fn emit_call_flush_alone(asm: &mut Asm, uses: &Uses, rt: &Labels, threads: Option<&Threads>) {
+    if let Some(t) = threads.filter(|_| !uses.prints()) {
+        x86par::emit_last_output(asm, t);
+    }
+    emit_call_flush(asm, uses, rt, threads);
+}
+
 /// Ends the program with status 134 and the message at `rdi` (`PrimOp::AddOrStop`).
 pub(crate) fn emit_overflow(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place, threads: Option<&Threads>) {
     mov_r_rm(asm, RBX, Rm::R(RDI)); // nothing runs after this

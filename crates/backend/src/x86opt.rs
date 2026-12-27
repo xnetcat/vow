@@ -2618,7 +2618,7 @@ pub(crate) fn emit(
     }
     if uses.memory {
         asm.bind(abort_134);
-        x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
+        x86rt::emit_call_flush_alone(&mut asm, &uses, &rt.io, threads);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         x86rt::emit_exit(&mut asm);
@@ -3193,14 +3193,7 @@ pub(crate) fn emit_fault_handler(
     // The interrupted registers come back from the ucontext_t, so any may be used here.
     mov_r_rm(asm, RBX, Rm::R(RSI));
     mov_r_rm(asm, RBP, Rm::R(RDX));
-    match threads {
-        // Also when there is nothing to write: a second thread waits here.
-        Some(t) if !uses.prints() => {
-            x86par::emit_last_output(asm, t);
-            x86rt::emit_call_flush(asm, uses, io, threads);
-        }
-        _ => x86rt::emit_call_flush(asm, uses, io, threads),
-    }
+    x86rt::emit_call_flush_alone(asm, uses, io, threads);
     mov_r_rm(asm, RAX, based(RBX, 16)); // si_addr
     enc(asm, true, false, &[SUB], RAX, based(RBP, 160)); // the interrupted rsp
     alu_imm(asm, 0, Rm::R(RAX), NEAR_STACK);

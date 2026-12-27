@@ -414,8 +414,9 @@ fn memory_runs_out() {
     for seed in 0..40 {
         assert_eq!(Machine::new(&module, Host { seed, ..Host::default() }).main(), End::Abort(134), "order {seed}");
     }
-    // The host may still take the lock, to look at the memory: it is given back.
-    for asks in [100_000, 1 << 40, -1] {
+    // Others may still take the lock, as the host does to look at the memory: it is given back, at both places
+    // where the memory cannot be had. Without that call it is not.
+    for (asks, place) in [(100_000, 1), (1 << 40, 0), (-1, 0)] {
         let mut pb = ProgramBuilder::new();
         let grow = pb.declare("grow", &[], Ty::Unit);
         pb.define(grow, |fb, _| {
@@ -425,6 +426,14 @@ fn memory_runs_out() {
         let module = machine_module(&main_of(pb, |_| vec![lock(), call(grow, vec![])]));
         let mut m = Machine::new(&module, Host::default());
         assert_eq!((m.main(), m.grow_lock()), (End::Abort(134), 0), "{asks}");
+        let mut calls: Vec<_> = (0..4).flat_map(|i| module.calls(module.runtime() + i)).collect();
+        calls.retain(|at| module.refuses_after(*at));
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        let mut without = module.clone();
+        without.leave_out(calls[place]);
+        let mut m = Machine::new(&without, Host::default());
+        assert_eq!(m.main(), End::Abort(134), "{asks}");
+        assert_ne!(m.grow_lock(), 0, "{asks}: nothing shows that the call at {:?} is needed", calls[place]);
     }
 }
 

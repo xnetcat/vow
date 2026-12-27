@@ -426,7 +426,7 @@ pub(crate) fn emit(
     }
     if uses.memory {
         asm.bind(abort_134);
-        x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
+        x86rt::emit_call_flush_alone(&mut asm, &uses, &rt.io, threads);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         x86rt::emit_exit(&mut asm);

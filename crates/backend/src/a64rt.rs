@@ -833,7 +833,7 @@ impl Runtime {
         self.exit(asm);
         if self.memory() {
             asm.bind(self.labels.no_memory);
-            self.flush_last(asm, false);
+            self.flush_last(asm, true); // only one thread says it
             self.complain(asm, b"out of memory\n");
             asm.mov_imm(0, 134);
             self.exit(asm);
