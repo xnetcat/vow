@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use vow_core::builtins::{IO_CLOSE, IO_HANDLE, UNIT, UNIT_UNIT, VEC, VEC_DROP};
 use vow_core::passing::{free as library, FAILURE, SUCCESS, SUCCESSES};
-use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Mult, Name, Run, Span, Term, TermRef};
+use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Mult, Name, Param, Run, Span, Term, TermRef};
 
 use crate::check::{pattern_names, written_ctor, Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
@@ -76,6 +76,8 @@ struct Free {
     how: How,
     /// A proc that is called for it.
     proc: Option<Name>,
+    /// The innermost proc that makes it one: `Log.free` in `vec.drain(v, Log.free)`.
+    because: Option<Name>,
     /// Where all of this is shown: the `?`.
     at: Span,
 }
@@ -365,9 +367,42 @@ impl Checker<'_> {
     fn why_not(&self, ctx: &Ctx, ty: &V) -> String {
         match &**ty {
             Val::Neu(Head::Global(n), _) if &**n == IO_HANDLE => format!("closing an `{n}` can fail, and `{IO_CLOSE}` says so"),
+            // A name with a module can be one of the library, where nobody can write a `derive`.
+            Val::Neu(Head::Global(n), _) if n.starts_with(|c: char| c.is_ascii_lowercase()) => {
+                format!("there is no `{}`: declare one at the type (`derive (free)`), or {}", library(n).0, self.held(ctx, ty))
+            }
             Val::Neu(Head::Global(n), _) => format!("there is no `{}` (`derive (free)` at the type declares one)", library(n).0),
             _ => format!("no function is known that frees every `{}`", self.show(ctx, ty)),
         }
+    }
+
+    /// What to do with a value of the type `ty` of the library that nothing there frees.
+    fn held(&self, ctx: &Ctx, ty: &V) -> String {
+        format!("hold the `{}` in a type of your own, whose `T.free` takes it apart", self.show(ctx, ty))
+    }
+
+    /// Why the function `name` cannot free a value of the type `head`: how it is declared, and how it would have to be.
+    /// `functions` are the parameters of the type for which it gets a function, which is a proc if `procs`.
+    fn does_not_fit(&self, (head, name): (&Name, &str), functions: &[usize], procs: bool, at: Span) -> String {
+        let ty = global(head, at);
+        let types = self.parameter_names(&ty).map_or_else(Vec::new, |(_, names)| names);
+        let value = if types.iter().any(|t| &**t == "x") { "value" } else { "x" };
+        let of = types.iter().map(|t| &**t).collect::<Vec<_>>().join(", ");
+        let of = if of.is_empty() { String::new() } else { format!("({of})") };
+        let mut wanted: Vec<String> = self.declared(&ty).map_or_else(Vec::new, |d| d.0);
+        for p in &mut wanted {
+            if !p.starts_with("ghost ") {
+                p.insert_str(0, "ghost ");
+            }
+        }
+        wanted.push(format!("{value}: {head}{of}"));
+        let word = if procs { "proc" } else { "" };
+        wanted.extend(functions.iter().filter_map(|&i| types.get(i)).map(|t| format!("free_{t}: {word}(x: {t}) -> Unit")));
+        let (params, text) = self.declared(&global(name, at)).unwrap_or_else(|| (Vec::new(), format!("{name}()")));
+        // How the parser writes a condition without a name.
+        let asks = params.iter().find_map(|p| p.strip_prefix("ghost _: "));
+        let asks = asks.map_or_else(String::new, |c| format!("; nothing proves its condition `{c}` where a value is freed"));
+        format!("it has to be `{name}({}) -> Unit`, and is `{text}`{asks}", wanted.join(", "))
     }
 
     fn not_freed(&mut self, ctx: &Ctx, level: usize, at: Span, why: String, notes: Vec<String>) {
@@ -381,6 +416,30 @@ impl Checker<'_> {
         self.diags.push(d);
     }
 
+    /// See [`crate::Env::freeing`].
+    pub(crate) fn freeing(&mut self, name: &str, ty: &TermRef, at: Span) -> Result<Decl, String> {
+        let mut ctx = Ctx::default();
+        let unknown = |_| "its type is too large".to_string();
+        let (written, _) = self.check_type(&mut ctx, ty).map_err(unknown)?;
+        let ty = self.ev.eval(&[], &written);
+        ctx.push_var(Name::from("x"), Mult::Linear, ty.clone());
+        let free = self.free(&mut ctx, &ty, at).map_err(unknown)??;
+        Ok(Decl::Fn(FnDecl {
+            kind: FnKind::Proc,
+            name: name.into(),
+            params: vec![Param { mult: Mult::Many, name: Name::from("x"), ty: written, span: at }],
+            ret: global(UNIT, at),
+            lends: None,
+            body: free.term(0, &|v| v),
+            export: false,
+            constant: false,
+            decreases: None,
+            ends: Ends::Unsaid,
+            member: None,
+            span: at,
+        }))
+    }
+
     /// How a value of the type `ty` is freed.
     fn free(&mut self, ctx: &mut Ctx, ty: &V, at: Span) -> R<Found> {
         let Val::Neu(Head::Global(head), args) = &**ty else { return Ok(Err(self.why_not(ctx, ty))) };
@@ -391,16 +450,24 @@ impl Checker<'_> {
         let given = args.iter().map(|a| self.quote(ctx, a, at)).collect::<R<Vec<_>>>()?;
         if &**head == VEC && args.first().is_some_and(|a| !self.is_linear(ctx, a)) {
             // Elements that may be copied are not visited one by one.
-            return Ok(Ok(Free { how: How::Call { name: Name::from(VEC_DROP), given, functions: Vec::new() }, proc: None, at }));
+            return Ok(Ok(Free {
+                how: How::Call { name: Name::from(VEC_DROP), given, functions: Vec::new() },
+                proc: None,
+                because: None,
+                at,
+            }));
         }
         let (plain, with) = library(head);
         let mut found = self.function(&plain);
         let mut name = plain;
-        let (mut functions, mut calls) = (Vec::new(), None);
+        let (mut functions, mut calls, mut because) = (Vec::new(), None, None);
+        // The parameters of the type that get a function, and why the function for this type does not do.
+        let (mut elements, mut needs_fn) = (Vec::new(), None);
         // The functions for the type arguments, unless the function for this type wants none.
         if found.is_some_and(|(n, ..)| n != given.len() + 1) || found.is_none() && self.function(&with).is_some() {
             let owned = self.owned(head);
-            for ((arg, dom), _) in args.iter().zip(&given).zip(owned).filter(|(_, own)| *own) {
+            for (i, ((arg, dom), _)) in args.iter().zip(&given).zip(owned).enumerate().filter(|(_, (_, own))| *own) {
+                elements.push(i);
                 if !self.is_linear(ctx, arg) {
                     functions.push(lambda(dom, global(UNIT_UNIT, at), at));
                     continue;
@@ -409,24 +476,42 @@ impl Checker<'_> {
                     Ok(f) => {
                         functions.push(f.function(dom));
                         calls = calls.or(f.proc);
+                        because = because.or(f.because);
                     }
                     Err(why) => return Ok(Err(why)),
                 }
             }
             let procs = self.function(&with);
             if calls.is_some() && (procs.is_some() || !found.is_some_and(|(_, proc, _)| proc)) {
+                if let (Some(p), None, Some((n, _, unit))) = (&because, procs, found) {
+                    // `derive (free)` declares both, for a type that has the names it gives.
+                    let or = if with == format!("{head}.free_with") && !head.starts_with(|c: char| c.is_ascii_lowercase()) {
+                        format!("declare a proc `{with}` that takes a proc, as `derive (free)` does")
+                    } else {
+                        self.held(ctx, ty)
+                    };
+                    needs_fn = Some(if n == given.len() + 1 + functions.len() && unit {
+                        format!("`{name}` takes a `fn` for what it holds, which the proc `{p}` frees: make that a `fn`, or {or}")
+                    } else {
+                        self.does_not_fit((head, &name), &elements, false, at)
+                    });
+                }
                 (name, found) = (with, procs);
             }
         }
         match found {
-            None => self.free_parts(ctx, ty, at),
+            None => Ok(match (self.free_parts(ctx, ty, at)?, needs_fn) {
+                (Err(_), Some(why)) => Err(why),
+                (found, _) => found,
+            }),
             // Another result than `Unit` would be lost.
             Some((n, _, unit)) if n != given.len() + 1 + functions.len() || !unit || self.lends(&name, given.len()) => {
-                Ok(Err(format!("`{name}` does not take the value and give a `Unit`")))
+                Ok(Err(self.does_not_fit((head, &name), &elements, calls.is_some(), at)))
             }
             Some((_, proc, _)) => {
                 let name = Name::from(name);
-                Ok(Ok(Free { proc: proc.then(|| name.clone()), how: How::Call { name, given, functions }, at }))
+                let proc = proc.then(|| name.clone());
+                Ok(Ok(Free { because: because.or_else(|| proc.clone()), proc, how: How::Call { name, given, functions }, at }))
             }
         }
     }
@@ -446,7 +531,7 @@ impl Checker<'_> {
     }
 
     fn parts(&mut self, ctx: &mut Ctx, (data, args): (&DataDecl, &[V]), at: Span) -> R<Found> {
-        let (mut ctors, mut proc) = (Vec::new(), None);
+        let (mut ctors, mut proc, mut because) = (Vec::new(), None, None);
         for c in &data.ctors {
             let (base, mut env, mut tys) = (ctx.depth(), args.to_vec(), Vec::new());
             for f in &c.fields {
@@ -464,6 +549,7 @@ impl Checker<'_> {
                 match self.free(ctx, &ty, at) {
                     Ok(Ok(f)) => {
                         proc = proc.or_else(|| f.proc.clone());
+                        because = because.or_else(|| f.because.clone());
                         fields.push(Some(f));
                     }
                     other => {
@@ -475,7 +561,7 @@ impl Checker<'_> {
             ctx.pop(ctx.depth() - base);
             ctors.push((c.name.clone(), fields));
         }
-        Ok(Ok(Free { how: How::Match(ctors), proc, at }))
+        Ok(Ok(Free { how: How::Match(ctors), proc, because, at }))
     }
 
     /// How many parameters the function `name` has, whether it is a proc, and whether its result is `Unit`.
