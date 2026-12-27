@@ -27,7 +27,7 @@
 //
 // with subqueries, also in place of a table, `case`, `cast`, `in`, `like`, `between`, `exists`, `is distinct from`, `filter (where ..)` and
 // the functions in `query.arity`. SQLite has `insert or ignore` and `or replace`, `glob` and `collate` besides, and PostgreSQL `::`, `->>`,
-// `interval '..'`, `delete .. using` and `for update`. For everything else, such as `union`, `with` and windows, it says that it does not
+// `interval '..'`, `= any (?)` with a list, `delete .. using` and `for update`. For everything else, such as `union`, `with` and windows, it says that it does not
 // know the word: ask `sql.all`, which finds out when it runs. `docs/DATABASES.md` lists what to write in its place.
 
 import "std/sql.vow";
@@ -88,13 +88,17 @@ fn query.none() -> query.Args(query.Kinds.nil) { query.Args.args(query.Kinds.nil
 // Whether `v` is a value of the type `kind`, one of `std/query/types.vow`, and `null` only where that may be null.
 fn query.is_of(kind: i64, ref v: sql.Value) -> Bool {
   let b = query.base(kind);
-  (kind == b || kind == b +% query.NULLS) && match v {
-    null => query.may_null(kind),
-    int(n) => b == 1 || b == 6 && (n == 0 || n == 1),
-    real(x) => b == 2,
-    text(s) => b == 3,
-    blob(s) => b == 4,
+  kind == b +% query.MANY && (b == 1 || b == 2 || b == 3) && match v {
+    text(s) => true,
+    _ => false,
   }
+    || (kind == b || kind == b +% query.NULLS) && match v {
+      null => query.may_null(kind),
+      int(n) => b == 1 || b == 6 && (n == 0 || n == 1),
+      real(x) => b == 2,
+      text(s) => b == 3,
+      blob(s) => b == 4,
+    }
 }
 
 fn query.push(
@@ -171,6 +175,61 @@ fn query.blob_or_null(ghost k: query.Kinds, a: query.Args(k), x: option.Owned(St
     some(x) => query.push(a, 20, sql.Value.blob(x)),
   }
 }
+
+// ----- Lists, for `id = any (?)` of PostgreSQL -----
+
+proc query.list(
+  ghost k: query.Kinds, ghost T: Own, a: query.Args(k), kind: i64, ref v: vec.Vec(T),
+  say: proc(out: Str, ref x: T) -> Str
+) -> query.Args(query.Kinds.and(kind, k))
+  where kind == 257 || kind == 258 || kind == 259 {
+  let s = for i in 0..vec.len(v) with s: Str = "{" {
+    say(if i == 0 { s } else { Str.push(s, ',') }, v[i])
+  };
+  query.push(a, kind, sql.Value.text(Str.push(s, '}')))
+}
+
+// The numbers of `v` for `any (?)` or `all (?)`: `query.ints(query.none(), ids)`. There can be as many as the server takes, in one parameter,
+// and none at all: then `= any (?)` is false.
+proc query.ints(ghost k: query.Kinds, a: query.Args(k), ref v: vec.Vec(i64)) -> query.Args(
+  query.Kinds.and(257, k)
+) {
+  query.list(a, 257, v, proc(out, ref n) => std.append(out, $"{n}"))
+}
+
+proc query.reals(ghost k: query.Kinds, a: query.Args(k), ref v: vec.Vec(f64)) -> query.Args(
+  query.Kinds.and(258, k)
+) {
+  query.list(
+    a, 258, v,
+    proc(out, ref x) => std.append(
+      out,
+      if x !=. x {
+        "NaN"
+      } else if x ==. f64.div(1.0, 0.0) {
+        "Infinity"
+      } else if x ==. f64.div(-1.0, 0.0) {
+        "-Infinity"
+      } else {
+        $"{x}"
+      },
+    ),
+  )
+}
+
+proc query.texts(ghost k: query.Kinds, a: query.Args(k), ref v: vec.Vec(Str)) -> query.Args(
+  query.Kinds.and(259, k)
+) {
+  query.list(a, 259, v, proc(out, ref s) => {
+    let out = for i in 0..Str.len(s) with out: Str = Str.push(out, '"') {
+      let b = text.byte_at(s, i);
+      text.push_byte(if b == '"' || b == 92 { Str.push(out, 92) } else { out }, b)
+    };
+    Str.push(out, '"')
+  })
+}
+
+// -----
 
 fn query.values(ghost k: query.Kinds, a: query.Args(k)) -> vec.Vec(sql.Value) {
   match a { args(values) => values }

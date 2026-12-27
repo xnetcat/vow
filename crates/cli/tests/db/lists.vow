@@ -1,0 +1,182 @@
+// Lists as one parameter: the texts that go to PostgreSQL, and with an address what a server answers to them.
+import "std/query.vow";
+import "std/postgres.vow";
+import "std/env.vow";
+import "std/row.vow";
+const SHOP: Str = "create table vow_any(id bigint primary key, email text not null, score double precision, u uuid, n smallint, m numeric, v varchar(9), k char(3), d date);";
+fn shop() -> query.Schema { query.postgres(SHOP) }
+type Id : Own { id(id: i64) } derive (free, row)
+proc ids(what: Str, r: sql.All(Id)) -> Unit {
+  match r {
+    ok(v) => {
+      let out = for i in 0..vec.len(v) with out: Str = "" { std.append(out, $" {v[i].id}") };
+      print_line($"{what}:{out}");
+      Str.drop(out);
+      vec.free_all(v, Id.free)
+    },
+    error(e) => {
+      let s = sql.message(e);
+      print_line($"{what}: ERROR {s}");
+      Str.drop(s)
+    },
+  }
+  Str.drop(what)
+}
+proc ask(ref c: sql.Conn) -> sql.Done {
+  sql.script(c, "drop table if exists vow_any")?;
+  sql.script(c, SHOP)?;
+  sql.script(
+    c,
+    "insert into vow_any values (1,'a',0.5,'11111111-1111-1111-1111-111111111111',1,1.5,'x','p','2024-01-01'),(2,'b\"\\,{} c',2.5,null,2,2,'NULL','q',null),(3,'',null,null,3,3,'','r',null),(5000000000,'ü',1e300,null,4,9,null,null,null)",
+  )?;
+  let i = vec.push(vec.push(vec.push(vec.new(i64), 5000000000), 1), 77);
+  let none = vec.new(i64);
+  let s = vec.push(vec.push(vec.push(vec.push(vec.new(Str), "b\"\\,{} c"), ""), "NULL"), "ü");
+  let x = vec.push(vec.push(vec.new(f64), 0.5), 1.0e300);
+  let inf = vec.push(vec.new(f64), f64.div(1.0, 0.0));
+  let two = vec.push(vec.push(vec.new(i64), 2), 3);
+  let u = vec.push(vec.new(Str), "11111111-1111-1111-1111-111111111111");
+  ids(
+    "ints",
+    query.all(
+      c, shop(), "select id from vow_any where id = any(?) order by id",
+      query.ints(query.none(), i), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  ids(
+    "no ints",
+    query.all(
+      c, shop(), "select id from vow_any where id = any (?) order by id",
+      query.ints(query.none(), none), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  ids(
+    "not in none",
+    query.all(
+      c, shop(), "select id from vow_any where id <> all (?) order by id",
+      query.ints(query.none(), none), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  ids(
+    "texts",
+    query.all(
+      c, shop(), "select id from vow_any where email = some(?) order by id",
+      query.texts(query.none(), s), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  ids(
+    "varchar",
+    query.all(
+      c, shop(), "select id from vow_any where v = any(?) and k <> all(?) order by id",
+      query.texts(query.texts(query.none(), s), s), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  ids(
+    "reals",
+    query.all(
+      c, shop(), "select id from vow_any where score = any(?) order by id",
+      query.reals(query.none(), x), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  ids(
+    "less than inf",
+    query.all(
+      c, shop(), "select id from vow_any where score < all(?) order by id",
+      query.reals(query.none(), inf), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  ids(
+    "numeric",
+    query.all(
+      c, shop(), "select id from vow_any where m = any(?) or m > all(?) order by id",
+      query.ints(query.reals(query.none(), x), two), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  ids(
+    "uuid",
+    query.all(
+      c, shop(), "select id from vow_any where u = any(?) order by id",
+      query.texts(query.none(), u), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  ids(
+    "small",
+    query.all(
+      c, shop(),
+      "select id from vow_any where n >= any(select n from vow_any where id > ?) order by id",
+      query.int(query.none(), 2), Id.columns(), Id.of_row, Id.free
+    ),
+  );
+  vec.drop(i);
+  vec.drop(none);
+  vec.drop(x);
+  vec.drop(inf);
+  vec.free_all(s, Str.drop);
+  vec.free_all(u, Str.drop);
+  vec.drop(two);
+  sql.script(c, "drop table vow_any")
+}
+
+proc show(ghost k: query.Kinds, a: query.Args(k)) {
+  let args(v) = a;
+  for i in 0..vec.len(v) {
+    match v[i] {
+      text(s) => print_line($"{s}"),
+      _ => print_line("no text"),
+    }
+  }
+  vec.free_all(v, sql.Value.free)
+}
+
+proc texts() {
+  let n = vec.push(vec.push(vec.new(i64), -9223372036854775808), 7);
+  let big = f64.div(1.0, 0.0);
+  let x = vec.push(
+    vec.push(vec.push(vec.push(vec.new(f64), 0.1), 1.0e300), 0.0 -. big), big -. big
+  );
+  let s = vec.push(vec.push(vec.push(vec.new(Str), "a\"b\\,{} c"), ""), "NULL");
+  let none = vec.new(Str);
+  show(query.texts(query.texts(query.reals(query.ints(query.none(), n), x), s), none));
+  vec.drop(n);
+  vec.drop(x);
+  vec.free_all(s, Str.drop);
+  vec.free_all(none, Str.drop)
+}
+
+proc asked(a: Str) -> i64 {
+  let o = postgres.open(a);
+  Str.drop(a);
+  match o {
+    error(e) => {
+      let s = sql.message(e);
+      print_line(Str.clone(s));
+      Str.drop(s);
+      1
+    },
+    ok(c) => {
+      match ask(c) {
+        ok => Unit.unit,
+        error(e) => {
+          let s = sql.message(e);
+          print_line(Str.clone(s));
+          Str.drop(s)
+        },
+      }
+      sql.close(c);
+      0
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let a = text.nth(args, 0, "");
+  text.drop_list(args);
+  if a == "" {
+    Str.drop(a);
+    texts();
+    0
+  } else {
+    asked(a)
+  }
+}
