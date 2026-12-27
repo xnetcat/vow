@@ -1,7 +1,7 @@
 # Windows on x86-64
 
 `vow build --target windows-x86_64` makes a program for Windows 10 (version 1809) or later, on every machine and without other
-tools. The file uses `kernel32.dll`, for sockets `ws2_32.dll`, for threads `ntdll.dll`, and nothing else that it names; a few functions of other
+tools. The file uses `kernel32.dll`, for sockets `ws2_32.dll`, for threads and access lists `ntdll.dll`, and nothing else that it names; a few functions of other
 libraries of the system are looked up when a program needs them (random numbers, certificates, the addresses of name servers).
 
 A program does the same as on the other targets. What of Windows shows through:
@@ -15,6 +15,7 @@ A program does the same as on the other targets. What of Windows shows through:
 | `/dev/null`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | work as elsewhere |
 | `/a` | is `a` on the disk that the program runs on, and `//a` is the same. `\\server\share\a` is on another machine. |
 | Permissions | only one: whether the owner may write, which is the attribute "read-only". A file has the mode 0644 or 0444, a directory 0755. `fs.set_mode` sets the attribute by the bit 0200 and does not keep the other bits; for a directory it is the error 1. All files belong to 0: `fs.set_owner` does nothing for 0 and -1, and gives the error 1 for any other number. `fs.sync_path` of a file that is read-only gives the error 13: Windows lets only those store a file who may write to it. Sync it before, by the handle that wrote it (`fs.sync`). |
+| Access lists | `fs.copy_access` gives a file the DACL of another one, also whether its directory may add to it. A file that is made with the mode 0600 where none was (`O_CREAT` and `O_EXCL`) gets the rights that its directory gives, but until it is closed nobody else can open it to read or write it. Extended attributes are the error 95. |
 | Links | `fs.link_metadata` sees them, and removing one leaves what it leads to. A junction is one, too. The size of a link is the length of what `fs.read_link` gives, or 0 where that is an error. `fs.read_link` gives the error 22 only for what is no link. A link may lead to a disk by its number (`\\?\Volume{..}\a`), which is no path for programs: `fs.read_link` then gives the path by which Windows calls the place, and the error 95 if there is none, or if programs cannot have the name (`a.`). `fs.real_path` does the same. A disk that is mounted in a directory and has no letter is there and nowhere else: `fs.link_metadata` says that it is a link, `fs.read_link` gives 22, and `fs.real_path` leaves the directory in the path. |
 | `fs.current_dir`, `fs.real_path`, `fs.read_link` | give paths with `/` between the names: `C:/a` and `\\server/share/a`. `fs.disk_end` says where the disk or the machine ends in one. `fs.real_path` takes what `fs.open` takes, also `src\a` and `\\?\C:\a`. |
 | The environment | `env.var` finds a variable by the name that Windows has for it (`Path`, `http_proxy`) and by that name in capitals (`PATH`, `HTTP_PROXY`). Any other spelling is `missing`. `process.env` and `process.without_env` take every spelling that Windows takes for the same name. A variable that was set as `HTTP_PROXY` is not found as `http_proxy`, so `client.with_env` does not take it, as elsewhere. |

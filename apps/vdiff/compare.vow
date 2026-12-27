@@ -1,6 +1,7 @@
 // Comparing two files: what counts as the same line, which changes belong together, and what is printed of them.
 import "pkg:posix/files.vow";
 import "pkg:posix/posix.vow";
+import "pkg:posix/shown.vow";
 import "print.vow";
 import "script.vow";
 import "std/diff.vow";
@@ -250,12 +251,13 @@ type vdiff.Told : Own { told(out: posix.Sink, differ: Bool, wrong: Bool, many: B
 
 proc vdiff.say(t: vdiff.Told, s: Str) -> vdiff.Told {
   let told(out, differ, wrong, many) = t;
+  let s = posix.for_screen(s);
   let out = out with { held = Str.push(Str.concat(out.held, s), '\n') };
   Str.drop(s);
   vdiff.Told.told(posix.ease(out), differ, wrong, many)
 }
 
-proc vdiff.complain(s: Str) { io.eprint_line(std.append("vdiff: ", s)) }
+proc vdiff.complain(s: Str) { posix.complain("vdiff", s) }
 
 // A word as a shell reads it, in quotes when it has to be.
 proc vdiff.push_quoted(out: Str, ref s: Str) -> Str {
@@ -361,7 +363,8 @@ proc vdiff.changed(
           break(out)
         } else {
           continue(
-            k - 1, posix.ease(out with { held = vdiff.ed(out.held, b, diff.edit_at(edits, k)) })
+            k - 1,
+            posix.ease(out with { held = vdiff.ed(out.held, b, diff.edit_at(edits, k), style) })
           )
         }
       };
@@ -440,7 +443,7 @@ proc vdiff.with_starts(f: vdiff.File) -> vdiff.File {
 
 // The changes of two texts, line by line.
 proc vdiff.line_by_line(
-  t: vdiff.Told, a: vdiff.File, b: vdiff.File, ref how: vdiff.How
+  t: vdiff.Told, a: vdiff.File, b: vdiff.File, same: Bool, ref how: vdiff.How
 ) -> vdiff.Told {
   let changes = 0 < how.space || how.tabs || how.fold;
   let n = std.min(vdiff.line_count(a), vdiff.line_count(b));
@@ -481,7 +484,7 @@ proc vdiff.line_by_line(
   let r = if vec.len(left) == 0 && (how.brief || how.style.form != vdiff.Form.side) {
     vec.drop(edits);
     vec.drop(left);
-    if how.same { vdiff.say(t, $"Files {a.name} and {b.name} are identical") } else { t }
+    if same { vdiff.say(t, $"Files {a.name} and {b.name} are identical") } else { t }
   } else if how.brief {
     vec.drop(edits);
     vec.drop(left);
@@ -499,15 +502,22 @@ proc vdiff.line_by_line(
       edits
     };
     let r = vdiff.changed(t, a, b, edits, how);
-    if none { r with { differ = before } } else { r }
+    if none {
+      let r = r with { differ = before };
+      if same { vdiff.say(r, $"Files {a.name} and {b.name} are identical") } else { r }
+    } else {
+      r
+    }
   };
   vdiff.File.free(a);
   vdiff.File.free(b);
   r
 }
 
-// Compares two texts and prints what is different.
-proc vdiff.files(t: vdiff.Told, a: vdiff.File, b: vdiff.File, ref how: vdiff.How) -> vdiff.Told {
+// Compares two texts and prints what is different. `same`: also that nothing is.
+proc vdiff.files(
+  t: vdiff.Told, a: vdiff.File, b: vdiff.File, same: Bool, ref how: vdiff.How
+) -> vdiff.Told {
   let exact = a.s == b.s;
   let plain = how.space == 0 && !how.tabs && !how.fold && !how.blank && !option.has(how.skip);
   if !exact && how.brief && plain {
@@ -525,12 +535,12 @@ proc vdiff.files(t: vdiff.Told, a: vdiff.File, b: vdiff.File, ref how: vdiff.How
     vdiff.File.free(b);
     vdiff.Told.told(out, true, wrong, many)
   } else if exact && (how.brief || how.style.form != vdiff.Form.side) {
-    let r = if how.same { vdiff.say(t, $"Files {a.name} and {b.name} are identical") } else { t };
+    let r = if same { vdiff.say(t, $"Files {a.name} and {b.name} are identical") } else { t };
     vdiff.File.free(a);
     vdiff.File.free(b);
     r
   } else {
-    vdiff.line_by_line(t, vdiff.with_starts(a), vdiff.with_starts(b), how)
+    vdiff.line_by_line(t, vdiff.with_starts(a), vdiff.with_starts(b), same, how)
   }
 }
 
@@ -543,23 +553,25 @@ fn vdiff.completed(f: vdiff.File) -> vdiff.File {
   vdiff.File.file(name, title, Str.push(s, '\n'), starts)
 }
 
-// The same for `ed`, which has no last line without an end: such a line gets one, and that is an error.
+// The same for `ed`, which has no last line without an end: such a line gets one, and that is an error, and nobody says that the files are the same.
 proc vdiff.compared(t: vdiff.Told, a: vdiff.File, b: vdiff.File, ref how: vdiff.How) -> vdiff.Told {
   let x = vdiff.is_open(a);
   let y = vdiff.is_open(b);
-  if how.style.form != vdiff.Form.ed || how.brief || (!x && !y) || vdiff.has_zero(a.s)
-    || vdiff.has_zero(b.s) {
-    vdiff.files(t, a, b, how)
+  if how.style.form != vdiff.Form.ed || how.brief || (!x && !y)
+    || !how.text && (vdiff.has_zero(a.s) || vdiff.has_zero(b.s)) {
+    vdiff.files(t, a, b, how.same, how)
   } else {
     if x {
-      vdiff.complain($"{a.name}: No newline at end of file\n");
+      vdiff.complain($"{a.name}: No newline at end of file");
+      io.eprint_str("\n");
     }
     if y {
-      vdiff.complain($"{b.name}: No newline at end of file\n");
+      vdiff.complain($"{b.name}: No newline at end of file");
+      io.eprint_str("\n");
     }
     vdiff.files(
       t with { wrong = true }, if x { vdiff.completed(a) } else { a },
-      if y { vdiff.completed(b) } else { b }, how
+      if y { vdiff.completed(b) } else { b }, false, how
     )
   }
 }

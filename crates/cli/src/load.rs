@@ -35,6 +35,7 @@ use vow_core::{Diag, Overflow, Span};
 
 use crate::codes;
 use crate::disk;
+pub use crate::disk::{on_another_disk, refused, ONLY_IN_VAR};
 use crate::pkg::graph::{self, Graph, Sources};
 use crate::pkg::manifest::{self, LibraryFile, Limit, LOCK, MANIFEST};
 
@@ -173,8 +174,9 @@ enum ReadError {
     NotUtf8,
 }
 
-fn read_text(path: &Path) -> Result<String, ReadError> {
-    text_of(disk::read(path))
+/// The text at a path that was judged ([`disk::read_itself`]).
+fn read_text(canon: &Path) -> Result<String, ReadError> {
+    text_of(disk::read_itself(canon))
 }
 
 fn text_of(bytes: std::io::Result<Vec<u8>>) -> Result<String, ReadError> {
@@ -218,38 +220,6 @@ fn relative(dir: &Path, path: &Path) -> Option<String> {
 /// The canonical path of `path`, which must exist.
 fn identity(path: &Path) -> std::io::Result<PathBuf> {
     disk::canonicalize(path)
-}
-
-/// The directory that programs are read from, for a `vow` that `vow mcp` starts. The library and packages from git are not on this disk, or are
-/// checked against `vow.lock`; everything else has to be in here.
-pub const ONLY_IN_VAR: &str = "VOW_ONLY_IN";
-
-/// Whether `path` names a disk or a machine that `only` is not on. Asking Windows for `\\host\share\a` tells that host who asks, so
-/// this comes before any question to the disk.
-pub fn on_another_disk(path: &Path, only: &Path) -> bool {
-    let first = path.components().next();
-    matches!(first, Some(Component::Prefix(_))) && first != only.components().next()
-}
-
-/// Why the file or directory `path` may not be looked at, when it may not. It is asked before the disk says whether the file is there.
-pub fn refused(path: &Path) -> Option<String> {
-    let only = PathBuf::from(std::env::var_os(ONLY_IN_VAR).filter(|v| !v.is_empty())?);
-    let says =
-        || format!("it is outside of {}, the directory of this server: start `vow mcp` in a directory that has both", only.display());
-    if on_another_disk(path, &only) {
-        return Some(says());
-    }
-    let mut plain = PathBuf::new();
-    for c in std::env::current_dir().unwrap_or_default().join(path).components() {
-        match c {
-            Component::ParentDir => drop(plain.pop()),
-            Component::CurDir => {}
-            c => plain.push(c),
-        }
-    }
-    // Links are followed when there is something to follow.
-    let inside = identity(path).unwrap_or(plain).starts_with(&only);
-    (!inside).then(says)
 }
 
 /// Where the text of a file comes from before the disk is asked: what an editor has open, by
@@ -391,8 +361,8 @@ struct Packages {
 fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<Packages, Vec<Diag>> {
     let fail = |code, msg: String| vec![Diag::new(code, Span::NONE, msg)];
     let path = dir.join(MANIFEST);
-    let text =
-        disk::read_to_string(&path).map_err(|e| fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read {}: {e}", path.display())))?;
+    let text = disk::read_of_package(dir, MANIFEST)
+        .map_err(|e| fail(codes::E_DEPENDENCY_UNREADABLE, format!("cannot read {}: {e}", path.display())))?;
     let file = sources.add(&path, text.clone());
     let root = manifest::parse_manifest(file, &text)?;
     if root.deps.is_empty() {
@@ -400,7 +370,7 @@ fn resolve_offline(dir: &Path, sources: &mut Sources) -> Result<Packages, Vec<Di
         return Ok(Packages { limits: root.limits().collect(), name: root.name, overflow: root.overflow, ffi, graph: None });
     }
     let lock_path = dir.join(LOCK);
-    let text = disk::read_to_string(&lock_path)
+    let text = disk::read_of_package(dir, LOCK)
         .map_err(|e| fail(codes::E_LOCK_STALE, format!("cannot read {}: {e}; run `vow fetch`", lock_path.display())))?;
     let file = sources.add(&lock_path, text.clone());
     let lock = manifest::parse_lock(file, &text)?;
@@ -792,6 +762,12 @@ impl Loader<'_> {
             }
             From::Disk(package) => package,
         };
+        // The name in the import ends so already: only a link gets here. It can lead to any file, whose lines a diagnostic would show.
+        if !disk::is_source(&canon) {
+            let msg = format!("cannot read imported file `{display}`: {}", disk::NO_SOURCE);
+            self.loaded.diags.push(err(codes::E_IMPORT_UNREADABLE, msg));
+            return None;
+        }
         match (self.open)(&canon).map_or_else(|| read_text(&canon), Ok) {
             Ok(text) => Some(self.enter(display, text, canon, false, package)),
             Err(ReadError::Io(e)) => {

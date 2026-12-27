@@ -153,29 +153,16 @@ proc vtoml.after_remarks(ref s: Str, i: i64) -> i64 {
   }
 }
 
-fn vtoml.crlf(ref s: Str) -> Bool {
-  match text.find_byte(s, '\n', 0) {
-    some(i) => text.byte_at(s, i - 1) == '\r',
-    none => false,
-  }
-}
-
-fn vtoml.with_returns_from(out: Str, ref s: Str, i: i64) -> Str
-  where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) {
-    let out = if s[i] == '\n' && text.byte_at(s, i - 1) != '\r' {
-      Str.push(out, '\r')
-    } else {
-      out
-    };
-    vtoml.with_returns_from(text.push_byte(out, s[i]), s, i + 1)
-  } else {
-    out
-  }
-}
-
+// The lines end with a carriage return, too. What is in a text of many lines stays.
 proc vtoml.with_returns(s: Str) -> Str {
-  let out = vtoml.with_returns_from("", s, 0);
+  let out = loop (i: i64 = 0, out: Str = "") -> Str {
+    let k = vtoml.next_feed(s, i);
+    if k < 0 {
+      break(text.append_range(out, s, i, Str.len(s)))
+    } else {
+      continue(k + 1, Str.concat(text.append_range(out, s, i, k), "\r\n"))
+    }
+  };
   Str.drop(s);
   out
 }

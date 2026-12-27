@@ -147,15 +147,15 @@ fn the_name_of_a_file_stays_in_its_line() {
     let checked = run_cmd(Command::new(vow_bin()).args(["check", s(&source)]), Duration::from_secs(300));
     assert_eq!(checked.status, Some(0), "{}", checked.stderr);
 
-    // And in the line of a message.
+    // And in the line of a message, where nothing of it does anything to a terminal.
     std::fs::write(files.join(name), "syntax = \"proto3\"; message {").expect("a file");
-    let shown = "a\\x0afn evil() -> i64 { 1 }\\x0d\\xff\\.proto";
+    let shown = "a?fn evil() -> i64 { 1 }??\\.proto";
     for (args, why) in [
         (vec![name], format!("vproto: {shown}:1:")),
         (vec![name, "-I".as_ref(), name], "vproto: ".to_string()),
-        (vec!["b\nc.proto".as_ref()], "vproto: b\\x0ac.proto".to_string()),
+        (vec!["b\nc.proto".as_ref()], "vproto: b?c.proto".to_string()),
         (vec!["--b\x1b[2J".as_ref()], "vproto: ".to_string()),
-        (vec!["ok.proto".as_ref(), "-o".as_ref(), "no\nsuch/x".as_ref()], "vproto: no\\x0asuch/x: ".to_string()),
+        (vec!["ok.proto".as_ref(), "-o".as_ref(), "no\nsuch/x".as_ref()], "vproto: no?such/x: ".to_string()),
     ] {
         std::fs::write(files.join("ok.proto"), "syntax = \"proto3\";").expect("a file");
         let out = Command::new(&exe).args(&args).current_dir(&files).output().expect("start");

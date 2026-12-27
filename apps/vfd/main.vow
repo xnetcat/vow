@@ -6,6 +6,7 @@
 // It goes through the directories on all processors, but for hidden names and those that `.gitignore`, `.ignore` and `.fdignore` leave out. The paths come in
 // the order of their names, whatever is faster.
 import "entry.vow";
+import "pkg:posix/shown.vow";
 import "pkg:walk/ignore.vow";
 import "pkg:walk/walk.vow";
 import "std/args.vow";
@@ -16,26 +17,6 @@ import "std/json.vow";
 import "std/regex.vow";
 import "std/task.vow";
 import "std/time.vow";
-
-// Whether somebody reads the output on a screen: it is a device, and not the one that forgets everything.
-proc vfd.on_screen() -> Bool {
-  match io.stdout() {
-    error(_) => false,
-    ok(h) => {
-      let r = match fs.metadata_of_handle(h) {
-        ok(kind, _, _, _) => kind == fs.character_device() && match fs.leads_elsewhere(
-          "/dev/null", h
-        ) {
-          ok => true,
-          error(_) => false,
-        },
-        error(_) => false,
-      };
-      io.close(h);
-      r
-    },
-  }
-}
 
 fn vfd.free_texts(v: vec.Vec(Str)) -> Unit { vec.free_all(v, fn(s) => Str.drop(s)) }
 
@@ -48,14 +29,14 @@ type vfd.Job : Own {
     patterns: vec.Vec(vfd.Pattern), extensions: vec.Vec(Str), full: Bool, here: Str, kinds: i64,
     exe: Bool, empty: Bool, least: i64, sizes: vec.Vec(vfd.Range), times: vec.Vec(vfd.Range),
     colors: vec.Vec(vfd.Color), colored: Bool, separator: Str, cut: i64, front: Str, end: i64,
-    limit: i64, quiet: Bool, prune: Bool, device: i64, loud: Bool, stop: task.Stop
+    limit: i64, quiet: Bool, prune: Bool, device: i64, loud: Bool, screen: Bool, stop: task.Stop
   ),
 }
 
 proc vfd.free_job(c: vfd.Job) {
   let job(
     patterns, extensions, _, here, _, _, _, _, sizes, times, colors, _, separator, _, front, _, _,
-    _, _, _, _, stop
+    _, _, _, _, _, stop
   ) = c;
   vec.drain(patterns, vfd.free_pattern);
   vfd.free_texts(extensions);
@@ -146,8 +127,7 @@ proc vfd.join(ref c: vfd.Job, a: vfd.Sink, b: vfd.Sink) -> vfd.Sink {
 proc vfd.failed(k: vfd.Sink, ref path: Str, code: i64) -> vfd.Sink {
   k with {
     errors = json.push_all(
-      json.push_all(Str.concat(json.push_all(k.errors, "vfd: "), path), ": "),
-      Str.push(io.message(code), 10)
+      k.errors, posix.message("vfd", json.push_all($"{path}: ", io.message(code)))
     ),
   }
 }
@@ -274,6 +254,18 @@ proc vfd.color(ref c: vfd.Job, ref path: Str, kind: i64) -> i64 {
   }
 }
 
+// The path from where it is printed up to byte `end`, with what stands in front of it.
+proc vfd.push_part(out: Str, ref c: vfd.Job, ref path: Str, end: i64) -> Str {
+  if c.screen {
+    let part = text.append_range(Str.clone(c.front), path, c.cut, end);
+    let out = posix.push_shown(out, part);
+    Str.drop(part);
+    out
+  } else {
+    text.append_range(Str.concat(out, c.front), path, c.cut, end)
+  }
+}
+
 proc vfd.visit(ref c: vfd.Job, k: vfd.Sink, ref path: Str, at: walk.Place) -> vfd.Sink {
   if !vfd.accepts(c, path, at) {
     k
@@ -284,16 +276,16 @@ proc vfd.visit(ref c: vfd.Job, k: vfd.Sink, ref path: Str, at: walk.Place) -> vf
     let dir = at.kind == fs.directory();
     let r = text.with_capacity(Str.len(c.front) + n + 2);
     let s = if !c.colored {
-      let s = text.append_range(Str.concat(r, c.front), path, c.cut, n);
+      let s = vfd.push_part(r, c, path, n);
       vfd.separated(c, if dir { Str.push(s, '/') } else { s })
     } else {
       let slash = walk.last_slash(path, n);
       let base = if text.byte_at(path, slash) == '/' { slash + 1 } else { 0 };
       let di = vfd.color_of(c.colors, "di", vec.len(c.colors));
-      let above = vfd.separated(
-        c, text.append_range(Str.concat(r, c.front), path, c.cut, std.max(base, c.cut))
-      );
-      let name = text.slice(path, std.max(base, c.cut), n);
+      let above = vfd.separated(c, vfd.push_part(r, c, path, std.max(base, c.cut)));
+      let last = text.slice(path, std.max(base, c.cut), n);
+      let name = posix.push_name("", last, c.screen);
+      Str.drop(last);
       let r = vfd.push_colored("", c.colors, di, above);
       let r = vfd.push_colored(r, c.colors, vfd.color(c, path, at.kind), name);
       Str.drop(above);
@@ -317,7 +309,7 @@ proc vfd.into(ref c: vfd.Job, ref path: Str, at: walk.Place) -> Bool {
 // ----- The command line -----
 
 proc vfd.complain(s: Str) -> i64 {
-  io.eprint_line(json.push_all("vfd: ", s));
+  posix.complain("vfd", s);
   1
 }
 
@@ -611,7 +603,9 @@ proc vfd.run(
           Str.drop(place);
           if !is_dir {
             Str.drop(there);
-            let k = k with { errors = json.push_all(k.errors, $"vfd: {given} is no directory\n") };
+            let k = k with {
+              errors = json.push_all(k.errors, posix.message("vfd", $"{given} is no directory")),
+            };
             Str.drop(given);
             continue(i + 1, vfd.Going.going(c, w, k, good))
           } else {
@@ -619,7 +613,7 @@ proc vfd.run(
               match walk.absolute(there) {
                 ok(root) => root,
                 error(code) => {
-                  io.eprint_line(json.push_all($"vfd: {there}: ", io.message(code)));
+                  posix.complain("vfd", json.push_all($"{there}: ", io.message(code)));
                   Str.clone(there)
                 },
               }
@@ -636,7 +630,7 @@ proc vfd.run(
             let front = if dotted && Str.len(given) == 0 && !absolute { "./" } else { "" };
             let job(
               patterns, extensions, full, here, kinds, exe, empty, least, sizes, times, colors,
-              colored, separator, _, old, end, limit, quiet, prune, _, loud, stop
+              colored, separator, _, old, end, limit, quiet, prune, _, loud, screen, stop
             ) = c;
             Str.drop(old);
             // As in fd, `--exclude` sees the paths from the first directory on.
@@ -651,7 +645,7 @@ proc vfd.run(
             Str.drop(seen);
             let c = vfd.Job.job(
               patterns, extensions, full, here, kinds, exe, empty, least, sizes, times, colors,
-              colored, separator, cut, front, end, limit, quiet, prune, device, loud, stop
+              colored, separator, cut, front, end, limit, quiet, prune, device, loud, screen, stop
             );
             let k = walk.below(
               c, w, k, root, vfd.fresh, vfd.visit, vfd.into, vfd.failed,
@@ -883,7 +877,7 @@ proc main() -> i64 {
         missing => false,
         error(_) => false,
       };
-      let colored = when == "always" || when == "auto" && !no_color && vfd.on_screen();
+      let colored = when == "always" || when == "auto" && !no_color && posix.on_screen();
       Str.drop(when);
       let colors = if colored {
         let s = match env.var("LS_COLORS") {
@@ -940,7 +934,7 @@ proc main() -> i64 {
         if 0 <= same { same } else { args.int(a, least, 0) }, sizes, times, colors, colored,
         args.or(a, separator, "/"), 0, "", if args.has(a, zero) { 0 } else { 10 },
         if quiet { -1 } else if limit == 0 { -1 } else { limit }, quiet, args.has(a, prune), -1,
-        args.has(a, loud), stop
+        args.has(a, loud), !args.has(a, zero) && posix.on_screen(), stop
       );
       let dotted = args.has(a, zero) && !args.has(a, bare);
       let one = args.has(a, one);

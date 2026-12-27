@@ -102,7 +102,19 @@ impl World {
     }
 
     fn cached(&self) -> Vec<PathBuf> {
-        std::fs::read_dir(self.cache()).map(|d| d.map(|e| e.expect("entry").path()).collect()).unwrap_or_default()
+        let all = std::fs::read_dir(self.cache()).map(|d| d.map(|e| e.expect("entry").path()).collect::<Vec<_>>()).unwrap_or_default();
+        all.into_iter().filter(|d| *d != self.cache().join("from")).collect()
+    }
+
+    /// The records of what an address gave for a commit.
+    fn records(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.cache().join("from")).map(|d| d.map(|e| e.expect("entry").path()).collect()).unwrap_or_default()
+    }
+
+    /// The hash that the lock of `dir` records for its one package from git.
+    fn locked(&self, dir: &str) -> String {
+        let lock = self.read(&format!("{dir}/vow.lock"));
+        lock.split_once("sha256 ").expect("a hash").1[..64].to_string()
     }
 }
 
@@ -598,6 +610,111 @@ fn a_cache_in_a_package_is_not_fetched() {
     assert_eq!(w.ok("app", &["run", "main.vow"]).stdout, "2\n");
     assert_eq!(std::fs::read(dir.join(".vow-cache/.vow-size")).expect("there"), b"0");
     assert_eq!(ours(w.vow_in("lib", &["check", "lib.vow", "--no-cache"])), clean);
+}
+
+/// What is built has the files of the commit that `vow.pkg` names, also when `vow.lock` records other ones that are in the cache.
+#[test]
+fn a_lock_cannot_put_another_package_in_the_place_of_a_commit() {
+    let w = World::new("pkg-other");
+    let publish = |repo: &str, n: i64| {
+        w.package(repo, "lib", "", &[("lib.vow", &format!("fn lib.n() -> i64 {{ {n} }}\n"))]);
+        w.publish(repo)
+    };
+    let main = "import \"pkg:lib/lib.vow\";\nproc main() -> i64 { io.print_i64(lib.n()); 0 }\n";
+    let app = |dir: &str, (url, rev): &(String, String)| {
+        w.package(dir, "app", &format!("dep lib git \"{url}\" rev {rev}\n"), &[("main.vow", main)])
+    };
+    let (good, fork) = (publish("good", 1), publish("fork", 666));
+    app("earlier", &fork);
+    w.ok("earlier", &["fetch"]);
+    let theirs = w.locked("earlier");
+    app("app", &good);
+    let (url, rev) = &good;
+    let lock = format!("lock 1\ngit lib \"{url}\" rev {rev} version 0.1.0 sha256 {theirs} deps\n");
+    w.put("app/vow.lock", &lock);
+    let refused = |build: &str, fetch: &str| {
+        for args in [["check", "main.vow"].as_slice(), &["run", "main.vow"], &["build", "main.vow"], &["check", "main.vow", "--no-cache"]] {
+            let out = w.fails("app", args, build);
+            assert!(!out.stdout.contains("666"), "{}", out.stdout);
+        }
+        w.fails("app", &["fetch"], fetch);
+        assert_eq!(w.read("app/vow.lock"), lock, "it is left as it is");
+    };
+    // As with an empty cache: what the lock names was not fetched, and gives something else.
+    refused("E4020", "E4021");
+    std::fs::rename(w.cache(), w.path("full")).expect("mv");
+    refused("E4020", "E4021");
+    std::fs::rename(w.path("full"), w.cache()).expect("mv");
+    // The address is asked, and not only the cache.
+    std::fs::rename(w.path("good.git"), w.path("good.gone")).expect("mv");
+    refused("E4020", "E4029");
+    std::fs::rename(w.path("good.gone"), w.path("good.git")).expect("mv");
+    // When the right one was fetched, too, a build knows what the commit has.
+    app("right", &good);
+    w.ok("right", &["fetch"]);
+    assert_eq!(w.ok("right", &["run", "main.vow"]).stdout, "1\n");
+    refused("E4021", "E4021");
+    // Somebody writes into the cache that the fork is what the commit has: its objects do not have that name.
+    let records: Vec<(PathBuf, Vec<u8>)> = w.records().into_iter().map(|p| (p.clone(), std::fs::read(p).expect("read"))).collect();
+    let of = |(url, rev): &(String, String)| {
+        let head = format!("vow-commit-1\n{url}\n{rev}\n").into_bytes();
+        let (path, text) = records.iter().find(|(_, t)| t.starts_with(&head)).expect("a record");
+        (path.clone(), head.clone(), text[head.len()..].to_vec())
+    };
+    let ((path, head, _), (_, _, objects)) = (of(&good), of(&fork));
+    std::fs::write(&path, [head, objects].concat()).expect("write");
+    refused("E4020", "E4021");
+    // A cache of an earlier version has no records: a build says what to do, and that is all it takes.
+    std::fs::remove_dir_all(w.cache().join("from")).expect("rm");
+    let out = w.fails("right", &["check", "main.vow"], "E4020");
+    assert!(out.stderr.contains("run `vow fetch`"), "{}", out.stderr);
+    w.ok("right", &["fetch"]);
+    assert_eq!(w.ok("right", &["run", "main.vow"]).stdout, "1\n");
+}
+
+/// A repository can be small and have more than fits anywhere.
+#[test]
+fn a_small_repository_with_much_in_it_is_given_up_early() {
+    let w = World::new("pkg-bomb");
+    w.package("g", "g", "", &[]);
+    w.publish("g");
+    let bare = w.path("g.git");
+    let git = |args: &[&str], input: String| {
+        let mut c = Command::new("git");
+        c.arg("--git-dir").arg(&bare).args(["-c", "user.name=t", "-c", "user.email=t@invalid"]).args(args);
+        let mut child = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("git");
+        std::io::Write::write_all(&mut child.stdin.take().expect("stdin"), input.as_bytes()).expect("write");
+        String::from_utf8(child.wait_with_output().expect("git").stdout).expect("text").trim().to_string()
+    };
+    let blob = git(&["hash-object", "-w", "--stdin"], "x".into());
+    let mut tree = git(&["mktree"], (0..8).map(|i| format!("100644 blob {blob}\tfile{i}\n")).collect());
+    for _ in 0..12 {
+        tree = git(&["mktree"], (0..8).map(|i| format!("040000 tree {tree}\tdir{i}\n")).collect());
+    }
+    let pkg = git(&["hash-object", "-w", "--stdin"], "package g\nversion 0.1.0\n".into());
+    let many = git(&["mktree"], format!("040000 tree {tree}\tsub\n100644 blob {pkg}\tvow.pkg\n"));
+    // A file of 200 MiB that takes 200 KiB.
+    std::fs::File::create(w.path("zeros")).and_then(|f| f.set_len(200 << 20)).expect("a file");
+    let large = git(&["hash-object", "-w", s(&w.path("zeros"))], String::new());
+    let large = git(&["mktree"], format!("100644 blob {large}\tlarge\n100644 blob {pkg}\tvow.pkg\n"));
+    for (tree, says) in [(many, "more than 20000 files"), (large, "more than 64 MiB")] {
+        let rev = git(&["commit-tree", &tree, "-m", "x"], String::new());
+        git(&["update-ref", "refs/heads/main", &rev], String::new());
+        w.package("app", "app", &format!("dep g git \"file://{}\" rev {rev}\n", bare.display()), &[]);
+        let mut c = Command::new("sh");
+        let limit = if ULIMIT { "ulimit -v 1500000 && " } else { "" };
+        c.arg("-c").arg(format!("{limit}exec {} fetch", vow_bin())).current_dir(w.path("app")).env("VOW_PKG_DIR", w.cache());
+        let start = std::time::Instant::now();
+        let out = run_cmd(c.env("GIT_CONFIG_GLOBAL", "/dev/null"), Duration::from_secs(60));
+        assert!(
+            out.status == Some(1) && out.stderr.contains("error[E4029]") && out.stderr.contains(says),
+            "{:?} {}",
+            out.status,
+            out.stderr
+        );
+        eprintln!("{says}: {:?}", start.elapsed());
+        assert!(w.cached().is_empty(), "nothing is left: {:?}", w.cached());
+    }
 }
 
 #[test]

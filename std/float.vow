@@ -736,6 +736,40 @@ fn float.decide(ref s: Str, i: i64, end: i64, point: i64, low: i64) -> i64
   if order < 0 { low } else if 0 < order { low +% 1 } else { low +% i64.and(low, 1) }
 }
 
+// The number that `left` digits of `s` say, at most 18, those behind the first `skip` that count: the zeros in front of 18 digits do
+// not. Behind the end there are zeros.
+fn float.behind(ref s: Str, i: i64, end: i64, skip: i64, r: i64, left: i64) -> i64
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end && 0 < left {
+    let d = s[i] - 48;
+    if d < 0 || 9 < d || (skip == 18 && d == 0) {
+      float.behind(s, i + 1, end, skip, r, left)
+    } else if 0 < skip {
+      float.behind(s, i + 1, end, skip - 1, r, left)
+    } else {
+      float.behind(s, i + 1, end, skip, r *% 10 +% d, left - 1)
+    }
+  } else {
+    r *% float.ten(left)
+  }
+}
+
+// `float.nearest` for a number with more than 18 digits that these do not decide: 16 more fill the word `w`, which had `shift` bits left.
+// So the number is in `w .. w + 1`, and its product with the power of ten less than 2 above `c`. When both ends round to the same value,
+// all is said.
+fn float.closer(
+  ref s: Str, i: i64, end: i64, point: i64, w: i64, shift: i64, e: i64, q: i64, low: i64
+) -> i64
+  where 0 <= i, end <= Str.len(s) {
+  let w = w +% i64.div(i64.shl(float.behind(s, i, end, 18, 0, 16), shift), 10000000000000000);
+  let mk(g1, g0) = float.power(e);
+  let x = w *% g1;
+  let p1 = x +% float.high(w, g0);
+  let c = i64.shr_u(float.high(w, g1) +% float.carry(p1, x), 2);
+  let least = float.pack(c, false, q);
+  if least == float.pack(c +% 1, true, q) { least } else { float.decide(s, i, end, point, low) }
+}
+
 // The bits of the value nearest to `m * 10^e` (and a part of a unit when `more`), which is
 // written in `s` from `i` to `end`.
 fn float.nearest(ref s: Str, i: i64, end: i64, m: i64, n: i64, e: i64, more: Bool) -> i64
@@ -759,7 +793,13 @@ fn float.nearest(ref s: Str, i: i64, end: i64, m: i64, n: i64, e: i64, more: Boo
   // The most that the number can be; when that rounds to the same value, all is said.
   let above = if more { i64.shl(1, shift) } else if p1 == -1 { 1 } else { 0 };
   let high = if above == 0 { low } else { float.pack(c +% above, true, q) };
-  if low == high { low } else { float.decide(s, i, end, n +% e, low) }
+  if low == high {
+    low
+  } else if more {
+    float.closer(s, i, end, n +% e, w, shift, e, q, low)
+  } else {
+    float.decide(s, i, end, n +% e, low)
+  }
 }
 
 // The magnitude of the number that `float.read` read from `i` to `end`, with its exponent

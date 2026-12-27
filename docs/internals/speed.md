@@ -436,12 +436,11 @@ multiplies them to 128, which is why it stays ahead for the longest numbers.
 What is still slower than Rust, and why:
 
 - **`sort.vec`**: Rust takes one element out of the vector and moves the others around the gap, one load and one store for each. Here all is
-  exchanges, two of each, because the proof that the result has the same elements is a list of exchanges.
+  exchanges, two of each, because the proof that the result has the same elements is a list of exchanges. For numbers `sorted.vec` counts digits
+  instead (section 10).
 - **`ordmap`**: a node has its keys, values and children in three blocks and Rust has them in one. Each level costs two more reads that
-  wait for memory. One block needs an array with places that hold nothing, which a linear type cannot have.
-- **`heap`** (8.8 Gcycles against 6.8): four fifths of the time are one chain of cache misses, from an item to the two below it. A
-  quarter of these pairs lie across two lines of the cache, because the items of a vector begin 16 bytes behind its block. Rust moves a gap
-  down and writes each item once.
+  wait for memory. One block needs an array with places that hold nothing, which a linear type cannot have. With 63 keys in a node there are fewer
+  levels, and it is level with Rust (section 10).
 - **`deque`** (1,280 against 1,070): the window that slides is level (800 against 810). In the plain queue the lengths of both vectors are in
   memory and change at every step, 6 cycles for each step where Rust has them in registers and needs 3.
 - **`vjq`** reads all of a text into numbers on a tape. `bjq` keeps the places of values and looks inside of those that the filter asks for.
@@ -464,3 +463,35 @@ What was tried and left out:
   processor guesses the way and reads the next line of the cache early; 0.86 of the cycles for look-ups in a million keys, and no more in maps with
   5 to 5,000 keys, of numbers or strings.
 - Other limits in `sort.by_key` (parts of 128 to 8,192 elements left to `sort.quick`): within 5% of each other.
+
+## 10. Sorting numbers, long products and trees
+
+Measured as in section 9, on 26 December 2026.
+
+- **`sorted.vec`** (`std/sorted.vow`) takes the order from `std.Ord`. For numbers it splits by 8 bits in place until a part has at most 32,768
+  elements, and sorts that by two passes that count digits. It is proved that a pass keeps how often each number is in the vector, and from
+  equal counts follows the list of exchanges that `sort.Sorted` asks for. The order is looked at in the end; if it were wrong, a heapsort would follow.
+- **`bigint` multiplies long numbers by a number-theoretic transform** (`std/ntt.vow`) modulo the prime 2097135 * 2^40 + 1. The sums of a
+  product fit below the prime, so the result is exact and needs no rounding and no second prime. It takes over from Karatsuba when the product has 80,000 to
+  220,000 bits, depending on how well the length fits a power of two. A product of more than 11 million bits is parted by Karatsuba first.
+- **`heap.pop` looks at two levels at a time** (`heap.fast`). The items two below are read before it is known which of them matter, so that the reads do
+  not wait for the comparisons. It makes up to five comparisons for two levels where `heap.down` makes four, and is proved to give the same
+  vector, so that all proofs about the order are about `heap.down`.
+- **A node of `ordmap` has up to 63 keys**, not 31. A million keys then have one level less, which is three reads that wait for each other. Putting a
+  key in moves twice as many elements, with one load and one store for each: the element is handed on in a register, where exchanges
+  took two of each.
+- **`i128.divided`** divides by two digits of 32 bits (Knuth's algorithm D) and not bit by bit.
+- **Numbers of 20 digits**: when the first 18 digits do not decide which `f64` is the nearest, 16 more are looked at before the exact comparison with large
+  numbers.
+
+What was tried and left out:
+
+- A `deque` as a ring with an `option.Owned` in each place: 679 against 504 million cycles, and 24 MB against 16.
+- Eight decimal digits at once in one word, then `Str.concat` of a prepared text and `Bytes.set`: 727 against 984 instructions for a number of 19 digits, as many
+  cycles, and slower for numbers below a million.
+- A heap that moves the gap to the bottom first and the item up from there: no faster than `heap.down` one level at a time, and 1.16 times the cycles of
+  `heap.fast` two levels at a time.
+- Nodes of `ordmap` with 95 keys: as many cycles as with 63 for a million keys, and up to 1.17 times as many for maps of 60 to 1,000. With 127 keys: 0.85 of the cycles
+  and 1.22 times the instructions for a million. By sixteens before the halves: 1.07 times the cycles.
+- Key and value of a hash table side by side, measured once more in a C model: 1.00, 0.80 and 0.93 of the cycles for 30,000, 250,000 and 1,500,000
+  numbers. `m.values[i]` is a place that programs and `std/laws/map.vow` name, so the layout stays.

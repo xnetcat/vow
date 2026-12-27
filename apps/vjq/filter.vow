@@ -243,7 +243,7 @@ proc vjq.filter.table() -> Str { r"""
    flatten/0v25 explode/0v26 implode/0v27 trim/0v28 ltrim/0v29 rtrim/0v30 infinite/0v31 nan/0v32
    isinfinite/0v33 isnan/0v34
    isnormal/0v35 now/0v36 mktime/0v37 gmtime/0v38 transpose/0v39 floor/0v40 ceil/0v41 round/0v42
-   trunc/0v43 fabs/0v44 abs/0v45
+   trunc/0v43 fabs/0v44
    sqrt/0v46 cbrt/0v47 exp/0v48 exp2/0v49 exp10/0v50 log/0v51 log2/0v52 log10/0v53 sin/0v54
    cos/0v55 tan/0v56 asin/0v57 acos/0v58
    atan/0v59 sinh/0v60 cosh/0v61 tanh/0v62 rint/0v63 nearbyint/0v63 significand/0v64 logb/0v65
@@ -261,6 +261,7 @@ proc vjq.filter.table() -> Str { r"""
    empty/0f1 error/0f2 error/1f3 select/1f4 recurse/0f5 recurse/1f6 repeat/1f6 path/1f7 limit/2f8
    first/1f9 until/2f10
    while/2f11 isempty/1f17 any/2f18 all/2f19 input/0f20 inputs/0f21 _sub/3f22 last/1f23
+   _nth/2f24
   """ }
 
 // The functions that are written in the language of `jq`. Each one is read when a program names it.
@@ -281,11 +282,12 @@ proc vjq.filter.prelude() -> Str { r"""
   def scalars: select(type != "array" and type != "object");
   def finites: select(isinfinite or isnan | not);
   def normals: select(isnormal);
+  def abs: if . < 0 then -. else . end;
   def toarray: if type == "array" then . else [.] end;
   def first: .[0];
   def last: .[-1];
   def nth($n): .[$n];
-  def nth($n; f): if $n < 0 then error("nth doesn't support negative indices") else last(limit($n + 1; f)) end;
+  def nth($n; f): if $n < 0 then error("nth doesn't support negative indices") else _nth($n + 1; f) end;
   def in(xs): . as $x | xs | has($x);
   def inside(xs): . as $x | xs | contains($x);
   def any: any(.[]; .);

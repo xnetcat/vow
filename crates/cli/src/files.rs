@@ -40,6 +40,66 @@ pub fn can_replace(path: &Path) -> bool {
     beside(path).and_then(|tmp| std::fs::File::create_new(&tmp).and_then(|_| std::fs::remove_file(tmp))).is_ok()
 }
 
+/// The file, without links in its path, that a command may write for the source `path`, as the user named it. A link may lead to another file of
+/// the project, and not out of it: what is there belongs to somebody else.
+///
+/// The project is the package of `path`, by the directories in its name. One that is itself in a package, or reached through a link in
+/// one, has to be in all of them. Without a package it is the directory of the file, which is in the working directory when its name says so.
+///
+/// `link/../a.vow` is next to what the link leads to for the system, and next to the link for a reader. The file has to be in the projects of
+/// both.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn to_rewrite(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    use crate::disk::canonicalize;
+    use std::path::Component;
+    let whole = canonicalize(path)?;
+    let here = canonicalize(std::env::current_dir()?)?;
+    let (mut found, mut read) = (here.clone(), here.clone());
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                found = canonicalize(&found)?;
+                found.pop();
+                read.pop();
+            }
+            Component::CurDir => {}
+            c => {
+                found.push(c);
+                read.push(c);
+            }
+        }
+    }
+    let mut homes: Vec<&Path> = Vec::new();
+    for named in [&found, &read] {
+        let before = homes.len();
+        homes.extend(named.ancestors().skip(1).filter(|d| crate::load::is_package(d)));
+        if homes.len() == before {
+            homes.extend(named.parent());
+            // The directory of the file can be a link, too.
+            homes.extend(named.starts_with(&here).then_some(&*here));
+        }
+    }
+    for home in homes {
+        // One that is only in the name has no file in it.
+        let home = canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+        if !whole.starts_with(&home) {
+            let why = format!("it leads to {}, which is not in {}; name that file to change it", whole.display(), home.display());
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why));
+        }
+    }
+    Ok(whole)
+}
+
+/// Whether a command may write to `path`, which nobody named: it is what the command writes to without `-o`. A link there is one that the
+/// project can have, and leads wherever that wants.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn own_place(path: &Path) -> Result<(), String> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_symlink() => Err(format!("{} is a link; choose where to write with -o", path.display())),
+        _ => Ok(()),
+    }
+}
+
 /// The name of the temporary file for `path`.
 #[cfg(not(target_arch = "wasm32"))]
 fn beside(path: &Path) -> std::io::Result<std::path::PathBuf> {
