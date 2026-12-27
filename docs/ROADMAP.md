@@ -94,7 +94,7 @@ links. The order within a part is not a schedule.
   memory accesses.
 - **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
   not vectorised, and floats are only added in another order by `std/sums.vow`.
-- **A quotient of 128 bits takes two divisions of 64 bits and their corrections** (`i128.divided`, also for `i128.mul_div`), about 130 cycles, where
+- **A quotient of 128 bits takes two divisions of 64 bits, three when it has more than 64 bits itself, and their corrections** (`i128.divided`, also for `i128.mul_div`), about 130 cycles, where
   x86-64 has one instruction for 128 bits by 64.
 - **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
   what memory holds is read again where two ways meet, if only one of them knows it: the length of a

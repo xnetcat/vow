@@ -3,8 +3,8 @@
 // A `bigint.Int` is owned and is freed with `bigint.free`. All functions lend their arguments (`ref`) and make a new number,
 // but for `neg` and `abs`, which take theirs. Division rounds toward 0, as `i64.div` does, and `mod` is never negative.
 //
-// Long numbers are multiplied by Karatsuba's way, and from about 40,000 bits on by a transform (`std/ntt.vow`). Text is read and written, and long
-// numbers are divided, by a few such products. `gcd` takes the time of the product of both lengths.
+// Long numbers are multiplied by Karatsuba's way, and by a transform (`std/ntt.vow`) when the product has more than about
+// 220,000 bits, or from 80,000 bits on where its length suits that. Text is read and written, and long numbers are divided, by a few such products. `gcd` takes the time of the product of both lengths.
 // How long a function takes depends on the numbers: this is not for secret keys.
 //
 // Proved: that everything ends, and that all places are within their arrays, so that no loop asks at run time. And, in

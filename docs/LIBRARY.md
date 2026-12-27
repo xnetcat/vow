@@ -314,8 +314,9 @@ Whole numbers are placed by their digits. Per number that takes, in cycles (rand
 | 10,000 | 66 | 21 | 41 |
 | 1,000,000 | 90 | 34 | 65 |
 
-It takes up to 512 KiB of memory for the time of the call. Numbers that spread like powers of two (`1 << r` for random `r`) are its
-worst case: up to 1.7 times the cycles of `sort.vec`. For equal values that can be told apart it does not keep the order; `sort.stable` does.
+It takes up to 512 KiB of memory for the time of the call. Take `sort.vec` for numbers with few different values: random zeros and ones
+cost it 6 to 9 cycles each and `sorted.vec` 12 to 29. Numbers that spread like powers of two (`1 << r` for random `r`) are the worst case of
+`sorted.vec`, with up to about 125 cycles each, several times those of `sort.vec`. For equal values that can be told apart it does not keep the order; `sort.stable` does.
 
 ```vow
 import "std/sorted.vow";
@@ -953,8 +954,8 @@ proc main() {
 }
 ```
 
-`examples/pi.vow` calculates digits of pi. Products of more than about 100,000 bits go through an exact transform (`std/ntt.vow`), so a million digits
-are multiplied, divided, read and printed in well under a second.
+`examples/pi.vow` calculates digits of pi. Products of more than about 220,000 bits go through an exact transform (`std/ntt.vow`), and so do shorter ones, from
+80,000 bits on, where their length suits it. So a million digits are multiplied, divided, read and printed in well under a second.
 
 `std/laws/bigint.vow` has proofs that `of`, `add`, `sub`, `neg` and `compare` are right, for programs that prove something about
 their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(a)`, two natural numbers of `std/laws/natural.vow`:
