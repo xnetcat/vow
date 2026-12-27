@@ -331,7 +331,7 @@ run	set	p.toml	a
 status	2
 # ours
 run	--version
-out	vtoml 0.1.0
+out	vtoml 0.2.2
 status	0
 # ours
 run	fmt	-c	p.toml	ugly.toml	bad.toml

@@ -532,6 +532,8 @@ pub enum Decl {
         ends: vow_core::Ends,
         body: Expr,
         export: bool,
+        /// `compile fn`.
+        compile: bool,
         /// The services after `needs`; the parser accepts them only on a `proc`.
         needs: Vec<Need>,
         /// `const NAME: ret = body;`: a `fn` without parameters that is used without `()`.

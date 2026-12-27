@@ -162,6 +162,7 @@ fn every_decl_and_term_shape_by_hand() {
             ret: t.clone(),
             body: t.clone(),
             export,
+            compile: name == "compile",
             constant: name == "constant",
             member: None,
             decreases,
@@ -196,6 +197,7 @@ fn every_decl_and_term_shape_by_hand() {
         f(FnKind::Total, "g", true, Some(t.clone())),
         f(FnKind::Total, "h", false, Some(mk(Term::Var { idx: 0, span: sp(400) }))),
         f(FnKind::Total, "constant", false, None),
+        f(FnKind::Total, "compile", false, None),
         f(FnKind::Proc, "p", true, None),
         Decl::Fn(FnDecl {
             kind: FnKind::Proc,
@@ -204,6 +206,7 @@ fn every_decl_and_term_shape_by_hand() {
             ret: t.clone(),
             body: t.clone(),
             export: false,
+            compile: false,
             constant: false,
             member: None,
             decreases: None,
@@ -397,6 +400,7 @@ impl Rng {
         let ret = self.term(4);
         let decreases = self.opt_term(3);
         let export = self.below(2) == 0;
+        let compile = self.below(2) == 0;
         let constant = self.below(2) == 0;
         let member = (self.below(4) == 0).then(|| {
             let of = (self.below(2) == 0).then(|| self.name());
@@ -405,7 +409,7 @@ impl Rng {
         let ends = [Ends::Unsaid, Ends::Always, Ends::Forever][self.below(3) as usize];
         let lent = u32::try_from(params.len()).ok().filter(|n| *n > 0 && self.below(2) == 0);
         let lends = lent.map(|n| (0..n).filter(|i| *i == 0 || self.below(2) == 0).collect());
-        FnDecl { kind, name, params, ret, body: self.term(6), export, constant, member, decreases, ends, span: BASE, lends }
+        FnDecl { kind, name, params, ret, body: self.term(6), export, compile, constant, member, decreases, ends, span: BASE, lends }
     }
 
     fn decl(&mut self) -> Decl {
@@ -515,6 +519,7 @@ fn deep_fn(n: usize) -> Decl {
         ret: i64t,
         body: deep(n),
         export: false,
+        compile: false,
         constant: false,
         member: None,
         decreases: None,

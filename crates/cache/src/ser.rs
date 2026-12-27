@@ -197,6 +197,7 @@ impl<'b> W<'b> {
         });
         self.term(&f.body);
         self.u8(u8::from(f.export));
+        self.u8(u8::from(f.compile));
         self.u8(u8::from(f.constant));
         self.u8(u8::from(f.member.is_some()));
         if let Some(m) = &f.member {
@@ -674,6 +675,7 @@ impl<'a> Reader<'a> {
         };
         let body = self.term()?;
         let export = self.flag()?;
+        let compile = self.flag()?;
         let constant = self.flag()?;
         let member = if self.flag()? {
             let of = if self.flag()? { Some(self.name()?) } else { None };
@@ -682,7 +684,7 @@ impl<'a> Reader<'a> {
             None
         };
         let span = self.span()?;
-        Ok(FnDecl { kind, name, params, ret, lends, body, export, constant, member, decreases, ends, span })
+        Ok(FnDecl { kind, name, params, ret, lends, body, export, compile, constant, member, decreases, ends, span })
     }
 
     fn decl(&mut self) -> R<Decl> {

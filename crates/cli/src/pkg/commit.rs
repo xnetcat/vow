@@ -196,7 +196,7 @@ pub fn files_of(
                 return Err(format!("the path {path:?} {why}"));
             }
             names += path.len();
-            if names > MAX_OBJECTS || files.len() >= MAX_FILES {
+            if names > MAX_OBJECTS {
                 return Err(too_many());
             }
             if path.len() > MAX_PATH {
@@ -213,6 +213,7 @@ pub fn files_of(
             }
             match e.is {
                 Is::Tree => todo.push((e.object, format!("{path}/"))),
+                Is::File if files.len() >= MAX_FILES => return Err(too_many()),
                 Is::File => files.push((path, e.object)),
                 _ => return Err(format!("`{path}` is a symbolic link or a special file, which a package may not have")),
             }
@@ -439,6 +440,20 @@ mod tests {
             ("160000", "AB", &file),
         ]);
         assert_eq!(s.files(&rev).map(|f| f.0.len()), Ok(5));
+    }
+
+    #[test]
+    fn only_the_files_of_a_package_count() {
+        let mut s = Store::default();
+        let (file, sub) = (s.put("blob", b"a".to_vec()), s.put("tree", Vec::new()));
+        let names: Vec<String> = (0..MAX_FILES).map(|i| format!("f{i:05}")).collect();
+        let mut entries: Vec<_> = names.iter().map(|n| ("100644", n.as_str(), file.as_str())).collect();
+        entries.extend([("40000", "sub", &*sub), ("160000", "submodule", &*file)]);
+        let rev = s.commit(&entries);
+        assert_eq!(s.files(&rev).map(|f| f.0.len()), Ok(MAX_FILES));
+        entries.push(("100644", "z", &file));
+        let rev = s.commit(&entries);
+        assert_eq!(s.files(&rev).map(|f| f.0.len()), Err(too_many()));
     }
 
     #[test]

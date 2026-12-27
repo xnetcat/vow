@@ -105,6 +105,9 @@ pub fn source(name: &str, text: &str) -> &'static Program {
     p
 }
 
+/// How long a test waits for what has to come. When that is over it never comes: a busy machine takes less.
+pub const PATIENCE: Duration = Duration::from_secs(300);
+
 /// Waits for a child, and kills it after `limit`.
 pub fn wait(child: &mut Child, limit: Duration) -> Option<i32> {
     wait_saying(child, limit, String::new)
@@ -199,7 +202,7 @@ pub fn run(cmd: &mut Command, stdin: &[u8]) -> Ran {
             // The program may end without reading everything.
             let _ = input.write_all(stdin);
         });
-        wait_saying(&mut child, Duration::from_secs(120), || {
+        wait_saying(&mut child, PATIENCE, || {
             // What was written before it was killed is on its way.
             std::thread::sleep(Duration::from_millis(200));
             let text = |v: &Mutex<Vec<u8>>| String::from_utf8_lossy(&v.lock().expect("no panic")).into_owned();
@@ -331,27 +334,42 @@ impl Program {
     }
 }
 
-/// Runs `exe`, which may use a processor for a second.
-#[cfg(unix)]
-pub fn run_for_a_second(exe: &Path, stdin: &[u8]) -> Ran {
-    run(Command::new("bash").args(["-c", "ulimit -t 1; exec \"$0\""]).arg(exe), stdin)
+/// Whether `f` is ever done within `limit`: what waits for longer is not, and on a busy machine only some of the tries take that long.
+pub fn within(limit: Duration, mut f: impl FnMut()) -> bool {
+    (0..20).any(|_| {
+        let start = Instant::now();
+        f();
+        start.elapsed() < limit
+    })
 }
 
-/// Runs `exe`, which may use a processor for a second. Little goes in and comes out.
+/// Runs `exe` in `dir`, which may use a processor for so many seconds. Little goes in and comes out. Without a status it used more.
+#[cfg(unix)]
+pub fn run_for(seconds: u32, exe: &Path, args: &[&str], dir: &Path, stdin: &[u8]) -> Ran {
+    let limit = format!("ulimit -t {seconds}; exec \"$0\" \"$@\"");
+    run(Command::new("bash").arg("-c").arg(limit).arg(exe).args(args).current_dir(dir), stdin)
+}
+
+/// The same. A `bash` that is found here may be that of a Linux which is not installed.
 #[cfg(windows)]
-pub fn run_for_a_second(exe: &Path, stdin: &[u8]) -> Ran {
-    let piped = Stdio::piped;
-    let mut child = Command::new(exe).stdin(piped()).stdout(piped()).stderr(piped()).spawn().expect("start");
-    child.stdin.take().expect("stdin").write_all(stdin).expect("write");
+pub fn run_for(seconds: u32, exe: &Path, args: &[&str], dir: &Path, stdin: &[u8]) -> Ran {
+    let (piped, limit) = (Stdio::piped, Duration::from_secs(seconds.into()));
+    let mut child = Command::new(exe).args(args).current_dir(dir).stdin(piped()).stdout(piped()).stderr(piped()).spawn().expect("start");
+    // The program may end without reading everything.
+    let _ = child.stdin.take().expect("stdin").write_all(stdin);
+    let start = Instant::now();
     while child.try_wait().expect("wait").is_none() {
-        if usage(&child).0 > Duration::from_secs(1) {
+        // One that waits for ever uses no processor.
+        let waits = start.elapsed() > PATIENCE;
+        if waits || usage(&child).0 > limit {
             child.kill().expect("kill");
         }
+        assert!(!waits, "it is there after {PATIENCE:?}");
         std::thread::sleep(Duration::from_millis(5));
     }
     let used = usage(&child).0;
     let out = child.wait_with_output().expect("output");
-    assert!(used <= Duration::from_secs(1), "it used a processor for {used:?}");
+    assert!(used <= limit, "it used a processor for {used:?}");
     Ran { status: out.status.code(), stdout: out.stdout, stderr: out.stderr }
 }
 

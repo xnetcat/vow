@@ -239,7 +239,8 @@ A map is at its worst just after it has grown: three blocks of twice the size, a
 - **How often a block runs** (`freq.rs`) decides which values stay in registers. It was a power of eight for each loop
   around the block, less for each rare branch before it. Now what flows into a block is divided among the ways out of it,
   and a loop is left as often as it is entered. Three kinds of ways are rare: a test for one character, a negative
-  number, and asking for memory and then looping, which is what making room in a container looks like. `maps` and `wordcount`
+  number, and asking for memory and then looping, which is what making room in a container looks like. (Since 27 December only where that
+  is at most 128 blocks: in `regex` the body of the outermost loop was taken for it, and the hottest loop had its values on the stack.) `maps` and `wordcount`
   load a seventh less from memory. A call of a function that does so most of the times that it is called is
   as rare as doing it in place (`Asks::Room`). Where a loop has a kernel of vector instructions the kernel is thought to
   do nearly all of it, and the loop that is left the rest.
@@ -304,6 +305,13 @@ when the proofs are in the cache, most for `gzip` and `regex`, which take 0.4 an
   calls of the program, starting with none and growing until nothing changes; an end that moved 8 times is given up. Only what a
   division in a loop, or in a function that a loop calls, depends on is looked at. A remainder in `maps` that went through a call is
   known not to be negative, and dividing it needs no repair of the sign.
+- **Sums without a test** (`range.rs`, all targets). A sum that may not fit has a test (LANGUAGE.md 5.13), and a loop with one is no loop of vectors. With them
+  the tuned `wc` took 27 times its instructions and the tuned `sieve` four times. Now
+  - what widening gave away is taken back by two more walks, so that `x & 65535` in a loop is below 65536, and a state such as `(h * 31 + x) % m` settles in 32 bits;
+  - a loop whose sums grow by a bounded number in each round has one test in front (`range/room.rs`): if the first values and the limit of the counter lie
+    below a power of two that leaves room for all rounds, the loop without tests runs, and otherwise the one with them. Both give the same;
+  - the length of a vector or a string is at most 2^40 (`PrimOp::LoadLen`), so a sum of two fits;
+  - a branch that the intervals decide is gone.
 - **Short divisions** (`Fun::narrow`). A division by a variable tested when it ran whether both numbers fit in 32 bits. Where
   their intervals say so, the short instruction stands alone.
 - **What is only needed behind a loop** is computed there (`split_exits`, all targets) also when it is passed along the way out,

@@ -26,6 +26,7 @@ use super::graph::{Count, Linear, Sym};
 use super::Front;
 use crate::mir::{BinOp, Cc, Cfg, Cond, Edge, Fun, Inst, Map, Op, Term, B, V};
 use crate::mopt::{repair, Redefined};
+use crate::range::copies::{redefined, rename, Copy};
 
 /// How many turns come before the test of what is left.
 const AHEAD: usize = 2;
@@ -123,26 +124,7 @@ impl First {
         }
 
         // What is used behind the loop comes from one of the three.
-        let mut used: Map<V, ()> = Map::default();
-        for (b, block) in f.blocks.iter().enumerate() {
-            let b = b as B;
-            if !lp.blocks.contains(&b) && !ahead.iter().chain([&some]).any(|c| c.blocks().contains(&b)) {
-                let mut note = |v: V| {
-                    used.insert(v, ());
-                };
-                block.insts.iter().for_each(|i| i.uses(&mut note));
-                block.term.uses(&mut note);
-            }
-        }
-        let mut values: Vec<Redefined> = Vec::new();
-        for b in &lp.blocks {
-            defined(f, *b, |v| {
-                if used.contains_key(&v) {
-                    let other = |c: &Copy| (c.block(*b).expect("in the loop"), Op::V(c.names[&v]));
-                    values.push((v, *b, ahead.iter().chain([&some]).map(other).collect()));
-                }
-            });
-        }
+        let values = redefined(f, &lp.blocks, &ahead.iter().chain([&some]).collect::<Vec<_>>());
         let enter = headers[0];
         Copies { enter, headers: headers.into_iter().chain([header]).collect(), values }
     }
@@ -161,61 +143,5 @@ impl Copies {
     pub(super) fn finish(self, f: &mut Fun) -> Vec<B> {
         repair(f, self.values);
         self.headers
-    }
-}
-
-/// Calls `g` with the values that block `b` defines.
-fn defined(f: &Fun, b: B, mut g: impl FnMut(V)) {
-    let block = &f.blocks[b as usize];
-    block.params.iter().for_each(|p| g(*p));
-    block.insts.iter().for_each(|i| i.defs(&mut g));
-}
-
-/// A copy of some blocks, in which all that they define has another name.
-struct Copy<'a> {
-    of: &'a [B],
-    first: B,
-    names: Map<V, V>,
-}
-
-impl<'a> Copy<'a> {
-    fn new(f: &mut Fun, of: &'a [B]) -> Copy<'a> {
-        let mut all = Vec::new();
-        of.iter().for_each(|b| defined(f, *b, |v| all.push(v)));
-        let copy = Copy { of, first: f.blocks.len() as B, names: all.into_iter().map(|v| (v, f.fresh_like(v))).collect() };
-        for b in of {
-            let mut block = f.blocks[*b as usize].clone();
-            block.params.iter_mut().for_each(|p| *p = copy.names[p]);
-            block.insts.iter_mut().for_each(|i| {
-                i.defs_mut(|v| *v = copy.names[v]);
-                i.ops_mut(|o| rename(o, &copy.names));
-            });
-            block.term.ops_mut(|o| rename(o, &copy.names));
-            block.term.edges_mut().for_each(|e| e.to = copy.block(e.to).unwrap_or(e.to));
-            f.blocks.push(block);
-        }
-        copy
-    }
-
-    /// The copy of `b`, if there is one.
-    fn block(&self, b: B) -> Option<B> {
-        self.of.iter().position(|x| *x == b).map(|k| self.first + k as B)
-    }
-
-    fn blocks(&self) -> std::ops::Range<B> {
-        self.first..self.first + self.of.len() as B
-    }
-
-    /// Lets the edges of the copy that lead to `from` lead to `to`.
-    fn lead(&self, f: &mut Fun, from: B, to: B) {
-        for b in self.blocks() {
-            f.blocks[b as usize].term.edges_mut().filter(|e| e.to == from).for_each(|e| e.to = to);
-        }
-    }
-}
-
-fn rename(o: &mut Op, names: &Map<V, V>) {
-    if let Op::V(v) = o {
-        *v = names.get(v).copied().unwrap_or(*v);
     }
 }

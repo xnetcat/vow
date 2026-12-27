@@ -20,6 +20,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `nat.vow` | natural numbers with proofs by induction, next to runtime code on i64 |
 | `generic.vow` | polymorphic data and functions instantiated at closed types; `Unit` results |
 | `fib.vow` | procs, loops and proc call hoisting |
+| `faster.vow` | `compile fn`: a function that is easy to reason about, and a fast one that is proved equal and runs instead |
 | `search.vow` | insertion sort and binary search on an array, every index proved in bounds; loop invariants after `where`; a search result that carries `a[i] == key`, used to append `a[i]` to a string with no range check |
 | `gcd.vow` | a `decreases` function with its specification (`0 < g <= a, b`, and `g` divides both) in its result type, used by its caller to divide without a zero check |
 | `strings.vow` | FizzBuzz and a right-aligned table built with `Str`, every string freed |

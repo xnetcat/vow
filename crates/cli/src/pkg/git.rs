@@ -47,7 +47,8 @@ fn git(repo: &Path) -> Command {
         .args(["-c", "core.hooksPath=/dev/null", "-c", "fetch.fsckObjects=true", "-c", "fetch.recurseSubmodules=false"])
         .stdin(Stdio::null());
     if std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none() {
-        c.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
+        // `git` may end before `ssh`, which would then stay as long as a server that is no longer there says nothing.
+        c.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes -oServerAliveInterval=30 -oServerAliveCountMax=4");
     }
     c
 }

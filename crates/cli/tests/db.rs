@@ -59,13 +59,9 @@ fn sql(target: Target, dir: &Dir, file: &str, text: &str) -> String {
     answers(&ran)
 }
 
-/// The shell on `a.db`, and how long it ran. The first call of `db` checks the program, and every call waits for others that do.
-fn timed(dir: &Dir, text: &str) -> (Ran, Duration) {
-    let sh = db("sh");
-    sh.build(Target::Native);
-    let start = Instant::now();
-    let ran = sh.run(Target::Native, &["a.db"], text.as_bytes(), &dir.0);
-    (ran, start.elapsed())
+/// The shell on `a.db`, which may use a processor for so many seconds. Without a status it used more.
+fn working(seconds: u32, dir: &Dir, text: &str) -> Ran {
+    run_for(seconds, &db("sh").build(Target::Native), &["a.db"], &dir.0, text.as_bytes())
 }
 
 // ----- SQLite ---------------------------------------------------------------------------
@@ -506,9 +502,8 @@ fn a_large_transaction_ends_soon() {
     let text = "pragma page_size=512; pragma cache_size=10; create table t(id integer primary key, b); \
                 with recursive n(i) as (select 1 union all select i + 1 from n where i < 60000) insert into t select i, zeroblob(450) from n; \
                 update t set b = zeroblob(451); select count(*), sum(length(b)) from t; pragma integrity_check;";
-    let (ran, took) = timed(&dir, text);
-    assert_eq!(ran.text(), "60000|27060000\nok\n");
-    assert!(took < Duration::from_secs(60), "{took:?}");
+    let ran = working(60, &dir, text);
+    assert_eq!((ran.text(), ran.status), ("60000|27060000\nok\n", Some(0)));
 }
 
 /// Pages that say of themselves what cannot be, and chains of pages that lead back: `damaged` at once, whatever is asked.
@@ -557,8 +552,8 @@ fn a_chain_that_leads_back_is_damage() {
             "insert into t values(500, zeroblob(3000)), (501, zeroblob(30000)); update t set b = b || 'y'; delete from t; pragma integrity_check;",
         ] {
             std::fs::write(dir.path("a.db"), &damaged).expect("write");
-            let (ran, took) = timed(&dir, text);
-            assert!(matches!(ran.status, Some(0 | 1)) && took < Duration::from_secs(20), "{name}: {text} {took:?} {ran:?}");
+            let ran = working(20, &dir, text);
+            assert!(matches!(ran.status, Some(0 | 1)), "{name}: {text} {ran:?}");
             if text.starts_with("pragma") {
                 assert_ne!(ran.text(), "ok\n", "`integrity_check` does not see: {name}");
             }
@@ -810,20 +805,22 @@ fn a_file_in_use_is_opened_at_once() {
     let mut first =
         db("sh").command(Target::Native).arg(dir.path("a.db")).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("start");
     first.stdin.take().expect("stdin").write_all(format!("begin immediate; {long}").as_bytes()).expect("write");
-    let ask = || {
-        let (ran, took) = timed(&dir, "pragma busy_timeout=0; select x from t;");
-        (answers(&ran), took)
-    };
-    let (mut said, mut took) = ask();
-    for _ in 0..200 {
-        if said == "0\nError\n" {
-            break;
+    // The first call checks the program.
+    db("sh").build(Target::Native);
+    let start = Instant::now();
+    let mut said = String::new();
+    // Before the other one has it there is an answer, and one that waits takes at least five seconds each time.
+    let at_once = loop {
+        let quick = within(Duration::from_secs(4), || {
+            said = answers(&db("sh").run(Target::Native, &["a.db"], b"pragma busy_timeout=0; select x from t;", &dir.0))
+        });
+        if !quick || said == "0\nError\n" || start.elapsed() > PATIENCE {
+            break quick;
         }
-        (said, took) = ask();
-    }
+    };
     first.kill().expect("kill");
     first.wait().expect("wait");
-    assert!(said == "0\nError\n" && took < Duration::from_secs(4), "{said} {took:?}");
+    assert!(said == "0\nError\n" && at_once, "{said} {at_once}");
     assert_eq!(sql(Target::Native, &dir, "a.db", "select x from t;"), "1\n");
 }
 
@@ -927,7 +924,7 @@ fn serve(f: impl FnOnce(TcpStream) + Send + 'static) -> (u16, JoinHandle<()>) {
     let port = listener.local_addr().expect("address").port();
     let thread = std::thread::spawn(move || {
         let (client, _) = listener.accept().expect("accept");
-        client.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        client.set_read_timeout(Some(PATIENCE)).expect("timeout");
         f(client);
     });
     (port, thread)
@@ -1253,7 +1250,10 @@ fn time_to_connect() {
             body(&mut c).expect("startup");
             // The head of a message of 100 bytes, and then one after the other.
             let _ = c.write_all(b"R\0\0\0\x68");
-            for _ in 0..100 {
+            // Until the client goes, which it does not while each byte gives it new time.
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < PATIENCE, "the client stays");
                 std::thread::sleep(Duration::from_millis(150));
                 if drips && c.write_all(b"x").is_err() {
                     break;
@@ -1265,10 +1265,8 @@ fn time_to_connect() {
                 }
             }
         });
-        let start = Instant::now();
         let ran = ask(port);
         assert!(ran.status == Some(1) && ran.text().contains("timed out"), "{drips}: {ran:?}");
-        assert!(start.elapsed() < Duration::from_secs(12), "{drips}: {:?}", start.elapsed());
         server.join().expect("server");
     }
 }

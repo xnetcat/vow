@@ -1,0 +1,9 @@
+// expect: E3070
+// Two lemmas say what runs instead of `double`.
+fn double(n: i64) -> i64 { n +% n }
+fn double.by(n: i64) -> i64 { n *% 2 }
+fn double.other(n: i64) -> i64 { 2 *% n }
+compile fn double.by_is(n: i64) -> Eq(i64, double(n), double.by(n)) { auto }
+compile fn double.other_is(n: i64) -> Eq(i64, double(n), double.other(n)) { auto }
+
+proc main() -> i64 { double(3) }

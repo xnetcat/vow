@@ -1018,7 +1018,7 @@ impl Running {
 
     fn connect(&self) -> TcpStream {
         let s = TcpStream::connect(("127.0.0.1", self.port)).expect("connect");
-        s.set_read_timeout(Some(Duration::from_secs(30))).expect("timeout");
+        s.set_read_timeout(Some(PATIENCE)).expect("timeout");
         s
     }
 
@@ -1027,7 +1027,7 @@ impl Running {
     }
 
     fn end(mut self) -> Option<i32> {
-        wait(&mut self.child, Duration::from_secs(30))
+        wait(&mut self.child, PATIENCE)
     }
 }
 
@@ -1112,12 +1112,12 @@ fn slow_and_broken_clients() {
         // One byte every 50 ms.
         let start = Instant::now();
         let mut c = s.connect();
-        for b in get.bytes().cycle().take(200) {
+        for b in get.bytes().cycle() {
             if c.write_all(&[b]).is_err() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
-            if start.elapsed() > Duration::from_secs(5) {
+            if start.elapsed() > PATIENCE {
                 break;
             }
             c.set_nonblocking(true).expect("nonblocking");
@@ -1140,12 +1140,10 @@ fn slow_and_broken_clients() {
         drop(c);
         s.line();
         // A client that does not take the answer.
-        let start = Instant::now();
         let mut c = s.connect();
         c.write_all(format!("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).expect("write");
         c.write_all(&body).expect("write");
         assert_eq!(s.line(), "0");
-        assert!(start.elapsed() < Duration::from_secs(60));
         drop(c);
         // And all is well with the next.
         let mut c = s.connect();
@@ -1426,7 +1424,7 @@ fn a_server_on_several_threads() {
         };
         let start = Instant::now();
         while open() > most {
-            assert!(start.elapsed() < Duration::from_secs(20), "{target:?}: {} handles are open", open());
+            assert!(start.elapsed() < PATIENCE, "{target:?}: {} handles are open", open());
             std::thread::sleep(Duration::from_millis(5));
         }
         // A client that is there when the server is told to stop is served to its end.

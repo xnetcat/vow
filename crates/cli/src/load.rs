@@ -93,6 +93,11 @@ pub struct Loaded {
 }
 
 impl LoadedFile {
+    /// `""` for a file of a program that is no package.
+    pub fn package_name(&self) -> &str {
+        self.package.as_ref().map_or("", |p| &p.name)
+    }
+
     /// What `+`, `-` and `*` do in it when a result may not be an `i64`.
     pub fn overflow(&self) -> Overflow {
         match &self.package {
@@ -107,6 +112,12 @@ impl Loaded {
     /// Whether the program was loaded to show itself in a window ([`load_window`]).
     pub fn is_window(&self) -> bool {
         self.files.iter().any(|f| f.library && f.path == WINDOW_FILE)
+    }
+
+    /// Which package each file is of, for the rules about the whole program.
+    pub fn packages(&self) -> vow_lower::Packages {
+        let own = (self.first_file..).zip(&self.files).filter(|(_, f)| !f.library);
+        own.map(|(n, f)| (n, f.package_name().to_string())).collect()
     }
 
     pub fn file(&self, number: u32) -> Option<&LoadedFile> {
@@ -1031,15 +1042,19 @@ mod tests {
                 imported.insert(i.path.to_string());
             }
         }
-        for (file, _) in crate::STD_MODULES {
-            // It is checked with what it imports, so only a module that no other one imports needs a program of its own.
-            if imported.contains(&format!("{LIBRARY}{file}")) {
-                continue;
-            }
+        // A module is checked with what it imports, and sees nothing else, so one program has them all. Those of a page are in another one:
+        // `ui/keys.vow` and `keys.vow` have the same names.
+        let (page, other): (Vec<&str>, Vec<&str>) = crate::STD_MODULES
+            .iter()
+            .map(|(f, _)| *f)
+            .filter(|f| !imported.contains(&format!("{LIBRARY}{f}")))
+            .partition(|f| f.starts_with("ui/") || *f == "ui.vow");
+        for files in [page, other] {
             let d = Dir::new("names");
-            let root = d.write("main.vow", &format!("import \"std/{file}\";\nproc main() -> i64 {{ 0 }}\n"));
+            let imports: String = files.iter().map(|f| format!("import \"std/{f}\";\n")).collect();
+            let root = d.write("main.vow", &format!("{imports}proc main() -> i64 {{ 0 }}\n"));
             let c = crate::check_loaded(crate::new_checker(true, true), &load(&root, None, crate::FIRST_USER_FILE).expect("loads"));
-            assert!(c.ok(), "{file}: {:?}", c.diags);
+            assert!(c.ok(), "{files:?}: {:?}", c.diags);
         }
         for (file, names) in declared() {
             let own = own_prefixes(file);

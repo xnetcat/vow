@@ -1,4 +1,4 @@
 package vjq
-version 0.1.0
+version 0.2.2
 allow read-files environment arguments clock threads input output
 dep posix path "../posix"

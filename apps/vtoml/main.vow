@@ -533,7 +533,7 @@ proc main() -> i64 {
       let r = if 0 < posix.given(options, "h") {
         vtoml.print(vtoml.usage())
       } else if 0 < posix.given(options, "V") {
-        vtoml.print("vtoml 0.1.0\n")
+        vtoml.print("vtoml 0.2.2\n")
       } else {
         vtoml.start(options, names)
       };
