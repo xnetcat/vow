@@ -501,7 +501,7 @@ proc sqlite.kind_text(ref kind: Str) -> Str {
 
 // The rows of `pragma table_info`.
 proc sqlite.table_cells(ref x: sqlite.Rel) -> vec.Vec(sql.Value) {
-  let parsed(p, t) = sqlite.parse(x.text);
+  let parsed(p, t) = sqlite.parse(x.text, true);
   sqlite.free_parser(p);
   let out = match t {
     create_table(name, table, maybe, words, select) => {
@@ -970,7 +970,7 @@ proc sqlite.answer_query(
   let asked = if 0 <= i {
     vec.new(sqlite.Asking)
   } else {
-    let parsed(p, x) = sqlite.parse(words);
+    let parsed(p, x) = sqlite.parse(words, true);
     vec.push(vec.new(sqlite.Asking), sqlite.Asking.asking(sqlite.without_zero(p, words), x))
   };
   let bad = vec.fold(asked, -1, fn(n, ref a) => if sqlite.good(a.p) { n } else { a.p.at });
@@ -1031,7 +1031,7 @@ proc sqlite.answer_query(
       let asked = if 0 < vec.len(asked) {
         asked
       } else {
-        let parsed(p, x) = sqlite.parse(words);
+        let parsed(p, x) = sqlite.parse(words, true);
         vec.push(asked, sqlite.Asking.asking(p, x))
       };
       if 0 < vec.len(asked) {
