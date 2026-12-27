@@ -566,6 +566,7 @@ There is no `\b` for the words of all languages: under `(?u)` it is an error, an
 
 A program has at most 20,000 instructions, and `{n}` writes what it repeats `n` times; `compile` says `bad` for more. `\w` of all languages takes
 more than 2,200 of them: `(?u)\w{8}` fits and `(?u)\w{9}` does not. For `(?u)\d` the most is 113, for `(?u)\s` 1249, for `\w` of ASCII 9998.
+`compile_some` writes an expression that can match nothing twice, so half as much fits.
 
 A text is read once, forwards. Some expressions are faster than that, because vectors find where to read
 ([numbers](VECTORS.md#what-it-brings)): those with a word that every match has, also in the middle and with `(?i)`; with a few

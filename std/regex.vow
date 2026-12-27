@@ -4198,9 +4198,16 @@ fn regex.compile_flags(ref p: Str, flags: i64, some: Bool) -> regex.Compiled {
         let taken(frames, f) = vec.pop(frames);
         let empty = f.empty || regex.so_far(s);
         match regex.close(regex.Build.build(code, ranges, frames, names, groups), f, i, s) {
-          step(b, _, _) => regex.Compiled.ok(
-            regex.finished(regex.emit(b, regex.Inst.done), empty, some)
-          ),
+          step(b, _, _) => {
+            let b = regex.emit(b, regex.Inst.done);
+            // Without its empty matches the program is there twice.
+            if some && empty && regex.most() < 2 * regex.size(b) {
+              let _ = regex.free_build(b);
+              regex.Compiled.bad(Str.len(p), "the expression is too large")
+            } else {
+              regex.Compiled.ok(regex.finished(b, empty, some))
+            }
+          },
           bad(b, at, why) => {
             let _ = regex.free_build(b);
             regex.Compiled.bad(at, why)

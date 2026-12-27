@@ -1314,6 +1314,27 @@ proc test.no_empty_match() -> Bool {
   && is(some_of("(a*)*", "baab"), "1 3|1 3 ") && is(some_of("(|a)+", "aa"), "0 2|1 2 ")
 }
 
+// What can be nothing is there twice, and both together have to fit.
+proc fits(ref p: Str, some: Bool) -> Bool {
+  let r = if some { regex.compile_some(p, false, false) } else { regex.compile(p) };
+  match r {
+    bad(at, why) => {
+      let ok = at == Str.len(p) && Str.eq(why, "the expression is too large");
+      Str.drop(why);
+      if !ok { print_line("another fault than the size") }
+      false
+    },
+    ok(r) => {
+      regex.free(r);
+      true
+    },
+  }
+}
+proc test.no_empty_match_of_what_is_large() -> Bool {
+  fits("a{0,6000}", false) && !fits("a{0,6000}", true) && fits("a{0,4900}", true)
+    && !fits("a{0,5100}", true) && fits("a{1,6000}", true)
+}
+
 // The same where vectors, the ends of lines and the table for groups do the work, at each distance around the sizes of vectors.
 proc test.no_empty_match_anywhere() -> Bool {
   loop (k: i64 = 0) -> Bool {

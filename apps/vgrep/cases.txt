@@ -3867,6 +3867,14 @@ in	\xc3\x89\n\xc3\xa9\n
 out	1:\xc3\x89
 status	0
 
+run	-S	\xc3\x89
+in	\xc3\xa9\n
+status	1
+
+run	-S	\\x{C9}
+in	\xc3\xa9\n
+status	1
+
 run	-i	-c	-f	text/foreign
 in	\xc3\x89 1\nw07\n\xc3\xa9 2\nW19\n
 out	4

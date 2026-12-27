@@ -9,6 +9,7 @@
 - `(?u)` in an expression makes `\d`, `\w`, `\s` and `(?i)` those of all languages. `\b` is an error there, which says how to write that of ASCII.
   What an expression without `(?u)` means has not changed.
 - With `lines`, as in `regex.compile_with(p, fold, true)`, `\A` and `\z` are the ends of the line. They were those of the text.
+- `regex.compile_some` refuses an expression whose program is too large with its second copy: `a{0,6000}` made 24,000 instructions, and the most is 20,000.
 - `std/unicode.vow` took U+40000 to U+40FFF for the characters from U+E0000 on: U+40100 was a mark and part of a word.
 - `unicode.lower` writes `ς` behind the letters in squares and circles from U+1F130 to U+1F189, too: `🅰Σ` is `🅰ς`.
 - `regex.compile_folded(p, fold, lines)` compiles for a search in which `fold` and `(?i)` are for the letters of all languages.
