@@ -77,6 +77,9 @@ mod check;
 mod crypt;
 mod elf;
 mod elfdyn;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod faults;
 mod float;
 mod foreign;
 mod freq;
@@ -109,6 +112,7 @@ mod strength;
 pub mod symbols;
 mod thin;
 mod threads;
+mod told;
 mod unroll;
 mod vector;
 mod wasm;
@@ -155,6 +159,9 @@ pub enum ErrorKind {
     /// The interpreter ran out of fuel, nested too deep, accessed memory out of bounds,
     /// or was asked for something the program does not offer.
     Runtime,
+    /// The validator (`vow-validate`) found that the machine code does not do what the program says: a mistake of
+    /// this backend, or of the validator.
+    Miscompiled,
 }
 
 impl BackendError {
@@ -269,6 +276,10 @@ impl Target {
     }
 }
 
+/// What `vow-validate` has compared in a program.
+pub type Counts = std::sync::Mutex<Compared>;
+pub use vow_validate::Report as Compared;
+
 /// Options for the emitters.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -305,6 +316,11 @@ pub struct Options {
     /// (`wasmpar.rs`), so nobody gets one who did not ask for it. (A program with `Spawn` or an
     /// operation that synchronises needs such a host in any case.)
     pub threads: bool,
+    /// Has `vow-validate` compare the finished machine code with the graph of each function, in optimised x86-64 code
+    /// and in all ARM64 code. A difference is an error ([`ErrorKind::Miscompiled`]).
+    pub validate: bool,
+    /// Where to put what it has compared.
+    pub counts: Option<&'static Counts>,
     /// How many calls of each function may be active at the same time on one stack, at most, by `FuncId`: as far as
     /// the producer knows it. 0, or no entry: it does not know. Only functions that call each other in a circle
     /// need one ([`stack`]). A number that is too small is no danger: the program may end as one does that
@@ -348,6 +364,8 @@ impl Default for Options {
             most_memory: None,
             deletes_itself: false,
             threads: false,
+            validate: true,
+            counts: None,
             nested: Vec::new(),
             stoppable: false,
             small: false,
@@ -529,6 +547,8 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         most_memory: options.most_memory,
         deletes_itself: options.deletes_itself,
         library: options.library.is_some(),
+        validate: options.validate,
+        counts: options.counts,
         memory: None,
     };
     let arm = |origin: Vec<u32>, emit: &dyn Fn(&Nested) -> Result<Native, BackendError>| match os {
@@ -722,5 +742,12 @@ mod tests {
         let plain = Options { optimize: false, ..options.clone() };
         assert!(emit_wasm(&large, &options).unwrap() == emit_wasm(&large, &plain).unwrap());
         assert!(emit_elf_x86_64(&large, &options).unwrap() == emit_elf_x86_64(&large, &plain).unwrap());
+        // `vow build --counts` says whether the machine code was compared, and the plain emitter's is not.
+        static COUNTS: Counts = Counts::new(Compared::NOTHING);
+        let counting = Options { counts: Some(&COUNTS), ..options.clone() };
+        emit_elf_x86_64(&large, &counting).unwrap();
+        assert_eq!(COUNTS.lock().unwrap().functions, 0);
+        emit_elf_x86_64(&small, &counting).unwrap();
+        assert_eq!(COUNTS.lock().unwrap().functions, 1);
     }
 }
