@@ -45,3 +45,38 @@ proc test.in_parts() -> Bool {
   Str.drop(s);
   good
 }
+
+fn mixed(i: i64, x: i64, r: Str) -> Str decreases i {
+  if 0 < i {
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
+    mixed(i - 1, x, text.push_byte(r, i64.shr_u(x, 40)))
+  } else {
+    r
+  }
+}
+
+// From 1024 bytes on CRC-64 has tables; pieces of 100 bytes go without them.
+proc test.crc64_with_tables() -> Bool {
+  let s = mixed(5000, 1, "");
+  let good = loop (n: i64 = 1010, at: i64 = 0) -> Bool {
+    if n <= 5000 {
+      let sum = loop (i: i64 = at, sum: i64 = 0) -> i64 {
+        if i < n {
+          let to = if i + 100 < n { i + 100 } else { n };
+          continue(to, checksum.crc64_more(sum, s, i, to))
+        } else {
+          break(sum)
+        }
+      };
+      if sum == checksum.crc64_more(0, s, at, n) {
+        continue(if n < 1050 { n + 1 } else { n + 397 }, i64.and(n, 7))
+      } else {
+        break(false)
+      }
+    } else {
+      break(true)
+    }
+  };
+  Str.drop(s);
+  good
+}

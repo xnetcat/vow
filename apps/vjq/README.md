@@ -25,7 +25,7 @@ $ vjq -r '.rows[] | [.id, .name, .price] | @csv' orders.json
 The options are those of jq: `-n -s -R -r -j --raw-output0 -a -c --tab --indent -S -C -M --unbuffered -f -e --arg --argjson --slurpfile --rawfile --args --jsonargs`.
 On a screen it prints in the colours of jq, unless `NO_COLOR` is set.
 
-Results, most messages of errors and the exit status are those of jq (package 1.7.1-3ubuntu0.24.04.4): 880 command lines are compared byte for byte. A number that
+Results, most messages of errors and the exit status are those of jq (package 1.7.1-3ubuntu0.24.04.4): 900 command lines are compared byte for byte. A number that
 is only passed on or compared keeps all its digits. A filter that is wrong stops vjq before anything is read, with the status 3 and the
 place: ``vjq: error in the filter at byte 4: `foo/0` is not in vjq``.
 
@@ -34,6 +34,9 @@ place: ``vjq: error in the filter at byte 4: `foo/0` is not in vjq``.
 - Not there: `import` and `include`, `localtime` and `strflocaltime`, `gamma` and the Bessel functions, `fma`, `asinh acosh atanh expm1 log1p`, SQL-like functions, `--stream`
   and `--seq`. `?//` cannot stand in `reduce` and `foreach`.
 - Expressions are those of [`std/regex.vow`](../../docs/LIBRARY.md#stdregexvow): no `(?=..)`, no `\1`, and `\w`, `\d` and the flag `i` are for ASCII. A search takes linear time.
+  The flag `l` is refused. `$` is the end of the text and nothing else; in jq also the place before a line feed there, and `\Z` is not there.
+- A repeat of what can match nothing: for `"ab"`, `(a*)*b` has `a` in its group, and in jq the empty text behind it. With the flag `n`, `(|a)+` matches `aa` in `"aab"` as one, and in jq as two.
+- A group that took no part in a match is `null`. In jq 1.7 it is `""` when the whole match is empty.
 - `1 | repeat(. * 2)` gives 1, 2, 4, 8, .. as the manual has it; the package of Ubuntu gives 2, 2, 2, ..
 - A text has to be JSON as RFC 8259 has it. jq also takes `nan`, `01`, `.5`, `5.` and `+1`. What is wrong with a text is said in other words, with the line and the column.
 - `index`, `rindex` and `indices` of a text count characters, as jq 1.8 does; jq 1.7 counts bytes.

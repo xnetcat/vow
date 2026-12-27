@@ -65,7 +65,7 @@ fn vreplace_changes_files() {
     std::fs::set_permissions(files.join("d/sub"), PermissionsExt::from_mode(0o555)).expect("rights");
     if std::fs::write(files.join("d/sub/new"), "").is_err() {
         let (_, err, status) = say(&["-I", "2 2", "x", "d"]);
-        assert_eq!((err.as_str(), status), ("vreplace: d/sub/n\nl: Permission denied\n", Some(1)));
+        assert_eq!((err.as_str(), status), ("vreplace: d/sub/n?l: Permission denied\n", Some(1)));
         assert_eq!(read("d/sub/n\nl"), "2 2");
     }
     std::fs::set_permissions(files.join("d/sub"), PermissionsExt::from_mode(0o755)).expect("rights");

@@ -234,7 +234,7 @@ proc vawk.told_of(m: vawk.Machine, a: i64) -> vawk.Machine {
     if n < 0 || 100000000 < n {
       m with { cold = vawk.failed(m.cold, "NF is set to a number that cannot be") }
     } else {
-      m with { line = vawk.with_count(m.line, n) }
+      m with { line = vawk.with_count(m.line, n, false) }
     }
   } else if a == 3 {
     vawk.with_separator(m)
@@ -676,6 +676,38 @@ fn vawk.draw(rng: random.Rng) -> vawk.Drawn {
   vawk.Drawn.drawn(f64.from_i64(i64.shr_u(x, 11)) *. 1.1102230246251565e-16, rng)
 }
 
+type vawk.Bits { bits(n: i64, good: Bool) }
+
+// `and`, `or`, `xor`, `lshift` and `rshift` with the `count` values on the stack.
+proc vawk.on_bits(m: vawk.Machine, own: i64, count: i64) -> vawk.Machine {
+  let first = vec.len(m.cells) - count;
+  let r = loop (i: i64 = 0, n: i64 = 0, good: Bool = true) -> vawk.Bits {
+    if count <= i {
+      break(vawk.Bits.bits(n, good))
+    } else {
+      let x = vawk.number_at(m.cells, m.line, first + i);
+      let b = vawk.bits_of(x);
+      let n = if i == 0 {
+        b
+      } else {
+        match own {
+          24 => i64.and(n, b),
+          25 => i64.or(n, b),
+          26 => i64.xor(n, b),
+          27 => i64.shl(n, i64.and(b, 63)),
+          _ => i64.shr_u(n, i64.and(b, 63)),
+        }
+      };
+      continue(i + 1, n, good && !(x <. 0.0))
+    }
+  };
+  if r.good {
+    m with { cells = vawk.push_number_on(vawk.down(m.cells, count), vawk.of_bits(r.n)) }
+  } else {
+    vawk.fail(m, "a function for bits takes no number below 0")
+  }
+}
+
 // The other functions of the language: they change the machine.
 proc vawk.other(m: vawk.Machine, own: i64, count: i64) -> vawk.Machine {
   match own {
@@ -711,7 +743,20 @@ proc vawk.other(m: vawk.Machine, own: i64, count: i64) -> vawk.Machine {
       cold = vawk.flush_all(m.cold),
     },
     23 => vawk.general(m, count),
-    _ => m,
+    29 => {
+      let x = vawk.number_at(m.cells, m.line, vec.len(m.cells) - 1);
+      if x <. 0.0 {
+        vawk.fail(m, "a function for bits takes no number below 0")
+      } else {
+        let n = i64.xor(vawk.bits_of(x), -1);
+        m with { cells = vawk.push_number_on(vawk.down(m.cells, 1), vawk.of_bits(n)) }
+      }
+    },
+    30 => {
+      let x = vawk.any_base(m.cells, m.line, vec.len(m.cells) - 1);
+      m with { cells = vawk.push_number_on(vawk.down(m.cells, 1), x) }
+    },
+    _ => if own in 24..29 { vawk.on_bits(m, own, count) } else { m },
   }
 }
 
@@ -894,12 +939,10 @@ proc vawk.sub_place(
       input(s) => s,
       _ => "",
     };
-    vawk.Returned.returned(
-      vawk.set_line(
-        vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold), s
-      ),
-      next
-    )
+    let m = vawk.set_line(
+      vawk.Machine.machine(cells, fp, frames, arrays, walks, line, by, src, rs, out, key, cold), s
+    );
+    vawk.Returned.returned(m with { line = m.line with { whole = 2 } }, next)
   }
 }
 
@@ -960,7 +1003,7 @@ proc vawk.slow(m: vawk.Machine, ref p: vawk.Program, x: vawk.Op, next: i64) -> v
         let m = vawk.split_all(m);
         let n = m.line.n;
         vawk.Returned.returned(
-          if n < k { m with { line = vawk.with_count(m.line, k) } } else { m }, next
+          if n < k { m with { line = vawk.with_count(m.line, k, true) } } else { m }, next
         )
       }
     },
@@ -1091,7 +1134,7 @@ proc vawk.slow(m: vawk.Machine, ref p: vawk.Program, x: vawk.Op, next: i64) -> v
     105 => {
       let step(m, key, some) = vawk.next_key(m);
       if some {
-        vawk.Returned.returned(m with { cells = vec.push(m.cells, vawk.Value.input(key)) }, next)
+        vawk.Returned.returned(m with { cells = vec.push(m.cells, vawk.Value.str(key)) }, next)
       } else {
         Str.drop(key);
         vawk.Returned.returned(m, x.b)

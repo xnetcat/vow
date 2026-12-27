@@ -3032,3 +3032,195 @@ run	{ print gsub(/|+a/, "<&>"), $0 }
 in	+a*a?a{2}{1}aa^+$*\n
 out	17 <+a>*<>a<>?<>a<>{<>2<>}<>{<>1<>}<>a<>a<>^<>+<>$<>*<>
 status	0
+
+# Reading a field makes none, and what matches nothing changes no line.
+run	{gsub(/z/,"y",$3); print; print NF}
+in	a   b\n
+out	a   b
+out	3
+status	0
+run	{sub(/z/,"y",$5); print; print NF}
+in	a   b\n
+out	a   b
+out	5
+status	0
+run	{gsub(/z/,"y"); print; print NF}
+in	a   b\n
+out	a   b
+out	2
+status	0
+run	{sub(/^/,"y",$4); print; print NF}
+in	a   b\n
+out	a b  y
+out	4
+status	0
+run	{n = sub(/z/,"y",$2); print n; print}
+in	a   b\n
+out	0
+out	a   b
+status	0
+run	{sub(/z/,"y",x); print length(x), x == 0; print}
+in	a   b\n
+out	0 1
+out	a   b
+status	0
+run	{x = 0.1; CONVFMT = "%d"; gsub(/z/,"y",x); print x}
+in	a   b\n
+out	0.1
+status	0
+run	{i = 1; gsub(/z/,"y",$(i++)); print i; print}
+in	a   b\n
+out	2
+out	a   b
+status	0
+run	{x = $4 $5 length($6) ($7 in a); print; print NF}
+in	a   b\n
+out	a   b
+out	2
+status	0
+run	{split($5, a); match($6, /x/); print toupper($7); print; print NF}
+in	a   b\n
+out	
+out	a   b
+out	2
+status	0
+run	{getline $5 < "/dev/null"; print NF; print}
+in	a   b\n
+out	5
+out	a   b
+status	0
+run	{getline $5 < "nums"; print NF; print}
+in	a   b\n
+out	5
+out	a b   1.5
+status	0
+run	{r = getline $4 < "none"; print r, NF; print}
+in	a   b\n
+out	-1 4
+out	a   b
+status	0
+run	function f(v) {gsub(/z/,"y",v); return v} {print f($2) f($5); print; print NF}
+in	a   b\n
+out	b
+out	a   b
+out	2
+status	0
+run	{$3; $5 == ""; print; print NF}
+in	a   b\n
+out	a   b
+out	2
+status	0
+run	BEGIN {x["010"]; x[8]; for (k in x) if (k == 10) n++; else m++; print n + 0, m}
+out	0 2
+status	0
+
+# Functions for bits, and numbers in other bases.
+run	BEGIN {print and(12, 10), or(12, 10), xor(12, 10), lshift(1, 4), rshift(256, 4), compl(0), and(7, 3, 1), or(1, 2, 4, 8), xor(1, 3, 7)}
+out	8 14 6 16 16 9007199254740991 1 15 5
+status	0
+run	BEGIN {print and(1.9, 3.9), and("0x1f", 3), and("7x", 3), or(1.7, 0), rshift(7.9, 1.9)}
+out	1 0 3 1 3
+status	0
+run	BEGIN {print lshift(1, 64), lshift(1, 63), rshift(1, 64), lshift(3, 62), compl(1), compl(2^53), or(2^53, 1), or(2^63, 1)}
+out	1 9223372036854775808 1 13835058055282163712 18014398509481982 9007199254740991 1 1
+status	0
+run	BEGIN {print strtonum("0x1F"), strtonum("017"), strtonum("019"), strtonum("0xg"), strtonum(" 0x10"), strtonum("-0x10"), strtonum("1e3x"), strtonum(""), strtonum(017), strtonum("0x1.8"), strtonum("0777777777777777777777777")}
+out	31 15 19 0 0 0 1000 0 15 1 4722366482869645213696
+status	0
+run	{print strtonum($1), strtonum($2), strtonum($9)}
+in	0x11 011\n
+out	17 11 0
+status	0
+run	BEGIN {print and(-1, 2)}
+status	2
+run	BEGIN {print lshift(1)}
+status	1
+
+run	{ print gensub(/a*/, "<&>", 1) }
+in	aab;b\n
+out	<aa>b;b
+status	0
+run	{ print gensub(/a*/, "<&>", 2) }
+in	aab;b\n
+out	aa<>b;b
+status	0
+run	{ print gensub(/a*/, "<&>", 3) }
+in	aab;b\n
+out	aab<>;b
+status	0
+run	{ print gensub(/a*/, "<&>", 4) }
+in	aab;b\n
+out	aab;<>b
+status	0
+run	{ print gensub(/a*/, "<&>", 5) }
+in	aab;b\n
+out	aab;b<>
+status	0
+run	BEGIN { print gensub(/b*/, "-", 3, "abc") }
+out	ab-c
+status	0
+run	BEGIN { while ((getline a[NR]) > 0) ; for (k = 0; k < 5; k++) if (k in a) print k, a[k] }
+in	x\ny\nz\n
+out	0 x
+out	1 y
+out	2 z
+out	3 
+status	0
+run	{ getline $NR; print; print NF }
+in	3\nq\n
+out	q
+out	1
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } { getline a[NR]; print d(), NR, $0 }
+in	3\nq\n5\n2 7\n
+out	[1]=q; 2 3
+out	[1]=q;[3]=2 7; 4 5
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } { getline a[FNR + 1]; getline a[FNR]; print d() }
+in	3\nq\n5\n2 7\n
+out	[2]=5;
+out	[2]=5;[4]=;[5]=;
+status	0
+run	{ getline a[NR, 1]; print a[1, 1], NR }
+in	x\ny\n
+out	y 2
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } { getline a[$1]; print d(), $0 }
+in	3\nq\n5\n2 7\n
+out	[3]=q; 3
+out	[3]=q;[5]=2 7; 5
+status	0
+run	{ getline $NF; print; print NF }
+in	x y\n1 z\nz w v\n
+out	x 1 z
+out	2
+out	z w v
+out	3
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } function g(k) { getline a[k]; k = 3; return k } { g(NR); print d() }
+in	3\nq\n5\n2 7\n
+out	[1]=q;
+out	[1]=q;[3]=2 7;
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } { a[NR] = getline; print d(), NR }
+in	3\nq\n5\n2 7\n
+out	[2]=1; 2
+out	[2]=1;[4]=1; 4
+status	0
+run	{ $NR = (getline x); print; print NF }
+in	3\nq\n5\n2 7\n
+out	3 1
+out	2
+out	5   1
+out	4
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } BEGIN { i = 1; a[i] = i++; print d(), i }
+out	[2]=1; 2
+status	0
+run	BEGIN { $0 = "a b c d"; i = 1; $i = i++; print; print i }
+out	a 1 c d
+out	2
+status	0
+run	function d(  k, s) { for (k = 0; k < 9; k++) if (k in a) s = s "[" k "]=" a[k] ";"; return s } BEGIN { i = 1; a[1] = a[2] = "zz"; sub(/z/, i++, a[i]); print d(), i }
+out	[1]=zz;[2]=1z; 2
+status	0

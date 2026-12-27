@@ -308,11 +308,54 @@ fn checksum.crc64_bytes(ref s: Str, i: i64, end: i64, crc: i64) -> i64
   }
 }
 
+// What a byte adds when 0 to 7 zero bytes follow it: 8 tables of 256 words, one behind the other.
+fn checksum.table64(t: Array(i64, 2048), i: i64) -> Array(i64, 2048)
+  where 0 <= i decreases 2048 - i {
+  if i < 256 {
+    let crc = i64.xor(i64.shr_u(i, 4), checksum.nibble64(i));
+    let crc = i64.xor(i64.shr_u(crc, 4), checksum.nibble64(crc));
+    checksum.table64(Array.set(t, i, crc), i + 1)
+  } else if i < 2048 {
+    let x = t[i - 256];
+    let crc = i64.xor(i64.shr_u(x, 8), t[i64.and(x, 255)]);
+    checksum.table64(Array.set(t, i, crc), i + 1)
+  } else {
+    t
+  }
+}
+
+fn checksum.crc64_words(ref s: Str, i: i64, end: i64, ref t: Array(i64, 2048), crc: i64) -> i64
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i <= end - 8 {
+    let x = i64.xor(crc, text.word(s, i));
+    let a = i64.xor(t[1792 + i64.and(x, 255)], t[1536 + i64.and(i64.shr_u(x, 8), 255)]);
+    let b = i64.xor(
+      t[1280 + i64.and(i64.shr_u(x, 16), 255)], t[1024 + i64.and(i64.shr_u(x, 24), 255)]
+    );
+    let c = i64.xor(
+      t[768 + i64.and(i64.shr_u(x, 32), 255)], t[512 + i64.and(i64.shr_u(x, 40), 255)]
+    );
+    let d = i64.xor(t[256 + i64.and(i64.shr_u(x, 48), 255)], t[i64.and(i64.shr_u(x, 56), 255)]);
+    checksum.crc64_words(s, i + 8, end, t, i64.xor(i64.xor(a, b), i64.xor(c, d)))
+  } else {
+    checksum.crc64_bytes(s, i, end, crc)
+  }
+}
+
 // The CRC-64 of xz files (that of ECMA-182, the lowest bit first) of what has the sum `sum` and then `s[from .. to]`; all 64 bits, as
 // an `i64`. A range that is not in `s` adds nothing.
 fn checksum.crc64_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
-  if 0 <= from && to <= Str.len(s) {
-    i64.xor(checksum.crc64_bytes(s, from, to, i64.xor(sum, -1)), -1)
+  if 0 <= from && from <= to && to <= Str.len(s) {
+    // The tables cost as much as about 600 bytes without them.
+    let crc = if to - from < 1024 {
+      checksum.crc64_bytes(s, from, to, i64.xor(sum, -1))
+    } else {
+      let t = checksum.table64(Array.new(2048, 0), 0);
+      let crc = checksum.crc64_words(s, from, to, t, i64.xor(sum, -1));
+      let _ = Array.drop(t);
+      crc
+    };
+    i64.xor(crc, -1)
   } else {
     sum
   }

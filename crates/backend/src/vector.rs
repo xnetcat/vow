@@ -38,7 +38,7 @@ mod words;
 pub(crate) mod x86;
 
 use crate::middle::Module;
-use crate::mir::{BinOp, Block, Cc, Cfg, Class, Cond, ConvOp, Edge, Elem, Fun, Inst, Map, Op, Term, B, NONE, V};
+use crate::mir::{BinOp, Block, Cc, Cfg, Class, Cond, ConvOp, Edge, Fun, Inst, Map, Op, Term, B, NONE, V};
 use crate::mopt::disp_ok;
 use crate::range::{self, Range, ALL};
 use crate::Vectors;
@@ -476,7 +476,8 @@ fn hopeless(f: &Fun, blocks: &[B]) -> bool {
         if wide {
             return true;
         }
-        if !i.pure() && i.access().is_none_or(|(_, elem)| elem == Elem::Shared) {
+        // Also a word that threads share.
+        if !i.pure() && i.access().is_none() {
             return true;
         }
     }

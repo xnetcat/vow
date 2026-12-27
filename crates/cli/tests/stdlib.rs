@@ -64,7 +64,13 @@ macro_rules! modules {
     };
 }
 
-modules! { deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort map api soa cells vt tui arena }
+modules! { cookie deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort sorted map api soa cells vt tui arena }
+
+/// The hashes of `std/crypto`, for every length around the end of a block.
+#[test]
+fn sha() {
+    passes("sha");
+}
 
 /// The numbers of a fixed width.
 #[test]
@@ -76,12 +82,24 @@ fn widths() {
     passes("widths_ends");
 }
 
+/// The transform behind long products, which `tests/std/bigint.vow` tests.
+#[test]
+fn ntt() {
+    adds_nothing_to_trust("ntt");
+}
+
 /// What `auto` knows of `vec.Vec`, whose laws are part of what is trusted.
 #[test]
 fn vec() {
     passes("vec");
     passes("parts");
     passes("ip");
+}
+
+/// Searches of several modules that may not go on beyond their part of a text.
+#[test]
+fn searches() {
+    passes("searches");
 }
 
 /// The keys and the colours of a terminal. The rest of `std/term.vow` needs one: `tests/term.rs`.
@@ -119,7 +137,7 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif streams_like_one_call pieces }
 
 /// Uses of the library that its types are there to refuse: each file in `tests/std/rejected` fails with the code in its first line only.
 #[test]
@@ -160,7 +178,7 @@ macro_rules! pythons {
     )*};
 }
 
-pythons! { zone_like_python zone dates_like_python dates cron_like_python cron yaml_like_python yaml msgpack_like_python msgpack cbor_like_python cbor protobuf_like_python protobuf xml_like_python xml jwt_like_python jwt rational_like_python rational matrix_like_python matrix stats_like_python stats fft_like_python fft graph_like_python graph lru_like_python lru trie_like_python trie bloom_like_python bloom fuzzy_like_python fuzzy rrule_like_python rrule grammar_like_python grammar jsonrpc_like_python jsonrpc }
+pythons! { zone_like_python zone dates_like_python dates cron_like_python cron yaml_like_python yaml msgpack_like_python msgpack cbor_like_python cbor protobuf_like_python protobuf xml_like_python xml jwt_like_python jwt rational_like_python rational matrix_like_python matrix stats_like_python stats fft_like_python fft graph_like_python graph lru_like_python lru trie_like_python trie bloom_like_python bloom fuzzy_like_python fuzzy rrule_like_python rrule grammar_like_python grammar jsonrpc_like_python jsonrpc damaged_like_python damaged }
 
 /// Every function of these modules that docs/LIBRARY.md and docs/DATA.md name is declared, in the module or among its laws.
 #[test]
@@ -176,7 +194,7 @@ fn the_library_text_names_what_is_there() {
         let mut source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
         source += &std::fs::read_to_string(root().join(format!("std/laws/{module}.vow"))).unwrap_or_default();
         let item = item.split('.').next().unwrap_or(item);
-        let declared = ["fn", "proc", "type", "service", "const"].iter().any(|k| {
+        let declared = ["fn", "proc", "type", "service", "const", "interface"].iter().any(|k| {
             source.lines().any(|l| {
                 l.strip_prefix(&format!("{k} {module}.{item}"))
                     .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))

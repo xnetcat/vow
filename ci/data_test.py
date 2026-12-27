@@ -2560,6 +2560,13 @@ def rrule(rnd):
         same("read", s, "", lambda answer: answer in ("ok", "wrong"))
 
 
+# ----- Damaged and long inputs, for all readers -----
+
+def damaged(rnd):
+    from damaged_test import run
+    run(rnd, same, sys.argv[2], [x.encode() for x in PROTO.values()], fault("the files of time zones"))
+
+
 def main():
     if sys.argv[1:] == ["--peers"]:
         faults = [why for peer in PEERS if (why := fault(peer))]

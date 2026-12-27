@@ -72,6 +72,12 @@ fn changed_bytes() {
     talk("attacks", 1, 29, 1);
 }
 
+/// A server of its own that has the right keys and says something wrong with them.
+#[test]
+fn servers_that_lie() {
+    talk("lies", 1, 1, 1);
+}
+
 #[test]
 fn sessions_that_go_on() {
     talk("sessions", 1, 1, 1);

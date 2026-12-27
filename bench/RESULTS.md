@@ -812,6 +812,84 @@ Twenty times one document of 2.2 to 2.6 MB, against `serde_json` 1 with its `Val
 CSV ten times takes 670 (730 before), and 3407 with the module `csv` of Python, which is written in C.
 `maps` was level with C before and is as it was. [`docs/VECTORS.md`](../docs/VECTORS.md#what-it-brings) has the regular expressions.
 
+## Containers, sorting and numbers, 26 December 2026
+
+The library before and after, by the same compiler, on x86-64 with AVX2 and a load of up to 57 from other work. Millions of instructions and of cycles, the least of 2 to 5
+interleaved runs. All programs of a row print the same.
+
+| | before | now | Rust | now / Rust, cycles |
+|---|---:|---:|---:|---:|
+| `heap` | 3362 / 10880 | 3391 / 6395 | 2064 / 9079 | 0.70 |
+| `ordmap` | 2422 / 9806 | 2490 / 7684 | 1717 / 7526 | 1.02 |
+| 5,000,000 numbers sorted, `sort.vec`, then `sorted.vec` | 3996 / 1686 | 2093 / 594 | 3399 / 1299 | 0.46 |
+| `bigint`, 300,000 bits multiplied | 539 / 165 | 282 / 81 | 393 / 145 | 0.56 |
+| 2,000,000 quotients of 128 by 64 bits | 3884 / 1333 | 443 / 270 | | |
+
+Rust has `BinaryHeap`, `BTreeMap`, `sort_unstable` and the crate `num-bigint`. The cycles of `heap` and `ordmap` are waiting for memory and change by up to a fifth
+between sets of runs. A heap of 300,000 strings takes 1392 million cycles, 2451 before.
+
+A number with a million decimal digits, in millions of instructions:
+
+| | before | now |
+|---|---:|---:|
+| as a power | 821 | 243 |
+| printed | 4368 | 1487 |
+| read | 6934 | 2634 |
+| divided | 2528 | 1195 |
+
+`json.parse` of a number with 20 digits takes 2,200 instructions, 43,350 before. `maps`, `deque` and `sorting` are as they were.
+
+## Compression, encodings and hashes, 27 December 2026
+
+`std/deflate.vow`, `std/inflate.vow`, `std/encoding.vow`, `std/crypto/sha1.vow`, `std/crypto/sha2.vow` and `std/checksum.vow` before and after, by the
+same compiler. User cycles, the least of 5 runs, with a load of 40 to 90 from other work: differences below a tenth mean nothing.
+
+The programs `gzip` and `base64` of `apps/`, in millions of cycles (instructions):
+
+| | before | now | Blood 0.0.23 | Rust |
+|---|---:|---:|---:|---:|
+| gzip, packing three times and unpacking once | 2109 (4129) | 1076 (2896) | 713 (1944) | 5570 (6796) (`flate2` 1.1) |
+| gzip, unpacking ten times and packing once | 974 (2229) | 608 (1722) | 318 (1043) | 2417 (3422) |
+| Base64 there and back | 731 (2476) | 605 (2144) | 290 (745) | 971 (3854) (`base64` 0.22) |
+
+How large files become at the levels `usual` and `best`, in bytes:
+
+| | bytes | `usual`: before | now | `best`: before | now |
+|---|---:|---:|---:|---:|---:|
+| words | 5,216,770 | 1,709,844 | 1,598,218 | 1,622,610 | 1,597,997 |
+| source code | 4,000,000 | 1,019,204 | 993,503 | 1,005,303 | 993,470 |
+| two kinds of bytes by chance | 5,000,000 | 819,998 | 718,331 | 764,674 | 714,812 |
+| 4000 of these again and again | 300,000 | 48,741 | 2,653 | 2,532 | 2,653 |
+| JSON | 2,082,375 | 328,462 | 287,829 | 307,541 | 282,093 |
+| a program | 4,000,000 | 1,589,144 | 1,559,111 | 1,572,360 | 1,558,272 |
+| a PNG of areas of one colour | 2,880,800 | 11,499 | 9,571 | | |
+
+Of these files and 20 others none is more than 0.2% larger than before at any level from 1 to 9, but for the last row: what begins again after 1 to
+32,000 bytes takes up to 121 bytes more than at `best` before. Of 100,000 short artificial texts 1.7% are more than 0.5% larger, the worst by 86 bytes.
+`fast` packs as before. Packing at `usual` in cycles for each byte: words 136 before and 75 now, source code 86 and 69, but JSON 59 and 70 and the
+picture 7 and 15. Texts of 1000 to 10,000 bytes take 1.3 to 2 times the cycles they took, and a file of zeros twice as many.
+
+For each byte of 1 MB, in cycles (instructions):
+
+| | before | now | OpenSSL 3 or another |
+|---|---:|---:|---:|
+| `encoding.base64` | 1.07 (3.5) | 0.90 (3.2) | |
+| `encoding.unbase64` | 1.56 (6.2) | 1.19 (5.0) | |
+| `encoding.unhex` | 1.24 (5.3) | 0.53 (2.9) | |
+| `sha1.of` | 14.9 (84) | 9.2 (26) | 2.3, with the processor's instructions |
+| `sha2.of(512, s)` | 12.4 (41) | 9.4 (28) | 4.4 |
+| `checksum.crc64` | 15.6 (17) | 2.2 (7) | |
+| `checksum.crc32`, as it was | 0.62 (2.6) | | 0.8, `zlib` |
+| `blake3.hash`, as it was | 3.0 (8) | | |
+| ChaCha20-Poly1305, as it was | 3.9 (16) | | about 1.9 |
+| AES-128-GCM, as it was | 1.1 (3) | | about 1.3 |
+
+With `--no-simd` the encodings lose: Base64 takes 2.0 (encoding) and 2.4 (decoding) times the instructions it took, `unhex` 3.8 times. SHA-512 takes about
+a tenth more cycles there than before.
+
+What did not help: one entry for a length and its distance in the tables of `inflate` (more wrong guesses of branches), BLAKE3 with its seven rounds written
+out (the compiler then calls the steps instead of putting them in place, 5 times slower), and vectors for `encoding.hex` (6% fewer instructions).
+
 ## Machine
 
 AMD EPYC (virtual, 12 logical CPUs, 8 MiB L3), Linux 6.8. clang 18.1.3, gcc 13.3.0, rustc
