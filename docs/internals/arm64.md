@@ -3,7 +3,7 @@
 `vow build --target macos-arm64` and `--target linux-arm64` make programs for ARM64, on every machine and
 without an assembler, a linker or `codesign`. A program does the same there as on x86-64 Linux, byte
 for byte: what it prints, its error numbers, its exit status, and how it ends when the stack or the
-memory runs out.
+memory runs out. Times on this page were measured on 24 and 25 December 2026 unless it says otherwise.
 
 ## Guide
 

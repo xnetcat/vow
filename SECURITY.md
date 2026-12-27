@@ -21,7 +21,7 @@ The parts that are trusted without a proof are listed in [`README.md`](README.md
 one of them counts as above. A compiler that crashes, rejects a correct program or prints a bad
 message is an ordinary bug; open an issue.
 
-`vow run` and `vow test` execute the program, so they are not for programs you do not trust.
+`vow run`, `test`, `bench`, `profile` and `doc` execute code of the program, so they are not for programs you do not trust.
 
 ## How to report it
 

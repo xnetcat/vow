@@ -37,7 +37,7 @@ What is missing:
 
 ## Speed
 
-`python3 apps/bench.py --runs 2 --size 4 vtoml` prints these tables: medians of two runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 2 --size 4 vtoml` prints these tables: medians of two runs on a virtual machine with much other work on it, so the
 instructions say more than the times. Python has no writer for TOML in its library, so the two others have nothing beside them.
 
 ### A lock file with 1,600 packages

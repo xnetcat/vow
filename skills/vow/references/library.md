@@ -102,6 +102,7 @@ type json.As(T: Own) : Own { ok(value: T), error(why: Str) }
 | `net`, `http`, `tls`, `html`, `ui`, `site`, `work` | the network and pages |
 | `chan`, `shared`, `par`, `task` | threads |
 | `args` (command lines with `--help`), `log` | programs |
+| `sqlite`, `postgres`, `redis`, `kv`, `query` | databases; a query of `query` that does not fit the schema does not compile |
 | `gen`, `fake`, `fake_http`, `model` | tests; `model` goes through every state of a protocol |
 
 [The library](https://xnetcat.github.io/vow/docs/library.md) has an example of each, [Cookbook](https://xnetcat.github.io/vow/docs/cookbook.md) thirty whole programs.

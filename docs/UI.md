@@ -1,7 +1,7 @@
 # Interfaces from controls
 
 `std/ui/kit.vow` has buttons, fields, dialogs, tables and other controls. They look the same everywhere, work with the keyboard, and
-say to a screen reader what they are. `std/ui/dom.vow` shows them in a browser, and `std/ui/stage.vow` in a test without one.
+say to a screen reader what they are. `std/ui/dom.vow` shows them in a browser, and `std/ui/stage.vow` in a test without one. Times on this page were measured on 25 and 26 December 2026 unless it says otherwise.
 
 `std/ui.vow` with `std/html.vow` ([`WEB.md`](WEB.md)) is for pages whose HTML and CSS you write yourself. Both use the same
 state, messages and effects. The samples here are checked by `crates/cli/tests/guide.rs`.

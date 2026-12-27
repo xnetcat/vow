@@ -29,7 +29,7 @@ What is different:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 25 vhash` prints these tables: medians of three runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 25 vhash` prints these tables: medians of three runs on a virtual machine with much other work on it, so the
 instructions say more than the times. SHA-2 is slower than in cksum, which uses the instructions of the processor for it.
 
 ### One file of 100 MB
