@@ -129,8 +129,8 @@ const COMMON: &[&str] =
 pub const ALL: &[Command] = &[
     Command {
         name: "check",
-        usage: "  vow check FILE [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
-        about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it.
+        usage: "  vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES]] [--json] [--watch] [--no-cache] [--no-recheck]",
+        about: "Checks a program and builds nothing. FILE is its root file; the files it imports are loaded with it. URL is as for `vow run`.
 Exit status: 0 it is right, 1 diagnostics, 2 usage or IO error.",
         options: &["--window", "--ends", "--waits", "--stack", "--most", "--json", "--watch", "--no-cache", "--no-recheck"],
         example: "vow check prog.vow",

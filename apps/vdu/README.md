@@ -32,7 +32,7 @@ What is different:
 
 ## Speed
 
-`python3 apps/bench.py --runs 3 --size 25 vdu` prints these tables: medians of three runs on a virtual machine with much other work on it, so the
+Measured on 26 December 2026. `python3 apps/bench.py --runs 3 --size 25 vdu` prints these tables: medians of three runs on a virtual machine with much other work on it, so the
 instructions say more than the times. vdu takes more instructions than du, in the kernel, too: it asks for each file by its whole path, and `du` by its name in a directory that is open.
 
 ### A directory with 25,000 files

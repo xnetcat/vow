@@ -4,7 +4,7 @@ The trusted code that the rules of [`../THREADS.md`](../THREADS.md) rely on: the
 (`crates/backend/src/x86par.rs`; `a64par.rs`, which does the same on ARM64 Linux and macOS; and `wasmpar.rs` for WebAssembly), the allocator (`crates/lower/src/rt/shared.rs`) and channels
 (`crates/lower/src/rt/chan.rs`). Each of the files begins with the details; this is the whole. A program that
 reaches no `par let` with two calls worth it, no `spawn` and no channel has none of it:
-its machine code is the one it had before threads existed.
+its machine code is the one it had before threads existed. Times on this page were measured on 25 December 2026 unless it says otherwise.
 
 **The pool.** The first `par let` that offers a call to other threads starts one thread for each processor the process may use
 (`sched_getaffinity`; on macOS, that are on) less one. The thread that reaches a `par let` puts all calls but the first on a list of its own, makes the first call,

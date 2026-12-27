@@ -94,8 +94,8 @@ Read [`docs/LANGUAGE.md`](docs/LANGUAGE.md) for what the language means,
 ## Adding a diagnostic code
 
 1. Add the constant and its row in `ALL` in the `codes.rs` of the crate that reports it:
-   `syntax` (`E0xxx`, `E1xxx`), `kernel` (`E2xxx`), `linear` (`E25xx`), `recheck` (`E26xx`, `E41xx`),
-   `lower` (`E3xxx`), `cli` (`E3xxx` about targets, `E4xxx`). Never reuse or renumber a code.
+   `syntax` (`E0xxx`, `E1xxx`), `kernel` (`E1xxx`, `E2xxx`), `linear` (`E25xx`), `recheck` (`E26xx`, `E41xx`),
+   `lower` (`E3xxx`), `cli` (`E2xxx` about the stack, `E3xxx` about targets, `E4xxx`, `E5xxx`). Never reuse or renumber a code.
 2. Add its row to the table in section 11 of [`docs/LANGUAGE.md`](docs/LANGUAGE.md). The test
    `every_diagnostic_code_is_documented` fails without it.
 3. Add a program that gets exactly this diagnostic. For the codes of `vow-lower` it goes in

@@ -325,7 +325,7 @@ the cache. A program that does not use TLS has none of it in it, a server with `
 
 ## Speed
 
-Cycles on an AMD EPYC (Zen 3), one core, 16,384 bytes at a time; OpenSSL 3.0.13 on the same machine, as
+Cycles on an AMD EPYC (Zen 3), one core, 16,384 bytes at a time, measured on 26 December 2026; OpenSSL 3.0.13 on the same machine, as
 installed and with its use of vector and AES instructions turned off.
 
 | | Vow | Vow without the instructions | OpenSSL | OpenSSL without |
