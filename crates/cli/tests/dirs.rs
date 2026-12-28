@@ -22,21 +22,27 @@ fn said(target: Target, dir: &Dir, at: &str, lines: &[&str]) -> Vec<String> {
 fn check(target: Target, dir: &Dir, at: &str, cases: &[(&str, &str)]) {
     let lines: Vec<&str> = cases.iter().map(|c| c.0).collect();
     let said = said(target, dir, at, &lines);
+    // The WASI of Node lists no directory on Windows.
+    let no_lists = cfg!(windows) && target == Target::Wasi;
+    let wants = cases.iter().map(|(line, want)| if no_lists && line.starts_with("list|") { NOT_THERE } else { *want });
     let wrong: Vec<String> = said
         .iter()
-        .zip(cases)
-        .filter(|(got, case)| *got != case.1)
-        .map(|(got, (line, want))| format!("{line}: {got} and not {want}"))
+        .zip(&lines)
+        .zip(wants)
+        .filter(|((got, _), want)| *got != want)
+        .map(|((got, line), want)| format!("{line}: {got} and not {want}"))
         .collect();
     assert!(wrong.is_empty(), "{target:?}: {wrong:#?}");
 }
 
 const NOT_FOUND: &str = "2";
+#[cfg(unix)]
 const DENIED: &str = "13";
 const EXISTS: &str = "17";
 const NOT_DIRECTORY: &str = "20";
 const IS_DIRECTORY: &str = "21";
 const INVALID: &str = "22";
+const NOT_THERE: &str = "38";
 const NOT_EMPTY: &str = "39";
 
 /// Every target runs, also after one that failed: a system that only CI has shows all its differences at once.
