@@ -91,9 +91,7 @@ proc main() -> i64 {
     ok(r) => {
       let who = args.or(r, name, "");
       let end = if args.has(r, loud) { "!" } else { "." };
-      loop (i: i64 = 0) -> Unit {
-        if i < args.int(r, times, 1) { print_line($"Hello {who}{end}"); continue(i + 1) } else { break(Unit.unit) }
-      };
+      for i in 0..args.int(r, times, 1) { print_line($"Hello {who}{end}") }
       Str.drop(who);
       Str.drop(end);
       args.free_result(r);
@@ -401,14 +399,12 @@ proc main() {
 import "std/bigint.vow";
 
 proc factorial(n: i64) -> bigint.Int {
-  loop (i: i64 = 2, f: bigint.Int = bigint.of(1)) -> bigint.Int {
-    if n < i { break(f) } else {
-      let k = bigint.of(i);
-      let next = bigint.mul(f, k);
-      bigint.free(f);
-      bigint.free(k);
-      continue(i + 1, next)
-    }
+  for i in 2..=n with f: bigint.Int = bigint.of(1) {
+    let k = bigint.of(i);
+    let next = bigint.mul(f, k);
+    bigint.free(f);
+    bigint.free(k);
+    next
   }
 }
 
@@ -430,13 +426,12 @@ proc main() -> i64 {
   // `random.seed()` gives another start each time; with a fixed one the throws are always the same.
   let ok(seed) = random.seed() else { error(code) => 1 };
   let same = 42;
-  loop (i: i64 = 0, rng: random.Rng = random.from(same)) -> i64 {
-    if i == 3 { break(0) } else {
-      let next = random.below(6, rng);
-      print_line(next.value + 1);
-      continue(i + 1, next.rng)
-    }
-  }
+  for i in 0..3 with rng: random.Rng = random.from(same) {
+    let next = random.below(6, rng);
+    print_line(next.value + 1);
+    next.rng
+  };
+  0
 }
 // prints: 1
 // prints: 4
@@ -565,9 +560,7 @@ HTTP/1.1 404 Not Found
 ```vow
 // both.vow
 proc count(from: i64, to: i64) -> i64 {
-  loop (i: i64 = from, n: i64 = 0) -> i64 {
-    if i < to { continue(i + 1, if i64.rem(i, 7) == 0 { n + 1 } else { n }) } else { break(n) }
-  }
+  for i in from..to with n: i64 = 0 { if i64.rem(i, 7) == 0 { n + 1 } else { n } }
 }
 
 proc main() {

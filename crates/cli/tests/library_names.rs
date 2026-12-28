@@ -339,3 +339,17 @@ fn names_below_one_of_the_library() {
     // Also where what stands there is as long as the name that it brings.
     assert_eq!(own("fn heap.up(abcdefghijklmn: i64) -> i64 decreases abcdefghijklmn { 0 }\n"), ["heap.up"]);
 }
+
+/// The hint to import a module stands only at a name that the module has: not at one that is only below a type of it.
+#[test]
+fn the_hint_to_import_names_only_what_is_there() {
+    let dir = common::TempDir::new("import-hint");
+    let file = dir.path("a.vow");
+    for (name, there) in [("text.List.cons", true), ("text.drop_list", true), ("text.List.free", false), ("text.List.weight", false)] {
+        std::fs::write(&file, format!("proc main() {{ let x = {name}; }}\n")).expect("a file");
+        let out = common::vow(&["check", common::s(&file)]);
+        let hint = format!("`{name}` is in the standard library; add `import \"std/text.vow\";`");
+        assert!(out.status == Some(1) && out.stderr.contains("E1001"), "{}", out.stderr);
+        assert_eq!(out.stderr.contains(&hint), there, "{name}:\n{}", out.stderr);
+    }
+}

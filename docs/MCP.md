@@ -124,8 +124,9 @@ proc main() { add("http://127.0.0.1:1/mcp") }
 ```
 
 `mcp.tools(c)` lists the tools, and `mcp.request(c, method, params)` asks for anything else, such as `resources/read`.
-`mcp.connect_lines(reader, handle, ..)` speaks to a server whose messages are lines of a connection. A program in Vow
-cannot start another one, so it cannot start a server for itself.
+`mcp.connect_lines(reader, handle, ..)` speaks to a server whose messages are lines. For a server that is a program on this
+machine, start it with [`std/process.vow`](TERMINAL.md#starting-programs), pipes to its input and from its output
+(`process.input(c, process.Stream.pipe)`, `process.output_to`), and give `io.reader` of the one and the other.
 
 ## Revisions and limits
 

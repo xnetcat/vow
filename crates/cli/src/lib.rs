@@ -1088,21 +1088,11 @@ fn quoted_name(message: &str) -> Option<&str> {
     Some(&rest[..rest.find('`')?])
 }
 
-/// `name` and the file of the library's module that declares it (or its type, when it is a
-/// constructor), if there is one. A module `m.vow` declares only names `m.*`.
+/// `name` and the file of the library's module that declares it, if there is one that a program can import. A constructor and what
+/// `derive` writes count as declared; `type.anything` does not.
 fn module_of(name: &str) -> Option<(&str, &'static str)> {
-    let (module, _) = name.split_once('.')?;
-    let (file, text) = STD_MODULES.iter().find(|(f, _)| f.strip_suffix(".vow") == Some(module))?;
-    let declares = |n: &str| {
-        text.lines().any(|l| {
-            let words = l.trim_start_matches("builtin ");
-            let rest =
-                ["fn ", "proc ", "type ", "axiom ", "service "].iter().find_map(|k| words.strip_prefix(k)).and_then(|r| r.strip_prefix(n));
-            rest.is_some_and(|r| !r.starts_with(|c: char| c == '.' || c == '_' || c.is_ascii_alphanumeric()))
-        })
-    };
-    let parent = name.rsplit_once('.').map_or("", |(p, _)| p);
-    (declares(name) || (parent.contains('.') && declares(parent))).then_some((name, *file))
+    let file = library_names::module_of(name)?;
+    STD_MODULES.iter().any(|(f, _)| *f == file).then_some((name, file))
 }
 
 /// Adds to a front-end diagnostic about a global of another file the file it is
