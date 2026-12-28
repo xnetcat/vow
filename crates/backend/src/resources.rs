@@ -174,6 +174,7 @@ impl<'a> Measure<'a> {
                         self.scratch(sd.saturating_add(2))
                     }
                     PrimOp::Load16 | PrimOp::Load32 | PrimOp::Store16 | PrimOp::Store32 => self.scratch(sd.saturating_add(2)),
+                    PrimOp::Load8S | PrimOp::Load16U | PrimOp::Load32U => self.scratch(sd.saturating_add(2)),
                     PrimOp::FLoad32 | PrimOp::FStore32 => self.scratch(sd.saturating_add(2)),
                     PrimOp::FLoad | PrimOp::FStore | PrimOp::FToBits => self.scratch(sd.saturating_add(2)),
                     PrimOp::LoadLen | PrimOp::LoadWord | PrimOp::StoreWord => self.scratch(sd.saturating_add(2)),

@@ -69,7 +69,7 @@
 //! nothing; if `n < 0` or the memory cannot grow, it yields -1 and changes nothing. `Load64` and `Store64` read and write eight bytes, little endian;
 //! `Load8` yields a byte zero-extended and `Store8` stores the low eight bits. `FLoad` and
 //! `FStore` do as `Load64` and `Store64` with the bits of an `F64`. `Load16` and `Load32` yield two
-//! or four bytes sign-extended, `Store16` and `Store32` store the low 16 or 32 bits. `FLoad32` yields
+//! or four bytes sign-extended, as `Load8S` does one, `Load16U` and `Load32U` zero-extended; `Store16` and `Store32` store the low 16 or 32 bits. `FLoad32` yields
 //! the binary32 number in four bytes, which every `F64` can hold, and `FStore32` rounds to the
 //! nearest one, ties to even: to an infinity from half a unit above the largest one on, and to
 //! zeros and subnormal numbers as IEEE 754 says. A NaN stays one, with bits that are not specified.
@@ -415,6 +415,11 @@ pub enum PrimOp {
     /// `(addr: I64) -> I64`, sign-extended
     Load16,
     Load32,
+    /// The same of a byte
+    Load8S,
+    /// `(addr: I64) -> I64`, two or four bytes zero-extended
+    Load16U,
+    Load32U,
     /// `(addr: I64, value: I64) -> Unit`, stores the low 16 or 32 bits
     Store16,
     Store32,

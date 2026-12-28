@@ -305,7 +305,8 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool) -> Vec<Case> {
         single: false,
     };
     g.single = g.rng.chance(40);
-    let kinds = [Elem::U8, Elem::U8, Elem::I16, Elem::I32, Elem::I64, Elem::I64, Elem::F32, Elem::F64, Elem::F64];
+    let kinds =
+        [Elem::U8, Elem::U8, Elem::I16, Elem::I32, Elem::I64, Elem::I64, Elem::F32, Elem::F64, Elem::F64, Elem::I8, Elem::U16, Elem::U32];
     let main_kind = g.pick(&kinds);
     let mut of_base = Vec::new();
     for b in 0..bases {

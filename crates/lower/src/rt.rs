@@ -157,7 +157,7 @@ pub(crate) use vec::vec_stride;
 
 use std::collections::{HashMap, HashSet};
 
-use crate::types::Types;
+use crate::types::{Cell, Place, Types};
 use vow_ir::{Expr, Func, FuncId, Lanes, LocalId, MatchArm, PrimOp, Simd, SimdOp, Ty, TypeId};
 
 use crate::narrow::Narrow;
@@ -196,6 +196,8 @@ pub const MAX_REQUEST: i64 = vow_ir::MAX_LEN;
 pub const STR_BYTES: i64 = 16;
 /// `Array.new` tests whether an element is all zero if it has at most this many words.
 const MAX_TESTED: i64 = 16;
+/// `Array.new` stores fewer elements than this one after the other.
+const FEW: i64 = 16;
 /// A byte times this is the word whose eight bytes are that byte.
 const EVERY_BYTE: i64 = 0x0101_0101_0101_0101;
 /// The exit status when memory runs out.
@@ -440,28 +442,14 @@ impl Fb {
     }
 }
 
-/// Whether values of the type `t` have a tag in memory.
-fn tagged(types: &Types, t: TypeId) -> bool {
-    crate::types::tagged(&types[t.0 as usize])
-}
-
-/// The number of 8-byte slots a value of `ty` takes in memory.
-fn slots(types: &Types, ty: Ty) -> i64 {
-    types.memory_slots(ty)
+/// The size of a block for `bytes` bytes.
+pub(crate) fn block_of(bytes: i64) -> i64 {
+    ((bytes + 23) & -16).max(MIN_BLOCK)
 }
 
 /// The size of the block of a boxed value of `ty`.
 fn box_block(types: &Types, ty: Ty) -> i64 {
-    ((8 * slots(types, ty) + 23) & -16).max(MIN_BLOCK)
-}
-
-/// The bytes from one element of an `Array(ty, n)` to the next: one for `Bool`, else the
-/// flattened value.
-pub(crate) fn stride(types: &Types, ty: Ty) -> i64 {
-    match ty {
-        Ty::Bool => 1,
-        _ => 8 * slots(types, ty),
-    }
+    block_of(types.bytes(ty))
 }
 
 /// The functions of a program: those lowered from source and those of the runtime,
@@ -1381,13 +1369,12 @@ impl FnTable {
     /// `ty` at `addr`.
     pub(crate) fn store_val(&mut self, types: &Types, ty: Ty, addr: Expr, v: Expr) -> Expr {
         match ty {
-            Ty::I64 => store(addr, v),
+            Ty::I64 | Ty::Bool => self.store_cell(types, ty, Cell::natural(ty), addr, v),
             Ty::F64 => prim(PrimOp::FStore, vec![addr, v]),
-            Ty::Bool => store(addr, if_(v, int(1), int(0), Ty::I64)),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
                 self.in_memory.insert(t);
-                let f = self.store_fn(types, t);
+                let f = self.store_fn(types, t, None);
                 call(f, vec![addr, v])
             }
             Ty::V128 | Ty::V256 => prim(PrimOp::Simd(Simd { op: SimdOp::Store, lanes: Lanes::I64, wide: ty == Ty::V256 }), vec![addr, v]),
@@ -1397,38 +1384,79 @@ impl FnTable {
     /// Loads a value of type `ty` from `addr`.
     pub(crate) fn load_val(&mut self, types: &Types, ty: Ty, addr: Expr) -> Expr {
         match ty {
-            Ty::I64 => load(addr),
+            Ty::I64 | Ty::Bool => self.load_cell(types, ty, Cell::natural(ty), addr),
             Ty::F64 => prim(PrimOp::FLoad, vec![addr]),
-            Ty::Bool => if_(eq(load(addr), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
             Ty::Unit => Expr::Unit,
             Ty::Data(t) => {
                 self.in_memory.insert(t);
-                let f = self.load_fn(types, t);
+                let f = self.load_fn(types, t, None);
                 call(f, vec![addr])
             }
             Ty::V128 | Ty::V256 => prim(PrimOp::Simd(Simd { op: SimdOp::Load, lanes: Lanes::I64, wide: ty == Ty::V256 }), vec![addr]),
         }
     }
 
-    /// `store.T(addr, v: T) -> Unit`.
-    fn store_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
-        let name = format!("rt.store.{}", tid.0);
+    /// Stores `v`, a value whose only part is a number, a truth value or the number of a constructor, as `cell` says.
+    fn store_cell(&mut self, types: &Types, ty: Ty, cell: Cell, addr: Expr, v: Expr) -> Expr {
+        match ty {
+            Ty::Bool => prim(cell.store(), vec![addr, if_(v, int(1), int(0), Ty::I64)]),
+            Ty::Data(t) => {
+                self.in_memory.insert(t);
+                let f = self.store_fn(types, t, (types.cell(ty) != Some(cell)).then_some(cell));
+                call(f, vec![addr, v])
+            }
+            _ => prim(cell.store(), vec![addr, v]),
+        }
+    }
+
+    /// Loads one.
+    fn load_cell(&mut self, types: &Types, ty: Ty, cell: Cell, addr: Expr) -> Expr {
+        match ty {
+            Ty::Bool => if_(eq(prim(cell.load(), vec![addr]), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
+            Ty::Data(t) => {
+                self.in_memory.insert(t);
+                let f = self.load_fn(types, t, (types.cell(ty) != Some(cell)).then_some(cell));
+                call(f, vec![addr])
+            }
+            _ => prim(cell.load(), vec![addr]),
+        }
+    }
+
+    /// Stores the field `v` of the type `ty`, which is at `place` in the value at `addr`.
+    pub(crate) fn store_field(&mut self, types: &Types, ty: Ty, addr: Expr, place: Place, v: Expr) -> Expr {
+        let at = add(addr, int(place.at));
+        match place.cell {
+            Some(cell) => self.store_cell(types, ty, cell, at, v),
+            None => self.store_val(types, ty, at, v),
+        }
+    }
+
+    fn load_field(&mut self, types: &Types, ty: Ty, addr: Expr, place: Place) -> Expr {
+        let at = add(addr, int(place.at));
+        match place.cell {
+            Some(cell) => self.load_cell(types, ty, cell, at),
+            None => self.load_val(types, ty, at),
+        }
+    }
+
+    /// `store.T(addr, v: T) -> Unit`. `cell`: how the only part of `v` is stored, if not as in a value on its own.
+    fn store_fn(&mut self, types: &Types, tid: TypeId, cell: Option<Cell>) -> FuncId {
+        let name = format!("rt.store.{}{}", tid.0, cell.map_or(String::new(), |c| format!(".{c:?}")));
         self.memo(&name.clone(), |t, _| {
             let ty = Ty::Data(tid);
             let mut fb = Fb::new(&[Ty::I64, ty]);
             let (addr, v) = (fb.p(0), fb.p(1));
             let mut arms = Vec::new();
+            let layout = types.layout(tid);
             for (k, c) in types[tid.0 as usize].ctors.iter().enumerate() {
                 let binders: Vec<LocalId> = c.fields.iter().map(|f| fb.fresh(*f)).collect();
                 let mut stores = Vec::new();
-                let mut off = 0;
-                if tagged(types, tid) {
-                    stores.push(store(addr.clone(), int(k as i64)));
-                    off = 1;
+                if let Some(tag) = layout.tag {
+                    stores.push(prim(cell.unwrap_or(tag).store(), vec![addr.clone(), int(k as i64)]));
                 }
-                for (f, b) in c.fields.iter().zip(&binders) {
-                    stores.push(t.store_val(types, *f, add(addr.clone(), int(8 * off)), loc(*b)));
-                    off += slots(types, *f);
+                for ((f, b), place) in c.fields.iter().zip(&binders).zip(&layout.fields[k]) {
+                    let place = Place { cell: place.cell.map(|own| cell.unwrap_or(own)), ..*place };
+                    stores.push(t.store_field(types, *f, addr.clone(), place, loc(*b)));
                 }
                 let body = fb.seqs(stores, Expr::Unit);
                 arms.push(MatchArm { binders, body });
@@ -1438,27 +1466,27 @@ impl FnTable {
         })
     }
 
-    /// `load.T(addr) -> T`.
-    fn load_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
-        let name = format!("rt.load.{}", tid.0);
+    /// `load.T(addr) -> T`. `cell` as in [`FnTable::store_fn`].
+    fn load_fn(&mut self, types: &Types, tid: TypeId, cell: Option<Cell>) -> FuncId {
+        let name = format!("rt.load.{}{}", tid.0, cell.map_or(String::new(), |c| format!(".{c:?}")));
         self.memo(&name.clone(), |t, _| {
             let ty = Ty::Data(tid);
             let mut fb = Fb::new(&[Ty::I64]);
             let addr = fb.p(0);
             let ctors = &types[tid.0 as usize].ctors;
+            let layout = types.layout(tid);
             let build = |t: &mut FnTable, k: usize| {
                 let mut args = Vec::new();
-                let mut off = i64::from(tagged(types, tid));
-                for f in &ctors[k].fields {
-                    args.push(t.load_val(types, *f, add(addr.clone(), int(8 * off))));
-                    off += slots(types, *f);
+                for (f, place) in ctors[k].fields.iter().zip(&layout.fields[k]) {
+                    let place = Place { cell: place.cell.map(|own| cell.unwrap_or(own)), ..*place };
+                    args.push(t.load_field(types, *f, addr.clone(), place));
                 }
                 Expr::Ctor { ty: tid, ctor: k as u32, args }
             };
-            if !tagged(types, tid) {
+            let Some(tagged) = layout.tag else {
                 let body = build(t, 0);
                 return fb.finish(&name, ty, body);
-            }
+            };
             let tag = fb.fresh(Ty::I64);
             let last = ctors.len().saturating_sub(1);
             // Pieces of up to 16 constructors, each a chain of comparisons, under a tree of them: thousands
@@ -1485,7 +1513,8 @@ impl FnTable {
                 pieces = half;
             }
             let chain = pieces.remove(0).1;
-            let body = Expr::Let { local: tag, val: Box::new(load(addr.clone())), body: Box::new(chain) };
+            let body =
+                Expr::Let { local: tag, val: Box::new(prim(cell.unwrap_or(tagged).load(), vec![addr.clone()])), body: Box::new(chain) };
             fb.finish(&name, ty, body)
         })
     }
@@ -1518,18 +1547,9 @@ impl FnTable {
         self.alloc_known(box_block(types, Ty::Data(tid)))
     }
 
-    /// Where a value of the type `tid` with the constructor `ctor` has its parts in memory, as
-    /// [`FnTable::store_val`] puts them: the number in the first word if it has one, and the
-    /// offset of each field.
-    pub(crate) fn places(&self, types: &Types, tid: TypeId, ctor: u32) -> (Option<i64>, Vec<i64>) {
-        let tag = tagged(types, tid).then_some(i64::from(ctor));
-        let mut off = i64::from(tag.is_some());
-        let fields = types[tid.0 as usize].ctors[ctor as usize].fields.iter().map(|f| {
-            let at = 8 * off;
-            off += slots(types, *f);
-            at
-        });
-        (tag, fields.collect())
+    /// Stores the number of the constructor `ctor` of a value of the type `tid` at `addr`, if values of it have one there.
+    pub(crate) fn store_tag(&self, types: &Types, tid: TypeId, ctor: u32, addr: Expr) -> Option<Expr> {
+        types.layout(tid).tag.map(|tag| prim(tag.store(), vec![addr, int(i64::from(ctor))]))
     }
 
     /// `unbox.T(p) -> T`: reads the value in the block `p` and frees the block.
@@ -1549,7 +1569,7 @@ impl FnTable {
     /// `peek.T(p) -> T`: reads the value in the block `p` (a borrow).
     pub(crate) fn peek_fn(&mut self, types: &Types, tid: TypeId) -> FuncId {
         self.in_memory.insert(tid);
-        self.load_fn(types, tid)
+        self.load_fn(types, tid, None)
     }
 
     /// A function that gives a value of any type because it never returns: for what cannot
@@ -1565,26 +1585,10 @@ impl FnTable {
 
     // ----- Arrays -----
 
-    /// Stores the element `v` (an expression without effects) of an array at `addr`.
-    pub(crate) fn store_elem(&mut self, types: &Types, elem: Ty, addr: Expr, v: Expr) -> Expr {
-        match elem {
-            Ty::Bool => store8(addr, if_(v, int(1), int(0), Ty::I64)),
-            _ => self.store_val(types, elem, addr, v),
-        }
-    }
-
-    /// Loads the element of an array at `addr`.
-    pub(crate) fn load_elem(&mut self, types: &Types, elem: Ty, addr: Expr) -> Expr {
-        match elem {
-            Ty::Bool => if_(eq(load8(addr), int(0)), Expr::Bool(false), Expr::Bool(true), Ty::Bool),
-            _ => self.load_val(types, elem, addr),
-        }
-    }
-
     /// `Array.new.T(n, fill: T) -> Array`: `n >= 0` is proved by the caller.
     pub(crate) fn array_new(&mut self, types: &Types, elem: Ty, elem_name: &str) -> FuncId {
         let name = format!("Array.new({elem_name})");
-        let stride = stride(types, elem);
+        let stride = types.bytes(elem);
         self.memo(&name.clone(), |t, _| {
             let alloc = t.alloc();
             let mut fb = Fb::new(&[Ty::I64, elem]);
@@ -1648,8 +1652,8 @@ impl FnTable {
         })
     }
 
-    /// Stores `v`, of a type of several words or none, in the `n` elements from `start`. When
-    /// all words of the first are 0, so are those of the others.
+    /// Stores `v`, of a data type, in the `n` elements from `start`. Many elements of less than 8 bytes that fill words are stored by
+    /// the word. When all bytes of a larger one are 0, so are those of the others.
     #[allow(clippy::too_many_arguments)]
     fn fill_values(
         &mut self,
@@ -1662,19 +1666,41 @@ impl FnTable {
         v: Expr,
         untouched: Expr,
     ) -> Expr {
+        let bytes = types.bytes(elem);
+        let k = (bytes + 7) / 8;
         let one_by_one = call(self.array_fill(types, elem, elem_name), vec![start.clone(), n.clone(), v.clone()]);
-        let k = slots(types, elem);
         if !(1..=MAX_TESTED).contains(&k) {
             return one_by_one;
         }
-        // The words a constructor does not use are unspecified: 0 here. The bits of a NaN are,
-        // too, but not that some are 1.
+        // What makes a word of copies of an element with zeros above it.
+        let copies = match bytes {
+            1 => Some(EVERY_BYTE),
+            2 => Some(0x0001_0001_0001_0001),
+            4 => Some(0x0000_0001_0000_0001),
+            _ => None,
+        };
+        // The bytes a constructor does not use, and those behind a value, are unspecified: 0 here. The bits of a
+        // NaN are, too, but not that some are 1. The block ends with a whole word.
         let word = |i: i64| add(start.clone(), int(8 * i));
         let mut first: Vec<Expr> = (0..k).map(|i| store(word(i), int(0))).collect();
-        first.push(self.store_val(types, elem, start.clone(), v));
-        let any = (0..k).map(|i| load(word(i))).reduce(|a, b| prim(PrimOp::Or, vec![a, b])).unwrap_or(int(0));
-        let zeros = call(self.fill(), vec![start.clone(), mul(n.clone(), int(k)), int(0), untouched]);
-        let all = ne0(any, one_by_one, zeros, Ty::Unit);
+        let mut any = (0..k).map(|i| load(word(i))).reduce(|a, b| prim(PrimOp::Or, vec![a, b])).unwrap_or(int(0));
+        // A number as a whole word, which is read again at once: what is known about it stays known.
+        first.push(if types.cell(elem).is_some() {
+            any = if bytes < 8 { prim(PrimOp::And, vec![any, int((1 << (8 * bytes)) - 1)]) } else { any };
+            self.store_cell(types, elem, Cell::Word, start.clone(), v)
+        } else {
+            self.store_val(types, elem, start.clone(), v)
+        });
+        let fill = self.fill();
+        let all = fb.let_(Ty::I64, any, |_, any| {
+            let words = |w: Expr| call(fill, vec![start.clone(), words(mul(n.clone(), int(bytes))), w, untouched.clone()]);
+            let other = match copies {
+                // Of a few elements the compiler often knows all.
+                Some(m) => if_(lt(n.clone(), int(FEW)), one_by_one, words(mul(any.clone(), int(m))), Ty::Unit),
+                None => one_by_one,
+            };
+            ne0(any, other, words(int(0)), Ty::Unit)
+        });
         let some = fb.seqs(first, all);
         if_(lt(int(0), n), some, Expr::Unit, Ty::Unit)
     }
@@ -1683,7 +1709,7 @@ impl FnTable {
     /// `rt.fill` does not handle.
     fn array_fill(&mut self, types: &Types, elem: Ty, elem_name: &str) -> FuncId {
         let name = format!("Array.fill({elem_name})");
-        let stride = 8 * slots(types, elem);
+        let stride = types.bytes(elem);
         self.memo(&name.clone(), |t, me| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, elem]);
             let (a, k, v) = (fb.p(0), fb.p(1), fb.p(2));

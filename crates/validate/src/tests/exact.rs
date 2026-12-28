@@ -253,6 +253,15 @@ fn a_narrow_number_is_extended_as_the_graph_says() {
     load(4, Extend::Sign, "48 63 07").unwrap();
     fails(load(4, Extend::Sign, "8b 07"), "not extended as in the graph");
     fails(load(4, Extend::Zero, "48 63 07"), "not extended as in the graph");
+    // movzx eax, byte [rdi]; movsx rax, byte [rdi]
+    load(1, Extend::Zero, "0f b6 07").unwrap();
+    load(1, Extend::Sign, "48 0f be 07").unwrap();
+    fails(load(1, Extend::Sign, "0f b6 07"), "not extended as in the graph");
+    fails(load(1, Extend::Zero, "48 0f be 07"), "not extended as in the graph");
+    // One, two or four bytes where the graph has another width.
+    for (bytes, text) in [(1, "0f b7 07"), (1, "8b 07"), (2, "0f b6 07"), (2, "8b 07"), (4, "0f b7 07"), (4, "48 8b 07")] {
+        assert!(load(bytes, Extend::Zero, text).is_err(), "{bytes} bytes, {text}");
+    }
 }
 
 /// A load gives what is in the memory, and a store writes the value, also of a number that is narrower than a word: with all

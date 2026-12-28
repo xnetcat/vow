@@ -960,6 +960,9 @@ impl Select<'_> {
                 let op = match elem {
                     Elem::I16 => op::I64_LOAD16_S,
                     Elem::I32 => op::I64_LOAD32_S,
+                    Elem::I8 => op::I64_LOAD8_S,
+                    Elem::U16 => op::I64_LOAD16_U,
+                    Elem::U32 => op::I64_LOAD32_U,
                     Elem::F32 => op::F32_LOAD,
                     Elem::U8 | Elem::Word | Elem::Pair | Elem::Quad | Elem::Length => {
                         unreachable!("an `Inst::Load` or a pair")
@@ -970,8 +973,9 @@ impl Select<'_> {
             Inst::StoreAs { elem, addr, val } => {
                 let (at, offset) = self.address(addr);
                 let op = match elem {
-                    Elem::I16 => op::I64_STORE16,
-                    Elem::I32 => op::I64_STORE32,
+                    Elem::I8 => op::I64_STORE8,
+                    Elem::I16 | Elem::U16 => op::I64_STORE16,
+                    Elem::I32 | Elem::U32 => op::I64_STORE32,
                     Elem::F32 => op::F32_STORE,
                     Elem::U8 | Elem::Word | Elem::Pair | Elem::Quad | Elem::Length => {
                         unreachable!("an `Inst::Store` or a pair")

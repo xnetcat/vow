@@ -67,6 +67,7 @@ mod par;
 mod rt;
 mod schedule;
 mod simd;
+mod small;
 mod stored;
 mod sys;
 mod task;
@@ -110,7 +111,7 @@ pub use order::{for_use as order_for_use, Wait};
 use rt::FnTable;
 use schedule::Sites;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
-use types::Types;
+use types::{Cell, Declared, Types};
 
 /// Lowering diagnostic codes. Stable: never renumber, only append.
 pub mod codes {
@@ -1024,6 +1025,8 @@ struct Lowerer<'e> {
     constant: bool,
     type_by_args: HashMap<String, TypeId>,
     layout_params: HashMap<Name, Vec<LayoutParam>>,
+    /// How the number in each field of a data type can be stored (`small.rs`).
+    small: HashMap<Name, Rc<Vec<Vec<Cell>>>>,
     fns: FnTable,
     sigs: HashMap<FuncId, Rc<Sig>>,
     func_by_key: HashMap<String, FuncId>,
@@ -1373,6 +1376,7 @@ impl<'e> Lowerer<'e> {
             constant: false,
             type_by_args: HashMap::new(),
             layout_params: HashMap::new(),
+            small: HashMap::new(),
             fns: FnTable::default(),
             sigs: HashMap::new(),
             func_by_key: HashMap::new(),
@@ -2048,10 +2052,16 @@ impl<'e> Lowerer<'e> {
         // are boxed: a boxed field and an `i64` field are different layouts.
         let lkey_name = if boxed.iter().flatten().any(|b| *b) { format!("{}#boxed", d.name) } else { d.name.to_string() };
         let lkey = (lkey_name, fields.clone());
+        // Those of the fields that exist. They are the same for all instances with this key.
+        let small = self.declared_cells(d);
+        let of_ctor =
+            |(cells, rts): (&Vec<Cell>, &Vec<Rt>)| cells.iter().zip(rts).filter(|(_, rt)| rt.is_some()).map(|(c, _)| *c).collect();
+        let cells = small.iter().zip(&fields).map(of_ctor).collect();
+        let declared = Declared { cells, in_blocks: boxed.iter().flatten().any(|b| *b) };
         let id = match self.type_by_layout.get(&lkey) {
             Some(t) => *t,
             None => {
-                let Some(id) = self.types.add(TypeDef { name, ctors: ctor_defs }) else {
+                let Some(id) = self.types.add(TypeDef { name, ctors: ctor_defs }, &declared) else {
                     let most = vow_backend::limits::MAX_VALUE_SLOTS;
                     return Err(err(E_LIMIT, span, format!("a value of `{}` takes more than {most} slots of 8 bytes", at.show())).note(
                         "limit: a value of a data type is stored whole, with the values in its fields; put large data in an `Array`",
@@ -2590,7 +2600,7 @@ impl<'e> Lowerer<'e> {
             _ => None,
         };
         let elem = ir(elem_rt);
-        let stride = rt::stride(&self.types, elem);
+        let stride = self.types.bytes(elem);
         // The position of the argument that is an element, if any; every other runtime
         // argument is an integer or a pointer.
         let elem_at = match name {
@@ -2629,9 +2639,9 @@ impl<'e> Lowerer<'e> {
         self.with_args(cx, &args, reuse, |l, cx, v| {
             let f = match name {
                 ARRAY_NEW => l.fns.array_new(&l.types, elem, &format!("{elem:?}")),
-                ARRAY_GET => return Ok(l.fns.load_elem(&l.types, elem, at(v[0].clone(), v[1].clone()))),
+                ARRAY_GET => return Ok(l.fns.load_val(&l.types, elem, at(v[0].clone(), v[1].clone()))),
                 ARRAY_SET => {
-                    let st = l.fns.store_elem(&l.types, elem, at(v[0].clone(), v[1].clone()), v[2].clone());
+                    let st = l.fns.store_val(&l.types, elem, at(v[0].clone(), v[1].clone()), v[2].clone());
                     return Ok(cx.seq(st, v[0].clone()));
                 }
                 // An array whose elements take no memory may have any length.

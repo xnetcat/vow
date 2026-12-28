@@ -2562,9 +2562,25 @@ Lowering (`crates/lower`) does this:
   block in the heap grows where it is. In native programs the pages inside of free space of 1 MiB and more may go
   back to the system while the program runs.
 - `Array(T, n)` is a pointer to a block holding the length and `n` elements. `T` must be a closed,
-  non-linear runtime type. An element takes the 8-byte words of its representation, except in
-  `Array(Bool, n)`, where it takes one byte. A value of a type with one constructor takes the words
-  of its fields and nothing more; with several, one word says which.
+  non-linear runtime type.
+- A value in memory, as an element of an `Array` or a `vec.Vec` or in the block of a recursive type, takes the bytes of its fields, and with
+  several constructors a number that says which. That number takes one byte, or two with more than 256 constructors. An `i64`, an `f64` and what is a pointer
+  take 8 bytes, a `Bool` one. A refinement of `i64` (5.11) takes 1, 2 or 4 bytes if its condition says of both ends that the number fits, with a sign
+  or without:
+
+  | declared | bytes | | declared | bytes |
+  |---|---|---|---|---|
+  | `u8`, `i8` | 1 | | `type Rgb { rgb(r: u8, g: u8, b: u8) }` | 3 |
+  | `u16`, `i16` | 2 | | `type Token { token(kind: u8, start: u32, len: u32) }` | 12 |
+  | `u32`, `i32` | 4 | | `type Colour { red, black }` | 1 |
+  | `type Percent = i64 where self in 0..=100` | 1 | | `type Sale { sale(price: i64, percent: Percent) }` | 16 |
+
+  Fields stand in an order that leaves few gaps, each at a multiple of its size, and a value takes a multiple of its largest part. A type that would take as much room
+  with narrow fields has fields of 8 bytes; one that is in blocks of its own (a recursive one) has them if its block would be as large.
+- Only comparisons of the number with constants count, joined by `&&`, `||`, `!` and `if`. In `type Below(n: i64) = i64 where self in 0..n` the end is a
+  parameter, so a `Below(n)` takes 8 bytes with every `n`: a function may work on an `Array(Below(n), k)` for all of them. A field that is
+  declared as `x: Below(100)` takes one byte, because it is 100 for everybody.
+- In registers, on the stack and as arguments numbers have 64 bits.
 - `Str` is a pointer to a block holding a length, a capacity and bytes. `Bytes(n)` is a pointer to
   such a block of length `n`, one byte per element, so `Bytes.to_str` and `Str.to_bytes` only change
   the type. The empty string `""` takes no block.
@@ -3456,7 +3472,7 @@ code is missing here):
 - Pure functions that are stored or returned (procs can be, 5.7); methods, values that carry their instance (a type of procs does, 5.7); default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
 - Integer types other than `i64` that are built in: `u8` to `i32` are refinements of it in the library, `u64` and `i128` data types
-  with operators (5.13), and a field of one of them takes 64 bits (narrow arrays store them narrowly); `f32`; no characters (a byte is an `i64`), no Unicode type.
+  with operators (5.13). A field of the narrow ones takes their width in memory (9.3); `f32`; no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, but for the locks, channels and shapes of `std/order.vow`, and against endless loops in a `proc` that does not say `ends`. Of the stack, only a program whose recursion has a bound is safe (9.1).

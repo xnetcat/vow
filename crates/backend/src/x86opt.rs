@@ -1852,10 +1852,16 @@ impl Gen<'_> {
                 let m = self.heap(*addr);
                 let Some(d) = self.dst(*dst) else { return };
                 match elem {
-                    Elem::I16 if planted!(Extend) => enc(&mut self.a, false, false, &[0x0F, 0xB7], d, m), // movzx d32, word
-                    Elem::I32 if planted!(Extend) => enc(&mut self.a, false, false, &[0x8B], d, m),       // mov d32, dword
-                    Elem::I16 => enc(&mut self.a, true, false, &[0x0F, 0xBF], d, m),                      // movsx d64, word
-                    Elem::I32 => enc(&mut self.a, true, false, &[0x63], d, m),                            // movsxd d64, dword
+                    Elem::U16 if planted!(Extend) => enc(&mut self.a, true, false, &[0x0F, 0xBF], d, m),
+                    Elem::U32 if planted!(Extend) => enc(&mut self.a, true, false, &[0x63], d, m),
+                    Elem::I8 if planted!(Extend) => enc(&mut self.a, false, false, &[0x0F, 0xB6], d, m),
+                    Elem::I16 if planted!(Extend) => enc(&mut self.a, false, false, &[0x0F, 0xB7], d, m),
+                    Elem::I32 if planted!(Extend) => enc(&mut self.a, false, false, &[0x8B], d, m),
+                    Elem::U16 => enc(&mut self.a, false, false, &[0x0F, 0xB7], d, m), // movzx d32, word
+                    Elem::U32 => enc(&mut self.a, false, false, &[0x8B], d, m),       // mov d32, dword
+                    Elem::I8 => enc(&mut self.a, true, false, &[0x0F, 0xBE], d, m),   // movsx d64, byte
+                    Elem::I16 => enc(&mut self.a, true, false, &[0x0F, 0xBF], d, m),  // movsx d64, word
+                    Elem::I32 => enc(&mut self.a, true, false, &[0x63], d, m),        // movsxd d64, dword
                     Elem::F32 => {
                         sse(&mut self.a, 0, false, XORPS, d, Rm::R(d));
                         sse(&mut self.a, SS, false, 0x5A, d, m); // cvtss2sd
@@ -1868,7 +1874,7 @@ impl Gen<'_> {
             Inst::StoreAs { elem, addr, val } => {
                 let m = self.heap(*addr);
                 match (elem, self.src(*val)) {
-                    (Elem::I16, s) => {
+                    (Elem::I16 | Elem::U16, s) => {
                         self.a.put(&[0x66]);
                         match s {
                             Src::I(v) => {
@@ -1878,11 +1884,11 @@ impl Gen<'_> {
                             s => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
                         }
                     }
-                    (Elem::I32, Src::I(v)) => {
+                    (Elem::I32 | Elem::U32, Src::I(v)) => {
                         enc(&mut self.a, false, false, &[0xC7], 0, m);
                         self.a.put(&(v as i32).to_le_bytes());
                     }
-                    (Elem::I32, s) => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
+                    (Elem::I32 | Elem::U32, s) => enc(&mut self.a, false, false, &[0x89], in_reg(s), m),
                     (Elem::Pair, s) => sse(&mut self.a, 0, false, 0x11, in_reg(s), m), // movups
                     (Elem::Quad, s) => vex(&mut self.a, true, false, Form(0, 1, 0x11), in_reg(s), 0, m),
                     (Elem::F32, s) => {
@@ -1892,7 +1898,7 @@ impl Gen<'_> {
                         sse(&mut self.a, SD, false, 0x5A, FTEMP, Rm::R(in_reg(s))); // cvtsd2ss
                         sse(&mut self.a, SS, false, 0x11, FTEMP, m); // movss
                     }
-                    (Elem::U8 | Elem::Word | Elem::Length, _) => unreachable!("an `Inst::Store`"),
+                    (Elem::U8 | Elem::I8 | Elem::Word | Elem::Length, _) => unreachable!("an `Inst::Store`"),
                 }
             }
             // A `mov` of an aligned word is whole, and in order with the others.

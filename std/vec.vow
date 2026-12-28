@@ -3,7 +3,7 @@
 // The axioms hold in the model of `vec.Vec(T)` as the finite sequences of values of
 // `T` whose length is at most 9223372036854775807. There, `vec.push` onto a sequence of that
 // length gives the same sequence back; a program runs out of memory long before, because an
-// element takes at least 8 bytes.
+// element takes at least one byte.
 
 import "std/eq.vow";
 

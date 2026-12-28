@@ -15,6 +15,7 @@ use vow_ir::{CtorDef, Expr, FuncId, Import, ImportId, LocalId, MatchArm, PrimOp,
 
 use crate::codes::*;
 use crate::rt::{add, call, eq, if_, int, load, lt, prim, store8, Fb, FnTable, STR_BYTES};
+use crate::types::Declared;
 use crate::{err, internal, ir, ArgPos, Cx, LResult, Lowerer, Rt};
 
 /// The exit status when C, or a host that calls an `export`, breaks what was declared. (134 says that there is no more memory.)
@@ -527,7 +528,7 @@ impl Lowerer<'_> {
             return Ok(*t);
         }
         let def = TypeDef { name: key.0.clone(), ctors: vec![CtorDef { name: "got".into(), fields: tys.to_vec() }] };
-        let Some(id) = self.types.add(def) else {
+        let Some(id) = self.types.add(def, &Declared::default()) else {
             let most = vow_backend::limits::MAX_VALUE_SLOTS;
             return Err(err(E_LIMIT, span, format!("the results of this function of C take more than {most} numbers")));
         };

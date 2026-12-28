@@ -174,8 +174,8 @@ fn memory(i: &Inst) -> Memory {
         let value = store.filter(|_| elem != Elem::F32).map(arg);
         let bytes = elem.bytes() as u16;
         let extend = match elem {
-            Elem::U8 => Extend::Zero,
-            Elem::I16 | Elem::I32 => Extend::Sign,
+            Elem::U8 | Elem::U16 | Elem::U32 => Extend::Zero,
+            Elem::I8 | Elem::I16 | Elem::I32 => Extend::Sign,
             Elem::F32 => Extend::Single,
             Elem::Word | Elem::Length | Elem::Pair | Elem::Quad => Extend::Whole,
         };

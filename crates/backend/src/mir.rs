@@ -672,9 +672,12 @@ impl WideOp {
 /// What a load or store moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Elem {
-    /// A byte, zero-extended.
+    /// A byte, zero-extended, and the same of two and four.
     U8,
+    U16,
+    U32,
     /// Sign-extended.
+    I8,
     I16,
     I32,
     /// A binary32 number, which is a float (of 64 bits) here.
@@ -693,9 +696,9 @@ pub(crate) enum Elem {
 impl Elem {
     pub(crate) fn bytes(self) -> i64 {
         match self {
-            Elem::U8 => 1,
-            Elem::I16 => 2,
-            Elem::I32 | Elem::F32 => 4,
+            Elem::U8 | Elem::I8 => 1,
+            Elem::U16 | Elem::I16 => 2,
+            Elem::U32 | Elem::I32 | Elem::F32 => 4,
             Elem::Word | Elem::Length => 8,
             Elem::Pair => 16,
             Elem::Quad => 32,
@@ -721,6 +724,11 @@ impl Elem {
         }
     }
 
+    /// Whether a store of either writes the same bytes for a number that both can hold.
+    pub(crate) fn same_bytes(self, other: Elem) -> bool {
+        self == other || self.class() == Class::Int && other.class() == Class::Int && self.bytes() == other.bytes()
+    }
+
     /// What is known of a word is known of a length, and the other way round.
     pub(crate) fn plain(self) -> Elem {
         if self == Elem::Length {
@@ -734,6 +742,9 @@ impl Elem {
     pub(crate) fn range(self) -> (i64, i64) {
         match self {
             Elem::U8 => (0, 255),
+            Elem::U16 => (0, u16::MAX.into()),
+            Elem::U32 => (0, u32::MAX.into()),
+            Elem::I8 => (i8::MIN.into(), i8::MAX.into()),
             Elem::I16 => (i16::MIN.into(), i16::MAX.into()),
             Elem::I32 => (i32::MIN.into(), i32::MAX.into()),
             Elem::Length => (0, vow_ir::MAX_LEN),
@@ -2069,10 +2080,21 @@ impl Builder<'_> {
                 self.push(Inst::Store { wide, addr: Addr::of(a[0]), val: a[1] })?;
                 return Ok(vec![]);
             }
-            PrimOp::Load16 | PrimOp::Load32 | PrimOp::FLoad32 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::FStore32 => {
+            PrimOp::Load8S
+            | PrimOp::Load16
+            | PrimOp::Load16U
+            | PrimOp::Load32
+            | PrimOp::Load32U
+            | PrimOp::FLoad32
+            | PrimOp::Store16
+            | PrimOp::Store32
+            | PrimOp::FStore32 => {
                 let elem = match op {
                     PrimOp::Load16 | PrimOp::Store16 => Elem::I16,
                     PrimOp::Load32 | PrimOp::Store32 => Elem::I32,
+                    PrimOp::Load8S => Elem::I8,
+                    PrimOp::Load16U => Elem::U16,
+                    PrimOp::Load32U => Elem::U32,
                     _ => Elem::F32,
                 };
                 self.check(a[0], false)?;

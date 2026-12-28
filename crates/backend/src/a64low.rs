@@ -159,6 +159,15 @@ pub(crate) fn hints(f: &Fun, i: &Inst, m: &Machine, mut hint: impl FnMut(Op, Hin
 pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
     match (elem, class) {
         (Elem::U8, _) => Mem::B,
+        (Elem::I8, _) => {
+            if load {
+                Mem::Sb
+            } else {
+                Mem::B
+            }
+        }
+        (Elem::U16, _) => Mem::H,
+        (Elem::U32, _) => Mem::W,
         (Elem::I16, _) => {
             if load {
                 Mem::Sh
@@ -507,8 +516,8 @@ pub(crate) fn legalize(f: &mut Fun) {
                 }
                 Inst::StoreAs { elem, val, .. } => {
                     match (*elem, &mut *val) {
-                        (Elem::I16, Op::I(k)) => *k = i64::from(*k as i16),
-                        (Elem::I32, Op::I(k)) => *k = i64::from(*k as i32),
+                        (Elem::I16 | Elem::U16, Op::I(k)) => *k = i64::from(*k as i16),
+                        (Elem::I32 | Elem::U32, Op::I(k)) => *k = i64::from(*k as i32),
                         // The number that is stored, by its bits.
                         (Elem::F32, Op::F(k)) => (*elem, *val) = (Elem::I32, Op::I(i64::from(float::to_f32(*k) as i32))),
                         _ => {}

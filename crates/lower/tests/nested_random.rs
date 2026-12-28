@@ -1,7 +1,8 @@
 //! Random data types that contain themselves through others, copyable and linear ones, with vectors:
 //! values of them are borrowed, copied, compared, shown, taken apart, made again by a function that calls
 //! itself under a constructor, moved through a group, kept by stored
-//! functions and used by several threads. The generator knows what each program prints. Every
+//! functions and used by several threads. Many of their numbers take one, two or four bytes in memory
+//! (docs/LANGUAGE.md 9.3), and are often the first or the last one that fits. The generator knows what each program prints. Every
 //! program runs in the interpreter, natively with and without the optimiser and as WebAssembly, and
 //! must leave no block behind; a block freed twice shows as a wrong text or a wrong count.
 //!
@@ -11,7 +12,7 @@ mod common;
 
 use std::fmt::Write as _;
 
-use common::run_all_files;
+use common::{eq_and_show, run_all_files};
 
 struct Rng(u64);
 
@@ -33,6 +34,8 @@ impl Rng {
 #[derive(Clone, Debug)]
 enum Ty {
     Int,
+    /// A number of the type with this place in `SMALL`.
+    Small(usize),
     Bool,
     Str,
     /// The type that is being declared.
@@ -42,6 +45,19 @@ enum Ty {
     Data(usize, Vec<Ty>),
     Vec(Box<Ty>),
 }
+
+/// Types of numbers that take less than 8 bytes in memory: the name, the least number and the largest.
+const SMALL: [(&str, i64, i64); 9] = [
+    ("u8", 0, 255),
+    ("i8", -128, 127),
+    ("u16", 0, 65535),
+    ("i16", -32768, 32767),
+    ("u32", 0, 4294967295),
+    ("i32", -2147483648, 2147483647),
+    ("Under(256)", 0, 255),
+    ("Around(128)", -128, 128),
+    ("Around(32768)", -32768, 32768),
+];
 
 struct Data {
     name: String,
@@ -53,7 +69,7 @@ struct Data {
 
 #[derive(Clone)]
 enum Value {
-    Int(usize),
+    Int(i64),
     Bool(bool),
     Str(usize),
     Ctor(usize, Vec<Value>),
@@ -65,7 +81,7 @@ struct Types(Vec<Data>);
 
 fn is_linear(t: &Ty, ds: &[Data], me: &Data) -> bool {
     match t {
-        Ty::Int | Ty::Bool => false,
+        Ty::Int | Ty::Small(_) | Ty::Bool => false,
         Ty::Str | Ty::Vec(_) => true,
         Ty::Itself => me.linear,
         Ty::Param(k) => me.params[*k],
@@ -96,6 +112,7 @@ fn copyable_around_itself(t: &Ty, ds: &[Data]) -> bool {
 fn random_type(r: &mut Rng, ds: &[Data], me: &Data, linear: bool, depth: usize) -> Ty {
     for _ in 0..50 {
         let t = match r.below(10) {
+            0 if r.percent(65) => Ty::Small(r.below(SMALL.len())),
             0 => Ty::Int,
             1 => Ty::Bool,
             2 => Ty::Str,
@@ -159,6 +176,7 @@ impl Types {
     fn show_type(&self, t: &Ty, me: &Data) -> String {
         match t {
             Ty::Int => "i64".into(),
+            Ty::Small(k) => SMALL[*k].0.into(),
             Ty::Bool => "Bool".into(),
             Ty::Str => "Str".into(),
             Ty::Itself if me.params.is_empty() => me.name.clone(),
@@ -228,7 +246,11 @@ impl Types {
     fn value(&self, r: &mut Rng, t: &Ty, depth: usize, left: &mut usize) -> Option<Value> {
         *left = left.checked_sub(1)?;
         match t {
-            Ty::Int => Some(Value::Int(r.below(1000))),
+            Ty::Int => Some(Value::Int(r.below(1000) as i64)),
+            Ty::Small(k) => {
+                let (_, lo, hi) = SMALL[*k];
+                Some(Value::Int([lo, hi, lo + r.below((hi - lo) as usize) as i64][r.below(3)]))
+            }
             Ty::Bool => Some(Value::Bool(r.percent(50))),
             Ty::Str => Some(Value::Str(r.below(100_000))),
             Ty::Vec(t) => {
@@ -272,14 +294,14 @@ impl Types {
     }
 
     /// Every number and string in `v` that field accesses get to from `path`, with what it gives as a number.
-    fn paths(&self, t: &Ty, v: &Value, path: &str, out: &mut Vec<(String, usize)>) {
+    fn paths(&self, t: &Ty, v: &Value, path: &str, out: &mut Vec<(String, i64)>) {
         match v {
             Value::Int(n) => out.push((path.into(), *n)),
-            Value::Bool(b) => out.push((format!("(if {path} {{ 1 }} else {{ 0 }})"), usize::from(*b))),
-            Value::Str(n) => out.push((format!("Str.len({path})"), n.to_string().len())),
+            Value::Bool(b) => out.push((format!("(if {path} {{ 1 }} else {{ 0 }})"), i64::from(*b))),
+            Value::Str(n) => out.push((format!("Str.len({path})"), n.to_string().len() as i64)),
             Value::Vec(vs) => {
                 let Ty::Vec(t) = t else { return };
-                out.push((format!("vec.len({}, {path})", self.show_type(t, self.root())), vs.len()));
+                out.push((format!("vec.len({}, {path})", self.show_type(t, self.root())), vs.len() as i64));
             }
             Value::Ctor(c, vs) if self.data(t).ctors.len() == 1 => {
                 for (j, (t, v)) in self.fields(t, *c).iter().zip(vs).enumerate() {
@@ -443,6 +465,22 @@ proc runK() -> Unit {
 }
 ";
 
+const NUMBERS: &str = "
+type Under(n: i64) = i64 where self in 0..n
+type Around(n: i64) = i64 where -n <= self && self <= n
+";
+const FILES: [&str; 9] = [
+    "std/option.vow",
+    "std/vec.vow",
+    "std/fun.vow",
+    "std/u8.vow",
+    "std/i8.vow",
+    "std/u16.vow",
+    "std/i16.vow",
+    "std/u32.vow",
+    "std/i32.vow",
+];
+
 /// Runs one program for `seed`: how many of its types have themselves in a type that may be copied, how
 /// many values were read by field accesses, and how many calls stand under a constructor.
 fn program(seed: u64) -> [usize; 3] {
@@ -462,7 +500,7 @@ fn program(seed: u64) -> [usize; 3] {
         types.paths(&Ty::Itself, &v, "a", &mut paths);
         copyable += usize::from(root.ctors.iter().flatten().any(|t| copyable_around_itself(t, &types.0)));
         reads += paths.len();
-        let sum: usize = paths.iter().map(|p| p.1).sum();
+        let sum: i64 = paths.iter().map(|p| p.1).sum();
         let read = paths.iter().fold("0".to_string(), |s, p| format!("{s} + {}", p.0));
         src += &types.declarations();
         let again = types.again(&mut forms, &format!("again{case}"));
@@ -478,8 +516,18 @@ fn program(seed: u64) -> [usize; 3] {
         let _ = writeln!(want, "{s}\nsame\n{s}\n{sum}\n{sum}\n{sum}\n{made}\n{s}\n{s}\nran");
         case += 1;
     }
-    let src = format!("{src}proc main() -> i64 {{\n{main}  0\n}}\n");
-    let ran = std::panic::catch_unwind(|| run_all_files(&["std/vec.vow", "std/fun.vow", &src]));
+    let names = eq_and_show(&[
+        ("u8", &[]),
+        ("i8", &[]),
+        ("u16", &[]),
+        ("i16", &[]),
+        ("u32", &[]),
+        ("i32", &[]),
+        ("Under", &["n"]),
+        ("Around", &["n"]),
+    ]);
+    let src = format!("{NUMBERS}{names}{src}proc main() -> i64 {{\n{main}  0\n}}\n");
+    let ran = std::panic::catch_unwind(|| run_all_files(&FILES.into_iter().chain([&*src]).collect::<Vec<_>>()));
     match ran {
         Ok((out, code)) => assert_eq!((&*out, code), (&*want, 0), "seed {seed}:\n{src}"),
         Err(_) => panic!("seed {seed}:\n{src}"),

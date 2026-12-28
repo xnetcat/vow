@@ -142,13 +142,16 @@ impl Gen<'_> {
                 }
                 self.word(true, Mem::X, d[usize::from(n)], p, k);
             }
-            Vop::LoadExtend { from, .. } => {
+            Vop::LoadExtend { from, signed, .. } => {
                 let (p, k) = at.expect("a load");
-                let (elem, bytes) = match from {
-                    Lane::W1 => (Elem::U8, 1),
-                    Lane::W2 => (Elem::I16, 2),
-                    Lane::W4 => (Elem::I32, 4),
-                    Lane::W8 => (Elem::Word, 8),
+                let (elem, bytes) = match (from, signed) {
+                    (Lane::W1, false) => (Elem::U8, 1),
+                    (Lane::W1, true) => (Elem::I8, 1),
+                    (Lane::W2, false) => (Elem::U16, 2),
+                    (Lane::W2, true) => (Elem::I16, 2),
+                    (Lane::W4, false) => (Elem::U32, 4),
+                    (Lane::W4, true) => (Elem::I32, 4),
+                    (Lane::W8, _) => (Elem::Word, 8),
                 };
                 let m = crate::a64low::mem(elem, crate::mir::Class::Int, true);
                 self.word(true, m, d[0], p, k);

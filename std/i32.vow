@@ -4,7 +4,7 @@
 // expected. The other ways in have names: `i32.check(x)` tests and gives an `option.Option(i32)`, `i32.wrap(x)` keeps the lowest
 // bits, and `i32.sat(x)` takes the nearest number there is. The result of `a + b` is an `i64`.
 //
-// It takes 64 bits, like any number. `Bytes`, `I16s` and `I32s` hold many small ones in less.
+// As a field of a type in an array, a vector or a recursive type, and as their element, it takes four bytes. In a variable it has 64 bits.
 
 import "std/option.vow";
 

@@ -551,3 +551,16 @@ pub fn on_one_processor<T>(f: impl FnOnce() -> T) -> T {
     #[cfg(not(target_os = "linux"))]
     f()
 }
+
+/// What `derive (eq, show)` calls for a field of each of these types, which refine `i64`: the name, and its parameters.
+#[allow(dead_code)]
+pub fn eq_and_show(types: &[(&str, &[&str])]) -> String {
+    let mut s = String::new();
+    for (name, params) in types {
+        let declared: String = params.iter().map(|p| format!("{p}: i64, ")).collect();
+        let whole = if params.is_empty() { name.to_string() } else { format!("{name}({})", params.join(", ")) };
+        s += &format!("fn {name}.eq({declared}a: {whole}, b: {whole}) -> Bool {{ a == b }}\n");
+        s += &format!("fn {name}.show({declared}a: {whole}) -> Str {{ Str.from_i64(a) }}\n");
+    }
+    s
+}
