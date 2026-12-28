@@ -54,6 +54,15 @@ impl Globals {
         }
     }
 
+    /// A name like `name` that neither the program nor the library has. `later`: whether the rest of the file declares one.
+    fn free_name(&self, name: &str, later: &dyn Fn(&str) -> bool) -> String {
+        let mut other = format!("my_{name}");
+        while self.is_taken(&other) || self.library_names.is_some_and(|l| (l.module)(&other).is_some()) || later(&other) {
+            other.insert_str(0, "my_");
+        }
+        other
+    }
+
     /// Reports `name`, which the file of `vis` declares at `span`, if it is one of the library. Whether it is. `written`: the name stands
     /// there itself, and does not come with another declaration, as a constructor does.
     pub(crate) fn is_of_library(
@@ -69,7 +78,8 @@ impl Globals {
         // In `extern "C"` these are types of C, whatever a program declares, so nothing else can have their names.
         if let Some((word, what)) = crate::C_WORDS.iter().find(|(word, _)| *word == name) {
             let message = format!("duplicate declaration: expected a new name, found `{word}`, a word of `extern \"C\"`: {what}");
-            diags.push(Diag::new(codes::DUPLICATE_DECL, span, message).note(format!("hint: call yours another name, such as `my_{word}`")));
+            let other = self.free_name(word, later);
+            diags.push(Diag::new(codes::DUPLICATE_DECL, span, message).note(format!("hint: call yours another name, such as `{other}`")));
             return true;
         }
         let Some(library) = self.library_names.filter(|_| !self.copies.contains(&vis.file)) else { return false };
@@ -96,13 +106,7 @@ impl Globals {
             false => String::new(),
         };
         // A function of an instance has no name that could be another one.
-        let other = (!self.is_member(name)).then(|| {
-            let mut other = format!("my_{name}");
-            while self.is_taken(&other) || (library.module)(&other).is_some() || later(&other) {
-                other.insert_str(0, "my_");
-            }
-            format!("call yours another name, such as `{other}`")
-        });
+        let other = (!self.is_member(name)).then(|| format!("call yours another name, such as `{}`", self.free_name(name, later)));
         let ways: Vec<String> = [Some(import).filter(|i| !i.is_empty()), other].into_iter().flatten().collect();
         let message = format!("duplicate declaration: expected a new name, found `{name}`, which the library declares in std/{module}");
         diags.push(Diag::new(codes::DUPLICATE_DECL, span, message).note(format!("hint: {}", ways.join(", or "))));

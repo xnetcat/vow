@@ -122,6 +122,10 @@ fn the_words_of_c() {
     }
     w.put("a.vow", &format!("type c {{ int(n: i64), other }}\n{main}"));
     assert_eq!(w.taken("a.vow").0, ["c.int"]);
+    // The name that is proposed is free.
+    w.put("a.vow", "fn my_c.int(n: i64) -> i64 { n }\nfn c.int(n: i64) -> i64 { n }\nfn my_my_c.int(n: i64) -> i64 { n }\n");
+    let (_, said) = w.taken("a.vow");
+    assert!(said.contains("such as `my_my_my_c.int`"), "{said}");
 }
 
 /// What begins a window has a name that no program can take, so `window.start` is free.

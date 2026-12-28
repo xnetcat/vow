@@ -573,7 +573,7 @@ errors. An absolute path is `E4004`. A relative path may use `..` and may leave 
 directory. A link in the place of a file, also of the root, may lead only to a file whose name ends in `.vow`, too. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
 The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
-No program declares a name that a file of the standard library declares, whether or not it imports that module (`E1003`). Only these names are taken:
+No program declares a name that a file of the standard library declares, whether or not it imports that module (`E1003`). Only exact names are taken:
 `fn heap.len` is an error, and `fn heap.weight` is none, because `std/heap.vow` has no `heap.weight`. A file with exactly the text of a module of the
 library may have its names; of an edited copy at `std/heap.vow` the error says that `vow` has to be built with it first.
 The words of `extern "C"`, such as `c.int` ([FFI](FFI.md)), are taken in the same way: there they are types of C, whatever a program declares.
