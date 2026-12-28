@@ -78,6 +78,12 @@ fn sha() {
     passes("sha");
 }
 
+/// What unpacks data or reads a picture takes every number as its limit.
+#[test]
+fn any_limit() {
+    passes("any_limit");
+}
+
 /// The numbers of a fixed width.
 #[test]
 fn widths() {

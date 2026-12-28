@@ -1,11 +1,12 @@
 /**
  * vow.js: loads a WebAssembly module built by `vow build --target wasm`, in a browser
- * or in Node 22, Bun and Deno. No dependencies.
+ * or in Node 22.3 and later, Bun and Deno. No dependencies.
  *
  *   import { loadVow } from "./vow.js";
  *   const app = await loadVow(fetch("prog.wasm"), {          // bytes, ArrayBuffer, Response, WebAssembly.Module or Promise of one
  *     stdout: (text) => {},                                    // what it prints; without this, the process's
  *                                                              // standard output, or the console of a page
+ *                                                              // (bytes that are no UTF-8 are U+FFFD in `text`, and as they are in both others)
  *     output: (stream, bytes) => {},                           // or: every byte written to stream 1 or 2, as it is
  *     stdin: "text",                                           // the standard input: a string or Uint8Array
  *     args: ["a", "b"], env: { NAME: "value" },                // what std/env.vow finds
@@ -429,30 +430,50 @@ function counting(patience, state) {
   const leave = () => { const now = performance.now(); used += now - mark; mark = now; };
   const enter = () => { const now = performance.now(); used += Math.min(SHORT, now - mark); mark = now; };
   const begin = () => { used = 0; mark = performance.now(); };
+  // Who calls `app.instance.exports` does not say when that begins: then all counts until the event loop runs.
+  const beginAlone = () => {
+    if (depth !== 0 || alone) return;
+    alone = true;
+    begin();
+    setTimeout(() => { alone = false; });
+  };
   const tick = () => {
     if (state.over) throw state.over.error;
     if (patience === undefined) return;
-    // Who calls `app.instance.exports` does not say when that begins: then until the event loop runs.
-    if (depth === 0 && !alone) {
-      alone = true;
-      begin();
-      setTimeout(() => { alone = false; });
-    }
+    beginAlone();
     if (used + performance.now() - mark > patience) throw impatient(patience);
   };
-  if (patience === undefined) return { tick, within: (f) => f, outside: (f) => f };
+  // A function of the page can end the program while a call of it is under way: with another call, or with `app.stop()`. Then this one ends,
+  // too, before it computes on what the other one left, whether the page has caught the error or not.
+  // After `main` has returned what it left is whole, and a page may still go to `app.instance.exports` itself: `before` is the end that such a
+  // call began with. An error that a function of the page throws ends the call by itself, and stays the one that is told.
+  const goesOn = (before) => {
+    const { over } = state;
+    if (over && !(over.returned && over === before)) throw over.error;
+  };
+  if (patience === undefined) {
+    const whole = (f) => (...args) => { const before = state.over, result = f(...args); goesOn(before); return result; };
+    return { tick, within: whole, outside: whole };
+  }
   return {
     tick,
     within: (f) => (...args) => {
       if (depth++ === 0) begin(); else enter();
-      try { return f(...args); } finally { leave(); depth--; }
+      const before = state.over;
+      let result;
+      try { result = f(...args); } finally { leave(); depth--; }
+      goesOn(before);
+      return result;
     },
     outside: (f) => (...args) => {
+      beginAlone();
       leave();
+      const before = state.over;
       let result;
       try { result = f(...args); } finally { enter(); }
+      goesOn(before);
       // A loop that spends its time in here comes to `tick` seldom.
-      if (used > patience && !state.over) throw impatient(patience);
+      if (used > patience) throw impatient(patience);
       return result;
     },
   };
@@ -468,11 +489,6 @@ function writeAll(stream, bytes) {
     }
   }
 }
-// What a program prints, when nobody asked for it.
-const print = (text) => {
-  if (typeof process === "object" && process.getBuiltinModule) writeAll(1, new TextEncoder().encode(text));
-  else console.log(text.replace(/\n$/, ""));
-};
 
 // ----- The secret -----
 
@@ -627,7 +643,20 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     const fd = need().openSync(bytes, bits, mode);
     const s = need().fstatSync(fd);
     if (s.isDirectory()) return add({ kind: "dir", fd, name: need().realpathSync.native(bytes, { encoding: "buffer" }), users: 1 });
-    return add({ kind: "file", fd, regular: s.isFile(), append: (flags & 0o2000) !== 0, at: 0, users: 1 });
+    return add({ kind: "file", fd, regular: s.isFile(), reads: (flags & 3) === 0, append: (flags & 0o2000) !== 0, name: bytes, at: 0, users: 1 });
+  };
+  // On Windows a handle that appends can do nothing else, so `run` gets another one of the same file. `e` is the error without it.
+  const otherHandle = (f, e, run) => {
+    if (process.platform !== "win32" || !f.append || e.code !== "EPERM") throw e;
+    const fs = need();
+    const fd = fs.openSync(f.name, fs.constants.O_WRONLY);
+    try {
+      const [a, b] = [f.fd, fd].map((fd) => fs.fstatSync(fd, { bigint: true }));
+      if (a.dev !== b.dev || a.ino !== b.ino) throw e; // the name has another file by now
+      run(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
   };
   // The path of an open directory. Node takes only whole paths; on Linux one of them begins at the open directory itself, wherever that is
   // now, and is undefined where there is no `/proc`. Elsewhere it is the path that the directory had when it was opened.
@@ -747,9 +776,10 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       if (f === input || !(f.kind === "bytes" || f.regular)) throw oserr("ESPIPE");
       const end = f.kind === "bytes" ? f.bytes.length : Number(need().fstatSync(f.fd).size);
       const base = [0, f.at, end][Number(whence)];
-      const to = base === undefined ? -1 : base + Number(offset);
-      if (to < 0) throw oserr("EINVAL");
-      return (f.at = to);
+      const to = base === undefined ? -1n : BigInt(base) + offset;
+      // No file is larger than a number can count, and no system lets a file have such a place.
+      if (to < 0n || to > BigInt(Number.MAX_SAFE_INTEGER)) throw oserr("EINVAL");
+      return (f.at = Number(to));
     },
     72: (h, command) => {
       // Node has no locks on files.
@@ -767,8 +797,13 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     },
     77: (h, size) => {
       const f = file(h);
-      if (f.fd === undefined || !f.regular || size < 0n) throw oserr("EINVAL");
-      need().ftruncateSync(f.fd, Number(size));
+      if (f.fd === undefined || !f.regular || f.reads || size < 0n) throw oserr("EINVAL");
+      const resize = (fd) => need().ftruncateSync(fd, Number(size));
+      try {
+        resize(f.fd);
+      } catch (e) {
+        otherHandle(f, e, resize);
+      }
       return 0;
     },
     91: (h, mode) => {
@@ -880,7 +915,7 @@ const threads = async () => ({
 });
 
 export async function loadVow(source, options = {}) {
-  const { imports = {}, exports: exportSigs = {}, stdout = print, output, stdin, args, env: environment, processors, ended, usually } = options;
+  const { imports = {}, exports: exportSigs = {}, stdout, output, stdin, args, env: environment, processors, ended, usually } = options;
   let bytes = await source;
   if (typeof Response !== "undefined" && bytes instanceof Response) {
     if (!bytes.ok) fail(`could not fetch the module: HTTP ${bytes.status}`);
@@ -927,16 +962,24 @@ export async function loadVow(source, options = {}) {
   };
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true }); // a text keeps all of its bytes
   const text = (data) => decoder.decode(team ? data.slice() : data); // browsers refuse memory that is shared
-  const streaming = new TextDecoder("utf-8");
 
-  // What the program writes to stream 1 is text for `stdout`, unless `output` takes the bytes; to
-  // stream 2, the process's standard error or the console.
-  const errors = new TextDecoder("utf-8");
+  // What the program writes to stream 1 is text for `stdout`, unless `output` takes the bytes. Without both it goes to the standard output
+  // of the process as it is, as stream 2 does to its standard error, or as text to the console.
+  const has = typeof process === "object" && process.getBuiltinModule;
+  const say = stdout ?? (has ? null : (text) => console.log(text.replace(/\n$/, "")));
+  const parts = [null, say, has ? null : (text) => console.error(text)].map((to) => to && { to, decoder: new TextDecoder("utf-8", { ignoreBOM: true }) });
   const put = output ?? ((stream, data) => {
-    if (stream === 1) stdout(streaming.decode(data, { stream: true }));
-    else if (typeof process === "object" && process.getBuiltinModule) writeAll(2, data);
-    else console.error(errors.decode(data, { stream: true }));
+    const text = parts[stream];
+    if (text) text.to(text.decoder.decode(data, { stream: true })); else writeAll(stream, data);
   });
+  // A character that the program has begun and not ended is shown when it has ended.
+  const flush = () => {
+    if (output) return;
+    for (const text of parts) {
+      const rest = text?.decoder.decode();
+      if (rest) text.to(rest);
+    }
+  };
 
   if (shares) {
     const { gather, sockets: some } = await threads();
@@ -953,7 +996,7 @@ export async function loadVow(source, options = {}) {
   // No prototypes: a module or name such as "constructor" or "__proto__" is an ordinary key.
   const env = Object.assign(Object.create(null), {
     vow: {
-      print_i64: outside((v) => written(() => (output ? output(1, new TextEncoder().encode(`${v}\n`)) : stdout(`${v}\n`)))),
+      print_i64: outside((v) => written(() => put(1, new TextEncoder().encode(`${v}\n`)))),
       print_bytes: outside((addr, len) => written(() => put(1, at(addr >>> 0, len >>> 0).slice()))),
       abort: (given) => {
         const { code, message } = aborted(isI64(given), at);
@@ -992,32 +1035,47 @@ export async function loadVow(source, options = {}) {
 
   const { now, later } = wrapExports({ instance, at, text, ours: described(module), wanted: exportSigs, state });
 
+  // A call that `app.stop()` ends fails for the one who awaits it. If nobody does, that is no error that nobody has seen: the page asked for it.
+  const watched = (call) => (...args) => {
+    const result = new Promise((resolve, reject) => {
+      call(...args).then(resolve, (error) => {
+        if (state.stopped && error === state.over.error) result.catch(() => {});
+        reject(error);
+      });
+    });
+    return result;
+  };
+
   return {
     instance,
     memory,
     threads: team !== null,
     uses: (from, name) => wanted.has(JSON.stringify([from, name])),
     exports: now,
-    async call(name, ...args) {
+    call: watched(async (name, ...args) => {
       const f = later.get(name);
       if (!f) fail(`the program has no export "${name}"`);
       return f(...args);
-    },
-    async main() {
+    }),
+    main: watched(async () => {
       if (state.over) throw new Error("main: the program has stopped and cannot be called again", { cause: state.over.error });
       if (team?.runs()) throw new Error("main: it runs already, and a program has only one");
       try {
         const result = await (team ? team.main() : state.run("main", []));
-        state.over ??= { error: new Error("`main` has returned") };
+        state.over ??= { error: new Error("`main` has returned"), returned: true };
         return Number(BigInt.asUintN(8, result));
       } catch (error) {
         const [status, says] = nativeEnd(error);
         if (says) put(2, new TextEncoder().encode(says));
         return status;
+      } finally {
+        flush();
       }
-    },
+    }),
     async stop() {
+      state.stopped ||= !state.over;
       if (team) await team.stop(); else state.over ??= { error: new Error("the program was stopped") };
+      flush();
     },
     live() {
       if (!memory) return { blocks: 0, bytes: 0 }; // no memory: nothing was ever allocated

@@ -542,6 +542,229 @@ process.exit(0);
     }
 }
 
+/// A function of the page ends the program while a call of it is under way, and catches the error. That call goes no further.
+#[test]
+fn a_call_under_way_ends_with_the_program() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("ended-within");
+    let src = "extern proc poke(n: i64) = \"page\" \"poke\";
+extern proc save(n: i64) = \"page\" \"save\";
+export fn twice(n: i64) -> i64 { n * 2 }
+export proc outer(n: i64) -> i64 { poke(n); save(n); n + 1 }
+export proc last(n: i64) -> i64 { poke(n); n + 1 }
+";
+    let threads = "export proc other(n: i64) -> i64 { let ends(s, r) = chan.new(i64, 1); chan.close(s); chan.finish(i64, r, fn(v: i64) => Unit.unit); n }\n";
+    for (name, src) in [("ended", src.to_string()), ("ended-threads", format!("import \"std/chan.vow\";\n{src}{threads}"))] {
+        let source = dir.join(format!("{name}.vow"));
+        std::fs::write(&source, &src).unwrap();
+        let wasm = build_wasm(&source, &dir, name);
+        node(
+            &dir,
+            name,
+            &format!(
+                r##"
+const alone = {alone};
+let app, caught, saved;
+const sig = {{ params: ["i64"], result: "unit" }};
+const load = (poke) => loadVow(readFileSync({wasm:?}), {{ ended: () => {{}}, imports: {{
+  "page.poke": {{ ...sig, fn: poke }}, "page.save": {{ ...sig, fn: () => saved++ }},
+}} }});
+// Another call that ends well changes nothing.
+app = await load((n) => {{ caught = app.exports.twice(n); }});
+saved = 0;
+assert.deepEqual([app.exports.outer(4), app.exports.last(4), caught, saved], [5, 5, 8, 1]);
+const ways = [[() => app.exports.twice(2n ** 62n), (e) => e instanceof VowAbort && e.code === 134]];
+if (alone) ways.push([() => app.stop(), (e) => e.message === "the program was stopped"]);
+for (const [end, is] of ways) for (const name of ["outer", "last"]) for (const how of ["exports", "call"]) {{
+  if (how === "call" && !alone) continue; // which runs in a worker
+  app = await load(() => {{ try {{ end(); }} catch (e) {{ caught = e; }} }});
+  saved = 0;
+  let seen;
+  try {{ if (how === "call") await app.call(name, 7); else app.exports[name](7); }} catch (e) {{ seen = e; }}
+  assert(seen && is(seen) && saved === 0, `${{end}} ${{name}} ${{how}}: ${{seen}}, saved ${{saved}}`);
+  assert.throws(() => app.exports.twice(1), /has stopped/);
+}}
+process.exit(0);
+"##,
+                alone = name == "ended",
+            ),
+        );
+    }
+}
+
+/// `app.stop()` ends a call that is under way with an error, for whoever awaits it. A page that does not await the call has asked for the end, and
+/// Node goes on. After `main` has returned, a call of the raw exports of the module goes to its end, functions of the page and all.
+#[test]
+fn a_program_that_the_page_stops() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("stopped-by-page");
+    let src = "extern proc poke(n: i64) = \"page\" \"poke\";
+export proc go(n: i64) -> i64 { poke(n); n + 1 }
+proc main() -> i64 { poke(0); 3 }
+";
+    let threads = "export proc other(n: i64) -> i64 { let ends(s, r) = chan.new(i64, 1); chan.close(s); chan.finish(i64, r, fn(v: i64) => Unit.unit); n }\n";
+    let source = dir.join("stops.vow");
+    std::fs::write(&source, src).unwrap();
+    let stoppable = dir.join("stoppable.wasm");
+    let res = vow(&["build", source.to_str().unwrap(), "--target", "wasm", "--stoppable", "-o", stoppable.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let with_threads = dir.join("stops_threads.vow");
+    std::fs::write(&with_threads, format!("import \"std/chan.vow\";\n{src}{threads}")).unwrap();
+    for (name, wasm, options) in [
+        ("plain", build_wasm(&source, &dir, "plain"), ""),
+        ("stoppable", stoppable, "patience: 5000,"),
+        ("threads", build_wasm(&with_threads, &dir, "threads"), ""),
+    ] {
+        node(
+            &dir,
+            name,
+            &format!(
+                r##"
+const unseen = [];
+process.on("unhandledRejection", (e) => unseen.push(e.message));
+const load = (fn) => loadVow(readFileSync({wasm:?}), {{ {options} ended: () => {{}}, imports: {{ "page.poke": {{ params: ["i64"], result: "unit", fn }} }} }});
+const pause = (time) => new Promise((resolve) => setTimeout(resolve, time));
+let app, closed;
+for (const begin of [() => app.main(), () => app.call("go", 1)]) {{
+  closed = null;
+  app = await load(() => {{ app.stop(); closed = app.stop(); }});
+  begin();
+  while (!closed) await pause(5);
+  await closed;
+  await pause(20);
+  assert.deepEqual(unseen, []);
+  app = await load(() => {{ app.stop(); }});
+  await assert.rejects(begin(), /the program was stopped/);
+  // Any other error that nobody awaits is one that nobody has seen.
+  app = await load(() => {{ throw new Error("of the page"); }});
+  begin();
+  while (unseen.length === 0) await pause(5);
+  assert.deepEqual(unseen.splice(0), ["of the page"]);
+  // Also when the same function has stopped the program before.
+  if (app.threads) continue;
+  app = await load(() => {{ app.stop(); throw new Error("of the page"); }});
+  await assert.rejects(begin(), /of the page/);
+}}
+let calls = 0;
+app = await load(() => {{ calls++; }});
+assert.equal(await app.main(), 3);
+assert.throws(() => app.exports.go(1), /has stopped/);
+if (!app.threads) assert.deepEqual([app.instance.exports.go(1n), calls], [2n, 2]);
+// The time between two such calls is not that of the program.
+if ({name:?} === "stoppable") {{
+  app = await loadVow(readFileSync({wasm:?}), {{ patience: 1000, imports: {{ "page.poke": {{ params: ["i64"], result: "unit", fn: () => {{}} }} }} }});
+  for (let i = 0; i < 2; i++) {{
+    assert.equal(app.instance.exports.go(1n), 2n);
+    await pause(1300);
+  }}
+}}
+process.exit(0);
+"##
+            ),
+        );
+    }
+}
+
+/// Without `stdout` and `output` the bytes that a program prints are those of the native one, text or not. Who asks for text gets all
+/// of it, with U+FFFD for what is none.
+#[test]
+fn what_is_printed_arrives_as_it_is() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("printed-bytes");
+    let source = dir.join("bytes.vow");
+    let src = r#"import "std/fs.vow";
+proc main() -> i64 {
+  print("\xef\xbb\xbfid\xff\x00\x80A\n");
+  let _ = io.flush();
+  io.print_i64(-7);
+  let _ = io.flush();
+  match io.stdout() {
+    ok(h) => { let s = "\xfe\x8b\x08\x00\xc3"; let _ = io.write_all(h, s); Str.drop(s); io.close(h); },
+    error(code) => {},
+  };
+  print("\xa9 end\xc3");
+  3
+}
+"#;
+    std::fs::write(&source, src).unwrap();
+    let wasm = build_wasm(&source, &dir, "bytes");
+    node(
+        &dir,
+        "bytes",
+        &format!(
+            r##"
+import {{ spawnSync }} from "node:child_process";
+const want = Buffer.from("efbbbf6964ff0080410a2d370afe8b0800c3a920656e64c3", "hex");
+const alone = `import {{ loadVow }} from {loader:?};
+import {{ readFileSync }} from "node:fs";
+process.exitCode = await (await loadVow(readFileSync(process.argv[1]))).main();`;
+const ran = spawnSync(process.execPath, ["--input-type=module", "-e", alone, {wasm:?}]);
+assert.deepEqual([ran.stdout.toString("hex"), ran.stderr.toString(), ran.status], [want.toString("hex"), "", 3]);
+let text = "", bytes = [];
+assert.equal(await (await loadVow(readFileSync({wasm:?}), {{ stdout: (t) => {{ text += t; }} }})).main(), 3);
+assert.equal(text, new TextDecoder("utf-8", {{ ignoreBOM: true }}).decode(want));
+assert(text.startsWith("\ufeffid\ufffd") && text.endsWith("\u00e9 end\ufffd"), JSON.stringify(text));
+await (await loadVow(readFileSync({wasm:?}), {{ output: (stream, b) => {{ assert.equal(stream, 1); bytes.push(b); }} }})).main();
+assert.equal(Buffer.concat(bytes).toString("hex"), want.toString("hex"));
+"##,
+            loader = loader(),
+        ),
+    );
+}
+
+/// A place behind the end of every file is an error, and the place before stays.
+#[test]
+fn a_place_that_no_file_has() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("far-seek");
+    let source = dir.join("seek.vow");
+    let src = r#"import "std/fs.vow";
+proc say(x: io.Value) { match x { ok(n) => print_line($"ok {n}"), error(c) => print_line($"error {c}") }; }
+proc refused(ref h: io.Handle, n: i64) { say(fs.seek(h, n)); say(fs.position(h)); }
+proc main() -> i64 {
+  match fs.open_with("far.txt", 66, 420) {
+    error(c) => c,
+    ok(h) => {
+      say(fs.seek(h, 5));
+      refused(h, 9223372036854775807);
+      refused(h, 9007199254740993);
+      refused(h, 9007199254740992);
+      refused(h, -1);
+      say(fs.seek(h, 9007199254740991));
+      io.close(h);
+      0
+    },
+  }
+}
+"#;
+    std::fs::write(&source, src).unwrap();
+    let wasm = build_wasm(&source, &dir, "seek");
+    node(
+        &dir,
+        "seek",
+        &format!(
+            r##"
+process.chdir({dir:?});
+let text = "";
+assert.equal(await (await loadVow(readFileSync({wasm:?}), {{ stdout: (t) => {{ text += t; }} }})).main(), 0);
+assert.equal(text, "ok 5\n" + "error 22\nok 5\n".repeat(4) + "ok 9007199254740991\n");
+"##
+        ),
+    );
+}
+
 /// Externs whose module and name contain dots, two of which join to the same dotted key,
 /// and names that collide with object prototype properties.
 const DOTTED: &str = r#"

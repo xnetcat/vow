@@ -409,7 +409,7 @@ pub struct Import {
 
 /// The imports at the top of a file, without parsing the rest.
 ///
-/// Only diagnostics about the import section are returned: errors in the rest of the file
+/// Only diagnostics about [`import_section`] are returned: errors in the rest of the file
 /// are left to [`parse_file`].
 pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
     let (_, imports, _, mut diags) = head(file, src);
@@ -443,8 +443,12 @@ pub fn names_operators(src: &str) -> Option<Range<usize>> {
 /// Two texts with the same one import the same, unless the last import is unfinished.
 pub fn import_section(src: &str) -> &str {
     let (tokens, _, end, _) = head(0, src);
-    let last = tokens.iter().take_while(|t| t.span.start < end).last();
-    &src[..last.map_or(0, |t| t.span.end as usize)]
+    &src[..section(&tokens, end) as usize]
+}
+
+/// Where the last token in front of `end` ends.
+fn section(tokens: &[lexer::Token], end: u32) -> u32 {
+    tokens.iter().take_while(|t| t.span.start < end).last().map_or(0, |t| t.span.end)
 }
 
 /// The tokens of a beginning of `src` that has all its imports, the imports, where the first token after them starts, and
@@ -459,7 +463,9 @@ fn head(file: u32, src: &str) -> (Vec<lexer::Token>, Vec<Import>, u32, Vec<Diag>
         let (mut lexed, mut diags) = (Vec::new(), Vec::new());
         let tokens = lexer::lex(file, &src[..cut], &mut lexed);
         let (imports, end) = parser::imports(&tokens, &mut diags);
-        diags.extend(lexed.into_iter().filter(|d| d.span.start < end));
+        // Behind the last import there are only comments up to `end`. What is wrong in them changes no import.
+        let section = section(&tokens, end);
+        diags.extend(lexed.into_iter().filter(|d| d.span.start < section));
         if cut == src.len() || (end as usize) < cut && diags.is_empty() {
             return (tokens, imports, end, diags);
         }
@@ -844,6 +850,7 @@ mod tests {
             "rec",
             "S {",
             "// import \"d.vow\"; ",
+            "// \u{202e}\n",
             "$\"{",
             "}\"",
             "r#\"",
@@ -874,7 +881,8 @@ mod tests {
             let (mut lexed, mut diags) = (Vec::new(), Vec::new());
             let all = lexer::lex(0, &src, &mut lexed);
             let (want, end) = parser::imports(&all, &mut diags);
-            diags.extend(lexed.into_iter().filter(|d| d.span.start < end));
+            let section = section(&all, end);
+            diags.extend(lexed.into_iter().filter(|d| d.span.start < section));
             diags.sort_by_key(|d| (d.span.start, d.span.end));
             good += usize::from(diags.is_empty());
             short += usize::from(head(0, &src).0.len() < all.len());

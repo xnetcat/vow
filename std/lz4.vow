@@ -255,9 +255,7 @@ fn lz4.pack_block(ref s: Str) -> Str {
 fn lz4.unpack_block(ref s: Str, most: i64) -> stream.Unpacked(most) {
   let n = Str.len(s);
   // A byte stands for 255 at most.
-  let cap = if most <= 0 {
-    1000
-  } else if n <= 0x1000000000 && most <= 0x1000000000 {
+  let cap = if 0 < most && n <= 0x1000000000 {
     if most < 256 * n { most + 1000 } else { 256 * n + 1000 }
   } else {
     1000
@@ -445,7 +443,7 @@ fn lz4.at_block(x: lz4.In) -> lz4.Turned {
     lz4.lacks(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at))
   } else if word == 0 {
     lz4.Turned.again(lz4.In.in(input, i + 4, ended, 2, 0, any, h, x, size, cap, b, at))
-  } else if max < n || n == 0 {
+  } else if max < n {
     lz4.wrong(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at), 2)
   } else if have < whole {
     lz4.lacks(lz4.In.in(input, i, ended, phase, left, any, h, x, size, cap, b, at))

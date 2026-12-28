@@ -160,6 +160,14 @@ fn a_derive_that_does_something_else_is_refused() {
         ("extern c", "", "fn", made("extern \\\"C\\\" proc T.e(a: c.int) -> c.int = \\\"c\\\" \\\"abs\\\";"), &["E1090", "`extern \"C\"`"]),
         ("extern c type", "", "fn", made("extern \\\"C\\\" type T.H;"), &["E1090", "`extern \"C\"`"]),
         ("export", "", "fn", made("export fn T.e(a: i64) -> i64 { a }"), &["E1090", "`export`"]),
+        // The file of the type would answer for it, so this could be a package that replaces a function of the program.
+        (
+            "replaces",
+            "fn half(n: i64) -> i64 { n * 2 }",
+            "fn",
+            made("fn T.h(n: i64) -> i64 { n * 2 }\\ncompile fn T.l(n: i64) -> Eq(i64, half(n), T.h(n)) { refl }"),
+            &["E1090", "cannot make a `compile fn`: `T.l`"],
+        ),
         ("import", "", "fn", made("import \\\"std/fs.vow\\\";"), &["E1090", "cannot import"]),
         ("nested", "", "fn", made("type T.U { u } derive (w)"), &["E1090", "only the built-in words"]),
         ("again", "", "fn", made("fn T.x() -> i64 { 1 }\\nfn T.x() -> i64 { 2 }"), &["`T.x`", "in line 2"]),

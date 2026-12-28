@@ -258,3 +258,190 @@ proc test.a_first_scan_that_is_repeated() -> Bool {
   Str.drop(wrong);
   first && others && good
 }
+
+// A picture of grey blocks with the steps 16. The first number of a block is `0` for no difference or `10` with the six bits of one, and
+// `0` ends a block. `sizes`: height, width, one component and its factors.
+fn blocks(ref sizes: Str) -> Str {
+  let out = jpeg.push_part("\xff\xd8", 0xdb, steps(16));
+  let out = jpeg.push_part(out, 0xc0, Str.concat("\x08", sizes));
+  let out = jpeg.push_part(
+    out, 0xc4, "\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x06"
+  );
+  jpeg.push_part(
+    out, 0xc4, "\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  )
+}
+
+// The header of a scan with one component.
+fn begun(out: Str) -> Str { Str.concat(out, "\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00") }
+
+// 16 by 8 pixels of two blocks, a part of the file before the scan, and what is behind the header of the scan.
+fn pair(ref before: Str, ref data: Str) -> Str {
+  let sizes = "\x00\x08\x00\x10\x01\x01\x11\x00";
+  let s = Str.concat(begun(Str.concat(blocks(sizes), before)), data);
+  let _ = Str.drop(sizes);
+  s
+}
+
+// How much red the first pixels of the first two blocks have, or why there is no picture.
+proc two(s: Str) -> Str {
+  let r = match jpeg.read(s, 4294967296) {
+    ok(p) => {
+      let r = $"{image.red(image.get(p, 0, 0))} {image.red(image.get(p, 8, 0))}";
+      image.free(p);
+      r
+    },
+    too_large => "too large",
+    bad(why) => why,
+  };
+  Str.drop(s);
+  r
+}
+
+proc gives(ref before: Str, ref data: Str, ref want: Str) -> Bool {
+  is(two(pair(before, data)), want)
+}
+
+// Data behind the last block of a scan or before a restart is what damage leaves. Zeros fill a file up, and up to seven bytes are too few to say that it is damaged.
+proc test.nothing_is_left_over() -> Bool {
+  let every = jpeg.push_part("", 0xdd, "\x00\x01");
+  let good = gives("", "\xa0\x4f\xbf\xff\xd9", "192 128")
+    && gives("", "\xa0\x1f\xff\xd9", "192 192")
+    && gives("", "\xa0\x1f\x00\x00\x00\xff\xd9", "192 192")
+    && gives("", "\xa0\x1f\xff\x00\x00\xff\xd9", "192 192")
+    && gives("", "\xa0\x1f1234567\xff\xd9", "192 192")
+    && gives("", "\xa0\x1f12345678\xff\xd9", "a scan has more than its blocks")
+    && gives(
+      "", "\xa0\x1f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\xff\xd9",
+      "a scan has more than its blocks"
+    ) && gives(every, "\xa0\x7f\xff\xd0\x9f\x7f\xff\xd9", "192 64")
+    && gives(every, "\xa0\x7f1234567\xff\xd0\x9f\x7f1234567\xff\xd9", "192 64")
+    && gives(every, "\xa0\x7f12345678\xff\xd0\x9f\x7f\xff\xd9", "a scan has more than its blocks")
+    && gives(every, "\xa0\x7f\xff\xd0\x9f\x7f12345678\xff\xd9", "a scan has more than its blocks");
+  Str.drop(every);
+  good
+}
+
+// `n` blocks with a restart before each but the first. The numbers of the markers begin with `first`.
+fn turns(out: Str, first: i64, i: i64, n: i64) -> Str decreases n - i {
+  if 0 <= i && i < n {
+    let mark = 0xd0 + i64.and(first + i, 7);
+    let out = text.push_byte(text.push_byte(Str.concat(out, "\xa0\x7f"), 255), mark);
+    turns(out, first, i + 1, n)
+  } else {
+    Str.concat(out, "\xa0\x7f\xff\xd9")
+  }
+}
+
+// Ten blocks: the markers count from 0 to 7 and begin again. A number that is not next says that a part is not there.
+proc test.the_numbers_of_restarts() -> Bool {
+  let sizes = "\x00\x08\x00\x50\x01\x01\x11\x00";
+  let s = begun(Str.concat(blocks(sizes), "\xff\xdd\x00\x04\x00\x01"));
+  Str.drop(sizes);
+  let good = is(two(turns(Str.clone(s), 0, 0, 9)), "192 192");
+  let other = is(two(turns(s, 1, 0, 9)), "a part of a scan is missing");
+  let every = jpeg.push_part("", 0xdd, "\x00\x01");
+  let none = gives(every, "\xa0\x7f\xff\xd9", "the file ends too early");
+  Str.drop(every);
+  good && other && none
+}
+
+// Markers alone, the height once more, and what only arithmetic coding would need.
+proc test.markers_to_pass_over() -> Bool {
+  let every = jpeg.push_part("", 0xdd, "\x00\x01");
+  let last = gives(every, "\xa0\x7f\xff\xd0\x9f\x7f\xff\xd1\xff\xd9", "192 64");
+  Str.drop(every);
+  last && gives("\xff\x01", "\xa0\x1f\xff\xd9", "192 192")
+    && gives("", "\xa0\x1f\xff\x01\xff\xd9", "192 192")
+    && gives("\xff\xcc\x00\x04\x00\x10", "\xa0\x1f\xff\xd9", "192 192")
+    && gives("", "\xa0\x1f\xff\xdc\x00\x04\x00\x08\xff\xd9", "192 192")
+    && gives("", "\xa0\x1f\xff\xdc\x00\x04\x00\x10\xff\xd9", "a kind of JPEG that is not read here")
+    && gives("\xff\x01", "", "the file ends too early")
+}
+
+// The symbol 16 says in a progressive file that more blocks have nothing, with a bit behind it. In others it ends the block, and no bit
+// belongs to it.
+proc test.the_end_of_a_block() -> Bool {
+  let code = jpeg.push_part(
+    "", 0xc4, "\x10\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x10\x00"
+  );
+  let good = gives(code, "\x28\x1f\xff\xd9", "128 192");
+  Str.drop(code);
+  good
+}
+
+// No word may be of ones only.
+proc test.a_word_of_ones() -> Bool {
+  let code = jpeg.push_part(
+    "", 0xc4, "\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x06"
+  );
+  let good = gives(code, "\xa0\x1f\xff\xd9", "a table is wrong");
+  Str.drop(code);
+  good
+}
+
+// Three components with the value 192, whose names are `R`, `G` and `B`: the pixel in the corner.
+proc three(ref before: Str) -> i64 {
+  let sizes = "\x00\x08\x00\x08\x03R\x11\x00G\x11\x00B\x11\x00";
+  let s = Str.concat(blocks(sizes), before);
+  Str.drop(sizes);
+  let s = Str.concat(s, "\xff\xda\x00\x0c\x03R\x00G\x00B\x00\x00\x3f\x00\xa0\x50\x28\x1f\xff\xd9");
+  let r = match jpeg.read(s, 64) {
+    ok(p) => {
+      let r = image.get(p, 0, 0);
+      image.free(p);
+      r
+    },
+    too_large => -1,
+    bad(why) => {
+      Str.drop(why);
+      -2
+    },
+  };
+  Str.drop(s);
+  r
+}
+
+// A JFIF file has brightness and two differences, also if the names or the mark of Adobe say red, green and blue.
+proc test.colours() -> Bool {
+  let jfif = jpeg.push_part("", 0xe0, "JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00");
+  let adobe = jpeg.push_part("", 0xee, "Adobe\x00\x64\x00\x00\x00\x00\x00");
+  let both = Str.concat(Str.clone(jfif), adobe);
+  // A mark that is cut off says nothing.
+  let short = jpeg.push_part("", 0xe0, "JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00");
+  let cut = Str.concat(Str.clone(short), adobe);
+  let good = three("") == 0xc0c0c0ff && three(adobe) == 0xc0c0c0ff && three(jfif) == 0xff7cffff
+    && three(both) == 0xff7cffff && three(short) == 0xc0c0c0ff && three(cut) == 0xc0c0c0ff;
+  Str.drop(short);
+  Str.drop(cut);
+  Str.drop(jfif);
+  Str.drop(adobe);
+  Str.drop(both);
+  good
+}
+
+fn zeros(s: Str, n: i64) -> Str decreases n {
+  if 0 < n { zeros(text.push_byte(s, 0), n - 1) } else { s }
+}
+
+// The factors of the only component change nothing: 8125 blocks of two bits each, which is less than a bit for each block that is kept.
+proc test.factors_without_a_meaning() -> Bool {
+  let sizes = "\x00\x08\xfd\xe8\x01\x01\x44\x00";
+  let s = begun(blocks(sizes));
+  Str.drop(sizes);
+  let good = is(two(Str.concat(zeros(Str.clone(s), 2031), "\x3f\xff\xd9")), "128 128");
+  let cut = is(two(Str.concat(zeros(s, 700), "\x3f\xff\xd9")), "the file ends too early");
+  good && cut
+}
+
+// A new number of a later scan needs a place where a 0 was.
+proc test.a_number_without_a_place() -> Bool {
+  let s = push_scan(progressive(16), 0, 0, 0, "\x4f");
+  let s = jpeg.push_part(
+    s, 0xc4, "\x10\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00"
+  );
+  let t = push_scan(push_scan(Str.clone(s), 1, 2, 1, "\x6f"), 1, 2, 0x10, "\x7f");
+  let good = is(told(ended(t), 64), "ok");
+  let t = push_scan(push_scan(s, 1, 1, 1, "\x7f"), 1, 1, 0x10, "\x7f");
+  good && is(told(ended(t), 64), "too many numbers in a block")
+}

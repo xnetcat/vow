@@ -554,6 +554,11 @@ fn a_file_with_hidden_characters() {
         ("\u{feff}proc main() {}\n", "1:1", "byte order mark"),
         ("proc main() { // the end\r }\n", "1:25", "`\\r`"),
         ("// one\r\nproc main() {}\n// a \u{202e}b\n", "3:6", "`\\u{202e}`"),
+        // The end of a line for some editors, and what a terminal obeys: this one goes up and writes over the line before.
+        ("proc main() {} // a\u{c}b\n", "1:20", "`\\u{c}`"),
+        ("proc main() {} // a\u{85}b\n", "1:20", "`\\u{85}`"),
+        ("proc main() {}\n// a\u{1b}[1Ab\n", "2:5", "`\\u{1b}`"),
+        ("proc main() { print(\"\u{9b}2J\"); }\n", "1:22", "`\\u{9b}`"),
     ] {
         std::fs::write(&file, text).expect("write");
         for args in [&["fmt"][..], &["fmt", "--check"], &["check"], &["expand"]] {
@@ -561,7 +566,7 @@ fn a_file_with_hidden_characters() {
             let said = o.stdout + &o.stderr;
             assert!(o.status == Some(1), "{args:?}: {:?} {said}", o.status);
             assert!(said.contains(&format!("a.vow:{place}: error[E0001]")) && said.contains(what), "{args:?}: {said}");
-            assert!(!said.contains(['\u{202e}', '\u{feff}']), "{args:?}: {said}");
+            assert!(!said.contains(['\u{202e}', '\u{feff}', '\u{c}', '\u{85}', '\u{1b}', '\u{9b}']), "{args:?}: {said}");
             assert_eq!(std::fs::read_to_string(&file).expect("reads"), text);
         }
     }

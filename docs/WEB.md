@@ -828,7 +828,7 @@ To put a page into one that exists, build with `--target wasm` and call `mount(e
 vow build prog.vow --target wasm --loader    # prog.wasm, and vow.js beside it
 ```
 
-`vow.js` loads the module, in a page, in Node 22, in Bun and in Deno; its first lines describe all of it. A program with threads gets
+`vow.js` loads the module, in a page, in Node 22.3 or later, in Bun and in Deno; its first lines describe all of it. A program with threads gets
 `vow-threads.js`, `vow-worker.js` and `vow-net.js` as well. This runs a program with Node:
 
 ```text
@@ -839,8 +839,8 @@ const app = await loadVow(readFile("prog.wasm"), { args: process.argv.slice(2) }
 process.exitCode = await app.main();
 ```
 
-What it prints goes to the standard output, in a page to the console, or to the function given as `stdout`. A file with `export` functions needs no `main`: call
-them as `app.exports.add(2, 3)`.
+What it prints goes to the standard output byte for byte, in a page to the console, or as text to the function given as `stdout`; the option `output: (stream, bytes) => {}` takes the bytes.
+A file with `export` functions needs no `main`: call them as `app.exports.add(2, 3)`.
 
 `--loader` writes types for TypeScript, too: `vow.d.ts`, and `prog.d.ts` with the exports. A handle has the type of its value:
 

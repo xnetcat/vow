@@ -523,18 +523,20 @@ fn unseen(file: u32, src: &str, diags: &mut Vec<Diag>) {
     if src.starts_with(MARK) {
         bad(0, MARK, "a byte order mark (U+FEFF) at the start of the text: expected UTF-8 without one, found the bytes `ef bb bf`; save the file as \"UTF-8\", not as \"UTF-8 with BOM\"".into());
     }
-    // Most blocks have neither of the two bytes, and this looks at a block at once.
-    let blocks = bytes.chunks(64).enumerate().filter(|(_, b)| b.iter().fold(false, |any, b| any | (*b == b'\r') | (*b == 0xe2)));
+    // Most blocks have none of these bytes, and this looks at a block at once.
+    let odd = |b: u8| (b < b' ') & (b != b'\n') & (b != b'\t') | (b == 0x7f) | (b == 0xc2) | (b == 0xe2);
+    let blocks = bytes.chunks(64).enumerate().filter(|(_, b)| b.iter().fold(false, |any, b| any | odd(*b)));
     let places = blocks.flat_map(|(n, b)| (64 * n..).take(b.len())).filter_map(|i| match bytes[i] {
         b'\r' => ends(bytes, i).then_some((i, '\r')),
-        0xe2 => src.get(i..)?.chars().next().filter(|c| hides(*c)).map(|c| (i, c)),
+        b if odd(b) => src.get(i..)?.chars().next().filter(|c| hides(*c)).map(|c| (i, c)),
         _ => None,
     });
     let mut returns = false;
     for (i, c) in places.take(MOST) {
         if c != '\r' {
             let does = match c {
-                '\u{2028}' | '\u{2029}' => "some editors show as the end of a line",
+                '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => "some editors show as the end of a line",
+                c if c.is_control() => "a terminal may take for an order",
                 _ => "changes the direction of the text after it on the screen",
             };
             let number = u32::from(c);

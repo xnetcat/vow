@@ -321,6 +321,30 @@ fn a_chain_of_too_many_links_is_an_error() {
     assert_eq!(db("kv").run(Target::Native, &["s30"], b"g a\n", &dir.0).text(), "1\n");
 }
 
+/// The head of a store says how many copies came before. A file that says a number to which nothing can be added is no store, and one with the last
+/// number is not copied: it goes on as it is.
+#[test]
+fn a_store_that_was_copied_too_often() {
+    let dir = Dir::new("turns");
+    let store = |turn: i64, sum: u64| {
+        let mut head = b"vowkv 1\n".to_vec();
+        head.extend(turn.to_le_bytes());
+        head.extend(sum.to_le_bytes());
+        head.resize(64, 0);
+        std::fs::write(dir.path("s"), head).expect("write");
+    };
+    for (turn, sum) in [(i64::MAX, 3863486624), (1 << 62, 961208933)] {
+        store(turn, sum);
+        let ran = db("kv").run(Target::Native, &["s"], b"s a 1\nc\ng a\n", &dir.0);
+        assert!(ran.status == Some(1) && ran.text().starts_with("error: "), "{turn}: {ran:?}");
+        std::fs::remove_file(dir.path("s")).expect("remove");
+    }
+    store((1 << 62) - 1, 2425643312);
+    let ran = db("kv").run(Target::Native, &["s"], b"s a 1\nc\ng a\n", &dir.0);
+    assert!(ran.status == Some(0) && ran.text().starts_with("error: ") && ran.text().ends_with("\n1\n"), "{ran:?}");
+    assert_eq!(db("kv").run(Target::Native, &["s"], b"g a\n", &dir.0).text(), "1\n");
+}
+
 /// Where nothing may be made, the message is about the rights and not about a file that is missing.
 #[cfg(unix)]
 #[test]

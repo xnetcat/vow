@@ -21,6 +21,7 @@
 //! `vow.lock` is written by
 //! `vow fetch` and records every dependency, direct or not.
 
+use vow_core::lines::hides;
 use vow_core::{Diag, Overflow, Span};
 
 use crate::codes;
@@ -180,8 +181,8 @@ fn lines(file: u32, text: &str, code: &'static str, diags: &mut Vec<Diag>) -> Ve
     for line in text.split_inclusive('\n') {
         let start = offset;
         offset += line.len();
-        let line = line.strip_suffix('\n').unwrap_or(line);
-        let line = line.strip_suffix('\r').unwrap_or(line);
+        // A carriage return belongs to the end of a line only before a line feed.
+        let line = line.strip_suffix('\n').map_or(line, |line| line.strip_suffix('\r').unwrap_or(line));
         let mut words = Vec::new();
         let mut i = 0;
         let bytes = line.as_bytes();
@@ -192,6 +193,16 @@ fn lines(file: u32, text: &str, code: &'static str, diags: &mut Vec<Diag>) -> Ve
                 continue;
             }
             if line[i..].starts_with("//") {
+                // The carriage return at the end of the line is off already.
+                if let Some((k, c)) = line[i..].char_indices().find(|(_, c)| *c == '\r' || hides(*c)) {
+                    let at = span(file, start + i + k, start + i + k + c.len_utf8());
+                    let number = u32::from(c);
+                    diags.push(Diag::new(
+                        code,
+                        at,
+                        format!("a character that nobody sees: expected none in a comment, found U+{number:04X}"),
+                    ));
+                }
                 break;
             }
             let from = i;
@@ -205,8 +216,8 @@ fn lines(file: u32, text: &str, code: &'static str, diags: &mut Vec<Diag>) -> Ve
                 let inner = &line[i + 1..i + 1 + close];
                 i += close + 2;
                 let at = span(file, start + from, start + i);
-                if inner.chars().any(|c| c == '\\' || c.is_control()) {
-                    diags.push(Diag::new(code, at, "a string here may not contain `\\` or control characters"));
+                if inner.chars().any(|c| c == '\\' || c.is_control() || hides(c)) {
+                    diags.push(Diag::new(code, at, "a string here may not contain `\\`, control characters or others that nobody sees"));
                 }
                 words.push(Word { text: inner.to_string(), quoted: true, span: at });
             } else {
@@ -648,6 +659,19 @@ mod tests {
         assert_eq!(m.deps[0].source, Source::Path("../a".into()));
         assert_eq!(m.deps[1].source, Source::Git { url: "https://x.example/b.git".into(), rev: REV.into() });
         assert_eq!(m.limits().count(), 0);
+    }
+
+    /// As in a source file: what a person reads in it is what is there.
+    #[test]
+    fn nothing_is_hidden() {
+        let hidden = ["\u{1b}", "\u{c}", "\r", "\u{85}", "\u{202e}", "\u{2028}"];
+        for c in hidden {
+            assert_eq!(errors(&format!("package app // a{c}b\nversion 1.2.0\n")), [("E4010", c.to_string())], "{c:?}");
+            let string = format!("\"../{c}a\"");
+            assert_eq!(errors(&format!("package app\nversion 1.2.0\ndep a path {string}\n")), [("E4010", string)], "{c:?}");
+        }
+        assert_eq!(errors("package app\nversion 1.2.0\n// a\r"), [("E4010", "\r".to_string())]);
+        assert!(parse_manifest(0, "// \t\u{e9}\u{a0}\u{1f600}\r\npackage app // mine\r\nversion 1.2.0\r\n").is_ok());
     }
 
     #[test]

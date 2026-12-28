@@ -105,3 +105,32 @@ proc test.wrong_after_output() -> Bool {
   comes_slowly("\x1d\x06\xa7\x00$h@\x00", "the data ends too early")
     && comes_slowly("\x1b\xe7\x03\xf8%\xc2\xa2\x80@\x04", "a length is wrong")
 }
+
+// How long the text is, -1 for `long`, and -2 if there is a reason.
+fn length(most: i64, r: stream.Unpacked(most)) -> i64 {
+  match r {
+    ok(s) => {
+      let n = Str.len(s);
+      let _ = Str.drop(s);
+      n
+    },
+    too_long => -1,
+    bad(why) => {
+      let _ = Str.drop(why);
+      -2
+    },
+  }
+}
+
+// A larger limit refuses nothing that a smaller one takes. The text is much longer than what is packed, so the buffer has to grow.
+proc test.any_limit() -> Bool {
+  let b = "\x53\x9f\x86\x01\x00\x22\x2c\x1e\x0b\x28\xcb\x2f\x00";
+  let least = -9223372036854775807 - 1;
+  let good = length(99999, brotli.decompress(b, 99999)) == -1
+    && length(100000, brotli.decompress(b, 100000)) == 100000
+    && length(9223372036854775107, brotli.decompress(b, 9223372036854775107)) == 100000
+    && length(9223372036854775807, brotli.decompress(b, 9223372036854775807)) == 100000
+    && length(least, brotli.decompress(b, least)) == -1;
+  Str.drop(b);
+  good
+}

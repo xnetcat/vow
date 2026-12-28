@@ -342,8 +342,10 @@ fn string_errors() {
     assert!(m.ends_with("found `\\x4`"), "{m}");
     only("E0006", "fn t() -> i64 { \"\\xg\" }");
     only("E0006", "fn t() -> i64 { \"\\X41\" }");
-    let m = only("E0006", "fn t() -> i64 { \"\\\u{7}\" }");
-    assert!(m.ends_with("found `\\\\u{7}`"), "{m}");
+    // A control character is an error by itself, too, and is shown as what it is.
+    let diags = errs(&format!("{PRELUDE}\nfn t() -> i64 {{ \"\\\u{7}\" }}"));
+    assert!(diags.len() == 2 && diags[0].code == "E0006" && diags[1].code == "E0001", "{}", render(&diags));
+    assert!(diags[0].message.ends_with("found `\\\\u{7}`"), "{}", diags[0].message);
     let m = only("E0006", "fn t() -> i64 { \"\\é\" }");
     assert!(m.ends_with("found `\\é`"), "{m}");
     for (escape, found) in [
