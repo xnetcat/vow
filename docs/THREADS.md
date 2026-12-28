@@ -727,7 +727,7 @@ several channels at once. Raw channels, cells and tokens have no level: `vow che
 ### Servers: `http.serve`
 
 `http.serve(l, threads, limits, answer)` takes connections from the listener `l` on `threads` threads, at least one and at
-most 4096, and answers the requests of each with `answer`, which returns `http.Step.go(c)` or, to end the server,
+most 1024, and answers the requests of each with `answer`, which returns `http.Step.go(c)` or, to end the server,
 `http.Step.stop(c)`.
 `http.serve_with` gives each thread something of its own as well:
 

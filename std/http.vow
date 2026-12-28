@@ -6060,10 +6060,10 @@ proc http.host(
 
 proc http.always(ref q: http.Request) -> Bool { true }
 
-// The threads of a server, from 1 to 4096. All of them are started before the first connection is accepted: 4096 take under
-// a second, and with far more the server answers nobody for a long time, or the system starts no further one and the program
-// ends.
-fn http.crew(threads: i64) -> i64 { std.max(1, std.min(threads, 4096)) }
+// The threads of a server, from 1 to 1024. All of them are started before the first connection is accepted. With far more the
+// server answers nobody for a long time, or the system starts no further one and the program ends: a Mac may allow a program
+// no more than 2048.
+fn http.crew(threads: i64) -> i64 { std.max(1, std.min(threads, 1024)) }
 
 proc http.serve_as(
   ghost C: Own, ghost S: Own, l: net.Listener, f: http.Front, threads: i64, limits: http.Limits,
@@ -6099,7 +6099,7 @@ proc http.serve_only(
   )
 }
 
-// Serves connections on `threads` new threads, at least one and at most 4096, and waits until `answer` ends the
+// Serves connections on `threads` new threads, at least one and at most 1024, and waits until `answer` ends the
 // server. The result is an error when accepting fails.
 //
 // A thread takes a request that is there with its body, and answers it. Clients that are silent or slow wait without a thread, up to 10,000 of

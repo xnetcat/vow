@@ -15,7 +15,7 @@
   between two scales, which could take minutes and much memory.
 - `std/ui`: `layout.px`, shares of the parent, the shapes, distances, blurs and percentages of `paint.box`, `paint.border`,
   `paint.shadow` and `paint.stamp`, and the times of `std/ui/motion.vow` can be any number.
-- `http.serve` and its relatives start at most 4096 threads; with far more they answered nobody or the program ended.
+- `http.serve` and its relatives start at most 1024 threads; with far more they answered nobody or the program ended.
 - The comments of `chan.new` and of `order` and `docs/THREADS.md` say that the memory of all places of a channel is taken at once.
 
 ### What has to be changed in a program from 0.2.0, 0.2.1 or 0.2.2
