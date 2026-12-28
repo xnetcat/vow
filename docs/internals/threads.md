@@ -84,13 +84,31 @@ another only frees goes round, and the memory of such a pair does not grow. The 
 a program with threads may use up to twice the memory of its largest live data, and 64 KiB for each thread
 and size of block.
 
-Blocks from 1 to 256 KiB stay with the thread that frees them, too, in a list for each of 64 classes of sizes, and
+Blocks from 1 KiB to 256 KiB stay with the thread that frees them, too, in a list for each of 64 classes of sizes, and
 the thread looks there before it goes to the shared heap. A request is rounded up to the size with which a class begins, at most an
 eighth more, so any block of the class will do. A thread keeps at most 4 MiB in this way, or its part of a quarter of the heap if that is more.
-When it has more it gives half of it back in one go, the largest blocks first, and when the heap would have to grow
-for a thread that keeps more than 4 MiB, it gives back all of them before. Larger requests go to the shared heap under the lock. `bench/threads/blocks.vow` replaces buffers of 1 to
+When it has more it gives half of it back in one go, the largest blocks first. `bench/threads/blocks.vow` replaces buffers of 1 to
 32 KB: on an Apple M4, eight threads take 1.5 times the cycles of one for it, and took 12 times as many when
-each of these requests needed the lock. The memory grows from any thread;
+each of these requests needed the lock.
+
+Blocks from 256 KiB to 2 MiB go into lists that all threads have in common, with a lock of their own that is held for a few instructions.
+A block that one thread frees is there for the next request of any other, if it is at most an eighth larger than that asks for; up to four blocks
+of each of two classes are looked at, and a request that finds none gets a block of its size from the shared heap. These lists have at most a quarter of what the program holds
+in blocks of these sizes at that time, or 4 MiB for all threads together if that is more. So they become shorter while a program frees what it has:
+four threads that fill and free 1.2 GB in blocks of 1 MB have 4 to 9 MB afterwards, in blocks of 300 KB 9 to 11 MB, and without these lists 3 to 4 MB.
+Six threads that replace buffers of 320 to 800 KB made 76,000 to 120,000 `futex` calls in 600,000 rounds on x86-64 while each of these
+requests needed the lock of the heap; now it is 8,000 to 17,000, and 201 ms of processor time, where it was 736. Larger requests go to the shared heap under its lock.
+
+**When the system has no more memory**, the thread that needs some gives back all that it has for later, the common blocks and the whole store, and looks again,
+at every free block. `MemGrow` yields -1 for that; the program ends only if this does not help. What is asked for then is what the program needs: single blocks where
+there is no room for the 64 KiB from which a thread cuts small ones, and the size itself, not the one to which it is rounded up.
+So this is what "out of memory" says: no free block that is large enough is left with that
+thread, in the store, or among those of 256 KiB and more. Lists that another thread has of its own stay with it, because taking from them would
+need a lock for each allocation: for each thread that is at most two batches of each small size, a region of 64 KiB, and the blocks below 256 KiB
+that it may keep. And free blocks that lie apart are not put together. A program that frees every sixth of 2,000 blocks of 60 KB and then asks for 300,000 of 64 bytes needs 124 MB,
+where it needed 143. None of this costs anything as long as there is memory: `trees.vow` executes as many instructions as before.
+
+The memory grows from any thread;
 the size is stored before an address behind the old end is given out.
 
 **Memory goes back to the system** in programs for Linux and macOS, with threads or without (`crates/lower/src/rt/back.rs`). Each time 16 MiB

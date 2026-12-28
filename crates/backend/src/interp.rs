@@ -7,7 +7,7 @@
 //! The linear memory is a byte vector that starts as the program's data says, 0 elsewhere, and
 //! every access is bounds-checked: the IR promises in-bounds accesses, so a violation is
 //! reported as a runtime error. `MemGrow` grows it byte-exactly up to a configurable
-//! maximum, beyond which the program ends as `Abort(134)`. Output from `PrintI64` and
+//! maximum, beyond which it yields -1. Output from `PrintI64` and
 //! `PrintBytes` is collected, in order, as bytes. `Sys` acts on a [`World`] in memory.
 //!
 //! Only programs that passed `validate` reach this module. Running out of fuel, nesting
@@ -38,7 +38,7 @@ pub enum Exit {
     /// The function returned this value: an `I64` as is, a `Bool` as 0 or 1, `Unit` as 0
     /// (the values a WebAssembly host sees), and an `F64` as its bits, canonical for a NaN.
     Return(i64),
-    /// The program executed `Abort(code)`, or `MemGrow` failed (`Abort(134)`).
+    /// The program executed `Abort(code)`.
     Abort(i64),
 }
 
@@ -281,8 +281,7 @@ impl<'p, 'h> Interpreter<'p, 'h> {
         self.state.secret = words;
     }
 
-    /// The size in bytes beyond which `MemGrow` fails (and the program ends as
-    /// `Abort(134)`). Default [`DEFAULT_MAX_MEMORY`].
+    /// The size in bytes beyond which `MemGrow` yields -1. Default [`DEFAULT_MAX_MEMORY`].
     pub fn set_max_memory(&mut self, bytes: i64) {
         self.state.max_memory = bytes;
     }
@@ -646,7 +645,7 @@ enum Flow {
 /// Why evaluation stopped early.
 enum Halt {
     Error(BackendError),
-    /// `Abort(code)` (or a failed `MemGrow`): the program ends with this result.
+    /// `Abort(code)`: the program ends with this result.
     Abort(i64),
     /// Another thread ended the program.
     Over,
@@ -1038,10 +1037,10 @@ where
         }
         let new = match size.checked_add(n) {
             Some(new) if n > 0 && new <= state.max_memory => new,
-            _ => return Err(Halt::Abort(134)),
+            _ => return Ok(Value::Int(-1)),
         };
         if memory.try_reserve_exact(n as usize).is_err() {
-            return Err(Halt::Abort(134));
+            return Ok(Value::Int(-1));
         }
         memory.resize(new as usize, 0);
         state.step(n as u64 / BYTES_IN_A_STEP)?;

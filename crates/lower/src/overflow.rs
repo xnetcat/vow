@@ -35,7 +35,11 @@ impl Lowerer<'_> {
                     Arith::Mul => (PrimOp::MulOrStop, "product"),
                 };
                 let at = self.at.map_or(String::new(), |at| format!("{}: ", at.place(span)));
-                let text = self.fns.static_str(format!("{at}the {what} does not fit into an `i64`\n").as_bytes());
+                let text = format!("{at}the {what} does not fit into an `i64`\n");
+                // So that a line that is added above moves nothing in the memory, which would make other code: numbers of
+                // up to seven digits together take the same room.
+                let digits = at.trim_end_matches(": ").rsplit(':').take(2).map(str::len).sum::<usize>();
+                let text = self.fns.static_str_for(text.as_bytes(), text.len() + 7_usize.saturating_sub(digits));
                 self.with_args(cx, &args, false, |_, _, mut args| {
                     args.push(text);
                     Ok(Expr::Prim { op, args })

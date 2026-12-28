@@ -161,7 +161,7 @@ fn an_entry_cannot_take_the_place_of_another() {
     for who in [&p, &other] {
         assert_eq!(who.vow("home", &[(KEY_VAR, &"k".repeat(32))], &["run", "main.vow"]).status, Some(0));
     }
-    for kind in ["runs-1", "code-1"] {
+    for kind in ["runs-1", "code-2"] {
         let (here, there) = (p.entries().remove(kind).expect("ours"), other.entries().remove(kind).expect("theirs"));
         assert!(!here.is_empty() && here.len() == there.len(), "{kind}: {here:?} {there:?}");
         for (place, from) in here.iter().flat_map(|h| there.iter().map(move |t| (h, t))) {

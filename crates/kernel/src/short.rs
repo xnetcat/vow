@@ -645,7 +645,14 @@ impl Checker<'_> {
             }
         }
         let eta = if open || matches!(arg, Term::Lam { .. }) { None } else { self.proc_eta(ctx, arg, dom, mode)? };
-        let arg = eta.as_deref().unwrap_or(arg);
+        if let Some(lambda) = &eta {
+            let before = self.diags.len();
+            let read = self.read_lambda(ctx, call, i, lambda, &mut Vec::new(), mode);
+            if read.is_err() {
+                self.note_left_out(ctx, arg, dom, (mode, pos), before);
+            }
+            return read;
+        }
         if let Term::Lam { .. } = arg {
             return self.read_lambda(ctx, call, i, arg, &mut Vec::new(), mode);
         }

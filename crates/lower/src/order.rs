@@ -285,7 +285,7 @@ pub(crate) fn turn_leaves(p: Given, program: &Program, in_memory: &HashSet<TypeI
     for (i, f) in program.funcs.iter().enumerate() {
         let id = FuncId(i as u32);
         let mut how = None;
-        each(&f.body, &mut |e| match e {
+        f.body.each(&mut |e| match e {
             Expr::Spawn { func, .. } => {
                 calls_of[func.0 as usize].push(id);
                 if takes(*func) {
@@ -357,29 +357,6 @@ pub(crate) fn turn_leaves(p: Given, program: &Program, in_memory: &HashSet<TypeI
         "hint: pass a turn only as an argument, and give it back in the result; another thread gets the locks and calls `order.run` itself, or \
          gets an end of a channel by `order.start`",
     ))
-}
-
-/// Calls `f` for every expression in `e`.
-fn each<'e>(e: &'e Expr, f: &mut dyn FnMut(&'e Expr)) {
-    f(e);
-    match e {
-        Expr::Local(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Unit | Expr::F64(_) => {}
-        Expr::Let { val, body, .. } => [val, body].into_iter().for_each(|e| each(e, f)),
-        Expr::Call { args, .. }
-        | Expr::Spawn { args, .. }
-        | Expr::Prim { args, .. }
-        | Expr::CallImport { args, .. }
-        | Expr::Ctor { args, .. } => args.iter().for_each(|e| each(e, f)),
-        Expr::If { cond, then, els, .. } => [cond, then, els].into_iter().for_each(|e| each(e, f)),
-        Expr::Match { scrut, arms, .. } => {
-            each(scrut, f);
-            arms.iter().for_each(|a| each(&a.body, f));
-        }
-        Expr::Par { calls, body } => {
-            calls.iter().flat_map(|c| &c.args).for_each(|e| each(e, f));
-            each(body, f);
-        }
-    }
 }
 
 /// The error for an `order.run`, or a thread of `order.start`, that calls an `order.run` or one of the [`SHAPES`].

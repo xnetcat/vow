@@ -648,6 +648,57 @@ fn freed_memory_serves_other_sizes() {
     b.modules_print(300_000_000 / 65536, 0, "3145728\n");
 }
 
+/// Where there is no more memory, small blocks go into the holes that larger ones left, although none has room for as much as a thread
+/// takes at once elsewhere. Of 55 MB in blocks of 20 KB every sixth is freed, and 7.7 MB in small ones are asked for: together more than 64 MB.
+#[test]
+fn small_blocks_fit_where_larger_ones_were() {
+    let src = r#"
+import "std/vec.vow";
+proc blocks(n: i64, size: i64) -> vec.Vec(vec.Vec(i64)) {
+  let empty: vec.Vec(vec.Vec(i64)) = if 0 <= n { vec.with_capacity(n) } else { vec.new() };
+  loop (i: i64 = 0, t: vec.Vec(vec.Vec(i64)) = empty) -> vec.Vec(vec.Vec(i64)) {
+    if i < n && 0 <= size { continue(i + 1, vec.push(t, vec.push(vec.with_capacity(i64, size), i))) } else { break(t) }
+  }
+}
+proc sum(t: vec.Vec(vec.Vec(i64))) -> i64 {
+  loop (t: vec.Vec(vec.Vec(i64)) = t, s: i64 = 0) -> i64 {
+    if 0 < vec.len(t) {
+      let taken(t, v) = vec.pop(t);
+      let one = vec.fold(v, 0, fn(s, x) => s + x);
+      vec.drop(v);
+      continue(t, s + one)
+    } else { vec.drain(t, proc(v) => vec.drop(v)); break(s) }
+  }
+}
+// Frees every sixth.
+proc holes(t: vec.Vec(vec.Vec(i64))) -> vec.Vec(vec.Vec(i64)) {
+  loop (t: vec.Vec(vec.Vec(i64)) = t, r: vec.Vec(vec.Vec(i64)) = vec.with_capacity(2750), i: i64 = 0) -> vec.Vec(vec.Vec(i64)) {
+    if 0 < vec.len(t) {
+      let taken(t, v) = vec.pop(t);
+      if i == 5 { vec.drop(v); continue(t, r, 0) } else { continue(t, vec.push(r, v), i + 1) }
+    } else { vec.drain(t, proc(v) => vec.drop(v)); break(r) }
+  }
+}
+proc nothing() { Unit.unit }
+proc main() -> i64 {
+  spawn nothing();
+  let large = holes(blocks(2750, 2500));
+  let small = blocks(120000, 6);
+  io.print_i64(sum(large) + sum(small));
+  0
+}
+"#;
+    let b = built("holes", src);
+    // Of 0 to 2749 without 2744, 2738, .., 2: 458 numbers.
+    let want = format!("{}\n", 2749 * 2750 / 2 - 458 * (2744 + 2) / 2 + 119_999_i64 * 120_000 / 2);
+    for mode in MODES {
+        // On x86-64 a program with so much room for addresses may have 64 MB.
+        let out = run_cmd(&mut b.within(mode, PROCESSORS[0], 200_000), LIMIT);
+        assert_eq!((out.status, out.stdout), (Some(0), want.clone()), "{mode}: {}", out.stderr);
+    }
+    b.modules_print((62 << 20) / 65536, 0, &want);
+}
+
 /// A new buffer of zeros holds zeros, as `Bytes.get_new` says, also where something else was before: a large
 /// buffer full of 255, freed just now. The lengths are those around which blocks become large ones.
 #[test]

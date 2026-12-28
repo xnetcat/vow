@@ -288,10 +288,10 @@ proc main() -> i64 {
 
 // ----- Memory -----
 
-// Takes and gives back `n` blocks of 400 KB, for which a thread has no list of its own: each needs the lock of the memory.
+// Takes and gives back `n` blocks of 2.4 MB, too large for the lists of freed blocks: each needs the lock of the memory.
 export proc blocks(n: i64) -> i64 {
   loop (i: i64 = 0) -> i64 {
-    if i < n { vec.free(i64, vec.with_capacity(i64, 50000)); continue(i + 1) } else { break(n) }
+    if i < n { vec.free(i64, vec.with_capacity(i64, 300000)); continue(i + 1) } else { break(n) }
   }
 }
 

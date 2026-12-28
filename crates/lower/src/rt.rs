@@ -107,7 +107,7 @@
 //! The memory itself grows by at least [`GROW_MIN`] bytes at a time and never shrinks, but the system gets back the pages inside of
 //! large free blocks ([`back`]). A
 //! block over [`MAX_REQUEST`] bytes, or a failed growth, ends the program with status 134
-//! (`MemGrow`'s own failure, or an explicit `Abort(134)`).
+//! (`Abort(134)`).
 //!
 //! # New arrays and buffers
 //!
@@ -311,16 +311,22 @@ fn str_size(cap: Expr) -> Expr {
     and(add(cap, int(STR_BYTES + 23)), -16)
 }
 
-/// Moves the heap top up to `end`, an expression without effects, and gets the memory for it.
-fn raise_top(fb: &mut Fb, end: Expr) -> Expr {
+/// Whether the memory reaches up to `end`, an expression without effects, after asking for at least `least` bytes if it does not.
+fn reach(fb: &mut Fb, end: Expr, least: i64) -> Expr {
     fb.let_(Ty::I64, prim(PrimOp::MemSize, vec![]), |fb, size| {
         let need = sub(end.clone(), size.clone());
         let rounded = mul(div(add(need, int(65535)), 65536), int(65536));
-        let amount = max(fb, rounded, int(GROW_MIN));
-        let grow = fb.let_(Ty::I64, prim(PrimOp::MemGrow, vec![amount]), |_, _| Expr::Unit);
-        let maybe = if_(lt(size, end.clone()), grow, Expr::Unit, Ty::Unit);
-        fb.seq(maybe, store(int(HEAP_TOP), end))
+        let amount = max(fb, rounded, int(least));
+        let grown = le(int(0), prim(PrimOp::MemGrow, vec![amount]));
+        if_(lt(size, end), grown, Expr::Bool(true), Ty::Bool)
     })
+}
+
+/// Moves the heap top up to `end`, an expression without effects, and gets the memory for it, or ends the program.
+fn raise_top(fb: &mut Fb, end: Expr) -> Expr {
+    let there = reach(fb, end.clone(), GROW_MIN);
+    let fail = oom(fb, Ty::Unit);
+    if_(there, store(int(HEAP_TOP), end), fail, Ty::Unit)
 }
 
 /// Adds `n` to the counter at the address `at`.
@@ -525,12 +531,11 @@ impl FnTable {
 
     /// The functions of the allocator that call each other, with how often each is active at once at most.
     ///
-    /// - [`FnTable::more`] tries again after it has given back what kept it from raising the heap top, for each such thing once. In
-    ///   a program with threads that are two, and the lock is held meanwhile.
+    /// - [`FnTable::more`] tries again, once, after it has given back what kept it from raising the heap top. In a program with threads
+    ///   it does so once more where there is no more memory, and the lock is held meanwhile.
     /// - `rt.slice` begins again without a region when what is left of it is too small. That gets a new one, which is not.
     pub(crate) fn tries(&self) -> impl Iterator<Item = (FuncId, u64)> + '_ {
-        let most = if self.threaded { 3 } else { 2 };
-        let tries = ["rt.take", "rt.search", "rt.more"].map(|k| (k, most));
+        let tries = ["rt.take", "rt.search", "rt.more"].map(|k| (k, 3));
         let regions = ["rt.slice", "rt.cut", "rt.refill"].map(|k| (k, 2));
         tries.into_iter().chain(regions).filter_map(|(k, n)| self.memo.get(k).map(|id| (*id, n)))
     }
@@ -1152,13 +1157,18 @@ impl FnTable {
     /// The address of a static string holding `bytes`: a block that is there when the
     /// program starts (see [`FnTable::data`]). It is only ever borrowed.
     pub(crate) fn static_str(&mut self, bytes: &[u8]) -> Expr {
+        self.static_str_for(bytes, bytes.len())
+    }
+
+    /// [`FnTable::static_str`] in a block that has room for `room` bytes, not fewer than there are.
+    pub(crate) fn static_str_for(&mut self, bytes: &[u8], room: usize) -> Expr {
         if bytes.is_empty() {
             return int(EMPTY_STR);
         }
         if let Some(at) = self.static_strs.get(bytes) {
             return int(*at);
         }
-        let size = (str_block(bytes.len() as i64) + 31) & !31;
+        let size = (str_block(room as i64) + 31) & !31;
         let at = self.static_block(&[&(bytes.len() as i64).to_le_bytes(), &(size - STR_BYTES - 8).to_le_bytes(), bytes].concat());
         self.static_strs.insert(bytes.to_vec(), at);
         int(at)

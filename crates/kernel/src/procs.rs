@@ -12,7 +12,8 @@ use vow_core::{Mult, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
-use crate::term_util::{mk, shift, spine};
+use crate::pretty::render as pretty;
+use crate::term_util::{has_var, mk, shift, spine};
 use crate::value::{vvar, Head, Val, V};
 
 /// `B` when `ty` is `proc(B)`.
@@ -116,21 +117,82 @@ impl Checker<'_> {
         if mode == Mode::Ghost || !matches!(**dom, Val::Pi(..)) || !self.is_proc_type(ctx.depth(), dom) {
             return Ok(None);
         }
-        let (Some(ty), args) = (self.named_type(ctx, arg), spine(arg).1) else { return Ok(None) };
+        match self.type_by_name(ctx, arg) {
+            Some(t) if matches!(*t, Val::Pi(..)) && !self.is_proc_type(ctx.depth(), &t) => {
+                self.enough_parameters(ctx, arg, &t, dom)?;
+                self.expanded(ctx, arg, dom).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The type of `arg`, if it is a function by its name, possibly applied to ghost arguments.
+    fn type_by_name(&self, ctx: &Ctx, arg: &Term) -> Option<V> {
+        let (mut t, args) = (self.named_type(ctx, arg)?, spine(arg).1);
         // Only ghost arguments may be given already: a value would be computed at each call.
-        let mut t = ty.clone();
         for _ in &args {
             let next = match &*t {
                 Val::Pi(Mult::Ghost, _, _, c) => self.ev.inst(c, vvar(ctx.depth())),
-                _ => return Ok(None),
+                _ => return None,
             };
             t = next;
         }
-        if !matches!(*t, Val::Pi(..)) || self.is_proc_type(ctx.depth(), &t) {
-            return Ok(None);
+        Some(t)
+    }
+
+    /// `arg` was refused where a proc of the type `dom` is expected, with what comes after the first `before` errors. If only its
+    /// first parameters are too many, and a call without them is right, the error says so instead: the name of a
+    /// function is not a call. Whether such a call is right is not guessed: it is checked.
+    pub(crate) fn note_left_out(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, (mode, pos): (Mode, Pos), before: usize) {
+        // Calls leave out arguments of functions with a name only, and all that is given is behind them.
+        if !matches!(arg, Term::Global { .. }) {
+            return;
         }
-        self.enough_parameters(ctx, arg, &t, dom)?;
-        self.expanded(ctx, arg, dom).map(Some)
+        let Some(ty) = self.type_by_name(ctx, arg) else { return };
+        // Each with whether a later type mentions it.
+        let parameters = |of: &V| {
+            let (mut all, mut t) = (Vec::new(), of.clone());
+            while let Val::Pi(m, name, d, c) = &*t.clone() {
+                let sort = matches!(**d, Val::Type(_) | Val::Own);
+                t = self.ev.inst(c, vvar(ctx.depth() + all.len()));
+                all.push((*m, name.clone(), sort || has_var(&c.body, 0)));
+            }
+            all
+        };
+        let (has, gets) = (parameters(&ty), parameters(dom));
+        let Some(more) = has.len().checked_sub(gets.len()).filter(|n| *n > 0) else { return };
+        // Were there more that follow from others, a call would leave out all of them or none (docs/LANGUAGE.md 3.7).
+        if has[..more].iter().any(|(m, ..)| *m != Mult::Ghost) || has[more..].iter().any(|(_, _, follows)| *follows) {
+            return;
+        }
+        let span = arg.span();
+        let short = (0..more).fold(mk(arg.clone()), |fun, _| mk(Term::App { fun, arg: mk(Term::LeftOut { span }), span }));
+        let errors = self.diags.split_off(before);
+        let lambda = self.expanded(ctx, &short, dom).and_then(|l| self.check(ctx, &l, dom, mode, pos).map(|_| l));
+        self.diags.truncate(before);
+        let Ok(mut lambda) = lambda else {
+            self.diags.extend(errors);
+            return;
+        };
+        let left: Vec<String> = has[..more].iter().map(|(_, n, _)| format!("`{n}`")).collect();
+        let what = pretty(arg, &ctx.names);
+        let names = names_for(&has[more..].iter().map(|(_, n, _)| &**n).collect::<Vec<_>>(), &what);
+        // A lambda says how it takes what is lent or only there for the checker; the call does not.
+        let mut binders = Vec::new();
+        for n in &names {
+            let Term::Lam { mult, body, .. } = &*lambda else { break };
+            binders.push(match mult {
+                Mult::Ref => format!("ref {n}"),
+                Mult::Ghost => format!("ghost {n}"),
+                _ => n.clone(),
+            });
+            lambda = body.clone();
+        }
+        let binders = binders.join(", ");
+        let names = names.join(", ");
+        let left = left.join(", ");
+        let _ = self.mismatch::<()>(ctx, span, dom, &ty);
+        self.note_last(format!("hint: only a call can leave out {left}: write `proc({binders}) => {what}({names})`"));
     }
 
     /// The type of the function whose name `arg` starts with.
@@ -231,4 +293,24 @@ impl Checker<'_> {
         }
         Ok(out)
     }
+}
+
+/// A name for each parameter of a lambda that calls the function `what`: the parameter's own, unless it has none, an earlier one has it, or
+/// it is a part of `what`, which would mean something else inside of the lambda.
+fn names_for(params: &[&str], what: &str) -> Vec<String> {
+    let inside: Vec<&str> = what.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+    let mut names: Vec<String> = Vec::new();
+    for (k, own) in params.iter().enumerate() {
+        let free = |n: &str| !inside.contains(&n) && !names.iter().any(|m| m == n);
+        let name = if *own != "_" && free(own) {
+            own.to_string()
+        } else {
+            let (base, first) = if *own == "_" { ("x", k) } else { (*own, 1) };
+            let mut numbered = (first..).map(|i| format!("{base}{i}"));
+            // Those that come after it keep theirs, too.
+            numbered.find(|n| free(n) && !params.contains(&n.as_str())).expect("there are enough numbers")
+        };
+        names.push(name);
+    }
+    names
 }

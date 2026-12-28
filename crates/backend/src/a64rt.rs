@@ -833,7 +833,7 @@ impl Runtime {
         self.exit(asm);
         if self.memory() {
             asm.bind(self.labels.no_memory);
-            self.flush_last(asm, false);
+            self.flush_last(asm, true); // only one thread says it
             self.complain(asm, b"out of memory\n");
             asm.mov_imm(0, 134);
             self.exit(asm);
@@ -871,17 +871,16 @@ impl Runtime {
     // -----------------------------------------------------------------------------------
     // Memory
 
-    /// `grow(x0 = n) -> x0`: the old size.
+    /// `grow(x0 = n) -> x0`: the old size, or -1 where there is no more memory.
     fn grow(&mut self, asm: &mut Asm) {
-        let (done, set_size) = (asm.label(), asm.label());
-        let no_memory = self.labels.no_memory;
+        let (done, set_size, refused, not_changed) = (asm.label(), asm.label(), asm.label(), asm.label());
         asm.put(load(Mem::X, 9, MEMORY, SIZE));
         asm.jump_zero(0, done);
-        asm.jump_bit(true, 0, 63, no_memory);
+        asm.jump_bit(true, 0, 63, refused);
         asm.put(load(Mem::X, 10, MEMORY, RESERVED));
         asm.put(a64::sub(10, 10, 9)); // room left
         asm.put(a64::cmp(0, 10));
-        asm.jump_if(Cc::Hi, no_memory);
+        asm.jump_if(Cc::Hi, refused);
         asm.put(a64::add(11, 9, 0)); // new size
         asm.put(load(Mem::X, 12, MEMORY, COMMITTED));
         asm.put(a64::cmp(11, 12));
@@ -899,7 +898,7 @@ impl Runtime {
         asm.put(a64::sub(1, 13, 12));
         asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
         self.sys(asm, MPROTECT);
-        asm.jump_not_zero(0, no_memory);
+        asm.jump_not_zero(0, not_changed);
         if self.linux() {
             // A call of the system leaves the other registers as they were.
             large::look_arm(asm);
@@ -911,6 +910,12 @@ impl Runtime {
         self.set_size(asm, 11);
         asm.bind(done);
         asm.put(mov(0, 9));
+        asm.put(a64::RET);
+        asm.bind(not_changed);
+        back(asm, 13, LR, 16);
+        asm.put(pair(true, 9, 11, SP, 32, Step::After));
+        asm.bind(refused);
+        asm.mov_imm(0, -1);
         asm.put(a64::RET);
     }
 
