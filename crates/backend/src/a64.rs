@@ -803,6 +803,9 @@ pub(crate) struct Asm {
     data: Vec<(u32, u32)>,
     /// The code runs on stacks that others made, with a small guard page behind the end.
     pub(crate) on_any_stack: bool,
+    /// This is the code of an instruction of the graph, for mistakes on purpose.
+    #[cfg(debug_assertions)]
+    pub(crate) within: bool,
 }
 
 /// What [`Asm::parts`] gives: a label by its number, an instruction, four bytes that are none, or an item.
@@ -839,6 +842,8 @@ impl Asm {
             reach,
             watch: None,
             on_any_stack: false,
+            #[cfg(debug_assertions)]
+            within: false,
             data: Vec::new(),
         }
     }
@@ -884,6 +889,33 @@ impl Asm {
         self.words.last_mut().into_iter().for_each(|w| *w = 0xD503_201F);
     }
 
+    /// The faults of the code from word `first` on, which is that of one instruction of the graph: one word is missing, or the last
+    /// one is there twice.
+    #[cfg(debug_assertions)]
+    pub(crate) fn wrong_steps(&mut self, first: usize) {
+        use crate::faults::{here, Fault};
+        if self.words.len() > first + 1 {
+            for k in first..self.words.len() {
+                if here(Fault::Missing) {
+                    self.words[k] = 0xD503_201F;
+                }
+            }
+        }
+        let behind = self.items.last().is_none_or(|(at, _)| (*at as usize) < self.words.len());
+        if self.words.len() > first && behind && here(Fault::Twice) {
+            self.words.extend_from_within(self.words.len() - 1..);
+        }
+    }
+
+    /// Whether an instruction that jumps is to be missing.
+    fn no_jump(&self) -> bool {
+        #[cfg(debug_assertions)]
+        let missing = self.within && crate::faults::here(crate::faults::Fault::Jump);
+        #[cfg(not(debug_assertions))]
+        let missing = false;
+        missing
+    }
+
     /// Bytes that are no code, with zeros up to a multiple of four.
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
         self.data.push((self.words.len() as u32, bytes.len().div_ceil(4) as u32));
@@ -907,19 +939,31 @@ impl Asm {
     }
 
     pub(crate) fn jump_if(&mut self, cc: Cc, to: Label) {
+        if self.no_jump() {
+            return;
+        }
         self.item(Item::If(cc, to));
     }
 
     pub(crate) fn jump_zero(&mut self, r: u8, to: Label) {
+        if self.no_jump() {
+            return;
+        }
         self.item(Item::Zero(false, r, to));
     }
 
     pub(crate) fn jump_not_zero(&mut self, r: u8, to: Label) {
+        if self.no_jump() {
+            return;
+        }
         self.item(Item::Zero(true, r, to));
     }
 
     /// Jumps if the bit of `r` is `set`.
     pub(crate) fn jump_bit(&mut self, set: bool, r: u8, bit: u8, to: Label) {
+        if self.no_jump() {
+            return;
+        }
         self.item(Item::Bit(set, r, bit, to));
     }
 

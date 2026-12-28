@@ -71,6 +71,59 @@ fn real_programs_pass_for_every_target_and_the_check_changes_no_byte() {
     });
 }
 
+/// All operations for which it matters more than which operands they have: their order, by how much a number is shifted, which of the
+/// lanes, and numbers that are not comparable or do not fit.
+#[cfg(debug_assertions)]
+const VALUES: &str = r#"import "std/simd.vow";
+proc size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }
+proc whole(a: i64, b: i64) -> i64 {
+  let p = i64.or(b, 1);
+  let q = i64.or(a, 1);
+  let c = if p == 0 { 1 } else { i64.div(a, p) } -% if q == 0 { 2 } else { i64.rem(b, q) };
+  let d = i64.shl(a, i64.and(b, 63)) -% i64.shr_u(b, i64.and(a, 63)) -% i64.shr_s(a -% b, i64.and(c, 63));
+  let e = i64.shl(i64.and(i64.shr_u(d, 7), 1023), 9) +% i64.shr_s(d, 5) -% i64.and(i64.shr_u(c, 11), 255);
+  c -% (d -% e *% (b -% a))
+}
+fn number(b: Bool) -> i64 { if b { 1 } else { 0 } }
+proc asks(x: f64, y: f64) -> i64 {
+  let a = number(f64.lt(x, y)) +% 2 *% number(f64.le(x, y)) +% 4 *% number(f64.eq(x, y));
+  let b = if f64.lt(y, x) { 8 } else { a *% 3 };
+  let c = if f64.le(y, x) { print_line(a); 16 } else { b -% a };
+  let d = if f64.eq(x, y) { print_line(b); 32 } else { c -% b };
+  a *% 1000 +% b *% 100 +% c *% 10 +% d
+}
+proc rounds(x: f64, y: f64) -> i64 {
+  let a = f64.to_i64(f64.div(x, y)) -% f64.to_i64(f64.sub(y, x));
+  let b = f64.floor(x) -. f64.ceil(y) -. f64.trunc(f64.div(x, 3.0)) -. f64.round(f64.div(y, 7.0));
+  a +% f64.to_i64(b *. 8.0) +% f64.to_i64(f64.min(x, y) *. 3.0) -% f64.to_i64(f64.max(x, y) -. f64.sqrt(f64.abs(y)))
+}
+proc lanes(a: i64, b: i64) -> i64 {
+  let x = simd.i32x4.with_lane(simd.i32x4.with_lane(simd.i32x4.splat(a), 1, b), 2, a *% b);
+  let y = simd.i32x4.with_lane(simd.i32x4.splat(b), 3, a -% b);
+  let s = simd.i16x8.narrow(x, y);
+  let u = simd.u8x16.narrow(s, simd.i16x8.narrow(y, simd.i32x4.sub(x, y)));
+  let v = simd.i32x4.sub(simd.i32x4.widen_lo(s), simd.i32x4.widen_hi(s));
+  let w = simd.i32x4.select(simd.i32x4.lt(v, x), simd.i32x4.shr_s(y, 3), simd.i32x4.mul(v, y));
+  let z = simd.i32x4.xor(w, simd.i32x4.widen_hi(simd.i16x8.widen_lo(u)));
+  let t = simd.i64x2.sub(simd.i64x2.widen_lo(z), simd.i64x2.widen_hi(z));
+  simd.i64x2.lane(t, 0) *% 31 -% simd.i64x2.lane(t, 1) +% simd.i32x4.bits(z) *% 7 +% simd.u8x16.bits(u)
+}
+proc main() {
+  let n = size("xxxxxxxxxxx");
+  let nan = f64.from_bits(9221120237041090549 +% n);
+  print_line(loop (i: i64 = 0, s: i64 = 1) -> i64 {
+    if i < n *% 3 { continue(i + 1, s *% 7 +% whole(s, i -% n) +% lanes(s, i *% 77 -% 300)) } else { break(s) }
+  });
+  print_line(loop (i: i64 = 0, s: i64 = 0) -> i64 {
+    if i < n {
+      let x = f64.from_i64(i -% 3) *. 2.5e18;
+      let y = f64.from_i64(n -% i *% 2);
+      continue(i + 1, s *% 3 +% asks(x, y) +% asks(y, y) +% asks(y, nan) +% asks(nan, x) +% rounds(x, y) +% rounds(y, nan))
+    } else { break(s) }
+  });
+}
+"#;
+
 /// Programs with what the examples have little of: sums that do not fit, products of 128 bits, and procs that end with a call
 /// of another one.
 #[cfg(all(debug_assertions, unix))]
@@ -111,12 +164,13 @@ proc main() {
   print_line(z -% w);
 }
 "#;
+    let values = [VALUES.to_owned()];
     let write = |(k, text): (usize, String)| {
         let path = dir.path(&format!("more-{k}.vow"));
         std::fs::write(&path, text).expect("write");
         path
     };
-    stops.chain([wide, ends].map(|text| text.replace("SIZE", SIZE))).enumerate().map(write).collect()
+    stops.chain([wide, ends].map(|text| text.replace("SIZE", SIZE))).chain(values).enumerate().map(write).collect()
 }
 
 /// A program that waits for something that does not come is stopped after this. One that computes without end is stopped
@@ -245,6 +299,21 @@ proc main() {
     finds(&[path], 1, 12, &[X86_64Linux, X86_64Windows].map(|t| (Fault::Last, t)), 5);
 }
 
+/// The operands and the kinds of steps are right, and what comes out is not.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_another_result_of_the_same_operands() {
+    use vow_backend::faults::Fault;
+    use vow_backend::Target::{Arm64Linux, X86_64Linux, X86_64Windows};
+    let dir = TempDir::new("values");
+    let path = dir.path("values.vow");
+    std::fs::write(&path, VALUES).expect("write");
+    let kinds = [Fault::Swap, Fault::Real, Fault::Nan, Fault::Lanes, Fault::Missing];
+    let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Linux), (*f, X86_64Windows)]);
+    // Only ARM64 has instructions that do two things.
+    finds(&[path], 1, 40, &all.chain([(Fault::Amount, Arm64Linux)]).collect::<Vec<_>>(), 4);
+}
+
 /// The jump to the code for processors with AVX2: the wrong way round, or not there.
 #[cfg(debug_assertions)]
 #[test]
@@ -260,9 +329,23 @@ fn it_finds_code_that_runs_on_the_wrong_processor() {
 /// kind that change the code, and nearly all of these are refused. The programs behind the `first` ones are for kinds that have fewer.
 #[cfg(debug_assertions)]
 fn finds(programs: &[PathBuf], first: usize, most: usize, all: &[(vow_backend::faults::Fault, vow_backend::Target)], least: usize) {
+    for ((fault, target), (made, found)) in all.iter().zip(counted(programs, first, most, all, least)) {
+        assert!(made >= least && 100 * found >= 95 * made, "{fault:?} for {target:?}: {found} of {made}");
+    }
+}
+
+/// For each kind and target, how many mistakes change the code, and how many of these are refused.
+#[cfg(debug_assertions)]
+fn counted(
+    programs: &[PathBuf],
+    first: usize,
+    most: usize,
+    all: &[(vow_backend::faults::Fault, vow_backend::Target)],
+    least: usize,
+) -> Vec<(usize, usize)> {
     use vow_backend::faults::{with, Fault};
     let lowered = in_parallel(programs, |path| lowered(path));
-    let counts = in_parallel(all, |(fault, target)| {
+    in_parallel(all, |(fault, target)| {
         let (mut made, mut found) = (0, 0);
         for (k, (path, program)) in programs.iter().zip(&lowered).enumerate() {
             if k >= first && made >= least {
@@ -294,10 +377,7 @@ fn finds(programs: &[PathBuf], first: usize, most: usize, all: &[(vow_backend::f
         }
         println!("{fault:?} for {target:?}: {found} of {made}");
         (made, found)
-    });
-    for ((fault, target), (made, found)) in all.iter().zip(counts) {
-        assert!(made >= least && 100 * found >= 95 * made, "{fault:?} for {target:?}: {found} of {made}");
-    }
+    })
 }
 
 /// The same for single steps of an instruction, in a program that has all of them.

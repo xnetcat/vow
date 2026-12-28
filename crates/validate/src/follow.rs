@@ -7,11 +7,13 @@
 
 use crate::list::Grouped;
 use crate::machine::{
-    Address, Around, Flags, Flow, Item, Kept, Kind, Shape, Slot, SpChange, State, Step, Token, Tokens, Where, Write, LANES, NOTHING, REGS,
-    SP,
+    Address, Around, Flags, Flow, How, Item, Kept, Kind, Shape, Slot, SpChange, State, Step, Token, Tokens, Where, Write, LANES, NOTHING,
+    REGS, SP,
 };
+use crate::meaning::Meaning;
 use crate::origin::{Known, Origins, Set, Wants, BEFORE, ELSE};
 use crate::question::{same, Numbers, Question};
+use crate::trial::{Given, Touches, Trial, Tried, Which, World};
 use crate::{
     arm64, work, x86, Access, Arch, Arg, Compiled, Does, Edge, End, Extend, Fault, From, Hop, Image, Inst, Is, Memory, Place, Point, Reg,
     Report, Stop, Test, Value,
@@ -250,7 +252,7 @@ struct Entry {
     /// The classes that the flags are about.
     flags: Vec<u32>,
     /// What they say, as in [`State::tests`].
-    tests: Vec<(bool, u32, u32)>,
+    tests: Vec<(How, u32, u32)>,
 }
 
 /// What one function leaves to the next, which would ask for the same memory again.
@@ -261,6 +263,8 @@ struct Room {
     classes: Vec<(u32, u32)>,
     made: u32,
     all: Vec<(Arg, Place, Token)>,
+    trial: Option<Trial>,
+    given: Given,
 }
 
 struct Follower<'a> {
@@ -327,6 +331,13 @@ struct Follower<'a> {
     most: usize,
     /// As in [`Report`].
     conditions: usize,
+    /// Runs the code of an instruction, and what it has to know for that.
+    trial: Trial,
+    given: Given,
+    /// For each word of a number that the graph loads what holds it.
+    loaded: [Token; LANES],
+    /// The first of those words that the instruction which was read last loads, if it loads any.
+    loads: Option<usize>,
     /// For the message.
     now: Option<(u32, u32)>,
     address: u64,
@@ -399,13 +410,25 @@ impl<'a> Follower<'a> {
             steps: 0,
             most: 0,
             conditions: 0,
+            trial: room.trial.unwrap_or_else(|| Trial::new(image)),
+            given: room.given,
+            loaded: [NOTHING; LANES],
+            loads: None,
             now: None,
             address: f.start,
         }
     }
 
     fn room(self) -> Room {
-        Room { tokens: self.tokens, state: self.state, classes: self.classes, made: self.made, all: self.all }
+        Room {
+            tokens: self.tokens,
+            state: self.state,
+            classes: self.classes,
+            made: self.made,
+            all: self.all,
+            trial: Some(self.trial),
+            given: self.given,
+        }
     }
 
     fn all(&mut self) -> Result<Kept, String> {
@@ -584,9 +607,9 @@ impl<'a> Follower<'a> {
         const MOST: usize = 64;
         let tests = &mut self.state.tests;
         for k in 0..tests.len().min(MOST) {
-            let (and, x, y) = tests[k];
+            let (how, x, y) = tests[k];
             if x == old && tests.len() < MOST {
-                tests.push((and, new, y));
+                tests.push((how, new, y));
             }
         }
     }
@@ -661,7 +684,7 @@ impl<'a> Follower<'a> {
             // In words, as one instruction may do two loads of the graph.
             let mut found = clear;
             for k in (0..bytes).step_by(8).take_while(|_| clear) {
-                let value = stored.filter(|_| bytes == 8);
+                let value = stored.filter(|_| bytes <= 8);
                 found &= self.touches(at, i64::from(k), bytes.min(8), stored.is_some(), value)?;
             }
             if found {
@@ -744,9 +767,19 @@ impl<'a> Follower<'a> {
             }
             if let (Some(item), Some(v)) = (value, access.value) {
                 let want = self.arg(v, (from / 8) as u8);
-                if self.state.item(item, &mut self.tokens, &self.around) != Some(want) {
+                let have = self.state.item(item, &mut self.tokens, &self.around);
+                // Of a constant only the bytes that are written count.
+                let low = |t: Token| match self.tokens.kind(t) {
+                    Kind::Const(x) => Some(x << (64 - 8 * u32::from(bytes))),
+                    _ => None,
+                };
+                let same = have == Some(want) || have.and_then(low).is_some_and(|x| low(want) == Some(x));
+                if !same {
                     return Err(format!("it does not write {} to memory", name(v)));
                 }
+            }
+            if !store && k == 0 {
+                self.loads = Some((from / 8) as usize);
             }
             let mask = (((1u64 << bytes) - 1) << from) as u32;
             let done = if store { &mut self.wanted[n].written } else { &mut self.wanted[n].read };
@@ -936,7 +969,7 @@ impl<'a> Follower<'a> {
         let all = registers.chain(self.state.stack.iter().copied());
         let mut cells = Vec::with_capacity(self.cells.len() + self.state.stack.iter().len());
         cells.extend(all.filter_map(|(cell, t)| Some((cell, class(t, false)?))));
-        let tests = self.state.tests.iter().filter_map(|(and, x, y)| Some((*and, class(*x, false)?, class(*y, false)?))).collect();
+        let tests = self.state.tests.iter().filter_map(|(how, x, y)| Some((*how, class(*x, false)?, class(*y, false)?))).collect();
         let mut flags: Vec<u32> = self.state.flags.iter().map(|t| classes[*t as usize]).filter(|c| c.1 == made).map(|c| c.0).collect();
         flags.sort_unstable();
         flags.dedup();
@@ -988,9 +1021,9 @@ impl<'a> Follower<'a> {
         e.flags.extend(more);
         let same = |c: u32, t: Token| if holds[c as usize] == t { Some(c) } else { other(&new, c, t) };
         let mut tests = Vec::with_capacity(e.tests.len());
-        for (and, x, y) in &e.tests {
-            for (_, a, b) in self.state.tests.iter().filter(|t| t.0 == *and) {
-                let test = same(*x, *a).zip(same(*y, *b)).map(|(x, y)| (*and, x, y));
+        for (how, x, y) in &e.tests {
+            for (_, a, b) in self.state.tests.iter().filter(|t| t.0 == *how) {
+                let test = same(*x, *a).zip(same(*y, *b)).map(|(x, y)| (*how, x, y));
                 tests.extend(test.filter(|t| !tests.contains(t)));
             }
         }
@@ -1023,7 +1056,7 @@ impl<'a> Follower<'a> {
         self.state.sp = e.sp;
         self.state.flags.clear();
         self.state.tests.clear();
-        self.state.tests.extend(e.tests.iter().map(|(and, x, y)| (*and, of(x), of(y))));
+        self.state.tests.extend(e.tests.iter().map(|(how, x, y)| (*how, of(x), of(y))));
         self.state.flags.extend(e.flags.iter().map(of));
         let mut words = e.words.iter();
         for v in self.live.of(b) {
@@ -1089,7 +1122,11 @@ impl<'a> Follower<'a> {
             return Err("the description of its operands does not fit".into());
         }
         let needed = insts.iter().any(|i| i.does != Does::Compute) || p.results.iter().any(|r| *r != Place::Nowhere);
-        if needed {
+        // A division whose result nothing reads still ends the program if it is by zero. On x86-64 it does so by itself, and is
+        // left out then.
+        let ends = |i: &Inst| matches!(i.meaning, Meaning::Divide { zero: true, .. }) && self.p.image.arch == Arch::Arm64;
+        let runs = needed || matches!(insts, [i] if ends(i));
+        if runs {
             for (k, (a, place)) in args.zip(&p.args).enumerate() {
                 self.expect(*a, *place, self.state.sp, format_args!("operand {k}"))?;
             }
@@ -1118,6 +1155,11 @@ impl<'a> Follower<'a> {
             return Err("it has more operands than this check knows".into());
         }
         self.begin(&mut from, &p.args, about);
+        let tried = match insts {
+            [i] if runs && i.meaning != Meaning::Elsewhere => self.give(&mut i.args.iter().copied(), &p.args, i.compares),
+            _ => false,
+        };
+        self.loaded = [NOTHING; LANES];
         (self.hops, self.hop, self.hopped) = (&[], 0, NOTHING);
         (self.address_of, self.computed) = (None, NOTHING);
         for i in insts {
@@ -1135,8 +1177,16 @@ impl<'a> Follower<'a> {
         }
         self.hops = &[];
         match insts {
-            _ if call.is_some() || !needed => {}
-            [one] => self.made(one, p)?,
+            _ if call.is_some() || !runs => {}
+            [one] => {
+                if needed {
+                    self.made(one, p)?;
+                }
+                if tried {
+                    self.address = p.from;
+                    self.tries(one, p)?;
+                }
+            }
             several => self.beside(several, p)?,
         }
         for (v, place) in results.zip(&p.results) {
@@ -1173,6 +1223,15 @@ impl<'a> Follower<'a> {
                 self.hopped
             }
             Memory::Address(_) => self.computed,
+            Memory::Access(_) if i.meaning == Meaning::Elsewhere && !i.results.is_empty() && place != Place::Nowhere => {
+                for lane in 0..self.words(Arg::Value(i.results[0])) {
+                    let want = self.loaded[usize::from(lane)];
+                    if want == NOTHING || self.found(place, lane, self.state.sp) != Some(want) {
+                        return Err("its result is not what it loads".into());
+                    }
+                }
+                return Ok(());
+            }
             _ => return Ok(()),
         };
         if want != NOTHING && self.found(place, 0, self.state.sp) == Some(want) {
@@ -1182,6 +1241,67 @@ impl<'a> Follower<'a> {
             Memory::Address(_) => "it computes another address than the graph".into(),
             _ => format!("the word of the runtime is not in {}", self.place(place)),
         })
+    }
+
+    /// Notes where the instruction that was read has put what it loads, if it has done nothing else with it.
+    fn holds_loaded(&mut self) {
+        let Some(first) = self.loads else { return };
+        for w in &self.step.writes {
+            let as_it_is = matches!(w.from, Item::Of(Slot::At(_))) || w.from == Item::Unknown && self.step.extend.is_some();
+            if let (Slot::Reg(r, lane), true) = (w.to, as_it_is) {
+                if let Some(to) = self.loaded.get_mut(first + usize::from(lane)) {
+                    *to = self.state.reg(r, lane);
+                }
+            }
+        }
+    }
+
+    /// Which operand of the instruction `t` is, or which constant.
+    fn which(&self, t: Token) -> Option<Which> {
+        let operand = self.all.iter().take(2).position(|(_, _, u)| *u == t).map(|k| Which::Operand(k as u8));
+        operand.or(match self.tokens.kind(t) {
+            Kind::Const(k) => Some(Which::Const(k)),
+            _ => None,
+        })
+    }
+
+    /// Before the code of an instruction or of an end whose operands are `args`: what the trial has to know of them. `compares`:
+    /// it may go by a comparison that was there before. `false`: that is of two numbers that are only known on this way.
+    fn give(&mut self, args: &mut dyn Iterator<Item = Arg>, places: &[Place], compares: bool) -> bool {
+        self.given.operands.clear();
+        self.given.flags = None;
+        for (k, (a, place)) in args.zip(places).enumerate() {
+            let t = self.all[k].2;
+            let same = (0..k).find(|j| self.all[*j].2 == t && self.alike(self.all[*j].0, a)).unwrap_or(k);
+            let words = self.words(a);
+            self.given.operands.push((*place, words, same as u8));
+        }
+        if compares {
+            let constant = |t: Token| matches!(self.tokens.kind(t), Kind::Const(_));
+            if self.state.tests.iter().any(|(_, x, y)| constant(*x) && constant(*y)) {
+                return false;
+            }
+            self.given.flags = self.state.tests.iter().find_map(|(how, x, y)| Some((*how, self.which(*x)?, self.which(*y)?)));
+        }
+        true
+    }
+
+    /// Runs the code of `i` for some operands.
+    fn tries(&mut self, i: &Inst, p: &Point) -> Result<(), String> {
+        let which = |a: Arg| match i.args.iter().position(|b| *b == a) {
+            Some(k) => Which::Operand(k as u8),
+            None => Which::Const(if let Arg::Const(k) = a { k } else { 0 }),
+        };
+        let touches = match &i.memory {
+            Memory::Access(a) => {
+                let Access { shift, disp, bytes, load, store, .. } = **a;
+                Some(Touches { base: which(a.base), index: which(a.index), shift, disp, bytes, load, store })
+            }
+            _ => None,
+        };
+        let result = i.results.first().zip(p.results.first()).map(|(v, place)| (*place, self.words(Arg::Value(*v))));
+        let tried = Tried { meaning: i.meaning, stops: i.stops.is_some(), given: &self.given, touches, from: p.from, to: p.to, result };
+        self.trial.instruction(World { image: self.p.image, ends: &self.p.ends, around: &self.around }, &tried)
     }
 
     /// Before the code of an instruction with these operands: where they are.
@@ -1465,7 +1585,9 @@ impl<'a> Follower<'a> {
                 self.chooses(i)?;
             }
             let computes = self.address_of.is_some_and(|a| self.computes(a));
+            self.loads = None;
             self.run(at)?;
+            self.holds_loaded();
             if let ([Write { to: Slot::Reg(r, 0), .. }], true) = (&self.step.writes[..], computes) {
                 self.computed = self.state.reg(*r, 0);
             }
@@ -1534,13 +1656,14 @@ impl<'a> Follower<'a> {
         }
     }
 
-    /// What the instruction that was read goes by, if it is a comparison: all that is known to be true of it.
+    /// What the instruction that was read goes by, if it is a comparison of integers: all that is known to be true of it.
     fn compared(&mut self) -> Vec<(bool, Token, Token)> {
+        let whole = |(how, x, y): (How, Token, Token)| (how != How::Real).then_some((how == How::Bits, x, y));
         match self.step.flags {
             Flags::Keep if self.step.compared.is_some() => {
-                self.state.compares(&self.step, &mut self.tokens, &self.around).into_iter().collect()
+                self.state.compares(&self.step, &mut self.tokens, &self.around).and_then(whole).into_iter().collect()
             }
-            _ => self.state.tests.clone(),
+            _ => self.state.tests.iter().copied().filter_map(whole).collect(),
         }
     }
 
@@ -2058,6 +2181,17 @@ impl<'a> Follower<'a> {
         if tests {
             self.begin(&mut args.iter().copied(), &p.args, About { compares: matches!(end, End::Branch { .. }), ..About::default() });
         }
+        let real = match end {
+            End::Branch { real: Some(asks), known, .. } => {
+                if let ([Arg::Const(a), Arg::Const(b)], Some(first)) = (args, *known) {
+                    if asks.holds(*a, *b) != first {
+                        return Err(OTHER_SIDE.into());
+                    }
+                }
+                (known.is_none() && self.give(&mut args.iter().copied(), &p.args, true)).then_some(*asks)
+            }
+            _ => None,
+        };
         let mut by = 0;
         let mut may = p.args.iter().fold(self.always(), |m, a| if let Place::Reg(r) = a { m | 1 << r } else { m });
         self.gone = 0;
@@ -2209,6 +2343,22 @@ impl<'a> Follower<'a> {
         }
         if tests && !known && !self.one_way(&edges)? {
             self.whole(by, 0, args)?;
+            if let Some(asks) = real {
+                let mut to = [0; 2];
+                for (to, e) in to.iter_mut().zip(&edges) {
+                    let (b, before) = self.along(e)?;
+                    self.back(before);
+                    *to = self.f.blocks[b as usize].ok_or("an edge goes nowhere")?;
+                }
+                self.address = p.from;
+                self.trial.branch(
+                    World { image: self.p.image, ends: &self.p.ends, around: &self.around },
+                    asks,
+                    &self.given,
+                    p.from,
+                    to,
+                )?;
+            }
         }
         Ok(())
     }

@@ -516,6 +516,9 @@ pub(crate) struct Body {
     /// Where the last instruction begins, for a mistake on purpose.
     #[cfg(debug_assertions)]
     last: usize,
+    /// Where each instruction begins in the code of one of the graph, for the same. `None`: this is no such code.
+    #[cfg(debug_assertions)]
+    begun: Option<Vec<usize>>,
     /// The instructions of the prologue, by where each one ends in it, for [`Mark::Stack`].
     steps: Vec<(u8, x86win::Step)>,
 }
@@ -536,6 +539,8 @@ impl Code for Body {
         // Not again behind a prefix.
         if !matches!(self.code[self.last.min(self.code.len())..], [0x66 | 0xF2 | 0xF3]) {
             self.last = self.code.len();
+            let last = self.last;
+            self.begun.iter_mut().for_each(|all| all.push(last));
         }
     }
 
@@ -651,6 +656,10 @@ impl Body {
     }
 
     pub(crate) fn jcc(&mut self, cc: u8, to: u32) {
+        #[cfg(debug_assertions)]
+        if self.begun.is_some() && crate::faults::here(crate::faults::Fault::Jump) {
+            return;
+        }
         self.mark(Mark::Jump { cc: Some(cc), to });
     }
 
@@ -1312,6 +1321,8 @@ impl Gen<'_> {
             return Err(b ^ planted!(Side));
         }
         if c.cc.float() {
+            #[cfg(debug_assertions)]
+            let c = crate::faults::floats(c);
             return Ok(self.compare_floats(c));
         }
         let (mut sa, mut sb, mut cc) = (self.src(c.a), self.src(c.b), c.cc);
@@ -1532,6 +1543,27 @@ impl Gen<'_> {
         self.far.push(Far { from, back, dst: d, x, to_int: false });
     }
 
+    /// Of the instructions of the machine that were written last for one of the graph one is missing, or is there twice.
+    #[cfg(debug_assertions)]
+    fn wrong_steps(&mut self) {
+        use crate::faults::{here, Fault};
+        let begun = self.a.begun.take().unwrap_or_default();
+        let ends = begun.iter().skip(1).copied().chain([self.a.code.len()]);
+        for (from, to) in begun.iter().copied().zip(ends).filter(|(from, to)| begun.len() > 1 && from < to) {
+            if here(Fault::Missing) {
+                self.a.code[from..to].fill(0x90);
+                self.a.marks.retain(|(at, m)| !(from..=to).contains(at) || !matches!(m, Mark::Pool(..)));
+            }
+        }
+        // A label is no part of an instruction.
+        let marked = |from| self.a.marks.iter().rev().take_while(|(at, _)| *at >= from).any(|(_, m)| !matches!(m, Mark::Here(_)));
+        if let Some(from) = begun.last().filter(|from| !marked(**from)) {
+            if *from < self.a.code.len() && here(Fault::Twice) {
+                self.a.code.extend_from_within(*from..);
+            }
+        }
+    }
+
     /// `cvtsi2sd d, rm`, which leaves the upper half of `d` alone; the zero makes it
     /// independent of what `d` held.
     fn int_to_float(&mut self, d: u8, rm: Rm) {
@@ -1551,6 +1583,8 @@ impl Gen<'_> {
 
     /// The code [`Far`] describes.
     fn emit_far(&mut self) {
+        #[cfg(debug_assertions)]
+        (self.a.begun = Some(Vec::new()));
         for Far { from, back, dst, x, to_int } in std::mem::take(&mut self.far) {
             self.a.bind(from);
             if to_int {
@@ -1567,6 +1601,8 @@ impl Gen<'_> {
             }
             self.a.jmp(back);
         }
+        #[cfg(debug_assertions)]
+        (self.a.begun = None);
         for (from, text) in std::mem::take(&mut self.stopping) {
             self.a.bind(from);
             mov_r_imm(&mut self.a, RDI, text, false);
@@ -1654,7 +1690,11 @@ impl Gen<'_> {
     fn code_of(&mut self, i: Option<&Inst>, number: u32) {
         #[cfg(debug_assertions)]
         let first = self.a.code.len();
+        #[cfg(debug_assertions)]
+        (self.a.begun = Some(Vec::new()));
         i.into_iter().for_each(|i| self.inst(i, number));
+        #[cfg(debug_assertions)]
+        self.wrong_steps();
         #[cfg(debug_assertions)]
         if (first + 1..self.a.code.len()).contains(&self.a.last)
             && i.is_some_and(crate::faults::of_one_value)
@@ -2943,7 +2983,7 @@ fn function(
         _ => CALLER_SAVED,
     };
     let machine = if rt.reach == Reach::R15 { &X86_WITHOUT_R15 } else { &X86 };
-    let told = tell.is_some().then(|| Told::new(f, &cfg, machine, name.to_owned(), &|k| kernels.number(k)));
+    let told = tell.is_some().then(|| Told::new(f, &cfg, machine, name.to_owned(), true, &|k| kernels.number(k)));
     #[allow(unused_mut)]
     let (mut named, mut alloc) = split::allocate(f, &cfg, &order, &freq, frame, machine, &destroyed);
     #[cfg(debug_assertions)]
