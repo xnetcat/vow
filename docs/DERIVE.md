@@ -135,7 +135,8 @@ a misspelt one is not lost, and so is one that is there twice. Several words can
 
 - Every name that it declares starts with the name of the type and a dot: `State.label`. So it cannot clash with another part of the program, and
   two words clash only when both make the same function of the same type, which is an error.
-- No `axiom`, `builtin`, `extern`, `export`, `import`, `interface` or `instance` (`E1090`). So a `derive` cannot make a program believe something, and `vow check` finds in it what it would find in your code.
+- No `axiom`, `builtin`, `extern`, `export`, `import`, `interface`, `instance` or `compile fn` (`E1090`). So a `derive` cannot make a program believe something or
+  replace one of its functions, and `vow check` finds in it what it would find in your code.
 - A type that it makes, such as `State.Row`, can have a `derive` with words of the language.
 - At most 1 MiB of text.
 

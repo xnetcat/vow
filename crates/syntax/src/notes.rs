@@ -726,8 +726,8 @@ fn escaped(bytes: &[u8]) -> String {
                 '\t' => out.push_str("\\t"),
                 '\r' => out.push_str("\\r"),
                 '\\' | '"' => out.extend(['\\', c]),
-                c if vow_core::lines::hides(c) => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
                 c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", u32::from(c))),
+                c if vow_core::lines::hides(c) => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
                 c => out.push(c),
             }
         }

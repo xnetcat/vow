@@ -56,8 +56,8 @@ Contents: [1 design rules](#1-design-rules), [2 lexical structure](#2-lexical-st
 
 - Source files are UTF-8, without a byte order mark. Comments run from `//` to the end of the line.
 - A line ends with a line feed, or with a carriage return and a line feed. A carriage return alone is `E0001`: many editors show it as
-  the end of a line. So are the characters that an editor does not show, but that change what it shows, in comments and strings too:
-  U+2028, U+2029, U+202a to U+202e and U+2066 to U+2069. A string writes them as an escape, `\r` or `\u{202e}`.
+  the end of a line. So are the characters that an editor or a terminal does not show, but that change what it shows, in comments and strings too:
+  every control character but a tab, U+2028, U+2029, U+202a to U+202e and U+2066 to U+2069. A string writes them as an escape, `\r`, `\x1b` or `\u{202e}`.
 - Identifiers: `[A-Za-z_][A-Za-z0-9_]*`. `_` alone is a binder that can never be referenced.
 - Integer literals: decimal digits, or hexadecimal ones after `0x`, optionally with `_` between
   digits: `1_000_000`, `0xff`. Range that of `i64`, so the largest is `0x7fff_ffff_ffff_ffff`.
@@ -1602,9 +1602,9 @@ proc main() { print_line(sum(10_000_000)); }
 
 Without `compile` this program would need a place on the stack for each of the ten million calls. With it `main` calls `sum.fast`.
 
-- The statement has to be `Eq(T, f(a, b), g(a, b))`, where `a, b` are all parameters of the lemma in their order. The lemma has no `where`: it has to hold for
+- The statement has to be `Eq(T, f(a, b), g(a, b))`, where `a, b` are all parameters of the lemma in their order. The lemma has no condition of its own: it has to hold for
   every call of `f`. `f` and `g` are `fn`s with a body and have the same type, with `ghost` and `ref` at the same places. A condition that `f` has as a `ghost` parameter
-  is one of `g` and of the lemma, too. `T` is the type of the results as it is declared, also if it is a refinement. Anything else is `E2720`.
+  is one of `g` and of the lemma, too, and so is what `f` asks of a type with `where T: std.Ord`. `T` is the type of the results as it is declared, also if it is a refinement. Anything else is `E2720`.
 - The lemma is checked like every other. A proof that is missing or wrong is the error that it always is, and then there is no program.
 - Proofs, types and `ghost` values keep seeing `f`. Nothing gets easier or harder to prove by it.
 - It holds for the whole program, in every file, also where `f` is given to a function or is an `export`. The lemma can stand in any file of the
@@ -3094,7 +3094,7 @@ code is missing here):
 
 | Code | Meaning |
 |---|---|
-| `E0001` | A character that cannot start any token, or one that no source text has: a carriage return alone, a byte order mark, a character that changes the direction of what is shown (2) |
+| `E0001` | A character that cannot start any token, or one that no source text has: a carriage return alone, another control character, a byte order mark, a character that changes the direction of what is shown (2) |
 | `E0002` | An integer literal outside the range of i64 |
 | `E0003` | An integer literal with a misplaced `_` separator |
 | `E0004` | A string literal without a closing quote |

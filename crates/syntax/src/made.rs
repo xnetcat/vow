@@ -572,13 +572,16 @@ fn declarations(globals: &mut Globals, of: &Of, vis: Vis, making: Making, inner:
 }
 
 /// Reports what a `derive` may not declare: names that are not below that of the type, which could clash with others or be
-/// taken for them, and what would be believed or would show something to the outside without a word in the program.
+/// taken for them, and what would be believed, would show something to the outside or would change what another function
+/// runs without a word in the program.
 fn allowed(of: &Of, d: &ast::Decl, diags: &mut Vec<Diag>) {
     let (name, what) = match d {
         ast::Decl::Axiom { name, .. } => (name, Some("an `axiom`")),
         ast::Decl::Extern { name, .. } => (name, Some("an `extern` or a `builtin`")),
         ast::Decl::Foreign { name, .. } => (name, Some("an `extern \"C\"`")),
         ast::Decl::TypeConst { name, .. } => (name, Some("a `builtin`")),
+        // Which function runs in the place of another is for the package that declares it to say, and not for who made this text.
+        ast::Decl::Fn { name, compile: true, .. } => (name, Some("a `compile fn`")),
         ast::Decl::Fn { name, export, .. } => (name, export.then_some("an `export`")),
         ast::Decl::Data { name, derives, .. } => {
             if let Some(w) = derives.iter().find(|w| !is_built_in(&w.name)) {

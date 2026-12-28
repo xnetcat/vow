@@ -47,10 +47,11 @@ pub fn line(text: &str, n: usize) -> Option<(usize, &str)> {
     Some((start, line.strip_suffix('\r').unwrap_or(line)))
 }
 
-/// Whether `c` makes an editor show a text in another order than the compiler reads it, or on other lines: the
-/// controls of the direction of writing, and the line and paragraph separators of Unicode. They are errors in a source file.
+/// Whether `c` makes an editor or a terminal show a text in another order than the compiler reads it, on other lines, or not at
+/// all: the controls of the direction of writing, the line and paragraph separators of Unicode, and every control character but
+/// a tab and what ends a line. They are errors in a source file.
 pub fn hides(c: char) -> bool {
-    matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') || c.is_control() && !matches!(c, '\t' | '\n' | '\r')
 }
 
 #[cfg(test)]
