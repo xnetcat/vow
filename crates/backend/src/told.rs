@@ -19,6 +19,7 @@ use vow_validate::{
     Word,
 };
 
+mod meaning;
 mod steps;
 
 /// The bytes at the start of a function's own part of the stack that a call puts there.
@@ -169,8 +170,8 @@ pub(crate) fn word(from: From, disp: i64) -> Vec<Hop> {
 
 fn memory(i: &Inst) -> Memory {
     let at = |a: &Addr, elem: Elem, load, store: Option<Op>| {
-        // A binary32 number is made of the value first, and of a smaller integer only the lowest bytes are written.
-        let value = store.filter(|_| elem.bytes() >= 8).map(arg);
+        // A binary32 number is made of the value first.
+        let value = store.filter(|_| elem != Elem::F32).map(arg);
         let bytes = elem.bytes() as u16;
         let extend = match elem {
             Elem::U8 => Extend::Zero,
@@ -209,9 +210,13 @@ fn edge(e: &crate::mir::Edge) -> Edge {
 fn end(t: &Term, known: Known) -> End {
     match t {
         Term::Jmp(e) => End::Jump(edge(e)),
-        Term::Br { cond, t, f } => {
-            End::Branch { args: args([&cond.a, &cond.b]), edges: [edge(t), edge(f)], known: known(*cond), test: test(cond.test, cond.cc) }
-        }
+        Term::Br { cond, t, f } => End::Branch {
+            args: args([&cond.a, &cond.b]),
+            edges: [edge(t), edge(f)],
+            known: known(*cond),
+            test: test(cond.test, cond.cc),
+            real: meaning::real_test(cond.cc),
+        },
         Term::Switch { v, edges, exact } => End::Switch { arg: arg(*v), edges: edges.iter().map(edge).collect(), exact: *exact },
         Term::Ret(vals) => End::Ret(args(vals)),
         Term::Tail { func, args: a } => End::Tail(*func, args(a)),
@@ -286,8 +291,8 @@ fn stops(i: &Inst, arm64: bool) -> Option<Stop> {
     Some(Stop { text: text as u64, differs: arm64 && *op == BinOp::Mul, steps: steps::of_stop(i, arm64) })
 }
 
-/// The graph of `f`. Blocks that nothing reaches are there without what is in them.
-fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kernel) -> u32) -> Function {
+/// The graph of `f`. `zero`: a division by zero ends the program. Blocks that nothing reaches are there without what is in them.
+fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, zero: bool, loops: &dyn Fn(&Kernel) -> u32) -> Function {
     let words = |v: V| match f.class(v) {
         Class::Int | Class::Float => 1,
         Class::Pair => 2,
@@ -319,6 +324,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kerne
                 stops: stops(i, m.arm64),
                 steps: steps::of(i, matches!(i, Inst::Set { cond, .. } | Inst::Select { cond, .. } if known(*cond).is_some()), m.arm64),
                 words: steps::words(i),
+                meaning: meaning::of(i, condition(i), zero, !m.arm64 && i.dst().is_some_and(|v| f.narrow.contains(&v))),
             }
         });
         blocks[b as usize] = Block { params: from.params.clone(), insts: insts.collect(), end: end(&from.term, known) };
@@ -350,7 +356,8 @@ pub(crate) struct Told<L> {
 
 impl<L: Copy> Told<L> {
     /// `f` as it goes to the allocator.
-    pub(crate) fn new(f: &Fun, cfg: &Cfg, m: &Machine, name: String, loops: &dyn Fn(&Kernel) -> u32) -> Told<L> {
+    /// `zero`: a division by zero ends the program. Otherwise it is proven that there is none.
+    pub(crate) fn new(f: &Fun, cfg: &Cfg, m: &Machine, name: String, zero: bool, loops: &dyn Fn(&Kernel) -> u32) -> Told<L> {
         let params = m.v_places(f, &f.params);
         let skip = ra::on_stack(&params);
         let results = cfg.rpo.iter().find_map(|b| match &f.blocks[*b as usize].term {
@@ -358,7 +365,7 @@ impl<L: Copy> Told<L> {
             _ => None,
         });
         Told {
-            source: function(f, cfg, m, name, loops),
+            source: function(f, cfg, m, name, zero, loops),
             // At most one for each instruction and for each end of a block.
             parts: Vec::with_capacity(cfg.rpo.iter().map(|b| f.blocks[*b as usize].insts.len() + 1).sum()),
             names: f.nv,
