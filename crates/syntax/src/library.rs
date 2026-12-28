@@ -54,23 +54,37 @@ impl Globals {
         }
     }
 
-    /// Reports `name`, which the file of `vis` declares at `span`, if it is one of the library. Whether it is.
-    pub(crate) fn is_of_library(&mut self, name: &str, span: Span, vis: Vis, later: &dyn Fn(&str) -> bool, diags: &mut Vec<Diag>) -> bool {
-        let Some(library) = self.library_names.filter(|_| !self.library.contains(&vis.file) && !self.copies.contains(&vis.file)) else {
+    /// Reports `name`, which the file of `vis` declares at `span`, if it is one of the library. Whether it is. `written`: the name stands
+    /// there itself, and does not come with another declaration, as a constructor does.
+    pub(crate) fn is_of_library(
+        &mut self,
+        (name, span, written): (&str, Span, bool),
+        vis: Vis,
+        later: &dyn Fn(&str) -> bool,
+        diags: &mut Vec<Diag>,
+    ) -> bool {
+        if self.library.contains(&vis.file) {
             return false;
-        };
+        }
+        // In `extern "C"` these are types of C, whatever a program declares, so nothing else can have their names.
+        if let Some((word, what)) = crate::C_WORDS.iter().find(|(word, _)| *word == name) {
+            let message = format!("duplicate declaration: expected a new name, found `{word}`, a word of `extern \"C\"`: {what}");
+            diags.push(Diag::new(codes::DUPLICATE_DECL, span, message).note(format!("hint: call yours another name, such as `my_{word}`")));
+            return true;
+        }
+        let Some(library) = self.library_names.filter(|_| !self.copies.contains(&vis.file)) else { return false };
         let Some(module) = (library.module)(name) else { return false };
         if let Some(module) = self.edited.get(&vis.file) {
             // The error is one for the whole file.
             if !diags.iter().any(is_of_a_copy) {
                 let message = format!("duplicate declaration: `{name}` is a name of the library, {COPY}{module}");
-                let note = "this `vow` has another text of that file built in; build it again to check this one".to_string();
-                diags.push(Diag::new(codes::DUPLICATE_DECL, span, message).note(note));
+                let build = "this `vow` has another text of that file built in; build it again to check this one";
+                let own = format!("hint: a file of your own needs other names, or a place that does not end in `std/{module}`");
+                diags.push(Diag::new(codes::DUPLICATE_DECL, span, message).note(build.to_string()).note(own));
             }
             return true;
         }
-        // What belongs to a type that has its error, such as a constructor, gets none of its own. Its name does not stand there as a whole.
-        let written = (span.end - span.start) as usize == name.len();
+        // What belongs to a type that has its error, such as a constructor, gets none of its own.
         let said = |d: &Diag| d.code == codes::DUPLICATE_DECL && d.message.split('`').nth(1).is_some_and(|n| is_under(name, n));
         if !written && diags.iter().any(said) {
             return true;

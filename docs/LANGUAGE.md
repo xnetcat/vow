@@ -576,6 +576,7 @@ The file given on the command line is the root and must contain `main`; it can a
 No program declares a name that a file of the standard library declares, whether or not it imports that module (`E1003`). Only these names are taken:
 `fn heap.len` is an error, and `fn heap.weight` is none, because `std/heap.vow` has no `heap.weight`. A file with exactly the text of a module of the
 library may have its names; of an edited copy at `std/heap.vow` the error says that `vow` has to be built with it first.
+The words of `extern "C"`, such as `c.int` ([FFI](FFI.md)), are taken in the same way: there they are types of C, whatever a program declares.
 
 ### 4.2 The standard library
 

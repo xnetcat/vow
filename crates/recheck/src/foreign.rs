@@ -83,6 +83,12 @@ fn only<'e, 's>(e: &'e Expr<'s>, word: &str) -> Option<&'e Expr<'s>> {
     }
 }
 
+/// Whether `name` is a word that means something of its own in `extern "C"`: no file of a program may declare it.
+pub(crate) fn is_word(name: &str) -> bool {
+    let others = ["c.string", "c.in", "c.out", "c.inout", "c.data", "c.is", "c.null", "c.rest"];
+    others.contains(&name) || WORDS.iter().any(|w| w.0 == name && name.starts_with("c."))
+}
+
 fn is(e: &Expr, word: &str) -> bool {
     matches!(e, Expr::Name(path) if path.join(".") == word)
 }

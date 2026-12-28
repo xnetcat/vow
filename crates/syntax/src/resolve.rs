@@ -48,6 +48,11 @@ fn unfold_name(f: &str) -> String {
     format!("{f}.unfold")
 }
 
+/// Whether the name stands there itself: what a `derive` writes has the place of that word.
+fn is_written(id: &ast::Ident) -> bool {
+    (id.span.end - id.span.start) as usize == id.name.len()
+}
+
 fn mult(ghost: bool) -> Mult {
     if ghost {
         Mult::Ghost
@@ -349,7 +354,7 @@ fn interface(globals: &mut Globals, d: ast::Decl, file: File, later: &HashMap<St
     let ast::Decl::Interface { name, params, bounds, members, .. } = d else { return Vec::new() };
     let known = |n: &str| later.contains_key(n);
     let mut out = Vec::new();
-    if globals.is_of_library(&name.name, name.span, file.vis, &known, diags) {
+    if globals.is_of_library((&name.name, name.span, true), file.vis, &known, diags) {
         globals.interfaces.entry(name.name).or_insert_with(|| Rc::new(interfaces::Interface::failed(file.vis.file)));
         return out;
     }
@@ -728,7 +733,7 @@ impl<'a> Resolver<'a> {
             let message = format!("`{}` would hide what `{i}` gives the operators: expected another name, or `by derive` in that instance after this function, found a second one", id.name);
             self.error(codes::INSTANCE_HIDDEN, id.span, message);
             false
-        } else if self.globals.is_at_module(self.vis.file) && self.of_library(&id.name, id.span) {
+        } else if self.globals.is_at_module(self.vis.file) && self.of_library(&id.name, id.span, is_written(id)) {
             // Of `std/std.vow`, too, whose names are reserved.
             !self.globals.is_taken(&id.name)
         } else if let Some(prefix) =
@@ -741,7 +746,7 @@ impl<'a> Resolver<'a> {
                 format!("reserved name: expected a name outside `{prefix}` and `{prefix}.*`, which belong to the library that reserved them, found `{}`", id.name),
             );
             false
-        } else if self.of_library(&id.name, id.span) {
+        } else if self.of_library(&id.name, id.span, is_written(id)) {
             // One that is not there is declared all the same: what uses it has no error of its own.
             !self.globals.is_taken(&id.name)
         } else if self.globals.is_taken(&id.name) {
@@ -757,9 +762,9 @@ impl<'a> Resolver<'a> {
     }
 
     /// Reports a name of the library, and says whether it is one.
-    fn of_library(&mut self, name: &str, span: Span) -> bool {
+    fn of_library(&mut self, name: &str, span: Span, written: bool) -> bool {
         let later = self.later;
-        self.globals.is_of_library(name, span, self.vis, &|n| later.contains_key(n), self.diags)
+        self.globals.is_of_library((name, span, written), self.vis, &|n| later.contains_key(n), self.diags)
     }
 
     /// Reports a constant `a.b.c` beside another one `a.b`, whose field `c` has the same path.
@@ -958,7 +963,7 @@ impl<'a> Resolver<'a> {
                                 id.name, c.name.name
                             ),
                         );
-                    } else if ok && self.of_library(&full, c.name.span) {
+                    } else if ok && self.of_library(&full, c.name.span, false) {
                         if !self.globals.is_taken(&full) {
                             to_register.push((full, count(c.fields.len())));
                         }
@@ -1044,7 +1049,7 @@ impl<'a> Resolver<'a> {
     /// measure.
     fn declare_unfold(&mut self, f: &str, params: u32, measure: Span) {
         let unfold = unfold_name(f);
-        if !self.of_library(&unfold, measure) && self.globals.is_taken(&unfold) {
+        if !self.of_library(&unfold, measure, false) && self.globals.is_taken(&unfold) {
             self.error(
                 codes::DUPLICATE_DECL,
                 measure,

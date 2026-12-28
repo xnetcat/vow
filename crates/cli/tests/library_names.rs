@@ -107,6 +107,35 @@ fn every_kind_of_declaration() {
     }
 }
 
+/// In `extern "C"` such a word is a type of C, also where a program has a type with that name: `c.int` would mean two things.
+#[test]
+fn the_words_of_c() {
+    let w = World::new("names-c", &[("vow.pkg", "package c\nversion 0.1.0\nffi\n")]);
+    let main = "extern \"C\" proc c.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc main() -> i64 { c.abs(0 - 3) }\n";
+    w.put("a.vow", main);
+    w.ok(&["check", "a.vow"]);
+    for (word, _) in vow_syntax::C_WORDS {
+        w.put("a.vow", &format!("type {word} = i64 where self == 5\n{main}"));
+        let (names, said) = w.taken("a.vow");
+        assert_eq!(names, [*word], "{said}");
+        assert!(said.contains("a word of `extern \"C\"`") && said.contains(&format!("such as `my_{word}`")), "{said}");
+    }
+    w.put("a.vow", &format!("type c {{ int(n: i64), other }}\n{main}"));
+    assert_eq!(w.taken("a.vow").0, ["c.int"]);
+}
+
+/// What begins a window has a name that no program can take, so `window.start` is free.
+#[test]
+fn a_window_begins_under_a_name_of_the_library() {
+    let w = World::new("names-window", &[]);
+    let page = include_str!("ui/window.vow");
+    w.put("a.vow", &format!("{page}\nproc window.start() -> Bool {{ true }}\n"));
+    w.ok(&["check", "--window", "a.vow"]);
+    w.put("a.vow", &format!("{page}\nproc std.window.start() -> Bool {{ true }}\n"));
+    let out = w.vow(&["check", "--window", "a.vow"]);
+    assert!(out.status == Some(1) && (out.stdout + &out.stderr).contains("E1011"), "the name can be taken");
+}
+
 /// The error says both ways out, and the other name is free.
 #[test]
 fn what_the_error_says() {
@@ -178,11 +207,15 @@ fn what_a_derive_of_the_program_writes() {
     let right = derive.replace("heap.len", "{d.name}.len");
     w.put("make.vow", &right);
     w.ok(&["check", "a.vow"]);
-    // One with a name of the library in its own file is not run.
-    w.put("make.vow", &format!("{right}fn heap.len(n: i64) -> i64 {{ n }}\n"));
+    // One with a name of the library in its own file is not run: what it writes would be an error.
+    let wrong = right.replace("{{ n }}", "{{ not_there }}");
+    w.put("make.vow", &wrong);
+    let out = w.vow(&["check", "a.vow"]);
+    assert!(out.status == Some(1) && (out.stdout + &out.stderr).contains("not_there"), "it runs");
+    w.put("make.vow", &format!("{wrong}fn heap.len(n: i64) -> i64 {{ n }}\n"));
     let (names, said) = w.taken("a.vow");
     assert_eq!(names, ["heap.len"], "{said}");
-    assert!(!said.contains("E2") && !said.contains("T.len"), "{said}");
+    assert!(!said.contains("E2") && !said.contains("not_there"), "{said}");
 }
 
 /// The library means its own `vec.Vec` and `vec.table_one` by a literal, so a program has none.
@@ -272,6 +305,7 @@ fn a_file_of_the_library_as_the_root() {
     w.put("std/heap.vow", "fn shop.x(n: i64) -> i64 { n }\nproc main() -> i64 { 0 }\n");
     let (_, said) = w.taken("std/option.vow");
     assert!(said.contains("1 error(s)") && said.contains("build it again to check this one"), "{said}");
+    assert!(said.contains("a place that does not end in `std/option.vow`"), "{said}");
     w.ok(&["check", "std/heap.vow"]);
     // The parser has errors of its own there, which the constant would take away.
     let arms = (0..5).map(|i| format!("other.Kind.a{i} => {i}, ")).collect::<String>();
@@ -297,4 +331,6 @@ fn names_below_one_of_the_library() {
         .expect("a function that is named after its type");
     assert_eq!(own(&format!("type {of} {{ one }}\nfn {below}(n: i64) -> i64 {{ n }}\n")), [of, below]);
     assert_eq!(own("type option.Option { none, some(value: i64) }\n"), ["option.Option"]);
+    // Also where what stands there is as long as the name that it brings.
+    assert_eq!(own("fn heap.up(abcdefghijklmn: i64) -> i64 decreases abcdefghijklmn { 0 }\n"), ["heap.up"]);
 }

@@ -433,10 +433,10 @@ fn a_window_is_a_kind() {
     assert_eq!(vow(&["check", "--window", "main.vow"]).status, Some(1));
     // It says what is reached, allowed or not, and only for a window.
     let said = vow(&["effects", "--window", "main.vow"]).stdout;
-    assert!(said.ends_with("window.start: window\n  window: window.start\n"), "{said}");
+    assert!(said.ends_with("std.window.start: window\n  window: std.window.start\n"), "{said}");
     assert!(!vow(&["effects", "main.vow"]).stdout.contains("window"), "{said}");
     let json = vow(&["effects", "--window", "--json", "main.vow"]).stdout;
-    assert!(json.contains(r#"{"name":"window.start","reaches":[{"kind":"window","#), "{json}");
+    assert!(json.contains(r#"{"name":"std.window.start","reaches":[{"kind":"window","#), "{json}");
     put(&dir, "app/other.vow", "proc main() -> i64 { 0 }\n");
     let out = vow(&["effects", "--window", "other.vow"]);
     assert!(out.status == Some(1) && out.stderr.contains("E3058"), "{}", out.stderr);
@@ -484,5 +484,5 @@ fn programs_and_windows_are_two_kinds() {
     // Both are said, each with its own way.
     let said = vow(&["effects", "--window", "both.vow"]).stdout;
     assert!(said.contains("\n  programs: page.step -> update -> process.send -> process.signal_once\n"), "{said}");
-    assert!(said.ends_with("window.start: window\n  window: window.start\n"), "{said}");
+    assert!(said.ends_with("std.window.start: window\n  window: std.window.start\n"), "{said}");
 }

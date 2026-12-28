@@ -2347,7 +2347,12 @@ fn a_comma_after_the_last_condition() {
 fn a_program_declares_nothing_that_this_checker_looks_for() {
     vow_kernel::with_big_stack(|| {
         let base = Checked::library(&["builtins", "std", "operators"]);
-        for (text, name) in [
+        let words: Vec<_> = vow_syntax::C_WORDS.iter().map(|(w, _)| (format!("fn {w}(n: i64) -> i64 {{ n }}"), *w)).collect();
+        assert!(words.len() > 20);
+        let words = words.iter().map(|(text, w)| (text.as_str(), *w));
+        for (text, name) in words.chain([
+            ("type c.int = i64 where self == 5", "c.int"),
+            ("type c { int(n: i64), other }", "c.int"),
             ("type vec.Vec(T: Type) { mk(x: T) }", "vec.Vec"),
             ("fn vec.Table(T: Type, n: i64) -> Type { T }", "vec.Table"),
             ("fn vec.table_one(ghost T: Type, x: i64) -> i64 { 0 - x }", "vec.table_one"),
@@ -2355,7 +2360,7 @@ fn a_program_declares_nothing_that_this_checker_looks_for() {
             ("fn std.mine(n: i64) -> i64 { n }", "std.mine"),
             ("rec {\n  proc one(n: i64) -> i64 { fun.call(n) }\n  proc fun.call(n: i64) -> i64 { one(n) }\n}", "fun.call"),
             ("type vec { at(n: i64), other }", "vec.at"),
-        ] {
+        ]) {
             let mut c = base.clone();
             (c.names, c.members) = (Vec::new(), Vec::new());
             c.add(text, true);
@@ -2373,7 +2378,9 @@ fn a_program_declares_nothing_that_this_checker_looks_for() {
             let found: Vec<_> = decls.filter_map(|d| s.compare(d, &|n: &str| c.env.decl(n)).err()).flatten().collect();
             assert!(!found.is_empty(), "{text}");
             assert!(
-                found[0].code == "E4109" && found[0].message.starts_with(&format!("`{name}` is a name of the library")),
+                found[0].code == "E4109"
+                    && found[0].message.starts_with(&format!("`{name}` is a "))
+                    && found[0].message.contains("that this checker looks for"),
                 "{text}: {found:?}"
             );
         }

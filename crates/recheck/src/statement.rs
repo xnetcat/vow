@@ -22,7 +22,7 @@ use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Lends,
 use crate::codes::*;
 use crate::computed::*;
 use crate::env::{spine, var};
-use crate::foreign::RESULT;
+use crate::foreign::{is_word, RESULT};
 use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
 use crate::machine::Machine;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
@@ -189,9 +189,11 @@ impl<'s> Statements<'s> {
                 Decl::Data(d) => d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name)).collect(),
                 _ => Vec::new(),
             };
+            let of_library = |n: &String| n.starts_with("std.") || KNOWN.contains(&n.as_str());
             let mut names = decl.names().map(|n| n.to_string()).chain(ctors(decl));
-            if let Some(n) = names.find(|n| n.starts_with("std.") || KNOWN.contains(&n.as_str())) {
-                let msg = format!("`{n}` is a name of the library that this checker looks for, and a file of the program declares it");
+            if let Some(n) = names.find(|n| of_library(n) || is_word(n)) {
+                let what = if of_library(&n) { "name of the library" } else { "word of `extern \"C\"`" };
+                let msg = format!("`{n}` is a {what} that this checker looks for, and a file of the program declares it");
                 return Err(vec![Diag::new(E_STATEMENT, decl.span(), msg)]);
             }
         }

@@ -239,8 +239,8 @@ pub fn load_window(root: &str, first_file: u32, host: &str, name: &str) -> Resul
     load_all(root, None, first_file, &|_| None, Some((host, name)), false)
 }
 
-/// The proc without parameters where a program in a window begins.
-pub const WINDOW_START: &str = "window.start";
+/// The proc without parameters where a program in a window begins. No program can declare it.
+pub const WINDOW_START: &str = "std.window.start";
 /// The path that the file with it is shown as.
 pub const WINDOW_FILE: &str = "<window>";
 
