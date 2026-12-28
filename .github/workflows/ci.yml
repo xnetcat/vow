@@ -72,7 +72,7 @@ jobs:
           command -v strace && command -v Xvfb && command -v weston || ci/apt.sh strace xvfb weston
           # What the library is compared with. The other platforms leave out what they do not have.
           command -v jq && command -v gawk || ci/apt.sh jq gawk
-          python3 ci/data_test.py --peers || ci/apt.sh protobuf-compiler python3-cryptography python3-dateutil python3-jwt
+          python3 ci/data_test.py --peers || ci/apt.sh protobuf-compiler libprotobuf-dev python3-cryptography python3-dateutil python3-jwt
           # Some tests crash programs on purpose, hundreds of times: without a crash reporter.
           sudo sysctl -w kernel.core_pattern=core
           echo "VOW_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
