@@ -13,7 +13,7 @@ use vow_core::{Diag, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::E_MISMATCH;
-use crate::operators::{is_number, operand, place_of, Before};
+use crate::operators::{is_number, operand, place_of, Before, ORDER};
 use crate::term_util::mk;
 use crate::value::{Head, Val, V};
 
@@ -21,7 +21,7 @@ pub(crate) const U64: &str = "u64";
 pub(crate) const I128: &str = "i128";
 
 /// `u64` or `i128`, when `ty` is one of them.
-fn wide(ty: &V) -> Option<&'static str> {
+pub(crate) fn wide(ty: &V) -> Option<&'static str> {
     let Val::Neu(Head::Global(n), args) = &**ty else { return None };
     [U64, I128].into_iter().find(|w| **n == **w && args.is_empty())
 }
@@ -37,32 +37,37 @@ fn made(of: &'static str, value: i64, span: Span) -> (String, TermRef) {
     (start, args.fold(mk(Term::Global { name: make.into(), span }), |fun, arg| Rc::new(Term::App { fun, arg, span })))
 }
 
-/// The two sides of a comparison that the parser took for one of numbers, and which of them says for which type it is.
-fn sides(t: &Term) -> Option<Sides<'_>> {
-    let Term::App { fun, arg: b, span } = t else { return None };
-    let Term::App { fun: head, arg: a, .. } = &**fun else { return None };
-    let Term::Global { name, .. } = &**head else { return None };
-    let (equal, first) = (&**name == I64_EQ, literal(a));
-    // The first operand of `<` is looked at by [`Checker::infer_operator`].
-    let ours = equal || (first.is_some() && (&**name == I64_LT || &**name == I64_LE));
-    (ours && !(first.is_some() && literal(b).is_some())).then_some(Sides { head, a, b, first, equal, span: *span })
-}
-
+/// A comparison that the parser took for one of numbers, and in which one side is a number that says no type: that has the type of the other.
 struct Sides<'t> {
     head: &'t TermRef,
     a: &'t TermRef,
     b: &'t TermRef,
-    /// The first one, when it is a literal: then the second one says it.
-    first: Option<(i64, Span)>,
+    /// Whether it is `a`.
+    first: bool,
     equal: bool,
     span: Span,
 }
 
-fn literal(t: &Term) -> Option<(i64, Span)> {
-    if let Term::Int { value, span } = t {
-        Some((*value, *span))
-    } else {
-        None
+fn sides(t: &Term) -> Option<Sides<'_>> {
+    let Term::App { fun, arg: b, span } = t else { return None };
+    let Term::App { fun: head, arg: a, .. } = &**fun else { return None };
+    let Term::Global { name, .. } = &**head else { return None };
+    let equal = &**name == I64_EQ;
+    if !equal && &**name != I64_LT && &**name != I64_LE {
+        return None;
+    }
+    let first = begins_with_number(a);
+    // `a < 5` is looked at by [`Checker::infer_operator`].
+    ((equal || first) && !(first && begins_with_number(b))).then_some(Sides { head, a, b, first, equal, span: *span })
+}
+
+/// Whether the first end of `t` is a number: alone that would make it an `i64`.
+fn begins_with_number(t: &Term) -> bool {
+    match t {
+        Term::Int { .. } => true,
+        Term::Match { arms, .. } => arms.first().is_some_and(|a| begins_with_number(&a.body)),
+        Term::Let { body, .. } => begins_with_number(body),
+        _ => false,
     }
 }
 
@@ -90,9 +95,21 @@ impl Checker<'_> {
         no
     }
 
+    /// Whether the program has one of the two types. Most have none.
+    fn has_wide(&self) -> bool {
+        [U64, I128].iter().any(|of| self.ev.g.get(of).is_some())
+    }
+
     /// Whether `t` is a comparison with a number whose other side may be a `u64` or an `i128`.
     pub(crate) fn may_be_wide(&self, ctx: &Ctx, t: &Term) -> bool {
-        sides(t).is_some_and(|s| self.may_have_instance(ctx, if s.first.is_some() { s.b } else { s.a }, 0))
+        self.has_wide() && sides(t).is_some_and(|s| self.may_have_instance(ctx, if s.first { s.b } else { s.a }, 0))
+    }
+
+    /// What makes a value of the type `expected` of the number that is there.
+    pub(crate) fn widens(&self, expected: &V, actual: &V) -> Option<String> {
+        let of = wide(&self.unrefined(expected)).filter(|_| is_number(&self.unrefined(actual)))?;
+        let (one, when) = if of == U64 { ("a", " that is not negative") } else { ("an", "") };
+        Some(format!("hint: `{of}.of(n)` makes {one} `{of}` of an `i64`{when}"))
     }
 
     /// The operand has none of the two types. It is taken out of a refinement, or what is wrong is said as for numbers: `s == 'a'` with a
@@ -111,43 +128,65 @@ impl Checker<'_> {
     }
 
     /// The type of `t`, for which [`Checker::may_be_wide`] holds: `x == 5`, `5 == x`, `x > 5` and `5 < x`. The parser writes them as
-    /// comparisons of `i64`, and so they stay unless the side that is no literal has one of the two types.
+    /// comparisons of `i64`, and so they stay unless the side that says a type has one of the two. Each side is elaborated once.
     #[inline(never)]
     pub(crate) fn infer_wide(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         let plain = |me: &mut Self, ctx: &mut Ctx, goal, given, ready| me.infer_ready(ctx, t, goal, (given, ready), mode, pos);
         let Some(s) = sides(t) else { return plain(self, ctx, goal, Vec::new(), Vec::new()) };
-        let of = if s.first.is_some() { s.b } else { s.a };
+        let of = if s.first { s.b } else { s.a };
         let before = Before { errors: self.diags.len(), converted: self.converted.len(), uses: self.proc_uses, depth: ctx.depth() };
         let Ok((e, ty)) = self.infer(ctx, of, mode, place_of(of)) else {
             return self.no_wide(ctx, before, |me, ctx| plain(me, ctx, goal, Vec::new(), Vec::new()));
         };
-        let base = wide(&self.unrefined(&ty));
-        let (Some(base), Some((value, span))) = (base, s.first) else {
-            if base.is_some() {
-                return self.equal_to(ctx, ([s.a, s.b], (e, ty)), s.span, mode, pos);
-            }
-            if s.first.is_none() && is_number(&self.unrefined(&ty)) {
+        let base = self.unrefined(&ty);
+        if wide(&base).is_none() {
+            if !s.first && is_number(&base) {
                 return plain(self, ctx, goal, vec![(e, ty)], Vec::new());
             }
-            if is_number(&ty) {
-                return plain(self, ctx, goal, Vec::new(), vec![None, Some(operand(e, &ty))]);
+            if is_number(&base) {
+                let (e, _) = self.look_through(ctx, (e, ty), &|_, ty| is_number(ty), s.b.span(), mode, Pos::Place)?;
+                return plain(self, ctx, goal, Vec::new(), vec![None, Some(operand(e, &base))]);
             }
             return self.no_wide(ctx, before, |me, ctx| plain(me, ctx, goal, Vec::new(), Vec::new()));
-        };
-        self.converted.truncate(before.converted);
-        self.proc_uses = before.uses;
-        if self.negative(base, value, span) {
-            return Err(());
         }
-        let (start, first) = made(base, value, span);
-        self.find(span, Slot::Refines, |_| (start, false));
-        self.find(span, Slot::Refined, |_| (")".into(), false));
+        if !s.first {
+            return self.equal_to(ctx, ([s.a, s.b], vec![(e, ty)]), s.span, mode, pos);
+        }
+        let number = self.check_term(ctx, s.a, &base, mode, Pos::Other)?;
+        let (e, _) = self.look_through(ctx, (e, ty), &|_, ty| wide(ty).is_some(), s.b.span(), mode, Pos::Place)?;
         if s.equal {
-            let found = self.infer(ctx, &first, mode, Pos::Other)?;
-            return self.equal_to(ctx, ([&first, s.b], found), s.span, mode, pos);
+            return self.equal_to(ctx, ([s.a, s.b], vec![(number, base.clone()), (e, base)]), s.span, mode, pos);
         }
-        let call = mk(Term::App { fun: s.head.clone(), arg: first, span: s.span });
-        let call = mk(Term::App { fun: call, arg: s.b.clone(), span: s.span });
-        self.infer_operator(ctx, &call, goal, mode, pos)
+        let operands = [(s.a.clone(), Some(operand(number, &base))), (s.b.clone(), Some(operand(e, &base)))];
+        self.by_member(ctx, (t, s.head), (&base, ORDER), operands, (mode, pos), false)
+    }
+
+    /// `a == b` when `a` is an `if` or `match` whose first end is a number, and `b` may say another type. `None` if it is not that. Both are
+    /// elaborated once.
+    #[inline(never)]
+    pub(crate) fn equal_to_number(
+        &mut self,
+        ctx: &mut Ctx,
+        [a, b]: [&TermRef; 2],
+        span: Span,
+        mode: Mode,
+        pos: Pos,
+    ) -> Option<R<(TermRef, V)>> {
+        let applies = self.has_wide() && begins_with_number(a) && !begins_with_number(b) && self.may_have_instance(ctx, b, 0);
+        applies.then(|| {
+            let (e, ty) = self.infer(ctx, b, mode, place_of(b))?;
+            let base = self.unrefined(&ty);
+            let first = if wide(&base).is_some() {
+                (self.check_term(ctx, a, &base, mode, Pos::Other)?, base.clone())
+            } else {
+                self.infer(ctx, a, mode, place_of(a))?
+            };
+            let second = if wide(&base).is_some() || is_number(&base) {
+                self.look_through(ctx, (e, ty), &|_, ty| wide(ty).is_some() || is_number(ty), b.span(), mode, Pos::Place)?
+            } else {
+                (e, ty)
+            };
+            self.equal_to(ctx, ([a, b], vec![first, second]), span, mode, pos)
+        })
     }
 }

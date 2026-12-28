@@ -5,8 +5,9 @@
 
 ### The language and its checkers
 
-- `u64` and `i128` have the operators of `i64`: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-` and `*`, and `$"{x}"`. A result that does not fit ends the program with status 134.
-- A number is a `u64` or an `i128` where one is expected or compared with: `x + 1`, `x == 5`, `5 < x`, `x in 1..=12`. `-1` is no `u64`.
+- `u64` and `i128` have the operators of `i64`: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-` and `*`, and `$"{x}"`. A result that does not fit ends the program with status 134. `+%`, `-%` and `*%`
+  wrap around, and so do `+`, `-` and `*` in a package with `overflow wrap`.
+- A number is a `u64` or an `i128` where one is expected or compared with: `x + 1`, `x == 5`, `5 < x`, `x in 1..=12`, and in a pattern. `-1` is no `u64`.
 
 ### The standard library
 

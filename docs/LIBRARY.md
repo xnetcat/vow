@@ -1069,13 +1069,13 @@ types with `derive (eq, cmp, hash, show, json, schema, gen, cli, soa, api)`, and
 |---|---|
 | `u64.of(n)`, `u64.of_bits(bits)`, `u64.to_i64(a)` | From a number that is proved not to be negative, from any 64 bits, and back if it is an `i64`. `a.bits` are the bits. |
 | `a < b`, `a <= b`, `a == b`, `x == 5` | Order; `u64.lt`, `u64.le` and `u64.cmp` are functions for it. |
-| `a + b`, `u64.try_add(a, b)`, `u64.add_wraps(a, b)` | The sum, which ends the program if it does not fit; `none` then; and modulo 2^64. `sub` and `mul` have the same. |
+| `a + b`, `u64.try_add(a, b)`, `a +% b` | The sum, which ends the program if it does not fit; `none` then; and modulo 2^64, which is also `u64.add_wraps(a, b)`. `sub` and `mul` have the same. |
 | `u64.div(a, b)`, `u64.rem(a, b)` | Quotient and rest, for a `b` that is proved not to be 0: `b.bits != 0`. |
 | `u64.show(a)`, `u64.push(s, a)`, `u64.parse(s)` | Decimal text. |
 | `u64.max()`, `u64.swap(x)` | 2^64 - 1; the bytes in the other order. |
 | `i128.mul(a, b)`, `i128.of(x)`, `i128.to_i64(a)` | The exact product of two `i64`; from an `i64`, and back if it fits. |
 | `i128.mul_div(a, b, d)` | `a * b / d`, if that is an `i64`. The product alone need not be one. |
-| `a + b`, `i128.try_add(a, b)`, `i128.add_wraps(a, b)`, `a < b` | As for `u64`, with `sub` and `mul`. |
+| `a + b`, `i128.try_add(a, b)`, `a +% b`, `a < b` | As for `u64`, with `sub` and `mul`. |
 | `i128.div_rem(a, d)`, `i128.show(a)`, `i128.parse(s)` | Quotient and rest by an `i64`, toward 0; decimal text, and back. |
 | `i128.least()`, `i128.largest()` | -2^127 and 2^127 - 1. |
 

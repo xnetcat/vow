@@ -2507,6 +2507,33 @@ fn numbers_of_wide_types() {
                 "type S = WIDE where self <= 8\nfn f(x: S) -> i64 where x == 3 { 1 }",
             ],
         );
+        // `+%` is the function that wraps around, and to a proof `+` is that, too.
+        add(
+            "fn f(x: WIDE) -> i64 where x -% 1 <= 5 { 1 }",
+            &[
+                "fn f(x: WIDE) -> i64 where x +% 1 <= 5 { 1 }",
+                "fn f(x: WIDE) -> i64 where x *% 1 <= 5 { 1 }",
+                "fn f(x: WIDE) -> i64 where x -% 2 <= 5 { 1 }",
+                "fn f(x: WIDE) -> i64 where 1 -% x <= 5 { 1 }",
+            ],
+        );
+        add(
+            "fn f(x: WIDE) -> i64 where x - 1 in 1..=12 { 1 }",
+            &["fn f(x: WIDE) -> i64 where x - 1 in 1..=13 { 1 }", "fn f(x: WIDE) -> i64 where x - 2 in 1..=12 { 1 }"],
+        );
+        add(
+            "type S = WIDE where self <= 9\nfn f(s: S) -> i64 where std.Ord.le(s, 5), std.Equal.eq(s, 3) { 1 }",
+            &["type S = WIDE where self <= 9\nfn f(s: S) -> i64 where std.Ord.le(s, 4), std.Equal.eq(s, 3) { 1 }"],
+        );
+        // A number says no type, on whichever side it stands.
+        add(
+            "fn f(c: Bool, x: WIDE) -> i64 where (if c { 0 } else { 5 }) > x { 1 }",
+            &[
+                "fn f(c: Bool, x: WIDE) -> i64 where x > (if c { 0 } else { 5 }) { 1 }",
+                "fn f(c: Bool, x: WIDE) -> i64 where (if c { 0 } else { 5 }) >= x { 1 }",
+                "fn f(c: Bool, x: WIDE) -> i64 where (if c { 1 } else { 5 }) > x { 1 }",
+            ],
+        );
         // Alone it is an `i64`.
         add(
             "fn f() -> i64 where Size.size(WIDE, 5) == 2 { 1 }",
@@ -2533,6 +2560,9 @@ fn numbers_of_wide_types() {
         ("std.Ord.le(std.Sub.sub(u64.of_bits(0), 1), 0)", "std.Ord.le(std.Sub.sub(0, 1), 0)"),
         ("less(u64, 0, 1)", "less(0, 1)"),
         ("less(u64.of_bits(0), 1)", "less(0, 1)"),
+        ("id(u64, 0) -% id(u64, 1) <= id(u64, 0)", "id(0) -% id(1) <= id(0)"),
+        ("id(u64, 0) == (if c { u64.of_bits(0) } else { 1 }) - 1", "id(0) == (if c { 0 } else { 1 }) - 1"),
+        ("(if c { u64.of_bits(0) } else { 5 }) > u64.of_bits(3)", "(if c { 0 } else { 5 }) > 3"),
         ("ap(u64, 0, fn(x) => x - 1 <= x)", "ap(0, fn(x) => x - 1 <= x)"),
         ("(if c { u64.of_bits(0) } else { 1 }) - 1 <= x", "(if c { 0 } else { 1 }) - 1 <= x"),
         ("true == { let y = u64.of_bits(0); y - 1 <= y }", "true == { let y = 0; y - 1 <= y }"),
@@ -2553,6 +2583,8 @@ fn numbers_of_wide_types() {
         "x * 5 - x * 3 < x * (x + 1)",
         "std.Ord.le(x, 5), std.Add.add(x, 5) == 6",
         "x < (if c { x } else { 5 })",
+        "x > (if c { 0 } else { 5 }), (if c { 0 } else { 5 }) >= x, (if c { 0 } else { 5 }) == x, x != (if c { 0 } else { 5 })",
+        "x < (match c { true => 0, false => 5 }), x - 1 in 1..=12, x *% 2 -% 1 in 1..x +% 5",
         "(if c { x } else { 5 }) - 1 < x, 5 <= (if c { x } else { 5 }), (if c { x } else { 5 }) == 5",
         "true == { let y = if c { x } else { 5 }; y + 1 < y }",
         "true == { let y = x + 5; 5 < y - 1 }",

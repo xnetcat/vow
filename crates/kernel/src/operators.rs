@@ -16,11 +16,12 @@ use crate::instances::Ready;
 use crate::pretty::{render, written};
 use crate::term_util::{mk, spine};
 use crate::value::{is_hole, vglobal, Head, Val, V};
+use crate::wide::wide;
 
 /// The operators of `i64` with the member that each is for another type.
 const OPERATORS: &[(&str, &str)] = &[(I64_ADD, ADD), (I64_SUB, "std.Sub.sub"), (I64_MUL, "std.Mul.mul"), (I64_LE, ORDER), (I64_LT, ORDER)];
 pub(crate) const ADD: &str = "std.Add.add";
-const ORDER: &str = "std.Ord.le";
+pub(crate) const ORDER: &str = "std.Ord.le";
 const NOT: &str = "std.not";
 /// How they are written.
 const WRITTEN: &[(&str, &str)] = &[(I64_ADD, "+"), (I64_SUB, "-"), (I64_MUL, "*"), (I64_LE, "<="), (I64_LT, "<")];
@@ -31,6 +32,11 @@ pub(crate) const SHOW: &str = "std.Show.show";
 pub(crate) fn operator(name: &str) -> Option<&'static str> {
     let (_, member) = OPERATORS.iter().find(|(n, _)| *n == name)?;
     Some(member.rsplit_once('.')?.0)
+}
+
+/// How the operator `name` of `i64` is written.
+pub(crate) fn written_as(name: &str) -> &'static str {
+    WRITTEN.iter().find(|(n, _)| *n == name).map_or("", |w| w.1)
 }
 
 /// How far the checker was before it looked at an operand.
@@ -128,8 +134,17 @@ impl Checker<'_> {
 
     /// The type of the call `t` of an operator, whose first operand says for which type it is. An operand that is
     /// itself an operator comes back here, so this has nothing on the stack that it can do without.
+    ///
+    /// `wraps` says that the sum was written with `+%`, or in a file where `+` is that: see [`Checker::operator_of`].
     #[inline(never)]
-    pub(crate) fn infer_operator(&mut self, ctx: &mut Ctx, t: &Term, goal: Option<V>, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+    pub(crate) fn infer_operator(
+        &mut self,
+        ctx: &mut Ctx,
+        t: &Term,
+        goal: Option<V>,
+        (mode, pos): (Mode, Pos),
+        wraps: bool,
+    ) -> R<(TermRef, V)> {
         let before = Before { errors: self.diags.len(), converted: self.converted.len(), uses: self.proc_uses, depth: ctx.depth() };
         let given = match operands(t) {
             Some((_, _, a, _)) => match self.infer(ctx, a, mode, place_of(a)) {
@@ -141,7 +156,7 @@ impl Checker<'_> {
         if given.first().is_some_and(|(_, ty)| is_number(ty)) {
             return self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos);
         }
-        self.operator_of(ctx, t, (goal, given), mode, pos)
+        self.operator_of(ctx, t, (goal, given), (mode, pos), wraps)
     }
 
     /// The type of an operand cannot be told by itself, as that of `std.absurd(e)`, or of an `if` with a `Month` and a `0`:
@@ -180,20 +195,20 @@ impl Checker<'_> {
         Err(())
     }
 
-    /// [`Checker::infer_operator`] when the first operand, in `given`, does not have the type `i64` as it is.
+    /// [`Checker::infer_operator`] when the first operand, in `given`, does not have the type `i64` as it is. With `wraps` a sum of two
+    /// `u64` or `i128` is `u64.add_wraps(a, b)`. No interface says what wraps around, so for any other type `+%` is its `+`.
     #[inline(never)]
     pub(crate) fn operator_of(
         &mut self,
         ctx: &mut Ctx,
         t: &Term,
         (goal, given): (Option<V>, Vec<(TermRef, V)>),
-        mode: Mode,
-        pos: Pos,
+        (mode, pos): (Mode, Pos),
+        wraps: bool,
     ) -> R<(TermRef, V)> {
         let (Some((name, member, a, b)), Some(found)) = (operands(t), given.first().cloned()) else {
             return self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos);
         };
-        let span = name.span();
         let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), a.span(), mode, Pos::Place)?;
         if is_hole(&aty) {
             return Err(());
@@ -202,7 +217,26 @@ impl Checker<'_> {
         if is_number(&aty) {
             return self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos);
         }
-        let less = matches!(&**name, Term::Global { name, .. } if &**name == I64_LT);
+        let (first, second) = ((a.clone(), Some(operand(ae, &aty))), (b.clone(), None));
+        if !self.has_member(ctx, &aty, member) && order_of(&aty).filter(|_| member == ORDER).is_none() {
+            return self.infer_ready(ctx, t, goal, (Vec::new(), Vec::new()), mode, pos);
+        }
+        self.by_member(ctx, (t, name), (&aty, member), [first, second], (mode, pos), wraps)
+    }
+
+    /// The operator `name` of the call `t` between `first` and `second` of the type `aty`, which has the member `member`.
+    #[inline(never)]
+    pub(crate) fn by_member(
+        &mut self,
+        ctx: &mut Ctx,
+        (t, name): (&Term, &Term),
+        (aty, member): (&V, &str),
+        [first, second]: [(TermRef, Option<Ready>); 2],
+        (mode, pos): (Mode, Pos),
+        wraps: bool,
+    ) -> R<(TermRef, V)> {
+        let span = name.span();
+        let less = matches!(name, Term::Global { name, .. } if &**name == I64_LT);
         // `a < b` is `!(b <= a)`.
         let turn = |me: &mut Self, ctx: &Ctx, (le, ty): (TermRef, V)| {
             let bool_ = vglobal(BOOL);
@@ -212,30 +246,32 @@ impl Checker<'_> {
             let not = mk(Term::Global { name: NOT.into(), span });
             Ok((mk(Term::App { fun: not, arg: le, span: t.span() }), bool_))
         };
-        let (first, second) = ((a.clone(), Some(operand(ae, &aty))), (b.clone(), None));
         // These have an order also in a program without the interfaces, which are in a module of their own.
-        if let Some(le) = order_of(&aty).filter(|_| member == ORDER) {
-            let (operands, place) = if less { ([second, first], Pos::Other) } else { ([first, second], pos) };
+        let call_of = |me: &mut Self, ctx: &mut Ctx, f: &str, operands: [(TermRef, Option<Ready>); 2], place| {
             let mut ready = Vec::new();
-            let call = operands.into_iter().fold(mk(Term::Global { name: le.into(), span }), |fun, (arg, done)| {
+            let call = operands.into_iter().fold(mk(Term::Global { name: f.into(), span }), |fun, (arg, done)| {
                 ready.push(done);
                 mk(Term::App { fun, arg, span })
             });
-            let found = self.infer_ready(ctx, &call, None, (Vec::new(), ready), mode, place)?;
+            me.infer_ready(ctx, &call, None, (Vec::new(), ready), mode, place)
+        };
+        if let Some(le) = order_of(aty).filter(|_| member == ORDER) {
+            let (operands, place) = if less { ([second, first], Pos::Other) } else { ([first, second], pos) };
+            let found = call_of(self, ctx, le, operands, place)?;
             return if less { turn(self, ctx, found) } else { Ok(found) };
         }
-        if !self.has_member(ctx, &aty, member) {
-            return self.infer_ready(ctx, t, goal, (Vec::new(), Vec::new()), mode, pos);
-        }
-        if let (true, Val::Neu(Head::Global(of), _)) = (self.in_constant, &*aty) {
-            let written = WRITTEN.iter().find(|(n, _)| matches!(&**name, Term::Global { name, .. } if &**name == *n));
+        if let (true, Val::Neu(Head::Global(of), _)) = (self.in_constant, &**aty) {
+            let written = WRITTEN.iter().find(|(n, _)| matches!(name, Term::Global { name, .. } if &**name == *n));
             return self.computes_in_constant(written.map_or("", |w| w.1), &format!("{of}.{member}"), t.span());
         }
+        if let Some(f) = wrapping(aty, member).filter(|_| wraps) {
+            return call_of(self, ctx, &f, [first, second], pos);
+        }
         if !less {
-            let (e, ty, _) = self.call_member(ctx, (&aty, member), vec![first, second], span, (mode, pos))?;
+            let (e, ty, _) = self.call_member(ctx, (aty, member), vec![first, second], span, (mode, pos))?;
             return Ok((e, ty));
         }
-        let (e, ty, _) = self.call_member(ctx, (&aty, member), vec![second, first], span, (mode, Pos::Other))?;
+        let (e, ty, _) = self.call_member(ctx, (aty, member), vec![second, first], span, (mode, Pos::Other))?;
         turn(self, ctx, (e, ty))
     }
 }
@@ -261,6 +297,13 @@ fn order_of(ty: &V) -> Option<&'static str> {
         Val::Neu(Head::Global(n), _) if &**n == BOOL => Some(STD_LE_BOOL),
         _ => None,
     }
+}
+
+/// The function for `+%`, `-%` and `*%` of a `u64` or an `i128`, where `member` is that of `+`, `-` or `*`.
+fn wrapping(ty: &V, member: &str) -> Option<String> {
+    let of = wide(ty)?;
+    let (_, op) = [(ADD, "add"), ("std.Sub.sub", "sub"), ("std.Mul.mul", "mul")].into_iter().find(|(m, _)| *m == member)?;
+    Some(format!("{of}.{op}_wraps"))
 }
 
 /// Where the operand `a` stands: what a block or a branch gives is a value of its own, never a place.

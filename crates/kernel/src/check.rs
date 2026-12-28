@@ -484,7 +484,7 @@ impl<'g> Checker<'g> {
         let mut d = Diag::new(E_MISMATCH, span, "type mismatch")
             .note(format!("expected: {}", self.show(ctx, expected)))
             .note(format!("actual: {}", self.show(ctx, actual)));
-        d.notes.extend(self.conversion(ctx, expected, actual));
+        d.notes.extend(self.conversion(ctx, expected, actual).or_else(|| self.widens(expected, actual)));
         self.diags.push(d);
         Err(())
     }
@@ -1029,11 +1029,13 @@ impl<'g> Checker<'g> {
         if calls_member(t) {
             return self.infer_member(ctx, t, goal, given, mode, pos);
         }
-        if given.is_empty() && self.checked.is_none() && self.may_be_operator(ctx, t) {
-            return self.infer_operator(ctx, t, goal, mode, pos);
-        }
-        if given.is_empty() && self.checked.is_none() && self.may_be_wide(ctx, t) {
-            return self.infer_wide(ctx, t, goal, mode, pos);
+        if given.is_empty() && self.checked.is_none() {
+            if self.may_be_wide(ctx, t) {
+                return self.infer_wide(ctx, t, goal, mode, pos);
+            }
+            if self.may_be_operator(ctx, t) {
+                return self.infer_operator(ctx, t, goal, (mode, pos), true);
+            }
         }
         self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos)
     }
@@ -1178,7 +1180,11 @@ impl<'g> Checker<'g> {
                             if let Some((env, written)) = self.written(head, before.as_ref()) {
                                 self.show_false_fact(ctx, arg, dom, &env, &written);
                             }
-                            self.note_parameter(head, (i, n), arg.span());
+                            let x = match &**arg {
+                                Term::Var { idx, .. } => ctx.names.iter().rev().nth(*idx as usize).filter(|x| !x.starts_with(['%', '_'])),
+                                _ => None,
+                            };
+                            self.note_parameter(head, (i, n), arg.span(), args.first().map(|a| (&**a.0, x.map_or("x", |x| x))));
                             self.or_hole(Err(()), arg.span())?
                         }
                     };

@@ -197,12 +197,16 @@ where
         self.computing(t, None, |_, m, ctx| type_of(m, ctx, t).ok())?
     }
 
-    /// `t` without the changes into a refinement or out of it that stand around it.
+    /// `t` without the changes into a refinement or out of it that stand around it. A variable that a short form made up is its value.
     fn unwrapped(&self, t: &TermRef) -> Option<TermRef> {
         let mut t = t.clone();
         loop {
-            if matches!(&*t, Term::Let { name, .. } if name.starts_with('%')) || self.made_up_variable(&t).is_some() {
+            if matches!(&*t, Term::Let { name, .. } if name.starts_with('%')) {
                 return None;
+            }
+            if let Some(level) = self.made_up_variable(&t) {
+                t = self.value_of(level)?;
+                continue;
             }
             t = match self.refining(&t).map(|(_, value, _)| value).or_else(|| self.refined(&t)) {
                 Some(inner) => inner,

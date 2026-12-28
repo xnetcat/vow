@@ -182,6 +182,7 @@ fn literals() {
         r#"true true true true true true"#,
         r#"true false true true"#,
         r#"true false true 6"#,
+        r#"1 3 2 1 2"#,
     ];
     assert_eq!(out.stdout.lines().collect::<Vec<_>>(), lines);
 }
@@ -198,6 +199,8 @@ fn Pick(x: u64) -> Type { if x == 5 { i64 } else { Bool } }
 fn picked(k: Pick(5)) -> i64 { k }
 fn char(x: u64) -> i64 where x in "abc" { 4 }
 const TEN: u64 = 10;
+fn which(x: u64) -> i64 { match x { 5 => 1, 9223372036854775807 => 3, _ => 2 } }
+fn sign(x: i128) -> i64 { match x { -5 => 1, 5 => 3, _ => 2 } }
 proc main() {
   print_line($"{bump(5)} {ascii(97)} {picked(8)} {char(98)} {TEN}");
   let x: u64 = 9;
@@ -210,6 +213,7 @@ proc main() {
   print_line($"{f(v, 0)} {5 < v[0]} {v[0] == 5} {v[0] > 4}");
   let s: Small = 5;
   print_line($"{s == 5} {s > 5} {s < 6} {s + 1}");
+  print_line($"{which(5)} {which(9223372036854775807)} {which(u64.max())} {sign(-5)} {sign(i128.of_words(0, -5))}");
   vec.drop(v);
 }
 "#;
@@ -338,6 +342,14 @@ fn what_is_proved_and_what_is_not() {
             "fn f(a: T, b: T) -> Eq(T, a - b, T.sub_wraps(a, b)) { T.difference_is(a, b) }",
             "fn f(a: T, b: T) -> Eq(T, a * b, T.mul_wraps(a, b)) { T.product_is(a, b) }",
             "fn f() -> Eq(T, 5, T.of(5)) { auto }",
+            "fn f(a: T, b: T) -> Eq(T, a + b, a +% b) { refl(T, a + b) }",
+            "fn f(a: T, b: T) -> Eq(T, a - b, T.sub_wraps(a, b)) { refl(T, a -% b) }",
+            "fn f(a: T, b: T) -> Eq(T, a *% b, T.mul_wraps(a, b)) { refl(T, a * b) }",
+            "type S = T where self + 10 <= 100\nfn f(x: S) -> Eq(Bool, T.add_wraps(x, 10) <= 100, true) { auto }",
+            "fn g(x: T) -> i64 where x + 10 <= 100 { 1 }\nfn f(x: T) -> i64 { if x + 10 <= 100 { g(x) } else if x +% 10 <= 100 { g(x) } else { 0 } }",
+            "type S = T where self <= 9\nfn f(s: S) -> i64 where std.Ord.le(s, 5) { 1 }",
+            "fn f(c: Bool, x: T) -> i64 where (if c { 0 } else { 5 }) > x, x > (if c { 0 } else { 1 }) { 1 }",
+            "fn f(c: Bool, x: T) -> i64 where (if c { 0 } else { 5 }) <= x, x <= (if c { 0 } else { 1 }), x == (if c { 0 } else { 1 }) { 1 }",
             "fn f(c: Bool, a: T) -> T { let b = if c { a } else { 1 }; (if c { b } else { 1 }) - 1 }",
             "fn f(c: Bool, a: T) -> Bool { 5 < (if c { a } else { 1 }) && (if c { a } else { 1 }) == 1 && (match c { true => a, false => 1 }) <= a }",
         ];
@@ -346,7 +358,10 @@ fn what_is_proved_and_what_is_not() {
             ("fn f(a: T) -> a < a + 1 { auto }", "E2035"),
             ("fn f(a: T, b: T) -> a - b <= a { auto }", "E2035"),
             ("fn f(a: T, b: T) -> a < b || b < a { auto }", "E2035"),
-            ("fn f(a: T) -> T { 1 + a }", "`T.of(n)` makes one of a number"),
+            ("fn f(a: T, b: T) -> a <= a +% b { auto }", "E2035"),
+            ("fn f(c: Bool, a: T) -> (if c { 0 } else { 5 }) > a { auto }", "E2035"),
+            ("type S = T where self <= 9\nfn f(a: S) -> Eq(Bool, std.Ord.le(a, 5), true) { auto }", "E2035"),
+            ("fn f(a: T) -> T { 1 + a }", "write `a + 1`"),
             ("fn f(a: T, b: i64) -> T { a + b }", "E2002"),
             ("fn f(a: T, b: i64) -> Bool { b < a }", "E2002"),
             ("fn f() -> Eq(i64, 5, T.of(5)) { auto }", "E2002"),
@@ -376,6 +391,7 @@ fn what_is_proved_and_what_is_not() {
         "fn f() -> u64 { -1 }",
         "fn f(a: u64) -> Bool { a > -1 }",
         "fn f(a: u64) -> Bool { -1 == a }",
+        "fn f(a: u64, c: Bool) -> Bool { (if c { -1 } else { 0 }) <= a }",
         "fn f(a: u64) -> 0 <= a.bits { auto }",
     ] {
         let out = check("wide-below", line);
@@ -600,3 +616,226 @@ proc main() {
   print_line(A.hash(A.a(u64.of_bits(5))) == A.hash(A.a(u64.of_bits(6))));
 }
 "#;
+
+/// A condition of a type means the same to a proof and to what tests it when a program runs, also where a result does not fit: it is the one that
+/// wraps around, as for `i64`. No value from outside ends the program there.
+#[test]
+fn conditions_with_a_result_that_does_not_fit() {
+    let out = everywhere("wide-conditions", CONDITIONS);
+    let lines = [
+        // u64: 90, 91, 2^64 - 11, 2^64 - 10 and 2^64 - 1; then 0, 1, 10, 11 and 2^64 - 1; then 5, 6, 2^63 - 1, 2^63 and 2^64 - 1.
+        "yes no no yes yes",
+        "no yes yes no no",
+        "yes no no yes no",
+        // i128: the least, the one after it, 0, 1 and the largest; the least, -2, -1, the one before the largest and the largest.
+        "no yes yes no no",
+        "no no yes yes no",
+        "yes no yes no",
+        // i64: as the first line for i128, without the largest.
+        "no yes yes no",
+        "below 90",
+        "high 90",
+        "below 18446744073709551615",
+        "high 18446744073709551615",
+        "this does not hold: self + 10 <= 100",
+        "high 18446744073709551600",
+        "a text with a whole number that fits into its type is expected",
+        "this does not hold: 0 <= self + 1",
+        "args(90, 0)",
+        "--y: \"1\" does not fit: self -% 1 < 0",
+        "--x: \"18446744073709551605\" does not fit: self +% 10 <= 100",
+        "--y: \"-170141183460469231731687303715884105728\" does not fit: self -% 1 < 0",
+        "args(1, -170141183460469231731687303715884105727)",
+        "0 -170141183460469231731687303715884105728 18446744073709551614",
+    ];
+    assert_eq!(out.stdout.lines().collect::<Vec<_>>(), lines, "{}", out.stderr);
+    // The `if` in the program itself is an ordinary sum.
+    assert!(out.status == Some(134) && out.stderr.trim().ends_with("the sum does not fit into a `u64`"), "{}", out.stderr);
+}
+
+const CONDITIONS: &str = r#"import "std/cli.vow";
+import "std/i128.vow";
+import "std/json.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/u64.vow";
+import "std/vec.vow";
+
+type Below = u64 where self + 10 <= 100 derive (json, cli, show)
+type Before = u64 where self - 1 < 10 derive (json, cli, show)
+type Twice = u64 where self * 2 <= 10 derive (json, cli, show)
+type Low = i128 where self - 1 < 0 derive (json, cli, show)
+type High = i128 where 0 <= self + 1 derive (json, cli, show)
+type Half = i128 where self * 2 == 0 derive (json, cli, show)
+type Low64 = i64 where self - 1 < 0
+
+// What the condition of the type says for a number that goes around.
+fn below_is(x: Below) -> Eq(Bool, u64.le(u64.add_wraps(x, 10), 100), true) { auto }
+fn low_is(x: Low) -> Eq(Bool, i128.lt(i128.sub_wraps(x, 1), 0), true) { auto }
+fn taken(x: u64) -> i64 where x + 10 <= 100 { 1 }
+
+type Args : Own { args(x: Below @default(1), y: Low @default(0)) } derive (cli, free, show)
+proc told(ref line: Str) {
+  match Args.parse(text.split(line, " ")) {
+    ok(o) => { print_line(o); Args.free(o); },
+    help(s) => { Str.drop(s); },
+    error(s) => { print_line(s); Str.drop(s); },
+  }
+}
+
+fn yes(ghost T: Type, x: option.Option(T)) -> Str { match x { some(y) => "yes", none => "no" } }
+proc read(ref text: Str) {
+  match json.read(text, Below.from_json) { ok(x) => print_line($"below {x}"), error(why) => { print_line(why); Str.drop(why); } }
+  match json.read(text, High.from_json) { ok(x) => print_line($"high {x}"), error(why) => { print_line(why); Str.drop(why); } }
+}
+
+proc main() {
+  let top = u64.max();
+  let half = u64.of_bits(-9223372036854775808);
+  print_line($"{yes(Below.check(90))} {yes(Below.check(91))} {yes(Below.check(top - 10))} {yes(Below.check(top - 9))} {yes(Below.check(top))}");
+  print_line($"{yes(Before.check(0))} {yes(Before.check(1))} {yes(Before.check(10))} {yes(Before.check(11))} {yes(Before.check(top))}");
+  print_line($"{yes(Twice.check(5))} {yes(Twice.check(6))} {yes(Twice.check(half - 1))} {yes(Twice.check(half))} {yes(Twice.check(top))}");
+  let least = i128.least();
+  let most = i128.largest();
+  print_line($"{yes(Low.check(least))} {yes(Low.check(least + 1))} {yes(Low.check(0))} {yes(Low.check(1))} {yes(Low.check(most))}");
+  print_line($"{yes(High.check(least))} {yes(High.check(-2))} {yes(High.check(-1))} {yes(High.check(most - 1))} {yes(High.check(most))}");
+  print_line($"{yes(Half.check(least))} {yes(Half.check(1))} {yes(Half.check(0))} {yes(Half.check(most))}");
+  print_line($"{yes(Low64.check(-9223372036854775808))} {yes(Low64.check(-9223372036854775807))} {yes(Low64.check(0))} {yes(Low64.check(1))}");
+  read("90"); read("\"18446744073709551615\""); read("\"18446744073709551600\""); read("\"170141183460469231731687303715884105727\"");
+  told("--x 90 --y 0"); told("--x 18446744073709551615 --y 1"); told("--x 18446744073709551605");
+  told("--y -170141183460469231731687303715884105728"); told("--y -170141183460469231731687303715884105727");
+  print_line($"{top +% 1} {most +% 1} {top *% 2}");
+  print_line($"{if top + 10 <= 100 { taken(top) } else { 0 }}");
+}
+"#;
+
+/// The same where `vow test` makes the values.
+#[test]
+fn conditions_of_values_that_are_made() {
+    let dir = TempDir::new("wide-made");
+    let main = dir.path("main.vow");
+    std::fs::write(&main, MADE).expect("write");
+    let out = vow(&["test", s(&main)]);
+    for part in ["test.of_types (200 cases)", "test.of_conditions (200 cases)", "x = 18446744073709551\n", "2 passed, 1 failed"] {
+        assert!(out.stdout.contains(part), "{part}\n{}", out.stdout);
+    }
+}
+
+const MADE: &str = r#"import "std/gen.vow";
+import "std/i128.vow";
+import "std/u64.vow";
+
+type Above = u64 where self + 5 >= 5 derive (gen, show)
+type Before = i128 where self - 1 < 100 derive (gen, show)
+
+proc test.of_types(x: Above, y: Before) -> Bool { x + 0 >= 0 && y < 101 }
+proc test.of_conditions(a: u64, b: u64, x: i128, y: i128) -> Bool where a + b >= a, x - y < x { u64.add_wraps(a, b) >= a }
+proc test.wrong(x: Above) -> Bool { x < 18446744073709551 }
+proc main() { }
+"#;
+
+/// `overflow wrap` is for these two as well: in such a package `+` is `+%`. A generic function has the `+` of the instance.
+#[test]
+fn in_a_package_where_sums_wrap() {
+    let text = "import \"std/i128.vow\";\nimport \"std/u64.vow\";\nfn sum(ghost T: Type, a: T, b: T) -> T where T: std.Add { a + b }\n\
+                proc main() {\n  print_line(u64.max() + 3);\n  print_line(u64.of(0) - 1);\n  print_line(u64.max() * 2);\n  \
+                print_line(i128.largest() + 1);\n  print_line(i128.least() - 1);\n  print_line(i128.least() * 3);\n  print_line(sum(u64.max(), 3));\n}\n";
+    let dir = TempDir::new("wide-wrap");
+    std::fs::write(dir.path("vow.pkg"), "package w\nversion 1.0.0\noverflow wrap\n").expect("write");
+    let main = dir.path("main.vow");
+    std::fs::write(&main, text).expect("write");
+    let out = vow(&["run", s(&main)]);
+    let least = i128::MIN.to_string();
+    let lines = ["2".to_string(), u64::MAX.to_string(), (u64::MAX - 1).to_string(), least.clone(), i128::MAX.to_string(), least];
+    assert_eq!(
+        (out.stdout.lines().collect::<Vec<_>>(), out.status),
+        (lines.iter().map(String::as_str).collect(), Some(134)),
+        "{}",
+        out.stderr
+    );
+}
+
+/// The type of an operand is found once, however deep the comparisons stand in each other.
+#[test]
+fn comparisons_in_comparisons() {
+    for of in ["i64", "u64", "i128"] {
+        for (op, first) in [("<", true), ("<", false), ("==", true), ("==", false), (">", true), (">", false)] {
+            let mut e = "x".to_string();
+            for i in 0..24 {
+                let x = if i == 0 { e } else { format!("(if {e} {{ x }} else {{ x }})") };
+                e = if first { format!("1 {op} {x}") } else { format!("{x} {op} 1") };
+            }
+            let out = check("wide-deep", &format!("fn f(x: {of}) -> Bool {{ {e} }}"));
+            assert_eq!(out.status, Some(0), "{of} {op} {first}: {}", out.stderr);
+        }
+    }
+}
+
+/// What the compiler says to write instead.
+#[test]
+fn what_to_write_instead() {
+    for of in ["u64", "i128"] {
+        let one = if of == "u64" { "a" } else { "an" };
+        for (line, says) in [
+            ("fn f(x: T) -> T { -x }", "write `T.of(0) - x`".to_string()),
+            ("fn f(x: T) -> T { 1 + x }", "write `x + 1`".to_string()),
+            ("fn f(x: T) -> T { 2 * (x + 1) }", "write `x * 2`".to_string()),
+            ("fn f(x: T) -> T { 1 - x }", "write `T.of(1) - x`".to_string()),
+            ("fn f(x: T, n: i64) -> T { x + n }", format!("`T.of(n)` makes {one} `T` of an `i64`")),
+            ("fn f(x: T, n: i64) -> Bool { x == n }", format!("`T.of(n)` makes {one} `T` of an `i64`")),
+            ("fn f(x: T, n: i64) -> Bool { x < n }", format!("`T.of(n)` makes {one} `T` of an `i64`")),
+            ("fn f() -> T { 18446744073709551615 }", "`u64.of_bits(-1)` is this number as a `u64`".to_string()),
+            ("fn f() -> T { 18446744073709551616 }", "`i128.parse(\"..\")` reads a larger one".to_string()),
+        ] {
+            let out = check("wide-instead", &line.replace('T', of));
+            assert_eq!(out.status, Some(1), "{of}: {line}");
+            assert!(out.stderr.contains(&says.replace('T', of)), "{of}: {line}\n{}", out.stderr);
+        }
+    }
+}
+
+/// `compile fn`: the sum that can end the program is one of the program, and the message says where.
+#[test]
+fn a_faster_function_that_can_end_the_program() {
+    let of_two = |name: &str, body: &str| format!("fn {name}(a: u64, b: u64) -> u64 {{ {body} }}\n");
+    let lemma = "compile fn fast_is(a: u64, b: u64) -> Eq(u64, plus(a, b), fast(a, b)) { auto }";
+    let sum = "fn sum(ghost T: Type, a: T, b: T) -> T where T: std.Add { a + b }\n";
+    for (fast, says) in [
+        (of_two("fast", "a + b"), "a sum in `fast` may not fit into a `u64`"),
+        (of_two("other", "a + b") + &of_two("fast", "other(a, b)"), "a sum in `other` may not fit into a `u64`"),
+        (
+            sum.to_string() + &of_two("fast", "sum(a, b)"),
+            "a function with a type parameter, `where T: std.Add`, that is called there with `u64` uses `+`",
+        ),
+        (of_two("fast", "let _ = u64.no_sum(a == b); a +% b"), "`fast` calls `u64.no_sum`, which ends it"),
+    ] {
+        let out = check("wide-compile", &format!("{}{fast}{lemma}", of_two("plus", "a +% b")));
+        assert!(out.status == Some(1) && out.stderr.contains("error[E3072]") && out.stderr.contains(says), "{fast}\n{}", out.stderr);
+        assert!(!out.stderr.contains("in `u64."), "{fast}\n{}", out.stderr);
+    }
+    let out = check("wide-compile", &format!("{}{}{lemma}", of_two("plus", "a +% b"), of_two("fast", "let c = a; c +% b")));
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+}
+
+/// The right operand can say the type of the left one. That one is still computed first, and what it consumes is gone behind it.
+#[test]
+fn the_order_of_two_operands() {
+    let text = "import \"std/u64.vow\";\nproc a(n: i64) -> u64 where 0 <= n { print_line($\"a{n}\"); u64.of(n) }\nproc b(n: i64) -> Bool { print_line($\"b{n}\"); n == 1 }\n\
+                proc main() {\n  print_line((if b(1) { 0 } else { 5 }) < a(7));\n  print_line((if b(2) { 0 } else { 5 }) >= a(8));\n  \
+                print_line((if b(3) { 0 } else { 5 }) == a(5));\n  print_line(a(3) +% a(4) > a(6));\n}\n";
+    let out = everywhere("wide-order", text);
+    assert_eq!(
+        out.stdout.split_whitespace().collect::<Vec<_>>().join(" "),
+        "b1 a7 true b2 a8 false b3 a5 true a3 a4 a6 true",
+        "{}",
+        out.stderr
+    );
+    for op in ["<", ">", "==", "<=", ">="] {
+        let line = format!(
+            "import \"std/vec.vow\";\nproc gone(s: vec.Vec(i64)) -> Bool {{ vec.drop(s); true }}\nproc size(ref s: vec.Vec(i64)) -> u64 {{ u64.of(vec.len(s)) }}\n\
+             proc f(s: vec.Vec(i64)) -> Bool {{ (if gone(s) {{ 0 }} else {{ 5 }}) {op} size(s) }}"
+        );
+        let out = check("wide-gone", &line);
+        assert!(out.status == Some(1) && out.stderr.contains("error[E2501]"), "{op}\n{}", out.stderr);
+    }
+}

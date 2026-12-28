@@ -18,6 +18,22 @@ pub(crate) fn is_number(e: &Expr) -> bool {
     }
 }
 
+/// Whether the first end of `e` is a number. In a comparison such an operand has the type of the other one.
+pub(crate) fn begins_with_number(e: &Expr) -> bool {
+    match e {
+        Expr::If { yes, .. } => begins_with_number(yes),
+        Expr::Match { arms, .. } => arms.first().is_some_and(|a| begins_with_number(&a.body)),
+        Expr::Let { body, .. } => begins_with_number(body),
+        _ => is_number(e),
+    }
+}
+
+/// Whether `name` is `u64.add_wraps` or `i128.add_wraps` for `op` = `add`: what `+%` is for these two.
+pub(crate) fn is_wrapping(name: &str, op: &str) -> bool {
+    let of = name.strip_suffix("_wraps").and_then(|name| name.strip_suffix(op));
+    of.and_then(|of| of.strip_suffix('.')).is_some_and(|of| of == U64.0 || of == I128.0)
+}
+
 /// Whether `t` is what the text `n` means: the number itself, or one of these types.
 pub(crate) fn is_literal(t: &TermRef, n: i64) -> bool {
     let is = |t: &TermRef, n: i64| matches!(&**t, Term::Int { value, .. } if *value == n);

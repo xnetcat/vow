@@ -439,6 +439,10 @@ where
             return Some(true);
         }
         let Some((want, _)) = self.type_of_member(&found, &args[..first]) else { return Some(false) };
+        if let (true, [e, ..], [t, ..]) = (is_of_operators(&full.name), given, own) {
+            let answer = self.is_operand(e, t, &want);
+            return Some(self.is_noted(answer, || is_open_for(&full.name)));
+        }
         let first = self.parameters(&full.name)?.checked_sub(own.len())?;
         let call = Short { name: &full.name, first, given, core: own, wrapped };
         Some(self.shows_left_out(&call, 0, &want, || is_open_for(&full.name)))

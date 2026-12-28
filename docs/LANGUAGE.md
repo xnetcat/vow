@@ -1447,7 +1447,8 @@ proc main() {
 ```
 
 - `middle` is proved from its conditions, so it has no test under any of the three.
-- `a +% b`, `a -% b` and `a *% b` wrap around everywhere. They are for hashes, checksums, ciphers and random numbers.
+- `a +% b`, `a -% b` and `a *% b` wrap around everywhere, for `i64`, `u64` and `i128`. They are for hashes, checksums, ciphers and random numbers. For any other type with an instance
+  they are its `+`, `-` and `*` (5.14).
 - `option.try_add(a, b)`, `option.try_sub` and `option.try_mul` of `std/option.vow` give an `option.Option(i64)`, `none` if the result does not fit.
   `std.sat_add`, `std.sat_sub` and `std.sat_mul` give the nearest number that does. `i64.add_fits(a, b)` and so on tell whether it does, and
   `auto` knows what they mean: behind `if i64.add_fits(a, b)` the sum is proved.
@@ -1458,14 +1459,14 @@ proc main() {
   `+%`, `-%` and `*%`. So no value from outside ends the program there, and what they accept is what a proof accepts. That can be more than was meant.
   `type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }` has the value `stay(9223372036854775807, 1)`: its sum wraps and is
   negative. Bound each number first: `where start in 0..366 && nights in 1..366 && start + nights <= 365`. A function that a condition calls is one like all others,
-  and a sum in it that does not fit ends the program.
+  and a sum in it that does not fit ends the program. So does a condition with a `+` of a type of your own (5.14), if its `add` can.
 - `vow lint` looks for sums in conditions that wrap (`condition-may-wrap`), and with `--rule may-wrap` for those in a program that have a test.
 - A program ends in the same way on every target, WASI included. In a page the error has the text (`VowAbort`). A component (`--target component`) stops
   with a trap and gives no reason.
 - Under `trap` only a proof that is quick to find saves the test. Under `prove` all of `auto` (8.1) is asked.
 
 **`u64` and `i128`** (`std/u64.vow`, `std/i128.vow`) are types of the library with the same operators. A sum, difference or product that does not fit into the type of the operands ends
-the program with status 134, whatever `overflow` says: ``std/u64.vow:126:32: the sum does not fit into a `u64` ``. The place is the line of the library, not that of the program.
+the program with status 134, also with `overflow prove`: ``std/u64.vow:127:34: the sum does not fit into a `u64` ``. The place is the line of the library, not that of the program. With `overflow wrap` it wraps around.
 
 ```vow
 import "std/i128.vow";
@@ -1489,9 +1490,11 @@ proc main() {
 
 - A number is a `u64` or an `i128` where one is expected: `fn f() -> u64 { 5 }`, `x + 1`, and in a comparison on both sides, `x == 5` and `5 < x`. In `1 + x` the first
   operand is an `i64`, so this is `E2002`. `-1` is no `u64` (`E2002`). A larger one than 9223372036854775807 is `u64.of_bits(-1)`, `i128.of_words(high, low)` or `u64.parse(s)`.
-- `a +% b` stops, too, because it calls the same function (5.14). `u64.add_wraps(a, b)`, `sub_wraps` and `mul_wraps` wrap around, and `u64.try_add(a, b)` and so on give `none`.
-- For a proof the operators are those that wrap: `u64.sum_is(a, b)` has the type `Eq(u64, a + b, u64.add_wraps(a, b))`, and there are `difference_is` and `product_is`, and all three for `i128`. So
-  `a <= a + b` is not provable.
+  In a comparison the side that begins with a number has the type of the other one: `(if c { 0 } else { 5 }) > x`. A pattern can be a number, too: `match x { 5 => .., _ => .. }`.
+- `a +% b`, `a -% b` and `a *% b` wrap around modulo 2^64 or 2^128. They are `u64.add_wraps(a, b)`, `sub_wraps` and `mul_wraps`. `u64.try_add(a, b)` and so on give `none` for a result that does not fit.
+- For a proof `a + b` and `a +% b` are the same by definition, as for `i64`, so `a <= a + b` is not provable. `u64.sum_is(a, b)` says so, with `difference_is` and `product_is`, and all three for `i128`.
+- A condition in a type means the result that wraps around, and `T.check`, `from_json`, `gen`, a command line and a test with parameters compute that one. `type Below = u64 where self + 10 <= 100` has the
+  values 0 to 90 and the ten largest, 18446744073709551606 to 18446744073709551615, whose sums are 0 to 9. `where self <= 90` has only the first. For an `i128`, `self - 1` of the least number is the largest one.
 - There is no `-x` for them, and no operator of them in a `const` (`E1105`).
 - Which of two tests that both fail ends the program is not said when nothing can be seen between them. In particular a test that stands after a
   recursive call under a constructor comes before that call (9.1).
@@ -1582,7 +1585,8 @@ operator it is, however the operand is written. An operator for numbers stays th
 The value of a `const` can have the operators of numbers, `Str` and `Bool`; one that calls the function of an instance is `E1105`.
 `u8` to `usize` and the other widths made of `i64` (5.13) have the instances of `i64`. `std.min_of(a, b)` and `std.max_of(a, b)` are for every type that is copied and has `std.Ord`; `std.min` and `std.max` are for `i64`,
 and `auto` knows them.
-What a sum that does not fit does (5.13) is for the file in which the sum stands. On a type with an instance `a + b` and `a +% b` both call `std.Add.add`, in every package. The instance
+What a sum that does not fit does (5.13) is for the file in which the sum stands. For `u64` and `i128` `a +% b` is `u64.add_wraps(a, b)` or `i128.add_wraps(a, b)`, and so is
+`a + b` in a package with `overflow wrap`. An interface does not say what wraps around, so for any other type `a + b` and `a +% b` both call `std.Add.add`, in every package. The instance
 of `i64` is in the library, like those of `u64` and `i128`: it computes the sum or ends the program, also when a function with `where T: std.Add` is called from a package with `overflow wrap` or `overflow prove`.
 
 **Refinements** have these operators from the type of their values, and never others: for `type P = V where ..` `p <= q` compares the two `V`s, and so does a function with `where T: std.Ord`
@@ -1648,7 +1652,7 @@ Without `compile` this program would need a place on the stack for each of the t
 - If no sum of `f` can end the program, then none of `g` may, or it is `E3072`: write `+%` in `g`, or prove that its sums fit. A sum, difference or product can end the
   program if it has a test when it runs (5.13), in the function or in one that it calls. Both functions are taken as they are written, also if a function that they call is
   replaced. What a function does that is given to them as an argument does not count. An instance
-  that they hand on to a generic function counts with all of its functions.
+  that they hand on to a generic function counts with all of its functions. `a + b` of two `u64` or `i128` has such a test, too, and `a +% b` has none.
 - For a proof `+` is the sum that wraps around (5.13). So `g` has to give the same number also where a sum does not fit. If sums of both can end the program, it stops
   where a sum of `g` does not fit, not where one of `f` would. A formula such as `n * (n + 1) / 2` is not equal to `sum(n)` for a large `n`, and the compiler says so.
 

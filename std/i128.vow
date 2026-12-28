@@ -259,23 +259,13 @@ fn i128.parse(ref s: Str) -> option.Option(i128) {
 
 // ----- What the operators call -----
 
-// `x`, but the program ends before if `no`, as in `std/u64.vow`.
-fn i128.no_sum(x: i128, no: Bool) -> i128 {
-  if no {
-    i128.of_words(i64.add_or_stop(9223372036854775807, 1) +% -9223372036854775808 +% x.high, x.low)
-  } else {
-    x
-  }
+// They end the program if `no`, as in `std/u64.vow`.
+fn i128.no_sum(no: Bool) -> i64 { i64.add_or_stop(9223372036854775807, if no { 1 } else { 0 }) }
+fn i128.no_difference(no: Bool) -> i64 {
+  i64.sub_or_stop(-9223372036854775808, if no { 1 } else { 0 })
 }
-fn i128.no_difference(x: i128, no: Bool) -> i128 {
-  if no {
-    i128.of_words(i64.sub_or_stop(-9223372036854775808, 1) -% 9223372036854775807 +% x.high, x.low)
-  } else {
-    x
-  }
-}
-fn i128.no_product(x: i128, no: Bool) -> i128 {
-  if no { i128.of_words(i64.mul_or_stop(-9223372036854775808, 2) +% x.high, x.low) } else { x }
+fn i128.no_product(no: Bool) -> i64 {
+  i64.mul_or_stop(-9223372036854775808, if no { 2 } else { 1 })
 }
 
 instance std.Equal(i128) by derive
@@ -288,31 +278,24 @@ instance std.Show(i128) {
 instance std.Add(i128) {
   fn add(a, b) {
     let sum = i128.add_wraps(a, b);
-    i128.no_sum(sum, i64.and(i64.xor(a.high, sum.high), i64.xor(b.high, sum.high)) < 0)
+    let _ = i128.no_sum(i64.and(i64.xor(a.high, sum.high), i64.xor(b.high, sum.high)) < 0);
+    sum
   }
 }
 instance std.Sub(i128) {
   fn sub(a, b) {
     let rest = i128.sub_wraps(a, b);
-    i128.no_difference(rest, i64.and(i64.xor(a.high, b.high), i64.xor(a.high, rest.high)) < 0)
+    let _ = i128.no_difference(i64.and(i64.xor(a.high, b.high), i64.xor(a.high, rest.high)) < 0);
+    rest
   }
 }
 instance std.Mul(i128) {
-  fn mul(a, b) { i128.no_product(i128.mul_wraps(a, b), !i128.mul_fits(a, b)) }
+  fn mul(a, b) {
+    let _ = i128.no_product(!i128.mul_fits(a, b));
+    i128.mul_wraps(a, b)
+  }
 }
 
-// In a proof an operator is the one that wraps around, as for `i64`.
-fn i128.no_sum_is(x: i128, no: Bool) -> Eq(i128, i128.no_sum(x, no), x) { auto }
-fn i128.no_difference_is(x: i128, no: Bool) -> Eq(i128, i128.no_difference(x, no), x) { auto }
-fn i128.no_product_is(x: i128, no: Bool) -> Eq(i128, i128.no_product(x, no), x) { auto }
-fn i128.sum_is(a: i128, b: i128) -> Eq(i128, a + b, i128.add_wraps(a, b)) {
-  let sum = i128.add_wraps(a, b);
-  i128.no_sum_is(sum, i64.and(i64.xor(a.high, sum.high), i64.xor(b.high, sum.high)) < 0)
-}
-fn i128.difference_is(a: i128, b: i128) -> Eq(i128, a - b, i128.sub_wraps(a, b)) {
-  let rest = i128.sub_wraps(a, b);
-  i128.no_difference_is(rest, i64.and(i64.xor(a.high, b.high), i64.xor(a.high, rest.high)) < 0)
-}
-fn i128.product_is(a: i128, b: i128) -> Eq(i128, a * b, i128.mul_wraps(a, b)) {
-  i128.no_product_is(i128.mul_wraps(a, b), !i128.mul_fits(a, b))
-}
+fn i128.sum_is(a: i128, b: i128) -> Eq(i128, a + b, a +% b) { refl(i128, a +% b) }
+fn i128.difference_is(a: i128, b: i128) -> Eq(i128, a - b, a -% b) { refl(i128, a -% b) }
+fn i128.product_is(a: i128, b: i128) -> Eq(i128, a * b, a *% b) { refl(i128, a *% b) }

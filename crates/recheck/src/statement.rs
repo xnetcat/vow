@@ -26,7 +26,7 @@ use crate::foreign::{is_word, RESULT};
 use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
 use crate::machine::Machine;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
-use crate::wide::{is_literal, is_number};
+use crate::wide::{begins_with_number, is_literal, is_wrapping};
 use crate::FUEL;
 
 pub use crate::read::{words, Unread};
@@ -866,7 +866,7 @@ where
     }
 
     /// The value of the variable at `level`, in the scope as it is.
-    fn value_of(&self, level: usize) -> Option<TermRef> {
+    pub(crate) fn value_of(&self, level: usize) -> Option<TermRef> {
         let core = self.all.known.try_borrow().ok()?;
         let by = u32::try_from(self.depth - level).ok()?;
         Machine::new(&core.globals, FUEL, Span::NONE).shift(self.values[level].as_ref()?, by).ok()
@@ -1510,17 +1510,23 @@ where
             }
         }
         let wide = self.wide;
-        if self.member_call(&member, (&[], &[a, b]), (&head, &args), None, true) != Some(true) {
-            return false;
-        }
+        // `a +% b` of a `u64` is `u64.add_wraps(a, b)`. So is `a + b` in a package where sums wrap around, and elsewhere the two are equal
+        // by definition.
+        let wraps = matches!((member, &*head), (["std", "Add" | "Sub" | "Mul", op], Term::Global { name, .. }) if is_wrapping(name, op));
+        let same = match args.as_slice() {
+            [x, y] if wraps => self.same(a, x) && self.same(b, y),
+            _ => self.member_call(&member, (&[], &[a, b]), (&head, &args), None, true) == Some(true),
+        };
         let [.., x, y] = args.as_slice() else { return false };
-        if self.wide == wide {
-            return true;
-        }
-        // The first operand says which type is meant. In a comparison a literal has the type of the other one (5.13).
         let compares = matches!(member, ["std", "Ord" | "Equal", _]);
-        let ((first, core), other) = if turned { ((b, y), (a, x)) } else { ((a, x), (b, y)) };
-        let (first, core) = if compares && is_number(first) { other } else { (first, core) };
+        let (first, second) = if turned { ((b, y), (a, x)) } else { ((a, x), (b, y)) };
+        same && (self.wide == wide || self.of_operands(first, second, compares))
+    }
+
+    /// Whether the text of the two operands of an operator, with a literal of a `u64` or an `i128` in them, shows that type. The first one
+    /// does. In a comparison one that begins with a number has the type of the other one (5.13).
+    fn of_operands(&mut self, first: (&'p Expr<'s>, &TermRef), second: (&'p Expr<'s>, &TermRef), compares: bool) -> bool {
+        let (first, core) = if compares && begins_with_number(first.0) { second } else { first };
         let answer = self.type_of(core).map_or(Answer::Unknown, |ty| self.is_operand(first, core, &ty));
         self.is_noted(answer, || "the type of an operator whose operands are computed".into())
     }
@@ -1551,7 +1557,7 @@ where
         }
         const LE: [&str; 3] = ["std", "Ord", "le"];
         match op {
-            // `+%` is that of `i64` too, and asks the instance as `+` does.
+            // `+%` of a type with an instance of its own is its `+`, except for `u64` and `i128`.
             "+" | "+%" => self.by_instance(["std", "Add", "add"], a, b, false, t),
             "-" | "-%" => self.by_instance(["std", "Sub", "sub"], a, b, false, t),
             "*" | "*%" => self.by_instance(["std", "Mul", "mul"], a, b, false, t),
@@ -1573,7 +1579,8 @@ where
                 _ => self.is_equality(name, args.len()),
             };
             if compares {
-                return self.same(a, x) && self.same(b, y);
+                let wide = self.wide;
+                return self.same(a, x) && self.same(b, y) && (self.wide == wide || self.of_operands((a, x), (b, y), true));
             }
         }
         self.by_instance(["std", "Equal", "eq"], a, b, false, t)

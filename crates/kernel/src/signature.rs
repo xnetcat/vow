@@ -7,7 +7,7 @@ use vow_core::{Decl, Diag, Mult, Name, Param, Span, Term};
 
 use crate::check::{Checker, Ctx, R};
 use crate::codes::*;
-use crate::operators::operator;
+use crate::operators::{operator, written_as};
 use crate::pretty::{mult_prefix, render as pretty, render_in};
 use crate::term_util::spine;
 use crate::value::{vbad, vvar, Head, Val, V};
@@ -41,8 +41,9 @@ pub(crate) fn is_no_value(t: &Term) -> bool {
     matches!(t, Term::Global { name, span } if &**name == UNIT_UNIT && span.start == span.end && *span != Span::NONE)
 }
 
-/// What to write instead of an operator on `i64` when the operand with the number `operand` has the type `actual`.
-fn operand_hint(head: &Term, actual: &str, operand: usize) -> Option<String> {
+/// What to write instead of an operator on `i64` when the operand with the number `operand` has the type `actual`. `first` is
+/// the first one, with what to call this one.
+fn operand_hint(head: &Term, actual: &str, operand: usize, first: Option<(&Term, &str)>) -> Option<String> {
     let Term::Global { name, .. } = head else { return None };
     let hint = match actual {
         _ if !name.starts_with("i64.") => return None,
@@ -58,9 +59,21 @@ fn operand_hint(head: &Term, actual: &str, operand: usize) -> Option<String> {
     if let (None, Some(i)) = (hint, operator(name)) {
         // `1 + x`: the first operand says for which type the operator is.
         if operand > 0 && matches!(actual, "i128" | "u64") {
-            return Some(format!(
-                "hint: the first operand is an `i64`, so this one has to be one, too; `{actual}.of(n)` makes one of a number, and a literal behind `+` or `<` is one by itself"
-            ));
+            let sign = written_as(name);
+            return Some(match first {
+                Some((Term::Int { value: 0, .. }, x)) if sign == "-" => {
+                    format!("hint: for `{actual}` there is no `-{x}`; write `{actual}.of(0) - {x}`")
+                }
+                Some((Term::Int { value, .. }, x)) if sign == "-" => {
+                    format!("hint: the first operand says for which type `-` is, and a number alone is an `i64`; write `{actual}.of({value}) - {x}`")
+                }
+                Some((Term::Int { value, .. }, x)) => {
+                    format!(
+                        "hint: the first operand says for which type `{sign}` is, and a number alone is an `i64`; write `{x} {sign} {value}`"
+                    )
+                }
+                _ => format!("hint: the first operand is an `i64`, so this one has to be one, too; `{actual}.of(n)` makes one of it"),
+            });
         }
         // `3 < x` and `-x`: no instance helps.
         if operand > 0 {
@@ -150,7 +163,7 @@ impl Checker<'_> {
 
     /// Adds to the last diagnostic, a type that does not fit at `at`, which parameter of
     /// `head` the argument number `i` of `n` is for.
-    pub(crate) fn note_parameter(&mut self, head: &Term, (i, n): (usize, usize), at: Span) {
+    pub(crate) fn note_parameter(&mut self, head: &Term, (i, n): (usize, usize), at: Span, first: Option<(&Term, &str)>) {
         if !self.diags.last().is_some_and(|d| d.code == E_MISMATCH && d.span == at) {
             return;
         }
@@ -171,7 +184,7 @@ impl Checker<'_> {
             }
             None => {
                 let actual = self.diags.last().and_then(|d| d.notes.iter().find_map(|n| n.strip_prefix("actual: ")));
-                let Some(hint) = actual.and_then(|a| operand_hint(head, a, i)) else { return };
+                let Some(hint) = actual.and_then(|a| operand_hint(head, a, i, first)) else { return };
                 hint.to_string()
             }
         };
@@ -181,7 +194,7 @@ impl Checker<'_> {
     /// The same for an argument of a call that leaves out its first `left` of `n`: when those exist at
     /// run time, the others may have been meant for them, in a function that waits for the rest.
     pub(crate) fn note_waiting(&mut self, head: &Term, (i, n, left): (usize, usize, usize), at: Span) {
-        self.note_parameter(head, (i, n), at);
+        self.note_parameter(head, (i, n), at, None);
         let Some(s) = self.signature(head).filter(|s| s.params.first().is_some_and(|p| !p.starts_with("ghost "))) else { return };
         let Some((name, names)) = self.parameter_names(head) else { return };
         let names: Vec<&str> = names.iter().map(|n| &**n).collect();
