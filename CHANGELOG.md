@@ -16,12 +16,8 @@ declaration is an error now. Check packages of others again with this version.
   `sql.Conn.conn(..)` has the dialect in front, too, where it builds a connection (`E2002`) and in an arm of a `match` (`E2019`).
 - `text.hex_digits` takes a `text.Part` and not a `Str` (`E2002`): give it `text.whole(s)`.
 - A package may not be named like one of the new modules (`E4011`): `i8`, `i16`, `i32`, `i128`, `u8`, `u16`, `u32`, `u64`, `usize`, `operators`, `query`, `said`.
-- A program can no longer declare `i64.add_fits`, `i64.add_exact` or `i64.add_or_stop`, nor those of `sub` and `mul` (`E1003`).
-- The same holds for a new name of a module that the program imports: `net.part_v4`, `option.try_add`, `option.try_sub`, `option.try_mul`,
-  `row.within`, `row.reading`, `row.reader`, `row.is_narrow`, `row.is_own`, `sql.Dialect`, `sqlite.no_index`, `text.part_hex` and the new names of
-  `std/order.vow` (`E1003`).
 - A program that relied on `regex.find_after(r, s, from)` to find nothing for a `from` below 0 tests `from` itself.
-- A package that writes with `std/archive.vow`, or with `dir.write` or `dir.draft`, and has an `allow` line in its `vow.pkg` needs the word `random` there.
+- A package that writes with `std/archive.vow` and has an `allow` line in its `vow.pkg` needs the word `random` there.
 - `archive.Draft` has a field more, `dir`. A program that takes one apart with `let draft(h, at, to) = d;` writes `let draft(h, dir, at, to) = d;`, and `at` and `to` are names in that directory
   and no paths.
 - A page whose files are links to places outside of its directory does not open with `site.open` any more. Copy them, or open the directory in which they are.
@@ -32,8 +28,6 @@ declaration is an error now. Check packages of others again with this version.
 - A program can no longer declare a name that the library declares, also if it does not import that module: `fn heap.len` is `E1003` in every program. Import the module and use what is
   there, or call yours another name; the error proposes a free one, such as `my_heap.len`. Names that the library does not have, such as `heap.weight`, are as free as before.
   The words of `extern "C"` cannot be declared either: with a `type c.int` of the program, `c.int` was that type in one line and the `int` of C in another.
-- A program with an own `instance std.Ord(u64)`, or of another interface of operators, for `u64` or `i128` has to delete it: the library has it. The same holds for an own `fn i128.parse` and the other
-  new names below. Own functions for `derive`, such as `proc u64.to_json`, stay what `derive` calls.
 - `regex.Regex` has a field more, and `looks` is a number: only a program that builds or takes apart one itself notices.
 - `std/toml.vow` reads TOML 1.1: what it refused before and 1.1 allows is taken now, `{` over several lines and `12:30` among it.
 
@@ -61,8 +55,6 @@ declaration is an error now. Check packages of others again with this version.
   the `D.eq` of `derive (eq)`.
 - `for x in v` and `v[i]` work for a type `D` with functions `D.len` and `D.at`. An `at` with the result `-> ref T` lends the element.
 - A type parameter without `ghost` in a function that runs is `E3006` at that parameter, also in a function with `where T: ..`, and the message says what to write.
-- A name that comes twice among the parameters of a member or of the type in `instance I(Pair(A: Own, A: Own))` is an error at the second one, and so is an instance of
-  an interface for `T: Type` for an owned type.
 - `fn`s may call each other: `rec { fn even(n: i64) -> Bool decreases n { .. odd(n - 1) .. } fn odd(n: i64) -> Bool decreases n { .. } }`. Each has a
   measure of its own, and at a call that can come back the measure of the one that is called has to be smaller than that of the caller. Proofs use
   them as other functions with `decreases` (`docs/LANGUAGE.md` 5.9).
@@ -74,15 +66,12 @@ declaration is an error now. Check packages of others again with this version.
 - `E2708`, `E2709` and `E2710` are about these ends and procs, too, and `vow check --waits` lists nothing for a program that waits only in them.
 - `f.says` beside a condition `f` is its message when it is not proved (`std/said.vow`).
 - The value of a function without parameters is computed once for a declaration in both checkers, and not once for each use. The checkers keep it for the next declaration, which pays the same steps for it.
-- The message of `f.says` has at most 65,536 bytes; without that limit it could take 8 GB. It points at the literal behind a name only when that name is in scope, and marks an escape at the end of a part completely.
 - A `match` finds the arm for a constructor at once when its arms are in the order of the type; before, it went through all of them and nobody paid for that. A partial call with more than eight arguments pays for each one that it copies: a file of 44 KB took 2.9 GB.
 - A true goal is no longer said to be false, and its proof given up, when the search for a counterexample runs out of steps in its last comparison.
 - **Types that double take memory for the different ones.** `let x1 = P.p(x0, x0); let x2 = P.p(x1, x1); ..` with 18 levels took 890 MB and takes 67 MB; so it is with functions of an
   instance. Both checkers keep and check a type once that stands in several places, and the cache writes it once. Each use still pays the steps of the whole type. This holds for data types
   applied to numbers, names, variables and other such types. Others, such as `N(m +% 1)` or one with a function type in it, are written out each time, and the kernel writes at most 1,000,000 parts for a declaration: 18 levels of
   these took 1.5 GB and are now `E2025` at 370 MB.
-- **An interface with many laws** took memory with the square of their number: 3 GB for 800 laws, and then `E2038`. It takes 190 MB. A member has the last 32 laws before it, the members it names and what those name. An
-  `auto` that needs a law further up has to name it.
 - **`derive (eq)` on nested types** took two or three times as much for each level, and `auto` failed from about ten levels on. 20 levels take 0.1 s, also when a constructor has one field.
 - A search for a proof about many calls in each other holds at most 4,000,000 bytes of cases. A file of 700 bytes took more than 3 GB.
 - The second checker passes over variables that state no fact. That is work for each sum whose result has to fit into an `i64`.
@@ -93,7 +82,7 @@ declaration is an error now. Check packages of others again with this version.
   before it comes to the one that it needs. The entry of the time before was still taken then: the program passed on one machine and was `E2034` with an empty cache, for example in CI. An entry now holds what
   was looked for by name, and counts only while the same is found. It was sound before, too: both checkers had checked that proof.
 - `auto` tries one of several lemmas that say the same. Copies used up its search.
-- An editor went on showing that `a == b` or `Rank.le(a, b)` has no function after `T.eq` or the instance was written in front of it.
+- An editor went on showing that `a == b` has no function after `T.eq` was written in front of it.
 - Two long numbers of the form `succ(succ(..))`, or two long lists, are compared without a level of the stack for each part. In a page, where there is little of it, a proof about
   them ended as `E2026` from about 1700 parts on.
 - A line ends with a line feed, or with a carriage return and a line feed, for the parser, the second checker and the language server alike. A carriage
@@ -101,18 +90,12 @@ declaration is an error now. Check packages of others again with this version.
 - The characters that change the direction of what an editor shows (U+202a to U+202e, U+2066 to U+2069), and U+2028 and U+2029, are `E0001` in comments and
   strings too. The message has the escape that a string can write instead, such as `\u{202e}`. What `derive.quote` makes has these characters as escapes.
 - A byte order mark at the start of a file is still `E0001`, and the message says what it is.
-- `instance std.Ord(T) by derive` and `instance std.Equal(T) by derive` accept a field that is a refinement and that the `where` of its constructor names,
-  as in `type T { t(m: M) where 0 < m.self }`. It was `E2022`.
-- `instance std.Equal(V) by derive` is proved for a type without constructors, and for a type with a field `Box(P)` of a refinement `P` if `Box` has an instance.
 - A proc can be given by its name where only its type says what a type parameter is: `ap(run, 4)` for
   `proc ap(ghost A: Own, f: proc(x: A) -> A, a: A) -> A`, and `fun.new(env, call, free)`. It was `E2015`.
 - A signature in a `rec` group reads the field of a parameter also where a later member of the group has that path as its name. It was `E1008`.
 - `auto` proves a condition that stands in the same words among the facts, however many parts it has. With more than about 95 it did not, so `T.check` and
   `derive (json)` of a type with such a condition were `E2035`.
-- The second checker compares for which type `I.f(a, b)`, or a function with `where T: I`, is called in a statement also if no type is written there. Of a type and a
-  refinement of it that both have an instance of the same interface it could have been the other one.
-- A `derive` cannot make a `compile fn` (`E1090`). Until now the `derive` of a package could replace a function of the program that used it by another one that was proved equal,
-  and nothing said so.
+- A `derive` cannot make a `compile fn` (`E1090`): only a file of the program says that one function runs in the place of another.
 - The second checker compares every member of a `rec { .. }` with its text. It did so only for the first one.
 - `u64` and `i128` have the operators of `i64`: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-` and `*`, and `$"{x}"`. A result that does not fit ends the program with status 134. `+%`, `-%` and `*%`
   wrap around, and so do `+`, `-` and `*` in a package with `overflow wrap`.
@@ -132,18 +115,14 @@ declaration is an error now. Check packages of others again with this version.
 
 - `vow.js`: a `VowAbort` says which sum of which line did not fit, in its message and as `reason`, and `app.main()` writes it to the standard error.
 - `vow lint` has the rule `condition-may-wrap`: a sum in the condition of a type that wraps around for some values, so that the condition holds for them.
-- `vow test` says which sum did not fit instead of `out of memory (status 134)`.
 - The released compiler stops with an internal error where a computation of its own does not fit, instead of going on with a wrong number.
 - `vow test` waits for the last answers of a test that ended its process. On a busy machine it named the wrong case, with "out of memory".
-- In an instance the language server knows the members of an interface of another file by their short names, and `where x: Eq(..)` names a condition also when a
-  parameter is called `x`.
+- In the language server `where x: Eq(..)` names a condition also when a parameter is called `x`.
 - In an editor a measure with braces, as in `decreases if n < 0 { 0 } else { n }`, belongs to the signature of its function. It was cut at the first `{`,
   and in a `rec` group no fields were offered for the result of such a function that comes later.
 - The editor shows no errors in the files of the library when the cache of the user is behind a symbolic link.
 - `vow bench` takes up to eight runs, not five, when a comparison is still open at the end of its time. Before, one run that the system had held up was
   enough for "no verdict", also when one program took twelve times as long as the other.
-- The samples of the documents are what the compiler prints today. The `vow bench` example of `docs/TOOLS.md` ended with "the sum does not fit
-  into an `i64`".
 - The hint "`X` is in the standard library; add `import ..`" stood at names that no module has, such as `text.List.free`.
 - `vawk` and `vsed` no longer say that a program in Vow cannot start another one, when they refuse to.
 - `vjq`: `nth(n; f)` gives nothing when `f` ends before that place; it gave the last value. `limit` and `nth` with a number that is no whole one do as jq does. The flags `x` and `s` keep
@@ -186,7 +165,6 @@ declaration is an error now. Check packages of others again with this version.
   need less than a third of the processor time. A few MB of such blocks stay after everything was freed; the rest goes back to the system.
 - A program with threads that gets no more memory from the system uses every free block that its thread can reach before it ends with "out of memory": the blocks that
   the thread, the store and the lists for all threads have for later, and for small blocks also holes of less than 64 KB. What other threads keep for themselves stays there.
-- A line added above a sum that ends the program when it does not fit is no reason to make the machine code again, also with `--emit obj` and `--emit lib` for macOS.
 - The name of a function as a `proc` (`chan.finish(r, vec.drop)`), where calls leave out a parameter of the function: the message says to
   write `proc(v) => vec.drop(v)`, and not that a call lacks arguments. The names in it are free ones.
 - `vow.js` writes what a program prints to the standard output of Node, Bun and Deno byte for byte. Until now it went through a text: bytes that are no UTF-8 became U+FFFD, a byte order
@@ -202,8 +180,6 @@ declaration is an error now. Check packages of others again with this version.
 - The tools in `apps/` have the version of `vow`.
 - `vow lint` and `vow lsp` needed memory with the square of the length of a function, and an editor lost its server.
 - `vow lint --fix` took out an import that another file needed, which imports the fixed one. Where it cannot know who imports a file, it says that a fix changed a name.
-- `vow lint --fix`, and the fixes in an editor, took out values that can end the program: a sum that nobody uses and that does not fit, also in a `fn` that is called. They
-  stay now, and the finding says why.
 - The hint of `E2002` names what does the same for values with one owner, such as `chan.send` for `chan.put`.
 - The value of an option that looks like an option, such as `--filter "--watch"`, is a value; the tool `test` of `vow mcp` refuses a `filter` that begins with `-`.
 - `vow fetch` counted what a package does not have, such as a submodule, for the limit of 20,000 files. After it gave a server up, an `ssh` could stay for as long as that server said nothing.
@@ -265,17 +241,14 @@ declaration is an error now. Check packages of others again with this version.
 - `std/ui`: `layout.px`, shares of the parent, the shapes, distances, blurs and percentages of `paint.box`, `paint.border`,
   `paint.shadow` and `paint.stamp`, and the times of `std/ui/motion.vow` can be any number.
 - `http.serve` and its relatives start at most 1024 threads; with far more they answered nobody or the program ended.
-- `dir.write` and `dir.keep` give the new file the permissions, the group and the access list of the file that it replaces, before anything is in it. A file with the mode 0600 had 0644 or 0664 afterwards.
+- `dir.write` and `dir.keep` give the new file the permissions, the group and the access list of the file that it replaces, before anything is in it.
   What `std/archive.vow` unpacks has the permissions of its entry, as before.
-- Unfinished files of `std/dir.vow` and `std/archive.vow` have a random number in their name, and nothing there makes, writes or moves a file with such a name (`.vow-*.part`, `.vow-*.new`): it is `io.invalid()`. Before, `dir.write` could
-  say `ok` for a file with the content of another program that used such a name.
+- Unfinished files of `std/dir.vow` and `std/archive.vow` have a random number in their name, and nothing there makes, writes or moves a file with such a name (`.vow-*.part`, `.vow-*.new`): it is `io.invalid()`.
 - **`tar`**: a length in the header of a link, a directory, a device or a pipe means nothing, as with GNU tar. Bytes were read over behind some of
   them, and entries could be missing. Archives that programs read in different ways are refused. The pax header of Solaris is read.
 - **`jpeg`**: a progressive picture may not have the same scan twice, so that a short file cannot take any amount of time.
 - `tar` and `html.field` take time in proportion to the length of what they read. A search in one part of a text went on to its end.
 - **`zone`**: a file of a time zone whose last name has no end is `broken`. The name ran into the next one.
-- `query.Args.args`, the constructor of the arguments of a checked query, asks for the proof that each value is of its type. A program could put values there that the
-  query does not ask for.
 - New is `std/dir.vow`: an open directory, and files, directories and names below it. A path below it cannot lead out of it, no link on the way is followed, also not one that
   another process puts there in the meantime (in Node outside of Linux and in `node:wasi` such a process still can, see "Below an open directory" in `docs/IO.md`).
   `dir.place`, `dir.keep_new` and `dir.rename_new` give a name only if it is free. `std/archive.vow` writes with it, and `varc` packs with it, too.
@@ -308,8 +281,7 @@ declaration is an error now. Check packages of others again with this version.
 - SQLite has `reindex`: it fills all indexes again from the rows, or those of a table, one, or those with a collation. An index on a date or on a name in quotes that an older version of Vow wrote needs it once:
   `reindex;`. That also does for a table with `unique('email')`, which then need not be made again.
 - SQLite has `->` and `->>`, which take a value out of a text that is JSON: `doc ->> '$.a.b[1]'`. `query.sqlite` knows them, too. JSON5 is not read, and the functions such as `json_extract` are not there.
-- `query.postgres` knows `= any (?)`, `<> all (?)` and the like with a list as the one parameter, which `query.ints`, `query.reals` and `query.texts` give, and with a select in the brackets. `id in (?, ?)` needed as many
-  question marks as there were values.
+- `query.postgres` knows `= any (?)`, `<> all (?)` and the like with a list as the one parameter, which `query.ints`, `query.reals` and `query.texts` give, and with a select in the brackets.
 - SQLite: a search in an index copies one page and not one for each level. It takes about 5 % less time with pages of 4 KB and 22 % less with 64 KB.
 - SQLite: `returning` gives a row as the statement wrote it, as in the C library. When a foreign key of the row led back to it, the values were those after the cascade. A subquery in `delete .. returning` sees the table
   without the row; it saw it before.
@@ -336,7 +308,6 @@ declaration is an error now. Check packages of others again with this version.
 - `heap.pop` and `heap.replace` take 0.6 of the time for large heaps, and `ordmap` 0.8 for a million keys. A node of an `ordmap` has up to 63 keys, 31 before.
 - `bigint`: products of more than about 220,000 bits, and some from 80,000 bits on, go through an exact transform, and so do division, powers, reading and printing of numbers that long. A million decimal
   digits are read and printed in about 0.35 of the instructions. `std/ntt.vow` has the transform.
-- `i128.div_rem` and `i128.mul_div` take a fifth of the time.
 - `float.parse` and `json.parse` read numbers of 20 and more digits with a twentieth of the instructions, where the first 18 digits do not decide the result.
 - `std/regex.vow` reads a text once, forwards, and notes where a match begins while it reads. All matches of `\w+` in a log of 4.7 MB take
   0.13 of the cycles that they took, and dates 0.7. The longest runs of a class (`\w+`, `[a-z]{3,}`) are found 64 bytes
