@@ -753,8 +753,9 @@ proc vdiff.work(ref patch: Str, how: vdiff.Apply) -> vdiff.Work {
           );
         let path = if there { Str.clone(to) } else { Str.clone(from) };
         let gone = if how.back { born } else { dead };
-        let begins = text.matches_at(patch, "@@ -0,0 ", next)
-          || how.back && text.matches_at(patch, " +0,0 @@", diff.line_end(patch, next) - 9);
+        let hunk = if body { vdiff.after_blanks(patch, next) } else { next };
+        let begins = text.matches_at(patch, "@@ -0,0 ", hunk)
+          || how.back && text.matches_at(patch, " +0,0 @@", diff.line_end(patch, hunk) - 9);
         let fresh = if how.back { dead } else { born };
         Str.drop(from);
         Str.drop(to);
@@ -1098,54 +1099,67 @@ proc vdiff.asides(ref all: vec.Vec(vdiff.Change)) -> vec.Vec(Str) {
 
 proc vdiff.is_made(ref c: vdiff.Change) -> Bool {
   let now = posix.stamp_at(c.path);
-  let same = posix.same_part(c.x.made, now, 0, 36);
+  let same = posix.is_unwritten(c.x.made, now);
   Str.drop(now);
   same
 }
 
+// How a step went: `code` is 0 or the error. `half`: it changed something all the same. `state`: the stamp of a file that was written over, after that.
+type vdiff.Went : Own { went(code: i64, half: Bool, state: Str) }
+
+fn vdiff.stepped(r: io.Done) -> vdiff.Went { vdiff.Went.went(posix.code(r), false, "") }
+
 // Moves the file that the patch removes to `aside`, if it is still the one that was read.
-proc vdiff.move_away(ref c: vdiff.Change, ref aside: Str) -> io.Done {
+proc vdiff.move_away(ref c: vdiff.Change, ref aside: Str) -> vdiff.Went {
   let now = posix.stamp_at(c.path);
   let same = posix.is_unchanged(c.stamp, now);
   Str.drop(now);
   if !same {
-    io.Done.error(posix.changed())
+    vdiff.stepped(io.Done.error(posix.changed()))
   } else {
-    fs.rename(c.path, aside)?;
-    let now = posix.stamp_at(aside);
-    let same = posix.is_unwritten(c.stamp, now);
-    Str.drop(now);
-    if same {
-      io.Done.ok
-    } else {
-      // Somebody put another file there after the look.
-      match vdiff.place_new(aside, c.path) {
-        ok => {},
-        error(_) => vdiff.complain($"what was {c.path} is in {aside} now"),
-      }
-      io.Done.error(posix.changed())
+    match fs.rename(c.path, aside) {
+      error(code) => vdiff.stepped(io.Done.error(code)),
+      ok => {
+        let now = posix.stamp_at(aside);
+        let same = posix.is_unwritten(c.stamp, now);
+        Str.drop(now);
+        if same {
+          vdiff.stepped(io.Done.ok)
+        } else {
+          // Somebody put another file there after the look. If it cannot go back, it stays aside: nobody else has it.
+          let half = match vdiff.place_new(aside, c.path) {
+            ok => false,
+            error(_) => {
+              vdiff.complain($"what was {c.path} is in {aside} now");
+              true
+            },
+          };
+          vdiff.Went.went(posix.changed(), half, "")
+        }
+      },
     }
   }
 }
 
-proc vdiff.step(ref c: vdiff.Change, ref aside: Str) -> io.Done {
+proc vdiff.step(ref c: vdiff.Change, ref aside: Str) -> vdiff.Went {
   if !c.new {
-    if c.old { vdiff.move_away(c, aside) } else { io.Done.ok }
+    if c.old { vdiff.move_away(c, aside) } else { vdiff.stepped(io.Done.ok) }
   } else if c.old {
-    posix.replace(c.x)
+    let placed(code, begun, state) = posix.place(c.x);
+    vdiff.Went.went(code, begun, state)
   } else {
-    vdiff.place_new(c.x.temp, c.path)
+    vdiff.stepped(vdiff.place_new(c.x.temp, c.path))
   }
 }
 
-// Writes the copy over a file that was written over.
-proc vdiff.write_back(ref c: vdiff.Change, ref aside: Str) -> io.Done {
+// Writes the copy over a file that was written over, if nobody wrote to it since: `state` is its stamp after that.
+proc vdiff.write_back(ref c: vdiff.Change, ref aside: Str, ref state: Str) -> io.Done {
   let from = fs.open(aside)?;
   let r = match fs.open_with(c.path, 2049, 0) {
     error(code) => io.Done.error(code),
     ok(h) => {
       let now = posix.stamp(h);
-      let r = if posix.same_part(c.stamp, now, 0, 16) {
+      let r = if posix.is_unwritten(state, now) {
         posix.write_over(from, h)
       } else {
         io.Done.error(posix.changed())
@@ -1161,11 +1175,11 @@ proc vdiff.write_back(ref c: vdiff.Change, ref aside: Str) -> io.Done {
 }
 
 // Takes back what `vdiff.step` did.
-proc vdiff.back(ref c: vdiff.Change, ref aside: Str) -> io.Done {
+proc vdiff.back(ref c: vdiff.Change, ref aside: Str, ref state: Str) -> io.Done {
   if !c.new {
     if c.old { vdiff.place_new(aside, c.path) } else { io.Done.ok }
   } else if c.x.over {
-    vdiff.write_back(c, aside)
+    vdiff.write_back(c, aside, state)
   } else if !vdiff.is_made(c) {
     io.Done.error(posix.changed())
   } else if c.old {
@@ -1178,33 +1192,39 @@ proc vdiff.back(ref c: vdiff.Change, ref aside: Str) -> io.Done {
 // Of `2 * n` steps for `n` files the first half takes files away, and the second does the rest. Whether `c` has its step in this half.
 fn vdiff.is_turn(ref c: vdiff.Change, second: Bool) -> Bool { if second { c.new } else { !c.new } }
 
-// Does all steps, or up to the first error, which is said: how many of them have to be taken back then, or -1.
-proc vdiff.steps(ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str)) -> i64 {
+// How far it came: `count` steps are done, or -1 for all. `half`: the one after them, too, in a part. `states`: the `state` of each.
+type vdiff.Steps : Own { steps(count: i64, half: Bool, states: vec.Vec(Str)) }
+
+// Does all steps, or up to the first error, which is said.
+proc vdiff.steps(ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str)) -> vdiff.Steps {
   let n = vec.len(all);
-  loop (q: i64 = 0) -> i64 {
+  loop (q: i64 = 0, states: vec.Vec(Str) = vec.new()) -> vdiff.Steps {
     let k = if q < n { q } else { q - n };
     if k in 0..n && k < vec.len(asides) && q < 2 * n {
       let done = if vdiff.is_turn(all[k], n <= q) {
         vdiff.step(all[k], asides[k])
       } else {
-        io.Done.ok
+        vdiff.stepped(io.Done.ok)
       };
-      match done {
-        ok => continue(q + 1),
-        error(code) => {
-          vdiff.say_why(all[k].path, code);
-          // What was written over may be cut off.
-          break(if all[k].x.over && code != posix.changed() { q + 1 } else { q })
-        },
+      let went(code, half, state) = done;
+      let states = vec.push(states, state);
+      if code == 0 {
+        continue(q + 1, states)
+      } else {
+        vdiff.say_why(all[k].path, code);
+        break(vdiff.Steps.steps(q, half, states))
       }
     } else {
-      break(-1)
+      break(vdiff.Steps.steps(-1, false, states))
     }
   }
 }
 
-// Takes `count` steps back, the last one first, and what the others wanted to use. Whether every file is what it was.
-proc vdiff.take_back(ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str), count: i64) -> Bool {
+// Takes the steps back, the last one first, and what the others wanted to use. Whether every file is what it was.
+proc vdiff.take_back(
+  ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str), ref done: vdiff.Steps
+) -> Bool {
+  let count = done.count;
   let n = vec.len(all);
   loop (q: i64 = 2 * n - 1, whole: Bool = true) -> Bool {
     let k = if q < n { q } else { q - n };
@@ -1215,22 +1235,26 @@ proc vdiff.take_back(ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str), c
         continue(q - 1, whole)
       } else {
         let aside = if k in 0..vec.len(asides) { Str.clone(asides[k]) } else { "" };
-        let r = if q < count {
-          vdiff.back(all[k], aside)
+        let half = q == count && done.half;
+        // What `vdiff.move_away` could not put back.
+        let lost = half && !all[k].new;
+        let r = if q < count || half && !lost {
+          let state = if q in 0..vec.len(done.states) { Str.clone(done.states[q]) } else { "" };
+          let r = vdiff.back(all[k], aside, state);
+          Str.drop(state);
+          r
         } else {
-          if 0 < Str.len(aside) {
+          if 0 < Str.len(aside) && !lost {
             fs.remove(aside);
           }
           io.Done.ok
         };
+        // It is there if the step was not done, and after one that was done half.
+        if 0 < Str.len(all[k].x.temp) && (count <= q || all[k].x.over) {
+          fs.remove(all[k].x.temp);
+        }
         let good = match r {
-          ok => {
-            // It is there if the step was not done, and after one that was done half.
-            if 0 < Str.len(all[k].x.temp) && (count <= q || all[k].x.over) {
-              fs.remove(all[k].x.temp);
-            }
-            true
-          },
+          ok => !lost,
           error(code) => {
             let why = posix.error(code);
             let from = if aside == "" { "" } else { $"; what it was is in {aside}" };
@@ -1249,17 +1273,18 @@ proc vdiff.take_back(ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str), c
   }
 }
 
-// Removes what is aside. Whether all of it is gone.
-proc vdiff.clear(ref asides: vec.Vec(Str)) -> Bool {
-  for name in asides with all: Bool = true {
-    if Str.len(name) == 0 {
-      all
-    } else {
-      match fs.remove(name) {
-        ok => all,
+// Removes what is aside when the patch is applied. One that cannot be removed is said, and changes nothing about that.
+proc vdiff.clear(ref asides: vec.Vec(Str), ref all: vec.Vec(vdiff.Change)) {
+  for k in 0..vec.len(asides) {
+    if 0 < Str.len(asides[k]) && k < vec.len(all) {
+      match fs.remove(asides[k]) {
+        ok => {},
         error(code) => {
-          vdiff.say_why(name, code);
-          false
+          let why = posix.error(code);
+          vdiff.complain(
+            $"the patch is applied, but {asides[k]} could not be removed: {why}; it is what {all[k].path} was",
+          );
+          Str.drop(why);
         },
       }
     }
@@ -1272,17 +1297,24 @@ proc vdiff.commit(w: vdiff.Work) -> i64 {
   let w = if code == 0 { vdiff.prepare(w) } else { vdiff.with_failed(w, 1) };
   let asides = if w.failed == 0 { vdiff.asides(w.all) } else { vec.new() };
   let ready = w.failed == 0 && vec.len(asides) == vec.len(w.all);
-  let count = if ready { vdiff.steps(w.all, asides) } else { 0 };
-  let status = if count < 0 {
-    if vdiff.clear(asides) { 0 } else { 2 }
+  let done = if ready {
+    vdiff.steps(w.all, asides)
   } else {
-    let whole = vdiff.take_back(w.all, asides, count);
+    vdiff.Steps.steps(0, false, vec.new())
+  };
+  let status = if done.count < 0 {
+    vdiff.clear(asides, w.all);
+    0
+  } else {
+    let whole = vdiff.take_back(w.all, asides, done);
     vdiff.remove_dirs(dirs);
     if whole {
       vdiff.complain("no file was changed");
     }
     2
   };
+  let steps(_, _, states) = done;
+  vec.free_all(states, Str.drop);
   vec.free_all(asides, Str.drop);
   vec.free_all(dirs, Str.drop);
   vdiff.free_work(w);

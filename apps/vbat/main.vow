@@ -365,7 +365,8 @@ proc vbat.push_row(out: Str, ref h: vbat.How, ref r: vbat.Row, n: i64, light: Bo
 proc vbat.is_too_long(ref s: Str) -> Bool {
   loop (i: i64 = 0, left: i64 = 300000) -> Bool {
     match text.find_byte(s, '\n', i) {
-      none => break(false),
+      // The last line can be without an end.
+      none => break(left == 0 && i < Str.len(s)),
       some(k) => if left == 0 { break(true) } else { continue(k + 1, left - 1) },
     }
   }

@@ -311,13 +311,18 @@ fn vbat_makes_no_large_text_of_a_small_pack() {
         assert!(marked || out.starts_with("  "), "{what}: {}", &out[..out.len().min(20)]);
         marked
     };
-    let cases: [(&str, Vec<u8>, usize, bool); 6] = [
+    let cases: [(&str, Vec<u8>, usize, bool); 10] = [
         ("a small text", line.repeat(10), 0, true),
         ("a long chain for a text of 1 MB", line.repeat(12_500), 250, true),
         ("a text of 60 MB", vec![b'\n'; 60_000_000], 0, false),
         ("changes of a text of 60 MB", vec![b'\n'; 60_000_000], 40, false),
         ("4,000 changes of a text of 8 MB", line.repeat(100_000), 4000, false),
+        // 8,000,000 bytes, and as many and 16 more for each change: 536,001,056 bytes, and with one more 544,001,072. 512 MiB are 536,870,912.
+        ("66 changes of a text of 8 MB", line.repeat(100_000), 66, true),
+        ("67 changes of a text of 8 MB", line.repeat(100_000), 67, false),
+        ("300,000 lines", vec![b'\n'; 300_000], 0, true),
         ("300,001 lines", vec![b'\n'; 300_001], 0, false),
+        ("300,000 lines and one without an end", [vec![b'\n'; 300_000], b"x".to_vec()].concat(), 0, false),
     ];
     std::fs::write(files.join("f"), "a\n").expect("a file");
     for (what, text, steps, want) in cases {
@@ -328,6 +333,8 @@ fn vbat_makes_no_large_text_of_a_small_pack() {
     pack(b"a\n", 0);
     std::fs::write(files.join("f"), "\n".repeat(300_001)).expect("a file");
     assert!(!has_marks("a file of 300,001 lines"));
+    std::fs::write(files.join("f"), "\n".repeat(300_000) + "x").expect("a file");
+    assert!(!has_marks("a file of 300,000 lines and one without an end"));
 }
 
 #[test]

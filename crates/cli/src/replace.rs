@@ -41,7 +41,21 @@ impl Drop for Temp {
 /// Puts `bytes` in the place of what is in the file `path`, which is there and is no link. `before`: what was read from it; if something else is in
 /// it now, somebody changed it, and nothing is done.
 pub fn rewrite(path: &Path, before: &[u8], bytes: &[u8]) -> Result<()> {
-    Ready::new(path, before, bytes)?.place()
+    Ready::new(path, before, bytes)?.place().map_err(|e| e.error)
+}
+
+/// Why a new content did not get to its place.
+#[derive(Debug)]
+pub struct Unplaced {
+    pub error: Error,
+    /// The old file was being written over, and is incomplete now. The error says so, and where the whole new content is.
+    pub begun: bool,
+}
+
+impl From<Error> for Unplaced {
+    fn from(error: Error) -> Unplaced {
+        Unplaced { error, begun: false }
+    }
 }
 
 /// Makes the file `path`, which is not there, with these bytes and the permissions 0644. It takes its name when it is complete.
@@ -51,9 +65,23 @@ pub fn create(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let mut temp = Temp { path: name_in(dir_of(path))?, dir: None, stays: false };
     fill(&temp.path, bytes, 0o644)?;
-    std::fs::rename(&temp.path, path)?;
-    temp.stays = true;
-    Ok(())
+    // A second name does not take the place of a file that came to be there in the meantime, as a rename would.
+    match std::fs::hard_link(&temp.path, path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(changed()),
+        Err(e) if has_no_links(&e) => {
+            std::fs::rename(&temp.path, path)?;
+            temp.stays = true;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether this error of `hard_link` says that the file system has none. Linux says 1 or 95 then, macOS 45 or 102, Windows 1 or 50.
+fn has_no_links(e: &Error) -> bool {
+    use std::io::ErrorKind::{PermissionDenied, Unsupported};
+    matches!(e.kind(), PermissionDenied | Unsupported) || matches!(e.raw_os_error(), Some(1 | 45 | 50 | 95 | 102))
 }
 
 /// Makes the file `path` with these bytes and permissions. Nothing has this name.
@@ -93,7 +121,7 @@ impl Ready {
         Ok(Ready { path: path.into(), temp })
     }
 
-    pub fn place(mut self) -> Result<()> {
+    pub fn place(mut self) -> std::result::Result<(), Unplaced> {
         std::fs::rename(&self.temp.path, &self.path)?;
         self.temp.stays = true;
         Ok(())
@@ -137,12 +165,12 @@ impl Ready {
     }
 
     /// Puts it in its place, unless the file there is another one now or was changed.
-    pub fn place(mut self) -> Result<()> {
+    pub fn place(mut self) -> std::result::Result<(), Unplaced> {
         use std::io::Write;
         let same = |now: std::fs::Metadata| self.old.is_still(&rights::Stamp::of(&now));
         let Some(bytes) = &self.over else {
             if !self.path.symlink_metadata().is_ok_and(same) {
-                return Err(changed());
+                return Err(changed().into());
             }
             std::fs::rename(&self.temp.path, &self.path)?;
             self.temp.stays = true;
@@ -150,7 +178,7 @@ impl Ready {
         };
         let mut file = rights::open(&self.path, true)?;
         if !same(file.metadata()?) {
-            return Err(changed());
+            return Err(changed().into());
         }
         let r = crate::files::without_signal(|| {
             file.set_len(0)?;
@@ -160,7 +188,8 @@ impl Ready {
         });
         r.map_err(|e| {
             self.temp.stays = true;
-            Error::other(format!("{e}; the whole new content is in {}", self.temp.path.display()))
+            let whole = self.temp.path.display();
+            Unplaced { error: Error::other(format!("{e}; it is incomplete now, and the whole new content is in {whole}")), begun: true }
         })
     }
 }

@@ -264,12 +264,12 @@ fn a_file_that_is_replaced_keeps_its_permissions() {
 #[cfg(unix)]
 #[test]
 fn a_file_of_an_archive_has_the_permissions_of_its_entry() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let dir = Dir::new("dir-unpacked");
     let mode = |name: &str| dir.path(name).metadata().expect("metadata").permissions().mode() & 0o7777;
     std::fs::create_dir(dir.path("top")).expect("a directory");
-    std::fs::write(dir.path("usual"), "").expect("a file");
-    let mask = 0o666 & !mode("usual");
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o777).open(dir.path("usual")).expect("a file");
+    let mask = 0o777 & !mode("usual");
     for target in TARGETS {
         for old in [0o600, 0o644, 0o666, 0o755] {
             for entry in [0o600, 0o640, 0o644, 0o755] {
@@ -358,6 +358,36 @@ fn a_file_of_a_group_that_cannot_be_kept() {
         check(Target::Native, &dir, "top", &[("write|x|new", "ok")]);
         assert_eq!(x.metadata().expect("metadata").mode() & 0o7777, new, "{old:o}");
     }
+}
+
+/// On Windows only the list keeps others from a file, and the one that the directory gives can let everybody read it. A file whose list cannot be read is not replaced.
+#[cfg(windows)]
+#[test]
+fn a_file_whose_list_cannot_be_read_stays() {
+    let dir = Dir::new("dir-unread");
+    std::fs::create_dir(dir.path("top")).expect("a directory");
+    let x = dir.path("top/x");
+    let (x_name, top_name) = (x.to_str().expect("text").to_owned(), dir.path("top").to_str().expect("text").to_owned());
+    let icacls = |args: &[&str]| {
+        let out = std::process::Command::new("icacls").args(args).output().expect("start");
+        assert!(out.status.success(), "{args:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let user = std::env::var("USERNAME").expect("a user");
+    icacls(&[&top_name, "/grant", "*S-1-1-0:(OI)(CI)R"]);
+    std::fs::write(&x, "old").expect("a file");
+    icacls(&[&x_name, "/inheritance:r", "/grant:r", &format!("{user}:(W,D)")]);
+    let before = icacls(&[&x_name]);
+    for target in [Target::Native, Target::Plain] {
+        let got = said(target, &dir, "top", &["write|x|new", "list|."]);
+        assert!(got[0] != "ok" && got[1] == "x,", "{target:?}: {got:?}");
+        assert_eq!(icacls(&[&x_name]), before, "{target:?}");
+    }
+    icacls(&[&x_name, "/grant", &format!("{user}:F")]);
+    assert_eq!(std::fs::read(&x).expect("a file"), b"old");
+    // One that can be read is replaced, and nobody else gets anything from the directory.
+    check(Target::Native, &dir, "top", &[("write|x|new", "ok"), ("read|x", "new")]);
+    assert!(!icacls(&[&x_name]).contains("(I)"));
 }
 
 /// No link is followed below the directory, wherever it stands and whatever it leads to; what only names it is about the link itself.

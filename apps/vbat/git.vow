@@ -484,6 +484,10 @@ rec {
         } else if kind == 3 {
           Str.drop(base);
           vbat.Object.object(3, s, size)
+        } else if vbat.most_made() < before + size + vbat.size_at(s, vbat.after_offset(s, 0)) {
+          Str.drop(base);
+          Str.drop(s);
+          vbat.no_object()
         } else {
           let made = vbat.patched(base, s);
           let good = Str.len(made) == vbat.size_at(s, vbat.after_offset(s, 0));

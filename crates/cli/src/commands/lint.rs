@@ -164,8 +164,12 @@ fn write<'f>(files: impl Iterator<Item = &'f File>) -> Result<(), Failure> {
     let mut done: Vec<&str> = Vec::new();
     for (file, new) in ready {
         new.place().map_err(|e| {
-            let done = if done.is_empty() { "nothing was changed".into() } else { format!("changed were {}", done.join(", ")) };
-            Failure::Io(format!("cannot write {}: {e}; {done}", file.shown))
+            let done = match done.join(", ") {
+                names if !names.is_empty() => format!("; changed were {names}"),
+                _ if e.begun => String::new(),
+                _ => "; nothing was changed".into(),
+            };
+            Failure::Io(format!("cannot write {}: {}{done}", file.shown, e.error))
         })?;
         done.push(&file.shown);
     }

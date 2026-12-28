@@ -192,6 +192,26 @@ fn vdiff_drops_no_part_of_a_patch() {
     }
 }
 
+/// Blank lines can stand before the first hunk of a file that is not there yet, too, and of one that a patch taken back makes again.
+#[test]
+#[cfg(unix)]
+fn vdiff_makes_a_file_after_blank_lines() {
+    let (top, files) = place("vdiff_blank");
+    let exe = top.path("vdiff");
+    build("vdiff", &exe, &[]);
+    for (n, blank) in ["", "\n", "\n \n\n"].into_iter().enumerate() {
+        let dir = files.join(n.to_string());
+        std::fs::create_dir(&dir).expect("a directory");
+        for (args, hunk) in [(&["--apply"][..], "@@ -0,0 +1 @@\n+x\n"), (&["--apply", "--reverse"], "@@ -1 +0,0 @@\n-x\n")] {
+            let patch = format!("--- f\n+++ f\n{blank}{hunk}");
+            let (_, err, status) = say(&mut Command::new(&exe), args, patch.as_bytes(), &dir);
+            assert_eq!((status, err.as_str()), (Some(0), ""), "{args:?}: {patch}");
+            assert_eq!(std::fs::read_to_string(dir.join("f")).expect("a file"), "x\n", "{args:?}: {patch}");
+            std::fs::remove_file(dir.join("f")).expect("remove");
+        }
+    }
+}
+
 /// A patch of git that was cut off changes nothing, wherever that was, and one that is whole without a hunk is applied.
 #[test]
 #[cfg(unix)]

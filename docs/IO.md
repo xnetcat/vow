@@ -178,7 +178,10 @@ proc main() -> i64 {
 
 A file that `dir.write` or `dir.keep` replaces gives the new one its permissions (0777), its group and its access list, before anything is written to it and again at the end. If the new one cannot
 have the group or the list, its own group may do nothing with it, and the others no more than the old group could. Setuid and setgid do not stay. On macOS the new file has the list that its directory
-gives to new files for a moment, while it is empty. In WebAssembly no access list is seen, and in WASI there are no permissions: a new file has those that the host gives it.
+gives to new files for a moment, while it is empty. On Windows, where only the list keeps others from a file, it is an error if the list of the old file cannot be read, and the old file stays. In WebAssembly no access list is seen, and in WASI there are no permissions: a new file has those that the host gives it.
+
+The rights are those that the old file has right before the new one takes its name. Programs that write the same file have to take turns with a lock (`fs.lock` on a file of its own): else one can replace what another has just written, or
+changed the rights of.
 
 What comes out of an archive has the permissions of its entry less the mask of the user, whatever was there before: `archive.create`, `archive.draft` and `archive.keep` take nothing over from a file that they replace.
 

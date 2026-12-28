@@ -455,6 +455,22 @@ fn posix.with_run(mode: i64, run: i64) -> i64 {
   }
 }
 
+// The stamp `s` of a file that was open to be written, now that it is closed and at `path`. Windows may write down the times of a file only then.
+proc posix.settled(s: Str, ref path: Str) -> Str {
+  if !fs.has_disks() {
+    s
+  } else {
+    let now = posix.stamp_at(path);
+    if posix.same_part(s, now, 0, 36) {
+      Str.drop(s);
+      now
+    } else {
+      Str.drop(now);
+      s
+    }
+  }
+}
+
 type posix.Finished : Own { finished(x: posix.New, code: i64) }
 
 // Closes a new file of `posix.fresh`, which is complete, and the old one. `run`: 1 if everybody who can read it can also run it then, 0 if nobody can, -1
@@ -495,6 +511,7 @@ proc posix.done_with(
   let second = if first == 0 && (sync || over) { posix.code(fs.sync(h)) } else { first };
   let made = posix.stamp(h);
   let last = posix.code(io.close(h));
+  let made = posix.settled(made, temp);
   posix.Finished.finished(
     posix.New.new(temp, to, over, read, link, made), if second == 0 { last } else { second }
   )
@@ -567,11 +584,13 @@ proc posix.write_over(ref from: io.Handle, ref to: io.Handle) -> io.Done {
   }
 }
 
-// Puts a new file, which is complete and closed, in its place. A rename does it in one step; with `over` the old file is written over, and `temp` goes
-// away only when that is done and on the disk. The error is `posix.changed()` if at the name is not the file that was read any more, or if somebody
-// changed that. Then nothing was done. Where no file was before, none is replaced, on a file system that can do that. Otherwise who puts a file there between
-// the last look and the rename loses its name to the new file, and nothing else: a rename follows no link. After an error `temp` is still there.
-proc posix.replace(ref x: posix.New) -> io.Done {
+// How that went: `code` is 0 or the error. `begun`: the old file was written over, or a part of it, and `state` is its stamp after that.
+type posix.Placed : Own { placed(code: i64, begun: Bool, state: Str) }
+
+fn posix.not_begun(r: io.Done) -> posix.Placed { posix.Placed.placed(posix.code(r), false, "") }
+
+// `posix.replace`, for who wants to take it back.
+proc posix.place(ref x: posix.New) -> posix.Placed {
   if !x.over {
     let now = posix.stamp_at(x.to);
     let same = if Str.len(x.link) != 0 {
@@ -582,7 +601,7 @@ proc posix.replace(ref x: posix.New) -> io.Done {
       Str.len(now) == 0
     };
     Str.drop(now);
-    if !same {
+    let r = if !same {
       io.Done.error(posix.changed())
     } else if Str.len(x.link) == 0 && Str.len(x.read) == 0 {
       match dir.rename_new(x.temp, x.to) {
@@ -597,29 +616,39 @@ proc posix.replace(ref x: posix.New) -> io.Done {
       }
     } else {
       fs.rename(x.temp, x.to)
-    }
+    };
+    posix.not_begun(r)
   } else {
     match posix.open_new(x) {
-      error(code) => io.Done.error(code),
+      error(code) => posix.not_begun(io.Done.error(code)),
       ok(from) => {
         let r = match posix.open_again(x.to, 1, x.read) {
-          error(code) => io.Done.error(code),
+          error(code) => posix.not_begun(io.Done.error(code)),
           ok(h) => {
-            let r = posix.write_over(from, h);
-            match io.close(h) {
-              ok => r,
-              error(code) => io.Done.error(code),
-            }
+            let first = posix.code(posix.write_over(from, h));
+            let state = posix.stamp(h);
+            let last = posix.code(io.close(h));
+            let state = posix.settled(state, x.to);
+            posix.Placed.placed(if last == 0 { first } else { last }, true, state)
           },
         };
         io.close(from);
-        match r {
-          ok => fs.remove(x.temp),
-          error(code) => io.Done.error(code),
-        }
+        let placed(code, begun, state) = r;
+        let code = if code == 0 { posix.code(fs.remove(x.temp)) } else { code };
+        posix.Placed.placed(code, begun, state)
       },
     }
   }
+}
+
+// Puts a new file, which is complete and closed, in its place. A rename does it in one step; with `over` the old file is written over, and `temp` goes
+// away only when that is done and on the disk. The error is `posix.changed()` if at the name is not the file that was read any more, or if somebody
+// changed that. Then nothing was done. Where no file was before, none is replaced, on a file system that can do that. Otherwise who puts a file there between
+// the last look and the rename loses its name to the new file, and nothing else: a rename follows no link. After an error `temp` is still there.
+proc posix.replace(ref x: posix.New) -> io.Done {
+  let placed(code, _, state) = posix.place(x);
+  Str.drop(state);
+  if code == 0 { io.Done.ok } else { io.Done.error(code) }
 }
 
 // After an error: the new file goes away, unless the old one may be cut off. `code`: the error of `posix.replace`, or `posix.changed()` if it did not come to

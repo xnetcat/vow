@@ -34,62 +34,66 @@ pub fn name(dir: &Path) -> Option<String> {
     manifest::parse_manifest(0, &text).ok().map(|m| m.name)
 }
 
-fn read_manifest(dir: &Path) -> Result<String, Failure> {
-    disk::read_of_package(dir, MANIFEST).map_err(|e| Failure::Io(format!("cannot read {}: {e}", dir.join(MANIFEST).display())))
+fn read_manifest(dir: &Path) -> Result<Found, Failure> {
+    disk::find_of_package(dir, MANIFEST).map_err(|e| Failure::Io(format!("cannot read {}: {e}", dir.join(MANIFEST).display())))
 }
 
 fn write(path: &Path, text: &str) -> Result<(), Failure> {
     write_file(path, text.as_bytes(), 0o644).map_err(|e| Failure::Io(format!("cannot write {}: {e}", path.display())))
 }
 
+/// What was read from a file of a package, and the path without links at which it was found.
+type Found = (PathBuf, String);
+
 /// Gives the file `name` of the package at `dir` the text `new`. `old`: what was read from it, or `None` if it was not there.
-fn change(dir: &Path, name: &str, old: Option<&str>, new: &str) -> Result<(), Failure> {
-    let path = dir.join(name);
-    let failed = |e| Failure::Io(format!("cannot write {}: {e}", path.display()));
-    let Some(old) = old else { return crate::replace::create(&path, new.as_bytes()).map_err(failed) };
-    // A link stays one: `read_of_package` has looked where it leads.
-    disk::canonicalize(&path).and_then(|file| crate::replace::rewrite(&file, old.as_bytes(), new.as_bytes())).map_err(failed)
+fn change(dir: &Path, name: &str, old: Option<&Found>, new: &str) -> Result<(), Failure> {
+    // A link stays one. Where it leads was looked at when the file was read, and it can lead out of the package by now.
+    let written = match old {
+        None => crate::replace::create(&dir.join(name), new.as_bytes()),
+        Some((file, old)) => crate::replace::rewrite(file, old.as_bytes(), new.as_bytes()),
+    };
+    written.map_err(|e| Failure::Io(format!("cannot write {}: {e}", dir.join(name).display())))
 }
 
 /// The lock of the package at `dir`, if there is one. A lock that is damaged or cannot be read
 /// is an error: writing a new one over it would forget which contents were pinned.
-fn current_lock(dir: &Path, sources: &mut Sources) -> Result<Option<Lock>, Failure> {
+fn current_lock(dir: &Path, sources: &mut Sources) -> Result<Option<(Lock, Found)>, Failure> {
     let path = dir.join(LOCK);
     // Only one that is not there is none: one that cannot be looked at would be overwritten.
-    let text = match disk::read_of_package(dir, LOCK) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    let found = match disk::find_of_package(dir, LOCK) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+                return Err(Failure::Io(format!("cannot read {}: it is a link to a file that is not there", path.display())));
+            }
+            return Ok(None);
+        }
         read => read.map_err(|e| Failure::Io(format!("cannot read {}: {e}", path.display())))?,
     };
-    let file = sources.add(&path, text.clone());
-    manifest::parse_lock(file, &text).map(Some).map_err(|ds| rejected(ds, sources))
+    let file = sources.add(&path, found.1.clone());
+    let lock = manifest::parse_lock(file, &found.1).map_err(|ds| rejected(ds, sources))?;
+    Ok(Some((lock, found)))
 }
 
 /// Parses `text` as the manifest of `dir`, resolves it, fetching what is missing, and
 /// returns the graph. Nothing is written.
-fn resolve_fetching(dir: &Path, text: &str) -> Result<(Manifest, Graph, Option<Lock>), Failure> {
+fn resolve_fetching(dir: &Path, text: &str) -> Result<(Manifest, Graph, Option<(Lock, Found)>), Failure> {
     let mut sources = Sources::new(0);
     let file = sources.add(&dir.join(MANIFEST), text.to_string());
     let root = manifest::parse_manifest(file, text).map_err(|ds| rejected(ds, &sources))?;
     let lock = current_lock(dir, &mut sources)?;
-    let graph = resolve(dir, &root, lock.as_ref(), Mode::Fetch, &mut sources).map_err(|ds| rejected(ds, &sources))?;
+    let graph = resolve(dir, &root, lock.as_ref().map(|l| &l.0), Mode::Fetch, &mut sources).map_err(|ds| rejected(ds, &sources))?;
     Ok((root, graph, lock))
 }
 
-/// Writes the lock of `graph` when it differs from `old`.
-fn write_lock(dir: &Path, graph: &Graph, old: Option<&Lock>) -> Result<(), Failure> {
+/// Writes the lock of `graph` when it differs from `old`, which was read before the graph was made.
+fn write_lock(dir: &Path, graph: &Graph, old: Option<&(Lock, Found)>) -> Result<(), Failure> {
     let lock = graph.lock();
     let count = lock.packages.len();
-    if old == Some(&lock) {
+    if old.is_some_and(|(old, _)| *old == lock) {
         say!("{LOCK} is up to date ({count} package(s))");
         return Ok(());
     }
-    let text = match old {
-        None => None,
-        Some(_) => {
-            Some(disk::read_of_package(dir, LOCK).map_err(|e| Failure::Io(format!("cannot read {}: {e}", dir.join(LOCK).display())))?)
-        }
-    };
-    change(dir, LOCK, text.as_deref(), &lock.to_text())?;
+    change(dir, LOCK, old.map(|(_, found)| found), &lock.to_text())?;
     say!("wrote {} ({count} package(s))", dir.join(LOCK).display());
     Ok(())
 }
@@ -99,7 +103,7 @@ pub fn fetch(args: &[String]) -> Result<u8, Failure> {
         return Err(Failure::Usage(format!("unexpected argument `{a}`")));
     }
     let dir = current_package()?;
-    let text = read_manifest(&dir)?;
+    let (_, text) = read_manifest(&dir)?;
     let (_, graph, old) = resolve_fetching(&dir, &text)?;
     write_lock(&dir, &graph, old.as_ref())?;
     Ok(0)
@@ -156,11 +160,12 @@ pub fn add(args: &[String]) -> Result<u8, Failure> {
         _ => return Err(usage("give either --path DIR, or --git URL and --rev COMMIT")),
     };
     let manifest_path = dir.join(MANIFEST);
-    let text = read_manifest(&dir)?;
-    let new = manifest::set_dep(&text, &name, &source);
+    let found = read_manifest(&dir)?;
+    let text = &found.1;
+    let new = manifest::set_dep(text, &name, &source);
     let (_, graph, old) = resolve_fetching(&dir, &new)?;
-    if new != text {
-        change(&dir, MANIFEST, Some(&text), &new)?;
+    if new != *text {
+        change(&dir, MANIFEST, Some(&found), &new)?;
         say!("added `{name}` to {}", manifest_path.display());
     }
     write_lock(&dir, &graph, old.as_ref())?;

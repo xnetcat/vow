@@ -305,7 +305,15 @@ mod linux {
             }
         };
         let over = AtomicBool::new(false);
+        /// The other thread ends also when this one fails, or nobody would hear of it.
+        struct Ends<'a>(&'a AtomicBool);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
         std::thread::scope(|scope| {
+            let ends = Ends(&over);
             let watch = scope.spawn(|| {
                 while !over.load(Ordering::SeqCst) {
                     names(&top.0).iter().filter(|n| *n != "a").for_each(|n| look(n));
@@ -320,7 +328,7 @@ mod linux {
                 new.place().expect("place");
                 now = next;
             }
-            over.store(true, Ordering::SeqCst);
+            drop(ends);
             watch.join().expect("nobody else could read it");
         });
         assert_eq!((rights(&f), names(&top.0)), (want, vec!["a".into()]));
@@ -377,7 +385,7 @@ fn a_new_lock() {
     #[cfg(target_os = "linux")]
     {
         let made = made();
-        let made: Vec<&String> = made.iter().filter(|n| *n != ".vow-cache").collect();
+        let made: Vec<&String> = made.iter().filter(|n| ![".vow-cache", "vow.lock"].contains(&n.as_str())).collect();
         assert_eq!(made.len(), 2, "{made:?}");
         assert!(made.iter().all(|n| n.starts_with(".vow-") && n.ends_with(".tmp")), "{made:?}");
     }
@@ -387,4 +395,85 @@ fn a_new_lock() {
     assert!(create(&dir.join("vow.lock"), b"other").is_err());
     assert!(read(&dir.join("vow.lock")).contains("other"));
     assert_eq!(names(&dir), ["a.vow", "vow.lock", "vow.pkg"]);
+}
+
+/// A file that comes to be there while a new one is written stays.
+#[test]
+fn a_file_that_appears_is_not_replaced() {
+    let top = TempDir::new("fmt-appears");
+    let f = top.path("new");
+    let bytes = vec![b'x'; 8_000_000];
+    std::thread::scope(|scope| {
+        let theirs = scope.spawn(|| {
+            for _ in 0..20_000 {
+                if !names(&top.0).is_empty() {
+                    return std::fs::OpenOptions::new().write(true).create_new(true).open(&f).is_ok();
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            false
+        });
+        let ours = create(&f, &bytes);
+        let theirs = theirs.join().expect("a thread");
+        assert!(theirs && ours.is_err(), "theirs: {theirs}, ours: {ours:?}");
+    });
+    assert_eq!((std::fs::read(&f).expect("a file"), names(&top.0)), (Vec::new(), vec!["new".to_string()]));
+}
+
+/// A file of somebody else, which can only be written over, is cut off when that fails half way: `vow lint --fix` says so, and where the whole new text is.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_is_written_half() {
+    extern "C" {
+        fn prlimit(pid: i32, resource: i32, new: *const [u64; 2], old: *mut [u64; 2]) -> i32;
+    }
+    const FILE_SIZE: i32 = 1;
+    let sudo = |args: &[&str]| Command::new("sudo").arg("-n").args(args).output().is_ok_and(|o| o.status.success());
+    let top = TempDir::new("fmt-half");
+    if top.0.metadata().expect("metadata").uid() == 0 || !sudo(&["true"]) {
+        println!("NOT RUN: a_file_that_is_written_half needs a user who is not root, and sudo without a password");
+        return;
+    }
+    let dir = start(&top);
+    // The limit comes when the new text of `a.vow` is complete, and before that of the others is. They are shorter than it, and `a.vow` is longer.
+    let long = format!("{}{BEFORE}", "// a line\n".repeat(200));
+    let (f, others) = (dir.join("a.vow"), ["b.vow", "c.vow", "d.vow", "e.vow", "f.vow", "g.vow", "h.vow", "i.vow"]);
+    let mut half = false;
+    for _ in 0..50 {
+        for name in names(&dir).iter().filter(|n| n.ends_with(".tmp") || n.ends_with(".vow")) {
+            std::fs::remove_file(dir.join(name)).expect("to remove it");
+        }
+        std::fs::write(&f, &long).expect("a file");
+        others.iter().for_each(|name| std::fs::write(dir.join(name), BEFORE).expect("a file"));
+        mode(&f, 0o666);
+        assert!(sudo(&["chown", "0:0", s(&f)]));
+        let mut command = Command::new(vow_bin());
+        command.args(["lint", "--fix", "a.vow"]).args(others).current_dir(&dir).stdout(std::process::Stdio::null());
+        let mut child = command.stderr(std::process::Stdio::piped()).spawn().expect("start");
+        let mut limited = false;
+        while child.try_wait().expect("a child").is_none() {
+            let is_whole = |n: &String| n.ends_with(".tmp") && dir.join(n).metadata().is_ok_and(|m| 1000 < m.len());
+            if !limited && names(&dir).iter().any(is_whole) {
+                // SAFETY: the limit is there to be read, and the old one is not asked for. The child was not waited for, so this is its number.
+                unsafe { prlimit(child.id() as i32, FILE_SIZE, &[100, 100], std::ptr::null_mut()) };
+                limited = true;
+            }
+        }
+        // Not a file: the limit would be for that, too.
+        let out = child.wait_with_output().expect("what it said");
+        let (status, err) = (out.status.code(), String::from_utf8_lossy(&out.stderr));
+        if f.metadata().expect("the file").len() != 100 {
+            // The limit came too late or too early.
+            assert!(status == Some(0) || read(&f) == long && err.contains("nothing was changed"), "{status:?}: {err}");
+            continue;
+        }
+        let all = names(&dir);
+        let whole = all.iter().find(|n| n.ends_with(".tmp")).unwrap_or_else(|| panic!("{all:?}: {err}"));
+        assert!(err.contains("it is incomplete now, and the whole new content is in") && err.contains(whole.as_str()), "{err}");
+        assert!(status == Some(2) && !err.contains("nothing was changed"), "{status:?}: {err}");
+        assert!(read(&dir.join(whole)).starts_with(&read(&f)) && long.len() / 2 < read(&dir.join(whole)).len());
+        half = true;
+        break;
+    }
+    assert!(half, "the limit never came between the two");
 }
