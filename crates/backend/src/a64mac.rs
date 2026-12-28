@@ -548,13 +548,17 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
     let done = asm.label();
     let files = rt.uses.has_sys(SysOp::Open);
     // Linux looks at the name first, and macOS at the directory.
-    if (SysOp::OpenAt..=SysOp::RenameAt).contains(&op) {
+    let below = (SysOp::OpenAt..=SysOp::RenameAt).contains(&op);
+    if below {
         let named = asm.label();
         asm.put(load(Mem::B, 9, 1, 0));
         asm.jump_not_zero(9, named);
         asm.mov_imm(0, -ENOENT);
         asm.jump(done);
         asm.bind(named);
+        // [0]: the directory
+        asm.add_imm(SP, SP, -16);
+        asm.put(store(Mem::X, 0, SP, 0));
     }
     match op {
         SysOp::Read => {
@@ -595,9 +599,9 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         SysOp::RenameAt => {
             let (any, done) = (asm.label(), asm.label());
             asm.jump_zero(4, any);
+            unless_taken(rt, asm, done);
             asm.mov_imm(4, 4); // RENAME_EXCL
             rt.checked(asm, "_renameatx_np");
-            instead(asm, EOPNOTSUPP as u64, EINVAL);
             asm.jump(done);
             asm.bind(any);
             rt.checked(asm, "_renameat");
@@ -1032,7 +1036,75 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         SysOp::Getpid => rt.checked(asm, "_getpid"),
         SysOp::Spawn | SysOp::Screen | SysOp::Pty | SysOp::Hold | SysOp::Release => rt.several(asm, op),
     }
+    if below {
+        in_no_directory(rt, asm);
+        if op == SysOp::RenameAt {
+            instead(asm, EOPNOTSUPP as u64, EINVAL);
+        }
+    }
     asm.bind(done);
+}
+
+/// What `x0` says after an operation in the open directory whose number is at `SP`, which goes from there. `EOPNOTSUPP` is also what macOS says of a handle
+/// that is no directory, and Linux says so.
+fn in_no_directory(rt: &mut Runtime, asm: &mut Asm) {
+    let [out, none] = std::array::from_fn(|_| asm.label());
+    asm.put(load(Mem::X, 9, SP, 0));
+    asm.add_imm(SP, SP, 16);
+    asm.put(addsub_imm(false, true, ZR, 0, EOPNOTSUPP as u64));
+    asm.jump_if(Cc::Ne, out);
+    asm.add_imm(SP, SP, -STAT);
+    asm.put(mov(0, 9));
+    asm.add_imm(1, SP, 0);
+    rt.checked(asm, "_fstat");
+    asm.put(load(Mem::H, 9, SP, ST_MODE));
+    asm.add_imm(SP, SP, STAT);
+    asm.jump_not_zero(0, none);
+    asm.put(a64::logic_imm(Logic::And, 9, 9, 0xF000));
+    asm.put(a64::cmp_imm(9, 0x4000)); // S_IFDIR
+    asm.mov_imm(0, -EOPNOTSUPP);
+    asm.jump_if(Cc::Eq, out);
+    asm.bind(none);
+    asm.mov_imm(0, -ENOTDIR);
+    asm.bind(out);
+}
+
+/// `renameatx_np(x0, x1, x2, x3)` that replaces nothing gives a file its own name again without an error, where Linux says that there is one. So two names that
+/// are the same are looked at before: with an answer in `x0` this goes to `out`.
+fn unless_taken(rt: &mut Runtime, asm: &mut Asm, out: Label) {
+    let [next, answer, free, differ] = std::array::from_fn(|_| asm.label());
+    asm.put(mov(9, 1));
+    asm.put(mov(10, 3));
+    asm.bind(next);
+    asm.put(load(Mem::B, 11, 9, 0));
+    asm.put(load(Mem::B, 12, 10, 0));
+    asm.put(a64::sub(12, 12, 11));
+    asm.jump_not_zero(12, differ);
+    asm.add_imm(9, 9, 1);
+    asm.add_imm(10, 10, 1);
+    asm.jump_not_zero(11, next);
+    // [0]: the first directory and name, [16]: the second, [32]: struct stat
+    asm.add_imm(SP, SP, -(32 + STAT));
+    keep(asm, 0, 1, 0);
+    keep(asm, 2, 3, 16);
+    asm.add_imm(2, SP, 32);
+    asm.mov_imm(3, LINK_ITSELF);
+    rt.checked(asm, "_fstatat");
+    asm.jump_not_zero(0, answer);
+    back(asm, 0, 1, 16);
+    asm.add_imm(2, SP, 32);
+    asm.mov_imm(3, LINK_ITSELF);
+    rt.checked(asm, "_fstatat");
+    asm.jump_not_zero(0, free);
+    asm.mov_imm(0, -EEXIST);
+    asm.bind(answer);
+    asm.add_imm(SP, SP, 32 + STAT);
+    asm.jump(out);
+    asm.bind(free);
+    back(asm, 0, 1, 0);
+    back(asm, 2, 3, 16);
+    asm.add_imm(SP, SP, 32 + STAT);
+    asm.bind(differ);
 }
 
 /// `x0` = the access list of the file `x0`, to be freed. If it has none, goes to `none`, and after an error to `out` with minus its number.

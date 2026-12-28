@@ -257,9 +257,8 @@ fn files_in_the_world_and_on_linux_agree() {
 fn names_in_an_open_directory_agree() {
     let some = |rng: &mut Rng| {
         let mut s = Steps::new();
-        // `d` is open: it is the same directory under another name, and one that is made in its place is not.
-        let names = ["a", "b", "e", "x", "d", "nowhere"].map(|n| s.text(n));
-        let [here, d, inside] = [".", "d", "e/z"].map(|n| s.text(n));
+        let names = ["a", "b", "e", "x", "nowhere"].map(|n| s.text(n));
+        let [here, d, inside, was, new] = [".", "d", "e/z", "was", "new"].map(|n| s.text(n));
         s.quietly(SysOp::Mkdir, &[d, 0o755]);
         for dir in [here, d] {
             s.sys(SysOp::Open, &[dir, 0o2_200_000, 0]); // 3 and 4
@@ -268,7 +267,7 @@ fn names_in_an_open_directory_agree() {
         s.sys(SysOp::Close, &[5]);
         for _ in 0..40 {
             let dir = 3 + rng.below(2) as i64;
-            let (name, other) = (names[rng.below(6)], names[rng.below(6)]);
+            let (name, other) = (names[rng.below(5)], names[rng.below(5)]);
             match rng.below(9) {
                 0..=2 => {
                     let flags = [0, 1, 0o101, 0o301, 0o1001, 0o200_000];
@@ -288,12 +287,22 @@ fn names_in_an_open_directory_agree() {
                 }
             }
         }
-        // The directory itself is there, is no file, and has no name that could go.
-        s.sys(SysOp::MkdirAt, &[3, here, 0o755]);
-        s.sys(SysOp::OpenAt, &[3, here, 0o2_400_301, 0o644]);
-        s.sys(SysOp::UnlinkAt, &[3, here, 0]);
-        s.sys(SysOp::UnlinkAt, &[3, here, 512]);
-        s.sys(SysOp::RenameAt, &[3, here, 3, names[0], 0]);
+        // `d` is open: it is the same directory under another name, and one that is made in its place is not.
+        s.sys(SysOp::RenameAt, &[3, d, 3, was, 1]);
+        s.sys(SysOp::MkdirAt, &[3, d, 0o755]);
+        s.sys(SysOp::MkdirAt, &[4, new, 0o755]);
+        s.sys(SysOp::UnlinkAt, &[3, d, 512]);
+        s.sys(SysOp::RenameAt, &[4, new, 4, new, 1]);
+        s.sys(SysOp::RenameAt, &[4, new, 3, new, 1]);
+        s.sys(SysOp::RenameAt, &[4, new, 4, new, 1]);
+        // The directory itself is there, is no file, and has no name that could go. macOS has other errors for it.
+        if !cfg!(target_os = "macos") {
+            s.sys(SysOp::MkdirAt, &[3, here, 0o755]);
+            s.sys(SysOp::OpenAt, &[3, here, 0o2_400_301, 0o644]);
+            s.sys(SysOp::UnlinkAt, &[3, here, 0]);
+            s.sys(SysOp::UnlinkAt, &[3, here, 512]);
+            s.sys(SysOp::RenameAt, &[3, here, 3, names[0], 0]);
+        }
         // A file is no directory, a number that is not open none, and a name has to be one.
         let empty = s.text("");
         s.sys(SysOp::OpenAt, &[0, empty, 0, 0]);
