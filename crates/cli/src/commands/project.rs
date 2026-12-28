@@ -9,7 +9,7 @@ use super::Failure;
 use crate::files::write_file;
 use crate::load::{package_dir, relative_path};
 use crate::pkg::graph::{resolve, Graph, Mode, Sources};
-use crate::pkg::manifest::{self, Lock, Manifest, Source, LOCK, MANIFEST};
+use crate::pkg::manifest::{self, Lock, Source, LOCK, MANIFEST};
 use crate::{disk, render, say, Source as Shown};
 
 /// The diagnostics as text, in the files of `sources`.
@@ -75,14 +75,14 @@ fn current_lock(dir: &Path, sources: &mut Sources) -> Result<Option<(Lock, Found
 }
 
 /// Parses `text` as the manifest of `dir`, resolves it, fetching what is missing, and
-/// returns the graph. Nothing is written.
-fn resolve_fetching(dir: &Path, text: &str) -> Result<(Manifest, Graph, Option<(Lock, Found)>), Failure> {
+/// returns the graph and the lock that was there. Nothing is written.
+fn resolve_fetching(dir: &Path, text: &str) -> Result<(Graph, Option<(Lock, Found)>), Failure> {
     let mut sources = Sources::new(0);
     let file = sources.add(&dir.join(MANIFEST), text.to_string());
     let root = manifest::parse_manifest(file, text).map_err(|ds| rejected(ds, &sources))?;
     let lock = current_lock(dir, &mut sources)?;
     let graph = resolve(dir, &root, lock.as_ref().map(|l| &l.0), Mode::Fetch, &mut sources).map_err(|ds| rejected(ds, &sources))?;
-    Ok((root, graph, lock))
+    Ok((graph, lock))
 }
 
 /// Writes the lock of `graph` when it differs from `old`, which was read before the graph was made.
@@ -104,7 +104,7 @@ pub fn fetch(args: &[String]) -> Result<u8, Failure> {
     }
     let dir = current_package()?;
     let (_, text) = read_manifest(&dir)?;
-    let (_, graph, old) = resolve_fetching(&dir, &text)?;
+    let (graph, old) = resolve_fetching(&dir, &text)?;
     write_lock(&dir, &graph, old.as_ref())?;
     Ok(0)
 }
@@ -163,7 +163,7 @@ pub fn add(args: &[String]) -> Result<u8, Failure> {
     let found = read_manifest(&dir)?;
     let text = &found.1;
     let new = manifest::set_dep(text, &name, &source);
-    let (_, graph, old) = resolve_fetching(&dir, &new)?;
+    let (graph, old) = resolve_fetching(&dir, &new)?;
     if new != *text {
         change(&dir, MANIFEST, Some(&found), &new)?;
         say!("added `{name}` to {}", manifest_path.display());
