@@ -359,6 +359,38 @@ proc fs.copy_all(ref from: io.Handle, ref to: io.Handle) -> io.Value {
   }
 }
 
+// To whom a file belongs, by the numbers of the user and of the group; 0 and 0 on Windows and in WASI, which have no such numbers.
+type fs.Owner { error(code: i64), ok(uid: i64, gid: i64) }
+
+proc fs.owner_from(r: io.Filled(144)) -> fs.Owner {
+  let ok(b) = r else {
+    error(b, code) => {
+      Bytes.drop(b);
+      fs.Owner.error(code)
+    },
+  };
+  let uid = fs.number(b, 28, 32, 0);
+  let gid = fs.number(b, 32, 36, 0);
+  Bytes.drop(b);
+  fs.Owner.ok(uid, gid)
+}
+
+// The owner of what is at `path`, or of what the link there leads to.
+proc fs.owner(ref path: Str) -> fs.Owner {
+  match fs.path(path) {
+    bad => fs.Owner.error(io.invalid()),
+    ok(p, last, lo, hi) => {
+      let o = fs.owner_from(fs.stat_once(p, fs.stat_buffer(), last, lo, hi));
+      Str.drop(p);
+      o
+    },
+  }
+}
+
+proc fs.owner_of_handle(ref h: io.Handle) -> fs.Owner {
+  fs.owner_from(fs.fstat_once(h, fs.stat_buffer()))
+}
+
 type fs.Identity { error(code: i64), some(device: i64, number: i64) }
 
 proc fs.identity(r: io.Filled(144)) -> fs.Identity {

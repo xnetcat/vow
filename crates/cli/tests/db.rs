@@ -605,6 +605,44 @@ fn files_beside_a_database_have_its_mode() {
     std::fs::set_permissions(dir.path("s"), std::fs::Permissions::from_mode(0o664)).expect("mode");
     assert_eq!(strict(&dir, "kv", &["s"], b"s a 1\nc\ng a\n").text(), "1\n");
     assert_eq!([of(&dir, "s-b"), of(&dir, "s-lock")], [0o664; 2]);
+    // The next copy goes back to the first name, which is gone by then, and so may the lock be.
+    for mode in [0o600, 0o664] {
+        std::fs::set_permissions(dir.path("s-b"), std::fs::Permissions::from_mode(mode)).expect("mode");
+        std::fs::remove_file(dir.path("s-lock")).expect("remove");
+        assert_eq!(db("kv").run(Target::Native, &["s"], b"s a 2\nc\ng a\n", &dir.0).text(), "2\n");
+        assert!(!dir.path("s-b").exists());
+        assert_eq!([of(&dir, "s"), of(&dir, "s-lock")], [mode; 2]);
+        assert_eq!(db("kv").run(Target::Native, &["s"], b"c\ng a\n", &dir.0).text(), "2\n");
+        assert_eq!(of(&dir, "s-b"), mode);
+    }
+}
+
+/// What root makes beside a file of another user belongs to that user, as with the C library. A file that was there already is given to nobody: whoever may
+/// write in the directory could have put any other there. The program runs in the interpreter, where it is root.
+#[test]
+fn files_beside_a_database_belong_to_its_owner() {
+    let owners = |ready: &dyn Fn(&mut vow_backend::World)| {
+        let (it, status) = db("kv").interpret(|w| {
+            w.add_file("/s", "");
+            ready(w);
+            w.set_args(&["kv", "/s"]);
+            w.set_stdin("s a 1\nc\ng a\n");
+        });
+        assert_eq!((status, &*String::from_utf8_lossy(it.output())), (0, "1\n"));
+        // A copy goes to the other file, and the first one is gone.
+        assert_eq!(it.world().owner_of("/s"), None);
+        ["/s-b", "/s-lock"].map(|name| it.world().owner_of(name).expect(name))
+    };
+    assert_eq!(owners(&|w| w.set_owner("/s", 1000, 100)), [(1000, 100); 2]);
+    // Only the group is another one.
+    assert_eq!(owners(&|w| w.set_owner("/s", 0, 100)), [(0, 100); 2]);
+    let there = owners(&|w| {
+        w.set_owner("/s", 1000, 100);
+        w.add_file("/s-lock", "");
+    });
+    assert_eq!(there, [(1000, 100), (0, 0)]);
+    // Whoever is not root gives nothing away.
+    assert_eq!(owners(&|_| {}), [(0, 0); 2]);
 }
 
 /// A step that breaks a rule of the schema is an error, and not one that another process ran.

@@ -369,7 +369,8 @@ proc kv.take(d: disk.Disk, file: i64, lock: i64, side: i64, turn: i64, old: i64)
 
 // Opens the store whose files are on `d`, and makes it when there is none.
 proc kv.open_on(d: disk.Disk) -> kv.Opened {
-  let opened(d, r) = disk.open(d, "-lock", true);
+  // Where the first file is gone, the other one says for whom this is.
+  let opened(d, r) = disk.open_like(d, "-lock", true, "-b");
   match r {
     error(code) => {
       disk.drop(d);
@@ -762,7 +763,9 @@ proc kv.new_file(ref s: kv.State, file: i64) -> kv.Loaded {
 proc kv.renew(s: kv.State) -> kv.Wrote {
   let state(d, file, lock, side, turn, end, safe, live, next, broken, keys) = s;
   let name = kv.name(1 - side);
-  let opened(d, r) = disk.open(d, name, true);
+  let now = kv.name(side);
+  let opened(d, r) = disk.open_like(d, name, true, now);
+  Str.drop(now);
   let s = kv.State.state(d, file, lock, side, turn, end, safe, live, next, broken, keys);
   let out = match r {
     error(code) => kv.Wrote.wrote(s, kv.Done.error(kv.Error.io(code))),
