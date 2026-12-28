@@ -170,8 +170,8 @@ pub(crate) fn word(from: From, disp: i64) -> Vec<Hop> {
 
 fn memory(i: &Inst) -> Memory {
     let at = |a: &Addr, elem: Elem, load, store: Option<Op>| {
-        // A binary32 number is made of the value first, and of a smaller integer only the lowest bytes are written.
-        let value = store.filter(|_| elem.bytes() >= 8).map(arg);
+        // A binary32 number is made of the value first.
+        let value = store.filter(|_| elem != Elem::F32).map(arg);
         let bytes = elem.bytes() as u16;
         let extend = match elem {
             Elem::U8 => Extend::Zero,

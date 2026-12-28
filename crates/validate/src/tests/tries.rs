@@ -129,6 +129,21 @@ fn lanes_in_another_order_are_found() {
     }
 }
 
+#[test]
+fn a_step_too_many_or_too_few_is_found() {
+    // mov rax, rdi; add rax, rsi, once and twice; the same for add x0, x0, x1
+    x86(Meaning::Whole(Whole::Add), "48 89 f8 48 01 f0").unwrap();
+    fails(x86(Meaning::Whole(Whole::Add), "48 89 f8 48 01 f0 48 01 f0"), OTHER);
+    fails(arm(Meaning::Whole(Whole::Add), "00 00 01 8b 00 00 01 8b"), OTHER);
+    // movaps xmm2, xmm0; minsd xmm2, xmm1; minsd xmm1, xmm0; orps xmm2, xmm1; movaps xmm0, xmm2
+    let min = |second: &str| {
+        let text = format!("0f 28 d0 f2 0f 5d d1 {second} 0f 56 d1 0f 28 c2");
+        means(Arch::X86_64, Meaning::Real(Real::Min), &[16, 17, 16], 1, &text)
+    };
+    min("f2 0f 5d c8").unwrap();
+    fails(min("90 90 90 90"), OTHER);
+}
+
 /// `a < b ? a : b` is one instruction, whose operands have an order: it has the second one if they are not comparable.
 #[test]
 fn the_smaller_one_of_two_floats_is_the_right_one() {

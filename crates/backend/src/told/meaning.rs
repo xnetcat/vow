@@ -3,10 +3,10 @@
 
 use crate::a64::{Else, Shift};
 use crate::a64low::ArmOp;
-use crate::mir::{min_max, BinOp, Cc, Cond, FBinOp, Inst, WideOp};
+use crate::mir::{min_max, BinOp, Cc, Cond, ConvOp, Elem, FBinOp, FUnOp, Inst, WideOp};
 use crate::simd::lanewise::{Act, Lanewise};
 use vow_ir::{Lanes, SimdOp};
-use vow_validate::meaning::{Asks, Lane, LaneOp, Meaning, Other, Real, Whole};
+use vow_validate::meaning::{Asks, Lane, LaneOp, Meaning, Other, Real, RealOne, Whole};
 use vow_validate::{Is, Test};
 
 fn whole(op: BinOp) -> Whole {
@@ -36,6 +36,19 @@ fn real(op: FBinOp) -> Real {
     }
 }
 
+fn one(op: FUnOp) -> RealOne {
+    match op {
+        FUnOp::Sqrt => RealOne::Root,
+        FUnOp::Abs => RealOne::Abs,
+        FUnOp::Neg => RealOne::Neg,
+        FUnOp::Floor => RealOne::Down,
+        FUnOp::Ceil => RealOne::Up,
+        FUnOp::Trunc => RealOne::Cut,
+        FUnOp::Nearest => RealOne::Nearest,
+        FUnOp::Narrow => RealOne::Single,
+    }
+}
+
 /// The question that a condition asks between floats, if it is one about them.
 pub(super) fn real_test(cc: Cc) -> Option<Asks> {
     let (is, not) = match cc {
@@ -61,6 +74,9 @@ pub(super) fn of(i: &Inst, test: Option<Test>, zero: bool, small: bool) -> Meani
         Inst::Bin { op, .. } | Inst::Exact { op, .. } | Inst::Fits { op, .. } => Meaning::Whole(whole(*op)),
         Inst::BinMem { op, .. } | Inst::Update { op, .. } => Meaning::Whole(whole(*op)),
         Inst::Div { rem, .. } => Meaning::Divide { rest: *rem, small, zero },
+        Inst::MulHi { k, .. } => Meaning::HighOf(*k),
+        Inst::MulHigh { .. } => Meaning::High { signed: false },
+        Inst::Ctz { zero, .. } => Meaning::ZerosBelow { zero: *zero },
         Inst::Set { cond, .. } => asks(test, cond).map_or(Meaning::Elsewhere, Meaning::Ask),
         // Its operands are only those two.
         Inst::Select { cond, t, f, .. } if min_max(*cond, *t, *f).is_some() => {
@@ -68,13 +84,21 @@ pub(super) fn of(i: &Inst, test: Option<Test>, zero: bool, small: bool) -> Meani
         }
         Inst::Select { cond, .. } => asks(test, cond).map_or(Meaning::Elsewhere, |a| Meaning::Choose(a, Other::Same)),
         Inst::FBin { op, .. } | Inst::FBinMem { op, .. } => Meaning::Real(real(*op)),
+        Inst::FUn { op, .. } => Meaning::RealOne(one(*op)),
+        Inst::Conv { op, .. } => match op {
+            ConvOp::FromInt => Meaning::FromInt,
+            ConvOp::ToInt => Meaning::Elsewhere,
+            // It is a move, which is followed.
+            ConvOp::ToBits | ConvOp::FromBits => Meaning::Elsewhere,
+        },
+        Inst::LoadAs { elem: Elem::F32, .. } => Meaning::LoadSingle,
+        Inst::StoreAs { elem: Elem::F32, .. } => Meaning::StoreSingle,
         Inst::Wide { op, .. } => match op {
             WideOp::Float(op) => Meaning::PairReal(real(*op)),
+            WideOp::Unary(op) => Meaning::PairOne(one(*op)),
             WideOp::Int(op) => Meaning::PairWhole(whole(*op)),
             WideOp::Shift(op, by) => Meaning::PairShift(whole(*op), *by),
-            WideOp::Unary(_) | WideOp::Const(..) | WideOp::Splat(_) | WideOp::Join(_) | WideOp::Lane(..) | WideOp::Shuffle(..) => {
-                Meaning::Elsewhere
-            }
+            WideOp::Const(..) | WideOp::Splat(_) | WideOp::Join(_) | WideOp::Lane(..) | WideOp::Shuffle(..) => Meaning::Elsewhere,
         },
         Inst::Arm { op, .. } => arm(*op, test),
         Inst::Lanes { op, .. } => lanes(*op),
