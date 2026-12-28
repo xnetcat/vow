@@ -104,13 +104,35 @@ proc much() {
   }
 }
 
-// Whether one of the group is still there after ten seconds: the system may take a while to clear away what was killed.
+// Whether the group has `n` programs, for which it waits at most a minute.
+proc grows(group: i64, n: i64) -> Bool {
+  loop (left: i64 = 600) -> Bool {
+    let there = process.is_fine(
+      process.run(
+        process.arg(
+          process.arg(
+            process.shell("test $(ps -A -o pgid= | grep -c \"^ *$1 *$\") -ge $2"), $"{group}"
+          ),
+          $"{n}"
+        ),
+      ),
+    );
+    if !there && 0 < left {
+      time.sleep(100000000);
+      continue(left - 1)
+    } else {
+      break(there)
+    }
+  }
+}
+
+// Whether one of the group is still there after a minute: the system may take a while to clear away what was killed.
 proc stays(group: i64) -> Bool {
   loop (n: i64 = 0) -> Bool {
     let there = process.is_fine(
       process.run(process.arg(process.shell("kill -0 -- -$1 2>/dev/null"), $"{group}"))
     );
-    if there && n < 100 {
+    if there && n < 600 {
       time.sleep(100000000);
       continue(n + 1)
     } else {
@@ -120,15 +142,17 @@ proc stays(group: i64) -> Bool {
 }
 
 proc stops() {
+  // It does not wait for all the time that it may.
   let begin = time.monotonic();
   match process.start(process.arg(process.command("sleep"), "100")) {
-    ok(c) => print_line(process.stop(c, 5000000000)),
+    ok(c) => print_line(process.stop(c, 60000000000)),
     error(code) => print_line(code),
   }
-  // One that does not listen, and its children.
-  match process.start(process.group(process.shell("trap '' TERM; sleep 100 & sleep 100"))) {
+  let first = time.monotonic() - begin < 50000000000;
+  // One that does not listen, and its children. A program that is only just being started could miss the signal.
+  match process.start(process.group(process.shell("trap '' TERM; sleep 200 & sleep 200 & wait"))) {
     ok(c) => {
-      time.sleep(300000000);
+      if !grows(c.pid, 3) { print_line("its children are missing") }
       print_line(code(process.signal_group(c, 0)));
       let id = c.pid;
       process.signal_group(c, process.kill());
@@ -140,18 +164,19 @@ proc stops() {
     error(code) => print_line(code),
   }
   let s = task.new_for(200000000);
+  let begin = time.monotonic();
   match process.start(process.arg(process.command("sleep"), "100")) {
     ok(c) => match process.wait_until(c, s) {
       ended(end) => print_line(end),
       running(c) => {
         print_line("still runs");
-        print_line(process.stop(c, 1000000000))
+        print_line(process.stop(c, 60000000000))
       },
     },
     error(code) => print_line(code),
   }
   task.drop(s);
-  print_line(time.monotonic() - begin < 6000000000);
+  print_line(first && time.monotonic() - begin < 50000000000);
   // Nobody is left.
   show(
     process.output(
