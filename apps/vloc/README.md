@@ -7,18 +7,18 @@ $ vloc apps/vwc apps/vdu
 -------------------------------------------------------------------------------
 Language                     files          blank        comment           code
 -------------------------------------------------------------------------------
-Text                             2              3              0           1894
-Vow                              3             84             72           1128
-Markdown                         2             18              0             75
+Text                             2             13              0           1955
+Vow                              3             89             77           1207
+Markdown                         2             18              0             76
 Python                           2              9              2             59
 -------------------------------------------------------------------------------
-SUM:                             9            114             74           3156
+SUM:                             9            129             79           3297
 -------------------------------------------------------------------------------
 $ vloc --by-file --csv --include-lang=Vow apps/vwc
 language,filename,blank,comment,code
-Vow,apps/vwc/main.vow,30,26,377
+Vow,apps/vwc/main.vow,35,30,444
 Vow,apps/vwc/count.vow,19,28,187
-SUM,,49,54,564
+SUM,,54,58,631
 ```
 
 The table, `--csv`, `--json`, `--md` and `--by-file` look like those of `cloc` 1.98, without its line about itself. A line with code and a comment is

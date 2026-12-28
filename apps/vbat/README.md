@@ -9,8 +9,8 @@ $ vbat hello.c
 ───────┼──────────────────────────────────────────
    1   │ int main() {
    2 ~ │     return 0;
-   3 + │     // new
-   4   │ }
+   3   │ }
+   4 + │ // new
 ───────┴──────────────────────────────────────────
 $ vbat -d src/*.c            # only what has changed, and two lines around it
 $ vbat -r 10:20 -H 15 a.py   # ten lines, and one of them on another background

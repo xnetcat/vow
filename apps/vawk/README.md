@@ -21,7 +21,7 @@ vawk: line 1: this is the name of an array
 
 What is different from gawk:
 
-- Commands are refused (`system`, `print | "sort"`, `"date" | getline`): a program in Vow cannot start another one.
+- Commands are refused (`system`, `print | "sort"`, `"date" | getline`): `vawk` starts no other program.
 - `for (k in a)` goes through the keys in the order in which they were put in. gawk has an order of its own.
 - `rand` gives other numbers than gawk; the same ones each time without `srand`, as there.
 - `NF` is a whole number: after `NF = "2x"` it is 2, and in gawk the text.
