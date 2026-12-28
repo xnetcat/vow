@@ -449,6 +449,12 @@ proc postgres.heads(ref w: peer.Peer, end: i64) -> postgres.Heads {
   }
 }
 
+// The types of the parameters that a message names.
+proc postgres.asked_types(ref w: peer.Peer, end: i64) -> vec.Vec(i64) {
+  let n = std.min(postgres.get2(w, 5), i64.div(end - 7, 4));
+  for i in 0..n with v: vec.Vec(i64) = vec.new(i64) { vec.push(v, postgres.get4(w, 7 + 4 * i)) }
+}
+
 type postgres.Cells : Own { cells(cells: vec.Vec(sql.Value), good: Bool) }
 
 // Adds one row. `good`: whether the message is what it should be.
@@ -567,8 +573,9 @@ fn postgres.add_fault(v: vec.Vec(postgres.Fault), x: postgres.Fault) -> vec.Vec(
   }
 }
 
-// How a statement was sent: `simple` with `Q`, `lines` the same with lines of a copy to follow, `parts` with `Parse` to `Sync`.
-type postgres.How { simple, lines, parts }
+// How a statement was sent: `simple` with `Q`, `lines` the same with lines of a copy to follow, `parts` with `Parse` to `Sync`, and `types` only to
+// ask for the types of its parameters: then these are in `kinds`, and nothing runs.
+type postgres.How { simple, lines, parts, types } derive (eq)
 
 // Reads messages until the server is ready, or until it waits for the lines of a `copy from stdin` when `lines`.
 proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
@@ -586,6 +593,16 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
       let tx = peer.byte(s.w, 5);
       let s = postgres.with_tx(postgres.skip(s, size), tx);
       break(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
+    } else if how == postgres.How.types && (k == 't' || k == 'T') {
+      let kinds = if k == 't' {
+        vec.drop(kinds);
+        postgres.asked_types(s.w, size)
+      } else {
+        kinds
+      };
+      let good = k == 'T' || size == 7 + 4 * vec.len(kinds);
+      let s = postgres.skip(if good { s } else { postgres.malformed(s) }, size);
+      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
     } else if k == 'T' {
       vec.free_all(names, Str.drop);
       vec.drop(kinds);
@@ -1236,21 +1253,19 @@ fn postgres.is_blob(ref v: sql.Value) -> Bool {
 // The name of the prepared statement `id`. The names of those that the program makes itself with `prepare` are others.
 fn postgres.name_of(id: i64) -> Str { $"vow_{id}" }
 
+// `out` and the message that prepares a statement. `types`: those of its parameters, 0 for one that the server finds.
+fn postgres.parsing(out: Str, ref words: Str, ref name: Str, ref types: vec.Vec(i64)) -> Str {
+  let m = postgres.push2(postgres.push_name(postgres.push_name("", name), words), vec.len(types));
+  postgres.message(out, 'P', vec.fold(types, m, fn(m, n) => postgres.push4(m, n)))
+}
+
 // The messages that run a statement, after `out`: `Parse` when it is new, `Bind`, `Describe`, `Execute` and `Sync`.
 proc postgres.question(
-  out: Str, ref words: Str, name: Str, fresh: Bool, ref args: vec.Vec(sql.Value)
+  out: Str, ref words: Str, name: Str, fresh: Bool, ref args: vec.Vec(sql.Value),
+  ref types: vec.Vec(i64)
 ) -> Str {
   let n = vec.len(args);
-  let out = if fresh {
-    let m = postgres.push2(postgres.push_name(postgres.push_name("", name), words), n);
-    // 17 is `bytea`; the server finds the other types.
-    let m = vec.fold(
-      args, m, fn(m, ref v) => postgres.push4(m, if postgres.is_blob(v) { 17 } else { 0 })
-    );
-    postgres.message(out, 'P', m)
-  } else {
-    out
-  };
+  let out = if fresh { postgres.parsing(out, words, name, types) } else { out };
   let m = postgres.push2(postgres.push_name(postgres.push_name("", ""), name), n);
   Str.drop(name);
   let m = vec.fold(
@@ -1322,14 +1337,15 @@ type postgres.Asked : Own { asked(s: postgres.State, fresh: Bool) }
 
 // Sends the messages that run the statement for `key`. `fresh`: whether they prepare it.
 proc postgres.run(
-  s: postgres.State, ref words: Str, ref key: Str, ref args: vec.Vec(sql.Value)
+  s: postgres.State, ref words: Str, ref key: Str, ref args: vec.Vec(sql.Value),
+  ref types: vec.Vec(i64)
 ) -> postgres.Asked {
   let state(w, tx, kept, notes) = s;
   let kept(known, next, gone) = kept;
   let id = map.get(known, key, 0);
   let fresh = id == 0;
   let m = postgres.question(
-    gone, words, postgres.name_of(if fresh { next } else { id }), fresh, args
+    gone, words, postgres.name_of(if fresh { next } else { id }), fresh, args, types
   );
   let s = postgres.State.state(w, tx, postgres.Kept.kept(known, next, ""), notes);
   postgres.Asked.asked(postgres.send(s, m), fresh)
@@ -1341,6 +1357,62 @@ proc postgres.remember(s: postgres.State, ref key: Str) -> postgres.State {
   let kept(known, next, gone) = kept;
   let kept = postgres.Kept.kept(map.set(known, key, next), next + 1, gone);
   postgres.State.state(w, tx, kept, notes)
+}
+
+// Leaves out `n` numbers for the names of statements: the program has made one with the name of the next one.
+fn postgres.skip_names(s: postgres.State, n: i64) -> postgres.State {
+  let state(w, tx, kept, notes) = s;
+  let kept(known, next, gone) = kept;
+  postgres.State.state(w, tx, postgres.Kept.kept(known, std.sat_add(next, n), gone), notes)
+}
+
+// Whether the server has not prepared a statement because there is one of its name. Nothing of it has run then.
+fn postgres.is_taken(marks: postgres.Marks, ref v: vec.Vec(postgres.Fault)) -> Bool {
+  !marks.parsed && 0 < vec.len(v) && v[0].code == "42P05"
+}
+
+// The type that a whole number of 64 bits gets where the server would take the type `kind`: `bigint` for `integer` and `smallint`, also in a list.
+// 0 for any other: then it is what the server finds, as `real` beside a `real`.
+fn postgres.wider(kind: i64) -> i64 {
+  if kind == 21 || kind == 23 { 20 } else if kind == 1005 || kind == 1007 { 1016 } else { 0 }
+}
+
+type postgres.Types : Own { ok(s: postgres.State, types: vec.Vec(i64)), error(g: postgres.Got) }
+
+// The types with which the statement is to be prepared. `wide`: as in `sql.Ask.checked`. When it has a `w`, the server is asked first what it would
+// take for these: the statement without a name is prepared for that, and does not run.
+proc postgres.settle(
+  s: postgres.State, ref words: Str, ref args: vec.Vec(sql.Value), ref wide: Str
+) -> postgres.Types {
+  // 17 is `bytea`.
+  let types = vec.fold(
+    args, vec.new(i64), fn(v, ref x) => vec.push(v, if postgres.is_blob(x) { 17 } else { 0 })
+  );
+  match text.find_byte(wide, 'w', 0) {
+    none => postgres.Types.ok(s, types),
+    some(at) => {
+      let m = postgres.message(postgres.parsing("", words, "", types), 'D', "S\0");
+      let g = postgres.collect(
+        postgres.nothing(postgres.send(s, postgres.message(m, 'S', ""))), postgres.How.types
+      );
+      if !postgres.fine(g.s) || vec.len(g.faults) != 0 || vec.len(g.kinds) != vec.len(types) {
+        vec.drop(types);
+        postgres.Types.error(g)
+      } else {
+        let got(s, names, kinds, cells, _, _, out, faults, _) = g;
+        let types = for i in 0..vec.len(kinds) with types: vec.Vec(i64) = types {
+          let n = if text.byte_at(wide, i) == 'w' { postgres.wider(kinds[i]) } else { 0 };
+          if n != 0 && i < vec.len(types) { vec.set(types, i, n) } else { types }
+        };
+        vec.free_all(names, Str.drop);
+        vec.drop(kinds);
+        sql.free_values(cells);
+        Str.drop(out);
+        vec.free_all(faults, postgres.free_fault);
+        postgres.Types.ok(s, types)
+      }
+    },
+  }
 }
 
 // Whether the server says that a prepared statement does not fit any more: a table has other columns now, or somebody has closed
@@ -1366,8 +1438,9 @@ fn postgres.size_of(ref q: Str, ref args: vec.Vec(sql.Value)) -> i64 {
   )
 }
 
+// `wide`: as in `sql.Ask.checked`, or "".
 proc postgres.answer_query(
-  s: postgres.State, ref q: Str, ref args: vec.Vec(sql.Value)
+  s: postgres.State, ref q: Str, ref args: vec.Vec(sql.Value), ref wide: Str
 ) -> postgres.Said {
   if postgres.has_zero(q) {
     postgres.Said.said(s, sql.wrong(sql.Kind.wrong, "the text of a query has a zero in it"))
@@ -1377,39 +1450,64 @@ proc postgres.answer_query(
     postgres.Said.said(s, postgres.too_long())
   } else {
     let words = postgres.numbered(q);
-    // The same text with a blob in another place is another statement.
-    let key = vec.fold(
-      args, text.push_byte(Str.clone(words), 0),
-      fn(k, ref v) => Str.push(k, if postgres.is_blob(v) { 'b' } else { '-' })
-    );
-    let r = loop (s: postgres.State = s, again: Bool = true) -> postgres.Said {
+    // The same text with a blob or a whole number of 64 bits in another place is another statement.
+    let key = for i in 0..vec.len(args) with k: Str = text.push_byte(Str.clone(words), 0) {
+      Str.push(
+        k,
+        if postgres.is_blob(args[i]) {
+          'b'
+        } else if text.byte_at(wide, i) == 'w' {
+          'w'
+        } else {
+          '-'
+        },
+      )
+    };
+    let r = loop (s: postgres.State = s, again: Bool = true, taken: i64 = 0) -> postgres.Said {
       let idle = s.tx == 'I';
-      let asked(s, fresh) = postgres.run(postgres.with_room(s), words, key, args);
-      let got(s, names, kinds, cells, count, changed, out, faults, marks) = postgres.collect(
-        postgres.nothing(s), postgres.How.parts
-      );
-      let stale = !fresh && postgres.is_stale(marks, faults);
-      let s = if fresh && marks.parsed {
-        postgres.remember(s, key)
-      } else if stale {
-        postgres.forget(s, key)
+      let s = postgres.with_room(s);
+      let known = map.get(s.kept.known, key, 0) != 0;
+      let settled = if known {
+        postgres.Types.ok(s, vec.new(i64))
       } else {
-        s
+        postgres.settle(s, words, args, wide)
       };
-      // Nothing of the statement has run. In a transaction the error has ended that.
-      if stale && idle && again {
-        vec.free_all(names, Str.drop);
-        vec.drop(kinds);
-        sql.free_values(cells);
-        Str.drop(out);
-        vec.free_all(faults, postgres.free_fault);
-        continue(s, false)
-      } else {
-        break(
-          postgres.finish(
-            postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks)
-          )
-        )
+      match settled {
+        error(g) => break(postgres.finish(g)),
+        ok(s, types) => {
+          let asked(s, fresh) = postgres.run(s, words, key, args, types);
+          vec.drop(types);
+          let got(s, names, kinds, cells, count, changed, out, faults, marks) = postgres.collect(
+            postgres.nothing(s), postgres.How.parts
+          );
+          let stale = !fresh && postgres.is_stale(marks, faults);
+          let other = fresh && postgres.is_taken(marks, faults);
+          let s = if fresh && marks.parsed {
+            postgres.remember(s, key)
+          } else if other {
+            // 1, 2, 4 .. more, so that a few steps lead over many names.
+            postgres.skip_names(s, i64.shl(1, taken))
+          } else if stale {
+            postgres.forget(s, key)
+          } else {
+            s
+          };
+          // Nothing of the statement has run. In a transaction the error has ended that.
+          if idle && (stale && again || other && taken < 40) {
+            vec.free_all(names, Str.drop);
+            vec.drop(kinds);
+            sql.free_values(cells);
+            Str.drop(out);
+            vec.free_all(faults, postgres.free_fault);
+            continue(s, again && !stale, if other { taken + 1 } else { taken })
+          } else {
+            break(
+              postgres.finish(
+                postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks)
+              )
+            )
+          }
+        },
       }
     };
     Str.drop(words);
@@ -1425,8 +1523,15 @@ fn postgres.said_wrong(s: postgres.State, why: Str) -> postgres.Said {
 proc postgres.answer(s: postgres.State, a: sql.Ask) -> shared.Did(postgres.State, sql.Answer) {
   let said(s, r) = match a {
     query(q, args) => {
-      let r = postgres.answer_query(s, q, args);
+      let r = postgres.answer_query(s, q, args, "");
       Str.drop(q);
+      sql.free_values(args);
+      r
+    },
+    checked(q, args, wide) => {
+      let r = postgres.answer_query(s, q, args, wide);
+      Str.drop(q);
+      Str.drop(wide);
       sql.free_values(args);
       r
     },

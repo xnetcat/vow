@@ -100,7 +100,8 @@ fn query.say_only(sc: query.Scope) -> said.Text {
 }
 
 fn query.kind_name(k: i64) -> Str {
-  let b = query.base(k);
+  // A parameter that is a whole number is no more than that.
+  let b = if i64.and(k, 79) == 72 { 1 } else { query.base(k) };
   if b == 1 {
     "a whole number"
   } else if b == 2 {
@@ -131,6 +132,23 @@ fn query.kind_name(k: i64) -> Str {
     "an array, `bit`, `tsvector` or `tsquery`"
   } else {
     "a value of any type"
+  }
+}
+
+// The cast that makes a number of the type which the word with the code `want` says, when the column is a `numeric`: a text is what the server
+// sends for that.
+fn query.say_cast(have: i64, want: i64) -> said.Text {
+  if query.base(have) == 7 && want == 80 {
+    said.Text.text(
+      "; `cast(.. as bigint)` around it in the query makes a whole number of it", said.Text.end
+    )
+  } else if query.base(have) == 7 && want == 84 {
+    said.Text.text(
+      "; `cast(.. as double precision)` around it in the query makes a real number of it",
+      said.Text.end
+    )
+  } else {
+    said.Text.end
   }
 }
 
@@ -394,7 +412,7 @@ fn query.told(v: query.Verdict) -> said.Text {
         ),
       ),
     ),
-    other_result(from, to, have) => said.Text.at(
+    other_result(from, to, have, want) => said.Text.at(
       2, from, to,
       said.Text.text(
         "the row type reads `",
@@ -402,7 +420,7 @@ fn query.told(v: query.Verdict) -> said.Text {
           2, from, to,
           said.Text.text(
             "`, and the column of the query is ",
-            said.Text.text(query.kind_name(have), said.Text.end)
+            said.Text.text(query.kind_name(have), query.say_cast(have, want))
           ),
         ),
       ),

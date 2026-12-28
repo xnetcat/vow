@@ -16,7 +16,7 @@
 // `query.postgres` in place of `query.sqlite` checks for PostgreSQL. A connection of the other kind is asked nothing: the call gives an
 // error.
 //
-// PostgreSQL gets `cast(? as int8)` for each whole number, because it would take a number of 32 bits beside an `integer`; std/query/typed.vow does that.
+// PostgreSQL would take a number of 32 bits for a parameter beside an `integer`. It is told that each whole number has 64: `sql.Ask.checked`.
 //
 // The same text makes the tables (`sql.script(c, SHOP)`, or a step of `sql.migrate`), so there is one schema. Whether the
 // database has these tables is known only when the program runs.
@@ -274,17 +274,19 @@ fn query.kinds_of(ref h: query.Held) -> vec.Vec(i64) {
   }
 }
 
-// The text that the server gets. PostgreSQL is told the types on which the verdict counted; SQLite asks each value for its own.
-proc query.for_server(
-  ghost k: query.Kinds, schema: query.Schema, ref q: Str, ref a: query.Args(k)
-) -> Str {
+// Asks the query, which is right. PostgreSQL is told which parameters have the 64 bits on which the verdict counted; SQLite asks each value for
+// its own type.
+proc query.ask(
+  ghost k: query.Kinds, ref c: sql.Conn, schema: query.Schema, ref q: Str, a: query.Args(k)
+) -> sql.Answer {
   if schema.post {
-    let kinds = match a { args(values) => query.kinds_of(values) };
-    let r = query.typed(q, kinds);
+    let args(values) = a;
+    let kinds = query.kinds_of(values);
+    let wide = query.wide(q, kinds);
     vec.drop(kinds);
-    r
+    sql.ask(c, sql.Ask.checked(Str.clone(q), query.listed(values), wide))
   } else {
-    Str.clone(q)
+    sql.run(c, q, query.values(a))
   }
 }
 
@@ -315,10 +317,7 @@ proc query.run(
 ) -> sql.Answer
   where query.right(q, "", query.verdict(schema.post, schema.all, q, kinds, "")) {
   if query.speaks(c, schema) {
-    let words = query.for_server(schema, q, args);
-    let r = sql.run(c, words, query.values(args));
-    Str.drop(words);
-    r
+    query.ask(c, schema, q, args)
   } else {
     sql.free_values(query.values(args));
     sql.Answer.error(query.stranger(schema))
@@ -332,10 +331,7 @@ proc query.exec(
 ) -> sql.Count
   where query.right(q, "", query.verdict(schema.post, schema.all, q, kinds, "")) {
   if query.speaks(c, schema) {
-    let words = query.for_server(schema, q, args);
-    let r = sql.exec(c, words, query.values(args));
-    Str.drop(words);
-    r
+    sql.changed_of(query.ask(c, schema, q, args))
   } else {
     sql.free_values(query.values(args));
     sql.Count.error(query.stranger(schema))
@@ -350,10 +346,7 @@ proc query.all(
 ) -> sql.All(T)
   where query.right(q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)) {
   if query.speaks(c, schema) {
-    let words = query.for_server(schema, q, args);
-    let r = sql.all(c, words, query.values(args), columns, read, free);
-    Str.drop(words);
-    r
+    sql.all_of(query.ask(c, schema, q, args), columns, read, free)
   } else {
     sql.free_values(query.values(args));
     Str.drop(columns);
@@ -368,10 +361,7 @@ proc query.first(
 ) -> sql.First(T)
   where query.right(q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)) {
   if query.speaks(c, schema) {
-    let words = query.for_server(schema, q, args);
-    let r = sql.first(c, words, query.values(args), columns, read);
-    Str.drop(words);
-    r
+    sql.first_of(query.ask(c, schema, q, args), columns, read)
   } else {
     sql.free_values(query.values(args));
     Str.drop(columns);

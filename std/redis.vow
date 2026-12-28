@@ -513,6 +513,28 @@ proc redis.after(mode: redis.Mode, sort: redis.Sort, ref v: redis.Value) -> redi
   }
 }
 
+// Whether a command changes for what the connection is there, and so cannot wait in a transaction: what it does would be told in the
+// answer of `exec`, and what comes on the channels after it would look like answers.
+fn redis.turns(sort: redis.Sort) -> Bool {
+  sort == redis.Sort.subs || sort == redis.Sort.leaves || sort == redis.Sort.hello
+    || sort == redis.Sort.reset
+}
+
+// Whether one of the commands turns the connection while a transaction is open. `open`: whether there is one before the first.
+proc redis.turns_inside(ref sorts: vec.Vec(redis.Sort), open: Bool) -> Bool {
+  loop (i: i64 = 0, open: Bool = open) -> Bool where 0 <= i {
+    if i < vec.len(sorts) {
+      if open && redis.turns(sorts[i]) {
+        break(true)
+      } else {
+        continue(i + 1, sorts[i] == redis.Sort.multi || open && sorts[i] != redis.Sort.ends)
+      }
+    } else {
+      break(false)
+    }
+  }
+}
+
 type redis.Piece : Own { piece(s: redis.State, v: vec.Vec(redis.Value)) }
 
 // Sends a piece of the commands, the `n` from `from` on, and reads its answers.
@@ -527,6 +549,12 @@ proc redis.exchange(
       let sort = if i in 0..vec.len(sorts) { sorts[i] } else { redis.Sort.odd };
       let told(s, v) = redis.next(s, redis.confirms(sort));
       let state(w, notes, mode) = s;
+      // It waits in a transaction that should be over: nobody would hear what it does.
+      let w = if redis.turns(sort) && redis.is_text(v, "QUEUED") {
+        peer.with_code(w, io.malformed())
+      } else {
+        w
+      };
       let mode = redis.after(mode, sort, v);
       continue(redis.State.state(w, notes, mode), i + 1, vec.push(out, v))
     } else {
@@ -598,6 +626,12 @@ proc redis.answers(s: redis.State, commands: vec.Vec(vec.Vec(Str))) -> shared.Di
   } else if redis.hears(s.mode) && busy {
     vec.drop(sorts);
     redis.refused(s, commands, redis.no_note())
+  } else if redis.turns_inside(sorts, s.mode.open) {
+    vec.drop(sorts);
+    redis.refused(
+      s, commands,
+      "between `multi` and `exec` no command can change what the connection is, as `subscribe`, `hello`, `reset` and `quit` do",
+    )
   } else {
     redis.say(s, commands, sorts)
   }
@@ -821,8 +855,9 @@ proc redis.begin(s: redis.State, commands: vec.Vec(vec.Vec(Str))) -> shared.Did(
 
 // Runs the commands as one, between `multi` and `exec`: no command of somebody else runs in the middle. The commands are sent when the
 // server has taken `multi`, so this waits twice. When the server refuses `multi` or one of the commands before it begins, none of them
-// runs, and the connection is out of the transaction. One that fails later stands as an `error` in the list, and the others have run: Redis
-// does not undo.
+// runs, the error is `said`, and the connection is out of the transaction. After the error `lost` nobody knows whether they ran: the answer
+// of `exec` can have been on its way. A command that fails later stands as an `error` in the list, and the others have run: Redis does not
+// undo. When the program has sent `multi` itself, nothing is sent, and that transaction stays open.
 proc redis.together(ref c: redis.Conn, commands: vec.Vec(vec.Vec(Str))) -> redis.Many {
   shared.use(c.s, commands, redis.begin)
 }

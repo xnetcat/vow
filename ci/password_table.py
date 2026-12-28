@@ -10,6 +10,11 @@ import unicodedata
 FILE = pathlib.Path(__file__).parent.parent / "std/postgres/password.vow"
 PROHIBITED = [p.in_table_c12, p.in_table_c21_c22, p.in_table_c3, p.in_table_c4, p.in_table_c5, p.in_table_c6, p.in_table_c7, p.in_table_c8, p.in_table_c9, p.in_table_a1]
 
+# These have a compatible form in std/unitables.vow and are newer than Unicode 15, with which PostgreSQL 16 and Python 3.12 work: for them each is a
+# character that they do not know, and the password stays as it is. When std/unitables.vow gets a newer Unicode, look for others:
+# `unicode.nfkc` changes them, and `unicodedata.category` says `Cn`.
+NEWER = {0xA7F1, *range(0x1CCD6, 0x1CCFA)}
+
 
 def digits(x, n):
     """As `put` of ci/unicode_tables.py: 91 digits that stand in a text as they are."""
@@ -21,6 +26,8 @@ def digits(x, n):
 
 
 def kind(c):
+    if ord(c) in NEWER:
+        return 6
     if p.in_table_c12(c):
         return 4
     if p.in_table_b1(c):

@@ -357,3 +357,26 @@ Q	update w set big = ?	I1
 Q	select id from w where big = ? + 1.5 and ? * r < 2 limit ? offset ?	i1	i1	i1	i1
 Q	select id from w limit ?	I1
 Q	select ? + interval '1 day', ? * interval '1 day' from w	i1	i1
+Q	select substring(t from ? for 2) from w	i1
+Q	select substring(t from 1 for ?) from w	i1
+Q	select substr(t, id + ?), substr(t, ?, id) from w	i1	i1
+Q	select substr(t, big + ?) from w	i1
+Q	select round(m, (select max(id) from w where big = ?)) from w	i1
+Q	select "round"(m, ?) from w	i1
+Q	select sum(case when b then ? else id end) as n from w	i1	=n integer
+Q	select sum(coalesce(small, ?)) as n from w	i1	=n integer
+Q	select sum(abs(id - ?)) as n from w	i1	=n integer
+Q	select sum(id % ?) as n from w	i1	=n integer
+Q	select cast(sum(id % ?) as bigint) as n, sum(id % cast(? as integer)) as k from w	i1	i1	=n integer, k integer
+Q	select id << ? from w	i1
+Q	select small >> ? from w	i1
+Q	select big << id, big & ?, big | ?, ~(id + ?) from w	i1	i1	i1
+Q	select big << big from w
+Q	select left(t, ?) from w	i1
+P	create table round(a integer not null, b integer not null); create table "x""round"(a integer not null, b integer not null)
+Q	insert into round(a, b) values (?, ?)	i1	i1
+Q	insert into round (select a + ?, b + ? from round)	i1	i1
+Q	insert into "x""round"(a, b) values (?, ?)	i1	i1
+Q	with round(a, b) as (select a, b + ? from round) select a from round where b = ?	i1	i1
+Q	select r.a from (select a, b from round) as r(a, b) where r.b in (?, ?)	i1	i1
+Q	select round.a from (select a, b from round) as round(a, b) where round.b in (?, ?)	i1	i1

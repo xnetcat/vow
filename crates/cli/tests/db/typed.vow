@@ -6,6 +6,7 @@ import "std/row.vow";
 const SHOP: Str = "create table vow_typed(id integer primary key, big bigint not null, small smallint, m numeric, r real, d double precision, t text not null);";
 fn shop() -> query.Schema { query.postgres(SHOP) }
 type One : Own { one(n: i64) } derive (free, row)
+type Three : Own { three(x: f64, y: f64, z: f64) } derive (free, row)
 type Word : Own { word(s: Str) } derive (free, row)
 proc bad(e: sql.Error) -> Str {
   let s = sql.message(e);
@@ -21,6 +22,20 @@ proc ones(ref what: Str, r: sql.All(One)) {
       ok(v) => {
         let s = for i in 0..vec.len(v) with s: Str = "" { std.append(s, $"{v[i].n};") };
         vec.free_all(v, One.free);
+        s
+      },
+      error(e) => bad(e),
+    },
+  )
+}
+proc reals(ref what: Str, r: sql.All(Three)) {
+  said(
+    what, match r {
+      ok(v) => {
+        let s = for i in 0..vec.len(v) with s: Str = "" {
+          std.append(s, $"{v[i].x} {v[i].y} {v[i].z};")
+        };
+        vec.free_all(v, Three.free);
         s
       },
       error(e) => bad(e),
@@ -53,18 +68,13 @@ proc ask(ref c: sql.Conn) {
     "insert",
     query.exec(
       c, shop(),
-      "insert into vow_typed values (?, ?, ?, ?, ?, ?, ?), (2, ? + 1, null, null, null, null, 'x')",
+      "insert into vow_typed values (?, ?, ?, ?, 0.1, ?, ?), (2, ? + 1, null, null, null, null, 'x')",
       query.int(
         query.text(
           query.int(
             query.int(
-              query.int(
-                query.int_or_null(
-                  query.int(query.int(query.none(), 1), five), option.Option.none()
-                ),
-                9
-              ),
-              16
+              query.int_or_null(query.int(query.int(query.none(), 1), five), option.Option.none()),
+              9
             ),
             five
           ),
@@ -96,11 +106,22 @@ proc ask(ref c: sql.Conn) {
       One.of_row, One.free
     ),
   );
-  ones(
-    "between",
+  // The server finds `real`, `double precision` and `numeric` for these, as it does without a word.
+  reals(
+    "real",
     query.all(
-      c, shop(), "select id as n from vow_typed where ? between id and big order by id", one(five),
-      One.columns(), One.of_row, One.free
+      c, shop(),
+      "select coalesce(r * ?, 0) as x, coalesce(d / ?, 0) as y, cast(coalesce(m + ?, 0) as double precision) as z from vow_typed where r < ? order by id",
+      query.int(query.int(query.int(one(3), 3), five), five), Three.columns(), Three.of_row,
+      Three.free
+    ),
+  );
+  // An index on `n + 1` with an `integer` is only for a number of this type.
+  ones(
+    "cast",
+    query.all(
+      c, shop(), "select id as n from vow_typed where id + cast(? as integer) = ?",
+      query.int(one(1), 3), One.columns(), One.of_row, One.free
     ),
   );
   ones(
@@ -120,13 +141,6 @@ proc ask(ref c: sql.Conn) {
     ),
   );
   vec.drop(v);
-  ones(
-    "alone",
-    query.all(
-      c, shop(), "select ? as n from vow_typed limit ? offset ?",
-      query.int(query.int(one(five), 1), 1), One.columns(), One.of_row, One.free
-    ),
-  );
   ones(
     "case",
     query.all(

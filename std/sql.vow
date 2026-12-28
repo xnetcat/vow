@@ -396,9 +396,12 @@ proc sql.fit(r: sql.Rows, ref columns: Str) -> sql.Answer {
 // ----- Connections -----
 
 // What a driver is asked. `begin(write)` with `true` gets the right to write at once, where there is such a thing.
-// `check` answers `ok` when the connection can be used again by somebody else; it ends a transaction that is open.
+// `check` answers `ok` when the connection can be used again by somebody else; it ends a transaction that is open. `checked` is a `query` that
+// std/query.vow has checked: in `wide` stands a letter for each parameter, `w` for a whole number that has 64 bits in the query, whatever it stands
+// beside, or for a list of them, and `-` for others. A driver whose database asks each value for its own type does the same as for `query`.
 type sql.Ask : Own {
   query(q: Str, args: vec.Vec(sql.Value)),
+  checked(q: Str, args: vec.Vec(sql.Value), wide: Str),
   script(text: Str),
   begin(write: Bool),
   commit,
@@ -443,12 +446,17 @@ proc sql.run(ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value)) -> sql.Answe
   sql.ask(c, sql.Ask.query(Str.clone(q), args))
 }
 
-// Runs one statement: how many rows it inserted, changed or deleted.
-proc sql.exec(ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value)) -> sql.Count {
-  let r = sql.run(c, q, args)?;
+// How many rows a statement inserted, changed or deleted, from its answer.
+proc sql.changed_of(a: sql.Answer) -> sql.Count {
+  let r = a?;
   let n = r.changed;
   sql.Rows.free(r);
   sql.Count.ok(n)
+}
+
+// Runs one statement: how many rows it inserted, changed or deleted.
+proc sql.exec(ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value)) -> sql.Count {
+  sql.changed_of(sql.run(c, q, args))
 }
 
 // Runs all statements of a text, separated by `;`, without parameters.
@@ -462,13 +470,12 @@ type sql.All(T: Own) : Own { ok(rows: vec.Vec(T)), error(e: sql.Error) }
 
 type sql.First(T: Own) : Own { ok(found: option.Owned(T)), error(e: sql.Error) }
 
-// All rows of a query as values of `T`. The columns are found by their names. The statement has run before its rows are read: when one with
-// `returning` gives an error of the kind `mismatch`, what it wrote is there. `sql.within` undoes that. `sql.first` does the same.
-proc sql.all(
-  ghost T: Own, ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value), columns: Str,
-  read: proc(ref r: sql.Rows, row: i64) -> sql.As(T), free: proc(x: T)
+// The rows of an answer as values of `T`: what `sql.all` does with it.
+proc sql.all_of(
+  ghost T: Own, a: sql.Answer, columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T),
+  free: proc(x: T)
 ) -> sql.All(T) {
-  let r = match sql.run(c, q, args) {
+  let r = match a {
     ok(r) => sql.fit(r, columns),
     error(e) => sql.Answer.error(e),
   };
@@ -491,12 +498,20 @@ proc sql.all(
   all
 }
 
-// The first row of a query, or `none`.
-proc sql.first(
+// All rows of a query as values of `T`. The columns are found by their names. The statement has run before its rows are read: when one with
+// `returning` gives an error of the kind `mismatch`, what it wrote is there. `sql.within` undoes that. `sql.first` does the same.
+proc sql.all(
   ghost T: Own, ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value), columns: Str,
-  read: proc(ref r: sql.Rows, row: i64) -> sql.As(T)
+  read: proc(ref r: sql.Rows, row: i64) -> sql.As(T), free: proc(x: T)
+) -> sql.All(T) {
+  sql.all_of(sql.run(c, q, args), columns, read, free)
+}
+
+// The first row of an answer, or `none`.
+proc sql.first_of(
+  ghost T: Own, a: sql.Answer, columns: Str, read: proc(ref r: sql.Rows, row: i64) -> sql.As(T)
 ) -> sql.First(T) {
-  let r = match sql.run(c, q, args) {
+  let r = match a {
     ok(r) => sql.fit(r, columns),
     error(e) => sql.Answer.error(e),
   };
@@ -512,6 +527,14 @@ proc sql.first(
   };
   sql.Rows.free(r);
   found
+}
+
+// The first row of a query, or `none`.
+proc sql.first(
+  ghost T: Own, ref c: sql.Conn, ref q: Str, args: vec.Vec(sql.Value), columns: Str,
+  read: proc(ref r: sql.Rows, row: i64) -> sql.As(T)
+) -> sql.First(T) {
+  sql.first_of(sql.run(c, q, args), columns, read)
 }
 
 // The one value of a query such as `select count(*) from t`; `null` when there is no row.

@@ -114,7 +114,7 @@ fn peer.skip(w: peer.Peer, n: i64) -> peer.Peer {
 type peer.Received : Own { received(link: peer.Link, in: Str, code: i64) }
 
 // Reads once and appends what came to `in`. That may be nothing: with TLS a piece of a record.
-proc peer.receive(link: peer.Link, in: Str) -> peer.Received {
+proc peer.receive_once(link: peer.Link, in: Str) -> peer.Received {
   match link {
     plain(h) => match io.read_text_once(h, in, 65536) {
       ok(in, count) => peer.Received.received(
@@ -161,7 +161,7 @@ proc peer.more(w: peer.Peer) -> peer.Peer {
         off => Unit.unit,
       };
     }
-    let received(link, in, code) = peer.receive(link, in);
+    let received(link, in, code) = peer.receive_once(link, in);
     peer.Peer.peer(link, in, at, most, code, wait, until)
   }
 }
@@ -206,17 +206,17 @@ proc peer.write_part(ref link: peer.Link, ref x: Str, at: i64) -> io.Value {
 }
 
 // What can be done with a connection now.
-type peer.Ready { ready(read: Bool, code: i64) }
+type peer.Room { room(read: Bool, code: i64) }
 
-// Waits until there is something to read or room to write, for as long as `peer.left` says; only for room when `deaf`.
-proc peer.ready(ref link: peer.Link, deaf: Bool, wait: i64, until: i64) -> peer.Ready {
+// Waits until there is something to read or room to write, until `end` on the clock `time.monotonic`, 0: for any time; only for room when
+// `deaf`.
+proc peer.await_room(ref link: peer.Link, deaf: Bool, end: i64) -> peer.Room {
   let number = match link {
     plain(h) => net.number(h),
     secure(c) => net.number(c.r.h),
     off => -1,
   };
-  let ever = wait == 0 && until == 0;
-  let ns = if ever { 3600000000000 } else { std.max(0, peer.left(wait, until)) };
+  let ns = if end == 0 { 3600000000000 } else { std.max(0, end - time.monotonic()) };
   let b = word.store(Bytes.new(24, 0), 0, i64.div(ns, 1000000000));
   let b = word.store(b, 8, i64.rem(ns, 1000000000));
   // 1: something to read. 4: room to write.
@@ -228,47 +228,66 @@ proc peer.ready(ref link: peer.Link, deaf: Bool, wait: i64, until: i64) -> peer.
       Bytes.drop(b);
       // Anything but room to write is told by reading: also that the connection is over.
       let read = !deaf && i64.and(said, 65531) != 0;
-      peer.Ready.ready(read, if said == 0 && !ever { io.timed_out() } else { 0 })
+      peer.Room.room(read, if said == 0 && end != 0 { io.timed_out() } else { 0 })
     },
     error(b, code) => {
       Bytes.drop(b);
-      peer.Ready.ready(false, if code == io.interrupted() { 0 } else { code })
+      peer.Room.room(false, if code == io.interrupted() { 0 } else { code })
     },
   }
 }
 
+// So much is received at most while one text is sent: 64 MB.
+const peer.MOST_MEANWHILE: i64 = 67108864;
+
+// When the next byte has to be written at the latest; 0: never.
+proc peer.write_end(wait: i64, until: i64) -> i64 {
+  if wait <= 0 {
+    until
+  } else {
+    let soon = time.after(time.monotonic(), wait);
+    if until == 0 { soon } else { std.min(soon, until) }
+  }
+}
+
 // Writes all of `x` as it is, on a connection that does not wait. When there is no room, the other side may be writing, too, and
-// go on only when somebody reads: so what came is appended to `in`, at most `most` bytes.
-proc peer.push(
+// go on only when somebody reads: so what came is appended to `in`, at most `most` bytes. Only bytes that were written begin the
+// time `wait` anew, however much comes from the other side.
+proc peer.push_out(
   link: peer.Link, in: Str, ref x: Str, most: i64, wait: i64, until: i64
 ) -> peer.Received {
-  loop (link: peer.Link = link, in: Str = in, at: i64 = 0, deaf: Bool = false) -> peer.Received {
+  loop (
+    link: peer.Link = link, in: Str = in, at: i64 = 0, deaf: Bool = false,
+    end: i64 = peer.write_end(wait, until)
+  ) -> peer.Received {
     if Str.len(x) <= at {
       break(peer.Received.received(link, in, 0))
+    } else if end != 0 && end <= time.monotonic() {
+      break(peer.Received.received(link, in, io.timed_out()))
     } else {
       match peer.write_part(link, x, at) {
         ok(count) => if 0 < count {
-          continue(link, in, at + count, deaf)
+          continue(link, in, at + count, deaf, peer.write_end(wait, until))
         } else {
           break(peer.Received.received(link, in, io.failed()))
         },
         error(code) => if code != io.timed_out() {
           break(peer.Received.received(link, in, code))
         } else {
-          let ready(read, code) = peer.ready(link, deaf, wait, until);
+          let room(read, code) = peer.await_room(link, deaf, end);
           if code != 0 {
             break(peer.Received.received(link, in, code))
           } else if !read {
-            continue(link, in, at, deaf)
+            continue(link, in, at, deaf, end)
           } else {
-            let received(link, in, code) = peer.receive(link, in);
+            let received(link, in, code) = peer.receive_once(link, in);
             if most < Str.len(in) {
               break(peer.Received.received(link, in, io.too_long()))
             } else if code == 0 || code == io.timed_out() {
-              continue(link, in, at, deaf)
+              continue(link, in, at, deaf, end)
             } else if code == io.reset() {
               // Nothing more comes, and the other side may read all the same. If it does not, writing says so.
-              continue(link, in, at, true)
+              continue(link, in, at, true, end)
             } else {
               break(peer.Received.received(link, in, code))
             }
@@ -312,7 +331,8 @@ proc peer.silent(link: peer.Link, code: i64) -> peer.Link {
   }
 }
 
-// Sends all of `s`. What the other side says meanwhile is received, so two that send much to each other do not wait for ever.
+// Sends all of `s`. What the other side says meanwhile is received, so two that send much to each other do not wait for ever. More than
+// `peer.MOST_MEANWHILE` of it is the error `io.too_long()`: that is no answer to what it has not even read.
 proc peer.send(w: peer.Peer, ref s: Str) -> peer.Peer {
   let peer(link, in, at, most, code, wait, until) = w;
   if code != 0 {
@@ -331,8 +351,9 @@ proc peer.send(w: peer.Peer, ref s: Str) -> peer.Peer {
         off => false,
       };
       let n = Str.len(s);
+      let most = std.min(most, std.sat_add(Str.len(in), peer.MOST_MEANWHILE));
       if !secure {
-        peer.push(link, in, s, most, wait, until)
+        peer.push_out(link, in, s, most, wait, until)
       } else {
         loop (link: peer.Link = link, in: Str = in, i: i64 = 0) -> peer.Received
           where 0 <= i, i <= n {
@@ -342,7 +363,7 @@ proc peer.send(w: peer.Peer, ref s: Str) -> peer.Peer {
             let len = if n - i < 65536 { n - i } else { 65536 };
             let sealed(link, x, code) = peer.sealed(link, s, i, len);
             let received(link, in, code) = if code == 0 {
-              peer.push(link, in, x, most, wait, until)
+              peer.push_out(link, in, x, most, wait, until)
             } else {
               peer.Received.received(link, in, code)
             };

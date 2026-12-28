@@ -5,7 +5,7 @@
 //   Q QUERY VALUE .. a query, in a transaction that is taken back. VALUE: `i5`, `r2.5`, `tabc`, `b1`, `xab`, `l{1,2}` a list of whole numbers; `N` is null, and
 //                    `Ni` one that could be a whole number
 //
-// PostgreSQL gets the text that std/query.vow makes of a query.
+// PostgreSQL is told which parameters have 64 bits, as std/query.vow does it.
 //
 // It answers a `Q` with one line: `E MESSAGE`, or `R` and the rows with a space before each cell and ` ;` behind each row. A cell is `n`,
 // `i5`, `r`, `tabc` or `xab`, where bytes that are no letters are left out.
@@ -49,7 +49,7 @@ proc value(ref s: Str) -> sql.Value {
   }
 }
 
-// Which type the check was told, as far as `query.typed` asks.
+// Which type the check was told, as far as `query.wide` asks.
 proc kind(ref s: Str) -> i64 {
   let c = text.byte_at(s, 0);
   if c == 'i' {
@@ -80,8 +80,8 @@ proc failed(e: sql.Error) -> Str {
   all
 }
 
-proc run(ref c: sql.Conn, ref q: Str, values: vec.Vec(sql.Value)) -> Str {
-  match sql.run(c, q, values) {
+proc told(a: sql.Answer) -> Str {
+  match a {
     error(e) => failed(e),
     ok(r) => {
       let wide = vec.len(r.names);
@@ -100,6 +100,10 @@ proc run(ref c: sql.Conn, ref q: Str, values: vec.Vec(sql.Value)) -> Str {
   }
 }
 
+proc run(ref c: sql.Conn, ref q: Str, values: vec.Vec(sql.Value)) -> Str {
+  told(sql.run(c, q, values))
+}
+
 proc ask(ref c: sql.Conn, ref l: Str) {
   let parts = text.to_vec(text.split(l, "\t"));
   let values = for i in 1..vec.len(parts) with v: vec.Vec(sql.Value) = vec.new() {
@@ -108,19 +112,17 @@ proc ask(ref c: sql.Conn, ref l: Str) {
   if 0 < vec.len(parts) {
     let begun = run(c, "begin", vec.new());
     Str.drop(begun);
-    let words = match c.dialect {
+    let s = match c.dialect {
       postgres => {
         let kinds = for i in 1..vec.len(parts) with v: vec.Vec(i64) = vec.new() {
           vec.push(v, kind(parts[i]))
         };
-        let words = query.typed(parts[0], kinds);
+        let wide = query.wide(parts[0], kinds);
         vec.drop(kinds);
-        words
+        told(sql.ask(c, sql.Ask.checked(Str.clone(parts[0]), values, wide)))
       },
-      _ => Str.clone(parts[0]),
+      _ => run(c, parts[0], values),
     };
-    let s = run(c, words, values);
-    Str.drop(words);
     let back = run(c, "rollback", vec.new());
     Str.drop(back);
     print_line(s);

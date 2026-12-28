@@ -1100,15 +1100,30 @@ fn a_store_has_one_process() {
 
 // ----- Postgres -------------------------------------------------------------------------
 
+/// The next client, which has to come in time.
+fn accept(listener: &TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).expect("a listener that does not wait");
+    let start = Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((client, _)) => {
+                client.set_nonblocking(false).expect("a client that waits");
+                client.set_read_timeout(Some(PATIENCE)).expect("timeout");
+                return client;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && start.elapsed() < PATIENCE => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("nobody came: {e}"),
+        }
+    }
+}
+
 /// A server for one client on a port of its own.
 fn serve(f: impl FnOnce(TcpStream) + Send + 'static) -> (u16, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("address").port();
-    let thread = std::thread::spawn(move || {
-        let (client, _) = listener.accept().expect("accept");
-        client.set_read_timeout(Some(PATIENCE)).expect("timeout");
-        f(client);
-    });
+    let thread = std::thread::spawn(move || f(accept(&listener)));
     (port, thread)
 }
 
@@ -1693,6 +1708,81 @@ fn prepared_statements_are_closed_on_the_server() {
     assert_eq!(ran.text().matches("error: ").count(), 60, "{}", ran.text());
 }
 
+/// A program can have a statement with the name that this library would give to the next one. Nothing has run when the server says so, and another
+/// name is taken; in a transaction, which that error has ended, the next statement gets one. A server that has all names gets no endless questions.
+#[test]
+fn names_of_statements_that_are_taken() {
+    let (port, server) = serve(|mut c| {
+        let (mut names, mut tx) = (Vec::new(), false);
+        rounds(&mut c, |round, _| {
+            if round[0].0 == b'Q' {
+                tx = round[0].1.starts_with(b"begin");
+                return [&msg(b'C', if tx { b"BEGIN\0" } else { b"ROLLBACK\0" })[..], if tx { b"Z\0\0\0\x05T" } else { READY }].concat();
+            }
+            let name = String::from_utf8_lossy(round[0].1.split(|b| *b == 0).next().unwrap_or_default()).into_owned();
+            names.push(name.clone());
+            if ["vow_1", "vow_2", "vow_5"].contains(&&name[..]) {
+                [&fault("42P05")[..], if tx { b"Z\0\0\0\x05E" } else { READY }].concat()
+            } else {
+                [&msg(b'1', b"")[..], RAN].concat()
+            }
+        });
+        assert_eq!(names, ["vow_1", "vow_2", "vow_4", "vow_5", "vow_6"]);
+    });
+    let ran = ask(port, "secret", "", "select 1\n\\begin\nselect 2\n\\rollback\nselect 2\n");
+    server.join().expect("server");
+    let lines: Vec<String> = ran.text().lines().map(|l| l.split(':').next().unwrap_or_default().to_string()).collect();
+    assert_eq!(lines, ["0 rows, 0 changed", "0 rows, 0 changed", "error", "0 rows, 0 changed", "0 rows, 0 changed"], "{}", ran.text());
+    let (port, server) = serve(|mut c| {
+        let mut n = 0;
+        rounds(&mut c, |_, _| {
+            n += 1;
+            [&fault("42P05")[..], READY].concat()
+        });
+        assert_eq!(n, 41);
+    });
+    let ran = ask(port, "secret", "", "select 1\n");
+    server.join().expect("server");
+    assert!(ran.text().starts_with("error: ") && ran.text().contains("(42P05)"), "{}", ran.text());
+}
+
+/// A server that speaks and reads nothing: what it says does not make the time to write longer, and there is a bound for it.
+#[test]
+fn a_server_that_only_speaks() {
+    fn copy(c: &mut TcpStream) {
+        body(c).expect("startup");
+        c.write_all(&[&msg(b'R', b"\0\0\0\0")[..], READY].concat()).expect("write");
+        message(c).expect("the copy");
+        c.write_all(&msg(b'G', b"\0\0\0")).expect("write");
+    }
+    let dir = Dir::new("speaks-only");
+    let text = b"\\copyraw\tcopy t from stdin\t30000000\nselect 1\n";
+    // For a minute: a client that waits as long says that the connection was ended.
+    let (port, server) = serve(|mut c| {
+        copy(&mut c);
+        let one = msg(b'N', b"SNOTICE\0Mx\0\0");
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) && c.write_all(&one).is_ok() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let ran = db("postgres").run(Target::Native, &[&format!("postgres://ada@127.0.0.1:{port}/shop"), "500"], text, &dir.0);
+    server.join().expect("server");
+    assert_eq!(ran.text().matches("timed out").count(), 2, "{}", ran.text());
+    let (port, server) = serve(|mut c| {
+        copy(&mut c);
+        let one = msg(b'N', format!("SNOTICE\0M{}\0\0", "x".repeat(8000)).as_bytes()).repeat(100);
+        let mut sent = 0;
+        while c.write_all(&one).is_ok() {
+            sent += one.len();
+            assert!(sent < 512 << 20, "the client takes everything");
+        }
+    });
+    let ran = db("postgres").run(Target::Native, &[&format!("postgres://ada@127.0.0.1:{port}/shop")], text, &dir.0);
+    server.join().expect("server");
+    assert_eq!(ran.text().matches("too long").count(), 2, "{}", ran.text());
+}
+
 /// 16 MB of notices, more than all buffers on the way hold.
 fn noise(c: &mut TcpStream) {
     let one = msg(b'N', format!("SNOTICE\0C00000\0M{}\0\0", "n".repeat(1000)).as_bytes()).repeat(1000);
@@ -1821,7 +1911,7 @@ fn a_copy_that_is_none() {
 /// Passwords in the form of RFC 4013, as `libpq` and the server have them; what is no UTF-8, or has a character that is not allowed, stays as it is.
 #[test]
 fn passwords_that_are_prepared() {
-    let cases: [(&str, &[u8]); 13] = [
+    let cases: [(&str, &[u8]); 15] = [
         ("pa%C2%B2ss", b"pa2ss"),
         ("a%C2%A0b", b"a b"),
         ("x%C2%ADy", b"xy"),
@@ -1837,6 +1927,9 @@ fn passwords_that_are_prepared() {
         ("%E2%80%8E%C2%B2", "\u{200e}\u{b2}".as_bytes()),
         ("%F0%9F%A6%8A%C2%B2", "\u{1f98a}\u{b2}".as_bytes()),
         ("%C2%AD", "\u{ad}".as_bytes()),
+        // Newer than the Unicode of the servers: that these stand for `S` and `A` they do not know.
+        ("a%EA%9F%B1", "a\u{a7f1}".as_bytes()),
+        ("%F0%9C%B3%96%C2%B2", "\u{1ccd6}\u{b2}".as_bytes()),
     ];
     for (address, password) in cases {
         let (port, server) = serve(move |mut c| assert!(scram_for(&mut c, password, |s| s), "{address}"));
@@ -1888,8 +1981,7 @@ fn a_pool_whose_connection_breaks() {
     let server = std::thread::spawn(move || {
         let mut heard = Vec::new();
         for n in 1..=2 {
-            let (mut c, _) = listener.accept().expect("accept");
-            c.set_read_timeout(Some(PATIENCE)).expect("timeout");
+            let mut c = accept(&listener);
             let end = c.try_clone().expect("clone");
             postgres(&mut c, |q| {
                 heard.push(format!("{n} {q}"));
@@ -1969,8 +2061,10 @@ fn commands_and_answers_of_redis() {
 fn a_transaction_that_the_server_refuses() {
     const TWO: &str = "\\together\nincr\ta\nincr\tb\n\\end\nget\tk\n";
     // What the server says after the greeting, what the program sends beside `TWO`, what the server hears, and what the two lines of the program say.
-    let cases: [(&[&str], &str, &str, [&str; 2]); 12] = [
+    let cases: [(&[&str], &str, &str, [&str; 2]); 13] = [
         (&["+PONG\r\n", "-NOPERM no multi\r\n", "$1\r\nv\r\n"], TWO, "multi\nget k\n", ["error: NOPERM no multi", "'v'"]),
+        // The connection ends: this is another error, because nobody knows whether they have run.
+        (&["+PONG\r\n", "+OK\r\n"], TWO, "multi\n", ["error: the connection to Redis is over", "error: "]),
         (&["+PONG\r\n", "-LOADING wait\r\n", "$1\r\nv\r\n"], TWO, "multi\nget k\n", ["error: LOADING wait", "'v'"]),
         (&["+PONG\r\n", ":1\r\n", "$1\r\nv\r\n"], TWO, "multi\n", ["error: ", "error: "]),
         // One command is refused, and so is the whole. The reason is the first one.
@@ -2030,7 +2124,8 @@ fn a_transaction_that_the_server_refuses() {
         let got: Vec<&str> = ran.text().lines().collect();
         assert_eq!(got.len(), 2, "{i}: {got:?}");
         for (got, want) in got.iter().zip(lines) {
-            assert!(if want == "error: " { got.starts_with(want) } else { *got == want }, "{i}: {got:?} and not {want:?}");
+            let begins = want == "error: " || want.ends_with("is over");
+            assert!(if begins { got.starts_with(want) } else { *got == want }, "{i}: {got:?} and not {want:?}");
         }
     }
     // The transaction of the program itself stays open.
@@ -2041,6 +2136,40 @@ fn a_transaction_that_the_server_refuses() {
     assert_eq!(heard, "ping\nmulti\nincr a\nexec\nmulti\nincr b\nexec\n");
     let text = ran.text();
     assert!(text.starts_with("'OK'\n'QUEUED'\nerror: ") && text.ends_with("\n[1]\n[2]\n"), "{text}");
+}
+
+/// While a transaction of the program is open, no command is sent that changes for what the connection is there: the server would tell what it did in
+/// the answer of `exec`, and messages of a channel would be taken for the answers of the next commands.
+#[test]
+fn a_transaction_does_not_change_the_connection() {
+    const NO: &str = "error: between `multi` and `exec` ";
+    let ok = |n: usize| ["+PONG\r\n"].into_iter().chain(["+OK\r\n"; 9].into_iter().take(n)).collect::<Vec<_>>();
+    let cases = [
+        (ok(3), "multi\nsubscribe\tnews\nexec\nget\ta\n", "multi\nexec\nget a\n", vec!["'OK'", NO, "'OK'", "'OK'"]),
+        (ok(1), "\\all\nmulti\nsubscribe\tnews\nexec\n\\end\nget\ta\n", "get a\n", vec![NO, "'OK'"]),
+        (ok(1), "\\all\nget\ta\nmulti\nHELLO\t3\n\\end\nget\ta\n", "get a\n", vec![NO, "'OK'"]),
+        (
+            ok(2),
+            "multi\nunsubscribe\tnews\nreset\nquit\npsubscribe\tn*\nssubscribe\tnews\nhello\t2\ndiscard\n",
+            "multi\ndiscard\n",
+            vec!["'OK'", NO, NO, NO, NO, NO, NO, "'OK'"],
+        ),
+        // Behind the end of the transaction it can.
+        (
+            vec!["+PONG\r\n", "+OK\r\n", "+QUEUED\r\n", "*1\r\n:1\r\n", "*3\r\n+subscribe\r\n+news\r\n:1\r\n"],
+            "\\all\nmulti\nincr\ta\nexec\nsubscribe\tnews\n\\end\nget\ta\n",
+            "multi\nincr a\nexec\nsubscribe news\n",
+            vec!["['OK' 'QUEUED' [1] ['subscribe' 'news' 1]]", "error: this connection listens"],
+        ),
+        // Something on the way has a transaction of which nobody here knows.
+        (vec!["+PONG\r\n", "+QUEUED\r\n", "+OK\r\n"], "subscribe\tnews\nget\ta\n", "subscribe news\n", vec!["error: ", "error: "]),
+    ];
+    for (i, (says, text, want, lines)) in cases.into_iter().enumerate() {
+        let (ran, heard) = redis(says.leak(), text);
+        assert_eq!(heard, format!("ping\n{want}"), "{i}: {}", ran.text());
+        let got: Vec<&str> = ran.text().lines().collect();
+        assert!(got.len() == lines.len() && got.iter().zip(&lines).all(|(g, w)| g.starts_with(w)), "{i}: {got:?} and not {lines:?}");
+    }
 }
 
 /// A connection listens when the server has said so, and to as many channels as it said.
@@ -2334,54 +2463,78 @@ fn lists_for_postgres() {
     assert_eq!((ran.status, ran.text()), (Some(0), want));
 }
 
+/// A name that is written like a function does not change which parameters are whole numbers of 64 bits.
+#[test]
+fn names_like_functions_do_not_change_the_types() {
+    let dir = Dir::new("wide");
+    let ran = db("wide").run(Target::Native, &[] as &[&str], b"", &dir.0);
+    let want = ["----w", "w-w", "w-w", "ww", "wwww", "ww", "ww", "wwww", "ww", "wwwwww", "wwww"];
+    let text = ran.text();
+    let got: Vec<&str> = text.lines().filter(|l| l.contains("  ") && !l.starts_with(' ')).collect();
+    assert_eq!(got.len(), want.len(), "{ran:?}");
+    for (line, letters) in got.iter().zip(want) {
+        assert_eq!(line.split("  ").next(), Some(letters), "{line}");
+    }
+}
+
 /// Whole numbers of a checked query have 64 bits, whatever they stand beside: the server is told their type. `substr` and `round` get the `integer` that they
 /// want, also with names, texts, comments and brackets in between.
 #[test]
 fn whole_numbers_of_checked_queries_on_postgres() {
+    // The types that the server finds for the parameters of each query, and those with which it is prepared: 20 is `bigint`, 1016 a list of them,
+    // and 0 leaves it to the server.
+    let cases: [(&[i32], &[i32]); 11] = [
+        (&[23, 20, 21, 1700, 701, 25, 23], &[20, 0, 20, 0, 0, 0, 20]),
+        (&[23], &[20]),
+        (&[21], &[20]),
+        (&[23], &[20]),
+        (&[700, 701, 1700, 700], &[0, 0, 0, 0]),
+        (&[23, 23], &[20, 20]),
+        (&[21, 23, 1700, 700], &[20, 20, 0, 0]),
+        (&[1007, 1231, 1022], &[1016, 0, 0]),
+        (&[23, 23], &[20, 20]),
+        // Those in the brackets of `substr` and `round` have to be an `integer`.
+        (&[23, 23, 23, 23, 23], &[0, 0, 0, 0, 20]),
+        (&[20, 1700, 701, 23], &[0, 0, 0, 20]),
+    ];
+    let types = |t: &[i32]| [&(t.len() as u16).to_be_bytes()[..], &t.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<_>>()].concat();
     let dir = Dir::new("typed");
-    let (port, server) = serve(|mut c| {
-        let mut heard = Vec::new();
-        postgres(&mut c, |q| {
-            heard.push(q.to_string());
-            Ok(vec![])
+    let (port, server) = serve(move |mut c| {
+        let (mut n, mut asked): (usize, Option<Vec<u8>>) = (0, None);
+        rounds(&mut c, |round, _| {
+            if round[0].0 == b'Q' {
+                return [&msg(b'C', b"DROP TABLE\0")[..], READY].concat();
+            }
+            let kinds: Vec<u8> = round.iter().map(|m| m.0).collect();
+            let name = round[0].1.iter().position(|b| *b == 0).expect("a name");
+            let end = name + 1 + round[0].1[name + 1..].iter().position(|b| *b == 0).expect("a text");
+            let (text, with) = (round[0].1[name + 1..end].to_vec(), &round[0].1[end + 1..]);
+            if let Some(before) = asked.take() {
+                // Another name, the same text, and the types.
+                assert_eq!((&kinds[..], name), (&b"PBDES"[..], format!("vow_{n}").len()));
+                assert_eq!((String::from_utf8_lossy(&text), with), (String::from_utf8_lossy(&before), &types(cases[n - 1].1)[..]));
+                return [&msg(b'1', b"")[..], RAN].concat();
+            }
+            // Nothing runs when it asks for the types.
+            assert_eq!((&kinds[..], name), (&b"PDS"[..], 0));
+            let Some((found, _)) = cases.get(n) else { return [&fault("42P01")[..], READY].concat() };
+            assert_eq!(with, types(&vec![0; found.len()]), "{}", String::from_utf8_lossy(&text));
+            (n, asked) = (n + 1, Some(text));
+            [&msg(b'1', b"")[..], &msg(b't', &types(found)), &msg(b'n', b""), READY].concat()
         });
-        let p = |n: u32| format!("cast(${n} as int8)");
-        let l = |n: u32| format!("cast(${n} as int8[])");
-        let (one, two, three) = (p(1), p(2), p(3));
-        assert_eq!(
-            heard[2..],
-            [
-                format!("insert into vow_typed values ({one}, {two}, {three}, {}, {}, {}, $7), (2, {} + 1, null, null, null, null, 'x')", p(4), p(5), p(6), p(8)),
-                format!("select id as n from vow_typed where big = {one} + 1"),
-                format!("select coalesce(small, {one}) as n from vow_typed order by id"),
-                format!("select id * {one} as n from vow_typed order by id"),
-                format!("select id as n from vow_typed where {one} between id and big order by id"),
-                format!("select id as n from vow_typed where small + {one} in ({two}, 3) or m in ({three}, 4) or r = {}", p(4)),
-                format!("select id as n from vow_typed where id = any ({}) or m = any ({}) or d = any ({}) order by id", l(1), l(2), l(3)),
-                format!("select {one} as n from vow_typed limit {two} offset {three}"),
-                format!("select case when id = {one} then {two} else id end as n from vow_typed where id = 1"),
-                format!(
-                    "select substr(t, cast( {one} as int4), cast( length(substring (t, cast( 1 as int4), cast( {two} as int4))) - {three} as int4)) || \
-                     SUBSTR /* ( */ ('(,?', cast( 1 as int4)) || round(coalesce(m, 0) / 7, cast( {} as int4)) as s from vow_typed -- substr(?,\r \
-                     where id = {} and t <> 'substr(1, 2'",
-                    p(4),
-                    p(5)
-                ),
-                format!("update vow_typed set big = big + {one}, m = {two}, d = {three} where id < {}", p(4)),
-                format!("update vow_typed set small = {one} where id = {two}"),
-            ]
-        );
+        assert_eq!(n, cases.len());
     });
     let ran = db("typed").run(Target::Native, &[&format!("postgres://ada@127.0.0.1:{port}/shop")], b"", &dir.0);
     server.join().unwrap_or_else(|_| panic!("{ran:?}"));
-    assert_eq!(ran.status, Some(0));
+    // The server refuses the last one before it says the types.
+    assert!(ran.status == Some(0) && ran.text().ends_with("\ntoo large: ERROR wrong: no (42P01)\n"), "{}", ran.text());
     let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
         eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
         return;
     };
     let ran = db("typed").run(Target::Native, &[&address], b"", &dir.0);
-    let want = "insert: 2\nsum: 2;\ncoalesce: 5000000000;5000000000;\nproduct: 5000000000;10000000000;\nbetween: 1;2;\nlist: 1;\nany: 1;\n\
-         alone: 5000000000;\ncase: 5000000000;\nsubstr: bcd(,?1.286;\nupdate: 2\ntoo large: ERROR mismatch: smallint out of range (22003)\n";
+    let want = "insert: 2\nsum: 2;\ncoalesce: 5000000000;5000000000;\nproduct: 5000000000;10000000000;\nreal: 0.3 1666666666.6666667 5000000009.0;\n\
+         cast: 2;\nlist: 1;\nany: 1;\ncase: 5000000000;\nsubstr: bcd(,?1.286;\nupdate: 2\ntoo large: ERROR mismatch: smallint out of range (22003)\n";
     assert_eq!((ran.status, ran.text()), (Some(0), want));
 }
 

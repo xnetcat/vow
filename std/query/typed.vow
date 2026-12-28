@@ -1,5 +1,5 @@
-// A query that was checked for PostgreSQL, with the types that `query.verdict` counted on, for std/query.vow. The server gives a
-// parameter the type of what it stands beside, down to the size: in `big = ? + 1` it would be an `integer`, and 5000000000 an error.
+// Which parameters of a query that was checked for PostgreSQL are whole numbers of 64 bits, for std/query.vow. Without a word about it the
+// server gives a parameter the type of what it stands beside, down to the size: in `big = ? + 1` that is an `integer`, and 5000000000 an error.
 // `import "std/query/typed.vow";`
 
 import "std/sql.vow";
@@ -7,10 +7,16 @@ import "std/text.vow";
 import "std/url.vow";
 import "std/vec.vow";
 
-// Where the text or name in quotes ends that begins at `i`. The mark twice is the mark itself: it ends one and begins the next.
+// Where the text or name in quotes ends that goes on at `i`. The mark twice is the mark itself.
 fn query.quoted_end(ref s: Str, i: i64, mark: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
   if i < Str.len(s) {
-    if s[i] == mark { i + 1 } else { query.quoted_end(s, i + 1, mark) }
+    if s[i] != mark {
+      query.quoted_end(s, i + 1, mark)
+    } else if text.byte_at(s, i + 1) == mark {
+      query.quoted_end(s, i + 2, mark)
+    } else {
+      i + 1
+    }
   } else {
     i
   }
@@ -32,101 +38,76 @@ fn query.name_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) -
   }
 }
 
-fn query.digits_end(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
-  if i < Str.len(s) { if text.is_digit(s[i]) { query.digits_end(s, i + 1) } else { i } } else { i }
-}
-
-// Whether the name in `s` from `i` up to `to`, with quotes or without, is `name`.
-fn query.is_named(ref s: Str, i: i64, to: i64, ref name: Str) -> Bool {
-  let quoted = text.byte_at(s, i) == '"';
-  let w = if quoted { text.slice(s, i +% 1, to -% 1) } else { url.lower(text.slice(s, i, to)) };
-  let r = w == name;
+// Whether the name in `s` from `i` up to `to` is that of a function whose arguments behind the first one are of the type `integer`.
+fn query.wants_small(ref s: Str, i: i64, to: i64) -> Bool {
+  let w = url.lower(text.slice(s, i, to));
+  let r = w == "substr" || w == "substring" || w == "round";
   let _ = Str.drop(w);
   r
 }
 
-// What the brackets are that are open. `other`: any. `first`: those of a function whose arguments behind the first one are of the type
-// `integer`, before the first comma, and `small`: behind it.
+// What the brackets are that are open. `first`: those of such a function before the first comma, and `small`: behind it, and all that are
+// open in these.
 type query.Bracket { other, first, small } derive (eq)
 
-// The words before a bracket. `into`: the last one is `into`. `small`: it is `substr`, `substring` or `round`, and no table to insert into.
-type query.Before { before(into: Bool, small: Bool) }
+fn query.with_top(v: vec.Vec(query.Bracket), b: query.Bracket) -> vec.Vec(query.Bracket) {
+  if 0 < vec.len(v) { vec.set(v, vec.len(v) - 1, b) } else { v }
+}
 
-// `q` with `cast(? as int8)` for each parameter of the kind of a whole number, and `cast(? as int8[])` for a list of them. `kinds` are those of
-// `std/query/types.vow`, the first one first. The functions that want an `integer` are given one: `substr(s, cast(.. as int4))`. It
-// is only right for a text that `query.verdict` finds good: there is no `$$`, no `E'..'` and no comment in a comment, and the parameters stand in
-// their order.
-proc query.typed(ref q: Str, ref kinds: vec.Vec(i64)) -> Str {
-  let no = query.Before.before(false, false);
+// A letter for each parameter of `q`: `w` for a whole number of 64 bits or a list of them, and `-` for others. `kinds` are those of
+// `std/query/types.vow`, the first one first. In an argument that has to be an `integer` it is `-`, as `query.in_small` has it in
+// std/query/check.vow. It is only right for a text that `query.verdict` finds good: there is no `$$`, no `E'..'` and no comment in a
+// comment, and the parameters stand in their order. A table or a column can have the name of such a function, but no parameter stands in
+// the brackets behind it.
+proc query.wide(ref q: Str, ref kinds: vec.Vec(i64)) -> Str {
   loop (
-    i: i64 = 0, k: i64 = 0, out: Str = "", open: vec.Vec(query.Bracket) = vec.new(query.Bracket),
-    last: query.Before = no
+    i: i64 = 0, out: Str = "", open: vec.Vec(query.Bracket) = vec.new(query.Bracket),
+    small: Bool = false
   ) -> Str {
     if i in 0..Str.len(q) {
       let b = q[i];
       let next = text.byte_at(q, i + 1);
       let top = if 0 < vec.len(open) { open[vec.len(open) - 1] } else { query.Bracket.other };
       if b == '?' {
-        let to = query.digits_end(q, i + 1);
+        let k = Str.len(out);
         let kind = if k in 0..vec.len(kinds) { i64.and(kinds[k], -17) } else { 0 };
-        let out = if kind == 1 || kind == 257 { Str.concat(out, "cast(") } else { out };
-        let out = text.append_range(out, q, i, to);
-        let out = if kind == 1 {
-          Str.concat(out, " as int8)")
-        } else if kind == 257 {
-          Str.concat(out, " as int8[])")
-        } else {
-          out
-        };
-        continue(to, std.sat_add(k, 1), out, open, no)
+        let is = (kind == 1 || kind == 257) && top != query.Bracket.small;
+        continue(i + 1, Str.push(out, if is { 'w' } else { '-' }), open, false)
       } else if b == '(' {
-        let is = if last.small { query.Bracket.first } else { query.Bracket.other };
-        continue(i + 1, k, text.push_byte(out, b), vec.push(open, is), no)
-      } else if b == ',' && top != query.Bracket.other {
-        let out = Str.concat(
-          out, if top == query.Bracket.small { " as int4), cast(" } else { ", cast(" }
-        );
-        let open = if 0 < vec.len(open) {
-          vec.set(open, vec.len(open) - 1, query.Bracket.small)
+        let is = if top == query.Bracket.small {
+          top
+        } else if small {
+          query.Bracket.first
         } else {
-          open
+          query.Bracket.other
         };
-        continue(i + 1, k, out, open, no)
+        continue(i + 1, out, vec.push(open, is), false)
+      } else if b == ',' && top == query.Bracket.first {
+        continue(i + 1, out, query.with_top(open, query.Bracket.small), false)
       } else if b == ')' {
-        let out = if top == query.Bracket.small { Str.concat(out, " as int4)") } else { out };
         let open = if 0 < vec.len(open) {
           let removed(open, _) = vec.take_last(open);
           open
         } else {
           open
         };
-        continue(i + 1, k, text.push_byte(out, b), open, no)
+        continue(i + 1, out, open, false)
       } else if b == '-' && next == '-' {
-        let to = query.line_end(q, i);
-        continue(to, k, text.append_range(out, q, i, to), open, last)
+        continue(query.line_end(q, i), out, open, small)
       } else if b == '/' && next == '*' {
         let to = match text.find(q, "*/", i + 2) {
           some(to) => std.sat_add(to, 2),
           none => Str.len(q),
         };
-        continue(to, k, text.append_range(out, q, i, to), open, last)
-      } else if b == '\'' {
-        let to = query.quoted_end(q, i + 1, b);
-        continue(to, k, text.append_range(out, q, i, to), open, no)
+        continue(to, out, open, small)
+      } else if b == '\'' || b == '"' {
+        continue(query.quoted_end(q, i + 1, b), out, open, false)
       } else {
-        let to = if b == '"' { query.quoted_end(q, i + 1, b) } else { query.name_end(q, i) };
+        let to = query.name_end(q, i);
         if i < to {
-          let small = !last.into
-            && (
-              query.is_named(q, i, to, "substr") || query.is_named(q, i, to, "substring")
-                || query.is_named(q, i, to, "round")
-            );
-          let into = b != '"' && query.is_named(q, i, to, "into");
-          let last = query.Before.before(into, small);
-          continue(to, k, text.append_range(out, q, i, to), open, last)
+          continue(to, out, open, query.wants_small(q, i, to))
         } else {
-          let blank = b <= 32;
-          continue(i + 1, k, text.push_byte(out, b), open, if blank { last } else { no })
+          continue(i + 1, out, open, b <= 32 && small)
         }
       }
     } else {

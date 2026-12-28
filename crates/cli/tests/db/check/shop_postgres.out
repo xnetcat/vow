@@ -289,11 +289,11 @@ delete from users where nme = 1
 select ? + 1
     good big
 select ?
-    good big
+    `?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
 select coalesce(?, name) from users
     good text
 select coalesce(?, name) from users
-    `coalesce(?, name)`: a text and a whole number of 64 bits do not fit together
+    `coalesce(?, name)`: a text and a whole number do not fit together
 select id from users where ? = ?1
     `?1`: for PostgreSQL each parameter stands once and in its order; write `?`
 select id from users where id = ? or name = ?1
