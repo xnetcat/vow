@@ -2,7 +2,8 @@
 //! every place of a program. Each comment has a number, and after a rewrite all of them are there, in their order.
 //!
 //! `VOW_TEST_REWRITES=n/m` takes the n-th of m shares of all programs of the repository, with
-//! `cargo test -p vow-cli --test rewrites -- --ignored`: all of them take an hour.
+//! `cargo test -p vow-cli --test rewrites -- --ignored`. On a busy machine with eight processors all of them take nine minutes for
+//! `vow fmt --light`, and a twelfth of them (`1/12`) nine minutes for the fixes.
 
 #[path = "../../lsp/tests/support/mod.rs"]
 mod support;
@@ -191,6 +192,7 @@ const WITH_FIXES: &[&str] = &[
     "fn at(n: i64, ghost low: 0 <= n) -> i64 { n }\n\nproc main() { ghost let a: 1 <= 2 = auto; ghost let b: 0 <= 5 = auto; print(at(5, b)); }\n",
     "proc size(ref s: Str) -> i64 { let copy = Str.clone(s); let n = Str.len(copy) + Str.len(s); Str.drop(copy); n }\n\nproc main() { print(size(\"abc\")); }\n",
     "proc main() { loop (i: i64 = 0) -> Unit { if i < 3 { let s = Str.clone(\"abc\"); print(s); Str.drop(s); continue(i + 1) } else { break(Unit.unit) } } }\n",
+    "fn f(n: i64) -> i64 { match n < 3 with at { true => 1, false => 2 } }\n\nproc main() { print(f(1)); }\n",
     "proc main() { for i in 0..3 { let s = Str.clone(\"abc\"); print(s); Str.drop(s); } print(1); }\n",
     "proc twice(n: i64) -> i64 { n + n }\n\nproc main() { print(twice(2)); }\n",
     "proc f(x: i64) -> i64 { match x { 0 => { let y = 2; 1 }, n => { if true { n } else { 3 } } } }\n\nproc main() { let a = 1; let b = a; let c = f(x = 3); f(1); 1; }\n",

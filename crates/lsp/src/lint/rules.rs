@@ -418,7 +418,19 @@ impl Rules<'_> {
                     Next::Found(Verdict { message: message.clone(), help: None, fixes: vec![blank.clone()], certain: false })
                 }),
                 Role::Proof => {
-                    let from = self.text[..b.at.start].trim_end().strip_suffix("with").map_or(b.at.start, |t| t.trim_end().len());
+                    // With the `with` before it, and the space before that. A comment there ends with its line, which stays.
+                    let tokens = &self.names.tokens[..self.names.tokens.partition_point(|t| range(t).end <= b.at.start)];
+                    let from = match tokens {
+                        [.., before, with] if with.tok == Tok::With => {
+                            let (before, with) = (range(before).end, range(with).start);
+                            if self.text[before..with].trim().is_empty() {
+                                before
+                            } else {
+                                with
+                            }
+                        }
+                        _ => b.at.start,
+                    };
                     let edits: Edits = vec![(from..b.at.end, String::new())];
                     self.add("unused-variable", b.at.clone(), move |_| certain(message.clone(), "Remove it", edits.clone()));
                 }
