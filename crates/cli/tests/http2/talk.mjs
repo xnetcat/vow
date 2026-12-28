@@ -1,11 +1,12 @@
 // node talk.mjs PEER: talks HTTP/2 with `peer.vow`: with the client and the server of Node, with curl, and with frames made by hand.
-// PARTS chooses among blocks, server, tls, client, wrong, floods, slow, drips, silent, beside and noise (NOISE_MS long, SEEDS at the same time). DIR: an empty directory, for a
+// PARTS chooses among blocks, server, tls, client, wrong, floods, slow, drips, silent, beside, cuts, limits and noise (NOISE_MS long, SEEDS at the same time). DIR: an empty directory, for a
 // certificate.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http2 from "node:http2";
 import net from "node:net";
 import readline from "node:readline";
+import tls from "node:tls";
 import { promisify } from "node:util";
 import { begin, memory, spawn } from "../outside/children.mjs";
 
@@ -24,8 +25,8 @@ const curlHasTwo = !windows || execFileSync("curl", ["-V"], { encoding: "latin1"
 const versions = (two) => ["--http1.1", ...(curlHasTwo ? [two] : [])];
 const sum = (b, x = 0) => { for (const c of b) x = (x * 31 + c + 1) % 1000000007; return x; };
 
-async function serve({ threads = 4, wait = 5000, total = 6 * wait, secure = false, old = false } = {}) {
-  const { p, port, said } = await begin((port) => spawn(peer, ["serve", port, threads, ...(secure ? [`${dir}/cert.pem`, `${dir}/key.pem`] : [])], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, WAIT: String(wait), TOTAL: String(total), ...(old ? { OLD: "1" } : {}) } }));
+async function serve({ threads = 4, wait = 5000, total = 6 * wait, secure = false, old = false, loop = 0 } = {}) {
+  const { p, port, said } = await begin((port) => spawn(peer, ["serve", port, threads, ...(secure ? [`${dir}/cert.pem`, `${dir}/key.pem`] : [])], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, WAIT: String(wait), TOTAL: String(total), ...(old ? { OLD: "1" } : {}), LOOP: String(loop) } }));
   const over = new Promise((r) => p.on("exit", r));
   return { p, port, said, over };
 }
@@ -312,9 +313,9 @@ const HELLO = Buffer.concat([PREFACE, frame(4, 0, 0)]);
 const setting = (name, value) => { const b = Buffer.alloc(6); b.writeUInt16BE(name); b.writeUInt32BE(value, 2); return b; };
 
 // Sends `raw` and collects frames until the end, or until `enough`.
-function hand(port, raw, { enough = () => false, ms = 3000, then } = {}) {
+function hand(port, raw, { enough = () => false, ms = 3000, then, ca } = {}) {
   return new Promise((ok) => {
-    const s = net.connect(port, "127.0.0.1");
+    const s = ca ? tls.connect({ port, host: "127.0.0.1", servername: "localhost", ca, ALPNProtocols: ["h2"] }) : net.connect(port, "127.0.0.1");
     let had = Buffer.alloc(0);
     const out = { frames: [], ended: false, from: 0 };
     s.on("connect", () => { out.from = s.localPort; });
@@ -636,6 +637,188 @@ if (parts.includes("beside")) {
   const half = await hand(h.port, [HELLO, begin(1), begin(3), many(5)], { ms: 20000, then: (f, c) => { if (f.id === 5 && f.kind === 0) c.end(); } });
   same("bodies that cannot come", [half.frames.filter((f) => f.kind === 1).map((f) => Number(statusOf(f))).sort()], [[200, 400, 400]]);
   h.p.kill();
+}
+
+if (parts.includes("cuts")) {
+  // The time of one body is over while a frame has come in part. Whoever goes on with the connection then has to know where the next frame begins: what is inside of this one
+  // looks like frames itself, and none of them may be answered.
+  certificate();
+  const ca = fs.readFileSync(`${dir}/cert.pem`);
+  const inner = Buffer.concat(Array.from({ length: 30 }, () => frame(1, 5, 9, fields({ ...get, ":path": "/inside" }))));
+  const long = fields({ ...get, ":path": "/third", "x-long": inner.toString("latin1").replace(/[^ -~]/g, "-").slice(0, 100) });
+  const padded = Buffer.concat([Buffer.of(200), Buffer.from("abc"), inner.subarray(0, 200)]);
+  // [what, the frames before, the frame that is cut, where, what stream 3 gets or null for none, and its body in bytes]
+  const start = frame(1, 4, 3, fields({ ...post, ":path": "/count" })), many = (b) => `${b.length} ${sum(b)} -`;
+  const list = [
+    ["DATA", start, frame(0, 1, 3, inner), [1, 5, 8, 9, 10, 9 + inner.length / 30, 700, 8 + inner.length], many(inner), inner.length],
+    ["DATA wanted whole", frame(1, 4, 3, fields({ ...post, ":path": "/echo" })), frame(0, 1, 3, inner), [4, 9, 9 + 2 * inner.length / 30], inner.toString()],
+    ["DATA with padding", start, frame(0, 9, 3, padded), [9, 10, 12, 13, 100], many(Buffer.from("abc")), 3],
+    ["HEADERS", Buffer.alloc(0), frame(1, 5, 3, long), [3, 9, 30], "h2 GET /third a [-] [-] 0"],
+    ["CONTINUATION", frame(1, 1, 3, long.subarray(0, 20)), frame(9, 4, 3, long.subarray(20)), [0, 6, 9, 40], "h2 GET /third a [-] [-] 0"],
+    ["trailers", Buffer.concat([start, frame(0, 0, 3, Buffer.from("abc"))]), frame(1, 5, 3, fields({ "x-last": "z" })), [2, 9, 12], `3 ${sum(Buffer.from("abc"))} z`, 3],
+    ["PING", Buffer.alloc(0), frame(6, 0, 0, Buffer.alloc(8, 1)), [7, 9, 12], null], ["SETTINGS", Buffer.alloc(0), frame(4, 0, 0, setting(4, 70000)), [8, 11], null],
+    ["WINDOW_UPDATE", Buffer.alloc(0), frame(8, 0, 0, u32(77)), [9, 11], null], ["a kind that nobody knows", Buffer.alloc(0), frame(77, 0, 0, inner), [5, 9, 9 + inner.length / 30], null],
+  ];
+  const all = list.flatMap(([what, before, f, places, want, size]) => places.map((k) => ({ what: `${what}, cut after ${k}`, before, first: f.subarray(0, k), rest: f.subarray(k), want, size })));
+  const kinds = [["http.serve_open", {}], ["http.next", { loop: 1 }], ["http.next with tokens", { loop: 2 }], ["http.serve_open, tls", { secure: true }], ["http.next, tls", { loop: 1, secure: true }]];
+  const servers = await Promise.all(kinds.map(([, o]) => serve({ threads: o.loop ? all.length : 4, wait: 60000, total: 3000, ...o })));
+  await Promise.all(kinds.map(([name, o], n) => Promise.all(all.map(async ({ what, before, first, rest, want, size }) => {
+    let begun = false, over = false;
+    const r = await hand(servers[n].port, [HELLO, frame(1, 4, 1, fields(post)), frame(0, 0, 1, Buffer.from("a"))], {
+      ms: 30000, ca: o.secure ? ca : undefined, enough: (f) => f.id === 5 && f.kind === 0 && f.flags & 1,
+      then: (f, c) => {
+        // The body of stream 1 is waited for, and in the middle of its time the frame begins.
+        if (f.kind === 4 && f.flags === 0 && !begun) { begun = true; setTimeout(() => c.write(Buffer.concat([before, first])), 1200); }
+        if (f.id === 1 && f.kind === 0 && !over) { over = true; c.write(Buffer.concat([rest, frame(1, 5, 5, fields(get))])); }
+      },
+    });
+    // `http.next` gives a program the whole body, and `/count` then answers like any other place.
+    if (o.loop && size !== undefined) want = `h2 POST /count a [-] [-] ${size}`;
+    const got = texts(r, 3), ids = [...new Set(r.frames.filter((f) => f.kind === 1).map((f) => f.id))].sort();
+    // On a machine that stands still for long, stream 3 may be late as well.
+    const right = want === null ? got === "" : got === want || got.startsWith("408");
+    check(`${name}: ${what}`, r.why === "enough" && right && texts(r, 1).startsWith("408") && texts(r, 5) === "h2 GET /what a [-] [-] 0" && !ids.includes(9), [r.why, ids, got.slice(0, 100), texts(r, 1), goodbye(r)]);
+  }))));
+  // The same in the middle of a record of TLS: a relay keeps the last bytes of it until the time of the first body is over.
+  const kept = new Map(), relays = [];
+  await Promise.all([[3, 1], [3, 10], [4, 1], [4, 300], [4, 1900]].map(async ([n, k]) => {
+    const relay = net.createServer((c) => {
+      const up = net.connect(servers[n].port, "127.0.0.1");
+      const state = { hold: false, left: Buffer.alloc(0), up };
+      kept.set(c.remotePort, state);
+      c.on("data", (d) => { if (state.hold && d.length > k) { up.write(d.subarray(0, d.length - k)); state.left = d.subarray(d.length - k); state.hold = false; } else up.write(d); });
+      up.on("data", (d) => c.write(d)).on("error", () => {}).on("close", () => c.destroy());
+      c.on("error", () => {}).on("close", () => up.destroy());
+    });
+    relays.push(relay);
+    let begun = false, over = false;
+    const f = Buffer.concat([frame(1, 4, 3, fields(post)), frame(0, 1, 3, inner)]);
+    const r = await hand(await listen(relay), [HELLO, frame(1, 4, 1, fields(post))], {
+      ms: 30000, ca, enough: (f) => f.id === 5 && f.kind === 0 && f.flags & 1,
+      then: (g, c) => {
+        if (g.kind === 4 && g.flags === 0 && !begun) { begun = true; setTimeout(() => { kept.get(c.localPort).hold = true; c.write(f); }, 1200); }
+        if (g.id === 1 && g.kind === 0 && !over) { over = true; const { up, left } = kept.get(c.localPort); up.write(left); c.write(frame(1, 5, 5, fields(get))); }
+      },
+    });
+    const got = texts(r, 3), ids = r.frames.filter((f) => f.kind === 1).map((f) => f.id);
+    check(`${kinds[n][0]}: a record without its last ${k} bytes`, r.why === "enough" && (got.startsWith("408") || got === inner.toString()) && texts(r, 1).startsWith("408") && texts(r, 5) === "h2 GET /what a [-] [-] 0" && !ids.includes(9), [r.why, ids, got.slice(0, 100), goodbye(r)]);
+  }));
+  for (const s of relays) s.close();
+  for (const s of servers) s.p.kill();
+  // The client gives up an answer in the middle of a frame. The rest comes later, and nothing of it may be an answer to the next request, which goes over another connection.
+  const inside = Buffer.concat(Array.from({ length: 20 }, (_, i) => Buffer.concat([frame(1, 4, 3 + 2 * (i % 2), Buffer.from([0x88])), frame(0, 1, 3 + 2 * (i % 2), Buffer.from("inside"))])));
+  const answers = [["HEADERS", Buffer.alloc(0), frame(1, 4, 1, fields({ ":status": "200", "x-long": "y".repeat(90) }))], ["DATA", frame(1, 4, 1, Buffer.from([0x88])), frame(0, 1, 1, inside)],
+    ["DATA with padding", frame(1, 4, 1, Buffer.from([0x88])), frame(0, 9, 1, Buffer.concat([Buffer.of(100), Buffer.from("abc"), inside.subarray(0, 100)]))], ["PING", frame(1, 4, 1, Buffer.from([0x88])), frame(6, 0, 0, Buffer.alloc(8))]];
+  await Promise.all(answers.flatMap(([what, before, f]) => [5, 9, 9 + 16, f.length - 1].filter((k, i, a) => k < f.length && a.indexOf(k) === i).flatMap((k) => ["GET /a 0", "all /a 1"].map(async (line) => {
+    const sockets = [];
+    const s = net.createServer((c) => {
+      const nth = sockets.push(c);
+      let had = Buffer.alloc(0), said = false;
+      c.on("error", () => {}).write(frame(4, 0, 0));
+      c.on("data", (d) => {
+        had = Buffer.concat([had, d]);
+        for (let at = 24; !said && had.length >= at + 9 && had.length >= at + 9 + had.readUIntBE(at, 3); at += 9 + had.readUIntBE(at, 3)) if (had[at + 3] === 1) {
+          said = true;
+          c.write(nth === 1 ? Buffer.concat([before, f.subarray(0, k)]) : Buffer.concat([frame(1, 4, 1, Buffer.from([0x88])), frame(0, 1, 1, Buffer.from("right"))]));
+        }
+      });
+    });
+    const port = await listen(s);
+    const got = await asked(port, [line, () => { sockets[0].write(f.subarray(k)); }, line], undefined, { WAIT: "700" });
+    for (const c of sockets) c.destroy();
+    s.close();
+    const right = line.startsWith("all") ? `all 200:5:${sum(Buffer.from("right"))}` : `200 5 ${sum(Buffer.from("right"))} - -`;
+    check(`${line}: ${what}, cut after ${k}`, got.length === 2 && /^(all )?error/.test(got[0]) && got[1] === right && sockets.length === 2, [got, sockets.length]);
+  }))));
+}
+
+if (parts.includes("limits")) {
+  // What a client may do beside bodies that are waited for, without more time or more memory for them. None of these asks how fast something was, only whether it came at all or
+  // before something else.
+  const start = (id, path = "/echo") => frame(1, 4, id, fields({ ...post, ":path": path })), ask = (id, path = "/what") => frame(1, 5, id, fields({ ...get, ":path": path }));
+  const late = (r, id) => r.frames.findIndex((f) => f.kind === 3 && f.id === id), some = (id, n) => Array.from({ length: Math.ceil(n / 16000) }, (_, i) => frame(0, 0, id, bytes(Math.min(16000, n - i * 16000))));
+  const kinds = [["http.serve_open", {}], ["http.next", { loop: 1 }], ["http.next with tokens", { loop: 2 }]];
+  await Promise.all(kinds.map(async ([name, o]) => {
+    const s = await serve({ threads: 8, wait: 60000, total: 1000, ...o });
+    const flood = Buffer.concat(Array.from({ length: 1000 }, () => frame(0, 0, 3, Buffer.from("x"))));
+    let turn = 3;
+    await Promise.all([
+      // Frames without a pause.
+      (async () => {
+        const r = await hand(s.port, [HELLO, start(1), start(3)], {
+          ms: 20000, enough: (f) => f.kind === 3 && f.id === 1,
+          then: (f, c) => { if (f.kind === 4 && f.flags === 0) { const more = () => { if (!c.destroyed) c.write(flood, () => setImmediate(more)); }; more(); } },
+        });
+        same(`${name}: a body that does not come, and many small frames`, [r.why, texts(r, 1).slice(0, 3)], ["enough", "408"]);
+      })(),
+      // One request after the other, so that the server is never without one.
+      (async () => {
+        const r = await hand(s.port, [HELLO, start(1), ...[3, 5, 7].map((id) => ask(id, "/slow?ms=60"))], {
+          ms: 20000, enough: (f) => f.kind === 3 && f.id === 1, then: (f, c) => { if (f.id > 1 && (f.kind === 0 || f.kind === 1) && f.flags & 1) { turn += 2; c.write(ask(turn + 4, "/slow?ms=60")); } },
+        });
+        same(`${name}: a body that does not come, and requests that do`, [r.why, texts(r, 1).slice(0, 3)], ["enough", "408"]);
+      })(),
+      // Over HTTP/1.1 a body that does not come is late after the same time.
+      (async () => {
+        const got = await new Promise((ok) => {
+          const c = net.connect(s.port, "127.0.0.1", () => c.write("POST /echo HTTP/1.1\r\nhost: a\r\ncontent-length: 5\r\n\r\nab"));
+          let all = "";
+          const t = setTimeout(() => c.destroy(), 20000);
+          c.on("data", (d) => { all += d.toString("latin1"); }).on("error", () => {}).on("close", () => { clearTimeout(t); ok(all); });
+        });
+        same(`${name}: a body that does not come over HTTP/1.1`, got.slice(0, 12), "HTTP/1.1 408");
+      })(),
+    ]);
+    s.p.kill();
+    // Nine bodies take all the room, and there is none for the tenth, stream 19. It may still send `left` bytes. Then the first ends, and there is room again. With enough left the
+    // time of the tenth has gone on, so it is late before one that began later; with little left it has stood still.
+    const t = await serve({ threads: 4, wait: 60000, total: 3000, ...o });
+    await Promise.all([[30000, true], [3000, false]].map(async ([left, first]) => {
+      const nine = Array.from({ length: 9 }, (_, i) => 1 + 2 * i);
+      let gave = 0, asked = false;
+      const r = await hand(t.port, [HELLO, ...nine.map((id) => start(id))], {
+        ms: 30000, enough: (f) => f.id === 23 && f.kind === 0 && f.flags & 1,
+        then: (f, c) => {
+          if (f.kind === 8 && f.id > 0 && f.id < 19 && ++gave === 9) { c.write(Buffer.concat([start(19), ...some(19, 65535 - left), start(21)])); setTimeout(() => c.write(frame(0, 1, 1, Buffer.from("a"))), 1200); }
+          if (!asked && f.kind === 3 && [19, 21].includes(f.id) && (asked = asked === false && c.seen === true, c.seen = true, asked)) c.write(ask(23));
+        },
+      });
+      same(`${name}: the time of a body with ${left} bytes left`, [r.why, texts(r, 1), late(r, 19) < late(r, 21), texts(r, 23).slice(0, 7), goodbye(r)], ["enough", "a", first, "h2 GET ", undefined]);
+    }));
+    t.p.kill();
+    // The client takes nothing of a large answer, and sends as many bodies as there may be. All of them count, also those that are there and wait for their turn.
+    const m = await serve({ threads: 4, wait: 60000, total: 60000, ...o });
+    const ids = Array.from({ length: 95 }, (_, i) => 1 + 2 * i), size = 1000000, left = new Map(ids.map((id) => [id, size])), window = new Map(ids.map((id) => [id, 65535]));
+    let room = 65535, sent = 0, held, taken = false, asked = false, waits = false;
+    const push = (c) => {
+      for (const [id, n] of left) {
+        let more = n;
+        while (more > 0 && Math.min(window.get(id), room) > 0) {
+          const k = Math.min(16384, more, window.get(id), room);
+          more -= k; room -= k; sent += k; window.set(id, window.get(id) - k);
+          c.write(frame(0, more === 0 ? 1 : 0, id, Buffer.alloc(k, 65)));
+        }
+        if (more) left.set(id, more); else left.delete(id);
+      }
+      // Nothing more was allowed for two seconds: now the client takes the answers.
+      clearTimeout(held);
+      if (!taken) held = setTimeout(() => { taken = sent; c.write(Buffer.concat([frame(4, 0, 0, setting(4, 0x7fffffff)), frame(8, 0, 0, u32(0x7fff0000))])); }, 2000);
+    };
+    const wants = new Set([191, ...ids]);
+    const r = await hand(m.port, [PREFACE, frame(4, 0, 0, setting(4, 0)), ...ids.map((id) => start(id, "/size"))], {
+      ms: 50000, enough: (f) => { if (f.kind === 0 && f.flags & 1) wants.delete(f.id); return wants.size === 0; },
+      then: (f, c) => {
+        if (f.kind === 8) { if (f.id === 0) room += f.body.readUInt32BE(0); else window.set(f.id, window.get(f.id) + f.body.readUInt32BE(0)); }
+        // The first bodies may come. The answer is asked for before any of them does.
+        if (f.kind === 8 && f.id && !asked) { asked = true; c.write(ask(191, "/bytes?n=2000000")); }
+        if (f.kind === 1 && f.id === 191) waits = true;
+        if (waits && (f.kind === 8 || f.kind === 1)) push(c);
+      },
+    });
+    clearTimeout(held);
+    check(`${name}: 95 bodies of a megabyte while an answer waits`, r.why === "enough" && taken > 0 && taken < 16 * 1048576 && sent === 95 * size, [r.why, taken, sent, wants.size, goodbye(r), resets(r).length]);
+    m.p.kill();
+  }));
 }
 
 if (parts.includes("drips")) {

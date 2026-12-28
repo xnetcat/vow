@@ -44,12 +44,14 @@ const frame = (first, content = "", { mask = crypto.randomBytes(4), form = 0 } =
   if (mask) long[0] |= 128;
   return Buffer.concat([Buffer.of(first), long, mask || Buffer.alloc(0), mask ? b.map((x, i) => x ^ mask[i & 3]) : b]);
 };
-// Frames of the other side, which must not be masked, or must be when `masked`.
+// Frames of the other side, which must not be masked, or must be when `masked`. `rest`: how many bytes behind the last whole frame belong to one that is not.
 const parse = (b, masked = false) => {
   const out = [];
-  for (let at = 0; at + 2 <= b.length;) {
+  let at = 0;
+  while (at + 2 <= b.length) {
     const first = b[at], second = b[at + 1];
     let n = second & 127, p = at + 2;
+    if (b.length < p + (n === 126 ? 2 : n === 127 ? 8 : 0)) break;
     if (n === 126) { n = b.readUInt16BE(p); p += 2; if (n < 126) out.push({ wrong: "long form" }); }
     else if (n === 127) { n = Number(b.readBigUInt64BE(p)); p += 8; if (n < 65536) out.push({ wrong: "long form" }); }
     if ((second >= 128) !== masked) out.push({ wrong: "mask" });
@@ -61,6 +63,7 @@ const parse = (b, masked = false) => {
     out.push({ first, content, mask });
     at = p + n;
   }
+  out.rest = b.length - at;
   return out;
 };
 const goodbye = (code, why = "") => { const b = Buffer.alloc(2); b.writeUInt16BE(code); return Buffer.concat([b, Buffer.from(why)]); };
@@ -78,7 +81,10 @@ const raw = (port, parts, { gap = 0, half = false, limit = 9000, until } = {}) =
     clearTimeout(timer);
     s.destroy();
     const b = Buffer.concat(got), at = b.indexOf("\r\n\r\n");
-    done({ head: b.subarray(0, at < 0 ? b.length : at).toString("latin1"), frames: at < 0 ? [] : parse(b.subarray(at + 4)), cut, ms: Date.now() - started });
+    const frames = at < 0 ? [] : parse(b.subarray(at + 4));
+    // Whatever the other side sends has to be whole frames. Only a connection that breaks may lose the end of one on the way, and `until` ends it anywhere.
+    if (frames.rest && b.includes(" 101 ") && cut !== "error" && cut !== "until") { frames.push({ wrong: `${frames.rest} bytes of a frame that does not end` }); check("whole frames", false, b.toString("hex").slice(-200)); }
+    done({ head: b.subarray(0, at < 0 ? b.length : at).toString("latin1"), frames, cut, ms: Date.now() - started });
   };
   const timer = setTimeout(() => finish("time"), limit);
   s.on("data", (d) => { got.push(d); if (until && until(Buffer.concat(got))) finish("until"); });

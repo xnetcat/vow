@@ -245,7 +245,8 @@ What is different:
   (`GOAWAY`).
   Requests that nobody has looked at are given back to it.
 - An answer before the end of the body (`http.unread`) ends only the stream. So does a request that is wrong, too large,
-  or given up by the client, or whose body does not come in time (408): each has the time of `http.Limits` for itself. When a body is read in pieces with
+  or given up by the client, or whose body does not come in time (408): each has the time of `http.Limits` for itself. That time stands still while the
+  server answers other requests, for as long again at the most, and while it has no room for more of the body. When a body is read in pieces with
   `http.read`, and does not come in time or is given up, the connection ends.
 - There is no WebSocket over HTTP/2 (RFC 8441), no server push, and priorities are read and not used. Browsers open a
   connection with HTTP/1.1 for a WebSocket by themselves.
@@ -288,7 +289,7 @@ error is another one, mostly `connection reset`, and the server may have done wh
 
 The limits are those of `http.Limits`. The others are fixed: 100 streams on a connection, 1 MiB of fields that wait on all of them together (a stream
 beyond that is refused, so that the client asks again), 16 frames for a block of fields and one more for each 4 KiB that `http.Limits` allows, 64 KiB on a stream whose body
-nobody reads yet and 1 MiB on the one that is being read, 8 MiB for all other bodies of a connection that are waited for at the same time, 1 MiB of answers that wait for the client, and a table of 4096
+nobody reads yet and 1 MiB on the one that is being read, 8 MiB for all that a connection holds of bodies besides the longest one and the first 64 KiB of each, 1 MiB of answers that wait for the client, and a table of 4096
 bytes for the fields in each direction. Frames that carry nothing (pings, settings, windows, resets, empty pieces) may
 come 1000 at once and ten in a second; for each piece of an answer that goes out there may be two more. A connection that
 goes beyond that ends with `ENHANCE_YOUR_CALM`.

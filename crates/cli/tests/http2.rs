@@ -70,6 +70,18 @@ fn beside_a_slow_body() {
     talk("beside");
 }
 
+/// A frame of which only a part is there when the time of a body is over: at many places, for each way to run a server, with TLS, and for the client.
+#[test]
+fn frames_that_are_cut() {
+    talk("cuts");
+}
+
+/// A body that is waited for gets no more time and no more memory because of what the client does beside it.
+#[test]
+fn time_and_memory_of_bodies() {
+    talk("limits");
+}
+
 #[test]
 fn noise() {
     talk("noise");

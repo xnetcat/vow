@@ -1,5 +1,6 @@
 // The other side for `talk.mjs`.
 // `serve PORT THREADS [CERT KEY]`: a server. Without a certificate it speaks HTTP/2 with whoever begins with that, but not with `OLD=1`.
+// `LOOP=1`: each thread has one connection and asks it with `http.next`; `LOOP=2`: the same with tokens.
 // `ask PORT [CA]`: a client with one connection. Each line from outside is a request, `METHOD TARGET BYTES`, and each line it prints the answer. With `+` before the
 // bytes the body goes out in pieces. `OLD=1`: with HTTP/1.1. WAIT and TOTAL: how many milliseconds nothing may come, and a message may take.
 // `blocks LIMIT`: reads blocks of fields, one in each line, in hexadecimal digits, and prints the fields.
@@ -197,6 +198,53 @@ proc bodied(ref q: http.Request) -> Bool {
   all || !text.starts_with(q.target, "/count") && !text.starts_with(q.target, "/unread")
 }
 
+// The requests of one connection after the other. `tokens`: it is one that can be stopped.
+proc looped(ref l: net.Listener, ref f: http.Front, limits: http.Limits, tokens: Bool) -> Unit {
+  let soft = task.new();
+  let hard = task.new();
+  loop () -> Unit {
+    let ok(h) = net.accept(l) else { error(code) => break(Unit.unit) };
+    let opened = match f {
+      plain => http.Opened.ok(
+        if tokens { http.open_until(h, limits, soft, hard) } else { http.open(h, limits) }
+      ),
+      secure(id) => if tokens {
+        http.open_secure_until(h, id, limits, soft, hard)
+      } else {
+        http.open_secure(h, id, limits)
+      },
+    };
+    match opened {
+      error(code) => continue(),
+      ok(c) => {
+        loop (c: http.Conn = c) -> Unit {
+          match http.next(c) {
+            closed(why) => {
+              print_line($"closed {why}");
+              break(Unit.unit)
+            },
+            request(w, q) => {
+              let turn = made(w, q);
+              http.drop_request(q);
+              match turn {
+                go(e, c) => continue(c),
+                stop(e, c) => {
+                  http.close(c);
+                  break(Unit.unit)
+                },
+                left(e) => break(Unit.unit),
+              }
+            },
+          }
+        }
+        continue()
+      },
+    }
+  }
+  task.drop(soft);
+  task.drop(hard)
+}
+
 proc serve(l: net.Listener, threads: i64, f: http.Front, wait: i64) -> io.Done {
   print_line("ready");
   let u = Unit.unit;
@@ -211,24 +259,32 @@ proc serve(l: net.Listener, threads: i64, f: http.Front, wait: i64) -> io.Done {
     missing => http.with_known_two(limits),
     error(code) => limits,
   };
-  http.serve_open(
-    l, f, threads, limits, u, proc(ref u: Unit) => u, bodied, proc(
-      e: Unit, u: http.Upload, q: http.Request
-    ) => if text.starts_with(q.target, "/count") {
-      http.drop_request(q);
-      count(u)
-    } else if text.starts_with(q.target, "/unread") {
-      http.drop_request(q);
-      http.Turn.go(e, http.respond(http.unread(u), http.text(403, "no")))
-    } else {
-      http.on_whole(e, u, q, proc(e: Unit, w: http.Waiting, q: http.Request) => {
-        let r = made(w, q);
+  let way = span("LOOP", 0);
+  if way != 0 {
+    task.start(threads, proc(i: i64) => looped(l, f, limits, 1000000 < way));
+    http.drop_front(f);
+    net.close_listener(l);
+    io.Done.ok
+  } else {
+    http.serve_open(
+      l, f, threads, limits, u, proc(ref u: Unit) => u, bodied, proc(
+        e: Unit, u: http.Upload, q: http.Request
+      ) => if text.starts_with(q.target, "/count") {
         http.drop_request(q);
-        r
-      })
-    },
-    proc(e: Unit) => e
-  )
+        count(u)
+      } else if text.starts_with(q.target, "/unread") {
+        http.drop_request(q);
+        http.Turn.go(e, http.respond(http.unread(u), http.text(403, "no")))
+      } else {
+        http.on_whole(e, u, q, proc(e: Unit, w: http.Waiting, q: http.Request) => {
+          let r = made(w, q);
+          http.drop_request(q);
+          r
+        })
+      },
+      proc(e: Unit) => e
+    )
+  }
 }
 
 // ----- The client -----
