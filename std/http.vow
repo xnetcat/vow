@@ -1438,7 +1438,7 @@ proc http.is_empty(ref w: http.Wire) -> Bool {
     plain => true,
     secure(t) => t.from == t.to,
     until(soft, hard, p, w) => http.is_empty(w),
-    two(s, w) => if http2.ready(s, false) == 0 && http2.queued(s) == 0 && s.open == 0 {
+    two(s, w) => if http2.untaken(s) == 0 && http2.queued(s) == 0 && s.open == 0 {
       http.is_empty(w)
     } else {
       false
@@ -1455,6 +1455,21 @@ proc http.is_clean(ref i: http.In) -> Bool {
 //
 // A connection on which both sides chose HTTP/2 has a `http2.State` around its wire, and everything above asks for it: a program sees the same
 // requests, answers and bodies. `http.fill`, `http.more`, `http.exactly` and `http.write_in` are still about the bytes under it.
+
+// A moment that does not come.
+fn http.never_over() -> i64 { 9223372036854775807 }
+
+proc http.wire_view(ref w: http.Wire) -> http2.View {
+  match w {
+    two(s, w) => http2.view(s),
+    plain => http2.View.view(0, 0, 0, 0, http.never_over()),
+    secure(t) => http2.View.view(0, 0, 0, 0, http.never_over()),
+    until(soft, hard, p, w) => http2.View.view(0, 0, 0, 0, http.never_over()),
+  }
+}
+
+// What is known of the requests that nobody has taken.
+proc http.view(ref i: http.In) -> http2.View { http.wire_view(i.w) }
 
 // The state, and the connection without it.
 type http.Apart : Own { two(s: http2.State, i: http.In), one(i: http.In) }
@@ -2004,6 +2019,46 @@ proc http.reply_wrong(i: http.In, status: i64) -> http.Sent {
   let hs = http.add(http.Headers.nil, "content-type", "text/plain; charset=utf-8");
   let n = Str.len(body);
   http.reply(i, status, hs, n, body, false)
+}
+
+// The same for the request on stream `id`, which nobody has taken.
+proc http.refuse_stream(i: http.In, id: i64, status: i64) -> http.Sent {
+  http.reply_wrong(
+    http.change(i, proc(s) => match http2.take(http2.turn_to(s, id), id) {
+      ok(s, fs, fits) => {
+        hpack.drop_fields(fs);
+        s
+      },
+      wait(s) => s,
+      cut(s, code) => s,
+    }),
+    status
+  )
+}
+
+// The first request whose body has not come in time, or 0: see `http2.late`.
+proc http.late(ref i: http.In, now: i64, all: Bool) -> i64 {
+  match i.w {
+    two(s, w) => http2.late(s, now, all),
+    plain => 0,
+    secure(t) => 0,
+    until(soft, hard, p, w) => 0,
+  }
+}
+
+// The same for each request whose body has not come by `now`, or for all whose bodies are waited for.
+proc http.refuse_late(i: http.In, status: i64, now: i64, all: Bool) -> http.Sent {
+  loop (i: http.In = i) -> http.Sent {
+    let id = http.late(i, now, all);
+    if id == 0 {
+      break(http.Sent.ok(i))
+    } else {
+      match http.refuse_stream(i, id, status) {
+        ok(i) => continue(i),
+        error(i, code) => break(http.Sent.error(i, code)),
+      }
+    }
+  }
 }
 
 // Says goodbye. Gives the connection if what the client still sends is to be read for a while before it is closed (see `tls.linger`): closing with
@@ -2823,85 +2878,213 @@ type http.Tried : Own {
   later(c: http.Conn, g: http.Stage),
 }
 
-// The next request on a connection with HTTP/2. `before`: how many bytes of answers waited for room when their time began.
-proc http.next_two(i: http.In, l: http.Limits, closes: Bool, before: i64) -> http.Tried {
-  loop (i: http.In = i, before: i64 = before) -> http.Tried {
+// What is to be done with a request on stream `id` whose body has not come.
+type http.Glimpse {
+  // The body is waited for, and others come first. It has so many bytes, or -1: nobody knows. `asks`: the client waits to be told that it may send it.
+  whole(length: i64, asks: Bool),
+  // Whoever answers reads it.
+  open,
+  wrong(status: i64),
+}
+
+proc http.glimpse(
+  ref i: http.In, id: i64, l: http.Limits, whole: proc(ref q: http.Request) -> Bool
+) -> http.Glimpse {
+  let copied = match i.w {
+    two(s, w) => http2.copied(s, id),
+    plain => http2.Copied.none,
+    secure(t) => http2.Copied.none,
+    until(soft, hard, p, w) => http2.Copied.none,
+  };
+  match copied {
+    none => http.Glimpse.open,
+    some(fs, fits) => if fits {
+      match http.bring(fs, l) {
+        bad(status) => http.Glimpse.wrong(status),
+        ok(q, length, asks) => {
+          let all = whole(q);
+          http.drop_request(q);
+          if all { http.Glimpse.whole(length, asks) } else { http.Glimpse.open }
+        },
+      }
+    } else {
+      hpack.drop_fields(fs);
+      http.Glimpse.wrong(431)
+    },
+  }
+}
+
+// Lets a request wait for its body, of `length` bytes. One that is longer is refused when it is.
+proc http.await(i: http.In, id: i64, l: http.Limits, length: i64, asks: Bool) -> http.In {
+  let by = time.after(time.monotonic(), l.total);
+  http.change(i, proc(s) => {
+    let s = http2.await(s, id, if length < 0 { l.body } else { length }, by);
+    if asks {
+      http2.push_head(s, id, hpack.Fields.cons(":status", "100", hpack.Fields.nil), false)
+    } else {
+      s
+    }
+  })
+}
+
+// What is wrong with a body that is longer than it may be.
+proc http.too_long(ref i: http.In, id: i64, l: http.Limits) -> i64 {
+  let n = match i.w {
+    two(s, w) => http2.had(s, id),
+    plain => 0,
+    secure(t) => 0,
+    until(soft, hard, p, w) => 0,
+  };
+  if l.body < n { 413 } else { 400 }
+}
+
+// Lets more come of the bodies that are waited for.
+proc http.feed(i: http.In) -> http.Sent {
+  let total = i.total;
+  let now = time.monotonic();
+  http.pump(http.change(i, proc(s) => http2.feed(s, now, total)))
+}
+
+// The next request on a connection with HTTP/2. `before`: how many bytes of answers waited for room when their time began. `whole`: whose bodies are wanted as
+// a whole: they wait for them here, each with the time of a message, and requests that are complete go past. `fresh`: something else was done with the
+// connection since the last time, when their time stood still.
+proc http.next_two(
+  i: http.In, l: http.Limits, closes: Bool, before: i64, fresh: Bool,
+  whole: proc(ref q: http.Request) -> Bool
+) -> http.Tried {
+  loop (
+    i: http.In = i, closes: Bool = closes, before: i64 = before, fresh: Bool = fresh
+  ) -> http.Tried {
     let quiet = http.is_quiet(i);
     let waits = http.queued(i);
-    let id = match i.w {
-      // While there is something to look at, a request that is not complete may become so. And no other is answered while much waits for room.
-      two(s, w) => if closes || http.much() < waits { 0 } else { http2.ready(s, !quiet) },
-      plain => 0,
-      secure(t) => 0,
-      until(soft, hard, p, w) => 0,
+    let view(ready, new, long, awaited, by) = http.view(i);
+    // While there is something to look at, a request that is not complete may become so. And no other is answered while much waits for room.
+    let id = if closes || http.much() < waits {
+      0
+    } else if ready != 0 || !quiet {
+      ready
+    } else {
+      new
     };
-    let silent = quiet && waits == 0 && !http.has_ahead(i.w) && !http.in_block(i);
+    let calm = quiet && waits == 0 && !http.has_ahead(i.w) && !http.in_block(i);
+    let silent = calm && awaited == 0;
     if 0 <= http.fault(i) || closes && waits == 0 || http.ends(i) && id == 0 && silent {
       break(http.Tried.closed(0, http.say_bye(http.settle(i), true)))
+    } else if fresh && 0 < awaited {
+      let now = time.monotonic();
+      continue(http.change(i, proc(s) => http2.shift(s, now)), closes, before, false)
+    } else if long != 0 && !closes {
+      let status = http.too_long(i, long, l);
+      match http.refuse_stream(i, long, status) {
+        ok(i) => continue(i, closes, before, false),
+        error(i, code) => break(http.Tried.closed(-code, http.say_bye(i, false))),
+      }
     } else if id != 0 {
-      let taken = match http.apart(i) {
-        one(i) => http.Got.bad(i, 400),
-        two(s, i) => match http2.take(http2.turn_to(s, id), id) {
-          wait(s) => http.Got.bad(http.joined(s, i), 400),
-          cut(s, code) => http.Got.bad(http.joined(s, i), 400),
-          ok(s, fs, fits) => {
-            let i = http.joined(s, i);
-            if fits {
-              match http.bring(fs, l) {
-                bad(status) => http.Got.bad(i, status),
-                ok(q, length, asks) => http.Got.ok(
-                  i, q, false, http.Course.mk(http.Place.stream(length, asks), 0, l.headers)
-                ),
-              }
-            } else {
-              hpack.drop_fields(fs);
-              http.Got.bad(i, 431)
-            }
-          },
-        },
-      };
-      match taken {
-        ok(i, q, ends, c) => {
-          let bare = http.is_head(q);
-          let w = http.Waiting.mk(i, l, closes, 1, bare);
-          break(http.Tried.request(http.Upload.mk(w, c, ""), q))
-        },
-        // These two never come from here.
-        known(i) => break(http.Tried.closed(400, http.say_bye(i, false))),
-        later(i, g) => {
-          http.drop_stage(g);
-          break(http.Tried.closed(400, http.say_bye(i, false)))
-        },
+      match if id == ready { http.Glimpse.open } else { http.glimpse(i, id, l, whole) } {
+        whole(length, asks) => continue(http.await(i, id, l, length, asks), closes, before, false),
         // Only this stream is wrong.
-        bad(i, status) => match http.reply_wrong(i, status) {
-          ok(i) => continue(i, before),
+        wrong(status) => match http.refuse_stream(i, id, status) {
+          ok(i) => continue(i, closes, before, false),
           error(i, code) => break(http.Tried.closed(-code, http.say_bye(i, false))),
+        },
+        open => {
+          let taken = match http.apart(i) {
+            one(i) => http.Got.bad(i, 400),
+            two(s, i) => match http2.take(http2.turn_to(s, id), id) {
+              wait(s) => http.Got.bad(http.joined(s, i), 400),
+              cut(s, code) => http.Got.bad(http.joined(s, i), 400),
+              ok(s, fs, fits) => {
+                let i = http.joined(s, i);
+                if fits {
+                  match http.bring(fs, l) {
+                    bad(status) => http.Got.bad(i, status),
+                    ok(q, length, asks) => http.Got.ok(
+                      i, q, false, http.Course.mk(http.Place.stream(length, asks), 0, l.headers)
+                    ),
+                  }
+                } else {
+                  hpack.drop_fields(fs);
+                  http.Got.bad(i, 431)
+                }
+              },
+            },
+          };
+          match taken {
+            ok(i, q, ends, c) => {
+              let i = if 0 < awaited {
+                let now = time.monotonic();
+                http.change(i, proc(s) => http2.shift(s, -now))
+              } else {
+                i
+              };
+              let bare = http.is_head(q);
+              let w = http.Waiting.mk(i, l, closes, 1, bare);
+              break(http.Tried.request(http.Upload.mk(w, c, ""), q))
+            },
+            // These two never come from here.
+            known(i) => break(http.Tried.closed(400, http.say_bye(i, false))),
+            later(i, g) => {
+              http.drop_stage(g);
+              break(http.Tried.closed(400, http.say_bye(i, false)))
+            },
+            bad(i, status) => match http.reply_wrong(i, status) {
+              ok(i) => continue(i, closes, before, false),
+              error(i, code) => break(http.Tried.closed(-code, http.say_bye(i, false))),
+            },
+          }
         },
       }
     } else if silent && !http.wire_tries(i.w) && !http.awaits(i) {
       break(http.Tried.closed(0, http.say_bye(http.settle(i), true)))
     } else {
       // Answers that wait for room have as much time as in `http.hold`, and silence between two requests is no error.
-      let far = http.is_far(before, waits) || before < waits || silent;
-      match http.listen(if far { http.with_until(i, 0) } else { i }) {
-        some(i) => continue(i, if far { waits } else { before }),
-        bad(i, problem) => {
-          let still = http.is_quiet(i) && waits == 0 && http.fault(i) < 0 && !http.in_block(i);
-          if problem == http.later() {
-            let c = http.Conn.mk(i, l, closes);
-            break(
-              if http.is_clean(c.i) {
-                http.Tried.idle(c)
-              } else {
-                http.Tried.later(c, http.Stage.begun(if far { waits } else { before }))
-              }
-            )
-          } else if still && problem == 408 {
-            break(http.Tried.closed(0, http.say_bye(http.settle(i), true)))
+      let far = http.is_far(before, waits) || before < waits || calm;
+      let since = if far { waits } else { before };
+      let i = if far { http.with_until(i, 0) } else { i };
+      match if 0 < awaited && quiet && !closes { http.feed(i) } else { http.Sent.ok(i) } {
+        error(i, code) => break(http.Tried.closed(-code, http.say_bye(i, false))),
+        // Who waits here waits no longer than until the time of the first body is over.
+        ok(i) => {
+          let bound = 0 < awaited && !http.wire_tries(i.w);
+          let until = if bound && i.until == 0 {
+            time.after(time.monotonic(), i.total)
           } else {
-            // The end between two frames is none too early.
-            let ended = still && (problem == 400 || problem == -tls.cut_off());
-            break(http.Tried.closed(if ended { 0 } else { problem }, http.say_bye(i, false)))
+            i.until
+          };
+          let i = if bound && by < until { http.with_until(i, by) } else { i };
+          match http.listen(i) {
+            some(i) => continue(
+              if bound { http.with_until(i, until) } else { i }, closes, since, false
+            ),
+            bad(i, problem) => {
+              let i = if bound { http.with_until(i, until) } else { i };
+              let now = if 0 < awaited { time.monotonic() } else { 0 };
+              let slow = 0 < awaited && http.fault(i) < 0
+                && (problem == 408 || problem == http.later()) && http.late(i, now, false) != 0;
+              let still = http.is_quiet(i) && waits == 0 && http.fault(i) < 0 && !http.in_block(i);
+              if slow || 0 < awaited && http.fault(i) < 0 && (problem == 408 || problem == 400) {
+                // The time of some is over, or nothing more comes of any.
+                match http.refuse_late(i, if slow { 408 } else { problem }, now, !slow) {
+                  ok(i) => continue(i, closes || !slow && problem == 408, since, false),
+                  error(i, code) => break(http.Tried.closed(-code, http.say_bye(i, false))),
+                }
+              } else if problem == http.later() {
+                let c = http.Conn.mk(i, l, closes);
+                break(
+                  if http.is_clean(c.i) {
+                    http.Tried.idle(c)
+                  } else {
+                    http.Tried.later(c, http.Stage.begun(since))
+                  }
+                )
+              } else if still && problem == 408 {
+                break(http.Tried.closed(0, http.say_bye(http.settle(i), true)))
+              } else {
+                // The end between two frames is none too early.
+                let ended = still && (problem == 400 || problem == -tls.cut_off());
+                break(http.Tried.closed(if ended { 0 } else { problem }, http.say_bye(i, false)))
+              }
+            },
           }
         },
       }
@@ -2910,7 +3093,9 @@ proc http.next_two(i: http.In, l: http.Limits, closes: Bool, before: i64) -> htt
 }
 
 // Goes on with HTTP/2 after the first line of `http2.preface`, as a client may that knows the server (RFC 9113, 3.3).
-proc http.begin_known(i: http.In, l: http.Limits) -> http.Tried {
+proc http.begin_known(
+  i: http.In, l: http.Limits, whole: proc(ref q: http.Request) -> Bool
+) -> http.Tried {
   let s = http2.new(false, l.headers, l.count, time.monotonic());
   match http.exactly(i, "", 8) {
     bad(i, problem) => if problem == http.later() {
@@ -2927,7 +3112,7 @@ proc http.begin_known(i: http.In, l: http.Limits) -> http.Tried {
       Str.drop(had);
       let i = http.with_until(http.joined(http2.greeted(s, http2.Greeting.settings), i), 0);
       if right {
-        http.next_two(i, l, false, 0)
+        http.next_two(i, l, false, 0, true, whole)
       } else {
         http.Tried.closed(
           400, match http.pump(
@@ -2963,9 +3148,11 @@ fn http.is_skipped(ref g: http.Stage) -> Bool {
 }
 
 // What reading a request over HTTP/1.1 has led to.
-proc http.tried(g: http.Got, l: http.Limits) -> http.Tried {
+proc http.tried(
+  g: http.Got, l: http.Limits, whole: proc(ref q: http.Request) -> Bool
+) -> http.Tried {
   match g {
-    known(i) => http.begin_known(i, l),
+    known(i) => http.begin_known(i, l, whole),
     ok(i, q, closes, c) => {
       let bare = http.is_head(q);
       let minor = http.minor(q);
@@ -3065,15 +3252,17 @@ proc http.wake(i: http.In) -> http.More {
   }
 }
 
-// The next request on a connection, or what comes after `g` of it, but for a body. (Everything that this reads with is called here alone, so that the
+// The next request on a connection, or what comes after `g` of it, but for a body. `whole`: see `http.next_two`. (Everything that this reads with is called here alone, so that the
 // compiler puts it into this function: a call that hands a connection over costs a hundred instructions.)
-proc http.next_try(c: http.Conn, g: http.Stage) -> http.Tried {
+proc http.next_try(
+  c: http.Conn, g: http.Stage, whole: proc(ref q: http.Request) -> Bool
+) -> http.Tried {
   let mk(i, l, closes) = c;
   let fresh = http.is_none(g);
   if http.is_two(i) {
     let before = http.left_before(g);
     http.drop_stage(g);
-    http.next_two(if fresh { http.with_until(i, 0) } else { i }, l, closes, before)
+    http.next_two(if fresh { http.with_until(i, 0) } else { i }, l, closes, before, fresh, whole)
   } else if fresh && (closes || !http.wire_tries(i.w) && !http.awaits(i)) {
     http.drop_stage(g);
     http.Tried.closed(0, http.say_bye(i, closes))
@@ -3106,15 +3295,13 @@ proc http.next_try(c: http.Conn, g: http.Stage) -> http.Tried {
         }
       },
     };
-    http.tried(got, l)
+    http.tried(got, l, whole)
   }
 }
 
-// Waits for the next request, and leaves its body to be read by `http.read` or `http.whole`. A wrong one is answered here. With HTTP/1.1 that ends the
-// connection. With HTTP/2 requests come in the order in which they are complete.
-proc http.next_open(c: http.Conn) -> http.Open {
+proc http.next_from(c: http.Conn, whole: proc(ref q: http.Request) -> Bool) -> http.Open {
   loop (c: http.Conn = c) -> http.Open {
-    match http.next_try(c, http.Stage.none) {
+    match http.next_try(c, http.Stage.none, whole) {
       closed(why, r) => {
         http.wait_out(r);
         break(http.Open.closed(why))
@@ -3129,6 +3316,14 @@ proc http.next_open(c: http.Conn) -> http.Open {
     }
   }
 }
+
+proc http.always(ref q: http.Request) -> Bool { true }
+
+proc http.never(ref q: http.Request) -> Bool { false }
+
+// Waits for the next request, and leaves its body to be read by `http.read` or `http.whole`. A wrong one is answered here. With HTTP/1.1 that ends the
+// connection. With HTTP/2 requests come in the order in which they are complete.
+proc http.next_open(c: http.Conn) -> http.Open { http.next_from(c, http.never) }
 
 // What is wrong with a body: it is answered here, too.
 proc http.give_up(i: http.In, problem: i64) -> i64 {
@@ -3289,7 +3484,7 @@ proc http.whole(u: http.Upload, q: http.Request) -> http.Next {
 // Waits for the next request with its body. A wrong one is answered here, and with HTTP/1.1 it ends the connection.
 proc http.next(c: http.Conn) -> http.Next {
   loop (c: http.Conn = c) -> http.Next {
-    match http.next_open(c) {
+    match http.next_from(c, http.always) {
       closed(why) => break(http.Next.closed(why)),
       request(u, q) => match http.wholly(u, q) {
         request(w, q) => break(http.Next.request(w, q)),
@@ -3884,13 +4079,17 @@ type http.Asked : Own {
   ok(c: http.Client, r: http.Response),
   // The connection was closed. `io.malformed()`: the answer is not HTTP; `io.too_long()`: it
   // is over a limit; `io.timed_out()`; `io.invalid()`: the request cannot be sent;
-  // `io.broken_pipe()`: the server had said that it takes no more requests.
+  // `io.broken_pipe()`: the server has not looked at the request, so it can be sent again. It had said that it takes no more, or has given it back.
   error(code: i64),
 }
 
+// The code of an operation that failed when a request had begun to go out. The server may have looked at it then, and `io.broken_pipe()` would say that
+// it has not.
+fn http.lost(code: i64) -> i64 { if code == io.broken_pipe() { io.reset() } else { code } }
+
 fn http.code(problem: i64) -> i64 {
   if problem < 0 {
-    -problem
+    http.lost(-problem)
   } else if problem == 408 {
     io.timed_out()
   } else if problem == 413 {
@@ -3900,6 +4099,21 @@ fn http.code(problem: i64) -> i64 {
   } else {
     io.malformed()
   }
+}
+
+// Whether a server that speaks HTTP/2 has given the request on stream `id` back, or has said goodbye before it.
+proc http.is_given_back(ref i: http.In, id: i64) -> Bool {
+  match i.w {
+    two(s, w) => http2.is_refused(s, id),
+    plain => false,
+    secure(t) => false,
+    until(soft, hard, p, w) => false,
+  }
+}
+
+// The code for the request on stream `id`, for which `code` went wrong.
+proc http.fate(ref i: http.In, id: i64, code: i64) -> i64 {
+  if http.is_given_back(i, id) { io.broken_pipe() } else { http.lost(code) }
 }
 
 // The body of an answer that is still to be read. `failed`: the code of what went wrong while the request was sent, or 0.
@@ -4175,11 +4389,7 @@ proc http.begin_two(i: http.In, l: http.Limits, host: Str, bare: Bool) -> http.B
         two(s, i) => {
           let id = s.ours.now;
           match http2.take(s, id) {
-            cut(s, code) => {
-              // Refused means that nobody has looked at the request, so it may be sent again.
-              let why = if code == http2.refused() { io.broken_pipe() } else { io.reset() };
-              break(http.Headed.bad(http.joined(s, i), -why))
-            },
+            cut(s, code) => break(http.Headed.bad(http.joined(s, i), -io.reset())),
             ok(s, fs, fits) => {
               let i = http.joined(s, i);
               if !fits {
@@ -4217,9 +4427,10 @@ proc http.begin_two(i: http.In, l: http.Limits, host: Str, bare: Bool) -> http.B
   };
   match r {
     bad(i, problem) => {
+      let code = http.fate(i, http.current(i), http.code(problem));
       http.close_in(i);
       Str.drop(host);
-      http.Begun.error(http.code(problem))
+      http.Begun.error(code)
     },
     ok(i, status, minor, hs) => {
       let f = http.facts(hs, http.no_facts());
@@ -4230,7 +4441,7 @@ proc http.begin_two(i: http.In, l: http.Limits, host: Str, bare: Bool) -> http.B
         http.Begun.error(io.malformed())
       } else {
         // An answer without a body may say how long that would be.
-        let length = if bare || status == 204 || status == 304 { 0 - 1 } else { f.length };
+        let length = if bare || status == 204 || status == 304 { 0 } else { f.length };
         let c = http.Course.mk(http.Place.stream(length, false), 0, l.headers);
         http.Begun.ok(http.Download.mk(i, l, host, false, 0, c), status, hs)
       }
@@ -4313,7 +4524,7 @@ proc http.begin_by(
         let sent = http.write_both(i, http.put(s, "\r\n"), body);
         Str.drop(body);
         // A server may answer before it has read everything, and close.
-        let failed = http.failure(sent);
+        let failed = http.lost(http.failure(sent));
         let i = match sent {
           ok(i) => i,
           error(i, code) => i,
@@ -4408,6 +4619,7 @@ proc http.answered(t: http.Sending) -> http.Begun {
     if code == 0 {
       http.begin_two(http.append(i, "", true, hpack.Fields.nil), l, host, bare)
     } else {
+      let code = http.fate(i, http.current(i), code);
       http.close_in(i);
       Str.drop(host);
       http.Begun.error(code)
@@ -4416,7 +4628,7 @@ proc http.answered(t: http.Sending) -> http.Begun {
     let s = "0\r\n\r\n";
     let sent = if code == 0 { http.write_in(i, s) } else { http.Sent.error(i, code) };
     Str.drop(s);
-    let failed = http.failure(sent);
+    let failed = http.lost(http.failure(sent));
     let i = match sent {
       ok(i) => i,
       error(i, code) => i,
@@ -4454,55 +4666,72 @@ fn http.cut_code(code: i64) -> i64 {
   if code == http2.refused() { io.broken_pipe() } else { io.reset() }
 }
 
-// Takes what has come for one request.
+// Takes all that has come for one request, until it has its answer or something is still to come: nothing else may come on the connection after that.
 proc http.advance(s: http2.State, x: http.Slot, l: http.Limits) -> http.Moved {
-  let slot(i, id, bare, status, length, hs, body) = x;
-  if status == 0 {
-    match http2.take(s, id) {
-      wait(s) => http.Moved.going(s, http.Slot.slot(i, id, bare, 0, length, hs, body), 0),
-      cut(s, code) => http.lose(
-        s, http.Slot.slot(i, id, bare, 0, length, hs, body), http.cut_code(code)
-      ),
-      ok(s, fs, fits) => match http.split(fs) {
-        bad => http.lose(s, http.Slot.slot(i, id, bare, 0, length, hs, body), io.malformed()),
-        ok(line, given) => {
-          let status = http.two_status(line);
-          http.drop_line(line);
-          http.drop_headers(hs);
-          let said = http.facts(given, http.no_facts()).length;
-          let none = bare || status == 204 || status == 304;
-          let x = http.Slot.slot(i, id, bare, status, if none { 0 - 1 } else { said }, given, body);
-          if !fits {
-            http.lose(s, x, io.too_long())
-          } else if status < 0 || said < 0 - 1 {
-            http.lose(s, x, io.malformed())
+  loop (s: http2.State = s, x: http.Slot = x, n: i64 = 0) -> http.Moved {
+    let slot(i, id, bare, status, length, hs, body) = x;
+    if status == 0 {
+      match http2.take(s, id) {
+        wait(s) => break(http.Moved.going(s, http.Slot.slot(i, id, bare, 0, length, hs, body), n)),
+        cut(s, code) => break(
+          http.lose(s, http.Slot.slot(i, id, bare, 0, length, hs, body), http.cut_code(code))
+        ),
+        ok(s, fs, fits) => match http.split(fs) {
+          bad => break(
+            http.lose(s, http.Slot.slot(i, id, bare, 0, length, hs, body), io.malformed())
+          ),
+          ok(line, given) => {
+            let status = http.two_status(line);
+            http.drop_line(line);
+            http.drop_headers(hs);
+            let said = http.facts(given, http.no_facts()).length;
+            // An answer without a body may say how long that would be.
+            let none = bare || status == 204 || status == 304;
+            let x = http.Slot.slot(i, id, bare, status, if none { 0 } else { said }, given, body);
+            if !fits {
+              break(http.lose(s, x, io.too_long()))
+            } else if status < 0 || said < 0 - 1 {
+              break(http.lose(s, x, io.malformed()))
+            } else {
+              continue(s, x, n)
+            }
+          },
+        },
+      }
+    } else {
+      match http2.pull(s, id) {
+        wait(s) => break(
+          http.Moved.going(s, http.Slot.slot(i, id, bare, status, length, hs, body), n)
+        ),
+        cut(s, code) => break(
+          http.lose(s, http.Slot.slot(i, id, bare, status, length, hs, body), http.cut_code(code))
+        ),
+        some(s, t) => {
+          let n = n + Str.len(t);
+          let body = http.put(body, t);
+          let had = Str.len(body);
+          let x = http.Slot.slot(i, id, bare, status, length, hs, body);
+          if l.body < had {
+            break(http.lose(s, x, io.too_long()))
+          } else if 0 <= length && length < had {
+            break(http.lose(s, x, io.malformed()))
           } else {
-            http.Moved.going(s, x, 0)
+            continue(s, x, n)
           }
         },
-      },
-    }
-  } else {
-    match http2.pull(s, id) {
-      wait(s) => http.Moved.going(s, http.Slot.slot(i, id, bare, status, length, hs, body), 0),
-      cut(s, code) => http.lose(
-        s, http.Slot.slot(i, id, bare, status, length, hs, body), http.cut_code(code)
-      ),
-      some(s, t) => {
-        let n = Str.len(t);
-        let body = http.put(body, t);
-        let long = l.body < Str.len(body);
-        let x = http.Slot.slot(i, id, bare, status, length, hs, body);
-        if long { http.lose(s, x, io.too_long()) } else { http.Moved.going(s, x, n) }
-      },
-      end(s, tail) => {
-        hpack.drop_fields(tail);
-        if 0 <= length && length != Str.len(body) {
-          http.lose(s, http.Slot.slot(i, id, bare, status, length, hs, body), io.malformed())
-        } else {
-          http.Moved.over(http2.leave(s, id), i, http.Reply.ok(http.Response.mk(status, hs, body)))
-        }
-      },
+        end(s, tail) => {
+          hpack.drop_fields(tail);
+          break(
+            if 0 <= length && length != Str.len(body) {
+              http.lose(s, http.Slot.slot(i, id, bare, status, length, hs, body), io.malformed())
+            } else {
+              http.Moved.over(
+                http2.leave(s, id), i, http.Reply.ok(http.Response.mk(status, hs, body))
+              )
+            }
+          )
+        },
+      }
     }
   }
 }
@@ -4648,9 +4877,9 @@ proc http.ask_two_all(
             i, qs, on, done, if far { left } else { before }, if far { 0 } else { came }
           ),
           bad(i, problem) => {
-            // What is still open has failed with the connection.
+            // What is still open has failed with the connection. Only what the server has given back can be sent again: for all it knows it did
+            // the rest.
             let code = http.code(problem);
-            http.close_in(i);
             vec.drain(qs, http.drop_request);
             let done = loop (
               on: vec.Vec(http.Slot) = on, done: vec.Vec(http.Reply) = done
@@ -4660,12 +4889,14 @@ proc http.ask_two_all(
                 let slot(k, id, bare, status, length, hs, body) = x;
                 http.drop_headers(hs);
                 Str.drop(body);
-                continue(on, http.settle_one(done, k, http.Reply.error(code)))
+                let why = http.fate(i, id, code);
+                continue(on, http.settle_one(done, k, http.Reply.error(why)))
               } else {
                 vec.free(on);
                 break(done)
               }
             };
+            http.close_in(i);
             break(http.Answers.mk(option.Owned.none(), done))
           },
         }
@@ -4881,11 +5112,11 @@ proc http.on_whole(
 }
 
 proc http.converse_on(
-  ghost S: Own, c: http.Conn, s: S,
+  ghost S: Own, c: http.Conn, s: S, whole: proc(ref q: http.Request) -> Bool,
   answer: proc(s: S, u: http.Upload, q: http.Request) -> http.Turn(S)
 ) -> http.Talked(S) {
   loop (c: http.Conn = c, s: S = s) -> http.Talked(S) {
-    match http.next_open(c) {
+    match http.next_from(c, whole) {
       closed(why) => break(http.Talked.talked(s, true)),
       request(u, q) => match answer(s, u, q) {
         go(s, c) => continue(c, s),
@@ -4913,7 +5144,7 @@ proc http.converse(
   h: io.Handle, l: http.Limits, answer: proc(w: http.Waiting, q: http.Request) -> http.Step
 ) -> Bool {
   let talked(u, goes) = http.converse_on(
-    http.open(h, l), Unit.unit,
+    http.open(h, l), Unit.unit, http.always,
     proc(s, u, q) => http.on_whole(s, u, q, proc(s, w, q) => http.only(answer(w, q)))
   );
   goes
@@ -4943,11 +5174,14 @@ proc http.drop_front(f: http.Front) {
 // is silent costs no thread, wherever it stopped: in the handshake of TLS, in a record, in the head or the body of a request, in a frame. The
 // porter keeps what was read of it, and the time by which the rest must be there.
 
-// A connection in the middle of something, without its buffer. `sealed`: see `tls.Folded`. `until`: when the request must be complete.
-type http.Held : Own { mk(w: http.Wire, sealed: Str, until: i64, closes: Bool, g: http.Stage) }
+// A connection in the middle of something, without its buffer. `sealed`: see `tls.Folded`. `until`: when the request must be complete. `by`: when the time of
+// the first body is over that is waited for with HTTP/2.
+type http.Held : Own {
+  mk(w: http.Wire, sealed: Str, until: i64, by: i64, closes: Bool, g: http.Stage),
+}
 
 proc http.drop_held(x: http.Held) {
-  let mk(w, sealed, until, closes, g) = x;
+  let mk(w, sealed, until, by, closes, g) = x;
   http.drop_wire(w);
   Str.drop(sealed);
   http.drop_stage(g)
@@ -5261,11 +5495,11 @@ proc http.proceed(
     // Whether the time of this body is running.
     let goes = http.is_body(g);
     let t = match g {
-      none => http.next_try(http.Conn.mk(i, l, closes), http.Stage.none),
-      begun(before) => http.next_try(http.Conn.mk(i, l, closes), http.Stage.begun(before)),
-      blank => http.next_try(http.Conn.mk(i, l, closes), http.Stage.blank),
+      none => http.next_try(http.Conn.mk(i, l, closes), http.Stage.none, whole),
+      begun(before) => http.next_try(http.Conn.mk(i, l, closes), http.Stage.begun(before), whole),
+      blank => http.next_try(http.Conn.mk(i, l, closes), http.Stage.blank, whole),
       fields(method, target, minor, hs, room, left) => http.next_try(
-        http.Conn.mk(i, l, closes), http.Stage.fields(method, target, minor, hs, room, left)
+        http.Conn.mk(i, l, closes), http.Stage.fields(method, target, minor, hs, room, left), whole
       ),
       body(q, c, s) => {
         let bare = http.is_head(q);
@@ -5330,7 +5564,18 @@ proc http.too_late(c: http.Conn, g: http.Stage) -> option.Owned(io.Reader) {
   if silent {
     http.say_bye(i, false)
   } else if begun && http.is_two(i) {
-    if http.queued(i) == 0 { http.say_bye(http.settle(i), true) } else { http.say_bye(i, false) }
+    let awaited = http.view(i).awaited;
+    if 0 < awaited {
+      // Nothing came for so long that none of these bodies is in time.
+      match http.refuse_late(i, 408, 0, true) {
+        ok(i) => http.say_bye(http.settle(i), true),
+        error(i, code) => http.say_bye(i, false),
+      }
+    } else if http.queued(i) == 0 {
+      http.say_bye(http.settle(i), true)
+    } else {
+      http.say_bye(i, false)
+    }
   } else {
     http.refuse(i, 408)
   }
@@ -5342,7 +5587,9 @@ proc http.put_off(ref a: http.Hall, c: http.Conn, g: http.Stage) -> option.Owned
   let mk(r, until, total, w) = i;
   let mk(h, b, at, end, ended) = r;
   let mk(w, sealed) = http.fold(w, b);
-  http.give_back(a, http.Job.part(h, http.Held.mk(w, sealed, until, closes, g), false), false);
+  // The body of the request that is being read has the time of `until`.
+  let by = if http.is_body(g) { http.never_over() } else { http.wire_view(w).by };
+  http.give_back(a, http.Job.part(h, http.Held.mk(w, sealed, until, by, closes, g), false), false);
   option.Owned.some(b)
 }
 
@@ -5521,11 +5768,12 @@ proc http.work(
         }
       },
       part(h, x, late) => {
-        let mk(w, sealed, until, closes, g) = x;
+        let mk(w, sealed, until, by, closes, g) = x;
         let mk(w, b) = http.unfold(w, sealed, http.buffer(b));
         let i = http.In.mk(io.Reader.mk(h, b, 0, 0, false), until, l.total, w);
         let c = http.Conn.mk(i, l, closes);
-        if late {
+        // When only the time of some bodies is over, the others go on.
+        if late && time.monotonic() < by {
           http.give_up_on(a, http.too_late(c, g));
           continue(s, option.Owned.none())
         } else {
@@ -5626,7 +5874,7 @@ proc http.take_in(
           continue(http.seat(s, h, until, size, http.Rest.known(w)), sent, coming)
         },
         part(h, x, late) => {
-          let until = http.sooner(until, x.until);
+          let until = http.sooner(until, http.sooner(x.until, x.by));
           let size = http.part_held(x);
           continue(http.seat(s, h, until, size, http.Rest.part(x)), sent, coming)
         },
@@ -6057,8 +6305,6 @@ proc http.host(
     },
   }
 }
-
-proc http.always(ref q: http.Request) -> Bool { true }
 
 // The threads of a server, from 1 to 1024. All of them are started before the first connection is accepted. With far more the
 // server answers nobody for a long time, or the system starts no further one and the program ends: a Mac may allow a program

@@ -1,7 +1,7 @@
 // The other side for `talk.mjs`.
 // `serve PORT THREADS [CERT KEY]`: a server. Without a certificate it speaks HTTP/2 with whoever begins with that, but not with `OLD=1`.
 // `ask PORT [CA]`: a client with one connection. Each line from outside is a request, `METHOD TARGET BYTES`, and each line it prints the answer. With `+` before the
-// bytes the body goes out in pieces.
+// bytes the body goes out in pieces. `OLD=1`: with HTTP/1.1. WAIT and TOTAL: how many milliseconds nothing may come, and a message may take.
 // `blocks LIMIT`: reads blocks of fields, one in each line, in hexadecimal digits, and prints the fields.
 // `noise SEED MS`: gives both sides of a connection frames that are cut, changed and made up, and blocks of fields as well.
 import "std/http.vow";
@@ -36,6 +36,21 @@ proc number(ref target: Str, ref name: Str, other: i64) -> i64 {
       n
     },
   }
+}
+
+// The variable `name` as a number of milliseconds, in nanoseconds.
+proc span(name: Str, other: i64) -> i64 {
+  let r = match env.var(name) {
+    value(s) => {
+      let n = option.or(text.parse_i64(s), other);
+      Str.drop(s);
+      n
+    },
+    missing => other,
+    error(code) => other,
+  };
+  Str.drop(name);
+  r * 1000000
 }
 
 // ----- The server -----
@@ -185,7 +200,9 @@ proc bodied(ref q: http.Request) -> Bool {
 proc serve(l: net.Listener, threads: i64, f: http.Front, wait: i64) -> io.Done {
   print_line("ready");
   let u = Unit.unit;
-  let limits = http.with_times(http.with_body(http.limits(), 20000000), wait, 6 * wait);
+  let limits = http.with_times(
+    http.with_body(http.limits(), 20000000), wait, span("TOTAL", i64.div(6 * wait, 1000000))
+  );
   let limits = match env.var("OLD") {
     value(s) => {
       Str.drop(s);
@@ -293,9 +310,17 @@ proc single(c: http.Client, method: Str, target: Str, n: i64, pieces: Bool) -> A
 }
 
 proc connect(port: i64, ref ca: Str) -> http.Connected {
-  let l = http.with_times(http.with_body(http.limits(), 20000000), 3000000000, 6000000000);
+  let wait = span("WAIT", 3000);
+  let l = http.with_times(http.with_body(http.limits(), 20000000), wait, 2 * wait);
   if Str.len(ca) == 0 {
-    http.connect_two_plain("127.0.0.1", port, l)
+    match env.var("OLD") {
+      value(s) => {
+        Str.drop(s);
+        http.connect("127.0.0.1", port, l)
+      },
+      missing => http.connect_two_plain("127.0.0.1", port, l),
+      error(code) => http.Connected.error(code),
+    }
   } else {
     match tls.roots(ca) {
       error(code) => http.Connected.error(code),
@@ -308,15 +333,22 @@ proc connect(port: i64, ref ca: Str) -> http.Connected {
   }
 }
 
-// `all TARGET COUNT`: so many requests at once, the odd ones with a body.
-proc all(c: http.Client, ref target: Str, n: i64) -> Asked {
+// `all TARGET COUNT`: so many requests at once, the odd ones with a body. `heads`: each a `HEAD`. `posts`: each a `POST` of 10 MB.
+proc all(c: http.Client, ref kind: Str, ref target: Str, n: i64) -> Asked {
   let qs = loop (i: i64 = 0, qs: vec.Vec(http.Request) = vec.new()) -> vec.Vec(http.Request) {
     if i < n {
       let odd = i64.rem(i, 2) == 1;
-      let q = http.Request.mk(
-        if odd { "POST" } else { "GET" }, $"{target}{i}", 1, http.Headers.nil,
-        if odd { bytes(i * 1000) } else { "" }
-      );
+      let method = match kind {
+        "heads" => "HEAD",
+        "posts" => "POST",
+        _ => if odd { "POST" } else { "GET" },
+      };
+      let body = match kind {
+        "heads" => "",
+        "posts" => bytes(10000000),
+        _ => if odd { bytes(i * 1000) } else { "" },
+      };
+      let q = http.Request.mk(method, $"{target}{i}", 1, http.Headers.nil, body);
       continue(i + 1, vec.push(qs, q))
     } else {
       break(qs)
@@ -360,8 +392,8 @@ proc whole_answer(c: http.Client, target: Str) -> Asked {
 
 proc one(c: http.Client, ref s: Str) -> Asked {
   let line(method, target, n, pieces) = read(s);
-  if Str.eq(method, "all") {
-    let r = all(c, target, n);
+  if method == "all" || method == "heads" || method == "posts" {
+    let r = all(c, method, target, n);
     Str.drop(method);
     Str.drop(target);
     r
@@ -705,7 +737,7 @@ proc round(way: i64, side: i64, rng: random.Rng) -> Round {
   Str.drop(said);
   let good = is_sane(s);
   let heard(s, whole, x) = loop (s: http2.State = s, k: i64 = 0, all: i64 = 0) -> Heard {
-    let id = http2.ready(s, false);
+    let id = http2.untaken(s);
     if id == 0 {
       break(Heard.heard(s, k, all))
     } else {

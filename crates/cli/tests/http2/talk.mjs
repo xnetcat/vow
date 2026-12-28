@@ -1,5 +1,5 @@
 // node talk.mjs PEER: talks HTTP/2 with `peer.vow`: with the client and the server of Node, with curl, and with frames made by hand.
-// PARTS chooses among blocks, server, tls, client, wrong, floods, slow and noise (NOISE_MS long, SEEDS at the same time). DIR: an empty directory, for a
+// PARTS chooses among blocks, server, tls, client, wrong, floods, slow, drips, silent, beside and noise (NOISE_MS long, SEEDS at the same time). DIR: an empty directory, for a
 // certificate.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -24,8 +24,8 @@ const curlHasTwo = !windows || execFileSync("curl", ["-V"], { encoding: "latin1"
 const versions = (two) => ["--http1.1", ...(curlHasTwo ? [two] : [])];
 const sum = (b, x = 0) => { for (const c of b) x = (x * 31 + c + 1) % 1000000007; return x; };
 
-async function serve({ threads = 4, wait = 5000, secure = false, old = false } = {}) {
-  const { p, port, said } = await begin((port) => spawn(peer, ["serve", port, threads, ...(secure ? [`${dir}/cert.pem`, `${dir}/key.pem`] : [])], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, WAIT: String(wait), ...(old ? { OLD: "1" } : {}) } }));
+async function serve({ threads = 4, wait = 5000, total = 6 * wait, secure = false, old = false } = {}) {
+  const { p, port, said } = await begin((port) => spawn(peer, ["serve", port, threads, ...(secure ? [`${dir}/cert.pem`, `${dir}/key.pem`] : [])], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, WAIT: String(wait), TOTAL: String(total), ...(old ? { OLD: "1" } : {}) } }));
   const over = new Promise((r) => p.on("exit", r));
   return { p, port, said, over };
 }
@@ -201,8 +201,8 @@ if (parts.includes("tls")) {
 
 // ----- Our client -----
 
-async function asked(port, lines, ca) {
-  const p = spawn(peer, ["ask", port, ...(ca ? [ca] : [])], { stdio: ["pipe", "pipe", "inherit"] });
+async function asked(port, lines, ca, env = {}) {
+  const p = spawn(peer, ["ask", port, ...(ca ? [ca] : [])], { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env } });
   const out = [];
   readline.createInterface({ input: p.stdout }).on("line", (l) => out.push(l));
   for (const l of lines) {
@@ -505,6 +505,137 @@ if (parts.includes("slow")) {
   const half = await hand(s.port, [HELLO, frame(1, 4, 1, fields(post)), frame(0, 0, 1, Buffer.from("a"))], { ms: 6000, enough: (f) => f.id === 1 && f.kind === 1 });
   same("half a body", half.frames.filter((f) => f.kind === 1).map((f) => Number(statusOf(f))), [408]);
   s.p.kill();
+}
+
+if (parts.includes("silent")) {
+  // A server that says everything in one write and then nothing. `after(h, body)`: what it writes when so many requests are there as a whole; a function: it is
+  // given the socket. `many`: how many requests it waits for, and `heads`: only for their fields. The client would wait for 20 seconds.
+  const slow = { WAIT: "20000" };
+  const ok = Buffer.from([0x88]), HI = frame(4, 0, 0), NO = Buffer.concat([ok, fields({ "content-length": "100" })]);
+  const quiet = async (lines, many, answer, { heads = false, hello = HI, env = slow, on = () => {} } = {}) => {
+    const sockets = [];
+    const s = net.createServer((c) => {
+      sockets.push(c);
+      let had = Buffer.alloc(0), n = 0, first = true;
+      c.on("error", () => {}).write(hello);
+      c.on("data", (d) => {
+        had = Buffer.concat([had, d]);
+        if (first) { if (had.length < 24) return; had = had.subarray(24); first = false; }
+        while (had.length >= 9 && had.length >= 9 + had.readUIntBE(0, 3)) {
+          const f = { kind: had[3], flags: had[4], id: had.readUInt32BE(5), body: Buffer.from(had.subarray(9, 9 + had.readUIntBE(0, 3))) };
+          had = had.subarray(9 + f.body.length);
+          on(f, c);
+          if ((f.kind === 1 && (heads || f.flags & 1)) || (f.kind === 0 && !heads && f.flags & 1)) if (++n === many) { if (typeof answer === "function") answer(c); else c.write(Buffer.concat([answer].flat())); }
+        }
+      });
+    });
+    const port = await listen(s);
+    const got = await asked(port, lines, undefined, env);
+    for (const c of sockets) c.destroy();
+    s.close();
+    return got;
+  };
+  const data = (id, flags, text = "") => frame(0, flags, id, Buffer.from(text));
+  const x = (t) => `200:${t.length}:${sum(Buffer.from(t))}`;
+  // [what, the line, how many requests, the answer, what the client says]
+  const list = [
+    ["fields alone", "all /a 1", 1, frame(1, 5, 1, ok), `all ${x("")}`],
+    ["fields and a body", "all /a 1", 1, [frame(1, 4, 1, ok), data(1, 1, "abc")], `all ${x("abc")}`],
+    ["a body in pieces and an empty end", "all /a 1", 1, [frame(1, 4, 1, ok), data(1, 0, "ab"), data(1, 0, "c"), data(1, 1)], `all ${x("abc")}`],
+    ["trailers", "all /a 1", 1, [frame(1, 4, 1, ok), data(1, 0, "abc"), frame(1, 5, 1, fields({ "x-sum": "7" }))], `all ${x("abc")}`],
+    ["trailers and no body", "all /a 1", 1, [frame(1, 4, 1, ok), frame(1, 5, 1, fields({ "x-sum": "7" }))], `all ${x("")}`],
+    ["four at once, mixed", "all /a 4", 4, [frame(1, 4, 7, ok), frame(1, 4, 1, ok), data(7, 0, "s"), frame(1, 4, 3, ok), data(1, 1, "first"), data(3, 1, "second"), frame(1, 4, 5, ok), data(7, 1, "even"), data(5, 1, "third")],
+      `all ${x("first")} ${x("second")} ${x("third")} ${x("seven")}`],
+    ["an answer, and that the rest is not needed", "all /a 2", 2, [frame(1, 4, 1, ok), data(1, 1, "abc"), frame(3, 0, 1, u32(0)), frame(1, 5, 3, ok), frame(3, 0, 3, u32(0))], `all ${x("abc")} ${x("")}`],
+    ["an answer, and a goodbye", "all /a 1", 1, [frame(1, 4, 1, ok), data(1, 1, "abc"), frame(7, 0, 0, u32(1, 0))], `all ${x("abc")}`],
+    ["one at a time", "GET /a 0", 1, [frame(1, 4, 1, ok), data(1, 1, "abc")], `200 3 ${sum(Buffer.from("abc"))} - -`],
+    // An answer to HEAD says how long the body would be, and has none.
+    ["HEAD", "heads /a 1", 1, frame(1, 5, 1, NO), `all ${x("")}`], ["HEAD, and an empty end", "heads /a 1", 1, [frame(1, 4, 1, NO), data(1, 1)], `all ${x("")}`],
+    ["HEAD with a body", "heads /a 1", 1, [frame(1, 4, 1, NO), data(1, 1, "a".repeat(100))], "all error71"], ["HEAD with a body that has no end", "heads /a 1", 1, [frame(1, 4, 1, NO), data(1, 0, "a")], "all error71"],
+    ["one HEAD", "HEAD /a 0", 1, [frame(1, 4, 1, NO), data(1, 1)], "200 0 0 - -"], ["one HEAD with a body", "HEAD /a 0", 1, [frame(1, 4, 1, NO), data(1, 1, "a".repeat(100))], /^error .* after 200 0$/],
+    ["204 with a body", "all /a 1", 1, [frame(1, 4, 1, Buffer.from([0x89])), data(1, 1, "a")], "all error71"], ["more than the length", "all /a 1", 1, [frame(1, 4, 1, NO), data(1, 0, "a".repeat(101))], "all error71"],
+    // Only what nobody has looked at can be sent again: error 32.
+    ["given back", "all /a 2", 2, [frame(3, 0, 1, u32(7)), frame(1, 5, 3, ok)], `all error32 ${x("")}`], ["a goodbye before the second", "all /a 2", 2, [frame(7, 0, 0, u32(1, 0)), frame(1, 5, 1, ok)], `all ${x("")} error32`],
+    ["given back after its beginning", "all /a 1", 1, [frame(1, 4, 1, ok), frame(3, 0, 1, u32(7))], "all error104"], ["cut off", "all /a 1", 1, frame(3, 0, 1, u32(2)), "all error104"],
+    ["one that is given back", "GET /a 0", 1, frame(3, 0, 1, u32(7)), "error broken pipe"], ["a goodbye before one", "POST /a 10", 1, frame(7, 0, 0, u32(0, 0)), "error broken pipe"],
+    ["one that is cut off", "GET /a 0", 1, frame(3, 0, 1, u32(2)), /^error (?!broken pipe)/],
+  ];
+  for (const secs of [list.slice(0, 12), list.slice(12)])
+    await Promise.all(secs.map(async ([what, line, many, answer, want]) => {
+      const [got] = await quiet([line], many, answer);
+      if (want instanceof RegExp) check(`silent: ${what}`, want.test(got), got); else same(`silent: ${what}`, got, want);
+    }));
+  // A body that is larger than the window: the rest goes out as the client allows it.
+  const whole = bytes(300000);
+  let room = 65535, at = 0;
+  const pour = (c) => { while (at < whole.length && room > 0) { const n = Math.min(16384, room, whole.length - at); c.write(frame(0, at + n === whole.length ? 1 : 0, 1, whole.subarray(at, at + n))); at += n; room -= n; } };
+  same("silent: a body larger than the window", (await quiet(["all /a 1"], 1, (c) => { c.write(frame(1, 4, 1, ok)); pour(c); }, { on: (f, c) => { if (f.kind === 8 && f.id === 1) { room += f.body.readUInt32BE(0); if (at) pour(c); } } }))[0], `all 200:300000:${sum(whole)}`);
+  // The answer comes while the body still goes out, and the server does not need the rest.
+  check("silent: an answer before the end of the body", (await quiet(["POST /a +500000"], 1, [frame(1, 4, 1, ok), data(1, 1, "enough"), frame(3, 0, 1, u32(0))], { heads: true }))[0].startsWith("200 6 "), 0);
+  // The server has the fields of a request, and goes away without a word while the body is on its way. It may have done what was asked.
+  const open = Buffer.concat([frame(4, 0, 0, setting(4, 2 ** 30)), frame(8, 0, 0, u32(2 ** 30))]);
+  const dies = (c) => { c.pause(); setTimeout(() => { c.end(); setTimeout(() => c.destroy(), 100); }, 200); };
+  for (const [what, line] of [["all at once", "posts /a 2"], ["one", "POST /a 10000000"], ["one in pieces", "POST /a +10000000"]]) {
+    const [got] = await quiet([line], 1, dies, { heads: true, hello: open });
+    check(`a server that goes away: ${what}`, /error/.test(got) && !/error(32| broken pipe)/.test(got), got);
+  }
+  // The same with HTTP/1.1, where only the fields are awaited, too.
+  const old = net.createServer((c) => { c.on("error", () => {}).once("data", () => dies(c)); });
+  const door = await listen(old);
+  for (const line of ["POST /a 10000000", "POST /a +10000000"]) {
+    const [got] = await asked(door, [line], undefined, { ...slow, OLD: "1" });
+    check(`HTTP/1.1, a server that goes away: ${line}`, /^error (?!broken pipe)/.test(got), got);
+  }
+  old.close();
+}
+
+if (parts.includes("beside")) {
+  // A body that does not come holds up no other request of its connection. Whoever waited for it would do so for a minute.
+  const s = await serve({ threads: 2, wait: 60000 });
+  const many = (id) => frame(1, 5, id, fields(get)), begin = (id, more = {}) => frame(1, 4, id, fields({ ...post, ...more }));
+  const done = (...ids) => { const left = new Set(ids); return (f) => { if (f.kind === 0 && f.flags & 1) left.delete(f.id); return left.size === 0; }; };
+  const r = await hand(s.port, [HELLO, begin(1), frame(0, 0, 1, Buffer.from("a"))], {
+    ms: 20000, enough: done(3, 5, 1),
+    // Each answer lets the next one begin, and at last the first body ends.
+    then: (f, c) => { if (f.kind === 4 && f.flags === 0) c.write(many(3)); if (f.kind === 0 && f.id === 3) c.write(Buffer.concat([frame(0, 0, 1, Buffer.from("b")), many(5)])); if (f.kind === 0 && f.id === 5) c.write(frame(0, 1, 1, Buffer.from("c"))); },
+  });
+  same("beside a body that does not come", [r.why, texts(r, 3), texts(r, 1)], ["enough", "h2 GET /what a [-] [-] 0", "abc"]);
+  // Of a hundred that wait none is lost, and each is what it was.
+  const ids = Array.from({ length: 99 }, (_, i) => 1 + 2 * i);
+  const all = await hand(s.port, [HELLO, ...ids.map((id) => begin(id)), ...ids.map((id) => frame(0, 0, id, Buffer.from(`${id};`))), many(199)], {
+    ms: 20000, enough: done(...ids), then: (f, c) => { if (f.kind === 0 && f.id === 199) c.write(Buffer.concat(ids.toReversed().map((id) => frame(0, 1, id, Buffer.from("end"))))); },
+  });
+  check("99 bodies that wait", all.why === "enough" && ids.every((id) => texts(all, id) === `${id};end`), [all.why, resets(all)]);
+  // What is wrong with one of them is said at once, and the others go on.
+  const bad = await hand(s.port, [HELLO, begin(1), begin(3, { "content-length": "3" }), frame(0, 0, 3, Buffer.from("abcd")), begin(5, { "content-length": "30000000" }), begin(7, { expect: "100-continue" }), begin(9), frame(3, 0, 9, u32(8)), many(11)], {
+    ms: 20000, enough: done(3, 5, 7, 11, 1),
+    then: (f, c) => { if (f.id === 7 && f.kind === 1 && Number(statusOf(f)) === 100) c.write(frame(0, 1, 7, Buffer.from("go"))); if (f.id === 11 && f.kind === 0) c.write(frame(0, 1, 1, Buffer.from("last"))); },
+  });
+  same("what is wrong beside a body that waits", [bad.why, texts(bad, 1), texts(bad, 3).slice(0, 3), texts(bad, 5).slice(0, 3), texts(bad, 7)], ["enough", "last", "400", "413", "go"]);
+  // Large bodies come next to some that stand still: of the smaller ones many, and of the largest one at least.
+  const c = await connect(`http://127.0.0.1:${s.port}`, { maxSessionMemory: 200 });
+  const still = [1, 2].map(() => { const q = c.request({ ":method": "POST", ":path": "/echo" }); q.write(bytes(60000)); return q; });
+  const ends = still.map((q) => new Promise((ok) => { const got = []; q.on("data", (d) => got.push(d)).on("end", () => ok(Buffer.concat(got))).on("error", (e) => ok(e.code)); }));
+  const large = [300000, 3000000, 100000, 12000000, 700000, 2000000];
+  const back = await Promise.race([Promise.all(large.map((n) => send(c, { ":path": "/echo" }, bytes(n)))), sleep(40000)]);
+  same("large bodies beside two that stand still", back?.map((r, i) => r.status === 200 && r.body.equals(bytes(large[i]))), large.map(() => true));
+  for (const q of still) q.end("z");
+  same("and those come to their end", (await Promise.all(ends)).map((b) => b.length), [60001, 60001]);
+  c.destroy();
+  s.p.kill();
+  // Each has the time of a message. One whose time is over hears it, and the connection goes on.
+  const t = await serve({ threads: 2, wait: 60000, total: 700 });
+  const late = await hand(t.port, [HELLO, begin(1), frame(0, 0, 1, Buffer.from("a"))], {
+    ms: 20000, enough: done(3, 7),
+    then: (f, c) => { if (f.id === 1 && f.kind === 0) c.write(Buffer.concat([many(3), begin(5)])); if (f.id === 5 && f.kind === 0) c.write(many(7)); },
+  });
+  same("each body has a time of its own", [late.why, texts(late, 1).slice(0, 3), texts(late, 5).slice(0, 3), texts(late, 7), goodbye(late)], ["enough", "408", "408", "h2 GET /what a [-] [-] 0", undefined]);
+  t.p.kill();
+  // When the client ends its side, no body can come any more.
+  const h = await serve({ threads: 2, wait: 60000 });
+  const half = await hand(h.port, [HELLO, begin(1), begin(3), many(5)], { ms: 20000, then: (f, c) => { if (f.id === 5 && f.kind === 0) c.end(); } });
+  same("bodies that cannot come", [half.frames.filter((f) => f.kind === 1).map((f) => Number(statusOf(f))).sort()], [[200, 400, 400]]);
+  h.p.kill();
 }
 
 if (parts.includes("drips")) {

@@ -92,6 +92,9 @@ type http2.Phase {
   silent,
   // The body, or the end, is still to come.
   open,
+  // The same, and somebody waits for all of it, who has seen the fields: see `http2.await`. It may have `most` bytes and has to be here by `by`, on
+  // `time.monotonic`. `fed`: that time runs. Else the other side cannot send more, because there is no room for it: see `http2.feed`.
+  awaited(most: i64, by: i64, fed: Bool),
   // All has come.
   whole,
   // The stream was cut off, by either side.
@@ -148,6 +151,7 @@ fn http2.is_whole(p: http2.Phase) -> Bool {
   match p {
     silent => false,
     open => false,
+    awaited(most, by, fed) => false,
     whole => true,
     cut => false,
   }
@@ -157,6 +161,7 @@ fn http2.is_open(p: http2.Phase) -> Bool {
   match p {
     silent => false,
     open => true,
+    awaited(most, by, fed) => true,
     whole => false,
     cut => false,
   }
@@ -166,6 +171,7 @@ fn http2.is_cut(p: http2.Phase) -> Bool {
   match p {
     silent => false,
     open => false,
+    awaited(most, by, fed) => false,
     whole => false,
     cut => true,
   }
@@ -401,6 +407,22 @@ proc http2.cut(c: http2.State, x: http2.Stream, code: i64) -> http2.State {
   }
 }
 
+// `x` is cut off by the other side. A server may say after its whole answer that it does not need the rest of the request (RFC 9113, 8.1): the answer
+// counts. And who has begun an answer has looked at the request, whatever it says.
+proc http2.cut_by(c: http2.State, x: http2.Stream, code: i64) -> http2.State {
+  if c.ours.client && code == http2.fine() && http2.is_whole(x.in.phase) {
+    let mk(id, in, out) = x;
+    let mk(body, at, room, ends, tail, done) = out;
+    Str.drop(body);
+    hpack.drop_fields(tail);
+    let out = http2.Outbox.mk("", 0, room, false, hpack.Fields.nil, true);
+    http2.back(c, http2.Stream.mk(id, in, out))
+  } else {
+    let begun = c.ours.client && (http2.is_whole(x.in.phase) || http2.is_open(x.in.phase));
+    http2.cut(c, x, if begun && code == http2.refused() { http2.cancelled() } else { code })
+  }
+}
+
 // Cuts off a stream because of what came on it.
 proc http2.refuse(c: http2.State, x: http2.Stream, code: i64, now: i64) -> http2.State {
   let c = http2.say(c, 4, http2.reset(), 0, x.id, code, 0);
@@ -521,7 +543,7 @@ proc http2.on_block(
     some(c, x) => {
       let mk(id, in, out) = x;
       let mk(head, was, tail, body, window, phase, code, held) = in;
-      match phase {
+      match if http2.is_open(phase) { http2.Phase.open } else { phase } {
         silent => if !ends && http2.is_early(fs) {
           hpack.drop_fields(fs);
           let in = http2.Inbox.mk(head, was, tail, body, window, phase, code, held);
@@ -549,6 +571,12 @@ proc http2.on_block(
           } else {
             http2.back(c, x)
           }
+        },
+        // Never: that is `open` here.
+        awaited(most, by, fed) => {
+          hpack.drop_fields(fs);
+          let in = http2.Inbox.mk(head, was, tail, body, window, phase, code, held);
+          http2.back(c, http2.Stream.mk(id, in, out))
         },
         whole => {
           hpack.drop_fields(fs);
@@ -777,7 +805,7 @@ proc http2.on_goodbye(c: http2.State, last: i64) -> http2.State {
         if last < id && !http2.is_cut(vec.at(c.v, i).in.phase) {
           match http2.pick(c, id) {
             none(c) => break(c),
-            some(c, x) => continue(http2.cut(c, x, http2.refused()), 0),
+            some(c, x) => continue(http2.cut_by(c, x, http2.refused()), 0),
           }
         } else {
           continue(c, i + 1)
@@ -830,7 +858,7 @@ proc http2.receive(c: http2.State, h: http2.Head, ref s: Str, now: i64) -> http2
         } else {
           match http2.pick(c, id) {
             none(c) => http2.passed(c, id, now),
-            some(c, x) => http2.bear(http2.cut(c, x, http2.word32(s, 0)), now),
+            some(c, x) => http2.bear(http2.cut_by(c, x, http2.word32(s, 0)), now),
           }
         },
         4 => http2.on_settings(c, flags, s, now),
@@ -864,28 +892,248 @@ proc http2.receive(c: http2.State, h: http2.Head, ref s: Str, now: i64) -> http2
 
 // ----- What has come -----
 
-type http2.Ready { ready(whole: i64, any: i64) }
+// The requests that nobody has taken. `whole`: the stream of the first that is there with its body, `new`: of the first of the others that nobody waits
+// for, or 0. Of those for which somebody does (`http2.await`) `long` has more in its body than it may have, `awaited`: how many there are, and
+// `by`: when the time of the first is over, or the largest number.
+type http2.View { view(whole: i64, new: i64, long: i64, awaited: i64, by: i64) }
 
-// The stream whose request comes next, or 0: the first that is there with its body, and if there is none, the first. `whole`: only those.
-proc http2.ready(ref c: http2.State, whole: Bool) -> i64 {
-  let ready(a, b) = loop (i: i64 = 0, a: i64 = 0, b: i64 = 0) -> http2.Ready where 0 <= i {
+fn http2.first_of(a: i64, id: i64) -> i64 { if a == 0 || id < a { id } else { a } }
+
+// Whether the time of a body runs: the other side can still send a part of it.
+fn http2.is_running(fed: Bool, window: i64) -> Bool { fed || 16384 <= window }
+
+proc http2.view(ref c: http2.State) -> http2.View {
+  loop (
+    i: i64 = 0, whole: i64 = 0, new: i64 = 0, long: i64 = 0, awaited: i64 = 0,
+    by: i64 = 9223372036854775807
+  ) -> http2.View where 0 <= i {
     if i < vec.len(c.v) {
       let id = vec.at(c.v, i).id;
       if option.has(vec.at(c.v, i).in.head) {
-        let b = if b == 0 || id < b { id } else { b };
-        if http2.is_whole(vec.at(c.v, i).in.phase) {
-          continue(i + 1, if a == 0 || id < a { id } else { a }, b)
-        } else {
-          continue(i + 1, a, b)
+        match vec.at(c.v, i).in.phase {
+          whole => continue(i + 1, http2.first_of(whole, id), new, long, awaited, by),
+          awaited(most, at, fed) => {
+            let long = if most < Str.len(vec.at(c.v, i).in.body) { id } else { long };
+            let runs = http2.is_running(fed, vec.at(c.v, i).in.window);
+            continue(i + 1, whole, new, long, awaited + 1, if runs && at < by { at } else { by })
+          },
+          _ => continue(i + 1, whole, http2.first_of(new, id), long, awaited, by),
         }
       } else {
-        continue(i + 1, a, b)
+        continue(i + 1, whole, new, long, awaited, by)
       }
     } else {
-      break(http2.Ready.ready(a, b))
+      break(http2.View.view(whole, new, long, awaited, by))
+    }
+  }
+}
+
+// The first request that nobody has taken, whole or not, or 0.
+proc http2.untaken(ref c: http2.State) -> i64 {
+  loop (i: i64 = 0, a: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(c.v) {
+      let id = vec.at(c.v, i).id;
+      let there = option.has(vec.at(c.v, i).in.head);
+      continue(i + 1, if there { http2.first_of(a, id) } else { a })
+    } else {
+      break(a)
+    }
+  }
+}
+
+// ----- Bodies that are waited for -----
+//
+// A request whose body is wanted as a whole stays here until that has come, so that others are answered meanwhile. Each has a time of its own.
+
+// How many bytes the bodies that are waited for may have together, without the longest of them and without what fits into the first window of each. The one that
+// began first may always go on, so that they do not all wait for each other.
+fn http2.most_bodies() -> i64 { 8388608 }
+
+// Waits for the body of stream `id`, which may have `most` bytes, until `by`.
+proc http2.await(c: http2.State, id: i64, most: i64, by: i64) -> http2.State {
+  match http2.pick(c, id) {
+    none(c) => c,
+    some(c, x) => {
+      let mk(id, in, out) = x;
+      let mk(head, fits, tail, body, window, phase, code, held) = in;
+      let phase = if http2.is_open(phase) { http2.Phase.awaited(most, by, true) } else { phase };
+      let in = http2.Inbox.mk(head, fits, tail, body, window, phase, code, held);
+      http2.back(c, http2.Stream.mk(id, in, out))
+    },
+  }
+}
+
+// How much more may come now of a body that is waited for: one byte more than it may have, to see that it is too long, but not far more than is read at
+// one time, and not a little for each frame.
+fn http2.wanting(most: i64, had: i64, window: i64) -> i64 {
+  let left = most - had;
+  let want = if left < http2.wide() { left + 1 } else { http2.wide() };
+  let low = window < i64.div(http2.wide(), 2) && (window < 16384 || 16384 <= want - window);
+  if low && window < want { want - window } else { 0 }
+}
+
+// The first stream whose body is waited for and has not come in time, or 0. `all`: the first of all that are waited for.
+proc http2.late(ref c: http2.State, now: i64, all: Bool) -> i64 {
+  loop (i: i64 = 0, a: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(c.v) {
+      let id = vec.at(c.v, i).id;
+      let there = option.has(vec.at(c.v, i).in.head);
+      match vec.at(c.v, i).in.phase {
+        awaited(most, by, fed) => {
+          let over = all || by <= now && http2.is_running(fed, vec.at(c.v, i).in.window);
+          continue(i + 1, if there && over { http2.first_of(a, id) } else { a })
+        },
+        _ => continue(i + 1, a),
+      }
+    } else {
+      break(a)
+    }
+  }
+}
+
+// How long the body of a stream is so far.
+proc http2.had(ref c: http2.State, id: i64) -> i64 {
+  let i = http2.place(c.v, id);
+  if 0 <= i && i < vec.len(c.v) { Str.len(vec.at(c.v, i).in.body) } else { 0 }
+}
+
+// Moves the times of all bodies that are waited for by `ns`: by `-now` before something else is done with the connection, and by `now` after it. So they
+// stand still meanwhile.
+proc http2.shift(c: http2.State, ns: i64) -> http2.State {
+  let mk(v, theirs, ours, in, out, s, block, open, flags, patience, fault, room, count) = c;
+  let v = loop (v: vec.Vec(http2.Stream) = v, w: vec.Vec(http2.Stream) = vec.new()) -> vec.Vec(
+    http2.Stream
+  ) {
+    if 0 < vec.len(v) {
+      let removed(v, x) = vec.take_last(v);
+      let mk(id, in, out) = x;
+      let mk(head, fits, tail, body, window, phase, code, held) = in;
+      let phase = match phase {
+        awaited(most, by, fed) => http2.Phase.awaited(most, std.sat_add(by, ns), fed),
+        _ => phase,
+      };
+      let in = http2.Inbox.mk(head, fits, tail, body, window, phase, code, held);
+      continue(v, vec.push(w, http2.Stream.mk(id, in, out)))
+    } else {
+      vec.free(v);
+      break(w)
     }
   };
-  if a != 0 || whole { a } else { b }
+  http2.State.mk(v, theirs, ours, in, out, s, block, open, flags, patience, fault, room, count)
+}
+
+// A copy of the fields of a request that nobody has taken, and whether they were within the limits.
+type http2.Copied : Own { some(fs: hpack.Fields, fits: Bool), none }
+
+proc http2.copied(ref c: http2.State, id: i64) -> http2.Copied {
+  let i = http2.place(c.v, id);
+  if 0 <= i && i < vec.len(c.v) {
+    match vec.at(c.v, i).in.head {
+      some(fs) => http2.Copied.some(hpack.clone_fields(fs), vec.at(c.v, i).in.fits),
+      none => http2.Copied.none,
+    }
+  } else {
+    http2.Copied.none
+  }
+}
+
+// Lets `more` come on stream `id`, whose body is waited for until `by`. `fed`: see `http2.Phase`.
+proc http2.grant(c: http2.State, id: i64, more: i64, most: i64, by: i64, fed: Bool) -> http2.State {
+  match http2.pick(c, id) {
+    none(c) => c,
+    some(c, x) => {
+      let mk(id, in, out) = x;
+      let mk(head, fits, tail, body, window, phase, code, held) = in;
+      let phase = http2.Phase.awaited(most, by, fed);
+      let in = http2.Inbox.mk(head, fits, tail, body, window + more, phase, code, held);
+      let c = http2.back(c, http2.Stream.mk(id, in, out));
+      if 0 < more { http2.say(c, 4, http2.window(), 0, id, more, 0) } else { c }
+    },
+  }
+}
+
+// Of the bodies that are waited for: how many bytes they may have now, beside the first window of each, together and at most, and the first stream; and
+// `next`: the first for which more is to come, `more` bytes. `load`: how much it may have then.
+type http2.Hunger {
+  hunger(
+    sum: i64, largest: i64, first: i64, next: i64, more: i64, load: i64, most: i64, by: i64,
+    fed: Bool
+  ),
+}
+
+// How much a stream may have beside its first window.
+fn http2.load(had: i64, window: i64) -> i64 {
+  if had + window < 65535 { 0 } else { had + window - 65535 }
+}
+
+proc http2.hunger(ref c: http2.State) -> http2.Hunger {
+  loop (
+    i: i64 = 0, sum: i64 = 0, largest: i64 = 0, first: i64 = 0,
+    h: http2.Hunger = http2.Hunger.hunger(0, 0, 0, 0, 0, 0, 0, 0, true)
+  ) -> http2.Hunger where 0 <= i {
+    if i < vec.len(c.v) {
+      let id = vec.at(c.v, i).id;
+      let had = Str.len(vec.at(c.v, i).in.body);
+      let window = vec.at(c.v, i).in.window;
+      match vec.at(c.v, i).in.phase {
+        awaited(most, by, fed) => {
+          let more = http2.wanting(most, had, window);
+          let load = http2.load(had, window);
+          let h = if 0 < more && (h.next == 0 || id < h.next) {
+            http2.Hunger.hunger(0, 0, 0, id, more, http2.load(had, window + more), most, by, fed)
+          } else {
+            h
+          };
+          continue(
+            i + 1, sum + load, if largest < load { load } else { largest },
+            http2.first_of(first, id), h
+          )
+        },
+        _ => continue(i + 1, sum, largest, first, h),
+      }
+    } else {
+      break(h with { sum = sum, largest = largest, first = first })
+    }
+  }
+}
+
+// Stops the time of each body for which more is to come, and cannot.
+proc http2.starve(c: http2.State) -> http2.State {
+  loop (c: http2.State = c, i: i64 = 0) -> http2.State where 0 <= i {
+    if i < vec.len(c.v) {
+      let id = vec.at(c.v, i).id;
+      let had = Str.len(vec.at(c.v, i).in.body);
+      let window = vec.at(c.v, i).in.window;
+      match vec.at(c.v, i).in.phase {
+        awaited(most, by, fed) => if fed && 0 < http2.wanting(most, had, window) {
+          // The stream goes to the end, and another comes to its place.
+          continue(http2.grant(c, id, 0, most, by, false), i)
+        } else {
+          continue(c, i + 1)
+        },
+        _ => continue(c, i + 1),
+      }
+    } else {
+      break(c)
+    }
+  }
+}
+
+// Lets more come of the bodies that are waited for, as much as there is room for, first of the one that began first. One that could not go on before has all
+// of its time, `total`, from `now` on.
+proc http2.feed(c: http2.State, now: i64, total: i64) -> http2.State {
+  loop (c: http2.State = c) -> http2.State {
+    let hunger(sum, largest, first, next, more, load, most, by, fed) = http2.hunger(c);
+    let largest = if largest < load { load } else { largest };
+    if next == 0 {
+      break(c)
+    } else if next == first || sum + more - largest <= http2.most_bodies() {
+      let by = if fed { by } else { std.sat_add(now, total) };
+      continue(http2.grant(c, next, more, most, by, true))
+    } else {
+      break(http2.starve(c))
+    }
+  }
 }
 
 type http2.Taken : Own {
@@ -1224,6 +1472,16 @@ proc http2.is_gone(ref c: http2.State, id: i64) -> Bool {
   if 0 <= i && i < vec.len(c.v) { http2.is_cut(vec.at(c.v, i).in.phase) } else { true }
 }
 
+// Whether the other side has said that nobody looked at stream `id`.
+proc http2.is_refused(ref c: http2.State, id: i64) -> Bool {
+  let i = http2.place(c.v, id);
+  if 0 <= i && i < vec.len(c.v) {
+    http2.is_cut(vec.at(c.v, i).in.phase) && vec.at(c.v, i).in.code == http2.refused()
+  } else {
+    false
+  }
+}
+
 // Ends a stream that is not needed any more. Says so, unless both sides have sent all.
 proc http2.leave(c: http2.State, id: i64) -> http2.State {
   match http2.pick(c, id) {
@@ -1250,7 +1508,7 @@ proc http2.answered(c: http2.State) -> http2.State {
 // Gives back the requests that nobody has taken, so that the client can ask them elsewhere.
 proc http2.give_back(c: http2.State) -> http2.State {
   loop (c: http2.State = c) -> http2.State {
-    let id = if c.ours.client { 0 } else { http2.ready(c, false) };
+    let id = if c.ours.client { 0 } else { http2.untaken(c) };
     if id == 0 {
       break(c)
     } else {

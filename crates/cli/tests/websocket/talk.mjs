@@ -273,6 +273,38 @@ const newKeys = async (s, roots) => {
   check("new keys while others send", begun && goes && updates === 3, `${begun} ${goes} ${updates} ${text().slice(-200)} ${s.err.slice(-200)}`);
 };
 
+// Two threads send while the one that reads answers pings and messages, and then the goodbye: every frame is whole, each sender's are in order,
+// and behind the goodbye there is none. The senders hear that it is over, also when the other side is gone without a word.
+const beside = async (path = "/push") => {
+  const s = await server({ total: 20000 });
+  const count = 400, ends = () => s.err.split("pushed until").length - 1;
+  const until = async (test) => { for (let i = 0; i < 4000 && !test(); i++) await sleep(5); return test(); };
+  const all = Buffer.concat(Array.from({ length: count }, (_, i) => Buffer.concat([frame(0x89, `p${i}`), frame(0x81, `t${i}`)])));
+  const parts = [hello(path, {}, s.port)];
+  for (let at = 0; at < all.length;) { const n = crypto.randomInt(1, 200); parts.push(all.subarray(at, at + n)); at += n; }
+  const r = await raw(s.port, [...parts, frame(0x88, goodbye(4000, "enough"))], { limit: 30000 });
+  const of = (first, begins) => r.frames.filter((f) => f.first === first && f.content.toString()[0] === begins).map((f) => f.content.toString());
+  const row = (n, name) => Array.from({ length: n }, (_, i) => name + i);
+  same("answers to pings beside other senders", of(0x8a, "p"), row(count, "p"));
+  same("answers to messages beside other senders", of(0x81, "t"), row(count, "t"));
+  for (const name of ["1", "2"]) { const got = of(0x81, name); same(`what thread ${name} sent`, got, row(got.length, `${name}:`)); }
+  check("all frames are whole", !r.frames.some((f) => f.wrong) && r.frames.length === 2 * count + of(0x81, "1").length + of(0x81, "2").length + 1, r.frames.length);
+  same("the goodbye comes last", [last(r), r.cut], [4000, "close"]);
+  check("both senders hear of the goodbye", await until(() => ends() === 2), s.err);
+  same("with the error that the page names", s.err.split("pushed until 32").length - 1, 2);
+  await Promise.all(Array.from({ length: 20 }, (_, i) => new Promise((done) => {
+    const c = net.connect(s.port, "127.0.0.1");
+    c.on("error", () => {});
+    c.on("close", done);
+    c.write(Buffer.concat([Buffer.from(hello(path, {}, s.port)), frame(0x89, "p"), frame(0x81, "t")]));
+    let n = 0;
+    c.on("data", (d) => { n += d.length; if (n > 150 + 20 * i) { if (i % 2) c.resetAndDestroy(); else c.destroy(); } });
+  })));
+  check("and of a connection that is cut", await until(() => ends() === 42), `${ends()} ${s.err.slice(-300)}`);
+  await fetch(`http://127.0.0.1:${s.port}/stop`).then((r) => r.text());
+  same("that server ends", await s.end, 0);
+};
+
 // Our client against a server made here.
 const withClient = async (tls, roots) => {
   const serve = (behave) => new Promise((done) => {
@@ -423,6 +455,7 @@ if (parts.includes("plain")) {
   const s = await server({ total: 20000 });
   // On its own: the megabytes of the others keep this program from answering pings.
   await silence();
+  await beside();
   await Promise.all([handshakes(s), wrongFrames(s)]);
   await rightFrames(s);
   await withNode(s, "ws");

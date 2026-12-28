@@ -668,6 +668,15 @@ proc hpack.reverse(fs: hpack.Fields) -> hpack.Fields {
   }
 }
 
+fn hpack.clone_fields(ref fs: hpack.Fields) -> hpack.Fields {
+  match fs {
+    nil => hpack.Fields.nil,
+    cons(name, value, rest) => hpack.Fields.cons(
+      Str.clone(name), Str.clone(value), hpack.clone_fields(rest)
+    ),
+  }
+}
+
 type hpack.Read : Own {
   // `fits`: whether they were within the limits. If not there are no fields, but the table is as the other side has it.
   ok(t: hpack.Table, fs: hpack.Fields, fits: Bool),

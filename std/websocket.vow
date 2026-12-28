@@ -1028,7 +1028,7 @@ proc websocket.over(
       let r = match sent {
         error(i, code) => {
           websocket.drop_masks(m);
-          websocket.no_client(i, host, code)
+          websocket.no_client(i, host, http.lost(code))
         },
         ok(i) => match http.read_head(http.with_until(i, 0), l) {
           bad(i, problem) => {

@@ -215,7 +215,8 @@ proc main() -> i64 {
   keeps 3000 cookies, and 100 of one domain; those that are `Secure` go last.
 - **gzip** is asked for and unpacked. The limit for the body holds for the unpacked one.
 - **Proxies**: `client.via(c, "http://proxy:3128", "localhost, .example.org")`, or `client.with_env(c)` for `http_proxy`,
-  `https_proxy` and `no_proxy`. `https://` goes through a tunnel, so that the proxy sees the name of the server and
+  `https_proxy` and `no_proxy`. The last text names the servers that are asked without it: a name stands for itself and all names below it, `shop.test:8080` for that
+  port alone, an address of IPv6 is `::1`, `[::1]` or `[::1]:8080`, and `*` is every server. `https://` goes through a tunnel, so that the proxy sees the name of the server and
   nothing else. The connection to the proxy itself has no TLS. When the address is none of `http://`, or cannot be read, every request that would go
   there is the error `invalid argument`; it does not go out without the proxy.
 - **Certificates** that the machine trusts are read once. `client.trust(c, roots)` takes others.
@@ -233,7 +234,9 @@ events. `http.spoken(w)` says which it was, `"h2"` or `"http/1.1"`.
 What is different:
 
 - **One connection, one request at a time.** A browser opens up to six connections with HTTP/1.1 and one with HTTP/2. The
-  requests of a connection are answered one after the other, those that are complete first. For
+  requests of a connection are answered one after the other, those that are complete first. A body that is still on its way holds up
+  nobody, unless the program reads it in pieces (`http.read`): that request takes its turn when no complete one is there, and the others wait until it
+  is answered. For
   files and quick answers HTTP/2 saves handshakes. Where answers wait for a database or another server, HTTP/1.1 is
   faster. The answers go out at the same time: one that the client does not take holds up no other.
 - **Answers that take long.** `http.alone(w)` tells the client to use another connection for its other requests, and
@@ -242,8 +245,8 @@ What is different:
   (`GOAWAY`).
   Requests that nobody has looked at are given back to it.
 - An answer before the end of the body (`http.unread`) ends only the stream. So does a request that is wrong, too large,
-  or given up by the client. When a body does not come in time, the connection ends after the 408. Also when a body is read in pieces with `http.read` and the client gives it up, the
-  connection ends.
+  or given up by the client, or whose body does not come in time (408): each has the time of `http.Limits` for itself. When a body is read in pieces with
+  `http.read`, and does not come in time or is given up, the connection ends.
 - There is no WebSocket over HTTP/2 (RFC 8441), no server push, and priorities are read and not used. Browsers open a
   connection with HTTP/1.1 for a WebSocket by themselves.
 
@@ -280,11 +283,12 @@ proc main() -> i64 {
 ```
 
 Each request has a reply of its own. `io.broken_pipe()` (`broken pipe`) says that the server has not looked at the
-request, so it can be sent again.
+request, so it can be sent again: it was never sent, or the server gave it back. When the connection breaks after a part of the request went out, the
+error is another one, mostly `connection reset`, and the server may have done what it asks for. Both hold for HTTP/1.1 as well.
 
 The limits are those of `http.Limits`. The others are fixed: 100 streams on a connection, 1 MiB of fields that wait on all of them together (a stream
 beyond that is refused, so that the client asks again), 16 frames for a block of fields and one more for each 4 KiB that `http.Limits` allows, 64 KiB on a stream whose body
-nobody reads yet and 1 MiB on the one that is being read, 1 MiB of answers that wait for the client, and a table of 4096
+nobody reads yet and 1 MiB on the one that is being read, 8 MiB for all other bodies of a connection that are waited for at the same time, 1 MiB of answers that wait for the client, and a table of 4096
 bytes for the fields in each direction. Frames that carry nothing (pings, settings, windows, resets, empty pieces) may
 come 1000 at once and ten in a second; for each piece of an answer that goes out there may be two more. A connection that
 goes beyond that ends with `ENHANCE_YOUR_CALM`.

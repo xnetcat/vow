@@ -205,18 +205,47 @@ proc client.with_env(c: client.Client) -> client.Client {
   )
 }
 
-// Whether `host` is in the list `s` of `client.via`: itself, or a name under one of them.
-proc client.is_direct(ref s: Str, ref host: Str) -> Bool {
+// Whether `one`, from the list of `client.via`, is `host` with this port: a name and all under it, an address, which may be in brackets, or `*`. With a
+// colon and a number behind it only that port counts.
+proc client.is_named(ref one: Str, ref host: Str, port: i64) -> Bool {
+  let n = Str.len(one);
+  let first = option.or(text.find_byte(one, ':', 0), n);
+  let close = option.or(text.find_byte(one, ']', 0), -1);
+  let inner = text.byte_at(one, 0) == '[' && 0 < close;
+  // An IPv6 address without brackets has more colons, and no port.
+  let end = if inner {
+    close + 1
+  } else if option.is_some(text.find_byte(one, ':', first + 1)) {
+    n
+  } else {
+    first
+  };
+  let any = end == n;
+  let right = any
+    || text.byte_at(one, end) == ':' && http.digits(text.part(one, end + 1, n)) == port;
+  let from = if inner || text.byte_at(one, 0) == '.' { 1 } else { 0 };
+  let name = text.slice(one, from, if inner { close } else { end });
+  let same = match net.parse_v6(name) {
+    some(high, low) => match net.parse_v6(host) {
+      some(a, b) => a == high && b == low,
+      none => false,
+    },
+    none => !inner && 0 < Str.len(name)
+      && (http.is_exactly(name, "*") || cookie.is_under(host, name)),
+  };
+  Str.drop(name);
+  right && same
+}
+
+// Whether `host` with this port is in the list `s` of `client.via`.
+proc client.is_direct(ref s: Str, ref host: Str, port: i64) -> Bool {
   loop (at: i64 = 0) -> Bool {
     let end = option.or(text.find_byte(s, ',', at), Str.len(s));
     let raw = text.slice(s, at, end);
     let one = text.trim(raw);
     Str.drop(raw);
-    let from = if text.byte_at(one, 0) == '.' { 1 } else { 0 };
-    let name = text.slice(one, from, Str.len(one));
+    let hit = client.is_named(one, host, port);
     Str.drop(one);
-    let hit = 0 < Str.len(name) && (http.is_exactly(name, "*") || cookie.is_under(host, name));
-    Str.drop(name);
     if hit { break(true) } else if end < Str.len(s) { continue(end + 1) } else { break(false) }
   }
 }
@@ -443,7 +472,7 @@ proc client.once(
     },
     ok(secure, host, port, target) => {
       let client(l, roots, idle, jar, plain, over, direct, hops, down, turn) = c;
-      let proxy = if client.is_direct(direct, host) {
+      let proxy = if client.is_direct(direct, host, port) {
         client.Proxy.none
       } else if secure {
         client.copy_proxy(over)

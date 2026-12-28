@@ -58,6 +58,18 @@ fn what_drips() {
     talk("drips");
 }
 
+/// A server that has said everything and is silent after that, and one that goes away in the middle.
+#[test]
+fn servers_that_are_silent() {
+    talk("silent");
+}
+
+/// Bodies that do not come, next to requests that are complete.
+#[test]
+fn beside_a_slow_body() {
+    talk("beside");
+}
+
 #[test]
 fn noise() {
     talk("noise");
