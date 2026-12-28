@@ -6,8 +6,8 @@
 
 ### The standard library
 
-- `regex`: `(?u)\b`, `\B`, `\b{start}`, `\b{end}`, `\b{start-half}` and `\b{end-half}` go by the letters of `(?u)\w`. A text is still read once,
-  and expressions without them take the instructions they took.
+- `regex`: `(?u)\b`, `\B`, `\b{start}`, `\b{end}`, `\b{start-half}` and `\b{end-half}` go by the letters of `(?u)\w`. A text is still read once.
+  Expressions without them took up to 2.4% more instructions in the cases measured.
 - `std/toml.vow`: TOML 1.1 (line ends, remarks and a last comma in `{ }`, `\e`, `\xHH`, times without seconds). 1.0 files mean what they did.
 
 ### The compiler and the tools
