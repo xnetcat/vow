@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use super::Failure;
-use crate::files::{mode_of, to_rewrite, write_file};
+use crate::files::to_rewrite;
 use crate::fmt::{format_file, format_light, FormatError};
+use crate::replace::rewrite;
 use crate::{complain, render, say, Source};
 
 /// Formats each file, or with `--check` only says which would change. Status 1 when a
@@ -58,8 +59,7 @@ pub fn fmt(argv: &[String]) -> Result<u8, Failure> {
         let fail = |e: std::io::Error| Failure::Io(format!("cannot write {file}: {e}"));
         // A symbolic link stays one: the file it leads to is rewritten.
         let target = to_rewrite(path).map_err(fail)?;
-        let mode = mode_of(&target).map_err(fail)?;
-        write_file(&target, out.as_bytes(), mode).map_err(fail)?;
+        rewrite(&target, text.as_bytes(), out.as_bytes()).map_err(fail)?;
         say!("formatted {file}");
     }
     Ok(status)

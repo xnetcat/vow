@@ -13,7 +13,8 @@ use vow_lsp::session::Session;
 use super::lsp::Driver;
 use super::test::package_files;
 use super::Failure;
-use crate::files::{mode_of, to_rewrite, write_file};
+use crate::files::to_rewrite;
+use crate::replace::Ready;
 use crate::{complain, render, say, Source};
 
 /// A fix can make room for another one: a variable that only an unused one needed.
@@ -144,20 +145,8 @@ pub(super) fn beside(path: &Path) -> Option<Vec<(PathBuf, String)>> {
     Some(out)
 }
 
-/// A new text beside the file that it replaces, removed unless it takes that place.
-struct Ready<'f> {
-    file: &'f File,
-    beside: PathBuf,
-}
-
-impl Drop for Ready<'_> {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.beside);
-    }
-}
-
 /// Writes the new text of `file` beside it, unless it cannot be written or somebody else changed it meanwhile.
-fn prepare(file: &File) -> Result<Ready<'_>, Failure> {
+fn prepare(file: &File) -> Result<(&File, Ready), Failure> {
     let fail = |e: std::io::Error| Failure::Io(format!("cannot write {}: {e}; nothing was changed", file.shown));
     let path = to_rewrite(Path::new(&file.shown)).map_err(fail)?;
     if path != file.path || crate::disk::read_itself(&path).map_err(fail)? != file.before.as_bytes() {
@@ -165,22 +154,20 @@ fn prepare(file: &File) -> Result<Ready<'_>, Failure> {
     }
     // One that is read-only is meant to stay as it is, though its directory would let it be replaced.
     std::fs::OpenOptions::new().append(true).open(&file.path).map_err(fail)?;
-    let mode = mode_of(&file.path).map_err(fail)?;
-    let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let beside = file.path.with_file_name(format!(".{name}.{}.fixed", std::process::id()));
-    write_file(&beside, file.text.as_bytes(), mode).map_err(fail)?;
-    Ok(Ready { file, beside })
+    let ready = Ready::new(&file.path, file.before.as_bytes(), file.text.as_bytes()).map_err(fail)?;
+    Ok((file, ready))
 }
 
 /// Writes all the new texts, or none when one cannot be written.
 fn write<'f>(files: impl Iterator<Item = &'f File>) -> Result<(), Failure> {
     let ready = files.map(prepare).collect::<Result<Vec<_>, _>>()?;
-    for (n, r) in ready.iter().enumerate() {
-        std::fs::rename(&r.beside, &r.file.path).map_err(|e| {
-            let done: Vec<&str> = ready[..n].iter().map(|r| r.file.shown.as_str()).collect();
+    let mut done: Vec<&str> = Vec::new();
+    for (file, new) in ready {
+        new.place().map_err(|e| {
             let done = if done.is_empty() { "nothing was changed".into() } else { format!("changed were {}", done.join(", ")) };
-            Failure::Io(format!("cannot write {}: {e}; {done}", r.file.shown))
+            Failure::Io(format!("cannot write {}: {e}; {done}", file.shown))
         })?;
+        done.push(&file.shown);
     }
     Ok(())
 }

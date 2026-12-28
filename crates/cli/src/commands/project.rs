@@ -42,6 +42,16 @@ fn write(path: &Path, text: &str) -> Result<(), Failure> {
     write_file(path, text.as_bytes(), 0o644).map_err(|e| Failure::Io(format!("cannot write {}: {e}", path.display())))
 }
 
+/// Gives the file `name` of the package at `dir` the text `new`. `old`: what was read from it, or `None` if it was not there.
+fn change(dir: &Path, name: &str, old: Option<&str>, new: &str) -> Result<(), Failure> {
+    let path = dir.join(name);
+    let Some(old) = old else { return write(&path, new) };
+    // A link stays one: `read_of_package` has looked where it leads.
+    disk::canonicalize(&path)
+        .and_then(|file| crate::replace::rewrite(&file, old.as_bytes(), new.as_bytes()))
+        .map_err(|e| Failure::Io(format!("cannot write {}: {e}", path.display())))
+}
+
 /// The lock of the package at `dir`, if there is one. A lock that is damaged or cannot be read
 /// is an error: writing a new one over it would forget which contents were pinned.
 fn current_lock(dir: &Path, sources: &mut Sources) -> Result<Option<Lock>, Failure> {
@@ -74,7 +84,13 @@ fn write_lock(dir: &Path, graph: &Graph, old: Option<&Lock>) -> Result<(), Failu
         say!("{LOCK} is up to date ({count} package(s))");
         return Ok(());
     }
-    write(&dir.join(LOCK), &lock.to_text())?;
+    let text = match old {
+        None => None,
+        Some(_) => {
+            Some(disk::read_of_package(dir, LOCK).map_err(|e| Failure::Io(format!("cannot read {}: {e}", dir.join(LOCK).display())))?)
+        }
+    };
+    change(dir, LOCK, text.as_deref(), &lock.to_text())?;
     say!("wrote {} ({count} package(s))", dir.join(LOCK).display());
     Ok(())
 }
@@ -145,7 +161,7 @@ pub fn add(args: &[String]) -> Result<u8, Failure> {
     let new = manifest::set_dep(&text, &name, &source);
     let (_, graph, old) = resolve_fetching(&dir, &new)?;
     if new != text {
-        write(&manifest_path, &new)?;
+        change(&dir, MANIFEST, Some(&text), &new)?;
         say!("added `{name}` to {}", manifest_path.display());
     }
     write_lock(&dir, &graph, old.as_ref())?;
