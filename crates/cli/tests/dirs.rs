@@ -337,7 +337,11 @@ fn what_is_no_file_and_what_cannot_be_read() {
         check(target, &dir, "top", &[("read|pipe", INVALID)]);
         // Linux opens it as a place alone, for which WASI has no word.
         if cfg!(target_os = "linux") && target != Target::Wasi {
-            check(target, &dir, "top", &[("write|dark/y|new", "ok"), ("read|dark/x", "seen"), ("list|dark", DENIED)]);
+            check(target, &dir, "top", &[("write|dark/y|new", "ok"), ("read|dark/x", "seen")]);
+            // Root may read every directory.
+            if std::fs::read_dir(dir.path("top/dark")).is_err() {
+                check(target, &dir, "top", &[("list|dark", DENIED)]);
+            }
         }
     }
     std::fs::set_permissions(dir.path("top/dark"), std::fs::Permissions::from_mode(0o700)).expect("mode");
@@ -373,6 +377,15 @@ fn links_in_the_directory_of_a_page() {
         std::fs::write(dir.path("page").join(odd), "odd").expect("a file");
         assert_eq!(site("page"), if odd.starts_with('c') { "a.js: a\nc:x.js: odd\n" } else { "a.js: a\nx\\y.js: odd\n" });
         std::fs::remove_file(dir.path("page").join(odd)).expect("remove");
+        // Also behind a link, in a directory with such a name.
+        std::fs::create_dir(dir.path("page/more").join(odd)).expect("a directory");
+        std::fs::write(dir.path("page/more").join(odd).join(odd), "behind").expect("a file");
+        symlink(format!("more/{odd}/{odd}"), dir.path("page/z.js")).expect("a link");
+        symlink(format!("more/{odd}"), dir.path("page/y")).expect("a link");
+        assert_eq!(site("page"), "a.js: a\nz.js: behind\n", "{odd}");
+        for link in ["z.js", "y"] {
+            std::fs::remove_file(dir.path("page").join(link)).expect("remove");
+        }
     }
     assert_eq!(site("other"), "a.js: a\n");
     assert_eq!(site("nothing"), "There is no index.html made by `vow build --target web`.\n");

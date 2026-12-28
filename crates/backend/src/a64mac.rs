@@ -1349,7 +1349,7 @@ fn open_at(rt: &mut Runtime, asm: &mut Asm) {
     rt.checked(asm, "_openat");
     asm.put(load(Mem::X, 9, SP, 8));
     asm.jump_bit(false, 9, 6, out);
-    created(rt, asm, out);
+    created(rt, asm, out, true);
     asm.jump(out);
     asm.bind(no_path);
     asm.mov_imm(0, -EINVAL);
@@ -1473,14 +1473,15 @@ fn open(rt: &mut Runtime, asm: &mut Asm) {
     rt.checked(asm, "_open");
     asm.put(load(Mem::X, 9, SP, 8));
     asm.jump_bit(false, 9, 6, out);
-    created(rt, asm, out);
+    created(rt, asm, out, false);
     asm.bind(out);
     asm.add_imm(SP, SP, 32);
 }
 
 /// With `O_CREAT` Linux opens no directory, and says of every name with a slash at its end that it is one.
-/// `x0` is what `open` returned, and `sp` as there, with the flags in `x9`.
-fn created(rt: &mut Runtime, asm: &mut Asm, out: Label) {
+/// `x0` is what `open` returned, and `sp` as there, with the flags in `x9`. `below`: the name is one in an open directory, so that the error of a look at it from
+/// where the program runs says nothing.
+fn created(rt: &mut Runtime, asm: &mut Asm, out: Label, below: bool) {
     let [failed, same, directory] = std::array::from_fn(|_| asm.label());
     asm.jump_bit(true, 0, 63, failed);
     // Only a directory opened to be read got here.
@@ -1511,7 +1512,7 @@ fn created(rt: &mut Runtime, asm: &mut Asm, out: Label) {
     asm.add_imm(1, SP, 0);
     asm.call(rt.shared.place);
     asm.add_imm(SP, SP, NAME);
-    asm.jump_not_zero(0, out);
+    asm.jump_not_zero(0, if below { same } else { out });
     asm.put(a64::cmp_imm(1, SLASH as u64));
     asm.jump_if(Cc::Eq, directory);
     asm.put(a64::cmp_imm(1, (ROOT | SLASH) as u64));

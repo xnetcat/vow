@@ -1300,8 +1300,9 @@ impl World {
 
     /// The directory `from` is called `to` now, or is gone: who has it or one below it open has the same one as before, whatever is called `from` later.
     fn open_dirs_go(&mut self, from: &[u8], to: Option<&[u8]>) {
-        for kind in &mut self.open {
-            let Kind::Dir { path, .. } = kind else { continue };
+        // What is closed stays in the list.
+        for open in self.handles.values() {
+            let Kind::Dir { path, .. } = &mut self.open[*open] else { continue };
             let Some(rest) = path.strip_prefix(from).filter(|rest| rest.is_empty() || rest[0] == b'/') else { continue };
             // No name has a zero byte.
             *path = to.map_or_else(|| b"/\0".to_vec(), |to| [to, rest].concat());

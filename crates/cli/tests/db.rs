@@ -647,6 +647,19 @@ fn a_link_beside_a_database_is_an_error() {
     }
 }
 
+/// Whoever reads a database looks for a journal beside it. That does not wait for a pipe behind a link.
+#[cfg(unix)]
+#[test]
+fn a_journal_that_leads_to_a_pipe_holds_nobody_up() {
+    let dir = Dir::new("journal-pipe");
+    assert_eq!(db("sh").run(Target::Native, &["a.db"], b"create table t(x); insert into t values(1);", &dir.0).text(), "");
+    assert!(Command::new("mkfifo").arg(dir.path("pipe")).status().expect("mkfifo").success());
+    std::os::unix::fs::symlink("pipe", dir.path("a.db-journal")).expect("a link");
+    let ran = db("sh").run(Target::Native, &["a.db"], b"select x from t;", &dir.0);
+    let said = format!("{} {}", ran.text(), String::from_utf8_lossy(&ran.stderr));
+    assert!(said.contains("too many symbolic links"), "{said}");
+}
+
 /// A store goes from one of its two files to the other and back. What somebody else puts at the name that is free is not written into, by whatever name it
 /// is known elsewhere.
 #[cfg(unix)]
@@ -657,7 +670,9 @@ fn a_store_writes_into_no_file_that_it_did_not_make() {
         std::fs::write(dir.path("else"), "mine").expect("write");
         let mut child =
             db("kv").command(Target::Native).arg(dir.path("s")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start");
-        child.stdin.take().expect("stdin").write_all(b"s a 1\nc\nh 3000\nc\ng a\n").expect("write");
+        let ready = dir.path("ready");
+        let lines = format!("s a 1\nc\nf {}\nc\ng a\n", ready.display());
+        child.stdin.take().expect("stdin").write_all(lines.as_bytes()).expect("write");
         let mut out = BufReader::new(child.stdout.take().expect("stdout"));
         let mut said = String::new();
         out.read_line(&mut said).expect("read");
@@ -667,6 +682,7 @@ fn a_store_writes_into_no_file_that_it_did_not_make() {
         } else {
             std::os::unix::fs::symlink("else", dir.path("s")).expect("a link");
         }
+        std::fs::write(ready, "").expect("write");
         out.read_to_string(&mut said).expect("read");
         assert!(child.wait().expect("wait").success(), "{said}");
         assert_eq!((said.as_str(), &*std::fs::read(dir.path("else")).expect("read")), ("open\n1\n", &b"mine"[..]), "{hard}");
@@ -674,6 +690,51 @@ fn a_store_writes_into_no_file_that_it_did_not_make() {
         assert_eq!(db("kv").run(Target::Native, &["s"], b"g a\nk\n", &dir.0).text(), "1\n");
         assert!(dir.path("s").symlink_metadata().expect("the store").is_file() && !dir.path("s-b").exists());
     }
+}
+
+/// Whoever may write in the directory of a store can put a file of their own at its name while it is open. The copy is for the people of the file that is open.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_a_store_is_for_the_people_of_the_open_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("store-swap");
+    for (name, mode) in [("s", 0o600), ("theirs", 0o666)] {
+        std::fs::write(dir.path(name), "").expect("write");
+        std::fs::set_permissions(dir.path(name), std::fs::Permissions::from_mode(mode)).expect("mode");
+    }
+    assert_eq!(db("kv").run(Target::Native, &["s"], b"s a 1\nm s old\nm theirs s\nc\ng a\n", &dir.0).text(), "1\n");
+    assert_eq!(dir.path("s-b").metadata().expect("the copy").permissions().mode() & 0o777, 0o600);
+    // As root the owner counts, too.
+    let run = |fails: Option<u64>| {
+        let (it, _) = db("kv").interpret_raw(|w| {
+            w.add_file("/s", "");
+            w.set_owner("/s", 1000, 100);
+            w.add_file("/theirs", "mine");
+            w.set_owner("/theirs", 2000, 200);
+            w.add_file("/again", "mine");
+            w.set_owner("/again", 2000, 200);
+            w.set_args(&["kv", "/s"]);
+            w.set_stdin("s a 1\nm /s /old\nm /theirs /s\nc\nm /again /s\nc\ng a\n");
+            if let Some(n) = fails {
+                w.fail_at(n, 1);
+            }
+        });
+        it
+    };
+    let it = run(None);
+    assert_eq!((it.output(), it.world().owner_of("/s"), it.world().owner_of("/s-b")), (&b"1\n"[..], Some((1000, 100)), None));
+    // Whichever operation is not allowed, also the one that takes their file away: nothing of the store is in it.
+    let mut kept = 0;
+    for n in 0..it.world().operations() {
+        let it = run(Some(n));
+        for name in ["/s", "/s-b", "/theirs", "/again"] {
+            if it.world().owner_of(name) == Some((2000, 200)) {
+                assert_eq!(it.world().file(name), Some(&b"mine"[..]), "{n}: {name}");
+                kept += usize::from(name == "/s");
+            }
+        }
+    }
+    assert!(kept > 0, "no failure left their file at the name");
 }
 
 /// What root makes beside a file of another user belongs to that user, as with the C library. A file that was there already is given to nobody: whoever may
@@ -1511,6 +1572,8 @@ fn commands_and_answers_of_redis() {
 /// Answers that are cut off, too long or no answers at all.
 #[test]
 fn a_redis_server_that_lies() {
+    // One that ends too early has another error than one that says too much.
+    let too_much = ["*2147483647\r\n", "*67108863\r\n*1\r\n:1\r\n*1\r\n", "%33554432\r\n%1\r\n"];
     for says in [
         "",
         "$5\r\nab",
@@ -1528,6 +1591,8 @@ fn a_redis_server_that_lies() {
         let says: &'static [&'static str] = Box::leak(Box::new(["+PONG\r\n", says]));
         let (ran, _) = redis(says, "get\tk\nget\tk\n");
         assert!(ran.status == Some(0) && ran.text().lines().all(|l| l.starts_with("error: ")), "{says:?}: {ran:?}");
+        let malformed = ran.text().lines().next().is_some_and(|l| l.ends_with(": malformed message"));
+        assert!(if says[1].is_empty() { !malformed } else { malformed || !too_much.contains(&says[1]) }, "{says:?}: {}", ran.text());
     }
     let deep: &'static str = Box::leak("*1\r\n".repeat(100_000).into_boxed_str());
     let (ran, _) = redis(Box::leak(Box::new(["+PONG\r\n", deep])), "get\tk\n");

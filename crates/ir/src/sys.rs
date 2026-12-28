@@ -120,8 +120,8 @@ pub enum SysOp {
     /// Gives the second open file the list of access rights that the first one has beside its permissions, or takes the list away if the first
     /// has none. `ENOSYS` on Linux, where it is an extended attribute.
     CopyAccess,
-    /// `openat`, and the four after it: the same for a name in an open directory. The name is one part of a path. Whether a link is followed
-    /// is said by the flags, as for `Open`.
+    /// `openat`, and the four after it: the same for a name in an open directory. The name is one part of a path. The flags have to say that no
+    /// link is followed (`O_NOFOLLOW`): Windows follows none here, whatever they say.
     OpenAt,
     /// `fstatat` that follows no link.
     StatAt,

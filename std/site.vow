@@ -126,6 +126,36 @@ proc site.is_in(ref p: Str, ref home: Str) -> Bool {
   r
 }
 
+// What is called `p` below `d`, for the link `name`. Each part of `p` is a name that the system gave, also one that is in no path of `std/dir.vow`.
+proc site.below(ref name: Str, ref d: dir.Dir, ref p: Str) -> site.Read {
+  match text.find_byte(p, '/', 0) {
+    none => match dir.look(d.h, p) {
+      ok(kind, _, _, _) => if kind == fs.directory() {
+        site.Read.skip
+      } else {
+        site.taken(name, site.plain(d, p))
+      },
+      error(code) => site.failed(name, code),
+    },
+    some(j) => {
+      let first = text.slice(p, 0, j);
+      let next = dir.enter(d.h, first);
+      Str.drop(first);
+      match next {
+        error(code) => site.failed(name, code),
+        ok(h) => {
+          let next = dir.Dir.dir(h);
+          let rest = text.slice(p, j + 1, Str.len(p));
+          let r = site.below(name, next, rest);
+          Str.drop(rest);
+          dir.close(next);
+          r
+        },
+      }
+    },
+  }
+}
+
 // What the link `name` leads to, if that is in the directory, too. The way there is gone once more without links: a place that changes in the
 // meantime is an error.
 proc site.behind(ref root: Str, ref d: dir.Dir, ref name: Str) -> site.Read {
@@ -141,11 +171,7 @@ proc site.behind(ref root: Str, ref d: dir.Dir, ref name: Str) -> site.Read {
       };
       let r = if site.is_in(real, home) {
         let at = text.slice(real, Str.len(home), Str.len(real));
-        let plain = match dir.metadata(d, at) {
-          ok(kind, _, _, _) => kind != fs.directory(),
-          error(_) => true,
-        };
-        let r = if plain { site.taken(name, dir.read(d, at)) } else { site.Read.skip };
+        let r = site.below(name, d, at);
         Str.drop(at);
         r
       } else if site.is_in(home, real) && Str.len(real) + 1 == Str.len(home) {
