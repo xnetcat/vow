@@ -1233,7 +1233,10 @@ proc main() -> i64 {
   0
 }";
     let program = built("asks", src);
-    program.prints(1, 0, "0\n1\n2\n3\n");
+    let want = "0\n1\n2\n3\n";
+    program.executables_print(1, 0, want);
+    // Nothing waits for the last thread, which may still have its tokens when `main` ends: what is left in memory says nothing here.
+    program.modules(MOST, |out, what| assert_eq!((out.status, &*out.stdout), (Some(0), want), "{what}: {}", out.stderr));
     // With other instructions for vectors.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     if std::arch::is_x86_feature_detected!("avx2") {
@@ -1241,7 +1244,7 @@ proc main() -> i64 {
         assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
         let out = run_cmd(&mut program.on("avx2", SEVERAL), LIMIT);
         assert!(!out.timed_out, "with AVX2 it hangs");
-        assert_eq!((out.status, &*out.stdout), (Some(0), "0\n1\n2\n3\n"), "{}", out.stderr);
+        assert_eq!((out.status, &*out.stdout), (Some(0), want), "{}", out.stderr);
     }
 }
 
