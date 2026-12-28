@@ -1,8 +1,14 @@
 # Changelog
 
-## Not released yet
+## 0.3.0 (28 December 2026)
 
-### What has to be changed in a program from 0.2.0, 0.2.1 or 0.2.2
+A sum that does not fit ends the program instead of going on with a wrong number, and each build checks its own machine code before it writes a program. The library has numbers of a
+fixed width (`u8` to `u64`, `i128`), queries that are checked against the schema of a database, and files below an open directory. SQLite, consoles and other programs work on Windows.
+
+Please update. In 0.2.2 and before, a package could declare a name of the library itself, and what the compiler had proved was then about something else than what a reader sees. Such a
+declaration is an error now. Check packages of others again with this version.
+
+### What has to be changed in a program from 0.2
 
 - **A sum, difference or product that does not fit into an `i64`** ends the program; before, it wrapped around. Where it is meant to wrap, write
   `+%`, `-%` or `*%`, or put `overflow wrap` into `vow.pkg`.
@@ -14,6 +20,22 @@
 - The same holds for a new name of a module that the program imports: `net.part_v4`, `option.try_add`, `option.try_sub`, `option.try_mul`,
   `row.within`, `row.reading`, `row.reader`, `row.is_narrow`, `row.is_own`, `sql.Dialect`, `sqlite.no_index`, `text.part_hex` and the new names of
   `std/order.vow` (`E1003`).
+- A program that relied on `regex.find_after(r, s, from)` to find nothing for a `from` below 0 tests `from` itself.
+- A package that writes with `std/archive.vow`, or with `dir.write` or `dir.draft`, and has an `allow` line in its `vow.pkg` needs the word `random` there.
+- `archive.Draft` has a field more, `dir`. A program that takes one apart with `let draft(h, at, to) = d;` writes `let draft(h, dir, at, to) = d;`, and `at` and `to` are names in that directory
+  and no paths.
+- A page whose files are links to places outside of its directory does not open with `site.open` any more. Copy them, or open the directory in which they are.
+- `std/client.vow`: a proxy whose address cannot be read, or begins with `https://` or `socks5://`, makes requests an error. Before, they went out without the proxy, and nothing told you.
+- `std/client.vow`: a redirection to something that is no address, or with two `location` fields, is the error `malformed message` and not an answer with the status 302.
+- A control character in a source file, other than a tab and the end of a line, is `E0001`, also in a comment or a string. Some editors show a form feed or U+0085 as the end of a
+  line, and a terminal obeys an escape. A string writes them as `\x0c`, `\u{85}` or `\x1b`. They are errors in a comment of `vow.pkg`, too.
+- A program can no longer declare a name that the library declares, also if it does not import that module: `fn heap.len` is `E1003` in every program. Import the module and use what is
+  there, or call yours another name; the error proposes a free one, such as `my_heap.len`. Names that the library does not have, such as `heap.weight`, are as free as before.
+  The words of `extern "C"` cannot be declared either: with a `type c.int` of the program, `c.int` was that type in one line and the `int` of C in another.
+- A program with an own `instance std.Ord(u64)`, or of another interface of operators, for `u64` or `i128` has to delete it: the library has it. The same holds for an own `fn i128.parse` and the other
+  new names below. Own functions for `derive`, such as `proc u64.to_json`, stay what `derive` calls.
+- `regex.Regex` has a field more, and `looks` is a number: only a program that builds or takes apart one itself notices.
+- `std/toml.vow` reads TOML 1.1: what it refused before and 1.1 allows is taken now, `{` over several lines and `12:30` among it.
 
 ### The language and its checkers
 
@@ -55,6 +77,56 @@
 - The message of `f.says` has at most 65,536 bytes; without that limit it could take 8 GB. It points at the literal behind a name only when that name is in scope, and marks an escape at the end of a part completely.
 - A `match` finds the arm for a constructor at once when its arms are in the order of the type; before, it went through all of them and nobody paid for that. A partial call with more than eight arguments pays for each one that it copies: a file of 44 KB took 2.9 GB.
 - A true goal is no longer said to be false, and its proof given up, when the search for a counterexample runs out of steps in its last comparison.
+- **Types that double take memory for the different ones.** `let x1 = P.p(x0, x0); let x2 = P.p(x1, x1); ..` with 18 levels took 890 MB and takes 67 MB; so it is with functions of an
+  instance. Both checkers keep and check a type once that stands in several places, and the cache writes it once. Each use still pays the steps of the whole type. This holds for data types
+  applied to numbers, names, variables and other such types. Others, such as `N(m +% 1)` or one with a function type in it, are written out each time, and the kernel writes at most 1,000,000 parts for a declaration: 18 levels of
+  these took 1.5 GB and are now `E2025` at 370 MB.
+- **An interface with many laws** took memory with the square of their number: 3 GB for 800 laws, and then `E2038`. It takes 190 MB. A member has the last 32 laws before it, the members it names and what those name. An
+  `auto` that needs a law further up has to name it.
+- **`derive (eq)` on nested types** took two or three times as much for each level, and `auto` failed from about ten levels on. 20 levels take 0.1 s, also when a constructor has one field.
+- A search for a proof about many calls in each other holds at most 4,000,000 bytes of cases. A file of 700 bytes took more than 3 GB.
+- The second checker passes over variables that state no fact. That is work for each sum whose result has to fit into an `i64`.
+- The second checker refused `e18(0) == 262144`, where each `e` calls the one before it twice, with `E2690`. When a computation nests too deep it now computes numbers before the call that they are for.
+  Where the limit is still reached, the message says what to do.
+- **The statement of a declaration is compared with its file however long it is.** One with more than 20,000 operators was listed as not compared.
+- **What `vow check` says about a file does not depend on the cache.** `auto` tries the lemmas `f_..` about a function `f` of its goal, up to 64 uses, so three new ones can use up the search
+  before it comes to the one that it needs. The entry of the time before was still taken then: the program passed on one machine and was `E2034` with an empty cache, for example in CI. An entry now holds what
+  was looked for by name, and counts only while the same is found. It was sound before, too: both checkers had checked that proof.
+- `auto` tries one of several lemmas that say the same. Copies used up its search.
+- An editor went on showing that `a == b` or `Rank.le(a, b)` has no function after `T.eq` or the instance was written in front of it.
+- Two long numbers of the form `succ(succ(..))`, or two long lists, are compared without a level of the stack for each part. In a page, where there is little of it, a proof about
+  them ended as `E2026` from about 1700 parts on.
+- A line ends with a line feed, or with a carriage return and a line feed, for the parser, the second checker and the language server alike. A carriage
+  return alone is `E0001` everywhere in a file. Before, a comment ran on behind it, over text that an editor shows as lines of their own.
+- The characters that change the direction of what an editor shows (U+202a to U+202e, U+2066 to U+2069), and U+2028 and U+2029, are `E0001` in comments and
+  strings too. The message has the escape that a string can write instead, such as `\u{202e}`. What `derive.quote` makes has these characters as escapes.
+- A byte order mark at the start of a file is still `E0001`, and the message says what it is.
+- `instance std.Ord(T) by derive` and `instance std.Equal(T) by derive` accept a field that is a refinement and that the `where` of its constructor names,
+  as in `type T { t(m: M) where 0 < m.self }`. It was `E2022`.
+- `instance std.Equal(V) by derive` is proved for a type without constructors, and for a type with a field `Box(P)` of a refinement `P` if `Box` has an instance.
+- A proc can be given by its name where only its type says what a type parameter is: `ap(run, 4)` for
+  `proc ap(ghost A: Own, f: proc(x: A) -> A, a: A) -> A`, and `fun.new(env, call, free)`. It was `E2015`.
+- A signature in a `rec` group reads the field of a parameter also where a later member of the group has that path as its name. It was `E1008`.
+- `auto` proves a condition that stands in the same words among the facts, however many parts it has. With more than about 95 it did not, so `T.check` and
+  `derive (json)` of a type with such a condition were `E2035`.
+- The second checker compares for which type `I.f(a, b)`, or a function with `where T: I`, is called in a statement also if no type is written there. Of a type and a
+  refinement of it that both have an instance of the same interface it could have been the other one.
+- A `derive` cannot make a `compile fn` (`E1090`). Until now the `derive` of a package could replace a function of the program that used it by another one that was proved equal,
+  and nothing said so.
+- The second checker compares every member of a `rec { .. }` with its text. It did so only for the first one.
+- `u64` and `i128` have the operators of `i64`: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-` and `*`, and `$"{x}"`. A result that does not fit ends the program with status 134. `+%`, `-%` and `*%`
+  wrap around, and so do `+`, `-` and `*` in a package with `overflow wrap`.
+- A number is a `u64` or an `i128` where one is expected or compared with: `x + 1`, `x == 5`, `5 < x`, `x in 1..=12`, and in a pattern. `-1` is no `u64`.
+- **The first check of a program**, with nothing in the cache, takes about half the time that it took before. An `auto` that fails on a goal with a function takes about a third of it or
+  less. `auto` no longer looks for a proof of a goal that is false for small values, so an axiom that contradicts a computation, such as one that says `s(n) == 5`, does not prove it any more. Its proof can
+  still be written out.
+- The message of an `auto` that fails on a goal with a function no longer calls it false for values that cannot exist: it overlooked a fact `h: F(n)`
+  where `F` computes a type, and values of a type like `type Never { more(x: Never) }`, which has none.
+- That message names the same function in every run where it says which one stands in the way. It could be another one each time.
+- `compile fn` before a lemma `Eq(T, f(x), g(x))` makes programs call `g` wherever `f` is written. So a function can be written to be easy to prove
+  something about, and a fast one that is proved equal runs. Proofs keep seeing `f`. `E2720` is a statement of another form or about functions of different types, and `E3070`
+  a second such lemma for one `f`, or a `g` that needs `f` while it runs. Only the package that declares `f` can replace it (`E3071`), and by a `g` that
+  ends the program because of a sum only if `f` can, too (`E3072`). `examples/faster.vow` shows it.
 
 ### The compiler and the tools
 
@@ -70,6 +142,91 @@
 - The editor shows no errors in the files of the library when the cache of the user is behind a symbolic link.
 - `vow bench` takes up to eight runs, not five, when a comparison is still open at the end of its time. Before, one run that the system had held up was
   enough for "no verdict", also when one program took twelve times as long as the other.
+- The samples of the documents are what the compiler prints today. The `vow bench` example of `docs/TOOLS.md` ended with "the sum does not fit
+  into an `i64`".
+- The hint "`X` is in the standard library; add `import ..`" stood at names that no module has, such as `text.List.free`.
+- `vawk` and `vsed` no longer say that a program in Vow cannot start another one, when they refuse to.
+- `vjq`: `nth(n; f)` gives nothing when `f` ends before that place; it gave the last value. `limit` and `nth` with a number that is no whole one do as jq does. The flags `x` and `s` keep
+  matches of nothing, and `n` goes on to the next match that has something in it. A time beyond what a calendar has is an error. `abs` gives back what is no number.
+- `vawk`: a field that is only read, or in which `sub` and `gsub` find nothing, leaves the line as it was. `$0` after a change of a field, and the keys of `for (k in a)`, are texts in a comparison.
+  New are `and`, `or`, `xor`, `lshift`, `rshift`, `compl` and `strtonum`, and `getline` puts a line into a field that is not there yet.
+- `vsed`: a `*` behind `\<`, `\>`, `\b`, `\B`, `` \` `` or `\'` is a character, and so is a `^`.
+- `vdiff`: `-T`, `-t`, `-e`, `-y`, `-s`, `-a` and `--label` together print what GNU diff prints.
+- `vtoml`: `set`, `del` and `fmt` refuse what is no regular file, and `fmt` settles in one pass in files with CRLF.
+- Messages of all tools show names, options and other words of the command line without what a terminal would obey, and names that a tool adds to its output on a terminal, too,
+  also on the console of Windows.
+- `vjq`: `todate`, `strftime` and `gmtime` of a time before 1970 with a fraction give what jq gives. `vawk`: `gensub` with a number counts empty matches as gawk does, and the place of
+  `getline a[NR]` and `getline $NR` is that from before the line is read.
+- Four of the tools are compared with jq, gawk, GNU sed and GNU diff on random work in each run of the tests.
+- A component (`vow build --target component`) kept the memory of every value that its host dropped: its resources had no destructor.
+  Now each has one, and a value that the host drops is freed as `?` frees it. A value that an export takes is freed once, by the program.
+- An export of a component with an owned type that nothing frees is `E3900`. Write `derive (free)` at the type.
+- Where a `T.free` does not fit, `E2062` (at a `?`) and `E3900` show how it is declared and how it has to be. Where a type takes a `fn` for what it holds and
+  only a proc frees that, they name the proc and say what to write.
+- A build for x86-64 could end with an internal error (E3999) where the optimiser, after copying the end of a loop, left a choice between
+  two constants, as `good && same` can become.
+- `vow fmt`, `vow lint --fix`, `vow add` and `vow fetch` keep who may read a file. Before, a file with an access list lost it and its group could read it afterwards, a file of a second group went to the first group of the user,
+  and extended attributes were gone. The new file has the owner, the group, the access list, the attributes and the permissions of the old one before anything is in it; if it cannot have one of them, the old file is written over in
+  its place, or stays as it is with an error. On Windows nothing changes.
+- These commands leave a file alone that somebody changed while they worked on it, and leave no temporary file when `ulimit -f` stops a write. A `vow.pkg` or `vow.lock` that is a link stays one; a `vow.lock` that is a link to nothing is an error.
+- `vdiff --apply`: a line between the names and the first hunk, a damaged hunk after a whole one, a file without hunks, a patch of git that was cut off and a hunk without a file are errors. Before, the hunks were left out and the status was 0. Blank lines
+  before the first hunk are passed over. A patch that was cut off right behind the lines about a mode, or behind `new file mode`, cannot be told from a whole one, and is applied, as by `git apply`.
+- `vdiff --apply` changes all files or none, also when one of them cannot be removed or replaced: what was changed is put back, and directories and temporary files go away. What somebody else wrote in the meantime stays. A patch with a file `n` and a file `n/m` is refused.
+- `vbat` shows a file without marks when numbers in a damaged pack or index are too large, where it ended with an error. A damaged pack in a directory with many files no longer takes hundreds of megabytes. There are no marks for
+  an object over 16 MiB (64 MiB before), for one that takes more than 512 MiB to make out of others, and for more than 300,000 lines: a pack of 60 KB took 2 GB.
+- `vsed -i`, `vreplace`, `vtoml set`, `vproto -o` and `vdiff --apply` say `File too large` and remove their temporary file when `ulimit -f` stops them. The system ended them before, and the file stayed.
+- The counterexample of a failed `auto` has no value for a term without variables that the checker does not compute, such as `f64.to_i64(0.0 /. 0.0)`. The
+  message says that the value is unknown.
+- An error in the argument of an option, as in `@default(nope)`, is told at that argument if a `derive` of a program or of the library copies it. It was
+  told at the word of the `derive`.
+- A function given by name that takes fewer parameters than the one that is wanted is told as that, with the call to write: `par.tabulate(i64, 10, 4, square)`
+  spoke of a call with three arguments that nobody had written.
+- `vow expand` writes `type M = i64 where 0 < self;` without the `;`, which a type with constructors does not have.
+- Threads share the blocks of 256 KB to 2 MB that they free, without the lock of the heap. Six threads that replace buffers of 320 to 800 KB
+  need less than a third of the processor time. A few MB of such blocks stay after everything was freed; the rest goes back to the system.
+- A program with threads that gets no more memory from the system uses every free block that its thread can reach before it ends with "out of memory": the blocks that
+  the thread, the store and the lists for all threads have for later, and for small blocks also holes of less than 64 KB. What other threads keep for themselves stays there.
+- A line added above a sum that ends the program when it does not fit is no reason to make the machine code again, also with `--emit obj` and `--emit lib` for macOS.
+- The name of a function as a `proc` (`chan.finish(r, vec.drop)`), where calls leave out a parameter of the function: the message says to
+  write `proc(v) => vec.drop(v)`, and not that a call lacks arguments. The names in it are free ones.
+- `vow.js` writes what a program prints to the standard output of Node, Bun and Deno byte for byte. Until now it went through a text: bytes that are no UTF-8 became U+FFFD, a byte order
+  mark at the start was lost, and so was a character without its end. A function given as `stdout` gets the byte order mark and what is unfinished, too.
+- When a function of the page ends the program while a call of it is under way, with another call or with `app.stop()`, that call ends with the same error, also if the page has caught it.
+  It went on, called the page again and gave a result. Node does not end when nobody awaits a call that `app.stop()` has ended.
+- `fs.resize` works in a module for WASI, where it was the error 38. In Node on Windows it changes a file that was opened to append, which was the error 1, and a file that is only read is the error 22, as on
+  the other systems.
+- `fs.seek` to a place above 2^53 is the error 22 in Node, and the place in the file stays.
+- `vow check --waits` also lists a bell, a socket that is watched, a signal, and a file that has another end, where a thread that waits for them may have a lock. What it does not
+  list is said in the documentation: writing, and waiting for another process.
+- `vow lint` and the editor give up a file that takes too much work, and say so: `left_out` in the output of `--json`. The command has the status 1 then, and `"ok": false`.
+- The tools in `apps/` have the version of `vow`.
+- `vow lint` and `vow lsp` needed memory with the square of the length of a function, and an editor lost its server.
+- `vow lint --fix` took out an import that another file needed, which imports the fixed one. Where it cannot know who imports a file, it says that a fix changed a name.
+- `vow lint --fix`, and the fixes in an editor, took out values that can end the program: a sum that nobody uses and that does not fit, also in a `fn` that is called. They
+  stay now, and the finding says why.
+- The hint of `E2002` names what does the same for values with one owner, such as `chan.send` for `chan.put`.
+- The value of an option that looks like an option, such as `--filter "--watch"`, is a value; the tool `test` of `vow mcp` refuses a `filter` that begins with `-`.
+- `vow fetch` counted what a package does not have, such as a submodule, for the limit of 20,000 files. After it gave a server up, an `ssh` could stay for as long as that server said nothing.
+- On Windows, `vow` said of a file that an editor replaced at that very moment that it is a link to a file whose name does not end in `.vow`. It reads the new file now.
+- `vow lint` looked for files that import one, and kept the texts of all the files beside it, however many there were. It gives up after 32 MiB, and then makes no fix that such a file could notice,
+  unless `--rule` names the rule.
+- `vow lint --no-cache` stopped with "the fixes do not check together" for a program that takes minutes to check.
+- `vgrep`: `-w` is for the letters of all languages, as in ripgrep: `-w caf` no longer finds `café`. In text that is not all ASCII it
+  takes more instructions than before, up to twice as many in the cases measured.
+- `vtoml` reads TOML 1.1, and `vtoml fmt` keeps the lines of a table in braces.
+- Loops that count or add up run without a test for each sum where one test in front of the loop shows that all of them fit, and become loops of vectors
+  again. Sums of the lengths of vectors and strings have no test. The tuned `wc` takes 4% of the
+  instructions that it took with version 0.2.0, the tuned `sieve` 25%, and `deque`, `gzip` and `regex` 93%.
+- `\A` and `\z` are the ends of a line for `vgrep`: `vgrep -c '\z'` printed nothing.
+- `vgrep -i élan` finds `Élan`, and `-S` knows the capital letters of all languages.
+- `vow` keeps a cache on Windows without `VOW_CACHE_KEY`. Its key is in `%LOCALAPPDATA%\vow-key`, and only its user has rights there.
+- The check of the machine code also finds out what an instruction computes, for x86-64 and ARM64: it runs the code of each one with a few chosen numbers and compares the result with
+  what the program says. Operands in the wrong order, another comparison of floats, a wrong shift or order of lanes, a step too many or too few and a missing jump end the build with `E4120`. With cached proofs a build takes up to 3 %
+  more instructions than before.
+- **The machine code of a build is checked.** For x86-64 and ARM64, on Linux, macOS and Windows, a separate part of the compiler follows the finished bytes and makes sure that
+  every value is where the code looks for it, through spills, calls, moves and jumps, that each result is made of all its operands and by the kind of step that the operation is, that loads and stores use the addresses of
+  the program before the allocation, that jumps by a table take the right entry, and that comparisons of 64-bit integers ask the same. If not, the build ends with the new error `E4120` and writes nothing.
+  `--no-validate` for `vow build`, `vow run`, `vow test` and `vow check --stack` leaves the check out, and `vow build --counts` says how much was compared, or why nothing was: WebAssembly is not, and for x86-64 neither is a program with `--no-opt` or with a function of more than a million instructions. [How it works](https://github.com/xnetcat/vow/blob/main/docs/internals/validate.md).
 
 ### The standard library
 
@@ -90,6 +247,118 @@
 - `std/i128.vow`: the exact product of two `i64`, its quotients and its text. `i128.mul_div(a, b, d)` is `a * b / d` also where `a * b` is no `i64`.
 - `net.parse_v4` reads an address in one pass, with 62 % fewer instructions. `net.parse_v6` and the size of an HTTP chunk look at parts of the text where
   they made copies, with 40 % and 45 % fewer. `net.part_v4` and `text.part_hex` read an address and a hexadecimal number from a `text.Part`.
+- `std/args`: its messages show bytes that are no UTF-8, and U+0080 to U+009F, as `?`.
+- `regex.compile_some`: an expression without its empty matches.
+- `std/calendar.vow`, `std/dates.vow`, `std/zone.vow`, `std/cron.vow`, `std/rrule.vow`: a day, a time, a count or an offset at the end
+  of its type no longer stops the program. What does not fit into an `i64` is the first or the last number that does, as with
+  `time.after`. Days, dates, weekdays, weeks and what a rule of a zone says are right for every number.
+- `cron.is_due` is `false` at an hour or a minute that no clock shows; it took them modulo 64 and could say `true`.
+- `regex.find_after`, `regex.captures`, `regex.each_after` and `regex.each_groups`: a start before the text is its beginning (it found
+  nothing), and a start or a next place far behind it finds nothing without stopping the program. `regex.group` of a group that there is
+  not is empty for every number.
+- `text.nth`, `csv.field`, `csv.is` and `cbor.next` answer for every index.
+- `blake3.finish` and `blake3.derive` with a length that there is no room for end the program with `out of memory`; beyond 2^60 they
+  gave an empty text.
+- `rational.pow` with the exponent -2^63 gives 1 for 1 and -1 (it gave `none`).
+- `decimal.compare`, `decimal.eq` and a `decimal.div` whose quotient is far below the last digit no longer calculate the power of ten
+  between two scales, which could take minutes and much memory.
+- `std/ui`: `layout.px`, shares of the parent, the shapes, distances, blurs and percentages of `paint.box`, `paint.border`,
+  `paint.shadow` and `paint.stamp`, and the times of `std/ui/motion.vow` can be any number.
+- `http.serve` and its relatives start at most 1024 threads; with far more they answered nobody or the program ended.
+- `dir.write` and `dir.keep` give the new file the permissions, the group and the access list of the file that it replaces, before anything is in it. A file with the mode 0600 had 0644 or 0664 afterwards.
+  What `std/archive.vow` unpacks has the permissions of its entry, as before.
+- Unfinished files of `std/dir.vow` and `std/archive.vow` have a random number in their name, and nothing there makes, writes or moves a file with such a name (`.vow-*.part`, `.vow-*.new`): it is `io.invalid()`. Before, `dir.write` could
+  say `ok` for a file with the content of another program that used such a name.
+- **`tar`**: a length in the header of a link, a directory, a device or a pipe means nothing, as with GNU tar. Bytes were read over behind some of
+  them, and entries could be missing. Archives that programs read in different ways are refused. The pax header of Solaris is read.
+- **`jpeg`**: a progressive picture may not have the same scan twice, so that a short file cannot take any amount of time.
+- `tar` and `html.field` take time in proportion to the length of what they read. A search in one part of a text went on to its end.
+- **`zone`**: a file of a time zone whose last name has no end is `broken`. The name ran into the next one.
+- `query.Args.args`, the constructor of the arguments of a checked query, asks for the proof that each value is of its type. A program could put values there that the
+  query does not ask for.
+- New is `std/dir.vow`: an open directory, and files, directories and names below it. A path below it cannot lead out of it, no link on the way is followed, also not one that
+  another process puts there in the meantime (in Node outside of Linux and in `node:wasi` such a process still can, see "Below an open directory" in `docs/IO.md`).
+  `dir.place`, `dir.keep_new` and `dir.rename_new` give a name only if it is free. `std/archive.vow` writes with it, and `varc` packs with it, too.
+- `vdiff` and the file manager of `examples/tui` no longer replace a file that another program made just before, where the file system has a rename that replaces nothing.
+- `site.open`: a link in the directory of a page that leads out of it is an error.
+- `std/sqlite.vow` and `std/kv.vow`: the files that root makes beside a database of another user (journal, log, lock) belong to that user, as with SQLite. A link beside a database is
+  never followed. A store that makes its next copy takes away what has the name of that copy and writes into no file that it did not make. New are `fs.owner` and `fs.owner_of_handle`.
+- `std/kv.vow`: each copy of a store has the mode of the store. Every second one had the mode 0644 less the umask, so that a store with the mode 0600 could be read by everybody after it.
+- `mcp.tools`: a server that never ends its list is the error `io.too_long()`, and a tool that wants more than 100 arguments in headers is left out.
+- `tls.read` ends with an error when the other side sends nothing but empty records.
+- `std/redis.vow`: the values in all lists of an answer count together, 67,108,864 at most, as its documents said. `std/postgres.vow` keeps the first error of a statement and not all
+  that a server sends.
+- Certificates and answers of OCSP that are signed with RSA-PSS are accepted, as `docs/TLS.md` says: with SHA-256, SHA-384 or SHA-512, the same hash for the mask and a salt as long as
+  the hash.
+- The HTTP client follows redirections from and to addresses with characters such as `[`, `{`, `|` or `^` in the path or the query, with a space, and with letters above ASCII. It writes them
+  with `%`.
+- `redis.open` refuses an address in which an `@`, `/`, `?` or `#` of the password was not written with `%`, as `postgres.open` does. It could ask another server before.
+- A server needs 3 to 6 percent fewer instructions for a request: the date of the answer is written without a text for each number.
+- `lz4.unpack_block` with a limit above 2^36 refused every block of more than about 1,000 bytes as too long. `brotli.decompress` with a limit near the largest `i64` ended the program. Both take every
+  number now, so that 9223372036854775807 means no limit.
+- An LZ4 frame may have an empty block that is not packed. It was refused.
+- `zstd.decompress` refuses a Huffman weight above 11. The weights 64 and more were read as if 64 or 128 had been taken away.
+- `png.read` looks only at the bits of the transparent colour that the depth of the picture uses, as the format asks. In grey pictures of 1, 2 and 4 bits the others made it see no transparent pixel.
+- `jpeg.read` gives the picture that libjpeg gives in three rare cases where it gave another one or none: a file that is not progressive and ends a block with a symbol of progressive files, a JFIF
+  file whose components are named `R`, `G` and `B` or that Adobe's mark calls RGB, and a file with one component and factors above 1. It passes over a restart behind the last block, the marker `TEM`,
+  the height given a second time, and tables for arithmetic coding in a file without it.
+- `jpeg.read` refuses more damaged files: with restarts out of order, with data left behind the last block or before a restart (more than seven bytes, not counting zeros at the end), with a code word of ones only, and with a new number in
+  a later scan that has no place.
+- A file of `std/kv.vow` whose head has a number near 2^63, which no store comes to, is no store. A program that opened one ended when it was copied.
+- SQLite has `reindex`: it fills all indexes again from the rows, or those of a table, one, or those with a collation. An index on a date or on a name in quotes that an older version of Vow wrote needs it once:
+  `reindex;`. That also does for a table with `unique('email')`, which then need not be made again.
+- SQLite has `->` and `->>`, which take a value out of a text that is JSON: `doc ->> '$.a.b[1]'`. `query.sqlite` knows them, too. JSON5 is not read, and the functions such as `json_extract` are not there.
+- `query.postgres` knows `= any (?)`, `<> all (?)` and the like with a list as the one parameter, which `query.ints`, `query.reals` and `query.texts` give, and with a select in the brackets. `id in (?, ?)` needed as many
+  question marks as there were values.
+- SQLite: a search in an index copies one page and not one for each level. It takes about 5 % less time with pages of 4 KB and 22 % less with 64 KB.
+- SQLite: `returning` gives a row as the statement wrote it, as in the C library. When a foreign key of the row led back to it, the values were those after the cascade. A subquery in `delete .. returning` sees the table
+  without the row; it saw it before.
+- SQLite: `update` and `delete` take `indexed by i` and `not indexed` behind the table, as `select` did. A view with `raise(..)`, which only a trigger can have, is refused: in the C library it is an error in the definition or in every use of the view.
+- `process.start_once` of `std/process.vow` gives an `io.Value` and no longer the description of the program, in which there were addresses. `process.start` and the others are what they were.
+- `u64` and `i128` are instances of `std.Ord`, `std.Equal`, `std.Show`, `std.Add`, `std.Sub`, `std.Mul` and `sorted.Order`, so `sorted.vec(v)` and every function with `where T: std.Ord` take them.
+- `derive (hash, json, schema, gen, cli, api)` takes fields of the types `u64` and `i128`, and `vow test` makes values of them. In JSON they are texts of digits.
+- `std.min_of(a, b)` and `std.max_of(a, b)` for every type with `std.Ord` that is copied.
+- `i128.le`, `cmp`, `least`, `largest`, `mul_wraps`, `try_mul` and `parse`; `gen.bits` and `gen.words`; `json.read_digits` and `json.schema_digits`.
+- `std/toml.vow`: TOML 1.1 (line ends, remarks and a last comma in `{ }`, `\e`, `\xHH`, times without seconds). 1.0 files mean what they did.
+- **`gzip`, `zlib`, zip files and PNG pack smaller and mostly faster at the levels `usual` and `best`.** Text of words takes 6.5% fewer bytes than before and
+  about half the time, JSON 12% fewer bytes, but a fifth more time. The packer plans the cheapest way through each 4 KB instead of taking the first long match. `Level.fast`
+  is as it was.
+- What packs worse at `usual` and `best`: texts under 10 KB take 1.3 to 2 times as long as before, and pictures of flat areas and zeros twice as long. Of
+  short artificial texts 1.7% come out more than 0.5% larger, by 86 bytes at most. Data that begins again after a while can take 121 bytes more than `best`
+  took: 2,653 instead of 2,532 for 300,000 bytes with a period of 4000.
+- Unpacking them takes about 7% fewer instructions.
+- `encoding.unhex` takes less than half the time it took, `encoding.unbase64` a quarter less, and `encoding.base64` a sixth less. What they refuse, and the
+  place they name, is as before. With `--no-simd` the three take two to four times as many instructions as before.
+- `sha1.of` takes about 60% and SHA-384 and SHA-512 (`sha2.of`) about 75% of the time they took.
+- `checksum.crc64` is seven times as fast from 1024 bytes on, so unpacking an `.xz` file takes a tenth fewer instructions.
+- `std/sorted.vow`: `sorted.vec(v)` sorts by the `std.Ord` of the type. Whole numbers are placed by their digits, which takes about half the time of `sort.vec` from 1,000
+  numbers on when they differ. With few different values `sort.vec` is faster. `sorted.sort(v)` also gives the proof that the result is in order and has the same elements.
+- `heap.pop` and `heap.replace` take 0.6 of the time for large heaps, and `ordmap` 0.8 for a million keys. A node of an `ordmap` has up to 63 keys, 31 before.
+- `bigint`: products of more than about 220,000 bits, and some from 80,000 bits on, go through an exact transform, and so do division, powers, reading and printing of numbers that long. A million decimal
+  digits are read and printed in about 0.35 of the instructions. `std/ntt.vow` has the transform.
+- `i128.div_rem` and `i128.mul_div` take a fifth of the time.
+- `float.parse` and `json.parse` read numbers of 20 and more digits with a twentieth of the instructions, where the first 18 digits do not decide the result.
+- `std/regex.vow` reads a text once, forwards, and notes where a match begins while it reads. All matches of `\w+` in a log of 4.7 MB take
+  0.13 of the cycles that they took, and dates 0.7. The longest runs of a class (`\w+`, `[a-z]{3,}`) are found 64 bytes
+  at a time. A match that has to end at the end of the text or of a line, as those of `\s+$`, is read back from there. A plain word that is in
+  every other line takes an eighth of the cycles.
+- Groups are noted in one pass where only one way leads through a match: `([0-9]{4})-([0-9]{2})-([0-9]{2})` with `regex.fold` takes 0.55 of the cycles.
+- `regex.is_match` of a short text takes 133 to 560 instructions, where it took up to 2014. Only `^$` on an empty text takes more, 83 for 52.
+- `(?u)` in an expression makes `\d`, `\w`, `\s` and `(?i)` those of all languages, and `\b`, `\B`, `\b{start}`, `\b{end}`, `\b{start-half}` and `\b{end-half}` go by the
+  letters of that `\w`. What an expression without `(?u)` means has not changed.
+- With `lines`, as in `regex.compile_with(p, fold, true)`, `\A` and `\z` are the ends of the line. They were those of the text.
+- `regex.compile_some` refuses an expression whose program is too large with its second copy: `a{0,6000}` made 24,000 instructions, and the most is 20,000.
+- `std/unicode.vow` took U+40000 to U+40FFF for the characters from U+E0000 on: U+40100 was a mark and part of a word.
+- `unicode.lower` writes `ς` behind the letters in squares and circles from U+1F130 to U+1F189, too: `🅰Σ` is `🅰ς`.
+- `regex.compile_folded(p, fold, lines)` compiles for a search in which `fold` and `(?i)` are for the letters of all languages.
+- Programs for Windows start other programs. `std/process.vow` has pipes, statuses, waiting with a limit, and signals there. Each argument arrives as it was given. An argument for a `.bat` or
+  `.cmd` file that `cmd.exe` could take for an order is an error, and the file does not start.
+- `std/sqlite.vow`, `std/kv.vow` and `fs.lock` work on Windows. The locks are on the same bytes as those of SQLite there.
+- `std/sqlite.vow` works beside a program with the C library that leaves its journal there (`journal_mode` `truncate` or `persist`), on every system. On Windows it
+  gave the error 16 before, and it took such a journal for one of a program that was killed.
+- `std/term.vow`, `std/tui.vow` and all of `std/prompt.vow` work at a console of Windows, which gets its settings back at the end of the program and after a panic.
+- `std/pty.vow` works on Windows from version 1809 on.
+- `fs.from_system` writes a path from an argument or a variable as the library writes paths: `src\main.vow` on Windows becomes `src/main.vow`.
 
 ## 0.2.2 (27 December 2026)
 

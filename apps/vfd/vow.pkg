@@ -1,5 +1,5 @@
 package vfd
-version 0.2.2
+version 0.3.0
 allow read-files environment arguments clock threads input output
 dep posix path "../posix"
 dep walk path "../walk"
