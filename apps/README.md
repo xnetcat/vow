@@ -62,6 +62,10 @@ file or a pipe that somebody puts there gets nothing of the content.
 
 `vsort -o` writes into the file itself, as GNU sort does. It opens it before it reads, and empties it when everything is sorted. The result goes into that file, whatever has its name by then.
 
+While a tool works, its unfinished files stand beside the file under names with six random letters and digits: `sedXXXXXX` for `vsed`, and `.vdiffXXXXXX`, `.vreplaceXXXXXX`, `.vtomlXXXXXX` and `.vprotoXXXXXX` for the others. After an
+error they are removed, also when a file gets larger than `ulimit -f` allows. After a kill or when the machine stops one can stay: `ls -A` shows it, and you can delete it if no tool works there. If the tool was writing over the old file
+then, compare them first: the file beside it has the whole new content.
+
 What does not hold:
 
 - Between the last look and the new name there is a moment. What is put at the name then is replaced; a link itself, and not what it leads to. What somebody writes to the old file then is lost.

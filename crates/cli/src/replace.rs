@@ -4,7 +4,7 @@
 //! the access list, the attributes and the permissions of the old one. If this user cannot give it one of them, the old file is written over instead,
 //! and if that would lose something, too, the file stays as it is. `apps/posix/replace.vow` does the same for the tools in Vow.
 
-use std::io::{Error, ErrorKind, Result, Write};
+use std::io::{Error, Result};
 use std::path::{Path, PathBuf};
 
 /// The new content of the file `path`, complete and on the disk, but not in its place yet. Dropped, it goes away.
@@ -82,7 +82,7 @@ impl Ready {
     /// See [`rewrite`].
     pub fn new(path: &Path, before: &[u8], bytes: &[u8]) -> Result<Ready> {
         use rights::Stamp;
-        use std::io::Read;
+        use std::io::{Read, Write};
         let old = rights::open(path, false)?;
         let mut stamp = Stamp::of(&old.metadata()?);
         let mut now = Vec::with_capacity(before.len() + 1);
@@ -115,6 +115,7 @@ impl Ready {
 
     /// Puts it in its place, unless the file there is another one now or was changed.
     pub fn place(mut self) -> Result<()> {
+        use std::io::Write;
         let same = |now: std::fs::Metadata| self.old.is_still(&rights::Stamp::of(&now));
         let Some(bytes) = &self.over else {
             if !self.path.symlink_metadata().is_ok_and(same) {
@@ -144,8 +145,9 @@ impl Ready {
 /// What a new file has to have of an old one.
 #[cfg(unix)]
 mod rights {
-    use super::{system, Error, ErrorKind, Path, Result, Temp};
+    use super::{system, Error, Path, Result, Temp};
     use std::fs::{File, Metadata, OpenOptions, Permissions};
+    use std::io::ErrorKind;
     use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
 
     pub fn not_kept() -> Error {

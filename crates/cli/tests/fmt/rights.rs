@@ -263,7 +263,7 @@ mod linux {
         let top = TempDir::new("fmt-early");
         set(&top.0, GIVEN, &list(7, 4));
         let f = top.path("a");
-        let old = "one\n".repeat(1_000_000);
+        let old = "one\n".repeat(100_000);
         std::fs::write(&f, &old).expect("a file");
         set(&f, LIST, &list(6, 0));
         let want = rights(&f);

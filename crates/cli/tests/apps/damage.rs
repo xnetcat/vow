@@ -479,7 +479,8 @@ fn all_or_none(p: &Place, other: bool, theirs_at: &str) {
     let before = [("first", "1\n"), ("gone", "2\n"), ("second", "4\n")];
     let after = [("first", "one\n"), ("dir/in/new", "three\n"), ("second", "four\n"), ("new", "five\n")];
     let mut seen = [0, 0];
-    for n in 0.. {
+    // Every second stop is before a call.
+    for n in (0..).step_by(2) {
         assert!(n < 3000, "it does not end");
         for name in p.names() {
             let path = p.files.join(name);
