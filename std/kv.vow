@@ -93,10 +93,13 @@ fn kv.head(turn: i64) -> Str {
   kv.zeros(text.push_word(s, sum), 40)
 }
 
+// The turns of a store are below this number, which none comes to: every copy has the next one.
+fn kv.turns() -> i64 { 0x4000000000000000 }
+
 // The turn in the head of a file, or 0.
 fn kv.turn_of(ref s: Str) -> i64 {
   let turn = kv.word(s, 8);
-  let good = 0 < turn && 64 <= Str.len(s) && text.starts_with(s, "vowkv 1\n")
+  let good = 0 < turn && turn < kv.turns() && 64 <= Str.len(s) && text.starts_with(s, "vowkv 1\n")
     && kv.word(s, 16) == checksum.crc32_more(0, s, 0, 16);
   if good { turn } else { 0 }
 }
@@ -774,7 +777,7 @@ proc kv.renew(s: kv.State) -> kv.Wrote {
   let s = kv.State.state(d, file, lock, side, turn, end, safe, live, next, broken, keys);
   let out = match r {
     error(code) => kv.Wrote.wrote(s, kv.Done.error(kv.Error.io(code))),
-    ok(new) => match if broken {
+    ok(new) => match if broken || kv.turns() - 1 <= turn {
       kv.Loaded.error(kv.Error.io(io.failed()))
     } else {
       kv.new_file(s, new)

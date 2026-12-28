@@ -163,9 +163,9 @@ fn a_derive_that_does_something_else_is_refused() {
         // The file of the type would answer for it, so this could be a package that replaces a function of the program.
         (
             "replaces",
-            "fn half(n: i64) -> i64 { n / 2 }",
+            "fn half(n: i64) -> i64 { n * 2 }",
             "fn",
-            made("fn T.h(n: i64) -> i64 { n / 2 }\\ncompile fn T.l(n: i64) -> Eq(i64, half(n), T.h(n)) { refl }"),
+            made("fn T.h(n: i64) -> i64 { n * 2 }\\ncompile fn T.l(n: i64) -> Eq(i64, half(n), T.h(n)) { refl }"),
             &["E1090", "cannot make a `compile fn`: `T.l`"],
         ),
         ("import", "", "fn", made("import \\\"std/fs.vow\\\";"), &["E1090", "cannot import"]),

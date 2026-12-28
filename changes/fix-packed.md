@@ -10,3 +10,4 @@
   the height given a second time, and tables for arithmetic coding in a file without it.
 - `jpeg.read` refuses more damaged files: with restarts out of order, with data left behind the last block or before a restart (other than zeros), with a code word of ones only, and with a new number in
   a later scan that has no place.
+- A file of `std/kv.vow` whose head has a number near 2^63, which no store comes to, is no store. A program that opened one ended when it was copied.
