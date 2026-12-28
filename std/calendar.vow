@@ -190,12 +190,22 @@ fn calendar.compare(a: calendar.Moment, b: calendar.Moment) -> i64 {
   }
 }
 
+// The seconds of its day in UTC and those of its offset without whole days, together: less than two days. The seconds since 1970
+// as the clock there has them may be too many for an `i64`, so nobody adds those up.
+fn calendar.clock_sum(m: calendar.Moment) -> i64 {
+  calendar.rem(m.seconds, 86400) + 60 * calendar.rem(m.offset, 1440)
+}
+
+// The number of the day that the calendar shows at its offset.
+fn calendar.day_shown(m: calendar.Moment) -> i64 {
+  time.floor_div(m.seconds, 86400) + time.floor_div(m.offset, 1440)
+    + i64.div(calendar.clock_sum(m), 86400)
+}
+
 // What the calendar and the clock show at its offset.
 fn calendar.shown(m: calendar.Moment) -> time.Civil {
-  let seconds = calendar.scaled(m.offset, 60, m.seconds);
-  let day = time.floor_div(seconds, 86400);
-  let rest = i64.rem(seconds, 86400);
-  let rest = if rest < 0 { rest + 86400 } else { rest };
+  let day = calendar.day_shown(m);
+  let rest = i64.rem(calendar.clock_sum(m), 86400);
   let d = calendar.date_of(day);
   let hour = i64.div(rest, 3600);
   let minute = i64.div(rest - hour * 3600, 60);

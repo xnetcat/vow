@@ -633,7 +633,7 @@ fn dates.day_after(d: calendar.Date, n: i64) -> i64 {
 // The moment a span later: first the months, where a month after 31 January is the last day of February, then the days, and then the
 // seconds. The offset stays.
 fn dates.add(m: calendar.Moment, x: dates.Span) -> calendar.Moment {
-  let day = time.floor_div(calendar.scaled(m.offset, 60, m.seconds), 86400);
+  let day = calendar.day_shown(m);
   let month = calendar.add_months(calendar.date_of(day), x.months);
   let later = dates.day_after(month, x.days);
   let seconds = calendar.scaled(std.sat_sub(later, day), 86400, m.seconds);
@@ -674,8 +674,22 @@ fn dates.put_unit(out: Str, n: i64, letter: i64) -> Str {
   if n == 0 { out } else { text.push_byte(std.push_i64(out, n), letter) }
 }
 
+// The same span with less than a second in `nanosecond`, with the sign of `seconds`.
+fn dates.settled(x: dates.Span) -> dates.Span {
+  let seconds = std.sat_add(x.seconds, i64.div(x.nanosecond, 1000000000));
+  let part = i64.rem(x.nanosecond, 1000000000);
+  if 0 < seconds && part < 0 {
+    dates.Span.span(x.months, x.days, seconds - 1, part + 1000000000)
+  } else if seconds < 0 && 0 < part {
+    dates.Span.span(x.months, x.days, seconds + 1, part - 1000000000)
+  } else {
+    dates.Span.span(x.months, x.days, seconds, part)
+  }
+}
+
 // By ISO 8601: `P1Y2M3DT4H5M6.5S`, `PT0S`. Signs stand at each number: `P-1D`, `PT-0.5S`.
 fn dates.span_text(x: dates.Span) -> Str {
+  let x = dates.settled(x);
   let out = dates.put_unit("P", i64.div(x.months, 12), 'Y');
   let out = dates.put_unit(out, i64.rem(x.months, 12), 'M');
   let out = dates.put_unit(out, x.days, 'D');
@@ -693,7 +707,7 @@ fn dates.span_text(x: dates.Span) -> Str {
       } else {
         std.push_i64(out, second)
       };
-      let part = if x.nanosecond < 0 { std.sat_sub(0, x.nanosecond) } else { x.nanosecond };
+      let part = if x.nanosecond < 0 { 0 - x.nanosecond } else { x.nanosecond };
       Str.push(calendar.push_fraction(Str.push(out, '.'), part, 100000000), 'S')
     }
   }

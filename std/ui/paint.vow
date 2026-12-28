@@ -24,6 +24,13 @@ fn paint.size(w: i64, h: i64) -> i64 { std.sat_mul(std.sat_mul(std.max(w, 0), st
 // so that counting in 16ths of a pixel stays small.
 fn paint.near(x: i64) -> i64 { std.max(-16777216, std.min(x, 16777216)) }
 
+// `a + b + c - d`, as near as `paint.near` says. The sum may be too much for an `i64`: quarters of it are not.
+fn paint.sum(a: i64, b: i64, c: i64, d: i64) -> i64 {
+  let quarters = i64.shr_s(a, 2) + i64.shr_s(b, 2) + i64.shr_s(c, 2) - i64.shr_s(d, 2);
+  let rest = i64.and(a, 3) + i64.and(b, 3) + i64.and(c, 3) - i64.and(d, 3);
+  paint.near(4 * paint.near(quarters) + rest)
+}
+
 fn paint.meet(a: paint.Area, b: paint.Area) -> paint.Area {
   paint.Area.area(
     std.max(a.x0, b.x0), std.max(a.y0, b.y0), std.min(a.x1, b.x1), std.min(a.y1, b.y1)
@@ -190,12 +197,13 @@ fn paint.shape_area(s: paint.Shape) -> paint.Area {
   paint.Area.area(s.x, s.y, s.x + s.w, s.y + s.h)
 }
 
-// The box with its sides near the canvas, as `paint.near` says, and with no radius that is more than half of it.
-fn paint.fitted(s: paint.Shape) -> paint.Shape {
+// The box `down` pixels lower, with its sides near the canvas, as `paint.near` says, and with no radius that is more than half
+// of it.
+fn paint.fitted(s: paint.Shape, down: i64) -> paint.Shape {
   let x = paint.near(s.x);
-  let y = paint.near(s.y);
-  let w = paint.near(std.sat_add(s.x, s.w)) - x;
-  let h = paint.near(std.sat_add(s.y, s.h)) - y;
+  let y = paint.sum(s.y, down, 0, 0);
+  let w = paint.sum(s.x, s.w, 0, 0) - x;
+  let h = paint.sum(s.y, s.h, down, 0) - y;
   let most = std.max(std.min(w, h) * 8, 0);
   let r = fn(x: i64) => std.max(std.min(x, most), 0);
   paint.Shape.shape(x, y, w, h, r(s.a), r(s.b), r(s.c), r(s.d))
@@ -270,7 +278,7 @@ fn paint.no_shape() -> paint.Shape { paint.Shape.shape(0, 0, -1, -1, 0, 0, 0, 0)
 proc paint.box(
   c: paint.Canvas, clip: paint.Area, s: paint.Shape, colour: i64, percent: i64
 ) -> paint.Canvas {
-  let s = paint.fitted(s);
+  let s = paint.fitted(s, 0);
   let a = paint.alpha(colour, percent);
   let r = paint.meet(paint.meet(paint.shape_area(s), clip), paint.all(c));
   if paint.is_empty(r) || a == 0 {
@@ -300,12 +308,14 @@ proc paint.border(
   c: paint.Canvas, clip: paint.Area, s: paint.Shape, top: i64, right: i64, bottom: i64, left: i64,
   colour: i64, percent: i64
 ) -> paint.Canvas {
-  let s = paint.fitted(s);
+  let all = s;
+  let s = paint.fitted(s, 0);
   let a = paint.alpha(colour, percent);
-  let top = paint.near(top);
-  let right = paint.near(right);
-  let bottom = paint.near(bottom);
-  let left = paint.near(left);
+  // The inner sides are found from the whole box. What is told from here on is how far they are from those near the canvas.
+  let top = paint.sum(all.y, top, 0, 0) - s.y;
+  let right = s.x + s.w - paint.sum(all.x, all.w, 0, right);
+  let bottom = s.y + s.h - paint.sum(all.y, all.h, 0, bottom);
+  let left = paint.sum(all.x, left, 0, 0) - s.x;
   let r = paint.meet(paint.meet(paint.shape_area(s), clip), paint.all(c));
   if paint.is_empty(r) || a == 0 || (top <= 0 && right <= 0 && bottom <= 0 && left <= 0) {
     c
@@ -393,10 +403,10 @@ proc paint.shadow_edge(
 proc paint.shadow(
   c: paint.Canvas, clip: paint.Area, s: paint.Shape, down: i64, blur: i64, colour: i64, percent: i64
 ) -> paint.Canvas {
-  let s = paint.fitted(s);
+  let t = paint.fitted(s, down);
+  let s = paint.fitted(s, 0);
   let a = paint.alpha(colour, percent);
   let blur = paint.near(blur);
-  let t = s with { y = s.y + paint.near(down) };
   let r = paint.meet(
     paint.meet(
       paint.Area.area(t.x - blur * 2, t.y - blur * 2, t.x + t.w + blur * 2, t.y + t.h + blur * 2),
@@ -519,6 +529,26 @@ proc paint.tint(
   }
 }
 
+// Where in a mask the place `x` of its row `row` is, for rows of `wide` bytes from `from` on: `from + row * wide + x`. What is
+// before the mask or behind it may be any place there. `row` is 0 or more, and `x` less than `wide`.
+fn paint.place(from: i64, row: i64, wide: i64, x: i64) -> i64 {
+  if 0 <= from {
+    std.min(std.sat_add(std.sat_add(from, std.sat_mul(row, wide)), x), 4611686018427387904)
+  } else if 0 < wide {
+    // Whole rows before the mask are counted against `row`: neither they nor the bytes that are left are too many.
+    let left = i64.rem(from, wide);
+    let left = if left < 0 { left + wide } else { left };
+    let rows = i64.div(from + 1, wide) - 1 + row;
+    if rows < -1 {
+      -4611686018427387904
+    } else {
+      std.min(std.sat_add(std.sat_add(std.sat_mul(rows, wide), left), x), 4611686018427387904)
+    }
+  } else {
+    -4611686018427387904
+  }
+}
+
 // Lays `colour` over the canvas as much as a part of a mask says: `mw` by `mh` bytes of `m` from `from` on, whose corner comes to `x`, `y`.
 proc paint.stamp(
   c: paint.Canvas, clip: paint.Area, k: i64, ref m: Bytes(k), from: i64, mw: i64, mh: i64, x: i64,
@@ -527,7 +557,7 @@ proc paint.stamp(
   let a = paint.alpha(colour, percent);
   // Its sides are brought near the canvas, but where a pixel is in the mask is counted from its true corner and width.
   let whole = paint.Area.area(
-    paint.near(x), paint.near(y), paint.near(std.sat_add(x, mw)), paint.near(std.sat_add(y, mh))
+    paint.near(x), paint.near(y), paint.sum(x, mw, 0, 0), paint.sum(y, mh, 0, 0)
   );
   let r = paint.meet(paint.meet(whole, clip), paint.all(c));
   if paint.is_empty(r) || a == 0 {
@@ -537,9 +567,7 @@ proc paint.stamp(
       canvas(w, h, n, px) => {
         let px = loop (v: i64 = r.y0, px: Bytes(n) = px) -> Bytes(n) {
           if v < r.y1 {
-            let j = std.sat_add(std.sat_add(from, std.sat_mul(v - y, mw)), r.x0 - x);
-            // No mask has that many bytes: what is behind its end, or before its beginning, is not painted.
-            let j = std.max(-4611686018427387904, std.min(j, 4611686018427387904));
+            let j = paint.place(from, v - y, mw, r.x0 - x);
             continue(v + 1, paint.tint(n, px, (v * w + r.x0) * 4, k, m, j, r.x1 - r.x0, colour, a))
           } else {
             break(px)
@@ -1033,7 +1061,7 @@ fn paint.free_kept(k: paint.Kept) -> Unit { match k { kept(at, n, px) => Bytes.d
 
 // Brings back what was there before outside of the box with round corners: what was drawn since is cut off by them.
 proc paint.trim(c: paint.Canvas, k: paint.Kept, s: paint.Shape) -> paint.Canvas {
-  let s = paint.fitted(s);
+  let s = paint.fitted(s, 0);
   match k {
     kept(r, m, old) => match c {
       canvas(w, h, n, px) => {
