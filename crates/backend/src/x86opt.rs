@@ -2975,13 +2975,12 @@ fn function(
     // `f` is not the function above once values have other names: it knows which of those are floats.
     #[cfg(debug_assertions)]
     let unnamed = crate::faults::here(crate::faults::Fault::Names).then_some(f);
-    #[cfg(not(debug_assertions))]
-    let unnamed: Option<&Fun> = None;
     let destroyed = |f: &Fun, i: &Inst| match i {
         // Passing arguments and results writes their registers, too.
         Inst::Call { func, args, rets } => {
             // The upper halves are cleared before it.
             let halves = if vex == Some(true) { 0xFFFF << XMM0 } else { 0 };
+            #[cfg(debug_assertions)]
             let f = unnamed.unwrap_or(f);
             destroys[*func as usize] | halves | registers(&op_places(f, args)) | registers(&v_places(f, rets))
         }

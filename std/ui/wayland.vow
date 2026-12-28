@@ -153,7 +153,9 @@ proc wayland.send(l: wayland.Link, object: i64, op: i64, rest: Str) -> wayland.L
 // The head of a message with files, `struct msghdr`: `n` bytes at mem + 1024, and `extra` bytes at mem + 128 for the files.
 proc wayland.head(mem: i64, n: i64, extra: i64) {
   let s = socket.put(socket.put("", 0, 8), 0, 8);
-  let s = socket.put(socket.put(socket.put(socket.put(s, mem + 64, 8), 1, 8), mem + 128, 8), extra, 8);
+  let s = socket.put(
+    socket.put(socket.put(socket.put(s, mem + 64, 8), 1, 8), mem + 128, 8), extra, 8
+  );
   let s = socket.put(socket.put(s, 0, 8), 0, 8);
   let s = socket.put(socket.put(s, mem + 1024, 8), n, 8);
   socket.copy_text(mem, s, Str.len(s));
@@ -328,14 +330,18 @@ proc wayland.pointing(l: wayland.Link) -> wayland.Link {
   if l.h.shapes == 0 {
     wayland.give(l with { i = l.i with { pointer = n, next = n + 1 } }, s)
   } else {
-    let s = socket.join(s, wayland.message(l.h.shapes, 1, socket.put(socket.put("", n + 1, 4), n, 4)));
+    let s = socket.join(
+      s, wayland.message(l.h.shapes, 1, socket.put(socket.put("", n + 1, 4), n, 4))
+    );
     wayland.give(l with { i = l.i with { pointer = n, shape = n + 1, next = n + 2 } }, s)
   }
 }
 proc wayland.typing(l: wayland.Link) -> wayland.Link {
   let n = l.i.next;
   let seat = l.h.seat;
-  wayland.send(l with { i = l.i with { keyboard = n, next = n + 1 } }, seat, 1, socket.put("", n, 4))
+  wayland.send(
+    l with { i = l.i with { keyboard = n, next = n + 1 } }, seat, 1, socket.put("", n, 4)
+  )
 }
 proc wayland.seated(l: wayland.Link, has: i64) -> wayland.Link {
   let l = if i64.and(has, 1) != 0 && l.i.pointer == 0 { wayland.pointing(l) } else { l };
@@ -1068,7 +1074,9 @@ proc wayland.present(l: wayland.Link, ref c: paint.Canvas) -> wayland.Link {
     let s = if l.i.view == 0 {
       s
     } else {
-      socket.join(s, wayland.message(l.i.view, 2, socket.put(socket.put("", l.n.wide, 4), l.n.high, 4)))
+      socket.join(
+        s, wayland.message(l.i.view, 2, socket.put(socket.put("", l.n.wide, 4), l.n.high, 4))
+      )
     };
     let s = socket.join(s, wayland.message(l.i.surface, 6, ""));
     wayland.give(l with { p = wayland.given(l.p, first) }, s)

@@ -309,8 +309,8 @@ output, for the files in DIR; docs/AGENT_SETUP.md says how a client starts it. A
     Command {
         name: "update",
         usage: "  vow update [--check]",
-        about: "Puts the newest release in the place of this `vow`, after comparing the archive with its SHA-256 sum. Nothing else asks for
-releases. It needs `curl` and `tar`. A `vow` that cargo or a package manager installed stays as it is.
+        about: "Puts the newest release in the place of this `vow`, and of the tools that `install.sh` put beside it, after comparing the
+archives with their SHA-256 sums. Nothing else asks for releases. It needs `curl` and `tar`. A `vow` that cargo or a package manager installed stays as it is.
 Exit status: 0 this is the newest or was replaced, 1 with --check when there is a newer one, 2 usage or IO error.",
         options: &["newer"],
         example: "vow update",

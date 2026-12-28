@@ -145,7 +145,9 @@ fn x11.notify(time: i64, to: i64, selection: i64, target: i64, prop: i64) -> Str
 // Makes the window that is shown. What is there stays at its top left corner.
 fn x11.window(win: i64, root: i64, wide: i64, high: i64, events: i64) -> Str {
   let s = x11.halves(x11.words("", win, root, 0), wide, high, 0, 1);
-  x11.request(1, 0, socket.put(socket.put(s, i64.shl(2064, 32), 8), i64.or(1, i64.shl(events, 32)), 8))
+  x11.request(
+    1, 0, socket.put(socket.put(s, i64.shl(2064, 32), 8), i64.or(1, i64.shl(events, 32)), 8)
+  )
 }
 
 type x11.Number : Own { number(l: x11.Link, n: i64) }
@@ -171,7 +173,9 @@ proc x11.set(l: x11.Link, win: i64, prop: i64, kind: i64, bits: i64, s: Str) -> 
 // `more`: how many bytes are left, for one that is longer than 16 MiB.
 type x11.Property : Own { property(l: x11.Link, kind: i64, more: i64, s: Str) }
 proc x11.get(l: x11.Link, win: i64, prop: i64, delete: Bool) -> x11.Property {
-  let rest = socket.put(socket.put(x11.words("", win, prop, 0), 0, 4), i64.div(socket.MOST(), 4), 4);
+  let rest = socket.put(
+    socket.put(x11.words("", win, prop, 0), 0, 4), i64.div(socket.MOST(), 4), 4
+  );
   match x11.ask(l, x11.request(20, if delete { 1 } else { 0 }, rest)) {
     reply(l, r) => {
       let n = i64.div(socket.get(r, 16, 4) * std.max(socket.get(r, 1, 1), 8), 8);
@@ -400,7 +404,9 @@ proc x11.open(ref display: Str, ref name: Str, wide: i64, high: i64, quiet: Bool
       } else {
         let cookie = x11.cookie(n);
         let magic = if Str.len(cookie) == 0 { "" } else { "MIT-MAGIC-COOKIE-1" };
-        let s = socket.put(socket.put(socket.put(socket.put("l", 0, 1), 11, 2), 0, 2), Str.len(magic), 2);
+        let s = socket.put(
+          socket.put(socket.put(socket.put("l", 0, 1), 11, 2), 0, 2), Str.len(magic), 2
+        );
         let s = socket.join(socket.put(s, Str.len(cookie), 4), magic);
         let s = socket.pad(socket.join(socket.pad(s), cookie));
         let l = x11.Link.link(
@@ -595,7 +601,9 @@ proc x11.received(l: x11.Link) -> x11.Link {
       } else if begins {
         Str.drop(s);
         l with {
-          board = l.board with { coming = socket.goes_on(l.board.coming, "") with { parts = true } },
+          board = l.board with {
+            coming = socket.goes_on(l.board.coming, "") with { parts = true },
+          },
         }
       } else {
         let l = l with { board = l.board with { coming = socket.goes_on(l.board.coming, s) } };
@@ -851,13 +859,17 @@ proc x11.fake(
 }
 proc x11.resize(l: x11.Link, wide: i64, high: i64) -> x11.Link {
   let px = fn(n: i64) => f64.to_i64(f64.from_i64(n) *. l.d.scale);
-  let s = socket.put(socket.put(socket.put(socket.put("", l.win, 4), 12, 4), px(wide), 4), px(high), 4);
+  let s = socket.put(
+    socket.put(socket.put(socket.put("", l.win, 4), 12, 4), px(wide), 4), px(high), 4
+  );
   x11.sync(x11.send(l, x11.request(12, 0, s)))
 }
 type x11.Shot : Own { shot(l: x11.Link, c: paint.Canvas) }
 // What the server has for the window.
 proc x11.shot(l: x11.Link) -> x11.Shot {
-  let s = socket.put(socket.put(socket.put(socket.put("", l.win, 4), 0, 4), l.d.wide, 2), l.d.high, 2);
+  let s = socket.put(
+    socket.put(socket.put(socket.put("", l.win, 4), 0, 4), l.d.wide, 2), l.d.high, 2
+  );
   let wide = l.d.wide;
   let high = l.d.high;
   match x11.ask(l, x11.request(73, 2, socket.put(s, 4294967295, 4))) {

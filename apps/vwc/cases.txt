@@ -287,3 +287,7 @@ out	      2 a
 out	      1 -
 out	      3 total
 status	0
+# ours: the version.
+run	--version
+out	vwc 0.3.0
+status	0

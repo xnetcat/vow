@@ -55,10 +55,15 @@ fn every_file_of_the_repository_keeps_its_tree_and_is_stable() {
     let files = repository_files();
     assert!(files.len() > 80, "{}", files.len());
     let mut formatted = 0;
+    let mut other = Vec::new();
     for p in &files {
         let what = p.display().to_string();
-        if let Some(out) = stable(&what, &read(p)) {
+        let src = read(p);
+        if let Some(out) = stable(&what, &src) {
             formatted += 1;
+            if laid_out(p) && out != src {
+                other.push(what.clone());
+            }
             // Only what cannot be broken is longer than 100 columns: a long comment, or a
             // line with a long literal or name.
             let long: Vec<&str> = out.lines().filter(|l| l.chars().count() > 100 && !l.contains("//") && !l.contains('"')).collect();
@@ -66,6 +71,14 @@ fn every_file_of_the_repository_keeps_its_tree_and_is_stable() {
         }
     }
     assert!(formatted > 70, "{formatted} of {}", files.len());
+    assert!(other.is_empty(), "`vow fmt` lays these out in another way: {other:#?}");
+}
+
+/// Whether the file is one that `vow fmt` has laid out (CONTRIBUTING.md).
+fn laid_out(p: &Path) -> bool {
+    let of = |d: &str| p.starts_with(root().join(d));
+    let own = ["std/builtins.vow", "std/std.vow", "examples/rejected", "bench/agents"];
+    ["std", "apps", "examples", "bench", "site"].into_iter().any(of) && !own.into_iter().any(of)
 }
 
 /// The places of the tokens of `src`. A text with values is one: it is on one line, with no comment.

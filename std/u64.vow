@@ -80,8 +80,12 @@ fn u64.rem(a: u64, b: u64) -> u64 where b.bits != 0 {
 // The eight bytes of `x` in the other order: from the order of the network to that of the machine, and back.
 fn u64.swap(x: u64) -> u64 {
   let x = x.bits;
-  let x = i64.or(i64.shl(i64.and(x, 71777214294589695), 8), i64.and(i64.shr_u(x, 8), 71777214294589695));
-  let x = i64.or(i64.shl(i64.and(x, 281470681808895), 16), i64.and(i64.shr_u(x, 16), 281470681808895));
+  let x = i64.or(
+    i64.shl(i64.and(x, 71777214294589695), 8), i64.and(i64.shr_u(x, 8), 71777214294589695)
+  );
+  let x = i64.or(
+    i64.shl(i64.and(x, 281470681808895), 16), i64.and(i64.shr_u(x, 16), 281470681808895)
+  );
   u64.of_bits(i64.or(i64.shl(x, 32), i64.shr_u(x, 32)))
 }
 
@@ -106,7 +110,11 @@ fn u64.digits(ref s: Str, i: i64, a: u64) -> option.Option(u64)
       // 1844674407370955161 is a tenth of the largest one.
       let small = u64.lt(a, u64.of(1844674407370955161))
         || (a.bits == 1844674407370955161 && d < 6);
-      if small { u64.digits(s, i + 1, u64.of_bits(a.bits *% 10 +% d)) } else { option.Option.none() }
+      if small {
+        u64.digits(s, i + 1, u64.of_bits(a.bits *% 10 +% d))
+      } else {
+        option.Option.none()
+      }
     } else {
       option.Option.none()
     }
@@ -125,20 +133,36 @@ fn u64.parse(ref s: Str) -> option.Option(u64) {
 // They end the program if `no`: no `i64` is larger than 9223372036854775807. Each says what it is that does not fit. Nothing reads the
 // number, so the operator is by definition the function that wraps around, as for `i64`: what one proves of `a + b` and of `a +% b` is the same.
 fn u64.no_sum(no: Bool) -> i64 { i64.add_or_stop(9223372036854775807, if no { 1 } else { 0 }) }
-fn u64.no_difference(no: Bool) -> i64 { i64.sub_or_stop(-9223372036854775808, if no { 1 } else { 0 }) }
+fn u64.no_difference(no: Bool) -> i64 {
+  i64.sub_or_stop(-9223372036854775808, if no { 1 } else { 0 })
+}
 fn u64.no_product(no: Bool) -> i64 { i64.mul_or_stop(-9223372036854775808, if no { 2 } else { 1 }) }
 
 instance std.Equal(u64) by derive
-instance std.Ord(u64) { fn le(a, b) { u64.le(a, b) } }
-instance std.Show(u64) { fn show(a) { u64.show(a) } }
+instance std.Ord(u64) {
+  fn le(a, b) { u64.le(a, b) }
+}
+instance std.Show(u64) {
+  fn show(a) { u64.show(a) }
+}
 instance std.Add(u64) {
-  fn add(a, b) { let sum = u64.add_wraps(a, b); let _ = u64.no_sum(u64.lt(sum, a)); sum }
+  fn add(a, b) {
+    let sum = u64.add_wraps(a, b);
+    let _ = u64.no_sum(u64.lt(sum, a));
+    sum
+  }
 }
 instance std.Sub(u64) {
-  fn sub(a, b) { let _ = u64.no_difference(u64.lt(a, b)); u64.sub_wraps(a, b) }
+  fn sub(a, b) {
+    let _ = u64.no_difference(u64.lt(a, b));
+    u64.sub_wraps(a, b)
+  }
 }
 instance std.Mul(u64) {
-  fn mul(a, b) { let _ = u64.no_product(i64.mul_high(a.bits, b.bits) != 0); u64.mul_wraps(a, b) }
+  fn mul(a, b) {
+    let _ = u64.no_product(i64.mul_high(a.bits, b.bits) != 0);
+    u64.mul_wraps(a, b)
+  }
 }
 
 fn u64.sum_is(a: u64, b: u64) -> Eq(u64, a + b, a +% b) { refl(u64, a +% b) }

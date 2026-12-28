@@ -9,7 +9,7 @@
 
 import "std/option.vow";
 
-type i8 = i64 where self in -128..=127
+type i8 = i64 where self in - 128..=127
 
 // The number that the lowest 8 bits of `x` are, the highest of them for the sign: `i8.wrap(128)` is -128.
 fn i8.wrap(x: i64) -> i8 {
