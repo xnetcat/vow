@@ -962,7 +962,8 @@ fn jpeg.units(
   } else if 8 * (Str.len(d) - 16) < x.p {
     let _ = Str.drop(d);
     jpeg.Went.went(b, out, next, 2)
-  } else if (c.all <= u || left == 0) && !jpeg.used_up(d, i64.shr_u(x.p + 7, 3)) {
+  } else if (c.all <= u || left == 0) && !jpeg.used_up(d, i64.shr_u(x.p + 63, 3)) {
+    // Seven bytes may be left: libjpeg has read as many ahead by then, and says nothing about them.
     let _ = Str.drop(d);
     jpeg.Went.went(b, out, next, 12)
   } else if c.all <= u {
@@ -1356,7 +1357,7 @@ fn jpeg.table(ref s: Str, kind: i64, i: i64, end: i64, t: jpeg.Tables) -> jpeg.T
   } else if kind == 0xc4 {
     jpeg.codes(s, i, end, t)
   } else if kind == 0xdd || kind == 0xee && text.matches_at(s, "Adobe", i) && 12 <= end - i
-    || kind == 0xe0 && text.matches_at(s, "JFIF\0", i) && 5 <= end - i {
+    || kind == 0xe0 && text.matches_at(s, "JFIF\0", i) && 14 <= end - i {
     let tables(quant, have, fast, slow, symbols, restart, adobe, jfif) = t;
     let restart = if kind == 0xdd { image.max(0, jpeg.two(s, i)) } else { restart };
     let adobe = if kind == 0xee { text.byte_at(s, i + 11) } else { adobe };

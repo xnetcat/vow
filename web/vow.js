@@ -443,25 +443,32 @@ function counting(patience, state) {
   };
   // A function of the page can end the program while a call of it is under way: with another call, or with `app.stop()`. Then this one ends,
   // too, before it computes on what the other one left, whether the page has caught the error or not.
-  const goesOn = () => { if (state.over) throw state.over.error; };
+  // After `main` has returned what it left is whole, and a page may still go to `app.instance.exports` itself: `before` is the end that such a
+  // call began with.
+  const goesOn = (before) => {
+    const { over } = state;
+    if (over && !(over.returned && over === before)) throw over.error;
+  };
   if (patience === undefined) return {
     tick,
-    within: (f) => (...args) => { const result = f(...args); goesOn(); return result; },
-    outside: (f) => (...args) => { try { return f(...args); } finally { goesOn(); } },
+    within: (f) => (...args) => { const before = state.over, result = f(...args); goesOn(before); return result; },
+    outside: (f) => (...args) => { const before = state.over; try { return f(...args); } finally { goesOn(before); } },
   };
   return {
     tick,
     within: (f) => (...args) => {
       if (depth++ === 0) begin(); else enter();
+      const before = state.over;
       let result;
       try { result = f(...args); } finally { leave(); depth--; }
-      goesOn();
+      goesOn(before);
       return result;
     },
     outside: (f) => (...args) => {
       leave();
+      const before = state.over;
       let result;
-      try { result = f(...args); } finally { enter(); goesOn(); }
+      try { result = f(...args); } finally { enter(); goesOn(before); }
       // A loop that spends its time in here comes to `tick` seldom.
       if (used > patience) throw impatient(patience);
       return result;
@@ -1007,23 +1014,34 @@ export async function loadVow(source, options = {}) {
 
   const { now, later } = wrapExports({ instance, at, text, ours: described(module), wanted: exportSigs, state });
 
+  // A call that `app.stop()` ends fails for the one who awaits it. If nobody does, that is no error that nobody has seen: the page asked for it.
+  const watched = (call) => (...args) => {
+    const result = new Promise((resolve, reject) => {
+      call(...args).then(resolve, (error) => {
+        if (state.stopped && error === state.over.error) result.catch(() => {});
+        reject(error);
+      });
+    });
+    return result;
+  };
+
   return {
     instance,
     memory,
     threads: team !== null,
     uses: (from, name) => wanted.has(JSON.stringify([from, name])),
     exports: now,
-    async call(name, ...args) {
+    call: watched(async (name, ...args) => {
       const f = later.get(name);
       if (!f) fail(`the program has no export "${name}"`);
       return f(...args);
-    },
-    async main() {
+    }),
+    main: watched(async () => {
       if (state.over) throw new Error("main: the program has stopped and cannot be called again", { cause: state.over.error });
       if (team?.runs()) throw new Error("main: it runs already, and a program has only one");
       try {
         const result = await (team ? team.main() : state.run("main", []));
-        state.over ??= { error: new Error("`main` has returned") };
+        state.over ??= { error: new Error("`main` has returned"), returned: true };
         return Number(BigInt.asUintN(8, result));
       } catch (error) {
         const [status, says] = nativeEnd(error);
@@ -1032,8 +1050,9 @@ export async function loadVow(source, options = {}) {
       } finally {
         flush();
       }
-    },
+    }),
     async stop() {
+      state.stopped ||= !state.over;
       if (team) await team.stop(); else state.over ??= { error: new Error("the program was stopped") };
       flush();
     },

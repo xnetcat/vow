@@ -603,7 +603,7 @@ The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, 
 A package is a directory with a `vow.pkg`. A file belongs to the package whose directory is the
 nearest one above it with a `vow.pkg`; a file with none is in no package. `vow.pkg` is line
 based: words separated by spaces or tabs, strings in double quotes without escapes, `//`
-comments. In this order, with the `dep` lines sorted by name:
+comments. What nobody sees is an error in both, as in a source file (2). In this order, with the `dep` lines sorted by name:
 
 ```text
 package NAME

@@ -173,7 +173,7 @@ export function gather({ module, layout, put, processors, state, ended, patience
   /** Ends the program: `error` is why, and `result` what `main` returned, if it did. */
   function end(error, result) {
     if (state.over) return state.over.error;
-    state.over = { error };
+    state.over = { error, returned: result !== undefined };
     try {
       // No other text begins, and one that has begun is written to its end.
       const waits = patience(() => Atomics.load(common, HEAD));
@@ -182,6 +182,7 @@ export function gather({ module, layout, put, processors, state, ended, patience
     } catch (e) {
       result = undefined;
       error = state.over.error = e;
+      state.over.returned = false;
     }
     Atomics.store(common, CLOSED, 1);
     const workers = [...all], waiting = [...calls].map((w) => w.call);

@@ -8,6 +8,6 @@
 - `jpeg.read` gives the picture that libjpeg gives in three rare cases where it gave another one or none: a file that is not progressive and ends a block with a symbol of progressive files, a JFIF
   file whose components are named `R`, `G` and `B` or that Adobe's mark calls RGB, and a file with one component and factors above 1. It passes over a restart behind the last block, the marker `TEM`,
   the height given a second time, and tables for arithmetic coding in a file without it.
-- `jpeg.read` refuses more damaged files: with restarts out of order, with data left behind the last block or before a restart (other than zeros), with a code word of ones only, and with a new number in
+- `jpeg.read` refuses more damaged files: with restarts out of order, with data left behind the last block or before a restart (more than seven bytes, not counting zeros at the end), with a code word of ones only, and with a new number in
   a later scan that has no place.
 - A file of `std/kv.vow` whose head has a number near 2^63, which no store comes to, is no store. A program that opened one ended when it was copied.

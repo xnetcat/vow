@@ -2257,7 +2257,7 @@ A GIF file may lay a small picture on a large canvas, so `gif.open` takes four b
 
 A progressive JPEG file brings each bit of a number once, which are at most 882 scans for each component, and each scan goes over the whole picture: 12 kB took
 2.5 s for 1000 by 1000 pixels. A JPEG file that is cut or damaged is an error, where other programs show half a picture: also one whose restarts are out of order, or that has data behind the last
-block of a scan. Zeros may stand there. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the camera was held (Exif) is not looked at. JPEG has no alpha: `jpeg.write` lays a
+block of a scan. Up to seven bytes may be left there, and any number of zeros. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the camera was held (Exif) is not looked at. JPEG has no alpha: `jpeg.write` lays a
 picture with some upon white.
 GIF files are not written, and WebP is neither read nor written.
 

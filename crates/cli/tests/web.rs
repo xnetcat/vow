@@ -595,6 +595,70 @@ process.exit(0);
     }
 }
 
+/// `app.stop()` ends a call that is under way with an error, for whoever awaits it. A page that does not await the call has asked for the end, and
+/// Node goes on. After `main` has returned, a call of the raw exports of the module goes to its end, functions of the page and all.
+#[test]
+fn a_program_that_the_page_stops() {
+    if !node_available() {
+        eprintln!("skipping: node is not installed");
+        return;
+    }
+    let dir = work_dir("stopped-by-page");
+    let src = "extern proc poke(n: i64) = \"page\" \"poke\";
+export proc go(n: i64) -> i64 { poke(n); n + 1 }
+proc main() -> i64 { poke(0); 3 }
+";
+    let threads = "export proc other(n: i64) -> i64 { let ends(s, r) = chan.new(i64, 1); chan.close(s); chan.finish(i64, r, fn(v: i64) => Unit.unit); n }\n";
+    let source = dir.join("stops.vow");
+    std::fs::write(&source, src).unwrap();
+    let stoppable = dir.join("stoppable.wasm");
+    let res = vow(&["build", source.to_str().unwrap(), "--target", "wasm", "--stoppable", "-o", stoppable.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let with_threads = dir.join("stops_threads.vow");
+    std::fs::write(&with_threads, format!("import \"std/chan.vow\";\n{src}{threads}")).unwrap();
+    for (name, wasm, options) in [
+        ("plain", build_wasm(&source, &dir, "plain"), ""),
+        ("stoppable", stoppable, "patience: 5000,"),
+        ("threads", build_wasm(&with_threads, &dir, "threads"), ""),
+    ] {
+        node(
+            &dir,
+            name,
+            &format!(
+                r##"
+const unseen = [];
+process.on("unhandledRejection", (e) => unseen.push(e.message));
+const load = (fn) => loadVow(readFileSync({wasm:?}), {{ {options} ended: () => {{}}, imports: {{ "page.poke": {{ params: ["i64"], result: "unit", fn }} }} }});
+const pause = (time) => new Promise((resolve) => setTimeout(resolve, time));
+let app, closed;
+for (const begin of [() => app.main(), () => app.call("go", 1)]) {{
+  closed = null;
+  app = await load(() => {{ app.stop(); closed = app.stop(); }});
+  begin();
+  while (!closed) await pause(5);
+  await closed;
+  await pause(20);
+  assert.deepEqual(unseen, []);
+  app = await load(() => {{ app.stop(); }});
+  await assert.rejects(begin(), /the program was stopped/);
+  // Any other error that nobody awaits is one that nobody has seen.
+  app = await load(() => {{ throw new Error("of the page"); }});
+  begin();
+  while (unseen.length === 0) await pause(5);
+  assert.deepEqual(unseen.splice(0), ["of the page"]);
+}}
+let calls = 0;
+app = await load(() => {{ calls++; }});
+assert.equal(await app.main(), 3);
+assert.throws(() => app.exports.go(1), /has stopped/);
+if (!app.threads) assert.deepEqual([app.instance.exports.go(1n), calls], [2n, 2]);
+process.exit(0);
+"##
+            ),
+        );
+    }
+}
+
 /// Without `stdout` and `output` the bytes that a program prints are those of the native one, text or not. Who asks for text gets all
 /// of it, with U+FFFD for what is none.
 #[test]

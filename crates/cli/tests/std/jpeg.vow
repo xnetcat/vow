@@ -302,17 +302,22 @@ proc gives(ref before: Str, ref data: Str, ref want: Str) -> Bool {
   is(two(pair(before, data)), want)
 }
 
-// Data behind the last block of a scan or before a restart is what damage leaves. Zeros fill a file up.
+// Data behind the last block of a scan or before a restart is what damage leaves. Zeros fill a file up, and up to seven bytes are too few to say that it is damaged.
 proc test.nothing_is_left_over() -> Bool {
   let every = jpeg.push_part("", 0xdd, "\x00\x01");
   let good = gives("", "\xa0\x4f\xbf\xff\xd9", "192 128")
     && gives("", "\xa0\x1f\xff\xd9", "192 192")
     && gives("", "\xa0\x1f\x00\x00\x00\xff\xd9", "192 192")
-    && gives("", "\xa0\x1f\x00\x01\xff\xd9", "a scan has more than its blocks")
-    && gives("", "\xa0\x1f\x7f\xff\xd9", "a scan has more than its blocks")
-    && gives(every, "\xa0\x7f\xff\xd0\x9f\x7f\xff\xd9", "192 64")
-    && gives(every, "\xa0\x7f\x12\xff\xd0\x9f\x7f\xff\xd9", "a scan has more than its blocks")
-    && gives(every, "\xa0\x7f\xff\xd0\x9f\x7f\x12\xff\xd9", "a scan has more than its blocks");
+    && gives("", "\xa0\x1f\xff\x00\x00\xff\xd9", "192 192")
+    && gives("", "\xa0\x1f1234567\xff\xd9", "192 192")
+    && gives("", "\xa0\x1f12345678\xff\xd9", "a scan has more than its blocks")
+    && gives(
+      "", "\xa0\x1f\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\xff\xd9",
+      "a scan has more than its blocks"
+    ) && gives(every, "\xa0\x7f\xff\xd0\x9f\x7f\xff\xd9", "192 64")
+    && gives(every, "\xa0\x7f1234567\xff\xd0\x9f\x7f1234567\xff\xd9", "192 64")
+    && gives(every, "\xa0\x7f12345678\xff\xd0\x9f\x7f\xff\xd9", "a scan has more than its blocks")
+    && gives(every, "\xa0\x7f\xff\xd0\x9f\x7f12345678\xff\xd9", "a scan has more than its blocks");
   Str.drop(every);
   good
 }
@@ -402,8 +407,13 @@ proc test.colours() -> Bool {
   let jfif = jpeg.push_part("", 0xe0, "JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00");
   let adobe = jpeg.push_part("", 0xee, "Adobe\x00\x64\x00\x00\x00\x00\x00");
   let both = Str.concat(Str.clone(jfif), adobe);
+  // A mark that is cut off says nothing.
+  let short = jpeg.push_part("", 0xe0, "JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00");
+  let cut = Str.concat(Str.clone(short), adobe);
   let good = three("") == 0xc0c0c0ff && three(adobe) == 0xc0c0c0ff && three(jfif) == 0xff7cffff
-    && three(both) == 0xff7cffff;
+    && three(both) == 0xff7cffff && three(short) == 0xc0c0c0ff && three(cut) == 0xc0c0c0ff;
+  Str.drop(short);
+  Str.drop(cut);
   Str.drop(jfif);
   Str.drop(adobe);
   Str.drop(both);
