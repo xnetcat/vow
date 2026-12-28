@@ -54,6 +54,9 @@ proc wire.is_json(ref q: http.Request) -> Bool {
 //
 // Not every browser says it. Then a page is one of this site when it has the same host and came over TLS, or from this machine: what comes without TLS
 // anybody on its way can have changed. A site without TLS stands in `sites` itself: `http://shop.lan`.
+//
+// `host` itself is not looked at: a page whose name was made to lead to this machine after it was loaded is one of this site here. `wire.answer` and
+// `wire.answer_to` ask `http.is_asked_as` before this, and whoever calls this alone has to do so, too.
 proc wire.is_ours(ref q: http.Request, ref sites: Str) -> Bool {
   let given = http.count(q.headers, "origin");
   let origin = http.get(q.headers, "origin", "");
