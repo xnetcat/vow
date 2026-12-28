@@ -51,14 +51,20 @@ proc dir.open_name(ref h: io.Handle, ref name: Str, flags: i64, mode: i64) -> io
   r
 }
 
-// A directory to go on from (65536). One that may be passed through but not be read is opened without the right to read it, where there is that (2097152, on Linux).
-proc dir.enter(ref h: io.Handle, ref name: Str) -> io.Open {
+// A directory to read (65536).
+proc dir.open_dir(ref h: io.Handle, ref name: Str) -> io.Open {
   match dir.open_name(h, name, 65536, 0) {
     ok(h) => io.Open.ok(h),
-    error(code) => if code == dir.is_link() {
-      // macOS says that it is a link, and Linux that it is no directory.
-      io.Open.error(io.not_directory())
-    } else if code != io.denied() {
+    // macOS and Windows say that it is a link, and Linux that it is no directory.
+    error(code) => io.Open.error(if code == dir.is_link() { io.not_directory() } else { code }),
+  }
+}
+
+// A directory to go on from. One that may be passed through but not be read is opened without the right to read it, where there is that (2097152, on Linux).
+proc dir.enter(ref h: io.Handle, ref name: Str) -> io.Open {
+  match dir.open_dir(h, name) {
+    ok(h) => io.Open.ok(h),
+    error(code) => if code != io.denied() {
       io.Open.error(code)
     } else {
       match dir.open_name(h, name, 2162688, 0) {
@@ -266,14 +272,15 @@ proc dir.names_of(h: io.Handle) -> fs.Names {
   r
 }
 
-// The names in the directory `p`, in byte order, without `.` and `..`.
+// The names in the directory `p`, in byte order, without `.` and `..`. On Linux and macOS a file may be called `x\y` or `c:x`, which is no `path.is_local`: such a
+// name is in the list, and all others here refuse it.
 proc dir.list(ref d: dir.Dir, ref p: Str) -> fs.Names {
   let ok(at, name) = dir.find(d, p, false) else { error(code) => fs.Names.error(code) };
   let r = if 0 < Str.len(name) {
     match (
       match ref at {
-        none => dir.open_name(d.h, name, 65536, 0),
-        some(h) => dir.open_name(h, name, 65536, 0),
+        none => dir.open_dir(d.h, name),
+        some(h) => dir.open_dir(h, name),
       }
     ) {
       error(code) => fs.Names.error(code),
@@ -281,7 +288,7 @@ proc dir.list(ref d: dir.Dir, ref p: Str) -> fs.Names {
     }
   } else {
     // Opened once more, it has a place of its own at which reading goes on.
-    match dir.open_name(d.h, ".", 65536, 0) {
+    match dir.open_dir(d.h, ".") {
       ok(h) => dir.names_of(h),
       error(code) => fs.Names.error(code),
     }
@@ -317,9 +324,8 @@ proc dir.open_with(ref d: dir.Dir, ref p: Str, flags: i64, mode: i64) -> io.Open
   )
 }
 
-// Opens the regular file `p` to read it. A pipe is `io.invalid()`, and is not waited for (2048).
-proc dir.file(ref d: dir.Dir, ref p: Str) -> io.Open {
-  let h = dir.open_with(d, p, 2048, 0)?;
+// What is open if that is a regular file, else an error.
+proc dir.regular(h: io.Handle) -> io.Open {
   let code = match fs.metadata_of_handle(h) {
     error(code) => code,
     ok(kind, _, _, _) => if kind == fs.file() {
@@ -336,6 +342,12 @@ proc dir.file(ref d: dir.Dir, ref p: Str) -> io.Open {
     let _ = io.close(h);
     io.Open.error(code)
   }
+}
+
+// Opens the regular file `p` to read it. A pipe is `io.invalid()`, and is not waited for (2048).
+proc dir.file(ref d: dir.Dir, ref p: Str) -> io.Open {
+  let h = dir.open_with(d, p, 2048, 0)?;
+  dir.regular(h)
 }
 
 // The content of the regular file `p`.

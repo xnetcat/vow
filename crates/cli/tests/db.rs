@@ -636,9 +636,43 @@ fn a_link_beside_a_database_is_an_error() {
             std::os::unix::fs::symlink("else", dir.path(side)).expect("a link");
             let ran = db(program).run(Target::Native, args, input, &dir.0);
             let said = format!("{side} {there}: {:?} {}{}", ran.status, ran.text(), String::from_utf8_lossy(&ran.stderr));
-            assert!(said.contains("too many symbolic links"), "{said}");
+            if side == "s-b" && !there {
+                // At the free name of a store a link that leads nowhere goes away, as anything else there does before the next copy is made.
+                assert!(ran.status == Some(0) && dir.path(side).symlink_metadata().is_ok_and(|m| m.is_file()), "{said}");
+            } else {
+                assert!(said.contains("too many symbolic links"), "{said}");
+            }
             assert_eq!(std::fs::read(dir.path("else")).ok(), there.then(Vec::new), "{said}");
         }
+    }
+}
+
+/// A store goes from one of its two files to the other and back. What somebody else puts at the name that is free is not written into, by whatever name it
+/// is known elsewhere.
+#[cfg(unix)]
+#[test]
+fn a_store_writes_into_no_file_that_it_did_not_make() {
+    for hard in [false, true] {
+        let dir = Dir::new("store-link");
+        std::fs::write(dir.path("else"), "mine").expect("write");
+        let mut child =
+            db("kv").command(Target::Native).arg(dir.path("s")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("start");
+        child.stdin.take().expect("stdin").write_all(b"s a 1\nc\nh 3000\nc\ng a\n").expect("write");
+        let mut out = BufReader::new(child.stdout.take().expect("stdout"));
+        let mut said = String::new();
+        out.read_line(&mut said).expect("read");
+        assert!(!dir.path("s").exists() && dir.path("s-b").exists());
+        if hard {
+            std::fs::hard_link(dir.path("else"), dir.path("s")).expect("a link");
+        } else {
+            std::os::unix::fs::symlink("else", dir.path("s")).expect("a link");
+        }
+        out.read_to_string(&mut said).expect("read");
+        assert!(child.wait().expect("wait").success(), "{said}");
+        assert_eq!((said.as_str(), &*std::fs::read(dir.path("else")).expect("read")), ("open\n1\n", &b"mine"[..]), "{hard}");
+        // The store is whole, and in a file of its own.
+        assert_eq!(db("kv").run(Target::Native, &["s"], b"g a\nk\n", &dir.0).text(), "1\n");
+        assert!(dir.path("s").symlink_metadata().expect("the store").is_file() && !dir.path("s-b").exists());
     }
 }
 

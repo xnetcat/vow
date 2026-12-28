@@ -101,11 +101,20 @@ proc site.failed(ref name: Str, code: i64) -> site.Read {
   site.Read.failed(http.put(http.put(Str.clone(name), ": "), io.message(code)), code)
 }
 
-proc site.taken(ref d: dir.Dir, ref name: Str, ref at: Str) -> site.Read {
-  match dir.read(d, at) {
+proc site.taken(ref name: Str, r: io.Text) -> site.Read {
+  match r {
     ok(body) => site.Read.ok(body),
     error(code) => site.failed(name, code),
   }
+}
+
+// The file `name` of the directory itself. On Linux and macOS it may be called `x\y` or `c:x`, which no path of `std/dir.vow` is.
+proc site.plain(ref d: dir.Dir, ref name: Str) -> io.Text {
+  let h = dir.open_name(d.h, name, 2048, 0)?;
+  let h = dir.regular(h)?;
+  let r = io.read_all(h);
+  let _ = io.close(h);
+  r
 }
 
 // Whether `p` begins with `home`. Capitals do not count on Windows: `fs.real_path` leaves them as they were written. What is taken for a file of the directory
@@ -136,7 +145,7 @@ proc site.behind(ref root: Str, ref d: dir.Dir, ref name: Str) -> site.Read {
           ok(kind, _, _, _) => kind != fs.directory(),
           error(_) => true,
         };
-        let r = if plain { site.taken(d, name, at) } else { site.Read.skip };
+        let r = if plain { site.taken(name, dir.read(d, at)) } else { site.Read.skip };
         Str.drop(at);
         r
       } else if site.is_in(home, real) && Str.len(real) + 1 == Str.len(home) {
@@ -161,9 +170,9 @@ proc site.read(ref root: Str, ref d: dir.Dir, ref name: Str) -> site.Read {
   if text.byte_at(name, 0) == '.' {
     site.Read.skip
   } else {
-    match dir.metadata(d, name) {
+    match dir.look(d.h, name) {
       ok(kind, _, _, _) => if kind == fs.file() {
-        site.taken(d, name, name)
+        site.taken(name, site.plain(d, name))
       } else if kind == fs.link() {
         site.behind(root, d, name)
       } else {

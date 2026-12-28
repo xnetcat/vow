@@ -178,10 +178,16 @@ proc main() -> i64 {
 
 A link where a directory has to be is `io.not_directory()`, and one where a file has to be is `dir.is_link()`. A second name of a file (`ln` without `-s`) and a
 file system that is mounted below the directory are parts of it. `place`, `keep_new` and `rename_new` are the error `io.invalid()` on a file system that has no such rename,
-such as some that come over the network. In WebAssembly they cannot move a directory (error 1), and give a second name before they take the first away: if the
-system refuses that, the error comes and both names are there. In Node on macOS and Windows a path begins at the name that the directory had when it was opened:
-there another process can still lead out of it. The same holds in `node:wasi` on every system ([more](WEB.md)). On Linux, Node needs `/proc` for this; without it
-the error is 95. wasmtime opens names in the directory itself.
+such as some that come over the network. A directory that may be passed through but not be read is passed through on Linux, and is `io.denied()` elsewhere.
+
+In WebAssembly:
+
+- `place`, `keep_new` and `rename_new` cannot move a directory (error 1). They make a second name first, and then the old one goes. If the system refuses the second
+  step, the error comes and both names are there. A file that another process puts at the old name in the meantime stays, except in the few microseconds between the
+  last look at it and the removal.
+- In Node on macOS and Windows, and in `node:wasi` on every system, a path begins at the name that the directory had when it was opened: there another process can still
+  lead out of it ([more](WEB.md)). On Linux, Node needs `/proc`; without it the error is 95. wasmtime opens names in the directory itself.
+- In WASI, also on Linux, a directory that may not be read is `io.denied()`.
 
 ## Time and random numbers
 

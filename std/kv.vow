@@ -764,6 +764,8 @@ proc kv.renew(s: kv.State) -> kv.Wrote {
   let state(d, file, lock, side, turn, end, safe, live, next, broken, keys) = s;
   let name = kv.name(1 - side);
   let now = kv.name(side);
+  // What has the name is an older file of this store that came back after a crash, or something else that somebody put there. Nothing is written into it.
+  let _ = disk.remove(d, name);
   let opened(d, r) = disk.open_like(d, name, true, now);
   Str.drop(now);
   let s = kv.State.state(d, file, lock, side, turn, end, safe, live, next, broken, keys);

@@ -21,91 +21,103 @@ fn said(target: Target, dir: &Dir, at: &str, lines: &[&str]) -> Vec<String> {
 /// Each line with its answer.
 fn check(target: Target, dir: &Dir, at: &str, cases: &[(&str, &str)]) {
     let lines: Vec<&str> = cases.iter().map(|c| c.0).collect();
-    for (got, (line, want)) in said(target, dir, at, &lines).iter().zip(cases) {
-        assert_eq!(got, want, "{target:?}: {line}");
-    }
+    let said = said(target, dir, at, &lines);
+    let wrong: Vec<String> = said
+        .iter()
+        .zip(cases)
+        .filter(|(got, case)| *got != case.1)
+        .map(|(got, (line, want))| format!("{line}: {got} and not {want}"))
+        .collect();
+    assert!(wrong.is_empty(), "{target:?}: {wrong:#?}");
 }
 
 const NOT_FOUND: &str = "2";
+const DENIED: &str = "13";
 const EXISTS: &str = "17";
 const NOT_DIRECTORY: &str = "20";
 const IS_DIRECTORY: &str = "21";
 const INVALID: &str = "22";
 const NOT_EMPTY: &str = "39";
 
+/// Every target runs, also after one that failed: a system that only CI has shows all its differences at once.
 #[test]
 fn files_and_directories_below_one() {
-    for target in WITH_WASI {
-        let dir = Dir::new("dirs");
-        std::fs::create_dir(dir.path("top")).expect("a directory");
-        std::fs::write(dir.path("out"), "out").expect("a file");
-        check(
-            target,
-            &dir,
-            "top",
-            &[
-                ("list|.", ""),
-                ("about|.", "directory"),
-                ("read|a", NOT_FOUND),
-                ("read|a/b", NOT_FOUND),
-                ("write|a/b/x|one", "ok"),
-                ("list|a/b", "x,"),
-                ("about|a/b/x", "3"),
-                ("about|a/b", "directory"),
-                ("write|a/b/x|two!", "ok"),
-                ("read|a/b/x", "two!"),
-                ("read|./a//b/../b/x", "two!"),
-                ("new|a/b/x|three", EXISTS),
-                ("new|a/b/y|three", "ok"),
-                ("create|a/b/y", EXISTS),
-                ("create|a/b/z", "ok"),
-                ("drop|a/b/w", "ok"),
-                ("list|a/b", "x,y,z,"),
-                ("place|a/b/y|a/b/x", EXISTS),
-                ("place|a/b/y|y", "ok"),
-                ("rename|y|a/b/x", "ok"),
-                ("read|a/b/x", "three"),
-                ("place|none|other", NOT_FOUND),
-                ("make|a/b", "ok"),
-                ("make|m/n/o", "ok"),
-                ("make|.", "ok"),
-                ("make|a/b/x/c", NOT_DIRECTORY),
-                ("write|a/b/x/c|no", NOT_DIRECTORY),
-                ("read|a/b", IS_DIRECTORY),
-                ("read|.", IS_DIRECTORY),
-                ("write|.|no", IS_DIRECTORY),
-                ("remove_dir|m/n", NOT_EMPTY),
-                ("remove_dir|m/n/o", "ok"),
-                ("remove_dir|a/b/x", NOT_DIRECTORY),
-                ("remove_dir|.", INVALID),
-                ("remove|a/b/z", "ok"),
-                ("remove|a/b/z", NOT_FOUND),
-                ("list|a/b", "x,"),
-                // Nothing of this is a path in the directory.
-                ("read|../out", INVALID),
-                ("read|a/../../out", INVALID),
-                ("write|/out|no", INVALID),
-                ("rename|a/b/x|../in", INVALID),
-                ("read|", INVALID),
-                ("read|a\\b", INVALID),
-                ("enter|a", "ok"),
-                ("read|b/x", "three"),
-                ("read|../out", INVALID),
-                ("rename_new|top/a/b/x|top/x", "ok"),
-                ("rename_new|top/x|out", EXISTS),
-                // Files called as those that `dir` makes on the way.
-                ("new|.vow-0.part|a", "ok"),
-                ("new|.vow-0.new|b", "ok"),
-                ("new|.vow-0.part|c", EXISTS),
-                ("write|.vow-0.new|d", "ok"),
-                ("list|.", ".vow-0.new,.vow-0.part,b,"),
-                ("read|.vow-0.part", "a"),
-                ("read|.vow-0.new", "d"),
-            ],
-        );
-        assert_eq!(std::fs::read(dir.path("out")).expect("a file"), b"out");
-        assert_eq!(std::fs::read(dir.path("top/x")).expect("a file"), b"three");
-        #[cfg(windows)]
+    let failed: Vec<Target> = WITH_WASI.into_iter().filter(|target| std::panic::catch_unwind(|| below_one(*target)).is_err()).collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+fn below_one(target: Target) {
+    let dir = Dir::new("dirs");
+    std::fs::create_dir(dir.path("top")).expect("a directory");
+    std::fs::write(dir.path("out"), "out").expect("a file");
+    check(
+        target,
+        &dir,
+        "top",
+        &[
+            ("list|.", ""),
+            ("about|.", "directory"),
+            ("read|a", NOT_FOUND),
+            ("read|a/b", NOT_FOUND),
+            ("write|a/b/x|one", "ok"),
+            ("list|a/b", "x,"),
+            ("about|a/b/x", "3"),
+            ("about|a/b", "directory"),
+            ("write|a/b/x|two!", "ok"),
+            ("read|a/b/x", "two!"),
+            ("read|./a//b/../b/x", "two!"),
+            ("new|a/b/x|three", EXISTS),
+            ("new|a/b/y|three", "ok"),
+            ("create|a/b/y", EXISTS),
+            ("create|a/b/z", "ok"),
+            ("drop|a/b/w", "ok"),
+            ("list|a/b", "x,y,z,"),
+            ("place|a/b/y|a/b/x", EXISTS),
+            ("place|a/b/y|y", "ok"),
+            ("rename|y|a/b/x", "ok"),
+            ("read|a/b/x", "three"),
+            ("place|none|other", NOT_FOUND),
+            ("make|a/b", "ok"),
+            ("make|m/n/o", "ok"),
+            ("make|.", "ok"),
+            ("make|a/b/x/c", NOT_DIRECTORY),
+            ("write|a/b/x/c|no", NOT_DIRECTORY),
+            ("read|a/b", IS_DIRECTORY),
+            ("read|.", IS_DIRECTORY),
+            ("write|.|no", IS_DIRECTORY),
+            ("remove_dir|m/n", NOT_EMPTY),
+            ("remove_dir|m/n/o", "ok"),
+            ("remove_dir|a/b/x", NOT_DIRECTORY),
+            ("remove_dir|.", INVALID),
+            ("remove|a/b/z", "ok"),
+            ("remove|a/b/z", NOT_FOUND),
+            ("list|a/b", "x,"),
+            // Nothing of this is a path in the directory.
+            ("read|../out", INVALID),
+            ("read|a/../../out", INVALID),
+            ("write|/out|no", INVALID),
+            ("rename|a/b/x|../in", INVALID),
+            ("read|", INVALID),
+            ("read|a\\b", INVALID),
+            ("enter|a", "ok"),
+            ("read|b/x", "three"),
+            ("read|../out", INVALID),
+            ("rename_new|top/a/b/x|top/x", "ok"),
+            ("rename_new|top/x|out", EXISTS),
+            // Files called as those that `dir` makes on the way.
+            ("new|.vow-0.part|a", "ok"),
+            ("new|.vow-0.new|b", "ok"),
+            ("new|.vow-0.part|c", EXISTS),
+            ("write|.vow-0.new|d", "ok"),
+            ("list|.", ".vow-0.new,.vow-0.part,b,"),
+            ("read|.vow-0.part", "a"),
+            ("read|.vow-0.new", "d"),
+        ],
+    );
+    assert_eq!(std::fs::read(dir.path("out")).expect("a file"), b"out");
+    assert_eq!(std::fs::read(dir.path("top/x")).expect("a file"), b"three");
+    // WASI does not say that it is on Windows.
+    if cfg!(windows) && target != Target::Wasi {
         check(target, &dir, "top", &[("rename_new|top\\x|.\\top\\w", "ok"), ("read|w", "three")]);
     }
 }
@@ -181,6 +193,8 @@ fn links_below_a_directory() {
                 ("about|out", "link"),
                 ("about|gone", "link"),
                 ("list|.", "file,gone,in,loop,out,real,"),
+                ("list|out", NOT_DIRECTORY),
+                ("list|gone", NOT_DIRECTORY),
                 ("rename|gone|real/gone", "ok"),
                 ("remove|real/gone", "ok"),
                 // Written over is the link and not the file.
@@ -319,9 +333,13 @@ fn what_is_no_file_and_what_cannot_be_read() {
     std::fs::write(dir.path("top/dark/x"), "seen").expect("a file");
     assert!(std::process::Command::new("mkfifo").arg(dir.path("top/pipe")).status().expect("mkfifo").success());
     std::fs::set_permissions(dir.path("top/dark"), std::fs::Permissions::from_mode(0o300)).expect("mode");
-    let more = cfg!(target_os = "linux");
-    let cases = [("read|pipe", INVALID), ("write|dark/y|new", "ok"), ("read|dark/x", "seen")];
-    check(Target::Native, &dir, "top", if more { &cases } else { &cases[..1] });
+    for target in WITH_WASI {
+        check(target, &dir, "top", &[("read|pipe", INVALID)]);
+        // Linux opens it as a place alone, for which WASI has no word.
+        if cfg!(target_os = "linux") && target != Target::Wasi {
+            check(target, &dir, "top", &[("write|dark/y|new", "ok"), ("read|dark/x", "seen"), ("list|dark", DENIED)]);
+        }
+    }
     std::fs::set_permissions(dir.path("top/dark"), std::fs::Permissions::from_mode(0o700)).expect("mode");
 }
 
@@ -350,6 +368,12 @@ fn links_in_the_directory_of_a_page() {
     }
     let site = |at: &str| program("crates/cli/tests/dirs/site.vow").run(Target::Native, &[at], b"", &dir.0).text().to_owned();
     assert_eq!(site("page"), "a.js: a\n");
+    // Names that Windows would take for a way out are names like all others here.
+    for odd in ["c:x.js", "x\\y.js"] {
+        std::fs::write(dir.path("page").join(odd), "odd").expect("a file");
+        assert_eq!(site("page"), if odd.starts_with('c') { "a.js: a\nc:x.js: odd\n" } else { "a.js: a\nx\\y.js: odd\n" });
+        std::fs::remove_file(dir.path("page").join(odd)).expect("remove");
+    }
     assert_eq!(site("other"), "a.js: a\n");
     assert_eq!(site("nothing"), "There is no index.html made by `vow build --target web`.\n");
     symlink("nowhere", dir.path("page/b.js")).expect("a link");

@@ -345,7 +345,7 @@ impl Wasi<'_> {
             Rename => self.rename(),
             // There are no permissions, so the mode does nothing.
             Mkdir => self.on_path("wasi.mkdir", 2, "path_create_directory"),
-            Rmdir => self.on_path("wasi.rmdir", 1, "path_remove_directory"),
+            Rmdir => self.func("wasi.rmdir", 1, Ty::I64, |w, b, _| w.with_path(b, b.p(0), |w, b, found| w.remove_directory(b, found))),
             Unlink => self.on_path("wasi.unlink", 1, "path_unlink_file"),
             // As on Linux a longer text is cut off. For the directory where the program runs WASI has nothing.
             Readlink => self.func("wasi.readlink", 3, Ty::I64, |w, b, _| {
@@ -375,7 +375,7 @@ impl Wasi<'_> {
             }),
             UnlinkAt => self.func("wasi.unlink_at", 3, Ty::I64, |w, b, _| {
                 w.in_dir(b, b.p(0), b.p(1), |w, b, found| {
-                    let directory = b.branch(|b| w.plain(b, "path_remove_directory", found.to_vec()));
+                    let directory = b.branch(|b| w.remove_directory(b, found.clone()));
                     let file = b.branch(|b| w.plain(b, "path_unlink_file", found.to_vec()));
                     ne0(b.p(2), directory, file, Ty::I64)
                 })
@@ -389,11 +389,22 @@ impl Wasi<'_> {
                             let args = vec![dir.clone(), int(0), at.clone(), n.clone(), to_dir.clone(), to.clone(), to_n.clone()];
                             let r = w.plain(b, "path_link", args);
                             let linked = b.set(r);
-                            // When somebody else has removed the first name already, the file has the new one alone.
+                            // The first name goes if it is still that of this file, and not of one that another process put there in the meantime.
                             let first = b.branch(|b| {
-                                let r = w.plain(b, "path_unlink_file", vec![dir.clone(), at.clone(), n.clone()]);
-                                let r = b.set(r);
-                                word(is(&r, -2), int(0), r.clone())
+                                let e =
+                                    w.host("path_filestat_get", vec![to_dir.clone(), int(0), to.clone(), to_n.clone(), w.room.large(0)]);
+                                let e = b.set(e);
+                                let (dev, ino) = (b.set(load(w.room.large(0))), b.set(load(w.room.large(8))));
+                                let e2 = w.host("path_filestat_get", vec![dir.clone(), int(0), at.clone(), n.clone(), w.room.large(0)]);
+                                let e2 = b.set(e2);
+                                let same = both(eq(dev, load(w.room.large(0))), eq(ino, load(w.room.large(8))));
+                                let same = b.set(word(both(is(&e, 0), both(is(&e2, 0), same)), int(1), int(0)));
+                                let gone = b.branch(|b| {
+                                    let r = w.plain(b, "path_unlink_file", vec![dir.clone(), at.clone(), n.clone()]);
+                                    let r = b.set(r);
+                                    word(is(&r, -2), int(0), r.clone())
+                                });
+                                ne0(same, gone, int(0), Ty::I64)
                             });
                             ne0(linked.clone(), linked, first, Ty::I64)
                         });
@@ -731,6 +742,21 @@ impl Wasi<'_> {
         then(self, b, [dir, p, n])
     }
 
+    /// Removes an empty directory. Of a file Node says on Windows that it is not there; here that is ENOTDIR, as elsewhere.
+    fn remove_directory(&mut self, b: &mut Steps, [dir, at, n]: [Expr; 3]) -> Expr {
+        let e = self.plain(b, "path_remove_directory", vec![dir.clone(), at.clone(), n.clone()]);
+        let e = b.set(e);
+        let absent = b.set(word(is(&e, -2), int(1), int(0)));
+        let look = b.branch(|b| {
+            let r = self.host("path_filestat_get", vec![dir, int(0), at, n, self.room.large(0)]);
+            let r = b.set(r);
+            const DIRECTORY: i64 = 3;
+            let other = word(eq(load8(self.room.large(16)), int(DIRECTORY)), e.clone(), int(-NOT_A_DIRECTORY));
+            word(is(&r, 0), other, e.clone())
+        });
+        ne0(absent, look, e, Ty::I64)
+    }
+
     fn on_path(&mut self, name: &str, params: usize, host: &str) -> FuncId {
         self.func(name, params, Ty::I64, |w, b, _| {
             w.with_path(b, b.p(0), |w, b, found| {
@@ -827,6 +853,7 @@ impl Wasi<'_> {
             const NEW: i64 = 0o200;
             const EMPTY: i64 = 0o1000;
             const APPEND: i64 = 0o2000;
+            const NO_WAIT: i64 = 0o4000;
             const DIRECTORY: i64 = 0o200_000;
             const NO_LINK: i64 = 0o400_000;
             // Rights of WASI: to read a file or a directory; and to write, sync the data, allocate and set the size.
@@ -848,7 +875,7 @@ impl Wasi<'_> {
             let below = b.set(ne0(and(flags.clone(), DIRECTORY), all, rights.clone(), Ty::I64));
             let kind = add(add(flag(CREATE, 1), flag(DIRECTORY, 2)), add(flag(NEW, 4), flag(EMPTY, 8)));
             let follow = ne0(and(flags.clone(), NO_LINK), int(0), int(1), Ty::I64);
-            let args = vec![dir, follow, at, n, kind, rights, below, flag(APPEND, 1), w.room.out(0)];
+            let args = vec![dir, follow, at, n, kind, rights, below, add(flag(APPEND, 1), flag(NO_WAIT, 4)), w.room.out(0)];
             let (dir, at, n) = (args[0].clone(), args[2].clone(), args[3].clone());
             // Node follows a link here although it is told not to, so there is a look first: 7 is a link, and the errors are ENOTDIR and ELOOP.
             let link = b.branch(|b| {

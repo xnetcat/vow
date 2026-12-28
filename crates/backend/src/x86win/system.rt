@@ -2082,6 +2082,16 @@ fn sys_renameat(number, old, onto, new, flags) {
       let removed = 0;
       e = 0;
       if flags == 0 { e = make_way(number, old, onto, new, u64[handle]); }
+      if flags && same_text(old, new) {
+        // Windows gives a file its own name again without an error.
+        let there[8];
+        e = open_in(onto, new, 0, SHARE, THERE, 0, 0, there);
+        if e == 0 {
+          CloseHandle(u64[there]);
+          e = -EEXIST;
+        }
+        if e == -ENOENT { e = 0; }
+      }
       if e == 1 { removed = 1; }
       if e >= 0 && e < 2 { e = rename_onto(u64[handle], u64[d + HANDLE], new, flags); }
       if e == 2 { e = 0; }
