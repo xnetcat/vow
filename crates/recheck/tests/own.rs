@@ -234,6 +234,15 @@ fn functions_borrow_only_where_it_shows_for_how_long() {
         ("E4107", with("fn f(n: i64) -> i64 { let g = Str.concat(Str.from_i64(n)); n }")),
         ("E4107", with("fn f(n: i64) -> Str { { let k = n; Str.concat(Str.from_i64(k)) }(\"b\") }")),
         ("E4107", with("type P : Own { p(a: Str, n: i64) } fn f(n: i64) -> i64 { let g = P.p(Str.from_i64(n)); n }")),
+        // What is called is neither a declaration nor a variable, so nothing says how long a function given to it is there.
+        ("E4107", with("fn f(ref s: Str) -> i64 { { let k = 1; twice }(fn(x: i64) => x + Str.len(s)) }")),
+        ("E4107", with("fn f(s: Str) -> i64 { let n = { let k = 1; twice }(fn(x: i64) => x + Str.len(s)); Str.drop(s); n }")),
+        ("E4107", with("fn f(b: Bool, ref s: Str) -> i64 { (if b { twice } else { twice })(fn(x: i64) => x + Str.len(s)) }")),
+        ("E4107", with("fn f(ref s: Str) -> i64 { let g = fn(x: i64) => x + Str.len(s); { let k = 1; twice }(g) }")),
+        ("E4107", with("fn at(n: i64, f: (x: i64) -> i64) -> i64 { f(n) } fn f(n: i64, ref s: Str) -> i64 { { let k = n; at(k) }(fn(x: i64) => x + Str.len(s)) }")),
+        ("E4107", with("type T { t(g: (f: (x: i64) -> i64) -> i64) } fn f(t: T, ref s: Str) -> i64 { t.g(fn(x: i64) => x + Str.len(s)) }")),
+        ("ok", with("fn f(n: i64) -> i64 { { let k = n; twice }(fn(x: i64) => x + n) }")),
+        ("ok", with("fn f(ref s: Str) -> i64 { let t = { let k = 1; twice }; t(fn(x: i64) => x + Str.len(s)) }")),
     ];
     all(&cases.iter().map(|(c, s)| (*c, s.as_str())).collect::<Vec<_>>());
 }

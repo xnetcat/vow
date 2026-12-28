@@ -97,6 +97,7 @@ declaration is an error now. Check packages of others again with this version.
   `derive (json)` of a type with such a condition were `E2035`.
 - A `derive` cannot make a `compile fn` (`E1090`): only a file of the program says that one function runs in the place of another.
 - The second checker compares every member of a `rec { .. }` with its text. It did so only for the first one.
+- The second checker refuses a function that borrows as an argument of a call of a block, a `match` or a field, as the first one always did.
 - `u64` and `i128` have the operators of `i64`: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-` and `*`, and `$"{x}"`. A result that does not fit ends the program with status 134. `+%`, `-%` and `*%`
   wrap around, and so do `+`, `-` and `*` in a package with `overflow wrap`.
 - A number is a `u64` or an `i128` where one is expected or compared with: `x + 1`, `x == 5`, `5 < x`, `x in 1..=12`, and in a pattern. `-1` is no `u64`.
