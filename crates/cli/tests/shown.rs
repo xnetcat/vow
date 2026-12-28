@@ -54,11 +54,22 @@ fn write(dir: &Path, name: &str, text: &str) {
     std::fs::write(dir.join(name), text).expect("a file");
 }
 
-/// Every line of `shown` is in `printed`, in this order. A line that ends with `..` is the beginning of one.
+/// The line without the seconds in it (`0.01 s`): they are others each time.
+fn untimed(line: &str) -> String {
+    let mut words: Vec<&str> = line.split(' ').collect();
+    for i in 1..words.len() {
+        if words[i].trim_end_matches([',', ')', ';']) == "s" && words[i - 1].contains('.') && words[i - 1].parse::<f64>().is_ok() {
+            words[i - 1] = "?";
+        }
+    }
+    words.join(" ")
+}
+
+/// Every line of `shown` is in `printed`, in this order and without its times. A line that ends with `..` is the beginning of one.
 fn assert_lines(printed: &str, shown: &str, what: &str) {
-    let mut rest = printed.lines();
+    let mut rest = printed.lines().map(untimed);
     for line in shown.lines() {
-        let begins = line.strip_suffix("..").unwrap_or(line);
+        let begins = &untimed(line.strip_suffix("..").unwrap_or(line));
         let found = rest.any(|p| p.contains(begins));
         assert!(found, "{what} shows the line\n{line}\nwhich is not in what vow prints:\n{printed}");
     }

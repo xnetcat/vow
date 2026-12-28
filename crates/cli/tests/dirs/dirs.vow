@@ -1,0 +1,225 @@
+// What `std/dir.vow` does, a line for each: `dirs DIRECTORY < lines`. The words of a line stand between `|`, for a name may have any other byte.
+import "std/dir.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/option.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+fn word(ref v: vec.Vec(Str), i: i64) -> Str {
+  if i in 0..vec.len(v) { Str.clone(v[i]) } else { "" }
+}
+
+proc code(r: io.Done) -> Str {
+  match r {
+    ok => "ok",
+    error(code) => $"{code}",
+  }
+}
+
+proc opened(r: io.Open) -> Str {
+  match r {
+    ok(h) => {
+      let _ = io.close(h);
+      "ok"
+    },
+    error(code) => $"{code}",
+  }
+}
+
+proc read(r: io.Text) -> Str {
+  match r {
+    ok(s) => s,
+    error(code) => $"{code}",
+  }
+}
+
+proc names(r: fs.Names) -> Str {
+  match r {
+    error(code) => $"{code}",
+    ok(names) => {
+      let v = text.to_vec(names);
+      let s = vec.fold(v, "", fn(s, ref x) => std.append(std.append(s, Str.clone(x)), ","));
+      vec.free_all(v, Str.drop);
+      s
+    },
+  }
+}
+
+proc about(r: fs.Metadata) -> Str {
+  match r {
+    ok(kind, size, _, _) => if kind == fs.directory() {
+      "directory"
+    } else if kind == fs.link() {
+      "link"
+    } else {
+      $"{size}"
+    },
+    error(code) => $"{code}",
+  }
+}
+
+// The file `p` is made, and before it takes its name `from` gets the name `to` and `other` the name `from`.
+proc late(ref d: dir.Dir, ref v: vec.Vec(Str), new: Bool) -> Str {
+  let p = word(v, 1);
+  let from = word(v, 2);
+  let to = word(v, 3);
+  let other = word(v, 4);
+  let r = match dir.draft(d, p, 420) {
+    error(code) => $"draft {code}",
+    ok(f) => {
+      let _ = io.write_all(f.h, "late");
+      let _ = fs.rename(from, to);
+      let _ = fs.rename(other, from);
+      code(if new { dir.keep_new(f) } else { dir.keep(f) })
+    },
+  };
+  Str.drop(p);
+  Str.drop(from);
+  Str.drop(to);
+  Str.drop(other);
+  r
+}
+
+type Next : Own { next(d: dir.Dir, said: Str) }
+
+proc one(d: dir.Dir, ref v: vec.Vec(Str)) -> Next {
+  let what = word(v, 0);
+  let p = word(v, 1);
+  let q = word(v, 2);
+  let r = if what == "enter" {
+    match dir.below(d, p) {
+      ok(e) => {
+        dir.close(d);
+        Next.next(e, "ok")
+      },
+      error(code) => Next.next(d, $"{code}"),
+    }
+  } else {
+    let said = if what == "read" {
+      read(dir.read(d, p))
+    } else if what == "write" {
+      code(dir.write(d, p, q))
+    } else if what == "new" {
+      match dir.draft(d, p, 420) {
+        ok(f) => {
+          let _ = io.write_all(f.h, q);
+          code(dir.keep_new(f))
+        },
+        error(code) => $"draft {code}",
+      }
+    } else if what == "drop" {
+      match dir.draft(d, p, 420) {
+        ok(f) => {
+          dir.discard(f);
+          "ok"
+        },
+        error(code) => $"draft {code}",
+      }
+    } else if what == "late" {
+      late(d, v, false)
+    } else if what == "late new" {
+      late(d, v, true)
+    } else if what == "create" {
+      opened(dir.create_new(d, p, 420))
+    } else if what == "append" {
+      opened(dir.open_with(d, p, 1089, 420))
+    } else if what == "list" {
+      names(dir.list(d, p))
+    } else if what == "about" {
+      about(dir.metadata(d, p))
+    } else if what == "make" {
+      code(dir.make(d, p))
+    } else if what == "remove" {
+      code(dir.remove(d, p))
+    } else if what == "remove_dir" {
+      code(dir.remove_dir(d, p))
+    } else if what == "rename" {
+      code(dir.rename(d, p, d, q))
+    } else if what == "place" {
+      code(dir.place(d, p, d, q))
+    } else if what == "rename_new" {
+      code(dir.rename_new(p, q))
+    } else if what == "outside" {
+      code(fs.rename(p, q))
+    } else {
+      "?"
+    };
+    Next.next(d, said)
+  };
+  Str.drop(what);
+  Str.drop(p);
+  Str.drop(q);
+  r
+}
+
+// Writes `a/b/x` below `d` again and again.
+proc again(ref d: dir.Dir, n: i64) {
+  let done = loop (i: i64 = 0, done: i64 = 0) -> i64 {
+    if i < n {
+      match dir.write(d, "a/b/x", "again") {
+        ok => continue(i + 1, done + 1),
+        error(_) => continue(i + 1, done),
+      }
+    } else {
+      break(done)
+    }
+  };
+  print_line($"{done}")
+}
+
+proc lines(d: dir.Dir) -> i64 {
+  match io.read_stdin() {
+    error(_) => {
+      dir.close(d);
+      2
+    },
+    ok(all) => {
+      let v = text.to_vec(text.split(all, "\n"));
+      Str.drop(all);
+      let d = for line in v with d: dir.Dir = d {
+        if Str.len(line) == 0 {
+          d
+        } else {
+          let words = text.to_vec(text.split(line, "|"));
+          let next(d, said) = one(d, words);
+          print_line($"{line}: {said}");
+          Str.drop(said);
+          vec.free_all(words, Str.drop);
+          d
+        }
+      };
+      vec.free_all(v, Str.drop);
+      dir.close(d);
+      0
+    },
+  }
+}
+
+proc main() -> i64 {
+  let args = match env.args() {
+    ok(names) => text.to_vec(names),
+    error(_) => vec.new(),
+  };
+  let at = word(args, 0);
+  let count = word(args, 1);
+  let times = option.or(text.parse_i64(count), 0);
+  let r = match dir.open(at) {
+    error(code) => {
+      print_line($"open {code}");
+      1
+    },
+    ok(d) => if 0 < times {
+      again(d, times);
+      dir.close(d);
+      0
+    } else {
+      lines(d)
+    },
+  };
+  Str.drop(at);
+  Str.drop(count);
+  vec.free_all(args, Str.drop);
+  r
+}

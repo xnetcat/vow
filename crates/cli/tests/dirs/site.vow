@@ -1,0 +1,25 @@
+// The files of a page in the directory that is given, or why there are none.
+import "std/env.vow";
+import "std/site.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let at = text.nth(args, 0, "");
+  text.drop_list(args);
+  match site.open(at) {
+    failed(why) => {
+      print_line(why);
+      Str.drop(why)
+    },
+    ok(s) => {
+      for i in 0..vec.len(s.files) {
+        print_line($"{s.files[i].name}: {s.files[i].body}");
+      }
+      site.free(s)
+    },
+  }
+  Str.drop(at);
+  0
+}

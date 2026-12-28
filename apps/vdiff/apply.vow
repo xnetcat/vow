@@ -6,6 +6,7 @@ import "pkg:posix/replace.vow";
 import "pkg:posix/shown.vow";
 import "script.vow";
 import "std/diff.vow";
+import "std/dir.vow";
 import "std/fs.vow";
 import "std/map.vow";
 import "std/option.vow";
@@ -854,11 +855,9 @@ proc vdiff.remove(ref c: vdiff.Change) -> io.Done {
   if same { fs.remove(c.path) } else { io.Done.error(posix.changed()) }
 }
 
-// Puts the file `temp` at `path`, where nothing may be: not what came into being since the patch was read, and not another new file of it, whose
-// name can be the same for the disk, as `A` and `a` on macOS. `path` is made here (`O_WRONLY | O_CREAT | O_EXCL`), and `temp` takes its place. Whoever
-// ends the program between the two leaves an empty file. What another program puts at `path` after the last look is not noticed: a rename cannot ask. A second
-// name for `temp` (`link`) would do it in one step; `std/fs` cannot make one.
-proc vdiff.place_new(ref temp: Str, ref path: Str) -> io.Done {
+// `vdiff.place_new` on a file system that has no rename for this. `path` is made here (`O_WRONLY | O_CREAT | O_EXCL`), and `temp` takes its place. Whoever ends the
+// program between the two leaves an empty file. What another program puts at `path` after the last look is not noticed.
+proc vdiff.place_in_steps(ref temp: Str, ref path: Str) -> io.Done {
   match fs.open_with(path, 193, 384) {
     error(code) => io.Done.error(code),
     ok(h) => {
@@ -872,6 +871,19 @@ proc vdiff.place_new(ref temp: Str, ref path: Str) -> io.Done {
       };
       io.close(h);
       r
+    },
+  }
+}
+
+// Puts the file `temp` at `path`, where nothing may be: not what came into being since the patch was read, and not another new file of it, whose
+// name can be the same for the disk, as `A` and `a` on macOS.
+proc vdiff.place_new(ref temp: Str, ref path: Str) -> io.Done {
+  match dir.rename_new(temp, path) {
+    ok => io.Done.ok,
+    error(code) => if code == io.invalid() {
+      vdiff.place_in_steps(temp, path)
+    } else {
+      io.Done.error(code)
     },
   }
 }

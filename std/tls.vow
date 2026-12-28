@@ -3112,15 +3112,21 @@ type tls.Read : Own {
 
 // The next bytes from the other side, at most 16384. A record can only be read when all of it is there, so one
 // call may wait several times, each time as long as `tls.set_timeouts` says: `http` in std/http.vow has a limit
-// for all of it.
+// for all of it. After 65,536 pieces and records without a byte for the program, the connection is over with
+// `tls.unexpected()`: somebody sends empty ones.
 proc tls.read(c: tls.Conn) -> tls.Read {
   let mk(r, t) = c;
-  loop (r: io.Reader = r, t: tls.State = t) -> tls.Read {
+  loop (r: io.Reader = r, t: tls.State = t, left: i64 = 65536) -> tls.Read ends by left {
     match tls.pull(r, t) {
       end(r, t) => break(tls.Read.end(tls.Conn.mk(r, t))),
       error(r, t, code) => break(tls.Read.error(tls.Conn.mk(r, t), code)),
       some(r, t) => if io.buffered(r) == 0 {
-        continue(r, t)
+        if left <= 0 {
+          let code = tls.unexpected();
+          break(tls.Read.error(tls.Conn.mk(r, tls.broken(t, code)), code))
+        } else {
+          continue(r, t, left - 1)
+        }
       } else {
         let mk(r, s) = io.take(r, "", 16384);
         break(tls.Read.some(tls.Conn.mk(r, t), s))

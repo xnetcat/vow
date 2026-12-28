@@ -149,6 +149,11 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("fs.set_attribute_once", &[Kind::WriteFiles]),
     ("fs.remove_attribute_once", &[Kind::WriteFiles]),
     ("fs.copy_access_once", &[Kind::WriteFiles]),
+    ("fs.open_at_once", &[Kind::ReadFiles, Kind::WriteFiles]),
+    ("fs.stat_at_once", &[Kind::ReadFiles]),
+    ("fs.mkdir_at_once", &[Kind::WriteFiles]),
+    ("fs.unlink_at_once", &[Kind::WriteFiles]),
+    ("fs.rename_at_once", &[Kind::WriteFiles]),
     ("fs.rename_once", &[Kind::WriteFiles]),
     ("fs.mkdir_once", &[Kind::WriteFiles]),
     ("fs.rmdir_once", &[Kind::WriteFiles]),
@@ -253,9 +258,14 @@ fn library_proc(name: &str, args: &[&Term]) -> Option<Kinds> {
             1 | 2 => &[Kind::Output],
             _ => return None,
         })),
-        "fs.open_with" => {
+        // On the way to a name below an open directory, one that is missing is made only where the call says so.
+        "dir.find" => match args.get(2) {
+            Some(Term::Global { name, .. }) if &**name == "Bool.false" => Some(Kinds::of(&[Kind::ReadFiles])),
+            _ => None,
+        },
+        "fs.open_with" | "dir.open_with" | "dir.open_name" => {
             // The access mode, and the flags that make, empty or hide a file.
-            let flags = number(1)?;
+            let flags = number(if name == "fs.open_with" { 1 } else { 2 })?;
             const CHANGES: i64 = 0o100 | 0o1000 | 0o20000000;
             Some(Kinds::of(match flags & 3 {
                 0 if flags & CHANGES == 0 => &[Kind::ReadFiles],

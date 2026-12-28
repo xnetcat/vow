@@ -6,6 +6,7 @@ Everything here is a `proc`, returns its errors as values, and closes what it op
 |---|---|
 | `std/io.vow` | handles, the standard streams, buffered readers and writers, error codes |
 | `std/fs.vow` | files and directories |
+| `std/dir.vow` | what is below an open directory, without following links |
 | `std/env.vow` | arguments and environment variables |
 | `std/time.vow`, `std/random.vow` | clocks, waiting, dates; random numbers |
 | `std/net.vow` | TCP and UDP over IPv4 and IPv6, names |
@@ -142,6 +143,51 @@ make a new one beside it with the mode 0600 (`fs.open_with(path, 193, 384)`), an
 this order. Then write it, set the mode once more, since writing takes setuid and setgid away, `fs.sync` it, and `fs.rename` it over the old one. With the mode alone, a file with an access list could be read by more
 people than before. After `fs.sync_path` of the directory the new one is also there when the machine stops. `fake.survives` tests such a save with
 every step failing ([Library](LIBRARY.md)).
+
+`fs.owner(path)` and `fs.owner_of_handle(h)` give `ok(uid, gid)`, the numbers that `fs.set_owner` takes. `fs.is_same(a, b)` says whether two handles are open to the same file.
+
+### Below an open directory
+
+`std/fs.vow` takes whole paths. Whoever may change a directory in one can put a link in its place, also between a look at it and the use. `std/dir.vow`
+is for names that somebody else wrote and for directories in which somebody else may write. A path begins at the open directory there, has to stay in it
+(`path.is_local`), and no link on it is followed.
+
+```vow
+import "std/dir.vow";
+
+proc main() -> i64 {
+  let ok(d) = dir.open(".") else { error(code) => code };
+  let r = match dir.read(d, "../secret") { ok(s) => { Str.drop(s); 0 }, error(code) => code };
+  dir.close(d);
+  print_line(r);
+  0
+}
+// prints: 22
+```
+
+| | |
+|---|---|
+| `dir.open(path)`, `dir.below(d, p)`, `dir.close(d)` | opens a directory: a path of the program, whose links are followed, or one below `d` |
+| `dir.read(d, p)`, `dir.file(d, p)` | the content of a regular file, or a handle to read it; a pipe is an error and is not waited for |
+| `dir.write(d, p, s)` | the whole file, which takes its name in one step when it is complete; makes the directories above it |
+| `dir.create_new(d, p, mode)`, `dir.open_with(d, p, flags, mode)` | as in `std/fs.vow` |
+| `dir.draft(d, p, mode)`, then `dir.keep(f)`, `dir.keep_new(f)` or `dir.discard(f)` | a file in the making: write to `f.h`. `keep` replaces what has the name, `keep_new` is `io.exists()` then |
+| `dir.make(d, p)`, `dir.remove_dir`, `dir.list`, `dir.metadata`, `dir.remove` | `metadata` and `remove` of a link are about the link |
+| `dir.rename(d, p, e, q)`, `dir.place(d, p, e, q)` | from `d` to `e`; `place` is `io.exists()` if something is there |
+| `dir.rename_new(from, to)` | `fs.rename` for whole paths that replaces nothing |
+
+A link where a directory has to be is `io.not_directory()`, and one where a file has to be is `dir.is_link()`. A second name of a file (`ln` without `-s`) and a
+file system that is mounted below the directory are parts of it. `place`, `keep_new` and `rename_new` are the error `io.invalid()` on a file system that has no such rename,
+such as some that come over the network. A directory that may be passed through but not be read is passed through on Linux, and is `io.denied()` elsewhere.
+
+In WebAssembly:
+
+- `place`, `keep_new` and `rename_new` cannot move a directory (error 1). They make a second name first, and then the old one goes. If the system refuses the second
+  step, the error comes and both names are there. A file that another process puts at the old name in the meantime stays, except in the few microseconds between the
+  last look at it and the removal.
+- In Node on macOS and Windows, and in `node:wasi` on every system, a path begins at the name that the directory had when it was opened: there another process can still
+  lead out of it ([more](WEB.md)). On Linux, Node needs `/proc`; without it the error is 95. wasmtime opens names in the directory itself.
+- In WASI, also on Linux, a directory that may not be read is `io.denied()`. In `node:wasi` on Windows no directory can be listed (`dir.list`, `fs.list`): error 38.
 
 ## Time and random numbers
 
@@ -375,7 +421,7 @@ On macOS the error numbers are those of Linux. What the system does differently 
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 55 and the type `io.Handle`. Each does one operation of the system
+The declarations with `builtin` in the modules are believed, not proved. There are 60 and the type `io.Handle`. Each does one operation of the system
 or one step on a string, and its comment says why it is safe:
 
 - The system gets the start of a `Bytes` or `Str` that the program holds, and an offset. The declaration demands proofs that the offset and the

@@ -36,6 +36,8 @@ fn kinds(before: &str, body: &str) -> String {
 #[test]
 fn every_kind_is_found() {
     let (fs, io, time) = ("import \"std/fs.vow\";", "import \"std/io.vow\";", "import \"std/time.vow\";");
+    let dir = "import \"std/dir.vow\"; import \"std/io.vow\"; import \"std/text.vow\";";
+    let below = |what: &str| format!("match dir.open(\"a\") {{ ok(d) => {{ {what}; dir.close(d); }}, error(_) => {{}} }}");
     let cases = [
         ("", "io.print_str(\"a\")", "output"),
         ("", "io.print_i64(1)", "output"),
@@ -51,6 +53,20 @@ fn every_kind_is_found() {
         (fs, "match fs.open_with(\"a\", 2, 0) { ok(h) => { io.close(h); }, error(_) => {} }", "read-files write-files"),
         // Flags that are not a number in the call.
         (fs, "let f = 0; match fs.open_with(\"a\", f, 0) { ok(h) => { io.close(h); }, error(_) => {} }", "read-files write-files"),
+        // Below an open directory, reading makes nothing on its way.
+        (dir, "match dir.open(\"a\") { ok(d) => { dir.close(d); }, error(_) => {} }", "read-files"),
+        (dir, &below("match dir.read(d, \"a\") { ok(s) => { Str.drop(s); }, error(_) => {} }"), "read-files"),
+        (dir, &below("match dir.list(d, \"a\") { ok(l) => { text.drop_list(l); }, error(_) => {} }"), "read-files"),
+        (dir, &below("let r = dir.metadata(d, \"a\")"), "read-files"),
+        (dir, &below("match dir.below(d, \"a\") { ok(e) => { dir.close(e); }, error(_) => {} }"), "read-files"),
+        (dir, &below("let r = dir.make(d, \"a\")"), "read-files write-files"),
+        (dir, &below("let r = dir.write(d, \"a\", \"b\")"), "read-files write-files"),
+        (dir, &below("match dir.create_new(d, \"a\", 438) { ok(h) => { io.close(h); }, error(_) => {} }"), "read-files write-files"),
+        (
+            "import \"std/site.vow\";",
+            "match site.open(\"a\") { ok(s) => { site.free(s); }, failed(why) => { Str.drop(why); } }",
+            "read-files",
+        ),
         (io, "match io.stdin() { ok(h) => { io.close(h); }, error(_) => {} }", "input"),
         (io, "match io.stderr() { ok(h) => { io.close(h); }, error(_) => {} }", "output"),
         (time, "let t = time.now()", "clock"),

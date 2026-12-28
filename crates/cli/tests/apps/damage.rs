@@ -429,41 +429,43 @@ fn a_copy_that_fails_half_way_keeps_the_whole_one() {
     std::fs::set_permissions(p.files.join("shut"), std::fs::Permissions::from_mode(0o755)).expect("rights");
 }
 
-/// `vdiff --apply` makes an empty file for a new one, and then puts the content in its place. If that fails it says what is there, and removes nothing: what
-/// has the name can be of another program.
+/// Another program makes the file `new` before or after any system call of `vdiff --apply`, which makes a file of that name: the other one stays.
 #[test]
 #[cfg(target_os = "linux")]
-fn vdiff_removes_no_file_after_a_failure() {
+fn vdiff_replaces_no_file_that_comes_into_being() {
     let p = Place::new("own", &["vdiff"]);
     p.write("p", "--- /dev/null\n+++ new\n@@ -0,0 +1 @@\n+first\n", 0o644);
     let new = p.files.join("new");
-    for another in [false, true] {
+    let mut seen = [0, 0];
+    for n in 0.. {
+        assert!(n < 2000, "it does not end");
         let said = p.top.path("said");
-        let mut done = false;
         let mut command = Command::new(p.top.path("vdiff"));
         command.args(["--apply", "p"]).current_dir(&p.files).stderr(std::fs::File::create(&said).expect("a file"));
-        let status = traced(&mut command, |_, _| {
-            if !done && new.exists() {
-                for name in p.names().iter().filter(|name| name.starts_with(".vdiff")) {
-                    std::fs::remove_file(p.files.join(name)).expect("to remove it");
-                }
-                if another {
-                    std::fs::remove_file(&new).expect("to remove it");
-                    std::fs::write(&new, "").expect("a file");
-                }
-                done = true;
+        let (mut far, mut theirs) = (false, false);
+        let status = traced(&mut command, |stop, _| {
+            if stop == n {
+                far = true;
+                theirs =
+                    std::fs::OpenOptions::new().write(true).create_new(true).open(&new).and_then(|mut f| f.write_all(b"theirs")).is_ok();
             }
             true
         });
         let err = std::fs::read_to_string(&said).expect("what it said");
-        // It sees that another file is there; without one it finds out that there is nothing to rename.
-        let why = if another { "File exists" } else { "No such file or directory" };
-        assert!(done && err.contains(&format!("vdiff: new: {why}\n")), "{err}");
-        assert_eq!((status, new.exists()), (Some(2), true), "{err}");
-        assert_eq!(err.contains("vdiff: new is a file that another program put there\n"), another, "{err}");
-        assert_eq!(err.contains("vdiff: new may be an empty file that was made for this patch; it can go\n"), !another, "{err}");
-        std::fs::remove_file(&new).expect("to remove it");
+        assert_eq!(
+            (p.read("new").as_str(), status == Some(0)),
+            if theirs { ("theirs", false) } else { ("first\n", true) },
+            "stop {n}: {err}"
+        );
+        seen[theirs as usize] += 1;
+        for name in p.names().iter().filter(|name| *name != "p") {
+            std::fs::remove_file(p.files.join(name)).expect("to remove it");
+        }
+        if !far {
+            break;
+        }
     }
+    assert!(0 < seen[0] && 10 < seen[1], "{seen:?}");
 }
 
 #[test]

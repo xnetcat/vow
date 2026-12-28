@@ -330,16 +330,24 @@ type disk.Opened : Own { opened(d: disk.Disk, r: io.Value) }
 
 fn disk.off() -> i64 { io.failed() }
 
-proc disk.open_fake(ref s: shared.Cell(disk.State), name: Str, create: Bool) -> disk.Slot {
+// `old`: a file that is there is opened. `any`: one that is not there is made. `new`: it has to be made here.
+type disk.How { old, any, new } derive (eq)
+
+proc disk.open_fake(ref s: shared.Cell(disk.State), name: Str, how: disk.How) -> disk.Slot {
   shared.use(s, name, proc(s, name) => {
     let state(files, locks, users, left, count, since) = s;
     let i = disk.find(files, name, 0);
-    if 0 <= i {
+    if 0 <= i && how == disk.How.new {
+      Str.drop(name);
+      shared.Did.did(
+        disk.State.state(files, locks, users, left, count, since), disk.Slot.fake(-io.exists(), 0)
+      )
+    } else if 0 <= i {
       Str.drop(name);
       shared.Did.did(
         disk.State.state(files, locks, users + 1, left, count, since), disk.Slot.fake(i, users)
       )
-    } else if create && left != 0 {
+    } else if how != disk.How.old && left != 0 {
       let n = vec.len(files);
       let files = vec.push(files, disk.File.file(name, "", "", vec.new(), true, false));
       let left = if 0 < left { left - 1 } else { left };
@@ -375,6 +383,113 @@ proc disk.add_slot(
   }
 }
 
+// The file for whose people one that is made beside it is, with its mode, -1 if it is not there. `open`: this disk has it open under that number. Its name may
+// lead to another file by now, which somebody put there to become the owner of the copy. `named`: it has this path.
+type disk.Model : Own { open(file: i64, mode: io.Value), named(path: Str, mode: io.Value) }
+
+fn disk.mode_from(m: fs.Metadata) -> io.Value {
+  match m {
+    ok(_, _, mode, _) => io.Value.ok(i64.and(mode, 511)),
+    error(code) => if code == io.not_found() { io.Value.ok(-1) } else { io.Value.error(code) },
+  }
+}
+
+fn disk.is_gone(mode: io.Value) -> Bool {
+  match mode {
+    ok(n) => n == -1,
+    error(_) => false,
+  }
+}
+
+// `file` if that is open. Else what has the name `like` if it is there, else the first file.
+proc disk.model(
+  ref base: Str, ref slots: vec.Vec(disk.Slot), file: i64, ref like: Str
+) -> disk.Model {
+  let here = if file in 0..vec.len(slots) {
+    match slots[file] {
+      real(h) => disk.mode_from(fs.metadata_of_handle(h)),
+      _ => io.Value.ok(-1),
+    }
+  } else {
+    io.Value.ok(-1)
+  };
+  if !disk.is_gone(here) {
+    disk.Model.open(file, here)
+  } else {
+    let path = Str.concat(Str.clone(base), like);
+    let mode = disk.mode_from(fs.metadata(path));
+    if !disk.is_gone(mode) || Str.len(like) == 0 {
+      disk.Model.named(path, mode)
+    } else {
+      Str.drop(path);
+      disk.Model.named(Str.clone(base), disk.mode_from(fs.metadata(base)))
+    }
+  }
+}
+
+proc disk.owner(ref m: disk.Model, ref slots: vec.Vec(disk.Slot)) -> fs.Owner {
+  match m {
+    named(path, _) => fs.owner(path),
+    open(file, _) => if file in 0..vec.len(slots) {
+      match slots[file] {
+        real(h) => fs.owner_of_handle(h),
+        _ => fs.Owner.error(io.bad_handle()),
+      }
+    } else {
+      fs.Owner.error(io.bad_handle())
+    },
+  }
+}
+
+// What root makes beside a file of somebody else belongs to that user, who could not open it otherwise. Only for a file
+// that this call made: whoever can write in the directory could have put a name of another file there. Anybody but root makes files that are their own.
+proc disk.give(ref h: io.Handle, ref m: disk.Model, ref slots: vec.Vec(disk.Slot)) {
+  match fs.owner_of_handle(h) {
+    ok(uid, gid) => if uid == 0 {
+      match disk.owner(m, slots) {
+        ok(user, group) => if user != 0 || group != gid {
+          fs.set_owner(h, user, group);
+        },
+        error(code) => Unit.unit,
+      }
+    },
+    error(code) => Unit.unit,
+  }
+}
+
+type disk.Made : Own { made(r: io.Open, new: Bool) }
+
+// Opens a file to read and to write. `new` in the answer: it was made here. A link is not
+// followed: `disk.resolved` went where those of the first file lead, and this library makes none beside it, so one that is there now is somebody's trick.
+proc disk.make(ref path: Str, how: disk.How, mode: i64) -> disk.Made {
+  loop (tries: i64 = if how == disk.How.any { 10 } else { 0 }) -> disk.Made {
+    // O_RDWR, with O_CREAT and O_EXCL: only what this makes is new. Another program may remove the file between the two, or make it.
+    match if how == disk.How.old {
+      io.Open.error(io.exists())
+    } else {
+      fs.open_with(path, 194, mode)
+    } {
+      ok(h) => break(disk.Made.made(io.Open.ok(h), true)),
+      error(code) => if code != io.exists() || how == disk.How.new {
+        break(disk.Made.made(io.Open.error(code), false))
+      } else {
+        // O_RDWR and O_NOFOLLOW.
+        match fs.open_with(path, 131074, 0) {
+          ok(h) => break(disk.Made.made(io.Open.ok(h), false)),
+          error(code) => if code == io.not_found() && 0 < tries {
+            continue(tries - 1)
+          } else {
+            break(disk.Made.made(io.Open.error(code), false))
+          },
+        }
+      },
+    }
+  }
+}
+
+// To read only, without a link that is followed and without waiting for somebody at the other end of a pipe (O_NOFOLLOW and O_NONBLOCK).
+proc disk.open_to_read(ref path: Str) -> io.Open { fs.open_with(path, 133120, 0) }
+
 // A file that was just made beside the first one gets the mode `mode` of that one also where the umask took something away: another
 // user who may write the database could not open its log. Whoever may not do that has made no file here.
 proc disk.share(ref h: io.Handle, mode: i64) {
@@ -386,47 +501,57 @@ proc disk.share(ref h: io.Handle, mode: i64) {
   }
 }
 
-// Opens the file whose name is that of the disk and `name`, to read and to write; with `create` it is made when it is not
-// there. A file that cannot be written is opened to read only: writing to it is an error then.
-proc disk.open(d: disk.Disk, ref name: Str, create: Bool) -> disk.Opened {
+// Opens the file whose name is that of the disk and `name`, to read and to write. One that is made is for the same people as that of `disk.model`.
+proc disk.open_like(
+  d: disk.Disk, ref name: Str, how: disk.How, file: i64, ref like: Str
+) -> disk.Opened {
   let disk(base, place, slots) = d;
   let path = Str.concat(Str.clone(base), name);
   let r = match ref place {
     system => {
-      // A file beside the first one is for the same people. When the first one cannot be there, nothing is made beside it.
-      // -1: it is not there yet.
-      let first = match fs.metadata(base) {
-        ok(kind, size, mode, modified) => io.Value.ok(i64.and(mode, 511)),
-        error(code) => if code == io.not_found() { io.Value.ok(-1) } else { io.Value.error(code) },
+      let m = disk.model(base, slots, file, like);
+      let first = match ref m {
+        open(_, mode) => mode,
+        named(_, mode) => mode,
       };
-      // O_RDWR, and O_CREAT.
+      // When the first file cannot be there, nothing is made beside it.
       let r = match first {
         error(code) => io.Open.error(code),
-        ok(mode) => match fs.open_with(
-          path, if create { 66 } else { 2 }, if mode < 0 { 420 } else { mode }
-        ) {
-          ok(h) => {
-            if create && name != "" && 0 <= mode { disk.share(h, mode) }
-            io.Open.ok(h)
-          },
-          error(code) => if code == io.denied() || code == 30 {
-            // A file that is not there and may not be made is about the rights.
-            match fs.open(path) {
-              ok(h) => io.Open.ok(h),
-              error(why) => io.Open.error(if create && why == io.not_found() { code } else { why }),
-            }
-          } else {
-            io.Open.error(code)
+        ok(mode) => match disk.make(path, how, if mode < 0 { 420 } else { mode }) {
+          made(r, new) => match r {
+            ok(h) => {
+              if how != disk.How.old && 0 <= mode {
+                // The mode comes after the owner, who takes bits of it away.
+                if new { disk.give(h, m, slots) }
+                disk.share(h, mode)
+              }
+              io.Open.ok(h)
+            },
+            error(code) => if how != disk.How.new && (code == io.denied() || code == 30) {
+              // A file that is not there and may not be made is about the rights.
+              match disk.open_to_read(path) {
+                ok(h) => io.Open.ok(h),
+                error(why) => io.Open.error(
+                  if how == disk.How.any && why == io.not_found() { code } else { why }
+                ),
+              }
+            } else {
+              io.Open.error(code)
+            },
           },
         },
       };
       Str.drop(path);
+      match m {
+        open(_, _) => Unit.unit,
+        named(path, _) => Str.drop(path),
+      }
       match r {
         ok(h) => disk.Slot.real(h),
         error(code) => disk.Slot.fake(-code, 0),
       }
     },
-    memory(s) => disk.open_fake(s, path, create),
+    memory(s) => disk.open_fake(s, path, how),
   };
   match r {
     fake(n, who) => if n < 0 {
@@ -436,6 +561,24 @@ proc disk.open(d: disk.Disk, ref name: Str, create: Bool) -> disk.Opened {
     },
     other => disk.add_slot(base, place, slots, other),
   }
+}
+
+// Opens the file whose name is that of the disk and `name`, to read and to write; with `create` it is made when it is not
+// there. A file that cannot be written is opened to read only: writing to it is an error then. What is made is for the people of the file that is open as
+// `file`, whatever has the name of the first one by now.
+proc disk.open_beside(d: disk.Disk, ref name: Str, create: Bool, file: i64) -> disk.Opened {
+  disk.open_like(d, name, if create { disk.How.any } else { disk.How.old }, file, "")
+}
+
+// The same for the people of the first file, by its name.
+proc disk.open(d: disk.Disk, ref name: Str, create: Bool) -> disk.Opened {
+  disk.open_beside(d, name, create, -1)
+}
+
+// Makes a file with the name of the disk and `name` for the same people as the one that is open as `file`. One that is there is `io.exists()`: what is written
+// into the new file is in no file of somebody else.
+proc disk.open_new(d: disk.Disk, ref name: Str, file: i64) -> disk.Opened {
+  disk.open_like(d, name, disk.How.new, file, "")
 }
 
 proc disk.close(d: disk.Disk, file: i64) -> disk.Disk {
@@ -711,7 +854,7 @@ proc disk.remove_or_empty(ref d: disk.Disk, ref name: Str) -> io.Value {
     ok => io.Value.ok(1),
     error(code) => if code == 16 {
       let path = Str.concat(Str.clone(d.base), name);
-      let opened = fs.open_with(path, 2, 0);
+      let opened = fs.open_with(path, 131074, 0);
       Str.drop(path);
       match opened {
         error(code) => io.Value.error(code),
@@ -739,7 +882,7 @@ fn disk.first_of(ref s: Str) -> io.Value { io.Value.ok(if 0 < Str.len(s) { s[0] 
 proc disk.first_byte(ref d: disk.Disk, ref name: Str) -> io.Value {
   let path = Str.concat(Str.clone(d.base), name);
   let r = match d.place {
-    system => match fs.open(path) {
+    system => match disk.open_to_read(path) {
       error(code) => io.Value.error(code),
       ok(h) => {
         let r = match disk.read_real(h, 0, 1) {

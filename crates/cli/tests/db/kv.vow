@@ -1,4 +1,4 @@
-// kvsh FILE: lines `s KEY VALUE`, `d KEY`, `g KEY`, `p PREFIX N`, `r FROM TO N`, `b KEY VALUE` (adds to a batch), `u KEY`, `w`, `l` (writes it), `c` (copies), `o` (opens again), `n`, `k` (checks), `h MS` (says so and waits).
+// kvsh FILE: lines `s KEY VALUE`, `d KEY`, `g KEY`, `p PREFIX N`, `r FROM TO N`, `b KEY VALUE` (adds to a batch), `u KEY`, `w`, `l` (writes it), `c` (copies), `o` (opens again), `n`, `k` (checks), `h MS` (says so and waits), `f FILE` (says so and waits until that is there), `m FROM TO` (gives a file another name).
 import "std/kv.vow";
 import "std/env.vow";
 import "std/time.vow";
@@ -82,6 +82,26 @@ proc main() -> i64 {
           if c == "z" {
             let s = kv.size(db);
             print_line($"{s.file} {s.used}")
+          }
+          if c == "m" {
+            match fs.rename(x, y) {
+              ok => Unit.unit,
+              error(code) => print_line(io.message(code)),
+            }
+          }
+          if c == "f" {
+            print_line("open");
+            // A minute at most.
+            loop (i: i64 = 0) -> Unit {
+              if 6000 < i || fs.exists(x) {
+                break(Unit.unit)
+              } else {
+                match time.sleep(10000000) {
+                  ok => continue(i + 1),
+                  error(code) => break(Unit.unit),
+                }
+              }
+            }
           }
           if c == "h" {
             print_line("open");
