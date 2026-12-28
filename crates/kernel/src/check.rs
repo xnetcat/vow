@@ -31,6 +31,7 @@ use crate::suggest::false_when;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
 use crate::uses::Passed;
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, STEP_LIMIT, V};
+use crate::wide::begins_with_number;
 
 pub(crate) type R<T> = Result<T, ()>;
 
@@ -484,7 +485,7 @@ impl<'g> Checker<'g> {
         let mut d = Diag::new(E_MISMATCH, span, "type mismatch")
             .note(format!("expected: {}", self.show(ctx, expected)))
             .note(format!("actual: {}", self.show(ctx, actual)));
-        d.notes.extend(self.conversion(ctx, expected, actual));
+        d.notes.extend(self.conversion(ctx, expected, actual).or_else(|| self.widens(expected, actual)));
         self.diags.push(d);
         Err(())
     }
@@ -897,6 +898,11 @@ impl<'g> Checker<'g> {
             }
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, Some(goal), mode).map(|(e, _)| e),
             _ => {
+                if let Term::Int { value, span } = t {
+                    if let Some(made) = self.wide_literal(ctx, (*value, *span), goal, mode, pos) {
+                        return made;
+                    }
+                }
                 self.expected = leaves_out(t).then(|| goal.clone());
                 let (e, ty) = self.infer(ctx, t, mode, pos)?;
                 if self.conv(ctx, &ty, goal) {
@@ -1024,8 +1030,13 @@ impl<'g> Checker<'g> {
         if calls_member(t) {
             return self.infer_member(ctx, t, goal, given, mode, pos);
         }
-        if given.is_empty() && self.checked.is_none() && self.may_be_operator(ctx, t) {
-            return self.infer_operator(ctx, t, goal, mode, pos);
+        if given.is_empty() && self.checked.is_none() {
+            if self.may_be_wide(ctx, t) {
+                return self.infer_wide(ctx, t, goal, mode, pos);
+            }
+            if self.may_be_operator(ctx, t) {
+                return self.infer_operator(ctx, t, goal, (mode, pos), true);
+            }
         }
         self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos)
     }
@@ -1170,7 +1181,11 @@ impl<'g> Checker<'g> {
                             if let Some((env, written)) = self.written(head, before.as_ref()) {
                                 self.show_false_fact(ctx, arg, dom, &env, &written);
                             }
-                            self.note_parameter(head, (i, n), arg.span());
+                            let x = match &**arg {
+                                Term::Var { idx, .. } => ctx.names.iter().rev().nth(*idx as usize).filter(|x| !x.starts_with(['%', '_'])),
+                                _ => None,
+                            };
+                            self.note_parameter(head, (i, n), arg.span(), args.first().map(|a| (&**a.0, x.map_or("x", |x| x))));
                             self.or_hole(Err(()), arg.span())?
                         }
                     };
@@ -1566,6 +1581,8 @@ impl<'g> Checker<'g> {
         let apos = if pos == Pos::LoopTail || pos.runs() || pos.lends() { pos } else { Pos::Other };
         // Arms already checked while finding the motive, by index in `arms`.
         let mut done: Vec<Option<Arm>> = vec![None; arms.len()];
+        // The arm that says the type, when it is a number.
+        let mut number = None;
 
         // The motive (section 6.3).
         let (mname, mbody) = if let Some(m) = motive {
@@ -1632,6 +1649,7 @@ impl<'g> Checker<'g> {
                 return self.err(E_CANNOT_INFER, arms[ai].span, "the type of this arm is not a type of the match");
             };
             done[ai] = Some(arm_e);
+            number = begins_with_number(&arms[ai].body).then(|| arms[ai].ctor.clone());
             (Name::from("_"), body)
         };
         let mclo = Clo { env: self.ev.capture(&ctx.env), body: mbody.clone() };
@@ -1645,7 +1663,12 @@ impl<'g> Checker<'g> {
             }
             match self.arm(ctx, &info, &mclo, ci, arm, mode, apos) {
                 Ok(a) => out_arms.push(a),
-                Err(()) => ok = false,
+                Err(()) => {
+                    ok = false;
+                    if let Some(ctor) = &number {
+                        self.note_first_arm(ctor);
+                    }
+                }
             }
         }
         let rty = self.ev.inst(&mclo, sv.clone());

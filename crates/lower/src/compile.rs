@@ -28,8 +28,8 @@ use crate::{mults_of, on_big_stack, Packages};
 pub(crate) struct Replaced(HashMap<Name, Name>);
 
 impl Replaced {
-    /// And what is wrong with the lemmas of the program. One that is wrong counts for nothing.
-    pub(crate) fn of(env: &Env) -> (Replaced, Vec<Diag>) {
+    /// And what is wrong with the lemmas of the program. One that is wrong counts for nothing. `packages`: see [`crate::Given`].
+    pub(crate) fn of(env: &Env, packages: Option<&Packages>) -> (Replaced, Vec<Diag>) {
         let lemmas: Vec<&FnDecl> = env.linked().into_iter().filter_map(|d| if let Decl::Fn(f) = d { Some(f) } else { None }).collect();
         let mut lemmas: Vec<(&FnDecl, Name, Name)> =
             lemmas.into_iter().filter(|f| f.compile).filter_map(|f| f.replaces().map(|(a, b)| (f, a, b))).collect();
@@ -44,13 +44,9 @@ impl Replaced {
         });
         let mut ends = Ends { env, known: HashMap::new() };
         for (f, from, to) in &lemmas {
-            if let Some(at) = on_big_stack(|| ends.of(to).filter(|_| ends.of(from).is_none())) {
-                let message = format!("`{to}` can end the program where `{from}` cannot: a sum of `{at}` may not fit into an `i64`");
-                let without = if at == *to { "" } else { ", or do without it" };
-                let note = format!(
-                    "write `+%`, `-%` or `*%` in `{at}`, which wrap around as the proof has it, or prove that its sums, differences and \
-                     products fit{without}"
-                );
+            if let Some(calls) = on_big_stack(|| ends.of(to).filter(|_| ends.of(from).is_none())) {
+                let (why, note) = why_it_ends(env, packages, f, &calls);
+                let message = format!("`{to}` can end the program where `{from}` cannot: {why}");
                 diags.push(Diag::new(E_COMPILE_ENDS, f.span, message).note(note));
             }
             if on_big_stack(|| all.needs(env, to, from)) {
@@ -123,30 +119,78 @@ pub(crate) fn others(env: &Env, packages: &Packages) -> Vec<Diag> {
     diags
 }
 
+/// What the sum is that the second function of the lemma `f` reaches through `calls`, and what its author can do about it. What another
+/// package or the library declares is not theirs to change, so for that it is the place where they call it.
+fn why_it_ends(env: &Env, packages: Option<&Packages>, f: &FnDecl, calls: &[Name]) -> (String, String) {
+    let is_own = |name: &Name| packages.is_none_or(|p| env.decl(name).is_some_and(|d| p.get(&d.span().file) == p.get(&f.span.file)));
+    let (Some(to), Some(at)) = (calls.first(), calls.last()) else { return Default::default() };
+    if is_own(at) {
+        let without = if at == to { "" } else { ", or do without it" };
+        return (
+            format!("a sum of `{at}` may not fit into an `i64`"),
+            format!(
+                "write `+%`, `-%` or `*%` in `{at}`, which wrap around as the proof has it, or prove that its sums, differences and \
+                 products fit{without}"
+            ),
+        );
+    }
+    let last = calls.iter().rposition(is_own);
+    let (Some(own), Some(called)) = (last.map(|i| &calls[i]), last.map_or(calls.first(), |i| calls.get(i + 1))) else {
+        return (
+            format!("a result of `{at}` may not fit"),
+            format!("`{to}` is not of this package; prove the lemma for a function that cannot end the program"),
+        );
+    };
+    let operators = [("std.Add.add", "+", "sum"), ("std.Sub.sub", "-", "difference"), ("std.Mul.mul", "*", "product")];
+    for (member, op, word) in operators {
+        if let Some(of) = called.strip_suffix(member).and_then(|of| of.strip_suffix('.')).filter(|of| ["u64", "i128"].contains(of)) {
+            return (
+                format!("a {word} in `{own}` may not fit into {} `{of}`", if of == "u64" { "a" } else { "an" }),
+                format!(
+                    "write `{op}%` in `{own}`, which wraps around as the proof has it; a function with a type parameter, `where T: {}`, that is \
+                     called there with `{of}` uses `{op}`, so do without one",
+                    member.rsplit_once('.').map_or(member, |m| m.0)
+                ),
+            );
+        }
+    }
+    (format!("`{own}` calls `{called}`, which ends it where a result does not fit"), format!("do without `{called}` in `{own}`"))
+}
+
 /// Which functions can end the program because a sum does not fit.
 struct Ends<'a> {
     env: &'a Env,
-    known: HashMap<Name, Option<Name>>,
+    known: HashMap<Name, Option<Vec<Name>>>,
 }
 
 impl Ends<'_> {
-    /// The function with a sum that nobody proved to fit, if running `start` as it is written can lead to one. A function that is given
-    /// to `start` belongs to who gives it. An instance that `start` hands on counts with all of its functions.
-    fn of(&mut self, start: &Name) -> Option<Name> {
+    /// The calls from `start` to a function with a sum that nobody proved to fit, if running `start` as it is written can lead to one. A
+    /// function that is given to `start` belongs to who gives it. An instance that `start` hands on counts with all of its functions.
+    fn of(&mut self, start: &Name) -> Option<Vec<Name>> {
         if let Some(known) = self.known.get(start) {
             return known.clone();
         }
-        let mut seen: HashSet<Name> = HashSet::new();
-        let (mut todo, mut at) = (vec![start.clone()], None);
-        while let (Some(f), None) = (todo.pop(), &at) {
-            let Some(Decl::Fn(d)) = self.env.decl(&f).filter(|_| seen.insert(f.clone())) else { continue };
+        // Each with the one that calls it.
+        let mut seen: HashMap<Name, Option<Name>> = HashMap::new();
+        let (mut todo, mut at) = (vec![(start.clone(), None)], None);
+        while let (Some((f, by)), None) = (todo.pop(), &at) {
+            if seen.contains_key(&f) {
+                continue;
+            }
+            let Some(Decl::Fn(d)) = self.env.decl(&f) else { continue };
+            seen.insert(f.clone(), by);
             runs(self.env, &d.body, &mut Vec::new(), &mut |n| match overflowing(n) {
                 Some(Form::OrStop(_)) => at = Some(f.clone()),
-                _ => todo.push(n.clone()),
+                _ => todo.push((n.clone(), Some(f.clone()))),
             });
         }
-        self.known.insert(start.clone(), at.clone());
-        at
+        let calls = at.map(|at| {
+            let mut calls: Vec<Name> = std::iter::successors(Some(at), |f| seen.get(f).cloned().flatten()).collect();
+            calls.reverse();
+            calls
+        });
+        self.known.insert(start.clone(), calls.clone());
+        calls
     }
 }
 

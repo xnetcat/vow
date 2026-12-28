@@ -163,3 +163,4 @@ vow-cli:test:compile_as	6
 vow-cli:test:component	14
 vow-cli:test:dirs	15
 vow-cli:test:shown	9
+vow-cli:test:wide	10

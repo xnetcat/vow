@@ -394,6 +394,21 @@ proc gen.bool(ref t: gen.Tape) -> Bool {
   gen.choose(t, 2, i64.shr_u(r, 63)) == 1
 }
 
+// Any 64 bits as a number without a sign, which `make` makes a value of: `gen.bits(t, u64.of_bits)`. Small ones are simpler.
+proc gen.bits(ghost T: Own, ref t: gen.Tape, make: (bits: i64) -> T) -> gen.Of(T) {
+  let a = gen.random(t);
+  let b = gen.random(t);
+  gen.Of.made(make(gen.choose(t, 0, gen.int_wish(a, b, gen.size(t)))))
+}
+
+// Any 128 bits as a number with a sign: `gen.words(t, i128.of_words)`. Every second one is an `i64`, and these are simpler.
+proc gen.words(ghost T: Own, ref t: gen.Tape, make: (high: i64, low: i64) -> T) -> gen.Of(T) {
+  let large = gen.bool(t);
+  let low = gen.int(t);
+  let high = if large { gen.int(t) } else { i64.shr_s(low, 63) };
+  gen.Of.made(make(high, low))
+}
+
 fn gen.special(i: i64) -> f64 {
   match i {
     0 => -0.0,

@@ -1119,7 +1119,7 @@ itself. It runs while the file is read, gets the type as data and gives the text
    depth. So does JSON, whose text may be 256 levels deep.
 7. **JSON.** A type with one constructor is an object with its fields. With several, a constructor without fields is its name, a string, and
    another one an object with one member, `{"circle": {"r": 1.0}}`. `option.Option` and `option.Owned` are the value or `null`, so
-   an option of an option does not come back as it was. Members that the type does not have are ignored; one that is missing is
+   an option of an option does not come back as it was. A `u64` or `i128` is a text with its digits, `"18446744073709551615"`, because many readers round a large number; one without quotes is read, too, if it is an `i64`. Members that the type does not have are ignored; one that is missing is
    an error, unless it is an option or has a `@default`. The error says where, as in the program above.
 8. **Options.** `@name` or `@name(arguments)` behind the type of a field, behind a constructor before its `where`, or behind the whole type tells the words of the clause
    something. `json` reads `@rename("userId")` for the name of a field or a constructor in the text, `@omit_empty` for a field that is left out
@@ -1447,7 +1447,8 @@ proc main() {
 ```
 
 - `middle` is proved from its conditions, so it has no test under any of the three.
-- `a +% b`, `a -% b` and `a *% b` wrap around everywhere. They are for hashes, checksums, ciphers and random numbers.
+- `a +% b`, `a -% b` and `a *% b` wrap around everywhere, for `i64`, `u64` and `i128`. They are for hashes, checksums, ciphers and random numbers. For any other type with an instance
+  they are its `+`, `-` and `*` (5.14).
 - `option.try_add(a, b)`, `option.try_sub` and `option.try_mul` of `std/option.vow` give an `option.Option(i64)`, `none` if the result does not fit.
   `std.sat_add`, `std.sat_sub` and `std.sat_mul` give the nearest number that does. `i64.add_fits(a, b)` and so on tell whether it does, and
   `auto` knows what they mean: behind `if i64.add_fits(a, b)` the sum is proved.
@@ -1458,11 +1459,44 @@ proc main() {
   `+%`, `-%` and `*%`. So no value from outside ends the program there, and what they accept is what a proof accepts. That can be more than was meant.
   `type Stay { stay(start: i64, nights: i64) where 0 < nights && start + nights <= 365 }` has the value `stay(9223372036854775807, 1)`: its sum wraps and is
   negative. Bound each number first: `where start in 0..366 && nights in 1..366 && start + nights <= 365`. A function that a condition calls is one like all others,
-  and a sum in it that does not fit ends the program.
+  and a sum in it that does not fit ends the program. So does a condition with a `+` of a type of your own (5.14), if its `add` can.
 - `vow lint` looks for sums in conditions that wrap (`condition-may-wrap`), and with `--rule may-wrap` for those in a program that have a test.
 - A program ends in the same way on every target, WASI included. In a page the error has the text (`VowAbort`). A component (`--target component`) stops
   with a trap and gives no reason.
 - Under `trap` only a proof that is quick to find saves the test. Under `prove` all of `auto` (8.1) is asked.
+
+**`u64` and `i128`** (`std/u64.vow`, `std/i128.vow`) are types of the library with the same operators. A sum, difference or product that does not fit into the type of the operands ends
+the program with status 134, also with `overflow prove`: ``std/u64.vow:127:34: the sum does not fit into a `u64` ``. The place is the line of the library, not that of the program. With `overflow wrap` it wraps around.
+
+```vow
+import "std/i128.vow";
+import "std/u64.vow";
+
+fn half(x: u64) -> u64 { u64.of_bits(i64.shr_u(x.bits, 1)) }
+fn mean(a: u64, b: u64) -> u64 { if a < b { a + half(b - a) } else { b + half(a - b) } }
+
+// prints: 18446744073709551614
+// prints: false
+// prints: 85070591730234615847396907784232501249
+// prints: too large
+proc main() {
+  let most = u64.max();
+  print_line(mean(most, most - 2));
+  print_line(most == 5 || most in 1..=12);
+  print_line(i128.of(9223372036854775807) * i128.of(9223372036854775807));
+  print_line(match u64.try_add(most, 1) { some(x) => u64.show(x), none => "too large" });
+}
+```
+
+- A number is a `u64` or an `i128` where one is expected: `fn f() -> u64 { 5 }`, `x + 1`, and in a comparison on both sides, `x == 5` and `5 < x`. In `1 + x` the first
+  operand is an `i64`, so this is `E2002`. `-1` is no `u64` (`E2002`). A larger one than 9223372036854775807 is `u64.of_bits(-1)`, `i128.of_words(high, low)` or `u64.parse(s)`.
+  In a comparison the side that begins with a number has the type of the other one: `(if c { 0 } else { 5 }) > x`. A pattern can be a number, too: `match x { 5 => .., _ => .. }`.
+  The arm of the first constructor says the type of a `match` (6.3). For an `option.Option(u64)` that is `none`, so `let n = match o { some(v) => v, none => 0 };` is `E2002`: write `let n: u64 = ..` or `none => u64.of(0)`.
+- `a +% b`, `a -% b` and `a *% b` wrap around modulo 2^64 or 2^128. They are `u64.add_wraps(a, b)`, `sub_wraps` and `mul_wraps`. `u64.try_add(a, b)` and so on give `none` for a result that does not fit.
+- For a proof `a + b` and `a +% b` are the same by definition, as for `i64`, so `a <= a + b` is not provable. `u64.sum_is(a, b)` says so, with `difference_is` and `product_is`, and all three for `i128`.
+- A condition in a type means the result that wraps around, and `T.check`, `from_json`, `gen`, a command line and a test with parameters compute that one. `type Below = u64 where self + 10 <= 100` has the
+  values 0 to 90 and the ten largest, 18446744073709551606 to 18446744073709551615, whose sums are 0 to 9. `where self <= 90` has only the first. For an `i128`, `self - 1` of the least number is the largest one.
+- There is no `-x` for them, and no operator of them in a `const` (`E1105`).
 - Which of two tests that both fail ends the program is not said when nothing can be seen between them. In particular a test that stands after a
   recursive call under a constructor comes before that call (9.1).
 
@@ -1547,12 +1581,14 @@ them has that module without an import, so a program that needs none of them doe
 | `std.Add`, `std.Sub`, `std.Mul` | `add`, `sub`, `mul`, without laws | `a + b`, `a - b`, `a * b` |
 | `std.Show` | `show`, to `Str` | `$"{a}"`, for a type without `D.show` |
 
-`i64` has all of them, `Bool` and `Str` have `std.Ord`, `std.Equal` and `std.Show`. `f64` has none: with a NaN `<=.` is not total. The type of the first operand says which
+`i64`, `u64` and `i128` have all of them, `Bool` and `Str` have `std.Ord`, `std.Equal` and `std.Show`. `f64` has none: with a NaN `<=.` is not total. The type of the first operand says which
 operator it is, however the operand is written. An operator for numbers stays the builtin. For `Str` and `Bool` `a <= b` is `std.le_str(a, b)` and `std.le_bool(a, b)`, in every program; their instances have the same functions. With `where T: std.Ord` a function can write `a <= b` for a `T`; both operands are lent.
 The value of a `const` can have the operators of numbers, `Str` and `Bool`; one that calls the function of an instance is `E1105`.
-`u8` to `usize` and the other widths made of `i64` (5.13) have the instances of `i64`. `u64` and `i128` are types of their own and have none yet: they have functions, such as `u64.lt(a, b)`.
-What a sum that does not fit does (5.13) is for the file in which the sum stands. On a type with an instance `a + b` and `a +% b` both call `std.Add.add`, in every package. The instance
-of `i64` is in the library: it computes the sum or ends the program, also when a function with `where T: std.Add` is called from a package with `overflow wrap` or `overflow prove`.
+`u8` to `usize` and the other widths made of `i64` (5.13) have the instances of `i64`. `std.min_of(a, b)` and `std.max_of(a, b)` are for every type that is copied and has `std.Ord`; `std.min` and `std.max` are for `i64`,
+and `auto` knows them.
+What a sum that does not fit does (5.13) is for the file in which the sum stands. For `u64` and `i128` `a +% b` is `u64.add_wraps(a, b)` or `i128.add_wraps(a, b)`, and so is
+`a + b` in a package with `overflow wrap`. An interface does not say what wraps around, so for any other type `a + b` and `a +% b` both call `std.Add.add`, in every package. The instance
+of `i64` is in the library, like those of `u64` and `i128`: it computes the sum or ends the program, also when a function with `where T: std.Add` is called from a package with `overflow wrap` or `overflow prove`.
 
 **Refinements** have these operators from the type of their values, and never others: for `type P = V where ..` `p <= q` compares the two `V`s, and so does a function with `where T: std.Ord`
 that is called for `P`. The laws of `V` hold for fewer values, too. An `instance std.Ord(P)` would be a second meaning, so it is an error (`E1123`) that names the type to write it for. The
@@ -1617,7 +1653,7 @@ Without `compile` this program would need a place on the stack for each of the t
 - If no sum of `f` can end the program, then none of `g` may, or it is `E3072`: write `+%` in `g`, or prove that its sums fit. A sum, difference or product can end the
   program if it has a test when it runs (5.13), in the function or in one that it calls. Both functions are taken as they are written, also if a function that they call is
   replaced. What a function does that is given to them as an argument does not count. An instance
-  that they hand on to a generic function counts with all of its functions.
+  that they hand on to a generic function counts with all of its functions. `a + b` of two `u64` or `i128` has such a test, too, and `a +% b` has none.
 - For a proof `+` is the sum that wraps around (5.13). So `g` has to give the same number also where a sum does not fit. If sums of both can end the program, it stops
   where a sum of `g` does not fit, not where one of `f` would. A formula such as `n * (n + 1) / 2` is not equal to `sum(n)` for a large `n`, and the compiler says so.
 
@@ -3420,7 +3456,7 @@ code is missing here):
 - Pure functions that are stored or returned (procs can be, 5.7); methods, values that carry their instance (a type of procs does, 5.7); default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
 - Integer types other than `i64` that are built in: `u8` to `i32` are refinements of it in the library, `u64` and `i128` data types
-  ([`LIBRARY.md`](LIBRARY.md)), and a field of one of them takes 64 bits (narrow arrays store them narrowly); `f32`; no characters (a byte is an `i64`), no Unicode type.
+  with operators (5.13), and a field of one of them takes 64 bits (narrow arrays store them narrowly); `f32`; no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, but for the locks, channels and shapes of `std/order.vow`, and against endless loops in a `proc` that does not say `ends`. Of the stack, only a program whose recursion has a bound is safe (9.1).
@@ -3635,10 +3671,12 @@ fn std.show_str(ref s: Str) -> Str  // `s` as a literal of the language, with it
 
 ### The interfaces of the operators (`std/operators.vow`)
 
-`std.Equal`, `std.Ord`, `std.Show`, `std.Add`, `std.Sub`, `std.Mul` and their instances are described in 5.14. These functions are the proofs behind them; a program
+`std.Equal`, `std.Ord`, `std.Show`, `std.Add`, `std.Sub`, `std.Mul` and their instances are described in 5.14. The functions behind `std.min_of` and `std.max_of` are the proofs for them; a program
 seldom calls one.
 
 ```text
+fn std.min_of(ghost T: Type, a: T, b: T) -> T where T: std.Ord  // the smaller of two values, and the first of two that are equal
+fn std.max_of(ghost T: Type, a: T, b: T) -> T where T: std.Ord  // the larger one, and the second of two that are equal
 fn std.cmp_step(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_str_from(a, b, i + 1, auto)) where ha: i < Str.len(a), hb: i < Str.len(b), Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb)  // `std.cmp_str_from` where the bytes at `i` are equal
 fn std.cmp_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), std.cmp_int(Str.byte(a, i, lo, ha), Str.byte(b, i, lo, hb))) where ha: i < Str.len(a), hb: i < Str.len(b), !(Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb))  // `std.cmp_str_from` where the bytes at `i` differ
 fn std.cmp_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), if i < Str.len(b) { -1 } else if i < Str.len(a) { 1 } else { 0 }) where !(i < Str.len(a) && i < Str.len(b))  // `std.cmp_str_from` where one of the two ends at `i`

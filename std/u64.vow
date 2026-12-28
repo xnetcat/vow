@@ -4,9 +4,10 @@
 // on. Nothing goes from one to the other unseen: `u64.of` takes a number that is proved not to be negative, `u64.of_bits` any 64 bits, and
 // `u64.to_i64` gives an `option.Option`.
 //
-// A sum, difference or product that may not fit has two forms, as for `i64`: `u64.try_add(a, b)` gives an `option.Option`, and
+// `a + b`, `a - b` and `a * b` end the program when the result does not fit, as for `i64`. `u64.try_add(a, b)` gives an `option.Option` instead, and
 // `u64.add_wraps(a, b)` is computed modulo 2^64.
 
+import "std/operators.vow";
 import "std/option.vow";
 
 type u64 { of_bits(bits: i64) } derive (eq)
@@ -118,3 +119,28 @@ fn u64.digits(ref s: Str, i: i64, a: u64) -> option.Option(u64)
 fn u64.parse(ref s: Str) -> option.Option(u64) {
   if 0 < Str.len(s) { u64.digits(s, 0, u64.of(0)) } else { option.Option.none() }
 }
+
+// ----- What the operators call -----
+
+// They end the program if `no`: no `i64` is larger than 9223372036854775807. Each says what it is that does not fit. Nothing reads the
+// number, so the operator is by definition the function that wraps around, as for `i64`: what one proves of `a + b` and of `a +% b` is the same.
+fn u64.no_sum(no: Bool) -> i64 { i64.add_or_stop(9223372036854775807, if no { 1 } else { 0 }) }
+fn u64.no_difference(no: Bool) -> i64 { i64.sub_or_stop(-9223372036854775808, if no { 1 } else { 0 }) }
+fn u64.no_product(no: Bool) -> i64 { i64.mul_or_stop(-9223372036854775808, if no { 2 } else { 1 }) }
+
+instance std.Equal(u64) by derive
+instance std.Ord(u64) { fn le(a, b) { u64.le(a, b) } }
+instance std.Show(u64) { fn show(a) { u64.show(a) } }
+instance std.Add(u64) {
+  fn add(a, b) { let sum = u64.add_wraps(a, b); let _ = u64.no_sum(u64.lt(sum, a)); sum }
+}
+instance std.Sub(u64) {
+  fn sub(a, b) { let _ = u64.no_difference(u64.lt(a, b)); u64.sub_wraps(a, b) }
+}
+instance std.Mul(u64) {
+  fn mul(a, b) { let _ = u64.no_product(i64.mul_high(a.bits, b.bits) != 0); u64.mul_wraps(a, b) }
+}
+
+fn u64.sum_is(a: u64, b: u64) -> Eq(u64, a + b, a +% b) { refl(u64, a +% b) }
+fn u64.difference_is(a: u64, b: u64) -> Eq(u64, a - b, a -% b) { refl(u64, a -% b) }
+fn u64.product_is(a: u64, b: u64) -> Eq(u64, a * b, a *% b) { refl(u64, a *% b) }

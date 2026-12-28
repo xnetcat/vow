@@ -3,12 +3,12 @@
 //! left out decides which function is meant, it is read off the text by the rule of the reference (3.7): the first given argument
 //! whose parameter mentions it shows it, and an expected type with a refinement in it comes before the arguments.
 //!
-//! The checked term helps where the text alone does not say enough. The type of an operator, of a literal or of a call with all its
+//! The checked term helps where the text alone does not say enough. The type of an operator or of a call with all its
 //! arguments does not depend on where it stands, so it is the type of what the text agreed with.
 
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL, REFINED_VALUE};
+use vow_core::builtins::{BOOL, I64, REFINED_VALUE};
 use vow_core::{Span, Term, TermRef};
 
 use crate::computed::{alike, Answer};
@@ -16,6 +16,7 @@ use crate::env::{any_node, global, spine};
 use crate::own::type_of;
 use crate::read::Expr;
 use crate::statement::{arguments, at_variable, Look, Path, MOST_LAYERS};
+use crate::wide::{is_number, WIDE};
 
 /// How many types one declaration can ask for. The type of a call can need those of its arguments again.
 const MOST_TYPES: u32 = 20_000;
@@ -92,6 +93,15 @@ where
         ty.map_or(Answer::Unknown, |ty| self.is_type(&ty, want))
     }
 
+    /// The same, for the operand of an operator with a literal in it: when the text says `i64`, `want` is another type and no refinement.
+    pub(crate) fn is_operand(&mut self, e: &'p Expr<'s>, t: &TermRef, want: &TermRef) -> Answer {
+        let Some(ty) = self.written_type(e, t) else { return Answer::Unknown };
+        if matches!(&*ty, Term::Global { name, .. } if **name == *I64) {
+            return self.is_type(&ty, want);
+        }
+        self.with_head(&ty, want).map_or(Answer::Unknown, |ty| self.is_type(&ty, want))
+    }
+
     fn is_type(&mut self, a: &TermRef, b: &TermRef) -> Answer {
         let both = global_pair(a, b);
         self.computing(&both, None, |_, m, ctx| alike(m, ctx, a, b).unwrap_or(Answer::Unknown)).unwrap_or(Answer::Unknown)
@@ -153,19 +163,31 @@ where
             // The type is that of the operation, whatever is in there. The operands of one are taken out of all refinements.
             Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) => Some(global(BOOL)),
             Expr::Two(op, ..) if !op.starts_with(['+', '-', '*', '/']) => Some(global(BOOL)),
-            Expr::Int(_) | Expr::Float(_) | Expr::Text(_) | Expr::Minus(_) | Expr::Two(..) => self.type_of(&t),
+            // Alone it is no `u64` (5.13).
+            _ if is_number(e) => Some(global(I64)),
+            Expr::Float(_) | Expr::Text(_) | Expr::Minus(_) | Expr::Two(..) => self.type_of(&t),
             Expr::At(a, _) if matches!(**a, Expr::Name(_)) => self.type_of(&t),
             Expr::If { .. } | Expr::Match { .. } | Expr::Let { .. } => {
                 let depth = self.depth;
                 let mut types = Vec::new();
+                let mut starts_with_number = false;
                 let known = self.ends(e, &t, &mut |l, e, t| {
                     let ty = l.written_type(e, t).and_then(|ty| {
                         let n = u32::try_from(l.depth - depth).ok()?;
                         l.computing(&ty, None, |_, m, _| m.outside(&ty, n).ok().flatten())?
                     });
-                    types.extend(ty.clone());
+                    // Behind another arm a literal has the type of that one.
+                    if types.is_empty() || !is_number(e) {
+                        starts_with_number |= types.is_empty() && is_number(e);
+                        types.extend(ty.clone());
+                    }
                     ty.is_some()
                 });
+                // So has the first one if that is a `u64`: alone it would be an `i64`, and the arms would have two types. It is that of the
+                // first constructor which says the type (6.3), and that can stand further down.
+                if starts_with_number && types.get(1).is_some_and(|ty| WIDE.iter().any(|of| self.with_head(ty, &global(of)).is_some())) {
+                    types.remove(0);
+                }
                 let first = types.first().filter(|_| known)?.clone();
                 // Which arm says it is not looked for.
                 types[1..].iter().all(|ty| self.is_type(ty, &first) == Answer::Same).then_some(first)
@@ -178,16 +200,20 @@ where
         }
     }
 
-    fn type_of(&mut self, t: &TermRef) -> Option<TermRef> {
+    pub(crate) fn type_of(&mut self, t: &TermRef) -> Option<TermRef> {
         self.computing(t, None, |_, m, ctx| type_of(m, ctx, t).ok())?
     }
 
-    /// `t` without the changes into a refinement or out of it that stand around it.
+    /// `t` without the changes into a refinement or out of it that stand around it. A variable that a short form made up is its value.
     fn unwrapped(&self, t: &TermRef) -> Option<TermRef> {
         let mut t = t.clone();
         loop {
-            if matches!(&*t, Term::Let { name, .. } if name.starts_with('%')) || self.made_up_variable(&t).is_some() {
+            if matches!(&*t, Term::Let { name, .. } if name.starts_with('%')) {
                 return None;
+            }
+            if let Some(level) = self.made_up_variable(&t) {
+                t = self.value_of(level)?;
+                continue;
             }
             t = match self.refining(&t).map(|(_, value, _)| value).or_else(|| self.refined(&t)) {
                 Some(inner) => inner,

@@ -896,6 +896,9 @@ impl Checker<'_> {
     /// `a == b`: the call of the function that compares two values of the type of `a`. A value of a refinement type
     /// is the value in it, whether the refinement has an `eq` or not: nothing remembers that one was missing.
     fn equal(&mut self, ctx: &mut Ctx, [a, b]: &[TermRef; 2], span: Span, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        if let Some(r) = self.equal_to_number(ctx, [a, b], span, mode, pos) {
+            return r;
+        }
         let before = Before { errors: self.diags.len(), converted: self.converted.len(), uses: self.proc_uses, depth: ctx.depth() };
         let found = match self.infer(ctx, a, mode, place_of(a)) {
             Ok(found) => found,
@@ -906,7 +909,21 @@ impl Checker<'_> {
             }
             Err(()) => return Err(()),
         };
-        let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), span, mode, Pos::Place)?;
+        self.equal_to(ctx, ([a, b], vec![found]), span, mode, pos)
+    }
+
+    /// [`Checker::equal`] when the first operand is elaborated already, or both are and the second one has the type of the values: `found`.
+    pub(crate) fn equal_to(
+        &mut self,
+        ctx: &mut Ctx,
+        ([a, b], found): ([&TermRef; 2], Vec<(TermRef, V)>),
+        span: Span,
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
+        let mut found = found.into_iter();
+        let Some(first) = found.next() else { return Err(()) };
+        let (ae, aty) = self.look_through(ctx, first, &|me, ty| me.refined(ty).is_none(), span, mode, Pos::Place)?;
         if is_hole(&aty) {
             return Err(());
         }
@@ -933,7 +950,8 @@ impl Checker<'_> {
         // The parameters of the type are left out.
         let mut args: Vec<TermRef> = (0..first).map(|_| mk(Term::LeftOut { span: a.span() })).collect();
         args.extend([a.clone(), b.clone()]);
-        let r = self.call_of(ctx, &f, args, vec![(ae, aty.clone())], span, mode, pos)?;
+        let given = std::iter::once((ae, aty.clone())).chain(found).collect();
+        let r = self.call_of(ctx, &f, args, given, span, mode, pos)?;
         if !self.ev.conv(ctx.depth(), &r.1, &vglobal(BOOL)) {
             return self.no_equality(ctx, &aty, span);
         }

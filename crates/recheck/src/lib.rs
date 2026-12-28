@@ -95,6 +95,7 @@ mod shown;
 pub mod statement;
 mod termination;
 mod text;
+mod wide;
 
 use std::rc::Rc;
 

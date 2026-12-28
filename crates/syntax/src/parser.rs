@@ -1883,11 +1883,14 @@ impl<'a> Parser<'a> {
                     Some(MIN_MAGNITUDE) => i64::MIN,
                     Some(v) if v < MIN_MAGNITUDE => -(v as i64),
                     _ => {
-                        self.diags.push(Diag::new(
-                            codes::INT_OUT_OF_RANGE,
-                            span,
-                            format!("integer literal out of range: expected at least {}, found a smaller literal", i64::MIN),
-                        ));
+                        self.diags.push(
+                            Diag::new(
+                                codes::INT_OUT_OF_RANGE,
+                                span,
+                                format!("integer literal out of range: expected at least {}, found a smaller literal", i64::MIN),
+                            )
+                            .note("for an `i128`, `i128.parse(\"-..\")` reads such a number from a text"),
+                        );
                         return Err(());
                     }
                 };
@@ -2026,11 +2029,16 @@ impl<'a> Parser<'a> {
                 match value {
                     Some(v) if v <= i64::MAX as u64 => Ok(Expr { kind: ExprKind::Int(v as i64), span }),
                     _ => {
-                        self.diags.push(Diag::new(
-                            codes::INT_OUT_OF_RANGE,
-                            span,
-                            format!("integer literal out of range: expected at most {}, found a larger literal", i64::MAX),
-                        ));
+                        // The same 64 bits, as `u64.of_bits` takes them.
+                        let of_bits = value.map(|v| format!("`u64.of_bits({})` is this number as a `u64`; ", v as i64)).unwrap_or_default();
+                        self.diags.push(
+                            Diag::new(
+                                codes::INT_OUT_OF_RANGE,
+                                span,
+                                format!("integer literal out of range: expected at most {}, found a larger literal", i64::MAX),
+                            )
+                            .note(format!("{of_bits}`i128.parse(\"..\")` reads a larger one from a text")),
+                        );
                         Err(())
                     }
                 }

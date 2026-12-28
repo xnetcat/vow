@@ -930,7 +930,10 @@ impl<'a> Gen<'a> {
             return Some(Piece { text: format!("gen.Of.made({h}, {make}({args}))"), proc: true });
         }
         let (x, y) = (operands.first().cloned().unwrap_or_default(), operands.get(1).cloned().unwrap_or_default());
+        // A program can have a function of its own for these two, and then it is that one.
+        let is_own = matches!(h, "u64" | "i128") && self.globals.visible_kind(&format!("{h}.{}", op.name()), self.vis).is_some();
         let leaf = match (h, op) {
+            _ if is_own => None,
             ("i64", Op::Eq) => Some(format!("{x} == {y}")),
             ("i64", Op::Cmp) => Some(format!("std.cmp_int({args})")),
             ("i64", Op::Hash) => Some(x),
@@ -958,6 +961,16 @@ impl<'a> Gen<'a> {
             ("Unit", Op::ToJson) => Some("json.Value.null".into()),
             ("Unit", Op::FromJson) => Some(format!("json.read_unit({x})")),
             ("Unit", Op::Schema) => Some("json.schema_unit()".into()),
+            // Data types of the library, whose modules know neither JSON nor hashes nor tests. An `i64` in JSON is a number, and one
+            // of these a text: not every one is a `json.Value.int`.
+            ("u64", Op::Hash) => Some(format!("{x}.bits")),
+            ("i128", Op::Hash) => Some(format!("hash.add(hash.add(0, {x}.high), {x}.low)")),
+            ("u64" | "i128", Op::ToJson) => Some(format!("json.Value.text({h}.show({x}))")),
+            ("u64" | "i128", Op::FromJson) => Some(format!("json.read_digits({h}, {x}, {h}.parse)")),
+            ("u64", Op::Schema) => Some("json.schema_digits(false)".into()),
+            ("i128", Op::Schema) => Some("json.schema_digits(true)".into()),
+            ("u64", Op::Gen) => Some(format!("gen.bits({x}, u64.of_bits)")),
+            ("i128", Op::Gen) => Some(format!("gen.words({x}, i128.of_words)")),
             ("Unit", Op::Gen) => return Some(Piece { text: "gen.Of.made(Unit, Unit.unit)".into(), proc: true }),
             _ => None,
         };

@@ -240,7 +240,15 @@ pub fn lower<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> {
     on_big_stack(|| {
         lower_here(
             p.env,
-            View { exports: true, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own, at: p.at },
+            View {
+                exports: true,
+                threads: Threads::Process,
+                holes: true,
+                outside: Outside::Vow,
+                own: p.own,
+                packages: p.packages,
+                at: p.at,
+            },
             Start::Main,
         )
     })
@@ -254,7 +262,15 @@ pub fn lower_with_recursion<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<
     on_big_stack(|| {
         lower_here(
             p.env,
-            View { exports: true, threads: Threads::Process, holes: false, outside: Outside::Vow, own: p.own, at: p.at },
+            View {
+                exports: true,
+                threads: Threads::Process,
+                holes: false,
+                outside: Outside::Vow,
+                own: p.own,
+                packages: p.packages,
+                at: p.at,
+            },
             Start::Main,
         )
     })
@@ -271,7 +287,15 @@ pub fn lower_for<'a>(p: impl Into<Given<'a>>, target: Target) -> Result<Program,
     on_big_stack(|| {
         lower_here(
             p.env,
-            View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own, at: p.at },
+            View {
+                exports: false,
+                threads: Threads::Process,
+                holes: true,
+                outside: Outside::Vow,
+                own: p.own,
+                packages: p.packages,
+                at: p.at,
+            },
             Start::Main,
         )
     })
@@ -290,6 +314,7 @@ pub fn lower_wasm<'a>(p: impl Into<Given<'a>>, parallel: bool) -> Result<Program
                 holes: true,
                 outside: Outside::Vow,
                 own: p.own,
+                packages: p.packages,
                 at: p.at,
             },
             Start::Main,
@@ -301,7 +326,7 @@ pub fn lower_wasm<'a>(p: impl Into<Given<'a>>, parallel: bool) -> Result<Program
 /// (`wasi.rs`), and a program with a `main` exports `_start`.
 pub fn lower_wasi<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> {
     let p = p.into();
-    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi, own: p.own, at: p.at };
+    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Wasi, own: p.own, packages: p.packages, at: p.at };
     let Lowered { program, has, .. } = on_big_stack(|| lower_places(p.env, view, Start::Main, None, false))?;
     match has {
         Concurrency { spawn: false, channel: false, socket: false, .. } => Ok(program),
@@ -314,7 +339,15 @@ pub fn lower_wasi<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> {
 /// its [`resources`], the declaration in the environment that frees a value.
 pub fn lower_component<'a>(p: impl Into<Given<'a>>, name: &str, drops: &[Name]) -> Result<(Program, World), Vec<Diag>> {
     let p = p.into();
-    let view = View { exports: true, threads: ALONE, holes: true, outside: Outside::Component { name, drops }, own: p.own, at: p.at };
+    let view = View {
+        exports: true,
+        threads: ALONE,
+        holes: true,
+        outside: Outside::Component { name, drops },
+        own: p.own,
+        packages: p.packages,
+        at: p.at,
+    };
     let Lowered { program, has, world, .. } = on_big_stack(|| lower_places(p.env, view, Start::Exports, None, false))?;
     if has.spawn || has.channel {
         return Err(vec![lacks("a component has no threads, which `spawn` and channels need")]);
@@ -346,6 +379,7 @@ pub fn lower_page<'a>(p: impl Into<Given<'a>>, parallel: bool) -> Result<Program
                 holes: true,
                 outside: Outside::Vow,
                 own: p.own,
+                packages: p.packages,
                 at: p.at,
             },
             Start::Page,
@@ -360,7 +394,7 @@ pub fn lower_library<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> 
     on_big_stack(|| {
         lower_here(
             p.env,
-            View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: p.own, at: p.at },
+            View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: p.own, packages: p.packages, at: p.at },
             Start::Library,
         )
     })
@@ -369,7 +403,8 @@ pub fn lower_library<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> 
 /// [`lower_library`], and how deep the calls of the program go.
 pub fn lower_library_counted<'a>(p: impl Into<Given<'a>>) -> Result<(Program, Nesting), Vec<Diag>> {
     let p = p.into();
-    let view = View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: p.own, at: p.at };
+    let view =
+        View { exports: true, threads: Threads::None, holes: true, outside: Outside::Vow, own: p.own, packages: p.packages, at: p.at };
     on_big_stack(|| lower_places(p.env, view, Start::Library, None, true).map(|l| (l.program, l.nesting)))
 }
 
@@ -392,7 +427,15 @@ pub fn lower_tests<'a>(p: impl Into<Given<'a>>, names: &[&str], pass: i64, fail:
     on_big_stack(|| {
         lower_here(
             p.env,
-            View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own, at: p.at },
+            View {
+                exports: false,
+                threads: Threads::Process,
+                holes: true,
+                outside: Outside::Vow,
+                own: p.own,
+                packages: p.packages,
+                at: p.at,
+            },
             start,
         )
     })
@@ -409,7 +452,8 @@ pub fn lower_schedules<'a>(
 ) -> Result<(Program, Vec<Site>), Vec<Diag>> {
     let p = p.into();
     let start = Start::Test(TestEntry { names: &[name], pass, fail });
-    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own, at: p.at };
+    let view =
+        View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own, packages: p.packages, at: p.at };
     on_big_stack(|| lower_places(p.env, view, start, Some(library), false).map(|l| (l.program, l.places)))
 }
 
@@ -424,7 +468,8 @@ pub fn lower_tests_counted<'a>(p: impl Into<Given<'a>>, names: &[&str], pass: i6
 }
 
 fn count_native(p: Given, start: Start) -> Result<(Program, Nesting), Vec<Diag>> {
-    let view = View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own, at: p.at };
+    let view =
+        View { exports: false, threads: Threads::Process, holes: true, outside: Outside::Vow, own: p.own, packages: p.packages, at: p.at };
     on_big_stack(|| lower_places(p.env, view, start, None, true).map(|l| (l.program, l.nesting)))
 }
 
@@ -447,7 +492,7 @@ pub fn check_whole<'a>(p: impl Into<Given<'a>>, window: Option<&str>) -> Vec<Dia
     }
     // Another error may stand in the way, which is not said here.
     let turns = |exports: bool, start: Start| {
-        let found = on_big_stack(|| lower_here(p.env, View { exports, own: p.own, at: p.at, ..UNFILLED }, start));
+        let found = on_big_stack(|| lower_here(p.env, View { exports, own: p.own, packages: p.packages, at: p.at, ..UNFILLED }, start));
         found.map(|_| ()).map_err(|ds| ds.into_iter().find(|d| [E_TURN_IN_TURN, E_TURN_LEAVES].contains(&d.code)))
     };
     let tests = order::tests(p);
@@ -474,13 +519,14 @@ pub fn check_whole<'a>(p: impl Into<Given<'a>>, window: Option<&str>) -> Vec<Dia
 pub fn waits<'a>(p: impl Into<Given<'a>>, test: Option<&str>) -> Result<Vec<Wait>, Vec<Diag>> {
     let p = p.into();
     on_big_stack(|| {
-        let l = lower_places(p.env, View { own: p.own, at: p.at, ..UNFILLED }, start_of(&test), None, true)?;
+        let l = lower_places(p.env, View { own: p.own, packages: p.packages, at: p.at, ..UNFILLED }, start_of(&test), None, true)?;
         Ok(order::waits(p, &l))
     })
 }
 
 /// A native program without the pass that makes loops of recursion under a constructor: what it calls is where it is written.
-const UNFILLED: View = View { exports: false, threads: Threads::Process, holes: false, outside: Outside::Vow, own: None, at: None };
+const UNFILLED: View =
+    View { exports: false, threads: Threads::Process, holes: false, outside: Outside::Vow, own: None, packages: None, at: None };
 
 fn start_of<'a>(test: &'a Option<&'a str>) -> Start<'a> {
     match test {
@@ -512,6 +558,8 @@ struct View<'a> {
     outside: Outside<'a>,
     /// Whether a file is the user's, for messages. `None`: it is not known.
     own: Option<&'a HashSet<u32>>,
+    /// See [`Given`].
+    packages: Option<&'a Packages>,
     /// How the program names a place in its text.
     at: Option<&'a dyn Places>,
 }
@@ -593,7 +641,7 @@ pub fn check_interface<'a>(p: impl Into<Given<'a>>) -> Vec<Diag> {
         }
         l.check_externs();
         l.diags.extend(packages.map_or(Vec::new(), |p| compile::others(env, p)));
-        l.diags.extend(compile::Replaced::of(env).1);
+        l.diags.extend(compile::Replaced::of(env, packages).1);
         for f in l.export_decls() {
             if let Err(d) = l.export_sig(&f) {
                 l.push_diag(d);
@@ -642,7 +690,7 @@ fn lower_places(env: &Env, view: View<'_>, start: Start, library: Option<&[u32]>
         Start::Test(t) => t.names.to_vec(),
         Start::Page | Start::Exports | Start::Library => view.outside.drops().iter().map(|n| &**n).collect(),
     };
-    let (replaced, wrong) = Replaced::of(env);
+    let (replaced, wrong) = Replaced::of(env, view.packages);
     if !wrong.is_empty() {
         return Err(wrong);
     }

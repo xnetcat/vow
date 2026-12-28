@@ -736,7 +736,7 @@ pub fn verdict(code: Option<i32>, signal: Option<i32>, stderr: &str) -> Option<S
         (Some(c), _) if c == i32::from(FAIL) => "returned false".into(),
         // The program says where a sum did not fit; if it says nothing, there was no memory.
         (Some(134), _) => match stderr.lines().next_back() {
-            Some(line) if line.ends_with(" does not fit into an `i64`") => format!("{line} (status 134)"),
+            Some(line) if line.contains(" does not fit into a") && line.ends_with("`") => format!("{line} (status 134)"),
             _ => "out of memory (status 134)".into(),
         },
         (Some(c), _) => format!("stopped with status {c} before the test returned"),

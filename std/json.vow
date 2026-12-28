@@ -1078,6 +1078,27 @@ fn json.read_int(ref v: json.Value) -> json.As(i64) {
   }
 }
 
+// A number of a type that has larger ones than `i64`, which `parse` reads: `json.read_digits(u64, v, u64.parse)`. It is a text of digits, and
+// a whole number without quotes counts, too. A larger one has lost digits by then: it is a `num`.
+fn json.read_digits(
+  ghost T: Type, ref v: json.Value, parse: (ref s: Str) -> option.Option(T)
+) -> json.As(T) {
+  let r = match v {
+    text(s) => parse(s),
+    int(n) => {
+      let s = Str.from_i64(n);
+      let r = parse(s);
+      Str.drop(s);
+      r
+    },
+    _ => option.Option.none(T),
+  };
+  match r {
+    some(x) => json.As.ok(x),
+    none => json.expected("a text with a whole number that fits into its type"),
+  }
+}
+
 fn json.read_num(ref v: json.Value) -> json.As(f64) {
   match v {
     num(x) => json.As.ok(x),
@@ -1271,6 +1292,13 @@ proc json.schema_num() -> json.Value { json.schema_kind("number") }
 proc json.schema_bool() -> json.Value { json.schema_kind("boolean") }
 
 proc json.schema_str() -> json.Value { json.schema_kind("string") }
+
+// What `json.read_digits` reads, as a text; `below` if there are numbers below 0.
+proc json.schema_digits(below: Bool) -> json.Value {
+  json.put(
+    json.schema_str(), "pattern", json.Value.text(if below { "^-?[0-9]+$" } else { "^[0-9]+$" })
+  )
+}
 
 proc json.schema_unit() -> json.Value { json.schema_kind("null") }
 

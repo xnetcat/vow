@@ -77,10 +77,14 @@ impl Checker<'_> {
             // It has the operator of its instance.
             Some(Ok(first)) if !is_number(&first.1) => {
                 let goal = self.expected.take();
-                self.operator_of(ctx, &t, (goal, vec![first]), mode, pos)?
+                self.operator_of(ctx, &t, (goal, vec![first]), (mode, pos), false)?
             }
             // What the other operand has to be is not known then, unless there are only numbers.
             Some(Err(())) if self.ev.g.get(ADD).is_some() => return Err(()),
+            None if self.may_be_operator(ctx, &t) => {
+                let goal = self.expected.take();
+                self.infer_operator(ctx, &t, goal, (mode, pos), false)?
+            }
             first => {
                 self.checked = first.map(|r| r.map(|(e, _)| e));
                 self.infer_call(ctx, &t, Vec::new(), mode, pos)?

@@ -20,6 +20,7 @@ use crate::member::recorded;
 use crate::own::type_of;
 use crate::read::{Binder, Expr};
 use crate::statement::{arguments, at_variable, found, is_refinement, same_mult, Look, Means, Path, Written, MOST_LAYERS};
+use crate::wide::literal_of;
 use crate::{decl_terms, Core, FUEL};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -276,7 +277,7 @@ where
             }
             Expr::Among(value, bytes) => {
                 let x = self.value(m, ctx, value)?;
-                let is = |b: &u8| apps(global(I64_EQ), &[x.clone(), mk(Term::Int { value: i64::from(*b), span: Span::NONE })]);
+                let mut is = |b: &u8| equality(m, ctx, x.clone(), mk(Term::Int { value: i64::from(*b), span: Span::NONE }));
                 let Some((last, before)) = bytes.split_last() else { return Some(boolean(false)) };
                 before.iter().rfold(is(last), |rest, b| choice(is(b), None, boolean(true), rest))
             }
@@ -482,6 +483,7 @@ pub(crate) fn unrefined(m: &Machine, ctx: &mut Ctx, mut t: TermRef, field: Optio
 /// out; one that has to be put into a refinement is a hole.
 fn fitted(m: &Machine, ctx: &mut Ctx, t: TermRef, want: &TermRef) -> TermRef {
     let Term::Global { name, .. } = &*spine(want).0 else { return t };
+    let t = literal_of(t, name);
     let mut of = t.clone();
     for _ in 0..MOST_LAYERS {
         let Ok(ty) = type_of(m, ctx, &of).and_then(|ty| m.whnf(ctx, &ty)) else { return t };
@@ -498,6 +500,23 @@ fn fitted(m: &Machine, ctx: &mut Ctx, t: TermRef, want: &TermRef) -> TermRef {
     }
 }
 
+/// The two sides of a comparison, one of which may be a literal: then it has the type of the other one (5.13).
+fn of_one_type(m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> (TermRef, TermRef) {
+    let mut like = |t: TermRef, other: &TermRef| {
+        if !matches!(*t, Term::Int { .. }) {
+            return t;
+        }
+        let ty = type_of(m, ctx, other).and_then(|ty| m.whnf(ctx, &ty));
+        match ty.as_ref().map(|ty| spine(ty).0).as_deref() {
+            Ok(Term::Global { name, .. }) => literal_of(t, name),
+            _ => t,
+        }
+    };
+    let a = like(a, &b);
+    let b = like(b, &a);
+    (a, b)
+}
+
 /// What the operator of `i64` with the name `name` is for `a` and `b`, by the type of `a` (5.14).
 fn operation(m: &Machine, ctx: &mut Ctx, name: &str, a: TermRef, b: TermRef) -> TermRef {
     let (member, turned) = match name {
@@ -508,6 +527,8 @@ fn operation(m: &Machine, ctx: &mut Ctx, name: &str, a: TermRef, b: TermRef) -> 
         I64_LT => ("std.Ord.le", true),
         _ => return apps(global(name), &[a, b]),
     };
+    // In `1 + x` the first operand is an `i64`.
+    let (a, b) = if member == "std.Ord.le" || !matches!(*a, Term::Int { .. }) { of_one_type(m, ctx, a, b) } else { (a, b) };
     let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
     let f = match &*spine(&ty).0 {
         Term::Global { name: of, .. } if &**of == I64 => return apps(global(name), &[a, b]),
@@ -544,6 +565,7 @@ fn by_values(m: &Machine, ctx: &mut Ctx, f: &str, args: &[TermRef]) -> TermRef {
 
 /// `a == b`, by the type of `a` (3.7).
 fn equality(m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
+    let (a, b) = of_one_type(m, ctx, a, b);
     let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
     let Term::Global { name: of, .. } = &*spine(&ty).0 else { return hole() };
     let f = match &**of {

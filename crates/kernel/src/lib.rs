@@ -56,6 +56,7 @@ mod term_util;
 mod update;
 mod uses;
 mod value;
+mod wide;
 
 use std::cell::RefCell;
 use std::collections::HashSet;

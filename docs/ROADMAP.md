@@ -30,7 +30,6 @@ links. The order within a part is not a schedule. Times compared with other lang
   one of a call in the program, and the two are not taken as equal (`E2002`). `auto` proves the same equation.
 - **Only `std/sorted.vow` asks for an instance.** `derive` writes an equality or an order for a type, and containers and the other sorts take them as
   arguments, not by `where T: ..` (LANGUAGE.md 5.14).
-- **`u64` and `i128` have no instances,** so `a < b` and `a + b` are `u64.lt(a, b)` and `u64.try_add(a, b)`, and a function with `where T: std.Ord` does not take them.
 
 ## The language
 

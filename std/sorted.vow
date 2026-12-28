@@ -28,6 +28,7 @@ import "std/i32.vow";
 import "std/u8.vow";
 import "std/u16.vow";
 import "std/u32.vow";
+import "std/i128.vow";
 import "std/u64.vow";
 import "std/usize.vow";
 
@@ -1274,6 +1275,14 @@ fn sorted.numbered(
   }
 }
 
+// Numbers without a sign in order: they are those with a sign in order when the highest bit is the other way round.
+fn sorted.flip(x: u64) -> i64 { i64.xor(x.bits, -9223372036854775808) }
+fn sorted.flip_alone(ghost a: u64, ghost b: u64, ghost is: sorted.flip(a) == sorted.flip(b)) -> Eq(
+  u64, a, b
+) {
+  auto
+}
+
 // A type whose vectors `sorted.vec` can bring in order. `instance sorted.Order(D) {}` is enough for one that has a `std.Ord`: then two values
 // are compared at a time. An instance with an `arrange` of its own can be faster. It need not be right: the order is looked at
 // afterwards, and what is not in order is sorted by comparing.
@@ -1307,6 +1316,15 @@ instance sorted.Order(u32) {
 instance sorted.Order(usize) {
   fn arrange(v) { sorted.numbered(usize, v, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto) }
 }
+// Digits place `u64` as numbers with a sign whose highest bit is the other way round. An `i128` is compared.
+instance sorted.Order(u64) {
+  fn arrange(v) {
+    sorted.numbered(
+      u64, v, sorted.flip, fn(ghost a, ghost b, ghost is) => sorted.flip_alone(a, b, is)
+    )
+  }
+}
+instance sorted.Order(i128) {}
 instance sorted.Order(Bool) {}
 instance sorted.Order(Str) {}
 
@@ -1343,13 +1361,6 @@ fn sorted.vec(ghost T: Own, v: vec.Vec(T)) -> vec.Vec(T) where T: sorted.Order {
 
 // ----- `u64` -----
 
-// Numbers without a sign in order: they are those with a sign in order when the highest bit is the other way round.
-fn sorted.flip(x: u64) -> i64 { i64.xor(x.bits, -9223372036854775808) }
-fn sorted.flip_alone(ghost a: u64, ghost b: u64, ghost is: sorted.flip(a) == sorted.flip(b)) -> Eq(
-  u64, a, b
-) {
-  auto
-}
 fn sorted.u64_sort(v: vec.Vec(u64)) -> sort.Sorted(u64, fn(x, y) => u64.le(x, y), v) {
   sorted.by(
     v, fn(x, y) => u64.le(x, y),

@@ -134,6 +134,14 @@ fn cli.int(ref s: Str) -> cli.As(i64) {
   }
 }
 
+// A number of a type of its own, which `parse` reads.
+fn cli.whole(ghost T: Type, ref s: Str, parse: (ref s: Str) -> option.Option(T)) -> cli.As(T) {
+  match parse(s) {
+    some(n) => cli.As.ok(n),
+    none => cli.As.error("is not a whole number that fits"),
+  }
+}
+
 fn cli.float(ref s: Str) -> cli.As(f64) {
   match float.parse(s) {
     some(x) => cli.As.ok(x),
@@ -981,6 +989,8 @@ type cli.Way : Own { way(read: Str, drop: Str, values: Str), bad(why: Str) }
 proc cli.way(ref d: derive.Data, ref t: derive.Term) -> cli.Way {
   match t.name {
     "i64" => cli.Way.way("cli.int", "", "\"\""),
+    "u64" => cli.Way.way("fn(ref s: Str) => cli.whole(u64, s, u64.parse)", "", "\"\""),
+    "i128" => cli.Way.way("fn(ref s: Str) => cli.whole(i128, s, i128.parse)", "", "\"\""),
     "f64" => cli.Way.way("cli.float", "", "\"\""),
     "Str" => cli.Way.way("cli.str", "Str.drop", "\"\""),
     _ => if !derive.can(d, t.name, "cli_value") || 0 < vec.len(t.args) {
@@ -1451,7 +1461,14 @@ proc cli.refined(ref d: derive.Data) -> cli.Half {
         bad(why) => cli.Half.fault(d.at, why),
         way(read, drop, values) => {
           let why = cli.literal(Str.concat("does not fit: ", d.ctors[0].fact));
-          let r = $"proc {d.name}.cli_value(ref s: Str) -> cli.As({d.name}) {{\n  let it = {read}(s)?;\n  match {d.name}.check(it) {{ some(x) => cli.As.ok({d.name}, x), none => cli.As.error({d.name}, {why}) }}\n}}\n";
+          // A function without a name takes no text that is only looked at, so this one is called without it.
+          let call = match d.ctors[0].fields[0].ty.name {
+            "u64" => "cli.whole(u64, s, u64.parse)",
+            "i128" => "cli.whole(i128, s, i128.parse)",
+            _ => $"{read}(s)",
+          };
+          let r = $"proc {d.name}.cli_value(ref s: Str) -> cli.As({d.name}) {{\n  let it = {call}?;\n  match {d.name}.check(it) {{ some(x) => cli.As.ok({d.name}, x), none => cli.As.error({d.name}, {why}) }}\n}}\n";
+          Str.drop(call);
           Str.drop(why);
           Str.drop(read);
           Str.drop(drop);
