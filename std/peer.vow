@@ -9,6 +9,7 @@
 // The first error stays in `w.code`. After it nothing is sent or received any more, so a program may ask for it once, when
 // it has said everything.
 
+import "std/crypto/word.vow";
 import "std/net.vow";
 import "std/text.vow";
 import "std/time.vow";
@@ -109,6 +110,37 @@ fn peer.skip(w: peer.Peer, n: i64) -> peer.Peer {
   }
 }
 
+// What one read did. `code`: 0, or why there is nothing more.
+type peer.Received : Own { received(link: peer.Link, in: Str, code: i64) }
+
+// Reads once and appends what came to `in`. That may be nothing: with TLS a piece of a record.
+proc peer.receive(link: peer.Link, in: Str) -> peer.Received {
+  match link {
+    plain(h) => match io.read_text_once(h, in, 65536) {
+      ok(in, count) => peer.Received.received(
+        peer.Link.plain(h), in, if count == 0 { io.reset() } else { 0 }
+      ),
+      error(in, code) => peer.Received.received(
+        peer.Link.plain(h), in, if code == io.interrupted() { 0 } else { code }
+      ),
+    },
+    secure(c) => {
+      let mk(r, t) = c;
+      match tls.pull(r, t) {
+        some(r, t) => {
+          let mk(r, s) = io.take(r, "", 16384);
+          peer.Received.received(peer.Link.secure(tls.Conn.mk(r, t)), std.append(in, s), 0)
+        },
+        end(r, t) => peer.Received.received(peer.Link.secure(tls.Conn.mk(r, t)), in, io.reset()),
+        error(r, t, code) => peer.Received.received(
+          peer.Link.secure(tls.Conn.mk(r, t)), in, if code == io.interrupted() { 0 } else { code }
+        ),
+      }
+    },
+    off => peer.Received.received(peer.Link.off, in, io.bad_handle()),
+  }
+}
+
 // Receives what is there, by one read that may wait. With TLS nothing may have come after it: a piece of a record. The end of the
 // connection is the error `io.reset()`.
 proc peer.more(w: peer.Peer) -> peer.Peer {
@@ -129,35 +161,8 @@ proc peer.more(w: peer.Peer) -> peer.Peer {
         off => Unit.unit,
       };
     }
-    match link {
-      plain(h) => match io.read_text_once(h, in, 65536) {
-        ok(in, count) => peer.Peer.peer(
-          peer.Link.plain(h), in, at, most, if count == 0 { io.reset() } else { 0 }, wait, until
-        ),
-        error(in, code) => peer.Peer.peer(
-          peer.Link.plain(h), in, at, most, if code == io.interrupted() { 0 } else { code }, wait,
-          until
-        ),
-      },
-      secure(c) => {
-        let mk(r, t) = c;
-        match tls.pull(r, t) {
-          some(r, t) => {
-            let mk(r, s) = io.take(r, "", 16384);
-            let link = peer.Link.secure(tls.Conn.mk(r, t));
-            peer.Peer.peer(link, std.append(in, s), at, most, 0, wait, until)
-          },
-          end(r, t) => peer.Peer.peer(
-            peer.Link.secure(tls.Conn.mk(r, t)), in, at, most, io.reset(), wait, until
-          ),
-          error(r, t, code) => peer.Peer.peer(
-            peer.Link.secure(tls.Conn.mk(r, t)), in, at, most,
-            if code == io.interrupted() { 0 } else { code }, wait, until
-          ),
-        }
-      },
-      off => peer.Peer.peer(peer.Link.off, in, at, most, io.bad_handle(), wait, until),
-    }
+    let received(link, in, code) = peer.receive(link, in);
+    peer.Peer.peer(link, in, at, most, code, wait, until)
   }
 }
 
@@ -172,25 +177,190 @@ proc peer.need(w: peer.Peer, n: i64) -> peer.Peer {
   }
 }
 
+// ----- Sending -----
+
+// Whether operations on the connection that would wait are the error `io.timed_out()` instead.
+proc peer.set_at_once(ref link: peer.Link, yes: Bool) -> io.Done {
+  match link {
+    plain(h) => net.set_at_once(h, yes),
+    secure(c) => net.set_at_once(c.r.h, yes),
+    off => io.Done.error(io.bad_handle()),
+  }
+}
+
+// Writes a part of `x` from `at` on as it is.
+proc peer.write_part(ref link: peer.Link, ref x: Str, at: i64) -> io.Value {
+  let n = Str.len(x) - at;
+  match if 0 <= at && 0 <= n {
+    match link {
+      plain(h) => io.write_text_part(h, x, at, n),
+      secure(c) => io.write_text_part(c.r.h, x, at, n),
+      off => io.Count.error(io.bad_handle()),
+    }
+  } else {
+    io.Count.error(io.invalid())
+  } {
+    ok(count) => io.Value.ok(count),
+    error(code) => io.Value.error(code),
+  }
+}
+
+// What can be done with a connection now.
+type peer.Ready { ready(read: Bool, code: i64) }
+
+// Waits until there is something to read or room to write, for as long as `peer.left` says; only for room when `deaf`.
+proc peer.ready(ref link: peer.Link, deaf: Bool, wait: i64, until: i64) -> peer.Ready {
+  let number = match link {
+    plain(h) => net.number(h),
+    secure(c) => net.number(c.r.h),
+    off => -1,
+  };
+  let ever = wait == 0 && until == 0;
+  let ns = if ever { 3600000000000 } else { std.max(0, peer.left(wait, until)) };
+  let b = word.store(Bytes.new(24, 0), 0, i64.div(ns, 1000000000));
+  let b = word.store(b, 8, i64.rem(ns, 1000000000));
+  // 1: something to read. 4: room to write.
+  let asked = i64.shl(if deaf { 4 } else { 5 }, 32);
+  let b = word.store(b, 16, i64.or(i64.and(number, 4294967295), asked));
+  match net.watch_once(b, 8) {
+    ok(b) => {
+      let said = i64.shr_u(word.load(b, 16), 48);
+      Bytes.drop(b);
+      // Anything but room to write is told by reading: also that the connection is over.
+      let read = !deaf && i64.and(said, 65531) != 0;
+      peer.Ready.ready(read, if said == 0 && !ever { io.timed_out() } else { 0 })
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      peer.Ready.ready(false, if code == io.interrupted() { 0 } else { code })
+    },
+  }
+}
+
+// Writes all of `x` as it is, on a connection that does not wait. When there is no room, the other side may be writing, too, and
+// go on only when somebody reads: so what came is appended to `in`, at most `most` bytes.
+proc peer.push(
+  link: peer.Link, in: Str, ref x: Str, most: i64, wait: i64, until: i64
+) -> peer.Received {
+  loop (link: peer.Link = link, in: Str = in, at: i64 = 0, deaf: Bool = false) -> peer.Received {
+    if Str.len(x) <= at {
+      break(peer.Received.received(link, in, 0))
+    } else {
+      match peer.write_part(link, x, at) {
+        ok(count) => if 0 < count {
+          continue(link, in, at + count, deaf)
+        } else {
+          break(peer.Received.received(link, in, io.failed()))
+        },
+        error(code) => if code != io.timed_out() {
+          break(peer.Received.received(link, in, code))
+        } else {
+          let ready(read, code) = peer.ready(link, deaf, wait, until);
+          if code != 0 {
+            break(peer.Received.received(link, in, code))
+          } else if !read {
+            continue(link, in, at, deaf)
+          } else {
+            let received(link, in, code) = peer.receive(link, in);
+            if most < Str.len(in) {
+              break(peer.Received.received(link, in, io.too_long()))
+            } else if code == 0 || code == io.timed_out() {
+              continue(link, in, at, deaf)
+            } else if code == io.reset() {
+              // Nothing more comes, and the other side may read all the same. If it does not, writing says so.
+              continue(link, in, at, true)
+            } else {
+              break(peer.Received.received(link, in, code))
+            }
+          }
+        },
+      }
+    }
+  }
+}
+
+type peer.Sealed : Own { sealed(link: peer.Link, x: Str, code: i64) }
+
+// The `len` bytes of `s` from `from` on as TLS sends them.
+proc peer.sealed(link: peer.Link, ref s: Str, from: i64, len: i64) -> peer.Sealed
+  where 0 <= from, 0 <= len && len <= 65536, len <= Str.len(s) - from {
+  match link {
+    secure(c) => {
+      let mk(r, t) = c;
+      if tls.is_over(t.out) {
+        let code = tls.why_over(t.out);
+        peer.Sealed.sealed(
+          peer.Link.secure(tls.Conn.mk(r, t)), "", if code == 0 { io.broken_pipe() } else { code }
+        )
+      } else {
+        let mk(t, x) = tls.encode(t, s, from, len);
+        peer.Sealed.sealed(peer.Link.secure(tls.Conn.mk(r, t)), x, 0)
+      }
+    },
+    other => peer.Sealed.sealed(other, "", io.invalid()),
+  }
+}
+
+// After an error a record may have been sent in part, and nothing can follow it.
+proc peer.silent(link: peer.Link, code: i64) -> peer.Link {
+  match link {
+    secure(c) => {
+      let mk(r, t) = c;
+      peer.Link.secure(tls.Conn.mk(r, if tls.is_over(t.out) { t } else { tls.no_more(t, code) }))
+    },
+    other => other,
+  }
+}
+
+// Sends all of `s`. What the other side says meanwhile is received, so two that send much to each other do not wait for ever.
 proc peer.send(w: peer.Peer, ref s: Str) -> peer.Peer {
   let peer(link, in, at, most, code, wait, until) = w;
   if code != 0 {
     peer.Peer.peer(link, in, at, most, code, wait, until)
   } else {
-    match link {
-      plain(h) => {
-        let code = match io.write_all(h, s) {
-          ok => 0,
-          error(code) => code,
-        };
-        peer.Peer.peer(peer.Link.plain(h), in, at, most, code, wait, until)
-      },
-      secure(c) => match tls.write(c, s) {
-        ok(c) => peer.Peer.peer(peer.Link.secure(c), in, at, most, 0, wait, until),
-        error(c, code) => peer.Peer.peer(peer.Link.secure(c), in, at, most, code, wait, until),
-      },
-      off => peer.Peer.peer(peer.Link.off, in, at, most, io.bad_handle(), wait, until),
-    }
+    let code = match peer.set_at_once(link, true) {
+      ok => 0,
+      error(code) => code,
+    };
+    let received(link, in, code) = if code != 0 {
+      peer.Received.received(link, in, code)
+    } else {
+      let secure = match ref link {
+        secure(c) => true,
+        plain(h) => false,
+        off => false,
+      };
+      let n = Str.len(s);
+      if !secure {
+        peer.push(link, in, s, most, wait, until)
+      } else {
+        loop (link: peer.Link = link, in: Str = in, i: i64 = 0) -> peer.Received
+          where 0 <= i, i <= n {
+          if i == n {
+            break(peer.Received.received(link, in, 0))
+          } else {
+            let len = if n - i < 65536 { n - i } else { 65536 };
+            let sealed(link, x, code) = peer.sealed(link, s, i, len);
+            let received(link, in, code) = if code == 0 {
+              peer.push(link, in, x, most, wait, until)
+            } else {
+              peer.Received.received(link, in, code)
+            };
+            Str.drop(x);
+            if code == 0 {
+              continue(link, in, i + len)
+            } else {
+              break(peer.Received.received(peer.silent(link, code), in, code))
+            }
+          }
+        }
+      }
+    };
+    let again = match peer.set_at_once(link, false) {
+      ok => 0,
+      error(code) => code,
+    };
+    peer.Peer.peer(link, in, at, most, if code == 0 { again } else { code }, wait, until)
   }
 }
 

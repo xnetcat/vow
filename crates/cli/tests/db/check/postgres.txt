@@ -334,3 +334,26 @@ Q	select id from g where all(select ok from g)
 Q	select all id from g
 Q	select id + any(?) from g	[i{1}
 Q	select id from g where id = any(?1) and n = all(?1)	[i{1}
+P	create table w(id integer primary key, big bigint not null, small smallint, m numeric not null, r real not null, t text not null, d date not null, j jsonb not null, b boolean not null)
+Q	select id from w where big = ? + 1 and id * ? > 0	i1	i1
+Q	select coalesce(small, ?), coalesce(m, ?), coalesce(r, ?), nullif(id, ?), abs(?), -? from w	i1	i1	i1	i1	i1	i1
+Q	select id from w where ? between id and big and ? in (id, small, 3) and ? is not null	i1	i1	i1
+Q	select id from w where ? between ? and ?	i1	i1	i1
+Q	select sum(id * ?), sum(cast(id * ? as integer)) from w	i1	i1
+Q	select cast(sum(id * ?) as bigint) as n from w	i1	=n integer
+Q	select sum(id * ?) as n from w	i1	=n integer
+Q	select substr(t, ?), substr(t, id, big), substr(t, ? + 1, ?), round(m, ?), round(m, big), t || ? from w	i1	i1	i1	i1	i1
+Q	select substr(t, m) from w
+Q	select substr(?, 1) from w	i1
+Q	select round(r, ?) from w	i1
+Q	select round(m, r) from w
+Q	select id from w where t = ?	i1
+Q	select d + ? from w	i1
+Q	select j ->> ? from w	i1
+Q	select id from w where b = ? or ?	i1	i1
+Q	update w set big = ?, small = ?, m = ?, r = ?	i1	i1	i1	i1
+Q	update w set d = ?	i1
+Q	update w set big = ?	I1
+Q	select id from w where big = ? + 1.5 and ? * r < 2 limit ? offset ?	i1	i1	i1	i1
+Q	select id from w limit ?	I1
+Q	select ? + interval '1 day', ? * interval '1 day' from w	i1	i1

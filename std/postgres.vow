@@ -18,7 +18,8 @@
 // text, so a text parameter fits a `uuid`, a `date` or a `jsonb`.
 //
 // A password is sent only as SCRAM-SHA-256, or as it is when the connection has TLS. The certificate of the server is always
-// checked. A server that wants the old MD5 answer is refused.
+// checked. A server that wants the old MD5 answer is refused. As in `libpq`, SCRAM goes on with the prepared form of the password
+// (SASLprep, RFC 4013): `ﬁ` is `fi`, a no-break space is a space.
 
 import "std/crypto/ct.vow";
 import "std/crypto/hmac.vow";
@@ -29,6 +30,7 @@ import "std/sql.vow";
 import "std/time.vow";
 import "std/url.vow";
 import "std/peer.vow";
+import "std/postgres/password.vow";
 
 // ----- Where to -----
 
@@ -227,10 +229,13 @@ proc postgres.parse(ref address: Str) -> postgres.Settings {
 // What somebody said with `notify`, or `pg_notify`. `from`: the number of the server's process for that connection.
 type postgres.Notice : Own { notice(channel: Str, value: Str, from: i64) } derive (free, clone)
 
-// `tx`: 'I' outside of transactions, 'T' in one, 'E' in one that failed, and 'G' while the server waits for lines. `known`: the number of the prepared statement for
-// a text. `next`: the next such number.
+// The prepared statements. `known`: the number of the one for a text. `next`: the next such number. `gone`: messages that close
+// some on the server, to be sent with the next question.
+type postgres.Kept : Own { kept(known: map.Map(i64), next: i64, gone: Str) }
+
+// `tx`: 'I' outside of transactions, 'T' in one, 'E' in one that failed, and 'G' while the server waits for lines.
 type postgres.State : Own {
-  state(w: peer.Peer, tx: i64, known: map.Map(i64), next: i64, notes: deque.Deque(postgres.Notice)),
+  state(w: peer.Peer, tx: i64, kept: postgres.Kept, notes: deque.Deque(postgres.Notice)),
 }
 
 // A connection. Threads that share it take turns.
@@ -239,17 +244,17 @@ type postgres.Conn : Own { conn(s: shared.Cell(postgres.State)) }
 type postgres.Opened : Own { ok(c: postgres.Conn), error(e: sql.Error) }
 
 proc postgres.on_wire(s: postgres.State, f: proc(w: peer.Peer) -> peer.Peer) -> postgres.State {
-  let state(w, tx, known, next, notes) = s;
-  postgres.State.state(f(w), tx, known, next, notes)
+  let state(w, tx, kept, notes) = s;
+  postgres.State.state(f(w), tx, kept, notes)
 }
 
 fn postgres.fine(ref s: postgres.State) -> Bool { peer.fine(s.w) }
 
 proc postgres.send(s: postgres.State, m: Str) -> postgres.State {
-  let state(w, tx, known, next, notes) = s;
+  let state(w, tx, kept, notes) = s;
   let w = peer.send(w, m);
   Str.drop(m);
-  postgres.State.state(w, tx, known, next, notes)
+  postgres.State.state(w, tx, kept, notes)
 }
 
 fn postgres.lost(code: i64) -> sql.Error {
@@ -356,17 +361,21 @@ proc postgres.fault_at(ref w: peer.Peer, i: i64, end: i64) -> postgres.Fault {
 
 // ----- Answers -----
 
+// `parsed`: a statement was prepared. `bound`: it was given its parameters, so it may have begun to run. `undone`: a transaction
+// ended without its changes. `gives`: the server sent the lines of a copy.
+type postgres.Marks { marks(parsed: Bool, bound: Bool, undone: Bool, gives: Bool) }
+
 // What the server said until it was ready again. `kinds`: the types of the columns. `out`: lines of a `copy to stdout`.
-// `parsed`: a statement was prepared. `undone`: a transaction ended without its changes.
 type postgres.Got : Own {
   got(
     s: postgres.State, names: vec.Vec(Str), kinds: vec.Vec(i64), cells: vec.Vec(sql.Value),
-    count: i64, changed: i64, out: Str, faults: vec.Vec(postgres.Fault), parsed: Bool, undone: Bool
+    count: i64, changed: i64, out: Str, faults: vec.Vec(postgres.Fault), marks: postgres.Marks
   ),
 }
 
 fn postgres.nothing(s: postgres.State) -> postgres.Got {
-  postgres.Got.got(s, vec.new(), vec.new(), vec.new(), 0, 0, "", vec.new(), false, false)
+  let marks = postgres.Marks.marks(false, false, false, false);
+  postgres.Got.got(s, vec.new(), vec.new(), vec.new(), 0, 0, "", vec.new(), marks)
 }
 
 fn postgres.real_of(ref s: Str) -> sql.Value {
@@ -493,7 +502,7 @@ proc postgres.changed(ref w: peer.Peer, end: i64) -> i64 {
 type postgres.Next : Own { next(s: postgres.State, size: i64) }
 
 proc postgres.next(s: postgres.State) -> postgres.Next {
-  let state(w, tx, known, next, notes) = s;
+  let state(w, tx, kept, notes) = s;
   let w = peer.need(w, 5);
   let size = postgres.get4(w, 1);
   let good = 4 <= size && size <= 1073741820;
@@ -505,22 +514,22 @@ proc postgres.next(s: postgres.State) -> postgres.Next {
     peer.with_code(w, io.malformed())
   };
   let size = if peer.fine(w) { size + 1 } else { 0 };
-  postgres.Next.next(postgres.State.state(w, tx, known, next, notes), size)
+  postgres.Next.next(postgres.State.state(w, tx, kept, notes), size)
 }
 
 fn postgres.skip(s: postgres.State, n: i64) -> postgres.State {
-  let state(w, tx, known, next, notes) = s;
-  postgres.State.state(peer.skip(w, n), tx, known, next, notes)
+  let state(w, tx, kept, notes) = s;
+  postgres.State.state(peer.skip(w, n), tx, kept, notes)
 }
 
 fn postgres.malformed(s: postgres.State) -> postgres.State {
-  let state(w, tx, known, next, notes) = s;
-  postgres.State.state(peer.with_code(w, io.malformed()), tx, known, next, notes)
+  let state(w, tx, kept, notes) = s;
+  postgres.State.state(peer.with_code(w, io.malformed()), tx, kept, notes)
 }
 
 fn postgres.with_tx(s: postgres.State, tx: i64) -> postgres.State {
-  let state(w, _, known, next, notes) = s;
-  postgres.State.state(w, tx, known, next, notes)
+  let state(w, _, kept, notes) = s;
+  postgres.State.state(w, tx, kept, notes)
 }
 
 fn postgres.notice_at(ref w: peer.Peer, end: i64) -> postgres.Notice {
@@ -533,12 +542,12 @@ fn postgres.notice_at(ref w: peer.Peer, end: i64) -> postgres.Notice {
 fn postgres.most_notices() -> i64 { 65536 }
 
 fn postgres.add_notice(s: postgres.State, x: postgres.Notice) -> postgres.State {
-  let state(w, tx, known, next, notes) = s;
+  let state(w, tx, kept, notes) = s;
   if deque.len(notes) < postgres.most_notices() {
-    postgres.State.state(w, tx, known, next, deque.push_back(notes, x))
+    postgres.State.state(w, tx, kept, deque.push_back(notes, x))
   } else {
     let _ = postgres.Notice.free(x);
-    postgres.State.state(peer.with_code(w, io.too_long()), tx, known, next, notes)
+    postgres.State.state(peer.with_code(w, io.too_long()), tx, kept, notes)
   }
 }
 
@@ -564,30 +573,26 @@ type postgres.How { simple, lines, parts }
 // Reads messages until the server is ready, or until it waits for the lines of a `copy from stdin` when `lines`.
 proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
   loop (g: postgres.Got = g) -> postgres.Got {
-    let got(s, names, kinds, cells, count, changed, out, faults, parsed, undone) = g;
+    let got(s, names, kinds, cells, count, changed, out, faults, marks) = g;
     let next(s, size) = postgres.next(s);
     let k = peer.byte(s.w, 0);
     if size == 0 {
-      break(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone))
+      break(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
     } else if k == 'D' {
       let cells(cells, good) = postgres.row(s.w, size, kinds, cells);
       let s = postgres.skip(if good { s } else { postgres.malformed(s) }, size);
-      continue(
-        postgres.Got.got(s, names, kinds, cells, count + 1, changed, out, faults, parsed, undone)
-      )
+      continue(postgres.Got.got(s, names, kinds, cells, count + 1, changed, out, faults, marks))
     } else if k == 'Z' {
       let tx = peer.byte(s.w, 5);
       let s = postgres.with_tx(postgres.skip(s, size), tx);
-      break(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone))
+      break(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
     } else if k == 'T' {
       vec.free_all(names, Str.drop);
       vec.drop(kinds);
       sql.free_values(cells);
       let heads(names, kinds, good) = postgres.heads(s.w, size);
       let s = postgres.skip(if good { s } else { postgres.malformed(s) }, size);
-      continue(
-        postgres.Got.got(s, names, kinds, vec.new(), 0, changed, out, faults, parsed, undone)
-      )
+      continue(postgres.Got.got(s, names, kinds, vec.new(), 0, changed, out, faults, marks))
     } else if k == 'C' {
       let more = postgres.changed(s.w, size);
       let tag = peer.piece(s.w, 5, size - 1);
@@ -596,7 +601,8 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
       let s = postgres.skip(s, size);
       continue(
         postgres.Got.got(
-          s, names, kinds, cells, count, changed + more, out, faults, parsed, undone || back
+          s, names, kinds, cells, count, changed + more, out, faults,
+          marks with { undone = marks.undone || back }
         ),
       )
     } else if k == 'E' {
@@ -604,21 +610,19 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
       let s = postgres.skip(s, size);
       continue(
         postgres.Got.got(
-          s, names, kinds, cells, count, changed, out, postgres.add_fault(faults, x), parsed, undone
+          s, names, kinds, cells, count, changed, out, postgres.add_fault(faults, x), marks
         ),
       )
     } else if k == 'A' {
       let x = postgres.notice_at(s.w, size);
       let s = postgres.add_notice(postgres.skip(s, size), x);
-      continue(
-        postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone)
-      )
+      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
     } else if k == 'd' {
       let more = peer.piece(s.w, 5, size);
       let s = postgres.skip(s, size);
       continue(
         postgres.Got.got(
-          s, names, kinds, cells, count, changed, std.append(out, more), faults, parsed, undone
+          s, names, kinds, cells, count, changed, std.append(out, more), faults, marks
         ),
       )
     } else if k == 'G' {
@@ -633,7 +637,7 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
       };
       if lines {
         let s = postgres.with_tx(s, 'G');
-        break(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone))
+        break(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
       } else {
         // Without this the server would wait for ever.
         let m = postgres.message(
@@ -643,21 +647,24 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
         let s = postgres.send(s, if parts { postgres.message(m, 'S', "") } else { m });
         let e = sql.fault(sql.Kind.wrong, "`postgres.copy_in` sends the lines of a copy");
         let faults = postgres.add_fault(faults, postgres.Fault.fault("", e));
-        continue(
-          postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone)
-        )
+        continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
       }
-    } else if k == '1' {
+    } else if k == '1' || k == '2' || k == 'H' {
       let s = postgres.skip(s, size);
-      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, true, undone))
+      let marks = if k == '1' {
+        marks with { parsed = true }
+      } else if k == '2' {
+        marks with { bound = true }
+      } else {
+        marks with { gives = true }
+      };
+      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
     } else {
-      // `2`, `3`, `n`, `s`, `t`, `I`, `c`, `H`: nothing to do. `N` and `S`: news of the server. Another letter: somebody else.
-      let known = k == '2' || k == '3' || k == 'n' || k == 's' || k == 't' || k == 'I' || k == 'c'
-        || k == 'H' || k == 'N' || k == 'S';
+      // `3`, `n`, `s`, `t`, `I`, `c`: nothing to do. `N` and `S`: news of the server. Another letter: somebody else.
+      let known = k == '3' || k == 'n' || k == 's' || k == 't' || k == 'I' || k == 'c' || k == 'N'
+        || k == 'S';
       let s = postgres.skip(if known { s } else { postgres.malformed(s) }, size);
-      continue(
-        postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone)
-      )
+      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
     }
   }
 }
@@ -681,7 +688,7 @@ type postgres.Said : Own { said(s: postgres.State, a: sql.Answer) }
 
 // The answer for the program.
 proc postgres.finish(g: postgres.Got) -> postgres.Said {
-  let got(s, names, kinds, cells, count, changed, out, faults, _, _) = g;
+  let got(s, names, kinds, cells, count, changed, out, faults, _) = g;
   vec.drop(kinds);
   let faults = if out != "" && vec.len(faults) == 0 {
     vec.push(
@@ -891,7 +898,9 @@ proc postgres.answer_login(
   } else if kind == 11 {
     match x {
       sent(nonce) => {
-        let p = postgres.prove(o.password, nonce, body);
+        let password = postgres.prepared(o.password);
+        let p = postgres.prove(password, nonce, body);
+        ct.wipe_text(password);
         Str.drop(nonce);
         match p {
           ok(last, sign) => {
@@ -989,11 +998,13 @@ proc postgres.secured(w: peer.Peer, ref o: postgres.Options) -> peer.Peer {
 }
 
 proc postgres.free_state(s: postgres.State) {
-  let state(w, _, known, _, notes) = s;
+  let state(w, _, kept, notes) = s;
+  let kept(known, _, gone) = kept;
   let bye = postgres.message("", 'X', "");
   let w = if peer.fine(w) { peer.send(w, bye) } else { w };
   Str.drop(bye);
   peer.close(w);
+  Str.drop(gone);
   map.free(known, fn(n) => Unit.unit);
   deque.free(notes, postgres.Notice.free)
 }
@@ -1027,12 +1038,12 @@ proc postgres.connect(o: postgres.Options) -> postgres.Opened {
         let m = postgres.push_name(postgres.push_name(m, "DateStyle"), "ISO");
         let m = text.push_byte(m, 0);
         let head = postgres.push4("", Str.len(m) + 4);
-        let s = postgres.State.state(w, 'I', map.new(), 1, deque.new());
+        let s = postgres.State.state(w, 'I', postgres.Kept.kept(map.new(), 1, ""), deque.new());
         let s = postgres.send(s, std.append(head, m));
         match postgres.login(s, o) {
           ok(s) => {
-            let state(w, tx, known, next, notes) = s;
-            let s = postgres.State.state(peer.settled(w), tx, known, next, notes);
+            let state(w, tx, kept, notes) = s;
+            let s = postgres.State.state(peer.settled(w), tx, kept, notes);
             postgres.Opened.ok(postgres.Conn.conn(shared.new(s)))
           },
           error(s, e) => {
@@ -1101,6 +1112,15 @@ fn postgres.comment_end(ref q: Str, i: i64, deep: i64) -> i64
   }
 }
 
+// The end of a comment `--`. For Postgres a `\r` ends the line, too.
+fn postgres.line_end(ref q: Str, i: i64) -> i64 where 0 <= i decreases Str.len(q) - i {
+  if i < Str.len(q) {
+    if q[i] == '\n' || q[i] == '\r' { i } else { postgres.line_end(q, i + 1) }
+  } else {
+    i
+  }
+}
+
 fn postgres.name_byte(b: i64) -> Bool { sql.in_name(b) || 128 <= b }
 
 fn postgres.word_end(ref q: Str, i: i64) -> i64 where 0 <= i decreases Str.len(q) - i {
@@ -1165,7 +1185,7 @@ proc postgres.numbered(ref q: Str) -> Str {
         } else if (b == 'e' || b == 'E') && next == '\'' {
           postgres.quote_end(q, i + 2, '\'', true)
         } else if b == '-' && next == '-' {
-          postgres.quote_end(q, i, '\n', false)
+          postgres.line_end(q, i)
         } else if b == '/' && next == '*' {
           postgres.comment_end(q, i + 2, 1)
         } else if b == '$' && i < postgres.dollar_end(q, i) {
@@ -1213,9 +1233,12 @@ fn postgres.is_blob(ref v: sql.Value) -> Bool {
   }
 }
 
-// The messages that run a statement: `Parse` when it is new, `Bind`, `Describe`, `Execute` and `Sync`.
+// The name of the prepared statement `id`. The names of those that the program makes itself with `prepare` are others.
+fn postgres.name_of(id: i64) -> Str { $"vow_{id}" }
+
+// The messages that run a statement, after `out`: `Parse` when it is new, `Bind`, `Describe`, `Execute` and `Sync`.
 proc postgres.question(
-  ref words: Str, name: Str, fresh: Bool, ref args: vec.Vec(sql.Value)
+  out: Str, ref words: Str, name: Str, fresh: Bool, ref args: vec.Vec(sql.Value)
 ) -> Str {
   let n = vec.len(args);
   let out = if fresh {
@@ -1224,9 +1247,9 @@ proc postgres.question(
     let m = vec.fold(
       args, m, fn(m, ref v) => postgres.push4(m, if postgres.is_blob(v) { 17 } else { 0 })
     );
-    postgres.message("", 'P', m)
+    postgres.message(out, 'P', m)
   } else {
-    ""
+    out
   };
   let m = postgres.push2(postgres.push_name(postgres.push_name("", ""), name), n);
   Str.drop(name);
@@ -1256,17 +1279,74 @@ proc postgres.simple(s: postgres.State, ref q: Str, how: postgres.How) -> postgr
   postgres.collect(postgres.nothing(s), how)
 }
 
-proc postgres.forget(s: postgres.State) -> postgres.State {
-  let state(w, tx, known, next, notes) = s;
-  map.free(known, fn(n) => Unit.unit);
-  postgres.State.state(w, tx, map.new(), next, notes)
-}
-
-// Statements that are prepared for one connection.
+// So many statements are prepared at most for one connection.
 fn postgres.most_known() -> i64 { 250 }
 
-fn postgres.is_stale(ref v: vec.Vec(postgres.Fault)) -> Bool {
-  0 < vec.len(v) && (v[0].code == "0A000" || v[0].code == "26000")
+// `gone` and the message that closes the statement `id`. It is no error when the server has no such statement.
+fn postgres.closed(gone: Str, id: i64) -> Str {
+  let name = postgres.name_of(id);
+  let m = postgres.push_name("S", name);
+  let _ = Str.drop(name);
+  postgres.message(gone, 'C', m)
+}
+
+// Without the statement for `key`.
+proc postgres.forget(s: postgres.State, ref key: Str) -> postgres.State {
+  let state(w, tx, kept, notes) = s;
+  let kept(known, next, gone) = kept;
+  let kept = match map.remove(known, key) {
+    missing(known) => postgres.Kept.kept(known, next, gone),
+    removed(known, k, id) => {
+      Str.drop(k);
+      postgres.Kept.kept(known, next, postgres.closed(gone, id))
+    },
+  };
+  postgres.State.state(w, tx, kept, notes)
+}
+
+// Without any statement when there are too many.
+proc postgres.with_room(s: postgres.State) -> postgres.State {
+  let state(w, tx, kept, notes) = s;
+  let kept(known, next, gone) = kept;
+  let kept = if postgres.most_known() <= map.len(known) {
+    let gone = map.fold(known, gone, fn(gone, ref k, id) => postgres.closed(gone, id));
+    map.free(known, fn(n) => Unit.unit);
+    postgres.Kept.kept(map.new(), next, gone)
+  } else {
+    postgres.Kept.kept(known, next, gone)
+  };
+  postgres.State.state(w, tx, kept, notes)
+}
+
+type postgres.Asked : Own { asked(s: postgres.State, fresh: Bool) }
+
+// Sends the messages that run the statement for `key`. `fresh`: whether they prepare it.
+proc postgres.run(
+  s: postgres.State, ref words: Str, ref key: Str, ref args: vec.Vec(sql.Value)
+) -> postgres.Asked {
+  let state(w, tx, kept, notes) = s;
+  let kept(known, next, gone) = kept;
+  let id = map.get(known, key, 0);
+  let fresh = id == 0;
+  let m = postgres.question(
+    gone, words, postgres.name_of(if fresh { next } else { id }), fresh, args
+  );
+  let s = postgres.State.state(w, tx, postgres.Kept.kept(known, next, ""), notes);
+  postgres.Asked.asked(postgres.send(s, m), fresh)
+}
+
+// The statement that was just prepared is the one for `key`.
+proc postgres.remember(s: postgres.State, ref key: Str) -> postgres.State {
+  let state(w, tx, kept, notes) = s;
+  let kept(known, next, gone) = kept;
+  let kept = postgres.Kept.kept(map.set(known, key, next), next + 1, gone);
+  postgres.State.state(w, tx, kept, notes)
+}
+
+// Whether the server says that a prepared statement does not fit any more: a table has other columns now, or somebody has closed
+// the statement. That it says instead of `BindComplete`. A function or a procedure can raise the same codes, but after it.
+fn postgres.is_stale(marks: postgres.Marks, ref v: vec.Vec(postgres.Fault)) -> Bool {
+  !marks.bound && 0 < vec.len(v) && (v[0].code == "0A000" || v[0].code == "26000")
 }
 
 fn postgres.too_long() -> sql.Answer {
@@ -1303,47 +1383,21 @@ proc postgres.answer_query(
       fn(k, ref v) => Str.push(k, if postgres.is_blob(v) { 'b' } else { '-' })
     );
     let r = loop (s: postgres.State = s, again: Bool = true) -> postgres.Said {
-      let s = if postgres.most_known() <= map.len(s.known) && s.tx == 'I' {
-        let got(s, names, kinds, cells, _, _, out, faults, _, _) = postgres.simple(
-          s, "deallocate all", postgres.How.simple
-        );
-        vec.free_all(names, Str.drop);
-        vec.drop(kinds);
-        sql.free_values(cells);
-        Str.drop(out);
-        vec.free_all(faults, postgres.free_fault);
-        postgres.forget(s)
+      let idle = s.tx == 'I';
+      let asked(s, fresh) = postgres.run(postgres.with_room(s), words, key, args);
+      let got(s, names, kinds, cells, count, changed, out, faults, marks) = postgres.collect(
+        postgres.nothing(s), postgres.How.parts
+      );
+      let stale = !fresh && postgres.is_stale(marks, faults);
+      let s = if fresh && marks.parsed {
+        postgres.remember(s, key)
+      } else if stale {
+        postgres.forget(s, key)
       } else {
         s
       };
-      let id = map.get(s.known, key, 0);
-      let fresh = id == 0;
-      let id = if fresh { s.next } else { id };
-      let idle = s.tx == 'I';
-      let s = postgres.send(s, postgres.question(words, $"v{id}", fresh, args));
-      let g = postgres.collect(postgres.nothing(s), postgres.How.parts);
-      let stale = !fresh && postgres.is_stale(g.faults);
-      let keep = fresh && g.parsed;
-      let got(s, names, kinds, cells, count, changed, out, faults, parsed, undone) = g;
-      let state(w, tx, known, next, notes) = s;
-      let known = if keep {
-        map.set(known, key, id)
-      } else if stale {
-        match map.remove(known, key) {
-          missing(m) => m,
-          removed(m, k, _) => {
-            Str.drop(k);
-            m
-          },
-        }
-      } else {
-        known
-      };
-      let s = postgres.State.state(w, tx, known, next + 1, notes);
-      let g = postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone);
-      // A table has other columns than when the statement was prepared. Outside of a transaction nothing has happened yet.
+      // Nothing of the statement has run. In a transaction the error has ended that.
       if stale && idle && again {
-        let got(s, names, kinds, cells, _, _, out, faults, _, _) = g;
         vec.free_all(names, Str.drop);
         vec.drop(kinds);
         sql.free_values(cells);
@@ -1351,7 +1405,11 @@ proc postgres.answer_query(
         vec.free_all(faults, postgres.free_fault);
         continue(s, false)
       } else {
-        break(postgres.finish(g))
+        break(
+          postgres.finish(
+            postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks)
+          )
+        )
       }
     };
     Str.drop(words);
@@ -1393,7 +1451,7 @@ proc postgres.answer(s: postgres.State, a: sql.Ask) -> shared.Did(postgres.State
       postgres.said_wrong(s, "no transaction is open")
     } else {
       let g = postgres.simple(s, "commit", postgres.How.simple);
-      let undone = g.undone;
+      let undone = g.marks.undone;
       let said(s, r) = postgres.finish(g);
       match r {
         ok(rows) => if undone {
@@ -1496,6 +1554,41 @@ proc postgres.copy_line(out: Str, ref row: vec.Vec(sql.Value)) -> Str {
 
 type postgres.Copy : Own { copy(q: Str, lines: Str) }
 
+// `more`: something else than news is there.
+type postgres.News : Own { news(s: postgres.State, more: Bool) }
+
+// Takes the messages that are there already and are news of the server or notes for `postgres.wait`. It does not wait.
+proc postgres.news(s: postgres.State) -> postgres.News {
+  loop (s: postgres.State = s) -> postgres.News {
+    let size = postgres.get4(s.w, 1);
+    let k = peer.byte(s.w, 0);
+    if peer.held(s.w) < 5 || !postgres.fine(s) {
+      break(postgres.News.news(s, !postgres.fine(s)))
+    } else if size < 4 || k != 'N' && k != 'S' && k != 'A' {
+      break(postgres.News.news(s, true))
+    } else if peer.held(s.w) <= size {
+      break(postgres.News.news(s, false))
+    } else if k == 'A' {
+      let x = postgres.notice_at(s.w, size + 1);
+      continue(postgres.add_notice(postgres.skip(s, size + 1), x))
+    } else {
+      continue(postgres.skip(s, size + 1))
+    }
+  }
+}
+
+// `g` with the error `why`, unless there is one.
+fn postgres.not_so(g: postgres.Got, why: Str) -> postgres.Got {
+  let got(s, names, kinds, cells, count, changed, out, faults, marks) = g;
+  let faults = if postgres.fine(s) {
+    postgres.add_fault(faults, postgres.Fault.fault("", sql.fault(sql.Kind.wrong, why)))
+  } else {
+    let _ = Str.drop(why);
+    faults
+  };
+  postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks)
+}
+
 fn postgres.counted(a: sql.Answer) -> sql.Count {
   match a {
     ok(r) => {
@@ -1507,7 +1600,8 @@ fn postgres.counted(a: sql.Answer) -> sql.Count {
   }
 }
 
-// Runs a `copy .. from stdin` with these lines: how many rows came in. It is all of them or none.
+// Runs a `copy .. from stdin` with these lines: how many rows came in. It is all of them or none. Another statement runs all
+// the same, and then there is an error, because nobody took the lines.
 proc postgres.copy_in(ref c: postgres.Conn, ref q: Str, lines: Str) -> sql.Count {
   shared.use(c.s, postgres.Copy.copy(Str.clone(q), lines), proc(s, x) => {
     let copy(q, lines) = x;
@@ -1518,9 +1612,14 @@ proc postgres.copy_in(ref c: postgres.Conn, ref q: Str, lines: Str) -> sql.Count
     } else {
       let g = postgres.simple(s, q, postgres.How.lines);
       if g.s.tx == 'G' {
-        let got(s, names, kinds, cells, count, changed, out, faults, parsed, undone) = g;
+        let got(s, names, kinds, cells, count, changed, out, faults, marks) = g;
         let s = loop (s: postgres.State = s, i: i64 = 0) -> postgres.State {
-          if i < Str.len(lines) {
+          // Once the server has said that it failed, it reads the lines and throws them away.
+          let news(s, more) = postgres.news(s);
+          if i < Str.len(lines) && more {
+            let m = postgres.message("", 'f', postgres.push_name("", "not all lines were sent"));
+            break(postgres.send(s, m))
+          } else if i < Str.len(lines) {
             let m = postgres.message("", 'd', text.slice(lines, i, i + 65536));
             continue(postgres.send(s, m), i + 65536)
           } else {
@@ -1529,12 +1628,16 @@ proc postgres.copy_in(ref c: postgres.Conn, ref q: Str, lines: Str) -> sql.Count
         };
         postgres.finish(
           postgres.collect(
-            postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone),
+            postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks),
             postgres.How.simple
           ),
         )
       } else {
-        postgres.finish(g)
+        postgres.finish(
+          postgres.not_so(
+            g, "this is no `copy .. from stdin`: it has run, and the lines went nowhere"
+          ),
+        )
       }
     };
     Str.drop(q);
@@ -1565,7 +1668,7 @@ proc postgres.copy(
 
 type postgres.Lines : Own { ok(lines: Str), error(e: sql.Error) }
 
-// Runs a `copy .. to stdout` and gives its lines.
+// Runs a `copy .. to stdout` and gives its lines. For another statement, which runs all the same, it is an error.
 proc postgres.copy_out(ref c: postgres.Conn, ref q: Str) -> postgres.Lines {
   shared.use(c.s, Str.clone(q), proc(s, q) => {
     if postgres.has_zero(q) || postgres.longest() - 200 < Str.len(q) {
@@ -1577,12 +1680,17 @@ proc postgres.copy_out(ref c: postgres.Conn, ref q: Str) -> postgres.Lines {
         ),
       )
     } else {
-      let got(
-        s, names, kinds, cells, count, changed, out, faults, parsed, undone
-      ) = postgres.simple(s, q, postgres.How.simple);
+      let got(s, names, kinds, cells, count, changed, out, faults, marks) = postgres.simple(
+        s, q, postgres.How.simple
+      );
       Str.drop(q);
+      let g = postgres.Got.got(s, names, kinds, cells, count, changed, "", faults, marks);
       let said(s, r) = postgres.finish(
-        postgres.Got.got(s, names, kinds, cells, count, changed, "", faults, parsed, undone)
+        if marks.gives {
+          g
+        } else {
+          postgres.not_so(g, "this is no `copy .. to stdout`: it has run, and gave no lines")
+        },
       );
       match r {
         ok(rows) => {
@@ -1630,22 +1738,18 @@ proc postgres.wait(ref c: postgres.Conn, wait: i64) -> postgres.Heard {
   let until = time.after(time.monotonic(), wait);
   shared.use(c.s, until, proc(s, until) => {
     loop (s: postgres.State = s) -> shared.Did(postgres.State, postgres.Heard) {
-      let state(w, tx, known, next, notes) = s;
+      let state(w, tx, kept, notes) = s;
       let size = postgres.get4(w, 1);
       if 0 < deque.len(notes) {
         let popped(notes, x) = deque.pop_front(notes);
-        break(
-          shared.Did.did(postgres.State.state(w, tx, known, next, notes), postgres.Heard.some(x))
-        )
+        break(shared.Did.did(postgres.State.state(w, tx, kept, notes), postgres.Heard.some(x)))
       } else if !peer.fine(w) {
         let e = postgres.lost(w.code);
-        break(
-          shared.Did.did(postgres.State.state(w, tx, known, next, notes), postgres.Heard.error(e))
-        )
-      } else if 5 <= peer.held(w) && size < peer.held(w) {
-        let s = postgres.State.state(w, tx, known, next, notes);
+        break(shared.Did.did(postgres.State.state(w, tx, kept, notes), postgres.Heard.error(e)))
+      } else if 5 <= peer.held(w) && (size < peer.held(w) || 1073741820 < size) {
+        let s = postgres.State.state(w, tx, kept, notes);
         let k = peer.byte(s.w, 0);
-        if size < 4 {
+        if size < 4 || 1073741820 < size {
           continue(postgres.malformed(s))
         } else if k == 'A' {
           let x = postgres.notice_at(s.w, size + 1);
@@ -1660,11 +1764,9 @@ proc postgres.wait(ref c: postgres.Conn, wait: i64) -> postgres.Heard {
       } else {
         let left = until - time.monotonic();
         if left <= 0 {
-          break(
-            shared.Did.did(postgres.State.state(w, tx, known, next, notes), postgres.Heard.none)
-          )
+          break(shared.Did.did(postgres.State.state(w, tx, kept, notes), postgres.Heard.none))
         } else {
-          continue(postgres.State.state(peer.more_for(w, left), tx, known, next, notes))
+          continue(postgres.State.state(peer.more_for(w, left), tx, kept, notes))
         }
       }
     }

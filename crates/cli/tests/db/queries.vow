@@ -2,12 +2,16 @@
 // standard input, with tabs between the fields:
 //
 //   S SQL            a new empty database, on which SQL is run
-//   Q QUERY VALUE .. a query, in a transaction that is taken back. VALUE: `i5`, `r2.5`, `tabc`, `b1`, `xab`; `N` is null
+//   Q QUERY VALUE .. a query, in a transaction that is taken back. VALUE: `i5`, `r2.5`, `tabc`, `b1`, `xab`, `l{1,2}` a list of whole numbers; `N` is null, and
+//                    `Ni` one that could be a whole number
+//
+// PostgreSQL gets the text that std/query.vow makes of a query.
 //
 // It answers a `Q` with one line: `E MESSAGE`, or `R` and the rows with a space before each cell and ` ;` behind each row. A cell is `n`,
 // `i5`, `r`, `tabc` or `xab`, where bytes that are no letters are left out.
 import "std/sqlite.vow";
 import "std/postgres.vow";
+import "std/query.vow";
 import "std/env.vow";
 import "std/float.vow";
 import "std/io.vow";
@@ -22,7 +26,7 @@ proc plain(ref s: Str) -> Str {
 proc value(ref s: Str) -> sql.Value {
   let c = text.byte_at(s, 0);
   let of = text.slice(s, 1, Str.len(s));
-  if c == 't' {
+  if c == 't' || c == 'l' {
     sql.Value.text(of)
   } else if c == 'x' {
     sql.Value.blob(of)
@@ -42,6 +46,20 @@ proc value(ref s: Str) -> sql.Value {
     };
     Str.drop(of);
     v
+  }
+}
+
+// Which type the check was told, as far as `query.typed` asks.
+proc kind(ref s: Str) -> i64 {
+  let c = text.byte_at(s, 0);
+  if c == 'i' {
+    query.INT
+  } else if s == "Ni" {
+    query.INT + query.NULLS
+  } else if c == 'l' {
+    query.INT + query.MANY
+  } else {
+    query.TEXT
   }
 }
 
@@ -90,7 +108,19 @@ proc ask(ref c: sql.Conn, ref l: Str) {
   if 0 < vec.len(parts) {
     let begun = run(c, "begin", vec.new());
     Str.drop(begun);
-    let s = run(c, parts[0], values);
+    let words = match c.dialect {
+      postgres => {
+        let kinds = for i in 1..vec.len(parts) with v: vec.Vec(i64) = vec.new() {
+          vec.push(v, kind(parts[i]))
+        };
+        let words = query.typed(parts[0], kinds);
+        vec.drop(kinds);
+        words
+      },
+      _ => Str.clone(parts[0]),
+    };
+    let s = run(c, words, values);
+    Str.drop(words);
     let back = run(c, "rollback", vec.new());
     Str.drop(back);
     print_line(s);

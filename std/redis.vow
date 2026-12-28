@@ -5,7 +5,7 @@
 //   match redis.get(c, "user:1") { some(s) => .., none => .., error(e) => .. }
 //   redis.ask(c, redis.arg(redis.arg(redis.cmd("lpush"), "queue"), job))      // any command
 //   redis.all(c, commands)            // many at once, with one wait
-//   redis.together(c, commands)       // the same, and nobody else comes between them
+//   redis.together(c, commands)       // the same with one wait more, and nobody else comes between them
 //
 // Every argument is sent with its length, so nothing in it can become part of a command. Both versions of the answers,
 // RESP2 and RESP3, are understood. Threads share a connection with `redis.share` and take turns. A connection that
@@ -71,10 +71,14 @@ type redis.Heard : Own { some(channel: Str, value: Str), none, error(e: redis.Er
 // What came on a channel.
 type redis.Note : Own { note(channel: Str, value: Str) } derive (free)
 
-// `hears`: a `subscribe` was sent. `marks`: the server marks what came on a channel (RESP3).
-type redis.State : Own {
-  state(w: peer.Peer, notes: deque.Deque(redis.Note), hears: Bool, marks: Bool),
-}
+// What the server has said about the connection. `channels`: to how many channels and patterns it listens, and `shards`: to how many
+// channels of `ssubscribe`. `marks`: the server marks what came on a channel (RESP3). `open`: after `multi`, commands wait for `exec`.
+type redis.Mode { mode(channels: i64, shards: i64, marks: Bool, open: Bool) }
+
+type redis.State : Own { state(w: peer.Peer, notes: deque.Deque(redis.Note), mode: redis.Mode) }
+
+// Whether something may come unasked that looks like an answer.
+fn redis.hears(mode: redis.Mode) -> Bool { !mode.marks && 0 < mode.channels + mode.shards }
 
 type redis.Conn : Own { conn(s: shared.Cell(redis.State)) }
 
@@ -144,10 +148,37 @@ proc redis.broken(w: peer.Peer) -> redis.Read {
   redis.Read.read(peer.with_code(w, io.malformed()), redis.Value.null, 0)
 }
 
+type redis.Bare : Own { bare(w: peer.Peer, room: i64) }
+
 rec {
+  // Takes the attributes that stand in front of an answer (`|`, RESP3): names and values that a client need not know. Each has a price, so
+  // they come to an end.
+  proc redis.bare(w: peer.Peer, deep: i64, room: i64) -> redis.Bare {
+    loop (w: peer.Peer = peer.need(w, 1), room: i64 = room) -> redis.Bare {
+      if peer.byte(w, 0) == '|' {
+        let line(w, s) = redis.line(peer.skip(w, 1));
+        let n = option.or(text.parse_i64(s), -1);
+        Str.drop(s);
+        if deep <= 0 || n < 0 || i64.shr_u(room - 1, 1) < n || room < 1 {
+          break(redis.Bare.bare(peer.with_code(w, io.malformed()), room))
+        } else {
+          let read(w, v, room) = redis.items(w, 2 * n, deep - 1, room - 1 - 2 * n);
+          redis.free_value(v);
+          if peer.fine(w) {
+            continue(peer.need(w, 1), room)
+          } else {
+            break(redis.Bare.bare(w, room))
+          }
+        }
+      } else {
+        break(redis.Bare.bare(w, room))
+      }
+    }
+  }
+
   // Reads one answer. `deep`: how many lists may still stand in each other. After an error the answer is `null` or a part.
   proc redis.read(w: peer.Peer, deep: i64, room: i64) -> redis.Read {
-    let w = peer.need(w, 1);
+    let bare(w, room) = redis.bare(w, deep, room);
     let kind = peer.byte(w, 0);
     let line(w, s) = redis.line(peer.skip(w, 1));
     if !peer.fine(w) {
@@ -274,23 +305,36 @@ proc redis.kept(v: redis.Value) -> redis.Kept {
   }
 }
 
-// Whether a list says that a channel was subscribed or left. In RESP3 this is the answer of the command although it is marked
-// like what comes unasked.
-proc redis.is_confirmed(ref v: redis.Value) -> Bool {
+// `mode` after `v`, if that says that a channel was subscribed or left: a list of what happened, the channel, and to how many this
+// connection listens now. `yes`: whether it does.
+type redis.Confirmed { confirmed(yes: Bool, mode: redis.Mode) }
+
+proc redis.confirmed(mode: redis.Mode, ref v: redis.Value) -> redis.Confirmed {
   match v {
-    list(v) => if 0 < vec.len(v) {
+    list(v) => if vec.len(v) == 3 {
       let s = redis.text_of(v[0]);
-      let r = text.ends_with(s, "subscribe");
+      let n = match v[2] {
+        int(n) => std.max(0, std.min(n, 4294967296)),
+        _ => 0,
+      };
+      let shard = s == "ssubscribe" || s == "sunsubscribe";
+      let yes = shard || s == "subscribe" || s == "unsubscribe" || s == "psubscribe"
+        || s == "punsubscribe";
       Str.drop(s);
-      r
+      redis.Confirmed.confirmed(
+        yes,
+        if shard {
+          mode with { shards = n }
+        } else if yes {
+          mode with { channels = n }
+        } else {
+          mode
+        },
+      )
     } else {
-      false
+      redis.Confirmed.confirmed(false, mode)
     },
-    null => false,
-    int(n) => false,
-    real(x) => false,
-    text(s) => false,
-    error(e) => false,
+    _ => redis.Confirmed.confirmed(false, mode),
   }
 }
 
@@ -300,43 +344,51 @@ type redis.Told : Own { told(s: redis.State, v: redis.Value) }
 fn redis.most_notes() -> i64 { 65536 }
 
 fn redis.add_note(s: redis.State, x: redis.Note) -> redis.State {
-  let state(w, notes, hears, marks) = s;
+  let state(w, notes, mode) = s;
   if deque.len(notes) < redis.most_notes() {
-    redis.State.state(w, deque.push_back(notes, x), hears, marks)
+    redis.State.state(w, deque.push_back(notes, x), mode)
   } else {
     let _ = redis.Note.free(x);
-    redis.State.state(peer.with_code(w, io.too_long()), notes, hears, marks)
+    redis.State.state(peer.with_code(w, io.too_long()), notes, mode)
   }
 }
 
-// Reads one thing: a note, which is kept for `redis.wait`, or an answer. `said`: whether `v` is an answer.
+// Reads one thing: a note, which is kept for `redis.wait`, or an answer. `said`: whether `v` is an answer. `wants`: whether the next
+// answer says that a channel was subscribed or left. In RESP3 that is marked like what comes unasked, and it can come unasked, too: when the
+// server gives a channel of `ssubscribe` away.
 type redis.One : Own { one(s: redis.State, said: Bool, v: redis.Value) }
 
-proc redis.one(s: redis.State) -> redis.One {
-  let state(w, notes, hears, marks) = s;
-  let w = peer.need(w, 1);
+proc redis.one(s: redis.State, wants: Bool) -> redis.One {
+  let state(w, notes, mode) = s;
+  let bare(w, room) = redis.bare(w, 64, redis.most_values());
   let marked = peer.byte(w, 0) == '>';
-  let read(w, v, _) = redis.read(w, 64, redis.most_values());
-  let marks = marks || marked;
-  let fine = peer.fine(w);
-  let s = redis.State.state(w, notes, hears, marks);
-  if !fine {
+  let read(w, v, _) = redis.read(w, 64, room);
+  if !peer.fine(w) {
     redis.free_value(v);
-    redis.One.one(s, true, redis.Value.null)
-  } else if marked || hears && !marks {
-    match redis.kept(v) {
-      note(x) => redis.One.one(redis.add_note(s, x), false, redis.Value.null),
-      other(v) => redis.One.one(s, !marked || redis.is_confirmed(v), v),
+    redis.One.one(redis.State.state(w, notes, mode), true, redis.Value.null)
+  } else if marked || wants || redis.hears(mode) {
+    let mode = if marked { mode with { marks = true } } else { mode };
+    let confirmed(yes, mode) = redis.confirmed(mode, v);
+    let s = redis.State.state(w, notes, mode);
+    if yes {
+      redis.One.one(s, wants, v)
+    } else if marked || redis.hears(mode) {
+      match redis.kept(v) {
+        note(x) => redis.One.one(redis.add_note(s, x), false, redis.Value.null),
+        other(v) => redis.One.one(s, !marked, v),
+      }
+    } else {
+      redis.One.one(s, true, v)
     }
   } else {
-    redis.One.one(s, true, v)
+    redis.One.one(redis.State.state(w, notes, mode), true, v)
   }
 }
 
 // The next answer.
-proc redis.next(s: redis.State) -> redis.Told {
+proc redis.next(s: redis.State, wants: Bool) -> redis.Told {
   loop (s: redis.State = s) -> redis.Told {
-    let one(s, said, v) = redis.one(s);
+    let one(s, said, v) = redis.one(s, wants);
     if said {
       break(redis.Told.told(s, v))
     } else {
@@ -349,10 +401,10 @@ proc redis.next(s: redis.State) -> redis.Told {
 fn redis.fine(ref s: redis.State) -> Bool { peer.fine(s.w) }
 
 proc redis.send(s: redis.State, m: Str) -> redis.State {
-  let state(w, notes, hears, marks) = s;
+  let state(w, notes, mode) = s;
   let w = peer.send(w, m);
   Str.drop(m);
-  redis.State.state(w, notes, hears, marks)
+  redis.State.state(w, notes, mode)
 }
 
 // ----- Asking -----
@@ -360,34 +412,19 @@ proc redis.send(s: redis.State, m: Str) -> redis.State {
 // The answers of many commands. One that was refused is an `error` in its place.
 type redis.Many : Own { ok(v: vec.Vec(redis.Value)), error(e: redis.Error) }
 
-type redis.Piece : Own { piece(s: redis.State, v: vec.Vec(redis.Value)) }
-
-// Sends a piece of the commands and reads its answers.
-proc redis.exchange(s: redis.State, m: Str, n: i64, out: vec.Vec(redis.Value)) -> redis.Piece {
-  loop (
-    s: redis.State = redis.send(s, m), i: i64 = 0, out: vec.Vec(redis.Value) = out
-  ) -> redis.Piece {
-    if i < n && redis.fine(s) {
-      let told(s, v) = redis.next(s);
-      continue(s, i + 1, vec.push(out, v))
-    } else {
-      break(redis.Piece.piece(s, out))
-    }
-  }
-}
-
-// What a command is for a connection: `plain`; `hears`: from it on something may come unasked; `calm`: it is allowed while one
-// listens, and its answer is never like a note; `odd`: it has no answer or more than one, and the next command would get the wrong one.
-type redis.Sort { plain, hears, calm, odd } derive (eq)
+// What a command is for a connection. `plain`: nothing. `subs` and `leaves`: `subscribe` and `unsubscribe`, and those with other names. `multi`,
+// `ends`: `exec` and `discard`, `watch`, `hello`, `reset`. `calm`: another one that is allowed while one listens, and its answer is never like a
+// note. `odd`: it has no answer or more than one, and the next command would get the wrong one.
+type redis.Sort { plain, subs, leaves, multi, ends, watch, hello, reset, calm, odd } derive (eq)
 
 proc redis.sort(ref command: vec.Vec(Str)) -> redis.Sort {
   if 0 < vec.len(command) {
     let name = url.lower(Str.clone(command[0]));
     let one = vec.len(command) == 2;
     let r = if name == "subscribe" || name == "psubscribe" || name == "ssubscribe" {
-      if one { redis.Sort.hears } else { redis.Sort.odd }
+      if one { redis.Sort.subs } else { redis.Sort.odd }
     } else if name == "unsubscribe" || name == "punsubscribe" || name == "sunsubscribe" {
-      if one { redis.Sort.calm } else { redis.Sort.odd }
+      if one { redis.Sort.leaves } else { redis.Sort.odd }
     } else if name == "monitor" || name == "sync" || name == "psync" {
       redis.Sort.odd
     } else if name == "client" && 1 < vec.len(command) {
@@ -395,7 +432,17 @@ proc redis.sort(ref command: vec.Vec(Str)) -> redis.Sort {
       let r = if what == "reply" { redis.Sort.odd } else { redis.Sort.plain };
       Str.drop(what);
       r
-    } else if name == "ping" || name == "hello" || name == "reset" || name == "quit" {
+    } else if name == "multi" {
+      redis.Sort.multi
+    } else if name == "exec" || name == "discard" {
+      redis.Sort.ends
+    } else if name == "watch" {
+      redis.Sort.watch
+    } else if name == "hello" {
+      redis.Sort.hello
+    } else if name == "reset" || name == "quit" {
+      redis.Sort.reset
+    } else if name == "ping" {
       redis.Sort.calm
     } else {
       redis.Sort.plain
@@ -407,11 +454,92 @@ proc redis.sort(ref command: vec.Vec(Str)) -> redis.Sort {
   }
 }
 
-proc redis.say(s: redis.State, commands: vec.Vec(vec.Vec(Str))) -> shared.Did(
-  redis.State, redis.Many
-) {
+// Whether a command is refused while the connection listens and nothing marks what comes on the channels.
+fn redis.is_busy(sort: redis.Sort) -> Bool {
+  match sort {
+    plain => true,
+    multi => true,
+    ends => true,
+    watch => true,
+    _ => false,
+  }
+}
+
+fn redis.confirms(sort: redis.Sort) -> Bool { sort == redis.Sort.subs || sort == redis.Sort.leaves }
+
+// The version that the answer of `hello` names: "proto" and a number, one after the other.
+proc redis.version(ref v: redis.Value) -> i64 {
+  match v {
+    list(v) => loop (i: i64 = 0) -> i64 where 0 <= i {
+      if i < vec.len(v) - 1 {
+        if redis.is_text(v[i], "proto") {
+          break(
+            match v[i + 1] {
+              int(n) => n,
+              _ => 0,
+            }
+          )
+        } else {
+          continue(i + 2)
+        }
+      } else {
+        break(0)
+      }
+    },
+    _ => 0,
+  }
+}
+
+// Whether an error says that no transaction is open.
+fn redis.is_outside(ref why: Str) -> Bool {
+  text.starts_with(why, "EXECABORT") || text.contains(why, "without MULTI")
+}
+
+// `mode` after the answer `v` to a command.
+proc redis.after(mode: redis.Mode, sort: redis.Sort, ref v: redis.Value) -> redis.Mode {
+  match v {
+    error(why) => if sort == redis.Sort.ends && redis.is_outside(why) {
+      mode with { open = false }
+    } else {
+      mode
+    },
+    _ => match sort {
+      multi => mode with { open = true },
+      ends => mode with { open = false },
+      hello => mode with { marks = redis.version(v) == 3 },
+      reset => redis.Mode.mode(0, 0, false, false),
+      _ => mode,
+    },
+  }
+}
+
+type redis.Piece : Own { piece(s: redis.State, v: vec.Vec(redis.Value)) }
+
+// Sends a piece of the commands, the `n` from `from` on, and reads its answers.
+proc redis.exchange(
+  s: redis.State, m: Str, ref sorts: vec.Vec(redis.Sort), from: i64, n: i64,
+  out: vec.Vec(redis.Value)
+) -> redis.Piece {
+  loop (
+    s: redis.State = redis.send(s, m), i: i64 = from, out: vec.Vec(redis.Value) = out
+  ) -> redis.Piece {
+    if i < from + n && redis.fine(s) {
+      let sort = if i in 0..vec.len(sorts) { sorts[i] } else { redis.Sort.odd };
+      let told(s, v) = redis.next(s, redis.confirms(sort));
+      let state(w, notes, mode) = s;
+      let mode = redis.after(mode, sort, v);
+      continue(redis.State.state(w, notes, mode), i + 1, vec.push(out, v))
+    } else {
+      break(redis.Piece.piece(s, out))
+    }
+  }
+}
+
+proc redis.say(
+  s: redis.State, commands: vec.Vec(vec.Vec(Str)), sorts: vec.Vec(redis.Sort)
+) -> shared.Did(redis.State, redis.Many) {
   let n = vec.len(commands);
-  // Not everything at once: a server that waits for us to read its answers would not read the rest.
+  // Not everything at once: neither side has to hold all answers while the commands are on their way.
   let piece(s, out) = loop (
     s: redis.State = s, i: i64 = 0, m: Str = "", held: i64 = 0,
     out: vec.Vec(redis.Value) = vec.new(redis.Value)
@@ -419,15 +547,16 @@ proc redis.say(s: redis.State, commands: vec.Vec(vec.Vec(Str))) -> shared.Did(
     if i < vec.len(commands) {
       let m = redis.push_command(m, commands[i]);
       if 1000 <= held || 262144 < Str.len(m) {
-        let piece(s, out) = redis.exchange(s, m, held + 1, out);
+        let piece(s, out) = redis.exchange(s, m, sorts, i - held, held + 1, out);
         continue(s, i + 1, "", 0, out)
       } else {
         continue(s, i + 1, m, held + 1, out)
       }
     } else {
-      break(redis.exchange(s, m, held, out))
+      break(redis.exchange(s, m, sorts, i - held, held, out))
     }
   };
+  vec.drop(sorts);
   vec.free_all(commands, fn(v) => vec.free_all(v, Str.drop));
   if redis.fine(s) && vec.len(out) == n {
     shared.Did.did(s, redis.Many.ok(out))
@@ -438,34 +567,39 @@ proc redis.say(s: redis.State, commands: vec.Vec(vec.Vec(Str))) -> shared.Did(
   }
 }
 
+fn redis.no_note() -> Str { "this connection listens to channels: other commands need another one" }
+
+proc redis.sorts(ref commands: vec.Vec(vec.Vec(Str))) -> vec.Vec(redis.Sort) {
+  for i in 0..vec.len(commands) with v: vec.Vec(redis.Sort) = vec.new(redis.Sort) {
+    vec.push(v, redis.sort(commands[i]))
+  }
+}
+
+// Nothing is sent.
+proc redis.refused(s: redis.State, commands: vec.Vec(vec.Vec(Str)), why: Str) -> shared.Did(
+  redis.State, redis.Many
+) {
+  vec.free_all(commands, fn(v) => vec.free_all(v, Str.drop));
+  shared.Did.did(s, redis.Many.error(redis.Error.said(why)))
+}
+
 proc redis.answers(s: redis.State, commands: vec.Vec(vec.Vec(Str))) -> shared.Did(
   redis.State, redis.Many
 ) {
-  let sorts = for i in 0..vec.len(commands) with v: vec.Vec(redis.Sort) = vec.new(redis.Sort) {
-    vec.push(v, redis.sort(commands[i]))
-  };
+  let sorts = redis.sorts(commands);
   let odd = vec.fold(sorts, false, fn(b, x) => b || x == redis.Sort.odd);
-  let plain = vec.fold(sorts, false, fn(b, x) => b || x == redis.Sort.plain);
-  let new = vec.fold(sorts, false, fn(b, x) => b || x == redis.Sort.hears);
-  vec.drop(sorts);
-  let state(w, notes, hears, marks) = s;
-  let refuse = fn(why: Str) => redis.Many.error(redis.Error.said(why));
+  let busy = vec.fold(sorts, false, fn(b, x) => b || redis.is_busy(x));
   if odd {
-    vec.free_all(commands, fn(v) => vec.free_all(v, Str.drop));
-    shared.Did.did(
-      redis.State.state(w, notes, hears, marks),
-      refuse(
-        "a command without exactly one answer is not sent: name one channel in each `subscribe`"
-      ),
+    vec.drop(sorts);
+    redis.refused(
+      s, commands,
+      "a command without exactly one answer is not sent: name one channel in each `subscribe`"
     )
-  } else if hears && !marks && plain {
-    vec.free_all(commands, fn(v) => vec.free_all(v, Str.drop));
-    shared.Did.did(
-      redis.State.state(w, notes, hears, marks),
-      refuse("this connection listens to channels: other commands need another one")
-    )
+  } else if redis.hears(s.mode) && busy {
+    vec.drop(sorts);
+    redis.refused(s, commands, redis.no_note())
   } else {
-    redis.say(redis.State.state(w, notes, hears || new, marks), commands)
+    redis.say(s, commands, sorts)
   }
 }
 
@@ -501,37 +635,202 @@ proc redis.ask(ref c: redis.Conn, command: vec.Vec(Str)) -> redis.Reply {
   }
 }
 
-// Runs the commands as one, between `multi` and `exec`: no command of somebody else runs in the middle. When the server refuses
-// one before it begins, none of them runs. One that fails later stands as an `error` in the list, and the others have run:
-// Redis does not undo.
-proc redis.together(ref c: redis.Conn, commands: vec.Vec(vec.Vec(Str))) -> redis.Many {
+// Sends one command that is `sort` and reads its answer.
+proc redis.word(s: redis.State, ref name: Str, sort: redis.Sort) -> redis.Told {
+  let c = redis.cmd(name);
+  let m = redis.push_command("", c);
+  vec.free_all(c, Str.drop);
+  let sorts = vec.push(vec.new(redis.Sort), sort);
+  let piece(s, v) = redis.exchange(s, m, sorts, 0, 1, vec.new(redis.Value));
+  vec.drop(sorts);
+  redis.Told.told(s, redis.only_last(v))
+}
+
+fn redis.with_code(s: redis.State, code: i64) -> redis.State {
+  let state(w, notes, mode) = s;
+  redis.State.state(peer.with_code(w, code), notes, mode)
+}
+
+// After an error in a transaction: ends it, or the connection when that can't be done. What comes next must not wait in it for an `exec`.
+proc redis.outside(s: redis.State) -> redis.State {
+  if redis.fine(s) {
+    let told(s, v) = redis.word(s, "discard", redis.Sort.ends);
+    let out = match ref v {
+      error(why) => redis.is_outside(why),
+      _ => redis.is_text(v, "OK"),
+    };
+    redis.free_value(v);
+    if out || !redis.fine(s) { s } else { redis.with_code(s, io.malformed()) }
+  } else {
+    s
+  }
+}
+
+// What the server says to the commands of a transaction before it is run. `why`: the first refusal. `queued`: whether every
+// other command waits.
+type redis.Queued : Own { queued(s: redis.State, why: option.Owned(Str), queued: Bool) }
+
+proc redis.queue(s: redis.State, n: i64) -> redis.Queued {
+  loop (
+    s: redis.State = s, i: i64 = 0, why: option.Owned(Str) = option.Owned.none(),
+    queued: Bool = true
+  ) -> redis.Queued {
+    if i < n && redis.fine(s) {
+      let told(s, v) = redis.next(s, false);
+      match v {
+        error(x) => match why {
+          none => continue(s, i + 1, option.Owned.some(x), queued),
+          some(y) => {
+            Str.drop(x);
+            continue(s, i + 1, option.Owned.some(y), queued)
+          },
+        },
+        other => {
+          let good = redis.is_text(other, "QUEUED");
+          redis.free_value(other);
+          continue(s, i + 1, why, queued && good)
+        },
+      }
+    } else {
+      break(redis.Queued.queued(s, why, queued))
+    }
+  }
+}
+
+fn redis.lost_of(s: redis.State) -> shared.Did(redis.State, redis.Many) {
+  let code = s.w.code;
+  shared.Did.did(s, redis.Many.error(redis.Error.lost(code)))
+}
+
+// The server does something that is no transaction, and nobody knows which answer is whose.
+proc redis.strange(s: redis.State) -> shared.Did(redis.State, redis.Many) {
+  redis.lost_of(redis.with_code(s, io.malformed()))
+}
+
+// The transaction after `multi` was taken.
+proc redis.run(s: redis.State, commands: vec.Vec(vec.Vec(Str))) -> shared.Did(
+  redis.State, redis.Many
+) {
   let n = vec.len(commands);
-  let v = vec.push(vec.new(vec.Vec(Str)), redis.cmd("multi"));
-  let v = redis.joined(v, commands, fn(q) => vec.free_all(q, Str.drop));
-  match redis.all(c, vec.push(v, redis.cmd("exec"))) {
-    error(e) => redis.Many.error(e),
-    ok(v) => match redis.only_last(v) {
-      list(v) => if vec.len(v) == n {
-        redis.Many.ok(v)
-      } else {
-        vec.drain(v, redis.free_value);
-        redis.Many.error(redis.Error.lost(io.malformed()))
+  let m = vec.fold(commands, "", fn(m, ref c) => redis.push_command(m, c));
+  vec.free_all(commands, fn(v) => vec.free_all(v, Str.drop));
+  let queued(s, why, queued) = redis.queue(redis.send(s, std.append(m, "*1\r\n$4\r\nexec\r\n")), n);
+  let told(s, v) = if redis.fine(s) {
+    redis.next(s, false)
+  } else {
+    redis.Told.told(s, redis.Value.null)
+  };
+  let state(w, notes, mode) = s;
+  let s = redis.State.state(w, notes, redis.after(mode, redis.Sort.ends, v));
+  if !redis.fine(s) || !queued {
+    redis.free_value(v);
+    option.free(why, Str.drop);
+    redis.strange(s)
+  } else {
+    match v {
+      list(v) => match why {
+        // The server has run the others, although it has to run none of them.
+        some(why) => {
+          vec.drain(v, redis.free_value);
+          shared.Did.did(
+            s,
+            redis.Many.error(
+              redis.Error.said(std.append(why, " (and the server has run the other commands)"))
+            ),
+          )
+        },
+        none => if vec.len(v) == n {
+          shared.Did.did(s, redis.Many.ok(v))
+        } else {
+          vec.drain(v, redis.free_value);
+          redis.strange(s)
+        },
       },
-      error(why) => redis.Many.error(redis.Error.said(why)),
-      other => {
-        redis.free_value(other);
-        redis.Many.error(
-          redis.Error.said("a key that was watched has changed, and nothing was done")
+      error(last) => {
+        let s = if s.mode.open { redis.outside(s) } else { s };
+        // What was wrong with a command says more than that there was something.
+        let why = match why {
+          some(why) => {
+            Str.drop(last);
+            why
+          },
+          none => last,
+        };
+        shared.Did.did(s, redis.Many.error(redis.Error.said(why)))
+      },
+      null => {
+        option.free(why, Str.drop);
+        shared.Did.did(
+          s,
+          redis.Many.error(
+            redis.Error.said("a key that was watched has changed, and nothing was done")
+          ),
         )
       },
-    },
+      other => {
+        redis.free_value(other);
+        option.free(why, Str.drop);
+        redis.strange(s)
+      },
+    }
   }
+}
+
+// Whether a command can wait in a transaction for `exec`.
+fn redis.can_wait(sort: redis.Sort) -> Bool { sort == redis.Sort.plain || sort == redis.Sort.calm }
+
+proc redis.begin(s: redis.State, commands: vec.Vec(vec.Vec(Str))) -> shared.Did(
+  redis.State, redis.Many
+) {
+  let sorts = redis.sorts(commands);
+  let good = vec.fold(sorts, true, fn(b, x) => b && redis.can_wait(x));
+  vec.drop(sorts);
+  if !good {
+    redis.refused(
+      s, commands,
+      "`redis.together` sends `multi` and `exec` itself, and takes no command that changes what the connection is",
+    )
+  } else if redis.hears(s.mode) {
+    redis.refused(s, commands, redis.no_note())
+  } else if s.mode.open {
+    redis.refused(
+      s, commands, "the program has sent `multi` itself, and this transaction is still open"
+    )
+  } else {
+    // Alone: a server that does not take it would run each of the commands by itself.
+    let told(s, v) = redis.word(s, "multi", redis.Sort.multi);
+    if redis.is_text(v, "OK") {
+      redis.free_value(v);
+      redis.run(s, commands)
+    } else {
+      match v {
+        // One transaction can't be in another: there is one that nobody here has begun.
+        error(why) => {
+          let s = if text.contains(why, "nested") { redis.outside(s) } else { s };
+          redis.refused(s, commands, why)
+        },
+        other => {
+          redis.free_value(other);
+          vec.free_all(commands, fn(v) => vec.free_all(v, Str.drop));
+          redis.strange(s)
+        },
+      }
+    }
+  }
+}
+
+// Runs the commands as one, between `multi` and `exec`: no command of somebody else runs in the middle. The commands are sent when the
+// server has taken `multi`, so this waits twice. When the server refuses `multi` or one of the commands before it begins, none of them
+// runs, and the connection is out of the transaction. One that fails later stands as an `error` in the list, and the others have run: Redis
+// does not undo.
+proc redis.together(ref c: redis.Conn, commands: vec.Vec(vec.Vec(Str))) -> redis.Many {
+  shared.use(c.s, commands, redis.begin)
 }
 
 // ----- Connecting -----
 
 proc redis.free_state(s: redis.State) {
-  let state(w, notes, _, _) = s;
+  let state(w, notes, _) = s;
   peer.close(w);
   deque.free(notes, redis.Note.free)
 }
@@ -573,7 +872,9 @@ proc redis.connect(o: redis.Options) -> redis.Opened {
       } else {
         w
       };
-      let c = redis.Conn.conn(shared.new(redis.State.state(w, deque.new(), false, false)));
+      let c = redis.Conn.conn(
+        shared.new(redis.State.state(w, deque.new(), redis.Mode.mode(0, 0, false, false)))
+      );
       let first = if o.password == "" {
         vec.new(vec.Vec(Str))
       } else {
@@ -612,8 +913,8 @@ proc redis.connect(o: redis.Options) -> redis.Opened {
             },
             none => {
               shared.use(c.s, 0, proc(s, x) => {
-                let state(w, notes, hears, marks) = s;
-                shared.Did.did(redis.State.state(peer.settled(w), notes, hears, marks), Unit.unit)
+                let state(w, notes, mode) = s;
+                shared.Did.did(redis.State.state(peer.settled(w), notes, mode), Unit.unit)
               });
               redis.Opened.ok(c)
             },
@@ -778,7 +1079,7 @@ proc redis.eval(
 
 // ----- Channels -----
 
-// From now on `redis.wait` hears what is published there.
+// From now on `redis.wait` hears what is published there. When the server refuses, the connection is what it was before.
 proc redis.subscribe(ref c: redis.Conn, ref channel: Str) -> redis.Done {
   match redis.ask(c, redis.arg(redis.cmd("subscribe"), channel)) {
     error(e) => redis.Done.error(e),
@@ -842,6 +1143,14 @@ proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
           } else {
             continue(next, left - 1 + more, next, room - more)
           }
+        } else if kind == '|' {
+          // Names and values, and then the thing itself. `redis.bare` counts in the same way.
+          let more = std.sat_add(1, std.sat_mul(2, std.max(0, n)));
+          if room < more {
+            break(redis.Seen.seen(next, 0, next, room))
+          } else {
+            continue(next, left - 1 + more, next, room - more)
+          }
         } else {
           continue(next, left - 1, next, room)
         }
@@ -857,29 +1166,25 @@ proc redis.wait(ref c: redis.Conn, wait: i64) -> redis.Heard {
     loop (s: redis.State = s, x: redis.Seen = redis.unseen()) -> shared.Did(
       redis.State, redis.Heard
     ) {
-      let state(w, notes, hears, marks) = s;
+      let state(w, notes, mode) = s;
       let x = if deque.len(notes) == 0 { redis.look(w, x) } else { x };
       if 0 < deque.len(notes) {
         let popped(notes, x) = deque.pop_front(notes);
         let note(channel, value) = x;
-        break(
-          shared.Did.did(
-            redis.State.state(w, notes, hears, marks), redis.Heard.some(channel, value)
-          )
-        )
+        break(shared.Did.did(redis.State.state(w, notes, mode), redis.Heard.some(channel, value)))
       } else if !peer.fine(w) {
         let e = redis.Error.lost(w.code);
-        break(shared.Did.did(redis.State.state(w, notes, hears, marks), redis.Heard.error(e)))
+        break(shared.Did.did(redis.State.state(w, notes, mode), redis.Heard.error(e)))
       } else if x.left == 0 {
-        let one(s, _, v) = redis.one(redis.State.state(w, notes, hears, marks));
+        let one(s, _, v) = redis.one(redis.State.state(w, notes, mode), false);
         redis.free_value(v);
         continue(s, redis.unseen())
       } else {
         let left = until - time.monotonic();
         if left <= 0 {
-          break(shared.Did.did(redis.State.state(w, notes, hears, marks), redis.Heard.none))
+          break(shared.Did.did(redis.State.state(w, notes, mode), redis.Heard.none))
         } else {
-          continue(redis.State.state(peer.more_for(w, left), notes, hears, marks), x)
+          continue(redis.State.state(peer.more_for(w, left), notes, mode), x)
         }
       }
     }

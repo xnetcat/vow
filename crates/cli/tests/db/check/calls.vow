@@ -100,8 +100,9 @@ fn no_type() -> query.Args(query.Kinds.and(145, query.Kinds.nil)) { query.push(q
 fn a_null() -> query.Args(query.Kinds.and(17, query.Kinds.nil)) { query.push(query.none(), 17, sql.Value.null) }
 
 // Values under other types than their own cannot be put together by hand either.
-fn by_hand() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(sql.Value.null, query.Held.nil)) }
+fn by_hand() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(1, sql.Value.null, query.Held.nil)) }
+fn of_another_kind() -> query.Args(query.Kinds.and(3, query.Kinds.nil)) { query.Args.args(query.Held.and(1, sql.Value.text("7"), query.Held.nil)) }
 fn one_too_few() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.nil) }
-fn one_too_many() -> query.Args(query.Kinds.nil) { query.Args.args(query.Held.and(sql.Value.int(1), query.Held.nil)) }
-fn a_pack_of_another_type() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(sql.Value.text("7"), query.Held.nil)) }
+fn one_too_many() -> query.Args(query.Kinds.nil) { query.Args.args(query.Held.and(1, sql.Value.int(1), query.Held.nil)) }
+fn a_pack_of_another_type() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(1, sql.Value.text("7"), query.Held.nil)) }
 fn a_pack_of_another(p: query.Args(query.Kinds.and(1, query.Kinds.nil))) -> query.Args(query.Kinds.and(3, query.Kinds.nil)) { match p { args(values) => query.Args.args(values) } }

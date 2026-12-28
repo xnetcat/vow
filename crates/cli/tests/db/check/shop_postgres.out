@@ -287,13 +287,13 @@ select -name from users
 delete from users where nme = 1
     `nme`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, prefs, created_at, updated_at
 select ? + 1
-    good int
+    good big
 select ?
-    `?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+    good big
 select coalesce(?, name) from users
     good text
 select coalesce(?, name) from users
-    `coalesce(?, name)`: a text and a whole number do not fit together
+    `coalesce(?, name)`: a text and a whole number of 64 bits do not fit together
 select id from users where ? = ?1
     `?1`: for PostgreSQL each parameter stands once and in its order; write `?`
 select id from users where id = ? or name = ?1

@@ -5,7 +5,7 @@ select * from items where ok = 1
 select * from items where ok = ?
     good big text int real? exact? text? time? time bool uuid? json? blob?
 select * from items where ok = ?
-    `ok = ?`: a boolean and a whole number do not fit together
+    `ok = ?`: a boolean and a whole number of 64 bits do not fit together
 select * from items where ok
     good big text int real? exact? text? time? time bool uuid? json? blob?
 select * from items where ok = true
@@ -111,11 +111,11 @@ select name + 1 from items
 select qty + '1' from items
     `qty + '1'`: a whole number and a text do not fit together
 select qty + ? from items
-    good int
+    good big
 select ? from items
-    `?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+    good big
 select ? + ?
-    `? + ?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+    good big
 select ? || 'x'
     good text
 select cast(? as integer)
@@ -620,3 +620,47 @@ select id + any(?) from g
     `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
 select id from g where id = any(?1) and n = all(?1)
     `?1`: for PostgreSQL each parameter stands once and in its order; write `?`
+select id from w where big = ? + 1 and id * ? > 0
+    good int
+select coalesce(small, ?), coalesce(m, ?), coalesce(r, ?), nullif(id, ?), abs(?), -? from w
+    good big exact real int? big big
+select id from w where ? between id and big and ? in (id, small, 3) and ? is not null
+    good int
+select id from w where ? between ? and ?
+    good int
+select sum(id * ?), sum(cast(id * ? as integer)) from w
+    good exact? big?
+select cast(sum(id * ?) as bigint) as n from w => n integer
+    good big?
+select sum(id * ?) as n from w => n integer
+    the row type reads `n integer`, and the column of the query is a `numeric`
+select substr(t, ?), substr(t, id, big), substr(t, ? + 1, ?), round(m, ?), round(m, big), t || ? from w
+    good text text text exact exact text
+select substr(t, m) from w
+    `substr(t, m)`: a `numeric` and a text do not fit together
+select substr(?, 1) from w
+    `substr(?,`: a whole number of 64 bits does not fit here
+select round(r, ?) from w
+    `round(r, ?)`: a whole number of 64 bits and a real number do not fit together
+select round(m, r) from w
+    `round(m, r)`: a real number and a `numeric` do not fit together
+select id from w where t = ?
+    `t = ?`: a text and a whole number of 64 bits do not fit together
+select d + ? from w
+    `d + ?`: a date or a time and a whole number of 64 bits do not fit together
+select j ->> ? from w
+    `j ->> ?`: json and a whole number of 64 bits do not fit together
+select id from w where b = ? or ?
+    `b = ?`: a boolean and a whole number of 64 bits do not fit together
+update w set big = ?, small = ?, m = ?, r = ?
+    good
+update w set d = ?
+    `d = ?`: a whole number of 64 bits and a date or a time do not fit together
+update w set big = ?
+    `big = ?` may be null, and the column `big` is `not null`
+select id from w where big = ? + 1.5 and ? * r < 2 limit ? offset ?
+    good int
+select id from w limit ?
+    `?` cannot stand here
+select ? + interval '1 day', ? * interval '1 day' from w
+    `? + interval '1 day'`: a whole number of 64 bits and an interval do not fit together

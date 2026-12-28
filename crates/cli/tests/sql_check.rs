@@ -460,7 +460,7 @@ fn random_queries(seeds: std::ops::Range<u64>, each: usize, there: Option<&str>)
             let mut line = format!("Q {q}");
             for p in &params {
                 let small = p[..1].to_lowercase();
-                line.push_str(&if p.len() == 1 { "\tN".to_string() } else { format!("\t{small}{}", &p[1..]) });
+                line.push_str(&if p.len() == 1 { format!("\tN{small}") } else { format!("\t{small}{}", &p[1..]) });
             }
             input.push_str(&line);
             input.push('\n');
@@ -730,8 +730,9 @@ fn every_two_types_on_postgres() {
     let (mut input, mut asked) = (format!("S {schema}\n"), Vec::new());
     for (q, values) in &queries {
         if check.ask(q, &values.iter().map(|v| given(v)).collect::<Vec<_>>(), "").is_ok() {
-            // A list goes to the server as a text.
-            let said = values.iter().map(|v| v.strip_prefix('[').map_or(format!("\t{v}"), |l| format!("\tt{}", &l[1..])));
+            // A list goes to the server as a text, and one of whole numbers with its type.
+            let list = |l: &str| format!("\t{}{}", if l.starts_with('i') { "l" } else { "t" }, &l[1..]);
+            let said = values.iter().map(|v| v.strip_prefix('[').map_or(format!("\t{v}"), list));
             input.push_str(&format!("Q {q}{}\n", said.collect::<String>()));
             asked.push(q);
         }
