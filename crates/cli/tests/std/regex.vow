@@ -17,9 +17,9 @@ fn made(ref p: Str) -> regex.Regex {
     bad(_, why) => {
       let u = Str.drop(why);
       regex.Regex.regex(
-        vec.new(regex.Inst), vec.new(regex.Range), vec.new(regex.Name), 0, false, false,
-        vec.new(i64), vec.new(i64), vec.new(i64), regex.no_aheads(), regex.nothing(),
-        vec.new(regex.Words)
+        vec.new(regex.Inst), vec.new(regex.Range), vec.new(regex.Name), 0, false, 0, vec.new(i64),
+        vec.new(i64), vec.new(i64), regex.no_aheads(), regex.nothing(), vec.new(regex.Words),
+        vec.new(regex.Range)
       )
     },
   }
@@ -434,7 +434,7 @@ type Noted : Own { noted(v: vec.Vec(regex.Span), groups: vec.Vec(i64)) }
 // The same expression, for which no words are looked for, and if not `tables` without the states that were made in advance.
 fn without_words(r: regex.Regex, tables: Bool) -> regex.Regex {
   let regex(
-    code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words
+    code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words, letters
   ) = r;
   let u = vec.free_all(regex.Words, words, regex.free_words);
   if tables {
@@ -445,14 +445,14 @@ fn without_words(r: regex.Regex, tables: Bool) -> regex.Regex {
     );
     regex.Regex.regex(
       code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back,
-      vec.new(regex.Words)
+      vec.new(regex.Words), letters
     )
   } else {
     let u = regex.free_aheads(ahead);
     let u = regex.free_states(back);
     regex.Regex.regex(
       code, ranges, names, groups, empty, looks, first, sources, runs, regex.no_aheads(),
-      regex.nothing(), vec.new(regex.Words)
+      regex.nothing(), vec.new(regex.Words), letters
     )
   }
 }
@@ -1270,11 +1270,9 @@ proc test.unicode_on_demand() -> Bool {
     && found("(?u)\\w", "\u{40100}\u{401ef}\u{e0100}", "8-12")
     && found("(?u)\\w{8}", "éééé日本語ü", "0-19") && found("(?iu-u)É", "é", "")
     && found("(?iu)[^é]", "Éa", "2-3") && found("(?u)\\w(?-u:\\b)", "é a", "3-4")
-    && found(
-      "(?u)a\\b", "a",
-      "bad 5 with (?u) there is no \\b for the words of all languages; write (?-u:\\b) for that of ASCII",
-    ) && folded("élan", "ÉLAN") && folded("[à-é]lan\\b", "Élan") && !folded("k", "\u{212a}")
-    && !folded("\\w", "é") && folded("\u{212a}", "k") && finds_folded("(?i:É)", false, "é")
+    && found("(?u)\\w\\b", "é a", "0-2 3-4") && folded("élan", "ÉLAN")
+    && folded("[à-é]lan\\b", "Élan") && !folded("k", "\u{212a}") && !folded("\\w", "é")
+    && folded("\u{212a}", "k") && finds_folded("(?i:É)", false, "é")
     && !finds_folded("(?i:a)É", false, "aé") && folded("^\\x{c9}$", "é") && !folded("[^é]", "Éé")
     && folded("ü", "Ü")
 }
@@ -1363,4 +1361,143 @@ proc test.no_empty_match_anywhere() -> Bool {
       break(true)
     }
   }
+}
+
+// ----- `\b` for the letters of all languages -----
+//
+// `regex_words.vow` compares the six forms with the crate `regex` of Rust.
+
+// The one difference from it: the crate looks back over up to three bytes that continue no character, and so sees the `é` in
+// front of the `x` here. Here such a byte is no letter of a word, as with `\b` of ASCII.
+proc test.words_and_stray_bytes() -> Bool {
+  found("(?u)\\b{start}x", "é\x80x", "3-4") && found("(?u)\\bx", "a\x80x", "2-3")
+    && found("(?u)\\b", "é\x80", "0-0 2-2") && found("(?u)\\B", "\x80\x80", "")
+  // As the crate: the half ones ask for a character where they look.
+  && found("(?u)\\b{start-half}x", "\xffx", "")
+}
+
+proc test.words_and_groups() -> Bool {
+  is(groups("(?u)\\b(\\w+) (\\w+)\\b", "да нет!"), " 0 11 0 4 5 11")
+    && is(groups("(?u)(a|я)\\b(\\W)", "aя- я!"), " 1 4 1 3 3 4")
+}
+
+// What `vgrep -w` compiles: a line is the text for `^` and `$`, and only the two ends are of all languages.
+proc test.words_in_lines() -> Bool {
+  match regex.compile_folded("(?u:\\b{start-half})(?:мир|ab)(?u:\\b{end-half})", true, true) {
+    bad(_, why) => {
+      Str.drop(why);
+      false
+    },
+    ok(r) => {
+      let r2 = {
+        let v = regex.find_all(r, "мирный МИР\nxмир abé ab\nмир");
+        let ok = vec.len(v) == 3 && v[0].from == 13 && v[1].from == 33 && v[2].from == 36;
+        vec.drop(v);
+        ok
+      };
+      regex.free(r);
+      r2
+    },
+  }
+}
+
+// `n` times `piece`, and then `end`.
+fn over(ref piece: Str, n: i64, out: Str) -> Str decreases n {
+  if 0 < n { over(piece, n - 1, text.append_range(out, piece, 0, Str.len(piece))) } else { out }
+}
+
+// How many matches `p` has in `s`, and the sum of where they begin and end, each found from the end of the one before.
+proc tally(ref r: regex.Regex, ref s: Str) -> i64 {
+  let v = regex.find_all(r, s);
+  let sum = for i in 0..vec.len(v) with sum: i64 = 0 { sum +% v[i].from +% v[i].to +% 1000000007 };
+  vec.drop(v);
+  sum
+}
+
+// Every match of the first expression ends only where reading on for the second would have ended, far behind it: after a few
+// matches all of the text is read back from its end. What is found must be what a short text has, over and over.
+proc test.words_in_long_texts() -> Bool {
+  let r = made("(?u)\\bяя\\b.*\\bz\\b|\\bяя\\b");
+  let s = over("яя éяя ", 3000, "");
+  let v = regex.find_all(r, s);
+  let ok = vec.len(v) == 3000
+    && for i in 0..vec.len(v) with ok: Bool = true {
+      ok && v[i].from == 12 * i && v[i].to == 12 * i + 4
+    };
+  vec.drop(v);
+  Str.drop(s);
+  regex.free(r);
+  ok
+}
+
+// How many matches `r` has in the words of `s`, which a space ends, each searched by itself; and where they are, one by one, in
+// `v` from `at` on. -1 if one is not there.
+proc word_by_word(ref r: regex.Regex, ref s: Str, ref v: vec.Vec(regex.Span)) -> i64 {
+  loop (i: i64 = 0, at: i64 = 0) -> i64 where 0 <= i {
+    if i < Str.len(s) {
+      let end = match text.find_byte(s, ' ', i) {
+        some(k) => k,
+        none => Str.len(s),
+      };
+      let word = text.slice(s, i, end);
+      let w = regex.find_all(r, word);
+      let next = for j in 0..vec.len(w) with next: i64 = at {
+        if 0 <= next && next < vec.len(v) && v[next].from == i + w[j].from
+          && v[next].to == i + w[j].to {
+          next + 1
+        } else {
+          -1
+        }
+      };
+      vec.drop(w);
+      Str.drop(word);
+      if next < 0 {
+        break(-1)
+      } else if 0 <= end && end < Str.len(s) {
+        continue(end + 1, next)
+      } else {
+        break(next)
+      }
+    } else {
+      break(at)
+    }
+  }
+}
+
+// More states than are kept at a time, so that they are made again and again. What is found in the long text must be what is
+// found in its words one by one, which need few.
+proc test.words_with_many_states() -> Bool {
+  let r = made("(?u)\\b[aб]*a[aб]{12}\\b{end-half}");
+  let s = for i in 0..20000 with s: Str = "" {
+    let k = i64.and(i64.shr_u(i *% 2654435761, 7), 1023);
+    if k < 40 {
+      Str.push(s, ' ')
+    } else if i64.and(k, 1) == 0 {
+      Str.push(s, 'a')
+    } else {
+      text.push_char(s, 1073)
+    }
+  };
+  let v = regex.find_all(r, s);
+  let found = vec.len(v);
+  let same = word_by_word(r, s, v) == found;
+  vec.drop(v);
+  Str.drop(s);
+  regex.free(r);
+  same && 100 < found
+}
+
+// With `\b` under `(?u)` the places that every match has, or the bytes with which one begins, are looked for with vectors.
+proc test.words_skipped_to() -> Bool {
+  let s = over(" яяяяяяяя,中中中中中中中中中中,........", 20, "é12 ab1234 Zed ");
+  let n = Str.len(s);
+  let s = Str.concat(s, "1234é 56 Ab");
+  let numbers = $"{n + 7}-{n + 9}";
+  let names = $"12-15 {n + 10}-{n + 12}";
+  let ok = found("(?u)\\b[0-9]{4}\\b", s, "") && found("(?u)\\b[0-9]+\\b", s, numbers)
+    && found("(?u)\\b[A-Z][a-z]+", s, names) && found("(?u)[0-9]{4}\\b", s, "7-11");
+  Str.drop(numbers);
+  Str.drop(names);
+  Str.drop(s);
+  ok
 }

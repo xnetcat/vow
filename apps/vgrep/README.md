@@ -25,8 +25,10 @@ On a screen it prints colours, headings and the numbers of lines, as ripgrep doe
 
 ## Different from ripgrep
 
-- `\w`, `\d`, `\s`, `\b` and `-w` are for ASCII; in ripgrep for all of Unicode. `(?u)` in the expression makes the first three those of all
-  languages. `-i`, `-S` and `(?i)` are for the letters of all languages, except that `k` and `s` do not find the sign for Kelvin and the long `ſ`.
+- `\w`, `\d`, `\s` and `\b` are for ASCII; in ripgrep for all of Unicode. `(?u)` in the expression makes them those of all languages. `-i`, `-S`
+  and `(?i)` are for the letters of all languages, except that `k` and `s` do not find the sign for Kelvin and the long `ſ`.
+- `-w` is for the letters of all languages, as in ripgrep. Where the text is not all ASCII it costs more than in text that is: `-c -e 'мир|ёж'`
+  on 26 MB of Russian, French and English words took 1.0 thousand million instructions, and 0.5 with words of ASCII only.
 - The files always come in the order of their names, which in ripgrep takes `--sort path` and one processor.
 - Not there: `-P`, `-U`, `-z`, `-E`, `--pre`, `--type-add`, `--colors`, `--hyperlink-format`, `-j`, and a configuration file. `taskset` keeps it to fewer processors.
 - An option with a value can only come once, and of options that contradict each other the order does not count: `-N` wins over `-n`, `-s` over `-i`,

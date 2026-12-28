@@ -583,7 +583,7 @@ proc main() {
 
 `examples/links.vow` finds the links in a text and writes others.
 
-`\d`, `\w`, `\s`, `\b` and `(?i)` are for ASCII. After `(?u)` the first three and `(?i)` are for all languages:
+`\d`, `\w`, `\s`, `\b` and `(?i)` are for ASCII. After `(?u)` they are for all languages:
 
 ```vow
 import "std/regex.vow";
@@ -603,7 +603,32 @@ proc main() {
 // prints: <ÉLAN VITAL>, <Élan été>
 ```
 
-There is no `\b` for the words of all languages: under `(?u)` it is an error, and `(?-u:\b)` is that of ASCII.
+Under `(?u)`, `\b`, `\B`, `\b{start}`, `\b{end}`, `\b{start-half}` and `\b{end-half}` go by the letters that `\w` has there, and
+`(?-u:\b)` stays that of ASCII. None of them holds between the bytes of one character, and next to bytes that are not UTF-8 `\B` and the
+half ones do not. They do what Rust's crate `regex` 1.13 does, but for two things: the crate looks back over up to three bytes that
+continue no character, so that in `é\x80x` it finds no `\b` in front of the `x`, which is found here; and its Unicode is 16, here 17.
+
+```vow
+import "std/regex.vow";
+
+proc main() {
+  match regex.compile("(?u)\\bмир\\b") {
+    ok(r) => {
+      print_line(regex.replace(r, "мир, мирный и Мир: мир!", "<$0>"));
+      regex.free(r)
+    },
+    bad(at, why) => {
+      print_line(why);
+      Str.drop(why)
+    },
+  };
+}
+// prints: <мир>, мирный и Мир: <мир>!
+```
+
+For an expression with one of these no table is made in advance: its states are made as a text needs them, for each search. A word or
+a place that every match has, or a beginning with few different bytes, is looked for with vectors as before. On 10 MB of Russian, French
+and English words (one machine, x86-64) `(?u)\b\w+\b` took 2.1 thousand million instructions and `(?u)\w+` 0.7.
 
 A program has at most 20,000 instructions, and `{n}` writes what it repeats `n` times; `compile` says `bad` for more. `\w` of all languages takes
 more than 2,200 of them: `(?u)\w{8}` fits and `(?u)\w{9}` does not. For `(?u)\d` the most is 113, for `(?u)\s` 1249, for `\w` of ASCII 9998.
