@@ -201,7 +201,7 @@ thread that was spawned to reach the rest of the program; the cells of section 4
 | `chan.put(T, ref s, value) -> Bool`, `chan.drop(T, r)` | the same as `chan.send` and `chan.finish` for values that may be dropped |
 
 `chan.new` takes the memory for all `room` places when it is called, as Go and Rust do, and so do `order.open`,
-`order.open_requests` and `order.sides`. A huge `room` is no way to say "no limit": the program stops with `out of memory`.
+`order.open_requests` and `order.pipe`. A huge `room` is no way to say "no limit": the program stops with `out of memory`.
 When senders should seldom wait, give a number that is meant, such as 1024.
 
 ```vow
