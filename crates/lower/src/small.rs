@@ -14,7 +14,7 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, I64_EQ, I64_LE, I64_LT, REFINED, REFINED_VALUE};
-use vow_core::{DataDecl, Decl, Mult, Term, TermRef};
+use vow_core::{Arm, DataDecl, Decl, Mult, Term, TermRef};
 
 use crate::term::{spine, subst_params};
 use crate::types::Cell;
@@ -46,52 +46,51 @@ fn either(a: Range, b: Range) -> Range {
     }
 }
 
-/// A range outside of which `t` does not have the truth value `truth`, for the number in the variable `k`.
-fn where_it_is(t: &Term, truth: bool, k: u32) -> Range {
+/// For the number in the variable `k` two ranges: outside of the first `t` is not true, and outside of the second not false. Both at
+/// once: what a `match` looks at is needed for each of them, and conditions stand in conditions.
+fn where_it_is(t: &Term, k: u32) -> [Range; 2] {
+    let nothing = [ALL, ALL];
     match t {
-        Term::Global { name, .. } if [BOOL_TRUE, BOOL_FALSE].contains(&&**name) => {
-            if (**name == *BOOL_TRUE) == truth {
-                ALL
-            } else {
-                NONE
-            }
-        }
+        Term::Global { name, .. } if **name == *BOOL_TRUE => [ALL, NONE],
+        Term::Global { name, .. } if **name == *BOOL_FALSE => [NONE, ALL],
         Term::App { fun, arg: b, .. } => {
-            let Term::App { fun, arg: a, .. } = &**fun else { return ALL };
-            let Term::Global { name, .. } = &**fun else { return ALL };
+            let Term::App { fun, arg: a, .. } = &**fun else { return nothing };
+            let Term::Global { name, .. } = &**fun else { return nothing };
             let c = match (&**a, &**b) {
                 (Term::Int { value, .. }, x) | (x, Term::Int { value, .. }) if is_number(x, k) => *value,
-                _ => return ALL,
+                _ => return nothing,
             };
-            let above = |c: i64| c.checked_add(1).map_or(NONE, |c| (c, i64::MAX));
-            let below = |c: i64| c.checked_sub(1).map_or(NONE, |c| (i64::MIN, c));
+            let (from, to) = ((c, i64::MAX), (i64::MIN, c));
+            let above = c.checked_add(1).map_or(NONE, |c| (c, i64::MAX));
+            let below = c.checked_sub(1).map_or(NONE, |c| (i64::MIN, c));
             // Whether it says `c .. self` or `self .. c`.
             let first = matches!(&**a, Term::Int { .. });
-            match (&**name, first, truth) {
-                (I64_LE, true, true) | (I64_LT, false, false) => (c, i64::MAX),
-                (I64_LE, false, true) | (I64_LT, true, false) => (i64::MIN, c),
-                (I64_LT, true, true) | (I64_LE, false, false) => above(c),
-                (I64_LT, false, true) | (I64_LE, true, false) => below(c),
-                (I64_EQ, _, true) => (c, c),
-                _ => ALL,
+            match (&**name, first) {
+                (I64_LE, true) => [from, below],
+                (I64_LE, false) => [to, above],
+                (I64_LT, true) => [above, to],
+                (I64_LT, false) => [below, from],
+                (I64_EQ, _) => [(c, c), ALL],
+                _ => nothing,
             }
         }
         // `a && b`, `a || b`, `!a` and `if`.
         Term::Match { scrut, eq_name, arms, .. } => {
-            let mut all = NONE;
+            // A constructor with fields is none of `Bool`: with what it binds, `k` would be another variable.
+            let is_bool = |a: &Arm| a.binders.is_empty() && matches!(&*a.ctor, "true" | "false");
+            if !arms.iter().all(is_bool) {
+                return nothing;
+            }
+            let [yes, no] = where_it_is(scrut, k);
+            let mut all = [NONE, NONE];
             for arm in arms {
-                // A constructor with fields is none of `Bool`: with what it binds, `k` would be another variable.
-                let of = match (&*arm.ctor, arm.binders.is_empty()) {
-                    ("true", true) => true,
-                    ("false", true) => false,
-                    _ => return ALL,
-                };
-                let within = where_it_is(&arm.body, truth, k + u32::from(eq_name.is_some()));
-                all = either(all, both(where_it_is(scrut, of, k), within));
+                let here = if *arm.ctor == *"true" { yes } else { no };
+                let within = where_it_is(&arm.body, k + u32::from(eq_name.is_some()));
+                all = [0, 1].map(|i| either(all[i], both(here, within[i])));
             }
             all
         }
-        _ => ALL,
+        _ => nothing,
     }
 }
 
@@ -176,8 +175,8 @@ impl Lowerer<'_> {
         };
         let Term::Eq { lhs, rhs, .. } = &*cond.term else { return Some(of) };
         let holds = match &**rhs {
-            Term::Global { name, .. } if **name == *BOOL_TRUE => where_it_is(lhs, true, k),
-            Term::Global { name, .. } if **name == *BOOL_FALSE => where_it_is(lhs, false, k),
+            Term::Global { name, .. } if **name == *BOOL_TRUE => where_it_is(lhs, k)[0],
+            Term::Global { name, .. } if **name == *BOOL_FALSE => where_it_is(lhs, k)[1],
             _ => ALL,
         };
         Some(both(of, holds))
@@ -188,7 +187,7 @@ impl Lowerer<'_> {
 mod tests {
     use super::*;
     use crate::term::{app, global, mk, var};
-    use vow_core::{Arm, Span};
+    use vow_core::Span;
 
     fn number(value: i64) -> TermRef {
         mk(Term::Int { value, span: Span::NONE })
@@ -208,7 +207,8 @@ mod tests {
             for c in ends {
                 for truth in [true, false] {
                     let (first, second) = (compare(op, number(c), var(0)), compare(op, var(0), number(c)));
-                    let (r, s) = (where_it_is(&first, truth, 0), where_it_is(&second, truth, 0));
+                    let of = usize::from(!truth);
+                    let (r, s) = (where_it_is(&first, 0)[of], where_it_is(&second, 0)[of]);
                     for x in ends {
                         assert!(is(c, x) != truth || r.0 <= x && x <= r.1, "{op} {c} {x} {truth}");
                         assert!(is(x, c) != truth || s.0 <= x && x <= s.1, "{op} {x} {c} {truth}");
@@ -239,8 +239,29 @@ mod tests {
             span: Span::NONE,
         });
         for t in [compare(I64_LE, var(1), number(3)), compare("i64.add", var(0), number(3)), var(0), number(1), of_another] {
-            assert_eq!(where_it_is(&t, true, 0), ALL);
+            assert_eq!(where_it_is(&t, 0), [ALL, ALL]);
         }
+    }
+
+    /// `if scrut { yes } else { no }`.
+    fn choice(scrut: TermRef, yes: TermRef, no: TermRef) -> TermRef {
+        let arm = |ctor: &str, body| Arm { ctor: ctor.into(), binders: vec![], mults: vec![], body, span: Span::NONE };
+        let arms = vec![arm("true", yes), arm("false", no)];
+        mk(Term::Match { scrut, scrut_ty: None, eq_name: None, motive: None, arms, borrow: false, span: Span::NONE })
+    }
+
+    /// Conditions in the place of what is looked at. Each more once took twice the time, so 200 of them would not end.
+    #[test]
+    fn conditions_in_conditions_are_read_once() {
+        let (yes, no) = (|| global(BOOL_TRUE), || global(BOOL_FALSE));
+        let is = |n: i64| compare(I64_EQ, var(0), number(n));
+        let any = (1..200).fold(is(0), |t, n| choice(t, yes(), is(n)));
+        assert_eq!(where_it_is(&any, 0), [(0, 199), ALL]);
+        let all = (1..200).fold(compare(I64_LE, number(0), var(0)), |t, n| choice(t, compare(I64_LE, var(0), number(300 - n)), no()));
+        assert_eq!(where_it_is(&all, 0), [(0, 101), ALL]);
+        let turned = (0..200).fold(compare(I64_LE, number(7), var(0)), |t, _| choice(t, no(), yes()));
+        assert_eq!(where_it_is(&turned, 0), [(7, i64::MAX), (i64::MIN, 6)]);
+        assert_eq!(where_it_is(&choice(turned, no(), yes()), 0), [(i64::MIN, 6), (7, i64::MAX)]);
     }
 
     #[test]
