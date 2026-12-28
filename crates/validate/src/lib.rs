@@ -17,6 +17,8 @@
 //!   may be missing is in [`Inst::loose`];
 //! - the kinds of steps that the instruction is for are among those that made the result ([`Inst::steps`], [`work`]), and
 //!   where it only moves words, each word of the result is the right one ([`Inst::words`]);
+//! - for some numbers as operands, its code leaves what the instruction means ([`meaning`]): it runs on a model of the
+//!   processor (`trial.rs`), along all jumps, and so does a branch by a comparison of floats;
 //! - it reads and writes the memory of the program where the graph does, and as much ([`Access`]), and extends a number of
 //!   fewer than 64 bits as the graph says; an address that is only computed is that of the graph, too;
 //! - a word of the runtime is read from the place where the runtime has it ([`Runtime`]), and an address that is compared
@@ -37,9 +39,8 @@
 //!
 //! # What is not
 //!
-//! - All of what the bytes of an instruction compute. That the kinds of steps are there is checked, but not in which order
-//!   they take the operands, by how much a step inside of another one shifts, nor that there is one too many.
-//! - Whether a conditional jump tests the right condition, but for those that compare two integers of 64 bits.
+//! - What the bytes of an instruction compute for all numbers. The trial is with a few of them, chosen for the operation.
+//! - What the code of a loop in vector instructions computes, which has no graph.
 //! - That there are no other numbers than those with an edge, where the graph says so ([`End::Switch`]).
 //! - That an address is within the memory of the program.
 //! - What the runtime does (allocation, output, threads). Its convention for calls is taken for granted.
@@ -50,16 +51,19 @@ mod arm64;
 mod follow;
 mod list;
 mod machine;
+pub mod meaning;
 mod origin;
 mod question;
 mod routine;
 #[cfg(test)]
 mod tests;
+mod trial;
 pub mod work;
 mod x86;
 
 pub use list::List;
 pub use machine::Reg;
+use meaning::{Asks, Meaning};
 use std::collections::HashMap;
 use work::Works;
 
@@ -135,6 +139,8 @@ pub struct Inst {
     pub steps: &'static [Works],
     /// The words of the result are these of the operands: which operand, and which word of it.
     pub words: &'static [(u8, u8)],
+    /// What it computes: the code runs for some operands.
+    pub meaning: Meaning,
 }
 
 /// The most entries in [`Inst::steps`] and [`Stop::steps`].
@@ -301,7 +307,7 @@ pub struct Access {
     pub extend: Extend,
     pub load: bool,
     pub store: bool,
-    /// The value of 64 bits that a store writes as it is, if it is one of that kind.
+    /// The value that a store writes as it is, or the lowest bytes of which, if it is one of that kind.
     pub value: Option<Arg>,
 }
 
@@ -342,6 +348,8 @@ pub enum End {
         known: Option<bool>,
         /// The condition, if it is one between integers.
         test: Option<Test>,
+        /// The same, if it is one between floats.
+        real: Option<Asks>,
     },
     /// Goes to the edge of this number, and for a number without an edge, without a sign, to the last one. `exact`: there are
     /// no such numbers, which is what the program says, and the code need not ask.

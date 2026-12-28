@@ -1338,7 +1338,7 @@ fn function(
         Inst::Vector { args, .. } => arm::CLOBBERS | ((1 << args.len()) - 1),
         _ => LOST,
     };
-    let told = tell.map(|name| Told::new(f, &cfg, &ARM64, name.to_owned(), &|k| kernels.number(k)));
+    let told = tell.map(|name| Told::new(f, &cfg, &ARM64, name.to_owned(), checks, &|k| kernels.number(k)));
     // `limit` is off for programs that are not optimised.
     #[allow(unused_mut)]
     let (mut named, mut alloc) = match limit {

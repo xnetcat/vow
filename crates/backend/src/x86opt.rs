@@ -2983,7 +2983,7 @@ fn function(
         _ => CALLER_SAVED,
     };
     let machine = if rt.reach == Reach::R15 { &X86_WITHOUT_R15 } else { &X86 };
-    let told = tell.is_some().then(|| Told::new(f, &cfg, machine, name.to_owned(), &|k| kernels.number(k)));
+    let told = tell.is_some().then(|| Told::new(f, &cfg, machine, name.to_owned(), true, &|k| kernels.number(k)));
     #[allow(unused_mut)]
     let (mut named, mut alloc) = split::allocate(f, &cfg, &order, &freq, frame, machine, &destroyed);
     #[cfg(debug_assertions)]

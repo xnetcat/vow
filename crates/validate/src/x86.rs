@@ -3,7 +3,7 @@
 //! makes are refused, so that an error in this table shows, and so are bytes that no processor with AVX2 knows: a
 //! field with a number that means nothing, or a prefix where there is none.
 
-use crate::machine::{Address, Flags, Flow, Item, Reg, Shape, Slot, SpChange, Step, SP};
+use crate::machine::{Address, Flags, Flow, How, Item, Reg, Shape, Slot, SpChange, Step, SP};
 use crate::work::{self, width, Works};
 use crate::{Extend, Is, Segment};
 
@@ -218,7 +218,7 @@ impl Decoder<'_, '_> {
                     if group != 7 {
                         self.s.reg(RAX, Item::Unknown);
                     } else if bytes == 8 {
-                        self.s.compared = Some((false, Item::Of(Slot::Reg(RAX, 0)), Item::Const(k as u64)));
+                        self.s.compared = Some((How::Whole, Item::Of(Slot::Reg(RAX, 0)), Item::Const(k as u64)));
                     }
                     return Ok(());
                 }
@@ -245,7 +245,7 @@ impl Decoder<'_, '_> {
                 if group != 7 {
                     self.write(to, bytes, Item::Unknown)?;
                 } else if bytes == 8 {
-                    self.s.compared = Some((false, Self::slot(to), Self::slot(from)));
+                    self.s.compared = Some((How::Whole, Self::slot(to), Self::slot(from)));
                 }
                 Ok(())
             }
@@ -293,7 +293,7 @@ impl Decoder<'_, '_> {
                 self.s.work = sum(group & 7) | width(bytes);
                 let from = match (group & 7, rm) {
                     (7, _) => {
-                        self.s.compared = (bytes == 8).then(|| (false, Self::slot(rm), Item::Const(k as u64)));
+                        self.s.compared = (bytes == 8).then(|| (How::Whole, Self::slot(rm), Item::Const(k as u64)));
                         return Ok(());
                     }
                     (4, Rm::R(RSP)) if bytes == 8 && k < 0 && (-k).count_ones() == 1 => {
@@ -311,7 +311,7 @@ impl Decoder<'_, '_> {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(Rm::R(reg), bytes);
                 self.read(rm, bytes);
-                self.s.compared = (bytes == 8).then(|| (true, Self::slot(rm), Self::slot(Rm::R(reg))));
+                self.s.compared = (bytes == 8).then(|| (How::Bits, Self::slot(rm), Self::slot(Rm::R(reg))));
                 self.s.work = work::AND | width(bytes);
                 self.s.zero = true;
                 Ok(())
@@ -327,7 +327,9 @@ impl Decoder<'_, '_> {
             0x88 | 0x89 => {
                 let (reg, rm) = self.modrm(0)?;
                 self.read(Rm::R(reg), bytes);
-                self.write(rm, bytes, if bytes == 8 { Self::slot(Rm::R(reg)) } else { Item::Unknown })
+                // To memory the lowest bytes go as they are.
+                let whole = bytes == 8 || matches!(rm, Rm::M(_)) && (bytes > 1 || self.p.rex || reg < 4) && reg != RSP;
+                self.write(rm, bytes, if whole { Self::slot(Rm::R(reg)) } else { Item::Unknown })
             }
             0x8A | 0x8B => {
                 let (reg, rm) = self.modrm(0)?;
@@ -483,7 +485,8 @@ impl Decoder<'_, '_> {
                         // The bits above those of a smaller operand count for nothing.
                         let mask = if bytes == 8 { k as u64 } else { k as u64 & ((1 << (8 * bytes)) - 1) };
                         let low = bytes > 1 || self.p.rex || matches!(rm, Rm::R(0..=3));
-                        self.s.compared = (low && matches!(rm, Rm::R(_)) || bytes == 8).then(|| (true, Self::slot(rm), Item::Const(mask)));
+                        self.s.compared =
+                            (low && matches!(rm, Rm::R(_)) || bytes == 8).then(|| (How::Bits, Self::slot(rm), Item::Const(mask)));
                         Ok(())
                     }
                     2 | 3 => {
@@ -849,6 +852,7 @@ impl Decoder<'_, '_> {
             0x2E | 0x2F => {
                 self.s.read(XMM + reg);
                 self.wide_read(rm, if x.pp == 1 { 8 } else { 4 });
+                self.s.compared = (x.pp == 1).then(|| (How::Real, of(Rm::R(reg))(0), of(rm)(0)));
             }
             // Shifts by a constant: with VEX the result has a register of its own.
             0x71..=0x73 => {

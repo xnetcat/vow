@@ -299,6 +299,20 @@ proc main() {
     finds(&[path], 1, 12, &[X86_64Linux, X86_64Windows].map(|t| (Fault::Last, t)), 5);
 }
 
+/// The operands and the kinds of steps are right, and what comes out is not.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_another_result_of_the_same_operands() {
+    use vow_backend::faults::Fault;
+    use vow_backend::Target::{Arm64Linux, X86_64Linux, X86_64Windows};
+    let dir = TempDir::new("values");
+    let path = dir.path("values.vow");
+    std::fs::write(&path, VALUES).expect("write");
+    let kinds = [Fault::Swap];
+    let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Linux), (*f, X86_64Windows)]);
+    finds(&[path], 1, 40, &all.collect::<Vec<_>>(), 4);
+}
+
 /// Mistakes that the validator does not find yet: too few are refused.
 #[cfg(debug_assertions)]
 #[test]
@@ -308,7 +322,7 @@ fn it_does_not_find_these_yet() {
     let dir = TempDir::new("yet");
     let path = dir.path("values.vow");
     std::fs::write(&path, VALUES).expect("write");
-    let kinds = [Fault::Swap, Fault::Real, Fault::Nan, Fault::Lanes, Fault::Twice, Fault::Jump];
+    let kinds = [Fault::Real, Fault::Nan, Fault::Lanes, Fault::Twice, Fault::Jump];
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Linux)]);
     let all: Vec<_> = all.chain([(Fault::Amount, Arm64Linux)]).collect();
     for ((fault, target), (made, found)) in all.iter().zip(counted(&[path], 1, 40, &all, 4)) {
