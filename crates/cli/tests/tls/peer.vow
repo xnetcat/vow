@@ -1576,10 +1576,9 @@ fn edited(s: option.Owned(tls.Session), e: Edit) -> option.Owned(tls.Session) {
         },
         ticket => {
           let n = Str.len(ticket);
-          tls.Session.mk(
-            suite, key, text.push_byte(text.truncate(ticket, n - 1), 7), add, since, until, host,
-            checked
-          )
+          let last = text.byte_at(ticket, n - 1);
+          let ticket = text.push_byte(text.truncate(ticket, n - 1), if last == 7 { 8 } else { 7 });
+          tls.Session.mk(suite, key, ticket, add, since, until, host, checked)
         },
         host => {
           Str.drop(host);
