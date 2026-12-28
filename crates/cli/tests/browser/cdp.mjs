@@ -135,6 +135,9 @@ export class Browser {
   }
 }
 
+/** Whether a question to a page has no answer because the page went away meanwhile. The browser has more than one way to say so. */
+const isGone = (e) => /Inspected target navigated|context was destroyed|Cannot find (default execution )?context|Promise was collected/.test(e.message);
+
 export class Page {
   constructor(browser, session, target) {
     Object.assign(this, { browser, session, target, listeners: [], errors: [], console: [], requests: [] });
@@ -180,18 +183,20 @@ export class Page {
   /** Calls the function `f` in the page. */
   call(f, ...args) { return this.eval(`(${f})(...${JSON.stringify(args)})`); }
 
-  /** Waits until the expression is true. */
+  /** Waits until the expression is true, in this page or in the one that comes after it. */
   async until(expression, ms = 15000) {
     const end = Date.now() + ms;
     for (;;) {
-      if (await this.eval(expression)) return;
+      if (await this.eval(expression).catch((e) => { if (!isGone(e)) throw e; })) return;
       if (Date.now() > end) throw new Error(`not true within ${ms} ms: ${expression}`);
       await new Promise((r) => setTimeout(r, 20));
     }
   }
 
-  /** Two animation frames: everything that an event started is on the page. */
-  frame() { return this.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(0))))"); }
+  /** Two animation frames: everything that an event started is on the page. A page that the event left has none. */
+  async frame() {
+    await this.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(0))))").catch((e) => { if (!isGone(e)) throw e; });
+  }
 
   /** Presses a key: "Enter", "a", "Alt+ArrowUp". */
   async key(name) {

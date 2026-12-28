@@ -258,6 +258,11 @@ impl Unit {
         self.decls.iter().map(|d| &d.names[0].0)
     }
 
+    /// The same with those of every member of a group.
+    pub fn named(&self) -> impl Iterator<Item = &Name> {
+        self.decls.iter().flat_map(|d| &d.names[..d.named]).map(|(n, _)| n)
+    }
+
     /// Each name with the hash of the elaborated declaration that brings it, names of variables and places in it included.
     pub fn bodies(&self) -> impl Iterator<Item = (&Name, &Hash)> {
         self.decls.iter().flat_map(|d| d.names.iter().map(|(n, _)| (n, &d.sum)))

@@ -573,6 +573,11 @@ errors. An absolute path is `E4004`. A relative path may use `..` and may leave 
 directory. A link in the place of a file, also of the root, may lead only to a file whose name ends in `.vow`, too. A program has at most 10,000 files (`E4006`), each a regular file of at most 16 MiB.
 The file given on the command line is the root and must contain `main`; it can also be a pipe.
 
+No program declares a name that a file of the standard library declares, whether or not it imports that module (`E1003`). Only exact names are taken:
+`fn heap.len` is an error, and `fn heap.weight` is none, because `std/heap.vow` has no `heap.weight`. A file with exactly the text of a module of the
+library may have its names; of an edited copy at `std/heap.vow` the error says that `vow` has to be built with it first.
+The words of `extern "C"`, such as `c.int` ([FFI](FFI.md)), are taken in the same way: there they are types of C, whatever a program declares.
+
 ### 4.2 The standard library
 
 `std/builtins.vow` and `std/std.vow` are always loaded, and `std/operators.vow` for a file that names one of its interfaces, such as `std.Ord` (5.14). Every
@@ -2631,7 +2636,8 @@ The parser and the elaborator run only once, and what they get wrong both checke
 reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
 and compares it with the terms that were checked: parameters, conditions, result, `decreases`, `needs`, the fields of a type, the
 operations of a service, the law of an `axiom`, and the type and the value of a constant, which proofs know (3.7). `E4109` is a difference, `E4110` a declaration that is only in
-the file or only among the checked ones. The text that `derive` writes is compared, too. The bodies of functions are not. A
+the file or only among the checked ones. A program that declares a name of the library for which this checker looks, such as `vec.Vec`, is `E4109`, too,
+and so is a name that two files declare. The text that `derive` writes is compared, too. The bodies of functions are not. A
 statement with a form that this parser does not know is no error; `vow check` lists it as `not compared with its
 file`. The length of a statement does not matter: this parser stops at 20,000 operators, calls and `else` that nest in each other, and the first one refuses less than that
 as nested too deeply (`E0103`).
@@ -3123,7 +3129,7 @@ code is missing here):
 | `E0128` | The name of a constant in a pattern, which does not compare with it |
 | `E1001` | A name that is not a local or an earlier global |
 | `E1002` | `_` referenced or used where a real name is required |
-| `E1003` | A declaration name that is already declared |
+| `E1003` | A declaration name that is already declared, or that the library has |
 | `E1004` | Two constructors with the same name in one type |
 | `E1005` | Two binders with the same name in one match arm |
 | `E1006` | A zero-parameter fn or proc used other than as `f()` |

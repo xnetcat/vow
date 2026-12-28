@@ -13,6 +13,14 @@ opt-level = 1
 # Enough for backtraces; full debug information takes gigabytes.
 debug = "line-tables-only"
 
+# The build script of vow-cli parses the library with vow-syntax, which is compiled once if this is as for everything else.
+[profile.dev.build-override]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.release.build-override]
+opt-level = 1
+
 # The reference interpreter runs the examples' long loops in the end-to-end tests.
 [profile.dev.package.vow-backend]
 opt-level = 3

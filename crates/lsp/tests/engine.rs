@@ -224,7 +224,7 @@ proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.ba
     }
     // Nobody calls it, so it does nothing wrong.
     assert_eq!(compare(&mut session, &path, twice), [""; 0]);
-    // A window is only where somebody asks for one, and the library is known by its files and not by its names.
+    // A window is only where somebody asks for one, and no program has a name of the library.
     let window = |start: &str, main: &str| format!("{twice}proc window.start() -> Bool {{ {start} }}\nproc main() -> i64 {{ {main} }}\n");
     assert_eq!(compare(&mut session, &path, &window("true", "two()")), ["E2708"]);
     assert_eq!(compare(&mut session, &path, &window("two() == 1", "0")), [""; 0]);
@@ -233,7 +233,7 @@ proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.ba
 proc order.run(n: i64) -> i64 { if n < 1 { order.inside(n) } else { order.run(n - 1) } }
 proc main() -> i64 { order.run(3) }
 ";
-    assert_eq!(compare(&mut session, &path, own), [""; 0]);
+    assert_eq!(compare(&mut session, &path, own), ["E1003"; 2]);
     // A test begins somewhere, too.
     let test = format!("{twice}proc test.a() -> Bool {{ two() == 1 }}\n");
     assert_eq!(compare(&mut session, &path, &test), ["E2708"]);
@@ -511,7 +511,7 @@ fn a_file_that_changes_on_disk_is_loaded_again() {
 fn programs_behind_one_library_are_as_checked_alone() {
     let root = directory("library");
     let own = [
-        // `std/heap.vow` declares this too, but the program does not import it.
+        // `std/heap.vow` declares this, whether or not the program imports it.
         ("collides.vow", "import \"std/list.vow\";\nfn heap.len(n: i64) -> i64 { n }\nfn one(l: list.List(i64)) -> i64 { heap.len(1) }\n"),
         ("hidden.vow", "import \"std/list.vow\";\nfn one(ghost T: Own, h: heap.Heap(T)) -> i64 { 1 }\nfn two() -> i64 { 2 }\n"),
         (

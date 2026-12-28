@@ -104,6 +104,21 @@ proc much() {
   }
 }
 
+// Whether one of the group is still there after ten seconds: the system may take a while to clear away what was killed.
+proc stays(group: i64) -> Bool {
+  loop (n: i64 = 0) -> Bool {
+    let there = process.is_fine(
+      process.run(process.arg(process.shell("kill -0 -- -$1 2>/dev/null"), $"{group}"))
+    );
+    if there && n < 100 {
+      time.sleep(100000000);
+      continue(n + 1)
+    } else {
+      break(there)
+    }
+  }
+}
+
 proc stops() {
   let begin = time.monotonic();
   match process.start(process.arg(process.command("sleep"), "100")) {
@@ -118,14 +133,9 @@ proc stops() {
       let id = c.pid;
       process.signal_group(c, process.kill());
       print_line(process.wait(c));
-      time.sleep(100000000);
       // This one alone, never a group or all that there are.
       print_line(code(process.send(0 - id, 0)));
-      print_line(
-        process.is_fine(
-          process.run(process.arg(process.shell("kill -0 -- -$1 2>/dev/null"), $"{id}"))
-        ),
-      )
+      print_line(stays(id))
     },
     error(code) => print_line(code),
   }

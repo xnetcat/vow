@@ -466,6 +466,12 @@ impl Session {
         if let Some(taken) = renaming.globals.values().find(|n| known.contains_key(*n) && !renaming.globals.contains_key(*n)) {
             return because(format!("`{taken}` is declared already"));
         }
+        // Whether or not a file of the program imports it. Whoever changes the library itself starts with one of its names.
+        let library = self.engine.host().library_names().module;
+        let taken = renaming.globals.iter().filter(|(old, _)| library(old).is_none()).find_map(|(_, new)| Some((new, library(new)?)));
+        if let Some((name, module)) = taken {
+            return because(format!("`{name}` is a name of the library, declared in std/{module}"));
+        }
         let after = |n: &str| renaming.globals.get(n).map_or(n, String::as_str).to_string();
         let names: BTreeSet<&str> = known.keys().map(String::as_str).collect();
         let new_names: Vec<(String, Form)> = known.iter().map(|(n, k)| (after(n), k.form())).collect();

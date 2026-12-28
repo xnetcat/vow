@@ -5,7 +5,7 @@
 import "std/http.vow";
 import "std/env.vow";
 
-proc bench.serve(h: io.Handle) {
+proc answer(h: io.Handle) {
   loop (c: http.Conn = http.open(h, http.limits())) -> Unit {
     match http.next(c) {
       closed(why) => break(Unit.unit),
@@ -42,7 +42,7 @@ proc main() -> i64 {
         } else {
           match net.accept(l) {
             ok(h) => {
-              bench.serve(h);
+              answer(h);
               continue(l, left - 1)
             },
             error(code) => {
