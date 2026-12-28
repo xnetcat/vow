@@ -1488,6 +1488,7 @@ fn extern_without_host(checked: &Checked, target: Target, module: &str, name: &s
 /// Test seams. Not a stable interface.
 #[doc(hidden)]
 pub mod testing {
+    pub use crate::commands::alone;
     use vow_core::{Decl, Diag};
 
     /// The environment variable that, in debug builds of `vow` only, makes the second

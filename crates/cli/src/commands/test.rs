@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use vow_core::{Decl, Diag, FnDecl, FnKind, Term};
@@ -611,8 +611,22 @@ pub fn capture(mut stream: impl Read) -> String {
     text
 }
 
+/// Held by who makes pipes and starts a program. Linux makes a pipe that no program inherits in one step. macOS makes the pipe first and
+/// marks it then, and a program that another thread starts in between has it as well: as a file that is not its own, and as one more
+/// that holds the pipe open.
+pub fn alone() -> Option<MutexGuard<'static, ()>> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    cfg!(all(unix, not(target_os = "linux"))).then(|| ALONE.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 /// Starts a program that was just written.
 pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    let _alone = alone();
+    spawn_alone(command)
+}
+
+/// [`spawn`] for who has [`alone`].
+pub fn spawn_alone(command: &mut Command) -> std::io::Result<Child> {
     let mut tries = 0;
     loop {
         match command.spawn() {

@@ -146,7 +146,10 @@ fn run_child(cmd: &mut Command, limit: Limit, started: impl FnOnce(&mut std::pro
             cmd.env_remove(name);
         }
     }
+    // As in `vow test`: on macOS a program would inherit the pipes that another thread is making for its own.
+    let alone = vow_cli::testing::alone();
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap_or_else(|e| panic!("cannot spawn {cmd:?}: {e}"));
+    drop(alone);
     started(&mut child);
     let mut so = child.stdout.take().expect("stdout");
     let mut se = child.stderr.take().expect("stderr");

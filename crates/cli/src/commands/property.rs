@@ -12,7 +12,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::test::{capture, spawn, verdict};
+use super::test::{alone, capture, spawn_alone, verdict};
 use crate::host::{self, Program, Watch};
 use crate::shrink::{shrink, Part, Tape};
 
@@ -162,6 +162,7 @@ struct Process<'a> {
 
 impl<'a> Process<'a> {
     fn start(program: &Program, settings: &Settings, keep_output: bool, watch: &'a Watch) -> std::io::Result<Process<'a>> {
+        let alone = alone();
         let (requests, to) = std::io::pipe()?;
         let (from, answers) = std::io::pipe()?;
         let mut command = program.command();
@@ -170,7 +171,8 @@ impl<'a> Process<'a> {
         // Its time is measured here, for each case.
         host::limit(&mut command, settings.memory, u64::from(u32::MAX));
         let given = host::give(&mut command, requests, answers);
-        let mut child = spawn(&mut command)?;
+        let mut child = spawn_alone(&mut command)?;
+        drop(alone);
         // Closes the ends that are the child's.
         drop(command);
         watch.started(&child);

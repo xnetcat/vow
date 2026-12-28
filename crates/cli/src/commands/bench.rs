@@ -21,7 +21,7 @@ use vow_core::{Decl, Diag};
 use vow_lsp::json::{self, Json, Value};
 
 use self::stats::{Change, Samples, Verdict};
-use super::test::{capture, package_files, scratch, spawn, verdict, FAIL, PASS};
+use super::test::{alone, capture, package_files, scratch, spawn_alone, verdict, FAIL, PASS};
 use super::Failure;
 use crate::host::{self, Numbers, Program, Watch};
 use crate::measure::{self, Counter};
@@ -187,13 +187,15 @@ struct Process<'a> {
 
 impl<'a> Process<'a> {
     fn start(program: &Program, watch: &'a Watch) -> std::io::Result<Process<'a>> {
+        let alone = alone();
         let (requests, to) = std::io::pipe()?;
         let (from, answers) = std::io::pipe()?;
         let mut command = program.command();
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         host::ends_with_us(&mut command);
         let given = host::give(&mut command, requests, answers);
-        let mut child = spawn(&mut command)?;
+        let mut child = spawn_alone(&mut command)?;
+        drop(alone);
         drop(command);
         watch.started(&child);
         let said = child.stderr.take().map(|s| std::thread::spawn(move || capture(s)));
