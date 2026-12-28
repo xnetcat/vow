@@ -18,6 +18,7 @@
 //! "No effect" means that no proc is called and that the value cannot end the program: it has no sum with a test, and calls no `fn` that comes to one. The other
 //! rules have no fix.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -25,11 +26,13 @@ use std::rc::Rc;
 
 use vow_core::{Decl, FnKind, Mult, Span, Term};
 use vow_kernel::Env;
+use vow_syntax::comments::comments;
 use vow_syntax::Tok;
 
 use super::{whole_lines, Candidate, Finding, Fix, Next, Others, Verdict, NEVER_HERE, PARAMETER};
 use crate::edits::Edits;
 use crate::engine::Analysis;
+use crate::found::{self, By, BESIDE};
 use crate::names::{Names, Role, SiteKind, Use, UseKind};
 use crate::outline::{self, range, Kind};
 
@@ -154,6 +157,17 @@ impl Rules<'_> {
         self.text.get(at.clone()).unwrap_or_default()
     }
 
+    /// The same without its comments, for a message and for whoever looks at what is written there.
+    fn code(&self, at: &Range<usize>) -> Cow<'_, str> {
+        without_comments(self.part(at))
+    }
+
+    /// The first token from `at`.
+    fn next_token(&self, at: usize) -> Option<&vow_syntax::Token> {
+        let tokens = &self.names.tokens;
+        tokens.get(tokens.partition_point(|t| (t.span.start as usize) < at)).filter(|t| t.tok != Tok::Eof)
+    }
+
     /// The bytes of a statement that goes: its lines, when it has them for itself.
     fn gone(&self, at: &Range<usize>) -> (Range<usize>, String) {
         let lines = whole_lines(self.text, at);
@@ -189,12 +203,14 @@ impl Rules<'_> {
             if self.names.uses.iter().any(|u| prefixes(&u.path).any(|p| declared.contains(p))) {
                 continue;
             }
-            let start = self.text[..at.start].rfind("import").unwrap_or(at.start);
-            let end = self.text[at.end..].find(';').map_or(at.end, |i| at.end + i + 1);
+            // A comment between the two can have such a word or such a sign.
+            let of = self.names.tokens.partition_point(|t| range(t).start < at.start);
+            let start = self.names.tokens[..of].iter().rfind(|t| t.tok == Tok::Import).map_or(at.start, |t| range(t).start);
+            let end = self.names.tokens[of..].iter().find(|t| t.tok == Tok::Semi).map_or(at.end, |t| range(t).end);
             let mut whole = whole_lines(self.text, &(start..end));
             // An import that stood alone leaves one empty line, not two.
-            if self.names.imports.len() == 1 && self.text[whole.end..].starts_with('\n') && self.text[..whole.start].trim().is_empty() {
-                whole.end += 1;
+            if self.names.imports.len() == 1 && self.text[..whole.start].trim().is_empty() && whole != (start..end) {
+                whole.end += empty_line(&self.text[whole.end..]);
             }
             let (edits, message) = (vec![(whole, String::new())], format!("nothing here needs `{path}`"));
             let next = move |_: &[bool]| certain(message.clone(), "Remove the import", edits.clone());
@@ -260,7 +276,7 @@ impl Rules<'_> {
                 (None, _) => vec![(i.whole.clone(), "{}".into())],
             };
             let right = keep(&i.then);
-            let written = self.part(&i.condition);
+            let written = self.code(&i.condition);
             let pure: Edits = vec![(i.condition.clone(), format!("({{ ghost let _ = {written}; {written} }})"))];
             let condition = written.split_whitespace().collect::<Vec<_>>().join(" ");
             let whole = i.whole.clone();
@@ -349,7 +365,7 @@ impl Rules<'_> {
         let mut found = Vec::new();
         for s in self.names.steps.iter().filter(|s| !s.last) {
             let Some(name) = types.get(&s.value.start) else { continue };
-            if self.part(&s.value).split_once('(').is_some_and(|(f, _)| HARMLESS.contains(&f)) {
+            if self.code(&s.value).split_once('(').is_some_and(|(f, _)| HARMLESS.contains(&f)) {
                 continue;
             }
             let Some(d) = data(name) else { continue };
@@ -461,8 +477,8 @@ impl Rules<'_> {
             });
         }
         // The functions that are used as values: they have the parameters that somebody else asks for.
-        let bytes = self.text.as_bytes();
-        let called = |end: usize| bytes[end..].iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'(');
+        let tokens = &self.names.tokens;
+        let called = |end: usize| tokens.get(tokens.partition_point(|t| range(t).start < end)).is_some_and(|t| t.tok == Tok::LParen);
         let values: HashSet<&str> = self.names.uses.iter().filter(|u| !called(u.at().end)).map(|u| u.path.as_str()).collect();
         for b in &self.names.binders {
             let item = self.names.item_at(b.at.start).map(|i| &self.names.items[i]);
@@ -486,7 +502,7 @@ impl Rules<'_> {
     fn frees(&self, binder: usize) -> Vec<&crate::names::Step> {
         let name = &self.names.binders[binder].name;
         let is_free = |s: &&crate::names::Step| {
-            let text = self.part(&s.value);
+            let text = self.code(&s.value);
             let Some((path, rest)) = text.split_once('(') else { return false };
             let word = path.rsplit('.').next().unwrap_or_default();
             let first = rest.trim_start();
@@ -503,7 +519,7 @@ impl Rules<'_> {
     fn needless_copies(&mut self) {
         for l in self.names.lets.iter().filter(|l| !l.ghost) {
             let Some(binder) = l.binder else { continue };
-            let value = self.part(&l.value).to_string();
+            let value = self.code(&l.value).to_string();
             let Some((path, rest)) = value.split_once('(') else { continue };
             if !path.ends_with(".clone") || !path.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '_') {
                 continue;
@@ -547,7 +563,7 @@ impl Rules<'_> {
         let goes_on =
             |r: &Range<usize>| self.names.tokens.iter().filter(|t| t.tok == Tok::Continue && r.contains(&(t.span.start as usize))).count();
         while let Some(i) = self.names.ifs.iter().find(|i| {
-            let end = self.text[i.whole.end..].find(|c: char| !c.is_whitespace()).map(|n| i.whole.end + n + 1);
+            let end = self.next_token(i.whole.end).map(|t| t.span.end as usize);
             block.start < i.whole.start && end == Some(block.end)
         }) {
             let branches = std::iter::once(&i.then).chain(&i.other);
@@ -684,7 +700,7 @@ impl Rules<'_> {
         let (at, a, b) = (bytes(*span), bytes(a.span()), bytes(b.span()));
         // Written like that, and not what something short stands for.
         let written = at.start == a.start && at.end == b.end && a.end < b.start;
-        (written && self.text.get(a.end..b.start).is_some_and(|m| m.trim() == sign)).then_some(([at, a, b], sign))
+        (written && a.end <= b.start && self.code(&(a.end..b.start)).trim() == sign).then_some(([at, a, b], sign))
     }
 
     /// In a condition `+` wraps around, whatever holds for the program. Values from outside meet the condition of a type (`T.check`,
@@ -693,14 +709,11 @@ impl Rules<'_> {
         let mut found: Vec<(Sum, usize, String)> = Vec::new();
         for d in self.file.decls() {
             let Decl::Data(d) = d else { continue };
-            let text = |t: &Term| self.part(&(t.span().start as usize..t.span().end as usize)).to_string();
+            let text = |t: &Term| self.code(&(t.span().start as usize..t.span().end as usize)).to_string();
             let params: Vec<String> = d.params.iter().map(|p| format!("{}: {}", p.name, text(&p.ty))).collect();
             let end = d.span.end as usize;
             // `type T = i64 where ..;` ends before its semicolon.
-            let end = self.text[end..]
-                .find(|c: char| !c.is_whitespace())
-                .filter(|i| self.text[end + i..].starts_with(';'))
-                .map_or(end, |i| end + i + 1);
+            let end = self.next_token(end).filter(|t| t.tok == Tok::Semi).map_or(end, |t| t.span.end as usize);
             for c in &d.ctors {
                 let (conditions, values): (Vec<_>, Vec<_>) = c.fields.iter().partition(|f| f.mult == Mult::Ghost && proves(&f.ty));
                 let values = values.iter().map(|f| format!("ghost {}: {}", f.name, text(&f.ty)));
@@ -721,13 +734,13 @@ impl Rules<'_> {
         found.sort_by_key(|f| (f.0 .0[0].start, f.0 .0[0].end));
         found.dedup_by_key(|f| f.0 .0[0].clone());
         for (([at, a, b], sign), end, function) in found {
-            let (a, b) = (self.part(&a), self.part(&b));
+            let (a, b) = (self.code(&a), self.code(&b));
             let name = named(sign);
             let asks = |fact: &str| vec![(end..end, function.replace("FACT", fact))];
             // What has variables of its own cannot be said behind the type.
             let (plain, fits) =
                 (asks(&format!("i64.eq(({a}) {sign} ({b}), ({a}) {sign} ({b}))")), asks(&format!("i64.{name}_fits({a}, {b})")));
-            let shown = self.part(&at).split_whitespace().collect::<Vec<_>>().join(" ");
+            let shown = self.code(&at).split_whitespace().collect::<Vec<_>>().join(" ");
             self.add("condition-may-wrap", at, move |answers| match answers {
                 [] => Next::Ask(plain.clone()),
                 [true] => Next::Ask(fits.clone()),
@@ -753,7 +766,7 @@ impl Rules<'_> {
         found.sort_by_key(|f| (f.0[0].start, f.0[0].end));
         found.dedup_by_key(|f| f.0[0].clone());
         for ([at, a, b], sign) in found {
-            let (x, y, whole) = (self.part(&a).to_string(), self.part(&b).to_string(), self.part(&at).to_string());
+            let (x, y, whole) = (self.code(&a), self.code(&b), self.code(&at).to_string());
             let fits = format!("Eq(Bool, i64.{}_fits({x}, {y}), true)", named(sign));
             // The fact stands where the sum does, so that it sees the same.
             let place = |fact: &str| vec![(at.clone(), format!("({{ ghost let _: {fact} = auto; {whole} }})"))];
@@ -968,7 +981,27 @@ pub fn unused_declarations(files: &[File], own: usize) -> Vec<Finding> {
     let importing = files.iter().enumerate().filter(|(i, f)| *i != own && f.imports(file)).map(|(_, f)| &f.names);
     let importing: Vec<&Rc<Names>> = importing.chain(file.others.files.iter().map(|(_, n)| n)).collect();
     let elsewhere: HashSet<&str> = importing.iter().flat_map(|n| n.uses.iter().flat_map(|u| prefixes(&u.path))).collect();
-    let mut todo: Vec<usize> = Vec::new();
+    // What is found by its name is in no text. The checkers would miss what they find like that, and nobody else would: the words of a
+    // function for its message, and what `vow test` calls for the types of the parameters of a test.
+    for s in &names.sites {
+        for (words, _) in BESIDE.iter().filter(|(_, by)| *by == By::Message) {
+            leads[s.item].extend(owner.get(format!("{}{words}", s.name).as_str()).copied());
+        }
+    }
+    let mut asked: HashSet<String> = HashSet::new();
+    for f in files.iter().enumerate().filter(|(i, f)| *i == own || f.imports(file)).flat_map(|(_, f)| f.decls()).flat_map(Decl::fns) {
+        for p in f.params.iter().filter(|_| f.name.starts_with("test.")) {
+            walk(&p.ty, true, &mut |t, _| {
+                if let Term::Global { name, .. } = t {
+                    asked.extend(found::for_tests(name));
+                }
+            });
+        }
+    }
+    for n in file.others.files.iter().map(|(_, n)| n).filter(|n| vow_syntax::declares_tests(&n.text)) {
+        asked.extend(n.uses.iter().flat_map(|u| found::for_tests(&u.path)));
+    }
+    let mut todo: Vec<usize> = asked.iter().filter_map(|n| owner.get(n.as_str()).copied()).collect();
     for (i, item) in names.items.iter().enumerate() {
         let name = item.name.as_ref().map_or("", |n| n.0.as_str());
         let public = package.as_ref().is_some_and(|p| of_package(name, p));
@@ -994,24 +1027,70 @@ pub fn unused_declarations(files: &[File], own: usize) -> Vec<Finding> {
     let stays = |i: &usize| !used.contains(i) && names.items[*i].name.as_ref().is_some_and(|(_, at)| allows(at.start));
     let kept: Vec<usize> = (0..names.items.len()).filter(stays).collect();
     let needed = follow(kept.clone());
-    let left = names.items.iter().enumerate().filter(|(i, _)| kept.contains(i) || !needed.contains(i));
-    left.filter_map(|(_, item)| {
-        let (name, at) = item.name.clone()?;
-        // With the comment above it, and the empty line below.
-        let mut start = names.text[..item.span.start].rfind('\n').map_or(0, |i| i + 1);
-        while let Some(before) = names.text[..start].strip_suffix('\n') {
-            let line = before.rfind('\n').map_or(0, |i| i + 1);
-            if !before[line..].trim_start().starts_with("//") {
-                break;
-            }
-            start = line;
+    let left: Vec<usize> = (0..names.items.len()).filter(|i| kept.contains(i) || !needed.contains(i)).collect();
+    let removed: Vec<Range<usize>> = left.iter().map(|i| with_its_lines(names, &names.items[*i].span)).collect();
+    let finding = |i: &usize| {
+        let (name, at) = names.items[*i].name.clone()?;
+        // What uses it is not used either, and does not check without it. A fix has to be good alone, too: an editor can make one.
+        let mut gone = HashSet::from([*i]);
+        while let Some(more) = left.iter().find(|l| !gone.contains(l) && leads[**l].iter().any(|to| gone.contains(to))) {
+            gone.insert(*more);
         }
-        let mut end = names.text[item.span.end..].find('\n').map_or(names.text.len(), |i| item.span.end + i + 1);
-        if names.text[end..].starts_with('\n') {
-            end += 1;
-        }
-        let fix = Fix::new("Remove it", vec![(start..end, String::new())]);
+        let parts: Vec<Range<usize>> = left.iter().zip(&removed).filter(|(l, _)| gone.contains(l)).map(|(_, r)| r.clone()).collect();
+        let fix = Fix::removes(if parts.len() == 1 { "Remove it" } else { "Remove it and what only uses it" }, parts);
         Some(Finding { rule: "unused-declaration", at, message: format!("nothing uses `{name}`"), help: None, fix: Some(fix) })
-    })
-    .collect()
+    };
+    left.iter().filter_map(finding).collect()
+}
+
+/// The bytes that go with the declaration at `span`: with the comment above it, the one behind it and the empty line below when it has its lines
+/// for itself. Otherwise nobody knows whose these are, and it goes alone, with the space on one side.
+fn with_its_lines(names: &Names, span: &Range<usize>) -> Range<usize> {
+    let text = &*names.text;
+    let line = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let mut start = line(span.start);
+    let mut end = text[span.end..].find('\n').map_or(text.len(), |i| span.end + i + 1);
+    let behind = text[span.end..end].trim();
+    if !text[start..span.start].trim().is_empty() {
+        return text[..span.start].trim_end_matches([' ', '\t']).len()..span.end;
+    }
+    if !(behind.is_empty() || behind.starts_with("//")) {
+        return span.start..end - text[span.end..end].trim_start().len();
+    }
+    // A text can have such a line, too, and ends above the declaration then.
+    let code = |r: &Range<usize>| names.tokens.iter().any(|t| range(t).start < r.end && r.start < range(t).end);
+    while start > 0 {
+        let above = line(start - 1)..start;
+        if !text[above.clone()].trim_start().starts_with("//") || code(&above) {
+            break;
+        }
+        start = above.start;
+    }
+    end += empty_line(&text[end..]);
+    start..end
+}
+
+/// `text` without its comments, each with the space before it and the end of its line. A word before it and one behind it stay two.
+fn without_comments(text: &str) -> Cow<'_, str> {
+    let all = if text.contains("//") { comments(text) } else { Vec::new() };
+    if all.is_empty() {
+        return text.into();
+    }
+    let (mut out, mut done) = (String::new(), 0);
+    for c in all {
+        out.push_str(&text[done..c.start]);
+        out.truncate(out.trim_end().len());
+        let rest = &text[c.end..];
+        done = c.end + rest.find('\n').map_or(rest.len(), |n| n + 1);
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        if out.ends_with(word) && text[done..].starts_with(word) {
+            out.push(' ');
+        }
+    }
+    (out + &text[done..]).into()
+}
+
+/// The bytes of an empty line at the start of `text`.
+fn empty_line(text: &str) -> usize {
+    ["\n", "\r\n"].iter().find(|l| text.starts_with(**l)).map_or(0, |l| l.len())
 }

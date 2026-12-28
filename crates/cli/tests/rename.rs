@@ -305,6 +305,63 @@ fn what_is_found_by_its_name() {
             expected: Ok(&[("n: i64", "size: i64"), ("E.n", "E.size")]),
         },
         Case {
+            what: "the function that `==` calls",
+            files: &[("a.vow", "type T { t(n: i64) }\nfn T.|eq(a: T, b: T) -> Bool { a.n == b.n }\nfn g(a: T) -> Bool { a == T.t(1) }\n")],
+            new: "T.same",
+            expected: Err("`==` finds `T.eq` by its name"),
+        },
+        Case {
+            what: "a function takes along the words of its message",
+            files: &[("a.vow", "fn |even(n: i64) -> Bool { n == 2 }\nfn even.says(n: i64) -> Str { \"even\" }\nfn g(n: i64) -> i64 where even(n) { n }\n")],
+            new: "is_two",
+            expected: Ok(&[("fn even(", "fn is_two("), ("even.says", "is_two.says"), ("where even(", "where is_two(")]),
+        },
+        Case {
+            what: "which are nothing under another name",
+            files: &[("a.vow", "fn even(n: i64) -> Bool { n == 2 }\nfn even.|says(n: i64) -> Str { \"even\" }\nfn g(n: i64) -> i64 where even(n) { n }\n")],
+            new: "even.words",
+            expected: Err("finds `even.says` by its name"),
+        },
+        Case {
+            what: "a comment behind the dot of a name",
+            files: &[("a.vow", "fn a.|b() -> i64 { 1 }\nfn g() -> i64 { a. // K1\n  b() }\n")],
+            new: "a.c",
+            expected: Err("a comment stands inside of the name in line 2"),
+        },
+        Case {
+            what: "and one beside it",
+            files: &[("a.vow", "fn a.|b() -> i64 { 1 }\r\nfn g() -> i64 { a.b // \u{1f600}\r\n  () } // \u{e9}\r\n")],
+            new: "a.c",
+            expected: Ok(&[("fn a.b", "fn a.c"), ("{ a.b", "{ a.c")]),
+        },
+        Case {
+            what: "a keyword is no name",
+            files: &[("a.vow", "fn |b() -> i64 { 1 }\n")],
+            new: "match",
+            expected: Err("`match` is no name"),
+        },
+        Case {
+            what: "a name of the library, imported or not",
+            files: &[("a.vow", "fn |b() -> i64 { 1 }\n")],
+            new: "vec.len",
+            expected: Err("`vec.len` is a name of the library"),
+        },
+        Case {
+            what: "a variable of that name hides it in another file",
+            files: &[("a.vow", "fn |b() -> i64 { 1 }\n"), ("b.vow", "import \"a.vow\";\nfn g(c: i64) -> i64 { b() + c }\n")],
+            new: "c",
+            expected: Err("`c`"),
+        },
+        Case {
+            what: "a constructor that a `derive` writes about",
+            files: &[
+                ("a.vow", "type T { |red, blue(n: i64) } derive (show, eq, json)\nfn f(t: T) -> i64 { match t { red => 1, blue(n) => n } }\n"),
+                ("b.vow", "import \"a.vow\";\nfn g() -> Bool { T.red == T.blue(2) }\n"),
+            ],
+            new: "green",
+            expected: Ok(&[("red, blue(n: i64)", "green, blue(n: i64)"), ("red =>", "green =>"), ("T.red", "T.green")]),
+        },
+        Case {
             what: "a type takes along what is written for it by hand",
             files: &[("a.vow", "type |T : Own { ok(s: Str), none }\nproc T.free(x: T) -> Unit { io.print_i64(1); match x { ok(s) => Str.drop(s), none => {} } }\nfn T.other(n: i64) -> i64 { n }\ntype R { ok(n: i64), error(code: i64) }\nproc g(x: T, r: R) -> R { let k = r?; T.free(x); R.ok(k) }\n")],
             new: "V",

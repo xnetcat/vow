@@ -348,3 +348,29 @@ fn lint_of_a_long_function_does_not_end_the_server() {
     }
     c.shut_down();
 }
+
+/// The changes of all fixes are one list in which none overlaps another, and each fix is right alone, too. `Client::edited` looks for overlaps.
+#[test]
+fn fixes_that_meet() {
+    let dir = directory("lint-meet");
+    let mut c = Client::start_with(&dir, "{}", r#"{"lint":true}"#, &[]);
+    let text = "fn f(x: i64, y: i64) -> i64 { y }\nfn dead() -> i64 { f(x = 0, y = 0) + f(x = 0, y = 0) }\nfn later() -> i64 { dead() } // \u{1f600}\nproc main() { print($\"\u{1f600}{f(x = 1, y = 3)}\"); }\n";
+    let uri = c.open(&dir.join("a.vow"), text);
+    let asked = |c: &mut Client, at: usize, only: &str| -> Vec<(String, String)> {
+        let params = c.about(&uri, &format!(r#","range":{},"context":{{"diagnostics":[],"only":["{only}"]}}"#, c.range(text, &(at..at))));
+        let all = c.request("textDocument/codeAction", &params).expect("actions");
+        all.items().iter().map(|a| (a.get("title").as_str().expect("a title").to_string(), c.edited(a.get("edit"))[&uri].clone())).collect()
+    };
+    let used = "fn f(_x: i64, y: i64) -> i64 { y }\nproc main() { print($\"\u{1f600}{f(_x = 1, y = 3)}\"); }\n";
+    assert_eq!(asked(&mut c, 0, "source.fixAll"), [("Fix what `vow lint` finds".to_string(), used.to_string())]);
+    let alone = text.replace("x: i64", "_x: i64").replace("x = ", "_x = ");
+    assert_eq!(asked(&mut c, 5, "quickfix"), [("Begin its name with `_`".to_string(), alone)]);
+    // Without `dead` there is no `later`.
+    let both = text.split_inclusive('\n').enumerate().filter(|(i, _)| ![1, 2].contains(i)).map(|l| l.1).collect::<String>();
+    let dead = text.find("dead").expect("it is there");
+    assert_eq!(asked(&mut c, dead, "quickfix"), [("Remove it and what only uses it".to_string(), both)]);
+    let later = text.find("later").expect("it is there");
+    let one = text.split_inclusive('\n').enumerate().filter(|(i, _)| *i != 2).map(|l| l.1).collect::<String>();
+    assert_eq!(asked(&mut c, later, "quickfix"), [("Remove it".to_string(), one)]);
+    c.shut_down();
+}

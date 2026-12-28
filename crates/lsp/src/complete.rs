@@ -357,9 +357,9 @@ impl Session {
                 globals(service).into_iter().filter(|c| c.kind == Kind::Site(SiteKind::Operation) && !given(c)).collect()
             }
             UseKind::Field => {
-                // The character before the dot belongs to the value.
-                let dot = text[..start].trim_end().len() - 1;
-                let end = text[..dot].trim_end().len();
+                // The character before the dot belongs to the value. A comment can stand behind both.
+                let dot = names.tokens.partition_point(|t| range(t).end <= start);
+                let Some(end) = dot.checked_sub(2).map(|value| range(&names.tokens[value]).end) else { return Ok(None) };
                 let from = text[..end].char_indices().next_back().map_or(0, |c| c.0);
                 self.data_at(path, &text, from..end, None, stop)?.map(|d| fields(&view, &d)).unwrap_or_default()
             }

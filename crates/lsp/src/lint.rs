@@ -13,6 +13,10 @@
 //! itself where the original does. So the originals stay as they are and nothing that uses them is checked again, each change
 //! has its own answer, and one pass over the file answers for many of them. What is found has to check together, too: first the changes of each
 //! declaration, in a copy, and in the end all of them in the text itself.
+//!
+//! **What nobody runs.** The checkers do not see comments, nor the program that `vow test` makes. So a fix is also only one when each comment
+//! is still there, in its order, but for those of what it removes as a whole ([`Fix`]), and when `vow test` makes the same of the tests.
+//! What is found and has no such fix is reported without one.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -23,15 +27,19 @@ use std::rc::Rc;
 use vow_core::{Decl, Diag};
 use vow_kernel::Env;
 
-use crate::edits::Edits;
+pub use crate::edits::apply;
+use crate::edits::{merged, Edits};
 use crate::engine::{Analysis, Engine};
 use crate::names::{Names, UseKind};
 use crate::outline;
 use crate::session::{Session, Stop, Stopped};
 use same::{Answer, Claim, Same};
+use tested::Tests;
+use vow_syntax::comments::keeps_comments;
 
 mod rules;
 mod same;
+mod tested;
 
 /// Something to look for.
 pub struct Rule {
@@ -68,14 +76,26 @@ pub fn rule(name: &str) -> Option<&'static Rule> {
 pub struct Fix {
     pub title: String,
     pub edits: Edits,
+    /// The bytes of what it removes as a whole, with the comments in it: a declaration, or a comment.
+    whole: Vec<Range<usize>>,
     /// What it says of a condition whose `if` it takes out.
     claim: Option<Claim>,
 }
 
 impl Fix {
     fn new(title: &str, edits: Edits) -> Fix {
-        Fix { title: title.into(), edits, claim: None }
+        Fix { title: title.into(), edits: merged(&edits), whole: Vec::new(), claim: None }
     }
+
+    /// One that removes `parts` and all that is in them.
+    fn removes(title: &str, parts: Vec<Range<usize>>) -> Fix {
+        Fix { whole: parts.clone(), ..Fix::new(title, parts.into_iter().map(|p| (p, String::new())).collect()) }
+    }
+}
+
+/// The changes of all fixes of `findings`, as one: what `vow lint --fix` writes and what an editor gets for `source.fixAll.vow`.
+pub fn fix_all(findings: &[Finding]) -> Edits {
+    merged(&findings.iter().flat_map(changes).collect::<Edits>())
 }
 
 #[derive(Clone, Debug)]
@@ -151,25 +171,30 @@ struct Running {
     refused: usize,
     /// Whether one of them would take out or move what can end the program.
     stops: bool,
+    /// Whether one of them would take a comment away, and was right otherwise.
+    comment: bool,
 }
 
 /// Why a finding has no fix, or one that leaves the value where it is.
 const CAN_STOP: &str = "the value stays, for it can end the program: a sum, a difference or a product in it may not fit into an `i64`";
+
+/// Why a finding has no fix, or one that leaves the value where it is.
+const HAS_COMMENT: &str = "`vow lint --fix` leaves it, for a comment would go with it or come to stand somewhere else";
 
 impl Running {
     /// The change to try, or `Err` with what was found.
     fn trial(&mut self) -> Result<Change, Option<Box<Finding>>> {
         if self.verdict.is_none() {
             match (self.candidate.next)(&self.answers) {
-                Next::Ask(edits) => return Ok(Change { edits, claims: None }),
+                Next::Ask(edits) => return Ok(Change::asks(edits)),
                 Next::Nothing => return Err(None),
                 Next::Found(v) => self.verdict = Some(v),
             }
         }
         match &self.verdict {
             Some(v) => match v.fixes.get(self.refused) {
-                Some(fix) => Ok(Change { edits: fix.edits.clone(), claims: Some(fix.claim.iter().cloned().collect()) }),
-                None if v.certain && !self.stops => Err(None),
+                Some(fix) => Ok(Change::of_fix(fix)),
+                None if v.certain && !self.stops && !self.comment => Err(None),
                 None => Err(Some(Box::new(self.finding(None)))),
             },
             None => Err(None),
@@ -184,6 +209,9 @@ impl Running {
                 message = "nothing uses this value".into();
             }
         }
+        if self.comment && fix.is_none() {
+            help = Some(HAS_COMMENT.into());
+        }
         Finding { rule: self.candidate.rule, at: self.candidate.at.clone(), message, help, fix }
     }
 
@@ -195,6 +223,7 @@ impl Running {
             Some(_) => {
                 self.refused += 1;
                 self.stops |= answer == Answer::UnlessItStops;
+                self.comment |= answer == Answer::ButForAComment;
             }
         }
         None
@@ -205,6 +234,8 @@ impl Running {
 #[derive(Clone)]
 struct Change {
     edits: Edits,
+    /// The parts that it removes whole.
+    whole: Vec<Range<usize>>,
     /// For a fix, after which everything has to do the same, what it says of conditions. A question has none of this.
     claims: Option<Vec<Claim>>,
 }
@@ -212,15 +243,25 @@ struct Change {
 impl Change {
     /// The fixes of all `findings`.
     fn of<'f>(findings: impl IntoIterator<Item = &'f Finding>) -> Change {
-        let mut all = Change { edits: Vec::new(), claims: Some(Vec::new()) };
+        let mut all = Change { edits: Vec::new(), whole: Vec::new(), claims: Some(Vec::new()) };
         for f in findings.into_iter().filter_map(|f| f.fix.as_ref()) {
-            all.add(&Change { edits: f.edits.clone(), claims: Some(f.claim.iter().cloned().collect()) });
+            all.add(&Change::of_fix(f));
         }
         all
     }
 
+    fn of_fix(f: &Fix) -> Change {
+        Change { edits: f.edits.clone(), whole: f.whole.clone(), claims: Some(f.claim.iter().cloned().collect()) }
+    }
+
+    /// To see whether something checks.
+    fn asks(edits: Edits) -> Change {
+        Change { edits, whole: Vec::new(), claims: None }
+    }
+
     fn add(&mut self, other: &Change) {
         self.edits.extend(other.edits.iter().cloned());
+        self.whole.extend(other.whole.iter().cloned());
         self.claims.iter_mut().for_each(|c| c.extend(other.claims.iter().flatten().cloned()));
     }
 
@@ -229,25 +270,6 @@ impl Change {
         both.add(other);
         both
     }
-}
-
-/// `text` with the changes, which do not overlap, but for those inside of a part that another one replaces.
-pub fn apply(text: &str, edits: &[(std::ops::Range<usize>, String)]) -> String {
-    // What another change removes needs none of its own.
-    let within = |x: &Range<usize>, y: &Range<usize>| {
-        y.start <= x.start && x.end <= y.end && x != y && !(x.is_empty() && (x.start == y.start || x.end == y.end))
-    };
-    let edits: Edits = edits.iter().filter(|(x, _)| !edits.iter().any(|(y, _)| within(x, y))).cloned().collect();
-    let mut sorted: Vec<_> = edits.iter().collect();
-    sorted.sort_by_key(|(r, _)| (r.start, r.end));
-    let (mut out, mut done) = (String::with_capacity(text.len()), 0);
-    for (r, new) in sorted {
-        out.push_str(text.get(done..r.start).unwrap_or_default());
-        out.push_str(new);
-        done = r.end.max(done);
-    }
-    out.push_str(text.get(done..).unwrap_or_default());
-    out
 }
 
 fn overlap(a: &Edits, b: &Edits) -> bool {
@@ -269,6 +291,8 @@ struct Trials<'s> {
     text: Rc<str>,
     /// The program as it is, for what is done to all of the text.
     before: Option<(Rc<Analysis>, Env)>,
+    /// What `vow test` makes of that.
+    tested: Option<Rc<Tests>>,
     units: Vec<Unit>,
     /// What the names of copies end with, and then a number. Without `_`, which would make them laws (LANGUAGE.md 8.1).
     suffix: String,
@@ -352,6 +376,7 @@ impl<'s> Trials<'s> {
             shown,
             text,
             before: None,
+            tested: None,
             units: units(names),
             suffix,
             stop,
@@ -385,16 +410,43 @@ impl<'s> Trials<'s> {
     }
 
     fn checks(&mut self, change: &Change) -> Result<Answer, Stopped> {
-        let after = self.set(&apply(&self.text, &change.edits))?;
+        let text = apply(&self.text, &change.edits);
+        let after = self.set(&text)?;
         if !after.diags.is_empty() {
             return Ok(Answer::No);
         }
         let Some(claims) = &change.claims else { return Ok(Answer::Yes) };
-        let (Some((before, old)), Some(new)) = (&self.before, self.session.engine.checkers(self.path)) else { return Ok(Answer::No) };
-        // Those that a change removes whole.
-        let gone = |d: &&Decl| change.edits.iter().any(|(r, new)| new.is_empty() && r.contains(&(d.span().start as usize)));
-        let before: Vec<&Decl> = own_decls(before).into_iter().filter(|d| !gone(d)).collect();
-        Ok(Same::new(old, new.env(), not_library(&after)).all(&before, &own_decls(&after), claims))
+        let Some((program, old)) = &self.before else { return Ok(Answer::No) };
+        let Some(new) = self.session.engine.checkers(self.path) else { return Ok(Answer::No) };
+        let gone = |d: &&Decl| change.whole.iter().any(|r| r.contains(&(d.span().start as usize)));
+        let before: Vec<&Decl> = own_decls(program).into_iter().filter(|d| !gone(d)).collect();
+        let answer = Same::new(old, new.env(), not_library(&after)).all(&before, &own_decls(&after), claims);
+        let program = program.clone();
+        if answer == Answer::Yes && self.tests(&program, true) != self.tests(&after, false) {
+            return Ok(Answer::No);
+        }
+        Ok(self.with_comments(answer, change))
+    }
+
+    /// `answer` about a fix, unless that would take a comment away or past another one.
+    fn with_comments(&self, answer: Answer, change: &Change) -> Answer {
+        let kept = || keeps_comments(&self.text, &apply(&self.text, &change.edits), &change.whole);
+        if answer == Answer::Yes && change.claims.is_some() && !kept() {
+            return Answer::ButForAComment;
+        }
+        answer
+    }
+
+    /// What `vow test` makes of the tests of `program`, or why it does not. The program as it `was` is asked about again and again.
+    fn tests(&mut self, program: &Analysis, was: bool) -> Rc<Tests> {
+        if let Some(known) = self.tested.as_ref().filter(|_| was) {
+            return known.clone();
+        }
+        let tests = Rc::new(self.session.tests(program));
+        if was {
+            self.tested = Some(tests.clone());
+        }
+        tests
     }
 
     fn set(&mut self, text: &str) -> Result<Rc<Analysis>, Stopped> {
@@ -426,7 +478,10 @@ impl<'s> Trials<'s> {
     /// For each of `asked`, a unit and changes in it, whether that checks. Many of them are shared out to threads.
     fn answers(&mut self, asked: &[(usize, Change)]) -> Result<Vec<Answer>, Stopped> {
         let threads = self.helpers.map_or(1, |h| h.threads.min(asked.len() / FOR_A_THREAD).max(1));
-        let Some(helpers) = self.helpers.filter(|_| threads > 1) else { return self.answers_here(asked) };
+        let Some(helpers) = self.helpers.filter(|_| threads > 1) else {
+            let answers = self.answers_here(asked)?;
+            return Ok(answers.into_iter().zip(asked).map(|(a, (_, change))| self.with_comments(a, change)).collect());
+        };
         let open: Vec<(PathBuf, String)> = {
             let engine = &self.session.engine;
             let others = engine.open_files().into_iter().filter(|p| p != self.path);
@@ -460,7 +515,7 @@ impl<'s> Trials<'s> {
         effort.set(effort.get() + parts.iter().map(|p| p.1).sum::<u64>());
         self.too_much |= parts.iter().any(|p| p.0.is_none());
         let parts = parts.into_iter().map(|p| p.0).collect::<Option<Vec<_>>>().ok_or(Stopped)?;
-        Ok((0..asked.len()).map(|i| parts[i % threads][i / threads]).collect())
+        Ok(asked.iter().enumerate().map(|(i, (_, change))| self.with_comments(parts[i % threads][i / threads], change)).collect())
     }
 
     /// The same on this thread. What the checkers know of a copy is only kept for those that are checked at once.
@@ -563,15 +618,22 @@ impl<'s> Trials<'s> {
         let mut accepted = Change::of([]);
         let mut running: Vec<(usize, Running)> = Vec::new();
         for (unit, candidate) in candidates {
-            let mut one = Running { candidate, answers: Vec::new(), verdict: None, refused: 0, stops: false };
+            let mut one = Running { candidate, answers: Vec::new(), verdict: None, refused: 0, stops: false, comment: false };
             if let Some(unit) = unit {
                 running.push((unit, one));
                 continue;
             }
             // What stands outside of declarations is about all of them, and so each goes alone.
-            while let Ok(change) = one.trial() {
+            loop {
+                let change = match one.trial() {
+                    Ok(change) => change,
+                    Err(finding) => {
+                        found.extend(finding.map(|f| (one.candidate.outward, *f)));
+                        break;
+                    }
+                };
                 let all = accepted.and(&change);
-                let answer = self.checks(&if change.claims.is_some() { all.clone() } else { Change { claims: None, ..all.clone() } })?;
+                let answer = self.checks(&if change.claims.is_some() { all.clone() } else { Change::asks(all.edits.clone()) })?;
                 if let Some(finding) = one.answer(answer) {
                     accepted = all;
                     found.push((one.candidate.outward, finding));
@@ -904,11 +966,15 @@ impl Session {
                 Ok(found)
             });
             let left = unused.and_then(|mut found| {
-                let fixes = |f: &[Finding]| f.iter().filter(|f| f.fix.is_some() && f.rule != "unused-allow").count();
+                let fixes = |f: &[Finding]| f.iter().filter(|f| f.fix.is_some()).count();
                 let before = fixes(&found);
                 settle(&file.names, &mut found, rules);
-                // They were right together, and now there are fewer.
-                if fixes(&found) != before {
+                for f in found.iter_mut().filter(|f| file.others.need(f, named)) {
+                    f.fix = None;
+                    f.help = Some(file.others.why());
+                }
+                // They were right together, and now there are fewer, or there is a comment that goes, which a `derive` may read.
+                if fixes(&found) != before || found.iter().any(|f| f.rule == "unused-allow") {
                     trials.those_left(&mut found)?;
                 }
                 Ok(found)
@@ -916,17 +982,13 @@ impl Session {
             let too_much = trials.too_much;
             // Whatever happened, the text is that of the caller again.
             self.engine.set_text(&file.path, &file.shown(), text);
-            let mut found = match left {
+            let found = match left {
                 Err(Stopped) if too_much => {
                     out.push(Looked { findings: Vec::new(), too_much, open: false });
                     continue;
                 }
                 left => left?,
             };
-            for f in found.iter_mut().filter(|f| file.others.need(f, named)) {
-                f.fix = None;
-                f.help = Some(file.others.why());
-            }
             out.push(Looked { findings: found, too_much: false, open: file.is_open() });
         }
         for path in files {
@@ -978,6 +1040,7 @@ impl Trials<'_> {
             // Its text is the same, but a name in it could mean something else now.
             if Same::new(checkers.env(), checkers.env(), not_library(&after)).all(&own_decls(&f.analysis), &own_decls(&after), &[])
                 != Answer::Yes
+                || self.session.tests(&f.analysis) != self.session.tests(&after)
             {
                 return Ok(false);
             }
@@ -990,24 +1053,22 @@ impl Trials<'_> {
         let mut found = rules::unused_declarations(files, own);
         let outside: Vec<&rules::File> =
             files.iter().enumerate().filter(|(i, f)| *i != own && f.imports(&files[own])).map(|(_, f)| f).collect();
-        let checks = |t: &mut Self, e: &Edits| {
-            let mut all = Change::of(before.iter());
-            all.edits.extend(e.iter().cloned());
+        let checks = |t: &mut Self, more: &[Finding]| {
+            let all = Change::of(before.iter().chain(more));
             Ok::<_, Stopped>(t.check(&all)? && t.others(&all.edits, &outside)?)
         };
-        let all: Edits = found.iter().flat_map(changes).collect();
-        if found.is_empty() || checks(self, &all)? {
+        if found.is_empty() || checks(self, &found)? {
             before.append(&mut found);
             return Ok(());
         }
         // Something needs one of them without naming it, such as `auto` a law.
-        let mut good: Edits = Vec::new();
-        let mut out = Vec::new();
+        let (mut good, mut out) = (Vec::new(), Vec::new());
         for f in found.drain(..).rev() {
-            let all = [&good[..], &changes(&f)].concat();
-            if checks(self, &all)? {
-                good = all;
-                out.push(f);
+            good.push(f);
+            if checks(self, &good)? {
+                out.extend(good.last().cloned());
+            } else {
+                good.pop();
             }
         }
         before.extend(out.into_iter().rev());
@@ -1124,7 +1185,8 @@ fn settle(names: &Names, found: &mut Vec<Finding>, rules: &HashSet<&'static str>
                     let line = whole_lines(&names.text, &a.at);
                     let before = names.text[..line.start].trim_end_matches([' ', '\t']).len();
                     let start = if line.start == a.at.start { before } else { line.start };
-                    Fix::new("Remove the comment", vec![(start..line.end, String::new())])
+                    let comment = start..line.end;
+                    Fix::removes("Remove the comment", vec![comment])
                 });
                 found.push(Finding { rule: "unused-allow", at: at.clone(), message, help: None, fix });
             }

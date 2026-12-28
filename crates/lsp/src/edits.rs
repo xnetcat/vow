@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 
+use vow_syntax::comments::keeps_comments;
 use vow_syntax::{codes, Tok};
 
 use crate::complete::constructors;
@@ -14,6 +15,41 @@ use crate::session::{Session, Stop, Stopped};
 
 /// Pieces of a text and what replaces them, in the order of the text.
 pub type Edits = Vec<(Range<usize>, String)>;
+
+/// `edits` as one change of one text: in the order of the text, and none overlaps another, as the protocol of the editors wants it. What
+/// another one takes away needs no change of its own. Of two removals that overlap one is made, and of two other changes the
+/// first in the text: whoever asks looks at what comes out.
+pub fn merged(edits: &[(Range<usize>, String)]) -> Edits {
+    let within = |x: &Range<usize>, y: &Range<usize>| {
+        y.start <= x.start && x.end <= y.end && x != y && !(x.is_empty() && (x.start == y.start || x.end == y.end))
+    };
+    let mut sorted: Vec<_> = edits.iter().filter(|(x, _)| !edits.iter().any(|(y, _)| within(x, y))).cloned().collect();
+    sorted.sort_by_key(|(r, _)| (r.start, r.end));
+    let mut out = Edits::new();
+    for (r, new) in sorted {
+        match out.last_mut() {
+            Some((last, by)) if r.start < last.end => {
+                if new.is_empty() && by.is_empty() {
+                    last.end = last.end.max(r.end);
+                }
+            }
+            _ => out.push((r, new)),
+        }
+    }
+    out
+}
+
+/// `text` with the changes, as [`merged`] makes one of them.
+pub fn apply(text: &str, edits: &[(Range<usize>, String)]) -> String {
+    let (mut out, mut done) = (String::with_capacity(text.len()), 0);
+    for (r, new) in merged(edits) {
+        out.push_str(text.get(done..r.start).unwrap_or_default());
+        out.push_str(&new);
+        done = r.end;
+    }
+    out.push_str(text.get(done..).unwrap_or_default());
+    out
+}
 
 /// A change that fixes a diagnostic.
 pub struct Action {
@@ -55,7 +91,8 @@ impl Session {
             } else {
                 None
             };
-            if let Some((title, edits)) = action {
+            let kept = |edits: &Edits| keeps_comments(&names.text, &apply(&names.text, edits), &[]);
+            if let Some((title, edits)) = action.filter(|(_, edits)| kept(edits)) {
                 if out.iter().all(|a| a.edits != edits) {
                     out.push(Action { title, diag: i, edits });
                 }
@@ -76,8 +113,8 @@ impl Session {
         }
         let title = if missing.len() == 1 { "Add the missing arm" } else { "Add the missing arms" };
         let text = &*view.root().names.text;
-        let edit = if m.arms.is_empty() {
-            (m.arms.clone(), format!(" else {{ {} }}", missing.join(", ")))
+        let edits = if m.arms.is_empty() {
+            vec![(m.arms.clone(), format!(" else {{ {} }}", missing.join(", ")))]
         } else {
             let inside = &text[m.arms.start + 1..m.arms.end - 1];
             let tokens = vow_syntax::tokens(inside);
@@ -95,12 +132,16 @@ impl Session {
                 };
                 let arms: String = missing.iter().map(|a| format!("\n{own}{a},")).collect();
                 let close = if text[end..m.arms.end].contains('\n') { String::new() } else { format!("\n{}", indent(m.arms.start)) };
-                (end..end, format!("{comma}{arms}{close}"))
+                match behind_comment(text, end) {
+                    at if at == end => vec![(end..end, format!("{comma}{arms}{close}"))],
+                    at if comma.is_empty() => vec![(at..at, format!("{arms}{close}"))],
+                    at => vec![(end..end, comma.to_string()), (at..at, format!("{arms}{close}"))],
+                }
             } else {
-                (end..end, format!("{comma} {}", missing.join(", ")))
+                vec![(end..end, format!("{comma} {}", missing.join(", ")))]
             }
         };
-        Ok(Some((title.to_string(), vec![edit])))
+        Ok(Some((title.to_string(), edits)))
     }
 
     /// How the file `path` imports the only other file of the workspace that declares `name`.
@@ -153,6 +194,16 @@ fn respelled<'m>(message: &'m str, found: &str) -> Option<&'m str> {
     (old == found).then_some(new)
 }
 
+/// Where the comment ends that stands behind `at` on its line, or `at`: it is about what is before it.
+fn behind_comment(text: &str, at: usize) -> usize {
+    let line = &text[at..text[at..].find('\n').map_or(text.len(), |i| at + i)];
+    if line.trim_start().starts_with("//") {
+        at + line.trim_end().len()
+    } else {
+        at
+    }
+}
+
 /// The change that adds `import`: after the other imports, or before the first declaration.
 fn new_import(names: &Names, import: &str) -> (Range<usize>, String) {
     let text = &*names.text;
@@ -160,6 +211,7 @@ fn new_import(names: &Names, import: &str) -> (Range<usize>, String) {
     let line = format!("import \"{import}\";");
     if let Some((_, last)) = names.imports.last() {
         let end = names.tokens.iter().find(|t| range(t).start >= last.end && t.tok == Tok::Semi).map_or(last.end, |t| range(t).end);
+        let end = behind_comment(text, end);
         return (end..end, format!("{newline}{line}"));
     }
     let Some(first) = names.items.first() else { return (0..0, format!("{line}{newline}")) };

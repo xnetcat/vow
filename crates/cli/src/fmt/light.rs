@@ -3,17 +3,21 @@
 //!
 //! The parser proposes changes ([`vow_syntax::Wanted`]). Here a declaration is changed only as
 //! far as the kernel elaborates it to the same core term as before: that is compared for every
-//! change, so a proposal that is wrong costs time and nothing else.
+//! change, and so are the comments: a proposal that is wrong costs time and nothing else.
 
 use std::collections::HashSet;
 
 use vow_core::rewrite::{apply, Change, Found, Piece, Slot};
 use vow_core::{Decl, Diag, Span};
 use vow_kernel::{decl_hash, sha256, Env};
+use vow_syntax::comments::keeps_comments;
 use vow_syntax::{item_spans, parse_file, parse_file_changing, parse_file_expanding, Globals, ParseOptions, Wanted};
 
 use super::FormatError;
 use crate::{derives, disk_cache, load, new_checker, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
+
+/// How often short forms are looked for in what the last time made.
+pub(super) const MOST_TIMES: usize = 20;
 
 /// What the declarations of a file see: everything before them.
 #[derive(Clone)]
@@ -101,15 +105,30 @@ impl Before {
         parse_file_changing(&mut self.globals.clone(), self.file, text, &self.options(), wanted)
     }
 
-    /// `text`, one declaration, with every short form that leaves its `meaning` the same.
+    /// `text`, one declaration, with every short form that leaves its `meaning` the same. One can make room for another: around
+    /// an `in` that was two comparisons no brackets are needed. So this goes on until there is nothing more to do.
     fn shorter(&self, text: &str, meaning: &Meaning) -> Result<String, Vec<Diag>> {
+        let mut text = text.to_string();
+        // Each time something gets shorter, so it ends long before this.
+        for _ in 0..MOST_TIMES {
+            let new = self.shorter_once(&text, meaning)?;
+            if new == text {
+                break;
+            }
+            text = new;
+        }
+        Ok(text)
+    }
+
+    fn shorter_once(&self, text: &str, meaning: &Meaning) -> Result<String, Vec<Diag>> {
         let mut text = text.to_string();
         // The types of a lambda can say what the arguments before it are, so they go last.
         for wanted in [Wanted::Forms, Wanted::Arguments, Wanted::Parameters] {
             let (_, changes) = self.changes(&text, wanted)?;
             let with = |picked: &[usize]| {
                 let picked: Vec<&Change> = picked.iter().filter_map(|i| changes.get(*i)).collect();
-                apply(&text, whole(&text, self.file), &picked, &|_, _| None).filter(|new| self.meaning(new).is_ok_and(|m| m == *meaning))
+                let new = apply(&text, whole(&text, self.file), &picked, &|_, _| None)?;
+                (keeps_comments(&text, &new, &[]) && self.meaning(&new).is_ok_and(|m| m == *meaning)).then_some(new)
             };
             if let Some((_, new)) = most(Vec::new(), (0..changes.len()).collect(), &with) {
                 text = new;

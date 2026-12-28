@@ -1530,6 +1530,11 @@ fn light_is_done_at_once() {
     let once = vow_cli::fmt::format_light("p.vow", src).unwrap_or_else(|_| panic!("{src}"));
     assert_eq!(once, "proc main() { for i in 0..5 { if i == 2 { break() } } }\n");
     assert_eq!(vow_cli::fmt::format_light("p.vow", &once).ok(), Some(once.clone()));
+    // Without the comparisons there is no need for the brackets.
+    let src = "fn f(b: i64) -> Bool { (97 <= b && b <= 122) || (48 <= b && b <= 57) }\n\nproc main() { print(f(1)); }\n";
+    let once = vow_cli::fmt::format_light("p.vow", src).unwrap_or_else(|_| panic!("{src}"));
+    assert!(once.starts_with("fn f(b: i64) -> Bool { b in 97..=122 || b in 48..=57 }\n"), "{once}");
+    assert_eq!(vow_cli::fmt::format_light("p.vow", &once).ok(), Some(once.clone()));
 }
 
 /// A function after `derive` can say what the type says, so its text stays; everything else is written in full.

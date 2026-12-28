@@ -318,7 +318,7 @@ takes too much work.
 |---|---|---|
 | `unused-import` | an import that nothing in the file needs | removes it; in a file without `main` and tests only with `--rule unused-import`, because who imports that file has its imports, too |
 | `unused-variable` | a variable or a parameter that nothing uses | removes the `let`, or writes `_`; a parameter gets a `_` in front, also where a call names it |
-| `unused-declaration` | a declaration that nothing leads to from `main`, tests, benches, exports and what the package has for others | removes it |
+| `unused-declaration` | a declaration that nothing leads to from `main`, tests, benches, exports and what the package has for others. `T.gen` counts as used when `vow test` needs it for a parameter of the type `T`, and `f.says` when `f` is | removes it with the comment above it and what else only uses it; when something else stands on its line, it goes alone |
 | `ignored-failure` | `e;` where `e` can be a failure, as `?` knows them | |
 | `no-effect` | `e;` that calls no proc and uses nothing up | removes it |
 | `constant-condition` | the condition of an `if` that is always true, or never; not one that names a constant | leaves the branch that runs |
@@ -350,6 +350,9 @@ A value can also end the program: a sum, a difference or a product that nothing 
 passed on. No fix takes such a value out, moves it, or takes out a condition with one. The finding stays, and says so; an unused variable is still replaced by
 `_`. Where the numbers are bounded, as with `where n in 0..100`, the sum cannot end the program, and the fix is there. A loop and a call of a proc always stay.
 That a program needs less memory after a fix, or less of the stack, does not count as a difference.
+
+Every comment stays, and in its order, but for those of a declaration that is removed. When a fix would take one away, as in `let _ = // why` with the value on the next
+line, it is not made, and the finding stays and says so. And `vow test` has to make the same of the tests after a fix, also of those in other files that are looked at.
 
 When a file that is not looked at imports one that is, what the fix would change for it is reported and stays: declarations that nothing uses, imports, a
 `proc` that could be a `fn`, names of parameters. `vow lint` looks for such files in the package, or without one in the same directory and those in it. If they

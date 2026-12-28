@@ -5,6 +5,8 @@
 //! A change noted here is a proposal. Whoever makes it compares the core terms: what is written
 //! here never decides what a program means.
 
+use std::ops::Range;
+
 use crate::ast::*;
 use crate::long;
 use crate::short;
@@ -38,16 +40,19 @@ pub(crate) struct Noted {
     pub wanted: Wanted,
     pub written: Vec<Span>,
     pub changes: Vec<Change>,
+    /// The comments of the text, once something asks for them.
+    pub comments: Option<Vec<Range<usize>>>,
 }
 
 impl Noted {
-    /// To note things in the text `src`.
+    /// To note things in the text `src`, which is the same each time.
     pub fn at<'a>(&'a mut self, src: &'a str) -> Notes<'a> {
         Notes {
             src,
             wanted: self.wanted,
             written: &mut self.written,
             changes: &mut self.changes,
+            comments: &mut self.comments,
             item: Span::NONE,
             lines: Vec::new(),
             invented: Vec::new(),
@@ -62,6 +67,7 @@ pub(crate) struct Notes<'a> {
     /// them, or of the `(`, to the last.
     pub written: &'a mut Vec<Span>,
     pub changes: &'a mut Vec<Change>,
+    comments: &'a mut Option<Vec<Range<usize>>>,
     /// The bytes of the declaration.
     pub item: Span,
     /// The texts with values that `print_line` added a line feed to.
@@ -167,35 +173,21 @@ impl Notes<'_> {
         text.match_indices(name).map(|m| m.0).filter(whole).count() > 1
     }
 
-    /// Whether there is a comment in `span`. A `//` in a string is none, and `span` may begin or end in one: `} // {` in a
-    /// text with values. So this reads the whole declaration.
-    fn has_comment(&self, span: Span) -> bool {
+    /// Whether a part of a comment is in `span`. A `//` in a string is none, and `span` may begin or end in one: `} // {` in a
+    /// text with values. So this reads all of the text.
+    fn has_comment(&mut self, span: Span) -> bool {
         if !self.of(span).contains("//") {
             return false;
         }
-        let (item, start) = if self.item == Span::NONE { (self.src, 0) } else { (self.of(self.item), self.item.start as usize) };
-        let inside = span.start as usize..span.end as usize;
-        let mut end = 0;
-        for t in crate::tokens(item) {
-            let between = end..t.span.start as usize;
-            let comment = item.get(between.clone()).is_none_or(|s| {
-                s.match_indices("//").any(|(at, _)| {
-                    let from = start + between.start + at;
-                    let line = s[at..].find('\n').map_or(start + between.end, |n| from + n);
-                    from < inside.end && inside.start < line
-                })
-            });
-            if comment || t.tok == crate::Tok::Error {
-                return true;
-            }
-            end = t.span.end as usize;
-        }
-        false
+        let src = self.src;
+        let all = self.comments.get_or_insert_with(|| crate::comments::comments(src));
+        let next = all.partition_point(|c| c.end <= span.start as usize);
+        all.get(next).is_some_and(|c| c.start < span.end as usize)
     }
 
     /// Adds `c` unless it would take a comment away. A `for` through `v[i].items` reads that place several times.
     fn add(&mut self, c: Change) {
-        if !self.changes.contains(&c) && !c.edits.iter().any(|e| self.has_comment(e.span)) {
+        if !c.edits.iter().any(|e| self.has_comment(e.span)) && !self.changes.contains(&c) {
             self.changes.push(c);
         }
     }

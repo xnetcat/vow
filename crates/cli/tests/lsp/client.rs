@@ -272,7 +272,10 @@ impl Client {
             };
             let mut all: Vec<_> =
                 edits.iter().map(|e| (self.bytes(&text, e.get("range")), e.get("newText").as_str().expect("a text"))).collect();
-            all.sort_by_key(|e| e.0.start);
+            all.sort_by_key(|e| (e.0.start, e.0.end));
+            // The protocol: "Text edits ranges must never overlap".
+            let apart = |w: &[(std::ops::Range<usize>, &str)]| w[0].0.end <= w[1].0.start && !(w[0].0 == w[1].0 && !w[0].0.is_empty());
+            assert!(all.windows(2).all(apart), "changes that overlap: {all:?}");
             let mut new = text.clone();
             for (range, with) in all.into_iter().rev() {
                 new.replace_range(range, with);

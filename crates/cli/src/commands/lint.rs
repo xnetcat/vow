@@ -217,13 +217,11 @@ pub fn lint(argv: &[String]) -> Result<u8, Failure> {
             let open = findings.open;
             (f.findings, f.too_much) = (findings.findings, findings.too_much);
             if args.fix && round + 1 < MAX_ROUNDS {
-                let fixes = f.findings.iter().filter_map(|x| x.fix.as_ref());
-                let edits: Vec<_> = fixes.clone().flat_map(|x| x.edits.iter().cloned()).collect();
-                let count = fixes.count();
+                let count = f.findings.iter().filter(|x| x.fix.is_some()).count();
                 if count == 0 {
                     continue;
                 }
-                let new = lint::apply(&f.text, &edits);
+                let new = lint::apply(&f.text, &lint::fix_all(&f.findings));
                 // What was in the layout stays in it.
                 let laid_out = crate::fmt::format_file(&f.shown, &f.text).is_ok_and(|t| t == f.text);
                 let formatted = if laid_out { crate::fmt::format_file(&f.shown, &new).ok() } else { None };
