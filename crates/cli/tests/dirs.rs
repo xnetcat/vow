@@ -110,14 +110,6 @@ fn below_one(target: Target) {
             ("read|../out", INVALID),
             ("rename_new|top/a/b/x|top/x", "ok"),
             ("rename_new|top/x|out", EXISTS),
-            // Files called as those that `dir` makes on the way.
-            ("new|.vow-0.part|a", "ok"),
-            ("new|.vow-0.new|b", "ok"),
-            ("new|.vow-0.part|c", EXISTS),
-            ("write|.vow-0.new|d", "ok"),
-            ("list|.", ".vow-0.new,.vow-0.part,b,"),
-            ("read|.vow-0.part", "a"),
-            ("read|.vow-0.new", "d"),
         ],
     );
     assert_eq!(std::fs::read(dir.path("out")).expect("a file"), b"out");
@@ -126,6 +118,161 @@ fn below_one(target: Target) {
     if cfg!(windows) && target != Target::Wasi {
         check(target, &dir, "top", &[("rename_new|top\\x|.\\top\\w", "ok"), ("read|w", "three")]);
     }
+}
+
+/// Names of files in the making are not given, taken away or written to, and other files that are called nearly so are files like all others.
+#[test]
+fn names_of_files_in_the_making() {
+    for target in WITH_WASI {
+        let dir = Dir::new("dir-names");
+        std::fs::create_dir_all(dir.path("top/d")).expect("a directory");
+        let mut cases: Vec<(String, &str)> = Vec::new();
+        let kept = [
+            ".vow-0.part",
+            ".vow-0.new",
+            ".VOW-12.Part",
+            "d/.vow-77.pArt",
+            "d/../.vow-0.new/.",
+            ".vow-0.part.",
+            ".vow-0.part. .",
+            ".vow-0.part::$DATA",
+            "d/.vow-0.part/",
+        ];
+        for name in kept {
+            for (line, want) in [
+                ("write|N|x", INVALID),
+                ("new|N|x", "draft 22"),
+                ("drop|N", "draft 22"),
+                ("create|N", INVALID),
+                ("append|N", INVALID),
+                ("remove|N", INVALID),
+                ("rename|N|d/x", INVALID),
+                ("rename|d|N", INVALID),
+                ("place|d|N", INVALID),
+                ("place|N|d/x", INVALID),
+                ("make|N", INVALID),
+                ("write|N/x|x", INVALID),
+                ("rename_new|top/d|top/N", INVALID),
+                ("rename_new|top/N|top/x", INVALID),
+                ("read|N", NOT_FOUND),
+            ] {
+                // `rename` of the system takes no `.` at the end of a path.
+                let want = if line.starts_with("rename_new") && name.ends_with("/.") { NOT_FOUND } else { want };
+                cases.push((line.replace('N', name), want));
+            }
+        }
+        cases.push(("list|.".into(), "d,"));
+        for name in [".vow-0.par", ".vow.part", "vow-0.part", "x.vow-0.part", ".vow-0.partx", ".vow-new", ".part"] {
+            cases.push((format!("write|{name}|{name}"), "ok"));
+            cases.push((format!("read|{name}"), name));
+            cases.push((format!("remove|{name}"), "ok"));
+        }
+        let mut cases: Vec<(&str, &str)> = cases.iter().map(|(line, want)| (&**line, *want)).collect();
+        if cfg!(windows) {
+            // What is no name there has an error of its own.
+            cases.retain(|(line, _)| !line.starts_with("read") || !(line.contains(':') || line.contains("part.")));
+        }
+        check(target, &dir, "top", &cases);
+        // Somebody else puts another file in the place of the one that is made: it is not taken for it, and stays.
+        for (line, want) in [("swap|v|top/theirs", "2 theirs"), ("swap drop|v|top/theirs", "gone theirs")] {
+            check(
+                target,
+                &dir,
+                "top",
+                &[
+                    ("write|v|old", "ok"),
+                    ("write|theirs|theirs", "ok"),
+                    (line, want),
+                    ("list|.", "d,v,"),
+                    ("read|v", "old"),
+                    ("remove|v", "ok"),
+                ],
+            );
+        }
+        // One that is there can be read, and is in the way of nobody.
+        std::fs::write(dir.path("top/.vow-0.part"), "left").expect("a file");
+        check(
+            target,
+            &dir,
+            "top",
+            &[("write|x|y", "ok"), ("read|.vow-0.part", "left"), ("remove|.vow-0.part", INVALID), ("list|.", ".vow-0.part,d,x,")],
+        );
+    }
+}
+
+/// A file that replaces another one has its permissions, its group and its access list, and is for nobody else while it is made.
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_replaced_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("dir-modes");
+    let mode = |name: &str| dir.path(name).metadata().expect("metadata").permissions().mode() & 0o7777;
+    let set = |name: &str, mode: u32| std::fs::set_permissions(dir.path(name), std::fs::Permissions::from_mode(mode)).expect("mode");
+    std::fs::create_dir(dir.path("top")).expect("a directory");
+    std::fs::write(dir.path("usual"), "").expect("a file");
+    let usual = mode("usual");
+    for target in WITH_WASI {
+        for old in [0o600, 0o640, 0o644, 0o666, 0o755, 0o444, 0o6755] {
+            for line in ["write|x|new", "late|x|top/none|top/none|top/none"] {
+                let _ = std::fs::remove_file(dir.path("top/x"));
+                std::fs::write(dir.path("top/x"), "old").expect("a file");
+                set("top/x", old);
+                check(target, &dir, "top", &[(line, "ok")]);
+                // WASI has no permissions.
+                if target != Target::Wasi {
+                    assert_eq!(mode("top/x"), old & 0o777, "{target:?}: {line} {old:o}");
+                }
+            }
+        }
+        // A link that is replaced says nothing about the new file, and a name that is free neither.
+        std::fs::remove_file(dir.path("top/x")).expect("remove");
+        set("usual", 0o600);
+        std::os::unix::fs::symlink("../usual", dir.path("top/x")).expect("a link");
+        check(target, &dir, "top", &[("write|x|new", "ok"), ("write|y|new", "ok")]);
+        assert_eq!((mode("top/x"), mode("top/y"), mode("usual")), (usual, usual, 0o600), "{target:?}");
+    }
+}
+
+/// The group of the file, if this user is in a second one, and on Linux a list of which the group has less than the permissions say.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_is_replaced_keeps_its_group_and_its_list() {
+    use std::os::unix::fs::{chown, MetadataExt};
+    let dir = Dir::new("dir-rights");
+    std::fs::create_dir(dir.path("top")).expect("a directory");
+    let x = dir.path("top/x");
+    std::fs::write(&x, "old").expect("a file");
+    let first = x.metadata().expect("metadata").gid();
+    let groups = String::from_utf8(std::process::Command::new("id").arg("-G").output().expect("id").stdout).expect("numbers");
+    if let Some(other) = groups.split_whitespace().map(|g| g.parse::<u32>().expect("a number")).find(|g| *g != first) {
+        chown(&x, None, Some(other)).expect("a group of this user");
+        let before = x.metadata().expect("metadata").mode();
+        check(Target::Native, &dir, "top", &[("write|x|new", "ok")]);
+        let m = x.metadata().expect("metadata");
+        assert_eq!((m.gid(), m.mode()), (other, before));
+    }
+    extern "C" {
+        fn setxattr(path: *const i8, name: *const i8, value: *const u8, size: usize, flags: i32) -> i32;
+        fn getxattr(path: *const i8, name: *const i8, value: *mut u8, size: usize) -> isize;
+    }
+    let path = std::ffi::CString::new(x.to_str().expect("text")).expect("a path");
+    let name = c"system.posix_acl_access";
+    let entries: [(u16, u16, u32); 5] = [(1, 6, u32::MAX), (2, 4, 65534), (4, 0, u32::MAX), (16, 4, u32::MAX), (32, 0, u32::MAX)];
+    let entry = |(tag, may, who): (u16, u16, u32)| [&tag.to_le_bytes()[..], &may.to_le_bytes(), &who.to_le_bytes()].concat();
+    let list = [2u32.to_le_bytes().to_vec(), entries.into_iter().flat_map(entry).collect()].concat();
+    // SAFETY: both names end with a zero byte, and the list has as many bytes as it says.
+    assert_eq!(
+        unsafe { setxattr(path.as_ptr().cast(), name.as_ptr().cast(), list.as_ptr(), list.len(), 0) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    check(Target::Native, &dir, "top", &[("write|x|newer", "ok"), ("read|x", "newer")]);
+    let mut now = vec![0; 1024];
+    // SAFETY: as above, and `now` has as many bytes as it says.
+    let n = unsafe { getxattr(path.as_ptr().cast(), name.as_ptr().cast(), now.as_mut_ptr(), now.len()) };
+    now.truncate(usize::try_from(n).unwrap_or(0));
+    assert_eq!(now, list);
 }
 
 /// No link is followed below the directory, wherever it stands and whatever it leads to; what only names it is about the link itself.
@@ -180,14 +327,6 @@ fn links_below_a_directory() {
                 if line.starts_with("about") { got == NOT_DIRECTORY } else { got.parse::<i64>().is_ok() || got.starts_with("draft ") };
             assert!(good, "{target:?}: {line}: {got}");
         }
-        // A link that has the name of a draft is passed over.
-        symlink("nowhere", dir.path("top/real/.vow-0.part")).expect("a link");
-        check(
-            target,
-            &dir,
-            "top",
-            &[("new|real/z|z", "ok"), ("create|real/.vow-0.part", EXISTS), ("remove|real/.vow-0.part", "ok"), ("remove|real/z", "ok")],
-        );
         assert_eq!(std::fs::read(dir.path("else/x")).expect("a file"), b"secret");
         assert_eq!(std::fs::read_dir(dir.path("else")).expect("a list").count(), 1);
         assert!(!dir.path("top/nowhere").exists() && !dir.path("top/real/y").exists());

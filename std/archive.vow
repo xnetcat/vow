@@ -120,8 +120,8 @@ fn archive.of_dir(d: archive.Draft) -> dir.Draft {
   dir.Draft.draft(h, within, at, to)
 }
 
-// Begins the file `to`, in the same directory as `.vow-0.part` or with the next number that is free. `mode`: its permissions, less what the
-// user's mask takes away. The directory is the one that `to` names now, whatever is put in its place later.
+// Begins the file `to`, in the same directory as `.vow-N.part` with a random number. `mode`: its permissions, less what the user's mask takes away, if there is no file `to`
+// yet. A name such as `.vow-0.part` is `io.invalid()`. The directory is the one that `to` names now, whatever is put in its place later.
 proc archive.draft(to: Str, mode: i64) -> archive.Drafted {
   let to = fs.from_system(to);
   let from = path.last_start(to);
@@ -144,7 +144,8 @@ proc archive.draft(to: Str, mode: i64) -> archive.Drafted {
 proc archive.discard(d: archive.Draft) { dir.discard(archive.of_dir(d)) }
 
 // The file is complete and takes its name, in one step. A file or a link that has the name is replaced, never written through, and only after
-// the new one is on the disk. After an error the old one is still there, and the new one is gone.
+// the new one is on the disk. After an error the old one is still there, and the new one is gone. The new one has the permissions, the group and the access list of
+// a file that it replaces.
 proc archive.keep(d: archive.Draft) -> io.Done { dir.keep(archive.of_dir(d)) }
 
 // Begins the file `n` under `root`, and makes the directories above it. `io.is_directory()` if the name is one of `root` itself, such as `.`.
