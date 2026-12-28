@@ -49,6 +49,7 @@ pub fn run(bytes: &[u8]) -> Result<(Vec<u8>, i32), String> {
     let mut host = Command::new(std::env::current_exe().expect("the test"));
     // As much stack as a program has.
     host.args(["--exact", "common::library::host", "--nocapture"]).env(PATH, &path).env("RUST_MIN_STACK", "8388608");
+    ends_alone(&mut host, 2 * RUN_LIMIT);
     let child = host.arg0("host").stdin(stdin_file()).stdout(std::process::Stdio::piped()).spawn().expect("start the host");
     let result = wait_with_timeout(child, RUN_LIMIT);
     let _ = std::fs::remove_file(&path);

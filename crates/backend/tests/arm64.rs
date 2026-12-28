@@ -341,7 +341,7 @@ fn a_program_can_delete_its_own_file() {
         let options = Options { optimize, deletes_itself: true, ..Options::default() };
         let path = scratch_path("deletes itself", "macho");
         write_executable(&path, &vow_backend::emit_native(&p, &options, host()).expect("emit"));
-        let out = Command::new(&path).output().expect("runs");
+        let out = program(&path).output().expect("runs");
         assert_eq!((out.stdout, out.status.code()), (b"5\n".to_vec(), Some(3)));
         assert!(!path.exists());
     }

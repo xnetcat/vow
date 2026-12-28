@@ -1,4 +1,4 @@
 package vsed
-version 0.2.1
+version 0.2.2
 allow files random environment arguments input output
 dep posix path "../posix"
