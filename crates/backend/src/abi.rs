@@ -25,6 +25,7 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("fd_close", "4"),
     ("fd_fdstat_get", "44"),
     ("fd_filestat_get", "44"),
+    ("fd_filestat_set_size", "48"),
     ("fd_prestat_dir_name", "444"),
     ("fd_prestat_get", "44"),
     ("fd_read", "4444"),

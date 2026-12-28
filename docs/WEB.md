@@ -839,8 +839,8 @@ const app = await loadVow(readFile("prog.wasm"), { args: process.argv.slice(2) }
 process.exitCode = await app.main();
 ```
 
-What it prints goes to the standard output, in a page to the console, or to the function given as `stdout`. A file with `export` functions needs no `main`: call
-them as `app.exports.add(2, 3)`.
+What it prints goes to the standard output byte for byte, in a page to the console, or as text to the function given as `stdout`; the option `output: (stream, bytes) => {}` takes the bytes.
+A file with `export` functions needs no `main`: call them as `app.exports.add(2, 3)`.
 
 `--loader` writes types for TypeScript, too: `vow.d.ts`, and `prog.d.ts` with the exports. A handle has the type of its value:
 

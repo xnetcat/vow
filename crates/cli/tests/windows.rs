@@ -234,7 +234,7 @@ fn the_size_of_an_open_file() {
     let want = "both: ok 3, at 6\nlonger: ok 100000, at 6\nthen: abc and 99997 zeros\nwrites: ok 2, at 0\nappends: ok 1, at 0\nreads: 22\ndirectory: 22\n\
                 less than nothing: 22\ntoo much: true\nlast: 1\n";
     let p = program("crates/cli/tests/outside/sizes.vow");
-    for target in [Target::Native, Target::Plain] {
+    for target in [Target::Native, Target::Plain, Target::Loaded, Target::Wasi] {
         let dir = outside::Dir::new("sizes");
         let ran = p.run(target, &[""; 0], b"", &dir.0);
         assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));

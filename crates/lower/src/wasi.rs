@@ -342,6 +342,21 @@ impl Wasi<'_> {
                 let e = b.set(e);
                 w.then(e, int(0))
             }),
+            Truncate => self.func("wasi.resize", 2, Ty::I64, |w, b, _| {
+                const INVALID: i64 = 22;
+                let (h, size) = (b.p(0), b.p(1));
+                // For WASI the size has no sign.
+                let set = b.branch(|b| {
+                    let file = w.file(h);
+                    let e = w.host("fd_filestat_set_size", vec![file, size.clone()]);
+                    let e = b.set(e);
+                    let r = w.then(e, int(0));
+                    let r = b.set(r);
+                    // A directory, or a file that was not opened to be written: on Linux that is no file for this.
+                    word(either(is(&r, -DENIED), is(&r, -NOT_ALLOWED)), int(-INVALID), r)
+                });
+                ne0(word(lt(size, int(0)), int(1), int(0)), int(-INVALID), set, Ty::I64)
+            }),
             Rename => self.rename(),
             // There are no permissions, so the mode does nothing.
             Mkdir => self.on_path("wasi.mkdir", 2, "path_create_directory"),
@@ -429,8 +444,12 @@ impl Wasi<'_> {
                 let e = b.set(e);
                 w.then(e, b.p(1))
             }),
-            other => {
-                let n = other.row().args.len();
+            // Each one by its name, so that nobody forgets one that WASI has.
+            Socket | Connect | Accept | Sendto | Recvfrom | Shutdown | Bind | Listen | Getsockname | Getpeername | Setsockopt | Poll
+            | Pipe | Nonblock | Sigmask | Sigwait | Watch | Discard | Lock | FindLock | Spawn | Wait | Kill | Getpid | Screen | Pty
+            | Hold | Release | Getcwd | Fchmod | Fchown | Getxattr | Setxattr | Listxattr | Removexattr | CopyAccess | Processor
+            | Cipher | Multiply | Digest => {
+                let n = op.row().args.len();
                 self.func(&format!("wasi.none{n}"), n, Ty::I64, |_, _, _| int(-NOT_THERE))
             }
         }
