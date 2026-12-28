@@ -1248,8 +1248,10 @@ impl Runtime {
         match op {
             SysOp::Read => self.svc(asm, 63),
             SysOp::Write => self.svc(asm, 64),
-            SysOp::Open => {
-                at_current(asm, 3);
+            SysOp::Open | SysOp::OpenAt => {
+                if op == SysOp::Open {
+                    at_current(asm, 3);
+                }
                 // O_DIRECT, O_LARGEFILE | O_DIRECTORY, O_NOFOLLOW: bits 14, 15 | 16, 17 on
                 // x86-64, and the other way round here.
                 asm.put(a64::logic(Logic::Eor, false, 9, 2, 2, Shift::Lsr, 2));
@@ -1266,6 +1268,14 @@ impl Runtime {
                 self.svc(asm, 79); // newfstatat
                 self.linux_stat(asm);
             }
+            SysOp::StatAt => {
+                asm.put(store(Mem::X, 2, SP, 8));
+                self.svc(asm, 79);
+                self.linux_stat(asm);
+            }
+            SysOp::MkdirAt => self.svc(asm, 34),
+            SysOp::UnlinkAt => self.svc(asm, 35),
+            SysOp::RenameAt => self.svc(asm, 276),
             SysOp::Fstat => {
                 asm.put(store(Mem::X, 1, SP, 8));
                 self.svc(asm, 80);

@@ -2041,12 +2041,15 @@ proc mcp.is_plain(ref tool: json.Value, ref path: vec.Vec(Str)) -> Bool {
 }
 
 // Whether the headers that a tool wants are as they have to be: names of headers, each once, for arguments that are whole numbers, texts or
-// `true` and `false`, and that are reached through `properties` alone.
+// `true` and `false`, and that are reached through `properties` alone. More than 100 of them no server takes, see `http.Limits`, and each is looked up in the
+// whole schema.
 proc mcp.is_sound(ref tool: json.Value) -> Bool {
   let all = mcp.headers_of(tool);
   let count = mcp.mentions(tool, "x-mcp-header");
   let good = loop (i: i64 = 0) -> Bool where 0 <= i {
-    if i < vec.len(all) {
+    if 100 < vec.len(all) {
+      break(false)
+    } else if i < vec.len(all) {
       let once = loop (j: i64 = 0) -> Bool where 0 <= j {
         if j < i && j < vec.len(all) {
           if text.same_ignoring_case(all[j].name, all[i].name) {
@@ -2107,10 +2110,11 @@ proc mcp.sound_ones(all: json.Value, out: json.Value) -> json.Value {
 }
 
 // All tools of the server, a list of objects with `name`, `description`, `inputSchema`, .. Tools that ask for headers in a wrong way are left out, as
-// the protocol wants it.
+// the protocol wants it. A server gives them in pages: more than 1000, or with more than `mcp.longest()` bytes together, are the error `io.too_long()`.
 proc mcp.tools(c: mcp.Client) -> mcp.Got {
   loop (
-    c: mcp.Client = c, params: json.Value = json.object(), out: json.Value = json.array()
+    c: mcp.Client = c, params: json.Value = json.object(), out: json.Value = json.array(),
+    pages: i64 = 1000, room: i64 = mcp.longest()
   ) -> mcp.Got {
     match mcp.request(c, "tools/list", params) {
       lost(code) => {
@@ -2122,18 +2126,26 @@ proc mcp.tools(c: mcp.Client) -> mcp.Got {
         break(mcp.Got.refused(c, code, why, data))
       },
       ok(c, result) => {
+        let text = json.push("", result);
+        let room = room - Str.len(text);
+        Str.drop(text);
         let cursor = json.str(result, "nextCursor", "");
         let taken(rest, all) = json.take(result, "tools");
         json.free(rest);
         let out = mcp.sound_ones(all, out);
-        if Str.len(cursor) == 0 {
+        if Str.len(cursor) == 0 && 0 <= room {
           Str.drop(cursor);
           let client(way, version, name, own, next, about, old) = c;
           json.free(old);
           let c = mcp.Client.client(way, version, name, own, next, about, json.clone(out));
           break(mcp.Got.ok(c, out))
+        } else if pages <= 1 || room < 0 {
+          Str.drop(cursor);
+          json.free(out);
+          mcp.close(c);
+          break(mcp.Got.lost(io.too_long()))
         } else {
-          continue(c, json.put_str(json.object(), "cursor", cursor), out)
+          continue(c, json.put_str(json.object(), "cursor", cursor), out, pages - 1, room)
         }
       },
     }

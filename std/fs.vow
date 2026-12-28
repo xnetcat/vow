@@ -129,6 +129,38 @@ builtin proc fs.rmdir_once(ref path: Str, ghost last: i64) -> io.Done
 builtin proc fs.unlink_once(ref path: Str, ghost last: i64) -> io.Done
   where lo: 0 <= last, hi: last < Str.len(path), Str.byte(path, last, lo, hi) == 0;
 
+// The same for a name in the open directory `dir`: `openat`, `fstatat` for a link itself, `mkdirat`, `unlinkat` (`flags` 512 for a directory) and
+// `renameat2` (`flags` 1: nothing is replaced). `name` is one part of a path, and the flags of `fs.open_at_once` have 131072: on Windows no link is followed with or
+// without it. Safe as those above. `std/dir.vow` is made of them.
+builtin proc fs.open_at_once(
+  ref dir: io.Handle, ref name: Str, flags: i64, mode: i64, ghost last: i64
+) -> io.Open
+  where lo: 0 <= last, hi: last < Str.len(name), Str.byte(name, last, lo, hi) == 0;
+
+builtin proc fs.stat_at_once(
+  ref dir: io.Handle, ref name: Str, b: Bytes(144), ghost last: i64
+) -> io.Filled(144)
+  where lo: 0 <= last, hi: last < Str.len(name), Str.byte(name, last, lo, hi) == 0;
+
+builtin proc fs.mkdir_at_once(
+  ref dir: io.Handle, ref name: Str, mode: i64, ghost last: i64
+) -> io.Done
+  where lo: 0 <= last, hi: last < Str.len(name), Str.byte(name, last, lo, hi) == 0;
+
+builtin proc fs.unlink_at_once(
+  ref dir: io.Handle, ref name: Str, flags: i64, ghost last: i64
+) -> io.Done
+  where lo: 0 <= last, hi: last < Str.len(name), Str.byte(name, last, lo, hi) == 0,
+    flags == 0 || flags == 512;
+
+builtin proc fs.rename_at_once(
+  ref dir: io.Handle, ref from: Str, ref onto: io.Handle, ref to: Str, flags: i64, ghost flast: i64,
+  ghost flo: 0 <= flast, ghost fhi: flast < Str.len(from),
+  ghost fzero: Str.byte(from, flast, flo, fhi) == 0, ghost tlast: i64
+) -> io.Done
+  where tlo: 0 <= tlast, thi: tlast < Str.len(to), Str.byte(to, tlast, tlo, thi) == 0,
+    flags == 0 || flags == 1;
+
 // `getdents64`: the next entries of a directory, at most `len` bytes of them. Safe: the
 // first `len` bytes of `b` exist.
 builtin proc fs.entries_once(
@@ -330,6 +362,38 @@ proc fs.copy_all(ref from: io.Handle, ref to: io.Handle) -> io.Value {
   }
 }
 
+// To whom a file belongs, by the numbers of the user and of the group; 0 and 0 on Windows and in WASI, which have no such numbers.
+type fs.Owner { error(code: i64), ok(uid: i64, gid: i64) }
+
+proc fs.owner_from(r: io.Filled(144)) -> fs.Owner {
+  let ok(b) = r else {
+    error(b, code) => {
+      Bytes.drop(b);
+      fs.Owner.error(code)
+    },
+  };
+  let uid = fs.number(b, 28, 32, 0);
+  let gid = fs.number(b, 32, 36, 0);
+  Bytes.drop(b);
+  fs.Owner.ok(uid, gid)
+}
+
+// The owner of what is at `path`, or of what the link there leads to.
+proc fs.owner(ref path: Str) -> fs.Owner {
+  match fs.path(path) {
+    bad => fs.Owner.error(io.invalid()),
+    ok(p, last, lo, hi) => {
+      let o = fs.owner_from(fs.stat_once(p, fs.stat_buffer(), last, lo, hi));
+      Str.drop(p);
+      o
+    },
+  }
+}
+
+proc fs.owner_of_handle(ref h: io.Handle) -> fs.Owner {
+  fs.owner_from(fs.fstat_once(h, fs.stat_buffer()))
+}
+
 type fs.Identity { error(code: i64), some(device: i64, number: i64) }
 
 proc fs.identity(r: io.Filled(144)) -> fs.Identity {
@@ -365,6 +429,17 @@ proc fs.leads_elsewhere(ref path: Str, ref h: io.Handle) -> io.Done {
       io.Done.error(io.exists())
     } else {
       io.Done.ok
+    },
+  }
+}
+
+// Whether both are the same file, by whatever names they were opened. False if that is not known.
+proc fs.is_same(ref a: io.Handle, ref b: io.Handle) -> Bool {
+  match fs.identity(fs.fstat_once(a, fs.stat_buffer())) {
+    error(_) => false,
+    some(device, number) => match fs.identity(fs.fstat_once(b, fs.stat_buffer())) {
+      error(_) => false,
+      some(device2, number2) => device == device2 && number == number2,
     },
   }
 }
@@ -909,12 +984,10 @@ proc fs.entry_names(ref b: Bytes(32768), count: i64, names: text.List) -> text.L
   }
 }
 
-// The names in a directory, in byte order, without `.` and `..`.
-proc fs.list(ref path: Str) -> fs.Names {
-  // 65536: the path must lead to a directory.
-  let h = fs.open_with(path, 65536, 0)?;
+// The names in an open directory, from the place on at which reading it goes on, in byte order, without `.` and `..`.
+proc fs.names_of(ref h: io.Handle) -> fs.Names {
   let b = Bytes.new(32768, 0);
-  let r = loop (b: Bytes(32768) = b, names: text.List = text.List.nil) -> fs.Names {
+  loop (b: Bytes(32768) = b, names: text.List = text.List.nil) -> fs.Names {
     let ok(b, count) = fs.entries_once(h, b, 32768) else {
       error(b, code) => {
         Bytes.drop(b);
@@ -929,7 +1002,14 @@ proc fs.list(ref path: Str) -> fs.Names {
       let more = fs.entry_names(b, count, names);
       continue(b, more)
     }
-  };
+  }
+}
+
+// The names in a directory, in byte order, without `.` and `..`.
+proc fs.list(ref path: Str) -> fs.Names {
+  // 65536: the path must lead to a directory.
+  let h = fs.open_with(path, 65536, 0)?;
+  let r = fs.names_of(h);
   io.close(h);
   r
 }

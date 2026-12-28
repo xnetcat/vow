@@ -120,6 +120,17 @@ pub enum SysOp {
     /// Gives the second open file the list of access rights that the first one has beside its permissions, or takes the list away if the first
     /// has none. `ENOSYS` on Linux, where it is an extended attribute.
     CopyAccess,
+    /// `openat`, and the four after it: the same for a name in an open directory. The name is one part of a path. The flags have to say that no
+    /// link is followed (`O_NOFOLLOW`): Windows follows none here, whatever they say.
+    OpenAt,
+    /// `fstatat` that follows no link.
+    StatAt,
+    MkdirAt,
+    /// `unlinkat`: with the flag 512 it removes a directory, with 0 anything else.
+    UnlinkAt,
+    /// `renameat2`: with the flag 1 it is the error `EEXIST` when the new name is taken, with 0 as `Rename`. `EINVAL` where the file system
+    /// cannot do the first.
+    RenameAt,
     /// This and the three after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
     /// they do. They come last: whatever is before them is a call of the system. Which of the others there are: a sum of bits.
     Processor,
@@ -241,6 +252,8 @@ pub const GET_LOCK: i64 = 36;
 /// `sizeof(struct flock)`: the kind (0 to read, 1 to write, 2 none) and where the range counts from, 16 bits each, 4 bytes of
 /// nothing, the first byte and the number of bytes of the range (0: up to the end), 64 bits each, and 8 bytes that have to be 0.
 pub const LOCK_BYTES: i64 = 32;
+/// `AT_SYMLINK_NOFOLLOW`.
+pub const LINK_ITSELF: i64 = 256;
 /// The first number of a file that is not one of the three standard streams.
 pub const FIRST_HANDLE: i64 = 3;
 
@@ -313,6 +326,11 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::Listxattr, "flistxattr", 196, &[Int, Writes(Operand(2)), Int]),
     row(SysOp::Removexattr, "fremovexattr", 199, &[Int, Text]),
     row(SysOp::CopyAccess, "copy_access", 1004, &[Int, Int]),
+    row(SysOp::OpenAt, "openat", 257, &[Int, Text, Int, Int]),
+    row(SysOp::StatAt, "newfstatat", 262, &[Int, Text, Writes(Bytes(STAT_BYTES)), Is(LINK_ITSELF)]),
+    row(SysOp::MkdirAt, "mkdirat", 258, &[Int, Text, Int]),
+    row(SysOp::UnlinkAt, "unlinkat", 263, &[Int, Text, Int]),
+    row(SysOp::RenameAt, "renameat2", 316, &[Int, Text, Int, Text, Int]),
     // The numbers are none that Linux has.
     quiet(SysOp::Processor, "processor", 100_000, &[]),
     quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),

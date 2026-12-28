@@ -134,28 +134,29 @@ proc redis.line(w: peer.Peer) -> redis.Line {
   }
 }
 
-type redis.Read : Own { read(w: peer.Peer, v: redis.Value) }
+// `room`: how many values may still come in lists of the same answer.
+type redis.Read : Own { read(w: peer.Peer, v: redis.Value, room: i64) }
 
 // Lists of an answer have at most so many values, those inside of them counted, too.
 fn redis.most_values() -> i64 { 67108864 }
 
 proc redis.broken(w: peer.Peer) -> redis.Read {
-  redis.Read.read(peer.with_code(w, io.malformed()), redis.Value.null)
+  redis.Read.read(peer.with_code(w, io.malformed()), redis.Value.null, 0)
 }
 
 rec {
   // Reads one answer. `deep`: how many lists may still stand in each other. After an error the answer is `null` or a part.
-  proc redis.read(w: peer.Peer, deep: i64) -> redis.Read {
+  proc redis.read(w: peer.Peer, deep: i64, room: i64) -> redis.Read {
     let w = peer.need(w, 1);
     let kind = peer.byte(w, 0);
     let line(w, s) = redis.line(peer.skip(w, 1));
     if !peer.fine(w) {
       Str.drop(s);
-      redis.Read.read(w, redis.Value.null)
+      redis.Read.read(w, redis.Value.null, room)
     } else if kind == '+' || kind == '(' {
-      redis.Read.read(w, redis.Value.text(s))
+      redis.Read.read(w, redis.Value.text(s), room)
     } else if kind == '-' {
-      redis.Read.read(w, redis.Value.error(s))
+      redis.Read.read(w, redis.Value.error(s), room)
     } else if kind == ',' {
       let x = float.parse(s);
       let special = if s == "inf" {
@@ -166,23 +167,23 @@ rec {
         f64.div(0.0, 0.0)
       };
       Str.drop(s);
-      redis.Read.read(w, redis.Value.real(option.or(x, special)))
+      redis.Read.read(w, redis.Value.real(option.or(x, special)), room)
     } else if kind == '#' {
       let yes = s == "t";
       Str.drop(s);
-      redis.Read.read(w, redis.Value.int(if yes { 1 } else { 0 }))
+      redis.Read.read(w, redis.Value.int(if yes { 1 } else { 0 }), room)
     } else if kind == '_' {
       Str.drop(s);
-      redis.Read.read(w, redis.Value.null)
+      redis.Read.read(w, redis.Value.null, room)
     } else {
       let n = text.parse_i64(s);
       Str.drop(s);
       match n {
         none => redis.broken(w),
         some(n) => if kind == ':' {
-          redis.Read.read(w, redis.Value.int(n))
+          redis.Read.read(w, redis.Value.int(n), room)
         } else if n == -1 && (kind == '$' || kind == '*') {
-          redis.Read.read(w, redis.Value.null)
+          redis.Read.read(w, redis.Value.null, room)
         } else if n < 0 {
           redis.broken(w)
         } else if kind == '$' || kind == '!' || kind == '=' {
@@ -194,15 +195,17 @@ rec {
             let good = peer.byte(w, n) == '\r' && peer.byte(w, n + 1) == '\n';
             let s = peer.piece(w, if kind == '=' { 4 } else { 0 }, n);
             let w = peer.skip(if good { w } else { peer.with_code(w, io.malformed()) }, n + 2);
-            redis.Read.read(w, if kind == '!' { redis.Value.error(s) } else { redis.Value.text(s) })
+            redis.Read.read(
+              w, if kind == '!' { redis.Value.error(s) } else { redis.Value.text(s) }, room
+            )
           }
         } else if kind == '*' || kind == '~' || kind == '>' || kind == '%' {
-          if deep <= 0 || redis.most_values() < n {
+          let most = if kind == '%' { i64.shr_u(room, 1) } else { room };
+          if deep <= 0 || most < n {
             redis.broken(w)
           } else {
             let n = if kind == '%' { 2 * n } else { n };
-            let read(w, v) = redis.items(w, n, deep - 1);
-            redis.Read.read(w, v)
+            redis.items(w, n, deep - 1, room - n)
           }
         } else {
           redis.broken(w)
@@ -211,15 +214,15 @@ rec {
     }
   }
 
-  proc redis.items(w: peer.Peer, n: i64, deep: i64) -> redis.Read {
+  proc redis.items(w: peer.Peer, n: i64, deep: i64, room: i64) -> redis.Read {
     loop (
-      w: peer.Peer = w, i: i64 = 0, v: vec.Vec(redis.Value) = vec.new(redis.Value)
+      w: peer.Peer = w, i: i64 = 0, room: i64 = room, v: vec.Vec(redis.Value) = vec.new(redis.Value)
     ) -> redis.Read {
       if i < n && peer.fine(w) {
-        let read(w, x) = redis.read(w, deep);
-        continue(w, i + 1, vec.push(v, x))
+        let read(w, x, room) = redis.read(w, deep, room);
+        continue(w, i + 1, room, vec.push(v, x))
       } else {
-        break(redis.Read.read(w, redis.Value.list(v)))
+        break(redis.Read.read(w, redis.Value.list(v), room))
       }
     }
   }
@@ -313,7 +316,7 @@ proc redis.one(s: redis.State) -> redis.One {
   let state(w, notes, hears, marks) = s;
   let w = peer.need(w, 1);
   let marked = peer.byte(w, 0) == '>';
-  let read(w, v) = redis.read(w, 64);
+  let read(w, v, _) = redis.read(w, 64, redis.most_values());
   let marks = marks || marked;
   let fine = peer.fine(w);
   let s = redis.State.state(w, notes, hears, marks);
@@ -797,16 +800,17 @@ proc redis.subscribe_all(ref c: redis.Conn, ref pattern: Str) -> redis.Done {
   }
 }
 
-// How much of an answer was looked at: the thing at `i` is the next of `left` that are still to come, and its line has no end before `j`.
-type redis.Seen { seen(i: i64, left: i64, j: i64) }
+// How much of an answer was looked at: the thing at `i` is the next of `left` that are still to come, and its line has no end before `j`. `room` is that of
+// `redis.read`.
+type redis.Seen { seen(i: i64, left: i64, j: i64, room: i64) }
 
-fn redis.unseen() -> redis.Seen { redis.Seen.seen(0, 1, 0) }
+fn redis.unseen() -> redis.Seen { redis.Seen.seen(0, 1, 0, redis.most_values()) }
 
 // Goes on where `x` ends. When nothing is left the answer is whole. What is wrong counts as whole: `redis.read` gives the error.
 proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
-  loop (i: i64 = x.i, left: i64 = x.left, j: i64 = x.j) -> redis.Seen {
+  loop (i: i64 = x.i, left: i64 = x.left, j: i64 = x.j, room: i64 = x.room) -> redis.Seen {
     if left <= 0 {
-      break(redis.Seen.seen(i, 0, i))
+      break(redis.Seen.seen(i, 0, i, room))
     } else {
       let to = loop (j: i64 = j) -> i64 {
         let b = peer.byte(w, j);
@@ -814,9 +818,9 @@ proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
       };
       let kind = peer.byte(w, i);
       if peer.byte(w, to) < 0 || peer.byte(w, to + 1) < 0 {
-        break(redis.Seen.seen(i, left, to))
+        break(redis.Seen.seen(i, left, to, room))
       } else if peer.byte(w, to) != '\r' {
-        break(redis.Seen.seen(to, 0, to))
+        break(redis.Seen.seen(to, 0, to, room))
       } else {
         let s = peer.piece(w, i + 1, to);
         let n = std.min(option.or(text.parse_i64(s), 0), w.most);
@@ -824,21 +828,22 @@ proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
         let next = to + 2;
         if kind == '$' || kind == '!' || kind == '=' {
           if n < 0 {
-            continue(next, left - 1, next)
+            continue(next, left - 1, next, room)
           } else if peer.held(w) < next + n + 2 && n < w.most - 2 {
-            break(redis.Seen.seen(i, left, to))
+            break(redis.Seen.seen(i, left, to, room))
           } else {
-            continue(next + n + 2, left - 1, next + n + 2)
+            continue(next + n + 2, left - 1, next + n + 2, room)
           }
         } else if kind == '*' || kind == '~' || kind == '>' || kind == '%' {
-          let n = std.max(0, n);
-          if redis.most_values() < n {
-            break(redis.Seen.seen(next, 0, next))
+          let more = std.max(0, if kind == '%' { std.sat_mul(2, n) } else { n });
+          // A list of more is broken, and counts as whole, too.
+          if room < more {
+            break(redis.Seen.seen(next, 0, next, room))
           } else {
-            continue(next, left - 1 + if kind == '%' { 2 * n } else { n }, next)
+            continue(next, left - 1 + more, next, room - more)
           }
         } else {
-          continue(next, left - 1, next)
+          continue(next, left - 1, next, room)
         }
       }
     }

@@ -5,6 +5,7 @@
 //
 // Enter opens a folder and Backspace goes up. `n` makes a folder, `r` gives another name, `Delete` asks and removes, `.` shows hidden files, `q` ends.
 // Nothing is written over: a name that is taken is an error, and only an empty folder is removed.
+import "std/dir.vow";
 import "std/fs.vow";
 import "std/sort.vow";
 import "std/tui.vow";
@@ -529,15 +530,23 @@ proc does(kind: Str, said: Str) -> tui.Answer {
       some(i) => {
         let from = text.slice(said, 0, i);
         let to = text.slice(said, i + 1, Str.len(said));
-        // The system would put the file in the place of another one with this name. A program that makes one between the two calls loses it:
-        // `std/fs.vow` has no way to give a name only if it is free.
-        let r = match fs.link_metadata(to) {
-          error(code) => if code == 2 {
-            after(fs.rename(from, to))
-          } else {
+        // Not in the place of another file with this name. A file system that cannot do that says 22, and there a program that makes one between the two
+        // calls loses it.
+        let r = match dir.rename_new(from, to) {
+          ok => after(io.Done.ok),
+          error(code) => if code != 22 {
             tui.Answer.failed(reason(code))
+          } else {
+            // Also a link that leads to nothing has the name.
+            match fs.link_metadata(to) {
+              ok(_, _, _, _) => tui.Answer.failed(reason(17)),
+              error(code) => if code == 2 {
+                after(fs.rename(from, to))
+              } else {
+                tui.Answer.failed(reason(code))
+              },
+            }
           },
-          _ => tui.Answer.failed(reason(17)),
         };
         Str.drop(from);
         Str.drop(to);

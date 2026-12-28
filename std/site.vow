@@ -14,6 +14,7 @@
 
 import "std/http.vow";
 import "std/content.vow";
+import "std/dir.vow";
 import "std/fs.vow";
 import "std/vec.vow";
 import "std/option.vow";
@@ -96,35 +97,122 @@ type site.Read : Own { skip, ok(body: Str), failed(why: Str, code: i64) }
 
 type site.Page : Own { ok(shell: site.Shell), failed(why: Str) }
 
-proc site.read(ref dir: Str, ref name: Str) -> site.Read {
-  if text.byte_at(name, 0) == 46 {
-    site.Read.skip
-  } else {
-    let path = fs.join(dir, name);
-    let plain = match fs.metadata(path) {
-      ok(kind, size, mode, modified) => kind == fs.file(),
-      error(code) => true,
-    };
-    let r = if plain {
-      match fs.read(path) {
-        ok(body) => site.Read.ok(body),
-        error(code) => site.Read.failed(
-          http.put(http.put(Str.clone(name), ": "), io.message(code)), code
-        ),
-      }
-    } else {
-      site.Read.skip
-    };
-    Str.drop(path);
-    r
+proc site.failed(ref name: Str, code: i64) -> site.Read {
+  site.Read.failed(http.put(http.put(Str.clone(name), ": "), io.message(code)), code)
+}
+
+proc site.taken(ref name: Str, r: io.Text) -> site.Read {
+  match r {
+    ok(body) => site.Read.ok(body),
+    error(code) => site.failed(name, code),
   }
 }
 
-// Reads all files in the directory `dir`, except those whose name starts with a dot. Directories in it are left out.
-proc site.open(ref dir: Str) -> site.Opened {
+// The file `name` of the directory itself. On Linux and macOS it may be called `x\y` or `c:x`, which no path of `std/dir.vow` is.
+proc site.plain(ref d: dir.Dir, ref name: Str) -> io.Text {
+  let h = dir.open_name(d.h, name, 2048, 0)?;
+  let h = dir.regular(h)?;
+  let r = io.read_all(h);
+  let _ = io.close(h);
+  r
+}
+
+// Whether `p` begins with `home`. Capitals do not count on Windows: `fs.real_path` leaves them as they were written. What is taken for a file of the directory
+// then is still looked for only in it.
+proc site.is_in(ref p: Str, ref home: Str) -> Bool {
+  let head = text.slice(p, 0, Str.len(home));
+  let r = head == home || (fs.has_disks() && text.same_ignoring_case(head, home));
+  Str.drop(head);
+  r
+}
+
+// What is called `p` below `d`, for the link `name`. Each part of `p` is a name that the system gave, also one that is in no path of `std/dir.vow`.
+proc site.below(ref name: Str, ref d: dir.Dir, ref p: Str) -> site.Read {
+  match text.find_byte(p, '/', 0) {
+    none => match dir.look(d.h, p) {
+      ok(kind, _, _, _) => if kind == fs.directory() {
+        site.Read.skip
+      } else {
+        site.taken(name, site.plain(d, p))
+      },
+      error(code) => site.failed(name, code),
+    },
+    some(j) => {
+      let first = text.slice(p, 0, j);
+      let next = dir.enter(d.h, first);
+      Str.drop(first);
+      match next {
+        error(code) => site.failed(name, code),
+        ok(h) => {
+          let next = dir.Dir.dir(h);
+          let rest = text.slice(p, j + 1, Str.len(p));
+          let r = site.below(name, next, rest);
+          Str.drop(rest);
+          dir.close(next);
+          r
+        },
+      }
+    },
+  }
+}
+
+// What the link `name` leads to, if that is in the directory, too. The way there is gone once more without links: a place that changes in the
+// meantime is an error.
+proc site.behind(ref root: Str, ref d: dir.Dir, ref name: Str) -> site.Read {
+  let ok(home) = fs.real_path(root) else { error(code) => site.failed(name, code) };
+  let there = fs.join(root, name);
+  let r = match fs.real_path(there) {
+    error(code) => site.failed(name, code),
+    ok(real) => {
+      let home = if text.ends_with(home, "/") {
+        Str.clone(home)
+      } else {
+        http.put(Str.clone(home), "/")
+      };
+      let r = if site.is_in(real, home) {
+        let at = text.slice(real, Str.len(home), Str.len(real));
+        let r = site.below(name, d, at);
+        Str.drop(at);
+        r
+      } else if site.is_in(home, real) && Str.len(real) + 1 == Str.len(home) {
+        // The directory itself.
+        site.Read.skip
+      } else {
+        site.Read.failed(
+          http.put(Str.clone(name), " is a link that leads out of the directory"), io.denied()
+        )
+      };
+      Str.drop(home);
+      Str.drop(real);
+      r
+    },
+  };
+  Str.drop(there);
+  Str.drop(home);
+  r
+}
+
+proc site.read(ref root: Str, ref d: dir.Dir, ref name: Str) -> site.Read {
+  if text.byte_at(name, 0) == '.' {
+    site.Read.skip
+  } else {
+    match dir.look(d.h, name) {
+      ok(kind, _, _, _) => if kind == fs.file() {
+        site.taken(name, site.plain(d, name))
+      } else if kind == fs.link() {
+        site.behind(root, d, name)
+      } else {
+        site.Read.skip
+      },
+      error(code) => site.failed(name, code),
+    }
+  }
+}
+
+proc site.open_in(ref root: Str, ref d: dir.Dir) -> site.Opened {
   let first = "index.html";
   let strange = "There is no index.html made by `vow build --target web`.";
-  let shell = match site.read(dir, first) {
+  let shell = match site.read(root, d, first) {
     skip => site.Page.failed(strange),
     // One that cannot be read may well be there.
     failed(why, code) => if code == io.not_found() {
@@ -148,7 +236,7 @@ proc site.open(ref dir: Str) -> site.Opened {
   };
   let r = match shell {
     failed(why) => site.Opened.failed(why),
-    ok(shell) => match fs.list(dir) {
+    ok(shell) => match dir.list(d, ".") {
       error(code) => {
         site.free_shell(shell);
         site.Opened.failed(io.message(code))
@@ -161,7 +249,7 @@ proc site.open(ref dir: Str) -> site.Opened {
           cons(name, names) => match if text.compare(name, first) == 0 {
             site.Read.skip
           } else {
-            site.read(dir, name)
+            site.read(root, d, name)
           } {
             skip => {
               Str.drop(name);
@@ -187,6 +275,25 @@ proc site.open(ref dir: Str) -> site.Opened {
   };
   Str.drop(first);
   r
+}
+
+// Reads all files in the directory `dir`, except those whose name starts with a dot. Directories in it are left out. A link to a file in the directory is
+// that file, and one that leads out of it is an error: whoever may put a file there could show any other.
+proc site.open(ref dir: Str) -> site.Opened {
+  match dir.open(dir) {
+    ok(d) => {
+      let r = site.open_in(dir, d);
+      dir.close(d);
+      r
+    },
+    error(code) => site.Opened.failed(
+      if code == io.not_found() {
+        "There is no index.html made by `vow build --target web`."
+      } else {
+        io.message(code)
+      },
+    ),
+  }
 }
 
 // ----- Answers -----

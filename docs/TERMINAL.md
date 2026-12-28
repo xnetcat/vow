@@ -223,8 +223,6 @@ proc main() {
 - Letters of scripts that are written from right to left stand in the order in which they come.
 - What `std/vt.vow` does not know: lines that break anew when the width changes, and what was scrolled away.
 - One terminal can be open at a time.
-- `files.vow` does not write over a file that is there when it looks. If another program makes one with the new name right after that, it is replaced: `std/fs.vow`
-  has no way to rename only when the name is free.
 - A program that calls C ([`FFI.md`](FFI.md)) has no threads and locks on Linux. There `process.start`, `process.try_wait`, `term.hold`,
   `prompt.ask`, `prompt.secret` and `prompt.confirm` work, and `prompt.choose`, `prompt.spinner`, `term.open`, `tui.run`, `std/pty.vow`, `process.wait`, `process.wait_until`,
   `process.stop`, `process.run`, `process.output` and `process.feed` are `E3900`.

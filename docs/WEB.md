@@ -773,7 +773,7 @@ proc main() -> i64 {
 ```
 
 - `site.open(dir)` reads the directory of the page once. `site.file(s, path)` is the answer for one of its files, with its type, a tag and how long to
-  keep it, or `none`. No path of a request reaches the file system. `content.fit(q, r)` then sends it compressed, or not again when the browser has it
+  keep it, or `none`. No path of a request reaches the file system. A link in the directory to a file in it is that file; one that leads out of it is an error. `content.fit(q, r)` then sends it compressed, or not again when the browser has it
   ([`HTTP.md`](HTTP.md)).
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
   this data, the page is corrected, and what the user has typed is kept.
