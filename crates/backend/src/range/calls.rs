@@ -15,7 +15,7 @@
 
 use super::{wanted, Range, Walk, ALL};
 use crate::mir::{Block, Cfg, Fun, Inst, Op, Term, B, V};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// What the calls of the program tell about a function. By default nothing.
 #[derive(Clone, Debug, Default)]
@@ -24,7 +24,7 @@ pub(crate) struct Given {
     pub(super) params: Vec<Range>,
     /// For each function of the program the intervals of its results, `None` if none of its calls
     /// ends. Or empty.
-    pub(super) results: Rc<Vec<Option<Vec<Range>>>>,
+    pub(super) results: Arc<Vec<Option<Vec<Range>>>>,
 }
 
 /// What one walk found: the calls that are reached with the intervals of their arguments, and those
@@ -88,7 +88,7 @@ impl Known {
 /// `order` has callees first, and all but the functions of C.
 pub(crate) fn find(funs: &mut [Option<Fun>], roots: &[u32], order: &[usize]) {
     let Some((params, results)) = solve(funs, roots, order) else { return };
-    let results = Rc::new(results);
+    let results = Arc::new(results);
     for (f, params) in funs.iter_mut().zip(params) {
         if let (Some(f), Some(params)) = (f, params) {
             f.given = Given { params, results: results.clone() };
@@ -115,7 +115,7 @@ struct Asked<'a> {
 /// Where the values of a function come from.
 struct Origins<'a> {
     f: &'a Fun,
-    cfg: Rc<Cfg>,
+    cfg: Arc<Cfg>,
     /// The block of each value, and the place of its instruction, or [`PARAM`] and the number of
     /// the block parameter.
     def: Vec<(B, u32)>,
@@ -401,7 +401,7 @@ mod tests {
             Program { types: vec![], funcs: vec![func(1), func(0), main], main: FuncId(2), imports: vec![], exports: vec![], data: vec![] };
         let validated = crate::check::validate(&program).unwrap();
         let records = Records::new(&program, &validated.layout);
-        let module = middle(&program, &validated, &records, &Traits::x86(false, 6), &[2]).unwrap();
+        let module = middle(&program, &validated, &records, &Traits::x86(false, 6), &[2], Default::default()).unwrap();
         let left: Vec<Range> = module.funs[..2].iter().flatten().map(|f| f.given.params[1]).collect();
         assert!(!left.is_empty());
         left

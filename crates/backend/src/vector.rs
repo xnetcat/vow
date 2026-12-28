@@ -37,15 +37,15 @@ pub(crate) mod wasm;
 mod words;
 pub(crate) mod x86;
 
-use crate::middle::Module;
+use crate::middle::{each_of, Module};
 use crate::mir::{BinOp, Block, Cc, Cfg, Class, Cond, ConvOp, Edge, Fun, Inst, Map, Op, Term, B, NONE, V};
 use crate::mopt::disp_ok;
 use crate::range::{self, Range, ALL};
-use crate::Vectors;
+use crate::{BackendError, Vectors, Workers};
 use first::First;
 use graph::{add_value, Body, Linear, ReduceOp, Sym, Update, DIVISION, FALSE, TRUE};
 use lower::Place;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// A kind of vector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -450,17 +450,16 @@ const MAX_TESTS: usize = 8;
 
 /// Puts vector loops into the functions of `m`. Returns whether any needs to know if the
 /// processor has AVX2. No kernel has more than `most` operands.
-pub(crate) fn run(m: &mut Module, isas: &[Isa], most: usize) -> bool {
+pub(crate) fn run(m: &mut Module, isas: &[Isa], most: usize, workers: Workers) -> Result<bool, BackendError> {
     let mut wide = false;
     if isas.is_empty() {
-        return false;
+        return Ok(false);
     }
-    for i in &m.order {
-        if let Some(f) = &mut m.funs[*i] {
-            wide |= loops(f, isas, most);
-        }
+    for (i, f, its) in each_of(m, workers, |f, _| loops(f, isas, most))? {
+        m.funs[i] = Some(f);
+        wide |= its;
     }
-    wide
+    Ok(wide)
 }
 
 /// Whether a look at the loop shows that it cannot qualify.
@@ -616,7 +615,7 @@ impl Front {
 /// A vector loop that is worth it, and how to put it in front of loop `l`.
 struct Made {
     front: Front,
-    kernel: Rc<Kernel>,
+    kernel: Arc<Kernel>,
     args: Vec<Op>,
     updates: Vec<Update>,
     /// The parameters of the header at the start; `None`: not one edge leads into the loop, and
@@ -955,7 +954,7 @@ fn plan(
     if kernel.args() > operands {
         return None;
     }
-    Some(Made { front, kernel: Rc::new(kernel), args, updates: body.updates, single, entry, first, often })
+    Some(Made { front, kernel: Arc::new(kernel), args, updates: body.updates, single, entry, first, often })
 }
 
 /// Leaves out the values that no version puts into a register.

@@ -14,7 +14,7 @@ use super::Failure;
 use crate::files::number_of;
 use crate::load::{self, package_dir};
 use crate::pkg::manifest::{LOCK, MANIFEST};
-use crate::{complain, FIRST_USER_FILE};
+use crate::{complain, processors, FIRST_USER_FILE};
 
 /// How often the files are looked at, unless a look takes more than a twentieth of this.
 const PAUSE: Duration = Duration::from_millis(100);
@@ -133,7 +133,8 @@ impl Places {
 fn start(argv: &[String]) -> Result<Child, Failure> {
     let me = std::env::current_exe().map_err(|e| Failure::Io(format!("cannot find the program itself: {e}")))?;
     let args = words(argv).filter(|(a, value)| *value || *a != WATCH).map(|(a, _)| a);
-    Command::new(me).args(args).spawn().map_err(|e| Failure::Io(format!("cannot start a round: {e}")))
+    let threads = processors::all_but_one().map(|n| (processors::THREADS_VAR, n.to_string()));
+    Command::new(me).args(args).envs(threads).spawn().map_err(|e| Failure::Io(format!("cannot start a round: {e}")))
 }
 
 /// The files that the command names.

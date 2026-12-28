@@ -19,8 +19,11 @@ pub fn end(text: &[u8], i: usize) -> usize {
 /// The line, from 1, that has the byte `at`, and where it starts.
 pub fn line_of(text: &str, at: usize) -> (usize, usize) {
     let b = text.as_bytes();
-    let before = || (0..at.min(b.len())).filter(|i| ends(b, *i));
-    (before().count() + 1, before().next_back().map_or(0, |i| i + 1))
+    let at = at.min(b.len());
+    // Line feeds are counted many at a time: this is asked for thousands of places in a file.
+    let feeds = b[..at].iter().filter(|c| **c == b'\n').count();
+    let returns = if b[..at].contains(&b'\r') { (0..at).filter(|i| b[*i] == b'\r' && ends(b, *i)).count() } else { 0 };
+    (feeds + returns + 1, (0..at).rfind(|i| ends(b, *i)).map_or(0, |i| i + 1))
 }
 
 /// The line and the column, both from 1 and the column in characters, of byte `at`. A place past the end, inside of

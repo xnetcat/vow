@@ -11,7 +11,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/arith`, the solver behind `auto` | 3,563 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
-| `crates/validate`, the check of the machine code | 8,892 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
+| `crates/validate`, the check of the machine code | 8,941 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,587 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 479 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
@@ -31,6 +31,7 @@ Also trusted:
   have decided ([Language](LANGUAGE.md#96-checking-and-trust)). It is not compared with its file, and `vow check` lists it as such.
 - What the solver keeps of its answers while `vow` runs (`asked.rs` in `crates/arith`). Both checkers put the same questions to the same solver, and what one of them
   asked is not worked out again for the other. An answer counts for a question that is the same in every byte. Nothing of this is written to a file.
+- What hands declarations to several threads and collects the verdicts: [below](#several-threads).
 - What gives `vow` its own memory: `crates/cli/src/pool.rs`, and for large blocks the system.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
@@ -114,6 +115,21 @@ Also trusted:
 
 An entry of a file or a run is a shorter way to what the entries of the declarations said before. Neither makes something count that would not have counted declaration by
 declaration, but for a mistake in `crates/cache` or in `units.rs`, `compared.rs`, `code.rs` or `again.rs` of `crates/cli/src`. A release should be built with `--no-cache`.
+
+## Several threads
+
+`vow check` and `vow build` work with several threads (`VOW_THREADS`, [`LANGUAGE.md`](LANGUAGE.md) 9.6). What a program is found to be, and every byte that is written, is the same with one.
+
+- **Each thread has both checkers for itself.** They share no terms and no tables. A checker that needs a declaration which another thread checked reads the elaborated form that this one wrote down, in the format of
+  the cache, as it reads one from the cache. It finds only declarations that come before the one it checks, and waits for one that is not ready.
+- **The second checker looks at what the others get**: the kernel's result, written down and read again.
+- **One thread decides.** It goes through the program in its order and takes the verdicts of the others one by one. At the first declaration that one of the checkers did not accept it stops the others,
+  and checks that one and all that follow itself.
+- **Every declaration is counted**, where a checker says that it accepted it. A program is right only if both counts are the number of its declarations. If a thread panics or says nothing about a declaration, the
+  program is refused (`E2099`).
+- The check of the machine code also has to say something about every function. A function that no thread followed to its end is an error.
+
+A mistake in `crates/cache/src/ahead.rs` or in `crates/core/src/workers.rs` can make a declaration count that was checked against others than it should be. A build with `VOW_THREADS=1` uses neither for the two checkers.
 
 ## Which commands run a program
 

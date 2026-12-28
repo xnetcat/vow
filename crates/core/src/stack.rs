@@ -174,18 +174,27 @@ pub fn run_program<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     })
 }
 
+/// Has `start` start a thread for [`marked`] with a stack of [`STACK_SIZE`] and no smaller one, so that what is nested too deep for the
+/// others is so for this one, too. `false` if the system has no room for it.
+pub(crate) fn start_full<T>(start: impl FnOnce(Builder) -> std::io::Result<T>) -> bool {
+    let Some(rest) = room_for(STACK_SIZE) else { return false };
+    let started = start(Builder::new().stack_size(STACK_SIZE));
+    drop(rest);
+    started.is_ok()
+}
+
+/// Runs `f` on a thread of [`start_full`].
+pub(crate) fn marked(f: impl FnOnce()) {
+    ON_BIG_STACK.with(|b| b.set(true));
+    f();
+}
+
 /// Has `start` start a thread with a `STACK_SIZE` stack, or the largest there is room for. `None` when not even the least can be
 /// had.
 fn with_room<T>(start: impl Fn(Builder) -> std::io::Result<T>) -> Option<T> {
     let sizes = std::iter::successors(Some(STACK_SIZE), |n| Some(n / 2)).take_while(|n| *n >= LEAST_STACK_SIZE);
     for size in sizes {
-        // Reserved and never touched, to see that the stack leaves as much again. Not on Windows, which has no limit for
-        // addresses: there it would be memory that nobody else can have meanwhile, and a stack only gets what it touches.
-        let mut rest = Vec::<u8>::new();
-        if !cfg!(windows) && rest.try_reserve_exact(size).is_err() {
-            continue;
-        }
-        std::hint::black_box(&rest); // or the optimiser takes it out
+        let Some(rest) = room_for(size) else { continue };
         let started = start(Builder::new().stack_size(size));
         drop(rest);
         if let Ok(started) = started {
@@ -193,6 +202,17 @@ fn with_room<T>(start: impl Fn(Builder) -> std::io::Result<T>) -> Option<T> {
         }
     }
     None
+}
+
+/// `size` bytes that are reserved and never touched, to see that a stack leaves as much again. Nothing on Windows, which has no limit
+/// for addresses: there it would be memory that nobody else can have meanwhile, and a stack only gets what it touches.
+fn room_for(size: usize) -> Option<Vec<u8>> {
+    let mut rest = Vec::<u8>::new();
+    if !cfg!(windows) && rest.try_reserve_exact(size).is_err() {
+        return None;
+    }
+    std::hint::black_box(&rest); // or the optimiser takes it out
+    Some(rest)
 }
 
 #[cfg(test)]

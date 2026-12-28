@@ -511,6 +511,14 @@ fn cut(line: &str, most: usize) -> String {
     }
 }
 
+/// The form in which `decl` is checked, and where it is put after that, if `derive` made it: see [`check_made`].
+pub fn as_checked<'a>(decl: &'a Decl, from: Option<&'a Derived>) -> (&'a Decl, Option<Span>) {
+    match from.and_then(|f| f.made.as_ref()?.0.iter().find(|d| d.name() == decl.name())) {
+        Some(exact) => (exact, Some(decl.span())),
+        None => (decl, None),
+    }
+}
+
 /// Checks `decl` with `check`. When it is one of `from`, which a `derive` of the program made, `check` gets it with its
 /// positions in the made text, and an error says which line it is. What `checker` keeps of it has them too, until `place` puts it at the
 /// `derive`, where the rest of the program finds it. So it does not matter whether it was checked or known.
@@ -521,7 +529,7 @@ pub fn check_made<C: ?Sized>(
     check: impl FnOnce(&mut C, &Decl) -> Result<Decl, Vec<Diag>>,
     place: impl FnOnce(&mut C, &Decl, Span),
 ) -> Result<Decl, Vec<Diag>> {
-    let exact = from.and_then(|f| f.made.as_ref()?.0.iter().find(|d| d.name() == decl.name()));
+    let (exact, at) = as_checked(decl, from);
     let told = |mut d: Diag| {
         d.span = from_made(d.span, decl.span().file);
         match from {
@@ -533,10 +541,10 @@ pub fn check_made<C: ?Sized>(
             None => d,
         }
     };
-    match (check(checker, exact.unwrap_or(decl)), exact) {
-        (Ok(d), Some(_)) => {
-            place(checker, &d, decl.span());
-            Ok(vow_core::place::at(&d, decl.span()))
+    match (check(checker, exact), at) {
+        (Ok(d), Some(at)) => {
+            place(checker, &d, at);
+            Ok(vow_core::place::at(&d, at))
         }
         (Ok(d), None) => Ok(d),
         (Err(found), _) => Err(found.into_iter().map(told).collect()),

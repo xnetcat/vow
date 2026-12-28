@@ -58,7 +58,7 @@ use crate::check::Validated;
 use crate::freq::{self, Asks};
 use crate::library::{self, Library};
 use crate::limits::MAX_PROGRAM_BYTES;
-use crate::middle::{in_func, middle};
+use crate::middle::{each_of, in_func, middle};
 use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
@@ -68,7 +68,7 @@ use crate::told::{self, Told};
 use crate::vector::arm::{self, Kernels};
 use crate::x86opt::layout;
 use crate::x86par::Records;
-use crate::{a64c, a64par, foreign, vector, BackendError, Counts, Options, Vectors};
+use crate::{a64c, a64par, foreign, vector, BackendError, Counts, Options, Vectors, Workers};
 use vow_ir::{FuncId, Program};
 
 mod lanes;
@@ -1512,6 +1512,8 @@ pub(crate) struct Way {
     pub(crate) validate: bool,
     /// `Options::counts`.
     pub(crate) counts: Option<&'static Counts>,
+    /// `Options::workers`.
+    pub(crate) workers: Workers,
     /// The program is a library (`library.rs`).
     pub(crate) library: bool,
     /// The linear memory and its size, if it is not where the register `MEMORY` points: in the routines that `x86mac.rs` translates.
@@ -1525,18 +1527,15 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options, 
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
     let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::arm64(options.bounds_checks) };
     let records = Records::new(program, &validated.layout);
-    let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
-    vector::run(&mut module, vector::arm64_isas(vectors), vector::MAX_ARGS);
-    let effects = std::mem::take(&mut module.effects);
-    let order = std::mem::take(&mut module.order);
-    let functions = order.into_iter().map(|i| {
-        let mut f = module.funs[i].take().expect("reached functions are kept");
-        if a64twins::run(&mut f) {
-            mopt::check(&f, "twins");
+    let mut module = middle(program, validated, &records, &traits, &[program.main.0], options.workers)?;
+    vector::run(&mut module, vector::arm64_isas(vectors), vector::MAX_ARGS, options.workers)?;
+    let functions = each_of(&mut module, options.workers, |f, effects| {
+        if a64twins::run(f) {
+            mopt::check(f, "twins");
         }
-        let split = mopt::finish(&mut f, &effects, &traits);
-        Ok((i, f, split))
-    });
+        mopt::finish(f, effects, &traits)
+    })?;
+    let functions = functions.into_iter().map(Ok);
     let way = (way, options.library.as_ref());
     executable(program, validated, way, options.bounds_checks, true, (&records, nested), &module.imports, functions)
 }
@@ -1640,7 +1639,7 @@ fn executable(
         let ends = [Some(labels.fault), Some(labels.no_divisor), Some(labels.abort), labels.ends_134];
         asm.watch = Some(Box::new(move |at, origin, code| {
             told::check(
-                way.counts,
+                (way.counts, way.workers),
                 &vow_validate::Image {
                     arch: vow_validate::Arch::Arm64,
                     origin,

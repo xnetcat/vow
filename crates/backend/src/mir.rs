@@ -34,7 +34,7 @@ use crate::BackendError;
 use crate::{float, foreign};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::sync::Arc;
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, SysOp, Ty, INITIAL_MEMORY};
 
 pub(crate) type V = u32;
@@ -586,7 +586,7 @@ pub(crate) enum Inst {
     /// A loop in vector instructions (`vector.rs`). The operands and results are those that
     /// [`Kernel`] describes, all of them integers.
     Vector {
-        kernel: Rc<Kernel>,
+        kernel: Arc<Kernel>,
         args: Vec<Op>,
         rets: Vec<V>,
     },
@@ -1248,7 +1248,7 @@ pub(crate) struct Fun {
     pub(crate) nv: V,
     pub(crate) params: Vec<V>,
     /// What [`Cfg::new`] returned last.
-    cfg: RefCell<Option<Rc<Cfg>>>,
+    cfg: RefCell<Option<Arc<Cfg>>>,
     pub(crate) classes: Classes,
     /// What the calls of the program tell about the parameters and the results of calls.
     pub(crate) given: Given,
@@ -2279,7 +2279,7 @@ pub(crate) struct Cfg {
 
 impl Cfg {
     /// The graph of `f`; the one computed last if no edge changed since.
-    pub(crate) fn new(f: &Fun) -> Rc<Cfg> {
+    pub(crate) fn new(f: &Fun) -> Arc<Cfg> {
         let n = f.blocks.len();
         let mut succ = Lists::with_capacity(n, 2 * n);
         f.blocks.iter().for_each(|b| succ.push(b.term.edges().map(|e| e.to)));
@@ -2287,7 +2287,7 @@ impl Cfg {
         if let Some(cfg) = last.as_ref().filter(|c| c.succ == succ) {
             return cfg.clone();
         }
-        let cfg = Rc::new(Cfg::of(n, succ));
+        let cfg = Arc::new(Cfg::of(n, succ));
         *last = Some(cfg.clone());
         cfg
     }

@@ -2733,6 +2733,10 @@ everything from scratch. If others can write to your `.vow-cache`, or to a direc
 used, `vow` takes that right away. If they can write to a cache with another name, or to a directory in that, it is not used, and `vow` says so.
 [TRUST.md](TRUST.md) says what is remembered, where the key is, and lists all that is trusted.
 
+`vow` checks and builds with as many threads as the process may use processors, at most 8. `VOW_THREADS=N` sets another number, and `VOW_THREADS=1` does everything on one thread. While
+N threads check declarations, one more waits for what they say. A small program uses one in any case. The messages, the files and what `--json` prints are the same with every number. `vow check --watch`, `vow test --watch` and `vow lint --watch` leave one processor free,
+unless `VOW_THREADS` is set. `vow lsp` uses one thread.
+
 ## 10. Tools
 
 ```sh

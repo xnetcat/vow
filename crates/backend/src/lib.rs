@@ -145,6 +145,7 @@ use std::fmt;
 use vow_ir::Program;
 
 pub use stack::StackUse;
+pub use vow_core::workers::Workers;
 
 pub use interp::{interpret, Exit, HostCall, Interpreter, Run, ValidProgram, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
 pub use library::{Kind, Library};
@@ -346,6 +347,8 @@ pub struct Options {
     /// The program is a library for C, whose functions are those that its import [`vow_ir::foreign::LIBRARY`] gets, and the
     /// result is this kind of file. Not for macOS on Intel, whose programs need addresses that a library cannot have.
     pub library: Option<Library>,
+    /// How many threads the compiler uses. The program is the same with any number.
+    pub workers: Workers,
 }
 
 /// Which vector instructions there are.
@@ -381,6 +384,7 @@ impl Default for Options {
             stoppable: false,
             small: false,
             library: None,
+            workers: Workers::default(),
         }
     }
 }
@@ -402,10 +406,12 @@ const STACK_BYTES: usize = vow_core::stack::STACK_SIZE;
 /// nested expression (at most `MAX_NESTING`) and the interpreter once per nested expression
 /// or call (at most `interp::MAX_EVAL_DEPTH`).
 fn on_big_stack<T: Send>(f: impl FnOnce() -> Result<T, BackendError> + Send) -> Result<T, BackendError> {
-    vow_core::stack::with_big_stack(|| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-            .unwrap_or_else(|_| Err(BackendError::new("internal error: the backend panicked")))
-    })
+    vow_core::stack::with_big_stack(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(panicked())))
+}
+
+/// What a part of the work that did not end well is, on this thread or another.
+pub(crate) fn panicked() -> BackendError {
+    BackendError::new("internal error: the backend panicked")
 }
 
 /// Checks the IR invariants documented in vow-ir (types of every expression, locals
@@ -433,7 +439,7 @@ pub fn prim_result(op: vow_ir::PrimOp) -> vow_ir::Ty {
 /// none. If this accepts a program, the emitter for `target` succeeds on it, unless this backend makes a mistake that
 /// `vow-validate` finds in the machine code ([`Options::validate`], [`ErrorKind::Miscompiled`]).
 pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendError> {
-    on_big_stack(|| check::validate_for(program, target).map(|_| ()))
+    on_big_stack(|| check::validate_for(program, target, Workers::default()).map(|_| ()))
 }
 
 /// A WebAssembly binary module. It imports the builtin host functions it uses from
@@ -444,27 +450,27 @@ pub fn validate_for(program: &Program, target: Target) -> Result<(), BackendErro
 pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, BackendError> {
     options.nothing_compared();
     on_big_stack(|| {
-        let mut validated = check::validate_for(program, Target::Wasm)?;
+        let mut validated = check::validate_for(program, Target::Wasm, options.workers)?;
         let bare = validated.uses.crypt().then(|| crypt::without(program));
         let program = bare.as_ref().unwrap_or(program);
         if bare.is_some() {
-            validated = check::validate_for(program, Target::Wasm)?;
+            validated = check::validate_for(program, Target::Wasm, options.workers)?;
         }
         let plain = vectors_go_first(program, &validated, options);
         let program = plain.as_ref().unwrap_or(program);
         if plain.is_some() {
-            validated = check::validate_for(program, Target::Wasm)?;
+            validated = check::validate_for(program, Target::Wasm, options.workers)?;
         }
         let threads = options.threads || validated.uses.spawn || validated.uses.sync;
         let changed = if threads { par::worth_it(program) } else { par::in_order(program) };
         let program = changed.as_ref().unwrap_or(program);
         if changed.is_some() {
-            validated = check::validate_for(program, Target::Wasm)?;
+            validated = check::validate_for(program, Target::Wasm, options.workers)?;
         }
         let in_halves = wide::in_halves(program);
         let program = in_halves.as_ref().unwrap_or(program);
         if in_halves.is_some() {
-            validated = check::validate_for(program, Target::Wasm)?;
+            validated = check::validate_for(program, Target::Wasm, options.workers)?;
         }
         let threads = validated.uses.threads() || validated.uses.sync;
         if threads {
@@ -487,7 +493,7 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
 fn plain_wasm(program: &Program, validated: &check::Validated) -> Result<Vec<u8>, BackendError> {
     match overflow::by_tests(program) {
         Some(p) => {
-            let mut v = check::validate_for(&p, Target::Wasm)?;
+            let mut v = check::validate_for(&p, Target::Wasm, Workers::default())?;
             v.uses = v.uses.union(validated.uses);
             wasm::emit(&p, &v)
         }
@@ -503,7 +509,7 @@ fn optimizing_wasm(
     options: &Options,
     instead: impl FnOnce(&Program, &check::Validated) -> Result<Vec<u8>, BackendError>,
 ) -> Result<Vec<u8>, BackendError> {
-    let Some((optimized, mut v, _)) = optimized(program, validated, Target::Wasm, options.small)? else {
+    let Some((optimized, mut v, _)) = optimized(program, validated, Target::Wasm, options.small, options.workers)? else {
         return wasmopt::emit(program, validated, options);
     };
     // The module keeps the interface of the program as written: the builtin imports and the
@@ -528,7 +534,7 @@ pub fn optimized_wasm_with(program: &Program, options: &Options) -> Result<Vec<u
     on_big_stack(|| {
         let in_halves = wide::in_halves(program);
         let program = in_halves.as_ref().unwrap_or(program);
-        let mut validated = check::validate_for(program, Target::Wasm)?;
+        let mut validated = check::validate_for(program, Target::Wasm, options.workers)?;
         validated.uses.turns = options.stoppable;
         optimizing_wasm(program, &validated, options, |_, _| Err(BackendError::limit("no other emitter")))
     })
@@ -579,6 +585,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         library: options.library.is_some(),
         validate: options.validate,
         counts: options.counts,
+        workers: options.workers,
         memory: None,
     };
     let arm = |origin: Vec<u32>, emit: &dyn Fn(&Nested) -> Result<Native, BackendError>| match os {
@@ -590,20 +597,20 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         // A library has no threads.
         let in_order = if options.library.is_some() { par::in_order(program) } else { None };
         let program = in_order.as_ref().unwrap_or(program);
-        let mut validated = check::validate_for(program, target)?;
+        let mut validated = check::validate_for(program, target, options.workers)?;
         let plain = vectors_go_first(program, &validated, options);
         let program = plain.as_ref().unwrap_or(program);
         if plain.is_some() {
-            validated = check::validate_for(program, target)?;
+            validated = check::validate_for(program, target, options.workers)?;
         }
         let worth_it = par::worth_it(program);
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
-            validated = check::validate_for(program, target)?;
+            validated = check::validate_for(program, target, options.workers)?;
         }
         foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
-            let result = match optimized(program, &validated, target, false)? {
+            let result = match optimized(program, &validated, target, false, options.workers)? {
                 Some((optimized, v, origin)) => arm(origin, &|n| a64opt::emit(&optimized, &v, options, way, n)),
                 None => arm(as_given(program), &|n| a64opt::emit(program, &validated, options, way, n)),
             };
@@ -650,20 +657,20 @@ fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<N
         // A library has no threads.
         let in_order = if options.library.is_some() { par::in_order(program) } else { None };
         let program = in_order.as_ref().unwrap_or(program);
-        let mut validated = check::validate_for(program, target)?;
+        let mut validated = check::validate_for(program, target, options.workers)?;
         let plain = vectors_go_first(program, &validated, options);
         let program = plain.as_ref().unwrap_or(program);
         if plain.is_some() {
-            validated = check::validate_for(program, target)?;
+            validated = check::validate_for(program, target, options.workers)?;
         }
         let worth_it = par::worth_it(program);
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
-            validated = check::validate_for(program, target)?;
+            validated = check::validate_for(program, target, options.workers)?;
         }
         foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
-            let result = match optimized(program, &validated, target, false)? {
+            let result = match optimized(program, &validated, target, false, options.workers)? {
                 Some((optimized, v, origin)) => intel(origin, &|n| x86opt::emit(&optimized, &v, options, system, n)),
                 None => intel(as_given(program), &|n| x86opt::emit(program, &validated, options, system, n)),
             };
@@ -709,7 +716,7 @@ fn without_vectors<T>(
 ) -> Result<T, BackendError> {
     match if validated.uses.simd { simd::scalar::scalar(program) } else { None } {
         Some(plain) => {
-            let mut v = check::validate_for(&plain, target)?;
+            let mut v = check::validate_for(&plain, target, Workers::default())?;
             v.uses.turns = validated.uses.turns;
             emit(&plain, &v)
         }
@@ -728,14 +735,15 @@ fn optimized(
     validated: &check::Validated,
     target: Target,
     small: bool,
+    workers: Workers,
 ) -> Result<Option<(Program, check::Validated, Vec<u32>)>, BackendError> {
     let small = match target {
         Target::Wasm if small => opt::INLINE_SMALLEST,
         Target::Wasm => opt::INLINE_SMALL_WASM,
         _ => opt::INLINE_SMALL,
     };
-    let Some((optimized, origin)) = opt::optimize(program, &validated.layout, small) else { return Ok(None) };
-    match check::validate_for(&optimized, target) {
+    let Some((optimized, origin)) = opt::optimize(program, &validated.layout, small, workers)? else { return Ok(None) };
+    match check::validate_for(&optimized, target, workers) {
         Ok(v) => Ok(Some((optimized, v, origin))),
         Err(e) if e.kind == ErrorKind::Limit => Ok(None),
         Err(e) => Err(BackendError::new(format!("internal error: the optimiser produced an invalid program: {}", e))),

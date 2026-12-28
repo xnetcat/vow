@@ -9,6 +9,7 @@ vow-cli:lib:vow_cli	229
 vow-cli:test:stdlib	195
 vow-backend:test:par	174
 vow-cli:test:parallel	150
+vow-cli:test:processors	139
 vow-cli:test:crypto	136
 vow-cli:test:sqlite	120
 vow-lower:test:strangers	127
@@ -42,6 +43,7 @@ vow-cli:test:fmt	61
 vow-cli:test:apps	480
 vow-recheck:test:agreement	33
 vow-cli:test:library_names	25
+vow-cache:lib:vow_cache	17
 vow-recheck:test:fuzz	15
 vow-cli:test:tools	10
 vow-cli:test:http	52

@@ -10,7 +10,7 @@
 use super::{Kernel, Lane, ReduceOp, Reg, Version, Vi, Vop, NO};
 use crate::mir::Map;
 use crate::wasm::{op, sleb, uleb, Shared};
-use std::rc::Rc;
+use std::sync::Arc;
 
 const V128: u8 = 0x7B;
 /// The first byte of the instructions of `simd128`.
@@ -19,7 +19,7 @@ const SIMD: u8 = 0xFD;
 /// The functions of the kernels of a module.
 #[derive(Default)]
 pub(crate) struct Kernels {
-    of: Map<Rc<Kernel>, u32>,
+    of: Map<Arc<Kernel>, u32>,
     /// The bytes of all of them.
     pub(crate) size: u64,
 }
@@ -27,7 +27,7 @@ pub(crate) struct Kernels {
 impl Kernels {
     /// Makes sure that there is a function for `k`. `first`: the number of the first function
     /// of `shared.extra`. The program's memory begins at `base`.
-    pub(crate) fn add(&mut self, k: &Rc<Kernel>, first: u32, base: u32, shared: &mut Shared) {
+    pub(crate) fn add(&mut self, k: &Arc<Kernel>, first: u32, base: u32, shared: &mut Shared) {
         if self.of.contains_key(k) {
             return;
         }

@@ -305,6 +305,8 @@ impl CachedEnv {
             here: self.here.clone(),
             last: self.last.clone(),
             asked: self.asked.clone(),
+            ahead: None,
+            accepted: self.accepted,
         })
     }
 
@@ -370,6 +372,7 @@ impl CachedEnv {
                     if let Some(elab) = self.take_over(decl, &elab, sem) {
                         self.know(decl, text, if sem.is_some() { None } else { Some((decl.clone(), key)) });
                         self.last = (*asked).clone();
+                        self.accepts(1, self.second.is_some());
                         return Ok(elab);
                     }
                 }
