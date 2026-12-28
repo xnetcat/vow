@@ -95,7 +95,7 @@ A name that is used in a type is a parameter itself, which calls leave out: `fn 
 
 ## Types and operators
 
-Arithmetic is on `i64`: a result of `+` `-` `*` that does not fit **stops the program**; `+%` `-%` `*%` wrap, and so does `+` in a condition. `u8` to `i32` and `usize` are ranges of it (`std/u8.vow`: `u8.check`, `u8.wrap`); `u64` and `i128` have functions and no operators (`u64.lt`, `i128.mul_div`). The others are `f64`, `Bool`, `Unit`, `Str` (owned bytes), `Array(T, n)`, `Bytes(n)`,
+Arithmetic is on `i64`: a result of `+` `-` `*` that does not fit **stops the program**; `+%` `-%` `*%` wrap, and so does `+` in a condition. `u8` to `i32` and `usize` are ranges of it (`std/u8.vow`: `u8.check`, `u8.wrap`); `u64` and `i128` have the operators too, and stop. The others are `f64`, `Bool`, `Unit`, `Str` (owned bytes), `Array(T, n)`, `Bytes(n)`,
 your own types, `vec.Vec(T)` and the other containers.
 
 Operators from the loosest: `||`, `&&`, comparisons (`a < b < c` is an error), `+ -`, `*`, `!a -a`. For `f64` they are `+. -. *. /. <. <=. ==.` and so on.

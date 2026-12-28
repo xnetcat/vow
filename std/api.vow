@@ -703,6 +703,8 @@ proc api.inner(ref t: derive.Term, f: proc(ref t: derive.Term) -> Str) -> Str {
 proc api.unfit(ref d: derive.Data, ref t: derive.Term) -> Str {
   match t.name {
     "i64" => "",
+    "u64" => "",
+    "i128" => "",
     "f64" => "",
     "Bool" => "",
     "Str" => "",
@@ -727,6 +729,9 @@ proc api.unfit(ref d: derive.Data, ref t: derive.Term) -> Str {
 proc api.to(ref t: derive.Term) -> Str {
   match t.name {
     "i64" => "json.Value.int",
+    // A text, as in `derive (json)`: not every one is a `json.Value.int`.
+    "u64" => "proc(ref x: u64) => json.Value.text(u64.show(x))",
+    "i128" => "proc(ref x: i128) => json.Value.text(i128.show(x))",
     "f64" => "json.Value.num",
     "Bool" => "json.Value.bool",
     "Str" => "json.of_str",
@@ -779,6 +784,8 @@ proc api.free(ref t: derive.Term) -> Str {
 proc api.from(ref t: derive.Term) -> Str {
   match t.name {
     "i64" => "json.read_int",
+    "u64" => "proc(ref v: json.Value) => json.read_digits(u64, v, u64.parse)",
+    "i128" => "proc(ref v: json.Value) => json.read_digits(i128, v, i128.parse)",
     "f64" => "json.read_num",
     "Bool" => "json.read_bool",
     "Str" => "json.read_str",
@@ -813,6 +820,8 @@ proc api.from(ref t: derive.Term) -> Str {
 proc api.shape(ref t: derive.Term) -> Str {
   match t.name {
     "i64" => "api.simple(\"integer\")",
+    "u64" => "json.schema_digits(false)",
+    "i128" => "json.schema_digits(true)",
     "f64" => "api.simple(\"number\")",
     "Bool" => "api.simple(\"boolean\")",
     "Str" => "api.simple(\"string\")",
@@ -833,6 +842,8 @@ proc api.shape(ref t: derive.Term) -> Str {
 proc api.shapes(ref d: derive.Data, ref t: derive.Term, ref all: Str) -> Str {
   match t.name {
     "i64" => "",
+    "u64" => "",
+    "i128" => "",
     "f64" => "",
     "Bool" => "",
     "Str" => "",
@@ -1364,7 +1375,7 @@ proc api.moves(ref c: derive.Ctor, ref f: derive.Field) -> Bool {
 proc api.put_at(ref ty: derive.Term, j: i64, ref t: Str) -> Str {
   if ty.name == "Unit" {
     "json.Value.null"
-  } else if 0 < vec.len(ty.args) {
+  } else if 0 < vec.len(ty.args) || ty.name == "u64" || ty.name == "i128" {
     let to = api.to(ty);
     let r = $"api.write({ty.text}, x{j}{t}, {to})";
     Str.drop(to);

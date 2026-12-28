@@ -24,6 +24,16 @@ pub(crate) fn overflowing(name: &str) -> Option<Form> {
     })
 }
 
+/// The type of the numbers that the function `name` computes with. `u64.no_sum` and the like of `std/u64.vow` and `std/i128.vow`
+/// end the program with a sum that is no `i64`, where one of their own type does not fit.
+fn whole(name: &str) -> &'static str {
+    match name.split_once(".no_") {
+        Some(("u64", _)) => "a `u64`",
+        Some(("i128", _)) => "an `i128`",
+        _ => "an `i64`",
+    }
+}
+
 impl Lowerer<'_> {
     pub(crate) fn lower_overflowing(&mut self, cx: &mut Cx, form: Form, args: &[&TermRef], span: Span) -> LResult<Expr> {
         let args: Vec<_> = args.iter().map(|a| (*a, ArgPos::of(Mult::Many, Some(Ty::I64)))).collect();
@@ -35,7 +45,7 @@ impl Lowerer<'_> {
                     Arith::Mul => (PrimOp::MulOrStop, "product"),
                 };
                 let at = self.at.map_or(String::new(), |at| format!("{}: ", at.place(span)));
-                let text = format!("{at}the {what} does not fit into an `i64`\n");
+                let text = format!("{at}the {what} does not fit into {}\n", whole(&cx.name));
                 // So that a line that is added above moves nothing in the memory, which would make other code: numbers of
                 // up to seven digits together take the same room.
                 let digits = at.trim_end_matches(": ").rsplit(':').take(2).map(str::len).sum::<usize>();

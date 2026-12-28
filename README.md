@@ -90,7 +90,7 @@ The [cookbook](docs/COOKBOOK.md) has 30 short programs to copy.
 
 - A sum that does not fit into an `i64` ends the program where nothing proves that it fits. With `overflow prove` in `vow.pkg` it does not compile.
 - A loop may run for ever, and threads may wait for each other for ever.
-- Arithmetic is on `i64`: `u8` to `usize` are ranges of it, and `u64` and `i128` are library types without operators. There are no methods or exceptions.
+- Arithmetic is on `i64`, and on `u64` and `i128` of the library; `u8` to `usize` are ranges of `i64`. There are no methods or exceptions.
 - Nothing proves what a C library does. WebAssembly in a browser has no sockets. A program for Windows cannot call C yet and has no windows of its own (`--window`). There is no package registry.
 - The cryptography for TLS is written in Vow and tested against OpenSSL, but not audited.
 

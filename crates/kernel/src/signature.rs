@@ -56,10 +56,10 @@ fn operand_hint(head: &Term, actual: &str, operand: usize) -> Option<String> {
         _ => None,
     };
     if let (None, Some(i)) = (hint, operator(name)) {
-        // Their file is one of the library, where no program can add an instance.
-        if matches!(actual, "i128" | "u64") {
+        // `1 + x`: the first operand says for which type the operator is.
+        if operand > 0 && matches!(actual, "i128" | "u64") {
             return Some(format!(
-                "hint: this operator is for `i64` and the types made of it; for `{actual}` there are functions, such as `{actual}.lt(a, b)`, `{actual}.try_add(a, b)` and `{actual}.add_wraps(a, b)`"
+                "hint: the first operand is an `i64`, so this one has to be one, too; `{actual}.of(n)` makes one of a number, and a literal behind `+` or `<` is one by itself"
             ));
         }
         // `3 < x` and `-x`: no instance helps.

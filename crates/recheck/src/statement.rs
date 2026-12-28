@@ -26,6 +26,7 @@ use crate::foreign::{is_word, RESULT};
 use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
 use crate::machine::Machine;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
+use crate::wide::{is_literal, is_number};
 use crate::FUEL;
 
 pub use crate::read::{words, Unread};
@@ -355,7 +356,10 @@ pub(crate) struct Look<'p, 's, 'd> {
     /// The levels of the variables that a short form has made up (3.7).
     invented: Vec<usize>,
     /// The texts that are equal to the value of one of these. The form can mention it more than once.
-    equal: Vec<(usize, *const Expr<'s>)>,
+    equal: Vec<(usize, *const Expr<'s>, bool)>,
+    /// How many literals were a `u64` or an `i128` in the checked term, which the text of one does not show ([`crate::wide`]). It never starts
+    /// again, and each counts in `passed`, too.
+    pub(crate) wide: u32,
     /// How many forms that the text does not show were looked through.
     looked: u32,
     /// The same count, which never starts again and has the forms that `equal` knows already.
@@ -436,6 +440,7 @@ where
             equal: Vec::new(),
             looked: 0,
             passed: 0,
+            wide: 0,
             wrapped: None,
             typed: 0,
             members: Vec::new(),
@@ -769,15 +774,16 @@ where
             }
         }
         if let Some(level) = self.made_up_variable(t) {
-            let known = (level, std::ptr::from_ref(e));
-            if self.equal.contains(&known) {
+            if let Some((.., is_wide)) = self.equal.iter().find(|(l, of, _)| *l == level && std::ptr::eq(*of, e)) {
                 self.passed += 1;
+                self.wide += u32::from(*is_wide);
                 return true;
             }
+            let wide = self.wide;
             self.looks();
             let same = self.value_of(level).is_some_and(|val| self.same(e, &val));
             if same {
-                self.equal.push(known);
+                self.equal.push((level, e, self.wide != wide));
             }
             return same;
         }
@@ -795,6 +801,17 @@ where
         }
         let is_field = matches!(e, Expr::Name(p) if p.last() == Some(&REFINED_VALUE)) || matches!(e, Expr::Field(_, REFINED_VALUE));
         self.through(t, is_field, &mut |l, t| l.same_here(e, t))
+    }
+
+    /// Whether `t` is the number `n`. One of another type than `i64` is counted: where the text leaves out a type that depends on it, the text
+    /// alone means the `i64`.
+    fn literal(&mut self, t: &TermRef, n: i64) -> bool {
+        let is = is_literal(t, n);
+        if is && !matches!(**t, Term::Int { .. }) {
+            self.wide += 1;
+            self.passed += 1;
+        }
+        is
     }
 
     /// Counts a form that is looked through. After too many the rest is reported.
@@ -843,7 +860,7 @@ where
         self.invented.push(level);
         let same = of(self, body);
         self.invented.pop();
-        self.equal.retain(|(of, _)| *of != level);
+        self.equal.retain(|(of, ..)| *of != level);
         self.unbind(1);
         same
     }
@@ -893,7 +910,7 @@ where
         }
         match e {
             Expr::Name(path) => self.path(path, t),
-            Expr::Int(n) => matches!(&**t, Term::Int { value, .. } if value == n),
+            Expr::Int(n) => self.literal(t, *n),
             Expr::Float(x) => matches!(&**t, Term::Float { bits, .. } if *bits == x.to_bits()),
             Expr::Text(b) => matches!(&**t, Term::Str { bytes, .. } if bytes[..] == b[..]),
             Expr::Type(n) => matches!(&**t, Term::Type { level, .. } if level == n),
@@ -911,7 +928,7 @@ where
             Expr::With(value, new) => self.changed(value, new, t),
             Expr::Not(a) => self.not(t, |l, s| l.same(a, s)),
             Expr::Minus(a) => match (&**a, &**t) {
-                (Expr::Int(n), Term::Int { value, .. }) => n.wrapping_neg() == *value,
+                (Expr::Int(n), _) => self.literal(t, n.wrapping_neg()),
                 (Expr::Float(x), Term::Float { bits, .. }) => (-x).to_bits() == *bits,
                 _ => computed(t, I64_SUB)
                     .or_else(|| operands(t, I64_SUB))
@@ -1201,7 +1218,7 @@ where
         let wrapped = self.wrapped_at(t);
         let (core, args) = spine(t);
         if let Expr::Name(path) = head {
-            if let Some(same) = self.member_call(path, (&names, &given), (&core, &args), wrapped) {
+            if let Some(same) = self.member_call(path, (&names, &given), (&core, &args), wrapped, false) {
                 return same;
             }
         }
@@ -1241,10 +1258,10 @@ where
             return false;
         }
         let (rest, last) = args[first..].split_at(given.len());
-        let before = self.passed;
+        let (before, wide) = (self.passed, self.wide);
         let same = last.iter().all(|a| self.proved(a)) && self.all(&given, rest);
         let is_through = self.passed != before || wrapped.is_some();
-        same && (first == 0 || !is_through || self.left_out_types((&name, first, wrapped), &given, &all))
+        same && (first == 0 || !is_through || self.left_out_types((&name, first, wrapped), &given, &all, self.wide != wide))
     }
 
     /// Whether `names`, each with its place among the written arguments, are those of the parameters of the declaration `name`
@@ -1483,8 +1500,8 @@ where
         Some(before)
     }
 
-    /// The call `member(a, b)` of an interface of the library, which an operator stands for (5.14).
-    fn by_instance(&mut self, member: [&str; 3], a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
+    /// The call `member(a, b)` of an interface of the library, which an operator stands for (5.14). `turned` says that `b` is its first operand.
+    fn by_instance(&mut self, member: [&str; 3], a: &'p Expr<'s>, b: &'p Expr<'s>, turned: bool, t: &TermRef) -> bool {
         let (head, args) = spine(t);
         // Those of `Str` and `Bool` have names of their own.
         if let (["std", "Ord", "le"], Term::Global { name, .. }, [x, y]) = (member, &*head, args.as_slice()) {
@@ -1492,7 +1509,20 @@ where
                 return self.same(a, x) && self.same(b, y);
             }
         }
-        self.member_call(&member, (&[], &[a, b]), (&head, &args), None) == Some(true)
+        let wide = self.wide;
+        if self.member_call(&member, (&[], &[a, b]), (&head, &args), None, true) != Some(true) {
+            return false;
+        }
+        let [.., x, y] = args.as_slice() else { return false };
+        if self.wide == wide {
+            return true;
+        }
+        // The first operand says which type is meant. In a comparison a literal has the type of the other one (5.13).
+        let compares = matches!(member, ["std", "Ord" | "Equal", _]);
+        let ((first, core), other) = if turned { ((b, y), (a, x)) } else { ((a, x), (b, y)) };
+        let (first, core) = if compares && is_number(first) { other } else { (first, core) };
+        let answer = self.type_of(core).map_or(Answer::Unknown, |ty| self.is_operand(first, core, &ty));
+        self.is_noted(answer, || "the type of an operator whose operands are computed".into())
     }
 
     // ----- operators ----------------------------------------------------------------
@@ -1522,14 +1552,14 @@ where
         const LE: [&str; 3] = ["std", "Ord", "le"];
         match op {
             // `+%` is that of `i64` too, and asks the instance as `+` does.
-            "+" | "+%" => self.by_instance(["std", "Add", "add"], a, b, t),
-            "-" | "-%" => self.by_instance(["std", "Sub", "sub"], a, b, t),
-            "*" | "*%" => self.by_instance(["std", "Mul", "mul"], a, b, t),
-            "<=" => self.by_instance(LE, a, b, t),
-            ">=" => self.by_instance(LE, b, a, t),
+            "+" | "+%" => self.by_instance(["std", "Add", "add"], a, b, false, t),
+            "-" | "-%" => self.by_instance(["std", "Sub", "sub"], a, b, false, t),
+            "*" | "*%" => self.by_instance(["std", "Mul", "mul"], a, b, false, t),
+            "<=" => self.by_instance(LE, a, b, false, t),
+            ">=" => self.by_instance(LE, b, a, true, t),
             // `a < b` is `!(b <= a)`.
-            "<" => turned(t).is_some_and(|le| self.by_instance(LE, b, a, le)),
-            ">" => turned(t).is_some_and(|le| self.by_instance(LE, a, b, le)),
+            "<" => turned(t).is_some_and(|le| self.by_instance(LE, b, a, true, le)),
+            ">" => turned(t).is_some_and(|le| self.by_instance(LE, a, b, false, le)),
             _ => false,
         }
     }
@@ -1546,7 +1576,7 @@ where
                 return self.same(a, x) && self.same(b, y);
             }
         }
-        self.by_instance(["std", "Equal", "eq"], a, b, t)
+        self.by_instance(["std", "Equal", "eq"], a, b, false, t)
     }
 
     /// Whether `name` is `D.eq` for a data type or a builtin type `D`, whose last two of `n` parameters are values of `D`. Of a
@@ -1573,8 +1603,9 @@ where
     fn among(&mut self, value: &'p Expr<'s>, bytes: &[u8], t: &TermRef) -> bool {
         let Some((first, rest)) = bytes.split_first() else { return false };
         let is_first = |l: &mut Self, t: &TermRef| {
-            operands(t, I64_EQ)
-                .is_some_and(|(x, n)| matches!(&**n, Term::Int { value, .. } if *value == i64::from(*first)) && l.same(value, x))
+            let (head, args) = spine(t);
+            let (Term::Global { name, .. }, [x, n]) = (&*head, args.as_slice()) else { return false };
+            (&**name == I64_EQ || l.is_equality(name, 2)) && is_literal(n, i64::from(*first)) && l.same(value, x)
         };
         if rest.is_empty() {
             return is_first(self, t);

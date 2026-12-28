@@ -897,6 +897,11 @@ impl<'g> Checker<'g> {
             }
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, Some(goal), mode).map(|(e, _)| e),
             _ => {
+                if let Term::Int { value, span } = t {
+                    if let Some(made) = self.wide_literal(ctx, (*value, *span), goal, mode, pos) {
+                        return made;
+                    }
+                }
                 self.expected = leaves_out(t).then(|| goal.clone());
                 let (e, ty) = self.infer(ctx, t, mode, pos)?;
                 if self.conv(ctx, &ty, goal) {
@@ -1026,6 +1031,9 @@ impl<'g> Checker<'g> {
         }
         if given.is_empty() && self.checked.is_none() && self.may_be_operator(ctx, t) {
             return self.infer_operator(ctx, t, goal, mode, pos);
+        }
+        if given.is_empty() && self.checked.is_none() && self.may_be_wide(ctx, t) {
+            return self.infer_wide(ctx, t, goal, mode, pos);
         }
         self.infer_ready(ctx, t, goal, (given, Vec::new()), mode, pos)
     }

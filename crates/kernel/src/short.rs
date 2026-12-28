@@ -906,6 +906,18 @@ impl Checker<'_> {
             }
             Err(()) => return Err(()),
         };
+        self.equal_to(ctx, ([a, b], found), span, mode, pos)
+    }
+
+    /// [`Checker::equal`] when the first operand is elaborated already: `found`.
+    pub(crate) fn equal_to(
+        &mut self,
+        ctx: &mut Ctx,
+        ([a, b], found): ([&TermRef; 2], (TermRef, V)),
+        span: Span,
+        mode: Mode,
+        pos: Pos,
+    ) -> R<(TermRef, V)> {
         let (ae, aty) = self.look_through(ctx, found, &|me, ty| me.refined(ty).is_none(), span, mode, Pos::Place)?;
         if is_hole(&aty) {
             return Err(());

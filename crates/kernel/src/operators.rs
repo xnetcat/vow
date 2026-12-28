@@ -44,7 +44,7 @@ pub(crate) struct Before {
 impl Checker<'_> {
     /// Whether the type of `a` has to be looked at: not that of a number, which most operands are. What a block and a
     /// branch give is looked at where they end; `inside` is how many variables of theirs are around `a`.
-    fn may_have_instance(&self, ctx: &Ctx, mut a: &Term, inside: usize) -> bool {
+    pub(crate) fn may_have_instance(&self, ctx: &Ctx, mut a: &Term, inside: usize) -> bool {
         // A sum has the type of its first operand.
         while let Term::ByType { form: Form::Arith { .. }, args, .. } = a {
             a = &args[0];
@@ -72,7 +72,10 @@ impl Checker<'_> {
             Term::Let { body, .. } => self.may_have_instance(ctx, body, inside + 1),
             Term::Match { arms, eq_name, .. } => {
                 let equation = usize::from(eq_name.is_some());
-                arms.iter().all(|a| self.may_have_instance(ctx, &a.body, inside + a.binders.len() + equation))
+                // A number has the type of the arms before it, which can be a `u64` (5.13).
+                let is_number = |a: &vow_core::Arm| matches!(&*a.body, Term::Int { .. });
+                !arms.iter().all(is_number)
+                    && arms.iter().all(|a| is_number(a) || self.may_have_instance(ctx, &a.body, inside + a.binders.len() + equation))
             }
             Term::Loop { ret, .. } => !is_number_type(ret),
             Term::Field { .. } | Term::ByType { .. } | Term::Str { .. } | Term::EqElim { .. } => true,

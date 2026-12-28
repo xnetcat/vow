@@ -376,13 +376,15 @@ where
     }
 
     /// Whether `t` is the call of the member `path` with the arguments `given`; `None` when `path` is no member, or is
-    /// called like any other function, with all that it has. `wrapped` is that of [`Short`].
+    /// called like any other function, with all that it has. `wrapped` is that of [`Short`]. With `by_operator` an operator stands for the call,
+    /// and it is for that to say which type is meant.
     pub(crate) fn member_call(
         &mut self,
         path: &[&str],
         (names, given): (&[(usize, &str)], &[&'p Expr<'s>]),
         (core, args): (&TermRef, &[TermRef]),
         wrapped: Option<bool>,
+        by_operator: bool,
     ) -> Option<bool> {
         let (full, head) = self.meant_member(path)?;
         let (found, first) = match &**core {
@@ -416,7 +418,7 @@ where
         // The values say which type is meant, unless it is written. The interfaces of the operators have no instance for a refinement, so
         // for them it does not matter whether a value was taken out of one.
         let is_open = !is_known && !is_of_operators(&full.name);
-        let before = self.passed;
+        let (before, wide) = (self.passed, self.wide);
         let own = &args[first..];
         let facts = full.member.params.iter().rev().take_while(|p| p.condition).count();
         // The type can be written in front, and the facts can be left out.
@@ -431,6 +433,8 @@ where
                 && own[values..].iter().all(|t| self.proved(t))
         });
         let Some((_, (ty, _))) = is_same else { return Some(false) };
+        // But for them, too, `5` is an `i64` and no `u64`.
+        let is_open = is_open || !is_known && !by_operator && self.wide != wide;
         if !is_open || *ty == 1 || (self.passed == before && wrapped.is_none()) {
             return Some(true);
         }
@@ -442,12 +446,14 @@ where
 
     /// For the call of `name` with `args`, of which the first `first` that are written in the text are left out: whether the others
     /// show the types among these that the function depends on. That is a type with members, and one that is the type of a parameter
-    /// of a lambda, which can call the members of its own.
+    /// of a lambda, which can call the members of its own. With `is_wide` there is a literal of another type than `i64` among them, and then
+    /// it is every type.
     pub(crate) fn left_out_types(
         &mut self,
         (name, first, wrapped): (&str, usize, Option<bool>),
         given: &[&'p Expr<'s>],
         args: &[TermRef],
+        is_wide: bool,
     ) -> bool {
         let places = self.written_places(name, args.len());
         let Some(all) = places.get(first).copied() else { return true };
@@ -457,7 +463,9 @@ where
             let mut members = names.iter().skip(i + 1).take_while(|n| is_hidden(n)).filter_map(|n| Some(n.split_once('.')?.1));
             let note: Box<dyn FnOnce() -> String> = match members.find(|m| !is_of_operators(m)) {
                 Some(member) => Box::new(|| is_open_for(member)),
-                None if is_lambda => Box::new(|| format!("the type that a call of `{name}` leaves out, which its arguments do not say")),
+                None if is_lambda || is_wide => {
+                    Box::new(|| format!("the type that a call of `{name}` leaves out, which its arguments do not say"))
+                }
                 None => return true,
             };
             let call = Short { name, first: all, given, core: &args[all..], wrapped };

@@ -1,8 +1,9 @@
 // Whole numbers of 128 bits with a sign, for what two `i64` come to before it is divided or compared. `import "std/i128.vow";`
 //
-// `i128.mul(a, b)` is exact for every `a` and `b`, and `i128.mul_div(a, b, d)` is `a * b / d` where the product alone would not fit. For more
+// `i128.mul(a, b)` is exact for every two `i64`, `a + b`, `a - b` and `a * b` of two `i128` end the program when the result does not fit, and `i128.mul_div(a, b, d)` is `a * b / d` where the product alone would not fit. For more
 // digits there is `std/bigint.vow`.
 
+import "std/operators.vow";
 import "std/option.vow";
 import "std/u64.vow";
 
@@ -20,7 +21,18 @@ fn i128.lt(a: i128, b: i128) -> Bool {
   a.high < b.high || (a.high == b.high && u64.lt(u64.of_bits(a.low), u64.of_bits(b.low)))
 }
 
-// The product of any two numbers.
+fn i128.le(a: i128, b: i128) -> Bool { !i128.lt(b, a) }
+
+// -1, 0 or 1.
+fn i128.cmp(a: i128, b: i128) -> i64 {
+  if i128.lt(a, b) { -1 } else if i128.lt(b, a) { 1 } else { 0 }
+}
+
+// 170141183460469231731687303715884105727 and -170141183460469231731687303715884105728.
+fn i128.largest() -> i128 { i128.of_words(9223372036854775807, -1) }
+fn i128.least() -> i128 { i128.of_words(-9223372036854775808, 0) }
+
+// The product of any two `i64`.
 fn i128.mul(a: i64, b: i64) -> i128 {
   // Without signs, a negative factor is 2^64 too large.
   let high = i64.mul_high(a, b) -% (if a < 0 { b } else { 0 }) -% (if b < 0 { a } else { 0 });
@@ -56,6 +68,37 @@ fn i128.try_sub(a: i128, b: i128) -> option.Option(i128) {
   } else {
     option.Option.some(rest)
   }
+}
+
+fn i128.negated(a: i128, yes: Bool) -> i128 { if yes { i128.sub_wraps(i128.of(0), a) } else { a } }
+
+fn i128.mul_wraps(a: i128, b: i128) -> i128 {
+  i128.of_words(i64.mul_high(a.low, b.low) +% a.high *% b.low +% a.low *% b.high, a.low *% b.low)
+}
+
+// Whether `a * b` is an `i128`, for numbers of which one is no `i64`.
+fn i128.large_fits(a: i128, b: i128) -> Bool {
+  let x = i128.negated(a, a.high < 0);
+  let y = i128.negated(b, b.high < 0);
+  // Without signs one of them is below 2^64, or the product is 2^128 at least. Then one of the two products is 0.
+  let cross = u64.of_bits(x.high *% y.low +% x.low *% y.high);
+  let high = u64.add_wraps(u64.of_bits(i64.mul_high(x.low, y.low)), cross);
+  (x.high == 0 || y.high == 0) && i64.mul_high(x.high, y.low) == 0
+    && i64.mul_high(x.low, y.high) == 0 && u64.le(cross, high) && (
+    0 <= high.bits
+    // -2^127 is one, 2^127 is none.
+    || (high.bits == -9223372036854775808 && x.low *% y.low == 0 && i64.xor(a.high, b.high) < 0)
+  )
+}
+
+fn i128.is_i64(a: i128) -> Bool { a.high == i64.shr_s(a.low, 63) }
+
+fn i128.mul_fits(a: i128, b: i128) -> Bool {
+  (i128.is_i64(a) && i128.is_i64(b)) || i128.large_fits(a, b)
+}
+
+fn i128.try_mul(a: i128, b: i128) -> option.Option(i128) {
+  if i128.mul_fits(a, b) { option.Option.some(i128.mul_wraps(a, b)) } else { option.Option.none() }
 }
 
 // ----- Division -----
@@ -135,8 +178,6 @@ fn i128.divided(high: i64, low: i64, d: i64) -> i128.Parts where d != 0 {
   }
 }
 
-fn i128.negated(a: i128, yes: Bool) -> i128 { if yes { i128.sub_wraps(i128.of(0), a) } else { a } }
-
 // The quotient, cut toward zero, and the rest with the sign of `a`, as `i64.div` and `i64.rem` have them.
 // The least number, -2^127, by -1 is 2^127, which is no `i128`: the quotient is the least number again, as for `i64.div`.
 fn i128.div_rem(a: i128, d: i64) -> i128.Parts where d != 0 {
@@ -176,3 +217,102 @@ fn i128.push(s: Str, a: i128) -> Str {
 }
 
 fn i128.show(a: i128) -> Str { i128.push("", a) }
+
+// `a` and then the digits of `s` from `i` on, downwards from 0: there is one number more below it than above it.
+fn i128.digits(ref s: Str, i: i64, a: i128) -> option.Option(i128)
+  where 0 <= i, i <= Str.len(s) decreases Str.len(s) - i {
+  if i < Str.len(s) {
+    let d = s[i] - '0';
+    if d in 0..10 {
+      // A tenth of the least number, cut toward zero, is -17014118346046923173168730371588410572.
+      let tenth = i128.of_words(-922337203685477581, 3689348814741910324);
+      if i128.lt(tenth, a) || (a == tenth && d < 9) {
+        i128.digits(s, i + 1, i128.sub_wraps(i128.mul_wraps(a, i128.of(10)), i128.of(d)))
+      } else {
+        option.Option.none()
+      }
+    } else {
+      option.Option.none()
+    }
+  } else {
+    option.Option.some(a)
+  }
+}
+
+// The number that all of `s` is: digits, with a `-` in front of them or without.
+fn i128.parse(ref s: Str) -> option.Option(i128) {
+  if 1 < Str.len(s) && s[0] == '-' {
+    i128.digits(s, 1, i128.of(0))
+  } else if 0 < Str.len(s) {
+    match i128.digits(s, 0, i128.of(0)) {
+      none => option.Option.none(),
+      some(a) => if a == i128.least() {
+        option.Option.none()
+      } else {
+        option.Option.some(i128.negated(a, true))
+      },
+    }
+  } else {
+    option.Option.none()
+  }
+}
+
+// ----- What the operators call -----
+
+// `x`, but the program ends before if `no`, as in `std/u64.vow`.
+fn i128.no_sum(x: i128, no: Bool) -> i128 {
+  if no {
+    i128.of_words(i64.add_or_stop(9223372036854775807, 1) +% -9223372036854775808 +% x.high, x.low)
+  } else {
+    x
+  }
+}
+fn i128.no_difference(x: i128, no: Bool) -> i128 {
+  if no {
+    i128.of_words(i64.sub_or_stop(-9223372036854775808, 1) -% 9223372036854775807 +% x.high, x.low)
+  } else {
+    x
+  }
+}
+fn i128.no_product(x: i128, no: Bool) -> i128 {
+  if no { i128.of_words(i64.mul_or_stop(-9223372036854775808, 2) +% x.high, x.low) } else { x }
+}
+
+instance std.Equal(i128) by derive
+instance std.Ord(i128) {
+  fn le(a, b) { i128.le(a, b) }
+}
+instance std.Show(i128) {
+  fn show(a) { i128.show(a) }
+}
+instance std.Add(i128) {
+  fn add(a, b) {
+    let sum = i128.add_wraps(a, b);
+    i128.no_sum(sum, i64.and(i64.xor(a.high, sum.high), i64.xor(b.high, sum.high)) < 0)
+  }
+}
+instance std.Sub(i128) {
+  fn sub(a, b) {
+    let rest = i128.sub_wraps(a, b);
+    i128.no_difference(rest, i64.and(i64.xor(a.high, b.high), i64.xor(a.high, rest.high)) < 0)
+  }
+}
+instance std.Mul(i128) {
+  fn mul(a, b) { i128.no_product(i128.mul_wraps(a, b), !i128.mul_fits(a, b)) }
+}
+
+// In a proof an operator is the one that wraps around, as for `i64`.
+fn i128.no_sum_is(x: i128, no: Bool) -> Eq(i128, i128.no_sum(x, no), x) { auto }
+fn i128.no_difference_is(x: i128, no: Bool) -> Eq(i128, i128.no_difference(x, no), x) { auto }
+fn i128.no_product_is(x: i128, no: Bool) -> Eq(i128, i128.no_product(x, no), x) { auto }
+fn i128.sum_is(a: i128, b: i128) -> Eq(i128, a + b, i128.add_wraps(a, b)) {
+  let sum = i128.add_wraps(a, b);
+  i128.no_sum_is(sum, i64.and(i64.xor(a.high, sum.high), i64.xor(b.high, sum.high)) < 0)
+}
+fn i128.difference_is(a: i128, b: i128) -> Eq(i128, a - b, i128.sub_wraps(a, b)) {
+  let rest = i128.sub_wraps(a, b);
+  i128.no_difference_is(rest, i64.and(i64.xor(a.high, b.high), i64.xor(a.high, rest.high)) < 0)
+}
+fn i128.product_is(a: i128, b: i128) -> Eq(i128, a * b, i128.mul_wraps(a, b)) {
+  i128.no_product_is(i128.mul_wraps(a, b), !i128.mul_fits(a, b))
+}

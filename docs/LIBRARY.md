@@ -300,7 +300,7 @@ uses one.
 ### `std/sorted.vow`
 
 `sorted.vec(v)` sorts by the `std.Ord` of the type, without a comparison as an argument, and `sorted.sort(v)` also gives the proofs of
-`sort.sorted`, a `sort.Sorted`. `i64`, `u8` to `u32`, `i8` to `i32`, `usize`, `Bool` and `Str` are ready for it; another type needs
+`sort.sorted`, a `sort.Sorted`. `i64`, `u64`, `i128`, `u8` to `u32`, `i8` to `i32`, `usize`, `Bool` and `Str` are ready for it; another type needs
 `instance sorted.Order(D) {}` beside its `std.Ord`. `sorted.u64(v)` sorts a `vec.Vec(u64)`. `sorted.order(T)` is the `sort.Preorder` that
 `ordered` asks for.
 
@@ -366,7 +366,7 @@ something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `ea
 `ordmap.read` gives what a function makes of the key and the value there. It is proved, for every `le`, that
 the key at the place that `find` gives is the one looked for (`ordmap.find_is`) and that the other four give one on their side of `k`
 (`ordmap.floor_is` and so on); that no key is overlooked is tested. `fold_range` and `each_from` go through
-a part of the keys, `pop_first` and `pop_last` take out one at an end.
+a part of the keys, `pop_first` and `pop_last` take out one at an end. For `u64` keys `le` is `u64.le`, `i128.le` for `i128`; in a hash map a `u64` is the key `k.bits` of an `intmap.Map`.
 
 ```vow
 import "std/deque.vow";
@@ -1060,21 +1060,24 @@ The sum of two `u8` is an `i64`, which it always fits. A value takes 64 bits; `B
 
 ### `std/u64.vow` and `std/i128.vow`
 
-The upper half of the numbers of a `u64` are no `i64`, so it is a type of its own, and nothing goes from one to the other unseen. An `i128` is for the product of
-two `i64`.
+The upper half of the numbers of a `u64` are no `i64`, so it is a type of its own, and nothing but a literal goes from one to the other unseen. An `i128` is for the product of
+two `i64`. Both have the operators of `i64`: `a + b`, `a - b` and `a * b` end the program when the result does not fit (LANGUAGE.md 5.13). They stand in `$"{x}"`, in
+types with `derive (eq, cmp, hash, show, json, schema, gen, cli, soa, api)`, and where a function asks for `std.Ord`, `std.Equal`, `std.Show`, `std.Add`, `std.Sub` or `std.Mul`.
+`derive (row)` refuses them.
 
 | Function | What it does |
 |---|---|
 | `u64.of(n)`, `u64.of_bits(bits)`, `u64.to_i64(a)` | From a number that is proved not to be negative, from any 64 bits, and back if it is an `i64`. `a.bits` are the bits. |
-| `u64.lt(a, b)`, `u64.le(a, b)`, `u64.cmp(a, b)`, `a == b` | Order. |
-| `u64.try_add(a, b)`, `u64.add_wraps(a, b)` | The sum if it fits, and modulo 2^64. `sub` and `mul` have the same. |
+| `a < b`, `a <= b`, `a == b`, `x == 5` | Order; `u64.lt`, `u64.le` and `u64.cmp` are functions for it. |
+| `a + b`, `u64.try_add(a, b)`, `u64.add_wraps(a, b)` | The sum, which ends the program if it does not fit; `none` then; and modulo 2^64. `sub` and `mul` have the same. |
 | `u64.div(a, b)`, `u64.rem(a, b)` | Quotient and rest, for a `b` that is proved not to be 0: `b.bits != 0`. |
 | `u64.show(a)`, `u64.push(s, a)`, `u64.parse(s)` | Decimal text. |
 | `u64.max()`, `u64.swap(x)` | 2^64 - 1; the bytes in the other order. |
 | `i128.mul(a, b)`, `i128.of(x)`, `i128.to_i64(a)` | The exact product of two `i64`; from an `i64`, and back if it fits. |
 | `i128.mul_div(a, b, d)` | `a * b / d`, if that is an `i64`. The product alone need not be one. |
-| `i128.try_add(a, b)`, `i128.add_wraps(a, b)`, `i128.lt(a, b)` | As for `u64`; `sub` too. |
-| `i128.div_rem(a, d)`, `i128.show(a)` | Quotient and rest by an `i64`, toward 0; decimal text. |
+| `a + b`, `i128.try_add(a, b)`, `i128.add_wraps(a, b)`, `a < b` | As for `u64`, with `sub` and `mul`. |
+| `i128.div_rem(a, d)`, `i128.show(a)`, `i128.parse(s)` | Quotient and rest by an `i64`, toward 0; decimal text, and back. |
+| `i128.least()`, `i128.largest()` | -2^127 and 2^127 - 1. |
 
 ```vow
 import "std/i128.vow";
@@ -1093,6 +1096,7 @@ fn grey(c: Colour) -> u8 { i64.div(c.red * 30 + c.green * 59 + c.blue * 11, 100)
 // prints: -2147483648
 // prints: 18446744073709551615
 // prints: 3074457345618258602
+// prints: true 9223372036854775808
 proc main() {
   print_line(grey(Colour.rgb(255, 128, 40)));
   print_line(u8.wrap(300));
@@ -1101,8 +1105,10 @@ proc main() {
     none => print_line("300 is no u8"),
   };
   print_line(i32.wrap(2147483648));
-  print_line(u64.show(u64.max()));
+  print_line(u64.max());
   print_line(option.or(i128.mul_div(9223372036854775807, 1000000, 3000000), -1));
+  let x = u64.of(9223372036854775807);
+  print_line($"{x + 1 > x} {x + 1}");
 }
 ```
 
@@ -1250,7 +1256,7 @@ the standard output with the status 0, and what is wrong on the standard error w
 
 | Type of the field | On the command line |
 |---|---|
-| `Str`, `i64`, `f64`, a type of choices, a refinement type | `INPUT`; with `@default(e)` an option `--name VALUE` |
+| `Str`, `i64`, `u64`, `i128`, `f64`, a type of choices, a refinement type | `INPUT`; with `@default(e)` an option `--name VALUE` |
 | `Bool` | `--name`; with `@default(true)` it is `--no-name` |
 | `option.Option(T)`, `option.Owned(T)` | `--name VALUE`, `none` when it is missing |
 | `vec.Vec(T)` | `--name VALUE`, as often as one likes |
@@ -1421,7 +1427,7 @@ proc main() {
 `@get`, `@post`, `@put`, `@patch` and `@delete` say the path and the type of the answer; without a type a call answers nothing (204). A field that the path has in braces is there.
 Any other is in the query of a `get` or `delete`, and a member of a JSON object in the body of the rest. `@query` puts one into the query, and with `@body` it is the whole body.
 A field may be missing when it is an `option.Option`, an `option.Owned`, a `vec.Vec` in a query, where it is an empty list, or has a `@default(value)`. `@rename("other")` is its name outside, and `@status(201)`
-the status of a call that went well. A condition after `where` is tested before the call.
+the status of a call that went well. A `u64` or `i128` is a text in JSON, as with `derive (json)`. A condition after `where` is tested before the call.
 
 | Made for `Shop` | What it is |
 |---|---|
@@ -1748,6 +1754,7 @@ proc main() {}
 | `gen.int(t)` | Any `i64`: mostly small ones, and often the extremes, powers of two and their neighbours. 0, 1, -1, 2, -2, .. |
 | `gen.between(t, lo, hi)`, `gen.below(t, n)` | One of `lo .. hi`, with both, or of `0 .. n - 1`. What is nearest to 0 comes first. |
 | `gen.bool(t)`, `gen.float(t)` | `false` first. Whole floats first, then fractions, then `-0.0`, the infinities, a NaN and the like, then any bits. |
+| `gen.bits(T, t, make)`, `gen.words(T, t, make)` | What `make` makes of any 64 bits, 0 first, and of two times 64, a number that fits into an `i64` first. `derive (gen)` and `vow test` take them for `u64` and `i128`. |
 | `gen.ascii(t)`, `gen.str_of(t, alphabet)` | Letters first; the bytes of `alphabet` in its order. |
 | `gen.utf8(t)`, `gen.str(t)` | Characters of all planes, `é` first after ASCII. `gen.str` makes any bytes, which is what a `Str` is, and is what is taken for a `Str`. |
 | `gen.vec(T, t, make, free)`, `gen.list`, `gen.map`, `gen.intmap` | Containers of what `make` makes. The keys of a map are any strings or numbers. |

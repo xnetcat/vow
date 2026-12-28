@@ -92,8 +92,13 @@ fn base() -> Checked {
 
 /// `text` is equal to what was checked for it, and each text of `changed` is not.
 fn pairs(cases: &[(&str, &[&str])]) {
+    pairs_in(base, cases);
+}
+
+/// The same with another library.
+fn pairs_in(library: fn() -> Checked, cases: &[(&str, &[&str])]) {
     vow_kernel::with_big_stack(|| {
-        let base = base();
+        let base = library();
         let mut bad = Vec::new();
         for (text, changed) in cases {
             let mut c = base.clone();
@@ -2448,4 +2453,118 @@ fn the_names_that_this_checker_knows_are_listed() {
     let known = vow_recheck::statement::KNOWN;
     let missing: Vec<&String> = found.iter().filter(|n| !known.contains(&n.as_str())).collect();
     assert!(missing.is_empty(), "not in `KNOWN`: {missing:?}");
+}
+
+/// `5` where a `u64` or an `i128` stands is the constructor of the type with this number and no other one (5.13).
+#[test]
+fn numbers_of_wide_types() {
+    let library = || Checked::library(&["builtins", "std", "operators", "option", "u64", "i128"]);
+    let mut cases: Vec<(String, Vec<String>)> = Vec::new();
+    for of in ["u64", "i128"] {
+        let head = format!("interface Size(T: Type) {{ fn size(x: T) -> i64; }} instance Size(i64) {{ fn size(x) {{ 1 }} }} instance Size({of}) {{ fn size(x) {{ 2 }} }}\n");
+        let mut add = |text: &str, others: &[&str]| {
+            let whole = |s: &str| format!("{head}{}", s.replace("WIDE", of));
+            cases.push((whole(text), others.iter().map(|o| whole(o)).collect()));
+        };
+        add(
+            "fn f(x: WIDE) -> i64 where x == 5 { 1 }",
+            &[
+                "fn f(x: WIDE) -> i64 where x == 6 { 1 }",
+                "fn f(x: WIDE) -> i64 where x != 5 { 1 }",
+                "fn f(x: WIDE) -> i64 where 5 == x { 1 }",
+                "fn f(x: WIDE) -> i64 where x <= 5 { 1 }",
+                "fn f(x: i64) -> i64 where x == 5 { 1 }",
+            ],
+        );
+        add(
+            "fn f(x: WIDE) -> i64 where 5 < x { 1 }",
+            &[
+                "fn f(x: WIDE) -> i64 where 4 < x { 1 }",
+                "fn f(x: WIDE) -> i64 where x < 5 { 1 }",
+                "fn f(x: WIDE) -> i64 where 5 <= x { 1 }",
+            ],
+        );
+        add(
+            "fn f(x: WIDE) -> i64 where x in 1..=12 { 1 }",
+            &[
+                "fn f(x: WIDE) -> i64 where x in 1..12 { 1 }",
+                "fn f(x: WIDE) -> i64 where x in 0..=12 { 1 }",
+                "fn f(x: WIDE) -> i64 where x in 1..=13 { 1 }",
+            ],
+        );
+        add(
+            "fn f(x: WIDE) -> Eq(WIDE, x + 1, WIDE.add_wraps(x, 1)) { WIDE.sum_is(x, 1) }",
+            &[
+                "fn f(x: WIDE) -> Eq(WIDE, x + 2, WIDE.add_wraps(x, 1)) { WIDE.sum_is(x, 1) }",
+                "fn f(x: WIDE) -> Eq(WIDE, x + 1, WIDE.add_wraps(x, 2)) { WIDE.sum_is(x, 1) }",
+                "fn f(x: WIDE) -> Eq(WIDE, x - 1, WIDE.add_wraps(x, 1)) { WIDE.sum_is(x, 1) }",
+            ],
+        );
+        add(
+            "type S = WIDE where self <= 9\nfn f(x: S) -> i64 where x == 3 { 1 }",
+            &[
+                "type S = WIDE where self <= 9\nfn f(x: S) -> i64 where x == 4 { 1 }",
+                "type S = WIDE where self <= 8\nfn f(x: S) -> i64 where x == 3 { 1 }",
+            ],
+        );
+        // Alone it is an `i64`.
+        add(
+            "fn f() -> i64 where Size.size(WIDE, 5) == 2 { 1 }",
+            &[
+                "fn f() -> i64 where Size.size(5) == 2 { 1 }",
+                "fn f() -> i64 where Size.size(WIDE, 4) == 2 { 1 }",
+                "fn f() -> i64 where Size.size(i64, 5) == 2 { 1 }",
+            ],
+        );
+        add("fn f() -> i64 where Size.size(5) == 1 { 1 }", &["fn f() -> i64 where Size.size(WIDE, 5) == 1 { 1 }"]);
+    }
+    let mut add = |text: &str, other: &str| cases.push((text.into(), vec![other.into()]));
+    add("fn f(x: i128) -> i64 where -5 < x { 1 }", "fn f(x: i128) -> i64 where 5 < x { 1 }");
+    add("fn f(x: i128) -> i64 where x == -1 { 1 }", "fn f(x: i128) -> i64 where x == i128.of_words(0, -1) { 1 }");
+    add("fn f(x: i128) -> i64 where x == i128.of_words(0, -1) { 1 }", "fn f(x: i128) -> i64 where x == -1 { 1 }");
+    add("fn f(x: i128) -> i64 where x == i128.of_words(1, 1) { 1 }", "fn f(x: i128) -> i64 where x == 1 { 1 }");
+    add("fn f(x: u64) -> i64 where x == u64.of_bits(-1) { 1 }", "fn f(x: u64) -> i64 where x == -1 { 1 }");
+    // What no parameter says and the text leaves out is an `i64`, in a call, in an operator and in what is called with a variable.
+    let head = "fn id(ghost T: Type, x: T) -> T { x }\nfn two(ghost T: Type, x: T, y: T) -> T { x }\nfn ap(ghost T: Type, x: T, f: (x: T) -> Bool) -> Bool { f(x) }\n\
+                fn less(ghost T: Type, x: T, y: T) -> Bool where T: std.Sub, T: std.Ord { x - y <= x }\nconst FIVE: u64 = 5;\n";
+    for (checked, text) in [
+        ("id(u64, 0) - id(u64, 1) <= id(u64, 0)", "id(0) - id(1) <= id(0)"),
+        ("u64.of_bits(0) - 1 <= u64.of_bits(0)", "0 - 1 <= 0"),
+        ("std.Ord.le(std.Sub.sub(u64.of_bits(0), 1), 0)", "std.Ord.le(std.Sub.sub(0, 1), 0)"),
+        ("less(u64, 0, 1)", "less(0, 1)"),
+        ("less(u64.of_bits(0), 1)", "less(0, 1)"),
+        ("ap(u64, 0, fn(x) => x - 1 <= x)", "ap(0, fn(x) => x - 1 <= x)"),
+        ("(if c { u64.of_bits(0) } else { 1 }) - 1 <= x", "(if c { 0 } else { 1 }) - 1 <= x"),
+        ("true == { let y = u64.of_bits(0); y - 1 <= y }", "true == { let y = 0; y - 1 <= y }"),
+        ("true == { let y: u64 = 0; y - 1 <= y }", "true == { let y = 0; y - 1 <= y }"),
+        (
+            "match option.Option.some(u64, 0) { some(y) => y - 1 <= y, none => c }",
+            "match option.Option.some(0) { some(y) => y - 1 <= y, none => c }",
+        ),
+    ] {
+        let of = |call: &str| format!("{head}fn f(c: Bool, x: u64) -> i64 where {call} {{ 1 }}\n");
+        cases.push((of(checked), vec![of(text)]));
+    }
+    // And where one says it, or an operand before it, the text needs no more.
+    for text in [
+        "two(x, 5) == x",
+        "x == (if x < 3 { 5 } else { 6 })",
+        "x + (if x < 3 { 5 } else { 6 }) < x",
+        "x * 5 - x * 3 < x * (x + 1)",
+        "std.Ord.le(x, 5), std.Add.add(x, 5) == 6",
+        "x < (if c { x } else { 5 })",
+        "(if c { x } else { 5 }) - 1 < x, 5 <= (if c { x } else { 5 }), (if c { x } else { 5 }) == 5",
+        "true == { let y = if c { x } else { 5 }; y + 1 < y }",
+        "true == { let y = x + 5; 5 < y - 1 }",
+        "less(x, 5), less(FIVE, 5), FIVE - 1 < FIVE",
+        "ap(x, fn(y) => 5 < y)",
+        "match option.Option.some(x) { some(y) => 1 < y + 1, none => c }",
+        "less(option.or(option.Option.none(u64), 5), 5)",
+        "5 < x - 1 && x - 1 < 9",
+        "-5 < id(5) - 6",
+    ] {
+        cases.push((format!("{head}fn f(c: Bool, x: u64) -> i64 where {text} {{ 1 }}\n"), Vec::new()));
+    }
+    let others: Vec<Vec<&str>> = cases.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
+    pairs_in(library, &cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
 }
