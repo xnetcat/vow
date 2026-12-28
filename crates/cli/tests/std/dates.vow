@@ -107,3 +107,73 @@ proc test.spans() -> Bool {
     && is(duration("9223372036854775808ns"), "none")
     && is(duration("99999999999999999999ns"), "none")
 }
+
+fn week_is(w: dates.Week, year: i64, week: i64, weekday: i64) -> Bool {
+  w.year == year && w.week == week && w.weekday == weekday
+}
+
+proc test.weeks_at_the_ends() -> Bool {
+  let max = 9223372036854775807;
+  let min = -9223372036854775808;
+  week_is(dates.week(max), 25252734927768524, 30, 4)
+    && week_is(dates.week(min), -25252734927764585, 23, 3)
+    && dates.day_of_week(dates.week(max)) == max && dates.day_of_week(dates.week(min)) == min
+    && dates.day_of_week(dates.Week.week(2026, max, 1)) == max
+    && dates.day_of_week(dates.Week.week(2026, min, 1)) == min && dates.weeks_in(max) == 53
+    && dates.weeks_in(min) == 52 && dates.weeks_in(2020) == 53
+    && dates.day_of_year(calendar.date_of(min)) == 158
+}
+
+proc test.spans_that_lead_too_far() -> Bool {
+  let max = 9223372036854775807;
+  let min = -9223372036854775808;
+  let m = calendar.Moment.moment(1000000000, 0, 60);
+  let all = dates.Span.span(min, min, min, min);
+  let s = dates.span_text(dates.neg(all));
+  let good = Str.len(s) != 0;
+  let _ = Str.drop(s);
+  let far = dates.between(calendar.Date.date(min, 1, 1), calendar.Date.date(max, 12, 31));
+  good && dates.add(m, dates.Span.span(max, 0, 0, 0)).seconds == max
+    && dates.add(m, dates.Span.span(0, max, 0, 0)).seconds == max
+    && dates.add(m, dates.Span.span(0, 0, max, max)).seconds == max
+    && dates.add(m, dates.Span.span(0, min, 0, 0)).seconds == min && dates.neg(all).months == max
+    && far.months == max
+}
+
+proc test.an_offset_too_far() -> Bool {
+  let s = "2026-03-04";
+  let p = "%Y-%m-%d";
+  let z = "%F %z";
+  let good = match dates.parse(s, p, -9223372036854775808) {
+    ok(m) => m.seconds == 9223372036854775807,
+    wrong(_) => false,
+  };
+  let good = good && match dates.parse(s, p, 9223372036854775807) {
+    ok(m) => m.seconds == -9223372036854775808,
+    wrong(_) => false,
+  };
+  let t = dates.format(calendar.Moment.moment(0, 0, -9223372036854775808), z);
+  let good = good && Str.len(t) != 0;
+  let _ = Str.drop(t);
+  let _ = Str.drop(s);
+  let _ = Str.drop(p);
+  let _ = Str.drop(z);
+  good
+}
+
+// Parts that are each far too large, and lead back: only the end of it all is cut off.
+proc test.parts_that_cancel() -> Bool {
+  let max = 9223372036854775807;
+  let min = -9223372036854775808;
+  dates.day_of_week(dates.Week.week(2026, max, min)) == max
+    && dates.day_of_week(dates.Week.week(2026, min, max)) == min
+    && dates.day_of_week(dates.Week.week(2026, 1000000000000000000, -6999999999999999995)) == 20448
+    && dates.day_of_week(dates.Week.week(-106751991167299, 24644667373713740, 7815933))
+      == 133522307489170371
+    && dates.day_of_year(calendar.Date.date(2026, 100000000000000000, -3000000000000000000))
+      == 43687499999999968
+    && dates.day_of_year(calendar.Date.date(2026, max, min)) == max
+    && dates.moved(calendar.Moment.moment(max, 0, 0), dates.Span.span(0, 0, max, 0)).seconds == max
+    && dates.moved(calendar.Moment.moment(max, 0, 0), dates.Span.span(0, 0, min, max)).seconds
+      == 9223372035
+}

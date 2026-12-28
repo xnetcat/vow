@@ -14,6 +14,7 @@ import "std/ui/fonts.vow";
 import "std/ui/edit.vow";
 import "std/ui/view.vow";
 import "std/ui/picture.vow";
+import "std/ui/motion.vow";
 
 fn frame(n: i64, tall: i64, scene: (d: draw.Draw(i64), n: i64) -> draw.Draw(i64)) -> draw.Draw(
   i64
@@ -515,7 +516,8 @@ proc test.what_an_input_method_works_on() -> Bool {
 
 // On a machine without any typeface the letters of the library are drawn.
 proc test.without_typefaces_there_is_text() -> Bool {
-  let show: (d: draw.Draw(i64), ref n: i64) -> draw.Draw(i64) = fn(d, ref n) => draw.show(d, "Harbour desk");
+  let show: (d: draw.Draw(i64), ref n: i64)
+    -> draw.Draw(i64) = fn(d, ref n) => draw.show(d, "Harbour desk");
   let none = fonts.system(text.List.cons("/nowhere/at/all", text.List.nil), "Inter", "monospace");
   let a = picture.of(0, show, 120, 30, 1.0, false, none);
   let b = picture.of(0, show, 120, 30, 1.0, false, face.built());
@@ -759,4 +761,89 @@ proc test.a_picture_as_a_file() -> Bool {
   Str.drop(s);
   paint.drop(c);
   head && good
+}
+
+// ----- Numbers at the ends of their range -----
+
+proc test.lengths_too_large_for_a_screen() -> Bool {
+  let most = 9223372036854775807;
+  let least = -9223372036854775807 - 1;
+  layout.px(most) == layout.px(16777216) && layout.px(least) == 0 - layout.px(16777216)
+    && look.share(most) == look.share(268435455) && look.share(least) == look.share(0)
+    && look.of_window(most) == look.of_window(268435455)
+    && look.of_window(least) == look.of_window(0)
+    && look.digits_wide(most) == look.digits_wide(268435455)
+    && look.digits_wide(least) == look.digits_wide(0) && paint.size(most, most) == most
+    && paint.size(least, most) == 0 && paint.alpha(look.hex(38400), most) == 255
+    && paint.alpha(look.hex(38400), least) == 0
+}
+
+// What reaches over every edge of the canvas is what reaches just to its edges, and what is far outside of it is not seen.
+proc test.painting_far_outside_of_the_canvas() -> Bool {
+  let most = 9223372036854775807;
+  let least = -9223372036854775807 - 1;
+  let green = look.hex(38400);
+  let white = look.hex(16777215);
+  let full = paint.canvas(40, 30, green);
+  let plain = paint.canvas(40, 30, white);
+
+  let c = paint.canvas(40, 30, white);
+  let c = paint.box(
+    c, paint.all(c), paint.Shape.shape(-1000000000000, -1000000000000, most, most, 0, 0, 0, 0),
+    green, most
+  );
+  let covered = same_canvas(c, full);
+  let c = paint.box(
+    c, paint.all(c), paint.Shape.shape(most, least, most, most, 8, 8, 8, 8), white, 100
+  );
+  let c = paint.box(
+    c, paint.all(c), paint.Shape.shape(least, most, least, least, 8, 8, 8, 8), white, 100
+  );
+  let away = same_canvas(c, full);
+
+  let c = paint.fill(c, paint.all(c), paint.Area.area(0, 0, 40, 30), white);
+  let c = paint.border(
+    c, paint.all(c), paint.Shape.shape(0, 0, 40, 30, 0, 0, 0, 0), most, most, most, most, green, 100
+  );
+  let bordered = same_canvas(c, full);
+
+  let c = paint.fill(c, paint.all(c), paint.Area.area(0, 0, 40, 30), white);
+  let m = Bytes.new(16, 255);
+  let c = paint.stamp(c, paint.all(c), 16, m, 0, 4, 4, most, most, green, 100);
+  let c = paint.stamp(c, paint.all(c), 16, m, most, most, most, least, least, green, 100);
+  let c = paint.stamp(c, paint.all(c), 16, m, least, least, least, most, 0, green, 100);
+  let unstamped = same_canvas(c, plain);
+  Bytes.drop(m);
+
+  // A shadow may be anything here, but it is drawn.
+  let s = paint.Shape.shape(5, 5, 10, 10, 2, 2, 2, 2);
+  let c = paint.shadow(c, paint.all(c), s, most, most, green, 50);
+  let c = paint.shadow(c, paint.all(c), s, least, least, green, 50);
+
+  let k = paint.new_mask(most, least, 4, 4);
+  let masked = k.x == 16777216 && k.y == -16777216;
+  paint.free_mask(k);
+  paint.drop(c);
+  paint.drop(full);
+  paint.drop(plain);
+  covered && away && bordered && unstamped && masked
+}
+
+proc test.times_at_the_ends_of_time() -> Bool {
+  let most = 9223372036854775807;
+  let least = -9223372036854775807 - 1;
+  let r = motion.go(motion.still(0.0, motion.brisk()), 1.0, least);
+  let late = motion.ended(r, most) && motion.at(r, most) ==. 1.0;
+  let early = motion.at(motion.go(motion.still(0.0, motion.brisk()), 1.0, most), least) ==. 0.0;
+  let back = motion.go(r, 0.0, most);
+  let turned = back.from ==. 1.0 && back.to ==. 0.0;
+  let long = match motion.unpacked(motion.packed(motion.How.out(100000))) {
+    out(ms) => ms == 65535,
+    _ => false,
+  };
+  let still = match motion.unpacked(motion.packed(motion.How.spring(most, least))) {
+    spring(ms, bounce) => ms == 65535 && bounce == 0,
+    _ => false,
+  };
+  late && early && turned && long && still
 }

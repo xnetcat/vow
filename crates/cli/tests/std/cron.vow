@@ -41,3 +41,28 @@ proc test.refuses() -> Bool {
     && wrong_at("* * 0 * *") == 3 && wrong_at("*/0 * * * *") == 1 && wrong_at("* * * JANU *") == 4
     && wrong_at("0 0 1 1 0") == -1
 }
+
+proc due_at(c: cron.Schedule, hour: i64, minute: i64) -> Bool {
+  cron.is_due(c, calendar.Date.date(2026, 3, 15), hour, minute)
+}
+
+proc test.no_clock_shows_that() -> Bool {
+  let schedule = "0 12 * * *";
+  let good = match cron.parse(schedule) {
+    ok(c) => due_at(c, 12, 0) && !due_at(c, 76, 0) && !due_at(c, -52, 0) && !due_at(c, 12, 64)
+      && !due_at(c, 12, -9223372036854775808) && !due_at(c, 9223372036854775807, 0),
+    wrong(_) => false,
+  };
+  let _ = Str.drop(schedule);
+  good
+}
+
+// The moments were worked out in Python, by cycles of 400 years. After the last second nothing is due, and what is due later than
+// that is at it.
+proc test.the_ends_of_time() -> Bool {
+  let max = 9223372036854775807;
+  next_is("0 12 * * *", -9223372036854775808, -9223372036854766800)
+    && next_is("0 12 * * *", 9223372036844775807, 9223372036844820000)
+    && next_is("0 12 * * *", max, -1) && next_is("* * * * *", max - 30, 9223372036854775800)
+    && next_is("0 0 29 2 *", max - 30, max) && next_is("0 0 30 2 *", -9223372036854775808, -1)
+}

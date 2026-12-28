@@ -179,9 +179,11 @@ fn cron.has_day(c: cron.Schedule, day: i64) -> Bool {
   cron.has(c.months, d.month) && (if c.either { a || b } else { a && b })
 }
 
-// Whether something is due in the minute that a clock shows.
+// Whether something is due in the minute that a clock shows. A clock has no hour 24 and no minute 60: at such a time nothing is.
 fn cron.is_due(c: cron.Schedule, d: calendar.Date, hour: i64, minute: i64) -> Bool {
-  cron.has_day(c, calendar.day(d)) && cron.has(c.hours, hour) && cron.has(c.minutes, minute)
+  // The masks are asked by bit number, which counts again from 0 after 63.
+  0 <= hour && hour < 24 && 0 <= minute && minute < 60 && cron.has_day(c, calendar.day(d))
+    && cron.has(c.hours, hour) && cron.has(c.minutes, minute)
 }
 
 // The first bit of `mask` from `n` on, or 64.
@@ -270,8 +272,7 @@ fn cron.by_time(c: cron.Schedule, ref z: zone.Zone, t: i64, left: i64) -> i64 de
   }
 }
 
-// The first moment after `seconds` at which it is due, in seconds since 1970; `none` if it never is, as on 30 February.
-fn cron.next(c: cron.Schedule, ref z: zone.Zone, seconds: i64) -> option.Option(i64) {
+fn cron.next_near(c: cron.Schedule, ref z: zone.Zone, seconds: i64) -> option.Option(i64) {
   let r = if c.hours == 16777215 {
     cron.by_time(c, z, seconds, 40)
   } else {
@@ -280,4 +281,24 @@ fn cron.next(c: cron.Schedule, ref z: zone.Zone, seconds: i64) -> option.Option(
     cron.by_clock(c, z, seconds, shown - 180, cron.no_time(), 4000)
   };
   if r == cron.no_time() { option.Option.none() } else { option.Option.some(r) }
+}
+
+// The first moment after `seconds` at which it is due, in seconds since 1970; `none` if it never is, as on 30 February, and
+// after the last `i64`. A moment that is later than that one is at it.
+fn cron.next(c: cron.Schedule, ref z: zone.Zone, seconds: i64) -> option.Option(i64) {
+  // Before the first change that a zone names and after the last one, a schedule and a zone repeat after 400 years. So a
+  // moment more than 2^60 seconds away from 1970 is asked for 400 years at a time nearer, where all sums fit.
+  let far = 1152921504606846976;
+  let near = if far < seconds {
+    far + i64.rem(seconds - far, 12622780800)
+  } else {
+    if seconds < -far { i64.rem(seconds + far, 12622780800) - far } else { seconds }
+  };
+  match cron.next_near(c, z, near) {
+    none => option.Option.none(),
+    some(t) => {
+      let at = std.sat_add(seconds, t - near);
+      if seconds < at { option.Option.some(at) } else { option.Option.none() }
+    },
+  }
 }

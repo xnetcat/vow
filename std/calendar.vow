@@ -5,6 +5,9 @@
 // Gregorian one for all years, also those before it was introduced; the year 0 is 1 BC. There are no time zones with names and no
 // daylight saving: whoever has them knows the distance from UTC. Seconds are those of POSIX: every day has 86400.
 //
+// Every number is allowed. A day or a moment that does not fit into an `i64` is the first or the last one that does, as
+// `time.after` has it; no function stops the program. The texts of RFC 3339 and HTTP have a form for the years 0 to 9999.
+//
 // Tested, against the `Date` of Node and day by day for ten thousand years: that dates and days fit together, and all texts.
 
 import "std/option.vow";
@@ -35,24 +38,62 @@ fn calendar.is_date(d: calendar.Date) -> Bool {
   1 <= d.day && d.day <= calendar.days_in(d.year, d.month)
 }
 
+// What is left of `a` after whole `b`, from 0 on.
+fn calendar.rem(a: i64, b: i64) -> i64 where 0 < b {
+  let r = i64.rem(a, b);
+  if r < 0 { r + b } else { r }
+}
+
+// `n` times `unit` and `x` more, or the nearest `i64`. The whole units of `x` are counted with `n` first: what is left is less
+// than one, so adding it cannot bring back what was cut off.
+fn calendar.scaled(n: i64, unit: i64, x: i64) -> i64 where 0 < unit, unit <= 1000000000 {
+  let n = std.sat_add(n, time.floor_div(x, unit));
+  let rest = calendar.rem(x, unit);
+  if n < 0 {
+    std.sat_add(std.sat_mul(n + 1, unit), rest - unit)
+  } else {
+    std.sat_add(std.sat_mul(n, unit), rest)
+  }
+}
+
+// `a`, `b` and `c` together, or the nearest `i64`. Two that differ in sign cannot be too much, so they are added first.
+fn calendar.sum(a: i64, b: i64, c: i64) -> i64 {
+  if a < 0 && 0 <= b || b < 0 && 0 <= a {
+    std.sat_add(a + b, c)
+  } else if a < 0 && 0 <= c || c < 0 && 0 <= a {
+    std.sat_add(a + c, b)
+  } else {
+    std.sat_add(std.sat_add(a, b), c)
+  }
+}
+
 // The number of the day. A month or a day outside of its bounds counts on: the 0th of a month is the last day of the one before,
 // and month 13 the first of the next year.
 fn calendar.day(d: calendar.Date) -> i64 {
   // Years begin in March here, so that the day that a leap year adds is the last one. 146097 days are 400 years.
-  let months = d.month - 3;
-  let year = d.year + time.floor_div(months, 12);
-  let month = months - 12 * time.floor_div(months, 12);
+  let left = i64.rem(d.month, 12);
+  let left = if left < 0 { left + 12 } else { left };
+  let month = if left < 3 { left + 9 } else { left - 3 };
+  let over = std.sat_sub(time.floor_div(d.month, 12), if left < 3 { 1 } else { 0 });
+  let year = std.sat_add(d.year, over);
   let era = time.floor_div(year, 400);
-  let of_era = year - era * 400;
+  let of_era = i64.rem(year, 400);
+  let of_era = if of_era < 0 { of_era + 400 } else { of_era };
   let days = 365 * of_era + time.floor_div(of_era, 4) - time.floor_div(of_era, 100);
-  era * 146097 + days + time.floor_div(153 * month + 2, 5) + d.day - 1 - 719468
+  let more = days + time.floor_div(153 * month + 2, 5) - 719469;
+  let part = i64.rem(d.day, 146097);
+  calendar.scaled(std.sat_add(era, i64.div(d.day, 146097)), 146097, std.sat_add(more, part))
 }
 
 // The date of a day.
 fn calendar.date_of(day: i64) -> calendar.Date {
-  let z = day + 719468;
-  let era = time.floor_div(z, 146097);
-  let days = z - era * 146097;
+  // 1 March of the year 0 is 719468 days before 1970, which is 4 times 146097 and 135080 more. They are added after the
+  // division, so that no day is too large.
+  let rest = i64.rem(day, 146097);
+  let rest = (if rest < 0 { rest + 146097 } else { rest }) + 135080;
+  let carry = if 146097 <= rest { 1 } else { 0 };
+  let era = time.floor_div(day, 146097) + 4 + carry;
+  let days = rest - 146097 * carry;
   let year = time.floor_div(
     days - time.floor_div(days, 1460) + time.floor_div(days, 36524) - time.floor_div(days, 146096),
     365
@@ -66,14 +107,17 @@ fn calendar.date_of(day: i64) -> calendar.Date {
 }
 
 // 0 is Sunday.
-fn calendar.weekday(day: i64) -> i64 { day + 4 - 7 * time.floor_div(day + 4, 7) }
+fn calendar.weekday(day: i64) -> i64 { i64.rem(i64.rem(day, 7) + 11, 7) }
 
 // The same day `n` months later, or the last one of that month if it is shorter: a month after 31 January is 28 or 29
 // February.
 fn calendar.add_months(d: calendar.Date, n: i64) -> calendar.Date {
-  let months = d.year * 12 + d.month - 1 + n;
-  let year = time.floor_div(months, 12);
-  let month = months - 12 * year + 1;
+  // The months of `n` and of the date are counted apart from their years, which fit.
+  let left = i64.rem(n, 12) + i64.rem(d.month, 12) - 1;
+  let carry = time.floor_div(left, 12);
+  let years = std.sat_add(std.sat_add(i64.div(n, 12), i64.div(d.month, 12)), carry);
+  let year = std.sat_add(d.year, years);
+  let month = left - 12 * carry + 1;
   let most = calendar.days_in(year, month);
   calendar.Date.date(year, month, if most < d.day { most } else { d.day })
 }
@@ -99,17 +143,37 @@ fn calendar.ns(m: calendar.Moment) -> option.Option(i64) {
   }
 }
 
+// The second since 1970 at which clocks that are `ahead` minutes and `early` seconds ahead of UTC show this. Hours, minutes and
+// seconds outside of their bounds count on. Each part is taken apart into whole days and what is left, so that only the end
+// of it all can be cut off.
+fn calendar.seconds_of(
+  day: i64, hour: i64, minute: i64, second: i64, ahead: i64, early: i64
+) -> i64 {
+  let whole = std.sat_add(time.floor_div(hour, 24), time.floor_div(minute, 1440));
+  let whole = std.sat_add(whole, time.floor_div(second, 86400));
+  let whole = std.sat_sub(whole, time.floor_div(ahead, 1440));
+  let whole = std.sat_sub(whole, time.floor_div(early, 86400));
+  let clock = std.sat_add(
+    calendar.rem(hour, 24) * 3600,
+    std.sat_mul(calendar.rem(minute, 1440) - calendar.rem(ahead, 1440), 60)
+  );
+  let clock = std.sat_add(
+    clock, std.sat_sub(calendar.rem(second, 86400), calendar.rem(early, 86400))
+  );
+  calendar.scaled(std.sat_add(day, whole), 86400, clock)
+}
+
 // The moment at which clocks `offset` minutes east of UTC show this. Hours, minutes and seconds outside of their bounds count on.
 fn calendar.at(
   d: calendar.Date, hour: i64, minute: i64, second: i64, offset: i64
 ) -> calendar.Moment {
-  calendar.Moment.moment(
-    calendar.day(d) * 86400 + hour * 3600 + (minute - offset) * 60 + second, 0, offset
-  )
+  let seconds = calendar.seconds_of(calendar.day(d), hour, minute, second, offset, 0);
+  calendar.Moment.moment(seconds, 0, offset)
 }
 
+// `n` seconds later, or earlier if `n` is below 0.
 fn calendar.add_seconds(m: calendar.Moment, n: i64) -> calendar.Moment {
-  calendar.Moment.moment(m.seconds + n, m.nanosecond, m.offset)
+  calendar.Moment.moment(std.sat_add(m.seconds, n), m.nanosecond, m.offset)
 }
 
 // The same moment told elsewhere.
@@ -128,9 +192,10 @@ fn calendar.compare(a: calendar.Moment, b: calendar.Moment) -> i64 {
 
 // What the calendar and the clock show at its offset.
 fn calendar.shown(m: calendar.Moment) -> time.Civil {
-  let seconds = m.seconds + m.offset * 60;
+  let seconds = calendar.scaled(m.offset, 60, m.seconds);
   let day = time.floor_div(seconds, 86400);
-  let rest = seconds - day * 86400;
+  let rest = i64.rem(seconds, 86400);
+  let rest = if rest < 0 { rest + 86400 } else { rest };
   let d = calendar.date_of(day);
   let hour = i64.div(rest, 3600);
   let minute = i64.div(rest - hour * 3600, 60);
@@ -145,7 +210,7 @@ fn calendar.shown(m: calendar.Moment) -> time.Civil {
 // `2026-01-31`; a year below 0 or above 9999 has a sign or more digits, which RFC 3339 does not know.
 fn calendar.push_date(out: Str, d: calendar.Date) -> Str {
   let out = if d.year < 0 {
-    time.push_padded(Str.push(out, '-'), -d.year, 4)
+    time.push_padded(Str.push(out, '-'), std.sat_sub(0, d.year), 4)
   } else {
     time.push_padded(out, d.year, 4)
   };
@@ -179,7 +244,7 @@ fn calendar.push(out: Str, m: calendar.Moment) -> Str {
   if m.offset == 0 {
     Str.push(out, 'Z')
   } else {
-    let away = if m.offset < 0 { -m.offset } else { m.offset };
+    let away = if m.offset < 0 { std.sat_sub(0, m.offset) } else { m.offset };
     let out = time.push_padded(
       Str.push(out, if m.offset < 0 { '-' } else { '+' }), i64.div(away, 60), 2
     );
@@ -349,7 +414,8 @@ fn calendar.http_parts(good: Bool, year: i64, month: i64, day: i64, clock: i64) 
 ) {
   let d = calendar.Date.date(year, month + 1, day);
   if good && 0 <= year && calendar.is_date(d) && 0 <= clock {
-    option.Option.some(calendar.Moment.moment(calendar.day(d) * 86400 + clock, 0, 0))
+    let seconds = calendar.scaled(calendar.day(d), 86400, clock);
+    option.Option.some(calendar.Moment.moment(seconds, 0, 0))
   } else {
     option.Option.none()
   }
@@ -357,9 +423,11 @@ fn calendar.http_parts(good: Bool, year: i64, month: i64, day: i64, clock: i64) 
 
 // A year of two digits as the one that is nearest to `year`.
 fn calendar.whole_year(two: i64, year: i64) -> i64 {
-  let y = year - 100 * time.floor_div(year, 100);
-  let near = year - y + two;
-  if year + 50 < near { near - 100 } else { if near < year - 49 { near + 100 } else { near } }
+  let y = i64.rem(year, 100);
+  let ahead = two - (if y < 0 { y + 100 } else { y });
+  std.sat_add(
+    year, if 50 < ahead { ahead - 100 } else { if ahead < -49 { ahead + 100 } else { ahead } }
+  )
 }
 
 // The moment in a date of HTTP, in any of the three forms that a server has to know:

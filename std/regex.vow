@@ -5838,8 +5838,12 @@ fn regex.find_all(ref r: regex.Regex, ref s: Str) -> vec.Vec(regex.Span) {
   }
 }
 
+// `from` within the text: before it is its beginning, and behind it no match starts.
+fn regex.within(ref s: Str, from: i64) -> i64 { std.max(0, std.min(from, Str.len(s) + 1)) }
+
 // The first match that starts at byte `from` or later.
 fn regex.find_after(ref r: regex.Regex, ref s: Str, from: i64) -> regex.Found(Str.len(s)) {
+  let from = regex.within(s, from);
   let m = vec.len(r.code);
   if m <= 100000 {
     let next(q, caps, found) = regex.next(
@@ -5952,6 +5956,7 @@ fn regex.put_all(c: i64, ref a: Array(i64, c), i: i64, v: vec.Vec(i64)) -> vec.V
 
 // The groups of the first match that starts at byte `from` or later; an empty vector if there is none.
 fn regex.captures(ref r: regex.Regex, ref s: Str, from: i64) -> vec.Vec(i64) {
+  let from = regex.within(s, from);
   let m = vec.len(r.code);
   let c = 2 * r.groups;
   if m <= 100000 && 0 <= c {
@@ -5972,7 +5977,11 @@ fn regex.captures(ref r: regex.Regex, ref s: Str, from: i64) -> vec.Vec(i64) {
 
 // The part of `s` that group `k` of `groups` has; an empty text if it has none.
 fn regex.group(ref s: Str, ref groups: vec.Vec(i64), k: i64) -> Str {
-  text.slice(s, regex.number_at(groups, 2 * k, 0), regex.number_at(groups, 2 * k + 1, 0))
+  if 0 <= k && k < vec.len(groups) {
+    text.slice(s, regex.number_at(groups, 2 * k, 0), regex.number_at(groups, 2 * k + 1, 0))
+  } else {
+    ""
+  }
 }
 
 // The number of the group `(?<name>..)`; -1 if there is none.
@@ -6027,7 +6036,7 @@ fn regex.each_from(
     },
     some(from, to) => {
       let on(acc, next) = f(acc, s, from, to);
-      if to <= next && 0 < left {
+      if to <= next && next <= Str.len(s) && 0 < left {
         regex.each_from(r, s, q, next, if next == to { to } else { -1 }, caps, acc, f, left - 1)
       } else {
         let _ = regex.free_finder(q);
@@ -6053,7 +6062,7 @@ fn regex.each_quick(
     let on(acc, next) = f(acc, s, from, to);
     let last = if next == to { to } else { -1 };
     let m = vec.len(r.code);
-    if next < to || left <= 0 || 100000 < m {
+    if next < to || Str.len(s) < next || left <= 0 || 100000 < m {
       acc
     } else if idle <= Str.len(s) + 4096 {
       regex.each_quick(r, s, next, last, word, finds, skips, idle, acc, f, left - 1)
@@ -6092,9 +6101,10 @@ fn regex.each_after(
   ghost A: Own, ref r: regex.Regex, ref s: Str, from: i64, start: A,
   f: (acc: A, ref s: Str, from: i64, to: i64) -> regex.On(A)
 ) -> A {
+  let from = regex.within(s, from);
   let m = vec.len(r.code);
   if regex.is_quick_with(r, 0) {
-    if 0 <= from && 2 < r.ahead.last && 0 < vec.len(r.words) {
+    if 2 < r.ahead.last && 0 < vec.len(r.words) {
       match r.words[0] {
         words(x, _, _, _) => match x {
           one(w, fold, p) => regex.each_word(s, w, fold, p, from, start, f),
@@ -6140,7 +6150,7 @@ fn regex.each_groups_from(
     some(_, to) => {
       let groups = regex.put_all(caps, 0, vec.truncate(groups, 0, fn(x) => Unit.unit));
       let on(acc, next) = f(acc, s, groups);
-      if to <= next && 0 < left {
+      if to <= next && next <= Str.len(s) && 0 < left {
         regex.each_groups_from(
           r, s, q, next, if next == to { to } else { -1 }, caps, groups, acc, f, left - 1
         )
@@ -6176,7 +6186,7 @@ fn regex.groups_quick(
       let groups = regex.put_all(caps, 0, vec.truncate(groups, 0, fn(x) => Unit.unit));
       let on(acc, next) = f(acc, s, groups);
       let last = if next == to { to } else { -1 };
-      if next < to || left <= 0 {
+      if next < to || Str.len(s) < next || left <= 0 {
         let _ = Array.drop(caps);
         let _ = vec.drop(groups);
         acc
@@ -6197,6 +6207,7 @@ fn regex.each_groups(
   ghost A: Own, ref r: regex.Regex, ref s: Str, from: i64, start: A,
   f: (acc: A, ref s: Str, ref groups: vec.Vec(i64)) -> regex.On(A)
 ) -> A {
+  let from = regex.within(s, from);
   let m = vec.len(r.code);
   let c = 2 * r.groups;
   if regex.is_quick_with(r, c) && 0 < c {

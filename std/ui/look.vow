@@ -300,12 +300,16 @@ fn look.pad_xy(l: look.Look, x: i64, y: i64) -> look.Look { look.pad_each(l, y, 
 // A length: 4 bits for the unit and 28 for the number. 0 nothing said; pixels; hundredths of a percent of the parent;
 // the same of the window; as large as its content; hundredths of the width of a digit.
 fn look.px(n: i64) -> i64 { i64.or(268435456, look.within(n, 0, 268435455)) }
-fn look.share(percent: i64) -> i64 { i64.or(536870912, look.within(percent * 100, 0, 268435455)) }
+fn look.share(percent: i64) -> i64 {
+  i64.or(536870912, look.within(std.sat_mul(percent, 100), 0, 268435455))
+}
 fn look.of_window(percent: i64) -> i64 {
-  i64.or(805306368, look.within(percent * 100, 0, 268435455))
+  i64.or(805306368, look.within(std.sat_mul(percent, 100), 0, 268435455))
 }
 fn look.content() -> i64 { 1073741824 }
-fn look.digits_wide(n: i64) -> i64 { i64.or(1342177280, look.within(n * 100, 0, 268435455)) }
+fn look.digits_wide(n: i64) -> i64 {
+  i64.or(1342177280, look.within(std.sat_mul(n, 100), 0, 268435455))
+}
 
 // Width and height, given as lengths.
 fn look.wide(l: look.Look, length: i64) -> look.Look {

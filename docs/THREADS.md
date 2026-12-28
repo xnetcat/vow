@@ -191,7 +191,7 @@ thread that was spawned to reach the rest of the program; the cells of section 4
 | Name | |
 |---|---|
 | `chan.Sender(T)`, `chan.Receiver(T)` | the two kinds of ends, both linear, for any `T: Own` |
-| `chan.new(T, room, some) -> chan.Ends(T)` | a channel that holds up to `room` values; `some` proves `0 < room` |
+| `chan.new(T, room, some) -> chan.Ends(T)` | a channel that holds up to `room` values, with the memory for all of them taken at once (below); `some` proves `0 < room` |
 | `chan.send(T, ref s, value) -> chan.Sent(T)` | waits while the channel is full; `sent`, or `refused(value)` when every receiver is gone |
 | `chan.recv(T, ref r) -> chan.Got(T)` | waits while it is empty; `got(value)`, or `closed` when every sender is gone and nothing is left |
 | `chan.clone_sender(T, ref s)`, `chan.clone_receiver(T, ref r)` | one more end of the same channel |
@@ -199,6 +199,10 @@ thread that was spawned to reach the rest of the program; the cells of section 4
 | `chan.stop(T, r) -> chan.Stopped(T)` | gives a receiver back: `stopped`, or `left(value, r)`, a value nobody received and the receiver, to be stopped again |
 | `chan.finish(T, r, free)` | stops a receiver, with `free` for each value that is left |
 | `chan.put(T, ref s, value) -> Bool`, `chan.drop(T, r)` | the same as `chan.send` and `chan.finish` for values that may be dropped |
+
+`chan.new` takes the memory for all `room` places when it is called, as Go and Rust do, and so do `order.open`,
+`order.open_requests` and `order.sides`. A huge `room` is no way to say "no limit": the program stops with `out of memory`.
+When senders should seldom wait, give a number that is meant, such as 1024.
 
 ```vow
 import "std/chan.vow";
@@ -722,8 +726,9 @@ several channels at once. Raw channels, cells and tokens have no level: `vow che
 
 ### Servers: `http.serve`
 
-`http.serve(l, threads, limits, answer)` takes connections from the listener `l` on `threads` threads and answers the
-requests of each with `answer`, which returns `http.Step.go(c)` or, to end the server, `http.Step.stop(c)`.
+`http.serve(l, threads, limits, answer)` takes connections from the listener `l` on `threads` threads, at least one and at
+most 4096, and answers the requests of each with `answer`, which returns `http.Step.go(c)` or, to end the server,
+`http.Step.stop(c)`.
 `http.serve_with` gives each thread something of its own as well:
 
 ```vow

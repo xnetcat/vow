@@ -187,3 +187,62 @@ proc test.exponents() -> Bool {
     && with_exponent("7e+0000000000", "7", "7e+0") && no_exponent("1e") && no_exponent("e1")
     && no_exponent("1e1000000000") && no_exponent("1e-1000000000")
 }
+
+fn compares(a: decimal.Dec, b: decimal.Dec, want: i64) -> Bool {
+  let good = decimal.compare(a, b) == want && decimal.compare(b, a) == 0 - want
+    && decimal.eq(a, b) == (want == 0);
+  decimal.free(a);
+  decimal.free(b);
+  good
+}
+
+// Scales that are a billion apart are decided by the size of the numbers: the power of ten is not calculated.
+proc test.scales_far_apart() -> Bool {
+  compares(decimal.of(1, 0), decimal.of(1, 1000000000), 1)
+    && compares(decimal.of(-1, 0), decimal.of(-1, 1000000000), -1)
+    && compares(decimal.of(9223372036854775807, 1000000000), decimal.of(1, 0), -1)
+    && compares(decimal.of(1, 1000000000), decimal.of(1, 999999999), -1)
+    && compares(decimal.of(0, 0), decimal.of(0, 1000000000), 0)
+    && compares(decimal.of(0, 0), decimal.of(1, 1000000000), -1)
+}
+
+// Around every power of ten, where the sizes are close and are brought to one scale.
+proc test.compares_near_powers_of_ten() -> Bool {
+  loop (k: i64 = 1, ten: i64 = 10, good: Bool = true) -> Bool where 0 <= k, k <= 17 {
+    let good = good && compares(decimal.of(ten, k), decimal.of(1, 0), 0)
+      && compares(decimal.of(ten - 1, k), decimal.of(1, 0), -1)
+      && compares(decimal.of(ten + 1, k), decimal.of(1, 0), 1)
+      && compares(decimal.of(ten - 1, 0), decimal.of(ten, 0), -1)
+      && compares(decimal.of(ten - 1, 3), decimal.of(ten, 4), 1);
+    if k < 17 { continue(k + 1, ten * 10, good) } else { break(good) }
+  }
+}
+
+proc divides(a: decimal.Dec, b: decimal.Dec, how: decimal.Rounding, ref want: Str) -> Bool {
+  let good = match decimal.div(a, b, 2, how) {
+    none => false,
+    some(q) => {
+      let s = decimal.text(q);
+      let good = Str.eq(s, want);
+      Str.drop(s);
+      decimal.free(q);
+      good
+    },
+  };
+  decimal.free(a);
+  decimal.free(b);
+  good
+}
+
+// A quotient that is far below the last digit is 0 or the next number, by the way of rounding.
+proc test.quotients_far_below() -> Bool {
+  divides(decimal.of(1, 1000000000), decimal.of(3, 0), decimal.Rounding.half_even, "0.00")
+    && divides(decimal.of(1, 1000000000), decimal.of(3, 0), decimal.Rounding.up, "0.01")
+    && divides(decimal.of(-1, 1000000000), decimal.of(3, 0), decimal.Rounding.floor, "-0.01")
+    && divides(decimal.of(-1, 1000000000), decimal.of(3, 0), decimal.Rounding.ceiling, "0.00")
+    && divides(decimal.of(1, 1000000000), decimal.of(-3, 0), decimal.Rounding.down, "0.00")
+    && divides(decimal.of(0, 1000000000), decimal.of(3, 0), decimal.Rounding.up, "0.00")
+    && divides(decimal.of(0, 0), decimal.of(3, 1000000000), decimal.Rounding.up, "0.00")
+    && divides(decimal.of(1, 0), decimal.of(800, 1), decimal.Rounding.half_even, "0.01")
+    && divides(decimal.of(1, 0), decimal.of(200, 0), decimal.Rounding.half_even, "0.00")
+}

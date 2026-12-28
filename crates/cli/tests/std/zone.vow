@@ -67,8 +67,8 @@ proc since_is_right(ref name: Str) -> Bool {
 }
 
 proc test.when_a_rule_begins() -> Bool {
-  since_is_right("Europe/Berlin") && since_is_right("America/New_York") && since_is_right("Asia/Tokyo")
-    && since_is_right("Africa/Casablanca")
+  since_is_right("Europe/Berlin") && since_is_right("America/New_York")
+    && since_is_right("Asia/Tokyo") && since_is_right("Africa/Casablanca")
 }
 
 proc test.old_names() -> Bool {
@@ -219,4 +219,32 @@ proc test.this_machine_has_one() -> Bool {
   let m = zone.moment(z, 0, 0);
   zone.free(z);
   -1440 < m.offset && m.offset < 1440
+}
+
+// The first and the last second there is: the rule of Berlin repeats every 400 years, and Python says what holds there.
+proc test.the_ends_of_time() -> Bool {
+  let max = 9223372036854775807;
+  let min = -9223372036854775808;
+  let rule = "CET-1CEST,M3.5.0,M10.5.0/3";
+  let good = match zone.posix(rule) {
+    ok(z) => {
+      let good = zone.kind_at(z, max).offset == 3600
+        && zone.kind_at(z, 9223372036837495807).offset == 7200
+        && zone.kind_at(z, min).offset == 3600
+        && option.or(zone.next_change(z, min), 0) == -9223372036849359600
+        && option.or(zone.next_change(z, max - 1), 0) == max
+        && !option.is_some(zone.next_change(z, max)) && zone.moment(z, max, 0).offset == 60
+        && zone.of_ns(z, max).offset != 0
+        && zone.told(z, calendar.Moment.moment(min, 0, 0)).offset == 60
+        && zone.pick(zone.at(z, calendar.Date.date(max, 3, 15), 1, 0, 0)).seconds == max
+        && zone.pick(zone.at(z, calendar.Date.date(min, 3, 15), 1, 0, 0)).seconds == min
+        && zone.pick(zone.at(z, calendar.Date.date(2026, 3, 15), min, 0, 0)).seconds == min;
+      zone.free(z);
+      good
+    },
+    missing => false,
+    broken => false,
+  };
+  let _ = Str.drop(rule);
+  good
 }
