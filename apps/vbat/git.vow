@@ -11,9 +11,9 @@ import "std/vec.vow";
 // No object is unpacked that is larger.
 fn vbat.most() -> i64 { 67108864 }
 
-// The number in `n` bytes from `i` on, the highest first.
+// The number in `n` bytes from `i` on, the highest first. One of eight bytes that is too large for an `i64` is below 0.
 fn vbat.be(ref s: Str, i: i64, n: i64) -> i64 decreases n {
-  if 0 < n { vbat.be(s, i, n - 1) * 256 + text.byte_at(s, i + n - 1) } else { 0 }
+  if 0 < n { vbat.be(s, i, n - 1) *% 256 +% text.byte_at(s, i + n - 1) } else { 0 }
 }
 
 // `size` bytes from `from` on, or fewer if the file ends before.
@@ -125,11 +125,12 @@ proc vbat.repository(ref path: Str) -> option.Owned(vbat.Repository) {
 }
 
 // The number with which an object in a pack says how far before it another one begins, seven bits in a byte; also in an index of version 4.
+// After seven bytes it is larger than any file, and what follows does not count.
 proc vbat.offset(ref s: Str, i: i64) -> i64 {
   loop (
     i: i64 = i + 1, n: i64 = i64.and(text.byte_at(s, i), 127), more: Bool = 127 < text.byte_at(s, i)
   ) -> i64 {
-    if more && n < 72057594037927936 {
+    if more && n < 562949953421312 {
       let b = text.byte_at(s, i);
       continue(i + 1, (n + 1) * 128 + i64.and(b, 127), 127 < b)
     } else {
@@ -310,7 +311,7 @@ proc vbat.patched(ref base: Str, ref d: Str) -> Str {
   }
 }
 
-// Where the object `id` begins in the pack of an `.idx` file of version 2, or -1.
+// Where the object `id` begins in the pack of an `.idx` file of version 2, or -1, also if no file is as long as that.
 proc vbat.place(ref h: io.Handle, ref id: Str) -> i64 {
   let head = vbat.read_at(h, 0, 1032);
   let first = text.byte_at(id, 0);
@@ -346,16 +347,89 @@ proc vbat.place(ref h: io.Handle, ref id: Str) -> i64 {
         let s = vbat.read_at(h, 1032 + 28 * count + 8 * (n - 2147483648), 8);
         let n = vbat.be(s, 0, 8);
         Str.drop(s);
-        n
+        if n in 0..1152921504606846976 { n } else { -1 }
       }
     }
   }
 }
 
+// The directory with the objects, and the names of the files in its `pack`.
+type vbat.Store : Own { store(objects: Str, packs: vec.Vec(Str)) }
+
+proc vbat.store(objects: Str) -> vbat.Store {
+  let place = Str.concat(Str.clone(objects), "/pack");
+  let packs = match fs.list(place) {
+    ok(names) => text.to_vec(names),
+    error(_) => vec.new(),
+  };
+  Str.drop(place);
+  vbat.Store.store(objects, packs)
+}
+
+fn vbat.free_store(x: vbat.Store) -> Unit {
+  let store(objects, packs) = x;
+  vec.free_all(packs, Str.drop);
+  Str.drop(objects)
+}
+
+// An open pack and its index.
+type vbat.Pack : Own { pack(index: io.Handle, h: io.Handle) }
+
+type vbat.Found : Own { at(p: vbat.Pack, from: i64), none }
+
+proc vbat.close(p: vbat.Pack) {
+  let pack(index, h) = p;
+  io.close(index);
+  io.close(h);
+}
+
+// The first pack that has the object `id`.
+proc vbat.find(ref x: vbat.Store, ref id: Str) -> vbat.Found {
+  loop (i: i64 = 0) -> vbat.Found {
+    if i in 0..vec.len(x.packs) {
+      if !text.ends_with(x.packs[i], ".idx") {
+        continue(i + 1)
+      } else {
+        let path = Str.concat(Str.concat(Str.clone(x.objects), "/pack/"), x.packs[i]);
+        match vbat.open(path) {
+          error(_) => {
+            Str.drop(path);
+            continue(i + 1)
+          },
+          ok(index) => {
+            let from = vbat.place(index, id);
+            let path = Str.concat(text.truncate(path, Str.len(path) - 4), ".pack");
+            if from < 0 {
+              io.close(index);
+              Str.drop(path);
+              continue(i + 1)
+            } else {
+              let r = match vbat.open(path) {
+                error(_) => {
+                  io.close(index);
+                  vbat.Found.none
+                },
+                ok(h) => vbat.Found.at(vbat.Pack.pack(index, h), from),
+              };
+              Str.drop(path);
+              break(r)
+            }
+          },
+        }
+      }
+    } else {
+      break(vbat.Found.none)
+    }
+  }
+}
+
 rec {
-  // The object that begins at `from` in a pack. `left`: how many others it can be made from.
-  proc vbat.in_pack(ref objects: Str, ref h: io.Handle, from: i64, left: i64) -> vbat.Object {
-    let head = vbat.read_at(h, from, 64);
+  // The object that begins at `from` in a pack. `left`: how many others it can be made from, and `packs`: how many of these can be in another pack, which is
+  // open meanwhile. Git makes no longer chains than 4095, and none that leads to another pack.
+  proc vbat.in_pack(
+    ref x: vbat.Store, ref p: vbat.Pack, from: i64, left: i64, packs: i64
+  ) -> vbat.Object {
+    let head = vbat.read_at(p.h, from, 64);
     let b = text.byte_at(head, 0);
     let kind = i64.and(i64.shr_u(b, 4), 7);
     let after = vbat.after_offset(head, 0);
@@ -380,10 +454,15 @@ rec {
         vbat.Object.object(3, "")
       } else if kind == 6 {
         let back = vbat.offset(head, after);
-        if 0 < back { vbat.in_pack(objects, h, from - back, left - 1) } else { vbat.no_object() }
+        if 0 < back { vbat.in_pack(x, p, from - back, left - 1, packs) } else { vbat.no_object() }
       } else {
         let id = text.slice(head, after, after + 20);
-        let r = vbat.object(objects, id, left - 1);
+        let here = vbat.place(p.index, id);
+        let r = if 0 <= here {
+          vbat.in_pack(x, p, here, left - 1, packs)
+        } else {
+          vbat.object(x, id, left - 1, packs - 1)
+        };
         Str.drop(id);
         r
       };
@@ -392,7 +471,7 @@ rec {
         vbat.no_object()
       } else {
         // Deflate makes nothing much longer than it is.
-        let packed = vbat.read_at(h, from + start, size + i64.div(size, 1000) + 128);
+        let packed = vbat.read_at(p.h, from + start, size + i64.div(size, 1000) + 128);
         let s = vbat.inflated(packed, 0, size);
         Str.drop(packed);
         if Str.len(s) != size {
@@ -415,61 +494,31 @@ rec {
     r
   }
 
-  // The object `id` in the directory `objects`.
-  proc vbat.object(ref objects: Str, ref id: Str, left: i64) -> vbat.Object {
-    let object(kind, s) = vbat.loose(objects, id);
-    if kind != 0 {
+  // The object `id`.
+  proc vbat.object(ref x: vbat.Store, ref id: Str, left: i64, packs: i64) -> vbat.Object {
+    let object(kind, s) = vbat.loose(x.objects, id);
+    if kind != 0 || packs <= 0 {
       vbat.Object.object(kind, s)
     } else {
       Str.drop(s);
-      let packs = Str.concat(Str.clone(objects), "/pack");
-      let r = match fs.list(packs) {
-        error(_) => vbat.no_object(),
-        ok(names) => {
-          let names = text.to_vec(names);
-          let r = loop (i: i64 = 0) -> vbat.Object {
-            if i in 0..vec.len(names) {
-              if text.ends_with(names[i], ".idx") {
-                let path = Str.concat(Str.push(Str.clone(packs), '/'), names[i]);
-                let at = match vbat.open(path) {
-                  error(_) => -1,
-                  ok(h) => {
-                    let at = vbat.place(h, id);
-                    io.close(h);
-                    at
-                  },
-                };
-                let path = Str.concat(text.truncate(path, Str.len(path) - 4), ".pack");
-                if at < 0 {
-                  Str.drop(path);
-                  continue(i + 1)
-                } else {
-                  let r = match vbat.open(path) {
-                    error(_) => vbat.no_object(),
-                    ok(h) => {
-                      let r = vbat.in_pack(objects, h, at, left);
-                      io.close(h);
-                      r
-                    },
-                  };
-                  Str.drop(path);
-                  break(r)
-                }
-              } else {
-                continue(i + 1)
-              }
-            } else {
-              break(vbat.no_object())
-            }
-          };
-          vec.free_all(names, Str.drop);
+      match vbat.find(x, id) {
+        none => vbat.no_object(),
+        at(p, from) => {
+          let r = vbat.in_pack(x, p, from, left, packs);
+          vbat.close(p);
           r
         },
-      };
-      Str.drop(packs);
-      r
+      }
     }
   }
+}
+
+// The object `id` in the directory `objects`.
+proc vbat.object_in(objects: Str, ref id: Str) -> vbat.Object {
+  let x = vbat.store(objects);
+  let r = vbat.object(x, id, 4095, 8);
+  vbat.free_store(x);
+  r
 }
 
 // The text of the file `path`, which begins at the root, in the index of its repository.
@@ -493,7 +542,7 @@ proc vbat.indexed(ref path: Str) -> option.Owned(Str) {
   let found = if id == "" {
     vbat.no_object()
   } else {
-    let object(kind, s) = vbat.object(objects, id, 4000);
+    let object(kind, s) = vbat.object_in(Str.clone(objects), id);
     if kind != 0 {
       vbat.Object.object(kind, s)
     } else {
@@ -506,9 +555,7 @@ proc vbat.indexed(ref path: Str) -> option.Owned(Str) {
         vbat.no_object()
       } else {
         let other = vbat.from(objects, line);
-        let r = vbat.object(other, id, 4000);
-        Str.drop(other);
-        r
+        vbat.object_in(other, id)
       };
       Str.drop(line);
       r

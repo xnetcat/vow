@@ -146,9 +146,10 @@ fn a_write_that_fails_leaves_the_old_file() {
     symlink("f", p.files.join("l")).expect("a link");
     p.write("p", patch(30_000), 0o644);
     for (tool, args, _) in changes() {
-        for mode in [0o644, 0o664] {
+        // Also where the signal for that would end the tool.
+        for (mode, trap) in [(0o644, "trap '' XFSZ"), (0o664, "trap '' XFSZ"), (0o644, ":")] {
             p.write("f", &old, mode);
-            let (_, err, status) = p.shell("umask 022; trap '' XFSZ; ulimit -f 200; exec \"$0\" \"$@\"", tool, &args, b"");
+            let (_, err, status) = p.shell(&format!("umask 022; {trap}; ulimit -f 200; exec \"$0\" \"$@\""), tool, &args, b"");
             assert!(err.contains("File too large"), "{tool} {args:?}: {err}");
             assert_ne!(status, Some(0), "{tool} {args:?}");
             assert!(p.read("f") == old, "{tool} {args:?}: {} of {} bytes", p.read("f").len(), old.len());
@@ -264,13 +265,11 @@ fn vdiff_makes_no_new_file_over_another_one() {
     let one = p.files.join("probe").exists();
     let patch = "--- /dev/null\n+++ A.txt\n@@ -0,0 +1 @@\n+first\n--- /dev/null\n+++ a.txt\n@@ -0,0 +1 @@\n+second\n";
     let (_, err, status) = say(Command::new(p.top.path("vdiff")).arg("--apply"), &[], patch.as_bytes(), &p.files);
-    assert_eq!(p.read("A.txt"), "first\n");
     if one {
-        assert!(err.starts_with("vdiff: a.txt: File exists\nvdiff: a.txt stays as it is; its new content is in .vdiff"), "{err}");
-        let left = err.trim_end().rsplit(' ').next().expect("a name");
-        assert_eq!((p.read(left).as_str(), status), ("second\n", Some(2)));
+        assert_eq!((err.as_str(), status), ("vdiff: a.txt: File exists\nvdiff: no file was changed\n", Some(2)));
+        assert_eq!(p.names(), ["Probe"]);
     } else {
-        assert_eq!((p.read("a.txt").as_str(), err.as_str(), status), ("second\n", "", Some(0)));
+        assert_eq!((p.read("A.txt").as_str(), p.read("a.txt").as_str(), err.as_str(), status), ("first\n", "second\n", "", Some(0)));
     }
 }
 
@@ -466,6 +465,82 @@ fn vdiff_replaces_no_file_that_comes_into_being() {
         }
     }
     assert!(0 < seen[0] && 10 < seen[1], "{seen:?}");
+}
+
+/// Another program changes one of the files of a patch before or after any system call: either all files are what the patch makes of them, or all
+/// others are what they were, and nothing else is left. `other`: the first file belongs to root and is written over in its place.
+#[cfg(target_os = "linux")]
+fn all_or_none(p: &Place, other: bool, theirs_at: &str) {
+    let patch = "--- first\n+++ first\n@@ -1 +1 @@\n-1\n+one\n\
+                 --- gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-2\n\
+                 --- /dev/null\n+++ dir/in/new\n@@ -0,0 +1 @@\n+three\n\
+                 --- second\n+++ second\n@@ -1 +1 @@\n-4\n+four\n\
+                 --- /dev/null\n+++ new\n@@ -0,0 +1 @@\n+five\n";
+    let before = [("first", "1\n"), ("gone", "2\n"), ("second", "4\n")];
+    let after = [("first", "one\n"), ("dir/in/new", "three\n"), ("second", "four\n"), ("new", "five\n")];
+    let mut seen = [0, 0];
+    for n in 0.. {
+        assert!(n < 3000, "it does not end");
+        for name in p.names() {
+            let path = p.files.join(name);
+            let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        }
+        p.write("p", patch, 0o644);
+        for (name, text) in before {
+            p.write(name, text, 0o666);
+        }
+        if other {
+            let status = Command::new("sudo").args(["-n", "chown", "0:0"]).arg(p.files.join("first")).status();
+            assert!(status.expect("sudo").success());
+        }
+        let said = p.top.path("said");
+        let mut command = Command::new(p.top.path("vdiff"));
+        command.args(["--apply", "p"]).current_dir(&p.files).stderr(std::fs::File::create(&said).expect("a file"));
+        command.stdout(Stdio::null());
+        let mut far = false;
+        let status = traced(&mut command, |stop, _| {
+            if stop == n {
+                far = true;
+                std::fs::write(p.files.join(theirs_at), "theirs\n").expect("a file");
+            }
+            true
+        });
+        let err = std::fs::read_to_string(&said).expect("what it said");
+        let done = status == Some(0);
+        let want: Vec<(&str, &str)> = if done { after.to_vec() } else { before.to_vec() };
+        for (name, text) in want {
+            let now = p.read(name);
+            assert!(now == text || name == theirs_at && now == "theirs\n", "stop {n}, {status:?}, {name}: {now}{err}");
+        }
+        let mut names = if done { vec!["dir", "first", "new", "p", "second"] } else { vec!["first", "gone", "p", "second"] };
+        if !names.contains(&theirs_at) && far {
+            names.push(theirs_at);
+            names.sort();
+        }
+        assert_eq!(p.names(), names, "stop {n}, {status:?}: {err}");
+        seen[done as usize] += 1;
+        if !far {
+            break;
+        }
+    }
+    assert!(10 < seen[0] && 0 < seen[1], "{seen:?}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn vdiff_changes_all_files_or_none() {
+    let places = ["second", "new"].map(|theirs_at| (Place::new(&format!("all_{theirs_at}"), &["vdiff"]), theirs_at));
+    let sudo = Command::new("sudo").args(["-n", "true"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let root = std::os::unix::fs::MetadataExt::uid(&places[0].0.files.metadata().expect("metadata")) == 0;
+    let over = (sudo && !root).then(|| Place::new("all_over", &["vdiff"]));
+    std::thread::scope(|scope| {
+        for (p, theirs_at) in &places {
+            scope.spawn(move || all_or_none(p, false, theirs_at));
+        }
+        if let Some(p) = &over {
+            scope.spawn(move || all_or_none(p, true, "second"));
+        }
+    });
 }
 
 #[test]

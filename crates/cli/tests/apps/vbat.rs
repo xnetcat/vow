@@ -71,6 +71,8 @@ fn vbat_marks_what_git_has_not() {
     check(&repo, "index of version 4");
     git(&repo, &["gc", "-q", "--aggressive", "--prune=now"]);
     check(&repo, "a pack");
+    git(&repo, &["-c", "repack.useDeltaBaseOffset=false", "repack", "-qadf"]);
+    check(&repo, "a pack whose changes name what they change");
     let tree = files.join("tree");
     git(&repo, &["worktree", "add", "-q", tree.to_str().expect("a path")]);
     check(&tree, "a second worktree");
@@ -127,6 +129,10 @@ fn vbat_marks_what_git_has_not() {
         deflated.extend([u8::from(block == 63), 0xff, 0xff, 0, 0]);
         deflated.resize(deflated.len() + 65535, 0);
     }
+    // The directory is read once, and not at every step.
+    for i in 0..2000 {
+        std::fs::write(objects.join(format!("pack/another-file-with-a-long-name-{i}")), "").expect("a file");
+    }
     for (kind, base) in [(7, &id[..]), (6, &[0][..])] {
         let mut object = vec![0x80 | (kind << 4) | (SIZE & 15) as u8];
         let mut rest = SIZE >> 4;
@@ -141,8 +147,52 @@ fn vbat_marks_what_git_has_not() {
         std::fs::write(objects.join("pack/pack-1.pack"), pack).expect("a pack");
         std::fs::write(objects.join("pack/pack-1.idx"), index).expect("an index");
         let mut capped = Command::new("sh");
-        capped.args(["-c", "ulimit -v 2000000 2>/dev/null; exec \"$0\" --decorations=always --color=never --style=changes f"]).arg(&exe);
+        capped.args(["-c", "ulimit -v 200000 2>/dev/null; exec \"$0\" --decorations=always --color=never --style=changes f"]).arg(&exe);
         assert_eq!(say(&mut capped, &[], b"", &circle), ("  a\n".into(), String::new(), Some(0)));
+    }
+}
+
+/// Numbers in a damaged repository that are larger than any file, or than any number: no marks, and the file is shown.
+#[test]
+#[cfg(unix)]
+fn vbat_reads_numbers_that_are_too_large() {
+    let (top, files) = place("vbat_numbers");
+    let exe = top.path("vbat");
+    build("vbat", &exe, &[]);
+    std::fs::write(files.join("f"), "a\n").expect("a file");
+    std::fs::create_dir_all(files.join(".git/objects/pack")).expect("a directory");
+    let id = [7u8; 20];
+    // An index with one file: 60 bytes about it, its flags and its name.
+    let entry = |version: u8, name: &[u8]| [&b"DIRC\0\0\0"[..], &[version, 0, 0, 0, 1], &[0; 40], &id, &[0, 1], name, &[0; 40]].concat();
+    let marks = |what: &str| {
+        let (out, err, status) =
+            say(&mut Command::new(&exe), &["--decorations=always", "--color=never", "--style=changes", "f"], b"", &files);
+        assert_eq!((out.as_str(), err.as_str(), status), ("  a\n", "", Some(0)), "{what}");
+    };
+    // A pack with one object, which begins with these bytes, and where the index says that it is.
+    let with_pack = |object: &[u8], at: [u8; 8]| {
+        let mut index = b"\xfftOc\0\0\0\x02".to_vec();
+        index.extend((0..=255u8).flat_map(|b| [0, 0, 0, u8::from(id[0] <= b)]));
+        index.extend([&id[..], &[0; 4], &[0x80, 0, 0, 0], &at, &[0; 40]].concat());
+        std::fs::write(files.join(".git/objects/pack/p.idx"), index).expect("an index");
+        std::fs::write(files.join(".git/objects/pack/p.pack"), [b"PACK\0\0\0\x02\0\0\0\x01", object, &[0; 40]].concat()).expect("a pack");
+    };
+    std::fs::write(files.join(".git/index"), entry(2, b"f\0")).expect("an index");
+    let text = b"\x32\x78\x01\x01\x02\x00\xfd\xffa\n\x01\x2d\0\x6c";
+    for at in [[0xff; 8], [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], [0x80, 0, 0, 0, 0, 0, 0, 0], [0x10, 0, 0, 0, 0, 0, 0, 0]] {
+        with_pack(text, at);
+        marks(&format!("an object at {at:x?}"));
+    }
+    // The last is the number 2^56 - 1 after eight bytes, and goes on.
+    let edge: [u8; 24] = std::array::from_fn(|i| if i < 7 { 0xfe } else { 0xff });
+    for long in [[0xff; 24], [0x80; 24], edge] {
+        with_pack(&[&[0x62][..], &long].concat(), 12u64.to_be_bytes());
+        marks("a change of what is too far away");
+        with_pack(&[&[0xe2][..], &long].concat(), 12u64.to_be_bytes());
+        marks("a size without an end");
+        std::fs::write(files.join(".git/index"), entry(4, &[&long[..], b"\x7ff\0"].concat())).expect("an index");
+        marks("an index of version 4");
+        std::fs::write(files.join(".git/index"), entry(2, b"f\0")).expect("an index");
     }
 }
 

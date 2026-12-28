@@ -7,6 +7,7 @@ import "std/fs.vow";
 import "std/option.vow";
 import "std/path.vow";
 import "std/random.vow";
+import "std/task.vow";
 import "std/text.vow";
 import "std/vec.vow";
 
@@ -263,10 +264,19 @@ proc posix.any_number() -> i64 {
   }
 }
 
+// A file that gets larger than the user allows (`ulimit -f`) is an error of the write from now on, for this thread. The signal for that, SIGXFSZ (25), would end
+// the program, and the unfinished file would stay.
+proc posix.hold_size_signal() {
+  let set = Bytes.set(Bytes.new(8, 0), 3, 1);
+  let _ = task.mask_once(0, set);
+  Bytes.drop(set);
+}
+
 type posix.Beside : Own { ok(h: io.Handle, temp: Str), error(code: i64) }
 
 // A new file in the directory of `path`, whose name begins with `word`.
 proc posix.file_beside(ref path: Str, ref word: Str, mode: i64) -> posix.Beside {
+  posix.hold_size_signal();
   let base = Str.concat(text.slice(path, 0, posix.name_start(path)), word);
   let r = loop (left: i64 = 100) -> posix.Beside {
     let n = i64.and(posix.any_number(), 281474976710655);
