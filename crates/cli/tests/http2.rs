@@ -82,6 +82,12 @@ fn time_and_memory_of_bodies() {
     talk("limits");
 }
 
+/// Bodies that come while the server is busy with something else for longer than a message may take.
+#[test]
+fn bodies_behind_long_answers() {
+    talk("away");
+}
+
 #[test]
 fn noise() {
     talk("noise");

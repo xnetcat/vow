@@ -1,6 +1,6 @@
 // The other side for `talk.mjs`.
 // `serve PORT THREADS [CERT KEY]`: a server. Without a certificate it speaks HTTP/2 with whoever begins with that, but not with `OLD=1`.
-// `LOOP=1`: each thread has one connection and asks it with `http.next`; `LOOP=2`: the same with tokens.
+// `LOOP=1`: each thread has one connection and asks it with `http.next`; `LOOP=2`: the same with tokens. `LOOP=3`: `http.serve`.
 // `ask PORT [CA]`: a client with one connection. Each line from outside is a request, `METHOD TARGET BYTES`, and each line it prints the answer. With `+` before the
 // bytes the body goes out in pieces. `OLD=1`: with HTTP/1.1. WAIT and TOTAL: how many milliseconds nothing may come, and a message may take.
 // `blocks LIMIT`: reads blocks of fields, one in each line, in hexadecimal digits, and prints the fields.
@@ -260,7 +260,17 @@ proc serve(l: net.Listener, threads: i64, f: http.Front, wait: i64) -> io.Done {
     error(code) => limits,
   };
   let way = span("LOOP", 0);
-  if way != 0 {
+  if way == 3000000 {
+    http.serve_only(l, f, threads, limits, proc(w: http.Waiting, q: http.Request) => {
+      let turn = made(w, q);
+      http.drop_request(q);
+      match turn {
+        go(e, c) => http.Step.go(c),
+        stop(e, c) => http.Step.stop(c),
+        left(e) => http.Step.left,
+      }
+    })
+  } else if way != 0 {
     task.start(threads, proc(i: i64) => looped(l, f, limits, 1000000 < way));
     http.drop_front(f);
     net.close_listener(l);

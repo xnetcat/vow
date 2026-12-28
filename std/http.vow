@@ -1501,9 +1501,19 @@ fn http.never_over() -> i64 { 9223372036854775807 }
 proc http.wire_view(ref w: http.Wire) -> http2.View {
   match w {
     two(s, w) => http2.view(s),
-    plain => http2.View.view(0, 0, 0, 0, 0, http.never_over()),
-    secure(t) => http2.View.view(0, 0, 0, 0, 0, http.never_over()),
-    until(soft, hard, p, w) => http2.View.view(0, 0, 0, 0, 0, http.never_over()),
+    plain => http2.View.view(0, 0, 0),
+    secure(t) => http2.View.view(0, 0, 0),
+    until(soft, hard, p, w) => http2.View.view(0, 0, 0),
+  }
+}
+
+// The same of the bodies that are waited for.
+proc http.wire_due(ref w: http.Wire) -> http2.Due {
+  match w {
+    two(s, w) => http2.due(s),
+    plain => http2.nobody(),
+    secure(t) => http2.nobody(),
+    until(soft, hard, p, w) => http2.nobody(),
   }
 }
 
@@ -2972,6 +2982,16 @@ proc http.feed(i: http.In) -> http.Sent {
   http.pump(http.change(i, proc(s) => http2.feed(s, now)))
 }
 
+// See `http2.comes`.
+proc http.comes(ref i: http.In, id: i64) -> Bool {
+  match i.w {
+    two(s, w) => http2.comes(s, id),
+    plain => false,
+    secure(t) => false,
+    until(soft, hard, p, w) => false,
+  }
+}
+
 // Waits for a frame until `by`, and no longer than `l.wait`.
 proc http.listen_until(i: http.In, l: http.Limits, by: i64) -> http.More {
   let left = by - time.monotonic();
@@ -2996,9 +3016,15 @@ proc http.next_two(
   ) -> http.Tried {
     let quiet = http.is_quiet(i);
     let waits = http.queued(i);
-    let view(ready, new, awaited, long, next, by) = http.view(i);
-    // While there is something to look at, a request that is not complete may become so. And no other is answered while much waits for room.
-    let id = if closes || http.much() < waits {
+    let view(ready, new, awaited) = http.view(i);
+    let due(long, next, by, last) = if awaited == 0 || closes {
+      http2.nobody()
+    } else {
+      http.wire_due(i.w)
+    };
+    // While there is something to look at, a request that is not complete may become so. And no other is answered while much waits for room, or
+    // while a body has its last chance: a client could otherwise make the server late again and again.
+    let id = if closes || last || http.much() < waits {
       0
     } else if ready != 0 || !quiet {
       ready
@@ -3007,13 +3033,15 @@ proc http.next_two(
     };
     let calm = quiet && waits == 0 && !http.has_ahead(i.w) && !http.in_block(i);
     let silent = calm && awaited == 0;
-    let long = if closes { 0 } else { long };
-    let late = if next != 0 && !closes && by <= time.monotonic() { next } else { 0 };
+    let now = if next == 0 { 0 } else { time.monotonic() };
+    let late = if next != 0 && by <= now { next } else { 0 };
     if 0 <= http.fault(i) || closes && waits == 0 || http.ends(i) && id == 0 && silent {
       break(http.Tried.closed(0, http.say_bye(http.settle(i), true)))
     } else if awaited != 0 && !told {
       let now = time.monotonic();
       continue(http.change(i, proc(s) => http2.lent(s, now, false)), closes, before, true)
+    } else if long == 0 && late != 0 && http.comes(i, late) {
+      continue(http.change(i, proc(s) => http2.again(s, late, now)), closes, before, told)
     } else if long + late != 0 {
       // Here alone it is asked who is late: after each frame, and whenever nothing came for a while.
       let id = if long != 0 { long } else { late };
@@ -3089,7 +3117,7 @@ proc http.next_two(
         error(i, code) => break(http.Tried.closed(-code, http.say_bye(i, false))),
         ok(i) => {
           // Not `by` from above: `http.feed` lets times stand still, and go on.
-          let by = if waited { http.view(i).by } else { http.never_over() };
+          let by = if waited { http.wire_due(i.w).by } else { http.never_over() };
           let bound = waited && by != http.never_over() && !http.wire_tries(i.w);
           match if bound { http.listen_until(i, l, by) } else { http.listen(i) } {
             // A frame has ended, so the next one has a time of its own.
@@ -5632,7 +5660,7 @@ proc http.put_off(ref a: http.Hall, c: http.Conn, g: http.Stage) -> option.Owned
   let mk(h, b, at, end, ended) = r;
   let mk(w, sealed) = http.fold(w, b);
   // The body of the request that is being read has the time of `until`, and on a connection that ends nobody waits for the others.
-  let by = if closes || http.is_body(g) { http.never_over() } else { http.wire_view(w).by };
+  let by = if closes || http.is_body(g) { http.never_over() } else { http.wire_due(w).by };
   http.give_back(a, http.Job.part(h, http.Held.mk(w, sealed, until, by, closes, g), false), false);
   option.Owned.some(b)
 }
@@ -5815,9 +5843,16 @@ proc http.work(
         let mk(w, sealed, until, by, closes, g) = x;
         let mk(w, b) = http.unfold(w, sealed, http.buffer(b));
         let i = http.In.mk(io.Reader.mk(h, b, 0, 0, false), until, l.total, w);
+        let now = time.monotonic();
+        // Something came in time, but no thread was free.
+        let i = if !late && by <= now {
+          http.change(http.with_until(i, 0), proc(s) => http2.excused(s, now))
+        } else {
+          i
+        };
         let c = http.Conn.mk(i, l, closes);
         // When only the time of some bodies is over, the others go on.
-        if late && time.monotonic() < by {
+        if late && now < by {
           http.give_up_on(a, http.too_late(c, g));
           continue(s, option.Owned.none())
         } else {

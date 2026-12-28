@@ -58,7 +58,7 @@ vow-backend:test:pressure	39
 vow-cli:test:statements	38
 vow-backend:test:fours	38
 vow-cli:test:tasks	70
-vow-cli:test:http2	45
+vow-cli:test:http2	60
 vow-cli:test:math	34
 vow-cli:test:http_more	34
 vow-cli:test:stalls	60
