@@ -310,7 +310,8 @@ fn it_finds_another_result_of_the_same_operands() {
     std::fs::write(&path, VALUES).expect("write");
     let kinds = [Fault::Swap, Fault::Real, Fault::Nan];
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Linux), (*f, X86_64Windows)]);
-    finds(&[path], 1, 40, &all.collect::<Vec<_>>(), 4);
+    // Only ARM64 has instructions that do two things.
+    finds(&[path], 1, 40, &all.chain([(Fault::Amount, Arm64Linux)]).collect::<Vec<_>>(), 4);
 }
 
 /// Mistakes that the validator does not find yet: too few are refused.
@@ -324,7 +325,7 @@ fn it_does_not_find_these_yet() {
     std::fs::write(&path, VALUES).expect("write");
     let kinds = [Fault::Lanes, Fault::Twice, Fault::Jump];
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Linux)]);
-    let all: Vec<_> = all.chain([(Fault::Amount, Arm64Linux)]).collect();
+    let all: Vec<_> = all.collect();
     for ((fault, target), (made, found)) in all.iter().zip(counted(&[path], 1, 40, &all, 4)) {
         assert!(100 * found < 95 * made || made == 0, "{fault:?} for {target:?}: {found} of {made}");
     }

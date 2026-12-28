@@ -1,6 +1,8 @@
 //! What each instruction means (`vow_validate::meaning`), in the words of the validator. Only names change here: how an emitter
 //! does it is nothing that this may know.
 
+use crate::a64::{Else, Shift};
+use crate::a64low::ArmOp;
 use crate::mir::{min_max, BinOp, Cc, Cond, FBinOp, Inst, WideOp};
 use vow_validate::meaning::{Asks, Meaning, Other, Real, Whole};
 use vow_validate::{Is, Test};
@@ -72,6 +74,38 @@ pub(super) fn of(i: &Inst, test: Option<Test>, zero: bool, small: bool) -> Meani
                 Meaning::Elsewhere
             }
         },
+        Inst::Arm { op, .. } => arm(*op, test),
         _ => Meaning::Elsewhere,
+    }
+}
+
+fn arm(op: ArmOp, test: Option<Test>) -> Meaning {
+    match op {
+        ArmOp::Memory => Meaning::Elsewhere,
+        ArmOp::Pointer => Meaning::Whole(Whole::Add),
+        ArmOp::MulAdd => Meaning::Product { less: false },
+        ArmOp::MulSub => Meaning::Product { less: true },
+        ArmOp::MulHigh => Meaning::High { signed: true },
+        ArmOp::Shifted { op, not, shift, by } => {
+            // To the right by `by` is to the left by what is missing to all bits.
+            let (shift, by) = match shift {
+                Shift::Lsl => (Whole::Shl, by),
+                Shift::Lsr => (Whole::ShrU, by),
+                Shift::Asr => (Whole::ShrS, by),
+                Shift::Ror => (Whole::Rotate, (64 - by) % 64),
+            };
+            Meaning::Shifted { op: whole(op), not, shift, by }
+        }
+        ArmOp::Extract { signed, from, width } => Meaning::Extract { signed, from, width },
+        ArmOp::Insert { signed, to, width } => Meaning::Insert { signed, to, width },
+        ArmOp::Choose { other, .. } => {
+            let other = match other {
+                Else::Same => Other::Same,
+                Else::Inc => Other::Inc,
+                Else::Inv => Other::Inv,
+                Else::Neg => Other::Neg,
+            };
+            test.map_or(Meaning::Elsewhere, |t| Meaning::Choose(Asks::Whole(Test { made: false, ..t }), other))
+        }
     }
 }

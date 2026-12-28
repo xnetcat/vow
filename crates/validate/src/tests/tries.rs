@@ -101,6 +101,20 @@ fn a_branch_by_another_comparison_of_floats_is_found() {
     fails(goes(SAME, "66 0f 2e c1 75 06 90 90"), TO);
 }
 
+#[test]
+fn another_shift_in_one_instruction_is_found() {
+    let sum = |by, text: &str| arm(Meaning::Shifted { op: Whole::Add, not: false, shift: Whole::Shl, by }, text);
+    // add x0, x0, x1, lsl #3; lsl #4; lsr #3
+    sum(3, "00 0c 01 8b").unwrap();
+    fails(sum(3, "00 10 01 8b"), OTHER);
+    fails(sum(3, "00 0c 41 8b"), OTHER);
+    // ubfx x0, x0, #4, #8; #5, #8; sbfx
+    let field = |text: &str| means(Arch::Arm64, Meaning::Extract { signed: false, from: 4, width: 8 }, &[0, 0], 1, text);
+    field("00 2c 44 d3").unwrap();
+    fails(field("00 30 45 d3"), OTHER);
+    fails(field("00 2c 44 93"), OTHER);
+}
+
 /// `a < b ? a : b` is one instruction, whose operands have an order: it has the second one if they are not comparable.
 #[test]
 fn the_smaller_one_of_two_floats_is_the_right_one() {
