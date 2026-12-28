@@ -161,6 +161,59 @@ fn the_cache() {
     same(&["check", "vsed/main.vow"], 1);
 }
 
+/// Files that are remembered whole count for what comes after them. `b.vow` gives the type of `t.vow` a `free`, and `a.vow`, which stands before
+/// it, is checked again: whoever has seen `b.vow` for another declaration must not find it there.
+#[test]
+fn a_remembered_file_counts_from_its_place_on() {
+    let dir = TempDir::new("threads-late");
+    let write = |file: &str, text: &str| std::fs::write(dir.path(file), text).expect("write");
+    write(
+        "t.vow",
+        "type R : Own { ok(text: Str), error(code: i64) }\n\
+         type S { ok(n: i64), error(code: i64) }\n\
+         proc make(n: i64) -> R { if n < 3 { R.ok(Str.from_i64(n)) } else { R.error(n) } }\n\
+         proc small(n: i64) -> S { if n < 5 { S.ok(n) } else { S.error(n) } }\n\
+         proc done(r: R) -> i64 { match r { ok(t) => { let n = Str.len(t); Str.drop(t); n }, error(c) => c } }\n",
+    );
+    write("b.vow", "import \"t.vow\";\nproc R.free(r: R) -> Unit { let n = done(r); Unit.unit }\n");
+    let rest = |seed: usize| {
+        let mut a = String::from("import \"t.vow\";\n");
+        for i in 0..150 {
+            let own = seed + i;
+            a += &format!(
+                "proc a{i}(n: i64) -> S {{\n  let r = make(n + {own});\n  let k = small(n + {i})?;\n  \
+                 let m = small(k + {seed})?;\n  S.ok(done(r) + m)\n}}\n"
+            );
+        }
+        write("a.vow", &a);
+        let mut main = String::from("import \"a.vow\";\nimport \"b.vow\";\nimport \"t.vow\";\n");
+        let more = "(n - n) + ".repeat(14);
+        for i in 0..1200 {
+            let before = if i == 0 { "n".into() } else { format!("c{}(n)", i - 1) };
+            main += &format!("fn c{i}(n: i64) -> i64 {{ if n < {} {{ {i} }} else {{ {before} + {more}{seed} }} }}\n", seed + i);
+        }
+        write("main.vow", &(main + "proc main() -> i64 { match a1(1) { ok(n) => n, error(c) => c } }\n"));
+    };
+    let run = |n: usize| {
+        let cache = dir.path(&format!("cache{n}"));
+        rest(1000);
+        let first = vow(&dir, 1, Some(&cache), &["check", "main.vow"]);
+        assert_eq!(first.0, Some(0), "{first:?}");
+        rest(2000);
+        let said = vow(&dir, n, Some(&cache), &["check", "main.vow"]);
+        let mut kept = BTreeMap::new();
+        files(&cache, "", &mut kept);
+        (said, kept)
+    };
+    let one = run(1);
+    assert!(one.0 .0 == Some(0) && one.1.keys().any(|k| k.contains("units")), "{:?} {:?}", one.0, one.1.keys());
+    for n in [2, 3, 4] {
+        let (said, kept) = run(n);
+        assert_eq!(said, one.0, "{n} threads");
+        assert!(kept == one.1, "a file of the cache is another one with {n} threads");
+    }
+}
+
 #[test]
 fn a_number_that_is_none() {
     for wrong in ["0", "-1", "many", "1.5"] {

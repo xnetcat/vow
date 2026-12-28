@@ -368,9 +368,9 @@ impl Units {
         &self.units
     }
 
-    /// For a copy of units that were taken elsewhere ([`CachedEnv::take_unit`]).
-    pub(crate) fn starts_to_count(&self, i: usize) {
-        self.counts[i].set(true);
+    /// For a copy of units that were taken elsewhere ([`CachedEnv::take_unit`]): from now on those count for which `which` says so.
+    pub(crate) fn count(&self, which: impl Fn(usize) -> bool) {
+        self.counts.iter().enumerate().for_each(|(i, counts)| counts.set(which(i)));
     }
 
     /// The file of the unit that has `name`.

@@ -10,13 +10,15 @@ pub enum Fault {
     LeavesOut,
     /// Only the kernel looked at it.
     NoSecond,
+    /// The system gives no thread, whichever declaration it is.
+    NoThread,
 }
 
 impl Fault {
     pub(super) fn happens(self, i: usize, results: &Results<Outcome>) {
         match self {
             Fault::Panics => panic!("a test"),
-            Fault::LeavesOut => {}
+            Fault::LeavesOut | Fault::NoThread => {}
             Fault::NoSecond => results.give(i, Outcome::Checked { elab: Written::of(&nothing()), asked: vec![0; 4] }),
         }
     }
@@ -135,6 +137,26 @@ fn a_lemma_counts_only_behind_it() {
     on_big_stack(move || {
         same(&parse(&format!("{half}{lemma}{uses}")));
         same(&parse(&format!("{half}{uses}{lemma}")));
+    });
+}
+
+/// Then this thread does all, and asks for others only once.
+#[test]
+fn without_threads() {
+    on_big_stack(|| {
+        let decls = parse(PROGRAM);
+        let (one, accepted, _) = check(&decls, 1, None);
+        let mut env = CachedEnv::with_recheck(None);
+        env.work_with(Workers(4));
+        let ahead = env.ahead.as_mut().unwrap();
+        (ahead.enough, ahead.fault) = (1, Some((0, Fault::NoThread)));
+        env.expect(decls.iter().map(|d| Coming { decl: d.clone(), at: None, units: 0 }).collect());
+        for (d, one) in decls.iter().zip(&one) {
+            assert_eq!(env.check_decl(d).is_ok(), one.is_ok());
+            let ahead = env.ahead.as_ref().unwrap();
+            assert!(ahead.pool.is_none() && ahead.workers == Workers(1), "{}", d.name());
+        }
+        assert_eq!(env.accepted(), accepted);
     });
 }
 

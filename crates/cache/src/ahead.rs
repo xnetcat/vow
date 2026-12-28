@@ -68,7 +68,7 @@ struct Written {
 
 impl Written {
     fn of(d: &Decl) -> Written {
-        Written { bytes: on_stack_for(d, || ser::encode_decl(d, None)), span: d.span() }
+        Written { bytes: on_stack_for(d, || ser::encode_shared(d)), span: d.span() }
     }
 
     /// `None` when it is nested too deep, which only what was not checked yet can be.
@@ -164,11 +164,11 @@ impl View {
         Some(View { job, results, now: Cell::new(0), names, places, named, read, units, had: Cell::new(Had::All) })
     }
 
-    /// Number `i` is checked now.
+    /// Number `i` is checked now. It can stand before the one that was checked last, and units between them count no more.
     fn at(&self, i: usize) {
         self.now.set(i);
         if let Some(units) = &self.units {
-            (0..self.job.tasks[i].units).filter(|u| self.job.units[*u].1).for_each(|u| units.starts_to_count(u));
+            units.count(|u| u < self.job.tasks[i].units && self.job.units[u].1);
         }
     }
 
@@ -442,8 +442,14 @@ impl Ahead {
         };
         let job = Arc::new(job);
         // This thread is not one of them: most of the time it waits.
+        #[cfg(test)]
+        let threads = if matches!(self.fault, Some((_, tests::Fault::NoThread))) { 0 } else { threads };
         let begin = move |results: &Arc<Results<Outcome>>| Worker::new(&job, results);
         let pool = Beside::start(threads, results, begin, |w, i| w.as_mut().is_some_and(|w| w.check(i)));
+        if pool.is_none() {
+            // The system gives no thread, and nobody asks again: all of the above for each declaration would take too long.
+            self.workers = Workers::default();
+        }
         self.pool = pool.map(|p| (p, parts));
     }
 }
