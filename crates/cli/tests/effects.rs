@@ -60,7 +60,8 @@ fn every_kind_is_found() {
         (dir, &below("let r = dir.metadata(d, \"a\")"), "read-files"),
         (dir, &below("match dir.below(d, \"a\") { ok(e) => { dir.close(e); }, error(_) => {} }"), "read-files"),
         (dir, &below("let r = dir.make(d, \"a\")"), "read-files write-files"),
-        (dir, &below("let r = dir.write(d, \"a\", \"b\")"), "read-files write-files"),
+        // The name of the unfinished file is random.
+        (dir, &below("let r = dir.write(d, \"a\", \"b\")"), "read-files write-files random"),
         (dir, &below("match dir.create_new(d, \"a\", 438) { ok(h) => { io.close(h); }, error(_) => {} }"), "read-files write-files"),
         (
             "import \"std/site.vow\";",

@@ -173,8 +173,9 @@ fn names_of_files_in_the_making() {
             cases.retain(|(line, _)| !line.starts_with("read") || !(line.contains(':') || line.contains("part.")));
         }
         check(target, &dir, "top", &cases);
-        // Somebody else puts another file in the place of the one that is made: it is not taken for it, and stays.
-        for (line, want) in [("swap|v|top/theirs", "2 theirs"), ("swap drop|v|top/theirs", "gone theirs")] {
+        // Somebody else puts another file in the place of the one that is made: it is not taken for it, and stays. Windows can refuse that for a file that is open.
+        let swaps: &[_] = if cfg!(unix) { &[("swap|v|top/theirs", "2 theirs"), ("swap drop|v|top/theirs", "gone theirs")] } else { &[] };
+        for &(line, want) in swaps {
             check(
                 target,
                 &dir,
