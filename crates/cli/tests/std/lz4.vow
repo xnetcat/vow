@@ -101,3 +101,46 @@ proc test.the_largest_length() -> Bool {
   Str.drop(head);
   reads(Str.concat(s, "\x00\x00\x00\x00"), 100, "the length is wrong")
 }
+
+// How long the text is, -1 for `long`, and -2 if there is a reason.
+fn length(most: i64, r: stream.Unpacked(most)) -> i64 {
+  match r {
+    ok(s) => {
+      let n = Str.len(s);
+      let _ = Str.drop(s);
+      n
+    },
+    too_long => -1,
+    bad(why) => {
+      let _ = Str.drop(why);
+      -2
+    },
+  }
+}
+
+// A larger limit refuses nothing that a smaller one takes.
+proc test.any_limit() -> Bool {
+  let b = "\x1fa\x01\x00\xff\xff\xff\xff\x00\x10b";
+  let least = -9223372036854775807 - 1;
+  let good = length(1040, lz4.unpack_block(b, 1040)) == -1
+    && length(1041, lz4.unpack_block(b, 1041)) == 1041
+    && length(0x1000000001, lz4.unpack_block(b, 0x1000000001)) == 1041
+    && length(9223372036854775807, lz4.unpack_block(b, 9223372036854775807)) == 1041
+    && length(least, lz4.unpack_block(b, least)) == -1;
+  Str.drop(b);
+  let f = frame();
+  let all = length(9223372036854775807, lz4.decompress(f, 9223372036854775807)) == 74
+    && length(least, lz4.decompress(f, least)) == -1;
+  Str.drop(f);
+  good && all
+}
+
+// Only four bytes of 0 end a frame. A block without any bytes that says that it is not packed is one like others.
+proc test.an_empty_block() -> Bool {
+  reads(
+    "\x04\x22\x4d\x18\x60\x40\x82\x05\x00\x00\x80hello\x00\x00\x00\x80\x00\x00\x00\x00", 5, "hello"
+  )
+    && reads(
+      "\x04\x22\x4d\x18\x60\x40\x82\x00\x00\x00\x80\x02\x00\x00\x80hi\x00\x00\x00\x00", 5, "hi"
+    ) && reads("\x04\x22\x4d\x18\x60\x40\x82\x00\x00\x00\x80", 5, "the data ends too early")
+}

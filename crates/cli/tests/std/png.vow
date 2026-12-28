@@ -160,3 +160,25 @@ proc test.the_smallest_kind_is_written() -> Bool {
     && kind(image.draw(64, 9, fn(x: i64, y: i64) => image.rgb(x, y, x))) == 802
     && kind(image.draw(64, 9, fn(x: i64, y: i64) => image.rgba(x, y, x, 200))) == 806
 }
+
+// The transparent colour of a picture has 16 bits in the file. Those that the picture does not use do not count.
+proc keyed(depth: i64, key: i64, ref row: Str, ref want: Str) -> Bool {
+  let head = text.push_byte(Str.clone("\x00\x00\x00\x02\x00\x00\x00\x01"), depth);
+  let head = std.append(head, Str.clone("\x00\x00\x00\x00"));
+  let two = text.push_byte(text.push_byte("", i64.shr_u(key, 8)), i64.and(key, 255));
+  let more = png.chunk("", "tRNS", two, 0, 2);
+  Str.drop(two);
+  let s = file(head, more, row);
+  Str.drop(head);
+  Str.drop(more);
+  is(told(s, 9), want)
+}
+
+proc test.the_transparent_colour() -> Bool {
+  keyed(1, 0, "\x00\x40", "00000000ffffffff") && keyed(1, 2, "\x00\x40", "00000000ffffffff")
+    && keyed(1, 0xfffe, "\x00\x40", "00000000ffffffff")
+    && keyed(1, 3, "\x00\x40", "000000ffffffff00") && keyed(2, 4, "\x00\x30", "00000000ffffffff")
+    && keyed(4, 0x10, "\x00\x0f", "00000000ffffffff")
+    && keyed(8, 0x100, "\x00\x00\xff", "00000000ffffffff")
+    && keyed(16, 0x100, "\x00\x00\x00\x01\x00", "000000ff01010100")
+}

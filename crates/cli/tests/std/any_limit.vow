@@ -1,0 +1,169 @@
+// What unpacks takes every number as its limit: with a larger one it refuses nothing that it takes with a smaller one, and the largest
+// number there is means that there is no limit.
+import "std/brotli.vow";
+import "std/gif.vow";
+import "std/gzip.vow";
+import "std/image.vow";
+import "std/jpeg.vow";
+import "std/lz4.vow";
+import "std/png.vow";
+import "std/snappy.vow";
+import "std/xz.vow";
+import "std/zstd.vow";
+
+fn freed(s: Str) -> i64 {
+  let n = Str.len(s);
+  let _ = Str.drop(s);
+  n
+}
+
+fn pixels(p: image.Image) -> i64 {
+  let n = p.width * p.height;
+  let _ = image.free(p);
+  n
+}
+
+// How long the text is, -1 for a text that is too long, and -2 if there is another reason.
+fn length(most: i64, r: stream.Unpacked(most)) -> i64 {
+  match r {
+    ok(s) => freed(s),
+    too_long => -1,
+    bad(why) => {
+      let _ = Str.drop(why);
+      -2
+    },
+  }
+}
+
+fn gzip_length(most: i64, r: gzip.Unpacked(most)) -> i64 {
+  match r {
+    ok(s) => freed(s),
+    too_long => -1,
+    bad(why) => {
+      let _ = Str.drop(why);
+      -2
+    },
+  }
+}
+
+// The same for pictures and their pixels.
+fn png_size(most: i64, r: png.Read(most)) -> i64 {
+  match r {
+    ok(p) => pixels(p),
+    too_large => -1,
+    bad(why) => {
+      let _ = Str.drop(why);
+      -2
+    },
+  }
+}
+
+fn gif_size(most: i64, r: gif.Read(most)) -> i64 {
+  match r {
+    ok(p) => pixels(p),
+    too_large => -1,
+    bad(why) => {
+      let _ = Str.drop(why);
+      -2
+    },
+  }
+}
+
+fn jpeg_size(most: i64, r: jpeg.Read(most)) -> i64 {
+  match r {
+    ok(p) => pixels(p),
+    too_large => -1,
+    bad(why) => {
+      let _ = Str.drop(why);
+      -2
+    },
+  }
+}
+
+// Whether `f` gives `n` bytes with every limit from `n` on, and with none below. The text of `b` is freed.
+proc takes(b: Str, n: i64, f: (ref s: Str, most: i64) -> i64) -> Bool {
+  let least = -9223372036854775807 - 1;
+  let good = f(b, n) == n && f(b, n + 1) == n && f(b, 0xffffffff) == n && f(b, 0x1000000000) == n
+    && f(b, 0x1000000001) == n && f(b, 0x10000000001) == n && f(b, 0x4000000000000001) == n
+    && f(b, 9223372036854775107) == n && f(b, 9223372036854775807 - 1) == n
+    && f(b, 9223372036854775807) == n && f(b, n - 1) == -1 && f(b, 0) == -1 && f(b, -1) == -1
+    && f(b, least + 1) == -1 && f(b, least) == -1;
+  Str.drop(b);
+  good
+}
+
+fn often(s: Str, k: i64) -> Str decreases k {
+  if 0 < k {
+    let t = Str.concat(text.slice(s, 0, Str.len(s)), s);
+    let _ = Str.drop(s);
+    often(t, k - 1)
+  } else {
+    s
+  }
+}
+
+// So that every buffer has to grow.
+proc long() -> Str { often(Str.clone("she sells sea shells by the sea"), 13) }
+
+proc test.what_these_wrote() -> Bool {
+  let s = long();
+  let n = Str.len(s);
+  let level = gzip.Level.usual;
+  let good = takes(
+    gzip.deflate(s, level), n, fn(ref s: Str, most: i64) => gzip_length(most, gzip.inflate(s, most))
+  )
+    && takes(
+      gzip.zlib(s, level), n, fn(ref s: Str, most: i64) => gzip_length(most, gzip.unzlib(s, most))
+    )
+    && takes(
+      gzip.compress(s, level), n,
+      fn(ref s: Str, most: i64) => gzip_length(most, gzip.decompress(s, most))
+    )
+    && takes(
+      lz4.pack_block(s), n, fn(ref s: Str, most: i64) => length(most, lz4.unpack_block(s, most))
+    )
+    && takes(lz4.compress(s), n, fn(ref s: Str, most: i64) => length(most, lz4.decompress(s, most)))
+    && takes(
+      snappy.pack_block(s), n,
+      fn(ref s: Str, most: i64) => length(most, snappy.unpack_block(s, most))
+    )
+    && takes(
+      snappy.compress(s), n, fn(ref s: Str, most: i64) => length(most, snappy.decompress(s, most))
+    )
+    && takes(
+      zstd.compress(s, zstd.Level.usual), n,
+      fn(ref s: Str, most: i64) => length(most, zstd.decompress(s, most))
+    );
+  Str.drop(s);
+  good
+}
+
+// Brotli and xz are only read here. The first file stands for 100,000 letters, the second for a text of 684.
+proc test.what_others_wrote() -> Bool {
+  takes(
+    Str.clone("\x53\x9f\x86\x01\x00\x22\x2c\x1e\x0b\x28\xcb\x2f\x00"), 100000,
+    fn(ref s: Str, most: i64) => length(most, brotli.decompress(s, most))
+  )
+    && takes(
+      Str.clone(
+        "\xfd7zXZ\x00\x00\x04\xe6\xd6\xb4F\x02\x00!\x01\x00\x00\x00\x007'\x97\xd6\xe0\x02\xab\x003]\x009\x9a\x08\xcev\xd9\x8e&\x02\x0cc\xd1\xc1\\c\xf5\x1c\xbf\xa2N\xd7<rM\xb2\x81t\x1e\x0d.\x83\x1b~,\x1f%e\x05c\x95j\xf1k\x86.\xbcV\x93\xebH\x00\x00\x00a\x8c4L/y\xca\x89\x00\x01O\xac\x05\x00\x00\x00\xc1\xeeR\xbf\xb1\xc4g\xfb\x02\x00\x00\x00\x00\x04YZ",
+      ),
+      684, fn(ref s: Str, most: i64) => length(most, xz.decompress(s, most))
+    )
+}
+
+proc test.pictures() -> Bool {
+  let p = image.new(40, 30, 0x336699ff);
+  let a = png.write(p, gzip.Level.usual);
+  let b = jpeg.write(p, 80, true);
+  image.free(p);
+  let first = takes(a, 1200, fn(ref s: Str, most: i64) => png_size(most, png.read(s, most)));
+  let second = takes(b, 1200, fn(ref s: Str, most: i64) => jpeg_size(most, jpeg.read(s, most)));
+  let third = takes(
+    Str.clone(
+      "GIF89a\x02\0\x02\0\x81\0\0\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff,\0\0\0\0\x02\0\x02\0\0\x02\x03D4\x05\0;",
+    ),
+    4, fn(ref s: Str, most: i64) => gif_size(most, gif.read(s, most))
+  );
+  first && second && third
+}
