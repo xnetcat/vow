@@ -176,9 +176,24 @@ fn growth_by_one_byte_a_page_and_many_megabytes_stays_zeroed() {
 }
 
 #[test]
-fn growth_by_a_negative_amount_aborts_with_134() {
-    let p = main_only(|fb| block(fb, vec![print(int(1)), print(mem_grow(int(-5))), print(int(2))], int(0)));
-    expect_outcome("negative growth", p, Outcome { output: lines(&[1]), exit: Exit::Abort(134) });
+fn growth_that_fails_yields_minus_one_and_changes_nothing() {
+    let p = main_only(|fb| {
+        let steps = vec![
+            print(mem_grow(int(-5))),
+            print(mem_grow(int(MIN))),
+            print(mem_grow(int(MAX))),
+            print(mem_grow(int(1 << 45))),
+            print(mem_size()),
+            print(mem_grow(int(65536))),
+            store64(sub(mem_size(), int(8)), int(7)),
+            print(load64(sub(mem_size(), int(8)))),
+            print(mem_grow(int(-1))),
+            print(mem_size()),
+        ];
+        block(fb, steps, int(0))
+    });
+    let want = lines(&[-1, -1, -1, -1, INITIAL_MEMORY, INITIAL_MEMORY, 7, -1, INITIAL_MEMORY + 65536]);
+    expect_outcome("growth that fails", p, Outcome { output: want, exit: Exit::Return(0) });
 }
 
 #[test]
@@ -407,15 +422,16 @@ fn grow_forever(step: i64) -> Program {
     let lp = pb.declare("lp", &[Ty::I64], Ty::I64);
     pb.define(lp, |fb, p| {
         let touched = fb.seq(store8(sub(mem_size(), int(1)), int(1)), call(lp, vec![add(p[0].clone(), int(1))]));
-        fb.seq(grow_statement(step), touched)
+        let more = grow_statement(fb, step);
+        fb.seq(more, touched)
     });
     let m = pb.func("main", &[], Ty::I64, |_, _| call(lp, vec![int(0)]));
     pb.finish(m)
 }
 
-fn grow_statement(step: i64) -> Expr {
-    // A `Unit`-typed statement: `if MemGrow(step) < 0 { print(0) } else { () }`.
-    if_(lt(mem_grow(int(step)), int(0)), print(int(0)), Expr::Unit, Ty::Unit)
+fn grow_statement(fb: &mut Fb, step: i64) -> Expr {
+    // A `Unit`-typed statement, which prints nothing.
+    if_(lt(grow_or_end(fb, int(step)), int(0)), print(int(0)), Expr::Unit, Ty::Unit)
 }
 
 #[test]
@@ -439,7 +455,7 @@ fn growth_to_the_limit_ends_as_abort_134_on_all_three() {
         let mut pb = ProgramBuilder::new();
         let lp = pb.declare("lp", &[Ty::I64], Ty::I64);
         pb.define(lp, |fb, p| {
-            let stmts = vec![print(p[0].clone()), grow_statement(4 * MIB), store8(sub(mem_size(), int(1)), int(1))];
+            let stmts = vec![print(p[0].clone()), grow_statement(fb, 4 * MIB), store8(sub(mem_size(), int(1)), int(1))];
             block(fb, stmts, call(lp, vec![add(p[0].clone(), int(1))]))
         });
         let m = pb.func("main", &[], Ty::I64, |_, _| call(lp, vec![int(0)]));
@@ -452,7 +468,7 @@ fn growth_to_the_limit_ends_as_abort_134_on_all_three() {
 
         // The interpreter's default maximum is 1 GiB.
         let p = main_only(|fb| block(fb, vec![print(mem_grow(int((1 << 30) - INITIAL_MEMORY - 1)))], mem_grow(int(2))));
-        assert_eq!(vow_backend::interpret(&p, FUEL).unwrap(), Run { output: lines(&[INITIAL_MEMORY]), exit: Exit::Abort(134) });
+        assert_eq!(vow_backend::interpret(&p, FUEL).unwrap(), Run { output: lines(&[INITIAL_MEMORY]), exit: Exit::Return(-1) });
     });
 }
 
@@ -479,9 +495,9 @@ fn wasm_memory_reaches_its_maximum_and_maps_high_addresses_correctly() {
         });
         let mut want = lines(&[INITIAL_MEMORY, max, 7, MIN, 7 << 56]);
         want.push(7);
-        want.extend(lines(&[max]));
+        want.extend(lines(&[max, -1]));
         let wasm = run_wasm_sessions(&[(emit_wasm(&p).unwrap(), vec![("main", vec![])])]).remove(0).unwrap();
-        assert_eq!(wasm.1, Session { output: want, exits: vec![Exit::Abort(134)] });
+        assert_eq!(wasm.1, Session { output: want, exits: vec![Exit::Return(0)] });
     });
 }
 

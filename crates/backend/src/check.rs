@@ -62,7 +62,6 @@ pub(crate) struct Uses {
     pub(crate) fill: bool,
     pub(crate) print_i64: bool,
     pub(crate) print_bytes: bool,
-    /// `Abort` itself; `MemGrow` can also abort.
     pub(crate) abort: bool,
     /// Sums that end the program when they do not fit.
     pub(crate) stops: bool,

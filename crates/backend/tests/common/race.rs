@@ -360,10 +360,9 @@ impl Module {
         self.functions[function].code[at] = Ins { op: if f.params == 1 { 0x1A } else { NOP }, a: 0, b: 0 };
     }
 
-    /// Whether the program ends right after this call.
-    pub fn ends_after(&self, (function, at): (usize, usize)) -> bool {
-        let code = &self.functions[function].code;
-        code[at + 1].op == 0x42 && code[at + 2].op == 0x10 && self.imports.get(code[at + 2].a as usize).is_some_and(|i| i.0 == "vow.abort")
+    /// Whether the function returns -1 right after this call: memory that could not be had.
+    pub fn refuses_after(&self, (function, at): (usize, usize)) -> bool {
+        matches!(self.functions[function].code[at + 1..], [Ins { op: 0x42, b: u64::MAX, .. }, Ins { op: 0x0F, .. }, ..])
     }
 
     /// Where the size that a thread knows may be brought up to date, in the runtime and in what the host calls: calls

@@ -366,14 +366,7 @@ pub(crate) fn fault_handler(asm: &mut Asm, handler: Label, uses: &Uses, io: &Lab
     mov_r_rm(asm, RBX, based(RSI, 24)); // si_addr
     mov_r_rm(asm, RDX, based(RDX, 48)); // uc_mcontext
     enc(asm, true, false, &[0x2B], RBX, based(RDX, 72)); // __ss.__rsp
-    match threads {
-        // Also when there is nothing to write: a second thread waits here.
-        Some(t) if !uses.prints() => {
-            x86par::emit_last_output(asm, t);
-            x86rt::emit_call_flush(asm, uses, io, threads);
-        }
-        _ => x86rt::emit_call_flush(asm, uses, io, threads),
-    }
+    x86rt::emit_call_flush_alone(asm, uses, io, threads);
     alu_imm(asm, 0, Rm::R(RBX), NEAR_STACK);
     alu_imm(asm, 7, Rm::R(RBX), 2 * NEAR_STACK);
     asm.jcc(CC_A, other);

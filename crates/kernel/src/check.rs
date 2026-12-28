@@ -937,7 +937,12 @@ impl<'g> Checker<'g> {
             return self.check(ctx, arg, dom, mode, pos);
         }
         if let Some(lambda) = self.proc_eta(ctx, arg, dom, mode)? {
-            return self.check(ctx, &lambda, dom, mode, pos);
+            let before = self.diags.len();
+            let checked = self.check(ctx, &lambda, dom, mode, pos);
+            if checked.is_err() {
+                self.note_left_out(ctx, arg, dom, (mode, pos), before);
+            }
+            return checked;
         }
         let (e, ty) = self.infer(ctx, arg, mode, pos)?;
         match (&**dom, &*ty) {

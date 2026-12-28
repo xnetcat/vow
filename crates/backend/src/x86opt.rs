@@ -2681,7 +2681,7 @@ pub(crate) fn emit(
     }
     if uses.memory {
         asm.bind(abort_134);
-        x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
+        x86rt::emit_call_flush_alone(&mut asm, &uses, &rt.io, threads);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         x86rt::emit_exit(&mut asm);
@@ -2696,7 +2696,7 @@ pub(crate) fn emit(
     if uses.grow {
         let grow = threads.map_or(rt.grow, |t| x86par::emit_grow(&mut asm, t, &around, rt.grow));
         asm.bind(grow);
-        emit_grow(&mut asm, abort_134);
+        emit_grow(&mut asm);
     }
     if uses.fill {
         asm.bind(rt.fill);
@@ -3284,14 +3284,7 @@ pub(crate) fn emit_fault_handler(
     // The interrupted registers come back from the ucontext_t, so any may be used here.
     mov_r_rm(asm, RBX, Rm::R(RSI));
     mov_r_rm(asm, RBP, Rm::R(RDX));
-    match threads {
-        // Also when there is nothing to write: a second thread waits here.
-        Some(t) if !uses.prints() => {
-            x86par::emit_last_output(asm, t);
-            x86rt::emit_call_flush(asm, uses, io, threads);
-        }
-        _ => x86rt::emit_call_flush(asm, uses, io, threads),
-    }
+    x86rt::emit_call_flush_alone(asm, uses, io, threads);
     mov_r_rm(asm, RAX, based(RBX, 16)); // si_addr
     enc(asm, true, false, &[SUB], RAX, based(RBP, 160)); // the interrupted rsp
     alu_imm(asm, 0, Rm::R(RAX), NEAR_STACK);
@@ -3416,17 +3409,17 @@ fn reserve(asm: &mut Asm, abort_134: Label, initial: i32) {
     asm.bind(done);
 }
 
-/// `grow(rdi = n) -> rax`: the old size. Clobbers only caller-saved registers.
-fn emit_grow(asm: &mut Asm, abort_134: Label) {
-    let (done, set_size) = (asm.label(), asm.label());
+/// `grow(rdi = n) -> rax`: the old size, or -1 where there is no more memory. Clobbers only caller-saved registers.
+fn emit_grow(asm: &mut Asm) {
+    let (done, set_size, refused) = (asm.label(), asm.label(), asm.label());
     mov_r_rm(asm, RAX, SIZE);
     enc(asm, true, false, &[0x85], RDI, Rm::R(RDI)); // test rdi, rdi
     asm.jcc(CC_E, done);
-    asm.jcc(CC_S, abort_134);
+    asm.jcc(CC_S, refused);
     mov_r_rm(asm, RCX, RESERVED);
     enc(asm, true, false, &[SUB], RCX, Rm::R(RAX)); // room left
     enc(asm, true, false, &[CMP], RDI, Rm::R(RCX));
-    asm.jcc(CC_A, abort_134);
+    asm.jcc(CC_A, refused);
     enc(asm, true, false, &[LEA], R8, Rm::M { base: Some(RAX), index: Some((RDI, 0)), disp: 0 }); // new size
     mov_r_rm(asm, R10, COMMITTED);
     enc(asm, true, false, &[CMP], R8, Rm::R(R10));
@@ -3441,7 +3434,7 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     mov_r_imm(asm, RAX, 10, false);
     x86mac::kernel(asm, 10); // mprotect (preserves r8, r9)
     enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
-    asm.jcc(CC_NE, abort_134);
+    asm.jcc(CC_NE, refused);
     mov_rm_r(asm, COMMITTED, R9);
     if !x86mac::is_mac(asm) && asm.windows.is_none() {
         large::look(asm, WISH, RESERVED);
@@ -3452,6 +3445,9 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     enc(asm, true, false, &[LEA], RCX, based(R8, -7));
     mov_rm_r(asm, SIZE_7, RCX);
     asm.bind(done);
+    asm.bytes(&[0xC3]);
+    asm.bind(refused);
+    mov_r_imm(asm, RAX, -1, false);
     asm.bytes(&[0xC3]);
 }
 

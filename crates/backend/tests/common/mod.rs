@@ -182,6 +182,14 @@ pub fn mem_size() -> Expr {
 pub fn mem_grow(n: Expr) -> Expr {
     prim(PrimOp::MemGrow, vec![n])
 }
+/// The same, but the program ends as out of memory where there is none.
+#[allow(dead_code)]
+pub fn grow_or_end(fb: &mut Fb, n: Expr) -> Expr {
+    fb.let_(Ty::I64, mem_grow(n), |fb, at| {
+        let end = fb.seq(abort(int(134)), int(0));
+        if_(lt(at.clone(), int(0)), end, at, Ty::I64)
+    })
+}
 pub fn print_bytes(a: Expr, n: Expr) -> Expr {
     prim(PrimOp::PrintBytes, vec![a, n])
 }
@@ -495,7 +503,7 @@ pub fn expected_interface(p: &Program) -> (String, String) {
         imports.push("vow.print_bytes:function".to_string());
     }
     let stops = [PrimOp::AddOrStop, PrimOp::SubOrStop, PrimOp::MulOrStop];
-    if used.contains(&PrimOp::Abort) || used.contains(&PrimOp::MemGrow) || stops.iter().any(|op| used.contains(op)) {
+    if used.contains(&PrimOp::Abort) || stops.iter().any(|op| used.contains(op)) {
         imports.push("vow.abort:function".to_string());
     }
     if sys {

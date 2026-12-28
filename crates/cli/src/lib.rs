@@ -1335,7 +1335,7 @@ fn kept(
     make: impl FnOnce() -> Result<Vec<u8>, vow_backend::BackendError>,
 ) -> Result<Vec<u8>, vow_backend::BackendError> {
     match &checked.code {
-        Some(code) => code.get_or(&code::key(program, target, options), make),
+        Some(code) => code.get_or(program, target, options, make),
         None => make(),
     }
 }

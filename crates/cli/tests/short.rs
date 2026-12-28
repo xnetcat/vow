@@ -948,6 +948,67 @@ proc main() needs Clock {
     );
 }
 
+/// The name of a function that has a parameter which calls leave out is no `proc` without it, and the message says what is.
+#[test]
+fn a_function_with_a_parameter_that_calls_leave_out_is_passed() {
+    let before = "import \"std/chan.vow\";\nimport \"std/vec.vow\";\n";
+    let hint = "hint: only a call can leave out `T`: write `proc(v) => vec.drop(v)`";
+    let vectors = "proc f(r: chan.Receiver(vec.Vec(i64)))";
+    wrong(
+        before,
+        &[
+            (&format!("{vectors} {{ chan.finish(r, vec.drop) }}"), "E2002", hint),
+            ("proc f(v: vec.Vec(vec.Vec(i64))) { vec.drain(v, vec.drop) }", "E2002", hint),
+        ],
+    );
+    for free in ["proc(v) => vec.drop(v)", "vec.drop(i64)"] {
+        let found = errors(&format!("{before}{vectors} {{ chan.finish(r, {free}) }}\n"));
+        assert!(found.is_empty(), "{free}: {found:?}");
+    }
+    // Such a call has to be right: what no argument says cannot be left out, and what is wrong with an argument stays wrong.
+    let functions = "fn f(ghost n: i64, x: i64) -> i64 { x }\nproc g(ghost T: Type, v: vec.Vec(T), n: i64) -> i64 { vec.drop(v); n }\n\
+                     proc take(g: proc(a: i64) -> i64) -> i64 { g(1) }\nproc both(g: proc(a: Str, n: i64) -> i64) -> i64 { g(\"\", 1) }\n";
+    for (line, expected) in [("proc h() -> i64 { take(f) }", "E2002"), ("proc h() -> i64 { both(g) }", "E2015")] {
+        let found = errors(&format!("{before}{functions}{line}\n"));
+        let [(_, code, text)] = &found[..] else { panic!("{line}: {found:?}") };
+        assert!(code == expected && !text.contains("can leave out"), "{line}: {text}");
+    }
+    // A parameter without a name gets one, and what is written there is right, also for what is lent.
+    let before = "import \"std/vec.vow\";\nfn size(ghost T: Type, ref _: vec.Vec(T), n: i64, ghost k: i64) -> i64 { n }\n\
+                  proc take(g: proc(ref v: vec.Vec(i64), n: i64, ghost k: i64) -> i64) { }\n";
+    let lambda = "proc(ref x0, n, ghost k) => size(x0, n, k)";
+    wrong(before, &[("proc h() { take(size) }", "E2002", &format!("write `{lambda}`"))]);
+    let found = errors(&format!("{before}proc h() {{ take({lambda}) }}\n"));
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// The lambda that the message suggests has a name of its own for each parameter, none that the function already has.
+#[test]
+fn names_in_a_suggested_lambda_are_free() {
+    let before = "import \"std/vec.vow\";\nfn two(ghost T: Type, v: T, n: i64, n: i64) -> i64 { n }\n\
+                  fn beside(ghost T: Type, x1: T, _: i64, _: i64) -> i64 { x1 }\nfn vec.of(ghost T: Type, vec: T, vec1: i64, n: i64) -> i64 { n }\n\
+                  proc three(g: proc(a: i64, b: i64, c: i64) -> i64) { }\n"
+        .replace("{ x1 }", "{ 1 }");
+    // A call through a variable leaves nothing out, so there is no such lambda.
+    let variable = "proc one(g: proc(a: i64) -> i64) { }\nproc h(v: (ghost T: Type) -> (v: T) -> i64) { one(v) }\n";
+    let found = errors(variable);
+    let [(_, code, text)] = &found[..] else { panic!("{found:?}") };
+    assert!(code == "E2002" && !text.contains("can leave out"), "{text}");
+    for (call, lambda) in [
+        // Two parameters of one name.
+        ("proc h() { three(HERE) }", "proc(v, n, n1) => two(v, n, n1)"),
+        // One without a name, which would get that of another.
+        ("proc h() { three(HERE) }", "proc(x1, x2, x3) => beside(x1, x2, x3)"),
+        // The first part of the function's name, and a number that a later one has.
+        ("proc h() { three(HERE) }", "proc(vec2, vec1, n) => vec.of(vec2, vec1, n)"),
+    ] {
+        let name = lambda.split(['>', '(']).nth(2).expect("a call").trim();
+        wrong(&before, &[(&call.replace("HERE", name), "E2002", &format!("write `{lambda}`"))]);
+        let found = errors(&format!("{before}{}\n", call.replace("HERE", lambda)));
+        assert!(found.is_empty(), "{lambda}: {found:?}");
+    }
+}
+
 /// The place decides, so a name that is wrong there is an error, whatever else it is the name of.
 #[test]
 fn wrong_names_of_arguments() {
@@ -1487,6 +1548,19 @@ proc main() {
 "#,
         "9 5 15\n",
     );
+}
+
+/// The type of a result can be a function by another name, and then a function has more parameters than the `proc` shows.
+#[test]
+fn a_function_is_passed_where_the_result_is_a_function_by_name() {
+    let src = "fn Step() -> Type { (x: i64) -> i64 }\nfn f(ghost n: i64, x: i64) -> i64 { x }\n\
+               proc take(g: proc(n: i64) -> Step()) -> i64 { let h = g(1); h(2) }\nproc h() -> i64 { take(f) }\n";
+    let found = errors(src);
+    assert!(found.is_empty(), "{found:?}");
+    let any = "proc give(ghost R: Type, g: proc(n: i64) -> R) -> R { g(1) }\nfn f(ghost n: i64, x: i64) -> i64 { x }\n\
+               proc h() -> i64 { let k = give((x: i64) -> i64, f); k(2) }\n";
+    let found = errors(any);
+    assert!(found.is_empty(), "{found:?}");
 }
 
 /// The own type of a declared function says what a parameter of a proc type leaves open, as that of a lambda does.

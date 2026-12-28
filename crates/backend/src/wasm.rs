@@ -10,7 +10,7 @@
 //!
 //! Imported functions come first: the builtin host functions the program uses, in the
 //! order `vow.print_i64: (i64) -> ()`, `vow.print_bytes: (i32 addr, i32 len) -> ()` and
-//! `vow.abort: (i64) -> ()` (also used by `MemGrow`, which can fail) and `vow.sys: (i64
+//! `vow.abort: (i64) -> ()` and `vow.sys: (i64
 //! number, i64 x 6) -> i64` (every operation of the outside world), then `vow.tick: () -> ()` in a module
 //! that its host can end while it computes (`Options::stoppable`, and all with threads), then every program
 //! import in `ImportId` order, each parameter an `i64` and the result an `i64` or nothing.
@@ -45,7 +45,7 @@
 //! `MemGrow(n)` (the helper) grows the global by exactly `n` and the Wasm memory by the
 //! whole pages that needs; Wasm pages start zeroed and bytes past the logical size are
 //! never written, so new bytes are zero. Growth past `MAX_WASM_MEMORY`, or that the engine
-//! refuses, calls `vow.abort(134)`.
+//! refuses, changes nothing and yields -1.
 //!
 //! An IR address is an `i64`; Wasm wants an `i32`. Every address (and the length given to
 //! `print_bytes`) is mapped by `x > 0xFFFF_FFFF (unsigned) ? 0xFFFF_FFFF : x`, so an
@@ -455,8 +455,7 @@ pub(crate) fn assemble(
     let print_bytes = builtin(uses.print_bytes, "print_bytes", vec![op::I32, op::I32], vec![], &mut imports);
     let exit = if threads.is_none() { abi::exit(program) } else { None };
     let component = abi::is_canonical(program);
-    let mut abort =
-        builtin((uses.abort || uses.grow || uses.stops) && exit.is_none() && !component, "abort", vec![op::I64], vec![], &mut imports);
+    let mut abort = builtin((uses.abort || uses.stops) && exit.is_none() && !component, "abort", vec![op::I64], vec![], &mut imports);
     let sys = builtin(uses.sys != 0, "sys", vec![op::I64; 1 + MAX_SYS_ARGS], vec![op::I64], &mut imports);
     let tick = builtin(uses.turns, "tick", vec![], vec![], &mut imports);
     if let Some(t) = &mut threads {
@@ -893,7 +892,7 @@ fn turn_helper(fuel: u32, tick: u32) -> Vec<u8> {
 
 /// `grow(n: i64) -> i64`, the `MemGrow` helper: returns the old logical size and grows it
 /// by `n`, committing whole pages; `n == 0` changes nothing; `n < 0` or growth beyond
-/// `MAX_WASM_MEMORY` or beyond what the engine grants calls `vow.abort(134)`.
+/// `MAX_WASM_MEMORY` or beyond what the engine grants changes nothing either and returns -1.
 fn grow_helper(idx: &Indices) -> Vec<u8> {
     // Locals: 0 = n (the parameter), 1 = old size, 2 = new size, 3 = pages to add.
     let mut c = vec![1, 3, op::I64];
@@ -903,12 +902,10 @@ fn grow_helper(idx: &Indices) -> Vec<u8> {
         c.push(op::I64_CONST);
         sleb(c, v);
     };
-    let abort_134 = |c: &mut Vec<u8>| {
+    let refuse = |c: &mut Vec<u8>| {
         c.extend_from_slice(&[op::IF, op::BLOCK_EMPTY, op::I64_CONST]);
-        sleb(c, 134);
-        c.push(op::CALL);
-        uleb(c, u64::from(idx.abort));
-        c.extend_from_slice(&[op::UNREACHABLE, op::END]);
+        sleb(c, -1);
+        c.extend_from_slice(&[op::RETURN, op::END]);
     };
     c.extend_from_slice(&[op::GLOBAL_GET, idx.size as u8]);
     set(&mut c, 1);
@@ -917,7 +914,7 @@ fn grow_helper(idx: &Indices) -> Vec<u8> {
     c.extend_from_slice(&[op::I64_EQZ, op::IF, op::BLOCK_EMPTY]);
     get(&mut c, 1);
     c.extend_from_slice(&[op::RETURN, op::END]);
-    // if n < 0 | n > MAX - old { abort(134) }   (old <= MAX, so no overflow)
+    // if n < 0 | n > MAX - old { return -1 }   (old <= MAX, so no overflow)
     get(&mut c, 0);
     konst(&mut c, 0);
     c.push(op::I64_LT_S);
@@ -925,7 +922,7 @@ fn grow_helper(idx: &Indices) -> Vec<u8> {
     konst(&mut c, MAX_WASM_MEMORY);
     get(&mut c, 1);
     c.extend_from_slice(&[op::I64_SUB, op::I64_GT_S, op::I32_OR]);
-    abort_134(&mut c);
+    refuse(&mut c);
     // new = old + n; pages = ceil(new / PAGE) - memory.size
     get(&mut c, 1);
     get(&mut c, 0);
@@ -937,13 +934,13 @@ fn grow_helper(idx: &Indices) -> Vec<u8> {
     konst(&mut c, 16);
     c.extend_from_slice(&[op::I64_SHR_U, op::MEMORY_SIZE, 0, op::I64_EXTEND_I32_U, op::I64_SUB]);
     set(&mut c, 3);
-    // if pages > 0 { if memory.grow(pages) == -1 { abort(134) } }
+    // if pages > 0 { if memory.grow(pages) == -1 { return -1 } }
     get(&mut c, 3);
     konst(&mut c, 0);
     c.extend_from_slice(&[op::I64_GT_S, op::IF, op::BLOCK_EMPTY]);
     get(&mut c, 3);
     c.extend_from_slice(&[op::I32_WRAP_I64, op::MEMORY_GROW, 0, op::I32_CONST, 0x7F, op::I32_EQ]);
-    abort_134(&mut c);
+    refuse(&mut c);
     c.push(op::END);
     // size = new; old
     get(&mut c, 2);

@@ -825,7 +825,7 @@ fn every_atomic_instruction_is_needed() {
     // for the program) is called.
     let module = module_for_races(&programs[0].0, false);
     let mut locks: Vec<(usize, usize)> = (0..4).flat_map(|i| module.calls(module.runtime() + i)).collect();
-    locks.retain(|at| !module.ends_after(*at)); // `memory_runs_out` is about these
+    locks.retain(|at| !module.refuses_after(*at)); // `memory_runs_out` is about these
     assert!(locks.len() >= 10, "{}", locks.len());
     parallel(&locks, |at| {
         let mut m = module.clone();

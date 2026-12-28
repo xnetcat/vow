@@ -429,17 +429,15 @@ impl Threads {
         (params.to_vec(), results.to_vec(), a.finish())
     }
 
-    /// The `MemGrow` helper, `(n: i64) -> i64`: one thread at a time grows the memory.
+    /// The `MemGrow` helper, `(n: i64) -> i64`: one thread at a time grows the memory. It returns -1 if it cannot.
     pub(crate) fn grow(&self) -> Vec<u8> {
         let mut a = Asm::new(1);
         let (old, new, pages, step) = (a.local(op::I64), a.local(op::I64), a.local(op::I32), a.local(op::I32));
-        // If it cannot, the program is over. Others may still look at the size of the memory.
         let fail = |a: &mut Asm| {
             a.i32(GROW_LOCK);
             a.call(self.function(Part::RawUnlock));
-            a.i64(134);
-            a.call(self.abort);
-            a.op(op::UNREACHABLE);
+            a.i64(-1);
+            a.op(op::RETURN);
         };
         a.get(0);
         a.op(op::I64_EQZ);

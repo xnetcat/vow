@@ -785,7 +785,7 @@ fn output_survives_every_way_to_end() {
     let programs = [
         ("return", printing(1000, |_| int(3)), Some(3), ""),
         ("abort", printing(1000, |fb| fb.seq(abort(int(5)), int(0))), Some(5), ""),
-        ("no memory", printing(1000, |_| mem_grow(int(i64::MAX))), Some(134), "out of memory"),
+        ("no memory", printing(1000, |fb| grow_or_end(fb, int(i64::MAX))), Some(134), "out of memory"),
         ("outside", printing(1000, |_| load64(int(i64::MAX))), None, ""),
         ("full stack", overflow, None, "stack overflow"),
     ];
@@ -1271,7 +1271,7 @@ fn a_program_that_prints_nothing_says_why_it_ends() {
     b.define(deep, |_, a| prim(PrimOp::Xor, vec![call(deep, vec![add(a[0].clone(), int(1))]), a[0].clone()]));
     let main = b.func("main", &[], Ty::I64, |_, _| call(deep, vec![int(1)]));
     let overflow = b.finish(main);
-    let grow = main_only(|_| mem_grow(int(i64::MAX)));
+    let grow = main_only(|fb| grow_or_end(fb, int(i64::MAX)));
     let gives_up = main_only(|fb| {
         let end = fb.seq(abort(int(134)), int(0));
         if_(lt(mem_grow(int(64)), int(0)), int(0), end, Ty::I64)
@@ -1331,7 +1331,7 @@ fn a_thread_that_fails_says_why_the_program_ends() {
         });
         deep
     });
-    let memory = program(&|b| b.func("grow", &[Ty::I64], Ty::I64, |_, _| mem_grow(int(i64::MAX))));
+    let memory = program(&|b| b.func("grow", &[Ty::I64], Ty::I64, |fb, _| grow_or_end(fb, int(i64::MAX))));
     for (name, p, status, message) in [
         ("small frames", small, None, "stack overflow: the recursion is too deep\n"),
         ("large frames", wide, None, "stack overflow: the recursion is too deep\n"),
@@ -1536,5 +1536,36 @@ fn only_a_terminal_is_held() {
         // `ENOTTY`; macOS has `ENODEV` or another reason for `/dev/null`.
         assert!(lines.len() == 8 && lines[..7].iter().all(|n| *n < 0) && lines[7] == 0, "{mode:?}: {lines:?}");
         assert_eq!((&lines[1..4], &lines[4..6]), (&[-22; 3][..], &[-9; 2][..]), "{mode:?}");
+    }
+}
+
+/// Where the system refuses the pages, and not only the size: the program goes on with what it has.
+#[test]
+#[cfg(target_os = "linux")]
+fn growth_that_the_system_refuses_yields_minus_one() {
+    const STEP: i64 = 1 << 20;
+    let mut pb = ProgramBuilder::new();
+    let lp = pb.declare("lp", &[Ty::I64], Ty::I64);
+    pb.define(lp, |fb, p| {
+        fb.let_(Ty::I64, mem_grow(int(STEP)), |fb, at| {
+            let touched = fb.seq(store64(at.clone(), at.clone()), call(lp, vec![add(p[0].clone(), int(1))]));
+            // The first word of the last step is still there.
+            let right = prim(PrimOp::Eq, vec![load64(sub(mem_size(), int(STEP))), sub(mem_size(), int(STEP))]);
+            let steps = if_(lt(int(1), p[0].clone()), if_(right, int(3), int(4), Ty::I64), int(5), Ty::I64);
+            if_(lt(at, int(0)), steps, touched, Ty::I64)
+        })
+    });
+    let m = pb.func("main", &[], Ty::I64, |_, _| call(lp, vec![int(0)]));
+    let p = pb.finish(m);
+    for mode in NATIVE_MODES {
+        let installed = install(&p, mode);
+        let program = common::program(&installed.0);
+        let status = Command::new("sh")
+            .args(["-c", "ulimit -d 30000 && exec \"$0\" \"$@\""])
+            .arg(program.get_program())
+            .args(program.get_args())
+            .status()
+            .expect("sh runs");
+        assert_eq!(status.code(), Some(3), "{mode:?}");
     }
 }

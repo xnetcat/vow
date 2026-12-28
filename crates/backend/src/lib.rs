@@ -27,7 +27,7 @@
 //! # Growth that fails
 //!
 //! `MemGrow(n)` with `n == 0` yields the size and changes nothing. With `n < 0`, or when
-//! the target cannot provide `n` more bytes, the program ends as `Abort(134)` does. The
+//! the target cannot provide `n` more bytes, it yields -1 and changes nothing. The
 //! point at which memory runs out depends on the target: the interpreter's maximum is
 //! configurable ([`Interpreter::set_max_memory`], 1 GiB by default), Wasm stops at
 //! [`limits::MAX_WASM_MEMORY`] or the engine's limit, Linux at what the kernel grants, and macOS,
@@ -543,6 +543,14 @@ pub fn optimized_wasm_with(program: &Program, options: &Options) -> Result<Vec<u
 /// If `target` is [`Target::Wasm`].
 pub fn emit_native(program: &Program, options: &Options, target: Target) -> Result<Vec<u8>, BackendError> {
     emit_native_and_stack(program, options, target).map(|(bytes, _)| bytes)
+}
+
+/// Makes `file`, an executable that was emitted for `target`, whole again after its data was written over. `None`: it is none.
+pub fn data_changed(file: &mut [u8], target: Target) -> Option<()> {
+    match target {
+        Target::Arm64Macos | Target::X86_64Macos => macho::sign_again(file),
+        _ => Some(()),
+    }
 }
 
 /// [`emit_native`], and how much stack the program needs.

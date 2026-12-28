@@ -55,7 +55,7 @@
 //! happens. `MemGrow(n)` (the `grow` routine) adds `n` to the logical size; when that
 //! passes the committed bytes it commits up to the next 64 KiB boundary with `mprotect`.
 //! `n < 0`, growth past the reservation, or a failing `mprotect` (the kernel's commit
-//! limit) says so on the standard error and exits with status 134, as `Abort(134)` does. Committed pages past the logical
+//! limit) yields -1 and changes nothing. Committed pages past the logical
 //! size are never written, so new bytes are zero. Limits: at most 1 TiB, and under
 //! overcommit a growth the kernel grants may still meet the OOM killer when touched.
 //!
@@ -426,7 +426,7 @@ pub(crate) fn emit(
     }
     if uses.memory {
         asm.bind(abort_134);
-        x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
+        x86rt::emit_call_flush_alone(&mut asm, &uses, &rt.io, threads);
         emit_complain(&mut asm, b"out of memory\n");
         asm.bytes(&[0xBF, 0x86, 0x00, 0x00, 0x00]); // mov edi, 134
         x86rt::emit_exit(&mut asm);
@@ -441,7 +441,7 @@ pub(crate) fn emit(
     if uses.grow {
         let grow = threads.map_or(rt.grow, |t| x86par::emit_grow(&mut asm, t, &around, rt.grow));
         asm.bind(grow);
-        emit_grow(&mut asm, abort_134);
+        emit_grow(&mut asm);
     }
     if uses.fill {
         asm.bind(rt.fill);
@@ -740,16 +740,16 @@ pub(crate) fn emit_fill(asm: &mut Asm, fault: Label, load_size: impl FnOnce(&mut
 }
 
 /// `grow(rdi = n) -> rax`: the old logical size; see the module documentation.
-fn emit_grow(asm: &mut Asm, abort_134: Label) {
-    let (done, set_size) = (asm.label(), asm.label());
+fn emit_grow(asm: &mut Asm) {
+    let (done, set_size, refused) = (asm.label(), asm.label(), asm.label());
     asm.bytes(&[0x4C, 0x89, 0xF0]); // mov rax, r14
     asm.bytes(&[0x48, 0x85, 0xFF]); // test rdi, rdi
     asm.jcc(CC_E, done);
-    asm.jcc(CC_S, abort_134);
+    asm.jcc(CC_S, refused);
     asm.bytes(&[0x48, 0x89, 0xD9]); // mov rcx, rbx
     asm.bytes(&[0x4C, 0x29, 0xF1]); // sub rcx, r14  (room left)
     asm.bytes(&[0x48, 0x39, 0xCF]); // cmp rdi, rcx
-    asm.jcc(CC_A, abort_134);
+    asm.jcc(CC_A, refused);
     asm.bytes(&[0x49, 0x8D, 0x0C, 0x3E]); // lea rcx, [r14 + rdi]  (new size)
     asm.bytes(&[0x4C, 0x39, 0xE1]); // cmp rcx, r12
     asm.jcc(CC_BE, set_size); // already committed
@@ -765,7 +765,7 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0xB8, 0x0A, 0x00, 0x00, 0x00]); // mov eax, 10 (mprotect)
     x86mac::kernel(asm, 10); // (preserves r8, r9)
     asm.bytes(&[0x48, 0x85, 0xC0]); // test rax, rax
-    asm.jcc(CC_NE, abort_134);
+    asm.jcc(CC_NE, refused);
     asm.bytes(&[0x4D, 0x89, 0xCC]); // mov r12, r9
     asm.bytes(&[0x4C, 0x89, 0xC1]); // mov rcx, r8
     asm.bind(set_size);
@@ -773,6 +773,9 @@ fn emit_grow(asm: &mut Asm, abort_134: Label) {
     asm.bytes(&[0x49, 0x89, 0xCE]); // mov r14, rcx
     asm.bytes(&[0x4C, 0x8D, 0x69, 0xF9]); // lea r13, [rcx - 7]
     asm.bind(done);
+    asm.bytes(&[0xC3]); // ret
+    asm.bind(refused);
+    asm.bytes(&[0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF]); // mov rax, -1
     asm.bytes(&[0xC3]); // ret
 }
 
