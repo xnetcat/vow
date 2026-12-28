@@ -393,17 +393,25 @@ proc disk.give(ref h: io.Handle, ref from: Str) {
 
 type disk.Made : Own { made(r: io.Open, new: Bool) }
 
-// Opens a file to read and to write, and with `create` makes it when it is not there. `new`: it was made here.
-proc disk.make(ref path: Str, create: Bool, mode: i64) -> disk.Made {
-  // O_RDWR, with O_CREAT and O_EXCL.
-  match if create { fs.open_with(path, 194, mode) } else { io.Open.error(io.exists()) } {
-    ok(h) => disk.Made.made(io.Open.ok(h), true),
-    // It is there, or a link is that leads to nothing.
-    error(code) => if code == io.exists() {
-      disk.Made.made(fs.open_with(path, if create { 66 } else { 2 }, mode), false)
-    } else {
-      disk.Made.made(io.Open.error(code), false)
-    },
+// Opens a file to read and to write, and with `create` makes it when it is not there. `new`: it was made here. `links`: O_NOFOLLOW or 0.
+proc disk.make(ref path: Str, create: Bool, mode: i64, links: i64) -> disk.Made {
+  loop (tries: i64 = if create { 10 } else { 0 }) -> disk.Made {
+    // O_RDWR, with O_CREAT and O_EXCL: only what this makes is new. Another program may remove the file between the two, or make it.
+    match if create { fs.open_with(path, 194, mode) } else { io.Open.error(io.exists()) } {
+      ok(h) => break(disk.Made.made(io.Open.ok(h), true)),
+      error(code) => if code != io.exists() {
+        break(disk.Made.made(io.Open.error(code), false))
+      } else {
+        match fs.open_with(path, i64.or(2, links), 0) {
+          ok(h) => break(disk.Made.made(io.Open.ok(h), false)),
+          error(code) => if code == io.not_found() && 0 < tries {
+            continue(tries - 1)
+          } else {
+            break(disk.Made.made(io.Open.error(code), false))
+          },
+        }
+      },
+    }
   }
 }
 
@@ -451,9 +459,11 @@ proc disk.open_like(d: disk.Disk, ref name: Str, create: Bool, ref like: Str) ->
       // A file beside the first one is for the same people. When the first one cannot be there, nothing is made beside it.
       // -1: it is not there yet.
       let model(from, first) = disk.model(base, like);
+      // `base` is where the links of the first file end. No link is made beside it by this library, so one that is there is somebody's trick.
+      let links = if Str.len(name) == 0 { 0 } else { 131072 };
       let r = match first {
         error(code) => io.Open.error(code),
-        ok(mode) => match disk.make(path, create, if mode < 0 { 420 } else { mode }) {
+        ok(mode) => match disk.make(path, create, if mode < 0 { 420 } else { mode }, links) {
           made(r, new) => match r {
             ok(h) => {
               if create && 0 <= mode {
@@ -465,7 +475,7 @@ proc disk.open_like(d: disk.Disk, ref name: Str, create: Bool, ref like: Str) ->
             },
             error(code) => if code == io.denied() || code == 30 {
               // A file that is not there and may not be made is about the rights.
-              match fs.open(path) {
+              match fs.open_with(path, links, 0) {
                 ok(h) => io.Open.ok(h),
                 error(why) => io.Open.error(
                   if create && why == io.not_found() { code } else { why }

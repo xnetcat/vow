@@ -576,20 +576,20 @@ proc varc.failed(ref a: varc.Archive) -> i64 {
   }
 }
 
-// Whether the path leads to the archive that is being written, or to the one it takes the place of. Neither is packed.
-proc varc.is_its_own(ref x: varc.Sink, ref path: Str) -> Bool {
+// Whether `h`, open from `path`, is the archive that is being written, or the one it takes the place of. Neither is packed.
+proc varc.is_its_own(ref x: varc.Sink, ref path: Str, ref h: io.Handle) -> Bool {
   let old = match x.old {
     none => false,
-    some(h) => varc.leads_to(path, h),
+    some(old) => fs.is_same(old, h),
   };
   if old { varc.say(path, "is the archive itself, not packed") }
-  old || varc.leads_to(path, x.d.h)
+  old || fs.is_same(x.d.h, h)
 }
 
-proc varc.is_archive(ref a: varc.Archive, ref path: Str) -> Bool {
+proc varc.is_archive(ref a: varc.Archive, ref path: Str, ref h: io.Handle) -> Bool {
   match a {
-    tar(x, _) => varc.is_its_own(x, path),
-    zip(x, _) => varc.is_its_own(x, path),
+    tar(x, _) => varc.is_its_own(x, path, h),
+    zip(x, _) => varc.is_its_own(x, path, h),
   }
 }
 
@@ -692,6 +692,8 @@ proc varc.add_file(
           if kind != fs.file() {
             varc.say(path, "is no file any more, left out");
             varc.Packed.packed(a, 1)
+          } else if varc.is_archive(a, path, h) {
+            varc.Packed.packed(a, 0)
           } else {
             match a {
               tar(x, w) => varc.add_tar(
@@ -764,11 +766,7 @@ rec {
               },
             }
           } else if kind == fs.file() {
-            if varc.is_archive(a, path) {
-              varc.Packed.packed(a, 0)
-            } else {
-              varc.add_file(a, d, path, name)
-            }
+            varc.add_file(a, d, path, name)
           } else {
             varc.say(path, "a link or a device, left out");
             varc.Packed.packed(a, 1)

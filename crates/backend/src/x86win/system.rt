@@ -1993,7 +1993,8 @@ fn open_in(number, text, access, share, disposition, options, attributes, to) {
   let units[2064];
   let size = name_in(text, units);
   if size < 0 { return size; }
-  if size == 0 && (access == DELETE || disposition != THERE) { return -EINVAL; }
+  if size == 0 && disposition == NEW { return -EEXIST; }
+  if size == 0 && (access == DELETE || disposition != THERE) { return -EISDIR; }
   let d = take(number);
   if d == 0 { return -EBADF; }
   let e = -ENOTDIR;
@@ -2062,11 +2063,14 @@ fn sys_mkdirat(number, text, mode) {
 fn sys_unlinkat(number, text, flags) {
   let handle[8];
   let e = open_in(number, text, DELETE, SHARE, THERE, 0, 0, handle);
+  // As Linux says it of `.`.
+  if e == -EISDIR && flags & 512 { return -EINVAL; }
   if e { return e; }
   return remove_open(u64[handle], flags & 512, 0, 0);
 }
 
 fn sys_renameat(number, old, onto, new, flags) {
+  if last_part(old) || last_part(new) { return -EBUSY; }
   let handle[8];
   let e = open_in(number, old, DELETE, SHARE, THERE, 0, 0, handle);
   if e { return e; }
@@ -2092,7 +2096,6 @@ fn sys_renameat(number, old, onto, new, flags) {
 // What is at the new name before a rename: 0 if the rename can be done, 1 if an empty directory was there and is gone, 2 if both names are those
 // of one file, so that nothing is to be done, or an error.
 fn make_way(number, old, onto, new, handle) {
-  if last_part(new) { return -EINVAL; }
   let there[8];
   let e = open_in(onto, new, 0, SHARE, THERE, 0, 0, there);
   if e == -ENOENT { return 0; }

@@ -144,7 +144,7 @@ this order. Then write it, set the mode once more, since writing takes setuid an
 people than before. After `fs.sync_path` of the directory the new one is also there when the machine stops. `fake.survives` tests such a save with
 every step failing ([Library](LIBRARY.md)).
 
-`fs.owner(path)` and `fs.owner_of_handle(h)` give `ok(uid, gid)`, the numbers that `fs.set_owner` takes.
+`fs.owner(path)` and `fs.owner_of_handle(h)` give `ok(uid, gid)`, the numbers that `fs.set_owner` takes. `fs.is_same(a, b)` says whether two handles are open to the same file.
 
 ### Below an open directory
 
@@ -178,9 +178,10 @@ proc main() -> i64 {
 
 A link where a directory has to be is `io.not_directory()`, and one where a file has to be is `dir.is_link()`. A second name of a file (`ln` without `-s`) and a
 file system that is mounted below the directory are parts of it. `place`, `keep_new` and `rename_new` are the error `io.invalid()` on a file system that has no such rename,
-such as some that come over the network. In WebAssembly they cannot move a directory (error 1), and in Node on macOS and Windows a path begins at the
-name that the directory had when it was opened: there another process can still lead out of it. The same holds in `node:wasi` on every system
-([more](WEB.md)). wasmtime opens names in the directory itself.
+such as some that come over the network. In WebAssembly they cannot move a directory (error 1), and give a second name before they take the first away: if the
+system refuses that, the error comes and both names are there. In Node on macOS and Windows a path begins at the name that the directory had when it was opened:
+there another process can still lead out of it. The same holds in `node:wasi` on every system ([more](WEB.md)). On Linux, Node needs `/proc` for this; without it
+the error is 95. wasmtime opens names in the directory itself.
 
 ## Time and random numbers
 

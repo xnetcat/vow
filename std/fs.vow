@@ -149,14 +149,16 @@ builtin proc fs.mkdir_at_once(
 builtin proc fs.unlink_at_once(
   ref dir: io.Handle, ref name: Str, flags: i64, ghost last: i64
 ) -> io.Done
-  where lo: 0 <= last, hi: last < Str.len(name), Str.byte(name, last, lo, hi) == 0;
+  where lo: 0 <= last, hi: last < Str.len(name), Str.byte(name, last, lo, hi) == 0,
+    flags == 0 || flags == 512;
 
 builtin proc fs.rename_at_once(
   ref dir: io.Handle, ref from: Str, ref onto: io.Handle, ref to: Str, flags: i64, ghost flast: i64,
   ghost flo: 0 <= flast, ghost fhi: flast < Str.len(from),
   ghost fzero: Str.byte(from, flast, flo, fhi) == 0, ghost tlast: i64
 ) -> io.Done
-  where tlo: 0 <= tlast, thi: tlast < Str.len(to), Str.byte(to, tlast, tlo, thi) == 0;
+  where tlo: 0 <= tlast, thi: tlast < Str.len(to), Str.byte(to, tlast, tlo, thi) == 0,
+    flags == 0 || flags == 1;
 
 // `getdents64`: the next entries of a directory, at most `len` bytes of them. Safe: the
 // first `len` bytes of `b` exist.
@@ -426,6 +428,17 @@ proc fs.leads_elsewhere(ref path: Str, ref h: io.Handle) -> io.Done {
       io.Done.error(io.exists())
     } else {
       io.Done.ok
+    },
+  }
+}
+
+// Whether both are the same file, by whatever names they were opened. False if that is not known.
+proc fs.is_same(ref a: io.Handle, ref b: io.Handle) -> Bool {
+  match fs.identity(fs.fstat_once(a, fs.stat_buffer())) {
+    error(_) => false,
+    some(device, number) => match fs.identity(fs.fstat_once(b, fs.stat_buffer())) {
+      error(_) => false,
+      some(device2, number2) => device == device2 && number == number2,
     },
   }
 }

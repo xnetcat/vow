@@ -620,24 +620,22 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     let bits = [c.O_RDONLY, c.O_WRONLY, c.O_RDWR][flags & 3] ?? (() => { throw oserr("EINVAL"); })();
     const known = [[0o100, c.O_CREAT], [0o200, c.O_EXCL], [0o1000, c.O_TRUNC], [0o2000, c.O_APPEND], [0o200000, c.O_DIRECTORY ?? 0], [0o400000, c.O_NOFOLLOW ?? 0]];
     for (const [bit, theirs] of known) if (flags & bit) bits |= theirs;
-    // Windows has no such flag.
-    if (flags & 0o400000 && !c.O_NOFOLLOW && need().lstatSync(bytes, { throwIfNoEntry: false })?.isSymbolicLink()) throw oserr("ELOOP");
+    // Windows has no such flag. A new file (O_CREAT and O_EXCL) is never behind a link: that says EEXIST.
+    if (flags & 0o400000 && (flags & 0o300) !== 0o300 && !c.O_NOFOLLOW && need().lstatSync(bytes, { throwIfNoEntry: false })?.isSymbolicLink()) throw oserr("ELOOP");
     const fd = need().openSync(bytes, bits, mode);
     const s = need().fstatSync(fd);
     if (s.isDirectory()) return add({ kind: "dir", fd, name: need().realpathSync.native(bytes, { encoding: "buffer" }), users: 1 });
     return add({ kind: "file", fd, regular: s.isFile(), append: (flags & 0o2000) !== 0, at: 0, users: 1 });
   };
-  // The path of a name in an open directory. Node takes only whole paths; on Linux one of them begins at the open directory itself, wherever that is
-  // now. Elsewhere it is the path that the directory had when it was opened.
+  // The path of an open directory. Node takes only whole paths; on Linux one of them begins at the open directory itself, wherever that is
+  // now, and is undefined where there is no `/proc`. Elsewhere it is the path that the directory had when it was opened.
   const placeOf = (f) => {
     if (f.kind !== "dir") throw oserr("ENOTDIR");
+    if (process.platform !== "linux") return f.name;
     if (f.place === undefined) {
-      f.place = f.name;
-      if (node && process.platform === "linux") {
-        const here = Buffer.from(`/proc/self/fd/${f.fd}/.`);
-        const [a, b] = [need().statSync(here, { throwIfNoEntry: false }), need().fstatSync(f.fd)];
-        if (a && a.ino === b.ino && a.dev === b.dev) f.place = here;
-      }
+      const here = Buffer.from(`/proc/self/fd/${f.fd}/.`);
+      const [a, b] = [need().statSync(here, { throwIfNoEntry: false }), need().fstatSync(f.fd)];
+      if (a && a.ino === b.ino && a.dev === b.dev) f.place = here;
     }
     return f.place;
   };
@@ -645,7 +643,10 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     const name = named(addr);
     if (name.length === 0) throw oserr("ENOENT");
     if (name[0] === 47) return name;
-    return Buffer.concat([placeOf(file(h)), Buffer.from("/"), name]);
+    const place = placeOf(file(h));
+    // Another process can lead the name that the directory had elsewhere.
+    if (place === undefined) throw oserr("EOPNOTSUPP");
+    return Buffer.concat([place, Buffer.from("/"), name]);
   };
   const close = (h) => {
     const f = file(h);
@@ -670,7 +671,7 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     const f = file(h);
     if (f.kind !== "dir") throw oserr("ENOTDIR");
     f.entries ??= [".", ".."].map((name) => ({ name: Buffer.from(name), isDirectory: () => true }))
-      .concat(need().readdirSync(placeOf(f), { withFileTypes: true, encoding: "buffer" }));
+      .concat(need().readdirSync(placeOf(f) ?? f.name, { withFileTypes: true, encoding: "buffer" }));
     const to = at(addr, len);
     let used = 0;
     f.next ??= 0;
@@ -789,7 +790,12 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       const [a, b] = [below(h, from), below(onto, to)];
       // Node has no rename that replaces nothing: a second name, which cannot be one that is taken, and then the first goes. A directory cannot have
       // two: the error is EPERM.
-      if (flags === 1n) { need().linkSync(a, b); need().unlinkSync(a); } else need().renameSync(a, b);
+      if (flags !== 1n) need().renameSync(a, b);
+      else {
+        need().linkSync(a, b);
+        // When somebody else has removed it already, it has the new name alone.
+        try { need().unlinkSync(a); } catch (e) { if (e.code !== "ENOENT") throw e; }
+      }
       return 0;
     },
     89: (p, addr, len) => {

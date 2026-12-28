@@ -534,10 +534,18 @@ proc does(kind: Str, said: Str) -> tui.Answer {
         // calls loses it.
         let r = match dir.rename_new(from, to) {
           ok => after(io.Done.ok),
-          error(code) => if code == 22 && !fs.exists(to) {
-            after(fs.rename(from, to))
+          error(code) => if code != 22 {
+            tui.Answer.failed(reason(code))
           } else {
-            tui.Answer.failed(reason(if code == 22 { 17 } else { code }))
+            // Also a link that leads to nothing has the name.
+            match fs.link_metadata(to) {
+              ok(_, _, _, _) => tui.Answer.failed(reason(17)),
+              error(code) => if code == 2 {
+                after(fs.rename(from, to))
+              } else {
+                tui.Answer.failed(reason(code))
+              },
+            }
           },
         };
         Str.drop(from);

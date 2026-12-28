@@ -123,6 +123,7 @@ fn archive.of_dir(d: archive.Draft) -> dir.Draft {
 // Begins the file `to`, in the same directory as `.vow-0.part` or with the next number that is free. `mode`: its permissions, less what the
 // user's mask takes away. The directory is the one that `to` names now, whatever is put in its place later.
 proc archive.draft(to: Str, mode: i64) -> archive.Drafted {
+  let to = fs.from_system(to);
   let from = path.last_start(to);
   let name = text.slice(to, from, Str.len(to));
   let above = dir.open_above(to);

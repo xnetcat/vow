@@ -389,7 +389,12 @@ impl Wasi<'_> {
                             let args = vec![dir.clone(), int(0), at.clone(), n.clone(), to_dir.clone(), to.clone(), to_n.clone()];
                             let r = w.plain(b, "path_link", args);
                             let linked = b.set(r);
-                            let first = b.branch(|b| w.plain(b, "path_unlink_file", vec![dir.clone(), at.clone(), n.clone()]));
+                            // When somebody else has removed the first name already, the file has the new one alone.
+                            let first = b.branch(|b| {
+                                let r = w.plain(b, "path_unlink_file", vec![dir.clone(), at.clone(), n.clone()]);
+                                let r = b.set(r);
+                                word(is(&r, -2), int(0), r.clone())
+                            });
                             ne0(linked.clone(), linked, first, Ty::I64)
                         });
                         let any = b.branch(|b| w.plain(b, "path_rename", vec![dir.clone(), at.clone(), n.clone(), to_dir, to, to_n]));
@@ -852,7 +857,9 @@ impl Wasi<'_> {
                 let kind = b.set(ne0(e, int(0), load8(w.room.large(16)), Ty::I64));
                 word(is(&kind, 7), ne0(and(flags.clone(), DIRECTORY), int(NOT_A_DIRECTORY), int(LOOP), Ty::I64), int(0))
             });
-            let link = b.set(ne0(and(flags.clone(), NO_LINK), link, int(0), Ty::I64));
+            // A new file is never behind a link: the host says that something has the name.
+            let new = both(eq(flag(CREATE, 1), int(1)), eq(flag(NEW, 1), int(1)));
+            let link = b.set(word(new, int(0), ne0(and(flags.clone(), NO_LINK), link, int(0), Ty::I64)));
             let open = b.branch(|_| w.host("path_open", args));
             let e = b.set(ne0(link.clone(), link, open, Ty::I64));
             // `f/`, where there is a file `f`, cannot be made: Linux says that this is a directory. A host that looks first whether the name

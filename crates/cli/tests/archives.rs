@@ -108,5 +108,12 @@ fn an_archive_leads_out_of_no_directory() {
                 assert_eq!(std::fs::read_dir(top.path("victim")).expect("a list").count(), 0, "{file}: {name}");
             }
         }
+        // The archive itself has a path of the system.
+        let to = top.path("victim").join("x.tar");
+        for file in [r"victim\x.tar", to.to_str().expect("a path")] {
+            let r = Command::new(&exe).args(["pack", "deep", file]).current_dir(&top.0).output().expect("start");
+            assert_eq!((r.status.code(), &*String::from_utf8_lossy(&r.stderr)), (Some(0), ""), "{file}");
+            std::fs::remove_file(&to).expect("the archive");
+        }
     }
 }

@@ -108,6 +108,15 @@ proc site.taken(ref d: dir.Dir, ref name: Str, ref at: Str) -> site.Read {
   }
 }
 
+// Whether `p` begins with `home`. Capitals do not count on Windows: `fs.real_path` leaves them as they were written. What is taken for a file of the directory
+// then is still looked for only in it.
+proc site.is_in(ref p: Str, ref home: Str) -> Bool {
+  let head = text.slice(p, 0, Str.len(home));
+  let r = head == home || (fs.has_disks() && text.same_ignoring_case(head, home));
+  Str.drop(head);
+  r
+}
+
 // What the link `name` leads to, if that is in the directory, too. The way there is gone once more without links: a place that changes in the
 // meantime is an error.
 proc site.behind(ref root: Str, ref d: dir.Dir, ref name: Str) -> site.Read {
@@ -121,7 +130,7 @@ proc site.behind(ref root: Str, ref d: dir.Dir, ref name: Str) -> site.Read {
       } else {
         http.put(Str.clone(home), "/")
       };
-      let r = if text.starts_with(real, home) {
+      let r = if site.is_in(real, home) {
         let at = text.slice(real, Str.len(home), Str.len(real));
         let plain = match dir.metadata(d, at) {
           ok(kind, _, _, _) => kind != fs.directory(),
@@ -130,6 +139,9 @@ proc site.behind(ref root: Str, ref d: dir.Dir, ref name: Str) -> site.Read {
         let r = if plain { site.taken(d, name, at) } else { site.Read.skip };
         Str.drop(at);
         r
+      } else if site.is_in(home, real) && Str.len(real) + 1 == Str.len(home) {
+        // The directory itself.
+        site.Read.skip
       } else {
         site.Read.failed(
           http.put(Str.clone(name), " is a link that leads out of the directory"), io.denied()

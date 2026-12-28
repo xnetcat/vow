@@ -3122,7 +3122,8 @@ proc tls.read(c: tls.Conn) -> tls.Read {
       error(r, t, code) => break(tls.Read.error(tls.Conn.mk(r, t), code)),
       some(r, t) => if io.buffered(r) == 0 {
         if left <= 0 {
-          break(tls.Read.error(tls.Conn.mk(r, t), tls.unexpected()))
+          let code = tls.unexpected();
+          break(tls.Read.error(tls.Conn.mk(r, tls.broken(t, code)), code))
         } else {
           continue(r, t, left - 1)
         }

@@ -2133,7 +2133,7 @@ proc mcp.tools(c: mcp.Client) -> mcp.Got {
         let taken(rest, all) = json.take(result, "tools");
         json.free(rest);
         let out = mcp.sound_ones(all, out);
-        if Str.len(cursor) == 0 {
+        if Str.len(cursor) == 0 && 0 <= room {
           Str.drop(cursor);
           let client(way, version, name, own, next, about, old) = c;
           json.free(old);

@@ -617,6 +617,31 @@ fn files_beside_a_database_have_its_mode() {
     }
 }
 
+/// A link beside a database is not followed, wherever it leads: whoever may write in the directory could lead the files of root anywhere.
+#[cfg(unix)]
+#[test]
+fn a_link_beside_a_database_is_an_error() {
+    for (program, base, side, args, input) in [
+        ("kv", "s", "s-lock", &["s"][..], &b"s a 1\n"[..]),
+        ("kv", "s", "s-b", &["s"], b"s a 1\nc\n"),
+        ("sh", "a.db", "a.db-journal", &["a.db"], b"create table t(x);"),
+        ("sh", "w.db", "w.db-wal", &["w.db"], b"pragma journal_mode=wal; create table t(x);"),
+    ] {
+        for there in [false, true] {
+            let dir = Dir::new("side-link");
+            std::fs::write(dir.path(base), "").expect("write");
+            if there {
+                std::fs::write(dir.path("else"), "").expect("write");
+            }
+            std::os::unix::fs::symlink("else", dir.path(side)).expect("a link");
+            let ran = db(program).run(Target::Native, args, input, &dir.0);
+            let said = format!("{side} {there}: {:?} {}{}", ran.status, ran.text(), String::from_utf8_lossy(&ran.stderr));
+            assert!(said.contains("too many symbolic links"), "{said}");
+            assert_eq!(std::fs::read(dir.path("else")).ok(), there.then(Vec::new), "{said}");
+        }
+    }
+}
+
 /// What root makes beside a file of another user belongs to that user, as with the C library. A file that was there already is given to nobody: whoever may
 /// write in the directory could have put any other there. The program runs in the interpreter, where it is root.
 #[test]
@@ -1507,6 +1532,23 @@ fn waiting_for_messages_ends_in_time() {
     let ran = db("redis").run(Target::Native, &[&format!("redis://127.0.0.1:{port}")], WAITS, &dir.0);
     server.join().expect("server");
     assert_eq!(ran.text(), "ok\nheard nothing\nheard c: hi\n");
+}
+
+/// Lists in a list count together: this message has one value more than there may be, and whoever waits hears that at once.
+#[test]
+fn waiting_for_too_long_a_message_is_an_error() {
+    let (port, server) = serve(|mut c| {
+        let mut some = [0; 200];
+        for says in ["+PONG\r\n", "*3\r\n$9\r\nsubscribe\r\n$1\r\nc\r\n:1\r\n*2\r\n*67108863\r\n"] {
+            let _ = c.read(&mut some).expect("read");
+            c.write_all(says.as_bytes()).expect("write");
+        }
+        let _ = c.read(&mut some);
+    });
+    let dir = Dir::new("wait-long");
+    let ran = db("redis").run(Target::Native, &[&format!("redis://127.0.0.1:{port}")], b"\\listen\tc\n\\wait\t20000\n", &dir.0);
+    server.join().expect("server");
+    assert!(ran.text().starts_with("ok\nerror: "), "{ran:?}");
 }
 
 const WAITS: &[u8] = b"\\listen\tc\n\\wait\t100\n\\wait\t20000\n";

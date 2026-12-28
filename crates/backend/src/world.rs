@@ -1294,7 +1294,18 @@ impl World {
             (Last::Name, Some(Node::Dir)) => {}
         }
         self.nodes.remove(&place.path);
+        self.open_dirs_go(&place.path, None);
         Ok(0)
+    }
+
+    /// The directory `from` is called `to` now, or is gone: who has it or one below it open has the same one as before, whatever is called `from` later.
+    fn open_dirs_go(&mut self, from: &[u8], to: Option<&[u8]>) {
+        for kind in &mut self.open {
+            let Kind::Dir { path, .. } = kind else { continue };
+            let Some(rest) = path.strip_prefix(from).filter(|rest| rest.is_empty() || rest[0] == b'/') else { continue };
+            // No name has a zero byte.
+            *path = to.map_or_else(|| b"/\0".to_vec(), |to| [to, rest].concat());
+        }
     }
 
     fn unlink(&mut self, path: &[u8]) -> Result<i64, i64> {
@@ -1336,6 +1347,8 @@ impl World {
             let node = self.nodes.remove(&old).ok_or(EIO)?;
             self.nodes.insert([&at[..], &old[from.len()..]].concat(), node);
         }
+        self.open_dirs_go(&at, None);
+        self.open_dirs_go(&from, Some(&at));
         Ok(0)
     }
 

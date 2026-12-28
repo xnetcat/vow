@@ -11,6 +11,25 @@ proc fail(what: Str, code: i64) -> Unit {
 
 }
 
+// Every error but the one for the time comes again.
+proc stays_over(c: tls.Conn, code: i64) -> tls.Conn {
+  match tls.read(c) {
+    some(c, s) => {
+      fail(Str.concat("read after an error, ", s), 0);
+      Str.drop(s);
+      c
+    },
+    end(c) => {
+      fail("the end after an error", 0);
+      c
+    },
+    error(c, other) => {
+      if other != code { fail("another error", other) }
+      c
+    },
+  }
+}
+
 // Writes what comes to the standard output until it ends.
 proc copy(c: tls.Conn) -> tls.Conn {
   let ok(out) = io.stdout() else {
@@ -33,7 +52,7 @@ proc copy(c: tls.Conn) -> tls.Conn {
       error(c, code) => {
         fail("read", code);
         io.close(out);
-        break(c)
+        break(if code == io.timed_out() { c } else { stays_over(c, code) })
       },
     }
   }

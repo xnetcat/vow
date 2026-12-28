@@ -800,16 +800,17 @@ proc redis.subscribe_all(ref c: redis.Conn, ref pattern: Str) -> redis.Done {
   }
 }
 
-// How much of an answer was looked at: the thing at `i` is the next of `left` that are still to come, and its line has no end before `j`.
-type redis.Seen { seen(i: i64, left: i64, j: i64) }
+// How much of an answer was looked at: the thing at `i` is the next of `left` that are still to come, and its line has no end before `j`. `room` is that of
+// `redis.read`.
+type redis.Seen { seen(i: i64, left: i64, j: i64, room: i64) }
 
-fn redis.unseen() -> redis.Seen { redis.Seen.seen(0, 1, 0) }
+fn redis.unseen() -> redis.Seen { redis.Seen.seen(0, 1, 0, redis.most_values()) }
 
 // Goes on where `x` ends. When nothing is left the answer is whole. What is wrong counts as whole: `redis.read` gives the error.
 proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
-  loop (i: i64 = x.i, left: i64 = x.left, j: i64 = x.j) -> redis.Seen {
+  loop (i: i64 = x.i, left: i64 = x.left, j: i64 = x.j, room: i64 = x.room) -> redis.Seen {
     if left <= 0 {
-      break(redis.Seen.seen(i, 0, i))
+      break(redis.Seen.seen(i, 0, i, room))
     } else {
       let to = loop (j: i64 = j) -> i64 {
         let b = peer.byte(w, j);
@@ -817,9 +818,9 @@ proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
       };
       let kind = peer.byte(w, i);
       if peer.byte(w, to) < 0 || peer.byte(w, to + 1) < 0 {
-        break(redis.Seen.seen(i, left, to))
+        break(redis.Seen.seen(i, left, to, room))
       } else if peer.byte(w, to) != '\r' {
-        break(redis.Seen.seen(to, 0, to))
+        break(redis.Seen.seen(to, 0, to, room))
       } else {
         let s = peer.piece(w, i + 1, to);
         let n = std.min(option.or(text.parse_i64(s), 0), w.most);
@@ -827,22 +828,22 @@ proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
         let next = to + 2;
         if kind == '$' || kind == '!' || kind == '=' {
           if n < 0 {
-            continue(next, left - 1, next)
+            continue(next, left - 1, next, room)
           } else if peer.held(w) < next + n + 2 && n < w.most - 2 {
-            break(redis.Seen.seen(i, left, to))
+            break(redis.Seen.seen(i, left, to, room))
           } else {
-            continue(next + n + 2, left - 1, next + n + 2)
+            continue(next + n + 2, left - 1, next + n + 2, room)
           }
         } else if kind == '*' || kind == '~' || kind == '>' || kind == '%' {
-          let left = left - 1 + std.max(0, if kind == '%' { std.sat_mul(2, n) } else { n });
+          let more = std.max(0, if kind == '%' { std.sat_mul(2, n) } else { n });
           // A list of more is broken, and counts as whole, too.
-          if redis.most_values() < left {
-            break(redis.Seen.seen(next, 0, next))
+          if room < more {
+            break(redis.Seen.seen(next, 0, next, room))
           } else {
-            continue(next, left, next)
+            continue(next, left - 1 + more, next, room - more)
           }
         } else {
-          continue(next, left - 1, next)
+          continue(next, left - 1, next, room)
         }
       }
     }

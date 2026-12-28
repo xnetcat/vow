@@ -83,23 +83,30 @@ proc dir.make_name(ref h: io.Handle, ref name: Str) -> io.Done {
   r
 }
 
-// `flags`: 512 for a directory, 0 for all else.
-proc dir.remove_name(ref h: io.Handle, ref name: Str, flags: i64) -> io.Done {
+proc dir.remove_name(ref h: io.Handle, ref name: Str, directory: Bool) -> io.Done {
   let ok(p, last, lo, hi) = fs.path(name) else { bad => io.Done.error(io.invalid()) };
-  let r = fs.unlink_at_once(h, p, flags, last, lo, hi);
+  let r = if directory {
+    fs.unlink_at_once(h, p, 512, last, lo, hi)
+  } else {
+    fs.unlink_at_once(h, p, 0, last, lo, hi)
+  };
   Str.drop(p);
   r
 }
 
-// `flags`: 1 if nothing may be at the new name, else 0.
+// `new`: nothing may be at the new name.
 proc dir.rename_name(
-  ref h: io.Handle, ref from: Str, ref onto: io.Handle, ref to: Str, flags: i64
+  ref h: io.Handle, ref from: Str, ref onto: io.Handle, ref to: Str, new: Bool
 ) -> io.Done {
   let ok(f, flast, flo, fhi, fzero) = fs.path(from) else { bad => io.Done.error(io.invalid()) };
   let r = match fs.path(to) {
     bad => io.Done.error(io.invalid()),
     ok(t, tlast, tlo, thi) => {
-      let r = fs.rename_at_once(h, f, onto, t, flags, flast, flo, fhi, fzero, tlast, tlo, thi);
+      let r = if new {
+        fs.rename_at_once(h, f, onto, t, 1, flast, flo, fhi, fzero, tlast, tlo, thi)
+      } else {
+        fs.rename_at_once(h, f, onto, t, 0, flast, flo, fhi, fzero, tlast, tlo, thi)
+      };
       Str.drop(t);
       r
     },
@@ -249,7 +256,7 @@ proc dir.make(ref d: dir.Dir, ref p: Str) -> io.Done {
 proc dir.remove_dir(ref d: dir.Dir, ref p: Str) -> io.Done {
   dir.at(
     d, p, io.invalid(), fn(code) => io.Done.error(code),
-    proc(ref h, ref name) => dir.remove_name(h, name, 512)
+    proc(ref h, ref name) => dir.remove_name(h, name, true)
   )
 }
 
@@ -348,34 +355,34 @@ proc dir.create_new(ref d: dir.Dir, ref p: Str, mode: i64) -> io.Open {
 proc dir.remove(ref d: dir.Dir, ref p: Str) -> io.Done {
   dir.at(
     d, p, io.is_directory(), fn(code) => io.Done.error(code),
-    proc(ref h, ref name) => dir.remove_name(h, name, 0)
+    proc(ref h, ref name) => dir.remove_name(h, name, false)
   )
 }
 
 proc dir.move(
-  ref d: dir.Dir, ref from: Str, ref onto: dir.Dir, ref to: Str, flags: i64
+  ref d: dir.Dir, ref from: Str, ref onto: dir.Dir, ref to: Str, free: Bool
 ) -> io.Done {
   dir.at(
     d, from, io.invalid(), fn(code) => io.Done.error(code),
     proc(ref a, ref old) => dir.at(
       onto, to, io.invalid(), fn(code) => io.Done.error(code),
-      proc(ref b, ref new) => dir.rename_name(a, old, b, new, flags)
+      proc(ref b, ref new) => dir.rename_name(a, old, b, new, free)
     ),
   )
 }
 
 // Gives `from` below `d` the name `to` below `onto`, on the same file system. What has that name is replaced in one step, as by `fs.rename`.
 proc dir.rename(ref d: dir.Dir, ref from: Str, ref onto: dir.Dir, ref to: Str) -> io.Done {
-  dir.move(d, from, onto, to, 0)
+  dir.move(d, from, onto, to, false)
 }
 
 // The same if nothing is at `to`, else `io.exists()` and nothing happens. Of two programs that do this at the same time one gets the name. `io.invalid()` for a file system that
 // cannot do it.
 proc dir.place(ref d: dir.Dir, ref from: Str, ref onto: dir.Dir, ref to: Str) -> io.Done {
-  dir.move(d, from, onto, to, 1)
+  dir.move(d, from, onto, to, true)
 }
 
-// The directory in which the last part of `p` is.
+// The directory in which the last part of `p` is, which is written as the library writes paths (`fs.from_system`).
 proc dir.open_above(ref p: Str) -> dir.Opened {
   let n = path.last_start(p);
   let head = if n == 0 { "." } else { text.slice(p, 0, n) };
@@ -384,15 +391,15 @@ proc dir.open_above(ref p: Str) -> dir.Opened {
   r
 }
 
-// `dir.place` for whole paths, whose links are followed up to their last parts: `fs.rename` that replaces nothing.
-proc dir.rename_new(ref from: Str, ref to: Str) -> io.Done {
+// `dir.rename_new` for paths as the library writes them.
+proc dir.rename_free(ref from: Str, ref to: Str) -> io.Done {
   let ok(a) = dir.open_above(from) else { error(code) => io.Done.error(code) };
   let r = match dir.open_above(to) {
     error(code) => io.Done.error(code),
     ok(b) => {
       let old = text.slice(from, path.last_start(from), Str.len(from));
       let new = text.slice(to, path.last_start(to), Str.len(to));
-      let r = dir.rename_name(a.h, old, b.h, new, 1);
+      let r = dir.rename_name(a.h, old, b.h, new, true);
       Str.drop(old);
       Str.drop(new);
       dir.close(b);
@@ -400,6 +407,16 @@ proc dir.rename_new(ref from: Str, ref to: Str) -> io.Done {
     },
   };
   dir.close(a);
+  r
+}
+
+// `dir.place` for whole paths, whose links are followed up to their last parts: `fs.rename` that replaces nothing.
+proc dir.rename_new(ref from: Str, ref to: Str) -> io.Done {
+  let old = fs.from_system(Str.clone(from));
+  let new = fs.from_system(Str.clone(to));
+  let r = dir.rename_free(old, new);
+  Str.drop(old);
+  Str.drop(new);
   r
 }
 
@@ -413,7 +430,13 @@ type dir.Drafted : Own { ok(d: dir.Draft), error(code: i64) }
 // Begins the file `name` in the directory `h`; see `dir.draft`.
 proc dir.draft_in(h: io.Handle, name: Str, mode: i64) -> dir.Drafted {
   loop (h: io.Handle = h, name: Str = name, i: i64 = 0) -> dir.Drafted {
-    let at = $".vow-{i}.part";
+    // Never the name of the file itself, also where `A` and `a` are one name.
+    let last = text.lower_byte(text.byte_at(name, Str.len(name) - 1));
+    let at = if text.byte_at(name, 0) == '.' && last == 't' {
+      $".vow-{i}.new"
+    } else {
+      $".vow-{i}.part"
+    };
     // For writing, and only if nothing has this name.
     match dir.open_name(h, at, 193, i64.and(mode, 511)) {
       ok(f) => break(dir.Drafted.ok(dir.Draft.draft(f, h, at, name))),
@@ -431,8 +454,8 @@ proc dir.draft_in(h: io.Handle, name: Str, mode: i64) -> dir.Drafted {
   }
 }
 
-// Begins the file `p`, as `.vow-0.part` in its directory or with the next number that is free. `mode`: its permissions, less what the user's mask takes away.
-// Directories that are missing are made.
+// Begins the file `p`, as `.vow-0.part` in its directory or with the next number that is free; one whose name could be such a one is `.vow-0.new` until then.
+// `mode`: its permissions, less what the user's mask takes away. Directories that are missing are made.
 proc dir.draft(ref d: dir.Dir, ref p: Str, mode: i64) -> dir.Drafted {
   let ok(at, name) = dir.find(d, p, true) else { error(code) => dir.Drafted.error(code) };
   if Str.len(name) == 0 {
@@ -457,17 +480,17 @@ proc dir.draft(ref d: dir.Dir, ref p: Str, mode: i64) -> dir.Drafted {
 proc dir.discard(d: dir.Draft) {
   let draft(h, in_, at, to) = d;
   let _ = io.close(h);
-  let _ = dir.remove_name(in_, at, 0);
+  let _ = dir.remove_name(in_, at, false);
   let _ = io.close(in_);
   Str.drop(at);
   Str.drop(to);
 }
 
-// `flags` as those of `dir.rename_name`.
-proc dir.finish(d: dir.Draft, flags: i64) -> io.Done {
+// `new` as that of `dir.rename_name`.
+proc dir.finish(d: dir.Draft, new: Bool) -> io.Done {
   let draft(h, in_, at, to) = d;
   let safe = match dir.look(in_, to) {
-    ok(_, _, _, _) => if flags == 0 { fs.sync(h) } else { io.Done.error(io.exists()) },
+    ok(_, _, _, _) => if new { io.Done.error(io.exists()) } else { fs.sync(h) },
     error(_) => io.Done.ok,
   };
   let closed = io.close(h);
@@ -475,13 +498,13 @@ proc dir.finish(d: dir.Draft, flags: i64) -> io.Done {
     error(code) => io.Done.error(code),
     ok => match closed {
       error(code) => io.Done.error(code),
-      ok => dir.rename_name(in_, at, in_, to, flags),
+      ok => dir.rename_name(in_, at, in_, to, new),
     },
   };
   match r {
     ok => {},
     error(_) => {
-      let _ = dir.remove_name(in_, at, 0);
+      let _ = dir.remove_name(in_, at, false);
     },
   }
   let _ = io.close(in_);
@@ -492,10 +515,10 @@ proc dir.finish(d: dir.Draft, flags: i64) -> io.Done {
 
 // The file is complete and takes its name, in one step. A file or a link that has the name is replaced, never written through, and only after the new one is on
 // the disk. After an error the old one is still there, and the new one is gone.
-proc dir.keep(d: dir.Draft) -> io.Done { dir.finish(d, 0) }
+proc dir.keep(d: dir.Draft) -> io.Done { dir.finish(d, false) }
 
 // The same if nothing has the name, else `io.exists()`; see `dir.place`.
-proc dir.keep_new(d: dir.Draft) -> io.Done { dir.finish(d, 1) }
+proc dir.keep_new(d: dir.Draft) -> io.Done { dir.finish(d, true) }
 
 // The file `p` has the content `s` afterwards, or that which it had. Directories that are missing are made.
 proc dir.write(ref d: dir.Dir, ref p: Str, ref s: Str) -> io.Done {

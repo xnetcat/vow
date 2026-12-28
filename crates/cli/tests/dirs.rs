@@ -93,10 +93,20 @@ fn files_and_directories_below_one() {
                 ("read|../out", INVALID),
                 ("rename_new|top/a/b/x|top/x", "ok"),
                 ("rename_new|top/x|out", EXISTS),
+                // Files called as those that `dir` makes on the way.
+                ("new|.vow-0.part|a", "ok"),
+                ("new|.vow-0.new|b", "ok"),
+                ("new|.vow-0.part|c", EXISTS),
+                ("write|.vow-0.new|d", "ok"),
+                ("list|.", ".vow-0.new,.vow-0.part,b,"),
+                ("read|.vow-0.part", "a"),
+                ("read|.vow-0.new", "d"),
             ],
         );
         assert_eq!(std::fs::read(dir.path("out")).expect("a file"), b"out");
         assert_eq!(std::fs::read(dir.path("top/x")).expect("a file"), b"three");
+        #[cfg(windows)]
+        check(target, &dir, "top", &[("rename_new|top\\x|.\\top\\w", "ok"), ("read|w", "three")]);
     }
 }
 
@@ -147,8 +157,19 @@ fn links_below_a_directory() {
         .collect();
         let lines: Vec<&str> = lines.iter().map(|s| &**s).collect();
         for (line, got) in lines.iter().zip(said(target, &dir, "top", &lines)) {
-            assert!(got.parse::<i64>().is_ok() || got.starts_with("draft "), "{target:?}: {line}: {got}");
+            // The size of a file is a number, too.
+            let good =
+                if line.starts_with("about") { got == NOT_DIRECTORY } else { got.parse::<i64>().is_ok() || got.starts_with("draft ") };
+            assert!(good, "{target:?}: {line}: {got}");
         }
+        // A link that has the name of a draft is passed over.
+        symlink("nowhere", dir.path("top/real/.vow-0.part")).expect("a link");
+        check(
+            target,
+            &dir,
+            "top",
+            &[("new|real/z|z", "ok"), ("create|real/.vow-0.part", EXISTS), ("remove|real/.vow-0.part", "ok"), ("remove|real/z", "ok")],
+        );
         assert_eq!(std::fs::read(dir.path("else/x")).expect("a file"), b"secret");
         assert_eq!(std::fs::read_dir(dir.path("else")).expect("a list").count(), 1);
         assert!(!dir.path("top/nowhere").exists() && !dir.path("top/real/y").exists());
@@ -321,6 +342,9 @@ fn links_in_the_directory_of_a_page() {
         ("..data/a.js", "page/a.js"),
         ("more", "page/folder"),
         ("page", "other"),
+        // The directory itself is one more directory.
+        (".", "page/self"),
+        ("../page", "page/again"),
     ] {
         symlink(to, dir.path(at)).expect("a link");
     }
