@@ -10,20 +10,20 @@ const RCX: usize = 1;
 const RDX: usize = 2;
 const RSP: usize = 4;
 
+/// None: the processor may leave anything there, or nobody knows what was there before.
 #[derive(Clone, Copy, Debug, Default)]
 struct Flags {
-    carry: bool,
-    zero: bool,
-    sign: bool,
-    over: bool,
-    parity: bool,
+    carry: Option<bool>,
+    zero: Option<bool>,
+    sign: Option<bool>,
+    over: Option<bool>,
+    parity: Option<bool>,
 }
 
 pub(super) struct Processor {
     pub(super) ints: [u64; 16],
     pub(super) floats: [Words; 16],
-    /// None: nobody knows what they are.
-    flags: Option<Flags>,
+    flags: Flags,
 }
 
 /// An operand: a register, or an address in memory.
@@ -123,70 +123,79 @@ impl Flags {
     /// Of a result, without carry and overflow.
     fn of(r: u64, bytes: usize) -> Flags {
         let r = low(r, bytes);
-        Flags { zero: r == 0, sign: sign(r, 8 * bytes) < 0, parity: (r as u8).count_ones().is_multiple_of(2), carry: false, over: false }
+        let parity = (r as u8).count_ones().is_multiple_of(2);
+        Flags { zero: Some(r == 0), sign: Some(sign(r, 8 * bytes) < 0), parity: Some(parity), carry: Some(false), over: Some(false) }
     }
 
     fn sum(a: u64, b: u64, bytes: usize) -> (u64, Flags) {
         let (a, b) = (low(a, bytes), low(b, bytes));
         let r = low(a.wrapping_add(b), bytes);
         let over = sign((a ^ r) & (b ^ r), 8 * bytes) < 0;
-        (r, Flags { carry: r < a, over, ..Flags::of(r, bytes) })
+        (r, Flags { carry: Some(r < a), over: Some(over), ..Flags::of(r, bytes) })
     }
 
     fn difference(a: u64, b: u64, bytes: usize) -> (u64, Flags) {
         let (a, b) = (low(a, bytes), low(b, bytes));
         let r = low(a.wrapping_sub(b), bytes);
         let over = sign((a ^ b) & (a ^ r), 8 * bytes) < 0;
-        (r, Flags { carry: a < b, over, ..Flags::of(r, bytes) })
+        (r, Flags { carry: Some(a < b), over: Some(over), ..Flags::of(r, bytes) })
+    }
+
+    /// Of a product: only whether it fits is in them.
+    fn product(lost: bool) -> Flags {
+        Flags { carry: Some(lost), over: Some(lost), ..Flags::default() }
     }
 
     /// `ucomisd a, b`
     fn floats(a: f64, b: f64) -> Flags {
         let none = a.is_nan() || b.is_nan();
-        Flags { zero: none || a == b, carry: none || a < b, parity: none, sign: false, over: false }
+        Flags { zero: Some(none || a == b), carry: Some(none || a < b), parity: Some(none), sign: Some(false), over: Some(false) }
     }
 
-    fn hold(self, code: u8) -> bool {
+    /// None if it goes by one of which nothing is known.
+    fn hold(self, code: u8) -> Option<bool> {
         let Flags { carry, zero, sign, over, parity } = self;
+        let less = sign.zip(over).map(|(sign, over)| sign != over);
+        let or = |a: Option<bool>, b: Option<bool>| a.zip(b).map(|(a, b)| a || b);
         let yes = match code >> 1 & 7 {
             0 => over,
             1 => carry,
             2 => zero,
-            3 => carry || zero,
+            3 => or(carry, zero),
             4 => sign,
             5 => parity,
-            6 => sign != over,
-            _ => zero || sign != over,
+            6 => less,
+            _ => or(zero, less),
         };
-        yes != (code & 1 == 1)
+        yes.map(|yes| yes != (code & 1 == 1))
     }
 }
 
 impl Processor {
     pub(super) fn new() -> Processor {
-        Processor { ints: [NEVER; 16], floats: [[NEVER; 4]; 16], flags: None }
+        Processor { ints: [NEVER; 16], floats: [[NEVER; 4]; 16], flags: Flags::default() }
     }
 
     /// Nothing is known of the flags.
     pub(super) fn forget(&mut self) {
-        self.flags = None;
+        self.flags = Flags::default();
     }
 
     /// The flags are those of a comparison of these numbers.
     pub(super) fn compared(&mut self, a: u64, b: u64) {
-        self.flags = Some(Flags::difference(a, b, 8).1);
+        self.flags = Flags::difference(a, b, 8).1;
     }
 
     pub(super) fn tested(&mut self, a: u64, b: u64) {
-        self.flags = Some(Flags::of(a & b, 8));
+        self.flags = Flags::of(a & b, 8);
     }
 
     pub(super) fn compared_floats(&mut self, a: u64, b: u64) {
-        self.flags = Some(Flags::floats(f64::from_bits(a), f64::from_bits(b)));
+        self.flags = Flags::floats(f64::from_bits(a), f64::from_bits(b));
     }
 
     fn holds(&self, code: u8) -> Result<bool, String> {
-        Ok(self.flags.ok_or("it goes by flags, and nothing has set them")?.hold(code))
+        self.flags.hold(code).ok_or_else(|| "it goes by flags, and nothing has set them".into())
     }
 
     /// Which register the number of one byte is in, and how far up.
@@ -238,7 +247,7 @@ impl Processor {
             6 => bits(a ^ b),
             _ => return Err("it computes with a carry, which this check does not follow".into()),
         };
-        self.flags = Some(flags);
+        self.flags = flags;
         Ok((group != 7).then_some(r))
     }
 
@@ -322,7 +331,7 @@ impl Processor {
             0x84 | 0x85 => {
                 let (reg, rm) = c.modrm(&self.ints, 0)?;
                 let r = self.read(m, rm, size, p.rex)? & self.read(m, Rm::R(reg), size, p.rex)?;
-                self.flags = Some(Flags::of(r, size));
+                self.flags = Flags::of(r, size);
             }
             0x86 | 0x87 => {
                 let (reg, rm) = c.modrm(&self.ints, 0)?;
@@ -351,7 +360,7 @@ impl Processor {
             }
             0xA8 | 0xA9 => {
                 let k = c.number(size.min(4))? as u64;
-                self.flags = Some(Flags::of(self.ints[RAX] & k, size));
+                self.flags = Flags::of(self.ints[RAX] & k, size);
             }
             0xB0..=0xBF => {
                 let bytes = if op < 0xB8 { 1 } else { whole };
@@ -377,9 +386,10 @@ impl Processor {
                     7 => (sign(a, 8 * size) >> by) as u64,
                     _ => return Err(unknown()),
                 };
-                if by != 0 && group & 7 > 1 {
-                    // The two others are of the last bit that went out, which nothing asks for.
-                    self.flags = Some(Flags::of(r, size));
+                if by != 0 {
+                    // Carry and overflow are of the bits that went out, and nothing asks for them. A turn leaves the others as they were.
+                    let others = if group & 7 > 1 { Flags::of(r, size) } else { self.flags };
+                    self.flags = Flags { carry: None, over: None, ..others };
                 }
                 self.write(m, rm, size, p.rex, r)?;
             }
@@ -417,12 +427,12 @@ impl Processor {
                 match group {
                     0 => {
                         let k = c.number(after)? as u64;
-                        self.flags = Some(Flags::of(a & k, size));
+                        self.flags = Flags::of(a & k, size);
                     }
                     2 => self.write(m, rm, size, p.rex, !a)?,
                     3 => {
                         let (r, flags) = Flags::difference(0, a, size);
-                        self.flags = Some(flags);
+                        self.flags = flags;
                         self.write(m, rm, size, p.rex, r)?;
                     }
                     4 | 5 if size == 8 => {
@@ -431,7 +441,7 @@ impl Processor {
                             if group == 4 { u128::from(a) * u128::from(b) } else { (i128::from(a as i64) * i128::from(b as i64)) as u128 };
                         (self.ints[RAX], self.ints[RDX]) = (r as u64, (r >> 64) as u64);
                         let lost = if group == 4 { r >> 64 != 0 } else { i64::try_from(r as i128).is_err() };
-                        self.flags = Some(Flags { carry: lost, over: lost, ..Flags::default() });
+                        self.flags = Flags::product(lost);
                     }
                     6 | 7 if size >= 4 => return self.divide(&c, group == 7, a, size),
                     _ => return Err(unknown()),
@@ -444,7 +454,7 @@ impl Processor {
                     0 | 1 => {
                         let (r, flags) = if group & 7 == 0 { Flags::sum(a, 1, size) } else { Flags::difference(a, 1, size) };
                         // These leave the carry as it was.
-                        self.flags = Some(Flags { carry: self.flags.is_some_and(|old| old.carry), ..flags });
+                        self.flags = Flags { carry: self.flags.carry, ..flags };
                         self.write(m, rm, size, p.rex, r)?;
                     }
                     6 if op == 0xFF => {
@@ -475,7 +485,7 @@ impl Processor {
         let exact = i128::from(sign(low(a, bytes), 8 * bytes)) * i128::from(sign(low(b, bytes), 8 * bytes));
         let r = low(exact as u64, bytes);
         let lost = i128::from(sign(r, 8 * bytes)) != exact;
-        self.flags = Some(Flags { carry: lost, over: lost, ..Flags::default() });
+        self.flags = Flags::product(lost);
         self.write(m, Rm::R(to), bytes, true, r)
     }
 
@@ -496,7 +506,7 @@ impl Processor {
             }
         };
         (self.ints[RAX], self.ints[RDX]) = (low(q, bytes), low(r, bytes));
-        self.flags = None;
+        self.flags = Flags::default();
         Ok(Next::At(c.here()))
     }
 
@@ -530,7 +540,7 @@ impl Processor {
                 if a != 0 || p.rep {
                     self.write(m, Rm::R(reg), whole, true, a.trailing_zeros().min(8 * whole as u32).into())?;
                 }
-                self.flags = None;
+                self.flags = Flags::default();
             }
             0xB6 | 0xB7 | 0xBE | 0xBF => {
                 let (reg, rm) = c.modrm(&self.ints, 0)?;
@@ -659,7 +669,7 @@ impl Processor {
             (1, 0x2E | 0x2F) => {
                 let bits = if x.pp == 1 { 64 } else { 32 };
                 let b = self.wide(m, rm, bits / 8)?;
-                self.flags = Some(Flags::floats(float(get(&old, bits, 0), bits), float(get(&b, bits, 0), bits)));
+                self.flags = Flags::floats(float(get(&old, bits, 0), bits), float(get(&b, bits, 0), bits));
                 return Ok(());
             }
             (1, 0x50 | 0xD7) => {
@@ -692,6 +702,8 @@ impl Processor {
                     _ => first[k] ^ b[k],
                 })
             }
+            // From 8 on they are other comparisons, which say something else of NaN.
+            (1, 0xC2) if k > 7 => return Err(unknown()),
             (1, 0x58 | 0x59 | 0x5C..=0x5F | 0xC2) => {
                 let b = self.wide(m, rm, some)?;
                 let of = |j: usize| {
@@ -937,6 +949,8 @@ impl Processor {
                 let a = self.wide(m, rm, 32)?;
                 each(64, 32, |j| a[usize::from(k >> (2 * j) & 3)])
             }
+            // With this bit it rounds as the processor is set, and not as the number says.
+            (3, 0x08..=0x0B) if k & 4 != 0 => return Err(unknown()),
             (3, 0x08 | 0x09) => {
                 let (a, bits) = (self.wide(m, rm, all_bytes)?, if op == 8 { 32 } else { 64 });
                 each(bits, all_bytes, |j| round(bits, get(&a, bits, j), k))

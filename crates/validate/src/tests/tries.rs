@@ -7,6 +7,8 @@ use crate::meaning::{Asks, Lane, LaneOp, Meaning, Real, RealOne, Whole};
 const LESS: Asks = Asks::Real { is: Is::Less, not: false };
 const SAME: Asks = Asks::Real { is: Is::Same, not: false };
 const OTHER: &str = "and the graph says";
+const UNKNOWN: &str = "this check does not know what";
+const FLAGS: &str = "it goes by flags, and nothing has set them";
 const FROM_X86: [u8; 3] = [RDI, RSI, RAX];
 const FROM_ARM: [u8; 3] = [0, 1, 0];
 
@@ -183,6 +185,43 @@ fn the_smaller_one_of_two_floats_is_the_right_one() {
     pick(true, "f2 0f 5f c1").unwrap();
     fails(pick(true, "f2 0f 5d c1"), OTHER);
     fails(pick(false, "0f 28 d1 f2 0f 5d d0 0f 28 c2"), OTHER);
+}
+
+/// What the model of the processor does not know it says, and takes no answer for it.
+#[test]
+fn what_the_trial_does_not_know_is_no_answer() {
+    // vroundsd xmm0, xmm0, xmm0, 9 is down. With 13 it rounds as the processor is set, whatever the lowest bits say.
+    let down = |text: &str| means(Arch::X86_64, Meaning::RealOne(RealOne::Down), &[16, 16], 1, text);
+    down("c4 e3 79 0b c0 09").unwrap();
+    fails(down("c4 e3 79 0b c0 0a"), OTHER);
+    fails(down("c4 e3 79 0b c0 0d"), UNKNOWN);
+    // vcmpeqpd xmm0, xmm0, xmm1, and the comparison 8, which holds for NaN, too.
+    let same = |text: &str| means(Arch::X86_64, Meaning::Lanes { op: LaneOp::Same, lane: Lane::F64, wide: false }, &[16, 17, 16], 2, text);
+    same("c5 f9 c2 c1 00").unwrap();
+    fails(same("c5 f9 c2 c1 08"), UNKNOWN);
+
+    // mov ecx, 5; mov rax, rdi; imul rax, rsi; and then something that goes by the flags: seto, setc, sete, sets, setp, setl, setbe cl
+    let product = |more: &str| x86(Meaning::Whole(Whole::Mul), &format!("b9 05 00 00 00 48 89 f8 48 0f af c6 {more}"));
+    for known in ["0f 90 c1", "0f 92 c1"] {
+        product(known).unwrap();
+    }
+    for open in ["0f 94 c1", "0f 98 c1", "0f 9a c1", "0f 9c c1", "0f 96 c1"] {
+        fails(product(open), FLAGS);
+    }
+    // shl rcx, 3; sete, and setc and seto, which are of the bits that went out; the same after `test` and `rol`, which leaves the others.
+    for before in ["48 c1 e1 03", "48 85 c9 48 c1 c1 03"] {
+        product(&format!("{before} 0f 94 c1")).unwrap();
+        fails(product(&format!("{before} 0f 92 c1")), FLAGS);
+        fails(product(&format!("{before} 0f 90 c1")), FLAGS);
+    }
+    // After an `inc` the carry is what it was: of the product known, of the shift not.
+    product("48 ff c1 0f 92 c1").unwrap();
+    fails(product("48 c1 e1 03 48 ff c1 0f 92 c1"), FLAGS);
+
+    // orr sp, x0, #1 writes the stack pointer, and `ands xzr, x0, #1` nothing but flags.
+    let sum = |more: &str| arm(Meaning::Whole(Whole::Add), &format!("00 00 01 8b {more}"));
+    sum("1f 00 40 f2").unwrap();
+    assert!(sum("1f 00 40 b2").is_err());
 }
 
 /// A division whose result nothing reads. In a build that tests for zero that is all its code does.

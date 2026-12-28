@@ -109,7 +109,8 @@ The numbers are chosen for the operation (`trial/tries.rs`), 2 to 14 for each:
 
 - two rounds of random bits, each the opposite of the other, for operations such as `a - b`, `a ^ b` and shifts;
 - for a comparison, equal numbers and those next to them, and for floats NaN on each side and both zeros;
-- for a sum that may end the program, results at both ends of the integers, just inside and just outside;
+- for a sum or a product that may end the program, the two ends of the integers in all pairs, so that it fits or does not fit on either side, and small numbers; for a product also one that just fits
+  and one that just does not, whose upper half is 0;
 - for a division, both signs, 0, `-1`, the least number, and pairs below and above 2^32;
 - for a conversion to an integer, NaN, both infinities, and the numbers next to the ends of the integers;
 - for lanes, different numbers in each lane, and those at which a lane is full.
@@ -163,7 +164,7 @@ ways all lead to the same block needs no comparison.
 
 - **An instruction for all numbers.** The trial runs it for some. A mistake that shows at one number in the middle of the integers only passes.
 - **What the compiler knows of numbers.** That both operands of a short division are below 2^32, that the operand of a count of zeros is not 0 where the graph says so, that a count for lanes is less than their
-  bits, and that a mask has whole bytes. The trial takes no other numbers there.
+  bits, that a mask has whole bytes, and on ARM64 that no divisor is 0, unless the program has an `axiom` of its own. The trial takes no other numbers there.
 - **Which NaN a result is.**
 - **A choice behind a comparison of two numbers that are known on the only way there.** It is checked which side it takes, and its code is not run.
 - **Vector loops.** They have no graph, so nothing says what they compute.

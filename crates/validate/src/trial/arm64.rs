@@ -163,6 +163,10 @@ impl Processor {
                 }
             }
             0x24 => {
+                if d == 31 && op != 3 {
+                    // Here that is the stack pointer.
+                    return None;
+                }
                 let (a, k) = (self.read(n), bitmask(w)?);
                 let r = low([a & k, a | k, a ^ k, a & k][op as usize], whole);
                 if op == 3 {
