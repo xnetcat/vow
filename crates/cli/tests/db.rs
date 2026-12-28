@@ -1617,7 +1617,8 @@ fn a_statement_that_ran_is_not_sent_again() {
     let stale = |code: &str| [&fault(code)[..], READY].concat();
     let again = [&msg(b'3', b"")[..], &msg(b'1', b""), RAN].concat();
     let twice = [&msg(b'3', b"")[..], &fault("0A000"), READY].concat();
-    let cases: [(&str, Vec<u8>, Option<Vec<u8>>); 7] = [
+    type Case = (&'static str, Vec<u8>, Option<Vec<u8>>);
+    let cases: [Case; 7] = [
         ("0A000 while it runs", ran("0A000"), None),
         ("26000 while it runs", ran("26000"), None),
         ("0A000 of the statement", stale("0A000"), Some(again.clone())),
@@ -1751,20 +1752,23 @@ fn a_server_that_speaks_while_we_send() {
 /// would say that they were all.
 #[test]
 fn a_copy_that_does_not_go_on() {
-    let (port, server) = serve(|mut c| {
+    let (over, is_over) = std::sync::mpsc::channel();
+    let (port, server) = serve(move |mut c| {
         body(&mut c).expect("startup");
         c.write_all(&[&msg(b'R', b"\0\0\0\0")[..], READY].concat()).expect("write");
         message(&mut c).expect("the copy");
         c.write_all(&msg(b'G', b"\0\0\0")).expect("write");
-        std::thread::sleep(Duration::from_secs(4));
+        // Until the client has given up. When it does not, the connection ends, and that is another error.
+        let _ = is_over.recv_timeout(Duration::from_secs(60));
     });
     let dir = Dir::new("still");
     let address = format!("postgres://ada@127.0.0.1:{port}/shop");
     db("postgres").build(Target::Native);
-    let start = Instant::now();
     let text = b"\\copyraw\tcopy t from stdin\t30000000\nselect 1\n";
     let ran = db("postgres").run(Target::Native, &[&address, "500"], text, &dir.0);
-    assert!(start.elapsed() < Duration::from_secs(4) && ran.text().matches("error: ").count() == 2, "{ran:?}");
+    let _ = over.send(());
+    let text = ran.text();
+    assert!(text.matches("error: ").count() == 2 && text.matches("timed out").count() == 2, "{text}");
     server.join().expect("server");
     let (port, server) = serve(|mut c| {
         body(&mut c).expect("startup");
