@@ -27,6 +27,8 @@ machines, and works out by itself which registers a call destroys. `crates/backe
 - For each instruction of the graph, which operands the code may leave out, and whether the result is one of them.
 - Which kinds of steps its code has to have, with their width: a multiplication of 64 bits, an exclusive or, a count of zeros. `crates/backend/src/told/steps.rs` has them for
   each operation. Where the two machines or two ways to write the code differ, an entry has all kinds that would do.
+- What it computes, in the words of the validator (`crates/validate/src/meaning.rs`): a difference, a choice by a comparison of floats, a vector from the
+  lower halves of two. `crates/backend/src/told/meaning.rs` only translates the names of the graph and says nothing of the code.
 - For each load and store the address as the graph has it, how many bytes, and what fills the rest of the register; the same address for an instruction that only computes one;
   for a comparison what it asks.
 - Where the runtime keeps the size of the memory, the start of what belongs to a thread, and what it knows of the processor. That comes from the
@@ -56,6 +58,9 @@ understood. Then it checks:
 - **What the instruction is for.** The decoders say of each machine instruction what kind of step it is, and the validator knows of each register which of the kinds
   that the graph asks for went into it, on every way. Those of a result, of a store and of the flags of a sum have to be all there. So `add` for `sub` is refused, a multiplication or a bit count that is
   missing at the end though the steps before it have read all operands, and one of 32 bits in place of 64. Where an instruction only takes words of a vector to other places, each word of the result has to be the right one.
+- **What comes out.** The checks above say which operands and which kinds of steps are behind a result, and not what it is. So the validator also runs the code of each instruction, on a
+  model of the processor that it has for that (`crates/validate/src/trial.rs`), and compares what is left with what the instruction means. More about that is
+  [below](#the-trial).
 - **Whole words.** The result of a comparison and a float of 32 bits are made a whole word: of a register of which `setcc` wrote one byte, two bytes are no more than that. A division has the sign in the
   upper half of what it divides.
 - **Constants.** An operand that is a constant has to be in the code: as the number in an instruction, as the scale of an address, as a zero register, or built in a
@@ -69,7 +74,7 @@ understood. Then it checks:
   the last block. If the graph says that there are none, the code need not ask. Where ways meet, a value is only in the places that
   it has on all of them; loops are gone through until nothing changes.
 - **Memory.** Outside of the stack, code reads and writes the memory of the program only at the addresses of the loads and stores of the graph, as base, index,
-  scale and distance, and as many bytes. All of a store has to be there, and of 64 bits the right value. A load of
+  scale and distance, and as many bytes. All of a store has to be there, and what is written has to be the value of the graph or its lowest bytes. The result of a load is what was read and nothing made of it. A load of
   fewer bits fills the register with zeros or with the sign, as the graph says, and a store of a float of 32 bits has made one of the value. An address that is only computed (`lea`, `add` with
   a shift) has the same parts. In a library for x86-64 each has the segment of the library, and nothing else has it. On Windows each is relative to `r15`.
 - **Sums that do not fit.** A `+`, `-` or `*` that ends the program if the result is no `i64` has a jump on the overflow flag, or for a product on ARM64 on a comparison
@@ -90,6 +95,43 @@ understood. Then it checks:
 
 Routines for vector loops have no graph. Their code is followed for the registers they destroy and for their use of the stack. They may not store through an address
 of the stack that they did not make for themselves.
+
+### The trial
+
+For the code of one instruction the validator puts numbers in the places of the operands, runs it on its model of the processor up to its end, and looks at the result, at what was stored, and
+at whether the program ended. That has to be what `meaning.rs` says for these numbers. It goes along jumps and through loops, also into code that is far away. The model is separate from the decoders above
+and from the emitters. It knows the instructions that the emitters write, and code with another one is refused.
+
+One rule finds all of these: operands in the wrong order, a step too many or too few, a shift by another number, lanes in another order, the wrong one of two sides, another comparison of floats, and
+a jump that is missing inside of an instruction.
+
+The numbers are chosen for the operation (`trial/tries.rs`), 2 to 14 for each:
+
+- two rounds of random bits, each the opposite of the other, for operations such as `a - b`, `a ^ b` and shifts;
+- for a comparison, equal numbers and those next to them, and for floats NaN on each side and both zeros;
+- for a sum that may end the program, results at both ends of the integers, just inside and just outside;
+- for a division, both signs, 0, `-1`, the least number, and pairs below and above 2^32;
+- for a conversion to an integer, NaN, both infinities, and the numbers next to the ends of the integers;
+- for lanes, different numbers in each lane, and those at which a lane is full.
+
+An operand that is a constant keeps its value, and two operands that are the same value get the same number. For a branch by a comparison of floats, the trial looks at which block the code goes to.
+
+This is a trial and no proof: code that is wrong only for other numbers passes. Results that are both NaN count as the same, whatever their bits.
+
+These instructions have a jump in their code. The trial goes both ways for each of them, except where the table says who asks instead.
+
+| Instruction | x86-64 | ARM64 |
+|---|---|---|
+| `f64.to_i64` | `jo` to the code for what does not fit, there `jp` for NaN and `ja` for the sign | no jump |
+| `f64.floor`, `ceil`, `trunc` without AVX | `jo` | no jump |
+| `f64.round` without AVX | `jae` | no jump |
+| `==` and `!=` of floats as a result | `jnp` | no jump |
+| a branch by `==` or `!=` of floats | a second jump, `jp` | no second jump |
+| `/` and `%` by a variable | `je` for short numbers, `jne` for a divisor other than `-1` | `cbz` for 0, in builds that test for it |
+| `+`, `-` and `*` that end the program if they do not fit, also in memory | `jo` | `b.vs`, for a product `b.ne` |
+| a search in a table of 16 bytes with SSE2 | `jne`, a loop | no jump |
+| a bounds check | `jae`, compared exactly | `b.hs`, compared exactly |
+| `match` by a table or with three ways | compared exactly | compared exactly |
 
 ### Constants that are the same number
 
@@ -119,22 +161,17 @@ ways all lead to the same block needs no comparison.
 
 ## What it does not check
 
-- **All of what an instruction computes.** The kinds of its steps are compared, and nothing else of them. These pass:
-  - `a - b` as `b - a`, a quotient the same way, and a choice with its two sides exchanged where the condition is not compared;
-  - one step too many, and of several steps of the same kind all but one missing, such as one of the two `minsd` for the smaller of two floats on x86-64;
-  - the numbers in a step: by how much an operand is shifted, and which bits are taken out or put in, inside of an instruction of ARM64 that does two things;
-  - comparisons of floats, and conditions that code with jumps or a loop inside of one instruction works out, also if such a jump is missing: without the one of `f64.to_i64` on x86-64 a
-    number that does not fit gives the wrong end of the integers;
-  - the order of lanes of 32 bits and fewer. That there is a step that orders lanes is checked, and of words of 64 bits that `Wide` moves, which goes where;
-  - the search in a table with SSE2 (`Act::Steps`), which is a loop, and a constant that fills a vector (`Act::Repeat`): of these only the operands are compared;
-  - an instruction with a constant that leaves nothing to compute, such as a sum with 0.
+- **An instruction for all numbers.** The trial runs it for some. A mistake that shows at one number in the middle of the integers only passes.
+- **What the compiler knows of numbers.** That both operands of a short division are below 2^32, that the operand of a count of zeros is not 0 where the graph says so, that a count for lanes is less than their
+  bits, and that a mask has whole bytes. The trial takes no other numbers there.
+- **Which NaN a result is.**
+- **A choice behind a comparison of two numbers that are known on the only way there.** It is checked which side it takes, and its code is not run.
+- **Vector loops.** They have no graph, so nothing says what they compute.
 - **That a number has an edge.** If the graph says of a `match` that there are no other numbers, the code asks nothing, and the check believes it.
 - **Which end a bounds check has.** Any routine that ends the program will do, whatever it prints.
-- **Addresses that are a sum in the graph.** `a + b * 8` that the graph has as two operations is two operations here, of which the first point holds.
-- **Where a constant goes**, outside of addresses and comparisons. It has to be in the code of its instruction, but not as the right part of it.
 - **The passes before.** The graph is taken as it comes from the optimiser.
 - **Bounds.** A load or store is where the graph has it. That this is within the memory comes from the proof and the passes before, and is not checked again.
-  Of an integer with fewer than 64 bits that is stored, only the address and the size are compared. Vector loops may touch any memory.
+  Vector loops may touch any memory.
 - **The runtime.** That a call goes to the right routine is checked, not what the routine does. The code between a program and C belongs to it. In a library, distances to its
   data are filled in after the check.
 - **The builds that are listed at the start.**
@@ -149,11 +186,13 @@ it. The same goes for the results that `vow test` remembers. `--counts` makes th
 
 ## How it is tested
 
-`crates/validate/src/tests.rs` and `tests/exact.rs` have small functions in bytes with one thing wrong. `crates/backend/src/faults.rs` lets the allocator or
+`crates/validate/src/tests.rs` and the files in `tests/` have small functions in bytes with one thing wrong; `tests/tries.rs` has those that only the trial finds. `crates/backend/src/faults.rs` lets the allocator or
 an emitter make one mistake at one place: a value in another register, a register not saved, a move that is missing, moves in the wrong order,
 a register missing from what a call destroys, no code for an instruction, an operand in place of another, a wrong constant, the two registers of a pair exchanged,
 the arguments of a routine exchanged, a load 8 bytes further, `<=` for `<`, flags of another comparison, a jump by a table that lets a number without an entry through, asks nothing, or asks with a sign, or that takes
 another entry, a load that fills the register in the other way, a last step that is missing, the wrong side of a known condition, no last machine instruction in the code of one, two bytes taken of a comparison's result, a field that has to be 0 and is not, code for AVX2 that runs without it, another word of the runtime, a bounds check that lets the first address behind the memory through,
+two operands of a difference, a quotient or a shift exchanged, another comparison of floats or another answer for NaN only, another shift inside of an instruction of ARM64, lanes from
+the other half or the other operand, a machine instruction that is there twice or not at all, a jump missing inside of an instruction,
 an address with another scale or distance, a sum that goes on if it does not fit or ends with another message, a stack pointer that is not given back. Two tests make such programs, run them, and count: of those that print something else, 95 in 100 have
 to be found. They are `the_validator_finds_mistakes_of_the_compiler` in `crates/backend/tests/random.rs`, on random programs, and
 `crates/cli/tests/validate.rs`, on the examples and some programs with sums that do not fit. `VOW_FAULTS=100` makes more of each kind. A third one makes them in programs for ARM64 and Windows, which it
