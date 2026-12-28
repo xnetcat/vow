@@ -17,6 +17,9 @@
 // `%-d` leaves out zeros in front, and `%_d` has spaces for them. What is no part, such as `%Q`, stays as it is.
 // Names are English.
 //
+// Every number is allowed, as in `std/calendar.vow`: a moment, a day or a part of a span that does not fit into an `i64` is
+// the first or the last one that does.
+//
 // Tested against `strftime`, `strptime` and `isocalendar` of Python.
 
 import "std/calendar.vow";
@@ -62,9 +65,18 @@ fn dates.day_name(weekday: i64) -> Str {
 
 // ----- Weeks -----
 
-// The day of the year, from 1 on.
+// The day of the year, from 1 on. A month or a day outside of its bounds counts on.
 fn dates.day_of_year(d: calendar.Date) -> i64 {
-  calendar.day(d) - calendar.day(calendar.Date.date(d.year, 1, 1)) + 1
+  // Whole years in the month, and of them whole cycles of 400 years, which are 146097 days, are counted apart.
+  let left = calendar.rem(d.month, 12);
+  let month = if left == 0 { 12 } else { left };
+  let over = std.sat_sub(time.floor_div(d.month, 12), if left == 0 { 1 } else { 0 });
+  // The same in every 400 years, and near 1970 the days fit.
+  let year = i64.rem(d.year, 400);
+  let month = calendar.day(calendar.Date.date(year + calendar.rem(over, 400), month, 0));
+  let before = std.sat_sub(month, calendar.day(calendar.Date.date(year, 1, 1)));
+  let cycles = std.sat_add(time.floor_div(over, 400), time.floor_div(d.day, 146097));
+  calendar.scaled(cycles, 146097, std.sat_add(before, calendar.rem(d.day, 146097) + 1))
 }
 
 // A week by ISO 8601: it begins on Monday, and the first one of a year is that with its first Thursday, so that `year` can
@@ -73,21 +85,33 @@ type dates.Week { week(year: i64, week: i64, weekday: i64) }
 
 // The week of a day, which is counted from 1970.
 fn dates.week(day: i64) -> dates.Week {
-  let weekday = calendar.weekday(day + 6) + 1;
-  let year = calendar.date_of(day - weekday + 4).year;
+  // The calendar repeats after 146097 days, which are 400 years and whole weeks: the week is found near 1970.
+  let near = i64.rem(day, 146097);
+  let weekday = i64.rem(calendar.weekday(near) + 6, 7) + 1;
+  let year = calendar.date_of(near - weekday + 4).year;
   let first = calendar.day(calendar.Date.date(year, 1, 1));
-  dates.Week.week(year, time.floor_div(day - weekday + 4 - first, 7) + 1, weekday)
+  dates.Week.week(
+    year + 400 * i64.div(day, 146097), time.floor_div(near - weekday + 4 - first, 7) + 1, weekday
+  )
 }
 
 // The day of a week. A week or a weekday outside of its bounds counts on.
 fn dates.day_of_week(w: dates.Week) -> i64 {
-  let fourth = calendar.day(calendar.Date.date(w.year, 1, 4));
-  fourth - calendar.weekday(fourth + 6) + (w.week - 1) * 7 + w.weekday - 1
+  // 4 January is in the first week. Which weekday it is, is the same every 400 years.
+  let fourth = calendar.day(calendar.Date.date(calendar.rem(w.year, 400), 1, 4));
+  let monday = std.sat_sub(fourth, calendar.rem(calendar.weekday(fourth) + 6, 7));
+  // 400 years are 20871 weeks. Whole ones of these are taken out of the week and the weekday, and counted with the year.
+  let weeks = time.floor_div(w.weekday, 7);
+  let cycles = std.sat_add(time.floor_div(w.year, 400), time.floor_div(w.week, 20871));
+  let cycles = std.sat_add(cycles, time.floor_div(weeks, 20871));
+  let week = calendar.rem(w.week, 20871) + calendar.rem(weeks, 20871) - 1;
+  let day = std.sat_add(monday, week * 7 + calendar.rem(w.weekday, 7) - 1);
+  calendar.scaled(cycles, 146097, day)
 }
 
 // How many weeks a year has by ISO 8601: 52 or 53.
 fn dates.weeks_in(year: i64) -> i64 {
-  dates.week(calendar.day(calendar.Date.date(year, 12, 28))).week
+  dates.week(calendar.day(calendar.Date.date(i64.rem(year, 400), 12, 28))).week
 }
 
 // ----- Writing -----
@@ -109,10 +133,10 @@ fn dates.put(out: Str, n: i64, width: i64, flag: i64) -> Str {
 }
 
 fn dates.put_offset(out: Str, minutes: i64, colon: Bool) -> Str {
-  let away = if minutes < 0 { -minutes } else { minutes };
+  let sign = if minutes < 0 { -1 } else { 1 };
   let out = Str.push(out, if minutes < 0 { '-' } else { '+' });
-  let out = dates.put(out, i64.div(away, 60), 2, 0);
-  dates.put(if colon { Str.push(out, ':') } else { out }, i64.rem(away, 60), 2, 0)
+  let out = dates.put(out, sign * i64.div(minutes, 60), 2, 0);
+  dates.put(if colon { Str.push(out, ':') } else { out }, sign * i64.rem(minutes, 60), 2, 0)
 }
 
 fn dates.put_start(out: Str, s: Str, n: i64) -> Str { std.append(out, text.truncate(s, n)) }
@@ -550,9 +574,8 @@ fn dates.scanned(ref s: Str, ref pattern: Str) -> dates.Scanned {
 fn dates.parse(ref s: Str, ref pattern: Str, offset: i64) -> dates.Parsed {
   let x = dates.scanned(s, pattern)?;
   let offset = if x.offset == 10000 { offset } else { x.offset };
-  dates.Parsed.ok(
-    calendar.Moment.moment(x.day * 86400 + x.second - offset * 60, x.nanosecond, offset)
-  )
+  let seconds = calendar.seconds_of(x.day, 0, 0, x.second, offset, 0);
+  dates.Parsed.ok(calendar.Moment.moment(seconds, x.nanosecond, offset))
 }
 
 // The same for a text that tells what clocks show in a zone, unless it has an offset. Of an hour that comes twice or not at all it takes
@@ -582,21 +605,39 @@ fn dates.parse_date(ref s: Str, ref pattern: Str) -> option.Option(calendar.Date
 type dates.Span { span(months: i64, days: i64, seconds: i64, nanosecond: i64) } derive (eq, show)
 
 fn dates.neg(x: dates.Span) -> dates.Span {
-  dates.Span.span(-x.months, -x.days, -x.seconds, -x.nanosecond)
+  dates.Span.span(
+    std.sat_sub(0, x.months), std.sat_sub(0, x.days), std.sat_sub(0, x.seconds),
+    std.sat_sub(0, x.nanosecond)
+  )
 }
 
 fn dates.moved(m: calendar.Moment, x: dates.Span) -> calendar.Moment {
-  let n = m.nanosecond + x.nanosecond;
-  let more = time.floor_div(n, 1000000000);
-  calendar.Moment.moment(m.seconds + x.seconds + more, n - more * 1000000000, m.offset)
+  let n = calendar.rem(m.nanosecond, 1000000000) + calendar.rem(x.nanosecond, 1000000000);
+  let whole = std.sat_add(
+    time.floor_div(m.nanosecond, 1000000000), time.floor_div(x.nanosecond, 1000000000)
+  );
+  let more = std.sat_add(whole, time.floor_div(n, 1000000000));
+  let seconds = calendar.sum(m.seconds, x.seconds, more);
+  calendar.Moment.moment(seconds, calendar.rem(n, 1000000000), m.offset)
+}
+
+// The number of the day that is `n` days after `d`, a date of the calendar. One cycle of 400 years of a positive `n` is counted
+// with the years, so that the rest of it and the day of the month are never too much.
+fn dates.day_after(d: calendar.Date, n: i64) -> i64 {
+  let cycle = if 0 < n { 1 } else { 0 };
+  calendar.day(
+    calendar.Date.date(std.sat_add(d.year, 400 * cycle), d.month, n - 146097 * cycle + d.day)
+  )
 }
 
 // The moment a span later: first the months, where a month after 31 January is the last day of February, then the days, and then the
 // seconds. The offset stays.
 fn dates.add(m: calendar.Moment, x: dates.Span) -> calendar.Moment {
-  let day = time.floor_div(m.seconds + m.offset * 60, 86400);
-  let later = calendar.day(calendar.add_months(calendar.date_of(day), x.months)) + x.days;
-  dates.moved(calendar.add_seconds(m, (later - day) * 86400), x)
+  let day = calendar.day_shown(m);
+  let month = calendar.add_months(calendar.date_of(day), x.months);
+  let later = dates.day_after(month, x.days);
+  let seconds = calendar.scaled(std.sat_sub(later, day), 86400, m.seconds);
+  dates.moved(calendar.Moment.moment(seconds, m.nanosecond, m.offset), x)
 }
 
 // The same in a zone, where a day later is the same time by the clock, also when it is 23 or 25 hours later.
@@ -604,7 +645,7 @@ fn dates.add_in(ref z: zone.Zone, m: calendar.Moment, x: dates.Span) -> calendar
   let m = zone.told(z, m);
   let mk(year, month, day, hour, minute, second, _, _) = calendar.shown(m);
   let to = calendar.add_months(calendar.Date.date(year, month, day), x.months);
-  let to = calendar.date_of(calendar.day(to) + x.days);
+  let to = calendar.date_of(dates.day_after(to, x.days));
   let there = if x.months == 0 && x.days == 0 {
     m
   } else {
@@ -616,24 +657,39 @@ fn dates.add_in(ref z: zone.Zone, m: calendar.Moment, x: dates.Span) -> calendar
 // The months and days from one date to another: an age is `dates.between(born, today).months` divided by 12. Both are 0 or
 // more if `b` is not before `a`, else 0 or less.
 fn dates.between(a: calendar.Date, b: calendar.Date) -> dates.Span {
-  let whole = (b.year - a.year) * 12 + b.month - a.month;
+  let whole = calendar.scaled(std.sat_sub(b.year, a.year), 12, std.sat_sub(b.month, a.month));
   let to = calendar.day(b);
   let from = calendar.day(a);
   let past = calendar.day(calendar.add_months(a, whole));
   let months = if from <= to {
-    if to < past { whole - 1 } else { whole }
+    if to < past { std.sat_sub(whole, 1) } else { whole }
   } else {
-    if past < to { whole + 1 } else { whole }
+    if past < to { std.sat_add(whole, 1) } else { whole }
   };
-  dates.Span.span(months, to - calendar.day(calendar.add_months(a, months)), 0, 0)
+  let days = std.sat_sub(to, calendar.day(calendar.add_months(a, months)));
+  dates.Span.span(months, days, 0, 0)
 }
 
 fn dates.put_unit(out: Str, n: i64, letter: i64) -> Str {
   if n == 0 { out } else { text.push_byte(std.push_i64(out, n), letter) }
 }
 
+// The same span with less than a second in `nanosecond`, with the sign of `seconds`.
+fn dates.settled(x: dates.Span) -> dates.Span {
+  let seconds = std.sat_add(x.seconds, i64.div(x.nanosecond, 1000000000));
+  let part = i64.rem(x.nanosecond, 1000000000);
+  if 0 < seconds && part < 0 {
+    dates.Span.span(x.months, x.days, seconds - 1, part + 1000000000)
+  } else if seconds < 0 && 0 < part {
+    dates.Span.span(x.months, x.days, seconds + 1, part - 1000000000)
+  } else {
+    dates.Span.span(x.months, x.days, seconds, part)
+  }
+}
+
 // By ISO 8601: `P1Y2M3DT4H5M6.5S`, `PT0S`. Signs stand at each number: `P-1D`, `PT-0.5S`.
 fn dates.span_text(x: dates.Span) -> Str {
+  let x = dates.settled(x);
   let out = dates.put_unit("P", i64.div(x.months, 12), 'Y');
   let out = dates.put_unit(out, i64.rem(x.months, 12), 'M');
   let out = dates.put_unit(out, x.days, 'D');
@@ -651,7 +707,7 @@ fn dates.span_text(x: dates.Span) -> Str {
       } else {
         std.push_i64(out, second)
       };
-      let part = if x.nanosecond < 0 { -x.nanosecond } else { x.nanosecond };
+      let part = if x.nanosecond < 0 { 0 - x.nanosecond } else { x.nanosecond };
       Str.push(calendar.push_fraction(Str.push(out, '.'), part, 100000000), 'S')
     }
   }

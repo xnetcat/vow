@@ -19,7 +19,9 @@ builtin type chan.Receiver(T: Own) : Own;
 // The ends of a new channel.
 type chan.Ends(T: Own) : Own { ends(sender: chan.Sender(T), receiver: chan.Receiver(T)) }
 
-// A channel that holds up to `room` values that were sent and not received yet.
+// A channel that holds up to `room` values that were sent and not received yet. The memory for all `room` places is taken at
+// once, so a huge number is no way to say "no limit": the program stops with "out of memory". When senders should seldom
+// wait, give a number that is meant, such as 1024.
 builtin proc chan.new(ghost T: Own, room: i64) -> chan.Ends(T) where 0 < room;
 
 // One more sender, or receiver, of the same channel.

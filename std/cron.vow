@@ -179,9 +179,11 @@ fn cron.has_day(c: cron.Schedule, day: i64) -> Bool {
   cron.has(c.months, d.month) && (if c.either { a || b } else { a && b })
 }
 
-// Whether something is due in the minute that a clock shows.
+// Whether something is due in the minute that a clock shows. A clock has no hour 24 and no minute 60: at such a time nothing is.
 fn cron.is_due(c: cron.Schedule, d: calendar.Date, hour: i64, minute: i64) -> Bool {
-  cron.has_day(c, calendar.day(d)) && cron.has(c.hours, hour) && cron.has(c.minutes, minute)
+  // The masks are asked by bit number, which counts again from 0 after 63.
+  0 <= hour && hour < 24 && 0 <= minute && minute < 60 && cron.has_day(c, calendar.day(d))
+    && cron.has(c.hours, hour) && cron.has(c.minutes, minute)
 }
 
 // The first bit of `mask` from `n` on, or 64.
@@ -205,7 +207,7 @@ fn cron.minute_from(c: cron.Schedule, minute: i64) -> i64 {
   }
 }
 
-// The first minute, counted from 1970 as a clock shows it, that is due from `minute` of `day` on, within `left` days; or -1. A day is 0 or later here.
+// The first minute, counted from 1970 as a clock shows it, that is due from `minute` of `day` on, within `left` days; or `cron.no_time()`.
 fn cron.shown_from(c: cron.Schedule, day: i64, minute: i64, left: i64) -> i64 decreases left {
   if left <= 0 {
     -9223372036854775808
@@ -223,6 +225,11 @@ fn cron.shown_after(c: cron.Schedule, m: i64) -> i64 {
   cron.shown_from(c, day, m + 1 - day * 1440, 2930)
 }
 
+// The minute that a clock shows at the moment `t`, `offset` seconds ahead of UTC. The sums fit for every `t`.
+fn cron.minute_shown(t: i64, offset: i64) -> i64 {
+  time.floor_div(t, 60) + time.floor_div(calendar.rem(t, 60) + offset, 60)
+}
+
 // With an hour of its own: from the shown minute `m` on, the earliest moment after `t`. `best` is one that was found, `cron.no_time()` if none
 // was; a later minute can be an earlier moment where clocks are set forward.
 fn cron.by_clock(c: cron.Schedule, ref z: zone.Zone, t: i64, m: i64, best: i64, left: i64) -> i64
@@ -234,11 +241,14 @@ fn cron.by_clock(c: cron.Schedule, ref z: zone.Zone, t: i64, m: i64, best: i64, 
     let day = time.floor_div(next, 1440);
     let at = zone.pick(zone.at(z, calendar.date_of(day), 0, next - day * 1440, 0));
     let found = best != cron.no_time();
-    if found && best <= at.seconds - 10800 {
+    if found && best <= std.sat_sub(at.seconds, 10800) {
       best
     } else {
       let best = if t < at.seconds && (!found || at.seconds < best) { at.seconds } else { best };
-      if best != cron.no_time() && 10800 < next * 60 - (best + at.offset * 60) {
+      let late = best != cron.no_time()
+        && 10800 < std.sat_sub(calendar.scaled(next, 60, -60 * at.offset), best);
+      // No offset is as much as 26 hours: this minute and all after it are behind the last moment.
+      if late || calendar.scaled(next, 60, -93600) == 9223372036854775807 {
         best
       } else {
         cron.by_clock(c, z, t, next, best, left - 1)
@@ -250,11 +260,11 @@ fn cron.by_clock(c: cron.Schedule, ref z: zone.Zone, t: i64, m: i64, best: i64, 
 // Without an hour: by the time that passes from `t` on, and from one change of clocks to the next.
 fn cron.by_time(c: cron.Schedule, ref z: zone.Zone, t: i64, left: i64) -> i64 decreases left {
   let offset = zone.kind_at(z, t).offset;
-  let next = cron.shown_after(c, time.floor_div(t + offset, 60));
+  let next = cron.shown_after(c, cron.minute_shown(t, offset));
   if next == cron.no_time() || left <= 0 {
     cron.no_time()
   } else {
-    let at = next * 60 - offset;
+    let at = calendar.scaled(next, 60, -offset);
     match zone.next_change(z, t) {
       none => at,
       some(change) => if at < change {
@@ -262,22 +272,25 @@ fn cron.by_time(c: cron.Schedule, ref z: zone.Zone, t: i64, left: i64) -> i64 de
       } else {
         // The moment of the change itself may be due.
         let offset = zone.kind_at(z, change).offset;
-        let m = time.floor_div(change + offset, 60);
-        let first = m * 60 == change + offset && cron.shown_after(c, m - 1) == m;
+        let m = cron.minute_shown(change, offset);
+        let first = i64.rem(calendar.rem(change, 60) + offset, 60) == 0
+          && cron.shown_after(c, m - 1) == m;
         if first { change } else { cron.by_time(c, z, change, left - 1) }
       },
     }
   }
 }
 
-// The first moment after `seconds` at which it is due, in seconds since 1970; `none` if it never is, as on 30 February.
+// The first moment after `seconds` at which it is due, in seconds since 1970; `none` if it never is, as on 30 February, and
+// after the last `i64`. A moment that is later than that one is at it.
 fn cron.next(c: cron.Schedule, ref z: zone.Zone, seconds: i64) -> option.Option(i64) {
   let r = if c.hours == 16777215 {
     cron.by_time(c, z, seconds, 40)
   } else {
-    let shown = time.floor_div(seconds + zone.kind_at(z, seconds).offset, 60);
+    let shown = cron.minute_shown(seconds, zone.kind_at(z, seconds).offset);
     // From some hours before on, for minutes that were left out by a change just now.
     cron.by_clock(c, z, seconds, shown - 180, cron.no_time(), 4000)
   };
-  if r == cron.no_time() { option.Option.none() } else { option.Option.some(r) }
+  // `cron.no_time()` is before every moment.
+  if seconds < r { option.Option.some(r) } else { option.Option.none() }
 }

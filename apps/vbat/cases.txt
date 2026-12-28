@@ -2907,7 +2907,7 @@ run	.
 status	1
 # ours
 run	--version
-out	vbat 0.2.2
+out	vbat 0.3.0
 status	0
 # ours
 run	-r	28:x	s.txt

@@ -1044,6 +1044,9 @@ written with, its *scale*. Where digits are lost, the call says how many are kep
 | `decimal.compare(a, b)`, `decimal.eq(a, b)`, `decimal.sign(a)`, `decimal.is_zero(a)` | By value: 1.0 and 1.00 are equal. |
 | `decimal.trim(a)`, `decimal.neg(a)`, `decimal.abs(a)`, `decimal.clone(a)`, `decimal.free(a)` | `trim` drops zeros at the end. `neg` and `abs` take their argument. |
 
+`compare` and `eq` are quick for any two scales. A sum or a difference has all of its digits: 1 and a number with a billion
+places after the point give a billion digits, and take the time and the memory for them.
+
 `how` is a `decimal.Rounding`: `half_even`, `half_up` (from 0) and `half_down` (to 0) go to the nearest and differ in the
 middle; `down` goes to 0, `up` from it, `floor` to the smaller and `ceiling` to the larger number.
 
@@ -1155,6 +1158,11 @@ the distance from UTC, in minutes, at which it is told.
 | `calendar.add_seconds(m, n)`, `calendar.compare(a, b)`, `calendar.ns(m)` | Counting with moments. |
 | `calendar.parse(s)`, `calendar.text(m)`, `calendar.parse_date(s)`, `calendar.date_text(d)` | RFC 3339: `2026-01-31T23:59:59.25+01:00`. |
 | `calendar.parse_http(s, year)`, `calendar.http(m)` | `Sat, 31 Jan 2026 22:59:59 GMT`; the two old forms are read, too. |
+
+Every number is allowed, here and in `std/dates.vow`: a day or a moment that does not fit into an `i64` is the first or the last
+one that does, as `time.after` has it. A zone and a schedule of `std/cron.vow` answer for every second; after the last one `cron.next`
+gives `none`, and `cron.is_due` is `false` at an hour or a minute that no clock shows. A walk of `std/rrule.vow` that begins before
+the year -9999 begins with it.
 
 [`DATA.md`](DATA.md) has time zones by name and other formats of dates.
 
@@ -1979,6 +1987,8 @@ BLAKE3, a cryptographic hash.
 | `blake3.derive(context, secret, n)` | A key of `n` bytes from a secret, for the purpose that `context` names. |
 | `blake3.start()`, `blake3.start_keyed(key)` | A hasher for text that comes in pieces. |
 | `blake3.add(h, s)`, `blake3.add_range(h, s, from, to)`, `blake3.finish(h, n)`, `blake3.drop(h)` | Adds, and gives the hash with `n` bytes. |
+
+A length that there is no room for ends the program with `out of memory`, as with `sha3.shake`.
 
 ```vow
 import "std/blake3.vow";

@@ -268,7 +268,7 @@ proc order.opens(
   }
 }
 
-// A channel with room for `n` values.
+// A channel with room for `n` values. As with `chan.new`, the memory for all of them is taken at once.
 proc order.open(
   ghost T: Own, ghost value: i64, ghost room: i64, ghost k: i64, c: order.Channel(T, value, room),
   turn: order.Turn(k), n: i64
@@ -427,7 +427,7 @@ fn order.requests(ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64)
   order.Requests.requests()
 }
 
-// A channel with room for `n` requests.
+// A channel with room for `n` requests, whose memory is taken at once, as with `chan.new`.
 proc order.open_requests(
   ghost Q: Own, ghost A: Own, ghost value: i64, ghost room: i64, ghost k: i64,
   c: order.Requests(Q, A, value, room), turn: order.Turn(k), n: i64
@@ -695,6 +695,7 @@ type order.Sides(T: Own, value: i64, room: i64) : Own {
   sides(to: order.Out(T, value, room), from: order.In(T, value, room)),
 }
 
+// Room for `n` values, whose memory is taken at once, as with `chan.new`.
 proc order.sides(
   ghost T: Own, ghost value: i64, ghost room: i64, n: i64
 ) -> order.Sides(T, value, room)

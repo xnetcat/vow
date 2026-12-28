@@ -6060,12 +6060,17 @@ proc http.host(
 
 proc http.always(ref q: http.Request) -> Bool { true }
 
+// The threads of a server, from 1 to 1024. All of them are started before the first connection is accepted. With far more the
+// server answers nobody for a long time, or the system starts no further one and the program ends: a Mac may allow a program
+// no more than 2048.
+fn http.crew(threads: i64) -> i64 { std.max(1, std.min(threads, 1024)) }
+
 proc http.serve_as(
   ghost C: Own, ghost S: Own, l: net.Listener, f: http.Front, threads: i64, limits: http.Limits,
   ref c: C, make: proc(ref c: C) -> S, whole: proc(ref q: http.Request) -> Bool,
   answer: proc(s: S, u: http.Upload, q: http.Request) -> http.Turn(S), free: proc(s: S)
 ) -> io.Done {
-  let crew = if threads < 1 { 1 } else { threads };
+  let crew = http.crew(threads);
   let ends(give, seats) = chan.new(S, crew);
   loop (n: i64 = 0) -> Unit {
     if n < crew {
@@ -6094,7 +6099,7 @@ proc http.serve_only(
   )
 }
 
-// Serves connections on `threads` new threads, or one, and waits until `answer` ends the
+// Serves connections on `threads` new threads, at least one and at most 1024, and waits until `answer` ends the
 // server. The result is an error when accepting fails.
 //
 // A thread takes a request that is there with its body, and answers it. Clients that are silent or slow wait without a thread, up to 10,000 of
@@ -6163,7 +6168,7 @@ proc http.serve_front_until(
   l: net.Listener, f: http.Front, threads: i64, limits: http.Limits, ref s: task.Stop, grace: i64,
   answer: proc(w: http.Waiting, q: http.Request) -> http.Step
 ) -> io.Done {
-  let crew = if threads < 1 { 1 } else { threads };
+  let crew = http.crew(threads);
   let ends(give, seats) = chan.new(Unit, crew);
   loop (n: i64 = 0) -> Unit {
     if n < crew {

@@ -1,0 +1,19 @@
+// `std/text.vow`: an element of a list that is not there.
+import "std/text.vow";
+
+proc nth_is(i: i64, ref want: Str) -> Bool {
+  let line = "a b c";
+  let l = text.words(line);
+  let t = text.nth(l, i, "other");
+  let good = Str.eq(t, want);
+  Str.drop(t);
+  Str.drop(line);
+  text.drop_list(l);
+  good
+}
+
+proc test.an_index_that_is_none() -> Bool {
+  nth_is(0, "a") && nth_is(2, "c") && nth_is(3, "other") && nth_is(-1, "other")
+    && nth_is(-9223372036854775808, "other") && nth_is(-9223372036854775807, "other")
+    && nth_is(9223372036854775807, "other")
+}

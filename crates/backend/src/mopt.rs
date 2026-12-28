@@ -3369,7 +3369,12 @@ fn legalize(f: &mut Fun) {
                     x.register(b);
                 }
                 Inst::Wide { .. } => {}
-                Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("made later, by fold_memory"),
+                // Made by `fold_memory`, and seen here after `tails`.
+                Inst::BinMem { addr, .. } | Inst::FBinMem { addr, .. } => x.addr(addr),
+                Inst::Update { addr, val, .. } => {
+                    x.addr(addr);
+                    x.immediate(val);
+                }
                 Inst::Const { .. }
                 | Inst::FConst { .. }
                 | Inst::Copy { .. }
@@ -3899,6 +3904,8 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
         fold_memory(f);
         check(f, "fold_memory");
         if crate::x86opt::tails::run(f) {
+            // It merges blocks, too, and a choice between two constants cannot be an instruction.
+            legalize(f);
             check(f, "tails");
         }
     }
