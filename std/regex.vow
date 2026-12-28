@@ -14,9 +14,9 @@
 //   (?u)  (?u:\w)  (?iu)                  the digits, letters and spaces of all languages in `\d`, `\w`, `\s`, `\b` and with `i`
 //   \n \t \r \f \v \x41 \x{1F600} \u00E9 \.  characters
 // Without `(?u)` digits, letters and spaces are those of ASCII in `\d`, `\w`, `\s`, `\b` and `(?i)`. Under `(?u)` a letter of a word, for `\b`
-// and its relatives, is what `\w` has there; inside a character none of them holds, and next to bytes that are not UTF-8 `\B` and the
-// half ones do not. `(?-u:\b)` is that of ASCII. `[[:alpha:]]` and the like are always ASCII. Looking ahead or back and referring to a
-// group (`\1`) take more than linear time and are errors.
+// and its relatives, is what `\w` has there; inside a character none of them holds. `\B` does not hold next to a byte that is not UTF-8,
+// nor does `\b{start-half}` right behind one or `\b{end-half}` right in front of one. `(?-u:\b)` is that of ASCII. `[[:alpha:]]` and the
+// like are always ASCII. Looking ahead or back and referring to a group (`\1`) take more than linear time and are errors.
 //
 // The match is the first one, and of those the one that Perl, Python and JavaScript find: the first alternative that
 // leads to a match. They differ among themselves where a round of a repetition can match nothing. Here, as in Rust,

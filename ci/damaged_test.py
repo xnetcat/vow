@@ -85,7 +85,8 @@ def toml_read(b):
 
 
 # What TOML 1.1 has more than 1.0: a time without seconds, `\e` and `\x41`, and `{ .. }` in several lines or with a comma at its end.
-TOML_11 = re.compile(rb"(?<![\d:+-])\d\d:\d\d(?!:\d\d)|\\[ex]|\{[^}]*[\n#]|,[ \t\r\n]*\}")
+# There may be up to two more pairs of braces in the braces.
+TOML_11 = re.compile(rb"(?<![\d:+-])\d\d:\d\d(?!:\d\d)|\\[ex]|\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*[\n#]|,[ \t\r\n]*\}")
 
 
 def toml_11(b):

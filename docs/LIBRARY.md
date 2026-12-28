@@ -604,9 +604,10 @@ proc main() {
 ```
 
 Under `(?u)`, `\b`, `\B`, `\b{start}`, `\b{end}`, `\b{start-half}` and `\b{end-half}` go by the letters that `\w` has there, and
-`(?-u:\b)` stays that of ASCII. None of them holds between the bytes of one character, and next to bytes that are not UTF-8 `\B` and the
-half ones do not. They do what Rust's crate `regex` 1.13 does, but for two things: the crate looks back over up to three bytes that
-continue no character, so that in `é\x80x` it finds no `\b` in front of the `x`, which is found here; and its Unicode is 16, here 17.
+`(?-u:\b)` stays that of ASCII. None of them holds between the bytes of one character. `\B` does not hold next to a byte that is not
+UTF-8, nor does `\b{start-half}` right behind one or `\b{end-half}` right in front of one. They do what Rust's crate `regex` 1.13 does,
+but for two things: the crate looks back over up to three bytes that continue no character, so that in `é\x80x` it finds no `\b` in
+front of the `x`, which is found here; and its Unicode is 16, here 17.
 
 ```vow
 import "std/regex.vow";

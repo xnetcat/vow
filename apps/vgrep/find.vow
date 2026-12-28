@@ -11,7 +11,7 @@ import "std/time.vow";
 
 // Whether no byte of `s` from `i` up to `end` is beyond ASCII.
 fn vgrep.is_ascii(ref s: Str, i: i64, end: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
-  if i < end && i <= Str.len(s) - 32 {
+  if i <= Str.len(s) - 32 && i + 32 <= end {
     let x = simd32.u8x32.load_str(s, i);
     let low = simd32.u8x32.eq(simd32.u8x32.min(x, simd32.u8x32.splat(127)), x);
     simd32.u8x32.bits(low) == 4294967295 && vgrep.is_ascii(s, i + 32, end)
