@@ -26,6 +26,10 @@ type Range = (i64, i64);
 const ALL: Range = (i64::MIN, i64::MAX);
 const NONE: Range = (i64::MAX, i64::MIN);
 
+/// The name of the number in the condition of its type. No program can write it: a parameter or a field may be called `self`, too, and
+/// what a condition says about that one says nothing about the number.
+const THE_NUMBER: &str = "the number";
+
 /// How many refinements of refinements are looked through.
 const MAX_LAYERS: u32 = 16;
 
@@ -141,7 +145,7 @@ impl Lowerer<'_> {
     }
 
     /// The numbers that a value of the type `ty`, in scope of `entries`, can be; `None` when it is none.
-    fn numbers(&mut self, entries: &mut Vec<Entry>, ty: &TermRef, layers: u32) -> Option<Range> {
+    fn numbers(&mut self, entries: &mut [Entry], ty: &TermRef, layers: u32) -> Option<Range> {
         let nf = self.normalize_in(entries, ty, ty.span()).ok()?;
         let (head, args) = spine(&nf.term);
         let Term::Global { name, .. } = &**head else { return None };
@@ -161,12 +165,12 @@ impl Lowerer<'_> {
     /// The numbers of the type `value` for which the condition `cond` holds, which is in scope of one more.
     fn refined(&mut self, entries: &mut Vec<Entry>, value: &TermRef, cond: &TermRef, layers: u32) -> Option<Range> {
         let of = self.numbers(entries, value, layers)?;
-        entries.push(Entry::new(&REFINED_VALUE.into(), value, Def::Abstract, Slot::Erased));
+        entries.push(Entry::new(&THE_NUMBER.into(), value, Def::Abstract, Slot::Erased));
         let cond = self.normalize_in(entries, cond, cond.span());
         entries.pop();
         let cond = cond.ok()?;
         // Only what the condition depends on is in the scope of its normal form.
-        let Some(k) = cond.scope.iter().rposition(|e| *e.name == *REFINED_VALUE).map(|l| (cond.scope.len() - 1 - l) as u32) else {
+        let Some(k) = cond.scope.iter().rposition(|e| *e.name == *THE_NUMBER).map(|l| (cond.scope.len() - 1 - l) as u32) else {
             return Some(of);
         };
         let Term::Eq { lhs, rhs, .. } = &*cond.term else { return Some(of) };

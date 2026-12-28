@@ -192,10 +192,10 @@ impl Types {
     }
 
     /// The value whose number `j`, in the order of `leaves`, is what `leaf` says; and its expression.
-    fn from_leaves<V>(&self, t: &Ty, next: &mut usize, leaf: &dyn Fn(usize) -> V, data: &dyn Fn(usize, Vec<V>) -> V) -> V {
+    fn with_leaves<V>(&self, t: &Ty, next: &mut usize, leaf: &dyn Fn(usize) -> V, data: &dyn Fn(usize, Vec<V>) -> V) -> V {
         match t {
             Ty::Data(k) => {
-                let fields = self.0[*k][0].iter().map(|t| self.from_leaves(t, next, leaf, data)).collect();
+                let fields = self.0[*k][0].iter().map(|t| self.with_leaves(t, next, leaf, data)).collect();
                 data(*k, fields)
             }
             _ => {
@@ -362,7 +362,7 @@ fn loops(types: &Types, t: usize, r: &mut Rng, name: &str) -> Option<(String, St
         _ => format!("{of}{}", leaves[j].0),
     };
     let record =
-        |leaf: &dyn Fn(usize) -> String| types.from_leaves(&ty, &mut 0, leaf, &|k, fields| format!("T{k}.c0({})", fields.join(", ")));
+        |leaf: &dyn Fn(usize) -> String| types.with_leaves(&ty, &mut 0, leaf, &|k, fields| format!("T{k}.c0({})", fields.join(", ")));
     let fill = record(&|j| made(&leaves[j].1, &format!("i *% {} +% {}", start[j].0, start[j].1).replace("% -", "% -")));
     let change = record(&|j| made(&leaves[j].1, &format!("{} +% {}", number(from[j].0, "x"), from[j].1)));
     let sum: String = (0..count).map(|j| format!(" +% {} *% {}", number(j, "x"), by[j])).collect();
@@ -563,6 +563,31 @@ proc main() {{
     );
     let files: Vec<&str> = FILES.into_iter().chain([&*src]).collect();
     assert_eq!(run_all_files(&files), ("2\n1\n4999999999\n4294967296\n4999999999\n199\n199\n69999\n".into(), 0));
+}
+
+/// What a condition says about another number called `self`, or about a parameter, is not said about the number in the field.
+#[test]
+fn a_condition_about_another_number_is_not_one_about_this_one() {
+    for (types, value) in [
+        ("type P(self: i64) { p(x: W(self)) }", "P.p(7, 100000)"),
+        ("type P { p(self: i64, x: W(self), y: W(self), z: W(self)) }", "P.p(7, 100000, 100000, 100000)"),
+        ("type P(n: i64) { p(x: W(n)) }", "P.p(7, 100000)"),
+        ("type P { p(n: i64, x: W(n), y: W(n), z: W(n)) }", "P.p(7, 100000, 100000, 100000)"),
+        ("type P { p(x: W(7)) }", "P.p(100000)"),
+        ("type V(self: i64) = W(self) where self in 0..=255\ntype P { p(x: V(7)) }", "P.p(200)"),
+    ] {
+        let src = format!(
+            "type W(n: i64) = i64 where n in 0..=255
+{types}
+proc main() {{
+  let a = Array.new(3, {value});
+  io.print_i64(a[1].x);
+  Array.drop(a);
+}}"
+        );
+        let want = if value.contains("200") { "200\n" } else { "100000\n" };
+        assert_eq!(run_all(&src), (want.into(), 0), "{types}");
+    }
 }
 
 /// The width of a field cannot depend on a number either.
