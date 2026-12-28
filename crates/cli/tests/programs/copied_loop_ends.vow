@@ -1,0 +1,40 @@
+// The end of a loop is copied to the ways that lead to it. On the way that gives `false`, `good && same` is then a choice
+// between two constants, which the optimiser for x86-64 once left as it was: the program could not be built.
+type Got { read(x: i64), failed(what: i64, at: i64) }
+
+fn get(k: i64, n: i64) -> Got decreases n {
+  if n <= 0 {
+    if i64.rem(k, 5) == 0 { Got.read(k) } else { Got.failed(1, k) }
+  } else {
+    get(k, n - 1)
+  }
+}
+
+// Whether every one of four values failed where it should. The third one is `third`.
+proc all(third: i64) -> Bool {
+  loop (k: i64 = 0, good: Bool = true) -> Bool {
+    if k < 4 {
+      let i = if k == 0 {
+        2
+      } else {
+        if k == 1 { 3 } else { if k == 2 { third } else { 9223372036854775807 } }
+      };
+      let same = match get(i, 3) {
+        read(x) => {
+          print_line(x);
+          false
+        },
+        failed(what, at) => what == 1 && at == i,
+      };
+      continue(k + 1, good && same)
+    } else {
+      break(good)
+    }
+  }
+}
+
+proc main() -> i64 {
+  if all(9223372036854775806) { print_line(1) }
+  if all(10) { print_line(2) }
+  0
+}
