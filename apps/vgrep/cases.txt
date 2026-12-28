@@ -4090,3 +4090,7 @@ run	-r	<$0>	\\A.\\z
 in	abc\ndef\n\na\n
 out	<a>
 status	0
+# ours: the version.
+run	--version
+out	vgrep 0.3.0
+status	0

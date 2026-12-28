@@ -85,8 +85,9 @@ fn socket.part(out: Str, ref s: Str, i: i64, n: i64) -> Str decreases n {
     socket.part(text.push_byte(out, text.byte_at(s, i)), s, i + 1, n - 1)
   }
 }
-fn socket.part_long(ghost out: Str, ref s: Str, i: i64, n: i64) -> Str.len(socket.part(out, s, i, n))
-  <= Str.len(out) + n
+fn socket.part_long(
+  ghost out: Str, ref s: Str, i: i64, n: i64
+) -> Str.len(socket.part(out, s, i, n)) <= Str.len(out) + n
   where 0 <= n, n <= 100000, Str.len(out) <= 1000000 - n decreases n {
   if n <= 0 || Str.len(s) <= i {
     auto
@@ -164,7 +165,9 @@ proc socket.ready(fd: i64, ms: i64) -> Bool {
   r
 }
 // The shorter of two times to wait, where one below 0 has no end.
-fn socket.sooner(a: i64, b: i64) -> i64 { if a < 0 { b } else if b < 0 { a } else { std.min(a, b) } }
+fn socket.sooner(a: i64, b: i64) -> i64 {
+  if a < 0 { b } else if b < 0 { a } else { std.min(a, b) }
+}
 type socket.Read : Own { read(s: Str, ended: Bool) }
 // What is there: at least one byte, unless the connection has ended.
 proc socket.read(fd: i64) -> socket.Read {
@@ -315,7 +318,9 @@ fn socket.instead_of(old: socket.Coming, new: socket.Coming) -> socket.Coming {
 }
 fn socket.emptied(c: socket.Coming) -> socket.Coming { c with { s = text.clear(c.s) } }
 // The text is wanted once more, when it is there.
-fn socket.once_more(c: socket.Coming) -> socket.Coming { c with { more = std.min(c.more + 1, 100) } }
+fn socket.once_more(c: socket.Coming) -> socket.Coming {
+  c with { more = std.min(c.more + 1, 100) }
+}
 // A part has come.
 proc socket.goes_on(c: socket.Coming, s: Str) -> socket.Coming {
   let end = c.end;

@@ -9,7 +9,7 @@
 //
 // All of the language is read: blocks by indentation, `[..]` and `{..}`, the five forms of strings, anchors and aliases, tags, `<<` for the members
 // of another object, and several documents in one text (`yaml.parse_all`). Plain words follow the core schema of YAML 1.2: `true` and `false` are Bools, `yes`, `no` and
-// `on` are strings, `0o14` is 12 and `014` is 14.
+// `on` are strings, `0o14` is 12 and `014` is 14. A number that is too large for every `f64`, such as `1e999`, stays the string it is written as.
 //
 // What becomes something else: a name in an object is a string, `8080: x` has the name "8080". An alias is a copy. A value with a tag that is not one of
 // `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` becomes an object with the tag as its one name: `!Ref a` is `{"!Ref": "a"}`. Comments are
@@ -979,6 +979,11 @@ rec {
 
 // ----- Values -----
 
+// `x` as a value; nothing for one that no `f64` holds, which would be written as `null` in JSON.
+fn yaml.finite(x: f64) -> option.Owned(json.Value) {
+  if float.is_finite(x) { option.Owned.some(json.Value.num(x)) } else { option.Owned.none() }
+}
+
 // The number in the digits from `i` on, all of base 2 to the `bits`; one that does not fit is the nearest `f64`.
 proc yaml.based(ref s: Str, i: i64, bits: i64) -> option.Owned(json.Value) {
   let base = i64.shl(1, bits);
@@ -991,7 +996,7 @@ proc yaml.based(ref s: Str, i: i64, bits: i64) -> option.Owned(json.Value) {
         } else if x <. 9223372036854775807.0 {
           option.Owned.some(json.Value.int(n))
         } else {
-          option.Owned.some(json.Value.num(x))
+          yaml.finite(x)
         }
       )
     } else if d < 0 || base <= d {
@@ -1032,7 +1037,7 @@ proc yaml.decimal(ref s: Str, first: i64) -> option.Owned(json.Value) {
       let r = match n {
         some(n) => option.Owned.some(json.Value.int(n)),
         none => match float.parse(number) {
-          some(x) => option.Owned.some(json.Value.num(x)),
+          some(x) => yaml.finite(x),
           none => option.Owned.none(json.Value),
         },
       };

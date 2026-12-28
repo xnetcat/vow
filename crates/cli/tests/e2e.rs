@@ -489,12 +489,14 @@ fn user_files_cannot_declare_names_under_std() {
     assert_eq!(vow(&["check", s(&f)]).status, Some(0));
 }
 
+#[cfg(debug_assertions)]
 fn vow_rejecting(cache: &Path, reject: &str, args: &[&str]) -> Out {
     let mut cmd = Command::new(vow_bin());
     cmd.args(args).env(vow_cli::CACHE_DIR_VAR, cache).env(vow_cli::testing::REJECT_VAR, reject);
     run_cmd(&mut cmd, Duration::from_secs(120))
 }
 
+#[cfg(debug_assertions)]
 fn cache_entries(cache: &Path) -> usize {
     let mut n = 0;
     for dir in std::fs::read_dir(cache).into_iter().flatten().flatten() {

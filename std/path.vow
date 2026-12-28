@@ -128,7 +128,8 @@ fn path.has_disk(ref p: Str) -> Bool {
 //
 // A link on the disk can still lead elsewhere.
 fn path.is_local(ref p: Str) -> Bool {
-  if Str.len(p) == 0 || path.is_absolute(p) || path.has_disk(p) || path.has(p, 0) || path.has(p, '\\') {
+  if Str.len(p) == 0 || path.is_absolute(p) || path.has_disk(p) || path.has(p, 0)
+    || path.has(p, '\\') {
     false
   } else {
     let clean = path.normal(p);

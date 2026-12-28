@@ -3,41 +3,32 @@
 import "std/option.vow";
 
 // Freed by one proc each, and not used after that: both are linear.
-extern "C"
-type notes.Db;
-extern "C"
-type notes.Query;
+extern "C" type notes.Db;
+extern "C" type notes.Query;
 
-extern "C"
-proc notes.c.open(
+extern "C" proc notes.c.open(
   ref path: c.string, db: c.out(option.Owned(notes.Db))
 ) -> c.int = "sqlite3" "sqlite3_open";
 // A database with queries that are still there is closed when the last of them is freed.
-extern "C"
-proc notes.c.close(db: notes.Db) -> c.int = "sqlite3" "sqlite3_close_v2";
-extern "C"
-proc notes.c.prepare(
+extern "C" proc notes.c.close(db: notes.Db) -> c.int = "sqlite3" "sqlite3_close_v2";
+extern "C" proc notes.c.prepare(
   ref db: notes.Db, ref sql: c.string, size: c.is(-1), query: c.out(option.Owned(notes.Query)),
   rest: c.null
 ) -> c.int = "sqlite3" "sqlite3_prepare_v2";
-extern "C"
-proc notes.c.finalize(q: notes.Query) -> c.int = "sqlite3" "sqlite3_finalize";
-extern "C"
-proc notes.c.step(ref q: notes.Query) -> c.int = "sqlite3" "sqlite3_step";
+extern "C" proc notes.c.finalize(q: notes.Query) -> c.int = "sqlite3" "sqlite3_finalize";
+extern "C" proc notes.c.step(ref q: notes.Query) -> c.int = "sqlite3" "sqlite3_step";
 // -1 as the last argument: SQLite copies the text before it returns.
-extern "C"
-proc notes.c.bind_text(
+extern "C" proc notes.c.bind_text(
   ref q: notes.Query, at: c.int, ref text: Str, size: c.int, copy: c.is(-1)
 ) -> c.int
   where size <= Str.len(text) = "sqlite3" "sqlite3_bind_text";
-extern "C"
-proc notes.c.int(ref q: notes.Query, column: c.int) -> i64 = "sqlite3" "sqlite3_column_int64";
-extern "C"
-proc notes.c.text(ref q: notes.Query, column: c.int) -> option.Owned(
+extern "C" proc notes.c.int(
+  ref q: notes.Query, column: c.int
+) -> i64 = "sqlite3" "sqlite3_column_int64";
+extern "C" proc notes.c.text(ref q: notes.Query, column: c.int) -> option.Owned(
   c.string
 ) = "sqlite3" "sqlite3_column_text";
-extern "C"
-proc notes.c.message(ref db: notes.Db) -> c.string = "sqlite3" "sqlite3_errmsg";
+extern "C" proc notes.c.message(ref db: notes.Db) -> c.string = "sqlite3" "sqlite3_errmsg";
 
 proc notes.close(db: notes.Db) {
   let status = notes.c.close(db);

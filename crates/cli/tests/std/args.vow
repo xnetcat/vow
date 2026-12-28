@@ -125,6 +125,37 @@ fn verdict(p: args.Program) -> Str {
 }
 
 // A mistake in the declarations shows whatever the arguments are.
+proc said(line: Str) -> Str {
+  let p = args.version(args.program("resize", ""), "1.2.0");
+  let added(p, input) = args.positional(p, "INPUT", "The picture.");
+  let words = text.split(line, " ");
+  Str.drop(line);
+  let parsed = args.parse(p, words);
+  args.free(p);
+  match parsed {
+    error(s) => std.append("wrong: ", s),
+    help(s) => s,
+    ok(r) => {
+      let s = args.or(r, input, "");
+      args.free_result(r);
+      s
+    },
+  }
+}
+
+// `--version` shows its text and ends the program as `--help` does; without the declaration it is an option like any other.
+proc test.version() -> Bool {
+  let help = "Usage: resize [OPTIONS] INPUT\n\nArguments:\n  INPUT          The picture.\n\nOptions:\n      --version  Shows the version.\n  -h, --help     Shows this text.\n";
+  let good = is(said("--version"), "resize 1.2.0\n")
+    && is(said("a --version --what"), "resize 1.2.0\n") && is(said("-- --version"), "--version")
+    && is(said("a"), "a") && is(said("--help"), help)
+    && is(said("a --version=1"), "wrong: --version takes no value")
+    && is(said("a --versio"), "wrong: unknown option \"--versio\", did you mean `--version`?")
+    && is(run("--version"), "unknown option \"--version\"");
+  Str.drop(help);
+  good
+}
+
 proc test.wrong_declarations() -> Bool {
   let added(p, a) = args.flag(args.program("p", ""), "all", "a", "");
   let added(p, b) = args.flag(p, "any", "a", "");
