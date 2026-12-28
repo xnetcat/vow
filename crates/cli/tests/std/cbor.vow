@@ -57,3 +57,29 @@ proc test.texts_in_parts() -> Bool {
   again("7f62c3a46161ff", "63c3a461") && again("7f61c361a4ff", "") && again("7f61c3ff", "")
     && again("5f41c341a4ff", "42c3a4")
 }
+
+// A place behind the end is the end, however far behind.
+proc test.a_place_behind_the_end() -> Bool {
+  let s = "\x01\x02";
+  let good = loop (k: i64 = 0, good: Bool = true) -> Bool {
+    if k < 4 {
+      let i = if k == 0 {
+        2
+      } else {
+        if k == 1 { 3 } else { if k == 2 { 9223372036854775806 } else { 9223372036854775807 } }
+      };
+      let same = match cbor.next(s, i) {
+        read(v, _) => {
+          pack.free(v);
+          false
+        },
+        failed(what, at) => what == 1 && at == 2,
+      };
+      continue(k + 1, good && same)
+    } else {
+      break(good)
+    }
+  };
+  Str.drop(s);
+  good
+}

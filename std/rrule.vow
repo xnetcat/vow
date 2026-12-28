@@ -7,7 +7,7 @@
 // The times are those that a clock on the wall shows: an event at 9:00 is at 9:00 in summer and in winter. Where the clock leaves out a time,
 // the moment is as much later as the clock jumps; of a time that comes twice it is the first. The moments always get later: one that is not after the
 // one before it or lies before the start is left out, and COUNT does not count it. An UNTIL with `Z` is a moment, without it a time that clocks show.
-// Rules without an end stop with the year 9999.
+// Rules without an end stop with the year 9999. A walk that begins before the year -9999 begins with it.
 //
 // INTERVAL and COUNT are 1,000,000 at most. A 60 in BYSECOND is read as 59, since there are no leap seconds.
 //
@@ -759,17 +759,23 @@ fn rrule.can_be(ref r: rrule.Rule, from: i64) -> Bool {
 }
 
 // Begins at `m`, whose time as the clocks of the zone show it fills what the rule leaves open. `m` itself is only one of the times if it fits the rule.
+// A moment before the year -9999 is taken as the first one of that year, and after the year 9999 there are no times.
 fn rrule.start(ref r: rrule.Rule, ref z: zone.Zone, m: calendar.Moment) -> rrule.Walk {
-  let from = m.seconds + zone.kind_at(z, m.seconds).offset;
+  // 1 January -9999, and ten days after the end of all.
+  let start = std.max(-377705116800, std.min(m.seconds, 253403164800));
+  let from = start + zone.kind_at(z, start).offset;
   let day = time.floor_div(from, 86400);
   let rule = rrule.filled(
     rrule.Rule.clone(r), calendar.date_of(day), calendar.weekday(day), from - 86400 * day
   );
   // In UTC the moment is what counts, and the clock is at most a day away from it: then there is no more to look at.
-  let bound = if r.utc { r.until + zone.kind_at(z, r.until).offset + 86400 } else { r.until };
+  let bound = if r.utc {
+    std.sat_add(std.sat_add(r.until, zone.kind_at(z, r.until).offset), 86400)
+  } else {
+    r.until
+  };
   let count = if rrule.can_be(rule, from) { r.count } else { 0 };
   rrule.Walk.walk(
-    rule, zone.clone(z), m.seconds, from, bound, 0, vec.new(), vec.new(), vec.new(), 0, count,
-    m.seconds - 1
+    rule, zone.clone(z), start, from, bound, 0, vec.new(), vec.new(), vec.new(), 0, count, start - 1
   )
 }

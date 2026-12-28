@@ -41,3 +41,54 @@ proc test.refuses() -> Bool {
     && wrong_at("* * 0 * *") == 3 && wrong_at("*/0 * * * *") == 1 && wrong_at("* * * JANU *") == 4
     && wrong_at("0 0 1 1 0") == -1
 }
+
+proc due_at(c: cron.Schedule, hour: i64, minute: i64) -> Bool {
+  cron.is_due(c, calendar.Date.date(2026, 3, 15), hour, minute)
+}
+
+proc test.no_clock_shows_that() -> Bool {
+  let schedule = "0 12 * * *";
+  let good = match cron.parse(schedule) {
+    ok(c) => due_at(c, 12, 0) && !due_at(c, 76, 0) && !due_at(c, -52, 0) && !due_at(c, 12, 64)
+      && !due_at(c, 12, -9223372036854775808) && !due_at(c, 9223372036854775807, 0),
+    wrong(_) => false,
+  };
+  let _ = Str.drop(schedule);
+  good
+}
+
+// The moments were worked out in Python, by cycles of 400 years. After the last second nothing is due, and what is due later than
+// that is at it.
+proc test.the_ends_of_time() -> Bool {
+  let max = 9223372036854775807;
+  next_is("0 12 * * *", -9223372036854775808, -9223372036854766800)
+    && next_is("0 12 * * *", 9223372036844775807, 9223372036844820000)
+    && next_is("0 12 * * *", max, -1) && next_is("* * * * *", max - 30, 9223372036854775800)
+    && next_is("0 0 29 2 *", max - 30, max) && next_is("0 0 30 2 *", -9223372036854775808, -1)
+}
+
+// A zone in which the clocks are set half an hour ahead once, at `change`, and which has no rule for later.
+proc next_with_one_change(ref schedule: Str, change: i64, t: i64) -> i64 {
+  let times = vec.push(vec.new(i64), change);
+  let to = vec.push(vec.new(i64), 1);
+  let kinds = vec.push(vec.new(zone.Kind), zone.Kind.kind(0, false, 0));
+  let kinds = vec.push(kinds, zone.Kind.kind(1800, false, 0));
+  let z = zone.Zone.zone("", times, to, kinds, "A", zone.Rule.none, -9223372036854775808);
+  let r = match cron.parse(schedule) {
+    ok(c) => option.or(cron.next(c, z, t), -1),
+    wrong(_) => -2,
+  };
+  zone.free(z);
+  r
+}
+
+// Such a change does not come again every 400 years, wherever it is.
+proc test.a_change_far_away() -> Bool {
+  let max = 9223372036854775807;
+  next_with_one_change("@hourly", 1152921529852408576, 1152921542475189376) == 1152921542475191400
+    && next_with_one_change("30 5 * * *", max - 1000000, max - 500000) == 9223372036854306000
+    && next_with_one_change("*/15 * * * *", max - 1000000, max - 5000) == 9223372036854771300
+    && next_with_one_change("*/15 * * * *", max - 1000000, max - 300) == 9223372036854775800
+    && next_with_one_change("30 5 * * *", max - 1000000, max - 5000) == max
+    && next_with_one_change("30 5 * * *", max, max) == -1
+}

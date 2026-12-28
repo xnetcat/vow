@@ -1442,6 +1442,64 @@ fn a_server_on_several_threads() {
     }
 }
 
+/// Any number is a number of threads: more than any system can start are the most that a server has, and fewer than one are one.
+/// With a chain of connections of that length, which is made before the first thread.
+#[test]
+fn a_server_with_any_number_of_threads() {
+    let p = source(
+        "a_server_with_any_number_of_threads.vow",
+        r#"
+import "std/http.vow";
+import "std/env.vow";
+import "std/task.vow";
+
+proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+  http.drop_request(q);
+  http.Step.stop(http.respond(w, http.text(200, "served")))
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let n = text.nth(args, 0, "");
+  let how = text.nth(args, 1, "");
+  text.drop_list(args);
+  let threads = option.or(text.parse_i64(n), 0);
+  let until = Str.eq(how, "until");
+  Str.drop(n);
+  Str.drop(how);
+  let ok(l) = net.listen(net.local(0)) else { error(code) => code };
+  match net.listener_address(l) {
+    ok(a) => std.print_line(http.put("listening on http://", net.show(a))),
+    error(code) => io.print_i64(code),
+  }
+  let done = if until {
+    let s = task.new();
+    let done = http.serve_until(l, threads, http.limits(), s, 5000000000, answer);
+    task.drop(s);
+    done
+  } else {
+    http.serve(l, threads, http.limits(), answer)
+  };
+  match done {
+    ok => 0,
+    error(code) => code,
+  }
+}
+"#,
+    );
+    for how in ["serve", "until"] {
+        for threads in [i64::MIN, 0, 100_000_000, i64::MAX] {
+            let mut s = Running::start(p, Target::Native, &[&threads.to_string(), how]);
+            let mut c = s.connect();
+            c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n").expect("write");
+            let a = read_answer(&mut BufReader::new(&c), false).expect("answer");
+            assert_eq!(a.status, 200, "{how} {threads}");
+            drop(c);
+            assert_eq!(wait(&mut s.child, PATIENCE), Some(0), "{how} {threads}");
+        }
+    }
+}
+
 // ----- The client -----
 
 /// The client in the interpreter: what it prints, what it sent, against a server that sends

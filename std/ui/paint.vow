@@ -18,7 +18,11 @@ type paint.Area { area(x0: i64, y0: i64, x1: i64, y1: i64) }
 
 type paint.Canvas : Own { canvas(w: i64, h: i64, n: i64, px: Bytes(n)) }
 
-fn paint.size(w: i64, h: i64) -> i64 { std.max(w, 0) * std.max(h, 0) * 4 }
+fn paint.size(w: i64, h: i64) -> i64 { std.sat_mul(std.sat_mul(std.max(w, 0), std.max(h, 0)), 4) }
+
+// A canvas is at most 32768 pixels wide and high. A place or a length that is far outside of every canvas is cut to 16777216,
+// so that counting in 16ths of a pixel stays small.
+fn paint.near(x: i64) -> i64 { std.max(-16777216, std.min(x, 16777216)) }
 
 fn paint.meet(a: paint.Area, b: paint.Area) -> paint.Area {
   paint.Area.area(
@@ -144,9 +148,14 @@ proc paint.canvas(w: i64, h: i64, colour: i64) -> paint.Canvas {
   paint.Canvas.canvas(w, h, n, paint.solid(n, Bytes.new(n, 255), 0, n, colour))
 }
 
+// How much of `colour` covers, of 255: from nothing to all of it.
 fn paint.alpha(colour: i64, percent: i64) -> i64 {
   let a = look.bits(colour, 0, 8);
-  if percent == 100 { a } else { i64.div(a * percent + 50, 100) }
+  if percent == 100 {
+    a
+  } else {
+    std.min(i64.div(a * std.max(0, std.min(percent, 25500)) + 50, 100), 255)
+  }
 }
 
 // Fills an area.
@@ -181,11 +190,15 @@ fn paint.shape_area(s: paint.Shape) -> paint.Area {
   paint.Area.area(s.x, s.y, s.x + s.w, s.y + s.h)
 }
 
-// No radius is more than half of the box.
+// The box with its sides near the canvas, as `paint.near` says, and with no radius that is more than half of it.
 fn paint.fitted(s: paint.Shape) -> paint.Shape {
-  let most = std.max(std.min(s.w, s.h) * 8, 0);
+  let x = paint.near(s.x);
+  let y = paint.near(s.y);
+  let w = paint.near(std.sat_add(s.x, s.w)) - x;
+  let h = paint.near(std.sat_add(s.y, s.h)) - y;
+  let most = std.max(std.min(w, h) * 8, 0);
   let r = fn(x: i64) => std.max(std.min(x, most), 0);
-  s with { a = r(s.a), b = r(s.b), c = r(s.c), d = r(s.d) }
+  paint.Shape.shape(x, y, w, h, r(s.a), r(s.b), r(s.c), r(s.d))
 }
 
 // How much of the pixel that is `dx`, `dy` 16ths before the centre of a corner lies in the circle with the radius `r`, of 255.
@@ -289,6 +302,10 @@ proc paint.border(
 ) -> paint.Canvas {
   let s = paint.fitted(s);
   let a = paint.alpha(colour, percent);
+  let top = paint.near(top);
+  let right = paint.near(right);
+  let bottom = paint.near(bottom);
+  let left = paint.near(left);
   let r = paint.meet(paint.meet(paint.shape_area(s), clip), paint.all(c));
   if paint.is_empty(r) || a == 0 || (top <= 0 && right <= 0 && bottom <= 0 && left <= 0) {
     c
@@ -378,7 +395,8 @@ proc paint.shadow(
 ) -> paint.Canvas {
   let s = paint.fitted(s);
   let a = paint.alpha(colour, percent);
-  let t = s with { y = s.y + down };
+  let blur = paint.near(blur);
+  let t = s with { y = s.y + paint.near(down) };
   let r = paint.meet(
     paint.meet(
       paint.Area.area(t.x - blur * 2, t.y - blur * 2, t.x + t.w + blur * 2, t.y + t.h + blur * 2),
@@ -448,7 +466,7 @@ fn paint.new_mask(x: i64, y: i64, w: i64, h: i64) -> paint.Mask {
   let w = std.min(std.max(w, 0), 16384);
   let h = std.min(std.max(h, 0), 16384);
   let n = std.max(w * h, 0);
-  paint.Mask.mask(w, h, x, y, n, Bytes.new(n, 0))
+  paint.Mask.mask(w, h, paint.near(x), paint.near(y), n, Bytes.new(n, 0))
 }
 fn paint.free_mask(m: paint.Mask) -> Unit { match m { mask(w, h, x, y, n, px) => Bytes.drop(px) } }
 
@@ -507,7 +525,11 @@ proc paint.stamp(
   y: i64, colour: i64, percent: i64
 ) -> paint.Canvas {
   let a = paint.alpha(colour, percent);
-  let r = paint.meet(paint.meet(paint.Area.area(x, y, x + mw, y + mh), clip), paint.all(c));
+  // Its sides are brought near the canvas, but where a pixel is in the mask is counted from its true corner and width.
+  let whole = paint.Area.area(
+    paint.near(x), paint.near(y), paint.near(std.sat_add(x, mw)), paint.near(std.sat_add(y, mh))
+  );
+  let r = paint.meet(paint.meet(whole, clip), paint.all(c));
   if paint.is_empty(r) || a == 0 {
     c
   } else {
@@ -515,7 +537,9 @@ proc paint.stamp(
       canvas(w, h, n, px) => {
         let px = loop (v: i64 = r.y0, px: Bytes(n) = px) -> Bytes(n) {
           if v < r.y1 {
-            let j = from + (v - y) * mw + r.x0 - x;
+            let j = std.sat_add(std.sat_add(from, std.sat_mul(v - y, mw)), r.x0 - x);
+            // No mask has that many bytes: what is behind its end, or before its beginning, is not painted.
+            let j = std.max(-4611686018427387904, std.min(j, 4611686018427387904));
             continue(v + 1, paint.tint(n, px, (v * w + r.x0) * 4, k, m, j, r.x1 - r.x0, colour, a))
           } else {
             break(px)

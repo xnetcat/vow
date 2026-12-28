@@ -170,3 +170,35 @@ proc test.each_second_of_a_year() -> Bool {
   Str.drop(rule);
   good
 }
+
+// The seconds of the first time of a rule that begins at `seconds`, or -1.
+proc first_from(ref rule: Str, seconds: i64) -> i64 {
+  match rrule.parse(rule) {
+    wrong(_) => -2,
+    ok(r) => {
+      let z = zone.utc();
+      let w = rrule.start(r, z, calendar.Moment.moment(seconds, 0, 0));
+      let at = match rrule.next(w) {
+        end => -1,
+        at(w, m) => {
+          rrule.free_walk(w);
+          m.seconds
+        },
+      };
+      zone.free(z);
+      rrule.free(r);
+      at
+    },
+  }
+}
+
+// Before the year -9999 a walk begins with it, and after 9999 there is nothing.
+proc test.a_start_at_the_ends_of_time() -> Bool {
+  let max = 9223372036854775807;
+  let min = -9223372036854775808;
+  first_from("FREQ=DAILY", min) == -377705116800
+    && first_from("FREQ=YEARLY;COUNT=2", min) == -377705116800
+    && first_from("FREQ=SECONDLY", min) == -377705116800 && first_from("FREQ=DAILY", max) == -1
+    && first_from("FREQ=SECONDLY", max) == -1 && first_from("FREQ=WEEKLY", max) == -1
+    && first_from("FREQ=MONTHLY;UNTIL=20300101T000000Z", max) == -1
+}

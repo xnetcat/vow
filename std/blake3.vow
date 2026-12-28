@@ -752,7 +752,8 @@ fn blake3.push_root(out: Str, ref n: blake3.Node, count: i64, left: i64) -> Str
   }
 }
 
-// The first `n` bytes of the hash, at least 0 of them. Fewer bytes are the beginning of more.
+// The first `n` bytes of the hash, at least 0 of them. Fewer bytes are the beginning of more. The program stops with
+// "out of memory" if there is no room for `n` bytes.
 fn blake3.finish(h: blake3.Hasher, n: i64) -> Str {
   let hasher(key, flags, held, stack, groups) = h;
   let end = Str.len(held);
@@ -761,7 +762,9 @@ fn blake3.finish(h: blake3.Hasher, n: i64) -> Str {
     let top = blake3.top(held, 0, end, key, 64 * groups, flags);
     let top = blake3.unstack(top, stack, size, key, flags);
     let n = if n < 0 { 0 } else { n };
-    let r = text.truncate(blake3.push_root("", top, 0, n), n);
+    // The room is taken first: a length that there is none for stops here. The last 512 bytes are written whole.
+    let room = text.with_capacity(if n <= 32 { 32 } else { std.sat_add(n, 512) });
+    let r = text.truncate(blake3.push_root(room, top, 0, n), n);
     let _ = blake3.free_node(top);
     let _ = Str.drop(key);
     let _ = Str.drop(held);

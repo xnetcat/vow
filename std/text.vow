@@ -652,7 +652,8 @@ proc text.nth(ref l: text.List, i: i64, other: Str) -> Str {
     Str.drop(other);
     Str.clone(head)
   } else {
-    text.nth(tail, i - 1, other)
+    // `-%`: an index below 0 then never counts down to 0.
+    text.nth(tail, i -% 1, other)
   }
 }
 

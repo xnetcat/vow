@@ -14,7 +14,8 @@ import "std/vec.vow";
 import "std/ui/look.vow";
 import "std/ui/draw.vow";
 
-fn layout.px(n: i64) -> i64 { n * 64 }
+// Pixels as 64ths of a pixel. More than 16777216 pixels, to either side, are that many, so that lengths can be added up.
+fn layout.px(n: i64) -> i64 { std.max(-16777216, std.min(n, 16777216)) * 64 }
 
 // ----- Text styles -----
 //

@@ -110,13 +110,22 @@ fn rational.div(ref a: rational.Rat, ref b: rational.Rat) -> option.Owned(ration
 }
 
 // `a` to the power `n`, which may be negative; `none` for 0 to a negative power.
+// All digits are calculated: a very large power of a number other than 0, 1 and -1 takes long and ends in `out of memory`.
 fn rational.pow(ref a: rational.Rat, n: i64) -> option.Owned(rational.Rat) {
   if 0 <= n {
     option.Owned.some(rational.Rat.rat(bigint.pow(a.num, n), bigint.pow(a.den, n)))
   } else if -9223372036854775807 <= n {
     rational.make(bigint.pow(a.den, 0 - n), bigint.pow(a.num, 0 - n))
   } else {
-    option.Owned.none()
+    // -2^63 has no opposite: it is the square to the power 2^62.
+    let num = bigint.mul(a.num, a.num);
+    let den = bigint.mul(a.den, a.den);
+    let r = rational.make(
+      bigint.pow(den, 4611686018427387904), bigint.pow(num, 4611686018427387904)
+    );
+    let _ = bigint.free(num);
+    let _ = bigint.free(den);
+    r
   }
 }
 

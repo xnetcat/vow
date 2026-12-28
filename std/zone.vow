@@ -113,7 +113,7 @@ fn zone.sooner(t: i64, a: zone.Change, b: zone.Change) -> zone.Change {
 }
 
 // The last change up to `t`, or, if `next`, the first one after it. A year has two, and its first one can lie in the year before in UTC.
-fn zone.by_rule(rule: zone.Rule, t: i64, next: Bool) -> zone.Change {
+fn zone.by_rule_near(rule: zone.Rule, t: i64, next: Bool) -> zone.Change {
   match rule {
     always(kind) => zone.Change.change(t, kind),
     none => zone.Change.change(t, zone.no_kind()),
@@ -136,6 +136,15 @@ fn zone.by_rule(rule: zone.Rule, t: i64, next: Bool) -> zone.Change {
       }
     },
   }
+}
+
+// The calendar repeats after 400 years, its weekdays too, and so does a rule: it is asked near 1970, where its sums fit.
+// A change that is later than the last `i64` is at that one.
+fn zone.by_rule(rule: zone.Rule, t: i64, next: Bool) -> zone.Change {
+  let rest = i64.rem(t, 12622780800);
+  let near = if rest < 0 { rest + 12622780800 } else { rest };
+  let c = zone.by_rule_near(rule, near, next);
+  zone.Change.change(std.sat_add(t, c.at - near), c.kind)
 }
 
 // ----- Asking -----
@@ -191,6 +200,7 @@ fn zone.told(ref z: zone.Zone, m: calendar.Moment) -> calendar.Moment {
 fn zone.of_ns(ref z: zone.Zone, ns: i64) -> calendar.Moment { zone.told(z, calendar.of_ns(ns, 0)) }
 
 // The first moment after `seconds` at which the clocks of the zone change, in seconds since 1970; `none` if they never do again.
+// By a rule there is no last change: one that does not fit into an `i64` is at the last number that does.
 fn zone.next_change(ref z: zone.Zone, seconds: i64) -> option.Option(i64) {
   let n = vec.len(z.times);
   let i = zone.count(z.times, seconds, 0, n);
@@ -221,14 +231,18 @@ type zone.Local {
 
 // The moments at which the clocks of the zone show this. An hour, a minute or a second outside of its bounds counts on.
 fn zone.at(ref z: zone.Zone, d: calendar.Date, hour: i64, minute: i64, second: i64) -> zone.Local {
-  let shown = calendar.day(d) * 86400 + hour * 3600 + minute * 60 + second;
+  let day = calendar.day(d);
+  let shown = calendar.seconds_of(day, hour, minute, second, 0, 0);
   // No two changes are within less than a day of each other and matter here, so one offset holds before and one after.
-  let x = zone.kind_at(z, shown - 86400).offset;
-  let y = zone.kind_at(z, shown + 86400).offset;
-  let a = zone.kind_at(z, shown - x).offset == x;
-  let b = zone.kind_at(z, shown - y).offset == y;
-  let first = zone.moment(z, shown - x, 0);
-  let second = zone.moment(z, shown - y, 0);
+  let x = zone.kind_at(z, std.sat_sub(shown, 86400)).offset;
+  let y = zone.kind_at(z, std.sat_add(shown, 86400)).offset;
+  // The offset is taken off the seconds before they are added up, so that a time at either end stays there.
+  let by_x = calendar.seconds_of(day, hour, minute, second, 0, x);
+  let by_y = calendar.seconds_of(day, hour, minute, second, 0, y);
+  let a = zone.kind_at(z, by_x).offset == x;
+  let b = zone.kind_at(z, by_y).offset == y;
+  let first = zone.moment(z, by_x, 0);
+  let second = zone.moment(z, by_y, 0);
   if x == y {
     // A change and the one back can lie within these two days.
     zone.Local.one(first)
