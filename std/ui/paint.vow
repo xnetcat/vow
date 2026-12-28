@@ -525,12 +525,11 @@ proc paint.stamp(
   y: i64, colour: i64, percent: i64
 ) -> paint.Canvas {
   let a = paint.alpha(colour, percent);
-  let x = paint.near(x);
-  let y = paint.near(y);
-  let mw = paint.near(mw);
-  let mh = paint.near(mh);
-  let from = std.max(-1099511627776, std.min(from, 1099511627776));
-  let r = paint.meet(paint.meet(paint.Area.area(x, y, x + mw, y + mh), clip), paint.all(c));
+  // Its sides are brought near the canvas, but where a pixel is in the mask is counted from its true corner and width.
+  let whole = paint.Area.area(
+    paint.near(x), paint.near(y), paint.near(std.sat_add(x, mw)), paint.near(std.sat_add(y, mh))
+  );
+  let r = paint.meet(paint.meet(whole, clip), paint.all(c));
   if paint.is_empty(r) || a == 0 {
     c
   } else {
@@ -538,7 +537,9 @@ proc paint.stamp(
       canvas(w, h, n, px) => {
         let px = loop (v: i64 = r.y0, px: Bytes(n) = px) -> Bytes(n) {
           if v < r.y1 {
-            let j = from + (v - y) * mw + r.x0 - x;
+            let j = std.sat_add(std.sat_add(from, std.sat_mul(v - y, mw)), r.x0 - x);
+            // No mask has that many bytes: what is behind its end, or before its beginning, is not painted.
+            let j = std.max(-4611686018427387904, std.min(j, 4611686018427387904));
             continue(v + 1, paint.tint(n, px, (v * w + r.x0) * 4, k, m, j, r.x1 - r.x0, colour, a))
           } else {
             break(px)

@@ -200,6 +200,12 @@ fn ends_with(s: Str, ref want: Str) -> Bool {
   good
 }
 
+fn is_text(s: Str, ref want: Str) -> Bool {
+  let good = s == want;
+  let _ = Str.drop(s);
+  good
+}
+
 proc test.texts_of_the_ends() -> Bool {
   let max = 9223372036854775807;
   let min = -9223372036854775808;
@@ -209,8 +215,13 @@ proc test.texts_of_the_ends() -> Bool {
     && ends_with(calendar.text(last), "-12-04T15:30:07Z")
     && ends_with(calendar.http(first), " 08:29:52 GMT")
     && ends_with(calendar.http(last), " 15:30:07 GMT")
-    && ends_with(calendar.text(calendar.Moment.moment(0, 0, min)), ":07")
-    && ends_with(calendar.date_text(calendar.Date.date(min, 1, 1)), "-01-01")
+    && ends_with(calendar.text(calendar.Moment.moment(0, 0, min)), "-153722867280912930:08")
+    && ends_with(calendar.text(calendar.Moment.moment(0, 0, max)), "+153722867280912930:07")
+    && ends_with(calendar.text(calendar.Moment.moment(0, 0, -90)), "T22:30:00-01:30")
+    && is_text(calendar.date_text(calendar.Date.date(min, 1, 1)), "-9223372036854775808-01-01")
+    && is_text(calendar.date_text(calendar.Date.date(-1000, 1, 1)), "-1000-01-01")
+    && is_text(calendar.date_text(calendar.Date.date(-999, 1, 1)), "-0999-01-01")
+    && is_text(calendar.date_text(calendar.Date.date(-1, 1, 1)), "-0001-01-01")
 }
 
 // The second form of HTTP has two digits for the year, which are read by the year that it is now.

@@ -829,6 +829,28 @@ proc test.painting_far_outside_of_the_canvas() -> Bool {
   covered && away && bordered && unstamped && masked
 }
 
+// One byte is set: the first one of the second row, where a row has 16777217 bytes, and the last one of a row that is one wider.
+proc test.masks_wider_than_any_canvas() -> Bool {
+  let wide = 16777217;
+  let n = 33554434;
+  let m = Bytes.set(Bytes.new(n, 0), 16777217, 255);
+  let green = look.hex(38400);
+  let white = look.hex(16777215);
+  let want = paint.canvas(1, 2, white);
+  let want = paint.fill(want, paint.all(want), paint.Area.area(0, 1, 1, 2), green);
+  let c = paint.canvas(1, 2, white);
+  let c = paint.stamp(c, paint.all(c), n, m, 0, wide, 2, 0, 0, green, 100);
+  let rows = same_canvas(c, want);
+  paint.drop(c);
+  let c = paint.canvas(1, 2, white);
+  let c = paint.stamp(c, paint.all(c), n, m, 0, wide + 1, 1, 0 - wide, 1, green, 100);
+  let ends = same_canvas(c, want);
+  paint.drop(c);
+  paint.drop(want);
+  Bytes.drop(m);
+  rows && ends
+}
+
 proc test.times_at_the_ends_of_time() -> Bool {
   let most = 9223372036854775807;
   let least = -9223372036854775807 - 1;

@@ -209,9 +209,10 @@ fn calendar.shown(m: calendar.Moment) -> time.Civil {
 
 // `2026-01-31`; a year below 0 or above 9999 has a sign or more digits, which RFC 3339 does not know.
 fn calendar.push_date(out: Str, d: calendar.Date) -> Str {
-  let out = if d.year < 0 {
-    time.push_padded(Str.push(out, '-'), std.sat_sub(0, d.year), 4)
+  let out = if -1000 < d.year && d.year < 0 {
+    time.push_padded(Str.push(out, '-'), 0 - d.year, 4)
   } else {
+    // A year from -1000 back has its sign and four digits already.
     time.push_padded(out, d.year, 4)
   };
   let out = time.push_padded(Str.push(out, '-'), d.month, 2);
@@ -244,11 +245,11 @@ fn calendar.push(out: Str, m: calendar.Moment) -> Str {
   if m.offset == 0 {
     Str.push(out, 'Z')
   } else {
-    let away = if m.offset < 0 { std.sat_sub(0, m.offset) } else { m.offset };
+    let sign = if m.offset < 0 { -1 } else { 1 };
     let out = time.push_padded(
-      Str.push(out, if m.offset < 0 { '-' } else { '+' }), i64.div(away, 60), 2
+      Str.push(out, if m.offset < 0 { '-' } else { '+' }), sign * i64.div(m.offset, 60), 2
     );
-    time.push_padded(Str.push(out, ':'), i64.rem(away, 60), 2)
+    time.push_padded(Str.push(out, ':'), sign * i64.rem(m.offset, 60), 2)
   }
 }
 

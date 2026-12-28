@@ -140,6 +140,40 @@ proc test.spans_that_lead_too_far() -> Bool {
     && far.months == max
 }
 
+// The months lead to 24 days after the first day that there is, and the days from there back to 1970. The numbers are Python's.
+proc test.months_and_days_that_cancel() -> Bool {
+  let max = 9223372036854775807;
+  let min = -9223372036854775808;
+  let x = dates.Span.span(-303032819133198654, max, 0, 0);
+  let m = calendar.Moment.moment(0, 0, 0);
+  let utc = "UTC0";
+  let good = match zone.posix(utc) {
+    ok(z) => {
+      let r = dates.add_in(z, m, x).seconds == 1987200;
+      zone.free(z);
+      r
+    },
+    _ => false,
+  };
+  let _ = Str.drop(utc);
+  let d = calendar.Date.date(2024, 1, 31);
+  good && dates.add(m, x).seconds == 1987200
+    && dates.day_after(calendar.Date.date(1970, 1, 1), max) == max
+    && dates.day_after(calendar.Date.date(1969, 12, 31), max) == max - 1
+    && dates.day_after(calendar.Date.date(1970, 1, 1), min) == min
+    && dates.day_after(calendar.Date.date(1970, 1, 2), min) == min + 1
+    && dates.day_after(d, 30) == calendar.day(calendar.Date.date(2024, 3, 1))
+    && dates.day_after(d, 0) == calendar.day(d)
+    && dates.day_after(d, -31) == calendar.day(calendar.Date.date(2023, 12, 31))
+}
+
+proc ends_so(offset: i64, ref pattern: Str, ref want: Str) -> Bool {
+  let t = dates.format(calendar.Moment.moment(0, 0, offset), pattern);
+  let good = text.ends_with(t, want);
+  let _ = Str.drop(t);
+  good
+}
+
 proc test.an_offset_too_far() -> Bool {
   let s = "2026-03-04";
   let p = "%Y-%m-%d";
@@ -152,9 +186,9 @@ proc test.an_offset_too_far() -> Bool {
     ok(m) => m.seconds == -9223372036854775808,
     wrong(_) => false,
   };
-  let t = dates.format(calendar.Moment.moment(0, 0, -9223372036854775808), z);
-  let good = good && Str.len(t) != 0;
-  let _ = Str.drop(t);
+  let good = good && ends_so(0 - 9223372036854775807 - 1, z, "-15372286728091293008");
+  let good = good && ends_so(9223372036854775807, z, "+15372286728091293007")
+    && ends_so(-90, z, " -0130");
   let _ = Str.drop(s);
   let _ = Str.drop(p);
   let _ = Str.drop(z);

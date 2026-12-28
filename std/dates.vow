@@ -133,10 +133,10 @@ fn dates.put(out: Str, n: i64, width: i64, flag: i64) -> Str {
 }
 
 fn dates.put_offset(out: Str, minutes: i64, colon: Bool) -> Str {
-  let away = if minutes < 0 { std.sat_sub(0, minutes) } else { minutes };
+  let sign = if minutes < 0 { -1 } else { 1 };
   let out = Str.push(out, if minutes < 0 { '-' } else { '+' });
-  let out = dates.put(out, i64.div(away, 60), 2, 0);
-  dates.put(if colon { Str.push(out, ':') } else { out }, i64.rem(away, 60), 2, 0)
+  let out = dates.put(out, sign * i64.div(minutes, 60), 2, 0);
+  dates.put(if colon { Str.push(out, ':') } else { out }, sign * i64.rem(minutes, 60), 2, 0)
 }
 
 fn dates.put_start(out: Str, s: Str, n: i64) -> Str { std.append(out, text.truncate(s, n)) }
@@ -621,14 +621,21 @@ fn dates.moved(m: calendar.Moment, x: dates.Span) -> calendar.Moment {
   calendar.Moment.moment(seconds, calendar.rem(n, 1000000000), m.offset)
 }
 
+// The number of the day that is `n` days after `d`, a date of the calendar. One cycle of 400 years of a positive `n` is counted
+// with the years, so that the rest of it and the day of the month are never too much.
+fn dates.day_after(d: calendar.Date, n: i64) -> i64 {
+  let cycle = if 0 < n { 1 } else { 0 };
+  calendar.day(
+    calendar.Date.date(std.sat_add(d.year, 400 * cycle), d.month, n - 146097 * cycle + d.day)
+  )
+}
+
 // The moment a span later: first the months, where a month after 31 January is the last day of February, then the days, and then the
 // seconds. The offset stays.
 fn dates.add(m: calendar.Moment, x: dates.Span) -> calendar.Moment {
   let day = time.floor_div(calendar.scaled(m.offset, 60, m.seconds), 86400);
   let month = calendar.add_months(calendar.date_of(day), x.months);
-  let later = calendar.day(
-    calendar.Date.date(month.year, month.month, std.sat_add(month.day, x.days))
-  );
+  let later = dates.day_after(month, x.days);
   let seconds = calendar.scaled(std.sat_sub(later, day), 86400, m.seconds);
   dates.moved(calendar.Moment.moment(seconds, m.nanosecond, m.offset), x)
 }
@@ -638,9 +645,7 @@ fn dates.add_in(ref z: zone.Zone, m: calendar.Moment, x: dates.Span) -> calendar
   let m = zone.told(z, m);
   let mk(year, month, day, hour, minute, second, _, _) = calendar.shown(m);
   let to = calendar.add_months(calendar.Date.date(year, month, day), x.months);
-  let to = calendar.date_of(
-    calendar.day(calendar.Date.date(to.year, to.month, std.sat_add(to.day, x.days)))
-  );
+  let to = calendar.date_of(dates.day_after(to, x.days));
   let there = if x.months == 0 && x.days == 0 {
     m
   } else {
