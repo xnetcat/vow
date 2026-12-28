@@ -848,3 +848,66 @@ fn the_order_of_two_operands() {
         assert!(out.status == Some(1) && out.stderr.contains("error[E2501]"), "{op}\n{}", out.stderr);
     }
 }
+
+/// Fields of one and two bytes in one element with a `u64`, an `i128` and refinements of them. A condition about a `u64`, or about what a
+/// number comes to, makes no field narrow.
+#[test]
+fn next_to_fields_of_small_numbers() {
+    let out = everywhere(
+        "wide-small",
+        r#"
+import "std/u64.vow";
+import "std/i128.vow";
+import "std/option.vow";
+import "std/vec.vow";
+import "std/hash.vow";
+
+type Byte = i64 where self in 0..=255 derive (show, eq)
+type Two = i64 where self in 0..=65535 derive (show, eq)
+type Low = u64 where self <= 100 derive (show, eq)
+type Top = u64 where self + 10 <= 100 derive (show, eq)
+type Shift = i64 where self - 1 < 0 derive (show, eq)
+type Mix { mix(a: Byte, big: u64, b: Two, wide: i128, low: Low, top: Top, sh: Shift, on: Bool), none, one(c: Byte, big: u64) } derive (show, eq)
+type Plain { plain(a: Byte, low: Low, b: Byte) } derive (show, eq)
+
+proc say(m: option.Option(Mix)) {
+  match m { some(v) => { let s = Mix.show(v); print_line(s); Str.drop(s); }, none => { print_line("does not fit"); } }
+}
+
+fn make(a: i64, big: u64, b: i64, wide: i128, low: u64, top: u64, sh: i64, on: Bool) -> option.Option(Mix) {
+  match Byte.check(a) { none => option.Option.none(), some(a) =>
+  match Two.check(b) { none => option.Option.none(), some(b) =>
+  match Low.check(low) { none => option.Option.none(), some(low) =>
+  match Top.check(top) { none => option.Option.none(), some(top) =>
+  match Shift.check(sh) { none => option.Option.none(), some(sh) =>
+    option.Option.some(Mix.mix(a, big, b, wide, low, top, sh, on)) } } } } }
+}
+
+proc main() {
+  let most = u64.max();
+  let least = i128.of_words(-9223372036854775808, 1);
+  say(make(255, most, 65535, least, 100, most, -9000000000000000000, true));
+  say(make(0, 0, 0, 0, 0, 90, 0, false));
+  say(make(256, most, 0, 0, 0, 0, 0, false));
+  say(make(0, most, 0, 0, 101, 0, 0, false));
+  let v = loop (i: i64 = 0, v: vec.Vec(Mix) = vec.new(Mix)) -> vec.Vec(Mix) where 0 <= i {
+    if i < 200 {
+      continue(i + 1, vec.push(v, match make(i, most - u64.of_bits(i), i * 300, i128.of_words(i, -1), 100, most - 5, -i, i64.and(i, 1) == 0) { some(m) => m, none => Mix.none }))
+    } else { break(v) }
+  };
+  loop (j: i64 = 0) -> Unit where 0 <= j {
+    if j < vec.len(v) { if i64.and(j, 63) == 7 { let s = Mix.show(v[j]); print_line(s); Str.drop(s); } else { }; continue(j + 1) } else { break(Unit.unit) }
+  };
+  vec.drop(v);
+}
+"#,
+    );
+    let (top, least) = (u64::MAX, i128::MIN + 1);
+    let mut want = format!("mix(255, {top}, 65535, {least}, 100, {top}, -9000000000000000000, true)\n");
+    want.push_str("mix(0, 0, 0, 0, 0, 90, 0, false)\ndoes not fit\ndoes not fit\n");
+    for i in [7, 71, 135, 199] {
+        let wide = (i128::from(i) << 64) + i128::from(top);
+        writeln!(want, "mix({i}, {}, {}, {wide}, 100, {}, -{i}, {})", top - i, i * 300, top - 5, i % 2 == 0).expect("a text");
+    }
+    assert_eq!((out.stdout, out.status), (want, Some(0)), "{}", out.stderr);
+}
