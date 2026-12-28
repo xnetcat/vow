@@ -930,7 +930,10 @@ impl<'a> Gen<'a> {
             return Some(Piece { text: format!("gen.Of.made({h}, {make}({args}))"), proc: true });
         }
         let (x, y) = (operands.first().cloned().unwrap_or_default(), operands.get(1).cloned().unwrap_or_default());
+        // A program can have a function of its own for these two, and then it is that one.
+        let is_own = matches!(h, "u64" | "i128") && self.globals.visible_kind(&format!("{h}.{}", op.name()), self.vis).is_some();
         let leaf = match (h, op) {
+            _ if is_own => None,
             ("i64", Op::Eq) => Some(format!("{x} == {y}")),
             ("i64", Op::Cmp) => Some(format!("std.cmp_int({args})")),
             ("i64", Op::Hash) => Some(x),

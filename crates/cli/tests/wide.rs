@@ -562,3 +562,41 @@ fn no_cells_of_rows() {
         assert!(out.status == Some(1) && out.stderr.contains(&format!("a value of `{of}` is no cell of a row")), "{}", out.stderr);
     }
 }
+
+/// A program that had functions of its own for `u64` before the library had them does what it did.
+#[test]
+fn functions_of_the_program() {
+    let out = everywhere("wide-own", OWN);
+    assert_eq!((out.stdout.as_str(), out.status), ("{\"x\":5}\ntrue\n", Some(0)), "{}", out.stderr);
+    let dir = TempDir::new("wide-own-test");
+    let main = dir.path("main.vow");
+    std::fs::write(&main, OWN).expect("write");
+    let out = vow(&["test", s(&main)]);
+    assert!(out.status == Some(0) && out.stdout.contains("1 passed, 0 failed"), "{}", out.stdout);
+}
+
+const OWN: &str = r#"import "std/gen.vow";
+import "std/hash.vow";
+import "std/i128.vow";
+import "std/json.vow";
+import "std/option.vow";
+import "std/u64.vow";
+
+proc u64.to_json(x: u64) -> json.Value { json.Value.int(x.bits) }
+proc u64.from_json(ref v: json.Value) -> json.As(u64) {
+  match json.read_int(v) { ok(n) => json.As.ok(u64.of_bits(n)), error(w) => json.As.error(w) }
+}
+fn u64.hash(x: u64) -> i64 { 7 }
+proc u64.gen(ref t: gen.Tape) -> gen.Of(u64) { gen.Of.made(u64, u64.of_bits(3)) }
+
+type A { a(x: u64) } derive (json, hash, gen, show)
+
+proc test.three(a: A, n: u64) -> Bool { match a { a(x) => x.bits == 3 && n.bits == 3 } }
+
+proc main() {
+  let s = json.to_str(A.to_json(A.a(u64.of_bits(5))));
+  print_line(s);
+  Str.drop(s);
+  print_line(A.hash(A.a(u64.of_bits(5))) == A.hash(A.a(u64.of_bits(6))));
+}
+"#;

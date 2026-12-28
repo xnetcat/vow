@@ -1,3 +1,8 @@
+### What has to be changed in a program from 0.2.0, 0.2.1 or 0.2.2
+
+- A program with an own `instance std.Ord(u64)`, or of another interface of operators, for `u64` or `i128` has to delete it: the library has it. The same holds for an own `fn i128.parse` and the other
+  new names below. Own functions for `derive`, such as `proc u64.to_json`, stay what `derive` calls.
+
 ### The language and its checkers
 
 - `u64` and `i128` have the operators of `i64`: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `-` and `*`, and `$"{x}"`. A result that does not fit ends the program with status 134.
