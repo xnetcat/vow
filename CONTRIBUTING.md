@@ -46,6 +46,8 @@ ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive
 `ci/platforms.json` says which platforms have CI jobs of their own and a release archive;
 `enabled` there is the switch.
 
+A release changes the version in `Cargo.toml` and in the `vow.pkg` of each tool in `apps/`; a test of `apps/` holds them together.
+
 The Rust code is laid out by `cargo fmt --all` with `rustfmt.toml`, the Vow code in `std/`, `examples/`
 and `bench/` by `vow fmt`. CI checks the first (`ci/format.sh`). `std/builtins.vow` and `std/std.vow` have
 a layout of their own.

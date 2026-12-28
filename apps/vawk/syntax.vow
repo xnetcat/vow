@@ -702,10 +702,7 @@ rec {
     } else if k.kind == 'B' {
       if k.value == 21 {
         vawk.Got.got(
-          vawk.wrong(
-            t, k.at, "`system` is not supported: a program in Vow cannot start another one"
-          ),
-          -1
+          vawk.wrong(t, k.at, "`system` is not supported: vawk starts no other program"), -1
         )
       } else if vawk.look(t, w, 0).kind == '(' {
         let got(t, list) = vawk.arguments(vawk.newlines(vawk.skip(t, 1), w), w);
@@ -809,9 +806,7 @@ proc vawk.printed(t: vawk.Tree, ref w: vawk.Words, format: Bool, at: i64) -> vaw
     let got(t, a) = vawk.joined(vawk.skip(t, 1), w, 2);
     vawk.Got.got(t, a)
   } else if to.kind == 'p' {
-    vawk.Got.got(
-      vawk.wrong(t, to.at, "`|` is not supported: a program in Vow cannot start another one"), -1
-    )
+    vawk.Got.got(vawk.wrong(t, to.at, "`|` is not supported: vawk starts no other program"), -1)
   } else {
     vawk.Got.got(t, -1)
   };
@@ -843,9 +838,7 @@ proc vawk.simple(t: vawk.Tree, ref w: vawk.Words) -> vawk.Got {
   } else {
     let got(t, a) = vawk.expression(t, w, 0);
     let t = if vawk.look(t, w, 0).kind == 'p' {
-      vawk.wrong(
-        t, vawk.look(t, w, 0).at, "`|` is not supported: a program in Vow cannot start another one"
-      )
+      vawk.wrong(t, vawk.look(t, w, 0).at, "`|` is not supported: vawk starts no other program")
     } else {
       t
     };

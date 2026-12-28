@@ -77,7 +77,7 @@ were full.
 
 **What the program asks of the system.** The numbers, the structs and many rules differ from Linux: a socket is no file there, a console wants UTF-16,
 a file that is open cannot be removed, and a name can be a device. All of that is in
-`x86win/system.rt`, 4700 lines in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
+`x86win/system.rt`, written in a small language with functions, `if`, `while`, 64-bit numbers and memory. `x86win/lang.rs` describes it and
 translates the functions that a program reaches. Every operation gives the numbers that Linux gives, so the library in Vow is the same.
 A routine of `x86win.rs` leads from the registers of Vow to those of the Microsoft convention.
 

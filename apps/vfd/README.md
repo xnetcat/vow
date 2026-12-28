@@ -1,6 +1,6 @@
 # vfd
 
-`vfd [OPTION...] [PATTERN] [DIRECTORY...]` finds files and directories by their names. It prints what fd 9.0 prints: 220 command lines are compared with it byte for byte.
+`vfd [OPTION...] [PATTERN] [DIRECTORY...]` finds files and directories by their names. It prints what fd 9.0 prints: 221 command lines are compared with it byte for byte.
 
 ```console
 $ vfd zone                        # names with "zone" in them, as an expression; without a capital letter in it, `Zone` too
@@ -20,7 +20,7 @@ $ vfd -0 -t f | xargs -0 wc -l
 What is different from fd:
 
 - The paths always come in the order of their names, one directory of the command line after the other. fd sorts only what it finds in the first 0.1 seconds.
-- `-x`, `-X` and `-l` are not there, because a Vow program cannot start another one yet: use `-0` and `xargs -0`. `--owner`, `--threads` and the options that take another one back, such
+- `-x`, `-X` and `-l` are not there, since `vfd` starts no other program: use `-0` and `xargs -0`. `--owner`, `--threads` and the options that take another one back, such
   as `--no-hidden`, are not there either.
 - Dates are in UTC. `\w`, `\d` and small and capital letters are those of ASCII.
 - `-t x` takes files that anybody may run; fd asks whether this user may.

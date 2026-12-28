@@ -103,12 +103,13 @@ def main():
     search, forms = (f"{lines('kernel', only=files):,}" for files in (SEARCH, FORMS))
     to_c = f"{lines('', only=TO_C):,}"
     ownership = f"{lines('recheck', only=OWNERSHIP):,}"
+    windows = f"{lines('backend', only=['x86win/system.rt']):,}"
     outside = sum(len(re.findall(r"^builtin (?!type )", (ROOT / f"std/{name}.vow").read_text(), re.M)) for name in OUTSIDE)
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
     print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership, "
-          f"and {to_c} between a program and C")
+          f"and {to_c} between a program and C, {windows} of the runtime for Windows")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     wanted = {
@@ -117,6 +118,7 @@ def main():
         + [(r"(\| what writes out [^|]*\| )[\d,]+( lines)", forms)]
         + [(r"(\| the code between a program and C[^|]*\| )[\d,]+( lines)", to_c)]
         + [(r"(\| the second ownership checker[^|]*\| )[\d,]+( lines)", ownership)]
+        + [(r"(`system\.rt` in `crates/backend/src/x86win`: )[\d,]+( lines)", windows)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
         + [(r"(\| trusted `builtin`s in `std/` \| \d+ functions, )\d+( types)", str(len(types)))],

@@ -13,6 +13,8 @@ mod install;
 #[cfg(unix)]
 mod like;
 mod names;
+#[cfg(unix)]
+mod readme;
 mod rights;
 #[cfg(unix)]
 mod swapped;

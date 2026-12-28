@@ -424,9 +424,7 @@ proc vsed.sub_flags(p: vsed.Program, ref s: Str, i: i64, how: vsed.How) -> vsed.
       continue(p, i + 1, fold, true, all, nth, print)
     } else if c == 'e' && !how.posix {
       break(
-        vsed.SubFlags.wrong(
-          p, i + 1, "the flag `e' is not supported: a program in Vow cannot start another one"
-        )
+        vsed.SubFlags.wrong(p, i + 1, "the flag `e' is not supported: vsed starts no other program")
       )
     } else if c == 'p' {
       if 0 < print {
@@ -806,9 +804,7 @@ proc vsed.command(p: vsed.Program, ref s: Str, i: i64, how: vsed.How, x: vsed.Cm
       vsed.ended(vsed.on(p, end), s)
     }
   } else if op == 'e' {
-    vsed.wrong(
-      p, next, "the command `e' is not supported: a program in Vow cannot start another one"
-    )
+    vsed.wrong(p, next, "the command `e' is not supported: vsed starts no other program")
   } else {
     let c = posix.char_at(s, i, true);
     let shown = text.slice(s, i, c.next);

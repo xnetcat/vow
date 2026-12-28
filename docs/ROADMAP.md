@@ -31,7 +31,6 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **Only `std/sorted.vow` asks for an instance.** `derive` writes an equality or an order for a type, and containers and the other sorts take them as
   arguments, not by `where T: ..` (LANGUAGE.md 5.14).
 - **`u64` and `i128` have no instances,** so `a < b` and `a + b` are `u64.lt(a, b)` and `u64.try_add(a, b)`, and a function with `where T: std.Ord` does not take them.
-- **`std.Equal by derive` refuses a type with `derive (eq)` and a field `Box(P)`** for a refinement `P` (LANGUAGE.md 5.14 says what to write instead).
 
 ## The language
 
@@ -75,7 +74,8 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 - **Windows** ([`internals/windows.md`](internals/windows.md)): a program there cannot call C, and there are no libraries for C. The first thing to settle is `c.long`,
   which has 64 bits in the proofs and 32 in the C of Microsoft. There is no target for ARM64: `x28` or another register would have to hold the start of
-  the memory, and `system.rt` a second translation. Windows 11 on ARM64 runs the programs for x86-64.
+  the memory, and `system.rt` a second translation. Windows 11 on ARM64 runs the programs for x86-64. Also missing there are `term.suspend` and `path` functions for names as Windows writes them
+  ([the list](internals/windows.md#what-is-missing)).
 - **No BSD.** It needs WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
   translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
 - **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs and Windows.
@@ -97,6 +97,9 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **A `fn` cannot ask what the processor has.** Base64 with a table of 16 bytes (`shuffle`) would take half as long with AVX2 and several times as long without
   vectors, so `std/encoding.vow` does without.
 - **gzip's `Level.fast` packs about 8% larger than libdeflate's first level**, and texts under 10 KB take 1.3 to 2 times as long at `usual` as they took in 0.2.
+- **The code generator** does not keep the length of a vector in a register while a loop appends or pops, takes `min(a, min(b, c) + 1)` in a loop
+  two steps longer than needed, and uses one instruction more than clang to multiply four numbers by one factor ([`internals/speed.md`](internals/speed.md), 9).
+  On ARM64 two operations on vectors that a program names take several instructions ([`internals/arm64.md`](internals/arm64.md#vectors-that-a-program-names)).
 - **Maps lose to C**, because keys and values are kept apart from the index: a lookup is two dependent
   memory accesses.
 - **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
