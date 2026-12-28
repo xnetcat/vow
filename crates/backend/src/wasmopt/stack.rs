@@ -201,7 +201,9 @@ impl Stack<'_> {
                     op::I64_LOAD if low => op::I32_LOAD,
                     op::I64_LOAD8_U if low => op::I32_LOAD8_U,
                     op::I64_LOAD16_S if low => op::I32_LOAD16_S,
-                    op::I64_LOAD32_S if low => op::I32_LOAD,
+                    op::I64_LOAD8_S if low => op::I32_LOAD8_S,
+                    op::I64_LOAD16_U if low => op::I32_LOAD16_U,
+                    op::I64_LOAD32_S | op::I64_LOAD32_U if low => op::I32_LOAD,
                     o => o,
                 };
                 if o == op::F32_LOAD {

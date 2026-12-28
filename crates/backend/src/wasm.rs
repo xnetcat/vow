@@ -113,12 +113,14 @@ pub(crate) mod op {
     pub const GLOBAL_SET: u8 = 0x24;
     pub const I32_LOAD: u8 = 0x28;
     pub const I64_LOAD: u8 = 0x29;
+    pub const I32_LOAD8_S: u8 = 0x2C;
     pub const I32_LOAD8_U: u8 = 0x2D;
     pub const I64_LOAD8_S: u8 = 0x30;
     pub const I64_LOAD8_U: u8 = 0x31;
     pub const I64_LOAD16_S: u8 = 0x32;
     pub const I64_LOAD16_U: u8 = 0x33;
     pub const I32_LOAD16_S: u8 = 0x2E;
+    pub const I32_LOAD16_U: u8 = 0x2F;
     pub const I64_LOAD32_S: u8 = 0x34;
     pub const I64_LOAD32_U: u8 = 0x35;
     pub const I64_STORE: u8 = 0x37;

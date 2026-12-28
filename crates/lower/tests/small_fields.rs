@@ -374,7 +374,7 @@ fn loops(types: &Types, t: usize, r: &mut Rng, name: &str) -> Option<(String, St
   loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {{ if i < n {{ continue(i + 1, s +% {}) }} else {{ break(s) }} }}
 }}
 proc count{j}K(n: i64, ref a: Array(T, n)) -> i64 {{
-  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {{ if i < n {{ let x = {}; continue(i + 1, if x < {bound} {{ s + 1 }} else {{ s }}) }} else {{ break(s) }} }}
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {{ if i < n {{ let x = {}; continue(i + 1, if x == 0 {{ s + 1000 }} else if x < {bound} {{ s + 1 }} else {{ s }}) }} else {{ break(s) }} }}
 }}",
             number(j, "a[i]"),
             number(j, "a[i]"),
@@ -402,7 +402,7 @@ proc count{j}K(n: i64, ref a: Array(T, n)) -> i64 {{
             let _ = writeln!(want, "{all}");
             for (j, bound) in bounds.iter().enumerate() {
                 let _ = writeln!(want, "{}", a.iter().fold(0i64, |s, x| s.wrapping_add(x[j])));
-                let _ = writeln!(want, "{}", a.iter().filter(|x| x[j] < *bound).count());
+                let _ = writeln!(want, "{}", a.iter().map(|x| if x[j] == 0 { 1000 } else { i64::from(x[j] < *bound) }).sum::<i64>());
             }
         }
     }
@@ -536,6 +536,35 @@ fn how_much_an_element_takes() {
         let each = bytes_each(types, value);
         assert_eq!(each.floor() as i64, bytes, "{types}: {each}");
     }
+}
+
+/// WebAssembly reads a number that is only compared with 0, or of which only the low bits are used, with another instruction.
+#[test]
+fn a_number_that_is_compared_with_zero() {
+    let types = ["u8", "i8", "u16", "i16", "u32", "i32"];
+    let fields: Vec<String> = types.iter().enumerate().map(|(i, t)| format!("f{i}: {t}")).collect();
+    let of = |i: usize| {
+        format!(
+            "  if a[k].f{i} == 0 {{ io.print_i64(0) }} else {{ io.print_i64(1) }};
+  if i64.and(a[k].f{i}, 6) != 0 {{ io.print_i64(2) }} else {{ io.print_i64(3) }};
+  if a[k].f{i} != 0 && a[k].f{i} < 5 {{ io.print_i64(4) }} else {{ io.print_i64(5) }};\n"
+        )
+    };
+    let tests: String = (0..6).map(of).collect();
+    let src = format!(
+        "type P {{ p({}) }}
+proc show(n: i64, ref a: Array(P, n), k: i64) where 0 <= k, k < n {{\n{tests}}}
+proc main() {{
+  let a = Array.set(Array.set(Array.new(3, P.p(0, 0, 0, 0, 0, 0)), 1, P.p(128, -128, 32768, -32768, 2147483648, -2147483648)), 2, P.p(2, 2, 2, 2, 2, 2));
+  show(a, 0); show(a, 1); show(a, 2);
+  Array.drop(a);
+}}",
+        fields.join(", ")
+    );
+    let files: Vec<&str> = FILES.into_iter().chain([&*src]).collect();
+    // The numbers with their highest bit only: below 5 if there is a sign.
+    let want = "0\n3\n5\n".repeat(6) + &"1\n3\n5\n1\n3\n4\n".repeat(3) + &"1\n2\n4\n".repeat(6);
+    assert_eq!(run_all_files(&files), (want, 0));
 }
 
 /// One function for all bounds: it reads what other functions have written with another one.
