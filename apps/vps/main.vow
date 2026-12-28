@@ -1573,7 +1573,7 @@ proc main() -> i64 {
     Str.drop(s);
     0
   } else if has("--version") || has("-V") {
-    io.print_str("vps 0.2.1\n");
+    io.print_str("vps 0.2.2\n");
     0
   } else if vec.len(words) == 1 && has("L") {
     let s = vps.names_of_columns();

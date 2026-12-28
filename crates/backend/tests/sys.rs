@@ -124,6 +124,7 @@ fn with_own_handles(program: &Path) -> Command {
     }
     let mut c = Command::new("/bin/sh");
     c.arg("-c").arg("exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec \"$0\"").arg(program);
+    common::ends_alone(&mut c, 2 * common::RUN_LIMIT);
     c
 }
 
@@ -291,7 +292,7 @@ fn locks_in_the_world_and_on_linux_agree() {
         let p = locks(&mut Rng(*seed));
         let (said, ..) = interp(&p, |_| {});
         let dir = temp_dir();
-        let got = output(Command::new(&install(&p, NATIVE_MODES[*seed as usize % NATIVE_MODES.len()]).0).current_dir(&dir));
+        let got = output(program(&install(&p, NATIVE_MODES[*seed as usize % NATIVE_MODES.len()]).0).current_dir(&dir));
         std::fs::remove_dir_all(&dir).expect("remove temp dir");
         let (want, got) = (String::from_utf8_lossy(&got.stdout).into_owned(), String::from_utf8_lossy(&said).into_owned());
         let line = want.lines().zip(got.lines()).position(|(a, b)| a != b);

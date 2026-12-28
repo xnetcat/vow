@@ -1,4 +1,4 @@
 package vsort
-version 0.2.1
+version 0.2.2
 allow read-files write-files environment arguments clock threads input output
 dep posix path "../posix"
