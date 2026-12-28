@@ -187,7 +187,8 @@ In WebAssembly:
   last look at it and the removal.
 - In Node on macOS and Windows, and in `node:wasi` on every system, a path begins at the name that the directory had when it was opened: there another process can still
   lead out of it ([more](WEB.md)). On Linux, Node needs `/proc`; without it the error is 95. wasmtime opens names in the directory itself.
-- In WASI, also on Linux, a directory that may not be read is `io.denied()`. In `node:wasi` on Windows no directory can be listed (`dir.list`, `fs.list`): error 38.
+- In WASI, also on Linux, a directory that may not be read is `io.denied()`. In `node:wasi` on Windows no directory can be listed (`dir.list`, `fs.list`): error 38. There `fs.resize` of a
+  file that was opened to append is `io.invalid()`, too.
 
 ## Time and random numbers
 

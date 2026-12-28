@@ -640,7 +640,20 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     const fd = need().openSync(bytes, bits, mode);
     const s = need().fstatSync(fd);
     if (s.isDirectory()) return add({ kind: "dir", fd, name: need().realpathSync.native(bytes, { encoding: "buffer" }), users: 1 });
-    return add({ kind: "file", fd, regular: s.isFile(), append: (flags & 0o2000) !== 0, at: 0, users: 1 });
+    return add({ kind: "file", fd, regular: s.isFile(), reads: (flags & 3) === 0, append: (flags & 0o2000) !== 0, name: bytes, at: 0, users: 1 });
+  };
+  // On Windows a handle that appends can do nothing else, so `run` gets another one of the same file. `e` is the error without it.
+  const otherHandle = (f, e, run) => {
+    if (process.platform !== "win32" || !f.append || e.code !== "EPERM") throw e;
+    const fs = need();
+    const fd = fs.openSync(f.name, fs.constants.O_WRONLY);
+    try {
+      const [a, b] = [f.fd, fd].map((fd) => fs.fstatSync(fd, { bigint: true }));
+      if (a.dev !== b.dev || a.ino !== b.ino) throw e; // the name has another file by now
+      run(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
   };
   // The path of an open directory. Node takes only whole paths; on Linux one of them begins at the open directory itself, wherever that is
   // now, and is undefined where there is no `/proc`. Elsewhere it is the path that the directory had when it was opened.
@@ -781,8 +794,13 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     },
     77: (h, size) => {
       const f = file(h);
-      if (f.fd === undefined || !f.regular || size < 0n) throw oserr("EINVAL");
-      need().ftruncateSync(f.fd, Number(size));
+      if (f.fd === undefined || !f.regular || f.reads || size < 0n) throw oserr("EINVAL");
+      const resize = (fd) => need().ftruncateSync(fd, Number(size));
+      try {
+        resize(f.fd);
+      } catch (e) {
+        otherHandle(f, e, resize);
+      }
       return 0;
     },
     91: (h, mode) => {

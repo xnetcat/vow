@@ -9,7 +9,8 @@
   mark at the start was lost, and so was a character without its end. A function given as `stdout` gets the byte order mark and what is unfinished, too.
 - When a function of the page ends the program while a call of it is under way, with another call or with `app.stop()`, that call ends with the same error, also if the page has caught it.
   It went on, called the page again and gave a result. Node does not end when nobody awaits a call that `app.stop()` has ended.
-- `fs.resize` works in a module for WASI, where it was the error 38.
+- `fs.resize` works in a module for WASI, where it was the error 38. In Node on Windows it changes a file that was opened to append, which was the error 1, and a file that is only read is the error 22, as on
+  the other systems.
 - `fs.seek` to a place above 2^53 is the error 22 in Node, and the place in the file stays.
 
 ### What has to be changed in a program from 0.2.0, 0.2.1 or 0.2.2
