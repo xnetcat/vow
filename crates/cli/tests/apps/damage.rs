@@ -607,7 +607,7 @@ fn vdiff_keeps_what_it_could_not_put_back() {
 #[cfg(target_os = "linux")]
 fn what_others_wrote(p: &Place, other: bool) {
     let patch = "--- first\n+++ first\n@@ -1 +1 @@\n-1\n+one\n--- second\n+++ second\n@@ -1 +1 @@\n-4\n+four\n";
-    let (mut kept, mut missed) = (0, 0);
+    let (mut kept, mut missed) = (Vec::new(), Vec::new());
     for n in 0.. {
         assert!(n < 2000, "it does not end");
         afresh(p, &[("p", patch), ("first", "1\n"), ("second", "4\n")]);
@@ -620,9 +620,12 @@ fn what_others_wrote(p: &Place, other: bool) {
             if stop == n {
                 far = true;
                 if p.read("first") == "one\n" && p.read("second") == "4\n" {
+                    // The clock of a file system can stand still for some milliseconds, and the time of a file of root cannot be set.
+                    if other {
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
                     let mut f = std::fs::OpenOptions::new().write(true).open(&first).expect("a file");
                     f.write_all(b"two\n").expect("to write");
-                    // The clock of a file system can stand still for some milliseconds.
                     if !other {
                         f.set_modified(std::time::SystemTime::now() + Duration::from_secs(10)).expect("a time");
                     }
@@ -630,19 +633,16 @@ fn what_others_wrote(p: &Place, other: bool) {
                     wrote = true;
                 }
             }
-            if other && stop % 2 == 0 {
-                std::thread::sleep(Duration::from_millis(if wrote && stop == n { 10 } else { 0 }));
-            }
         });
         if wrote && status != Some(0) {
             let saved = p.names().into_iter().find(|name| name.starts_with(".vdiff") && p.read(name) == "1\n");
             if p.read("first") == "two\n" {
-                kept += 1;
+                kept.push(n);
                 let saved = saved.unwrap_or_else(|| panic!("stop {n}: {:?} {err}", p.names()));
                 assert!(err.contains("first could not be put back") && err.contains(&saved), "stop {n}: {err}");
                 assert!(!err.contains("no file was changed"), "stop {n}: {err}");
             } else {
-                missed += 1;
+                missed.push(n);
             }
             assert_eq!(p.read("second"), "theirs\n", "stop {n}: {err}");
         }
@@ -651,7 +651,8 @@ fn what_others_wrote(p: &Place, other: bool) {
         }
     }
     // While the file itself is being written, nobody can tell the two apart.
-    assert!(0 < kept && missed <= if other { 8 } else { 0 }, "other: {other}, kept {kept}, missed {missed}");
+    let while_it_writes = missed.len() <= if other { 8 } else { 0 } && missed.last() < kept.first();
+    assert!(!kept.is_empty() && while_it_writes, "other: {other}, kept {kept:?}, missed {missed:?}");
 }
 
 #[test]
