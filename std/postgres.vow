@@ -542,6 +542,22 @@ fn postgres.add_notice(s: postgres.State, x: postgres.Notice) -> postgres.State 
   }
 }
 
+fn postgres.free_fault(x: postgres.Fault) -> Unit {
+  let fault(code, e) = x;
+  let _ = Str.drop(code);
+  sql.Error.free(e)
+}
+
+// Only the first error is told, so no other is kept: a server can send them without end.
+fn postgres.add_fault(v: vec.Vec(postgres.Fault), x: postgres.Fault) -> vec.Vec(postgres.Fault) {
+  if vec.len(v) == 0 {
+    vec.push(v, x)
+  } else {
+    let _ = postgres.free_fault(x);
+    v
+  }
+}
+
 // How a statement was sent: `simple` with `Q`, `lines` the same with lines of a copy to follow, `parts` with `Parse` to `Sync`.
 type postgres.How { simple, lines, parts }
 
@@ -588,7 +604,7 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
       let s = postgres.skip(s, size);
       continue(
         postgres.Got.got(
-          s, names, kinds, cells, count, changed, out, vec.push(faults, x), parsed, undone
+          s, names, kinds, cells, count, changed, out, postgres.add_fault(faults, x), parsed, undone
         ),
       )
     } else if k == 'A' {
@@ -626,7 +642,7 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
         // It has thrown away the `Sync` that came while it waited for lines.
         let s = postgres.send(s, if parts { postgres.message(m, 'S', "") } else { m });
         let e = sql.fault(sql.Kind.wrong, "`postgres.copy_in` sends the lines of a copy");
-        let faults = vec.push(faults, postgres.Fault.fault("", e));
+        let faults = postgres.add_fault(faults, postgres.Fault.fault("", e));
         continue(
           postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, parsed, undone)
         )
@@ -644,12 +660,6 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
       )
     }
   }
-}
-
-fn postgres.free_fault(x: postgres.Fault) -> Unit {
-  let fault(code, e) = x;
-  let _ = Str.drop(code);
-  sql.Error.free(e)
 }
 
 // The first error, or nothing.

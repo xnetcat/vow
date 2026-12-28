@@ -16,6 +16,7 @@
 // that wrote them may have left it out: damage in such an archive can stay unnoticed.
 import "std/archive.vow";
 import "std/calendar.vow";
+import "std/dir.vow";
 import "std/env.vow";
 import "std/fs.vow";
 import "std/gzip.vow";
@@ -575,20 +576,20 @@ proc varc.failed(ref a: varc.Archive) -> i64 {
   }
 }
 
-// Whether the path leads to the archive that is being written, or to the one it takes the place of. Neither is packed.
-proc varc.is_its_own(ref x: varc.Sink, ref path: Str) -> Bool {
+// Whether `h`, open from `path`, is the archive that is being written, or the one it takes the place of. Neither is packed.
+proc varc.is_its_own(ref x: varc.Sink, ref path: Str, ref h: io.Handle) -> Bool {
   let old = match x.old {
     none => false,
-    some(h) => varc.leads_to(path, h),
+    some(old) => fs.is_same(old, h),
   };
   if old { varc.say(path, "is the archive itself, not packed") }
-  old || varc.leads_to(path, x.d.h)
+  old || fs.is_same(x.d.h, h)
 }
 
-proc varc.is_archive(ref a: varc.Archive, ref path: Str) -> Bool {
+proc varc.is_archive(ref a: varc.Archive, ref path: Str, ref h: io.Handle) -> Bool {
   match a {
-    tar(x, _) => varc.is_its_own(x, path),
-    zip(x, _) => varc.is_its_own(x, path),
+    tar(x, _) => varc.is_its_own(x, path, h),
+    zip(x, _) => varc.is_its_own(x, path, h),
   }
 }
 
@@ -671,8 +672,11 @@ proc varc.add_zip(
   }
 }
 
-proc varc.add_file(a: varc.Archive, ref path: Str, ref name: archive.Name) -> varc.Packed {
-  match fs.open(path) {
+proc varc.add_file(
+  a: varc.Archive, ref d: dir.Dir, ref path: Str, ref name: archive.Name
+) -> varc.Packed {
+  // 2048: a pipe that was put there in the meantime is not waited for.
+  match dir.open_with(d, name.s, 2048, 0) {
     error(code) => {
       varc.say_error(path, code);
       varc.Packed.packed(a, 1)
@@ -688,6 +692,8 @@ proc varc.add_file(a: varc.Archive, ref path: Str, ref name: archive.Name) -> va
           if kind != fs.file() {
             varc.say(path, "is no file any more, left out");
             varc.Packed.packed(a, 1)
+          } else if varc.is_archive(a, path, h) {
+            varc.Packed.packed(a, 0)
           } else {
             match a {
               tar(x, w) => varc.add_tar(
@@ -709,9 +715,10 @@ proc varc.add_file(a: varc.Archive, ref path: Str, ref name: archive.Name) -> va
 }
 
 rec {
-  // The entries `names` of the directory `path`, and what is in them. In the archive they are called `prefix/..`.
+  // The entries `names` of the directory `path`, and what is in them. In the archive they are called `prefix/..`, and below `d`, too: no link is
+  // followed, also not one that is put there in the meantime.
   proc varc.add_all(
-    a: varc.Archive, ref path: Str, ref prefix: Str, names: text.List
+    a: varc.Archive, ref d: dir.Dir, ref path: Str, ref prefix: Str, names: text.List
   ) -> varc.Packed {
     loop (names: text.List = names, a: varc.Archive = a, left_out: i64 = 0) -> varc.Packed {
       match names {
@@ -720,7 +727,7 @@ rec {
           let here = fs.join(path, one);
           let inside = if Str.len(prefix) == 0 { Str.clone(one) } else { fs.join(prefix, one) };
           Str.drop(one);
-          let packed(a, more) = varc.add(a, here, inside);
+          let packed(a, more) = varc.add(a, d, here, inside);
           Str.drop(here);
           Str.drop(inside);
           if varc.failed(a) == 0 {
@@ -734,36 +741,32 @@ rec {
     }
   }
 
-  proc varc.add(a: varc.Archive, ref path: Str, ref inside: Str) -> varc.Packed {
+  proc varc.add(a: varc.Archive, ref d: dir.Dir, ref path: Str, ref inside: Str) -> varc.Packed {
     match archive.name(inside) {
       none => {
         varc.say(path, "has a name that cannot stand in an archive");
         varc.Packed.packed(a, 1)
       },
       some(name) => {
-        let r = match fs.link_metadata(path) {
+        let r = match dir.metadata(d, inside) {
           error(code) => {
             varc.say_error(path, code);
             varc.Packed.packed(a, 1)
           },
           ok(kind, _, mode, modified) => if kind == fs.directory() {
             let packed(a, out) = varc.add_dir(a, name, mode, time.floor_div(modified, 1000000000));
-            match fs.list(path) {
+            match dir.list(d, inside) {
               error(code) => {
                 varc.say_error(path, code);
                 varc.Packed.packed(a, out + 1)
               },
               ok(names) => {
-                let packed(a, more) = varc.add_all(a, path, inside, names);
+                let packed(a, more) = varc.add_all(a, d, path, inside, names);
                 varc.Packed.packed(a, out + more)
               },
             }
           } else if kind == fs.file() {
-            if varc.is_archive(a, path) {
-              varc.Packed.packed(a, 0)
-            } else {
-              varc.add_file(a, path, name)
-            }
+            varc.add_file(a, d, path, name)
           } else {
             varc.say(path, "a link or a device, left out");
             varc.Packed.packed(a, 1)
@@ -777,7 +780,7 @@ rec {
 }
 
 // Puts `names`, the entries of the directory `from`, into the archive `file`.
-proc varc.pack_all(ref from: Str, names: text.List, ref file: Str) -> i64 {
+proc varc.pack_all(ref all: dir.Dir, ref from: Str, names: text.List, ref file: Str) -> i64 {
   match archive.draft(Str.clone(file), 438) {
     error(code) => {
       text.drop_list(names);
@@ -795,7 +798,7 @@ proc varc.pack_all(ref from: Str, names: text.List, ref file: Str) -> i64 {
         zip => varc.Archive.zip(x, zip.writer()),
         _ => varc.Archive.tar(x, tar.writer()),
       };
-      let packed(a, left_out) = varc.add_all(a, from, "", names);
+      let packed(a, left_out) = varc.add_all(a, all, from, "", names);
       let code = match a {
         tar(x, w) => varc.finish(varc.put(x, tar.finish(w))),
         zip(x, w) => varc.finish(varc.put(x, zip.finish(w))),
@@ -814,13 +817,21 @@ proc varc.pack_all(ref from: Str, names: text.List, ref file: Str) -> i64 {
 
 // A directory that cannot be read is an error before anything is written, and an old archive stays.
 proc varc.pack(ref from: Str, ref file: Str) -> i64 {
-  match fs.list(from) {
+  let ok(d) = dir.open(from) else {
     error(code) => {
       varc.say_error(from, code);
       2
     },
-    ok(names) => varc.pack_all(from, names, file),
-  }
+  };
+  let r = match dir.list(d, ".") {
+    error(code) => {
+      varc.say_error(from, code);
+      2
+    },
+    ok(names) => varc.pack_all(d, from, names, file),
+  };
+  dir.close(d);
+  r
 }
 
 proc varc.known(ref file: Str) -> Bool {

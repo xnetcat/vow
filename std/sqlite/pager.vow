@@ -523,7 +523,7 @@ proc sqlite.sync_names(p: sqlite.Pager) -> sqlite.Pager {
 
 proc sqlite.open_journal(p: sqlite.Pager, create: Bool) -> sqlite.Pager {
   let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
-  let opened(d, r) = disk.open(d, "-journal", create);
+  let opened(d, r) = disk.open_beside(d, "-journal", create, m.file);
   match r {
     ok(n) => sqlite.Pager.pager(
       d, m with { journal = n }, pages, dirty, frames, saves, fault, vetted
@@ -906,7 +906,7 @@ proc sqlite.open_log(p: sqlite.Pager) -> sqlite.Pager {
   let pager(d, m, pages, dirty, frames, saves, fault, vetted) = p;
   // Another program may have removed it and made a new one.
   let d = disk.close(d, m.log.file);
-  let opened(d, r) = disk.open(d, "-wal", true);
+  let opened(d, r) = disk.open_beside(d, "-wal", true, m.file);
   let p = sqlite.Pager.pager(d, m, pages, dirty, frames, saves, fault, vetted);
   match r {
     error(code) => sqlite.fail_io(sqlite.set_log(p, sqlite.no_log()), code),

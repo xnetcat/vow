@@ -2,6 +2,7 @@
 // takes the name in one step.
 import "files.vow";
 import "stamp.vow";
+import "std/dir.vow";
 import "std/fs.vow";
 import "std/option.vow";
 import "std/path.vow";
@@ -558,8 +559,8 @@ proc posix.write_over(ref from: io.Handle, ref to: io.Handle) -> io.Done {
 
 // Puts a new file, which is complete and closed, in its place. A rename does it in one step; with `over` the old file is written over, and `temp` goes
 // away only when that is done and on the disk. The error is `posix.changed()` if at the name is not the file that was read any more, or if somebody
-// changed that. Then nothing was done. Who puts a file there between the last look and the rename loses its name to the new file, and nothing else: a
-// rename follows no link. After an error `temp` is still there.
+// changed that. Then nothing was done. Where no file was before, none is replaced, on a file system that can do that. Otherwise who puts a file there between
+// the last look and the rename loses its name to the new file, and nothing else: a rename follows no link. After an error `temp` is still there.
 proc posix.replace(ref x: posix.New) -> io.Done {
   if !x.over {
     let now = posix.stamp_at(x.to);
@@ -571,7 +572,22 @@ proc posix.replace(ref x: posix.New) -> io.Done {
       Str.len(now) == 0
     };
     Str.drop(now);
-    if same { fs.rename(x.temp, x.to) } else { io.Done.error(posix.changed()) }
+    if !same {
+      io.Done.error(posix.changed())
+    } else if Str.len(x.link) == 0 && Str.len(x.read) == 0 {
+      match dir.rename_new(x.temp, x.to) {
+        ok => io.Done.ok,
+        error(code) => if code == io.exists() {
+          io.Done.error(posix.changed())
+        } else if code == io.invalid() {
+          fs.rename(x.temp, x.to)
+        } else {
+          io.Done.error(code)
+        },
+      }
+    } else {
+      fs.rename(x.temp, x.to)
+    }
   } else {
     match posix.open_new(x) {
       error(code) => io.Done.error(code),

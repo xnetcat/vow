@@ -122,7 +122,8 @@ const typed = ["one", "k", "two", "K", "three", "K", "K", "four"];
 
 // How much is done at the same time.
 const WIDTH = 4;
-const clean = (r) => r.code === 0 && r.signal === null;
+// Also that an error came again when the program went on to read after it, see `stays_over`.
+const clean = (r) => r.code === 0 && r.signal === null && !/^(read after an error|the end after an error|another error)/m.test(r.err ?? "");
 const suites = ["TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"];
 const request = put("request.txt", "GET / HTTP/1.0\r\n\r\n");
 const small = put("small.txt", "hello\n");

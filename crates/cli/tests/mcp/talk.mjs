@@ -231,6 +231,24 @@ if (parts.includes("client")) {
   check("the key of the caller", seen.every((s) => s[4] === "Bearer x"), seen);
   old.close(); old.closeAllConnections();
 
+  // A server whose list never ends, or ends when it is too large.
+  for (const [what, size, most, last] of [["many pages", 1, 1000, 1100], ["large pages", 1000000, 68, 1100], ["large pages up to the last", 1000000, 68, 68]]) {
+    let pages = 0;
+    const endless = http.createServer((q, a) => {
+      let body = "";
+      q.on("data", (d) => (body += d)).on("end", () => {
+        const m = body ? JSON.parse(body) : {};
+        if (m.method !== "tools/list") return a.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { supportedVersions: [NOW], capabilities: {} } }));
+        pages++;
+        a.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: [{ name: `t${pages}`, description: "x".repeat(size), inputSchema: { type: "object" } }], nextCursor: pages < last ? `${pages}` : undefined } }));
+      });
+    });
+    await new Promise((r) => endless.listen(0, "127.0.0.1", r));
+    r = await ask(["ask", `http://127.0.0.1:${endless.address().port}/mcp`], ["tools"]);
+    check(`a list that is too long, ${what}`, r.code === 0 && r.out[1].startsWith("tools: lost") && most - 2 <= pages && pages <= most, `${pages} ${r.out.join(" ").slice(0, 200)} ${r.err}`);
+    endless.close(); endless.closeAllConnections();
+  }
+
   // Servers that break the protocol, over lines.
   const lines = async (answer, say) => {
     const s = net.createServer((c) => { readline.createInterface({ input: c }).on("line", (l) => answer(JSON.parse(l), c)); c.on("error", () => {}); });
@@ -242,16 +260,17 @@ if (parts.includes("client")) {
   const put = (c, m) => c.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
   const tool = (name, inputSchema) => ({ name, inputSchema });
   const text = (header, type = "string") => ({ type, "x-mcp-header": header });
+  const wide = (n) => ({ type: "object", properties: Object.fromEntries(Array.from({ length: n }, (_, i) => [`p${i}`, text(`H${i}`)])) });
   r = await lines((m, c) => {
     if (m.method === "server/discover") { put(c, { method: "notifications/message", params: {} }); c.write("nonsense\n"); return put(c, { id: m.id, result: { supportedVersions: [NOW], capabilities: {} } }); }
     if (m.method === "tools/list") return put(c, { id: m.id, result: { tools: [
-      tool("good", { type: "object", properties: { a: text("A"), b: { type: "object", properties: { c: text("C", "integer") } } } }), tool("twice", { type: "object", properties: { a: text("A"), b: text("a") } }),
+      tool("many", wide(100)), tool("too many", wide(20000)), tool("good", { type: "object", properties: { a: text("A"), b: { type: "object", properties: { c: text("C", "integer") } } } }), tool("twice", { type: "object", properties: { a: text("A"), b: text("a") } }),
       tool("space", { type: "object", properties: { a: text("A b") } }), tool("list", { type: "object", properties: { a: { type: "array", items: text("A") } } }), tool("number", { type: "object", properties: { a: text("A", "number") } })] } });
     if (m.method === "kind") return put(c, { id: m.id, result: { resultType: "surprise" } });
     if (m.method === "bare") return put(c, { id: m.id, result: 5 });
     c.end();
   }, ["tools", "kind", "bare", "bye", "never"]);
-  same("tools whose headers cannot be", value(r.out[1]).map((t) => t.name), ["good"]);
+  same("tools whose headers cannot be", value(r.out[1]).map((t) => t.name), ["many", "good"]);
   check("a kind of result that nobody knows", r.out[2].startsWith("kind: refused -32603"), r.out);
   check("a result that is no object", r.out[3].startsWith("bare: refused -32603"), r.out);
   check("a server that goes", r.out[4].startsWith("bye: lost") && r.out.length === 5, r.out);

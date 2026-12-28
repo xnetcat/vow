@@ -34,6 +34,7 @@ const FUNCTIONS: &[(&str, &str)] = &[
     ("fd_write", "4444"),
     ("path_create_directory", "444"),
     ("path_filestat_get", "44444"),
+    ("path_link", "4444444"),
     ("path_open", "444448844"),
     ("path_readlink", "444444"),
     ("path_remove_directory", "444"),

@@ -135,6 +135,8 @@ export const lies = (other, rsa) => {
       "the name of another curve": { verify: () => ({ scheme: 0x0503, how: { hash: "sha384" } }) },
       "SHA-1": { verify: () => ({ scheme: 0x0203, how: { hash: "sha1" } }) },
     }),
+    // The client would wait for as long as the server likes.
+    "empty data without end": { sent: ({ app }) => [...Array.from({ length: 66000 }, () => app.seal(23, "")), app.seal(23, "hello"), app.seal(21, [1, 0])] },
     // The end of the handshake.
     "the end with the client's key": { finished: ({ hmac, expand, theirs, sha, log }) => hmac(expand(theirs, "finished", ""), sha(...log)) },
     "the end without the signature": { finished: ({ hmac, expand, ours, sha, log }) => hmac(expand(ours, "finished", ""), sha(...log.slice(0, -1))) },
