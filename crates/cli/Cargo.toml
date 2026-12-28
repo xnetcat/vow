@@ -21,5 +21,8 @@ vow-backend = { path = "../backend" }
 vow-ir = { path = "../ir" }
 vow-lsp = { path = "../lsp" }
 
+[build-dependencies]
+vow-syntax = { path = "../syntax" }
+
 [dev-dependencies]
 vow-arith = { path = "../arith" }

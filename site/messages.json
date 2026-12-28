@@ -28,6 +28,10 @@
   "message": "prog.vow:2:22: error[E1001]: unknown name: expected a local variable or a global declared earlier, found `square`\n  |\n2 | fn unit() -> Shape { square(1) }\n  |                      ^^^^^^\n  = hint: in an expression a constructor has its type in front: `Shape.square`"
  },
  {
+  "program": "fn heap.len(n: i64) -> i64 { n }",
+  "message": "prog.vow:1:4: error[E1003]: duplicate declaration: expected a new name, found `heap.len`, which the library declares in std/heap.vow\n  |\n1 | fn heap.len(n: i64) -> i64 { n }\n  |    ^^^^^^^^\n  = hint: `import \"std/heap.vow\";` and use what is there, or call yours another name, such as `my_heap.len`"
+ },
+ {
   "program": "fn sum_to(n: i64) -> i64 {\n  loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { continue(i + 1, sum + i) } else { break(sum) } }\n}",
   "message": "prog.vow:2:3: error[E1010]: loop not allowed in the body of a `fn`: expected a pure expression, found a `loop`\n  |\n2 |   loop (i: i64 = 0, sum: i64 = 0) -> i64 { if i < n { continue(i + 1, sum + i) } else { break(sum) } }\n  |   ^^^^\n  = hint: write `proc` instead of `fn`: only a proc may loop and call procs; then its callers are procs, too"
  },

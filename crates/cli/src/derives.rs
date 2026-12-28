@@ -235,6 +235,9 @@ impl Runner {
         let mut checker = CachedEnv::with_recheck(self.cache.clone());
         let mut add = |number: u32, path: &str, text: &str, overflow: Overflow, options: &ParseOptions| {
             globals.set_overflow(number, overflow);
+            if !options.allow_builtin {
+                globals.reserve_names(crate::library_names::LIBRARY_NAMES);
+            }
             let told = |ds: Vec<Diag>| ds.iter().take(1).map(|d| self.told(d, number, path, text)).collect::<Vec<_>>();
             let (decls, derived) = parse_file_expanding(&mut globals, number, text, options).map_err(told)?;
             for d in decls {

@@ -22,7 +22,7 @@ use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Lends,
 use crate::codes::*;
 use crate::computed::*;
 use crate::env::{spine, var};
-use crate::foreign::RESULT;
+use crate::foreign::{is_word, RESULT};
 use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
 use crate::machine::Machine;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
@@ -37,19 +37,55 @@ pub struct Statements<'s> {
     pub(crate) known: Known,
     /// The names that were looked for since [`Statements::start`].
     asked: RefCell<BTreeSet<String>>,
+    /// The files of the program. All others are the library's.
+    program: BTreeSet<u32>,
+    /// Names that two files declare.
+    twice: Vec<Diag>,
 }
+
+/// The names of the library that this checker looks for: they mean something in a statement or for a proof, so no file of a program may
+/// declare one (docs/LANGUAGE.md 4.1). Those of the compiler (`f64.add`) and all under `std` cannot be declared at all.
+pub const KNOWN: [&str; 14] = [
+    "fun.call",
+    "fun.drop",
+    "fun.drop_once",
+    "fun.run",
+    "option.Option",
+    "option.Owned",
+    "text.part_at",
+    "vec.Table",
+    "vec.Vec",
+    "vec.at",
+    "vec.part_at",
+    "vec.table_join",
+    "vec.table_none",
+    "vec.table_one",
+];
 
 /// Finds a checked declaration by its name, or by that of one of its constructors.
 pub type Declared<'d> = &'d dyn Fn(&str) -> Option<&'d Decl>;
 
 impl Default for Statements<'_> {
     fn default() -> Self {
-        Statements { all: HashMap::new(), unread: Vec::new(), known: no_declarations(), asked: RefCell::default() }
+        Statements {
+            all: HashMap::new(),
+            unread: Vec::new(),
+            known: no_declarations(),
+            asked: RefCell::default(),
+            program: BTreeSet::new(),
+            twice: Vec::new(),
+        }
     }
 }
 
 impl<'s> Statements<'s> {
-    /// Adds the declarations of the file number `file`.
+    /// Adds the declarations of the file number `file` of the program, which may have none of the names in [`KNOWN`].
+    pub fn read_program(&mut self, file: u32, text: &'s str) {
+        self.program.insert(file);
+        self.read(file, text);
+    }
+
+    /// Adds the declarations of the file number `file` of the library.
     pub fn read(&mut self, file: u32, text: &'s str) {
         self.add(Origin::File(file), text);
     }
@@ -63,7 +99,13 @@ impl<'s> Statements<'s> {
         let (statements, unread) = read::statements(of, text);
         self.unread.extend(unread);
         for s in statements {
+            let span = s.span;
             if let Some(twice) = self.all.insert(s.name.clone(), s) {
+                // Each would be taken for the other one.
+                if twice.span.file != span.file {
+                    let msg = format!("`{}` is declared in two files, so it is not known which one was checked", twice.name);
+                    self.twice.extend([span, twice.span].map(|at| Diag::new(E_STATEMENT, at, msg.clone())));
+                }
                 self.unread.push(Unread { span: twice.span, name: twice.name, what: "a name that is declared twice".into() });
             }
         }
@@ -142,6 +184,19 @@ impl<'s> Statements<'s> {
     }
 
     fn compare_here<'p>(&'p self, decl: &Decl, declared: Declared<'p>) -> Result<Vec<Unread>, Vec<Diag>> {
+        if self.program.contains(&decl.span().file) {
+            let ctors = |d: &Decl| match d {
+                Decl::Data(d) => d.ctors.iter().map(|c| format!("{}.{}", d.name, c.name)).collect(),
+                _ => Vec::new(),
+            };
+            let of_library = |n: &String| n.starts_with("std.") || KNOWN.contains(&n.as_str());
+            let mut names = decl.names().map(|n| n.to_string()).chain(ctors(decl));
+            if let Some(n) = names.find(|n| of_library(n) || is_word(n)) {
+                let what = if of_library(&n) { "name of the library" } else { "word of `extern \"C\"`" };
+                let msg = format!("`{n}` is a {what} that this checker looks for, and a file of the program declares it");
+                return Err(vec![Diag::new(E_STATEMENT, decl.span(), msg)]);
+            }
+        }
         type What<'w, 'p, 's> = &'w dyn Fn(&mut Look<'p, 's, 'p>, &'p Statement<'s>) -> Said;
         let mut wrong = Vec::new();
         let mut unsure = Vec::new();
@@ -217,7 +272,7 @@ impl<'s> Statements<'s> {
 
     /// Those of the files whose numbers `of` accepts.
     pub fn missing_of(&self, declared: Declared, of: impl Fn(u32) -> bool) -> Vec<Diag> {
-        let mut out = Vec::new();
+        let mut out: Vec<Diag> = self.twice.iter().filter(|d| of(d.span.file)).cloned().collect();
         for s in self.all.values().filter(|s| of(s.span.file)) {
             if let Some(names) = self.stands_for(s) {
                 for name in names.into_iter().filter(|n| declared(n).is_none()) {

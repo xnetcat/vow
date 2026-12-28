@@ -249,10 +249,14 @@ fn words_of_wit() {
     let words =
         "use func u8 u16 u32 u64 s8 s16 s32 s64 f32 char record resource own borrow flags variant enum bool string option result future \
                  stream list from static interface tuple world package constructor include async map union error.context";
-    let text: String =
-        words.split_whitespace().map(|w| format!("export fn {w}({}_: i64) -> i64 {{ {0}_ }}\n", w.replace('.', "_"))).collect();
+    // The library has some of them, and there they are names of parameters.
+    let line = |w: &str| match vow_cli::library_names::module_of(w) {
+        Some(_) => format!("export fn of_{w}({w}: i64) -> i64 {{ {w} }}\n"),
+        None => format!("export fn {w}({}_: i64) -> i64 {{ {0}_ }}\n", w.replace('.', "_")),
+    };
+    let text: String = words.split_whitespace().map(line).collect();
     let c = made("words", &text);
-    assert!(c.wit.contains("export %error-context: func("), "{}", c.wit);
+    assert!(c.wit.contains("export %error-context: func(") && c.wit.contains("export of-u8: func(%u8: s64)"), "{}", c.wit);
 }
 
 /// What a component cannot be says so.

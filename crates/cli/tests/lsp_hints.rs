@@ -162,7 +162,11 @@ fn a_type_that_is_shown_can_be_written() {
     ];
     at_once(&jobs, |_, name| {
         let path = repository().join(name);
-        let text = std::fs::read_to_string(&path).expect("it reads");
+        let mut text = std::fs::read_to_string(&path).expect("it reads");
+        if let Some(module) = name.strip_prefix("std/").and_then(|m| m.strip_suffix(".vow")) {
+            // An edited copy of a file of the library has an error, unless its names are its own.
+            text = text.replace(&format!("{module}."), &format!("own_{module}."));
+        }
         let mut c = Client::start(&repository(), ALL, &[]);
         let uri = c.open(&path, &text);
         assert!(c.diagnostics(&uri).is_empty(), "{name}");

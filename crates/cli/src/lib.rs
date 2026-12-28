@@ -19,6 +19,7 @@ pub mod foreign;
 pub mod host;
 mod inside;
 pub mod library;
+pub mod library_names;
 pub use vow_lsp::{disk, json};
 pub mod ends;
 pub mod load;
@@ -788,6 +789,8 @@ pub struct Parsed {
     pub diags: Vec<Diag>,
     /// In order, each with whether it is the user's.
     pub decls: Vec<(bool, Decl)>,
+    /// The files that hold declarations, each with whether it is the user's. The `vow.pkg` of a package is another one of `sources`.
+    files: Vec<(u32, bool)>,
     /// What each `derive` stands for, in the files' order.
     pub derived: Vec<Derived>,
     /// The functions that the instances of interfaces stand for, each with what is said of an error in
@@ -833,6 +836,12 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
         }
         // Every name under `std.` belongs to the standard library.
         globals.reserve_prefix(STD_PREFIX);
+        globals.reserve_names(library_names::LIBRARY_NAMES);
+        for (n, f) in (loaded.first_file..).zip(&loaded.files).filter(|(_, f)| !f.library) {
+            if let Some(module) = library_names::edited(&f.canon, &f.text) {
+                globals.is_at(n, module);
+            }
+        }
         globals.run_derives_with(derives::Runner::of(loaded, || cache));
         if tests {
             globals.run_tests_of(loaded.first_file);
@@ -868,10 +877,13 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
         }
     }
     let (libraries, window) = (loaded.ffi.clone(), loaded.is_window());
+    let own = loaded.order.iter().map(|n| (*n, loaded.file(*n).is_some_and(|f| !f.library)));
+    let files = (0..FIRST_USER_FILE).map(|n| (n, false)).chain(own).collect();
     Parsed {
         sources,
         diags,
         decls,
+        files,
         derived,
         members: globals.members(),
         packages,
@@ -918,7 +930,7 @@ fn point_inside(diags: &mut [Diag], sources: &[Source]) {
 }
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
-    let Parsed { sources, diags, decls, derived, members, packages, foreign, libraries, window, package_of } = parsed;
+    let Parsed { sources, diags, decls, files, derived, members, packages, foreign, libraries, window, package_of } = parsed;
     let made_by = effects::made_by(&derived);
     let mut checking = Checking { diags, members, ..Checking::default() };
     if checking.diags.is_empty() {
@@ -933,7 +945,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let mut said = statements::Said::default();
     if diags.is_empty() && checker.rechecked().is_some() {
         let env = checker.env();
-        match statements::compare_all(&sources, derived.values().flat_map(Derived::all), &decls, &|n| env.decl(n)) {
+        match statements::compare_all(&sources, derived.values().flat_map(Derived::all), &files, &decls, &|n| env.decl(n)) {
             Ok(all) => said = all,
             Err(wrong) => diags = wrong,
         }
@@ -1129,7 +1141,8 @@ fn explain(d: Diag, file_of: &dyn Fn(&str) -> Option<u32>, loaded: &load::Loaded
         None => return d,
     };
     if d.code == DUPLICATE_DECL {
-        if decl_file == d.span.file {
+        // One of the library says where it is.
+        if decl_file == d.span.file || !d.notes.is_empty() {
             return d;
         }
         return d.note(format!("`{name}` is first declared in {}", declared.path));

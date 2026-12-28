@@ -483,6 +483,18 @@ fn what_is_found_by_its_name() {
             expected: Err("`bar` is declared already"),
         },
         Case {
+            what: "to a name of the library, which no file imports",
+            files: &[("a.vow", "fn |size(n: i64) -> i64 { n }\nproc main() -> i64 { size(0) }\n")],
+            new: "heap.len",
+            expected: Err("`heap.len` is a name of the library, declared in std/heap.vow"),
+        },
+        Case {
+            what: "to one that begins like it",
+            files: &[("a.vow", "fn |size(n: i64) -> i64 { n }\nproc main() -> i64 { size(0) }\n")],
+            new: "heap.weight",
+            expected: Ok(&[("size", "heap.weight")]),
+        },
+        Case {
             what: "a field that a constant is called like",
             files: &[("a.vow", "const server.port: i64 = 80;\n"), ("b.vow", "import \"a.vow\";\ntype S { s(|port: i64) }\nfn f(server: S) -> i64 { server.port }\nfn g() -> i64 { server.port }\n")],
             new: "door",
