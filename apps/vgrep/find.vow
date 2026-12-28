@@ -5,15 +5,36 @@ import "pkg:walk/walk.vow";
 import "std/fs.vow";
 import "std/io.vow";
 import "std/par.vow";
+import "std/simd32.vow";
 import "std/task.vow";
 import "std/time.vow";
 
-// What all branches read. `stop`: nobody wants more.
-type vgrep.Job : Own { job(r: regex.Regex, words: vgrep.Words, o: vgrep.Options, stop: task.Stop) }
+// Whether no byte of `s` from `i` up to `end` is beyond ASCII.
+fn vgrep.is_ascii(ref s: Str, i: i64, end: i64) -> Bool where 0 <= i decreases Str.len(s) - i {
+  if i <= Str.len(s) - 32 && i + 32 <= end {
+    let x = simd32.u8x32.load_str(s, i);
+    let low = simd32.u8x32.eq(simd32.u8x32.min(x, simd32.u8x32.splat(127)), x);
+    simd32.u8x32.bits(low) == 4294967295 && vgrep.is_ascii(s, i + 32, end)
+  } else if i < end && i < Str.len(s) {
+    s[i] < 128 && vgrep.is_ascii(s, i + 1, end)
+  } else {
+    true
+  }
+}
+
+// What all branches read. `stop`: nobody wants more. `ascii`: for `-w`, the expression with the ends of words of ASCII, which in text
+// that is all ASCII finds the same and much faster, as tables are made in advance for it; else nothing.
+type vgrep.Job : Own {
+  job(
+    r: regex.Regex, ascii: vec.Vec(regex.Regex), words: vgrep.Words, o: vgrep.Options,
+    stop: task.Stop
+  ),
+}
 
 proc vgrep.free_job(c: vgrep.Job) {
-  let job(r, words, o, stop) = c;
+  let job(r, ascii, words, o, stop) = c;
   regex.free(r);
+  vec.free_all(ascii, regex.free);
   vgrep.free_words(words);
   vgrep.free_options(o);
   task.drop(stop);
@@ -495,9 +516,12 @@ proc vgrep.stream(
               break(vgrep.read_all(c.o, k, s, x, now, true, now, 0))
             } else {
               let x = if skip { vgrep.begun_at(x, from) } else { x };
-              let x = vgrep.search(
-                c.r, c.words, c.o, vgrep.hushed(x, c.o.show == 0 && 0 <= now), name, s, from, end
-              );
+              let x = vgrep.hushed(x, c.o.show == 0 && 0 <= now);
+              let x = if 0 < vec.len(c.ascii) && vgrep.is_ascii(s, from, end) {
+                vgrep.search(c.ascii[0], c.words, c.o, x, name, s, from, end)
+              } else {
+                vgrep.search(c.r, c.words, c.o, x, name, s, from, end)
+              };
               let now = if single && x.p.at.lines != 0 {
                 vgrep.zero_in(c, s, from, end, base, zero)
               } else {

@@ -9,6 +9,7 @@
 import "std/regex.vow";
 import "std/sort.vow";
 import "std/text.vow";
+import "std/unicode.vow";
 import "std/vec.vow";
 
 // A word, and its number among the arguments.
@@ -270,9 +271,62 @@ fn vgrep.in_word(b: i64) -> Bool {
   'a' <= c && c <= 'z' || text.is_digit(b) || b == '_'
 }
 
-// Whether a match can begin or end between the bytes `b`, which is outside, and the match; -1: there is none.
-fn vgrep.free_side(b: i64, how: i64) -> Bool {
-  if how == 0 { true } else if how == 1 { !vgrep.in_word(b) } else { b < 0 || b == 10 }
+// For `-w`: whether no letter of a word stands before, or behind, byte `i`, of any language. As with `\b{start-half}` and
+// `\b{end-half}` under `(?u)`, bytes that are not UTF-8 there are no such place.
+fn vgrep.free_before(ref s: Str, i: i64) -> Bool {
+  let b = text.byte_at(s, i - 1);
+  if b < 128 {
+    !vgrep.in_word(b)
+  } else {
+    let j = if !text.is_tail(text.byte_at(s, i - 2)) {
+      i - 2
+    } else if !text.is_tail(text.byte_at(s, i - 3)) {
+      i - 3
+    } else {
+      i - 4
+    };
+    if 0 <= j && j < Str.len(s) {
+      let char(c, next) = unicode.at(s, j);
+      next == i && 0 <= c && !unicode.is_word(c)
+    } else {
+      false
+    }
+  }
+}
+
+fn vgrep.free_after(ref s: Str, i: i64) -> Bool {
+  let b = text.byte_at(s, i);
+  if b < 128 {
+    !vgrep.in_word(b)
+  } else if 0 <= i && i < Str.len(s) {
+    let char(c, _) = unicode.at(s, i);
+    0 <= c && !unicode.is_word(c)
+  } else {
+    false
+  }
+}
+
+// Whether a match can begin at byte `i`, and whether it can end in front of it.
+fn vgrep.free_start(ref s: Str, i: i64, how: i64) -> Bool {
+  if how == 0 {
+    true
+  } else if how == 1 {
+    vgrep.free_before(s, i)
+  } else {
+    let b = text.byte_at(s, i - 1);
+    b < 0 || b == 10
+  }
+}
+
+fn vgrep.free_end(ref s: Str, i: i64, how: i64) -> Bool {
+  if how == 0 {
+    true
+  } else if how == 1 {
+    vgrep.free_after(s, i)
+  } else {
+    let b = text.byte_at(s, i);
+    b < 0 || b == 10
+  }
 }
 
 // The end of the word that was given first, of word `k` and those that it begins with, if they are no longer than `n` bytes.
@@ -282,7 +336,7 @@ fn vgrep.best(
   if 0 < left && 0 <= k && k < vec.len(w.v) && k < vec.len(w.up) {
     let m = Str.len(w.v[k].s);
     let next = w.up[k];
-    if m <= n && (end < 0 || w.v[k].n < number) && vgrep.free_side(text.byte_at(s, i + m), w.how) {
+    if m <= n && (end < 0 || w.v[k].n < number) && vgrep.free_end(s, i + m, w.how) {
       vgrep.best(w, s, i, next, n, w.v[k].n, i + m, left - 1)
     } else {
       vgrep.best(w, s, i, next, n, number, end, left - 1)
@@ -295,7 +349,7 @@ fn vgrep.best(
 // The end of the match that begins at `i`, or -1.
 fn vgrep.word_at(ref w: vgrep.Words, ref s: Str, i: i64) -> i64 {
   let two = vgrep.first_two(s, i, w.fold);
-  if vgrep.free_side(text.byte_at(s, i - 1), w.how) && 0 <= two && two < vec.len(w.first) - 1 {
+  if vgrep.free_start(s, i, w.how) && 0 <= two && two < vec.len(w.first) - 1 {
     let k = vgrep.rank(w, s, i, w.first[two], w.first[two + 1], 64) - 1;
     if 0 <= k && k < vec.len(w.v) {
       let n = vgrep.common(w.v[k].s, s, i, 0, w.fold);

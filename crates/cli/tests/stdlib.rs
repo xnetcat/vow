@@ -66,6 +66,12 @@ macro_rules! modules {
 
 modules! { cookie deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort sorted map api soa cells vt tui arena }
 
+/// What `\b` under `(?u)` finds, beside Rust's `regex` crate. It is a part of `std/regex.vow`.
+#[test]
+fn regex_words() {
+    passes("regex_words");
+}
+
 /// The hashes of `std/crypto`, for every length around the end of a block.
 #[test]
 fn sha() {

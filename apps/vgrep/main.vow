@@ -97,8 +97,9 @@ proc vgrep.lines_of(x: vgrep.Patterns, ref path: Str) -> vgrep.Patterns {
   }
 }
 
-// `how`: 0 a match can stand anywhere, 1 only between words, 2 only as a whole line. `plain`: the texts are no expressions.
-proc vgrep.joined(ref v: vec.Vec(Str), plain: Bool, how: i64) -> Str {
+// `how`: 0 a match can stand anywhere, 1 only between words, 2 only as a whole line. `plain`: the texts are no expressions. With
+// `all` the words are those of all languages, else of ASCII.
+proc vgrep.joined(ref v: vec.Vec(Str), plain: Bool, how: i64, all: Bool) -> Str {
   let one = vec.len(v) == 1;
   let r = loop (i: i64 = 0, r: Str = "") -> Str where 0 <= i {
     if i < vec.len(v) {
@@ -122,9 +123,17 @@ proc vgrep.joined(ref v: vec.Vec(Str), plain: Bool, how: i64) -> Str {
   } else if how == 0 {
     r
   } else {
-    let s = Str.concat(if how == 1 { "\\b{start-half}(?:" } else { "^(?:" }, r);
+    let front = if how != 1 {
+      "^(?:"
+    } else if all {
+      "(?u:\\b{start-half})(?:"
+    } else {
+      "\\b{start-half}(?:"
+    };
+    let s = Str.concat(front, r);
     Str.drop(r);
-    json.push_all(s, if how == 1 { ")\\b{end-half}" } else { ")$" })
+    let back = if how != 1 { ")$" } else if all { ")(?u:\\b{end-half})" } else { ")\\b{end-half}" };
+    json.push_all(s, back)
   }
 }
 
@@ -783,7 +792,7 @@ proc main() -> i64 {
         let r = if many {
           regex.compile("")
         } else if plain || vec.len(patterns) == 1 && how == 0 || vgrep.all_whole(patterns) {
-          let p = vgrep.joined(patterns, plain, how);
+          let p = vgrep.joined(patterns, plain, how, true);
           let r = regex.compile_folded(p, fold, true);
           Str.drop(p);
           r
@@ -798,7 +807,21 @@ proc main() -> i64 {
           },
           ok(r) => {
             let words = if many { vgrep.words(patterns, fold, how) } else { vgrep.no_words() };
-            let c = vgrep.Job.job(r, words, o, stop);
+            let ascii = if how == 1 && !many {
+              let p = vgrep.joined(patterns, plain, how, false);
+              let twin = regex.compile_folded(p, fold, true);
+              Str.drop(p);
+              match twin {
+                ok(r) => vec.push(regex.Regex, vec.new(regex.Regex), r),
+                bad(_, why) => {
+                  Str.drop(why);
+                  vec.new(regex.Regex)
+                },
+              }
+            } else {
+              vec.new(regex.Regex)
+            };
+            let c = vgrep.Job.job(r, ascii, words, o, stop);
             let status = vgrep.run(c, w, paths, files, silent);
             vgrep.free_job(c);
             status

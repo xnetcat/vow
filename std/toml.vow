@@ -1,4 +1,4 @@
-// TOML 1.0: reading, looking into, building and writing. `import "std/toml.vow";`
+// TOML 1.1, of which 1.0 is a part: reading, looking into, building and writing. `import "std/toml.vow";`
 //
 //   match toml.parse(text) {
 //     ok(v) => {
@@ -94,7 +94,6 @@ fn toml.reason(what: i64) -> Str {
     15 => "this name has a value already",
     16 => "this table is defined already",
     17 => "this is no table to which something can be added",
-    18 => "a table in braces ends on its line",
     19 => "a carriage return without a line feed",
     20 => "a control character in a comment",
     _ => "too many tables and lists inside each other",
@@ -294,6 +293,7 @@ fn toml.hex(ref s: Str, i: i64, n: i64, x: i64) -> i64 decreases n {
 fn toml.escape(b: i64) -> i64 {
   match b {
     'b' => 8,
+    'e' => 27,
     't' => 9,
     'n' => 10,
     'f' => 12,
@@ -354,8 +354,8 @@ proc toml.string(ref s: Str, i: i64, quote: i64, long: Bool) -> toml.String {
       let c = toml.escape(e);
       if 0 <= c {
         continue(text.push_byte(out, c), i + 2, i + 2)
-      } else if e in "uU" {
-        let n = if e == 'u' { 4 } else { 8 };
+      } else if e in "uUx" {
+        let n = if e == 'u' { 4 } else if e == 'U' { 8 } else { 2 };
         let c = toml.hex(s, i + 2, n, 0);
         if c < 0 || (c in 55296..57344) || 1114111 < c {
           break(toml.no_string(out, 6, i))
@@ -555,7 +555,14 @@ proc toml.number(ref s: Str, i: i64) -> toml.Scalar {
   }
 }
 
-// What a clock shows in `s` from `i` to `end`: `23:59:59.25`.
+// Whether hours and minutes stand at `i` with no seconds behind them: `23:59`.
+fn toml.short(ref s: Str, i: i64) -> Bool {
+  let b = text.byte_at(s, i + 5);
+  b != ':' && b != '.' && text.byte_at(s, i + 2) == ':' && calendar.digits(s, i, 2, 0) in 0..24
+    && calendar.digits(s, i + 3, 2, 0) in 0..60
+}
+
+// What a clock shows in `s` from `i` to `end`: `23:59:59.25`, or `23:59`.
 fn toml.time_at(ref s: Str, i: i64, end: i64) -> option.Option(toml.Time) {
   let clock = calendar.clock_at(s, i);
   let second = calendar.digits(s, i + 6, 2, 0);
@@ -565,7 +572,11 @@ fn toml.time_at(ref s: Str, i: i64, end: i64) -> option.Option(toml.Time) {
   } else {
     calendar.Fraction.fraction(0, i + 8)
   };
-  if clock < 0 || stop != end || (part && stop == i + 9) {
+  if toml.short(s, i) && end == i + 5 {
+    option.Option.some(
+      toml.Time.time(calendar.digits(s, i, 2, 0), calendar.digits(s, i + 3, 2, 0), 0, 0)
+    )
+  } else if clock < 0 || stop != end || (part && stop == i + 9) {
     option.Option.none()
   } else {
     option.Option.some(
@@ -604,7 +615,13 @@ proc toml.when(ref s: Str, i: i64) -> toml.Scalar {
         match toml.time_at(s, from, end) {
           some(t) => toml.Scalar.ok(toml.Value.local(d, t), end),
           none => {
-            let part = text.slice(s, i, end);
+            // `calendar.parse` wants the seconds that TOML 1.1 may leave out.
+            let part = if toml.short(s, from) {
+              let head = Str.concat(text.slice(s, i, from + 5), ":00");
+              text.append_range(head, s, from + 5, end)
+            } else {
+              text.slice(s, i, end)
+            };
             let m = calendar.parse(part);
             Str.drop(part);
             match m {
@@ -813,29 +830,28 @@ proc toml.value(x: toml.Work, ref s: Str, i: i64, outer: i64, name: Str, depth: 
     }
   } else if b == '{' {
     let added(x, table) = toml.add(x, outer, name, toml.Kind.braces);
-    let j = toml.skip(s, i + 1);
-    if text.byte_at(s, j) == '}' {
-      toml.Step.step(x, j + 1)
-    } else {
-      loop (x: toml.Work = x, i: i64 = j) -> toml.Step {
-        match toml.target(x, s, i, table, depth - 1) {
-          failed(x, what, at) => {
-            let b = text.byte_at(s, at);
-            break(
-              toml.Step.failed(x, if what == 1 && (b < 0 || b in "\n\r") { 18 } else { what }, at)
-            )
-          },
+    loop (x: toml.Work = x, i: i64 = i + 1) -> toml.Step {
+      let place(what, at) = toml.lines(s, i);
+      if what != 0 {
+        break(toml.Step.failed(x, what, at))
+      } else if text.byte_at(s, at) == '}' {
+        break(toml.Step.step(x, at + 1))
+      } else {
+        match toml.target(x, s, at, table, depth - 1) {
+          failed(x, what, at) => break(toml.Step.failed(x, what, at)),
           target(x, outer, name, next, left) => match toml.value(x, s, next, outer, name, left) {
             failed(x, what, at) => break(toml.Step.failed(x, what, at)),
             step(x, next) => {
-              let next = toml.skip(s, next);
-              let b = text.byte_at(s, next);
-              if b == ',' {
-                continue(x, next + 1)
+              let place(what, at) = toml.lines(s, next);
+              let b = text.byte_at(s, at);
+              if what != 0 {
+                break(toml.Step.failed(x, what, at))
+              } else if b == ',' {
+                continue(x, at + 1)
               } else if b == '}' {
-                break(toml.Step.step(x, next + 1))
+                break(toml.Step.step(x, at + 1))
               } else {
-                break(toml.Step.failed(x, if b < 0 || b in "\n\r" { 18 } else { 13 }, next))
+                break(toml.Step.failed(x, 13, at))
               }
             },
           },

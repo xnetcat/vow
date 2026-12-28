@@ -25,7 +25,10 @@ After each change the new text is read again and compared with the old one. If a
 written beside the old one, down to the disk, with its owner and its rights ([more](../README.md#files-that-a-tool-writes-again)), and gets its name in one step. If somebody has changed the old one since it was read, that stays, and the status
 is 1. Two `set` at the same time can still lose one of the values, in the moment between that look and the new name: there is no lock. What is no regular file, such as a pipe, is refused before it is read.
 
-`fmt` writes `name = value` with one blank, no blanks at the beginning and the end of lines, one empty line at most, and one before each table. A list keeps its lines, moved in by two blanks;
+TOML 1.1 is read. A table in braces that has lines keeps them, and `set` and `del` leave them. What `set` adds comes behind the last value in the braces, on its line.
+The value for `set` can use what 1.1 added, and then a reader of 1.0 cannot read the file.
+
+`fmt` writes `name = value` with one blank, no blanks at the beginning and the end of lines, one empty line at most, and one before each table. A list, or a table in braces, keeps its lines, moved in by two blanks;
 names lose quotes that they do not need. Texts, numbers and dates stay as they are written.
 The lines end as the first one does, with CRLF or LF, except in a text of many lines.
 
@@ -33,8 +36,8 @@ What is missing:
 
 - `del` takes out no names that are only the beginning of others in braces (`a` in `{ a.b = 1 }`), and `set` puts no value over a table. Both are said.
 - The remarks of what is taken out stay.
-- There are no options for the layout, no sorting, and no patterns in paths. TOML 1.1 is not read.
-- `get` is compared with Python's `tomllib` in 92 cases. Changes are not compared with another tool, but with the same change to what `tomllib` reads, on 3,000 random files.
+- There are no options for the layout, no sorting, and no patterns in paths.
+- `get` is compared with Python's `tomllib`, which reads TOML 1.0, in 92 cases. Changes are not compared with another tool, but with the same change to what `tomllib` reads, on 3,000 random files.
 
 ## Speed
 
