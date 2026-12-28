@@ -29,6 +29,7 @@ proc test.scalars() -> Bool {
     "[1, -2, 0x1F, 0o17, 010, 1.5, 1e3, .5, 9223372036854775808, ~, null, True, yes, 1.2.3, 1-2]",
     "[1,-2,31,15,10,1.5,1000.0,0.5,9.223372036854776e18,null,null,true,\"yes\",\"1.2.3\",\"1-2\"]"
   ) && reads("", "null") && reads("- a\r\n- b\r\n", "[\"a\",\"b\"]") && reads("!!str 12", "\"12\"")
+    && reads("[1e308, -1e309, 1e999, .inf]", "[1.0e308,\"-1e309\",\"1e999\",null]")
     && reads("!Ref a", "{\"!Ref\":\"a\"}") && reads("\"\\u00e4\\x41\\ud83d\\ude00\"", "\"äA😀\"")
 }
 
@@ -44,6 +45,7 @@ proc test.errors() -> Bool {
     && reads("a: 'x", "line 1, column 6: a string is not closed")
     && reads("&a [*a]", "line 1, column 5: too many levels inside each other")
     && reads("!!int x", "line 1, column 1: this is not what its tag says")
+    && reads("!!float 1e999", "line 1, column 1: this is not what its tag says")
 }
 
 type Server : Own { server(host: Str, port: i64, tags: vec.Vec(Str)) } derive (free, eq, json)

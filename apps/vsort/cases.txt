@@ -3192,3 +3192,7 @@ status	2
 
 run	-C	words	words
 status	2
+# ours: the version.
+run	--version
+out	vsort 0.3.0
+status	0

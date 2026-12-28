@@ -12,17 +12,23 @@ export fn series.add(s: series.Series, x: f64) -> series.Series {
     series(name, count, sum, high) => {
       let highest = if count == 0 { x } else { f64.max(high, x) };
       series.Series.series(name, count + 1, sum +. x, highest)
-    }
+    },
   }
 }
 
 export fn series.count(ref s: series.Series) -> i64 { s.count }
 
 // In Vow a caller proves that there is a number. In C the function tests it.
-export fn series.mean(ref s: series.Series) -> f64 where 0 < s.count { s.sum /. f64.from_i64(s.count) }
+export fn series.mean(ref s: series.Series) -> f64 where 0 < s.count {
+  s.sum /. f64.from_i64(s.count)
+}
 
 export fn series.report(ref s: series.Series) -> Str {
-  if s.count == 0 { $"{s.name}: nothing" } else { $"{s.name}: {s.count} numbers, the highest is {s.high}" }
+  if s.count == 0 {
+    $"{s.name}: nothing"
+  } else {
+    $"{s.name}: {s.count} numbers, the highest is {s.high}"
+  }
 }
 
 export fn series.drop(s: series.Series) -> Unit { series.Series.free(s) }

@@ -1,5 +1,7 @@
-//! `vow update`: puts the newest release in the place of the `vow` that runs. What `install.sh` does the first time.
+//! `vow update`: puts the newest release in the place of the `vow` that runs, and of the tools that `install.sh` or `install.ps1`
+//! put beside it. What these do the first time.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,6 +24,8 @@ const SOURCE: &str = "build from source: https://github.com/xnetcat/vow";
 const MAX_ARCHIVE: u64 = 256 << 20;
 /// The program in the archive.
 const PROGRAM: &str = if cfg!(windows) { "vow.exe" } else { "vow" };
+/// The list of the tools that were installed beside it, each with its sum as in SHA256SUMS.
+const TOOLS: &str = ".vow-tools";
 /// How long a file may take to come.
 const DOWNLOAD_TIME: Duration = Duration::from_secs(15 * 60);
 /// How long the new `vow` may take to say its version.
@@ -133,31 +137,36 @@ pub(super) fn is_own(_m: &std::fs::Metadata) -> bool {
     true
 }
 
-/// The name of the new executable until it takes its place.
-fn staged_name(pid: u32) -> String {
-    format!(".vow.{pid}.new{}", std::env::consts::EXE_SUFFIX)
+/// How the name of a new file ends until it takes its place.
+const NEW: &str = if cfg!(windows) { "new.exe" } else { "new" };
+/// How the name of an old executable ends on Windows, which does not remove a program that runs. The next update does.
+const OLD: &str = "old";
+
+/// The name of `file` until it takes its place, or after it lost it.
+fn hidden_name(pid: u32, file: &str, end: &str) -> String {
+    format!(".vow.{pid}.{file}.{end}")
 }
 
-/// The name that the old executable gets on Windows, which does not remove a program that runs. The next update does.
-fn old_name(pid: u32) -> String {
-    format!(".vow.{pid}.old")
+/// The update that gave a file this name. Without the name of the file it is one of 0.3.0 or before.
+fn who_hid(name: &str) -> Option<u32> {
+    let (pid, rest) = name.strip_prefix(".vow.")?.split_once('.')?;
+    let ends = |end: &str| rest.strip_suffix(end).is_some_and(|r| r.is_empty() || r.ends_with('.'));
+    (ends(NEW) || ends(OLD)).then(|| pid.parse().ok())?
 }
 
 /// Removes what updates left beside `exe` that were killed.
 fn sweep_staged(dir: &Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let pid = name.to_str().and_then(|n| n.strip_prefix(".vow.")?.split('.').next()?.parse::<u32>().ok());
-        let gone = pid.is_some_and(|p| [staged_name(p), old_name(p)].iter().any(|n| name == **n) && has_ended(p));
+        let gone = entry.file_name().to_str().and_then(who_hid).is_some_and(has_ended);
         if gone && entry.path().symlink_metadata().is_ok_and(|m| m.is_file() && is_own(&m)) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
 }
 
-/// Puts `bytes` as a new executable into `dir`.
-fn stage(dir: &Path, bytes: &[u8], mode: u32) -> std::io::Result<Staged> {
-    let path = dir.join(staged_name(std::process::id()));
+/// Puts `bytes` into `dir`, as what will be `file`.
+fn stage(dir: &Path, file: &str, bytes: &[u8], mode: u32) -> std::io::Result<Staged> {
+    let path = dir.join(hidden_name(std::process::id(), file, NEW));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     let mut file = with_mode(&mut options, mode).open(&path)?;
@@ -169,11 +178,11 @@ fn stage(dir: &Path, bytes: &[u8], mode: u32) -> std::io::Result<Staged> {
     Ok(staged)
 }
 
-/// What the executable `exe` says to `--version`, if it runs. An error is that it may not start where it is. Its words go into a file in `work`, for a pipe could stay open behind it.
-fn version_of(exe: &Path, work: &Path) -> std::io::Result<Option<String>> {
-    let said = work.join("version");
+/// What the executable `exe` says to `word`, if it runs. An error is that it may not start where it is. Its words go into a file in `work`, for a pipe could stay open behind it.
+fn answer(exe: &Path, word: &str, work: &Path) -> std::io::Result<Option<String>> {
+    let said = work.join("said");
     let out = std::fs::File::create(&said)?;
-    let mut child = match Command::new(exe).arg("--version").stdin(Stdio::null()).stdout(out).stderr(Stdio::null()).spawn() {
+    let mut child = match Command::new(exe).arg(word).stdin(Stdio::null()).stdout(out).stderr(Stdio::null()).spawn() {
         Err(e) if e.kind() != std::io::ErrorKind::PermissionDenied => return Ok(None),
         started => started?,
     };
@@ -207,11 +216,27 @@ fn replace(new: &Path, exe: &Path) -> std::io::Result<()> {
 /// The same where nothing can be put in the place of a program that runs, though it can get another name.
 #[cfg(windows)]
 fn replace(new: &Path, exe: &Path) -> std::io::Result<()> {
-    let old = exe.with_file_name(old_name(std::process::id()));
-    std::fs::rename(exe, &old)?;
-    std::fs::rename(new, exe).inspect_err(|_| {
-        let _ = std::fs::rename(&old, exe);
-    })
+    // The new one ran a moment ago, and Windows or a virus scanner can still have it open.
+    let moved = |from: &Path, to: &Path| {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            match std::fs::rename(from, to) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                done => return done,
+            }
+        }
+    };
+    let file = exe.file_name().unwrap_or_default().to_string_lossy();
+    let old = exe.with_file_name(hidden_name(std::process::id(), &file, OLD));
+    moved(exe, &old)?;
+    moved(new, exe).inspect_err(|_| {
+        let _ = moved(&old, exe);
+    })?;
+    // Not the `vow` that does this.
+    let _ = std::fs::remove_file(&old);
+    Ok(())
 }
 
 /// Removes the file unless it was moved to its place.
@@ -225,6 +250,98 @@ impl Drop for Staged {
 
 fn io(what: impl Into<String>) -> Failure {
     Failure::Io(what.into())
+}
+
+/// Unpacks `files` of an archive, or all, into `dir`.
+fn unpack(dir: &Path, archive: &str, bytes: &[u8], files: &[&str]) -> Result<(), String> {
+    let write = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(archive), bytes));
+    write.map_err(|e| format!("cannot write to {}: {e}", dir.display()))?;
+    // By its name alone: some take what stands before a `:` in a path for another machine.
+    let tar = Command::new("tar").args(["-xzf", archive]).args(files).current_dir(dir).output();
+    let tar = tar.map_err(|e| format!("cannot start `tar`: {e}"))?;
+    let all = files.iter().all(|f| is_file(&dir.join(f)));
+    if tar.status.success() && all {
+        Ok(())
+    } else {
+        Err(format!("{archive} does not hold the file `{}`", files.join("`, `")))
+    }
+}
+
+/// Whether a file is there, and not a link to one.
+fn is_file(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_file())
+}
+
+/// What the lines of a list of tools say: a sum and a name. A name is that of a file beside the list.
+fn listed(list: &str) -> impl Iterator<Item = (&str, &str)> {
+    let plain = |n: &str| !n.starts_with('.') && n != PROGRAM && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    list.lines().filter_map(|l| l.split_once("  ")).filter(move |(_, name)| !name.is_empty() && plain(name))
+}
+
+/// Puts the tools of the release in the place of those in `dir` that an installer put there. One that somebody else put there stays. `archive`
+/// gives the bytes of the archive with this name, and has compared their sum.
+fn update_tools(dir: &Path, work: &Path, target: &str, archive: impl Fn(&str) -> Result<Vec<u8>, String>) -> Result<(), String> {
+    let at = dir.join(TOOLS);
+    if !is_file(&at) {
+        return Ok(());
+    }
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
+    let list = String::from_utf8_lossy(&read(&at)?).into_owned();
+    // Those that are there, with their sums.
+    let (mut ours, mut others) = (Vec::new(), Vec::new());
+    for name in listed(&list).map(|(_, n)| n).collect::<BTreeSet<_>>() {
+        if is_file(&dir.join(name)) {
+            let sum = hex(&sha256(&read(&dir.join(name))?));
+            let known = listed(&list).any(|(s, n)| n == name && s == sum);
+            if known {
+                ours.push((name, sum))
+            } else {
+                others.push(name)
+            }
+        }
+    }
+    if !ours.is_empty() {
+        let (name, new) = (format!("vow-tools-{target}.tar.gz"), work.join("tools"));
+        unpack(&new, &name, &archive(&name)?, &[])?;
+        // All are beside their places and were tried before the first one is replaced.
+        let mut staged = Vec::new();
+        for (name, sum) in ours {
+            if !is_file(&new.join(name)) {
+                others.push(name);
+                continue;
+            }
+            let (bytes, exe) = (read(&new.join(name))?, dir.join(name));
+            let new_sum = hex(&sha256(&bytes));
+            if new_sum != sum {
+                let tried = mode_of(&exe)
+                    .and_then(|mode| stage(dir, name, &bytes, mode & 0o777))
+                    .and_then(|s| Ok((answer(&s.0, "--help", work)?, s)));
+                let (said, file) = tried.map_err(|e| format!("cannot start a new `{name}` in {}: {e}", dir.display()))?;
+                said.ok_or_else(|| format!("the new `{name}` does not run on this system"))?;
+                staged.push((name, new_sum, file));
+            }
+        }
+        let write = |text: String| {
+            let done = mode_of(&at).and_then(|mode| stage(dir, TOOLS, text.as_bytes(), mode)).and_then(|s| replace(&s.0, &at));
+            done.map_err(|e| format!("cannot write {}: {e}", at.display()))
+        };
+        let news: String = staged.iter().map(|(name, sum, _)| format!("{sum}  {name}\n")).collect();
+        if !staged.is_empty() {
+            // Both sums at first: whatever ends this, each tool is known afterwards.
+            write(list.lines().map(|l| format!("{l}\n")).collect::<String>() + &news)?;
+            for (name, _, file) in &staged {
+                replace(&file.0, &dir.join(name)).map_err(|e| format!("cannot replace {}: {e}", dir.join(name).display()))?;
+            }
+            let is_new = |line: &&str| staged.iter().any(|(name, ..)| line.split_once("  ").is_some_and(|(_, n)| n == *name));
+            write(list.lines().filter(|l| !is_new(l)).map(|l| format!("{l}\n")).collect::<String>() + &news)?;
+            let names: Vec<&str> = staged.iter().map(|(name, ..)| *name).collect();
+            say!("{}: the tools of the release in the place of older ones: {}", dir.display(), names.join(" "));
+        }
+    }
+    for name in others {
+        say!("{} stays as it is: it is not one of the release, or not the one that was installed", dir.join(name).display());
+    }
+    Ok(())
 }
 
 pub fn update(argv: &[String]) -> Result<u8, Failure> {
@@ -247,35 +364,33 @@ pub fn update(argv: &[String]) -> Result<u8, Failure> {
     let other = std::env::var(BASE_VAR).ok().filter(|b| !b.is_empty());
     let base = other.unwrap_or_else(|| RELEASE.to_string());
     let work = scratch()?;
-    let get = |name: &str, most| download(&format!("{base}/{name}"), most, DOWNLOAD_TIME).map_err(io);
+    let get = |name: &str, most| download(&format!("{base}/{name}"), most, DOWNLOAD_TIME);
 
-    let sums = get("SHA256SUMS", 1 << 20)?;
-    let wanted = digest_in(&String::from_utf8_lossy(&sums), &archive);
-    let wanted = wanted.map_err(|e| io(format!("{e}; {SOURCE}")))?;
-    let bytes = get(&archive, MAX_ARCHIVE)?;
-    let digest = hex(&sha256(&bytes));
-    if digest != wanted {
-        return Err(io(format!("the checksum of {archive} is {digest}, not {wanted}; nothing was changed")));
-    }
-    let new = work.path().join(PROGRAM);
-    std::fs::write(work.path().join(&archive), &bytes).map_err(|e| io(format!("cannot write to {}: {e}", work.path().display())))?;
-    // By its name alone: some take what stands before a `:` in a path for another machine.
-    let tar = Command::new("tar").args(["-xzf", &archive, PROGRAM]).current_dir(work.path()).output();
-    let tar = tar.map_err(|e| io(format!("cannot start `tar`: {e}")))?;
-    if !tar.status.success() || !std::fs::symlink_metadata(&new).is_ok_and(|m| m.is_file()) {
-        return Err(io(format!("{archive} does not hold the file `{PROGRAM}`; nothing was changed")));
-    }
+    let nothing = |e: String| io(format!("{e}; nothing was changed"));
+    let sums = get("SHA256SUMS", 1 << 20).map_err(nothing)?;
+    let sums = String::from_utf8_lossy(&sums);
+    let checked = |archive: &str| {
+        let wanted = digest_in(&sums, archive).map_err(|e| format!("{e}; {SOURCE}"))?;
+        let bytes = get(archive, MAX_ARCHIVE)?;
+        let digest = hex(&sha256(&bytes));
+        if digest == wanted {
+            Ok(bytes)
+        } else {
+            Err(format!("the checksum of {archive} is {digest}, not {wanted}"))
+        }
+    };
+    checked(&archive).and_then(|bytes| unpack(work.path(), &archive, &bytes, &[PROGRAM])).map_err(nothing)?;
 
     // Beside the old one, so that putting it in its place is one step, and because programs may not start in the directory for
     // temporary files. Only to look, that is the first choice, for the other may be read-only.
-    let bytes = std::fs::read(&new).map_err(|e| io(format!("cannot read what came: {e}")))?;
+    let bytes = std::fs::read(work.path().join(PROGRAM)).map_err(|e| io(format!("cannot read what came: {e}")))?;
     let mode = mode_of(&exe).map_err(|e| io(format!("cannot read {}: {e}", exe.display())))?;
     let places: &[&Path] = if only_check { &[work.path(), dir] } else { &[dir] };
     let mut found = None;
     for (i, place) in places.iter().enumerate() {
         let last = i + 1 == places.len();
         // Without the bits that give a program the rights of its owner.
-        let started = stage(place, &bytes, mode & 0o777).and_then(|s| version_of(&s.0, work.path()).map(|v| (s, v)));
+        let started = stage(place, PROGRAM, &bytes, mode & 0o777).and_then(|s| answer(&s.0, "--version", work.path()).map(|v| (s, v)));
         match started {
             Ok((staged, version)) => {
                 found = Some((staged, version));
@@ -297,7 +412,10 @@ pub fn update(argv: &[String]) -> Result<u8, Failure> {
     let own = env!("CARGO_PKG_VERSION");
     match version(own).map(|o| o.cmp(&number)) {
         Some(std::cmp::Ordering::Equal) => say!("vow {own} is the newest release"),
-        Some(std::cmp::Ordering::Greater) => say!("this is vow {own}, and the newest release is {newest}"),
+        Some(std::cmp::Ordering::Greater) => {
+            say!("this is vow {own}, and the newest release is {newest}");
+            return Ok(0);
+        }
         _ if only_check => {
             let how = managed.unwrap_or("`vow update` installs it".into());
             say!("vow {newest} is there, and this is {own}; {how}");
@@ -307,6 +425,10 @@ pub fn update(argv: &[String]) -> Result<u8, Failure> {
             replace(&staged.0, &exe).map_err(|e| io(format!("cannot replace {}: {e}", exe.display())))?;
             say!("{}: vow {newest} in the place of {own}", exe.display());
         }
+    }
+    if !only_check {
+        let done = update_tools(dir, work.path(), target, checked);
+        done.map_err(|e| io(format!("vow is as new as the release, and not all tools beside it are: {e}")))?;
     }
     Ok(0)
 }
@@ -321,6 +443,25 @@ mod tests {
         assert!(all.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(version("1.2.3+x"), version("1.2.3"));
         assert!(["", "1", "1.2", "1.2.3.4", "1.x.3", "v1.2.3"].iter().all(|v| version(v).is_none()));
+    }
+
+    #[test]
+    fn names_of_hidden_files() {
+        for end in [NEW, OLD] {
+            assert_eq!(who_hid(&hidden_name(12, "vow", end)), Some(12));
+            assert_eq!(who_hid(&hidden_name(12, TOOLS, end)), Some(12));
+            assert_eq!(who_hid(&format!(".vow.7.{end}")), Some(7));
+        }
+        for name in [".vow.x.new", ".vow.7.new.txt", ".vow.7", ".vow.7.renew", "vow.7.old", ".vow-tools"] {
+            assert_eq!(who_hid(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn names_in_a_list_of_tools() {
+        let list = "aa  vgrep\r\nbb  vjq.exe\ncc  ../x\ndd  .vow-tools\nee  a b\nff  \ngg vfd\n\nhh  a\\b\n";
+        assert_eq!(listed(list).collect::<Vec<_>>(), [("aa", "vgrep"), ("bb", "vjq.exe")]);
+        assert_eq!(listed(&format!("aa  {PROGRAM}\n")).count(), 0);
     }
 
     #[test]

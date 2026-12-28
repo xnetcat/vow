@@ -77,9 +77,11 @@ cargo install --path crates/cli
 
 ## Update and remove
 
-`vow update` brings the newest release, and `vow update --check` says whether there is one. The first command again does the same. The tools stay as
-they are: the first command with `--tools` renews them, and on Windows `install.ps1` with `$env:VOW_TOOLS = 1`. 0.1.0 has no `vow update`: run the first command
-to get from it to a newer one. To remove Vow:
+`vow update` brings the newest release, and `vow update --check` says whether there is one. The first command again does the same. The tools that you
+installed with `--tools`, or with `$env:VOW_TOOLS`, are renewed with it. Which these are, and the sum of each, is in the file `.vow-tools` beside them:
+a tool that has another sum was changed by somebody else and stays as it is. A tool that is new in a release comes with the first command. Until 0.3.0
+`vow update` renewed only `vow`: run it once more after the first update. 0.1.0 has no `vow update`: run the first command to get from it to a newer one.
+To remove Vow:
 
 ```sh
 rm ~/.local/bin/vow

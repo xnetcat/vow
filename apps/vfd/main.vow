@@ -777,7 +777,7 @@ proc main() -> i64 {
   );
   let added(p, loud) = args.flag(p, "show-errors", "", "Says which directories cannot be read.");
   let added(p, paths) = args.positional(p, "PATTERN DIRECTORY", "What to look for, and where.");
-  let p = args.many(args.optional(p));
+  let p = args.version(args.many(args.optional(p)), "0.3.0");
   match args.read(p) {
     stop(status) => status,
     ok(a) => {

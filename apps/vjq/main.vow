@@ -512,6 +512,7 @@ proc vjq.usage() -> Str { r"""
         --rawfile NAME FILE     $NAME is the text of a file
         --args, --jsonargs      what follows are strings or values for $ARGS.positional, not files
     -h, --help
+    -V, --version
   """ }
 
 // `texts`: the names of the program that were given, each with a `$`-less name behind a space. `values`: what they are.
@@ -562,7 +563,7 @@ fn vjq.flag(how: vjq.Options, letter: i64) -> vjq.Options {
 
 // The letter of a long option, or 0.
 proc vjq.letter(ref a: Str) -> i64 {
-  let table = " --null-input n --slurp s --raw-input R --raw-output r --join-output j --ascii-output a --compact-output c --sort-keys S --color-output C --monochrome-output M --exit-status e --from-file f --help h --raw-output0 \x01 --tab \x02 --unbuffered \x03 --arg \x04 --argjson \x05 --slurpfile \x06 --rawfile \x07 --args \x08 --jsonargs \x0b --indent \x0c ";
+  let table = " --null-input n --slurp s --raw-input R --raw-output r --join-output j --ascii-output a --compact-output c --sort-keys S --color-output C --monochrome-output M --exit-status e --from-file f --help h --raw-output0 \x01 --tab \x02 --unbuffered \x03 --arg \x04 --argjson \x05 --slurpfile \x06 --rawfile \x07 --args \x08 --jsonargs \x0b --indent \x0c --version V ";
   let key = Str.push(Str.concat(" ", a), ' ');
   let r = match text.find(table, key, 0) {
     some(i) => text.byte_at(table, i + Str.len(key)),
@@ -672,6 +673,8 @@ proc vjq.option(g: vjq.Given, letter: i64, ref l: vec.Vec(Str), i: i64, ref a: S
     vjq.Next.next(vjq.refuse(g, $"there is no option {a}"), i)
   } else if letter == 'h' {
     vjq.Next.next(vjq.refuse(g, "help"), i)
+  } else if letter == 'V' {
+    vjq.Next.next(vjq.refuse(g, "version"), i)
   } else if letter == 'f' {
     if left < 1 {
       vjq.Next.next(vjq.refuse(g, $"{a} needs a file"), i)
@@ -928,9 +931,10 @@ proc main() -> i64 {
       );
       vec.free_all(l, fn(s) => Str.drop(s));
       if 0 < Str.len(g.wrong) || vec.len(g.filter) == 0 {
-        let status = if g.wrong == "help" { 0 } else { 2 };
+        let version = g.wrong == "version";
+        let status = if g.wrong == "help" || version { 0 } else { 2 };
         let given(m, _, names, values, files, filter, positional, _, _, wrong) = g;
-        let usage = vjq.usage();
+        let usage = if version { "vjq 0.3.0\n" } else { vjq.usage() };
         if status == 0 {
           io.print_str(usage);
           Str.drop(wrong)

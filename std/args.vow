@@ -1,4 +1,4 @@
-// The arguments of a program: declared once, and then read by what declared them; `--help`, and what to say
+// The arguments of a program: declared once, and then read by what declared them; `--help`, `--version`, and what to say
 // when they are wrong. `import "std/args.vow";`
 //
 //   let added(p, verbose) = args.flag(args.program("resize", "Makes pictures smaller."), "verbose", "v", "Says what it does.");
@@ -22,6 +22,8 @@ import "std/vec.vow";
 
 type args.Kind {
   flag,
+  // A flag that shows the text `what` and ends the program.
+  version,
   // Any text.
   text,
   // A whole number, written in decimal digits.
@@ -86,6 +88,18 @@ fn args.flag(p: args.Program, name: Str, short: Str, help: Str) -> args.Added(ar
 }
 
 // `--name WHAT`, an option with any text.
+// `--version`, which shows the name of the program and `version`, as `--help` shows its text.
+fn args.version(p: args.Program, version: Str) -> args.Program {
+  let said = Str.push(std.append(Str.push(Str.clone(p.name), ' '), version), '\n');
+  args.add(
+    p,
+    args.Spec.spec(
+      args.Kind.version, false, "version", "", said, "Shows the version.", false, true,
+      option.Owned.none()
+    ),
+  )
+}
+
 fn args.option(p: args.Program, name: Str, short: Str, what: Str, help: Str) -> args.Added(
   args.Text
 ) {
@@ -261,6 +275,7 @@ fn args.left(ref s: args.Spec) -> Str {
     let r = args.two(args.two(r, "--"), s.name);
     match s.kind {
       flag => r,
+      version => r,
       text => args.two(Str.push(r, ' '), s.what),
       number(_, _) => args.two(Str.push(r, ' '), s.what),
     }
@@ -275,6 +290,7 @@ fn args.right(ref s: args.Spec) -> Str {
       std.push_i64(args.two(std.push_i64(args.two(r, " From "), least), " to "), most), '.'
     ),
     flag => r,
+    version => r,
     text => r,
   };
   match s.preset {
@@ -390,7 +406,7 @@ fn args.free_result(r: args.Result) -> Unit {
 
 type args.Parsed : Own {
   ok(r: args.Result),
-  // `--help` was there: the text to show.
+  // `--help` or `--version` was there: the text to show.
   help(s: Str),
   // What is wrong, for the user of the program, in one line without its end.
   error(s: Str),
@@ -401,7 +417,8 @@ type args.Step : Own {
   next(got: vec.Vec(args.Got)),
   // The value of declaration `i`, written as `name`, is the next argument.
   value(got: vec.Vec(args.Got), i: i64, name: Str),
-  help,
+  // The text to show; an empty one is that of `--help`.
+  help(s: Str),
   wrong(s: Str),
 }
 
@@ -474,6 +491,7 @@ fn args.take(ref s: args.Spec, i: i64, got: vec.Vec(args.Got), name: Str, value:
     number(least, most) => args.is_number(value, least, most),
     text => true,
     flag => true,
+    version => true,
   };
   if 0 < args.count_at(got, i) && !s.many {
     let _ = Str.drop(value);
@@ -488,6 +506,7 @@ fn args.take(ref s: args.Spec, i: i64, got: vec.Vec(args.Got), name: Str, value:
         ),
         text => r,
         flag => r,
+        version => r,
       },
     )
   } else {
@@ -512,6 +531,7 @@ fn args.is_flag(ref v: vec.Vec(args.Spec), i: i64) -> Bool {
   if 0 <= i && i < vec.len(v) {
     match v[i].kind {
       flag => true,
+      version => true,
       text => false,
       number(_, _) => false,
     }
@@ -523,6 +543,7 @@ fn args.is_flag(ref v: vec.Vec(args.Spec), i: i64) -> Bool {
 fn args.flag_kind(ref s: args.Spec) -> Bool {
   match s.kind {
     flag => true,
+    version => true,
     _ => false,
   }
 }
@@ -567,6 +588,18 @@ fn args.meant(ref v: vec.Vec(args.Spec), ref name: Str, i: i64) -> Str
   }
 }
 
+// What declaration `i` shows before it ends the program, or nothing.
+fn args.shows(ref v: vec.Vec(args.Spec), i: i64) -> Str {
+  if 0 <= i && i < vec.len(v) {
+    match v[i].kind {
+      version => Str.clone(v[i].what),
+      _ => "",
+    }
+  } else {
+    ""
+  }
+}
+
 // The argument `a`, which begins with `--`.
 fn args.long(ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str) -> args.Step {
   let end = option.or(text.find_byte(a, '=', 0), Str.len(a));
@@ -584,14 +617,21 @@ fn args.long(ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str) -> a
     let _ = Str.drop(meant);
     let _ = Str.drop(shown);
     let _ = vec.free_all(got, args.free_got);
-    args.Step.help
+    args.Step.help("")
   } else if args.is_flag(v, i) {
     let _ = Str.drop(meant);
     if end < Str.len(a) {
       args.stop(got, args.two(shown, " takes no value"))
     } else {
       let _ = Str.drop(shown);
-      args.Step.next(args.put(got, i, option.Owned.none()))
+      let said = args.shows(v, i);
+      if Str.len(said) == 0 {
+        let _ = Str.drop(said);
+        args.Step.next(args.put(got, i, option.Owned.none()))
+      } else {
+        let _ = vec.free_all(got, args.free_got);
+        args.Step.help(said)
+      }
     }
   } else {
     let _ = Str.drop(meant);
@@ -613,7 +653,7 @@ fn args.letters(ref v: vec.Vec(args.Spec), got: vec.Vec(args.Got), ref a: Str, j
     let i = args.by_short(v, c, 0);
     if i < 0 && c == 'h' {
       let _ = vec.free_all(got, args.free_got);
-      args.Step.help
+      args.Step.help("")
     } else if i < 0 {
       let one = text.push_byte("-", c);
       let r = args.two(args.quoted("unknown option ", one), "");
@@ -662,9 +702,9 @@ fn args.each(
               let _ = Str.drop(name);
               args.Step.next(got)
             },
-            help => {
+            help(s) => {
               let _ = args.free_list(rest);
-              args.Step.help
+              args.Step.help(s)
             },
             wrong(s) => {
               let _ = args.free_list(rest);
@@ -685,9 +725,9 @@ fn args.each(
         let _ = Str.drop(a);
         match step {
           next(got) => args.each(v, rest, only, at, got),
-          help => {
+          help(s) => {
             let _ = args.free_list(rest);
-            args.Step.help
+            args.Step.help(s)
           },
           wrong(s) => {
             let _ = args.free_list(rest);
@@ -702,9 +742,9 @@ fn args.each(
                 let _ = Str.drop(name);
                 args.Step.next(got)
               },
-              help => {
+              help(s) => {
                 let _ = args.free_list(rest);
-                args.Step.help
+                args.Step.help(s)
               },
               wrong(s) => {
                 let _ = args.free_list(rest);
@@ -754,6 +794,7 @@ fn args.fault(ref v: vec.Vec(args.Spec), ref s: args.Spec, i: i64) -> Str {
       number(least, most) => !args.is_number(t, least, most),
       text => false,
       flag => true,
+      version => true,
     },
   };
   if bad {
@@ -808,7 +849,7 @@ fn args.parse(ref p: args.Program, l: text.List) -> args.Parsed {
     let step = match args.each(p.specs, l, false, 0, args.nothing(args.size(p), vec.new())) {
       next(got) => args.complete(p.specs, 0, got),
       value(got, i, name) => args.Step.value(got, i, name),
-      help => args.Step.help,
+      help(s) => args.Step.help(s),
       wrong(s) => args.Step.wrong(s),
     };
     match step {
@@ -817,7 +858,12 @@ fn args.parse(ref p: args.Program, l: text.List) -> args.Parsed {
         let _ = Str.drop(name);
         args.Parsed.ok(args.Result.result(got))
       },
-      help => args.Parsed.help(args.help(p)),
+      help(s) => if Str.len(s) == 0 {
+        let _ = Str.drop(s);
+        args.Parsed.help(args.help(p))
+      } else {
+        args.Parsed.help(s)
+      },
       wrong(s) => args.Parsed.error(s),
     }
   }
@@ -829,7 +875,7 @@ type args.Read : Own {
   stop(status: i64),
 }
 
-// Reads the arguments that the program was started with, and frees `p`. For `--help` it prints the text, and `stop(0)`
+// Reads the arguments that the program was started with, and frees `p`. For `--help` and `--version` it prints the text, and `stop(0)`
 // says that all is done; an error goes to the standard error, and `stop(2)`.
 proc args.read(p: args.Program) -> args.Read {
   match env.args() {

@@ -22,7 +22,9 @@ proc new_delegate() -> app.Object {
   let class = app.new_class(app.class("NSObject"), "VowDelegate");
   // The types of a method as Objective-C writes them: the result, the object, the selector, the argument.
   let a = app.add_action(class, app.selector("clicked:"), clicked, "v@:@");
-  let b = app.add_question(class, app.selector("applicationShouldTerminateAfterLastWindowClosed:"), last_closed, "B@:@");
+  let b = app.add_question(
+    class, app.selector("applicationShouldTerminateAfterLastWindowClosed:"), last_closed, "B@:@"
+  );
   app.register(class);
   app.instance(class)
 }

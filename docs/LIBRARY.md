@@ -1198,7 +1198,8 @@ name that was not declared, or a flag read as a number, is an error of the compi
 | `args.option(p, name, short, what, help)`, `args.positional(p, what, help)` | A text. Read by `args.get`, `args.or` and, if there may be more, `args.texts`. |
 | `args.number(p, name, short, what, least, most, help)`, `args.positional_number(p, what, least, most, help)` | A whole number within bounds. Read by `args.int` and `args.ints`. |
 | `args.required(p)`, `args.optional(p)`, `args.many(p)`, `args.preset(p, value)` | Change what was declared last. An option may be missing, a positional argument may not, unless they say so. |
-| `args.read(p)` | Reads the arguments of the program: `ok(r)`, or `stop(status)` after it has shown the help text or the error. |
+| `args.version(p, "1.2.0")` | `--version`, which prints the name of the program and the version. |
+| `args.read(p)` | Reads the arguments of the program: `ok(r)`, or `stop(status)` after it has shown the help text, the version or the error. |
 | `args.parse(p, list)`, `args.help(p)` | The same for a given list, without printing. |
 
 `examples/times.vow` is a whole program.

@@ -452,7 +452,8 @@ proc main() -> i64 {
   );
   let p = args.preset(p, "auto");
   let added(p, files) = args.positional(p, "FILE", "What to read; - is the standard input.");
-  match args.read(args.many(args.optional(p))) {
+  let p = args.version(args.many(args.optional(p)), "0.3.0");
+  match args.read(p) {
     stop(status) => status,
     ok(a) => {
       let none = !args.has(a, lines) && !args.has(a, words) && !args.has(a, chars)

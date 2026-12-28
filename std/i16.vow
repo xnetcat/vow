@@ -9,7 +9,7 @@
 
 import "std/option.vow";
 
-type i16 = i64 where self in -32768..=32767
+type i16 = i64 where self in - 32768..=32767
 
 // The number that the lowest 16 bits of `x` are, the highest of them for the sign: `i16.wrap(32768)` is -32768.
 fn i16.wrap(x: i64) -> i16 {

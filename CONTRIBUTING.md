@@ -48,9 +48,9 @@ ci/package.sh x86_64-unknown-linux-musl dist                 # a release archive
 
 A release changes the version in `Cargo.toml` and in the `vow.pkg` of each tool in `apps/`; a test of `apps/` holds them together.
 
-The Rust code is laid out by `cargo fmt --all` with `rustfmt.toml`, the Vow code in `std/`, `examples/`
-and `bench/` by `vow fmt`. CI checks the first (`ci/format.sh`). `std/builtins.vow` and `std/std.vow` have
-a layout of their own.
+The Rust code is laid out by `cargo fmt --all` with `rustfmt.toml`, the Vow code in `std/`, `apps/`, `examples/`,
+`bench/` and `site/` by `vow fmt`. CI checks both: `ci/format.sh`, and a test in `crates/cli/tests/fmt.rs`.
+`std/builtins.vow`, `std/std.vow`, `examples/rejected/` and `bench/agents/` have a layout of their own.
 
 ## How it fits together
 
