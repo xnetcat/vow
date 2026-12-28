@@ -1626,7 +1626,7 @@ fn brotli.all(u: brotli.Stream, most: i64, turns: i64) -> stream.Unpacked(most) 
   } else if why == 1 && 0 < turns {
     let stream(x, input, p, ended, now, b, at, whole, _) = u;
     let more = 2 * now + 4096;
-    let buffer(next, b) = lz.grow(b, at, if more < most + 700 { more } else { most + 700 });
+    let buffer(next, b) = lz.grow(b, at, if most < more - 700 { most + 700 } else { more });
     brotli.all(brotli.Stream.stream(x, input, p, ended, next, b, at, whole, most), most, turns - 1)
   } else {
     let _ = brotli.free(u);

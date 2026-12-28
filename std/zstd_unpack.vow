@@ -316,11 +316,13 @@ fn zstd_unpack.codes(h: I16s(2048), c: I16s(512), k: i64, n: i64, log: i64) -> z
   }
 }
 
+// The places that the weights take. A weight above 11 does not exist: it takes more than all.
 fn zstd_unpack.sum(ref c: I16s(512), k: i64, n: i64, sum: i64) -> i64
   where 0 <= k, n <= 256 decreases n - k {
   if k < n {
     let w = c[k];
-    zstd_unpack.sum(c, k + 1, n, sum + i64.shr_u(i64.shl(1, w), 1))
+    let places = if 0 <= w && w < 12 { i64.shr_u(i64.shl(1, w), 1) } else { 4096 };
+    zstd_unpack.sum(c, k + 1, n, sum + places)
   } else {
     sum
   }

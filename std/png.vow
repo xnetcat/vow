@@ -616,9 +616,19 @@ fn png.read(ref s: Str, most: i64) -> png.Read(most) {
             let rows = text.push_word(text.push_word(rows, 0), 0);
             let t = png.palette(s, c, count, clear, clears, I32s.new(256, -16777216), 0);
             let key = 0 < clears && colour != 3;
-            let kr = if key { i64.shr_u(png.number(s, clear), 16) } else { -1 };
-            let kg = if key { i64.shr_u(png.number(s, clear + 2), 16) } else { -1 };
-            let kb = if key { i64.shr_u(png.number(s, clear + 4), 16) } else { -1 };
+            // Two bytes for each colour, of which only the lowest `depth` bits count.
+            let counts = i64.shl(1, depth) - 1;
+            let kr = if key { i64.and(i64.shr_u(png.number(s, clear), 16), counts) } else { -1 };
+            let kg = if key {
+              i64.and(i64.shr_u(png.number(s, clear + 2), 16), counts)
+            } else {
+              -1
+            };
+            let kb = if key {
+              i64.and(i64.shr_u(png.number(s, clear + 4), 16), counts)
+            } else {
+              -1
+            };
             let k = png.Kind.kind(depth, colour, bits, kr, kg, kb);
             let r = png.picture(rows, most, width, height, lace, k, t);
             let _ = I32s.drop(t);
