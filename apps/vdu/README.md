@@ -4,17 +4,17 @@
 
 ```console
 $ vdu -h --sort apps/vsed apps/vwc apps/walk
-52K	apps/vwc
-56K	apps/walk
-160K	apps/vsed
+60K	apps/vwc
+68K	apps/walk
+184K	apps/vsed
 $ vdu -abh --exclude='*.txt' apps/vwc
-2.4K	apps/vwc/README.md
+2.6K	apps/vwc/README.md
 2.2K	apps/vwc/bench.py
 8.9K	apps/vwc/count.vow
-15K	apps/vwc/main.vow
-47	apps/vwc/vow.lock
-74	apps/vwc/vow.pkg
-28K	apps/vwc
+17K	apps/vwc/main.vow
+88	apps/vwc/vow.lock
+100	apps/vwc/vow.pkg
+31K	apps/vwc
 ```
 
 The options are those of `du` of GNU coreutils 9.4: `-a`, `-s`, `-d`, `-c`, `-S`; `-h`, `--si`, `-b`, `--apparent-size`, `-B`, `-k`, `-m`, `--inodes`;

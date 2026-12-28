@@ -16,7 +16,7 @@ file has the permissions, the owner, the group, the access list and the extended
 
 What is different from GNU sed:
 
-- The command `e` and the flag `e` are refused: a program in Vow cannot start another one. `--debug` is missing.
+- The command `e` and the flag `e` are refused: `vsed` starts no other program. `--debug` is missing.
 - A pattern that can match nothing does not split a character: `echo é | sed 's/x*/-/g'` prints `-é-`, where GNU sed puts a `-` between the two bytes of `é`.
 - `[:digit:]` without the outer brackets is a list of characters, as POSIX has it. GNU sed ends with an error.
 - `\x5e` is the character `^`; GNU sed makes an anchor of it at the beginning of an expression.

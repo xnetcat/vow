@@ -18,7 +18,7 @@ Each checks, passes its tests and runs as it is. The last line that `vow new` pr
 
 ```text
 $ vow new app --server
-created package `app` in app/; try `vow run main.vow` there
+created package `app` in app/; try `vow test` and `vow run main.vow` there
 ```
 
 | File | |
@@ -42,13 +42,14 @@ while a round still runs ends that round.
 A change costs what depends on it:
 
 - `vow check` keeps each checked declaration in `.vow-cache`. One is checked again when it or something that it uses has changed.
-- `vow test` runs a test again when something that it reaches has changed, and says so:
+- `vow test` runs a test again when something that it reaches has changed, and says so. In the project of `vow new app --cli`, after a change
+  in the body of `app.count_file`, which one test calls:
 
 ```text
 $ vow test
-ok   tests.vow: test.counts_lines
-ok   tests.vow: test.reads_the_file (unchanged)
-ran again: test.counts_lines: `app.count` changed
+ok   tests.vow: test.counts_lines (unchanged)
+ok   tests.vow: test.reads_the_file
+ran again: test.reads_the_file: `app.count_file` changed
 2 passed, 0 failed, 1 unchanged
 ```
 
@@ -109,7 +110,7 @@ bench "sort 1000 numbers" {
 // What stands around the call is not measured. `i` is the number of the round.
 bench "add 1000 numbers" {
   let v = sort.vec(mixed(1000), up);
-  bench.each(proc(i) => vec.fold(v, 0, fn(n, x) => n + x));
+  bench.each(proc(i) => vec.fold(v, 0, fn(n, x) => n +% x));
   vec.drop(v);
 }
 
@@ -374,7 +375,7 @@ vow run https://example.org/count.vow -- notes.txt
 like any other. Before it starts, a line on the standard error says what it can reach, in the words of `vow effects`:
 
 ```text
-vow: https://example.org/count.vow (SHA-256 5d1e..) reaches: files arguments output
+vow: https://example.org/count.vow (SHA-256 5d1e..) reaches: read-files arguments output
 ```
 
 With `#sha256=` and the digest behind the address, a file that is another one is refused. An address begins with `https://`, also after a

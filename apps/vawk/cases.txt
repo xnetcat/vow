@@ -2641,7 +2641,7 @@ status	0
 
 # ours
 run	BEGIN { "date" | getline x; print x }
-err	vawk: line 1: `|` is not supported: a program in Vow cannot start another one
+err	vawk: line 1: `|` is not supported: vawk starts no other program
 status	1
 # ours
 run	{ n = gsub(/x*/, "-"); print n, $0 }
