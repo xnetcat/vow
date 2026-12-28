@@ -5188,3 +5188,6 @@ status	0
 run	--version
 out	vjq 0.3.0
 status	0
+run	-nV
+out	vjq 0.3.0
+status	0

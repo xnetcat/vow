@@ -743,7 +743,7 @@ proc vjq.options(g: vjq.Given, ref l: vec.Vec(Str)) -> vjq.Given {
           } else {
             let next(g, i) = x;
             let b = text.byte_at(a, j);
-            let known = match text.find_byte("nsRrjacSCMefh", b, 0) {
+            let known = match text.find_byte("nsRrjacSCMefhV", b, 0) {
               some(_) => b,
               none => 0,
             };
