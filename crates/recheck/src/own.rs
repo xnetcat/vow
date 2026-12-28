@@ -776,9 +776,10 @@ impl<'g, 'a> Owner<'g, 'a> {
                     _ => Ok(Passing { mults, named: 0, complete: !more, partial: false, function, lends: true }),
                 }
             }
+            // A block, a `match` or a field gives some function: nothing says what that does with one it is given.
             _ => {
                 let Computed { mults, more, function } = self.computed(head, args)?;
-                Ok(Passing { mults, named: 0, complete: !more, partial: false, function: Some(function), lends: true })
+                Ok(Passing { mults, named: 0, complete: !more, partial: false, function: Some(function), lends: false })
             }
         }
     }
