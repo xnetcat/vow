@@ -308,7 +308,7 @@ fn it_finds_another_result_of_the_same_operands() {
     let dir = TempDir::new("values");
     let path = dir.path("values.vow");
     std::fs::write(&path, VALUES).expect("write");
-    let kinds = [Fault::Swap];
+    let kinds = [Fault::Swap, Fault::Real, Fault::Nan];
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Linux), (*f, X86_64Windows)]);
     finds(&[path], 1, 40, &all.collect::<Vec<_>>(), 4);
 }
@@ -322,7 +322,7 @@ fn it_does_not_find_these_yet() {
     let dir = TempDir::new("yet");
     let path = dir.path("values.vow");
     std::fs::write(&path, VALUES).expect("write");
-    let kinds = [Fault::Real, Fault::Nan, Fault::Lanes, Fault::Twice, Fault::Jump];
+    let kinds = [Fault::Lanes, Fault::Twice, Fault::Jump];
     let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Linux)]);
     let all: Vec<_> = all.chain([(Fault::Amount, Arm64Linux)]).collect();
     for ((fault, target), (made, found)) in all.iter().zip(counted(&[path], 1, 40, &all, 4)) {

@@ -215,7 +215,7 @@ fn end(t: &Term, known: Known) -> End {
             edges: [edge(t), edge(f)],
             known: known(*cond),
             test: test(cond.test, cond.cc),
-            real: None,
+            real: meaning::real_test(cond.cc),
         },
         Term::Switch { v, edges, exact } => End::Switch { arg: arg(*v), edges: edges.iter().map(edge).collect(), exact: *exact },
         Term::Ret(vals) => End::Ret(args(vals)),
@@ -324,7 +324,7 @@ fn function(f: &Fun, cfg: &Cfg, m: &Machine, name: String, zero: bool, loops: &d
                 stops: stops(i, m.arm64),
                 steps: steps::of(i, matches!(i, Inst::Set { cond, .. } | Inst::Select { cond, .. } if known(*cond).is_some()), m.arm64),
                 words: steps::words(i),
-                meaning: meaning::of(i, zero, !m.arm64 && i.dst().is_some_and(|v| f.narrow.contains(&v))),
+                meaning: meaning::of(i, condition(i), zero, !m.arm64 && i.dst().is_some_and(|v| f.narrow.contains(&v))),
             }
         });
         blocks[b as usize] = Block { params: from.params.clone(), insts: insts.collect(), end: end(&from.term, known) };

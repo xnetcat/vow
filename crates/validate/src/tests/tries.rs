@@ -2,8 +2,10 @@
 //! assembler of the GNU binutils, those for ARM64 from its manual.
 
 use super::*;
-use crate::meaning::{Meaning, Real, Whole};
+use crate::meaning::{Asks, Meaning, Real, Whole};
 
+const LESS: Asks = Asks::Real { is: Is::Less, not: false };
+const SAME: Asks = Asks::Real { is: Is::Same, not: false };
 const OTHER: &str = "and the graph says";
 const FROM_X86: [u8; 3] = [RDI, RSI, RAX];
 const FROM_ARM: [u8; 3] = [0, 1, 0];
@@ -55,4 +57,57 @@ fn operands_in_the_other_order_are_found() {
     let floats = |text: &str| means(Arch::X86_64, Meaning::Real(Real::Div), &[16, 17, 16], 1, text);
     floats("f2 0f 5e c1").unwrap();
     fails(floats("0f 28 d1 f2 0f 5e d0 0f 28 c2"), OTHER);
+}
+
+#[test]
+fn another_comparison_of_floats_is_found() {
+    let x86 = |asks, text: &str| means(Arch::X86_64, Meaning::Ask(asks), &[16, 17, RAX], 1, text);
+    // ucomisd xmm1, xmm0; seta al; movzx eax, al
+    x86(LESS, "66 0f 2e c8 0f 97 c0 0f b6 c0").unwrap();
+    // ucomisd xmm0, xmm1: that is `>`, and with `setb` another answer for NaN only.
+    fails(x86(LESS, "66 0f 2e c1 0f 97 c0 0f b6 c0"), OTHER);
+    fails(x86(LESS, "66 0f 2e c1 0f 92 c0 0f b6 c0"), OTHER);
+    let arm = |asks, text: &str| means(Arch::Arm64, Meaning::Ask(asks), &[32, 33, 0], 1, text);
+    // fcmp d0, d1; cset x0, mi; and `lt`, which holds for NaN; fcmp d1, d0
+    arm(LESS, "00 20 61 1e e0 57 9f 9a").unwrap();
+    fails(arm(LESS, "00 20 61 1e e0 a7 9f 9a"), OTHER);
+    fails(arm(LESS, "20 20 60 1e e0 57 9f 9a"), OTHER);
+}
+
+#[test]
+fn a_branch_by_another_comparison_of_floats_is_found() {
+    let goes = |asks: Asks, jump: &str| {
+        let bytes = hex(&format!("{jump} 48 89 f8 c3 48 89 f8 c3"));
+        let [first, second] = [8, 4].map(|k| ORIGIN + bytes.len() as u64 - k);
+        let edges = [1, 2].map(|to| Edge { to, args: vec![] });
+        let end = End::Branch { args: vec![Arg::Value(0), Arg::Value(1)], edges, known: None, test: None, real: Some(asks) };
+        let ret = || block(vec![], End::Ret(vec![Arg::Value(2)]));
+        let source =
+            Function { name: "goes".into(), words: vec![1; 3], params: vec![0, 1, 2], blocks: vec![block(vec![], end), ret(), ret()] };
+        let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args: List::from(args), results: List::default() };
+        let points =
+            vec![point(0, ORIGIN, first, reg(&[16, 17])), point(1, first + 3, first + 4, vec![]), point(2, second + 3, second + 4, vec![])];
+        let blocks = vec![Some(ORIGIN), Some(first), Some(second)];
+        let results = Some(reg(&[RAX]));
+        let f = Compiled { number: 0, start: ORIGIN, params: reg(&[16, 17, RDI]), results, blocks, points, source };
+        check(&image(Arch::X86_64, &bytes, vec![f]))
+    };
+    const TO: &str = "it goes to another block than the graph";
+    // ucomisd xmm1, xmm0; jbe second. ucomisd xmm0, xmm1; jae second: NaN is less then.
+    goes(LESS, "66 0f 2e c8 76 04").unwrap();
+    fails(goes(LESS, "66 0f 2e c1 73 04"), TO);
+    // ucomisd xmm0, xmm1; jne second; jp second
+    goes(SAME, "66 0f 2e c1 75 06 7a 04").unwrap();
+    fails(goes(SAME, "66 0f 2e c1 75 06 90 90"), TO);
+}
+
+/// `a < b ? a : b` is one instruction, whose operands have an order: it has the second one if they are not comparable.
+#[test]
+fn the_smaller_one_of_two_floats_is_the_right_one() {
+    let pick = |more, text: &str| means(Arch::X86_64, Meaning::Pick { more }, &[16, 17, 16], 1, text);
+    // minsd xmm0, xmm1; maxsd xmm0, xmm1; movaps xmm2, xmm1; minsd xmm2, xmm0; movaps xmm0, xmm2
+    pick(false, "f2 0f 5d c1").unwrap();
+    pick(true, "f2 0f 5f c1").unwrap();
+    fails(pick(true, "f2 0f 5d c1"), OTHER);
+    fails(pick(false, "0f 28 d1 f2 0f 5d d0 0f 28 c2"), OTHER);
 }
