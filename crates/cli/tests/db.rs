@@ -1458,6 +1458,9 @@ fn a_redis_server_that_lies() {
         "$99999999999999999999\r\n",
         "$-2\r\n",
         "*2147483647\r\n",
+        // Lists in a list count together: these are one more than there may be.
+        "*67108863\r\n*1\r\n:1\r\n*1\r\n",
+        "%33554432\r\n%1\r\n",
         ":x\r\n",
         "?\r\n",
         "$3\r\nabcde\r\n",
