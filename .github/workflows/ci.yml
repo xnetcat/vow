@@ -69,13 +69,10 @@ jobs:
           package-manager-cache: false
       - name: Tools for the tests
         run: |
-          command -v strace && command -v Xvfb && command -v weston || { sudo apt-get update && sudo apt-get install -y strace xvfb weston; }
+          command -v strace && command -v Xvfb && command -v weston || ci/apt.sh strace xvfb weston
           # What the library is compared with. The other platforms leave out what they do not have.
-          command -v jq && command -v gawk || { sudo apt-get update && sudo apt-get install -y jq gawk; }
-          python3 ci/data_test.py --peers || {
-            sudo apt-get update
-            sudo apt-get install -y protobuf-compiler python3-cryptography python3-dateutil python3-jwt
-          }
+          command -v jq && command -v gawk || ci/apt.sh jq gawk
+          python3 ci/data_test.py --peers || ci/apt.sh protobuf-compiler python3-cryptography python3-dateutil python3-jwt
           # Some tests crash programs on purpose, hundreds of times: without a crash reporter.
           sudo sysctl -w kernel.core_pattern=core
           echo "VOW_BROWSER=$(command -v google-chrome)" >> "$GITHUB_ENV"
@@ -211,7 +208,7 @@ jobs:
       # readelf, strace counts system calls, and windows open in Xvfb and Weston.
       - name: Tools for the tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang llvm strace xvfb weston
+        run: ci/apt.sh clang llvm strace xvfb weston
       # The `openssl` that is there is 1.1.1.
       - name: OpenSSL 3 for the tests of TLS
         if: runner.os == 'macOS'
