@@ -11,6 +11,7 @@ file	open.toml	a = 1
 file	bom.toml	\xef\xbb\xbfa = 1\x0a[t]\x0ab = 2\x0a
 file	inline.toml	a = {}\x0ab = { x = 1, y = { z = 2 } }\x0al = [1, 2, 3]\x0am = [\x0a  1,\x0a  2,\x0a]\x0an = []\x0a
 file	latin.toml	a = "\xff"\x0a
+file	lines.toml	a={ # one\x0ax=1,   y = [1,\x0a2],# two\x0az={w=1,},\x0a}\x0ab = {\x0a}\x0ac = [{\x0a  d = 14:15\x0a}]\x0a
 
 run	get	p.toml
 out	{"package":{"name":"tea","version":"1.2.0","authors":["ann","bob"]},"dependencies":{"serde":{"version":"1.0","features":["derive"]},"a.b":"2","rand":{"version":"0.8"}},"bin":[{"name":"one"},{"name":"two","path":"src\\\\two.rs"}]}
@@ -1479,4 +1480,40 @@ in	s="""x\x0d\x0ay"""\x0ab=2\x0a
 out	s = """x\x0d
 out	y"""
 out	b = 2
+status	0
+run	fmt	-p	lines.toml
+out	a = { # one
+out	  x = 1, y = [1,
+out	  2], # two
+out	  z = { w = 1 },
+out	}
+out	b = {
+out	}
+out	c = [{
+out	    d = 14:15
+out	  }]
+status	0
+run	set	-p	lines.toml	a.n	5
+out	a={ # one
+out	x=1,   y = [1,
+out	2],# two
+out	z={w=1,}, n = 5,
+out	}
+out	b = {
+out	}
+out	c = [{
+out	  d = 14:15
+out	}]
+status	0
+run	del	-p	lines.toml	a.x
+out	a={ # one
+out	y = [1,
+out	2],# two
+out	z={w=1,},
+out	}
+out	b = {
+out	}
+out	c = [{
+out	  d = 14:15
+out	}]
 status	0

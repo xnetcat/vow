@@ -743,7 +743,8 @@ proc main() {
 
 ### `std/toml.vow`
 
-TOML 1.0 to a tree and back. Looking into the tree goes as with `std/json.vow`.
+TOML 1.1 to a tree and back; each file of TOML 1.0 is one of 1.1 and means the same. Looking into the tree goes as with
+`std/json.vow`. What is written is what a reader of 1.0 can read, too.
 
 | Function | What it does |
 |---|---|

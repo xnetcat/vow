@@ -18,9 +18,7 @@ proc gives(ref s: Str, ref want: Str) -> Bool {
 }
 
 // That `s` is written as it stands, except for white space at its ends.
-proc stays(ref s: Str) -> Bool {
-  gives(s, s)
-}
+proc stays(ref s: Str) -> Bool { gives(s, s) }
 
 proc test.strings() -> Bool {
   gives(
@@ -97,7 +95,7 @@ proc test.dates() -> Bool {
     && gives("a = 1990-12-31T23:59:60Z", "a = 1991-01-01T00:00:00Z\n")
     && gives("a = 2023-02-29", "line 1, column 5: there is no such date or time")
     && gives("a = 24:00:00", "line 1, column 5: there is no such date or time")
-    && gives("a = 12:30", "line 1, column 5: there is no such date or time")
+    && gives("a = 12:3", "line 1, column 5: there is no such date or time")
     && gives("a = 12:30:00.", "line 1, column 5: there is no such date or time")
     && gives("a = 2023-02-28T", "line 1, column 5: there is no such date or time")
     && gives("a = 12:30:00Z", "line 1, column 5: there is no such date or time")
@@ -112,10 +110,47 @@ proc test.lists_and_braces() -> Bool {
     && gives("a = [1 2]", "line 1, column 8: a `,` or `]` is expected here")
     && gives("a = [,]", "line 1, column 6: a value is expected here")
     && gives("a = [1", "line 1, column 7: a `,` or `]` is expected here")
-    && gives("a = {b = 1,}", "line 1, column 12: a name is expected here")
-    && gives("a = {b = 1\n}", "line 1, column 11: a table in braces ends on its line")
+    && gives("a = {,}", "line 1, column 6: a name is expected here")
+    && gives("a = {b = 1,,}", "line 1, column 12: a name is expected here")
+    && gives("a = {b = 1", "line 1, column 11: a `,` or `}` is expected here")
+    && gives("a = {b\n= 1}", "line 1, column 7: a `=` is expected here")
+    && gives("a = {b =\n1}", "line 1, column 9: a value is expected here")
     && gives("a = {b = 1 c = 2}", "line 1, column 12: a `,` or `}` is expected here")
     && gives("a = {b = 1, b = 2}", "line 1, column 13: this name has a value already")
+}
+
+// What TOML 1.1 has more than 1.0.
+proc test.braces_in_lines() -> Bool {
+  gives("a = {b = 1,}", "[a]\nb = 1\n")
+    && gives(
+      "a = { # x\n  b = 1, # y\r\n\n  c.d = { e = [\n2], },\n# z\n}",
+      "[a]\nb = 1\n\n[a.c.d]\ne = [2]\n"
+    ) && gives("a = {\n}", "[a]\n") && gives("a = [{\n b = 1\n , c = 2 }]", "[[a]]\nb = 1\nc = 2\n")
+    && gives("a = {\n b = 1\n c = 2 }", "line 3, column 2: a `,` or `}` is expected here")
+    && gives("a = { # \x01\n}", "line 1, column 9: a control character in a comment")
+}
+
+proc test.escapes_of_1_1() -> Bool {
+  gives("a = \"\\e\\x41\\xe9\\x00\"", "a = \"\\u001bA\u{e9}\\u0000\"\n")
+    && gives("\"\\x41\" = \"\"\"\\e\"\"\"", "A = \"\\u001b\"\n")
+    && gives("a = '\\e\\x41'", "a = \"\\\\e\\\\x41\"\n")
+    && gives("a = \"\\x4\"", "line 1, column 6: there is no such escape")
+    && gives("a = \"\\xg1\"", "line 1, column 6: there is no such escape")
+}
+
+proc test.times_without_seconds() -> Bool {
+  gives("a = 14:15", "a = 14:15:00\n")
+    && gives("a = 2010-02-03 14:15 # b", "a = 2010-02-03T14:15:00\n")
+    && gives(
+      "a = 2010-02-03T14:15Z\nb = 2010-02-03t14:15-07:30",
+      "a = 2010-02-03T14:15:00Z\nb = 2010-02-03T14:15:00-07:30\n"
+    ) && gives("a = [ 23:59, 00:00]", "a = [23:59:00, 00:00:00]\n")
+    && gives("a = 14:15.5", "line 1, column 5: there is no such date or time")
+    && gives("a = 2010-02-03 14:15.5Z", "line 1, column 5: there is no such date or time")
+    && gives("a = 24:00", "line 1, column 5: there is no such date or time")
+    && gives("a = 14:60", "line 1, column 5: there is no such date or time")
+    && gives("a = 14:15Z", "line 1, column 5: there is no such date or time")
+    && gives("a = 14:15:", "line 1, column 5: there is no such date or time")
 }
 
 proc test.tables() -> Bool {
