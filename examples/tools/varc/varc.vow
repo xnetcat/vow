@@ -7,8 +7,8 @@
 // unpacks. Files are read and written in pieces, so they may be larger than the memory. A name in an archive that leads out of DIRECTORY is not written: `archive.create` takes only
 // an `archive.Name`, whose type has the proof that it stays inside. The status is 0, 1 if something was left out, and 2 after an error.
 //
-// A new archive takes the place of an old one when it is complete, and so does each file that is unpacked: until then it is called `.vow-0.part`,
-// and after an error it is removed.
+// A new archive takes the place of an old one when it is complete, and so does each file that is unpacked: until then it is called `.vow-N.part`
+// with a random number, and after an error it is removed.
 //
 // That a file is complete does not say that its bytes are right. In a .zip each file has a checksum, which is compared before the file takes
 // its name. In .tar.gz, .tar.xz, .tar.zst and .tar.lz4 the checksum comes after many files or all of them: if it is wrong, the status is 2, and

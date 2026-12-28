@@ -511,6 +511,77 @@ fn git_world(tag: &str) -> (World, String, String) {
     (w, url, rev)
 }
 
+/// `vow` with these arguments in `app` and an empty `cache`, with a `git` that first does what `script` says, in the directory of the world: what happens while packages are fetched.
+#[cfg(unix)]
+fn while_it_fetches(w: &World, cache: &str, script: &str, args: &[&str]) -> Out {
+    use std::os::unix::fs::PermissionsExt;
+    let paths = std::env::var_os("PATH").expect("PATH");
+    let real = std::env::split_paths(&paths).map(|d| d.join("git")).find(|p| p.is_file()).expect("git");
+    let bin = w.path("bin");
+    std::fs::create_dir_all(&bin).expect("a directory");
+    let text = format!("#!/bin/sh\n(cd '{}' && {script}) || exit 9\nexec '{}' \"$@\"\n", s(&w.path(".")), s(&real));
+    std::fs::write(bin.join("git"), text).expect("a file");
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).expect("permissions");
+    let path = std::env::join_paths([bin].into_iter().chain(std::env::split_paths(&paths))).expect("a path");
+    let mut command = Command::new(vow_bin());
+    command.args(args).current_dir(w.path("app")).env("VOW_PKG_DIR", w.path(cache)).env("GIT_CONFIG_GLOBAL", "/dev/null").env("PATH", path);
+    run_cmd(&mut command, Duration::from_secs(60))
+}
+
+/// Somebody changes the lock, or makes one, while `vow fetch` resolves the packages: theirs stays.
+#[cfg(unix)]
+#[test]
+fn a_lock_that_changes_while_packages_are_fetched_stays() {
+    let (w, url, rev) = git_world("pkg-lock-race");
+    let manifest = w.read("app/vow.pkg") + &format!("dep lib git \"{url}\" rev {rev}\n");
+    w.put("app/vow.pkg", &manifest);
+    for (cache, before) in [("one", Some("lock 1\n")), ("two", None)] {
+        let _ = std::fs::remove_file(w.path("app/vow.lock"));
+        if let Some(text) = before {
+            w.put("app/vow.lock", text);
+        }
+        let out = while_it_fetches(&w, cache, "printf 'lock 1\\n# theirs\\n' > app/vow.lock", &["fetch"]);
+        assert_eq!(w.read("app/vow.lock"), "lock 1\n# theirs\n", "{before:?}: {}", out.stderr);
+        assert!(out.status == Some(2) && out.stderr.contains("vow.lock: it changed while it was looked at"), "{before:?}: {}", out.stderr);
+    }
+}
+
+/// `vow.pkg` is a link to a file of the package, and leads to one outside with the same text by the time that `vow add` writes.
+#[cfg(unix)]
+#[test]
+fn a_manifest_that_leads_out_by_then_is_not_followed() {
+    let (w, url, rev) = git_world("pkg-redirected");
+    let text = w.read("app/vow.pkg");
+    std::fs::rename(w.path("app/vow.pkg"), w.path("app/real.pkg")).expect("mv");
+    std::os::unix::fs::symlink("real.pkg", w.path("app/vow.pkg")).expect("a link");
+    w.put("outside.pkg", &text);
+    let out = while_it_fetches(&w, "one", "ln -sfn ../outside.pkg app/vow.pkg", &["add", "lib", "--git", &url, "--rev", &rev]);
+    assert_eq!(w.read("outside.pkg"), text, "{}{}", out.stdout, out.stderr);
+    assert!(w.read("app/real.pkg").contains("dep lib git"), "{}{}", out.stdout, out.stderr);
+}
+
+/// A `vow.lock` that is a link to nothing is an error before anything is changed.
+#[cfg(unix)]
+#[test]
+fn a_lock_that_leads_nowhere() {
+    let w = World::new("pkg-lock-nowhere");
+    w.package("lib", "lib", "", &[("lib.vow", "fn lib.one() -> i64 { 1 }\n")]);
+    w.package("app", "app", "", &[]);
+    let _ = std::fs::remove_file(w.path("app/vow.lock"));
+    std::os::unix::fs::symlink("nowhere", w.path("app/vow.lock")).expect("a link");
+    let text = w.read("app/vow.pkg");
+    for args in [&["add", "lib", "--path", "../lib"][..], &["fetch"]] {
+        let out = w.vow_in("app", args);
+        assert!(
+            out.status == Some(2) && out.stderr.contains("vow.lock: it is a link to a file that is not there"),
+            "{args:?}: {}",
+            out.stderr
+        );
+        assert_eq!(w.read("app/vow.pkg"), text);
+        assert!(w.path("app/vow.lock").symlink_metadata().expect("a link").is_symlink() && !w.path("app/nowhere").exists());
+    }
+}
+
 #[test]
 fn git_dependencies_are_fetched_once_hashed_and_used_offline() {
     let (w, url, rev) = git_world("pkg-git");

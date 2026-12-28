@@ -361,6 +361,17 @@ proc vbat.push_row(out: Str, ref h: vbat.How, ref r: vbat.Row, n: i64, light: Bo
 
 // ----- What has changed -----
 
+// Whether a text has too many lines to be compared: a small damaged pack can hold millions of empty ones.
+proc vbat.is_too_long(ref s: Str) -> Bool {
+  loop (i: i64 = 0, left: i64 = 300000) -> Bool {
+    match text.find_byte(s, '\n', i) {
+      // The last line can be without an end.
+      none => break(left == 0 && i < Str.len(s)),
+      some(k) => if left == 0 { break(true) } else { continue(k + 1, left - 1) },
+    }
+  }
+}
+
 // For each line a byte as `vbat.front` takes it, or "".
 proc vbat.marks(ref old: Str, ref new: Str) -> Str {
   let x = vdiff.starts(old);
@@ -395,7 +406,7 @@ proc vbat.changed(ref path: Str, ref s: Str) -> Str {
   let r = match vbat.indexed(full) {
     none => "",
     some(old) => {
-      let r = vbat.marks(old, s);
+      let r = if vbat.is_too_long(old) || vbat.is_too_long(s) { "" } else { vbat.marks(old, s) };
       Str.drop(old);
       r
     },

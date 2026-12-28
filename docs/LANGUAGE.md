@@ -2988,6 +2988,11 @@ what need not be written: a final argument `auto`, `= auto` of a ghost loop vari
 the result must parse to the same program with the same comments, or nothing is written. Short and
 long forms (3.7) stay as they are written.
 
+`vow fmt`, `vow lint --fix`, `vow add` and `vow fetch` write a new file beside the old one, which takes its name in one step. On Linux and macOS it has the owner, the group, the access
+list, the extended attributes and the permissions of the old one before anything is in it. If the user cannot give it one of them, the old file is written over in
+its place, or it is an error and the file stays as it is. A file that somebody changed in the meantime stays, too. After a kill a file `.vow-*.tmp` can stay beside it, also beside a new `vow.lock`, which can be deleted; if the old file was
+being written over, it has the whole new content.
+
 `--light` also writes a short form wherever the program stays the same: conditions, `where`, `a[i]`,
 `a == b`, arguments that follow, texts with values, `print`, procs without a result. A `loop` that counts from `lo` by one while `i < hi`,
 with `where lo <= i` and at most one other value, becomes `for i in lo..hi`, and a call of a constructor that takes a field over from another value, as

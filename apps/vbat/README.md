@@ -24,7 +24,8 @@ those of `bat` 0.24: `python3 apps/cases.py vbat --check` compares 174 runs with
 - The languages are those of [vloc](../vloc/README.md), 102 of them, known by the name of the file, the `#!` line, or `-l`. Comments, texts, numbers, words of the
   language, names before `(` and names with a capital have a colour; there are no themes.
 - The marks come from the files in `.git`: the index, objects by themselves and in packs, worktrees and shared clones. No program is started, and nothing is written. If something in there cannot be read, is no
-  regular file or is too large (the index over 256 MB, an object over 64 MB), there are no marks.
+  regular file or is too large, there are no marks: an index over 256 MiB, an object over 16 MiB, more than 512 MiB made on the way to it (git keeps files as changes of other files), or more than 300,000 lines
+  in the file or in the index.
 
 What is different from `bat`:
 

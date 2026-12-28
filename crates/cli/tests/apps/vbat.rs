@@ -71,6 +71,8 @@ fn vbat_marks_what_git_has_not() {
     check(&repo, "index of version 4");
     git(&repo, &["gc", "-q", "--aggressive", "--prune=now"]);
     check(&repo, "a pack");
+    git(&repo, &["-c", "repack.useDeltaBaseOffset=false", "repack", "-qadf"]);
+    check(&repo, "a pack whose changes name what they change");
     let tree = files.join("tree");
     git(&repo, &["worktree", "add", "-q", tree.to_str().expect("a path")]);
     check(&tree, "a second worktree");
@@ -127,6 +129,10 @@ fn vbat_marks_what_git_has_not() {
         deflated.extend([u8::from(block == 63), 0xff, 0xff, 0, 0]);
         deflated.resize(deflated.len() + 65535, 0);
     }
+    // The directory is read once, and not at every step.
+    for i in 0..2000 {
+        std::fs::write(objects.join(format!("pack/another-file-with-a-long-name-{i}")), "").expect("a file");
+    }
     for (kind, base) in [(7, &id[..]), (6, &[0][..])] {
         let mut object = vec![0x80 | (kind << 4) | (SIZE & 15) as u8];
         let mut rest = SIZE >> 4;
@@ -141,9 +147,194 @@ fn vbat_marks_what_git_has_not() {
         std::fs::write(objects.join("pack/pack-1.pack"), pack).expect("a pack");
         std::fs::write(objects.join("pack/pack-1.idx"), index).expect("an index");
         let mut capped = Command::new("sh");
-        capped.args(["-c", "ulimit -v 2000000 2>/dev/null; exec \"$0\" --decorations=always --color=never --style=changes f"]).arg(&exe);
+        capped.args(["-c", "ulimit -v 200000 2>/dev/null; exec \"$0\" --decorations=always --color=never --style=changes f"]).arg(&exe);
         assert_eq!(say(&mut capped, &[], b"", &circle), ("  a\n".into(), String::new(), Some(0)));
     }
+}
+
+/// Numbers in a damaged repository that are larger than any file, or than any number: no marks, and the file is shown.
+#[test]
+#[cfg(unix)]
+fn vbat_reads_numbers_that_are_too_large() {
+    let (top, files) = place("vbat_numbers");
+    let exe = top.path("vbat");
+    build("vbat", &exe, &[]);
+    std::fs::write(files.join("f"), "a\n").expect("a file");
+    std::fs::create_dir_all(files.join(".git/objects/pack")).expect("a directory");
+    let id = [7u8; 20];
+    // An index with one file: 60 bytes about it, its flags and its name.
+    let entry = |version: u8, name: &[u8]| [&b"DIRC\0\0\0"[..], &[version, 0, 0, 0, 1], &[0; 40], &id, &[0, 1], name, &[0; 40]].concat();
+    let marks = |what: &str| {
+        let (out, err, status) =
+            say(&mut Command::new(&exe), &["--decorations=always", "--color=never", "--style=changes", "f"], b"", &files);
+        assert_eq!((out.as_str(), err.as_str(), status), ("  a\n", "", Some(0)), "{what}");
+    };
+    // A pack with one object, which begins with these bytes, and where the index says that it is.
+    let with_pack = |object: &[u8], at: [u8; 8]| {
+        let mut index = b"\xfftOc\0\0\0\x02".to_vec();
+        index.extend((0..=255u8).flat_map(|b| [0, 0, 0, u8::from(id[0] <= b)]));
+        index.extend([&id[..], &[0; 4], &[0x80, 0, 0, 0], &at, &[0; 40]].concat());
+        std::fs::write(files.join(".git/objects/pack/p.idx"), index).expect("an index");
+        std::fs::write(files.join(".git/objects/pack/p.pack"), [b"PACK\0\0\0\x02\0\0\0\x01", object, &[0; 40]].concat()).expect("a pack");
+    };
+    std::fs::write(files.join(".git/index"), entry(2, b"f\0")).expect("an index");
+    let text = b"\x32\x78\x01\x01\x02\x00\xfd\xffa\n\x01\x2d\0\x6c";
+    for at in [[0xff; 8], [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], [0x80, 0, 0, 0, 0, 0, 0, 0], [0x10, 0, 0, 0, 0, 0, 0, 0]] {
+        with_pack(text, at);
+        marks(&format!("an object at {at:x?}"));
+    }
+    // The last is the number 2^56 - 1 after eight bytes, and goes on.
+    let edge: [u8; 24] = std::array::from_fn(|i| if i < 7 { 0xfe } else { 0xff });
+    for long in [[0xff; 24], [0x80; 24], edge] {
+        with_pack(&[&[0x62][..], &long].concat(), 12u64.to_be_bytes());
+        marks("a change of what is too far away");
+        with_pack(&[&[0xe2][..], &long].concat(), 12u64.to_be_bytes());
+        marks("a size without an end");
+        std::fs::write(files.join(".git/index"), entry(4, &[&long[..], b"\x7ff\0"].concat())).expect("an index");
+        marks("an index of version 4");
+        std::fs::write(files.join(".git/index"), entry(2, b"f\0")).expect("an index");
+    }
+}
+
+/// A pack of a few kilobytes that would be a text of 60 MB, or a long way to a small one: no marks, little memory and no wait.
+#[test]
+#[cfg(unix)]
+fn vbat_makes_no_large_text_of_a_small_pack() {
+    let (top, files) = place("vbat_small_pack");
+    let exe = top.path("vbat");
+    build("vbat", &exe, &[]);
+    std::fs::create_dir_all(files.join(".git/objects/pack")).expect("a directory");
+    let id = [7u8; 20];
+    std::fs::write(files.join(".git/index"), [&b"DIRC\0\0\0\x02\0\0\0\x01"[..], &[0; 40], &id, b"\0\x01f\0", &[0; 40]].concat())
+        .expect("an index");
+    // The numbers of a pack, seven bits in a byte: the lowest first, and for places the highest.
+    let number = |mut n: usize| {
+        let mut out = Vec::new();
+        while 127 < n {
+            out.push((n & 127) as u8 | 128);
+            n >>= 7;
+        }
+        out.push(n as u8);
+        out
+    };
+    let place_of = |mut n: usize| {
+        let mut out = vec![(n & 127) as u8];
+        while 127 < n {
+            n = (n >> 7) - 1;
+            out.insert(0, (n & 127) as u8 | 128);
+        }
+        out
+    };
+    let head = |kind: u8, size: usize| {
+        let first = kind << 4 | (size & 15) as u8;
+        if size < 16 {
+            vec![first]
+        } else {
+            [vec![first | 128], number(size >> 4)].concat()
+        }
+    };
+    // A text that repeats its first `period` bytes, which are 1 or 80, as zlib has it: 258 bytes take 13 bits.
+    let packed = |text: &[u8], period: usize| {
+        let first = if text.len() < 60_000 { text.len() } else { period };
+        let mut out = vec![0x78, 0x01, u8::from(first == text.len())];
+        out.extend([&(first as u16).to_le_bytes()[..], &(!(first as u16)).to_le_bytes(), &text[..first]].concat());
+        if first < text.len() {
+            let (mut held, mut count) = (0u64, 0);
+            let mut push = |bits: u64, n: u32, out: &mut Vec<u8>| {
+                held |= bits << count;
+                count += n;
+                while 8 <= count {
+                    out.push(held as u8);
+                    held >>= 8;
+                    count -= 8;
+                }
+            };
+            // The codes stand with their highest bit first, and the other numbers with the lowest.
+            let code = |c: u64, n: u32| c.reverse_bits() >> (64 - n);
+            push(1 | 1 << 1, 3, &mut out);
+            let mut at = first;
+            while at + 258 <= text.len() {
+                push(code(0b1100_0101, 8), 8, &mut out);
+                if period == 1 {
+                    push(0, 5, &mut out);
+                } else {
+                    push(code(12, 5) | 15 << 5, 10, &mut out);
+                }
+                at += 258;
+            }
+            for b in &text[at..] {
+                push(code(0x30 + u64::from(*b), 8), 8, &mut out);
+            }
+            push(0, 7 + 7, &mut out);
+        }
+        out.extend(
+            text.iter()
+                .fold([1u32, 0], |[a, b], x| [(a + u32::from(*x)) % 65521, (b + a + u32::from(*x)) % 65521])
+                .iter()
+                .rev()
+                .flat_map(|n| (*n as u16).to_be_bytes()),
+        );
+        out
+    };
+    // `text` as an object, and then `steps` changes that each copy all of the one before. The last is the file.
+    let pack = |text: &[u8], steps: usize| {
+        let (mut pack, mut at) = (b"PACK\0\0\0\x02\0\0\0\x01".to_vec(), 12);
+        pack.extend([head(3, text.len()), packed(text, if text[0] == b'\n' { 1 } else { 80 })].concat());
+        for _ in 0..steps {
+            let mut change = [number(text.len()), number(text.len())].concat();
+            for from in (0..text.len()).step_by(0xff_ffff) {
+                let many = (text.len() - from).min(0xff_ffff) as u32;
+                change.push(0xff);
+                change.extend(&(from as u32).to_le_bytes());
+                change.extend(&many.to_le_bytes()[..3]);
+            }
+            let here = pack.len();
+            pack.extend([head(6, change.len()), place_of(here - at), packed(&change, 1)].concat());
+            at = here;
+        }
+        let mut index = b"\xfftOc\0\0\0\x02".to_vec();
+        index.extend((0..=255u8).flat_map(|b| [0, 0, 0, u8::from(id[0] <= b)]));
+        index.extend([&id[..], &[0; 4], &(at as u32).to_be_bytes(), &[0; 40]].concat());
+        std::fs::write(files.join(".git/objects/pack/p.idx"), index).expect("an index");
+        pack.extend([0; 40]);
+        std::fs::write(files.join(".git/objects/pack/p.pack"), pack).expect("a pack");
+    };
+    let line = [vec![b'x'; 79], b"\n".to_vec()].concat();
+    let has_marks = |what: &str| {
+        let mut capped = Command::new("sh");
+        capped
+            .args(["-c", "ulimit -v 400000 2>/dev/null; ulimit -t 20; exec \"$0\" --decorations=always --color=never --style=changes f"])
+            .arg(&exe);
+        let (out, err, status) = say(&mut capped, &[], b"", &files);
+        assert_eq!((err.as_str(), status), ("", Some(0)), "{what}");
+        let marked = out.lines().next().expect("a line").starts_with(['+', '~', '_', '\u{203e}']);
+        assert!(marked || out.starts_with("  "), "{what}: {}", &out[..out.len().min(20)]);
+        marked
+    };
+    let cases: [(&str, Vec<u8>, usize, bool); 10] = [
+        ("a small text", line.repeat(10), 0, true),
+        ("a long chain for a text of 1 MB", line.repeat(12_500), 250, true),
+        ("a text of 60 MB", vec![b'\n'; 60_000_000], 0, false),
+        ("changes of a text of 60 MB", vec![b'\n'; 60_000_000], 40, false),
+        ("4,000 changes of a text of 8 MB", line.repeat(100_000), 4000, false),
+        // 8,000,000 bytes, and as many and 16 more for each change: 536,001,056 bytes, and with one more 544,001,072. 512 MiB are 536,870,912.
+        ("66 changes of a text of 8 MB", line.repeat(100_000), 66, true),
+        ("67 changes of a text of 8 MB", line.repeat(100_000), 67, false),
+        ("300,000 lines", vec![b'\n'; 300_000], 0, true),
+        ("300,001 lines", vec![b'\n'; 300_001], 0, false),
+        ("300,000 lines and one without an end", [vec![b'\n'; 300_000], b"x".to_vec()].concat(), 0, false),
+    ];
+    std::fs::write(files.join("f"), "a\n").expect("a file");
+    for (what, text, steps, want) in cases {
+        pack(&text, steps);
+        assert_eq!(has_marks(what), want, "{what}");
+    }
+    // The other side: the file has more lines than are compared.
+    pack(b"a\n", 0);
+    std::fs::write(files.join("f"), "\n".repeat(300_001)).expect("a file");
+    assert!(!has_marks("a file of 300,001 lines"));
+    std::fs::write(files.join("f"), "\n".repeat(300_000) + "x").expect("a file");
+    assert!(!has_marks("a file of 300,000 lines and one without an end"));
 }
 
 #[test]

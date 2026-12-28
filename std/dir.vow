@@ -12,12 +12,16 @@
 // A link in the middle of a path is `io.not_directory()`, one at its end `dir.is_link()`, except where a function is about the name and not about what is
 // behind it: `metadata`, `remove`, `rename`, `place`, `keep` and `write`. What `dir` does not stop: a second name of a file (`ln` without `-s`) and a file system that is
 // mounted below are parts of the directory.
+//
+// `.vow-*.part` and `.vow-*.new` are the names of files in the making (`dir.draft`), which nobody else makes, moves or writes to here: `io.invalid()`, with
+// small letters and capitals. They can be read, and `dir.remove` removes one that a program left which was killed.
 
 import "std/io.vow";
 import "std/fs.vow";
 import "std/path.vow";
 import "std/text.vow";
 import "std/option.vow";
+import "std/random.vow";
 
 type dir.Dir : Own { dir(h: io.Handle) }
 
@@ -25,6 +29,32 @@ type dir.Opened : Own { ok(d: dir.Dir), error(code: i64) }
 
 // The error for a link where a file has to be (ELOOP).
 fn dir.is_link() -> i64 { 40 }
+
+// The end of `s` without what Windows leaves out there: a stream, and dots and spaces.
+fn dir.plain_end(ref s: Str, i: i64) -> i64 decreases i {
+  let c = text.byte_at(s, i - 1);
+  if 0 < i && (c == '.' || c == ' ') { dir.plain_end(s, i - 1) } else { i }
+}
+
+// Whether a file in the making could be called `name`, on any system. Windows can give it a short name beside its own: `VOW-12~1.PAR`, or `VO3A9F~1.PAR` where
+// several are there.
+fn dir.is_draft_name(ref name: Str) -> Bool {
+  let end = dir.plain_end(name, option.or(text.find_byte(name, ':', 0), Str.len(name)));
+  let head = text.slice(name, 0, 5);
+  let part = text.slice(name, end - 5, end);
+  let new = text.slice(name, end - 4, end);
+  let first = text.slice(name, 0, 2);
+  let short = end <= 12 && text.same_ignoring_case(first, "vo")
+    && text.same_ignoring_case(new, ".par") && option.or(text.find_byte(name, '~', 2), end) < end;
+  let r = short
+    || 8 < end && text.same_ignoring_case(head, ".vow-")
+      && (text.same_ignoring_case(part, ".part") || text.same_ignoring_case(new, ".new"));
+  let _ = Str.drop(first);
+  let _ = Str.drop(head);
+  let _ = Str.drop(part);
+  let _ = Str.drop(new);
+  r
+}
 
 proc dir.close(d: dir.Dir) {
   let dir(h) = d;
@@ -84,7 +114,11 @@ proc dir.look(ref h: io.Handle, ref name: Str) -> fs.Metadata {
 
 proc dir.make_name(ref h: io.Handle, ref name: Str) -> io.Done {
   let ok(p, last, lo, hi) = fs.path(name) else { bad => io.Done.error(io.invalid()) };
-  let r = fs.mkdir_at_once(h, p, 511, last, lo, hi);
+  let r = if dir.is_draft_name(name) {
+    io.Done.error(io.invalid())
+  } else {
+    fs.mkdir_at_once(h, p, 511, last, lo, hi)
+  };
   Str.drop(p);
   r
 }
@@ -205,6 +239,21 @@ proc dir.at(
   }
 }
 
+// `dir.at` for what makes, changes or moves the last name: that of a file in the making is an error.
+proc dir.at_free(
+  ghost R: Own, ref d: dir.Dir, ref p: Str, here: i64, wrong: (code: i64) -> R,
+  run: proc(ref h: io.Handle, ref name: Str) -> R
+) -> R {
+  dir.at(
+    d, p, here, wrong,
+    proc(ref h, ref name) => if dir.is_draft_name(name) {
+      wrong(io.invalid())
+    } else {
+      run(h, name)
+    },
+  )
+}
+
 // ----- Directories -----
 
 // Opens the directory `p`, whose links are followed: this path is that of the program.
@@ -318,10 +367,18 @@ proc dir.metadata(ref d: dir.Dir, ref p: Str) -> fs.Metadata {
 
 // Opens the file `p` with the flags and the mode of `fs.open_with`.
 proc dir.open_with(ref d: dir.Dir, ref p: Str, flags: i64, mode: i64) -> io.Open {
-  dir.at(
-    d, p, io.is_directory(), fn(code) => io.Open.error(code),
-    proc(ref h, ref name) => dir.open_name(h, name, flags, mode)
-  )
+  // To write, to make or to empty (1, 2, 64, 512).
+  if i64.and(flags, 579) == 0 {
+    dir.at(
+      d, p, io.is_directory(), fn(code) => io.Open.error(code),
+      proc(ref h, ref name) => dir.open_name(h, name, flags, mode)
+    )
+  } else {
+    dir.at_free(
+      d, p, io.is_directory(), fn(code) => io.Open.error(code),
+      proc(ref h, ref name) => dir.open_name(h, name, flags, mode)
+    )
+  }
 }
 
 // What is open if that is a regular file, else an error.
@@ -363,7 +420,7 @@ proc dir.create_new(ref d: dir.Dir, ref p: Str, mode: i64) -> io.Open {
   dir.open_with(d, p, 193, mode)
 }
 
-// Removes the file or the link `p`.
+// Removes the file or the link `p`, also a file in the making that is still there after a program was killed. If it is made at this time, `dir.keep` is `io.not_found()`.
 proc dir.remove(ref d: dir.Dir, ref p: Str) -> io.Done {
   dir.at(
     d, p, io.is_directory(), fn(code) => io.Done.error(code),
@@ -374,9 +431,9 @@ proc dir.remove(ref d: dir.Dir, ref p: Str) -> io.Done {
 proc dir.move(
   ref d: dir.Dir, ref from: Str, ref onto: dir.Dir, ref to: Str, free: Bool
 ) -> io.Done {
-  dir.at(
+  dir.at_free(
     d, from, io.invalid(), fn(code) => io.Done.error(code),
-    proc(ref a, ref old) => dir.at(
+    proc(ref a, ref old) => dir.at_free(
       onto, to, io.invalid(), fn(code) => io.Done.error(code),
       proc(ref b, ref new) => dir.rename_name(a, old, b, new, free)
     ),
@@ -411,7 +468,16 @@ proc dir.rename_free(ref from: Str, ref to: Str) -> io.Done {
     ok(b) => {
       let old = text.slice(from, path.last_start(from), Str.len(from));
       let new = text.slice(to, path.last_start(to), Str.len(to));
-      let r = dir.rename_name(a.h, old, b.h, new, true);
+      let a_name = path.name(from);
+      let b_name = path.name(to);
+      let drafts = dir.is_draft_name(a_name) || dir.is_draft_name(b_name);
+      Str.drop(a_name);
+      Str.drop(b_name);
+      let r = if drafts {
+        io.Done.error(io.invalid())
+      } else {
+        dir.rename_name(a.h, old, b.h, new, true)
+      };
       Str.drop(old);
       Str.drop(new);
       dir.close(b);
@@ -439,83 +505,228 @@ type dir.Draft : Own { draft(h: io.Handle, dir: io.Handle, at: Str, to: Str) }
 
 type dir.Drafted : Own { ok(d: dir.Draft), error(code: i64) }
 
-// Begins the file `name` in the directory `h`; see `dir.draft`.
-proc dir.draft_in(h: io.Handle, name: Str, mode: i64) -> dir.Drafted {
-  loop (h: io.Handle = h, name: Str = name, i: i64 = 0) -> dir.Drafted {
-    // Never the name of the file itself, also where `A` and `a` are one name.
-    let last = text.lower_byte(text.byte_at(name, Str.len(name) - 1));
-    let at = if text.byte_at(name, 0) == '.' && last == 't' {
-      $".vow-{i}.new"
-    } else {
-      $".vow-{i}.part"
-    };
-    // For writing, and only if nothing has this name.
-    match dir.open_name(h, at, 193, i64.and(mode, 511)) {
-      ok(f) => break(dir.Drafted.ok(dir.Draft.draft(f, h, at, name))),
-      error(code) => {
-        Str.drop(at);
-        if code == io.exists() && i < 100000 {
-          continue(h, name, i + 1)
-        } else {
-          Str.drop(name);
-          let _ = io.close(h);
-          break(dir.Drafted.error(code))
-        }
-      },
-    }
+// The permissions of the file `name`, or -1 if there is none. Setuid and setgid are not among them: a new content is not what they were given to.
+proc dir.mode_of(ref h: io.Handle, ref name: Str) -> i64 {
+  match dir.look(h, name) {
+    ok(kind, _, mode, _) => if kind == fs.file() { i64.and(mode, 511) } else { -1 },
+    error(_) => -1,
   }
 }
 
-// Begins the file `p`, as `.vow-0.part` in its directory or with the next number that is free; one whose name could be such a one is `.vow-0.new` until then.
-// `mode`: its permissions, less what the user's mask takes away. Directories that are missing are made.
-proc dir.draft(ref d: dir.Dir, ref p: Str, mode: i64) -> dir.Drafted {
-  let ok(at, name) = dir.find(d, p, true) else { error(code) => dir.Drafted.error(code) };
-  if Str.len(name) == 0 {
-    Str.drop(name);
-    dir.leave(at);
-    dir.Drafted.error(io.is_directory())
-  } else {
-    match at {
-      some(h) => dir.draft_in(h, name, mode),
-      none => match dir.enter(d.h, ".") {
-        error(code) => {
-          Str.drop(name);
-          dir.Drafted.error(code)
-        },
-        ok(h) => dir.draft_in(h, name, mode),
-      },
-    }
+// Whether `name` is still the open file `h`, and not another one that somebody put there.
+proc dir.is_own(ref in_: io.Handle, ref name: Str, ref h: io.Handle) -> Bool {
+  let ok(p, last, lo, hi) = fs.path(name) else { bad => false };
+  let there = fs.identity(fs.stat_at_once(in_, p, fs.stat_buffer(), last, lo, hi));
+  Str.drop(p);
+  match there {
+    error(_) => false,
+    some(device, number) => match fs.identity(fs.fstat_once(h, fs.stat_buffer())) {
+      error(_) => false,
+      some(d, n) => d == device && n == number,
+    },
   }
 }
 
 // Gives the file up: it is removed.
 proc dir.discard(d: dir.Draft) {
   let draft(h, in_, at, to) = d;
+  let own = dir.is_own(in_, at, h);
   let _ = io.close(h);
-  let _ = dir.remove_name(in_, at, false);
+  if own {
+    let _ = dir.remove_name(in_, at, false);
+  }
   let _ = io.close(in_);
   Str.drop(at);
   Str.drop(to);
 }
 
-// `new` as that of `dir.rename_name`.
-proc dir.finish(d: dir.Draft, new: Bool) -> io.Done {
+fn dir.is_done(r: io.Done) -> Bool {
+  match r {
+    ok => true,
+    error(_) => false,
+  }
+}
+
+// Gives the new file `h` the group, the access list and the permissions `mode` of the file `to`, which it is going to replace. If it cannot have the group or the
+// list, nobody may do more than before: its own group gets nothing, and the others, among whom the old group is then, no more than that had. On Windows the permissions
+// keep nobody from reading, so there it is an error if the list cannot be read or given.
+proc dir.take_rights(ref in_: io.Handle, ref to: Str, mode: i64, ref h: io.Handle) -> io.Done {
+  let may: io.Value = match dir.open_name(in_, to, 2048, 0) {
+    error(code) => if code != io.not_found() && fs.has_disks() {
+      io.Value.error(code)
+    } else {
+      io.Value.ok(i64.and(mode, 448))
+    },
+    ok(old) => {
+      let group = match fs.owner_of_handle(old) {
+        error(_) => false,
+        ok(_, gid) => match fs.owner_of_handle(h) {
+          error(_) => false,
+          ok(_, own) => own == gid || {
+            // The permissions that it has are for the group that it had until now.
+            let _ = fs.set_mode(h, i64.and(mode, 448));
+            dir.is_done(fs.set_owner(h, -1, gid))
+          },
+        },
+      };
+      // On Linux the list has the permissions of the group, too, so it does not come without the group. What a list of the directory gave stays then, and the
+      // permissions without those of the group take all of it away. WebAssembly sees no access lists.
+      let refused = match if group { fs.copy_access(old, h) } else { fs.copy_access_once(old, h) } {
+        ok => 0,
+        error(code) => if code == io.unsupported() { 0 } else { code },
+      };
+      let list = refused == 0;
+      // Whom an old list keeps out, only the list knows.
+      let plain = match fs.attribute(old, "system.posix_acl_access") {
+        ok(s) => {
+          Str.drop(s);
+          false
+        },
+        error(code) => code == fs.no_attribute() || code == 95 || code == io.unsupported(),
+      };
+      let _ = io.close(old);
+      if group && list {
+        io.Value.ok(mode)
+      } else if list && plain {
+        io.Value.ok(i64.and(mode, i64.or(448, i64.and(i64.shr_u(mode, 3), 7))))
+      } else if !list && fs.has_disks() {
+        io.Value.error(refused)
+      } else {
+        io.Value.ok(i64.and(mode, 448))
+      }
+    },
+  };
+  let may = may?;
+  match fs.set_mode(h, may) {
+    ok => io.Done.ok,
+    // WASI has no permissions: there it has those with which it was made.
+    error(code) => if code == io.unsupported() { io.Done.ok } else { io.Done.error(code) },
+  }
+}
+
+// Begins the file `name` in the directory `h`; see `dir.draft`. `rights`: it gets those of the file that has this name now, if there is one.
+proc dir.draft_in(h: io.Handle, name: Str, mode: i64, rights: Bool) -> dir.Drafted {
+  let old = if rights { dir.mode_of(h, name) } else { -1 };
+  // Nobody else can open it before it has the group and the list for which the permissions are.
+  let mode = if old < 0 { i64.and(mode, 511) } else { i64.and(old, 448) };
+  let tries = if dir.is_draft_name(name) { -1 } else { 100 };
+  loop (h: io.Handle = h, name: Str = name, left: i64 = tries) -> dir.Drafted {
+    let made = if left < 0 { io.Value.error(io.invalid()) } else { random.seed() };
+    match made {
+      error(code) => {
+        Str.drop(name);
+        let _ = io.close(h);
+        break(dir.Drafted.error(code))
+      },
+      ok(n) => {
+        // Nobody can know it before.
+        let at = $".vow-{i64.and(n, 9223372036854775807)}.part";
+        // For writing, and only if nothing has this name.
+        match dir.open_name(h, at, 193, mode) {
+          ok(f) => {
+            let r = if old < 0 { io.Done.ok } else { dir.take_rights(h, name, old, f) };
+            let d = dir.Draft.draft(f, h, at, name);
+            break(
+              match r {
+                ok => dir.Drafted.ok(d),
+                error(code) => {
+                  dir.discard(d);
+                  dir.Drafted.error(code)
+                },
+              }
+            )
+          },
+          error(code) => {
+            Str.drop(at);
+            if code == io.exists() && 0 < left {
+              continue(h, name, left - 1)
+            } else {
+              Str.drop(name);
+              let _ = io.close(h);
+              break(dir.Drafted.error(code))
+            }
+          },
+        }
+      },
+    }
+  }
+}
+
+// `dir.draft`. `rights` as in `dir.draft_in`.
+proc dir.draft_at(ref d: dir.Dir, ref p: Str, mode: i64, rights: Bool) -> dir.Drafted {
+  let s = path.normal(p);
+  let last = path.name(s);
+  let taken = dir.is_draft_name(last);
+  Str.drop(last);
+  Str.drop(s);
+  if taken {
+    dir.Drafted.error(io.invalid())
+  } else {
+    let ok(at, name) = dir.find(d, p, true) else { error(code) => dir.Drafted.error(code) };
+    if Str.len(name) == 0 {
+      Str.drop(name);
+      dir.leave(at);
+      dir.Drafted.error(io.is_directory())
+    } else {
+      match at {
+        some(h) => dir.draft_in(h, name, mode, rights),
+        none => match dir.enter(d.h, ".") {
+          error(code) => {
+            Str.drop(name);
+            dir.Drafted.error(code)
+          },
+          ok(h) => dir.draft_in(h, name, mode, rights),
+        },
+      }
+    }
+  }
+}
+
+// Begins the file `p`, as `.vow-N.part` in its directory with a random number. `mode`: its permissions, less what the user's mask takes away, if there is no file `p` yet; else
+// it gets those of that file, its group and its access list, before there is anything in it; see `dir.keep`. Directories that are missing are made.
+proc dir.draft(ref d: dir.Dir, ref p: Str, mode: i64) -> dir.Drafted {
+  dir.draft_at(d, p, mode, true)
+}
+
+// `new` as that of `dir.rename_name`, and `rights` as in `dir.draft_in`.
+proc dir.finish(d: dir.Draft, new: Bool, rights: Bool) -> io.Done {
   let draft(h, in_, at, to) = d;
+  let own = dir.is_own(in_, at, h);
   let safe = match dir.look(in_, to) {
-    ok(_, _, _, _) => if new { io.Done.error(io.exists()) } else { fs.sync(h) },
-    error(_) => io.Done.ok,
+    ok(_, _, _, _) => if new {
+      io.Done.error(io.exists())
+    } else {
+      match fs.sync(h) {
+        error(code) => io.Done.error(code),
+        // As late as it can be: the rights are those of the file that is there now.
+        ok => {
+          let mode = if rights { dir.mode_of(in_, to) } else { -1 };
+          if mode < 0 { io.Done.ok } else { dir.take_rights(in_, to, mode, h) }
+        },
+      }
+    },
+    // On Windows a file that nobody may look at is there, too, and its list would be lost.
+    error(code) => if rights && code != io.not_found() && fs.has_disks() {
+      io.Done.error(code)
+    } else {
+      io.Done.ok
+    },
   };
   let closed = io.close(h);
   let r = match safe {
     error(code) => io.Done.error(code),
     ok => match closed {
       error(code) => io.Done.error(code),
-      ok => dir.rename_name(in_, at, in_, to, new),
+      ok => if own {
+        dir.rename_name(in_, at, in_, to, new)
+      } else {
+        io.Done.error(io.not_found())
+      },
     },
   };
   match r {
     ok => {},
-    error(_) => {
+    error(_) => if own {
       let _ = dir.remove_name(in_, at, false);
     },
   }
@@ -526,13 +737,14 @@ proc dir.finish(d: dir.Draft, new: Bool) -> io.Done {
 }
 
 // The file is complete and takes its name, in one step. A file or a link that has the name is replaced, never written through, and only after the new one is on
-// the disk. After an error the old one is still there, and the new one is gone.
-proc dir.keep(d: dir.Draft) -> io.Done { dir.finish(d, false) }
+// the disk. After an error the old one is still there, and the new one is gone. It has the permissions, the group and the access list of the file that it replaces.
+// `io.not_found()` if somebody took the file in the making away, or put another one in its place.
+proc dir.keep(d: dir.Draft) -> io.Done { dir.finish(d, false, true) }
 
 // The same if nothing has the name, else `io.exists()`; see `dir.place`.
-proc dir.keep_new(d: dir.Draft) -> io.Done { dir.finish(d, true) }
+proc dir.keep_new(d: dir.Draft) -> io.Done { dir.finish(d, true, true) }
 
-// The file `p` has the content `s` afterwards, or that which it had. Directories that are missing are made.
+// The file `p` has the content `s` afterwards, or that which it had, and the permissions that it had. Directories that are missing are made.
 proc dir.write(ref d: dir.Dir, ref p: Str, ref s: Str) -> io.Done {
   let ok(f) = dir.draft(d, p, 438) else { error(code) => io.Done.error(code) };
   match io.write_all(f.h, s) {

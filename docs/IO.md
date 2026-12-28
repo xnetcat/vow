@@ -169,12 +169,25 @@ proc main() -> i64 {
 |---|---|
 | `dir.open(path)`, `dir.below(d, p)`, `dir.close(d)` | opens a directory: a path of the program, whose links are followed, or one below `d` |
 | `dir.read(d, p)`, `dir.file(d, p)` | the content of a regular file, or a handle to read it; a pipe is an error and is not waited for |
-| `dir.write(d, p, s)` | the whole file, which takes its name in one step when it is complete; makes the directories above it |
+| `dir.write(d, p, s)` | the whole file, which takes its name in one step when it is complete, with the permissions of the file that it replaces; makes the directories above it |
 | `dir.create_new(d, p, mode)`, `dir.open_with(d, p, flags, mode)` | as in `std/fs.vow` |
-| `dir.draft(d, p, mode)`, then `dir.keep(f)`, `dir.keep_new(f)` or `dir.discard(f)` | a file in the making: write to `f.h`. `keep` replaces what has the name, `keep_new` is `io.exists()` then |
+| `dir.draft(d, p, mode)`, then `dir.keep(f)`, `dir.keep_new(f)` or `dir.discard(f)` | a file in the making: write to `f.h`. `keep` replaces what has the name, `keep_new` is `io.exists()` then. `mode` is for a new file |
 | `dir.make(d, p)`, `dir.remove_dir`, `dir.list`, `dir.metadata`, `dir.remove` | `metadata` and `remove` of a link are about the link |
 | `dir.rename(d, p, e, q)`, `dir.place(d, p, e, q)` | from `d` to `e`; `place` is `io.exists()` if something is there |
 | `dir.rename_new(from, to)` | `fs.rename` for whole paths that replaces nothing |
+
+A file that `dir.write` or `dir.keep` replaces gives the new one its permissions (0777), its group and its access list, before anything is written to it and again at the end. If the new one cannot
+have the group or the list, its own group may do nothing with it, and the others no more than the old group could. Setuid and setgid do not stay. On macOS the new file has the list that its directory
+gives to new files for a moment, while it is empty. On Windows, where only the list keeps others from a file, it is an error if the list of the old file cannot be read, and the old file stays. In WebAssembly no access list is seen, and in WASI there are no permissions: a new file has those that the host gives it.
+
+The rights are those that the old file has right before the new one takes its name. Programs that write the same file have to take turns with a lock (`fs.lock` on a file of its own): else one can replace what another has just written, or
+changed the rights of.
+
+What comes out of an archive has the permissions of its entry less the mask of the user, whatever was there before: `archive.create`, `archive.draft` and `archive.keep` take nothing over from a file that they replace.
+
+Until it is complete a file is called `.vow-N.part`, where `N` is a random number (so a program that writes like this also reaches `random` in `vow effects`). Names that begin with `.vow-` and end with
+`.part` or `.new`, in small letters or capitals, and the short names that Windows gives such files (`VOW-12~1.PAR`), are `io.invalid()` for all that makes, writes or moves something here and in `std/archive.vow`. They can be read, are in the list of a directory, and
+`dir.remove` removes one that is still there after a program was killed. `dir.keep` is `io.not_found()` if its file was removed, or the name has another file by then.
 
 A link where a directory has to be is `io.not_directory()`, and one where a file has to be is `dir.is_link()`. A second name of a file (`ln` without `-s`) and a
 file system that is mounted below the directory are parts of it. `place`, `keep_new` and `rename_new` are the error `io.invalid()` on a file system that has no such rename,

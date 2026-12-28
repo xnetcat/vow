@@ -30,6 +30,8 @@ pub mod pkg;
 pub mod pool;
 pub mod remember;
 pub mod render;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod replace;
 pub mod say;
 pub mod shrink;
 pub mod stack;

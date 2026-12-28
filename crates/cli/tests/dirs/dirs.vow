@@ -1,4 +1,5 @@
 // What `std/dir.vow` does, a line for each: `dirs DIRECTORY < lines`. The words of a line stand between `|`, for a name may have any other byte.
+import "std/archive.vow";
 import "std/dir.vow";
 import "std/env.vow";
 import "std/fs.vow";
@@ -82,9 +83,93 @@ proc late(ref d: dir.Dir, ref v: vec.Vec(Str), new: Bool) -> Str {
   r
 }
 
+// The file `p` is made in the directory `d`, and before it takes its name the file `other`, a path of the system, takes that of the one in the making.
+// What is called `at` afterwards, and how it went.
+proc swapped(ref d: dir.Dir, ref top: Str, ref v: vec.Vec(Str), keep: Bool) -> Str {
+  let p = word(v, 1);
+  let other = word(v, 2);
+  let r = match dir.draft(d, p, 420) {
+    error(code) => $"draft {code}",
+    ok(f) => {
+      let _ = io.write_all(f.h, "mine");
+      let at = fs.join(top, f.at);
+      let _ = fs.rename(other, at);
+      let said = if keep {
+        code(dir.keep(f))
+      } else {
+        dir.discard(f);
+        "gone"
+      };
+      let left = read(fs.read(at));
+      let r = $"{said} {left}";
+      let _ = fs.remove(at);
+      Str.drop(at);
+      Str.drop(said);
+      Str.drop(left);
+      r
+    },
+  };
+  Str.drop(p);
+  Str.drop(other);
+  r
+}
+
+// The file `p` is made with the content `s`: which mode, group and list that in the making has before there is anything in it, and what becomes of it.
+proc watched(ref d: dir.Dir, ref p: Str, ref s: Str) -> Str {
+  match dir.draft(d, p, 420) {
+    error(code) => $"draft {code}",
+    ok(f) => {
+      let mode = match fs.metadata_of_handle(f.h) {
+        ok(_, _, mode, _) => i64.and(mode, 511),
+        error(code) => -code,
+      };
+      let group = match fs.owner_of_handle(f.h) {
+        ok(_, gid) => gid,
+        error(code) => -code,
+      };
+      let list = match fs.attribute(f.h, "system.posix_acl_access") {
+        ok(s) => {
+          Str.drop(s);
+          "list"
+        },
+        error(_) => "none",
+      };
+      let _ = io.write_all(f.h, s);
+      let r = code(dir.keep(f));
+      let said = $"{r} {mode} {group} {list}";
+      Str.drop(r);
+      Str.drop(list);
+      said
+    },
+  }
+}
+
+// The file `p` comes out of an archive with this mode.
+proc unpacked(ref root: Str, ref p: Str, mode: i64, whole: Bool) -> Str {
+  let begun = if whole {
+    archive.draft(fs.join(root, p), mode)
+  } else {
+    match archive.name(p) {
+      some(n) => {
+        let r = archive.create(root, n, mode);
+        archive.free_name(n);
+        r
+      },
+      none => archive.Drafted.error(io.invalid()),
+    }
+  };
+  match begun {
+    error(code) => $"draft {code}",
+    ok(f) => {
+      let _ = io.write_all(f.h, "out");
+      code(archive.keep(f))
+    },
+  }
+}
+
 type Next : Own { next(d: dir.Dir, said: Str) }
 
-proc one(d: dir.Dir, ref v: vec.Vec(Str)) -> Next {
+proc one(d: dir.Dir, ref top: Str, ref v: vec.Vec(Str)) -> Next {
   let what = word(v, 0);
   let p = word(v, 1);
   let q = word(v, 2);
@@ -121,6 +206,10 @@ proc one(d: dir.Dir, ref v: vec.Vec(Str)) -> Next {
       late(d, v, false)
     } else if what == "late new" {
       late(d, v, true)
+    } else if what == "swap" {
+      swapped(d, top, v, true)
+    } else if what == "swap drop" {
+      swapped(d, top, v, false)
     } else if what == "create" {
       opened(dir.create_new(d, p, 420))
     } else if what == "append" {
@@ -141,6 +230,24 @@ proc one(d: dir.Dir, ref v: vec.Vec(Str)) -> Next {
       code(dir.place(d, p, d, q))
     } else if what == "rename_new" {
       code(dir.rename_new(p, q))
+    } else if what == "removed" {
+      match dir.draft(d, p, 420) {
+        error(code) => $"draft {code}",
+        ok(f) => {
+          let first = code(dir.remove(d, f.at));
+          let then = code(dir.keep(f));
+          let said = $"{first} {then}";
+          Str.drop(first);
+          Str.drop(then);
+          said
+        },
+      }
+    } else if what == "watch" {
+      watched(d, p, q)
+    } else if what == "unpack" {
+      unpacked(top, p, option.or(text.parse_i64(q), 0), false)
+    } else if what == "unpack path" {
+      unpacked(top, p, option.or(text.parse_i64(q), 0), true)
     } else if what == "outside" {
       code(fs.rename(p, q))
     } else {
@@ -169,7 +276,7 @@ proc again(ref d: dir.Dir, n: i64) {
   print_line($"{done}")
 }
 
-proc lines(d: dir.Dir) -> i64 {
+proc lines(d: dir.Dir, ref top: Str) -> i64 {
   match io.read_stdin() {
     error(_) => {
       dir.close(d);
@@ -183,7 +290,7 @@ proc lines(d: dir.Dir) -> i64 {
           d
         } else {
           let words = text.to_vec(text.split(line, "|"));
-          let next(d, said) = one(d, words);
+          let next(d, said) = one(d, top, words);
           print_line($"{line}: {said}");
           Str.drop(said);
           vec.free_all(words, Str.drop);
@@ -215,7 +322,7 @@ proc main() -> i64 {
       dir.close(d);
       0
     } else {
-      lines(d)
+      lines(d, at)
     },
   };
   Str.drop(at);

@@ -117,6 +117,164 @@ fn vdiff_applies_all_or_nothing() {
     }
 }
 
+/// Damaged patches, and those that cannot be applied as a whole: the status, a part of what is said, and nothing is changed. Where the status is 0, what `f` is then.
+#[test]
+#[cfg(unix)]
+fn vdiff_drops_no_part_of_a_patch() {
+    use std::os::unix::fs::PermissionsExt;
+    let (top, files) = place("vdiff_table");
+    let exe = top.path("vdiff");
+    build("vdiff", &exe, &[]);
+    let lines: String = (1..10).map(|i| format!("{i}\n")).collect();
+    let (head, one, two) = ("--- f\n+++ f\n", "@@ -1,2 +1,2 @@\n-1\n+one\n 2\n", "@@ -8,2 +8,2 @@\n 8\n-9\n+nine\n");
+    let new = |name: &str| format!("--- /dev/null\n+++ {name}\n@@ -0,0 +1 @@\n+x\n");
+    let edit = |name: &str| format!("--- {name}\n+++ {name}\n@@ -1 +1 @@\n-a\n+b\n");
+    let gone = |name: &str| format!("--- {name}\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n");
+    let both = lines.replace('1', "one").replace('9', "nine");
+    let first = lines.replace('1', "one");
+    let cases: [(String, i32, &str); 27] = [
+        (format!("{head}{one}{two}"), 0, &both),
+        (format!("{head}\n{one}{two}"), 0, &both),
+        (format!("{head} \n\r\n{one}{two}"), 0, &both),
+        (format!("{head}{one}-- \n2.1\n\n"), 0, &first),
+        (format!("{head}{one}\nOnly in a: b\n"), 0, &first),
+        (format!("{head}word\n{one}{two}"), 1, "line 3 of the patch: a hunk for the file has to be here"),
+        (head.into(), 1, "line 3 of the patch: a hunk for the file has to be here"),
+        (format!("{head}{one}--- a\n+++ a\n"), 1, "line 9 of the patch: a hunk for the file has to be here"),
+        (format!("{head}@{one}"), 1, "line 3 of the patch: the hunk is damaged"),
+        (format!("{head}{}", one.replace("-1,2", "1,2")), 1, "line 3 of the patch: the hunk is damaged"),
+        (format!("{head}{one}@{two}"), 1, "line 7 of the patch: the hunk is damaged"),
+        (format!("{head}{one}{}", two.replace("-8", "8")), 1, "line 7 of the patch: the hunk is damaged"),
+        (format!("{head}{one}\n{two}"), 1, "line 7 of the patch: the hunk is damaged"),
+        (format!("{head}{one}word\n{two}"), 1, "line 8 of the patch: a hunk that belongs to no file"),
+        (format!("{head}{one}word\n@{two}"), 1, "line 8 of the patch: a hunk that belongs to no file"),
+        (one.into(), 1, "line 1 of the patch: a hunk that belongs to no file"),
+        (format!("text\n{one}{head}{two}"), 1, "line 2 of the patch: a hunk that belongs to no file"),
+        (format!("{}--- f\n++ f\n{one}", edit("a")), 1, "line 8 of the patch: a hunk that belongs to no file"),
+        (format!("{head}@@ -1 +1 @@\n-1\n+one\n+more\n"), 1, "line 6 of the patch: the hunk is damaged"),
+        (format!("{head}@@ -1 +1 @@\n-1\n+one\n-2\n"), 1, "line 6 of the patch: the hunk is damaged"),
+        (format!("{}{}", new("n"), new("n/m")), 1, "n: in the patch it is a file, and the directory of n/m"),
+        (format!("{}{}", new("n/k/m"), new("n")), 1, "n: in the patch it is a file, and the directory of n/k/m"),
+        (format!("{}{}", gone("a"), new("a/b")), 1, "a/b: Not a directory"),
+        (format!("{}{}", edit("a"), gone("shut/b")), 2, "shut/b: Permission denied\nvdiff: no file was changed"),
+        (format!("{}{}{}", edit("a"), new("d/e/x"), new("shut/c")), 2, "shut/c: Permission denied\nvdiff: no file was changed"),
+        (format!("{}{}", new("d/e/x"), edit("shut/b")), 2, "shut/b: Permission denied\nvdiff: no file was changed"),
+        (format!("{}{}", new("d/e/x"), new("shut/c/y")), 2, "shut/c/y: Permission denied\nvdiff: no file was changed"),
+    ];
+    let root = std::env::var("USER").is_ok_and(|u| u == "root");
+    for (n, (patch, want, said)) in cases.iter().enumerate() {
+        if root && *want == 2 {
+            continue;
+        }
+        let dir = files.join(n.to_string());
+        std::fs::create_dir_all(dir.join("shut")).expect("a directory");
+        for (name, text) in [("f", lines.as_str()), ("a", "a\n"), ("shut/b", "a\n")] {
+            std::fs::write(dir.join(name), text).expect("a file");
+        }
+        std::fs::set_permissions(dir.join("shut"), PermissionsExt::from_mode(0o555)).expect("permissions");
+        let before = tree(&dir);
+        if *want < 2 {
+            let (_, _, status) = say(&mut Command::new(&exe), &["--apply", "--check"], patch.as_bytes(), &dir);
+            assert_eq!(status, Some(*want), "--check: {patch}");
+            assert!(tree(&dir) == before, "--check: {patch}");
+        }
+        let (_, err, status) = say(&mut Command::new(&exe), &["--apply"], patch.as_bytes(), &dir);
+        let after = tree(&dir);
+        let dirs = dir.join("d").exists() || dir.join("n").exists();
+        std::fs::set_permissions(dir.join("shut"), PermissionsExt::from_mode(0o755)).expect("permissions");
+        assert_eq!(status, Some(*want), "{patch}: {err}");
+        if *want == 0 {
+            assert_eq!((std::fs::read_to_string(dir.join("f")).expect("a file").as_str(), err.as_str()), (*said, ""), "{patch}");
+        } else {
+            assert!(err.contains(said), "{patch}: {err}");
+            assert!(after == before && !dirs, "{patch}: {err}");
+        }
+    }
+}
+
+/// Blank lines can stand before the first hunk of a file that is not there yet, too, and of one that a patch taken back makes again.
+#[test]
+#[cfg(unix)]
+fn vdiff_makes_a_file_after_blank_lines() {
+    let (top, files) = place("vdiff_blank");
+    let exe = top.path("vdiff");
+    build("vdiff", &exe, &[]);
+    for (n, blank) in ["", "\n", "\n \n\n"].into_iter().enumerate() {
+        let dir = files.join(n.to_string());
+        std::fs::create_dir(&dir).expect("a directory");
+        for (args, hunk) in [(&["--apply"][..], "@@ -0,0 +1 @@\n+x\n"), (&["--apply", "--reverse"], "@@ -1 +0,0 @@\n-x\n")] {
+            let patch = format!("--- f\n+++ f\n{blank}{hunk}");
+            let (_, err, status) = say(&mut Command::new(&exe), args, patch.as_bytes(), &dir);
+            assert_eq!((status, err.as_str()), (Some(0), ""), "{args:?}: {patch}");
+            assert_eq!(std::fs::read_to_string(dir.join("f")).expect("a file"), "x\n", "{args:?}: {patch}");
+            std::fs::remove_file(dir.join("f")).expect("remove");
+        }
+    }
+}
+
+/// A patch of git that was cut off changes nothing, wherever that was, and one that is whole without a hunk is applied.
+#[test]
+#[cfg(unix)]
+fn vdiff_sees_that_a_patch_of_git_was_cut_off() {
+    use std::os::unix::fs::PermissionsExt;
+    let (top, files) = place("vdiff_cut");
+    let exe = top.path("vdiff");
+    build("vdiff", &exe, &[]);
+    let name = "diff --git a/k b/k\n";
+    let index = "index 5626abf..814f4a4";
+    let whole = format!("diff --git a/e b/e\n{index} 100644\n--- a/e\n+++ b/e\n@@ -1 +1 @@\n-one\n+two\n");
+    let mode = "old mode 100644\nnew mode 100755\n";
+    let new = "diff --git a/n b/n\nnew file mode 100644\n";
+    let gone = "diff --git a/z b/z\ndeleted file mode 100644\n";
+    let cut = [
+        name.into(),
+        format!("{name}{index} 100644\n"),
+        format!("{name}{index} 100644\n--- a/k\n"),
+        format!("{name}--- a/k\n"),
+        format!("{name}{index} 100644\n--- a"),
+        format!("{name}{index} 100644\n--- a/k\n+++ b/k\n"),
+        format!("{name}{mode}{index}\n"),
+        format!("{name}{mode}index 5626"),
+        format!("{name}{mode}--- a/k\n"),
+        format!("{name}old mode 100644\n"),
+        format!("{name}old mode 100644\nnew mode 1007"),
+        format!("{name}deleted file mode 100644\nindex 5626abf..0000000\n"),
+        format!("{new}index 0000000..814f4a4\n"),
+        format!("{new}index 0000000..e69de28\n"),
+        format!("{new}ind"),
+        format!("{new}--- /dev/null\n"),
+    ];
+    let good = [
+        format!("{name}{mode}"),
+        format!("{name}{}", mode.trim_end()),
+        // The mail behind it has lines like those of a patch.
+        format!("{name}{mode}-- \n2.43.0\n\nFrom 1\nSubject: x\n\n--- old\nindex 1..2\nrename from x\n"),
+        format!("{new}index 0000000..e69de29\n"),
+        // Mercurial writes no line `index`.
+        new.into(),
+        format!("{gone}index e69de29..0000000\n"),
+        gone.into(),
+        format!("{new}index {}..473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813\n", "0".repeat(64)),
+    ];
+    // At the end, behind a patch that is whole, and before one. In the middle a part of a word is a line of text.
+    let all = cut.iter().flat_map(|p| [p.clone(), format!("{whole}{p}"), format!("{}\n{whole}", p.trim_end())]);
+    let all = all.filter(|p| !p.contains("\nind\n")).map(|p| (p, false));
+    let all = all.chain(good.iter().map(|p| (p.clone(), true)));
+    for (n, (patch, fits)) in all.enumerate() {
+        let dir = files.join(n.to_string());
+        std::fs::create_dir(&dir).expect("a directory");
+        for (name, text) in [("k", "one\n"), ("e", "one\n"), ("z", "")] {
+            std::fs::write(dir.join(name), text).expect("a file");
+            std::fs::set_permissions(dir.join(name), PermissionsExt::from_mode(0o644)).expect("permissions");
+        }
+        // Not only the content: a mode that was changed is a change.
+        let look = || (tree(&dir), dir.join("k").metadata().expect("metadata").permissions().mode());
+        let before = look();
+        let (_, err, status) = say(&mut Command::new(&exe), &["--apply"], patch.as_bytes(), &dir);
+        assert_eq!((status, look() == before), (Some(i32::from(!fits)), !fits), "{patch}: {err}");
+    }
+}
+
 #[test]
 #[cfg(unix)]
 fn vdiff_holds_out() {

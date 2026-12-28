@@ -2134,8 +2134,8 @@ was in the directory before or that another process puts there in the meantime (
 | Function | What it does |
 |---|---|
 | `archive.name(s)` | `some(name)` with the path in its shortest form, or `none` if it leads out, is absolute or empty, or has a byte 0, a `\` or a disk such as `C:` in front (`path.is_local`). |
-| `archive.create(root, name, mode)` | Begins a file under `root` and makes the directories above it: `ok(d)`, whose `d.h` is open for writing, or `error(code)`. A link in the place of a directory is an error, and so is the name `.`. |
-| `archive.keep(d)`, `archive.discard(d)` | The file is complete and replaces what has its name, in one step; or it is removed. Until then it is called `.vow-0.part`, and what was there stays. |
+| `archive.create(root, name, mode)` | Begins a file under `root` and makes the directories above it: `ok(d)`, whose `d.h` is open for writing, or `error(code)`. A link in the place of a directory is an error, and so are the name `.` and those of unfinished files, such as `.vow-0.part`. |
+| `archive.keep(d)`, `archive.discard(d)` | The file is complete and replaces what has its name, in one step; or it is removed. It has the permissions of `mode` less the mask of the user, also if the file that it replaces had others. Until then it is called `.vow-N.part` with a random number, and what was there stays. |
 | `archive.draft(path, mode)` | The same for any path. |
 | `archive.make_dir(root, name)` | Makes a directory under `root` and those above it. |
 | `archive.free(e)`, `archive.free_name(n)` | |
