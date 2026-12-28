@@ -80,9 +80,10 @@ fn where_it_is(t: &Term, truth: bool, k: u32) -> Range {
         Term::Match { scrut, eq_name, arms, .. } => {
             let mut all = NONE;
             for arm in arms {
-                let of = match &*arm.ctor {
-                    "true" => true,
-                    "false" => false,
+                // A constructor with fields is none of `Bool`: with what it binds, `k` would be another variable.
+                let of = match (&*arm.ctor, arm.binders.is_empty()) {
+                    ("true", true) => true,
+                    ("false", true) => false,
                     _ => return ALL,
                 };
                 let within = where_it_is(&arm.body, truth, k + u32::from(eq_name.is_some()));
@@ -187,7 +188,7 @@ impl Lowerer<'_> {
 mod tests {
     use super::*;
     use crate::term::{app, global, mk, var};
-    use vow_core::Span;
+    use vow_core::{Arm, Span};
 
     fn number(value: i64) -> TermRef {
         mk(Term::Int { value, span: Span::NONE })
@@ -220,8 +221,24 @@ mod tests {
                 }
             }
         }
-        // What says nothing about the number.
-        for t in [compare(I64_LE, var(1), number(3)), compare("i64.add", var(0), number(3)), var(0), number(1)] {
+        // What says nothing about the number. The last one is about what the arm binds.
+        let arm = Arm {
+            ctor: "true".into(),
+            binders: vec!["n".into()],
+            mults: vec![],
+            body: compare(I64_LE, var(0), number(3)),
+            span: Span::NONE,
+        };
+        let of_another = mk(Term::Match {
+            scrut: number(1),
+            scrut_ty: None,
+            eq_name: None,
+            motive: None,
+            arms: vec![arm],
+            borrow: false,
+            span: Span::NONE,
+        });
+        for t in [compare(I64_LE, var(1), number(3)), compare("i64.add", var(0), number(3)), var(0), number(1), of_another] {
             assert_eq!(where_it_is(&t, true, 0), ALL);
         }
     }

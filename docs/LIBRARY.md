@@ -1084,7 +1084,7 @@ where `auto` proves the bounds, so a literal needs no suffix, and comes out as i
 | `u32.turn(x, n)` | Turned left by `n` bits. |
 
 The sum of two `u8` is an `i64`, which it always fits. In an array, a vector and a recursive type a field of the type
-`u8` takes one byte ([`LANGUAGE.md`](LANGUAGE.md#93-representation) 9.3).
+`u8` takes one byte if the type around it gets smaller by that ([`LANGUAGE.md`](LANGUAGE.md#93-representation) 9.3).
 
 ### `std/u64.vow` and `std/i128.vow`
 

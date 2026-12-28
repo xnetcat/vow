@@ -1326,7 +1326,8 @@ proc main() {
   `option.Owned(Full)`, which frees a value that does not pass. The type has it when `std/option.vow` is imported before it, the condition can be
   computed and an owned value of the type before `where` can be freed.
 - `derive` works as for other types (5.8). The text and the JSON of a `Month` are those of its number, and reading JSON tests the condition.
-- A value of the type takes the same words as one without the condition, and going from one to the other computes nothing.
+- In a variable a value of the type is the same as one without the condition, and going from one to the other computes nothing. In memory a number may take fewer
+  bytes for its condition ([9.3](#93-representation)).
 
 ### 5.12 Procs that end
 
@@ -2575,7 +2576,8 @@ Lowering (`crates/lower`) does this:
   | `u32`, `i32` | 4 | | `type Colour { red, black }` | 1 |
   | `type Percent = i64 where self in 0..=100` | 1 | | `type Sale { sale(price: i64, percent: Percent) }` | 16 |
 
-  Fields stand in an order that leaves few gaps, each at a multiple of its size, and a value takes a multiple of its largest part. A type that would take as much room
+  Fields stand in an order that leaves few gaps. A number is at a multiple of its bytes, and a value with fields at a multiple of what its largest number takes, as
+  its own bytes are: an `Rgb` can be at any address, a `Token` at each fourth. A type that would take as much room
   with narrow fields has fields of 8 bytes; one that is in blocks of its own (a recursive one) has them if its block would be as large.
 - Only comparisons of the number with constants count, joined by `&&`, `||`, `!` and `if`. In `type Below(n: i64) = i64 where self in 0..n` the end is a
   parameter, so a `Below(n)` takes 8 bytes with every `n`: a function may work on an `Array(Below(n), k)` for all of them. A field that is

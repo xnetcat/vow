@@ -117,14 +117,12 @@
 //!
 //! # Value layouts
 //!
-//! - A flattened value takes `slots(ty)` 8-byte slots: `I64`, `F64` (its bits) and `Bool` (0 or 1) one, `Unit`
-//!   none, `Data(t)` a tag slot (the constructor number) followed by the fields of the
-//!   constructor, each flattened in order, padded to its widest constructor. A type with
-//!   one constructor has no tag slot, so a record takes the space of its fields. (Only in
+//! - A value in memory takes [`Types::bytes`] bytes: an `I64` and an `F64` (its bits) 8, a `Bool` (0 or 1) one, `Unit`
+//!   none, and `Data(t)` what its [`Layout`](crate::types::Layout) says: the number of the constructor at the start, then the
+//!   fields of the constructor, where numbers take 1, 2, 4 or 8 bytes by their declaration (see `small.rs`). A type with
+//!   one constructor has no such number, so a record takes the space of its fields. (Only in
 //!   memory: in the backend every `Data` value has a tag.)
-//! - `Array(T, n)`: a pointer to a block `[n][element 0]...[element n-1]`, each element
-//!   flattened (`slots(T)` slots), except that an element of `Array(Bool, n)` is one byte,
-//!   0 or 1 (see [`stride`]).
+//! - `Array(T, n)`: a pointer to a block `[n][element 0]...[element n-1]`, with no gap between the elements.
 //! - `Str`: a pointer to a block `[len][cap][bytes...]`, where `cap >= len` is the number
 //!   of bytes the block can hold. The bytes start at offset 16. The empty string may also be
 //!   the address [`EMPTY_STR`], which `Str.drop` does not free.
