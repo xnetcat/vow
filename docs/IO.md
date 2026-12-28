@@ -183,7 +183,7 @@ gives to new files for a moment, while it is empty. In WebAssembly no access lis
 What comes out of an archive has the permissions of its entry less the mask of the user, whatever was there before: `archive.create`, `archive.draft` and `archive.keep` take nothing over from a file that they replace.
 
 Until it is complete a file is called `.vow-N.part`, where `N` is a random number (so a program that writes like this also reaches `random` in `vow effects`). Names that begin with `.vow-` and end with
-`.part` or `.new`, in small letters or capitals, are `io.invalid()` for all that makes, writes or moves something here and in `std/archive.vow`. They can be read, are in the list of a directory, and
+`.part` or `.new`, in small letters or capitals, and the short names that Windows gives such files (`VOW-12~1.PAR`), are `io.invalid()` for all that makes, writes or moves something here and in `std/archive.vow`. They can be read, are in the list of a directory, and
 `dir.remove` removes one that is still there after a program was killed. `dir.keep` is `io.not_found()` if its file was removed, or the name has another file by then.
 
 A link where a directory has to be is `io.not_directory()`, and one where a file has to be is `dir.is_link()`. A second name of a file (`ln` without `-s`) and a

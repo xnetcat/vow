@@ -137,6 +137,10 @@ fn names_of_files_in_the_making() {
             ".vow-0.part. .",
             ".vow-0.part::$DATA",
             "d/.vow-0.part/",
+            // What Windows can call one, too.
+            "VOW-12~1.PAR",
+            "d/vo3a9f~1.par",
+            "Vow-1~10.Par",
         ];
         for name in kept {
             for (line, want) in [
@@ -162,7 +166,18 @@ fn names_of_files_in_the_making() {
             }
         }
         cases.push(("list|.".into(), "d,"));
-        for name in [".vow-0.par", ".vow.part", "vow-0.part", "x.vow-0.part", ".vow-0.partx", ".vow-new", ".part"] {
+        for name in [
+            ".vow-0.par",
+            ".vow.part",
+            "vow-0.part",
+            "x.vow-0.part",
+            ".vow-0.partx",
+            ".vow-new",
+            ".part",
+            "vow-12.par",
+            "vow~1.txt",
+            "avow-1~1.par",
+        ] {
             cases.push((format!("write|{name}|{name}"), "ok"));
             cases.push((format!("read|{name}"), name));
             cases.push((format!("remove|{name}"), "ok"));

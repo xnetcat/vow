@@ -36,14 +36,20 @@ fn dir.plain_end(ref s: Str, i: i64) -> i64 decreases i {
   if 0 < i && (c == '.' || c == ' ') { dir.plain_end(s, i - 1) } else { i }
 }
 
-// Whether a file in the making could be called `name`, on any system.
+// Whether a file in the making could be called `name`, on any system. Windows can give it a short name beside its own: `VOW-12~1.PAR`, or `VO3A9F~1.PAR` where
+// several are there.
 fn dir.is_draft_name(ref name: Str) -> Bool {
   let end = dir.plain_end(name, option.or(text.find_byte(name, ':', 0), Str.len(name)));
   let head = text.slice(name, 0, 5);
   let part = text.slice(name, end - 5, end);
   let new = text.slice(name, end - 4, end);
-  let r = 8 < end && text.same_ignoring_case(head, ".vow-")
-    && (text.same_ignoring_case(part, ".part") || text.same_ignoring_case(new, ".new"));
+  let first = text.slice(name, 0, 2);
+  let short = end <= 12 && text.same_ignoring_case(first, "vo")
+    && text.same_ignoring_case(new, ".par") && option.or(text.find_byte(name, '~', 2), end) < end;
+  let r = short
+    || 8 < end && text.same_ignoring_case(head, ".vow-")
+      && (text.same_ignoring_case(part, ".part") || text.same_ignoring_case(new, ".new"));
+  let _ = Str.drop(first);
   let _ = Str.drop(head);
   let _ = Str.drop(part);
   let _ = Str.drop(new);

@@ -184,6 +184,35 @@ mod linux {
         fn removexattr(path: *const c_char, name: *const c_char) -> c_int;
     }
 
+    /// Watches a directory: the answer says which names were made in it until then.
+    pub fn names_made_in(dir: &Path) -> impl FnOnce() -> Vec<String> {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        extern "C" {
+            fn inotify_init1(flags: i32) -> i32;
+            fn inotify_add_watch(watch: i32, path: *const std::ffi::c_char, what: u32) -> i32;
+        }
+        let path = CString::new(s(dir)).expect("a path");
+        // SAFETY: the path ends with a zero byte, and the number is that of a file that nobody else has. 2048: it does not wait. 256: a name is made.
+        let mut watch = unsafe {
+            let watch = inotify_init1(2048);
+            assert!(0 <= watch && 0 <= inotify_add_watch(watch, path.as_ptr(), 256));
+            std::fs::File::from_raw_fd(watch)
+        };
+        move || {
+            let mut all = vec![0; 65536];
+            let n = watch.read(&mut all).unwrap_or(0);
+            let (mut names, mut at) = (Vec::new(), 0);
+            while at < n {
+                // Four numbers, of which the last is the length of the name with the zeros behind it.
+                let long = u32::from_ne_bytes(all[at + 12..at + 16].try_into().expect("four bytes")) as usize;
+                names.push(String::from_utf8_lossy(&all[at + 16..at + 16 + long]).trim_end_matches('\0').to_owned());
+                at += 16 + long;
+            }
+            names
+        }
+    }
+
     const LIST: &str = "system.posix_acl_access";
     const GIVEN: &str = "system.posix_acl_default";
 
@@ -336,35 +365,26 @@ fn a_changed_file_keeps_its_list_and_its_attributes() {
     }
 }
 
-/// A `vow.lock` that was not there is made like the others: what a kill leaves has one name, and a write that fails leaves nothing.
+/// A `vow.lock` that was not there is made like the others, so what a kill leaves has one name.
 #[test]
 fn a_new_lock() {
     let top = TempDir::new("fmt-lock");
     let dir = start(&top);
-    let made = run(&dir, &["add", "other", "--path", "../other"]);
-    assert_eq!(made.status, Some(0), "{}", made.stderr);
-    assert_eq!(
-        (names(&dir), dir.join("vow.lock").metadata().expect("metadata").mode() & 0o7777),
-        (vec!["a.vow".into(), "vow.lock".into(), "vow.pkg".into()], 0o644)
-    );
-    let bytes = vec![b'x'; 4_000_000];
-    let f = dir.join("new");
-    let (done, seen) = (std::sync::atomic::AtomicBool::new(false), std::sync::Mutex::new(std::collections::BTreeSet::new()));
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                seen.lock().expect("a lock").extend(names(&dir).into_iter().filter(|n| n.starts_with('.')));
-            }
-        });
-        for _ in 0..20 {
-            let _ = std::fs::remove_file(&f);
-            create(&f, &bytes).expect("a file");
-        }
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
-    });
-    let seen = seen.into_inner().expect("a lock");
-    assert!(seen.iter().all(|n| n.starts_with(".vow-") && n.ends_with(".tmp")), "{seen:?}");
+    #[cfg(target_os = "linux")]
+    let made = linux::names_made_in(&dir);
+    let o = run(&dir, &["add", "other", "--path", "../other"]);
+    assert_eq!(o.status, Some(0), "{}", o.stderr);
+    #[cfg(target_os = "linux")]
+    {
+        let made = made();
+        let made: Vec<&String> = made.iter().filter(|n| *n != ".vow-cache").collect();
+        assert_eq!(made.len(), 2, "{made:?}");
+        assert!(made.iter().all(|n| n.starts_with(".vow-") && n.ends_with(".tmp")), "{made:?}");
+    }
+    assert_eq!(names(&dir), ["a.vow", "vow.lock", "vow.pkg"]);
+    assert_eq!(dir.join("vow.lock").metadata().expect("metadata").mode() & 0o7777, 0o644);
     // One that is there stays.
-    assert!(create(&f, b"other").is_err());
-    assert_eq!(std::fs::read(&f).expect("a file"), bytes);
+    assert!(create(&dir.join("vow.lock"), b"other").is_err());
+    assert!(read(&dir.join("vow.lock")).contains("other"));
+    assert_eq!(names(&dir), ["a.vow", "vow.lock", "vow.pkg"]);
 }
