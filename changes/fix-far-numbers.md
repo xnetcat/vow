@@ -3,6 +3,8 @@
 - `std/calendar.vow`, `std/dates.vow`, `std/zone.vow`, `std/cron.vow`, `std/rrule.vow`: a day, a time, a count or an offset at the end
   of its type no longer stops the program. What does not fit into an `i64` is the first or the last number that does, as with
   `time.after`. Days, dates, weekdays, weeks and what a rule of a zone says are right for every number.
+- `dates.span_text` writes a span whose nanoseconds are a second or more, or have another sign than its seconds: 5 seconds and
+  -300,000,000 nanoseconds are `PT4.7S`.
 - `cron.is_due` is `false` at an hour or a minute that no clock shows; it took them modulo 64 and could say `true`.
 - `regex.find_after`, `regex.captures`, `regex.each_after` and `regex.each_groups`: a start before the text is its beginning (it found
   nothing), and a start or a next place far behind it finds nothing without stopping the program. `regex.group` of a group that there is

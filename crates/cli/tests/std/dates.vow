@@ -140,6 +140,42 @@ proc test.spans_that_lead_too_far() -> Bool {
     && far.months == max
 }
 
+// The day there is after the last second there is, in UTC, and the span leads back from it. The numbers are Python's.
+proc test.back_from_a_day_too_far() -> Bool {
+  let max = 9223372036854775807;
+  let there = calendar.Moment.moment(max, 0, 86400);
+  let rule = "<+01>-1";
+  let good = match zone.posix(rule) {
+    ok(z) => {
+      let m = calendar.Moment.moment(max, 0, 60);
+      let r = dates.add_in(z, m, dates.Span.span(0, -1, 0, 0)).seconds == 9223372036854689407;
+      zone.free(z);
+      r
+    },
+    _ => false,
+  };
+  let _ = Str.drop(rule);
+  good && dates.add(there, dates.Span.span(-1, 0, 0, 0)).seconds == 9223372036852097407
+}
+
+proc span_is(x: dates.Span, ref want: Str) -> Bool {
+  let s = dates.span_text(x);
+  let good = s == want;
+  let _ = Str.drop(s);
+  good
+}
+
+// More nanoseconds than a second has, and those of another sign than the seconds.
+proc test.spans_that_are_not_settled() -> Bool {
+  span_is(dates.Span.span(0, 0, 0, -9223372036854775808), "PT-2562047H-47M-16.854775808S")
+    && span_is(dates.Span.span(0, 0, 0, 9223372036854775807), "PT2562047H47M16.854775807S")
+    && span_is(dates.Span.span(0, 0, 5, -300000000), "PT4.7S")
+    && span_is(dates.Span.span(0, 0, -5, 300000000), "PT-4.7S")
+    && span_is(dates.Span.span(0, 0, 0, -500000000), "PT-0.5S")
+    && span_is(dates.Span.span(0, 0, 1, -1000000000), "PT0S")
+    && span_is(dates.Span.span(1, -1, 1, -1000000000), "P1M-1D")
+}
+
 // The months lead to 24 days after the first day that there is, and the days from there back to 1970. The numbers are Python's.
 proc test.months_and_days_that_cancel() -> Bool {
   let max = 9223372036854775807;
