@@ -128,8 +128,9 @@ fn the_words_of_c() {
     assert!(said.contains("such as `my_my_my_c.int`"), "{said}");
 }
 
-/// What begins a window has a name that no program can take, so `window.start` is free.
+/// What begins a window has a name that no program can take, so `window.start` is free. Windows has no `--window`.
 #[test]
+#[cfg(not(windows))]
 fn a_window_begins_under_a_name_of_the_library() {
     let w = World::new("names-window", &[]);
     let page = include_str!("ui/window.vow");
