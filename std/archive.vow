@@ -120,8 +120,8 @@ fn archive.of_dir(d: archive.Draft) -> dir.Draft {
   dir.Draft.draft(h, within, at, to)
 }
 
-// Begins the file `to`, in the same directory as `.vow-0.part` or with the next number that is free. `mode`: its permissions, less what the
-// user's mask takes away. The directory is the one that `to` names now, whatever is put in its place later.
+// Begins the file `to`, in the same directory as `.vow-N.part` with a random number. `mode`: its permissions, less what the user's mask takes away, also if there is a file
+// `to` with others. A name such as `.vow-0.part` is `io.invalid()`. The directory is the one that `to` names now, whatever is put in its place later.
 proc archive.draft(to: Str, mode: i64) -> archive.Drafted {
   let to = fs.from_system(to);
   let from = path.last_start(to);
@@ -135,7 +135,7 @@ proc archive.draft(to: Str, mode: i64) -> archive.Drafted {
     },
     ok(d) => {
       let dir(h) = d;
-      archive.drafted(dir.draft_in(h, name, mode))
+      archive.drafted(dir.draft_in(h, name, mode, false))
     },
   }
 }
@@ -144,13 +144,14 @@ proc archive.draft(to: Str, mode: i64) -> archive.Drafted {
 proc archive.discard(d: archive.Draft) { dir.discard(archive.of_dir(d)) }
 
 // The file is complete and takes its name, in one step. A file or a link that has the name is replaced, never written through, and only after
-// the new one is on the disk. After an error the old one is still there, and the new one is gone.
-proc archive.keep(d: archive.Draft) -> io.Done { dir.keep(archive.of_dir(d)) }
+// the new one is on the disk. After an error the old one is still there, and the new one is gone. The new one has the permissions with
+// which it was begun, and nothing of those, the group or the access list of a file that it replaces: `dir.keep` takes these over.
+proc archive.keep(d: archive.Draft) -> io.Done { dir.finish(archive.of_dir(d), false, false) }
 
 // Begins the file `n` under `root`, and makes the directories above it. `io.is_directory()` if the name is one of `root` itself, such as `.`.
 proc archive.create(ref root: Str, ref n: archive.Name, mode: i64) -> archive.Drafted {
   let ok(d) = dir.open(root) else { error(code) => archive.Drafted.error(code) };
-  let r = archive.drafted(dir.draft(d, n.s, mode));
+  let r = archive.drafted(dir.draft_at(d, n.s, mode, false));
   dir.close(d);
   r
 }

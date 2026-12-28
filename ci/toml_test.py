@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Runs std/toml.vow over the test suite of TOML (github.com/toml-lang/toml-test), the files for TOML 1.0.
+"""Runs std/toml.vow over the test suite of TOML (github.com/toml-lang/toml-test), the files for TOML 1.1.
 
     python3 ci/toml_test.py PROGRAM [--show N]
 
 PROGRAM is crates/cli/tests/std/peer/toml.vow, built. The suite (MIT licence) is fetched once into target/spec/. Three things are
 compared: what a valid file has in it with the answer of the suite; that an invalid file is refused; and, with Python's `tomllib`,
-that what std/toml.vow writes for a valid file has the same in it as the file."""
+which reads TOML 1.0 up to Python 3.14, that what std/toml.vow writes for a valid file is 1.0 and has the answer of the suite in it."""
 import datetime
 import io
 import json
@@ -17,12 +17,12 @@ import tomllib
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KEEP = os.path.join(ROOT, "target", "spec", "toml-test-1.5.0.tar.gz")
-SOURCE = "https://github.com/toml-lang/toml-test/archive/refs/tags/v1.5.0.tar.gz"
+KEEP = os.path.join(ROOT, "target", "spec", "toml-test-2.2.0.tar.gz")
+SOURCE = "https://github.com/toml-lang/toml-test/archive/refs/tags/v2.2.0.tar.gz"
 
 
 def suite():
-    """The files of the suite for TOML 1.0, by name."""
+    """The files of the suite for TOML 1.1, by name."""
     if not os.path.exists(KEEP):
         os.makedirs(os.path.dirname(KEEP), exist_ok=True)
         with urllib.request.urlopen(SOURCE, timeout=60) as r:
@@ -31,7 +31,7 @@ def suite():
             f.write(data)
     with tarfile.open(KEEP) as t:
         files = {m.name.split("/tests/", 1)[1]: t.extractfile(m).read() for m in t if m.isfile() and "/tests/" in m.name}
-    return {name: files[name] for name in files["files-toml-1.0.0"].decode().split("\n") if name}
+    return {name: files[name] for name in files["files-toml-1.1.0"].decode().split("\n") if name}
 
 
 def value(v):
@@ -53,15 +53,25 @@ def value(v):
     return kind, text
 
 
-def same(a, b):
-    """Whether two values of `tomllib` are the same, with the same kinds and `nan` equal to itself."""
-    if type(a) is not type(b):
-        return False
-    if isinstance(a, dict):
-        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
-    if isinstance(a, list):
-        return len(a) == len(b) and all(map(same, a, b))
-    return a == b or (a != a and b != b)
+def typed(v):
+    """What `tomllib` read, in the form that `value` gives."""
+    if isinstance(v, dict):
+        return {k: typed(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [typed(x) for x in v]
+    if isinstance(v, bool):
+        return "bool", str(v).lower()
+    if isinstance(v, int):
+        return "integer", v
+    if isinstance(v, float):
+        return "float", "nan" if v != v else v
+    if isinstance(v, str):
+        return "string", v
+    if isinstance(v, datetime.datetime):
+        return "datetime" if v.tzinfo else "datetime-local", v
+    if isinstance(v, datetime.date):
+        return "date-local", v.isoformat()
+    return "time-local", v
 
 
 def main():
@@ -85,7 +95,7 @@ def main():
             wrong.append((name, want, read))
             continue
         try:
-            if not same(tomllib.loads(written), tomllib.loads(files[name].decode())):
+            if typed(tomllib.loads(written)) != value(want):
                 wrong.append((name, "the same when written", written))
         except ValueError as e:
             wrong.append((name, f"written so that tomllib reads it ({e})", written))

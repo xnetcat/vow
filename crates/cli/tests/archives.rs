@@ -21,9 +21,13 @@ fn tree(dir: &Path, name: &str, into: &mut Vec<String>) {
 
 /// The file `name` with the text `bad`, as it stands in a tar file.
 fn tar_entry(name: &str) -> Vec<u8> {
+    tar_entry_with(name, 0o644)
+}
+
+fn tar_entry_with(name: &str, mode: u32) -> Vec<u8> {
     let mut h = [0u8; 512];
     h[..name.len()].copy_from_slice(name.as_bytes());
-    h[100..107].copy_from_slice(b"0000644");
+    h[100..107].copy_from_slice(format!("{mode:07o}").as_bytes());
     h[124..135].copy_from_slice(b"00000000003");
     h[148..156].copy_from_slice(b"        ");
     h[156] = b'0';
@@ -114,6 +118,39 @@ fn an_archive_leads_out_of_no_directory() {
             let r = Command::new(&exe).args(["pack", "deep", file]).current_dir(&top.0).output().expect("start");
             assert_eq!((r.status.code(), &*String::from_utf8_lossy(&r.stderr)), (Some(0), ""), "{file}");
             std::fs::remove_file(&to).expect("the archive");
+        }
+    }
+}
+
+/// Files that are there already, with more and with fewer permissions: afterwards they have those of the archive, less the mask of the user.
+#[cfg(unix)]
+#[test]
+fn unpacked_files_have_the_permissions_of_the_archive() {
+    use std::os::unix::fs::PermissionsExt;
+    let top = Dir::new("varc-modes");
+    let exe = program("examples/tools/varc/varc.vow").build(Target::Native);
+    std::fs::create_dir(top.path("to")).expect("a directory");
+    let entries = [("key", 0o600), ("run", 0o755), ("text", 0o644)];
+    let tar: Vec<u8> = entries.iter().flat_map(|(n, mode)| tar_entry_with(n, *mode)).chain([0; 1024]).collect();
+    std::fs::write(top.path("x.tar"), tar).expect("a file");
+    for old in [0o600, 0o644, 0o666, 0o777] {
+        for (name, _) in entries {
+            let f = top.path("to").join(name);
+            let _ = std::fs::remove_file(&f);
+            std::fs::write(&f, "old").expect("a file");
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(old)).expect("permissions");
+        }
+        let r = Command::new("sh")
+            .args(["-c", "umask 022; exec \"$0\" unpack x.tar to"])
+            .arg(&exe)
+            .current_dir(&top.0)
+            .output()
+            .expect("start");
+        assert_eq!((r.status.code(), &*String::from_utf8_lossy(&r.stderr)), (Some(0), ""));
+        for (name, mode) in entries {
+            let f = top.path("to").join(name);
+            assert_eq!(f.metadata().expect("metadata").permissions().mode() & 0o7777, mode, "{name} over {old:o}");
+            assert_eq!(std::fs::read(&f).expect("a file"), b"bad");
         }
     }
 }

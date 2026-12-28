@@ -45,7 +45,6 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 ## The library
 
-- **`regex` has no `\b` for the words of all languages.** With `(?u)` `\w`, `\d`, `\s` and `(?i)` know them; there `\b` is an error.
 - **`regex` leaves its loop for each place where a match may begin.** Where most of them come to nothing and no word helps, as in
   `[A-Z][a-z]+ [A-Z][a-z]+`, it takes 1.4 times the cycles of Rust's crate. `is_match` of a short text takes 130 to 560 instructions.
 - **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and

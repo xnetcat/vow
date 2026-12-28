@@ -13,6 +13,8 @@ pub fn write_file(_path: &Path, _bytes: &[u8], _mode: u32) -> std::io::Result<()
 /// Writes `bytes` to a temporary file next to `path` and renames it into place, so that
 /// a failed write never leaves a partial output. When `path` exists and is not a
 /// regular file (a device such as `/dev/null`, or a pipe), writes to it directly.
+///
+/// For what a command makes, whose permissions are `mode`. A file that a user wrote gets its new text by [`rewrite`](crate::replace::rewrite).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     if std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
@@ -22,7 +24,7 @@ pub fn write_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let tmp = beside(path)?;
     let r = (|| {
         let mut f = with_mode(std::fs::OpenOptions::new().write(true).create_new(true), mode).open(&tmp)?;
-        f.write_all(bytes)?;
+        without_signal(|| f.write_all(bytes))?;
         f.sync_all()?;
         drop(f);
         set_mode(&tmp, mode)?;
@@ -117,6 +119,41 @@ mod modes {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    /// Does `run`, in which a file that would get larger than the user allows (`ulimit -f`) is an error of the call that writes it. The signal
+    /// for that, `SIGXFSZ`, would end the program, and what it has not finished would stay. It is what it was afterwards, also for programs
+    /// that this one starts.
+    pub fn without_signal<T>(run: impl FnOnce() -> T) -> T {
+        extern "C" {
+            fn signal(number: i32, action: usize) -> usize;
+        }
+        const SIGXFSZ: i32 = 25;
+        const IGNORE: usize = 1;
+        const NO_SUCH: usize = usize::MAX;
+        /// How many threads are in here, and what the signal did before the first.
+        static INSIDE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+        struct Inside;
+        impl Drop for Inside {
+            fn drop(&mut self) {
+                let mut inside = INSIDE.lock().unwrap_or_else(PoisonError::into_inner);
+                inside.0 -= 1;
+                if inside.0 == 0 && inside.1 != NO_SUCH {
+                    // SAFETY: the action is the one that the signal had.
+                    unsafe { signal(SIGXFSZ, inside.1) };
+                }
+            }
+        }
+        let mut inside = INSIDE.lock().unwrap_or_else(PoisonError::into_inner);
+        if inside.0 == 0 {
+            // SAFETY: ignoring a signal runs no code.
+            inside.1 = unsafe { signal(SIGXFSZ, IGNORE) };
+        }
+        inside.0 += 1;
+        drop(inside);
+        let _inside = Inside;
+        run()
+    }
 
     /// All of a path, for a file that [`path_of`] reads on the same system.
     pub fn bytes_of(path: &Path) -> Vec<u8> {
@@ -184,6 +221,11 @@ mod modes {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
+
+    /// Nothing here ends a program that writes too much.
+    pub fn without_signal<T>(run: impl FnOnce() -> T) -> T {
+        run()
+    }
 
     /// All of a path, for a file that [`path_of`] reads on the same system.
     pub fn bytes_of(path: &Path) -> Vec<u8> {
@@ -265,4 +307,6 @@ mod modes {
 }
 
 #[cfg(any(unix, windows))]
-pub use modes::{bytes_of, has_mode, mode_of, number_of, path_of, private_dir, random, renew, same_file, set_mode, with_mode};
+pub use modes::{
+    bytes_of, has_mode, mode_of, number_of, path_of, private_dir, random, renew, same_file, set_mode, with_mode, without_signal,
+};

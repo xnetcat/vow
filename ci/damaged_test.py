@@ -85,12 +85,13 @@ def toml_read(b):
 
 
 # What TOML 1.1 has more than 1.0: a time without seconds, `\e` and `\x41`, and `{ .. }` in several lines or with a comma at its end.
-TOML_11 = re.compile(rb"(?<![\d:+-])\d\d:\d\d(?!:\d\d)|\\[ex]|\{")
+# There may be up to two more pairs of braces in the braces.
+TOML_11 = re.compile(rb"(?<![\d:+-])\d\d:\d\d(?!:\d\d)|\\[ex]|\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*[\n#]|,[ \t\r\n]*\}")
 
 
 def toml_11(b):
-    """Whether Python can read this text although std/toml.vow, which reads TOML 1.0, is right to refuse it. Python reads 1.1 from 3.15 on."""
-    return sys.version_info >= (3, 15) and TOML_11.search(b) is not None
+    """Whether std/toml.vow, which reads TOML 1.1, may be right to read a text that Python refuses. Python reads 1.1 from 3.15 on."""
+    return sys.version_info < (3, 15) and TOML_11.search(b) is not None
 
 
 def words(s, *more):
@@ -282,8 +283,8 @@ def run(rnd, same, program, schemas, zones_fault):
         def right(got, want=read(b)):
             got = bytes.fromhex(got)
             if got.startswith(b"error: "):
-                return want is None or newer(b)
-            return want is not None and read(got) == want
+                return want is None
+            return newer(b) if want is None else read(got) == want
         return right
 
     def ends(got):

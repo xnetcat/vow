@@ -583,7 +583,7 @@ proc main() {
 
 `examples/links.vow` finds the links in a text and writes others.
 
-`\d`, `\w`, `\s`, `\b` and `(?i)` are for ASCII. After `(?u)` the first three and `(?i)` are for all languages:
+`\d`, `\w`, `\s`, `\b` and `(?i)` are for ASCII. After `(?u)` they are for all languages:
 
 ```vow
 import "std/regex.vow";
@@ -603,7 +603,33 @@ proc main() {
 // prints: <ÉLAN VITAL>, <Élan été>
 ```
 
-There is no `\b` for the words of all languages: under `(?u)` it is an error, and `(?-u:\b)` is that of ASCII.
+Under `(?u)`, `\b`, `\B`, `\b{start}`, `\b{end}`, `\b{start-half}` and `\b{end-half}` go by the letters that `\w` has there, and
+`(?-u:\b)` stays that of ASCII. None of them holds between the bytes of one character. `\B` does not hold next to a byte that is not
+UTF-8, nor does `\b{start-half}` right behind one or `\b{end-half}` right in front of one. They do what Rust's crate `regex` 1.13 does,
+but for two things: the crate looks back over up to three bytes that continue no character, so that in `é\x80x` it finds no `\b` in
+front of the `x`, which is found here; and its Unicode is 16, here 17.
+
+```vow
+import "std/regex.vow";
+
+proc main() {
+  match regex.compile("(?u)\\bмир\\b") {
+    ok(r) => {
+      print_line(regex.replace(r, "мир, мирный и Мир: мир!", "<$0>"));
+      regex.free(r)
+    },
+    bad(at, why) => {
+      print_line(why);
+      Str.drop(why)
+    },
+  };
+}
+// prints: <мир>, мирный и Мир: <мир>!
+```
+
+For an expression with one of these no table is made in advance: its states are made as a text needs them, for each search. A word or
+a place that every match has, or a beginning with few different bytes, is looked for with vectors as before. On 10 MB of Russian, French
+and English words (one machine, x86-64) `(?u)\b\w+\b` took 2.1 thousand million instructions and `(?u)\w+` 0.7.
 
 A program has at most 20,000 instructions, and `{n}` writes what it repeats `n` times; `compile` says `bad` for more. `\w` of all languages takes
 more than 2,200 of them: `(?u)\w{8}` fits and `(?u)\w{9}` does not. For `(?u)\d` the most is 113, for `(?u)\s` 1249, for `\w` of ASCII 9998.
@@ -718,7 +744,8 @@ proc main() {
 
 ### `std/toml.vow`
 
-TOML 1.0 to a tree and back. Looking into the tree goes as with `std/json.vow`.
+TOML 1.1 to a tree and back; each file of TOML 1.0 is one of 1.1 and means the same. Looking into the tree goes as with
+`std/json.vow`. What is written is what a reader of 1.0 can read, too.
 
 | Function | What it does |
 |---|---|
@@ -2117,8 +2144,8 @@ was in the directory before or that another process puts there in the meantime (
 | Function | What it does |
 |---|---|
 | `archive.name(s)` | `some(name)` with the path in its shortest form, or `none` if it leads out, is absolute or empty, or has a byte 0, a `\` or a disk such as `C:` in front (`path.is_local`). |
-| `archive.create(root, name, mode)` | Begins a file under `root` and makes the directories above it: `ok(d)`, whose `d.h` is open for writing, or `error(code)`. A link in the place of a directory is an error, and so is the name `.`. |
-| `archive.keep(d)`, `archive.discard(d)` | The file is complete and replaces what has its name, in one step; or it is removed. Until then it is called `.vow-0.part`, and what was there stays. |
+| `archive.create(root, name, mode)` | Begins a file under `root` and makes the directories above it: `ok(d)`, whose `d.h` is open for writing, or `error(code)`. A link in the place of a directory is an error, and so are the name `.` and those of unfinished files, such as `.vow-0.part`. |
+| `archive.keep(d)`, `archive.discard(d)` | The file is complete and replaces what has its name, in one step; or it is removed. It has the permissions of `mode` less the mask of the user, also if the file that it replaces had others. Until then it is called `.vow-N.part` with a random number, and what was there stays. |
 | `archive.draft(path, mode)` | The same for any path. |
 | `archive.make_dir(root, name)` | Makes a directory under `root` and those above it. |
 | `archive.free(e)`, `archive.free_name(n)` | |

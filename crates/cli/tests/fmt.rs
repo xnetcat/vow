@@ -4,6 +4,9 @@
 
 mod common;
 use common::*;
+#[cfg(unix)]
+#[path = "fmt/rights.rs"]
+mod rights;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};

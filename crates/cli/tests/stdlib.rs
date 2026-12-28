@@ -83,6 +83,12 @@ fn a_length_that_cannot_be_had() {
     }
 }
 
+/// What `\b` under `(?u)` finds, beside Rust's `regex` crate. It is a part of `std/regex.vow`.
+#[test]
+fn regex_words() {
+    passes("regex_words");
+}
+
 /// The hashes of `std/crypto`, for every length around the end of a block.
 #[test]
 fn sha() {

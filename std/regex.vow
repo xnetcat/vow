@@ -11,11 +11,12 @@
 //   \b{start}  \b{end}                     where a word begins, where it ends
 //   \b{start-half}  \b{end-half}           where no letter of a word stands before, or behind
 //   (?i)  (?m)  (?s)  (?i:a)  (?-i)         small letters for capitals; `^` and `$` at lines; `.` for line feeds, too
-//   (?u)  (?u:\w)  (?iu)                  the digits, letters and spaces of all languages in `\d`, `\w`, `\s` and with `i`
+//   (?u)  (?u:\w)  (?iu)                  the digits, letters and spaces of all languages in `\d`, `\w`, `\s`, `\b` and with `i`
 //   \n \t \r \f \v \x41 \x{1F600} \u00E9 \.  characters
-// Without `(?u)` digits, letters and spaces are those of ASCII in `\d`, `\w`, `\s`, `\b` and `(?i)`. Under `(?u)` `\b` is an error, which
-// says that `(?-u:\b)` is that of ASCII. `[[:alpha:]]` and the like are always ASCII. Looking ahead or back and referring to a group
-// (`\1`) take more than linear time and are errors.
+// Without `(?u)` digits, letters and spaces are those of ASCII in `\d`, `\w`, `\s`, `\b` and `(?i)`. Under `(?u)` a letter of a word, for `\b`
+// and its relatives, is what `\w` has there; inside a character none of them holds. `\B` does not hold next to a byte that is not UTF-8,
+// nor does `\b{start-half}` right behind one or `\b{end-half}` right in front of one. `(?-u:\b)` is that of ASCII. `[[:alpha:]]` and the
+// like are always ASCII. Looking ahead or back and referring to a group (`\1`) take more than linear time and are errors.
 //
 // The match is the first one, and of those the one that Perl, Python and JavaScript find: the first alternative that
 // leads to a match. They differ among themselves where a round of a repetition can match nothing. Here, as in Rust,
@@ -36,6 +37,8 @@
 //   - up to three places of a match that few bytes fit, looked at together, as `0`, `x` and a digit in `0x[0-9a-f]{8}`
 //   - the bytes that a match can begin with; the beginning of a line, if it has to begin there
 //   - the end of the text, or of a line, if every match ends there, as those of `\s+$`: it is read back from there
+// With `\b` under `(?u)` no table is made in advance, so that only the words are looked for with vectors, and the states are made
+// when the text needs them.
 // The matches of one class, as `\w+` and `[a-z]{3,}`, are found 64 bytes at a time. Where only one way leads through a match, groups are
 // noted while it is read once; else a machine goes over the match alone.
 // An expression becomes 20000 instructions at most; a longer one is an error.
@@ -68,7 +71,8 @@ type regex.Inst {
   // Notes the position in `slot`.
   save(slot: i64, next: i64),
   // Goes on if what `kind` asks for is true at this position: 0 the text begins, 1 it ends, 2 a line begins, 3 it ends,
-  // 4 a word begins or ends, 5 it does not.
+  // 4 a word begins or ends, 5 it does not, 6 no letter of one before, 7 none behind, 8 one begins, 9 one ends; 14 to 19
+  // the same for the letters of all languages.
   look(kind: i64, next: i64),
   // A match.
   done,
@@ -599,7 +603,8 @@ type regex.Regex : Own {
     groups: i64,
     // Whether it can match nothing, and whether it looks at what is around a position.
     empty: Bool,
-    looks: Bool,
+    // 0 if not, 2 if it has `\b` or one of its relatives under `(?u)`, else 1.
+    looks: i64,
     // The instructions that lead to instruction `i` without taking a byte: `sources` from `first[i]` up to `first[i + 1]`.
     first: vec.Vec(i64),
     sources: vec.Vec(i64),
@@ -608,6 +613,8 @@ type regex.Regex : Own {
     ahead: regex.Aheads, back: regex.States,
     // Nothing if there are no such words. (One of them would make every call that gets the expression slow.)
     words: vec.Vec(regex.Words),
+    // With 2 for `looks`, the letters of words beyond ASCII, as ranges in order.
+    letters: vec.Vec(regex.Range),
   ),
 }
 
@@ -1307,14 +1314,9 @@ fn regex.token(ref p: Str, b: regex.Build, i: i64, s: regex.State) -> regex.Step
     match regex.member(p, i) {
       char(c, j) => regex.atom(b, j, s, regex.one(c, s.flags)),
       kind(c, j) => regex.atom(b, j, s, regex.add_kind(vec.new(), c, s.flags)),
-      look(kind, j) => if 4 <= kind && regex.has(s.flags, 16) {
-        regex.Step.bad(
-          b, i,
-          "with (?u) there is no \\b for the words of all languages; write (?-u:\\b) for that of ASCII",
-        )
-      } else {
-        regex.look(b, j, s, kind)
-      },
+      look(kind, j) => regex.look(
+        b, j, s, if 4 <= kind && regex.has(s.flags, 16) { kind + 10 } else { kind }
+      ),
       back => regex.Step.bad(
         b, i, "going back to what a group matched is not supported: it takes more than linear time"
       ),
@@ -1500,20 +1502,20 @@ fn regex.fill(v: vec.Vec(i64), n: i64, x: i64) -> vec.Vec(i64) decreases n {
   if 0 < n { regex.fill(vec.push(v, x), n - 1, x) } else { v }
 }
 
-fn regex.has_looks(ref code: vec.Vec(regex.Inst), i: i64) -> Bool
+fn regex.looks_of(ref code: vec.Vec(regex.Inst), i: i64, most: i64) -> i64
   where 0 <= i decreases vec.len(code) - i {
   if i < vec.len(code) {
     let here = match code[i] {
-      look(_, _) => true,
-      split(_, _) => false,
-      save(_, _) => false,
-      jump(_) => false,
-      set(_, _) => false,
-      done => false,
+      look(kind, _) => if kind < 10 { 1 } else { 2 },
+      split(_, _) => 0,
+      save(_, _) => 0,
+      jump(_) => 0,
+      set(_, _) => 0,
+      done => 0,
     };
-    if here { true } else { regex.has_looks(code, i + 1) }
+    regex.looks_of(code, i + 1, if most < here { here } else { most })
   } else {
-    false
+    most
   }
 }
 
@@ -1563,7 +1565,8 @@ fn regex.runs(ref r: vec.Vec(regex.Range), looks: Bool, empty: Bool) -> vec.Vec(
 }
 
 fn regex.free(r: regex.Regex) -> Unit {
-  let regex(code, ranges, names, _, _, _, first, sources, runs, ahead, back, words) = r;
+  let regex(code, ranges, names, _, _, _, first, sources, runs, ahead, back, words, letters) = r;
+  let _ = vec.drop(letters);
   let _ = regex.free_aheads(ahead);
   let _ = regex.free_states(back);
   let _ = vec.free_all(words, regex.free_words);
@@ -1989,11 +1992,13 @@ fn regex.words_of(ref code: vec.Vec(regex.Inst), ref ranges: vec.Vec(regex.Range
 // when a match can start after that byte; 0 while it is not known.
 //
 // There are two such automata. For one of them a match can end everywhere; it is for the whole text. The other one knows where
-// the match ends that it is to find the start of. In that one state 1 has no instructions, and only the states 2 to 5,
-// for the kinds 0 to 3 of the byte behind the match (or 2 alone, if the expression does not look around), have a match
-// that ends right there: 4 is added to their kinds.
+// the match ends that it is to find the start of. In that one state 1 has no instructions, and only the states 2 and up,
+// one for each kind of what is behind the match (or 2 alone, if the expression does not look around), have a match
+// that ends right there: 8 is added to their kinds.
 
-// Kinds of bytes: 0, 1 for letters, digits and `_`, 2 for an end of a line, 3 for the end of the text.
+// Kinds of what is next to a position: 0, 1 for letters, digits and `_` of ASCII, 2 for an end of a line, 3 for the end of
+// the text. With `\b` under `(?u)` also 4 for another letter of a word, 5 for a byte that is not UTF-8, and, when the position
+// is inside a character, 6 if that is a letter of a word and 7 if not.
 fn regex.kind_of(c: i64) -> i64 {
   let small = i64.or(c, 32);
   if c < 0 {
@@ -2007,6 +2012,23 @@ fn regex.kind_of(c: i64) -> i64 {
   }
 }
 
+// `\b` and its relatives, by whether a letter of a word stands before and behind.
+fn regex.at_words(look: i64, before: Bool, after: Bool) -> Bool {
+  if look == 4 {
+    before != after
+  } else if look == 5 {
+    before == after
+  } else if look == 6 {
+    !before
+  } else if look == 7 {
+    !after
+  } else if look == 8 {
+    !before && after
+  } else {
+    before && !after
+  }
+}
+
 // Whether what `look` asks for is true between bytes of these kinds.
 fn regex.holds(look: i64, left: i64, right: i64) -> Bool {
   if look == 0 {
@@ -2014,21 +2036,186 @@ fn regex.holds(look: i64, left: i64, right: i64) -> Bool {
   } else if look == 1 {
     right == 3
   } else if look == 2 {
-    2 <= left
+    left == 2 || left == 3
   } else if look == 3 {
-    2 <= right
-  } else if look == 6 {
-    left != 1
-  } else if look == 7 {
-    right != 1
-  } else if look == 8 {
-    left != 1 && right == 1
-  } else if look == 9 {
-    left == 1 && right != 1
-  } else if (if look == 4 { left != 1 } else { left == 1 }) {
-    right == 1
+    right == 2 || right == 3
+  } else if look < 10 {
+    regex.at_words(look, left == 1, right == 1)
   } else {
-    right != 1
+    let before = left == 1 || left == 4;
+    let after = right == 1 || right == 4;
+    // `\B` and the half ones ask for a character, or an end of the text, where they look: as Rust's crate `regex` does.
+    if look == 15 {
+      left < 5 && right < 5 && before == after
+    } else if look == 16 {
+      left < 5 && !before
+    } else if look == 17 {
+      right < 5 && !after
+    } else {
+      regex.at_words(look - 10, before, after)
+    }
+  }
+}
+
+// ----- Letters of all languages around a position -----
+//
+// For `\b` under `(?u)` a state has to know what kind the characters are that stand next to a position, and a byte beyond ASCII
+// does not say that. So the two automata read a *symbol* for each byte: a byte of ASCII is itself, and for one beyond it the
+// character is looked at, which takes no more than 3 bytes back and 3 ahead. With the kind of the state, the symbol says which
+// byte it is and what stands on both sides of the position, so a table of states and symbols says all, as before.
+
+// Whether `c`, a character beyond ASCII, is one of the ranges from `lo` up to `hi`, which are in order.
+fn regex.is_letter(ref v: vec.Vec(regex.Range), c: i64, lo: i64, hi: i64) -> Bool
+  decreases hi - lo {
+  if 0 <= lo && lo < hi && hi <= vec.len(v) {
+    let mid = lo + i64.div(hi - lo, 2);
+    let x = v[mid];
+    if c < x.lo {
+      regex.is_letter(v, c, lo, mid)
+    } else if x.hi < c {
+      regex.is_letter(v, c, mid + 1, hi)
+    } else {
+      true
+    }
+  } else {
+    false
+  }
+}
+
+// The character that has byte `i`, which is not of ASCII: where it begins and ends. `from` is -1 for a byte that is not UTF-8.
+type regex.Around { around(from: i64, to: i64) }
+
+fn regex.around(ref s: Str, i: i64) -> regex.Around {
+  let j = if !text.is_tail(text.byte_at(s, i)) {
+    i
+  } else if !text.is_tail(text.byte_at(s, i - 1)) {
+    i - 1
+  } else if !text.is_tail(text.byte_at(s, i - 2)) {
+    i - 2
+  } else {
+    i - 3
+  };
+  let n = text.utf8_at(s, j);
+  if 1 < n && i < j + n && j + n <= Str.len(s) {
+    regex.Around.around(j, j + n)
+  } else {
+    regex.Around.around(-1, -1)
+  }
+}
+
+// Whether `\w` has the character of `n` bytes, 2 to 4, that begins at `j`.
+fn regex.letter_at(ref r: regex.Regex, ref s: Str, j: i64, n: i64) -> Bool {
+  let a = text.byte_at(s, j);
+  let b = i64.and(text.byte_at(s, j + 1), 63);
+  let c = if n == 2 {
+    i64.shl(i64.and(a, 31), 6) + b
+  } else if n == 3 {
+    i64.shl(i64.and(a, 15), 12) + i64.shl(b, 6) + i64.and(text.byte_at(s, j + 2), 63)
+  } else {
+    let high = i64.shl(i64.and(a, 7), 18) + i64.shl(b, 12);
+    let low = i64.shl(i64.and(text.byte_at(s, j + 2), 63), 6);
+    high + low + i64.and(text.byte_at(s, j + 3), 63)
+  };
+  regex.is_letter(r.letters, c, 0, vec.len(r.letters))
+}
+
+// The kind of position `p`, seen from byte `i` next to it, which is the one before it or behind it.
+fn regex.kind_beside(ref r: regex.Regex, ref s: Str, p: i64, i: i64) -> i64 {
+  let c = text.byte_at(s, i);
+  if c < 128 || r.looks < 2 {
+    regex.kind_of(c)
+  } else {
+    let around(from, to) = regex.around(s, i);
+    if from < 0 {
+      5
+    } else {
+      let letter = regex.letter_at(r, s, from, to -% from);
+      if from == p || to == p { if letter { 4 } else { 0 } } else if letter { 6 } else { 7 }
+    }
+  }
+}
+
+// What the automaton that reads ahead reads for byte `i`. The first byte of a letter of a word is moved down by 64, so that the
+// state knows what it is in; the last byte of a character is moved up by 64; 192 is a byte that is not UTF-8.
+fn regex.ahead_symbol(ref r: regex.Regex, ref s: Str, i: i64) -> i64 {
+  let c = text.byte_at(s, i);
+  if c < 128 || r.looks < 2 {
+    c
+  } else {
+    let around(from, to) = regex.around(s, i);
+    if from < 0 {
+      192
+    } else if from == i {
+      if regex.letter_at(r, s, from, to -% from) { c - 64 } else { c }
+    } else if to == i + 1 {
+      c + 64
+    } else {
+      c
+    }
+  }
+}
+
+// The same for the one that reads back, to which the last byte of a letter of a word says so, moved up by 64; -2 is a byte
+// that is not UTF-8, which has no place in a table.
+fn regex.back_symbol(ref r: regex.Regex, ref s: Str, i: i64) -> i64 {
+  let c = text.byte_at(s, i);
+  if c < 128 || r.looks < 2 {
+    c
+  } else {
+    let around(from, to) = regex.around(s, i);
+    if from < 0 {
+      -2
+    } else if from != i && to == i + 1 && regex.letter_at(r, s, from, to -% from) {
+      c + 64
+    } else {
+      c
+    }
+  }
+}
+
+// What a symbol says: the byte, the kind on the far side of the position of the state, and the kind of the next state.
+type regex.Sym { sym(byte: i64, other: i64, next: i64) }
+
+// For the automaton that reads ahead, in a state of kind `k`. `y` is -1 at the end of the text.
+fn regex.read_ahead(looks: i64, k: i64, y: i64) -> regex.Sym {
+  if looks == 0 {
+    regex.Sym.sym(y, 0, 0)
+  } else if y < 128 || looks < 2 {
+    let a = regex.kind_of(y);
+    regex.Sym.sym(y, a, a)
+  } else if 6 <= k {
+    // Inside a character: its last byte ends it, others do not.
+    if 192 <= y {
+      regex.Sym.sym(y - 64, k, if k == 6 { 4 } else { 0 })
+    } else {
+      regex.Sym.sym(y, k, k)
+    }
+  } else if y == 192 {
+    // No expression takes it, and a match can begin here: it is no byte in the middle of a character.
+    regex.Sym.sym(255, 5, 5)
+  } else if y < 192 {
+    regex.Sym.sym(y + 64, 4, 6)
+  } else {
+    regex.Sym.sym(y, 0, 7)
+  }
+}
+
+// For the one that reads back. `y` is -1 where the text begins.
+fn regex.read_back(looks: i64, k: i64, y: i64) -> regex.Sym {
+  if looks == 0 {
+    regex.Sym.sym(y, 0, 0)
+  } else if y == -2 {
+    regex.Sym.sym(255, 5, 5)
+  } else if y < 128 || looks < 2 {
+    let a = regex.kind_of(y);
+    regex.Sym.sym(y, a, a)
+  } else if 6 <= k {
+    // Inside a character: its first byte begins it, others do not.
+    if 192 <= y { regex.Sym.sym(y, k, if k == 6 { 4 } else { 0 }) } else { regex.Sym.sym(y, k, k) }
+  } else if 192 <= y {
+    regex.Sym.sym(y - 64, 4, 6)
+  } else {
+    regex.Sym.sym(y, 0, 7)
   }
 }
 
@@ -2333,15 +2520,15 @@ fn regex.intern(ghost m: i64, x: regex.Machine(m), kind: i64) -> regex.State1(m)
   }
 }
 
-// Puts `x` into the row at `row`, for all bytes from `b` on whose run starts at `start`.
+// Puts `x` into the row at `row`, for all bytes from `b` up to `end` whose run starts at `start`.
 fn regex.put_run(
-  n: i64, table: I16s(n), row: i64, b: i64, ref runs: vec.Vec(i64), start: i64, x: i64
+  n: i64, table: I16s(n), row: i64, b: i64, end: i64, ref runs: vec.Vec(i64), start: i64, x: i64
 ) -> I16s(n) decreases 256 - b {
-  if 0 <= b && b < 256 && regex.number_at(runs, b, -1) == start {
+  if 0 <= b && b < 256 && b < end && regex.number_at(runs, b, -1) == start {
     let i = row + b;
     regex.put_run(
       if 0 <= i && i < n && -32768 <= x && x < 32768 { I16s.set(table, i, x) } else { table }, row,
-      b + 1, runs, start, x
+      b + 1, end, runs, start, x
     )
   } else {
     table
@@ -2366,8 +2553,8 @@ fn regex.reached(
   let machine(words, sets, kinds, hashes, slots, n, table, marks, stamp, depth, stack) = x;
   let stamp = stamp + 1;
   let after = regex.number_at(kinds, id, 0);
-  let last = all || 4 <= after;
-  let after = i64.and(after, 3);
+  let last = all || 8 <= after;
+  let after = i64.and(after, 7);
   let spread(marks, stack, left, top) = regex.seeds(
     2 * m, m, depth, sets, id * words, 0, last, marks, stamp, stack, m, 0
   );
@@ -2377,16 +2564,18 @@ fn regex.reached(
   regex.Machine.machine(words, sets, kinds, hashes, slots, n, table, marks, stamp, depth, stack)
 }
 
-// What the byte `c` before a position in state `id` leads to, as it stands in the table, where it is noted. With -1 for
-// `c`, the text begins there: then only whether a match can start is asked. `all`: whether a match can end everywhere.
+// What the symbol `c` of the byte before a position in state `id` leads to, as it stands in the table, where it is noted. With
+// -1 for `c`, the text begins there: then only whether a match can start is asked. `all`: whether a match can end everywhere.
 fn regex.go(
   m: i64, ref r: regex.Regex, x: regex.Machine(m), id: i64, c: i64, all: Bool
 ) -> regex.Went(m) {
-  let before = if r.looks { regex.kind_of(c) } else { 0 };
+  let sym(byte, before, kind) = regex.read_back(
+    r.looks, i64.and(regex.number_at(x.kinds, id, 0), 7), c
+  );
   let x = regex.reached(r, x, id, before, all);
   let machine(words, sets, kinds, hashes, slots, n, table, marks, stamp, depth, stack) = x;
   let start = if regex.marked(m, marks, stamp, 0) { 1 } else { 0 };
-  if c < 0 {
+  if c == -1 {
     regex.Went.went(
       regex.Machine.machine(
         words, sets, kinds, hashes, slots, n, table, marks, stamp, depth, stack
@@ -2395,8 +2584,8 @@ fn regex.go(
     )
   } else {
     let at = vec.len(sets);
-    let sets = regex.takers(r, 0, c, marks, stamp, 0, sets);
-    let kind = if all || regex.some_bit(sets, at) { before } else { 0 };
+    let sets = regex.takers(r, 0, byte, marks, stamp, 0, sets);
+    let kind = if all || regex.some_bit(sets, at) { kind } else { 0 };
     let state(x, next) = regex.intern(
       regex.Machine.machine(
         words, sets, kinds, hashes, slots, n, table, marks, stamp, depth, stack
@@ -2405,8 +2594,15 @@ fn regex.go(
     );
     let machine(words, sets, kinds, hashes, slots, n, table, marks, stamp, depth, stack) = x;
     let to = 2 * next + start;
-    let run = regex.number_at(r.runs, c, 0);
-    let table = regex.put_run(table, id * 256, run, r.runs, run, to);
+    // A symbol beyond ASCII has its place alone; ASCII bytes of one run share theirs.
+    let wide = r.looks == 2;
+    let run = if wide && 128 <= c { c } else { regex.number_at(r.runs, c, 0) };
+    let table = if wide && 128 <= c {
+      let i = id * 256 + c;
+      if 0 <= i && i < n && -32768 <= to && to < 32768 { I16s.set(table, i, to) } else { table }
+    } else {
+      regex.put_run(table, id * 256, run, if wide { 128 } else { 256 }, r.runs, run, to)
+    };
     regex.Went.went(
       regex.Machine.machine(
         words, sets, kinds, hashes, slots, n, table, marks, stamp, depth, stack
@@ -2436,7 +2632,7 @@ fn regex.emptied(m: i64, x: regex.Machine(m), kind: i64) -> regex.State1(m) {
 
 // The state at the end of a text, for the automaton in which a match can end everywhere.
 fn regex.fresh(m: i64, ref r: regex.Regex, x: regex.Machine(m)) -> regex.State1(m) {
-  regex.emptied(x, if r.looks { 3 } else { 0 })
+  regex.emptied(x, if 0 < r.looks { 3 } else { 0 })
 }
 
 // The state without instructions of the given kind.
@@ -2451,11 +2647,21 @@ fn regex.with_kind(m: i64, x: regex.Machine(m), kind: i64) -> regex.Machine(m) {
   x
 }
 
-// The states 1 to 5, or 1 and 2, of the automaton that knows where the match ends.
+// The first states of the automaton that knows where the match ends: 1, and one from 2 on for each kind.
 fn regex.fresh_back(m: i64, ref r: regex.Regex, x: regex.Machine(m)) -> regex.Machine(m) {
   let state(x, _) = regex.emptied(x, 0);
-  let x = regex.with_kind(x, 4);
-  if r.looks { regex.with_kind(regex.with_kind(regex.with_kind(x, 5), 6), 7) } else { x }
+  let x = regex.with_kind(x, 8);
+  let x = if 0 < r.looks {
+    regex.with_kind(regex.with_kind(regex.with_kind(x, 9), 10), 11)
+  } else {
+    x
+  };
+  if r.looks == 2 {
+    let x = regex.with_kind(regex.with_kind(x, 12), 13);
+    regex.with_kind(regex.with_kind(x, 14), 15)
+  } else {
+    x
+  }
 }
 
 // ----- All states at once -----
@@ -2488,7 +2694,7 @@ fn regex.free_classes(c: regex.Classes) -> Unit {
 }
 
 fn regex.key_of(ref r: regex.Regex, c: i64) -> i64 {
-  (if r.looks { 2 * regex.kind_of(c) } else { 0 })
+  (if 0 < r.looks { 2 * regex.kind_of(c) } else { 0 })
     + (if r.empty && text.is_tail(c) { 1 } else { 0 })
 }
 
@@ -2572,7 +2778,7 @@ fn regex.classed(ref r: regex.Regex, key: i64, j: i64, c: regex.Classes) -> rege
 
 fn regex.all_classed(ref r: regex.Regex, key: i64, c: regex.Classes) -> regex.Classes
   where 0 <= key decreases 6 - key {
-  if key < 6 && (key == 0 || (if 2 <= key { r.looks } else { r.empty })) {
+  if key < 6 && (key == 0 || (if 2 <= key { 0 < r.looks } else { r.empty })) {
     regex.all_classed(r, key + 1, regex.classed(r, key, 0, c))
   } else if key < 6 {
     regex.all_classed(r, key + 1, c)
@@ -2699,7 +2905,7 @@ fn regex.back_row(
 
 // How much of `left` one state costs.
 fn regex.effort(ref r: regex.Regex, ref c: regex.Classes) -> i64 {
-  let spreads = if r.looks { 4 } else { 1 };
+  let spreads = if 0 < r.looks { 4 } else { 1 };
   spreads * (vec.len(r.code) + vec.len(r.ranges)) + vec.len(c.pairs) + 256
 }
 
@@ -2723,7 +2929,7 @@ fn regex.explore(
       words, sets, kinds, hashes, slots, n, table, marks, stamp, depth, stack
     );
     let tos = vec.truncate(tos, 0, fn(x) => Unit.unit);
-    if r.looks {
+    if 0 < r.looks {
       let went(x, start) = regex.go(r, x, id, -1, false);
       regex.explore(r, c, x, id + 1, vec.push(starts, start), tos, left - cost)
     } else {
@@ -2746,12 +2952,12 @@ fn regex.with_back(m: i64, r: regex.Regex, ref c: regex.Classes) -> regex.Regex
     let _ = Array.drop(marks);
     let _ = Array.drop(stack);
     let regex(
-      code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words
+      code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words, letters
     ) = r;
     let _ = regex.free_states(back);
     regex.Regex.regex(
       code, ranges, names, groups, empty, looks, first, sources, runs, ahead,
-      regex.States.states(size, sets, starts, n, table, true), words
+      regex.States.states(size, sets, starts, n, table, true), words, letters
     )
   } else {
     let _ = vec.drop(starts);
@@ -2767,8 +2973,8 @@ fn regex.with_back(m: i64, r: regex.Regex, ref c: regex.Classes) -> regex.Regex
 // of the list stands -1 as long as no match was found: one may begin here. A byte takes each instruction to the next one; what comes
 // after an instruction that gets to `done` without a byte is dropped, since the match that ends there is preferred. So
 // `table[256 * state + byte]` is 256 times the next state, plus what else the byte means; 32 while it is not known.
-// State 1 has an empty list: no longer match is possible. The states 2 to 5, for the kinds 0 to 3 (or 2 alone), have nothing but
-// the -1: all that was read until then is in no match.
+// State 1 has an empty list: no longer match is possible. The states from 2 on, one for each kind of what is before (or 2
+// alone), have nothing but the -1: all that was read until then is in no match.
 //
 // The reader also notes where the match begins, so that mostly nothing is read twice. In a list the ways of the *first* start
 // come before all others, and -3 stands behind them if there are others. What the lowest bits of an entry say:
@@ -2921,11 +3127,23 @@ fn regex.new_ahead(m: i64, ref r: regex.Regex) -> regex.Ahead(m) where 0 <= m &&
     0
   );
   let x = regex.with_start(x, 0);
-  if r.looks { regex.with_start(regex.with_start(regex.with_start(x, 1), 2), 3) } else { x }
+  let x = if 0 < r.looks {
+    regex.with_start(regex.with_start(regex.with_start(x, 1), 2), 3)
+  } else {
+    x
+  };
+  if r.looks == 2 {
+    let x = regex.with_start(regex.with_start(x, 4), 5);
+    regex.with_start(regex.with_start(x, 6), 7)
+  } else {
+    x
+  }
 }
 
 // The number of states in which only a new match can begin.
-fn regex.waiting(ref r: regex.Regex) -> i64 { if r.looks { 4 } else { 1 } }
+fn regex.waiting(ref r: regex.Regex) -> i64 {
+  if r.looks == 0 { 1 } else if r.looks == 1 { 4 } else { 8 }
+}
 
 type regex.Listed(m: i64) : Own { listed(lists: vec.Vec(i64), seen: Array(i64, m)) }
 
@@ -3086,15 +3304,15 @@ fn regex.entry(ref r: regex.Regex, id: i64, next: i64, flag: i64) -> i64 {
   256 * next + flag + (if next <= last && (id < 2 || last < id) { 16 } else { 0 })
 }
 
-// Puts `x` into the row at `row`, for all bytes from `b` on whose run starts at `start`.
+// Puts `x` into the row at `row`, for all bytes from `b` up to `end` whose run starts at `start`.
 fn regex.put_ahead(
-  n: i64, table: I32s(n), row: i64, b: i64, ref runs: vec.Vec(i64), start: i64, x: i64
+  n: i64, table: I32s(n), row: i64, b: i64, end: i64, ref runs: vec.Vec(i64), start: i64, x: i64
 ) -> I32s(n) decreases 256 - b {
-  if 0 <= b && b < 256 && regex.number_at(runs, b, -1) == start {
+  if 0 <= b && b < 256 && b < end && regex.number_at(runs, b, -1) == start {
     let i = row + b;
     regex.put_ahead(
       if 0 <= i && i < n && 0 <= x && x < 2147483648 { I32s.set(table, i, x) } else { table }, row,
-      b + 1, runs, start, x
+      b + 1, end, runs, start, x
     )
   } else {
     table
@@ -3103,19 +3321,20 @@ fn regex.put_ahead(
 
 type regex.Gone(m: i64) : Own { gone(x: regex.Ahead(m), to: i64) }
 
-// What the byte `c` leads to from state `id`, as it stands in the table, where it is noted. With -1 for `c`, the text ends
-// there: then only whether a match ends is asked, and the answer is one of 0 to 3.
+// What the symbol `c` of a byte leads to from state `id`, as it stands in the table, where it is noted. With -1 for `c`, the
+// text ends there: then only whether a match ends is asked, and the answer is one of 0 to 3.
 fn regex.go_ahead(m: i64, ref r: regex.Regex, x: regex.Ahead(m), id: i64, c: i64) -> regex.Gone(m) {
   let ahead(
     lists, firsts, kinds, hashes, slots, n, table, marks, seen, stamp, depth, stack, noted
   ) = x;
   let stamp = stamp + 1;
-  let after = if r.looks { regex.kind_of(c) } else { 0 };
+  let kind = regex.number_at(kinds, id, 0);
+  let sym(byte, after, next_kind) = regex.read_ahead(r.looks, kind, c);
   let from = regex.number_at(firsts, id, 0);
   let end = regex.number_at(firsts, id + 1, 0);
   let at = vec.len(lists);
   let led(lists, marks, seen, stack, done) = regex.lead_all(
-    r, from, end, c, regex.number_at(kinds, id, 0), after, -1, 0, if noted { 0 } else { 1 },
+    r, from, end, byte, kind, after, -1, 0, if noted { 0 } else { 1 },
     if noted { lists } else { vec.push(lists, -3) }, marks, seen, stamp, stack, 8 * m + 16
   );
   if c < 0 {
@@ -3132,14 +3351,20 @@ fn regex.go_ahead(m: i64, ref r: regex.Regex, x: regex.Ahead(m), id: i64, c: i64
       regex.Ahead.ahead(
         lists, firsts, kinds, hashes, slots, n, table, marks, seen, stamp, depth, stack, noted
       ),
-      after
+      next_kind
     );
     let ahead(
       lists, firsts, kinds, hashes, slots, n, table, marks, seen, stamp, depth, stack, noted
     ) = x;
     let to = regex.entry(r, id, next, done + flag);
-    let run = regex.number_at(r.runs, c, 0);
-    let table = regex.put_ahead(table, id * 256, run, r.runs, run, to);
+    let wide = r.looks == 2;
+    let run = if wide && 128 <= c { c } else { regex.number_at(r.runs, c, 0) };
+    let table = if wide && 128 <= c {
+      let i = id * 256 + c;
+      if 0 <= i && i < n && 0 <= to && to < 2147483648 { I32s.set(table, i, to) } else { table }
+    } else {
+      regex.put_ahead(table, id * 256, run, if wide { 128 } else { 256 }, r.runs, run, to)
+    };
     regex.Gone.gone(
       regex.Ahead.ahead(
         lists, firsts, kinds, hashes, slots, n, table, marks, seen, stamp, depth, stack, noted
@@ -3299,7 +3524,7 @@ fn regex.explore_ahead(
     );
     let tos = vec.truncate(tos, 0, fn(x) => Unit.unit);
     // Behind the last byte the text ends, which is no byte in the middle of a character.
-    if r.looks || r.empty {
+    if 0 < r.looks || r.empty {
       let gone(x, end) = regex.go_ahead(r, x, id, -1);
       regex.explore_ahead(r, c, x, id + 1, vec.push(ends, end), got, tos, left - cost)
     } else {
@@ -3991,21 +4216,21 @@ fn regex.with_ahead(m: i64, r: regex.Regex, ref c: regex.Classes) -> regex.Regex
     let heads = regex.heads_from(table, regex.waiting(r), c.cuts, 0, -1, vec.new());
     let heads = if 6 < vec.len(heads) { vec.truncate(heads, 0, fn(x) => Unit.unit) } else { heads };
     let regex(
-      code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words
+      code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words, letters
     ) = r;
     let _ = regex.free_aheads(ahead);
-    let run = regex.run_of(n, table, ends, looks || empty);
+    let run = regex.run_of(n, table, ends, 0 < looks || empty);
     let pins = regex.pins_of(code, ranges);
     let last = if !regex.has_one(ends, 0) {
       0
     } else if regex.none_before(n, table, 512) {
       1
-    } else if looks && vec.len(pins) == 0 && vec.len(words) == 0 {
+    } else if 0 < looks && vec.len(pins) == 0 && vec.len(words) == 0 {
       regex.ends_lines(n, table, 512, 2)
     } else {
       0
     };
-    let heads = if looks && vec.len(pins) == 0 {
+    let heads = if 0 < looks && vec.len(pins) == 0 {
       regex.heads_of(n, table, heads, last)
     } else {
       heads
@@ -4013,11 +4238,11 @@ fn regex.with_ahead(m: i64, r: regex.Regex, ref c: regex.Classes) -> regex.Regex
     regex.Regex.regex(
       code, ranges, names, groups, empty, looks, first, sources, runs,
       regex.Aheads.aheads(
-        ends, n, if looks { regex.stops(n, table, heads, last) } else { table }, heads, pins, run,
-        if 1 < groups { regex.one_of(code, ranges, looks) } else { regex.no_one() },
+        ends, n, if 0 < looks { regex.stops(n, table, heads, last) } else { table }, heads, pins,
+        run, if 1 < groups { regex.one_of(code, ranges, 0 < looks) } else { regex.no_one() },
         if last == 3 { 0 } else { last }, true
       ),
-      back, words
+      back, words, letters
     )
   } else {
     let _ = vec.drop(ends);
@@ -4044,7 +4269,8 @@ fn regex.accepts(
 fn regex.is_plain(ref r: regex.Regex, ref x: search.Search) -> Bool {
   match x {
     one(w, _, _) => {
-      !r.looks && r.ahead.full && regex.accepts(r.ahead.n, r.ahead.table, r.ahead.ends, w, 0, 512)
+      r.looks == 0 && r.ahead.full
+        && regex.accepts(r.ahead.n, r.ahead.table, r.ahead.ends, w, 0, 512)
     },
     never => false,
     always => false,
@@ -4066,7 +4292,7 @@ fn regex.with_plain(r: regex.Regex, only: i64) -> regex.Regex {
     0
   };
   let regex(
-    code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words
+    code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words, letters
   ) = r;
   let ahead = if 0 < plain { regex.only_word(ahead, plain) } else { ahead };
   let words = if 0 < vec.len(words) {
@@ -4084,7 +4310,120 @@ fn regex.with_plain(r: regex.Regex, only: i64) -> regex.Regex {
     words
   };
   regex.Regex.regex(
-    code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words
+    code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words, letters
+  )
+}
+
+// The instruction `i`, to be visited, if it was not.
+type regex.Todo : Own { todo(v: vec.Vec(i64), seen: vec.Vec(i64)) }
+
+fn regex.to_visit(t: regex.Todo, i: i64) -> regex.Todo {
+  let todo(v, seen) = t;
+  if regex.number_at(seen, i, 1) == 0 {
+    regex.Todo.todo(vec.push(v, i), regex.set_number(seen, i, 1))
+  } else {
+    regex.Todo.todo(v, seen)
+  }
+}
+
+// Marks the bytes of the ranges from `e` up to `end`.
+fn regex.mark_set(ref ranges: vec.Vec(regex.Range), e: i64, end: i64, v: vec.Vec(i64)) -> vec.Vec(
+  i64
+) decreases end - e {
+  if 0 <= e && e < end && e < vec.len(ranges) {
+    regex.mark_set(ranges, e + 1, end, regex.mark_bytes(ranges[e].lo, ranges[e].hi, v))
+  } else {
+    v
+  }
+}
+
+fn regex.free_todo(t: regex.Todo) -> Unit {
+  let todo(v, seen) = t;
+  let _ = vec.drop(v);
+  vec.drop(seen)
+}
+
+// Marks in `bytes` those that an instruction takes which is reached from one of `t` without a byte, whatever is looked for on the
+// way. A match of nothing marks them all.
+fn regex.first_bytes(
+  ref code: vec.Vec(regex.Inst), ref ranges: vec.Vec(regex.Range), t: regex.Todo,
+  bytes: vec.Vec(i64), left: i64
+) -> vec.Vec(i64) decreases left {
+  let todo(v, seen) = t;
+  if 0 < vec.len(v) && 0 < left {
+    let taken(v, i) = vec.pop(v);
+    let t = regex.Todo.todo(v, seen);
+    if 0 <= i && i < vec.len(code) {
+      match code[i] {
+        set(e, end) => regex.first_bytes(
+          code, ranges, t, regex.mark_set(ranges, e, end, bytes), left - 1
+        ),
+        jump(to) => regex.first_bytes(code, ranges, regex.to_visit(t, to), bytes, left - 1),
+        split(a, b) => regex.first_bytes(
+          code, ranges, regex.to_visit(regex.to_visit(t, a), b), bytes, left - 1
+        ),
+        save(_, next) => regex.first_bytes(code, ranges, regex.to_visit(t, next), bytes, left - 1),
+        look(_, next) => regex.first_bytes(code, ranges, regex.to_visit(t, next), bytes, left - 1),
+        done => {
+          let _ = regex.free_todo(t);
+          regex.mark_bytes(0, 255, bytes)
+        },
+      }
+    } else {
+      regex.first_bytes(code, ranges, t, bytes, left - 1)
+    }
+  } else {
+    let _ = vec.drop(v);
+    let _ = vec.drop(seen);
+    bytes
+  }
+}
+
+// The ranges of the marked bytes, from `b` on: the lowest and the highest of each.
+fn regex.marked_ranges(ref bytes: vec.Vec(i64), b: i64, lo: i64, v: vec.Vec(i64)) -> vec.Vec(i64)
+  decreases 257 - b {
+  if 0 <= b && b <= 256 {
+    let here = b < 256 && regex.number_at(bytes, b, 0) == 1;
+    let v = if !here && 0 <= lo { vec.push(vec.push(v, lo), b -% 1) } else { v };
+    let lo = if !here { -1 } else if 0 <= lo { lo } else { b };
+    regex.marked_ranges(bytes, b + 1, lo, v)
+  } else {
+    v
+  }
+}
+
+// The bytes with which a match can begin, as in `regex.Aheads`, if they are in three ranges or fewer; else nothing.
+fn regex.heads_by_program(
+  ref code: vec.Vec(regex.Inst), ref ranges: vec.Vec(regex.Range)
+) -> vec.Vec(i64) {
+  let start = regex.Todo.todo(vec.push(i64, vec.new(), 0), regex.fill(vec.new(), vec.len(code), 0));
+  let bytes = regex.first_bytes(
+    code, ranges, regex.to_visit(start, 0), regex.fill(vec.new(), 256, 0), vec.len(code) + 1
+  );
+  let heads = regex.marked_ranges(bytes, 0, -1, vec.new());
+  let _ = vec.drop(bytes);
+  if 6 < vec.len(heads) { vec.truncate(heads, 0, fn(x) => Unit.unit) } else { heads }
+}
+
+// With `looks` 2 no table is made in advance. The places that every match has, and the bytes with which one can begin, are read
+// from the program, and say where to begin to read all the same.
+fn regex.with_looks_of_all(r: regex.Regex) -> regex.Regex {
+  let regex(
+    code, ranges, names, groups, empty, looks, first, sources, runs, ahead, back, words, letters
+  ) = r;
+  let pins = regex.pins_of(code, ranges);
+  let heads = if vec.len(pins) == 0 && !empty {
+    regex.heads_by_program(code, ranges)
+  } else {
+    vec.new()
+  };
+  let _ = regex.free_aheads(ahead);
+  regex.Regex.regex(
+    code, ranges, names, groups, empty, looks, first, sources, runs,
+    regex.Aheads.aheads(
+      vec.new(), 0, I32s.new(0, 0), heads, pins, vec.new(), regex.no_one(), 0, false
+    ),
+    back, words, letters
   )
 }
 
@@ -4103,15 +4442,23 @@ fn regex.completed(
     regex.Steps.steps(regex.copy_numbers(first, 0, vec.new()), regex.fill(sources, 2 * n, 0)), false
   );
   let _ = vec.drop(used);
-  let looks = regex.has_looks(code, 0);
-  let runs = regex.runs(ranges, looks, empty);
+  let looks = regex.looks_of(code, 0, 0);
+  let runs = regex.runs(ranges, 0 < looks, empty);
+  let letters = if looks == 2 {
+    regex.add_all(vec.new(regex.Range), regextab.word())
+  } else {
+    vec.new(regex.Range)
+  };
   let looked(words, only) = regex.words_of(code, ranges);
   let r = regex.Regex.regex(
     code, ranges, names, groups, empty, looks, first, sources, runs, regex.no_aheads(),
-    regex.nothing(), words
+    regex.nothing(), words, letters
   );
   let c = regex.classes_of(r);
-  let r = if n <= 100000 && 0 < vec.len(c.of) {
+  // With `looks` 2 the tables are of symbols, which only the states that a text needs are made for.
+  let r = if looks == 2 {
+    regex.with_looks_of_all(r)
+  } else if n <= 100000 && 0 < vec.len(c.of) {
     regex.with_plain(regex.with_ahead(n, regex.with_back(n, r, c), c), only)
   } else {
     r
@@ -4279,6 +4626,32 @@ fn regex.scan(
   }
 }
 
+// `regex.scan` when the table is of symbols.
+fn regex.scan_wide(
+  ghost n: i64, ref t: I16s(n), size: i64, ref r: regex.Regex, ref s: Str, i: i64, lo: i64,
+  row: i64, start: i64
+) -> regex.Stop
+  where size <= n, 0 <= lo, i <= Str.len(s) decreases i - lo {
+  if lo < i {
+    let at = row + regex.back_symbol(r, s, i - 1);
+    // A byte that is not UTF-8 has no place: `row` is a multiple of 256, and it would be in the row before.
+    if row <= at && 0 <= at && at < size {
+      let x = t[at];
+      if x == 0 {
+        regex.Stop.stop(i, row, start)
+      } else {
+        regex.scan_wide(
+          t, size, r, s, i - 1, lo, i64.and(x, -2) * 128, if i64.and(x, 1) == 1 { i } else { start }
+        )
+      }
+    } else {
+      regex.Stop.stop(i, row, start)
+    }
+  } else {
+    regex.Stop.stop(i, row, start)
+  }
+}
+
 type regex.Noted(size: i64) : Own { noted(b: I16s(size), i: i64, row: i64) }
 
 // The same for the block that starts at `lo`; notes what the table says for each byte in `b`.
@@ -4304,6 +4677,31 @@ fn regex.note(
   }
 }
 
+// `regex.note` when the table is of symbols.
+fn regex.note_wide(
+  ghost n: i64, ref t: I16s(n), size: i64, ref r: regex.Regex, ref s: Str, i: i64, lo: i64,
+  row: i64, ghost k: i64, b: I16s(k)
+) -> regex.Noted(k)
+  where size <= n, 0 <= lo, i <= Str.len(s), i - lo <= k decreases i - lo {
+  if lo < i {
+    let at = row + regex.back_symbol(r, s, i - 1);
+    if row <= at && 0 <= at && at < size {
+      let x = t[at];
+      if x == 0 {
+        regex.Noted.noted(b, i, row)
+      } else {
+        regex.note_wide(
+          t, size, r, s, i - 1, lo, i64.and(x, -2) * 128, k, I16s.set(b, i - 1 - lo, x)
+        )
+      }
+    } else {
+      regex.Noted.noted(b, i, row)
+    }
+  } else {
+    regex.Noted.noted(b, i, row)
+  }
+}
+
 type regex.Block(m: i64) : Own { block(x: regex.Machine(m), row: i64, start: i64) }
 
 // Reads `s` from byte `i` back to `lo`.
@@ -4311,9 +4709,13 @@ fn regex.scan_all(
   m: i64, ref r: regex.Regex, ref s: Str, x: regex.Machine(m), i: i64, lo: i64, row: i64, start: i64
 ) -> regex.Block(m)
   where 0 <= lo, i <= Str.len(s) decreases i - lo {
-  let stop(j, row, start) = regex.scan(x.n, x.table, x.n, s, i, lo, row, start);
+  let stop(j, row, start) = if r.looks == 2 {
+    regex.scan_wide(x.n, x.table, x.n, r, s, i, lo, row, start)
+  } else {
+    regex.scan(x.n, x.table, x.n, s, i, lo, row, start)
+  };
   if lo < j && j <= i {
-    let went(x, to) = regex.go(r, x, i64.shr_u(row, 8), s[j - 1], true);
+    let went(x, to) = regex.go(r, x, i64.shr_u(row, 8), regex.back_symbol(r, s, j - 1), true);
     regex.scan_all(
       r, s, x, j - 1, lo, i64.and(to, -2) * 128, if i64.and(to, 1) == 1 { j } else { start }
     )
@@ -4332,9 +4734,13 @@ fn regex.note_all(
   b: I16s(k), most: i64
 ) -> regex.Notes(m, k)
   where 0 <= lo, i <= Str.len(s), i - lo <= k decreases i - lo {
-  let noted(b, j, row) = regex.note(x.n, x.table, x.n, s, i, lo, row, k, b);
+  let noted(b, j, row) = if r.looks == 2 {
+    regex.note_wide(x.n, x.table, x.n, r, s, i, lo, row, k, b)
+  } else {
+    regex.note(x.n, x.table, x.n, s, i, lo, row, k, b)
+  };
   if lo < j && j <= i && vec.len(x.kinds) <= most {
-    let went(x, to) = regex.go(r, x, i64.shr_u(row, 8), s[j - 1], true);
+    let went(x, to) = regex.go(r, x, i64.shr_u(row, 8), regex.back_symbol(r, s, j - 1), true);
     let b = if -32768 <= to && to < 32768 { I16s.set(b, j - 1 - lo, to) } else { b };
     regex.note_all(r, s, x, j - 1, lo, i64.and(to, -2) * 128, k, b, most)
   } else {
@@ -4459,9 +4865,10 @@ fn regex.odd(size: i64, ref b: I16s(size), i: i64, end: i64) -> i64 decreases en
 
 type regex.Begun(m: i64) : Own { begun(q: regex.Search(m), at: i64) }
 
-// Not between the bytes of a character: only what matches nothing could start there.
+// Not between the bytes of a character: only what matches nothing could start there. With `\b` under `(?u)` a byte that could
+// continue a character, and continues none, is no such place.
 fn regex.is_place(ref r: regex.Regex, ref s: Str, i: i64) -> Bool {
-  !r.empty || !text.is_tail(text.byte_at(s, i))
+  !r.empty || !text.is_tail(text.byte_at(s, i)) || (r.looks == 2 && regex.around(s, i).from < 0)
 }
 
 // The first position from `i` on where a match can start, or -1.
@@ -4560,7 +4967,7 @@ fn regex.leaf(
         },
         look(kind, next) => {
           let next = if regex.holds(
-            kind, regex.kind_of(text.byte_at(s, p - 1)), regex.kind_of(text.byte_at(s, p))
+            kind, regex.kind_beside(r, s, p, p - 1), regex.kind_beside(r, s, p, p)
           ) {
             next
           } else {
@@ -4950,6 +5357,74 @@ fn regex.run(
   }
 }
 
+// `regex.run` when the table is of symbols: with the same entries, one byte in a round. `rest`: how many bytes at `i` are known
+// to continue a character, which then is not looked at again for each.
+fn regex.run_wide(
+  ghost n: i64, ref t: I32s(n), mask: i64, ref r: regex.Regex, ref s: Str, i: i64, stop: i64,
+  row: i64, start: i64, end: i64, from: i64, least: i64, rest: i64
+) -> regex.Read
+  where 0 <= mask, mask <= n - 256, 0 <= i, stop <= Str.len(s) decreases stop - i {
+  if i < stop {
+    let c = s[i];
+    let y = if c < 128 {
+      c
+    } else if 0 < rest {
+      if rest == 1 { i64.and(c + 64, 255) } else { c }
+    } else {
+      i64.and(regex.ahead_symbol(r, s, i), 255)
+    };
+    // The bytes that continue the character that begins here, if one does.
+    let rest = if c < 128 {
+      0
+    } else if 0 < rest {
+      rest - 1
+    } else if c < 192 || y == 192 {
+      0
+    } else if c < 224 {
+      1
+    } else if c < 240 {
+      2
+    } else {
+      3
+    };
+    let x = t[i64.and(row, mask) + y];
+    let more = i64.and(x, 255);
+    if more == 0 {
+      regex.run_wide(t, mask, r, s, i + 1, stop, x, start, end, from, least, rest)
+    } else if more == 1 {
+      regex.run_wide(t, mask, r, s, i + 1, stop, x, start, i, start, least, rest)
+    } else if more == 32 {
+      regex.Read.read(i, i64.and(row, mask), start, end, from, 0)
+    } else {
+      let match_ = i64.and(more, 3);
+      let from = if match_ == 0 {
+        from
+      } else if match_ == 1 {
+        start
+      } else if match_ == 3 {
+        i
+      } else {
+        -1
+      };
+      let end = if match_ == 0 { end } else { i };
+      if 16 <= more && x < least {
+        regex.Read.read(i, i64.and(row, mask), start, end, from, x)
+      } else {
+        let start = if i64.and(more, 4) != 0 {
+          i
+        } else if i64.and(more, 8) != 0 {
+          -1
+        } else {
+          start
+        };
+        regex.run_wide(t, mask, r, s, i + 1, stop, x, start, end, from, least, rest)
+      }
+    }
+  } else {
+    regex.Read.read(i, i64.and(row, mask), start, end, from, -1)
+  }
+}
+
 // All bits of a lane where `x` is one of the bytes from `lo` to `lo + size`.
 fn regex.between(x: simd32.u8x32, lo: simd32.u8x32, size: simd32.u8x32) -> simd32.u8x32 {
   let x = simd32.u8x32.sub(x, lo);
@@ -5110,7 +5585,14 @@ fn regex.near_word(ref r: regex.Regex, ref s: Str, i: i64, word: i64, finds: i64
 
 // The row of the state in which only a new match can begin, at place `i`.
 fn regex.waiting_at(ref r: regex.Regex, ref s: Str, i: i64) -> i64 {
-  if r.looks { 512 + 256 * regex.kind_of(text.byte_at(s, i - 1)) } else { 512 }
+  // `looks` 1 is asked first: it takes the instructions it took before there was 2.
+  if r.looks == 1 {
+    512 + 256 * regex.kind_of(text.byte_at(s, i - 1))
+  } else if 0 < r.looks {
+    512 + 256 * regex.kind_beside(r, s, i, i - 1)
+  } else {
+    512
+  }
 }
 
 // The state with the list of state `id`, after all others are forgotten.
@@ -5157,7 +5639,7 @@ type regex.Pause {
 }
 
 // The row behind those of the states in which nothing is under way.
-fn regex.ready(ref r: regex.Regex) -> i64 { if r.looks { 1536 } else { 768 } }
+fn regex.ready(ref r: regex.Regex) -> i64 { 512 + 256 * regex.waiting(r) }
 
 fn regex.has_heads(ref r: regex.Regex) -> Bool {
   0 < vec.len(r.ahead.pins) || 0 < vec.len(r.ahead.heads)
@@ -5177,7 +5659,7 @@ fn regex.seek(
   };
   // A line that begins here is not to be passed over when only line feeds are looked for.
   if skips <= 0 || Str.len(s) - 32 < at || !regex.has_heads(r)
-    || (r.looks && 1024 <= regex.waiting_at(r, s, at) && regex.is_line_feed(r.ahead.heads)) {
+    || (0 < r.looks && 1024 <= regex.waiting_at(r, s, at) && regex.is_line_feed(r.ahead.heads)) {
     regex.Seek.seek(at, word, finds, skips)
   } else {
     // These bytes are looked for 32 at a time.
@@ -5220,10 +5702,16 @@ fn regex.read_on(
       // Behind the word there is only what is under way; if that is nothing, the next word is looked for.
       regex.block_end(to, Str.len(s), 64)
     };
-    let read(j, row, start, end, from, x) = regex.run_part(
-      t, s, to, stop, block, skips, row, start, end, from,
-      if worded && word < to || 0 < skips && regex.has_heads(r) { ready } else { 512 }
-    );
+    let least = if worded && word < to || 0 < skips && regex.has_heads(r) { ready } else { 512 };
+    let read(j, row, start, end, from, x) = if r.looks < 2 {
+      regex.run_part(t, s, to, stop, block, skips, row, start, end, from, least)
+    } else {
+      // Without tables in advance there is nothing that says how far to look for the bytes of a match, so `skips` is 0 or less.
+      let most = if skips < 0 && (block <= 0 || -skips < block) { -skips } else { block };
+      regex.run_wide(
+        t, n - 256, r, s, to, regex.block_end(to, stop, most), row, start, end, from, least, 0
+      )
+    };
     let skips = regex.rested(skips, j - to);
     if j < 0 || 0 <= x && x < 512 || 0 < block && 0 <= end || Str.len(s) <= j {
       regex.Pause.pause(j, row, start, end, from, x, word, finds, skips)
@@ -5277,7 +5765,7 @@ fn regex.end_from(
       } else {
         regex.Ahead1.state(a, id)
       };
-      let gone(a, _) = regex.go_ahead(r, a, id, text.byte_at(s, j));
+      let gone(a, _) = regex.go_ahead(r, a, id, regex.ahead_symbol(r, s, j));
       regex.end_from(r, s, a, p with { row = 256 * id }, block, left - 1)
     }
   }
@@ -5321,9 +5809,39 @@ fn regex.run_back(
   }
 }
 
+// `regex.run_back` when the table is of symbols.
+fn regex.run_back_wide(
+  ghost n: i64, ref t: I16s(n), size: i64, ref r: regex.Regex, ref s: Str, i: i64, lo: i64,
+  row: i64, start: i64
+) -> regex.Halt
+  where size <= n, i <= Str.len(s) decreases i {
+  if lo <= i && 0 < i {
+    let at = row + regex.back_symbol(r, s, i - 1);
+    if row <= at && 0 <= at && at < size {
+      let x = t[at];
+      let start = if i64.and(x, 1) == 1 { i } else { start };
+      if x < 4 {
+        regex.Halt.halt(i, row, start, x)
+      } else {
+        regex.run_back_wide(t, size, r, s, i - 1, lo, i64.and(x, -2) * 128, start)
+      }
+    } else {
+      regex.Halt.halt(i, row, start, 0)
+    }
+  } else {
+    regex.Halt.halt(i, row, start, -1)
+  }
+}
+
 // The state that is behind a match that ends at `end`.
 fn regex.behind(ref r: regex.Regex, ref s: Str, end: i64) -> i64 {
-  if r.looks { 2 + regex.kind_of(text.byte_at(s, end)) } else { 2 }
+  if r.looks == 1 {
+    2 + regex.kind_of(text.byte_at(s, end))
+  } else if 0 < r.looks {
+    2 + regex.kind_beside(r, s, end, end)
+  } else {
+    2
+  }
 }
 
 // Where the match that ends at `end` starts, at `lo` or later, if all states are in `r`; -1 if there is no such place.
@@ -5474,6 +5992,8 @@ fn regex.start_from(
   where i <= Str.len(s) decreases left {
   let halt(j, row, start, x) = if r.back.full {
     regex.run_back(r.back.table, r.back.n, s, i, lo, row, start)
+  } else if r.looks == 2 {
+    regex.run_back_wide(b.table, b.n, r, s, i, lo, row, start)
   } else {
     regex.run_back(b.table, b.n, s, i, lo, row, start)
   };
@@ -5490,11 +6010,17 @@ fn regex.start_from(
       regex.Started.started(b, if to == 1 { 0 } else { start })
     }
   } else if x == 0 {
-    if r.back.full || 16000 < vec.len(b.kinds) {
+    if r.back.full || 16000 < vec.len(b.kinds) || j < 1 {
       regex.Started.started(b, -1)
     } else {
-      let went(b, _) = regex.go(r, b, id, text.byte_at(s, j - 1), false);
-      regex.start_from(r, s, b, j, lo, id * 256, start, left - 1)
+      // The step is made here, too: what a byte that is not UTF-8 leads to is in no table.
+      let went(b, to) = regex.go(r, b, id, regex.back_symbol(r, s, j - 1), false);
+      let start = if i64.and(to, 1) == 1 { j } else { start };
+      if to < 4 {
+        regex.Started.started(b, start)
+      } else {
+        regex.start_from(r, s, b, j - 1, lo, i64.and(to, -2) * 128, start, left - 1)
+      }
     }
   } else {
     regex.Started.started(b, start)
@@ -5522,11 +6048,13 @@ fn regex.groups_of(
   where 0 <= m && m <= 100000, 0 <= from, from <= to, to <= Str.len(s), to < 4611686018427387904 {
   let machine(words, sets, kinds, hashes, slots, n, table, marks, stamp, depth, stack) = b;
   let size = to - from + 1;
-  // State 2 or one of the next three stands behind the match.
+  // State 2 or one of those behind it stands behind the match.
   let state = regex.behind(r, s, to);
   let notes = I16s.new(size, if 0 <= state && state < 16000 { 2 * state } else { 0 });
   let noted(notes, _, _) = if r.back.full {
     regex.note(r.back.table, r.back.n, s, to, from, state * 256, size, notes)
+  } else if r.looks == 2 {
+    regex.note_wide(table, n, r, s, to, from, state * 256, size, notes)
   } else {
     regex.note(table, n, s, to, from, state * 256, size, notes)
   };

@@ -61,6 +61,11 @@ pub const NO_SOURCE: &str = "it is a link to a file whose name does not end in `
 /// The text of the file `name` of the package in the directory `dir`, `vow.pkg` or `vow.lock`: the path that it has without links, and what
 /// is in it. It belongs to the package only if it is in its directory, whatever a link of this name leads to.
 pub fn read_of_package(dir: &Path, name: &str) -> std::io::Result<String> {
+    find_of_package(dir, name).map(|(_, text)| text)
+}
+
+/// The same with that path, for who writes to the file afterwards.
+pub fn find_of_package(dir: &Path, name: &str) -> std::io::Result<(PathBuf, String)> {
     let path = dir.join(name);
     if let Some(why) = refused(&path) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why));
@@ -69,7 +74,8 @@ pub fn read_of_package(dir: &Path, name: &str) -> std::io::Result<String> {
     if !whole.starts_with(canonicalize(dir)?) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "it is a link that leads out of its directory"));
     }
-    text(read_itself(whole)?)
+    let text = text(read_itself(&whole)?)?;
+    Ok((whole, text))
 }
 
 fn text(bytes: Vec<u8>) -> std::io::Result<String> {
