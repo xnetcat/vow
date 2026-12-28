@@ -153,6 +153,12 @@ if (parts.includes("drips")) {
   const drip = (first, rest) => async (port) => { const c = open(port, first); await c.ready; let i = 0; const t = setInterval(() => c.s.write(rest(i++)), every); c.over.then(() => clearInterval(t)); return c; };
   const bytes = (b) => (i) => Buffer.from(b).subarray(i % b.length, i % b.length + 1);
   const dripTls = (text, n) => async (port) => { const c = await openTls(port); await c.secure; const b = await sealed(c, text); c.s.write(b.subarray(0, n)); let i = n; const t = setInterval(() => c.s.write(b.subarray(i++, i)), every); c.over.then(() => clearInterval(t)); return c; };
+  // With HTTP/2 only the request is over then: it hears why, and the connection answers the next one, while the bytes still come.
+  const dripTwo = (first, rest) => async (port) => {
+    const c = await drip(first, rest)(port), from = Date.now();
+    const has = async (what) => { while (!c.had.includes(what)) { if (Date.now() - from > 9000) return 9000; await sleep(5); } return Date.now() - from; };
+    return Object.assign(c, { over: has("408").then(async (ms) => { c.s.write(frame(1, 5, 3, fields(GET2))); return (await has("GET /two 0 ")) < 9000 ? ms : 9000; }) });
+  };
   const list = [
     [false, "a head", drip("", bytes(HEAD.repeat(9))), "408"],
     [false, "fields", drip(HEAD, bytes("x-a: b\r\n")), "408"],
@@ -163,7 +169,7 @@ if (parts.includes("drips")) {
     [false, "trailers", drip(`${HEAD}transfer-encoding: chunked\r\n\r\n0\r\n`, bytes("x-a: b\r\n")), "408"],
     [false, "the preface of HTTP/2 and a frame", drip("", bytes(Buffer.concat([PREFACE, frame(4, 0, 0, Buffer.alloc(600))]))), ""],
     [false, "a frame", drip(HELLO, bytes(frame(1, 5, 1, Buffer.alloc(900)))), ""],
-    [false, "a body in HTTP/2", drip(Buffer.concat([HELLO, frame(1, 4, 1, fields(POST2))]), () => frame(0, 0, 1, Buffer.from("x"))), "408"],
+    [false, "a body in HTTP/2", dripTwo(Buffer.concat([HELLO, frame(1, 4, 1, fields(POST2))]), () => frame(0, 0, 1, Buffer.from("x"))), "408"],
     [true, "TLS: a hello", async (port) => { const c = await openTls(port, { hold: true }); while (!c.held.length) await sleep(1); const b = Buffer.concat(c.held); let i = 0; const t = setInterval(() => c.s.write(b.subarray(i++, i)), every); c.over.then(() => clearInterval(t)); return c; }, ""],
     [true, "TLS: a record", dripTls(HELLO1 + "x".repeat(100), 3), ""],
   ];
