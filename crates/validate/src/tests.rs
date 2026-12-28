@@ -4,6 +4,7 @@ use crate::*;
 
 mod exact;
 mod steps;
+mod tries;
 
 const ORIGIN: u64 = 0x40_0000;
 /// Registers of x86-64.
@@ -37,6 +38,7 @@ fn inst(does: Does, args: &[Value], results: &[Value]) -> Inst {
         stops: None,
         steps: &[],
         words: &[],
+        meaning: meaning::Meaning::Elsewhere,
     }
 }
 
@@ -265,7 +267,13 @@ fn turns(body: &str, places: [u8; 2]) -> Result<Report, Fault> {
             Block {
                 params: vec![2, 3],
                 insts: vec![],
-                end: End::Branch { args: vec![v(2), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: None, test: None },
+                end: End::Branch {
+                    args: vec![v(2), Arg::Const(0)],
+                    edges: [edge(3, vec![]), edge(2, vec![])],
+                    known: None,
+                    test: None,
+                    real: None,
+                },
             },
             block(vec![inst(Does::Compute, &[3], &[4]), inst(Does::Compute, &[2], &[5])], End::Jump(edge(1, vec![v(5), v(4)]))),
             block(vec![], End::Ret(vec![v(3)])),
@@ -319,7 +327,13 @@ fn apart(last: &str) -> Result<Report, Fault> {
             Block {
                 params: vec![1, 2],
                 insts: vec![],
-                end: End::Branch { args: vec![v(1), Arg::Const(0)], edges: [edge(3, vec![]), edge(2, vec![])], known: None, test: None },
+                end: End::Branch {
+                    args: vec![v(1), Arg::Const(0)],
+                    edges: [edge(3, vec![]), edge(2, vec![])],
+                    known: None,
+                    test: None,
+                    real: None,
+                },
             },
             block(vec![inst(Does::Compute, &[2, 1], &[3])], End::Jump(edge(1, vec![v(1), v(3)]))),
             block(vec![], End::Ret(vec![v(2)])),
@@ -446,7 +460,8 @@ fn a_comparison_outlasts_an_instruction_with_jumps_inside() {
         let edge = |to| Edge { to, args: vec![] };
         let args = vec![Arg::Value(0), Arg::Const(0)];
         let test = Some(Test { and: false, is: Is::LessOrSame, made: false });
-        let first = block(vec![inst(Does::Compute, &[0, 1], &[2])], End::Branch { args, edges: [edge(2), edge(1)], known: None, test });
+        let first =
+            block(vec![inst(Does::Compute, &[0, 1], &[2])], End::Branch { args, edges: [edge(2), edge(1)], known: None, test, real: None });
         let back = || block(vec![], End::Ret(vec![Arg::Value(2)]));
         let source = Function { name: "after".into(), words: vec![1; 3], params: vec![0, 1], blocks: vec![first, back(), back()] };
         let places = [
@@ -652,15 +667,16 @@ fn a_question_in_its_plain_form_has_the_same_answer() {
 
 #[test]
 fn what_flags_say_is_lost_where_ways_meet() {
+    use crate::machine::How;
     let mut tokens = crate::machine::Tokens::default();
     let mut a = crate::machine::State::default();
     let mut b = a.clone();
-    (a.tests, b.tests) = (vec![(false, 1, 2), (false, 3, 2)], vec![(false, 2, 1), (false, 3, 2)]);
+    (a.tests, b.tests) = (vec![(How::Whole, 1, 2), (How::Whole, 3, 2)], vec![(How::Whole, 2, 1), (How::Whole, 3, 2)]);
     let same = a.clone();
     a.meet(&same, &mut tokens);
     assert_eq!(a.tests.len(), 2);
     a.meet(&b, &mut tokens);
-    assert_eq!(a.tests, [(false, 3, 2)]);
+    assert_eq!(a.tests, [(How::Whole, 3, 2)]);
 }
 
 #[test]
@@ -691,6 +707,7 @@ fn far(is: Option<Is>, more: &str, target: u8, fill: &str) -> Result<Report, Fau
         edges: [edge(2), edge(1)],
         known: None,
         test: is.map(|is| Test { and: false, is, made: false }),
+        real: None,
     };
     let back = || block(vec![], End::Ret(vec![Arg::Value(0)]));
     let source = Function { name: "far".into(), words: vec![1], params: vec![0], blocks: vec![block(vec![], end), back(), back()] };
@@ -908,7 +925,7 @@ fn on_both_ways(arch: Arch, branch: &str, back: &str, y: u8) -> Result<Report, F
     let bytes = hex(&format!("{branch} {back} {back}"));
     let [first, second] = [ORIGIN + sizes[0], ORIGIN + sizes[0] + sizes[1]];
     let edge = |to| Edge { to, args: vec![] };
-    let end = End::Branch { args: vec![Arg::Value(1), Arg::Const(0)], edges: [edge(1), edge(2)], known: None, test: None };
+    let end = End::Branch { args: vec![Arg::Value(1), Arg::Const(0)], edges: [edge(1), edge(2)], known: None, test: None, real: None };
     let ret = || block(vec![], End::Ret(vec![Arg::Value(0)]));
     let source = Function { name: "both".into(), words: vec![1; 2], params: vec![0, 1], blocks: vec![block(vec![], end), ret(), ret()] };
     let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args: List::from(args), results: List::default() };
@@ -1035,6 +1052,7 @@ fn many(values: u32, branches: u32, last: u8) -> Result<Report, Fault> {
         edges: [edge(branches + 2, vec![]), edge(k + 1, vec![])],
         known: None,
         test: None,
+        real: None,
     };
     let mut blocks = vec![block(vec![], End::Jump(edge(1, vec![v(0); values as usize + 1])))];
     blocks.push(Block { params: (1..new).collect(), insts: vec![], end: on(1) });

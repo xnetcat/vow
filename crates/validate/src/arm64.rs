@@ -1,7 +1,7 @@
 //! What an instruction of ARM64 does, from its word. As in `x86.rs`: moves exactly, of everything else what it reads
 //! and overwrites, and nothing that the compiler never makes.
 
-use crate::machine::{Address, Flags, Flow, Item, Reg, Shape, Slot, SpChange, Step, Write, SP};
+use crate::machine::{Address, Flags, Flow, How, Item, Reg, Shape, Slot, SpChange, Step, Write, SP};
 use crate::work::{self, Works};
 use crate::{Extend, Is};
 
@@ -11,12 +11,12 @@ pub(crate) const V: Reg = 32;
 pub(crate) const LR: Reg = 30;
 
 /// `n` bits of `w` from bit `at` on.
-fn bits(w: u32, at: u32, n: u32) -> u32 {
+pub(crate) fn bits(w: u32, at: u32, n: u32) -> u32 {
     w >> at & ((1 << n) - 1)
 }
 
 /// The same with a sign.
-fn signed(w: u32, at: u32, n: u32) -> i64 {
+pub(crate) fn offset(w: u32, at: u32, n: u32) -> i64 {
     i64::from((bits(w, at, n) << (32 - n)) as i32 >> (32 - n))
 }
 
@@ -47,7 +47,7 @@ fn outcome(code: u32) -> Option<Is> {
 }
 
 /// The constant of `and`, `orr` and `eor`.
-fn bitmask(w: u32) -> Option<u64> {
+pub(crate) fn bitmask(w: u32) -> Option<u64> {
     let (n, immr, imms) = (bits(w, 22, 1), bits(w, 16, 6), bits(w, 10, 6));
     let len = 31 - (n << 6 | !imms & 63).leading_zeros().min(31);
     let size = 1u32 << len;
@@ -62,14 +62,14 @@ fn bitmask(w: u32) -> Option<u64> {
 }
 
 /// The number that 8 bits stand for in `fmov`.
-fn float(k: u32) -> u64 {
+pub(crate) fn constant(k: u32) -> u64 {
     let (sign, b, low) = (u64::from(k >> 7), k >> 6 & 1, u64::from(k & 0x3F));
     let exponent = if b == 1 { 0x0FF } else { 0x100 };
     sign << 63 | exponent << 54 | low << 48
 }
 
 /// The constant of `movi`, `mvni` and `fmov` of a vector, in each half.
-fn modified(w: u32) -> Option<u64> {
+pub(crate) fn modified(w: u32) -> Option<u64> {
     let (op, mode) = (bits(w, 29, 1), bits(w, 12, 4));
     let k = bits(w, 16, 3) << 5 | bits(w, 5, 5);
     let twice = |x: u32| u64::from(x) << 32 | u64::from(x);
@@ -80,7 +80,7 @@ fn modified(w: u32) -> Option<u64> {
         12 | 13 => twice(if mode == 12 { k << 8 | 0xFF } else { k << 16 | 0xFFFF }),
         14 if op == 0 => return Some(u64::from(k) * 0x0101_0101_0101_0101),
         14 => return Some((0..8).filter(|i| k >> i & 1 == 1).fold(0, |m, i| m | 0xFF << (8 * i))),
-        15 if op == 1 => return Some(float(k)),
+        15 if op == 1 => return Some(constant(k)),
         15 => {
             let (sign, b, low) = (k >> 7, k >> 6 & 1, k & 0x3F);
             return Some(twice(sign << 31 | if b == 1 { 0x1F } else { 0x20 } << 25 | low << 19));
@@ -148,7 +148,7 @@ impl Decoder<'_> {
         let whole = w >> 31 == 1;
         match bits(w, 23, 6) {
             0x20 | 0x21 => {
-                let k = signed(w, 5, 19) << 2 | i64::from(bits(w, 29, 2));
+                let k = offset(w, 5, 19) << 2 | i64::from(bits(w, 29, 2));
                 let at = if whole { (self.here & !0xFFF).wrapping_add_signed(k << 12) } else { self.here.wrapping_add_signed(k) };
                 self.write(d, Item::Const(at));
             }
@@ -162,7 +162,7 @@ impl Decoder<'_> {
                 match (d, bits(w, 29, 1)) {
                     // Adding a constant compares with minus that, but for 0.
                     (31, 1) if whole && base != SP && (k != 0 || bits(w, 30, 1) == 1) => {
-                        self.s.compared = Some((false, general(n), Item::Const(k.wrapping_neg() as u64)));
+                        self.s.compared = Some((How::Whole, general(n), Item::Const(k.wrapping_neg() as u64)));
                     }
                     (31, 1) => {}
                     (31, _) => self.s.sp = if base == SP && whole { SpChange::Add(k) } else { SpChange::Unknown },
@@ -179,7 +179,7 @@ impl Decoder<'_> {
                 self.s.work = [work::AND, work::OR, work::XOR, work::AND][op as usize] | word(whole);
                 let from = if op == 1 && n == 31 && whole { bitmask(w).map_or(Item::Unknown, Item::Const) } else { Item::Unknown };
                 match (d, op) {
-                    (31, 3) => self.s.compared = bitmask(w).filter(|_| whole).map(|k| (true, general(n), Item::Const(k))),
+                    (31, 3) => self.s.compared = bitmask(w).filter(|_| whole).map(|k| (How::Bits, general(n), Item::Const(k))),
                     (31, _) => self.s.sp = SpChange::Unknown,
                     _ => self.write(d, from),
                 }
@@ -247,7 +247,7 @@ impl Decoder<'_> {
         let w = self.w;
         self.s.flow = match w {
             _ if w & 0x7C00_0000 == 0x1400_0000 => {
-                let to = self.relative(signed(w, 0, 26));
+                let to = self.relative(offset(w, 0, 26));
                 if w >> 31 == 1 {
                     self.write(LR.into(), Item::Unknown);
                     Flow::Call(to)
@@ -258,14 +258,14 @@ impl Decoder<'_> {
             _ if w & 0xFF00_0010 == 0x5400_0000 => {
                 self.s.when = outcome(bits(w, 0, 4));
                 self.s.over = Some(bits(w, 0, 4)).filter(|code| code & !1 == 6).map(|code| code == 6);
-                Flow::Branch(self.relative(signed(w, 5, 19)))
+                Flow::Branch(self.relative(offset(w, 5, 19)))
             }
             _ if w & 0x7E00_0000 == 0x3400_0000 => {
                 self.read(self.field(0));
-                self.s.compared = (w >> 31 == 1).then(|| (false, general(self.field(0)), Item::Const(0)));
+                self.s.compared = (w >> 31 == 1).then(|| (How::Whole, general(self.field(0)), Item::Const(0)));
                 self.s.when = Some(if bits(w, 24, 1) == 0 { Is::Same } else { Is::Different });
                 self.s.zero = true;
-                Flow::Branch(self.relative(signed(w, 5, 19)))
+                Flow::Branch(self.relative(offset(w, 5, 19)))
             }
             _ if w & 0x7E00_0000 == 0x3600_0000 => {
                 self.read(self.field(0));
@@ -273,9 +273,9 @@ impl Decoder<'_> {
                 self.s.immediate = Some(1 << bit);
                 // The sign says whether it is less than 0.
                 self.s.zero = bit == 63;
-                self.s.compared = Some((true, general(self.field(0)), Item::Const(1 << bit)));
+                self.s.compared = Some((How::Bits, general(self.field(0)), Item::Const(1 << bit)));
                 self.s.when = Some(if bits(w, 24, 1) == 0 { Is::Same } else { Is::Different });
-                Flow::Branch(self.relative(signed(w, 5, 14)))
+                Flow::Branch(self.relative(offset(w, 5, 14)))
             }
             _ if w & 0xFFFF_FC1F == 0xD61F_0000 => {
                 self.read(self.field(5));
@@ -338,7 +338,7 @@ impl Decoder<'_> {
                 general(t)
             }
         };
-        self.s.writes.push(Write { to: at(0), bytes: bytes.min(8), from: if whole { from } else { Item::Unknown } });
+        self.s.writes.push(Write { to: at(0), bytes: bytes.min(8), from: if whole || !float { from } else { Item::Unknown } });
         if bytes == 16 {
             self.s.write(at(8), Item::Of(Slot::Reg(V + t as Reg, 1)));
         }
@@ -364,7 +364,7 @@ impl Decoder<'_> {
                 (0 | 2, _) => 4,
                 _ => return Err(self.unknown()),
             };
-            let at = Address { base: None, index: false, disp: self.relative(signed(w, 5, 19)) as i64 };
+            let at = Address { base: None, index: false, disp: self.relative(offset(w, 5, 19)) as i64 };
             // `ldrsw`, or `ldr` of the lower half.
             self.s.extend = Some(if bits(w, 30, 2) == 2 { Extend::Sign } else { Extend::Zero });
             self.transfer(true, float, t, at, bytes, bytes >= 8);
@@ -380,7 +380,7 @@ impl Decoder<'_> {
                 _ => return Err(self.unknown()),
             };
             let (load, mode) = (bits(w, 22, 1) == 1, bits(w, 23, 2));
-            let k = signed(w, 15, 7) * i64::from(bytes);
+            let k = offset(w, 15, 7) * i64::from(bytes);
             // What the processor does then is not said anywhere: two results for one register, or an address that changes
             // while it is loaded or stored.
             let twice = load && t == self.field(10) || mode & 1 == 1 && !float && n != 31 && (n == t || n == self.field(10));
@@ -441,7 +441,7 @@ impl Decoder<'_> {
                 self.s.scaled = (bits(w, 13, 3) == 0b011 && index != 31).then_some((index as Reg, shift));
                 Address { base: Some(base), index: true, disp: 0 }
             } else {
-                let k = signed(w, 12, 9);
+                let k = offset(w, 12, 9);
                 match bits(w, 10, 2) {
                     0 => Address::based(base, k),
                     1 => {
@@ -628,12 +628,12 @@ impl Decoder<'_> {
         let mut from = Item::Unknown;
         // `cmp` and `tst` of two registers as they are.
         if whole && d == 31 && bits(w, 22, 2) == 0 && bits(w, 10, 6) == 0 && bits(w, 21, 1) == 0 {
-            let and = match bits(w, 24, 7) {
-                0x6B => Some(false),
-                0x6A => Some(true),
+            let how = match bits(w, 24, 7) {
+                0x6B => Some(How::Whole),
+                0x6A => Some(How::Bits),
                 _ => None,
             };
-            self.s.compared = and.map(|and| (and, general(n), general(m)));
+            self.s.compared = how.map(|how| (how, general(n), general(m)));
         }
         match bits(w, 21, 8) {
             // Logic, with the plain `orr` of 0 that is a move; sums.
@@ -855,9 +855,11 @@ impl Decoder<'_> {
                     } else {
                         self.read_v(m);
                     }
+                    let other = if self.s.zero { zero } else { v(m, 0) };
+                    self.s.compared = double.then(|| (How::Real, v(n, 0), other));
                 }
                 (k, _) if k & 7 == 0b100 && n == 0 => {
-                    let from = if double { Item::Const(float(bits(w, 13, 8))) } else { Item::Unknown };
+                    let from = if double { Item::Const(constant(bits(w, 13, 8))) } else { Item::Unknown };
                     self.write_v(d, from, zero);
                 }
                 (_, two) if two == 3 || two == 2 && bits(w, 12, 4) < 9 => {

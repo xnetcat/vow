@@ -161,9 +161,9 @@ pub(crate) struct Step {
     pub(crate) flags: Flags,
     /// It depends on what the flags were before.
     pub(crate) tests: bool,
-    /// The two words that it compares, or with `true` the bits that both have with 0. The flags are about that
+    /// The two words that it compares, and how. The flags are about that
     /// afterwards. If it keeps them, it goes by the comparison itself.
-    pub(crate) compared: Option<(bool, Item, Item)>,
+    pub(crate) compared: Option<(How, Item, Item)>,
     /// The flags say afterwards how the first word that it writes compares with 0.
     pub(crate) against_zero: bool,
     /// The outcome of a comparison that makes it jump, or take the first one of `picks` and not the second one.
@@ -266,6 +266,17 @@ impl Step {
 }
 
 pub(crate) type Token = u32;
+
+/// What a comparison asks of two words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum How {
+    /// How they compare as integers, with a sign and without.
+    Whole,
+    /// Whether any bit is 1 in both.
+    Bits,
+    /// How they compare as floats.
+    Real,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
@@ -480,9 +491,9 @@ pub(crate) struct State {
     pub(crate) sp: i64,
     /// The words that the flags are about.
     pub(crate) flags: Vec<Token>,
-    /// What they say, if it is how two words compare, or the bits that both have with 0. A word that has several names has
+    /// What they say, if it is how two words compare. A word that has several names has
     /// one of these with each: all of them are true.
-    pub(crate) tests: Vec<(bool, Token, Token)>,
+    pub(crate) tests: Vec<(How, Token, Token)>,
     /// The address of a word of the runtime that the next instruction reads, and what it holds.
     pub(crate) word: Option<(Address, Token)>,
     /// What the words are made of since the code of an instruction began.
@@ -686,9 +697,9 @@ impl State {
     }
 
     /// What the instruction compares.
-    pub(crate) fn compares(&self, s: &Step, tokens: &mut Tokens, around: &Around) -> Option<(bool, Token, Token)> {
-        let (and, a, b) = s.compared?;
-        Some((and, self.item(a, tokens, around)?, self.item(b, tokens, around)?))
+    pub(crate) fn compares(&self, s: &Step, tokens: &mut Tokens, around: &Around) -> Option<(How, Token, Token)> {
+        let (how, a, b) = s.compared?;
+        Some((how, self.item(a, tokens, around)?, self.item(b, tokens, around)?))
     }
 
     /// Does what `s` says, but for where it goes on.
@@ -704,7 +715,7 @@ impl State {
         }
         if s.flags != Flags::Keep {
             let test = match s.against_zero {
-                true => Some((false, found[0], tokens.of(Kind::Const(0)))),
+                true => Some((How::Whole, found[0], tokens.of(Kind::Const(0)))),
                 false => self.compares(s, tokens, around),
             };
             self.tests.clear();

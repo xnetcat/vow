@@ -255,6 +255,31 @@ fn a_narrow_number_is_extended_as_the_graph_says() {
     fails(load(4, Extend::Zero, "48 63 07"), "not extended as in the graph");
 }
 
+/// A load gives what is in the memory, and a store writes the value, also of a number that is narrower than a word: with all
+/// operands and the right address, code can still do more than that.
+#[test]
+fn what_is_loaded_or_stored_is_not_changed_on_the_way() {
+    let access = |bytes, load, value| {
+        let extend = if bytes == 8 { Extend::Whole } else { Extend::Zero };
+        let at = Access { base: Arg::Value(0), index: Arg::Const(0), shift: 0, disp: 0, bytes, extend, load, store: !load, value };
+        Memory::Access(Box::new(at))
+    };
+    let load =
+        |bytes, text: &str| one(Arch::X86_64, Inst { memory: access(bytes, true, None), ..inst(Does::Compute, &[0], &[1]) }, text, |_| {});
+    // mov rax, [rdi]; movzx eax, byte [rdi]; and the same with add rax, rax
+    for (bytes, text) in [(8, "48 8b 07"), (1, "0f b6 07")] {
+        load(bytes, text).unwrap();
+        fails(load(bytes, &format!("{text} 48 01 c0")), "its result is not what it loads");
+    }
+    let store = |text: &str| {
+        let i = Inst { memory: access(1, false, Some(Arg::Value(1))), ..inst(Does::Effect, &[0, 1], &[]) };
+        one(Arch::X86_64, i, text, |_| {})
+    };
+    // mov [rdi], sil; mov rax, rsi; add rax, rsi; mov [rdi], al
+    store("40 88 37").unwrap();
+    fails(store("48 89 f0 48 01 f0 88 07"), "it does not write v1 to memory");
+}
+
 /// The upper half of what is divided is the sign of the lower one.
 #[test]
 fn a_division_has_both_halves() {
@@ -400,7 +425,7 @@ fn branch(holds: bool, side: bool, jump: &str) -> Result<Report, Fault> {
     let starts = [bytes.len() as u64 - 8, bytes.len() as u64 - 4].map(|k| ORIGIN + k);
     let edges = [1, 2].map(|to| Edge { to, args: vec![] });
     let test = Some(Test { and: false, is: if holds { Is::Same } else { Is::Different }, made: false });
-    let end = End::Branch { args: vec![Arg::Const(3), Arg::Const(3)], edges, known: Some(side), test };
+    let end = End::Branch { args: vec![Arg::Const(3), Arg::Const(3)], edges, known: Some(side), test, real: None };
     let ret = || block(vec![], End::Ret(vec![Arg::Value(0)]));
     let source = Function { name: "known".into(), words: vec![1], params: vec![0], blocks: vec![block(vec![], end), ret(), ret()] };
     let point = |block, from, to, args| Point { block, first: 0, count: 1, from, to, args: List::from(args), results: List::default() };

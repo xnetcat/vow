@@ -2,13 +2,15 @@
 //! `tests/validate.rs` of the `vow` command. The allocator or an emitter does one thing wrong, at one place of a program.
 //! They are in builds with debug assertions only, and there only when a test asks for one.
 
+use crate::a64::Shift;
 use crate::a64low::ArmOp;
-use crate::mir::{Cc, Class, Cond, Fun, Inst, Op, Term, V};
+use crate::mir::{BinOp, Cc, Class, Cond, FBinOp, Fun, Inst, Op, Term, V};
 use crate::ra::{Alloc, Loc, Machine, Set};
+use crate::simd::lanewise::Act;
 use crate::{ErrorKind, Options, Target};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use vow_ir::Program;
+use vow_ir::{Program, SimdOp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -91,13 +93,29 @@ pub enum Fault {
     Part,
     /// A field that has to be 0 is not, so that no processor has the instruction. On x86-64.
     Field,
+    /// The two operands of a difference, a quotient, a rest or a shift change places.
+    Swap,
+    /// The two operands of a comparison of floats do.
+    Real,
+    /// It has another answer for numbers that are not comparable, and only for them.
+    Nan,
+    /// An instruction of ARM64 that does two things shifts by one more, or the other way, or takes other bits.
+    Amount,
+    /// The lanes of a vector come from the other half, or from the other operand.
+    Lanes,
+    /// The last instruction of the machine in the code of one is there twice.
+    Twice,
+    /// One of several is missing, whichever it is.
+    Missing,
+    /// A jump within the code of an instruction, or of the slow part of it, is missing.
+    Jump,
     /// The code for AVX2 runs where the processor does not have it, or its test has no jump behind it.
     Unable,
     Unasked,
 }
 
 /// Those that are made in programs.
-pub const ALL: [Fault; 40] = [
+pub const ALL: [Fault; 48] = [
     Fault::Register,
     Fault::Slot,
     Fault::Constant,
@@ -136,6 +154,14 @@ pub const ALL: [Fault; 40] = [
     Fault::Last,
     Fault::Part,
     Fault::Field,
+    Fault::Swap,
+    Fault::Real,
+    Fault::Nan,
+    Fault::Amount,
+    Fault::Lanes,
+    Fault::Twice,
+    Fault::Missing,
+    Fault::Jump,
     Fault::Unable,
     Fault::Unasked,
 ];
@@ -256,6 +282,25 @@ pub(crate) fn code(named: &mut Option<Fun>, f: &Fun, arm64: bool) {
     }
 }
 
+/// The comparison of floats that the emitter makes for `c`.
+pub(crate) fn floats(mut c: Cond) -> Cond {
+    let other = match c.cc {
+        Cc::FLt => Cc::FNle,
+        Cc::FNle => Cc::FLt,
+        Cc::FLe => Cc::FNlt,
+        Cc::FNlt => Cc::FLe,
+        _ => return c,
+    };
+    if c.a != c.b && matches!((c.a, c.b), (Op::V(_), Op::V(_))) && here(Fault::Real) {
+        std::mem::swap(&mut c.a, &mut c.b);
+    }
+    // `a < b` is `!(b <= a)` for all others.
+    if matches!((c.a, c.b), (Op::V(_), Op::V(_))) && here(Fault::Nan) {
+        (c.cc, c.a, c.b) = (other, c.b, c.a);
+    }
+    c
+}
+
 fn condition(cc: &mut Cc) {
     let other = match *cc {
         Cc::E => Cc::Ne,
@@ -312,11 +357,64 @@ pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
             _ => {}
         }
     }
+    match &mut i {
+        Inst::Bin { op: BinOp::Sub | BinOp::Shl | BinOp::ShrU | BinOp::ShrS, a, b, .. }
+        | Inst::Exact { op: BinOp::Sub, a, b, .. }
+        | Inst::Fits { op: BinOp::Sub, a, b, .. }
+        | Inst::Div { a, b, .. }
+        | Inst::FBin { op: FBinOp::Sub | FBinOp::Div, a, b, .. }
+            if a != b && matches!((&*a, &*b), (Op::V(_), Op::V(_))) && here(Fault::Swap) =>
+        {
+            std::mem::swap(a, b);
+        }
+        Inst::Arm { op, .. } => match op {
+            ArmOp::Shifted { by, .. } if here(Fault::Amount) => *by ^= 1,
+            ArmOp::Shifted { shift, .. } if here(Fault::Amount) => {
+                *shift = if *shift == Shift::Lsl { Shift::Lsr } else { Shift::Lsl };
+            }
+            ArmOp::Extract { from, width, .. } if here(Fault::Amount) => {
+                if *from > 0 {
+                    *from -= 1;
+                } else {
+                    *width -= 1;
+                }
+            }
+            ArmOp::Insert { to, .. } if *to > 0 && here(Fault::Amount) => *to -= 1,
+            _ => {}
+        },
+        Inst::Lanes { op, args, .. } => {
+            let half = match op.act {
+                Act::Ir(SimdOp::WidenLow) => Some(SimdOp::WidenHigh),
+                Act::Ir(SimdOp::WidenHigh) => Some(SimdOp::WidenLow),
+                Act::Ir(SimdOp::Low) => Some(SimdOp::High),
+                Act::Ir(SimdOp::High) => Some(SimdOp::Low),
+                _ => None,
+            };
+            if let Some(half) = half.filter(|_| here(Fault::Lanes)) {
+                op.act = Act::Ir(half);
+            } else if let ([a, b, ..], true) = (&mut args[..], ordered(op.act)) {
+                if a != b && matches!((&*a, &*b), (Op::V(_), Op::V(_))) && here(Fault::Lanes) {
+                    std::mem::swap(a, b);
+                }
+            }
+        }
+        _ => {}
+    }
     Some(i)
 }
 
+/// Whether the first two operands have an order.
+fn ordered(act: Act) -> bool {
+    use SimdOp::{Div, Join, Le, Lt, Narrow, Shuffle, Sub, SubSat};
+    match act {
+        Act::Ir(op) => matches!(op, Sub | SubSat | Div | Lt | Le | Narrow | Join | Shuffle),
+        Act::Blend | Act::AndNot | Act::Repeat | Act::Table | Act::Steps => true,
+        Act::Spread | Act::Sum => false,
+    }
+}
+
 /// Whether the first step of the code of `i` reads all that it is made of: one value, once or twice. The last one of a conversion
-/// is a jump for numbers that do not fit, which the validator does not look at.
+/// is a jump for numbers that do not fit ([`Fault::Jump`]).
 pub(crate) fn of_one_value(i: &Inst) -> bool {
     let all = crate::told::operands(i, Some);
     let one = all.iter().all(|o| matches!((o, all.first()), (Some(Op::V(a)), Some(Some(Op::V(b)))) if a == b));
@@ -423,8 +521,9 @@ fn one_kind(fault: Fault, programs: &[Case], target: Target, most: usize, run: &
         let step = (places / PLACES).max(1);
         let first = name.bytes().fold(fault as usize, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) % step;
         for at in (first..places).step_by(step).take(PLACES) {
-            // An emitter may stop at what no allocator does.
-            let Ok(code) = with(fault, at, || emit(p, false)).0 else { continue };
+            // An emitter may stop, or panic, at what no allocator does.
+            let made = std::panic::catch_unwind(|| with(fault, at, || emit(p, false)).0);
+            let Ok(Ok(code)) = made else { continue };
             if code == whole {
                 continue;
             }
