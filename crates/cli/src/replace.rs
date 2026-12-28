@@ -44,6 +44,29 @@ pub fn rewrite(path: &Path, before: &[u8], bytes: &[u8]) -> Result<()> {
     Ready::new(path, before, bytes)?.place()
 }
 
+/// Makes the file `path`, which is not there, with these bytes and the permissions 0644. It takes its name when it is complete.
+pub fn create(path: &Path, bytes: &[u8]) -> Result<()> {
+    if !path.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(changed());
+    }
+    let mut temp = Temp { path: name_in(dir_of(path))?, dir: None, stays: false };
+    fill(&temp.path, bytes, 0o644)?;
+    std::fs::rename(&temp.path, path)?;
+    temp.stays = true;
+    Ok(())
+}
+
+/// Makes the file `path` with these bytes and permissions. Nothing has this name.
+fn fill(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    use crate::files::{set_mode, with_mode, without_signal};
+    use std::io::Write;
+    let mut file = with_mode(std::fs::OpenOptions::new().write(true).create_new(true), mode).open(path)?;
+    without_signal(|| file.write_all(bytes))?;
+    file.sync_all()?;
+    drop(file);
+    set_mode(path, mode)
+}
+
 fn changed() -> Error {
     Error::other("it changed while it was looked at")
 }
@@ -66,7 +89,7 @@ impl Ready {
             return Err(changed());
         }
         let temp = Temp { path: name_in(dir_of(path))?, dir: None, stays: false };
-        crate::files::write_file(&temp.path, bytes, crate::files::mode_of(path)?)?;
+        fill(&temp.path, bytes, crate::files::mode_of(path)?)?;
         Ok(Ready { path: path.into(), temp })
     }
 

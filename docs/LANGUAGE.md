@@ -2990,7 +2990,7 @@ long forms (3.7) stay as they are written.
 
 `vow fmt`, `vow lint --fix`, `vow add` and `vow fetch` write a new file beside the old one, which takes its name in one step. On Linux and macOS it has the owner, the group, the access
 list, the extended attributes and the permissions of the old one before anything is in it. If the user cannot give it one of them, the old file is written over in
-its place, or it is an error and the file stays as it is. A file that somebody changed in the meantime stays, too. After a kill a file `.vow-*.tmp` can stay beside it, which can be deleted; if the old file was
+its place, or it is an error and the file stays as it is. A file that somebody changed in the meantime stays, too. After a kill a file `.vow-*.tmp` can stay beside it, also beside a new `vow.lock`, which can be deleted; if the old file was
 being written over, it has the whole new content.
 
 `--light` also writes a short form wherever the program stays the same: conditions, `where`, `a[i]`,

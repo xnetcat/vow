@@ -120,7 +120,7 @@ fn below_one(target: Target) {
     }
 }
 
-/// Names of files in the making are not given, taken away or written to, and other files that are called nearly so are files like all others.
+/// Names of files in the making are not given, moved or written to, and other files that are called nearly so are files like all others.
 #[test]
 fn names_of_files_in_the_making() {
     for target in WITH_WASI {
@@ -145,7 +145,7 @@ fn names_of_files_in_the_making() {
                 ("drop|N", "draft 22"),
                 ("create|N", INVALID),
                 ("append|N", INVALID),
-                ("remove|N", INVALID),
+                ("remove|N", NOT_FOUND),
                 ("rename|N|d/x", INVALID),
                 ("rename|d|N", INVALID),
                 ("place|d|N", INVALID),
@@ -170,7 +170,9 @@ fn names_of_files_in_the_making() {
         let mut cases: Vec<(&str, &str)> = cases.iter().map(|(line, want)| (&**line, *want)).collect();
         if cfg!(windows) {
             // What is no name there has an error of its own.
-            cases.retain(|(line, _)| !line.starts_with("read") || !(line.contains(':') || line.contains("part.")));
+            cases.retain(|(line, _)| {
+                !(line.starts_with("read") || line.starts_with("remove|")) || !(line.contains(':') || line.contains("part."))
+            });
         }
         check(target, &dir, "top", &cases);
         // Somebody else puts another file in the place of the one that is made: it is not taken for it, and stays. Windows can refuse that for a file that is open.
@@ -196,8 +198,17 @@ fn names_of_files_in_the_making() {
             target,
             &dir,
             "top",
-            &[("write|x|y", "ok"), ("read|.vow-0.part", "left"), ("remove|.vow-0.part", INVALID), ("list|.", ".vow-0.part,d,x,")],
+            &[
+                ("write|x|y", "ok"),
+                ("read|.vow-0.part", "left"),
+                ("list|.", ".vow-0.part,d,x,"),
+                ("remove|.vow-0.part", "ok"),
+                ("list|.", "d,x,"),
+            ],
         );
+        if cfg!(unix) {
+            check(target, &dir, "top", &[("removed|x", "ok 2"), ("read|x", "y"), ("list|.", "d,x,")]);
+        }
     }
 }
 
@@ -234,6 +245,32 @@ fn a_file_that_is_replaced_keeps_its_permissions() {
     }
 }
 
+/// What comes out of an archive has the permissions of its entry, whatever was there.
+#[cfg(unix)]
+#[test]
+fn a_file_of_an_archive_has_the_permissions_of_its_entry() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("dir-unpacked");
+    let mode = |name: &str| dir.path(name).metadata().expect("metadata").permissions().mode() & 0o7777;
+    std::fs::create_dir(dir.path("top")).expect("a directory");
+    std::fs::write(dir.path("usual"), "").expect("a file");
+    let mask = 0o666 & !mode("usual");
+    for target in TARGETS {
+        for old in [0o600, 0o644, 0o666, 0o755] {
+            for entry in [0o600, 0o640, 0o644, 0o755] {
+                for how in ["unpack", "unpack path"] {
+                    let x = dir.path("top/x");
+                    let _ = std::fs::remove_file(&x);
+                    std::fs::write(&x, "old").expect("a file");
+                    std::fs::set_permissions(&x, std::fs::Permissions::from_mode(old)).expect("mode");
+                    check(target, &dir, "top", &[(&format!("{how}|x|{entry}"), "ok"), ("read|x", "out")]);
+                    assert_eq!(mode("top/x"), entry & !mask, "{target:?}: {how} {entry:o} over {old:o}");
+                }
+            }
+        }
+    }
+}
+
 /// The group of the file, if this user is in a second one, and on Linux a list of which the group has less than the permissions say.
 #[cfg(target_os = "linux")]
 #[test]
@@ -248,10 +285,13 @@ fn a_file_that_is_replaced_keeps_its_group_and_its_list() {
     if let Some(other) = groups.split_whitespace().map(|g| g.parse::<u32>().expect("a number")).find(|g| *g != first) {
         chown(&x, None, Some(other)).expect("a group of this user");
         let before = x.metadata().expect("metadata").mode();
-        check(Target::Native, &dir, "top", &[("write|x|new", "ok")]);
+        // It has them before there is anything in it.
+        let made = format!("ok {} {other} none", before & 0o777);
+        check(Target::Native, &dir, "top", &[("write|x|new", "ok"), ("watch|x|new", &made)]);
         let m = x.metadata().expect("metadata");
         assert_eq!((m.gid(), m.mode()), (other, before));
     }
+    let group = x.metadata().expect("metadata").gid();
     extern "C" {
         fn setxattr(path: *const i8, name: *const i8, value: *const u8, size: usize, flags: i32) -> i32;
         fn getxattr(path: *const i8, name: *const i8, value: *mut u8, size: usize) -> isize;
@@ -261,19 +301,48 @@ fn a_file_that_is_replaced_keeps_its_group_and_its_list() {
     let entries: [(u16, u16, u32); 5] = [(1, 6, u32::MAX), (2, 4, 65534), (4, 0, u32::MAX), (16, 4, u32::MAX), (32, 0, u32::MAX)];
     let entry = |(tag, may, who): (u16, u16, u32)| [&tag.to_le_bytes()[..], &may.to_le_bytes(), &who.to_le_bytes()].concat();
     let list = [2u32.to_le_bytes().to_vec(), entries.into_iter().flat_map(entry).collect()].concat();
-    // SAFETY: both names end with a zero byte, and the list has as many bytes as it says.
-    assert_eq!(
-        unsafe { setxattr(path.as_ptr().cast(), name.as_ptr().cast(), list.as_ptr(), list.len(), 0) },
-        0,
-        "{}",
-        std::io::Error::last_os_error()
-    );
+    let give = |path: &std::ffi::CStr, name: &std::ffi::CStr, list: &[u8]| {
+        // SAFETY: both names end with a zero byte, and the list has as many bytes as it says.
+        let r = unsafe { setxattr(path.as_ptr().cast(), name.as_ptr().cast(), list.as_ptr(), list.len(), 0) };
+        assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
+    };
+    // The list that the directory has for new files is not for one that replaces a file without it.
+    std::fs::set_permissions(&x, std::os::unix::fs::PermissionsExt::from_mode(0o640)).expect("mode");
+    let top = std::ffi::CString::new(dir.path("top").to_str().expect("text")).expect("a path");
+    give(&top, c"system.posix_acl_default", &list);
+    check(Target::Native, &dir, "top", &[("watch|x|new", &format!("ok {} {group} none", 0o640))]);
+    give(&path, name, &list);
+    check(Target::Native, &dir, "top", &[("watch|x|new", &format!("ok {} {group} list", 0o640))]);
     check(Target::Native, &dir, "top", &[("write|x|newer", "ok"), ("read|x", "newer")]);
     let mut now = vec![0; 1024];
     // SAFETY: as above, and `now` has as many bytes as it says.
     let n = unsafe { getxattr(path.as_ptr().cast(), name.as_ptr().cast(), now.as_mut_ptr(), now.len()) };
     now.truncate(usize::try_from(n).unwrap_or(0));
     assert_eq!(now, list);
+}
+
+/// A group that this user cannot give to a file: nobody may do more with the new one than with the old one. It needs `sudo` without a password, which the machines
+/// of CI have.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_of_a_group_that_cannot_be_kept() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let sudo = |args: &[&str]| std::process::Command::new("sudo").arg("-n").args(args).output().is_ok_and(|o| o.status.success());
+    let dir = Dir::new("dir-group");
+    if dir.0.metadata().expect("metadata").uid() == 0 || !sudo(&["true"]) {
+        println!("NOT RUN: a_file_of_a_group_that_cannot_be_kept needs a user who is not root, and sudo without a password");
+        return;
+    }
+    std::fs::create_dir(dir.path("top")).expect("a directory");
+    let x = dir.path("top/x");
+    for (old, new) in [(0o604, 0o600), (0o644, 0o604), (0o640, 0o600), (0o666, 0o606), (0o646, 0o604), (0o600, 0o600)] {
+        let _ = std::fs::remove_file(&x);
+        std::fs::write(&x, "old").expect("a file");
+        std::fs::set_permissions(&x, PermissionsExt::from_mode(old)).expect("mode");
+        assert!(sudo(&["chgrp", "0", x.to_str().expect("text")]));
+        check(Target::Native, &dir, "top", &[("write|x|new", "ok")]);
+        assert_eq!(x.metadata().expect("metadata").mode() & 0o7777, new, "{old:o}");
+    }
 }
 
 /// No link is followed below the directory, wherever it stands and whatever it leads to; what only names it is about the link itself.

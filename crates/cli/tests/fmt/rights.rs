@@ -3,7 +3,7 @@ use super::*;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::Command;
 use std::time::Duration;
-use vow_cli::replace::{rewrite, Ready};
+use vow_cli::replace::{create, rewrite, Ready};
 
 const BEFORE: &str = "proc main()->i64{let x=1;let y=2;y}\n";
 
@@ -151,7 +151,7 @@ fn a_file_of_somebody_else() {
     };
     let top = TempDir::new("fmt-other");
     if top.0.metadata().expect("metadata").uid() == 0 || !sudo(&["true"]) {
-        eprintln!("not run: it needs a user who is not root, and sudo");
+        println!("NOT RUN: a_file_of_somebody_else needs a user who is not root, and sudo without a password");
         return;
     }
     let dir = start(&top);
@@ -334,4 +334,37 @@ fn a_changed_file_keeps_its_list_and_its_attributes() {
             kept("fmt-list", prepare, make, rights);
         }
     }
+}
+
+/// A `vow.lock` that was not there is made like the others: what a kill leaves has one name, and a write that fails leaves nothing.
+#[test]
+fn a_new_lock() {
+    let top = TempDir::new("fmt-lock");
+    let dir = start(&top);
+    let made = run(&dir, &["add", "other", "--path", "../other"]);
+    assert_eq!(made.status, Some(0), "{}", made.stderr);
+    assert_eq!(
+        (names(&dir), dir.join("vow.lock").metadata().expect("metadata").mode() & 0o7777),
+        (vec!["a.vow".into(), "vow.lock".into(), "vow.pkg".into()], 0o644)
+    );
+    let bytes = vec![b'x'; 4_000_000];
+    let f = dir.join("new");
+    let (done, seen) = (std::sync::atomic::AtomicBool::new(false), std::sync::Mutex::new(std::collections::BTreeSet::new()));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                seen.lock().expect("a lock").extend(names(&dir).into_iter().filter(|n| n.starts_with('.')));
+            }
+        });
+        for _ in 0..20 {
+            let _ = std::fs::remove_file(&f);
+            create(&f, &bytes).expect("a file");
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let seen = seen.into_inner().expect("a lock");
+    assert!(seen.iter().all(|n| n.starts_with(".vow-") && n.ends_with(".tmp")), "{seen:?}");
+    // One that is there stays.
+    assert!(create(&f, b"other").is_err());
+    assert_eq!(std::fs::read(&f).expect("a file"), bytes);
 }

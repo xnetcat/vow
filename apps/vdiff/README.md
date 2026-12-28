@@ -23,7 +23,7 @@ of context less (`--fuzz N`), as `patch` does and with the same messages. `--rev
 `--strip N` leaves out the first N directories of the names; without it, `a/` and `b/` of git go.
 
 All files are changed, or none. The new texts are written beside the files and to the disk before the first one gets its name. If one hunk does not fit, no file is changed. If a file cannot take its place or cannot be removed, those before it get
-their old text back, and the directories that were made go away. For that a patch for more than one file makes a copy of each file that it changes. A line that is no part of the patch and stands before the hunks of a file, a file without hunks and a hunk without a file are errors; blank lines before the first hunk are not.
+their old text back, and the directories that were made go away. For that a patch for more than one file makes a copy of each file that it changes. A line that is no part of the patch and stands before the hunks of a file, a file without hunks, a hunk without a file and a patch of git that was cut off are errors (one that ends behind the lines about a mode is a whole patch, as for `git apply`); blank lines before the first hunk are not.
 A patch cannot have a file `n` and a file `n/m`, not even if it removes the first.
 
 What an error does not do, a kill can. If it is stopped

@@ -9,7 +9,10 @@ import "std/text.vow";
 import "std/vec.vow";
 
 // No object is unpacked that is larger.
-fn vbat.most() -> i64 { 67108864 }
+fn vbat.most() -> i64 { 16777216 }
+
+// An object can be made from another one, and that from another one. No more bytes are made for one file, in all.
+fn vbat.most_made() -> i64 { 536870912 }
 
 // The number in `n` bytes from `i` on, the highest first. One of eight bytes that is too large for an `i64` is below 0.
 fn vbat.be(ref s: Str, i: i64, n: i64) -> i64 decreases n {
@@ -184,10 +187,10 @@ proc vbat.in_index(ref index: Str, ref name: Str) -> Str {
 
 // ----- Objects -----
 
-// An object: `kind` is 3 for a file, as in packs, and 0 if it is not there.
-type vbat.Object : Own { object(kind: i64, s: Str) }
+// An object: `kind` is 3 for a file, as in packs, and 0 if it is not there. `made`: how many bytes were made for it.
+type vbat.Object : Own { object(kind: i64, s: Str, made: i64) }
 
-fn vbat.no_object() -> vbat.Object { vbat.Object.object(0, "") }
+fn vbat.no_object() -> vbat.Object { vbat.Object.object(0, "", 0) }
 
 fn vbat.push_hex(out: Str, ref s: Str, i: i64, end: i64) -> Str decreases end - i {
   if 0 <= i && i < end {
@@ -211,7 +214,7 @@ proc vbat.loose(ref objects: Str, ref id: Str) -> vbat.Object {
         ok(s) => {
           let zero = option.or(text.find_byte(s, 0, 0), -1);
           let r = if text.starts_with(s, "blob ") && 0 < zero {
-            vbat.Object.object(3, text.slice(s, zero + 1, Str.len(s)))
+            vbat.Object.object(3, text.slice(s, zero + 1, Str.len(s)), Str.len(s))
           } else {
             vbat.no_object()
           };
@@ -450,8 +453,8 @@ rec {
       vbat.no_object()
     } else {
       // The base comes first: with a circle in a damaged pack, nothing large is held on the way.
-      let object(sort, base) = if kind == 3 {
-        vbat.Object.object(3, "")
+      let object(sort, base, before) = if kind == 3 {
+        vbat.Object.object(3, "", 0)
       } else if kind == 6 {
         let back = vbat.offset(head, after);
         if 0 < back { vbat.in_pack(x, p, from - back, left - 1, packs) } else { vbat.no_object() }
@@ -466,7 +469,7 @@ rec {
         Str.drop(id);
         r
       };
-      if sort != 3 {
+      if sort != 3 || vbat.most_made() < before + size {
         Str.drop(base);
         vbat.no_object()
       } else {
@@ -480,13 +483,14 @@ rec {
           vbat.no_object()
         } else if kind == 3 {
           Str.drop(base);
-          vbat.Object.object(3, s)
+          vbat.Object.object(3, s, size)
         } else {
           let made = vbat.patched(base, s);
           let good = Str.len(made) == vbat.size_at(s, vbat.after_offset(s, 0));
           Str.drop(base);
           Str.drop(s);
-          vbat.Object.object(if good { 3 } else { 0 }, made)
+          let all = before + size + Str.len(made);
+          vbat.Object.object(if good { 3 } else { 0 }, made, all)
         }
       }
     };
@@ -496,9 +500,9 @@ rec {
 
   // The object `id`.
   proc vbat.object(ref x: vbat.Store, ref id: Str, left: i64, packs: i64) -> vbat.Object {
-    let object(kind, s) = vbat.loose(x.objects, id);
+    let object(kind, s, made) = vbat.loose(x.objects, id);
     if kind != 0 || packs <= 0 {
-      vbat.Object.object(kind, s)
+      vbat.Object.object(kind, s, made)
     } else {
       Str.drop(s);
       match vbat.find(x, id) {
@@ -542,9 +546,9 @@ proc vbat.indexed(ref path: Str) -> option.Owned(Str) {
   let found = if id == "" {
     vbat.no_object()
   } else {
-    let object(kind, s) = vbat.object_in(Str.clone(objects), id);
+    let object(kind, s, made) = vbat.object_in(Str.clone(objects), id);
     if kind != 0 {
-      vbat.Object.object(kind, s)
+      vbat.Object.object(kind, s, made)
     } else {
       // Another repository that has the objects of this one.
       Str.drop(s);
@@ -563,7 +567,7 @@ proc vbat.indexed(ref path: Str) -> option.Owned(Str) {
   };
   Str.drop(id);
   Str.drop(objects);
-  let object(kind, s) = found;
+  let object(kind, s, _) = found;
   if kind == 3 {
     option.Owned.some(s)
   } else {

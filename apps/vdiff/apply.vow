@@ -370,13 +370,44 @@ proc vdiff.octal(ref s: Str, i: i64) -> i64 {
   }
 }
 
-// What stands in a patch of git before the names: `start` is the place of its `diff --git`, or -1.
+// What stands in a patch of git before the names: `start` is the place of its `diff --git`, or -1. `open`: all lines since then say something about the file. `torn`: hunks have
+// to follow.
 type vdiff.Head {
-  head(start: i64, was: i64, mode: i64, born: Bool, dead: Bool, moved: Bool, binary: Bool),
+  head(
+    start: i64, was: i64, mode: i64, born: Bool, dead: Bool, moved: Bool, binary: Bool, open: Bool,
+    torn: Bool
+  ),
 }
 
 fn vdiff.no_head(start: i64) -> vdiff.Head {
-  vdiff.Head.head(start, -1, -1, false, false, false, false)
+  vdiff.Head.head(start, -1, -1, false, false, false, false, true, false)
+}
+
+// Whether the line `index OLD..NEW` at `i` is that of a file without a line that comes or goes. Any other content needs hunks.
+proc vdiff.is_empty_index(ref s: Str, i: i64) -> Bool {
+  let end = diff.line_end(s, i);
+  let zeros = loop (k: i64 = i + 6) -> i64 {
+    if text.byte_at(s, k) == '0' { continue(k + 1) } else { break(k) }
+  };
+  let born = i + 6 < zeros && text.matches_at(s, "..", zeros);
+  let from = if born { zeros + 2 } else { i + 6 };
+  let to = loop (k: i64 = from) -> i64 {
+    let b = text.byte_at(s, k);
+    if text.is_digit(b) || b in 'a'..'g' { continue(k + 1) } else { break(k) }
+  };
+  // The names of an empty file, for SHA-1 and SHA-256.
+  let is_name: proc(ref name: Str) -> Bool = proc(ref name: Str) => from < to
+    && to - from <= Str.len(name) && diff.same_bytes(s, from, name, 0, to - from);
+  let empty = is_name("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+    || is_name("473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813");
+  empty && (born || text.matches_at(s, "..0", to)) && to < end
+}
+
+// Whether the text ends in the middle of the line at `i`, which could have become one that begins with `whole`.
+proc vdiff.is_cut(ref s: Str, i: i64, ref whole: Str) -> Bool {
+  let n = Str.len(s) - i;
+  diff.line_end(s, i) == Str.len(s) && text.byte_at(s, Str.len(s) - 1) != '\n' && 0 < n
+    && n <= Str.len(whole) && diff.same_bytes(s, i, whole, 0, n)
 }
 
 // Whether a hunk begins at `i`, or one of a patch with several old files (`@@@`).
@@ -391,12 +422,14 @@ proc vdiff.section(ref s: Str, i: i64) -> vdiff.Section {
     let next = diff.line_end(s, i);
     let last = Str.len(s) <= i;
     if last || text.matches_at(s, "diff --git ", i) {
-      // Without lines: only an empty file that comes or goes, permissions, another name, or a binary file.
-      if 0 <= x.start && (x.was != x.mode || x.born || x.dead || x.moved || x.binary) {
+      // Without lines: only an empty file that comes or goes, permissions, another name, or a binary file. Else the patch was cut off.
+      if 0 <= x.start {
         let names(old, new) = vdiff.git_names(s, x.start);
+        let part = !x.born && !x.dead && (x.was < 0 || x.mode < 0);
+        let torn = (x.torn || part) && !x.moved && !x.binary;
         break(
           vdiff.Section.section(
-            old, new, x.born, x.dead, x.was, x.mode, x.moved, x.binary, i, true, false
+            old, new, x.born, x.dead, x.was, x.mode, x.moved, x.binary, i, true, torn
           )
         )
       } else if last {
@@ -419,7 +452,7 @@ proc vdiff.section(ref s: Str, i: i64) -> vdiff.Section {
       )
     } else if vdiff.is_hunk(s, i) {
       break(vdiff.Section.stray(i))
-    } else if x.start < 0 {
+    } else if x.start < 0 || !x.open {
       continue(next, x)
     } else if text.matches_at(s, "old mode ", i) {
       continue(next, x with { was = vdiff.octal(s, i + 9) })
@@ -429,12 +462,20 @@ proc vdiff.section(ref s: Str, i: i64) -> vdiff.Section {
       continue(next, x with { mode = vdiff.octal(s, i + 14), born = true })
     } else if text.matches_at(s, "deleted file mode ", i) {
       continue(next, x with { was = vdiff.octal(s, i + 18), dead = true })
-    } else if text.matches_at(s, "rename from ", i) || text.matches_at(s, "copy from ", i) {
+    } else if text.matches_at(s, "index ", i) {
+      continue(next, x with { torn = x.torn || !vdiff.is_empty_index(s, i) })
+    } else if text.matches_at(s, "similarity index ", i)
+      || text.matches_at(s, "dissimilarity index ", i) {
+      continue(next, x)
+    } else if text.matches_at(s, "rename ", i) || text.matches_at(s, "copy ", i) {
       continue(next, x with { moved = true })
     } else if text.matches_at(s, "GIT binary patch", i) || text.matches_at(s, "Binary files ", i) {
       continue(next, x with { binary = true })
     } else {
-      continue(next, x)
+      // What follows is text between two patches, such as that of a mail.
+      let torn = text.matches_at(s, "--- ", i) || vdiff.is_cut(s, i, "--- ")
+        || vdiff.is_cut(s, i, "index ");
+      continue(next, x with { open = false, torn = x.torn || torn })
     }
   }
 }

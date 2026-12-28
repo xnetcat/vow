@@ -45,11 +45,10 @@ fn write(path: &Path, text: &str) -> Result<(), Failure> {
 /// Gives the file `name` of the package at `dir` the text `new`. `old`: what was read from it, or `None` if it was not there.
 fn change(dir: &Path, name: &str, old: Option<&str>, new: &str) -> Result<(), Failure> {
     let path = dir.join(name);
-    let Some(old) = old else { return write(&path, new) };
+    let failed = |e| Failure::Io(format!("cannot write {}: {e}", path.display()));
+    let Some(old) = old else { return crate::replace::create(&path, new.as_bytes()).map_err(failed) };
     // A link stays one: `read_of_package` has looked where it leads.
-    disk::canonicalize(&path)
-        .and_then(|file| crate::replace::rewrite(&file, old.as_bytes(), new.as_bytes()))
-        .map_err(|e| Failure::Io(format!("cannot write {}: {e}", path.display())))
+    disk::canonicalize(&path).and_then(|file| crate::replace::rewrite(&file, old.as_bytes(), new.as_bytes())).map_err(failed)
 }
 
 /// The lock of the package at `dir`, if there is one. A lock that is damaged or cannot be read

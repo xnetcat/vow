@@ -176,12 +176,15 @@ proc main() -> i64 {
 | `dir.rename(d, p, e, q)`, `dir.place(d, p, e, q)` | from `d` to `e`; `place` is `io.exists()` if something is there |
 | `dir.rename_new(from, to)` | `fs.rename` for whole paths that replaces nothing |
 
-A file that `dir.write`, `dir.keep` or `archive.keep` replaces gives the new one its permissions (0777), its group and its access list, also while that is written. If the new one cannot
-have the group or the list, its permissions have nothing for the group. Setuid and setgid do not stay. In WebAssembly no access list is seen, and in WASI there are no permissions: a new file has those that the host gives it.
+A file that `dir.write` or `dir.keep` replaces gives the new one its permissions (0777), its group and its access list, before anything is written to it and again at the end. If the new one cannot
+have the group or the list, its own group may do nothing with it, and the others no more than the old group could. Setuid and setgid do not stay. On macOS the new file has the list that its directory
+gives to new files for a moment, while it is empty. In WebAssembly no access list is seen, and in WASI there are no permissions: a new file has those that the host gives it.
+
+What comes out of an archive has the permissions of its entry less the mask of the user, whatever was there before: `archive.create`, `archive.draft` and `archive.keep` take nothing over from a file that they replace.
 
 Until it is complete a file is called `.vow-N.part`, where `N` is a random number (so a program that writes like this also reaches `random` in `vow effects`). Names that begin with `.vow-` and end with
-`.part` or `.new`, in small letters or capitals, are `io.invalid()` for all that makes, changes or removes something here and in `std/archive.vow`. They can be read and are in the list of a directory. One that is
-still there after a program was killed goes away with `fs.remove`. `dir.keep` is `io.not_found()` if the name has another file by then.
+`.part` or `.new`, in small letters or capitals, are `io.invalid()` for all that makes, writes or moves something here and in `std/archive.vow`. They can be read, are in the list of a directory, and
+`dir.remove` removes one that is still there after a program was killed. `dir.keep` is `io.not_found()` if its file was removed, or the name has another file by then.
 
 A link where a directory has to be is `io.not_directory()`, and one where a file has to be is `dir.is_link()`. A second name of a file (`ln` without `-s`) and a
 file system that is mounted below the directory are parts of it. `place`, `keep_new` and `rename_new` are the error `io.invalid()` on a file system that has no such rename,
