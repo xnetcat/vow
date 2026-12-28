@@ -5,8 +5,8 @@
 //   jpeg.write(picture, quality, half) a file; `quality` from 1 to 100, `half`: colours at half the width and height
 //
 // Files are read that have eight bits a sample and Huffman codes, baseline or progressive, with 1, 3 or 4 components: grey, colour,
-// and the inks of printers. A cut or damaged file is an error, not half a picture. How a camera was held (Exif) and colour profiles
-// are passed over. A file that claims more pixels than its length can have is refused before memory is reserved for them.
+// and the inks of printers. A cut or damaged file is an error, not half a picture: also one in which a restart is missing or data is
+// left behind the last block, other than zeros. How a camera was held (Exif) and colour profiles are passed over. A file that claims more pixels than its length can have is refused before memory is reserved for them.
 
 import "std/deflate.vow";
 import "std/image.vow";
@@ -41,7 +41,13 @@ fn jpeg.reason(why: i64) -> Str {
   } else if why == 9 {
     "a part of the picture is missing"
   } else {
-    if why == 10 { "the header of a scan is wrong" } else { "the header of the picture is wrong" }
+    if why == 10 {
+      "the header of a scan is wrong"
+    } else if why == 12 {
+      "a scan has more than its blocks"
+    } else {
+      if why == 13 { "a part of a scan is missing" } else { "the header of the picture is wrong" }
+    }
   }
 }
 
@@ -55,21 +61,24 @@ fn jpeg.two(ref s: Str, i: i64) -> i64 { 256 * text.byte_at(s, i) + text.byte_at
 // `fast` says for the next 10 bits: the length of the word, 0 if it is longer; from bit 5 on the length with the number behind it,
 // 0 if that is longer than 10 bits or there is none; from bit 10 on the symbol; from bit 18 on the number. `slow` has for the lengths
 // 1 to 16 the first word that is too large, with zeros up to 16 bits, and then what to add to a word for its place in `symbols`.
+//
+// `restart`: how many units come between two restarts, or 0. `adobe`: which colours the mark of Adobe says, or -1. `jfif`: whether the
+// file says that it is JFIF.
 type jpeg.Tables : Own {
   tables(
     quant: I16s(256), have: i64, fast: I32s(8192), slow: I32s(256), symbols: Bytes(2048),
-    restart: i64, adobe: i64
+    restart: i64, adobe: i64, jfif: Bool
   ),
 }
 
 fn jpeg.new_tables() -> jpeg.Tables {
   jpeg.Tables.tables(
-    I16s.new(256, 1), 0, I32s.new(8192, 0), I32s.new(256, 0), Bytes.new(2048, 0), 0, -1
+    I16s.new(256, 1), 0, I32s.new(8192, 0), I32s.new(256, 0), Bytes.new(2048, 0), 0, -1, false
   )
 }
 
 fn jpeg.free_tables(t: jpeg.Tables) -> Unit {
-  let tables(quant, _, fast, slow, symbols, _, _) = t;
+  let tables(quant, _, fast, slow, symbols, _, _, _) = t;
   let _ = I16s.drop(quant);
   let _ = I32s.drop(fast);
   let _ = I32s.drop(slow);
@@ -114,11 +123,11 @@ fn jpeg.quants(ref s: Str, i: i64, end: i64, t: jpeg.Tables) -> jpeg.Told decrea
     if 31 < x || 3 < k || x < 0 || end < next || next <= i {
       jpeg.Told.told(t, 3)
     } else {
-      let tables(quant, have, fast, slow, symbols, restart, adobe) = t;
+      let tables(quant, have, fast, slow, symbols, restart, adobe, jfif) = t;
       let quant = jpeg.quant_one(s, i + 1, wide, quant, 64 * i64.and(k, 3), 0);
       let have = i64.or(have, i64.shl(1, k));
       jpeg.quants(
-        s, next, end, jpeg.Tables.tables(quant, have, fast, slow, symbols, restart, adobe)
+        s, next, end, jpeg.Tables.tables(quant, have, fast, slow, symbols, restart, adobe, jfif)
       )
     }
   }
@@ -179,7 +188,7 @@ type jpeg.Built : Own {
   built(fast: I32s(8192), slow: I32s(256), symbols: Bytes(2048), k: i64, ok: Bool),
 }
 
-// The words of `len` bits and longer ones. The numbers of them are at `at`, the symbols from `i` on.
+// The words of `len` bits and longer ones. The numbers of them are at `at`, the symbols from `i` on. No word may be of ones only.
 fn jpeg.code(
   ref s: Str, at: i64, i: i64, h: i64, len: i64, k: i64, word: i64, fast: I32s(8192),
   slow: I32s(256), symbols: Bytes(2048)
@@ -188,7 +197,7 @@ fn jpeg.code(
   if len <= 16 {
     let count = i64.and(text.byte_at(s, at + len - 1), 255);
     let word = 2 * word;
-    if 256 < k || 256 < k + count || i64.shl(1, len) < word + count || word < 0 {
+    if 256 < k || 256 < k + count || i64.shl(1, len) <= word + count || word < 0 {
       jpeg.Built.built(fast, slow, symbols, k, false)
     } else {
       let place = 32 * h + len - 1;
@@ -218,13 +227,13 @@ fn jpeg.codes(ref s: Str, i: i64, end: i64, t: jpeg.Tables) -> jpeg.Told
       jpeg.Told.told(t, 3)
     } else {
       let h = i64.and(x, 3) + i64.and(i64.shr_u(x, 2), 4);
-      let tables(quant, have, fast, slow, symbols, restart, adobe) = t;
+      let tables(quant, have, fast, slow, symbols, restart, adobe, jfif) = t;
       let fast = jpeg.clear_code(fast, 1024 * h, 1024 * h + 1024);
       let built(fast, slow, symbols, k, ok) = jpeg.code(
         s, i + 1, i + 17, h, 1, 0, 0, fast, slow, symbols
       );
       let have = i64.or(have, i64.shl(16, h));
-      let t = jpeg.Tables.tables(quant, have, fast, slow, symbols, restart, adobe);
+      let t = jpeg.Tables.tables(quant, have, fast, slow, symbols, restart, adobe, jfif);
       let next = i + 17 + k;
       if !ok {
         jpeg.Told.told(t, 5)
@@ -304,7 +313,7 @@ fn jpeg.symbol(ref t: jpeg.Tables, h: i64, w: i64) -> i64 where 0 <= h && h <= 7
 // ----- Blocks -----
 
 // The numbers of blocks, 64 each. `p`: the next bit, or minus what is wrong. `x`: the first number of the block, or how many blocks
-// have nothing more in this scan.
+// have nothing more in this scan, or for `jpeg.others` how many bits say that.
 type jpeg.Block(n: i64) : Own { block(b: I16s(n), p: i64, x: i64) }
 
 // The first number of a block: how it differs from the last one.
@@ -329,7 +338,8 @@ fn jpeg.first(
   }
 }
 
-// The others from `k` to `end`.
+// The others from `k` to `end`. A word that ends the block may say more in a progressive file, which is for the caller: `x` bits follow
+// then. In other files there is nothing behind it.
 fn jpeg.others(
   ref d: Str, p: i64, ref t: jpeg.Tables, h: i64, ghost n: i64, b: I16s(n), at: i64, k: i64,
   end: i64, low: i64
@@ -358,8 +368,7 @@ fn jpeg.others(
         if run == 15 {
           jpeg.others(d, p + len, t, h, n, b, at, k + 16, end, low)
         } else {
-          let more = i64.shl(1, run) - 1 + jpeg.top(i64.shl(w, len), run);
-          jpeg.Block.block(b, p + len + run, more)
+          jpeg.Block.block(b, p + len, run)
         }
       } else if k + run <= end {
         let v = jpeg.extend(jpeg.top(i64.shl(w, len), size), size);
@@ -384,7 +393,8 @@ fn jpeg.refine(
   where 0 <= h && h <= 7 && 0 <= at && at <= n - 64 && 1 <= k && k <= 64 && end <= 63
     decreases 2 * (end + 1 - k) + (if skip == -1 { 1 } else { 0 }) {
   if end < k {
-    jpeg.Block.block(b, p, if 0 < left { left - 1 } else { 0 })
+    // A new number that found no place is one too many.
+    jpeg.Block.block(b, if new != 0 { -7 } else { p }, if 0 < left { left - 1 } else { 0 })
   } else {
     let w = jpeg.peek(d, p);
     if skip == -1 {
@@ -725,6 +735,16 @@ fn jpeg.header(ref s: Str, i: i64, n: i64, progressive: Bool) -> jpeg.Header {
   }
 }
 
+// How many blocks a file has at least: those that the picture needs of each component from `c` on. What is kept can be more, because a
+// scan of several components fills its last unit.
+fn jpeg.needed(ref f: jpeg.Frame, c: i64) -> i64 decreases f.count - c {
+  if 0 <= c && c < f.count {
+    jpeg.about(f, c, 6) * jpeg.about(f, c, 7) + jpeg.needed(f, c + 1)
+  } else {
+    0
+  }
+}
+
 fn jpeg.free_frame(f: jpeg.Frame) -> Unit {
   let frame(_, _, _, _, _, _, _, _, info) = f;
   Array.drop(info)
@@ -864,7 +884,12 @@ fn jpeg.step(
     if 0 < x.left {
       jpeg.Block.block(b, p, x.left - 1)
     } else {
-      jpeg.others(d, p, t, others, n, b, at, from, end, low)
+      let block(b, p, run) = jpeg.others(d, p, t, others, n, b, at, from, end, low);
+      if 0 <= p && 0 < run {
+        jpeg.Block.block(b, p + run, i64.shl(1, run) - 1 + jpeg.top(jpeg.peek(d, p), run))
+      } else {
+        jpeg.Block.block(b, p, 0)
+      }
     }
   }
 }
@@ -918,6 +943,11 @@ fn jpeg.unit(
   }
 }
 
+// Whether nothing but zeros is left from the byte `i` on. Some cameras fill the last bytes of a scan with them.
+fn jpeg.used_up(ref d: Str, i: i64) -> Bool decreases Str.len(d) - i {
+  if Str.len(d) - 16 <= i { true } else { text.byte_at(d, i) == 0 && jpeg.used_up(d, i + 1) }
+}
+
 // The units of a scan from the unit `u` on, of which `left` come before the next restart.
 type jpeg.Went(n: i64, m: i64) : Own { went(b: I16s(n), out: Bytes(m), next: i64, why: i64) }
 
@@ -932,12 +962,17 @@ fn jpeg.units(
   } else if 8 * (Str.len(d) - 16) < x.p {
     let _ = Str.drop(d);
     jpeg.Went.went(b, out, next, 2)
+  } else if (c.all <= u || left == 0) && !jpeg.used_up(d, i64.shr_u(x.p + 7, 3)) {
+    let _ = Str.drop(d);
+    jpeg.Went.went(b, out, next, 12)
   } else if c.all <= u {
     let _ = Str.drop(d);
     jpeg.Went.went(b, out, next, 0)
   } else if left == 0 {
-    // A marker that says to begin anew, and the bytes behind it.
-    if i64.and(text.byte_at(s, next + 1), 0xf8) == 0xd0 {
+    // A marker that says to begin anew, and the bytes behind it. The markers count from 0 to 7 and again.
+    let mark = text.byte_at(s, next + 1);
+    let turn = if 0 < t.restart { i64.and(i64.div(u, t.restart) - 1, 7) } else { 0 };
+    if mark == 0xd0 + turn {
       let segment(d, next) = jpeg.segment(s, next + 2, text.clear(d));
       let work(b, out, x) = jpeg.unit(
         d, t, f, c, 0, ux, uy, n, b, m, out, jpeg.Place.place(0, 0, 0, 0, 0, 0)
@@ -949,7 +984,7 @@ fn jpeg.units(
       )
     } else {
       let _ = Str.drop(d);
-      jpeg.Went.went(b, out, next, 2)
+      jpeg.Went.went(b, out, next, if i64.and(mark, 0xf8) == 0xd0 { 13 } else { 2 })
     }
   } else {
     let work(b, out, x) = jpeg.unit(d, t, f, c, 0, ux, uy, n, b, m, out, x);
@@ -1320,16 +1355,20 @@ fn jpeg.table(ref s: Str, kind: i64, i: i64, end: i64, t: jpeg.Tables) -> jpeg.T
     jpeg.quants(s, i, end, t)
   } else if kind == 0xc4 {
     jpeg.codes(s, i, end, t)
-  } else if kind == 0xdd || kind == 0xee && text.matches_at(s, "Adobe", i) && 12 <= end - i {
-    let tables(quant, have, fast, slow, symbols, restart, adobe) = t;
+  } else if kind == 0xdd || kind == 0xee && text.matches_at(s, "Adobe", i) && 12 <= end - i
+    || kind == 0xe0 && text.matches_at(s, "JFIF\0", i) && 5 <= end - i {
+    let tables(quant, have, fast, slow, symbols, restart, adobe, jfif) = t;
     let restart = if kind == 0xdd { image.max(0, jpeg.two(s, i)) } else { restart };
     let adobe = if kind == 0xee { text.byte_at(s, i + 11) } else { adobe };
+    let jfif = jfif || kind == 0xe0;
     jpeg.Told.told(
-      jpeg.Tables.tables(quant, have, fast, slow, symbols, restart, adobe),
+      jpeg.Tables.tables(quant, have, fast, slow, symbols, restart, adobe, jfif),
       if kind == 0xdd && end - i != 2 { 3 } else { 0 }
     )
   } else {
-    jpeg.Told.told(t, if 0xe0 <= kind && kind < 0xf0 || kind == 0xfe { 0 } else { 4 })
+    // Notes of programs, and what arithmetic coding would need, which this file does not have.
+    let passes = 0xe0 <= kind && kind < 0xf0 || kind == 0xfe || kind == 0xcc;
+    jpeg.Told.told(t, if passes { 0 } else { 4 })
   }
 }
 
@@ -1340,6 +1379,9 @@ fn jpeg.begin(ref s: Str, i: i64, t: jpeg.Tables) -> jpeg.Begun
   let n = jpeg.two(s, j);
   if kind < 0 {
     jpeg.fails(t, -kind)
+  } else if kind == 1 && i < j && j <= Str.len(s) {
+    // A marker alone, which means nothing here.
+    jpeg.begin(s, j, t)
   } else if j < i || Str.len(s) - j < 2 || n < 2 || Str.len(s) - j < n {
     jpeg.fails(t, if n < 2 && 2 <= Str.len(s) - j { 3 } else { 2 })
   } else if kind == 0xc0 || kind == 0xc1 || kind == 0xc2 {
@@ -1451,6 +1493,9 @@ fn jpeg.scans(
     jpeg.Ended.ended(t, p, b, out, if i64.and(seen, all) == all { 0 } else { 9 })
   } else if kind < 0 {
     jpeg.Ended.ended(t, p, b, out, -kind)
+  } else if (kind == 1 || i64.and(kind, 0xf8) == 0xd0) && i < j && j <= Str.len(s) {
+    // Markers alone. Some programs write a restart also behind the last block.
+    jpeg.scans(s, j, t, p, f, seen, n, b, m, out)
   } else if j < i || Str.len(s) - j < 2 || size < 2 || Str.len(s) - j < size {
     jpeg.Ended.ended(t, p, b, out, if size < 2 && 2 <= Str.len(s) - j { 3 } else { 2 })
   } else if kind == 0xda {
@@ -1486,6 +1531,9 @@ fn jpeg.scans(
         }
       },
     }
+  } else if kind == 0xdc && size == 4 && jpeg.two(s, j + 2) == f.height {
+    // The height once more. Another one than the header's is not read here.
+    jpeg.scans(s, j + size, t, p, f, seen, n, b, m, out)
   } else {
     let told(t, why) = jpeg.table(s, kind, j + 2, j + size, t);
     if why != 0 {
@@ -1515,14 +1563,14 @@ fn jpeg.size(ref s: Str) -> option.Option(jpeg.Size) {
   }
 }
 
-// Which colours the components are, as in `jpeg.pixels`.
-fn jpeg.kind(ref f: jpeg.Frame, adobe: i64) -> i64 {
+// Which colours the components are, as in `jpeg.pixels`. A JFIF file has brightness and differences, whatever else it says.
+fn jpeg.kind(ref f: jpeg.Frame, adobe: i64, jfif: Bool) -> i64 {
   if f.count == 1 {
     0
   } else if f.count == 3 {
     let letters = jpeg.about(f, 0, 0) == 'R' && jpeg.about(f, 1, 0) == 'G'
       && jpeg.about(f, 2, 0) == 'B';
-    if adobe == 0 || adobe < 0 && letters { 2 } else { 1 }
+    if !jfif && (adobe == 0 || adobe < 0 && letters) { 2 } else { 1 }
   } else {
     if adobe < 0 { 3 } else if adobe == 2 { 5 } else { 4 }
   }
@@ -1550,12 +1598,13 @@ fn jpeg.read(ref s: Str, most: i64) -> jpeg.Read(most) {
         let width = f.width;
         let height = f.height;
         let blocks = f.blocks;
+        let needed = jpeg.needed(f, 0);
         let bytes = f.bytes;
         if width < 1 || 65535 < width || height < 1 || 65535 < height || most < width * height {
           let _ = jpeg.free_tables(t);
           let _ = jpeg.free_frame(f);
           jpeg.Read.too_large(most)
-        } else if 8 * Str.len(s) < blocks || blocks < 1 || 0x1000000000 < blocks || bytes < 0
+        } else if 8 * Str.len(s) < needed || blocks < 1 || 0x1000000000 < blocks || bytes < 0
           || 0xfffffff0000 < bytes || i < 0 {
           // Each block has a bit at least.
           let _ = jpeg.free_tables(t);
@@ -1577,7 +1626,7 @@ fn jpeg.read(ref s: Str, most: i64) -> jpeg.Read(most) {
           let _ = Array.drop(low);
           let _ = I16s.drop(quant);
           let _ = I16s.drop(b);
-          let kind = jpeg.kind(f, t.adobe);
+          let kind = jpeg.kind(f, t.adobe, t.jfif);
           let _ = jpeg.free_tables(t);
           if why != 0 {
             let _ = Bytes.drop(out);
