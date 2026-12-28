@@ -2,7 +2,7 @@
 //! assembler of the GNU binutils, those for ARM64 from its manual.
 
 use super::*;
-use crate::meaning::{Asks, Lane, LaneOp, Meaning, Real, Whole};
+use crate::meaning::{Asks, Lane, LaneOp, Meaning, Real, RealOne, Whole};
 
 const LESS: Asks = Asks::Real { is: Is::Less, not: false };
 const SAME: Asks = Asks::Real { is: Is::Same, not: false };
@@ -144,6 +144,36 @@ fn a_step_too_many_or_too_few_is_found() {
     fails(min("90 90 90 90"), OTHER);
 }
 
+/// `f64.to_i64` for x86-64, whose instruction gives the least number for all that do not fit.
+#[test]
+fn a_jump_that_is_missing_within_an_instruction_is_found() {
+    let number = |jumps: [&str; 3]| {
+        let [fits, nan, large] = jumps;
+        // cvttsd2si rax, xmm0; cmp rax, 1; <jno done>; mov eax, 0; ucomisd xmm0, xmm0; <jp done>; xorps xmm1, xmm1;
+        // ucomisd xmm0, xmm1; movabs rax, i64::MAX; <ja done>; movabs rax, i64::MIN; done:
+        let text = format!(
+            "f2 48 0f 2c c0 48 83 f8 01 {fits} b8 00 00 00 00 66 0f 2e c0 {nan} 0f 57 c9 66 0f 2e c1 \
+             48 b8 ff ff ff ff ff ff ff 7f {large} 48 b8 00 00 00 00 00 00 00 80"
+        );
+        means(Arch::X86_64, Meaning::ToInt, &[16, RAX], 1, &text)
+    };
+    let right = ["71 28", "7a 1d", "77 0a"];
+    number(right).unwrap();
+    for k in 0..3 {
+        let mut jumps = right;
+        jumps[k] = "90 90";
+        fails(number(jumps), OTHER);
+    }
+    // The jump that all numbers take: what does not fit is the least number.
+    fails(number(["eb 28", "7a 1d", "77 0a"]), OTHER);
+    fails(means(Arch::X86_64, Meaning::ToInt, &[16, RAX], 1, "f2 48 0f 2c c0"), OTHER);
+    // fcvtzs x0, d0 has the right result for all of them. frintn is not frintz.
+    means(Arch::Arm64, Meaning::ToInt, &[32, 0], 1, "00 00 78 9e").unwrap();
+    let nearest = |text: &str| means(Arch::Arm64, Meaning::RealOne(RealOne::Nearest), &[32, 32], 1, text);
+    nearest("00 40 64 1e").unwrap();
+    fails(nearest("00 c0 65 1e"), OTHER);
+}
+
 /// `a < b ? a : b` is one instruction, whose operands have an order: it has the second one if they are not comparable.
 #[test]
 fn the_smaller_one_of_two_floats_is_the_right_one() {
@@ -153,4 +183,26 @@ fn the_smaller_one_of_two_floats_is_the_right_one() {
     pick(true, "f2 0f 5f c1").unwrap();
     fails(pick(true, "f2 0f 5d c1"), OTHER);
     fails(pick(false, "0f 28 d1 f2 0f 5d d0 0f 28 c2"), OTHER);
+}
+
+/// A division whose result nothing reads. In a build that tests for zero that is all its code does.
+#[test]
+fn a_division_by_zero_ends_the_program_also_without_a_result() {
+    let divide = |zero, text: &str| {
+        // What ends the program is a trap behind the return.
+        let c = code(ORIGIN, &[(text, true), ("c0 03 5f d6", true), ("00 00 20 d4", false)]);
+        let i = Inst { meaning: Meaning::Divide { rest: false, small: false, zero }, ..inst(Does::Compute, &[0, 1], &[2]) };
+        let end = End::Ret(vec![Arg::Value(1)]);
+        let source = Function { name: "dead".into(), words: vec![1; 3], params: vec![0, 1], blocks: vec![block(vec![i], end)] };
+        let places = vec![[reg(&[0, 1]), vec![Place::Nowhere]], [reg(&[1]), vec![]]];
+        let f = simple(0, ORIGIN, &c, source, [reg(&[0, 1]), reg(&[1])], places);
+        let mut image = image(Arch::Arm64, &c.bytes, vec![f]);
+        image.ends = vec![ORIGIN + 8];
+        check(&image)
+    };
+    // cbz x1, end; cbnz x1, end; nop
+    divide(true, "41 00 00 b4").unwrap();
+    fails(divide(true, "41 00 00 b5"), "the program ends");
+    fails(divide(true, "1f 20 03 d5"), "the program has to end, and goes on");
+    divide(false, "1f 20 03 d5").unwrap();
 }

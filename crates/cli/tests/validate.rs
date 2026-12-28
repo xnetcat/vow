@@ -314,23 +314,6 @@ fn it_finds_another_result_of_the_same_operands() {
     finds(&[path], 1, 40, &all.chain([(Fault::Amount, Arm64Linux)]).collect::<Vec<_>>(), 4);
 }
 
-/// Mistakes that the validator does not find yet: too few are refused.
-#[cfg(debug_assertions)]
-#[test]
-fn it_does_not_find_these_yet() {
-    use vow_backend::faults::Fault;
-    use vow_backend::Target::{Arm64Linux, X86_64Linux};
-    let dir = TempDir::new("yet");
-    let path = dir.path("values.vow");
-    std::fs::write(&path, VALUES).expect("write");
-    let kinds = [Fault::Jump];
-    let all = kinds.iter().flat_map(|f| [(*f, Arm64Linux), (*f, X86_64Linux)]);
-    let all: Vec<_> = all.collect();
-    for ((fault, target), (made, found)) in all.iter().zip(counted(&[path], 1, 40, &all, 4)) {
-        assert!(100 * found < 95 * made || made == 0, "{fault:?} for {target:?}: {found} of {made}");
-    }
-}
-
 /// The jump to the code for processors with AVX2: the wrong way round, or not there.
 #[cfg(debug_assertions)]
 #[test]

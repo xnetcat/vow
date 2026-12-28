@@ -87,7 +87,7 @@ pub(super) fn of(i: &Inst, test: Option<Test>, zero: bool, small: bool) -> Meani
         Inst::FUn { op, .. } => Meaning::RealOne(one(*op)),
         Inst::Conv { op, .. } => match op {
             ConvOp::FromInt => Meaning::FromInt,
-            ConvOp::ToInt => Meaning::Elsewhere,
+            ConvOp::ToInt => Meaning::ToInt,
             // It is a move, which is followed.
             ConvOp::ToBits | ConvOp::FromBits => Meaning::Elsewhere,
         },
