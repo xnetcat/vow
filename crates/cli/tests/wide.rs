@@ -351,6 +351,7 @@ fn what_is_proved_and_what_is_not() {
             "fn f(c: Bool, x: T) -> i64 where (if c { 0 } else { 5 }) > x, x > (if c { 0 } else { 1 }) { 1 }",
             "fn f(c: Bool, x: T) -> i64 where (if c { 0 } else { 5 }) <= x, x <= (if c { 0 } else { 1 }), x == (if c { 0 } else { 1 }) { 1 }",
             "fn f(c: Bool, a: T) -> T { let b = if c { a } else { 1 }; (if c { b } else { 1 }) - 1 }",
+            "fn f(c: Bool, a: T) -> i64 where (match c { false => 5, true => a }) < 7, (match c { false => 5, true => a }) - 1 != 7, (match c { false => 5, true => a }) == 7, 7 < (match c { false => 5, true => a }) { 1 }",
             "fn f(c: Bool, a: T) -> Bool { 5 < (if c { a } else { 1 }) && (if c { a } else { 1 }) == 1 && (match c { true => a, false => 1 }) <= a }",
         ];
         let bad = [
@@ -362,6 +363,14 @@ fn what_is_proved_and_what_is_not() {
             ("fn f(c: Bool, a: T) -> (if c { 0 } else { 5 }) > a { auto }", "E2035"),
             ("type S = T where self <= 9\nfn f(a: S) -> Eq(Bool, std.Ord.le(a, 5), true) { auto }", "E2035"),
             ("fn f(a: T) -> T { 1 + a }", "write `a + 1`"),
+            (
+                "fn f(o: option.Option(T)) -> T { let n = match o { some(v) => v, none => 0 }; n }",
+                "the arm for `none`, the first constructor, is a number, which alone is an `i64`; write `T.of(n)` there",
+            ),
+            (
+                "fn f(c: Bool, a: T) -> T { let n = if c { 0 } else { a }; n }",
+                "the first branch is a number, which alone is an `i64`; write `T.of(n)` there",
+            ),
             ("fn f(a: T, b: i64) -> T { a + b }", "E2002"),
             ("fn f(a: T, b: i64) -> Bool { b < a }", "E2002"),
             ("fn f() -> Eq(i64, 5, T.of(5)) { auto }", "E2002"),

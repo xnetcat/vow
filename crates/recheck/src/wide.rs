@@ -8,6 +8,8 @@ use crate::read::Expr;
 
 const U64: (&str, &str) = ("u64", "u64.of_bits");
 const I128: (&str, &str) = ("i128", "i128.of_words");
+/// The two types.
+pub(crate) const WIDE: [&str; 2] = [U64.0, I128.0];
 
 /// Whether the text `e` is a number, `5` or `-5`.
 pub(crate) fn is_number(e: &Expr) -> bool {

@@ -56,13 +56,15 @@ fn sides(t: &Term) -> Option<Sides<'_>> {
     if !equal && &**name != I64_LT && &**name != I64_LE {
         return None;
     }
-    let first = begins_with_number(a);
+    let is_number = |t: &Term| matches!(t, Term::Int { .. });
+    // Where both begin with a number, one that is more than that says the type: another arm of it can.
+    let first = begins_with_number(a) && (!begins_with_number(b) || is_number(a));
     // `a < 5` is looked at by [`Checker::infer_operator`].
-    ((equal || first) && !(first && begins_with_number(b))).then_some(Sides { head, a, b, first, equal, span: *span })
+    ((equal || first) && !(is_number(a) && is_number(b))).then_some(Sides { head, a, b, first, equal, span: *span })
 }
 
 /// Whether the first end of `t` is a number: alone that would make it an `i64`.
-fn begins_with_number(t: &Term) -> bool {
+pub(crate) fn begins_with_number(t: &Term) -> bool {
     match t {
         Term::Int { .. } => true,
         Term::Match { arms, .. } => arms.first().is_some_and(|a| begins_with_number(&a.body)),
@@ -110,6 +112,25 @@ impl Checker<'_> {
         let of = wide(&self.unrefined(expected)).filter(|_| is_number(&self.unrefined(actual)))?;
         let (one, when) = if of == U64 { ("a", " that is not negative") } else { ("an", "") };
         Some(format!("hint: `{of}.of(n)` makes {one} `{of}` of an `i64`{when}"))
+    }
+
+    /// Adds to the last error what helps when a `match` got the type `i64` from the arm for `ctor`, which is a number, and another arm is a
+    /// `u64` or an `i128`.
+    pub(crate) fn note_first_arm(&mut self, ctor: &str) {
+        let Some(d) = self.diags.last_mut().filter(|d| d.code == E_MISMATCH && d.notes.iter().any(|n| n == "expected: i64")) else {
+            return;
+        };
+        let Some(of) = d.notes.iter().find_map(|n| [U64, I128].into_iter().find(|of| n.strip_prefix("actual: ") == Some(of))) else {
+            return;
+        };
+        let of_first = if matches!(ctor, "true" | "false") {
+            "the first branch".into()
+        } else {
+            format!("the arm for `{ctor}`, the first constructor,")
+        };
+        d.notes.push(format!(
+            "hint: {of_first} is a number, which alone is an `i64`; write `{of}.of(n)` there, or say the type, as in `let x: {of} = ..`"
+        ));
     }
 
     /// The operand has none of the two types. It is taken out of a refinement, or what is wrong is said as for numbers: `s == 'a'` with a

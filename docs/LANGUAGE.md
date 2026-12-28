@@ -1491,6 +1491,7 @@ proc main() {
 - A number is a `u64` or an `i128` where one is expected: `fn f() -> u64 { 5 }`, `x + 1`, and in a comparison on both sides, `x == 5` and `5 < x`. In `1 + x` the first
   operand is an `i64`, so this is `E2002`. `-1` is no `u64` (`E2002`). A larger one than 9223372036854775807 is `u64.of_bits(-1)`, `i128.of_words(high, low)` or `u64.parse(s)`.
   In a comparison the side that begins with a number has the type of the other one: `(if c { 0 } else { 5 }) > x`. A pattern can be a number, too: `match x { 5 => .., _ => .. }`.
+  The arm of the first constructor says the type of a `match` (6.3). For an `option.Option(u64)` that is `none`, so `let n = match o { some(v) => v, none => 0 };` is `E2002`: write `let n: u64 = ..` or `none => u64.of(0)`.
 - `a +% b`, `a -% b` and `a *% b` wrap around modulo 2^64 or 2^128. They are `u64.add_wraps(a, b)`, `sub_wraps` and `mul_wraps`. `u64.try_add(a, b)` and so on give `none` for a result that does not fit.
 - For a proof `a + b` and `a +% b` are the same by definition, as for `i64`, so `a <= a + b` is not provable. `u64.sum_is(a, b)` says so, with `difference_is` and `product_is`, and all three for `i128`.
 - A condition in a type means the result that wraps around, and `T.check`, `from_json`, `gen`, a command line and a test with parameters compute that one. `type Below = u64 where self + 10 <= 100` has the

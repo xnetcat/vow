@@ -2534,6 +2534,16 @@ fn numbers_of_wide_types() {
                 "fn f(c: Bool, x: WIDE) -> i64 where (if c { 1 } else { 5 }) > x { 1 }",
             ],
         );
+        // The arm of the first constructor says the type of a `match`, wherever it stands (6.3).
+        add(
+            "fn f(c: Bool, x: WIDE) -> i64 where (match c { false => 5, true => x }) < 7 { 1 }",
+            &[
+                "fn f(c: Bool, x: WIDE) -> i64 where (match c { false => 5, true => x }) < 8 { 1 }",
+                "fn f(c: Bool, x: WIDE) -> i64 where (match c { false => 4, true => x }) < 7 { 1 }",
+                "fn f(c: Bool, x: WIDE) -> i64 where (match c { true => 5, false => x }) < 7 { 1 }",
+                "fn f(c: Bool, x: i64) -> i64 where (match c { false => 5, true => x }) < 7 { 1 }",
+            ],
+        );
         // Alone it is an `i64`.
         add(
             "fn f() -> i64 where Size.size(WIDE, 5) == 2 { 1 }",
@@ -2585,6 +2595,9 @@ fn numbers_of_wide_types() {
         "x < (if c { x } else { 5 })",
         "x > (if c { 0 } else { 5 }), (if c { 0 } else { 5 }) >= x, (if c { 0 } else { 5 }) == x, x != (if c { 0 } else { 5 })",
         "x < (match c { true => 0, false => 5 }), x - 1 in 1..=12, x *% 2 -% 1 in 1..x +% 5",
+        "(match c { false => 5, true => x }) < 7, (match c { false => 5, true => x }) == 7, (match c { false => 5, true => x }) - 1 < 7",
+        "7 < (match c { false => 5, true => x }), 7 != (match c { false => 5, true => x }), (match c { false => 5, true => x }) == (match c { true => x, false => 4 })",
+        "(match c { false => 5, true => { let y = x; y } }) >= x, true == { let y = match c { false => 5, true => x }; y - 1 < 7 }",
         "(if c { x } else { 5 }) - 1 < x, 5 <= (if c { x } else { 5 }), (if c { x } else { 5 }) == 5",
         "true == { let y = if c { x } else { 5 }; y + 1 < y }",
         "true == { let y = x + 5; 5 < y - 1 }",

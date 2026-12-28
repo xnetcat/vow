@@ -26,7 +26,7 @@ use crate::foreign::{is_word, RESULT};
 use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
 use crate::machine::Machine;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
-use crate::wide::{begins_with_number, is_literal, is_wrapping};
+use crate::wide::{begins_with_number, is_literal, is_number, is_wrapping};
 use crate::FUEL;
 
 pub use crate::read::{words, Unread};
@@ -1524,9 +1524,10 @@ where
     }
 
     /// Whether the text of the two operands of an operator, with a literal of a `u64` or an `i128` in them, shows that type. The first one
-    /// does. In a comparison one that begins with a number has the type of the other one (5.13).
+    /// does. In a comparison one that begins with a number has the type of the other one (5.13). Where both do, one that is more than a number says it.
     fn of_operands(&mut self, first: (&'p Expr<'s>, &TermRef), second: (&'p Expr<'s>, &TermRef), compares: bool) -> bool {
-        let (first, core) = if compares && begins_with_number(first.0) { second } else { first };
+        let turned = compares && begins_with_number(first.0) && (!begins_with_number(second.0) || is_number(first.0));
+        let (first, core) = if turned { second } else { first };
         let answer = self.type_of(core).map_or(Answer::Unknown, |ty| self.is_operand(first, core, &ty));
         self.is_noted(answer, || "the type of an operator whose operands are computed".into())
     }

@@ -31,6 +31,7 @@ use crate::suggest::false_when;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
 use crate::uses::Passed;
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, STEP_LIMIT, V};
+use crate::wide::begins_with_number;
 
 pub(crate) type R<T> = Result<T, ()>;
 
@@ -1580,6 +1581,8 @@ impl<'g> Checker<'g> {
         let apos = if pos == Pos::LoopTail || pos.runs() || pos.lends() { pos } else { Pos::Other };
         // Arms already checked while finding the motive, by index in `arms`.
         let mut done: Vec<Option<Arm>> = vec![None; arms.len()];
+        // The arm that says the type, when it is a number.
+        let mut number = None;
 
         // The motive (section 6.3).
         let (mname, mbody) = if let Some(m) = motive {
@@ -1646,6 +1649,7 @@ impl<'g> Checker<'g> {
                 return self.err(E_CANNOT_INFER, arms[ai].span, "the type of this arm is not a type of the match");
             };
             done[ai] = Some(arm_e);
+            number = begins_with_number(&arms[ai].body).then(|| arms[ai].ctor.clone());
             (Name::from("_"), body)
         };
         let mclo = Clo { env: self.ev.capture(&ctx.env), body: mbody.clone() };
@@ -1659,7 +1663,12 @@ impl<'g> Checker<'g> {
             }
             match self.arm(ctx, &info, &mclo, ci, arm, mode, apos) {
                 Ok(a) => out_arms.push(a),
-                Err(()) => ok = false,
+                Err(()) => {
+                    ok = false;
+                    if let Some(ctor) = &number {
+                        self.note_first_arm(ctor);
+                    }
+                }
             }
         }
         let rty = self.ev.inst(&mclo, sv.clone());

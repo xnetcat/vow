@@ -16,7 +16,7 @@ use crate::env::{any_node, global, spine};
 use crate::own::type_of;
 use crate::read::Expr;
 use crate::statement::{arguments, at_variable, Look, Path, MOST_LAYERS};
-use crate::wide::is_number;
+use crate::wide::{is_number, WIDE};
 
 /// How many types one declaration can ask for. The type of a call can need those of its arguments again.
 const MOST_TYPES: u32 = 20_000;
@@ -170,6 +170,7 @@ where
             Expr::If { .. } | Expr::Match { .. } | Expr::Let { .. } => {
                 let depth = self.depth;
                 let mut types = Vec::new();
+                let mut starts_with_number = false;
                 let known = self.ends(e, &t, &mut |l, e, t| {
                     let ty = l.written_type(e, t).and_then(|ty| {
                         let n = u32::try_from(l.depth - depth).ok()?;
@@ -177,10 +178,16 @@ where
                     });
                     // Behind another arm a literal has the type of that one.
                     if types.is_empty() || !is_number(e) {
+                        starts_with_number |= types.is_empty() && is_number(e);
                         types.extend(ty.clone());
                     }
                     ty.is_some()
                 });
+                // So has the first one if that is a `u64`: alone it would be an `i64`, and the arms would have two types. It is that of the
+                // first constructor which says the type (6.3), and that can stand further down.
+                if starts_with_number && types.get(1).is_some_and(|ty| WIDE.iter().any(|of| self.with_head(ty, &global(of)).is_some())) {
+                    types.remove(0);
+                }
                 let first = types.first().filter(|_| known)?.clone();
                 // Which arm says it is not looked for.
                 types[1..].iter().all(|ty| self.is_type(ty, &first) == Answer::Same).then_some(first)
