@@ -462,6 +462,8 @@ impl Gen<'_> {
         if let Some(known) = a64low::known(c) {
             return Err(known ^ planted!(Side));
         }
+        #[cfg(debug_assertions)]
+        let c = crate::faults::floats(c);
         let key = (c.test, c.a, c.b);
         let stale = self.flags.is_some_and(|(test, a, b)| a != c.a && (test, b) == (c.test, c.b));
         if self.flags != Some(key) && !(stale && planted!(Stale)) {
@@ -720,7 +722,13 @@ impl Gen<'_> {
     fn code_of(&mut self, i: Option<&Inst>) {
         #[cfg(debug_assertions)]
         let first = self.a.words();
+        #[cfg(debug_assertions)]
+        (self.a.within = true);
         i.into_iter().for_each(|i| self.inst(i));
+        #[cfg(debug_assertions)]
+        (self.a.within = false);
+        #[cfg(debug_assertions)]
+        self.a.wrong_steps(first);
         #[cfg(debug_assertions)]
         if self.a.words() > first + 1 && i.is_some_and(crate::faults::of_one_value) && crate::faults::here(crate::faults::Fault::Last) {
             self.a.forget_last();
