@@ -2341,3 +2341,111 @@ fn a_comma_after_the_last_condition() {
         ("fn f(ends: i64) -> i64 where 0 <= ends, ends < 9, { ends }", &["fn f(ends: i64) -> i64 where 0 <= ends, ends < 8, { ends }"]),
     ]);
 }
+
+/// The second checker refuses a file of the program that declares a name which it looks for, whatever the front end let through.
+#[test]
+fn a_program_declares_nothing_that_this_checker_looks_for() {
+    vow_kernel::with_big_stack(|| {
+        let base = Checked::library(&["builtins", "std", "operators"]);
+        let words: Vec<_> = vow_syntax::C_WORDS.iter().map(|(w, _)| (format!("fn {w}(n: i64) -> i64 {{ n }}"), *w)).collect();
+        assert!(words.len() > 20);
+        let words = words.iter().map(|(text, w)| (text.as_str(), *w));
+        for (text, name) in words.chain([
+            ("type c.int = i64 where self == 5", "c.int"),
+            ("type c { int(n: i64), other }", "c.int"),
+            ("type vec.Vec(T: Type) { mk(x: T) }", "vec.Vec"),
+            ("fn vec.Table(T: Type, n: i64) -> Type { T }", "vec.Table"),
+            ("fn vec.table_one(ghost T: Type, x: i64) -> i64 { 0 - x }", "vec.table_one"),
+            ("fn vec.at(n: i64) -> i64 { n }", "vec.at"),
+            ("fn std.mine(n: i64) -> i64 { n }", "std.mine"),
+            ("rec {\n  proc one(n: i64) -> i64 { fun.call(n) }\n  proc fun.call(n: i64) -> i64 { one(n) }\n}", "fun.call"),
+            ("type vec { at(n: i64), other }", "vec.at"),
+        ]) {
+            let mut c = base.clone();
+            (c.names, c.members) = (Vec::new(), Vec::new());
+            c.add(text, true);
+            assert_eq!(c.against(&c.texts), Vec::<String>::new(), "of the library: {text}");
+            let file = u32::try_from(c.texts.len() - 1).expect("few files");
+            let mut s = Statements::default();
+            for (n, t) in (0..).zip(&c.texts) {
+                if n == file {
+                    s.read_program(n, t)
+                } else {
+                    s.read(n, t)
+                }
+            }
+            let decls = c.names.iter().chain(&c.members).filter_map(|n| c.env.decl(n));
+            let found: Vec<_> = decls.filter_map(|d| s.compare(d, &|n: &str| c.env.decl(n)).err()).flatten().collect();
+            assert!(!found.is_empty(), "{text}");
+            assert!(
+                found[0].code == "E4109"
+                    && found[0].message.starts_with(&format!("`{name}` is a "))
+                    && found[0].message.contains("that this checker looks for"),
+                "{text}: {found:?}"
+            );
+        }
+    });
+}
+
+/// A name that two files declare is an error in both: either could be the one that was checked.
+#[test]
+fn a_name_that_two_files_declare() {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add("fn mine(n: i64) -> i64 { n }", false);
+        let mut texts = c.texts.clone();
+        texts.push("fn vec.len(n: i64) -> i64 { n }".into());
+        let found = c.against(&texts);
+        let says = "E4109: `vec.len` is declared in two files, so it is not known which one was checked";
+        assert_eq!(found.iter().filter(|d| *d == says).count(), 2, "{found:?}");
+    });
+}
+
+/// Each name of a module of the library that is in the source of this checker is in its list of those that a program cannot have.
+#[test]
+fn the_names_that_this_checker_knows_are_listed() {
+    let std = repo().join("std");
+    let (mut files, mut dirs) = (Vec::new(), vec![std.clone()]);
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(&dir).expect("a directory").map(|e| e.expect("an entry").path()) {
+            match path.extension() {
+                None if path.is_dir() => dirs.push(path),
+                Some(x) if x == "vow" => files.push(path),
+                _ => {}
+            }
+        }
+    }
+    let word = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+    let mut library = std::collections::HashSet::new();
+    for path in files.iter().filter(|p| **p != std.join("builtins.vow")) {
+        for line in read(path).lines() {
+            let line = line.trim_start_matches("builtin ").trim_start_matches("extern ").trim_start_matches("export ");
+            let of = ["fn ", "proc ", "type ", "axiom ", "const ", "service ", "interface "].iter().find_map(|k| line.strip_prefix(k));
+            let name = of.and_then(|r| r.split(|c: char| !word(&c.to_string())).next()).unwrap_or_default();
+            if name.contains('.') && !name.starts_with("std.") {
+                library.insert(name.to_string());
+            }
+        }
+    }
+    assert!(library.len() > 5_000, "{}", library.len());
+    let constants = read(&repo().join("crates/core/src/builtins.rs"));
+    let constants: Vec<(&str, &str)> = constants
+        .lines()
+        .filter_map(|l| l.strip_prefix("pub const ")?.split_once(": &str = \""))
+        .filter_map(|(name, value)| Some((name, value.split('"').next()?)))
+        .collect();
+    let mut found = std::collections::BTreeSet::new();
+    for e in std::fs::read_dir(repo().join("crates/recheck/src")).expect("the sources") {
+        let text = read(&e.expect("an entry").path());
+        // The list itself is none of the places that look for a name.
+        let (before, list) = text.split_once("pub const KNOWN").unwrap_or((&text, ""));
+        let text = format!("{before}{}", list.split_once("];").map_or(list, |(_, after)| after));
+        found.extend(text.split('"').filter(|s| library.contains(*s)).map(str::to_string));
+        let words: std::collections::HashSet<&str> = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').collect();
+        found.extend(constants.iter().filter(|(name, value)| words.contains(name) && library.contains(*value)).map(|(_, v)| v.to_string()));
+    }
+    assert!(found.contains("vec.table_one") && found.contains("vec.Vec"), "{found:?}");
+    let known = vow_recheck::statement::KNOWN;
+    let missing: Vec<&String> = found.iter().filter(|n| !known.contains(&n.as_str())).collect();
+    assert!(missing.is_empty(), "not in `KNOWN`: {missing:?}");
+}

@@ -19,6 +19,7 @@ mod hoist;
 mod implied;
 mod interfaces;
 mod lexer;
+mod library;
 mod lines;
 mod literal;
 mod long;
@@ -54,6 +55,7 @@ pub use depth::MAX_CORE_DEPTH;
 pub use derive::{CASE as PROPERTY, WORDS as DERIVE_WORDS};
 pub use foreign::{C_WORDS, GOT, RESULT, RETURNED};
 pub use lexer::{passes_on, Tok, Token};
+pub use library::LibraryNames;
 pub use literal::{Literals, Named};
 pub use made::{
     check_made, function as derive_function, not_one as not_a_derive, Budget, DeriveCall, DeriveFile, Derives, InPlace, Stop,
@@ -97,6 +99,12 @@ pub struct Globals {
     tested: Option<u32>,
     /// The files of the standard library.
     library: HashSet<u32>,
+    /// What is asked for the names of the library, if a driver said it ([`Globals::reserve_names`]).
+    library_names: Option<LibraryNames>,
+    /// The files that are none of the library and have the text of one.
+    copies: HashSet<u32>,
+    /// The files at the path of one ([`Globals::is_at`]).
+    edited: HashMap<u32, &'static str>,
     /// What `+`, `-` and `*` do in each file ([`Globals::set_overflow`]).
     overflow: HashMap<u32, Overflow>,
     /// What runs a `derive` of the program.
@@ -146,6 +154,9 @@ impl Globals {
             members: HashMap::new(),
             tested: None,
             library: HashSet::new(),
+            library_names: None,
+            copies: HashSet::new(),
+            edited: HashMap::new(),
             overflow: HashMap::new(),
             derives: made::Runner::default(),
             sees: HashMap::new(),
@@ -644,6 +655,8 @@ fn parse_file_noted(
     } else {
         globals.library.remove(&file);
     }
+    globals.note_text(file, src);
+    let read = diags.len();
     let vis = Vis { file, visible: options.visible };
     if let Some(seen) = options.visible {
         globals.sees(file, seen);
@@ -656,7 +669,13 @@ fn parse_file_noted(
         derived,
         &mut diags,
     );
-    constants_in_patterns(globals, vis, &names, &mut decls, &mut diags);
+    if diags.iter().any(library::is_of_a_copy) {
+        // What else is said about its declarations follows from the names that it cannot have.
+        let after = diags.split_off(read);
+        diags.extend(after.into_iter().filter(library::is_of_a_copy));
+    } else {
+        constants_in_patterns(globals, vis, &names, &mut decls, &mut diags);
+    }
     diags.sort_by_key(|d| (d.span.start, d.span.end));
     (decls, diags)
 }

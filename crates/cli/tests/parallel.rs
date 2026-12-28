@@ -775,11 +775,11 @@ type Table : Own { table(f: fun.Proc(i64, i64), calls: i64, log: Str) }
 proc plus(k: i64) -> fun.Proc(i64, i64) {
   fun.new(Str, i64, i64, Str.from_i64(k), proc(ref s: Str, x: i64) => x + k + Str.len(s) - Str.len(s), proc(s: Str) => Str.drop(s))
 }
-proc table.free(t: Table) -> Unit { let table(f, calls, log) = t; fun.drop(i64, i64, f); Str.drop(log) }
+proc tables.free(t: Table) -> Unit { let table(f, calls, log) = t; fun.drop(i64, i64, f); Str.drop(log) }
 
 rec {
   proc even(c: shared.Cell(Table), k: i64, n: i64) -> i64 {
-    if n == 0 { shared.drop(Table, c, table.free); 0 } else {
+    if n == 0 { shared.drop(Table, c, tables.free); 0 } else {
       let r = shared.use(Table, i64, i64, c, k, proc(t: Table, k: i64) => {
         let table(f, calls, log) = t;
         let r = fun.call(i64, i64, f, 1000);
@@ -790,7 +790,7 @@ rec {
     }
   }
   proc odd(c: shared.Cell(Table), k: i64, n: i64) -> i64 {
-    if n == 0 { shared.drop(Table, c, table.free); 0 } else {
+    if n == 0 { shared.drop(Table, c, tables.free); 0 } else {
       let r = shared.read(Table, i64, i64, c, k, proc(ref t: Table, k: i64) => if Str.len(t.log) == t.calls { 1 } else { 0 });
       r + even(c, k, n - 1)
     }
@@ -801,7 +801,7 @@ proc main() -> i64 {
   par let x = even(shared.clone(Table, c), 1, 2000), y = odd(shared.clone(Table, c), 2, 2000), z = even(shared.clone(Table, c), 3, 2000);
   io.print_i64(x + y + z);
   io.print_i64(shared.read(Table, Unit, i64, c, Unit.unit, proc(ref t: Table, u: Unit) => t.calls));
-  shared.drop(Table, c, table.free);
+  shared.drop(Table, c, tables.free);
   0
 }
 "#;
@@ -1284,7 +1284,10 @@ proc main() -> i64 {
   0
 }";
     let program = built("asks", src);
-    program.prints(1, 0, "0\n1\n2\n3\n");
+    let want = "0\n1\n2\n3\n";
+    program.executables_print(1, 0, want);
+    // Nothing waits for the last thread, which may still have its tokens when `main` ends: what is left in memory says nothing here.
+    program.modules(MOST, |out, what| assert_eq!((out.status, &*out.stdout), (Some(0), want), "{what}: {}", out.stderr));
     // With other instructions for vectors.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     if std::arch::is_x86_feature_detected!("avx2") {
@@ -1292,7 +1295,7 @@ proc main() -> i64 {
         assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
         let out = run_cmd(&mut program.on("avx2", SEVERAL), LIMIT);
         assert!(!out.timed_out, "with AVX2 it hangs");
-        assert_eq!((out.status, &*out.stdout), (Some(0), "0\n1\n2\n3\n"), "{}", out.stderr);
+        assert_eq!((out.status, &*out.stdout), (Some(0), want), "{}", out.stderr);
     }
 }
 

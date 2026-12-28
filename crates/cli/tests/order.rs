@@ -338,17 +338,17 @@ proc two() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back.ba
 ";
     same(&format!("{twice}proc window.start() -> Bool {{ true }}\nproc main() -> i64 {{ two() }}"), Some("E2708"));
     same(&format!("{twice}proc window.start() -> Bool {{ two() == 1 }}\nproc main() -> i64 {{ 0 }}"), None);
-    // Neither of these has to do with locks.
+    // These names are the library's.
     let own = "proc order.inside(n: i64) -> i64 { n }
 proc order.run(n: i64) -> i64 { if n < 1 { order.inside(n) } else { order.run(n - 1) } }
 proc main() -> i64 { order.run(3) }";
-    same(own, None);
+    same(own, Some("E1003"));
     // The library's `order.inside` runs what its thread does with a lock. This one has none.
     let accepts = "import \"std/net.vow\";
-proc order.inside(ref at: net.Listener) -> i64 { match net.accept(at) { ok(c) => { let _ = io.close(c); 1 }, error(code) => 0 } }
+proc inside(ref at: net.Listener) -> i64 { match net.accept(at) { ok(c) => { let _ = io.close(c); 1 }, error(code) => 0 } }
 proc main() -> i64 {
   match net.listen(net.Address.v4(2130706433, 0)) {
-    ok(at) => { let n = order.inside(at); let _ = net.close_listener(at); n },
+    ok(at) => { let n = inside(at); let _ = net.close_listener(at); n },
     error(code) => 0,
   }
 }";
@@ -449,13 +449,13 @@ fn whatever_waits_for_somebody_is_listed() {
     assert!(listed("", "", "print(1);").is_empty());
 }
 
-/// The rules are about the library and not about names.
+/// The rules go by the names of the library, which no program has.
 #[test]
-fn a_program_may_have_such_names_itself() {
+fn a_program_has_no_such_names_itself() {
     let text = "proc order.run(n: i64) -> i64 { if n <= 0 { 0 } else { order.run(n - 1) } }
 proc main() -> i64 { order.run(3) }";
     let out = on(text, &["check", "--waits"]);
-    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert!(out.status == Some(1) && out.stderr.contains("error[E1003]"), "{}{}", out.stdout, out.stderr);
 }
 
 /// C keeps `take` and calls it from another function, while the thread has its turn. Nothing between the two is written in Vow.

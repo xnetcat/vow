@@ -65,6 +65,22 @@ fn unit() -> Shape { Shape.square(1) }
 fn side(s: Shape) -> i64 { match s { dot => 0, square(n) => n } }
 ```
 
+## E1003: a name that is taken
+
+A name is declared once in a program, and the names of the library are taken in every program, also those of a module that it does not import.
+
+```vow-error
+// expect: E1003
+fn heap.len(n: i64) -> i64 { n }
+```
+
+Import `std/heap.vow` and use what is there, or choose another name. Only the names that the library has are taken, and not all that begin with `heap.`:
+
+```vow
+fn my_heap.len(n: i64) -> i64 { n }
+fn heap.weight(n: i64) -> i64 { my_heap.len(n) }
+```
+
 ## E1010: a loop, or a call of a proc, where only pure code may be
 
 A `fn` always ends and has no effects, which is why it may stand in types and proofs. It has no loops and calls no

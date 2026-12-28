@@ -991,6 +991,7 @@ impl Engine {
         }
         // Every name under this belongs to the library.
         state.globals.reserve_prefix(self.host.reserved());
+        state.globals.reserve_names(self.host.library_names());
         let state = Rc::new(state);
         self.prelude = Some(state.clone());
         state
@@ -1063,6 +1064,10 @@ impl Engine {
         state.globals.run_derives_with(loaded.derives(file, &*self.host, self.cache.clone(), &self.budget));
         let mut derived = Vec::new();
         state.globals.set_overflow(file.file, file.overflow);
+        let at = self.files.paths.get(file.file as usize).filter(|_| !file.library);
+        if let Some(module) = at.and_then(|p| self.host.edited(p, &file.text)) {
+            state.globals.is_at(file.file, module);
+        }
         let (decls, front) = parse_file_partly(&mut state.globals, file.file, &file.text, &options, &mut Vec::new(), &mut derived);
         let named = front.iter().filter_map(|d| quoted(&d.message));
         let declared_in = named.filter_map(|n| Some((n.to_string(), state.globals.file_of(n)?))).collect();

@@ -294,15 +294,14 @@ proc main() {
     assert_eq!((out.status, out.stdout.as_str()), (Some(0), "{\"_where\":5,\"_where_\":6} mk(5, 6) true\n"), "{}", out.stderr);
 }
 
-/// Derived code calls the functions of the library, not those that a program gives their names, and
-/// there is none that says whether two vectors are equal.
+/// Derived code calls the functions of the library, which has to be imported for that, and there is none that says whether two vectors are equal.
 #[test]
 fn only_functions_of_the_library() {
     let dir = TempDir::new("derive-library");
     let file = dir.path("p.vow");
     for (src, said) in [
         (
-            "fn float.to_str(x: f64) -> Str { Str.concat(\"\", \"own\") }\ntype T { t(x: f64) } derive (show)",
+            "fn my_float.to_str(x: f64) -> Str { Str.concat(\"\", \"own\") }\ntype T { t(x: f64) } derive (show)",
             "field `x` needs `float.to_str`, which this file does not see",
         ),
         ("import \"std/simd.vow\";\ntype T { t(x: simd.f64x2) } derive (eq)", "field `x` needs `simd.f64x2.eq`, which vectors do not have"),

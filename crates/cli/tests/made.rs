@@ -574,13 +574,6 @@ fn wide_numbers_are_no_cells() {
         ("{ a(x: i32) }", "row", ""),
     ];
     refusals("row", "std/row.vow", "import \"std/u64.vow\";\nimport \"std/i128.vow\";\nimport \"std/i32.vow\";", &cases);
-    // Types of the program with these names are types like others.
-    let cases = [
-        ("{ a(x: i32) }", "row", "a value of `i32` is no cell of a row: write"),
-        ("{ a(x: u64) }", "row", "a value of `u64` is no cell of a row: write"),
-        ("{ a(x: u8) }", "row", ""),
-    ];
-    refusals("row", "std/row.vow", "type i32 { red }\ntype u64 { u64(bits: i64) }\ntype u8 = i64 where 0 <= self", &cases);
 }
 
 /// Each mistake in the description of an API is said at its place, when the program is compiled.

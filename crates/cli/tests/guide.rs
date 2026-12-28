@@ -977,7 +977,7 @@ fn the_guide_is_in_the_binary() {
     let start = guide.find("\n## ").expect("a heading") + 1;
     assert_eq!(all.trim_end(), guide[start..].trim_end());
     let codes = explained();
-    assert_eq!(codes.len(), 23);
+    assert_eq!(codes.len(), 24);
     for (code, part) in codes {
         assert_eq!(out(&[&code.to_lowercase()]).trim_end(), part);
         assert!(list.contains(code), "{list}");
@@ -1024,7 +1024,7 @@ fn diagnostics_name_the_part_of_the_guide() {
         format!("{open}{}fn a(s: Str) -> i64 {{ 1 }}\nfn b(n: i64) -> Str {{ n }}\nfn c() -> i64 {{ ? }}\n", open.replace("fn f", "fn g"));
     assert_eq!(last(&many, &["check"]).0, "more: vow guide E2035 E2503 E2002");
     // Nothing for a code without a part, and JSON stays JSON.
-    assert_eq!(last("fn f() -> i64 { 1 }\nfn f() -> i64 { 1 }\n", &["check"]).0, "1 error(s)");
+    assert_eq!(last("type T { a, a }\n", &["check"]).0, "1 error(s)");
     let (err, json) = last(open, &["check", "--json"]);
     assert!(err.is_empty() && json.trim_end().ends_with('}') && !json.contains("vow guide"), "{err}{json}");
 }
