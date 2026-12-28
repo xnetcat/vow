@@ -196,7 +196,7 @@ rec {
 }
 
 // The value at the byte `i`, and where the next one begins.
-proc cbor.next(ref s: Str, i: i64) -> pack.Read { cbor.value(s, i, 256) }
+proc cbor.next(ref s: Str, i: i64) -> pack.Read { cbor.value(s, std.min(i, Str.len(s)), 256) }
 
 // The one value in `s`.
 proc cbor.parse(ref s: Str) -> pack.Parsed {

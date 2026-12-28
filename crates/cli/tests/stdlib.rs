@@ -66,6 +66,23 @@ macro_rules! modules {
 
 modules! { cookie deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort sorted map api soa cells vt tui arena }
 
+/// A hash of more bytes than there is room for ends at once, as `sha3.shake` does: it gives no text of no bytes, and does
+/// not fill the memory first.
+#[test]
+fn a_length_that_cannot_be_had() {
+    let dir = TempDir::new("blake3-length");
+    for n in ["9223372036854775807", "1152921504606846977", "1000000000000000"] {
+        let source = dir.path("length.vow");
+        let program = format!(
+            "import \"std/blake3.vow\";\nproc main() {{\n  let h = blake3.finish(blake3.start(), {n});\n  print_line(Str.len(h));\n  Str.drop(h);\n}}\n"
+        );
+        std::fs::write(&source, program).expect("write");
+        let out = run_cmd(Command::new(vow_bin()).args(["run", s(&source)]), Duration::from_secs(60));
+        assert_ne!(out.status, Some(0), "{n}:\n{}", out.stdout);
+        assert!(out.stderr.contains("out of memory"), "{n}:\n{}{}", out.stdout, out.stderr);
+    }
+}
+
 /// What `\b` under `(?u)` finds, beside Rust's `regex` crate. It is a part of `std/regex.vow`.
 #[test]
 fn regex_words() {
@@ -106,6 +123,12 @@ fn vec() {
     passes("vec");
     passes("parts");
     passes("ip");
+}
+
+/// The elements of a `text.List`. The module has builtins of its own, so it is not one of those that add nothing.
+#[test]
+fn text() {
+    passes("text");
 }
 
 /// Searches of several modules that may not go on beyond their part of a text.

@@ -89,24 +89,49 @@ fn decimal.sum(ref a: decimal.Dec, ref b: decimal.Dec, minus: Bool) -> decimal.D
   decimal.Dec.dec(r, scale)
 }
 
-// The scale is the larger one of both.
+// The scale is the larger one of both, and the result has all of its digits, as that of `decimal.sub` has: the sum of 1 and
+// of a number with a billion places has a billion digits, and takes the time and the memory for them.
 fn decimal.add(ref a: decimal.Dec, ref b: decimal.Dec) -> decimal.Dec { decimal.sum(a, b, false) }
 
 fn decimal.sub(ref a: decimal.Dec, ref b: decimal.Dec) -> decimal.Dec { decimal.sum(a, b, true) }
 
+// The size of a number that is not 0 is at least 10 to the `low` and less than 10 to the `high`. Both are told by the number
+// of bits of its units, so they are not sharp.
+type decimal.Size { size(low: i64, high: i64) }
+
+fn decimal.size(ref a: decimal.Dec) -> decimal.Size {
+  let bits = bigint.bits(a.units);
+  // 2 to the `n` is between 10 to the 0.30102 n and 10 to the 0.30103 n.
+  decimal.Size.size(
+    i64.div((bits - 1) * 30102, 100000) - a.scale, i64.div(bits * 30103, 100000) + 1 - a.scale
+  )
+}
+
 // -1, 0 or 1, as `a` is less than `b`, equal or more. 1.0 and 1.00 are equal.
 fn decimal.compare(ref a: decimal.Dec, ref b: decimal.Dec) -> i64 {
+  let sign = bigint.sign(a.units);
   if a.scale == b.scale {
     bigint.compare(a.units, b.units)
-  } else if bigint.sign(a.units) != bigint.sign(b.units) {
-    if bigint.sign(a.units) < bigint.sign(b.units) { -1 } else { 1 }
+  } else if sign != bigint.sign(b.units) {
+    if sign < bigint.sign(b.units) { -1 } else { 1 }
+  } else if sign == 0 {
+    0
   } else {
-    let x = decimal.shifted(a.units, b.scale - a.scale);
-    let y = decimal.shifted(b.units, a.scale - b.scale);
-    let r = bigint.compare(x, y);
-    let _ = bigint.free(x);
-    let _ = bigint.free(y);
-    r
+    let size(low_a, high_a) = decimal.size(a);
+    let size(low_b, high_b) = decimal.size(b);
+    // Only numbers of about the same size are brought to one scale: the scales may be a billion apart.
+    if high_a <= low_b {
+      0 - sign
+    } else if high_b <= low_a {
+      sign
+    } else {
+      let x = decimal.shifted(a.units, b.scale - a.scale);
+      let y = decimal.shifted(b.units, a.scale - b.scale);
+      let r = bigint.compare(x, y);
+      let _ = bigint.free(x);
+      let _ = bigint.free(y);
+      r
+    }
   }
 }
 
@@ -210,14 +235,24 @@ fn decimal.div(
   where 0 <= scale && scale <= 1000000000 {
   if bigint.is_zero(b.units) {
     option.Owned.none()
+  } else if bigint.is_zero(a.units) {
+    option.Owned.some(decimal.Dec.dec(bigint.of(0), scale))
   } else {
     let more = scale + b.scale - a.scale;
-    let x = decimal.shifted(a.units, more);
-    let y = decimal.shifted(b.units, -more);
-    let q = decimal.quotient(x, y, how);
-    let _ = bigint.free(x);
-    let _ = bigint.free(y);
-    option.Owned.some(decimal.Dec.dec(q, scale))
+    // 10^n is at least 2^(3 n). Where the divisor times 10^-more is more than twice the dividend, the quotient is below a
+    // half, and the rounding alone says whether it is 0 or 1: the power need not be calculated.
+    if more < 0 && bigint.bits(a.units) + 2 <= bigint.bits(b.units) - 3 * more {
+      let negative = if a.units.negative { !b.units.negative } else { b.units.negative };
+      let away = decimal.is_away(how, -1, false, negative);
+      option.Owned.some(decimal.Dec.dec(decimal.next(bigint.of(0), negative, away), scale))
+    } else {
+      let x = decimal.shifted(a.units, more);
+      let y = decimal.shifted(b.units, -more);
+      let q = decimal.quotient(x, y, how);
+      let _ = bigint.free(x);
+      let _ = bigint.free(y);
+      option.Owned.some(decimal.Dec.dec(q, scale))
+    }
   }
 }
 

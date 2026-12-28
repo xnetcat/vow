@@ -269,7 +269,7 @@ proc test.from_a_position() -> Bool {
   let r = made("a|^b");
   let e = made("");
   let good = after(r, "bab", 0) == 0 && after(r, "bab", 1) == 1 && after(r, "bab", 2) == -1
-    && after(r, "bab", 3) == -1 && after(r, "bab", 4) == -1 && after(r, "bab", -1) == -1
+    && after(r, "bab", 3) == -1 && after(r, "bab", 4) == -1 && after(r, "bab", -1) == 0
     && after(e, "é", 1) == 2 && after(e, "é", 2) == 2 && after(e, "é", 3) == -1;
   let u = regex.free(e);
   let u = regex.free(r);
@@ -1361,6 +1361,51 @@ proc test.no_empty_match_anywhere() -> Bool {
       break(true)
     }
   }
+}
+
+// The matches from `from` on, where the function asks to go on at `next`, which is far behind the end.
+proc one_match(ref p: Str, ref s: Str, from: i64, next: i64) -> Str {
+  let r = made(p);
+  let out = regex.each_after(
+    r, s, from, "",
+    fn(out: Str, ref s: Str, a: i64, b: i64) => regex.On.on(std.push_i64(out, a), next)
+  );
+  let out = regex.each_groups(
+    r, s, from, out,
+    fn(out: Str, ref s: Str, ref g: vec.Vec(i64)) => regex.On.on(Str.push(out, ';'), next)
+  );
+  regex.free(r);
+  out
+}
+
+fn group_of(ref s: Str, ref g: vec.Vec(i64), k: i64, ref want: Str) -> Bool {
+  is(regex.group(s, g, k), want)
+}
+
+// From before the beginning is from the beginning, and behind the end nothing starts.
+proc test.from_and_groups_at_the_ends() -> Bool {
+  let max = 9223372036854775807;
+  let min = -9223372036854775808;
+  let r = made("l+");
+  let p = made("(l+)");
+  let good = after(r, "hello", -1) == 2 && after(r, "hello", min) == 2
+    && after(r, "hello", max) == -1 && after(r, "hello", max - 1) == -1
+    && after(r, "hello", 6) == -1;
+  let s = "hello";
+  let g = regex.captures(p, s, min);
+  let h = regex.captures(p, s, max);
+  let good = good && vec.len(g) == 4 && vec.len(h) == 0 && group_of(s, g, 1, "ll")
+    && group_of(s, g, 2, "") && group_of(s, g, -1, "") && group_of(s, g, min, "")
+    && group_of(s, g, min + 1, "") && group_of(s, g, max, "") && group_of(s, g, max - 999, "");
+  let good = good && is(one_match("(l+)", "hello", min, max), "2;")
+    && is(one_match("(l+)", "hello", max, max), "") && is(one_match("l+", "hello", -1, max), "2;")
+    && is(one_match("(a|b)+x?", "abab", 0, max), "0;") && is(one_match("a", "a a", 0, max), "0;");
+  vec.drop(g);
+  vec.drop(h);
+  Str.drop(s);
+  regex.free(r);
+  regex.free(p);
+  good
 }
 
 // ----- `\b` for the letters of all languages -----

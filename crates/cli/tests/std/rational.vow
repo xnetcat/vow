@@ -118,3 +118,21 @@ proc test.near_and_simple() -> Bool {
     },
   }
 }
+
+proc power(num: i64, n: i64, ref want: Str) -> Bool {
+  let a = rational.of(num, 1);
+  let s = match rational.pow(a, n) {
+    none => "none",
+    some(q) => shown(q),
+  };
+  rational.free(a);
+  is(s, want)
+}
+
+// -2^63 has no opposite: 1 and -1 to that power are 1, and 0 has none.
+proc test.the_largest_powers() -> Bool {
+  let min = -9223372036854775808;
+  let max = 9223372036854775807;
+  power(1, min, "1") && power(-1, min, "1") && power(0, min, "none") && power(-1, min + 1, "-1")
+    && power(1, max, "1") && power(-1, max, "-1") && power(0, max, "0")
+}

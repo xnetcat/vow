@@ -58,3 +58,23 @@ proc test.in_parts() -> Bool {
   Str.drop(s);
   good
 }
+
+// Any number of bytes, fewer of them the beginning of more, and none for a length below 0.
+proc test.every_length() -> Bool {
+  let long = blake3.finish(blake3.add(blake3.start(), "abc"), 1100);
+  let good = loop (k: i64 = 0, good: Bool = true) -> Bool where 0 <= k {
+    if k < 1100 {
+      let short = blake3.finish(blake3.add(blake3.start(), "abc"), k);
+      let good = good && Str.len(short) == k && text.starts_with(long, short);
+      Str.drop(short);
+      continue(k + 1, good)
+    } else {
+      break(good)
+    }
+  };
+  let none = blake3.finish(blake3.start(), -9223372036854775808);
+  let good = good && Str.len(long) == 1100 && Str.len(none) == 0;
+  Str.drop(long);
+  Str.drop(none);
+  good
+}
