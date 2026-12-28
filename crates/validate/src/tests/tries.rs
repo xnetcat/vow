@@ -2,7 +2,7 @@
 //! assembler of the GNU binutils, those for ARM64 from its manual.
 
 use super::*;
-use crate::meaning::{Asks, Meaning, Real, Whole};
+use crate::meaning::{Asks, Lane, LaneOp, Meaning, Real, Whole};
 
 const LESS: Asks = Asks::Real { is: Is::Less, not: false };
 const SAME: Asks = Asks::Real { is: Is::Same, not: false };
@@ -113,6 +113,20 @@ fn another_shift_in_one_instruction_is_found() {
     field("00 2c 44 d3").unwrap();
     fails(field("00 30 45 d3"), OTHER);
     fails(field("00 2c 44 93"), OTHER);
+}
+
+#[test]
+fn lanes_in_another_order_are_found() {
+    let x86 = |op, lane, at: &[u8], text: &str| means(Arch::X86_64, Meaning::Lanes { op, lane, wide: false }, at, 2, text);
+    // packuswb xmm0, xmm1; movaps xmm2, xmm1; packuswb xmm2, xmm0; movaps xmm0, xmm2
+    x86(LaneOp::Narrow, Lane::U8, &[16, 17, 16], "66 0f 67 c1").unwrap();
+    fails(x86(LaneOp::Narrow, Lane::U8, &[16, 17, 16], "0f 28 d1 66 0f 67 d0 0f 28 c2"), OTHER);
+    // punpcklwd xmm0, xmm0; psrad xmm0, 16; and punpckhwd
+    let (low, high) = ("66 0f 61 c0 66 0f 72 e0 10", "66 0f 69 c0 66 0f 72 e0 10");
+    for (op, right, wrong) in [(LaneOp::WidenLow, low, high), (LaneOp::WidenHigh, high, low)] {
+        x86(op, Lane::I32, &[16, 16], right).unwrap();
+        fails(x86(op, Lane::I32, &[16, 16], wrong), OTHER);
+    }
 }
 
 /// `a < b ? a : b` is one instruction, whose operands have an order: it has the second one if they are not comparable.

@@ -115,7 +115,7 @@ pub enum Fault {
 }
 
 /// Those that are made in programs.
-pub const ALL: [Fault; 45] = [
+pub const ALL: [Fault; 46] = [
     Fault::Register,
     Fault::Slot,
     Fault::Constant,
@@ -158,6 +158,7 @@ pub const ALL: [Fault; 45] = [
     Fault::Real,
     Fault::Nan,
     Fault::Amount,
+    Fault::Lanes,
     Fault::Missing,
     Fault::Unable,
     Fault::Unasked,

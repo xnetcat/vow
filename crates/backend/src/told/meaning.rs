@@ -4,7 +4,9 @@
 use crate::a64::{Else, Shift};
 use crate::a64low::ArmOp;
 use crate::mir::{min_max, BinOp, Cc, Cond, FBinOp, Inst, WideOp};
-use vow_validate::meaning::{Asks, Meaning, Other, Real, Whole};
+use crate::simd::lanewise::{Act, Lanewise};
+use vow_ir::{Lanes, SimdOp};
+use vow_validate::meaning::{Asks, Lane, LaneOp, Meaning, Other, Real, Whole};
 use vow_validate::{Is, Test};
 
 fn whole(op: BinOp) -> Whole {
@@ -75,6 +77,7 @@ pub(super) fn of(i: &Inst, test: Option<Test>, zero: bool, small: bool) -> Meani
             }
         },
         Inst::Arm { op, .. } => arm(*op, test),
+        Inst::Lanes { op, .. } => lanes(*op),
         _ => Meaning::Elsewhere,
     }
 }
@@ -108,4 +111,60 @@ fn arm(op: ArmOp, test: Option<Test>) -> Meaning {
             test.map_or(Meaning::Elsewhere, |t| Meaning::Choose(Asks::Whole(Test { made: false, ..t }), other))
         }
     }
+}
+
+fn lanes(what: Lanewise) -> Meaning {
+    let Lanewise { act, lanes, wide } = what;
+    let lane = match lanes {
+        Lanes::U8 => Lane::U8,
+        Lanes::I16 => Lane::I16,
+        Lanes::I32 => Lane::I32,
+        Lanes::I64 => Lane::I64,
+        Lanes::F32 => Lane::F32,
+        Lanes::F64 => Lane::F64,
+    };
+    let op = match act {
+        Act::Spread => LaneOp::Spread,
+        Act::Blend => LaneOp::Blend,
+        Act::AndNot => LaneOp::AndNot,
+        Act::Repeat => LaneOp::Repeat,
+        Act::Table => LaneOp::Table,
+        Act::Steps => LaneOp::Table,
+        Act::Sum => LaneOp::Total,
+        Act::Ir(op) => match op {
+            SimdOp::Splat => LaneOp::Splat,
+            SimdOp::Add => LaneOp::Add,
+            SimdOp::Sub => LaneOp::Sub,
+            SimdOp::AddSat => LaneOp::AddSat,
+            SimdOp::SubSat => LaneOp::SubSat,
+            SimdOp::Mul => LaneOp::Mul,
+            SimdOp::Div => LaneOp::Div,
+            SimdOp::Min => LaneOp::Min,
+            SimdOp::Max => LaneOp::Max,
+            SimdOp::Eq => LaneOp::Same,
+            SimdOp::Lt => LaneOp::Less,
+            SimdOp::Le => LaneOp::LessOrSame,
+            SimdOp::And => LaneOp::And,
+            SimdOp::Or => LaneOp::Or,
+            SimdOp::Xor => LaneOp::Xor,
+            SimdOp::Shl => LaneOp::Shl,
+            SimdOp::ShrU => LaneOp::ShrU,
+            SimdOp::ShrS => LaneOp::ShrS,
+            SimdOp::Neg => LaneOp::Neg,
+            SimdOp::Abs => LaneOp::Abs,
+            SimdOp::Sqrt => LaneOp::Root,
+            SimdOp::Bits => LaneOp::Bits,
+            SimdOp::Shuffle => LaneOp::Shuffle,
+            SimdOp::Narrow => LaneOp::Narrow,
+            SimdOp::WidenLow => LaneOp::WidenLow,
+            SimdOp::WidenHigh => LaneOp::WidenHigh,
+            SimdOp::OfInt => LaneOp::OfInt,
+            SimdOp::Low => LaneOp::Low,
+            SimdOp::High => LaneOp::High,
+            SimdOp::Join => LaneOp::Join,
+            // Made of others before.
+            SimdOp::Load | SimdOp::Store | SimdOp::Get | SimdOp::Set | SimdOp::Not | SimdOp::Select => return Meaning::Elsewhere,
+        },
+    };
+    Meaning::Lanes { op, lane, wide }
 }
