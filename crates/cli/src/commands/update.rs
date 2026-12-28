@@ -147,20 +147,27 @@ fn hidden_name(pid: u32, file: &str, end: &str) -> String {
     format!(".vow.{pid}.{file}.{end}")
 }
 
-/// The update that gave a file this name. Without the name of the file it is one of 0.3.0 or before.
-fn who_hid(name: &str) -> Option<u32> {
+/// The update that gave a file this name, and the file that it is an old one of. Updates of 0.3.0 and before hid only `vow`, and did not say so.
+fn who_hid(name: &str) -> Option<(u32, Option<&str>)> {
     let (pid, rest) = name.strip_prefix(".vow.")?.split_once('.')?;
-    let ends = |end: &str| rest.strip_suffix(end).is_some_and(|r| r.is_empty() || r.ends_with('.'));
-    (ends(NEW) || ends(OLD)).then(|| pid.parse().ok())?
+    let of = |end: &str| rest.strip_suffix(end).filter(|r| r.is_empty() || r.ends_with('.')).map(|r| r.trim_end_matches('.'));
+    let old = of(OLD).map(|f| if f.is_empty() { PROGRAM } else { f });
+    (old.is_some() || of(NEW).is_some()).then(|| Some((pid.parse().ok()?, old)))?
 }
 
-/// Removes what updates left beside `exe` that were killed.
+/// Removes what updates left beside `exe` that were killed. An old file whose new one did not come gets its place again.
 fn sweep_staged(dir: &Path) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let gone = entry.file_name().to_str().and_then(who_hid).is_some_and(has_ended);
-        if gone && entry.path().symlink_metadata().is_ok_and(|m| m.is_file() && is_own(&m)) {
-            let _ = std::fs::remove_file(entry.path());
+        let (at, name) = (entry.path(), entry.file_name());
+        let Some((pid, old)) = name.to_str().and_then(who_hid) else { continue };
+        if !has_ended(pid) || !at.symlink_metadata().is_ok_and(|m| m.is_file() && is_own(&m)) {
+            continue;
         }
+        let back = old.map(|f| dir.join(f)).filter(|to| to.symlink_metadata().is_err());
+        let _ = match back {
+            Some(to) => std::fs::rename(&at, to),
+            None => std::fs::remove_file(&at),
+        };
     }
 }
 
@@ -216,12 +223,20 @@ fn replace(new: &Path, exe: &Path) -> std::io::Result<()> {
 /// The same where nothing can be put in the place of a program that runs, though it can get another name.
 #[cfg(windows)]
 fn replace(new: &Path, exe: &Path) -> std::io::Result<()> {
+    // In one step, if it does not run.
+    if std::fs::rename(new, exe).is_ok() {
+        return Ok(());
+    }
     // The new one ran a moment ago, and Windows or a virus scanner can still have it open.
+    const SHARING_VIOLATION: Option<i32> = Some(32);
     let moved = |from: &Path, to: &Path| {
         let end = Instant::now() + Duration::from_secs(5);
         loop {
             match std::fs::rename(from, to) {
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && Instant::now() < end => {
+                Err(e)
+                    if (e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == SHARING_VIOLATION)
+                        && Instant::now() < end =>
+                {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 done => return done,
@@ -259,11 +274,10 @@ fn unpack(dir: &Path, archive: &str, bytes: &[u8], files: &[&str]) -> Result<(),
     // By its name alone: some take what stands before a `:` in a path for another machine.
     let tar = Command::new("tar").args(["-xzf", archive]).args(files).current_dir(dir).output();
     let tar = tar.map_err(|e| format!("cannot start `tar`: {e}"))?;
-    let all = files.iter().all(|f| is_file(&dir.join(f)));
-    if tar.status.success() && all {
-        Ok(())
-    } else {
-        Err(format!("{archive} does not hold the file `{}`", files.join("`, `")))
+    match files.iter().find(|f| !is_file(&dir.join(f))) {
+        Some(file) => Err(format!("{archive} does not hold the file `{file}`")),
+        None if !tar.status.success() => Err(format!("`tar` cannot read {archive}")),
+        None => Ok(()),
     }
 }
 
@@ -278,70 +292,108 @@ fn listed(list: &str) -> impl Iterator<Item = (&str, &str)> {
     list.lines().filter_map(|l| l.split_once("  ")).filter(move |(_, name)| !name.is_empty() && plain(name))
 }
 
+/// A tool of the release that is to take the place of an older one.
+struct Tool<'a> {
+    name: &'a str,
+    /// The sums of the old one and of the new one.
+    sums: [String; 2],
+    file: Staged,
+}
+
 /// Puts the tools of the release in the place of those in `dir` that an installer put there. One that somebody else put there stays. `archive`
 /// gives the bytes of the archive with this name, and has compared their sum.
 fn update_tools(dir: &Path, work: &Path, target: &str, archive: impl Fn(&str) -> Result<Vec<u8>, String>) -> Result<(), String> {
     let at = dir.join(TOOLS);
+    if at.symlink_metadata().is_err() {
+        return Ok(());
+    }
     if !is_file(&at) {
+        say!("the tools in {} stay as they are: {TOOLS} is no file there", dir.display());
         return Ok(());
     }
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
-    let list = String::from_utf8_lossy(&read(&at)?).into_owned();
-    // Those that are there, with their sums.
+    let read_list = || read(&at).map(|b| String::from_utf8_lossy(&b).into_owned());
+    // The sum of a tool, if it is a file.
+    let sum_of = |name: &str| is_file(&dir.join(name)).then(|| read(&dir.join(name)).map(|b| hex(&sha256(&b)))).transpose();
+    let list = read_list()?;
     let (mut ours, mut others) = (Vec::new(), Vec::new());
     for name in listed(&list).map(|(_, n)| n).collect::<BTreeSet<_>>() {
-        if is_file(&dir.join(name)) {
-            let sum = hex(&sha256(&read(&dir.join(name))?));
-            let known = listed(&list).any(|(s, n)| n == name && s == sum);
-            if known {
-                ours.push((name, sum))
-            } else {
-                others.push(name)
-            }
+        match sum_of(name)? {
+            Some(sum) if listed(&list).any(|(s, n)| n == name && s == sum) => ours.push((name, sum, mode_of(&dir.join(name)))),
+            None if dir.join(name).symlink_metadata().is_err() => {}
+            _ => others.push(name),
         }
     }
+    let (mut tools, mut wrong) = (Vec::new(), Vec::new());
     if !ours.is_empty() {
-        let (name, new) = (format!("vow-tools-{target}.tar.gz"), work.join("tools"));
-        unpack(&new, &name, &archive(&name)?, &[])?;
+        let (archive_name, new) = (format!("vow-tools-{target}.tar.gz"), work.join("tools"));
+        unpack(&new, &archive_name, &archive(&archive_name)?, &[])?;
         // All are beside their places and were tried before the first one is replaced.
-        let mut staged = Vec::new();
-        for (name, sum) in ours {
+        for (name, sum, mode) in ours {
             if !is_file(&new.join(name)) {
                 others.push(name);
                 continue;
             }
-            let (bytes, exe) = (read(&new.join(name))?, dir.join(name));
-            let new_sum = hex(&sha256(&bytes));
-            if new_sum != sum {
-                let tried = mode_of(&exe)
-                    .and_then(|mode| stage(dir, name, &bytes, mode & 0o777))
-                    .and_then(|s| Ok((answer(&s.0, "--help", work)?, s)));
-                let (said, file) = tried.map_err(|e| format!("cannot start a new `{name}` in {}: {e}", dir.display()))?;
-                said.ok_or_else(|| format!("the new `{name}` does not run on this system"))?;
-                staged.push((name, new_sum, file));
+            let bytes = read(&new.join(name))?;
+            let sums = [sum, hex(&sha256(&bytes))];
+            if sums[0] == sums[1] {
+                continue;
+            }
+            let staged = mode.and_then(|mode| stage(dir, name, &bytes, mode & 0o777));
+            match staged.and_then(|file| Ok((answer(&file.0, "--help", work)?, file))) {
+                Ok((Some(_), file)) => tools.push(Tool { name, sums, file }),
+                Ok((None, _)) => wrong.push(format!("the new `{name}` does not run on this system")),
+                Err(e) => wrong.push(format!("cannot start a new `{name}`: {e}")),
             }
         }
-        let write = |text: String| {
-            let done = mode_of(&at).and_then(|mode| stage(dir, TOOLS, text.as_bytes(), mode)).and_then(|s| replace(&s.0, &at));
-            done.map_err(|e| format!("cannot write {}: {e}", at.display()))
-        };
-        let news: String = staged.iter().map(|(name, sum, _)| format!("{sum}  {name}\n")).collect();
-        if !staged.is_empty() {
-            // Both sums at first: whatever ends this, each tool is known afterwards.
-            write(list.lines().map(|l| format!("{l}\n")).collect::<String>() + &news)?;
-            for (name, _, file) in &staged {
-                replace(&file.0, &dir.join(name)).map_err(|e| format!("cannot replace {}: {e}", dir.join(name).display()))?;
+    }
+    // That took a while. What somebody put there meanwhile stays, and so does what the list has about it.
+    let write = |text: String| {
+        let done = mode_of(&at).and_then(|mode| stage(dir, TOOLS, text.as_bytes(), mode)).and_then(|s| replace(&s.0, &at));
+        done.map_err(|e| format!("cannot write {}: {e}", at.display()))
+    };
+    let line = |sum: &str, name: &str| format!("{sum}  {name}");
+    let with = |list: &str, tools: &[Tool]| {
+        let mut lines: Vec<String> = list.lines().map(str::to_string).collect();
+        for new in tools.iter().map(|t| line(&t.sums[1], t.name)) {
+            if !lines.contains(&new) {
+                lines.push(new);
             }
-            let is_new = |line: &&str| staged.iter().any(|(name, ..)| line.split_once("  ").is_some_and(|(_, n)| n == *name));
-            write(list.lines().filter(|l| !is_new(l)).map(|l| format!("{l}\n")).collect::<String>() + &news)?;
-            let names: Vec<&str> = staged.iter().map(|(name, ..)| *name).collect();
+        }
+        lines
+    };
+    let text = |lines: Vec<String>| lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+    if !tools.is_empty() {
+        // Both sums at first: whatever ends this, each tool is known afterwards.
+        write(text(with(&read_list()?, &tools)))?;
+        let mut done = Vec::new();
+        for tool in tools {
+            let place = dir.join(tool.name);
+            if sum_of(tool.name)?.as_ref() != Some(&tool.sums[0]) {
+                others.push(tool.name);
+                continue;
+            }
+            match replace(&tool.file.0, &place) {
+                Ok(()) => done.push(tool),
+                Err(e) => wrong.push(format!("cannot replace {}: {e}", place.display())),
+            }
+        }
+        let mut lines = with(&read_list()?, &done);
+        lines.retain(|l| !done.iter().any(|t| *l == line(&t.sums[0], t.name)));
+        write(text(lines))?;
+        if !done.is_empty() {
+            let names: Vec<&str> = done.iter().map(|t| t.name).collect();
             say!("{}: the tools of the release in the place of older ones: {}", dir.display(), names.join(" "));
         }
     }
     for name in others {
         say!("{} stays as it is: it is not one of the release, or not the one that was installed", dir.join(name).display());
     }
-    Ok(())
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("; "))
+    }
 }
 
 pub fn update(argv: &[String]) -> Result<u8, Failure> {
@@ -448,9 +500,11 @@ mod tests {
     #[test]
     fn names_of_hidden_files() {
         for end in [NEW, OLD] {
-            assert_eq!(who_hid(&hidden_name(12, "vow", end)), Some(12));
-            assert_eq!(who_hid(&hidden_name(12, TOOLS, end)), Some(12));
-            assert_eq!(who_hid(&format!(".vow.7.{end}")), Some(7));
+            let old = |file| (end == OLD).then_some(file);
+            assert_eq!(who_hid(&hidden_name(12, "vow", end)), Some((12, old("vow"))));
+            assert_eq!(who_hid(&hidden_name(12, "vjq.exe", end)), Some((12, old("vjq.exe"))));
+            assert_eq!(who_hid(&hidden_name(12, TOOLS, end)), Some((12, old(TOOLS))));
+            assert_eq!(who_hid(&format!(".vow.7.{end}")), Some((7, old(PROGRAM))));
         }
         for name in [".vow.x.new", ".vow.7.new.txt", ".vow.7", ".vow.7.renew", "vow.7.old", ".vow-tools"] {
             assert_eq!(who_hid(name), None, "{name}");

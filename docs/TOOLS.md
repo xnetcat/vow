@@ -385,10 +385,11 @@ package, and an import of anything but `std/` is [`E5102`](LANGUAGE.md#11-diagno
 ## The newest release
 
 `vow update` gets the newest release for this system, compares the archive with its line in `SHA256SUMS`, starts the new `vow` once, and puts it in the place
-of the one that runs. The tools of `apps/` that an installer put beside it are renewed as well ([`INSTALL.md`](INSTALL.md)). `vow update --check` changes nothing and exits with 1 when there is a newer one. No other command asks for releases.
+of the one that runs. The tools of `apps/` that an installer put beside it are renewed as well ([`INSTALL.md`](INSTALL.md)). `vow update --check` changes nothing and exits with 1 when there is a newer `vow`; it does not look at the tools. No other command asks for releases.
 
 It needs `curl` and `tar`. The new file has the permissions of the old one. An update that was killed leaves the old `vow` as it was; what else it left goes with the next update.
-Windows does not remove a program that runs, so there the old one stays beside the new one as `.vow.NUMBER.vow.exe.old` until the next update.
+Windows does not remove a program that runs, so there the old one stays beside the new one as `.vow.NUMBER.vow.exe.old` until the next update. An update that is killed
+in the moment between the two names leaves only that one: give it the name `vow.exe` again.
 
 The sums come from the same place as the archive: they find a broken download, and not a release that somebody has tampered with. A `vow` that cargo
 built or installed is left alone, and so is one of Homebrew, Nix, Guix, snap, dpkg, rpm, pacman or apk: the message names what replaces it. `VOW_BASE_URL` is a directory with the archive and `SHA256SUMS` to use instead of GitHub, as for `install.sh`.

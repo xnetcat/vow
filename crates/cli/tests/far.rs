@@ -397,6 +397,75 @@ fn an_update_renews_the_tools_that_were_installed() {
     }
 }
 
+/// What is put beside `vow` while the update runs stays, one tool that is wrong does not hold up the others, a link is left alone, and
+/// what a killed update has hidden comes back.
+#[cfg(unix)]
+#[test]
+fn an_update_of_tools_leaves_what_is_not_its_own() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = TempDir::new("update-meanwhile");
+    let digest = |b: &[u8]| vow_kernel::sha256(b).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let (own, tools_name) = (env!("CARGO_PKG_VERSION"), archive_name().replace("vow-", "vow-tools-"));
+    let bin = dir.path("bin");
+    std::fs::create_dir_all(&bin).expect("a directory");
+    let read = |file: &str| std::fs::read(bin.join(file)).expect("it is there");
+    let old = |name: &str| helps(&format!("{name} 0.0.1"));
+    let new = |name: &str| helps(&format!("{name} 99.0.0"));
+    // The new `vgrep` is tried after the sums were compared, and before anything is replaced. Then somebody puts a `vjq` there, and an
+    // installer a `vwc` with its line.
+    let theirs = helps("vwc of an installer");
+    let busy = format!(
+        "#!/bin/sh\ncd '{}'\nprintf mine > vjq.x\nmv vjq.x vjq\ncp ../vwc vwc\necho '{}  vwc' >> .vow-tools\necho vgrep\n",
+        bin.display(),
+        digest(&theirs)
+    );
+    write_executable(&dir.path("vwc"), &theirs);
+    let names = ["vdu", "vfd", "vgrep", "vhash", "vjq", "vwc"];
+    let released: Vec<(&str, Vec<u8>)> = names.map(|n| (n, if n == "vgrep" { busy.clone().into_bytes() } else { new(n) })).to_vec();
+    let (vow, tools) = (archive(&dir.0, own), packed_all(&dir.0, "tools", &released));
+    let sums = format!("{}  {}\n{}  {tools_name}\n", digest(&vow), archive_name(), digest(&tools));
+    let base =
+        serve(vec![("/SHA256SUMS".into(), sums.into_bytes()), (format!("/{}", archive_name()), vow), (format!("/{tools_name}"), tools)]);
+
+    let exe = bin.join(VOW);
+    copy_executable(Path::new(&vow_bin()), &exe);
+    for name in names {
+        write_executable(&bin.join(name), &old(name));
+    }
+    // One that may not start, and one that is a link.
+    std::fs::set_permissions(bin.join("vdu"), std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    std::fs::rename(bin.join("vhash"), dir.path("vhash")).expect("move");
+    symlink(dir.path("vhash"), bin.join("vhash")).expect("a link");
+    let list: String = names.iter().map(|n| format!("{}  {n}\n", digest(&old(n)))).collect();
+    std::fs::write(bin.join(".vow-tools"), &list).expect("write");
+    // Of an update that was killed: one whose place is empty, and one whose place is taken.
+    write_executable(&bin.join(".vow.999999999.vsed.old"), &old("vsed"));
+    write_executable(&bin.join(".vow.999999999.vfd.old"), &old("other"));
+
+    let out = run_cmd(Command::new(&exe).arg("update").env("VOW_BASE_URL", &base), LIMIT);
+    assert!(out.status == Some(2) && out.stderr.contains("cannot start a new `vdu`"), "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("in the place of older ones: vfd vgrep\n"), "{}", out.stdout);
+    for name in ["vhash", "vjq", "vwc"] {
+        assert!(out.stdout.contains(&format!("{name} stays as it is")), "{name}: {}", out.stdout);
+    }
+    assert_eq!([read("vfd"), read("vgrep")], [new("vfd"), busy.into_bytes()]);
+    assert_eq!([read("vdu"), read("vhash"), read("vjq"), read("vwc")], [old("vdu"), old("vhash"), b"mine".to_vec(), theirs.clone()]);
+    assert!(bin.join("vhash").symlink_metadata().expect("it is there").is_symlink());
+    assert_eq!(read("vsed"), old("vsed"));
+    let hidden = std::fs::read_dir(&bin).expect("it reads").map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned());
+    assert_eq!(hidden.filter(|n| n.starts_with('.')).collect::<Vec<_>>(), [".vow-tools"]);
+    // The line of the installer is there, and each tool that was replaced has only its new one.
+    let list = String::from_utf8(read(".vow-tools")).expect("text");
+    let has = |bytes: &[u8], name: &str| list.lines().filter(|l| **l == *format!("{}  {name}", digest(bytes))).count();
+    assert_eq!([has(&theirs, "vwc"), has(&new("vfd"), "vfd"), has(&old("vfd"), "vfd"), has(&old("vdu"), "vdu")], [1, 1, 0, 1], "{list}");
+
+    // A list that is a link is none of an installer.
+    std::fs::rename(bin.join(".vow-tools"), dir.path("list")).expect("move");
+    symlink(dir.path("list"), bin.join(".vow-tools")).expect("a link");
+    let out = run_cmd(Command::new(&exe).arg("update").env("VOW_BASE_URL", &base), LIMIT);
+    assert!(out.status == Some(0) && out.stdout.contains(".vow-tools is no file there"), "{}{}", out.stdout, out.stderr);
+}
+
 /// A release that has only `vow`.
 fn release_without_tools(dir: &Path) -> String {
     let (name, bytes) = (archive_name(), archive(dir, "99.0.0"));

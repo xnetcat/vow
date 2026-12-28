@@ -87,7 +87,6 @@ fn args.flag(p: args.Program, name: Str, short: Str, help: Str) -> args.Added(ar
   args.Added.added(args.add(p, s), args.Flag.flag(i))
 }
 
-// `--name WHAT`, an option with any text.
 // `--version`, which shows the name of the program and `version`, as `--help` shows its text.
 fn args.version(p: args.Program, version: Str) -> args.Program {
   let said = Str.push(std.append(Str.push(Str.clone(p.name), ' '), version), '\n');
@@ -100,6 +99,7 @@ fn args.version(p: args.Program, version: Str) -> args.Program {
   )
 }
 
+// `--name WHAT`, an option with any text.
 fn args.option(p: args.Program, name: Str, short: Str, what: Str, help: Str) -> args.Added(
   args.Text
 ) {
