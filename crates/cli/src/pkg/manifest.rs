@@ -181,8 +181,8 @@ fn lines(file: u32, text: &str, code: &'static str, diags: &mut Vec<Diag>) -> Ve
     for line in text.split_inclusive('\n') {
         let start = offset;
         offset += line.len();
-        let line = line.strip_suffix('\n').unwrap_or(line);
-        let line = line.strip_suffix('\r').unwrap_or(line);
+        // A carriage return belongs to the end of a line only before a line feed.
+        let line = line.strip_suffix('\n').map_or(line, |line| line.strip_suffix('\r').unwrap_or(line));
         let mut words = Vec::new();
         let mut i = 0;
         let bytes = line.as_bytes();
@@ -670,6 +670,7 @@ mod tests {
             let string = format!("\"../{c}a\"");
             assert_eq!(errors(&format!("package app\nversion 1.2.0\ndep a path {string}\n")), [("E4010", string)], "{c:?}");
         }
+        assert_eq!(errors("package app\nversion 1.2.0\n// a\r"), [("E4010", "\r".to_string())]);
         assert!(parse_manifest(0, "// \t\u{e9}\u{a0}\u{1f600}\r\npackage app // mine\r\nversion 1.2.0\r\n").is_ok());
     }
 

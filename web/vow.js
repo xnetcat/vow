@@ -1,6 +1,6 @@
 /**
  * vow.js: loads a WebAssembly module built by `vow build --target wasm`, in a browser
- * or in Node 22, Bun and Deno. No dependencies.
+ * or in Node 22.3 and later, Bun and Deno. No dependencies.
  *
  *   import { loadVow } from "./vow.js";
  *   const app = await loadVow(fetch("prog.wasm"), {          // bytes, ArrayBuffer, Response, WebAssembly.Module or Promise of one
@@ -430,30 +430,31 @@ function counting(patience, state) {
   const leave = () => { const now = performance.now(); used += now - mark; mark = now; };
   const enter = () => { const now = performance.now(); used += Math.min(SHORT, now - mark); mark = now; };
   const begin = () => { used = 0; mark = performance.now(); };
+  // Who calls `app.instance.exports` does not say when that begins: then all counts until the event loop runs.
+  const beginAlone = () => {
+    if (depth !== 0 || alone) return;
+    alone = true;
+    begin();
+    setTimeout(() => { alone = false; });
+  };
   const tick = () => {
     if (state.over) throw state.over.error;
     if (patience === undefined) return;
-    // Who calls `app.instance.exports` does not say when that begins: then until the event loop runs.
-    if (depth === 0 && !alone) {
-      alone = true;
-      begin();
-      setTimeout(() => { alone = false; });
-    }
+    beginAlone();
     if (used + performance.now() - mark > patience) throw impatient(patience);
   };
   // A function of the page can end the program while a call of it is under way: with another call, or with `app.stop()`. Then this one ends,
   // too, before it computes on what the other one left, whether the page has caught the error or not.
   // After `main` has returned what it left is whole, and a page may still go to `app.instance.exports` itself: `before` is the end that such a
-  // call began with.
+  // call began with. An error that a function of the page throws ends the call by itself, and stays the one that is told.
   const goesOn = (before) => {
     const { over } = state;
     if (over && !(over.returned && over === before)) throw over.error;
   };
-  if (patience === undefined) return {
-    tick,
-    within: (f) => (...args) => { const before = state.over, result = f(...args); goesOn(before); return result; },
-    outside: (f) => (...args) => { const before = state.over; try { return f(...args); } finally { goesOn(before); } },
-  };
+  if (patience === undefined) {
+    const whole = (f) => (...args) => { const before = state.over, result = f(...args); goesOn(before); return result; };
+    return { tick, within: whole, outside: whole };
+  }
   return {
     tick,
     within: (f) => (...args) => {
@@ -465,10 +466,12 @@ function counting(patience, state) {
       return result;
     },
     outside: (f) => (...args) => {
+      beginAlone();
       leave();
       const before = state.over;
       let result;
-      try { result = f(...args); } finally { enter(); goesOn(before); }
+      try { result = f(...args); } finally { enter(); }
+      goesOn(before);
       // A loop that spends its time in here comes to `tick` seldom.
       if (used > patience) throw impatient(patience);
       return result;

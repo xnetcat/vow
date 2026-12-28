@@ -646,12 +646,24 @@ for (const begin of [() => app.main(), () => app.call("go", 1)]) {{
   begin();
   while (unseen.length === 0) await pause(5);
   assert.deepEqual(unseen.splice(0), ["of the page"]);
+  // Also when the same function has stopped the program before.
+  if (app.threads) continue;
+  app = await load(() => {{ app.stop(); throw new Error("of the page"); }});
+  await assert.rejects(begin(), /of the page/);
 }}
 let calls = 0;
 app = await load(() => {{ calls++; }});
 assert.equal(await app.main(), 3);
 assert.throws(() => app.exports.go(1), /has stopped/);
 if (!app.threads) assert.deepEqual([app.instance.exports.go(1n), calls], [2n, 2]);
+// The time between two such calls is not that of the program.
+if ({name:?} === "stoppable") {{
+  app = await loadVow(readFileSync({wasm:?}), {{ patience: 1000, imports: {{ "page.poke": {{ params: ["i64"], result: "unit", fn: () => {{}} }} }} }});
+  for (let i = 0; i < 2; i++) {{
+    assert.equal(app.instance.exports.go(1n), 2n);
+    await pause(1300);
+  }}
+}}
 process.exit(0);
 "##
             ),

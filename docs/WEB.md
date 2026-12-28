@@ -828,7 +828,7 @@ To put a page into one that exists, build with `--target wasm` and call `mount(e
 vow build prog.vow --target wasm --loader    # prog.wasm, and vow.js beside it
 ```
 
-`vow.js` loads the module, in a page, in Node 22, in Bun and in Deno; its first lines describe all of it. A program with threads gets
+`vow.js` loads the module, in a page, in Node 22.3 or later, in Bun and in Deno; its first lines describe all of it. A program with threads gets
 `vow-threads.js`, `vow-worker.js` and `vow-net.js` as well. This runs a program with Node:
 
 ```text
