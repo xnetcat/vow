@@ -252,6 +252,75 @@ fn files_in_the_world_and_on_linux_agree() {
     });
 }
 
+/// The same for names in two directories that are open.
+#[test]
+fn names_in_an_open_directory_agree() {
+    let some = |rng: &mut Rng| {
+        let mut s = Steps::new();
+        let names = ["a", "b", "e", "x", "nowhere"].map(|n| s.text(n));
+        let [here, d, inside] = [".", "d", "e/z"].map(|n| s.text(n));
+        s.quietly(SysOp::Mkdir, &[d, 0o755]);
+        for dir in [here, d] {
+            s.sys(SysOp::Open, &[dir, 0o2_200_000, 0]); // 3 and 4
+        }
+        s.sys(SysOp::OpenAt, &[3, here, 0o2_600_000, 0]); // 5: once more
+        s.sys(SysOp::Close, &[5]);
+        for _ in 0..40 {
+            let dir = 3 + rng.below(2) as i64;
+            let (name, other) = (names[rng.below(5)], names[rng.below(5)]);
+            match rng.below(9) {
+                0..=2 => {
+                    let flags = [0, 1, 0o101, 0o301, 0o1001, 0o200_000];
+                    s.sys(SysOp::OpenAt, &[dir, name, flags[rng.below(6)] | 0o2_400_000, 0o644]);
+                    s.sys(SysOp::Write, &[5, name, 1 + rng.below(3) as i64]);
+                    s.sys(SysOp::Close, &[5]);
+                }
+                3 => s.sys(SysOp::MkdirAt, &[dir, name, 0o755]),
+                4 => s.sys(SysOp::UnlinkAt, &[dir, name, 512 * rng.below(2) as i64]),
+                5 | 6 => s.sys(SysOp::RenameAt, &[dir, name, 3 + rng.below(2) as i64, other, rng.below(2) as i64]),
+                // What is in a directory keeps it from being removed or replaced.
+                7 => s.sys(SysOp::Mkdir, &[inside, 0o755]),
+                _ => {
+                    s.push(prim(PrimOp::Store64, vec![int(BUF + 24), int(0)]));
+                    s.sys(SysOp::StatAt, &[dir, name, BUF, 256]);
+                    s.push(print(prim(PrimOp::And, vec![load64(int(BUF + 24)), int(0o170_000)])));
+                }
+            }
+        }
+        // A file is no directory, a number that is not open none, and a name has to be one.
+        let empty = s.text("");
+        s.sys(SysOp::OpenAt, &[0, empty, 0, 0]);
+        s.sys(SysOp::OpenAt, &[77, d, 0, 0]);
+        s.sys(SysOp::OpenAt, &[1, d, 0, 0]);
+        s.program(int(0))
+    };
+    let seeds: Vec<u64> = (0..100).collect();
+    parallel(&seeds, |seed| {
+        let p = some(&mut Rng(*seed));
+        let mut it = Interpreter::new(&p).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        it.run_main().unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        for mode in NATIVE_MODES {
+            let dir = temp_dir();
+            let installed = install(&p, mode);
+            let got = output(with_own_handles(&installed.0).current_dir(&dir));
+            let files = tree(&dir);
+            std::fs::remove_dir_all(&dir).expect("remove temp dir");
+            assert_eq!(
+                String::from_utf8_lossy(&got.stdout),
+                String::from_utf8_lossy(it.output()),
+                "seed {seed} {mode:?}: {:?}",
+                got.status
+            );
+            for (path, contents) in &files {
+                match contents {
+                    Some(c) => assert_eq!(it.world().file(path), Some(&c[..]), "seed {seed}: {path}"),
+                    None => assert!(it.world().is_dir(path), "seed {seed}: {path}"),
+                }
+            }
+        }
+    });
+}
+
 /// Random locks by two handles of one file: what each operation says, and which lock is found, with every way to name the bytes.
 #[cfg(target_os = "linux")]
 #[test]
@@ -971,7 +1040,7 @@ fn harmless(op: SysOp) -> Vec<i64> {
             SysArg::Reads(_) | SysArg::Writes(_) | SysArg::Updates(Extent::Operand(_)) => BUF + 256 * i as i64,
             SysArg::Updates(_) => TEXT + 8, // a length of 0
             // No flags: a newer Linux may give one a meaning that the world does not know.
-            SysArg::Int if op == SysOp::Open => 0,
+            SysArg::Int if op == SysOp::Open || (SysOp::OpenAt..=SysOp::RenameAt).contains(&op) => 0,
             // Counts are 8; a handle is -1; a clock is none.
             SysArg::Int
                 if row

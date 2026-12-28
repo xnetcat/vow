@@ -355,6 +355,48 @@ impl Wasi<'_> {
                     w.then(e, load32(w.room.out(0)))
                 })
             }),
+            OpenAt => {
+                let open = self.open_at();
+                self.func("wasi.open_at", 4, Ty::I64, |w, b, _| {
+                    w.in_dir(b, b.p(0), b.p(1), |_, b, [dir, at, n]| call(open, vec![dir, at, n, b.p(2)]))
+                })
+            }
+            StatAt => {
+                let fill = self.fill_stat();
+                self.func("wasi.stat_at", 4, Ty::I64, |w, b, _| {
+                    w.in_dir(b, b.p(0), b.p(1), |w, b, [dir, at, n]| {
+                        let e = w.host("path_filestat_get", vec![dir, int(0), at, n, w.room.large(0)]);
+                        call(fill, vec![e, b.p(2)])
+                    })
+                })
+            }
+            MkdirAt => self.func("wasi.mkdir_at", 3, Ty::I64, |w, b, _| {
+                w.in_dir(b, b.p(0), b.p(1), |w, b, found| w.plain(b, "path_create_directory", found.to_vec()))
+            }),
+            UnlinkAt => self.func("wasi.unlink_at", 3, Ty::I64, |w, b, _| {
+                w.in_dir(b, b.p(0), b.p(1), |w, b, found| {
+                    let directory = b.branch(|b| w.plain(b, "path_remove_directory", found.to_vec()));
+                    let file = b.branch(|b| w.plain(b, "path_unlink_file", found.to_vec()));
+                    ne0(b.p(2), directory, file, Ty::I64)
+                })
+            }),
+            // WASI has no call that renames and replaces nothing: a second name, which cannot be one that is taken, and then the first goes. A
+            // directory has only one name; the host says so.
+            RenameAt => self.func("wasi.rename_at", 5, Ty::I64, |w, b, _| {
+                w.in_dir(b, b.p(0), b.p(1), |w, b, [dir, at, n]| {
+                    w.in_dir(b, b.p(2), b.p(3), |w, b, [to_dir, to, to_n]| {
+                        let new = b.branch(|b| {
+                            let args = vec![dir.clone(), int(0), at.clone(), n.clone(), to_dir.clone(), to.clone(), to_n.clone()];
+                            let r = w.plain(b, "path_link", args);
+                            let linked = b.set(r);
+                            let first = b.branch(|b| w.plain(b, "path_unlink_file", vec![dir.clone(), at.clone(), n.clone()]));
+                            ne0(linked.clone(), linked, first, Ty::I64)
+                        });
+                        let any = b.branch(|b| w.plain(b, "path_rename", vec![dir.clone(), at.clone(), n.clone(), to_dir, to, to_n]));
+                        ne0(b.p(4), new, any, Ty::I64)
+                    })
+                })
+            }),
             Getdents => self.entries(),
             ClockGettime => self.func("wasi.clock", 2, Ty::I64, |w, b, _| {
                 // The clocks have the numbers of Linux.
@@ -625,13 +667,18 @@ impl Wasi<'_> {
         })
     }
 
+    /// `wasi.length(p, 0)`: how long the text at `p` is.
+    fn length(&mut self) -> FuncId {
+        self.func("wasi.length", 2, Ty::I64, |_, b, me| {
+            let (p, n) = (b.p(0), b.p(1));
+            ne0(load8(add(p.clone(), n.clone())), call(me, vec![p, add(n.clone(), int(1))]), n, Ty::I64)
+        })
+    }
+
     /// `wasi.find(path)`: finds the directory of a path, for [`Room::found`]. Returns 0 or minus an error.
     fn find(&mut self) -> FuncId {
         let (skip, search) = (self.skip(), self.search());
-        let length = self.func("wasi.length", 2, Ty::I64, |_, b, me| {
-            let (p, n) = (b.p(0), b.p(1));
-            ne0(load8(add(p.clone(), n.clone())), call(me, vec![p, add(n.clone(), int(1))]), n, Ty::I64)
-        });
+        let length = self.length();
         self.func("wasi.find", 1, Ty::I64, |w, b, _| {
             const FIRST: i64 = 3;
             let path = b.p(0);
@@ -661,6 +708,22 @@ impl Wasi<'_> {
             then(self, b, found)
         });
         ne0(e.clone(), e, then, Ty::I64)
+    }
+
+    /// A call of the host that gives nothing back: 0, or minus the error.
+    fn plain(&mut self, b: &mut Steps, name: &str, args: Vec<Expr>) -> Expr {
+        let e = self.host(name, args);
+        let e = b.set(e);
+        self.then(e, int(0))
+    }
+
+    /// Does what `then` says with the host's number of the open directory `h`, the address of the name `p` and its length.
+    fn in_dir(&mut self, b: &mut Steps, h: Expr, p: Expr, then: impl FnOnce(&mut Self, &mut Steps, [Expr; 3]) -> Expr) -> Expr {
+        let length = self.length();
+        let dir = self.file(h);
+        let dir = b.set(dir);
+        let n = b.set(call(length, vec![p.clone(), int(0)]));
+        then(self, b, [dir, p, n])
     }
 
     fn on_path(&mut self, name: &str, params: usize, host: &str) -> FuncId {
@@ -735,9 +798,16 @@ impl Wasi<'_> {
     }
 
     fn open_file(&mut self) -> FuncId {
+        let open = self.open_at();
+        self.func("wasi.open_file", 2, Ty::I64, |w, b, _| w.with_path(b, b.p(0), |_, b, [dir, at, n]| call(open, vec![dir, at, n, b.p(1)])))
+    }
+
+    /// `wasi.open_in(dir, at, n, flags)`: opens a path of `n` bytes from the directory of the host with this number on.
+    fn open_at(&mut self) -> FuncId {
         // Errors of WASI.
         const NOT_A_DIRECTORY: i64 = 54;
         const IS_ONE: i64 = 31;
+        const LOOP: i64 = 32;
         // `wasi.bare(p, n)`: the length of the path without the `/` at its end.
         let bare = self.func("wasi.bare", 2, Ty::I64, |_, b, me| {
             let (p, n) = (b.p(0), b.p(1));
@@ -745,7 +815,7 @@ impl Wasi<'_> {
             let slash = eq(load8(add(p.clone(), less.clone())), int(i64::from(b'/')));
             word(lt(int(0), less.clone()), word(slash, call(me, vec![p, less]), n.clone()), n)
         });
-        self.func("wasi.open_file", 2, Ty::I64, |w, b, _| {
+        self.func("wasi.open_in", 4, Ty::I64, |w, b, _| {
             // Flags of Linux.
             const HOW: i64 = 3;
             const CREATE: i64 = 0o100;
@@ -757,43 +827,52 @@ impl Wasi<'_> {
             // Rights of WASI: to read a file or a directory; and to write, sync the data, allocate and set the size.
             const READS: i64 = 1 << 1 | 1 << 14;
             const WRITES: i64 = 1 | 1 << 6 | 1 << 8 | 1 << 22;
-            let flags = b.p(1);
+            let flags = b.p(3);
             // `to` if the flag `of` is set.
             let flag = |of: i64, to: i64| ne0(and(flags.clone(), of), int(to), int(0), Ty::I64);
-            w.with_path(b, b.p(0), |w, b, [dir, at, n]| {
-                // As much as the directory allows its files, but only for what is asked: a host opens a file for writing if
-                // it gets the right to write.
-                let e = w.host("fd_fdstat_get", vec![dir.clone(), w.room.large(0)]);
+            let (dir, at, n) = (b.p(0), b.p(1), b.p(2));
+            // As much as the directory allows its files, but only for what is asked: a host opens a file for writing if
+            // it gets the right to write.
+            let e = w.host("fd_fdstat_get", vec![dir.clone(), w.room.large(0)]);
+            let e = b.set(e);
+            let all = b.set(ne0(e, int(-1), load(w.room.large(16)), Ty::I64));
+            let how = b.set(and(flags.clone(), HOW));
+            let rights = word(is(&how, 0), and(all.clone(), !WRITES), word(is(&how, 1), and(all.clone(), !READS), all.clone()));
+            let rights = b.set(rights);
+            // Below a directory that is open to be read a program may still make and write files.
+            let below = b.set(ne0(and(flags.clone(), DIRECTORY), all, rights.clone(), Ty::I64));
+            let kind = add(add(flag(CREATE, 1), flag(DIRECTORY, 2)), add(flag(NEW, 4), flag(EMPTY, 8)));
+            let follow = ne0(and(flags.clone(), NO_LINK), int(0), int(1), Ty::I64);
+            let args = vec![dir, follow, at, n, kind, rights, below, flag(APPEND, 1), w.room.out(0)];
+            let (dir, at, n) = (args[0].clone(), args[2].clone(), args[3].clone());
+            // Node follows a link here although it is told not to, so there is a look first: 7 is a link, and the errors are ENOTDIR and ELOOP.
+            let link = b.branch(|b| {
+                let e = w.host("path_filestat_get", vec![dir.clone(), int(0), at.clone(), n.clone(), w.room.large(0)]);
                 let e = b.set(e);
-                let all = b.set(ne0(e, int(-1), load(w.room.large(16)), Ty::I64));
-                let how = b.set(and(flags.clone(), HOW));
-                let rights = word(is(&how, 0), and(all.clone(), !WRITES), word(is(&how, 1), and(all.clone(), !READS), all));
-                let rights = b.set(rights);
-                let kind = add(add(flag(CREATE, 1), flag(DIRECTORY, 2)), add(flag(NEW, 4), flag(EMPTY, 8)));
-                let follow = ne0(and(flags.clone(), NO_LINK), int(0), int(1), Ty::I64);
-                let args = vec![dir, follow, at, n, kind, rights.clone(), rights, flag(APPEND, 1), w.room.out(0)];
-                let (dir, at, n) = (args[0].clone(), args[2].clone(), args[3].clone());
-                let e = w.host("path_open", args);
-                let e = b.set(e);
-                // `f/`, where there is a file `f`, cannot be made: Linux says that this is a directory. A host that looks first whether the name
-                // is a link says that something is none, which is right only for what comes before.
-                let last = b.set(word(lt(int(0), n.clone()), load8(sub(add(at.clone(), n.clone()), int(1))), int(0)));
-                let odd = both(is(&e, NOT_A_DIRECTORY), both(is(&last, i64::from(b'/')), eq(flag(CREATE, 1), int(1))));
-                let there = b.branch(|b| {
-                    let n = b.set(call(bare, vec![at.clone(), n]));
-                    let found = w.host("path_filestat_get", vec![dir, int(1), at, n, w.room.large(0)]);
-                    ne0(found, e.clone(), int(IS_ONE), Ty::I64)
-                });
-                let e = b.set(word(odd, there, e.clone()));
-                let file = b.set(load32(w.room.out(0)));
-                let directory = b.branch(|b| {
-                    let block = b.set(call(w.fns.str_with_cap(), vec![int(END - FILE)]));
-                    b.run(store(add(block.clone(), int(FILE)), file.clone()));
-                    b.run(store(add(block.clone(), int(NEXT)), int(0)));
-                    add(block, int(BLOCKS))
-                });
-                w.then(e, ne0(and(flags.clone(), DIRECTORY), directory, add(file, int(FILES)), Ty::I64))
-            })
+                let kind = b.set(ne0(e, int(0), load8(w.room.large(16)), Ty::I64));
+                word(is(&kind, 7), ne0(and(flags.clone(), DIRECTORY), int(NOT_A_DIRECTORY), int(LOOP), Ty::I64), int(0))
+            });
+            let link = b.set(ne0(and(flags.clone(), NO_LINK), link, int(0), Ty::I64));
+            let open = b.branch(|_| w.host("path_open", args));
+            let e = b.set(ne0(link.clone(), link, open, Ty::I64));
+            // `f/`, where there is a file `f`, cannot be made: Linux says that this is a directory. A host that looks first whether the name
+            // is a link says that something is none, which is right only for what comes before.
+            let last = b.set(word(lt(int(0), n.clone()), load8(sub(add(at.clone(), n.clone()), int(1))), int(0)));
+            let odd = both(is(&e, NOT_A_DIRECTORY), both(is(&last, i64::from(b'/')), eq(flag(CREATE, 1), int(1))));
+            let there = b.branch(|b| {
+                let n = b.set(call(bare, vec![at.clone(), n]));
+                let found = w.host("path_filestat_get", vec![dir, int(1), at, n, w.room.large(0)]);
+                ne0(found, e.clone(), int(IS_ONE), Ty::I64)
+            });
+            let e = b.set(word(odd, there, e.clone()));
+            let file = b.set(load32(w.room.out(0)));
+            let directory = b.branch(|b| {
+                let block = b.set(call(w.fns.str_with_cap(), vec![int(END - FILE)]));
+                b.run(store(add(block.clone(), int(FILE)), file.clone()));
+                b.run(store(add(block.clone(), int(NEXT)), int(0)));
+                add(block, int(BLOCKS))
+            });
+            w.then(e, ne0(and(flags.clone(), DIRECTORY), directory, add(file, int(FILES)), Ty::I64))
         })
     }
 

@@ -2102,8 +2102,7 @@ proc main() {
 
 The name of an entry is a text that somebody else wrote, such as `../../.ssh/authorized_keys`. Whatever writes, on the disk or into an archive, takes an
 `archive.Name` instead, whose type has the proof that the path stays in the directory it is joined to. So no name in an archive leads out, also not through a link that
-was in the directory before. Another process that may write to the directory at the same time can lead out of it: files are opened by their whole path, and it can
-put a link in the place of a directory after that was looked at.
+was in the directory before or that another process puts there in the meantime ([`std/dir.vow`](IO.md#below-an-open-directory)).
 
 | Function | What it does |
 |---|---|

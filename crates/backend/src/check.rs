@@ -66,7 +66,7 @@ pub(crate) struct Uses {
     /// Sums that end the program when they do not fit.
     pub(crate) stops: bool,
     /// The operations of the outside world, one bit each: bit `op as u8`.
-    pub(crate) sys: u64,
+    pub(crate) sys: u128,
     pub(crate) par: bool,
     pub(crate) spawn: bool,
     /// Locks, sleeping and the word of a thread.

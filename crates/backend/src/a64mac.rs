@@ -235,7 +235,7 @@ pub(crate) fn shared(rt: &mut Runtime, asm: &mut Asm) {
     if has(&[SysOp::Accept, SysOp::Shutdown, SysOp::Poll]) {
         listens(rt, asm);
     }
-    if has(&[SysOp::Open, SysOp::Rename, SysOp::Mkdir, SysOp::Rmdir]) {
+    if has(&[SysOp::Open, SysOp::OpenAt, SysOp::Rename, SysOp::Mkdir, SysOp::Rmdir]) {
         place(rt, asm);
     }
     if has(&[SysOp::Rename]) {
@@ -547,6 +547,15 @@ fn count_files(rt: &Runtime, asm: &mut Asm, k: i64) {
 pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
     let done = asm.label();
     let files = rt.uses.has_sys(SysOp::Open);
+    // Linux looks at the name first, and macOS at the directory.
+    if (SysOp::OpenAt..=SysOp::RenameAt).contains(&op) {
+        let named = asm.label();
+        asm.put(load(Mem::B, 9, 1, 0));
+        asm.jump_not_zero(9, named);
+        asm.mov_imm(0, -ENOENT);
+        asm.jump(done);
+        asm.bind(named);
+    }
     match op {
         SysOp::Read => {
             if files {
@@ -579,6 +588,21 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         SysOp::Stat => stat(rt, asm, "_stat", false),
         SysOp::Lstat => stat(rt, asm, "_lstat", false),
         SysOp::Fstat => stat(rt, asm, "_fstat", files),
+        SysOp::OpenAt => open_at(rt, asm),
+        SysOp::StatAt => stat(rt, asm, STAT_AT, false),
+        SysOp::MkdirAt => rt.checked(asm, "_mkdirat"),
+        SysOp::UnlinkAt => unlink_at(rt, asm),
+        SysOp::RenameAt => {
+            let (any, done) = (asm.label(), asm.label());
+            asm.jump_zero(4, any);
+            asm.mov_imm(4, 4); // RENAME_EXCL
+            rt.checked(asm, "_renameatx_np");
+            instead(asm, EOPNOTSUPP as u64, EINVAL);
+            asm.jump(done);
+            asm.bind(any);
+            rt.checked(asm, "_renameat");
+            asm.bind(done);
+        }
         SysOp::Lseek => {
             if files {
                 let (real, other) = (asm.label(), asm.label());
@@ -1212,14 +1236,8 @@ fn instead(asm: &mut Asm, number: u64, other: i64) {
 // ---------------------------------------------------------------------------------------
 // Files
 
-fn open(rt: &mut Runtime, asm: &mut Asm) {
-    let [real, start, out, full, arguments, environment, null, same, again, differs, denied, no_path, no_name] =
-        std::array::from_fn(|_| asm.label());
-    // [16]: the array of strings or the name, [24]: the handle
-    asm.add_imm(SP, SP, -32);
-    keep(asm, 2, 1, 0); // the mode for `open`, and the flags
-    asm.jump_bit(true, 1, 21, no_path);
-    asm.jump_bit(true, 1, 22, no_name);
+/// `x9` = the flags of `open` for those of Linux in `x1`, whose bits 21 and 22 are not set.
+fn flags(asm: &mut Asm) {
     asm.put(a64::logic_imm(Logic::And, 9, 1, 3)); // to read, to write or both
     for (bit, flag) in [
         (6, 0x200),    // O_CREAT
@@ -1240,6 +1258,76 @@ fn open(rt: &mut Runtime, asm: &mut Asm) {
         asm.put(a64::logic_imm(Logic::Orr, 9, 9, flag));
         asm.bind(without);
     }
+}
+
+/// `openat(x0, x1, x2, x3)`. The name is no file that this runtime makes up.
+fn open_at(rt: &mut Runtime, asm: &mut Asm) {
+    let [out, no_path, no_name] = std::array::from_fn(|_| asm.label());
+    // As in `open`, and [32]: the directory
+    asm.add_imm(SP, SP, -48);
+    keep(asm, 3, 2, 0); // the mode for `openat`, and the flags
+    asm.put(store(Mem::X, 1, SP, 16));
+    asm.put(store(Mem::X, 0, SP, 32));
+    asm.jump_bit(true, 2, 21, no_path);
+    asm.jump_bit(true, 2, 22, no_name);
+    asm.put(mov(1, 2));
+    flags(asm);
+    asm.put(mov(2, 9));
+    asm.put(load(Mem::X, 1, SP, 16));
+    rt.checked(asm, "_openat");
+    asm.put(load(Mem::X, 9, SP, 8));
+    asm.jump_bit(false, 9, 6, out);
+    created(rt, asm, out);
+    asm.jump(out);
+    asm.bind(no_path);
+    asm.mov_imm(0, -EINVAL);
+    asm.jump(out);
+    asm.bind(no_name);
+    asm.mov_imm(0, -EOPNOTSUPP);
+    asm.bind(out);
+    asm.add_imm(SP, SP, 48);
+}
+
+/// `unlinkat(x0, x1, x2)`, whose flag has another number here. Of a directory that is to be removed as a file Linux says what it is.
+fn unlink_at(rt: &mut Runtime, asm: &mut Asm) {
+    let [out, same, plain] = std::array::from_fn(|_| asm.label());
+    // [0]: the directory and the name, [16]: the flag, [32]: struct stat
+    asm.add_imm(SP, SP, -(32 + STAT));
+    keep(asm, 0, 1, 0);
+    asm.put(store(Mem::X, 2, SP, 16));
+    asm.jump_zero(2, plain);
+    asm.mov_imm(2, 0x80); // AT_REMOVEDIR
+    asm.bind(plain);
+    rt.checked(asm, "_unlinkat");
+    asm.put(addsub_imm(false, true, ZR, 0, EPERM));
+    asm.jump_if(Cc::Ne, out);
+    asm.put(load(Mem::X, 9, SP, 16));
+    asm.jump_not_zero(9, out);
+    back(asm, 0, 1, 0);
+    asm.add_imm(2, SP, 32);
+    asm.mov_imm(3, LINK_ITSELF);
+    rt.checked(asm, "_fstatat");
+    asm.jump_not_zero(0, same);
+    asm.put(load(Mem::H, 9, SP, 32 + ST_MODE));
+    asm.put(a64::logic_imm(Logic::And, 9, 9, 0xF000));
+    asm.put(a64::cmp_imm(9, 0x4000)); // S_IFDIR
+    asm.mov_imm(0, -EISDIR);
+    asm.jump_if(Cc::Eq, out);
+    asm.bind(same);
+    asm.mov_imm(0, -(EPERM as i64));
+    asm.bind(out);
+    asm.add_imm(SP, SP, 32 + STAT);
+}
+
+fn open(rt: &mut Runtime, asm: &mut Asm) {
+    let [real, start, out, full, arguments, environment, null, same, again, differs, denied, no_path, no_name] =
+        std::array::from_fn(|_| asm.label());
+    // [16]: the array of strings or the name, [24]: the handle
+    asm.add_imm(SP, SP, -32);
+    keep(asm, 2, 1, 0); // the mode for `open`, and the flags
+    asm.jump_bit(true, 1, 21, no_path);
+    asm.jump_bit(true, 1, 22, no_name);
+    flags(asm);
     asm.put(mov(1, 9));
     for (text, strings) in [(arguments, ARGUMENTS), (environment, ENVIRONMENT)] {
         let other = asm.label();
@@ -1385,12 +1473,22 @@ fn read_made_up(asm: &mut Asm) {
     asm.put(pair(false, 10, 11, 9, 8, Step::None));
 }
 
+const STAT_AT: &str = "_fstatat";
+/// `AT_SYMLINK_NOFOLLOW`.
+const LINK_ITSELF: i64 = 0x20;
+
 fn stat(rt: &mut Runtime, asm: &mut Asm, name: &'static str, files: bool) {
     // [0]: struct stat of macOS, [144]: the first operand, [152]: the place for the answer
     let failed = asm.label();
     asm.add_imm(SP, SP, -160);
-    keep(asm, 0, 1, 144);
-    asm.add_imm(1, SP, 0);
+    if name == STAT_AT {
+        keep(asm, 0, 2, 144);
+        asm.add_imm(2, SP, 0);
+        asm.mov_imm(3, LINK_ITSELF);
+    } else {
+        keep(asm, 0, 1, 144);
+        asm.add_imm(1, SP, 0);
+    }
     rt.checked(asm, name);
     asm.jump_not_zero(0, failed);
     asm.put(load(Mem::X, 1, SP, 152));

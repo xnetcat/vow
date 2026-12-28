@@ -3,12 +3,12 @@
 // The name of an entry is a text that somebody else wrote, such as `../../.ssh/authorized_keys`. Nothing here writes to such a
 // text. `archive.name` makes an `archive.Name` of it if it stays inside, and whatever writes takes only that.
 //
-// So no name in an archive leads out of the directory, also not through a link that was there before. Another process that may write to
-// the directory at the same time can lead out of it: it can put a link in the place of a directory after that was looked at, for files are
-// opened by their whole path.
+// So no name in an archive leads out of the directory, also not through a link that was there before or that another process puts there in the
+// meantime: `std/dir.vow` goes down from the open directory and follows none.
 
-import "std/io.vow";
+import "std/dir.vow";
 import "std/fs.vow";
+import "std/io.vow";
 import "std/path.vow";
 import "std/text.vow";
 import "std/option.vow";
@@ -80,129 +80,76 @@ proc archive.is_there(ref p: Str) -> io.Done {
   }
 }
 
-// Makes the directories of `s[0 .. to]` that are missing under `root`. A link in the place of one is `io.not_directory()`: what
-// was unpacked before, or somebody else, may have put it there to lead elsewhere.
+// Makes the directories of `s[0 .. to]` that are missing under `root`; see `archive.make_dir`.
 proc archive.make_dirs(ref root: Str, ref s: Str, to: i64) -> io.Done {
-  loop (i: i64 = 0) -> io.Done {
-    if i < to {
-      let j = match text.find_byte(s, '/', i) {
-        none => to,
-        some(j) => if j < to { j } else { to },
-      };
-      let part = text.slice(s, 0, j);
-      let p = path.join(root, part);
-      Str.drop(part);
-      let r = match archive.is_there(p) {
-        ok => io.Done.ok,
-        error(code) => if code == io.not_found() {
-          match fs.create_dir(p) {
-            ok => io.Done.ok,
-            // Somebody else made it in the meantime, or something else.
-            error(code) => if code == io.exists() {
-              archive.is_there(p)
-            } else {
-              io.Done.error(code)
-            },
-          }
-        } else {
-          io.Done.error(code)
-        },
-      };
-      Str.drop(p);
-      match r {
-        ok => continue(j + 1),
-        error(code) => break(io.Done.error(code)),
-      }
-    } else {
-      break(io.Done.ok)
-    }
-  }
+  let ok(d) = dir.open(root) else { error(code) => io.Done.error(code) };
+  let p = text.slice(s, 0, to);
+  let r = if Str.len(p) == 0 { io.Done.ok } else { dir.make(d, p) };
+  Str.drop(p);
+  dir.close(d);
+  r
 }
 
-// Makes the directory `n` under `root`, and those above it that are missing. `root` itself has to be there.
+// Makes the directory `n` under `root`, and those above it that are missing. `root` itself has to be there. A link in the place of a directory is
+// `io.not_directory()`: what was unpacked before, or somebody else, may have put it there to lead elsewhere.
 proc archive.make_dir(ref root: Str, ref n: archive.Name) -> io.Done {
-  let dot = Str.eq(n.s, ".");
-  if dot { io.Done.ok } else { archive.make_dirs(root, n.s, Str.len(n.s)) }
+  let ok(d) = dir.open(root) else { error(code) => io.Done.error(code) };
+  let r = dir.make(d, n.s);
+  dir.close(d);
+  r
 }
 
-// A file in the making, open as `h`: it has the name `at`, and gets the name `to` when it is complete. Until then what has that name stays as
-// it is.
-type archive.Draft : Own { draft(h: io.Handle, at: Str, to: Str) }
+// A file in the making, open as `h`, in the directory `dir`: it has the name `at`, and gets the name `to` when it is complete. Until then what has that name stays
+// as it is.
+type archive.Draft : Own { draft(h: io.Handle, dir: io.Handle, at: Str, to: Str) }
 
 type archive.Drafted : Own { ok(d: archive.Draft), error(code: i64) }
 
+fn archive.drafted(r: dir.Drafted) -> archive.Drafted {
+  match r {
+    error(code) => archive.Drafted.error(code),
+    ok(d) => {
+      let draft(h, within, at, to) = d;
+      archive.Drafted.ok(archive.Draft.draft(h, within, at, to))
+    },
+  }
+}
+
+fn archive.of_dir(d: archive.Draft) -> dir.Draft {
+  let draft(h, within, at, to) = d;
+  dir.Draft.draft(h, within, at, to)
+}
+
 // Begins the file `to`, in the same directory as `.vow-0.part` or with the next number that is free. `mode`: its permissions, less what the
-// user's mask takes away.
+// user's mask takes away. The directory is the one that `to` names now, whatever is put in its place later.
 proc archive.draft(to: Str, mode: i64) -> archive.Drafted {
-  let head = text.slice(to, 0, path.last_start(to));
-  let r = loop (i: i64 = 0, to: Str = to) -> archive.Drafted {
-    let at = $"{head}.vow-{i}.part";
-    // For writing, and only if nothing has this name.
-    match fs.open_with(at, 193, i64.and(mode, 511)) {
-      ok(h) => break(archive.Drafted.ok(archive.Draft.draft(h, at, to))),
-      error(code) => {
-        Str.drop(at);
-        if code == io.exists() && i < 100000 {
-          continue(i + 1, to)
-        } else {
-          Str.drop(to);
-          break(archive.Drafted.error(code))
-        }
-      },
-    }
-  };
-  Str.drop(head);
-  r
+  let from = path.last_start(to);
+  let name = text.slice(to, from, Str.len(to));
+  let above = dir.open_above(to);
+  Str.drop(to);
+  match above {
+    error(code) => {
+      Str.drop(name);
+      archive.Drafted.error(code)
+    },
+    ok(d) => {
+      let dir(h) = d;
+      archive.drafted(dir.draft_in(h, name, mode))
+    },
+  }
 }
 
 // Gives the file up: it is removed.
-proc archive.discard(d: archive.Draft) {
-  let draft(h, at, to) = d;
-  let _ = io.close(h);
-  let _ = fs.remove(at);
-  Str.drop(at);
-  Str.drop(to);
-}
+proc archive.discard(d: archive.Draft) { dir.discard(archive.of_dir(d)) }
 
 // The file is complete and takes its name, in one step. A file or a link that has the name is replaced, never written through, and only after
 // the new one is on the disk. After an error the old one is still there, and the new one is gone.
-proc archive.keep(d: archive.Draft) -> io.Done {
-  let draft(h, at, to) = d;
-  let safe = match fs.link_metadata(to) {
-    ok(_, _, _, _) => fs.sync(h),
-    error(_) => io.Done.ok,
-  };
-  let closed = io.close(h);
-  let r = match safe {
-    error(code) => io.Done.error(code),
-    ok => match closed {
-      error(code) => io.Done.error(code),
-      ok => fs.rename(at, to),
-    },
-  };
-  match r {
-    ok => {},
-    error(_) => {
-      let _ = fs.remove(at);
-    },
-  }
-  Str.drop(at);
-  Str.drop(to);
-  r
-}
+proc archive.keep(d: archive.Draft) -> io.Done { dir.keep(archive.of_dir(d)) }
 
 // Begins the file `n` under `root`, and makes the directories above it. `io.is_directory()` if the name is one of `root` itself, such as `.`.
 proc archive.create(ref root: Str, ref n: archive.Name, mode: i64) -> archive.Drafted {
-  // Without `..`, whoever made the name.
-  let s = path.normal(n.s);
-  let r = if Str.eq(s, ".") || !path.is_local(s) {
-    archive.Drafted.error(io.is_directory())
-  } else {
-    match archive.make_dirs(root, s, path.last_start(s) - 1) {
-      error(code) => archive.Drafted.error(code),
-      ok => archive.draft(path.join(root, s), mode),
-    }
-  };
-  Str.drop(s);
+  let ok(d) = dir.open(root) else { error(code) => archive.Drafted.error(code) };
+  let r = archive.drafted(dir.draft(d, n.s, mode));
+  dir.close(d);
   r
 }

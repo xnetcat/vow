@@ -613,15 +613,39 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     const name = path(addr);
     const own_file = own.get(new TextDecoder().decode(name));
     if (own_file && (flags & 3) === 0) return add(bytesFile(own_file()));
-    const bytes = named(addr);
+    return openPath(named(addr), flags, mode);
+  };
+  const openPath = (bytes, flags, mode) => {
     const c = need().constants;
     let bits = [c.O_RDONLY, c.O_WRONLY, c.O_RDWR][flags & 3] ?? (() => { throw oserr("EINVAL"); })();
-    const known = [[0o100, c.O_CREAT], [0o200, c.O_EXCL], [0o1000, c.O_TRUNC], [0o2000, c.O_APPEND], [0o200000, c.O_DIRECTORY ?? 0]];
+    const known = [[0o100, c.O_CREAT], [0o200, c.O_EXCL], [0o1000, c.O_TRUNC], [0o2000, c.O_APPEND], [0o200000, c.O_DIRECTORY ?? 0], [0o400000, c.O_NOFOLLOW ?? 0]];
     for (const [bit, theirs] of known) if (flags & bit) bits |= theirs;
+    // Windows has no such flag.
+    if (flags & 0o400000 && !c.O_NOFOLLOW && need().lstatSync(bytes, { throwIfNoEntry: false })?.isSymbolicLink()) throw oserr("ELOOP");
     const fd = need().openSync(bytes, bits, mode);
     const s = need().fstatSync(fd);
     if (s.isDirectory()) return add({ kind: "dir", fd, name: need().realpathSync.native(bytes, { encoding: "buffer" }), users: 1 });
     return add({ kind: "file", fd, regular: s.isFile(), append: (flags & 0o2000) !== 0, at: 0, users: 1 });
+  };
+  // The path of a name in an open directory. Node takes only whole paths; on Linux one of them begins at the open directory itself, wherever that is
+  // now. Elsewhere it is the path that the directory had when it was opened.
+  const placeOf = (f) => {
+    if (f.kind !== "dir") throw oserr("ENOTDIR");
+    if (f.place === undefined) {
+      f.place = f.name;
+      if (node && process.platform === "linux") {
+        const here = Buffer.from(`/proc/self/fd/${f.fd}/.`);
+        const [a, b] = [need().statSync(here, { throwIfNoEntry: false }), need().fstatSync(f.fd)];
+        if (a && a.ino === b.ino && a.dev === b.dev) f.place = here;
+      }
+    }
+    return f.place;
+  };
+  const below = (h, addr) => {
+    const name = named(addr);
+    if (name.length === 0) throw oserr("ENOENT");
+    if (name[0] === 47) return name;
+    return Buffer.concat([placeOf(file(h)), Buffer.from("/"), name]);
   };
   const close = (h) => {
     const f = file(h);
@@ -646,7 +670,7 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     const f = file(h);
     if (f.kind !== "dir") throw oserr("ENOTDIR");
     f.entries ??= [".", ".."].map((name) => ({ name: Buffer.from(name), isDirectory: () => true }))
-      .concat(need().readdirSync(f.name, { withFileTypes: true, encoding: "buffer" }));
+      .concat(need().readdirSync(placeOf(f), { withFileTypes: true, encoding: "buffer" }));
     const to = at(addr, len);
     let used = 0;
     f.next ??= 0;
@@ -757,6 +781,17 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     83: (p, mode) => (need().mkdirSync(named(p), { mode: Number(mode) }), 0),
     84: (p) => (need().rmdirSync(named(p)), 0),
     87: (p) => (need().unlinkSync(named(p)), 0),
+    257: (h, p, flags, mode) => openPath(below(h, p), Number(flags), Number(mode)),
+    258: (h, p, mode) => (need().mkdirSync(below(h, p), { mode: Number(mode) }), 0),
+    262: (h, p, addr) => stat(addr, need().lstatSync(below(h, p), { bigint: true })),
+    263: (h, p, flags) => (flags === 512n ? need().rmdirSync(below(h, p)) : need().unlinkSync(below(h, p)), 0),
+    316: (h, from, onto, to, flags) => {
+      const [a, b] = [below(h, from), below(onto, to)];
+      // Node has no rename that replaces nothing: a second name, which cannot be one that is taken, and then the first goes. A directory cannot have
+      // two: the error is EPERM.
+      if (flags === 1n) { need().linkSync(a, b); need().unlinkSync(a); } else need().renameSync(a, b);
+      return 0;
+    },
     89: (p, addr, len) => {
       if (len <= 0n) throw oserr("EINVAL");
       const to = need().readlinkSync(named(p), { encoding: "buffer" }).subarray(0, Number(len));

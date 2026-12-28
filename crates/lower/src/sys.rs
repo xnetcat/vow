@@ -17,7 +17,7 @@
 use crate::rt::{add, call, if_, int, le, load, lt, prim, store, sub, Fb, FnTable, STR_BYTES};
 use crate::{ArgPos, Cx, LResult, Lowerer, Rt};
 use vow_core::{Diag, ExternDecl, Mult, Span, TermRef};
-use vow_ir::{Expr, FuncId, PrimOp, SysOp, Ty, FIRST_HANDLE, GET_LOCK, NONBLOCK, SET_LOCK};
+use vow_ir::{Expr, FuncId, PrimOp, SysOp, Ty, FIRST_HANDLE, GET_LOCK, LINK_ITSELF, NONBLOCK, SET_LOCK};
 
 /// `EIO`, for a host whose answer makes no sense.
 const BAD_ANSWER: i64 = 5;
@@ -161,6 +161,12 @@ const BUILTINS: &[Builtin] = &[
     op("fs.attributes_once", 6, 3, No, SysOp::Listxattr, &[V(0), Data(1, 0), V(2)], Read(1, 2)),
     op("fs.remove_attribute_once", 6, 2, No, SysOp::Removexattr, &[V(0), Data(1, 0)], Done),
     op("fs.copy_access_once", 2, 2, No, SysOp::CopyAccess, &[V(0), V(1)], Done),
+    // Who opens a FIFO waits, as with `fs.open_once`.
+    op("fs.open_at_once", 8, 4, Outside, SysOp::OpenAt, &[V(0), Data(1, 0), V(2), V(3)], Handle),
+    op("fs.stat_at_once", 7, 3, No, SysOp::StatAt, &[V(0), Data(1, 0), Data(2, 0), K(LINK_ITSELF)], Filled(2)),
+    op("fs.mkdir_at_once", 7, 3, No, SysOp::MkdirAt, &[V(0), Data(1, 0), V(2)], Done),
+    op("fs.unlink_at_once", 7, 3, No, SysOp::UnlinkAt, &[V(0), Data(1, 0), V(2)], Done),
+    op("fs.rename_at_once", 13, 5, No, SysOp::RenameAt, &[V(0), Data(1, 0), V(2), Data(3, 0), V(4)], Done),
     op("fs.rename_once", 10, 2, No, SysOp::Rename, &[Data(0, 0), Data(1, 0)], Done),
     op("fs.mkdir_once", 6, 2, No, SysOp::Mkdir, &[Data(0, 0), V(1)], Done),
     op("fs.rmdir_once", 5, 1, No, SysOp::Rmdir, &[Data(0, 0)], Done),

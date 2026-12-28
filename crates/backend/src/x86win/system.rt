@@ -108,6 +108,9 @@ dll ntdll {
   u32 RtlWakeAddressAll(word);
   u32 NtQuerySecurityObject(handle, what, to, room, needed);
   u32 NtSetSecurityObject(handle, what, from);
+  u32 NtCreateFile(to, access, object, done, size, attributes, share, disposition, options, more, count);
+  u32 NtSetInformationFile(handle, done, from, count, class);
+  u32 RtlNtStatusToDosError(status);
 }
 
 dll ws2_32 {
@@ -1128,6 +1131,15 @@ fn sys_open(text, flags, mode) {
   if disposition == 1 && mode & 0x1FF == 0x180 { share = 4; }
   let handle = CreateFileW(to, access | ATTRIBUTES, share, 0, disposition, how, 0);
   if handle == -1 { return path_failure(to); }
+  return opened(handle, flags, u64[slash]);
+}
+
+// A number for the file that `sys_open` or `sys_openat` has opened with these flags of Linux, or an error and it is closed. `slash`: its name
+// has a slash at the end.
+fn opened(handle, flags, slash) {
+  let creates = flags & 0x40;
+  let writes = flags & 3;
+  let e = 0;
   let kind = kind_of(handle);
   if kind == FILE {
     let info[56];
@@ -1142,7 +1154,7 @@ fn sys_open(text, flags, mode) {
     if attributes & IS_DIRECTORY {
       kind = DIRECTORY;
       if writes || creates || flags & 0x200 { e = -EISDIR; }
-    } else if flags & 0x10000 || u64[slash] {
+    } else if flags & 0x10000 || slash {
       e = -ENOTDIR;
     } else if flags & 0x200 && writes && e == 0 {
       let none[8];
@@ -1153,7 +1165,7 @@ fn sys_open(text, flags, mode) {
       CloseHandle(handle);
       return e;
     }
-  } else if flags & 0x10000 || u64[slash] {
+  } else if flags & 0x10000 || slash {
     CloseHandle(handle);
     return -ENOTDIR;
   }
@@ -1824,13 +1836,19 @@ fn remove(text, directory) {
   }
   let handle = CreateFileW(to, DELETE | ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND | LINK_ITSELF, 0);
   if handle == -1 { return path_failure(to); }
+  return remove_open(handle, directory, u64[slash], to);
+}
+
+// Removes what is open, and closes it. `to`: its path, or 0.
+fn remove_open(handle, directory, slash, to) {
+  let e = 0;
   let info[56];
   let attributes = 0;
   if GetFileInformationByHandle(handle, info) { attributes = u32[info]; }
   let is_directory = attributes & IS_DIRECTORY && !(attributes & IS_LINK && is_link(handle));
   if directory && !is_directory { e = -ENOTDIR; }
   if !directory && is_directory { e = -EISDIR; }
-  if !directory && !is_directory && u64[slash] { e = -ENOTDIR; }
+  if !directory && !is_directory && slash { e = -ENOTDIR; }
   if e == 0 {
     // Delete it, as on Linux, also if it may only be read.
     let how[8];
@@ -1841,7 +1859,7 @@ fn remove(text, directory) {
       if code == 1 || code == 50 || code == 87 {
         // A file system that knows only the old way.
         e = 0;
-        if attributes & IS_READ_ONLY { SetFileAttributesW(to, attributes & ~IS_READ_ONLY); }
+        if to && attributes & IS_READ_ONLY { SetFileAttributesW(to, attributes & ~IS_READ_ONLY); }
         u8[how] = 1;
         if !SetFileInformationByHandle(handle, 4, how, 1) { e = failure(); }
       }
@@ -1935,6 +1953,203 @@ fn other_capitals(a, b) {
 fn inside(a, b) {
   let n = wide_length(a);
   return wide_length(b) > n && u16[b + 2 * n] == '\' && CompareStringOrdinal(a, n, b, n, 1) == 2;
+}
+
+// ---------------------------------------------------------------------------------------
+// Names in an open directory. Windows starts at the directory that is open, wherever it is now, and a name is one part of a path: no link
+// can stand on the way. What the name stands for is opened itself, also when that is a link.
+
+const NEW = 2;                    // the dispositions of `NtCreateFile`
+const THERE = 1;
+const THERE_OR_NEW = 3;
+
+// The name `text` in UTF-16 at `to`, which has room for 2064 bytes: how many bytes, or an error.
+fn name_in(text, to) {
+  let n = length(text);
+  if n == 0 { return -ENOENT; }
+  if n > 1023 { return -ENAMETOOLONG; }
+  if !units_of(text, n + 1, to, 1032) { return -EILSEQ; }
+  let size = 0;
+  while u16[to + size] {
+    if slash(u16[to + size]) || u16[to + size] == ':' { return -EINVAL; }
+    size = size + 2;
+  }
+  if size == 2 && u16[to] == '.' {
+    // The directory itself, whose name is empty here.
+    u16[to] = 0;
+    return 0;
+  }
+  if last_part(text) { return -EINVAL; }
+  let none[8];
+  let e = names(to, none);
+  if e { return e; }
+  return size;
+}
+
+fn status_failure(status) { return -errno(RtlNtStatusToDosError(status)); }
+
+// Opens the name `text` in the directory with this number: 0 and the handle is at `to`, or an error.
+fn open_in(number, text, access, share, disposition, options, attributes, to) {
+  let units[2064];
+  let size = name_in(text, units);
+  if size < 0 { return size; }
+  if size == 0 && (access == DELETE || disposition != THERE) { return -EINVAL; }
+  let d = take(number);
+  if d == 0 { return -EBADF; }
+  let e = -ENOTDIR;
+  if u32[d + KIND] == DIRECTORY {
+    // A `UNICODE_STRING`, and `OBJECT_ATTRIBUTES`, for which capitals do not count.
+    let name[16];
+    u64[name] = size | size << 16;
+    u64[name + 8] = units;
+    let object[48];
+    clear(object, 48);
+    u32[object] = 48;
+    u64[object + 8] = u64[d + HANDLE];
+    u64[object + 16] = name;
+    u32[object + 24] = 0x40;
+    let done[16];
+    // The handle can be waited for, and one operation comes after the other (0x20); also directories (0x4000); a link itself.
+    let status = NtCreateFile(to, access | ATTRIBUTES | 0x100000, object, done, 0, attributes, share, disposition, options | 0x4020 | LINK_ITSELF, 0, 0);
+    e = 0;
+    if status & 0x80000000 { e = status_failure(status); }
+  }
+  drop(d);
+  return e;
+}
+
+fn sys_openat(number, text, flags, mode) {
+  let writes = flags & 3;
+  let access = READ;
+  if writes == WRITE_ONLY { access = WRITE; }
+  if writes == BOTH { access = READ | WRITE; }
+  let disposition = THERE;
+  let attributes = 0x80;
+  let share = SHARE;
+  if flags & 0x40 {
+    disposition = THERE_OR_NEW;
+    if flags & 0x80 { disposition = NEW; }
+    if mode & 0x80 == 0 { attributes = IS_READ_ONLY; }
+    // As in `sys_open`.
+    if disposition == NEW && mode & 0x1FF == 0x180 { share = 4; }
+  }
+  let handle[8];
+  let e = open_in(number, text, access, share, disposition, 0, attributes, handle);
+  if e { return e; }
+  return opened(u64[handle], flags | 0x20000, 0);
+}
+
+fn sys_statat(number, text, to, how) {
+  let handle[8];
+  let e = open_in(number, text, 0, SHARE, THERE, 0, 0, handle);
+  if e { return e; }
+  let found[144];
+  e = stat_handle(u64[handle], kind_of(u64[handle]), found);
+  CloseHandle(u64[handle]);
+  if e { return e; }
+  copy(to, found, 144);
+  return 0;
+}
+
+fn sys_mkdirat(number, text, mode) {
+  let handle[8];
+  let e = open_in(number, text, 0, SHARE, NEW, 1, 0x80, handle);
+  if e { return e; }
+  CloseHandle(u64[handle]);
+  return 0;
+}
+
+fn sys_unlinkat(number, text, flags) {
+  let handle[8];
+  let e = open_in(number, text, DELETE, SHARE, THERE, 0, 0, handle);
+  if e { return e; }
+  return remove_open(u64[handle], flags & 512, 0, 0);
+}
+
+fn sys_renameat(number, old, onto, new, flags) {
+  let handle[8];
+  let e = open_in(number, old, DELETE, SHARE, THERE, 0, 0, handle);
+  if e { return e; }
+  let d = take(onto);
+  e = -EBADF;
+  if d {
+    e = -ENOTDIR;
+    if u32[d + KIND] == DIRECTORY {
+      let removed = 0;
+      e = 0;
+      if flags == 0 { e = make_way(number, old, onto, new, u64[handle]); }
+      if e == 1 { removed = 1; }
+      if e >= 0 && e < 2 { e = rename_onto(u64[handle], u64[d + HANDLE], new, flags); }
+      if e == 2 { e = 0; }
+      if e && removed { sys_mkdirat(onto, new, 0x1FF); }
+    }
+    drop(d);
+  }
+  CloseHandle(u64[handle]);
+  return e;
+}
+
+// What is at the new name before a rename: 0 if the rename can be done, 1 if an empty directory was there and is gone, 2 if both names are those
+// of one file, so that nothing is to be done, or an error.
+fn make_way(number, old, onto, new, handle) {
+  if last_part(new) { return -EINVAL; }
+  let there[8];
+  let e = open_in(onto, new, 0, SHARE, THERE, 0, 0, there);
+  if e == -ENOENT { return 0; }
+  if e { return e; }
+  let mine[144];
+  let other[144];
+  e = stat_handle(handle, FILE, mine);
+  if e == 0 { e = stat_handle(u64[there], FILE, other); }
+  CloseHandle(u64[there]);
+  if e { return e; }
+  if u64[mine] == u64[other] && u64[mine + 8] == u64[other + 8] {
+    // Only the capitals of a name may change.
+    let a[144];
+    let b[144];
+    let from[2064];
+    let to[2064];
+    let n = name_in(old, from);
+    let m = name_in(new, to);
+    if sys_fstat(number, a) || sys_fstat(onto, b) { return -EIO; }
+    if u64[a] == u64[b] && u64[a + 8] == u64[b + 8] && n == m && CompareStringOrdinal(from, n / 2, to, m / 2, 1) == 2 { return 0; }
+    return 2;
+  }
+  let directory = u32[mine + 24] & 0xF000 == 0x4000;
+  let target = u32[other + 24] & 0xF000 == 0x4000;
+  if directory && !target { return -ENOTDIR; }
+  if !directory && target { return -EISDIR; }
+  if !target { return 0; }
+  e = sys_unlinkat(onto, new, 512);
+  if e { return e; }
+  return 1;
+}
+
+// Gives what is open the name `new` in the open directory `dir`.
+fn rename_onto(handle, dir, new, flags) {
+  // `FILE_RENAME_INFORMATION`, with the name at its end.
+  let info[2096];
+  clear(info, 24);
+  let size = name_in(new, info + 20);
+  if size < 0 { return size; }
+  if size == 0 { return -EINVAL; }
+  // At once, also if somebody has the old one open or it may only be read; with 1 it may be replaced.
+  u32[info] = 2 | 0x40;
+  if flags == 0 { u32[info] = 1 | 2 | 0x40; }
+  u64[info + 8] = dir;
+  u32[info + 16] = size;
+  let done[16];
+  let status = NtSetInformationFile(handle, done, info, 20 + size + 2, 65);
+  if status & 0x80000000 == 0 { return 0; }
+  let code = RtlNtStatusToDosError(status);
+  if code == 1 || code == 50 || code == 87 {
+    // A file system that knows only the old way.
+    u32[info] = flags == 0;
+    status = NtSetInformationFile(handle, done, info, 20 + size + 2, 10);
+    if status & 0x80000000 == 0 { return 0; }
+    code = RtlNtStatusToDosError(status);
+  }
+  return -errno(code);
 }
 
 // ---------------------------------------------------------------------------------------

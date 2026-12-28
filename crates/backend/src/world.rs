@@ -178,6 +178,10 @@ pub struct World {
     files: Vec<Vec<u8>>,
     /// The permissions of files that do not have those of a new one.
     modes: BTreeMap<usize, u32>,
+    /// The user and the group of the files that do not belong to 0.
+    owners: BTreeMap<usize, (u32, u32)>,
+    /// Whether the program is root, who may give files away.
+    root: bool,
     stdin: Vec<u8>,
     stdin_at: usize,
     stderr: Vec<u8>,
@@ -219,6 +223,8 @@ impl World {
             nodes: BTreeMap::from([(b"/".to_vec(), Node::Dir)]),
             files: Vec::new(),
             modes: BTreeMap::new(),
+            owners: BTreeMap::new(),
+            root: false,
             stdin: Vec::new(),
             stdin_at: 0,
             stderr: Vec::new(),
@@ -252,6 +258,20 @@ impl World {
         self.add_parents(&path);
         self.files.push(bytes.into());
         self.nodes.insert(path, Node::File(self.files.len() - 1));
+    }
+
+    /// Gives a file to a user and a group, and lets the program do so: it is root then.
+    pub fn set_owner(&mut self, path: &str, user: u32, group: u32) {
+        let Some(&Node::File(i)) = self.nodes.get(&normal(path.as_bytes())) else { panic!("no file {path}") };
+        self.owners.insert(i, (user, group));
+        self.root = true;
+    }
+
+    pub fn owner_of(&self, path: &str) -> Option<(u32, u32)> {
+        match self.nodes.get(&normal(path.as_bytes()))? {
+            Node::File(i) => Some(self.owner(*i)),
+            Node::Dir => None,
+        }
     }
 
     /// Puts a directory there, and those above it.
@@ -370,6 +390,7 @@ impl World {
             SysOp::Read
                 | SysOp::Write
                 | SysOp::Open
+                | SysOp::OpenAt
                 | SysOp::Fsync
                 | SysOp::Sleep
                 | SysOp::Getrandom
@@ -407,6 +428,14 @@ impl World {
                 let node = self.node(&path)?;
                 let s = self.stat(&self.place(&path)?.path, &node);
                 memory[at(1)..][..s.len()].copy_from_slice(&s);
+                Ok(0)
+            }
+            SysOp::OpenAt => self.open(&self.path_at(a[0], &text(memory, a[1]))?, a[2]),
+            SysOp::StatAt => {
+                let path = self.path_at(a[0], &text(memory, a[1]))?;
+                let node = self.node(&path)?;
+                let s = self.stat(&self.place(&path)?.path, &node);
+                memory[at(2)..][..s.len()].copy_from_slice(&s);
                 Ok(0)
             }
             SysOp::Fstat => {
@@ -493,8 +522,8 @@ impl World {
                 _ => Ok(0),
             },
             SysOp::Fchown => {
-                // Everything here belongs to 0, who is not allowed to give it away.
-                if a[1..3].iter().any(|n| !matches!(*n as i32, 0 | -1)) {
+                // What the program makes belongs to 0, who is not allowed to give it away before `set_owner` was called.
+                if !self.root && a[1..3].iter().any(|n| !matches!(*n as i32, 0 | -1)) {
                     return Err(EPERM);
                 }
                 if let &mut Kind::File { file, .. } = self.kind(a[0])? {
@@ -502,6 +531,9 @@ impl World {
                     let mode = self.mode(file);
                     let group = if mode & 0o10 != 0 { 0o2000 } else { 0 };
                     self.modes.insert(file, mode & !(0o4000 | group));
+                    let was = self.owner(file);
+                    let pick = |new: i64, old: u32| if new as i32 == -1 { old } else { new as u32 };
+                    self.owners.insert(file, (pick(a[1], was.0), pick(a[2], was.1)));
                 }
                 Ok(0)
             }
@@ -509,40 +541,39 @@ impl World {
             SysOp::Getxattr | SysOp::Setxattr | SysOp::Listxattr | SysOp::Removexattr => self.kind(a[0]).and(Err(95)),
             SysOp::CopyAccess => Err(38),
             SysOp::Rename => self.rename(&text(memory, a[0]), &text(memory, a[1])),
-            SysOp::Mkdir => {
-                let place = self.place(&text(memory, a[0]))?;
+            SysOp::RenameAt => {
+                let (old, new) = (self.path_at(a[0], &text(memory, a[1]))?, self.path_at(a[2], &text(memory, a[3]))?);
+                match a[4] {
+                    0 => {}
+                    1 => {
+                        self.node(&old)?;
+                        if self.node(&new).is_ok() {
+                            return Err(EEXIST);
+                        }
+                    }
+                    _ => return Err(EINVAL),
+                }
+                self.rename(&old, &new)
+            }
+            SysOp::Mkdir | SysOp::MkdirAt => {
+                let path = if op == SysOp::Mkdir { text(memory, a[0]) } else { self.path_at(a[0], &text(memory, a[1]))? };
+                let place = self.place(&path)?;
                 if place.last != Last::Name || self.nodes.contains_key(&place.path) {
                     return Err(EEXIST);
                 }
                 self.nodes.insert(place.path, Node::Dir);
                 Ok(0)
             }
-            SysOp::Rmdir => {
-                let place = self.place(&text(memory, a[0]))?;
-                match (&place.last, self.nodes.get(&place.path)) {
-                    (Last::Dot, _) => return Err(EINVAL),
-                    (Last::DotDot, _) => return Err(ENOTEMPTY),
-                    (Last::Root, _) => return Err(EBUSY),
-                    (Last::Name, None) => return Err(ENOENT),
-                    (Last::Name, Some(Node::File(_))) => return Err(ENOTDIR),
-                    (Last::Name, Some(Node::Dir)) if !self.children(&place.path).is_empty() => return Err(ENOTEMPTY),
-                    (Last::Name, Some(Node::Dir)) => {}
+            SysOp::UnlinkAt => {
+                let path = self.path_at(a[0], &text(memory, a[1]))?;
+                match a[2] {
+                    0 => self.unlink(&path),
+                    512 => self.rmdir(&path),
+                    _ => Err(EINVAL),
                 }
-                self.nodes.remove(&place.path);
-                Ok(0)
             }
-            SysOp::Unlink => {
-                let place = self.place(&text(memory, a[0]))?;
-                match self.nodes.get(&place.path) {
-                    _ if place.last != Last::Name => return Err(EISDIR),
-                    None => return Err(ENOENT),
-                    Some(Node::Dir) => return Err(EISDIR),
-                    Some(Node::File(_)) if place.slash => return Err(ENOTDIR),
-                    Some(Node::File(_)) => {}
-                }
-                self.nodes.remove(&place.path);
-                Ok(0)
-            }
+            SysOp::Rmdir => self.rmdir(&text(memory, a[0])),
+            SysOp::Unlink => self.unlink(&text(memory, a[0])),
             SysOp::Getdents => {
                 let Kind::Dir { entries, at: next, .. } = self.kind(a[0])? else { return Err(ENOTDIR) };
                 let (start, room) = (at(1), at(2));
@@ -1238,6 +1269,47 @@ impl World {
         self.add(Kind::File { file, at: 0, read, write, append })
     }
 
+    /// The path that a name in the open directory `dir` has.
+    fn path_at(&self, dir: i64, name: &[u8]) -> Result<Vec<u8>, i64> {
+        if name.starts_with(b"/") {
+            return Ok(name.to_vec());
+        }
+        if name.is_empty() {
+            return Err(ENOENT);
+        }
+        let open = *self.handles.get(&dir).ok_or(EBADF)?;
+        let Kind::Dir { path, .. } = &self.open[open] else { return Err(ENOTDIR) };
+        Ok([path, &b"/"[..], name].concat())
+    }
+
+    fn rmdir(&mut self, path: &[u8]) -> Result<i64, i64> {
+        let place = self.place(path)?;
+        match (&place.last, self.nodes.get(&place.path)) {
+            (Last::Dot, _) => return Err(EINVAL),
+            (Last::DotDot, _) => return Err(ENOTEMPTY),
+            (Last::Root, _) => return Err(EBUSY),
+            (Last::Name, None) => return Err(ENOENT),
+            (Last::Name, Some(Node::File(_))) => return Err(ENOTDIR),
+            (Last::Name, Some(Node::Dir)) if !self.children(&place.path).is_empty() => return Err(ENOTEMPTY),
+            (Last::Name, Some(Node::Dir)) => {}
+        }
+        self.nodes.remove(&place.path);
+        Ok(0)
+    }
+
+    fn unlink(&mut self, path: &[u8]) -> Result<i64, i64> {
+        let place = self.place(path)?;
+        match self.nodes.get(&place.path) {
+            _ if place.last != Last::Name => return Err(EISDIR),
+            None => return Err(ENOENT),
+            Some(Node::Dir) => return Err(EISDIR),
+            Some(Node::File(_)) if place.slash => return Err(ENOTDIR),
+            Some(Node::File(_)) => {}
+        }
+        self.nodes.remove(&place.path);
+        Ok(0)
+    }
+
     fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<i64, i64> {
         let (old, new) = (self.resolve(from)?, self.resolve(to)?);
         if old.last != Last::Name || new.last != Last::Name {
@@ -1267,13 +1339,23 @@ impl World {
         Ok(0)
     }
 
+    fn owner(&self, file: usize) -> (u32, u32) {
+        self.owners.get(&file).copied().unwrap_or((0, 0))
+    }
+
     fn mode(&self, file: usize) -> u32 {
         self.modes.get(&file).copied().unwrap_or(0o644)
     }
 
     fn stat(&self, path: &[u8], node: &Node) -> [u8; 144] {
         match node {
-            Node::File(i) => stat(0o100_000 | self.mode(*i), self.files[*i].len() as i64, *i as u64 + 2),
+            Node::File(i) => {
+                let mut s = stat(0o100_000 | self.mode(*i), self.files[*i].len() as i64, *i as u64 + 2);
+                let (user, group) = self.owner(*i);
+                s[28..32].copy_from_slice(&user.to_le_bytes());
+                s[32..36].copy_from_slice(&group.to_le_bytes());
+                s
+            }
             // Files have small numbers; a directory's comes from its path (FNV-1a).
             Node::Dir => {
                 let hash = path.iter().fold(0xCBF2_9CE4_8422_2325, |h: u64, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01B3));

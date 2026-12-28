@@ -10,8 +10,8 @@
 //! - `sp` is `rsp`. So is the rule that it is a multiple of 16 where a function is called.
 //! - A call writes the address behind it to the word of `x30`, and `ret` jumps there: nothing is pushed.
 //! - A function of libSystem gets `x0`-`x5` in the registers of the System V convention, and its result goes to `x0`.
-//!   Three functions take variable arguments, which are on the stack on ARM64 and in a register here
-//!   ([`VARIADIC`]).
+//!   Four functions take variable arguments, which are on the stack on ARM64 and in a register here
+//!   ([`VARIADIC`], and `openat`).
 //! - The flag C of ARM64 is the opposite of the carry of x86-64 after a subtraction, and the same after an addition. The
 //!   word of the flags always has it as after a subtraction.
 //!
@@ -224,6 +224,11 @@ impl Translator<'_> {
         if VARIADIC.contains(&name) {
             mov_r_rm(self.asm, RDX, based(RSP, 0));
             mov_r_imm(self.asm, RAX, 0, false); // no floats
+        }
+        if name == "_openat" {
+            // Its fourth argument is the variable one.
+            mov_r_rm(self.asm, RCX, based(RSP, 0));
+            mov_r_imm(self.asm, RAX, 0, false);
         }
         x86c::system(self.asm, RENAMED.iter().find(|(n, _)| *n == name).map_or(name, |(_, n)| n));
         mov_rm_r(self.asm, word(0), RAX);
