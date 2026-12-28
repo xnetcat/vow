@@ -1,5 +1,6 @@
 //! Changes to the text that fix a diagnostic for certain.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
@@ -20,13 +21,27 @@ pub type Edits = Vec<(Range<usize>, String)>;
 /// another one takes away needs no change of its own. Of two removals that overlap one is made, and of two other changes the
 /// first in the text: whoever asks looks at what comes out.
 pub fn merged(edits: &[(Range<usize>, String)]) -> Edits {
-    let within = |x: &Range<usize>, y: &Range<usize>| {
-        y.start <= x.start && x.end <= y.end && x != y && !(x.is_empty() && (x.start == y.start || x.end == y.end))
-    };
-    let mut sorted: Vec<_> = edits.iter().filter(|(x, _)| !edits.iter().any(|(y, _)| within(x, y))).cloned().collect();
+    // Whatever holds a piece comes before it. There can be very many: the fix of each unused declaration takes away all that use it.
+    let mut all: Vec<&(Range<usize>, String)> = edits.iter().collect();
+    all.sort_by_key(|(r, _)| (r.start, Reverse(r.end)));
+    // Where the pieces before this one end at the latest, and those of them that begin before `at`.
+    let (mut far, mut at, mut around) = (0, 0, 0);
+    let mut sorted: Vec<&(Range<usize>, String)> = Vec::new();
+    for same in all.chunk_by(|(x, _), (y, _)| x == y) {
+        let r = &same[0].0;
+        if r.start != at {
+            (at, around) = (r.start, far);
+        }
+        // What is put in at the edge of a piece is not in it.
+        let held = if r.is_empty() { r.end < around } else { r.end <= far };
+        if !held {
+            sorted.extend(same);
+        }
+        far = far.max(r.end);
+    }
     sorted.sort_by_key(|(r, _)| (r.start, r.end));
     let mut out = Edits::new();
-    for (r, new) in sorted {
+    for (r, new) in sorted.into_iter().cloned() {
         match out.last_mut() {
             Some((last, by)) if r.start < last.end => {
                 if new.is_empty() && by.is_empty() {
@@ -225,4 +240,56 @@ fn new_import(names: &Names, import: &str) -> (Range<usize>, String) {
         at = start;
     }
     (at..at, format!("{line}{newline}{newline}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `merged` says of which pieces are left, looked up for each pair.
+    fn by_pairs(edits: &[(Range<usize>, String)]) -> Edits {
+        let within = |x: &Range<usize>, y: &Range<usize>| {
+            let edge = x.is_empty() && (x.start == y.start || x.end == y.end);
+            y.start <= x.start && x.end <= y.end && x != y && !edge
+        };
+        let mut left: Edits = edits.iter().filter(|(x, _)| !edits.iter().any(|(y, _)| within(x, y))).cloned().collect();
+        left.sort_by_key(|(r, _)| (r.start, r.end));
+        let mut out = Edits::new();
+        for (r, new) in left {
+            match out.last_mut() {
+                Some((last, by)) if r.start < last.end => {
+                    if new.is_empty() && by.is_empty() {
+                        last.end = last.end.max(r.end);
+                    }
+                }
+                _ => out.push((r, new)),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn merged_leaves_out_what_another_takes_away() {
+        let mut seed = 7u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        for _ in 0..200_000 {
+            let edits: Edits = (0..next(7))
+                .map(|_| {
+                    let (start, len) = (next(8) as usize, next(5) as usize);
+                    (start..start + len, ["", "", "a", "b"][next(4) as usize].to_string())
+                })
+                .collect();
+            assert_eq!(merged(&edits), by_pairs(&edits), "{edits:?}");
+        }
+    }
+
+    /// A chain of 1,000 unused functions: the fix of each takes away all behind it. Compared in pairs, they take minutes.
+    #[test]
+    fn merged_of_very_many() {
+        let edits: Edits = (0..1000).flat_map(|i| (i..1000).map(|k| (10 * k..10 * k + 9, String::new()))).collect();
+        assert_eq!(merged(&edits), (0..1000).map(|k| (10 * k..10 * k + 9, String::new())).collect::<Edits>());
+    }
 }

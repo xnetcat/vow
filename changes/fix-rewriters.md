@@ -11,3 +11,7 @@
 - `vow fmt --light` is done after one run. `(97 <= b && b <= 122) || c` became `(b in 97..=122) || c`, and only a second run took the brackets away.
 - Renaming a function takes `f.says` along, and says why `T.eq` cannot get another name while `==` needs it.
 - An action of an editor that adds arms or an import puts them behind the comment of the line before.
+- `vow lint --fix` on a file with many unused functions that use each other, and `source.fixAll.vow`: 200 in a chain take 0.3 s instead of 1.6 s, and 1,500 take 2 s.
+- An editor went on showing the error `E2072` for `a[i]` or `for x in a` when the function `T.at` or `T.len` had been taken away and was there again. For the same reason
+  `vow lint --fix` said that its fixes do not check together. It names the first error now when that happens.
+- `vow fmt` leaves a file alone that is read-only, as `vow lint --fix` does, and says so.

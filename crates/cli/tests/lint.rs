@@ -842,9 +842,31 @@ fn a_test_of_another_file_needs_what_it_calls() {
     let test = "import \"std/gen.vow\";\nimport \"small.vow\";\n\nproc test.three(s: Small) -> Bool { s.n == 3 }\n";
     std::fs::write(dir.path("all.vow"), test).expect("write");
     for files in [&["small.vow"][..], &["small.vow", "all.vow"]] {
-        lint(&dir.0, &[files, &["--fix", "--rule", "unused-declaration"]].concat());
+        let out = lint(&dir.0, &[files, &["--fix", "--rule", "unused-declaration"]].concat());
+        assert!(out.code == Some(0) && out.stderr.is_empty(), "{files:?}: {out:?}");
         assert_eq!(std::fs::read_to_string(dir.path("small.vow")).expect("read"), small, "{files:?}");
     }
+}
+
+/// The fix of each function in a chain takes away all that use it: 80,000 pieces of the text for these, and each was compared with each.
+#[test]
+fn a_long_chain_of_unused_functions() {
+    let first = "fn step0(x: i64) -> i64 { x }\n\n".to_string();
+    let chain: String = (1..400).map(|i| format!("fn step{i}(x: i64) -> i64 {{ step{}(x) }}\n\n", i - 1)).collect();
+    let (found, now) = linted("lint-chain", &(first + &chain + "proc main() {}\n"), "unused-declaration");
+    assert!(found.len() == 400 && now == "proc main() {}\n", "{} found\n{now}", found.len());
+}
+
+/// Lint looks what happens without `Ring.at`, and the error of that is none when the function is there again.
+#[test]
+fn a_fix_beside_elements_found_by_a_type() {
+    let ring = "type Ring { of(n: i64) }\n\nfn Ring.at(r: Ring, i: i64) -> i64 { r.n + i }\n\nfn second(r: Ring) -> i64 { r[1] }\n\n";
+    let main = |unused: &str| format!("{ring}proc main() {{\n{unused}  print(second(Ring.of(1)));\n}}\n");
+    let dir = TempDir::new("lint-elements");
+    std::fs::write(dir.path("a.vow"), main("  let unused = 5;\n")).expect("write");
+    let out = lint(&dir.0, &["a.vow", "--fix"]);
+    assert!(out.code == Some(0) && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(dir.path("a.vow")).expect("read"), main(""));
 }
 
 /// What stands on the line of an unused declaration stays, and so does a comment of which nobody knows whose it is.

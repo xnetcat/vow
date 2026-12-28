@@ -89,12 +89,14 @@ pub fn links(names: &HashMap<&str, Form>, touched: &HashSet<&str>) -> BTreeSet<L
             by_last.entry(last(n)).or_default().push(n);
         }
     }
+    let function = |n: &str| names.get(n).is_some_and(|f| f.kind == SiteKind::Fn);
     let constructor = |n: &str| names.get(n).is_some_and(|f| f.kind == SiteKind::Constructor);
     let successful: HashSet<&str> =
         names.keys().filter(|n| constructor(n) && SUCCESSES.contains(&last(n))).filter_map(|n| Some(n.rsplit_once('.')?.0)).collect();
     for (name, form) in names {
         for (other, by) in BESIDE.iter().filter(|(_, by)| *by != By::Auto).map(|(s, by)| (format!("{name}{s}"), *by)) {
-            if names.contains_key(&*other) {
+            // The words of a message come from a function, for a function.
+            if function(name) && function(&other) {
                 add(by, &[&other, name]);
             }
         }
@@ -147,5 +149,27 @@ pub fn told((by, parts): &Link) -> String {
         By::Equal => format!("`==` finds `{name}` by its name"),
         By::Message => format!("the message for a failed proof of `{}` finds `{name}` by its name", parts[1]),
         By::Library => format!("the compiler knows names such as `{name}` of the library"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words of a message come from a function, for a function. Something else with such a name can have any other.
+    #[test]
+    fn words_of_a_message() {
+        let form = |kind| Form { kind, proves: false };
+        for (f, says, linked) in [
+            (SiteKind::Fn, SiteKind::Fn, true),
+            (SiteKind::Fn, SiteKind::Const, false),
+            (SiteKind::Const, SiteKind::Fn, false),
+            (SiteKind::Proc, SiteKind::Fn, false),
+        ] {
+            let names = HashMap::from([("f", form(f)), ("f.says", form(says))]);
+            let found = links(&names, &HashSet::from(["f.says"]));
+            let message = (By::Message, vec!["f.says".to_string(), "f".to_string()]);
+            assert_eq!(found.contains(&message), linked, "{f:?} {says:?}");
+        }
     }
 }

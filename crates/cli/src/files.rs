@@ -42,7 +42,7 @@ pub fn can_replace(path: &Path) -> bool {
     beside(path).and_then(|tmp| std::fs::File::create_new(&tmp).and_then(|_| std::fs::remove_file(tmp))).is_ok()
 }
 
-/// The file, without links in its path, that a command may write for the source `path`, as the user named it. A link may lead to another file of
+/// The file, without links in its path, that a command may write for the source `path`, as the user named it: this user has the right to. A link may lead to another file of
 /// the project, and not out of it: what is there belongs to somebody else.
 ///
 /// The project is the package of `path`, by the directories in its name. One that is itself in a package, or reached through a link in
@@ -89,6 +89,8 @@ pub fn to_rewrite(path: &Path) -> std::io::Result<std::path::PathBuf> {
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why));
         }
     }
+    // One that is read-only is meant to stay as it is, though its directory would let it be replaced.
+    std::fs::OpenOptions::new().append(true).open(&whole)?;
     Ok(whole)
 }
 

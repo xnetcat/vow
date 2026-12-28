@@ -1193,7 +1193,7 @@ fn settle(names: &Names, found: &mut Vec<Finding>, rules: &HashSet<&'static str>
         }
     }
     // What is found in a declaration goes with it. One that a comment allows stays, and so does that.
-    let gone: Edits = found.iter().filter(|f| f.rule == "unused-declaration").flat_map(changes).collect();
+    let gone = merged(&found.iter().filter(|f| f.rule == "unused-declaration").flat_map(changes).collect::<Edits>());
     found.retain(|f| f.rule == "unused-declaration" || !inside(f, &gone));
     found.sort_by_key(|f| (f.at.start, f.at.end));
 }

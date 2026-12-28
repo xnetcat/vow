@@ -1041,12 +1041,16 @@ pub fn unused_declarations(files: &[File], own: usize) -> Vec<Finding> {
     let needed = follow(kept.clone());
     let left: Vec<usize> = (0..names.items.len()).filter(|i| kept.contains(i) || !needed.contains(i)).collect();
     let removed: Vec<Range<usize>> = left.iter().map(|i| with_its_lines(names, &names.items[*i].span)).collect();
+    let mut users: Vec<Vec<usize>> = vec![Vec::new(); names.items.len()];
+    for l in &left {
+        leads[*l].iter().for_each(|to| users[*to].push(*l));
+    }
     let finding = |i: &usize| {
         let (name, at) = names.items[*i].name.clone()?;
         // What uses it is not used either, and does not check without it. A fix has to be good alone, too: an editor can make one.
-        let mut gone = HashSet::from([*i]);
-        while let Some(more) = left.iter().find(|l| !gone.contains(l) && leads[**l].iter().any(|to| gone.contains(to))) {
-            gone.insert(*more);
+        let (mut gone, mut todo) = (HashSet::from([*i]), vec![*i]);
+        while let Some(n) = todo.pop() {
+            todo.extend(users[n].iter().copied().filter(|u| gone.insert(*u)));
         }
         let parts: Vec<Range<usize>> = left.iter().zip(&removed).filter(|(l, _)| gone.contains(l)).map(|(_, r)| r.clone()).collect();
         let fix = Fix::removes(if parts.len() == 1 { "Remove it" } else { "Remove it and what only uses it" }, parts);
