@@ -1317,12 +1317,19 @@ impl<'a> FuncGen<'a> {
                 self.asm.store(a, RAX);
                 return Ok(());
             }
-            PrimOp::Load16 | PrimOp::Load32 | PrimOp::FLoad32 => {
+            PrimOp::Load8S | PrimOp::Load16 | PrimOp::Load16U | PrimOp::Load32 | PrimOp::Load32U | PrimOp::FLoad32 => {
                 self.asm.load(RAX, a);
-                self.check_narrow(if op == PrimOp::Load16 { 2 } else { 4 });
+                self.check_narrow(match op {
+                    PrimOp::Load8S => 1,
+                    PrimOp::Load16 | PrimOp::Load16U => 2,
+                    _ => 4,
+                });
                 match op {
                     PrimOp::Load16 => self.asm.bytes(&[0x49, 0x0F, 0xBF, 0x04, 0x07]), // movsx rax, word [r15 + rax]
                     PrimOp::Load32 => self.asm.bytes(&[0x49, 0x63, 0x04, 0x07]),       // movsxd rax, dword [r15 + rax]
+                    PrimOp::Load8S => self.asm.bytes(&[0x49, 0x0F, 0xBE, 0x04, 0x07]), // movsx rax, byte [r15 + rax]
+                    PrimOp::Load16U => self.asm.bytes(&[0x41, 0x0F, 0xB7, 0x04, 0x07]), // movzx eax, word [r15 + rax]
+                    PrimOp::Load32U => self.asm.bytes(&[0x41, 0x8B, 0x04, 0x07]),      // mov eax, [r15 + rax]
                     _ => {
                         self.asm.bytes(&[0xF3, 0x41, 0x0F, 0x5A, 0x04, 0x07]); // cvtss2sd xmm0, [r15 + rax]
                         self.asm.bytes(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
@@ -1507,6 +1514,9 @@ impl<'a> FuncGen<'a> {
             | PrimOp::SetOwn
             | PrimOp::Load16
             | PrimOp::Load32
+            | PrimOp::Load8S
+            | PrimOp::Load16U
+            | PrimOp::Load32U
             | PrimOp::FLoad32
             | PrimOp::LoadWord
             | PrimOp::Ctz => unreachable!("handled above"),

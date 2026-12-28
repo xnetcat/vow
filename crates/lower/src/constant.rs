@@ -9,7 +9,7 @@ use vow_ir::{Expr, Ty, TypeId};
 use vow_kernel::codes::E_CONSTANT;
 
 use crate::term::{app, map_terms, mk, spine};
-use crate::types::Types;
+use crate::types::{Cell, Types};
 use crate::{err, internal, ir, rt, Cx, LResult, Lowerer, Rt};
 
 /// The functions of `std/vec.vow` that a list is made of.
@@ -76,9 +76,9 @@ impl Lowerer<'_> {
         for (_, x) in elements {
             let at = if x.span() == Span::NONE { span } else { x.span() };
             let v = self.known(cx, x, of, at)?.ok_or_else(|| unknown(at))?;
-            let start = bytes.len();
-            put(&self.types, ir(of), &v, &mut bytes).ok_or_else(|| unknown(at))?;
-            bytes.resize(start + usize::try_from(rt::vec_stride(&self.types, ir(of))).unwrap_or(0), 0);
+            let next = bytes.len() + usize::try_from(rt::vec_stride(&self.types, ir(of))).unwrap_or(0);
+            bytes.extend(bytes_of(&self.types, ir(of), &v).ok_or_else(|| unknown(at))?);
+            bytes.resize(next, 0);
         }
         Ok(rt::int(self.fns.static_block(&bytes)))
     }
@@ -103,8 +103,7 @@ impl Lowerer<'_> {
 
     /// The address of a static block with the value `v` of the type `ty`.
     pub(crate) fn static_box(&mut self, ty: TypeId, v: Expr, span: Span) -> LResult<Expr> {
-        let mut bytes = Vec::new();
-        Some(v).filter(is_value).and_then(|v| put(&self.types, Ty::Data(ty), &v, &mut bytes)).ok_or_else(|| unknown(span))?;
+        let bytes = Some(v).filter(is_value).and_then(|v| bytes_of(&self.types, Ty::Data(ty), &v)).ok_or_else(|| unknown(span))?;
         Ok(rt::int(self.fns.static_block(&bytes)))
     }
 }
@@ -157,28 +156,39 @@ fn calculated(t: &TermRef, done: &mut bool) -> TermRef {
     })
 }
 
-/// Adds the value `v` of the type `ty` as it lies in memory (`FnTable::store_val`).
-fn put(types: &Types, ty: Ty, v: &Expr, out: &mut Vec<u8>) -> Option<()> {
-    let start = out.len();
-    let word = match (ty, v) {
-        (Ty::I64, Expr::Int(n)) => *n,
-        (Ty::Bool, Expr::Bool(b)) => i64::from(*b),
-        (Ty::F64, Expr::F64(bits)) => *bits as i64,
-        (Ty::Unit, Expr::Unit) => return Some(()),
-        (Ty::Data(t), Expr::Ctor { ctor, args, .. }) => {
-            let def = &types[t.0 as usize];
-            if crate::types::tagged(def) {
-                out.extend(i64::from(*ctor).to_le_bytes());
-            }
-            for (f, a) in def.ctors.get(*ctor as usize)?.fields.iter().zip(args) {
-                put(types, *f, a, out)?;
-            }
-            // The other constructors may need more room.
-            out.resize(start + usize::try_from(8 * types.memory_slots(ty)).ok()?, 0);
-            return Some(());
-        }
-        _ => return None,
+/// The bytes of the value `v` of the type `ty` as it lies in memory (`FnTable::store_val`).
+fn bytes_of(types: &Types, ty: Ty, v: &Expr) -> Option<Vec<u8>> {
+    let mut out = vec![0; usize::try_from(types.bytes(ty)).ok()?];
+    put(types, ty, types.cell(ty), v, &mut out)?;
+    Some(out)
+}
+
+/// Writes them from the start of `out` on, which is 0 there. `cell`: how the only part of `v` is stored.
+fn put(types: &Types, ty: Ty, cell: Option<Cell>, v: &Expr, out: &mut [u8]) -> Option<()> {
+    let mut number = |cell: Cell, n: i64| {
+        let (lo, hi) = cell.range();
+        let bytes = usize::try_from(cell.bytes()).ok().filter(|_| (lo..=hi).contains(&n))?;
+        out.get_mut(..bytes)?.copy_from_slice(&n.to_le_bytes()[..bytes]);
+        Some(())
     };
-    out.extend(word.to_le_bytes());
-    Some(())
+    match (ty, v) {
+        (Ty::I64, Expr::Int(n)) => number(cell?, *n),
+        (Ty::Bool, Expr::Bool(b)) => number(cell?, i64::from(*b)),
+        (Ty::F64, Expr::F64(bits)) => number(Cell::Word, *bits as i64),
+        (Ty::Unit, Expr::Unit) => Some(()),
+        (Ty::Data(t), Expr::Ctor { ctor, args, .. }) => {
+            let layout = types.layout(t);
+            // A value with one part is stored as it is asked for.
+            let of = |own: Cell| cell.unwrap_or(own);
+            if let Some(tag) = layout.tag {
+                number(of(tag), i64::from(*ctor))?;
+            }
+            let k = *ctor as usize;
+            for ((f, a), place) in types[t.0 as usize].ctors.get(k)?.fields.iter().zip(args).zip(&layout.fields[k]) {
+                put(types, *f, place.cell.map(of), a, out.get_mut(usize::try_from(place.at).ok()?..)?)?;
+            }
+            Some(())
+        }
+        _ => None,
+    }
 }

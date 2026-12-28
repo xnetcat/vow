@@ -1235,7 +1235,8 @@ where
             *slot = self.int(fid, arg, env)?;
         }
         let [a, b, c, ..] = ints;
-        let narrow = matches!(op, PrimOp::Load16 | PrimOp::Load32 | PrimOp::Store16 | PrimOp::Store32);
+        let narrow = matches!(op, PrimOp::Load16 | PrimOp::Load32 | PrimOp::Store16 | PrimOp::Store32)
+            || matches!(op, PrimOp::Load8S | PrimOp::Load16U | PrimOp::Load32U);
         let word = matches!(op, PrimOp::LoadWord | PrimOp::StoreWord);
         if word && a & 7 != 0 {
             return Err(bug("a word that threads share at an address that is no multiple of 8").into());
@@ -1323,15 +1324,21 @@ where
                 self.state.memory[r.start] = b as u8;
                 Value::Unit
             }
-            PrimOp::Load16 => {
+            PrimOp::Load8S => {
+                let r = self.range(op, a, 1)?;
+                Value::Int(i64::from(self.state.memory[r.start] as i8))
+            }
+            PrimOp::Load16 | PrimOp::Load16U => {
                 let r = self.range(op, a, 2)?;
                 let m = &self.state.memory[r];
-                Value::Int(i64::from(i16::from_le_bytes([m[0], m[1]])))
+                let x = u16::from_le_bytes([m[0], m[1]]);
+                Value::Int(if op == PrimOp::Load16 { i64::from(x as i16) } else { i64::from(x) })
             }
-            PrimOp::Load32 => {
+            PrimOp::Load32 | PrimOp::Load32U => {
                 let r = self.range(op, a, 4)?;
                 let m = &self.state.memory[r];
-                Value::Int(i64::from(i32::from_le_bytes([m[0], m[1], m[2], m[3]])))
+                let x = u32::from_le_bytes([m[0], m[1], m[2], m[3]]);
+                Value::Int(if op == PrimOp::Load32 { i64::from(x as i32) } else { i64::from(x) })
             }
             PrimOp::Store16 => {
                 let r = self.range(op, a, 2)?;

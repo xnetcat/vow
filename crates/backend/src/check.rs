@@ -138,6 +138,9 @@ impl Uses {
             | PrimOp::FStore
             | PrimOp::Load16
             | PrimOp::Load32
+            | PrimOp::Load8S
+            | PrimOp::Load16U
+            | PrimOp::Load32U
             | PrimOp::Store16
             | PrimOp::Store32
             | PrimOp::FLoad32
@@ -238,6 +241,7 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         PrimOp::Load64 | PrimOp::LoadLen | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 | PrimOp::MemGrow | PrimOp::Ctz => {
             (&[Ty::I64], Ty::I64)
         }
+        PrimOp::Load8S | PrimOp::Load16U | PrimOp::Load32U => (&[Ty::I64], Ty::I64),
         PrimOp::Store64 | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::PrintBytes => (&[Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::Fill64 => (&[Ty::I64, Ty::I64, Ty::I64], Ty::Unit),
         PrimOp::MemSize => (&[], Ty::I64),

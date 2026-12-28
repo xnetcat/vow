@@ -99,6 +99,7 @@ vow-cli:test:doc	15
 vow-cli:test:lint	90
 vow-backend:test:graphs	14
 vow-cli:test:passing	13
+vow-lower:test:small_fields	13
 vow-arith:test:fuzz	12
 vow-backend:test:halves	12
 vow-lower:test:texts	12

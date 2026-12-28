@@ -385,6 +385,7 @@ pub(crate) enum Mem {
     W,
     X,
     /// The same with copies of the sign above. Loads only.
+    Sb,
     Sh,
     Sw,
     /// A float of 32 bits, of 64, and 16 bytes.
@@ -397,7 +398,7 @@ impl Mem {
     /// The logarithm of the number of bytes.
     pub(crate) fn scale(self) -> u8 {
         match self {
-            Mem::B => 0,
+            Mem::B | Mem::Sb => 0,
             Mem::H | Mem::Sh => 1,
             Mem::W | Mem::Sw | Mem::S => 2,
             Mem::X | Mem::D => 3,
@@ -413,13 +414,14 @@ impl Mem {
             Mem::H => (1, 0, l),
             Mem::W => (2, 0, l),
             Mem::X => (3, 0, l),
+            Mem::Sb => (0, 0, 2),
             Mem::Sh => (1, 0, 2),
             Mem::Sw => (2, 0, 2),
             Mem::S => (2, 1, l),
             Mem::D => (3, 1, l),
             Mem::Q => (0, 1, 2 | l),
         };
-        assert!(load || !matches!(self, Mem::Sh | Mem::Sw), "a store has no sign to extend");
+        assert!(load || !matches!(self, Mem::Sb | Mem::Sh | Mem::Sw), "a store has no sign to extend");
         size << 30 | float << 26 | opc << 22 | if float == 1 { v(t) } else { x(t) }
     }
 }

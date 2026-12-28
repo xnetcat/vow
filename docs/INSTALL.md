@@ -77,7 +77,8 @@ cargo install --path crates/cli
 
 ## Update and remove
 
-`vow update` brings the newest release, and `vow update --check` says whether there is one. The first command again does the same. 0.1.0 has no `vow update`: run the first command
+`vow update` brings the newest release, and `vow update --check` says whether there is one. The first command again does the same. The tools stay as
+they are: the first command with `--tools` renews them, and on Windows `install.ps1` with `$env:VOW_TOOLS = 1`. 0.1.0 has no `vow update`: run the first command
 to get from it to a newer one. To remove Vow:
 
 ```sh

@@ -60,7 +60,7 @@ take a function that frees one element.
 
 **The model.** `vec.Vec(T)` is the set of finite sequences over `T` of length at most
 9223372036854775807. A push onto a sequence of the greatest length gives the same sequence
-back; no program gets there, because an element takes at least 8 bytes. Nine `axiom`s in
+back; no program gets there, because an element takes at least one byte. Nine `axiom`s in
 `std/vec.vow` say what the functions do in this model, one for each function; every other law of
 that file is proved from them. `crates/syntax/tests/laws.rs` evaluates the nine on small sequences and
 on lengths at the edges, and the functions are implemented in the runtime library that lowering adds
@@ -73,7 +73,7 @@ is no smaller term for the termination checker, so a `fn` over trees needs `decr
 may simply loop.
 
 **Memory.** A vector is one word, a pointer to a block `[length][capacity][elements]`; the empty
-vector is a pointer to a constant. An element is stored in its words, at least one. Functions
+vector is a pointer to a constant. An element takes the bytes of its fields ([`LANGUAGE.md`](LANGUAGE.md#93-representation) 9.3), at least one. Functions
 that make a vector longer check the size and stop the program when memory runs out.
 
 ## 2. The other modules
@@ -1086,7 +1086,8 @@ where `auto` proves the bounds, so a literal needs no suffix, and comes out as i
 | `u16.swap(x)`, `u32.swap(x)` | The bytes in the other order: from that of the network to that of the machine, and back. |
 | `u32.turn(x, n)` | Turned left by `n` bits. |
 
-The sum of two `u8` is an `i64`, which it always fits. A value takes 64 bits; `Bytes`, `I16s` and `I32s` hold many in less.
+The sum of two `u8` is an `i64`, which it always fits. In an array, a vector and a recursive type a field of the type
+`u8` takes one byte if the type around it gets smaller by that ([`LANGUAGE.md`](LANGUAGE.md#93-representation) 9.3).
 
 ### `std/u64.vow` and `std/i128.vow`
 

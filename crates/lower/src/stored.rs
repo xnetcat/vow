@@ -29,6 +29,7 @@ use vow_ir::{CtorDef, Expr, FuncId, LocalId, MatchArm, PrimOp, Ty, TypeDef, Type
 use crate::codes::*;
 use crate::rt::{call, eq, if_, int, load, prim, Fb};
 use crate::term::spine;
+use crate::types::Declared;
 use crate::{err, internal, ir, ArgPos, Cx, DataInst, LResult, Lowerer, Nf, Rt};
 
 #[derive(Default)]
@@ -212,11 +213,16 @@ impl Lowerer<'_> {
             return Ok(*t);
         }
         let ctor = CtorDef { name: "held".into(), fields: fields.clone() };
-        let Some(id) = self.types.add(TypeDef { name: key.0.clone(), ctors: vec![ctor] }) else {
+        let Some(id) =
+            self.types.add(TypeDef { name: key.0.clone(), ctors: vec![ctor] }, &Declared { in_blocks: true, ..Declared::default() })
+        else {
             let most = vow_backend::limits::MAX_VALUE_SLOTS;
             return Err(err(E_LIMIT, span, format!("what this stored function holds takes more than {most} slots of 8 bytes"))
                 .note("put large data in an `Array` or a vector"));
         };
+        if self.types.layout(id).fields[0][0].at != 0 {
+            return Err(internal(span, "the number of a stored function is not at the start of its block"));
+        }
         self.insts.push(Rc::new(DataInst {
             fields: key.1.clone(),
             boxed: vec![vec![false; fields.len()]],

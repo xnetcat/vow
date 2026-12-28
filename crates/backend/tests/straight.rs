@@ -236,8 +236,14 @@ impl Gen<'_> {
                 // Part of a word.
                 let [at, _] = self.places(Ty::I64);
                 let at = add(at, int(self.rng.below(9) as i64));
-                let (load, store) =
-                    self.pick(&[(PrimOp::Load8, PrimOp::Store8), (PrimOp::Load16, PrimOp::Store16), (PrimOp::Load32, PrimOp::Store32)]);
+                let (load, store) = self.pick(&[
+                    (PrimOp::Load8, PrimOp::Store8),
+                    (PrimOp::Load16, PrimOp::Store16),
+                    (PrimOp::Load32, PrimOp::Store32),
+                    (PrimOp::Load8S, PrimOp::Store8),
+                    (PrimOp::Load16U, PrimOp::Store16),
+                    (PrimOp::Load32U, PrimOp::Store32),
+                ]);
                 if self.rng.chance(50) {
                     let x = self.one(Ty::I64);
                     self.effect(prim(store, vec![at, x]));

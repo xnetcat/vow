@@ -489,6 +489,9 @@ pub fn expected_interface(p: &Program) -> (String, String) {
         PrimOp::Store16,
         PrimOp::Load32,
         PrimOp::Store32,
+        PrimOp::Load8S,
+        PrimOp::Load16U,
+        PrimOp::Load32U,
         PrimOp::FLoad32,
         PrimOp::FStore32,
     ])

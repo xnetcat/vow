@@ -40,7 +40,7 @@ fn deque.push_front(ghost T: Own, d: deque.Deque(T), x: T) -> deque.Deque(T) {
   deque.Deque.deque(vec.push(front, x), back, dry)
 }
 
-// A push makes it longer by one. (`room` always holds: a value takes at least 8 bytes.)
+// A push makes it longer by one. (`room` always holds: a value takes at least one byte.)
 fn deque.len_push_back(
   ghost T: Own, ghost d: deque.Deque(T), ghost x: T
 ) -> Eq(i64, deque.len(deque.push_back(d, x)), deque.len(d) + 1)

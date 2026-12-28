@@ -409,9 +409,9 @@ impl Pass<'_> {
                     let st = self.fns.store_val(self.types, Ty::Data(ty), dest, loc(v));
                     return let_(v, Expr::Ctor { ty, ctor, args }, st);
                 };
-                let (tag, offsets) = self.fns.places(self.types, ty, ctor);
+                let places = &self.types.layout(ty).fields[ctor as usize];
                 let mut lets = Vec::new();
-                let mut stores: Vec<Expr> = tag.map(|t| store(dest.clone(), int(t))).into_iter().collect();
+                let mut stores: Vec<Expr> = self.fns.store_tag(self.types, ty, ctor, dest.clone()).into_iter().collect();
                 let mut last = Expr::Unit;
                 for (i, a) in args.into_iter().enumerate() {
                     if i == at {
@@ -420,9 +420,10 @@ impl Pass<'_> {
                     }
                     let fty = self.types[ty.0 as usize].ctors[ctor as usize].fields[i];
                     let a = self.named(a, &mut lets);
-                    stores.push(self.fns.store_val(self.types, fty, add(dest.clone(), int(offsets[i])), a));
+                    stores.push(self.fns.store_field(self.types, fty, dest.clone(), places[i], a));
                 }
-                let at_hole = add(dest, int(offsets[at]));
+                // A pointer to a block, or a value with one in it: neither is stored in another way than on its own.
+                let at_hole = add(dest, int(places[at].at));
                 let last = match self.unbox(last) {
                     Ok((held, inner)) => {
                         let b = self.fresh(Ty::I64);

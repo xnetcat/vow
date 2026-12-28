@@ -275,11 +275,12 @@ fn constants_are_what_they_should_be_and_short() {
 fn accesses_are_encoded_as_clang_does() {
     let mut forms = Vec::new();
     type Kind = (Mem, &'static str, &'static str, fn(u8) -> String);
-    let kinds: [Kind; 9] = [
+    let kinds: [Kind; 10] = [
         (Mem::B, "ldrb", "strb", w),
         (Mem::H, "ldrh", "strh", w),
         (Mem::W, "ldr", "str", w),
         (Mem::X, "ldr", "str", r),
+        (Mem::Sb, "ldrsb", "", r),
         (Mem::Sh, "ldrsh", "", r),
         (Mem::Sw, "ldrsw", "", r),
         (Mem::S, "ldr", "str", |n| format!("s{}", n - V0)),

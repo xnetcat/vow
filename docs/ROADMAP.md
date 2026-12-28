@@ -37,8 +37,8 @@ links. The order within a part is not a schedule. Times compared with other lang
   type for its environment in the logic, and has not been needed.
 - **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
-- **Narrow numbers in 64 bits.** A field with the type `u8` takes as much room as an `i64`; only `Bytes`, `I16s` and `I32s` hold them in less. `f32` is only in arrays of
-  vectors.
+- **`f32` is only in arrays of vectors.** A field of the type `f64` takes 8 bytes.
+- **Some narrow numbers take 8 bytes.** The bounds have to be constants in the condition of the type: `Below(n)` on its own has a parameter, and `where self * 2 < 256` is a calculation.
 - **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of
   their uses.
 

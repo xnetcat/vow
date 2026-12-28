@@ -8,7 +8,10 @@ use vow_backend::Vectors;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Elem {
     U8,
+    I8,
+    U16,
     I16,
+    U32,
     I32,
     I64,
     F32,
@@ -18,9 +21,9 @@ pub enum Elem {
 impl Elem {
     pub fn bytes(self) -> i64 {
         match self {
-            Elem::U8 => 1,
-            Elem::I16 => 2,
-            Elem::I32 | Elem::F32 => 4,
+            Elem::U8 | Elem::I8 => 1,
+            Elem::U16 | Elem::I16 => 2,
+            Elem::U32 | Elem::I32 | Elem::F32 => 4,
             Elem::I64 | Elem::F64 => 8,
         }
     }
@@ -32,7 +35,10 @@ impl Elem {
     pub fn load(self) -> PrimOp {
         match self {
             Elem::U8 => PrimOp::Load8,
+            Elem::I8 => PrimOp::Load8S,
+            Elem::U16 => PrimOp::Load16U,
             Elem::I16 => PrimOp::Load16,
+            Elem::U32 => PrimOp::Load32U,
             Elem::I32 => PrimOp::Load32,
             Elem::I64 => PrimOp::Load64,
             Elem::F32 => PrimOp::FLoad32,
@@ -42,9 +48,9 @@ impl Elem {
 
     pub fn store(self) -> PrimOp {
         match self {
-            Elem::U8 => PrimOp::Store8,
-            Elem::I16 => PrimOp::Store16,
-            Elem::I32 => PrimOp::Store32,
+            Elem::U8 | Elem::I8 => PrimOp::Store8,
+            Elem::U16 | Elem::I16 => PrimOp::Store16,
+            Elem::U32 | Elem::I32 => PrimOp::Store32,
             Elem::I64 => PrimOp::Store64,
             Elem::F32 => PrimOp::FStore32,
             Elem::F64 => PrimOp::FStore,

@@ -741,6 +741,7 @@ impl Numberer<'_> {
             Op::F(_) => u64::MAX,
             Op::V(_) => match self.def(op) {
                 Some(Inst::Load { wide: false, .. }) => 255,
+                Some(Inst::LoadAs { elem, .. }) if elem.range().0 == 0 => elem.range().1 as u64,
                 Some(Inst::Set { .. }) => 1,
                 Some(Inst::Bin { op: BinOp::And, a, b, .. }) => match (*a, *b) {
                     (_, Op::I(k)) | (Op::I(k), _) => k as u64,
@@ -1204,7 +1205,9 @@ impl Numberer<'_> {
     /// What a load of `elem` at `addr` into `dst` would give, if that is known.
     fn loaded(&self, elem: Elem, addr: &Addr, dst: V) -> Option<Op> {
         let class = self.classes.get(dst);
-        let same = |k: &&Known| k.addr == *addr && k.elem == elem.plain() && self.classes.of(k.val) == class;
+        let elem = elem.plain();
+        let is = |k: &Known| k.elem == elem || k.elem.same_bytes(elem) && self.fits(elem, k.val);
+        let same = |k: &&Known| k.addr == *addr && self.classes.of(k.val) == class && is(k);
         self.known.iter().rev().find(same).map(|k| k.val)
     }
 
@@ -1220,6 +1223,23 @@ impl Numberer<'_> {
             known.remove(0);
         }
         known.push(k);
+    }
+
+    /// Whether a load of `elem` gives `val` where as many bytes of it were stored.
+    fn fits(&self, elem: Elem, val: Op) -> bool {
+        let (lo, hi) = elem.range();
+        match (val, self.def(val)) {
+            (Op::I(k), _) => (lo..=hi).contains(&k),
+            (_, Some(Inst::LoadAs { elem: from, .. })) if lo <= from.range().0 && from.range().1 <= hi => true,
+            _ => self.bound(val) <= hi as u64,
+        }
+    }
+
+    /// `val` was stored at `addr` in as many bytes as each of `elems` has: with the first one that it fits.
+    fn keeps(&mut self, elems: [Elem; 2], addr: &Addr, val: Op) {
+        if let Some(elem) = elems.into_iter().find(|e| self.fits(*e, val)) {
+            self.remember(Known { addr: *addr, elem, val });
+        }
     }
 
     /// Processes one block; what it leaves in `insts` is simplified.
@@ -1264,8 +1284,13 @@ impl Numberer<'_> {
                 continue;
             }
             // Writing back what is there: a record of which one field changes is stored whole.
-            if let Inst::Store { wide, addr, val } = &inst {
-                if self.known.iter().any(|k| k.addr == *addr && k.elem == Elem::of(*wide) && k.val == *val) {
+            let written = match &inst {
+                Inst::Store { wide, addr, val } => Some((*addr, Elem::of(*wide), *val)),
+                Inst::StoreAs { elem, addr, val } => Some((*addr, *elem, *val)),
+                _ => None,
+            };
+            if let Some((addr, elem, val)) = written {
+                if self.known.iter().any(|k| k.addr == addr && k.elem.same_bytes(elem) && k.val == val) {
                     self.changed = true;
                     continue;
                 }
@@ -1283,15 +1308,19 @@ impl Numberer<'_> {
                 Inst::StoreShared { addr, .. } => self.wrote(Elem::Word, addr),
                 Inst::Store { wide, addr, val } => {
                     self.wrote(Elem::of(*wide), addr);
-                    if *wide || self.bound(*val) <= 255 {
-                        self.remember(Known { addr: *addr, elem: Elem::of(*wide), val: *val });
+                    if *wide {
+                        self.remember(Known { addr: *addr, elem: Elem::Word, val: *val });
+                    } else {
+                        self.keeps([Elem::U8, Elem::I8], addr, *val);
                     }
                 }
                 Inst::StoreAs { elem, addr, val } => {
                     self.wrote(*elem, addr);
-                    // What is read back is the value if it fits. A float was rounded.
-                    if *elem != Elem::F32 && self.bound(*val) <= elem.range().1 as u64 {
-                        self.remember(Known { addr: *addr, elem: *elem, val: *val });
+                    match elem {
+                        Elem::I16 | Elem::U16 => self.keeps([Elem::I16, Elem::U16], addr, *val),
+                        Elem::I32 | Elem::U32 => self.keeps([Elem::I32, Elem::U32], addr, *val),
+                        // A float was rounded.
+                        _ => {}
                     }
                 }
                 Inst::Check { .. } | Inst::Fits { .. } => self.insert(key(&inst), Op::I(0)),
@@ -3318,8 +3347,8 @@ fn legalize(f: &mut Fun) {
                 Inst::StoreAs { elem, addr, val } => {
                     x.addr(addr);
                     match (*elem, &mut *val) {
-                        (Elem::I16, Op::I(k)) => *k = i64::from(*k as i16),
-                        (Elem::I32, Op::I(k)) => *k = i64::from(*k as i32),
+                        (Elem::I16 | Elem::U16, Op::I(k)) => *k = i64::from(*k as i16),
+                        (Elem::I32 | Elem::U32, Op::I(k)) => *k = i64::from(*k as i32),
                         // The number that is stored, by its bits.
                         (Elem::F32, Op::F(k)) => (*elem, *val) = (Elem::I32, Op::I(i64::from(float::to_f32(*k) as i32))),
                         _ => {}

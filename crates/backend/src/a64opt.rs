@@ -829,6 +829,9 @@ impl Gen<'_> {
             }
             Inst::LoadAs { elem, addr, .. } => {
                 let m = match mem(*elem, Class::Int, true) {
+                    Mem::Sb if planted!(Extend) => Mem::B,
+                    Mem::H if planted!(Extend) => Mem::Sh,
+                    Mem::W if planted!(Extend) => Mem::Sw,
                     Mem::Sh if planted!(Extend) => Mem::H,
                     Mem::Sw if planted!(Extend) => Mem::W,
                     m => m,

@@ -53,11 +53,15 @@ struct Gen {
 }
 
 /// Loads and stores of fewer than 8 bytes, bytes most often.
-const NARROW: [((PrimOp, i64), (PrimOp, i64)); 4] = [
+const NARROW: [((PrimOp, i64), (PrimOp, i64)); 8] = [
     ((PrimOp::Load8, 1), (PrimOp::Store8, 1)),
     ((PrimOp::Load8, 1), (PrimOp::Store8, 1)),
     ((PrimOp::Load16, 2), (PrimOp::Store16, 2)),
     ((PrimOp::Load32, 4), (PrimOp::Store32, 4)),
+    ((PrimOp::Load8S, 1), (PrimOp::Store8, 1)),
+    ((PrimOp::Load8, 1), (PrimOp::Store8, 1)),
+    ((PrimOp::Load16U, 2), (PrimOp::Store16, 2)),
+    ((PrimOp::Load32U, 4), (PrimOp::Store32, 4)),
 ];
 /// Operations from floats to a float, or to a truth value.
 const FBIN: [PrimOp; 6] = [PrimOp::FAdd, PrimOp::FSub, PrimOp::FMul, PrimOp::FDiv, PrimOp::FMin, PrimOp::FMax];
@@ -694,7 +698,8 @@ fn count(stats: &mut Stats, f: FuncId, e: &Expr) {
         Expr::Prim { op, args } => {
             stats.divisions += usize::from(matches!(op, PrimOp::Div | PrimOp::Rem));
             stats.prints += usize::from(*op == PrimOp::PrintI64);
-            stats.loads += usize::from(matches!(op, PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32));
+            stats.loads += usize::from(matches!(op, PrimOp::Load64 | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32))
+                + usize::from(matches!(op, PrimOp::Load8S | PrimOp::Load16U | PrimOp::Load32U));
             stats.stores += usize::from(matches!(op, PrimOp::Store64 | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32));
             stats.fills += usize::from(*op == PrimOp::Fill64);
             stats.grows += usize::from(*op == PrimOp::MemGrow);
