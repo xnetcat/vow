@@ -11,3 +11,6 @@
 - `std/ui/prose.vow`: a field for Markdown with a bar for bold, italic, heading, list and link, and `prose.show`, which draws a parsed text without loading anything. New names: everything that
   begins with `prose.`.
 - On a page of `std/ui/dom.vow` a paragraph is a `div` with the role `paragraph` and no `p`, so that boxes can stand in one that a server sends.
+- `hash.add` mixes the hash of what came before once more, so `derive (hash)` gives different hashes to values that differ only in their constructor or in how they are nested. Before,
+  `open(1, s)` and `done(0, s)` had the same one, and so had the lists `[[0]]` and `[[], []]`; tables with such keys were right but slower.
+- A page that takes over the HTML of a server keeps what was typed, ticked or chosen only in the field with the same `id`.

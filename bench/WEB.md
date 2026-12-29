@@ -106,7 +106,6 @@ node bench/web/run.mjs target/bench/web --modules DIR --only vow,parts,vanilla,r
 
 Script, ms:
 
-Script, ms: lower quartile (median)
 | | vow | vow, parts | vanilla | react 19.3.1 |
 |---|--:|--:|--:|--:|
 | create 1,000 rows | 16.9 (17.2) | 16.3 (21.7) | 6.7 (7.1) | 25.3 (29.4) |

@@ -489,3 +489,103 @@ fn errors_name_the_field_and_the_function() {
         assert!(d.iter().any(|d| d.0 == code && d.1.contains(text)), "{src}: {d:?}");
     }
 }
+
+/// A hash stands for the value in `std/ui/parts.vow`, so values that differ must not have the same one in every process: not two constructors, not fields that share their bytes
+/// differently, not nested values, whose own hashes are added like numbers.
+#[test]
+fn different_values_have_different_hashes() {
+    let out = run("
+type Part : Own { open(id: i64, name: Str), done(id: i64, name: Str), yes(b: Bool), no(b: Bool), bare, also } derive (free, hash)
+type In { p, q(x: i64) } derive (hash)
+type Out { a(f: In), b(g: i64, h: In), c(h: In, g: i64), d(m: In, n: In) } derive (hash)
+type Two : Own { two(x: Str, y: Str) } derive (free, hash)
+type Lists : Own { lists(l: list.List(list.List(i64)), v: vec.Vec(vec.Vec(i64)), o: option.Option(option.Option(i64))) } derive (free, hash)
+type Tree : Own { tree(kids: vec.Vec(Tree)) } derive (free, hash)
+type Chain : Own { end, link(x: i64, next: Chain), twice(x: i64, y: i64, next: Chain) } derive (free, hash)
+
+proc part(p: Part) -> i64 { let h = Part.hash(p); Part.free(p); h }
+proc two(x: Str, y: Str) -> i64 { let t = Two.two(x, y); let h = Two.hash(t); Two.free(t); h }
+proc chain(c: Chain) -> i64 { let h = Chain.hash(c); Chain.free(c); h }
+proc tree(t: Tree) -> i64 { let h = Tree.hash(t); Tree.free(t); h }
+proc lists(l: list.List(list.List(i64)), v: vec.Vec(vec.Vec(i64)), o: option.Option(option.Option(i64))) -> i64 {
+  let x = Lists.lists(l, v, o);
+  let h = Lists.hash(x);
+  Lists.free(x);
+  h
+}
+fn one(x: i64) -> vec.Vec(i64) { vec.push(i64, vec.new(i64), x) }
+fn row(v: vec.Vec(vec.Vec(i64)), x: vec.Vec(i64)) -> vec.Vec(vec.Vec(i64)) { vec.push(vec.Vec(i64), v, x) }
+fn twig(kids: vec.Vec(Tree), t: Tree) -> vec.Vec(Tree) { vec.push(Tree, kids, t) }
+fn cell(x: i64, l: list.List(i64)) -> list.List(i64) { list.List.cons(i64, x, l) }
+fn line(x: list.List(i64), l: list.List(list.List(i64))) -> list.List(list.List(i64)) { list.List.cons(list.List(i64), x, l) }
+
+// Whether no two of them are the same.
+proc apart(v: vec.Vec(i64)) {
+  yes(for i in 0..vec.len(v) with ok: Bool = true {
+    for j in 0..i with ok: Bool = ok { ok && vec.at(i64, v, i) != vec.at(i64, v, j) }
+  });
+  vec.drop(v)
+}
+
+proc main() -> i64 {
+  let v = vec.new(i64);
+  let v = for i in 0..4 with v: vec.Vec(i64) = v {
+    vec.push(i64, vec.push(i64, v, part(Part.open(i, \"s\"))), part(Part.done(i, \"s\")))
+  };
+  let v = vec.push(i64, vec.push(i64, v, part(Part.yes(true))), part(Part.yes(false)));
+  let v = vec.push(i64, vec.push(i64, v, part(Part.no(true))), part(Part.no(false)));
+  apart(vec.push(i64, vec.push(i64, v, part(Part.bare)), part(Part.also)));
+
+  let v = vec.push(i64, vec.new(i64), Out.hash(Out.a(In.p)));
+  let v = for i in 0..8 with v: vec.Vec(i64) = v {
+    let v = vec.push(i64, vec.push(i64, v, Out.hash(Out.a(In.q(i)))), Out.hash(Out.b(i, In.p)));
+    let v = vec.push(i64, vec.push(i64, v, Out.hash(Out.c(In.p, i))), Out.hash(Out.b(i, In.q(i))));
+    let v = vec.push(i64, vec.push(i64, v, Out.hash(Out.c(In.q(i), i))), Out.hash(Out.d(In.q(i), In.p)));
+    vec.push(i64, v, Out.hash(Out.d(In.p, In.q(i))))
+  };
+  apart(v);
+
+  let v = vec.push(i64, vec.push(i64, vec.new(i64), two(\"ab\", \"c\")), two(\"a\", \"bc\"));
+  let v = vec.push(i64, vec.push(i64, v, two(\"\", \"abc\")), two(\"abc\", \"\"));
+  let v = vec.push(i64, vec.push(i64, v, two(\"c\", \"ab\")), two(\"\", \"\"));
+  let v = vec.push(i64, vec.push(i64, v, two(\"\\0\", \"\")), two(\"\", \"\\0\"));
+  apart(vec.push(i64, vec.push(i64, v, two(\"\\0\\0\", \"\")), two(\"12345678\", \"\\0\")));
+
+  let ln = list.List.nil(list.List(i64));
+  let n = list.List.nil(i64);
+  let vn = vec.new(vec.Vec(i64));
+  let none = option.Option.none(option.Option(i64));
+  let v = vec.push(i64, vec.new(i64), lists(ln, vn, none));
+  let v = vec.push(i64, v, lists(line(cell(0, list.List.nil(i64)), list.List.nil(list.List(i64))), vec.new(vec.Vec(i64)), none));
+  let v = vec.push(i64, v, lists(line(n, line(list.List.nil(i64), list.List.nil(list.List(i64)))), vec.new(vec.Vec(i64)), none));
+  let v = vec.push(i64, v, lists(line(list.List.nil(i64), list.List.nil(list.List(i64))), vec.new(vec.Vec(i64)), none));
+  let v = vec.push(i64, v, lists(line(cell(0, cell(0, list.List.nil(i64))), list.List.nil(list.List(i64))), vec.new(vec.Vec(i64)), none));
+  let v = vec.push(i64, v, lists(list.List.nil(list.List(i64)), row(vec.new(vec.Vec(i64)), one(0)), none));
+  let v = vec.push(i64, v, lists(list.List.nil(list.List(i64)), row(vec.new(vec.Vec(i64)), vec.new(i64)), none));
+  let v = vec.push(i64, v, lists(list.List.nil(list.List(i64)), row(row(vec.new(vec.Vec(i64)), vec.new(i64)), vec.new(i64)), none));
+  let v = vec.push(i64, v, lists(list.List.nil(list.List(i64)), row(row(vec.new(vec.Vec(i64)), one(0)), vec.new(i64)), none));
+  let v = vec.push(i64, v, lists(list.List.nil(list.List(i64)), row(row(vec.new(vec.Vec(i64)), vec.new(i64)), one(0)), none));
+  let some = fn(o: option.Option(i64)) => option.Option.some(option.Option(i64), o);
+  let v = vec.push(i64, v, lists(list.List.nil(list.List(i64)), vec.new(vec.Vec(i64)), some(option.Option.none(i64))));
+  apart(vec.push(i64, v, lists(list.List.nil(list.List(i64)), vec.new(vec.Vec(i64)), some(option.Option.some(i64, 0)))));
+
+  // A tree in a tree in a tree, two next to each other in one, and one that has the two at different depths.
+  let v = vec.push(i64, vec.new(i64), tree(Tree.tree(vec.new(Tree))));
+  let v = vec.push(i64, v, tree(Tree.tree(twig(vec.new(Tree), Tree.tree(vec.new(Tree))))));
+  let v = vec.push(i64, v, tree(Tree.tree(twig(vec.new(Tree), Tree.tree(twig(vec.new(Tree), Tree.tree(vec.new(Tree))))))));
+  let v = vec.push(i64, v, tree(Tree.tree(twig(twig(vec.new(Tree), Tree.tree(vec.new(Tree))), Tree.tree(vec.new(Tree))))));
+  let v = vec.push(i64, v, tree(Tree.tree(twig(twig(vec.new(Tree), Tree.tree(twig(vec.new(Tree), Tree.tree(vec.new(Tree))))), Tree.tree(vec.new(Tree))))));
+  apart(vec.push(i64, v, tree(Tree.tree(twig(twig(vec.new(Tree), Tree.tree(vec.new(Tree))), Tree.tree(twig(vec.new(Tree), Tree.tree(vec.new(Tree)))))))));
+
+  let v = vec.push(i64, vec.new(i64), chain(Chain.end));
+  let v = for i in 0..3 with v: vec.Vec(i64) = v {
+    let v = vec.push(i64, vec.push(i64, v, chain(Chain.link(i, Chain.end))), chain(Chain.twice(i, i, Chain.end)));
+    let v = vec.push(i64, vec.push(i64, v, chain(Chain.twice(i, 1 - i, Chain.end))), chain(Chain.link(i, Chain.link(i, Chain.end))));
+    v
+  };
+  let v = vec.push(i64, v, chain(Chain.link(0, Chain.link(1, Chain.end))));
+  apart(vec.push(i64, v, chain(Chain.link(1, Chain.link(0, Chain.end)))));
+  0
+}");
+    assert_eq!(out, "yyyyyy");
+}

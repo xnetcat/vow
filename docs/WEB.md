@@ -579,8 +579,8 @@ export proc page.step(p: Page(), event: Str) -> Page() {
 
 - `derive (hash)` looks at every field. A hash of 64 bits that you write yourself and that leaves a field out shows the old part when only that field changes. It is not made for
   a type with a `map.Map` or a decimal number in it (`E1041`).
-- Two values with the same hash are the same part. The hash has 64 bits and depends on a secret that is drawn when the page starts, so nobody can choose two values for which it
-  is the same. `-0.0` and `0.0` have the same one.
+- Two values with the same hash are the same part. The hash has 64 bits and depends on a secret that is drawn when the page starts, so which values share one is chance and
+  another one each time. It is no cryptographic hash. `-0.0` and `0.0` have the same one.
 - `keep` gives the parent. Nothing can be added to a part from outside, and a part has no parts in it.
 - Parts keep their messages: a handler in a row that was not drawn again works, wherever the row has moved.
 
@@ -866,7 +866,8 @@ proc main() -> i64 {
   keep it, or `none`. No path of a request reaches the file system. A link in the directory to a file in it is that file; one that leads out of it is an error. `content.fit(q, r)` then sends it compressed, or not again when the browser has it
   ([`HTTP.md`](HTTP.md)).
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
-  this data, the page is corrected, and what the user has typed is kept.
+  this data, the page is corrected, and what the user has typed, ticked or chosen is kept in its field. That is the one
+  with the same `id`; without an `id` the one in the same place with the same `name` and `type`.
 - `site.page_styled(s, title, css, view, data)` has a style sheet in the page as well, until the program runs: for controls of `std/ui/kit.vow`
   ([`UI.md`](UI.md#the-first-picture-from-the-server)).
 - `site.is_own(w, q)` is true for a request that asks for this server as `localhost`, `127.0.0.1` or `[::1]` and that no page of another site made; on a server with TLS a page
