@@ -99,7 +99,12 @@ fn start(exe: &Path, args: &[&str], dir: &Path, input: &str) -> Child {
 
 /// Writes to a pipe, which waits until the tool reads it.
 fn write_pipe(path: PathBuf) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || std::fs::write(path, "").expect("a pipe"))
+    std::thread::spawn(move || {
+        let pipe = std::fs::OpenOptions::new().write(true).open(path).expect("a pipe");
+        // On macOS a reader that is still opening can miss the end of a pipe that is closed at once, and then waits for ever.
+        std::thread::sleep(Duration::from_millis(20));
+        drop(pipe);
+    })
 }
 
 fn wait_for_new(dir: &Path) {
@@ -342,4 +347,203 @@ fn a_file_that_is_written_over_is_swapped_at_once() {
             assert_eq!(new_files(&beside), Vec::<String>::new(), "{tool}: {what}");
         }
     }
+}
+
+/// Everything in `dir`: the names, what the files say, and when a name last came or went.
+fn outside_of(dir: &Path) -> (Vec<(String, String)>, i64, i64) {
+    let entries = std::fs::read_dir(dir).expect("a directory");
+    let mut all: Vec<(String, String)> = entries
+        .map(|e| e.expect("an entry"))
+        .map(|e| (e.file_name().into_string().expect("text"), text_of(&e.path())))
+        .collect();
+    all.sort();
+    let meta = dir.metadata().expect("metadata");
+    (all, meta.mtime(), meta.mtime_nsec())
+}
+
+/// `dir` gets the name `moved`, and a link to `to` its own.
+fn move_away(dir: &Path, moved: &Path, to: &Path) {
+    std::fs::rename(dir, moved).expect("another name");
+    std::os::unix::fs::symlink(to, dir).expect("a link");
+}
+
+/// A directory outside with `f`, and with a file under each name that the tool gave a new file in `dir`.
+fn decoy(outside: &Path, dir: &Path) {
+    std::fs::create_dir_all(outside).expect("a directory");
+    make(&outside.join("f"), OTHER, 0o644);
+    for name in new_files(dir) {
+        make(&outside.join(name), "decoy\n", 0o644);
+    }
+}
+
+/// The directory of a named file becomes a link to a place outside while the file is changed: nothing there is read, written, made or removed.
+#[test]
+fn a_directory_is_swapped_while_a_pipe_holds_the_tool() {
+    let (top, files) = place("swapped_directory");
+    let tools: [(&str, &[&str]); 3] = [
+        ("vsed", &["-i", "s/1/2/;r ../pause", "sub/f"]),
+        ("vsed", &["-i.old", "s/1/2/;r ../pause", "sub/f"]),
+        ("vreplace", &["1", "2", "sub/f", "../pause"]),
+    ];
+    std::thread::scope(|scope| {
+        for tool in ["vsed", "vreplace"] {
+            let exe = top.path(tool);
+            scope.spawn(move || build(tool, &exe, &[]));
+        }
+    });
+    for (i, (tool, args)) in tools.into_iter().enumerate() {
+        let at = files.join(i.to_string());
+        let (work, outside) = (at.join("work"), at.join("outside"));
+        let sub = work.join("sub");
+        std::fs::create_dir_all(&sub).expect("a directory");
+        make(&sub.join("f"), OLD, 0o600);
+        let pause = at.join("pause");
+        pipe(&pause);
+        let child = start(&top.path(tool), args, &work, "");
+        wait_for_new(&sub);
+        decoy(&outside, &sub);
+        let before = outside_of(&outside);
+        let moved = work.join("moved");
+        move_away(&sub, &moved, &outside);
+        write_pipe(pause).join().expect("the pipe");
+        // `vsed` holds the directory open and changes the file that it read. `vreplace` opens it again, and it is not the same one.
+        if tool == "vsed" {
+            let out = child.wait_with_output().expect("the end");
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(text_of(&moved.join("f")), "a = 2\n");
+            if args[0] == "-i.old" {
+                assert_eq!(text_of(&moved.join("f.old")), OLD);
+            }
+        } else {
+            refused(child, "a directory", tool);
+            assert_eq!(text_of(&moved.join("f")), OLD);
+        }
+        assert_eq!(outside_of(&outside), before, "{tool} {args:?}");
+        assert_eq!(new_files(&moved), Vec::<String>::new(), "{tool} {args:?}");
+    }
+}
+
+/// The same for a directory in which `vreplace` found a file.
+#[test]
+fn a_found_directory_is_swapped_after_the_new_files_are_written() {
+    let (top, files) = place("swapped_found");
+    let exe = top.path("vreplace");
+    build("vreplace", &exe, &[]);
+    let (tree, outside) = (files.join("work/tree"), files.join("outside"));
+    for name in ["d0", "d1", "d2"] {
+        std::fs::create_dir_all(tree.join(name)).expect("a directory");
+        make(&tree.join(name).join("f"), OLD, 0o600);
+    }
+    let pause = files.join("pause");
+    pipe(&pause);
+    // The tree is gone through first, and then the pipe is read.
+    let child = start(&exe, &["1", "2", "tree", "../pause"], &files.join("work"), "");
+    for name in ["d2", "d1", "d0"] {
+        wait_for_new(&tree.join(name));
+    }
+    let writer_of_pipe = || write_pipe(pause.clone()).join().expect("the pipe");
+    decoy(&outside, &tree.join("d1"));
+    let before = outside_of(&outside);
+    let moved = tree.join("moved");
+    move_away(&tree.join("d1"), &moved, &outside);
+    writer_of_pipe();
+    refused(child, "a directory", "vreplace");
+    assert_eq!(outside_of(&outside), before);
+    assert_eq!((text_of(&moved.join("f")), new_files(&moved)), (OLD.into(), Vec::new()));
+    for name in ["d0", "d2"] {
+        assert_eq!(text_of(&tree.join(name).join("f")), "a = 2\n");
+        assert_eq!(new_files(&tree.join(name)), Vec::<String>::new());
+    }
+}
+
+/// Stops a tool as soon as `seen` says so, does `then`, and lets it go on. `None` if it was over before that.
+fn stopped(mut child: Child, seen: impl Fn() -> bool, then: impl FnOnce() -> bool) -> Option<std::process::Output> {
+    let id = i32::try_from(child.id()).expect("a number");
+    while !seen() && child.try_wait().expect("a child").is_none() {}
+    unsafe { kill(id, STOP[0]) };
+    std::thread::sleep(Duration::from_millis(20));
+    let held = child.try_wait().expect("a child").is_none() && then();
+    unsafe { kill(id, STOP[1]) };
+    let out = child.wait_with_output().expect("the end");
+    held.then_some(out)
+}
+
+/// Directories of a tree become links to places outside while `vreplace` goes through it: it does not go into them.
+#[test]
+fn directories_are_swapped_while_vreplace_goes_through_a_tree() {
+    let (top, files) = place("swapped_tree");
+    let exe = top.path("vreplace");
+    build("vreplace", &exe, &[]);
+    let done = (0..20).any(|round| {
+        let at = files.join(round.to_string());
+        let (tree, outside) = (at.join("tree"), at.join("outside"));
+        let names: Vec<String> = (0..300).map(|i| format!("d{i}")).collect();
+        for name in &names {
+            std::fs::create_dir_all(tree.join(name)).expect("a directory");
+            make(&tree.join(name).join("f"), OLD, 0o600);
+            std::fs::create_dir_all(outside.join(name)).expect("a directory");
+            make(&outside.join(name).join("f"), OTHER, 0o644);
+        }
+        // With `--sync` each new file takes a while.
+        let child = start(&exe, &["--sync", "1", "2", "tree"], &at, "");
+        let mut before = Vec::new();
+        let seen = || names.iter().any(|name| !new_files(&tree.join(name)).is_empty());
+        let out = stopped(child, seen, || {
+            let mut swapped = 0;
+            for name in &names {
+                if new_files(&tree.join(name)).is_empty() && text_of(&tree.join(name).join("f")) == OLD {
+                    move_away(&tree.join(name), &tree.join(format!("{name}.moved")), &outside.join(name));
+                    swapped += 1;
+                }
+            }
+            before = names.iter().map(|name| outside_of(&outside.join(name))).collect();
+            swapped > 0
+        });
+        let Some(out) = out else { return false };
+        let after: Vec<_> = names.iter().map(|name| outside_of(&outside.join(name))).collect();
+        assert_eq!(after, before, "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(!out.status.success());
+        true
+    });
+    assert!(done, "vreplace was never stopped in time");
+}
+
+/// A directory of a patch becomes a link to a place outside while the patch is applied: the files go into the directory that was looked at.
+#[test]
+fn a_directory_is_swapped_while_a_patch_is_applied() {
+    let (top, files) = place("swapped_patch");
+    let exe = top.path("vdiff");
+    build("vdiff", &exe, &[]);
+    let names: Vec<String> = (0..100).map(|i| format!("a/f{i}")).collect();
+    let mut patch: String = names.iter().map(|n| format!("--- {n}\n+++ {n}\n@@ -1 +1 @@\n-a = 1\n+a = 2\n")).collect();
+    patch.push_str("--- /dev/null\n+++ sub/new\n@@ -0,0 +1 @@\n+a = 2\n");
+    std::fs::write(files.join("patch"), patch).expect("a patch");
+    let done = (0..20).any(|round| {
+        let at = files.join(round.to_string());
+        let (work, outside) = (at.join("work"), at.join("outside"));
+        std::fs::create_dir_all(work.join("a")).expect("a directory");
+        std::fs::create_dir_all(work.join("sub")).expect("a directory");
+        std::fs::create_dir_all(&outside).expect("a directory");
+        for name in &names {
+            make(&work.join(name), OLD, 0o600);
+        }
+        let child = start(&exe, &["--apply", "../../patch"], &work, "");
+        let mut before = None;
+        let seen = || !new_files(&work.join("a")).is_empty();
+        let out = stopped(child, seen, || {
+            let early = !work.join("sub/new").exists() && new_files(&work.join("sub")).is_empty();
+            if early {
+                move_away(&work.join("sub"), &work.join("moved"), &outside);
+                before = Some(outside_of(&outside));
+            }
+            early
+        });
+        let Some(out) = out else { return false };
+        assert_eq!(Some(outside_of(&outside)), before, "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(text_of(&work.join("moved/new")), "a = 2\n");
+        assert_eq!(text_of(&work.join(&names[99])), "a = 2\n");
+        true
+    });
+    assert!(done, "vdiff was never stopped in time");
 }

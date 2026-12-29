@@ -204,9 +204,11 @@ proc vtoml.is_other(ref h: option.Owned(io.Handle), ref old: Str) -> Bool {
   }
 }
 
-// Writes the file beside the old one, down to the disk, and gives it the name in one step, if the old one is still that of the stamp and says `old`.
-proc vtoml.store(ref path: Str, ref old: Str, s: Str, ref stamp: Str) -> i64 {
-  let code = match posix.fresh(path, ".vtoml", true, 438, stamp) {
+// Writes the new text where the file of `spot` is, if the old one is still that of the stamp and says `old`: 0 or the error.
+proc vtoml.store_at(
+  ref spot: posix.Spot, ref path: Str, ref old: Str, s: Str, ref stamp: Str
+) -> i64 {
+  match posix.fresh(spot, ".vtoml", true, 438, stamp) {
     error(code) => {
       Str.drop(s);
       code
@@ -215,17 +217,39 @@ proc vtoml.store(ref path: Str, ref old: Str, s: Str, ref stamp: Str) -> i64 {
       let first = posix.code(io.write_all(h, s));
       Str.drop(s);
       let first = if first == 0 && vtoml.is_other(file, old) { posix.changed() } else { first };
-      let finished(x, last) = posix.done_with(h, file, x, -1, true);
+      let finished(x, last) = posix.done_with(spot.dir, spot.from, h, file, x, -1, true);
       let before = if first != 0 { first } else { last };
-      let code = if before != 0 { before } else { posix.code(posix.replace(x)) };
+      let code = if before != 0 {
+        before
+      } else {
+        posix.code(posix.replace(spot.dir, spot.from, x))
+      };
       if code != 0 {
-        let more = posix.give_up(x, if before != 0 { posix.changed() } else { code });
+        let more = posix.give_up(
+          spot.dir, spot.from, x, if before != 0 { posix.changed() } else { code }
+        );
         if 0 < Str.len(more) {
           vtoml.complain($"{path}{more}");
         }
         Str.drop(more);
       }
       posix.New.free(x);
+      code
+    },
+  }
+}
+
+// Writes the file beside the old one, down to the disk, and gives it the name in one step, if the old one is still that of the stamp and says `old`.
+proc vtoml.store(ref path: Str, ref old: Str, s: Str, ref stamp: Str) -> i64 {
+  let code = match posix.locate(path) {
+    // It was there to be read.
+    error(code) => {
+      Str.drop(s);
+      if code == io.denied() || Str.len(stamp) == 0 { code } else { posix.changed() }
+    },
+    ok(spot) => {
+      let code = vtoml.store_at(spot, path, old, s, stamp);
+      posix.close_spot(spot);
       code
     },
   };

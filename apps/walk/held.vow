@@ -1,0 +1,274 @@
+// `walk.below` for a tool that writes into what it finds, in directories that others may write. It opens each directory in the one above it and
+// follows no link: not at a name that was a directory or a file when the directory was read, and not at a file with rules. What somebody puts
+// there while the walk goes on leads nowhere else.
+import "walk.vow";
+import "std/dir.vow";
+import "std/fs.vow";
+import "std/par.vow";
+import "std/path.vow";
+import "std/task.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- Rules in files -----
+
+// What the file `name` in the open directory `h` holds, if it is a file of ordinary size.
+proc walk.held_text(ref h: io.Handle, ref name: Str) -> io.Text {
+  // `O_NONBLOCK`: a pipe does not hold the program up.
+  match dir.open_name(h, name, 2048, 0) {
+    error(code) => io.Text.error(code),
+    ok(f) => {
+      let small = match fs.metadata_of_handle(f) {
+        error(_) => false,
+        ok(kind, size, _, _) => kind == fs.file() && size <= walk.max_rules(),
+      };
+      let r = if small { walk.read_rules(f) } else { io.Text.error(io.invalid()) };
+      io.close(f);
+      r
+    },
+  }
+}
+
+// `v` with the rules of the file `name` in `h`, if it can be read.
+proc walk.held_more(
+  v: vec.Vec(walk.ignore.Rule), ref h: io.Handle, ref name: Str, base: i64, ref above: Str
+) -> vec.Vec(walk.ignore.Rule) {
+  match walk.held_text(h, name) {
+    error(_) => v,
+    ok(s) => {
+      let v = walk.ignore.add(v, s, 0, base, above);
+      Str.drop(s);
+      v
+    },
+  }
+}
+
+// The directory that a line in a file of git names, from `h` on. An absolute one is somewhere else, as git has it for its worktrees; a relative one is
+// gone to name by name.
+proc walk.held_named(ref h: io.Handle, ref line: Str) -> io.Open {
+  if Str.len(line) == 0 {
+    io.Open.error(io.not_found())
+  } else if text.byte_at(line, 0) == '/' || 0 < fs.disk_end(line) {
+    fs.open_with(line, 65536, 0)
+  } else {
+    loop (at: io.Open = dir.open_dir(h, "."), i: i64 = 0) -> io.Open {
+      match at {
+        error(code) => break(io.Open.error(code)),
+        ok(g) => if Str.len(line) <= i {
+          break(io.Open.ok(g))
+        } else {
+          let end = option.or(text.find_byte(line, '/', i), Str.len(line));
+          if end == i {
+            continue(io.Open.ok(g), end + 1)
+          } else {
+            let name = text.slice(line, i, end);
+            let next = dir.open_dir(g, name);
+            Str.drop(name);
+            io.close(g);
+            continue(next, end + 1)
+          }
+        },
+      }
+    }
+  }
+}
+
+// The first line of `s` after `front`, or "".
+proc walk.held_line(s: Str, ref front: Str) -> Str {
+  let end = option.or(text.find_byte(s, 10, 0), Str.len(s));
+  let end = if text.byte_at(s, end - 1) == 13 { end - 1 } else { end };
+  let n = Str.len(front);
+  let r = if n < end && text.starts_with(s, front) { text.slice(s, n, end) } else { "" };
+  Str.drop(s);
+  fs.from_system(r)
+}
+
+// The rules in `info/exclude` of the repository that begins in `h`, as `walk.excluded` reads them.
+proc walk.held_excluded(
+  v: vec.Vec(walk.ignore.Rule), ref h: io.Handle, base: i64, ref above: Str
+) -> vec.Vec(walk.ignore.Rule) {
+  let own = match walk.held_text(h, ".git") {
+    error(_) => "",
+    ok(s) => walk.held_line(s, "gitdir: "),
+  };
+  let git = if Str.len(own) == 0 {
+    dir.open_dir(h, ".git")
+  } else {
+    // A worktree: a file in the directory that `.git` names says where that of the repository is.
+    match walk.held_named(h, own) {
+      error(code) => io.Open.error(code),
+      ok(g) => {
+        let common = match walk.held_text(g, "commondir") {
+          error(_) => "",
+          ok(s) => walk.held_line(s, ""),
+        };
+        let r = walk.held_named(g, common);
+        Str.drop(common);
+        io.close(g);
+        r
+      },
+    }
+  };
+  Str.drop(own);
+  match git {
+    error(_) => v,
+    ok(g) => {
+      let v = match dir.open_dir(g, "info") {
+        error(_) => v,
+        ok(info) => {
+          let v = walk.held_more(v, info, "exclude", base, above);
+          io.close(info);
+          v
+        },
+      };
+      io.close(g);
+      v
+    },
+  }
+}
+
+// `walk.rules_in` for the open directory `h`.
+proc walk.held_rules(
+  ref o: walk.Options, r: walk.ignore.Rules, ref h: io.Handle, base: i64, git: Bool
+) -> walk.ignore.Rules {
+  let rules(own, plain, old, repository) = r;
+  let old = if git {
+    vec.free_all(old, walk.ignore.free_rule);
+    let v = walk.user_rules(base);
+    if o.git { walk.held_excluded(v, h, base, "") } else { v }
+  } else {
+    old
+  };
+  let own = if o.dot { walk.held_more(own, h, o.own, base, "") } else { own };
+  let plain = if o.dot { walk.held_more(plain, h, ".ignore", base, "") } else { plain };
+  let old = if o.git { walk.held_more(old, h, ".gitignore", base, "") } else { old };
+  walk.ignore.Rules.rules(own, plain, old, repository || git)
+}
+
+// ----- Going through -----
+
+// The kind of `name` in `h`, of a link its own; 0 if there is nothing.
+proc walk.held_kind(ref h: io.Handle, ref name: Str) -> i64 {
+  match fs.path(name) {
+    bad => 0,
+    ok(p, last, lo, hi) => {
+      let m = fs.metadata_from(fs.stat_at_once(h, p, fs.stat_buffer(), last, lo, hi));
+      Str.drop(p);
+      match m {
+        ok(kind, _, _, _) => kind,
+        error(_) => 0,
+      }
+    },
+  }
+}
+
+// As the procs of `walk.below`. `h` is the open directory whose path is `path`, `depth` how many are above what is in it.
+rec {
+  proc walk.held_directory(
+    ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
+    ref h: io.Handle, ref path: Str, depth: i64, fresh: proc(ref c: C) -> R,
+    visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
+    fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
+  ) -> R {
+    match walk.entries_of(h, o.down) {
+      error(code) => fail(r, path, code),
+      ok(v) => {
+        let git = o.rules && walk.has(v, ".git", 0);
+        let r = if o.rules
+          && (
+            git || walk.has(v, ".gitignore", 0) || walk.has(v, ".ignore", 0)
+              || walk.has(v, o.own, 0)
+          ) {
+          let rules = walk.held_rules(o, walk.ignore.copy(rules), h, walk.base_of(path), git);
+          let r = walk.held_each(
+            c, o, r, rules, h, path, v, 0, vec.len(v), depth, fresh, visit, fail, join
+          );
+          walk.ignore.free(rules);
+          r
+        } else {
+          walk.held_each(c, o, r, rules, h, path, v, 0, vec.len(v), depth, fresh, visit, fail, join)
+        };
+        vec.free_all(v, walk.Entry.free);
+        r
+      },
+    }
+  }
+
+  // Every thread holds the directories above its place open. So only near the top one half is gone through at the same time as the other: a tree
+  // as deep as this takes few more open files with many processors than with one.
+  proc walk.held_each(
+    ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
+    ref h: io.Handle, ref path: Str, ref v: vec.Vec(walk.Entry), lo: i64, hi: i64, depth: i64,
+    fresh: proc(ref c: C) -> R, visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
+    fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
+  ) -> R {
+    if par.whole(lo, hi, 1) || 8 < depth || 0 <= lo && hi - lo <= 12 && walk.only_files(v, lo, hi) {
+      loop (i: i64 = lo, r: R = r) -> R {
+        if 0 <= i && i < hi && i < vec.len(v) && !task.stopped(o.stop) {
+          let r = walk.held_entry(
+            c, o, r, rules, h, path, v[i].name, v[i].kind, depth, fresh, visit, fail, join
+          );
+          continue(i + 1, r)
+        } else {
+          break(r)
+        }
+      }
+    } else {
+      let mid = par.middle(lo, hi);
+      par let a = walk.held_each(
+        c, o, r, rules, h, path, v, lo, mid, depth, fresh, visit, fail, join
+      ),
+        b = walk.held_each(
+          c, o, fresh(c), rules, h, path, v, mid, hi, depth, fresh, visit, fail, join
+        );
+      join(a, b)
+    }
+  }
+
+  proc walk.held_entry(
+    ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
+    ref h: io.Handle, ref dir: Str, ref name: Str, kind: i64, depth: i64,
+    fresh: proc(ref c: C) -> R, visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
+    fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
+  ) -> R {
+    let path = fs.join(dir, name);
+    let kind = if kind == 0 { walk.held_kind(h, name) } else { kind };
+    let is_dir = kind == fs.directory();
+    let r = if walk.leaves_out(o, rules, path, walk.base_of(dir), is_dir) {
+      r
+    } else if is_dir {
+      match dir.open_dir(h, name) {
+        error(code) => fail(r, path, code),
+        ok(g) => {
+          let r = walk.held_directory(c, o, r, rules, g, path, depth + 1, fresh, visit, fail, join);
+          io.close(g);
+          r
+        },
+      }
+    } else if kind == fs.file() {
+      visit(c, r, h, path)
+    } else {
+      r
+    };
+    Str.drop(path);
+    r
+  }
+}
+
+// Every regular file below the open directory `top`, whose path is `path`: `visit` gets the open directory in which it is and its path. Links are
+// left out. `o.follow`, `o.depth`, `o.dead` and the types of files do not count.
+proc walk.held(
+  ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref top: io.Handle,
+  ref path: Str, fresh: proc(ref c: C) -> R,
+  visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
+  fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
+) -> R {
+  match walk.rules_around(o, path) {
+    error(code) => fail(r, path, code),
+    ok(rules) => {
+      let r = walk.held_directory(c, o, r, rules, top, path, 0, fresh, visit, fail, join);
+      walk.ignore.free(rules);
+      r
+    },
+  }
+}

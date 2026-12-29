@@ -5,8 +5,10 @@ import "pkg:posix/posix.vow";
 import "pkg:posix/replace.vow";
 import "pkg:posix/shown.vow";
 import "pkg:vdiff/compare.vow";
+import "pkg:walk/held.vow";
 import "pkg:walk/walk.vow";
 import "std/diff.vow";
+import "std/dir.vow";
 import "std/env.vow";
 import "std/fs.vow";
 import "std/map.vow";
@@ -128,10 +130,20 @@ fn vreplace.in_text(ref c: vreplace.Job, ref s: Str) -> vreplace.Edit {
 
 // ----- Files -----
 
+// Which directory a handle is open on. `device` -1: none.
+type vreplace.Id { id(device: i64, inode: i64) }
+
+fn vreplace.no_id() -> vreplace.Id { vreplace.Id.id(-1, 0) }
+
 // A file that has matches. `state`: the stamp of it when it was read. `x`: where its new content is, see `posix.New`. For a preview, `old` and `new`
-// are both contents.
+// are both contents. No directory stays open until all contents are written, there can be too many of them: `dir` says which directory the
+// file was in, `from` which one the link to it was in, if the new content waits there, and `top` is the directory that was named, below which the
+// file was found, or "" for a file that was named itself.
 type vreplace.Change : Own {
-  change(path: Str, state: Str, x: posix.New, count: i64, old: Str, new: Str),
+  change(
+    path: Str, state: Str, x: posix.New, count: i64, old: Str, new: Str, top: Str, dir: vreplace.Id,
+    from: vreplace.Id
+  ),
 } derive (free)
 
 type vreplace.Found : Own { found(all: vec.Vec(vreplace.Change), errors: Str) }
@@ -180,36 +192,48 @@ proc vreplace.join(a: vreplace.Found, b: vreplace.Found) -> vreplace.Found {
   vreplace.Found.found(all, errors)
 }
 
-// Writes `s` beside the file, with `sync` down to the disk.
-type vreplace.Written : Own { ok(x: posix.New), error(code: i64) }
+type vreplace.Written : Own {
+  ok(x: posix.New, dir: vreplace.Id, from: vreplace.Id),
+  error(code: i64),
+}
 
-proc vreplace.write(ref path: Str, ref s: Str, ref state: Str, sync: Bool) -> vreplace.Written {
-  match posix.fresh(path, ".vreplace", true, 438, state) {
+proc vreplace.id_of(ref h: io.Handle) -> vreplace.Id {
+  match posix.handle_state(h) {
+    none(_) => vreplace.no_id(),
+    state(_, _, _, _, device, inode, _) => vreplace.Id.id(device, inode),
+  }
+}
+
+// Writes `s` beside the file of `made`, with `sync` down to the disk. `dir` and `from` are the directories of `posix.fresh_in`.
+proc vreplace.write(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), made: posix.Fresh, ref s: Str, sync: Bool
+) -> vreplace.Written {
+  match made {
     error(code) => vreplace.Written.error(code),
     ok(h, old, x) => {
       let first = posix.code(io.write_all(h, s));
-      let finished(x, last) = posix.done_with(h, old, x, -1, sync);
+      let finished(x, last) = posix.done_with(dir, from, h, old, x, -1, sync);
       let code = if first == 0 { last } else { first };
-      if code == 0 {
-        vreplace.Written.ok(x)
-      } else {
-        fs.remove(x.temp);
+      if code != 0 {
+        posix.remove_side(dir, from, x.beside, x.temp);
         posix.New.free(x);
         vreplace.Written.error(code)
+      } else {
+        let link = match from {
+          some(h) => if x.beside { vreplace.id_of(h) } else { vreplace.no_id() },
+          none => vreplace.no_id(),
+        };
+        vreplace.Written.ok(x, vreplace.id_of(dir), link)
       }
     },
   }
 }
 
+// What an open file says, and its stamp.
 type vreplace.Read : Own { ok(s: Str, state: Str), error(code: i64) }
 
-// What was no regular file to begin with is read as it is: only if there is something to replace it is an error.
-proc vreplace.read(ref path: Str, preview: Bool) -> vreplace.Read {
-  let odd = preview || match fs.metadata(path) {
-    ok(kind, _, _, _) => kind != fs.file(),
-    error(_) => false,
-  };
-  match if odd { fs.open(path) } else { posix.open_regular(path) } {
+proc vreplace.read(opened: io.Open) -> vreplace.Read {
+  match opened {
     error(code) => vreplace.Read.error(code),
     ok(h) => {
       let state = posix.stamp(h);
@@ -226,52 +250,266 @@ proc vreplace.read(ref path: Str, preview: Bool) -> vreplace.Read {
   }
 }
 
-// Reads a file and writes its new content beside it. `named`: it stands on the command line, so that a zero byte does not matter.
-proc vreplace.in_file(
-  ref c: vreplace.Job, r: vreplace.Found, ref path: Str, named: Bool
+// What becomes of a file that was read. `made`: there is something to write, the new content. `same`: nothing is left to do.
+type vreplace.Wanted : Own { same, made(s: Str, state: Str, new: Str, count: i64) }
+
+// `named`: the file stands on the command line, so that a zero byte does not matter.
+fn vreplace.wanted(ref c: vreplace.Job, s: Str, state: Str, named: Bool) -> vreplace.Wanted {
+  if !named && 0 <= option.or(text.find_byte(s, 0, 0), -1) {
+    let _ = Str.drop(state);
+    let _ = Str.drop(s);
+    vreplace.Wanted.same
+  } else {
+    let edit(new, _, count) = vreplace.in_text(c, s);
+    if count == 0 || new == s {
+      let _ = Str.drop(state);
+      let _ = Str.drop(new);
+      let _ = Str.drop(s);
+      vreplace.Wanted.same
+    } else {
+      vreplace.Wanted.made(s, state, new, count)
+    }
+  }
+}
+
+proc vreplace.keep(r: vreplace.Found, change: vreplace.Change) -> vreplace.Found {
+  let found(all, errors) = r;
+  vreplace.Found.found(vec.push(all, change), errors)
+}
+
+// Puts the new file that was written, or why not, to what was found.
+proc vreplace.took(
+  r: vreplace.Found, ref path: Str, ref top: Str, written: vreplace.Written, state: Str, count: i64
 ) -> vreplace.Found {
-  match vreplace.read(path, c.preview) {
-    error(code) => vreplace.failed(r, path, code),
-    ok(s, state) => {
-      if !named && 0 <= option.or(text.find_byte(s, 0, 0), -1) {
-        Str.drop(state);
-        Str.drop(s);
-        r
+  match written {
+    error(code) => {
+      Str.drop(state);
+      vreplace.failed(r, path, code)
+    },
+    ok(x, dir, from) => vreplace.keep(
+      r, vreplace.Change.change(Str.clone(path), state, x, count, "", "", Str.clone(top), dir, from)
+    ),
+  }
+}
+
+// A file that was found below the directory `top`; `h` is its directory, open.
+proc vreplace.found_file(
+  ref c: vreplace.Job, r: vreplace.Found, ref h: io.Handle, ref path: Str, ref top: Str
+) -> vreplace.Found {
+  match vreplace.read(posix.open_regular_in(h, path)) {
+    // What is at the name now is no file, such as a link: it is left out as if it had been there before.
+    error(code) => if code == posix.changed() || code == posix.not_regular() {
+      r
+    } else {
+      vreplace.failed(r, path, code)
+    },
+    ok(s, state) => match vreplace.wanted(c, s, state, false) {
+      same => r,
+      made(s, state, new, count) => if c.preview {
+        vreplace.keep(
+          r,
+          vreplace.Change.change(
+            Str.clone(path), state, posix.no_new(), count, s, new, "", vreplace.no_id(),
+            vreplace.no_id()
+          ),
+        )
       } else {
-        let edit(new, _, count) = vreplace.in_text(c, s);
-        if count == 0 || new == s {
-          Str.drop(state);
-          Str.drop(new);
-          Str.drop(s);
-          r
-        } else if c.preview {
-          let found(all, errors) = r;
-          vreplace.Found.found(
-            vec.push(
-              all, vreplace.Change.change(Str.clone(path), state, posix.no_new(), count, s, new)
+        Str.drop(s);
+        let none = option.Owned.none(io.Handle);
+        let made = posix.fresh_here(h, path, ".vreplace", 438, state);
+        let written = vreplace.write(h, none, made, new, c.sync);
+        match none {
+          some(h) => {
+            io.close(h);
+          },
+          none => Unit.unit,
+        }
+        Str.drop(new);
+        vreplace.took(r, path, top, written, state, count)
+      },
+    },
+  }
+}
+
+// A file that is named and regular: its directory is opened once, and it is read and written there.
+proc vreplace.named_file(ref c: vreplace.Job, r: vreplace.Found, ref path: Str) -> vreplace.Found {
+  match posix.locate(path) {
+    error(code) => vreplace.failed(r, path, code),
+    ok(spot) => {
+      let r = match vreplace.read(posix.open_regular_in(spot.dir, spot.file)) {
+        error(code) => vreplace.failed(r, path, code),
+        ok(s, state) => match vreplace.wanted(c, s, state, true) {
+          same => r,
+          made(s, state, new, count) => {
+            Str.drop(s);
+            let made = posix.fresh(spot, ".vreplace", true, 438, state);
+            let written = vreplace.write(spot.dir, spot.from, made, new, c.sync);
+            Str.drop(new);
+            vreplace.took(r, path, "", written, state, count)
+          },
+        },
+      };
+      posix.close_spot(spot);
+      r
+    },
+  }
+}
+
+// A file that stands on the command line. What was no regular file to begin with is read as it is: only if there is something to replace it is an
+// error. For a preview nothing is written, and it is read as it is, too.
+proc vreplace.in_file(ref c: vreplace.Job, r: vreplace.Found, ref path: Str) -> vreplace.Found {
+  let odd = c.preview || match fs.metadata(path) {
+    ok(kind, _, _, _) => kind != fs.file(),
+    error(_) => false,
+  };
+  if !odd {
+    vreplace.named_file(c, r, path)
+  } else {
+    match vreplace.read(fs.open(path)) {
+      error(code) => vreplace.failed(r, path, code),
+      ok(s, state) => match vreplace.wanted(c, s, state, true) {
+        same => r,
+        made(s, state, new, count) => if c.preview {
+          vreplace.keep(
+            r,
+            vreplace.Change.change(
+              Str.clone(path), state, posix.no_new(), count, s, new, "", vreplace.no_id(),
+              vreplace.no_id()
             ),
-            errors
           )
         } else {
           Str.drop(s);
-          let written = vreplace.write(path, new, state, c.sync);
           Str.drop(new);
-          match written {
-            error(code) => {
-              Str.drop(state);
-              vreplace.failed(r, path, code)
-            },
-            ok(x) => {
-              let found(all, errors) = r;
-              vreplace.Found.found(
-                vec.push(all, vreplace.Change.change(Str.clone(path), state, x, count, "", "")),
-                errors
-              )
-            },
-          }
+          Str.drop(state);
+          vreplace.failed(r, path, posix.not_regular())
+        },
+      },
+    }
+  }
+}
+
+// ----- Finding the directories again -----
+
+fn vreplace.is_it(want: vreplace.Id, state: posix.State) -> Bool {
+  match state {
+    none(_) => false,
+    state(_, _, _, _, device, inode, _) => device == want.device && inode == want.inode,
+  }
+}
+
+// The directory with this identity at or below `h`, at most `deep` names down, without following a link.
+proc vreplace.search(h: io.Handle, want: vreplace.Id, deep: i64) -> io.Open {
+  if vreplace.is_it(want, posix.handle_state(h)) {
+    io.Open.ok(h)
+  } else {
+    let names = match dir.open_dir(h, ".") {
+      error(_) => vec.new(),
+      ok(list) => {
+        let names = match fs.names_of(list) {
+          ok(names) => text.to_vec(names),
+          error(_) => vec.new(),
+        };
+        io.close(list);
+        names
+      },
+    };
+    let r = loop (i: i64 = 0) -> io.Open where 0 <= i {
+      if deep <= 0 || vec.len(names) <= i {
+        break(io.Open.error(io.not_found()))
+      } else {
+        match dir.enter(h, names[i]) {
+          error(_) => continue(i + 1),
+          ok(g) => match vreplace.search(g, want, deep - 1) {
+            ok(found) => break(io.Open.ok(found)),
+            error(_) => continue(i + 1),
+          },
         }
       }
+    };
+    vec.free_all(names, Str.drop);
+    io.close(h);
+    r
+  }
+}
+
+// The directory of `path`, if it is still the one with this identity. Links on the way may lead anywhere: only the directory counts.
+proc vreplace.reopen(ref path: Str, want: vreplace.Id) -> io.Open {
+  match posix.open_directory(path) {
+    error(code) => io.Open.error(code),
+    ok(h) => if vreplace.is_it(want, posix.handle_state(h)) {
+      io.Open.ok(h)
+    } else {
+      io.close(h);
+      io.Open.error(posix.changed())
     },
+  }
+}
+
+// Somebody moved the directory in which a new file waits. That file is removed if it can still be found: below the directory that was named, or
+// beside where the directory of a named file was.
+proc vreplace.clear_away(ref x: vreplace.Change) {
+  let want = if x.x.beside { x.from } else { x.dir };
+  let start = if Str.len(x.top) == 0 {
+    let at = posix.directory_of(x.x.temp);
+    let above = path.parent(at);
+    Str.drop(at);
+    above
+  } else {
+    Str.clone(x.top)
+  };
+  match dir.open(start) {
+    error(_) => {},
+    ok(d) => {
+      let dir(h) = d;
+      let deep = if Str.len(x.top) == 0 { 1 } else { 1000 };
+      match vreplace.search(h, want, deep) {
+        error(_) => {},
+        ok(at) => {
+          let made = posix.stamp_in(at, x.x.temp);
+          if posix.same_part(x.x.made, made, 0, 16) {
+            posix.remove_in(at, x.x.temp);
+          }
+          Str.drop(made);
+          io.close(at);
+        },
+      }
+    },
+  }
+  Str.drop(start);
+}
+
+// The directories of a change, open. `nowhere`: they are not where they were.
+type vreplace.Home : Own { nowhere, at(dir: io.Handle, from: option.Owned(io.Handle)) }
+
+// The directories in which the new file of a change was written. If they are not there any more, that file is removed.
+proc vreplace.home(ref x: vreplace.Change) -> vreplace.Home {
+  match vreplace.reopen(x.x.file, x.dir) {
+    error(_) => {
+      vreplace.clear_away(x);
+      vreplace.Home.nowhere
+    },
+    ok(h) => if !x.x.beside {
+      vreplace.Home.at(h, option.Owned.none())
+    } else {
+      match vreplace.reopen(x.x.temp, x.from) {
+        error(_) => {
+          io.close(h);
+          vreplace.clear_away(x);
+          vreplace.Home.nowhere
+        },
+        ok(link) => vreplace.Home.at(h, option.Owned.some(link)),
+      }
+    },
+  }
+}
+
+proc vreplace.leave(h: io.Handle, from: option.Owned(io.Handle)) {
+  io.close(h);
+  match from {
+    some(link) => {
+      io.close(link);
+    },
+    none => Unit.unit,
   }
 }
 
@@ -364,16 +602,39 @@ proc vreplace.fault(ref path: Str, code: i64) {
 
 // Puts one file in place. The new status.
 proc vreplace.settle(ref c: vreplace.Change, status: i64) -> i64 {
-  let code = posix.code(posix.replace(c.x));
-  if code == 0 {
-    status
-  } else {
-    let why = posix.error(code);
-    let more = posix.give_up(c.x, code);
-    vreplace.complain($"{c.path}: {why}{more}");
-    Str.drop(more);
-    Str.drop(why);
-    1
+  match vreplace.home(c) {
+    nowhere => {
+      vreplace.fault(c.path, posix.changed());
+      1
+    },
+    at(dir, from) => {
+      let code = posix.code(posix.replace(dir, from, c.x));
+      let status = if code == 0 {
+        status
+      } else {
+        let why = posix.error(code);
+        let more = posix.give_up(dir, from, c.x, code);
+        vreplace.complain($"{c.path}: {why}{more}");
+        Str.drop(more);
+        Str.drop(why);
+        1
+      };
+      vreplace.leave(dir, from);
+      status
+    },
+  }
+}
+
+// Removes the new file of a change that is not wanted: the same file was reached twice.
+proc vreplace.forget(ref c: vreplace.Change) {
+  if 0 < Str.len(c.x.temp) {
+    match vreplace.home(c) {
+      nowhere => {},
+      at(dir, from) => {
+        posix.remove_side(dir, from, c.x.beside, c.x.temp);
+        vreplace.leave(dir, from);
+      },
+    }
   }
 }
 
@@ -425,15 +686,14 @@ proc vreplace.finish(r: vreplace.Found, preview: Bool, show: vreplace.Show) -> i
       let seen = if again { seen } else { map.set(seen, key, 1) };
       Str.drop(key);
       if again {
-        if 0 < Str.len(x.x.temp) {
-          fs.remove(x.x.temp);
-        }
+        vreplace.forget(x);
         vreplace.Change.free(x);
         continue(v, seen, out, status)
       } else {
         let status = if preview { status } else { vreplace.settle(x, status) };
-        let change(path, state, x, count, old, new) = x;
+        let change(path, state, x, count, old, new, top, _, _) = x;
         Str.drop(state);
+        Str.drop(top);
         posix.New.free(x);
         let out = if show.count || show.names {
           let line = text.push_byte(
@@ -490,7 +750,7 @@ proc vreplace.filter(ref c: vreplace.Job, show: vreplace.Show) -> i64 {
           vec.new(vreplace.Change),
           vreplace.Change.change(
             "-", "", posix.no_new(), count, if count == 0 { Str.clone(new) } else { Str.clone(s) },
-            Str.clone(new)
+            Str.clone(new), "", vreplace.no_id(), vreplace.no_id()
           ),
         );
         Str.drop(s);
@@ -617,18 +877,22 @@ proc vreplace.start(options: vec.Vec(posix.Option), rest: vec.Vec(Str)) -> i64 {
               match fs.metadata(rest[i]) {
                 error(code) => continue(i + 1, vreplace.failed(r, rest[i], code)),
                 ok(kind, _, _, _) => if kind == fs.directory() {
-                  let r = walk.below(
-                    c, w, r, rest[i], vreplace.fresh,
-                    proc(ref c, r, ref path, at) => if at.kind == fs.file() && !at.link {
-                      vreplace.in_file(c, r, path, false)
-                    } else {
-                      r
+                  match dir.open(rest[i]) {
+                    error(code) => continue(i + 1, vreplace.failed(r, rest[i], code)),
+                    ok(top) => {
+                      let r = walk.held(
+                        c, w, r, top.h, rest[i], vreplace.fresh,
+                        proc(ref c, r, ref h, ref path) => vreplace.found_file(
+                          c, r, h, path, rest[i]
+                        ),
+                        vreplace.failed, vreplace.join
+                      );
+                      dir.close(top);
+                      continue(i + 1, r)
                     },
-                    proc(ref _c, ref _path, _at) => true, vreplace.failed, vreplace.join
-                  );
-                  continue(i + 1, r)
+                  }
                 } else {
-                  continue(i + 1, vreplace.in_file(c, r, rest[i], true))
+                  continue(i + 1, vreplace.in_file(c, r, rest[i]))
                 },
               }
             } else {

@@ -1,0 +1,123 @@
+// The directories that a patch touches. Each name in them is reached from the directory where vdiff was started, one directory after the other,
+// without following a link, and many of them stay open until the patch is applied or taken back: what somebody puts at their names meanwhile
+// leads nowhere else.
+import "pkg:posix/replace.vow";
+import "std/dir.vow";
+import "std/fs.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/path.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// `index`: the place in `open` of the handle of a directory, by its path as `posix.directory_of` gives it.
+type vdiff.Dirs : Own { dirs(index: map.Map(i64), open: vec.Vec(io.Handle)) }
+
+proc vdiff.no_dirs() -> vdiff.Dirs { vdiff.Dirs.dirs(map.new(i64), vec.new(io.Handle)) }
+
+proc vdiff.close_dirs(d: vdiff.Dirs) {
+  let dirs(index, open) = d;
+  map.free(index, fn(n) => Unit.unit);
+  vec.drain(open, proc(h) => {
+    io.close(h);
+  })
+}
+
+// The handles that stay open, at most. What a patch touches beyond these directories is reached anew each time.
+fn vdiff.max_open() -> i64 { 100 }
+
+// Whether a name of a patch is outside the directory where vdiff was started, as it is written.
+proc vdiff.is_outside(ref path: Str) -> Bool {
+  text.byte_at(path, 0) == '/' || path.has_disk(path) && fs.has_disks() || loop (
+    i: i64 = 0
+  ) -> Bool {
+    let end = option.or(text.find_byte(path, '/', i), Str.len(path));
+    if end - i == 2 && text.matches_at(path, "..", i) {
+      break(true)
+    } else if Str.len(path) <= end {
+      break(false)
+    } else {
+      continue(end + 1)
+    }
+  }
+}
+
+// The directory `path`, open: "." or names with `/` behind them, none of which may be a link.
+proc vdiff.reach_dir(ref path: Str) -> io.Open {
+  match dir.open(".") {
+    error(code) => io.Open.error(code),
+    ok(d) => {
+      let dir(h) = d;
+      loop (at: io.Open = io.Open.ok(h), i: i64 = 0) -> io.Open {
+        match at {
+          error(code) => break(io.Open.error(code)),
+          ok(g) => if Str.len(path) <= i {
+            break(io.Open.ok(g))
+          } else {
+            let end = option.or(text.find_byte(path, '/', i), Str.len(path));
+            if end == i {
+              continue(io.Open.ok(g), end + 1)
+            } else {
+              let name = text.slice(path, i, end);
+              let next = dir.enter(g, name);
+              Str.drop(name);
+              io.close(g);
+              continue(next, end + 1)
+            }
+          },
+        }
+      }
+    },
+  }
+}
+
+// The directory of `path`, open.
+proc vdiff.dir_of(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
+  let at = posix.directory_of(path);
+  let k = map.get(d.index, at, -1);
+  let r = if 0 <= k && k < vec.len(d.open) {
+    dir.enter(d.open[k], ".")
+  } else {
+    vdiff.reach_dir(at)
+  };
+  Str.drop(at);
+  r
+}
+
+// Keeps the directory of `path` open, if it is there and not too many are.
+proc vdiff.hold(d: vdiff.Dirs, ref path: Str) -> vdiff.Dirs {
+  let at = posix.directory_of(path);
+  let dirs(index, open) = d;
+  let r = if map.has(index, at) || vdiff.max_open() <= vec.len(open) {
+    vdiff.Dirs.dirs(index, open)
+  } else {
+    match vdiff.reach_dir(at) {
+      error(_) => vdiff.Dirs.dirs(index, open),
+      ok(h) => {
+        let index = map.set(index, at, vec.len(open));
+        vdiff.Dirs.dirs(index, vec.push(open, h))
+      },
+    }
+  };
+  Str.drop(at);
+  r
+}
+
+// Whether something is at `path`. A name that vdiff refuses, as it is written or for a link in it, counts as being there.
+proc vdiff.exists(ref d: vdiff.Dirs, ref path: Str) -> Bool {
+  if vdiff.is_outside(path) {
+    true
+  } else {
+    match vdiff.dir_of(d, path) {
+      error(code) => code != io.not_found(),
+      ok(h) => {
+        let r = match posix.state_in(h, path) {
+          none(code) => code != io.not_found(),
+          state(_, _, _, _, _, _, _) => true,
+        };
+        io.close(h);
+        r
+      },
+    }
+  }
+}

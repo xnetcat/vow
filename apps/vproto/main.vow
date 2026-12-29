@@ -298,6 +298,30 @@ proc vproto.save_into(ref to: Str, ref s: Str) -> i64 {
   }
 }
 
+// Puts `s` into a new file where `spot` is, which takes the name.
+proc vproto.save_at(ref spot: posix.Spot, ref s: Str) -> vproto.Tried {
+  match posix.fresh(spot, ".vproto", true, 438, "") {
+    error(code) => vproto.Tried.tried(code, ""),
+    ok(h, old, x) => {
+      let first = posix.code(io.write_all(h, s));
+      let finished(x, last) = posix.done_with(spot.dir, spot.from, h, old, x, -1, false);
+      let before = if first != 0 { first } else { last };
+      let code = if before != 0 {
+        before
+      } else {
+        posix.code(posix.replace(spot.dir, spot.from, x))
+      };
+      let more = if code == 0 {
+        ""
+      } else {
+        posix.give_up(spot.dir, spot.from, x, if before != 0 { posix.changed() } else { code })
+      };
+      posix.New.free(x);
+      vproto.Tried.tried(code, more)
+    },
+  }
+}
+
 // Puts `s` into a file in one step.
 proc vproto.save(ref to: Str, ref s: Str) -> i64 {
   let odd = match fs.metadata(to) {
@@ -307,20 +331,12 @@ proc vproto.save(ref to: Str, ref s: Str) -> i64 {
   let tried: vproto.Tried = if odd {
     vproto.Tried.tried(vproto.save_into(to, s), "")
   } else {
-    match posix.fresh(to, ".vproto", true, 438, "") {
+    match posix.locate(to) {
       error(code) => vproto.Tried.tried(code, ""),
-      ok(h, old, x) => {
-        let first = posix.code(io.write_all(h, s));
-        let finished(x, last) = posix.done_with(h, old, x, -1, false);
-        let before = if first != 0 { first } else { last };
-        let code = if before != 0 { before } else { posix.code(posix.replace(x)) };
-        let more = if code == 0 {
-          ""
-        } else {
-          posix.give_up(x, if before != 0 { posix.changed() } else { code })
-        };
-        posix.New.free(x);
-        vproto.Tried.tried(code, more)
+      ok(spot) => {
+        let tried = vproto.save_at(spot, s);
+        posix.close_spot(spot);
+        tried
       },
     }
   };
