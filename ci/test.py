@@ -7,8 +7,9 @@
     python3 ci/test.py --require node,strace,browser
                                             fail at once if one of these tools is missing
 
-The shares are made from the seconds in ci/test-times.tsv; a target that is not listed
-there counts as 30 seconds, so a new one runs without anyone listing it. Skipped tests
+The shares are made from the seconds in ci/test-times.tsv, on Linux on x86-64 and elsewhere;
+a target that is not listed there counts as 30 seconds, so a new one runs without anyone
+listing it, and one with a single number takes that everywhere. Skipped tests
 are listed at the end, and in the summary of a GitHub Actions job. The tests start native
 programs, so they need a system that Vow has a native target for. Standard library only."""
 
@@ -26,6 +27,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TIMES = os.path.join(ROOT, "ci", "test-times.tsv")
 UNKNOWN_SECONDS = 30.0
+# What CI builds and packs in the first share of a system beside Linux on x86-64.
+PACKING_SECONDS = 600.0
 
 # The tools that some tests use beside Cargo, and what happens without them.
 TOOLS = {
@@ -73,10 +76,11 @@ def read_table(path):
     return table
 
 
-def shares(names, count, seconds):
-    """The longest targets first, each to the share that has least so far."""
+def shares(names, count, seconds, first=0.0):
+    """The longest targets first, each to the share that has least so far. The first share has other
+    work of `first` seconds."""
     result = [[] for _ in range(count)]
-    load = [0.0] * count
+    load = [first] + [0.0] * (count - 1)
     for name in sorted(names, key=lambda n: (-seconds.get(n, UNKNOWN_SECONDS), n)):
         i = load.index(min(load))
         result[i].append(name)
@@ -101,6 +105,11 @@ def native():
 def peers():
     """Whether everything that `ci/data_test.py` compares with works here."""
     return subprocess.run([sys.executable, os.path.join(ROOT, "ci", "data_test.py"), "--peers"]).returncode == 0
+
+
+def main_system():
+    """Whether this is Linux on x86-64, whose jobs only run tests."""
+    return (platform.system(), platform.machine()) == ("Linux", "x86_64")
 
 
 def missing_tools():
@@ -194,10 +203,11 @@ def main():
     # Elsewhere it is, and what Windows takes instead has not all letters.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    seconds = {k: float(v) for k, v in read_table(TIMES).items()}
+    column, first = (0, 0.0) if main_system() else (-1, PACKING_SECONDS)
+    seconds = {k: float(v.split()[column]) for k, v in read_table(TIMES).items()}
     names = targets()
     if args.plan:
-        for i, (share, load) in enumerate(zip(*shares(names, args.plan, seconds)), 1):
+        for i, (share, load) in enumerate(zip(*shares(names, args.plan, seconds, first)), 1):
             print(f"share {i}/{args.plan}: {load:.0f} s")
             for name in share:
                 print(f"  {seconds.get(name, UNKNOWN_SECONDS):7.1f}  {name}")
@@ -220,7 +230,7 @@ def main():
         match = re.fullmatch(r"(\d+)/(\d+)", args.shard)
         if not match or not 1 <= int(match[1]) <= int(match[2]):
             parser.error("--shard wants K/N with 1 <= K <= N")
-        names = shares(names, int(match[2]), seconds)[0][int(match[1]) - 1]
+        names = shares(names, int(match[2]), seconds, first)[0][int(match[1]) - 1]
         title = f"Tests, share {args.shard}"
     if args.only:
         names = [n for n in names if args.only in n]

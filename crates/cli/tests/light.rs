@@ -418,10 +418,12 @@ fn every_example_both_ways() {
     assert_eq!(hidden.into_inner().expect("no panic"), [""; 0]);
 }
 
+/// It takes an hour of processor time and has the same answer on every system, so one of them does it all.
 #[test]
 fn every_module_of_the_library_both_ways() {
+    let step = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { 1 } else { 8 };
     let own = [("std.vow", vow_cli::STD_SOURCE)];
-    let files: Vec<(&str, &str)> = STD_MODULES.iter().chain(&own).copied().collect();
+    let files: Vec<(&str, &str)> = own.iter().chain(STD_MODULES).step_by(step).copied().collect();
     let hidden = Mutex::new(Vec::new());
     each(&files, |(name, src)| {
         let before = Before::library(name, src).unwrap_or_else(|d| panic!("{name}: {d:?}"));

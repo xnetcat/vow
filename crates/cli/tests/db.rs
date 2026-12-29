@@ -1747,9 +1747,10 @@ fn names_of_statements_that_are_taken() {
 }
 
 /// A server that is slow and takes something all the time keeps its connection. In each `wait` it takes less than a third of what the system
-/// holds for it, and Linux does not tell of room before that.
+/// holds for it, and Linux does not tell of room before that. On macOS 2.7 seconds were never enough, and 3 were not in 10 of 48 runs.
 #[test]
 fn a_slow_server_is_waited_for() {
+    let wait = if cfg!(target_os = "macos") { "6000" } else { "3000" };
     let (port, server) = serve(|mut c| {
         body(&mut c).expect("startup");
         c.write_all(&[&msg(b'R', b"\0\0\0\0")[..], READY].concat()).expect("write");
@@ -1781,7 +1782,7 @@ fn a_slow_server_is_waited_for() {
     let dir = Dir::new("slow-server");
     let address = format!("postgres://ada@127.0.0.1:{port}/shop");
     let text = b"\\copyraw\tcopy t from stdin\t30000000\n";
-    let ran = db("postgres").run(Target::Native, &[&address, "3000"], text, &dir.0);
+    let ran = db("postgres").run(Target::Native, &[&address, wait], text, &dir.0);
     assert!(!ran.text().contains("error"), "{}", ran.text());
     server.join().expect("server");
 }
