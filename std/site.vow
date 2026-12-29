@@ -19,6 +19,8 @@ import "std/fs.vow";
 import "std/vec.vow";
 import "std/option.vow";
 import "std/html.vow";
+import "std/encoding.vow";
+import "std/crypto/sha2.vow";
 
 // `tag`: for `etag`.
 type site.File : Own { file(name: Str, body: Str, tag: Str) }
@@ -440,16 +442,37 @@ proc site.is_own_as(ref w: http.Waiting, ref q: http.Request, ref hosts: Str) ->
   http.is_own_as(w, q, hosts)
 }
 
-// What a page may load and run: only what comes from the same server, scripts only from files. `style` attributes work.
-fn site.policy() -> Str {
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+// What a page may load and run: only what comes from the same server, scripts only from files. `style` attributes work. `styles`: what else `style-src` has.
+fn site.policy_with(styles: Str) -> Str {
+  let s = Str.concat(
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'", styles
+  );
+  Str.drop(styles);
+  Str.concat(
+    s,
+    "; style-src-attr 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  )
+}
+fn site.policy() -> Str { site.policy_with("") }
+
+// `css` without the end of a `style` element in it: a style sheet reads `<\/` in a string as `</`.
+proc site.inline(css: Str) -> Str {
+  let close = "</";
+  let r = loop (out: Str = "", from: i64 = 0) -> Str {
+    match text.find(css, close, from) {
+      none => break(text.append_range(out, css, from, Str.len(css))),
+      some(at) => continue(http.put(text.append_range(out, css, from, at), "<\\/"), at + 2),
+    }
+  };
+  Str.drop(close);
+  Str.drop(css);
+  r
 }
 
-// The page with the title `title` (the one given to `vow build` when it is empty), showing `view`, which it frees.
-// `data` is JSON text for the program in the browser (`page.start` gets it), or empty. The program takes over the elements
-// that are there, so `view` must be what the program shows for this data first.
-proc site.page(
-  ghost M: Type, ref s: site.Site, title: Str, view: html.Node(M), data: Str
+// `site.page` with a style sheet in the page, which is there until its program runs: for the two parts of `dom.first` of `std/ui/dom.vow`. The policy
+// of the page has the hash of `css`, so no other style sheet in the page works.
+proc site.page_styled(
+  ghost M: Type, ref s: site.Site, title: Str, css: Str, view: html.Node(M), data: Str
 ) -> http.Response {
   let out = Str.clone(s.shell.head);
   let out = if Str.len(title) == 0 {
@@ -458,7 +481,26 @@ proc site.page(
     html.escape(out, title)
   };
   Str.drop(title);
-  let out = html.render_onto(Str.concat(out, s.shell.top), view);
+  let css = site.inline(css);
+  let styles = if Str.len(css) == 0 {
+    ""
+  } else {
+    let hash = sha2.of(256, css);
+    let sum = encoding.base64(hash);
+    Str.drop(hash);
+    http.put(http.put(" 'sha256-", sum), "'")
+  };
+  let top = Str.len(s.shell.top);
+  let out = if Str.len(css) == 0 {
+    Str.concat(out, s.shell.top)
+  } else {
+    // `top` begins with `</title>` and ends with `<div id="app">`.
+    let out = http.put(text.append_range(out, s.shell.top, 0, 8), "<style id=\"vow-look\">");
+    let out = http.put(Str.concat(out, css), "</style>");
+    http.put(text.append_range(out, s.shell.top, 8, top - 1), " class=\"vow\">")
+  };
+  Str.drop(css);
+  let out = html.render_onto(out, view);
   html.free(view);
   let out = http.put(out, "</div>");
   let out = if Str.len(data) == 0 {
@@ -475,8 +517,18 @@ proc site.page(
     "no-cache"
   );
   let hs = http.add(
-    http.add(hs, "x-content-type-options", "nosniff"), "content-security-policy", site.policy()
+    http.add(hs, "x-content-type-options", "nosniff"), "content-security-policy",
+    site.policy_with(styles)
   );
   let hs = if site.has_threads(s) { site.isolated(hs) } else { hs };
   http.Response.mk(200, hs, Str.concat(out, s.shell.end))
+}
+
+// The page with the title `title` (the one given to `vow build` when it is empty), showing `view`, which it frees.
+// `data` is JSON text for the program in the browser (`page.start` gets it), or empty. The program takes over the elements
+// that are there, so `view` must be what the program shows for this data first.
+proc site.page(
+  ghost M: Type, ref s: site.Site, title: Str, view: html.Node(M), data: Str
+) -> http.Response {
+  site.page_styled(s, title, "", view, data)
 }

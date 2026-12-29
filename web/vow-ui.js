@@ -154,6 +154,7 @@ function kitOf(root, host) {
     else removeAttribute.call(old, "style");
     if (!has.has("tabindex")) removeAttribute.call(old, "tabindex");
     stops.delete(old);
+    for (const h of hooks) if (h[1] === e) h[1] = old; // a dialog is still to be shown
     if (getAttribute.call(e, "role") === "table") { tables.add(old); grids.delete(old); }
     for (const { name, value } of e.attributes) setAttribute.call(old, name, value);
     other = true;
@@ -257,8 +258,12 @@ function kitOf(root, host) {
     return all;
   }
 
-  /** After the page was changed: layers are shown or are gone, boxes are scrolled, and the focus goes where it has to. `was`: where it was, from the inside out. */
-  function settle(was) {
+  /**
+   * After the page was changed: layers are shown or are gone, boxes are scrolled, and the focus goes where it has to. `was`: where it was, from the inside out.
+   * `first`: the program has just taken over what a server sent. The style sheet of that goes, and who was in a field already stays there.
+   */
+  function settle(was, first) {
+    if (first) document.querySelector("head > style#vow-look")?.remove();
     const mine = hooks;
     hooks = [];
     let last = null;
@@ -274,7 +279,7 @@ function kitOf(root, host) {
     }
     for (const [kind, e, y, z] of mine) {
       if (!isConnected.call(e)) continue;
-      if (kind === 2) show(e, { dialog: mine.every(([k, n]) => n !== e || (k !== 3 && k !== 4)) });
+      if (kind === 2) { if (!layers.some((l) => l.e === e)) show(e, { dialog: mine.every(([k, n]) => n !== e || (k !== 3 && k !== 4)) }); }
       else if (kind === 3 || kind === 4) {
         const l = layers.find((l) => l.e === e);
         e.vowBeside = kind === 3;
@@ -288,7 +293,7 @@ function kitOf(root, host) {
       if (kind === 6) {
         const from = y * unit, to = (y + z) * unit;
         if (from < e.scrollTop) e.scrollTop = from; else if (to > e.scrollTop + e.clientHeight) e.scrollTop = to - e.clientHeight;
-      } else if (kind === 1 && isConnected.call(e)) {
+      } else if (kind === 1 && isConnected.call(e) && !(first && was.length)) {
         e.focus();
         // In a box that cannot have the focus it goes to where Tab would stop first.
         if (document.activeElement !== e) [...e.querySelectorAll(FOCUS)].find((n) => n.tabIndex >= 0)?.focus();
@@ -572,6 +577,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
   let applying = false, frame = 0, stopped = false;
   let adopting = false, foreign = false; // whether the page is compared with what is there; whether something else changed it
   let caught = 0; // what the program said about the event that it is handling
+  let first = true; // whether the program has not drawn yet
   const touched = new Set(); // elements whose live value the user may have changed since the last frame
   const differing = []; // elements that the user changed before the program ran
   const running = new Map(); // effects that may still give a result: how to end each
@@ -723,7 +729,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           const s = text(y);
           if (x === 1) { delete p[VALUE]; break; }
           p[VALUE] = s;
-          if (has && !kit && p.value !== s && p.value !== p.defaultValue) differing.push(p); else setValue(p, s);
+          if (has && (!kit || first) && p.value !== s && p.value !== p.defaultValue) differing.push(p); else setValue(p, s);
           if (has) has.add("value");
           break;
         }
@@ -862,8 +868,8 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     const near = kit && inside ? kit.around(active) : [];
     applying = true;
     adopting = anew || foreign;
-    try { step(kit ? kit.screen(adopting) : new Uint8Array([3, adopting ? 1 : 0, 0, 0, 0, 0, 0, 0])); if (kit) kit.settle(near); } finally {
-      applying = adopting = foreign = false;
+    try { step(kit ? kit.screen(adopting) : new Uint8Array([3, adopting ? 1 : 0, 0, 0, 0, 0, 0, 0])); if (kit) kit.settle(near, first); } finally {
+      applying = adopting = foreign = first = false;
       observer.observe(root, { childList: true, characterData: true, subtree: true });
     }
     for (const e of touched) assert(e);
@@ -1058,7 +1064,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     // What the user did before the program ran is told as if it had happened now.
     for (const e of differing.splice(0)) {
       const field = e.localName === "option" ? closest.call(e, "select") : e;
-      for (const type of ["input", "change"]) if (listening.has(type)) field?.dispatchEvent(new Event(type, { bubbles: true }));
+      for (const type of ["input", "change"]) if (kit || listening.has(type)) field?.dispatchEvent(new Event(type, { bubbles: true }));
       if (field) { touched.add(field); schedule(); }
     }
   });

@@ -1789,7 +1789,7 @@ Interfaces made of controls. [`UI.md`](UI.md) shows how to write one, with all c
 | `std/ui/look.vow` | `look.row`, `look.col`, `look.pad`, `look.fill` and others make a `look.Look`, a value of 14 numbers; `look.Theme` says what colours and sizes stand for. |
 | `std/ui/motion.vow` | `motion.at(run, now)`: where a spring is at a time. `motion.go` sends it elsewhere with the speed that it has. |
 | `std/ui/draw.vow` | `draw.open`, `draw.within`, `draw.part`, `draw.each`, `draw.local`: the tree of boxes. A box that is not closed does not check: the picture is linear. |
-| `std/ui/dom.vow` | `dom.start`, `dom.step`, `dom.stop`: the tree as a page. |
+| `std/ui/dom.vow` | `dom.start`, `dom.step`, `dom.stop`: the tree as a page. `dom.first`: its first picture on a server ([`UI.md`](UI.md#the-first-picture-from-the-server)). |
 | `std/ui/stage.vow` | `stage.begin`, `stage.act`, `stage.end`: the tree in a test. |
 | `std/ui/picture.vow` | `picture.of(state, show, width, height, scale, dark, letters)`, `picture.png`: the tree as a picture. |
 | `std/ui/fonts.vow` | `fonts.system(directories, text, code)`: the typefaces that are installed, for `picture.of`. |

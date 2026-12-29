@@ -401,3 +401,71 @@ export proc page.stop(p: Page()) { parts.stop(p, fn(s) => Model.free(s)) }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `main` for a page of `examples/ui`: it writes the page that a server answers, with the first picture in it.
+const FIRST: &str = r#"proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let dir = text.nth(args, 0, "");
+  text.drop_list(args);
+  let opened = site.open(dir);
+  Str.drop(dir);
+  let ok(s) = opened else { failed(why) => { Str.drop(why); 1 } };
+  let none = "";
+  let step(m, effects) = start(none, none);
+  Str.drop(none);
+  vec.free_all(effects, fn(e) => ui.free_effect(e));
+  let first(css, body) = dom.first(m, show, 1000, 800);
+  free_model(m);
+  let mk(status, headers, body) = site.page_styled(s, "", css, body, "");
+  let name = "content-security-policy";
+  let policy = http.get(headers, name, "");
+  Str.drop(name);
+  print_line(policy);
+  Str.drop(policy);
+  http.drop_headers(headers);
+  site.free(s);
+  print(body);
+  Str.drop(body);
+  0
+}
+"#;
+
+/// The first picture of a page of `std/ui/dom.vow` from a server: every control, texts of others in it, and a program that would show something else.
+#[test]
+fn a_page_of_controls_comes_from_the_server() {
+    let dir = work_dir("first-build");
+    let both = |source: &Path, server: &Path, site: &Path| {
+        let res = build_site(source, site, &["--base", "/"]);
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+        let res = vow(&["build", source.to_str().unwrap(), "--target", native(), "-o", server.to_str().unwrap()]);
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    };
+    let (program, site, examples) = (dir.join("program"), dir.join("site"), dir.join("examples"));
+    both(&root().join("crates/cli/tests/browser/first.vow"), &program, &site);
+    std::fs::create_dir(&examples).unwrap();
+    for name in ["gallery", "settings", "mail", "board"] {
+        let text = std::fs::read_to_string(root().join(format!("examples/ui/{name}.vow"))).unwrap();
+        assert!(text.contains("proc main() {}\n"), "{name}");
+        let text = format!("import \"std/env.vow\";\nimport \"std/site.vow\";\n{}", text.replace("proc main() {}\n", FIRST));
+        let source = dir.join(format!("{name}.vow"));
+        std::fs::write(&source, text).unwrap();
+        both(&source, &examples.join(format!("{name}.server")), &examples.join(format!("{name}.site")));
+    }
+    script("first", &[&program, &site, &examples], 240);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `dom.names` of `std/ui/dom.vow` has the same elements and attributes as the tables of `web/vow-ui.js`, in the same order.
+#[test]
+fn the_server_and_the_browser_make_the_same_elements() {
+    let js = std::fs::read_to_string(root().join("web/vow-ui.js")).unwrap();
+    let vow = std::fs::read_to_string(root().join("std/ui/dom.vow")).unwrap();
+    let names = &vow[vow.find("fn dom.names()").unwrap()..];
+    let strings = |s: &str| s.split('"').skip(1).step_by(2).map(String::from).collect::<Vec<_>>();
+    let ours = strings(&names[..names.find("\n}\n").unwrap()]);
+    for (n, table) in ["const KINDS = (", "const ATTRIBUTES = ("].iter().enumerate() {
+        let from = js.find(table).unwrap() + table.len();
+        let theirs = strings(&js[from..from + js[from..].find(").split(").unwrap()]).concat();
+        assert!(theirs.len() > 300 && ours[n] == theirs, "{table}\n{}\n{theirs}", ours[n]);
+    }
+}

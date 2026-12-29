@@ -11,6 +11,8 @@
 // `vow build FILE --target web` makes the page. Effects are those of `std/ui.vow`. What a user can use becomes the element that a browser has for it:
 // a button is a `<button>`, a field an `<input>`, a dialog a `<dialog>`. Each look becomes one class of a style sheet, the first time that it is drawn, and
 // the colours of the theme are variables there. Of a new picture only what is different from the last one is told to the browser.
+//
+// On a server `dom.first(state, show, width, height)` gives the first picture as HTML, for `site.page_styled` of `std/site.vow`.
 
 import "std/text.vow";
 import "std/vec.vow";
@@ -43,6 +45,22 @@ type dom.Out : Own {
   out(
     ops: Str, texts: Str, idle: i64, heard: i64, slots: vec.Vec(i64), at: vec.Vec(i64), looks: Str
   ),
+}
+
+fn dom.no_out() -> dom.Out {
+  dom.Out.out("", "", 0, 0, draw.blank(vec.with_capacity(256), 256, 0), vec.new(), "")
+}
+
+fn dom.free_out(o: dom.Out) -> Unit {
+  match o {
+    out(ops, texts, idle, heard, slots, at, looks) => {
+      Str.drop(ops);
+      Str.drop(texts);
+      vec.drop(slots);
+      vec.drop(at);
+      Str.drop(looks)
+    },
+  }
 }
 
 fn dom.push(ops: Str, idle: i64, op: i64, x: i64, y: i64) -> Str {
@@ -1559,8 +1577,7 @@ proc dom.start(
   let step = init(data, url);
   Str.drop(data);
   Str.drop(url);
-  let out = dom.Out.out("", "", 0, 0, draw.blank(vec.with_capacity(256), 256, 0), vec.new(), "");
-  dom.no_pending(ui.run(step, "", vec.new(), vec.new(), 1), draw.new(M), out, -1, -1)
+  dom.no_pending(ui.run(step, "", vec.new(), vec.new(), 1), draw.new(M), dom.no_out(), -1, -1)
 }
 
 // Shows the state. `anew`: the page has something else than it was told: the browser is told about every element.
@@ -1702,16 +1719,224 @@ proc dom.stop(ghost S: Own, ghost M: Type, p: dom.Page(S, M), free: proc(s: S)) 
   match p {
     page(state, d, pending, next, out, dress, tone) => {
       draw.free(d);
-      match out {
-        out(ops, texts, idle, heard, slots, at, looks) => {
-          Str.drop(ops);
-          Str.drop(texts);
-          vec.drop(slots);
-          vec.drop(at);
-          Str.drop(looks)
-        },
-      }
+      dom.free_out(out);
       ui.stop(ui.Page.page(state, "", vec.new(M), pending, next), free)
     },
   }
+}
+
+// ----- The first picture on a server -----
+//
+// What the browser would be told to make is written with `std/html.vow`, which knows how texts and addresses are written. The program in the browser finds its elements
+// there and keeps them.
+
+// `css`: the style sheet, until the program runs. `body`: the outermost box.
+type dom.First : Own { first(css: Str, body: html.Node(Unit)) }
+
+// `KINDS` and `ATTRIBUTES` of `web/vow-ui.js`.
+type dom.Names : Own { names(kinds: Str, attributes: Str) }
+
+fn dom.names() -> dom.Names {
+  dom.Names.names(
+    "div|p||button|a|button checkbox|button switch|button radio|div slider|input|main|nav|header|footer|section|article|aside|form|div group|div toolbar|div search|ul list|li|div listbox|div option|div radiogroup|div tablist|button tab|div tabpanel|div menu|button menuitem|dialog|div alert|div status|div tooltip|div table|div rowgroup|div row|div columnheader|div cell|div tree|div treeitem|img|svg|path|div progressbar|div separator|label|h1|h2|h3|h4|h5|h6|textarea",
+    "aria-label aria-description id aria-labelledby aria-describedby aria-controls aria-activedescendant aria-checked aria-selected aria-expanded aria-disabled aria-busy aria-invalid aria-required aria-modal aria-readonly aria-pressed aria-current aria-hidden aria-sort aria-multiselectable aria-orientation aria-level aria-posinset aria-setsize aria-valuenow aria-valuemin aria-valuemax aria-rowindex aria-colindex aria-rowcount aria-colcount aria-valuetext href target placeholder type rows src d data-roam data-target autocomplete for alt disabled readonly viewBox data-grab inputmode tabindex data-lift",
+  )
+}
+
+// The entry `n` of `list`, in which `c` stands between them.
+proc dom.entry(ref list: Str, c: i64, n: i64) -> Str {
+  loop (at: i64 = 0, n: i64 = n) -> Str {
+    let end = option.or(text.find_byte(list, c, at), Str.len(list));
+    if n <= 0 || Str.len(list) <= end {
+      break(text.slice(list, at, if n <= 0 { end } else { at }))
+    } else {
+      continue(end + 1, n - 1)
+    }
+  }
+}
+
+// The element for `op` 25: of the kind `kind`, with the class `look`.
+proc dom.element(ref names: dom.Names, kind: i64, look: i64) -> html.Node(Unit) {
+  let what = dom.entry(names.kinds, '|', kind);
+  let space = option.or(text.find_byte(what, ' ', 0), Str.len(what));
+  let e = html.el(Unit, text.slice(what, 0, space));
+  let e = if space < Str.len(what) {
+    html.attr(e, "role", text.slice(what, space + 1, Str.len(what)))
+  } else {
+    e
+  };
+  let is = fn(tag: Str) => {
+    let r = text.starts_with(what, tag);
+    Str.drop(tag);
+    r
+  };
+  let e = if is("button") {
+    html.attr(e, "type", "button")
+  } else if is("input") {
+    html.attr(e, "type", "text")
+  } else if is("form") {
+    html.flag(e, "novalidate", true)
+  } else if is("svg") {
+    html.attr(e, "preserveAspectRatio", "none")
+  } else if is("div slider") {
+    html.attr(e, "tabindex", "0")
+  } else {
+    e
+  };
+  Str.drop(what);
+  if look == 0 { e } else { html.class(e, dom.num("k", look)) }
+}
+
+// Where the text of `n` UTF-16 units from `at` on ends.
+proc dom.past(ref s: Str, at: i64, n: i64) -> i64 {
+  loop (i: i64 = at, n: i64 = n) -> i64 {
+    let b = text.byte_at(s, i);
+    let inside = 128 <= b && b < 192;
+    if b < 0 || (n <= 0 && !inside) {
+      break(i)
+    } else {
+      continue(i + 1, if inside { n } else if b < 240 { n - 1 } else { n - 2 })
+    }
+  }
+}
+
+fn dom.ten_thousandths(s: Str, n: i64) -> Str {
+  let s = if n < 0 { Str.push(s, '-') } else { s };
+  let n = if n < 0 { 0 - n } else { n };
+  let r = i64.rem(n, 10000);
+  let s = Str.push(dom.num(s, i64.div(n, 10000)), '.');
+  let s = if r < 1000 { Str.push(s, '0') } else { s };
+  let s = if r < 100 { Str.push(s, '0') } else { s };
+  dom.num(if r < 10 { Str.push(s, '0') } else { s }, r)
+}
+
+// What `op` 24 says, as in `place` of `web/vow-ui.js`: 3 and 4 follow each other.
+fn dom.placed(s: Str, what: i64, y: i64) -> Str {
+  if what < 5 {
+    let s = dom.add(
+      s,
+      if what == 1 {
+        "width:"
+      } else if what == 2 {
+        "height:"
+      } else if what == 3 {
+        "translate:"
+      } else {
+        " "
+      },
+    );
+    dom.add(dom.hundredths(s, y), if what == 3 { "px" } else { "px;" })
+  } else {
+    let s = dom.add(
+      s, if what == 5 { "scale:" } else if what == 6 { "opacity:" } else { "rotate:" }
+    );
+    dom.add(dom.ten_thousandths(s, y), if what == 7 { "turn;" } else { ";" })
+  }
+}
+
+fn dom.styled(e: html.Node(Unit), style: Str) -> html.Node(Unit) {
+  if Str.len(style) == 0 {
+    Str.drop(style);
+    e
+  } else {
+    html.attr(e, "style", style)
+  }
+}
+
+// `i`: the operation that is next, `t`: where its text begins. `css`: the rules of the looks so far.
+type dom.Told : Own { told(e: html.Node(Unit), css: Str, i: i64, t: i64) }
+
+rec {
+  // Gives `e` what the operations from `i` on say, up to the one that closes it.
+  proc dom.told(
+    ref names: dom.Names, ref o: dom.Out, e: html.Node(Unit), kind: i64, css: Str, i: i64, t: i64
+  ) -> dom.Told {
+    // A dialog or a menu gets its place when the program runs, and is not seen before that.
+    let style = if kind == 31 { "display:none;" } else { "" };
+    loop (
+      e: html.Node(Unit) = e, css: Str = css, i: i64 = i, t: i64 = t, style: Str = style
+    ) -> dom.Told {
+      let w = draw.word(o.ops, i);
+      let op = i64.and(w, 255);
+      let x = look.bits(w, 8, 24);
+      let y = i64.shr_s(w, 32);
+      let next = i + 8;
+      if Str.len(o.ops) <= i || op == 8 {
+        break(dom.Told.told(dom.styled(e, style), css, next, t))
+      } else if op == 25 {
+        let told(child, css, next, t) = dom.told(
+          names, o, dom.element(names, y, x), y, css, next, t
+        );
+        continue(html.add(dom.styled(e, style), child), css, next, t, "")
+      } else if op == 24 {
+        continue(e, css, next, t, dom.placed(style, x, y))
+      } else if op == 29 {
+        let layer = i64.and(x, 255) == 3 || i64.and(x, 255) == 4;
+        continue(
+          e, css, next, t,
+          if layer && Str.len(style) == 0 { dom.add(style, "display:none;") } else { style }
+        )
+      } else if op == 9 || op == 22 || op == 27 || (op == 20 && x == 0) {
+        let to = dom.past(o.texts, t, y);
+        if op == 22 {
+          continue(e, text.append_range(css, o.texts, t, to), next, to, style)
+        } else {
+          let s = text.slice(o.texts, t, to);
+          let e = if op == 9 {
+            html.text(dom.styled(e, style), s)
+          } else if op == 20 {
+            html.value(dom.styled(e, style), s)
+          } else {
+            let e = html.attr(dom.styled(e, style), dom.entry(names.attributes, ' ', x), s);
+            // As `also` of `web/vow-ui.js`.
+            if x == 9 && kind == 9 {
+              html.attr(html.attr(e, "role", "combobox"), "aria-autocomplete", "list")
+            } else if x == 0 && kind == 43 {
+              html.attr(e, "role", "img")
+            } else {
+              e
+            }
+          };
+          continue(e, css, next, to, "")
+        }
+      } else {
+        continue(e, css, next, t, style)
+      }
+    }
+  }
+}
+
+// The first picture of a page as HTML. `show` draws the state `s` as it does in the browser, for a window of this size in daylight: a server does not know the real one.
+proc dom.first(
+  ghost S: Own, ghost M: Type, ref s: S, show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M),
+  width: i64, height: i64
+) -> dom.First {
+  let d = draw.frame(draw.ready(draw.new(M), 0, width, height, 0), fn(d) => show(d, s));
+  let o = dom.make(dom.no_out(), d.back.store, dom.none(), draw.get(d, draw.ROOT()), 0, false);
+  let names = dom.names();
+  let css = dom.add(dom.sheet(d.back.theme, draw.get(d, draw.TONE())), "body{margin:0}");
+  // The rules of the outermost box stand before it.
+  let r = loop (css: Str = css, i: i64 = 0, t: i64 = 0) -> dom.First {
+    let w = draw.word(o.ops, i);
+    let op = i64.and(w, 255);
+    let y = i64.shr_s(w, 32);
+    if Str.len(o.ops) <= i {
+      break(dom.First.first(css, html.el(Unit, "div")))
+    } else if op == 25 {
+      let e = dom.element(names, y, look.bits(w, 8, 24));
+      let told(e, css, i, t) = dom.told(names, o, e, y, css, i + 8, t);
+      break(dom.First.first(css, e))
+    } else if op == 22 {
+      let to = dom.past(o.texts, t, y);
+      continue(text.append_range(css, o.texts, t, to), i + 8, to)
+    } else {
+      continue(css, i + 8, t)
+    }
+  };
+  let names(kinds, attributes) = names;
+  Str.drop(kinds);
+  Str.drop(attributes);
+  dom.free_out(o);
+  draw.free(d);
+  r
 }

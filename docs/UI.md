@@ -430,6 +430,76 @@ quit
 | `picture FILE` | writes what the window shows as a PNG |
 | `quit` | ends the program, as the end of the file does |
 
+## The first picture from the server
+
+`dom.first(state, show, width, height)` draws a state on a server. `site.page_styled` puts the picture into the page as HTML, with its style sheet and with the state for the
+program in the browser. The page can be read before the program has arrived, and by programs that run no WebAssembly.
+
+```vow
+// native only: `answer`, for a server
+import "std/json.vow";
+import "std/site.vow";
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+
+type Model : Own { model(name: Str, cups: i64) } derive (free, json)
+type Msg { name, more }
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  draw.within(draw.open(d, draw.Role.main, look.pad(look.col(12), 24)), fn(d) => {
+    let d = kit.field(d, kit.asks("name", "Who drinks it?"), s.name, Msg.name);
+    kit.button(d, kit.Kind.main, $"One more than {s.cups}", Msg.more)
+  })
+}
+
+// The page for this state.
+proc answer(ref s: site.Site, m: Model) -> http.Response {
+  let first(css, body) = dom.first(m, show, 1280, 800);
+  let data = json.to_str(Model.to_json(m));
+  Model.free(m);
+  site.page_styled(s, "Tea", css, body, data)
+}
+
+// In the browser: `data` is what `answer` wrote.
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  match json.read(data, Model.from_json) {
+    ok(m) => ui.done(m),
+    error(why) => {
+      Str.drop(why);
+      ui.done(Model.model("", 0))
+    },
+  }
+}
+
+proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  let model(name, cups) = m;
+  match msg {
+    name => {
+      Str.drop(name);
+      ui.done(Model.model(Str.clone(input.text), cups))
+    },
+    more => ui.done(Model.model(name, cups + 1)),
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, Model.free) }
+```
+
+- **The elements stay.** The program draws the same state and finds its elements there. It makes none of them again. [`WEB.md`](WEB.md#a-complete-application) shows a whole server; `site.open` and
+  `site.file` are the same for both kinds of page.
+- **What the server drew differently is corrected.** The program goes through the page once. A text, an attribute or an element that is not what `show` gives is changed, added or removed; the rest
+  stays. This happens when the window is not as wide as the server was told, or when `data` is another state than the picture.
+- **What the user has typed stays**, with the focus, and `update` gets it as if it was typed after the start. A button that is pressed before the program runs does nothing.
+- **Colours** for daylight and for the dark are both in the style sheet. What `show` asks of `draw.dark` is answered as in daylight.
+- **Dialogs and menus** that are open in the first picture are in the HTML, but nobody sees them until the program runs.
+- **`data` comes back from a page that the user controls**, like everything that a browser sends. It says what the page shows first, and nothing that a server may trust.
+- Text from the state stands as text everywhere in the page, and an address with `javascript:` becomes `about:invalid#refused`. The policy of the page has the hash of the style sheet, so
+  no other `style` element works in it.
+
 ## The controls
 
 All of them take the picture first. Those with `f` take a `kit.Field`, those with `id` a name that nothing else on the page has.
@@ -546,8 +616,7 @@ A list of 100,000 messages has about 230 elements on the page.
 
 ## Limits
 
-- `std/site.vow` does not write the first picture on the server: the page is empty until the program runs. A page that has to be found by
-  search engines or read without WebAssembly is better written with `std/html.vow`.
+- Without WebAssembly the first picture from a server can be read and its links work, but no button and no form does. With `std/html.vow` a form can work without a program.
 - One page of `std/ui/dom.vow` at a time can be in a document. A second one fails with an error that says so.
 - The lines of `kit.list` and `kit.table` all have the same height.
 - `draw.each` keeps a line only in its own list. One that moves to another list is made anew.

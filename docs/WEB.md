@@ -867,6 +867,8 @@ proc main() -> i64 {
   ([`HTTP.md`](HTTP.md)).
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
   this data, the page is corrected, and what the user has typed is kept.
+- `site.page_styled(s, title, css, view, data)` has a style sheet in the page as well, until the program runs: for controls of `std/ui/kit.vow`
+  ([`UI.md`](UI.md#the-first-picture-from-the-server)).
 - `site.is_own(w, q)` is true for a request that asks for this server as `localhost`, `127.0.0.1` or `[::1]` and that no page of another site made; on a server with TLS a page
   without is another site. Following a link from another site to a page of yours is allowed, and nothing else: no picture, script or frame of yours in a page of theirs, also not of another
   name under your domain. The table in [`HTTP.md`](HTTP.md#pages-of-other-sites) has each case, with old browsers. Ask it before every answer that is not for everybody, also to a `GET`: a page of another site can have its own name lead to this machine. **A server that
