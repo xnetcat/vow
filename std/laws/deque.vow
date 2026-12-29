@@ -1,0 +1,1511 @@
+// A queue of `std/deque.vow` is a sequence: what goes in comes out in its order.
+// `import "std/laws/deque.vow";`
+//
+// `deque.items(d)` is a `seq.Seq` (`std/laws/seq.vow`) with the values of `d`, the first one first. The laws
+// say what each function makes of it:
+//
+// - `items_new`, `items_of_vec`, `items_push_front`, `items_push_back`, `items_pop_front`,
+//   `items_pop_back`, `items_swap` and `items_to_vec` what the queue holds afterwards, `items_pop_front`,
+//   `items_pop_back` and `swap_value` also which value came out;
+// - `get_is`, `get_at` and `look_is` that value number `i` is number `i` of the sequence, `fold_is` that a fold
+//   goes over them in their order, `len_items` that `deque.len` counts them.
+//
+// All arguments are ghosts: a proof costs nothing at run time. A push asks for `room`: fewer values than
+// 2^63 - 1. Nothing is proved about `deque.each`, which is a `proc`.
+
+import "std/deque.vow";
+import "std/eq.vow";
+import "std/laws/seq.vow";
+import "std/vec.vow";
+
+// The values of a queue, the first one first.
+fn deque.items(ghost T: Own, ref d: deque.Deque(T)) -> seq.Seq(T) {
+  seq.back(d.front, 0, vec.len(d.front), seq.items(d.back, 0, vec.len(d.back), seq.Seq.none()))
+}
+
+fn deque.items_new(ghost T: Own) -> Eq(seq.Seq(T), deque.items(deque.new(T)), seq.Seq.none()) {
+  auto
+}
+
+fn deque.items_of_vec(ghost T: Own, ghost v: vec.Vec(T)) -> Eq(
+  seq.Seq(T), deque.items(deque.of_vec(v)), seq.of_vec(v)
+) {
+  auto
+}
+
+fn deque.items_push_front(
+  ghost T: Own, ghost d: deque.Deque(T), ghost x: T
+) -> Eq(seq.Seq(T), deque.items(deque.push_front(d, x)), seq.Seq.more(x, deque.items(d)))
+  where room: 0 <= deque.len(d) && deque.len(d) < 9223372036854775807 {
+  ghost let a = vec.len_nonneg(d.front);
+  ghost let b = vec.len_nonneg(d.back);
+  ghost let n = vec.len_push(d.front, x);
+  ghost let p = seq.back_push(T, d.front, x, seq.items(d.back, 0, vec.len(d.back), seq.Seq.none()));
+  auto
+}
+
+fn deque.items_push_back(
+  ghost T: Own, ghost d: deque.Deque(T), ghost x: T
+) -> Eq(seq.Seq(T), deque.items(deque.push_back(d, x)), seq.append(deque.items(d), seq.one(x)))
+  where room: 0 <= deque.len(d) && deque.len(d) < 9223372036854775807 {
+  ghost let a = vec.len_nonneg(d.front);
+  ghost let b = vec.len_nonneg(d.back);
+  ghost let n = vec.len_push(d.back, x);
+  ghost let p = seq.items_push(T, d.back, x, seq.Seq.none());
+  ghost let q = seq.items_append(T, d.back, 0, vec.len(d.back), seq.Seq.none(), seq.one(x));
+  ghost let r = seq.back_append(
+    T, d.front, 0, vec.len(d.front), seq.items(d.back, 0, vec.len(d.back), seq.Seq.none()),
+    seq.one(x)
+  );
+  auto
+}
+
+// An empty queue holds nothing.
+fn deque.items_none(
+  ghost T: Own, ghost d: deque.Deque(T)
+) -> Eq(seq.Seq(T), deque.items(d), seq.Seq.none())
+  where Eq(i64, deque.len(d), 0) {
+  ghost let a = vec.len_nonneg(d.front);
+  ghost let b = vec.len_nonneg(d.back);
+  auto
+}
+
+// ----- Moving values between the two vectors -----
+
+fn deque.move_step(
+  ghost T: Own, ghost m: i64, ghost n: i64, ghost to: vec.Vec(T), ghost from: vec.Vec(T),
+  ghost left: i64, ghost a: 0 <= left, ghost b: left <= vec.len(from),
+  ghost c: vec.len(to) <= 9223372036854775807 - vec.len(from),
+  ghost d: Eq(i64, vec.len(to) + left, m), ghost e: Eq(i64, vec.len(from) - left, n),
+  ghost some: 0 < left
+) -> Eq(
+  deque.Moved(T, m, n), deque.move(T, m, n, to, from, left, a, b, c, d, e),
+  deque.move(T, m, n, vec.push(to, vec.pop(T, from).value), vec.pop(T, from).rest, left - 1)
+) {
+  ghost let len = vec.len_rest(T, from);
+  ghost let u = deque.move.unfold(T, m, n, to, from, left, a, b, c, d, e);
+  ghost let l = seq.last_is(
+    T, deque.Moved(T, m, n), from, auto,
+    fn(r, x, ghost l) => deque.move(T, m, n, vec.push(to, x), r, left - 1)
+  );
+  eq.trans(
+    u,
+    eq.trans(
+      seq.yes(
+        deque.Moved(T, m, n), 0 < left,
+        fn(ghost h) => match vec.take_last(T, from) {
+          removed(r, x, l) => deque.move(T, m, n, vec.push(to, x), r, left - 1),
+        },
+        fn(ghost h) => deque.Moved.moved(T, m, n, to, from), some
+      ),
+      l
+    ),
+  )
+}
+
+fn deque.move_end(
+  ghost T: Own, ghost m: i64, ghost n: i64, ghost to: vec.Vec(T), ghost from: vec.Vec(T),
+  ghost left: i64, ghost a: 0 <= left, ghost b: left <= vec.len(from),
+  ghost c: vec.len(to) <= 9223372036854775807 - vec.len(from),
+  ghost d: Eq(i64, vec.len(to) + left, m), ghost e: Eq(i64, vec.len(from) - left, n),
+  ghost none: Eq(Bool, 0 < left, false)
+) -> Eq(
+  deque.Moved(T, m, n), deque.move(T, m, n, to, from, left, a, b, c, d, e),
+  deque.Moved.moved(T, m, n, to, from)
+) {
+  eq.trans(
+    deque.move.unfold(T, m, n, to, from, left, a, b, c, d, e),
+    seq.no(
+      deque.Moved(T, m, n), 0 < left,
+      fn(ghost h) => match vec.take_last(T, from) {
+        removed(r, x, l) => deque.move(T, m, n, vec.push(to, x), r, left - 1),
+      },
+      fn(ghost h) => deque.Moved.moved(T, m, n, to, from)
+    ),
+  )
+}
+
+// What `deque.move` gives, place by place: `to` as it was, behind it the last values of `from`, and `from` without them.
+fn deque.move_old(
+  ghost T: Own, ghost m: i64, ghost n: i64, ghost to: vec.Vec(T), ghost from: vec.Vec(T), left: i64,
+  ghost a: 0 <= left, ghost b: left <= vec.len(from),
+  ghost c: vec.len(to) <= 9223372036854775807 - vec.len(from),
+  ghost d: Eq(i64, vec.len(to) + left, m), ghost e: Eq(i64, vec.len(from) - left, n), ghost j: i64
+) -> Eq(seq.Opt(T), seq.at(deque.move(T, m, n, to, from, left, a, b, c, d, e).to, j), seq.at(to, j))
+  where j < vec.len(to) decreases left {
+  ghost let is: Eq(
+    seq.Opt(T), seq.at(deque.move(T, m, n, to, from, left, a, b, c, d, e).to, j), seq.at(to, j)
+  ) = if 0 < left {
+    ghost let l1 = vec.len_rest(T, from);
+    ghost let x: T = vec.pop(T, from).value;
+    ghost let l2 = vec.len_push(to, x);
+    ghost let s = deque.move_step(T, m, n, to, from, left, a, b, c, d, e);
+    ghost let then: Eq(
+      seq.Opt(T),
+      seq.at(deque.move(T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1).to, j),
+      seq.at(to, j)
+    ) = eq.trans(
+      deque.move_old(
+        T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1, auto, auto, auto, auto, auto, j
+      ),
+      seq.at_push_other(T, to, x, j)
+    );
+    seq.via(
+      deque.Moved(T, m, n), seq.Opt(T), fn(r) => seq.at(r.to, j),
+      deque.move(T, m, n, to, from, left, a, b, c, d, e),
+      deque.move(T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1), seq.at(to, j), s, then
+    )
+  } else {
+    ghost let s = deque.move_end(T, m, n, to, from, left, a, b, c, d, e);
+    auto
+  };
+  auto
+}
+
+fn deque.move_new(
+  ghost T: Own, ghost m: i64, ghost n: i64, ghost to: vec.Vec(T), ghost from: vec.Vec(T), left: i64,
+  ghost a: 0 <= left, ghost b: left <= vec.len(from),
+  ghost c: vec.len(to) <= 9223372036854775807 - vec.len(from),
+  ghost d: Eq(i64, vec.len(to) + left, m), ghost e: Eq(i64, vec.len(from) - left, n), ghost j: i64
+) -> Eq(
+  seq.Opt(T), seq.at(deque.move(T, m, n, to, from, left, a, b, c, d, e).to, j),
+  seq.at(from, vec.len(from) - 1 - (j - vec.len(to)))
+)
+  where vec.len(to) <= j, j - vec.len(to) < left decreases left {
+  ghost let is: Eq(
+    seq.Opt(T), seq.at(deque.move(T, m, n, to, from, left, a, b, c, d, e).to, j),
+    seq.at(from, vec.len(from) - 1 - (j - vec.len(to)))
+  ) = if 0 < left {
+    ghost let l1 = vec.len_rest(T, from);
+    ghost let x: T = vec.pop(T, from).value;
+    ghost let l2 = vec.len_push(to, x);
+    ghost let s = deque.move_step(T, m, n, to, from, left, a, b, c, d, e);
+    ghost let then: Eq(
+      seq.Opt(T),
+      seq.at(deque.move(T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1).to, j),
+      seq.at(from, vec.len(from) - 1 - (j - vec.len(to)))
+    ) = if j == vec.len(to) {
+      eq.trans(
+        deque.move_old(
+          T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1, auto, auto, auto, auto, auto, j
+        ),
+        eq.trans(
+          seq.at_push_last(T, to, x, j),
+          eq.trans(
+            seq.pop_value(T, from),
+            seq.at_same(T, from, vec.len(from) - 1, vec.len(from) - 1 - (j - vec.len(to)))
+          ),
+        ),
+      )
+    } else {
+      eq.trans(
+        deque.move_new(
+          T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1, auto, auto, auto, auto, auto, j
+        ),
+        eq.trans(
+          seq.at_same(
+            T, vec.pop(T, from).rest,
+            vec.len(vec.pop(T, from).rest) - 1 - (j - vec.len(vec.push(to, x))),
+            vec.len(from) - 1 - (j - vec.len(to))
+          ),
+          seq.at_rest(T, from, auto, vec.len(from) - 1 - (j - vec.len(to)))
+        ),
+      )
+    };
+    seq.via(
+      deque.Moved(T, m, n), seq.Opt(T), fn(r) => seq.at(r.to, j),
+      deque.move(T, m, n, to, from, left, a, b, c, d, e),
+      deque.move(T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1),
+      seq.at(from, vec.len(from) - 1 - (j - vec.len(to))), s, then
+    )
+  } else {
+    ghost let s = deque.move_end(T, m, n, to, from, left, a, b, c, d, e);
+    auto
+  };
+  auto
+}
+
+fn deque.move_kept(
+  ghost T: Own, ghost m: i64, ghost n: i64, ghost to: vec.Vec(T), ghost from: vec.Vec(T), left: i64,
+  ghost a: 0 <= left, ghost b: left <= vec.len(from),
+  ghost c: vec.len(to) <= 9223372036854775807 - vec.len(from),
+  ghost d: Eq(i64, vec.len(to) + left, m), ghost e: Eq(i64, vec.len(from) - left, n), ghost j: i64
+) -> Eq(
+  seq.Opt(T), seq.at(deque.move(T, m, n, to, from, left, a, b, c, d, e).from, j), seq.at(from, j)
+)
+  where j < vec.len(from) - left decreases left {
+  ghost let is: Eq(
+    seq.Opt(T), seq.at(deque.move(T, m, n, to, from, left, a, b, c, d, e).from, j), seq.at(from, j)
+  ) = if 0 < left {
+    ghost let l1 = vec.len_rest(T, from);
+    ghost let x: T = vec.pop(T, from).value;
+    ghost let l2 = vec.len_push(to, x);
+    ghost let s = deque.move_step(T, m, n, to, from, left, a, b, c, d, e);
+    ghost let then: Eq(
+      seq.Opt(T),
+      seq.at(deque.move(T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1).from, j),
+      seq.at(from, j)
+    ) = eq.trans(
+      deque.move_kept(
+        T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1, auto, auto, auto, auto, auto, j
+      ),
+      seq.at_rest(T, from, auto, j)
+    );
+    seq.via(
+      deque.Moved(T, m, n), seq.Opt(T), fn(r) => seq.at(r.from, j),
+      deque.move(T, m, n, to, from, left, a, b, c, d, e),
+      deque.move(T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1), seq.at(from, j), s,
+      then
+    )
+  } else {
+    ghost let s = deque.move_end(T, m, n, to, from, left, a, b, c, d, e);
+    auto
+  };
+  auto
+}
+
+// `deque.turn` leaves at `k` what was as far from the end, between the places `i` and as many from the end.
+fn deque.turn_is(
+  ghost T: Own, ghost n: i64, ghost v: vec.Vec(T), i: i64, ghost a: 0 <= i,
+  ghost len: Eq(i64, vec.len(v), n), ghost k: i64
+) -> Eq(
+  seq.Opt(T), seq.at(deque.turn(T, n, v, i, a, len).value, k),
+  seq.at(v, if i <= k && k < n - i { n - 1 - k } else { k })
+) decreases n - i {
+  ghost let nonneg = vec.len_nonneg(v);
+  ghost let j: i64 = vec.len(v) - 1 - i;
+  ghost let is: Eq(
+    seq.Opt(T), seq.at(deque.turn(T, n, v, i, a, len).value, k),
+    seq.at(v, if i <= k && k < n - i { n - 1 - k } else { k })
+  ) = if i < j {
+    ghost let same = vec.len_exchange(T, v, i, j);
+    ghost let s: Eq(
+      vec.Sized(T, n), deque.turn(T, n, v, i, a, len),
+      deque.turn(T, n, vec.exchange(v, i, j), i + 1)
+    ) = auto;
+    ghost let r = deque.turn_is(T, n, vec.exchange(v, i, j), i + 1, auto, auto, k);
+    seq.via(
+      vec.Sized(T, n), seq.Opt(T), fn(r) => seq.at(r.value, k), deque.turn(T, n, v, i, a, len),
+      deque.turn(T, n, vec.exchange(v, i, j), i + 1),
+      seq.at(v, if i <= k && k < n - i { n - 1 - k } else { k }), s,
+      eq.trans(
+        r,
+        eq.trans(
+          seq.at_exchange(
+            T, v, i, j, auto, auto, auto, auto,
+            if i + 1 <= k && k < n - (i + 1) { n - 1 - k } else { k }
+          ),
+          seq.at_same(
+            T, v,
+            if (if i + 1 <= k && k < n - (i + 1) { n - 1 - k } else { k }) == i {
+              j
+            } else if (if i + 1 <= k && k < n - (i + 1) { n - 1 - k } else { k }) == j {
+              i
+            } else {
+              if i + 1 <= k && k < n - (i + 1) { n - 1 - k } else { k }
+            },
+            if i <= k && k < n - i { n - 1 - k } else { k }
+          ),
+        ),
+      ),
+    )
+  } else {
+    ghost let s: Eq(
+      vec.Sized(T, n), deque.turn(T, n, v, i, a, len), vec.Sized.sized(T, n, v)
+    ) = auto;
+    seq.via(
+      vec.Sized(T, n), seq.Opt(T), fn(r) => seq.at(r.value, k), deque.turn(T, n, v, i, a, len),
+      vec.Sized.sized(T, n, v), seq.at(v, if i <= k && k < n - i { n - 1 - k } else { k }), s,
+      seq.at_same(T, v, k, if i <= k && k < n - i { n - 1 - k } else { k })
+    )
+  };
+  auto
+}
+
+// `from` in two parts: `a` has the first of its values, the first one last, and `b` the others in their order.
+type deque.Halved(T: Own, from: vec.Vec(T), a: vec.Vec(T), b: vec.Vec(T)) {
+  halved(
+    ghost all: Eq(i64, vec.len(a) + vec.len(b), vec.len(from)),
+    ghost at_a: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(a))
+      -> Eq(seq.Opt(T), seq.at(a, j), seq.at(from, vec.len(a) - j - 1)),
+    ghost at_b: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(b))
+      -> Eq(seq.Opt(T), seq.at(b, j), seq.at(from, vec.len(a) + j)),
+  ),
+}
+
+fn deque.halved_front(
+  ghost T: Own, ghost from: vec.Vec(T), ghost a: vec.Vec(T), ghost b: vec.Vec(T),
+  h: deque.Halved(T, from, a, b), ghost onto: seq.Seq(T)
+) -> Eq(
+  seq.Seq(T), seq.back(a, 0, vec.len(a), seq.items(b, 0, vec.len(b), onto)),
+  seq.items(from, 0, vec.len(from), onto)
+) {
+  ghost let n1 = vec.len_nonneg(a);
+  ghost let n2 = vec.len_nonneg(b);
+  ghost let n3 = vec.len_nonneg(from);
+  ghost let all = h.all;
+  ghost let x = seq.back_turned(
+    T, from, a, 0, vec.len(a), vec.len(a), seq.items(b, 0, vec.len(b), onto),
+    fn(ghost j, ghost lo, ghost hi) => h.at_a(j, lo, hi)
+  );
+  ghost let y = seq.items_same(
+    T, b, from, 0, vec.len(b), vec.len(a), onto,
+    fn(ghost j, ghost lo, ghost hi) => eq.trans(
+      h.at_b(j, lo, hi), seq.at_same(T, from, vec.len(a) + j, j + vec.len(a))
+    ),
+  );
+  ghost let z = seq.items_split(T, from, 0, vec.len(a), vec.len(from), onto);
+  auto
+}
+
+fn deque.halved_back(
+  ghost T: Own, ghost from: vec.Vec(T), ghost a: vec.Vec(T), ghost b: vec.Vec(T),
+  h: deque.Halved(T, from, a, b), ghost onto: seq.Seq(T)
+) -> Eq(
+  seq.Seq(T), seq.back(b, 0, vec.len(b), seq.items(a, 0, vec.len(a), onto)),
+  seq.back(from, 0, vec.len(from), onto)
+) {
+  ghost let n1 = vec.len_nonneg(a);
+  ghost let n2 = vec.len_nonneg(b);
+  ghost let n3 = vec.len_nonneg(from);
+  ghost let all = h.all;
+  ghost let x = seq.items_turned(
+    T, from, a, 0, vec.len(a), vec.len(a), onto,
+    fn(ghost j, ghost lo, ghost hi) => h.at_a(j, lo, hi)
+  );
+  ghost let y = seq.back_same(
+    T, b, from, 0, vec.len(b), vec.len(a), seq.back(from, 0, vec.len(a), onto),
+    fn(ghost j, ghost lo, ghost hi) => eq.trans(
+      h.at_b(j, lo, hi), seq.at_same(T, from, vec.len(a) + j, j + vec.len(a))
+    ),
+  );
+  ghost let z = seq.back_split(T, from, 0, vec.len(a), vec.len(from), onto);
+  auto
+}
+
+// What is made of the parts of a `deque.Moved` is made of its fields.
+fn deque.open(
+  ghost T: Own, ghost B: Own, ghost m: i64, ghost n: i64, ghost r: deque.Moved(T, m, n),
+  ghost g: (to: vec.Vec(T)) -> (from: vec.Vec(T)) -> (ghost a: Eq(i64, vec.len(to), m))
+    -> (ghost b: Eq(i64, vec.len(from), n)) -> B,
+) -> Eq(B, match r { moved(to, from, a, b) => g(to, from, a, b) }, g(r.to, r.from, r.a, r.b)) {
+  ghost let is: Eq(
+    B, match r { moved(to, from, a, b) => g(to, from, a, b) }, g(r.to, r.from, r.a, r.b)
+  ) = match r { moved(to, from, a, b) => refl(B, g(to, from, a, b)) };
+  eq.trans(is, refl(B, g(r.to, r.from, r.a, r.b)))
+}
+
+// `deque.share` keeps the order.
+fn deque.share_is(
+  ghost T: Own, ghost to: vec.Vec(T), ghost from: vec.Vec(T), dry: i64,
+  ghost none: Eq(Bool, 0 < vec.len(to), false), ghost some: 0 < vec.len(from)
+) -> deque.Halved(
+  T, from, deque.share(T, to, from, dry, none, some).a, deque.share(T, to, from, dry, none, some).b
+) {
+  ghost let nonneg = vec.len_nonneg(to);
+  ghost let new = vec.len_new(T);
+  if dry == 3 with is {
+    ghost let m1: deque.Moved(
+      T, i64.div(vec.len(from), 4), vec.len(from) - i64.div(vec.len(from), 4)
+    ) = deque.move(
+      T, i64.div(vec.len(from), 4), vec.len(from) - i64.div(vec.len(from), 4), vec.new(T), from,
+      i64.div(vec.len(from), 4)
+    );
+    ghost let a1 = m1.a;
+    ghost let b1 = m1.b;
+    ghost let m2: deque.Moved(T, vec.len(from) - i64.div(vec.len(from), 4), 0) = deque.move(
+      T, vec.len(from) - i64.div(vec.len(from), 4), 0, to, m1.from,
+      vec.len(from) - i64.div(vec.len(from), 4)
+    );
+    ghost let a2 = m2.a;
+    ghost let b2 = m2.b;
+    ghost let m3: deque.Moved(T, i64.div(vec.len(from), 4), 0) = deque.move(
+      T, i64.div(vec.len(from), 4), 0, m2.from, m1.to, i64.div(vec.len(from), 4)
+    );
+    ghost let a3 = m3.a;
+    ghost let same: Eq(
+      deque.Halves(T, vec.len(from)), deque.share(T, to, from, dry, none, some),
+      deque.Halves.halves(T, vec.len(from), m2.to, m3.to)
+    ) = eq.trans(
+      seq.yes(
+        deque.Halves(T, vec.len(from)), dry == 3,
+        fn(ghost h) => match m1 {
+          moved(kept, from1, k, f) => match deque.move(
+            T, vec.len(from) - i64.div(vec.len(from), 4), 0, to, from1,
+            vec.len(from) - i64.div(vec.len(from), 4)
+          ) {
+            moved(to2, from2, t, e) => match deque.move(
+              T, i64.div(vec.len(from), 4), 0, from2, kept, i64.div(vec.len(from), 4)
+            ) { moved(from3, kept1, g, z) => deque.Halves.halves(T, vec.len(from), to2, from3) },
+          },
+        },
+        fn(ghost h) => match deque.turn(T, vec.len(from), from, 0) {
+          sized(turned, len) => deque.Halves.halves(T, vec.len(from), turned, to),
+        },
+        is
+      ),
+      eq.trans(
+        deque.open(
+          T, deque.Halves(T, vec.len(from)), i64.div(vec.len(from), 4),
+          vec.len(from) - i64.div(vec.len(from), 4), m1,
+          fn(kept, from1, ghost k, ghost f) => match deque.move(
+            T, vec.len(from) - i64.div(vec.len(from), 4), 0, to, from1,
+            vec.len(from) - i64.div(vec.len(from), 4)
+          ) {
+            moved(to2, from2, t, e) => match deque.move(
+              T, i64.div(vec.len(from), 4), 0, from2, kept, i64.div(vec.len(from), 4)
+            ) { moved(from3, kept1, g, z) => deque.Halves.halves(T, vec.len(from), to2, from3) },
+          },
+        ),
+        eq.trans(
+          deque.open(
+            T, deque.Halves(T, vec.len(from)), vec.len(from) - i64.div(vec.len(from), 4), 0, m2,
+            fn(to2, from2, ghost t, ghost e) => match deque.move(
+              T, i64.div(vec.len(from), 4), 0, from2, m1.to, i64.div(vec.len(from), 4)
+            ) { moved(from3, kept1, g, z) => deque.Halves.halves(T, vec.len(from), to2, from3) },
+          ),
+          deque.open(
+            T, deque.Halves(T, vec.len(from)), i64.div(vec.len(from), 4), 0, m3,
+            fn(from3, kept1, ghost g, ghost z) => deque.Halves.halves(
+              T, vec.len(from), m2.to, from3
+            ),
+          ),
+        ),
+      ),
+    );
+    Eq.elim(
+      deque.Halves(T, vec.len(from)), deque.Halves.halves(T, vec.len(from), m2.to, m3.to),
+      deque.share(T, to, from, dry, none, some),
+      fn(
+        ghost h: deque.Halves(T, vec.len(from)),
+        ghost _: Eq(
+          deque.Halves(T, vec.len(from)), deque.Halves.halves(T, vec.len(from), m2.to, m3.to), h
+        )
+      ) => deque.Halved(T, from, h.a, h.b),
+      eq.sym(same), deque.Halved.halved(
+        T, from, m2.to, m3.to, auto, fn(ghost j, ghost lo, ghost hi) => {
+          ghost let p = deque.move_new(
+            T, vec.len(from) - i64.div(vec.len(from), 4), 0, to, m1.from,
+            vec.len(from) - i64.div(vec.len(from), 4), auto, auto, auto, auto, auto, j
+          );
+          ghost let q = seq.at_same(
+            T, m1.from, vec.len(m1.from) - 1 - (j - vec.len(to)), vec.len(m2.to) - j - 1
+          );
+          ghost let r = deque.move_kept(
+            T, i64.div(vec.len(from), 4), vec.len(from) - i64.div(vec.len(from), 4), vec.new(T),
+            from, i64.div(vec.len(from), 4), auto, auto, auto, auto, auto, vec.len(m2.to) - j - 1
+          );
+          eq.trans(p, eq.trans(q, r))
+        },
+        fn(ghost j, ghost lo, ghost hi) => {
+          ghost let p = deque.move_new(
+            T, i64.div(vec.len(from), 4), 0, m2.from, m1.to, i64.div(vec.len(from), 4), auto, auto,
+            auto, auto, auto, j
+          );
+          ghost let q = deque.move_new(
+            T, i64.div(vec.len(from), 4), vec.len(from) - i64.div(vec.len(from), 4), vec.new(T),
+            from, i64.div(vec.len(from), 4), auto, auto, auto, auto, auto,
+            vec.len(m1.to) - 1 - (j - vec.len(m2.from))
+          );
+          ghost let r = seq.at_same(
+            T, from,
+            vec.len(from) - 1
+              - (vec.len(m1.to) - 1 - (j - vec.len(m2.from)) - vec.len(T, vec.new())),
+            vec.len(m2.to) + j
+          );
+          eq.trans(p, eq.trans(q, r))
+        },
+      ),
+    )
+  } else {
+    ghost let m: vec.Sized(T, vec.len(from)) = deque.turn(T, vec.len(from), from, 0);
+    ghost let l = m.len;
+    ghost let same: Eq(
+      deque.Halves(T, vec.len(from)), deque.share(T, to, from, dry, none, some),
+      deque.Halves.halves(T, vec.len(from), m.value, to)
+    ) = eq.trans(
+      seq.no(
+        deque.Halves(T, vec.len(from)), dry == 3,
+        fn(ghost h) => match deque.move(
+          T, i64.div(vec.len(from), 4), vec.len(from) - i64.div(vec.len(from), 4), vec.new(T), from,
+          i64.div(vec.len(from), 4)
+        ) {
+          moved(kept, from1, k, f) => match deque.move(
+            T, vec.len(from) - i64.div(vec.len(from), 4), 0, to, from1,
+            vec.len(from) - i64.div(vec.len(from), 4)
+          ) {
+            moved(to2, from2, t, e) => match deque.move(
+              T, i64.div(vec.len(from), 4), 0, from2, kept, i64.div(vec.len(from), 4)
+            ) { moved(from3, kept1, g, z) => deque.Halves.halves(T, vec.len(from), to2, from3) },
+          },
+        },
+        fn(ghost h) => match m {
+          sized(turned, len) => deque.Halves.halves(T, vec.len(from), turned, to),
+        },
+      ),
+      seq.sized(
+        T, deque.Halves(T, vec.len(from)), vec.len(from), m,
+        fn(turned, ghost len) => deque.Halves.halves(T, vec.len(from), turned, to)
+      ),
+    );
+    Eq.elim(
+      deque.Halves(T, vec.len(from)), deque.Halves.halves(T, vec.len(from), m.value, to),
+      deque.share(T, to, from, dry, none, some),
+      fn(
+        ghost h: deque.Halves(T, vec.len(from)),
+        ghost _: Eq(
+          deque.Halves(T, vec.len(from)), deque.Halves.halves(T, vec.len(from), m.value, to), h
+        )
+      ) => deque.Halved(T, from, h.a, h.b),
+      eq.sym(same),
+      deque.Halved.halved(
+        T, from, m.value, to, auto,
+        fn(ghost j, ghost lo, ghost hi) => eq.trans(
+          deque.turn_is(T, vec.len(from), from, 0, auto, auto, j),
+          seq.at_same(
+            T, from, if 0 <= j && j < vec.len(from) - 0 { vec.len(from) - 1 - j } else { j },
+            vec.len(m.value) - j - 1
+          ),
+        ),
+        fn(ghost j, ghost lo, ghost hi) => std.impossible(
+          Eq(seq.Opt(T), seq.at(to, j), seq.at(from, vec.len(m.value) + j))
+        ),
+      ),
+    )
+  }
+}
+
+// ----- Taking values out -----
+
+fn deque.open_halves(
+  ghost T: Own, ghost B: Own, ghost n: i64, ghost r: deque.Halves(T, n),
+  ghost g: (a: vec.Vec(T)) -> (b: vec.Vec(T)) -> (ghost some: 0 < vec.len(a))
+    -> (ghost all: Eq(i64, vec.len(a) + vec.len(b), n)) -> B,
+) -> Eq(B, match r { halves(a, b, some, all) => g(a, b, some, all) }, g(r.a, r.b, r.some, r.all)) {
+  ghost let is: Eq(
+    B, match r { halves(a, b, some, all) => g(a, b, some, all) }, g(r.a, r.b, r.some, r.all)
+  ) = match r { halves(a, b, some, all) => refl(B, g(a, b, some, all)) };
+  eq.trans(is, refl(B, g(r.a, r.b, r.some, r.all)))
+}
+
+fn deque.pop_front_of(
+  ghost T: Own, ref front: vec.Vec(T), ref back: vec.Vec(T), dry: i64,
+  ghost some: 0 < deque.len(deque.Deque.deque(T, front, back, dry))
+) -> Eq(
+  seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+  seq.Seq.more(
+    deque.pop_front(T, deque.Deque.deque(T, front, back, dry), some).value,
+    deque.items(deque.pop_front(T, deque.Deque.deque(T, front, back, dry), some).rest)
+  ),
+) {
+  ghost let n1 = vec.len_nonneg(front);
+  ghost let n2 = vec.len_nonneg(back);
+  ghost let is: Eq(
+    seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+    seq.Seq.more(
+      deque.pop_front(T, deque.Deque.deque(T, front, back, dry), some).value,
+      deque.items(deque.pop_front(T, deque.Deque.deque(T, front, back, dry), some).rest)
+    ),
+  ) = if 0 < vec.len(front) with has {
+    ghost let l1 = vec.len_rest(T, front);
+    ghost let p: deque.Popped(T, vec.len(front) + vec.len(back) - 1) = deque.Popped.popped(
+      T, vec.len(front) + vec.len(back) - 1,
+      deque.Deque.deque(T, vec.pop(T, front).rest, back, dry), vec.pop(T, front).value
+    );
+    ghost let same: Eq(
+      deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+      deque.pop_front(T, deque.Deque.deque(T, front, back, dry), some), p
+    ) = eq.trans(
+      seq.yes(
+        deque.Popped(T, vec.len(front) + vec.len(back) - 1), 0 < vec.len(front),
+        fn(ghost h) => match vec.take_last(T, front) {
+          removed(r, x, l) => deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, r, back, dry), x
+          ),
+        },
+        fn(ghost h) => match deque.share(T, front, back, i64.or(dry, 1)) {
+          halves(a, b, some, all) => match vec.take_last(T, a) {
+            removed(r, x, l) => deque.Popped.popped(
+              T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, r, b, i64.or(dry, 1)), x
+            ),
+          },
+        },
+        has
+      ),
+      seq.last_is(
+        T, deque.Popped(T, vec.len(front) + vec.len(back) - 1), front, auto,
+        fn(r, x, ghost l) => deque.Popped.popped(
+          T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, r, back, dry), x
+        ),
+      ),
+    );
+    ghost let f = seq.back_pop(T, front, auto, seq.items(back, 0, vec.len(back), seq.Seq.none(T)));
+    ghost let done: Eq(
+      seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+      seq.Seq.more(p.value, deque.items(p.rest))
+    ) = auto;
+    Eq.elim(
+      deque.Popped(T, vec.len(front) + vec.len(back) - 1), p,
+      deque.pop_front(T, deque.Deque.deque(T, front, back, dry), some),
+      fn(
+        ghost p: deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+        ghost _: Eq(
+          deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+          deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1,
+            deque.Deque.deque(T, vec.pop(T, front).rest, back, dry), vec.pop(T, front).value
+          ),
+          p
+        )
+      ) => Eq(
+        seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+        seq.Seq.more(p.value, deque.items(p.rest))
+      ),
+      eq.sym(same), done
+    )
+  } else {
+    ghost let h: deque.Halves(T, vec.len(back)) = deque.share(T, front, back, i64.or(dry, 1));
+    ghost let l2 = h.some;
+    ghost let l3 = h.all;
+    ghost let l1 = vec.len_rest(T, h.a);
+    ghost let p: deque.Popped(T, vec.len(front) + vec.len(back) - 1) = deque.Popped.popped(
+      T, vec.len(front) + vec.len(back) - 1,
+      deque.Deque.deque(T, vec.pop(T, h.a).rest, h.b, i64.or(dry, 1)), vec.pop(T, h.a).value
+    );
+    ghost let same: Eq(
+      deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+      deque.pop_front(T, deque.Deque.deque(T, front, back, dry), some), p
+    ) = eq.trans(
+      seq.no(
+        deque.Popped(T, vec.len(front) + vec.len(back) - 1), 0 < vec.len(front),
+        fn(ghost h) => match vec.take_last(T, front) {
+          removed(r, x, l) => deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, r, back, dry), x
+          ),
+        },
+        fn(ghost k) => match h {
+          halves(a, b, some, all) => match vec.take_last(T, a) {
+            removed(r, x, l) => deque.Popped.popped(
+              T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, r, b, i64.or(dry, 1)), x
+            ),
+          },
+        },
+      ),
+      eq.trans(
+        deque.open_halves(
+          T, deque.Popped(T, vec.len(front) + vec.len(back) - 1), vec.len(back), h,
+          fn(a, b, ghost some, ghost all) => match vec.take_last(T, a) {
+            removed(r, x, l) => deque.Popped.popped(
+              T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, r, b, i64.or(dry, 1)), x
+            ),
+          },
+        ),
+        seq.last_is(
+          T, deque.Popped(T, vec.len(front) + vec.len(back) - 1), h.a, auto,
+          fn(r, x, ghost l) => deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, r, h.b, i64.or(dry, 1)), x
+          ),
+        ),
+      ),
+    );
+    ghost let e = seq.back_none(T, front, seq.items(back, 0, vec.len(back), seq.Seq.none(T)));
+    ghost let g = deque.halved_front(
+      T, back, h.a, h.b, deque.share_is(T, front, back, i64.or(dry, 1)), seq.Seq.none(T)
+    );
+    ghost let f = seq.back_pop(T, h.a, auto, seq.items(h.b, 0, vec.len(h.b), seq.Seq.none(T)));
+    ghost let done: Eq(
+      seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+      seq.Seq.more(p.value, deque.items(p.rest))
+    ) = auto;
+    Eq.elim(
+      deque.Popped(T, vec.len(front) + vec.len(back) - 1), p,
+      deque.pop_front(T, deque.Deque.deque(T, front, back, dry), some),
+      fn(
+        ghost p: deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+        ghost _: Eq(
+          deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+          deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1,
+            deque.Deque.deque(
+              T, vec.pop(T, deque.share(T, front, back, i64.or(dry, 1)).a).rest,
+              deque.share(T, front, back, i64.or(dry, 1)).b, i64.or(dry, 1)
+            ),
+            vec.pop(T, deque.share(T, front, back, i64.or(dry, 1)).a).value
+          ),
+          p
+        )
+      ) => Eq(
+        seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+        seq.Seq.more(p.value, deque.items(p.rest))
+      ),
+      eq.sym(same), done
+    )
+  };
+  auto
+}
+
+fn deque.pop_back_of(
+  ghost T: Own, ref front: vec.Vec(T), ref back: vec.Vec(T), dry: i64,
+  ghost some: 0 < deque.len(deque.Deque.deque(T, front, back, dry))
+) -> Eq(
+  seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+  seq.append(
+    deque.items(deque.pop_back(T, deque.Deque.deque(T, front, back, dry), some).rest),
+    seq.one(deque.pop_back(T, deque.Deque.deque(T, front, back, dry), some).value)
+  ),
+) {
+  ghost let n1 = vec.len_nonneg(front);
+  ghost let n2 = vec.len_nonneg(back);
+  ghost let is: Eq(
+    seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+    seq.append(
+      deque.items(deque.pop_back(T, deque.Deque.deque(T, front, back, dry), some).rest),
+      seq.one(deque.pop_back(T, deque.Deque.deque(T, front, back, dry), some).value)
+    ),
+  ) = if 0 < vec.len(back) with has {
+    ghost let l1 = vec.len_rest(T, back);
+    ghost let p: deque.Popped(T, vec.len(front) + vec.len(back) - 1) = deque.Popped.popped(
+      T, vec.len(front) + vec.len(back) - 1,
+      deque.Deque.deque(T, front, vec.pop(T, back).rest, dry), vec.pop(T, back).value
+    );
+    ghost let same: Eq(
+      deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+      deque.pop_back(T, deque.Deque.deque(T, front, back, dry), some), p
+    ) = eq.trans(
+      seq.yes(
+        deque.Popped(T, vec.len(front) + vec.len(back) - 1), 0 < vec.len(back),
+        fn(ghost h) => match vec.take_last(T, back) {
+          removed(r, x, l) => deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, front, r, dry), x
+          ),
+        },
+        fn(ghost h) => match deque.share(T, back, front, i64.or(dry, 2)) {
+          halves(a, b, some, all) => match vec.take_last(T, a) {
+            removed(r, x, l) => deque.Popped.popped(
+              T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, b, r, i64.or(dry, 2)), x
+            ),
+          },
+        },
+        has
+      ),
+      seq.last_is(
+        T, deque.Popped(T, vec.len(front) + vec.len(back) - 1), back, auto,
+        fn(r, x, ghost l) => deque.Popped.popped(
+          T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, front, r, dry), x
+        ),
+      ),
+    );
+    ghost let f = seq.items_pop(T, back, auto, seq.Seq.none(T));
+    ghost let g = seq.all_append(
+      T, vec.pop(T, back).rest, seq.Seq.none(T), seq.one(vec.pop(T, back).value)
+    );
+    ghost let k = seq.all_back_append(
+      T, front,
+      seq.items(vec.pop(T, back).rest, 0, vec.len(vec.pop(T, back).rest), seq.Seq.none(T)),
+      seq.one(vec.pop(T, back).value)
+    );
+    ghost let done: Eq(
+      seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+      seq.append(deque.items(p.rest), seq.one(p.value))
+    ) = eq.trans(
+      eq.cong(
+        seq.Seq(T), seq.Seq(T), fn(s) => seq.back(front, 0, vec.len(front), s),
+        seq.items(back, 0, vec.len(back), seq.Seq.none(T)),
+        seq.append(
+          seq.items(vec.pop(T, back).rest, 0, vec.len(vec.pop(T, back).rest), seq.Seq.none(T)),
+          seq.one(vec.pop(T, back).value)
+        ),
+        eq.trans(f, g)
+      ),
+      k
+    );
+    Eq.elim(
+      deque.Popped(T, vec.len(front) + vec.len(back) - 1), p,
+      deque.pop_back(T, deque.Deque.deque(T, front, back, dry), some),
+      fn(
+        ghost p: deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+        ghost _: Eq(
+          deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+          deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1,
+            deque.Deque.deque(T, front, vec.pop(T, back).rest, dry), vec.pop(T, back).value
+          ),
+          p
+        )
+      ) => Eq(
+        seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+        seq.append(deque.items(p.rest), seq.one(p.value))
+      ),
+      eq.sym(same), done
+    )
+  } else {
+    ghost let h: deque.Halves(T, vec.len(front)) = deque.share(T, back, front, i64.or(dry, 2));
+    ghost let l2 = h.some;
+    ghost let l3 = h.all;
+    ghost let l1 = vec.len_rest(T, h.a);
+    ghost let p: deque.Popped(T, vec.len(front) + vec.len(back) - 1) = deque.Popped.popped(
+      T, vec.len(front) + vec.len(back) - 1,
+      deque.Deque.deque(T, h.b, vec.pop(T, h.a).rest, i64.or(dry, 2)), vec.pop(T, h.a).value
+    );
+    ghost let same: Eq(
+      deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+      deque.pop_back(T, deque.Deque.deque(T, front, back, dry), some), p
+    ) = eq.trans(
+      seq.no(
+        deque.Popped(T, vec.len(front) + vec.len(back) - 1), 0 < vec.len(back),
+        fn(ghost h) => match vec.take_last(T, back) {
+          removed(r, x, l) => deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, front, r, dry), x
+          ),
+        },
+        fn(ghost k) => match h {
+          halves(a, b, some, all) => match vec.take_last(T, a) {
+            removed(r, x, l) => deque.Popped.popped(
+              T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, b, r, i64.or(dry, 2)), x
+            ),
+          },
+        },
+      ),
+      eq.trans(
+        deque.open_halves(
+          T, deque.Popped(T, vec.len(front) + vec.len(back) - 1), vec.len(front), h,
+          fn(a, b, ghost some, ghost all) => match vec.take_last(T, a) {
+            removed(r, x, l) => deque.Popped.popped(
+              T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, b, r, i64.or(dry, 2)), x
+            ),
+          },
+        ),
+        seq.last_is(
+          T, deque.Popped(T, vec.len(front) + vec.len(back) - 1), h.a, auto,
+          fn(r, x, ghost l) => deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1, deque.Deque.deque(T, h.b, r, i64.or(dry, 2)), x
+          ),
+        ),
+      ),
+    );
+    ghost let e = seq.items_none(T, back, seq.Seq.none(T));
+    ghost let q = deque.halved_back(
+      T, front, h.a, h.b, deque.share_is(T, back, front, i64.or(dry, 2)), seq.Seq.none(T)
+    );
+    ghost let f = seq.items_pop(T, h.a, auto, seq.Seq.none(T));
+    ghost let g = seq.all_append(
+      T, vec.pop(T, h.a).rest, seq.Seq.none(T), seq.one(vec.pop(T, h.a).value)
+    );
+    ghost let k = seq.all_back_append(
+      T, h.b, seq.items(vec.pop(T, h.a).rest, 0, vec.len(vec.pop(T, h.a).rest), seq.Seq.none(T)),
+      seq.one(vec.pop(T, h.a).value)
+    );
+    ghost let done: Eq(
+      seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+      seq.append(deque.items(p.rest), seq.one(p.value))
+    ) = eq.trans(
+      eq.cong(
+        seq.Seq(T), seq.Seq(T), fn(s) => seq.back(front, 0, vec.len(front), s),
+        seq.items(back, 0, vec.len(back), seq.Seq.none(T)), seq.Seq.none(T), e
+      ),
+      eq.trans(
+        eq.sym(q),
+        eq.trans(
+          eq.cong(
+            seq.Seq(T), seq.Seq(T), fn(s) => seq.back(h.b, 0, vec.len(h.b), s),
+            seq.items(h.a, 0, vec.len(h.a), seq.Seq.none(T)),
+            seq.append(
+              seq.items(vec.pop(T, h.a).rest, 0, vec.len(vec.pop(T, h.a).rest), seq.Seq.none(T)),
+              seq.one(vec.pop(T, h.a).value)
+            ),
+            eq.trans(f, g)
+          ),
+          k
+        ),
+      ),
+    );
+    Eq.elim(
+      deque.Popped(T, vec.len(front) + vec.len(back) - 1), p,
+      deque.pop_back(T, deque.Deque.deque(T, front, back, dry), some),
+      fn(
+        ghost p: deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+        ghost _: Eq(
+          deque.Popped(T, vec.len(front) + vec.len(back) - 1),
+          deque.Popped.popped(
+            T, vec.len(front) + vec.len(back) - 1,
+            deque.Deque.deque(
+              T, deque.share(T, back, front, i64.or(dry, 2)).b,
+              vec.pop(T, deque.share(T, back, front, i64.or(dry, 2)).a).rest, i64.or(dry, 2)
+            ),
+            vec.pop(T, deque.share(T, back, front, i64.or(dry, 2)).a).value
+          ),
+          p
+        )
+      ) => Eq(
+        seq.Seq(T), deque.items(deque.Deque.deque(T, front, back, dry)),
+        seq.append(deque.items(p.rest), seq.one(p.value))
+      ),
+      eq.sym(same), done
+    )
+  };
+  auto
+}
+
+fn deque.items_pop_front(
+  ghost T: Own, ghost d: deque.Deque(T)
+) -> Eq(
+  seq.Seq(T), deque.items(d),
+  seq.Seq.more(deque.pop_front(T, d, some).value, deque.items(deque.pop_front(T, d, some).rest))
+)
+  where some: 0 < deque.len(d) {
+  ghost let is: (ghost some: 0 < deque.len(d))
+    -> Eq(
+      seq.Seq(T), deque.items(d),
+      seq.Seq.more(deque.pop_front(T, d, some).value, deque.items(deque.pop_front(T, d, some).rest))
+    ) = match d {
+      deque(front, back, dry) => fn(ghost some) => deque.pop_front_of(T, front, back, dry, some),
+    };
+  eq.trans(
+    is(some),
+    refl(
+      seq.Seq(T),
+      seq.Seq.more(deque.pop_front(T, d, some).value, deque.items(deque.pop_front(T, d, some).rest))
+    ),
+  )
+}
+
+fn deque.items_pop_back(
+  ghost T: Own, ghost d: deque.Deque(T)
+) -> Eq(
+  seq.Seq(T), deque.items(d),
+  seq.append(
+    deque.items(deque.pop_back(T, d, some).rest), seq.one(deque.pop_back(T, d, some).value)
+  ),
+)
+  where some: 0 < deque.len(d) {
+  ghost let is: (ghost some: 0 < deque.len(d))
+    -> Eq(
+      seq.Seq(T), deque.items(d),
+      seq.append(
+        deque.items(deque.pop_back(T, d, some).rest), seq.one(deque.pop_back(T, d, some).value)
+      ),
+    ) = match d {
+      deque(front, back, dry) => fn(ghost some) => deque.pop_back_of(T, front, back, dry, some),
+    };
+  eq.trans(
+    is(some),
+    refl(
+      seq.Seq(T),
+      seq.append(
+        deque.items(deque.pop_back(T, d, some).rest), seq.one(deque.pop_back(T, d, some).value)
+      ),
+    ),
+  )
+}
+
+// ----- Looking at values -----
+
+fn deque.len_items(ghost T: Own, ghost d: deque.Deque(T)) -> Eq(
+  i64, seq.len(deque.items(d)), deque.len(d)
+) {
+  ghost let n1 = vec.len_nonneg(d.front);
+  ghost let n2 = vec.len_nonneg(d.back);
+  ghost let a = seq.len_back(
+    T, d.front, 0, vec.len(d.front), seq.items(d.back, 0, vec.len(d.back), seq.Seq.none())
+  );
+  ghost let b = seq.len_items(T, d.back, 0, vec.len(d.back), seq.Seq.none());
+  auto
+}
+
+// Where `deque.find` says that a value is.
+fn deque.placed(ghost T: Own, ref d: deque.Deque(T), p: deque.Place(T, d)) -> seq.Opt(T) {
+  match p {
+    front(at) => seq.Opt.some(vec.at(d.front, at)),
+    back(at) => seq.Opt.some(vec.at(d.back, at)),
+  }
+}
+
+fn deque.nth_find(
+  ghost T: Own, ghost d: deque.Deque(T), i: i64, ghost lo: 0 <= i, ghost hi: i < deque.len(d)
+) -> Eq(seq.Opt(T), seq.nth(deque.items(d), i), deque.placed(T, d, deque.find(T, d, i, lo, hi))) {
+  ghost let n1 = vec.len_nonneg(d.front);
+  ghost let n2 = vec.len_nonneg(d.back);
+  ghost let is: Eq(
+    seq.Opt(T), seq.nth(deque.items(d), i), deque.placed(T, d, deque.find(T, d, i, lo, hi))
+  ) = if i < vec.len(d.front) {
+    ghost let a = seq.nth_back(
+      T, d.front, 0, vec.len(d.front), seq.items(d.back, 0, vec.len(d.back), seq.Seq.none()), i
+    );
+    ghost let b = seq.at_is(T, d.front, vec.len(d.front) - 1 - i);
+    auto
+  } else {
+    ghost let a = seq.nth_past_back(
+      T, d.front, 0, vec.len(d.front), seq.items(d.back, 0, vec.len(d.back), seq.Seq.none()), i
+    );
+    ghost let b = seq.nth_items(
+      T, d.back, 0, vec.len(d.back), seq.Seq.none(), i - vec.len(d.front)
+    );
+    ghost let c = seq.at_is(T, d.back, i - vec.len(d.front));
+    auto
+  };
+  auto
+}
+
+fn deque.get_is(
+  ghost T: Type, ghost d: deque.Deque(T), ghost i: i64
+) -> Eq(seq.Opt(T), seq.Opt.some(deque.get(T, d, i, lo, hi)), seq.nth(deque.items(d), i))
+  where lo: 0 <= i, hi: i < deque.len(d) {
+  ghost let a = deque.nth_find(T, d, i, lo, hi);
+  auto
+}
+
+// The same where it is known what the sequence has there.
+fn deque.get_at(
+  ghost T: Type, ghost d: deque.Deque(T), ghost i: i64, ghost x: T,
+  ghost is: Eq(seq.Opt(T), seq.nth(deque.items(d), i), seq.Opt.some(x))
+) -> Eq(T, deque.get(T, d, i, lo, hi), x)
+  where lo: 0 <= i, hi: i < deque.len(d) {
+  seq.some_is(T, deque.get(T, d, i, lo, hi), x, eq.trans(deque.get_is(T, d, i, lo, hi), is))
+}
+
+// `f` gets value number `i`.
+fn deque.look_is(
+  ghost T: Own, ghost A: Own, ghost d: deque.Deque(T), ghost i: i64, ghost f: (ref x: T) -> A,
+  ghost x: T, ghost is: Eq(seq.Opt(T), seq.nth(deque.items(d), i), seq.Opt.some(x))
+) -> Eq(A, deque.look(T, A, d, i, f, lo, hi), f(x))
+  where lo: 0 <= i, hi: i < deque.len(d) {
+  ghost let a = deque.nth_find(T, d, i, lo, hi);
+  auto
+}
+
+// ----- Replacing a value -----
+
+fn deque.swap_front(
+  ghost T: Own, ghost front: vec.Vec(T), ghost back: vec.Vec(T), ghost dry: i64, ghost i: i64,
+  ghost x: T, ghost lo: 0 <= i, ghost hi: i < deque.len(deque.Deque.deque(T, front, back, dry)),
+  ghost here: i < vec.len(front),
+  ghost len: Eq(i64, vec.len(vec.swap(T, front, vec.len(front) - 1 - i, x).rest), vec.len(front))
+) -> Eq(
+  deque.Popped(T, vec.len(front) + vec.len(back)),
+  deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi),
+  deque.Popped.popped(
+    T, vec.len(front) + vec.len(back),
+    deque.Deque.deque(T, vec.swap(T, front, vec.len(front) - 1 - i, x).rest, back, dry),
+    vec.swap(T, front, vec.len(front) - 1 - i, x).value
+  ),
+) {
+  eq.trans(
+    seq.yes(
+      deque.Popped(T, vec.len(front) + vec.len(back)), i < vec.len(front), fn(
+        ghost h
+      ) => match vec.swap(T, front, vec.len(front) - 1 - i, x) with is {
+        taken(rest, y) => {
+          ghost let same = vec.len_swap(front, vec.len(front) - 1 - i, x, auto, auto, rest, y, is);
+          deque.Popped.popped(
+            T, vec.len(front) + vec.len(back), deque.Deque.deque(T, rest, back, dry), y
+          )
+        },
+      },
+      fn(ghost h) => match vec.swap(T, back, i - vec.len(front), x) with is {
+        taken(rest, y) => {
+          ghost let same = vec.len_swap(back, i - vec.len(front), x, auto, auto, rest, y, is);
+          deque.Popped.popped(
+            T, vec.len(front) + vec.len(back), deque.Deque.deque(T, front, rest, dry), y
+          )
+        },
+      },
+      here
+    ),
+    seq.taken(
+      T, deque.Popped(T, vec.len(front) + vec.len(back)),
+      vec.swap(T, front, vec.len(front) - 1 - i, x), fn(rest, y, ghost is) => {
+        ghost let same = vec.len_swap(front, vec.len(front) - 1 - i, x, auto, auto, rest, y, is);
+        deque.Popped.popped(
+          T, vec.len(front) + vec.len(back), deque.Deque.deque(T, rest, back, dry), y
+        )
+      },
+    ),
+  )
+}
+
+fn deque.swap_back(
+  ghost T: Own, ghost front: vec.Vec(T), ghost back: vec.Vec(T), ghost dry: i64, ghost i: i64,
+  ghost x: T, ghost lo: 0 <= i, ghost hi: i < deque.len(deque.Deque.deque(T, front, back, dry)),
+  ghost there: Eq(Bool, i < vec.len(front), false), ghost n1: 0 <= vec.len(front),
+  ghost n2: 0 <= vec.len(back),
+  ghost len: Eq(i64, vec.len(vec.swap(T, back, i - vec.len(front), x).rest), vec.len(back))
+) -> Eq(
+  deque.Popped(T, vec.len(front) + vec.len(back)),
+  deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi),
+  deque.Popped.popped(
+    T, vec.len(front) + vec.len(back),
+    deque.Deque.deque(T, front, vec.swap(T, back, i - vec.len(front), x).rest, dry),
+    vec.swap(T, back, i - vec.len(front), x).value
+  ),
+) {
+  eq.trans(
+    seq.no(
+      deque.Popped(T, vec.len(front) + vec.len(back)), i < vec.len(front), fn(
+        ghost h
+      ) => match vec.swap(T, front, vec.len(front) - 1 - i, x) with is {
+        taken(rest, y) => {
+          ghost let same = vec.len_swap(front, vec.len(front) - 1 - i, x, auto, auto, rest, y, is);
+          deque.Popped.popped(
+            T, vec.len(front) + vec.len(back), deque.Deque.deque(T, rest, back, dry), y
+          )
+        },
+      },
+      fn(ghost h) => match vec.swap(T, back, i - vec.len(front), x) with is {
+        taken(rest, y) => {
+          ghost let same = vec.len_swap(back, i - vec.len(front), x, auto, auto, rest, y, is);
+          deque.Popped.popped(
+            T, vec.len(front) + vec.len(back), deque.Deque.deque(T, front, rest, dry), y
+          )
+        },
+      },
+    ),
+    seq.taken(
+      T, deque.Popped(T, vec.len(front) + vec.len(back)), vec.swap(T, back, i - vec.len(front), x),
+      fn(rest, y, ghost is) => {
+        ghost let same = vec.len_swap(back, i - vec.len(front), x, auto, auto, rest, y, is);
+        deque.Popped.popped(
+          T, vec.len(front) + vec.len(back), deque.Deque.deque(T, front, rest, dry), y
+        )
+      },
+    ),
+  )
+}
+
+fn deque.items_swap_of(
+  ghost T: Own, ghost front: vec.Vec(T), ghost back: vec.Vec(T), ghost dry: i64, i: i64, ghost x: T,
+  ghost lo: 0 <= i, ghost hi: i < deque.len(deque.Deque.deque(T, front, back, dry))
+) -> Eq(
+  seq.Seq(T), deque.items(deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi).rest),
+  seq.set(deque.items(deque.Deque.deque(T, front, back, dry)), i, x)
+) {
+  ghost let n1 = vec.len_nonneg(front);
+  ghost let n2 = vec.len_nonneg(back);
+  ghost let is: Eq(
+    seq.Seq(T),
+    deque.items(deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi).rest),
+    seq.set(deque.items(deque.Deque.deque(T, front, back, dry)), i, x)
+  ) = if i < vec.len(front) with here {
+    ghost let l = vec.len_put(T, front, vec.len(front) - 1 - i, x);
+    ghost let a = seq.set_back(
+      T, front, vec.swap(T, front, vec.len(front) - 1 - i, x).rest, 0, vec.len(front),
+      seq.items(back, 0, vec.len(back), seq.Seq.none(T)), i, x, l,
+      seq.at_put_same(T, front, vec.len(front) - 1 - i, x, auto, auto, vec.len(front) - 1 - i),
+      fn(ghost m, ghost ne) => seq.at_put_other(T, front, vec.len(front) - 1 - i, x, auto, auto, m)
+    );
+    ghost let done: Eq(
+      seq.Seq(T),
+      deque.items(
+        deque.Deque.deque(T, vec.swap(T, front, vec.len(front) - 1 - i, x).rest, back, dry)
+      ),
+      seq.set(deque.items(deque.Deque.deque(T, front, back, dry)), i, x)
+    ) = auto;
+    seq.via(
+      deque.Popped(T, vec.len(front) + vec.len(back)), seq.Seq(T), fn(p) => deque.items(p.rest),
+      deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi),
+      deque.Popped.popped(
+        T, vec.len(front) + vec.len(back),
+        deque.Deque.deque(T, vec.swap(T, front, vec.len(front) - 1 - i, x).rest, back, dry),
+        vec.swap(T, front, vec.len(front) - 1 - i, x).value
+      ),
+      seq.set(deque.items(deque.Deque.deque(T, front, back, dry)), i, x),
+      deque.swap_front(T, front, back, dry, i, x, lo, hi, here, l), done
+    )
+  } else {
+    ghost let l = vec.len_put(T, back, i - vec.len(front), x);
+    ghost let a = seq.set_past_back(
+      T, front, 0, vec.len(front), seq.items(back, 0, vec.len(back), seq.Seq.none(T)), i, x
+    );
+    ghost let b = seq.set_items(
+      T, back, vec.swap(T, back, i - vec.len(front), x).rest, 0, vec.len(back), seq.Seq.none(T),
+      i - vec.len(front), x, l,
+      seq.at_put_same(T, back, i - vec.len(front), x, auto, auto, 0 + (i - vec.len(front))),
+      fn(ghost m, ghost ne) => seq.at_put_other(T, back, i - vec.len(front), x, auto, auto, m)
+    );
+    ghost let done: Eq(
+      seq.Seq(T),
+      deque.items(deque.Deque.deque(T, front, vec.swap(T, back, i - vec.len(front), x).rest, dry)),
+      seq.set(deque.items(deque.Deque.deque(T, front, back, dry)), i, x)
+    ) = auto;
+    seq.via(
+      deque.Popped(T, vec.len(front) + vec.len(back)), seq.Seq(T), fn(p) => deque.items(p.rest),
+      deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi),
+      deque.Popped.popped(
+        T, vec.len(front) + vec.len(back),
+        deque.Deque.deque(T, front, vec.swap(T, back, i - vec.len(front), x).rest, dry),
+        vec.swap(T, back, i - vec.len(front), x).value
+      ),
+      seq.set(deque.items(deque.Deque.deque(T, front, back, dry)), i, x),
+      deque.swap_back(T, front, back, dry, i, x, lo, hi, auto, n1, n2, l), done
+    )
+  };
+  auto
+}
+
+fn deque.swap_value_of(
+  ghost T: Own, ghost front: vec.Vec(T), ghost back: vec.Vec(T), ghost dry: i64, i: i64, ghost x: T,
+  ghost lo: 0 <= i, ghost hi: i < deque.len(deque.Deque.deque(T, front, back, dry))
+) -> Eq(
+  seq.Opt(T),
+  seq.Opt.some(deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi).value),
+  seq.nth(deque.items(deque.Deque.deque(T, front, back, dry)), i)
+) {
+  ghost let n1 = vec.len_nonneg(front);
+  ghost let n2 = vec.len_nonneg(back);
+  ghost let is: Eq(
+    seq.Opt(T),
+    seq.Opt.some(deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi).value),
+    seq.nth(deque.items(deque.Deque.deque(T, front, back, dry)), i)
+  ) = if i < vec.len(front) with here {
+    ghost let l = vec.len_put(T, front, vec.len(front) - 1 - i, x);
+    ghost let a = seq.nth_back(
+      T, front, 0, vec.len(front), seq.items(back, 0, vec.len(back), seq.Seq.none(T)), i
+    );
+    ghost let b = seq.swap_value(T, front, vec.len(front) - 1 - i, x);
+    ghost let done: Eq(
+      seq.Opt(T), seq.Opt.some(vec.swap(T, front, vec.len(front) - 1 - i, x).value),
+      seq.nth(deque.items(deque.Deque.deque(T, front, back, dry)), i)
+    ) = auto;
+    seq.via(
+      deque.Popped(T, vec.len(front) + vec.len(back)), seq.Opt(T), fn(p) => seq.Opt.some(p.value),
+      deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi),
+      deque.Popped.popped(
+        T, vec.len(front) + vec.len(back),
+        deque.Deque.deque(T, vec.swap(T, front, vec.len(front) - 1 - i, x).rest, back, dry),
+        vec.swap(T, front, vec.len(front) - 1 - i, x).value
+      ),
+      seq.nth(deque.items(deque.Deque.deque(T, front, back, dry)), i),
+      deque.swap_front(T, front, back, dry, i, x, lo, hi, here, l), done
+    )
+  } else {
+    ghost let l = vec.len_put(T, back, i - vec.len(front), x);
+    ghost let a = seq.nth_past_back(
+      T, front, 0, vec.len(front), seq.items(back, 0, vec.len(back), seq.Seq.none(T)), i
+    );
+    ghost let c = seq.nth_items(T, back, 0, vec.len(back), seq.Seq.none(T), i - vec.len(front));
+    ghost let b = seq.swap_value(T, back, i - vec.len(front), x);
+    ghost let done: Eq(
+      seq.Opt(T), seq.Opt.some(vec.swap(T, back, i - vec.len(front), x).value),
+      seq.nth(deque.items(deque.Deque.deque(T, front, back, dry)), i)
+    ) = auto;
+    seq.via(
+      deque.Popped(T, vec.len(front) + vec.len(back)), seq.Opt(T), fn(p) => seq.Opt.some(p.value),
+      deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi),
+      deque.Popped.popped(
+        T, vec.len(front) + vec.len(back),
+        deque.Deque.deque(T, front, vec.swap(T, back, i - vec.len(front), x).rest, dry),
+        vec.swap(T, back, i - vec.len(front), x).value
+      ),
+      seq.nth(deque.items(deque.Deque.deque(T, front, back, dry)), i),
+      deque.swap_back(T, front, back, dry, i, x, lo, hi, auto, n1, n2, l), done
+    )
+  };
+  auto
+}
+
+fn deque.items_swap(
+  ghost T: Own, ghost d: deque.Deque(T), ghost i: i64, ghost x: T
+) -> Eq(seq.Seq(T), deque.items(deque.swap(T, d, i, x, lo, hi).rest), seq.set(deque.items(d), i, x))
+  where lo: 0 <= i, hi: i < deque.len(d) {
+  ghost let is: (ghost hi: i < deque.len(d))
+    -> Eq(
+      seq.Seq(T), deque.items(deque.swap(T, d, i, x, lo, hi).rest), seq.set(deque.items(d), i, x)
+    ) = match d {
+      deque(front, back, dry) => fn(ghost hi) => deque.items_swap_of(
+        T, front, back, dry, i, x, lo, hi
+      ),
+    };
+  eq.trans(is(hi), refl(seq.Seq(T), seq.set(deque.items(d), i, x)))
+}
+
+fn deque.swap_value(
+  ghost T: Own, ghost d: deque.Deque(T), ghost i: i64, ghost x: T
+) -> Eq(seq.Opt(T), seq.Opt.some(deque.swap(T, d, i, x, lo, hi).value), seq.nth(deque.items(d), i))
+  where lo: 0 <= i, hi: i < deque.len(d) {
+  ghost let is: (ghost hi: i < deque.len(d))
+    -> Eq(
+      seq.Opt(T), seq.Opt.some(deque.swap(T, d, i, x, lo, hi).value), seq.nth(deque.items(d), i)
+    ) = match d {
+      deque(front, back, dry) => fn(ghost hi) => deque.swap_value_of(
+        T, front, back, dry, i, x, lo, hi
+      ),
+    };
+  eq.trans(is(hi), refl(seq.Opt(T), seq.nth(deque.items(d), i)))
+}
+
+// ----- Folding -----
+
+fn deque.fold_back(
+  ghost T: Own, ghost A: Own, ghost v: vec.Vec(T), ghost z: i64, k: i64, ghost onto: seq.Seq(T),
+  ghost acc: A, ghost f: (acc: A, ref x: T) -> A
+) -> Eq(
+  A, seq.fold(seq.back(v, z, k, onto), acc, fn(a) => fn(ghost x) => f(a, x)),
+  seq.fold(onto, deque.fold_front(v, k, acc, f), fn(a) => fn(ghost x) => f(a, x))
+)
+  where k <= vec.len(v), 0 <= z, z <= 0 decreases k {
+  ghost let is: Eq(
+    A, seq.fold(seq.back(v, z, k, onto), acc, fn(a) => fn(ghost x) => f(a, x)),
+    seq.fold(onto, deque.fold_front(v, k, acc, f), fn(a) => fn(ghost x) => f(a, x))
+  ) = if 0 < k {
+    ghost let next = deque.fold_back(T, A, v, z, k - 1, onto, f(acc, v[k - 1]), f);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+fn deque.fold_is(
+  ghost T: Own, ghost A: Own, ghost d: deque.Deque(T), ghost start: A,
+  ghost f: (acc: A, ref x: T) -> A
+) -> Eq(
+  A, deque.fold(d, start, f), seq.fold(deque.items(d), start, fn(a) => fn(ghost x) => f(a, x))
+) {
+  ghost let a = deque.fold_back(
+    T, A, d.front, 0, vec.len(d.front), seq.items(d.back, 0, vec.len(d.back), seq.Seq.none()),
+    start, f
+  );
+  ghost let b = seq.fold_items(
+    T, A, d.back, 0, seq.Seq.none(), deque.fold_front(d.front, vec.len(d.front), start, f), f
+  );
+  auto
+}
+
+// ----- One vector -----
+
+fn deque.move_all_is(
+  ghost T: Own, ghost to: vec.Vec(T), ghost from: vec.Vec(T)
+) -> Eq(
+  vec.Vec(T), deque.move_all(to, from),
+  deque.move_all(vec.push(to, vec.pop(T, from).value), vec.pop(T, from).rest)
+)
+  where 0 < vec.len(from) {
+  ghost let len = vec.len_rest(T, from);
+  ghost let u = deque.move_all.unfold(T, to, from);
+  ghost let l = seq.last_is(
+    T, vec.Vec(T), from, auto, fn(r, x, ghost l) => deque.move_all(vec.push(to, x), r), len
+  );
+  eq.trans(
+    u,
+    eq.trans(
+      seq.yes(
+        vec.Vec(T), 0 < vec.len(from),
+        fn(ghost h) => match vec.take_last(T, from) {
+          removed(r, x, l) => deque.move_all(vec.push(to, x), r),
+        },
+        fn(ghost h) => to
+      ),
+      l
+    ),
+  )
+}
+
+// What is moved over stands behind what was there, the last value first.
+fn deque.len_move_all(
+  ghost T: Own, n: i64, ghost to: vec.Vec(T), ghost from: vec.Vec(T)
+) -> Eq(i64, vec.len(deque.move_all(to, from)), vec.len(to) + vec.len(from))
+  where Eq(i64, vec.len(from), n), 0 <= n,
+    vec.len(to) <= 9223372036854775807 - vec.len(from) decreases n {
+  ghost let n1 = vec.len_nonneg(from);
+  ghost let n2 = vec.len_nonneg(to);
+  ghost let is: Eq(i64, vec.len(deque.move_all(to, from)), vec.len(to) + vec.len(from)) = if 0 < n {
+    ghost let len = vec.len_rest(T, from);
+    ghost let grown = vec.len_push(to, vec.pop(T, from).value);
+    ghost let s = deque.move_all_is(T, to, from);
+    ghost let next = deque.len_move_all(
+      T, n - 1, vec.push(to, vec.pop(T, from).value), vec.pop(T, from).rest
+    );
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+fn deque.items_move_all(
+  ghost T: Own, n: i64, ghost to: vec.Vec(T), ghost from: vec.Vec(T), ghost onto: seq.Seq(T)
+) -> Eq(
+  seq.Seq(T), seq.items(deque.move_all(to, from), 0, vec.len(deque.move_all(to, from)), onto),
+  seq.items(to, 0, vec.len(to), seq.back(from, 0, vec.len(from), onto))
+)
+  where Eq(i64, vec.len(from), n), 0 <= n,
+    vec.len(to) <= 9223372036854775807 - vec.len(from) decreases n {
+  ghost let n1 = vec.len_nonneg(from);
+  ghost let n2 = vec.len_nonneg(to);
+  ghost let is: Eq(
+    seq.Seq(T), seq.items(deque.move_all(to, from), 0, vec.len(deque.move_all(to, from)), onto),
+    seq.items(to, 0, vec.len(to), seq.back(from, 0, vec.len(from), onto))
+  ) = if 0 < n {
+    ghost let len = vec.len_rest(T, from);
+    ghost let grown = vec.len_push(to, vec.pop(T, from).value);
+    ghost let s = deque.move_all_is(T, to, from);
+    ghost let next = deque.items_move_all(
+      T, n - 1, vec.push(to, vec.pop(T, from).value), vec.pop(T, from).rest, onto
+    );
+    ghost let a = seq.items_push(
+      T, to, vec.pop(T, from).value,
+      seq.back(vec.pop(T, from).rest, 0, vec.len(vec.pop(T, from).rest), onto)
+    );
+    ghost let b = seq.back_pop(T, from, auto, onto);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+fn deque.back_move_all(
+  ghost T: Own, n: i64, ghost to: vec.Vec(T), ghost from: vec.Vec(T), ghost onto: seq.Seq(T)
+) -> Eq(
+  seq.Seq(T), seq.back(deque.move_all(to, from), 0, vec.len(deque.move_all(to, from)), onto),
+  seq.items(from, 0, vec.len(from), seq.back(to, 0, vec.len(to), onto))
+)
+  where Eq(i64, vec.len(from), n), 0 <= n,
+    vec.len(to) <= 9223372036854775807 - vec.len(from) decreases n {
+  ghost let n1 = vec.len_nonneg(from);
+  ghost let n2 = vec.len_nonneg(to);
+  ghost let is: Eq(
+    seq.Seq(T), seq.back(deque.move_all(to, from), 0, vec.len(deque.move_all(to, from)), onto),
+    seq.items(from, 0, vec.len(from), seq.back(to, 0, vec.len(to), onto))
+  ) = if 0 < n {
+    ghost let len = vec.len_rest(T, from);
+    ghost let grown = vec.len_push(to, vec.pop(T, from).value);
+    ghost let s = deque.move_all_is(T, to, from);
+    ghost let next = deque.back_move_all(
+      T, n - 1, vec.push(to, vec.pop(T, from).value), vec.pop(T, from).rest, onto
+    );
+    ghost let a = seq.back_push(T, to, vec.pop(T, from).value, onto);
+    ghost let b = seq.items_pop(T, from, auto, seq.back(to, 0, vec.len(to), onto));
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+fn deque.items_to_vec(
+  ghost T: Own, ghost d: deque.Deque(T)
+) -> Eq(seq.Seq(T), seq.of_vec(deque.to_vec(d)), deque.items(d))
+  where room: 0 <= deque.len(d) {
+  ghost let is: (ghost room: 0 <= deque.len(d)) -> Eq(
+    seq.Seq(T), seq.of_vec(deque.to_vec(d)), deque.items(d)
+  ) = match d {
+    deque(front, back, dry) => fn(ghost room) => {
+      ghost let e: vec.Vec(T) = vec.new();
+      ghost let e0 = vec.len_new(T);
+      ghost let n = vec.len_nonneg(front);
+      ghost let n2 = vec.len_nonneg(back);
+      ghost let a = deque.items_move_all(
+        T, vec.len(front), vec.new(T), front, seq.items(back, 0, vec.len(back), seq.Seq.none())
+      );
+      ghost let b = deque.back_move_all(T, vec.len(back), vec.new(T), back, seq.Seq.none());
+      ghost let la = deque.len_move_all(T, vec.len(front), vec.new(T), front);
+      ghost let lb = deque.len_move_all(T, vec.len(back), vec.new(T), back);
+      ghost let c = deque.items_move_all(
+        T, vec.len(back), deque.move_all(T, vec.new(T), front), deque.move_all(T, vec.new(T), back),
+        seq.Seq.none()
+      );
+      auto
+    },
+  };
+  eq.trans(is(room), refl(seq.Seq(T), deque.items(d)))
+}

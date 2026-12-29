@@ -267,6 +267,36 @@ fn the_laws_of_maps_prove_no_more_than_is_so() {
     assert!(!program("map.len(map.set(m, a, 7)) == map.len(m) + 1", "map.len_put(map.set_put(right, a, 7))"));
 }
 
+/// The laws of queues prove what is so and nothing else.
+#[test]
+fn the_laws_of_queues_prove_no_more_than_is_so() {
+    let dir = TempDir::new("deque_laws");
+    let program = |claim: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/deque.vow\";\nimport \"std/laws/deque.vow\";\nimport \"std/laws/seq.vow\";\n\
+             fn claim(ghost d: deque.Deque(i64), ghost a: i64, ghost b: i64) -> Eq(seq.Seq(i64), {claim})\n  \
+             where room: 0 <= deque.len(d) && deque.len(d) < 1000, some: 2 < deque.len(d) {{\n  ghost let is = {uses};\n  auto\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let back = "deque.items_push_back(i64, d, a)";
+    assert!(program("deque.items(deque.push_back(d, a)), seq.append(deque.items(d), seq.one(a))", back));
+    assert!(!program("deque.items(deque.push_back(d, a)), seq.append(deque.items(d), seq.one(b))", back));
+    assert!(!program("deque.items(deque.push_back(d, a)), seq.Seq.more(a, deque.items(d))", back));
+    let front = "deque.items_pop_front(i64, d)";
+    let (rest, value) = ("deque.items(deque.pop_front(d).rest)", "deque.pop_front(d).value");
+    assert!(program(&format!("deque.items(d), seq.Seq.more({value}, {rest})"), front));
+    assert!(!program(&format!("deque.items(d), {rest}"), front));
+    assert!(!program(&format!("deque.items(d), seq.append({rest}, seq.one({value}))"), front));
+    let swap = "deque.items_swap(i64, d, 1, a)";
+    assert!(program("deque.items(deque.swap(d, 1, a).rest), seq.set(deque.items(d), 1, a)", swap));
+    assert!(!program("deque.items(deque.swap(d, 1, a).rest), seq.set(deque.items(d), 2, a)", swap));
+    assert!(!program("deque.items(deque.swap(d, 1, a).rest), deque.items(d)", swap));
+}
+
 /// `sort.stable_keeps` is about the stable sort and about elements that may both stand first.
 #[test]
 fn the_laws_of_sorting_prove_no_more_than_is_so() {
