@@ -220,6 +220,8 @@ pythons! { zone_like_python zone dates_like_python dates cron_like_python cron y
 fn the_library_text_names_what_is_there() {
     let read = |name: &str| std::fs::read_to_string(root().join(name)).expect("read");
     let text = read("docs/LIBRARY.md") + &read("docs/DATA.md");
+    // The laws of a module may stand in several files, such as those of `bigint`.
+    let laws: String = vow_files(&root().join("std/laws")).iter().map(|p| std::fs::read_to_string(p).expect("read")).collect();
     let mut seen = 0;
     for name in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')) {
         let Some((module, item)) = name.trim_end_matches('.').split_once('.') else { continue };
@@ -227,7 +229,7 @@ fn the_library_text_names_what_is_there() {
             continue;
         }
         let mut source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
-        source += &std::fs::read_to_string(root().join(format!("std/laws/{module}.vow"))).unwrap_or_default();
+        source += &laws;
         let item = item.split('.').next().unwrap_or(item);
         let declared = ["fn", "proc", "type", "service", "const", "interface"].iter().any(|k| {
             source.lines().any(|l| {
@@ -666,4 +668,33 @@ fn the_laws_of_division_of_big_numbers_prove_no_more_than_is_so() {
     assert!(program("bigint.Within(bigint.div(a, b), 1000)", "1", some, "bigint.div_within(a, b, 1000, wa, wb, some)"));
     assert!(!program("bigint.Within(bigint.div(a, b), 999)", "1", some, "bigint.div_within(a, b, 1000, wa, wb, some)"));
     assert!(program("bigint.Within(bigint.rem(a, b), 1)", "1", some, "bigint.rem_within(a, b, 1000, wa, wb, some)"));
+}
+
+/// The laws of `change` in `std/laws/intmap.vow`: what the function makes of the old value or of none, and only at its key.
+#[test]
+fn the_laws_of_a_changed_value_prove_no_more_than_is_so() {
+    let dir = TempDir::new("change_laws");
+    let program = |claim: &str, given: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/intmap.vow\";\nimport \"std/laws/intmap.vow\";\nimport \"std/option.vow\";\n\
+             fn more(old: option.Owned(i64)) -> i64 {{ match old {{ none => 1, some(x) => x +% 1 }} }}\n\
+             fn claim(ghost m: intmap.Map(i64), ghost right: intmap.Right(i64, m), ghost a: i64, ghost b: i64) -> {claim}\n  \
+             where room: intmap.len(m) < 1000{given} {{\n  ghost let is = {uses};\n  auto\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let at = |none: i64, by: i64| {
+        format!("Eq(i64, intmap.get(intmap.change(m, a, more), a, 0), intmap.look(i64, i64, m, a, {none}, fn(x: i64) => x +% {by}))")
+    };
+    let here = "intmap.get_change(right, a, more, 0)";
+    assert!(program(&at(1, 1), "", here));
+    assert!(!program(&at(0, 1), "", here));
+    assert!(!program(&at(1, 2), "", here));
+    let other = "intmap.get_change_other(right, a, more, b, 0)";
+    let kept = "intmap.get(intmap.change(m, a, more), b, 0) == intmap.get(m, b, 0)";
+    assert!(program(kept, ", ne: a != b", other));
+    assert!(!program(kept, ", ne: a <= b", other));
 }

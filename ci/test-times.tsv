@@ -6,7 +6,7 @@ vow-cli:test:e2e	334
 vow-syntax:test:robust	291
 vow-cli:test:db	230
 vow-cli:lib:vow_cli	229
-vow-cli:test:stdlib	195
+vow-cli:test:stdlib	255
 vow-backend:test:par	174
 vow-cli:test:parallel	150
 vow-cli:test:processors	139
@@ -21,7 +21,7 @@ vow-backend:test:sys	114
 vow-lower:lib:vow_lower	111
 vow-backend:test:straight	110
 vow-cli:test:properties	104
-vow-cli:test:light	103
+vow-cli:test:light	400
 vow-backend:test:random	102
 vow-lsp:test:engine	100
 vow-cli:test:work	130
