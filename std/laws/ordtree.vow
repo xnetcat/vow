@@ -8375,6 +8375,307 @@ fn ordmap.put_is(
   )
 }
 
+// ----- The keys of the root -----
+
+// Node `j` has a key, or its first child is full, so that the next key that is put in divides it.
+type ordmap.Fit(ghost K: Own, ghost V: Own, nodes: vec.Vec(ordmap.Node(K, V)), j: i64) {
+  fit(
+    ghost each: (ghost n: ordmap.Node(K, V)) -> (ghost c: i64)
+      -> (ghost at: Eq(seq.Opt(ordmap.Node(K, V)), seq.at(nodes, j), seq.Opt.some(n)))
+      -> (ghost kid: Eq(seq.Opt(i64), seq.at(n.kids, 0), seq.Opt.some(c)))
+      -> 1 <= vec.len(n.keys) || 63 <= ordmap.size(K, V, nodes, c),
+  ),
+}
+fn ordmap.fit_some(
+  ghost K: Own, ghost V: Own, ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost j: i64,
+  ghost p: ordmap.Node(K, V),
+  ghost at: Eq(seq.Opt(ordmap.Node(K, V)), seq.at(nodes, j), seq.Opt.some(p)),
+  ghost some: 1 <= vec.len(p.keys)
+) -> ordmap.Fit(K, V, nodes, j) {
+  ordmap.Fit.fit(K, V, nodes, j, fn(ghost n, ghost c, ghost is, ghost kid) => {
+    ghost let l: Eq(i64, vec.len(n.keys), vec.len(p.keys)) = eq.cong(
+      ordmap.Node(K, V), i64, fn(ref z: ordmap.Node(K, V)) => vec.len(z.keys), n, p,
+      ordmap.opt_same(ordmap.Node(K, V), seq.at(nodes, j), n, p, is, at)
+    );
+    auto
+  })
+}
+fn ordmap.fit_as(
+  ghost K: Own, ghost V: Own, ghost a: ordmap.Changed(K, V), ghost b: ordmap.Changed(K, V),
+  ghost j: i64, ghost is: Eq(ordmap.Changed(K, V), b, a), ghost fit: ordmap.Fit(K, V, a.nodes, j)
+) -> ordmap.Fit(K, V, b.nodes, j) {
+  eq.subst(
+    ordmap.Changed(K, V), fn(z: ordmap.Changed(K, V)) => ordmap.Fit(K, V, z.nodes, j), a, b,
+    eq.sym(is), ordmap.Fit.fit(K, V, a.nodes, j, fit.each)
+  )
+}
+fn ordmap.fit_leaf(
+  ghost K: Own, ghost V: Own, ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64),
+  ghost s: ordmap.Plan(K, V), ghost j: i64, ghost good: ordmap.Good(K, V, nodes, spare, s, 0),
+  ghost lev: s.level(j) == 0
+) -> ordmap.Fit(K, V, nodes, j) {
+  ordmap.Fit.fit(K, V, nodes, j, fn(ghost n, ghost c, ghost is, ghost kid) => {
+    ghost let f = good.each(j, n, is, auto);
+    ghost let ff = f.fan;
+    ghost let ki = ordmap.inside(i64, n.kids, 0, c, kid);
+    auto
+  })
+}
+fn ordmap.fit_found(
+  ghost K: Own, ghost V: Own, ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64),
+  ghost j: i64, ghost n: ordmap.Node(K, V), ghost i: i64, ghost key: K, ghost value: V,
+  ghost c: ordmap.Changed(K, V), ghost ihi: 0 <= i && i < vec.len(n.keys),
+  ghost to: ordmap.Swapped(K, V, nodes, spare, j, n, i, key, value, c)
+) -> ordmap.Fit(K, V, c.nodes, j) {
+  ghost let len = to.len;
+  ghost let ch: ordmap.Changing(
+    K, V, nodes, spare, j, to.m, ordmap.Left.some(to.was_key, to.was_value), c
+  ) = to.to;
+  ordmap.fit_some(
+    K, V, c.nodes, j, to.m,
+    eq.trans(
+      ch.put(j),
+      ordmap.pick_first(seq.Opt(ordmap.Node(K, V)), j, j, seq.Opt.some(to.m), seq.at(nodes, j))
+    ),
+  )
+}
+fn ordmap.fit_split(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost nodes: vec.Vec(ordmap.Node(K, V)),
+  ghost spare: vec.Vec(i64), ghost s: ordmap.Plan(K, V), ghost L: i64, ghost j: i64,
+  ghost n: ordmap.Node(K, V), ghost i: i64, ghost key: K, ghost value: V, ghost left: i64,
+  ghost good: ordmap.Good(K, V, nodes, spare, s, L),
+  ghost at: Eq(seq.Opt(ordmap.Node(K, V)), seq.at(nodes, j), seq.Opt.some(n)),
+  ghost lev: s.level(j) == L, ghost llo: 0 <= L, ghost lhi: L <= 100,
+  ghost sorted: ordmap.Sorted(K, V, le, s.has(j)), ghost jlo: 0 <= j, ghost jhi: j < vec.len(nodes),
+  ghost some: 0 < left, ghost div: ordmap.Div(K, V, le, key, n, i), ghost c: i64,
+  ghost k: ordmap.Node(K, V),
+  ghost at_k: Eq(seq.Opt(ordmap.Node(K, V)), seq.at(nodes, c), seq.Opt.some(k)),
+  ghost kid: Eq(seq.Opt(i64), seq.at(n.kids, i), seq.Opt.some(c)),
+  ghost csize: 63 <= ordmap.size(K, V, nodes, c), ghost jsize: ordmap.size(K, V, nodes, j) < 63,
+  ghost room: vec.len(nodes) < 9000000000000000000, ghost lo: 0 <= i,
+  ghost is: Eq(
+    ordmap.Step(j), ordmap.step(K, V, le, nodes, key, j),
+    ordmap.Step.under(j, i, c, ordmap.size(K, V, nodes, c), i == vec.len(vec.at(nodes, j).keys))
+  ),
+  ghost next: (ghost u: ordmap.Plan(K, V))
+    -> (
+      ghost g: ordmap.Good(
+        K, V, ordmap.split_kid(K, V, nodes, spare, j, i).nodes,
+        ordmap.split_kid(K, V, nodes, spare, j, i).spare, u, L
+      )
+    ) -> (ghost l: u.level(j) == L) -> (ghost so: ordmap.Sorted(K, V, le, u.has(j)))
+    -> (ghost rm: vec.len(ordmap.split_kid(K, V, nodes, spare, j, i).nodes) - 1 <= vec.len(nodes))
+    -> (ghost re: ordmap.Ready(K, V, le, ordmap.split_kid(K, V, nodes, spare, j, i).nodes, key, j))
+    -> (ghost fit: ordmap.Fit(K, V, ordmap.split_kid(K, V, nodes, spare, j, i).nodes, j))
+    -> ordmap.Fit(
+      K, V,
+      ordmap.put_in(
+        K, V, le, ordmap.split_kid(K, V, nodes, spare, j, i).nodes,
+        ordmap.split_kid(K, V, nodes, spare, j, i).spare, j, key, value, left - 1
+      ).nodes,
+      j
+    ),
+) -> ordmap.Fit(K, V, ordmap.put_in(K, V, le, nodes, spare, j, key, value, left).nodes, j) {
+  ghost let ck = ordmap.put_kid(K, V, nodes, spare, s, L, j, n, i, c, good, at, kid, lev);
+  ghost let fine = good.each(j, n, at, auto);
+  ghost let ff = fine.fan;
+  ghost let ki = ordmap.inside(i64, n.kids, i, c, kid);
+  ghost let ksmall = k.small;
+  ghost let s1 = ordmap.size_at(K, V, nodes, j, n, at);
+  ghost let s2 = ordmap.size_at(K, V, nodes, c, k, at_k);
+  ghost let sp: ordmap.Splitted(
+    K, V, nodes, spare, j, n, i, c, k, ordmap.split_kid(K, V, nodes, spare, j, i)
+  ) = ordmap.splitted_is(
+    K, V, nodes, spare, j, i, n, c, k, auto, auto, auto, auto, auto, auto, auto, auto, kid, auto,
+    auto,
+    fn(ghost r, ghost top) => ordmap.free_hole(
+      K, V, nodes, spare, s, L, j, c, good, auto, auto, auto, r, top
+    ),
+    auto, at, at_k
+  );
+  ghost let tl = sp.len;
+  ghost let lk = sp.lk;
+  ghost let t: ordmap.Tree(K, V) = ordmap.split_kid(K, V, nodes, spare, j, i);
+  ghost let w = ordmap.split_went_at(
+    K, V, nodes, spare, s, L, j, i, n, c, k, t, good, at, at_k, kid, sp
+  );
+  ghost let p = w.frame.place(j, auto);
+  ghost let re = ordmap.split_ready_at(
+    K, V, le, order, key, nodes, spare, s, L, j, i, n, c, k, t, good, at, at_k, kid, sp, auto, auto,
+    auto, auto, sorted, div
+  );
+  ghost let tj: Eq(seq.Opt(ordmap.Node(K, V)), seq.at(t.nodes, j), seq.Opt.some(sp.p)) = eq.trans(
+    sp.at(j),
+    ordmap.pick_first(
+      seq.Opt(ordmap.Node(K, V)), j, j, seq.Opt.some(sp.p),
+      if j == sp.r {
+        seq.Opt.some(sp.h.b)
+      } else if j == c {
+        seq.Opt.some(sp.h.a)
+      } else {
+        seq.at(nodes, j)
+      },
+    ),
+  );
+  ordmap.fit_as(
+    K, V,
+    ordmap.put_in(
+      K, V, le, ordmap.split_kid(K, V, nodes, spare, j, i).nodes,
+      ordmap.split_kid(K, V, nodes, spare, j, i).spare, j, key, value, left - 1
+    ),
+    ordmap.put_in(K, V, le, nodes, spare, j, key, value, left), j,
+    ordmap.put_split(
+      K, V, le, nodes, spare, j, key, value, left, auto, auto, i, c, ordmap.size(K, V, nodes, c),
+      i == vec.len(vec.at(nodes, j).keys), lo, is
+    ),
+    next(
+      w.t, w.good, auto, ordmap.sorted_same(K, V, le, s.has(j), w.t.has(j), sorted, w.has), auto,
+      re, ordmap.fit_some(K, V, t.nodes, j, sp.p, tj)
+    ),
+  )
+}
+
+// `ordmap.put_in` leaves a node that way.
+fn ordmap.put_fit(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost nodes: vec.Vec(ordmap.Node(K, V)),
+  ghost spare: vec.Vec(i64), ghost s: ordmap.Plan(K, V), ghost L: i64, ghost j: i64, ghost key: K,
+  ghost value: V, ghost left: i64, ghost tight: Bool,
+  ghost good: ordmap.Good(K, V, nodes, spare, s, L), ghost lev: s.level(j) == L, ghost llo: 0 <= L,
+  ghost lhi: L <= 100, ghost sorted: ordmap.Sorted(K, V, le, s.has(j)),
+  ghost room: vec.len(nodes) < 9000000000000000000,
+  ghost more_room: vec.len(nodes) + left < 9000000000000000000, ghost lfew: left <= 1000,
+  ghost fuel: (if tight { 2 * L + 1 } else { 2 * L + 2 }) <= left,
+  ghost open: tight || ordmap.size(K, V, nodes, j) < 63, ghost deep: !tight || 1 <= L,
+  ghost ready: (ghost is: tight) -> ordmap.Ready(K, V, le, nodes, key, j),
+  ghost fit: ordmap.Fit(K, V, nodes, j)
+) -> ordmap.Fit(K, V, ordmap.put_in(K, V, le, nodes, spare, j, key, value, left).nodes, j)
+  decreases left {
+  ghost let jin = good.there(j, auto);
+  ghost let fine = good.each(j, vec.at(nodes, j), seq.at_is(ordmap.Node(K, V), nodes, j), auto);
+  ghost let ff = fine.fan;
+  ghost let nsmall = vec.at(nodes, j).small;
+  ghost let r: ordmap.Fit(
+    K, V, ordmap.put_in(K, V, le, nodes, spare, j, key, value, left).nodes, j
+  ) = if L == 0 {
+    ghost let zero: Eq(i64, L, 0) = auto;
+    ghost let p = ordmap.put_is(
+      K, V, le, order, nodes, spare, s, L, j, key, value, left, tight, good, lev, llo, lhi, sorted,
+      room, more_room, lfew, fuel, open, deep, ready
+    );
+    ghost let pl = p.went.frame.place(j, auto);
+    ordmap.fit_leaf(
+      K, V, ordmap.put_in(K, V, le, nodes, spare, j, key, value, left).nodes,
+      ordmap.put_in(K, V, le, nodes, spare, j, key, value, left).spare, p.went.t, j,
+      eq.subst(
+        i64,
+        fn(z: i64) => ordmap.Good(
+          K, V, ordmap.put_in(K, V, le, nodes, spare, j, key, value, left).nodes,
+          ordmap.put_in(K, V, le, nodes, spare, j, key, value, left).spare, p.went.t, z
+        ),
+        L, 0, zero, p.went.good
+      ),
+    )
+  } else {
+    match ordmap.step_is(K, V, le, nodes, key, j) {
+      found(i, leaf, div, here, lo, inside, none, is) => ordmap.fit_as(
+        K, V, ordmap.exchange(K, V, nodes, spare, j, i, key, value),
+        ordmap.put_in(K, V, le, nodes, spare, j, key, value, left), j,
+        ordmap.put_found(K, V, le, nodes, spare, j, key, value, left, auto, auto, i, leaf, lo, is),
+        ordmap.fit_found(
+          K, V, nodes, spare, j, vec.at(nodes, j), i, key, value,
+          ordmap.exchange(K, V, nodes, spare, j, i, key, value), auto,
+          ordmap.exchange_was(
+            K, V, nodes, spare, j, i, key, value, vec.at(nodes, j),
+            seq.at_is(ordmap.Node(K, V), nodes, j), auto, auto, lo, inside
+          ),
+        ),
+      ),
+      here(i, div, not, lo, none, is) => {
+        ghost let dh = div.hi;
+        sort.clash(
+          ordmap.Fit(K, V, ordmap.put_in(K, V, le, nodes, spare, j, key, value, left).nodes, j),
+          vec.len(vec.at(nodes, j).kids) <= i
+        )
+      },
+      under(i, c, div, not, lo, kid, is) => {
+        ghost let ck = ordmap.put_kid(
+          K, V, nodes, spare, s, L, j, vec.at(nodes, j), i, c, good,
+          seq.at_is(ordmap.Node(K, V), nodes, j), kid, lev
+        );
+        if ordmap.size(K, V, nodes, c) < 63 {
+          ghost let p = ordmap.put_is(
+            K, V, le, order, nodes, spare, s, L - 1, c, key, value, left - 1, false,
+            ordmap.good_low(K, V, nodes, spare, s, L, L - 1, good), auto, auto, auto,
+            ordmap.sorted_kid(
+              K, V, le, vec.at(nodes, j), s.has, i, c, s.has(j), kid, fine.has, sorted
+            ),
+            auto, auto, auto, auto, auto, auto,
+            fn(ghost no) => sort.clash(ordmap.Ready(K, V, le, nodes, key, c), false)
+          );
+          ghost let jl: L - 1 <= s.level(j) = auto;
+          ghost let nj = eq.trans(
+            p.went.frame.node(j, auto, auto), seq.at_is(ordmap.Node(K, V), nodes, j)
+          );
+          ghost let c0: i64 = vec.at(vec.at(nodes, j).kids, 0);
+          ghost let k0: Eq(
+            seq.Opt(i64), seq.at(vec.at(nodes, j).kids, 0), seq.Opt.some(c0)
+          ) = seq.at_is(i64, vec.at(nodes, j).kids, 0);
+          ghost let fe = fit.each(vec.at(nodes, j), c0, seq.at_is(ordmap.Node(K, V), nodes, j), k0);
+          ghost let dh = div.hi;
+          ghost let any: 1 <= vec.len(vec.at(nodes, j).keys) = if vec.len(vec.at(nodes, j).keys)
+            == 0 {
+            ghost let cc: Eq(i64, c0, c) = seq.some_is(
+              i64, c0, c,
+              eq.trans(eq.sym(k0), eq.trans(seq.at_same(i64, vec.at(nodes, j).kids, 0, i), kid))
+            );
+            ghost let sc: Eq(
+              i64, ordmap.size(K, V, nodes, c0), ordmap.size(K, V, nodes, c)
+            ) = eq.cong(i64, i64, fn(z: i64) => ordmap.size(K, V, nodes, z), c0, c, cc);
+            auto
+          } else {
+            auto
+          };
+          ordmap.fit_as(
+            K, V, ordmap.put_in(K, V, le, nodes, spare, c, key, value, left - 1),
+            ordmap.put_in(K, V, le, nodes, spare, j, key, value, left), j,
+            ordmap.put_down(
+              K, V, le, nodes, spare, j, key, value, left, auto, auto, i, c,
+              ordmap.size(K, V, nodes, c), i == vec.len(vec.at(nodes, j).keys), lo, is
+            ),
+            ordmap.fit_some(
+              K, V, ordmap.put_in(K, V, le, nodes, spare, c, key, value, left - 1).nodes, j,
+              vec.at(nodes, j), nj, any
+            ),
+          )
+        } else {
+          ghost let loose: !tight = if tight with yes {
+            ghost let y = ready(yes).each(
+              vec.at(nodes, j), i, c, seq.at_is(ordmap.Node(K, V), nodes, j), div, kid
+            );
+            auto
+          } else {
+            auto
+          };
+          ordmap.fit_split(
+            K, V, le, order, nodes, spare, s, L, j, vec.at(nodes, j), i, key, value, left, good,
+            seq.at_is(ordmap.Node(K, V), nodes, j), lev, auto, auto, sorted, auto, auto, auto, div,
+            c, vec.at(nodes, c), seq.at_is(ordmap.Node(K, V), nodes, c), kid, auto, auto, auto, lo,
+            is,
+            fn(ghost u, ghost g, ghost l, ghost so, ghost rm, ghost re, ghost ft) => ordmap.put_fit(
+              K, V, le, order, ordmap.split_kid(K, V, nodes, spare, j, i).nodes,
+              ordmap.split_kid(K, V, nodes, spare, j, i).spare, u, L, j, key, value, left - 1, true,
+              g, auto, auto, auto, so, auto, auto, auto, auto, auto, auto, fn(ghost yes) => re, ft
+            ),
+          )
+        }
+      },
+    }
+  };
+  ordmap.Fit.fit(K, V, ordmap.put_in(K, V, le, nodes, spare, j, key, value, left).nodes, j, r.each)
+}
+
 fn ordmap.sorted_none(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool
 ) -> ordmap.Sorted(K, V, le, seq.Seq.none(ordmap.Entry(K, V))) {
@@ -8468,7 +8769,7 @@ type ordmap.Rooted(
     ghost s: ordmap.Plan(K, V), ghost good: ordmap.Good(K, V, nodes, spare, s, height),
     ghost lev: s.level(root) == height, ghost low: 0 <= height, ghost up: s.up(root) < 0,
     ghost is: Eq(seq.Seq(ordmap.Entry(K, V)), s.has(root), all),
-    ghost sorted: ordmap.Sorted(K, V, le, all), ghost most: (ghost x: i64) -> s.level(x) <= height
+    ghost sorted: ordmap.Sorted(K, V, le, all), ghost fit: ordmap.Fit(K, V, nodes, root)
   ),
 }
 
@@ -8568,7 +8869,8 @@ fn ordmap.root_put(
   );
   ordmap.Rooting.rooting(
     K, V, le, root, height, all, key, value,
-    ordmap.put_in(K, V, le, nodes, spare, root, key, value, left), p.new, ordmap.Rooted.rooted(
+    ordmap.put_in(K, V, le, nodes, spare, root, key, value, left), p.new,
+    ordmap.Rooted.rooted(
       K, V, le, ordmap.put_in(K, V, le, nodes, spare, root, key, value, left).nodes,
       ordmap.put_in(K, V, le, nodes, spare, root, key, value, left).spare, root, height, p.new, w.t,
       w.good, auto, auto, auto, w.has,
@@ -8576,22 +8878,43 @@ fn ordmap.root_put(
         K, V, le, order, all, key, value,
         ordmap.put_in(K, V, le, nodes, spare, root, key, value, left).left, p.new, tree.sorted, put
       ),
-      fn(ghost x) => {
-        ghost let m = tree.most(x);
-        ghost let q: w.t.level(x) <= height = if height <= w.t.level(x) {
-          ghost let pl = w.frame.place(x, auto);
-          auto
-        } else {
-          auto
-        };
-        q
-      },
+      ordmap.put_fit(
+        K, V, le, order, nodes, spare, s, height, root, key, value, left, false, tree.good, auto,
+        auto, auto, ordmap.sorted_same(K, V, le, all, s.has(root), tree.sorted, tree.is), auto,
+        auto, auto, auto, auto, auto,
+        fn(ghost no) => sort.clash(ordmap.Ready(K, V, le, nodes, key, root), false), tree.fit
+      ),
     ),
     put
   )
 }
 
 // The first node.
+fn ordmap.fit_first(
+  ghost K: Own, ghost V: Own, ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost j: i64,
+  ghost none: vec.len(nodes) == 0
+) -> ordmap.Fit(K, V, vec.push(nodes, ordmap.empty(K, V)), j) {
+  ordmap.Fit.fit(
+    K, V, vec.push(nodes, ordmap.empty(K, V)), j, fn(ghost n, ghost c, ghost at, ghost kid) => {
+      ghost let xi = ordmap.inside(
+        ordmap.Node(K, V), vec.push(nodes, ordmap.empty(K, V)), j, n, at
+      );
+      ghost let l = vec.len_push(nodes, ordmap.empty(K, V));
+      ghost let same: Eq(ordmap.Node(K, V), n, ordmap.empty(K, V)) = seq.some_is(
+        ordmap.Node(K, V), n, ordmap.empty(K, V),
+        eq.trans(eq.sym(at), seq.at_push_last(ordmap.Node(K, V), nodes, ordmap.empty(K, V), j))
+      );
+      ghost let k = ordmap.inside(i64, n.kids, 0, c, kid);
+      ghost let kl: Eq(i64, vec.len(n.kids), vec.len(vec.new(i64))) = eq.cong(
+        ordmap.Node(K, V), i64, fn(ref z: ordmap.Node(K, V)) => vec.len(z.kids), n,
+        ordmap.empty(K, V), same
+      );
+      ghost let z = vec.len_new(i64);
+      auto
+    },
+  )
+}
+
 fn ordmap.first_root(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
   ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64),
@@ -8640,7 +8963,7 @@ fn ordmap.first_root(
       },
     ),
     auto, auto, auto, refl(seq.Seq(ordmap.Entry(K, V)), seq.Seq.none(ordmap.Entry(K, V))),
-    ordmap.sorted_none(K, V, le), fn(ghost x) => auto
+    ordmap.sorted_none(K, V, le), ordmap.fit_first(K, V, nodes, 0, none)
   )
 }
 
@@ -8654,7 +8977,7 @@ fn ordmap.top_plan(
   ghost root: i64, ghost all: seq.Seq(ordmap.Entry(K, V))
 ) -> ordmap.Plan(K, V) {
   ordmap.Plan.plan(
-    fn(ghost x) => if x == r { h +% 1 } else { s.level(x) },
+    fn(ghost x) => if x == r { h +% 1 } else if h < s.level(x) { h +% 2 } else { s.level(x) },
     fn(ghost x) => if x == r { -1 } else if x == root { r } else { s.up(x) },
     fn(ghost x) => if x == r { -1 } else if x == root { 0 } else { s.at(x) },
     fn(ghost x) => if x == r { all } else { s.has(x) }
@@ -8779,6 +9102,9 @@ fn ordmap.top_fine(
       ghost i, ghost c, ghost at
     ) => {
       ghost let k = ordmap.top_kid(K, V, root, i, c, at);
+      ghost let cl: Eq(i64, s.level(root), s.level(c)) = eq.cong(
+        i64, i64, fn(z: i64) => s.level(z), root, c, auto
+      );
       auto
     },
     eq.trans(
@@ -8798,7 +9124,8 @@ fn ordmap.top_old(
   ghost root: i64, ghost all: seq.Seq(ordmap.Entry(K, V)), ghost u: i64, ghost n: ordmap.Node(K, V),
   ghost f: ordmap.Fine(K, V, s, u, n), ghost xr: u != r, ghost xlo: 0 <= u,
   ghost up: s.up(root) < 0, ghost gone: s.level(r) < 0,
-  ghost full: u != root || 15 <= vec.len(n.keys)
+  ghost full: u != root || 15 <= vec.len(n.keys), ghost below: s.level(u) <= h,
+  ghost low: 0 <= h && h <= 100
 ) -> ordmap.Fine(K, V, ordmap.top_plan(K, V, s, h, r, root, all), u, n) {
   ghost let fl = f.least;
   ordmap.fine_least(
@@ -8822,6 +9149,59 @@ fn ordmap.top_old(
       ),
     ),
   )
+}
+
+fn ordmap.fit_top(
+  ghost K: Own, ghost V: Own, ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64),
+  ghost root: i64, ghost d: ordmap.Added(K, V),
+  ghost is: ordmap.Adding(K, V, nodes, spare, ordmap.top(K, V, root), d),
+  ghost full: 63 <= ordmap.size(K, V, nodes, root), ghost in: 0 <= root && root < vec.len(nodes),
+  ghost no: d.j != root
+) -> ordmap.Fit(K, V, d.nodes, d.j) {
+  ordmap.Fit.fit(K, V, d.nodes, d.j, fn(ghost n, ghost c, ghost at, ghost kid) => {
+    ghost let same: Eq(ordmap.Node(K, V), n, ordmap.top(K, V, root)) = seq.some_is(
+      ordmap.Node(K, V), n, ordmap.top(K, V, root),
+      eq.trans(
+        eq.sym(at),
+        eq.trans(
+          is.at(d.j),
+          ordmap.pick_first(
+            seq.Opt(ordmap.Node(K, V)), d.j, d.j, seq.Opt.some(ordmap.top(K, V, root)),
+            seq.at(nodes, d.j)
+          ),
+        ),
+      ),
+    );
+    ghost let k: Eq(
+      seq.Opt(i64), seq.at(vec.push(i64, vec.new(i64), root), 0), seq.Opt.some(c)
+    ) = eq.trans(
+      eq.cong(
+        ordmap.Node(K, V), seq.Opt(i64), fn(ref z: ordmap.Node(K, V)) => seq.at(z.kids, 0),
+        ordmap.top(K, V, root), n, eq.sym(same)
+      ),
+      kid
+    );
+    ghost let zl = vec.len_new(i64);
+    ghost let rc: Eq(i64, root, c) = seq.some_is(
+      i64, root, c, eq.trans(eq.sym(seq.at_push_last(i64, vec.new(i64), root, 0)), k)
+    );
+    ghost let nr: ordmap.Node(K, V) = vec.at(nodes, root);
+    ghost let was: Eq(
+      seq.Opt(ordmap.Node(K, V)), seq.at(nodes, root), seq.Opt.some(nr)
+    ) = seq.at_is(ordmap.Node(K, V), nodes, root);
+    ghost let now = eq.trans(
+      eq.trans(
+        is.at(root), ordmap.set_other(ordmap.Node(K, V), nodes, d.j, ordmap.top(K, V, root), root)
+      ),
+      was
+    );
+    ghost let s1 = ordmap.size_at(K, V, nodes, root, nr, was);
+    ghost let s2 = ordmap.size_at(K, V, d.nodes, root, nr, now);
+    ghost let sc: Eq(
+      i64, ordmap.size(K, V, d.nodes, root), ordmap.size(K, V, d.nodes, c)
+    ) = eq.cong(i64, i64, fn(z: i64) => ordmap.size(K, V, d.nodes, z), root, c, rc);
+    auto
+  })
 }
 
 fn ordmap.raise(
@@ -8898,7 +9278,11 @@ fn ordmap.raise(
         } else {
           auto
         };
-        ordmap.top_old(K, V, s, height, r, root, all, x, n, good.each(x, n, old, tree.most(x)))
+        ghost let below: s.level(x) <= height = auto;
+        ordmap.top_old(
+          K, V, s, height, r, root, all, x, n, good.each(x, n, old, auto), auto, auto, up, gone, fl,
+          below
+        )
       };
       ordmap.Fine.fine(K, V, t, x, n, f.fan, f.least, f.kids, f.has)
     },
@@ -8924,12 +9308,7 @@ fn ordmap.raise(
   );
   ordmap.Rooted.rooted(
     K, V, le, d.nodes, d.spare, d.j, height + 1, all, t, g, auto, auto, auto,
-    ordmap.pick_first(seq.Seq(ordmap.Entry(K, V)), r, r, all, s.has(r)), tree.sorted, fn(
-      ghost x
-    ) => {
-      ghost let m = tree.most(x);
-      ghost let q: t.level(x) <= height + 1 = if x == r { auto } else { auto };
-      q
-    },
+    ordmap.pick_first(seq.Seq(ordmap.Entry(K, V)), r, r, all, s.has(r)), tree.sorted,
+    ordmap.fit_top(K, V, nodes, spare, root, d, is, full, auto, no)
   )
 }

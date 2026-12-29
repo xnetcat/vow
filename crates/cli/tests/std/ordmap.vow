@@ -1,4 +1,5 @@
 // `std/ordmap.vow` against an array that holds the value of every key, or 0.
+import "std/laws/ordcut.vow";
 import "std/laws/ordmap.vow";
 import "std/laws/seq.vow";
 import "std/ordmap.vow";
@@ -466,6 +467,98 @@ proc test.the_laws_go_with_a_map_that_grows() -> Bool {
   // Article 21 came with 3, 1003, 2003, 3003 and 4003.
   let ok = ordmap.len(i64, i64, at_most, m) == 1000
     && ordmap.get(i64, i64, at_most, m, 21, 0) == 10015;
+  ordmap.free(i64, i64, at_most, m, fn(k) => Unit.unit, fn(v) => Unit.unit);
+  ok
+}
+
+// ----- The laws of `std/laws/ordcut.vow` -----
+
+// An article that is no longer sold, and a proof that it is gone and the others stayed.
+fn laws.discontinue(s: laws.Stock, article: i64) -> laws.Stock {
+  let stock(m, right) = s;
+  ghost let order: sort.Preorder(i64, at_most) = sort.i64_order();
+  match ordmap.remove(i64, i64, at_most, m, article) with is {
+    missing(u) => laws.Stock.stock(
+      u, ordmap.remove_missing(i64, i64, at_most, order, m, article, u, right, is).right
+    ),
+    removed(u, k, v) => laws.Stock.stock(
+      u, ordmap.remove_removed(i64, i64, at_most, order, m, article, u, k, v, right, is).right
+    ),
+  }
+}
+fn laws.discontinued(
+  ghost m: ordmap.Map(i64, i64, at_most), ghost right: ordmap.Right(i64, i64, at_most, m),
+  ghost article: i64, ghost other: i64, ghost u: ordmap.Map(i64, i64, at_most), ghost k: i64,
+  ghost v: i64,
+  ghost is: Eq(
+    ordmap.Removed(i64, i64, at_most), ordmap.remove(i64, i64, at_most, m, article),
+    ordmap.Removed.removed(i64, i64, at_most, u, k, v)
+  ),
+) -> ordmap.get(m, article, 0) == v && !ordmap.has(u, article)
+  && ordmap.get(u, other, 0) == ordmap.get(m, other, 0)
+  where ne: article != other {
+  ghost let order: sort.Preorder(i64, at_most) = sort.i64_order();
+  ghost let left: ordmap.Left(i64, i64) = ordmap.Left.some(k, v);
+  ghost let w = ordmap.remove_removed(i64, i64, at_most, order, m, article, u, k, v, right, is);
+  ghost let was = ordmap.get_was(order, m, u, article, left, 0, right, w);
+  ghost let gone = ordmap.has_without(order, m, u, article, left, w);
+  ghost let same = ordmap.get_without_other(order, m, u, article, left, other, 0, right, w, auto);
+  auto
+}
+
+// What comes out first is smaller than what comes out next.
+fn laws.first_is_least(
+  ghost m: ordmap.Map(i64, i64, at_most), ghost right: ordmap.Right(i64, i64, at_most, m),
+  ghost u: ordmap.Map(i64, i64, at_most), ghost k: i64, ghost v: i64,
+  ghost is: Eq(
+    ordmap.Removed(i64, i64, at_most), ordmap.pop_first(i64, i64, at_most, m),
+    ordmap.Removed.removed(i64, i64, at_most, u, k, v)
+  ),
+  ghost t: ordmap.Map(i64, i64, at_most), ghost l: i64, ghost w: i64,
+  ghost next: Eq(
+    ordmap.Removed(i64, i64, at_most), ordmap.pop_first(i64, i64, at_most, u),
+    ordmap.Removed.removed(i64, i64, at_most, t, l, w)
+  ),
+) -> k < l {
+  ghost let p = ordmap.pop_first_removed(i64, i64, at_most, m, u, k, v, right, is);
+  ghost let q = ordmap.pop_first_removed(i64, i64, at_most, u, t, l, w, p.right, next);
+  ghost let whole: Eq(
+    seq.Seq(ordmap.Entry(i64, i64)), ordmap.items(i64, i64, at_most, m),
+    seq.Seq.more(
+      ordmap.Entry.entry(k, v),
+      seq.Seq.more(ordmap.Entry.entry(l, w), ordmap.items(i64, i64, at_most, t))
+    ),
+  ) = eq.trans(
+    p.is,
+    eq.cong(
+      seq.Seq(ordmap.Entry(i64, i64)), seq.Seq(ordmap.Entry(i64, i64)),
+      fn(z: seq.Seq(ordmap.Entry(i64, i64))) => seq.Seq.more(ordmap.Entry.entry(k, v), z),
+      ordmap.items(i64, i64, at_most, u),
+      seq.Seq.more(ordmap.Entry.entry(l, w), ordmap.items(i64, i64, at_most, t)), q.is
+    ),
+  );
+  ghost let less = ordmap.items_sorted(i64, i64, at_most, m, right).each(
+    seq.Seq.none(), k, v, seq.Seq.none(), l, w, ordmap.items(i64, i64, at_most, t), whole
+  );
+  auto
+}
+
+proc test.the_laws_go_with_a_map_that_shrinks() -> Bool {
+  let s = loop (
+    i: i64 = 0,
+    s: laws.Stock = laws.Stock.stock(
+      ordmap.new(i64, i64, at_most), ordmap.right_new(i64, i64, at_most)
+    ),
+  ) -> laws.Stock {
+    if i < 3000 { continue(i + 1, laws.deliver(s, i64.rem(i * 7, 3000), i)) } else { break(s) }
+  };
+  // Every third article goes, and then one that is not there.
+  let s = loop (i: i64 = 0, s: laws.Stock = s) -> laws.Stock {
+    if i < 3000 { continue(i + 3, laws.discontinue(s, i)) } else { break(laws.discontinue(s, 0)) }
+  };
+  let stock(m, _) = s;
+  let ok = ordmap.len(i64, i64, at_most, m) == 2000 && !ordmap.has(i64, i64, at_most, m, 21)
+    && ordmap.get(i64, i64, at_most, m, 7, 0) == 1;
   ordmap.free(i64, i64, at_most, m, fn(k) => Unit.unit, fn(v) => Unit.unit);
   ok
 }

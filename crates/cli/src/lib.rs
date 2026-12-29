@@ -341,6 +341,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("laws/deque.vow", include_str!("../../../std/laws/deque.vow")),
     ("laws/ordtree.vow", include_str!("../../../std/laws/ordtree.vow")),
     ("laws/ordmap.vow", include_str!("../../../std/laws/ordmap.vow")),
+    ("laws/ordcut.vow", include_str!("../../../std/laws/ordcut.vow")),
     ("crypto/ct.vow", include_str!("../../../std/crypto/ct.vow")),
     ("crypto/sha2.vow", include_str!("../../../std/crypto/sha2.vow")),
     ("crypto/sha1.vow", include_str!("../../../std/crypto/sha1.vow")),

@@ -333,6 +333,42 @@ fn the_laws_of_ordered_maps_prove_no_more_than_is_so() {
     assert!(!program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, a, 0)"), ", ne: a != b", other));
 }
 
+/// The laws of `std/laws/ordcut.vow`: the key that was taken out is gone, the others have what they had, and no more.
+#[test]
+fn the_laws_of_what_is_taken_out_of_an_ordered_map_prove_no_more_than_is_so() {
+    let dir = TempDir::new("ordcut_laws");
+    let program = |claim: &str, given: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/ordcut.vow\";\nimport \"std/laws/ordmap.vow\";\nimport \"std/laws/seq.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/sort.vow\";\n\
+             fn le(x: i64, y: i64) -> Bool {{ x <= y }}\n\
+             fn claim(ghost order: sort.Preorder(i64, le), ghost m: ordmap.Map(i64, i64, le), ghost u: ordmap.Map(i64, i64, le),\n  \
+             ghost right: ordmap.Right(i64, i64, le, m), ghost a: i64, ghost b: i64, ghost left: ordmap.Left(i64, i64),\n  \
+             ghost w: ordmap.Without(i64, i64, le, m, a, left, u), ghost k: i64, ghost v: i64,\n  \
+             ghost first: Eq(ordmap.Removed(i64, i64, le), ordmap.pop_first(i64, i64, le, m), ordmap.Removed.removed(i64, i64, le, u, k, v)))\n  \
+             -> {claim}{given} {{\n  {uses}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let gone = "ghost let is = ordmap.get_without(order, m, u, a, left, 7, w); auto";
+    assert!(program("ordmap.get(u, a, 7) == 7", "", gone));
+    assert!(!program("ordmap.get(u, b, 7) == 7", "", gone));
+    assert!(!program("ordmap.get(m, a, 7) == 7", "", gone));
+    let other = "ghost let is = ordmap.get_without_other(order, m, u, a, left, b, 7, right, w, auto); auto";
+    assert!(program("ordmap.get(u, b, 7) == ordmap.get(m, b, 7)", " where ne: a != b", other));
+    assert!(!program("ordmap.get(u, b, 7) == ordmap.get(m, b, 7)", " where ne: a <= b", other));
+    let items = |entries: &str| {
+        format!("Eq(seq.Seq(ordmap.Entry(i64, i64)), ordmap.items(i64, i64, le, m), {entries})")
+    };
+    let popped = "eq.trans(ordmap.pop_first_removed(i64, i64, le, m, u, k, v, right, first).is, auto)";
+    let rest = "ordmap.items(i64, i64, le, u)";
+    assert!(program(&items(&format!("seq.Seq.more(ordmap.Entry.entry(k, v), {rest})")), "", popped));
+    assert!(!program(&items(&format!("seq.append({rest}, seq.one(ordmap.Entry.entry(k, v)))")), "", popped));
+    assert!(!program(&items(rest), "", popped));
+}
+
 /// `sort.stable_keeps` is about the stable sort and about elements that may both stand first.
 #[test]
 fn the_laws_of_sorting_prove_no_more_than_is_so() {
