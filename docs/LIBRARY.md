@@ -305,7 +305,7 @@ uses one.
 `instance sorted.Order(D) {}` beside its `std.Ord`. `sorted.u64(v)` sorts a `vec.Vec(u64)`. `sorted.order(T)` is the `sort.Preorder` that
 `ordered` asks for.
 
-Whole numbers are placed by their digits, and fewer than 100 go through a network of pairs. Per number that takes, in cycles (random numbers, x86-64):
+Whole numbers are placed by their digits, and fewer than 80 go through a network of pairs. Per number that takes, in cycles (random numbers, x86-64):
 
 | numbers | `sort.vec` | `sorted.vec` | `sort_unstable` of Rust |
 |---:|---:|---:|---:|

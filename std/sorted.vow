@@ -9,7 +9,7 @@
 // Numbers are not compared with each other. A few thousand of them go through two passes, each of which puts every number where the
 // count of those with a smaller digit says: from the vector to one buffer, to another, and back. The two digits are the highest bits in
 // which the numbers differ, and what they leave open is put in order afterwards. More than 32768 are parted by eight bits first, in
-// their place. So the memory for it is at most 512 KiB, however long the vector is. Fewer than 100 go through a network of pairs.
+// their place. So the memory for it is at most 512 KiB, however long the vector is. Fewer than 80 go through a network of pairs.
 //
 // Equal numbers cannot be told apart, so this order is also the stable one. For values that are equal and different, `sort.stable` keeps
 // the order in which they stood, and `sorted.vec` does not.
@@ -1488,7 +1488,7 @@ fn sorted.numbered(
   ghost T: Type, v: vec.Vec(T), to: (x: T) -> i64, ghost alone: sorted.Alone(T, to)
 ) -> sorted.Turned(T, v) {
   let n = vec.len(v);
-  if n < 100 {
+  if n < 80 {
     sorted.few(T, to, alone, v)
   } else if 1099511627776 < n {
     // More than any memory holds. The heapsort of `sorted.by` would do it.

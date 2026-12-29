@@ -180,13 +180,17 @@ proc test.each_place() -> Bool {
           let several = search.words(
             vec.push(Str, vec.push(Str, vec.new(Str), "nothing"), "quick"), true
           );
+          // More than three words are looked up in tables.
+          let words = vec.push(Str, vec.push(Str, vec.new(Str), "nothing"), "quick");
+          let tables = search.words(vec.push(Str, vec.push(Str, words, "slow"), "even"), true);
           let ok = search.place(one, s, 0) == at && search.place(fold, s, 0) == at
-            && search.place(several, s, 0) == at;
+            && search.place(several, s, 0) == at && search.place(tables, s, 0) == at;
           let ok = ok && search.place(one, s, at + 1) == -1
-            && search.place(several, s, at + 1) == -1;
+            && search.place(several, s, at + 1) == -1 && search.place(tables, s, at + 1) == -1;
           search.free(one);
           search.free(fold);
           search.free(several);
+          search.free(tables);
           Str.drop(s);
           if ok { continue(at + 1) } else { break(false) }
         }
