@@ -1,175 +1,291 @@
-# Seconds per test target, for the shares of ci/test.py: measured on a busy twelve-processor
-# machine with six targets at a time. Targets under 5 s are left out. (`straight`, `pressure`,
-# `simd` and `wasm_threads` of the backend: on an Apple M4 with five at a time.)
-vow-backend:test:memory	367
-vow-cli:test:e2e	334
-vow-cli:test:db	300
-vow-syntax:test:robust	291
-vow-cli:lib:vow_cli	229
-vow-cli:test:stdlib	195
-vow-backend:test:par	174
-vow-cli:test:parallel	150
-vow-cli:test:processors	139
-vow-cli:test:crypto	136
-vow-cli:test:sqlite	120
-vow-lower:test:strangers	127
-vow-cli:test:wasm_threads	145
-vow-cli:test:validate	150
-vow-lower:test:task	122
-vow-cli:test:ui	119
-vow-backend:test:sys	114
-vow-lower:lib:vow_lower	111
-vow-backend:test:straight	110
-vow-cli:test:properties	104
-vow-cli:test:light	400
-vow-backend:test:random	102
-vow-lsp:test:engine	100
-vow-cli:test:work	130
-vow-cli:test:lsp	96
-vow-cli:test:term	90
-vow-lower:test:chan	90
-vow-lower:test:schedule	88
-vow-backend:test:loops	87
-vow-cli:test:io	80
-vow-cli:test:tls	76
-vow-backend:test:vector_shapes	74
-vow-cli:test:made	45
-vow-cli:test:guide	71
-vow-cli:test:units	100
-vow-cli:test:again	80
-vow-cli:test:short	67
-vow-backend:test:simd	61
-vow-cli:test:fmt	61
-vow-cli:test:apps	480
-vow-recheck:test:agreement	33
-vow-cli:test:library_names	25
-vow-cache:lib:vow_cache	17
-vow-recheck:test:fuzz	15
-vow-cli:test:tools	10
-vow-cli:test:http	52
-vow-cli:test:remembered	51
-vow-recheck:test:types	51
-vow-backend:test:shapes	48
-vow-backend:test:limits	46
-vow-recheck:test:timing	46
-vow-cli:test:mutants	75
-vow-cli:test:kit	43
-vow-arith:test:equations	40
-vow-backend:test:stack	40
-vow-backend:test:pressure	39
-vow-cli:test:statements	38
-vow-backend:test:fours	38
-vow-cli:test:tasks	70
-vow-cli:test:http2	60
-vow-cli:test:math	34
-vow-cli:test:http_more	34
-vow-cli:test:stalls	60
-vow-backend:test:wasm_threads	33
-vow-cache:test:equivalence	33
-vow-lower:test:passing	31
-vow-lower:test:sorting	31
-vow-backend:test:turns	31
-vow-cli:test:order	45
-vow-cli:test:websocket	31
-vow-cli:test:v1	30
-vow-cli:test:window	55
-vow-lower:test:shared	30
-vow-cli:test:mcp	30
-vow-cli:test:bench	30
-vow-arith:test:explain	28
-vow-backend:test:states	27
-vow-cli:test:robust	26
-vow-lower:test:derive	25
-vow-cli:test:library	25
-vow-recheck:test:search	25
-vow-arith:test:compare	23
-vow-cli:test:rename	22
-vow-arith:test:sound	21
-vow-cli:test:test_runner	20
-vow-cli:test:strange	20
-vow-cli:test:profile	20
-vow-backend:test:addresses	19
-vow-backend:test:vectors	18
-vow-lower:test:library	18
-vow-lower:test:arrays	16
-vow-syntax:test:laws	16
-vow-backend:test:constants	15
-vow-lower:test:maps	15
-vow-recheck:test:forms	15
-vow-backend:test:across	15
-vow-cli:test:doc	15
-vow-cli:test:lint	90
-vow-backend:test:graphs	14
-vow-cli:test:passing	13
-vow-lower:test:small_fields	21
-vow-arith:test:fuzz	12
-vow-backend:test:halves	12
-vow-lower:test:texts	12
-vow-cli:test:windows	12
-vow-backend:test:bench	11
-vow-backend:test:ends	11
-vow-cli:test:fmt_comments	11
-vow-cli:test:effects	10
-vow-lower:test:hashes	10
-vow-cli:test:far	10
-vow-backend:test:conditions	9
-vow-cli:test:order_model	30
-vow-cli:test:orders	9
-vow-lower:test:nested_random	9
-vow-lsp:test:names	9
-vow-backend:test:programs	8
-vow-cli:test:packages	8
-vow-lower:test:boxes	8
-vow-lower:test:groups	8
-vow-recheck:test:floats	8
-vow-recheck:test:rejection	8
-vow-cli:test:lsp_hints	8
-vow-backend:lib:vow_backend	7
-vow-backend:test:floats	7
-vow-cli:test:archives	5
-vow-cli:test:net	7
-vow-lower:test:borrowing	7
-vow-lower:test:linear	7
-vow-lower:test:stress	7
-vow-recheck:test:groups	7
-vow-recheck:test:instances	7
-vow-arith:test:robust	6
-vow-cli:test:derive	6
-vow-cli:test:first_check	6
-vow-cli:test:web	11
-vow-cli:test:wasi	11
-vow-lower:test:bytes	6
-vow-lower:test:simd	6
-vow-lower:test:stored	6
-vow-play:test:answers	6
-vow-recheck:test:secret	6
-vow-cache:test:memory	5
-vow-cache:test:timing	5
-vow-cli:test:services	5
-vow-cli:test:surface	5
-vow-arith:test:asked	5
-vow-cli:test:threads	5
-vow-kernel:test:deep	5
-vow-linear:test:random	5
-vow-lower:test:vec	5
-vow-recheck:test:lengths	5
-vow-recheck:test:totality	5
-vow-recheck:test:truth	5
-vow-cli:test:simd_laws	55
-vow-cli:test:view	40
-vow-cli:test:key	30
-vow-cli:test:sql_check	60
-vow-recheck:test:computed	12
-vow-recheck:test:constants	15
-vow-backend:test:room	45
-vow-cli:test:compile_as	6
-vow-cli:test:component	14
-vow-cli:test:dirs	15
-vow-cli:test:shown	9
-vow-cli:test:wide	10
-vow-cli:test:rewrites	25
-vow-cli:test:quiet	10
-vow-cli:test:single	25
-vow-cli:test:owners	5
-vow-recheck:test:narrow	9
-vow-lower:test:owners	18
+# Seconds per test target, for the shares of ci/test.py: on Linux on x86-64, and the mean of the other
+# three systems. From the summaries of a run of CI (29 December 2026).
+vow-cli:test:light	1359	198
+vow-cli:test:validate	458	363
+vow-cli:test:stdlib	457	405
+vow-cli:test:statements	359	281
+vow-cli:test:wasm_threads	345	386
+vow-cli:test:mutants	337	281
+vow-cli:test:e2e	280	173
+vow-cli:test:apps	279	293
+vow-cli:test:again	264	191
+vow-cli:test:lsp	248	139
+vow-lower:lib:vow_lower	227	177
+vow-cli:test:units	208	230
+vow-syntax:test:robust	199	225
+vow-backend:test:vector_shapes	196	137
+vow-backend:test:random	195	220
+vow-cli:test:db	193	93
+vow-cli:test:lint	169	145
+vow-backend:test:loops	163	120
+vow-cli:lib:vow_cli	162	146
+vow-backend:test:simd	108	73
+vow-recheck:test:agreement	96	107
+vow-cli:test:remembered	94	99
+vow-cli:test:fmt	89	74
+vow-cli:test:guide	88	42
+vow-backend:test:par	87	79
+vow-lower:test:task	63	54
+vow-cli:test:ui	62	9
+vow-backend:test:memory	54	83
+vow-cli:test:window	54	26
+vow-cli:test:parallel	52	56
+vow-backend:lib:vow_backend	51	56
+vow-backend:test:shapes	50	48
+vow-cli:test:crypto	48	39
+vow-cli:test:processors	48	43
+vow-backend:test:straight	47	44
+vow-backend:test:room	39	35
+vow-cli:test:http2	39	42
+vow-lower:test:strangers	39	32
+vow-cli:test:http	38	42
+vow-cli:test:rename	38	29
+vow-lsp:test:engine	38	33
+vow-cli:test:library_names	36	40
+vow-cli:test:tasks	36	39
+vow-cache:lib:vow_cache	35	29
+vow-cli:test:io	34	17
+vow-cli:test:sqlite	34	32
+vow-cli:test:stack	31	31
+vow-cache:test:timing	30	38
+vow-cli:test:order_model	29	26
+vow-backend:test:states	28	25
+vow-cli:test:sql_check	28	33
+vow-cli:test:made	27	29
+vow-cli:test:tls	27	54
+vow-cli:test:websocket	25	14
+vow-cli:test:properties	24	24
+vow-backend:test:limits	23	23
+vow-backend:test:vectors	22	17
+vow-cli:test:order	22	16
+vow-cli:test:robust	22	13
+vow-cli:test:short	22	23
+vow-recheck:test:types	22	28
+vow-backend:test:turns	21	19
+vow-cli:test:term	21	22
+vow-lsp:test:names	21	24
+vow-recheck:test:fuzz	21	21
+vow-cli:test:overflow	20	16
+vow-cli:test:view	20	24
+vow-cli:test:effects	19	17
+vow-cli:test:kit	19	8
+vow-cli:test:simd_laws	19	15
+vow-backend:test:sums	18	30
+vow-cli:test:lsp_hints	18	16
+vow-cli:test:work	18	22
+vow-cli:test:test_runner	17	18
+vow-lower:test:passing	17	16
+vow-recheck:test:totality	17	16
+vow-backend:test:fours	16	21
+vow-cli:test:fmt_comments	16	15
+vow-lower:test:sorting	16	15
+vow-arith:test:compare	15	14
+vow-backend:test:bench	15	11
+vow-arith:test:explain	14	12
+vow-cli:test:http_more	14	13
+vow-cli:test:v1	14	10
+vow-cli:test:web	14	15
+vow-backend:test:across	13	16
+vow-backend:test:constants	13	16
+vow-lower:test:small_fields	13	15
+vow-recheck:test:timing	13	13
+vow-arith:test:fuzz	12	9
+vow-arith:test:sound	12	14
+vow-backend:test:conditions	12	12
+vow-cli:test:derive	12	9
+vow-cli:test:dirs	12	10
+vow-cli:test:doc	12	13
+vow-cli:test:far	12	11
+vow-cli:test:mcp	12	13
+vow-cli:test:packages	12	8
+vow-cli:test:single	12	14
+vow-cli:test:strange	12	8
+vow-kernel:lib:vow_kernel	12	16
+vow-backend:test:stops	11	46
+vow-backend:test:sys	11	31
+vow-cli:test:shown	11	7
+vow-cli:test:wide	11	13
+vow-lower:test:arrays	11	10
+vow-recheck:test:instances	11	9
+vow-recheck:test:rejection	11	12
+vow-recheck:test:statement	11	11
+vow-backend:test:wasm_threads	10	10
+vow-cli:test:bench	10	10
+vow-cli:test:library	10	8
+vow-cli:test:quiet	10	12
+vow-cli:test:stalls	10	13
+vow-cli:test:threads	10	11
+vow-cli:test:tools	10	10
+vow-lower:test:schedule	10	10
+vow-cache:test:equivalence	9	12
+vow-cli:test:wasi	9	8
+vow-backend:test:pressure	8	8
+vow-backend:test:small	8	12
+vow-cli:test:key	8	13
+vow-cli:test:math	8	9
+vow-cli:test:rewrites	8	9
+vow-lower:test:boxes	8	10
+vow-lower:test:chan	8	9
+vow-recheck:test:groups	8	9
+vow-recheck:test:search	8	7
+vow-cache:test:memory	7	8
+vow-cli:test:checker_cost	7	7
+vow-cli:test:ffi	7	11
+vow-cli:test:net	7	8
+vow-cli:test:passing	7	8
+vow-cli:test:surface	7	8
+vow-cli:test:windows	7	26
+vow-lower:test:hashes	7	8
+vow-lower:test:texts	7	7
+vow-recheck:test:constants	7	7
+vow-recheck:test:lengths	7	8
+vow-backend:test:arm64	6	7
+vow-cli:test:archives	6	6
+vow-cli:test:orders	6	8
+vow-lower:test:derive	6	7
+vow-lower:test:library	6	7
+vow-lower:test:owners	6	6
+vow-lower:test:stored	6	6
+vow-validate:lib:vow_validate	6	9
+vow-arith:test:equations	5	5
+vow-backend:test:addresses	5	5
+vow-backend:test:floats	5	10
+vow-backend:test:graphs	5	6
+vow-backend:test:programs	5	9
+vow-cli:test:first_check	5	5
+vow-cli:test:hints	5	9
+vow-cli:test:profile	5	2
+vow-cli:test:scale	5	3
+vow-lower:test:groups	5	6
+vow-lower:test:jumps	5	5
+vow-lower:test:stress	5	5
+vow-lower:test:views	5	5
+vow-lsp:lib:vow_lsp	5	7
+vow-recheck:test:forms	5	5
+vow-arith:test:asked	4	5
+vow-backend:test:ends	4	5
+vow-backend:test:halves	4	5
+vow-cli:test:component	4	5
+vow-cli:test:interfaces	4	5
+vow-cli:test:owners	4	4
+vow-linear:test:random	4	4
+vow-lower:test:nested_random	4	5
+vow-lower:test:shared	4	5
+vow-recheck:lib:vow_recheck	4	4
+vow-recheck:test:kernel_suite	4	4
+vow-recheck:test:narrow	4	4
+vow-recheck:test:own	4	4
+vow-syntax:lib:vow_syntax	4	5
+vow-syntax:test:laws	4	4
+vow-arith:lib:vow_arith	3	4
+vow-backend:test:host	3	3
+vow-backend:test:same	3	3
+vow-backend:test:secret	3	3
+vow-cli:test:ends	3	4
+vow-cli:test:float	3	2
+vow-cli:test:watch	3	4
+vow-lower:test:borrowing	3	4
+vow-lower:test:holes	3	4
+vow-lower:test:linear	3	4
+vow-lower:test:maps	3	4
+vow-lower:test:nest	3	5
+vow-lower:test:simd	3	5
+vow-lower:test:vec	3	4
+vow-play:test:answers	3	5
+vow-recheck:test:floats	3	3
+vow-syntax:test:light	3	3
+vow-arith:test:known	2	2
+vow-arith:test:robust	2	3
+vow-backend:test:crypt	2	2
+vow-backend:test:data	2	3
+vow-backend:test:passes	2	4
+vow-backend:test:validate	2	2
+vow-cache:test:corruption	2	2
+vow-cache:test:keys	2	3
+vow-cache:test:roundtrip	2	2
+vow-cache:test:sought	2	2
+vow-cli:test:compile_as	2	4
+vow-cli:test:diagnostics	2	3
+vow-cli:test:large_pages	2	1
+vow-cli:test:query	2	2
+vow-cli:test:services	2	3
+vow-core:lib:vow_core	2	3
+vow-kernel:test:deep	2	2
+vow-kernel:test:v1	2	2
+vow-lower:test:built	2	2
+vow-lower:test:bytes	2	3
+vow-lower:test:functions	2	3
+vow-lower:test:generic	2	2
+vow-lower:test:handles	2	2
+vow-lower:test:narrow	2	3
+vow-lower:test:rejected	2	2
+vow-lower:test:services	2	3
+vow-lower:test:strings	2	2
+vow-recheck:test:compile	2	2
+vow-recheck:test:computed	2	3
+vow-recheck:test:secret	2	2
+vow-recheck:test:truth	2	2
+vow-arith:doc:vow_arith	1	1
+vow-arith:test:choices	1	1
+vow-arith:test:expected	1	1
+vow-arith:test:fits	1	1
+vow-arith:test:products	1	1
+vow-backend:doc:vow_backend	1	1
+vow-backend:test:stack	1	3
+vow-cache:doc:vow_cache	1	1
+vow-cache:test:concurrency	1	1
+vow-cache:test:failures	1	1
+vow-cache:test:packed	1	1
+vow-cache:test:recheck	1	2
+vow-cli:bin:vow	1	1
+vow-cli:doc:vow_cli	1	1
+vow-cli:test:editors	1	2
+vow-cli:test:intel	1	11
+vow-core:doc:vow_core	1	1
+vow-ir:doc:vow_ir	1	1
+vow-ir:lib:vow_ir	1	1
+vow-kernel:doc:vow_kernel	1	1
+vow-kernel:test:attacks	1	2
+vow-kernel:test:budget	1	2
+vow-kernel:test:fuzz	1	2
+vow-kernel:test:groups	1	2
+vow-kernel:test:infer_match	1	1
+vow-kernel:test:look	1	1
+vow-kernel:test:negative	1	1
+vow-kernel:test:nested	1	1
+vow-kernel:test:positive	1	2
+vow-kernel:test:proofs	1	1
+vow-kernel:test:with_solver	1	1
+vow-linear:doc:vow_linear	1	1
+vow-linear:lib:vow_linear	1	1
+vow-linear:test:functions	1	1
+vow-linear:test:places	1	1
+vow-linear:test:rules	1	1
+vow-lower:doc:vow_lower	1	1
+vow-lower:test:effects	1	2
+vow-lower:test:erasure	1	1
+vow-lower:test:fixtures	1	2
+vow-lower:test:floats	1	2
+vow-lower:test:host	1	2
+vow-lower:test:lent	1	2
+vow-lower:test:open_types	1	2
+vow-lower:test:static_strings	1	2
+vow-lsp:doc:vow_lsp	1	1
+vow-play:bin:make-proofs	1	2
+vow-recheck:doc:vow_recheck	1	1
+vow-recheck:test:ends	1	2
+vow-recheck:test:kernel_findings	1	1
+vow-recheck:test:regressions	1	1
+vow-recheck:test:system	1	2
+vow-syntax:doc:vow_syntax	1	1
+vow-syntax:test:errors	1	2
+vow-syntax:test:fields	1	1
+vow-syntax:test:fixtures	1	1
+vow-syntax:test:floats	1	1
+vow-syntax:test:forms	1	1
+vow-syntax:test:functions	1	1
+vow-syntax:test:grammar	1	1
+vow-syntax:test:hoist	1	1
+vow-syntax:test:operators	1	1
+vow-syntax:test:v1	1	1
+vow-validate:doc:vow_validate	1	1

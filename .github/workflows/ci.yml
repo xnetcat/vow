@@ -208,7 +208,10 @@ jobs:
       # readelf, strace counts system calls, and windows open in Xvfb and Weston.
       - name: Tools for the tests
         if: runner.os == 'Linux'
-        run: ci/apt.sh clang llvm strace xvfb weston
+        run: |
+          ci/apt.sh clang llvm strace xvfb weston
+          # As above: `tests/sys.rs` alone took 13 minutes with a crash reporter.
+          sudo sysctl -w kernel.core_pattern=core
       # The `openssl` that is there is 1.1.1.
       - name: OpenSSL 3 for the tests of TLS
         if: runner.os == 'macOS'
