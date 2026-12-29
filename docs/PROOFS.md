@@ -271,7 +271,8 @@ Your other proofs are about `power` and stay as they are. If you change `power.f
 - **See what is known.** Write `ghost let _: 0 <= i = ?;` anywhere. The message lists the goal and every fact there.
 - **Ask how you know it.** If the numbers in the message cannot happen, there is a reason. Put it into an `if`, after a `where`, or into a type.
 - **Prove a part.** `ghost let _: i <= n = auto;` on the line before shows which part is missing.
-- **Test it at run time.** An `if` is as good as a proof.
+- **Name the lemma.** `auto` finds a lemma about `f` by its name, `f_..`. `auto(half_lo)` uses that one whatever it is called, and `auto(!half_lo)` leaves it out.
+- **Test it at run time.** An `if` is as good as a proof. So is a sum in a `proc`: behind `let c = a + b;` it is known that `a + b` fits.
 
 ## Words
 

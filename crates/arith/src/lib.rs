@@ -99,6 +99,8 @@
 //!    - `and(a, m)` for a literal `m > 0` whose bits are a few runs is the sum of the runs,
 //!      each a `low` of a `high` times a power of two; for `m < 0` it is
 //!      `a - and(a, -m - 1)`, since the bits kept and those cleared add up to `a`;
+//!    - `and(m, and(k, x))` for literals `m` and `k` equals `and(m & k, x)`: a bit is in both when
+//!      `m`, `k` and `x` have it;
 //!    - `and(a, b)` otherwise is 0 when `a` is a multiple of `2^k` and `0 <= b < 2^k`, and else
 //!      a variable `r` with `0 <= r <= a` when `a >= 0` (its bits are among those of `a`), and
 //!      the same for `b`;

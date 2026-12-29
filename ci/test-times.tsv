@@ -148,6 +148,7 @@ vow-cache:test:timing	5
 vow-cli:test:services	5
 vow-cli:test:surface	5
 vow-arith:test:asked	5
+vow-cli:test:tested	7
 vow-cli:test:threads	5
 vow-kernel:test:deep	5
 vow-linear:test:random	5

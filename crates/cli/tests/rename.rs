@@ -611,6 +611,24 @@ fn what_is_found_by_its_name() {
             new: "a",
             expected: Err("a pattern does not compare with a constant"),
         },
+        Case {
+            what: "a lemma that `auto` is told to use or to leave out",
+            files: &[
+                ("a.vow", "type L { nil, cons(n: i64, r: L) }\nfn len(l: L) -> i64 { match l { nil => 0, cons(n, r) => 1 +% len(r) } }\nfn app(a: L, b: L) -> L { match a { nil => b, cons(n, r) => L.cons(n, app(r, b)) } }\nfn |joined(a: L, b: L) -> Eq(i64, len(app(a, b)), len(a) +% len(b)) { auto }\n"),
+                ("b.vow", "import \"a.vow\";\nfn two(a: L, b: L) -> Eq(i64, len(app(app(a, b), b)), len(a) +% len(b) +% len(b)) { auto(joined) }\nfn one(a: L) -> Eq(i64, len(L.cons(1, a)), 1 +% len(a)) { auto(!joined) }\n"),
+            ],
+            new: "both",
+            expected: Ok(&[("joined", "both")]),
+        },
+        Case {
+            what: "from the place in `auto`",
+            files: &[
+                ("a.vow", "type L { nil, cons(n: i64, r: L) }\nfn len(l: L) -> i64 { match l { nil => 0, cons(n, r) => 1 +% len(r) } }\nfn app(a: L, b: L) -> L { match a { nil => b, cons(n, r) => L.cons(n, app(r, b)) } }\nfn joined(a: L, b: L) -> Eq(i64, len(app(a, b)), len(a) +% len(b)) { auto }\n"),
+                ("b.vow", "import \"a.vow\";\nfn two(a: L, b: L) -> Eq(i64, len(app(app(a, b), b)), len(a) +% len(b) +% len(b)) { auto(|joined) }\n"),
+            ],
+            new: "both",
+            expected: Ok(&[("joined", "both")]),
+        },
     ];
     at_once(&cases, |i, case| {
         let dir = directory(&format!("found-{i}"));

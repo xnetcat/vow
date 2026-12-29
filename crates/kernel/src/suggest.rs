@@ -18,6 +18,8 @@ use crate::search::{By, Induction, Left, AGAIN_LIMIT};
 use crate::term_util::{map_free, mk, spine, walk};
 use crate::value::{vglobal, vvar, Budget, Head, Val, V};
 
+mod general;
+
 /// Work for all notes on one declaration, and the most for one of them.
 const NOTES_LIMIT: u64 = 600_000;
 const NOTE_LIMIT: u64 = AGAIN_LIMIT;
@@ -79,7 +81,10 @@ impl Checker<'_> {
     /// `f` with a part of the work for notes, which is counted apart from the work of checking: what is said when a proof fails does
     /// not change what checks.
     fn for_a_note<T>(&self, f: impl FnOnce(Rc<Budget>) -> T) -> T {
-        let all = self.ev.budget.searches.notes.get_or_init(|| Budget::new(NOTES_LIMIT));
+        let searches = &self.ev.budget.searches;
+        // The guesses of general.rs come last, and would find nothing left.
+        let all = if searches.generalises.get() { &searches.guesses } else { &searches.notes };
+        let all = all.get_or_init(|| Budget::new(NOTES_LIMIT));
         let part = Budget::new(NOTE_LIMIT.min(all.limit() - all.used()));
         let r = f(part.clone());
         all.charge(part.used());
@@ -319,6 +324,9 @@ impl Checker<'_> {
                 before = helps.then_some(text);
             }
         }
+        if let Some(text) = self.statement(ctx, goal, false).and_then(|s| self.generalised(ctx, goal, &s, span)) {
+            return Some((format!("hint: declare this lemma before, which `auto` proves and then uses here: {text}"), true));
+        }
         open.map(|text| {
             let hint = "hint: it follows from this lemma, which `auto` uses here when it is declared before; its proof has to be written";
             (format!("{hint}: {text}"), false)
@@ -405,6 +413,7 @@ impl Checker<'_> {
     /// `goal` with every fact in scope and the variables in them. Each fact stands as soon as its variables are there. `None` if there is a
     /// fact that is a function, or one that is too large, and for a goal about numbers alone: the solver finds the values for that.
     fn in_scope(&self, ctx: &Ctx, goal: &V) -> Option<Statement> {
+        let ctx = &ctx.with_ran();
         let d = ctx.depth();
         let goal = self.stated(d, goal)?;
         self.functions_in(&goal).first()?;
@@ -558,11 +567,26 @@ impl Checker<'_> {
         let name = format!("{first}_{second}");
         let free = |n: &String| !self.ev.g.contains_key(n.as_str());
         let name = std::iter::once(name.clone()).chain((2..100).map(|i| format!("{name}{i}"))).find(free)?;
+        // A parameter hides the function of its name, also where the lemma calls it.
+        let mut called = BTreeSet::new();
+        for t in s.tys.iter().chain([&s.goal]) {
+            walk(t, 0, &mut |t, _| {
+                if let Term::Global { name, .. } = t {
+                    called.insert(name.clone());
+                }
+            });
+        }
+        let mut names: Vec<Name> = Vec::with_capacity(s.names.len());
+        for n in &s.names {
+            let free = |x: &Name| !called.contains(x) && !names.contains(x) && !s.names.contains(x);
+            let other = || (1..).map(|i| Name::from(format!("{n}{i}"))).find(free);
+            names.push(if called.contains(n) { other()? } else { n.clone() });
+        }
         let param = |(n, ty): (&Name, &TermRef)| Param { mult: Mult::Ghost, name: n.clone(), ty: ty.clone(), span };
         Some(FnDecl {
             kind: FnKind::Total,
             name: name.into(),
-            params: s.names.iter().zip(&s.tys).map(param).collect(),
+            params: names.iter().zip(&s.tys).map(param).collect(),
             ret: s.goal.clone(),
             body: crate::build::auto(span),
             export: false,

@@ -223,6 +223,11 @@ impl<'c, 'g> Closure<'c, 'g> {
     /// The equations in scope, the nearest first, and the facts among them.
     pub fn assume_context(&mut self) {
         let d = self.ctx.depth();
+        for r in self.ctx.ran.iter().rev() {
+            if let Some(f) = self.write(&r.fact).and_then(|t| auto::fact(&t, &mut self.atoms)) {
+                self.facts.push(f);
+            }
+        }
         for (l, ty) in self.ctx.tys.iter().enumerate().rev() {
             let Val::Eq(a, x, y) = &**ty else { continue };
             if let Some(f) = self.write(ty).and_then(|t| auto::fact(&t, &mut self.atoms)) {
