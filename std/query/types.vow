@@ -125,9 +125,10 @@ fn query.either(a: i64, b: i64) -> i64 {
   } else if y == 5 {
     i64.or(a, null)
   } else if query.is_loose(a) && !query.is_loose(b) {
-    if y < 11 && query.goes(a, b) { i64.or(y, null) } else { -1 }
+    // `x` is 8 for a parameter of 64 bits.
+    if y < 11 && query.goes(a, b) { i64.or(if x == 8 && y == 1 { 8 } else { y }, null) } else { -1 }
   } else if query.is_loose(b) && !query.is_loose(a) {
-    if x < 11 && query.goes(b, a) { i64.or(x, null) } else { -1 }
+    if x < 11 && query.goes(b, a) { i64.or(if y == 8 && x == 1 { 8 } else { x }, null) } else { -1 }
   } else if query.is_loose(a) && x != 3 {
     -1
   } else if x == y {

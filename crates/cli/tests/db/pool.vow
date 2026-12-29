@@ -1,0 +1,36 @@
+// pool ADDRESS: three times a transaction that nobody ends, on the one connection of a pool; at the first `insert` the server goes away.
+import "std/postgres.vow";
+import "std/env.vow";
+proc said(ref what: Str, a: sql.Answer) {
+  match sql.done(a) {
+    ok => print_line(what),
+    error(e) => {
+      print_line(if e.kind == sql.Kind.lost { "lost" } else { "another error" });
+      sql.Error.free(e)
+    },
+  }
+}
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let address = text.nth(args, 0, "");
+  text.drop_list(args);
+  let open = fun.new(address, proc(ref a: Str, u: Unit) => postgres.open(a), Str.drop);
+  let p = sql.pool_new(1, open);
+  for i in 0..3 {
+    match sql.pool.take(p) {
+      error(e) => {
+        print_line("no connection");
+        sql.Error.free(e)
+      },
+      ok(c) => {
+        said("begun", sql.ask(c, sql.Ask.begin(true)));
+        let q = if i == 0 { "insert into t values (1)" } else { "insert into t values (2)" };
+        said("ran", sql.run(c, q, sql.none()));
+        Str.drop(q);
+        sql.pool.give(p, c)
+      },
+    }
+  }
+  sql.pool_close(p);
+  0
+}
