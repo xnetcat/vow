@@ -2,6 +2,7 @@
 // length. `peer/encoding.mjs` compares it with Node.
 import "std/encoding.vow";
 import "std/io.vow";
+import "std/laws/encoding.vow";
 import "std/random.vow";
 import "std/vec.vow";
 
@@ -240,4 +241,45 @@ proc test.every_byte() -> Bool {
       break(true)
     }
   }
+}
+
+// ----- What `std/laws/encoding.vow` gives a program -----
+
+// How many characters the text of `v` has: as many as `v`, though the bytes are more.
+fn as_many(
+  ghost v: vec.Vec(i64),
+  ghost real: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(v))
+    -> encoding.real(vec.at(v, j)),
+) -> vec.len(encoding.chars(encoding.of_chars(v))) == vec.len(v)
+  where short: vec.len(v) < 1000000 {
+  ghost let back = encoding.chars_back(v, real);
+  auto
+}
+
+// Two lists of characters with the same text are the same.
+fn same_text(
+  ghost v: vec.Vec(i64), ghost w: vec.Vec(i64),
+  ghost a: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(v))
+    -> encoding.real(vec.at(v, j)),
+  ghost b: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(w))
+    -> encoding.real(vec.at(w, j)),
+  ghost same: Eq(Str, encoding.of_chars(v), encoding.of_chars(w))
+) -> Eq(vec.Vec(i64), v, w)
+  where v_short: vec.len(v) < 1000000, w_short: vec.len(w) < 1000000 {
+  ghost let x = encoding.chars_back(v, a);
+  ghost let y = encoding.chars_back(w, b);
+  auto
+}
+
+// Also at run time, with a number that is no character: it comes back as U+FFFD.
+proc test.characters_there_and_back() -> Bool {
+  let v = vec.push(vec.push(vec.push(vec.push(vec.new(i64), 'a'), 8364), 128512), 55296);
+  let s = encoding.of_chars(v);
+  let w = encoding.chars(s);
+  let r = Str.len(s) == 11 && vec.len(w) == 4 && w[1] == 8364
+    && w[2] == 128512 && w[3] == 65533;
+  Str.drop(s);
+  vec.drop(v);
+  vec.drop(w);
+  r
 }

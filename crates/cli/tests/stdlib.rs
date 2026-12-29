@@ -359,9 +359,7 @@ fn the_laws_of_what_is_taken_out_of_an_ordered_map_prove_no_more_than_is_so() {
     let other = "ghost let is = ordmap.get_without_other(order, m, u, a, left, b, 7, right, w, auto); auto";
     assert!(program("ordmap.get(u, b, 7) == ordmap.get(m, b, 7)", " where ne: a != b", other));
     assert!(!program("ordmap.get(u, b, 7) == ordmap.get(m, b, 7)", " where ne: a <= b", other));
-    let items = |entries: &str| {
-        format!("Eq(seq.Seq(ordmap.Entry(i64, i64)), ordmap.items(i64, i64, le, m), {entries})")
-    };
+    let items = |entries: &str| format!("Eq(seq.Seq(ordmap.Entry(i64, i64)), ordmap.items(i64, i64, le, m), {entries})");
     let popped = "eq.trans(ordmap.pop_first_removed(i64, i64, le, m, u, k, v, right, first).is, auto)";
     let rest = "ordmap.items(i64, i64, le, u)";
     assert!(program(&items(&format!("seq.Seq.more(ordmap.Entry.entry(k, v), {rest})")), "", popped));
@@ -559,4 +557,47 @@ fn every_module_is_checked_once() {
     assert!(all > 4000 && all == packed.len(), "{all} declarations were checked, and {} have an entry", packed.len());
     let again: Vec<&str> = modules().filter(|m| checked(m) > 0).collect();
     assert_eq!(again, [""; 0], "these are checked again");
+}
+
+/// The laws of `std/laws/protobuf.vow` and `std/laws/encoding.vow`: what was written is read, at its place, and nothing else.
+#[test]
+fn the_laws_of_what_is_read_back_prove_no_more_than_is_so() {
+    let dir = TempDir::new("back_laws");
+    let program = |claim: &str, given: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/encoding.vow\";\nimport \"std/laws/protobuf.vow\";\nimport \"std/laws/text.vow\";\n\
+             fn claim(ghost t: Str, ghost s: Str, ghost n: i64, ghost k: i64, {given}) -> {claim} where room: Str.len(s) < 1000 {{\n  {uses}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let begins = "ghost begins: text.Begins(t, protobuf.push_varint(s, n))";
+    let uses = "ghost let len = begins.len; ghost let is = protobuf.varint_back(t, s, n, Str.len(t), begins); auto";
+    let read = |at: &str, value: &str| {
+        format!("Eq(protobuf.Varint, protobuf.varint(t, {at}, Str.len(t)), protobuf.Varint.varint({value}, Str.len(protobuf.push_varint(s, n))))")
+    };
+    assert!(program(&read("Str.len(s)", "n"), begins, uses));
+    assert!(!program(&read("Str.len(s)", "k"), begins, uses));
+    assert!(!program(&read("0", "n"), begins, uses));
+    // The text has to begin with the number, and to hold all of it.
+    assert!(!program(&read("Str.len(s)", "n"), "ghost begins: text.Begins(t, s)", uses));
+    let short = "ghost let is = protobuf.varint_back(t, s, n, Str.len(s), begins); auto";
+    assert!(!program(&read("Str.len(s)", "n"), begins, short));
+
+    let begins = "ghost begins: text.Begins(t, text.push_char(s, n))";
+    let uses = "ghost let put = encoding.char_back(s, n, auto); ghost let is = put.see(t, begins); auto";
+    let seen = |value: &str| {
+        format!("Eq(encoding.Seen, encoding.seen_at(t, Str.len(s), Str.len_nonneg(s)), encoding.Seen.seen({value}, encoding.size({value}), false))")
+    };
+    assert!(program(&seen("encoding.written(n)"), begins, uses));
+    // `n` may be no character, and then U+FFFD stands there.
+    assert!(!program(&seen("n"), begins, uses));
+    assert!(program(&seen("n"), &format!("{begins}, ghost real: encoding.real(n)"), uses));
+    let chars = "ghost v: vec.Vec(i64), ghost few: vec.len(v) < 1000";
+    let all = "ghost real: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(v)) -> encoding.real(vec.at(v, j))";
+    let back = "Eq(vec.Vec(i64), encoding.chars(encoding.of_chars(v)), v)";
+    assert!(program(back, &format!("{chars}, {all}"), "encoding.chars_back(v, real)"));
+    assert!(!program(back, chars, "encoding.chars_back(v, fn(ghost j, ghost lo, ghost hi) => auto)"));
 }
