@@ -639,11 +639,12 @@ impl World {
                     _ => return Err(EAFNOSUPPORT),
                 };
                 // The low bits are the type; the rest are SOCK_CLOEXEC and SOCK_NONBLOCK.
-                self.add(match a[1] & 0xF {
+                let kind = match a[1] & 0xF {
                     1 => Kind::Socket { v6, bound: None },
                     2 => Kind::Datagram { v6, bound: None, arrived: VecDeque::new(), own: false },
                     _ => return Err(EINVAL),
-                })
+                };
+                self.add_as(kind, a[1])
             }
             SysOp::Connect => {
                 let far = address(&memory[at(1)..][..at(2)])?;
@@ -786,7 +787,11 @@ impl World {
             }
             SysOp::Watch => {
                 let word = |at: usize| i64::from_le_bytes(memory[at..][..8].try_into().unwrap());
-                let limit = word(at(2)).saturating_mul(NS).saturating_add(word(at(2) + 8));
+                let (seconds, more) = (word(at(2)), word(at(2) + 8));
+                if seconds < 0 || !(0..NS).contains(&more) {
+                    return Err(EINVAL);
+                }
+                let limit = seconds.saturating_mul(NS).saturating_add(more);
                 self.poll(&mut memory[at(0)..][..a[1] as usize / 8 * 8], Some(limit))
             }
             SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
@@ -796,7 +801,7 @@ impl World {
                 }
                 self.pipes += 1;
                 for (i, writer) in [false, true].into_iter().enumerate() {
-                    let end = self.add(Kind::Pipe(self.pipes, writer))?;
+                    let end = self.add_as(Kind::Pipe(self.pipes, writer), a[1])?;
                     memory[at(0) + 4 * i..][..4].copy_from_slice(&(end as i32).to_le_bytes());
                 }
                 Ok(0)
@@ -808,6 +813,10 @@ impl World {
                     _ => self.at_once.insert(open),
                 };
                 Ok(0)
+            }
+            SysOp::Flags => {
+                let open = self.handles.get(&a[0]).ok_or(EBADF)?;
+                Ok(if self.at_once.contains(open) { 2048 } else { 0 })
             }
             // There are no other programs, and no terminals.
             SysOp::Spawn | SysOp::Pty => Err(38),
@@ -982,6 +991,15 @@ impl World {
         let open = self.open.len() - 1;
         let handle = (0..1024).find(|h| !self.handles.contains_key(h)).ok_or(EMFILE)?;
         self.handles.insert(handle, open);
+        Ok(handle)
+    }
+
+    /// The same for something that is made with these flags, of which one says that nothing waits for it.
+    fn add_as(&mut self, kind: Kind, flags: i64) -> Result<i64, i64> {
+        let handle = self.add(kind)?;
+        if flags & 0o4000 != 0 {
+            self.at_once.insert(self.open.len() - 1);
+        }
         Ok(handle)
     }
 
@@ -1273,7 +1291,7 @@ impl World {
         if truncate && write {
             self.files[file].clear();
         }
-        self.add(Kind::File { file, at: 0, read, write, append })
+        self.add_as(Kind::File { file, at: 0, read, write, append }, flags)
     }
 
     /// The path that a name in the open directory `dir` has.

@@ -97,7 +97,15 @@ of each of two classes are looked at, and a request that finds none gets a block
 in blocks of these sizes at that time, or 4 MiB for all threads together if that is more. So they become shorter while a program frees what it has:
 four threads that fill and free 1.2 GB in blocks of 1 MB have 4 to 9 MB afterwards, in blocks of 300 KB 9 to 11 MB, and without these lists 3 to 4 MB.
 Six threads that replace buffers of 320 to 800 KB made 76,000 to 120,000 `futex` calls in 600,000 rounds on x86-64 while each of these
-requests needed the lock of the heap; now it is 8,000 to 17,000, and 201 ms of processor time, where it was 736. Larger requests go to the shared heap under its lock.
+requests needed the lock of the heap; now it is 8,000 to 17,000, and 201 ms of processor time, where it was 736.
+
+Larger requests go to the shared heap under its lock. Whoever asks for so much also writes to it, and that takes longer: four threads that replace buffers of 3 to 6.5 MB and write all of each
+wait for the lock of the heap 3 to 5% of the time (sampled every 0.1 ms on 8 virtual processors of an AMD EPYC with a load of 16 to 25), and with buffers of 1 to 1.5 MB, which have the lists above, it is no less.
+
+**`bench/threads/trees`** does not wait for the lock either. Four threads execute as many instructions as one (4,396 M and 4,400 M), so nothing spins. The lock of the heap is 0.8 to 1.8% of the
+time of the threads; 3 to 9.5% they wait at the ends of the 13 parallel steps of the program, and 2 to 6.5% they have no work. (C waits 1 to 1.4% there, and Rust 2%: they take three times as long for the same
+work, so the same waits are a smaller part.) The steps with small trees get 2.5 to 3.2 times as fast with four threads, and the one with four trees of 4 MB each 1.6 times: the processor's last cache has 8 MB. The cycles
+in user mode grow by 15 to 20% from one thread to four, in C by 25%.
 
 **When the system has no more memory**, the thread that needs some gives back all that it has for later, the common blocks and the whole store, and looks again,
 at every free block. `MemGrow` yields -1 for that; the program ends only if this does not help. What is asked for then is what the program needs: single blocks where
@@ -122,8 +130,7 @@ up what is needed when they are dropped, a program that grows gives memory back 
 in use than before that last became more, or less than a quarter of the heap. The time since it was last looked pays for what was needed again since then:
 a program that fills and drops a large block after each pause has given it back in each pause. Of 60 programs whose arrays grow by a quarter, by half or to twice the size, up to 192 MB and in different orders, 26 kept
 200 MB and more before this rule after they had dropped everything, and now none keeps more than 13 MB. A loop that fills and drops its whole heap in each turn gets it again once at the start, and then once in 16 s for 4 GB. A program that drops
-all it has at the end pays nothing. One that builds 256 MB, drops them, and at once does the same again keeps them the second time. What the budget refuses stays with the program until another 16 MiB become free after that time: a loop that fills
-and drops 64 MB quickly and then waits keeps them. On an Apple M4, against a compiler that never gives memory back:
+all it has at the end pays nothing. One that builds 256 MB, drops them, and at once does the same again keeps them the second time. What the budget refuses stays with the program until another 16 MiB become free after that time, or until it waits. On an Apple M4, against a compiler that never gives memory back:
 
 | Program | Time | Pages from the system |
 |---|---:|---:|
@@ -132,6 +139,31 @@ and drops 64 MB quickly and then waits keeps them. On an Apple M4, against a com
 | 16 vectors of 16 MB, which grow and are dropped together, 60 times | the same | 88,000 and 18,000 |
 
 "The same" is within the 3% by which runs differ. The first program fills its array with 0 in the first turn, which touches no page. The memory is given back with the lock of the heap held.
+
+**While a program waits** the memory of its small blocks goes back, too (`crates/lower/src/rt/rest.rs`). To put blocks of 32 bytes together takes as long as freeing them did, so
+this is not done while there is work. Before a thread waits for a pipe, a channel, a token, a time or several sockets, it looks whether 16 MiB or more could go back. If so, it first waits for at most 50 ms, or 10 ms if it
+waits for a time. When nothing has come by then, it puts free blocks together. After that the pages inside of all free blocks from 128 KiB on go back. Then it waits as it would have.
+
+A rest uses only time that nobody wants. It works in portions: 2,048 blocks put together, or 32 KiB of them with threads, or 4 MiB of pages given back, which takes half a millisecond with pages of 4 KiB. After each portion it
+looks whether something has come and at the clock, and it goes on in the list where it stopped. A wait that has a limit keeps it: a rest uses at most half of the time, and the last wait ends at the time that was asked for, by the
+clock. After a rest there is none for 32 times as long as it took. One that was stopped begins again later, if 2 MiB or more may be left; where the pages have gone back already it is quick. A rest asks for no memory, because a request may have to put all small blocks together first.
+
+With threads each portion is one hold of the lock of the heap. The waiting thread looks after its 50 ms, and in each portion, whether another one has used the heap since. If so it stops, and tries again after twice the time, up to 1.6 s. It
+stops, too, when another thread waits for the lock, and it does not wait for the lock itself before it knows that it is quiet.
+Without that rule the idle threads of a server would take the free blocks, and the lock, from the one that works. What the other threads have in lists of their own stays with them until they wait. A thread that has never allocated does not rest.
+
+A read may be one that must not wait, whoever has said that of the file. So there is a rest only before a read from a pipe that waits, and the system is asked for both (`fstat` and `fcntl`) when 16 MiB or more could go back. There is none before a read
+from a terminal or a socket or before a connection is accepted, which can have a limit that a program does not see, and none before a read on Windows, which does not say whether a pipe waits. `http.serve` waits for several sockets. Pipes have this because a language server or an MCP server waits for the next message at one, often for hours.
+
+On 8 virtual processors of an AMD EPYC, Linux 6.8, with a load of 4 to 12:
+
+| Program | after the peak | later, before | later, now |
+|---|---:|---:|---:|
+| a tree of 128 MB in blocks of 32 bytes three times, then `time.sleep` for 4 s | 135 to 201 MB | the same | 2 to 4 MB |
+| the same, then 0.1 s of sleep again and again | 168 to 184 MB | the same | 2 MB after five of them |
+| `http.serve` with 4 threads, six requests that each need 64 MB | 119 to 128 MB | 128 MB after 4 s | 4 MB after 0.2 s |
+
+Requests that follow each other take as long as before, and the first large one after a rest 20 to 30 ms longer, for 11,700 page faults. WebAssembly has none of this: a module cannot give memory back.
 
 **Tokens and groups** (`crates/lower/src/rt/task.rs`, which begins with the details; [`../THREADS.md`](../THREADS.md), section 7). A token is a block with a lock, a word that says whether it was stopped, and
 two lists: its children, and those who wait. They need nothing from the machine that channels do not need. A thread that waits for a channel or a token sleeps at the event of

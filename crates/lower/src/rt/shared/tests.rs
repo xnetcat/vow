@@ -73,11 +73,21 @@ fn sparse(s: &Shape) -> Program {
     program_for(s, 256, true)
 }
 
+/// The same, and now and then a thread does what it would before a long wait ([`rest`]).
+fn resting(s: &Shape, sparse: bool) -> Program {
+    program_with(s, 256, sparse, true)
+}
+
 /// The same with pages of so many bytes, which a real system does not have as small as those of `program`.
 fn program_for(s: &Shape, page: i64, sparse: bool) -> Program {
+    program_with(s, page, sparse, false)
+}
+
+fn program_with(s: &Shape, page: i64, sparse: bool, rests: bool) -> Program {
     let mut t = FnTable { threaded: true, gives_back: page, ..FnTable::default() };
     let main = t.reserve();
     let (alloc, free, fill, leave) = (t.alloc(), t.free(), t.fill(), t.leave());
+    let rest = rests.then(|| t.rest_at_once());
     // Every word of a block is its address, except that the last tells the size, too.
     let all_equal = t.memo("test.all_equal", |_, me| {
         let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64, Ty::I64]);
@@ -151,7 +161,11 @@ fn program_for(s: &Shape, page: i64, sparse: bool) -> Program {
                     let theirs = if_(eq(pick(x.clone(), 44, 3), int(0)), p, swapped, Ty::I64);
                     fb.let_(Ty::I64, theirs, |fb, q| {
                         // A third of the blocks stay with the thread for one operation.
-                        fb.seq(call(drop, vec![kept]), call(me, vec![table, x, sub(left.clone(), int(1)), q, often]))
+                        let mut steps = vec![call(drop, vec![kept])];
+                        if let Some(rest) = rest {
+                            steps.push(if_(eq(pick(x.clone(), 53, 40), int(0)), call(rest, vec![]), Expr::Unit, Ty::Unit));
+                        }
+                        fb.seqs(steps, call(me, vec![table, x, sub(left.clone(), int(1)), q, often]))
                     })
                 })
             })
@@ -236,7 +250,7 @@ fn program_for(s: &Shape, page: i64, sparse: bool) -> Program {
             steps.push(call(leave, vec![]));
             steps.push(call(empty, vec![load(int(AREAS))]));
             steps.push(store(int(STORE_BYTES), int(0)));
-            steps.push(call(common, vec![int(0)]));
+            steps.push(call(common, vec![int(0), int(i64::MAX)]));
             steps.push(call(settle, vec![]));
             let none = if_(eq(load(int(LIVE_BLOCKS)), int(0)), eq(load(int(LIVE_BYTES)), int(0)), Expr::Bool(false), Ty::Bool);
             steps.push(check(none, LEAKED));
@@ -329,6 +343,7 @@ fn race(p: &Program, threads: i64, seeds: std::ops::Range<u64>) {
     for seed in seeds {
         let host = Host { seed, pages: 1024, wakes: seed % 3 == 1, ..Host::default() };
         let mut m = Machine::new(&modules[seed as usize % modules.len()], host);
+        m.asked_lock = Some(HEAP_LOCK as usize);
         let end = m.main();
         assert_eq!(end, End::Returned(0), "seed {seed}");
         check_heap(m.memory(), threads);
@@ -520,6 +535,31 @@ fn interrupted_anywhere() {
         let (threads, fill) = (2 + seed as i64 % 3, 6 + seed as i64 % 9);
         interpret(&Shape { threads, turns: 1, ops: 150, slots: 1 + seed as i64 % 20, fill, one_way: false, spread }, seed * 0x9e37_79b9);
     }
+}
+
+/// Threads that rest while others allocate and free.
+#[test]
+fn rests_between() {
+    let shape = Shape { threads: 3, turns: 1, ops: 400, slots: 30, fill: 9, one_way: false, spread: 60 };
+    let small = Shape { spread: 16, ops: 1500, slots: 200, ..shape };
+    let large = Shape { spread: 3000, ops: 300, ..shape };
+    let one_way = Shape { one_way: true, ops: 3000, slots: 100, spread: 1, ..shape };
+    let turns = Shape { threads: 3, turns: 8, ops: 60, slots: 12, spread: 900, ..shape };
+    // Common blocks, too.
+    let common = Shape { ops: 400, slots: 8, spread: 900_000, ..shape };
+    std::thread::scope(|scope| {
+        for s in [shape, small, large, one_way, turns, common] {
+            scope.spawn(move || {
+                let sparse = s.spread > KEPT_LIMIT;
+                let p = resting(&s, sparse);
+                for seed in 0..12 {
+                    interpret_program(&p, &Shape { threads: s.threads * s.turns, ..s }, seed * 0x2_4680_1357);
+                }
+                let fewer = Shape { ops: s.ops / 5, ..s };
+                race(&resting(&fewer, sparse), s.threads * s.turns, 900..908);
+            });
+        }
+    });
 }
 
 /// Blocks that all threads have together, and some that are too large for that, with the limits of real programs.

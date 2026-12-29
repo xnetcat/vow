@@ -49,8 +49,8 @@ impl Lowerer<'_> {
                         self.concurrency.spawn = true;
                         let sig = self.sigs.get(&func).ok_or_else(|| internal(Span::NONE, "function without a signature"))?;
                         let params = sig.locals.clone();
-                        let func = self.fns.spawned(func, &params);
-                        spawned = Some((local, Expr::Spawn { func, args }));
+                        let start = self.fns.spawn(&self.types, (func, &params), args, &mut |ty| cx.fresh(ty));
+                        spawned = Some((local, start));
                     }
                     (Expr::Call { func, args }, _) => calls.push(ParCall { local, func, args }),
                     (_, Run::Spawn) => return Err(internal(span, "a spawned value that is not a call")),

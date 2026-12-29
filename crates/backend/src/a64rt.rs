@@ -873,7 +873,7 @@ impl Runtime {
 
     /// `grow(x0 = n) -> x0`: the old size, or -1 where there is no more memory.
     fn grow(&mut self, asm: &mut Asm) {
-        let (done, set_size, refused, not_changed) = (asm.label(), asm.label(), asm.label(), asm.label());
+        let (done, set_size, refused, not_changed, commit) = (asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
         asm.put(load(Mem::X, 9, MEMORY, SIZE));
         asm.jump_zero(0, done);
         asm.jump_bit(true, 0, 63, refused);
@@ -885,13 +885,19 @@ impl Runtime {
         asm.put(load(Mem::X, 12, MEMORY, COMMITTED));
         asm.put(a64::cmp(11, 12));
         asm.jump_if(Cc::Ls, set_size);
-        // A quarter more than needed, so that this happens seldom. Pages nobody touches cost nothing.
-        asm.put(a64::addsub(false, false, 13, 11, 11, Shift::Lsr, 2));
+        // How much more than needed: a part of the size, so that this happens seldom. Pages nobody touches cost nothing.
+        asm.put(a64::shift_imm(Shift::Lsr, 13, 11, large::AHEAD_SHIFT));
+        asm.mov_imm(10, large::MOST_AHEAD.into());
+        asm.put(a64::cmp(13, 10));
+        asm.put(a64::select(Else::Same, 13, 13, 10, Cc::Lo));
+        asm.bind(commit);
+        asm.put(a64::add(13, 13, 11));
         asm.add_imm(13, 13, CHUNK - 1);
         asm.put(a64::logic_imm(Logic::And, 13, 13, -CHUNK as u64));
         asm.put(load(Mem::X, 10, MEMORY, RESERVED));
         asm.put(a64::cmp(13, 10));
         asm.put(a64::select(Else::Same, 13, 13, 10, Cc::Lo));
+        asm.put(load(Mem::X, 12, MEMORY, COMMITTED));
         asm.put(pair(false, 9, 11, SP, -32, Step::Before));
         keep(asm, 13, LR, 16);
         asm.put(a64::add(0, MEMORY, 12));
@@ -914,6 +920,12 @@ impl Runtime {
         asm.bind(not_changed);
         back(asm, 13, LR, 16);
         asm.put(pair(true, 9, 11, SP, 32, Step::After));
+        // A system that counts what is promised may still have what is needed.
+        asm.add_imm(10, 11, CHUNK);
+        asm.put(a64::cmp(13, 10));
+        asm.jump_if(Cc::Lo, refused);
+        asm.mov_imm(13, 0);
+        asm.jump(commit);
         asm.bind(refused);
         asm.mov_imm(0, -1);
         asm.put(a64::RET);
@@ -1350,7 +1362,7 @@ impl Runtime {
             SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
             SysOp::Discard => self.svc(asm, 233),
             SysOp::Truncate => self.svc(asm, 46),
-            SysOp::Lock | SysOp::FindLock => self.svc(asm, 25),
+            SysOp::Lock | SysOp::FindLock | SysOp::Flags => self.svc(asm, 25),
             SysOp::Wait => self.svc(asm, 260),
             SysOp::Kill => self.svc(asm, 129),
             SysOp::Getpid => self.svc(asm, 172),

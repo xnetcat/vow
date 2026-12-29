@@ -65,6 +65,15 @@ const fn block_bytes(n: i64) -> i64 {
     (n + 23) & -16
 }
 
+/// `then` with what is left of `ns` after `rest`, which says how many of them are over, in the local `left`. A negative `ns` is for ever.
+fn after_rest(fb: &mut Fb, rest: Expr, ns: Expr, left: LocalId, then: Expr) -> Expr {
+    let val = fb.let_(Ty::I64, rest, |fb, over| {
+        let some = max(fb, int(0), sub(ns.clone(), over));
+        if_(lt(ns.clone(), int(0)), ns, some, Ty::I64)
+    });
+    Expr::Let { local: left, val: Box::new(val), body: Box::new(then) }
+}
+
 fn flag(s: &Expr) -> Expr {
     prim(PrimOp::LoadWord, vec![at(s, FLAG)])
 }
@@ -269,12 +278,16 @@ impl FnTable {
     /// `Task.await(s, c, event, ns)`, with the lock of `c` held: waits for the event, for the stop of `s`, or for
     /// `ns` nanoseconds if that is not negative, and holds the lock again. It may return at any other time.
     fn task_await(&mut self) -> FuncId {
-        self.memo("Task.await", |_, _| {
+        self.memo("Task.await", |t, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::I64, Ty::I64]);
             let (s, c, event, ns) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
             let sleep = fb.let_(Ty::I64, add(c.clone(), event), |fb, e| {
                 fb.let_(Ty::I64, load(e.clone()), |fb, seen| {
-                    let steps = vec![change(&e, WAITING, 1), unlock(&c), prim(PrimOp::Wait, vec![e.clone(), seen, ns]), lock(&c)];
+                    let left = fb.fresh(Ty::I64);
+                    let wait = prim(PrimOp::Wait, vec![e.clone(), seen.clone(), loc(left)]);
+                    let rest = t.rest_word(e.clone(), seen, ns.clone());
+                    let wait = after_rest(fb, rest, ns, left, wait);
+                    let steps = vec![change(&e, WAITING, 1), unlock(&c), wait, lock(&c)];
                     fb.seqs(steps, change(&e, WAITING, -1))
                 })
             });
@@ -386,18 +399,22 @@ impl FnTable {
             let body = fb.seq(lock(&s), some);
             fb.finish("Task.ear", Ty::I64, body)
         });
-        self.memo("Task.ready", |_, _| {
+        self.memo("Task.ready", |t, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64, Ty::Bool, Ty::I64]);
             let (s, h, writing, ns) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
             let asked = |h: Expr, what: Expr| prim(PrimOp::Or, vec![h, prim(PrimOp::Shl, vec![what, int(32)])]);
             let body = fb.let_(Ty::I64, call(ear, vec![s]), |fb, ear| {
+                let file = asked(h, if_(writing, int(OUT), int(IN), Ty::I64));
+                let stop = asked(sub(ear.clone(), int(1)), int(IN));
+                let rest = t.rest(file.clone(), stop.clone(), ns.clone());
+                let wait_ns = fb.fresh(Ty::I64);
+                let left = loc(wait_ns);
                 let wait = fb.let_(Ty::I64, block, |fb, b| {
-                    let what = if_(writing, int(OUT), int(IN), Ty::I64);
-                    let ask = vec![store(b.clone(), asked(h, what)), store(at(&b, 8), asked(sub(ear.clone(), int(1)), int(IN)))];
+                    let ask = vec![store(b.clone(), file), store(at(&b, 8), stop)];
                     // Rounded up: at the end of the time it is over.
-                    let ms = add(prim(PrimOp::Div, vec![ns.clone(), int(1_000_000)]), int(1));
+                    let ms = add(prim(PrimOp::Div, vec![left.clone(), int(1_000_000)]), int(1));
                     let ms = if_(lt(int(LONGEST), ms.clone()), int(LONGEST), ms, Ty::I64);
-                    let ms = if_(eq(ns.clone(), int(0)), int(0), if_(lt(ns.clone(), int(0)), int(-1), ms, Ty::I64), Ty::I64);
+                    let ms = if_(eq(left.clone(), int(0)), int(0), if_(lt(left.clone(), int(0)), int(-1), ms, Ty::I64), Ty::I64);
                     let poll = fb.let_(Ty::I64, sys(SysOp::Poll, vec![b.clone(), int(2), ms]), |fb, r| {
                         let so = prim(PrimOp::ShrU, vec![load(b.clone()), int(48)]);
                         fb.let_(Ty::I64, so, |fb, so| {
@@ -408,6 +425,7 @@ impl FnTable {
                     });
                     fb.seqs(ask, poll)
                 });
+                let wait = after_rest(fb, rest, ns, wait_ns, wait);
                 if_(lt(int(0), ear.clone()), wait, ear, Ty::I64)
             });
             fb.finish("Task.ready", Ty::I64, body)
@@ -434,13 +452,13 @@ impl FnTable {
             let body = fb.seq(call(run, args), call(close, vec![c]));
             fb.finish(&format!("{name}.one"), Ty::Unit, body)
         });
-        let one = self.spawned(one, &with(&[Ty::I64, Ty::I64]));
-        let start = self.memo(&format!("{name}.start"), |_, me| {
+        let start = self.memo(&format!("{name}.start"), |t, me| {
             let mut fb = Fb::new(&with(&[Ty::I64, Ty::I64, Ty::I64]));
             let (i, n, c) = (fb.p(k), fb.p(k + 1), fb.p(k + 2));
             let args = held(&fb, vec![i.clone(), call(clone, vec![c.clone()])]);
             let next = held(&fb, vec![add(i.clone(), int(1)), n.clone(), c]);
-            let some = fb.seq(Expr::Spawn { func: one, args }, call(me, next));
+            let first = t.spawn(types, (one, &with(&[Ty::I64, Ty::I64])), args, &mut |ty| fb.fresh(ty));
+            let some = fb.seq(first, call(me, next));
             let body = if_(lt(i, n), some, Expr::Unit, Ty::Unit);
             fb.finish(&format!("{name}.start"), Ty::Unit, body)
         });
@@ -477,7 +495,15 @@ impl FnTable {
 
     /// `task.pause_once(s, ns)`: sleeps until the token is stopped, or for `ns` nanoseconds if that is not negative, or
     /// less.
-    pub(crate) fn task_pause(s: &Expr, ns: Expr) -> Expr {
-        prim(PrimOp::Wait, vec![at(s, FLAG), int(0), ns])
+    pub(crate) fn task_pause(&mut self) -> FuncId {
+        self.memo("Task.pause", |t, _| {
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (s, ns) = (fb.p(0), fb.p(1));
+            let left = fb.fresh(Ty::I64);
+            let wait = prim(PrimOp::Wait, vec![at(&s, FLAG), int(0), loc(left)]);
+            let rest = t.rest_word(at(&s, FLAG), int(0), ns.clone());
+            let body = after_rest(&mut fb, rest, ns, left, wait);
+            fb.finish("Task.pause", Ty::Unit, body)
+        })
     }
 }

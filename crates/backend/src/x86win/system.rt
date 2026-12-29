@@ -3263,6 +3263,9 @@ fn status_word(code, signal) {
   return 255 << 8;
 }
 
+// Windows has no such flags.
+fn sys_flags(h, command) { return -ENOSYS; }
+
 // Windows has no signals between programs. One that would end the other program on Linux ends it, and it cannot ask to be spared; it is written
 // down, so that who waits hears of it. A group can be asked: Ctrl-Break reaches every program in it that has this console.
 fn sys_kill(pid, signal) {

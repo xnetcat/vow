@@ -79,7 +79,10 @@ impl Lowerer<'_> {
                 "task.ticket" => l.fns.task_ticket(),
                 "task.flag" => return Ok(l.announced(cx, name, span, &v, FnTable::task_flag(&v[0]))),
                 "task.until" => return Ok(FnTable::task_until(&v[0])),
-                "task.pause_once" => return Ok(l.announced(cx, name, span, &v, FnTable::task_pause(&v[0], v[1].clone()))),
+                "task.pause_once" => {
+                    let pause = call(l.fns.task_pause(), vec![v[0].clone(), v[1].clone()]);
+                    return Ok(l.announced(cx, name, span, &v, pause));
+                }
                 "task.recv_once" => {
                     let ty = result(l, &[&[], &[], &some])?;
                     l.fns.task_recv(&l.types, elem, erased, ty)

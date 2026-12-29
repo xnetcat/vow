@@ -367,3 +367,73 @@ proc main() -> i64 {{
     );
     runs("spawn-chain", &src, 0, &format!("{}\n", 7 * 200 * 201 / 2));
 }
+
+/// A new thread gets the fields of a value of a type with one constructor, and makes the value again (`rt/record.rs`): in the order of the arguments, also
+/// within each other, beside values of other types, and with a field that is a type with two constructors or has no words.
+#[test]
+fn values_that_a_thread_is_started_with() {
+    let src = "import \"std/chan.vow\";
+type Mark { mark }
+type Side { left(n: i64), right(x: f64, b: Bool) }
+type Pair : Own { pair(name: Str, side: Side) }
+type All : Own { all(a: i64, m: Mark, p: Pair, x: f64, s: chan.Sender(i64)) }
+proc number(side: Side) -> i64 { match side { left(n) => n, right(x, b) => if b { f64.to_i64(x *. 100.0) } else { 0 } } }
+proc tell(ref s: chan.Sender(i64), n: i64) { match chan.send(s, n) { sent => Unit.unit, refused(n) => Unit.unit } }
+proc later(before: i64, v: All, one: Side, p: Pair, after: f64) {
+  let all(a, m, inner, x, s) = v;
+  let pair(name, side) = inner;
+  let pair(other, two) = p;
+  tell(s, before);
+  tell(s, a);
+  tell(s, Str.len(name));
+  tell(s, number(side));
+  tell(s, f64.to_i64(x *. 10.0));
+  tell(s, number(one));
+  tell(s, Str.len(other));
+  tell(s, number(two));
+  tell(s, f64.to_i64(after));
+  Str.drop(name);
+  Str.drop(other);
+  chan.close(s)
+}
+proc said(n: i64) -> i64 { io.print_i64(n); n }
+proc main() {
+  let ends(s, r) = chan.new(i64, 2);
+  spawn later(
+    said(1), All.all(said(2), Mark.mark, Pair.pair(Str.from_i64(said(300)), Side.right(1.25, true)), 4.5, s), Side.left(said(6)),
+    Pair.pair(Str.from_i64(said(7000)), Side.left(said(8))), 9.0
+  );
+  let sum = loop (at: i64 = 0) -> i64 { match chan.recv(r) { closed => break(at), got(n) => { io.print_i64(n); continue(at + 1) } } };
+  io.print_i64(sum);
+  chan.finish(r, proc(x) => Unit.unit)
+}
+";
+    runs("spawn-values", src, 0, "1\n2\n300\n6\n7000\n8\n1\n2\n3\n125\n45\n6\n4\n8\n9\n9\n");
+}
+
+/// Types with one constructor, each around the last one, 150 deep: passed as a whole, since the words of all of them would be too many locals (`rt/record.rs`). A smaller one beside it is not.
+#[test]
+fn a_thread_that_is_started_with_a_deep_value() {
+    let mut types =
+        String::from("type T0 { t0(n: i64) }\nproc in0(x: T0) -> i64 { match x { t0(n) => n } }\nproc of0(n: i64) -> T0 { T0.t0(n) }\n");
+    for k in 1..150 {
+        let j = k - 1;
+        types += &format!("type T{k} {{ t{k}(x: T{j}) }}\nproc in{k}(x: T{k}) -> i64 {{ match x {{ t{k}(y) => in{j}(y) }} }}\nproc of{k}(n: i64) -> T{k} {{ T{k}.t{k}(of{j}(n)) }}\n");
+    }
+    let src = format!(
+        "import \"std/chan.vow\";
+{types}
+proc later(s: chan.Sender(i64), a: T9, x: T149, b: T9) {{
+  match chan.send(s, in9(a) + in149(x) + in9(b)) {{ sent => Unit.unit, refused(n) => Unit.unit }};
+  chan.close(s)
+}}
+proc main() {{
+  let ends(s, r) = chan.new(i64, 1);
+  spawn later(s, of9(1), of149(20), of9(300));
+  match chan.recv(r) {{ closed => Unit.unit, got(n) => io.print_i64(n) }};
+  chan.finish(r, proc(x) => Unit.unit)
+}}
+"
+    );
+    runs("spawn-deep", &src, 0, "321\n");
+}

@@ -281,6 +281,7 @@ fn a_file_is_swapped_while_the_tool_is_stopped() {
             scope.spawn(move || {
                 build(tool, &exe, &[]);
                 for what in SWAPS {
+                    let mut late = 0;
                     // It may be over before it is stopped.
                     let held = (0..50).any(|_| {
                         let scene = Scene::new(&files, what);
@@ -297,7 +298,15 @@ fn a_file_is_swapped_while_the_tool_is_stopped() {
                         }
                         unsafe { kill(id, STOP[1]) };
                         if held {
-                            refused(&child.wait_with_output().expect("the end"), what, tool);
+                            let out = child.wait_with_output().expect("the end");
+                            if out.status.success() {
+                                // It was stopped between its last look at the old file and the rename. No system has one step for both, as the README says.
+                                // They are one system call after the other, so that is rare: a look that comes earlier is a fault.
+                                late += 1;
+                                assert!(late < 3, "{tool}: {what}: it did not see that {late} times");
+                                return false;
+                            }
+                            refused(&out, what, tool);
                             // `vdiff`, which may have changed other files by then, keeps the new content and says where it is.
                             for name in new_files(&scene.dir).into_iter().filter(|_| tool == "vdiff") {
                                 let new = scene.dir.join(name);
@@ -592,7 +601,10 @@ pub fn hook(top: &Path, name: &str, source: &str) -> PathBuf {
         std::fs::create_dir_all(&to).expect("a directory");
         for entry in std::fs::read_dir(root().join("apps").join(package)).expect("a directory") {
             let path = entry.expect("an entry").path();
-            std::fs::copy(&path, to.join(path.file_name().expect("a name"))).expect("a copy");
+            // Where somebody built the tool there is a directory with a cache, too.
+            if path.is_file() {
+                std::fs::copy(&path, to.join(path.file_name().expect("a name"))).expect("a copy");
+            }
         }
     }
     let file = top.join("apps/vdiff").join(format!("{name}.vow"));
