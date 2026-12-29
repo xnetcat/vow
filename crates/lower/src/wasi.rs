@@ -370,6 +370,13 @@ impl Wasi<'_> {
                     w.then(e, load32(w.room.out(0)))
                 })
             }),
+            ReadlinkAt => self.func("wasi.readlink_at", 4, Ty::I64, |w, b, _| {
+                w.in_dir(b, b.p(0), b.p(1), |w, b, [dir, at, n]| {
+                    let e = w.host("path_readlink", vec![dir, at, n, b.p(2), b.p(3), w.room.out(0)]);
+                    let e = b.set(e);
+                    w.then(e, load32(w.room.out(0)))
+                })
+            }),
             OpenAt => {
                 let open = self.open_at();
                 self.func("wasi.open_at", 4, Ty::I64, |w, b, _| {

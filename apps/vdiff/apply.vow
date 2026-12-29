@@ -2,6 +2,7 @@
 // the old ones, and only then they take their places: if one hunk does not fit, nothing changes. If a file cannot take its place, those before it are
 // put back (`vdiff.back`).
 import "compare.vow";
+import "held.vow";
 import "pkg:posix/files.vow";
 import "pkg:posix/replace.vow";
 import "pkg:posix/shown.vow";
@@ -26,7 +27,9 @@ fn vdiff.no_change() -> vdiff.Change {
   vdiff.Change.change("", "", false, false, -1, posix.no_new(), "")
 }
 
-type vdiff.Work : Own { work(all: vec.Vec(vdiff.Change), index: map.Map(i64), failed: i64) }
+type vdiff.Work : Own {
+  work(all: vec.Vec(vdiff.Change), index: map.Map(i64), failed: i64, held: vdiff.Dirs),
+}
 
 // Lines of the patch: a sign and what stands behind it, without the line end if the patch says that there is none.
 type vdiff.Row { row(sign: i64, from: i64, to: i64) }
@@ -239,43 +242,98 @@ proc vdiff.normal_path(name: Str) -> Str {
   r
 }
 
+proc vdiff.close_opened(at: io.Open) {
+  match at {
+    ok(h) => {
+      io.close(h);
+    },
+    error(_) => {},
+  }
+}
+
+// What the last name of `path`, in the open directory `at`, is that a patch may not change, or "".
+proc vdiff.refused_end(at: io.Open, ref path: Str) -> Str {
+  match at {
+    error(_) => "",
+    ok(h) => {
+      let why = match posix.state_in(h, path) {
+        state(kind, _, _, _, _, _, _) => if kind == fs.link() {
+          "a link, and a patch would change the file it leads to"
+        } else if kind == fs.directory() {
+          "a directory"
+        } else if kind != fs.file() {
+          "not a regular file"
+        } else {
+          ""
+        },
+        none(_) => "",
+      };
+      io.close(h);
+      why
+    },
+  }
+}
+
+// Where the look at the names of `path` begins: in the directory that was reached last, if `path` is below it, and the place in `path` behind
+// its names. No link was on the way there.
+type vdiff.From : Own { from(at: io.Open, i: i64) }
+
+proc vdiff.look_from(ref d: vdiff.Dirs, ref path: Str) -> vdiff.From {
+  match vdiff.near_again(d) {
+    none => vdiff.From.from(vdiff.reach_dir("."), 0),
+    at(h, was) => {
+      let n = Str.len(was);
+      let r = if 0 < n && walk.shared(was, path) == n {
+        vdiff.From.from(io.Open.ok(h), n)
+      } else {
+        io.close(h);
+        vdiff.From.from(vdiff.reach_dir("."), 0)
+      };
+      Str.drop(was);
+      r
+    },
+  }
+}
+
 // Why a patch may not touch this path, or "": it leads out of the directory where vdiff was started, or to something that is no file.
-proc vdiff.refused(ref path: Str) -> Str {
+proc vdiff.refused(ref d: vdiff.Dirs, ref path: Str) -> Str {
   if Str.len(path) == 0 {
     "the patch has no name for a file"
-  } else if text.byte_at(path, 0) == '/' {
+  } else if text.byte_at(path, 0) == '/' || path.has_disk(path) && fs.has_disks() {
     "an absolute name in a patch"
   } else {
-    loop (i: i64 = 0) -> Str {
+    let from(start, first) = vdiff.look_from(d, path);
+    loop (i: i64 = first, at: io.Open = start) -> Str {
       let end = match text.find_byte(path, '/', i) {
         some(k) => k,
         none => Str.len(path),
       };
       if end - i == 2 && text.matches_at(path, "..", i) {
+        vdiff.close_opened(at);
         break("a name in the patch leads out of the directory")
       } else if end == Str.len(path) {
-        break(
-          match posix.link_state(path) {
-            state(kind, _, _, _, _, _, _) => if kind == fs.link() {
-              "a link, and a patch would change the file it leads to"
-            } else if kind == fs.directory() {
-              "a directory"
-            } else if kind != fs.file() {
-              "not a regular file"
-            } else {
-              ""
-            },
-            none(_) => "",
-          }
-        )
+        break(vdiff.refused_end(at, path))
       } else {
-        let dir = text.slice(path, 0, end);
-        let link = match fs.link_metadata(dir) {
-          ok(kind, _, _, _) => kind == fs.link(),
-          error(_) => false,
-        };
-        Str.drop(dir);
-        if link { break("a directory in the name is a link") } else { continue(end + 1) }
+        match at {
+          error(code) => continue(end + 1, io.Open.error(code)),
+          ok(h) => {
+            let name = text.slice(path, i, end);
+            let link = match dir.look(h, name) {
+              ok(kind, _, _, _) => kind == fs.link(),
+              error(_) => false,
+            };
+            if link {
+              Str.drop(name);
+              io.close(h);
+              break("a directory in the name is a link")
+            } else {
+              let next = dir.enter(h, name);
+              Str.drop(name);
+              io.close(h);
+              continue(end + 1, next)
+            }
+          },
+        }
       }
     }
   }
@@ -483,7 +541,7 @@ proc vdiff.section(ref s: Str, i: i64) -> vdiff.Section {
 type vdiff.Loaded : Own { ok(w: vdiff.Work, k: i64), error(w: vdiff.Work, why: Str) }
 
 // Do two paths have the same last part in the same directory?
-proc vdiff.same_place(ref a: Str, ref b: Str) -> Bool {
+proc vdiff.same_place(ref d: vdiff.Dirs, ref a: Str, ref b: Str) -> Bool {
   let i = posix.name_start(a);
   let j = posix.name_start(b);
   let last = text.slice(b, j, Str.len(b));
@@ -492,52 +550,70 @@ proc vdiff.same_place(ref a: Str, ref b: Str) -> Bool {
   if !same {
     false
   } else {
-    let x = std.append(text.slice(a, 0, i), ".");
-    let y = std.append(text.slice(b, 0, j), ".");
-    let same = match posix.file_state(x) {
-      none(_) => false,
-      state(_, _, _, _, device, inode, _) => match posix.file_state(y) {
-        none(_) => false,
-        state(_, _, _, _, other, node, _) => device == other && inode == node,
+    match vdiff.dir_of(d, a) {
+      error(_) => false,
+      ok(x) => {
+        let same = match vdiff.dir_of(d, b) {
+          error(_) => false,
+          ok(y) => {
+            let same = posix.same_directory(x, y);
+            io.close(y);
+            same
+          },
+        };
+        io.close(x);
+        same
       },
-    };
-    Str.drop(x);
-    Str.drop(y);
-    same
+    }
   }
 }
 
 // The entry for a file, with its content now or as earlier parts of the patch left it.
 proc vdiff.load(w: vdiff.Work, ref path: Str) -> vdiff.Loaded {
-  let now = posix.stamp_at(path);
+  let work(all, index, failed, held) = w;
+  let held = vdiff.hold(held, path);
+  let now = match vdiff.dir_held(held, path) {
+    error(_) => "",
+    ok(at) => {
+      let now = posix.stamp_in(at, path);
+      io.close(at);
+      now
+    },
+  };
   let names = posix.stamp_names(now);
-  // The same file under another spelling: through a link to its directory, or where large letters are the same as small ones. A file with
-  // two names becomes two files.
+  // The same file under another spelling: where large letters are the same as small ones. A file with two names becomes two files.
   let same = if Str.len(now) == 0 {
     -1
   } else {
-    for k in 0..vec.len(w.all) with r: i64 = -1 {
-      let one = posix.same_part(w.all[k].stamp, now, 0, 16);
-      if one && (names == 1 || vdiff.same_place(w.all[k].path, path)) { k } else { r }
+    for k in 0..vec.len(all) with r: i64 = -1 {
+      let one = posix.same_part(all[k].stamp, now, 0, 16);
+      if one && (names == 1 || vdiff.same_place(held, all[k].path, path)) { k } else { r }
     }
   };
-  let known = std.max(map.get(w.index, path, -1), same);
+  let known = std.max(map.get(index, path, -1), same);
   if 0 <= known {
     Str.drop(now);
-    vdiff.Loaded.ok(w, known)
+    vdiff.Loaded.ok(vdiff.Work.work(all, index, failed, held), known)
   } else {
-    let work(all, index, failed) = w;
     let k = vec.len(all);
-    match posix.open_regular(path) {
+    let opened = match vdiff.dir_held(held, path) {
+      error(code) => io.Open.error(code),
+      ok(at) => {
+        let r = posix.open_regular_in(at, path);
+        io.close(at);
+        r
+      },
+    };
+    match opened {
       error(code) => {
         Str.drop(now);
         if code == io.not_found() {
           let all = vec.push(
             all, vdiff.Change.change(Str.clone(path), "", false, false, -1, posix.no_new(), "")
           );
-          vdiff.Loaded.ok(vdiff.Work.work(all, map.set(index, path, k), failed), k)
+          vdiff.Loaded.ok(vdiff.Work.work(all, map.set(index, path, k), failed, held), k)
         } else {
-          vdiff.Loaded.error(vdiff.Work.work(all, index, failed), posix.error(code))
+          vdiff.Loaded.error(vdiff.Work.work(all, index, failed, held), posix.error(code))
         }
       },
       ok(h) => {
@@ -550,13 +626,13 @@ proc vdiff.load(w: vdiff.Work, ref path: Str) -> vdiff.Loaded {
         match got {
           error(code) => {
             Str.drop(stamp);
-            vdiff.Loaded.error(vdiff.Work.work(all, index, failed), posix.error(code))
+            vdiff.Loaded.error(vdiff.Work.work(all, index, failed, held), posix.error(code))
           },
           ok(s) => {
             let all = vec.push(
               all, vdiff.Change.change(Str.clone(path), s, true, true, -1, posix.no_new(), stamp)
             );
-            vdiff.Loaded.ok(vdiff.Work.work(all, map.set(index, path, k), failed), k)
+            vdiff.Loaded.ok(vdiff.Work.work(all, map.set(index, path, k), failed, held), k)
           },
         }
       },
@@ -691,7 +767,7 @@ fn vdiff.line_number(ref s: Str, i: i64, at: i64, n: i64) -> i64 decreases Str.l
 }
 
 proc vdiff.put_change(w: vdiff.Work, k: i64, s: Str, new: Bool, run: i64) -> vdiff.Work {
-  let work(all, index, failed) = w;
+  let work(all, index, failed, held) = w;
   if k in 0..vec.len(all) {
     let taken(all, before) = vec.swap(all, k, vdiff.no_change());
     let change(path, was, old, _, ran, x, stamp) = before;
@@ -700,21 +776,21 @@ proc vdiff.put_change(w: vdiff.Work, k: i64, s: Str, new: Bool, run: i64) -> vdi
       all, k, vdiff.Change.change(path, s, old, new, if run < 0 { ran } else { run }, x, stamp)
     );
     vdiff.Change.free(none);
-    vdiff.Work.work(all, index, failed)
+    vdiff.Work.work(all, index, failed, held)
   } else {
     Str.drop(s);
-    vdiff.Work.work(all, index, failed)
+    vdiff.Work.work(all, index, failed, held)
   }
 }
 
 fn vdiff.with_failed(w: vdiff.Work, n: i64) -> vdiff.Work {
-  let work(all, index, failed) = w;
-  vdiff.Work.work(all, index, failed + n)
+  let work(all, index, failed, held) = w;
+  vdiff.Work.work(all, index, failed + n, held)
 }
 
 // Works through the patch. `failed` counts what did not fit.
 proc vdiff.work(ref patch: Str, how: vdiff.Apply) -> vdiff.Work {
-  let none = vdiff.Work.work(vec.new(), map.new(i64), 0);
+  let none = vdiff.Work.work(vec.new(), map.new(i64), 0, vdiff.no_dirs());
   loop (i: i64 = 0, w: vdiff.Work = none, any: Bool = false) -> vdiff.Work {
     match vdiff.section(patch, i) {
       end => {
@@ -730,8 +806,8 @@ proc vdiff.work(ref patch: Str, how: vdiff.Apply) -> vdiff.Work {
       },
       section(old, new, born, dead, was, mode, moved, binary, next, git, body) => {
         let plain = Str.len(old) == 0 && Str.len(new) == 0;
-        let old = vdiff.normal_path(vdiff.stripped(old, how.strip, git));
-        let new = vdiff.normal_path(vdiff.stripped(new, how.strip, git));
+        let old = vdiff.normal_path(fs.from_system(vdiff.stripped(old, how.strip, git)));
+        let new = vdiff.normal_path(fs.from_system(vdiff.stripped(new, how.strip, git)));
         let odd = 0 <= was && i64.shr_u(was, 12) != 8 || 0 <= mode && i64.shr_u(mode, 12) != 8;
         let to_mode = if how.back { was } else { mode };
         let run = if to_mode < 0 || was == mode {
@@ -748,8 +824,8 @@ proc vdiff.work(ref patch: Str, how: vdiff.Apply) -> vdiff.Work {
         // The new name, or the old one if only that is there.
         let there = to != "/dev/null"
           && (
-            from == "/dev/null" || 0 <= map.get(w.index, to, -1) || fs.exists(to)
-              || !fs.exists(from)
+            from == "/dev/null" || 0 <= map.get(w.index, to, -1) || vdiff.exists(w.held, to)
+              || !vdiff.exists(w.held, from)
           );
         let path = if there { Str.clone(to) } else { Str.clone(from) };
         let gone = if how.back { born } else { dead };
@@ -768,7 +844,7 @@ proc vdiff.work(ref patch: Str, how: vdiff.Apply) -> vdiff.Work {
         } else if plain {
           "the patch has no name for a file"
         } else {
-          vdiff.refused(path)
+          vdiff.refused(w.held, path)
         };
         if 0 < Str.len(why) {
           let line = vdiff.line_number(patch, next, 0, 0);
@@ -852,10 +928,42 @@ proc vdiff.has_names(ref old: option.Owned(io.Handle)) -> Bool {
   }
 }
 
+type vdiff.Filled : Own { filled(all: vec.Vec(vdiff.Change), failed: i64) }
+
+// Writes `s` to a new file beside `path`, in the open directory `at`.
+proc vdiff.write_new(
+  ref at: io.Handle, ref path: Str, ref s: Str, run: i64, ref stamp: Str
+) -> vdiff.Written {
+  match posix.fresh_here(at, path, ".vdiff", if run == 1 { 511 } else { 438 }, stamp) {
+    error(code) => vdiff.Written.written(posix.no_new(), code),
+    ok(h, file, x) => {
+      let first = posix.code(io.write_all(h, s));
+      // A file with two names becomes two files here, which is not possible in its old place.
+      let several = x.over && vdiff.has_names(file);
+      let none = option.Owned.none(io.Handle);
+      let finished(x, last) = posix.done_with(at, none, h, file, x, run, true);
+      match none {
+        some(h) => {
+          io.close(h);
+        },
+        none => Unit.unit,
+      }
+      // It was no link when it was read.
+      let last = if last == 0 && Str.len(x.link) != 0 { posix.changed() } else { last };
+      vdiff.Written.written(
+        x, if first != 0 { first } else if several { posix.not_kept() } else { last }
+      )
+    },
+  }
+}
+
 // Writes the new contents beside the files, up to the first error.
 proc vdiff.prepare(w: vdiff.Work) -> vdiff.Work {
-  let work(all, index, failed) = w;
-  loop (k: i64 = 0, all: vec.Vec(vdiff.Change) = all, failed: i64 = failed) -> vdiff.Work {
+  let work(all, index, failed, held) = w;
+  let done = loop (
+    k: i64 = 0, all: vec.Vec(vdiff.Change) = all, failed: i64 = failed,
+    near: vdiff.Near = vdiff.Near.none
+  ) -> vdiff.Filled {
     if k in 0..vec.len(all) && failed == 0 {
       let taken(all, c) = vec.swap(all, k, vdiff.no_change());
       let change(path, s, old, new, run, x, stamp) = c;
@@ -864,25 +972,19 @@ proc vdiff.prepare(w: vdiff.Work) -> vdiff.Work {
           all, k, vdiff.Change.change(path, s, old, new, run, x, stamp)
         );
         vdiff.Change.free(none);
-        continue(k + 1, all, failed)
+        continue(k + 1, all, failed, near)
       } else {
         posix.New.free(x);
-        let r = posix.fresh(path, ".vdiff", false, if run == 1 { 511 } else { 438 }, stamp);
-        let filled: vdiff.Written = match r {
-          error(code) => vdiff.Written.written(posix.no_new(), code),
-          ok(h, file, x) => {
-            let first = posix.code(io.write_all(h, s));
-            // A file with two names becomes two files here, which is not possible in its old place.
-            let several = x.over && vdiff.has_names(file);
-            let finished(x, last) = posix.done_with(h, file, x, run, true);
-            // It was no link when it was read.
-            let last = if last == 0 && Str.len(x.link) != 0 { posix.changed() } else { last };
-            vdiff.Written.written(
-              x, if first != 0 { first } else if several { posix.not_kept() } else { last }
-            )
+        let after(written, near) = match vdiff.dir_from(held, path, near) {
+          error(code) => vdiff.Then.after(
+            vdiff.Written.written(posix.no_new(), code), vdiff.Near.none
+          ),
+          ok(at) => {
+            let r = vdiff.write_new(at, path, s, run, stamp);
+            vdiff.Then.after(r, vdiff.keep_near(at, path))
           },
         };
-        let written(x, code) = filled;
+        let written(x, code) = written;
         if code != 0 {
           let why = posix.error(code);
           vdiff.complain($"{path}: {why}");
@@ -892,54 +994,61 @@ proc vdiff.prepare(w: vdiff.Work) -> vdiff.Work {
           all, k, vdiff.Change.change(path, s, old, new, run, x, stamp)
         );
         vdiff.Change.free(none);
-        continue(k + 1, all, if code == 0 { failed } else { failed + 1 })
+        continue(k + 1, all, if code == 0 { failed } else { failed + 1 }, near)
       }
     } else {
-      break(vdiff.Work.work(all, index, failed))
+      vdiff.away(near);
+      break(vdiff.Filled.filled(all, failed))
     }
-  }
+  };
+  let filled(all, failed) = done;
+  vdiff.Work.work(all, index, failed, held)
 }
 
-fn vdiff.free_work(w: vdiff.Work) -> Unit {
-  let work(all, index, _) = w;
+proc vdiff.free_work(w: vdiff.Work) {
+  let work(all, index, _, held) = w;
   map.free(index, fn(n) => Unit.unit);
-  vec.free_all(all, vdiff.Change.free)
+  vec.free_all(all, vdiff.Change.free);
+  vdiff.close_dirs(held)
 }
 
 // Says what is at `path` when the empty file `h`, which was made there, could not be replaced. Nothing is removed: another program can put its file
-// there at any time, also after a look at what is there, and a file is removed by its name.
-proc vdiff.tell_what_is_left(ref path: Str, ref h: io.Handle) {
-  match fs.leads_elsewhere(path, h) {
-    ok => if fs.exists(path) {
-      vdiff.complain($"{path} is a file that another program put there");
-    },
-    error(_) => vdiff.complain(
-      $"{path} may be an empty file that was made for this patch; it can go"
-    ),
+// there at any time, also after a look at what is there, and a file is removed by its name. `at`: the directory, open.
+proc vdiff.tell_what_is_left(ref at: io.Handle, ref path: Str, ref h: io.Handle) {
+  let now = posix.stamp_in(at, path);
+  let made = posix.stamp(h);
+  if Str.len(made) == 0 || posix.same_part(made, now, 0, 16) {
+    vdiff.complain($"{path} may be an empty file that was made for this patch; it can go");
+  } else if 0 < Str.len(now) {
+    vdiff.complain($"{path} is a file that another program put there");
   }
+  Str.drop(made);
+  Str.drop(now);
 }
 
 // Renames `temp` to `path` if the empty file `h` is there.
-proc vdiff.take_place(ref temp: Str, ref path: Str, ref h: io.Handle) -> io.Done {
-  let now = posix.stamp_at(path);
+proc vdiff.take_place(
+  ref at: io.Handle, ref temp: Str, ref path: Str, ref h: io.Handle
+) -> io.Done {
+  let now = posix.stamp_in(at, path);
   let made = posix.stamp(h);
   let same = posix.same_part(made, now, 0, 16);
   Str.drop(made);
   Str.drop(now);
-  if same { fs.rename(temp, path) } else { io.Done.error(io.exists()) }
+  if same { posix.rename_in(at, temp, at, path, false) } else { io.Done.error(io.exists()) }
 }
 
 // `vdiff.place_new` on a file system that has no rename for this. `path` is made here (`O_WRONLY | O_CREAT | O_EXCL`), and `temp` takes its place. Whoever ends the
 // program between the two leaves an empty file. What another program puts at `path` after the last look is not noticed.
-proc vdiff.place_in_steps(ref temp: Str, ref path: Str) -> io.Done {
-  match fs.open_with(path, 193, 384) {
+proc vdiff.place_in_steps(ref at: io.Handle, ref temp: Str, ref path: Str) -> io.Done {
+  match posix.open_in(at, path, 193, 384) {
     error(code) => io.Done.error(code),
     ok(h) => {
       // The file stays open until the end, so that no other one gets its number.
-      let r = match vdiff.take_place(temp, path, h) {
+      let r = match vdiff.take_place(at, temp, path, h) {
         ok => io.Done.ok,
         error(code) => {
-          vdiff.tell_what_is_left(path, h);
+          vdiff.tell_what_is_left(at, path, h);
           io.Done.error(code)
         },
       };
@@ -950,12 +1059,12 @@ proc vdiff.place_in_steps(ref temp: Str, ref path: Str) -> io.Done {
 }
 
 // Puts the file `temp` at `path`, where nothing may be: not what came into being since the patch was read, and not another new file of it, whose
-// name can be the same for the disk, as `A` and `a` on macOS.
-proc vdiff.place_new(ref temp: Str, ref path: Str) -> io.Done {
-  match dir.rename_new(temp, path) {
+// name can be the same for the disk, as `A` and `a` on macOS. Both are in the open directory `at`.
+proc vdiff.place_new(ref at: io.Handle, ref temp: Str, ref path: Str) -> io.Done {
+  match posix.rename_in(at, temp, at, path, true) {
     ok => io.Done.ok,
     error(code) => if code == io.invalid() {
-      vdiff.place_in_steps(temp, path)
+      vdiff.place_in_steps(at, temp, path)
     } else {
       io.Done.error(code)
     },
@@ -1001,31 +1110,61 @@ proc vdiff.has_crossed(ref w: vdiff.Work) -> Bool {
 // Makes the directories for the new files. `dirs`: those that were not there, the outer ones first.
 type vdiff.Made : Own { made(dirs: vec.Vec(Str), code: i64) }
 
-proc vdiff.make_dirs(ref all: vec.Vec(vdiff.Change)) -> vdiff.Made {
+// The directory of the first `n` bytes of `path`, with the `/` that ends it, if the patch has looked at it, else "".
+proc vdiff.held_name(ref d: vdiff.Dirs, ref path: Str, n: i64) -> Str {
+  let key = text.slice(path, 0, std.max(0, std.min(n, Str.len(path))));
+  if map.has(d.index, key) || map.has(d.noted, key) {
+    key
+  } else {
+    Str.drop(key);
+    ""
+  }
+}
+
+proc vdiff.make_dirs(ref held: vdiff.Dirs, ref all: vec.Vec(vdiff.Change)) -> vdiff.Made {
   for c in all with m: vdiff.Made = vdiff.Made.made(vec.new(), 0) {
     if c.old || !c.new || m.code != 0 {
       m
     } else {
       let made(dirs, _) = m;
-      loop (i: i64 = 0, dirs: vec.Vec(Str) = dirs) -> vdiff.Made {
-        match text.find_byte(c.path, '/', i) {
-          none => break(vdiff.Made.made(dirs, 0)),
-          some(k) => {
-            let dir = text.slice(c.path, 0, k);
-            match fs.create_dir(dir) {
-              ok => continue(k + 1, vec.push(dirs, dir)),
-              error(code) => {
+      loop (
+        i: i64 = 0, dirs: vec.Vec(Str) = dirs, at: io.Open = vdiff.reach_dir(".")
+      ) -> vdiff.Made {
+        match at {
+          error(code) => {
+            vdiff.say_why(c.path, code);
+            break(vdiff.Made.made(dirs, code))
+          },
+          ok(h) => match text.find_byte(c.path, '/', i) {
+            none => {
+              io.close(h);
+              break(vdiff.Made.made(dirs, 0))
+            },
+            // One that the patch holds is not made again, whatever is at its name by now.
+            some(k) => {
+              let key = vdiff.held_name(held, c.path, k + 1);
+              if 0 < Str.len(key) {
+                // `h` is the directory above it.
+                let above = text.slice(c.path, 0, std.max(0, std.min(i, Str.len(c.path))));
+                let next = vdiff.dir_from(held, key, vdiff.Near.at(h, above));
+                Str.drop(key);
+                continue(k + 1, dirs, next)
+              } else {
+                Str.drop(key);
+                let name = text.slice(c.path, i, k);
+                let tried = posix.code(dir.make_name(h, name));
                 // Some systems have another error for one that is there.
-                let there = code == io.exists() || fs.exists(dir);
-                Str.drop(dir);
-                if there {
-                  continue(k + 1, dirs)
-                } else {
-                  vdiff.say_why(c.path, code);
-                  break(vdiff.Made.made(dirs, code))
-                }
-              },
-            }
+                let there = tried == 0 || tried == io.exists() || match dir.look(h, name) {
+                  ok(_, _, _, _) => true,
+                  error(_) => false,
+                };
+                let dirs = if tried == 0 { vec.push(dirs, text.slice(c.path, 0, k)) } else { dirs };
+                let next = if there { dir.enter(h, name) } else { io.Open.error(tried) };
+                Str.drop(name);
+                io.close(h);
+                continue(k + 1, dirs, next)
+              }
+            },
           },
         }
       }
@@ -1034,12 +1173,23 @@ proc vdiff.make_dirs(ref all: vec.Vec(vdiff.Change)) -> vdiff.Made {
 }
 
 // Those that somebody else has put something into stay.
-proc vdiff.remove_dirs(ref dirs: vec.Vec(Str)) {
+proc vdiff.remove_dirs(ref d: vdiff.Dirs, ref dirs: vec.Vec(Str)) {
   let n = vec.len(dirs);
-  for i in 0..n {
+  loop (i: i64 = 0, near: vdiff.Near = vdiff.Near.none) -> Unit {
     let k = n - 1 - i;
-    if k in 0..vec.len(dirs) {
-      let _ = fs.remove_dir(dirs[k]);
+    if i < n && k in 0..vec.len(dirs) {
+      match vdiff.dir_from(d, dirs[k], near) {
+        error(_) => continue(i + 1, vdiff.Near.none),
+        ok(at) => {
+          let name = posix.name_of(dirs[k]);
+          let _ = dir.remove_name(at, name, true);
+          Str.drop(name);
+          continue(i + 1, vdiff.keep_near(at, dirs[k]))
+        },
+      }
+    } else {
+      vdiff.away(near);
+      break(Unit.unit)
     }
   }
 }
@@ -1047,11 +1197,13 @@ proc vdiff.remove_dirs(ref dirs: vec.Vec(Str)) {
 type vdiff.Aside : Own { ok(name: Str), error(code: i64) }
 
 // A copy of the file that `x` replaces, in the file `temp`, which is open as `h`: with its rights, or for a file that is written over with its content alone.
-proc vdiff.copy_aside(ref x: posix.New, ref temp: Str, ref h: io.Handle) -> io.Done {
+proc vdiff.copy_aside(
+  ref at: io.Handle, ref x: posix.New, ref temp: Str, ref h: io.Handle
+) -> io.Done {
   if !x.over {
-    posix.backup(x, temp, ".vdiff")
+    posix.backup(at, x, at, temp, ".vdiff")
   } else {
-    let from = posix.open_again(x.to, 0, x.read)?;
+    let from = posix.open_again(at, x.to, 0, x.read)?;
     let r = match fs.copy_all(from, h) {
       ok(_) => fs.sync(h),
       error(code) => io.Done.error(code),
@@ -1061,44 +1213,65 @@ proc vdiff.copy_aside(ref x: posix.New, ref temp: Str, ref h: io.Handle) -> io.D
   }
 }
 
-proc vdiff.set_aside(ref c: vdiff.Change, alone: Bool) -> vdiff.Aside {
+proc vdiff.aside_in(ref at: io.Handle, ref c: vdiff.Change) -> vdiff.Aside {
+  match posix.file_beside(at, c.path, ".vdiff", 384) {
+    error(code) => vdiff.Aside.error(code),
+    ok(h, temp) => {
+      let r = if c.new { vdiff.copy_aside(at, c.x, temp, h) } else { io.Done.ok };
+      io.close(h);
+      match r {
+        ok => vdiff.Aside.ok(temp),
+        error(code) => {
+          posix.remove_in(at, temp);
+          Str.drop(temp);
+          vdiff.Aside.error(code)
+        },
+      }
+    },
+  }
+}
+
+proc vdiff.set_aside(
+  ref d: vdiff.Dirs, ref c: vdiff.Change, alone: Bool, near: vdiff.Near
+) -> vdiff.Then(vdiff.Aside) {
   if !c.old || c.new && alone && !c.x.over {
-    vdiff.Aside.ok("")
+    vdiff.Then.after(vdiff.Aside.ok(""), near)
   } else {
-    match posix.file_beside(c.path, ".vdiff", 384) {
-      error(code) => vdiff.Aside.error(code),
-      ok(h, temp) => {
-        let r = if c.new { vdiff.copy_aside(c.x, temp, h) } else { io.Done.ok };
-        io.close(h);
-        match r {
-          ok => vdiff.Aside.ok(temp),
-          error(code) => {
-            fs.remove(temp);
-            Str.drop(temp);
-            vdiff.Aside.error(code)
-          },
-        }
+    match vdiff.dir_from(d, c.path, near) {
+      error(code) => vdiff.Then.after(vdiff.Aside.error(code), vdiff.Near.none),
+      ok(at) => {
+        let r = vdiff.aside_in(at, c);
+        vdiff.Then.after(r, vdiff.keep_near(at, c.path))
       },
     }
   }
 }
 
 // A place aside for each file, or those up to the first error, which is said.
-proc vdiff.asides(ref all: vec.Vec(vdiff.Change)) -> vec.Vec(Str) {
+proc vdiff.asides(ref d: vdiff.Dirs, ref all: vec.Vec(vdiff.Change)) -> vec.Vec(Str) {
   let count = for c in all with n: i64 = 0 { if c.old || c.new { n + 1 } else { n } };
-  for c in all with v: vec.Vec(Str) = vec.new() {
-    match vdiff.set_aside(c, count < 2) {
-      ok(name) => vec.push(v, name),
-      error(code) => {
-        vdiff.say_why(c.path, code);
-        break(v)
-      },
+  loop (i: i64 = 0, v: vec.Vec(Str) = vec.new(), near: vdiff.Near = vdiff.Near.none) -> vec.Vec(
+    Str
+  ) {
+    if i in 0..vec.len(all) {
+      let after(aside, near) = vdiff.set_aside(d, all[i], count < 2, near);
+      match aside {
+        ok(name) => continue(i + 1, vec.push(v, name), near),
+        error(code) => {
+          vdiff.say_why(all[i].path, code);
+          vdiff.away(near);
+          break(v)
+        },
+      }
+    } else {
+      vdiff.away(near);
+      break(v)
     }
   }
 }
 
-proc vdiff.is_made(ref c: vdiff.Change) -> Bool {
-  let now = posix.stamp_at(c.path);
+proc vdiff.is_made(ref at: io.Handle, ref c: vdiff.Change) -> Bool {
+  let now = posix.stamp_in(at, c.path);
   let same = posix.is_unwritten(c.x.made, now);
   Str.drop(now);
   same
@@ -1110,24 +1283,24 @@ type vdiff.Went : Own { went(code: i64, half: Bool, state: Str) }
 fn vdiff.stepped(r: io.Done) -> vdiff.Went { vdiff.Went.went(posix.code(r), false, "") }
 
 // Moves the file that the patch removes to `aside`, if it is still the one that was read.
-proc vdiff.move_away(ref c: vdiff.Change, ref aside: Str) -> vdiff.Went {
-  let now = posix.stamp_at(c.path);
+proc vdiff.move_away(ref at: io.Handle, ref c: vdiff.Change, ref aside: Str) -> vdiff.Went {
+  let now = posix.stamp_in(at, c.path);
   let same = posix.is_unchanged(c.stamp, now);
   Str.drop(now);
   if !same {
     vdiff.stepped(io.Done.error(posix.changed()))
   } else {
-    match fs.rename(c.path, aside) {
+    match posix.rename_in(at, c.path, at, aside, false) {
       error(code) => vdiff.stepped(io.Done.error(code)),
       ok => {
-        let now = posix.stamp_at(aside);
+        let now = posix.stamp_in(at, aside);
         let same = posix.is_unwritten(c.stamp, now);
         Str.drop(now);
         if same {
           vdiff.stepped(io.Done.ok)
         } else {
           // Somebody put another file there after the look. If it cannot go back, it stays aside: nobody else has it.
-          let half = match vdiff.place_new(aside, c.path) {
+          let half = match vdiff.place_new(at, aside, c.path) {
             ok => false,
             error(_) => {
               vdiff.complain($"what was {c.path} is in {aside} now");
@@ -1141,21 +1314,30 @@ proc vdiff.move_away(ref c: vdiff.Change, ref aside: Str) -> vdiff.Went {
   }
 }
 
-proc vdiff.step(ref c: vdiff.Change, ref aside: Str) -> vdiff.Went {
+proc vdiff.step(ref at: io.Handle, ref c: vdiff.Change, ref aside: Str) -> vdiff.Went {
   if !c.new {
-    if c.old { vdiff.move_away(c, aside) } else { vdiff.stepped(io.Done.ok) }
+    vdiff.move_away(at, c, aside)
   } else if c.old {
-    let placed(code, begun, state) = posix.place(c.x);
+    let none = option.Owned.none(io.Handle);
+    let placed(code, begun, state) = posix.place(at, none, c.x);
+    match none {
+      some(h) => {
+        io.close(h);
+      },
+      none => Unit.unit,
+    }
     vdiff.Went.went(code, begun, state)
   } else {
-    vdiff.stepped(vdiff.place_new(c.x.temp, c.path))
+    vdiff.stepped(vdiff.place_new(at, c.x.temp, c.path))
   }
 }
 
 // Writes the copy over a file that was written over, if nobody wrote to it since: `state` is its stamp after that.
-proc vdiff.write_back(ref c: vdiff.Change, ref aside: Str, ref state: Str) -> io.Done {
-  let from = fs.open(aside)?;
-  let r = match fs.open_with(c.path, 2049, 0) {
+proc vdiff.write_back(
+  ref at: io.Handle, ref c: vdiff.Change, ref aside: Str, ref state: Str
+) -> io.Done {
+  let from = posix.open_in(at, aside, 0, 0)?;
+  let r = match posix.open_in(at, c.path, 2049, 0) {
     error(code) => io.Done.error(code),
     ok(h) => {
       let now = posix.stamp(h);
@@ -1171,143 +1353,204 @@ proc vdiff.write_back(ref c: vdiff.Change, ref aside: Str, ref state: Str) -> io
   };
   io.close(from);
   r?;
-  fs.remove(aside)
+  posix.remove_in(at, aside)
 }
 
 // Takes back what `vdiff.step` did.
-proc vdiff.back(ref c: vdiff.Change, ref aside: Str, ref state: Str) -> io.Done {
+proc vdiff.back(ref at: io.Handle, ref c: vdiff.Change, ref aside: Str, ref state: Str) -> io.Done {
   if !c.new {
-    if c.old { vdiff.place_new(aside, c.path) } else { io.Done.ok }
+    vdiff.place_new(at, aside, c.path)
   } else if c.x.over {
-    vdiff.write_back(c, aside, state)
-  } else if !vdiff.is_made(c) {
+    vdiff.write_back(at, c, aside, state)
+  } else if !vdiff.is_made(at, c) {
     io.Done.error(posix.changed())
   } else if c.old {
-    fs.rename(aside, c.path)
+    posix.rename_in(at, aside, at, c.path, false)
   } else {
-    fs.remove(c.path)
+    posix.remove_in(at, c.path)
   }
 }
 
-// Of `2 * n` steps for `n` files the first half takes files away, and the second does the rest. Whether `c` has its step in this half.
-fn vdiff.is_turn(ref c: vdiff.Change, second: Bool) -> Bool { if second { c.new } else { !c.new } }
+// Of `2 * n` steps for `n` files the first half takes files away, and the second does the rest. Whether `c` has its step in this half. One
+// that is neither there before nor after, as of a patch that makes a file and removes it again, has none: its directory need not be there.
+fn vdiff.is_turn(ref c: vdiff.Change, second: Bool) -> Bool {
+  if second { c.new } else { c.old && !c.new }
+}
 
 // How far it came: `count` steps are done, or -1 for all. `half`: the one after them, too, in a part. `states`: the `state` of each.
 type vdiff.Steps : Own { steps(count: i64, half: Bool, states: vec.Vec(Str)) }
 
 // Does all steps, or up to the first error, which is said.
-proc vdiff.steps(ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str)) -> vdiff.Steps {
+proc vdiff.steps(
+  ref d: vdiff.Dirs, ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str)
+) -> vdiff.Steps {
   let n = vec.len(all);
-  loop (q: i64 = 0, states: vec.Vec(Str) = vec.new()) -> vdiff.Steps {
+  loop (
+    q: i64 = 0, states: vec.Vec(Str) = vec.new(), near: vdiff.Near = vdiff.Near.none
+  ) -> vdiff.Steps {
     let k = if q < n { q } else { q - n };
     if k in 0..n && k < vec.len(asides) && q < 2 * n {
-      let done = if vdiff.is_turn(all[k], n <= q) {
-        vdiff.step(all[k], asides[k])
+      let after(done, near) = if vdiff.is_turn(all[k], n <= q) {
+        match vdiff.dir_from(d, all[k].path, near) {
+          error(code) => vdiff.Then.after(vdiff.stepped(io.Done.error(code)), vdiff.Near.none),
+          ok(at) => {
+            let done = vdiff.step(at, all[k], asides[k]);
+            vdiff.Then.after(done, vdiff.keep_near(at, all[k].path))
+          },
+        }
       } else {
-        vdiff.stepped(io.Done.ok)
+        vdiff.Then.after(vdiff.stepped(io.Done.ok), near)
       };
       let went(code, half, state) = done;
       let states = vec.push(states, state);
       if code == 0 {
-        continue(q + 1, states)
+        continue(q + 1, states, near)
       } else {
         vdiff.say_why(all[k].path, code);
+        vdiff.away(near);
         break(vdiff.Steps.steps(q, half, states))
       }
     } else {
+      vdiff.away(near);
       break(vdiff.Steps.steps(-1, false, states))
     }
   }
 }
 
-// Takes the steps back, the last one first, and what the others wanted to use. Whether every file is what it was.
-proc vdiff.take_back(
-  ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str), ref done: vdiff.Steps
+proc vdiff.not_back(ref c: vdiff.Change, ref aside: Str, code: i64) {
+  let why = posix.error(code);
+  let from = if Str.len(aside) == 0 { "" } else { $"; what it was is in {aside}" };
+  vdiff.complain($"{c.path} could not be put back: {why}{from}");
+  Str.drop(why);
+  Str.drop(from);
+}
+
+// Takes back the step `q`, which is of `c`, in its open directory `at`. Whether the file is what it was.
+proc vdiff.take_one(
+  ref at: io.Handle, ref c: vdiff.Change, ref aside: Str, q: i64, ref done: vdiff.Steps
 ) -> Bool {
   let count = done.count;
+  let half = q == count && done.half;
+  // What `vdiff.move_away` could not put back.
+  let lost = half && !c.new;
+  let r = if q < count || half && !lost {
+    let state = if q in 0..vec.len(done.states) { Str.clone(done.states[q]) } else { "" };
+    let r = vdiff.back(at, c, aside, state);
+    Str.drop(state);
+    r
+  } else {
+    if 0 < Str.len(aside) && !lost {
+      posix.remove_in(at, aside);
+    }
+    io.Done.ok
+  };
+  // It is there if the step was not done, and after one that was done half.
+  if 0 < Str.len(c.x.temp) && (count <= q || c.x.over) {
+    posix.remove_in(at, c.x.temp);
+  }
+  match r {
+    ok => !lost,
+    error(code) => {
+      vdiff.not_back(c, aside, code);
+      false
+    },
+  }
+}
+
+// Takes the steps back, the last one first, and what the others wanted to use. Whether every file is what it was.
+proc vdiff.take_back(
+  ref d: vdiff.Dirs, ref all: vec.Vec(vdiff.Change), ref asides: vec.Vec(Str), ref done: vdiff.Steps
+) -> Bool {
   let n = vec.len(all);
-  loop (q: i64 = 2 * n - 1, whole: Bool = true) -> Bool {
+  loop (q: i64 = 2 * n - 1, whole: Bool = true, near: vdiff.Near = vdiff.Near.none) -> Bool {
     let k = if q < n { q } else { q - n };
     if q < 0 {
+      vdiff.away(near);
       break(whole)
     } else if k in 0..n {
       if !vdiff.is_turn(all[k], n <= q) {
-        continue(q - 1, whole)
+        continue(q - 1, whole, near)
       } else {
         let aside = if k in 0..vec.len(asides) { Str.clone(asides[k]) } else { "" };
-        let half = q == count && done.half;
-        // What `vdiff.move_away` could not put back.
-        let lost = half && !all[k].new;
-        let r = if q < count || half && !lost {
-          let state = if q in 0..vec.len(done.states) { Str.clone(done.states[q]) } else { "" };
-          let r = vdiff.back(all[k], aside, state);
-          Str.drop(state);
-          r
-        } else {
-          if 0 < Str.len(aside) && !lost {
-            fs.remove(aside);
-          }
-          io.Done.ok
-        };
-        // It is there if the step was not done, and after one that was done half.
-        if 0 < Str.len(all[k].x.temp) && (count <= q || all[k].x.over) {
-          fs.remove(all[k].x.temp);
-        }
-        let good = match r {
-          ok => !lost,
-          error(code) => {
-            let why = posix.error(code);
-            let from = if aside == "" { "" } else { $"; what it was is in {aside}" };
-            vdiff.complain($"{all[k].path} could not be put back: {why}{from}");
-            Str.drop(why);
-            Str.drop(from);
-            false
+        let after(good, near) = match vdiff.dir_from(d, all[k].path, near) {
+          // A file whose step was not done is what it was, wherever its directory is now.
+          error(code) => if q < done.count || q == done.count && done.half {
+            vdiff.not_back(all[k], aside, code);
+            vdiff.Then.after(false, vdiff.Near.none)
+          } else {
+            vdiff.Then.after(true, vdiff.Near.none)
+          },
+          ok(at) => {
+            let good = vdiff.take_one(at, all[k], aside, q, done);
+            vdiff.Then.after(good, vdiff.keep_near(at, all[k].path))
           },
         };
         Str.drop(aside);
-        continue(q - 1, whole && good)
+        continue(q - 1, whole && good, near)
       }
     } else {
+      vdiff.away(near);
       break(whole)
     }
   }
 }
 
 // Removes what is aside when the patch is applied. One that cannot be removed is said, and changes nothing about that.
-proc vdiff.clear(ref asides: vec.Vec(Str), ref all: vec.Vec(vdiff.Change)) {
-  for k in 0..vec.len(asides) {
-    if 0 < Str.len(asides[k]) && k < vec.len(all) {
-      match fs.remove(asides[k]) {
-        ok => {},
-        error(code) => {
+proc vdiff.clear(ref d: vdiff.Dirs, ref asides: vec.Vec(Str), ref all: vec.Vec(vdiff.Change)) {
+  loop (k: i64 = 0, near: vdiff.Near = vdiff.Near.none) -> Unit {
+    if k in 0..vec.len(asides) {
+      if 0 < Str.len(asides[k]) && k < vec.len(all) {
+        let after(code, near) = match vdiff.dir_from(d, asides[k], near) {
+          error(code) => vdiff.Then.after(code, vdiff.Near.none),
+          ok(at) => {
+            let code = posix.code(posix.remove_in(at, asides[k]));
+            vdiff.Then.after(code, vdiff.keep_near(at, asides[k]))
+          },
+        };
+        if code != 0 {
           let why = posix.error(code);
           vdiff.complain(
             $"the patch is applied, but {asides[k]} could not be removed: {why}; it is what {all[k].path} was",
           );
           Str.drop(why);
-        },
+        }
+        continue(k + 1, near)
+      } else {
+        continue(k + 1, near)
       }
+    } else {
+      vdiff.away(near);
+      break(Unit.unit)
     }
   }
 }
 
+// The directories of the new files, which are there by now, stay open as the others do.
+proc vdiff.hold_new(w: vdiff.Work) -> vdiff.Work {
+  let work(all, index, failed, held) = w;
+  let held = for c in all with held: vdiff.Dirs = held {
+    if !c.old && c.new { vdiff.hold(held, c.path) } else { held }
+  };
+  vdiff.Work.work(all, index, failed, held)
+}
+
 // Writes the new files and puts them in their places. The status.
 proc vdiff.commit(w: vdiff.Work) -> i64 {
-  let made(dirs, code) = vdiff.make_dirs(w.all);
-  let w = if code == 0 { vdiff.prepare(w) } else { vdiff.with_failed(w, 1) };
-  let asides = if w.failed == 0 { vdiff.asides(w.all) } else { vec.new() };
+  let made(dirs, code) = vdiff.make_dirs(w.held, w.all);
+  let w = if code == 0 { vdiff.prepare(vdiff.hold_new(w)) } else { vdiff.with_failed(w, 1) };
+  let asides = if w.failed == 0 { vdiff.asides(w.held, w.all) } else { vec.new() };
   let ready = w.failed == 0 && vec.len(asides) == vec.len(w.all);
   let done = if ready {
-    vdiff.steps(w.all, asides)
+    vdiff.steps(w.held, w.all, asides)
   } else {
     vdiff.Steps.steps(0, false, vec.new())
   };
   let status = if done.count < 0 {
-    vdiff.clear(asides, w.all);
+    vdiff.clear(w.held, asides, w.all);
     0
   } else {
-    let whole = vdiff.take_back(w.all, asides, done);
-    vdiff.remove_dirs(dirs);
+    let whole = vdiff.take_back(w.held, w.all, asides, done);
+    vdiff.remove_dirs(w.held, dirs);
     if whole {
       vdiff.complain("no file was changed");
     }

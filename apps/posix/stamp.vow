@@ -1,6 +1,27 @@
 // What the system says about a file, to know it again.
 import "std/fs.vow";
+import "std/path.vow";
 import "std/text.vow";
+
+// Where the last part of a path begins. On Windows the name of a disk is not a part of it: `C:f` is `f` in the current directory of `C:`.
+proc posix.name_start(ref path: Str) -> i64 {
+  let n = loop (i: i64 = Str.len(path)) -> i64 {
+    if i <= 0 || text.byte_at(path, i - 1) == '/' { break(i) } else { continue(i - 1) }
+  };
+  if n == 0 && path.has_disk(path) && fs.has_disks() { 2 } else { n }
+}
+
+// The last part of a path, `.` if it ends with `/`.
+proc posix.name_of(ref path: Str) -> Str {
+  let n = posix.name_start(path);
+  if n == Str.len(path) { "." } else { text.slice(path, n, Str.len(path)) }
+}
+
+// The directory in which the last part of a path is.
+proc posix.directory_of(ref path: Str) -> Str {
+  let n = posix.name_start(path);
+  if n == 0 { "." } else { text.slice(path, 0, n) }
+}
 
 // `device` and `inode` say together which file it is, whatever its names are.
 type posix.State {
@@ -76,6 +97,35 @@ proc posix.stamp_at(ref path: Str) -> Str {
   let ok(p, last, lo, hi) = fs.path(path) else { bad => "" };
   let s = posix.stamp_from(fs.lstat_once(p, fs.stat_buffer(), last, lo, hi));
   Str.drop(p);
+  s
+}
+
+// What `posix.stamp_at` and `posix.link_state` say, of the last part of `path` in the open directory `h`, which is that of the path.
+proc posix.stamp_in(ref h: io.Handle, ref path: Str) -> Str {
+  let name = posix.name_of(path);
+  let s = match fs.path(name) {
+    bad => "",
+    ok(p, last, lo, hi) => {
+      let s = posix.stamp_from(fs.stat_at_once(h, p, fs.stat_buffer(), last, lo, hi));
+      Str.drop(p);
+      s
+    },
+  };
+  Str.drop(name);
+  s
+}
+
+proc posix.state_in(ref h: io.Handle, ref path: Str) -> posix.State {
+  let name = posix.name_of(path);
+  let s = match fs.path(name) {
+    bad => posix.State.none(io.invalid()),
+    ok(p, last, lo, hi) => {
+      let s = posix.state_from(fs.stat_at_once(h, p, fs.stat_buffer(), last, lo, hi));
+      Str.drop(p);
+      s
+    },
+  };
+  Str.drop(name);
   s
 }
 

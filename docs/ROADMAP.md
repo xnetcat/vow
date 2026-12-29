@@ -56,8 +56,6 @@ links. The order within a part is not a schedule. Times compared with other lang
   cannot see that it is the one of the numbers; `sorted.vec` does, and is faster from 80 numbers on. Below that both take 1.3 times what Rust takes.
 - **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
   loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
-- **`vdiff`, `vsed` and `vreplace` of `apps/` go by whole paths** in directories that others may write. They look at each name again before they use it, and a link
-  that is put there after that look is followed. `std/dir.vow` would keep it out.
 
 ## Safety
 

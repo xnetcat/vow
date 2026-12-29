@@ -197,6 +197,10 @@ fn the_tools_accept_the_files() {
 
 /// The kernel compares each page with the signature: a file that somebody changed does not run. Without
 /// System Integrity Protection, as on GitHub's machines, it may; the signature is wrong there as well.
+///
+/// The changed program is only started where the variable `CI` is set. A version of macOS (27.2) has left
+/// the process of such a start behind for good: it could not be ended until the machine was restarted. A
+/// machine of CI is thrown away afterwards.
 #[test]
 fn a_changed_program_does_not_start() {
     if host() != Target::Arm64Macos {
@@ -214,6 +218,10 @@ fn a_changed_program_does_not_start() {
     let looked = tool(&["codesign", "-v"], &path).expect("codesign");
     std::fs::remove_file(&path).expect("remove");
     assert!(!looked.status.success(), "codesign accepts a changed file");
+    if std::env::var_os("CI").is_none() {
+        println!("skipped: the changed program is only started in CI");
+        return;
+    }
     match run_elf(&changed) {
         Err(e) => assert!(e.contains("signal 9;"), "{e}"),
         Ok(ran) => {

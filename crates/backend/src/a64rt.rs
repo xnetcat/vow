@@ -1274,6 +1274,7 @@ impl Runtime {
                 self.linux_stat(asm);
             }
             SysOp::MkdirAt => self.svc(asm, 34),
+            SysOp::ReadlinkAt => self.svc(asm, 78),
             SysOp::UnlinkAt => self.svc(asm, 35),
             SysOp::RenameAt => self.svc(asm, 276),
             SysOp::Fstat => {

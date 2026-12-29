@@ -1,5 +1,9 @@
 // Giving a file a new content so that an interruption at any time loses nothing: the content goes into a new file beside it, which then
 // takes the name in one step.
+//
+// Somebody else who may write in a directory can put a link in the place of a file or a directory there at any time. So a tool opens the
+// directory of a file once, and reads, makes and renames in there by the last part of the name, where no link is followed
+// (`std/dir.vow`). Links that the user named are followed once, at the start (`posix.locate`).
 import "files.vow";
 import "stamp.vow";
 import "std/dir.vow";
@@ -11,38 +15,273 @@ import "std/task.vow";
 import "std/text.vow";
 import "std/vec.vow";
 
-// Where the last part of a path begins.
-proc posix.name_start(ref path: Str) -> i64 {
-  loop (i: i64 = Str.len(path)) -> i64 {
-    if i <= 0 || text.byte_at(path, i - 1) == '/' { break(i) } else { continue(i - 1) }
+// ----- A name in an open directory -----
+// In all of these `h` is the open directory in which the last part of `path` is, and only that part is looked up.
+
+// The directory `p`, whose links are followed.
+proc posix.open_directory_at(ref p: Str) -> io.Open {
+  match dir.open(p) {
+    ok(d) => {
+      let dir(h) = d;
+      io.Open.ok(h)
+    },
+    error(code) => io.Open.error(code),
   }
 }
 
-// The path that is left when the last part of `path` is no link any more: that of the file it leads to. "" after 40 links, or for one that
-// cannot be read.
-proc posix.behind_links(ref path: Str) -> Str {
-  loop (p: Str = Str.clone(path), left: i64 = 40) -> Str {
-    if !posix.is_link(p) {
-      break(p)
-    } else if left == 0 {
-      Str.drop(p);
-      break("")
+proc posix.open_directory(ref path: Str) -> io.Open {
+  let at = posix.directory_of(path);
+  let r = posix.open_directory_at(at);
+  Str.drop(at);
+  r
+}
+
+// No link is followed: it is `dir.is_link()`.
+proc posix.open_in(ref h: io.Handle, ref path: Str, flags: i64, mode: i64) -> io.Open {
+  let name = posix.name_of(path);
+  let r = dir.open_name(h, name, flags, mode);
+  Str.drop(name);
+  r
+}
+
+proc posix.remove_in(ref h: io.Handle, ref path: Str) -> io.Done {
+  let name = posix.name_of(path);
+  let r = dir.remove_name(h, name, false);
+  Str.drop(name);
+  r
+}
+
+// With `new` nothing may be at the new name.
+proc posix.rename_in(
+  ref h: io.Handle, ref from: Str, ref onto: io.Handle, ref to: Str, new: Bool
+) -> io.Done {
+  let a = posix.name_of(from);
+  let b = posix.name_of(to);
+  let r = dir.rename_name(h, a, onto, b, new);
+  Str.drop(a);
+  Str.drop(b);
+  r
+}
+
+// Whether both handles are of one directory.
+proc posix.same_directory(ref a: io.Handle, ref b: io.Handle) -> Bool {
+  match posix.handle_state(a) {
+    none(_) => false,
+    state(_, _, _, _, device, inode, _) => match posix.handle_state(b) {
+      none(_) => false,
+      state(_, _, _, _, other, node, _) => device == other && inode == node,
+    },
+  }
+}
+
+// ----- The directories of a file and of a link to it -----
+// `dir` is that of the file, and `from` that of the link which led to it, if the user named one. With `link` the name is in the second.
+
+proc posix.open_side(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), link: Bool, ref path: Str, flags: i64,
+  mode: i64
+) -> io.Open {
+  match ref from {
+    some(l) => if link {
+      posix.open_in(l, path, flags, mode)
     } else {
-      match fs.read_link(p) {
-        error(_) => {
-          Str.drop(p);
-          break("")
-        },
-        ok(to) => if path.is_absolute(to) {
-          Str.drop(p);
-          continue(to, left - 1)
-        } else {
-          // Not `path.join`: `..` behind a link to a directory is above the place that it leads to.
-          let slash = text.slice(p, 0, posix.name_start(p));
-          Str.drop(p);
-          continue(std.append(slash, to), left - 1)
-        },
+      posix.open_in(dir, path, flags, mode)
+    },
+    none => posix.open_in(dir, path, flags, mode),
+  }
+}
+
+proc posix.stamp_side(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), link: Bool, ref path: Str
+) -> Str {
+  match ref from {
+    some(l) => if link { posix.stamp_in(l, path) } else { posix.stamp_in(dir, path) },
+    none => posix.stamp_in(dir, path),
+  }
+}
+
+proc posix.remove_side(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), link: Bool, ref path: Str
+) -> io.Done {
+  match ref from {
+    some(l) => if link { posix.remove_in(l, path) } else { posix.remove_in(dir, path) },
+    none => posix.remove_in(dir, path),
+  }
+}
+
+proc posix.rename_side(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), old_link: Bool, ref old: Str,
+  new_link: Bool, ref new: Str, free: Bool
+) -> io.Done {
+  match ref from {
+    some(l) => if old_link {
+      if new_link {
+        posix.rename_in(l, old, l, new, free)
+      } else {
+        posix.rename_in(l, old, dir, new, free)
       }
+    } else if new_link {
+      posix.rename_in(dir, old, l, new, free)
+    } else {
+      posix.rename_in(dir, old, dir, new, free)
+    },
+    none => posix.rename_in(dir, old, dir, new, free),
+  }
+}
+
+// ----- Where a link leads -----
+// Each link is read by its name in an open directory, and what it says goes from there. Somebody who puts a link in the place of a directory on the way does not
+// change which link that is.
+
+// Whether a link that says `to` leads from the top and not from the directory of the link.
+proc posix.from_top(ref to: Str) -> Bool {
+  path.is_absolute(to) || fs.has_disks() && path.has_disk(to)
+}
+
+proc posix.read_in(ref h: io.Handle, ref name: Str) -> io.Text {
+  match dir.read_link_name(h, name) {
+    ok(to) => io.Text.ok(fs.from_system(to)),
+    error(code) => io.Text.error(code),
+  }
+}
+
+fn posix.past_slashes(ref s: Str, i: i64) -> i64 decreases Str.len(s) - i {
+  if i < Str.len(s) && text.byte_at(s, i) == '/' { posix.past_slashes(s, i + 1) } else { i }
+}
+
+// A directory that was reached, and how many links may still be followed.
+type posix.Way : Own { ok(h: io.Handle, left: i64), error(code: i64) }
+
+// The directory `p`, which a link says, reached from the open directory `h`, whose path is `seen`: "" or with a `/` at its end. The names are opened one by one, and
+// a link among them is read where it is.
+proc posix.way(ref h: io.Handle, ref seen: Str, ref p: Str, left: i64) -> posix.Way {
+  loop (
+    at: io.Open = dir.enter(h, "."), seen: Str = Str.clone(seen), rest: Str = Str.clone(p),
+    left: i64 = left
+  ) -> posix.Way {
+    match at {
+      error(code) => {
+        Str.drop(seen);
+        Str.drop(rest);
+        break(posix.Way.error(code))
+      },
+      ok(d) => if Str.len(rest) == 0 {
+        Str.drop(seen);
+        Str.drop(rest);
+        break(posix.Way.ok(d, left))
+      } else if posix.from_top(rest) {
+        // From the top, the system finds the way.
+        io.close(d);
+        let top = posix.open_directory_at(rest);
+        Str.drop(seen);
+        Str.drop(rest);
+        match top {
+          error(code) => break(posix.Way.error(code)),
+          ok(h) => break(posix.Way.ok(h, left)),
+        }
+      } else {
+        let cut = option.or(text.find_byte(rest, '/', 0), Str.len(rest));
+        let name = text.slice(rest, 0, cut);
+        // Without the slashes: what is left does not lead from the top.
+        let after = text.slice(rest, posix.past_slashes(rest, cut), Str.len(rest));
+        Str.drop(rest);
+        if Str.len(name) == 0 || name == "." {
+          Str.drop(name);
+          continue(io.Open.ok(d), seen, after, left)
+        } else {
+          match dir.enter(d, name) {
+            ok(next) => {
+              io.close(d);
+              let seen = Str.push(std.append(seen, name), '/');
+              continue(io.Open.ok(next), seen, after, left)
+            },
+            error(code) => match posix.read_in(d, name) {
+              ok(to) => {
+                Str.drop(name);
+                if left <= 0 {
+                  io.close(d);
+                  Str.drop(to);
+                  Str.drop(after);
+                  Str.drop(seen);
+                  break(posix.Way.error(dir.is_link()))
+                } else {
+                  let to = std.append(Str.push(to, '/'), after);
+                  continue(io.Open.ok(d), seen, to, left - 1)
+                }
+              },
+              error(_) => {
+                io.close(d);
+                // Windows and WASI do not go up from an open directory: the way there is that of the text.
+                let up = name == ".." && (code == io.invalid() || code == io.denied());
+                Str.drop(name);
+                if up {
+                  let seen = std.append(seen, "../");
+                  let next = posix.open_directory_at(seen);
+                  continue(next, seen, after, left)
+                } else {
+                  Str.drop(seen);
+                  Str.drop(after);
+                  break(posix.Way.error(code))
+                }
+              },
+            },
+          }
+        }
+      },
+    }
+  }
+}
+
+// What a link leads to: its directory, open, and its path.
+type posix.Target : Own { ok(dir: io.Handle, file: Str, left: i64), error(code: i64) }
+
+// Where the link `file`, whose name is in `h`, leads.
+proc posix.follow(ref h: io.Handle, ref file: Str, left: i64) -> posix.Target {
+  let name = posix.name_of(file);
+  let read = posix.read_in(h, name);
+  Str.drop(name);
+  match read {
+    error(code) => posix.Target.error(code),
+    ok(to) => if left <= 0 {
+      Str.drop(to);
+      posix.Target.error(dir.is_link())
+    } else {
+      let top = posix.from_top(to);
+      let seen = if top { "" } else { text.slice(file, 0, posix.name_start(file)) };
+      let part = posix.directory_of(to);
+      let way = posix.way(h, seen, part, left - 1);
+      Str.drop(part);
+      // Not `path.join`: `..` behind a link to a directory is above the place that it leads to.
+      let full = std.append(seen, to);
+      match way {
+        error(code) => {
+          Str.drop(full);
+          posix.Target.error(code)
+        },
+        ok(d, left) => posix.Target.ok(d, full, left),
+      }
+    },
+  }
+}
+
+// Follows the link `file` in `h`, and those that it leads to, up to 40 in all.
+proc posix.behind(ref h: io.Handle, ref file: Str) -> posix.Target {
+  loop (t: posix.Target = posix.follow(h, file, 40)) -> posix.Target {
+    match t {
+      error(code) => break(posix.Target.error(code)),
+      ok(d, f, left) => {
+        let s = posix.stamp_in(d, f);
+        let link = posix.stamp_is_link(s);
+        Str.drop(s);
+        if !link {
+          break(posix.Target.ok(d, f, left))
+        } else {
+          let next = posix.follow(d, f, left);
+          io.close(d);
+          Str.drop(f);
+          continue(next)
+        }
+      },
     }
   }
 }
@@ -183,13 +422,16 @@ proc posix.loses_rights(ref old: io.Handle, ref h: io.Handle) -> Bool {
   }
 }
 
-// Whether this error of opening a file to write says that no file is there: nothing, or (6) a pipe that nobody reads.
-fn posix.is_away(code: i64) -> Bool { code == io.not_found() || code == 6 }
+// Whether this error of opening a file that was there says that it is not there any more: nothing, (6) a pipe that nobody reads, or a link.
+fn posix.is_away(code: i64) -> Bool { code == io.not_found() || code == 6 || code == dir.is_link() }
 
-// 0 if the open file `old` can be written over and stays what it is then, `posix.changed()` if it is not at `to` any more, or `posix.not_kept()`.
-proc posix.why_not_over(ref h: io.Handle, ref old: io.Handle, ref to: Str) -> i64 {
+// 0 if the open file `old` can be written over and stays what it is then, `posix.changed()` if it is not at `file` in `dir` any more, or
+// `posix.not_kept()`.
+proc posix.why_not_over(
+  ref h: io.Handle, ref old: io.Handle, ref dir: io.Handle, ref file: Str
+) -> i64 {
   // To write, and `O_NONBLOCK`: a pipe that is there now does not hold the program up.
-  match fs.open_with(to, 2049, 0) {
+  match posix.open_in(dir, file, 2049, 0) {
     error(code) => if posix.is_away(code) { posix.changed() } else { posix.not_kept() },
     ok(w) => {
       let now = posix.stamp(w);
@@ -213,19 +455,147 @@ proc posix.why_not_over(ref h: io.Handle, ref old: io.Handle, ref to: Str) -> i6
   }
 }
 
+// ----- Where a file is -----
+
+// Where a file that the user named is. `dir`: the directory of the file that is read, open, and `file` its path. If the name was a link, `from` is the
+// directory of the link, `link` its path and `was` its stamp; else they are none, "" and "".
+type posix.Spot : Own {
+  spot(dir: io.Handle, file: Str, from: option.Owned(io.Handle), link: Str, was: Str),
+}
+
+type posix.Located : Own { ok(s: posix.Spot), error(code: i64) }
+
+proc posix.close_spot(s: posix.Spot) {
+  let spot(dir, file, from, link, was) = s;
+  io.close(dir);
+  match from {
+    some(h) => {
+      io.close(h);
+    },
+    none => Unit.unit,
+  }
+  Str.drop(file);
+  Str.drop(link);
+  Str.drop(was);
+}
+
+// The directory that a tool opened last, which the next file is often in. To open a directory takes many times as long on some systems as to look
+// at one.
+type posix.Last : Own { none, open(dir: io.Handle) }
+
+proc posix.forget_last(last: posix.Last) {
+  match last {
+    none => {},
+    open(h) => {
+      io.close(h);
+    },
+  }
+}
+
+// What is kept of a file that is done with: the directory in which it was named.
+proc posix.keep_last(s: posix.Spot) -> posix.Last {
+  let spot(dir, file, from, link, was) = s;
+  Str.drop(file);
+  Str.drop(link);
+  Str.drop(was);
+  match from {
+    some(h) => {
+      io.close(dir);
+      posix.Last.open(h)
+    },
+    none => posix.Last.open(dir),
+  }
+}
+
+// `posix.open_directory`, or `last` if that is the directory that `path` leads to now.
+proc posix.open_directory_or(ref path: Str, last: posix.Last) -> io.Open {
+  match last {
+    none => posix.open_directory(path),
+    open(h) => {
+      let at = posix.directory_of(path);
+      let now = posix.file_state(at);
+      Str.drop(at);
+      let same = match now {
+        none(_) => false,
+        state(_, _, _, _, device, inode, _) => match posix.handle_state(h) {
+          none(_) => false,
+          state(_, _, _, _, other, node, _) => device == other && inode == node,
+        },
+      };
+      if same {
+        io.Open.ok(h)
+      } else {
+        io.close(h);
+        posix.open_directory(path)
+      }
+    },
+  }
+}
+
+// Where `named` is, whose directory `h` is open.
+proc posix.located_in(h: io.Handle, named: Str) -> posix.Located {
+  let was = posix.stamp_in(h, named);
+  if !posix.stamp_is_link(was) {
+    Str.drop(was);
+    posix.Located.ok(posix.Spot.spot(h, named, option.Owned.none(), "", ""))
+  } else {
+    let target = posix.behind(h, named);
+    // The stamp is that of the link that was read.
+    let now = posix.stamp_in(h, named);
+    let same = now == was;
+    Str.drop(now);
+    match target {
+      error(code) => {
+        Str.drop(named);
+        Str.drop(was);
+        io.close(h);
+        posix.Located.error(if same { code } else { posix.changed() })
+      },
+      ok(there, file, _) => if same {
+        posix.Located.ok(posix.Spot.spot(there, file, option.Owned.some(h), named, was))
+      } else {
+        io.close(there);
+        Str.drop(file);
+        Str.drop(named);
+        Str.drop(was);
+        io.close(h);
+        posix.Located.error(posix.changed())
+      },
+    }
+  }
+}
+
+// Opens the directory of what the user named. Links in `path` are followed, also at its end: here, and not again. `last` is used or closed.
+proc posix.locate_after(ref path: Str, last: posix.Last) -> posix.Located {
+  let named = fs.from_system(Str.clone(path));
+  match posix.open_directory_or(named, last) {
+    error(code) => {
+      Str.drop(named);
+      posix.Located.error(code)
+    },
+    ok(h) => posix.located_in(h, named),
+  }
+}
+
+proc posix.locate(ref path: Str) -> posix.Located { posix.locate_after(path, posix.Last.none) }
+
 // ----- The new file -----
 
-// Somebody else who may write in the directory can put another file at a name at any time, or a link to one. So a tool opens the file that it changes
-// once and reads it there, and what it finds later by a name counts only if it is still that file: the stamp says so.
+// A tool opens the file that it changes once and reads it there, and what it finds later by a name counts only if it is still that file: the
+// stamp says so.
 
-// `temp`: the path of the new file, and `to`: the one that it is for. `over`: beside `to` there can be no new file, so that `temp` is somewhere
-// else and `to` has to be written over. The stamps: `read` that of the old file, or "" if there was none, `link` that of the link which stands
-// at `to` and is replaced itself, or "", and `made` that of the new file when it is complete.
+// `temp`: the path of the new file, `to`: of what it replaces, and `file`: of the file whose content changes, which is another one for a link that
+// is replaced itself. `over`: beside `to` there can be no new file, so that `temp` is somewhere else and `file` has to be written over. The stamps:
+// `read` that of the old file, or "" if there was none, `link` that of the link which stands at `to` and is replaced itself, or "", and `made`
+// that of the new file when it is complete. `at_link` and `beside`: `to` and `temp` are in the directory of the link, not in that of the file.
 type posix.New : Own {
-  new(temp: Str, to: Str, over: Bool, read: Str, link: Str, made: Str),
+  new(
+    temp: Str, to: Str, file: Str, over: Bool, read: Str, link: Str, made: Str, at_link: Bool,
+    beside: Bool
+  ),
 } derive (free)
 
-fn posix.no_new() -> posix.New { posix.New.new("", "", false, "", "", "") }
+fn posix.no_new() -> posix.New { posix.New.new("", "", "", false, "", "", "", false, false) }
 
 // `h` is the new file, and `old` the one from which it has its rights.
 type posix.Fresh : Own {
@@ -233,7 +603,8 @@ type posix.Fresh : Own {
   error(code: i64),
 }
 
-// Opens a file that a tool changes. What is no regular file is not opened: reading a pipe takes from it what nobody can put back.
+// Opens a file that the user named, to read it: links in `path` are followed. What is no regular file is not opened: reading a pipe takes from it
+// what nobody can put back.
 proc posix.open_regular(ref path: Str) -> io.Open {
   match fs.open_with(path, 2048, 0) {
     error(code) => io.Open.error(
@@ -257,6 +628,37 @@ proc posix.open_regular(ref path: Str) -> io.Open {
   }
 }
 
+// The same for a file in an open directory, where no link is followed.
+proc posix.open_regular_in(ref dir: io.Handle, ref path: Str) -> io.Open {
+  match posix.open_in(dir, path, 2048, 0) {
+    error(code) => io.Open.error(
+      match posix.state_in(dir, path) {
+        none(_) => code,
+        state(kind, _, _, _, _, _, _) => if kind == fs.file() {
+          code
+        } else if kind == fs.link() {
+          // It was no link when it was looked at.
+          posix.changed()
+        } else {
+          posix.not_regular()
+        },
+      },
+    ),
+    ok(h) => {
+      let kind = match posix.handle_state(h) {
+        none(_) => -1,
+        state(kind, _, _, _, _, _, _) => kind,
+      };
+      if kind == fs.file() {
+        io.Open.ok(h)
+      } else {
+        io.close(h);
+        io.Open.error(if kind == fs.link() { posix.changed() } else { posix.not_regular() })
+      }
+    },
+  }
+}
+
 proc posix.any_number() -> i64 {
   match random.seed() {
     ok(n) => n,
@@ -274,8 +676,10 @@ proc posix.hold_size_signal() {
 
 type posix.Beside : Own { ok(h: io.Handle, temp: Str), error(code: i64) }
 
-// A new file in the directory of `path`, whose name begins with `word`.
-proc posix.file_beside(ref path: Str, ref word: Str, mode: i64) -> posix.Beside {
+// A new file in the directory `dir` of `path`, whose name begins with `word`. `temp` is its path.
+proc posix.file_beside(
+  ref dir: io.Handle, ref path: Str, ref word: Str, mode: i64
+) -> posix.Beside {
   posix.hold_size_signal();
   let base = Str.concat(text.slice(path, 0, posix.name_start(path)), word);
   let r = loop (left: i64 = 100) -> posix.Beside {
@@ -291,7 +695,7 @@ proc posix.file_beside(ref path: Str, ref word: Str, mode: i64) -> posix.Beside 
       }
     };
     // Nothing may be there (`O_WRONLY | O_CREAT | O_EXCL`).
-    match fs.open_with(name, 193, mode) {
+    match posix.open_in(dir, name, 193, mode) {
       ok(h) => break(posix.Beside.ok(h, name)),
       error(code) => {
         Str.drop(name);
@@ -307,99 +711,135 @@ proc posix.file_beside(ref path: Str, ref word: Str, mode: i64) -> posix.Beside 
   r
 }
 
-// Takes back a file that `posix.file_beside` made.
-proc posix.unmake(h: io.Handle, temp: Str) {
+proc posix.file_beside_side(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), link: Bool, ref path: Str, ref word: Str,
+  mode: i64
+) -> posix.Beside {
+  match ref from {
+    some(l) => if link {
+      posix.file_beside(l, path, word, mode)
+    } else {
+      posix.file_beside(dir, path, word, mode)
+    },
+    none => posix.file_beside(dir, path, word, mode),
+  }
+}
+
+// Takes back a file that `posix.file_beside_side` made.
+proc posix.unmake(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), link: Bool, h: io.Handle, temp: Str
+) {
   io.close(h);
-  fs.remove(temp);
+  posix.remove_side(dir, from, link, temp);
   Str.drop(temp);
 }
 
-proc posix.no_fresh(old: io.Handle, to: Str, read: Str, code: i64) -> posix.Fresh {
+proc posix.no_fresh(old: io.Handle, to: Str, read: Str, at: Str, code: i64) -> posix.Fresh {
   io.close(old);
   Str.drop(to);
   Str.drop(read);
+  Str.drop(at);
   posix.Fresh.error(code)
 }
 
-// A file beside `beside` for a content with which the file at `to` is written over then. Only its owner can read it.
+// A file beside `beside`, in the directory of the link if `temp_link`, for a content with which the file at `file` is written over then. Only its
+// owner can read it. `to`, `at_link` and `at` as in `posix.New`.
 proc posix.fresh_over(
-  ref beside: Str, ref word: Str, old: io.Handle, to: Str, read: Str
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), temp_link: Bool, ref beside: Str,
+  ref word: Str, old: io.Handle, to: Str, ref file: Str, read: Str, at_link: Bool, at: Str
 ) -> posix.Fresh {
-  match posix.file_beside(beside, word, 384) {
-    error(code) => posix.no_fresh(old, to, read, code),
+  match posix.file_beside_side(dir, from, temp_link, beside, word, 384) {
+    error(code) => posix.no_fresh(old, to, read, at, code),
     ok(h, temp) => {
-      let why = posix.why_not_over(h, old, to);
+      let why = posix.why_not_over(h, old, dir, file);
       // Some file systems copy a file when it is opened to be written, which changes the time of the last change.
       let now = posix.stamp(old);
       let why = if why == 0 && !posix.is_unwritten(read, now) { posix.changed() } else { why };
       if why == 0 {
         Str.drop(read);
-        posix.Fresh.ok(h, option.Owned.some(old), posix.New.new(temp, to, true, now, "", ""))
+        posix.Fresh.ok(
+          h, option.Owned.some(old),
+          posix.New.new(temp, to, Str.clone(file), true, now, at, "", at_link, temp_link)
+        )
       } else {
         Str.drop(now);
-        posix.unmake(h, temp);
-        posix.no_fresh(old, to, read, why)
+        posix.unmake(dir, from, temp_link, h, temp);
+        posix.no_fresh(old, to, read, at, why)
       }
     },
   }
 }
 
-// The same as `posix.fresh` when `old` is the file at `to`. `link`: `path` is a link to it, which is followed.
+// The same as `posix.fresh_in` when `old` is the file at `file` and `to` is what is replaced. `linked`: the name was a link.
 proc posix.fresh_for(
-  ref path: Str, ref word: Str, link: Bool, old: io.Handle, to: Str, read: Str, at: Str
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), ref link: Str, ref word: Str, linked: Bool,
+  at_link: Bool, old: io.Handle, to: Str, ref file: Str, read: Str, at: Str
 ) -> posix.Fresh {
-  match posix.file_beside(to, word, 384) {
+  match posix.file_beside_side(dir, from, at_link, to, word, 384) {
     ok(h, temp) => if posix.take_from(old, h) {
-      posix.Fresh.ok(h, option.Owned.some(old), posix.New.new(temp, to, false, read, at, ""))
+      posix.Fresh.ok(
+        h, option.Owned.some(old),
+        posix.New.new(temp, to, Str.clone(file), false, read, at, "", at_link, at_link)
+      )
     } else {
-      posix.unmake(h, temp);
-      Str.drop(at);
+      posix.unmake(dir, from, at_link, h, temp);
       let beside = Str.clone(to);
-      let r = posix.fresh_over(beside, word, old, to, read);
+      let r = posix.fresh_over(dir, from, at_link, beside, word, old, to, file, read, at_link, at);
       Str.drop(beside);
       r
     },
-    error(code) => {
+    error(code) => if linked && !at_link {
+      // The directory of the file takes no new one: it waits beside the link.
       Str.drop(at);
-      if link {
-        match posix.fresh_over(path, word, old, to, read) {
-          ok(h, old, x) => posix.Fresh.ok(h, old, x),
-          error(other) => posix.Fresh.error(if posix.not_kept() <= other { other } else { code }),
-        }
-      } else {
-        posix.no_fresh(old, to, read, code)
+      match posix.fresh_over(dir, from, true, link, word, old, to, file, read, false, "") {
+        ok(h, old, x) => posix.Fresh.ok(h, old, x),
+        error(other) => posix.Fresh.error(if posix.not_kept() <= other { other } else { code }),
       }
+    } else {
+      posix.no_fresh(old, to, read, at, code)
     },
   }
 }
 
-// A new file for the content that `path` shall get; `follow`: if that is a link, then the file it leads to. `read`: the stamp of the file from which
-// the content comes. The error is `posix.changed()` if `path` does not lead to it any more. "": the old file was not read. The new one has the owner, the
-// group, the access list, the attributes and the permissions of the old one from here on, before there is anything in it. If this user cannot give it one
-// of them, the old file is written over (`over`), and if it would lose something by that, too, the error is `posix.not_kept()`. Without an old file
-// the permissions are `new`, without what the umask forbids.
-proc posix.fresh(
-  ref path: Str, ref word: Str, follow: Bool, new: i64, ref read: Str
+// A new file for the content that the file at `file` in `dir` shall get; see `posix.Spot` for `from`, `link` and `was`. With `follow` the file gets
+// the new content and a link to it stays, else the link is replaced itself. `read`: the stamp of the file from which the content comes. The error is
+// `posix.changed()` if `file` or the link is not what it was any more. "": the old file was not read. The new one has the owner, the group, the access
+// list, the attributes and the permissions of the old one from here on, before there is anything in it. If this user cannot give it one of them, the
+// old file is written over (`over`), and if it would lose something by that, too, the error is `posix.not_kept()`. Without an old file the
+// permissions are `new`, without what the umask forbids.
+proc posix.fresh_in(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), ref file: Str, ref link: Str, ref was: Str,
+  ref word: Str, follow: Bool, new: i64, ref read: Str
 ) -> posix.Fresh {
-  let link = follow && posix.is_link(path);
-  let to = if link { posix.behind_links(path) } else { Str.clone(path) };
-  if Str.len(to) == 0 {
+  let linked = Str.len(link) != 0;
+  let at_link = linked && !follow;
+  let to = if at_link { Str.clone(link) } else { Str.clone(file) };
+  let moved = at_link && {
+    let now = posix.stamp_side(dir, from, true, link);
+    let moved = now != was;
+    Str.drop(now);
+    moved
+  };
+  if moved {
     Str.drop(to);
-    posix.Fresh.error(io.not_found())
+    posix.Fresh.error(posix.changed())
   } else {
-    match posix.open_regular(to) {
+    match posix.open_regular_in(dir, file) {
       error(code) => if code == io.not_found() && Str.len(read) == 0 {
-        match posix.file_beside(to, word, new) {
+        match posix.file_beside_side(dir, from, at_link, to, word, new) {
           ok(h, temp) => {
             // A link that leads nowhere is replaced itself, too. What came to be there just now is not.
-            let at = posix.stamp_at(to);
+            let at = posix.stamp_side(dir, from, at_link, to);
             let at = if posix.stamp_is_link(at) && !follow {
               at
             } else {
               Str.drop(at);
               ""
             };
-            posix.Fresh.ok(h, option.Owned.none(), posix.New.new(temp, to, false, "", at, ""))
+            posix.Fresh.ok(
+              h, option.Owned.none(),
+              posix.New.new(temp, to, Str.clone(file), false, "", at, "", at_link, at_link)
+            )
           },
           error(code) => {
             Str.drop(to);
@@ -420,7 +860,7 @@ proc posix.fresh(
       },
       ok(old) => {
         let now = posix.stamp(old);
-        let at = posix.stamp_at(to);
+        let at = posix.stamp_side(dir, from, at_link, to);
         // Without `follow` a link is replaced itself, and what it leads to says what the new file is.
         let is_link = posix.stamp_is_link(at);
         let same = (Str.len(read) == 0 || posix.is_unchanged(read, now))
@@ -432,7 +872,7 @@ proc posix.fresh(
             Str.drop(at);
             ""
           };
-          posix.fresh_for(path, word, link, old, to, now, at)
+          posix.fresh_for(dir, from, link, word, linked, at_link, old, to, file, now, at)
         } else {
           io.close(old);
           Str.drop(now);
@@ -443,6 +883,28 @@ proc posix.fresh(
       },
     }
   }
+}
+
+// `posix.fresh_in` for a file that the user named.
+proc posix.fresh(
+  ref s: posix.Spot, ref word: Str, follow: Bool, new: i64, ref read: Str
+) -> posix.Fresh {
+  posix.fresh_in(s.dir, s.from, s.file, s.link, s.was, word, follow, new, read)
+}
+
+// `posix.fresh_in` for a file that was found: `h` is its directory, and no link leads to it.
+proc posix.fresh_here(
+  ref h: io.Handle, ref path: Str, ref word: Str, new: i64, ref read: Str
+) -> posix.Fresh {
+  let none = option.Owned.none(io.Handle);
+  let r = posix.fresh_in(h, none, path, "", "", word, false, new, read);
+  match none {
+    some(h) => {
+      io.close(h);
+    },
+    none => Unit.unit,
+  }
+  r
 }
 
 fn posix.with_run(mode: i64, run: i64) -> i64 {
@@ -456,11 +918,13 @@ fn posix.with_run(mode: i64, run: i64) -> i64 {
 }
 
 // The stamp `s` of a file that was open to be written, now that it is closed and at `path`. Windows may write down the times of a file only then.
-proc posix.settled(s: Str, ref path: Str) -> Str {
+proc posix.settled(
+  s: Str, ref dir: io.Handle, ref from: option.Owned(io.Handle), link: Bool, ref path: Str
+) -> Str {
   if !fs.has_disks() {
     s
   } else {
-    let now = posix.stamp_at(path);
+    let now = posix.stamp_side(dir, from, link, path);
     if posix.same_part(s, now, 0, 36) {
       Str.drop(s);
       now
@@ -477,9 +941,10 @@ type posix.Finished : Own { finished(x: posix.New, code: i64) }
 // if that stays as it is; with `over` it has to be -1. `sync`: waits until the content is on the disk. The error is `posix.changed()` if somebody
 // changed the old file since it was read, or 0.
 proc posix.done_with(
-  h: io.Handle, old: option.Owned(io.Handle), x: posix.New, run: i64, sync: Bool
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), h: io.Handle, old: option.Owned(io.Handle),
+  x: posix.New, run: i64, sync: Bool
 ) -> posix.Finished {
-  let new(temp, to, over, read, link, made) = x;
+  let new(temp, to, file, over, read, link, made, at_link, beside) = x;
   Str.drop(made);
   let first = match old {
     none => 0,
@@ -511,9 +976,10 @@ proc posix.done_with(
   let second = if first == 0 && (sync || over) { posix.code(fs.sync(h)) } else { first };
   let made = posix.stamp(h);
   let last = posix.code(io.close(h));
-  let made = posix.settled(made, temp);
+  let made = posix.settled(made, dir, from, beside, temp);
   posix.Finished.finished(
-    posix.New.new(temp, to, over, read, link, made), if second == 0 { last } else { second }
+    posix.New.new(temp, to, file, over, read, link, made, at_link, beside),
+    if second == 0 { last } else { second }
   )
 }
 
@@ -530,8 +996,8 @@ proc posix.give_back(ref h: io.Handle, mode: i64) -> Bool {
 }
 
 // Opens the old file again, if it is still there and nobody changed it. `flags`: 0 to read, 1 to write.
-proc posix.open_again(ref path: Str, flags: i64, ref read: Str) -> io.Open {
-  match fs.open_with(path, 2048 + flags, 0) {
+proc posix.open_again(ref dir: io.Handle, ref path: Str, flags: i64, ref read: Str) -> io.Open {
+  match posix.open_in(dir, path, 2048 + flags, 0) {
     error(code) => io.Open.error(if posix.is_away(code) { posix.changed() } else { code }),
     ok(h) => {
       let now = posix.stamp(h);
@@ -548,9 +1014,11 @@ proc posix.open_again(ref path: Str, flags: i64, ref read: Str) -> io.Open {
 }
 
 // Opens the new file again, if it is still that. Windows may write down the times of a file only when it is closed, so they do not count.
-proc posix.open_new(ref x: posix.New) -> io.Open {
-  match fs.open_with(x.temp, 2048, 0) {
-    error(code) => io.Open.error(code),
+proc posix.open_new(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), ref x: posix.New
+) -> io.Open {
+  match posix.open_side(dir, from, x.beside, x.temp, 2048, 0) {
+    error(code) => io.Open.error(if code == dir.is_link() { posix.changed() } else { code }),
     ok(h) => {
       let now = posix.stamp(h);
       let same = posix.same_part(x.made, now, 0, 36);
@@ -589,10 +1057,24 @@ type posix.Placed : Own { placed(code: i64, begun: Bool, state: Str) }
 
 fn posix.not_begun(r: io.Done) -> posix.Placed { posix.Placed.placed(posix.code(r), false, "") }
 
+// Whether the link that is replaced, or through which a file is written over, is still the one that was there.
+proc posix.has_link(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), ref x: posix.New
+) -> Bool {
+  !x.at_link || Str.len(x.link) == 0 || {
+    let now = posix.stamp_side(dir, from, true, x.to);
+    let same = posix.is_unchanged(x.link, now);
+    Str.drop(now);
+    same
+  }
+}
+
 // `posix.replace`, for who wants to take it back.
-proc posix.place(ref x: posix.New) -> posix.Placed {
+proc posix.place(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), ref x: posix.New
+) -> posix.Placed {
   if !x.over {
-    let now = posix.stamp_at(x.to);
+    let now = posix.stamp_side(dir, from, x.at_link, x.to);
     let same = if Str.len(x.link) != 0 {
       posix.is_unchanged(x.link, now)
     } else if Str.len(x.read) != 0 {
@@ -604,37 +1086,46 @@ proc posix.place(ref x: posix.New) -> posix.Placed {
     let r = if !same {
       io.Done.error(posix.changed())
     } else if Str.len(x.link) == 0 && Str.len(x.read) == 0 {
-      match dir.rename_new(x.temp, x.to) {
+      match posix.rename_side(dir, from, x.beside, x.temp, x.at_link, x.to, true) {
         ok => io.Done.ok,
         error(code) => if code == io.exists() {
           io.Done.error(posix.changed())
         } else if code == io.invalid() {
-          fs.rename(x.temp, x.to)
+          posix.rename_side(dir, from, x.beside, x.temp, x.at_link, x.to, false)
         } else {
           io.Done.error(code)
         },
       }
     } else {
-      fs.rename(x.temp, x.to)
+      posix.rename_side(dir, from, x.beside, x.temp, x.at_link, x.to, false)
     };
     posix.not_begun(r)
   } else {
-    match posix.open_new(x) {
+    match posix.open_new(dir, from, x) {
       error(code) => posix.not_begun(io.Done.error(code)),
-      ok(from) => {
-        let r = match posix.open_again(x.to, 1, x.read) {
+      ok(new) => {
+        let opened = if posix.has_link(dir, from, x) {
+          posix.open_again(dir, x.file, 1, x.read)
+        } else {
+          io.Open.error(posix.changed())
+        };
+        let r = match opened {
           error(code) => posix.not_begun(io.Done.error(code)),
           ok(h) => {
-            let first = posix.code(posix.write_over(from, h));
+            let first = posix.code(posix.write_over(new, h));
             let state = posix.stamp(h);
             let last = posix.code(io.close(h));
-            let state = posix.settled(state, x.to);
+            let state = posix.settled(state, dir, from, false, x.file);
             posix.Placed.placed(if last == 0 { first } else { last }, true, state)
           },
         };
-        io.close(from);
+        io.close(new);
         let placed(code, begun, state) = r;
-        let code = if code == 0 { posix.code(fs.remove(x.temp)) } else { code };
+        let code = if code == 0 {
+          posix.code(posix.remove_side(dir, from, x.beside, x.temp))
+        } else {
+          code
+        };
         posix.Placed.placed(code, begun, state)
       },
     }
@@ -645,33 +1136,33 @@ proc posix.place(ref x: posix.New) -> posix.Placed {
 // away only when that is done and on the disk. The error is `posix.changed()` if at the name is not the file that was read any more, or if somebody
 // changed that. Then nothing was done. Where no file was before, none is replaced, on a file system that can do that. Otherwise who puts a file there between
 // the last look and the rename loses its name to the new file, and nothing else: a rename follows no link. After an error `temp` is still there.
-proc posix.replace(ref x: posix.New) -> io.Done {
-  let placed(code, _, state) = posix.place(x);
+proc posix.replace(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), ref x: posix.New
+) -> io.Done {
+  let placed(code, _, state) = posix.place(dir, from, x);
   Str.drop(state);
   if code == 0 { io.Done.ok } else { io.Done.error(code) }
 }
 
 // After an error: the new file goes away, unless the old one may be cut off. `code`: the error of `posix.replace`, or `posix.changed()` if it did not come to
 // that. The words that say so, or "".
-proc posix.give_up(ref x: posix.New, code: i64) -> Str {
+proc posix.give_up(
+  ref dir: io.Handle, ref from: option.Owned(io.Handle), ref x: posix.New, code: i64
+) -> Str {
   if x.over && code != posix.changed() {
     $"; the whole new content is in {x.temp}"
   } else {
-    fs.remove(x.temp);
+    posix.remove_side(dir, from, x.beside, x.temp);
     ""
   }
 }
 
-// The directory in which the last part of a path is.
-proc posix.directory_of(ref path: Str) -> Str {
-  let n = posix.name_start(path);
-  if n == 0 { "." } else { text.slice(path, 0, n) }
-}
-
 // Whether both paths are one name of one file: `f` and `./f`, but not two names of a file.
-proc posix.is_same_name(ref a: Str, ref b: Str) -> Bool {
-  let x = posix.stamp_at(a);
-  let y = posix.stamp_at(b);
+proc posix.is_same_name(
+  ref a_dir: io.Handle, ref a: Str, ref b_dir: io.Handle, ref b: Str
+) -> Bool {
+  let x = posix.stamp_in(a_dir, a);
+  let y = posix.stamp_in(b_dir, b);
   let same = posix.same_part(x, y, 0, 16);
   let names = posix.stamp_names(x);
   Str.drop(x);
@@ -679,32 +1170,23 @@ proc posix.is_same_name(ref a: Str, ref b: Str) -> Bool {
   if !same || names == 1 {
     same
   } else {
-    let s = text.slice(a, posix.name_start(a), Str.len(a));
-    let t = text.slice(b, posix.name_start(b), Str.len(b));
+    let s = posix.name_of(a);
+    let t = posix.name_of(b);
     let named = s == t;
     Str.drop(s);
     Str.drop(t);
-    let c = posix.directory_of(a);
-    let d = posix.directory_of(b);
-    let beside = match posix.file_state(c) {
-      none(_) => false,
-      state(_, _, _, _, device, inode, _) => match posix.file_state(d) {
-        none(_) => false,
-        state(_, _, _, _, other, node, _) => device == other && inode == node,
-      },
-    };
-    Str.drop(c);
-    Str.drop(d);
-    named && beside
+    named && posix.same_directory(a_dir, b_dir)
   }
 }
 
-// A copy of the file that `x` replaces, with all that `posix.fresh` keeps, that takes the name `to` in one step. `posix.copy_not_kept()` if it cannot have
-// all of it.
-proc posix.backup(ref x: posix.New, ref to: Str, ref word: Str) -> io.Done {
-  match posix.open_again(x.to, 0, x.read) {
+// A copy of the file that `x` replaces, with all that `posix.fresh` keeps, that takes the name `to` in the directory `to_dir` in one step.
+// `posix.copy_not_kept()` if it cannot have all of it.
+proc posix.backup(
+  ref dir: io.Handle, ref x: posix.New, ref to_dir: io.Handle, ref to: Str, ref word: Str
+) -> io.Done {
+  match posix.open_again(dir, x.file, 0, x.read) {
     error(code) => io.Done.error(code),
-    ok(from) => match posix.file_beside(to, word, 384) {
+    ok(from) => match posix.file_beside(to_dir, to, word, 384) {
       error(code) => {
         io.close(from);
         io.Done.error(code)
@@ -729,10 +1211,14 @@ proc posix.backup(ref x: posix.New, ref to: Str, ref word: Str) -> io.Done {
         io.close(from);
         let closed = posix.code(io.close(h));
         let code = if kept == 0 { closed } else { kept };
-        let r = if code == 0 { fs.rename(temp, to) } else { io.Done.error(code) };
+        let r = if code == 0 {
+          posix.rename_in(to_dir, temp, to_dir, to, false)
+        } else {
+          io.Done.error(code)
+        };
         let last = posix.code(r);
         if last != 0 {
-          fs.remove(temp);
+          posix.remove_in(to_dir, temp);
         }
         Str.drop(temp);
         if last == 0 { io.Done.ok } else { io.Done.error(last) }
