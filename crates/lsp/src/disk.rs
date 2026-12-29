@@ -173,21 +173,30 @@ mod real {
         })
     }
 
-    /// What `ask` says. While another file takes the place of one, Windows refuses that one for a moment, and is asked again.
-    fn settled<T>(ask: impl Fn() -> Result<T>) -> Result<T> {
-        let (mut again, mut missing) = if cfg!(windows) { (20, 2) } else { (0, 0) };
+    /// What `ask` says about `path`. While another file takes the place of one, Windows refuses that one for a moment, or says that there is
+    /// none, and is asked again.
+    fn settled<T>(path: &Path, ask: impl Fn() -> Result<T>) -> Result<T> {
+        let mut again = if cfg!(windows) { 20 } else { 0 };
         loop {
             match ask() {
-                // A file that is closed to us says the same, and goes on to.
-                Err(e) if again > 0 && e.raw_os_error() == Some(super::REFUSED) => {
-                    again -= 1;
-                    std::thread::sleep(std::time::Duration::from_millis(1));
+                // A file that is closed to us says the same, and goes on to. One that is missing mostly is, and nobody waits for it.
+                Err(e)
+                    if again > 0
+                        && (e.raw_os_error() == Some(super::REFUSED) || e.kind() == ErrorKind::NotFound && was_changed_now(path)) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1))
                 }
-                // Rarely it says that there is none. That is asked at once: most files that are missing are missing, and nobody waits for them.
-                Err(e) if missing > 0 && e.kind() == ErrorKind::NotFound => missing -= 1,
                 said => return said,
             }
+            again -= 1;
         }
+    }
+
+    /// Whether something in the directory of `path` got its name, or lost it, in the last second.
+    fn was_changed_now(path: &Path) -> bool {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let changed = std::fs::metadata(dir).and_then(|m| m.modified());
+        changed.is_ok_and(|then| then.elapsed().is_ok_and(|t| t < std::time::Duration::from_secs(1)))
     }
 
     #[cfg(not(windows))]
@@ -196,7 +205,7 @@ mod real {
     /// The canonical path, `C:\a` and not `\\?\C:\a` where both mean the same: people read it, and editors send the first.
     #[cfg(windows)]
     fn canonical(path: impl AsRef<Path>) -> Result<PathBuf> {
-        settled(|| {
+        settled(path.as_ref(), || {
             let canon = std::fs::canonicalize(&path)?;
             if super::is_deleted(&canon) {
                 return Err(Error::from_raw_os_error(super::REFUSED));
@@ -247,7 +256,7 @@ mod real {
         // The disks of these systems have a file under more names than one: with other capitals, with `é` as one sign or as two, or cut short.
         let other_name = cfg!(any(windows, target_vendor = "apple"))
             && whole.parent() == Some(&*dir)
-            && settled(|| std::fs::symlink_metadata(path)).is_ok_and(|m| !m.is_symlink());
+            && settled(path, || std::fs::symlink_metadata(path)).is_ok_and(|m| !m.is_symlink());
         !other_name
     }
 
@@ -256,7 +265,7 @@ mod real {
     }
 
     fn itself(whole: &Path) -> Result<Vec<u8>> {
-        settled(|| at_once(whole))
+        settled(whole, || at_once(whole))
     }
 
     fn at_once(whole: &Path) -> Result<Vec<u8>> {
@@ -320,7 +329,7 @@ mod real {
     }
 
     fn is_entry_here(path: &Path) -> bool {
-        settled(|| path.symlink_metadata()).is_ok_and(|m| !m.is_dir())
+        settled(path, || path.symlink_metadata()).is_ok_and(|m| !m.is_dir())
     }
 
     #[cfg(test)]
@@ -365,15 +374,25 @@ mod real {
         #[cfg(windows)]
         #[test]
         fn what_is_said_for_a_moment_is_no_answer() {
-            let told = |errors: &[i32]| {
+            const GONE: i32 = 2;
+            const REFUSED: i32 = super::super::REFUSED;
+            let dir = std::env::temp_dir().join(format!("vow-moment-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let told = |path: &Path, errors: &[i32]| {
+                // The directory was changed now.
+                std::fs::write(dir.join("other"), "").and_then(|()| std::fs::remove_file(dir.join("other"))).expect("a change");
                 let left = std::cell::RefCell::new(errors.to_vec());
-                let said = settled(|| left.borrow_mut().pop().map_or(Ok("the file"), |e| Err(Error::from_raw_os_error(e))));
+                let said = settled(path, || left.borrow_mut().pop().map_or(Ok("the file"), |e| Err(Error::from_raw_os_error(e))));
                 said.map_err(|e| e.raw_os_error())
             };
-            assert_eq!(told(&[2]), Ok("the file"));
-            assert_eq!(told(&[2, super::super::REFUSED, 2]), Ok("the file"));
-            assert_eq!(told(&[2; 10]), Err(Some(2)));
-            assert_eq!(told(&[super::super::REFUSED; 30]), Err(Some(super::super::REFUSED)));
+            let file = dir.join("a.vow");
+            assert_eq!(told(&file, &[GONE; 5]), Ok("the file"));
+            assert_eq!(told(&file, &[GONE, REFUSED, GONE]), Ok("the file"));
+            assert_eq!(told(&file, &[GONE; 30]), Err(Some(GONE)));
+            assert_eq!(told(&file, &[REFUSED; 30]), Err(Some(REFUSED)));
+            // Nothing changes there, so the first answer is it.
+            assert_eq!(told(&dir.join("none").join("a.vow"), &[GONE]), Err(Some(GONE)));
+            std::fs::remove_dir_all(&dir).expect("rm");
         }
 
         /// An editor writes a new file and gives it the name of the old one. Who reads meanwhile gets one of the two.
