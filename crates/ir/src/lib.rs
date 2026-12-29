@@ -110,7 +110,8 @@
 //! making its calls one after the other. A backend may do just that.
 //!
 //! - `Lock(addr)` takes the word at `addr`, which is 0 when the lock is free and in use
-//!   by the backend otherwise. The thread that took it gives it back. The address of this word, and of the one
+//!   by the backend otherwise. The thread that took it gives it back. 2 says that another thread may sleep until then, and any other
+//!   value nothing about that; a thread may ask with `LoadWord`, but not in a program for WebAssembly, where a lock has only 4 bytes. The address of this word, and of the one
 //!   that `Wait` and `Wake` have, is a multiple of 8.
 //! - `Wait(addr, seen, ns)` returns when it finds that the word at `addr` is not `seen`, when
 //!   a `Wake` at `addr` chose it, and when `ns` nanoseconds are over unless `ns` is negative; and it may return at any other time. No `Wake` is lost: when a thread changes
@@ -171,8 +172,8 @@ mod sys;
 
 pub use simd::{Lanes, Simd, SimdOp};
 pub use sys::{
-    hold, spawn, Extent, Row, SysArg, SysOp, DISCARD, FIRST_HANDLE, GET_LOCK, HOLD_TEXT, LINK_ITSELF, LOCK_BYTES, MAX_SYS_ARGS, NONBLOCK,
-    POLL_BYTES, ROUND_KEYS, SET_LOCK, SPAWN_WORDS, STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES,
+    hold, spawn, Extent, Row, SysArg, SysOp, DISCARD, FIRST_HANDLE, GET_FLAGS, GET_LOCK, HOLD_TEXT, LINK_ITSELF, LOCK_BYTES, MAX_SYS_ARGS,
+    NONBLOCK, POLL_BYTES, ROUND_KEYS, SET_LOCK, SPAWN_WORDS, STAT_BYTES, SYS_TABLE, TIMESPEC_BYTES,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

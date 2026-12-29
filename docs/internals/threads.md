@@ -141,16 +141,19 @@ all it has at the end pays nothing. One that builds 256 MB, drops them, and at o
 "The same" is within the 3% by which runs differ. The first program fills its array with 0 in the first turn, which touches no page. The memory is given back with the lock of the heap held.
 
 **While a program waits** the memory of its small blocks goes back, too (`crates/lower/src/rt/rest.rs`). To put blocks of 32 bytes together takes as long as freeing them did, so
-this is not done while there is work. Before a thread waits for a file, a connection, a channel, a token or a time, it looks whether 16 MiB or more could go back. If so, it first waits for at most 50 ms. When nothing
-has come by then, it puts free blocks together, 4,096 at a time, or 32 KiB with threads, and looks after each portion whether something has come. In the end the pages inside of all free blocks from
-128 KiB on go back. Then it waits as it would have. A wait that has a limit keeps it: a rest uses at most half of the time, and what it took is taken off. After a rest there is none for 32 times
-as long as it took. One that was not finished goes on later, if 2 MiB or more are left.
+this is not done while there is work. Before a thread waits for a pipe, a channel, a token, a time or several sockets, it looks whether 16 MiB or more could go back. If so, it first waits for at most 50 ms, or 10 ms if it
+waits for a time. When nothing has come by then, it puts free blocks together. After that the pages inside of all free blocks from 128 KiB on go back. Then it waits as it would have.
 
-With threads the waiting thread looks after its 50 ms, and before each portion, whether another one has taken blocks from the heap or the store since. If so it stops, and tries again after twice the time, up to 1.6 s.
-Without that rule the idle threads of a server would take the free blocks, and the lock, from the one that works. What the other threads have in lists of their own stays with them until they wait.
+A rest uses only time that nobody wants. It works in portions: 2,048 blocks put together, or 32 KiB of them with threads, or 4 MiB of pages given back, which takes half a millisecond with pages of 4 KiB. After each portion it
+looks whether something has come and at the clock, and it goes on in the list where it stopped. A wait that has a limit keeps it: a rest uses at most half of the time, and the last wait ends at the time that was asked for, by the
+clock. After a rest there is none for 32 times as long as it took. One that was not finished goes on later, if 2 MiB or more are left. A rest asks for no memory, because a request may have to put all small blocks together first.
 
-A file can be one that does not wait (`net.set_at_once`) or not for long (`net.set_timeouts`), and a rest before such a read would make it longer. So a program that has either, or sets an option of a socket, as `net.listen`
-does, has no rests before it reads from a file or accepts a connection, but before all other waits, such as those of `http.serve`.
+With threads each portion is one hold of the lock of the heap. The waiting thread looks after its 50 ms, and in each portion, whether another one has used the heap since. If so it stops, and tries again after twice the time, up to 1.6 s. It
+stops, too, when another thread waits for the lock, and it does not wait for the lock itself before it knows that it is quiet.
+Without that rule the idle threads of a server would take the free blocks, and the lock, from the one that works. What the other threads have in lists of their own stays with them until they wait. A thread that has never allocated does not rest.
+
+A read may be one that must not wait, whoever has said that of the file. So there is a rest only before a read from a pipe that waits, and the system is asked for both (`fstat` and `fcntl`) when 16 MiB or more could go back. There is none before a read
+from a terminal or a socket or before a connection is accepted, which can have a limit that a program does not see, and none before a read on Windows, which does not say whether a pipe waits. `http.serve` waits for several sockets.
 
 On 8 virtual processors of an AMD EPYC, Linux 6.8, with a load of 4 to 12:
 

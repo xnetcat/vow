@@ -21,7 +21,8 @@
 //! | [`CLASS_BASE`] (392) + 8 c | the first free block of size class c, or 0, for c in 0..312 |
 //! | [`QUICK_BASE`] (2888) + s / 2 | the contents of the first block in the quick list for blocks of s bytes, or 0, for s below 1024 |
 //! | [`back::FREED`] (3400) .. | seven words for giving memory back to the system |
-//! | [`HEAP_START`] (3456) .. | blocks, one after another up to the heap top |
+//! | [`ROOM`] (3456) .. | 192 bytes for what a [`rest`] asks the system and what it answers |
+//! | [`HEAP_START`] (3648) .. | blocks, one after another up to the heap top |
 //!
 //! # Blocks
 //!
@@ -171,7 +172,9 @@ pub const EMPTY_STR: i64 = 64;
 pub const GROUP_BASE: i64 = 80;
 pub const CLASS_BASE: i64 = GROUP_BASE + CLASSES;
 pub const QUICK_BASE: i64 = CLASS_BASE + 8 * CLASSES;
-pub const HEAP_START: i64 = 3456;
+/// With one thread, the room of a [`rest`]. (With several every one has its own.)
+pub const ROOM: i64 = 3456;
+pub const HEAP_START: i64 = ROOM + rest::ROOM_BYTES;
 /// The number of size classes: 64 exact ones (the first two unused) and 8 for each of the
 /// doublings from 2^10 to 2^40.
 pub const CLASSES: i64 = 64 + 8 * 31;
@@ -464,8 +467,6 @@ pub(crate) struct FnTable {
     pub threaded: bool,
     /// It gives memory back to the system in pieces of this size, a power of two, or 0: it does not ([`back`]).
     pub gives_back: i64,
-    /// What [`FnTable::rest_for`] calls, if it was needed.
-    reads: Option<FuncId>,
     /// Nobody is there who could read what a failure says: a component has no standard error.
     pub silent: bool,
     /// The functions of [`FnTable::box_fn`].
@@ -857,7 +858,9 @@ impl FnTable {
                     fb.seq(store(link, next.clone()), ne0(next, back, emptied, Ty::Unit))
                 })
             });
-            let body = fb.seq(less, body);
+            let mut steps = vec![less];
+            steps.extend(t.threaded.then(shared::used));
+            let body = fb.seqs(steps, body);
             fb.finish("rt.unlink", Ty::Unit, body)
         })
     }
@@ -887,7 +890,9 @@ impl FnTable {
             });
             let header = store(b.clone(), add(size.clone(), int(FREE)));
             let footer = store(add(b, sub(size.clone(), int(8))), size.clone());
-            let body = fb.seqs(vec![header, footer, count(FREE_BYTES, size)], link);
+            let mut steps = vec![header, footer, count(FREE_BYTES, size)];
+            steps.extend(t.threaded.then(shared::used));
+            let body = fb.seqs(steps, link);
             fb.finish("rt.insert", Ty::Unit, body)
         })
     }
@@ -2184,9 +2189,8 @@ mod tests {
             }
             sim.it.call_export("rest", &[]).expect("rest runs");
             sim.m.check(sim.it.memory());
-            // One block was needed for the rest itself.
             let quick = (0..SMALL_LIMIT / 16).filter(|c| sim.word(QUICK_BASE + 8 * c) != 0).count();
-            assert_eq!(quick, 1, "quick lists with a block");
+            assert_eq!(quick, 0, "quick lists with a block");
             // The interpreter fills with 0xDB what is given back.
             let (mem, top) = (sim.it.memory(), sim.word(HEAP_TOP));
             let (mut b, mut pages) = (HEAP_START, 0);
@@ -2202,8 +2206,7 @@ mod tests {
                 b += size;
             }
             assert!(pages > 20 || round == 0, "{pages} pages in round {round}");
-            // The rest's own block was live then.
-            assert_eq!(sim.word(back::CLEAN), sim.word(USED_END).max(top) - sim.word(LIVE_BYTES) - 48);
+            assert_eq!(sim.word(back::CLEAN), sim.word(USED_END).max(top) - sim.word(LIVE_BYTES));
         }
         sim.free_all();
     }

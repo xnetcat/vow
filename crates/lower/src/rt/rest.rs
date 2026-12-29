@@ -4,19 +4,26 @@
 //! free blocks back, and those not always at once. So a program that once needed much and then only waits would keep all of it. To put the small ones together takes
 //! about as long as it took to free them, and that must not make an allocation or an answer slower.
 //!
-//! So it is done when a thread is about to wait for something outside of it: for something to read, for a connection, for a time, for a channel. If there
+//! So it is done when a thread is about to wait for something outside of it: for something to read from a pipe or several
+//! sockets, for a time, for a channel. If there
 //! are [`WORTH`] bytes or more that could go back (`rt.worth`), it does not yet wait for as long as it wants to, but for [`QUIET`]. When nothing has
-//! come by then, it puts free blocks together, a portion at a time (`rt.tidy`), and looks between two portions whether something has come. After
+//! come by then, it puts free blocks together, a portion at a time (`rt.tidy`). After
 //! the last one, the pages inside of all free blocks from [`LARGE`] on go back. Then it waits as it would have. A wait for a time
 //! begins with the portions, since nothing can come, and any wait with a limit keeps half of what is left of it.
 //!
 //! A program that is never idle for so long makes a few loads more for each such wait, and with threads takes the lock of the heap for them. One that is idle now and then
 //! works for this at most a part of the time: until [`SHARE`] times as long as the last one took have passed ([`AGAIN`]), there is no other.
 //!
+//! **A rest uses only time that nobody wants.** Whatever it does, it does in portions that take less than a millisecond, and after each it looks whether
+//! something has come, or half of the time that there is has passed. It asks for no memory ([`ROOM_BYTES`]). Pages go back a portion at a time, too, [`PART`] bytes of them, also those of one large
+//! block, and the next portion goes on in the list where the last one stopped.
+//!
 //! With threads the store, the common blocks and what the waiting thread keeps go back, if no other thread has used the heap since the wait began.
 //! Otherwise the waiting thread would take the lock and the free blocks away from those that work; it stops, and tries again after twice the time
-//! ([`QUIET_BUSY`]). The lock is held for one batch at a time, and for all pages that go back in the end. What other threads keep stays with them
-//! until they wait themselves.
+//! ([`QUIET_BUSY`]). It gives the lock back after each portion, and stops as well when another thread waits for it. Whether a rest is worth it is only asked
+//! when the lock is free, and not at all in a program that has less memory than that. What other threads keep stays with them until they wait themselves.
+//!
+//! A read is not known to wait: whoever opened the file, or started the program, may have said that it does not. [`FnTable::rest_for`] asks the system.
 //!
 //! A program that computes for hours and never waits gets nothing of this, nor does one for WebAssembly, which cannot give memory back.
 
@@ -39,17 +46,25 @@ const WORTH: i64 = if cfg!(test) { 1 << 12 } else { 1 << 24 };
 /// After a rest that was not finished it takes so many. Otherwise nearly [`WORTH`] bytes could stay for good.
 const WORTH_THE_REST: i64 = WORTH / 8;
 /// So many blocks are put together between two looks: that takes a fraction of a millisecond.
-const PORTION: i64 = if cfg!(test) { 8 } else { 4096 };
+const PORTION: i64 = if cfg!(test) { 8 } else { 2048 };
+/// So many bytes go back between two looks, and as many of the large blocks that are kept are put together. Small pages take the longest: this many take half a millisecond.
+const PART: i64 = if cfg!(test) { 1 << 11 } else { 1 << 22 };
 /// Free blocks from this size on have a whole page of [`back::PAGE`] bytes in them, wherever they are.
 const LARGE: i64 = if cfg!(test) { back::LEAST } else { 2 * back::PAGE };
 /// The list of the class that begins there.
 const FIRST: i64 = CLASS_BASE + 8 * (64 + 8 * (LARGE / 1024).ilog2() as i64);
 
-/// The words of the block that a rest needs: two questions for `poll`, the time, and with threads what the heap looked like.
+/// The room that a rest needs, first for what the system says of a file, and then for these words: two questions for `poll`, the time, with threads what the heap looked like, and how far the pages are given
+/// back: 0 or the end of what is done above the heap top; or the list, the block in it, and the end of what is done in that.
 const TIME: i64 = 16;
-const SEEN: i64 = 32;
-/// With the header.
-const BLOCK: i64 = 48;
+pub(super) const SEEN: i64 = 32;
+pub(super) const USED: i64 = 40;
+const LIST: i64 = 48;
+const AT: i64 = 56;
+const FROM: i64 = 64;
+/// The room is there from the start. A request for memory could have to put all small blocks together first, and that can take long.
+pub const ROOM_BYTES: i64 = 192;
+const _: () = assert!(FROM + 8 <= ROOM_BYTES && vow_ir::STAT_BYTES <= ROOM_BYTES);
 
 /// What `rt.tidy` says: nothing is left to put together, there is more, or another thread has used the heap.
 pub(super) const DONE: i64 = 0;
@@ -74,8 +89,6 @@ fn clock(fb: &mut Fb, at: Expr) -> Expr {
 enum For {
     /// What the two parameters ask of `poll`.
     Files,
-    /// The same, before something that may turn out not to wait at all.
-    Maybe,
     /// Only the time.
     Time,
     /// That the word at the first parameter is not the second any more: an event of a channel, or a token.
@@ -88,7 +101,6 @@ impl For {
     fn name(self) -> &'static str {
         match self {
             For::Files => "rt.rest",
-            For::Maybe => "rt.rest_maybe",
             For::Time => "rt.rest_time",
             For::Word => "rt.rest_word",
             For::Many => "rt.rest_many",
@@ -115,7 +127,7 @@ impl For {
     /// Waits for at most `ns` nanoseconds. 0 if nothing came.
     fn wait(self, fb: &mut Fb, a: &Expr, b: &Expr, own: &Expr, ns: Expr) -> Expr {
         match self {
-            For::Files | For::Maybe => {
+            For::Files => {
                 let asked = vec![store(own.clone(), a.clone()), store(add(own.clone(), int(8)), b.clone())];
                 fb.seqs(asked, sys(SysOp::Poll, vec![own.clone(), int(2), div(ns, 1_000_000)]))
             }
@@ -139,31 +151,53 @@ fn set_time(at: &Expr, ns: Expr) -> Vec<Expr> {
     vec![store(at.clone(), div(ns.clone(), 1_000_000_000)), store(add(at.clone(), int(8)), rem(ns, 1_000_000_000))]
 }
 
+/// `then`, which releases blocks that nobody had: they are not free since the program freed them, so [`back`] does not count them, and it does not give
+/// back pages at that moment.
+pub(super) fn uncounted(fb: &mut Fb, then: Expr) -> Expr {
+    fb.let_(Ty::I64, load(int(back::FREED)), |fb, freed| {
+        fb.let_(Ty::I64, load(int(LIVE_BYTES)), |fb, live| {
+            let then = fb.let_(Ty::I64, then, |fb, r| {
+                let lived = count(back::LIVED, sub(load(int(LIVE_BYTES)), live));
+                fb.seqs(vec![lived, store(int(back::FREED), freed)], r)
+            });
+            // However much it is, that is less than nothing.
+            fb.seq(store(int(back::FREED), int(i64::MIN / 2)), then)
+        })
+    })
+}
+
 impl FnTable {
-    /// Before a thread waits until there is something to read from the file `h`, or a connection. Whether it will wait at all is not known here: see
-    /// [`FnTable::define_reads`].
+    /// Before a thread reads from the file `h`. Only a pipe that waits is known to wait for as long as nothing comes. A socket and a terminal can have a time
+    /// after which they do not (`net.set_timeouts`, `stty time`), and nothing else waits.
     pub(crate) fn rest_for(&mut self, h: Expr) -> Expr {
         if self.gives_back == 0 {
             return int(0);
         }
-        let f = match self.reads {
-            Some(f) => f,
-            None => self.reserve(),
-        };
-        self.reads = Some(f);
+        let f = self.memo("rt.rest_for", |t, _| {
+            const IN: i64 = 1 << 32;
+            const MODE: i64 = 24;
+            const KIND: i64 = 0xF000;
+            const PIPE: i64 = 0x1000;
+            const AT_ONCE: i64 = 2048;
+            let (worth, room) = (t.worth(), t.room());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let h = fb.p(0);
+            let stat = sys(SysOp::Fstat, vec![h.clone(), room.clone()]);
+            let kind = prim(PrimOp::And, vec![load(add(room, int(MODE))), int(KIND)]);
+            let kind = fb.let_(Ty::I64, stat, |_, r| ne0(r, int(0), kind, Ty::I64));
+            let file = prim(PrimOp::Or, vec![h.clone(), int(IN)]);
+            let rest = t.rest(file, int(-1), int(-1));
+            // An error is a negative number, which has this bit, or is no answer.
+            let flags = sys(SysOp::Flags, vec![h, int(vow_ir::GET_FLAGS)]);
+            let waits = fb.let_(Ty::I64, flags, |_, f| {
+                let waits = eq(prim(PrimOp::And, vec![f.clone(), int(AT_ONCE)]), int(0));
+                if_(lt(f, int(0)), int(0), if_(waits, rest, int(0), Ty::I64), Ty::I64)
+            });
+            let some = fb.let_(Ty::I64, kind, |_, k| if_(eq(k, int(PIPE)), waits, int(0), Ty::I64));
+            let body = ne0(call(worth, vec![]), some, int(0), Ty::I64);
+            fb.finish("rt.rest_for", Ty::I64, body)
+        });
         call(f, vec![h])
-    }
-
-    /// Defines what [`FnTable::rest_for`] calls, when the whole program is known. If it `asks` anywhere that a file does not wait (`net.blocking_once`) or not
-    /// for longer than a time (`net.option_once`), there is no rest before a read, which could take longer then. A program that was started
-    /// with such a file does not know that; there is one short wait at most, and the read says what it would have said ([`For::Maybe`]).
-    pub(crate) fn define_reads(&mut self, asks: bool) {
-        const IN: i64 = 1 << 32;
-        let Some(f) = self.reads else { return };
-        let fb = Fb::new(&[Ty::I64]);
-        let file = prim(PrimOp::Or, vec![fb.p(0), int(IN)]);
-        let body = if asks { int(0) } else { self.rests(For::Maybe, vec![file, int(-1), int(-1)]) };
-        self.define(f, fb.finish("rt.rest_for", Ty::I64, body));
     }
 
     /// Before a thread asks `poll` these two questions for `ns` nanoseconds, or for ever if that is negative: how many of them are over then.
@@ -189,21 +223,18 @@ impl FnTable {
             return int(0);
         }
         let f = self.memo("rt.rest_until", |t, _| {
-            let (worth, new, free) = (t.worth(), t.alloc_known(BLOCK), t.free());
+            let room = t.room();
             let mut fb = Fb::new(&[Ty::I64]);
             let at = fb.p(0);
             let end = add(mul(load(at.clone()), int(1_000_000_000)), load(add(at, int(8))));
-            let now = fb.let_(Ty::I64, new, |fb, own| {
-                let now = clock(fb, own.clone());
-                fb.let_(Ty::I64, now, |fb, now| fb.seq(call(free, vec![own]), now))
-            });
+            let now = clock(&mut fb, room);
             let some = fb.let_(Ty::I64, now, |fb, now| {
                 fb.let_(Ty::I64, sub(end, now), |_, ns| {
                     if_(lt(int(0), ns.clone()), t.rests(For::Time, vec![int(0), int(0), ns]), int(0), Ty::I64)
                 })
             });
-            let body = ne0(call(worth, vec![]), some, int(0), Ty::I64);
-            fb.finish("rt.rest_until", Ty::I64, body)
+            let some = if t.threaded { shared::has_room(some) } else { some };
+            fb.finish("rt.rest_until", Ty::I64, if_(lt(prim(PrimOp::MemSize, vec![]), int(WORTH)), int(0), some, Ty::I64))
         });
         call(f, vec![at])
     }
@@ -249,18 +280,17 @@ impl FnTable {
     /// `rt.rest*(a, b, ns) -> I64`: before a thread waits for this, for `ns` nanoseconds or for ever if that is negative. How many are over then.
     fn rest_fn(&mut self, what: For) -> FuncId {
         self.memo(what.name(), |t, _| {
-            let (worth, new, free, looking) = (t.worth(), t.alloc_known(BLOCK), t.free(), t.looking(what));
+            let (worth, room, looking) = (t.worth(), t.room(), t.looking(what));
             let mut fb = Fb::new(&[Ty::I64; 3]);
             let (a, b, ns) = (fb.p(0), fb.p(1), fb.p(2));
-            let some = fb.let_(Ty::I64, new, |fb, own| {
+            let some = fb.let_(Ty::I64, room, |fb, own| {
                 let begin = clock(fb, add(own.clone(), int(TIME)));
-                let elapsed = fb.let_(Ty::I64, begin, |fb, begin| {
+                fb.let_(Ty::I64, begin, |fb, begin| {
                     let end = if_(lt(ns.clone(), int(0)), int(i64::MAX), add(begin.clone(), ns.clone()), Ty::I64);
                     let look = call(looking, vec![a, b, own.clone(), end, int(what.quiet(t.threaded))]);
                     let now = clock(fb, add(own.clone(), int(TIME)));
                     fb.seq(look, sub(now, begin))
-                });
-                fb.let_(Ty::I64, elapsed, |fb, e| fb.seq(call(free, vec![own]), e))
+                })
             });
             let long = fb.let_(Ty::I64, call(worth, vec![]), |_, w| ne0(w, some, int(0), Ty::I64));
             let short = if_(lt(ns.clone(), int(0)), Expr::Bool(false), lt(ns, int(QUIET)), Ty::Bool);
@@ -283,25 +313,22 @@ impl FnTable {
                     let over = add(now.clone(), q.clone());
                     // Half of what is left then, for whatever takes longer than it should.
                     let until = add(over.clone(), div(sub(end.clone(), over), 2));
-                    let next = if matches!(what, For::Maybe) {
-                        Expr::Unit
-                    } else {
-                        let twice = mul(quiet, int(2));
-                        let next = fb.let_(Ty::I64, twice, |_, q| if_(lt(q.clone(), int(QUIET_BUSY)), q, int(QUIET_BUSY), Ty::I64));
-                        let next = call(me, vec![a.clone(), b.clone(), own.clone(), end.clone(), next]);
-                        fb.let_(Ty::I64, call(worth, vec![]), |_, w| ne0(w, next, Expr::Unit, Ty::Unit))
+                    let next = match what {
+                        // A nap has one wait more than it would have without all this, unless it is a long one.
+                        For::Time => int(QUIET_BUSY),
+                        _ => fb.let_(Ty::I64, mul(quiet, int(2)), |_, q| if_(lt(q.clone(), int(QUIET_BUSY)), q, int(QUIET_BUSY), Ty::I64)),
                     };
+                    let next = call(me, vec![a.clone(), b.clone(), own.clone(), end.clone(), next]);
                     let tidy = call(tidying, vec![a.clone(), b.clone(), own.clone(), until]);
                     let tidy = fb.let_(Ty::I64, tidy, |_, r| if_(eq(r, int(BUSY)), next, Expr::Unit, Ty::Unit));
+                    let tidy = fb.let_(Ty::I64, call(worth, vec![]), |_, w| ne0(w, tidy, Expr::Unit, Ty::Unit));
                     let first = what.wait(fb, &a, &b, &own, q.clone());
                     let mut first = fb.let_(Ty::I64, first, |_, r| ne0(r, Expr::Unit, tidy, Ty::Unit));
                     if t.threaded {
-                        let state = shared::state(fb);
-                        let seen = shared::locked(fb, state);
-                        first = fb.seq(store(add(own.clone(), int(SEEN)), seen), first);
+                        let see = shared::see(fb, &own);
+                        first = fb.seq(see, first);
                     }
-                    let too_long = if matches!(what, For::Maybe) { lt(int(QUIET), q) } else { lt(sub(end, now), mul(q, int(2))) };
-                    if_(too_long, Expr::Unit, first, Ty::Unit)
+                    if_(lt(sub(end, now), mul(q, int(2))), Expr::Unit, first, Ty::Unit)
                 })
             });
             fb.finish("rt.looking", Ty::Unit, body)
@@ -312,34 +339,32 @@ impl FnTable {
     /// another thread has used the heap.
     fn tidying(&mut self, what: For) -> FuncId {
         let portions = self.memo(&format!("{}.portions", what.name()), |t, me| {
-            let (tidy, give) = (t.tidy(), t.give_all());
+            let portion = t.portion();
             let mut fb = Fb::new(&[Ty::I64; 4]);
             let (a, b, own, until) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3));
-            let seen = add(own.clone(), int(SEEN));
             let now = clock(&mut fb, add(own.clone(), int(TIME)));
             let next = call(me, vec![a.clone(), b.clone(), own.clone(), until.clone()]);
             let next = if_(lt(now, until), next, int(LEFT), Ty::I64);
             let came = what.came(&mut fb, &a, &b, &own);
             let more = fb.let_(Ty::I64, came, |_, r| ne0(r, int(LEFT), next, Ty::I64));
-            let body = fb.let_(Ty::I64, call(tidy, vec![seen.clone()]), |_, r| {
-                let rest = if_(eq(r.clone(), int(DONE)), call(give, vec![seen]), more, Ty::I64);
-                if_(eq(r, int(BUSY)), int(BUSY), rest, Ty::I64)
-            });
+            let body = fb.let_(Ty::I64, call(portion, vec![own]), |_, r| if_(eq(r.clone(), int(MORE)), more, r, Ty::I64));
             fb.finish("rt.portions", Ty::I64, body)
         });
         self.memo(&format!("{}.tidying", what.name()), |t, _| {
             let own_first = t.threaded.then(|| t.tidy_own());
             let mut fb = Fb::new(&[Ty::I64; 4]);
-            let own = fb.p(2);
+            let (own, until) = (fb.p(2), fb.p(3));
             let at = add(own.clone(), int(TIME));
             let mut all = call(portions, (0..4).map(|k| fb.p(k)).collect());
             if let Some(f) = own_first {
-                let first = call(f, vec![add(own, int(SEEN))]);
+                let first = call(f, vec![own.clone()]);
                 all = fb.let_(Ty::I64, first, |_, r| if_(eq(r, int(BUSY)), int(BUSY), all, Ty::I64));
             }
             let begin = clock(&mut fb, at.clone());
+            all = fb.seq(store(add(own, int(LIST)), int(0)), all);
             let body = fb.let_(Ty::I64, begin, |fb, begin| {
-                fb.let_(Ty::I64, all, |fb, r| {
+                let late = lt(until, begin.clone());
+                let all = fb.let_(Ty::I64, all, |fb, r| {
                     let end = clock(fb, at);
                     let took = fb.let_(Ty::I64, end, |_, end| {
                         let again = add(end.clone(), mul(sub(end, begin), int(SHARE)));
@@ -349,13 +374,24 @@ impl FnTable {
                         t.store_word(int(AGAIN), again)
                     });
                     fb.seq(took, r)
-                })
+                });
+                // The wait before this may have taken longer than it was asked to.
+                if_(late, int(LEFT), all, Ty::I64)
             });
             fb.finish("rt.tidying", Ty::I64, body)
         })
     }
 
-    /// `rt.worth() -> I64`: 1 if there is enough that could go back, else 0.
+    /// The room of this thread.
+    fn room(&self) -> Expr {
+        if self.threaded {
+            shared::room()
+        } else {
+            int(ROOM)
+        }
+    }
+
+    /// `rt.worth() -> I64`: 1 if there is enough that could go back, and this thread has [`FnTable::room`], else 0. While another thread has the lock it is 1, and to be asked again.
     fn worth(&mut self) -> FuncId {
         self.memo("rt.worth", |t, _| {
             let again = if t.threaded { t.load_word(int(AGAIN)) } else { load(int(AGAIN)) };
@@ -369,16 +405,18 @@ impl FnTable {
             let most = max(&mut fb, apart, dirty);
             let least = if_(eq(prim(PrimOp::And, vec![again, int(1)]), int(0)), int(WORTH), int(WORTH_THE_REST), Ty::I64);
             let body = if_(lt(most, least), int(0), int(1), Ty::I64);
-            let body = if t.threaded { shared::locked(&mut fb, body) } else { body };
+            // Nobody waits for the lock before it is known that there is time.
+            let body =
+                if t.threaded { shared::has_room(ne0(shared::held(), int(1), shared::locked(&mut fb, body), Ty::I64)) } else { body };
+            let body = if_(lt(prim(PrimOp::MemSize, vec![]), int(WORTH)), int(0), body, Ty::I64);
             fb.finish("rt.worth", Ty::I64, body)
         })
     }
 
-    /// `rt.tidy(seen) -> I64`: gives some of the small blocks that are kept for later to the free lists. With threads the word at `seen` says what the heap
-    /// looked like before.
+    /// `rt.tidy(own) -> I64`: gives some of the small blocks that are kept for later to the free lists.
     fn tidy(&mut self) -> FuncId {
         if self.threaded {
-            return self.tidy_store();
+            return self.tidy_store(PART);
         }
         let some = self.memo("rt.tidy_lists", |t, me| {
             let release = t.release();
@@ -396,22 +434,98 @@ impl FnTable {
             fb.finish("rt.tidy_lists", Ty::I64, body)
         });
         self.memo("rt.tidy", |_, _| {
-            let fb = Fb::new(&[Ty::I64]);
-            fb.finish("rt.tidy", Ty::I64, call(some, vec![int(QUICK_BASE + MIN_BLOCK / 2), int(PORTION)]))
+            let mut fb = Fb::new(&[Ty::I64]);
+            let body = uncounted(&mut fb, call(some, vec![int(QUICK_BASE + MIN_BLOCK / 2), int(PORTION)]));
+            fb.finish("rt.tidy", Ty::I64, body)
         })
     }
 
-    /// `rt.give_all(seen) -> I64`: gives back what is inside of all free blocks from [`LARGE`] on, and what was used above the heap top.
-    fn give_all(&mut self) -> FuncId {
-        self.memo("rt.give_all", |t, _| {
+    /// `rt.portion(own) -> I64`: the next portion of a rest. First everything is put together, and then the pages go back.
+    fn portion(&mut self) -> FuncId {
+        let give = self.give();
+        self.memo("rt.portion", |t, _| {
+            let tidy = t.tidy();
+            let give = if t.threaded { t.give_shared(give) } else { give };
             let mut fb = Fb::new(&[Ty::I64]);
-            let seen = fb.p(0);
-            let (above, walk) = (t.give_above(&mut fb), t.give_lists(FIRST));
+            let own = fb.p(0);
+            let gives = call(give, vec![own.clone()]);
+            // The first portion of pages is one that puts nothing together any more.
+            let begins = fb.let_(Ty::I64, call(tidy, vec![own.clone()]), |_, r| if_(eq(r.clone(), int(DONE)), gives.clone(), r, Ty::I64));
+            fb.finish("rt.portion", Ty::I64, ne0(load(add(own, int(LIST))), gives, begins, Ty::I64))
+        })
+    }
+
+    /// `rt.give(own) -> I64`: gives back [`PART`] bytes, first above the heap top, and then inside of the free blocks from [`LARGE`] on.
+    fn give(&mut self) -> FuncId {
+        // `(own, list, b, from, n)`: gives back `n` bytes of the block `b` from the address `from` on, and of those behind it.
+        let blocks = self.memo("rt.give_part", |t, me| {
+            let discard = t.discard();
+            let mut fb = Fb::new(&[Ty::I64; 5]);
+            let (own, list, b, from, n) = (fb.p(0), fb.p(1), fb.p(2), fb.p(3), fb.p(4));
+            // The first three words of a free block and the last one are in use.
+            let block = fb.let_(Ty::I64, sub(add(b.clone(), size_of(load(b.clone()))), int(8)), |fb, end| {
+                let begin = max(fb, from.clone(), add(b.clone(), int(24)));
+                fb.let_(Ty::I64, begin, |fb, begin| {
+                    // A part ends where a page does.
+                    let to = prim(PrimOp::And, vec![add(begin.clone(), n.clone()), int(-t.gives_back)]);
+                    let part = fb.seqs(
+                        vec![
+                            call(discard, vec![begin.clone(), to.clone()]),
+                            store(add(own.clone(), int(LIST)), list.clone()),
+                            store(add(own.clone(), int(AT)), b.clone()),
+                            store(add(own.clone(), int(FROM)), to),
+                        ],
+                        int(MORE),
+                    );
+                    let left = sub(n.clone(), sub(end.clone(), begin.clone()));
+                    let next = call(me, vec![own.clone(), list.clone(), load(add(b.clone(), int(8))), int(0), left]);
+                    let whole = fb.seq(call(discard, vec![begin.clone(), end.clone()]), next);
+                    if_(lt(n.clone(), sub(end, begin)), part, whole, Ty::I64)
+                })
+            });
+            let after = add(list.clone(), int(8));
+            let next = call(me, vec![own, after.clone(), load(after), int(0), n]);
             let heap = untouched(&mut fb);
-            let clean = store(int(CLEAN), sub(heap, load(int(LIVE_BYTES))));
-            let body = fb.seqs(vec![above, walk, clean], int(DONE));
-            let body = if t.threaded { shared::unless_used(&mut fb, seen, body) } else { body };
-            fb.finish("rt.give_all", Ty::I64, body)
+            let clean = fb.seq(store(int(CLEAN), sub(heap, load(int(LIVE_BYTES)))), int(DONE));
+            let next = if_(lt(list, int(CLASS_BASE + 8 * (CLASSES - 1))), next, clean, Ty::I64);
+            fb.finish("rt.give_part", Ty::I64, ne0(b, block, next, Ty::I64))
+        });
+        self.memo("rt.give", |t, _| {
+            /// In the place of a list while it is about what is above the heap top.
+            const ABOVE: i64 = 1;
+            let discard = t.discard();
+            let mut fb = Fb::new(&[Ty::I64]);
+            let own = fb.p(0);
+            let word = |at: i64| add(own.clone(), int(at));
+            let goes_on = call(blocks, vec![own.clone(), load(word(LIST)), load(word(AT)), load(word(FROM)), int(PART)]);
+            let heap = untouched(&mut fb);
+            let above = fb.let_(Ty::I64, heap, |fb, heap| {
+                let begun = ne0(load(word(LIST)), load(word(FROM)), int(0), Ty::I64);
+                let from = max(fb, begun, load(int(HEAP_TOP)));
+                fb.let_(Ty::I64, from, |fb, from| {
+                    let to = prim(PrimOp::And, vec![add(from.clone(), int(PART)), int(-t.gives_back)]);
+                    let part = vec![call(discard, vec![from.clone(), to.clone()]), store(word(FROM), to), store(word(LIST), int(ABOVE))];
+                    let part = fb.seqs(part, int(MORE));
+                    let n = sub(heap.clone(), from.clone());
+                    let first = call(blocks, vec![own.clone(), int(FIRST), load(int(FIRST)), int(0), sub(int(PART), n.clone())]);
+                    let rest = fb.seq(call(discard, vec![from, heap]), first);
+                    if_(lt(int(PART), n), part, rest, Ty::I64)
+                })
+            });
+            let body = if_(lt(int(ABOVE), load(word(LIST))), goes_on, above, Ty::I64);
+            fb.finish("rt.give", Ty::I64, body)
+        })
+    }
+
+    /// The room of a rest that begins now, for tests.
+    #[cfg(test)]
+    fn begin_rest(&mut self, fb: &mut Fb, then: impl FnOnce(&mut FnTable, &mut Fb, Expr) -> Expr) -> Expr {
+        let room = self.room();
+        fb.let_(Ty::I64, room, |fb, own| {
+            let mut steps = vec![store(add(own.clone(), int(LIST)), int(0))];
+            steps.extend(self.threaded.then(|| shared::see(fb, &own)));
+            let then = then(self, fb, own);
+            fb.seqs(steps, then)
         })
     }
 
@@ -419,32 +533,29 @@ impl FnTable {
     #[cfg(test)]
     pub(super) fn rest_at_once(&mut self) -> FuncId {
         let portions = self.memo("rt.portions_at_once", |t, me| {
-            let (tidy, give) = (t.tidy(), t.give_all());
+            let portion = t.portion();
             let mut fb = Fb::new(&[Ty::I64]);
-            let seen = fb.p(0);
-            let body = fb.let_(Ty::I64, call(tidy, vec![seen.clone()]), |_, r| {
-                let more = if_(eq(r.clone(), int(MORE)), call(me, vec![seen.clone()]), r.clone(), Ty::I64);
-                if_(eq(r, int(DONE)), call(give, vec![seen]), more, Ty::I64)
-            });
-            fb.finish("rt.portions_at_once", Ty::I64, body)
+            let own = fb.p(0);
+            let next = call(portion, vec![own.clone()]);
+            let body = fb.let_(Ty::I64, next, |_, r| if_(eq(r, int(MORE)), call(me, vec![own]), Expr::Unit, Ty::Unit));
+            fb.finish("rt.portions_at_once", Ty::Unit, body)
         });
         self.memo("rt.rest_at_once", |t, _| {
-            let (new, free) = (t.alloc_known(BLOCK), t.free());
             let mut fb = Fb::new(&[]);
-            let body = fb.let_(Ty::I64, new, |fb, own| {
-                let seen = add(own.clone(), int(SEEN));
-                let mut steps = vec![];
-                let mut all = call(portions, vec![seen.clone()]);
+            let body = t.begin_rest(&mut fb, |t, fb, own| {
+                let all = call(portions, vec![own.clone()]);
                 if t.threaded {
-                    let state = shared::state(fb);
-                    steps.push(store(seen.clone(), shared::locked(fb, state)));
-                    let first = call(t.tidy_own(), vec![seen]);
-                    all = fb.let_(Ty::I64, first, |_, r| if_(eq(r, int(BUSY)), int(BUSY), all, Ty::I64));
+                    let first = call(t.tidy_own(), vec![own]);
+                    fb.let_(Ty::I64, first, |_, r| if_(eq(r, int(BUSY)), Expr::Unit, all, Ty::Unit))
+                } else {
+                    all
                 }
-                let all = fb.seqs(steps, all);
-                fb.let_(Ty::I64, all, |_, _| call(free, vec![own]))
             });
+            let body = if t.threaded { ne0(shared::has_room(int(1)), body, Expr::Unit, Ty::Unit) } else { body };
             fb.finish("rt.rest_at_once", Ty::Unit, body)
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

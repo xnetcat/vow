@@ -939,6 +939,18 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         // place are what the call gives on Linux.
         SysOp::Discard => rt.map_again(asm),
         SysOp::Truncate => rt.checked(asm, "_ftruncate"),
+        SysOp::Flags => {
+            let done = asm.label();
+            asm.add_imm(SP, SP, -16);
+            asm.mov_imm(9, 0);
+            fcntl(rt, asm, F_GETFL);
+            asm.add_imm(SP, SP, 16);
+            asm.jump_bit(true, 0, 63, done);
+            // `O_NONBLOCK` as Linux has it.
+            asm.put(a64::extract(false, 0, 0, O_NONBLOCK.trailing_zeros() as u8, 1));
+            asm.put(a64::shift_imm(Shift::Lsl, 0, 0, 11));
+            asm.bind(done);
+        }
         SysOp::Lock | SysOp::FindLock => {
             // [16]: the struct flock of macOS: the first byte, the number of bytes, a process, the kind and where the range
             // counts from. [48]: where the program has its own.

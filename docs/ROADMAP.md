@@ -110,7 +110,7 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **`trees` gains less from four processors than C and Rust do** (on x86-64). It waits at the ends of its 13 parallel steps and for memory; the lock of the heap is 1 to 2% of it
   ([`internals/threads.md`](internals/threads.md)). Another way to share out the work would help, a change to the allocator would not.
 - **Blocks under 1 KB go back to the system only when the program waits**, and only from 16 MiB on. A program that computes for hours after a peak keeps them until it allocates more than it ever had,
-  and so does one with sockets of its own whose threads wait in `net.accept` or a read, since those may have a time limit; `http.serve`, channels, `task.ready` and `time.sleep` are fine. What a thread
+  and so does one whose threads wait in `net.accept` or in a read from a socket or a terminal, since those may have a time limit, or on Windows in any read; a read from a pipe, `http.serve`, channels, `task.ready` and `time.sleep` are fine. What a thread
   of a `par let` has for itself (up to 4 MiB) stays with it while it has nothing to do. WebAssembly gives nothing back.
 - **The heap of a program for Linux looks at every page of 2 MB when it asks for more memory, and not again when it uses pages that it gave back.** Whether that search is slow
   on a machine with scattered memory was only tried with a clock and answers that a test made up.

@@ -8,7 +8,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// A tree of a million blocks of 32 bytes is made and dropped, with 100 strings that stay. Then comes the wait that the argument names. The program says
-/// how much memory it has before and after (in KiB, and 0 where there is no `/proc`), and how long it waited, in milliseconds.
+/// how much memory it has before and after (in KiB, and 0 where there is no `/proc`), and how long it waited, in milliseconds. Of `naps` it also
+/// says how long 20 of them took before there was anything to give back.
 const SOURCE: &str = r#"
 import "std/chan.vow";
 import "std/env.vow";
@@ -96,7 +97,9 @@ proc wait(ref how: Str) {
       };
       task.drop(s)
     },
-SOCKETS    _ => io.eprint_line("there is no such wait"),
+    "limit" => { let l = listener(); done(net.set_accept_timeout(l, 100000000)); nobody(net.accept(l)); done(net.close_listener(l)) },
+    "now" => { let l = listener(); done(net.set_at_once(l.h, true)); nobody(net.accept_now(l)); done(net.close_listener(l)) },
+    _ => io.eprint_line("there is no such wait"),
   }
 }
 
@@ -104,6 +107,9 @@ proc main() -> i64 {
   let ok(args) = env.args() else { error(code) => code };
   let how = text.nth(args, 0, "");
   text.drop_list(args);
+  let begin = ms();
+  if how == "naps" { naps(20) } else { Unit.unit };
+  let still = ms() - begin;
   let kept = peaks(3, vec.new());
   let before = rss();
   let begin = ms();
@@ -111,28 +117,20 @@ proc main() -> i64 {
   let took = ms() - begin;
   let after = rss();
   let kept = peaks(1, kept);
-  print_line($"{before} {after} {took} {vec.len(kept)}");
+  print_line($"{before} {after} {took} {vec.len(kept)} {still}");
   vec.drain(kept, proc(s) => Str.drop(s));
   Str.drop(how);
   0
 }
 "#;
 
-/// Two waits that are none, or no long ones. In a program that has them no read is the time for a rest.
-const SOCKETS: &str = r#"
-    "limit" => { let l = listener(); done(net.set_accept_timeout(l, 100000000)); nobody(net.accept(l)); done(net.close_listener(l)) },
-    "now" => { let l = listener(); done(net.set_at_once(l.h, true)); nobody(net.accept_now(l)); done(net.close_listener(l)) },
-"#;
+/// The naps of 100 ms after the peak.
+const NAPS: i64 = 60;
 
 #[test]
 fn a_quiet_program_gives_its_peak_back() {
     let dir = TempDir::new("quiet");
-    for (name, sockets) in [("quiet", ""), ("sockets", SOCKETS)] {
-        let source = dir.path(&format!("{name}.vow"));
-        std::fs::write(&source, SOURCE.replace("SOCKETS", sockets)).unwrap();
-        let out = vow(&["build", s(&source), "-o", s(&dir.path(name))]);
-        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
-    }
+    let exe = built(&dir, "quiet", SOURCE);
     /// When the input comes, after the start of the program.
     const READ: u64 = 3_000;
     // Each wait: at least and less than so many milliseconds, and whether the memory goes back.
@@ -140,16 +138,16 @@ fn a_quiet_program_gives_its_peak_back() {
     let waits = [
         ("sleep", 700, true),
         // Each nap is too short for all of it, and after one that was used the next ones are not.
-        ("naps", 6_000, true),
+        ("naps", 100 * NAPS, true),
         ("read", 500, true),
         ("chan", 700, true),
         ("token", 700, true),
         ("ready", 700, true),
+        // To accept a connection may be no wait, or no long one.
         ("limit", 100, false),
         ("now", 0, false),
     ];
     let one = &|(how, least, gives): (&str, i64, bool)| {
-        let exe = dir.path(if gives { "quiet" } else { "sockets" });
         let mut child = Command::new(&exe).arg(how).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut input = child.stdin.take().unwrap();
         if how == "read" {
@@ -164,13 +162,142 @@ fn a_quiet_program_gives_its_peak_back() {
         let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success() && stderr.is_empty(), "{how}: {stdout}{stderr}");
         let n: Vec<i64> = stdout.split_whitespace().map(|x| x.parse().expect("numbers")).collect();
-        let [before, after, took, kept] = n[..] else { panic!("{how}: {stdout}") };
+        let [before, after, took, kept, still] = n[..] else { panic!("{how}: {stdout}") };
         assert_eq!(kept, 4, "{how}");
-        assert!((least..least + slack).contains(&took), "{how} took {took} ms");
+        println!("{how}: {took} ms; 20 naps of 100 ms before the peak: {still} ms");
+        // How late a sleep ends is a matter of the system, so what the naps took before there was anything to give back is the measure.
+        let late = if how == "naps" { (still - 2_000) * NAPS / 20 * 2 } else { 0 };
+        assert!((least..least + slack + late).contains(&took), "{how} took {took} ms, and 20 naps before the peak {still} ms");
         if cfg!(target_os = "linux") {
             assert!(before > 24 << 10, "{how}: a peak of {before} KiB is none");
             assert_eq!(after < 12 << 10, gives, "{how}: of {before} KiB {after} are still there");
         }
     };
-    std::thread::scope(|scope| waits.map(|wait| scope.spawn(move || one(wait))).into_iter().for_each(|t| t.join().unwrap()));
+    std::thread::scope(|scope| waits.map(|wait| scope.spawn(move || one(wait))).into_iter().for_each(joined));
+}
+
+/// A failed test in a thread without a name says what it says as that of the test itself.
+fn joined<T>(t: std::thread::ScopedJoinHandle<T>) -> T {
+    t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+fn built(dir: &TempDir, name: &str, text: &str) -> std::path::PathBuf {
+    let (source, exe) = (dir.path(&format!("{name}.vow")), dir.path(name));
+    std::fs::write(&source, text).unwrap();
+    let out = vow(&["build", s(&source), "-o", s(&exe)]);
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+    exe
+}
+
+/// What the programs below begin with.
+const TREES: &str = r#"
+import "std/chan.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/io.vow";
+import "std/text.vow";
+import "std/time.vow";
+
+type Tree : Own { leaf, node(left: Tree, right: Tree) }
+proc make(depth: i64) -> Tree { if depth == 0 { Tree.leaf } else { Tree.node(make(depth - 1), make(depth - 1)) } }
+proc count(t: Tree) -> i64 { match t { leaf => 1, node(l, r) => count(l) + count(r) } }
+proc us(ns: i64) -> i64 { i64.div(ns, 1000, refl(Bool, false)) }
+"#;
+
+/// Reads once from a pipe that does not wait, after a peak of 256 MB: the one that the argument names, or standard input. Says what came of it, and
+/// after how many microseconds.
+#[cfg(unix)]
+const AT_ONCE: &str = r#"
+proc read(h: io.Handle) {
+  let n = count(make(23));
+  let begin = time.monotonic();
+  let code = match io.read_text_once(h, "", 10) { ok(s, n) => { Str.drop(s); 0 }, error(s, code) => { Str.drop(s); code } };
+  let took = time.monotonic() - begin;
+  print_line($"{n} {code} {us(took)}");
+  match io.close(h) { ok => Unit.unit, error(code) => Unit.unit }
+}
+proc main() {
+  let path = match env.args() { ok(a) => { let p = text.nth(a, 0, ""); text.drop_list(a); p }, error(code) => "" };
+  // 2048: it does not wait.
+  let o = if Str.len(path) == 0 { io.stdin() } else { fs.open_with(path, 2048, 0) };
+  Str.drop(path);
+  match o { ok(h) => read(h), error(code) => print_line($"0 {code} 0") }
+}
+"#;
+
+/// A read that must not wait does not, whoever said that of the file.
+#[cfg(unix)]
+#[test]
+fn a_read_that_must_not_wait_does_not() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = TempDir::new("at-once");
+    let exe = built(&dir, "read", &[TREES, AT_ONCE].concat());
+    let pipe = dir.path("pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    // Somebody could write, so that it is not at its end.
+    let _writer = std::fs::File::options().read(true).write(true).open(&pipe).unwrap();
+    let nonblock = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+    let input = std::fs::File::options().read(true).custom_flags(nonblock).open(&pipe).unwrap();
+    let opened = Command::new(&exe).arg(&pipe).output().unwrap();
+    let inherited = Command::new(&exe).stdin(input).output().unwrap();
+    for (what, out) in [("opened", opened), ("inherited", inherited)] {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let n: Vec<i64> = stdout.split_whitespace().map(|x| x.parse().expect("numbers")).collect();
+        let [8_388_608, 11, took] = n[..] else { panic!("{what}: {stdout}{}", String::from_utf8_lossy(&out.stderr)) };
+        assert!(took < 200_000, "{what}: the read took {took} us");
+    }
+}
+
+/// Two threads free 128 MB each. After that one waits for messages that come after 20 or 110 ms, and one sleeps 2 ms again and again. By how much the latest message and the
+/// longest sleep were too late, in microseconds.
+const LATE: &str = r#"
+proc nap(ns: i64) { match time.sleep(ns) { ok => Unit.unit, error(code) => Unit.unit } }
+proc naps(end: i64, most: i64) -> i64 {
+  let begin = time.monotonic();
+  if end < begin { most } else {
+    nap(2000000);
+    let late = time.monotonic() - begin - 2000000;
+    naps(end, if most < late { late } else { most })
+  }
+}
+proc sends(n: i64, to: chan.Sender(i64)) -> i64 {
+  if n == 0 { chan.close(to); 0 } else {
+    nap(if i64.rem(n, 3) == 0 { 20000000 } else { 110000000 });
+    match chan.send(to, time.monotonic()) { sent => Unit.unit, refused(x) => Unit.unit };
+    sends(n - 1, to)
+  }
+}
+proc gets(from: chan.Receiver(i64), most: i64) -> i64 {
+  match chan.recv(from) {
+    closed => { chan.finish(from, proc(x) => Unit.unit); most },
+    got(x) => { let late = time.monotonic() - x; gets(from, if most < late { late } else { most }) },
+  }
+}
+proc main() {
+  par let a = count(make(22)), b = count(make(22));
+  let ends(give, take) = chan.new(i64, 4);
+  par let message = gets(take, 0), sent = sends(18, give), nap = naps(time.monotonic() + 1500000000, 0);
+  print_line($"{a + b + sent} {us(message)} {us(nap)}")
+}
+"#;
+
+/// A rest takes the lock of the heap for a moment at a time, so nobody waits long for it. The machine may be busy with something else, so one good run of five is enough;
+/// `rest/tests.rs` in `crates/lower` counts what is done in one portion.
+#[test]
+fn nobody_waits_for_a_rest() {
+    let dir = TempDir::new("late");
+    let exe = built(&dir, "late", &[TREES, LATE].concat());
+    let mut found = Vec::new();
+    for _ in 0..5 {
+        let out = Command::new(&exe).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let n: Vec<i64> = stdout.split_whitespace().map(|x| x.parse().expect("numbers")).collect();
+        let [8_388_608, message, nap] = n[..] else { panic!("{stdout}{}", String::from_utf8_lossy(&out.stderr)) };
+        println!("the latest message {message} us, the longest nap of 2 ms {nap} us too long");
+        if message.max(nap) < 50_000 {
+            return;
+        }
+        found.push((message, nap));
+    }
+    panic!("the latest message and the longest nap, in microseconds too late: {found:?}");
 }

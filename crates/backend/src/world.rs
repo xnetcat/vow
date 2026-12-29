@@ -809,6 +809,10 @@ impl World {
                 };
                 Ok(0)
             }
+            SysOp::Flags => {
+                let open = self.handles.get(&a[0]).ok_or(EBADF)?;
+                Ok(if self.at_once.contains(open) { 2048 } else { 0 })
+            }
             // There are no other programs, and no terminals.
             SysOp::Spawn | SysOp::Pty => Err(38),
             SysOp::Wait => Err(10), // ECHILD

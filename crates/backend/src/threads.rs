@@ -227,6 +227,7 @@ impl<'s, 'h> Turn<'s, 'h> {
         while self.word(addr) != 0 {
             let me = self.me();
             self.threads.blocked.push((addr, me));
+            self.set_word(addr, 2);
             self.switch()?;
         }
         self.set_word(addr, 1);

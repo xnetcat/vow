@@ -34,14 +34,14 @@ const NOW: i64 = FREED;
 /// if that is later.
 pub const NEXT: i64 = FREED + 16;
 /// [`LIVE_BYTES`] when it was last looked.
-const LIVED: i64 = FREED + 24;
+pub(super) const LIVED: i64 = FREED + 24;
 /// The bytes that were given back and, as far as is known, not needed again.
 pub(super) const CLEAN: i64 = FREED + 32;
 /// The end of what was ever used of the heap, when it was last looked.
 const USED: i64 = FREED + 40;
 /// The time from which on there may be another [`rest`](super::rest). Its last bit is 1 if the last one was not finished.
 pub(super) const AGAIN: i64 = FREED + 48;
-const _: () = assert!(AGAIN + 8 <= HEAP_START);
+const _: () = assert!(AGAIN + 8 <= ROOM);
 /// A program for tests does not wait: its clock stands still, and its blocks are small.
 const NS_PER_BYTE: i64 = if cfg!(test) { 0 } else { 4 };
 /// How far the budget may run ahead, for each byte of the heap: as if three quarters of them were needed again.
@@ -65,26 +65,7 @@ fn kept_for_the_drop(heap: &Expr, low: Expr) -> Expr {
     if_(lt(live(), low), int(0), grows, Ty::I64)
 }
 
-/// Gives back what was used above the heap top, up to `heap`.
-fn give_above(fb: &mut Fb, discard: FuncId, heap: Expr) -> Expr {
-    fb.let_(Ty::I64, load(int(HEAP_TOP)), |_, top| {
-        if_(le(add(top.clone(), int(LEAST)), heap.clone()), call(discard, vec![top, heap]), Expr::Unit, Ty::Unit)
-    })
-}
-
 impl FnTable {
-    /// Gives back what was used above the heap top.
-    pub(super) fn give_above(&mut self, fb: &mut Fb) -> Expr {
-        let discard = self.discard();
-        let heap = untouched(fb);
-        fb.let_(Ty::I64, heap, |fb, heap| give_above(fb, discard, heap))
-    }
-
-    /// Gives back what is inside of the free blocks in the list at `slot` and in those behind it.
-    pub(super) fn give_lists(&mut self, slot: i64) -> Expr {
-        call(self.give_back(), vec![int(slot), load(int(slot))])
-    }
-
     /// After `size` bytes have become free. The bookkeeping of the heap is done, and with threads its lock is held.
     pub(super) fn count_free(&mut self, size: Expr) -> Expr {
         if self.gives_back == 0 {
@@ -139,7 +120,14 @@ impl FnTable {
                         });
                         let give = {
                             // What is above the used part was never touched.
-                            let above = give_above(fb, discard, heap.clone());
+                            let above = fb.let_(Ty::I64, load(int(HEAP_TOP)), |_, top| {
+                                if_(
+                                    le(add(top.clone(), int(LEAST)), heap.clone()),
+                                    call(discard, vec![top, heap.clone()]),
+                                    Expr::Unit,
+                                    Ty::Unit,
+                                )
+                            });
                             let clean = store(int(CLEAN), sub(heap.clone(), load(int(LIVE_BYTES))));
                             let all = call(me, vec![int(FIRST), load(int(FIRST))]);
                             let ahead = add(load(int(NEXT)), mul(kept_for_the_drop(&heap, low.clone()), int(NS_PER_BYTE)));
@@ -158,7 +146,7 @@ impl FnTable {
     }
 
     /// `rt.discard(a, end) -> Unit`: gives the whole pages between two addresses back.
-    fn discard(&mut self) -> FuncId {
+    pub(super) fn discard(&mut self) -> FuncId {
         self.memo("rt.discard", |t, _| {
             let page = t.gives_back;
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
