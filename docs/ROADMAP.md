@@ -81,7 +81,10 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
   streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
-- **WebAssembly is not tested in Firefox**, and Safari only as Playwright's WebKit on a Mac.
+- **WebAssembly in Safari is tested only as Playwright's WebKit** on a Mac.
+- **A program with threads can stand still in the playground in Firefox.** `examples/workers.vow` in a page that has the headers for threads
+  did not end within 30 seconds in 8 of 120 runs (Firefox 161, four at a time on a CI machine), and wrote no error. Chrome has not shown it,
+  and the pages of `ui.rs` with threads have not in Firefox. Why is not known. `site/play/tests` lets this one outcome through and says so.
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
   has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
 - **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,

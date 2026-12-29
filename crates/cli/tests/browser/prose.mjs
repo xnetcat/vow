@@ -48,11 +48,13 @@ try {
   };
 
   // Who listens to the page is told what these are.
-  const { nodes } = await page.send("Accessibility.getFullAXTree");
-  const node = (role, name) => nodes.find((n) => n.role?.value === role && n.name?.value === name);
-  assert.equal(node("textbox", "Notes").description.value, "Markdown works here.");
-  assert.ok(node("toolbar", "Format: Notes"));
-  for (const name of ["Bold", "Italic", "Heading", "List", "Link"]) assert.ok(node("button", name), name);
+  const tree = await page.roles(), node = (role, name) => tree.find((n) => n.role === role && n.name === name);
+  if (!tree) console.error("skipping: the accessibility tree is read over the protocol of a Chromium");
+  else {
+    assert.equal(node("textbox", "Notes").description, "Markdown works here.");
+    assert.ok(node("toolbar", "Format: Notes"));
+    for (const name of ["Bold", "Italic", "Heading", "List", "Link"]) assert.ok(node("button", name), name);
+  }
 
   // Words: there and back, one in the other, and never a sign next to a gap.
   await step("a |word| b", "Bold", "a **|word|** b");
@@ -157,14 +159,13 @@ try {
   await until("all('a').length === 2");
   assert.deepEqual(await page.eval("[...document.querySelectorAll('#shown h1, #shown h3, #shown a')].map((e) => [e.localName, e.innerText, e.getAttribute('href')])"),
     [["h1", "One", null], ["h3", "Three", null], ["a", "ok", "https://a.example/?q=1&r=2"], ["a", "mail", "mailto:a@b.example"]]);
-  const roles = async () => {
-    const { nodes } = await page.send("Accessibility.getFullAXTree");
-    return ["list", "listitem", "columnheader", "cell"].map((role) => nodes.filter((n) => !n.ignored && n.role?.value === role).length).join();
-  };
-  // The browser makes that tree a little after the page.
-  let told = await roles();
-  for (const end = Date.now() + 5000; told !== "3,5,2,2" && Date.now() < end; told = await roles()) await page.frame();
-  assert.equal(told, "3,5,2,2", "lists, their entries, names of columns and cells");
+  if (tree) {
+    const roles = async () => { const now = await page.roles(); return ["list", "listitem", "columnheader", "cell"].map((role) => now.filter((n) => n.role === role).length).join(); };
+    // The browser makes that tree a little after the page.
+    let told = await roles();
+    for (const end = Date.now() + 5000; told !== "3,5,2,2" && Date.now() < end; told = await roles()) await page.frame();
+    assert.equal(told, "3,5,2,2", "lists, their entries, names of columns and cells");
+  }
   const top = (text) => page.eval(`(() => { const w = document.createTreeWalker(document.querySelector("#shown"), 4); while (w.nextNode()) if (w.currentNode.data === ${JSON.stringify(text)}) { const r = document.createRange(); r.selectNode(w.currentNode); return r.getBoundingClientRect().top; } })()`);
   assert.ok(Math.abs((await top("•")) - (await top("a"))) < 3, "the point stands next to the first line of its entry");
 

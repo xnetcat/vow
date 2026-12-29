@@ -98,6 +98,11 @@ await page.until("'ui' in window");
 const only = process.argv[5];
 const part = async (name, f) => { if (!only || name.includes(only)) { try { await f(); } catch (e) { e.message = `${name}: ${e.message}`; throw e; } } };
 
+// What the tests read from a page is whole, also an object that is in it more than once.
+await part("values", async () => {
+  assert.deepEqual(await page.eval("(() => { const x = { a: [1, null], b: undefined }; return [x, x, { x, y: x.a }]; })()"), [{ a: [1, null] }, { a: [1, null] }, { x: { a: [1, null] }, y: [1, null] }]);
+  assert.equal(JSON.stringify(await page.eval(`JSON.parse('{"__proto__":{"a":1}}')`)), '{"__proto__":{"a":1}}');
+});
 await part("transitions", async () => assert.equal(await page.eval("ui.transitions(1, 150)"), 1800));
 await part("adoption", async () => assert.equal(await page.eval("ui.adoption(1, 150)"), 150));
 
@@ -305,7 +310,12 @@ await part("effects", async () => {
   await act("f/echo"); await until(1); assert.deepEqual(await log(), [[-4, 'got {"a":1}', 200]]);
   assert.deepEqual(seen, [["POST", "application/json", '{"a":1}']]);
   await act("f/missing"); await until(1); assert.deepEqual(await log(), [[-3, "nothing here", 404]]);
-  await act("fhttp://127.0.0.1:1/"); await until(1); assert.deepEqual((await log()).map(([n, , k]) => [n, k]), [[-3, 0]]);
+  // A port on which nobody listens. A Firefox does not even try the low ones, such as 1.
+  const nobody = createServer();
+  await new Promise((r) => nobody.listen(0, "127.0.0.1", r));
+  const { port } = nobody.address();
+  await new Promise((r) => nobody.close(r));
+  await act(`fhttp://127.0.0.1:${port}/`); await until(1); assert.deepEqual((await log()).map(([n, , k]) => [n, k]), [[-3, 0]]);
   // The later request with a name counts; an ended one gives nothing.
   await act("f/slow"); await act("f/echo"); await until(1); answer(); await page.eval("new Promise((r) => setTimeout(r, 300))");
   assert.deepEqual(await log(), [[-4, 'got {"a":1}', 200]]);
@@ -331,11 +341,13 @@ await part("effects", async () => {
   // A fragment that cannot be decoded names nothing, and the page goes on.
   await act("g#%"); await until(1); assert.deepEqual(await log(), [[-4, "/at/one?a=1#%", 0]]);
   await act("kCtrl+k"); await page.key("Ctrl+k"); await page.key("k"); assert.deepEqual(await log(), [[-4, "Ctrl+k", 0]]);
-  assert.deepEqual(page.errors.splice(0).map((e) => /404|ERR_|refused/i.test(e)), [true, true]);
+  // The two requests that failed are in the console, of a Firefox with more than one line each, and nothing else is.
+  const failed = page.errors.splice(0), of = [(e) => e.includes("/missing"), (e) => e.includes(`:${port}/`)];
+  assert.ok(of.every((is) => failed.some(is)) && failed.every((e) => of.some((is) => is(e))), failed.join("\n"));
   await act("ghttp://other.example/"); assert.equal(await page.eval("location.host"), new URL(base).host);
   // Leaving the page for a script is refused.
   await page.eval("window.pwned = 0");
-  const gone = page.once("Page.frameNavigated").catch(() => null);
+  const gone = page.navigated().catch(() => null);
   await act("ljavascript:pwned=1").catch(() => {});
   await gone;
   assert.notEqual(await page.eval("window.pwned ?? 0"), 1);

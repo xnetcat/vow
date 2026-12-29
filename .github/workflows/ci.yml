@@ -230,3 +230,44 @@ jobs:
         shell: bash
       # What a system cannot run prints a line that begins with `skipped:`.
       - run: python3 ci/test.py --shard ${{ matrix.shard }}/${{ matrix.shards }} --require node,git
+
+  # The browser tests once more in the Firefox of the machine, which they drive over WebDriver BiDi. The other jobs run them in Chrome.
+  firefox:
+    name: firefox (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [pages, playground]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: firefox-${{ matrix.part }}
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # Without a browser the tests would skip what they are here for.
+      - name: Firefox
+        run: |
+          firefox --version
+          echo "VOW_BROWSER=$(command -v firefox)" >> "$GITHUB_ENV"
+      - name: Pages of std/ui.vow, threads, vectors and web sockets
+        if: matrix.part == 'pages'
+        run: cargo test -p vow-cli --no-fail-fast --test ui --test kit --test websocket -- --show-output
+      - run: cargo build --release -p vow-cli
+        if: matrix.part == 'playground'
+      - name: The compiler for the browser
+        if: matrix.part == 'playground'
+        run: python3 site/play/build.py "$RUNNER_TEMP/site/compiler"
+      - name: The playground
+        if: matrix.part == 'playground'
+        run: PLAY="$RUNNER_TEMP/site/compiler" node site/play/tests/run.mjs --browser
+      - name: The site
+        if: matrix.part == 'playground'
+        run: python3 ci/site.py --keep "$RUNNER_TEMP/site" --require node,browser

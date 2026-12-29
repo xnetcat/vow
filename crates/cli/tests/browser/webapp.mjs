@@ -302,17 +302,17 @@ const JOBS = [job(1, "Scrape the keel", "Ada"), job(2, "Paint <b>twice</b> & wai
 const browser = await Browser.start(join(DIR, "profile"));
 process.on("exit", () => browser.kill());
 let open = [];
-const newPage = async () => { const page = await browser.page(); open.push(page); return page; };
-const pageWith = async (path = "/") => {
-  const page = await newPage();
+const newPage = async (options) => { const page = await browser.page(options); open.push(page); return page; };
+const pageWith = async (path = "/", media) => {
+  const page = await newPage(media);
   // Counts what changes in the document before anything was done, and refused loads.
-  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+  await page.beforeLoad(`
     window.changes = []; window.refused = [];
     addEventListener("securitypolicyviolation", (e) => refused.push(e.violatedDirective));
     addEventListener("DOMContentLoaded", () => {
       const app = document.getElementById("app"); if (!app) return;
       new MutationObserver((l) => changes.push(...l.map((r) => r.type + " " + r.target.nodeName))).observe(app, { subtree: true, childList: true, characterData: true, attributes: true });
-    }, { once: true });` });
+    }, { once: true });`);
   await page.size(1280, 900);
   await page.goto(server.url + path.slice(1));
   await page.until("performance.getEntriesByType('resource').some((e) => e.name.includes('/api/jobs')) || document.readyState === 'complete'");
@@ -365,13 +365,12 @@ const parts = {
   },
 
   async without_scripts() {
-    const page = await newPage();
-    await page.send("Emulation.setScriptExecutionDisabled", { value: true });
+    const page = await newPage({ scripts: false });
     page.frame = () => wait(20); // nothing calls back
     await page.goto(server.url);
     const count = (await board()).jobs.length;
     await page.click("#new-title"); await page.type("Read the tide table"); await page.key("Tab"); await page.type("Eve");
-    const loaded = page.once("Page.loadEventFired");
+    const loaded = page.loaded();
     await page.key("Enter");
     await loaded;
     assert.equal(await page.eval("location.pathname + location.search"), "/");
@@ -573,8 +572,9 @@ const parts = {
   async access() {
     const page = await pageWith();
     await ready(page);
-    const { nodes } = await page.send("Accessibility.getFullAXTree");
-    const seen = nodes.filter((n) => !n.ignored).map((n) => ({ role: n.role?.value, name: n.name?.value ?? "", level: n.properties?.find((p) => p.name === "level")?.value.value }));
+    const seen = await page.roles();
+    if (!seen) console.error("skipping: the accessibility tree is read over the protocol of a Chromium");
+    else {
     const of = (role) => seen.filter((n) => n.role === role);
     for (const role of ["button", "checkbox", "textbox", "searchbox", "combobox", "form", "search", "region", "main", "banner", "heading", "list", "listitem", "status"])
       for (const n of of(role)) if (!["form", "listitem", "list", "status", "main", "banner", "search"].includes(role)) assert.ok(n.name.trim(), `a ${role} without a name`);
@@ -585,6 +585,7 @@ const parts = {
     assert.deepEqual([...of("searchbox"), ...of("combobox")].map((n) => n.name), ["Find a job", "Whose jobs"]);
     assert.equal(new Set(of("button").map((n) => n.name)).size, of("button").length, "two buttons with one name");
     assert.equal(of("checkbox").length, 6);
+    }
     assert.equal(await page.eval("document.documentElement.lang"), "en");
     assert.equal(await page.eval("(() => { const ids = [...document.querySelectorAll('[id]')].map((e) => e.id); return ids.length === new Set(ids).size; })()"), true);
 
@@ -601,13 +602,20 @@ const parts = {
       assert.ok(x >= 0 && y >= -1 && bottom <= 901, `the focus is at ${x}, ${y}`);
     }
     assert.equal(last, all - 1);
+    assert.deepEqual(page.errors, []);
 
+    let shown;
     for (const scheme of ["light", "dark"]) for (const [width, height] of [[1280, 900], [768, 1024], [390, 844], [320, 640]]) {
-      await page.media({ "prefers-color-scheme": scheme });
-      await page.size(width, height);
-      await page.click("#edit-2"); await page.click("#remove-5");
-      await saved(page);
-      const found = await page.eval(`(() => {
+      if (width === 1280) {
+        if (shown) assert.deepEqual(shown.errors, []);
+        shown = await pageWith("/", { "prefers-color-scheme": scheme });
+        await ready(shown);
+        assert.equal(await shown.eval("matchMedia('(prefers-color-scheme: dark)').matches"), scheme === "dark");
+      }
+      await shown.size(width, height);
+      await shown.click("#edit-2"); await shown.click("#remove-5");
+      await saved(shown);
+      const found = await shown.eval(`(() => {
         const bad = [];
         if (document.documentElement.scrollWidth > innerWidth) bad.push("wider than the window: " + document.documentElement.scrollWidth);
         const rgb = (s) => { const v = s.match(/[\\d.]+/g).map(Number); return v.length > 3 ? v : [...v, 1]; };
@@ -624,12 +632,12 @@ const parts = {
         return bad;
       })()`);
       assert.deepEqual(found, [], `${scheme}, ${width} wide`);
-      if (process.env.VOW_SCREENSHOTS) writeFileSync(join(process.env.VOW_SCREENSHOTS, `webapp-${scheme}-${width}.png`), await page.screenshot(width < 600));
-      await page.click(".note button");
-      await page.click(".edit button[type=button]");
-      await saved(page);
+      if (process.env.VOW_SCREENSHOTS) writeFileSync(join(process.env.VOW_SCREENSHOTS, `webapp-${scheme}-${width}.png`), await shown.screenshot(width < 600));
+      await shown.click(".note button");
+      await shown.click(".edit button[type=button]");
+      await saved(shown);
     }
-    return page;
+    return shown;
   },
 };
 
@@ -638,6 +646,7 @@ for (const [name, run] of Object.entries(parts)) {
   if (only && !only.includes(name)) continue;
   save(JOBS);
   await start();
+  console.error("part", name);
   const page = await run();
   assert.deepEqual(page.errors, [], name);
   for (const p of open.splice(0)) await p.close();

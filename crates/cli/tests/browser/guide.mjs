@@ -39,8 +39,8 @@ const browser = await Browser.start(DIR);
 process.on("exit", () => browser.kill());
 const p = await browser.page();
 await p.goto(`${base}/`);
-// An event that is not from a user sends no form; that it is prevented says that the program runs.
-await p.until("!document.querySelector('form').dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }))");
+// An event that is not from a user sends no form: the program has had it.
+await p.submitTaken();
 await p.until("document.querySelector('[role=status]').textContent === 'Who are you?'");
 await p.click("#name");
 await p.type("Bo");

@@ -57,14 +57,7 @@ process.on("exit", () => browser.kill());
 /** A page that knows how many workers it has and has had. */
 async function open(where) {
   const page = await browser.page();
-  page.workers = { now: 0, ever: 0 };
-  const event = page.event;
-  page.event = (method, params) => {
-    if (method === "Target.attachedToTarget" && params.targetInfo.type === "worker") { page.workers.now++; page.workers.ever++; }
-    if (method === "Target.detachedFromTarget") page.workers.now--;
-    event.call(page, method, params);
-  };
-  await page.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+  await page.countWorkers();
   await page.goto(where);
   return page;
 }

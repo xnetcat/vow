@@ -23,7 +23,7 @@ cannot do, such as `ulimit -v` on macOS, is skipped and says so. The tests use
 | Git | tests of git packages | they fail |
 | `openssl`, version 3 or later | TLS and certificates | their tests fail |
 | `strace`, `taskset`, `readelf` | counting system calls, threads, executable headers | `strace` and `readelf` checks are left out; thread tests fail |
-| a Chromium | the browser half of the web tests; found in Playwright's cache, or set `VOW_BROWSER` | skipped |
+| a Chromium or a Firefox | the browser half of the web tests; a Chromium is found in Playwright's cache, or set `VOW_BROWSER` to either. CI runs both, Firefox without the accessibility tree | skipped |
 | `qemu-aarch64` | the cryptographic instructions of ARM64 on another processor | left out; ARM64 runs them itself |
 
 A passing test hides what it prints, so a skip is easy to miss with `cargo test`; `ci/test.py`

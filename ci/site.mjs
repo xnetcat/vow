@@ -100,7 +100,7 @@ async function look(tab, place, width) {
 /** The theme changes as soon as something listens for that, before anything has been laid out. A slow machine does it by itself. */
 async function early(tab) {
   const source = "const add = window.addEventListener; window.addEventListener = function (name, ...more) { add.call(window, name, ...more); if (name === 'vow-theme') queueMicrotask(() => dispatchEvent(new Event(name))); };";
-  await tab.send("Page.addScriptToEvaluateOnNewDocument", { source });
+  await tab.beforeLoad(source);
   for (const place of ["", "play/", "docs/types.html", "docs/no/such/page.html"]) {
     tab.errors.length = 0;
     await tab.goto(address + place);
@@ -118,7 +118,7 @@ async function search(tab) {
   await tab.until("document.querySelector('.search li a')");
   const first = await tab.eval("document.querySelector('.search li a').href");
   if (!first.endsWith("docs/errors.html#E2035")) wrong.add(`the search for E2035 finds ${first} first`);
-  const loaded = tab.once("Page.loadEventFired");
+  const loaded = tab.loaded();
   await tab.key("Enter");
   await loaded;
   const seen = await tab.eval("(() => { const e = document.getElementById('E2035'); return !!e && e.getBoundingClientRect().top < innerHeight })()");
@@ -180,13 +180,12 @@ async function start(tab) {
   const until = async (what, expression) => { try { await tab.until(expression, WAIT); return true; } catch { wrong.add(`/: ${what}: ${(await tab.eval(expression.match(/^\/.*\/s?\.test\((.*)\)$/s)?.[1] ?? "''")).toString().slice(0, 160)}`); return false; } };
   const first = () => tab.eval("Object.fromEntries([['index', '#index .note'], ['errors', '#errors .note'], ['shrink', '#shrink .side'], ['model', '#model .steps']].map(([k, s]) => [k, document.querySelector(s)?.textContent ?? '']))");
   await tab.size(1440, 900);
-  await tab.send("Network.enable");
-  await tab.send("Network.setBlockedURLs", { urls: ["*/compiler/*"] });
+  await tab.block(["*/compiler/*"]);
   await tab.goto(address);
   await wake(tab);
   await tab.until("document.querySelector('#index .note') && document.querySelector('#errors .note') && document.querySelector('#shrink .side h3') && document.querySelector('#model .steps li')");
   const before = await first();
-  await tab.send("Network.setBlockedURLs", { urls: [] });
+  await tab.block([]);
   tab.errors.length = 0;
   await tab.goto(address);
   await wake(tab);
@@ -249,7 +248,7 @@ async function start(tab) {
   await until("#speed does not show one program", `/^The program /.test(${text("#speed figcaption")})`);
 
   // Threads need headers that this server does not send either: the page gets them from its service worker, and is loaded again.
-  const loaded = tab.once("Page.loadEventFired", () => true, WAIT);
+  const loaded = tab.loaded(WAIT);
   await tab.click("#race .do");
   await loaded;
   await until("#race does not run after the page was loaded again", `/had it after/.test(${text("#race .hint")})`);
@@ -263,7 +262,7 @@ async function start(tab) {
   await wake(tab);
   await tab.until(`/Month/.test(${text("#types pre")}) && !!document.querySelector("#types textarea")`, WAIT);
   await set(tab, "#types input", 2);
-  const there = tab.once("Page.loadEventFired", () => true, WAIT);
+  const there = tab.loaded(WAIT);
   await tab.click("#types .open");
   await there;
   await tab.until("/Month\\.month\\(2\\)/.test(document.querySelector('.write textarea')?.value)", WAIT).catch(() => wrong.add("/: a changed program does not get to the playground"));
@@ -284,7 +283,7 @@ async function example(tab, e) {
   await tab.goto(`${address}play/#x=${e.id}`);
   await end();
   if (/It has threads/.test(await tab.eval(text(STATE)))) {
-    const loaded = tab.once("Page.loadEventFired", () => true, WAIT);
+    const loaded = tab.loaded(WAIT);
     await tab.click(".threads");
     try { await loaded; } catch { return wrong.add(`${at}: is not loaded again: ${await tab.eval(`${text(STATE)} + " " + JSON.stringify([crossOriginIsolated, sessionStorage])`)}`); }
     await end();
@@ -299,7 +298,7 @@ async function example(tab, e) {
 async function play(tab) {
   const say = (why) => wrong.add(`/play/: ${why}`), state = () => tab.eval(text(STATE)), value = () => tab.eval("document.querySelector('.write textarea').value");
   const until = async (what, expression) => { try { await tab.until(expression, WAIT); } catch { say(`${what}; it says: ${await state()}`); } };
-  const insert = (s) => tab.send("Input.insertText", { text: s });
+  const insert = (s) => tab.insertText(s);
   await tab.size(1440, 900);
   await tab.goto(`${address}play/#x=percent`);
   await until("the first example does not run", ended);
@@ -385,8 +384,8 @@ async function play(tab) {
 
 // ----- How much it loads, and whether it stands still -----
 
-async function light(tab) {
-  await tab.media({ "prefers-reduced-motion": "no-preference", "prefers-color-scheme": "dark" });
+async function light() {
+  const tab = await browser.page({ "prefers-reduced-motion": "no-preference", "prefers-color-scheme": "dark" });
   for (const place of ["", "docs/", "docs/types.html", "play/"]) for (const width of [390, 1440]) {
     await tab.size(width, width < 600 ? 844 : 900);
     await tab.goto("about:blank");
@@ -413,15 +412,14 @@ async function light(tab) {
 
 /** The sections are as high before their demonstrations begin as after, so that nothing moves under the reader. */
 async function heights(tab) {
-  await tab.send("Network.enable");
   for (const width of [390, 768, 1440]) {
     const high = () => tab.eval("Object.fromEntries([...document.querySelectorAll('main section')].map((s) => [s.id, Math.round(s.getBoundingClientRect().height)]))");
     await tab.size(width, 900);
-    await tab.send("Network.setBlockedURLs", { urls: ["*/demos/*", "*/compiler/*"] });
+    await tab.block(["*/demos/*", "*/compiler/*"]);
     await tab.goto(address);
     await tab.eval("document.fonts.ready.then(() => 0)");
     const before = await high();
-    await tab.send("Network.setBlockedURLs", { urls: [] });
+    await tab.block([]);
     await tab.goto(address);
     await wake(tab);
     await tab.until(`/ kB/.test(${text("#page .says")}) && /stands for/.test(${text("#derive .hint")}) && !!document.querySelector("#index .note") && !!document.querySelector("#errors .note")`, WAIT);
@@ -466,15 +464,14 @@ const lively = compiler ? pages.filter((p) => /^docs\/.*\.html$/.test(p) && !p.i
 let ran = 0;
 try {
   const tabs = Array.from({ length: TABS }, async () => {
-    const tab = await browser.page();
-    await tab.media({ "prefers-reduced-motion": "reduce", "prefers-color-scheme": "light" });
+    const tab = await browser.page({ "prefers-reduced-motion": "reduce", "prefers-color-scheme": "light" });
     for (let next; (next = todo.shift()); ) if (!part || part === "views") await look(tab, ...next);
     for (let next; (!part || part === "programs") && (next = lively.shift()); ) { const n = await programs(tab, next); ran += n; }
   });
   const alone = async (name, f) => { if (!part || part === name) await f(await browser.page()); };
   const examples = compiler ? await (await fetch(`${address}data/examples.json`)).json() : [];
   const all = examples.length, two = Array.from({ length: 2 }, () => alone("play", async (tab) => { for (let e; (e = examples.shift()); ) await example(tab, e); }));
-  await Promise.all([...tabs, alone("views", search), alone("views", early), alone("light", light), ...(compiler ? [alone("light", heights)] : []), ...(compiler ? [alone("start", start), alone("play", play), alone("hostile", hostile), ...two] : [])]);
+  await Promise.all([...tabs, alone("views", search), alone("views", early), (!part || part === "light") && light(), ...(compiler ? [alone("light", heights)] : []), ...(compiler ? [alone("start", start), alone("play", play), alone("hostile", hostile), ...two] : [])]);
   if (compiler && (!part || part === "play")) console.log(`${all} examples of the playground`);
 } finally {
   await browser.close();

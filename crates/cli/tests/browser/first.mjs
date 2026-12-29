@@ -56,13 +56,10 @@ setTimeout(() => { console.error("this took too long"); process.exit(1); }, 2000
 /** Opens the page and keeps its program back until `run`. */
 async function open(made, { from = SITE, width = 1000, dark = false } = {}) {
   [shown, site, held, waiting] = [made, from, true, []];
-  const page = await browser.page();
+  const page = await browser.page({ "prefers-reduced-motion": "reduce", "prefers-color-scheme": dark ? "dark" : "light" });
   await page.size(width, 800);
-  await page.media({ "prefers-reduced-motion": "reduce", "prefers-color-scheme": dark ? "dark" : "light" });
   // The load event waits for the script, which is held.
-  const parsed = page.once("Page.domContentEventFired").catch(() => {});
-  await page.send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
-  void parsed;
+  await page.begin(`http://127.0.0.1:${server.address().port}/`);
   await page.until("document.querySelector('#app')?.firstElementChild && document.querySelector('script[type=module]') && true");
   while (!waiting.length) await new Promise((r) => setTimeout(r, 10));
   page.run = async () => {

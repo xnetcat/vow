@@ -433,7 +433,7 @@ const chat = async ({ CHAT, SITE }) => {
     await new Promise((done) => slow.listen(0, "127.0.0.1", done));
     await pages[1].goto(`http://127.0.0.1:${slow.address().port}/`);
     // That the browser does not send the form itself says that the program runs.
-    await pages[1].until("!document.querySelector('form').dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }))");
+    await pages[1].submitTaken();
     await pages[1].click("input");
     await pages[1].type("early");
     await pages[1].click("button");

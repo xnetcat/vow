@@ -631,6 +631,7 @@ proc main() {}
 
 - The program gets a file's name, size, kind and content, and no path. Name and kind come from the user's system, so a server has to check what it receives.
 - The list of the program says what is sent. A file that is taken out of it, or a list that is emptied, is not sent again. When the user leaves the dialog without choosing, no message comes.
+- A file that is longer or shorter than when it was chosen is neither read nor sent, and `failed` says that it may have changed. In Firefox a change that keeps the length goes unnoticed, and the program gets what is in the file now.
 - The field holds plain text and shows the signs of Markdown. What is pasted into it brings no markup.
 - `prose.show` shows HTML as text and a picture as its description, and loads nothing. A link with `javascript:`, `data:` or another address that `html.is_safe_url` refuses is only its words.
 - In the bar the arrow keys move from one button to the next, and Tab stops once.
