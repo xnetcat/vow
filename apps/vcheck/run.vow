@@ -1,0 +1,260 @@
+// Checks the declarations of a program by the rules of rules.vow, and says of each what came out.
+//
+//   vow core FILE.vow -o FILE.core
+//   vow run apps/vcheck/run.vow -- FILE.core
+import "std/args.vow";
+import "std/fs.vow";
+import "read.vow";
+
+// ----- What a declaration rests on -----
+
+// `levels` has for each number: 0, it rests only on what is proved; 1, on axioms or builtins, too; 2, on a declaration that was not
+// judged. What comes out here is the same of a term, where 10 and more is 2, and says the number of such a declaration.
+// The declaration itself is the next number.
+fn tt.level_at(ref levels: vec.Vec(i64), n: i64) -> i64 {
+  if 0 <= n && n < vec.len(levels) { if levels[n] < 2 { levels[n] } else { n +% 10 } } else if n == vec.len(levels) { 0 } else { 2 }
+}
+fn tt.Tree.rests(ref t: tt.Tree, ref levels: vec.Vec(i64)) -> i64 {
+  match t {
+    glob(n) => tt.level_at(levels, n),
+    pi(_, a, b) => std.max(tt.Tree.rests(a, levels), tt.Tree.rests(b, levels)),
+    lam(_, a, b) => std.max(tt.Tree.rests(a, levels), tt.Tree.rests(b, levels)),
+    app(f, x) => std.max(tt.Tree.rests(f, levels), tt.Tree.rests(x, levels)),
+    def(_, a, v, b) => std.max(tt.Tree.rests(a, levels), std.max(tt.Tree.rests(v, levels), tt.Tree.rests(b, levels))),
+    eqn(a, x, y) => std.max(tt.Tree.rests(a, levels), std.max(tt.Tree.rests(x, levels), tt.Tree.rests(y, levels))),
+    refl(a, x) => std.max(tt.Tree.rests(a, levels), tt.Tree.rests(x, levels)),
+    elim(a, x, y, p, h, d) =>
+      std.max(
+        std.max(tt.Tree.rests(a, levels), std.max(tt.Tree.rests(x, levels), tt.Tree.rests(y, levels))),
+        std.max(tt.Tree.rests(p, levels), std.max(tt.Tree.rests(h, levels), tt.Tree.rests(d, levels)))),
+    case(_, _, s, a, p, arms) =>
+      std.max(
+        std.max(tt.Tree.rests(s, levels), tt.Tree.rests(a, levels)), std.max(tt.Tree.rests(p, levels), tt.Tree.rests(arms, levels))),
+    arm(_, _, b, rest) => std.max(tt.Tree.rests(b, levels), tt.Tree.rests(rest, levels)),
+    _ => 0,
+  }
+}
+fn tt.Entry.rests(ref d: tt.Entry, ref levels: vec.Vec(i64)) -> i64 {
+  match d {
+    missing => 2, given(ty) => tt.Tree.rests(ty, levels), prim(_, ty) => tt.Tree.rests(ty, levels),
+    fun(ty, b, _, _) => std.max(tt.Tree.rests(ty, levels), tt.Tree.rests(b, levels)),
+    data(ty, _, _) => tt.Tree.rests(ty, levels), ctor(ty, _, _, _) => tt.Tree.rests(ty, levels),
+  }
+}
+fn tt.Entry.only_type(d: tt.Entry) -> tt.Entry {
+  match d {
+    missing => tt.Entry.missing, given(ty) => tt.Entry.given(ty), prim(_, ty) => tt.Entry.given(ty),
+    fun(ty, b, _, _) => { tt.Tree.free(b); tt.Entry.given(ty) }
+    data(ty, _, _) => tt.Entry.given(ty), ctor(ty, _, _, _) => tt.Entry.given(ty),
+  }
+}
+
+// ----- What is said -----
+
+fn tt.how(k: i64) -> Str {
+  if k == 13 { "text" } else if k == 14 { "floating-point numbers" } else if k == 15 { "`auto`" }
+  else if k == 16 || k == 17 || k == 18 { "loops" } else if k == 19 { "the laws of a field" } else if k == 20 { "a part that was left out" }
+  else if k == 30 { "threads" } else if k == 31 { "interfaces" } else if k == 40 { "a proc" } else if k == 41 { "a lent result" }
+  else if k == 42 { "`decreases`" } else if k == 43 { "the member of an instance" } else if k == 44 { "a function that runs at compile time" }
+  else if k == 45 { "several functions that call each other" } else if k == 46 { "too large" } else if k == 47 { "a type with bounds" }
+  else if k == 50 { "an axiom" } else if k == 51 { "a function without a body" } else if k == 52 { "a type without constructors" }
+  else { "unknown" }
+}
+// The name of the declaration number `n`.
+fn tt.Names.of(ref n: tt.Names, ref who: vec.Vec(i64), k: i64) -> Str {
+  let i = if k < -1 { -2 -% k } else if 0 <= k && k < vec.len(who) { who[k] } else { -1 };
+  if 0 <= i && i < vec.len(n.texts) { Str.clone(n.texts[i]) } else { "?" }
+}
+fn tt.No.is_wrong(why: tt.No) -> Bool { match why { wrong => true, _ => false } }
+fn tt.No.say(why: tt.No, ref n: tt.Names, ref who: vec.Vec(i64)) -> Str {
+  match why {
+    wrong => "",
+    alien(k) => tt.how(k),
+    missing(k) => { let t = tt.Names.of(n, who, k); let r = Str.concat("uses ", t); Str.drop(t); r }
+    linear => "linear values",
+    tired => "too many steps",
+    motive => "a motive that computes",
+    nested => "a type inside another type",
+  }
+}
+
+fn tt.uses(ref n: tt.Names, ref who: vec.Vec(i64), rests: i64) -> Str {
+  if rests == 0 { "" } else if rests == 1 { "uses axioms" } else {
+    let t = tt.Names.of(n, who, rests -% 10);
+    let r = Str.concat(Str.concat("uses ", t), ", which was not judged");
+    Str.drop(t);
+    r
+  }
+}
+
+// ----- All declarations -----
+
+// `counts`: refused, not judged, out of reach, believed, proved, proved on axioms, proved on what was not judged.
+type tt.Run : Own {
+  run(e: tt.Env, n: tt.Names, who: vec.Vec(i64), levels: vec.Vec(i64), counts: vec.Vec(i64), out: Str),
+}
+fn tt.add_one(v: vec.Vec(i64), i: i64) -> vec.Vec(i64) {
+  if 0 <= i && i < vec.len(v) { let k = v[i]; vec.set(v, i, k +% 1) } else { v }
+}
+fn tt.said(i: i64) -> Str {
+  if i == 0 { "refused" } else if i == 1 { "not judged" } else if i == 2 { "out" } else if i == 3 { "believed" }
+  else { "proved" }
+}
+fn tt.Run.note(r: tt.Run, name: i64, kind: i64, level: i64, why: Str) -> tt.Run {
+  match r {
+    run(e, n, who, levels, counts, out) => {
+      let said = tt.said(kind);
+      let out = Str.concat(out, said);
+      Str.drop(said);
+      let out = Str.concat(out, " ");
+      let out = if 0 <= name && name < vec.len(n.texts) { Str.concat(out, n.texts[name]) } else { Str.concat(out, "?") };
+      let out = if Str.len(why) == 0 { out } else { Str.concat(Str.concat(out, ": "), why) };
+      Str.drop(why);
+      tt.Run.run(e, n, vec.push(who, name), vec.push(levels, level), tt.add_one(counts, kind), Str.concat(out, "\n"))
+    }
+  }
+}
+
+fn tt.Run.judge(r: tt.Run, i: tt.Item) -> tt.Run {
+  match r {
+    run(e, n, who, levels, counts, out) => {
+      let item(name, d, how, off) = i;
+      let rests = tt.Entry.rests(d, levels);
+      let named = name < 0;
+      if vec.len(e.v) < 30 || 1000000000 <= vec.len(e.v) {
+        tt.Entry.free(d);
+        tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 0, 2, "too many declarations")
+      } else if named || off {
+        match tt.Env.leave_out(e, d, tt.No.wrong) {
+          right(e, _, _) => tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 0, 2, ""),
+          open(e, _, _) => tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 0, 2, ""),
+          out(e, _, _) =>
+            tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, if named { 0 } else { 2 }, 2, if named { "declared twice" } else { tt.how(how) }),
+        }
+      } else {
+        let d = if how == 0 { d } else { tt.Entry.only_type(d) };
+        match tt.Env.judge(e, d) {
+          right(e, _, _) =>
+            if how == 0 { tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 4 +% std.min(rests, 2), std.min(rests, 2), tt.uses(n, who, rests)) }
+            else if 50 <= how { tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 3, std.max(1, std.min(rests, 2)), tt.how(how)) }
+            else { tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 1, 2, tt.how(how)) },
+          open(e, why, _) => {
+            let text = tt.No.say(why, n, who);
+            // Two terms may differ here only because a function that was not judged does not compute.
+            if tt.No.is_wrong(why) && 2 <= rests {
+              Str.drop(text);
+              let text = tt.uses(n, who, rests);
+              tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 1, 2, text)
+            } else { tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, if tt.No.is_wrong(why) { 0 } else { 1 }, 2, text) }
+          }
+          out(e, why, _) => {
+            let text = tt.No.say(why, n, who);
+            if tt.No.is_wrong(why) && 2 <= rests {
+              Str.drop(text);
+              let text = tt.uses(n, who, rests);
+              tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 2, 2, text)
+            } else { tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, if tt.No.is_wrong(why) { 0 } else { 2 }, 2, text) }
+          }
+        }
+      }
+    }
+  }
+}
+fn tt.turned(v: vec.Vec(tt.Item), to: vec.Vec(tt.Item)) -> vec.Vec(tt.Item) decreases vec.len(v) {
+  if vec.len(v) == 0 { vec.free(v); to } else { let removed(rest, x) = vec.take_last(v); tt.turned(rest, vec.push(to, x)) }
+}
+fn tt.Run.each(r: tt.Run, v: vec.Vec(tt.Item)) -> tt.Run decreases vec.len(v) {
+  if vec.len(v) == 0 { vec.free(v); r } else { let removed(rest, x) = vec.take_last(v); tt.Run.each(tt.Run.judge(r, x), rest) }
+}
+fn tt.Run.items(r: tt.Run, v: vec.Vec(tt.Item)) -> tt.Run {
+  // The last one is taken first, so they are turned around before.
+  tt.Run.each(r, tt.turned(v, vec.new(tt.Item)))
+}
+
+// The declarations from `at` on, of which there are `left`. `ok`: all of them could be read.
+type tt.Ran : Own { ran(r: tt.Run, ok: Bool) }
+fn tt.Run.all(r: tt.Run, ref s: Str, at: i64, left: i64) -> tt.Ran decreases left {
+  if left <= 0 { tt.Ran.ran(r, left == 0 && at == Str.len(s)) } else {
+    let size = tt.u32(s, at);
+    let start = tt.move(at, 4);
+    let end = tt.move(start, size);
+    if end < 0 || Str.len(s) < end { tt.Ran.ran(r, false) } else {
+      match r {
+        run(e, n, who, levels, counts, out) => {
+          let items(n, v, a) = tt.Names.declaration(s, n, start, vec.len(e.v));
+          let r = tt.Run.run(e, n, who, levels, counts, out);
+          if a == end { tt.Run.all(tt.Run.items(r, v), s, end, left - 1) }
+          else {
+            // Nothing of it counts. What was named in it has no declaration, and whatever uses it finds that out.
+            vec.free_all(v, tt.Item.free);
+            tt.Run.all(tt.Run.note(r, -1, 0, 2, "cannot be read"), s, end, left - 1)
+          }
+        }
+      }
+    }
+  }
+}
+// The name with the number `k`.
+fn tt.numbered(ref v: vec.Vec(i64), k: i64, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { if v[i] == k { i } else { tt.numbered(v, k, i + 1) } } else { -1 }
+}
+fn tt.fill_who(ref n: tt.Names, who: vec.Vec(i64), left: i64) -> vec.Vec(i64) decreases left {
+  if left <= 0 { who } else { tt.fill_who(n, vec.push(who, tt.numbered(n.number, vec.len(who), 0)), left - 1) }
+}
+fn tt.zeros(v: vec.Vec(i64), left: i64) -> vec.Vec(i64) decreases left { if left <= 0 { v } else { tt.zeros(vec.push(v, 0), left - 1) } }
+
+type tt.Report : Own { report(out: Str, counts: vec.Vec(i64), ok: Bool) }
+// What is to be said of these bytes, whatever they are.
+fn tt.report(ref s: Str) -> tt.Report {
+  let header(n, at) = tt.header(s);
+  let who = tt.fill_who(n, vec.new(i64), 30);
+  let r = tt.Run.run(tt.Env.start(), n, who, tt.zeros(vec.new(i64), 30), tt.zeros(vec.new(i64), 7), "");
+  let left = tt.u32(s, at);
+  let ran(r, ok) = if at < 0 || left < 0 { tt.Ran.ran(r, false) } else { tt.Run.all(r, s, tt.move(at, 4), left) };
+  let run(e, n, who, levels, counts, out) = r;
+  tt.Env.free(e);
+  tt.Names.free(n);
+  vec.drop(who);
+  vec.drop(levels);
+  tt.Report.report(out, counts, ok)
+}
+
+proc tt.print_count(ref counts: vec.Vec(i64), i: i64, what: Str) -> Unit {
+  if 0 <= i && i < vec.len(counts) { print_line($"{counts[i]} {what}"); }
+  Str.drop(what);
+}
+
+proc main() -> i64 {
+  let p = args.program("vcheck", "Checks the declarations that `vow core` wrote, by the rules of apps/vcheck/rules.vow.");
+  let added(p, quiet) = args.flag(p, "quiet", "q", "Prints only the numbers.");
+  let added(p, file) = args.positional(p, "FILE", "What `vow core` wrote.");
+  match args.read(p) {
+    stop(status) => status,
+    ok(a) => {
+      let quiet = args.has(a, quiet);
+      let path = args.or(a, file, "");
+      let status = match fs.read(path) {
+        error(code) => { io.eprint_line($"vcheck: cannot read {path}"); 2 }
+        ok(s) => {
+          let report(out, counts, ok) = tt.report(s);
+          Str.drop(s);
+          if !quiet { io.print_str(out); }
+          Str.drop(out);
+          tt.print_count(counts, 4, "proved");
+          tt.print_count(counts, 5, "proved, using axioms and functions without a body");
+          tt.print_count(counts, 6, "proved, using what was not judged");
+          tt.print_count(counts, 3, "believed: axioms, and functions and types without a body");
+          tt.print_count(counts, 1, "not judged beyond their types");
+          tt.print_count(counts, 2, "not judged at all");
+          tt.print_count(counts, 0, "refused");
+          let wrong = if 0 < vec.len(counts) { counts[0] } else { 0 };
+          vec.drop(counts);
+          if !ok { io.eprint_line("vcheck: this is no text of `vow core`, or it is damaged"); 2 } else if 0 < wrong { 1 } else { 0 }
+        }
+      };
+      Str.drop(path);
+      args.free_result(a);
+      status
+    }
+  }
+}

@@ -99,3 +99,25 @@ fn tt.Vars.enter_is(ref g: tt.Vars, ref f: tt.Tree)
 }
 fn tt.Tree.is_type(ref t: tt.Tree) -> Bool { match t { sort(n) => n == 0, _ => false } }
 fn tt.Tree.is_type_is(ref t: tt.Tree, ghost h: tt.Tree.is_type(t)) -> Eq(tt.Term, tt.of(t), tt.Term.sort(0)) { match t { _ => auto } }
+
+fn tt.same_ghost(k: tt.Mark, j: tt.Mark) -> Bool { (k == tt.Mark.erased) == (j == tt.Mark.erased) }
+fn tt.Tree.remarked(ref a: tt.Tree, ref b: tt.Tree) -> Bool {
+  match a {
+    pi(k, x, y) => match b { pi(j, z, w) => tt.same_ghost(k, j) && tt.Tree.eq(x, z) && tt.Tree.remarked(y, w), _ => false },
+    _ => tt.Tree.eq(a, b),
+  }
+}
+fn tt.Tree.remarked_is(ref a: tt.Tree, ref b: tt.Tree) -> tt.remarked(tt.of(a), tt.of(b)) where tt.Tree.remarked(a, b) {
+  match a {
+    pi(k, x, y) => match b {
+      pi(j, z, w) => {
+        ghost let _ = tt.Tree.eq_is(x, z);
+        ghost let _ = tt.Term.eq_refl(tt.of(x));
+        ghost let _ = tt.Tree.remarked_is(y, w);
+        auto
+      }
+      _ => auto,
+    },
+    _ => { ghost let _ = tt.Tree.eq_is(a, b); ghost let _ = tt.Term.eq_refl(tt.of(a)); auto }
+  }
+}

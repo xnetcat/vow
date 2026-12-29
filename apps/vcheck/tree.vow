@@ -261,3 +261,8 @@ fn tt.Tree.taken_is(ref arms: tt.Tree, c: i64, m: i64, ref s: tt.Tree, n: i64)
 }
 
 fn tt.Tree.is_call(ref t: tt.Tree) -> Bool { match t { app(_, _) => true, _ => false } }
+
+// The arms with an equation that they do not use.
+fn tt.Tree.widen(ref arms: tt.Tree) -> tt.Tree {
+  match arms { arm(c, n, b, rest) => tt.Tree.arm(c, n, tt.Tree.shift(b, 1, 0), tt.Tree.widen(rest)), _ => tt.Tree.clone(arms) }
+}

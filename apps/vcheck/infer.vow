@@ -319,6 +319,18 @@ rec {
       ghost let _ = tt.Tree.is_type_is(b, auto);
       tt.Tree.free(b);
       tt.Shown.yes(g, tt.Why.low(w), auto, auto)
+    } else if proof && tt.Tree.remarked(b, a) {
+      ghost let _ = tt.Tree.remarked_is(b, a);
+      ghost let m = tt.of(b);
+      tt.Tree.free(b);
+      match tt.Env.kind(depth - 1, e, g, a) {
+        no(g, why, at) => tt.Shown.no(g, why, auto),
+        yes(g, r, w2, at, is, ok2) => {
+          ghost let w3 = tt.Why.marks(m, tt.of(r), w, w2);
+          tt.Tree.free(r);
+          tt.Shown.yes(g, w3, auto, auto)
+        }
+      }
     } else {
       match tt.Env.same(depth - 1, tt.steps_most(), e, g, 0, b, a) {
         no(fuel) => { tt.Tree.free(b); tt.Shown.no(g, if fuel <= 0 { tt.No.tired } else { tt.No.wrong }, auto) }

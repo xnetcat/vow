@@ -146,6 +146,15 @@ fn tt.expands(a: tt.Term, b: tt.Term) -> Bool {
   }
 }
 
+// The same arms where each gets an equation, which none of them uses.
+fn tt.widen(arms: tt.Term) -> tt.Term {
+  match arms { arm(c, n, b, rest) => tt.Term.arm(c, n, tt.up(b, 1), tt.widen(rest)), _ => arms }
+}
+// Whether `b` is the `match` `a`, but with an equation that no arm uses: both are the arm for what is matched on.
+fn tt.extends(a: tt.Term, b: tt.Term) -> Bool {
+  match a { case(h, l, s, t, p, arms) => !h && tt.Term.eq(b, tt.Term.case(true, l, s, t, p, tt.widen(arms))), _ => false }
+}
+
 // Whether two marks of a function type mean the same: that a parameter is linear follows from its type (7.1).
 fn tt.alike(k: tt.Mark, j: tt.Mark) -> Bool {
   match k {
@@ -157,7 +166,7 @@ fn tt.alike(k: tt.Mark, j: tt.Mark) -> Bool {
 
 // Why two terms are equal by definition (5.4): a chain of steps, and equal parts.
 type tt.Same {
-  same, back(p: tt.Same), then(b: tt.Term, p: tt.Same, q: tt.Same), step, eta,
+  same, back(p: tt.Same), then(b: tt.Term, p: tt.Same, q: tt.Same), step, eta, extend,
   pi(p: tt.Same, q: tt.Same), lam(p: tt.Same), app(p: tt.Same, q: tt.Same),
   eqn(p: tt.Same, q: tt.Same, r: tt.Same), refl(p: tt.Same, q: tt.Same),
   elim(a: tt.Same, x: tt.Same, y: tt.Same, p: tt.Same, h: tt.Same, d: tt.Same),
@@ -172,6 +181,7 @@ fn tt.equal(l: tt.Defs, q: tt.Same, g: tt.Scope, a: tt.Term, b: tt.Term) -> Bool
     then(c, p, q) => tt.equal(l, p, g, a, c) && tt.equal(l, q, g, c, b),
     step => tt.steps(l, g, a, b),
     eta => tt.expands(a, b),
+    extend => tt.extends(a, b),
     pi(p, q) => match a {
       pi(k, a1, b1) => match b {
         pi(j, a2, b2) => tt.alike(k, j) && tt.equal(l, p, g, a1, a2) && tt.equal(l, q, tt.below(g, 1), b1, b2),
@@ -281,6 +291,16 @@ fn tt.arm_type(h: Bool, p: tt.Term, f: tt.Term, v: tt.Term) -> tt.Term {
   if h { tt.put(tt.shift(p, tt.pis(f) + 1, 1), tt.up(v, 1)) } else { tt.put(tt.shift(p, tt.pis(f), 1), v) }
 }
 
+// Whether two function types differ at most in how their parameters are owned: `ghost` or not stays as it is.
+fn tt.remarked(a: tt.Term, b: tt.Term) -> Bool {
+  match a {
+    pi(k, x, y) => match b {
+      pi(j, z, w) => (k == tt.Mark.erased) == (j == tt.Mark.erased) && tt.Term.eq(x, z) && tt.remarked(y, w), _ => false,
+    },
+    _ => tt.Term.eq(a, b),
+  }
+}
+
 // What a derivation shows.
 type tt.Claim {
   has(t: tt.Term, a: tt.Term),                             // `t` has the type `a`
@@ -302,6 +322,7 @@ type tt.Why {
   arm(p: tt.Why, q: tt.Why), done,
   conv(b: tt.Term, s: tt.Term, p: tt.Why, q: tt.Why, e: tt.Same),
   low(p: tt.Why),
+  marks(b: tt.Term, s: tt.Term, p: tt.Why, q: tt.Why),
 }
 
 // Whether `w` is a derivation of `c` in the scope `g`. `proof`: in ghost mode (6.2).
@@ -402,6 +423,10 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
           && tt.equal(l, e, g, b, a),
       // A type that may be copied stands where one of any kind is wanted (7.1).
       low(p) => tt.is_own(a) && tt.holds(l, p, proof, g, tt.Claim.has(t, tt.Term.sort(0))),
+      // Nobody owns anything in a proof (6.2).
+      marks(b, s, p, q) =>
+        proof && tt.is_sort(s) && tt.holds(l, p, true, g, tt.Claim.has(t, b)) && tt.holds(l, q, true, g, tt.Claim.has(a, s))
+          && tt.remarked(b, a),
       arm(_, _) => false,
       done => false,
     },

@@ -20,14 +20,17 @@ pub fn write<'d>(decls: impl IntoIterator<Item = &'d Decl>) -> (Vec<u8>, Vec<Nam
     let (mut count, mut left_out) = (0u32, Vec::new());
     for d in decls {
         let start = w.out.len();
+        w.u32(0);
         w.nodes = 0;
         w.decl(d);
         if w.nodes > MOST_NODES {
-            w.out.truncate(start);
+            w.out.truncate(start + 4);
             w.u8(9);
             w.name(d.name());
             left_out.push(d.name().clone());
         }
+        let bytes = size(w.out.len() - start - 4);
+        w.out[start..start + 4].copy_from_slice(&bytes);
         count += 1;
     }
     let mut whole = MAGIC.to_vec();

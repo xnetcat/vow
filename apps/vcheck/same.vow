@@ -1,6 +1,29 @@
 // Whether two terms are equal by definition. A yes comes with the reason.
 import "reduce.vow";
 
+fn tt.Tree.widen_is(ref arms: tt.Tree) -> Eq(tt.Term, tt.of(tt.Tree.widen(arms)), tt.widen(tt.of(arms))) {
+  ghost let _ = tt.Tree.clone_is(arms);
+  match arms { arm(_, _, b, rest) => { ghost let _ = tt.Tree.shift_is(b, 1, 0); ghost let _ = tt.Tree.widen_is(rest); auto } _ => auto }
+}
+
+type tt.Extended(a: tt.Term) : Own { none, some(b: tt.Tree, ghost ok: tt.extends(a, tt.of(b))) }
+// A `match` without an equation as one with an equation that is not used.
+fn tt.Tree.extended(ref a: tt.Tree) -> tt.Extended(tt.of(a)) {
+  match a {
+    case(h, l, s, t, p, arms) => if h { tt.Extended.none() } else {
+      ghost let _ = tt.Tree.widen_is(arms);
+      ghost let _ = tt.Tree.clone_is(s);
+      ghost let _ = tt.Tree.clone_is(t);
+      ghost let _ = tt.Tree.clone_is(p);
+      let r = tt.Tree.case(true, l, tt.Tree.clone(s), tt.Tree.clone(t), tt.Tree.clone(p), tt.Tree.widen(arms));
+      ghost let _ = tt.Term.eq_refl(tt.of(r));
+      tt.Extended.some(tt.Term.case(false, l, tt.of(s), tt.of(t), tt.of(p), tt.of(arms)), r, auto)
+    },
+    _ => tt.Extended.none(),
+  }
+}
+fn tt.Tree.has_equation(ref a: tt.Tree) -> Bool { match a { case(h, _, _, _, _, _) => h, _ => false } }
+
 type tt.Verdict(l: tt.Defs, g: tt.Scope, a: tt.Term, b: tt.Term) {
   yes(fuel: i64, ghost q: tt.Same, ghost ok: tt.equal(l, q, g, a, b)), no(fuel: i64),
 }
@@ -51,6 +74,26 @@ rec {
       ghost let _ = tt.Tree.eq_is(a, b);
       ghost let _ = tt.Term.eq_refl(tt.of(a));
       tt.Verdict.yes(fuel, tt.Same.same)
+    } else if tt.Tree.has_equation(b) && !tt.Tree.has_equation(a) {
+      match tt.Tree.extended(a) {
+        none => tt.Verdict.no(fuel),
+        some(c, okc) => {
+          ghost let m = tt.of(c);
+          let r = tt.Env.same_parts(depth - 1, fuel - 1, e, g, up, c, b);
+          tt.Tree.free(c);
+          match r { yes(fuel, q, ok) => tt.Verdict.yes(fuel, tt.Same.then(m, tt.Same.extend, q)), no(fuel) => tt.Verdict.no(fuel) }
+        }
+      }
+    } else if tt.Tree.has_equation(a) && !tt.Tree.has_equation(b) {
+      match tt.Tree.extended(b) {
+        none => tt.Verdict.no(fuel),
+        some(c, okc) => {
+          ghost let m = tt.of(c);
+          let r = tt.Env.same_parts(depth - 1, fuel - 1, e, g, up, a, c);
+          tt.Tree.free(c);
+          match r { yes(fuel, q, ok) => tt.Verdict.yes(fuel, tt.Same.then(m, q, tt.Same.back(tt.Same.extend))), no(fuel) => tt.Verdict.no(fuel) }
+        }
+      }
     } else {
       ghost let _ = tt.below_below(g, up, 1);
       match a {
