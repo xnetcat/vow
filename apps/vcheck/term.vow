@@ -8,23 +8,23 @@ type tt.Mark { erased, many, owned, lent } derive (eq)
 
 type tt.Term {
   var(i: i64),
-  glob(n: i64),                                            // the declaration number `n` of the program
-  sort(n: i64),                                            // `Type(n)`
-  own,                                                     // `Own`
-  pi(k: tt.Mark, a: tt.Term, b: tt.Term),                  // `(x: a) -> b`; `b` binds one
-  lam(k: tt.Mark, a: tt.Term, b: tt.Term),                 // `fn(x: a) => b`; `b` binds one
-  app(f: tt.Term, x: tt.Term),                             // `f(x)`
-  def(k: tt.Mark, a: tt.Term, v: tt.Term, b: tt.Term),     // `let x: a = v; b`; `b` binds one
+  glob(n: i64), // the declaration number `n` of the program
+  sort(n: i64), // `Type(n)`
+  own, // `Own`
+  pi(k: tt.Mark, a: tt.Term, b: tt.Term), // `(x: a) -> b`; `b` binds one
+  lam(k: tt.Mark, a: tt.Term, b: tt.Term), // `fn(x: a) => b`; `b` binds one
+  app(f: tt.Term, x: tt.Term), // `f(x)`
+  def(k: tt.Mark, a: tt.Term, v: tt.Term, b: tt.Term), // `let x: a = v; b`; `b` binds one
   int(v: i64),
-  eqn(a: tt.Term, x: tt.Term, y: tt.Term),                 // `Eq(a, x, y)`
+  eqn(a: tt.Term, x: tt.Term, y: tt.Term), // `Eq(a, x, y)`
   refl(a: tt.Term, x: tt.Term),
-  elim(a: tt.Term, x: tt.Term, y: tt.Term, p: tt.Term, h: tt.Term, d: tt.Term),   // `Eq.elim`
+  elim(a: tt.Term, x: tt.Term, y: tt.Term, p: tt.Term, h: tt.Term, d: tt.Term), // `Eq.elim`
   // `match s returns p { arms }` for an `s` of the type `t`; `p` binds one. `h`: each arm gets the equation of `with h`.
   // `l`: it only looks at `s`.
   case(h: Bool, l: Bool, s: tt.Term, t: tt.Term, p: tt.Term, arms: tt.Term),
-  arm(c: i64, n: i64, b: tt.Term, rest: tt.Term),          // the constructor `c`; `b` binds its `n` fields, and then the equation
-  done,                                                    // no more arms; anywhere else it has no meaning
-  alien(what: i64),                                        // what these rules say nothing about
+  arm(c: i64, n: i64, b: tt.Term, rest: tt.Term), // the constructor `c`; `b` binds its `n` fields, and then the equation
+  done, // no more arms; anywhere else it has no meaning
+  alien(what: i64), // what these rules say nothing about
 } derive (eq)
 
 // Every term is equal to itself, and two that `tt.Term.eq` finds equal are the same.
@@ -34,16 +34,60 @@ fn tt.Term.eq_refl(a: tt.Term) -> tt.Term.eq(a, a) {
     glob(n) => auto,
     sort(n) => auto,
     own => auto,
-    pi(k, a, b) => { ghost let _ = tt.Term.eq_refl(a); ghost let _ = tt.Term.eq_refl(b); auto },
-    lam(k, a, b) => { ghost let _ = tt.Term.eq_refl(a); ghost let _ = tt.Term.eq_refl(b); auto },
-    app(f, x) => { ghost let _ = tt.Term.eq_refl(f); ghost let _ = tt.Term.eq_refl(x); auto },
-    def(k, a, v, b) => { ghost let _ = tt.Term.eq_refl(a); ghost let _ = tt.Term.eq_refl(v); ghost let _ = tt.Term.eq_refl(b); auto },
+    pi(k, a, b) => {
+      ghost let _ = tt.Term.eq_refl(a);
+      ghost let _ = tt.Term.eq_refl(b);
+      auto
+    },
+    lam(k, a, b) => {
+      ghost let _ = tt.Term.eq_refl(a);
+      ghost let _ = tt.Term.eq_refl(b);
+      auto
+    },
+    app(f, x) => {
+      ghost let _ = tt.Term.eq_refl(f);
+      ghost let _ = tt.Term.eq_refl(x);
+      auto
+    },
+    def(k, a, v, b) => {
+      ghost let _ = tt.Term.eq_refl(a);
+      ghost let _ = tt.Term.eq_refl(v);
+      ghost let _ = tt.Term.eq_refl(b);
+      auto
+    },
     int(v) => auto,
-    eqn(a, x, y) => { ghost let _ = tt.Term.eq_refl(a); ghost let _ = tt.Term.eq_refl(x); ghost let _ = tt.Term.eq_refl(y); auto },
-    refl(a, x) => { ghost let _ = tt.Term.eq_refl(a); ghost let _ = tt.Term.eq_refl(x); auto },
-    elim(a, x, y, p, h, d) => { ghost let _ = tt.Term.eq_refl(a); ghost let _ = tt.Term.eq_refl(x); ghost let _ = tt.Term.eq_refl(y); ghost let _ = tt.Term.eq_refl(p); ghost let _ = tt.Term.eq_refl(h); ghost let _ = tt.Term.eq_refl(d); auto },
-    case(h, l, s, t, p, arms) => { ghost let _ = tt.Term.eq_refl(s); ghost let _ = tt.Term.eq_refl(t); ghost let _ = tt.Term.eq_refl(p); ghost let _ = tt.Term.eq_refl(arms); auto },
-    arm(c, n, b, rest) => { ghost let _ = tt.Term.eq_refl(b); ghost let _ = tt.Term.eq_refl(rest); auto },
+    eqn(a, x, y) => {
+      ghost let _ = tt.Term.eq_refl(a);
+      ghost let _ = tt.Term.eq_refl(x);
+      ghost let _ = tt.Term.eq_refl(y);
+      auto
+    },
+    refl(a, x) => {
+      ghost let _ = tt.Term.eq_refl(a);
+      ghost let _ = tt.Term.eq_refl(x);
+      auto
+    },
+    elim(a, x, y, p, h, d) => {
+      ghost let _ = tt.Term.eq_refl(a);
+      ghost let _ = tt.Term.eq_refl(x);
+      ghost let _ = tt.Term.eq_refl(y);
+      ghost let _ = tt.Term.eq_refl(p);
+      ghost let _ = tt.Term.eq_refl(h);
+      ghost let _ = tt.Term.eq_refl(d);
+      auto
+    },
+    case(h, l, s, t, p, arms) => {
+      ghost let _ = tt.Term.eq_refl(s);
+      ghost let _ = tt.Term.eq_refl(t);
+      ghost let _ = tt.Term.eq_refl(p);
+      ghost let _ = tt.Term.eq_refl(arms);
+      auto
+    },
+    arm(c, n, b, rest) => {
+      ghost let _ = tt.Term.eq_refl(b);
+      ghost let _ = tt.Term.eq_refl(rest);
+      auto
+    },
     done => auto,
     alien(w) => auto,
   }
@@ -51,64 +95,148 @@ fn tt.Term.eq_refl(a: tt.Term) -> tt.Term.eq(a, a) {
 
 fn tt.Term.eq_true(a: tt.Term, b: tt.Term) -> Eq(tt.Term, a, b) where tt.Term.eq(a, b) {
   match a {
-    var(i1) => match b { var(i2) => auto, _ => auto },
-    glob(n1) => match b { glob(n2) => auto, _ => auto },
-    sort(n1) => match b { sort(n2) => auto, _ => auto },
-    own => match b { own => auto, _ => auto },
+    var(i1) => match b {
+      var(i2) => auto,
+      _ => auto,
+    },
+    glob(n1) => match b {
+      glob(n2) => auto,
+      _ => auto,
+    },
+    sort(n1) => match b {
+      sort(n2) => auto,
+      _ => auto,
+    },
+    own => match b {
+      own => auto,
+      _ => auto,
+    },
     pi(k1, a1, b1) => match b {
-      pi(k2, a2, b2) => { ghost let _ = tt.Term.eq_true(a1, a2); ghost let _ = tt.Term.eq_true(b1, b2); auto }
+      pi(k2, a2, b2) => {
+        ghost let _ = tt.Term.eq_true(a1, a2);
+        ghost let _ = tt.Term.eq_true(b1, b2);
+        auto
+      },
       _ => auto,
     },
     lam(k1, a1, b1) => match b {
-      lam(k2, a2, b2) => { ghost let _ = tt.Term.eq_true(a1, a2); ghost let _ = tt.Term.eq_true(b1, b2); auto }
+      lam(k2, a2, b2) => {
+        ghost let _ = tt.Term.eq_true(a1, a2);
+        ghost let _ = tt.Term.eq_true(b1, b2);
+        auto
+      },
       _ => auto,
     },
     app(f1, x1) => match b {
-      app(f2, x2) => { ghost let _ = tt.Term.eq_true(f1, f2); ghost let _ = tt.Term.eq_true(x1, x2); auto }
+      app(f2, x2) => {
+        ghost let _ = tt.Term.eq_true(f1, f2);
+        ghost let _ = tt.Term.eq_true(x1, x2);
+        auto
+      },
       _ => auto,
     },
     def(k1, a1, v1, b1) => match b {
-      def(k2, a2, v2, b2) => { ghost let _ = tt.Term.eq_true(a1, a2); ghost let _ = tt.Term.eq_true(v1, v2); ghost let _ = tt.Term.eq_true(b1, b2); auto }
+      def(k2, a2, v2, b2) => {
+        ghost let _ = tt.Term.eq_true(a1, a2);
+        ghost let _ = tt.Term.eq_true(v1, v2);
+        ghost let _ = tt.Term.eq_true(b1, b2);
+        auto
+      },
       _ => auto,
     },
-    int(v1) => match b { int(v2) => auto, _ => auto },
+    int(v1) => match b {
+      int(v2) => auto,
+      _ => auto,
+    },
     eqn(a1, x1, y1) => match b {
-      eqn(a2, x2, y2) => { ghost let _ = tt.Term.eq_true(a1, a2); ghost let _ = tt.Term.eq_true(x1, x2); ghost let _ = tt.Term.eq_true(y1, y2); auto }
+      eqn(a2, x2, y2) => {
+        ghost let _ = tt.Term.eq_true(a1, a2);
+        ghost let _ = tt.Term.eq_true(x1, x2);
+        ghost let _ = tt.Term.eq_true(y1, y2);
+        auto
+      },
       _ => auto,
     },
     refl(a1, x1) => match b {
-      refl(a2, x2) => { ghost let _ = tt.Term.eq_true(a1, a2); ghost let _ = tt.Term.eq_true(x1, x2); auto }
+      refl(a2, x2) => {
+        ghost let _ = tt.Term.eq_true(a1, a2);
+        ghost let _ = tt.Term.eq_true(x1, x2);
+        auto
+      },
       _ => auto,
     },
     elim(a1, x1, y1, p1, h1, d1) => match b {
-      elim(a2, x2, y2, p2, h2, d2) => { ghost let _ = tt.Term.eq_true(a1, a2); ghost let _ = tt.Term.eq_true(x1, x2); ghost let _ = tt.Term.eq_true(y1, y2); ghost let _ = tt.Term.eq_true(p1, p2); ghost let _ = tt.Term.eq_true(h1, h2); ghost let _ = tt.Term.eq_true(d1, d2); auto }
+      elim(a2, x2, y2, p2, h2, d2) => {
+        ghost let _ = tt.Term.eq_true(a1, a2);
+        ghost let _ = tt.Term.eq_true(x1, x2);
+        ghost let _ = tt.Term.eq_true(y1, y2);
+        ghost let _ = tt.Term.eq_true(p1, p2);
+        ghost let _ = tt.Term.eq_true(h1, h2);
+        ghost let _ = tt.Term.eq_true(d1, d2);
+        auto
+      },
       _ => auto,
     },
     case(h1, l1, s1, t1, p1, arms1) => match b {
-      case(h2, l2, s2, t2, p2, arms2) => { ghost let _ = tt.Term.eq_true(s1, s2); ghost let _ = tt.Term.eq_true(t1, t2); ghost let _ = tt.Term.eq_true(p1, p2); ghost let _ = tt.Term.eq_true(arms1, arms2); auto }
+      case(h2, l2, s2, t2, p2, arms2) => {
+        ghost let _ = tt.Term.eq_true(s1, s2);
+        ghost let _ = tt.Term.eq_true(t1, t2);
+        ghost let _ = tt.Term.eq_true(p1, p2);
+        ghost let _ = tt.Term.eq_true(arms1, arms2);
+        auto
+      },
       _ => auto,
     },
     arm(c1, n1, b1, rest1) => match b {
-      arm(c2, n2, b2, rest2) => { ghost let _ = tt.Term.eq_true(b1, b2); ghost let _ = tt.Term.eq_true(rest1, rest2); auto }
+      arm(c2, n2, b2, rest2) => {
+        ghost let _ = tt.Term.eq_true(b1, b2);
+        ghost let _ = tt.Term.eq_true(rest1, rest2);
+        auto
+      },
       _ => auto,
     },
-    done => match b { done => auto, _ => auto },
-    alien(w1) => match b { alien(w2) => auto, _ => auto },
+    done => match b {
+      done => auto,
+      _ => auto,
+    },
+    alien(w1) => match b {
+      alien(w2) => auto,
+      _ => auto,
+    },
   }
 }
 
 // ----- Calls -----
 
 // `f` of `f(x, .., y)`.
-fn tt.head(t: tt.Term) -> tt.Term { match t { app(f, x) => tt.head(f), _ => t } }
+fn tt.head(t: tt.Term) -> tt.Term {
+  match t {
+    app(f, x) => tt.head(f),
+    _ => t,
+  }
+}
 // How many arguments a call has.
-fn tt.count(t: tt.Term) -> i64 { match t { app(f, x) => tt.count(f) + 1, _ => 0 } }
+fn tt.count(t: tt.Term) -> i64 {
+  match t {
+    app(f, x) => tt.count(f) + 1,
+    _ => 0,
+  }
+}
 // The argument number `k` from the end; the last one is number 0.
 fn tt.arg(t: tt.Term, k: i64) -> tt.Term {
-  match t { app(f, x) => if k == 0 { x } else { tt.arg(f, k - 1) }, _ => tt.Term.done }
+  match t {
+    app(f, x) => if k == 0 { x } else { tt.arg(f, k - 1) },
+    _ => tt.Term.done,
+  }
 }
 // The number of the declaration that is called, or -1.
-fn tt.called(t: tt.Term) -> i64 { match t { app(f, x) => tt.called(f), glob(n) => n, _ => -1 } }
+fn tt.called(t: tt.Term) -> i64 {
+  match t {
+    app(f, x) => tt.called(f),
+    glob(n) => n,
+    _ => -1,
+  }
+}
 
 // ----- Moving a term to another scope -----
 
@@ -125,19 +253,22 @@ fn tt.shift(t: tt.Term, by: i64, from: i64) -> tt.Term {
     pi(k, a, b) => tt.Term.pi(k, tt.shift(a, by, from), tt.shift(b, by, from + 1)),
     lam(k, a, b) => tt.Term.lam(k, tt.shift(a, by, from), tt.shift(b, by, from + 1)),
     app(f, x) => tt.Term.app(tt.shift(f, by, from), tt.shift(x, by, from)),
-    def(k, a, v, b) =>
-      tt.Term.def(k, tt.shift(a, by, from), tt.shift(v, by, from), tt.shift(b, by, from + 1)),
+    def(k, a, v, b) => tt.Term.def(
+      k, tt.shift(a, by, from), tt.shift(v, by, from), tt.shift(b, by, from + 1)
+    ),
     int(v) => tt.Term.int(v),
-    eqn(a, x, y) => tt.Term.eqn(tt.shift(a, by, from), tt.shift(x, by, from), tt.shift(y, by, from)),
+    eqn(a, x, y) => tt.Term.eqn(
+      tt.shift(a, by, from), tt.shift(x, by, from), tt.shift(y, by, from)
+    ),
     refl(a, x) => tt.Term.refl(tt.shift(a, by, from), tt.shift(x, by, from)),
-    elim(a, x, y, p, h, d) =>
-      tt.Term.elim(
-        tt.shift(a, by, from), tt.shift(x, by, from), tt.shift(y, by, from), tt.shift(p, by, from),
-        tt.shift(h, by, from), tt.shift(d, by, from)),
-    case(h, l, s, t, p, arms) =>
-      tt.Term.case(
-        h, l, tt.shift(s, by, from), tt.shift(t, by, from), tt.shift(p, by, from + 1),
-        tt.shift(arms, by, from + tt.extra(h))),
+    elim(a, x, y, p, h, d) => tt.Term.elim(
+      tt.shift(a, by, from), tt.shift(x, by, from), tt.shift(y, by, from), tt.shift(p, by, from),
+      tt.shift(h, by, from), tt.shift(d, by, from)
+    ),
+    case(h, l, s, t, p, arms) => tt.Term.case(
+      h, l, tt.shift(s, by, from), tt.shift(t, by, from), tt.shift(p, by, from + 1),
+      tt.shift(arms, by, from + tt.extra(h))
+    ),
     arm(c, n, b, rest) => tt.Term.arm(c, n, tt.shift(b, by, from + n), tt.shift(rest, by, from)),
     done => tt.Term.done,
     alien(what) => tt.Term.alien(what),
@@ -147,29 +278,33 @@ fn tt.shift(t: tt.Term, by: i64, from: i64) -> tt.Term {
 // `t` with the last `n` arguments of the call `s` for the `n` variables from `at` on: the last argument for the innermost.
 fn tt.open(t: tt.Term, s: tt.Term, n: i64, at: i64) -> tt.Term {
   match t {
-    var(i) =>
-      if i < at { tt.Term.var(i) }
-      else if i - at < n { tt.shift(tt.arg(s, i - at), at, 0) }
-      else { tt.Term.var(i - n) },
+    var(i) => if i < at {
+      tt.Term.var(i)
+    } else if i - at < n {
+      tt.shift(tt.arg(s, i - at), at, 0)
+    } else {
+      tt.Term.var(i - n)
+    },
     glob(n) => tt.Term.glob(n),
     sort(n) => tt.Term.sort(n),
     own => tt.Term.own,
     pi(k, a, b) => tt.Term.pi(k, tt.open(a, s, n, at), tt.open(b, s, n, at + 1)),
     lam(k, a, b) => tt.Term.lam(k, tt.open(a, s, n, at), tt.open(b, s, n, at + 1)),
     app(f, x) => tt.Term.app(tt.open(f, s, n, at), tt.open(x, s, n, at)),
-    def(k, a, v, b) =>
-      tt.Term.def(k, tt.open(a, s, n, at), tt.open(v, s, n, at), tt.open(b, s, n, at + 1)),
+    def(k, a, v, b) => tt.Term.def(
+      k, tt.open(a, s, n, at), tt.open(v, s, n, at), tt.open(b, s, n, at + 1)
+    ),
     int(v) => tt.Term.int(v),
     eqn(a, x, y) => tt.Term.eqn(tt.open(a, s, n, at), tt.open(x, s, n, at), tt.open(y, s, n, at)),
     refl(a, x) => tt.Term.refl(tt.open(a, s, n, at), tt.open(x, s, n, at)),
-    elim(a, x, y, p, h, d) =>
-      tt.Term.elim(
-        tt.open(a, s, n, at), tt.open(x, s, n, at), tt.open(y, s, n, at), tt.open(p, s, n, at),
-        tt.open(h, s, n, at), tt.open(d, s, n, at)),
-    case(h, l, c, t, p, arms) =>
-      tt.Term.case(
-        h, l, tt.open(c, s, n, at), tt.open(t, s, n, at), tt.open(p, s, n, at + 1),
-        tt.open(arms, s, n, at + tt.extra(h))),
+    elim(a, x, y, p, h, d) => tt.Term.elim(
+      tt.open(a, s, n, at), tt.open(x, s, n, at), tt.open(y, s, n, at), tt.open(p, s, n, at),
+      tt.open(h, s, n, at), tt.open(d, s, n, at)
+    ),
+    case(h, l, c, t, p, arms) => tt.Term.case(
+      h, l, tt.open(c, s, n, at), tt.open(t, s, n, at), tt.open(p, s, n, at + 1),
+      tt.open(arms, s, n, at + tt.extra(h))
+    ),
     arm(c, m, b, rest) => tt.Term.arm(c, m, tt.open(b, s, n, at + m), tt.open(rest, s, n, at)),
     done => tt.Term.done,
     alien(what) => tt.Term.alien(what),
@@ -183,5 +318,8 @@ fn tt.up(t: tt.Term, n: i64) -> tt.Term { tt.shift(t, n, 0) }
 
 // The body of the arm for the constructor `c` with `m` fields, or `done`.
 fn tt.body(arms: tt.Term, c: i64, m: i64) -> tt.Term {
-  match arms { arm(d, n, b, rest) => if c == d && m == n { b } else { tt.body(rest, c, m) }, _ => tt.Term.done }
+  match arms {
+    arm(d, n, b, rest) => if c == d && m == n { b } else { tt.body(rest, c, m) },
+    _ => tt.Term.done,
+  }
 }

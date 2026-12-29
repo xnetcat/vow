@@ -17,8 +17,8 @@ pub mod sha256;
 pub mod shown;
 pub mod stack;
 pub mod term;
-pub mod written;
 pub mod workers;
+pub mod written;
 
 pub use decl::{
     AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Lends, Link, MemberOf, Param, RecDecl, Sort, TypeConstDecl,
