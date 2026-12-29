@@ -463,6 +463,11 @@ proc gen.float(ref t: gen.Tape) -> f64 {
   }
 }
 
+// What `of` makes of any float: `gen.float_as(f32, t, f32.of)`.
+proc gen.float_as(ghost T: Own, ref t: gen.Tape, of: (x: f64) -> T) -> gen.Of(T) {
+  gen.Of.made(of(gen.float(t)))
+}
+
 // ----- How many -----
 
 // How many elements something should have, about. Fewer inside of something else.

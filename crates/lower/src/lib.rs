@@ -45,6 +45,7 @@
 //! result always passes `vow_backend::validate`; when it does not, that is a lowering bug,
 //! reported as `E3999` (or `E3012` when a backend implementation limit is exceeded).
 
+mod arc;
 mod blame;
 mod built;
 mod chan;
@@ -1837,6 +1838,10 @@ impl<'e> Lowerer<'e> {
                     self.known_type(nf, span, "the type of a vector's elements")?;
                     return Ok(Some(Ty::I64));
                 }
+                (_, 1) if self.is_arc(name) => {
+                    self.known_type(nf, span, "the type of the value of a handle")?;
+                    return Ok(Some(Ty::I64));
+                }
                 (_, 1) if self.is_chan(name) => {
                     self.known_type(nf, span, "the type of a channel's values")?;
                     return Ok(Some(Ty::I64));
@@ -1903,7 +1908,8 @@ impl<'e> Lowerer<'e> {
     /// pointer: whether it is mentioned outside the arguments of vectors and of the types in
     /// `HANDLES`, whose values look the same whatever these are.
     fn contains_data(&self, ty: &TermRef, data: &str) -> bool {
-        let pointer = |n: &str| n != data && (n == VEC || HANDLES.contains(&n)) && matches!(self.env.decl(n), Some(Decl::TypeConst(_)));
+        let pointer =
+            |n: &str| n != data && (SEQUENCES.contains(&n) || HANDLES.contains(&n)) && matches!(self.env.decl(n), Some(Decl::TypeConst(_)));
         let mut found = false;
         walk_globals_but(ty, &pointer, &mut |n| found |= n == data);
         found
@@ -2450,6 +2456,7 @@ impl<'e> Lowerer<'e> {
                 match &e.link {
                     Link::Builtin if name.starts_with("vec.") => self.lower_vec(cx, &e, &args, want, span),
                     Link::Builtin if name.starts_with("chan.") => self.lower_chan(cx, &e, &args, want, span),
+                    Link::Builtin if name.starts_with("arc.") => self.lower_arc(cx, &e, &args, want, span),
                     Link::Builtin if name.starts_with("fun.") => self.lower_stored(cx, &e, &args, want, span),
                     Link::Builtin if name.starts_with("task.") && sys::find(&name).is_none() => self.lower_task(cx, &e, &args, want, span),
                     Link::Builtin if narrow::operation(&name).is_some() => self.lower_narrow(cx, &e, &args, span),

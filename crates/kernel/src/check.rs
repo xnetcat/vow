@@ -903,6 +903,11 @@ impl<'g> Checker<'g> {
                         return made;
                     }
                 }
+                if let Term::Float { bits, span } = t {
+                    if let Some(made) = self.single_literal(ctx, (*bits, *span), goal, mode, pos) {
+                        return made;
+                    }
+                }
                 self.expected = leaves_out(t).then(|| goal.clone());
                 let (e, ty) = self.infer(ctx, t, mode, pos)?;
                 if self.conv(ctx, &ty, goal) {
@@ -1033,6 +1038,9 @@ impl<'g> Checker<'g> {
         if given.is_empty() && self.checked.is_none() {
             if self.may_be_wide(ctx, t) {
                 return self.infer_wide(ctx, t, goal, mode, pos);
+            }
+            if self.may_be_single(t) {
+                return self.infer_single(ctx, t, goal, mode, pos);
             }
             if self.may_be_operator(ctx, t) {
                 return self.infer_operator(ctx, t, goal, (mode, pos), true);

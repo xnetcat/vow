@@ -536,6 +536,7 @@ proc called() -> i64 { order.run(0, proc(u, turn) => { let r = one(); order.Back
 fn escaping(more: &str, escape: &str) -> String {
     format!(
         r#"import "std/order.vow"; import "std/time.vow"; import "std/shared.vow"; import "std/chan.vow"; import "std/vec.vow"; import "std/fun.vow";
+import "std/arc.vow"; import "std/box.vow";
 type Locks : Own {{ locks(lo: order.Lock(i64, 1), hi: order.Lock(i64, 2)) }}
 proc free(l: Locks) {{
   let locks(lo, hi) = l;
@@ -633,6 +634,13 @@ proc end(l: List) { match l { nil => Unit.unit, cons(t, rest) => { over(t); end(
             "proc keep(ghost T: Own, x: T) -> shared.Cell(T) { shared.new(x) }",
             "shared.drop(keep(turn), proc(t) => over(t)); free(l);",
         ),
+        // One value for several owners, and a block of its own.
+        (
+            "kept",
+            "proc open(a: arc.Arc(order.Turn(0)), l: Locks) { arc.free(a, proc(t) => over(t)); free(l) }",
+            "spawn open(arc.new(turn), l);",
+        ),
+        ("kept", "", "over(box.take(box.new(turn))); free(l);"),
     ];
     for (how, more, escape) in ways {
         let said = refused(&escaping(more, escape), "E2710");

@@ -230,6 +230,15 @@ pub const FUN_DROP_ONCE: &str = "fun.drop_once";
 pub const I32S: &str = "I32s";
 pub const I16S: &str = "I16s";
 pub const F32S: &str = "F32s";
+/// The builtin type of counted handles to one value, declared by `std/arc.vow`, and its operations.
+pub const ARC: &str = "arc.Arc";
+pub const ARC_NEW: &str = "arc.new";
+pub const ARC_CLONE: &str = "arc.clone";
+pub const ARC_AT: &str = "arc.at";
+pub const ARC_RELEASE: &str = "arc.release";
+/// The builtin types with one parameter `T` whose values are finitely many values of `T` behind a pointer: for the logic a finite
+/// sequence, and one of exactly one. So a data type may contain itself there (docs/LANGUAGE.md 5.3).
+pub const SEQUENCES: &[&str] = &[VEC, ARC];
 /// To the nearest number that an `F32s` holds.
 pub const F32S_ROUND: &str = "F32s.round";
 /// The high half of the product of two numbers without sign. The kernel never computes it.

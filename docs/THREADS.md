@@ -391,6 +391,32 @@ proc main() {
 - A `use` costs what a send and a receive do: about 20 ns when nobody else wants the cell, some hundred when several threads do, and a
   system call when a thread that sleeps has to be woken.
 
+### `std/arc.vow`
+
+An `arc.Arc(T)` is a handle to one value of any type `T: Own` with several owners, which only read it. Nobody waits for another reader.
+
+| Name | |
+|---|---|
+| `arc.new(value) -> arc.Arc(T)` | the first handle |
+| `arc.clone(ref a) -> arc.Arc(T)` | one more handle to the same value |
+| `arc.at(ref a) -> ref T` | the value where it is, lent |
+| `arc.free(a, free)` | gives a handle back; the last one gives the value to `free`, a proc |
+| `arc.drop(a)` | the same for a value that needs no freeing |
+| `arc.release(a) -> arc.Released(T)` | gives a handle back: `shared` if there are others, `last(value)` if there were none |
+
+`derive` takes a field of this type for `free`, `clone`, `eq`, `cmp`, `hash` and `show`: `clone` makes a handle, and the others look at the value. The program in
+[`COOKBOOK.md`](COOKBOOK.md#give-threads-one-value-to-read) gives two threads one vector.
+
+- **When.** `par let` and `task.all` lend a value to their threads, and need no count. An `arc.Arc` is for `spawn`, whose threads may live longer than
+  their maker, and for a value that is in several others at once, such as a part that trees have in common.
+- **Freed once.** A handle is owned, so it is given back once, and forgetting it is an error. The count is changed under a lock in the block of the value, by atomic instructions
+  in a program with threads and by plain ones in others. Who gives back the last handle took that lock after all others, and so sees what they wrote, into a
+  `shared.Cell` for instance.
+- **Changing it.** `arc.release` gives the value to the last owner, who may do anything with it. While there are more, only a `shared.Cell` in the value changes.
+- **Cycles.** A value is there before its handles, so none is in itself; only through a `shared.Cell` or a channel in the value can a handle get into its own value later, and what such a cycle holds is not freed before the program ends.
+- **In proofs** `arc.at(arc.new(x))` is not known to be `x`: there are no laws about it.
+- **What is trusted**: the type `arc.Arc` and the builtins `new`, `clone`, `at` and `release`. `crates/lower/src/rt/arc.rs` is what they do. `vow test --schedules` tries the orders in which handles are given back.
+
 ### `std/order.vow`: threads without a level
 
 Threads that wait for each other in a circle wait for ever. For the usual shapes of threads there is a proc in which that cannot happen, and the

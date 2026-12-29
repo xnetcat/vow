@@ -98,6 +98,9 @@ pub struct DataDecl {
     pub params: Vec<Param>,
     pub sort: Sort,
     pub ctors: Vec<CtorDecl>,
+    /// Of a refinement of `i64`: no value is below the first number or above the second. The kernel finds it where the condition computes
+    /// something, and the second checker proves it again. A source does not say it.
+    pub ends: Option<(i64, i64)>,
     pub span: Span,
 }
 

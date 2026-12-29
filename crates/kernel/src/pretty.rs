@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use vow_core::builtins::{
-    BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_SUB,
-    OVERFLOWING, PROC, REFINED, REFINED_VALUE,
+    BOOL_FALSE, BOOL_TRUE, F32S_ROUND, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, I64_ADD, I64_EQ, I64_LE, I64_LT,
+    I64_MUL, I64_SUB, OVERFLOWING, PROC, REFINED, REFINED_VALUE,
 };
-use vow_core::{canonical_f64, Arith, Form, Mult, Name, Rounds, Run, Term};
+use vow_core::{canonical_f64, Arith, Form, Mult, Name, Rounds, Run, Span, Term};
 
+use crate::single::{EXACT, OF};
 use crate::term_util::{has_var, spine, walk};
 
 const TOP: u8 = 0; // any expression: arrows, lambdas
@@ -284,6 +285,20 @@ pub(crate) fn unrefined(t: &Term) -> Option<&Term> {
     (&**field == REFINED_VALUE && arms.first().is_some_and(|a| &*a.ctor == REFINED)).then_some(scrut)
 }
 
+/// `f32.of(x)` for `f32.exact(F32s.round(x), p)`, and `f32.exact(x, _)`: the proof is long and says nothing to a reader.
+fn exact(x: &Term, s: &mut Vec<String>, o: &mut String) {
+    match spine(x) {
+        (Term::Global { name, .. }, args) if **name == *F32S_ROUND && args.len() == 1 => {
+            o.push_str(OF);
+            list(&[args[0].0], s, o);
+        }
+        _ => {
+            o.push_str(EXACT);
+            list(&[x, &Term::LeftOut { span: Span::NONE }], s, o);
+        }
+    }
+}
+
 fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
     if let Some(value) = unrefined(t) {
         return pp(value, s, prec, o);
@@ -483,8 +498,13 @@ fn pp(t: &Term, s: &mut Vec<String>, prec: u8, o: &mut String) {
             Some((op, _, a, b)) => pp_infix(op, level, a, b, s, o),
             None => {
                 let (head, args) = spine(t);
-                pp(head, s, POST, o);
                 let items: Vec<&Term> = args.iter().map(|(a, _)| &***a).collect();
+                if let (Term::Global { name, .. }, [x, _]) = (head, items.as_slice()) {
+                    if **name == *EXACT {
+                        return exact(x, s, o);
+                    }
+                }
+                pp(head, s, POST, o);
                 list(&items, s, o);
             }
         },

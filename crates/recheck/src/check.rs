@@ -832,7 +832,7 @@ impl<'g> Checker<'g> {
     /// Whether the facts in scope prove `goal` in one of the forms of `facts.rs`, or its two
     /// sides are equal by definition (8.1; the kernel elaborates such an `auto` to `refl`).
     /// `None` when it is not a fact.
-    fn proved(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Option<bool>> {
+    pub(crate) fn proved(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Option<bool>> {
         self.m.left_a_call();
         for form in [Written::Light, Written::Short] {
             if self.proved_in(ctx, goal, form)? == Some(true) {
@@ -881,7 +881,7 @@ impl<'g> Checker<'g> {
 }
 
 /// The goal `op(a, b)`.
-fn is_true(op: &str, a: &TermRef, b: &TermRef) -> TermRef {
+pub(crate) fn is_true(op: &str, a: &TermRef, b: &TermRef) -> TermRef {
     let lhs = apps(global(op), &[a.clone(), b.clone()]);
     mk(Term::Eq { ty: global(BOOL), lhs, rhs: global(BOOL_TRUE), span: Span::NONE })
 }
