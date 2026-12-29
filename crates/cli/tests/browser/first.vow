@@ -34,6 +34,11 @@ fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
     let d = kit.field(d, kit.asks("name", Str.clone(m.words)), m.typed, Msg.typed);
     let d = kit.area(d, kit.asks("notes", "Notes"), 3, m.words, Msg.notes);
     let d = draw.words(d, look.plain(), $"{m.heard} heard");
+    // Boxes in a paragraph, which a parser of HTML does not leave in a `p`.
+    let d = draw.within(draw.open(d, draw.Role.paragraph, look.plain()), fn(d) => {
+      let d = draw.words(draw.text(d, "High at "), look.weight(look.plain(), 700), "six");
+      draw.text(d, ".")
+    });
     let d = if m.more { draw.words(d, look.fill(look.plain(), look.accent()), "more") } else { d };
     if m.asked {
       kit.dialog(

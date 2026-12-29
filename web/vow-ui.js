@@ -77,7 +77,8 @@ function details(e, target) {
 // ----- Pages of std/ui/dom.vow -----
 
 // The elements for the roles of `draw.Role` in their order, each with its ARIA role; then the headings and the field of several lines.
-const KINDS = ("div|p||button|a|button checkbox|button switch|button radio|div slider|input|main|nav|header|footer|section|article|aside|form|" +
+// A paragraph is no `p`: a parser of HTML ends that one before the first box in it, and the page of a server would have other elements.
+const KINDS = ("div|div paragraph||button|a|button checkbox|button switch|button radio|div slider|input|main|nav|header|footer|section|article|aside|form|" +
   "div group|div toolbar|div search|ul list|li|div listbox|div option|div radiogroup|div tablist|button tab|div tabpanel|div menu|button menuitem|" +
   "dialog|div alert|div status|div tooltip|div table|div rowgroup|div row|div columnheader|div cell|div tree|div treeitem|img|svg|path|" +
   "div progressbar|div separator|label|h1|h2|h3|h4|h5|h6|textarea").split("|");
