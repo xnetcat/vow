@@ -130,3 +130,36 @@ fn bad_proofs() -> tt.equal(
   x.first(), tt.Same.same, tt.Scope.bind(tt.Mark.erased, x.eq(tt.Term.glob(2)), tt.Scope.empty),
   tt.Term.var(0), tt.Term.refl(tt.Term.glob(1), tt.Term.glob(2))
 ) { auto }
+
+// ----- A type that is not positive -----
+
+// `type D` with two constructors, `fn F() -> Type { (D) -> Bool }`, and `D.mk(f: F)`. The constructor shows no `D` to the left of an
+// arrow, so `F` must not be there.
+fn x.d() -> tt.Def { tt.Def.data(tt.Term.sort(0), 0, 2) }
+fn x.f() -> tt.Def {
+  tt.Def.fun(tt.Term.sort(0), tt.Term.pi(tt.Mark.many, tt.Term.glob(30), tt.bool()), 0, -1)
+}
+fn x.mk(field: i64) -> tt.Def {
+  tt.Def.ctor(tt.Term.pi(tt.Mark.many, tt.Term.glob(field), tt.Term.glob(30)), 30, 0, 1)
+}
+fn x.from() -> tt.Why {
+  tt.Why.pi(tt.Term.sort(0), tt.Term.sort(0), tt.Why.glob, tt.Why.glob)
+}
+fn x.after_d() -> tt.Defs { tt.Defs.more(x.d(), x.first()) }
+fn x.d_is() -> tt.next(
+  x.first(), x.d(), tt.Proof.proof(tt.Term.sort(1), tt.Why.sort, tt.Why.done)
+) { auto }
+fn bad_hidden_arrow() -> tt.next(
+  x.after_d(), x.f(), tt.Proof.proof(tt.Term.sort(1), tt.Why.sort, x.from())
+) { auto }
+fn bad_data_between() -> tt.next(
+  x.after_d(), x.d(), tt.Proof.proof(tt.Term.sort(1), tt.Why.sort, tt.Why.done)
+) { auto }
+// A constructor may come now, and the same `fn` after the last one.
+fn x.mk_is() -> tt.next(
+  x.after_d(), x.mk(1), tt.Proof.proof(tt.Term.sort(0), x.from(), tt.Why.done)
+) { auto }
+fn x.f_is() -> tt.next(
+  tt.Defs.more(x.mk(1), tt.Defs.more(x.mk(1), x.after_d())), x.f(),
+  tt.Proof.proof(tt.Term.sort(1), tt.Why.sort, x.from())
+) { auto }

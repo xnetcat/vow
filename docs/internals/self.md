@@ -64,14 +64,14 @@ On the 60 programs of `examples/`, each with all that it imports, together:
 Of the 15,444 there are 6,897 with linear values, 3,698 with `auto`, 2,763 with `decreases`, 1,824 that failed at something which was not judged, 197 with
 texts, and the others with floating-point numbers or such data types. The library counts once for each program that imports it.
 
-Of its own 553 declarations it proves 315, and refuses none. Most of the others have linear values.
+Of its own 557 declarations it proves 316, and refuses none. Most of the others have linear values.
 
 ## What is proved
 
 | File | What it has |
 |---|---|
 | `term.vow` | terms, with numbers for variables; shifting and substitution |
-| `rules.vow` | the rules: `tt.steps`, `tt.equal` (equality by definition), `tt.holds` (typing), `tt.ends` (recursion), `tt.makes` (constructors), `tt.stands` (a declaration), `tt.right` (a program). 887 lines without comments, none of which runs |
+| `rules.vow` | the rules: `tt.steps`, `tt.equal` (equality by definition), `tt.holds` (typing), `tt.ends` (recursion), `tt.makes` (constructors), `tt.stands` (a declaration), `tt.right` (a program). 906 lines without comments, none of which runs |
 | `tree.vow`, `env.vow`, `parts.vow` | terms and declarations as the program has them in memory, and that each helper computes what the rules say |
 | `reduce.vow`, `same.vow`, `infer.vow`, `program.vow` | the checker, with its proofs |
 | `laws.vow` | laws about the rules |
@@ -101,6 +101,8 @@ Proved, without an axiom of its own:
 - **Equality by definition keeps constructors apart**: `tt.apart` in `laws.vow`. If `tt.equal` relates two terms, and both are calls of constructors, numbers, universes, function types, calls of
   data types, equations or `refl`, then they are of the same kind, with the same constructor or number. This holds in every scope and for all terms, also those without a type.
   `tt.true_is_not_false` says it for a right program that has the first 30 declarations: no derivation of `tt.equal` relates `true` and `false`.
+- **One use of `conv` does not lead to `Eq(Bool, true, false)`** from `Eq(Bool, true, true)`: `tt.one_conv`, for such a program and in every scope. It does not cover several uses with other types in between.
+- **Nothing with a body stands between a data type and its last constructor**, and no other data type: `tt.only_constructors`. There are constructors, and declarations of which only the type is known, or nothing.
 - **Laws of shifting and substitution**: shifting by nothing changes nothing, two shifts are one, a substitution undoes a shift, and a
   shift keeps a term in its scope.
 - **The reader and the checker end on every input** and touch no memory that is not theirs, like each `fn` in Vow. The reader takes any bytes. `main`, which gets the file and prints, is a `proc`.
@@ -111,7 +113,7 @@ The proofs use nine laws of the library, which `vow check apps/vcheck/run.vow` l
 
 - **That the rules are consistent.** No such system can prove its own consistency (Gödel's second theorem), if it is consistent. "Vow proves itself" can
   therefore only mean: this program follows these written rules. Whether they are good rules has to be judged by reading, by the attacks in the tests, and by a proof in a stronger system.
-- **That a chain of equalities keeps constructors apart.** `tt.apart` is about one use of `tt.equal`. The typing rule `conv` can be used many times, and each time goes on from the type before. So a proof of
+- **That a chain of equalities keeps constructors apart.** `tt.apart` is about one use of `tt.equal`, and `tt.one_conv` about one use of the typing rule `conv`. `conv` can be used many times, and each time goes on from the type before. So a proof of
   `Eq(Bool, true, false)` could go through types in between, if evaluation were not confluent. [Below](#why-evaluation-should-be-confluent) is an argument that it is, and no proof.
 - **That types stay when a term computes**, that derivations survive a shift or a substitution, and that evaluation ends for every term that has a type. The checker does not
   need this for its proof, because it counts its steps. Nobody has shown it for these rules.
@@ -140,11 +142,24 @@ What is different now:
   a rule of typing puts together or brings in: the type of a call, of a `let`, of a `match` and of its arms, the type in `conv`, and each declaration.
 - Two `fn` are equal only if the types of their parameters are, and if both or neither have `ghost`, and `ref`.
 
-Both derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with eight others. A test asks that `vow check` refuses each of them. It also takes the condition on steps out of the rules, and then four of them are accepted.
+A second review found that the rules took a type that is not positive, which the language refuses (`E2010`). After `type D` with two constructors came `fn F() -> Type { (D) -> Bool }`, and then the constructor `D.mk(f: F)`. The rule for constructors looks
+for `D` in the fields as they are written, and `F` does not show it. Nothing false is known to follow: a `match` on `D` had no right arms, because one of its constructors was missing. Now, as long as a data type lacks constructors, the next declaration
+has to be one, or one of which only the type is known, or nothing (`tt.due`, `tt.Def.fills`).
+
+These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with nine others. A test asks that `vow check` refuses each of the twelve. It also takes the condition on steps out of the rules, and then four of them are accepted,
+and the condition on what follows a data type, and then two others are.
 
 ### Why evaluation should be confluent
 
 This is an argument. It has not been checked by a program.
+
+It is about the rules without the limit of 10^9, and with numbers of variables that have no largest one. With the limit, two terms that come from the same one may have no common term that is small enough. Without it there are more derivations, and each one of these rules is among them.
+So if `true` and `false` are not equal there, they are not equal here.
+
+It is enough to look at well-formed terms. Each term with a type is one, but for the limit, by induction on `tt.holds`: variables are in scope, arms are only in a `match`, end in `done` and are as many as the constructors, and no rule gives a type to `done` or
+to arms alone. `conv` does not ask it of the type `b` that a term had before. It does not have to: `b` is a type that another rule gave, and each rule gives a well-formed one.
+
+Two things are taken as the same: marks that `tt.alike` does not tell apart, and `match` with and without the bit that says that it borrows. No step looks at either, so the steps are the same ones.
 
 Each step has a pattern on its left side in which no variable of the pattern is there twice, and at most one step fits at one place. Systems of such rules are confluent (Klop's orthogonal combinatory reduction systems). Rule by rule:
 
@@ -175,7 +190,7 @@ program, with written rules, looks at the same declarations.
 - all programs in `examples/` and parts of `std/`: nothing is refused;
 - declarations of four programs, damaged at random as in `crates/recheck/tests/fuzz.rs`. What the third proves, the second has to accept;
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
-- ten derivations made by hand that the rules must not allow, and `laws.vow`, which the program does not need;
+- twelve derivations made by hand that the rules must not allow, and `laws.vow`, which the program does not need;
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
@@ -186,7 +201,7 @@ Differences that remain:
 
 - **Marks in arms.** The file says for each variable of an arm how it is owned, as the constructor does. The third checker takes what the constructor says. Damage to
   the copy is refused by the second only.
-- **`ref` on a parameter that is copied.** The second checker takes a function type with `ref x: i64` for one with `x: i64`. The third one refuses.
+- **`ref` on a parameter that is copied.** The second checker takes a function type with `ref x: i64` for one with `x: i64`. The third one refuses. The rules allow `ref x: i64` in a function type by itself (`tt.fits`), which the language refuses in a declaration (`E2029`).
 - **`Type(0)` where `Own` is asked for.** The second takes `fn F() -> Own { i64 }`, [as it says](../LANGUAGE.md#71-linear-types). The third takes a type that may be copied only as an argument and where a term is checked
   against `Own` itself.
 
@@ -273,7 +288,7 @@ What cost time, as a list for whoever works on the language or on `auto`:
 
 ## The way on
 
-The sizes of today's parts are lines of Rust without comments and tests. The sizes in Vow are estimates. This step has about 1,200 lines of rules and terms, 4,400 of checker and proofs, and 1,000 of reader and program.
+The sizes of today's parts are lines of Rust without comments and tests. The sizes in Vow are estimates. This step has about 1,200 lines of rules and terms, 4,500 of checker and proofs, and 1,000 of reader and program.
 
 | Part | Today | In Vow | Better proved, or checked afterwards |
 |---|---:|---:|---|

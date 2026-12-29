@@ -572,7 +572,7 @@ fn refused_with(text: &str, rules: &str) -> BTreeSet<String> {
     found
 }
 
-/// Two ways in which an older version of the rules made `true` and `false` equal, step by step, and others: `vow check` refuses each
+/// Ways in which older versions of the rules made `true` and `false` equal, step by step, and others: `vow check` refuses each
 /// `fn` that begins with `bad` and nothing else. Without the condition on what a step makes they would be right.
 #[test]
 fn forged_derivations_fail() {
@@ -586,6 +586,11 @@ fn forged_derivations_fail() {
     let weak = refused_with(text, &rules.replace(step, "step => tt.steps(l, g, a, b)"));
     let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
     assert_eq!(gone, ["bad_lost_arms", "bad_no_arm", "bad_one_down", "bad_wrapped"]);
+    let place = "(tt.due(l) <= 0 || tt.Def.fills(d)) && ";
+    assert_eq!(rules.matches(place).count(), 1);
+    let weak = refused_with(text, &rules.replace(place, ""));
+    let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+    assert_eq!(gone, ["bad_data_between", "bad_hidden_arrow"]);
 }
 
 /// Nothing that runs needs laws.vow, so nothing else checks it: among others that `true` and `false` are not equal by these rules.
@@ -596,7 +601,7 @@ fn laws_stand() {
     assert_eq!(r.status, Some(0), "{}", r.stderr);
     assert!(r.stdout.contains("axioms used: none"), "{}", r.stdout);
     let text = std::fs::read_to_string(&file).expect("read");
-    for law in ["each_stands", "apart", "true_is_not_false", "shift_twice", "open_shift", "shift_inside"] {
+    for law in ["each_stands", "only_constructors", "one_conv", "apart", "true_is_not_false", "shift_twice", "open_shift", "shift_inside"] {
         assert!(text.contains(&format!("\nfn tt.{law}(")), "{law}");
     }
 }

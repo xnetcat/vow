@@ -935,7 +935,7 @@ fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
         ) && tt.ends(b, tt.size(l), n, on),
       data(ty, n, m) => tt.is_sort(s) && tt.fine(ty, 0)
         && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && n == tt.pis(ty)
-        && tt.is_sort(tt.after(ty, n)) && tt.none_lent(ty) && 0 <= m,
+        && tt.is_sort(tt.after(ty, n)) && tt.none_lent(ty) && 0 <= m && m < tt.most(),
       ctor(ty, of, n, m) => match tt.find(l, of) {
         data(dty, k, all) => tt.is_sort(s) && tt.fine(ty, 0)
           && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && n == k
@@ -1006,12 +1006,38 @@ fn tt.first(n: i64) -> tt.Def {
   }
 }
 
-// Whether `d` may be the next declaration: one of the first 30 is what it always is, and any other stands after those before it.
+// How many of the next declarations have to be constructors: those that the last data type has not got yet.
+fn tt.due(l: tt.Defs) -> i64 {
+  match l {
+    none => 0,
+    more(d, rest) => match d {
+      data(_, _, m) => m,
+      fun(_, _, _, _) => 0,
+      prim(_, _) => 0,
+      _ => if 0 < tt.due(rest) { tt.due(rest) - 1 } else { 0 },
+    },
+  }
+}
+// Whether `d` may stand in the place of a constructor: it is one, or one of which only the type is known, or nothing.
+//
+// A `fn` there could have a function from the type in its body, and a constructor after it a field of this type: `tt.makes` looks for the
+// type in the fields as they are written, and does not see it in there (5.3).
+fn tt.Def.fills(d: tt.Def) -> Bool {
+  match d {
+    missing => true,
+    given(_) => true,
+    ctor(_, _, _, _) => true,
+    _ => false,
+  }
+}
+
+// Whether `d` may be the next declaration: one of the first 30 is what it always is, and any other stands after those before it, and is a
+// constructor as long as one is due.
 fn tt.next(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
   if tt.size(l) < 30 {
     tt.Def.eq(d, tt.first(tt.size(l)))
   } else {
-    tt.size(l) < tt.most() && tt.stands(l, d, w)
+    tt.size(l) < tt.most() && (tt.due(l) <= 0 || tt.Def.fills(d)) && tt.stands(l, d, w)
   }
 }
 // Whether a program is right.

@@ -658,3 +658,117 @@ fn tt.true_is_not_false(
     auto
   }
 }
+
+// An equation computes only to itself.
+fn tt.equation_stays(
+  l: tt.Defs, p: tt.Path, g: tt.Scope, a: tt.Term, x: tt.Term, y: tt.Term, c: tt.Term
+) -> Eq(tt.Term, tt.Term.eqn(a, x, y), c)
+  where tt.runs(l, p, g, tt.Term.eqn(a, x, y), c) {
+  match p {
+    none => tt.Term.eq_true(tt.Term.eqn(a, x, y), c),
+    then(m, p1, p2) => {
+      ghost let e = tt.equation_stays(l, p1, g, a, x, y, m);
+      ghost let r = tt.runs(l, p2, g, m, c);
+      tt.equation_stays(l, p2, g, a, x, y, c)
+    },
+    _ => auto,
+  }
+}
+// The right sides of two equations that are equal by definition have the same shape, if both have one.
+fn tt.equations_apart(
+  l: tt.Defs, q: tt.Same, g: tt.Scope, a: tt.Term, x: tt.Term, y: tt.Term, b: tt.Term, z: tt.Term,
+  w: tt.Term
+) -> tt.Shape.agree(tt.shape(l, y), tt.shape(l, w))
+  where tt.equal(l, q, g, tt.Term.eqn(a, x, y), tt.Term.eqn(b, z, w)) {
+  match q {
+    same => {
+      ghost let _ = tt.Term.eq_true(tt.Term.eqn(a, x, y), tt.Term.eqn(b, z, w));
+      ghost let _ = tt.Term.eq_true(y, w);
+      tt.apart(l, tt.Same.same, g, y, w)
+    },
+    turn(p) => {
+      ghost let _ = tt.equations_apart(l, p, g, b, z, w, a, x, y);
+      tt.Shape.agree_turn(tt.shape(l, w), tt.shape(l, y))
+    },
+    run(c, d, p1, p2, r) => {
+      ghost let _ = tt.equation_stays(l, p1, g, a, x, y, c);
+      ghost let _ = tt.equation_stays(l, p2, g, b, z, w, d);
+      tt.equations_apart(l, r, g, a, x, y, b, z, w)
+    },
+    eqn(_, _, r) => tt.apart(l, r, g, y, w),
+    _ => auto,
+  }
+}
+// So the rule `conv`, used once, does not make a proof of `Eq(Bool, true, false)` of one of `Eq(Bool, true, true)`. This says nothing of
+// `conv` used several times with other types in between.
+fn tt.one_conv(
+  l: tt.Defs, ws: tt.Proofs, q: tt.Same, g: tt.Scope
+) -> !tt.equal(
+  l, q, g, tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(true)),
+  tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(false))
+)
+  where tt.right(l, ws), 30 <= tt.size(l) {
+  if tt.equal(
+    l, q, g, tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(true)),
+    tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(false))
+  ) {
+    ghost let _ = tt.equations_apart(
+      l, q, g, tt.bool(), tt.truth(true), tt.truth(true), tt.bool(), tt.truth(true), tt.truth(false)
+    );
+    ghost let _ = tt.first_stay(l, ws, 2);
+    ghost let _ = tt.first_stay(l, ws, 3);
+    match tt.find(l, 2) {
+      ctor(_, _, _, _) => match tt.find(l, 3) {
+        ctor(_, _, _, _) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    }
+  } else {
+    auto
+  }
+}
+
+// ----- What stands between a data type and its last constructor -----
+
+// Up to its last constructor, those that are due are those that it has not got.
+fn tt.due_is(
+  l: tt.Defs, ws: tt.Proofs, n: i64, ty: tt.Term, k: i64, m: i64,
+  ghost at: Eq(tt.Def, tt.find(l, n), tt.Def.data(ty, k, m))
+) -> Eq(i64, tt.due(l), n + m + 1 - tt.size(l))
+  where tt.right(l, ws), 30 <= n, n < tt.size(l), tt.size(l) <= n + m, m < tt.most(),
+    tt.size(l) <= tt.most() {
+  match l {
+    none => auto,
+    more(d, rest) => match ws {
+      more(_, others) => if tt.size(rest) == n {
+        auto
+      } else {
+        ghost let _ = tt.due_is(rest, others, n, ty, k, m, auto);
+        match d { _ => auto }
+      },
+      none => auto,
+    },
+  }
+}
+// In a right program nothing with a body and no other data type stands there. So no name can hide a function from the type.
+fn tt.only_constructors(
+  l: tt.Defs, ws: tt.Proofs, n: i64, ty: tt.Term, k: i64, m: i64, i: i64,
+  ghost at: Eq(tt.Def, tt.find(l, n), tt.Def.data(ty, k, m))
+) -> tt.Def.fills(tt.find(l, i))
+  where tt.right(l, ws), 30 <= n, n < i, i <= n + m, m < tt.most(), i < tt.size(l),
+    tt.size(l) <= tt.most() {
+  match l {
+    none => auto,
+    more(d, rest) => match ws {
+      more(_, others) => if tt.size(rest) == i {
+        ghost let _ = tt.due_is(rest, others, n, ty, k, m, auto);
+        auto
+      } else {
+        ghost let _ = tt.only_constructors(rest, others, n, ty, k, m, i, auto);
+        auto
+      },
+      none => auto,
+    },
+  }
+}
