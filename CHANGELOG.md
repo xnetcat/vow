@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.3.1 (29 December 2026)
+
+Repairs of mistakes that we found by attacking our own release, most of them in the tools that rewrite source files, in the HTTP server and in the clients for PostgreSQL and Redis. `vow check` and
+`vow build` use several processors, and fields of small numbers take less memory.
+
+Please update. In 0.3.0 `vow lint --fix` and `vow fmt --light` could delete comments, and `lint --fix` tests, too. A statement for PostgreSQL that had already run could be sent a second time after an error.
+
+`vow update` renews the installed tools as well from this version on. The `vow` of 0.3.0 does not do that yet: run `vow update` twice.
+
+### What has to be changed in a program from 0.3
+
+- Checked queries for PostgreSQL: a whole-number parameter has 64 bits also beside an `integer` or `smallint` column, so the sum of such a value is a `numeric`, as that of a `bigint` is: `sum(n * ?)`, `sum(coalesce(n, ?))`,
+  `sum(case .. then ? else n end)`, `sum(n % ?)`. A row type with an `integer` for it does not compile. The message names the cast: `cast(sum(n * ?) as bigint)`. Columns that are `bigint`, `numeric`, `real` or `double precision` are not concerned.
+- `postgres.copy_in` with a statement that asks for no lines, and `postgres.copy_out` with one that gives none, are errors. Before, the lines were dropped without a word.
+- `redis.together` refuses `multi`, `exec`, `discard`, `watch`, `hello`, `reset`, `quit` and the commands for subscriptions among its commands. While a `multi` of the program is open, `subscribe` and its like, `hello`, `reset` and
+  `quit` are refused.
+- `sql.Ask` has one more constructor, `checked`. A driver of your own for `sql.conn` does the same for it as for `query`, when its database asks each value for its type.
+
+### The compiler and the tools
+
+- Fields of small numbers take one, two or four bytes in arrays, vectors and recursive types: `u8`, `i8`, `u16`, `i16`, `u32`, `i32` and every other refinement of `i64` whose
+  condition has constants for both ends, `Bool`, and the number that says which constructor a value has. An `Array(Rgb, n)` with `type Rgb { rgb(r: u8, g: u8, b: u8) }` takes 3 bytes
+  for each element, 24 before, and a token `{ kind: u8, start: u32, len: u32 }` takes 12. Programs are written as before.
+- `vow check` and `vow build` use several processors: as many as the process may use, at most 8. With 4 threads and nothing in the cache, `vow check` of `examples/http_server.vow` takes
+  1.1 s where it took 2.1 s, and `vow build` of it 2.8 s where it took 4.1 s. `VOW_THREADS=N` sets another number, and `VOW_THREADS=1` works on one thread as before. The files that are
+  built, the messages and the cache are the same with every number. A small program, and one that comes out of the cache, still takes one thread.
+- `vow update` renews the tools (`vgrep`, `vjq` and the others) that `install.sh --tools` or `install.ps1` put beside `vow`. Before, they stayed at the version
+  they were installed with. One that was changed since stays as it is. After the update that brings this version, run `vow update` once more.
+- `vgrep`, `vfd`, `vsort`, `vwc` and `vjq` know `--version`, as the other tools do.
+- What rewrites a source file keeps every comment, in its order, but for those of a declaration that is removed: `vow fmt`, `vow fmt --light`, `vow lint --fix`, renaming and the
+  actions of an editor. `fmt --light` deleted comments in the second and later members of a `rec` group, and `lint --fix` in statements, imports and branches that it took out. A
+  finding whose fix would take a comment away is reported without a fix, and says so. A comment in an expression no longer hides a finding about it.
+- `vow lint --fix` leaves what `vow test` calls by its name, such as `T.gen` for a test with a parameter of the type `T`, and the words `f.says` of a message. A fix is only made when
+  `vow test` makes the same of the tests afterwards.
+- `vow lint --fix` removes an unused declaration alone when something else stands on its line. It took the whole line, tests too.
+- `source.fixAll.vow` gives an editor changes that do not overlap, and the fix for an unused declaration also removes what only uses it, so that the program checks when an
+  editor makes that fix alone.
+- `vow fmt --light` is done after one run. `(97 <= b && b <= 122) || c` became `(b in 97..=122) || c`, and only a second run took the brackets away.
+- Renaming a function takes `f.says` along, and says why `T.eq` cannot get another name while `==` needs it.
+- An action of an editor that adds arms or an import puts them behind the comment of the line before.
+- `vow lint --fix` on a file with many unused functions that use each other, and `source.fixAll.vow`: 200 in a chain take 0.3 s instead of 1.6 s, and 1,500 take 2 s.
+- An editor went on showing the error `E2072` for `a[i]` or `for x in a` when the function `T.at` or `T.len` had been taken away and was there again. For the same reason
+  `vow lint --fix` said that its fixes do not check together. It names the first error now when that happens.
+- `vow fmt` leaves a file alone that is read-only, as `vow lint --fix` does, and says so.
+- `vow test` on macOS: a test could have a file open that belonged to another test which started at the same moment.
+
+### The standard library
+
+- PostgreSQL: a statement that has begun to run is not sent again. After the error `0A000` or `26000` a prepared statement was sent a second time, also when the error came from a procedure that had
+  committed. Now that happens only when the server refused the statement before it ran.
+- `redis.together` sends the commands when the server has taken `multi`. Before, a server that refused `multi` ran each of them by itself. After an error the connection is out of the transaction that `redis.together` began, or closed. One that the
+  program began itself stays open, and nothing is sent.
+- `postgres.copy_in`, long parameters and many Redis commands at once no longer wait for ever when the server sends much before it has read everything. The time limit `wait` begins anew only with bytes that the server takes, and it can send at most 64 MB
+  meanwhile.
+- PostgreSQL: passwords with letters outside of ASCII are prepared for SCRAM as `libpq` and the server do it (SASLprep): `pa²ss` was refused. The tables for that
+  add 90 KB to a program with `std/postgres.vow` (1.5 MB); other programs do not have them.
+- PostgreSQL: a prepared statement that is given up is closed on the server, and there are at most 250, also in a transaction. Those that a program makes itself with `prepare` stay.
+- Checked queries for PostgreSQL: `substring(t, ?)` with a whole number gave null or another part, because the server took the number for a pattern. It gives the part of the text now, as `substr(t, ?)` does.
+- Checked queries for PostgreSQL take every `i64` for a whole number: `big = ? + 1`, `coalesce(small, ?)` and `id * ?` failed with "out of range" for one that does not fit into 32 bits. The first run of such a query on a connection asks the server for the types
+  of the parameters, which is one round trip more.
+- Redis: a `subscribe` that the server refuses leaves the connection as it was. Attributes of RESP3 are read and left out; they ended the connection.
+- PostgreSQL: a carriage return ends a comment `--`, as it does on the server, also in checked queries.
+- PostgreSQL: a driver call for a checked query with fewer or more values than the statement has parameters was an answer without rows, though nothing had run. It is the error of the server now.
+- A server with HTTP/2 answers the other requests of a connection while a body is still on its way. Before, a slow body held up all of them, and one that did not come in time ended
+  the connection. Now that request gets its 408, and the others go on, also when a frame has come only in part at that moment. The time
+  of a body runs only while the server listens to the connection.
+  A handler that reads its body in pieces still has the connection for itself.
+- A program that calls `http.next` in a loop refuses a body that does not come after the time for a message. When the time for one read was longer, it waited for that.
+- The HTTP/2 client takes an answer as soon as its end is there. `http.ask_all` and `http.ask` waited for more when a server sent the end of an answer and then nothing, and gave `timed out`
+  for an answer that had come.
+- `broken pipe` from the HTTP client says that the server has not looked at a request, also when the connection breaks while it is being sent: that is `connection reset` now. A program that
+  sends again after `broken pipe` could do something twice.
+- `no_proxy` and `client.via` take servers with a port (`shop.test:8080`) and addresses of IPv6 (`::1`, `[::1]`, `[::1]:8080`). Before, such an entry was ignored and the request went to the proxy.
+- The HTTP/2 client refuses an answer to `HEAD`, or one with 204 or 304, that has a body, and one that is longer than its `content-length`, as soon as it is.
+- A request that comes in time is not refused because all threads of the server were busy, over HTTP/1.1 or HTTP/2.
+- `std/args.vow`: `args.version(p, "1.2.0")` gives a program `--version`.
+- `std/yaml.vow`: a number that is too large for every `f64`, such as `1e999`, stays the text it is written as. It was read as an infinity, which is `null` in JSON.
+
 ## 0.3.0 (28 December 2026)
 
 A sum that does not fit ends the program instead of going on with a wrong number, and each build checks its own machine code before it writes a program. The library has numbers of a
