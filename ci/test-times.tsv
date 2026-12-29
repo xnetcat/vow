@@ -3,8 +3,8 @@
 # `simd` and `wasm_threads` of the backend: on an Apple M4 with five at a time.)
 vow-backend:test:memory	367
 vow-cli:test:e2e	334
+vow-cli:test:db	300
 vow-syntax:test:robust	291
-vow-cli:test:db	230
 vow-cli:lib:vow_cli	229
 vow-cli:test:stdlib	195
 vow-backend:test:par	174

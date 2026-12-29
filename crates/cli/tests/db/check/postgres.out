@@ -111,7 +111,7 @@ select name + 1 from items
 select qty + '1' from items
     `qty + '1'`: a whole number and a text do not fit together
 select qty + ? from items
-    good int
+    good big
 select ? from items
     `?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
 select ? + ?
@@ -620,3 +620,91 @@ select id + any(?) from g
     `any`: behind a comparison this takes a select, or one `?` that is given with `query.ints`, `query.reals` or `query.texts`; `in (.., ..)` does the same behind `=`
 select id from g where id = any(?1) and n = all(?1)
     `?1`: for PostgreSQL each parameter stands once and in its order; write `?`
+select id from w where big = ? + 1 and id * ? > 0
+    good int
+select coalesce(small, ?), coalesce(m, ?), coalesce(r, ?), nullif(id, ?), abs(?), -? from w
+    `abs(?)`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select id from w where ? between id and big and ? in (id, small, 3) and ? is not null
+    `? between id`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select id from w where ? between ? and ?
+    `? between ?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select sum(id * ?), sum(cast(id * ? as integer)) from w
+    good exact? big?
+select cast(sum(id * ?) as bigint) as n from w => n integer
+    good big?
+select sum(id * ?) as n from w => n integer
+    the row type reads `n integer`, and the column of the query is a `numeric`; `cast(.. as bigint)` around it in the query makes a whole number of it
+select substr(t, ?), substr(t, id, big), substr(t, ? + 1, ?), round(m, ?), round(m, big), t || ? from w
+    `substr(t, id, big)`: a whole number of 64 bits and a text do not fit together
+select substr(t, m) from w
+    `substr(t, m)`: a `numeric` and a text do not fit together
+select substr(?, 1) from w
+    `substr(?,`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select round(r, ?) from w
+    `round(r, ?)`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
+select round(m, r) from w
+    `round(m, r)`: a real number and a `numeric` do not fit together
+select id from w where t = ?
+    `t = ?`: a text and a whole number do not fit together
+select d + ? from w
+    `d + ?`: a date or a time and a whole number do not fit together
+select j ->> ? from w
+    `j ->> ?`: json and a whole number do not fit together
+select id from w where b = ? or ?
+    `b = ?`: a boolean and a whole number do not fit together
+update w set big = ?, small = ?, m = ?, r = ?
+    good
+update w set d = ?
+    `d = ?`: a whole number and a date or a time do not fit together
+update w set big = ?
+    `big = ?` may be null, and the column `big` is `not null`
+select id from w where big = ? + 1.5 and ? * r < 2 limit ? offset ?
+    good int
+select id from w limit ?
+    `?` cannot stand here
+select ? + interval '1 day', ? * interval '1 day' from w
+    `? + interval '1 day'`: a whole number and an interval do not fit together
+select substring(t from ? for 2) from w
+    `from` cannot stand here: it is a word of SQL, and a name only in quotes
+select substring(t from 1 for ?) from w
+    `from` cannot stand here: it is a word of SQL, and a name only in quotes
+select substr(t, id + ?), substr(t, ?, id) from w
+    good text text
+select substr(t, big + ?) from w
+    `substr(t, big + ?)`: a whole number of 64 bits and a text do not fit together
+select round(m, (select max(id) from w where big = ?)) from w
+    good exact?
+select "round"(m, ?) from w
+    `"round"`: this check knows no such function for this database; `sql.run` and its like take a query unchecked
+select sum(case when b then ? else id end) as n from w => n integer
+    the row type reads `n integer`, and the column of the query is a `numeric`; `cast(.. as bigint)` around it in the query makes a whole number of it
+select sum(coalesce(small, ?)) as n from w => n integer
+    the row type reads `n integer`, and the column of the query is a `numeric`; `cast(.. as bigint)` around it in the query makes a whole number of it
+select sum(abs(id - ?)) as n from w => n integer
+    the row type reads `n integer`, and the column of the query is a `numeric`; `cast(.. as bigint)` around it in the query makes a whole number of it
+select sum(id % ?) as n from w => n integer
+    the row type reads `n integer`, and the column of the query is a `numeric`; `cast(.. as bigint)` around it in the query makes a whole number of it
+select cast(sum(id % ?) as bigint) as n, sum(id % cast(? as integer)) as k from w => n integer, k integer
+    good big? big?
+select id << ? from w
+    `<<`: this check does not know this here; `sql.run` and its like take a query unchecked
+select small >> ? from w
+    `>>`: this check does not know this here; `sql.run` and its like take a query unchecked
+select big << id, big & ?, big | ?, ~(id + ?) from w
+    `<<`: this check does not know this here; `sql.run` and its like take a query unchecked
+select big << big from w
+    `<<`: this check does not know this here; `sql.run` and its like take a query unchecked
+select left(t, ?) from w
+    `left` cannot stand here: it is a word of SQL, and a name only in quotes
+insert into round(a, b) values (?, ?)
+    good
+insert into round (select a + ?, b + ? from round)
+    `select` cannot stand here: it is a word of SQL, and a name only in quotes
+insert into "x""round"(a, b) values (?, ?)
+    good
+with round(a, b) as (select a, b + ? from round) select a from round where b = ?
+    `with`: this check does not know this here; `sql.run` and its like take a query unchecked
+select r.a from (select a, b from round) as r(a, b) where r.b in (?, ?)
+    `(` cannot stand here
+select round.a from (select a, b from round) as round(a, b) where round.b in (?, ?)
+    `(` cannot stand here

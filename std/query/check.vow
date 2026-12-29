@@ -39,6 +39,9 @@ const query.LONE: i64 = 3;
 // It has `group by`.
 const query.GROUPED: i64 = 4;
 
+// In an argument for which PostgreSQL wants an `integer`: that of `substr` or `round` behind the first one.
+const query.SMALL: i64 = 5;
+
 fn query.depth(sc: query.Scope) -> i64 {
   match sc {
     nil => 0,
@@ -59,6 +62,16 @@ fn query.marked(sc: query.Scope, what: i64) -> Bool {
     entry(n, cols, main, null, deep, apart, rest) => false,
     alias(n, k, sums, deep, rest) => query.marked(rest, what),
     mark(w, deep, by, rest) => if w == what { true } else { query.marked(rest, what) },
+  }
+}
+
+// Whether this place is in such an argument, also in a select there.
+fn query.in_small(sc: query.Scope) -> Bool {
+  match sc {
+    nil => false,
+    entry(n, cols, main, null, deep, apart, rest) => query.in_small(rest),
+    alias(n, k, sums, deep, rest) => query.in_small(rest),
+    mark(what, deep, by, rest) => what == query.SMALL || query.in_small(rest),
   }
 }
 
@@ -209,7 +222,7 @@ fn query.reach(
     } else {
       query.reach(rest, post, table, bit, main, deep)
     },
-    mark(what, d, by, rest) => if d != deep {
+    mark(what, d, by, rest) => if d != deep || what == query.SMALL {
       query.reach(rest, post, table, bit, main, deep)
     } else if what <= query.INSIDE {
       // One row at a time, as in `where`.
@@ -393,9 +406,9 @@ type query.Verdict {
   parameters(asked: i64, given: i64),
   // In the columns of the row type: this is no type of a value,
   no_type(from: i64, to: i64),
-  // the query has no such column, one of the type `have`, or one that may be null.
+  // the query has no such column, one of the type `have` in place of the word with the code `want`, or one that may be null.
   no_result(from: i64, to: i64),
-  other_result(from: i64, to: i64, have: i64),
+  other_result(from: i64, to: i64, have: i64, want: i64),
   null_result(from: i64, to: i64),
   // The schema: this word is not understood (`why` is 0), or it changes a table (1).
   schema(word: query.Word, at: i64, why: i64),
@@ -945,6 +958,11 @@ fn query.do_args(
       query.stop(query.Verdict.mismatch(fun.from, c.to, k, if n == 0 { -1 } else { kind }))
     }
   } else if query.is_sign(c, ',') {
+    let sc = if e.post && n == 0 && (fun.code == 107 || fun.code == 111) {
+      query.Scope.mark(query.SMALL, query.depth(sc), query.Groups.nil, sc)
+    } else {
+      sc
+    };
     query.go(
       c.next, 0, seen, query.Work.expr(sc, 1, query.Work.args(sc, fun, n +% 1, all, before, rest))
     )
@@ -1018,6 +1036,12 @@ fn query.do_expr(
   let u = query.tok(t.next);
   let then = query.Work.signs(sc, min, t.from, rest);
   let k = query.simple(e, t);
+  // A parameter that is a whole number has 64 bits: std/postgres.vow tells the server so where it would take an `integer`.
+  let k = if e.post && t.kind == query.PARAM && i64.and(k, 335) == 65 && !query.in_small(sc) {
+    k + 7
+  } else {
+    k
+  };
   if 0 <= k {
     if t.kind == query.PARAM && t.code == 0 {
       query.stop(query.Verdict.reused(t.from, t.to))
@@ -3016,7 +3040,7 @@ fn query.want_step(ref w: Str, d: query.Dict, have: query.Cols, st: query.Wants)
   } else if !typed && query.is_name(type_) && type_.code != query.GENERATED {
     query.want_bad(query.Verdict.no_type(name.from, type_.to))
   } else if typed && !query.can_read(k, type_.code) {
-    query.want_bad(query.Verdict.other_result(name.from, type_.to, k))
+    query.want_bad(query.Verdict.other_result(name.from, type_.to, k, type_.code))
   } else if typed && query.is(a, query.NOT) && query.is(b, query.IS_NULL) && query.may_null(k) {
     query.want_bad(query.Verdict.null_result(name.from, b.to))
   } else {
