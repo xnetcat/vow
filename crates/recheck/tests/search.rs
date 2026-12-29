@@ -159,6 +159,7 @@ fn sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { sum(n - 1) + n } }
 fn sum_from(n: i64, acc: i64) -> i64 decreases n { if n <= 0 { acc } else { sum_from(n - 1, acc + n) } }
 fn power(b: i64, n: i64) -> i64 decreases n { if n <= 0 { 1 } else { b * power(b, n - 1) } }
 fn power.from(b: i64, n: i64, acc: i64) -> i64 decreases n { if n <= 0 { acc } else { power.from(b, n - 1, acc * b) } }
+fn on(l: L) -> i64 { match l { nil => 0, cons(n, r) => on(r) + 1 } }
 ";
         for (goal, lemma) in [
             ("fn f(l: L) -> len(onto(l, L.nil)) == len(l) { auto }", "len(onto(l, on)) == len(l) + len(on)"),
@@ -174,6 +175,8 @@ fn power.from(b: i64, n: i64, acc: i64) -> i64 decreases n { if n <= 0 { acc } e
                 "fn f(l: L) -> i64 { ghost let _: Eq(i64, len(onto(l, l)), len(l) + len(l)) = auto; 0 }",
                 "Eq(i64, len(onto(l1, l)), len(l1) + len(l))",
             ),
+            // The new variable is called as the parameter of `onto`, and the function `on` stands in the lemma.
+            ("fn f(l: L) -> on(onto(l, L.nil)) == on(l) { auto }", "on(onto(l, on1)) == on(l) + on(on1)"),
         ] {
             let said = notes(&format!("{LISTS}{MORE}{goal}"));
             let hint =

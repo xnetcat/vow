@@ -75,6 +75,12 @@ fn a_test_that_did_not_run_is_no_fact() {
             ("one branch in the other", "proc f(a: i64, b: i64) -> i64 { par let c = say(a + b), d = need(a, b); c +% d }"),
             ("a call that tests", "proc g(a: i64, b: i64) -> i64 { a + b }\nproc f(a: i64, b: i64) -> i64 { let c = g(a, b); need(a, b) +% c }"),
             ("a function that tests", "fn g(a: i64, b: i64) -> i64 { a + b }\nproc f(a: i64, b: i64) -> i64 { let c = g(a, b); need(a, b) +% c }"),
+            ("in a proof", "fn one(x: i64) -> Eq(i64, 1, 1) { auto }\nproc f(a: i64, b: i64) -> i64 { let h = one(a + b); need(a, b) }"),
+            ("in a proof beside it", "fn one(x: i64) -> Eq(i64, 1, 1) { auto }\nfn k(h: Eq(i64, 1, 1), x: i64) -> i64 { x }\nproc f(a: i64, b: i64) -> i64 { let c = k(one(a + b), need(a, b)); c }"),
+            ("in a proof of a type that is given", "fn one(x: i64) -> Eq(i64, 1, 1) { auto }\nfn id(ghost T: Type, x: T) -> T { x }\nproc f(a: i64, b: i64) -> i64 { let c = id(Eq(i64, 1, 1), one(a + b)); need(a, b) }"),
+            ("for a function of an unknown type", "proc f(ghost T: Type, g: (i64) -> T, a: i64, b: i64) -> i64 { let c = g(a + b); need(a, b) }"),
+            ("in a proc that proves", "proc f(a: i64, b: i64) -> Eq(i64, 1, 1) { print_line(1); let c = a + b; let d = need(a, b); auto }"),
+            ("behind a call that may end the program", "fn g(x: i64) -> i64 { x * 4 }\nproc f(a: i64, b: i64) -> i64 { let c = g(a) +% (a + b); need(a, b) +% c }"),
         ],
     );
 }
@@ -151,6 +157,13 @@ fn what_is_known_behind_a_test() {
         ("a branch behind it", "proc f(a: i64, b: i64) -> i64 { let c = a + b; par let x = say(c), y = need(a, b); x +% y }"),
         ("a proof", "proc f(a: i64, b: i64) -> i64 { let c = a + b; ghost let h: Eq(Bool, i64.add_fits(a, b), true) = auto; c }"),
         ("by its name", "proc f(a: i64, b: i64) -> i64 { let h = i64.add_must_fit(a, b); i64.add_exact(a, b, h) }"),
+        ("behind a call that ends", "fn g(x: i64) -> i64 { x *% 4 }\nproc f(a: i64, b: i64) -> i64 { let c = g(a) +% (a + b); need(a, b) +% c }"),
+        ("a call in the sum", "fn g(x: i64) -> i64 { x * 4 }\nproc f(a: i64, b: i64) -> i64 { let c = g(a) + b; let d = g(a); need(d, b) +% c }"),
+        ("beside a proof with a sum", "fn one(x: i64) -> Eq(i64, 1, 1) { auto }\nfn k(h: Eq(i64, 1, 1), x: i64) -> i64 { x }\nproc f(a: i64, b: i64) -> i64 { let c = k(one(a + b), (a + b) +% need(a, b)); c }"),
+        ("a proc that proves, before a call", "proc f(a: i64, b: i64) -> Eq(i64, 1, 1) { let c = a + b; print_line(need(a, b)); auto }"),
+        // The solver finds this without the fact that `b * b` fits, and not with it. The test of it is there for the second `if`.
+        ("a proof that a test hides", "proc f(b: i64) -> i64 { let c = b * b; if 3 - c == 3 { b * c } else { 0 } }"),
+        ("a proof that a later one hides", "fn cube(b: i64) -> i64 where i64.mul_fits(b, b *% b) { 0 }\nproc f(b: i64) -> i64 { let c = b * b; let d = if 3 -% c == 3 { cube(b) } else { 0 }; need_product(b, b) +% d }"),
         ("a field", "type P : Own { p(x: i64, y: i64) }\nproc f(ref q: P) -> i64 { let c = q.x + q.y; need(q.x, q.y) +% c }"),
     ];
     let wrong = programs.iter().zip(checked("tested-accepted", "", &programs)).filter(|(_, out)| out.status != Some(0));
@@ -171,8 +184,14 @@ fn everywhere(name: &str, text: &str) -> Out {
     assert_eq!(built.status, Some(0), "{}", built.stderr);
     let runner = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/run_wasm.mjs");
     let wasm = run_cmd(Command::new("node").arg(runner).arg(&module), Duration::from_secs(60));
-    let ended = if out.status == Some(0) { "main: 0\n" } else { "" };
-    assert_eq!(wasm.stdout, format!("{}{ended}", out.stdout), "as WebAssembly: {}", wasm.stderr);
+    if out.status == Some(0) {
+        assert_eq!((wasm.stdout, wasm.status), (format!("{}main: 0\n", out.stdout), Some(0)), "as WebAssembly: {}", wasm.stderr);
+    } else {
+        assert_eq!(wasm.stdout, out.stdout, "as WebAssembly: {}", wasm.stderr);
+        // By lines: on Windows Node ends them with `\r\n`.
+        let said = format!("vow abort 134: {}", out.stderr.trim());
+        assert!(wasm.stderr.lines().any(|l| l.ends_with(&said)), "as WebAssembly: {}", wasm.stderr);
+    }
     out
 }
 
@@ -200,5 +219,79 @@ fn a_program_ends_at_the_same_sum() {
         let out = everywhere(&format!("tested-runs-{name}"), &text);
         assert_eq!((out.stdout.as_str(), out.status), (format!("{max}\n1\n{printed}").as_str(), Some(status)), "{name}: {}", out.stderr);
         assert_eq!(out.stderr.contains("the sum does not fit into an `i64`"), status == 134, "{name}: {}", out.stderr);
+    }
+}
+
+/// What the code generator leaves out has no test, and the first sum that does not fit is reported, whatever is proved behind it.
+#[test]
+fn a_sum_that_is_not_computed_is_not_tested() {
+    let more = "type P { mk(x: i64, y: i64) }\n\
+                type W { w(x: i64, h: Eq(i64, 1, 1)) }\n\
+                fn one(x: i64) -> Eq(i64, 1, 1) { auto }\n\
+                fn first(x: i64, h: Eq(i64, 1, 1)) -> i64 { x }\n\
+                fn last(h: Eq(i64, 1, 1), x: i64) -> i64 { x }\n\
+                fn hidden(ghost g: i64, x: i64) -> i64 { x }\n\
+                fn id(ghost T: Type, x: T) -> T { x }\n\
+                fn unit(x: i64) -> Unit { Unit.unit }\n\
+                fn boom(x: i64) -> i64 { x * 4 }\n\
+                fn calls(x: i64) -> i64 { boom(x) +% 1 }\n\
+                proc given(ghost T: Type, g: (i64) -> T, a: i64, b: i64) { let c = g(a * b); if 2 < b && 0 < a { print_line(a * 2) } }\n\
+                proc proves(a: i64, b: i64) -> Eq(i64, 1, 1) { print_line(1); let c = a * b; if 2 < b && 0 < a { one(a * 2) } else { auto } }\n\
+                proc two(a: i64, b: i64) { print_line(a); print_line(b) }\n";
+    // Behind each: a sum that is known to fit if `a * b` was tested.
+    let behind = "if 2 < b && 0 < a { print_line(a * 2) }";
+    let left_out = [
+        "one(a * b);",
+        "let c = first(5, one(a * b));",
+        "let c = W.w(5, one(a * b));",
+        "let c = id(Eq(i64, 1, 1), one(a * b));",
+        "let c = hidden(a * b, 5);",
+        "ghost let c = a * b;",
+        "let h = if a * b < 5 { one(1) } else { one(2) };",
+        "let h: Eq(i64, 1, 1) = { let c = a * b; one(c) };",
+        "let c = if 1 < 2 { 5 } else { a * b };",
+        "let c = 2 < 1 && a * b < 5;",
+        "let g = fn(x: i64) => x + (a * b);",
+        "let c = loop (i: i64 = 0, h: Eq(i64, 1, 1) = one(a * b)) -> i64 { if i >= 3 { break(i) } else { continue(i + 1, h) } };",
+        "let c = Eq.elim(i64, 1, 1, fn(y: i64, h: Eq(i64, 1, y)) => i64, one(a * b), a);",
+    ];
+    let procs: Vec<String> = left_out.iter().enumerate().map(|(i, t)| format!("proc f{i}(a: i64, b: i64) {{ {t} {behind} }}\n")).collect();
+    let (big, hundred) = ("4611686018427387900", 100);
+    let calls: Vec<String> = (0..procs.len()).map(|i| format!("f{i}(a, b); ")).collect();
+    let all = format!(
+        "{more}{}proc main() {{ let a = {big}; let b = {hundred}; {}given(Eq(i64, 1, 1), fn(x) => one(x), a, b); let h = proves(a, b); print_line(7) }}",
+        procs.concat(),
+        calls.concat()
+    );
+    let out = everywhere("tested-left-out", &all);
+    let printed = "9223372036854775800\n".repeat(procs.len() + 1);
+    assert_eq!((out.stdout, out.status), (format!("{printed}1\n7\n"), Some(0)), "{}", out.stderr);
+
+    // What is computed although nobody uses it, and where the program ends: the text at the place that is named.
+    for (name, statement, at) in [
+        ("unused", "let c = a * b;", "a * b"),
+        ("unit", "unit(a * b);", "a * b"),
+        ("field", "let c = P.mk(a * b, 5).y;", "a * b"),
+        ("binder", "let c = match P.mk(a * b, 5) { mk(x, y) => y };", "a * b"),
+        ("constant", "let c = if 1 < 2 { a * b } else { 5 };", "a * b"),
+        ("id", "let c = id(i64, a * b);", "a * b"),
+        ("block", "let c = { let d = a * b; let h = one(d); 5 };", "a * b"),
+        ("call", "let c = boom(a) +% a * b;", "x * 4"),
+        ("calls", "let c = calls(a) +% a * b;", "x * 4"),
+        ("arguments", "two(boom(a), a * b);", "x * 4"),
+        ("in-front", "two(a * b, boom(a));", "a * b"),
+        ("call-in-sum", "let c = boom(a) + b;", "x * 4"),
+        ("proof-first", "let c = last(one(b * a), a * b);", "a * b"),
+        ("proof-and-call", "let c = W.w(boom(a), one(a * b)).x;", "x * 4"),
+    ] {
+        let text = format!("{more}proc f(a: i64, b: i64) {{ {statement} {behind} }}\nproc main() {{ f({big}, {hundred}) }}");
+        let out = everywhere(&format!("tested-computed-{name}"), &text);
+        let whole = format!("{NEED}{text}");
+        let (line, found) = if at == "x * 4" { ("fn boom", whole.find(at)) } else { ("proc f(", whole.rfind(&format!("{statement} "))) };
+        let start = whole.rfind(&format!("\n{line}")).expect("the line") + 1;
+        let found = found.expect("the sum") + if at == "x * 4" { 0 } else { statement.find(at).expect("the sum") };
+        let place = format!("main.vow:{}:{}: the product does not fit", whole[..start].lines().count() + 1, found - start + 1);
+        assert_eq!((out.stdout.as_str(), out.status), ("", Some(134)), "{name}: {}", out.stderr);
+        assert!(out.stderr.contains(&place), "{name}: not {place}: {}", out.stderr);
     }
 }

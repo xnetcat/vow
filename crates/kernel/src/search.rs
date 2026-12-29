@@ -568,8 +568,8 @@ impl<'s, 'g> Search<'s, 'g> {
         if first {
             // Something that no name is equal to, so that this happens once.
             done.heads.insert("".into());
-            for name in self.ck.told.iter().flat_map(|t| &t.uses) {
-                if let Some(l) = self.lemma(c, &global(name), false).filter(|l| done.statements.insert(l.statement())) {
+            for name in self.ck.told_lemmas() {
+                if let Some(l) = self.lemma(c, &global(&name), false).filter(|l| done.statements.insert(l.statement())) {
                     done.lemmas.push(l);
                 }
             }

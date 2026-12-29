@@ -16,7 +16,8 @@
 //!
 //! What this file decides is only that the program does the same as with `i64.add_or_stop(a, b)` in the place of the sum. A test is
 //! written in front only if the statement always computes the sum, and before it does anything that can be seen: not from an arm, the
-//! right side of a `&&`, a lambda or a branch of a `par let`.
+//! right side of a `&&`, a lambda or a branch of a `par let`, nor what `sure.rs` finds to be left out or to come behind something that may
+//! end the program.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -48,6 +49,10 @@ pub(crate) const MAX_WORK: u64 = 8_000;
 
 /// The same for one about a sum, which keeps its test otherwise. In `apps/vsed` most of those that are proved take less than 70.
 const SUM_WORK: u64 = 100;
+
+/// The tests that such a question is about: the last ones. Each has to be written out for it, so with all of them the time for a long
+/// proc would grow with the square of its length.
+const LAST_TESTS: usize = 16;
 
 /// A sum that is tested in front of the statement that is being checked.
 #[derive(Clone)]
@@ -95,6 +100,16 @@ pub(crate) struct Test {
     fact: Fact,
 }
 
+impl Ran {
+    pub(crate) fn is_used(&self) -> bool {
+        self.used.get()
+    }
+
+    pub(crate) fn span(&self) -> Span {
+        self.sum.span()
+    }
+}
+
 impl Ctx {
     /// The same with each fact of a test as the type of a variable, for who looks at the types of all.
     pub(crate) fn with_ran(&self) -> Ctx {
@@ -139,10 +154,19 @@ impl Checker<'_> {
 
     /// The statement that `check` elaborates, with its tests in front.
     #[inline(never)]
-    pub(crate) fn behind_tests<T>(&mut self, ctx: &mut Ctx, check: impl FnOnce(&mut Self, &mut Ctx) -> R<(TermRef, T)>) -> R<(TermRef, T)> {
+    pub(crate) fn behind_tests(
+        &mut self,
+        ctx: &mut Ctx,
+        t: &Term,
+        check: impl FnMut(&mut Self, &mut Ctx) -> R<(TermRef, V)>,
+    ) -> R<(TermRef, V)> {
         let before = ctx.ran.len();
         self.statement = Some(ctx.depth());
-        let r = check(self, ctx);
+        let r = match t {
+            // The value and what is matched on are looked at before what comes behind them.
+            Term::Let { .. } | Term::Match { .. } | Term::Loop { .. } => self.unless_left_out(ctx, t, check),
+            _ => self.surely(ctx, check),
+        };
         self.statement = None;
         let mut ran = ctx.ran.split_off(before);
         let (e, ty) = r?;
@@ -164,6 +188,9 @@ impl Checker<'_> {
     /// cannot stand in front of it.
     pub(crate) fn runs_here(&self, ctx: &mut Ctx, of: &'static Overflowing, sum: &TermRef, fact: &V) {
         let Some(at) = self.statement.filter(|at| *at == ctx.depth()) else { return };
+        if sum.span() == Span::NONE || self.unsure.contains(&sum.span()) {
+            return;
+        }
         if ctx.ran.iter().filter(|r| r.at == at).count() >= MOST_TESTS || !self.returns(of) {
             return;
         }
@@ -192,7 +219,7 @@ impl Checker<'_> {
         if ctx.ran.is_empty() {
             return false;
         }
-        let mut tests = self.folding(ctx, || self.tests(ctx, &mut known.atoms));
+        let mut tests = self.folding(ctx, || self.last_tests(ctx, LAST_TESTS, &mut known.atoms));
         // The second test of the same sum is left out by the code generator, and a proof that is in scope makes others slower.
         if tests.iter().any(|t| t.fact == known.goal) {
             return false;
@@ -204,23 +231,33 @@ impl Checker<'_> {
             return false;
         }
         let facts = known.facts.only(|f, _| near(f));
-        let proved = with_tests(&facts, &tests, &known.goal, SUM_WORK);
-        if proved {
-            note_used(ctx, &facts, tests, &known.goal, SUM_WORK);
+        if !with_tests(&facts, &tests, &known.goal, SUM_WORK) {
+            return false;
         }
-        proved
+        let used = needed(&facts, tests, &known.goal, SUM_WORK);
+        // The second checker has every fact in scope, and tries at most two tests at a time. More facts can be too many for the solver.
+        let again = used.len() <= 2 && with_tests(&known.facts, &used, &known.goal, MAX_WORK);
+        if again {
+            used.iter().for_each(|t| ctx.ran[t.ran].used.set(true));
+        }
+        again
     }
 
     /// The facts of the tests, each with its place in `ctx.ran` and the number of variables in front of it, written as `hypotheses`
     /// writes the others.
     pub(crate) fn tests(&self, ctx: &Ctx, atoms: &mut Atoms) -> Vec<Test> {
+        self.last_tests(ctx, usize::MAX, atoms)
+    }
+
+    /// `tests` of the last `n`.
+    fn last_tests(&self, ctx: &Ctx, n: usize, atoms: &mut Atoms) -> Vec<Test> {
         // The conditions of a law are tried by the dozen.
         if self.in_laws > 0 && !self.searching {
             return Vec::new();
         }
         let mut large = None;
         let mut out = Vec::new();
-        for (ran, r) in ctx.ran.iter().enumerate() {
+        for (ran, r) in ctx.ran.iter().enumerate().skip(ctx.ran.len().saturating_sub(n)) {
             if large == Some(r.at) {
                 continue;
             }
@@ -324,7 +361,14 @@ pub(crate) fn with_tests(facts: &Facts, tests: &[Test], goal: &Fact, work: u64) 
 }
 
 /// Notes which of `tests` the proof of `goal` from them and `facts` needs. The facts alone are not enough.
-pub(crate) fn note_used(ctx: &Ctx, facts: &Facts, mut tests: Vec<Test>, goal: &Fact, work: u64) {
+pub(crate) fn note_used(ctx: &Ctx, facts: &Facts, tests: Vec<Test>, goal: &Fact, work: u64) {
+    for t in needed(facts, tests, goal, work) {
+        ctx.ran[t.ran].used.set(true);
+    }
+}
+
+/// Those of `tests` that the proof of `goal` from them and `facts` needs, at least one.
+fn needed(facts: &Facts, mut tests: Vec<Test>, goal: &Fact, work: u64) -> Vec<Test> {
     for i in (0..tests.len()).rev() {
         if tests.len() == 1 {
             break;
@@ -334,9 +378,7 @@ pub(crate) fn note_used(ctx: &Ctx, facts: &Facts, mut tests: Vec<Test>, goal: &F
             tests.insert(i, t);
         }
     }
-    for t in tests {
-        ctx.ran[t.ran].used.set(true);
-    }
+    tests
 }
 
 impl<'g> Checker<'g> {
@@ -369,7 +411,7 @@ fn behind(ran: &[Ran], n: usize, t: &TermRef, k: u32) -> TermRef {
 }
 
 /// Whether `x`, below `k` binders, is the sum that `r` tests. What was put together since then may be a copy.
-fn is_sum(r: &Ran, x: &TermRef, k: u32) -> bool {
+pub(crate) fn is_sum(r: &Ran, x: &TermRef, k: u32) -> bool {
     Rc::ptr_eq(&r.sum, x)
         || r.sum.span() == x.span()
             && matches!(spine(x).0, Term::Global { name, .. } if &**name == r.of.or_stop)

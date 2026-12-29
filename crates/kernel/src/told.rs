@@ -81,12 +81,9 @@ impl Checker<'_> {
         Some(Ok((Rc::new(told), *span)))
     }
 
-    /// Whether `name` is a function whose result is an equation, or the declaration that is being checked, which may prove itself for
-    /// something smaller.
+    /// Whether `name` is a function whose result is an equation. It may be the declaration that is being checked, which may prove itself
+    /// for something smaller.
     fn says_equal(&self, name: &str) -> bool {
-        if self.induction.as_ref().is_some_and(|i| *i.name == *name) || self.rec.as_ref().is_some_and(|r| r.callee(name).is_some()) {
-            return true;
-        }
         let Some(g) = self.ev.g.get(name).filter(|g| matches!(g.kind, Kind::Axiom | Kind::Fn { .. })) else { return false };
         let mut ty = g.ty.clone();
         let mut n = 0;
@@ -104,6 +101,12 @@ impl Checker<'_> {
         d.notes.push(format!(
             "hint: `auto` uses a lemma where a call in it is like one that is here; `ghost let _ = {name}(..);` in front says for which values"
         ));
+    }
+
+    /// The lemmas that `auto` was told to use as well. Not the one that is being checked: that is a proof only for something smaller, and
+    /// the induction uses it so.
+    pub(crate) fn told_lemmas(&self) -> Vec<Name> {
+        self.told.iter().flat_map(|t| &t.uses).filter(|name| self.checking.as_ref() != Some(*name)).cloned().collect()
     }
 
     /// Whether `auto` was told to leave `name` out.

@@ -54,6 +54,7 @@ mod sought;
 mod stack;
 mod structural;
 mod suggest;
+mod sure;
 mod term_util;
 mod told;
 mod update;
@@ -897,6 +898,7 @@ impl Env {
         ck.quiet = how.quiet;
         ck.in_constant = f.constant;
         ck.again = how.again;
+        ck.checking = Some(f.name.clone());
         ck.states = !is_proc && matches!(**ret, Val::Eq(..));
         ck.passing.known = alive;
         ck.passing.shown = self.watch.as_ref().map(|_| Vec::new());

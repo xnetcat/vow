@@ -18,8 +18,8 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 The other short forms are part of the first row. For types like `i64 where 0 <= self`, named arguments and `==`, the first checker builds finished terms and compares the types itself. If it left out
 a comparison, only the second checker would find it.
-`crates/kernel/src/ran.rs` belongs there too. It writes the test of a sum in front of the statement that needs it (LANGUAGE.md 5.13). The second checker sees that the proof
-comes from a call that ran before. That the test moved in front of nothing that a program can see is checked by `crates/cli/tests/tested.rs` alone.
+`crates/kernel/src/ran.rs` and `sure.rs` belong there too. They write the test of a sum in front of the statement that needs it (LANGUAGE.md 5.13). The second checker sees that the proof
+comes from a call that ran before. That the statement computes the sum, and that nothing in front of it could end the program first, is found by `sure.rs` and checked by `crates/cli/tests/tested.rs` alone.
 
 Also trusted:
 

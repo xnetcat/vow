@@ -1,6 +1,6 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 to 8 on elaborated terms.
 
-use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, STR};
+use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, OVERFLOWING, STR};
 use vow_core::{Diag, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
@@ -81,6 +81,8 @@ pub(crate) struct Checker<'g> {
     pub loops: Vec<Frame>,
     /// The uses of values of proc types seen so far (procs.rs).
     pub effects: u64,
+    /// The places in the context of the results of `i64.add_must_fit` and its like.
+    tests: Vec<usize>,
     /// The laws of instances whose types are known (member.rs).
     pub laws: Vec<Known>,
     /// The types that were checked (known.rs).
@@ -110,7 +112,7 @@ fn looked_at(m: Mult) -> Pos {
 
 impl<'g> Checker<'g> {
     pub fn new(m: Machine<'g>, in_proc: bool) -> Self {
-        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0, laws: Vec::new(), types: Types::default() }
+        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0, tests: Vec::new(), laws: Vec::new(), types: Types::default() }
     }
 
     pub(crate) fn kind(&self, name: &str) -> Option<&'g Kind> {
@@ -526,6 +528,10 @@ impl<'g> Checker<'g> {
             self.m.shift(&ty?, earlier)?
         };
         let opaque = self.m.opaque_value(val) || self.effects != effects;
+        let tests = self.tests.len();
+        if matches!(&*spine(val).0, Term::Global { name, .. } if OVERFLOWING.iter().any(|o| **name == *o.must_fit)) {
+            self.tests.push(ctx.len());
+        }
         ctx.e.push(Entry { name: name.clone(), ty, mult: *mult, def: if opaque { None } else { Some(val.clone()) } });
         let r = match goal {
             Some(g) => self.m.shift(g, 1).and_then(|g1| match next {
@@ -546,6 +552,7 @@ impl<'g> Checker<'g> {
             }
         };
         ctx.pop(1);
+        self.tests.truncate(tests);
         r
     }
 
@@ -811,18 +818,27 @@ impl<'g> Checker<'g> {
     }
 
     /// Whether the facts among the types of the variables in scope prove `goal`, all written in
-    /// this form. `None` when the goal is not a fact.
-    fn proved_in(&self, ctx: &mut Ctx, goal: &TermRef, form: Written) -> R<Option<bool>> {
+    /// this form. `None` when the goal is not a fact. `fewer`: from less than all of them, as in `proved_from_fewer`.
+    fn proved_in(&self, ctx: &mut Ctx, goal: &TermRef, form: Written, fewer: bool) -> R<Option<bool>> {
         let mut atoms = Atoms::default();
         let Some(goal) = atoms.fact_in(&self.m, ctx, goal, form)? else { return Ok(None) };
         let d = ctx.len();
         let mut hyps = Vec::new();
+        let mut tests = Vec::new();
         for l in 0..d {
             if self.is_named_type(&ctx.e[l].ty) {
                 continue;
             }
             let ty = self.m.shift(&ctx.e[l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
-            hyps.extend(atoms.fact_in(&self.m, ctx, &ty, form)?);
+            if let Some(fact) = atoms.fact_in(&self.m, ctx, &ty, form)? {
+                if self.tests.contains(&l) {
+                    tests.push(hyps.len());
+                }
+                hyps.push(fact);
+            }
+        }
+        if fewer {
+            return Ok(Some(proved_from_fewer(&hyps, &tests, &goal)));
         }
         // Where no call was opened these are the short forms, which were tried.
         let tried = form == Written::Open && !self.m.opened_a_call();
@@ -835,7 +851,7 @@ impl<'g> Checker<'g> {
     fn proved(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Option<bool>> {
         self.m.left_a_call();
         for form in [Written::Light, Written::Short] {
-            if self.proved_in(ctx, goal, form)? == Some(true) {
+            if self.proved_in(ctx, goal, form, false)? == Some(true) {
                 return Ok(Some(true));
             }
         }
@@ -846,10 +862,19 @@ impl<'g> Checker<'g> {
                 return Ok(Some(true));
             }
         }
-        if self.m.left_a_call() && self.proved_in(ctx, goal, Written::Open)? == Some(true) {
+        if self.m.left_a_call() && self.proved_in(ctx, goal, Written::Open, false)? == Some(true) {
             return Ok(Some(true));
         }
-        self.proved_in(ctx, goal, Written::Normal)
+        let all = self.proved_in(ctx, goal, Written::Normal, false)?;
+        if all != Some(false) || self.tests.is_empty() {
+            return Ok(all);
+        }
+        for form in [Written::Light, Written::Short, Written::Normal] {
+            if self.proved_in(ctx, goal, form, true)? == Some(true) {
+                return Ok(Some(true));
+            }
+        }
+        Ok(Some(false))
     }
 
     fn auto(&mut self, ctx: &mut Ctx, goal: &TermRef, span: Span) -> R<()> {
@@ -884,6 +909,24 @@ impl<'g> Checker<'g> {
 fn is_true(op: &str, a: &TermRef, b: &TermRef) -> TermRef {
     let lhs = apps(global(op), &[a.clone(), b.clone()]);
     mk(Term::Eq { ty: global(BOOL), lhs, rhs: global(BOOL_TRUE), span: Span::NONE })
+}
+
+/// The last tests that `proved_from_fewer` tries.
+const LAST_TESTS: usize = 16;
+
+/// Whether `goal` follows from `hyps` without `tests`, some of them, or with one or two of those. The kernel writes the tests of sums in
+/// front of a statement after it has proved what stands behind it, each because some proof needs it. So another proof may have been
+/// found without it, and the solver can lose a proof when it gets one more fact. What follows from some of the facts follows from all.
+fn proved_from_fewer(hyps: &[vow_arith::Fact], tests: &[usize], goal: &vow_arith::Fact) -> bool {
+    let with = |some: &[usize]| {
+        let taken = hyps.iter().enumerate().filter(|(i, _)| !tests.contains(i) || some.contains(i));
+        prove(&taken.map(|(_, h)| h.clone()).collect::<Vec<_>>(), goal)
+    };
+    let last = &tests[tests.len().saturating_sub(LAST_TESTS)..];
+    !tests.is_empty()
+        && (with(&[])
+            || last.iter().rev().any(|t| with(&[*t]))
+            || (0..last.len()).rev().any(|i| last[..i].iter().rev().any(|t| with(&[*t, last[i]]))))
 }
 
 /// Asks the solver, first with the hypotheses nearest to the goal, then with about four

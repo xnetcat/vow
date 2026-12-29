@@ -567,11 +567,26 @@ impl Checker<'_> {
         let name = format!("{first}_{second}");
         let free = |n: &String| !self.ev.g.contains_key(n.as_str());
         let name = std::iter::once(name.clone()).chain((2..100).map(|i| format!("{name}{i}"))).find(free)?;
+        // A parameter hides the function of its name, also where the lemma calls it.
+        let mut called = BTreeSet::new();
+        for t in s.tys.iter().chain([&s.goal]) {
+            walk(t, 0, &mut |t, _| {
+                if let Term::Global { name, .. } = t {
+                    called.insert(name.clone());
+                }
+            });
+        }
+        let mut names: Vec<Name> = Vec::with_capacity(s.names.len());
+        for n in &s.names {
+            let free = |x: &Name| !called.contains(x) && !names.contains(x) && !s.names.contains(x);
+            let other = || (1..).map(|i| Name::from(format!("{n}{i}"))).find(free);
+            names.push(if called.contains(n) { other()? } else { n.clone() });
+        }
         let param = |(n, ty): (&Name, &TermRef)| Param { mult: Mult::Ghost, name: n.clone(), ty: ty.clone(), span };
         Some(FnDecl {
             kind: FnKind::Total,
             name: name.into(),
-            params: s.names.iter().zip(&s.tys).map(param).collect(),
+            params: names.iter().zip(&s.tys).map(param).collect(),
             ret: s.goal.clone(),
             body: crate::build::auto(span),
             export: false,

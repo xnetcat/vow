@@ -1459,8 +1459,10 @@ proc main() {
 - In a `proc`, `auto` knows behind `a + b` that it fitted, since the program would have ended there. So `s[a + 1]` needs no `if i64.add_fits(a, 1)`
   behind `let c = a + 1`, and `i + 1` in a loop `where 0 <= i` proves the `0 <= i` of the next round. It is known in the rest of the statement and in all that comes behind
   it, not in front of the sum, not behind an `if`, `match`, `&&` or `||` that may have left the sum out, not from a lambda, another branch of a `par let` or the round before, and
-  not where the sum wraps around. Operands are known like this that are numbers, variables, fields and calls of `fn`s which only read, up to 8 sums in one statement, unless they
-  compute to something large.
+  not where the sum wraps around. Nor is a sum known that is not computed, such as the one in `one(a + b)` when the result of `one` is an `Eq`, or one behind a call in the same statement that may
+  end the program: in `f(a) +% a * b` that is any `f` with a test of its own, one that calls itself and one that asks for memory. Operands are known like this that are numbers,
+  variables, fields and calls of `fn`s which only read, up to 8 sums in one statement, unless they compute to something large. Whether one sum fits because of those before it is
+  asked about the last 16.
 - In a `fn` nothing is known behind a sum. A proof may call it, and there nothing runs that could end: from `fn f(a: i64, b: i64) -> i64.add_fits(a, b) { let c = a + b; auto }`
   it would follow that every sum fits. The operators of `u64` and `i128` are functions of the library, and nothing is known behind them either.
 - What the compiler writes for such a sum is `let h = i64.add_must_fit(a, b); i64.add_exact(a, b, h)`: a builtin proc that ends the program or gives the proof that the sum fits. A
@@ -2446,7 +2448,7 @@ fn after_differs(m: Month) -> after(m) != m { auto }
 
 **`auto(f, !g)`** uses the lemma `f` as well, whatever its name is and in whichever imported file it stands, and leaves `g` out. Any number of names may
 stand there. `f` and `g` are functions or axioms with parameters whose result is an equation or a condition; anything else is `E2034`. A lemma that is named is used before the others, in the same
-way: its arguments are found by comparing calls, and its conditions have to follow. So `ghost let _ = f(x);` is still what helps when no call in it says what `x` is.
+way: its arguments are found by comparing calls, and its conditions have to follow. The lemma that is being checked may name itself, which changes nothing: it is used for something smaller. So `ghost let _ = f(x);` is still what helps when no call in it says what `x` is.
 `!g` also holds for the laws of 8.2 and for the lemma that is being checked, which then is not used for something smaller. Facts and functions in scope are always used.
 
 ```vow

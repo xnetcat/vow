@@ -51,6 +51,15 @@ fn a_lemma_of_another_name() {
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
+/// The lemma that is being checked is a proof only for something smaller. So its own name says no more than the induction, and hides none.
+#[test]
+fn a_lemma_that_is_told_to_use_itself() {
+    accepted("told-own", "fn sizes(a: List, b: List) -> len(app(a, b)) == len(a) +% len(b) { auto(sizes) }");
+    accepted("told-own-measure", "fn up(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { up(n - 1) +% 1 } }\nfn up_is(n: i64) -> Eq(i64, up(n), if n <= 0 { 0 } else { n }) decreases n { auto(up_is) }");
+    refused("told-own-false", "fn wrong(a: List) -> len(a) == 0 { auto(wrong) }", "E2035", "could not prove");
+    refused("told-own-circle", "fn same(a: i64, b: i64) -> Eq(i64, a, b) { auto(same) }", "E2035", "could not prove");
+}
+
 #[test]
 fn a_lemma_that_is_left_out() {
     let nil = "fn same(a: List, b: List) -> Eq(List, app(app(a, List.nil), b), app(a, b))";
@@ -87,6 +96,9 @@ fn names_that_are_no_lemma() {
     refused("told-unknown-out", &format!("{THREE} {{ auto(!joint) }}"), "E1001", "joint");
     refused("told-function", &format!("{THREE} {{ auto(len) }}"), "E2034", "`len`");
     refused("told-function-out", &format!("{THREE} {{ auto(!len) }}"), "E2034", "`len`");
+    let itself =
+        "fn down(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { let _: down(n - 1) == down(n - 1) = auto(down); down(n - 1) } }";
+    refused("told-itself", itself, "E2034", "`down`");
     refused("told-type", &format!("{THREE} {{ auto(List) }}"), "E2034", "`List`");
     refused("told-variable", &format!("{THREE} {{ auto(a) }}"), "E2034", "a variable");
     refused("told-nothing", &format!("{THREE} {{ auto() }}"), "E0100", "the name of a lemma");

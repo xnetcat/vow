@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
@@ -137,8 +138,8 @@ pub(crate) struct LoopFrame {
     outer_env: Vec<V>,
     /// The elaborated type of each variable, in scope of the outer context and the
     /// variables before it.
-    tys: Vec<TermRef>,
-    mults: Vec<Mult>,
+    pub(crate) tys: Vec<TermRef>,
+    pub(crate) mults: Vec<Mult>,
     names: Vec<Name>,
     /// The type of the loop.
     pub(crate) ret: V,
@@ -326,8 +327,12 @@ pub(crate) struct Checker<'g> {
     /// The statement that is being checked, as the number of variables around it, while what is checked is a part of it that always
     /// runs (ran.rs).
     pub(crate) statement: Option<usize>,
+    /// The sums that a proof relied on although they may not be computed (sure.rs). They are not noted again.
+    pub(crate) unsure: HashSet<Span>,
     /// Whether tests may stand in front of statements: not in the value of a `let` that has no effect without them.
     pub(crate) tests: bool,
+    /// The function whose body is being checked.
+    pub(crate) checking: Option<Name>,
     /// What the `auto` that is being proved was told (told.rs).
     pub(crate) told: Option<Rc<Told>>,
     /// See `Env::with_ownership_aside`.
@@ -424,8 +429,10 @@ impl<'g> Checker<'g> {
             repeated: 0,
             passing: Passing::default(),
             statement: None,
+            unsure: HashSet::new(),
             tests: true,
             told: None,
+            checking: None,
             aside: None,
             laws: Laws::default(),
             converted: Vec::new(),
@@ -731,7 +738,7 @@ impl<'g> Checker<'g> {
     /// The rules for `infer` (look.rs).
     pub(crate) fn infer_term(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
         if self.begins(t, mode, pos) {
-            return self.behind_tests(ctx, |me, ctx| me.infer_term(ctx, t, mode, pos));
+            return self.behind_tests(ctx, t, |me, ctx| me.infer_term(ctx, t, mode, pos));
         }
         self.tail_ok(t, pos)?;
         match t {
@@ -855,8 +862,8 @@ impl<'g> Checker<'g> {
 
     /// The rules for `check` (look.rs).
     pub(crate) fn check_term(&mut self, ctx: &mut Ctx, t: &Term, goal: &V, mode: Mode, pos: Pos) -> R<TermRef> {
-        if self.begins(t, mode, pos) {
-            return self.behind_tests(ctx, |me, ctx| me.check_term(ctx, t, goal, mode, pos).map(|e| (e, ()))).map(|(e, ())| e);
+        if self.begins(t, mode, pos) && self.statement_runs(t, goal) {
+            return self.behind_tests(ctx, t, |me, ctx| me.check_term(ctx, t, goal, mode, pos).map(|e| (e, goal.clone()))).map(|(e, _)| e);
         }
         self.tail_ok(t, pos)?;
         match t {
@@ -1336,7 +1343,7 @@ impl<'g> Checker<'g> {
                 let m = self.binder_mult(mult, sort, false, span)?;
                 let tv = self.eval(ctx, &te);
                 let te = self.written_out(ctx, te, &tv, m, span)?;
-                let ve = self.check(ctx, val, &tv, vmode, vpos);
+                let ve = self.surely(ctx, |me, ctx| me.check(ctx, val, &tv, vmode, vpos).map(|e| (e, tv.clone()))).map(|(e, _)| e);
                 if ve.is_err() {
                     self.show_false_fact(ctx, val, &tv, &ctx.env, &te);
                 }
@@ -1346,7 +1353,7 @@ impl<'g> Checker<'g> {
                 Ok(Bound { ty: te, tyv: tv, val: ve, mult: m })
             }
             None => {
-                let (ve, tv) = self.infer(ctx, val, vmode, vpos)?;
+                let (ve, tv) = self.surely(ctx, |me, ctx| me.infer(ctx, val, vmode, vpos))?;
                 self.find(val.span(), Slot::Variable, |me| me.write(ctx, &tv));
                 let m = match mult {
                     Mult::Ghost => Mult::Ghost,
@@ -1504,7 +1511,7 @@ impl<'g> Checker<'g> {
         }
         let t = &*t;
         let Term::Match { scrut, eq_name, motive, arms, borrow: lent, span, .. } = t else { return Err(()) };
-        let (se, sty) = self.infer(ctx, scrut, mode, Pos::Place)?;
+        let (se, sty) = self.surely(ctx, |me, ctx| me.infer(ctx, scrut, mode, Pos::Place))?;
         let borrow = self.view(ctx, &se, &sty) || (*lent && self.lends_whole(ctx, (scrut, arms), (&se, &sty), mode)?);
         let first = match arms.as_slice() {
             [a] if &*a.ctor == WITH => {
@@ -1891,7 +1898,8 @@ impl<'g> Checker<'g> {
                     before: Vec::new(),
                 });
             }
-            let ie = self.check(ctx, &v.init, &goal, imode, Pos::of_arg(m));
+            let start = |me: &mut Self, ctx: &mut Ctx| me.check(ctx, &v.init, &goal, imode, Pos::of_arg(m)).map(|e| (e, goal.clone()));
+            let ie = self.surely(ctx, start).map(|(e, _)| e);
             if ie.is_err() {
                 self.show_false_fact(ctx, &v.init, &goal, &init_env, &te);
             }
@@ -2171,6 +2179,7 @@ impl<'g> Checker<'g> {
         ck.in_laws = 2;
         ck.searching = true;
         ck.told = self.told.clone();
+        ck.checking = self.checking.clone();
         ck
     }
 
@@ -2209,6 +2218,7 @@ impl<'g> Checker<'g> {
     ) -> Result<TermRef, Option<Box<Left>>> {
         let mut own = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
         own.told = self.told.clone();
+        own.checking = self.checking.clone();
         own.again = self.again;
         own.induction = self.induction.clone();
         let (term, left) = own.propose(ctx, goal, laws, span);
