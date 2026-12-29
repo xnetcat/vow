@@ -9,6 +9,8 @@ use common::*;
 #[cfg(unix)]
 mod damage;
 #[cfg(unix)]
+mod deep;
+#[cfg(unix)]
 mod install;
 #[cfg(unix)]
 mod like;

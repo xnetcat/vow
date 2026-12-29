@@ -66,13 +66,9 @@ proc walk.entries_in(ref b: Bytes(32768), count: i64, v: vec.Vec(walk.Entry)) ->
 
 type walk.Listed : Own { ok(v: vec.Vec(walk.Entry)), error(code: i64) }
 
-// What is in a directory, in the order of the names, or with `down` in the opposite one.
-proc walk.entries(ref path: Str, down: Bool) -> walk.Listed {
-  // 65536: the path must lead to a directory.
-  let ok(h) = fs.open_with(path, 65536, 0) else { error(code) => walk.Listed.error(code) };
-  let r = loop (
-    b: Bytes(32768) = Bytes.new(32768, 0), v: vec.Vec(walk.Entry) = vec.new()
-  ) -> walk.Listed {
+// What is in an open directory that was not read yet, in the order of the names, or with `down` in the opposite one.
+proc walk.entries_of(ref h: io.Handle, down: Bool) -> walk.Listed {
+  loop (b: Bytes(32768) = Bytes.new(32768, 0), v: vec.Vec(walk.Entry) = vec.new()) -> walk.Listed {
     match fs.entries_once(h, b, 32768) {
       error(b, code) => {
         Bytes.drop(b);
@@ -100,7 +96,14 @@ proc walk.entries(ref path: Str, down: Bool) -> walk.Listed {
         }
       },
     }
-  };
+  }
+}
+
+// The same for the directory `path`.
+proc walk.entries(ref path: Str, down: Bool) -> walk.Listed {
+  // 65536: the path must lead to a directory.
+  let ok(h) = fs.open_with(path, 65536, 0) else { error(code) => walk.Listed.error(code) };
+  let r = walk.entries_of(h, down);
   io.close(h);
   r
 }
@@ -115,6 +118,28 @@ fn walk.has(ref v: vec.Vec(walk.Entry), ref name: Str, i: i64) -> Bool
 // The most bytes that a file with rules may have.
 fn walk.max_rules() -> i64 { 16777216 }
 
+// What an open file with rules says.
+proc walk.read_rules(ref h: io.Handle) -> io.Text {
+  loop (s: Str = "") -> io.Text {
+    match io.read_text_once(h, s, if Str.len(s) == 0 { 4096 } else { 65536 }) {
+      error(s, code) => if code == io.interrupted() {
+        continue(s)
+      } else {
+        Str.drop(s);
+        break(io.Text.error(code))
+      },
+      ok(s, count) => if count == 0 {
+        break(io.Text.ok(s))
+      } else if walk.max_rules() < Str.len(s) {
+        Str.drop(s);
+        break(io.Text.error(io.invalid()))
+      } else {
+        continue(s)
+      },
+    }
+  }
+}
+
 // What the file `path` of a directory holds, which can be anything: a pipe that nobody writes to, or a link to `/dev/zero`. Only a file of
 // ordinary size is read.
 proc walk.small_file(ref path: Str) -> io.Text {
@@ -127,24 +152,7 @@ proc walk.small_file(ref path: Str) -> io.Text {
       match fs.open_with(path, 2048, 0) {
         error(code) => io.Text.error(code),
         ok(h) => {
-          let r = loop (s: Str = "") -> io.Text {
-            match io.read_text_once(h, s, if Str.len(s) == 0 { 4096 } else { 65536 }) {
-              error(s, code) => if code == io.interrupted() {
-                continue(s)
-              } else {
-                Str.drop(s);
-                break(io.Text.error(code))
-              },
-              ok(s, count) => if count == 0 {
-                break(io.Text.ok(s))
-              } else if walk.max_rules() < Str.len(s) {
-                Str.drop(s);
-                break(io.Text.error(io.invalid()))
-              } else {
-                continue(s)
-              },
-            }
-          };
+          let r = walk.read_rules(h);
           io.close(h);
           r
         },

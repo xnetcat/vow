@@ -1,0 +1,325 @@
+// The directories that a patch touches. Each name in them is reached from the directory where vdiff was started, one directory after the other,
+// without following a link. `vdiff.max_open` of them stay open until the patch is applied or taken back, fewer where the limit of open files
+// leaves few handles: what somebody puts at their names meanwhile leads nowhere else. The others are reached again each time, and have to be
+// the same ones then.
+import "pkg:posix/replace.vow";
+import "pkg:walk/held.vow";
+import "std/dir.vow";
+import "std/fs.vow";
+import "std/map.vow";
+import "std/option.vow";
+import "std/path.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// The directory that was reached last, and its path, to go on from. A patch names one file after the other, and going down from the
+// directory where vdiff was started for each takes long in a deep tree.
+type vdiff.Near : Own { none, at(h: io.Handle, path: Str) }
+
+proc vdiff.away(near: vdiff.Near) {
+  match near {
+    none => Unit.unit,
+    at(h, path) => {
+      io.close(h);
+      Str.drop(path);
+    },
+  }
+}
+
+// What was done in a directory, and that one to go on from.
+type vdiff.Then(R: Own) : Own { after(r: R, near: vdiff.Near) }
+
+// The directory `h` of `path`, to go on from.
+proc vdiff.keep_near(h: io.Handle, ref path: Str) -> vdiff.Near {
+  vdiff.Near.at(h, posix.directory_of(path))
+}
+
+// `index`: the place in `open` of the handle of a directory, by its path as `posix.directory_of` gives it. `noted`: which directory each of those
+// is that do not stay open. At most `most` stay open. `near`: the one that `vdiff.hold` reached last.
+type vdiff.Dirs : Own {
+  dirs(
+    index: map.Map(i64), open: vec.Vec(io.Handle), noted: map.Map(fs.Identity), most: i64,
+    near: vdiff.Near
+  ),
+}
+
+// The handles that stay open, at most.
+fn vdiff.max_open() -> i64 { 24 }
+
+// `vdiff.max_open`, or what the limit of open files leaves beside the `walk.spare` handles for the files that are at work.
+proc vdiff.most_open() -> i64 {
+  match dir.open(".") {
+    error(_) => 0,
+    ok(d) => {
+      let free = walk.free_handles(d.h, vdiff.max_open() + walk.spare());
+      dir.close(d);
+      std.max(free - walk.spare(), 0)
+    },
+  }
+}
+
+proc vdiff.no_dirs() -> vdiff.Dirs {
+  vdiff.Dirs.dirs(
+    map.new(i64), vec.new(io.Handle), map.new(fs.Identity), vdiff.most_open(), vdiff.Near.none
+  )
+}
+
+proc vdiff.close_dirs(d: vdiff.Dirs) {
+  let dirs(index, open, noted, _, near) = d;
+  vdiff.away(near);
+  map.free(index, fn(n) => Unit.unit);
+  map.free(noted, fn(n) => Unit.unit);
+  vec.drain(open, proc(h) => {
+    io.close(h);
+  })
+}
+
+// Whether a name of a patch is outside the directory where vdiff was started, as it is written.
+proc vdiff.is_outside(ref path: Str) -> Bool {
+  text.byte_at(path, 0) == '/' || path.has_disk(path) && fs.has_disks() || loop (
+    i: i64 = 0
+  ) -> Bool {
+    let end = option.or(text.find_byte(path, '/', i), Str.len(path));
+    if end - i == 2 && text.matches_at(path, "..", i) {
+      break(true)
+    } else if Str.len(path) <= end {
+      break(false)
+    } else {
+      continue(end + 1)
+    }
+  }
+}
+
+// The directory `path`, open: "." or names with `/` behind them, none of which may be a link.
+proc vdiff.reach_dir(ref path: Str) -> io.Open {
+  match dir.open(".") {
+    error(code) => io.Open.error(code),
+    ok(d) => {
+      let dir(h) = d;
+      loop (at: io.Open = io.Open.ok(h), i: i64 = 0) -> io.Open {
+        match at {
+          error(code) => break(io.Open.error(code)),
+          ok(g) => if Str.len(path) <= i {
+            break(io.Open.ok(g))
+          } else {
+            let end = option.or(text.find_byte(path, '/', i), Str.len(path));
+            if end == i {
+              continue(io.Open.ok(g), end + 1)
+            } else {
+              let name = text.slice(path, i, end);
+              let next = dir.enter(g, name);
+              Str.drop(name);
+              io.close(g);
+              continue(next, end + 1)
+            }
+          },
+        }
+      }
+    },
+  }
+}
+
+// The directory `name` in `h`, whose path with a `/` behind it is `key`: the one that is kept open for that path, or else the one in `h`, which has to be the same as the
+// one that was looked at, if it was looked at. Else it is `posix.changed()`.
+proc vdiff.enter_step(ref d: vdiff.Dirs, ref h: io.Handle, ref name: Str, ref key: Str) -> io.Open {
+  let k = map.get(d.index, key, -1);
+  if 0 <= k && k < vec.len(d.open) {
+    dir.enter(d.open[k], ".")
+  } else {
+    match dir.enter(h, name) {
+      error(code) => io.Open.error(code),
+      ok(g) => {
+        // One that could not be told apart when it was noted is not taken for any.
+        let same = !map.has(d.noted, key)
+          || walk.is_one(map.get(d.noted, key, fs.Identity.error(0)), walk.id_of(g));
+        if same {
+          io.Open.ok(g)
+        } else {
+          io.close(g);
+          io.Open.error(posix.changed())
+        }
+      },
+    }
+  }
+}
+
+// The directory with the names `path[from..]` below `at`, whose path is what is before them, and through the directories that are kept open: one of them that somebody
+// moved away is gone through where it is then. `at` is closed.
+proc vdiff.reach_on(ref d: vdiff.Dirs, at: io.Open, ref path: Str, from: i64) -> io.Open {
+  loop (at: io.Open = at, i: i64 = from) -> io.Open {
+    match at {
+      error(code) => break(io.Open.error(code)),
+      ok(g) => if Str.len(path) <= i {
+        break(io.Open.ok(g))
+      } else {
+        let end = option.or(text.find_byte(path, '/', i), Str.len(path));
+        if end == i {
+          continue(io.Open.ok(g), end + 1)
+        } else {
+          let name = text.slice(path, i, end);
+          let key = text.slice(path, 0, std.min(end + 1, Str.len(path)));
+          let next = vdiff.enter_step(d, g, name, key);
+          Str.drop(name);
+          Str.drop(key);
+          io.close(g);
+          continue(next, end + 1)
+        }
+      },
+    }
+  }
+}
+
+// The directory `path` as `vdiff.reach_dir` takes it, through those that are kept open.
+proc vdiff.reach_held(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
+  vdiff.reach_on(d, vdiff.reach_dir("."), path, 0)
+}
+
+// The directory `at`, which was noted, from `near` on: up by `..` and down by names. Only the very directory that was noted counts.
+proc vdiff.dir_over(ref d: vdiff.Dirs, ref at: Str, near: vdiff.Near) -> io.Open {
+  match near {
+    none => io.Open.error(io.not_found()),
+    at(h, was) => {
+      let r = if map.has(d.noted, at) {
+        match walk.held_over(h, was, at, 0) {
+          error(code) => io.Open.error(code),
+          ok(g) => walk.only(g, map.get(d.noted, at, fs.Identity.error(0))),
+        }
+      } else {
+        io.close(h);
+        io.Open.error(io.not_found())
+      };
+      Str.drop(was);
+      r
+    },
+  }
+}
+
+// The directory of `path`, open. `near` is used up.
+proc vdiff.dir_from(ref d: vdiff.Dirs, ref path: Str, near: vdiff.Near) -> io.Open {
+  let at = posix.directory_of(path);
+  let k = map.get(d.index, at, -1);
+  let r = if 0 <= k && k < vec.len(d.open) {
+    vdiff.away(near);
+    dir.enter(d.open[k], ".")
+  } else {
+    match vdiff.dir_over(d, at, near) {
+      ok(h) => io.Open.ok(h),
+      error(_) => vdiff.reach_held(d, at),
+    }
+  };
+  Str.drop(at);
+  r
+}
+
+// The directory of `path`, open.
+proc vdiff.dir_of(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
+  vdiff.dir_from(d, path, vdiff.Near.none)
+}
+
+// The directory of `path` for a look at the file, which follows on `vdiff.hold`: the one that that reached, if it did.
+proc vdiff.dir_held(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
+  let at = posix.directory_of(path);
+  let r = match d.near {
+    none => vdiff.dir_of(d, path),
+    at(h, was) => if was == at { dir.enter(h, ".") } else { vdiff.dir_of(d, path) },
+  };
+  Str.drop(at);
+  r
+}
+
+// The directory `at`, to be noted or held. From `near` on only downwards, which is as going through a directory that stays open. One that is held or noted
+// may be on the way there, too.
+proc vdiff.reach_new(ref d: vdiff.Dirs, ref at: Str, near: vdiff.Near) -> io.Open {
+  match near {
+    none => vdiff.reach_held(d, at),
+    at(h, was) => {
+      let below = 0 < Str.len(was) && walk.shared(was, at) == Str.len(was);
+      let r = if below {
+        match vdiff.reach_on(d, io.Open.ok(h), at, Str.len(was)) {
+          ok(g) => io.Open.ok(g),
+          error(_) => vdiff.reach_held(d, at),
+        }
+      } else {
+        io.close(h);
+        vdiff.reach_held(d, at)
+      };
+      Str.drop(was);
+      r
+    },
+  }
+}
+
+// Keeps the directory of `path` open, if it is there and not too many are, and else notes which one it is. It is `near` after that.
+proc vdiff.hold(d: vdiff.Dirs, ref path: Str) -> vdiff.Dirs {
+  let at = posix.directory_of(path);
+  let known = map.has(d.index, at) || map.has(d.noted, at);
+  let dirs(index, open, noted, most, near) = d;
+  let d = vdiff.Dirs.dirs(index, open, noted, most, vdiff.Near.none);
+  let found = if known { vdiff.dir_from(d, path, near) } else { vdiff.reach_new(d, at, near) };
+  let dirs(index, open, noted, most, none) = d;
+  vdiff.away(none);
+  let r = match found {
+    error(_) => vdiff.Dirs.dirs(index, open, noted, most, vdiff.Near.none),
+    ok(h) => if known {
+      vdiff.Dirs.dirs(index, open, noted, most, vdiff.Near.at(h, Str.clone(at)))
+    } else {
+      let near = match dir.enter(h, ".") {
+        ok(g) => vdiff.Near.at(g, Str.clone(at)),
+        error(_) => vdiff.Near.none,
+      };
+      if vec.len(open) < most {
+        let index = map.set(index, at, vec.len(open));
+        vdiff.Dirs.dirs(index, vec.push(open, h), noted, most, near)
+      } else {
+        let noted = map.set(noted, at, walk.id_of(h));
+        io.close(h);
+        vdiff.Dirs.dirs(index, open, noted, most, near)
+      }
+    },
+  };
+  Str.drop(at);
+  r
+}
+
+// `near` once more, so that a look can go on from it and leave it where it is.
+proc vdiff.near_again(ref d: vdiff.Dirs) -> vdiff.Near {
+  match d.near {
+    none => vdiff.Near.none,
+    at(h, was) => match dir.enter(h, ".") {
+      ok(g) => vdiff.Near.at(g, Str.clone(was)),
+      error(_) => vdiff.Near.none,
+    },
+  }
+}
+
+// The directory of `path` for a look before the patch is read to its end, from `near` on.
+proc vdiff.dir_ahead(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
+  let at = posix.directory_of(path);
+  let near = vdiff.near_again(d);
+  let r = if map.has(d.index, at) || map.has(d.noted, at) {
+    vdiff.dir_from(d, path, near)
+  } else {
+    vdiff.reach_new(d, at, near)
+  };
+  Str.drop(at);
+  r
+}
+
+// Whether something is at `path`. A name that vdiff refuses, as it is written or for a link in it, counts as being there.
+proc vdiff.exists(ref d: vdiff.Dirs, ref path: Str) -> Bool {
+  if vdiff.is_outside(path) {
+    true
+  } else {
+    match vdiff.dir_ahead(d, path) {
+      error(code) => code != io.not_found(),
+      ok(h) => {
+        let r = match posix.state_in(h, path) {
+          none(code) => code != io.not_found(),
+          state(_, _, _, _, _, _, _) => true,
+        };
+        io.close(h);
+        r
+      },
+    }
+  }
+}

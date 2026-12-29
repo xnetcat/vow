@@ -157,6 +157,7 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("fs.mkdir_at_once", &[Kind::WriteFiles]),
     ("fs.unlink_at_once", &[Kind::WriteFiles]),
     ("fs.rename_at_once", &[Kind::WriteFiles]),
+    ("fs.read_link_at_once", &[Kind::ReadFiles]),
     ("fs.rename_once", &[Kind::WriteFiles]),
     ("fs.mkdir_once", &[Kind::WriteFiles]),
     ("fs.rmdir_once", &[Kind::WriteFiles]),

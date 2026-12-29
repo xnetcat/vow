@@ -218,6 +218,13 @@ proc one(d: dir.Dir, ref top: Str, ref v: vec.Vec(Str)) -> Next {
       names(dir.list(d, p))
     } else if what == "about" {
       about(dir.metadata(d, p))
+    } else if what == "leads" {
+      read(
+        dir.at(
+          d, p, io.invalid(), fn(code) => io.Text.error(code),
+          proc(ref h, ref name) => dir.read_link_name(h, name)
+        ),
+      )
     } else if what == "make" {
       code(dir.make(d, p))
     } else if what == "remove" {

@@ -201,3 +201,42 @@ fn vreplace_does_not_believe_pwd() {
         }
     }
 }
+
+/// A file with rules that is a link is read, where the walk begins and below it, so that `vreplace` leaves out what `vgrep` leaves out.
+#[test]
+#[cfg(unix)]
+fn linked_rules_count_for_vreplace_as_for_vgrep() {
+    let (top, files) = place("vreplace_linked_rules");
+    for tool in ["vreplace", "vgrep"] {
+        build(tool, &top.path(tool), &[]);
+    }
+    let (tree, rules) = (files.join("tree"), files.join("rules"));
+    for dir in [&tree.join(".git"), &tree.join("sub"), &rules.join("info")] {
+        std::fs::create_dir_all(dir).expect("a directory");
+    }
+    let link = |to: &Path, at: PathBuf| std::os::unix::fs::symlink(to, at).expect("a link");
+    std::fs::write(rules.join("top"), "one\n").expect("a file");
+    std::fs::write(rules.join("below"), "two\n").expect("a file");
+    std::fs::write(rules.join("info/exclude"), "three\n").expect("a file");
+    link(Path::new("../rules/top"), tree.join(".gitignore"));
+    link(&rules.join("below"), tree.join("sub/.gitignore"));
+    link(&rules.join("info"), tree.join(".git/info"));
+    let names = ["kept", "one", "three", "sub/kept", "sub/two", "sub/three"];
+    for name in names {
+        std::fs::write(tree.join(name), "old\n").expect("a file");
+    }
+    let lines = |tool: &str, args: &[&str]| {
+        let (out, err, status) = super::say(&mut Command::new(top.path(tool)), args, b"", &tree);
+        assert_eq!((err.as_str(), status), ("", Some(0)), "{tool} {args:?}");
+        let mut lines: Vec<String> = out.lines().map(|l| l.trim_start_matches("./").to_string()).collect();
+        lines.sort();
+        lines
+    };
+    let found = lines("vgrep", &["--files", "."]);
+    assert_eq!(found, ["kept", "sub/kept"]);
+    assert_eq!(lines("vreplace", &["-l", "old", "new", "."]), found);
+    for name in names {
+        let now = if found.iter().any(|f| f == name) { "new\n" } else { "old\n" };
+        assert_eq!(std::fs::read_to_string(tree.join(name)).expect("a file"), now, "{name}");
+    }
+}
