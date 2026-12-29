@@ -9,7 +9,7 @@
 // Numbers are not compared with each other. A few thousand of them go through two passes, each of which puts every number where the
 // count of those with a smaller digit says: from the vector to one buffer, to another, and back. The two digits are the highest bits in
 // which the numbers differ, and what they leave open is put in order afterwards. More than 32768 are parted by eight bits first, in
-// their place. So the memory for it is at most 512 KiB, however long the vector is. Fewer than 80 are compared.
+// their place. So the memory for it is at most 512 KiB, however long the vector is. Fewer than 80 go through a network of pairs.
 //
 // Equal numbers cannot be told apart, so this order is also the stable one. For values that are equal and different, `sort.stable` keeps
 // the order in which they stood, and `sorted.vec` does not.
@@ -1201,6 +1201,226 @@ fn sorted.arrange_by(
   )
 }
 
+// ----- A network -----
+//
+// Batcher's odd-even merge sort: which places are put in order one after the other depends on the length alone, so the processor has
+// nothing to guess, and most pairs do not wait for the one before. Pairs of which one place is behind the end are left out, as if the
+// largest number stood there.
+
+// Puts the numbers at `i` and `j` in order. There is no branch that the processor would have to guess.
+fn sorted.pair(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), i: i64, j: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= i, i < j, j < n, n <= 1099511627776 {
+  let kept(v, len, same) = s;
+  let x = v[i];
+  let y = v[j];
+  let up = to(x) <= to(y);
+  let a = if up { x } else { y };
+  let b = if up { y } else { x };
+  ghost let l1 = vec.len_set(T, v, i, a);
+  ghost let l2 = vec.len_set(T, vec.set(v, i, a), j, b);
+  sorted.Kept.kept(T, to, from, n, vec.set(vec.set(v, i, a), j, b), auto, fn(ghost t) => {
+    ghost let v1: vec.Vec(T) = vec.set(v, i, a);
+    ghost let _ = same(t);
+    ghost let _ = sorted.many_set(
+      fn(h) => sorted.look(T, to, v, h), fn(h) => sorted.look(T, to, v1, h), 0, n, t, i, to(a),
+      sorted.look_set(T, to, v, i, a), fn(ghost h, ghost ne) => sorted.look_else(T, to, v, i, a, h)
+    );
+    ghost let _ = sorted.many_set(
+      fn(h) => sorted.look(T, to, v1, h), fn(h) => sorted.look(T, to, vec.set(v1, j, b), h), 0, n,
+      t, j, to(b), sorted.look_set(T, to, v1, j, b),
+      fn(ghost h, ghost ne) => sorted.look_else(T, to, v1, j, b, h)
+    );
+    ghost let _ = sorted.look_else(T, to, v, i, a, j);
+    ghost let _ = sorted.look_is(T, to, v, i);
+    ghost let _ = sorted.look_is(T, to, v, j);
+    ghost let _: sorted.one(to(a) == t) + sorted.one(to(b) == t)
+      == sorted.one(to(x) == t) + sorted.one(to(y) == t) = if up { auto } else { auto };
+    auto
+  })
+}
+
+// The same if there is a place `j`.
+fn sorted.pair_in(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), hi: i64, i: i64, j: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= i, i < j, hi <= n, n <= 1099511627776 {
+  if j < hi { sorted.pair(T, to, from, n, s, i, j) } else { s }
+}
+
+// Sorts the eight numbers from `lo` on, or those before `hi` if they are fewer.
+fn sorted.eight(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), lo: i64, hi: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= lo, lo < hi, hi <= n, n <= 1099511627776 {
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo, lo + 2);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 1, lo + 3);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 4, lo + 6);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 5, lo + 7);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo, lo + 4);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 1, lo + 5);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 2, lo + 6);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 3, lo + 7);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo, lo + 1);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 2, lo + 3);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 4, lo + 5);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 6, lo + 7);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 2, lo + 4);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 3, lo + 5);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 1, lo + 4);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 3, lo + 6);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 1, lo + 2);
+  let s = sorted.pair_in(T, to, from, n, s, hi, lo + 3, lo + 4);
+  sorted.pair_in(T, to, from, n, s, hi, lo + 5, lo + 6)
+}
+
+// `lo` and every eighth place behind it.
+fn sorted.eights(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), lo: i64, hi: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= lo, hi <= n, n <= 1099511627776 decreases n + 8 - lo {
+  if lo < hi {
+    sorted.eights(T, to, from, n, sorted.eight(T, to, from, n, s, lo, hi), lo + 8, hi)
+  } else {
+    s
+  }
+}
+
+// Puts each of the `left` numbers from `i` on in order with the one `k` places behind it; then the same `2 k` places on, as long as that
+// ends at `end`.
+fn sorted.across(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), i: i64, k: i64, left: i64, end: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= i, 0 < k, k <= 65536, 0 < left, left <= 65536, 0 <= end, end <= n,
+    n <= 1099511627776 decreases end - i {
+  if i < end - k {
+    let s = sorted.pair(T, to, from, n, s, i, i + k);
+    if left == 1 {
+      sorted.across(T, to, from, n, s, i + 1 + k, k, k, end)
+    } else {
+      sorted.across(T, to, from, n, s, i + 1, k, left - 1, end)
+    }
+  } else {
+    s
+  }
+}
+
+// `sorted.across` for `k` 1 and 2, and for a multiple of 4: four pairs in one turn.
+fn sorted.ones(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), i: i64, end: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= i, 0 <= end, end <= n, n <= 1099511627776 decreases end - i {
+  if i < end - 7 {
+    let s = sorted.pair(T, to, from, n, s, i, i + 1);
+    let s = sorted.pair(T, to, from, n, s, i + 2, i + 3);
+    let s = sorted.pair(T, to, from, n, s, i + 4, i + 5);
+    let s = sorted.pair(T, to, from, n, s, i + 6, i + 7);
+    sorted.ones(T, to, from, n, s, i + 8, end)
+  } else {
+    sorted.across(T, to, from, n, s, i, 1, 1, end)
+  }
+}
+
+fn sorted.twos(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), i: i64, end: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= i, 0 <= end, end <= n, n <= 1099511627776 decreases end - i {
+  if i < end - 7 {
+    let s = sorted.pair(T, to, from, n, s, i, i + 2);
+    let s = sorted.pair(T, to, from, n, s, i + 1, i + 3);
+    let s = sorted.pair(T, to, from, n, s, i + 4, i + 6);
+    let s = sorted.pair(T, to, from, n, s, i + 5, i + 7);
+    sorted.twos(T, to, from, n, s, i + 8, end)
+  } else {
+    sorted.across(T, to, from, n, s, i, 2, 2, end)
+  }
+}
+
+fn sorted.fours(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), i: i64, k: i64, left: i64, end: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= i, 4 <= k, k <= 65536, 0 < left, left <= 65536, 0 <= end, end <= n,
+    n <= 1099511627776 decreases end - i {
+  if i < end - k - 3 && 4 <= left {
+    let s = sorted.pair(T, to, from, n, s, i, i + k);
+    let s = sorted.pair(T, to, from, n, s, i + 1, i + 1 + k);
+    let s = sorted.pair(T, to, from, n, s, i + 2, i + 2 + k);
+    let s = sorted.pair(T, to, from, n, s, i + 3, i + 3 + k);
+    if left == 4 {
+      sorted.fours(T, to, from, n, s, i + 4 + k, k, k, end)
+    } else {
+      sorted.fours(T, to, from, n, s, i + 4, k, left - 4, end)
+    }
+  } else {
+    sorted.across(T, to, from, n, s, i, k, left, end)
+  }
+}
+
+fn sorted.halving(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), lo: i64, k: i64, end: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= lo, lo <= n, k <= 65536, 0 <= end, end <= n, n <= 1099511627776 decreases k {
+  if 4 <= k {
+    let s = sorted.fours(T, to, from, n, s, lo + k, k, k, end);
+    sorted.halving(T, to, from, n, s, lo, i64.shr_u(k, 1), end)
+  } else {
+    sorted.ones(T, to, from, n, sorted.twos(T, to, from, n, s, lo + 2, end), lo + 1, end)
+  }
+}
+
+// Merges each two parts of `k` numbers from `lo` on, each in order.
+fn sorted.merges(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), lo: i64, k: i64, hi: i64
+) -> sorted.Kept(T, to, from, n)
+  where 0 <= lo, lo <= n, 8 <= k, k <= 65536, 0 <= hi, hi <= n,
+    n <= 1099511627776 decreases hi - lo {
+  if lo < hi - k {
+    let end = std.min(hi, lo + 2 * k);
+    let s = sorted.fours(T, to, from, n, s, lo, k, k, end);
+    let s = sorted.halving(T, to, from, n, s, lo, i64.shr_u(k, 1), end);
+    sorted.merges(T, to, from, n, s, end, k, hi)
+  } else {
+    s
+  }
+}
+
+fn sorted.doubling(
+  ghost T: Type, to: (x: T) -> i64, ghost from: vec.Vec(T), ghost n: i64,
+  s: sorted.Kept(T, to, from, n), k: i64, hi: i64
+) -> sorted.Kept(T, to, from, n)
+  where 8 <= k, k <= 65536, 0 <= hi, hi <= n, n <= 1099511627776 decreases 65536 - k {
+  if k < hi && k <= 32768 {
+    sorted.doubling(T, to, from, n, sorted.merges(T, to, from, n, s, 0, k, hi), 2 * k, hi)
+  } else {
+    s
+  }
+}
+
+// Brings `v` in order with about `n / 4 * log2(n)^2` pairs.
+fn sorted.few(
+  ghost T: Type, to: (x: T) -> i64, ghost alone: sorted.Alone(T, to), v: vec.Vec(T)
+) -> sorted.Turned(T, v)
+  where vec.len(v) <= 1099511627776 {
+  let n = vec.len(v);
+  ghost let from: vec.Vec(T) = v;
+  let s = sorted.Kept.kept(T, to, from, n, v, auto, fn(ghost y) => auto);
+  sorted.of_kept(
+    T, to, alone, from, n, auto,
+    sorted.doubling(T, to, from, n, sorted.eights(T, to, from, n, s, 0, n), 8, n)
+  )
+}
+
 // ----- Every order -----
 
 // Sorts `v` with what `arrange` makes of it, if that is in order, and else with a heapsort. What is in order already stays, and what is
@@ -1263,13 +1483,17 @@ fn sorted.compared(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> sorted.T
   sorted.Turned.turned(T, v0, w, auto, swaps, is)
 }
 
-// Brings `v` in order by its numbers, or by comparing them where that is faster.
+// Brings `v` in order by its numbers.
 fn sorted.numbered(
   ghost T: Type, v: vec.Vec(T), to: (x: T) -> i64, ghost alone: sorted.Alone(T, to)
 ) -> sorted.Turned(T, v) {
   let n = vec.len(v);
-  if n < 80 || 1099511627776 < n {
-    sorted.compared(v, fn(ref x, ref y) => to(x) <= to(y))
+  if n < 80 {
+    sorted.few(T, to, alone, v)
+  } else if 1099511627776 < n {
+    // More than any memory holds. The heapsort of `sorted.by` would do it.
+    ghost let v0: vec.Vec(T) = v;
+    sorted.Turned.turned(T, v0, v, auto, sort.Swaps.start, refl(vec.Vec(T), v0))
   } else {
     sorted.arrange_by(T, to, alone, v, std.min(32768, n), 6)
   }

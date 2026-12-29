@@ -3909,7 +3909,7 @@ fn regex.put_pin(v: vec.Vec(i64), p: regex.Pin) -> vec.Vec(i64) {
   vec.push(vec.push(vec.push(vec.push(v, p.at), p.mask), p.lo), p.hi)
 }
 
-// Four numbers for each of the three pins, and how many of 100000 places pass them by `search.common`, if that is 2000 or less; else nothing.
+// Four numbers for each of the three pins, and how many of 100000 places pass them by `search.common`, if that is 5000 or less; else nothing.
 fn regex.pins_of(ref code: vec.Vec(regex.Inst), ref ranges: vec.Vec(regex.Range)) -> vec.Vec(i64) {
   let any = regex.Pin.pin(0, 0, 0, 255, 100000);
   let p = if vec.len(code) <= 2000 && vec.len(ranges) <= 4000 {
@@ -3925,7 +3925,7 @@ fn regex.pins_of(ref code: vec.Vec(regex.Inst), ref ranges: vec.Vec(regex.Range)
   } else {
     100000
   };
-  if share <= 2000 {
+  if share <= 5000 {
     let v = regex.put_pin(regex.put_pin(regex.put_pin(vec.with_capacity(13), p.a), p.b), p.c);
     vec.push(v, share)
   } else {
@@ -4274,6 +4274,7 @@ fn regex.is_plain(ref r: regex.Regex, ref x: search.Search) -> Bool {
     },
     never => false,
     always => false,
+    few(_, _, _) => false,
     many(_, _, _) => false,
   }
 }
@@ -5311,6 +5312,54 @@ fn regex.past(
   }
 }
 
+// A place, the state there and where the match begins that is under way.
+type regex.Trace(lo: i64, stop: i64) {
+  trace(i: i64, row: i64, start: i64) where ok: lo <= i && i <= stop,
+}
+
+// Whether the table says something else for a byte than the next state and that a match can begin.
+fn regex.halts(x: i64) -> Bool { i64.and(x, 43) != 0 || x < 512 }
+
+// Reads on where matches begin and come to nothing: as `regex.past`, but a start is noted, by no branch, for the processor could not guess where
+// they are. It ends behind `left` rounds of four bytes in which none began, as `regex.past` is faster there.
+fn regex.traced(
+  ghost n: i64, ghost lo: i64, ref t: I32s(n), mask: i64, ref s: Str, i: i64, stop: i64, row: i64,
+  start: i64, left: i64
+) -> regex.Trace(lo, stop)
+  where 0 <= mask, mask <= n - 256, 0 <= lo, lo <= i, i <= stop,
+    stop <= Str.len(s) decreases stop - i {
+  if i < stop - 3 && 0 < left {
+    let x = regex.step(t, mask, row, s, i);
+    if regex.halts(x) {
+      regex.Trace.trace(i, row, start)
+    } else {
+      let start = if i64.and(x, 4) != 0 { i } else { start };
+      let y = regex.step(t, mask, x, s, i + 1);
+      if regex.halts(y) {
+        regex.Trace.trace(i + 1, x, start)
+      } else {
+        let start = if i64.and(y, 4) != 0 { i + 1 } else { start };
+        let z = regex.step(t, mask, y, s, i + 2);
+        if regex.halts(z) {
+          regex.Trace.trace(i + 2, y, start)
+        } else {
+          let start = if i64.and(z, 4) != 0 { i + 2 } else { start };
+          let w = regex.step(t, mask, z, s, i + 3);
+          if regex.halts(w) {
+            regex.Trace.trace(i + 3, z, start)
+          } else {
+            let start = if i64.and(w, 4) != 0 { i + 3 } else { start };
+            let some = i64.and(i64.or(i64.or(x, y), i64.or(z, w)), 4);
+            regex.traced(t, mask, s, i + 4, stop, w, start, if some != 0 { 4 } else { left - 1 })
+          }
+        }
+      }
+    }
+  } else {
+    regex.Trace.trace(i, row, start)
+  }
+}
+
 // Reads from byte `i` to `stop`, until the table says less than `least` for a byte that leads to where no match is under way.
 fn regex.run(
   ghost n: i64, ref t: I32s(n), mask: i64, ref s: Str, i: i64, stop: i64, row: i64, start: i64,
@@ -5327,6 +5376,9 @@ fn regex.run(
       regex.run(t, mask, s, i + 1, stop, x, start, i, start, least)
     } else if more == 32 {
       regex.Read.read(i, i64.and(row, mask), start, end, from, 0)
+    } else if more == 4 && least <= 512 {
+      let trace(j, row, start) = regex.traced(n, i + 1, t, mask, s, i + 1, stop, x, i, 4);
+      regex.run(t, mask, s, j, stop, row, start, end, from, least)
     } else {
       let match_ = i64.and(more, 3);
       let from = if match_ == 0 {

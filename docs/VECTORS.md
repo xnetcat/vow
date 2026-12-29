@@ -395,7 +395,7 @@ A function with vectors is compiled two times for x86-64, and its first instruct
 program runs on every x86-64. `vow build --cpu avx2` leaves the first one out, and `--cpu native` does when this machine has AVX2: the
 file is smaller, all code of numbers may use the instructions of AVX, and on a processor without AVX2 the program says so and
 ends with status 134. Without AVX2, a search that needs `shuffle` can be slower than one
-byte at a time; in the library only the search for several words (`std/search.vow`) does. `std/encoding.vow` works without `shuffle`: base64
+byte at a time; in the library only the search for four words or more, or for some of one or two bytes (`std/search.vow`), does. `std/encoding.vow` works without `shuffle`: base64
 from `i64x4`, whose sums, shifts and bits are one instruction for each word also with `--no-simd`. `--no-opt`, and a program with `axiom`s of its
 own, whose accesses are checked when it runs, have no vector instructions.
 
@@ -443,7 +443,7 @@ must have, for places that few bytes fit, or for the bytes with which one can be
 saves less than it costs. It finds the runs of one class 64 bytes at a time.
 Cycles for each byte of 4 MB of C headers (`include/` of Linux 6.8, the first files in the order of their names), in the library before
 27 December 2026, now, and in the crate `regex` 1.13 of Rust (for bytes, without Unicode). They are the least of 3 runs on a machine with other work, and
-differ by up to a fifth from one measurement to the next:
+differ by up to a fifth from one measurement to the next. The row of `[A-Z][a-z]+ [A-Z][a-z]+` is from 29 December, over 2.6 MB of such headers:
 
 | Expression | before | now | Rust |
 |---|---:|---:|---:|
@@ -454,7 +454,7 @@ differ by up to a fifth from one measurement to the next:
 | `\bint\b` | 1.2 | 0.35 | 0.82 |
 | `struct\s+\w+\s*\*` | 1.9 | 0.99 | 0.97 |
 | `(?m)^#define\s+\w+` | 14.0 | 6.0 | 7.7 |
-| `[A-Z][a-z]+ [A-Z][a-z]+` | 8.0 | 8.9 | 6.3 |
+| `[A-Z][a-z]+ [A-Z][a-z]+` | 8.0 | 1.9 | 6.3 |
 | `[0-9]+` | 24.2 | 6.2 | 10.7 |
 | `\w+` | 60.5 | 17.9 | 34.3 |
 | `"[^"]*"` | 0.32 | 0.34 | 0.17 |
