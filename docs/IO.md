@@ -150,7 +150,8 @@ every step failing ([Library](LIBRARY.md)).
 
 `std/fs.vow` takes whole paths. Whoever may change a directory in one can put a link in its place, also between a look at it and the use. `std/dir.vow`
 is for names that somebody else wrote and for directories in which somebody else may write. A path begins at the open directory there, has to stay in it
-(`path.is_local`), and no link on it is followed.
+(`path.is_local`), and no link on it is followed. The tools of `apps/` that replace files work in open directories in
+the same way ([apps](../apps/README.md#files-that-a-tool-writes-again)).
 
 ```vow
 import "std/dir.vow";

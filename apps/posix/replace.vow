@@ -361,10 +361,63 @@ proc posix.why_nowhere(ref path: Str) -> i64 {
   }
 }
 
-// Opens the directory of what the user named. Links in `path` are followed, also at its end: here, and not again.
-proc posix.locate(ref path: Str) -> posix.Located {
+// The directory that a tool opened last, which the next file is often in. To open a directory takes many times as long on some systems as to look
+// at one.
+type posix.Last : Own { none, open(dir: io.Handle) }
+
+proc posix.forget_last(last: posix.Last) {
+  match last {
+    none => {},
+    open(h) => {
+      io.close(h);
+    },
+  }
+}
+
+// What is kept of a file that is done with: the directory in which it was named.
+proc posix.keep_last(s: posix.Spot) -> posix.Last {
+  let spot(dir, file, from, link, was) = s;
+  Str.drop(file);
+  Str.drop(link);
+  Str.drop(was);
+  match from {
+    some(h) => {
+      io.close(dir);
+      posix.Last.open(h)
+    },
+    none => posix.Last.open(dir),
+  }
+}
+
+// `posix.open_directory`, or `last` if that is the directory that `path` leads to now.
+proc posix.open_directory_or(ref path: Str, last: posix.Last) -> io.Open {
+  match last {
+    none => posix.open_directory(path),
+    open(h) => {
+      let at = posix.directory_of(path);
+      let now = posix.file_state(at);
+      Str.drop(at);
+      let same = match now {
+        none(_) => false,
+        state(_, _, _, _, device, inode, _) => match posix.handle_state(h) {
+          none(_) => false,
+          state(_, _, _, _, other, node, _) => device == other && inode == node,
+        },
+      };
+      if same {
+        io.Open.ok(h)
+      } else {
+        io.close(h);
+        posix.open_directory(path)
+      }
+    },
+  }
+}
+
+// Opens the directory of what the user named. Links in `path` are followed, also at its end: here, and not again. `last` is used or closed.
+proc posix.locate_after(ref path: Str, last: posix.Last) -> posix.Located {
   let named = fs.from_system(Str.clone(path));
-  match posix.open_directory(named) {
+  match posix.open_directory_or(named, last) {
     error(code) => {
       Str.drop(named);
       posix.Located.error(code)
@@ -401,6 +454,8 @@ proc posix.locate(ref path: Str) -> posix.Located {
     },
   }
 }
+
+proc posix.locate(ref path: Str) -> posix.Located { posix.locate_after(path, posix.Last.none) }
 
 // ----- The new file -----
 

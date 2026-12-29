@@ -25,11 +25,24 @@ fn vsed.free_options(o: vsed.Options) -> Unit {
 type vsed.Later { later(op: i64, x: i64) }
 
 // The new file of the one that is edited, and where the two are.
-type vsed.Editing : Own { nothing, of(x: posix.New, spot: posix.Spot) }
+type vsed.Editing : Own { nothing(last: posix.Last), of(x: posix.New, spot: posix.Spot) }
+
+// The directory that was kept of the file before.
+proc vsed.last_of(e: vsed.Editing) -> posix.Last {
+  match e {
+    nothing(last) => last,
+    of(x, spot) => {
+      posix.New.free(x);
+      posix.keep_last(spot)
+    },
+  }
+}
 
 proc vsed.drop_editing(e: vsed.Editing) {
   match e {
-    nothing => Unit.unit,
+    nothing(last) => {
+      posix.forget_last(last);
+    },
     of(x, spot) => {
       posix.New.free(x);
       posix.close_spot(spot);
@@ -236,8 +249,8 @@ proc vsed.close_file(
   };
   let src = posix.no_source();
   match x {
-    nothing => vsed.Moved.moved(
-      vsed.Files.files(names, next, -1, src, vsed.Editing.nothing, old, status), out
+    nothing(last) => vsed.Moved.moved(
+      vsed.Files.files(names, next, -1, src, vsed.Editing.nothing(last), old, status), out
     ),
     of(x, spot) => {
       let sink(h, held, _, before) = posix.flush(out);
@@ -259,10 +272,9 @@ proc vsed.close_file(
         status
       };
       posix.New.free(x);
-      posix.close_spot(spot);
+      let kept = vsed.Editing.nothing(posix.keep_last(spot));
       vsed.Moved.moved(
-        vsed.Files.files(names, next, -1, src, vsed.Editing.nothing, option.Owned.none(), status),
-        vsed.nowhere()
+        vsed.Files.files(names, next, -1, src, kept, option.Owned.none(), status), vsed.nowhere()
       )
     },
   }
@@ -305,7 +317,9 @@ proc vsed.next_file(
       }
     } else {
       // The directory of the file is opened once; the file is read and replaced there.
-      match posix.locate(names[next]) {
+      let last = vsed.last_of(x);
+      let x = vsed.Editing.nothing(posix.Last.none);
+      match posix.locate_after(names[next], last) {
         error(code) => {
           failed(names[next], code);
           vsed.Moved.moved(

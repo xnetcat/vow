@@ -60,6 +60,12 @@ file is still there and nobody changed it, its rights or its owner. If not, what
 that something failed. GNU sed replaces what is there. For a file that is written over, the tool opens it to write, looks whether it is the same, and only then cuts it off. So a link, another
 file or a pipe that somebody puts there gets nothing of the content.
 
+These tools open the directory of a file, and read, write and rename in it. A link in a name that you give them is followed once, when the file is opened. In a
+directory that `vreplace` goes through, and in a name from a patch, no link is followed, also not one that somebody puts there while the tool works. If somebody
+moves the directory of a file away in that time, `vsed -i`, `vtoml`, `vproto -o` and `vdiff --apply` change the file that they read, where it is then. `vreplace`
+opens the directory again before the new file takes the name, and leaves the file if it finds another directory. Outside Linux, a directory that may be passed
+through but not be read is `Permission denied`.
+
 `vsort -o` writes into the file itself, as GNU sort does. It opens it before it reads, and empties it when everything is sorted. The result goes into that file, whatever has its name by then.
 
 While a tool works, its unfinished files stand beside the file under names with six random letters and digits: `sedXXXXXX` for `vsed`, and `.vdiffXXXXXX`, `.vreplaceXXXXXX`, `.vtomlXXXXXX` and `.vprotoXXXXXX` for the others. After an

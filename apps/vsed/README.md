@@ -10,6 +10,8 @@ vsed -n '/^BEGIN/,/^END/p' log
 vsed ':a;N;$!ba;s/\n\n*/\n/g' text
 ```
 
+`-i` makes the new file beside the old one and renames it in the directory that it opened for reading ([more](../README.md#files-that-a-tool-writes-again)).
+
 `-i` writes a new file beside the old one, writes it to the disk and gives it the name in one step, so a stop at any time leaves the old text or the new one, unless the old file has to be written over. The new
 file has the permissions, the owner, the group, the access list and the extended attributes of the old one. Where it cannot have them, the old file is written over or stays as it is
 ([more](../README.md#files-that-a-tool-writes-again)). After an error while the script runs, a full disk for example, the file stays as it was.

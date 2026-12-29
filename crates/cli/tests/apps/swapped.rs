@@ -352,10 +352,8 @@ fn a_file_that_is_written_over_is_swapped_at_once() {
 /// Everything in `dir`: the names, what the files say, and when a name last came or went.
 fn outside_of(dir: &Path) -> (Vec<(String, String)>, i64, i64) {
     let entries = std::fs::read_dir(dir).expect("a directory");
-    let mut all: Vec<(String, String)> = entries
-        .map(|e| e.expect("an entry"))
-        .map(|e| (e.file_name().into_string().expect("text"), text_of(&e.path())))
-        .collect();
+    let mut all: Vec<(String, String)> =
+        entries.map(|e| e.expect("an entry")).map(|e| (e.file_name().into_string().expect("text"), text_of(&e.path()))).collect();
     all.sort();
     let meta = dir.metadata().expect("metadata");
     (all, meta.mtime(), meta.mtime_nsec())
@@ -406,19 +404,16 @@ fn a_directory_is_swapped_while_a_pipe_holds_the_tool() {
         let moved = work.join("moved");
         move_away(&sub, &moved, &outside);
         write_pipe(pause).join().expect("the pipe");
+        let out = child.wait_with_output().expect("the end");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(outside_of(&outside), before, "{tool} {args:?}: {err}");
         // `vsed` holds the directory open and changes the file that it read. `vreplace` opens it again, and it is not the same one.
-        if tool == "vsed" {
-            let out = child.wait_with_output().expect("the end");
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-            assert_eq!(text_of(&moved.join("f")), "a = 2\n");
-            if args[0] == "-i.old" {
-                assert_eq!(text_of(&moved.join("f.old")), OLD);
-            }
-        } else {
-            refused(child, "a directory", tool);
-            assert_eq!(text_of(&moved.join("f")), OLD);
+        assert_eq!(out.status.success(), tool == "vsed", "{err}");
+        assert_eq!(err.contains("changed since it was read"), tool == "vreplace", "{err}");
+        assert_eq!(text_of(&moved.join("f")), if tool == "vsed" { "a = 2\n" } else { OLD });
+        if args[0] == "-i.old" {
+            assert_eq!(text_of(&moved.join("f.old")), OLD);
         }
-        assert_eq!(outside_of(&outside), before, "{tool} {args:?}");
         assert_eq!(new_files(&moved), Vec::<String>::new(), "{tool} {args:?}");
     }
 }
