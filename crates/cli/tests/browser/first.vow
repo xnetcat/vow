@@ -7,9 +7,12 @@ import "std/ui/dom.vow";
 import "std/ui/kit.vow";
 
 type Model : Own {
-  model(words: Str, address: Str, picture: Str, typed: Str, heard: i64, asked: Bool, more: Bool),
+  model(
+    words: Str, address: Str, picture: Str, typed: Str, heard: i64, asked: Bool, more: Bool,
+    secret: Str, found: Str
+  ),
 } derive (free, json)
-type Msg { typed, notes, close }
+type Msg { typed, notes, close, secret, found }
 
 // The usual theme with typefaces of this name.
 fn theme(name: Str) -> look.Theme {
@@ -28,6 +31,19 @@ fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
         d, look.plain(), if 700 < width { "wide" } else { "narrow" }
       ),
     );
+    // A window that is wide has one field more, before the other.
+    let d = draw.window(d, fn(d, width, height) => {
+      let d = if 700 < width {
+        let d = kit.field(
+          d, kit.typed(kit.asks("secret", "Password"), draw.Typed.secret), m.secret, Msg.secret
+        );
+        kit.button(d, kit.Kind.plain, "Delete", Msg.close)
+      } else {
+        d
+      };
+      let d = kit.field(d, kit.asks("find", "Search"), m.found, Msg.found);
+      kit.button(d, kit.Kind.plain, "Save", Msg.close)
+    });
     let d = kit.link(d, "a link", Str.clone(m.address));
     let picture = draw.source(draw.open(d, draw.Role.picture, look.plain()), Str.clone(m.picture));
     let d = draw.done(draw.name(picture, Str.clone(m.words)));
@@ -51,7 +67,7 @@ fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
   })
 }
 
-fn empty() -> Model { Model.model("", "/", "", "", 0, false, false) }
+fn empty() -> Model { Model.model("", "/", "", "", 0, false, false, "", "") }
 
 proc read(ref data: Str) -> Model {
   match json.read(data, Model.from_json) {
@@ -66,14 +82,36 @@ proc read(ref data: Str) -> Model {
 proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(read(data)) }
 
 proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
-  let model(words, address, picture, typed, heard, asked, more) = m;
+  let model(words, address, picture, typed, heard, asked, more, secret, found) = m;
   match msg {
     typed => {
       Str.drop(typed);
-      ui.done(Model.model(words, address, picture, Str.clone(input.text), heard + 1, asked, more))
+      ui.done(
+        Model.model(
+          words, address, picture, Str.clone(input.text), heard + 1, asked, more, secret, found
+        ),
+      )
     },
-    close => ui.done(Model.model(words, address, picture, typed, heard, false, more)),
-    _ => ui.done(Model.model(words, address, picture, typed, heard, asked, more)),
+    close => ui.done(
+      Model.model(words, address, picture, typed, heard, false, more, secret, found)
+    ),
+    secret => {
+      Str.drop(secret);
+      ui.done(
+        Model.model(
+          words, address, picture, typed, heard + 1, asked, more, Str.clone(input.text), found
+        ),
+      )
+    },
+    found => {
+      Str.drop(found);
+      ui.done(
+        Model.model(
+          words, address, picture, typed, heard + 1, asked, more, secret, Str.clone(input.text)
+        ),
+      )
+    },
+    _ => ui.done(Model.model(words, address, picture, typed, heard, asked, more, secret, found)),
   }
 }
 

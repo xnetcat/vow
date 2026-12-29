@@ -264,6 +264,37 @@ await part("early", async () => {
     return [ui.log.splice(0), document.querySelector("#i").value, document.querySelector("#i").kept];
   }, t);
   assert.deepEqual(got, [[[1, "early", 0], [2, "on", 1]], "early", true]);
+  // What was typed, ticked or chosen in one field is never in another one, and goes with its own field to where that stands now. The first: what the server wrote; the second: what the program says.
+  const field = (id, type, more = {}) => ({ tag: "input", attrs: { id, type, ...more } });
+  const select = (id) => ({ tag: "select", attrs: { id }, kids: ["a", "b"].map((value) => ({ tag: "option", attrs: { value }, kids: [value] })) });
+  const box = (kid) => ({ tag: "label", kids: [kid] });
+  for (const [was, is, want] of [
+    [[field("secret", "password"), field("all", "checkbox"), select("pick"), field("paper", "file")], [field("find", "text"), field("other", "checkbox"), select("sort"), field("photo", "file")], ["", false, "a", 0]],
+    [[field("", "password")], [field("", "search")], [""]],
+    [[field("", "text", { name: "first" })], [field("", "text", { name: "last" })], [""]],
+    [[field("", "text", { name: "last" })], [field("", "text", { name: "last" })], ["typed"]],
+    [[field("x", "text"), field("secret", "password"), select("pick"), field("paper", "file"), field("all", "checkbox")].map(box), [field("all", "checkbox"), field("paper", "file"), select("pick"), field("secret", "password")].map(box), [true, 1, "b", "typed"]],
+  ]) {
+    const got = await page.call(async (was, is) => {
+      const of = (e) => (e.type === "checkbox" ? e.checked : e.type === "file" ? e.files.length : e.value);
+      await ui.boot({ tag: "main" });
+      const text = ui.textOf(was), { append } = document.body;
+      document.body.append = function (...n) {
+        append.apply(this, n);
+        for (const e of n[1].querySelectorAll("input,select")) {
+          if (e.type === "checkbox") e.checked = true;
+          else if (e.type === "file") { const all = new DataTransfer(); all.items.add(new File(["x"], "x.txt")); e.files = all.files; }
+          else e.value = e.localName === "select" ? "b" : "typed";
+        }
+      };
+      let root;
+      try { root = await ui.boot(is, text); } finally { document.body.append = append; }
+      ui.check(root.firstChild, is);
+      ui.log.splice(0);
+      return [...root.querySelectorAll("input,select")].map(of);
+    }, { tag: "main", kids: was }, { tag: "main", kids: is });
+    assert.deepEqual(got, want, JSON.stringify(is));
+  }
   // A page that the server wrote differently becomes what the program says.
   for (const text of ["<main><p>old</p></main>", "<div></div>text", "<main title=x data-b=c>text<input id=i class=old></main><p>more</p>", "<!-- c --><main><!-- c --><input id=i><input></main>"])
     await page.eval(`ui.boot(${JSON.stringify(t)}, ${JSON.stringify(text)}).then((r) => { if (r.childNodes.length !== 1) throw new Error("more than one"); ui.check(r.firstChild, ${JSON.stringify(t)}); })`);

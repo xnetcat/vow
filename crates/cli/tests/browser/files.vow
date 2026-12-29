@@ -5,7 +5,7 @@ import "std/ui/kit.vow";
 import "std/ui/stage.vow";
 
 type Model : Own { model(papers: vec.Vec(files.File), said: Str) }
-type Msg { choose, chosen, read, send, came, failed }
+type Msg { choose, chosen, read, less, send, sent, came, failed }
 
 fn free_model(m: Model) -> Unit {
   let model(papers, said) = m;
@@ -20,6 +20,7 @@ fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
     );
     let d = files.field(d, f, m.papers, Msg.choose);
     let d = kit.button(d, kit.Kind.plain, "Read", Msg.read);
+    let d = kit.button(d, kit.Kind.plain, "Without the last", Msg.less);
     let d = kit.button(d, kit.Kind.main, "Send", Msg.send);
     draw.within(
       draw.id(draw.open(d, draw.Role.none, look.plain()), "said"), fn(d) => draw.show(d, m.said)
@@ -42,12 +43,30 @@ proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
       files.free(papers);
       ui.done(Model.model(files.of(input.text), said))
     },
-    read => files.read(
-      ui.done(Model, Msg, Model.model(papers, said)), "papers", 0, 1000, Msg.came, Msg.failed
-    ),
-    send => files.send(
-      ui.done(Model, Msg, Model.model(papers, said)), "papers", "/papers", Msg.came, Msg.failed
-    ),
+    read => {
+      let id = if 0 < vec.len(papers) { papers[0].id } else { 0 };
+      files.read(ui.done(Model, Msg, Model.model(papers, said)), id, 1000, Msg.came, Msg.failed)
+    },
+    less => if 0 < vec.len(papers) {
+      let removed(papers, f) = vec.take_last(papers);
+      files.File.free(f);
+      ui.done(Model.model(papers, said))
+    } else {
+      ui.done(Model.model(papers, said))
+    },
+    send => {
+      let ids = files.ids(papers);
+      files.send(
+        ui.done(Model, Msg, Model.model(papers, said)), "papers", ids, "/papers", Msg.sent,
+        Msg.failed
+      )
+    },
+    // What was sent is not sent again.
+    sent => {
+      files.free(papers);
+      Str.drop(said);
+      ui.done(Model.model(vec.new(), $"came {input.number}: {input.text}"))
+    },
     came => {
       Str.drop(said);
       ui.done(Model.model(papers, $"came {input.number}: {input.text}"))
@@ -77,13 +96,13 @@ proc test.a_choice_is_shown_and_a_failure_is_said() -> Bool {
   Str.drop(none);
   let s = act(s, stage.reads("No file chosen"));
   let s = act(s, stage.press(draw.Role.button, "Papers"));
-  let two = "[{\"name\":\"a.txt\",\"size\":999,\"kind\":\"text/plain\"},{\"name\":\"b\",\"size\":12345678,\"kind\":\"\"}]";
+  let two = "[{\"id\":4,\"name\":\"a.txt\",\"size\":999,\"kind\":\"text/plain\"},{\"id\":5,\"name\":\"b\",\"size\":12345678,\"kind\":\"\"}]";
   let s = act(s, stage.Act.answer("papers", true, two));
   let s = act(s, stage.reads("a.txt"));
   let s = act(s, stage.reads("999 bytes"));
   let s = act(s, stage.reads("12.3 MB"));
   let s = act(s, stage.press(draw.Role.button, "Read"));
-  let s = act(s, stage.Act.answer("papers 0", false, "It is gone."));
+  let s = act(s, stage.Act.answer("file 4", false, "It is gone."));
   let s = act(s, stage.reads("failed 0: It is gone."));
   // An answer that is no list of files is no file.
   let s = act(s, stage.press(draw.Role.button, "Papers"));

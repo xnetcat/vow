@@ -67,6 +67,20 @@ try {
   await step("|", "Italic", "*|*");
   await step("|é🙂|", "Bold", "**|é🙂|**");
   await step("|  |", "Bold", "  **|**");
+  // Words that have the sign already lose theirs for that of the whole, and stars that do not belong together stay apart.
+  await step("|**a** and **b**|", "Ctrl+b", "**|a and b|**");
+  await step("|**a** and **b**|", "Italic", "***|a** and **b|***");
+  await step("|*a* and *b*|", "Italic", "*|a and b|*");
+  await step("**one |two| three**", "Bold", "**one** |two| **three**");
+  await step("|a *b* c|", "Bold", "**|a *b* c|**");
+  // Each paragraph and each entry has its own, and the signs before them stay.
+  await step("|one\n\ntwo|", "Bold", "**|one**\n\n**two|**");
+  await step("**|one**\n\n**two|**", "Bold", "|one\n\ntwo|");
+  await step("|- one\n- [ ] two\n# three|", "Bold", "- **|one**\n- [ ] **two**\n# **three|**");
+  await step("|one\ntwo|", "Italic", "*|one\ntwo|*");
+  // A piece of code is marked as a whole; what Markdown cannot say is left as it is.
+  await step("x `a|*|b` y", "Bold", "x **|`a*b`|** y");
+  await step("a| b.|c", "Bold", "a| b.|c");
   // Lines: all of those that are touched.
   await step("one\nt|wo\nthree", "Heading", "one\n## t|wo\nthree");
   await step("one\n## t|wo\nthree", "Heading", "one\nt|wo\nthree");
@@ -95,6 +109,11 @@ try {
   for (let n = 0; n < 4 && (await page.eval(`${field}.value`)) !== "ab"; n++) await page.key("Ctrl+z");
   assert.equal(await page.eval(`${field}.value`), "ab");
   await page.until("document.querySelector('#shown').innerText.trim() === 'ab'");
+
+  await put("|**a** and **b**\n\ntwo|");
+  await page.key("Ctrl+b");
+  await page.until("[...document.querySelectorAll('#shown [role=paragraph]')].map((e) => e.innerText).join() === 'a and b,two'");
+  assert.deepEqual(await page.eval("[...document.querySelectorAll('#shown [role=paragraph] div')].map((e) => [e.innerText, getComputedStyle(e).fontWeight])"), [["a and b", "700"], ["two", "700"]]);
 
   // Without the mouse: Shift+Tab goes from the field to the bar, the arrows go along in it, Tab goes back.
   await put("|x|");

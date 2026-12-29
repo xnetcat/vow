@@ -495,7 +495,8 @@ export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, Model.free) }
   `site.file` are the same for both kinds of page.
 - **What the server drew differently is corrected.** The program goes through the page once. A text, an attribute or an element that is not what `show` gives is changed, added or removed; the rest
   stays. This happens when the window is not as wide as the server was told, or when `data` is another state than the picture.
-- **What the user has typed stays**, with the focus, and `update` gets it as if it was typed after the start. A button that is pressed before the program runs does nothing.
+- **What the user has typed stays in its field**, with the focus, and `update` gets it as if it was typed after the start. The field is found by its `id`, also when it stands somewhere else now. When
+  the program has no field with that `id`, what was typed is gone, and the focus is in no other field. A button that is pressed before the program runs does nothing.
 - **Colours** for daylight and for the dark are both in the style sheet. What `show` asks of `draw.dark` is answered as in daylight.
 - **Dialogs and menus** that are open in the first picture are in the HTML, but nobody sees them until the program runs.
 - **`data` comes back from a page that the user controls**, like everything that a browser sends. It says what the page shows first, and nothing that a server may trust.
@@ -594,8 +595,16 @@ proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
       files.free(papers);
       ui.done(Model.model(letter, shown, files.of(input.text), said))
     },
-    send => files.send(ui.done(Model, Msg, m), "papers", "/papers", Msg.sent, Msg.failed),
-    sent => say(m, "The papers are there."),
+    send => {
+      let ids = files.ids(m.papers);
+      files.send(ui.done(Model, Msg, m), "papers", ids, "/papers", Msg.sent, Msg.failed)
+    },
+    // What was sent is not sent again.
+    sent => {
+      let model(letter, shown, papers, said) = m;
+      files.free(papers);
+      say(Model.model(letter, shown, vec.new(), said), "The papers are there.")
+    },
     failed => say(m, Str.clone(input.text)),
   }
 }
@@ -613,14 +622,15 @@ proc main() {}
 |---|---|
 | `files.field(d, f, chosen, press)` | a button and the names and sizes of the files, which a screen reader tells when they change |
 | `files.choose(s, key, kinds, many, chosen, failed)` | opens the dialog of the browser. It does so only right after a press or a key |
-| `files.of(input.text)` | the files that `chosen` brings, each with `name`, `size` and `kind` |
-| `files.read(s, key, i, most, read, failed)` | the text in the file `i`, which must be UTF-8 and at most `most` bytes |
-| `files.send(s, key, url, sent, failed)` | sends all of them as a form does, each as a field `file` for `std/multipart.vow` |
+| `files.of(input.text)` | the files that `chosen` brings, each with `id`, `name`, `size` and `kind` |
+| `files.read(s, id, most, read, failed)` | the text in the file `id`, which must be UTF-8 and at most `most` bytes |
+| `files.send(s, key, files.ids(chosen), url, sent, failed)` | sends the files that are in the list, as a form does it: each as a field `file` for `std/multipart.vow` |
 | `prose.field(d, f, lines, value, edit, mark)` | a field for Markdown with a bar for bold, italic, heading, list and link. Ctrl+B and Ctrl+I work, too, and the browser can undo each |
 | `prose.mark(s, id, x, edit, failed)` | does what the bar says to the words or lines that are chosen, or takes it away when it is there |
 | `prose.show(d, doc)` | the text as it looks: headings, lists, quotes, tables and code |
 
 - The program gets a file's name, size, kind and content, and no path. Name and kind come from the user's system, so a server has to check what it receives.
+- The list of the program says what is sent. A file that is taken out of it, or a list that is emptied, is not sent again. When the user leaves the dialog without choosing, no message comes.
 - The field holds plain text and shows the signs of Markdown. What is pasted into it brings no markup.
 - `prose.show` shows HTML as text and a picture as its description, and loads nothing. A link with `javascript:`, `data:` or another address that `html.is_safe_url` refuses is only its words.
 - In the bar the arrow keys move from one button to the next, and Tab stops once.
@@ -715,7 +725,7 @@ A list of 100,000 messages has about 230 elements on the page.
 - One page of `std/ui/dom.vow` at a time can be in a document. A second one fails with an error that says so.
 - The lines of `kit.list` and `kit.table` all have the same height.
 - `draw.each` keeps a line only in its own list. One that moves to another list is made anew.
-- Files are chosen, and the bar of `prose.field` works, in a browser only. A file cannot be dropped onto the page, and one file of a choice cannot be taken out: the user chooses again.
+- Files are chosen, and the bar of `prose.field` works, in a browser only. A file cannot be dropped onto the page.
 - `prose.field` shows the signs of Markdown while the text is written.
 - The controls speak English where they have words of their own: the names of months and "The month before", "Keep it".
 - Windows outside of a browser exist on macOS and Linux only ([Windows](#windows)). Terminals are another screen ([`TERMINAL.md`](TERMINAL.md#programs-that-fill-the-terminal)). [`internals/ui.md`](internals/ui.md) says what a screen has to do.

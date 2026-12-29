@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 
 const [, , PROGRAM, SITE, EXAMPLES, DIR] = process.argv;
-const EMPTY = { words: "Berths", address: "/", picture: "data:image/gif;base64,R0lGODlhAQABAAAAACw=", typed: "", heard: 0, asked: false, more: false };
+const EMPTY = { words: "Berths", address: "/", picture: "data:image/gif;base64,R0lGODlhAQABAAAAACw=", typed: "", heard: 0, asked: false, more: false, secret: "", found: "" };
 
 /** What a server answers: the policy, and the page. */
 function answer(program, args) {
@@ -151,12 +151,48 @@ try {
     const other = await open(right, { width });
     await other.run();
     alike(now, await other.call(tree), "corrected");
-    const [same] = await page.call(kept);
-    assert.ok(same >= 8, `${same} elements stayed`);
+    const [stay, all] = await page.eval("[window.before.filter((e) => e.isConnected).length, window.before.length]");
+    assert.ok(stay >= 8, `${stay} of ${all} elements stayed`);
     assert.equal(await page.eval("document.querySelector('dialog')?.matches(':modal') ?? false"), is.asked ?? false);
     assert.deepEqual([...page.errors, ...other.errors], []);
     await page.close();
     await other.close();
+  }
+
+  // The server drew a field more than this window has. What was typed into it is in no other field, and who types on does not type into another one.
+  {
+    const page = await open(first({}, {}, 1000), { width: 500 });
+    await page.click("#secret");
+    await page.type("hunter2");
+    await page.run();
+    const at = () => page.eval("[!!document.querySelector('#secret'), document.querySelector('#find').value, document.activeElement === document.body, document.body.innerText.includes('0 heard')]");
+    assert.deepEqual(await at(), [false, "", true, true]);
+    await page.type("x");
+    assert.deepEqual(await at(), [false, "", true, true]);
+    assert.ok(!(await page.eval("document.documentElement.outerHTML + [...document.querySelectorAll('input,textarea')].map((e) => e.value)")).includes("hunter2"));
+    assert.deepEqual(page.errors, []);
+    await page.close();
+  }
+  // What was typed into the other one stays in it, with the focus and what is chosen, although it stands somewhere else now; both ways.
+  for (const [from, width] of [[1000, 500], [500, 1000], [1000, 1000]]) {
+    const page = await open(first({}, {}, from), { width });
+    await page.click("#find");
+    await page.type("boats");
+    await page.eval("void (window.field = document.querySelector('#find'), field.setSelectionRange(1, 3))");
+    await page.run();
+    assert.deepEqual(await page.eval("[document.querySelector('#find') === field, field.value, document.activeElement === field, field.selectionStart, field.selectionEnd, document.body.innerText.includes('1 heard')]"),
+      [true, "boats", true, 1, 3, true], `${from} to ${width}`);
+    assert.equal(await page.eval("document.querySelector('#secret')?.value ?? ''"), "");
+    assert.deepEqual(page.errors, []);
+    await page.close();
+  }
+  // The focus does not go from one button to another.
+  {
+    const page = await open(first({}, {}, 1000), { width: 500 });
+    await page.eval("[...document.querySelectorAll('button')].find((b) => b.innerText === 'Delete').focus()");
+    await page.run();
+    assert.equal(await page.eval("document.activeElement === document.body"), true);
+    await page.close();
   }
 
   // A dialog is not seen before the program can answer it.

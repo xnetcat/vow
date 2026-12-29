@@ -4,10 +4,10 @@
 //
 //   choose => files.choose(ui.done(Model, Msg, s), "papers", ".pdf", true, Msg.chosen, Msg.failed),   // the browser asks the user
 //   chosen => .. files.of(input.text) ..                                                      // what they are called and how large they are
-//   send => files.send(ui.done(Model, Msg, s), "papers", "/papers", Msg.sent, Msg.failed),
+//   send => { let ids = files.ids(s.papers); files.send(ui.done(Model, Msg, s), "papers", ids, "/papers", Msg.sent, Msg.failed) },
 //
-// The program names a choice by its `key` and never has a path: the browser keeps the files and lets the page have only those that the user chose. A new choice with the
-// same key takes the place of the one before. When the user leaves the dialog without choosing, `chosen` comes with what was there before.
+// The browser keeps the files, and the program has a list with a number for each and never a path. The list says what is sent: a file that the program takes out of it is not sent any more. A new
+// choice with the same `key` takes the place of the one before. When the user leaves the dialog without choosing, no message comes.
 //
 // The effects also work on pages of `std/html.vow`, for a button of the page's own. A window (`vow run --window`) and a terminal have no such dialog: there `failed` comes, and its
 // text says so.
@@ -20,8 +20,8 @@ import "std/ui/look.vow";
 import "std/ui/draw.vow";
 import "std/ui/kit.vow";
 
-// `kind` is the media type by the end of the name, such as "text/csv", or "". Name and type are what the user's system says: a server has to look for itself.
-type files.File : Own { file(name: Str, size: i64, kind: Str) } derive (free, json)
+// `id`: the number that the browser gave to the file. `kind` is the media type by the end of the name, such as "text/csv", or "". Name and type are what the user's system says: a server has to look for itself.
+type files.File : Own { file(id: i64, name: Str, size: i64, kind: Str) } derive (free, json)
 
 proc files.asked(o: json.Value) -> Str { json.to_str(o) }
 
@@ -49,24 +49,30 @@ proc files.of(ref s: Str) -> vec.Vec(files.File) {
 
 fn files.free(v: vec.Vec(files.File)) -> Unit { vec.free_all(v, fn(f) => files.File.free(f)) }
 
-// `read` comes with what is in the file number `i` of the choice, which has to be text in UTF-8 and at most `most` bytes long. A byte order mark at its beginning is left out.
+// `read` comes with what is in the file with the number `id`, which has to be text in UTF-8 and at most `most` bytes long. A byte order mark at its beginning is left out.
 proc files.read(
-  ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str, i: i64, most: i64, read: M, failed: M
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), id: i64, most: i64, read: M, failed: M
 ) -> ui.Step(S, M) {
-  let name = $"{key} {i}";
-  let o = json.put(json.object(), "key", json.Value.text(key));
-  let o = json.put(json.put(o, "i", json.Value.int(i)), "most", json.Value.int(most));
-  ui.custom(s, name, "files.read", files.asked(o), read, failed)
+  let o = json.put(json.object(), "id", json.Value.int(id));
+  let o = json.put(o, "most", json.Value.int(most));
+  ui.custom(s, $"file {id}", "files.read", files.asked(o), read, failed)
 }
 
-// Sends the files of the choice to `url` in one POST, as a form does it: each is a field `file` (`std/multipart.vow` reads them). `sent` comes with the text of the answer when its status is 200
-// to 299, else `failed` with it, or with why there was none. `input.number` is the status, 0 without an answer. `ui.cancel` with the name `KEY send` ends it.
+// The numbers of the files.
+proc files.ids(ref chosen: vec.Vec(files.File)) -> json.Value {
+  json.Value.list(
+    vec.fold(chosen, vec.new(json.Value), fn(v, ref f) => vec.push(v, json.Value.int(f.id)))
+  )
+}
+
+// Sends the files in `ids` (`files.ids`) to `url` in one POST, as a form does it: each is a field `file` (`std/multipart.vow` reads them). `sent` comes with the text of the answer when its
+// status is 200 to 299, else `failed` with it, or with why there was none. `input.number` is the status, 0 without an answer. `ui.cancel` with the name `KEY send` ends it.
 proc files.send(
-  ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str, url: Str, sent: M, failed: M
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str, ids: json.Value, url: Str, sent: M,
+  failed: M
 ) -> ui.Step(S, M) {
-  let name = $"{key} send";
-  let o = json.put(json.object(), "key", json.Value.text(key));
-  let o = json.put(o, "url", json.Value.text(url));
+  let name = Str.concat(key, " send");
+  let o = json.put(json.put(json.object(), "ids", ids), "url", json.Value.text(url));
   ui.custom(s, name, "files.send", files.asked(o), sent, failed)
 }
 

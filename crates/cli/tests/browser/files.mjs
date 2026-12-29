@@ -42,7 +42,7 @@ try {
   await page.send("Page.setInterceptFileChooserDialog", { enabled: true });
   const status_ = () => page.eval("document.querySelector('[role=status]').innerText");
   const until = (text) => page.until(`document.querySelector('#said').textContent.startsWith(${JSON.stringify(text)})`);
-  const button = async (name) => { await page.eval(`void ([...document.querySelectorAll('button')].find((b) => b.innerText === ${JSON.stringify(name)}).id ||= ${JSON.stringify(`b-${name}`)})`); await page.click(`#b-${name}`); };
+  const button = async (name) => { const id = `b-${name.replaceAll(" ", "-")}`; await page.eval(`void ([...document.querySelectorAll('button')].find((b) => b.innerText === ${JSON.stringify(name)}).id ||= ${JSON.stringify(id)})`); await page.click(`#${id}`); };
   /** Opens the dialog with a key and takes these files. */
   const choose = async (paths) => {
     const opened = page.once("Page.fileChooserOpened");
@@ -54,6 +54,15 @@ try {
     await page.frame();
   };
 
+  /** Opens the dialog and leaves it without a file. */
+  const leave = async () => {
+    const opened = page.once("Page.fileChooserOpened");
+    await page.click("#papers");
+    const { backendNodeId } = await opened, { object } = await page.send("DOM.resolveNode", { backendNodeId });
+    await page.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { this.dispatchEvent(new Event('cancel')); }" });
+    await page.frame();
+  };
+
   // What a reader of the screen is told.
   const { nodes } = await page.send("Accessibility.getFullAXTree"), node = (role, name) => nodes.find((n) => n.role?.value === role && (!name || n.name?.value === name));
   assert.equal(node("button", "Papers").description.value, "Text, up to 1 KB each.");
@@ -62,7 +71,7 @@ try {
   await button("Read");
   await until("failed 0: There is no such file.");
   await button("Send");
-  await until("failed 0: There is no such file.");
+  await until("failed 0: No file is chosen.");
 
   const strange = `"><img src=x onerror=window.bad=1>\n;é.txt`;
   await choose([file("a.txt", "één\r\ntwo\u0000"), file(strange, "<b>")]);
@@ -74,19 +83,28 @@ try {
   await button("Send");
   await until("came 200: 2 papers");
   assert.deepEqual(got.map(([url, key, , type, text]) => [url, key, type, text]), [["/papers", "file", "text/plain", "één\r\ntwo\u0000"], ["/papers", "file", "text/plain", "<b>"]]);
+  // The program emptied its list, so the browser sends nothing either, also after a dialog that was left.
+  assert.equal(await status_(), "No file chosen");
+  got = [];
+  await button("Send");
+  await until("failed 0: No file is chosen.");
+  await leave();
+  assert.equal(await status_(), "No file chosen");
+  await button("Send");
+  await until("failed 0: No file is chosen.");
+  assert.deepEqual(got, []);
+  // Only what is in the list is sent.
+  await choose([file("a.txt", "1"), file("b.txt", "2"), file("c.txt", "3")]);
+  await page.until("document.querySelector('[role=status]').innerText.includes('c.txt')");
+  await button("Without the last");
   status = 413;
   await button("Send");
   await until("failed 413: too much");
 
+  assert.deepEqual(got.map((f) => f[4]), ["1", "2"]);
   // The user closes the dialog: what was chosen stays.
-  {
-    const opened = page.once("Page.fileChooserOpened");
-    await page.click("#papers");
-    const { backendNodeId } = await opened, { object } = await page.send("DOM.resolveNode", { backendNodeId });
-    await page.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { this.dispatchEvent(new Event('cancel')); }" });
-    await page.frame();
-    assert.ok((await status_()).includes("a.txt"));
-  }
+  await leave();
+  assert.ok((await status_()).includes("a.txt"));
 
   for (const [name, bytes, why] of [["large.txt", "x".repeat(1001), "large.txt has 1001 bytes, and 1000 are allowed."], ["bytes.txt", Buffer.from([0x61, 0xff, 0xfe]), "bytes.txt is not text in UTF-8."]]) {
     await choose([file(name, bytes)]);

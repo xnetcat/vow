@@ -271,8 +271,9 @@ function kitOf(root, host) {
     for (const l of layers) if (!isConnected.call(l.e)) last ??= l;
     layers = layers.filter((l) => isConnected.call(l.e));
     const lost = () => document.activeElement === document.body || !document.activeElement;
-    // Back to where the focus was, or near it when that is gone or cannot have it any more.
-    if (last || was.length) for (const n of [...(last?.back ?? []), ...was]) {
+    // Back to where the focus was, or near it when that is gone or cannot have it any more. Not near it in the picture of a server: who is typing would go on in another field.
+    if (last || was.length) for (const n of [...(last?.back ?? []), ...(first ? was.slice(0, 1) : was)]) {
+      if (first && !isConnected.call(n)) break;
       if (!lost()) break;
       if (!isConnected.call(n)) continue;
       n.focus({ preventScroll: true });
@@ -578,9 +579,9 @@ function markOf(text) {
   if (e?.localName !== "textarea" || e.disabled || e.readOnly) throw new Error("There is no such field.");
   const all = e.value;
   let from = e.selectionStart, to = e.selectionEnd;
+  e.focus();
   /** Puts `s` in place of what is between `a` and `b`, as typing does, so that it can be undone. */
   const write = (a, b, s, start, end) => {
-    e.focus();
     e.setSelectionRange(a, b);
     if (all.slice(a, b) !== s && !(document.execCommand(s ? "insertText" : "delete", false, s) && e.value === all.slice(0, a) + s + all.slice(b))) {
       e.value = all.slice(0, a) + s + all.slice(b);
@@ -610,45 +611,145 @@ function markOf(text) {
     if (from === to) write(from, to, s, from + 1, from + 1); else write(from, to, s, from + s.length - 1 - address.length, from + s.length - 1);
     return e.value;
   }
-  // How many stars there are on both sides: 1 is italic, 2 bold, 3 both. They may be chosen, too.
-  let inner = 0;
-  while (inner < 3 && to - from > 2 * inner + 1 && all[from + inner] === "*" && all[to - 1 - inner] === "*") inner++;
-  from += inner; to -= inner;
-  let n = 0;
-  while (n < 3 && from - n > 0 && all[from - n - 1] === "*" && all[to + n] === "*") n++;
-  const one = what === "bold" ? 2 : 1, now = n & one ? n - one : n + one, stars = "*".repeat(now);
-  write(from - n, to + n, stars + all.slice(from, to) + stars, from - n + now, to - n + now);
+  const one = what === "bold" ? 2 : 1;
+  if (from === to) {
+    // No word: a place for one. How many stars there are on both sides: 1 is italic, 2 bold, 3 both.
+    let n = 0;
+    while (n < 3 && from - n > 0 && all[from - n - 1] === "*" && all[to + n] === "*") n++;
+    const now = n & one ? n - one : n + one;
+    write(from - n, to + n, "*".repeat(2 * now), from - n + now, from - n + now);
+    return e.value;
+  }
+  // The paragraphs that are touched, each as its letters and which of them are bold or italic. The signs of a list, a heading or a quote stand before the letters.
+  const parts = [];
+  let at = 0;
+  for (const line of all.split("\n")) {
+    const [sign] = /^(\s*(>|#{1,6}|[-*+]|\d+[.)])(\s+|$)(\[[ xX]\]\s+)?)*/.exec(line), last = parts.at(-1);
+    if (last?.open && line.trim() && !sign) last.end = at + line.length; else parts.push({ start: at + sign.length, end: at + line.length, open: line.trim() && !/^\s*#/.test(line) });
+    at += line.length + 1;
+  }
+  const touched = parts.filter((p) => p.start < to && p.end > from && all.slice(p.start, p.end).trim());
+  for (const p of touched) {
+    p.letters = lettersOf(all.slice(p.start, p.end));
+    // Of a piece of code all or nothing; signs do nothing in it.
+    p.mine = p.letters.filter((l) => l.text.trim() && p.start + l.at < to && p.start + l.at + l.text.length > from);
+  }
+  const mine = touched.flatMap((p) => p.mine), off = mine.every((l) => l.how & one);
+  if (!mine.length) return e.value;
+  for (const p of touched) {
+    if (!p.mine.length) continue;
+    const a = p.letters.indexOf(p.mine[0]), b = p.letters.indexOf(p.mine.at(-1));
+    for (const l of p.letters.slice(a, b + 1)) l.how = off ? l.how & ~one : l.how | one;
+  }
+  // What is written back; the first and the last letter that were chosen are chosen again.
+  let out = "", done = touched[0].start, start = 0, end = 0;
+  for (const p of touched) {
+    out += all.slice(done, p.start);
+    done = p.end;
+    if (!p.mine.length) { out += all.slice(p.start, p.end); continue; }
+    const { text, places } = starsOf(p.letters), same = lettersOf(text);
+    // Stars that would mean something else, as with words that overlap within a word: nothing is done.
+    if (same.length !== p.letters.length || same.some((l, k) => l.text !== p.letters[k].text || (l.text.trim() && l.how !== p.letters[k].how))) return e.value;
+    if (p.mine[0] === mine[0]) start = touched[0].start + out.length + places[p.letters.indexOf(mine[0])];
+    if (p.mine.at(-1) === mine.at(-1)) end = touched[0].start + out.length + places[p.letters.indexOf(mine.at(-1))] + mine.at(-1).text.length;
+    out += text;
+  }
+  write(touched[0].start, done, out, start, end);
   return e.value;
+}
+
+/**
+ * The letters of a paragraph of Markdown without the stars that are signs: `text`, `at` where it stands, and `how`: 1 italic, 2 bold, 3 both. A piece of code, an address and what follows a
+ * backslash are one letter each. Stars belong together as CommonMark says it.
+ */
+function lettersOf(s) {
+  const all = [], runs = [];
+  for (const m of s.matchAll(/\\[^]|(\x60+)(?!\x60)[^]*?(?<!\x60)\1(?!\x60)|\x60+|\]\([^()\s]*\)|<[a-zA-Z][^<>\s]*>|\*+|[^]/gu)) {
+    const [text] = m, l = { text, at: m.index, how: 0 };
+    if (/^\*+$/.test(text)) {
+      const before = s[m.index - 1] ?? " ", after = s[m.index + text.length] ?? " ";
+      const gap = (c) => /\s/.test(c), sign = (c) => /[\p{P}\p{S}]/u.test(c);
+      const opens = !gap(after) && (!sign(after) || gap(before) || sign(before)), closes = !gap(before) && (!sign(before) || gap(after) || sign(after));
+      const stars = Array.from(text, (c, k) => ({ text: c, at: m.index + k, how: 0 }));
+      all.push(...stars);
+      runs.push({ opens, closes, size: stars.length, stars });
+    } else all.push(l);
+  }
+  const gone = new Set(), open = [];
+  for (const r of runs) {
+    while (r.closes && r.stars.length) {
+      const k = open.findLastIndex((o) => !((o.closes || r.opens) && (o.size + r.size) % 3 === 0 && (o.size % 3 || r.size % 3)));
+      if (k < 0) break;
+      const o = open[k], n = o.stars.length > 1 && r.stars.length > 1 ? 2 : 1;
+      open.length = k + 1;
+      const a = o.stars.splice(-n), b = r.stars.splice(0, n);
+      for (const l of all.slice(all.indexOf(a[0]), all.indexOf(b[0]))) l.how |= n;
+      for (const l of [...a, ...b]) gone.add(l);
+      if (!o.stars.length) open.pop();
+    }
+    if (r.opens && r.stars.length) open.push(r);
+  }
+  return all.filter((l) => !gone.has(l));
+}
+
+/** The text of letters with stars for how they look, and where each letter stands in it. */
+function starsOf(letters) {
+  const how = letters.map((l) => l.how);
+  // No star next to a gap.
+  for (const one of [1, 2]) for (let k = 0; k < how.length; k++) if (how[k] & one) {
+    const a = k;
+    while (how[k] & one) k++;
+    let b = k;
+    for (let i = a; i < b && !letters[i].text.trim(); i++) how[i] &= ~one;
+    while (b > a && !letters[b - 1].text.trim()) how[--b] &= ~one;
+  }
+  const until = (k, one) => { while (how[k] & one) k++; return k; };
+  const places = [], open = [];
+  let text = "";
+  for (let k = 0; k <= letters.length; k++) {
+    const now = how[k] ?? 0;
+    // What ends here, and what stands inside of it.
+    while (open.some((n) => !(now & n))) text += "*".repeat(open.pop());
+    for (const n of [1, 2].filter((n) => now & n && !open.includes(n)).sort((a, b) => until(k, b) - until(k, a) || a - b)) { open.push(n); text += "*".repeat(n); }
+    if (k < letters.length) { places.push(text.length); text += letters[k].text; }
+  }
+  return { text, places };
 }
 
 // ----- Files of std/ui/files.vow -----
 
-/** The effects of `std/ui/files.vow`. Each is given what the program asks as JSON, and a signal that says when nobody waits any more. */
+/**
+ * The effects of `std/ui/files.vow`. Each is given what the program asks as JSON, and a signal that says when nobody waits any more. It gives a text, an array of whether it went well, a
+ * number and a text, or null when there is nothing to say. The program names a file by its number, so only what it still has in its list can be read or sent.
+ */
 function filesOf() {
-  const chosen = new Map(); // by key: the files that the user chose
+  const files = new Map(); // by number: the file, and the key of the choice that it is from
+  let last = 0;
   let asked = null; // kept, since the browser forgets an element that nobody has, with its dialog
-  const listed = (key) => JSON.stringify((chosen.get(key) ?? []).map((f) => ({ name: f.name, size: f.size, kind: f.type })));
+  const file = (id) => { const f = files.get(id)?.[0]; if (!f) throw new Error("There is no such file."); return f; };
   return {
     "files.choose": (text) => new Promise((done, failed) => {
       const { key, kinds, many } = JSON.parse(text);
       if (navigator.userActivation?.isActive === false) { failed(new Error("A file can only be chosen right after a press or a key.")); return; }
       asked = document.createElement("input");
       Object.assign(asked, { type: "file", accept: kinds, multiple: many });
-      asked.addEventListener("change", (e) => { chosen.set(key, [...e.target.files]); done(listed(key)); });
-      asked.addEventListener("cancel", () => done(listed(key)));
+      asked.addEventListener("change", (e) => {
+        for (const [id, [, k]] of files) if (k === key) files.delete(id);
+        done(JSON.stringify([...e.target.files].map((f) => { files.set(++last, [f, key]); return { id: last, name: f.name, size: f.size, kind: f.type }; })));
+      });
+      asked.addEventListener("cancel", () => done(null));
       asked.click();
     }),
     "files.read": async (text) => {
-      const { key, i, most } = JSON.parse(text), f = chosen.get(key)?.[i];
-      if (!f) throw new Error("There is no such file.");
+      const { id, most } = JSON.parse(text), f = file(id);
       if (f.size > most) throw new Error(`${f.name} has ${f.size} bytes, and ${most} are allowed.`);
       const bytes = await f.arrayBuffer().catch(() => { throw new Error(`${f.name} could not be read. It may have changed since it was chosen.`); });
       try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new Error(`${f.name} is not text in UTF-8.`); }
     },
     "files.send": async (text, signal) => {
-      const { key, url } = JSON.parse(text), all = chosen.get(key) ?? [], body = new FormData();
-      if (!all.length) throw new Error("There is no such file.");
-      for (const f of all) body.append("file", f, f.name);
+      const { ids, url } = JSON.parse(text), body = new FormData();
+      if (!ids.length) throw new Error("No file is chosen.");
+      for (const f of ids.map(file)) body.append("file", f, f.name);
       const r = await fetch(url, { method: "POST", headers: { accept: "application/json, text/plain;q=0.9, */*;q=0.1" }, body, signal });
       return [r.ok, r.status, await r.text()];
     },
@@ -724,6 +825,36 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     const above = () => outer.filter((_, k) => (adopting ? k % 3 === 1 : k % 2 === 0));
     // While adopting: the attributes that the open element should have, or null when it is new.
     let has = null;
+    // While adopting: the fields that were there, by their ids. What somebody typed into one or ticked is meant for that field and for no other.
+    const fields = new Map();
+    if (adopting) for (const e of root.querySelectorAll("input[id],textarea[id],select[id]")) if (!fields.has(e.id)) fields.set(e.id, e);
+    /** The attributes `id`, `name` and `type` that the operations after the one at `i` give to the element that it opens. */
+    const named = (i) => {
+      const r = { id: "", name: "", type: "text" };
+      for (let from = at; ; ) {
+        i += 2;
+        const w = words[i], kind = w & 255, x = w >>> 8, y = words[i + 1];
+        const key = kind === 5 ? all.slice(from, from + x).toLowerCase() : kind === 27 ? ATTRIBUTES[x] : "";
+        if (kind === 5 || kind === 6 || kind === 12) from += x;
+        if (Object.hasOwn(r, key)) r[key] = all.slice(from, from + y);
+        if (kind === 5 || kind === 20 || kind === 22 || kind === 27) from += y;
+        else if (![6, 12, 21, 23, 24, 28, 29, 30].includes(kind)) return r;
+      }
+    };
+    /** Whether the element that the operation at `i` opens is there already. Then it is `c`. `fits`: whether an element is of the right kind. */
+    const there = (i, fits) => {
+      const { id, name, type } = named(i), old = fields.get(id);
+      if (old && old !== c && fits(old)) {
+        // It stood somewhere else.
+        for (let k = 0; k < outer.length; k++) if (outer[k] === old) outer[k] = nextOf.call(old);
+        if (isConnected.call(p)) move(p, old, c); else insertBefore.call(p, old, c);
+        c = old;
+      }
+      if (!c || kindOf.call(c) !== 1 || !fits(c) || (getAttribute.call(c, "id") ?? "") !== id) return false;
+      if (!id && /^(input|textarea|select)$/.test(nameOf.call(c)) && ((getAttribute.call(c, "name") ?? "") !== name || (getAttribute.call(c, "type") ?? "text") !== type)) return false;
+      fields.delete(id);
+      return true;
+    };
     for (let i = 0; i < words.length; i += 2) {
       const w = words[i], x = w >>> 8, y = words[i + 1];
       switch (w & 255) {
@@ -743,7 +874,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           if (adopting) {
             while (c && kindOf.call(c) === 8) { const n = c; c = nextOf.call(c); n.remove(); }
             outer.push(has);
-            if (c && kindOf.call(c) === 1 && nameOf.call(c) === (spaceOf.call(c) === HTML ? tag.toLowerCase() : tag)) {
+            if (there(i, (c) => nameOf.call(c) === (spaceOf.call(c) === HTML ? tag.toLowerCase() : tag))) {
               outer.push(p, c); p = c; c = firstOf.call(p); has = new Set();
               break;
             }
@@ -756,8 +887,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           const e = p;
           if (has) {
             if (nameOf.call(e) !== "textarea" && !(MARKUP in e)) while (c) { const n = c; c = nextOf.call(c); removeNode(n); }
-            const attributes = attributesOf.call(e);
-            if (kit || attributes.length !== has.size) for (const a of [...attributes]) if (!has.has(a.name.toLowerCase())) removeAttribute.call(e, a.name);
+            for (const a of [...attributesOf.call(e)]) if (!has.has(a.name.toLowerCase())) removeAttribute.call(e, a.name);
             c = nextOf.call(outer.pop()); p = outer.pop();
           } else { c = outer.pop(); p = outer.pop(); insertBefore.call(p, e, c); }
           if (adopting) has = outer.pop();
@@ -837,7 +967,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
           if (adopting) {
             while (c && kindOf.call(c) === 8) { const n = c; c = nextOf.call(c); n.remove(); }
             outer.push(has);
-            if (c && kindOf.call(c) === 1 && nameOf.call(c) === nameOf.call(e) && kit.roleOf(c) === kit.roleOf(e)) {
+            if (there(i, (c) => nameOf.call(c) === nameOf.call(e) && kit.roleOf(c) === kit.roleOf(e))) {
               outer.push(p, c); p = c; c = firstOf.call(p); has = kit.adopt(p, e);
               if (x) { has.add("class"); setAttribute.call(p, "class", `k${x}`); }
               break;
@@ -953,6 +1083,9 @@ export async function mount(root, module, { name = "page", effects = {}, imports
     const inside = active && active !== document.body && root.contains(active);
     const from = inside ? active.selectionStart : null, to = inside ? active.selectionEnd : null;
     const near = kit && inside ? kit.around(active) : [];
+    // What a button of a server says, which has no name but that.
+    const words = (e) => (e.id || "value" in e && e.localName !== "button" ? "" : `${getAttribute.call(e, "aria-label") ?? ""} ${e.textContent}`);
+    const spoke = first && inside ? words(active) : null;
     applying = true;
     adopting = anew || foreign;
     try { step(kit ? kit.screen(adopting) : new Uint8Array([3, adopting ? 1 : 0, 0, 0, 0, 0, 0, 0])); if (kit) kit.settle(near, first); } finally {
@@ -967,6 +1100,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
       if (from !== null) try { active.setSelectionRange(from, to); } catch {}
       applying = false;
     }
+    if (spoke !== null && document.activeElement === active && words(active) !== spoke) { applying = true; active.blur(); applying = false; } // it is another button now
     if (caught & 8) schedule(); // something moves
     const effects = later;
     later = [];
@@ -1077,7 +1211,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
         try {
           if (!Object.hasOwn(own, kind)) throw new Error(`mount was given no effect "${kind}"`);
           const r = own === ours ? await ours[kind](text, stop.signal) : await effects[kind](text);
-          if (own === ours && Array.isArray(r)) once(id, ...r); else once(id, true, 0, String(r ?? ""));
+          if (own === ours && r === null) running.delete(id); else if (own === ours && Array.isArray(r)) once(id, ...r); else once(id, true, 0, String(r ?? ""));
         } catch (error) { once(id, false, 0, said(error)); }
       });
     },
