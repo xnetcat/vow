@@ -174,10 +174,10 @@ fn laws.drain(
     vec.len(v) <= 9223372036854775807 - left decreases left {
   if 0 < left {
     ghost let first = deque.items_pop_front(T, d);
-    ghost let grown = seq.of_push(T, v, deque.pop_front(T, d, auto).value);
+    ghost let grown = seq.of_push(T, v, deque.pop_front(T, d).value);
     ghost let whole = seq.append_append(
-      T, seq.of_vec(v), seq.one(deque.pop_front(T, d, auto).value),
-      deque.items(deque.pop_front(T, d, auto).rest)
+      T, seq.of_vec(v), seq.one(deque.pop_front(T, d).value),
+      deque.items(deque.pop_front(T, d).rest)
     );
     let popped(rest, x) = deque.pop_front(d);
     let holds(w, is) = laws.drain(T, rest, vec.push(v, x), left - 1, drop);

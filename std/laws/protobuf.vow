@@ -63,9 +63,7 @@ fn protobuf.grown_is(
     eq.subst(
       Str, fn(z: Str) => protobuf.Grown(out, z, left), text.push_byte(out, b),
       protobuf.push_rest(out, n, left), eq.sym(protobuf.rest_last(out, n, left, last)),
-      protobuf.Grown.grown(
-        out, text.push_byte(out, b), left, text.begins_byte(out, b, auto), auto, auto
-      ),
+      protobuf.Grown.grown(out, text.push_byte(out, b), left, text.begins_byte(out, b))
     )
   } else {
     ghost let b: i64 = i64.or(i64.and(n, 127), 128);
@@ -80,17 +78,15 @@ fn protobuf.grown_is(
     ghost let gl = g.begins.len;
     eq.subst(
       Str, fn(z: Str) => protobuf.Grown(out, z, left), r, protobuf.push_rest(out, n, left),
-      eq.sym(protobuf.rest_more(out, n, left, auto)),
+      eq.sym(protobuf.rest_more(out, n, left)),
       protobuf.Grown.grown(
         out, r, left,
         text.Begins.begins(
           r, out,
           fn(ghost i, ghost in) => eq.trans(
-            g.begins.at(i, auto), text.begins_byte(out, b, auto).at(i, in)
+            g.begins.at(i, auto), text.begins_byte(out, b).at(i, in)
           ),
-          auto
         ),
-        auto, auto
       ),
     )
   };
@@ -122,47 +118,47 @@ type protobuf.Seven(n: i64, a: i64, s: i64) {
 fn protobuf.seven_0(ghost n: i64, ghost a: i64) -> protobuf.Seven(n, a, 0)
   where low: 0 <= a, high: a < 1 {
   ghost let b: Eq(i64, i64.and(i64.or(i64.and(n, 127), 128), 127), i64.and(n, 127)) = auto;
-  protobuf.Seven.seven(n, a, 0, auto, auto, auto)
+  protobuf.Seven.seven(n, a, 0)
 }
 fn protobuf.seven_7(ghost n: i64, ghost a: i64) -> protobuf.Seven(n, a, 7)
   where low: 0 <= a, high: a < 128 {
   ghost let b: Eq(i64, i64.and(i64.or(i64.and(n, 127), 128), 127), i64.and(n, 127)) = auto;
-  protobuf.Seven.seven(n, a, 7, auto, auto, auto)
+  protobuf.Seven.seven(n, a, 7)
 }
 fn protobuf.seven_14(ghost n: i64, ghost a: i64) -> protobuf.Seven(n, a, 14)
   where low: 0 <= a, high: a < 16384 {
   ghost let b: Eq(i64, i64.and(i64.or(i64.and(n, 127), 128), 127), i64.and(n, 127)) = auto;
-  protobuf.Seven.seven(n, a, 14, auto, auto, auto)
+  protobuf.Seven.seven(n, a, 14)
 }
 fn protobuf.seven_21(ghost n: i64, ghost a: i64) -> protobuf.Seven(n, a, 21)
   where low: 0 <= a, high: a < 2097152 {
   ghost let b: Eq(i64, i64.and(i64.or(i64.and(n, 127), 128), 127), i64.and(n, 127)) = auto;
-  protobuf.Seven.seven(n, a, 21, auto, auto, auto)
+  protobuf.Seven.seven(n, a, 21)
 }
 fn protobuf.seven_28(ghost n: i64, ghost a: i64) -> protobuf.Seven(n, a, 28)
   where low: 0 <= a, high: a < 268435456 {
   ghost let b: Eq(i64, i64.and(i64.or(i64.and(n, 127), 128), 127), i64.and(n, 127)) = auto;
-  protobuf.Seven.seven(n, a, 28, auto, auto, auto)
+  protobuf.Seven.seven(n, a, 28)
 }
 fn protobuf.seven_35(ghost n: i64, ghost a: i64) -> protobuf.Seven(n, a, 35)
   where low: 0 <= a, high: a < 34359738368 {
   ghost let b: Eq(i64, i64.and(i64.or(i64.and(n, 127), 128), 127), i64.and(n, 127)) = auto;
-  protobuf.Seven.seven(n, a, 35, auto, auto, auto)
+  protobuf.Seven.seven(n, a, 35)
 }
 fn protobuf.seven_42(ghost n: i64, ghost a: i64) -> protobuf.Seven(n, a, 42)
   where low: 0 <= a, high: a < 4398046511104 {
   ghost let b: Eq(i64, i64.and(i64.or(i64.and(n, 127), 128), 127), i64.and(n, 127)) = auto;
-  protobuf.Seven.seven(n, a, 42, auto, auto, auto)
+  protobuf.Seven.seven(n, a, 42)
 }
 fn protobuf.seven_49(ghost n: i64, ghost a: i64) -> protobuf.Seven(n, a, 49)
   where low: 0 <= a, high: a < 562949953421312 {
   ghost let b: Eq(i64, i64.and(i64.or(i64.and(n, 127), 128), 127), i64.and(n, 127)) = auto;
-  protobuf.Seven.seven(n, a, 49, auto, auto, auto)
+  protobuf.Seven.seven(n, a, 49)
 }
 fn protobuf.seven_56(ghost n: i64, ghost a: i64) -> protobuf.Seven(n, a, 56)
   where low: 0 <= a, high: a < 72057594037927936 {
   ghost let b: Eq(i64, i64.and(i64.or(i64.and(n, 127), 128), 127), i64.and(n, 127)) = auto;
-  protobuf.Seven.seven(n, a, 56, auto, auto, auto)
+  protobuf.Seven.seven(n, a, 56)
 }
 fn protobuf.seven_is(
   ghost n: i64, ghost a: i64, ghost left: i64, ghost s: i64
@@ -238,7 +234,7 @@ fn protobuf.read_step(
     protobuf.varint_from(t, i + 1, end, i64.or(a, i64.shl(i64.and(b, 127), s)), s + 7)
   },
 ) {
-  ghost let x: i64 = Str.byte(t, i, auto, auto);
+  ghost let x: i64 = Str.byte(t, i);
   ghost let xb: Eq(i64, x, b) = auto;
   ghost let sh: Eq(
     i64, if s < 64 { i64.shl(i64.and(x, 127), s) } else { 0 }, i64.shl(i64.and(x, 127), s)
@@ -257,7 +253,7 @@ fn protobuf.read_step(
             t, i + 1, end, i64.or(a, if s < 64 { i64.shl(i64.and(x, 127), s) } else { 0 }), s + 7
           )
         },
-        fn(ghost h) => protobuf.Varint.varint(0, -1), auto
+        fn(ghost h) => protobuf.Varint.varint(0, -1)
       ),
       eq.trans(
         eq.cong(
@@ -312,9 +308,7 @@ fn protobuf.read_is(
       begins.at(i, auto),
       eq.trans(
         eq.cong(Str, i64, fn(ref z: Str) => Str.at(z, i), r, text.push_byte(out, b), re),
-        eq.trans(
-          text.at_push(out, b, i), text.push_same(b, i, Str.len(out), Str.at(out, i), auto, auto)
-        ),
+        eq.trans(text.at_push(out, b, i), text.push_same(b, i, Str.len(out), Str.at(out, i)))
       ),
     );
     ghost let bits: Eq(i64, i64.shl(i64.and(b, 127), s), i64.shl(n, s)) = if left <= 1 {
@@ -329,7 +323,7 @@ fn protobuf.read_is(
       eq.cong(i64, i64, fn(z: i64) => i64.shl(z, s), i64.and(b, 127), n, auto)
     };
     eq.trans(
-      protobuf.read_step(t, i, end, a, s, b, at, auto, auto, auto, auto),
+      protobuf.read_step(t, i, end, a, s, b, at),
       eq.trans(
         seq.yes(
           protobuf.Varint, b < 128,
@@ -337,7 +331,6 @@ fn protobuf.read_is(
           fn(ghost h) => protobuf.varint_from(
             t, i + 1, end, i64.or(a, i64.shl(i64.and(b, 127), s)), s + 7
           ),
-          auto
         ),
         eq.trans(
           eq.cong(
@@ -356,7 +349,7 @@ fn protobuf.read_is(
     ghost let mid: Str = text.push_byte(out, b);
     ghost let ml: Eq(i64, Str.len(mid), Str.len(out) + 1) = text.len_push(out, b);
     ghost let q: Str = protobuf.push_rest(mid, i64.shr_u(n, 7), left - 1);
-    ghost let re: Eq(Str, r, q) = protobuf.rest_more(out, n, left, auto);
+    ghost let re: Eq(Str, r, q) = protobuf.rest_more(out, n, left);
     ghost let rl: Eq(i64, Str.len(r), Str.len(q)) = eq.cong(
       Str, i64, fn(ref z: Str) => Str.len(z), r, q, re
     );
@@ -367,9 +360,7 @@ fn protobuf.read_is(
         eq.cong(Str, i64, fn(ref z: Str) => Str.at(z, i), r, q, re),
         eq.trans(
           gq.begins.at(i, auto),
-          eq.trans(
-            text.at_push(out, b, i), text.push_same(b, i, Str.len(out), Str.at(out, i), auto, auto)
-          ),
+          eq.trans(text.at_push(out, b, i), text.push_same(b, i, Str.len(out), Str.at(out, i)))
         ),
       ),
     );
@@ -385,11 +376,11 @@ fn protobuf.read_is(
       protobuf.Varint.varint(i64.or(c, i64.shl(i64.shr_u(n, 7), s + 7)), Str.len(q))
     ) = protobuf.read_is(t, mid, i + 1, i64.shr_u(n, 7), left - 1, c, s + 7, end, bq, auto, fits);
     eq.trans(
-      protobuf.read_step(t, i, end, a, s, b, at, auto, auto, auto, auto),
+      protobuf.read_step(t, i, end, a, s, b, at),
       eq.trans(
         seq.no(
           protobuf.Varint, b < 128, fn(ghost h) => protobuf.Varint.varint(c, i + 1),
-          fn(ghost h) => protobuf.varint_from(t, i + 1, end, c, s + 7), auto
+          fn(ghost h) => protobuf.varint_from(t, i + 1, end, c, s + 7)
         ),
         eq.trans(
           rec,
@@ -447,7 +438,7 @@ fn protobuf.varint_back(
     seq.yes(
       protobuf.Varint, 0 <= Str.len(out) && end <= Str.len(t),
       fn(ghost h) => protobuf.varint_from(t, Str.len(out), end, 0, 0),
-      fn(ghost h) => protobuf.Varint.varint(0, -1), auto
+      fn(ghost h) => protobuf.Varint.varint(0, -1)
     ),
     eq.trans(
       protobuf.read_is(
