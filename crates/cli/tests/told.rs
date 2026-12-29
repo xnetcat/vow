@@ -58,16 +58,16 @@ fn a_lemma_that_is_told_and_left_out() {
     refused("told-both-ways", &format!("{THREE} {{ auto(!joined, joined) }}"), "E2035", "could not prove");
 }
 
-/// A law that is left out is left out also where the proof needs it for a condition in the goal, and where another law is about the same number.
+/// A law that is left out is left out also where a condition in the goal needs it and another law, here `size_hi`, is about the same number.
 #[test]
 fn a_law_that_is_left_out() {
     let laws = "fn size(l: List) -> i64 { match l { nil => 0, cons(_, t) => i64.and(1 +% size(t), 255) } }\n\
                 fn size_nonneg(l: List) -> 0 <= size(l) { auto }\n\
-                fn size_small(l: List) -> size(l) <= 255 { auto }\n\
+                fn size_hi(l: List) -> size(l) <= 255 { auto }\n\
                 fn f(l: List, n: i64) -> i64 where 0 <= n { match l { nil => 0, cons(_, t) => f(t, n) } }\n\
                 fn zero(l: List, m: List) -> f(l, size(m)) == 0";
     accepted("told-law", &format!("{laws} {{ auto }}"));
-    accepted("told-law-other", &format!("{laws} {{ auto(!size_small) }}"));
+    accepted("told-law-other", &format!("{laws} {{ auto(!size_hi) }}"));
     refused("told-law-out", &format!("{laws} {{ auto(!size_nonneg) }}"), "E2035", "could not prove");
 }
 
