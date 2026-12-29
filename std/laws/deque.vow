@@ -177,20 +177,20 @@ fn deque.move_new(
     seq.at(from, vec.len(from) - 1 - (j - vec.len(to)))
   ) = if 0 < left {
     ghost let l1 = vec.len_rest(T, from);
-    ghost let x: T = vec.pop(T, from).value;
-    ghost let l2 = vec.len_push(to, x);
+    ghost let z: T = vec.pop(T, from).value;
+    ghost let l2 = vec.len_push(to, z);
     ghost let s = deque.move_step(T, m, n, to, from, left, a, b, c, d, e);
     ghost let then: Eq(
       seq.Opt(T),
-      seq.at(deque.move(T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1).to, j),
+      seq.at(deque.move(T, m, n, vec.push(to, z), vec.pop(T, from).rest, left - 1).to, j),
       seq.at(from, vec.len(from) - 1 - (j - vec.len(to)))
     ) = if j == vec.len(to) {
       eq.trans(
         deque.move_old(
-          T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1, auto, auto, auto, auto, auto, j
+          T, m, n, vec.push(to, z), vec.pop(T, from).rest, left - 1, auto, auto, auto, auto, auto, j
         ),
         eq.trans(
-          seq.at_push_last(T, to, x, j),
+          seq.at_push_last(T, to, z, j),
           eq.trans(
             seq.pop_value(T, from),
             seq.at_same(T, from, vec.len(from) - 1, vec.len(from) - 1 - (j - vec.len(to)))
@@ -200,12 +200,12 @@ fn deque.move_new(
     } else {
       eq.trans(
         deque.move_new(
-          T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1, auto, auto, auto, auto, auto, j
+          T, m, n, vec.push(to, z), vec.pop(T, from).rest, left - 1, auto, auto, auto, auto, auto, j
         ),
         eq.trans(
           seq.at_same(
             T, vec.pop(T, from).rest,
-            vec.len(vec.pop(T, from).rest) - 1 - (j - vec.len(vec.push(to, x))),
+            vec.len(vec.pop(T, from).rest) - 1 - (j - vec.len(vec.push(to, z))),
             vec.len(from) - 1 - (j - vec.len(to))
           ),
           seq.at_rest(T, from, auto, vec.len(from) - 1 - (j - vec.len(to)))
@@ -215,7 +215,7 @@ fn deque.move_new(
     seq.via(
       deque.Moved(T, m, n), seq.Opt(T), fn(r) => seq.at(r.to, j),
       deque.move(T, m, n, to, from, left, a, b, c, d, e),
-      deque.move(T, m, n, vec.push(to, x), vec.pop(T, from).rest, left - 1),
+      deque.move(T, m, n, vec.push(to, z), vec.pop(T, from).rest, left - 1),
       seq.at(from, vec.len(from) - 1 - (j - vec.len(to))), s, then
     )
   } else {
@@ -1077,33 +1077,33 @@ fn deque.look_is(
 
 fn deque.swap_front(
   ghost T: Own, ghost front: vec.Vec(T), ghost back: vec.Vec(T), ghost dry: i64, ghost i: i64,
-  ghost x: T, ghost lo: 0 <= i, ghost hi: i < deque.len(deque.Deque.deque(T, front, back, dry)),
+  ghost z: T, ghost lo: 0 <= i, ghost hi: i < deque.len(deque.Deque.deque(T, front, back, dry)),
   ghost here: i < vec.len(front),
-  ghost len: Eq(i64, vec.len(vec.swap(T, front, vec.len(front) - 1 - i, x).rest), vec.len(front))
+  ghost len: Eq(i64, vec.len(vec.swap(T, front, vec.len(front) - 1 - i, z).rest), vec.len(front))
 ) -> Eq(
   deque.Popped(T, vec.len(front) + vec.len(back)),
-  deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi),
+  deque.swap(T, deque.Deque.deque(T, front, back, dry), i, z, lo, hi),
   deque.Popped.popped(
     T, vec.len(front) + vec.len(back),
-    deque.Deque.deque(T, vec.swap(T, front, vec.len(front) - 1 - i, x).rest, back, dry),
-    vec.swap(T, front, vec.len(front) - 1 - i, x).value
+    deque.Deque.deque(T, vec.swap(T, front, vec.len(front) - 1 - i, z).rest, back, dry),
+    vec.swap(T, front, vec.len(front) - 1 - i, z).value
   ),
 ) {
   eq.trans(
     seq.yes(
       deque.Popped(T, vec.len(front) + vec.len(back)), i < vec.len(front), fn(
         ghost h
-      ) => match vec.swap(T, front, vec.len(front) - 1 - i, x) with is {
+      ) => match vec.swap(T, front, vec.len(front) - 1 - i, z) with is {
         taken(rest, y) => {
-          ghost let same = vec.len_swap(front, vec.len(front) - 1 - i, x, auto, auto, rest, y, is);
+          ghost let same = vec.len_swap(front, vec.len(front) - 1 - i, z, auto, auto, rest, y, is);
           deque.Popped.popped(
             T, vec.len(front) + vec.len(back), deque.Deque.deque(T, rest, back, dry), y
           )
         },
       },
-      fn(ghost h) => match vec.swap(T, back, i - vec.len(front), x) with is {
+      fn(ghost h) => match vec.swap(T, back, i - vec.len(front), z) with is {
         taken(rest, y) => {
-          ghost let same = vec.len_swap(back, i - vec.len(front), x, auto, auto, rest, y, is);
+          ghost let same = vec.len_swap(back, i - vec.len(front), z, auto, auto, rest, y, is);
           deque.Popped.popped(
             T, vec.len(front) + vec.len(back), deque.Deque.deque(T, front, rest, dry), y
           )
@@ -1113,8 +1113,8 @@ fn deque.swap_front(
     ),
     seq.taken(
       T, deque.Popped(T, vec.len(front) + vec.len(back)),
-      vec.swap(T, front, vec.len(front) - 1 - i, x), fn(rest, y, ghost is) => {
-        ghost let same = vec.len_swap(front, vec.len(front) - 1 - i, x, auto, auto, rest, y, is);
+      vec.swap(T, front, vec.len(front) - 1 - i, z), fn(rest, y, ghost is) => {
+        ghost let same = vec.len_swap(front, vec.len(front) - 1 - i, z, auto, auto, rest, y, is);
         deque.Popped.popped(
           T, vec.len(front) + vec.len(back), deque.Deque.deque(T, rest, back, dry), y
         )
@@ -1125,34 +1125,34 @@ fn deque.swap_front(
 
 fn deque.swap_back(
   ghost T: Own, ghost front: vec.Vec(T), ghost back: vec.Vec(T), ghost dry: i64, ghost i: i64,
-  ghost x: T, ghost lo: 0 <= i, ghost hi: i < deque.len(deque.Deque.deque(T, front, back, dry)),
+  ghost z: T, ghost lo: 0 <= i, ghost hi: i < deque.len(deque.Deque.deque(T, front, back, dry)),
   ghost there: Eq(Bool, i < vec.len(front), false), ghost n1: 0 <= vec.len(front),
   ghost n2: 0 <= vec.len(back),
-  ghost len: Eq(i64, vec.len(vec.swap(T, back, i - vec.len(front), x).rest), vec.len(back))
+  ghost len: Eq(i64, vec.len(vec.swap(T, back, i - vec.len(front), z).rest), vec.len(back))
 ) -> Eq(
   deque.Popped(T, vec.len(front) + vec.len(back)),
-  deque.swap(T, deque.Deque.deque(T, front, back, dry), i, x, lo, hi),
+  deque.swap(T, deque.Deque.deque(T, front, back, dry), i, z, lo, hi),
   deque.Popped.popped(
     T, vec.len(front) + vec.len(back),
-    deque.Deque.deque(T, front, vec.swap(T, back, i - vec.len(front), x).rest, dry),
-    vec.swap(T, back, i - vec.len(front), x).value
+    deque.Deque.deque(T, front, vec.swap(T, back, i - vec.len(front), z).rest, dry),
+    vec.swap(T, back, i - vec.len(front), z).value
   ),
 ) {
   eq.trans(
     seq.no(
       deque.Popped(T, vec.len(front) + vec.len(back)), i < vec.len(front), fn(
         ghost h
-      ) => match vec.swap(T, front, vec.len(front) - 1 - i, x) with is {
+      ) => match vec.swap(T, front, vec.len(front) - 1 - i, z) with is {
         taken(rest, y) => {
-          ghost let same = vec.len_swap(front, vec.len(front) - 1 - i, x, auto, auto, rest, y, is);
+          ghost let same = vec.len_swap(front, vec.len(front) - 1 - i, z, auto, auto, rest, y, is);
           deque.Popped.popped(
             T, vec.len(front) + vec.len(back), deque.Deque.deque(T, rest, back, dry), y
           )
         },
       },
-      fn(ghost h) => match vec.swap(T, back, i - vec.len(front), x) with is {
+      fn(ghost h) => match vec.swap(T, back, i - vec.len(front), z) with is {
         taken(rest, y) => {
-          ghost let same = vec.len_swap(back, i - vec.len(front), x, auto, auto, rest, y, is);
+          ghost let same = vec.len_swap(back, i - vec.len(front), z, auto, auto, rest, y, is);
           deque.Popped.popped(
             T, vec.len(front) + vec.len(back), deque.Deque.deque(T, front, rest, dry), y
           )
@@ -1160,9 +1160,9 @@ fn deque.swap_back(
       },
     ),
     seq.taken(
-      T, deque.Popped(T, vec.len(front) + vec.len(back)), vec.swap(T, back, i - vec.len(front), x),
+      T, deque.Popped(T, vec.len(front) + vec.len(back)), vec.swap(T, back, i - vec.len(front), z),
       fn(rest, y, ghost is) => {
-        ghost let same = vec.len_swap(back, i - vec.len(front), x, auto, auto, rest, y, is);
+        ghost let same = vec.len_swap(back, i - vec.len(front), z, auto, auto, rest, y, is);
         deque.Popped.popped(
           T, vec.len(front) + vec.len(back), deque.Deque.deque(T, front, rest, dry), y
         )

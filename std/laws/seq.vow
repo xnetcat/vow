@@ -223,7 +223,7 @@ fn seq.last_of(
             }
         ) { removed(rest, x, l) => g(rest, x, l) },
         g(t.rest, t.value, auto)
-      ) { taken(rest, x) => fn(ghost same, ghost len) => refl(B, g(rest, x, auto)) }
+      ) { taken(rest, y) => fn(ghost same, ghost len) => refl(B, g(rest, y, auto)) }
   )(same, len);
   eq.trans(is, refl(B, g(t.rest, t.value, auto)))
 }
@@ -572,8 +572,8 @@ fn seq.taken(
       -> Eq(
         B, match t with is { taken(rest, x) => g(rest, x, is) }, g(t.rest, t.value, seq.whole(T, t))
       ) {
-        taken(rest, x) => fn(ghost g) => refl(
-          B, g(rest, x, refl(vec.Taken(T), vec.Taken.taken(rest, x)))
+        taken(rest, y) => fn(ghost g) => refl(
+          B, g(rest, y, refl(vec.Taken(T), vec.Taken.taken(rest, y)))
         ),
       }
   )(g);
@@ -733,6 +733,134 @@ fn seq.of_push(
   auto
 }
 
+// ----- Changing an element -----
+
+// Two vectors are the same when they have the same at every place.
+fn seq.same_vec(
+  ghost T: Own, ghost v: vec.Vec(T), ghost w: vec.Vec(T),
+  ghost len: Eq(i64, vec.len(v), vec.len(w)),
+  ghost same: (ghost i: i64) -> (ghost lo: 0 <= i) -> (ghost hi: i < vec.len(v))
+    -> Eq(seq.Opt(T), seq.at(v, i), seq.at(w, i)),
+) -> Eq(vec.Vec(T), v, w) {
+  vec.ext(
+    T, v, w, len,
+    fn(ghost i, ghost lo, ghost hi, ghost hi2) => seq.some_is(
+      T, vec.at(T, v, i, lo, hi), vec.at(T, w, i, lo, hi2),
+      eq.trans(
+        eq.sym(seq.at_is(T, v, i, lo, hi)), eq.trans(same(i, lo, hi), seq.at_is(T, w, i, lo, hi2))
+      ),
+    ),
+  )
+}
+
+// `vec.update` puts what `f` makes of the element in its place.
+fn seq.update_is(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost f: (z: T) -> T
+) -> Eq(
+  vec.Vec(T), vec.update(T, v, i, f, lo, hi).value,
+  vec.swap(T, v, i, f(vec.at(T, v, i, lo, hi)), lo, hi).rest
+)
+  where lo: 0 <= i, hi: i < vec.len(v) {
+  ghost let last: i64 = vec.len(v) - 1;
+  ghost let e: vec.Vec(T) = vec.exchange(T, v, i, last, lo, hi);
+  ghost let l1 = vec.len_exchange(T, v, i, last, lo, hi);
+  ghost let some: 0 < vec.len(vec.exchange(T, v, i, last, lo, hi)) = auto;
+  ghost let l2 = vec.len_rest(T, e, some);
+  ghost let r: vec.Vec(T) = vec.pop(T, e, some).rest;
+  ghost let z: T = vec.pop(T, e, some).value;
+  ghost let l3 = vec.len_push(r, f(z));
+  ghost let w: vec.Vec(T) = vec.push(r, f(z));
+  ghost let l4 = vec.len_exchange(T, w, i, last, lo);
+  ghost let s = seq.last_is(
+    T, vec.Sized(T, vec.len(v)), e, some, fn(rest, y, ghost l) => {
+      ghost let grown = vec.len_push(rest, f(y));
+      ghost let same = vec.len_exchange(T, vec.push(rest, f(y)), i, last, lo);
+      vec.Sized.sized(T, vec.len(v), vec.exchange(T, vec.push(rest, f(y)), i, last, lo))
+    },
+    l2
+  );
+  ghost let is: Eq(
+    vec.Vec(T), vec.update(T, v, i, f, lo, hi).value, vec.exchange(T, w, i, last, lo)
+  ) = eq.cong(
+    vec.Sized(T, vec.len(v)), vec.Vec(T), fn(q: vec.Sized(T, vec.len(v))) => q.value,
+    vec.update(T, v, i, f, lo, hi), vec.Sized.sized(T, vec.len(v), vec.exchange(T, w, i, last, lo)),
+    s
+  );
+  ghost let was: Eq(T, z, vec.at(T, v, i, lo, hi)) = seq.some_is(
+    T, z, vec.at(T, v, i, lo, hi),
+    eq.trans(
+      seq.pop_value(T, e, some),
+      eq.trans(
+        seq.at_exchange(T, v, i, last, lo, hi, auto, auto, vec.len(e) - 1),
+        eq.trans(
+          seq.at_same(
+            T, v,
+            if vec.len(e) - 1 == i {
+              last
+            } else if vec.len(e) - 1 == last {
+              i
+            } else {
+              vec.len(e) - 1
+            },
+            i
+          ),
+          seq.at_is(T, v, i, lo, hi)
+        ),
+      ),
+    ),
+  );
+  ghost let new: vec.Vec(T) = vec.swap(T, v, i, f(vec.at(T, v, i, lo, hi)), lo, hi).rest;
+  ghost let l5 = vec.len_put(T, v, i, f(vec.at(T, v, i, lo, hi)), lo, hi);
+  ghost let there = seq.same_vec(
+    T, vec.exchange(T, w, i, last, lo), new, auto, fn(ghost k, ghost klo, ghost khi) => {
+      ghost let a = seq.at_exchange(T, w, i, last, lo, auto, auto, auto, k);
+      ghost let is: Eq(
+        seq.Opt(T), seq.at(vec.exchange(T, w, i, last, lo), k), seq.at(new, k)
+      ) = if k == i {
+        ghost let b = seq.at_put_same(T, v, i, f(vec.at(T, v, i, lo, hi)), lo, hi, k);
+        ghost let c = seq.at_push_last(T, r, f(z), last);
+        ghost let d: Eq(
+          seq.Opt(T), seq.Opt.some(f(z)), seq.Opt.some(f(vec.at(T, v, i, lo, hi)))
+        ) = eq.cong(T, seq.Opt(T), fn(y) => seq.Opt.some(f(y)), z, vec.at(T, v, i, lo, hi), was);
+        eq.trans(
+          a,
+          eq.trans(
+            seq.at_same(T, w, if k == i { last } else if k == last { i } else { k }, last),
+            eq.trans(c, eq.trans(d, eq.sym(b)))
+          ),
+        )
+      } else {
+        ghost let b = seq.at_put_other(T, v, i, f(vec.at(T, v, i, lo, hi)), lo, hi, k);
+        ghost let j: i64 = if k == last { i } else { k };
+        ghost let c = seq.at_push_other(T, r, f(z), j);
+        ghost let d = seq.at_rest(T, e, some, j);
+        ghost let g = seq.at_exchange(T, v, i, last, lo, hi, auto, auto, j);
+        eq.trans(
+          a,
+          eq.trans(
+            seq.at_same(T, w, if k == i { last } else if k == last { i } else { k }, j),
+            eq.trans(
+              c,
+              eq.trans(
+                d,
+                eq.trans(
+                  g,
+                  eq.trans(
+                    seq.at_same(T, v, if j == i { last } else if j == last { i } else { j }, k),
+                    eq.sym(b)
+                  ),
+                ),
+              ),
+            ),
+          ),
+        )
+      };
+      is
+    },
+  );
+  eq.trans(is, there)
+}
+
 // ----- Places in a sequence -----
 
 // How many. (Modulo 2^64, as `i64` is; no vector is that long.)
@@ -878,15 +1006,15 @@ fn seq.nth_past_back(
 
 fn seq.set_items(
   ghost T: Own, ghost v: vec.Vec(T), ghost w: vec.Vec(T), i: i64, k: i64, ghost onto: seq.Seq(T),
-  j: i64, ghost x: T, ghost len: Eq(i64, vec.len(w), vec.len(v)),
-  ghost here: Eq(seq.Opt(T), seq.at(w, i + j), seq.Opt.some(x)),
+  j: i64, ghost z: T, ghost len: Eq(i64, vec.len(w), vec.len(v)),
+  ghost here: Eq(seq.Opt(T), seq.at(w, i + j), seq.Opt.some(z)),
   ghost others: (ghost m: i64) -> (ghost ne: m != i + j)
     -> Eq(seq.Opt(T), seq.at(w, m), seq.at(v, m)),
-) -> Eq(seq.Seq(T), seq.set(seq.items(v, i, k, onto), j, x), seq.items(w, i, k, onto))
+) -> Eq(seq.Seq(T), seq.set(seq.items(v, i, k, onto), j, z), seq.items(w, i, k, onto))
   where 0 <= i, i <= k, k <= vec.len(v), 0 <= j, j < k - i decreases k - i {
   ghost let first = seq.at_is(T, w, i);
   ghost let is: Eq(
-    seq.Seq(T), seq.set(seq.items(v, i, k, onto), j, x), seq.items(w, i, k, onto)
+    seq.Seq(T), seq.set(seq.items(v, i, k, onto), j, z), seq.items(w, i, k, onto)
   ) = if j == 0 {
     ghost let same = seq.items_like(
       T, v, w, i + 1, k, onto, fn(ghost m, ghost a, ghost b) => eq.sym(others(m, auto))
@@ -895,7 +1023,7 @@ fn seq.set_items(
     auto
   } else {
     ghost let next = seq.set_items(
-      T, v, w, i + 1, k, onto, j - 1, x, len,
+      T, v, w, i + 1, k, onto, j - 1, z, len,
       eq.trans(seq.at_same(T, w, i + 1 + (j - 1), i + j), here),
       fn(ghost m, ghost ne) => others(m, auto)
     );
@@ -926,15 +1054,15 @@ fn seq.set_past_items(
 
 fn seq.set_back(
   ghost T: Own, ghost v: vec.Vec(T), ghost w: vec.Vec(T), i: i64, k: i64, ghost onto: seq.Seq(T),
-  j: i64, ghost x: T, ghost len: Eq(i64, vec.len(w), vec.len(v)),
-  ghost here: Eq(seq.Opt(T), seq.at(w, k - 1 - j), seq.Opt.some(x)),
+  j: i64, ghost z: T, ghost len: Eq(i64, vec.len(w), vec.len(v)),
+  ghost here: Eq(seq.Opt(T), seq.at(w, k - 1 - j), seq.Opt.some(z)),
   ghost others: (ghost m: i64) -> (ghost ne: m != k - 1 - j)
     -> Eq(seq.Opt(T), seq.at(w, m), seq.at(v, m)),
-) -> Eq(seq.Seq(T), seq.set(seq.back(v, i, k, onto), j, x), seq.back(w, i, k, onto))
+) -> Eq(seq.Seq(T), seq.set(seq.back(v, i, k, onto), j, z), seq.back(w, i, k, onto))
   where 0 <= i, i <= k, k <= vec.len(v), 0 <= j, j < k - i decreases k - i {
   ghost let first = seq.at_is(T, w, k - 1);
   ghost let is: Eq(
-    seq.Seq(T), seq.set(seq.back(v, i, k, onto), j, x), seq.back(w, i, k, onto)
+    seq.Seq(T), seq.set(seq.back(v, i, k, onto), j, z), seq.back(w, i, k, onto)
   ) = if j == 0 {
     ghost let same = seq.back_like(
       T, v, w, i, k - 1, onto, fn(ghost m, ghost a, ghost b) => eq.sym(others(m, auto))
@@ -943,7 +1071,7 @@ fn seq.set_back(
     auto
   } else {
     ghost let next = seq.set_back(
-      T, v, w, i, k - 1, onto, j - 1, x, len,
+      T, v, w, i, k - 1, onto, j - 1, z, len,
       eq.trans(seq.at_same(T, w, k - 1 - 1 - (j - 1), k - 1 - j), here),
       fn(ghost m, ghost ne) => others(m, auto)
     );

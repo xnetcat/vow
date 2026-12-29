@@ -265,6 +265,16 @@ fn the_laws_of_maps_prove_no_more_than_is_so() {
     assert!(!program("map.get(map.set(m, a, 7), a, 0) == map.get(m, a, 0)", other));
     assert!(!program("map.get(map.set(m, a, 7), a, 0) == map.get(m, a, 0)", "map.get_set_other(right, a, 7, a, 0)"));
     assert!(!program("map.len(map.set(m, a, 7)) == map.len(m) + 1", "map.len_put(map.set_put(right, a, 7))"));
+    let old = "fn(old) => match old { none => 1, some(n) => n +% 1 }";
+    let same = format!("map.get_change(right, a, {old}, 0)");
+    let changed = |at: &str, is: &str| format!("map.get(map.change(m, a, {old}), {at}, 0) == {is}");
+    assert!(program(&changed("a", "map.look(m, a, 1, fn(n) => n +% 1)"), &same));
+    assert!(!program(&changed("a", "map.look(m, a, 0, fn(n) => n +% 1)"), &same));
+    assert!(!program(&changed("a", "map.look(m, b, 1, fn(n) => n +% 1)"), &same));
+    let other = |key: &str| format!("map.get_change_other(right, a, {old}, {key}, 0)");
+    assert!(program(&changed("b", "map.get(m, b, 0)"), &other("b")));
+    assert!(!program(&changed("b", "map.get(m, a, 0)"), &other("b")));
+    assert!(!program(&changed("a", "map.get(m, a, 0)"), &other("a")));
 }
 
 /// The laws of queues prove what is so and nothing else.
