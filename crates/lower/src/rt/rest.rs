@@ -153,6 +153,9 @@ fn set_time(at: &Expr, ns: Expr) -> Vec<Expr> {
 
 /// `then`, which releases blocks that nobody had: they are not free since the program freed them, so [`back`] does not count them, and it does not give
 /// back pages at that moment.
+///
+/// Every rest begins with this. What went back earlier may have been in use since, so none of it counts any more until the last portion: what a rest that is
+/// stopped leaves could stay for good otherwise. The next one is quick where nothing is left to give.
 pub(super) fn uncounted(fb: &mut Fb, then: Expr) -> Expr {
     fb.let_(Ty::I64, load(int(back::FREED)), |fb, freed| {
         fb.let_(Ty::I64, load(int(LIVE_BYTES)), |fb, live| {
@@ -161,14 +164,14 @@ pub(super) fn uncounted(fb: &mut Fb, then: Expr) -> Expr {
                 fb.seqs(vec![lived, store(int(back::FREED), freed)], r)
             });
             // However much it is, that is less than nothing.
-            fb.seq(store(int(back::FREED), int(i64::MIN / 2)), then)
+            fb.seqs(vec![store(int(CLEAN), int(0)), store(int(back::FREED), int(i64::MIN / 2))], then)
         })
     })
 }
 
 impl FnTable {
     /// Before a thread reads from the file `h`. Only a pipe that waits is known to wait for as long as nothing comes. A socket and a terminal can have a time
-    /// after which they do not (`net.set_timeouts`, `stty time`), and nothing else waits.
+    /// after which they do not (`net.set_timeouts`, `stty time`), and nothing else waits. A language server waits at such a pipe for hours.
     pub(crate) fn rest_for(&mut self, h: Expr) -> Expr {
         if self.gives_back == 0 {
             return int(0);
@@ -355,31 +358,33 @@ impl FnTable {
             let mut fb = Fb::new(&[Ty::I64; 4]);
             let (own, until) = (fb.p(2), fb.p(3));
             let at = add(own.clone(), int(TIME));
-            let mut all = call(portions, (0..4).map(|k| fb.p(k)).collect());
-            if let Some(f) = own_first {
-                let first = call(f, vec![own.clone()]);
-                all = fb.let_(Ty::I64, first, |_, r| if_(eq(r, int(BUSY)), int(BUSY), all, Ty::I64));
-            }
+            let all = call(portions, (0..4).map(|k| fb.p(k)).collect());
             let begin = clock(&mut fb, at.clone());
-            all = fb.seq(store(add(own, int(LIST)), int(0)), all);
             let body = fb.let_(Ty::I64, begin, |fb, begin| {
                 let late = lt(until, begin.clone());
-                let all = fb.let_(Ty::I64, all, |fb, r| {
+                let mut all = fb.let_(Ty::I64, all, |fb, r| {
                     let end = clock(fb, at);
-                    let took = fb.let_(Ty::I64, end, |_, end| {
-                        let again = add(end.clone(), mul(sub(end, begin), int(SHARE)));
-                        // The last bit says that there is a part left.
-                        let left = if_(eq(r.clone(), int(LEFT)), int(1), int(0), Ty::I64);
-                        let again = prim(PrimOp::Or, vec![prim(PrimOp::And, vec![again, int(-2)]), left]);
-                        t.store_word(int(AGAIN), again)
-                    });
+                    let took = fb.let_(Ty::I64, end, |_, end| t.rested(r.clone(), begin, end));
                     fb.seq(took, r)
                 });
+                if let Some(f) = own_first {
+                    // Then this rest has not begun, and what the last one left is still left.
+                    let first = call(f, vec![own.clone()]);
+                    all = fb.let_(Ty::I64, first, |_, r| if_(eq(r, int(BUSY)), int(BUSY), all, Ty::I64));
+                }
+                let all = fb.seq(store(add(own, int(LIST)), int(0)), all);
                 // The wait before this may have taken longer than it was asked to.
                 if_(late, int(LEFT), all, Ty::I64)
             });
             fb.finish("rt.tidying", Ty::I64, body)
         })
+    }
+
+    /// Writes down when there may be another rest after one that ended with `r`, and in the last bit whether it left a part.
+    fn rested(&self, r: Expr, begin: Expr, end: Expr) -> Expr {
+        let again = add(end.clone(), mul(sub(end, begin), int(SHARE)));
+        let left = if_(eq(r, int(DONE)), int(0), int(1), Ty::I64);
+        self.store_word(int(AGAIN), prim(PrimOp::Or, vec![prim(PrimOp::And, vec![again, int(-2)]), left]))
     }
 
     /// The room of this thread.
