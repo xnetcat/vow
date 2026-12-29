@@ -197,6 +197,7 @@ taken out, and that no change of one key changes another, for programs that prov
 | `intmap.get_set(right, k, v, other)` | `get(set(m, k, v), k, other)` is `v`. |
 | `intmap.get_set_other(right, k, v, k2, other)` | For another key `k2`, `get` gives what it gave before. |
 | `intmap.set_put`, `update_put`, `insert_fresh`, `insert_replaced` | `intmap.Put(V, m, k, v, u)`: `u` is `m` with `v` at `k`. |
+| `intmap.look_change(right, k, f)`, `get_change`, and with `_other` | `change(m, k, f)` has at `k` what `f` makes of what was there, or of `none`, and every other key keeps its value. `change_put` says it with an `intmap.Put`. |
 | `intmap.remove_missing`, `remove_removed` | `intmap.Cut(V, m, k, u)`: `u` is `m` without `k`. |
 | `intmap.get_put(put, other)`, `get_put_other(put, k2, other)`, and with `cut` | What `get` finds in `u`. `look_..` and `has_..` say it of `look` and `has`, `len_..` how many keys there are, and `put_right` and `cut_right` that `u` is right again. |
 
@@ -216,8 +217,8 @@ fn both(ghost m: intmap.Map(i64), ghost a: i64, ghost b: i64, ghost right: intma
 }
 ```
 
-`crates/cli/tests/std/map.vow` proves with them that a loop counts how often each number is in a vector. Not proved: `change`,
-and that `fold` goes through every key once.
+`crates/cli/tests/std/map.vow` proves with them that a loop counts how often each number is in a vector. Not proved:
+that `fold` goes through every key once.
 
 ### What `derive` uses
 
@@ -350,6 +351,9 @@ proc main() {
 **`std/deque.vow`.** `push_back`, `push_front`, `pop_back` and `pop_front` (a `Popped` with the rest, the
 value and the new length, proved), `len`, `get`, `look`, `swap`, `fold`, `each`, `of_vec`, `to_vec`, `free`.
 `deque.find(T, d, i, ..)` says in which of the two vectors element `i` lies, as a place.
+`std/laws/deque.vow` proves that the values come out in their order: `deque.items(d)` is a `seq.Seq` (`std/laws/seq.vow`) with the values
+of `d`, and `items_push_back`, `items_pop_front`, `items_swap`, `items_to_vec` and so on say what each function makes of it, `get_at` that
+`get` gives value number `i`, `fold_is` that a fold goes over all of them. `each` is a `proc`, and no law speaks about it.
 
 **`std/heap.vow`.** `push`, `pop`, `replace` (the first one out and another in), `of_vec` in linear time,
 `to_vec`, `free`. The first value is the place `vec.at(T, h.items, 0, ..)`, and `heap.pop` proves that this is
@@ -365,7 +369,11 @@ something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `ea
 `floor` (the last key not after `k`), `ceiling`, `below` and `above`, all as an `ordmap.Place`;
 `ordmap.read` gives what a function makes of the key and the value there. It is proved, for every `le`, that
 the key at the place that `find` gives is the one looked for (`ordmap.find_is`) and that the other four give one on their side of `k`
-(`ordmap.floor_is` and so on); that no key is overlooked is tested. `fold_range` and `each_from` go through
+(`ordmap.floor_is` and so on). For an `le` that is an order (`sort.i64_order`, `sort.str_order`) `std/laws/ordmap.vow` proves that no key is overlooked:
+`ordmap.items(m)` is a `seq.Seq` with the entries, `items_sorted` says that their keys rise, and `get_set`, `get_set_other` and `has_set` what is found
+after a `set`; `get_update` and its like are for `update`. `std/laws/ordcut.vow` has `get_without`, `get_without_other` and others for `remove`, and says what
+`pop_first` and `pop_last` take out. `crates/cli/tests/std/ordmap.vow` has programs that use them. That `floor` and the other three give the nearest key, and
+that a fold goes through all keys, is tested. `fold_range` and `each_from` go through
 a part of the keys, `pop_first` and `pop_last` take out one at an end. For `u64` keys `le` is `u64.le`, `i128.le` for `i128`; in a hash map a `u64` is the key `k.bits` of an `intmap.Map`.
 
 ```vow
@@ -462,6 +470,10 @@ The type has one constructor with 1 to 16 fields that are copied, no parameters 
 A decoder gives `ok(bytes)` or `bad(at)`, the position of the first character that is wrong. It takes
 nothing but what the encoder writes, and capital hexadecimal digits: no line ends in base64, no needless bits.
 `encoding.hex_sized` and `encoding.base64_sized` also give the length of the result as a fact.
+
+`std/laws/encoding.vow` proves for UTF-8 that what was written is read: `chars_back` says that `encoding.chars(encoding.of_chars(v))` is `v` when
+all of `v` are characters, `fold_back` the same for `encoding.fold`, and `char_back` that `char_at` reads what `text.push_char` appended, whatever
+follows. For hexadecimal digits and base64 it is proved for one digit (`encoding.nibble_back`, `encoding.sextet_back`) and tested for whole texts.
 
 ```vow
 import "std/encoding.vow";
@@ -1025,8 +1037,17 @@ their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(
 | `bigint.compare_right(a, b, n, wa, wb)` | `bigint.compare` gives -1, 0 or 1 as `a` is less than `b`, equal or more. |
 
 `wa: bigint.Within(a, n)` says that `a` comes from these functions and has at most `n` digits of 28 bits; `of_within`, `sum_within` and
-`neg_within` give it. The end of `crates/cli/tests/std/bigint.vow` proves with them that `a + b - b` is `a`. Products, division and
-text have no proof yet.
+`neg_within` give it. The end of `crates/cli/tests/std/bigint.vow` proves with them that `a + b - b` is `a`.
+
+`std/laws/bigmul.vow` and `std/laws/bigdiv.vow` go on from there:
+
+| Law | What it says |
+|---|---|
+| `bigint.mul_above(a, b, n, k, wa, wb, short)`, `bigint.mul_below` | `above(a b)` is `above(a) above(b) + below(a) below(b)`, and `below(a b)` is `above(a) below(b) + below(a) above(b)`. `short`: one of `n` and `k` is at most 200, the other at most 1000. |
+| `bigint.div_is(a, b, n, wa, wb, some)` | `bigint.Divides(a, b, q, r)` for `bigint.div` and `bigint.rem`: `a = q b + r`, with an `r` smaller than `b` and of the sign of `a`. For a `b` of one digit that is not 0, so below 2^28 in size. |
+| `bigint.mul_within`, `div_within`, `rem_within`, `of_one` | How many digits the results have, and that `bigint.of(x)` has one for a small `x`. |
+
+Products of longer numbers, division by more than one digit, `bigint.mod` and text have no proof yet.
 
 ### `std/decimal.vow`
 
