@@ -130,8 +130,8 @@ builtin proc fs.unlink_once(ref path: Str, ghost last: i64) -> io.Done
   where lo: 0 <= last, hi: last < Str.len(path), Str.byte(path, last, lo, hi) == 0;
 
 // The same for a name in the open directory `dir`: `openat`, `fstatat` for a link itself, `mkdirat`, `unlinkat` (`flags` 512 for a directory) and
-// `renameat2` (`flags` 1: nothing is replaced). `name` is one part of a path, and the flags of `fs.open_at_once` have 131072: on Windows no link is followed with or
-// without it. Safe as those above. `std/dir.vow` is made of them.
+// `renameat2` (`flags` 1: nothing is replaced). `name` is one part of a path, and the flags of `fs.open_at_once` have 131072, except to read what a link leads to:
+// on Windows no link is followed with or without it. Safe as those above. `std/dir.vow` is made of them.
 builtin proc fs.open_at_once(
   ref dir: io.Handle, ref name: Str, flags: i64, mode: i64, ghost last: i64
 ) -> io.Open

@@ -670,9 +670,10 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     }
     return f.place;
   };
+  // `name` gives the path: a room of no bytes is refused before the path is looked at, as on Linux.
   const readLink = (name, addr, len) => {
     if (len <= 0n) throw oserr("EINVAL");
-    const to = need().readlinkSync(name, { encoding: "buffer" }).subarray(0, Number(len));
+    const to = need().readlinkSync(name(), { encoding: "buffer" }).subarray(0, Number(len));
     at(addr, len).set(to);
     return to.length;
   };
@@ -839,7 +840,7 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
     258: (h, p, mode) => (need().mkdirSync(below(h, p), { mode: Number(mode) }), 0),
     262: (h, p, addr) => stat(addr, need().lstatSync(below(h, p), { bigint: true })),
     263: (h, p, flags) => flags === 512n ? rmdir(below(h, p)) : (need().unlinkSync(below(h, p)), 0),
-    267: (h, p, addr, len) => readLink(below(h, p), addr, len),
+    267: (h, p, addr, len) => readLink(() => below(h, p), addr, len),
     316: (h, from, onto, to, flags) => {
       const [a, b] = [below(h, from), below(onto, to)];
       // Node has no rename that replaces nothing: a second name, which cannot be one that is taken, and then the first goes. A directory cannot have
@@ -853,7 +854,7 @@ export function systemCalls({ memory, base = 0, output, stdin, args = [], env, o
       }
       return 0;
     },
-    89: (p, addr, len) => readLink(named(p), addr, len),
+    89: (p, addr, len) => readLink(() => named(p), addr, len),
     217: (h, addr, len) => entries(h, addr, len),
     228: clock,
     230: sleep,

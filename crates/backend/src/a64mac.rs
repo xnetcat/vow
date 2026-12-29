@@ -1335,7 +1335,6 @@ fn flags(asm: &mut Asm) {
     }
 }
 
-/// `openat(x0, x1, x2, x3)`. The name is no file that this runtime makes up.
 /// Goes to `no_path` if the flags in `r` have O_PATH without O_DIRECTORY, which macOS has no flag for.
 fn without_directory(asm: &mut Asm, r: u8, no_path: Label) {
     let fine = asm.label();
@@ -1344,6 +1343,7 @@ fn without_directory(asm: &mut Asm, r: u8, no_path: Label) {
     asm.bind(fine);
 }
 
+/// `openat(x0, x1, x2, x3)`. The name is no file that this runtime makes up.
 fn open_at(rt: &mut Runtime, asm: &mut Asm) {
     let [out, no_path, no_name] = std::array::from_fn(|_| asm.label());
     // As in `open`, and [32]: the directory

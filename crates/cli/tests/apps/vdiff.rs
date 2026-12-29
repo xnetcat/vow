@@ -325,3 +325,20 @@ fn vdiff_holds_out() {
         assert_eq!(out.status.code(), Some(2));
     }
 }
+
+/// A patch that makes a file and removes it again changes nothing there, so the directory of the file need not be there.
+#[test]
+fn a_file_that_a_patch_makes_and_removes_needs_no_directory() {
+    let (top, files) = place("vdiff_neither");
+    let exe = top.path("vdiff");
+    build("vdiff", &exe, &[]);
+    let patch = "--- /dev/null\n+++ missing/f\n@@ -0,0 +1 @@\n+x\n--- missing/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n\
+                 --- g\n+++ g\n@@ -1 +1 @@\n-a\n+b\n";
+    std::fs::write(files.join("g"), "a\n").expect("a file");
+    for args in [&["--apply", "--check"][..], &["--apply"]] {
+        let (_, err, status) = super::say(&mut Command::new(&exe), args, patch.as_bytes(), &files);
+        assert_eq!(status, Some(0), "{args:?}: {err}");
+    }
+    assert_eq!(std::fs::read_to_string(files.join("g")).expect("a file"), "b\n");
+    assert!(!files.join("missing").exists());
+}

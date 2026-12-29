@@ -456,56 +456,82 @@ proc vreplace.search(ref top: io.Handle, want: vreplace.Id, deep: i64) -> io.Ope
   }
 }
 
-// `last`, if it is the directory with this identity. Else it is closed.
-proc vreplace.kept(want: vreplace.Id, last: posix.Last) -> io.Open {
+// The directory of the change before, and its path, to go on from.
+type vreplace.Last : Own { none, open(dir: io.Handle, at: Str) }
+
+proc vreplace.forget_last(last: vreplace.Last) {
   match last {
-    none => io.Open.error(io.not_found()),
-    open(h) => if vreplace.is_it(want, posix.handle_state(h)) {
-      io.Open.ok(h)
-    } else {
+    none => Unit.unit,
+    open(h, at) => {
       io.close(h);
-      io.Open.error(io.not_found())
+      Str.drop(at);
     },
   }
 }
 
-// The directory of `path`, if it is still the one with this identity. One that was found below `top` is reached from there by its names, through
-// no link; else links on the way may lead anywhere, since only the directory counts. `last`, the directory of the change before, is used if it is
-// that one.
-proc vreplace.reopen(ref path: Str, ref top: Str, want: vreplace.Id, last: posix.Last) -> io.Open {
-  match vreplace.kept(want, last) {
-    ok(h) => io.Open.ok(h),
-    error(_) => if Str.len(top) == 0 {
-      match posix.open_directory(path) {
-        error(code) => io.Open.error(code),
-        ok(h) => if vreplace.is_it(want, posix.handle_state(h)) {
-          io.Open.ok(h)
-        } else {
-          io.close(h);
-          io.Open.error(posix.changed())
-        },
-      }
+// The directory of `path` as it is named: below `top` from there, through no link, or for a file of the command line with the links on the way.
+proc vreplace.named(ref path: Str, ref top: Str, want: vreplace.Id) -> io.Open {
+  if Str.len(top) == 0 {
+    match posix.open_directory(path) {
+      error(code) => io.Open.error(code),
+      ok(h) => if vreplace.is_it(want, posix.handle_state(h)) {
+        io.Open.ok(h)
+      } else {
+        io.close(h);
+        io.Open.error(posix.changed())
+      },
+    }
+  } else {
+    match dir.open(top) {
+      error(code) => io.Open.error(code),
+      ok(d) => {
+        let dir(h) = d;
+        let at = posix.directory_of(path);
+        let r = walk.held_reach(
+          h, at, walk.base_of(top), fs.Identity.some(want.device, want.inode)
+        );
+        Str.drop(at);
+        io.close(h);
+        r
+      },
+    }
+  }
+}
+
+// The directory of `path`, if it is still the one with this identity. `last` is used if it is that one. A directory below `top` is looked for
+// from `last` on, so that a change deep in a tree does not begin at the top again, and else at its names.
+proc vreplace.reopen(
+  ref path: Str, ref top: Str, want: vreplace.Id, last: vreplace.Last
+) -> io.Open {
+  match last {
+    none => vreplace.named(path, top, want),
+    open(h, was) => if vreplace.is_it(want, posix.handle_state(h)) {
+      Str.drop(was);
+      io.Open.ok(h)
+    } else if Str.len(top) == 0 {
+      io.close(h);
+      Str.drop(was);
+      vreplace.named(path, top, want)
     } else {
-      match dir.open(top) {
+      let at = posix.directory_of(path);
+      let near = match walk.held_over(h, was, at, walk.base_of(top)) {
         error(code) => io.Open.error(code),
-        ok(d) => {
-          let dir(h) = d;
-          let at = posix.directory_of(path);
-          let r = walk.held_reach(
-            h, at, walk.base_of(top), fs.Identity.some(want.device, want.inode)
-          );
-          Str.drop(at);
-          io.close(h);
-          r
-        },
+        ok(g) => walk.only(g, fs.Identity.some(want.device, want.inode)),
+      };
+      Str.drop(at);
+      Str.drop(was);
+      match near {
+        ok(g) => io.Open.ok(g),
+        error(_) => vreplace.named(path, top, want),
       }
     },
   }
 }
 
 // Somebody moved the directory in which a new file waits. That file is removed if it can still be found: below the directory that was named, or
-// beside where the directory of a named file was.
-proc vreplace.clear_away(ref x: vreplace.Change) {
+// beside where the directory of a named file was. A directory that was not found is noted in `seen` and not looked for again: else every file of
+// a directory that is gone would go through the whole tree.
+proc vreplace.clear_away(ref x: vreplace.Change, seen: map.Map(i64)) -> map.Map(i64) {
   let want = if x.x.beside { x.from } else { x.dir };
   let start = if Str.len(x.top) == 0 {
     let at = posix.directory_of(x.x.temp);
@@ -515,46 +541,51 @@ proc vreplace.clear_away(ref x: vreplace.Change) {
   } else {
     Str.clone(x.top)
   };
-  match dir.open(start) {
-    error(_) => {},
-    ok(d) => {
-      let dir(h) = d;
-      let deep = if Str.len(x.top) == 0 { 1 } else { 1000000 };
-      let found = vreplace.search(h, want, deep);
-      io.close(h);
-      match found {
-        error(_) => {},
-        ok(at) => {
-          let made = posix.stamp_in(at, x.x.temp);
-          if posix.same_part(x.x.made, made, 0, 16) {
-            posix.remove_in(at, x.x.temp);
-          }
-          Str.drop(made);
-          io.close(at);
-        },
-      }
-    },
-  }
+  // The keys of files begin with a hex digit.
+  let gone = $"!{want.device}:{want.inode}:{start}";
+  let seen = if map.has(seen, gone) {
+    seen
+  } else {
+    match dir.open(start) {
+      error(_) => seen,
+      ok(d) => {
+        let dir(h) = d;
+        let deep = if Str.len(x.top) == 0 { 1 } else { 1000000 };
+        let found = vreplace.search(h, want, deep);
+        io.close(h);
+        match found {
+          error(_) => map.set(seen, gone, 1),
+          ok(at) => {
+            let made = posix.stamp_in(at, x.x.temp);
+            if posix.same_part(x.x.made, made, 0, 16) {
+              posix.remove_in(at, x.x.temp);
+            }
+            Str.drop(made);
+            io.close(at);
+            seen
+          },
+        }
+      },
+    }
+  };
+  Str.drop(gone);
   Str.drop(start);
+  seen
 }
 
 // The directories of a change, open. `nowhere`: they are not where they were.
 type vreplace.Home : Own { nowhere, at(dir: io.Handle, from: option.Owned(io.Handle)) }
 
-// The directories in which the new file of a change was written. If they are not there any more, that file is removed.
-proc vreplace.home(ref x: vreplace.Change, last: posix.Last) -> vreplace.Home {
+// The directories in which the new file of a change was written, if they are still there.
+proc vreplace.home(ref x: vreplace.Change, last: vreplace.Last) -> vreplace.Home {
   match vreplace.reopen(x.x.file, x.top, x.dir, last) {
-    error(_) => {
-      vreplace.clear_away(x);
-      vreplace.Home.nowhere
-    },
+    error(_) => vreplace.Home.nowhere,
     ok(h) => if !x.x.beside {
       vreplace.Home.at(h, option.Owned.none())
     } else {
-      match vreplace.reopen(x.x.temp, "", x.from, posix.Last.none) {
+      match vreplace.reopen(x.x.temp, "", x.from, vreplace.Last.none) {
         error(_) => {
           io.close(h);
-          vreplace.clear_away(x);
           vreplace.Home.nowhere
         },
         ok(link) => vreplace.Home.at(h, option.Owned.some(link)),
@@ -563,15 +594,15 @@ proc vreplace.home(ref x: vreplace.Change, last: posix.Last) -> vreplace.Home {
   }
 }
 
-// Closes the directories of a change. The one of the file is kept for the next.
-proc vreplace.leave(h: io.Handle, from: option.Owned(io.Handle)) -> posix.Last {
+// Closes the directories of a change. The one of the file, `path`, is kept for the next.
+proc vreplace.leave(h: io.Handle, from: option.Owned(io.Handle), ref path: Str) -> vreplace.Last {
   match from {
     some(link) => {
       io.close(link);
     },
     none => Unit.unit,
   }
-  posix.Last.open(h)
+  vreplace.Last.open(h, posix.directory_of(path))
 }
 
 // ----- What is given -----
@@ -661,14 +692,17 @@ proc vreplace.fault(ref path: Str, code: i64) {
   Str.drop(why);
 }
 
-type vreplace.Settled : Own { settled(status: i64, last: posix.Last) }
+type vreplace.Settled : Own { settled(status: i64, last: vreplace.Last, seen: map.Map(i64)) }
 
-// Puts one file in place. The new status, and the directory that is kept open.
-proc vreplace.settle(ref c: vreplace.Change, status: i64, last: posix.Last) -> vreplace.Settled {
+// Puts one file in place. The new status, the directory that is kept open, and `seen`.
+proc vreplace.settle(
+  ref c: vreplace.Change, status: i64, last: vreplace.Last, seen: map.Map(i64)
+) -> vreplace.Settled {
   match vreplace.home(c, last) {
     nowhere => {
+      let seen = vreplace.clear_away(c, seen);
       vreplace.fault(c.path, posix.changed());
-      vreplace.Settled.settled(1, posix.Last.none)
+      vreplace.Settled.settled(1, vreplace.Last.none, seen)
     },
     at(dir, from) => {
       let code = posix.code(posix.replace(dir, from, c.x));
@@ -682,19 +716,22 @@ proc vreplace.settle(ref c: vreplace.Change, status: i64, last: posix.Last) -> v
         Str.drop(why);
         1
       };
-      vreplace.Settled.settled(status, vreplace.leave(dir, from))
+      vreplace.Settled.settled(status, vreplace.leave(dir, from, c.x.file), seen)
     },
   }
 }
 
-// Removes the new file of a change that is not wanted: the same file was reached twice.
-proc vreplace.forget(ref c: vreplace.Change) {
-  if 0 < Str.len(c.x.temp) {
-    match vreplace.home(c, posix.Last.none) {
-      nowhere => {},
+// Removes the new file of a change that is not wanted: the same file was reached twice. `seen` comes back.
+proc vreplace.forget(ref c: vreplace.Change, seen: map.Map(i64)) -> map.Map(i64) {
+  if Str.len(c.x.temp) == 0 {
+    seen
+  } else {
+    match vreplace.home(c, vreplace.Last.none) {
+      nowhere => vreplace.clear_away(c, seen),
       at(dir, from) => {
         posix.remove_side(dir, from, c.x.beside, c.x.temp);
-        posix.forget_last(vreplace.leave(dir, from));
+        vreplace.forget_last(vreplace.leave(dir, from, c.x.file));
+        seen
       },
     }
   }
@@ -728,10 +765,11 @@ proc vreplace.finish(r: vreplace.Found, preview: Bool, show: vreplace.Show) -> i
   );
   let v = loop (
     v: vec.Vec(vreplace.Change) = vreplace.turned(all), seen: map.Map(i64) = map.new(i64),
-    out: posix.Sink = posix.standard(), status: i64 = start, last: posix.Last = posix.Last.none
+    out: posix.Sink = posix.standard(), status: i64 = start,
+    last: vreplace.Last = vreplace.Last.none
   ) -> vreplace.Ended {
     if vec.len(v) == 0 {
-      posix.forget_last(last);
+      vreplace.forget_last(last);
       vec.free_all(v, vreplace.Change.free);
       map.free(seen, fn(n) => Unit.unit);
       break(vreplace.Ended.ended(out, status))
@@ -749,14 +787,14 @@ proc vreplace.finish(r: vreplace.Found, preview: Bool, show: vreplace.Show) -> i
       let seen = if again { seen } else { map.set(seen, key, 1) };
       Str.drop(key);
       if again {
-        vreplace.forget(x);
+        let seen = vreplace.forget(x, seen);
         vreplace.Change.free(x);
         continue(v, seen, out, status, last)
       } else {
-        let settled(status, last) = if preview {
-          vreplace.Settled.settled(status, last)
+        let settled(status, last, seen) = if preview {
+          vreplace.Settled.settled(status, last, seen)
         } else {
-          vreplace.settle(x, status, last)
+          vreplace.settle(x, status, last, seen)
         };
         let change(path, state, x, count, old, new, top, _, _) = x;
         Str.drop(state);

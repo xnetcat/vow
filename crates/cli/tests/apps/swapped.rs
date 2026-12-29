@@ -545,7 +545,7 @@ fn a_directory_is_swapped_while_a_patch_is_applied() {
 
 /// A program of the functions of `vdiff` and `posix`, with a stop between two of their steps: it prints a line there and waits for the end of its input. It is built
 /// in a copy of the packages, where it can import them.
-fn hook(top: &Path, name: &str, source: &str) -> PathBuf {
+pub fn hook(top: &Path, name: &str, source: &str) -> PathBuf {
     for package in ["posix", "walk", "vdiff"] {
         let to = top.join("apps").join(package);
         std::fs::create_dir_all(&to).expect("a directory");
@@ -562,8 +562,8 @@ fn hook(top: &Path, name: &str, source: &str) -> PathBuf {
     exe
 }
 
-/// Runs a `hook` in `dir`, does `then` while it waits, and lets it end. The status.
-fn hooked(exe: &Path, dir: &Path, then: impl FnOnce()) -> Option<i32> {
+/// Runs a `hook` in `dir`, does `then` while it waits, and lets it end. The status and what it complained of.
+fn hooked(exe: &Path, dir: &Path, then: impl FnOnce()) -> (Option<i32>, String) {
     let mut command = Command::new(exe);
     command.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().expect("start");
@@ -577,7 +577,8 @@ fn hooked(exe: &Path, dir: &Path, then: impl FnOnce()) -> Option<i32> {
     drop(child.stdin.take());
     let mut rest = String::new();
     std::io::Read::read_to_string(&mut out, &mut rest).expect("the rest");
-    child.wait_with_output().expect("the end").status.code()
+    let out = child.wait_with_output().expect("the end");
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 /// The two halves of `posix.locate`. It writes a line into what the link `d/l` leads to.
@@ -638,7 +639,7 @@ fn the_directory_of_a_link_is_swapped_before_the_link_is_read() {
             std::os::unix::fs::symlink(to, tree.join("d").join(from)).expect("a link");
             std::os::unix::fs::symlink(outside.join("victim"), outside.join(from)).expect("a link");
         }
-        let status = hooked(&exe, &tree, || move_away(&tree.join("d"), &tree.join("gone"), &outside));
+        let (status, _) = hooked(&exe, &tree, || move_away(&tree.join("d"), &tree.join("gone"), &outside));
         assert_eq!(status, Some(0), "{name}");
         assert_eq!(text_of(&outside.join("victim")), OTHER, "{name}");
         assert_eq!(text_of(&tree.join("gone/f")), format!("{OLD}written\n"), "{name}");
@@ -680,7 +681,7 @@ fn a_directory_of_a_patch_is_moved_away_before_one_is_made_in_it() {
         std::fs::create_dir_all(&outside).expect("a directory");
         make(&work.join("d/f"), OLD, 0o600);
         std::fs::write(dir.join("patch"), patch).expect("a patch");
-        let status = hooked(&exe, &work, || {
+        let (status, _) = hooked(&exe, &work, || {
             std::fs::rename(work.join("d"), work.join("moved")).expect("another name");
             if swapped {
                 std::os::unix::fs::symlink(&outside, work.join("d")).expect("a link");
@@ -692,6 +693,63 @@ fn a_directory_of_a_patch_is_moved_away_before_one_is_made_in_it() {
         let left: Vec<_> = std::fs::read_dir(&work).expect("a directory").map(|e| e.expect("an entry").file_name()).collect();
         assert_eq!(left.len(), if swapped { 2 } else { 1 }, "{left:?}");
         assert_eq!(std::fs::read_dir(&outside).expect("a directory").count(), 0);
+    }
+}
+
+/// `vdiff --apply` as `vdiff.commit` does it, with a stop before the first file is renamed.
+const RENAMED: &str = r#"
+import "apply.vow";
+
+proc main() -> i64 {
+  match fs.read("../patch") {
+    error(_) => 3,
+    ok(patch) => {
+      let w = vdiff.work(patch, vdiff.Apply.apply(-2, false, false, 2));
+      Str.drop(patch);
+      let w = vdiff.prepare(w);
+      let asides = vdiff.asides(w.held, w.all);
+      print_line("waits");
+      let _ = io.flush();
+      match io.read_stdin() {
+        ok(s) => Str.drop(s),
+        error(_) => {},
+      }
+      let done = vdiff.steps(w.held, w.all, asides);
+      let whole = vdiff.take_back(w.held, w.all, asides, done);
+      let steps(_, _, states) = done;
+      vec.free_all(states, Str.drop);
+      vec.free_all(asides, Str.drop);
+      vdiff.free_work(w);
+      if whole { 0 } else { 1 }
+    },
+  }
+}
+"#;
+
+/// A directory that does not stay open, past the 24th, is moved away before the first rename. The files before it are put back, and those after
+/// it were never changed: nothing is said about them.
+#[test]
+fn a_directory_of_a_patch_is_moved_away_before_the_first_rename() {
+    let (top, files) = place("swapped_renamed");
+    let exe = hook(&top.path("build"), "renamed", RENAMED);
+    let (work, outside) = (files.join("work"), files.join("outside"));
+    std::fs::create_dir_all(&outside).expect("a directory");
+    let names: Vec<String> = (0..30).map(|i| format!("d{i:02}/f")).collect();
+    for name in &names {
+        let path = work.join(name);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+        make(&path, OLD, 0o600);
+    }
+    let patch: String = names.iter().map(|n| format!("--- {n}\n+++ {n}\n@@ -1 +1 @@\n-a = 1\n+a = 2\n")).collect();
+    std::fs::write(files.join("patch"), patch).expect("a patch");
+    let moved = outside.join("d25");
+    let (status, err) = hooked(&exe, &work, || std::fs::rename(work.join("d25"), &moved).expect("another name"));
+    assert_eq!(status, Some(0), "{err}");
+    assert!(err.contains("d25/f: No such file or directory"), "{err}");
+    assert!(!err.contains("could not be put back"), "{err}");
+    for (i, name) in names.iter().enumerate() {
+        let at = if i == 25 { moved.join("f") } else { work.join(name) };
+        assert_eq!(text_of(&at), OLD, "{name}");
     }
 }
 

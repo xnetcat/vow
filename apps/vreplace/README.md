@@ -37,10 +37,11 @@ The new contents of all files are written beside them first, and only then take 
   its new one then, too.
 - A file that somebody changed after it was read stays as it is, and the status is 1. Between the last look and the new name there is a moment in which a change would be
   lost.
-- In a directory, each directory is opened in the one above it, and no link is followed. A `.gitignore` or `.ignore` that is a link is not read, nor is
-  `info/exclude` in a `.git` that is a link. A file whose directory is another one when the new content is to take its place stays as it is, with the status 1.
-- At most 24 directories of a tree stay open, whatever its depth, so the limit of open files (`ulimit -n`, often 256 on macOS) does not limit the tree. A
-  directory that was closed is opened again through `..` of the one below it, and has to be the same: else it is `changed since it was read`, with the status 1.
+- In a directory, each directory is opened in the one above it, and no link is followed. Files with rules are read through links, as `vgrep` reads them. A
+  file whose directory is another one when the new content is to take its place stays as it is, with the status 1.
+- At most 24 directories of a tree stay open, whatever its depth, so the limit of open files (`ulimit -n`, often 256 on macOS) does not limit the tree. It has to
+  be at least 8. Below about 130, `vreplace` does one thing at a time. A directory that was closed is opened again through `..` of the one below it, and has to be
+  the same: else it is `changed since it was read`, with the status 1.
 - The new file gets the permissions, the owner, the group, the access list and the extended attributes of the old one. Where it cannot have them, for example because the file belongs
   to somebody else, the old file is written over, or stays as it is with the status 1 ([more](../README.md#files-that-a-tool-writes-again)).
 - What a link leads to is changed, and the link stays. If its directory takes no new file, the file is written over, with the new content on the disk beside the link until that is done.
