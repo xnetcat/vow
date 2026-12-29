@@ -15,10 +15,12 @@ links. The order within a part is not a schedule. Times compared with other lang
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers, the addresses in memory and the conditions are
   [checked in nearly all builds](internals/validate.md#the-check-of-the-machine-code), and the code of each instruction is tried with some numbers. The passes before it, what the code computes for all numbers, what vector loops compute, and that each load and store is in bounds are not yet.
 - **What a load, a store and a vector instruction do is taken as true**: 38 axioms. Tests evaluate them in a model or run both sides.
-- **Some properties of the library are only tested**: that `ordmap` keeps its order when a key is put in or taken out, what
-  `map.change` does, that a regex finds the leftmost match, that base64, hex, UTF-8, varints and JSON read back what was written, that
-  unpacking gives back what was packed (`gzip.checked` proves it for one text, by unpacking it), that a `deque` is a list, and that
-  products and quotients of `bigint` are right.
+- **Some properties of the library are only tested**: that a regex finds the leftmost match, that base64, hex and JSON read back what was
+  written, that unpacking gives back what was packed (`gzip.checked` proves it for one text, by unpacking it), that `encoding.is_utf8` accepts what
+  `encoding.of_chars` writes, that `floor` and `ceiling` of an `ordmap` give the nearest key, that a fold over a map goes through every key once, and
+  that `bigint` is right for products beyond 200 by 1000 digits of 28 bits and for divisors of more than one digit.
+- **`text.word` and `text.push_word` have no law**, and the solver knows nothing of `i64.and` with a constant of more than three runs of ones, such as
+  `0x0f0f0f0f0f0f0f0f`. Hex, base64 and gzip read and write with them, so nothing about their bytes can be proved before.
 
 ## Proving
 
@@ -37,10 +39,9 @@ links. The order within a part is not a schedule. Times compared with other lang
   type for its environment in the logic, and has not been needed.
 - **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
-- **`f32` is only in arrays of vectors.** A field of the type `f64` takes 8 bytes.
-- **Some narrow numbers take 8 bytes.** The bounds have to be constants in the condition of the type: `Below(n)` on its own has a parameter, and `where self * 2 < 256` is a calculation.
-- **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of
-  their uses.
+- **An `f32` outside of vector loops is computed with 64 bits** and a conversion on both sides of each operation. A sum in which each step waits for the last one takes three times as long as with `f64`.
+  The code generators have instructions for 32 bits in vectors only.
+- **A field `Half(100)` takes 8 bytes** with `type Half(n: i64) = i64 where self * 2 in 0..n`: what a condition that computes something says is worked out once for a type, for all `n`.
 
 ## The library
 

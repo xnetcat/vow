@@ -126,7 +126,8 @@ pub(crate) fn instead_of_name(name: &str) -> Option<&'static str> {
         "int" | "Int" | "integer" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" | "number" | "nat" | "Nat" | "byte" | "char" => {
             "hint: the type of numbers is `i64`"
         }
-        "float" | "double" | "f32" | "Float" => "hint: the type of floating-point numbers is `f64`",
+        "f32" => "hint: `f32` is a type of the library: `import \"std/f32.vow\";`",
+        "float" | "double" | "Float" => "hint: the type of floating-point numbers is `f64`",
         "string" | "String" | "str" => "hint: the type of strings is `Str`",
         "void" | "unit" | "None" | "null" | "nil" => "hint: the type of nothing is `Unit`, its value `Unit.unit`; a value that may be missing is an `option.Option(T)` of std/option.vow",
         "Vec" | "Vector" | "List" | "list" | "array" | "vector" => "hint: a list that grows is a `vec.Vec(T)` of std/vec.vow; one of fixed length an `Array(T, n)`",

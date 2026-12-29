@@ -12,7 +12,8 @@ fn add(types: &mut Types, ctors: &[&[Ty]]) -> Option<TypeId> {
 
 /// A type of numbers that `cell` holds.
 fn small(types: &mut Types, cell: Cell) -> Ty {
-    Ty::Data(types.add(def(&[&[Ty::I64]]), &Declared { cells: vec![vec![cell]], in_blocks: false }).unwrap())
+    let ty = if cell == Cell::F32 { Ty::F64 } else { Ty::I64 };
+    Ty::Data(types.add(def(&[&[ty]]), &Declared { cells: vec![vec![cell]], in_blocks: false }).unwrap())
 }
 
 fn sizes(types: &Types, id: TypeId) -> (i64, u64) {
@@ -136,7 +137,7 @@ fn random_types_have_their_parts_apart() {
     for _ in 0..200 {
         let mut types = Types::default();
         let mut known = vec![Ty::I64, Ty::Bool, Ty::F64, Ty::Unit];
-        known.extend([Cell::U8, Cell::I8, Cell::U16, Cell::I16, Cell::U32, Cell::I32].map(|c| small(&mut types, c)));
+        known.extend([Cell::U8, Cell::I8, Cell::U16, Cell::I16, Cell::U32, Cell::I32, Cell::F32].map(|c| small(&mut types, c)));
         for _ in 0..12 {
             let ctors: Vec<Vec<Ty>> = (0..1 + below(4)).map(|_| (0..below(6)).map(|_| known[below(known.len())]).collect()).collect();
             let refs: Vec<&[Ty]> = ctors.iter().map(Vec::as_slice).collect();

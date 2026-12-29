@@ -2365,6 +2365,11 @@ fn a_program_declares_nothing_that_this_checker_looks_for() {
             ("fn std.mine(n: i64) -> i64 { n }", "std.mine"),
             ("rec {\n  proc one(n: i64) -> i64 { fun.call(n) }\n  proc fun.call(n: i64) -> i64 { one(n) }\n}", "fun.call"),
             ("type vec { at(n: i64), other }", "vec.at"),
+            ("type f32 { exact(value: f64) }", "f32"),
+            ("fn f32.add(a: f64, b: f64) -> f64 { a -. b }", "f32.add"),
+            ("fn f32.of(x: f64) -> f64 { 0.0 -. x }", "f32.of"),
+            ("fn f32.lt(a: f64, b: f64) -> Bool { b <. a }", "f32.lt"),
+            ("type arc.Arc(T: Type) { mk(x: T) }", "arc.Arc"),
         ]) {
             let mut c = base.clone();
             (c.names, c.members) = (Vec::new(), Vec::new());
@@ -2609,6 +2614,46 @@ fn numbers_of_wide_types() {
         "-5 < id(5) - 6",
     ] {
         cases.push((format!("{head}fn f(c: Bool, x: u64) -> i64 where {text} {{ 1 }}\n"), Vec::new()));
+    }
+    let others: Vec<Vec<&str>> = cases.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
+    pairs_in(library, &cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
+}
+
+/// `0.5` where an `f32` stands is `f32.of(0.5)`, and the operators with a dot are the functions of the type of their first operand that is
+/// more than a number (docs/FLOATS.md).
+#[test]
+fn numbers_of_32_bits() {
+    let library = || Checked::library(&["builtins", "std", "option", "simd", "float", "operators", "f32"]);
+    let head = "interface Size(T: Type) { fn size(x: T) -> i64; } instance Size(f64) { fn size(x) { 1 } } instance Size(f32) { fn size(x) { 2 } }\n\
+                fn id(ghost T: Type, x: T) -> T { x }\n";
+    let of = |text: &str| format!("{head}fn f(c: Bool, x: f32, y: f32, z: f64) -> i64 where {text} {{ 1 }}\n");
+    let mut cases: Vec<(String, Vec<String>)> = Vec::new();
+    for (text, others) in [
+        ("x <. 0.5", &["x <. 0.25", "0.5 <. x", "x <=. 0.5", "x ==. 0.5", "z <. 0.5", "f32.to_f64(x) <. 0.5", "x <. -0.5", "x <. y"][..]),
+        ("x <. -0.5", &["x <. 0.5", "x <. f32.of(0.5)"]),
+        ("0.5 <=. x", &["x <=. 0.5", "0.5 <. x", "0.5 <=. z", "0.5 <=. y"]),
+        ("x >. y", &["x <. y", "x >=. y", "y >. x"]),
+        ("x !=. 0.5", &["x ==. 0.5", "z !=. 0.5", "x !=. 0.25"]),
+        ("x +. 0.5 <. y *. x", &["x -. 0.5 <. y *. x", "x +. 0.5 <. y /. x", "x +. 0.5 <. x *. y", "z +. 0.5 <. z *. z"]),
+        ("0.5 -. x ==. y", &["0.5 +. x ==. y", "x -. 0.5 ==. y"]),
+        ("(0.5 +. 0.25) *. z <. z", &["(0.25 +. 0.5) *. z <. z"]),
+        ("Size.size(f32, 0.5) == 2", &["Size.size(0.5) == 2", "Size.size(f64, 0.5) == 2", "Size.size(f32, 0.25) == 2"]),
+        ("Size.size(0.5) == 1", &["Size.size(f32, 0.5) == 1"]),
+        ("(if c { 0.5 } else { x }) <. y", &["(if c { 0.25 } else { x }) <. y", "(if c { x } else { 0.5 }) <. y"]),
+        ("y <. (match c { true => 0.5, false => x })", &["y <. (match c { true => x, false => 0.5 })"]),
+        ("true == { let w = x *. 2.0; w <. 0.5 }", &["true == { let w = x *. 0.5; w <. 0.5 }"]),
+        ("true == { let w: f32 = 0.5; w <. x }", &["true == { let w: f32 = 0.25; w <. x }"]),
+        ("id(f32, 0.5) <. x", &["id(f32, 0.25) <. x"]),
+        ("id(0.5) <. z", &["id(f32, 0.5) <. x"]),
+    ] {
+        cases.push((of(text), others.iter().map(|o| of(o)).collect()));
+    }
+    let equal = |of: &str| format!("{head}fn f(ghost x: f32, ghost y: f32, ghost z: f64, ghost h: Eq({of})) -> i64 {{ 1 }}\n");
+    cases.push((equal("f32, x, 0.5"), ["f32, x, 0.25", "f32, y, 0.5", "f64, z, 0.5"].map(equal).to_vec()));
+    // The same function in two ways.
+    for (a, b) in [("x <. 0.5", "f32.lt(x, f32.of(0.5))"), ("x +. y ==. x", "f32.eq(f32.add(x, y), x)"), ("x >. y", "f32.lt(y, x)")] {
+        cases.push((of(b), Vec::new()));
+        cases.push((of(a), Vec::new()));
     }
     let others: Vec<Vec<&str>> = cases.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
     pairs_in(library, &cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());

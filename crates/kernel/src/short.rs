@@ -30,6 +30,7 @@ use crate::needed::mentions;
 use crate::operators::{operand, operands, place_of, Before, EQUAL, SHOW};
 use crate::pretty::render;
 use crate::procs::proc_result;
+use crate::single::F32;
 use crate::term_util::{global, has_hole, has_var, mk, spine, walk};
 use crate::value::{is_hole, vbad, vglobal, vvar, Clo, Head, Val, V};
 
@@ -935,6 +936,8 @@ impl Checker<'_> {
             Some(I64) => (I64_EQ.to_string(), 0),
             Some(BOOL) => (STD_EQ_BOOL.to_string(), 0),
             Some(STR) => (STR_EQ.to_string(), 0),
+            // As for an `f64`: `==.` compares numbers.
+            Some(F32) => return self.no_equality(ctx, &aty, span),
             Some(of) if self.in_constant => {
                 let f = if self.has_member(ctx, &aty, EQUAL) { format!("{of}.{EQUAL}") } else { format!("{of}.eq") };
                 return self.computes_in_constant("==", &f, span);
@@ -998,6 +1001,9 @@ impl Checker<'_> {
         let hint = match &**ty {
             Val::Neu(Head::Global(n), _) if &**n == F64 => {
                 "hint: `==.` compares two `f64`s as numbers, `Eq(f64, a, b)` says that they are the same value".to_string()
+            }
+            Val::Neu(Head::Global(n), _) if &**n == F32 => {
+                "hint: `==.` compares two `f32`s as numbers, `Eq(f32, a, b)` says that they are the same value".to_string()
             }
             Val::Neu(Head::Global(n), _) if self.ev.g.get(format!("{n}.eq").as_str()).is_some() => {
                 format!(

@@ -3,7 +3,7 @@
 //! table is a block like that of a `vec.Vec`, a text one like that of a `Str`. Nothing owns them,
 //! and the ownership rules only let them be lent, so nothing writes to them or frees them.
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, STR, STR_EQ, VEC};
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, F32S_ROUND, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, STR, STR_EQ, VEC};
 use vow_core::{canonical_f64, Decl, FnDecl, Sort, Span, Term, TermRef};
 use vow_ir::{Expr, Ty, TypeId};
 use vow_kernel::codes::E_CONSTANT;
@@ -122,12 +122,24 @@ fn is_value(v: &Expr) -> bool {
     }
 }
 
-/// `t` with the operations carried out that the kernel leaves as they are, those on `f64` and texts, where their arguments are
+/// `t` with the operations carried out that the kernel leaves as they are, those on floats and texts, where their arguments are
 /// literals. `done` says whether there was one.
 fn calculated(t: &TermRef, done: &mut bool) -> TermRef {
     map_terms(t, 0, &mut |t, _| {
         let Term::App { span, .. } = &**t else { return None };
         let (head, args) = spine(t);
+        if let (Term::Global { name, .. }, [a]) = (&**head, args.as_slice()) {
+            // A literal of the type `f32` is one of these.
+            let a = calculated(a, done);
+            return match &*a {
+                Term::Float { bits, .. } if **name == *F32S_ROUND => {
+                    *done = true;
+                    let rounded = f64::from(f64::from_bits(*bits) as f32);
+                    Some(mk(Term::Float { bits: canonical_f64(rounded.to_bits()), span: *span }))
+                }
+                _ => Some(app((*head).clone(), a)),
+            };
+        }
         let (Term::Global { name, .. }, [a, b]) = (&**head, args.as_slice()) else { return None };
         if ![F64_ADD, F64_SUB, F64_MUL, F64_DIV, F64_EQ, F64_LT, F64_LE, STR_EQ].contains(&&**name) {
             return None;
@@ -174,6 +186,15 @@ fn put(types: &Types, ty: Ty, cell: Option<Cell>, v: &Expr, out: &mut [u8]) -> O
     match (ty, v) {
         (Ty::I64, Expr::Int(n)) => number(cell?, *n),
         (Ty::Bool, Expr::Bool(b)) => number(cell?, i64::from(*b)),
+        (Ty::F64, Expr::F64(bits)) if cell == Some(Cell::F32) => {
+            // The proof in the value says that nothing is lost.
+            let (x, single) = (f64::from_bits(*bits), f64::from_bits(*bits) as f32);
+            if f64::from(single) != x && !x.is_nan() {
+                return None;
+            }
+            out.get_mut(..4)?.copy_from_slice(&single.to_le_bytes());
+            Some(())
+        }
         (Ty::F64, Expr::F64(bits)) => number(Cell::Word, *bits as i64),
         (Ty::Unit, Expr::Unit) => Some(()),
         (Ty::Data(t), Expr::Ctor { ctor, args, .. }) => {

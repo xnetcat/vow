@@ -5,7 +5,8 @@
 // `compare_right`. They ask for `bigint.Within(a, n)`, that `a` was made by the library and has at most `n` digits of 28 bits, which
 // `of_within`, `sum_within` and `neg_within` give, and for fewer than 2^40 digits, as no memory has room for more.
 //
-// Products, division and text are not proved here; the tests compare them with the BigInt of Node.
+// Products are in `std/laws/bigmul.vow`, and division by a number of one digit in `std/laws/bigdiv.vow`. Longer divisors and text are
+// not proved; the tests compare them with the BigInt of Node.
 
 import "std/bigint.vow";
 import "std/laws/natural.vow";
@@ -2395,7 +2396,7 @@ fn bigint.compare_is(
 
 // ----- For programs -----
 
-// What every number is like that comes from `bigint.of`, `add`, `sub` and `neg`, and that it has at most `n` digits of 28 bits.
+// What every number is like that comes from `bigint.of`, `add`, `sub`, `neg`, `mul`, `div` and `rem`, and that it has at most `n` digits of 28 bits.
 type bigint.Within(a: bigint.Int, n: i64) {
   within(good: bigint.Good(a.m), ghost size: a.m.len <= n, ghost sign: !a.negative || 0 < a.m.len),
 }

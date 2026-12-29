@@ -392,6 +392,37 @@ proc main() {
 
 `time.now()` is the time in nanoseconds since 1970, and `time.rfc3339(ns)` writes it.
 
+### Keep a large value out of the others
+
+```vow
+// report.vow
+import "std/box.vow";
+import "std/vec.vow";
+
+type Report { report(year: i64, first: i64, second: i64, third: i64, fourth: i64) }
+// A `Line` takes 16 bytes in the vector. With `all: Report` each would take 48, also the numbers.
+type Line : Own { number(n: i64), year(all: box.Box(Report)) }
+
+fn total(ref l: Line) -> i64 {
+  match l {
+    number(n) => n,
+    year(all) => { let r = box.at(all); r.first + r.second + r.third + r.fourth },
+  }
+}
+fn free(l: Line) -> Unit {
+  match l { number(n) => Unit.unit, year(all) => { let r = box.take(all); Unit.unit } }
+}
+
+proc main() {
+  let lines = vec.push(vec.new(Line), Line.number(5));
+  let lines = vec.push(lines, Line.year(box.new(Report.report(2024, 10, 20, 30, 40))));
+  vec.each(lines, proc(i, ref l) => print_line(total(l)));
+  vec.free_all(lines, free);
+}
+// prints: 5
+// prints: 100
+```
+
 ### Large numbers
 
 ```vow
@@ -641,6 +672,35 @@ proc main() {
   shared.drop(hits, proc(n) => Unit.unit);
 }
 // prints: 800
+```
+
+### Give threads one value to read
+
+```vow
+// readers.vow
+import "std/arc.vow";
+import "std/chan.vow";
+import "std/vec.vow";
+
+proc longest(words: arc.Arc(vec.Vec(Str)), out: chan.Sender(i64)) {
+  let v = arc.at(words);
+  chan.put(out, for i in 0..vec.len(v) with most: i64 = 0 { std.max(most, Str.len(v[i])) });
+  chan.close(out);
+  // The thread that is the last one to do this frees the words.
+  arc.free(words, proc(v) => vec.free_all(v, Str.drop));
+}
+
+proc main() {
+  let words = arc.new(vec.push(vec.push(vec.new(Str), "one"), "three"));
+  let ends(out, all) = chan.new(i64, 2);
+  // `spawn` lends nothing to a thread, so each gets a handle of its own. The words are there once.
+  spawn longest(arc.clone(words), chan.clone_sender(out));
+  spawn longest(words, out);
+  let sum = loop (sum: i64 = 0) -> i64 { match chan.recv(all) { got(n) => continue(sum + n), closed => break(sum) } };
+  chan.drop(all);
+  print_line(sum);
+}
+// prints: 10
 ```
 
 ### Try again, with a time limit

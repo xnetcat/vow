@@ -934,7 +934,7 @@ proc main() -> i64 {
         let version = g.wrong == "version";
         let status = if g.wrong == "help" || version { 0 } else { 2 };
         let given(m, _, names, values, files, filter, positional, _, _, wrong) = g;
-        let usage = if version { "vjq 0.3.0\n" } else { vjq.usage() };
+        let usage = if version { "vjq 0.3.1\n" } else { vjq.usage() };
         if status == 0 {
           io.print_str(usage);
           Str.drop(wrong)

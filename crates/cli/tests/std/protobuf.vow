@@ -1,5 +1,7 @@
 // `std/protobuf.vow`: types, `none`, and what does not fit. The bytes are those of `protoc`, with which `ci/data_test.py protobuf` compares all kinds.
 import "std/encoding.vow";
+import "std/laws/protobuf.vow";
+import "std/laws/text.vow";
 import "std/protobuf.vow";
 
 fn file() -> Str {
@@ -230,4 +232,42 @@ proc test.floats_that_are_too_large() -> Bool {
   written("{\"x\": 1e300}", ".x: this number is too large for a `float`")
     && written("{\"x\": -3.5e38}", ".x: this number is too large for a `float`")
     && written("{\"x\": 3.4028234e38}", "0dffff7f7f") && written("{\"x\": 1e-300}", "0d00000000")
+}
+
+// ----- What `std/laws/protobuf.vow` gives a program -----
+
+// A point is written as two numbers, one after the other.
+type Point { point(x: i64, y: i64) }
+
+fn put_point(p: Point) -> Str {
+  protobuf.push_varint(protobuf.push_varint("", p.x), protobuf.zigzag(p.y))
+}
+
+// The two numbers that `s` begins with.
+fn take_point(ref s: Str) -> Point {
+  let varint(x, next) = protobuf.varint(s, 0, Str.len(s));
+  let varint(y, _) = protobuf.varint(s, next, Str.len(s));
+  Point.point(x, protobuf.unzigzag(y))
+}
+
+// Every point comes back, whatever its numbers are.
+fn point_back(ghost p: Point) -> Eq(Point, take_point(put_point(p)), p) {
+  ghost let a: Str = protobuf.push_varint("", p.x);
+  ghost let b: Str = protobuf.push_varint(a, protobuf.zigzag(p.y));
+  ghost let one = protobuf.varint_grown("", p.x);
+  ghost let long = one.few;
+  ghost let two = protobuf.varint_grown(a, protobuf.zigzag(p.y));
+  ghost let more = two.more;
+  ghost let x = protobuf.varint_back(b, "", p.x, Str.len(b), two.begins);
+  ghost let y = protobuf.varint_back(b, a, protobuf.zigzag(p.y), Str.len(b), text.begins_self(b));
+  ghost let z = protobuf.unzigzag_back(p.y);
+  auto
+}
+
+proc test.a_point_there_and_back() -> Bool {
+  let s = put_point(Point.point(-1, -300));
+  let point(x, y) = take_point(s);
+  let long = Str.len(s);
+  Str.drop(s);
+  x == -1 && y == -300 && long == 12
 }

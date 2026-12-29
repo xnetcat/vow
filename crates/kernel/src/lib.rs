@@ -32,6 +32,7 @@ mod hidden;
 mod instances;
 mod laws;
 mod look;
+mod narrow;
 mod needed;
 mod operators;
 mod overflow;
@@ -48,6 +49,7 @@ mod same;
 mod search;
 mod short;
 mod signature;
+mod single;
 mod sought;
 mod stack;
 mod structural;
@@ -413,7 +415,7 @@ impl Env {
         env.globals.insert(PROC.into(), Global { ty, kind: Kind::Opaque, decl: None, checked: true });
         let ctor = |name: &str| CtorDecl { name: name.into(), fields: Vec::new(), span: Span::NONE };
         for (name, ctors) in [(BOOL, vec![ctor("true"), ctor("false")]), (UNIT, vec![ctor("unit")])] {
-            let d = DataDecl { name: name.into(), params: Vec::new(), sort: Sort::Type(0), ctors, span: Span::NONE };
+            let d = DataDecl { name: name.into(), params: Vec::new(), sort: Sort::Type(0), ctors, ends: None, span: Span::NONE };
             // Cannot fail: the declarations are closed and well formed.
             let _ = env.check_decl(&Decl::Data(d));
         }
@@ -1328,6 +1330,7 @@ impl Env {
         let positive = structural::Fields { data: &d.name, nparams: np, former: &former };
         let mut ck = Checker::with_budget(&self.globals, false, self.budget.clone());
         let mut ctors = Vec::new();
+        let mut ends = None;
         for c in &d.ctors {
             let mut cctx = ctx.clone();
             let mut fields = Vec::new();
@@ -1373,12 +1376,16 @@ impl Env {
                 cctx.push_var(f.name.clone(), mult, v);
                 fields.push(Param { mult, ty: e, ..f.clone() });
             }
-            ctors.push(CtorDecl { fields, ..c.clone() });
+            let c = CtorDecl { fields, ..c.clone() };
+            if ck.diags.is_empty() && c.fields.len() == d.ctors[0].fields.len() && refine::is_refinement(d) {
+                ends = ck.ends_of(&mut cctx, &c);
+            }
+            ctors.push(c);
         }
         if !ck.diags.is_empty() {
             return Err(ck.diags);
         }
-        let elab = DataDecl { params, ctors, ..d.clone() };
+        let elab = DataDecl { params, ctors, ends, ..d.clone() };
         // `D(params)` under the parameters and `k` fields.
         let self_ty = |k: usize| (0..np).fold(global(&d.name), |t, j| app(t, var(u32::try_from(k + np - 1 - j).unwrap_or(u32::MAX))));
         let ctor_tys: Vec<_> = elab

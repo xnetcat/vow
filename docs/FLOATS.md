@@ -41,7 +41,7 @@ A `-` before a literal belongs to it; anything else is negated with `f64.neg(x)`
 fn half() -> f64 { .5 }
 ```
 
-An `f64` can be a field, an element of an array (8 bytes), a type argument, and a parameter or result of `extern proc` and `export proc`, which
+An `f64` can be a field, an element of an array (8 bytes; [`f32`](#f32) takes 4), a type argument, and a parameter or result of `extern proc` and `export proc`, which
 JavaScript sees as a number.
 
 ## What it computes
@@ -90,6 +90,56 @@ proc main() {
 
 That every index in these functions is right is proved. That the digits are right is tested, against another implementation on millions of
 values and on the hard cases.
+
+## `f32`
+
+`f32` of `std/f32.vow` is an IEEE 754 number of 32 bits. It takes 4 bytes in an array, a vector and a recursive type.
+
+```vow
+import "std/f32.vow";
+import "std/vec.vow";
+
+type Point { point(x: f32, y: f32) } derive (show, eq)
+
+fn length(p: Point) -> f32 { f32.sqrt(p.x *. p.x +. p.y *. p.y) }
+
+proc main() {
+  let v = vec.push(vec.push(vec.new(Point), Point.point(3.0, 4.0)), Point.point(0.1, 0.2));
+  for p in v { print_line($"{p} {length(p)}"); };
+  vec.drop(v);
+  let third: f32 = f32.of(1.0 /. 3.0);
+  print_line($"{third} {f32.to_f64(third)}");
+}
+// prints: point(3.0, 4.0) 5.0
+// prints: point(0.1, 0.2) 0.22360681
+// prints: 0.33333334 0.3333333432674408
+```
+
+The operators are those of `f64`, by the type of the first operand. A literal is an `f32` where one is expected, as in `x *. 0.5`. The two types do not mix (`E2002`).
+
+| | |
+|---|---|
+| `f32.of(x)`, `f32.to_f64(a)` | the nearest `f32`, ties to even, infinite from 2^128 - 2^103 on; back, exactly |
+| `f32.from_i64(n)`, `f32.to_i64(a)` | rounded once, also above 2^53; towards zero, as `f64.to_i64` |
+| `f32.from_bits(n)`, `f32.to_bits(a)` | the 32 bits as a number from 0 to 2^32 - 1; those of a NaN are `0x7fc00000` |
+| `f32.sqrt` `neg` `abs` `floor` `ceil` `trunc` `round` `min` `max` | as those of `f64` |
+| `f32.cmp(a, b)`, `f32.nan()`, `f32.inf()`, `f32.is_nan`, `f32.is_finite`, `f32.is_negative` | the order for sorting and maps, with NaN as the largest; the others as in `std/float.vow` |
+| `$"{a}"`, `f32.show(a)`, `f32.push(s, a)` | the shortest digits that read back as the same `f32` |
+| `f32.parse(s)`, `f32.parse_part(s, i, end)` | the nearest `f32`, rounded once from the digits |
+
+**Rounding.** `+.`, `-.`, `*.`, `/.` and `f32.sqrt` compute with 53 bits and round to 24. This is the number that one instruction for 32 bits gives, because
+53 >= 2 * 24 + 2 (S. A. Figueroa, "When is double rounding innocuous?", 1995). It does not hold for `x *. y +. z` in one step, which there is no operation for, nor for the
+functions of `std/math.vow`: `f32.of(math.sin(f32.to_f64(a)))` can be the neighbour of the nearest `f32`. A literal in a program is read as an `f64` and then
+rounded, which can differ from the nearest `f32` when it has more than 16 digits. `f32.parse` does not have this.
+
+**Time.** Loops over an `Array(f32, n)` become vector loops with 4 or 8 floats at once, like those over `F32s(n)` ([`VECTORS.md`](VECTORS.md)). Everywhere else each operation is one on
+64 bits with a conversion on both sides: a sum in which each step waits for the last one takes about three times as long as with `f64`.
+
+`f32` is a data type of the library, `{ exact(value: f64, ghost rounded: Eq(f64, F32s.round(value), value)) }`, and nothing is trusted for it but `F32s.round`, which was there before.
+In a variable it is an `f64`. A field takes 4 bytes because of the proof in it: any type with an `f64` and such a proof about it is stored in this way.
+`x ==. y` compares numbers, and `==` is refused, as for `f64`.
+
+A module of the library keeps its names: a program that declares an `f32` of its own is `E1003`.
 
 ## Functions
 

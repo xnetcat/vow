@@ -1,0 +1,2950 @@
+// The entries of an `ordmap.Map` are in the order of their keys, and `get` finds what `set` put in.
+// `import "std/laws/ordmap.vow";`
+//
+// `ordmap.items(m)` is a `lawseq.Seq` (`std/laws/lawseq.vow`) with the entries of `m`. `ordmap.Right(m)` says that `m` was made by
+// the functions of `std/ordmap.vow`: `right_new` gives it for an empty map, `set_right` and `update_right` for the
+// next one. A proof has it as an argument, like `order`, which says that `le` is an order (`sort.i64_order`,
+// `sort.str_order`). With them:
+//
+// - `items_sorted`: of two entries of a map the first has the smaller key, so no key is there twice;
+// - `len_is`, `first_is`, `last_is`: `len` is the number of the entries, and `first` and `last` are the places of the first
+//   and the last one; `ordmap.there(m, place).entry` is the entry at a place;
+// - `get_set`, `get_update`, `has_set`: what is at a key after it was put in; `get_set_other`, `get_update_other`,
+//   `has_set_other`: the other keys have what they had. `set` and `update` are for keys and values that may be copied;
+// - `get_insert`, `get_insert_other`, `has_insert`: the same for `insert`, which takes any, with
+//   `ordmap.done(ordmap.insert(m, key, value)).m` for the map after it;
+// - `set_put`: the new entry stands between those with a smaller key and those with a larger one, and the others are where
+//   they were; `insert_is` says it of `insert`, and its field `right` is the `Right` of the next map;
+// - `get_is`, `has_is`, `find_at`: `get`, `has` and `find` give the entry of `items(m)` with the key.
+//
+// What adds a key asks for `ordmap.room(m)`: fewer than 100 levels and 10^18 nodes. A program can test it, and no
+// map in a memory is that large. All arguments are ghosts: a proof costs nothing at run time.
+
+import "std/eq.vow";
+import "std/laws/ordtree.vow";
+import "std/laws/lawseq.vow";
+import "std/laws/sort.vow";
+import "std/ordmap.vow";
+import "std/sort.vow";
+import "std/vec.vow";
+
+// ----- What a map holds -----
+
+// The entries of node `j` and below it, in at most `left` levels.
+fn ordmap.items_in(
+  ghost K: Own, ghost V: Own, ref nodes: vec.Vec(ordmap.Node(K, V)), j: i64, left: i64
+) -> lawseq.Seq(ordtree.Entry(K, V)) decreases left {
+  if 0 <= j && j < vec.len(nodes) && 0 < left {
+    ordtree.flat(
+      fn(i) => lawseq.append(
+        if 0 <= i && i < vec.len(nodes[j].kids) {
+          ordmap.items_in(K, V, nodes, nodes[j].kids[i], left - 1)
+        } else {
+          lawseq.Seq.none(ordtree.Entry(K, V))
+        },
+        ordtree.pair(K, V, lawseq.at(nodes[j].keys, i), lawseq.at(nodes[j].values, i))
+      ),
+      0, vec.len(nodes[j].keys) +% 1
+    )
+  } else {
+    lawseq.Seq.none()
+  }
+}
+
+// The entries of `m`, in its order.
+fn ordmap.items(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le)
+) -> lawseq.Seq(ordtree.Entry(K, V)) {
+  ordmap.items_in(K, V, m.nodes, m.root, m.height +% 1)
+}
+
+fn ordmap.items_in_is(
+  ghost K: Own, ghost V: Own, ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64),
+  ghost s: ordtree.Plan(K, V), ghost top: i64, ghost good: ordtree.Good(K, V, nodes, spare, s, top),
+  ghost j: i64, ghost left: i64, ghost low: 0 <= s.level(j), ghost high: s.level(j) <= top,
+  ghost fuel: s.level(j) < left
+) -> Eq(lawseq.Seq(ordtree.Entry(K, V)), ordmap.items_in(K, V, nodes, j, left), s.has(j))
+  decreases left {
+  ghost let th = good.there(j, auto);
+  ghost let n: ordmap.Node(K, V) = vec.at(nodes, j);
+  ghost let f = good.each(j, n, lawseq.at_is(ordmap.Node(K, V), nodes, j), auto);
+  ghost let nsmall = n.small;
+  ghost let u: Eq(
+    lawseq.Seq(ordtree.Entry(K, V)), ordmap.items_in(K, V, nodes, j, left),
+    ordtree.flat(
+      ordtree.Entry(K, V),
+      fn(i: i64) => lawseq.append(
+        if 0 <= i && i < vec.len(n.kids) {
+          ordmap.items_in(K, V, nodes, n.kids[i], left - 1)
+        } else {
+          lawseq.Seq.none(ordtree.Entry(K, V))
+        },
+        ordtree.pair(K, V, lawseq.at(n.keys, i), lawseq.at(n.values, i))
+      ),
+      0, vec.len(n.keys) +% 1
+    ),
+  ) = eq.trans(
+    ordmap.items_in.unfold(K, V, nodes, j, left),
+    lawseq.yes(
+      lawseq.Seq(ordtree.Entry(K, V)), 0 <= j && j < vec.len(nodes) && 0 < left,
+      fn(ghost h) => ordtree.flat(
+        ordtree.Entry(K, V),
+        fn(i: i64) => lawseq.append(
+          if 0 <= i && i < vec.len(n.kids) {
+            ordmap.items_in(K, V, nodes, n.kids[i], left - 1)
+          } else {
+            lawseq.Seq.none(ordtree.Entry(K, V))
+          },
+          ordtree.pair(K, V, lawseq.at(n.keys, i), lawseq.at(n.values, i))
+        ),
+        0, vec.len(n.keys) +% 1
+      ),
+      fn(ghost h) => lawseq.Seq.none(ordtree.Entry(K, V))
+    ),
+  );
+  eq.trans(
+    u, eq.trans(
+      ordtree.flat_like(
+        ordtree.Entry(K, V),
+        fn(i: i64) => lawseq.append(
+          if 0 <= i && i < vec.len(n.kids) {
+            ordmap.items_in(K, V, nodes, n.kids[i], left - 1)
+          } else {
+            lawseq.Seq.none(ordtree.Entry(K, V))
+          },
+          ordtree.pair(K, V, lawseq.at(n.keys, i), lawseq.at(n.values, i))
+        ),
+        fn(m: i64) => ordtree.piece(n.keys, n.values, n.kids, s.has, m), 0, vec.len(n.keys) +% 1,
+        fn(ghost m, ghost lo, ghost hi) => {
+          ghost let w: Eq(
+            lawseq.Seq(ordtree.Entry(K, V)),
+            if 0 <= m && m < vec.len(n.kids) {
+              ordmap.items_in(K, V, nodes, n.kids[m], left - 1)
+            } else {
+              lawseq.Seq.none(ordtree.Entry(K, V))
+            },
+            ordtree.under(ordtree.Entry(K, V), s.has, lawseq.at(n.kids, m))
+          ) = if 0 <= m && m < vec.len(n.kids) with inside {
+            ghost let c: i64 = n.kids[m];
+            ghost let is: Eq(
+              lawseq.Opt(i64), lawseq.at(n.kids, m), lawseq.Opt.some(c)
+            ) = lawseq.at_is(i64, n.kids, m);
+            ghost let k = f.kids(m, c, is);
+            eq.trans(
+              eq.trans(
+                lawseq.yes(
+                  lawseq.Seq(ordtree.Entry(K, V)), 0 <= m && m < vec.len(n.kids),
+                  fn(ghost h) => ordmap.items_in(K, V, nodes, n.kids[m], left - 1),
+                  fn(ghost h) => lawseq.Seq.none(ordtree.Entry(K, V))
+                ),
+                ordmap.items_in_is(K, V, nodes, spare, s, top, good, c, left - 1)
+              ),
+              eq.sym(ordtree.under_is(ordtree.Entry(K, V), s.has, lawseq.at(n.kids, m), c, is))
+            )
+          } else {
+            eq.trans(
+              lawseq.no(
+                lawseq.Seq(ordtree.Entry(K, V)), 0 <= m && m < vec.len(n.kids),
+                fn(ghost h) => ordmap.items_in(K, V, nodes, n.kids[m], left - 1),
+                fn(ghost h) => lawseq.Seq.none(ordtree.Entry(K, V))
+              ),
+              eq.sym(
+                eq.cong(
+                  lawseq.Opt(i64), lawseq.Seq(ordtree.Entry(K, V)),
+                  fn(z) => ordtree.under(ordtree.Entry(K, V), s.has, z), lawseq.at(n.kids, m),
+                  lawseq.Opt.none(), lawseq.at_out(i64, n.kids, m)
+                ),
+              ),
+            )
+          };
+          eq.cong(
+            lawseq.Seq(ordtree.Entry(K, V)), lawseq.Seq(ordtree.Entry(K, V)),
+            fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.append(
+              z, ordtree.pair(K, V, lawseq.at(n.keys, m), lawseq.at(n.values, m))
+            ),
+            if 0 <= m && m < vec.len(n.kids) {
+              ordmap.items_in(K, V, nodes, n.kids[m], left - 1)
+            } else {
+              lawseq.Seq.none(ordtree.Entry(K, V))
+            },
+            ordtree.under(ordtree.Entry(K, V), s.has, lawseq.at(n.kids, m)), w
+          )
+        },
+      ),
+      eq.sym(f.has)
+    ),
+  )
+}
+
+// `m` is in order and made as the functions of `std/ordmap.vow` make it: every map that they give is, and this says so.
+type ordmap.Right(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, m: ordmap.Map(K, V, le)
+) {
+  right(
+    ghost low: 0 <= m.height, ghost high: m.height <= 100,
+    ghost empty: (ghost none: vec.len(m.nodes) == 0)
+      -> m.root == 0 && m.height == 0 && vec.len(m.spare) == 0,
+    ghost tree: (ghost some: vec.len(m.nodes) != 0)
+      -> ordtree.Rooted(K, V, le, m.nodes, m.spare, m.root, m.height, ordmap.items(K, V, le, m)),
+    ghost count: Eq(i64, m.count, lawseq.len(ordtree.Entry(K, V), ordmap.items(K, V, le, m)))
+  ),
+}
+
+fn ordmap.items_none(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost none: vec.len(m.nodes) == 0
+) -> Eq(
+  lawseq.Seq(ordtree.Entry(K, V)), ordmap.items(K, V, le, m), lawseq.Seq.none(ordtree.Entry(K, V))
+) {
+  eq.trans(ordmap.items_in.unfold(K, V, m.nodes, m.root, m.height +% 1), auto)
+}
+
+fn ordmap.rooted_items(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost all: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost tree: ordtree.Rooted(K, V, le, m.nodes, m.spare, m.root, m.height, all),
+  ghost high: m.height <= 100
+) -> Eq(lawseq.Seq(ordtree.Entry(K, V)), ordmap.items(K, V, le, m), all) {
+  ghost let lev: tree.s.level(m.root) == m.height = tree.lev;
+  ghost let low = tree.low;
+  eq.trans(
+    ordmap.items_in_is(K, V, m.nodes, m.spare, tree.s, m.height, tree.good, m.root, m.height +% 1),
+    tree.is
+  )
+}
+
+fn ordmap.count_same(
+  ghost K: Own, ghost V: Own, ghost count: i64, ghost s: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost t: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost counted: Eq(i64, count, lawseq.len(ordtree.Entry(K, V), s)),
+  ghost is: Eq(lawseq.Seq(ordtree.Entry(K, V)), s, t)
+) -> Eq(i64, count, lawseq.len(ordtree.Entry(K, V), t)) {
+  eq.trans(
+    counted,
+    eq.cong(
+      lawseq.Seq(ordtree.Entry(K, V)), i64,
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.len(ordtree.Entry(K, V), z), s, t, is
+    ),
+  )
+}
+fn ordmap.rooted_right(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost all: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost tree: ordtree.Rooted(K, V, le, m.nodes, m.spare, m.root, m.height, all),
+  ghost high: m.height <= 100, ghost counted: Eq(i64, m.count, lawseq.len(ordtree.Entry(K, V), all))
+) -> ordmap.Right(K, V, le, m) {
+  ghost let lev: tree.s.level(m.root) == m.height = tree.lev;
+  ghost let low = tree.low;
+  ghost let th = tree.good.there(m.root, auto);
+  ordmap.Right.right(
+    K, V, le, m, auto, auto,
+    fn(ghost none) => sort.clash(
+      Eq(Bool, m.root == 0 && m.height == 0 && vec.len(m.spare) == 0, true), 0 < vec.len(m.nodes)
+    ),
+    fn(ghost some) => eq.subst(
+      lawseq.Seq(ordtree.Entry(K, V)),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordtree.Rooted(
+        K, V, le, m.nodes, m.spare, m.root, m.height, z
+      ),
+      all, ordmap.items(K, V, le, m), eq.sym(ordmap.rooted_items(K, V, le, m, all, tree, high)),
+      tree
+    ),
+    ordmap.count_same(
+      K, V, m.count, all, ordmap.items(K, V, le, m), counted,
+      eq.sym(ordmap.rooted_items(K, V, le, m, all, tree, high))
+    ),
+  )
+}
+
+fn ordmap.no_nodes(ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool) -> vec.len(
+  ordmap.new(K, V, le).nodes
+) == 0 {
+  ghost let a = vec.len_new(ordmap.Node(K, V));
+  auto
+}
+fn ordmap.items_new(ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool) -> Eq(
+  lawseq.Seq(ordtree.Entry(K, V)), ordmap.items(K, V, le, ordmap.new(K, V, le)),
+  lawseq.Seq.none(ordtree.Entry(K, V))
+) {
+  ordmap.items_none(K, V, le, ordmap.new(K, V, le), ordmap.no_nodes(K, V, le))
+}
+fn ordmap.right_new(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool
+) -> ordmap.Right(K, V, le, ordmap.new(K, V, le)) {
+  ghost let a = vec.len_new(ordmap.Node(K, V));
+  ghost let b = vec.len_new(i64);
+  ordmap.Right.right(
+    K, V, le, ordmap.new(K, V, le), auto, auto, fn(ghost none) => auto,
+    fn(ghost some) => sort.clash(
+      ordtree.Rooted(
+        K, V, le, vec.new(ordmap.Node(K, V)), vec.new(i64), 0, 0,
+        ordmap.items(K, V, le, ordmap.new(K, V, le))
+      ),
+      vec.len(vec.new(ordmap.Node(K, V))) != 0
+    ),
+    ordmap.count_same(
+      K, V, 0, lawseq.Seq.none(ordtree.Entry(K, V)), ordmap.items(K, V, le, ordmap.new(K, V, le)),
+      refl(i64, 0), eq.sym(ordmap.items_new(K, V, le))
+    ),
+  )
+}
+
+fn ordmap.items_sorted(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost right: ordmap.Right(K, V, le, m)
+) -> ordtree.Sorted(K, V, le, ordmap.items(K, V, le, m)) {
+  ghost let r: ordtree.Sorted(K, V, le, ordmap.items(K, V, le, m)) = if vec.len(m.nodes)
+    == 0 with none {
+    ordtree.sorted_same(
+      K, V, le, lawseq.Seq.none(ordtree.Entry(K, V)), ordmap.items(K, V, le, m),
+      ordtree.sorted_none(K, V, le), ordmap.items_none(K, V, le, m, none)
+    )
+  } else {
+    right.tree(auto).sorted
+  };
+  ordtree.Sorted.sorted(K, V, le, ordmap.items(K, V, le, m), r.each)
+}
+
+// ----- Putting a key in -----
+
+// The map after `ordmap.insert`, and what it had at the key.
+type ordmap.Done(ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool) {
+  done(ghost m: ordmap.Map(K, V, le), ghost old: ordmap.Left(K, V)),
+}
+fn ordmap.done(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost r: ordmap.Inserted(K, V, le)
+) -> ordmap.Done(K, V, le) {
+  ordmap.Done.done(
+    K, V, le, match r {
+      fresh(m) => m,
+      replaced(m, key, old) => m,
+    },
+    match r {
+      fresh(m) => ordmap.Left.none(),
+      replaced(m, key, old) => ordmap.Left.some(key, old),
+    },
+  )
+}
+
+fn ordmap.finished(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, nodes: vec.Vec(ordmap.Node(K, V)),
+  spare: vec.Vec(i64), left: ordmap.Left(K, V), root: i64, height: i64, count: i64
+) -> ordmap.Inserted(K, V, le) {
+  match left {
+    none => ordmap.Inserted.fresh(
+      K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count +% 1)
+    ),
+    some(key, old) => ordmap.Inserted.replaced(
+      K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, old
+    ),
+  }
+}
+fn ordmap.finish(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, c: ordmap.Changed(K, V), root: i64,
+  height: i64, count: i64
+) -> ordmap.Inserted(K, V, le) {
+  match c {
+    changed(nodes, spare, left) => ordmap.finished(
+      K, V, le, nodes, spare, left, root, height, count
+    ),
+  }
+}
+fn ordmap.finish_at(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost c: ordmap.Changed(K, V),
+  ghost root: i64, ghost height: i64, ghost count: i64
+) -> Eq(
+  ordmap.Inserted(K, V, le),
+  ordmap.finished(K, V, le, c.nodes, c.spare, c.left, root, height, count),
+  ordmap.finish(K, V, le, c, root, height, count)
+) {
+  ghost let is: Eq(
+    ordmap.Inserted(K, V, le),
+    ordmap.finished(K, V, le, c.nodes, c.spare, c.left, root, height, count),
+    ordmap.finish(K, V, le, c, root, height, count)
+  ) = match c {
+    changed(nodes, spare, left) => refl(
+      ordmap.Inserted(K, V, le), ordmap.finished(K, V, le, nodes, spare, left, root, height, count)
+    ),
+  };
+  eq.trans(is, refl(ordmap.Inserted(K, V, le), ordmap.finish(K, V, le, c, root, height, count)))
+}
+
+// `m` can take one more key: it is far from the end of the numbers.
+fn ordmap.room(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le)
+) -> Bool {
+  m.height < 100 && vec.len(m.nodes) < 1000000000000000000
+}
+
+type ordmap.Insert(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, s: lawseq.Seq(ordtree.Entry(K, V)),
+  key: K, value: V, r: ordmap.Inserted(K, V, le)
+) {
+  insert(
+    ghost right: ordmap.Right(K, V, le, ordmap.done(K, V, le, r).m),
+    ghost put: ordtree.Put(
+      K, V, le, s, key, value, ordmap.done(K, V, le, r).old,
+      ordmap.items(K, V, le, ordmap.done(K, V, le, r).m)
+    ),
+  ),
+}
+
+// 1 for an entry, 0 for none.
+fn ordmap.many(ghost K: Own, ghost V: Own, ref left: ordmap.Left(K, V)) -> i64 {
+  match left {
+    none => 0,
+    some(k, v) => 1,
+  }
+}
+fn ordmap.many_is(ghost K: Own, ghost V: Own, ref left: ordmap.Left(K, V)) -> Eq(
+  i64, lawseq.len(ordtree.Entry(K, V), ordtree.left_seq(K, V, left)), ordmap.many(K, V, left)
+) {
+  match left {
+    none => refl(i64, 0),
+    some(k, v) => refl(i64, 1),
+  }
+}
+// A key that was there is one entry before and after; a new one is one more.
+fn ordmap.put_len(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost s: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K, ghost value: V,
+  ghost left: ordmap.Left(K, V), ghost t: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost put: ordtree.Put(K, V, le, s, key, value, left, t)
+) -> Eq(
+  i64, lawseq.len(ordtree.Entry(K, V), t) +% ordmap.many(K, V, left),
+  lawseq.len(ordtree.Entry(K, V), s) +% 1
+) {
+  ghost let o: lawseq.Seq(ordtree.Entry(K, V)) = ordtree.left_seq(K, V, left);
+  ghost let e: ordtree.Entry(K, V) = ordtree.Entry.entry(K, V, key, value);
+  ghost let is: Eq(
+    i64, lawseq.len(ordtree.Entry(K, V), s),
+    lawseq.len(ordtree.Entry(K, V), lawseq.append(put.a, lawseq.append(o, put.b)))
+  ) = eq.cong(
+    lawseq.Seq(ordtree.Entry(K, V)), i64,
+    fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.len(ordtree.Entry(K, V), z), s,
+    lawseq.append(put.a, lawseq.append(o, put.b)), put.is
+  );
+  ghost let to: Eq(
+    i64, lawseq.len(ordtree.Entry(K, V), t),
+    lawseq.len(ordtree.Entry(K, V), lawseq.append(put.a, lawseq.Seq.more(e, put.b)))
+  ) = eq.cong(
+    lawseq.Seq(ordtree.Entry(K, V)), i64,
+    fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.len(ordtree.Entry(K, V), z), t,
+    lawseq.append(put.a, lawseq.Seq.more(e, put.b)), put.to
+  );
+  ghost let l1 = lawseq.len_append(ordtree.Entry(K, V), put.a, lawseq.append(o, put.b));
+  ghost let l2 = lawseq.len_append(ordtree.Entry(K, V), o, put.b);
+  ghost let l3 = lawseq.len_append(ordtree.Entry(K, V), put.a, lawseq.Seq.more(e, put.b));
+  ghost let l4 = ordmap.many_is(K, V, left);
+  auto
+}
+fn ordmap.finish_fresh(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64), ghost root: i64,
+  ghost height: i64, ghost count: i64, ghost s: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K,
+  ghost value: V, ghost new: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost tree: ordtree.Rooted(K, V, le, nodes, spare, root, height, new),
+  ghost put: ordtree.Put(K, V, le, s, key, value, ordmap.Left.none(), new),
+  ghost high: height <= 100, ghost counted: Eq(i64, count, lawseq.len(ordtree.Entry(K, V), s))
+) -> ordmap.Insert(
+  K, V, le, s, key, value,
+  ordmap.finish(
+    K, V, le, ordmap.Changed.changed(K, V, nodes, spare, ordmap.Left.none()), root, height, count
+  ),
+) {
+  ghost let l: Eq(
+    i64, lawseq.len(ordtree.Entry(K, V), new) +% 0, lawseq.len(ordtree.Entry(K, V), s) +% 1
+  ) = ordmap.put_len(K, V, le, s, key, value, ordmap.Left.none(), new, put);
+  ghost let more: Eq(i64, count +% 1, lawseq.len(ordtree.Entry(K, V), new)) = auto;
+  ordmap.Insert.insert(
+    K, V, le, s, key, value,
+    ordmap.finish(
+      K, V, le, ordmap.Changed.changed(K, V, nodes, spare, ordmap.Left.none()), root, height, count
+    ),
+    ordmap.rooted_right(
+      K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count +% 1), new, tree, high,
+      more
+    ),
+    eq.subst(
+      lawseq.Seq(ordtree.Entry(K, V)),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordtree.Put(
+        K, V, le, s, key, value, ordmap.Left.none(), z
+      ),
+      new, ordmap.items(K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count +% 1)),
+      eq.sym(
+        ordmap.rooted_items(
+          K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count +% 1), new, tree,
+          high
+        ),
+      ),
+      put
+    ),
+  )
+}
+fn ordmap.finish_put(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64), ghost k: K, ghost o: V,
+  ghost root: i64, ghost height: i64, ghost count: i64, ghost s: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost key: K, ghost value: V, ghost new: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost tree: ordtree.Rooted(K, V, le, nodes, spare, root, height, new),
+  ghost put: ordtree.Put(K, V, le, s, key, value, ordmap.Left.some(k, o), new),
+  ghost high: height <= 100, ghost counted: Eq(i64, count, lawseq.len(ordtree.Entry(K, V), s))
+) -> ordmap.Insert(
+  K, V, le, s, key, value,
+  ordmap.finish(
+    K, V, le, ordmap.Changed.changed(K, V, nodes, spare, ordmap.Left.some(k, o)), root, height,
+    count
+  ),
+) {
+  ghost let l: Eq(
+    i64, lawseq.len(ordtree.Entry(K, V), new) +% 1, lawseq.len(ordtree.Entry(K, V), s) +% 1
+  ) = ordmap.put_len(K, V, le, s, key, value, ordmap.Left.some(k, o), new, put);
+  ghost let same: Eq(i64, count, lawseq.len(ordtree.Entry(K, V), new)) = auto;
+  ordmap.Insert.insert(
+    K, V, le, s, key, value,
+    ordmap.finish(
+      K, V, le, ordmap.Changed.changed(K, V, nodes, spare, ordmap.Left.some(k, o)), root, height,
+      count
+    ),
+    ordmap.rooted_right(
+      K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), new, tree, high, same
+    ),
+    eq.subst(
+      lawseq.Seq(ordtree.Entry(K, V)),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordtree.Put(
+        K, V, le, s, key, value, ordmap.Left.some(k, o), z
+      ),
+      new, ordmap.items(K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count)),
+      eq.sym(
+        ordmap.rooted_items(
+          K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), new, tree, high
+        ),
+      ),
+      put
+    ),
+  )
+}
+fn ordmap.finish_all(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64), ghost left: ordmap.Left(K, V),
+  ghost root: i64, ghost height: i64, ghost count: i64, ghost s: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost key: K, ghost value: V, ghost new: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost tree: ordtree.Rooted(K, V, le, nodes, spare, root, height, new),
+  ghost put: ordtree.Put(K, V, le, s, key, value, left, new), ghost high: height <= 100,
+  ghost counted: Eq(i64, count, lawseq.len(ordtree.Entry(K, V), s))
+) -> ordmap.Insert(
+  K, V, le, s, key, value,
+  ordmap.finish(K, V, le, ordmap.Changed.changed(K, V, nodes, spare, left), root, height, count)
+) {
+  ghost let is: ordmap.Insert(
+    K, V, le, s, key, value,
+    ordmap.finish(K, V, le, ordmap.Changed.changed(K, V, nodes, spare, left), root, height, count)
+  ) = match left as l returns (ghost p: ordtree.Put(K, V, le, s, key, value, l, new))
+    -> ordmap.Insert(
+      K, V, le, s, key, value,
+      ordmap.finish(K, V, le, ordmap.Changed.changed(K, V, nodes, spare, l), root, height, count)
+    ) {
+      none => fn(ghost p) => ordmap.finish_fresh(
+        K, V, le, nodes, spare, root, height, count, s, key, value, new, tree, p, high, counted
+      ),
+      some(k, o) => fn(ghost p) => ordmap.finish_put(
+        K, V, le, nodes, spare, k, o, root, height, count, s, key, value, new, tree, p, high,
+        counted
+      ),
+    } (put);
+  ordmap.Insert.insert(
+    K, V, le, s, key, value,
+    ordmap.finish(K, V, le, ordmap.Changed.changed(K, V, nodes, spare, left), root, height, count),
+    is.right, is.put
+  )
+}
+
+fn ordmap.finish_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost c: ordmap.Changed(K, V),
+  ghost root: i64, ghost height: i64, ghost count: i64, ghost s: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost key: K, ghost value: V, ghost r: ordtree.Rooting(K, V, le, root, height, s, key, value, c),
+  ghost high: height <= 100, ghost counted: Eq(i64, count, lawseq.len(ordtree.Entry(K, V), s))
+) -> ordmap.Insert(K, V, le, s, key, value, ordmap.finish(K, V, le, c, root, height, count)) {
+  ghost let is: ordmap.Insert(
+    K, V, le, s, key, value, ordmap.finish(K, V, le, c, root, height, count)
+  ) = eq.subst(
+    ordmap.Inserted(K, V, le),
+    fn(z: ordmap.Inserted(K, V, le)) => ordmap.Insert(K, V, le, s, key, value, z),
+    ordmap.finished(K, V, le, c.nodes, c.spare, c.left, root, height, count),
+    ordmap.finish(K, V, le, c, root, height, count),
+    ordmap.finish_at(K, V, le, c, root, height, count),
+    ordmap.finish_all(
+      K, V, le, c.nodes, c.spare, c.left, root, height, count, s, key, value, r.new, r.tree, r.put,
+      high, counted
+    ),
+  );
+  ordmap.Insert.insert(
+    K, V, le, s, key, value, ordmap.finish(K, V, le, c, root, height, count), is.right, is.put
+  )
+}
+
+fn ordmap.grown(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, d: ordmap.Added(K, V), key: K,
+  value: V, height: i64, count: i64
+) -> ordmap.Inserted(K, V, le) {
+  match d {
+    added(nodes, spare, root) => ordmap.finish(
+      K, V, le, ordmap.put_in(K, V, le, nodes, spare, root, key, value, 2 *% height +% 5), root,
+      height +% 1, count
+    ),
+  }
+}
+fn ordmap.grown_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost d: ordmap.Added(K, V),
+  ghost key: K, ghost value: V, ghost height: i64, ghost count: i64
+) -> Eq(
+  ordmap.Inserted(K, V, le),
+  ordmap.finish(
+    K, V, le, ordmap.put_in(K, V, le, d.nodes, d.spare, d.j, key, value, 2 *% height +% 5), d.j,
+    height +% 1, count
+  ),
+  ordmap.grown(K, V, le, d, key, value, height, count)
+) {
+  ghost let is: Eq(
+    ordmap.Inserted(K, V, le),
+    ordmap.finish(
+      K, V, le, ordmap.put_in(K, V, le, d.nodes, d.spare, d.j, key, value, 2 *% height +% 5), d.j,
+      height +% 1, count
+    ),
+    ordmap.grown(K, V, le, d, key, value, height, count)
+  ) = match d {
+    added(nodes, spare, root) => refl(
+      ordmap.Inserted(K, V, le),
+      ordmap.finish(
+        K, V, le, ordmap.put_in(K, V, le, nodes, spare, root, key, value, 2 *% height +% 5), root,
+        height +% 1, count
+      ),
+    ),
+  };
+  eq.trans(
+    is, refl(ordmap.Inserted(K, V, le), ordmap.grown(K, V, le, d, key, value, height, count))
+  )
+}
+
+fn ordmap.insert_low(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64), ghost root: i64,
+  ghost height: i64, ghost count: i64, ghost key: K, ghost value: V,
+  ghost few: ordmap.size(K, V, nodes, root) < 63
+) -> Eq(
+  ordmap.Inserted(K, V, le),
+  ordmap.insert(K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, value),
+  ordmap.finish(
+    K, V, le,
+    ordmap.put_in(
+      K, V, le, (if vec.len(nodes) == 0 { vec.push(nodes, ordmap.empty(K, V)) } else { nodes }),
+      spare, root, key, value, 2 * height + 3
+    ),
+    root, height, count
+  ),
+) {
+  lawseq.yes(
+    ordmap.Inserted(K, V, le), ordmap.size(K, V, nodes, root) < 63,
+    fn(ghost h) => ordmap.finish(
+      K, V, le,
+      ordmap.put_in(
+        K, V, le, (if vec.len(nodes) == 0 { vec.push(nodes, ordmap.empty(K, V)) } else { nodes }),
+        spare, root, key, value, 2 * height + 3
+      ),
+      root, height, count
+    ),
+    fn(ghost h) => ordmap.grown(
+      K, V, le, ordmap.add(K, V, nodes, spare, ordtree.top(K, V, root)), key, value, height, count
+    ),
+  )
+}
+fn ordmap.insert_high(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost spare: vec.Vec(i64), ghost root: i64,
+  ghost height: i64, ghost count: i64, ghost key: K, ghost value: V,
+  ghost full: !(ordmap.size(K, V, nodes, root) < 63)
+) -> Eq(
+  ordmap.Inserted(K, V, le),
+  ordmap.insert(K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, value),
+  ordmap.grown(
+    K, V, le, ordmap.add(K, V, nodes, spare, ordtree.top(K, V, root)), key, value, height, count
+  ),
+) {
+  lawseq.no(
+    ordmap.Inserted(K, V, le), ordmap.size(K, V, nodes, root) < 63,
+    fn(ghost h) => ordmap.finish(
+      K, V, le,
+      ordmap.put_in(
+        K, V, le, (if vec.len(nodes) == 0 { vec.push(nodes, ordmap.empty(K, V)) } else { nodes }),
+        spare, root, key, value, 2 * height + 3
+      ),
+      root, height, count
+    ),
+    fn(ghost h) => ordmap.grown(
+      K, V, le, ordmap.add(K, V, nodes, spare, ordtree.top(K, V, root)), key, value, height, count
+    ),
+  )
+}
+
+fn ordmap.top_size(
+  ghost K: Own, ghost V: Own, ghost root: i64, ghost nodes: vec.Vec(ordmap.Node(K, V)),
+  ghost j: i64,
+  ghost at: Eq(
+    lawseq.Opt(ordmap.Node(K, V)), lawseq.at(nodes, j), lawseq.Opt.some(ordtree.top(K, V, root))
+  ),
+) -> ordmap.size(K, V, nodes, j) < 63 {
+  ghost let a = vec.len_new(K);
+  ghost let z: Eq(i64, ordmap.size(K, V, nodes, j), vec.len(vec.new(K))) = ordtree.size_at(
+    K, V, nodes, j, ordtree.top(K, V, root), at
+  );
+  auto
+}
+fn ordmap.empty_size(
+  ghost K: Own, ghost V: Own, ghost nodes: vec.Vec(ordmap.Node(K, V)), ghost j: i64,
+  ghost at: Eq(
+    lawseq.Opt(ordmap.Node(K, V)), lawseq.at(nodes, j), lawseq.Opt.some(ordmap.empty(K, V))
+  ),
+) -> ordmap.size(K, V, nodes, j) < 63 {
+  ghost let a = vec.len_new(K);
+  ghost let z: Eq(i64, ordmap.size(K, V, nodes, j), vec.len(vec.new(K))) = ordtree.size_at(
+    K, V, nodes, j, ordmap.empty(K, V), at
+  );
+  auto
+}
+
+fn ordmap.insert_some(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost nodes: vec.Vec(ordmap.Node(K, V)),
+  ghost spare: vec.Vec(i64), ghost root: i64, ghost height: i64, ghost count: i64, ghost key: K,
+  ghost value: V, ghost all: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost tree: ordtree.Rooted(K, V, le, nodes, spare, root, height, all), ghost high: height < 100,
+  ghost room: vec.len(nodes) < 1000000000000000000,
+  ghost counted: Eq(i64, count, lawseq.len(ordtree.Entry(K, V), all))
+) -> ordmap.Insert(
+  K, V, le, all, key, value,
+  ordmap.insert(K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, value)
+) {
+  ghost let low = tree.low;
+  ghost let lev: tree.s.level(root) == height = tree.lev;
+  ghost let th = tree.good.there(root, auto);
+  ghost let out: ordmap.Insert(
+    K, V, le, all, key, value,
+    ordmap.insert(K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, value)
+  ) = if ordmap.size(K, V, nodes, root) < 63 with few {
+    ghost let n1: Eq(
+      vec.Vec(ordmap.Node(K, V)), nodes,
+      (if vec.len(nodes) == 0 { vec.push(nodes, ordmap.empty(K, V)) } else { nodes })
+    ) = eq.sym(
+      lawseq.no(
+        vec.Vec(ordmap.Node(K, V)), vec.len(nodes) == 0,
+        fn(ghost h) => vec.push(nodes, ordmap.empty(K, V)), fn(ghost h) => nodes
+      ),
+    );
+    ghost let p = ordtree.root_put(
+      K, V, le, order, nodes, spare, root, height, all, key, value, 2 * height + 3, tree, few
+    );
+    eq.subst(
+      ordmap.Inserted(K, V, le),
+      fn(z: ordmap.Inserted(K, V, le)) => ordmap.Insert(K, V, le, all, key, value, z),
+      ordmap.finish(
+        K, V, le,
+        ordmap.put_in(
+          K, V, le, (if vec.len(nodes) == 0 { vec.push(nodes, ordmap.empty(K, V)) } else { nodes }),
+          spare, root, key, value, 2 * height + 3
+        ),
+        root, height, count
+      ),
+      ordmap.insert(
+        K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, value
+      ),
+      eq.sym(ordmap.insert_low(K, V, le, nodes, spare, root, height, count, key, value, few)),
+      eq.subst(
+        vec.Vec(ordmap.Node(K, V)),
+        fn(z: vec.Vec(ordmap.Node(K, V))) => ordmap.Insert(
+          K, V, le, all, key, value,
+          ordmap.finish(
+            K, V, le, ordmap.put_in(K, V, le, z, spare, root, key, value, 2 * height + 3), root,
+            height, count
+          ),
+        ),
+        nodes, (if vec.len(nodes) == 0 { vec.push(nodes, ordmap.empty(K, V)) } else { nodes }), n1,
+        ordmap.finish_is(
+          K, V, le, ordmap.put_in(K, V, le, nodes, spare, root, key, value, 2 * height + 3), root,
+          height, count, all, key, value, p, auto, counted
+        ),
+      ),
+    )
+  } else {
+    ghost let d: ordmap.Added(K, V) = ordmap.add(K, V, nodes, spare, ordtree.top(K, V, root));
+    ghost let is: ordtree.Adding(K, V, nodes, spare, ordtree.top(K, V, root), d) = ordtree.add_is(
+      K, V, nodes, spare, ordtree.top(K, V, root), auto, fn(ghost j, ghost top) => {
+        ghost let h = ordtree.free_hole(
+          K, V, nodes, spare, tree.s, height, root, root, tree.good, auto, auto, auto, j, top
+        );
+        auto
+      },
+    );
+    ghost let up: ordtree.Rooted(K, V, le, d.nodes, d.spare, d.j, height + 1, all) = ordtree.raise(
+      K, V, le, order, nodes, spare, root, height, all, d, tree, is
+    );
+    ghost let len = is.len;
+    ghost let small: ordmap.size(K, V, d.nodes, d.j)
+      < 63 = ordmap.top_size(
+        K, V, root, d.nodes, d.j,
+        eq.trans(
+          is.at(d.j),
+          ordtree.pick_first(
+            lawseq.Opt(ordmap.Node(K, V)), d.j, d.j, lawseq.Opt.some(ordtree.top(K, V, root)),
+            lawseq.at(nodes, d.j)
+          ),
+        ),
+      );
+    ghost let p = ordtree.root_put(
+      K, V, le, order, d.nodes, d.spare, d.j, height + 1, all, key, value, 2 *% height +% 5, up,
+      small
+    );
+    eq.subst(
+      ordmap.Inserted(K, V, le),
+      fn(z: ordmap.Inserted(K, V, le)) => ordmap.Insert(K, V, le, all, key, value, z),
+      ordmap.grown(K, V, le, d, key, value, height, count),
+      ordmap.insert(
+        K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, value
+      ),
+      eq.sym(ordmap.insert_high(K, V, le, nodes, spare, root, height, count, key, value)),
+      eq.subst(
+        ordmap.Inserted(K, V, le),
+        fn(z: ordmap.Inserted(K, V, le)) => ordmap.Insert(K, V, le, all, key, value, z),
+        ordmap.finish(
+          K, V, le, ordmap.put_in(K, V, le, d.nodes, d.spare, d.j, key, value, 2 *% height +% 5),
+          d.j, height +% 1, count
+        ),
+        ordmap.grown(K, V, le, d, key, value, height, count),
+        ordmap.grown_is(K, V, le, d, key, value, height, count),
+        ordmap.finish_is(
+          K, V, le, ordmap.put_in(K, V, le, d.nodes, d.spare, d.j, key, value, 2 *% height +% 5),
+          d.j, height +% 1, count, all, key, value, p, auto, counted
+        ),
+      ),
+    )
+  };
+  ordmap.Insert.insert(
+    K, V, le, all, key, value,
+    ordmap.insert(
+      K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, value
+    ),
+    out.right, out.put
+  )
+}
+
+fn ordmap.insert_first(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost nodes: vec.Vec(ordmap.Node(K, V)),
+  ghost spare: vec.Vec(i64), ghost root: i64, ghost height: i64, ghost count: i64, ghost key: K,
+  ghost value: V, ghost none: vec.len(nodes) == 0, ghost r0: root == 0, ghost h0: height == 0,
+  ghost empty: vec.len(spare) == 0, ghost counted: Eq(i64, count, 0)
+) -> ordmap.Insert(
+  K, V, le, lawseq.Seq.none(ordtree.Entry(K, V)), key, value,
+  ordmap.insert(K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, value)
+) {
+  ghost let w: vec.Vec(ordmap.Node(K, V)) = vec.push(nodes, ordmap.empty(K, V));
+  ghost let l = vec.len_push(nodes, ordmap.empty(K, V));
+  ghost let n1: Eq(
+    vec.Vec(ordmap.Node(K, V)), w,
+    (if vec.len(nodes) == 0 { vec.push(nodes, ordmap.empty(K, V)) } else { nodes })
+  ) = eq.sym(
+    lawseq.yes(
+      vec.Vec(ordmap.Node(K, V)), vec.len(nodes) == 0,
+      fn(ghost h) => vec.push(nodes, ordmap.empty(K, V)), fn(ghost h) => nodes
+    ),
+  );
+  ghost let tree: ordtree.Rooted(
+    K, V, le, w, spare, root, height, lawseq.Seq.none(ordtree.Entry(K, V))
+  ) = eq.subst(
+    i64,
+    fn(z: i64) => ordtree.Rooted(
+      K, V, le, w, spare, z, height, lawseq.Seq.none(ordtree.Entry(K, V))
+    ),
+    0, root, auto,
+    eq.subst(
+      i64,
+      fn(z: i64) => ordtree.Rooted(K, V, le, w, spare, 0, z, lawseq.Seq.none(ordtree.Entry(K, V))),
+      0, height, auto, ordtree.first_root(K, V, le, nodes, spare, none, empty)
+    ),
+  );
+  ghost let small: ordmap.size(K, V, w, root)
+    < 63 = ordmap.empty_size(
+      K, V, w, root,
+      eq.trans(
+        lawseq.at_push_last(ordmap.Node(K, V), nodes, ordmap.empty(K, V), root),
+        refl(lawseq.Opt(ordmap.Node(K, V)), lawseq.Opt.some(ordmap.empty(K, V)))
+      ),
+    );
+  ghost let p = ordtree.root_put(
+    K, V, le, order, w, spare, root, height, lawseq.Seq.none(ordtree.Entry(K, V)), key, value,
+    2 * height + 3, tree, small
+  );
+  eq.subst(
+    ordmap.Inserted(K, V, le),
+    fn(z: ordmap.Inserted(K, V, le)) => ordmap.Insert(
+      K, V, le, lawseq.Seq.none(ordtree.Entry(K, V)), key, value, z
+    ),
+    ordmap.finish(
+      K, V, le,
+      ordmap.put_in(
+        K, V, le, (if vec.len(nodes) == 0 { vec.push(nodes, ordmap.empty(K, V)) } else { nodes }),
+        spare, root, key, value, 2 * height + 3
+      ),
+      root, height, count
+    ),
+    ordmap.insert(
+      K, V, le, ordmap.Map.map(K, V, le, nodes, spare, root, height, count), key, value
+    ),
+    eq.sym(ordmap.insert_low(K, V, le, nodes, spare, root, height, count, key, value)),
+    eq.subst(
+      vec.Vec(ordmap.Node(K, V)),
+      fn(z: vec.Vec(ordmap.Node(K, V))) => ordmap.Insert(
+        K, V, le, lawseq.Seq.none(ordtree.Entry(K, V)), key, value,
+        ordmap.finish(
+          K, V, le, ordmap.put_in(K, V, le, z, spare, root, key, value, 2 * height + 3), root,
+          height, count
+        ),
+      ),
+      w, (if vec.len(nodes) == 0 { vec.push(nodes, ordmap.empty(K, V)) } else { nodes }), n1,
+      ordmap.finish_is(
+        K, V, le, ordmap.put_in(K, V, le, w, spare, root, key, value, 2 * height + 3), root, height,
+        count, lawseq.Seq.none(ordtree.Entry(K, V)), key, value, p, auto, counted
+      ),
+    ),
+  )
+}
+
+fn ordmap.map_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le)
+) -> Eq(
+  ordmap.Map(K, V, le), ordmap.Map.map(K, V, le, m.nodes, m.spare, m.root, m.height, m.count), m
+) {
+  ghost let is: Eq(
+    ordmap.Map(K, V, le), ordmap.Map.map(K, V, le, m.nodes, m.spare, m.root, m.height, m.count), m
+  ) = match m {
+    map(nodes, spare, root, height, count) => refl(
+      ordmap.Map(K, V, le), ordmap.Map.map(K, V, le, nodes, spare, root, height, count)
+    ),
+  };
+  eq.trans(is, refl(ordmap.Map(K, V, le), m))
+}
+
+// What `ordmap.insert` does.
+fn ordmap.insert_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+) -> ordmap.Insert(
+  K, V, le, ordmap.items(K, V, le, m), key, value, ordmap.insert(K, V, le, m, key, value)
+) {
+  ghost let is: ordmap.Insert(
+    K, V, le, ordmap.items(K, V, le, m), key, value,
+    ordmap.insert(
+      K, V, le, ordmap.Map.map(K, V, le, m.nodes, m.spare, m.root, m.height, m.count), key, value
+    ),
+  ) = if vec.len(m.nodes) == 0 with none {
+    ghost let e = right.empty(none);
+    eq.subst(
+      lawseq.Seq(ordtree.Entry(K, V)),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordmap.Insert(
+        K, V, le, z, key, value,
+        ordmap.insert(
+          K, V, le, ordmap.Map.map(K, V, le, m.nodes, m.spare, m.root, m.height, m.count), key,
+          value
+        ),
+      ),
+      lawseq.Seq.none(ordtree.Entry(K, V)), ordmap.items(K, V, le, m),
+      eq.sym(ordmap.items_none(K, V, le, m, none)),
+      ordmap.insert_first(
+        K, V, le, order, m.nodes, m.spare, m.root, m.height, m.count, key, value, none, auto, auto,
+        auto,
+        ordmap.count_same(
+          K, V, m.count, ordmap.items(K, V, le, m), lawseq.Seq.none(ordtree.Entry(K, V)),
+          right.count, ordmap.items_none(K, V, le, m, none)
+        ),
+      ),
+    )
+  } else {
+    ordmap.insert_some(
+      K, V, le, order, m.nodes, m.spare, m.root, m.height, m.count, key, value,
+      ordmap.items(K, V, le, m), right.tree(auto), auto, auto, right.count
+    )
+  };
+  eq.subst(
+    ordmap.Map(K, V, le),
+    fn(z: ordmap.Map(K, V, le)) => ordmap.Insert(
+      K, V, le, ordmap.items(K, V, le, m), key, value, ordmap.insert(K, V, le, z, key, value)
+    ),
+    ordmap.Map.map(K, V, le, m.nodes, m.spare, m.root, m.height, m.count), m,
+    ordmap.map_is(K, V, le, m),
+    ordmap.Insert.insert(
+      K, V, le, ordmap.items(K, V, le, m), key, value,
+      ordmap.insert(
+        K, V, le, ordmap.Map.map(K, V, le, m.nodes, m.spare, m.root, m.height, m.count), key, value
+      ),
+      is.right, is.put
+    ),
+  )
+}
+
+// ----- Looking a key up -----
+
+// `s` has at `key` what `left` says: every key before it is smaller, every key behind it is larger.
+type ordmap.Look(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, s: lawseq.Seq(ordtree.Entry(K, V)),
+  key: K, left: ordmap.Left(K, V)
+) {
+  look(
+    ghost a: lawseq.Seq(ordtree.Entry(K, V)), ghost b: lawseq.Seq(ordtree.Entry(K, V)),
+    ghost is: Eq(
+      lawseq.Seq(ordtree.Entry(K, V)), s,
+      lawseq.append(a, lawseq.append(ordtree.left_seq(K, V, left), b))
+    ),
+    ghost lo: ordtree.All(K, V, le, key, false, a), ghost hi: ordtree.All(K, V, le, key, true, b),
+    ghost ok: ordtree.left_ok(K, V, le, key, left)
+  ),
+}
+
+fn ordmap.look_lift(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost key: K,
+  ghost left: ordmap.Left(K, V), ghost b: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost c: lawseq.Seq(ordtree.Entry(K, V)), ghost d: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost lo: ordtree.All(K, V, le, key, false, b), ghost hi: ordtree.All(K, V, le, key, true, d),
+  ghost at: ordmap.Look(K, V, le, c, key, left)
+) -> ordmap.Look(K, V, le, lawseq.append(b, lawseq.append(c, d)), key, left) {
+  ghost let a1: lawseq.Seq(ordtree.Entry(K, V)) = at.a;
+  ghost let b1: lawseq.Seq(ordtree.Entry(K, V)) = at.b;
+  ghost let o: lawseq.Seq(ordtree.Entry(K, V)) = ordtree.left_seq(K, V, left);
+  ghost let is: Eq(
+    lawseq.Seq(ordtree.Entry(K, V)), lawseq.append(b, lawseq.append(c, d)),
+    lawseq.append(lawseq.append(b, a1), lawseq.append(o, lawseq.append(b1, d)))
+  ) = eq.trans(
+    eq.cong(
+      lawseq.Seq(ordtree.Entry(K, V)), lawseq.Seq(ordtree.Entry(K, V)),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.append(b, lawseq.append(z, d)), c,
+      lawseq.append(a1, lawseq.append(o, b1)), at.is
+    ),
+    ordtree.regroup_put(ordtree.Entry(K, V), b, a1, o, b1, d)
+  );
+  ordmap.Look.look(
+    K, V, le, lawseq.append(b, lawseq.append(c, d)), key, left, lawseq.append(b, a1),
+    lawseq.append(b1, d), is, ordtree.all_append(K, V, le, key, false, b, a1, lo, at.lo),
+    ordtree.all_append(K, V, le, key, true, b1, d, at.hi, hi), at.ok
+  )
+}
+
+fn ordmap.look_same(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost key: K,
+  ghost s: lawseq.Seq(ordtree.Entry(K, V)), ghost t: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost left: ordmap.Left(K, V), ghost to: ordmap.Left(K, V),
+  ghost st: Eq(lawseq.Seq(ordtree.Entry(K, V)), s, t), ghost lt: Eq(ordmap.Left(K, V), left, to),
+  ghost at: ordmap.Look(K, V, le, s, key, left)
+) -> ordmap.Look(K, V, le, t, key, to) {
+  eq.subst(
+    ordmap.Left(K, V), fn(z: ordmap.Left(K, V)) => ordmap.Look(K, V, le, t, key, z), left, to, lt,
+    eq.subst(
+      lawseq.Seq(ordtree.Entry(K, V)),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordmap.Look(K, V, le, z, key, left), s, t, st,
+      ordmap.Look.look(K, V, le, s, key, left, at.a, at.b, at.is, at.lo, at.hi, at.ok)
+    ),
+  )
+}
+
+// The key is entry `i` of the node.
+fn ordmap.look_found(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost key: K, ghost n: ordmap.Node(K, V),
+  ghost has: (ghost x: i64) -> lawseq.Seq(ordtree.Entry(K, V)), ghost i: i64,
+  ghost sorted: ordtree.Sorted(K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has)),
+  ghost div: ordtree.Div(K, V, le, key, n, i), ghost here: ordtree.at_most(K, le, n.keys, key, i),
+  ghost ilo: 0 <= i, ghost inside: i < vec.len(n.keys)
+) -> ordmap.Look(
+  K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has), key,
+  ordmap.Left.some(vec.at(n.keys, i), vec.at(n.values, i))
+) {
+  ghost let paired = n.paired;
+  ghost let k: K = vec.at(n.keys, i);
+  ghost let v: V = vec.at(n.values, i);
+  ghost let a: lawseq.Seq(ordtree.Entry(K, V)) = lawseq.append(
+    ordtree.before(K, V, n.keys, n.values, n.kids, has, i),
+    ordtree.under(ordtree.Entry(K, V), has, lawseq.at(n.kids, i))
+  );
+  ghost let b: lawseq.Seq(ordtree.Entry(K, V)) = ordtree.from(
+    K, V, n.keys, n.values, n.kids, has, i +% 1
+  );
+  ghost let less: le(vec.at(n.keys, i), key) = auto;
+  ghost let than: le(key, vec.at(n.keys, i)) = ordtree.right_at(K, le, n.keys, key, i, div.right);
+  ghost let is: Eq(
+    lawseq.Seq(ordtree.Entry(K, V)), ordtree.holds(K, V, n.keys, n.values, n.kids, has),
+    lawseq.append(a, lawseq.Seq.more(ordtree.Entry.entry(K, V, k, v), b))
+  ) = ordtree.holds_entry(K, V, n, has, i);
+  ordmap.Look.look(
+    K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has), key, ordmap.Left.some(K, V, k, v),
+    a, b, is,
+    ordtree.all_before(
+      K, V, le, order, key, ordtree.holds(K, V, n.keys, n.values, n.kids, has), a, k, v, b, sorted,
+      is, less
+    ),
+    ordtree.all_behind(
+      K, V, le, order, key, ordtree.holds(K, V, n.keys, n.values, n.kids, has), a, k, v, b, sorted,
+      is, than
+    ),
+  )
+}
+
+// The key is not in the node, and nothing is below the place for it.
+fn ordmap.look_gone(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost key: K, ghost n: ordmap.Node(K, V),
+  ghost has: (ghost x: i64) -> lawseq.Seq(ordtree.Entry(K, V)), ghost i: i64,
+  ghost sorted: ordtree.Sorted(K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has)),
+  ghost div: ordtree.Div(K, V, le, key, n, i), ghost not: !ordtree.at_most(K, le, n.keys, key, i),
+  ghost none: vec.len(n.kids) <= i
+) -> ordmap.Look(
+  K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has), key, ordmap.Left.none()
+) {
+  ghost let ilo = div.lo;
+  ghost let ihi = div.hi;
+  ghost let out: Eq(
+    lawseq.Seq(ordtree.Entry(K, V)), ordtree.under(ordtree.Entry(K, V), has, lawseq.at(n.kids, i)),
+    lawseq.Seq.none(ordtree.Entry(K, V))
+  ) = eq.cong(
+    lawseq.Opt(i64), lawseq.Seq(ordtree.Entry(K, V)),
+    fn(z) => ordtree.under(ordtree.Entry(K, V), has, z), lawseq.at(n.kids, i), lawseq.Opt.none(),
+    lawseq.at_out(i64, n.kids, i)
+  );
+  ghost let b: lawseq.Seq(ordtree.Entry(K, V)) = lawseq.append(
+    ordtree.pair(K, V, lawseq.at(n.keys, i), lawseq.at(n.values, i)),
+    ordtree.from(K, V, n.keys, n.values, n.kids, has, i +% 1)
+  );
+  ghost let is: Eq(
+    lawseq.Seq(ordtree.Entry(K, V)), ordtree.holds(K, V, n.keys, n.values, n.kids, has),
+    lawseq.append(
+      ordtree.before(K, V, n.keys, n.values, n.kids, has, i),
+      lawseq.append(lawseq.Seq.none(ordtree.Entry(K, V)), b)
+    ),
+  ) = eq.trans(
+    ordtree.holds_cut(K, V, n.keys, n.values, n.kids, has, i),
+    eq.cong(
+      lawseq.Seq(ordtree.Entry(K, V)), lawseq.Seq(ordtree.Entry(K, V)),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.append(
+        ordtree.before(K, V, n.keys, n.values, n.kids, has, i), lawseq.append(z, b)
+      ),
+      ordtree.under(ordtree.Entry(K, V), has, lawseq.at(n.kids, i)),
+      lawseq.Seq.none(ordtree.Entry(K, V)), out
+    ),
+  );
+  ordmap.Look.look(
+    K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has), key, ordmap.Left.none(K, V),
+    ordtree.before(K, V, n.keys, n.values, n.kids, has, i), b, is,
+    ordtree.div_before(K, V, le, order, key, n, has, i, sorted, div.left),
+    ordtree.div_behind(K, V, le, order, key, n, has, i, sorted, div.right, not)
+  )
+}
+
+// The key is where it is below child `i`.
+fn ordmap.look_kid(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost key: K, ghost n: ordmap.Node(K, V),
+  ghost has: (ghost x: i64) -> lawseq.Seq(ordtree.Entry(K, V)), ghost i: i64,
+  ghost sorted: ordtree.Sorted(K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has)),
+  ghost div: ordtree.Div(K, V, le, key, n, i), ghost not: !ordtree.at_most(K, le, n.keys, key, i),
+  ghost c: i64, ghost kid: Eq(lawseq.Opt(i64), lawseq.at(n.kids, i), lawseq.Opt.some(c)),
+  ghost left: ordmap.Left(K, V), ghost at: ordmap.Look(K, V, le, has(c), key, left)
+) -> ordmap.Look(K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has), key, left) {
+  ghost let ilo = div.lo;
+  ghost let ihi = div.hi;
+  ghost let d: lawseq.Seq(ordtree.Entry(K, V)) = lawseq.append(
+    ordtree.pair(K, V, lawseq.at(n.keys, i), lawseq.at(n.values, i)),
+    ordtree.from(K, V, n.keys, n.values, n.kids, has, i +% 1)
+  );
+  ghost let is: Eq(
+    lawseq.Seq(ordtree.Entry(K, V)), ordtree.holds(K, V, n.keys, n.values, n.kids, has),
+    lawseq.append(ordtree.before(K, V, n.keys, n.values, n.kids, has, i), lawseq.append(has(c), d))
+  ) = ordtree.whole_is(
+    K, V, n, has, i, c, ordtree.holds(K, V, n.keys, n.values, n.kids, has), kid,
+    refl(lawseq.Seq(ordtree.Entry(K, V)), ordtree.holds(K, V, n.keys, n.values, n.kids, has))
+  );
+  ordmap.look_same(
+    K, V, le, key,
+    lawseq.append(ordtree.before(K, V, n.keys, n.values, n.kids, has, i), lawseq.append(has(c), d)),
+    ordtree.holds(K, V, n.keys, n.values, n.kids, has), left, left, eq.sym(is),
+    refl(ordmap.Left(K, V), left),
+    ordmap.look_lift(
+      K, V, le, key, left, ordtree.before(K, V, n.keys, n.values, n.kids, has, i), has(c), d,
+      ordtree.div_before(K, V, le, order, key, n, has, i, sorted, div.left),
+      ordtree.div_behind(K, V, le, order, key, n, has, i, sorted, div.right, not), at
+    ),
+  )
+}
+
+// The key and the value at a place.
+type ordmap.Hit(ghost K: Own, ghost V: Own) { hit(ghost left: ordmap.Left(K, V)) }
+fn ordmap.hit(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost p: ordmap.Place(K, V, le, m)
+) -> ordmap.Hit(K, V) {
+  ordmap.Hit.hit(
+    K, V, match p {
+      absent => ordmap.Left.none(K, V),
+      at(j, i) => ordmap.Left.some(
+        K, V, vec.at(vec.at(m.nodes, j).keys, i), vec.at(vec.at(m.nodes, j).values, i)
+      ),
+    },
+  )
+}
+
+fn ordmap.find_body(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
+  ref key: K, j: i64, left: i64, ghost jlo: 0 <= j, ghost jhi: j < vec.len(m.nodes),
+  x: ordmap.Index(K, fn(ref x: K, ref y: K) => !le(y, x), vec.at(m.nodes, j).keys, key)
+) -> ordmap.Found(K, V, le, m, key) {
+  let index(i) = x;
+  if i < vec.len(m.nodes[j].keys) && le(m.nodes[j].keys[i], key) {
+    ordmap.Found.found(ordmap.Place.at(K, V, le, m, j, i))
+  } else if i < vec.len(m.nodes[j].kids) && 0 < left {
+    ordmap.find_in(m, key, m.nodes[j].kids[i], left - 1)
+  } else {
+    ordmap.Found.found(ordmap.Place.absent(K, V, le, m))
+  }
+}
+
+// Where the search goes from node `j`.
+type ordmap.Finding(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, m: ordmap.Map(K, V, le), key: K,
+  j: i64, left: i64, n: ordmap.Node(K, V), f: ordmap.Found(K, V, le, m, key)
+) {
+  found(
+    ghost i: i64, ghost div: ordtree.Div(K, V, le, key, n, i),
+    ghost here: ordtree.at_most(K, le, n.keys, key, i), ghost lo: 0 <= i,
+    ghost in: i < vec.len(n.keys), ghost in2: i < vec.len(n.values),
+    ghost is: Eq(
+      ordmap.Left(K, V), ordmap.hit(K, V, le, m, f.p).left,
+      ordmap.Left.some(vec.at(n.keys, i), vec.at(n.values, i))
+    ),
+  ),
+  gone(
+    ghost i: i64, ghost div: ordtree.Div(K, V, le, key, n, i),
+    ghost not: !ordtree.at_most(K, le, n.keys, key, i),
+    ghost none: vec.len(n.kids) <= i || left <= 0,
+    ghost is: Eq(ordmap.Left(K, V), ordmap.hit(K, V, le, m, f.p).left, ordmap.Left.none())
+  ),
+  under(
+    ghost i: i64, ghost c: i64, ghost div: ordtree.Div(K, V, le, key, n, i),
+    ghost not: !ordtree.at_most(K, le, n.keys, key, i), ghost more: 0 < left,
+    ghost kid: Eq(lawseq.Opt(i64), lawseq.at(n.kids, i), lawseq.Opt.some(c)),
+    ghost is: Eq(
+      ordmap.Left(K, V), ordmap.hit(K, V, le, m, f.p).left,
+      ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, c, left - 1).p).left
+    ),
+  ),
+}
+
+fn ordmap.finding_of(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
+  ref key: K, j: i64, left: i64, ghost jlo: 0 <= j, ghost jhi: j < vec.len(m.nodes),
+  x: ordmap.Index(K, fn(ref x: K, ref y: K) => !le(y, x), vec.at(m.nodes, j).keys, key)
+) -> ordmap.Finding(
+  K, V, le, m, key, j, left, vec.at(m.nodes, j),
+  ordmap.find_body(K, V, le, m, key, j, left, auto, auto, x)
+) {
+  match x {
+    index(i, lo, hi, before, after) => {
+      ghost let div: ordtree.Div(K, V, le, key, vec.at(m.nodes, j), i) = ordtree.Div.div(
+        K, V, le, key, vec.at(m.nodes, j), i, lo, hi, before, after
+      );
+      ghost let paired = vec.at(m.nodes, j).paired;
+      if i < vec.len(m.nodes[j].keys) && le(m.nodes[j].keys[i], key) {
+        ordmap.Finding.found(
+          K, V, le, m, key, j, left, vec.at(m.nodes, j),
+          ordmap.find_body(
+            K, V, le, m, key, j, left, auto, auto,
+            ordmap.Index.index(
+              K, fn(ref x: K, ref y: K) => !le(y, x), vec.at(m.nodes, j).keys, key, i, lo, hi,
+              before, after
+            ),
+          ),
+          i, div, auto, lo, auto, auto, auto
+        )
+      } else if i < vec.len(m.nodes[j].kids) && 0 < left {
+        ordmap.Finding.under(
+          K, V, le, m, key, j, left, vec.at(m.nodes, j),
+          ordmap.find_body(
+            K, V, le, m, key, j, left, auto, auto,
+            ordmap.Index.index(
+              K, fn(ref x: K, ref y: K) => !le(y, x), vec.at(m.nodes, j).keys, key, i, lo, hi,
+              before, after
+            ),
+          ),
+          i, m.nodes[j].kids[i], div, auto, auto, lawseq.at_is(i64, vec.at(m.nodes, j).kids, i),
+          eq.cong(
+            ordmap.Found(K, V, le, m, key), ordmap.Left(K, V),
+            fn(z: ordmap.Found(K, V, le, m, key)) => ordmap.hit(K, V, le, m, z.p).left,
+            ordmap.find_body(
+              K, V, le, m, key, j, left, auto, auto,
+              ordmap.Index.index(
+                K, fn(ref x: K, ref y: K) => !le(y, x), vec.at(m.nodes, j).keys, key, i, lo, hi,
+                before, after
+              ),
+            ),
+            ordmap.find_in(K, V, le, m, key, m.nodes[j].kids[i], left - 1), auto
+          ),
+        )
+      } else {
+        ordmap.Finding.gone(
+          K, V, le, m, key, j, left, vec.at(m.nodes, j),
+          ordmap.find_body(
+            K, V, le, m, key, j, left, auto, auto,
+            ordmap.Index.index(
+              K, fn(ref x: K, ref y: K) => !le(y, x), vec.at(m.nodes, j).keys, key, i, lo, hi,
+              before, after
+            ),
+          ),
+          i, div, auto, auto, auto
+        )
+      }
+    },
+  }
+}
+
+fn ordmap.find_step(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
+  ref key: K, j: i64, left: i64, ghost jlo: 0 <= j, ghost jhi: j < vec.len(m.nodes)
+) -> ordmap.Finding(
+  K, V, le, m, key, j, left, vec.at(m.nodes, j), ordmap.find_in(K, V, le, m, key, j, left)
+) {
+  ghost let is: Eq(
+    ordmap.Found(K, V, le, m, key), ordmap.find_in(K, V, le, m, key, j, left),
+    ordmap.find_body(
+      K, V, le, m, key, j, left, auto, auto, ordmap.lower(K, le, vec.at(m.nodes, j).keys, key)
+    ),
+  ) = eq.trans(
+    ordmap.find_in.unfold(K, V, le, m, key, j, left),
+    lawseq.yes(
+      ordmap.Found(K, V, le, m, key), 0 <= j && j < vec.len(m.nodes),
+      fn(ghost h) => ordmap.find_body(
+        K, V, le, m, key, j, left, auto, auto, ordmap.lower(K, le, vec.at(m.nodes, j).keys, key)
+      ),
+      fn(ghost h) => ordmap.Found.found(ordmap.Place.absent(K, V, le, m))
+    ),
+  );
+  eq.subst(
+    ordmap.Found(K, V, le, m, key),
+    fn(z: ordmap.Found(K, V, le, m, key)) => ordmap.Finding(
+      K, V, le, m, key, j, left, vec.at(m.nodes, j), z
+    ),
+    ordmap.find_body(
+      K, V, le, m, key, j, left, auto, auto, ordmap.lower(K, le, vec.at(m.nodes, j).keys, key)
+    ),
+    ordmap.find_in(K, V, le, m, key, j, left), eq.sym(is),
+    ordmap.finding_of(
+      K, V, le, m, key, j, left, auto, auto, ordmap.lower(K, le, m.nodes[j].keys, key)
+    ),
+  )
+}
+
+// What the search finds.
+fn ordmap.find_in_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost s: ordtree.Plan(K, V), ghost top: i64,
+  ghost good: ordtree.Good(K, V, m.nodes, m.spare, s, top), ghost node: i64, ghost left: i64,
+  ghost low: 0 <= s.level(node), ghost high: s.level(node) <= top,
+  ghost fuel: s.level(node) <= left, ghost sorted: ordtree.Sorted(K, V, le, s.has(node))
+) -> ordmap.Look(
+  K, V, le, s.has(node), key,
+  ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, node, left).p).left
+) decreases left {
+  ghost let th = good.there(node, auto);
+  ghost let n: ordmap.Node(K, V) = vec.at(m.nodes, node);
+  ghost let f = good.each(node, n, lawseq.at_is(ordmap.Node(K, V), m.nodes, node), auto);
+  ghost let ff = f.fan;
+  ghost let so = ordtree.sorted_same(
+    K, V, le, s.has(node), ordtree.holds(K, V, n.keys, n.values, n.kids, s.has), sorted,
+    eq.sym(
+      lawseq.Seq(ordtree.Entry(K, V)), s.has(node),
+      ordtree.holds(K, V, n.keys, n.values, n.kids, s.has), f.has
+    ),
+  );
+  ghost let r: ordmap.Look(
+    K, V, le, s.has(node), key,
+    ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, node, left).p).left
+  ) = match ordmap.find_step(K, V, le, m, key, node, left) {
+    found(place, div, here, lo, in, in2, is) => ordmap.look_same(
+      K, V, le, key, ordtree.holds(K, V, n.keys, n.values, n.kids, s.has), s.has(node),
+      ordmap.Left.some(vec.at(n.keys, place), vec.at(n.values, place)),
+      ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, node, left).p).left,
+      eq.sym(
+        lawseq.Seq(ordtree.Entry(K, V)), s.has(node),
+        ordtree.holds(K, V, n.keys, n.values, n.kids, s.has), f.has
+      ),
+      eq.sym(
+        ordmap.Left(K, V),
+        ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, node, left).p).left,
+        ordmap.Left.some(K, V, vec.at(n.keys, place), vec.at(n.values, place)), is
+      ),
+      ordmap.look_found(K, V, le, order, key, n, s.has, place, so, div, here)
+    ),
+    gone(place, div, not, none, is) => {
+      ghost let ihi = div.hi;
+      ordmap.look_same(
+        K, V, le, key, ordtree.holds(K, V, n.keys, n.values, n.kids, s.has), s.has(node),
+        ordmap.Left.none(),
+        ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, node, left).p).left,
+        eq.sym(
+          lawseq.Seq(ordtree.Entry(K, V)), s.has(node),
+          ordtree.holds(K, V, n.keys, n.values, n.kids, s.has), f.has
+        ),
+        eq.sym(
+          ordmap.Left(K, V),
+          ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, node, left).p).left,
+          ordmap.Left.none(K, V), is
+        ),
+        ordmap.look_gone(K, V, le, order, key, n, s.has, place, so, div, not)
+      )
+    },
+    under(place, c, div, not, more, kid, is) => {
+      ghost let ihi = div.hi;
+      ghost let ilo = div.lo;
+      ghost let k = f.kids(place, c, kid);
+      ordmap.look_same(
+        K, V, le, key, ordtree.holds(K, V, n.keys, n.values, n.kids, s.has), s.has(node),
+        ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, c, left - 1).p).left,
+        ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, node, left).p).left,
+        eq.sym(
+          lawseq.Seq(ordtree.Entry(K, V)), s.has(node),
+          ordtree.holds(K, V, n.keys, n.values, n.kids, s.has), f.has
+        ),
+        eq.sym(
+          ordmap.Left(K, V),
+          ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, node, left).p).left,
+          ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, c, left - 1).p).left, is
+        ),
+        ordmap.look_kid(
+          K, V, le, order, key, n, s.has, place, so, div, not, c, kid,
+          ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, c, left - 1).p).left,
+          ordmap.find_in_is(
+            K, V, le, order, m, key, s, top, good, c, left - 1, auto, auto, auto,
+            ordtree.sorted_kid(K, V, le, n, s.has, place, c, s.has(node), kid, f.has, sorted)
+          ),
+        ),
+      )
+    },
+  };
+  ordmap.Look.look(
+    K, V, le, s.has(node), key,
+    ordmap.hit(K, V, le, m, ordmap.find_in(K, V, le, m, key, node, left).p).left, r.a, r.b, r.is,
+    r.lo, r.hi, r.ok
+  )
+}
+
+fn ordmap.find_none(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost key: K, ghost none: vec.len(m.nodes) == 0
+) -> ordmap.Look(
+  K, V, le, lawseq.Seq.none(ordtree.Entry(K, V)), key,
+  ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left
+) {
+  ghost let is: Eq(
+    ordmap.Found(K, V, le, m, key), ordmap.find_in(K, V, le, m, key, m.root, m.height),
+    ordmap.Found.found(ordmap.Place.absent(K, V, le, m))
+  ) = eq.trans(
+    ordmap.Found(K, V, le, m, key), ordmap.find_in(K, V, le, m, key, m.root, m.height),
+    if 0 <= m.root && m.root < vec.len(m.nodes) {
+      ordmap.find_body(
+        K, V, le, m, key, m.root, m.height, auto, auto,
+        ordmap.lower(K, le, vec.at(m.nodes, m.root).keys, key)
+      )
+    } else {
+      ordmap.Found.found(ordmap.Place.absent(K, V, le, m))
+    },
+    ordmap.Found.found(ordmap.Place.absent(K, V, le, m)),
+    ordmap.find_in.unfold(K, V, le, m, key, m.root, m.height),
+    lawseq.no(
+      ordmap.Found(K, V, le, m, key), 0 <= m.root && m.root < vec.len(m.nodes),
+      fn(ghost h) => ordmap.find_body(
+        K, V, le, m, key, m.root, m.height, auto, auto,
+        ordmap.lower(K, le, vec.at(m.nodes, m.root).keys, key)
+      ),
+      fn(ghost h) => ordmap.Found.found(ordmap.Place.absent(K, V, le, m))
+    ),
+  );
+  ghost let h: Eq(
+    ordmap.Left(K, V), ordmap.Left.none(),
+    ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left
+  ) = eq.sym(
+    eq.cong(
+      ordmap.Found(K, V, le, m, key), ordmap.Left(K, V),
+      fn(z: ordmap.Found(K, V, le, m, key)) => ordmap.hit(K, V, le, m, z.p).left,
+      ordmap.find_in(K, V, le, m, key, m.root, m.height),
+      ordmap.Found.found(ordmap.Place.absent(K, V, le, m)), is
+    ),
+  );
+  ordmap.look_same(
+    K, V, le, key, lawseq.Seq.none(ordtree.Entry(K, V)), lawseq.Seq.none(ordtree.Entry(K, V)),
+    ordmap.Left.none(), ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left,
+    refl(lawseq.Seq(ordtree.Entry(K, V)), lawseq.Seq.none(ordtree.Entry(K, V))), h,
+    ordmap.Look.look(
+      K, V, le, lawseq.Seq.none(ordtree.Entry(K, V)), key, ordmap.Left.none(),
+      lawseq.Seq.none(ordtree.Entry(K, V)), lawseq.Seq.none(ordtree.Entry(K, V)), auto,
+      ordtree.all_none(K, V, le, key, false), ordtree.all_none(K, V, le, key, true)
+    ),
+  )
+}
+
+// `ordmap.find` finds the key that the map has.
+fn ordmap.find_at(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost right: ordmap.Right(K, V, le, m)
+) -> ordmap.Look(
+  K, V, le, ordmap.items(K, V, le, m), key,
+  ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left
+) {
+  ghost let r: ordmap.Look(
+    K, V, le, ordmap.items(K, V, le, m), key,
+    ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left
+  ) = if vec.len(m.nodes) == 0 with none {
+    ordmap.look_same(
+      K, V, le, key, lawseq.Seq.none(ordtree.Entry(K, V)), ordmap.items(K, V, le, m),
+      ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left,
+      ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left,
+      eq.sym(ordmap.items_none(K, V, le, m, none)),
+      refl(ordmap.Left(K, V), ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left),
+      ordmap.find_none(K, V, le, m, key, none)
+    )
+  } else {
+    ghost let t: ordtree.Rooted(
+      K, V, le, m.nodes, m.spare, m.root, m.height, ordmap.items(K, V, le, m)
+    ) = right.tree(auto);
+    ghost let lev: t.s.level(m.root) == m.height = t.lev;
+    ghost let low = t.low;
+    ordmap.look_same(
+      K, V, le, key, t.s.has(m.root), ordmap.items(K, V, le, m),
+      ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left,
+      ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left, t.is,
+      refl(ordmap.Left(K, V), ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left),
+      ordmap.find_in_is(
+        K, V, le, order, m, key, t.s, m.height, t.good, m.root, m.height, auto, auto, auto,
+        ordtree.sorted_same(K, V, le, ordmap.items(K, V, le, m), t.s.has(m.root), t.sorted, t.is)
+      ),
+    )
+  };
+  ordmap.Look.look(
+    K, V, le, ordmap.items(K, V, le, m), key,
+    ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left, r.a, r.b, r.is, r.lo, r.hi, r.ok
+  )
+}
+
+// ----- How many, the first and the last -----
+
+// `ordmap.len` is the number of entries.
+fn ordmap.len_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost right: ordmap.Right(K, V, le, m)
+) -> Eq(i64, ordmap.len(K, V, le, m), lawseq.len(ordtree.Entry(K, V), ordmap.items(K, V, le, m))) {
+  eq.trans(right.count, refl(i64, lawseq.len(ordtree.Entry(K, V), ordmap.items(K, V, le, m))))
+}
+
+// The entry at a place.
+type ordmap.There(ghost K: Own, ghost V: Own) {
+  there(ghost entry: lawseq.Opt(ordtree.Entry(K, V))),
+}
+fn ordmap.there(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost p: ordmap.Place(K, V, le, m)
+) -> ordmap.There(K, V) {
+  ordmap.There.there(
+    K, V, match p {
+      absent => lawseq.Opt.none(ordtree.Entry(K, V)),
+      at(j, i) => lawseq.Opt.some(
+        ordtree.Entry(K, V),
+        ordtree.Entry.entry(
+          K, V, vec.at(vec.at(m.nodes, j).keys, i), vec.at(vec.at(m.nodes, j).values, i)
+        ),
+      ),
+    },
+  )
+}
+
+// What node `j` holds starts with what is below its first child, then its own first entry.
+fn ordmap.head(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost j: i64, ghost jlo: 0 <= j, ghost jhi: j < vec.len(m.nodes),
+  ghost best: ordmap.Place(K, V, le, m),
+  ghost has: (ghost x: i64) -> lawseq.Seq(ordtree.Entry(K, V)), ghost k: i64, ghost e: i64,
+  ghost ks: k == 0, ghost es: e == 0
+) -> Eq(
+  lawseq.Opt(ordtree.Entry(K, V)),
+  lawseq.first(
+    ordtree.Entry(K, V),
+    ordtree.holds(
+      K, V, vec.at(m.nodes, j).keys, vec.at(m.nodes, j).values, vec.at(m.nodes, j).kids, has
+    ),
+    ordmap.there(K, V, le, m, best).entry
+  ),
+  lawseq.first(
+    ordtree.Entry(K, V),
+    ordtree.under(ordtree.Entry(K, V), has, lawseq.at(vec.at(m.nodes, j).kids, k)),
+    ordmap.there(
+      K, V, le, m,
+      (
+        if 0 <= e && e < vec.len(vec.at(m.nodes, j).keys) {
+          ordmap.Place.at(K, V, le, m, j, e)
+        } else {
+          best
+        }
+      ),
+    ).entry,
+  ),
+) {
+  ghost let n: ordmap.Node(K, V) = vec.at(m.nodes, j);
+  ghost let small = n.small;
+  ghost let pd = n.paired;
+  ghost let N: i64 = vec.len(n.keys);
+  ghost let u: lawseq.Seq(ordtree.Entry(K, V)) = ordtree.under(
+    ordtree.Entry(K, V), has, lawseq.at(n.kids, k)
+  );
+  ghost let cut = ordtree.holds_cut(K, V, n.keys, n.values, n.kids, has, k);
+  ghost let d: lawseq.Opt(ordtree.Entry(K, V)) = ordmap.there(K, V, le, m, best).entry;
+  ghost let none: Eq(
+    lawseq.Seq(ordtree.Entry(K, V)), ordtree.before(K, V, n.keys, n.values, n.kids, has, k),
+    lawseq.Seq.none(ordtree.Entry(K, V))
+  ) = auto;
+  ghost let p: lawseq.Seq(ordtree.Entry(K, V)) = lawseq.append(
+    ordtree.pair(K, V, lawseq.at(n.keys, k), lawseq.at(n.values, k)),
+    ordtree.from(K, V, n.keys, n.values, n.kids, has, k + 1)
+  );
+  ghost let a = lawseq.first_append(ordtree.Entry(K, V), u, p, d);
+  ghost let rest: Eq(
+    lawseq.Opt(ordtree.Entry(K, V)), lawseq.first(ordtree.Entry(K, V), p, d),
+    ordmap.there(
+      K, V, le, m,
+      (
+        if 0 <= e && e < vec.len(vec.at(m.nodes, j).keys) {
+          ordmap.Place.at(K, V, le, m, j, e)
+        } else {
+          best
+        }
+      ),
+    ).entry,
+  ) = if 0 <= e && e < N with some {
+    ghost let one = ordtree.pair_is(K, V, n, e);
+    ghost let s1 = lawseq.at_same(K, n.keys, k, e);
+    ghost let s2 = lawseq.at_same(V, n.values, k, e);
+    auto
+  } else {
+    ghost let ka = lawseq.at_out(K, n.keys, k);
+    ghost let fr: Eq(
+      lawseq.Seq(ordtree.Entry(K, V)), ordtree.from(K, V, n.keys, n.values, n.kids, has, k + 1),
+      lawseq.Seq.none(ordtree.Entry(K, V))
+    ) = auto;
+    eq.trans(
+      lawseq.Opt(ordtree.Entry(K, V)), lawseq.first(ordtree.Entry(K, V), p, d), d,
+      ordmap.there(
+        K, V, le, m,
+        (
+          if 0 <= e && e < vec.len(vec.at(m.nodes, j).keys) {
+            ordmap.Place.at(K, V, le, m, j, e)
+          } else {
+            best
+          }
+        ),
+      ).entry,
+      auto,
+      eq.cong(
+        ordmap.Place(K, V, le, m), lawseq.Opt(ordtree.Entry(K, V)),
+        fn(z: ordmap.Place(K, V, le, m)) => ordmap.there(K, V, le, m, z).entry, best,
+        (
+          if 0 <= e && e < vec.len(vec.at(m.nodes, j).keys) {
+            ordmap.Place.at(K, V, le, m, j, e)
+          } else {
+            best
+          }
+        ),
+        eq.sym(
+          lawseq.no(
+            ordmap.Place(K, V, le, m), 0 <= e && e < vec.len(vec.at(m.nodes, j).keys),
+            fn(ghost h) => ordmap.Place.at(K, V, le, m, j, e), fn(ghost h) => best
+          ),
+        ),
+      ),
+    )
+  };
+  auto
+}
+
+// And it ends with what is below its last child, and before that its own last entry.
+fn ordmap.tail(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost j: i64, ghost jlo: 0 <= j, ghost jhi: j < vec.len(m.nodes),
+  ghost best: ordmap.Place(K, V, le, m),
+  ghost has: (ghost x: i64) -> lawseq.Seq(ordtree.Entry(K, V)), ghost k: i64, ghost e: i64,
+  ghost ks: k == vec.len(vec.at(m.nodes, j).keys),
+  ghost es: e == vec.len(vec.at(m.nodes, j).keys) - 1
+) -> Eq(
+  lawseq.Opt(ordtree.Entry(K, V)),
+  lawseq.last(
+    ordtree.Entry(K, V),
+    ordtree.holds(
+      K, V, vec.at(m.nodes, j).keys, vec.at(m.nodes, j).values, vec.at(m.nodes, j).kids, has
+    ),
+    ordmap.there(K, V, le, m, best).entry
+  ),
+  lawseq.last(
+    ordtree.Entry(K, V),
+    ordtree.under(ordtree.Entry(K, V), has, lawseq.at(vec.at(m.nodes, j).kids, k)),
+    ordmap.there(
+      K, V, le, m,
+      (
+        if 0 <= e && e < vec.len(vec.at(m.nodes, j).keys) {
+          ordmap.Place.at(K, V, le, m, j, e)
+        } else {
+          best
+        }
+      ),
+    ).entry,
+  ),
+) {
+  ghost let n: ordmap.Node(K, V) = vec.at(m.nodes, j);
+  ghost let small = n.small;
+  ghost let pd = n.paired;
+  ghost let N: i64 = vec.len(n.keys);
+  ghost let u: lawseq.Seq(ordtree.Entry(K, V)) = ordtree.under(
+    ordtree.Entry(K, V), has, lawseq.at(n.kids, k)
+  );
+  ghost let cut = ordtree.holds_cut(K, V, n.keys, n.values, n.kids, has, k);
+  ghost let d: lawseq.Opt(ordtree.Entry(K, V)) = ordmap.there(K, V, le, m, best).entry;
+  ghost let ka = lawseq.at_out(K, n.keys, k);
+  ghost let p: lawseq.Seq(ordtree.Entry(K, V)) = ordtree.before(
+    K, V, n.keys, n.values, n.kids, has, k
+  );
+  ghost let fr: Eq(
+    lawseq.Seq(ordtree.Entry(K, V)), ordtree.from(K, V, n.keys, n.values, n.kids, has, k + 1),
+    lawseq.Seq.none(ordtree.Entry(K, V))
+  ) = auto;
+  ghost let un = lawseq.append_none(ordtree.Entry(K, V), u);
+  ghost let a = lawseq.last_append(ordtree.Entry(K, V), p, u, d);
+  ghost let rest: Eq(
+    lawseq.Opt(ordtree.Entry(K, V)), lawseq.last(ordtree.Entry(K, V), p, d),
+    ordmap.there(
+      K, V, le, m,
+      (
+        if 0 <= e && e < vec.len(vec.at(m.nodes, j).keys) {
+          ordmap.Place.at(K, V, le, m, j, e)
+        } else {
+          best
+        }
+      ),
+    ).entry,
+  ) = if 0 <= e && e < N with some {
+    ghost let one = ordtree.before_last(K, V, n, has, e, k);
+    ghost let b = lawseq.last_append(
+      ordtree.Entry(K, V),
+      lawseq.append(
+        ordtree.before(K, V, n.keys, n.values, n.kids, has, e),
+        ordtree.under(ordtree.Entry(K, V), has, lawseq.at(n.kids, e))
+      ),
+      lawseq.one(ordtree.Entry.entry(K, V, vec.at(n.keys, e), vec.at(n.values, e))), d
+    );
+    auto
+  } else {
+    ghost let em: Eq(
+      lawseq.Seq(ordtree.Entry(K, V)), p, lawseq.Seq.none(ordtree.Entry(K, V))
+    ) = auto;
+    eq.trans(
+      lawseq.Opt(ordtree.Entry(K, V)), lawseq.last(ordtree.Entry(K, V), p, d), d,
+      ordmap.there(
+        K, V, le, m,
+        (
+          if 0 <= e && e < vec.len(vec.at(m.nodes, j).keys) {
+            ordmap.Place.at(K, V, le, m, j, e)
+          } else {
+            best
+          }
+        ),
+      ).entry,
+      auto,
+      eq.cong(
+        ordmap.Place(K, V, le, m), lawseq.Opt(ordtree.Entry(K, V)),
+        fn(z: ordmap.Place(K, V, le, m)) => ordmap.there(K, V, le, m, z).entry, best,
+        (
+          if 0 <= e && e < vec.len(vec.at(m.nodes, j).keys) {
+            ordmap.Place.at(K, V, le, m, j, e)
+          } else {
+            best
+          }
+        ),
+        eq.sym(
+          lawseq.no(
+            ordmap.Place(K, V, le, m), 0 <= e && e < vec.len(vec.at(m.nodes, j).keys),
+            fn(ghost h) => ordmap.Place.at(K, V, le, m, j, e), fn(ghost h) => best
+          ),
+        ),
+      ),
+    )
+  };
+  auto
+}
+
+// What `ordmap.edge` finds from node `j` on.
+fn ordmap.edge_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost s: ordtree.Plan(K, V), ghost top: i64,
+  ghost good: ordtree.Good(K, V, m.nodes, m.spare, s, top), ghost last: Bool, ghost j: i64,
+  ghost best: ordmap.Place(K, V, le, m), ghost left: i64, ghost low: 0 <= s.level(j),
+  ghost high: s.level(j) <= top, ghost fuel: s.level(j) <= left
+) -> Eq(
+  lawseq.Opt(ordtree.Entry(K, V)),
+  ordmap.there(K, V, le, m, ordmap.edge(K, V, le, m, last, j, best, left)).entry,
+  lawseq.ends(ordtree.Entry(K, V), last, s.has(j), ordmap.there(K, V, le, m, best).entry)
+) decreases left {
+  ghost let th = good.there(j, auto);
+  ghost let n: ordmap.Node(K, V) = vec.at(m.nodes, j);
+  ghost let fine = good.each(j, n, lawseq.at_is(ordmap.Node(K, V), m.nodes, j), auto);
+  ghost let ff = fine.fan;
+  ghost let small = n.small;
+  ghost let own: ordmap.Place(K, V, le, m) = (
+    if 0 <= (if last { vec.len(vec.at(m.nodes, j).keys) - 1 } else { 0 })
+      && (if last { vec.len(vec.at(m.nodes, j).keys) - 1 } else { 0 })
+        < vec.len(vec.at(m.nodes, j).keys) {
+      ordmap.Place.at(K, V, le, m, j, (if last { vec.len(vec.at(m.nodes, j).keys) - 1 } else { 0 }))
+    } else {
+      best
+    }
+  );
+  ghost let un: Eq(
+    ordmap.Place(K, V, le, m), ordmap.edge(K, V, le, m, last, j, best, left),
+    if 0 <= (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+      && (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+        < vec.len(vec.at(m.nodes, j).kids) && 0 < left {
+      ordmap.edge(
+        K, V, le, m, last,
+        vec.at(vec.at(m.nodes, j).kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })),
+        own, left - 1
+      )
+    } else {
+      own
+    },
+  ) = eq.trans(ordmap.edge.unfold(K, V, le, m, last, j, best, left), auto);
+  ghost let down: Eq(
+    lawseq.Opt(ordtree.Entry(K, V)),
+    ordmap.there(K, V, le, m, ordmap.edge(K, V, le, m, last, j, best, left)).entry,
+    lawseq.ends(
+      ordtree.Entry(K, V), last,
+      ordtree.under(
+        ordtree.Entry(K, V), s.has,
+        lawseq.at(n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }))
+      ),
+      ordmap.there(K, V, le, m, own).entry
+    ),
+  ) = eq.trans(
+    eq.cong(
+      ordmap.Place(K, V, le, m), lawseq.Opt(ordtree.Entry(K, V)),
+      fn(z: ordmap.Place(K, V, le, m)) => ordmap.there(K, V, le, m, z).entry,
+      ordmap.edge(K, V, le, m, last, j, best, left),
+      if 0 <= (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+        && (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+          < vec.len(vec.at(m.nodes, j).kids) && 0 < left {
+        ordmap.edge(
+          K, V, le, m, last,
+          vec.at(
+            vec.at(m.nodes, j).kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+          ),
+          own, left - 1
+        )
+      } else {
+        own
+      },
+      un
+    ),
+    if 0 <= (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+      && (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+        < vec.len(vec.at(m.nodes, j).kids) && 0 < left with more {
+      ghost let kid: i64 = vec.at(
+        n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+      );
+      ghost let there: Eq(
+        lawseq.Opt(i64),
+        lawseq.at(n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })),
+        lawseq.Opt.some(kid)
+      ) = lawseq.at_is(i64, n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }));
+      ghost let kk = fine.kids(
+        (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }), kid, there
+      );
+      ghost let next = ordmap.edge_is(K, V, le, m, s, top, good, last, kid, own, left - 1);
+      ghost let u = ordtree.under_is(
+        ordtree.Entry(K, V), s.has,
+        lawseq.at(n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })), kid, there
+      );
+      eq.trans(
+        eq.cong(
+          ordmap.Place(K, V, le, m), lawseq.Opt(ordtree.Entry(K, V)),
+          fn(z: ordmap.Place(K, V, le, m)) => ordmap.there(K, V, le, m, z).entry,
+          if 0 <= (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+            && (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+              < vec.len(vec.at(m.nodes, j).kids) && 0 < left {
+            ordmap.edge(
+              K, V, le, m, last,
+              vec.at(
+                vec.at(m.nodes, j).kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+              ),
+              own, left - 1
+            )
+          } else {
+            own
+          },
+          ordmap.edge(K, V, le, m, last, kid, own, left - 1),
+          lawseq.yes(
+            ordmap.Place(K, V, le, m),
+            0 <= (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+              && (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+                < vec.len(vec.at(m.nodes, j).kids) && 0 < left,
+            fn(ghost h) => ordmap.edge(
+              K, V, le, m, last,
+              vec.at(
+                vec.at(m.nodes, j).kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+              ),
+              own, left - 1
+            ),
+            fn(ghost h) => own
+          ),
+        ),
+        eq.trans(
+          next,
+          eq.cong(
+            lawseq.Seq(ordtree.Entry(K, V)), lawseq.Opt(ordtree.Entry(K, V)),
+            fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.ends(
+              ordtree.Entry(K, V), last, z, ordmap.there(K, V, le, m, own).entry
+            ),
+            s.has(kid),
+            ordtree.under(
+              ordtree.Entry(K, V), s.has,
+              lawseq.at(n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }))
+            ),
+            eq.sym(u)
+          ),
+        ),
+      )
+    } else {
+      ghost let bare: vec.len(n.kids)
+        <= (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }) = auto;
+      ghost let no = lawseq.at_out(
+        i64, n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+      );
+      eq.trans(
+        eq.cong(
+          ordmap.Place(K, V, le, m), lawseq.Opt(ordtree.Entry(K, V)),
+          fn(z: ordmap.Place(K, V, le, m)) => ordmap.there(K, V, le, m, z).entry,
+          if 0 <= (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+            && (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+              < vec.len(vec.at(m.nodes, j).kids) && 0 < left {
+            ordmap.edge(
+              K, V, le, m, last,
+              vec.at(
+                vec.at(m.nodes, j).kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+              ),
+              own, left - 1
+            )
+          } else {
+            own
+          },
+          own,
+          lawseq.no(
+            ordmap.Place(K, V, le, m),
+            0 <= (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+              && (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+                < vec.len(vec.at(m.nodes, j).kids) && 0 < left,
+            fn(ghost h) => ordmap.edge(
+              K, V, le, m, last,
+              vec.at(
+                vec.at(m.nodes, j).kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })
+              ),
+              own, left - 1
+            ),
+            fn(ghost h) => own
+          ),
+        ),
+        eq.trans(
+          eq.sym(lawseq.ends_none(ordtree.Entry(K, V), last, ordmap.there(K, V, le, m, own).entry)),
+          eq.cong(
+            lawseq.Opt(i64), lawseq.Opt(ordtree.Entry(K, V)),
+            fn(z: lawseq.Opt(i64)) => lawseq.ends(
+              ordtree.Entry(K, V), last, ordtree.under(ordtree.Entry(K, V), s.has, z),
+              ordmap.there(K, V, le, m, own).entry
+            ),
+            lawseq.Opt.none(i64),
+            lawseq.at(n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 })), eq.sym(no)
+          ),
+        ),
+      )
+    },
+  );
+  ghost let e: i64 = (if last { vec.len(vec.at(m.nodes, j).keys) - 1 } else { 0 });
+  ghost let k: i64 = (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 });
+  ghost let here: Eq(
+    lawseq.Opt(ordtree.Entry(K, V)),
+    lawseq.ends(
+      ordtree.Entry(K, V), last, ordtree.holds(K, V, n.keys, n.values, n.kids, s.has),
+      ordmap.there(K, V, le, m, best).entry
+    ),
+    lawseq.ends(
+      ordtree.Entry(K, V), last,
+      ordtree.under(
+        ordtree.Entry(K, V), s.has,
+        lawseq.at(n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }))
+      ),
+      ordmap.there(K, V, le, m, own).entry
+    ),
+  ) = if last && true with yes {
+    ghost let ke: k == vec.len(n.keys) = auto;
+    ghost let ee: e == vec.len(n.keys) - 1 = auto;
+    eq.trans(
+      lawseq.ends_last(
+        ordtree.Entry(K, V), last, ordtree.holds(K, V, n.keys, n.values, n.kids, s.has),
+        ordmap.there(K, V, le, m, best).entry
+      ),
+      eq.trans(
+        ordmap.tail(
+          K, V, le, m, j, auto, auto, best, s.has,
+          (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }),
+          (if last { vec.len(vec.at(m.nodes, j).keys) - 1 } else { 0 }), ke, ee
+        ),
+        eq.sym(
+          lawseq.ends_last(
+            ordtree.Entry(K, V), last,
+            ordtree.under(
+              ordtree.Entry(K, V), s.has,
+              lawseq.at(n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }))
+            ),
+            ordmap.there(K, V, le, m, own).entry
+          ),
+        ),
+      ),
+    )
+  } else {
+    ghost let ke: k == 0 = auto;
+    ghost let ee: e == 0 = auto;
+    eq.trans(
+      lawseq.ends_first(
+        ordtree.Entry(K, V), last, ordtree.holds(K, V, n.keys, n.values, n.kids, s.has),
+        ordmap.there(K, V, le, m, best).entry
+      ),
+      eq.trans(
+        ordmap.head(
+          K, V, le, m, j, auto, auto, best, s.has,
+          (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }),
+          (if last { vec.len(vec.at(m.nodes, j).keys) - 1 } else { 0 }), ke, ee
+        ),
+        eq.sym(
+          lawseq.ends_first(
+            ordtree.Entry(K, V), last,
+            ordtree.under(
+              ordtree.Entry(K, V), s.has,
+              lawseq.at(n.kids, (if last { vec.len(vec.at(m.nodes, j).keys) } else { 0 }))
+            ),
+            ordmap.there(K, V, le, m, own).entry
+          ),
+        ),
+      ),
+    )
+  };
+  eq.trans(
+    down,
+    eq.trans(
+      eq.sym(here),
+      eq.cong(
+        lawseq.Seq(ordtree.Entry(K, V)), lawseq.Opt(ordtree.Entry(K, V)),
+        fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.ends(
+          ordtree.Entry(K, V), last, z, ordmap.there(K, V, le, m, best).entry
+        ),
+        ordtree.holds(K, V, n.keys, n.values, n.kids, s.has), s.has(j), eq.sym(fine.has)
+      ),
+    ),
+  )
+}
+
+fn ordmap.edge_out(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost last: Bool, ghost j: i64, ghost best: ordmap.Place(K, V, le, m), ghost left: i64,
+  ghost no: vec.len(m.nodes) <= j
+) -> Eq(ordmap.Place(K, V, le, m), ordmap.edge(K, V, le, m, last, j, best, left), best) {
+  eq.trans(ordmap.edge.unfold(K, V, le, m, last, j, best, left), auto)
+}
+
+// `ordmap.first` is the place of the first entry of `ordmap.items(m)`, and none when there is no entry.
+fn ordmap.first_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost right: ordmap.Right(K, V, le, m)
+) -> Eq(
+  lawseq.Opt(ordtree.Entry(K, V)), ordmap.there(K, V, le, m, ordmap.first(K, V, le, m)).entry,
+  lawseq.first(ordtree.Entry(K, V), ordmap.items(K, V, le, m), lawseq.Opt.none(ordtree.Entry(K, V)))
+) {
+  ghost let r: Eq(
+    lawseq.Opt(ordtree.Entry(K, V)), ordmap.there(K, V, le, m, ordmap.first(K, V, le, m)).entry,
+    lawseq.first(
+      ordtree.Entry(K, V), ordmap.items(K, V, le, m), lawseq.Opt.none(ordtree.Entry(K, V))
+    ),
+  ) = if vec.len(m.nodes) == 0 with none {
+    eq.trans(
+      eq.cong(
+        ordmap.Place(K, V, le, m), lawseq.Opt(ordtree.Entry(K, V)),
+        fn(z: ordmap.Place(K, V, le, m)) => ordmap.there(K, V, le, m, z).entry,
+        ordmap.first(K, V, le, m), ordmap.Place.absent(K, V, le, m),
+        ordmap.edge_out(K, V, le, m, false, m.root, ordmap.Place.absent(K, V, le, m), m.height)
+      ),
+      eq.cong(
+        lawseq.Seq(ordtree.Entry(K, V)), lawseq.Opt(ordtree.Entry(K, V)),
+        fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.first(
+          ordtree.Entry(K, V), z, lawseq.Opt.none(ordtree.Entry(K, V))
+        ),
+        lawseq.Seq.none(ordtree.Entry(K, V)), ordmap.items(K, V, le, m),
+        eq.sym(ordmap.items_none(K, V, le, m, none))
+      ),
+    )
+  } else {
+    ghost let t: ordtree.Rooted(
+      K, V, le, m.nodes, m.spare, m.root, m.height, ordmap.items(K, V, le, m)
+    ) = right.tree(auto);
+    ghost let lev: t.s.level(m.root) == m.height = t.lev;
+    ghost let low = t.low;
+    eq.trans(
+      ordmap.edge_is(
+        K, V, le, m, t.s, m.height, t.good, false, m.root, ordmap.Place.absent(K, V, le, m),
+        m.height
+      ),
+      eq.cong(
+        lawseq.Seq(ordtree.Entry(K, V)), lawseq.Opt(ordtree.Entry(K, V)),
+        fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.first(
+          ordtree.Entry(K, V), z, lawseq.Opt.none(ordtree.Entry(K, V))
+        ),
+        t.s.has(m.root), ordmap.items(K, V, le, m), t.is
+      ),
+    )
+  };
+  eq.trans(
+    r,
+    refl(
+      lawseq.Opt(ordtree.Entry(K, V)),
+      lawseq.first(
+        ordtree.Entry(K, V), ordmap.items(K, V, le, m), lawseq.Opt.none(ordtree.Entry(K, V))
+      ),
+    ),
+  )
+}
+
+// `ordmap.last` is the place of the last one.
+fn ordmap.last_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost m: ordmap.Map(K, V, le),
+  ghost right: ordmap.Right(K, V, le, m)
+) -> Eq(
+  lawseq.Opt(ordtree.Entry(K, V)), ordmap.there(K, V, le, m, ordmap.last(K, V, le, m)).entry,
+  lawseq.last(ordtree.Entry(K, V), ordmap.items(K, V, le, m), lawseq.Opt.none(ordtree.Entry(K, V)))
+) {
+  ghost let r: Eq(
+    lawseq.Opt(ordtree.Entry(K, V)), ordmap.there(K, V, le, m, ordmap.last(K, V, le, m)).entry,
+    lawseq.last(
+      ordtree.Entry(K, V), ordmap.items(K, V, le, m), lawseq.Opt.none(ordtree.Entry(K, V))
+    ),
+  ) = if vec.len(m.nodes) == 0 with none {
+    eq.trans(
+      eq.cong(
+        ordmap.Place(K, V, le, m), lawseq.Opt(ordtree.Entry(K, V)),
+        fn(z: ordmap.Place(K, V, le, m)) => ordmap.there(K, V, le, m, z).entry,
+        ordmap.last(K, V, le, m), ordmap.Place.absent(K, V, le, m),
+        ordmap.edge_out(K, V, le, m, true, m.root, ordmap.Place.absent(K, V, le, m), m.height)
+      ),
+      eq.cong(
+        lawseq.Seq(ordtree.Entry(K, V)), lawseq.Opt(ordtree.Entry(K, V)),
+        fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.last(
+          ordtree.Entry(K, V), z, lawseq.Opt.none(ordtree.Entry(K, V))
+        ),
+        lawseq.Seq.none(ordtree.Entry(K, V)), ordmap.items(K, V, le, m),
+        eq.sym(ordmap.items_none(K, V, le, m, none))
+      ),
+    )
+  } else {
+    ghost let t: ordtree.Rooted(
+      K, V, le, m.nodes, m.spare, m.root, m.height, ordmap.items(K, V, le, m)
+    ) = right.tree(auto);
+    ghost let lev: t.s.level(m.root) == m.height = t.lev;
+    ghost let low = t.low;
+    eq.trans(
+      ordmap.edge_is(
+        K, V, le, m, t.s, m.height, t.good, true, m.root, ordmap.Place.absent(K, V, le, m), m.height
+      ),
+      eq.cong(
+        lawseq.Seq(ordtree.Entry(K, V)), lawseq.Opt(ordtree.Entry(K, V)),
+        fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.last(
+          ordtree.Entry(K, V), z, lawseq.Opt.none(ordtree.Entry(K, V))
+        ),
+        t.s.has(m.root), ordmap.items(K, V, le, m), t.is
+      ),
+    )
+  };
+  eq.trans(
+    r,
+    refl(
+      lawseq.Opt(ordtree.Entry(K, V)),
+      lawseq.last(
+        ordtree.Entry(K, V), ordmap.items(K, V, le, m), lawseq.Opt.none(ordtree.Entry(K, V))
+      ),
+    ),
+  )
+}
+
+// ----- What a list has at a key -----
+
+// Whether neither key comes before the other.
+fn ordmap.alike(ghost K: Own, le: (ref x: K, ref y: K) -> Bool, ref x: K, ref y: K) -> Bool {
+  le(x, y) && le(y, x)
+}
+
+// The first entry of `s` with the key `key`.
+fn ordmap.pick(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost s: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K
+) -> ordmap.Hit(K, V) {
+  ordmap.Hit.hit(
+    K, V, match s {
+      none => ordmap.Left.none(K, V),
+      more(e, r) => if ordmap.alike(K, le, e.key, key) {
+        ordmap.Left.some(K, V, e.key, e.value)
+      } else {
+        ordmap.pick(K, V, le, r, key).left
+      },
+    },
+  )
+}
+
+fn ordmap.pick_more(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost k: K, ghost v: V,
+  ghost r: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K
+) -> Eq(
+  ordmap.Left(K, V),
+  ordmap.pick(K, V, le, lawseq.Seq.more(ordtree.Entry.entry(K, V, k, v), r), key).left,
+  if ordmap.alike(K, le, k, key) {
+    ordmap.Left.some(K, V, k, v)
+  } else {
+    ordmap.pick(K, V, le, r, key).left
+  },
+) {
+  auto
+}
+fn ordmap.pick_here(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost k: K, ghost v: V,
+  ghost r: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K, ghost is: ordmap.alike(K, le, k, key)
+) -> Eq(
+  ordmap.Left(K, V),
+  ordmap.pick(K, V, le, lawseq.Seq.more(ordtree.Entry.entry(K, V, k, v), r), key).left,
+  ordmap.Left.some(K, V, k, v)
+) {
+  eq.trans(ordmap.pick_more(K, V, le, k, v, r, key), auto)
+}
+fn ordmap.pick_on(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost k: K, ghost v: V,
+  ghost r: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K, ghost no: !ordmap.alike(K, le, k, key)
+) -> Eq(
+  ordmap.Left(K, V),
+  ordmap.pick(K, V, le, lawseq.Seq.more(ordtree.Entry.entry(K, V, k, v), r), key).left,
+  ordmap.pick(K, V, le, r, key).left
+) {
+  eq.trans(ordmap.pick_more(K, V, le, k, v, r, key), auto)
+}
+
+fn ordmap.entry_is(ghost K: Own, ghost V: Own, ghost e: ordtree.Entry(K, V)) -> Eq(
+  ordtree.Entry(K, V), ordtree.Entry.entry(K, V, e.key, e.value), e
+) {
+  ghost let is: Eq(ordtree.Entry(K, V), ordtree.Entry.entry(K, V, e.key, e.value), e) = match e {
+    entry(k, v) => refl(ordtree.Entry(K, V), ordtree.Entry.entry(K, V, k, v)),
+  };
+  eq.trans(is, refl(ordtree.Entry(K, V), e))
+}
+
+fn ordmap.all_rest(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost key: K,
+  ghost after: Bool, ghost e: ordtree.Entry(K, V), ghost r: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost all: ordtree.All(K, V, le, key, after, lawseq.Seq.more(e, r))
+) -> ordtree.All(K, V, le, key, after, r) {
+  ordtree.All.all(
+    K, V, le, key, after, r,
+    fn(ghost a, ghost k, ghost v, ghost b, ghost is) => all.each(
+      lawseq.Seq.more(e, a), k, v, b,
+      eq.cong(
+        lawseq.Seq(ordtree.Entry(K, V)), lawseq.Seq(ordtree.Entry(K, V)),
+        fn(z: lawseq.Seq(ordtree.Entry(K, V))) => lawseq.Seq.more(e, z), r,
+        lawseq.append(a, lawseq.Seq.more(ordtree.Entry.entry(K, V, k, v), b)), is
+      ),
+    ),
+  )
+}
+
+fn ordmap.all_unlike(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost key: K,
+  ghost after: Bool, ghost e: ordtree.Entry(K, V), ghost r: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost all: ordtree.All(K, V, le, key, after, lawseq.Seq.more(e, r))
+) -> !ordmap.alike(K, le, e.key, key) {
+  ghost let h: ordtree.apart(K, le, key, after, e.key) = all.each(
+    lawseq.Seq.none(ordtree.Entry(K, V)), e.key, e.value, r,
+    eq.sym(
+      eq.cong(
+        ordtree.Entry(K, V), lawseq.Seq(ordtree.Entry(K, V)),
+        fn(z: ordtree.Entry(K, V)) => lawseq.Seq.more(z, r),
+        ordtree.Entry.entry(K, V, e.key, e.value), e, ordmap.entry_is(K, V, e)
+      ),
+    ),
+  );
+  ghost let r1: !ordmap.alike(K, le, e.key, key) = if after { auto } else { auto };
+  auto
+}
+
+// Entries on one side of the key do not have it.
+fn ordmap.pick_skip(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost key: K,
+  ghost after: Bool, ghost a: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost t: lawseq.Seq(ordtree.Entry(K, V)), ghost all: ordtree.All(K, V, le, key, after, a)
+) -> Eq(
+  ordmap.Left(K, V), ordmap.pick(K, V, le, lawseq.append(a, t), key).left,
+  ordmap.pick(K, V, le, t, key).left
+) {
+  ghost let is: Eq(
+    ordmap.Left(K, V), ordmap.pick(K, V, le, lawseq.append(a, t), key).left,
+    ordmap.pick(K, V, le, t, key).left
+  ) = match a as z returns (ghost az: ordtree.All(K, V, le, key, after, z)) -> Eq(
+    ordmap.Left(K, V), ordmap.pick(K, V, le, lawseq.append(z, t), key).left,
+    ordmap.pick(K, V, le, t, key).left
+  ) {
+    none => fn(ghost az) => refl(ordmap.Left(K, V), ordmap.pick(K, V, le, t, key).left),
+    more(e, r) => fn(ghost az) => {
+      ghost let no = ordmap.all_unlike(K, V, le, key, after, e, r, az);
+      ghost let u: Eq(
+        ordmap.Left(K, V), ordmap.pick(K, V, le, lawseq.append(lawseq.Seq.more(e, r), t), key).left,
+        ordmap.pick(K, V, le, lawseq.append(r, t), key).left
+      ) = auto;
+      eq.trans(
+        u,
+        ordmap.pick_skip(
+          K, V, le, key, after, r, t, ordmap.all_rest(K, V, le, key, after, e, r, az)
+        ),
+      )
+    },
+  } (all);
+  eq.trans(is, refl(ordmap.Left(K, V), ordmap.pick(K, V, le, t, key).left))
+}
+
+fn ordmap.pick_left(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool, ghost key: K,
+  ghost left: ordmap.Left(K, V), ghost b: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost ok: ordtree.left_ok(K, V, le, key, left), ghost hi: ordtree.All(K, V, le, key, true, b)
+) -> Eq(
+  ordmap.Left(K, V),
+  ordmap.pick(K, V, le, lawseq.append(ordtree.left_seq(K, V, left), b), key).left, left
+) {
+  ghost let is: Eq(
+    ordmap.Left(K, V),
+    ordmap.pick(K, V, le, lawseq.append(ordtree.left_seq(K, V, left), b), key).left, left
+  ) = match left as l returns (ghost o: ordtree.left_ok(K, V, le, key, l)) -> Eq(
+    ordmap.Left(K, V), ordmap.pick(K, V, le, lawseq.append(ordtree.left_seq(K, V, l), b), key).left,
+    l
+  ) {
+    none => fn(ghost o) => {
+      ghost let e = lawseq.append_none(ordtree.Entry(K, V), b);
+      ghost let q = ordmap.pick_skip(
+        K, V, le, key, true, b, lawseq.Seq.none(ordtree.Entry(K, V)), hi
+      );
+      eq.trans(
+        eq.cong(
+          lawseq.Seq(ordtree.Entry(K, V)), ordmap.Left(K, V),
+          fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordmap.pick(K, V, le, z, key).left, b,
+          lawseq.append(b, lawseq.Seq.none(ordtree.Entry(K, V))), eq.sym(e)
+        ),
+        eq.trans(q, refl(ordmap.Left(K, V), ordmap.Left.none(K, V)))
+      )
+    },
+    some(k, v) => fn(ghost o) => ordmap.pick_here(K, V, le, k, v, b, key),
+  } (ok);
+  eq.trans(is, refl(ordmap.Left(K, V), left))
+}
+
+// `ordmap.Look` says what `ordmap.pick` finds.
+fn ordmap.pick_look(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost s: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K, ghost left: ordmap.Left(K, V),
+  ghost at: ordmap.Look(K, V, le, s, key, left)
+) -> Eq(ordmap.Left(K, V), ordmap.pick(K, V, le, s, key).left, left) {
+  eq.trans(
+    eq.cong(
+      lawseq.Seq(ordtree.Entry(K, V)), ordmap.Left(K, V),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordmap.pick(K, V, le, z, key).left, s,
+      lawseq.append(at.a, lawseq.append(ordtree.left_seq(K, V, left), at.b)), at.is
+    ),
+    eq.trans(
+      ordmap.pick_skip(
+        K, V, le, key, false, at.a, lawseq.append(ordtree.left_seq(K, V, left), at.b), at.lo
+      ),
+      ordmap.pick_left(K, V, le, key, left, at.b, at.ok, at.hi)
+    ),
+  )
+}
+
+fn ordmap.alike_other(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost k: K, ghost key: K, ghost other: K,
+  ghost is: ordmap.alike(K, le, k, key), ghost no: !ordmap.alike(K, le, key, other)
+) -> !ordmap.alike(K, le, k, other) {
+  ghost let kl: le(k, key) = auto;
+  ghost let lk: le(key, k) = auto;
+  ghost let r: !ordmap.alike(K, le, k, other) = if ordmap.alike(K, le, k, other) with yes {
+    ghost let a: le(k, other) = auto;
+    ghost let b: le(other, k) = auto;
+    ghost let c: le(key, other) = order.trans(key, k, other, lk, a);
+    ghost let d: le(other, key) = order.trans(other, k, key, b, kl);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+// Another entry at `key` is the same for every other key.
+fn ordmap.pick_beside(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost key: K, ghost value: V, ghost left: ordmap.Left(K, V),
+  ghost a: lawseq.Seq(ordtree.Entry(K, V)), ghost b: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost other: K, ghost ok: ordtree.left_ok(K, V, le, key, left),
+  ghost no: !ordmap.alike(K, le, key, other)
+) -> Eq(
+  ordmap.Left(K, V),
+  ordmap.pick(
+    K, V, le, lawseq.append(a, lawseq.Seq.more(ordtree.Entry.entry(K, V, key, value), b)), other
+  ).left,
+  ordmap.pick(
+    K, V, le, lawseq.append(a, lawseq.append(ordtree.left_seq(K, V, left), b)), other
+  ).left,
+) {
+  ghost let is: Eq(
+    ordmap.Left(K, V),
+    ordmap.pick(
+      K, V, le, lawseq.append(a, lawseq.Seq.more(ordtree.Entry.entry(K, V, key, value), b)), other
+    ).left,
+    ordmap.pick(
+      K, V, le, lawseq.append(a, lawseq.append(ordtree.left_seq(K, V, left), b)), other
+    ).left,
+  ) = match a {
+    none => {
+      ghost let one = ordmap.pick_on(K, V, le, key, value, b, other, no);
+      ghost let two: Eq(
+        ordmap.Left(K, V),
+        ordmap.pick(K, V, le, lawseq.append(ordtree.left_seq(K, V, left), b), other).left,
+        ordmap.pick(K, V, le, b, other).left
+      ) = match left as l returns (ghost o: ordtree.left_ok(K, V, le, key, l)) -> Eq(
+        ordmap.Left(K, V),
+        ordmap.pick(K, V, le, lawseq.append(ordtree.left_seq(K, V, l), b), other).left,
+        ordmap.pick(K, V, le, b, other).left
+      ) {
+        none => fn(ghost o) => refl(ordmap.Left(K, V), ordmap.pick(K, V, le, b, other).left),
+        some(k, v) => fn(ghost o) => ordmap.pick_on(
+          K, V, le, k, v, b, other, ordmap.alike_other(K, V, le, order, k, key, other, auto, no)
+        ),
+      } (ok);
+      eq.trans(one, eq.sym(two))
+    },
+    more(e, r) => {
+      ghost let next = ordmap.pick_beside(K, V, le, order, key, value, left, r, b, other, ok, no);
+      eq.cong(
+        ordmap.Left(K, V), ordmap.Left(K, V),
+        fn(z: ordmap.Left(K, V)) => if ordmap.alike(K, le, e.key, other) {
+          ordmap.Left.some(K, V, e.key, e.value)
+        } else {
+          z
+        },
+        ordmap.pick(
+          K, V, le, lawseq.append(r, lawseq.Seq.more(ordtree.Entry.entry(K, V, key, value), b)),
+          other
+        ).left,
+        ordmap.pick(
+          K, V, le, lawseq.append(r, lawseq.append(ordtree.left_seq(K, V, left), b)), other
+        ).left,
+        next
+      )
+    },
+  };
+  eq.trans(
+    is,
+    refl(
+      ordmap.Left(K, V),
+      ordmap.pick(
+        K, V, le, lawseq.append(a, lawseq.append(ordtree.left_seq(K, V, left), b)), other
+      ).left,
+    ),
+  )
+}
+
+fn ordmap.alike_self(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost key: K
+) -> ordmap.alike(K, le, key, key) {
+  ghost let t: le(key, key) = if le(key, key) with yes {
+    auto
+  } else {
+    order.total(key, key, auto)
+  };
+  auto
+}
+
+// The key that was put in is there with its value.
+fn ordmap.put_pick(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost s: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K,
+  ghost value: V, ghost left: ordmap.Left(K, V), ghost t: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost put: ordtree.Put(K, V, le, s, key, value, left, t)
+) -> Eq(ordmap.Left(K, V), ordmap.pick(K, V, le, t, key).left, ordmap.Left.some(K, V, key, value)) {
+  eq.trans(
+    eq.cong(
+      lawseq.Seq(ordtree.Entry(K, V)), ordmap.Left(K, V),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordmap.pick(K, V, le, z, key).left, t,
+      lawseq.append(put.a, lawseq.Seq.more(ordtree.Entry.entry(K, V, key, value), put.b)), put.to
+    ),
+    eq.trans(
+      ordmap.pick_skip(
+        K, V, le, key, false, put.a, lawseq.Seq.more(ordtree.Entry.entry(K, V, key, value), put.b),
+        put.lo
+      ),
+      ordmap.pick_here(K, V, le, key, value, put.b, key, ordmap.alike_self(K, V, le, order, key))
+    ),
+  )
+}
+fn ordmap.put_pick_other(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost s: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K,
+  ghost value: V, ghost left: ordmap.Left(K, V), ghost t: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost put: ordtree.Put(K, V, le, s, key, value, left, t), ghost other: K,
+  ghost no: !ordmap.alike(K, le, key, other)
+) -> Eq(
+  ordmap.Left(K, V), ordmap.pick(K, V, le, t, other).left, ordmap.pick(K, V, le, s, other).left
+) {
+  eq.trans(
+    eq.cong(
+      lawseq.Seq(ordtree.Entry(K, V)), ordmap.Left(K, V),
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordmap.pick(K, V, le, z, other).left, t,
+      lawseq.append(put.a, lawseq.Seq.more(ordtree.Entry.entry(K, V, key, value), put.b)), put.to
+    ),
+    eq.trans(
+      ordmap.pick_beside(K, V, le, order, key, value, left, put.a, put.b, other, put.ok, no),
+      eq.sym(
+        eq.cong(
+          lawseq.Seq(ordtree.Entry(K, V)), ordmap.Left(K, V),
+          fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordmap.pick(K, V, le, z, other).left, s,
+          lawseq.append(put.a, lawseq.append(ordtree.left_seq(K, V, left), put.b)), put.is
+        ),
+      ),
+    ),
+  )
+}
+
+// ----- The laws -----
+
+// The value that `left` has, or `other`.
+fn ordmap.value_or(ghost K: Own, ghost V: Type, ref left: ordmap.Left(K, V), other: V) -> V {
+  match left {
+    none => other,
+    some(k, v) => v,
+  }
+}
+
+// Whether there is an entry.
+fn ordmap.some_left(ghost K: Own, ghost V: Own, ref left: ordmap.Left(K, V)) -> Bool {
+  match left {
+    none => false,
+    some(k, v) => true,
+  }
+}
+
+// `ordmap.get` gives the value of the entry of `m` with the key `key`.
+fn ordmap.get_is(
+  ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost other: V,
+  ghost right: ordmap.Right(K, V, le, m)
+) -> Eq(
+  V, ordmap.get(K, V, le, m, key, other),
+  ordmap.value_or(K, V, ordmap.pick(K, V, le, ordmap.items(K, V, le, m), key).left, other)
+) {
+  ghost let found = ordmap.pick_look(
+    K, V, le, ordmap.items(K, V, le, m), key,
+    ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left,
+    ordmap.find_at(K, V, le, order, m, key, right)
+  );
+  ghost let is: Eq(
+    V, ordmap.get(K, V, le, m, key, other),
+    ordmap.value_or(K, V, ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left, other)
+  ) = match ordmap.find(K, V, le, m, key) as p returns Eq(
+    V, match p {
+      absent => other,
+      at(j, i) => vec.at(vec.at(m.nodes, j).values, i),
+    },
+    ordmap.value_or(K, V, ordmap.hit(K, V, le, m, p).left, other)
+  ) {
+    absent => refl(V, other),
+    at(j, i) => refl(V, vec.at(vec.at(m.nodes, j).values, i)),
+  };
+  eq.trans(
+    is,
+    eq.cong(
+      ordmap.Left(K, V), V, fn(z: ordmap.Left(K, V)) => ordmap.value_or(K, V, z, other),
+      ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left,
+      ordmap.pick(K, V, le, ordmap.items(K, V, le, m), key).left, eq.sym(found)
+    ),
+  )
+}
+
+// `ordmap.has` tells whether `m` has an entry with the key `key`.
+fn ordmap.has_is(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost right: ordmap.Right(K, V, le, m)
+) -> Eq(
+  Bool, ordmap.has(K, V, le, m, key),
+  ordmap.some_left(K, V, ordmap.pick(K, V, le, ordmap.items(K, V, le, m), key).left)
+) {
+  ghost let found = ordmap.pick_look(
+    K, V, le, ordmap.items(K, V, le, m), key,
+    ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left,
+    ordmap.find_at(K, V, le, order, m, key, right)
+  );
+  ghost let is: Eq(
+    Bool, ordmap.has(K, V, le, m, key),
+    ordmap.some_left(K, V, ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left)
+  ) = match ordmap.find(K, V, le, m, key) as p returns Eq(
+    Bool, match p {
+      absent => false,
+      at(j, i) => true,
+    },
+    ordmap.some_left(K, V, ordmap.hit(K, V, le, m, p).left)
+  ) {
+    absent => refl(Bool, false),
+    at(j, i) => refl(Bool, true),
+  };
+  eq.trans(
+    is,
+    eq.cong(
+      ordmap.Left(K, V), Bool, fn(z: ordmap.Left(K, V)) => ordmap.some_left(K, V, z),
+      ordmap.hit(K, V, le, m, ordmap.find(K, V, le, m, key)).left,
+      ordmap.pick(K, V, le, ordmap.items(K, V, le, m), key).left, eq.sym(found)
+    ),
+  )
+}
+
+fn ordmap.set_insert(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V, ghost order: sort.Preorder(K, le),
+  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+) -> ordmap.Insert(
+  K, V, le, ordmap.items(K, V, le, m), key, value, ordmap.insert(K, V, le, m, key, value)
+) {
+  ordmap.insert_is(K, V, le, order, m, key, value, right, room)
+}
+
+fn ordmap.set_right(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+) -> ordmap.Right(K, V, le, ordmap.set(K, V, le, m, key, value)) {
+  ghost let r: ordmap.Right(K, V, le, ordmap.set(K, V, le, m, key, value)) = ordmap.insert_is(
+    K, V, le, order, m, key, value, right, room
+  ).right;
+  ordmap.Right.right(
+    K, V, le, ordmap.set(K, V, le, m, key, value), r.low, r.high, r.empty, r.tree, r.count
+  )
+}
+
+// Where `ordmap.set` puts the entry: `put.a` comes before the key, `put.b` behind it.
+fn ordmap.set_put(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+) -> ordtree.Put(
+  K, V, le, ordmap.items(K, V, le, m), key, value,
+  ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+  ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value))
+) {
+  ghost let p: ordtree.Put(
+    K, V, le, ordmap.items(K, V, le, m), key, value,
+    ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+    ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value))
+  ) = ordmap.insert_is(K, V, le, order, m, key, value, right, room).put;
+  ordtree.Put.put(
+    K, V, le, ordmap.items(K, V, le, m), key, value,
+    ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+    ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value)), p.a, p.b, p.is, p.to, p.lo, p.hi,
+    p.ok
+  )
+}
+
+fn ordmap.get_set(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost start: V, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+) -> Eq(V, ordmap.get(K, V, le, ordmap.set(K, V, le, m, key, value), key, start), value) {
+  ghost let p = ordmap.set_put(K, V, le, order, m, key, value, right, room);
+  eq.trans(
+    ordmap.get_is(
+      K, V, le, order, ordmap.set(K, V, le, m, key, value), key, start,
+      ordmap.set_right(K, V, le, order, m, key, value, right, room)
+    ),
+    eq.cong(
+      ordmap.Left(K, V), V, fn(z: ordmap.Left(K, V)) => ordmap.value_or(K, V, z, start),
+      ordmap.pick(K, V, le, ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value)), key).left,
+      ordmap.Left.some(K, V, key, value),
+      ordmap.put_pick(
+        K, V, le, order, ordmap.items(K, V, le, m), key, value,
+        ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+        ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value)), p
+      ),
+    ),
+  )
+}
+
+fn ordmap.get_set_other(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost other: K, ghost start: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost room: ordmap.room(K, V, le, m), ghost no: !(le(key, other) && le(other, key))
+) -> Eq(
+  V, ordmap.get(K, V, le, ordmap.set(K, V, le, m, key, value), other, start),
+  ordmap.get(K, V, le, m, other, start)
+) {
+  ghost let p = ordmap.set_put(K, V, le, order, m, key, value, right, room);
+  eq.trans(
+    ordmap.get_is(
+      K, V, le, order, ordmap.set(K, V, le, m, key, value), other, start,
+      ordmap.set_right(K, V, le, order, m, key, value, right, room)
+    ),
+    eq.trans(
+      eq.cong(
+        ordmap.Left(K, V), V, fn(z: ordmap.Left(K, V)) => ordmap.value_or(K, V, z, start),
+        ordmap.pick(
+          K, V, le, ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value)), other
+        ).left,
+        ordmap.pick(K, V, le, ordmap.items(K, V, le, m), other).left,
+        ordmap.put_pick_other(
+          K, V, le, order, ordmap.items(K, V, le, m), key, value,
+          ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+          ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value)), p, other, no
+        ),
+      ),
+      eq.sym(ordmap.get_is(K, V, le, order, m, other, start, right))
+    ),
+  )
+}
+
+fn ordmap.has_set(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+) -> ordmap.has(K, V, le, ordmap.set(K, V, le, m, key, value), key) {
+  ghost let p = ordmap.set_put(K, V, le, order, m, key, value, right, room);
+  eq.trans(
+    ordmap.has_is(
+      K, V, le, order, ordmap.set(K, V, le, m, key, value), key,
+      ordmap.set_right(K, V, le, order, m, key, value, right, room)
+    ),
+    eq.cong(
+      ordmap.Left(K, V), Bool, fn(z: ordmap.Left(K, V)) => ordmap.some_left(K, V, z),
+      ordmap.pick(K, V, le, ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value)), key).left,
+      ordmap.Left.some(K, V, key, value),
+      ordmap.put_pick(
+        K, V, le, order, ordmap.items(K, V, le, m), key, value,
+        ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+        ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value)), p
+      ),
+    ),
+  )
+}
+
+fn ordmap.has_set_other(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost other: K, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m),
+  ghost no: !(le(key, other) && le(other, key))
+) -> Eq(
+  Bool, ordmap.has(K, V, le, ordmap.set(K, V, le, m, key, value), other),
+  ordmap.has(K, V, le, m, other)
+) {
+  ghost let p = ordmap.set_put(K, V, le, order, m, key, value, right, room);
+  eq.trans(
+    ordmap.has_is(
+      K, V, le, order, ordmap.set(K, V, le, m, key, value), other,
+      ordmap.set_right(K, V, le, order, m, key, value, right, room)
+    ),
+    eq.trans(
+      eq.cong(
+        ordmap.Left(K, V), Bool, fn(z: ordmap.Left(K, V)) => ordmap.some_left(K, V, z),
+        ordmap.pick(
+          K, V, le, ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value)), other
+        ).left,
+        ordmap.pick(K, V, le, ordmap.items(K, V, le, m), other).left,
+        ordmap.put_pick_other(
+          K, V, le, order, ordmap.items(K, V, le, m), key, value,
+          ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+          ordmap.items(K, V, le, ordmap.set(K, V, le, m, key, value)), p, other, no
+        ),
+      ),
+      eq.sym(ordmap.has_is(K, V, le, order, m, other, right))
+    ),
+  )
+}
+
+fn ordmap.get_new(
+  ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost key: K, ghost start: V
+) -> Eq(V, ordmap.get(K, V, le, ordmap.new(K, V, le), key, start), start) {
+  eq.trans(
+    ordmap.get_is(K, V, le, order, ordmap.new(K, V, le), key, start, ordmap.right_new(K, V, le)),
+    eq.cong(
+      lawseq.Seq(ordtree.Entry(K, V)), V,
+      fn(z: lawseq.Seq(ordtree.Entry(K, V))) => ordmap.value_or(
+        K, V, ordmap.pick(K, V, le, z, key).left, start
+      ),
+      ordmap.items(K, V, le, ordmap.new(K, V, le)), lawseq.Seq.none(ordtree.Entry(K, V)),
+      ordmap.items_new(K, V, le)
+    ),
+  )
+}
+
+fn ordmap.get_update(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost start: V,
+  ghost f: (value: V) -> V, ghost none: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost room: ordmap.room(K, V, le, m)
+) -> Eq(
+  V, ordmap.get(K, V, le, ordmap.update(K, V, le, m, key, start, f), key, none),
+  f(ordmap.get(K, V, le, m, key, start))
+) {
+  ordmap.get_set(K, V, le, order, m, key, f(ordmap.get(K, V, le, m, key, start)), none, right, room)
+}
+fn ordmap.get_update_other(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost start: V,
+  ghost f: (value: V) -> V, ghost other: K, ghost none: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost room: ordmap.room(K, V, le, m), ghost no: !(le(key, other) && le(other, key))
+) -> Eq(
+  V, ordmap.get(K, V, le, ordmap.update(K, V, le, m, key, start, f), other, none),
+  ordmap.get(K, V, le, m, other, none)
+) {
+  ordmap.get_set_other(
+    K, V, le, order, m, key, f(ordmap.get(K, V, le, m, key, start)), other, none, right, room, no
+  )
+}
+fn ordmap.update_right(
+  ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost start: V,
+  ghost f: (value: V) -> V, ghost right: ordmap.Right(K, V, le, m),
+  ghost room: ordmap.room(K, V, le, m)
+) -> ordmap.Right(K, V, le, ordmap.update(K, V, le, m, key, start, f)) {
+  ordmap.set_right(K, V, le, order, m, key, f(ordmap.get(K, V, le, m, key, start)), right, room)
+}
+
+// ----- `ordmap.insert`, also for keys that may not be copied -----
+
+// The map after an `insert` is `ordmap.done(ordmap.insert(m, key, value)).m`, and `.old` is the entry that was there.
+fn ordmap.get_insert(
+  ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost start: V, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+) -> Eq(
+  V,
+  ordmap.get(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m, key, start),
+  value
+) {
+  ghost let p = ordmap.insert_is(K, V, le, order, m, key, value, right, room).put;
+  eq.trans(
+    ordmap.get_is(
+      K, V, le, order, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m, key, start,
+      ordmap.insert_is(K, V, le, order, m, key, value, right, room).right
+    ),
+    eq.cong(
+      ordmap.Left(K, V), V, fn(z: ordmap.Left(K, V)) => ordmap.value_or(K, V, z, start),
+      ordmap.pick(
+        K, V, le,
+        ordmap.items(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m), key
+      ).left,
+      ordmap.Left.some(K, V, key, value),
+      ordmap.put_pick(
+        K, V, le, order, ordmap.items(K, V, le, m), key, value,
+        ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+        ordmap.items(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m), p
+      ),
+    ),
+  )
+}
+
+fn ordmap.get_insert_other(
+  ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost other: K, ghost start: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost room: ordmap.room(K, V, le, m), ghost no: !(le(key, other) && le(other, key))
+) -> Eq(
+  V,
+  ordmap.get(
+    K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m, other, start
+  ),
+  ordmap.get(K, V, le, m, other, start)
+) {
+  ghost let p = ordmap.insert_is(K, V, le, order, m, key, value, right, room).put;
+  eq.trans(
+    ordmap.get_is(
+      K, V, le, order, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m, other,
+      start, ordmap.insert_is(K, V, le, order, m, key, value, right, room).right
+    ),
+    eq.trans(
+      eq.cong(
+        ordmap.Left(K, V), V, fn(z: ordmap.Left(K, V)) => ordmap.value_or(K, V, z, start),
+        ordmap.pick(
+          K, V, le,
+          ordmap.items(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m),
+          other
+        ).left,
+        ordmap.pick(K, V, le, ordmap.items(K, V, le, m), other).left,
+        ordmap.put_pick_other(
+          K, V, le, order, ordmap.items(K, V, le, m), key, value,
+          ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+          ordmap.items(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m),
+          p, other, no
+        ),
+      ),
+      eq.sym(ordmap.get_is(K, V, le, order, m, other, start, right))
+    ),
+  )
+}
+
+fn ordmap.has_insert(
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
+  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+) -> ordmap.has(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m, key) {
+  ghost let p = ordmap.insert_is(K, V, le, order, m, key, value, right, room).put;
+  eq.trans(
+    ordmap.has_is(
+      K, V, le, order, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m, key,
+      ordmap.insert_is(K, V, le, order, m, key, value, right, room).right
+    ),
+    eq.cong(
+      ordmap.Left(K, V), Bool, fn(z: ordmap.Left(K, V)) => ordmap.some_left(K, V, z),
+      ordmap.pick(
+        K, V, le,
+        ordmap.items(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m), key
+      ).left,
+      ordmap.Left.some(K, V, key, value),
+      ordmap.put_pick(
+        K, V, le, order, ordmap.items(K, V, le, m), key, value,
+        ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
+        ordmap.items(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m), p
+      ),
+    ),
+  )
+}

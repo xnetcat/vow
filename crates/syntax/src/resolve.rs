@@ -986,7 +986,7 @@ impl<'a> Resolver<'a> {
                         self.insert(full, GlobalKind::Ctor { params: n_params, fields });
                     }
                 }
-                Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, span }))
+                Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, ends: None, span }))
             }
             // `resolve_items` has replaced it.
             ast::Decl::Service { .. } | ast::Decl::Interface { .. } | ast::Decl::Instance(_) | ast::Decl::Foreign { .. } => None,

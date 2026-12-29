@@ -187,11 +187,12 @@ fn every_decl_and_term_shape_by_hand() {
                 CtorDecl { name: "c".into(), fields: ps.clone(), span: sp(300) },
                 CtorDecl { name: "e".into(), fields: vec![], span: Span::NONE },
             ],
+            ends: Some((-1, i64::MAX)),
             span: BASE,
         }),
-        Decl::Data(DataDecl { name: "Empty".into(), params: vec![], sort: Sort::Type(0), ctors: vec![], span: BASE }),
-        Decl::Data(DataDecl { name: "Lin".into(), params: vec![], sort: Sort::Own, ctors: vec![], span: BASE }),
-        Decl::Data(DataDecl { name: "Top".into(), params: vec![], sort: Sort::Type(u32::MAX), ctors: vec![], span: BASE }),
+        Decl::Data(DataDecl { name: "Empty".into(), params: vec![], sort: Sort::Type(0), ctors: vec![], ends: None, span: BASE }),
+        Decl::Data(DataDecl { name: "Lin".into(), params: vec![], sort: Sort::Own, ctors: vec![], ends: None, span: BASE }),
+        Decl::Data(DataDecl { name: "Top".into(), params: vec![], sort: Sort::Type(u32::MAX), ctors: vec![], ends: None, span: BASE }),
         f(FnKind::Total, "f", false, None),
         lending("l", vec![3]),
         f(FnKind::Total, "g", true, Some(t.clone())),
@@ -418,7 +419,7 @@ impl Rng {
             0 => {
                 let n = self.below(3);
                 let ctors = (0..n).map(|_| CtorDecl { name: self.name(), fields: self.params(), span: self.span() }).collect();
-                Decl::Data(DataDecl { name, params: self.params(), sort: self.sort(), ctors, span: BASE })
+                Decl::Data(DataDecl { name, params: self.params(), sort: self.sort(), ctors, ends: None, span: BASE })
             }
             1 => Decl::Fn(self.function(name)),
             2 => {
