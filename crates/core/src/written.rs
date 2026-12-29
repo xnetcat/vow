@@ -11,7 +11,8 @@ use crate::{Arm, Decl, Ends, FnDecl, FnKind, Link, Mult, Name, Param, Rounds, Ru
 /// The first bytes. A change of the format changes the number.
 pub const MAGIC: &[u8] = b"vow-core 1\n";
 
-/// The most nodes that one declaration is written with. A term can hold the same part many times, and here each is written out.
+/// The most nodes that one declaration is written with, bytes of texts among them. A term can hold the same part many times, and here
+/// each is written out.
 pub const MOST_NODES: usize = 4_000_000;
 
 /// Writes `decls`. The names of those that have more than [`MOST_NODES`] nodes come back; nothing of them but the name is written.
@@ -291,6 +292,11 @@ impl Writer {
                 }
             }
             Term::Str { bytes, .. } => {
+                // A byte of a text counts like a node.
+                self.nodes += bytes.len();
+                if self.nodes > MOST_NODES {
+                    return;
+                }
                 self.u8(13);
                 self.len(bytes.len());
                 self.out.extend_from_slice(bytes);
@@ -373,6 +379,17 @@ mod tests {
         let large = axiom("Large", (0..100).fold(one.clone(), twice));
         let (bytes, left_out) = write(&[large, axiom("D", one)]);
         assert_eq!(left_out, [Name::from("Large")]);
+        assert!(bytes.len() < 200, "{}", bytes.len());
+    }
+
+    /// So is one with a long text, once or many times.
+    #[test]
+    fn a_long_text_is_left_out() {
+        let text = |n: usize| -> TermRef { Rc::new(Term::Str { bytes: vec![b'x'; n].into(), span: Span::NONE }) };
+        let half = text(MOST_NODES / 2);
+        let twice: TermRef = Rc::new(Term::App { fun: half.clone(), arg: half, span: Span::NONE });
+        let (bytes, left_out) = write(&[axiom("Long", text(MOST_NODES)), axiom("Twice", twice), axiom("D", text(10))]);
+        assert_eq!(left_out, [Name::from("Long"), Name::from("Twice")]);
         assert!(bytes.len() < 200, "{}", bytes.len());
     }
 }

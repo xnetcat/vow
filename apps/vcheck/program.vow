@@ -844,21 +844,17 @@ fn tt.Env.ctor_fine(ref e: tt.Env, ref ty: tt.Tree, of: i64, n: i64, m: i64) -> 
     match ref e.v[of] {
       data(dty, k, all) => if n == k && m == tt.Tree.pis(ty) - n && vec.len(e.v) <= of + all {
         ghost let _ = tt.Tree.fine_is(ty, 0);
-        if !tt.Tree.fine(ty, 0) {
-          tt.Fine.no(tt.No.tired)
-        } else {
-          match tt.Env.makes(tt.deep(), e, tt.Vars.empty, ty, dty, of, n, 0) {
-            no(g, why, at) => {
-              tt.Vars.free(g);
-              tt.Fine.no(why)
-            },
-            yes(g, r, w, at, is, ok, fine) => {
-              ghost let p = tt.Proof.proof(tt.of(r), w, w);
-              tt.Vars.free(g);
-              tt.Tree.free(r);
-              tt.Fine.yes(p, auto)
-            },
-          }
+        match tt.Env.makes(tt.deep(), e, tt.Vars.empty, ty, dty, of, n, 0) {
+          no(g, why, at) => {
+            tt.Vars.free(g);
+            tt.Fine.no(why)
+          },
+          yes(g, r, w, at, is, ok, fine) => {
+            ghost let p = tt.Proof.proof(tt.of(r), w, w);
+            tt.Vars.free(g);
+            tt.Tree.free(r);
+            if tt.Tree.fine(ty, 0) { tt.Fine.yes(p, auto) } else { tt.Fine.no(tt.No.tired) }
+          },
         }
       } else {
         tt.Fine.no(tt.No.wrong)

@@ -43,7 +43,10 @@ fn tt.Tree.rests(ref t: tt.Tree, ref levels: vec.Vec(i64)) -> i64 {
       std.max(tt.Tree.rests(s, levels), tt.Tree.rests(a, levels)),
       std.max(tt.Tree.rests(p, levels), tt.Tree.rests(arms, levels))
     ),
-    arm(_, _, b, rest) => std.max(tt.Tree.rests(b, levels), tt.Tree.rests(rest, levels)),
+    // A `match` rests on the constructors of its type.
+    arm(c, _, b, rest) => std.max(
+      tt.level_at(levels, c), std.max(tt.Tree.rests(b, levels), tt.Tree.rests(rest, levels))
+    ),
     _ => 0,
   }
 }
@@ -297,6 +300,42 @@ fn tt.Run.items(r: tt.Run, v: vec.Vec(tt.Item)) -> tt.Run {
   tt.Run.each(r, tt.turned(v, vec.new(tt.Item)))
 }
 
+// The name with the number `k`.
+fn tt.numbered(ref v: vec.Vec(i64), k: i64, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { if v[i] == k { i } else { tt.numbered(v, k, i + 1) } } else { -1 }
+}
+// `v` without the numbers above `k`.
+fn tt.forget(v: vec.Vec(i64), k: i64, i: i64) -> vec.Vec(i64)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    if v[i] <= k { tt.forget(v, k, i + 1) } else { tt.forget(vec.set(v, i, -1), k, i + 1) }
+  } else {
+    v
+  }
+}
+// A declaration that cannot be read. Nothing of it counts, but it has its number: what comes later must not get it, since the name may
+// stand for it already. Other names in it, such as those of constructors, have no declaration.
+fn tt.Run.unread(r: tt.Run) -> tt.Run {
+  match r {
+    run(e, n, who, levels, counts, out) => {
+      let k = vec.len(e.v);
+      let e = if k < 30 || 1000000000 <= k {
+        e
+      } else {
+        match tt.Env.leave_out(e, tt.Entry.missing, tt.No.wrong) {
+          right(e, _, _) => e,
+          open(e, _, _) => e,
+          out(e, _, _) => e,
+        }
+      };
+      let names(texts, number) = n;
+      let name = tt.numbered(number, k, 0);
+      let n = tt.Names.names(texts, tt.forget(number, k, 0));
+      tt.Run.note(tt.Run.run(e, n, who, levels, counts, out), name, 0, 2, "cannot be read")
+    },
+  }
+}
+
 // The declarations from `at` on, of which there are `left`. `ok`: all of them could be read.
 type tt.Ran : Own { ran(r: tt.Run, ok: Bool) }
 fn tt.Run.all(r: tt.Run, ref s: Str, at: i64, left: i64) -> tt.Ran decreases left {
@@ -316,18 +355,13 @@ fn tt.Run.all(r: tt.Run, ref s: Str, at: i64, left: i64) -> tt.Ran decreases lef
           if a == end {
             tt.Run.all(tt.Run.items(r, v), s, end, left - 1)
           } else {
-            // Nothing of it counts. What was named in it has no declaration, and whatever uses it finds that out.
             vec.free_all(v, tt.Item.free);
-            tt.Run.all(tt.Run.note(r, -1, 0, 2, "cannot be read"), s, end, left - 1)
+            tt.Run.all(tt.Run.unread(r), s, end, left - 1)
           }
         },
       }
     }
   }
-}
-// The name with the number `k`.
-fn tt.numbered(ref v: vec.Vec(i64), k: i64, i: i64) -> i64 where 0 <= i decreases vec.len(v) - i {
-  if i < vec.len(v) { if v[i] == k { i } else { tt.numbered(v, k, i + 1) } } else { -1 }
 }
 fn tt.fill_who(ref n: tt.Names, who: vec.Vec(i64), left: i64) -> vec.Vec(i64) decreases left {
   if left <= 0 {

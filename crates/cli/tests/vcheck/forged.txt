@@ -1,0 +1,132 @@
+import "rules.vow";
+
+// Derivations that the rules must not take: each `fn` whose name begins with `bad` states one, and `vow check` refuses it. The others
+// show that what the bad ones are made of is right up to the one step that is not.
+
+// Written out, so that `auto` computes with it.
+fn x.first() -> tt.Defs {
+  tt.Defs.more(tt.first(29), tt.Defs.more(tt.first(28), tt.Defs.more(tt.first(27), tt.Defs.more(tt.first(26),
+    tt.Defs.more(tt.first(25), tt.Defs.more(tt.first(24), tt.Defs.more(tt.first(23),
+    tt.Defs.more(tt.first(22), tt.Defs.more(tt.first(21), tt.Defs.more(tt.first(20),
+    tt.Defs.more(tt.first(19), tt.Defs.more(tt.first(18), tt.Defs.more(tt.first(17),
+    tt.Defs.more(tt.first(16), tt.Defs.more(tt.first(15), tt.Defs.more(tt.first(14),
+    tt.Defs.more(tt.first(13), tt.Defs.more(tt.first(12), tt.Defs.more(tt.first(11),
+    tt.Defs.more(tt.first(10), tt.Defs.more(tt.first(9), tt.Defs.more(tt.first(8), tt.Defs.more(tt.first(7),
+    tt.Defs.more(tt.first(6), tt.Defs.more(tt.first(5), tt.Defs.more(tt.first(4), tt.Defs.more(tt.first(3),
+    tt.Defs.more(tt.first(2), tt.Defs.more(tt.first(1), tt.Defs.more(tt.first(0),
+    tt.Defs.none))))))))))))))))))))))))))))))
+}
+fn x.arms(v: tt.Term) -> tt.Term { tt.Term.arm(2, 0, v, tt.Term.arm(3, 0, v, tt.Term.done)) }
+fn x.case(h: Bool, a: tt.Term) -> tt.Term {
+  tt.Term.case(h, false, tt.Term.glob(2), tt.Term.glob(1), tt.Term.glob(1), a)
+}
+fn x.lam(b: tt.Term) -> tt.Term { tt.Term.lam(tt.Mark.many, tt.Term.glob(1), b) }
+
+// ----- Arms outside of a `match` -----
+
+// `(fn(a) => match true { a })(arms)` computes to `v`, where each arm is `v`. This step alone is right.
+fn x.value(v: tt.Term) -> tt.Path {
+  tt.Path.then(x.case(false, x.arms(v)), tt.Path.step, tt.Path.step)
+}
+fn x.value_is() -> tt.runs(
+  x.first(), x.value(tt.Term.glob(2)), tt.Scope.empty,
+  tt.Term.app(x.lam(x.case(false, tt.Term.var(0))), x.arms(tt.Term.glob(2))), tt.Term.glob(2)
+) { auto }
+// With an equation for the arms, `a` is the equation: whatever the arms were, they are gone.
+fn bad_lost_arms() -> tt.runs(
+  x.first(), tt.Path.step, tt.Scope.empty,
+  tt.Term.app(x.lam(x.case(true, tt.Term.var(0))), x.arms(tt.Term.glob(2))),
+  x.case(true, tt.Term.var(0))
+) { auto }
+// Without the arm that is asked for a `match` computes to nothing, and not to `done`.
+fn bad_no_arm() -> tt.runs(
+  x.first(), tt.Path.step, tt.Scope.empty, x.case(false, tt.Term.arm(3, 0, tt.Term.glob(2), tt.Term.done)),
+  tt.Term.done
+) { auto }
+
+// `fn bad() -> Eq(Bool, true, false) { refl(Bool, true) }`, where the way from `true` to `false` is a row of types with such terms in it.
+fn x.eq(v: tt.Term) -> tt.Term { tt.Term.eqn(tt.Term.glob(1), tt.Term.glob(2), v) }
+fn x.call(h: Bool, v: tt.Term) -> tt.Term {
+  tt.Term.app(x.lam(x.case(h, tt.Term.var(0))), x.arms(v))
+}
+fn x.kind() -> tt.Why { tt.Why.eqn(tt.Term.sort(0), tt.Why.glob, tt.Why.glob, tt.Why.glob) }
+fn x.to(from: tt.Term, p: tt.Why, e: tt.Same) -> tt.Why {
+  tt.Why.conv(
+    x.eq(from), tt.Term.sort(0), p, x.kind(), tt.Same.eqn(tt.Same.same, tt.Same.same, e)
+  )
+}
+fn x.back(v: tt.Term) -> tt.Same {
+  tt.Same.turn(tt.Same.run(v, v, x.value(v), tt.Path.none, tt.Same.same))
+}
+fn x.wide(p: tt.Same) -> tt.Same { tt.Same.app(tt.Same.lam(tt.Same.same, p), tt.Same.same) }
+fn x.gone(v: tt.Term) -> tt.Same {
+  tt.Same.run(
+    x.case(true, tt.Term.var(0)), x.case(true, tt.Term.var(0)), tt.Path.step, tt.Path.none,
+    tt.Same.same
+  )
+}
+fn x.row() -> tt.Why {
+  let t = tt.Term.glob(2);
+  let f = tt.Term.glob(3);
+  let a = tt.Why.refl(tt.Term.sort(0), tt.Why.glob, tt.Why.glob);
+  let b = x.to(t, a, x.back(t));
+  let c = x.to(x.call(false, t), b, x.wide(tt.Same.extend(x.case(true, tt.Term.var(0)), tt.Same.same)));
+  let d = x.to(x.call(true, t), c, x.gone(t));
+  let e = x.to(x.case(true, tt.Term.var(0)), d, tt.Same.turn(x.gone(f)));
+  let g = x.to(
+    x.call(true, f), e,
+    x.wide(tt.Same.turn(tt.Same.extend(x.case(true, tt.Term.var(0)), tt.Same.same)))
+  );
+  x.to(x.call(false, f), g, tt.Same.turn(x.back(f)))
+}
+fn bad_true_is_false() -> tt.next(
+  x.first(),
+  tt.Def.fun(x.eq(tt.Term.glob(3)), tt.Term.refl(tt.Term.glob(1), tt.Term.glob(2)), 0, -1),
+  tt.Proof.proof(tt.Term.sort(0), x.kind(), x.row())
+) { auto }
+// The same declaration with the right type is fine, so nothing else is wrong with the one above.
+fn x.true_is_true() -> tt.next(
+  x.first(),
+  tt.Def.fun(x.eq(tt.Term.glob(2)), tt.Term.refl(tt.Term.glob(1), tt.Term.glob(2)), 0, -1),
+  tt.Proof.proof(
+    tt.Term.sort(0), x.kind(), tt.Why.refl(tt.Term.sort(0), tt.Why.glob, tt.Why.glob)
+  )
+) { auto }
+
+// ----- Numbers of variables that wrap -----
+
+fn y.max() -> i64 { 9223372036854775807 }
+// Each call of a `fn` brings a variable of no scope one down.
+fn bad_one_down() -> tt.runs(
+  x.first(), tt.Path.step, tt.Scope.empty,
+  tt.Term.app(x.lam(tt.Term.var(y.max())), tt.Term.glob(2)), tt.Term.var(y.max() - 1)
+) { auto }
+// Behind the largest number is the smallest.
+fn bad_wrapped() -> tt.runs(
+  x.first(), tt.Path.step,
+  tt.Scope.set(tt.Mark.many, tt.Term.glob(1), tt.Term.var(y.max()), tt.Scope.empty),
+  tt.Term.var(0), tt.Term.var(-y.max() - 1)
+) { auto }
+fn bad_negative() -> tt.fine(tt.Term.var(-1), 5) { auto }
+fn bad_field_count() -> tt.fine(
+  x.case(false, tt.Term.arm(2, -1, tt.Term.glob(2), tt.Term.done)), 5
+) { auto }
+fn x.fine() -> tt.fine(x.case(false, tt.Term.arm(2, 1, tt.Term.var(5), tt.Term.done)), 5) { auto }
+// A term with such a variable has no type, and no declaration brings it.
+fn bad_declared() -> tt.next(
+  x.first(), tt.Def.given(x.eq(tt.Term.var(y.max()))),
+  tt.Proof.proof(tt.Term.sort(0), x.kind(), tt.Why.done)
+) { auto }
+
+// ----- What two terms have in common -----
+
+// `fn(x: Bool) => x` and `fn(x: i64) => x`.
+fn bad_other_parameter() -> tt.equal(
+  x.first(), tt.Same.lam(tt.Same.same, tt.Same.same), tt.Scope.empty, x.lam(tt.Term.var(0)),
+  tt.Term.lam(tt.Mark.many, tt.Term.glob(0), tt.Term.var(0))
+) { auto }
+// Proofs of one equation, and values of a type with one value, are not equal for that reason.
+fn bad_proofs() -> tt.equal(
+  x.first(), tt.Same.same, tt.Scope.bind(tt.Mark.erased, x.eq(tt.Term.glob(2)), tt.Scope.empty),
+  tt.Term.var(0), tt.Term.refl(tt.Term.glob(1), tt.Term.glob(2))
+) { auto }

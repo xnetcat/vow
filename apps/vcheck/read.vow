@@ -1,6 +1,7 @@
 // Reads the declarations that `vow core` writes (docs/internals/self.md has the format). Any bytes will do: what makes no sense gives
 // no declaration, and a place that is not in the text is -1.
 import "program.vow";
+import "std/map.vow";
 import "std/vec.vow";
 
 // ----- Numbers -----
@@ -554,23 +555,45 @@ fn tt.copy(ref s: Str, at: i64, left: i64, to: Str) -> Str decreases left {
   }
 }
 
+fn tt.unseen(seen: map.Map(Bool)) -> Unit { map.free(seen, fn(_: Bool) => Unit.unit) }
+
 // The names, and the place behind them.
 type tt.Header : Own { header(n: tt.Names, at: i64) }
-fn tt.read_names(ref s: Str, n: tt.Names, at: i64, left: i64) -> tt.Header decreases left {
+// Whether `t` can be a name: a line of the report has it, so it must not look like the end of the line or like a reason.
+fn tt.is_name(ref t: Str, i: i64) -> Bool where 0 <= i decreases Str.len(t) - i {
+  if i < Str.len(t) {
+    let b = Str.byte(t, i);
+    32 < b && b < 127 && b != 58 && tt.is_name(t, i + 1)
+  } else {
+    true
+  }
+}
+// `seen` has the names so far: one that is there twice could be two declarations.
+fn tt.read_names(ref s: Str, n: tt.Names, seen: map.Map(Bool), at: i64, left: i64) -> tt.Header
+  decreases left {
   if left == 0 && 0 <= at {
+    tt.unseen(seen);
     tt.Header.header(n, at)
   } else {
     let l = tt.u32(s, at);
     let end = tt.move(tt.move(at, 4), l);
     if left <= 0 || l < 0 || end < 0 || Str.len(s) < end {
+      tt.unseen(seen);
       tt.Header.header(n, -1)
     } else {
       let t = tt.copy(s, tt.move(at, 4), l, "");
-      let g = tt.first_number(t);
-      match n {
-        names(texts, number) => tt.read_names(
-          s, tt.Names.names(vec.push(texts, t), vec.push(number, g)), end, left - 1
-        ),
+      if map.has(seen, t) || !tt.is_name(t, 0) {
+        Str.drop(t);
+        tt.unseen(seen);
+        tt.Header.header(n, -1)
+      } else {
+        let g = tt.first_number(t);
+        let seen = map.set(seen, t, true);
+        match n {
+          names(texts, number) => tt.read_names(
+            s, tt.Names.names(vec.push(texts, t), vec.push(number, g)), seen, end, left - 1
+          ),
+        }
       }
     }
   }
@@ -585,7 +608,7 @@ fn tt.starts(ref s: Str, ref with_: Str, i: i64) -> Bool where 0 <= i decreases 
 fn tt.header(ref s: Str) -> tt.Header {
   let n = tt.Names.names(vec.new(Str), vec.new(i64));
   if tt.starts(s, "vow-core 1\n", 0) {
-    tt.read_names(s, n, 15, tt.u32(s, 11))
+    tt.read_names(s, n, map.new(), 15, tt.u32(s, 11))
   } else {
     tt.Header.header(n, -1)
   }

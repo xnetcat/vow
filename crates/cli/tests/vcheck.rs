@@ -7,7 +7,7 @@ mod common;
 #[path = "../../recheck/tests/common/mod.rs"]
 mod real;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -17,7 +17,7 @@ use std::time::Duration;
 use common::{run_cmd, s, vow, Out, TempDir};
 use real::damage::{mutate, pools, rename, Rng, OPS};
 use real::terms::*;
-use vow_core::{Arm, CtorDecl, DataDecl, Decl, Ends, FnDecl, FnKind, Motive, Mult, Param, Sort, Span, Term, TermRef};
+use vow_core::{Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, FnDecl, FnKind, Motive, Mult, Param, Sort, Span, Term, TermRef};
 use vow_recheck::Rechecker;
 
 fn repo(path: &str) -> PathBuf {
@@ -548,4 +548,145 @@ fn core_writes_a_file() {
     let bad = vow(&["core", s(&file), "-o", s(&dir.path("bad.core"))]);
     assert_eq!(bad.status, Some(1));
     assert!(bad.stderr.contains("E2002") && !dir.path("bad.core").exists(), "{}", bad.stderr);
+}
+
+// ----- The rules -----
+
+/// What `vow check` refuses in `text`, a program beside rules.vow: the `fn`s in which it finds errors.
+fn refused_with(text: &str, rules: &str) -> BTreeSet<String> {
+    let dir = TempDir::new("forged");
+    std::fs::copy(repo("apps/vcheck/term.vow"), dir.path("term.vow")).expect("copy");
+    std::fs::write(dir.path("rules.vow"), rules).expect("write");
+    let file = dir.path("forged.vow");
+    std::fs::write(&file, text).expect("write");
+    let r = vow(&["check", s(&file)]);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = BTreeSet::new();
+    for l in r.stderr.lines().chain(r.stdout.lines()).filter(|l| l.contains(": error[")) {
+        assert!(l.contains("forged.vow:") && l.contains("error[E2035]"), "another error: {l}");
+        let at: usize = l.split("forged.vow:").nth(1).and_then(|l| l.split(':').next()?.parse().ok()).expect("a line");
+        let head = lines[..at].iter().rev().find_map(|l| l.strip_prefix("fn ")).expect("a fn");
+        found.insert(head.split('(').next().expect("a name").to_string());
+    }
+    assert_eq!(r.status == Some(0), found.is_empty(), "{}", r.stderr);
+    found
+}
+
+/// Two ways in which an older version of the rules made `true` and `false` equal, step by step, and others: `vow check` refuses each
+/// `fn` that begins with `bad` and nothing else. Without the condition on what a step makes they would be right.
+#[test]
+fn forged_derivations_fail() {
+    let text = include_str!("vcheck/forged.txt");
+    let rules = std::fs::read_to_string(repo("apps/vcheck/rules.vow")).expect("rules");
+    let bad: BTreeSet<String> = text.lines().filter_map(|l| Some(format!("bad{}", l.strip_prefix("fn bad")?.split('(').next()?))).collect();
+    assert!(bad.len() >= 10);
+    assert_eq!(refused_with(text, &rules), bad);
+    let step = "step => tt.steps(l, g, a, b) && tt.fine(b, tt.wide(g))";
+    assert_eq!(rules.matches(step).count(), 1);
+    let weak = refused_with(text, &rules.replace(step, "step => tt.steps(l, g, a, b)"));
+    let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+    assert_eq!(gone, ["bad_lost_arms", "bad_no_arm", "bad_one_down", "bad_wrapped"]);
+}
+
+/// Nothing that runs needs laws.vow, so nothing else checks it: among others that `true` and `false` are not equal by these rules.
+#[test]
+fn laws_stand() {
+    let file = repo("apps/vcheck/laws.vow");
+    let r = vow(&["check", s(&file)]);
+    assert_eq!(r.status, Some(0), "{}", r.stderr);
+    assert!(r.stdout.contains("axioms used: none"), "{}", r.stdout);
+    let text = std::fs::read_to_string(&file).expect("read");
+    for law in ["each_stands", "apart", "true_is_not_false", "shift_twice", "open_shift", "shift_inside"] {
+        assert!(text.contains(&format!("\nfn tt.{law}(")), "{law}");
+    }
+}
+
+// ----- What the report says -----
+
+/// `Q`, a type without a value that `ax` is said to have, and what somebody makes of it.
+fn from_nothing() -> Vec<Decl> {
+    let axiom = Decl::Axiom(AxiomDecl { name: "ax".into(), ty: gl("No"), span: Span::NONE });
+    vec![
+        data("No", vec![], Sort::Type(0), vec![]),
+        data("Gone", vec![], Sort::Type(0), vec![("a", vec![]), ("b", vec![])]),
+        data("P", vec![], Sort::Type(0), vec![]),
+        axiom,
+        function("bad", vec![], gl("No"), gl("ax")),
+        function("lost", vec![param(Mult::Many, gl("Gone"))], gl("i64"), int(1)),
+    ]
+}
+
+fn report(tag: &str, bytes: &[u8]) -> Out {
+    let dir = TempDir::new(tag);
+    let file = dir.path("text.core");
+    std::fs::write(&file, bytes).expect("write");
+    check_file(&file)
+}
+
+/// The place in the text of the only `what`.
+fn place(bytes: &[u8], what: &[u8]) -> usize {
+    let at: Vec<usize> = (0..=bytes.len() - what.len()).filter(|i| bytes[*i..].starts_with(what)).collect();
+    assert_eq!(at.len(), 1, "{at:?}");
+    at[0]
+}
+
+/// A declaration that cannot be read keeps its number, so that no later one gets it, and what a later one rests on is still said.
+#[test]
+fn an_unreadable_declaration_moves_nothing() {
+    let (mut bytes, _) = vow_core::written::write(&from_nothing());
+    let whole = verdicts(&report("whole", &bytes).stdout);
+    assert!(whole.iter().any(|v| v.1 == "bad" && v.0 == "proved" && v.2 == "uses axioms"), "{whole:?}");
+    // Past the first line and the names, then past the first declaration.
+    let size = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four")) as usize;
+    let names = "vow-core 1\n".len();
+    let after_names = (0..size(&bytes, names)).fold(names + 4, |at, _| at + 4 + size(&bytes, at));
+    let first = after_names + 4;
+    let second = first + 4 + size(&bytes, first);
+    // The name of the last constructor is wrong, so that all others were read before.
+    let end = second + 4 + size(&bytes, second);
+    bytes[end - 8..end - 4].copy_from_slice(&[0xff; 4]);
+    bytes[end - 4..end].copy_from_slice(&[0xff; 4]);
+    let r = report("unread", &bytes);
+    assert_eq!(r.status, Some(1), "{} {}", r.stdout, r.stderr);
+    let said = verdicts(&r.stdout);
+    let of = |name: &str| said.iter().filter(|v| v.1 == name).map(|v| (v.0.as_str(), v.2.as_str())).collect::<Vec<_>>();
+    assert_eq!(of("Gone"), [("refused", "cannot be read")]);
+    assert_eq!(of("P"), [("proved", "")]);
+    assert_eq!(of("bad"), [("proved", "uses axioms")]);
+    assert_eq!(of("lost"), [("out", "uses Gone")]);
+}
+
+/// A name stands for one declaration, and is no line of the report.
+#[test]
+fn names_that_mislead_are_refused() {
+    let (bytes, _) = vow_core::written::write(&from_nothing());
+    let mut twice = bytes.clone();
+    let (at, no) = (place(&bytes, b"\x01\0\0\0P"), place(&bytes, b"\x02\0\0\0No"));
+    twice.splice(at..at + 5, bytes[no..no + 6].iter().copied());
+    let r = report("twice", &twice);
+    assert_eq!(r.status, Some(2), "{}", r.stdout);
+    assert!(!r.stdout.contains("proved bad"), "{}", r.stdout);
+    for bad in ["bad\nproved x", "bad: uses axioms", "a b", "a\r", "a\u{7f}", "a\u{85}", "\u{202e}a"] {
+        let (bytes, _) = vow_core::written::write(&[data(bad, vec![], Sort::Type(0), vec![])]);
+        let r = report("name", &bytes);
+        assert_eq!(r.status, Some(2), "{bad:?}: {}", r.stdout);
+        assert!(!r.stdout.contains("proved x") && !r.stdout.contains("proved bad"), "{bad:?}: {}", r.stdout);
+    }
+}
+
+/// A `match` rests on what the constructors of its type rest on.
+#[test]
+fn a_match_rests_on_its_constructors() {
+    let q = Decl::Axiom(AxiomDecl { name: "Q".into(), ty: ty(0), span: Span::NONE });
+    let of_d = |body: TermRef| case(var(0), gl("D"), None, gl("i64"), &[("mk", 1, body)]);
+    let decls = vec![
+        q,
+        data("D", vec![], Sort::Type(0), vec![("mk", vec![param(Mult::Many, gl("Q"))])]),
+        function("g", vec![param(Mult::Many, gl("D"))], gl("i64"), of_d(int(1))),
+        function("same", vec![param(Mult::Many, gl("D"))], gl("D"), var(0)),
+    ];
+    let said = judge("rests", &decls);
+    let of = |name: &str| said.iter().find(|v| v.1 == name).map(|v| (v.0.as_str(), v.2.as_str()));
+    assert_eq!(of("g"), Some(("proved", "uses axioms")), "{said:?}");
+    assert_eq!(of("same"), Some(("proved", "")), "{said:?}");
 }

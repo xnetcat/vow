@@ -1,8 +1,6 @@
 // The helpers of the typing rules (rules.vow) as programs over trees, each with the proof that it computes the same.
 import "reduce.vow";
 
-fn tt.Mark.plain(proof: Bool, k: tt.Mark) -> Bool { tt.plain(proof, k) }
-
 fn tt.Tree.is_sort(ref s: tt.Tree) -> Bool {
   match s {
     sort(_) => true,

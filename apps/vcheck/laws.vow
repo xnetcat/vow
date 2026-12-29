@@ -466,7 +466,7 @@ fn tt.no_step(l: tt.Defs, g: tt.Scope, a: tt.Term, b: tt.Term) -> !tt.Shape.know
 }
 // Computing keeps the shape.
 fn tt.runs_keep(
-  l: tt.Defs, q: tt.Run, g: tt.Scope, a: tt.Term, b: tt.Term
+  l: tt.Defs, q: tt.Path, g: tt.Scope, a: tt.Term, b: tt.Term
 ) -> tt.Shape.keeps(tt.shape(l, a), tt.shape(l, b))
   where tt.runs(l, q, g, a, b) {
   match q {

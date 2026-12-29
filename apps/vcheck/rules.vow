@@ -285,17 +285,17 @@ fn tt.alike(k: tt.Mark, j: tt.Mark) -> Bool {
 }
 
 // How a term computes: steps at its head, and in what decides about its head. Each term on the way is made from the one before it.
-type tt.Run {
+type tt.Path {
   none,
-  then(b: tt.Term, p: tt.Run, q: tt.Run),
+  then(b: tt.Term, p: tt.Path, q: tt.Path),
   step,
-  app(p: tt.Run, q: tt.Run),
-  elim(p: tt.Run), // the equation
-  case(p: tt.Run), // what is matched on
+  app(p: tt.Path, q: tt.Path),
+  elim(p: tt.Path), // the equation
+  case(p: tt.Path), // what is matched on
 }
 
 // Whether `q` shows that `a` computes to `b` in the scope `g`.
-fn tt.runs(l: tt.Defs, q: tt.Run, g: tt.Scope, a: tt.Term, b: tt.Term) -> Bool {
+fn tt.runs(l: tt.Defs, q: tt.Path, g: tt.Scope, a: tt.Term, b: tt.Term) -> Bool {
   match q {
     none => tt.Term.eq(a, b),
     then(c, p, r) => tt.runs(l, p, g, a, c) && tt.runs(l, r, g, c, b),
@@ -333,7 +333,7 @@ fn tt.runs(l: tt.Defs, q: tt.Run, g: tt.Scope, a: tt.Term, b: tt.Term) -> Bool {
 type tt.Same {
   same,
   turn(p: tt.Same),
-  run(c: tt.Term, d: tt.Term, p: tt.Run, q: tt.Run, r: tt.Same),
+  run(c: tt.Term, d: tt.Term, p: tt.Path, q: tt.Path, r: tt.Same),
   extend(c: tt.Term, p: tt.Same),
   pi(p: tt.Same, q: tt.Same),
   lam(p: tt.Same, q: tt.Same),

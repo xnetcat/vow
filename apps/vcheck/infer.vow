@@ -583,7 +583,7 @@ rec {
             } else {
               ghost let _ = tt.Vars.fits_is(g, a);
               ghost let c = tt.of(a);
-              ghost let q = tt.Same.run(c, c, q, tt.Run.none, tt.Same.same);
+              ghost let q = tt.Same.run(c, c, q, tt.Path.none, tt.Same.same);
               match a {
                 own => tt.Kind.yes(
                   g, tt.Tree.own, tt.Why.conv(b, tt.Term.sort(1), w, tt.Why.own, q), auto, auto,
@@ -630,7 +630,7 @@ rec {
                 ghost let _ = tt.Vars.fits_is(g, r);
                 ghost let c = tt.of(r);
                 ghost let _ = tt.Term.eq_refl(c);
-                ghost let q = tt.Same.run(c, c, q, tt.Run.none, tt.Same.same);
+                ghost let q = tt.Same.run(c, c, q, tt.Path.none, tt.Same.same);
                 match tt.Env.kind(depth - 1, e, g, r) {
                   no(g, why, at) => {
                     tt.Tree.free(r);
