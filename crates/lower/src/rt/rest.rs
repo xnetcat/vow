@@ -36,6 +36,8 @@ const LONGEST: i64 = 1_000_000_000_000;
 const SHARE: i64 = 32;
 /// So many bytes have to be there to go back.
 const WORTH: i64 = if cfg!(test) { 1 << 12 } else { 1 << 24 };
+/// After a rest that was not finished it takes so many. Otherwise nearly [`WORTH`] bytes could stay for good.
+const WORTH_THE_REST: i64 = WORTH / 8;
 /// So many blocks are put together between two looks: that takes a fraction of a millisecond.
 const PORTION: i64 = if cfg!(test) { 8 } else { 4096 };
 /// Free blocks from this size on have a whole page of [`back::PAGE`] bytes in them, wherever they are.
@@ -53,6 +55,8 @@ const BLOCK: i64 = 48;
 pub(super) const DONE: i64 = 0;
 pub(super) const MORE: i64 = 1;
 pub(super) const BUSY: i64 = 2;
+/// Something came, or the time is over, before everything was put together.
+const LEFT: i64 = 3;
 
 fn sys(op: SysOp, args: Vec<Expr>) -> Expr {
     prim(PrimOp::Sys(op), args)
@@ -314,9 +318,9 @@ impl FnTable {
             let seen = add(own.clone(), int(SEEN));
             let now = clock(&mut fb, add(own.clone(), int(TIME)));
             let next = call(me, vec![a.clone(), b.clone(), own.clone(), until.clone()]);
-            let next = if_(lt(now, until), next, int(DONE), Ty::I64);
+            let next = if_(lt(now, until), next, int(LEFT), Ty::I64);
             let came = what.came(&mut fb, &a, &b, &own);
-            let more = fb.let_(Ty::I64, came, |_, r| ne0(r, int(DONE), next, Ty::I64));
+            let more = fb.let_(Ty::I64, came, |_, r| ne0(r, int(LEFT), next, Ty::I64));
             let body = fb.let_(Ty::I64, call(tidy, vec![seen.clone()]), |_, r| {
                 let rest = if_(eq(r.clone(), int(DONE)), call(give, vec![seen]), more, Ty::I64);
                 if_(eq(r, int(BUSY)), int(BUSY), rest, Ty::I64)
@@ -339,6 +343,9 @@ impl FnTable {
                     let end = clock(fb, at);
                     let took = fb.let_(Ty::I64, end, |_, end| {
                         let again = add(end.clone(), mul(sub(end, begin), int(SHARE)));
+                        // The last bit says that there is a part left.
+                        let left = if_(eq(r.clone(), int(LEFT)), int(1), int(0), Ty::I64);
+                        let again = prim(PrimOp::Or, vec![prim(PrimOp::And, vec![again, int(-2)]), left]);
                         t.store_word(int(AGAIN), again)
                     });
                     fb.seq(took, r)
@@ -351,6 +358,7 @@ impl FnTable {
     /// `rt.worth() -> I64`: 1 if there is enough that could go back, else 0.
     fn worth(&mut self) -> FuncId {
         self.memo("rt.worth", |t, _| {
+            let again = if t.threaded { t.load_word(int(AGAIN)) } else { load(int(AGAIN)) };
             let mut fb = Fb::new(&[]);
             // What is neither live nor free: the quick lists, or the store (and the static strings).
             let apart = sub(sub(sub(load(int(HEAP_TOP)), int(t.heap_start())), load(int(LIVE_BYTES))), load(int(FREE_BYTES)));
@@ -359,7 +367,8 @@ impl FnTable {
             let heap = untouched(&mut fb);
             let dirty = sub(sub(heap, load(int(LIVE_BYTES))), load(int(CLEAN)));
             let most = max(&mut fb, apart, dirty);
-            let body = if_(lt(most, int(WORTH)), int(0), int(1), Ty::I64);
+            let least = if_(eq(prim(PrimOp::And, vec![again, int(1)]), int(0)), int(WORTH), int(WORTH_THE_REST), Ty::I64);
+            let body = if_(lt(most, least), int(0), int(1), Ty::I64);
             let body = if t.threaded { shared::locked(&mut fb, body) } else { body };
             fb.finish("rt.worth", Ty::I64, body)
         })

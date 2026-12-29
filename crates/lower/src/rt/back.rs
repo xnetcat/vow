@@ -39,7 +39,7 @@ const LIVED: i64 = FREED + 24;
 pub(super) const CLEAN: i64 = FREED + 32;
 /// The end of what was ever used of the heap, when it was last looked.
 const USED: i64 = FREED + 40;
-/// The time from which on there may be another [`rest`](super::rest).
+/// The time from which on there may be another [`rest`](super::rest). Its last bit is 1 if the last one was not finished.
 pub(super) const AGAIN: i64 = FREED + 48;
 const _: () = assert!(AGAIN + 8 <= HEAP_START);
 /// A program for tests does not wait: its clock stands still, and its blocks are small.

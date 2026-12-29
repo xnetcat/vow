@@ -168,3 +168,4 @@ vow-cli:test:dirs	15
 vow-cli:test:shown	9
 vow-cli:test:wide	10
 vow-cli:test:rewrites	25
+vow-cli:test:quiet	10

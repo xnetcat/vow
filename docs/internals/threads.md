@@ -144,7 +144,7 @@ all it has at the end pays nothing. One that builds 256 MB, drops them, and at o
 this is not done while there is work. Before a thread waits for a file, a connection, a channel, a token or a time, it looks whether 16 MiB or more could go back. If so, it first waits for at most 50 ms. When nothing
 has come by then, it puts free blocks together, 4,096 at a time, or 32 KiB with threads, and looks after each portion whether something has come. In the end the pages inside of all free blocks from
 128 KiB on go back. Then it waits as it would have. A wait that has a limit keeps it: a rest uses at most half of the time, and what it took is taken off. After a rest there is none for 32 times
-as long as it took.
+as long as it took. One that was not finished goes on later, if 2 MiB or more are left.
 
 With threads the waiting thread looks after its 50 ms, and before each portion, whether another one has taken blocks from the heap or the store since. If so it stops, and tries again after twice the time, up to 1.6 s.
 Without that rule the idle threads of a server would take the free blocks, and the lock, from the one that works. What the other threads have in lists of their own stays with them until they wait.
