@@ -20,7 +20,7 @@ use crate::term_util::{has_loop, spine, walk};
 use crate::value::{Head, Val, V};
 
 /// How many nodes of the functions that a call may reach are read to find out whether one can end the program.
-const MOST_READ: u32 = 2_000;
+const MOST_READ: u32 = 500;
 
 /// Whether a value exists when the program runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -222,7 +222,7 @@ impl Checker<'_> {
             // The second time, it fits.
             return done && order.ran.iter().zip(&order.sure).any(|(r, sure)| *sure && is_sum(r, t, k));
         }
-        done && !self.can_end(name, &mut Reading::default())
+        done && !self.can_end_known(name)
     }
 
     /// Goes through the arguments of a call of `name`.
@@ -268,6 +268,16 @@ impl Checker<'_> {
                 };
         });
         found
+    }
+
+    /// `can_end`, asked once for each function.
+    fn can_end_known(&self, name: &Name) -> bool {
+        if let Some(known) = self.can_end.borrow().get(name) {
+            return *known;
+        }
+        let ends = self.can_end(name, &mut Reading::default());
+        self.can_end.borrow_mut().insert(name.clone(), ends);
+        ends
     }
 
     /// Whether a call of `name` can end the program: with a test, for want of memory or of stack.

@@ -1,0 +1,85 @@
+// One value with several owners, also in different threads. `import "std/arc.vow";`
+//
+//   let a = arc.new(words);
+//   spawn count(arc.clone(a));               // one more handle to the same value, which is not copied
+//   vec.len(arc.at(a))                       // the value where it is, lent
+//   arc.free(a, proc(v) => vec.free_all(v, Str.drop));
+//
+// Every handle is owned, so each is given back once, with `arc.free` or `arc.release`. The one that is given back last gets the value, so that is
+// freed once. Nobody changes a value that others may see: to change it, take it out with `arc.release`, copy it, or put a `shared.Cell` into it
+// (`std/shared.vow`).
+//
+// Any number of threads read at the same time, and nobody waits. Making and giving back a handle locks the count for a moment, in a program that starts
+// threads; in others it is an addition. A value that only one thread at a time needs is cheaper as a `ref` argument: `par let` and
+// `task.all` lend to threads without a count.
+//
+// Cycles. A value is there before its handles, so none is in itself. Only through a `shared.Cell` or a channel inside of the value can a handle get
+// into its own value later; then no handle is the last one, and the memory is not freed before the program ends.
+
+// The compiler knows this type and the four functions below.
+builtin type arc.Arc(T: Own) : Own;
+
+// The first handle to `value`.
+builtin fn arc.new(ghost T: Own, value: T) -> arc.Arc(T);
+
+// One more handle to the same value.
+builtin fn arc.clone(ghost T: Own, ref a: arc.Arc(T)) -> arc.Arc(T);
+
+builtin fn arc.at(ghost T: Own, ref a: arc.Arc(T)) -> ref T;
+
+// `shared`: there are other handles. `last`: there was none, and this is the value.
+type arc.Released(T: Own) : Own { shared, last(value: T) }
+
+// Gives a handle back.
+builtin proc arc.release(ghost T: Own, a: arc.Arc(T)) -> arc.Released(T);
+
+// Gives a handle back, and the value to `free` if it was the last one.
+proc arc.free(ghost T: Own, a: arc.Arc(T), free: proc(value: T)) {
+  match arc.release(a) {
+    shared => Unit.unit,
+    last(value) => free(value),
+  }
+}
+
+// The same for a value that needs no freeing.
+proc arc.drop(ghost T: Type, a: arc.Arc(T)) {
+  match arc.release(a) {
+    shared => Unit.unit,
+    last(value) => Unit.unit,
+  }
+}
+
+// ----- What `derive` uses -----
+
+fn arc.eq(
+  ghost T: Own, ref a: arc.Arc(T), ref b: arc.Arc(T), eq: (ref a: T, ref b: T) -> Bool
+) -> Bool {
+  eq(arc.at(a), arc.at(b))
+}
+proc arc.eq_with(
+  ghost T: Own, ref a: arc.Arc(T), ref b: arc.Arc(T), eq: proc(ref a: T, ref b: T) -> Bool
+) -> Bool {
+  eq(arc.at(a), arc.at(b))
+}
+
+fn arc.cmp(
+  ghost T: Own, ref a: arc.Arc(T), ref b: arc.Arc(T), cmp: (ref a: T, ref b: T) -> i64
+) -> i64 {
+  cmp(arc.at(a), arc.at(b))
+}
+proc arc.cmp_with(
+  ghost T: Own, ref a: arc.Arc(T), ref b: arc.Arc(T), cmp: proc(ref a: T, ref b: T) -> i64
+) -> i64 {
+  cmp(arc.at(a), arc.at(b))
+}
+
+fn arc.hash(ghost T: Own, ref a: arc.Arc(T), hash: (ref value: T) -> i64) -> i64 { hash(arc.at(a)) }
+proc arc.hash_with(ghost T: Own, ref a: arc.Arc(T), hash: proc(ref value: T) -> i64) -> i64 {
+  hash(arc.at(a))
+}
+
+// The text of the value.
+fn arc.show(ghost T: Own, ref a: arc.Arc(T), show: (ref value: T) -> Str) -> Str { show(arc.at(a)) }
+proc arc.show_with(ghost T: Own, ref a: arc.Arc(T), show: proc(ref value: T) -> Str) -> Str {
+  show(arc.at(a))
+}

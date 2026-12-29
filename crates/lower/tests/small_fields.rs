@@ -28,8 +28,20 @@ impl Rng {
     }
 }
 
-const FILES: [&str; 8] =
-    ["std/option.vow", "std/vec.vow", "std/u8.vow", "std/i8.vow", "std/u16.vow", "std/i16.vow", "std/u32.vow", "std/i32.vow"];
+const FILES: [&str; 12] = [
+    "std/option.vow",
+    "std/vec.vow",
+    "std/u8.vow",
+    "std/i8.vow",
+    "std/u16.vow",
+    "std/i16.vow",
+    "std/u32.vow",
+    "std/i32.vow",
+    "std/simd.vow",
+    "std/float.vow",
+    "std/operators.vow",
+    "std/f32.vow",
+];
 
 /// The numbers that a field can have, and what takes some of the bits of any number: `W` is that number.
 struct Small {
@@ -44,7 +56,7 @@ const fn small(name: &'static str, lo: i64, hi: i64, wrap: &'static str) -> Smal
 }
 
 /// The name of each number of this list is used as a type.
-const NUMBERS: [Small; 14] = [
+const NUMBERS: [Small; 17] = [
     small("u8", 0, 255, "u8.wrap(W)"),
     small("i8", -128, 127, "i8.wrap(W)"),
     small("u16", 0, 65535, "u16.wrap(W)"),
@@ -59,26 +71,36 @@ const NUMBERS: [Small; 14] = [
     small("From(-129, 3)", -129, 3, "-i64.and(W, 127)"),
     small("From(0, 4294967296)", 0, 4294967296, "u32.wrap(W)"),
     small("Tiny", 7, 9, "7 + i64.and(W, 1)"),
+    // 26 bits, of which an `f32` has 24.
+    small("f32", -(1 << 25), 1 << 25, "f32.from_i64(i64.shr_s(i64.shl(W, 38), 38))"),
+    small("Half", 0, 255, "u8.wrap(W)"),
+    small("Moved", -32768, 32767, "i16.wrap(W)"),
 ];
+
+/// The place of `f32` in it.
+const SINGLE: usize = 14;
 
 const TYPES: &str = "
 type Under(n: i64) = i64 where self in 0..n
 type Around(n: i64) = i64 where -n <= self && self <= n
 type From(lo: i64, hi: i64) = i64 where lo <= self && self <= hi
 type Tiny = u8 where self in 7..10
+type Half = i64 where 0 <= self && self * 2 in 0..512
+type Moved = i64 where self - 100 in -32868..32668
 ";
 
 fn wrapped(k: usize, w: i64) -> i64 {
     match k {
-        0 | 7 | 8 => i64::from(w as u8),
+        0 | 7 | 8 | 15 => i64::from(w as u8),
         1 | 9 => i64::from(w as i8),
         2 => i64::from(w as u16),
-        3 => i64::from(w as i16),
+        3 | 16 => i64::from(w as i16),
         4 | 12 => i64::from(w as u32),
         5 => i64::from(w as i32),
         6 => w,
         10 => w & 127,
         11 => -(w & 127),
+        SINGLE => ((w << 38 >> 38) as f32) as i64,
         _ => 7 + (w & 1),
     }
 }
@@ -97,6 +119,7 @@ struct Types(Vec<Vec<Vec<Ty>>>);
 enum Value {
     Number(i64),
     Bool(bool),
+    Single(f32),
     Data(usize, Vec<Value>),
 }
 
@@ -152,6 +175,7 @@ impl Types {
 
     fn value(&self, r: &mut Rng, t: &Ty) -> Value {
         match t {
+            Ty::Number(SINGLE) => Value::Single([0.0, -0.0, 0.1, -16777216.0, 3.5e9, (r.0 as i32 >> 14) as f32 / 16.0][r.below(6)]),
             Ty::Number(k) => {
                 let Small { lo, hi, .. } = NUMBERS[*k];
                 let between = |w: i64| lo.saturating_add((w as u64 % (hi.wrapping_sub(lo) as u64).max(1)) as i64);
@@ -211,6 +235,8 @@ fn shown(v: &Value) -> String {
     match v {
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
+        // With a point, as a literal has one.
+        Value::Single(x) => format!("{x:?}"),
         Value::Data(c, vs) if vs.is_empty() => format!("c{c}"),
         Value::Data(c, vs) => format!("c{c}({})", vs.iter().map(shown).collect::<Vec<_>>().join(", ")),
     }
@@ -359,6 +385,7 @@ fn loops(types: &Types, t: usize, r: &mut Rng, name: &str) -> Option<(String, St
     };
     let number = |j: usize, of: &str| match &leaves[j].1 {
         Ty::Bool => format!("(if {of}{} {{ 1 }} else {{ 0 }})", leaves[j].0),
+        Ty::Number(SINGLE) => format!("f32.to_i64({of}{})", leaves[j].0),
         _ => format!("{of}{}", leaves[j].0),
     };
     let record =
@@ -437,6 +464,8 @@ fn program(seed: u64) -> usize {
         ("Around", &["n"]),
         ("From", &["lo", "hi"]),
         ("Tiny", &[]),
+        ("Half", &[]),
+        ("Moved", &[]),
     ]);
     let src = format!("{TYPES}{names}{src}proc main() -> i64 {{\n{main}  0\n}}\n");
     let files: Vec<&str> = FILES.into_iter().chain([&*src]).collect();
@@ -520,11 +549,35 @@ fn how_much_an_element_takes() {
         ("type Q = i64 where 0 <= self && !(self > 255)\ntype P { p(x: Q) }", "P.p(7)", 1),
         ("type Q = i64 where self == 3 || self == 200\ntype P { p(x: Q) }", "P.p(3)", 1),
         ("const MOST: i64 = 255;\ntype Q = i64 where self in 0..=MOST\ntype P { p(x: Q) }", "P.p(255)", 1),
-        // One end is no range, and neither is what only a calculation says.
+        // What follows from a calculation.
+        ("type Q = i64 where 0 <= self && self * 2 in 0..512\ntype P { p(x: Q) }", "P.p(255)", 1),
+        ("type Q = i64 where 0 <= self && self * 2 in 0..514\ntype P { p(x: Q) }", "P.p(256)", 2),
+        ("type Q = i64 where self - 48 in 0..10\ntype P { p(x: Q) }", "P.p(48)", 1),
+        ("type Q = i64 where self + 100 in 0..200\ntype P { p(x: Q) }", "P.p(-100)", 1),
+        ("type Q = Under(1000000) where self * 3 <= 700\ntype P { p(x: Q) }", "P.p(233)", 1),
+        ("type Q(n: i64) = i64 where 0 <= self && self <= n - 1 && 0 <= n && n <= 200\ntype P { p(x: Q(100)) }", "P.p(99)", 1),
+        // Of both, what is less.
+        ("type Q = i64 where self in 0..256 && self * 2 in 0..100000\ntype P { p(x: Q) }", "P.p(255)", 1),
+        // One end is no range. For 2^62, `self * 2` is less than 0, and for the least number it is 0.
         ("type Q = i64 where self < 256\ntype P { p(x: Q) }", "P.p(7)", 8),
         ("type Q = i64 where 0 <= self && self * 2 < 256\ntype P { p(x: Q) }", "P.p(7)", 8),
+        ("type Q = i64 where self * 2 in 0..256\ntype P { p(x: Q) }", "P.p(7)", 8),
+        ("type Q(n: i64) = i64 where 0 <= self && self + 1 <= n\ntype P { p(x: Q(100)) }", "P.p(7)", 8),
         // The numbers of a parameter are not looked at: `Below(n)` has one layout.
         ("fn show_all(n: i64, k: i64, ref a: Array(Under(n), k)) -> i64 { k }", "Under.of(3, 2)", 8),
+        // Floats of 32 bits, alone, in others and with a condition.
+        ("", "f32.of(0.5)", 4),
+        ("type P { p(x: f32, y: f32) }", "P.p(0.5, 1.0)", 8),
+        ("type P { p(on: Bool, x: f32, y: f32, z: f32) }", "P.p(true, 0.5, 1.0, 2.0)", 16),
+        ("type Q = f32 where 0.0 <=. self\ntype P { p(x: Q, y: u8) }\nfn p(x: f32) -> option.Option(P) { if 0.0 <=. x { option.Option.some(P, P.p(x, 1)) } else { option.Option.none(P) } }", "p(0.5)", 12),
+        ("type P { p(x: f64, y: f32) }", "P.p(0.5, 1.0)", 16),
+        // The proof has to be about this number, and about rounding it.
+        ("type P { p(x: f64, ghost r: Eq(f64, F32s.round(x), x)) }", "P.p(F32s.round(0.1), F32s.round_twice(0.1))", 4),
+        ("type P { p(x: f64, ghost r: Eq(f64, x, F32s.round(x))) }", "P.p(F32s.round(0.1), std.sym(F32s.round_twice(0.1)))", 4),
+        ("type P { p(x: f64, y: f64, ghost r: Eq(f64, F32s.round(x), x)) }", "P.p(F32s.round(0.1), 0.1, F32s.round_twice(0.1))", 16),
+        ("type P { p(x: f64, ghost r: Eq(f64, F32s.round(0.1), x)) }", "P.p(F32s.round(0.1), refl(f64, F32s.round(0.1)))", 8),
+        ("type P { p(x: f64, ghost r: Eq(f64, f64.abs(x), f64.abs(x))) }", "P.p(0.1, refl(f64, f64.abs(0.1)))", 8),
+        ("type P(x: f64) { p(y: f64, ghost r: Eq(f64, F32s.round(x), x)) }", "P.p(F32s.round(0.1), 0.1, F32s.round_twice(0.1))", 8),
         // Types with nothing but names, and truth values.
         ("type C { red, green, blue }", "C.blue", 1),
         ("type C { red, green, blue }\ntype P { p(a: C, b: Bool, c: Bool, d: C) }", "P.p(C.red, true, false, C.blue)", 4),

@@ -405,6 +405,22 @@ proc main() {
 }
 ```
 
+### `std/box.vow`
+
+A `box.Box(T)` is a value of any type `T: Own` in a block of its own. It takes 8 bytes wherever it is.
+
+| | |
+|---|---|
+| `box.new(value)` | The value in a block |
+| `box.at(ref b)` | The value where it is, lent |
+| `box.take(b)` | The value; the block is freed |
+| `box.update(b, f)` | The box with `f(value)` in it |
+
+`derive` takes a field of this type for `free`, `clone`, `eq`, `cmp`, `hash` and `show`. A type that contains itself needs no box, since the compiler puts such a field into a block
+([Language](LANGUAGE.md#93-representation)). A box is for a constructor that is much larger than the others of its type, because each value takes the memory of the largest one:
+[the cookbook](COOKBOOK.md#keep-a-large-value-out-of-the-others) has an example. It is a data type like others, and nothing is trusted for it.
+A value with several owners is an `arc.Arc` ([`THREADS.md`](THREADS.md#stdarcvow)).
+
 ### `std/soa.vow`
 
 `derive (soa)` makes a second container for the records of a type, with one array for each field. A loop that reads one field of many records then reads only that, and the compiler
@@ -1089,6 +1105,8 @@ where `auto` proves the bounds, so a literal needs no suffix, and comes out as i
 The sum of two `u8` is an `i64`, which it always fits. In an array, a vector and a recursive type a field of the type
 `u8` takes one byte if the type around it gets smaller by that ([`LANGUAGE.md`](LANGUAGE.md#93-representation) 9.3).
 
+`f32` is in [`FLOATS.md`](FLOATS.md#f32).
+
 ### `std/u64.vow` and `std/i128.vow`
 
 The upper half of the numbers of a `u64` are no `i64`, so it is a type of its own, and nothing but a literal goes from one to the other unseen. An `i128` is for the product of
@@ -1293,7 +1311,7 @@ the standard output with the status 0, and what is wrong on the standard error w
 
 | Type of the field | On the command line |
 |---|---|
-| `Str`, `i64`, `u64`, `i128`, `f64`, a type of choices, a refinement type | `INPUT`; with `@default(e)` an option `--name VALUE` |
+| `Str`, `i64`, `u64`, `i128`, `f64`, `f32`, a type of choices, a refinement type | `INPUT`; with `@default(e)` an option `--name VALUE` |
 | `Bool` | `--name`; with `@default(true)` it is `--no-name` |
 | `option.Option(T)`, `option.Owned(T)` | `--name VALUE`, `none` when it is missing |
 | `vec.Vec(T)` | `--name VALUE`, as often as one likes |
@@ -1374,7 +1392,7 @@ proc main() {
 | `User.of_row(rows, i)` | row `i`, or why it is no `User`: the column and what was expected |
 
 `i64` and `Bool` are `integer`, `f64` is `real`, `Str` is `text`, `sql.Blob` is `blob`. An `option.Option` or `option.Owned` may be null, and any other column is `not null`. With `@default(e)` it may
-be null, and is then `e`. A type of choices is a text, and a type such as `type Port = i64 where ..` a number that is tested; both have `derive (row)`, too. `u8`, `u16`, `u32`, `usize`, `i8`, `i16` and `i32` are `integer`, and a cell
+be null, and is then `e`. A type of choices is a text, and a type such as `type Port = i64 where ..` a number that is tested; both have `derive (row)`, too. `u8`, `u16`, `u32`, `usize`, `i8`, `i16` and `i32` are `integer`, `f32` is `real`, and a cell
 outside of their bounds is an error when it is read; `u64` and `i128` are refused, because an `integer` has 64 bits with a sign: store the text, or the `bits` of a `u64`. `@rename("x")` is another name for a column or a
 choice, and `@column("unique")` stands behind the type of the column. A condition after `where` is tested when a row is read.
 
@@ -1746,7 +1764,7 @@ Interfaces made of controls. [`UI.md`](UI.md) shows how to write one, with all c
 
 ### Threads
 
-`std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/order.vow` (pools, pipelines, servers, locks and channels whose threads cannot wait for each other in a circle), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in
+`std/chan.vow` (channels), `std/shared.vow` (a value that several threads use in turn), `std/arc.vow` (one that several own and read), `std/order.vow` (pools, pipelines, servers, locks and channels whose threads cannot wait for each other in a circle), `std/par.vow` (folds, maps and sorting in pieces) and `std/task.vow` are in
 [`THREADS.md`](THREADS.md). `std/task.vow` has tokens that end waiting, with deadlines, and groups of calls that run at once: `task.all`, `task.all_ok`, `task.first_ok`, `task.race`,
 `task.each`, `task.jobs`, `task.within`, `task.retry` and `task.every` (section 7 there).
 
@@ -1790,7 +1808,7 @@ proc main() {}
 |---|---|
 | `gen.int(t)` | Any `i64`: mostly small ones, and often the extremes, powers of two and their neighbours. 0, 1, -1, 2, -2, .. |
 | `gen.between(t, lo, hi)`, `gen.below(t, n)` | One of `lo .. hi`, with both, or of `0 .. n - 1`. What is nearest to 0 comes first. |
-| `gen.bool(t)`, `gen.float(t)` | `false` first. Whole floats first, then fractions, then `-0.0`, the infinities, a NaN and the like, then any bits. |
+| `gen.bool(t)`, `gen.float(t)`, `gen.float_as(f32, t, f32.of)` | `false` first. Whole floats first, then fractions, then `-0.0`, the infinities, a NaN and the like, then any bits. |
 | `gen.bits(T, t, make)`, `gen.words(T, t, make)` | What `make` makes of any 64 bits, 0 first, and of two times 64, a number that fits into an `i64` first. `derive (gen)` and `vow test` take them for `u64` and `i128`. |
 | `gen.ascii(t)`, `gen.str_of(t, alphabet)` | Letters first; the bytes of `alphabet` in its order. |
 | `gen.utf8(t)`, `gen.str(t)` | Characters of all planes, `é` first after ASCII. `gen.str` makes any bytes, which is what a `Str` is, and is what is taken for a `Str`. |

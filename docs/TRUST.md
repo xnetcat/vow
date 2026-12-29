@@ -4,17 +4,17 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 13,439 lines | accept a false proof, if the second checker does too |
-| the search for proofs, in `crates/kernel` too (not trusted) | 2,864 lines | miss a proof; the kernel and the second checker check each proof that it finds |
+| `crates/kernel`, the type checker | 13,934 lines | accept a false proof, if the second checker does too |
+| the search for proofs, in `crates/kernel` too (not trusted) | 2,878 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 10,152 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 10,346 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 3,578 lines | accept a false fact; both checkers use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 8,941 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
 | the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 3,587 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
-| trusted `builtin`s in `std/` | 482 functions, 26 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
+| trusted `builtin`s in `std/` | 486 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 
 The other short forms are part of the first row. For types like `i64 where 0 <= self`, named arguments and `==`, the first checker builds finished terms and compares the types itself. If it left out
 a comparison, only the second checker would find it.
@@ -34,6 +34,8 @@ Also trusted:
 - What the solver keeps of its answers while `vow` runs (`asked.rs` in `crates/arith`). Both checkers put the same questions to the same solver, and what one of them
   asked is not worked out again for the other. An answer counts for a question that is the same in every byte. Nothing of this is written to a file.
 - What hands declarations to several threads and collects the verdicts: [below](#several-threads).
+- That the count of an `arc.Arc` ([Threads](THREADS.md#stdarcvow)) is the number of its handles: `crates/lower/src/rt/arc.rs`. With a count that is too low a value would be freed while others read it. The type system sees to it that
+  each handle is given back once.
 - What gives `vow` its own memory: `crates/cli/src/pool.rs`, and for large blocks the system.
 - The compiler after the checkers: lowering, optimiser and code generators. They are tested against an interpreter with random programs. Optimised code has no bounds
   checks, so a mistake there can corrupt memory.
@@ -51,7 +53,7 @@ Also trusted:
   numbers below a power of two (`range/room.rs`). A mistake there gives a wrong number, or an index that was proved for another one. `crates/backend/tests/room.rs` compares
   such loops with the interpreter, with numbers that start at the edge.
 - How many bytes a field takes ([Language](LANGUAGE.md#93-representation)). `crates/lower/src/small.rs` reads the ends of the numbers from the condition of the type, whose proof both
-  checkers saw for every value. A mistake there cuts numbers off when they are stored. So does a condition that is not true: one that an `axiom` of the program
+  checkers saw for every value. Where the condition computes something, the solver finds the ends, and each checker asks it (`narrow.rs` in both). A mistake there cuts numbers off when they are stored. So does a condition that is not true: one that an `axiom` of the program
   says, or one that a library for C cannot test and its caller breaks. Numbers from C, JavaScript, files and the network are never of such a type before a test.
 - Which function runs instead of which, after `compile fn` ([Language](LANGUAGE.md#515-a-function-that-runs-as-another)): both checkers accept the proof and compare
   the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so

@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use vow_core::builtins::{HANDLES, VEC};
+use vow_core::builtins::{ARC, HANDLES, VEC};
 use vow_core::{DataDecl, Term, TermRef};
 
 use crate::env::{any_node, for_children, spine, var_occurs, Globals, Kind};
@@ -68,7 +68,8 @@ fn only_held(g: &Globals, field_ty: &TermRef, data: &str, np: usize, field: usiz
             (Term::Global { name, .. }, _) => {
                 let holds: Rc<[bool]> = match g.get(name).map(|g| &g.kind) {
                     Some(Kind::BuiltinType) if HANDLES.contains(&&**name) => continue,
-                    Some(Kind::BuiltinType) if **name == *VEC => Rc::new([true]),
+                    // A finite number of values of its argument: any, or one.
+                    Some(Kind::BuiltinType) if [VEC, ARC].contains(&&**name) => Rc::new([true]),
                     Some(Kind::Data { held, .. }) => held.clone(),
                     _ => Rc::new([]),
                 };

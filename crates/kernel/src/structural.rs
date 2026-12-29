@@ -120,7 +120,7 @@ fn decreasing(f: &str, n: usize, p: usize, t: &Term, depth: usize, smaller: &mut
 
 /// What a global type means for positivity.
 pub(crate) enum Former {
-    /// `vec.Vec`: a vector of `X` is a finite sequence of values of `X`, so it has no use of
+    /// `vec.Vec` and `arc.Arc`: a vector of `X` is a finite sequence of values of `X`, and a handle one of a single value, so it has no use of
     /// `X` to the left of an arrow (docs/LIBRARY.md, section 1).
     Vector,
     /// One of `vow_core::builtins::HANDLES`: the same set whatever its arguments are, so

@@ -706,6 +706,7 @@ proc api.unfit(ref d: derive.Data, ref t: derive.Term) -> Str {
     "u64" => "",
     "i128" => "",
     "f64" => "",
+    "f32" => "",
     "Bool" => "",
     "Str" => "",
     "Unit" => "",
@@ -733,6 +734,7 @@ proc api.to(ref t: derive.Term) -> Str {
     "u64" => "proc(ref x: u64) => json.Value.text(u64.show(x))",
     "i128" => "proc(ref x: i128) => json.Value.text(i128.show(x))",
     "f64" => "json.Value.num",
+    "f32" => "proc(ref x: f32) => json.Value.num(f32.short(x))",
     "Bool" => "json.Value.bool",
     "Str" => "json.of_str",
     "Unit" => "proc(ref x: Unit) => json.Value.null",
@@ -787,6 +789,7 @@ proc api.from(ref t: derive.Term) -> Str {
     "u64" => "proc(ref v: json.Value) => json.read_digits(u64, v, u64.parse)",
     "i128" => "proc(ref v: json.Value) => json.read_digits(i128, v, i128.parse)",
     "f64" => "json.read_num",
+    "f32" => "proc(ref v: json.Value) => json.read_num_as(f32, v, f32.of)",
     "Bool" => "json.read_bool",
     "Str" => "json.read_str",
     "Unit" => "json.read_unit",
@@ -823,6 +826,7 @@ proc api.shape(ref t: derive.Term) -> Str {
     "u64" => "json.schema_digits(false)",
     "i128" => "json.schema_digits(true)",
     "f64" => "api.simple(\"number\")",
+    "f32" => "api.simple(\"number\")",
     "Bool" => "api.simple(\"boolean\")",
     "Str" => "api.simple(\"string\")",
     "Unit" => "api.simple(\"null\")",
@@ -845,6 +849,7 @@ proc api.shapes(ref d: derive.Data, ref t: derive.Term, ref all: Str) -> Str {
     "u64" => "",
     "i128" => "",
     "f64" => "",
+    "f32" => "",
     "Bool" => "",
     "Str" => "",
     "Unit" => "",
@@ -1375,7 +1380,7 @@ proc api.moves(ref c: derive.Ctor, ref f: derive.Field) -> Bool {
 proc api.put_at(ref ty: derive.Term, j: i64, ref t: Str) -> Str {
   if ty.name == "Unit" {
     "json.Value.null"
-  } else if 0 < vec.len(ty.args) || ty.name == "u64" || ty.name == "i128" {
+  } else if 0 < vec.len(ty.args) || ty.name == "u64" || ty.name == "i128" || ty.name == "f32" {
     let to = api.to(ty);
     let r = $"api.write({ty.text}, x{j}{t}, {to})";
     Str.drop(to);

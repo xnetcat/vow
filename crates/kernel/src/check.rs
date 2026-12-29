@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_arith::{Expr, Fact, Rel};
@@ -329,6 +329,8 @@ pub(crate) struct Checker<'g> {
     pub(crate) statement: Option<usize>,
     /// The sums that a proof relied on although they may not be computed (sure.rs). They are not noted again.
     pub(crate) unsure: HashSet<Span>,
+    /// Whether a call of a function can end the program (sure.rs).
+    pub(crate) can_end: RefCell<HashMap<Name, bool>>,
     /// Whether tests may stand in front of statements: not in the value of a `let` that has no effect without them.
     pub(crate) tests: bool,
     /// The function whose body is being checked.
@@ -430,6 +432,7 @@ impl<'g> Checker<'g> {
             passing: Passing::default(),
             statement: None,
             unsure: HashSet::new(),
+            can_end: RefCell::default(),
             tests: true,
             told: None,
             checking: None,
@@ -943,6 +946,11 @@ impl<'g> Checker<'g> {
                         return made;
                     }
                 }
+                if let Term::Float { bits, span } = t {
+                    if let Some(made) = self.single_literal(ctx, (*bits, *span), goal, mode, pos) {
+                        return made;
+                    }
+                }
                 self.expected = leaves_out(t).then(|| goal.clone());
                 let (e, ty) = self.infer(ctx, t, mode, pos)?;
                 if self.conv(ctx, &ty, goal) {
@@ -1075,6 +1083,9 @@ impl<'g> Checker<'g> {
         if given.is_empty() && self.checked.is_none() {
             if self.may_be_wide(ctx, t) {
                 return self.infer_wide(ctx, t, goal, mode, pos);
+            }
+            if self.may_be_single(t) {
+                return self.infer_single(ctx, t, goal, mode, pos);
             }
             if self.may_be_operator(ctx, t) {
                 return self.infer_operator(ctx, t, goal, (mode, pos), true);
@@ -1323,11 +1334,7 @@ impl<'g> Checker<'g> {
             (false, _) => Pos::Other,
         };
         let lent = |me: &Self, ctx: &Ctx, val: &Term, ty: &V| vmode == Mode::Runtime && vpos.lends() && me.view(ctx, val, ty);
-        let tests = self.tests;
-        self.tests &= run == Run::Here && self.in_proc && (self.mentions_proc(val) || has_loop(val));
-        let bound = self.let_parts(ctx, (mult, ty, val, span), (vmode, vpos), &lent);
-        self.tests = tests;
-        bound
+        self.let_parts(ctx, (mult, ty, val, span), (vmode, vpos), &lent)
     }
 
     fn let_parts(
@@ -1409,11 +1416,16 @@ impl<'g> Checker<'g> {
         let Term::Let { mult, name, ty, val, body, span, run } = t else { return Err(()) };
         let proc_uses = self.proc_uses;
         let parts = (*mult, ty.as_ref(), val, *span);
+        let effect = self.mentions_proc(val) || has_loop(val);
+        // Whether tests may stand in front of statements in the value.
+        let tests = self.tests;
+        self.tests &= effect && *run == Run::Here;
         let bound = match beside {
             0 if *run == Run::Here => self.let_value(ctx, parts, *run, mode, pos),
             0 => self.apart(|me| me.let_value(ctx, parts, *run, mode, pos)),
             n => self.apart(|me| me.branch_value(ctx, n, parts, Run::WithNext, mode, pos)),
         };
+        self.tests = tests;
         let bound = bound.or_else(|()| {
             let (ty, tyv, m) = self.type_or_hole(ctx, ty.as_ref(), *span)?;
             let val = self.or_hole(Err(()), val.span())?;
@@ -1422,7 +1434,7 @@ impl<'g> Checker<'g> {
         let Bound { ty: te, tyv: tv, val: ve, mult: m } = bound?;
         // A let whose value calls a proc or runs a loop is opaque: its variable never
         // unfolds, so two calls are never definitionally equal.
-        let opaque = self.mentions_proc(val) || has_loop(val) || self.proc_uses != proc_uses;
+        let opaque = effect || self.proc_uses != proc_uses;
         let vv = if opaque { vvar(ctx.depth()) } else { self.eval(ctx, &ve) };
         if mode == Mode::Runtime && m == Mult::Many && borrows_around(ctx, val) {
             ctx.borrowing.push(ctx.depth());

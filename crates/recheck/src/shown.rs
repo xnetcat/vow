@@ -8,13 +8,14 @@
 
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL, I64, REFINED_VALUE};
+use vow_core::builtins::{BOOL, F64, I64, REFINED_VALUE};
 use vow_core::{Span, Term, TermRef};
 
 use crate::computed::{alike, Answer};
 use crate::env::{any_node, global, spine};
 use crate::own::type_of;
 use crate::read::Expr;
+use crate::single::{is_float, SINGLE};
 use crate::statement::{arguments, at_variable, Look, Path, MOST_LAYERS};
 use crate::wide::{is_number, WIDE};
 
@@ -165,7 +166,9 @@ where
             Expr::Two(op, ..) if !op.starts_with(['+', '-', '*', '/']) => Some(global(BOOL)),
             // Alone it is no `u64` (5.13).
             _ if is_number(e) => Some(global(I64)),
-            Expr::Float(_) | Expr::Text(_) | Expr::Minus(_) | Expr::Two(..) => self.type_of(&t),
+            // Nor an `f32`.
+            _ if is_float(e) => Some(global(F64)),
+            Expr::Text(_) | Expr::Minus(_) | Expr::Two(..) => self.type_of(&t),
             Expr::At(a, _) if matches!(**a, Expr::Name(_)) => self.type_of(&t),
             Expr::If { .. } | Expr::Match { .. } | Expr::Let { .. } => {
                 let depth = self.depth;
@@ -177,15 +180,18 @@ where
                         l.computing(&ty, None, |_, m, _| m.outside(&ty, n).ok().flatten())?
                     });
                     // Behind another arm a literal has the type of that one.
-                    if types.is_empty() || !is_number(e) {
-                        starts_with_number |= types.is_empty() && is_number(e);
+                    let is_literal = is_number(e) || is_float(e);
+                    if types.is_empty() || !is_literal {
+                        starts_with_number |= types.is_empty() && is_literal;
                         types.extend(ty.clone());
                     }
                     ty.is_some()
                 });
                 // So has the first one if that is a `u64`: alone it would be an `i64`, and the arms would have two types. It is that of the
                 // first constructor which says the type (6.3), and that can stand further down.
-                if starts_with_number && types.get(1).is_some_and(|ty| WIDE.iter().any(|of| self.with_head(ty, &global(of)).is_some())) {
+                if starts_with_number
+                    && types.get(1).is_some_and(|ty| WIDE.iter().chain([&SINGLE]).any(|of| self.with_head(ty, &global(of)).is_some()))
+                {
                     types.remove(0);
                 }
                 let first = types.first().filter(|_| known)?.clone();

@@ -185,6 +185,7 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("chan.recv", &[]),
     ("chan.close", &[]),
     ("chan.stop", &[]),
+    ("arc.release", &[]),
     ("fun.new", &[]),
     ("fun.call", &[]),
     ("fun.drop", &[]),
@@ -615,9 +616,9 @@ mod tests {
     #[test]
     fn what_has_no_kind_is_an_answer_or_stays_in_the_program() {
         let stays = |n: &str| {
-            // Stored functions, channels and tokens. Files that are open need something that opened them. Ciphers and sums only count, and a
-            // sum that has to fit does so each time or never.
-            let own = ["fun.", "chan.", "task.", "io.", "i64."].iter().any(|m| n.starts_with(m));
+            // Values with several owners, stored functions, channels and tokens. Files that are open need something that opened them. Ciphers and
+            // sums only count, and a sum that has to fit does so each time or never.
+            let own = ["arc.", "fun.", "chan.", "task.", "io.", "i64."].iter().any(|m| n.starts_with(m));
             own || ["fs.seek_once", "fs.sync_once", "fs.resize_once", "process.share"].contains(&n)
                 || (n.starts_with("hard.") && n != "hard.processor_once")
         };

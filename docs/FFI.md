@@ -91,7 +91,7 @@ means the same everywhere in a declaration.
 | `i64` | `int64_t` | `i64` |
 | `c.size` | `size_t` | `i64` |
 | `c.bool`, `Bool` | `bool` | `Bool` |
-| `c.float`, `c.double`, `f64` | `float`, `double`, `double` | `f64` |
+| `c.float`, `c.double`, `f64` | `float`, `double`, `double` | `f64`; an [`f32`](FLOATS.md#f32) goes in as `f32.to_f64(x)` and comes out as `f32.of(..)`, both exact |
 | `c.address` | `void *` | `i64` |
 
 An argument has to fit. `count.crc(0, s, 4294967296)` is refused, since `c.uint` ends before. For a `c.size` the caller proves

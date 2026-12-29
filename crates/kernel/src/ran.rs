@@ -52,7 +52,7 @@ const SUM_WORK: u64 = 100;
 
 /// The tests that such a question is about: the last ones. Each has to be written out for it, so with all of them the time for a long
 /// proc would grow with the square of its length.
-const LAST_TESTS: usize = 16;
+const LAST_TESTS: usize = 8;
 
 /// A sum that is tested in front of the statement that is being checked.
 #[derive(Clone)]
@@ -236,7 +236,8 @@ impl Checker<'_> {
         }
         let used = needed(&facts, tests, &known.goal, SUM_WORK);
         // The second checker has every fact in scope, and tries at most two tests at a time. More facts can be too many for the solver.
-        let again = used.len() <= 2 && with_tests(&known.facts, &used, &known.goal, MAX_WORK);
+        let all = known.facts.facts.len() == facts.facts.len();
+        let again = used.len() <= 2 && (all || with_tests(&known.facts, &used, &known.goal, MAX_WORK));
         if again {
             used.iter().for_each(|t| ctx.ran[t.ran].used.set(true));
         }

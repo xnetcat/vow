@@ -283,3 +283,21 @@ pub fn node_json(json: &str, expr: &str) -> String {
     assert_eq!(out.status, Some(0), "node rejected the JSON: {}\n{json}", out.stderr);
     out.stdout.trim_end().to_string()
 }
+
+/// What the program `text` does natively, optimised and not, and as WebAssembly in Node. All three do the same.
+pub fn everywhere(name: &str, text: &str) -> Out {
+    let dir = TempDir::new(name);
+    let main = dir.path("main.vow");
+    std::fs::write(&main, text).expect("write");
+    let out = vow(&["run", s(&main)]);
+    assert_eq!(out.status, Some(0), "{name}: {}", out.stderr);
+    let plain = vow(&["run", s(&main), "--no-opt"]);
+    assert_eq!((&plain.stdout, plain.status), (&out.stdout, out.status), "{name} without the optimiser");
+    let module = dir.path("m.wasm");
+    let built = vow(&["build", s(&main), "--target", "wasm", "-o", s(&module)]);
+    assert_eq!(built.status, Some(0), "{name}: {}", built.stderr);
+    let runner = root().join("crates/cli/tests/run_wasm.mjs");
+    let wasm = run_cmd(Command::new("node").arg(runner).arg(&module), Duration::from_secs(100));
+    assert_eq!((wasm.stdout, wasm.status), (format!("{}main: 0\n", out.stdout), Some(0)), "{name} in Node: {}", wasm.stderr);
+    out
+}

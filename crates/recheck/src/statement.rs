@@ -21,11 +21,12 @@ use vow_core::{Arm, CtorDecl, DataDecl, Decl, Diag, Ends, FnDecl, FnKind, Lends,
 
 use crate::codes::*;
 use crate::computed::*;
-use crate::env::{spine, var};
+use crate::env::{global, spine, var};
 use crate::foreign::{is_word, RESULT};
 use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
 use crate::machine::Machine;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
+use crate::single::{begins_with_float, float_of, single, SINGLE};
 use crate::wide::{begins_with_number, is_literal, is_number, is_wrapping};
 use crate::FUEL;
 
@@ -46,7 +47,17 @@ pub struct Statements<'s> {
 
 /// The names of the library that this checker looks for: they mean something in a statement or for a proof, so no file of a program may
 /// declare one (docs/LANGUAGE.md 4.1). Those of the compiler (`f64.add`) and all under `std` cannot be declared at all.
-pub const KNOWN: [&str; 14] = [
+pub const KNOWN: [&str; 24] = [
+    "arc.Arc",
+    "f32",
+    "f32.add",
+    "f32.div",
+    "f32.eq",
+    "f32.le",
+    "f32.lt",
+    "f32.mul",
+    "f32.of",
+    "f32.sub",
     "fun.call",
     "fun.drop",
     "fun.drop_once",
@@ -814,6 +825,14 @@ where
         is
     }
 
+    /// Whether `t` is the number `x` as an `f64` or an `f32`. The second is counted as in [`Self::literal`].
+    fn float(&mut self, t: &TermRef, x: f64) -> bool {
+        let of = float_of(t, x);
+        self.wide += u32::from(of == Some(true));
+        self.passed += u32::from(of == Some(true));
+        of.is_some()
+    }
+
     /// Counts a form that is looked through. After too many the rest is reported.
     fn looks(&mut self) -> bool {
         self.looked += 1;
@@ -911,7 +930,7 @@ where
         match e {
             Expr::Name(path) => self.path(path, t),
             Expr::Int(n) => self.literal(t, *n),
-            Expr::Float(x) => matches!(&**t, Term::Float { bits, .. } if *bits == x.to_bits()),
+            Expr::Float(x) => self.float(t, *x),
             Expr::Text(b) => matches!(&**t, Term::Str { bytes, .. } if bytes[..] == b[..]),
             Expr::Type(n) => matches!(&**t, Term::Type { level, .. } if level == n),
             Expr::Own => matches!(&**t, Term::Own { .. }),
@@ -929,7 +948,7 @@ where
             Expr::Not(a) => self.not(t, |l, s| l.same(a, s)),
             Expr::Minus(a) => match (&**a, &**t) {
                 (Expr::Int(n), _) => self.literal(t, n.wrapping_neg()),
-                (Expr::Float(x), Term::Float { bits, .. }) => (-x).to_bits() == *bits,
+                (Expr::Float(x), _) => self.float(t, -x),
                 _ => computed(t, I64_SUB)
                     .or_else(|| operands(t, I64_SUB))
                     .is_some_and(|(z, b)| matches!(&**z, Term::Int { value: 0, .. }) && self.same(a, b)),
@@ -1538,7 +1557,7 @@ where
         let (name, swapped) = match op {
             "==" => return self.equality(a, b, t),
             "!=" => return self.not(t, |l, s| l.equality(a, b, s)),
-            "!=." => return self.not(t, |l, s| operands(s, "f64.eq").is_some_and(|(x, y)| l.same(a, x) && l.same(b, y))),
+            "!=." => return self.not(t, |l, s| l.operator("==.", a, b, s)),
             "&&" | "||" => {
                 let Some((scrut, equation, yes, no)) = two_arms(t) else { return false };
                 let (second, constant) = if op == "&&" { (yes, no) } else { (no, yes) };
@@ -1556,6 +1575,9 @@ where
             let (x, y) = if swapped { (y, x) } else { (x, y) };
             return self.same(a, x) && self.same(b, y);
         }
+        if let Some((x, y)) = single(name).and_then(|name| operands(t, name)) {
+            return self.of_singles(if swapped { (b, a) } else { (a, b) }, (x, y));
+        }
         const LE: [&str; 3] = ["std", "Ord", "le"];
         match op {
             // `+%` of a type with an instance of its own is its `+`, except for `u64` and `i128`.
@@ -1569,6 +1591,21 @@ where
             ">" => turned(t).is_some_and(|le| self.by_instance(LE, a, b, false, le)),
             _ => false,
         }
+    }
+
+    /// Whether an operator of `f32` with the operands `x` and `y` is that of the text with the operands `a` and `b`. Where a literal is among them, what says
+    /// the type has to be an `f32` in the text, too: the first operand, or the second one behind a number.
+    fn of_singles(&mut self, (a, b): (&'p Expr<'s>, &'p Expr<'s>), (x, y): (&TermRef, &TermRef)) -> bool {
+        let wide = self.wide;
+        if !self.same(a, x) || !self.same(b, y) {
+            return false;
+        }
+        if self.wide == wide {
+            return true;
+        }
+        let (e, core) = if begins_with_float(a) && !begins_with_float(b) { (b, y) } else { (a, x) };
+        let answer = self.is_operand(e, core, &global(SINGLE));
+        self.is_noted(answer, || "the type of an operator whose operands are computed".into())
     }
 
     /// `a == b`: the function for the type of the two (3.7). That they have this type is checked with the call.
@@ -1590,7 +1627,9 @@ where
     /// Whether `name` is `D.eq` for a data type or a builtin type `D`, whose last two of `n` parameters are values of `D`. Of a
     /// refinement the values are compared.
     fn is_equality(&self, name: &str, n: usize) -> bool {
-        let Some(of) = name.strip_suffix(".eq").filter(|of| *of != F64 && self.refinement(of).is_none()) else { return false };
+        let Some(of) = name.strip_suffix(".eq").filter(|of| ![F64, SINGLE].contains(of) && self.refinement(of).is_none()) else {
+            return false;
+        };
         let Some(d @ (Decl::Fn(_) | Decl::Rec(_))) = (self.declared)(name) else { return false };
         let is_of = |p: &Param| is_global(&spine(&p.ty).0, of);
         d.fns().any(|f| {

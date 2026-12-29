@@ -36,6 +36,8 @@ pub fn free(head: &str) -> (String, String) {
         "text.List" => one("text.drop_list"),
         "net.Addresses" => one("net.drop_addresses"),
         "shared.Cell" => one("shared.drop"),
+        "box.Box" => ("box.free".into(), "box.free_with".into()),
+        "arc.Arc" => one("arc.free"),
         "args.Program" => one("args.free"),
         "args.Spec" => one("args.free_spec"),
         "args.Result" => one("args.free_result"),
