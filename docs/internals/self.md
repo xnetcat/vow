@@ -21,7 +21,7 @@ out main: a proc
 3 proved, using what was not judged
 80 believed: axioms, and functions and types without a body
 83 not judged beyond their types
-5 not judged at all
+8 not judged at all
 0 refused
 ```
 
@@ -56,7 +56,7 @@ On the 60 programs of `examples/`, each with all that it imports, together:
 | proved, using what was not judged | 508 |
 | believed | 8,725 |
 | not judged beyond their types | 15,444 |
-| not judged at all | 12,732 |
+| not judged at all | 12,912 |
 | refused | 0 |
 
 Of the 15,444 there are 6,897 with linear values, 3,698 with `auto`, 2,763 with `decreases`, 1,824 that failed at something which was not judged, 197 with
@@ -131,8 +131,8 @@ program, with written rules, looks at the same declarations.
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 1,174 damaged declarations of the test in the CI 194 were accepted by both, 728 refused by both, and 246 not judged; 6 had other marks in an arm. In the long run (20 seeds, 207,736
-damaged declarations: 35,729, 130,923, 40,232 and 852) the third accepted none that the second refuses, but for those marks.
+Of 1,174 damaged declarations of the test in the CI 195 were accepted by both, 755 refused by both, and 218 not judged; 6 had other marks in an arm. In the long run (20 seeds, 207,737
+damaged declarations: 35,566, 131,072, 40,247 and 852) the third accepted none that the second refuses, but for those marks.
 
 Differences that remain:
 
@@ -142,11 +142,11 @@ Differences that remain:
 - **`Type(0)` where `Own` is asked for.** The second takes `fn F() -> Own { i64 }`, [as it says](../LANGUAGE.md#71-linear-types). The third takes a type that may be copied only as an argument and where a term is checked
   against `Own` itself.
 
-The second and the third of these make the third checker refuse what the second takes: 9 of the damaged declarations of the long run, and none of the library or the examples.
+The second and the third of these make the third checker refuse what the second takes: 8 of the damaged declarations of the long run, and none of the library or the examples.
 
 The comparison found one mistake: the rules allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
-The 60 programs of `examples/` take the third checker 6.7 s together, from the file to the verdicts, and none more than 0.35 s. The second checker takes about 16 s for them, and judges all: that is how much longer
+The 60 programs of `examples/` take the third checker 7 to 8 s together, from the file to the verdicts, and none more than 0.5 s. The second checker takes about 16 s for them, and judges all: that is how much longer
 `vow check --no-cache` takes than with `--no-recheck`, on one thread. Both on the same busy machine with eight processors.
 
 ## The format
