@@ -601,7 +601,10 @@ pub fn hook(top: &Path, name: &str, source: &str) -> PathBuf {
         std::fs::create_dir_all(&to).expect("a directory");
         for entry in std::fs::read_dir(root().join("apps").join(package)).expect("a directory") {
             let path = entry.expect("an entry").path();
-            std::fs::copy(&path, to.join(path.file_name().expect("a name"))).expect("a copy");
+            // Where somebody built the tool there is a directory with a cache, too.
+            if path.is_file() {
+                std::fs::copy(&path, to.join(path.file_name().expect("a name"))).expect("a copy");
+            }
         }
     }
     let file = top.join("apps/vdiff").join(format!("{name}.vow"));
