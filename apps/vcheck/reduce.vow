@@ -1,0 +1,403 @@
+// Computing a term as far as its head. What comes out has with it why it is equal to what went in.
+import "env.vow";
+
+// The variables in scope, the innermost first.
+type tt.Vars : Own {
+  empty,
+  bind(k: tt.Mark, a: tt.Tree, rest: tt.Vars),
+  set(k: tt.Mark, a: tt.Tree, v: tt.Tree, rest: tt.Vars),
+} derive (free)
+
+fn tt.scope_of(ref g: tt.Vars) -> tt.Scope {
+  match g {
+    empty => tt.Scope.empty,
+    bind(k, a, rest) => tt.Scope.bind(k, tt.of(a), tt.scope_of(rest)),
+    set(k, a, v, rest) => tt.Scope.set(k, tt.of(a), tt.of(v), tt.scope_of(rest)),
+  }
+}
+// How many there are.
+fn tt.Vars.wide(ref g: tt.Vars) -> i64 {
+  match g {
+    empty => 0,
+    bind(_, _, rest) => tt.Vars.wide(rest) + 1,
+    set(_, _, _, rest) => tt.Vars.wide(rest) + 1,
+  }
+}
+fn tt.Vars.wide_is(ref g: tt.Vars) -> Eq(i64, tt.Vars.wide(g), tt.wide(tt.scope_of(g))) {
+  match g {
+    empty => auto,
+    bind(_, _, rest) => {
+      ghost let _ = tt.Vars.wide_is(rest);
+      auto
+    },
+    set(_, _, _, rest) => {
+      ghost let _ = tt.Vars.wide_is(rest);
+      auto
+    },
+  }
+}
+// Whether `t` is a term `up` binders below `g`.
+fn tt.Vars.fine(ref g: tt.Vars, up: i64, ref t: tt.Tree) -> Bool {
+  tt.Tree.fine(t, tt.Vars.wide(g) +% up)
+}
+fn tt.Vars.fine_is(
+  ref g: tt.Vars, up: i64, ref t: tt.Tree
+) -> Eq(Bool, tt.Vars.fine(g, up, t), tt.fine(tt.of(t), tt.wide(tt.below(tt.scope_of(g), up))))
+  where 0 <= up {
+  ghost let _ = tt.Vars.wide_is(g);
+  ghost let _ = tt.Tree.fine_is(t, tt.Vars.wide(g) +% up);
+  ghost let _: Eq(i64, tt.wide(tt.below(tt.scope_of(g), up)), tt.Vars.wide(g) +% up) = match g {
+    empty => auto,
+    bind(_, _, _) => auto,
+    set(_, _, _, _) => auto,
+  };
+  auto
+}
+fn tt.local_below(
+  ref g: tt.Vars, up: i64, i: i64
+) -> Eq(tt.Local, tt.local(tt.below(tt.scope_of(g), up), i), tt.local(tt.scope_of(g), i - up))
+  where 0 <= up, up <= i {
+  match g {
+    empty => auto,
+    bind(_, _, _) => auto,
+    set(_, _, _, _) => auto,
+  }
+}
+fn tt.below_below(
+  ref g: tt.Vars, up: i64, n: i64
+) -> Eq(tt.Scope, tt.below(tt.below(tt.scope_of(g), up), n), tt.below(tt.scope_of(g), up + n))
+  where 0 <= up, 0 <= n, up <= 1000000000, n <= 1000000000 {
+  match g {
+    empty => auto,
+    bind(_, _, _) => auto,
+    set(_, _, _, _) => auto,
+  }
+}
+
+// The value of the variable `i`, moved below `by` binders.
+type tt.Valued(g: tt.Scope, i: i64, by: i64) : Own {
+  none,
+  some(
+    v: tt.Tree, ghost k: tt.Mark, ghost a: tt.Term, ghost w: tt.Term,
+    ghost is: Eq(tt.Local, tt.local(g, i), tt.Local.set(k, a, w)),
+    ghost ok: Eq(tt.Term, tt.of(v), tt.up(w, by))
+  ),
+}
+fn tt.Vars.value(ref g: tt.Vars, i: i64, by: i64) -> tt.Valued(tt.scope_of(g), i, by) {
+  match g {
+    empty => tt.Valued.none(),
+    bind(k, a, rest) => if i == 0 {
+      tt.Valued.none()
+    } else {
+      match tt.Vars.value(rest, i - 1, by) {
+        none => tt.Valued.none(),
+        some(v, k2, a2, w, is, ok) => tt.Valued.some(v, k2, a2, w, auto, auto),
+      }
+    },
+    set(k, a, v, rest) => if i == 0 {
+      ghost let _ = tt.Tree.shift_is(v, by, 0);
+      tt.Valued.some(tt.Tree.shift(v, by, 0), k, tt.of(a), tt.of(v), auto, auto)
+    } else {
+      match tt.Vars.value(rest, i - 1, by) {
+        none => tt.Valued.none(),
+        some(v2, k2, a2, w, is, ok) => tt.Valued.some(v2, k2, a2, w, auto, auto),
+      }
+    },
+  }
+}
+
+// `a` computes to `b`.
+type tt.Red(l: tt.Defs, g: tt.Scope, a: tt.Term) : Own {
+  red(b: tt.Tree, fuel: i64, ghost q: tt.Path, ghost ok: tt.runs(l, q, g, a, tt.of(b))),
+}
+fn tt.Red.stay(ghost l: tt.Defs, ghost g: tt.Scope, t: tt.Tree, fuel: i64) -> tt.Red(
+  l, g, tt.of(t)
+) {
+  ghost let _ = tt.Term.eq_refl(tt.of(t));
+  tt.Red.red(t, fuel, tt.Path.none)
+}
+
+// A lambda that is called is no call of a declaration.
+fn tt.unfolds_steps(l: tt.Defs, g: tt.Scope, a: tt.Term, b: tt.Term) -> tt.steps(l, g, a, b)
+  where tt.unfolds(l, a, b) {
+  match a {
+    app(f, x) => match f {
+      lam(_, _, _) => auto,
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+
+rec {
+  // `t` as far as its head is known. With no `fuel` left it stays as it is.
+  fn tt.Env.head(
+    depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, t: tt.Tree
+  ) -> tt.Red(e.l, tt.below(tt.scope_of(g), up), tt.of(t))
+    where 0 <= up decreases depth {
+    ghost let s = tt.below(tt.scope_of(g), up);
+    ghost let a = tt.of(t);
+    if depth <= 0 || fuel <= 0 {
+      tt.Red.stay(e.l, s, t, 0)
+    } else {
+      match t {
+        var(i) => if i < up {
+          tt.Red.stay(e.l, s, tt.Tree.var(i), fuel)
+        } else {
+          match tt.Vars.value(g, i - up, i + 1) {
+            none => tt.Red.stay(e.l, s, tt.Tree.var(i), fuel),
+            some(v, k, b, w, is, ok) => if !tt.Vars.fine(g, up, v) {
+              tt.Tree.free(v);
+              tt.Red.stay(e.l, s, tt.Tree.var(i), 0)
+            } else {
+              ghost let _ = tt.Vars.fine_is(g, up, v);
+              ghost let _ = tt.local_below(g, up, i);
+              ghost let _ = tt.Term.eq_refl(tt.of(v));
+              ghost let m = tt.of(v);
+              match tt.Env.head(depth - 1, fuel - 1, e, g, up, v) {
+                red(r, fuel, q, ok2) => tt.Red.red(r, fuel, tt.Path.then(m, tt.Path.step, q)),
+              }
+            },
+          }
+        },
+        def(k, b, v, c) => {
+          let w = tt.Tree.room(c, v, 1);
+          if w < 0 {
+            tt.Red.stay(e.l, s, tt.Tree.def(k, b, v, c), 0)
+          } else {
+            ghost let _ = tt.Tree.put_is(c, v);
+            ghost let _ = tt.Term.eq_refl(tt.put(tt.of(c), tt.of(v)));
+            ghost let _ = tt.Tree.clone_is(v);
+            ghost let _ = tt.Tree.put_is(c, tt.Tree.clone(v));
+            let r = tt.Tree.put(c, tt.Tree.clone(v));
+            if !tt.Vars.fine(g, up, r) {
+              tt.Tree.free(r);
+              tt.Red.stay(e.l, s, tt.Tree.def(k, b, v, c), 0)
+            } else {
+              ghost let _ = tt.Vars.fine_is(g, up, r);
+              tt.Tree.free(b);
+              tt.Tree.free(v);
+              tt.Tree.free(c);
+              ghost let m = tt.of(r);
+              match tt.Env.head(depth - 1, tt.spend(fuel, w), e, g, up, r) {
+                red(r, fuel, q, ok2) => tt.Red.red(r, fuel, tt.Path.then(m, tt.Path.step, q)),
+              }
+            }
+          }
+        },
+        app(f, x) => {
+          ghost let f0 = tt.of(f);
+          match tt.Env.head(depth - 1, fuel - 1, e, g, up, f) {
+            red(f, fuel, q, ok) => {
+              ghost let _ = tt.Term.eq_refl(tt.of(x));
+              ghost let m = tt.Term.app(tt.of(f), tt.of(x));
+              match f {
+                lam(k, b, c) => {
+                  let w = tt.Tree.room(c, x, 1);
+                  if w < 0 {
+                    tt.Red.red(
+                      tt.Tree.app(tt.Tree.lam(k, b, c), x), 0, tt.Path.app(q, tt.Path.none)
+                    )
+                  } else {
+                    ghost let _ = tt.Tree.put_is(c, x);
+                    ghost let _ = tt.Term.eq_refl(tt.put(tt.of(c), tt.of(x)));
+                    ghost let _ = tt.Tree.clone_is(x);
+                    ghost let _ = tt.Tree.put_is(c, tt.Tree.clone(x));
+                    let r = tt.Tree.put(c, tt.Tree.clone(x));
+                    if !tt.Vars.fine(g, up, r) {
+                      tt.Tree.free(r);
+                      tt.Red.red(
+                        tt.Tree.app(tt.Tree.lam(k, b, c), x), 0, tt.Path.app(q, tt.Path.none)
+                      )
+                    } else {
+                      ghost let _ = tt.Vars.fine_is(g, up, r);
+                      tt.Tree.free(b);
+                      tt.Tree.free(x);
+                      tt.Tree.free(c);
+                      ghost let n = tt.of(r);
+                      match tt.Env.head(depth - 1, tt.spend(fuel, w), e, g, up, r) {
+                        red(r, fuel, q2, ok2) => tt.Red.red(
+                          r, fuel,
+                          tt.Path.then(
+                            m, tt.Path.app(q, tt.Path.none), tt.Path.then(n, tt.Path.step, q2)
+                          ),
+                        ),
+                      }
+                    }
+                  }
+                },
+                called => match tt.Env.call(depth - 1, fuel, e, g, up, tt.Tree.app(called, x)) {
+                  red(r, fuel, q2, ok2) => tt.Red.red(
+                    r, fuel, tt.Path.then(m, tt.Path.app(q, tt.Path.none), q2)
+                  ),
+                },
+              }
+            },
+          }
+        },
+        glob(n) => tt.Env.call(depth - 1, fuel, e, g, up, tt.Tree.glob(n)),
+        case(h, look, c, b, p, arms) => match tt.Env.head(depth - 1, fuel - 1, e, g, up, c) {
+          red(c, fuel, q, ok) => {
+            ghost let _ = tt.Term.eq_refl(tt.of(b));
+            ghost let _ = tt.Term.eq_refl(tt.of(p));
+            ghost let _ = tt.Term.eq_refl(tt.of(arms));
+            ghost let m = tt.Term.case(h, look, tt.of(c), tt.of(b), tt.of(p), tt.of(arms));
+            ghost let q1 = tt.Path.case(q);
+            match tt.Env.choose(e, h, c, b, arms) {
+              none => tt.Red.red(tt.Tree.case(h, look, c, b, p, arms), fuel, q1),
+              large => tt.Red.red(tt.Tree.case(h, look, c, b, p, arms), 0, q1),
+              some(r, w, on, is) => if !tt.Vars.fine(g, up, r) {
+                tt.Tree.free(r);
+                tt.Red.red(tt.Tree.case(h, look, c, b, p, arms), 0, q1)
+              } else {
+                ghost let _ = tt.Vars.fine_is(g, up, r);
+                tt.Tree.free(c);
+                tt.Tree.free(b);
+                tt.Tree.free(p);
+                tt.Tree.free(arms);
+                ghost let n = tt.of(r);
+                ghost let _ = tt.Term.eq_refl(n);
+                match tt.Env.head(depth - 1, tt.spend(fuel, w), e, g, up, r) {
+                  red(r, fuel, q2, ok2) => tt.Red.red(
+                    r, fuel, tt.Path.then(m, q1, tt.Path.then(n, tt.Path.step, q2))
+                  ),
+                }
+              },
+            }
+          },
+        },
+        elim(b, x, y, p, h, d) => match tt.Env.head(depth - 1, fuel - 1, e, g, up, h) {
+          red(h, fuel, q, ok) => {
+            ghost let _ = tt.Term.eq_refl(tt.of(b));
+            ghost let _ = tt.Term.eq_refl(tt.of(x));
+            ghost let _ = tt.Term.eq_refl(tt.of(y));
+            ghost let _ = tt.Term.eq_refl(tt.of(p));
+            ghost let _ = tt.Term.eq_refl(tt.of(d));
+            ghost let m = tt.Term.elim(tt.of(b), tt.of(x), tt.of(y), tt.of(p), tt.of(h), tt.of(d));
+            ghost let q1 = tt.Path.elim(q);
+            match h {
+              refl(b2, x2) => if !tt.Vars.fine(g, up, d) {
+                tt.Red.red(tt.Tree.elim(b, x, y, p, tt.Tree.refl(b2, x2), d), 0, q1)
+              } else {
+                ghost let _ = tt.Vars.fine_is(g, up, d);
+                tt.Tree.free(b);
+                tt.Tree.free(x);
+                tt.Tree.free(y);
+                tt.Tree.free(p);
+                tt.Tree.free(b2);
+                tt.Tree.free(x2);
+                ghost let n = tt.of(d);
+                match tt.Env.head(depth - 1, fuel - 1, e, g, up, d) {
+                  red(r, fuel, q2, ok2) => tt.Red.red(
+                    r, fuel, tt.Path.then(m, q1, tt.Path.then(n, tt.Path.step, q2))
+                  ),
+                }
+              },
+              proof => tt.Red.red(tt.Tree.elim(b, x, y, p, proof, d), fuel, q1),
+            }
+          },
+        },
+        whole => tt.Red.stay(e.l, s, whole, fuel),
+      }
+    }
+  }
+
+  // The same for a call whose function is computed already.
+  fn tt.Env.call(
+    depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, t: tt.Tree
+  ) -> tt.Red(e.l, tt.below(tt.scope_of(g), up), tt.of(t))
+    where 0 <= up decreases depth {
+    ghost let s = tt.below(tt.scope_of(g), up);
+    if depth <= 0 || fuel <= 0 {
+      tt.Red.stay(e.l, s, t, 0)
+    } else {
+      match tt.Env.wants(e, t) {
+        never => tt.Red.stay(e.l, s, t, fuel),
+        nothing => tt.Env.go_on(depth - 1, fuel - 1, e, g, up, t),
+        one(k) => match tt.Env.arg(depth - 1, fuel - 1, e, g, up, t, k) {
+          red(t, fuel, q, ok) => {
+            ghost let m = tt.of(t);
+            match tt.Env.go_on(depth - 1, fuel - 1, e, g, up, t) {
+              red(r, fuel, q2, ok2) => tt.Red.red(r, fuel, tt.Path.then(m, q, q2)),
+            }
+          },
+        },
+        two(j, k) => match tt.Env.arg(depth - 1, fuel - 1, e, g, up, t, j) {
+          red(t, fuel, q, ok) => {
+            ghost let m = tt.of(t);
+            match tt.Env.arg(depth - 1, fuel - 1, e, g, up, t, k) {
+              red(t, fuel, q2, ok2) => {
+                ghost let n = tt.of(t);
+                match tt.Env.go_on(depth - 1, fuel - 1, e, g, up, t) {
+                  red(r, fuel, q3, ok3) => tt.Red.red(
+                    r, fuel, tt.Path.then(m, q, tt.Path.then(n, q2, q3))
+                  ),
+                }
+              },
+            }
+          },
+        },
+      }
+    }
+  }
+
+  // The same where the arguments that decide it are computed, too.
+  fn tt.Env.go_on(
+    depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, t: tt.Tree
+  ) -> tt.Red(e.l, tt.below(tt.scope_of(g), up), tt.of(t))
+    where 0 <= up decreases depth {
+    ghost let s = tt.below(tt.scope_of(g), up);
+    if depth <= 0 || fuel <= 0 {
+      tt.Red.stay(e.l, s, t, 0)
+    } else {
+      match tt.Env.unfold(e, t) {
+        none => tt.Red.stay(e.l, s, t, fuel),
+        large => tt.Red.stay(e.l, s, t, 0),
+        some(r, w, ok) => if !tt.Vars.fine(g, up, r) {
+          tt.Tree.free(r);
+          tt.Red.stay(e.l, s, t, 0)
+        } else {
+          ghost let _ = tt.Vars.fine_is(g, up, r);
+          ghost let m = tt.of(r);
+          ghost let _ = tt.unfolds_steps(e.l, s, tt.of(t), m);
+          tt.Tree.free(t);
+          match tt.Env.head(depth - 1, tt.spend(fuel, w), e, g, up, r) {
+            red(r, fuel, q, ok2) => tt.Red.red(r, fuel, tt.Path.then(m, tt.Path.step, q)),
+          }
+        },
+      }
+    }
+  }
+
+  // The call `t` with the argument `k` from the end computed.
+  fn tt.Env.arg(
+    depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, t: tt.Tree, k: i64
+  ) -> tt.Red(e.l, tt.below(tt.scope_of(g), up), tt.of(t))
+    where 0 <= up decreases depth {
+    ghost let s = tt.below(tt.scope_of(g), up);
+    if depth <= 0 || fuel <= 0 {
+      tt.Red.stay(e.l, s, t, 0)
+    } else {
+      match t {
+        app(f, x) => {
+          ghost let _ = tt.Term.eq_refl(tt.of(f));
+          ghost let _ = tt.Term.eq_refl(tt.of(x));
+          if k == 0 {
+            match tt.Env.head(depth - 1, fuel - 1, e, g, up, x) {
+              red(x, fuel, q, ok) => tt.Red.red(
+                tt.Tree.app(f, x), fuel, tt.Path.app(tt.Path.none, q)
+              ),
+            }
+          } else {
+            match tt.Env.arg(depth - 1, fuel - 1, e, g, up, f, k - 1) {
+              red(f, fuel, q, ok) => tt.Red.red(
+                tt.Tree.app(f, x), fuel, tt.Path.app(q, tt.Path.none)
+              ),
+            }
+          }
+        },
+        whole => tt.Red.stay(e.l, s, whole, fuel),
+      }
+    }
+  }
+}

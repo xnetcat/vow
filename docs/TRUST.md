@@ -66,6 +66,9 @@ Also trusted:
 - In a library for C (`vow build --emit`): whoever calls it. A function tests its conditions where a program can test them; the header lists the others.
 - What `vow` remembers of earlier runs, in the directory `.vow-cache`: see below. `--no-cache` uses none of it.
 
+A third checker, [`apps/vcheck`](internals/self.md), is written in Vow, with written rules and a proof that it follows them. It knows a part of the core language, and `vow check` does not
+use it: nothing above is trusted less because of it. It is compared with the second checker in the tests.
+
 `vow check FILE` lists the `axiom`s that your own files declare and the laws of the library that the program uses.
 
 ## What is remembered
@@ -143,7 +146,7 @@ A mistake in `crates/cache/src/ahead.rs` or in `crates/core/src/workers.rs` can 
 | `vow test`, `vow bench`, and the tool `test` of `vow mcp` | the tests and measurements, with your rights. `vow bench --against DIR` runs the executables in `DIR`, `vow bench -- COMMAND` the command |
 | `vow doc --run-examples` | every example in the comments, with your rights |
 | `vow doc` | the examples that do nothing outside of their own process, in a process with limits of time and, on Linux, of memory; the others are checked and not run |
-| `vow check`, `build`, `lint`, `fmt`, `expand`, `effects`, `query`, `lsp`, `add`, `fetch`, and the other tools of `vow mcp` | no program. A `derive` that the project has, and what a proof computes, is evaluated in the compiler, where there are no files, no network and no other programs, within limits |
+| `vow check`, `build`, `lint`, `fmt`, `expand`, `effects`, `query`, `core`, `lsp`, `add`, `fetch`, and the other tools of `vow mcp` | no program. A `derive` that the project has, and what a proof computes, is evaluated in the compiler, where there are no files, no network and no other programs, within limits |
 
 The lenses **Run**, **Run test** and **Run benchmark** of an editor start `vow run`, `vow test` and `vow bench` when you click them. `vow add` and `vow fetch` start `git`, which runs nothing of what it fetches.
 

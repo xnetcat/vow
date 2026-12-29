@@ -1,11 +1,13 @@
 //! The commands around packages and source files: `vow new`, `add`, `fetch`, `test`, `bench`, `lint`, `profile`, `doc`, `fmt`,
-//! `expand`, `effects`, `query`, `guide`, `lsp` and `mcp`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
+//! `expand`, `effects`, `core`, `query`, `guide`, `lsp` and `mcp`. Exit status as for the other commands: 0 success, 1 diagnostics, 2 usage or IO
 //! error.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod bench;
 #[cfg(not(target_arch = "wasm32"))]
 mod completions;
+#[cfg(not(target_arch = "wasm32"))]
+mod core;
 #[cfg(not(target_arch = "wasm32"))]
 mod doc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -55,6 +57,7 @@ pub const NAMES: &[&str] = &[
     "fmt",
     "expand",
     "effects",
+    "core",
     "query",
     "guide",
     "lsp",
@@ -101,6 +104,7 @@ pub fn run(argv: &[String]) -> ExitCode {
         Some("update") => update::update(rest),
         Some("completions") => completions::completions(rest),
         Some("effects") => effects::effects(rest),
+        Some("core") => core::core(rest),
         Some("mcp") => mcp::mcp(rest),
         _ => Err(Failure::Usage("unknown command".into())),
     };
