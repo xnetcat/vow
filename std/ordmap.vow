@@ -15,8 +15,9 @@
 // ends, the size of the nodes, that the key at the place that `ordmap.find` gives is the one that was looked for
 // (`ordmap.find_is`), and that `floor`, `ceiling`, `below` and `above` give a key on their side of it
 // (`ordmap.floor_is` and so on). The search among the keys of a node finds the place that divides them, which among keys
-// in order divides all of them (`ordmap.cut_is`). What is tested only: that a key that is in the map is found, and that
-// the keys come in order.
+// in order divides all of them (`ordmap.cut_is`). `std/laws/ordmap.vow` has the laws for an order: a key that was put in is
+// found, the other keys keep their values, and the keys come in order, also after `set` and `update`. What is tested only:
+// the same after `remove`, `pop_first` and `pop_last`.
 
 import "std/eq.vow";
 import "std/option.vow";

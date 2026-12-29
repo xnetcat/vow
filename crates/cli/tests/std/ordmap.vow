@@ -1,4 +1,6 @@
 // `std/ordmap.vow` against an array that holds the value of every key, or 0.
+import "std/laws/ordmap.vow";
+import "std/laws/seq.vow";
 import "std/ordmap.vow";
 import "std/random.vow";
 import "std/sort.vow";
@@ -388,6 +390,82 @@ proc test.what_is_found_is_proved_to_be_the_key() -> Bool {
       break(ok)
     }
   };
+  ordmap.free(i64, i64, at_most, m, fn(k) => Unit.unit, fn(v) => Unit.unit);
+  ok
+}
+
+// ----- The laws of `std/laws/ordmap.vow` -----
+
+// Stock by the number of the article. `right` goes along, so that the laws can be used on every one.
+type laws.Stock : Own {
+  stock(m: ordmap.Map(i64, i64, at_most), ghost right: ordmap.Right(i64, i64, at_most, m)),
+}
+
+fn laws.arrive(m: ordmap.Map(i64, i64, at_most), article: i64, n: i64) -> ordmap.Map(
+  i64, i64, at_most
+) {
+  ordmap.update(i64, i64, at_most, m, article, 0, fn(old) => old +% n)
+}
+
+// A delivery changes the stock of its article, and of no other.
+fn laws.arrived(
+  ghost m: ordmap.Map(i64, i64, at_most), ghost right: ordmap.Right(i64, i64, at_most, m),
+  ghost article: i64, ghost other: i64, ghost n: i64
+) -> ordmap.get(laws.arrive(m, article, n), article, 0) == ordmap.get(m, article, 0) +% n
+  && ordmap.get(laws.arrive(m, article, n), other, 0) == ordmap.get(m, other, 0)
+  where room: ordmap.room(i64, i64, at_most, m), ne: article != other {
+  ghost let order: sort.Preorder(i64, at_most) = sort.i64_order();
+  ghost let here = ordmap.get_update(order, m, article, 0, fn(old) => old +% n, 0, right, room);
+  ghost let there = ordmap.get_update_other(
+    order, m, article, 0, fn(old) => old +% n, other, 0, right, room, auto
+  );
+  auto
+}
+
+// Of the first two entries the second has the larger key, after a delivery as well.
+fn laws.in_order(
+  ghost m: ordmap.Map(i64, i64, at_most), ghost right: ordmap.Right(i64, i64, at_most, m),
+  ghost article: i64, ghost n: i64, ghost k: i64, ghost v: i64, ghost l: i64, ghost w: i64,
+  ghost rest: seq.Seq(ordmap.Entry(i64, i64)),
+  ghost is: Eq(
+    seq.Seq(ordmap.Entry(i64, i64)), ordmap.items(i64, i64, at_most, laws.arrive(m, article, n)),
+    seq.Seq.more(ordmap.Entry.entry(k, v), seq.Seq.more(ordmap.Entry.entry(l, w), rest))
+  ),
+) -> k < l
+  where room: ordmap.room(i64, i64, at_most, m) {
+  ghost let next = ordmap.update_right(
+    i64, i64, at_most, sort.i64_order(), m, article, 0, fn(old) => old +% n, right, room
+  );
+  ghost let sorted = ordmap.items_sorted(i64, i64, at_most, laws.arrive(m, article, n), next);
+  ghost let less = sorted.each(seq.Seq.none(), k, v, seq.Seq.none(), l, w, rest, is);
+  auto
+}
+
+fn laws.deliver(s: laws.Stock, article: i64, n: i64) -> laws.Stock {
+  let stock(m, right) = s;
+  if ordmap.room(i64, i64, at_most, m) with room {
+    ghost let next = ordmap.update_right(
+      i64, i64, at_most, sort.i64_order(), m, article, 0, fn(old) => old +% n, right, room
+    );
+    laws.Stock.stock(laws.arrive(m, article, n), next)
+  } else {
+    laws.Stock.stock(m, right)
+  }
+}
+
+proc test.the_laws_go_with_a_map_that_grows() -> Bool {
+  let s = loop (
+    i: i64 = 0,
+    s: laws.Stock = laws.Stock.stock(
+      ordmap.new(i64, i64, at_most), ordmap.right_new(i64, i64, at_most)
+    ),
+  ) -> laws.Stock {
+    if i < 5000 { continue(i + 1, laws.deliver(s, i64.rem(i * 7, 1000), i)) } else { break(s) }
+  };
+  let stock(m, _) = s;
+  // Article 21 came with 3, 1003, 2003, 3003 and 4003.
+  let ok = ordmap.len(i64, i64, at_most, m) == 1000
+    && ordmap.get(i64, i64, at_most, m, 21, 0) == 10015;
   ordmap.free(i64, i64, at_most, m, fn(k) => Unit.unit, fn(v) => Unit.unit);
   ok
 }

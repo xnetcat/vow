@@ -307,6 +307,32 @@ fn the_laws_of_queues_prove_no_more_than_is_so() {
     assert!(!program("deque.items(deque.swap(d, 1, a).rest), deque.items(d)", swap));
 }
 
+#[test]
+fn the_laws_of_ordered_maps_prove_no_more_than_is_so() {
+    let dir = TempDir::new("ordmap_laws");
+    let program = |claim: &str, given: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/ordmap.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/sort.vow\";\n\
+             fn le(x: i64, y: i64) -> Bool {{ x <= y }}\n\
+             fn claim(ghost order: sort.Preorder(i64, le), ghost m: ordmap.Map(i64, i64, le), ghost right: ordmap.Right(i64, i64, le, m), ghost a: i64, ghost b: i64)\n  \
+             -> {claim} where room: ordmap.room(i64, i64, le, m){given} {{\n  ghost let is = {uses};\n  auto\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let set = "ordmap.set(i64, i64, le, m, a, 5)";
+    let same = "ordmap.get_set(order, m, a, 5, 0, right, room)";
+    assert!(program(&format!("ordmap.get({set}, a, 0) == 5"), "", same));
+    assert!(!program(&format!("ordmap.get({set}, a, 0) == 6"), "", same));
+    assert!(!program(&format!("ordmap.get({set}, b, 0) == 5"), "", same));
+    let other = "ordmap.get_set_other(order, m, a, 5, b, 0, right, room, auto)";
+    assert!(program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a != b", other));
+    assert!(!program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a <= b", other));
+    assert!(!program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, a, 0)"), ", ne: a != b", other));
+}
+
 /// `sort.stable_keeps` is about the stable sort and about elements that may both stand first.
 #[test]
 fn the_laws_of_sorting_prove_no_more_than_is_so() {
