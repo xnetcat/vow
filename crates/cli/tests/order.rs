@@ -1509,6 +1509,7 @@ proc main() -> i64 {
             std::fs::read(&to).unwrap().len()
         };
         let (a, b) = (size("with", with), size("without", without));
-        assert!(a.abs_diff(b) <= 32, "{target}: {a} bytes with levels, {b} without");
+        // Not one word more, also not in what a new thread is given.
+        assert_eq!(a, b, "{target}: {a} bytes with levels, {b} without");
     }
 }

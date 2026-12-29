@@ -15,6 +15,8 @@
 //! charged and what can still be is never more than the three quarters, however often blocks are copied on the way.
 //! A program that drops what it has and does not allocate any more pays nothing for that.
 //!
+//! What is refused, and the small blocks, go back when the program waits ([`rest`](super::rest)).
+//!
 //! With threads all of this runs with the lock held. Blocks in quick lists, in the store and those that
 //! threads keep are in use for the heap, so they stay. A library for C has all of this, and a program for
 //! WebAssembly none: a module cannot give memory back.
@@ -32,12 +34,14 @@ const NOW: i64 = FREED;
 /// if that is later.
 pub const NEXT: i64 = FREED + 16;
 /// [`LIVE_BYTES`] when it was last looked.
-const LIVED: i64 = FREED + 24;
+pub(super) const LIVED: i64 = FREED + 24;
 /// The bytes that were given back and, as far as is known, not needed again.
-const CLEAN: i64 = FREED + 32;
+pub(super) const CLEAN: i64 = FREED + 32;
 /// The end of what was ever used of the heap, when it was last looked.
 const USED: i64 = FREED + 40;
-const _: () = assert!(USED + 8 <= HEAP_START);
+/// The time from which on there may be another [`rest`](super::rest). Its last bit is 1 if the last one was not finished.
+pub(super) const AGAIN: i64 = FREED + 48;
+const _: () = assert!(AGAIN + 8 <= ROOM);
 /// A program for tests does not wait: its clock stands still, and its blocks are small.
 const NS_PER_BYTE: i64 = if cfg!(test) { 0 } else { 4 };
 /// How far the budget may run ahead, for each byte of the heap: as if three quarters of them were needed again.
@@ -142,7 +146,7 @@ impl FnTable {
     }
 
     /// `rt.discard(a, end) -> Unit`: gives the whole pages between two addresses back.
-    fn discard(&mut self) -> FuncId {
+    pub(super) fn discard(&mut self) -> FuncId {
         self.memo("rt.discard", |t, _| {
             let page = t.gives_back;
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);

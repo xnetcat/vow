@@ -2560,7 +2560,7 @@ Lowering (`crates/lower`) does this:
 - Memory is one linear address space managed by an allocator that is part of every program that
   allocates. Adjacent free blocks are merged, small ones at the latest before the heap would grow,
   so a program whose live memory is bounded has a bounded heap. A string or vector that is the last
-  block in the heap grows where it is. In native programs the pages inside of free space of 1 MiB and more may go
+  block in the heap grows where it is. In native programs the pages inside of free space may go
   back to the system while the program runs.
 - `Array(T, n)` is a pointer to a block holding the length and `n` elements. `T` must be a closed,
   non-linear runtime type.

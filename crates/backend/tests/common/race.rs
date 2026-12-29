@@ -527,6 +527,8 @@ pub struct Machine<'m> {
     pub started: usize,
     /// Functions whose ordinary loads need no order: whatever they get does no harm.
     pub careless: Vec<usize>,
+    /// The address of a lock whose word a program for a system may ask for with `LoadWord`. That reads 8 bytes, and a lock has 4 here, where no program asks.
+    pub asked_lock: Option<usize>,
     /// The vector instructions that accessed memory.
     pub vectors: BTreeSet<(usize, usize)>,
     /// This one runs rarely.
@@ -577,6 +579,7 @@ impl<'m> Machine<'m> {
             output: vec![],
             started: 0,
             careless: vec![],
+            asked_lock: None,
             slow: 0,
             vectors: BTreeSet::new(),
             switches: 1,
@@ -841,6 +844,7 @@ impl<'m> Machine<'m> {
 
     /// An atomic access of thread `t`: a read, a write, or both.
     fn atomic(&mut self, t: usize, at: usize, n: usize, reads: bool, writes: bool) -> Step<()> {
+        let n = if self.asked_lock.map(|a| a + self.module.base) == Some(at) && !writes { 4 } else { n };
         self.there(t, at, n)?;
         for b in at..at + n {
             if !self.is_before(self.written[b], t) {

@@ -3530,20 +3530,50 @@ fn emit_grow(asm: &mut Asm) {
     mov_r_rm(asm, R10, COMMITTED);
     enc(asm, true, false, &[CMP], R8, Rm::R(R10));
     asm.jcc(CC_BE, set_size);
-    enc(asm, true, false, &[LEA], RSI, based(R8, x86::COMMIT_CHUNK - 1));
+    let ahead = !x86mac::is_mac(asm) && asm.windows.is_none();
+    let (commit, failed) = (asm.label(), asm.label());
+    // How much more than needed: a part of the size, so that this happens seldom, and pages of 2 MB fit in. What nobody touches costs nothing.
+    mov_r_imm(asm, RSI, 0, false);
+    if ahead {
+        let little = asm.label();
+        mov_r_rm(asm, RSI, Rm::R(R8));
+        asm.bytes(&[0x48, 0xC1, 0xEE, large::AHEAD_SHIFT]); // shr rsi, 2
+        alu_imm(asm, 7, Rm::R(RSI), large::MOST_AHEAD);
+        asm.jcc(CC_BE, little);
+        mov_r_imm(asm, RSI, large::MOST_AHEAD.into(), false);
+        asm.bind(little);
+    }
+    asm.bind(commit);
+    let rounded = Rm::M { base: Some(R8), index: Some((RSI, 0)), disp: x86::COMMIT_CHUNK - 1 };
+    enc(asm, true, false, &[LEA], RSI, rounded);
     alu_imm(asm, 4, Rm::R(RSI), -x86::COMMIT_CHUNK); // and rsi, -CHUNK
+    if ahead {
+        let inside = asm.label();
+        enc(asm, true, false, &[CMP], RSI, RESERVED);
+        asm.jcc(CC_BE, inside);
+        mov_r_rm(asm, RSI, RESERVED);
+        asm.bind(inside);
+    }
     mov_r_rm(asm, R9, Rm::R(RSI)); // new committed size
     enc(asm, true, false, &[SUB], RSI, Rm::R(R10)); // length to commit
     enc(asm, true, false, &[LEA], RDI, based(R10, HEAP));
     x86c::moved(asm, RDI);
     mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
     mov_r_imm(asm, RAX, 10, false);
-    x86mac::kernel(asm, 10); // mprotect (preserves r8, r9)
+    x86mac::kernel(asm, 10); // mprotect (preserves r8, r9, and on Linux r10)
     enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
-    asm.jcc(CC_NE, refused);
+    asm.jcc(CC_NE, if ahead { failed } else { refused });
     mov_rm_r(asm, COMMITTED, R9);
-    if !x86mac::is_mac(asm) && asm.windows.is_none() {
+    if ahead {
         large::look(asm, WISH, RESERVED);
+        asm.jmp(set_size);
+        // A system that counts what is promised may still have what is needed.
+        asm.bind(failed);
+        enc(asm, true, false, &[LEA], RSI, based(R8, x86::COMMIT_CHUNK));
+        enc(asm, true, false, &[CMP], R9, Rm::R(RSI));
+        asm.jcc(CC_B, refused);
+        mov_r_imm(asm, RSI, 0, false);
+        asm.jmp(commit);
     }
     asm.bind(set_size);
     mov_r_rm(asm, RAX, SIZE);
