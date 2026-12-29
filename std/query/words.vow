@@ -841,19 +841,20 @@ fn query.go_on(st: query.Lex, i: i64) -> query.Lex {
   if i < 0 { query.spoilt(st) } else { query.Lex.lex(i, st.params, st.out, false) }
 }
 
-fn query.end_of_line(ref s: Str, t: query.Tree, st: query.Skip) -> query.Skip {
+// The end of a comment `--`: for PostgreSQL a carriage return ends the line, too.
+fn query.end_of_line(ref s: Str, post: Bool, t: query.Tree, st: query.Skip) -> query.Skip {
   match t {
     leaf => {
       let b = query.at(s, st.i);
-      if b == 10 || b == -1 {
+      if b == 10 || b == 13 && post || b == -1 {
         query.Skip.skip(st.i, true)
       } else {
         query.Skip.skip(st.i + 1, false)
       }
     },
     two(a, b) => {
-      let st = query.end_of_line(s, a, st);
-      if st.over { st } else { query.end_of_line(s, b, st) }
+      let st = query.end_of_line(s, post, a, st);
+      if st.over { st } else { query.end_of_line(s, post, b, st) }
     },
   }
 }
@@ -872,7 +873,7 @@ fn query.lex_piece(ref s: Str, post: Bool, d: query.Dict, b: i64, st: query.Lex)
   } else if c == 's' {
     let next = query.at(s, st.i +% 1);
     if b == '-' && next == '-' {
-      query.go_on(st, query.end_of_line(s, query.rounds(), query.Skip.skip(st.i, false)).i)
+      query.go_on(st, query.end_of_line(s, post, query.rounds(), query.Skip.skip(st.i, false)).i)
     } else if b == '/' && next == '*' {
       // One comment in another ends in different places in the two dialects.
       query.go_on(st, query.skip(s, st.i + 2, '*', '/', false, 12074))
