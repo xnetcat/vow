@@ -846,6 +846,13 @@ impl World {
                 }
                 self.node(&text(memory, a[0])).and(Err(EINVAL))
             }
+            SysOp::ReadlinkAt => {
+                if a[3] <= 0 {
+                    return Err(EINVAL);
+                }
+                let path = self.path_at(a[0], &text(memory, a[1]))?;
+                self.node(&path).and(Err(EINVAL))
+            }
         }
     }
 

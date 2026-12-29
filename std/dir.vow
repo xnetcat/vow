@@ -112,6 +112,33 @@ proc dir.look(ref h: io.Handle, ref name: Str) -> fs.Metadata {
   r
 }
 
+// Where the link `name` in `h` leads, as `fs.read_link` says it: the text in the link, which goes from `h` if it is not absolute. `io.invalid()` for what is no link.
+proc dir.read_link_name(ref h: io.Handle, ref name: Str) -> io.Text {
+  match fs.path(name) {
+    bad => io.Text.error(io.invalid()),
+    ok(p, last, lo, hi) => {
+      let r = match fs.read_link_at_once(4096, h, p, Bytes.new(4096, 0), 4096, last) {
+        error(b, code) => {
+          Bytes.drop(b);
+          io.Text.error(code)
+        },
+        ok(b, count) => {
+          // A path as long as this one is cut off; no system lets one be used.
+          let r = if count < 4096 {
+            io.Text.ok(text.append_bytes("", 4096, b, 0, count))
+          } else {
+            io.Text.error(36)
+          };
+          Bytes.drop(b);
+          r
+        },
+      };
+      Str.drop(p);
+      r
+    },
+  }
+}
+
 proc dir.make_name(ref h: io.Handle, ref name: Str) -> io.Done {
   let ok(p, last, lo, hi) = fs.path(name) else { bad => io.Done.error(io.invalid()) };
   let r = if dir.is_draft_name(name) {

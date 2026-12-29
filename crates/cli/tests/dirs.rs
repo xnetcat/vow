@@ -595,8 +595,9 @@ fn what_is_no_file_and_what_cannot_be_read() {
     std::fs::set_permissions(dir.path("top/dark"), std::fs::Permissions::from_mode(0o300)).expect("mode");
     for target in WITH_WASI {
         check(target, &dir, "top", &[("read|pipe", INVALID)]);
-        // Linux opens it as a place alone, for which WASI has no word.
-        if cfg!(target_os = "linux") && target != Target::Wasi {
+        // Linux, and macOS for a native program, open it as a directory to pass through, for which WASI and the host of a page on macOS have no word.
+        let passes = cfg!(target_os = "linux") && target != Target::Wasi;
+        if passes || cfg!(target_os = "macos") && matches!(target, Target::Native | Target::Plain) {
             check(target, &dir, "top", &[("write|dark/y|new", "ok"), ("read|dark/x", "seen")]);
             // Root may read every directory.
             if std::fs::read_dir(dir.path("top/dark")).is_err() {
@@ -605,6 +606,19 @@ fn what_is_no_file_and_what_cannot_be_read() {
         }
     }
     std::fs::set_permissions(dir.path("top/dark"), std::fs::Permissions::from_mode(0o700)).expect("mode");
+}
+
+/// `dir.read_link_name` says what stands in a link, of a name in an open directory.
+#[cfg(unix)]
+#[test]
+fn where_a_link_leads() {
+    let dir = Dir::new("dir-leads");
+    std::fs::create_dir_all(dir.path("top/in")).expect("a directory");
+    std::fs::write(dir.path("top/in/f"), "seen").expect("a file");
+    std::os::unix::fs::symlink("../there/\u{e9}", dir.path("top/in/l")).expect("a link");
+    for target in WITH_WASI {
+        check(target, &dir, "top", &[("leads|in/l", "../there/\u{e9}"), ("leads|in/f", INVALID), ("leads|in/none", NOT_FOUND)]);
+    }
 }
 
 /// A page takes a link to a file of its directory for that file, also by way of another link, and none that leads out of it.

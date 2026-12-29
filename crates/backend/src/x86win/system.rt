@@ -1637,6 +1637,17 @@ fn sys_readlink(text, to, size) {
   return e;
 }
 
+// The path `from`, as Windows writes it, at `to`, as much of it as fits in `size` bytes.
+fn link_text(from, to, size) {
+  let whole = text_of(with_slashes(from));
+  if whole == 0 { return -ENOMEM; }
+  // As on Linux what does not fit is cut off.
+  let bytes = least(length(whole), size);
+  copy(to, whole, bytes);
+  free(whole);
+  return bytes;
+}
+
 fn read_link(text, to, size) {
   if size <= 0 { return -EINVAL; }
   let number = made_up(text, 0);
@@ -1662,13 +1673,7 @@ fn read_link(text, to, size) {
   let from = leads(handle, at, data);
   CloseHandle(handle);
   if from < 0 { return from; }
-  let whole = text_of(with_slashes(from));
-  if whole == 0 { return -ENOMEM; }
-  // As on Linux what does not fit is cut off.
-  let bytes = least(length(whole), size);
-  copy(to, whole, bytes);
-  free(whole);
-  return bytes;
+  return link_text(from, to, size);
 }
 
 fn link_size(handle, at) {
@@ -1703,7 +1708,8 @@ fn leads(handle, at, data) {
     u16[from + u16[data + 10]] = 0;
     if has_name(from, relative) { return from; }
   }
-  // It leads to a volume or a device by its number, or in a way that only the system knows. Where that is, the system says.
+  // It leads to a volume or a device by its number, or in a way that only the system knows. Where that is, the system says, if the path is there.
+  if at == 0 { return -EOPNOTSUPP; }
   let own[2 * UNITS];
   if !final_name(handle, own) { return -EOPNOTSUPP; }
   let there = CreateFileW(at, ATTRIBUTES, SHARE, 0, EXISTING, ANY_KIND, 0);
@@ -2038,6 +2044,22 @@ fn sys_openat(number, text, flags, mode) {
   let e = open_in(number, text, access, share, disposition, 0, attributes, handle);
   if e { return e; }
   return opened(u64[handle], flags | 0x20000, 0);
+}
+
+// The same for a name in the directory with this number.
+fn sys_readlinkat(number, text, to, size) {
+  if size <= 0 { return -EINVAL; }
+  let handle[8];
+  let e = open_in(number, text, 0, SHARE, THERE, 0, 0, handle);
+  if e == -EINVAL { return -EOPNOTSUPP; }
+  if e { return e; }
+  let data[2 * UNITS + 16];
+  // Without the path of the link the system cannot be asked where a disk or a device that it names by its number is.
+  let from = leads(u64[handle], 0, data);
+  CloseHandle(u64[handle]);
+  if from == -NO_LINK { return -EINVAL; }
+  if from < 0 { return from; }
+  return link_text(from, to, size);
 }
 
 fn sys_statat(number, text, to, how) {
