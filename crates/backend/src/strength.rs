@@ -10,7 +10,7 @@
 //! variables would take two registers and two additions.
 
 use crate::mir::{def_blocks, BinOp, Cfg, Class, Edge, Fun, Inst, Lists, Map, Op, Term, B, NONE, V};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// What a loop does to its variable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,7 +100,7 @@ struct Entry {
 struct Pass<'a> {
     f: &'a mut Fun,
     /// Of the function as it was.
-    cfg: Rc<Cfg>,
+    cfg: Arc<Cfg>,
     /// The uses there were at first. One that is no longer there is skipped.
     uses: Lists<Use>,
     /// Uses that came later.
@@ -125,7 +125,7 @@ struct Turn {
 }
 
 impl Pass<'_> {
-    fn new(f: &mut Fun, cfg: Rc<Cfg>) -> Pass<'_> {
+    fn new(f: &mut Fun, cfg: Arc<Cfg>) -> Pass<'_> {
         let mut all: Vec<(V, Use)> = Vec::new();
         for (b, block) in f.blocks.iter().enumerate() {
             let b = b as B;

@@ -65,6 +65,8 @@ pub(crate) struct W<'b> {
     apart: Option<Vec<u8>>,
     /// The terms that may come again, unless each is to be written out where it stands.
     twice: Option<Twice>,
+    /// See [`SHORT`].
+    short: usize,
 }
 
 /// The terms that something else holds, too. Only those that come again get [`KEEP`] and a number, so that what is written says
@@ -108,7 +110,7 @@ impl Twice {
 
 impl<'b> W<'b> {
     pub fn new(out: &'b mut Vec<u8>, base: Base, anchor: Option<Anchor<'b>>) -> W<'b> {
-        W { out, base, anchor, apart: None, twice: None }
+        W { out, base, anchor, apart: None, twice: None, short: SHORT }
     }
 
     fn u8(&mut self, x: u8) {
@@ -328,7 +330,7 @@ impl<'b> W<'b> {
     /// Writes `t`. One that a declaration has in several places is written once, and named by its number in the others: the type of
     /// `P.p(x, x)` has that of `x` twice, and written as a tree it would double with each such call.
     pub fn term(&mut self, t: &TermRef) {
-        let long = self.out.len() > SHORT;
+        let long = self.out.len() > self.short;
         if let (true, Some(twice), Term::App { .. }, 2..) = (long, &mut self.twice, &**t, Rc::strong_count(t)) {
             match twice.seen.entry(Rc::as_ptr(t)) {
                 Entry::Occupied(n) => {
@@ -531,8 +533,18 @@ impl<'b> W<'b> {
 
 /// Serialises `d` with spans relative to its own span.
 pub(crate) fn encode_decl(d: &Decl, anchor: Option<Anchor>) -> Vec<u8> {
+    encode_from(d, anchor, SHORT)
+}
+
+/// The same for another thread, which reads a declaration that holds each term as often as `d` does, from the first byte on: so what is
+/// written of it later has the same bytes.
+pub(crate) fn encode_shared(d: &Decl) -> Vec<u8> {
+    encode_from(d, None, 0)
+}
+
+fn encode_from(d: &Decl, anchor: Option<Anchor>, short: usize) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut w = W::new(&mut out, Base::of(d.span()), anchor);
+    let mut w = W { short, ..W::new(&mut out, Base::of(d.span()), anchor) };
     // The terms are alive while they are written, so an address stands for one of them.
     w.twice = Some(Twice::default());
     w.decl(d);

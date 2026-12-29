@@ -58,7 +58,7 @@ pub(crate) mod turns;
 
 use crate::check::Validated;
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES, MAX_WASM_FUNCTION_BYTES, MAX_WASM_MEMORY};
-use crate::middle::{call_sites, middle};
+use crate::middle::{call_sites, each_of, middle};
 use crate::mir::{
     min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Edge, Elem, FBinOp, FUnOp, Fun, Inst, Map, Op, RtFn, Term, WideOp, B, NONE, V,
 };
@@ -209,15 +209,15 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
     let mut roots = vec![program.main.0];
     roots.extend(program.exports.iter().map(|e| e.func.0));
     let records = Records::for_wasm(program, &validated.layout);
-    let mut module = middle(program, validated, &records, &traits, &roots)?;
+    let mut module = middle(program, validated, &records, &traits, &roots, options.workers)?;
     if !records.targets.is_empty() {
         // `run`. A thread of its own is as rare as the one of `main`.
         roots.push(program.funcs.len() as u32);
     }
     if vectors && !options.small {
-        vector::run(&mut module, &[Isa::Wasm], vector::MAX_ARGS);
+        vector::run(&mut module, &[Isa::Wasm], vector::MAX_ARGS, options.workers)?;
     }
-    let order = std::mem::take(&mut module.order);
+    let order = module.order.clone();
     // The smallest module only has ways out of the loops that `main` runs: an export is called again soon.
     let rare = rare(&module.funs, &order, if options.small { &roots[..1] } else { &roots });
     let layout = &validated.layout;
@@ -232,10 +232,12 @@ pub(crate) fn emit(program: &Program, validated: &Validated, options: &Options) 
         }
     }
     let mut turns = validated.uses.turns.then(|| Turns::new(&module.funs, options.small));
+    for (i, f, _) in each_of(&mut module, options.workers, |f, effects| mopt::finish(f, effects, &traits))? {
+        module.funs[i] = Some(f);
+    }
     let (mut total, mut kernels) = (0, Kernels::default());
     wasm::assemble(program, validated, &records, &order, |i, shared, idx| {
         let mut f = module.funs[i].take().expect("reached functions are kept");
-        mopt::finish(&mut f, &module.effects, &traits);
         if let Some(t) = &mut turns {
             t.count(&mut f, i);
         }

@@ -17,6 +17,8 @@
 
 use crate::mir::{Fun, Inst, Op, Term, V};
 use crate::mopt::{self, Effects};
+use crate::BackendError;
+use vow_core::workers;
 
 /// The most times all functions are looked at for one question.
 const MAX_PASSES: usize = 20;
@@ -28,7 +30,7 @@ struct Program<'a> {
 
 /// Changes the types of the functions other than `roots`, and simplifies them where that
 /// helped.
-pub(crate) fn thin(funs: &mut [Option<Fun>], roots: &[u32], effects: &[Effects]) {
+pub(crate) fn thin(funs: &mut [Option<Fun>], roots: &[u32], effects: &[Effects], threads: usize) -> Result<(), BackendError> {
     let tail = |f: &Fun| f.blocks.iter().any(|b| matches!(b.term, Term::Tail { .. }));
     debug_assert!(!funs.iter().flatten().any(tail), "this comes before tail calls are made");
     let mut root = vec![false; funs.len()];
@@ -40,13 +42,13 @@ pub(crate) fn thin(funs: &mut [Option<Fun>], roots: &[u32], effects: &[Effects])
         p.results(&mut changed);
         p.constants(&mut changed);
         p.needed(&mut changed);
-        for (f, _) in p.funs.iter_mut().zip(&changed).filter(|c| *c.1) {
-            mopt::simplify(f.as_mut().expect("a function that changed"), effects);
-        }
+        let those = p.funs.iter_mut().zip(&changed).filter(|c| *c.1).map(|(f, _)| f.as_mut().expect("a function that changed")).collect();
+        workers::each(threads, those, |f| mopt::simplify(f, effects)).ok_or_else(crate::panicked)?;
         if !changed.contains(&true) {
             break;
         }
     }
+    Ok(())
 }
 
 /// What is known of a value: nothing yet, that it is always `T`, or that it is not.
@@ -56,6 +58,9 @@ enum Fact<T> {
     Is(T),
     No,
 }
+
+/// What a call gives: this, or whatever is known of parameter `j` of function `i`.
+type Passed = Result<Fact<Op>, (usize, usize)>;
 
 impl<T: Copy + PartialEq> Fact<T> {
     /// Takes in one more case; returns whether that changed anything.
@@ -160,6 +165,19 @@ impl Program<'_> {
         for (i, f) in self.each() {
             is[i] = vec![if self.root[i] { Fact::No } else { Fact::Open }; f.params.len()];
         }
+        // Which function gets what as which parameter.
+        let mut passed: Vec<(usize, usize, Passed)> = Vec::new();
+        for (i, f) in self.each() {
+            for (g, args, _) in calls(f) {
+                passed.extend(args.iter().enumerate().map(|(k, a)| {
+                    let what = match a {
+                        Op::I(_) | Op::F(_) => Ok(Fact::Is(*a)),
+                        Op::V(v) => f.params.iter().position(|p| p == v).map_or(Ok(Fact::No), |j| Err((i, j))),
+                    };
+                    (g, k, what)
+                }));
+            }
+        }
         let mut again = true;
         let mut passes = 0;
         while std::mem::take(&mut again) {
@@ -167,16 +185,9 @@ impl Program<'_> {
             if passes > MAX_PASSES {
                 return;
             }
-            for (i, f) in self.each() {
-                for (g, args, _) in calls(f) {
-                    for (k, a) in args.iter().enumerate() {
-                        let case = match a {
-                            Op::I(_) | Op::F(_) => Fact::Is(*a),
-                            Op::V(v) => f.params.iter().position(|p| p == v).map_or(Fact::No, |j| is[i][j]),
-                        };
-                        again |= is[g][k].meet(case);
-                    }
-                }
+            for (g, k, what) in &passed {
+                let case = what.unwrap_or_else(|(i, j)| is[i][j]);
+                again |= is[*g][*k].meet(case);
             }
         }
         for (i, f) in self.funs.iter_mut().enumerate() {

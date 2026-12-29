@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use vow_core::later::{brings, Later};
 use vow_core::{Decl, Link, Name, Span};
@@ -136,6 +137,16 @@ impl Is {
         }
     }
 
+    /// Whether it says something without a proof ([`Later::assumed`]).
+    pub(crate) fn assumed(self) -> bool {
+        matches!(self, Is::Axiom | Is::Extern | Is::OfC | Is::Builtin | Is::Opaque)
+    }
+
+    /// Whether the host sees it ([`Later::linked`]).
+    pub(crate) fn linked(self) -> bool {
+        matches!(self, Is::Extern | Is::OfC | Is::Builtin | Is::Export)
+    }
+
     const ALL: [Is; 7] = [Is::Axiom, Is::Extern, Is::Builtin, Is::Opaque, Is::Export, Is::Other, Is::OfC];
 }
 
@@ -158,6 +169,9 @@ struct Known {
     at: (usize, usize),
     sum: Hash,
 }
+
+/// The bytes of a unit, its key and the number of its file: what [`Unit::read`] needs.
+pub(crate) type Source = (Arc<Vec<u8>>, Hash, u32);
 
 /// What a program gets from a file, as a unit has it.
 pub struct Unit {
@@ -182,7 +196,7 @@ pub struct Unit {
     laws: Vec<Name>,
     decls: Vec<Known>,
     /// The file, whose elaborated declarations are not looked at yet.
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
 }
 
 /// What a unit is written from.
@@ -199,7 +213,8 @@ pub struct Contents<'a> {
 
 impl Unit {
     /// Reads what is under `key`, for a file that has the number `file` now. `None` when that is damaged or something else.
-    pub fn read(bytes: Vec<u8>, key: &Hash, file: u32) -> Option<Unit> {
+    pub fn read(bytes: impl Into<Arc<Vec<u8>>>, key: &Hash, file: u32) -> Option<Unit> {
+        let bytes = bytes.into();
         let mut r = Reader(&bytes);
         if r.take(MAGIC.len())? != MAGIC || r.take(32)? != key {
             return None;
@@ -242,6 +257,11 @@ impl Unit {
             return None;
         }
         Some(Unit { key: *key, sum, file, part, taken, constants, needs, found, frees, asked, answers, laws, decls, bytes })
+    }
+
+    /// What [`Unit::read`] makes this unit from.
+    pub(crate) fn source(&self) -> Source {
+        (self.bytes.clone(), self.key, self.file)
     }
 
     pub fn key(&self) -> &[u8] {
@@ -346,6 +366,11 @@ impl Units {
 
     pub fn all(&self) -> &[Unit] {
         &self.units
+    }
+
+    /// For a copy of units that were taken elsewhere ([`CachedEnv::take_unit`]): from now on those count for which `which` says so.
+    pub(crate) fn count(&self, which: impl Fn(usize) -> bool) {
+        self.counts.iter().enumerate().for_each(|(i, counts)| counts.set(which(i)));
     }
 
     /// The file of the unit that has `name`.
@@ -504,12 +529,11 @@ impl Later for Units {
     }
 
     fn assumed(&self) -> Vec<&Name> {
-        let assumed = |d: &&Known| matches!(d.is, Is::Axiom | Is::Extern | Is::OfC | Is::Builtin | Is::Opaque);
-        self.counting().flat_map(|u| &u.decls).filter(assumed).map(|d| &d.names[0].0).collect()
+        self.counting().flat_map(|u| &u.decls).filter(|d| d.is.assumed()).map(|d| &d.names[0].0).collect()
     }
 
     fn linked(&self) -> Vec<&Name> {
-        let linked = self.counting().flat_map(|u| &u.decls).filter(|d| matches!(d.is, Is::Extern | Is::OfC | Is::Builtin | Is::Export));
+        let linked = self.counting().flat_map(|u| &u.decls).filter(|d| d.is.linked());
         linked.flat_map(|d| &d.names[..d.named]).map(|(n, _)| n).collect()
     }
 }
@@ -550,6 +574,10 @@ impl CachedEnv {
         if same {
             units.counts[i].set(true);
             self.reused += unit.decls.len();
+            self.accepts(unit.decls.len(), self.second.is_some());
+        } else if let Some(ahead) = &mut self.ahead {
+            // Those that work ahead took it for one that counts.
+            ahead.stop();
         }
         same
     }

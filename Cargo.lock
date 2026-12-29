@@ -126,3 +126,6 @@ dependencies = [
 [[package]]
 name = "vow-validate"
 version = "0.3.0"
+dependencies = [
+ "vow-core",
+]

@@ -12,7 +12,7 @@ use crate::mir::{Addr, BinOp, Cc, Cfg, Class, Elem, Fun, Inst, Op, RtFn, Term, W
 use crate::ra::{self, Machine};
 use crate::vector::Kernel;
 use crate::x86par::Routine;
-use crate::{BackendError, Counts, ErrorKind};
+use crate::{BackendError, Counts, ErrorKind, Workers};
 use vow_ir::{Program, Ty, SYS_TABLE};
 use vow_validate::{
     Access, Arg, Block, Compiled, Does, Edge, End, Extend, From, Function, Hop, Is, List, Memory, Place, Point, Stop, Stub, Test, Value,
@@ -451,9 +451,9 @@ pub(crate) fn placed<L>(stubs: Vec<(L, Stub)>, at: impl Fn(L) -> Option<u64>) ->
     stubs.into_iter().filter_map(|(l, s)| Some(Stub { start: at(l)?, ..s })).collect()
 }
 
-/// Has the validator look at the program, and puts into `counts` what it has compared.
-pub(crate) fn check(counts: Option<&Counts>, image: &vow_validate::Image) -> Result<(), BackendError> {
-    match vow_validate::check(image) {
+/// Has the validator look at the program with so many threads, and puts into `counts` what it has compared.
+pub(crate) fn check((counts, workers): (Option<&Counts>, Workers), image: &vow_validate::Image) -> Result<(), BackendError> {
+    match vow_validate::check_with(image, workers) {
         Ok(report) => {
             if let Some(mut counts) = counts.and_then(|c| c.lock().ok()) {
                 *counts = report;

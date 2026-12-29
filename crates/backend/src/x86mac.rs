@@ -568,6 +568,7 @@ fn translated(asm: &mut Asm, uses: &Uses, records: &Records, threads: Option<&Th
         // They are of the runtime, and no graph is behind them.
         validate: false,
         counts: None,
+        workers: crate::Workers::default(),
         memory: Some((HEAP.into(), SPACE as i64)),
     };
     let mut rt = a64rt::Runtime::new(&mut code, way, uses, false, records);

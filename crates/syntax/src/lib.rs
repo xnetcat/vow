@@ -58,7 +58,7 @@ pub use lexer::{passes_on, Tok, Token};
 pub use library::LibraryNames;
 pub use literal::{Literals, Named};
 pub use made::{
-    check_made, function as derive_function, not_one as not_a_derive, Budget, DeriveCall, DeriveFile, Derives, InPlace, Stop,
+    as_checked, check_made, function as derive_function, not_one as not_a_derive, Budget, DeriveCall, DeriveFile, Derives, InPlace, Stop,
     DERIVE_MODULE, MADE_FILE, MOST_MADE, MOST_STEPS, MOST_STEPS_IN_EDITOR,
 };
 pub use notes::Wanted;

@@ -385,7 +385,7 @@ mod tests {
         let program = Program { types: vec![], funcs, main: FuncId(id), imports: vec![], exports: vec![], data };
         let validated = crate::check::validate(&program).unwrap();
         let records = Records::new(&program, &validated.layout);
-        let module = middle(&program, &validated, &records, &Traits::x86(false, 6), &[id]).unwrap();
+        let module = middle(&program, &validated, &records, &Traits::x86(false, 6), &[id], Default::default()).unwrap();
         let mut left = module.funs.into_iter().flatten();
         let main = left.next_back().unwrap();
         assert!(left.next().is_none(), "the loop is not in `main`");

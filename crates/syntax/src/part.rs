@@ -330,8 +330,10 @@ impl Globals {
         }
     }
 
-    /// The constants of `file`.
+    /// The constants of `file`, by their names: what is written of them must not depend on the order of a table.
     pub fn constants_of(&self, file: u32) -> Vec<&str> {
-        self.constants.iter().filter(|c| self.file_of(c) == Some(file)).map(String::as_str).collect()
+        let mut all: Vec<&str> = self.constants.iter().filter(|c| self.file_of(c) == Some(file)).map(String::as_str).collect();
+        all.sort_unstable();
+        all
     }
 }

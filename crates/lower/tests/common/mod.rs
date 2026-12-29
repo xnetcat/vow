@@ -119,6 +119,7 @@ const OPTS: Options = Options {
     deletes_itself: false,
     validate: true,
     counts: None,
+    workers: vow_backend::Workers(1),
     threads: false,
     nested: Vec::new(),
     small: false,

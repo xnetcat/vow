@@ -56,6 +56,7 @@ use crate::range::{dividends, fits, Range, ALL};
 use crate::simd::lanewise::{self, Has, Known as Folded};
 use crate::unroll;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What the passes have to know about the target.
 #[derive(Clone, Copy, Debug)]
@@ -1632,7 +1633,7 @@ fn subst1(o: Op, params: &[V], args: &[Op]) -> Op {
 /// Rewrites uses after some blocks got a second definition of a value (see [`repair`]).
 struct Repair<'a> {
     f: &'a mut Fun,
-    cfg: Rc<Cfg>,
+    cfg: Arc<Cfg>,
     /// What the value being looked at is.
     class: Class,
     at_start: Map<B, Op>,

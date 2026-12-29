@@ -34,6 +34,8 @@ pub mod remote;
 #[cfg(not(target_arch = "wasm32"))]
 mod test;
 #[cfg(not(target_arch = "wasm32"))]
+pub use test::alone;
+#[cfg(not(target_arch = "wasm32"))]
 mod update;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod watch;

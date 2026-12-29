@@ -20,6 +20,11 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use vow_core::workers::{self, Results, Workers};
+
+/// The instructions of a program for which another thread is worth starting.
+const ENOUGH: usize = 5_000;
 
 /// The compiler says of a condition on two constants that it holds, and it does not, or the other way round.
 const OTHER_SIDE: &str = "a condition on two constants has the other answer";
@@ -102,12 +107,11 @@ struct About {
 struct Program<'a> {
     image: &'a Image<'a>,
     at: HashMap<u64, usize>,
-    /// The last place in the list for each number.
-    last: HashMap<u32, usize>,
+    /// The places in the list for each number.
+    places: HashMap<u32, Vec<usize>>,
     /// The first one. Of a function that is there twice that is the one for all processors: calls go to it, and it asks which
     /// one this is.
     first: HashMap<u32, usize>,
-    kept: HashMap<u32, Kept>,
     /// Where the results of each function are, for a function that ends in tail calls only those of the called one.
     /// One that is not here never returns.
     results: HashMap<u32, Vec<Place>>,
@@ -116,32 +120,72 @@ struct Program<'a> {
     convention: Kept,
 }
 
-pub(crate) fn program(image: &Image, leaves: HashMap<u64, Kept>) -> Result<Report, Fault> {
-    let mut p = Program {
+/// What was found out about a function: the registers that it leaves as they are, and the counts for the report.
+type Followed = Result<(Kept, Report), Fault>;
+
+pub(crate) fn program(image: &Image, leaves: HashMap<u64, Kept>, workers: Workers) -> Result<Report, Fault> {
+    let mut places: HashMap<u32, Vec<usize>> = HashMap::new();
+    image.functions.iter().enumerate().for_each(|(k, f)| places.entry(f.number).or_default().push(k));
+    let size = |f: &Compiled| f.source.blocks.iter().map(|b| b.insts.len() + 1).sum::<usize>();
+    let threads = workers.for_work(image.functions.iter().map(size).sum(), ENOUGH);
+    let p = Program {
         image,
         at: image.functions.iter().enumerate().map(|(k, f)| (f.start, k)).collect(),
-        last: image.functions.iter().enumerate().map(|(k, f)| (f.number, k)).collect(),
-        first: image.functions.iter().enumerate().rev().map(|(k, f)| (f.number, k)).collect(),
-        kept: HashMap::new(),
+        first: places.iter().map(|(n, all)| (*n, all[0])).collect(),
+        places,
         results: results(image)?,
         leaves,
         ends: image.ends.iter().copied().collect(),
         convention: Kept::convention(image.arch),
     };
+    // The first place where something is wrong, as far as that is known. Nobody has to look at what comes after it.
+    let wrong = AtomicUsize::new(usize::MAX);
+    let part = |room: &mut Room, k: usize, before: &Results<Followed>| {
+        let f = &image.functions[k];
+        let fault = |at, address, message| Fault { function: f.source.name.clone(), at, address, message };
+        if wrong.load(Ordering::Relaxed) < k {
+            return Some(Err(fault(None, f.start, "it was not followed".into())));
+        }
+        let mut g = Follower::new(&p, k, before, std::mem::take(room));
+        let kept = match g.all() {
+            Ok(kept) => kept,
+            Err(message) => {
+                wrong.fetch_min(k, Ordering::Relaxed);
+                return Some(Err(fault(g.now, g.address, message)));
+            }
+        };
+        let (constants, unseen) = g.seen;
+        let (steps, tokens, conditions) = (g.steps, g.most, g.conditions);
+        *room = g.room();
+        Some(Ok((kept, Report { functions: 1, instructions: size(f), steps, constants, unseen, tokens, conditions })))
+    };
+    let called = |k: usize| {
+        let blocks = image.functions[k].source.blocks.iter();
+        let calls = |b: &'_ crate::Block| {
+            let calls = b.insts.iter().filter_map(|i| if let Does::Call(n) = i.does { Some(n) } else { None });
+            calls.chain(if let End::Tail(n, _) = b.end { Some(n) } else { None }).collect::<Vec<_>>()
+        };
+        blocks.flat_map(calls).filter_map(|n| p.places.get(&n)).flatten().copied().collect::<Vec<_>>()
+    };
+    let followed = workers::run(threads, Results::new(image.functions.len(), 0, called), Room::default, part);
     let mut report = Report::default();
-    let mut room = Room::default();
     for (k, f) in image.functions.iter().enumerate() {
-        let mut g = Follower::new(&p, k, room);
-        let kept = g.all().map_err(|message| Fault { function: f.source.name.clone(), at: g.now, address: g.address, message })?;
-        report.functions += 1;
-        report.instructions += f.source.blocks.iter().map(|b| b.insts.len() + 1).sum::<usize>();
-        report.steps += g.steps;
-        report.conditions += g.conditions;
-        report.tokens = report.tokens.max(g.most);
-        report.constants += g.seen.0;
-        report.unseen += g.seen.1;
-        room = g.room();
-        p.kept.entry(f.number).and_modify(|all| *all = all.and(kept)).or_insert(kept);
+        let (_, one) = match followed.get(k) {
+            Some(Ok(it)) => it,
+            Some(Err(fault)) => return Err(fault.clone()),
+            // A thread that panicked had it.
+            None => {
+                let message = "it was not followed to its end".into();
+                return Err(Fault { function: f.source.name.clone(), at: None, address: f.start, message });
+            }
+        };
+        report.functions += one.functions;
+        report.instructions += one.instructions;
+        report.steps += one.steps;
+        report.conditions += one.conditions;
+        report.tokens = report.tokens.max(one.tokens);
+        report.constants += one.constants;
+        report.unseen += one.unseen;
     }
     Ok(report)
 }
@@ -188,15 +232,6 @@ impl Program<'_> {
         let function = self.at.get(&to).filter(|k| self.first.get(&n) == Some(*k)).map(|k| &self.image.functions[*k]);
         let stub = || self.image.stubs.iter().find(|s| (s.number, s.start) == (n, to));
         function.map(|f| (&f.source.name[..], &f.params[..])).or_else(|| stub().map(|s| (&s.name[..], &s.params[..])))
-    }
-
-    /// The registers that a call of function `number` leaves as they are, asked by the one at place `from`. Before
-    /// all code of it has been followed that is what the convention says, which is checked of every function.
-    fn kept(&self, number: u32, from: usize) -> Kept {
-        match self.last.get(&number) {
-            Some(last) if *last < from => self.kept[&number],
-            _ => self.convention,
-        }
     }
 }
 
@@ -269,6 +304,8 @@ struct Room {
 
 struct Follower<'a> {
     p: &'a Program<'a>,
+    /// What was found out about the functions before this one.
+    before: &'a Results<Followed>,
     /// The place of the function in the list.
     me: usize,
     f: &'a Compiled,
@@ -344,7 +381,7 @@ struct Follower<'a> {
 }
 
 impl<'a> Follower<'a> {
-    fn new(p: &'a Program<'a>, me: usize, mut room: Room) -> Follower<'a> {
+    fn new(p: &'a Program<'a>, me: usize, before: &'a Results<Followed>, mut room: Room) -> Follower<'a> {
         room.tokens.clear();
         room.state.clear();
         let (image, f) = (p.image, &p.image.functions[me]);
@@ -365,6 +402,7 @@ impl<'a> Follower<'a> {
         cells.extend(floats.flat_map(|r: u16| (0..lanes).map(move |lane| r * LANES as u16 + lane)));
         Follower {
             p,
+            before,
             me,
             f,
             around: Around {
@@ -417,6 +455,15 @@ impl<'a> Follower<'a> {
             now: None,
             address: f.start,
         }
+    }
+
+    /// The registers that a call of function `number` leaves as they are. If some code of it comes after this function, that is
+    /// what the convention says, which is checked of every function.
+    fn left(&self, number: u32) -> Kept {
+        let places = self.p.places.get(&number).filter(|all| all.iter().all(|k| *k < self.me));
+        // With one that is wrong or missing the program is refused, whatever is found out here.
+        let one = |k: &usize| self.before.get(*k)?.as_ref().ok().map(|(kept, _)| *kept);
+        places.and_then(|all| all.iter().map(one).reduce(|a, b| Some(a?.and(b?)))?).unwrap_or(self.p.convention)
     }
 
     fn room(self) -> Room {
@@ -874,7 +921,13 @@ impl<'a> Follower<'a> {
         // A word of the runtime says which processor this is.
         (self.hops, self.hop) = (&self.p.image.runtime.processor, 0);
         // There is code for another processor, too, if this is not that.
-        let last = self.p.last.get(&f.number).copied().filter(|k| *k != self.me && self.p.first.get(&f.number) == Some(&self.me));
+        let last = self
+            .p
+            .places
+            .get(&f.number)
+            .and_then(|all| all.last())
+            .copied()
+            .filter(|k| *k != self.me && self.p.first.get(&f.number) == Some(&self.me));
         let (mut asked, mut jumps) = (false, false);
         let mut at = f.start;
         while at < first {
@@ -2049,7 +2102,7 @@ impl<'a> Follower<'a> {
                     return Err(format!("the results of `{name}` are not where they are read"));
                 }
                 above = above.max(own_above(params, self.p.results(n), image.arch).1 - more);
-                self.p.kept(n, self.me)
+                self.left(n)
             }
             Does::Routine(n) => {
                 let routine = image.routines.iter().find(|r| (r.number, r.start) == (n, to)).ok_or("it calls something else")?;
@@ -2508,7 +2561,7 @@ impl<'a> Follower<'a> {
         let arch = self.p.image.arch;
         let p = self.p;
         let (name, params) = p.callee(n, to).ok_or("it goes on in another function")?;
-        self.leave(self.p.kept(n, self.me))?;
+        self.leave(self.left(n))?;
         if self.p.results(n) != self.p.results(self.f.number)
             || own_above(params, self.p.results(n), arch).1 > self.around.above.1
             || args.len() != params.len()

@@ -85,19 +85,22 @@ use crate::a64twins;
 use crate::check::Validated;
 use crate::freq::{self, Asks};
 use crate::limits::{MAX_FRAME_SLOTS, MAX_PROGRAM_BYTES};
-use crate::middle::{in_func, middle};
+use crate::middle::{call_sites, each_of, in_func, middle, ENOUGH};
 use crate::mir::{min_max, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Op, RtFn, Term, WideOp, B, NONE, V};
 use crate::mopt::{self, Traits};
 use crate::near;
 use crate::ra::*;
 use crate::simd::lanewise::{self, Has};
-use crate::stack::{self, Frames, Native, Nested, StackUse};
+use crate::stack::{self, Frames, Made, Native, Nested, StackUse};
 use crate::state::x86 as state;
 use crate::told::{self, Told};
 use crate::x86::{self, Asm, Label, System};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
 use crate::{foreign, large, slp, split, symbols, vector, x86c, x86mac, x86win, BackendError, Options, Vectors};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+use vow_core::workers::{self, Results};
 use vow_ir::Program;
 
 pub(crate) mod lanes;
@@ -2567,11 +2570,27 @@ fn exit(a: &mut impl Code) {
 // ---------------------------------------------------------------------------------------
 // Program
 
-/// A function on its way to code, and what it is for a processor with AVX2 if that is another one.
+/// A function on its way to code, and what it is for a processor with AVX2 if that is another one. Each with the block that may
+/// have the prologue ([`mopt::complete`]).
 struct Versions {
     number: usize,
-    f: Fun,
-    wide: Option<Fun>,
+    f: (Fun, Option<B>),
+    wide: Option<(Fun, Option<B>)>,
+}
+
+/// The code of a function, which is at no address yet.
+struct Compiled {
+    body: Body,
+    told: Option<Told<u32>>,
+    /// Which blocks have code, if `told` is there.
+    has_code: Vec<bool>,
+    /// The registers that a call of it destroys.
+    destroys: Set,
+    /// What it does about memory.
+    asks: Asks,
+    /// The bytes of its frame without the return address.
+    on_stack: u64,
+    frame: Made,
 }
 
 /// The executable, or the library that `options` describe.
@@ -2593,36 +2612,41 @@ pub(crate) fn emit(
     }
     let vectors = if options.bounds_checks { Vectors::Off } else { options.vectors };
     let traits = Traits { pairs: vectors != Vectors::Off, ..Traits::x86(options.bounds_checks, ARG_REGS.len()) };
-    let mut module = middle(program, validated, &records, &traits, &[program.main.0])?;
+    let mut module = middle(program, validated, &records, &traits, &[program.main.0], options.workers)?;
     // On Windows a vector loop has one register less for what it is given.
-    let detect = vector::run(&mut module, vector::x86_isas(vectors), vector::MAX_ARGS - usize::from(windows));
+    let detect = vector::run(&mut module, vector::x86_isas(vectors), vector::MAX_ARGS - usize::from(windows), options.workers)?;
     // A function with operations on vectors, or with four numbers that go the same way, has a second
     // body, for processors with AVX2; or its only one is for them.
     let only = vectors == Vectors::Avx2;
     let first = if only { Has::Avx2 } else { Has::Sse2 };
-    let mut ready: Vec<Versions> = Vec::with_capacity(module.order.len());
-    for &i in &module.order {
-        let mut f = module.funs[i].take().expect("reached functions are kept");
-        let mut wide = (vectors == Vectors::Auto && lanewise::any(&f)).then(|| f.clone());
+    let workers = options.workers.for_work(module.funs.iter().flatten().map(Fun::size).sum(), ENOUGH);
+    let ready = each_of(&mut module, options.workers, |f, effects| {
+        let mut wide = (vectors == Vectors::Auto && lanewise::any(f)).then(|| f.clone());
         let begin = |f: &mut Fun, has: Has| {
             if a64twins::run(f) {
                 mopt::check(f, "twins");
             }
-            mopt::begin(f, &module.effects, &Traits { has, ..traits });
+            mopt::begin(f, effects, &Traits { has, ..traits });
         };
-        begin(&mut f, first);
+        begin(f, first);
         if let Some(wide) = &mut wide {
             begin(wide, Has::Avx2);
         }
         if matches!(vectors, Vectors::Auto | Vectors::Avx2) {
-            if let Some(plan) = slp::four::plan(wide.as_ref().unwrap_or(&f), module.effects.len()) {
-                let wide = if only { &mut f } else { wide.get_or_insert_with(|| f.clone()) };
+            if let Some(plan) = slp::four::plan(wide.as_ref().unwrap_or(f), effects.len()) {
+                let wide = if only { &mut *f } else { wide.get_or_insert_with(|| f.clone()) };
                 slp::apply(wide, plan);
                 mopt::check(wide, "four at a time");
             }
         }
-        ready.push(Versions { number: i, f, wide });
-    }
+        let complete = |f: &mut Fun, has: Has| mopt::complete(f, effects, &Traits { has, ..traits });
+        let wide = wide.map(|mut f| {
+            let frame = complete(&mut f, Has::Avx2);
+            (f, frame)
+        });
+        (complete(f, first), wide)
+    })?;
+    let ready: Vec<Versions> = ready.into_iter().map(|(number, f, (frame, wide))| Versions { number, f: (f, frame), wide }).collect();
     let detect = detect || only || ready.iter().any(|v| v.wide.is_some());
     let mut asm = Asm::default();
     if let System::Windows(settings) = system {
@@ -2754,50 +2778,95 @@ pub(crate) fn emit(
         x86::emit_fill(&mut asm, rt.fault, size, base);
     }
 
-    // The registers a call to each function destroys: everything it may, until its code
-    // is there.
-    let mut destroys = vec![CALLER_SAVED; func_labels.len()];
-    // What each does about memory, once its code is there.
-    let mut asks = vec![Asks::Never; func_labels.len()];
     let mut kernels = vector::x86::Kernels::default();
-    let mut told = Vec::new();
+    for v in &ready {
+        [Some(&v.f), v.wide.as_ref()].into_iter().flatten().for_each(|(f, _)| kernels.add(f, &mut asm));
+    }
     let mut frames = Frames::new(program, first_stub);
-    for Versions { number: i, f, wide } in ready {
-        let mut versions = vec![(None, f)];
-        versions.extend(wide.map(|f| (Some(asm.label()), f)));
-        let second = versions.last().and_then(|v| v.0);
-        let mut destroyed = 0;
-        for (label, mut f) in versions {
-            let has = if label.is_some() { Has::Avx2 } else { first };
-            let frame = mopt::complete(&mut f, &module.effects, &Traits { has, ..traits });
-            kernels.add(&f, &mut asm);
+    let name = |i: usize| program.funcs.get(i).map_or("run", |f| &f.name);
+    // Where each function is in the order, which has nearly all functions before their callers.
+    let mut place = vec![usize::MAX; func_labels.len()];
+    module.order.iter().enumerate().for_each(|(k, i)| place[*i] = k);
+    let callees = |v: &Versions| {
+        let mut all = Vec::new();
+        [Some(&v.f), v.wide.as_ref()].into_iter().flatten().for_each(|(f, _)| call_sites(f, |g| all.push(g as usize)));
+        all
+    };
+    let callees: Vec<Vec<usize>> = ready.iter().map(callees).collect();
+    let results = Results::new(ready.len(), 0, |k| callees[k].iter().map(|g| place[*g]));
+    // Each is taken by the one thread that makes its code.
+    let ready: Vec<Mutex<Option<Versions>>> = ready.into_iter().map(|v| Mutex::new(Some(v))).collect();
+    // The registers a call to each function destroys, and what it does about memory. A function knows it of those that come before it.
+    // Of others, and of itself, it takes that they destroy everything they may, so that this does not depend on who is ready first.
+    // The bytes of all code so far. When they are too many nothing else is made, and that is the error, whatever else there is.
+    let total = AtomicU64::new(0);
+    let unknown = || (vec![Asks::Never; func_labels.len()], vec![CALLER_SAVED; func_labels.len()]);
+    let make = |(asks, destroys): &mut (Vec<Asks>, Vec<Set>), k: usize, made: &Results<Result<Vec<Compiled>, BackendError>>| {
+        let Versions { number: i, f, wide } = ready[k].lock().unwrap_or_else(PoisonError::into_inner).take()?;
+        let versions = [Some((f, first)), wide.map(|f| (f, Has::Avx2))];
+        for &g in &callees[k] {
+            (asks[g], destroys[g]) = (Asks::Never, CALLER_SAVED);
+            if place[g] < k {
+                match made.get(place[g])? {
+                    Ok(codes) => {
+                        asks[g] = codes.last().map_or(Asks::Never, |c| c.asks);
+                        destroys[g] = codes.iter().fold(0, |all, c| all | c.destroys);
+                    }
+                    Err(e) => return Some(Err(e.clone())),
+                }
+            }
+        }
+        (asks[i], destroys[i]) = (Asks::Never, CALLER_SAVED);
+        let mut codes = Vec::with_capacity(2);
+        for ((f, frame), has) in versions.into_iter().flatten() {
+            let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
+            let name = options.validate.then(|| name(i));
+            let around = (&asks[..], &destroys[..], &frames);
+            match function(f, frame, vex, options.bounds_checks, around, &func_labels, &kernels, rt, name) {
+                Ok(code) => {
+                    // The second version knows this of the first one, which it stands for.
+                    asks[i] = code.asks;
+                    codes.push(code);
+                }
+                Err(e) => return Some(Err(in_func(program, i, e))),
+            }
+        }
+        let bytes = codes.iter().map(|c| c.body.code.len() as u64).sum();
+        (total.fetch_add(bytes, Ordering::Relaxed) + bytes <= MAX_PROGRAM_BYTES).then_some(Ok(codes))
+    };
+    let made = workers::run(workers, results, unknown, make);
+    let too_large = || BackendError::limit("the optimised program exceeds the code size limit");
+    if total.into_inner() > MAX_PROGRAM_BYTES {
+        return Err(too_large());
+    }
+    let made = made.all().ok_or_else(crate::panicked)?;
+    let mut told = Vec::new();
+    for (&i, codes) in module.order.iter().zip(made) {
+        let codes = codes?;
+        let second = (codes.len() > 1).then(|| asm.label());
+        for (k, code) in codes.into_iter().enumerate() {
             let here = origin + asm.code.len() as u64;
             pad(&mut asm, padding(here, 0) as usize);
             let begin = asm.code.len();
-            asm.bind(label.unwrap_or(func_labels[i]));
+            asm.bind(second.filter(|_| k == 1).unwrap_or(func_labels[i]));
             let start = origin + asm.code.len() as u64;
-            if let (Some(to), None) = (second, label) {
+            if let (Some(to), 0) = (second, k) {
                 enc(&mut asm, false, false, &[0x80], 7, vector::x86::AVX2); // cmp byte [AVX2], 0
                 asm.bytes(&[0]);
                 if !planted!(Unasked) {
                     asm.jcc(if planted!(Unable) { CC_E } else { CC_NE }, to);
                 }
             }
-            // What a call of itself destroys is not known before both are there.
-            destroys[i] = CALLER_SAVED;
-            let vex = (has == Has::Avx2).then(|| (0..f.nv).any(|v| f.class(v) == Class::Quad));
-            let tell = options.validate.then_some(&mut told);
-            let name = (program.funcs.get(i).map_or("run", |f| &f.name), start);
-            let made = (&mut asks[..], &mut destroys[..], &mut frames);
-            let on_stack =
-                function(f, frame, vex, options.bounds_checks, made, i, &func_labels, &kernels, rt, &mut asm, origin, tell, name)
-                    .map_err(|e| in_func(program, i, e))?;
-            symbols::function(program, i, begin, asm.code.len(), on_stack);
-            destroyed |= destroys[i];
+            let marks = code.body.flush(&mut asm, origin);
+            if let Some(t) = code.told {
+                let block = |b: B| code.has_code[b as usize].then(|| marks[b as usize]);
+                told.push(t.finish(i as u32, start, |l| marks[l as usize], block));
+            }
+            frames.join(i, code.frame);
+            symbols::function(program, i, begin, asm.code.len(), code.on_stack);
         }
-        destroys[i] = destroyed;
         if asm.code.len() as u64 > MAX_PROGRAM_BYTES {
-            return Err(BackendError::limit("the optimised program exceeds the code size limit"));
+            return Err(too_large());
         }
     }
     let loops = kernels.routines();
@@ -2816,7 +2885,7 @@ pub(crate) fn emit(
     if options.validate {
         let ends = [rt.fault, rt.io.quit, abort_134];
         let gs = asm.gs();
-        let counts = options.counts;
+        let counts = (options.counts, options.workers);
         let exits = [(rt.io.quit, None), (abort_134, Some(134))];
         let leaves: Vec<Label> = loops.iter().map(|l| l.0).collect();
         let label = |f| match f {
@@ -2950,22 +3019,19 @@ fn function(
     frame: Option<B>,
     vex: Option<bool>,
     bounds_checks: bool,
-    (asks, destroys, frames): (&mut [Asks], &mut [Set], &mut Frames),
-    index: usize,
+    // What is known of the functions that it calls.
+    (asks, destroys, frames): (&[Asks], &[Set], &Frames),
     func_labels: &[Label],
     kernels: &vector::x86::Kernels,
     rt: Runtime,
-    asm: &mut Asm,
-    origin: u64,
-    // For the validator: what is known of the functions, and the name and the address of this one.
-    tell: Option<&mut Vec<vow_validate::Compiled>>,
-    (name, start): (&str, u64),
-) -> Result<u64, BackendError> {
+    // For the validator, which is told something if this is there.
+    name: Option<&str>,
+) -> Result<Compiled, BackendError> {
     let cfg = Cfg::new(&f);
     let mut order = layout(&f, &cfg);
     let freq = freq::frequencies(&f, &cfg, asks);
     place::turn_loops(&f, &cfg, &freq, &mut order);
-    asks[index] = freq::of_function(&f, &cfg, &freq, asks);
+    let its_asks = freq::of_function(&f, &cfg, &freq, asks);
     if rt.reach == Reach::R15 {
         one_register(&mut f);
     } else if !bounds_checks {
@@ -2988,7 +3054,7 @@ fn function(
         _ => CALLER_SAVED,
     };
     let machine = if rt.reach == Reach::R15 { &X86_WITHOUT_R15 } else { &X86 };
-    let told = tell.is_some().then(|| Told::new(f, &cfg, machine, name.to_owned(), true, &|k| kernels.number(k)));
+    let told = name.map(|name| Told::new(f, &cfg, machine, name.to_owned(), true, &|k| kernels.number(k)));
     #[allow(unused_mut)]
     let (mut named, mut alloc) = split::allocate(f, &cfg, &order, &freq, frame, machine, &destroyed);
     #[cfg(debug_assertions)]
@@ -3042,7 +3108,7 @@ fn function(
     if slots > MAX_FRAME_SLOTS {
         return Err(BackendError::limit("stack frame too large for the optimising x86 backend"));
     }
-    frames.add(index, 8 * slots + 8, f);
+    let its_frame = frames.made(8 * slots + 8, f);
 
     // The prologue goes to `frame` if nothing before it needs the stack or a callee-saved
     // register.
@@ -3162,15 +3228,10 @@ fn function(
     }
     gen.generate(&cfg, &order, &aligned);
     let has_code = told::with_code(&order, &gen.label);
-    let marks = gen.a.flush(asm, origin);
-    if let (Some(all), Some(told)) = (tell, gen.told) {
-        let block = |b: B| has_code[b as usize].then(|| marks[b as usize]);
-        all.push(told.finish(index as u32, start, |l| marks[l as usize], block));
-    }
-    destroys[index] = writes & CALLER_SAVED;
+    let destroys = writes & CALLER_SAVED;
     #[cfg(debug_assertions)]
-    (destroys[index] = crate::faults::fewer(crate::faults::Fault::Destroyed, destroys[index]));
-    Ok(8 * slots)
+    let destroys = crate::faults::fewer(crate::faults::Fault::Destroyed, destroys);
+    Ok(Compiled { body: gen.a, told: gen.told, has_code, destroys, asks: its_asks, on_stack: 8 * slots, frame: its_frame })
 }
 
 /// For [`Reach::R15`]: no access to the memory has an address of two registers. A sum that several
@@ -3725,7 +3786,7 @@ mod tests {
     #[cfg(any(debug_assertions, all(target_os = "linux", target_arch = "x86_64")))]
     fn validates(code: &[u8], functions: Vec<vow_validate::Compiled>) -> Result<(), BackendError> {
         told::check(
-            None,
+            (None, crate::Workers::default()),
             &vow_validate::Image {
                 arch: vow_validate::Arch::X86_64,
                 origin: x86::code_address(false),
@@ -3766,15 +3827,18 @@ mod tests {
             threads: None,
         };
         let kernels = vector::x86::Kernels::default();
-        let mut frames = Frames::of(all.len());
+        let frames = Frames::of(all.len());
         let origin = x86::code_address(false);
         let (mut asks, mut destroys, mut told) = (vec![Asks::Never; all.len()], vec![CALLER_SAVED; all.len()], Vec::new());
         for (k, f) in all.into_iter().enumerate() {
             asm.bind(labels[k]);
-            let name = ("test", origin + asm.code.len() as u64);
-            let tell = Some(&mut told);
-            let made = (&mut asks[..], &mut destroys[..], &mut frames);
-            function(f, None, None, false, made, k, &labels, &kernels, rt, &mut asm, origin, tell, name).unwrap();
+            let start = origin + asm.code.len() as u64;
+            let around = (&asks[..], &destroys[..], &frames);
+            let code = function(f, None, None, false, around, &labels, &kernels, rt, Some("test")).unwrap();
+            let marks = code.body.flush(&mut asm, origin);
+            let block = |b: B| code.has_code[b as usize].then(|| marks[b as usize]);
+            told.push(code.told.unwrap().finish(k as u32, start, |l| marks[l as usize], block));
+            (asks[k], destroys[k]) = (code.asks, code.destroys);
         }
         (asm.finish().unwrap(), told)
     }

@@ -18,10 +18,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
-use vow_cache::{Cache, CachedEnv, Contents, Folder, Is, Unit, Units};
+use vow_cache::{Cache, CachedEnv, Coming, Contents, Folder, Is, Unit, Units};
 use vow_core::later::brings;
 use vow_core::sha256::sha256;
-use vow_core::{Decl, Name, Overflow};
+use vow_core::{Decl, Name, Overflow, Span};
 use vow_syntax::{derives_by_function, parse_file_expanding, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
 
 use crate::derives::Runner;
@@ -234,6 +234,14 @@ impl Laws<'_> {
     }
 }
 
+/// What the checker will get for the declarations `decls` of the file `i`, of which `derive` made `derived`.
+fn coming(i: usize, decls: &[Decl], derived: &[Derived], known: &[Known]) -> Vec<Coming> {
+    // Those of the files before it, whose numbers go up.
+    let units = known[..i].iter().filter_map(|k| if let State::Unit(u) = k.is { u.checked_add(1) } else { None }).max().unwrap_or(0);
+    let from: HashMap<Span, &Derived> = derived.iter().map(|d| (d.span, d)).collect();
+    decls.iter().map(|d| crate::coming(d, from.get(&d.span()).copied(), units)).collect()
+}
+
 /// Some of the user's declarations, in the order of the program.
 enum Own {
     /// Checked now.
@@ -255,6 +263,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     let folder = crate::usable(Folder::open(dir)).ok_or(NO_CACHE)?;
     let mut checker = if recheck { CachedEnv::with_recheck(Some(cache)) } else { CachedEnv::new(Some(cache)) };
     let files = files(loaded);
+    checker.work_with(crate::processors::workers());
     let kept = checker.cache().cloned();
     let runner = files.iter().any(|f| f.derives).then(|| Runner::of(loaded, || kept)).flatten();
     let mut names = Names::new(&files, &runner);
@@ -347,6 +356,16 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         }
         foreign.extend(calls_c(loaded, f.number, &decls)?);
         let before = checker.before_file(&decls);
+        if !checker.expects() {
+            // This file, and those behind it that will be checked too.
+            let of = |j: usize| match &known[j].is {
+                State::Parsed(decls, derived) => coming(j, decls, derived, &known),
+                State::Unit(_) => Vec::new(),
+            };
+            let mut all = coming(i, &decls, &derived, &known);
+            all.extend((i + 1..files.len()).flat_map(of));
+            checker.expect(all);
+        }
         checking.derived(derived);
         checking.members.extend(decls.iter().flat_map(Decl::names).filter_map(|n| {
             let note = names.globals.member_note(n)?;
@@ -380,6 +399,9 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         }
     }
     let Checking { mut diags, declarations, user_decls, made, from: derived, .. } = checking;
+    if diags.is_empty() {
+        diags.extend(crate::not_all_checked(&checker, declarations));
+    }
     let mut sources: Vec<Source> = STD_FILES.iter().map(|(path, text)| Source { path: path.to_string(), text: text.to_string() }).collect();
     sources.extend(loaded.files.iter().map(|f| Source { path: f.path.clone(), text: f.text.clone() }));
     let mut said = Said::default();

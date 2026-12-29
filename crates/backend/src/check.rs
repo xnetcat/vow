@@ -41,7 +41,8 @@ use crate::limits::{MAX_EXPORTS, MAX_FRAME_SLOTS, MAX_IMPORTS, MAX_NESTING, MAX_
 use crate::resources::{self, Resources};
 use crate::simd::scalar::scalar;
 use crate::wasm::{ENTRY_BYTES, ENTRY_BYTES_PER_PARAM, THREAD_EXPORT, THREAD_IMPORT};
-use crate::{BackendError, ErrorKind, Target};
+use crate::{BackendError, ErrorKind, Target, Workers};
+use vow_core::workers;
 use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, SimdOp, SysArg, SysOp, Ty, TypeId, SECRET_WORDS};
 
 /// What validation learned that the emitters need.
@@ -269,8 +270,8 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
     }
 }
 
-pub(crate) fn validate_for(program: &Program, target: Target) -> Result<Validated, BackendError> {
-    let validated = validate(program)?;
+pub(crate) fn validate_for(program: &Program, target: Target, workers: Workers) -> Result<Validated, BackendError> {
+    let validated = validate_with(program, workers)?;
     if target == Target::Wasm {
         if let Some(import) = program.imports.iter().find(|i| i.c.is_some()) {
             return Err(BackendError::unsupported(format!("{} is a function of C, and a module has none", import.name)));
@@ -304,22 +305,29 @@ pub(crate) fn names_for_threads(program: &Program) -> Result<(), BackendError> {
     Err(BackendError::unsupported(format!("the program has {taken}, which a WebAssembly module with threads needs for them")))
 }
 
+/// The functions of the IR for which another thread is worth starting, for work that looks at each of them once.
+pub(crate) const ENOUGH: usize = 200;
+
 /// The most bytes that the code of either target takes for one piece of data, besides the
 /// data: a segment's header and the instructions that copy and drop it, or the copy at the start.
 const DATA_PIECE_BYTES: u64 = 48;
 
 pub(crate) fn validate(program: &Program) -> Result<Validated, BackendError> {
-    let validated = as_it_is(program)?;
+    validate_with(program, Workers::default())
+}
+
+fn validate_with(program: &Program, workers: Workers) -> Result<Validated, BackendError> {
+    let validated = as_it_is(program, workers)?;
     if validated.uses.simd {
         // The emitters that do not optimise get this one, and it has to fit their limits, too.
         if let Some(plain) = scalar(program) {
-            as_it_is(&plain)?;
+            as_it_is(&plain, workers)?;
         }
     }
     Ok(validated)
 }
 
-fn as_it_is(program: &Program) -> Result<Validated, BackendError> {
+fn as_it_is(program: &Program, workers: Workers) -> Result<Validated, BackendError> {
     for (t, def) in program.types.iter().enumerate() {
         if def.ctors.is_empty() {
             return Err(BackendError::new(format!("type {} ({}) has no constructors", t, def.name)));
@@ -361,10 +369,18 @@ fn as_it_is(program: &Program) -> Result<Validated, BackendError> {
         }))
         .fold(0u64, u64::saturating_add);
     let (mut wasm_total, mut x86_total) = (names.saturating_add(data), data);
-    for (index, func) in program.funcs.iter().enumerate() {
+    let one = |(index, func): (usize, &Func)| {
+        let mut uses = Uses::default();
         scan(&func.body, &mut uses).and_then(|()| check_body(program, func)).map_err(|e| in_func(index, func, e))?;
         let r = resources::measure(program, &layout, FuncId(index as u32), func);
         check_resources(&layout, func, &r).map_err(|e| in_func(index, func, e))?;
+        Ok((uses, r))
+    };
+    let funcs: Vec<(usize, &Func)> = program.funcs.iter().enumerate().collect();
+    // The first error in the order of the functions, whoever finds one first.
+    for done in workers::each(workers.for_work(funcs.len(), ENOUGH), funcs, one).ok_or_else(crate::panicked)? {
+        let (its, r) = done?;
+        uses = uses.union(its);
         wasm_total = wasm_total.saturating_add(r.wasm_bytes);
         x86_total = x86_total.saturating_add(r.x86_bytes);
         all.push(r);

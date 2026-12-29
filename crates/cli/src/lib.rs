@@ -28,6 +28,7 @@ pub mod measure;
 pub mod order;
 pub mod pkg;
 pub mod pool;
+pub mod processors;
 pub mod remember;
 pub mod render;
 #[cfg(not(target_arch = "wasm32"))]
@@ -523,8 +524,7 @@ pub fn is_library_prefix(name: &str) -> bool {
 /// The file number of the root file; the files it imports follow.
 pub const FIRST_USER_FILE: u32 = STD_FILES.len() as u32;
 
-/// The declaration checker behind `vow check`. The kernel's [`Env`] implements it; a
-/// caching wrapper with the same contract can replace it in [`new_checker`].
+/// The declaration checker behind `vow check`: [`vow_cache::CachedEnv`] with one second checker or another ([`new_checker_with`]).
 pub trait DeclChecker {
     /// Checks one declaration; same contract as [`Env::check_decl`].
     fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>>;
@@ -537,6 +537,10 @@ pub trait DeclChecker {
     /// How many declarations the independent second checker re-verified, or `None` when
     /// it is off.
     fn rechecked(&self) -> Option<usize>;
+    /// What comes next, so that other threads can check it before its turn ([`vow_cache::CachedEnv::expect`]).
+    fn expect(&mut self, _coming: Vec<vow_cache::Coming>) {}
+    /// How many declarations the kernel accepted, and how many the second checker if there is one ([`vow_cache::CachedEnv::accepted`]).
+    fn accepted(&self) -> (usize, Option<usize>);
     /// How many declarations a run after this one finds in the cache.
     fn kept(&self) -> usize {
         0
@@ -552,28 +556,6 @@ pub trait DeclChecker {
     }
     /// The cache on disk that it uses, if any.
     fn cache(&self) -> Option<vow_cache::Cache> {
-        None
-    }
-}
-
-impl DeclChecker for Env {
-    fn check_decl(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
-        Env::check_decl(self, decl)
-    }
-
-    fn place(&mut self, checked: &Decl, at: Span) {
-        Env::place(self, checked, at);
-    }
-
-    fn env(&self) -> &Env {
-        self
-    }
-
-    fn reused(&self) -> usize {
-        0
-    }
-
-    fn rechecked(&self) -> Option<usize> {
         None
     }
 }
@@ -597,6 +579,14 @@ impl DeclChecker for vow_cache::CachedEnv {
 
     fn rechecked(&self) -> Option<usize> {
         self.rechecks().then(|| vow_cache::CachedEnv::rechecked(self))
+    }
+
+    fn expect(&mut self, coming: Vec<vow_cache::Coming>) {
+        vow_cache::CachedEnv::expect(self, coming);
+    }
+
+    fn accepted(&self) -> (usize, Option<usize>) {
+        vow_cache::CachedEnv::accepted(self)
     }
 
     fn kept(&self) -> usize {
@@ -648,11 +638,10 @@ pub fn disk_cache() -> Option<vow_cache::Cache> {
 
 /// [`new_checker`] with any second checker: the seam that lets tests substitute one.
 pub fn new_checker_with(no_cache: bool, second: Option<Box<dyn vow_cache::SecondChecker>>) -> Box<dyn DeclChecker> {
-    if no_cache {
-        return Box::new(vow_cache::CachedEnv::with_second_checker(None, second));
-    }
-    let cache = usable(vow_cache::Cache::open(&cache_dir()));
-    Box::new(vow_cache::CachedEnv::with_second_checker(cache, second))
+    let cache = if no_cache { None } else { usable(vow_cache::Cache::open(&cache_dir())) };
+    let mut checker = vow_cache::CachedEnv::with_second_checker(cache, second);
+    checker.work_with(processors::workers());
+    Box::new(checker)
 }
 
 /// A part of the cache that was opened. If it cannot be used, that is said, once in each run, and everything goes on without it.
@@ -939,9 +928,11 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let mut checking = Checking { diags, members, ..Checking::default() };
     if checking.diags.is_empty() {
         checking.derived(derived);
+        checker.expect(decls.iter().map(|(_, d)| coming(d, checking.from.get(&d.span()), 0)).collect());
         for (user, decl) in &decls {
             checking.check(&mut *checker, *user, decl);
         }
+        checking.diags.extend(not_all_checked(&*checker, decls.len()).filter(|_| checking.diags.is_empty()));
     }
     let Checking { mut diags, declarations, user_decls: own, made, from: derived, .. } = checking;
     // What was checked is compared with what the files say, also for what the cache knew: its key is
@@ -981,6 +972,25 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
         code: None,
         said,
     }
+}
+
+/// The error for a program of `declarations` that has no other one, unless each of them was accepted by both checkers. Whatever thread
+/// checked a declaration, and whether it did: this is where the program would be taken as right.
+pub(crate) fn not_all_checked(checker: &dyn DeclChecker, declarations: usize) -> Option<Diag> {
+    let (kernel, second) = checker.accepted();
+    if kernel == declarations && second.is_none_or(|n| n == declarations) {
+        return None;
+    }
+    let second = second.map_or(String::new(), |n| format!(" and the second checker {n}"));
+    let msg = format!("the program has {declarations} declarations, and the kernel accepted {kernel}{second}: it is not verified");
+    Some(Diag::new(vow_kernel::codes::E_INTERNAL, Span::NONE, msg).note("please report this as a compiler bug, with this program"))
+}
+
+/// What [`Checking::check`] will give to the checker for `decl`, if `derive` made it `from` that, before which come `units`
+/// ([`vow_cache::Coming`]).
+pub(crate) fn coming(decl: &Decl, from: Option<&Derived>, units: usize) -> vow_cache::Coming {
+    let (decl, at) = vow_syntax::as_checked(decl, from);
+    vow_cache::Coming { decl: decl.clone(), at, units }
 }
 
 /// The declarations of a program that were checked so far, one after the other.
@@ -1396,7 +1406,8 @@ fn emit<T>(
     options: &vow_backend::Options,
     with: impl FnOnce(&vow_backend::Options) -> Result<T, vow_backend::BackendError>,
 ) -> Result<T, Vec<Diag>> {
-    let options = vow_backend::Options { bounds_checks: options.bounds_checks || checked.declares_axioms(), ..options.clone() };
+    let bounds_checks = options.bounds_checks || checked.declares_axioms();
+    let options = vow_backend::Options { bounds_checks, workers: processors::workers(), ..options.clone() };
     if checked.checker.damaged().is_some() {
         // The caller starts anew, and this is of a program that is not whole.
         return Err(Vec::new());
@@ -1477,6 +1488,8 @@ fn extern_without_host(checked: &Checked, target: Target, module: &str, name: &s
 /// Test seams. Not a stable interface.
 #[doc(hidden)]
 pub mod testing {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use crate::commands::alone;
     use vow_core::{Decl, Diag};
 
     /// The environment variable that, in debug builds of `vow` only, makes the second

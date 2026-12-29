@@ -497,6 +497,7 @@ mod tests {
                 library: false,
                 validate: false,
                 counts: None,
+                workers: Default::default(),
                 memory: Some((0x2000_0000, 1 << 30)),
             };
             let mut rt = Runtime::new(&mut arm, way, &uses, false, &records);

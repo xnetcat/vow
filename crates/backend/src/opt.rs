@@ -45,6 +45,8 @@
 use crate::float;
 use crate::layout::Layout;
 use crate::limits::MAX_NESTING;
+use crate::{BackendError, Workers};
+use vow_core::workers;
 use vow_ir::{Expr, Func, FuncId, LocalId, MatchArm, ParCall, PrimOp, Program, Simd, SimdOp, Ty};
 
 const MAX_FUNC_NODES: usize = 50_000;
@@ -69,18 +71,24 @@ const GROWTH_SLACK: usize = 2_000;
 
 /// The optimised program, and for each of its functions which one of `program` it was; or `None` if it is too large to
 /// optimise. The result still has to be validated by the caller.
-pub(crate) fn optimize(program: &Program, layout: &Layout, small: usize) -> Option<(Program, Vec<u32>)> {
+pub(crate) fn optimize(
+    program: &Program,
+    layout: &Layout,
+    small: usize,
+    workers: Workers,
+) -> Result<Option<(Program, Vec<u32>)>, BackendError> {
     let mut total = 0usize;
     for f in &program.funcs {
         let n = size(&f.body);
         if n > MAX_FUNC_NODES {
-            return None;
+            return Ok(None);
         }
         total += n;
     }
     if total > MAX_TOTAL_NODES {
-        return None;
+        return Ok(None);
     }
+    let threads = |funcs: usize| workers.for_work(funcs, crate::check::ENOUGH);
     let mut p = program.clone();
     let mut origin: Vec<u32> = (0..p.funcs.len() as u32).collect();
     let mut budget = total / 2 + GROWTH_SLACK;
@@ -92,11 +100,9 @@ pub(crate) fn optimize(program: &Program, layout: &Layout, small: usize) -> Opti
         let sigs = params(&p);
         let info = Info::new(&p);
         let mut changed = false;
-        for (func, d) in p.funcs.iter_mut().zip(&dirty) {
-            if *d {
-                changed |= simplify(func, &info.pure, &sigs);
-            }
-        }
+        let those: Vec<&mut Func> = p.funcs.iter_mut().zip(&dirty).filter(|(_, d)| **d).map(|(f, _)| f).collect();
+        let each = workers::each(threads(those.len()), those, |f| simplify(f, &info.pure, &sigs)).ok_or_else(crate::panicked)?;
+        changed |= each.contains(&true);
         // Simplifying only removes code: the facts stay true (and conservative) for
         // inlining.
         dirty = inline(&mut p, &info, layout, small, &mut budget);
@@ -112,13 +118,14 @@ pub(crate) fn optimize(program: &Program, layout: &Layout, small: usize) -> Opti
     }
     let info = Info::new(&p);
     let sigs = params(&p);
-    for (func, d) in p.funcs.iter_mut().zip(&dirty) {
+    let last = |(func, d): (&mut Func, &bool)| {
         if *d {
             simplify(func, &info.pure, &sigs);
         }
         compact_locals(func);
-    }
-    Some((p, origin))
+    };
+    workers::each(threads(p.funcs.len()), p.funcs.iter_mut().zip(&dirty).collect(), last).ok_or_else(crate::panicked)?;
+    Ok(Some((p, origin)))
 }
 
 /// The intraprocedural passes, to a fixed point (bounded).
@@ -1042,7 +1049,7 @@ mod tests {
     /// Optimises `p`, checks the result is valid, and returns it.
     fn optimized(p: &Program) -> Program {
         crate::check::validate(p).expect("the test program is valid");
-        let (out, _) = optimize(p, &layout(p), INLINE_SMALL).expect("optimised");
+        let (out, _) = optimize(p, &layout(p), INLINE_SMALL, Workers::default()).unwrap().expect("optimised");
         if let Err(e) = crate::check::validate(&out) {
             panic!("optimised program is invalid: {}\n{:#?}", e, out);
         }

@@ -305,6 +305,10 @@ fn run() -> ExitCode {
         say!("vow {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if let Err(e) = vow_cli::processors::choose() {
+        complain!("vow: {e}");
+        return ExitCode::from(2);
+    }
     let text: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if commands::watch::asked(&text) || text.first().is_some_and(|c| commands::NAMES.contains(&c.as_str())) {
         let Ok(argv) = argv.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, _>>() else {

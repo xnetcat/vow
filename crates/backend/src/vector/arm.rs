@@ -37,7 +37,7 @@ use crate::a64::{self, Asm, Cc, Else, Label, Logic, Shift, Step, SP, V0, X16, X1
 use crate::a64low::MEMORY;
 use crate::mir::{Fun, Inst, Map};
 use crate::ra::Set;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The turns done.
 const DONE: u8 = 13;
@@ -456,8 +456,8 @@ impl Homes<'_> {
 #[derive(Default)]
 pub(crate) struct Kernels {
     /// The place of each in the list.
-    of: Map<Rc<Kernel>, usize>,
-    all: Vec<(Rc<Kernel>, Label)>,
+    of: Map<Arc<Kernel>, usize>,
+    all: Vec<(Arc<Kernel>, Label)>,
 }
 
 impl Kernels {
@@ -474,7 +474,7 @@ impl Kernels {
     }
 
     /// The routine to call for `k`.
-    pub(crate) fn label(&self, k: &Rc<Kernel>) -> Label {
+    pub(crate) fn label(&self, k: &Arc<Kernel>) -> Label {
         self.all[self.of[k]].1
     }
 

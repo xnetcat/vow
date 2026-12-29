@@ -35,7 +35,7 @@ use crate::ra::*;
 use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
 use crate::x86opt::{self, alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Body, Code, Mark, Reach, Rm, CMP, HEAP, LEA};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// A byte that is not 0 if the processor has AVX2 and the system saves its registers.
 pub(crate) const AVX2: Rm = Rm::Abs(state::AVX2);
@@ -246,8 +246,8 @@ fn folds(i: &Vi, r: Reg) -> bool {
 #[derive(Default)]
 pub(crate) struct Kernels {
     /// The place of each in the list.
-    of: Map<Rc<Kernel>, usize>,
-    all: Vec<(Rc<Kernel>, Label)>,
+    of: Map<Arc<Kernel>, usize>,
+    all: Vec<(Arc<Kernel>, Label)>,
 }
 
 impl Kernels {
@@ -264,7 +264,7 @@ impl Kernels {
     }
 
     /// The routine to call for `k`.
-    pub(crate) fn label(&self, k: &Rc<Kernel>) -> Label {
+    pub(crate) fn label(&self, k: &Arc<Kernel>) -> Label {
         self.all[self.of[k]].1
     }
 

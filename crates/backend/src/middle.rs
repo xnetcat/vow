@@ -2,12 +2,14 @@
 //! control-flow graphs with calls inlined, of the functions that are still reached. What
 //! comes after it (`mopt::finish` and code generation) takes one function at a time.
 
-use crate::check::Validated;
+use crate::check::{self, Validated};
 use crate::mir::{self, Fun, Inst, Term};
 use crate::mopt::{self, Effects, Inliner, Traits};
 use crate::simd::lanewise::{fuse, Has};
 use crate::x86par::Records;
-use crate::{foreign, opt, range, same, symbols, thin, BackendError};
+use crate::{foreign, opt, range, same, symbols, thin, BackendError, Workers};
+use std::sync::{Mutex, PoisonError};
+use vow_core::workers::{self, Results};
 use vow_ir::{FuncId, Program};
 
 /// The simplified and inlined functions, `None` for those no longer called, and the order
@@ -18,6 +20,25 @@ pub(crate) struct Module {
     pub(crate) effects: Vec<Effects>,
     /// The functions of C that are called.
     pub(crate) imports: Vec<usize>,
+}
+
+/// The instructions of a program for which another thread is worth starting: a hundred times what that takes.
+pub(crate) const ENOUGH: usize = 2_000;
+
+/// Does `last` with each function of `module`, on as many threads as they are worth, and gives them in their order with what it gave.
+pub(crate) fn each_of<T: Send>(
+    module: &mut Module,
+    workers: Workers,
+    last: impl Fn(&mut Fun, &[Effects]) -> T + Sync,
+) -> Result<Vec<(usize, Fun, T)>, BackendError> {
+    let funs: Vec<(usize, Fun)> = module.order.iter().map(|&i| (i, module.funs[i].take().expect("reached functions are kept"))).collect();
+    let workers = workers.for_work(funs.iter().map(|(_, f)| f.size()).sum(), ENOUGH);
+    let effects = &module.effects;
+    let done = workers::each(workers, funs, |(i, mut f)| {
+        let t = last(&mut f, effects);
+        (i, f, t)
+    });
+    done.ok_or_else(crate::panicked)
 }
 
 pub(crate) fn call_sites(f: &Fun, mut g: impl FnMut(u32)) {
@@ -42,16 +63,20 @@ pub(crate) fn middle(
     records: &Records,
     traits: &Traits,
     roots: &[u32],
+    workers: Workers,
 ) -> Result<Module, BackendError> {
     let mut n = program.funcs.len();
     let mut roots = roots.to_vec();
     let mut funs = Vec::with_capacity(n + 1);
-    for (i, func) in program.funcs.iter().enumerate() {
-        let f = mir::build(program, &validated.layout, records, FuncId(i as u32), func, traits.bounds_checks)
-            .map_err(|e| in_func(program, i, e))?;
-        funs.push(Some(f));
+    let build = |i: usize| {
+        let mut f = mir::build(program, &validated.layout, records, FuncId(i as u32), &program.funcs[i], traits.bounds_checks)?;
+        fuse(&mut f);
+        Ok(f)
+    };
+    let threads = workers.for_work(n, check::ENOUGH);
+    for (i, f) in workers::each(threads, (0..n).collect(), build).ok_or_else(crate::panicked)?.into_iter().enumerate() {
+        funs.push(Some(f.map_err(|e| in_func(program, i, e))?));
     }
-    funs.iter_mut().flatten().for_each(fuse);
     if !records.targets.is_empty() {
         funs.push(Some(mir::build_run(program, &validated.layout, records, mir::MAX_INSTS)?));
         roots.push(n as u32);
@@ -103,21 +128,8 @@ pub(crate) fn middle(
         roots: is_root,
     };
     let mut order: Vec<usize> = comps.into_iter().flatten().filter(|i| *i < first_stub).collect();
-    for &i in &order {
-        let mut f = funs[i].take().expect("each function is in one component");
-        let mut calls = false;
-        call_sites(&f, |_| calls = true);
-        if calls {
-            mopt::tidy(&mut f, &effects);
-            inl.inline(&mut f, i);
-            fuse(&mut f);
-        }
-        mopt::simplify(&mut f, &effects);
-        mopt::renumber(&mut f);
-        effects[i] = mopt::summarize(&f, &effects);
-        inl.sizes[i] = f.size();
-        inl.bodies[i] = Some(f);
-    }
+    let threads = workers.for_work(total, ENOUGH);
+    simplify_all(&mut funs, &order, &mut effects, &mut inl, threads)?;
     let mut stubs = funs.split_off(first_stub);
     let (mut funs, apart) = (inl.bodies, inl.apart);
     if !traits.small {
@@ -132,7 +144,7 @@ pub(crate) fn middle(
             *f = None;
         }
     }
-    thin::thin(&mut funs, &roots, &effects);
+    thin::thin(&mut funs, &roots, &effects, threads)?;
     let mut kept = reached;
     if traits.merge {
         same::merge(&mut funs, &roots);
@@ -146,8 +158,96 @@ pub(crate) fn middle(
     }
     // C calls some of them, and nothing is known about what it gives back.
     range::calls::find(&mut funs, &roots, &order);
-    for (f, i) in funs.iter_mut().zip(0..) {
-        let Some(f) = f else { continue };
+    without_checks(&mut funs, &mut effects, traits, threads)?;
+    funs[first_stub..].fill(None);
+    let imports = (0..n - first_stub).filter(|k| kept[first_stub + k]).collect();
+    Ok(Module { funs, order: order.into_iter().filter(|i| kept[*i]).collect(), effects, imports })
+}
+
+/// Simplifies the functions in this `order`, which has those that one calls before it where that is possible, and inlines into each what
+/// it calls. `funs` keeps the others, and the bodies are in `inl`. What each does goes to `effects`.
+///
+/// What is inlined depends on what was before ([`Inliner::budget`]). So every function has three parts: what comes before its turn, its
+/// turn, and what comes after that. The turns are taken in order.
+fn simplify_all(
+    funs: &mut [Option<Fun>],
+    order: &[usize],
+    effects: &mut [Effects],
+    inl: &mut Inliner,
+    threads: usize,
+) -> Result<(), BackendError> {
+    let mut place = vec![usize::MAX; effects.len()];
+    order.iter().enumerate().for_each(|(k, i)| place[*i] = k);
+    let taken: Vec<Fun> = order.iter().map(|i| funs[*i].take().expect("each function is in one component")).collect();
+    let callees = |f: &Fun| {
+        let mut all = Vec::new();
+        call_sites(f, |g| all.push(place[g as usize]));
+        all
+    };
+    let calls: Vec<Vec<usize>> = taken.iter().map(callees).collect();
+    let results = Results::new(3 * order.len(), 0, |part| {
+        let (k, step) = (part / 3, part % 3);
+        // Those after it, and itself, are not waited for: nothing is known of them.
+        let done = calls[k].iter().filter(|g| step == 0 && **g < k).map(|g| 3 * g + 2);
+        let turn = if step == 1 { k.checked_sub(1).map(|b| 3 * b + 1) } else { None };
+        done.chain(turn).chain(part.checked_sub(1).filter(|_| step > 0)).collect::<Vec<_>>()
+    });
+    let open: Vec<Mutex<Option<Fun>>> = taken.into_iter().map(|f| Mutex::new(Some(f))).collect();
+    let shared = Mutex::new(inl);
+    let known = &*effects;
+    let part = |effects: &mut Vec<Effects>, part: usize, results: &Results<Effects>| {
+        let (k, step) = (part / 3, part % 3);
+        let i = order[k];
+        let mut here = open[k].lock().ok()?;
+        if step == 1 {
+            if !calls[k].is_empty() {
+                shared.lock().ok()?.inline(here.as_mut()?, i);
+            }
+            return Some(mopt::ANY_EFFECT);
+        }
+        let mut f = here.take()?;
+        // Of those that it calls now. All that come before it are done: those that it called at first, and what came with one of them
+        // was called by it. (One that is in a circle of calls is not inlined.)
+        if !known_of_calls(&f, effects, known, |g| Some(place[g]).filter(|p| *p < k).map(|p| results.get(3 * p + 2))) {
+            return None;
+        }
+        if step == 0 {
+            if !calls[k].is_empty() {
+                mopt::tidy(&mut f, effects);
+            }
+            *here = Some(f);
+            return Some(mopt::ANY_EFFECT);
+        }
+        if !calls[k].is_empty() {
+            fuse(&mut f);
+        }
+        mopt::simplify(&mut f, effects);
+        mopt::renumber(&mut f);
+        let its = mopt::summarize(&f, effects);
+        let mut inl = shared.lock().ok()?;
+        inl.sizes[i] = f.size();
+        inl.bodies[i] = Some(f);
+        Some(its)
+    };
+    let done = workers::run(threads, results, || known.to_vec(), part).all().ok_or_else(crate::panicked)?;
+    done.chunks(3).zip(order).for_each(|(parts, i)| effects[*i] = parts[2]);
+    Ok(())
+}
+
+/// Takes the checks out of all functions that cannot fail, and simplifies those again that had one. What such a function does is known
+/// better then, for those with a higher number.
+fn without_checks(funs: &mut [Option<Fun>], effects: &mut [Effects], traits: &Traits, threads: usize) -> Result<(), BackendError> {
+    let all: Vec<Mutex<Option<Fun>>> = funs.iter_mut().map(|f| Mutex::new(f.take())).collect();
+    let results = Results::new(all.len(), 0, |i| {
+        let mut before = Vec::new();
+        let f = all[i].lock().unwrap_or_else(PoisonError::into_inner);
+        f.iter().for_each(|f| call_sites(f, |g| before.push(g as usize)));
+        before
+    });
+    let known = &*effects;
+    let part = |effects: &mut Vec<Effects>, i: usize, results: &Results<Effects>| {
+        let mut f = all[i].lock().ok()?;
+        let Some(f) = &mut *f else { return Some(known[i]) };
         let mut changed = range::drop_checks(f, false);
         mopt::check(f, "drop_checks");
         if !traits.small && range::room::run(f) {
@@ -160,14 +260,33 @@ pub(crate) fn middle(
             changed = true;
         }
         range::plain_lengths(f);
-        if changed {
-            mopt::simplify(f, &effects);
-            effects[i] = mopt::summarize(f, &effects);
+        if !changed {
+            return Some(known[i]);
         }
+        known_of_calls(f, effects, known, |g| (g < i).then(|| results.get(g))).then(|| {
+            mopt::simplify(f, effects);
+            mopt::summarize(f, effects)
+        })
+    };
+    let done = workers::run(threads, results, || known.to_vec(), part).all().ok_or_else(crate::panicked)?;
+    effects.copy_from_slice(&done);
+    for (f, done) in funs.iter_mut().zip(all) {
+        *f = done.into_inner().map_err(|_| crate::panicked())?;
     }
-    funs[first_stub..].fill(None);
-    let imports = (0..n - first_stub).filter(|k| kept[first_stub + k]).collect();
-    Ok(Module { funs, order: order.into_iter().filter(|i| kept[*i]).collect(), effects, imports })
+    Ok(())
+}
+
+/// Puts into `effects` what those do that `f` calls: what `before` has for one that is done first, else what is `known`. `false` when
+/// one is missing.
+fn known_of_calls<'a>(f: &Fun, effects: &mut [Effects], known: &[Effects], before: impl Fn(usize) -> Option<Option<&'a Effects>>) -> bool {
+    let mut all = true;
+    call_sites(f, |g| {
+        let g = g as usize;
+        let done = before(g);
+        all &= !matches!(done, Some(None));
+        effects[g] = done.flatten().copied().unwrap_or(known[g]);
+    });
+    all
 }
 
 /// What the roots call, themselves or through others.
@@ -280,7 +399,7 @@ mod tests {
         let validated = crate::check::validate(&program).unwrap();
         for traits in TARGETS {
             let records = Records::new(&program, &validated.layout);
-            let module = middle(&program, &validated, &records, &traits, &[2]).unwrap();
+            let module = middle(&program, &validated, &records, &traits, &[2], Workers::default()).unwrap();
             let mut recursive = 0;
             for (i, f) in module.funs.iter().enumerate().filter(|f| f.0 != 2) {
                 let Some(f) = f else { continue };
@@ -311,7 +430,7 @@ mod tests {
         let validated = crate::check::validate(&program).unwrap();
         for traits in TARGETS {
             let records = Records::new(&program, &validated.layout);
-            let module = middle(&program, &validated, &records, &traits, &[main]).unwrap();
+            let module = middle(&program, &validated, &records, &traits, &[main], Workers::default()).unwrap();
             for (i, f) in module.funs.iter().enumerate().filter_map(|(i, f)| Some((i, f.as_ref()?))) {
                 assert!((f.nv as usize) < 8 * f.size() + 100, "{i}: {} values for {} instructions", f.nv, f.size());
             }

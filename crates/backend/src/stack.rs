@@ -129,14 +129,29 @@ impl Frames {
 
     /// Function `index` has this frame and the calls of `f`. One with two versions is added twice.
     pub(crate) fn add(&mut self, index: usize, frame: u64, f: &Fun) {
-        let made = self.made[index].get_or_insert_with(Made::default);
-        made.frame = made.frame.max(frame);
+        let more = self.made(frame, f);
+        self.join(index, more);
+    }
+
+    /// What [`Frames::add`] adds, for who makes the code of several functions at a time.
+    pub(crate) fn made(&self, frame: u64, f: &Fun) -> Made {
+        let mut made = Made { frame, ..Made::default() };
         crate::middle::call_sites(f, |g| match (g as usize).checked_sub(self.first_stub) {
             None => made.calls.push(g),
             Some(k) => made.calls_c |= self.unknown[k],
         });
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
         made.waits |= insts().any(|i| matches!(i, Inst::Rt { f: RtFn::Thread(Routine::Await), .. }));
+        made
+    }
+
+    /// Function `index` has what `more` says, too.
+    pub(crate) fn join(&mut self, index: usize, more: Made) {
+        let made = self.made[index].get_or_insert_with(Made::default);
+        made.frame = made.frame.max(more.frame);
+        made.calls.extend(more.calls);
+        made.calls_c |= more.calls_c;
+        made.waits |= more.waits;
     }
 
     /// The same for the emitter that works on the IR.

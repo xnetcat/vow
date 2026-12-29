@@ -65,6 +65,7 @@ pub use list::List;
 pub use machine::Reg;
 use meaning::{Asks, Meaning};
 use std::collections::HashMap;
+use vow_core::workers::Workers;
 use work::Works;
 
 /// The number of a value in [`Function::words`].
@@ -507,6 +508,11 @@ impl std::fmt::Display for Fault {
 
 /// Follows all code of the program.
 pub fn check(image: &Image) -> Result<Report, Fault> {
+    check_with(image, Workers::default())
+}
+
+/// [`check`] on several threads, with the same answer.
+pub fn check_with(image: &Image, workers: Workers) -> Result<Report, Fault> {
     let mut kept: HashMap<u64, machine::Kept> = HashMap::new();
     for at in &image.leaves {
         let k = routine::follow(image, *at).map_err(|(address, message)| Fault {
@@ -517,5 +523,5 @@ pub fn check(image: &Image) -> Result<Report, Fault> {
         })?;
         kept.insert(*at, k);
     }
-    follow::program(image, kept)
+    follow::program(image, kept, workers)
 }

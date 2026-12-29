@@ -97,6 +97,7 @@
 //! torn entry under a real name. The deserialiser never panics, never allocates more
 //! than its input justifies and bounds nesting depth.
 
+mod ahead;
 mod key;
 mod memory;
 mod pack;
@@ -117,6 +118,7 @@ use vow_core::later::Later;
 use vow_core::{Decl, Diag, FnDecl, FnKind, Name, RecDecl, Span, Term};
 use vow_kernel::{decl_hash, sha256, Env, Questions, KERNEL_VERSION};
 
+pub use ahead::{Coming, Maker};
 pub use key::KEY_VAR;
 pub use memory::{about, Memory};
 pub use shelf::{tidy, Shelf, MOST, USUAL};
@@ -148,6 +150,10 @@ pub trait SecondChecker {
     fn assumptions(&self) -> Vec<String> {
         Vec::new()
     }
+    /// What makes a checker like this one, that has verified nothing. `None`: then no other thread checks ([`CachedEnv::work_with`]).
+    fn maker(&self) -> Option<Maker> {
+        None
+    }
     /// A checker that has verified the same declarations. `None` when it cannot be copied:
     /// only [`CachedEnv::copy`] needs that.
     fn copy(&self) -> Option<Box<dyn SecondChecker>> {
@@ -175,6 +181,10 @@ impl SecondChecker for vow_recheck::Rechecker {
 
     fn assumptions(&self) -> Vec<String> {
         vow_recheck::Rechecker::assumptions(self)
+    }
+
+    fn maker(&self) -> Option<Maker> {
+        Some(std::sync::Arc::new(|| Box::new(vow_recheck::Rechecker::new())))
     }
 
     fn copy(&self) -> Option<Box<dyn SecondChecker>> {
@@ -297,6 +307,10 @@ pub struct CachedEnv {
     last: Questions,
     /// The same for all declarations of each file, for its unit.
     asked: BTreeMap<u32, Questions>,
+    /// Those that check on other threads what comes next.
+    ahead: Option<ahead::Ahead>,
+    /// See [`CachedEnv::accepted`].
+    accepted: (usize, usize),
 }
 
 /// What of `elab` can matter to those that mention it: of a proc, only its signature and whether it ends (`FnDecl::ends`, as the kernel found
@@ -351,6 +365,8 @@ impl CachedEnv {
             here: BTreeMap::new(),
             last: Questions::new(),
             asked: BTreeMap::new(),
+            ahead: None,
+            accepted: (0, 0),
         }
     }
 
@@ -382,6 +398,9 @@ impl CachedEnv {
     /// See [`Env::place`].
     pub fn place(&mut self, checked: &Decl, at: Span) {
         self.env.place(checked, at);
+        if let Some(ahead) = &mut self.ahead {
+            ahead.placed(at);
+        }
     }
 
     /// What the outcome of checking `decl` depends on beside the globals it names: what its literals
@@ -409,6 +428,18 @@ impl CachedEnv {
     /// reused from the cache).
     pub fn rechecked(&self) -> usize {
         self.rechecked
+    }
+
+    /// How many declarations the kernel accepted, and how many the second checker, if there is one. Counted where each says so, on
+    /// whatever thread, or where the cache says that it did. A program is right only if this is the number of its declarations.
+    pub fn accepted(&self) -> (usize, Option<usize>) {
+        (self.accepted.0, self.second.is_some().then_some(self.accepted.1))
+    }
+
+    /// `count` declarations were accepted by the kernel, and by the second checker if `second`.
+    fn accepts(&mut self, count: usize, second: bool) {
+        self.accepted.0 += count;
+        self.accepted.1 += if second { count } else { 0 };
     }
 
     pub fn env(&self) -> &Env {
@@ -562,12 +593,27 @@ impl CachedEnv {
 
     /// [`CachedEnv::check_decl`] without the memory.
     fn check_or_load(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
+        let result = self.found_or_checked(decl);
+        match (&result, &mut self.ahead) {
+            (Ok(elab), Some(ahead)) => ahead.accepted(elab),
+            // What comes after an error is checked here.
+            (Err(_), _) => self.ahead = None,
+            _ => {}
+        }
+        result
+    }
+
+    fn found_or_checked(&mut self, decl: &Decl) -> Result<Decl, Vec<Diag>> {
         let mut dep_hashes = if self.cache.is_some() || self.recall.is_some() { self.dep_hashes(decl) } else { None };
         let key = dep_hashes.as_ref().map(|ds| on_stack_for(decl, || cache_key(decl, ds, &self.mode)));
         if let (Some(key), Some(deps)) = (&key, &dep_hashes) {
             match self.lookup(key, decl, deps) {
                 Some(Ok(elab)) => {
                     self.reused += 1;
+                    self.accepts(1, self.second.is_some());
+                    if let Some(ahead) = &mut self.ahead {
+                        ahead.was_known(decl);
+                    }
                     self.record(&elab);
                     return Ok(elab);
                 }
@@ -576,25 +622,25 @@ impl CachedEnv {
             }
         }
         self.checked += 1;
-        let checked = self.env.check_decl(decl);
-        self.last = self.env.sought();
-        let elab = checked?;
-        if self.second.is_some() {
-            if self.has_unverified_dep(decl) || self.has_unverified_dep(&elab) {
-                // The kernel accepted it against a dependency the second checker does not
-                // have; that dependency's own error is reported. Not re-checked, not
-                // recorded, not stored (it has no semantic hash: `dep_hashes` is `None`).
+        let elab = match self.known(decl) {
+            ahead::Known::Checked(known) => {
+                let (elab, asked) = *known;
+                self.last = asked;
+                self.rechecked += usize::from(self.second.is_some());
+                self.accepts(1, self.second.is_some());
+                elab
+            }
+            ahead::Known::Nothing => match self.check_here(decl)? {
+                (elab, true) => elab,
+                (elab, false) => return Ok(elab),
+            },
+            // Something is wrong with the compiler, and it says so. Here it is checked for the sake of those that need it.
+            ahead::Known::Lost => {
+                let (elab, _) = self.check_here(decl)?;
                 self.mark_unverified(&elab);
-                return Ok(elab);
+                return Err(vec![CachedEnv::lost(decl)]);
             }
-            if let Some(second) = self.second.as_mut() {
-                if let Err(ds) = second.check(&elab) {
-                    self.mark_unverified(&elab);
-                    return Err(disagreement(decl.name(), ds));
-                }
-            }
-            self.rechecked += 1;
-        }
+        };
         let last = std::mem::take(&mut self.last);
         let added = dep_hashes.take().and_then(|ds| self.added_hash(&elab, &ds));
         let found = added.and_then(|added| self.found_hash(added, elab.span().file, &last));
@@ -614,6 +660,33 @@ impl CachedEnv {
             self.stored += usize::from(cache.keep(key, added, &decl));
         }
         Ok(elab)
+    }
+
+    /// Checks `decl` with the kernel and the second checker on this thread. `false`: only with the kernel, since the second one
+    /// does not have what it depends on, and there is an error already.
+    fn check_here(&mut self, decl: &Decl) -> Result<(Decl, bool), Vec<Diag>> {
+        let checked = self.env.check_decl(decl);
+        self.last = self.env.sought();
+        let elab = checked?;
+        if self.second.is_some() {
+            if self.has_unverified_dep(decl) || self.has_unverified_dep(&elab) {
+                // The kernel accepted it against a dependency the second checker does not
+                // have; that dependency's own error is reported. Not re-checked, not
+                // recorded, not stored (it has no semantic hash: `dep_hashes` is `None`).
+                self.mark_unverified(&elab);
+                self.accepts(1, false);
+                return Ok((elab, false));
+            }
+            if let Some(second) = self.second.as_mut() {
+                if let Err(ds) = second.check(&elab) {
+                    self.mark_unverified(&elab);
+                    return Err(disagreement(decl.name(), ds));
+                }
+            }
+            self.rechecked += 1;
+        }
+        self.accepts(1, self.second.is_some());
+        Ok((elab, true))
     }
 
     /// A dependency of `decl` the second checker does not have: one that failed in the
