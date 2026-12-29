@@ -3,7 +3,7 @@
 //! While a statement is checked, each sum in it is noted when it comes. Whether it is computed is known only when the call around it is
 //! elaborated: the code generator leaves out a value whose type is an `Eq`, with everything in it, and an operand may have been
 //! checked before the one on its left. So this looks at the elaborated term, in the order in which it runs, and says which of the sums
-//! that were noted may stay. If a proof used one that may not, the part of the statement is checked once more without it.
+//! that were noted may stay. If a proof used one that may not, the part of the statement is checked again without it, until none does.
 //!
 //! The question is never answered with a guess: what is not known to run is not a fact. So the code generator may leave out more
 //! only if it asks here for the same, and `tests/tested.rs` has a program for each thing that it leaves out.
@@ -12,7 +12,6 @@ use vow_core::builtins::{BOOL, F64, I64, OVERFLOWING, UNIT};
 use vow_core::{Decl, Link, Mult, Name, Run, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, R};
-use crate::codes::E_AUTO_UNPROVED;
 use crate::globals::{Global, Kind};
 use crate::operators::Before;
 use crate::ran::{is_sum, Ran};
@@ -21,6 +20,10 @@ use crate::value::{Head, Val, V};
 
 /// How many nodes of the functions that a call may reach are read to find out whether one can end the program.
 const MOST_READ: u32 = 500;
+
+/// How often a part of a statement is checked with tests. Each time fewer sums are noted, and the next one can take the place of one that
+/// was forgotten.
+const MOST_CHECKS: usize = 8;
 
 /// Whether a value exists when the program runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,7 +61,7 @@ impl Checker<'_> {
         if self.statement != Some(ctx.depth()) {
             return check(self, ctx);
         }
-        self.once_more(ctx, check, &|me, ctx, ran, e, ty| {
+        self.until_sure(ctx, check, &|me, ctx, ran, e, ty| {
             let mut order = Order { ctx, ran, sure: vec![false; ran.len()], next: 0 };
             if me.exists(ty) == Exists::Yes || me.mentions_proc(e) || has_loop(e) {
                 me.runs(&mut order, e, 0);
@@ -74,11 +77,19 @@ impl Checker<'_> {
         t: &Term,
         check: impl FnMut(&mut Self, &mut Ctx) -> R<(TermRef, V)>,
     ) -> R<(TermRef, V)> {
-        self.once_more(ctx, check, &|me, _, ran, _, ty| vec![me.statement_runs(t, ty); ran.len()])
+        self.until_sure(ctx, check, &|me, _, ran, _, ty| vec![me.statement_runs(t, ty); ran.len()])
     }
 
-    /// `check`, and once more if a proof in it relied on a sum that is not one of those which `sure` says.
-    fn once_more(
+    /// Whether what stands behind `e`, a value of type `ty` that [`Checker::surely`] checked, is reached for sure once the sums in
+    /// `ctx.ran[from..]`, those of `e`, have been tested.
+    pub(crate) fn comes_back(&self, ctx: &Ctx, from: usize, e: &TermRef, ty: &V) -> bool {
+        let ran = &ctx.ran[from..];
+        let mut order = Order { ctx, ran, sure: vec![false; ran.len()], next: 0 };
+        self.statement != Some(ctx.depth()) || self.value_runs(&mut order, e, self.exists(ty), 0)
+    }
+
+    /// `check`, and again as long as a proof in it relies on a sum that is not one of those which `sure` says.
+    fn until_sure(
         &mut self,
         ctx: &mut Ctx,
         mut check: impl FnMut(&mut Self, &mut Ctx) -> R<(TermRef, V)>,
@@ -87,20 +98,22 @@ impl Checker<'_> {
         let ran = ctx.ran.len();
         let before = Before { errors: self.diags.len(), converted: self.converted.len(), uses: self.proc_uses, depth: ctx.depth() };
         let inputs = (self.expected.clone(), self.checked.clone());
-        let (e, ty) = check(self, ctx)?;
-        if ctx.ran.len() == ran || self.settle(ctx, ran, (&e, &ty), sure) {
-            return Ok((e, ty));
+        for _ in 0..MOST_CHECKS {
+            let (e, ty) = check(self, ctx)?;
+            if ctx.ran.len() == ran || self.settle(ctx, ran, (&e, &ty), sure) {
+                return Ok((e, ty));
+            }
+            self.diags.truncate(before.errors);
+            self.converted.truncate(before.converted);
+            self.proc_uses = before.uses;
+            (self.expected, self.checked) = inputs.clone();
+            self.sum = None;
         }
-        self.diags.truncate(before.errors);
-        self.converted.truncate(before.converted);
-        self.proc_uses = before.uses;
-        (self.expected, self.checked) = inputs;
-        self.sum = None;
-        let (e, ty) = check(self, ctx)?;
-        if ctx.ran.len() > ran && !self.settle(ctx, ran, (&e, &ty), sure) {
-            return self.err(E_AUTO_UNPROVED, e.span(), "this relies on a sum that may not be computed");
-        }
-        Ok((e, ty))
+        // Without any it is what it would be if there were no tests.
+        let notes = std::mem::replace(&mut self.notes, false);
+        let r = check(self, ctx);
+        self.notes = notes;
+        r
     }
 
     /// Forgets those of `ctx.ran[from..]` that are not `sure`. If a proof used one of them, `false`, and none of them is noted again.
@@ -180,7 +193,9 @@ impl Checker<'_> {
                 let shown = self.loops.last().map_or(Exists::Unknown, |frame| self.exists(&frame.ret));
                 self.value_runs(order, value, shown, k)
             }
-            Term::Var { .. } | Term::Int { .. } | Term::Str { .. } | Term::Float { .. } | Term::Refl { .. } | Term::Auto { .. } => true,
+            // A copy of the text asks for memory.
+            Term::Str { bytes, .. } => bytes.is_empty(),
+            Term::Var { .. } | Term::Int { .. } | Term::Float { .. } | Term::Refl { .. } | Term::Auto { .. } => true,
             _ => false,
         }
     }
@@ -242,11 +257,12 @@ impl Checker<'_> {
         };
         // A function that is passed computes nothing by itself.
         params.len() == args.len()
-            && params
-                .iter()
-                .enumerate()
-                .filter(|(_, (m, ty))| *m != Mult::Ghost && !matches!(ty, Term::Pi { .. }))
-                .all(|(i, (_, ty))| self.value_runs(order, args[i].0, self.parameter_exists(ty, &args[..i]), k))
+            && params.iter().enumerate().filter(|(_, (m, ty))| *m != Mult::Ghost && !matches!(ty, Term::Pi { .. })).all(|(i, (m, ty))| {
+                // A text that is only read is not copied. What gets a block in a value asks for it before the next field is computed.
+                *m == Mult::Ref && matches!(&**args[i].0, Term::Str { .. })
+                    || self.value_runs(order, args[i].0, self.parameter_exists(ty, &args[..i]), k)
+                        && !matches!(&g.kind, Kind::Ctor { data, .. } if has_block(data, ty))
+            })
     }
 
     /// Whether something in `t` can end the program if it runs.
@@ -264,6 +280,7 @@ impl Checker<'_> {
                 || match n {
                     Term::Global { name, .. } => self.can_end(name, read),
                     Term::App { fun, .. } => matches!(&**fun, Term::Var { .. }),
+                    Term::Str { bytes, .. } => !bytes.is_empty(),
                     _ => false,
                 };
         });
@@ -287,7 +304,10 @@ impl Checker<'_> {
             return true;
         }
         match (&g.kind, g.decl.as_deref()) {
-            (Kind::Data { .. } | Kind::Opaque | Kind::Ctor { .. } | Kind::Builtin(_), _) => false,
+            (Kind::Data { .. } | Kind::Opaque | Kind::Builtin(_), _) => false,
+            (Kind::Ctor { data, bare, .. }, Some(Decl::Data(d))) => {
+                d.ctors.iter().filter(|c| c.name == *bare).flat_map(|c| &c.fields).any(|f| has_block(data, &f.ty))
+            }
             (Kind::Fn { .. }, Some(Decl::Extern(e))) => {
                 // What gives another thing asks for memory.
                 let reads = matches!(&*e.ret, Term::Global { name, .. } if matches!(&**name, I64 | F64 | BOOL | UNIT));
@@ -307,4 +327,11 @@ impl Checker<'_> {
             _ => true,
         }
     }
+}
+
+/// Whether a field of type `ty` in a value of the type `data` is in a block of its own: a value of that type may be in it.
+fn has_block(data: &Name, ty: &Term) -> bool {
+    let mut found = false;
+    walk(ty, 0, &mut |t, _| found |= matches!(t, Term::Global { name, .. } if name == data));
+    found
 }

@@ -187,7 +187,7 @@ impl Checker<'_> {
     /// Notes that `sum`, `i64.add_or_stop(a, b)`, is computed by the statement around it, so `fact` holds from here on. Nothing if it
     /// cannot stand in front of it.
     pub(crate) fn runs_here(&self, ctx: &mut Ctx, of: &'static Overflowing, sum: &TermRef, fact: &V) {
-        let Some(at) = self.statement.filter(|at| *at == ctx.depth()) else { return };
+        let Some(at) = self.statement.filter(|at| self.notes && *at == ctx.depth()) else { return };
         if sum.span() == Span::NONE || self.unsure.contains(&sum.span()) {
             return;
         }

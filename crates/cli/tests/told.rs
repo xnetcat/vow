@@ -51,6 +51,13 @@ fn a_lemma_of_another_name() {
     assert_eq!(out.status, Some(0), "{}", out.stderr);
 }
 
+/// A name that is told both ways is left out.
+#[test]
+fn a_lemma_that_is_told_and_left_out() {
+    refused("told-both", &format!("{THREE} {{ auto(joined, !joined) }}"), "E2035", "could not prove");
+    refused("told-both-ways", &format!("{THREE} {{ auto(!joined, joined) }}"), "E2035", "could not prove");
+}
+
 /// The lemma that is being checked is a proof only for something smaller. So its own name says no more than the induction, and hides none.
 #[test]
 fn a_lemma_that_is_told_to_use_itself() {

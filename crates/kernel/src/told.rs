@@ -104,9 +104,10 @@ impl Checker<'_> {
     }
 
     /// The lemmas that `auto` was told to use as well. Not the one that is being checked: that is a proof only for something smaller, and
-    /// the induction uses it so.
+    /// the induction uses it so. Nor one that it was told to leave out, too.
     pub(crate) fn told_lemmas(&self) -> Vec<Name> {
-        self.told.iter().flat_map(|t| &t.uses).filter(|name| self.checking.as_ref() != Some(*name)).cloned().collect()
+        let uses = self.told.iter().flat_map(|t| &t.uses);
+        uses.filter(|name| self.checking.as_ref() != Some(*name) && !self.left_out(name)).cloned().collect()
     }
 
     /// Whether `auto` was told to leave `name` out.

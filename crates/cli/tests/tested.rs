@@ -80,6 +80,9 @@ fn a_test_that_did_not_run_is_no_fact() {
             ("in a proof of a type that is given", "fn one(x: i64) -> Eq(i64, 1, 1) { auto }\nfn id(ghost T: Type, x: T) -> T { x }\nproc f(a: i64, b: i64) -> i64 { let c = id(Eq(i64, 1, 1), one(a + b)); need(a, b) }"),
             ("for a function of an unknown type", "proc f(ghost T: Type, g: (i64) -> T, a: i64, b: i64) -> i64 { let c = g(a + b); need(a, b) }"),
             ("in a proc that proves", "proc f(a: i64, b: i64) -> Eq(i64, 1, 1) { print_line(1); let c = a + b; let d = need(a, b); auto }"),
+            ("behind a text that is copied", "fn size(s: Str) -> i64 { let n = Str.len(s); Str.drop(s); n }\nproc f(a: i64, b: i64) -> i64 { let c = size(\"abc\") +% (a + b); need(a, b) +% c }"),
+            ("behind a value with a block", "type L : Own { end, more(rest: L, n: i64) }\nfn size(l: L) -> i64 { match l { end => 0, more(rest, n) => size(rest) } }\nproc f(a: i64, b: i64) -> i64 { let c = size(L.more(L.end, 1)) +% (a + b); need(a, b) +% c }"),
+            ("behind a start of a loop that may end the program", "fn g(x: i64) -> i64 { x * 4 }\nproc f(a: i64, b: i64) -> i64 { loop (x: i64 = g(a), y: i64 = a + b) -> i64 { if x >= 3 { break(need(a, b)) } else { continue(say(x +% 1), y) } } }"),
             ("behind a call that may end the program", "fn g(x: i64) -> i64 { x * 4 }\nproc f(a: i64, b: i64) -> i64 { let c = g(a) +% (a + b); need(a, b) +% c }"),
         ],
     );
@@ -159,11 +162,18 @@ fn what_is_known_behind_a_test() {
         ("by its name", "proc f(a: i64, b: i64) -> i64 { let h = i64.add_must_fit(a, b); i64.add_exact(a, b, h) }"),
         ("behind a call that ends", "fn g(x: i64) -> i64 { x *% 4 }\nproc f(a: i64, b: i64) -> i64 { let c = g(a) +% (a + b); need(a, b) +% c }"),
         ("a call in the sum", "fn g(x: i64) -> i64 { x * 4 }\nproc f(a: i64, b: i64) -> i64 { let c = g(a) + b; let d = g(a); need(d, b) +% c }"),
+        ("behind a text that is only read", "proc f(a: i64, b: i64) -> i64 { let c = Str.len(\"abc\") +% (a + b); need(a, b) +% c }"),
+        ("behind a start of a loop", "proc f(a: i64, b: i64) -> i64 { loop (x: i64 = a *% 4, y: i64 = a + b) -> i64 { if x >= 3 { break(need(a, b)) } else { continue(say(x +% 1), y) } } }"),
         ("beside a proof with a sum", "fn one(x: i64) -> Eq(i64, 1, 1) { auto }\nfn k(h: Eq(i64, 1, 1), x: i64) -> i64 { x }\nproc f(a: i64, b: i64) -> i64 { let c = k(one(a + b), (a + b) +% need(a, b)); c }"),
         ("a proc that proves, before a call", "proc f(a: i64, b: i64) -> Eq(i64, 1, 1) { let c = a + b; print_line(need(a, b)); auto }"),
         // The solver finds this without the fact that `b * b` fits, and not with it. The test of it is there for the second `if`.
         ("a proof that a test hides", "proc f(b: i64) -> i64 { let c = b * b; if 3 - c == 3 { b * c } else { 0 } }"),
         ("a proof that a later one hides", "fn cube(b: i64) -> i64 where i64.mul_fits(b, b *% b) { 0 }\nproc f(b: i64) -> i64 { let c = b * b; let d = if 3 -% c == 3 { cube(b) } else { 0 }; need_product(b, b) +% d }"),
+        ("sums that rely on one that is forgotten", "fn boom(x: i64) -> i64 { x * 4 }\nproc f(a: i64) -> i64 { if 0 <= a { boom(a) +% (a + 3) +% (a + 2) +% (a + 1) } else { 0 } }"),
+        ("more of them than there are tries", "fn boom(x: i64) -> i64 { x * 4 }\nproc f(a: i64) -> i64 { if 0 <= a { boom(a) +% (a + 12) +% (a + 11) +% (a + 10) +% (a + 9) +% (a + 8) +% (a + 7) +% (a + 6) +% (a + 5) +% (a + 4) +% (a + 3) +% (a + 2) +% (a + 1) } else { 0 } }"),
+        ("in a proof", "fn one(x: i64) -> Eq(i64, 1, 1) { auto }\nproc f(a: i64) -> i64 { if 0 <= a { let h = one((a + 4) +% (a + 3) +% (a + 2)); 0 } else { 0 } }"),
+        ("in calls that ask for memory", "type L : Own { end, more(rest: L, n: i64) }\nfn push(l: L, n: i64) -> L { L.more(l, n) }\nproc f(a: i64) -> L { if 0 <= a { push(push(push(L.end, a + 4), a + 3), a + 2) } else { L.end } }"),
+        ("the last branch of a par let", "proc w(n: i64, m: i64) -> i64 { n -% m }\nproc f(a: i64) -> i64 { if 0 <= a { par let x = w(a, a), y = w(a + 2, a + 1); x +% y } else { 0 } }"),
         ("a field", "type P : Own { p(x: i64, y: i64) }\nproc f(ref q: P) -> i64 { let c = q.x + q.y; need(q.x, q.y) +% c }"),
     ];
     let wrong = programs.iter().zip(checked("tested-accepted", "", &programs)).filter(|(_, out)| out.status != Some(0));
@@ -282,8 +292,12 @@ fn a_sum_that_is_not_computed_is_not_tested() {
         ("in-front", "two(a * b, boom(a));", "a * b"),
         ("call-in-sum", "let c = boom(a) + b;", "x * 4"),
         ("proof-first", "let c = last(one(b * a), a * b);", "a * b"),
+        ("loop", "loop (x: i64 = boom(a), y: i64 = a * b) -> Unit { if 2 < b && 0 < a { print_line(a * 2); break(Unit.unit) } else { continue(0, y) } }", "x * 4"),
+        ("loop-in-front", "loop (y: i64 = a * b, x: i64 = boom(a)) -> Unit { if 2 < b && 0 < a { print_line(a * 2); break(Unit.unit) } else { continue(y, 0) } }", "a * b"),
         ("proof-and-call", "let c = W.w(boom(a), one(a * b)).x;", "x * 4"),
     ] {
+        // A loop at the end has nothing behind it.
+        let behind = if name.starts_with("loop") { "" } else { behind };
         let text = format!("{more}proc f(a: i64, b: i64) {{ {statement} {behind} }}\nproc main() {{ f({big}, {hundred}) }}");
         let out = everywhere(&format!("tested-computed-{name}"), &text);
         let whole = format!("{NEED}{text}");

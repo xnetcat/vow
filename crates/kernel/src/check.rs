@@ -329,6 +329,8 @@ pub(crate) struct Checker<'g> {
     pub(crate) statement: Option<usize>,
     /// The sums that a proof relied on although they may not be computed (sure.rs). They are not noted again.
     pub(crate) unsure: HashSet<Span>,
+    /// Whether sums are noted at all (sure.rs).
+    pub(crate) notes: bool,
     /// Whether a call of a function can end the program (sure.rs).
     pub(crate) can_end: RefCell<HashMap<Name, bool>>,
     /// Whether tests may stand in front of statements: not in the value of a `let` that has no effect without them.
@@ -432,6 +434,7 @@ impl<'g> Checker<'g> {
             passing: Passing::default(),
             statement: None,
             unsure: HashSet::new(),
+            notes: true,
             can_end: RefCell::default(),
             tests: true,
             told: None,
@@ -1417,9 +1420,9 @@ impl<'g> Checker<'g> {
         let proc_uses = self.proc_uses;
         let parts = (*mult, ty.as_ref(), val, *span);
         let effect = self.mentions_proc(val) || has_loop(val);
-        // Whether tests may stand in front of statements in the value.
+        // Whether tests may stand in front of statements in the value. A branch of a `par let`, also the last one, is a call and nothing else.
         let tests = self.tests;
-        self.tests &= effect && *run == Run::Here;
+        self.tests &= effect && *run == Run::Here && beside == 0;
         let bound = match beside {
             0 if *run == Run::Here => self.let_value(ctx, parts, *run, mode, pos),
             0 => self.apart(|me| me.let_value(ctx, parts, *run, mode, pos)),
@@ -1895,6 +1898,8 @@ impl<'g> Checker<'g> {
         let mut mults = Vec::new();
         // What each variable is called: a condition without a name is what it says.
         let mut names: Vec<Name> = Vec::new();
+        // Whether the next initial value is computed for sure, and with nothing in front that can end the program.
+        let mut reached = true;
         for v in vars {
             let (te, sort) = self.check_type(&mut inner, &v.ty)?;
             names.push(if &*v.name == "_" { crate::pretty::render(&te, &inner.names).into() } else { v.name.clone() });
@@ -1911,7 +1916,11 @@ impl<'g> Checker<'g> {
                 });
             }
             let start = |me: &mut Self, ctx: &mut Ctx| me.check(ctx, &v.init, &goal, imode, Pos::of_arg(m)).map(|e| (e, goal.clone()));
-            let ie = self.surely(ctx, start).map(|(e, _)| e);
+            let from = ctx.ran.len();
+            let ie = if reached { self.surely(ctx, start) } else { self.apart(|me| start(me, ctx)) }.map(|(e, _)| e);
+            if let (Ok(e), true) = (&ie, m != Mult::Ghost) {
+                reached = reached && self.comes_back(ctx, from, e, &goal);
+            }
             if ie.is_err() {
                 self.show_false_fact(ctx, &v.init, &goal, &init_env, &te);
             }
