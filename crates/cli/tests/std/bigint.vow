@@ -2,6 +2,7 @@
 // `peer/bigint.mjs` compares it with the BigInt of Node on random numbers.
 import "std/bigint.vow";
 import "std/laws/bigint.vow";
+import "std/laws/bigmul.vow";
 
 fn is(a: bigint.Int, ref want: Str) -> Bool {
   let s = bigint.text(a);
@@ -375,7 +376,8 @@ fn digits(dec: Bool, kind: i64, n: i64, d: I32s(n), i: i64, x: i64) -> I32s(n)
     d
   }
 }
-fn same_digits(n: i64, ref a: I32s(n), ref b: I32s(n), i: i64) -> Bool where 0 <= i decreases n - i {
+fn same_digits(n: i64, ref a: I32s(n), ref b: I32s(n), i: i64) -> Bool
+  where 0 <= i decreases n - i {
   if i < n { a[i] == b[i] && same_digits(n, a, b, i + 1) } else { true }
 }
 // The transform gives what `bigint.product` does, which multiplies such short numbers in the plain way or in Karatsuba's.
@@ -413,4 +415,32 @@ proc test.transforms() -> Bool {
 // Sizes on both sides of those from which on a transform is taken.
 proc test.long_squares() -> Bool {
   nines(31000) && nines(41000) && nines(63000) && nines(90000) && nines(250000)
+}
+
+// ----- The laws of `std/laws/bigmul.vow` in a program -----
+
+// A product is worth the same in either order, for all numbers of up to 200 digits of 28 bits.
+fn laws.either_way(
+  ref a: bigint.Int, ref b: bigint.Int, wa: bigint.Within(a, 200), wb: bigint.Within(b, 200)
+) -> Eq(natural.N, bigint.above(bigint.mul(a, b)), bigint.above(bigint.mul(b, a))) {
+  ghost let x = bigint.mul_above(a, b, 200, 200, wa, wb, refl(Bool, true));
+  ghost let y = bigint.mul_above(b, a, 200, 200, wb, wa, refl(Bool, true));
+  ghost let s = natural.mul_swap(bigint.above(a), bigint.above(b));
+  ghost let t = natural.mul_swap(bigint.below(a), bigint.below(b));
+  auto
+}
+
+// The product of two numbers that fit in an `i64` is right, though it may take 126 bits.
+fn laws.product_is(ghost x: i64, ghost y: i64, ghost xs: 0 <= x, ghost ys: 0 <= y) -> Eq(
+  natural.N, bigint.above(bigint.mul(bigint.of(x), bigint.of(y))),
+  natural.mul(natural.of(x), natural.of(y))
+) {
+  ghost let is = bigint.mul_above(
+    bigint.of(x), bigint.of(y), 3, 3, bigint.of_within(x), bigint.of_within(y), refl(Bool, true)
+  );
+  ghost let a = bigint.of_above(x);
+  ghost let b = bigint.of_above(y);
+  ghost let none: Eq(natural.N, bigint.below(bigint.of(x)), natural.N.zero) = auto;
+  ghost let z = natural.add_zero(natural.mul(natural.of(x), natural.of(y)));
+  auto
 }

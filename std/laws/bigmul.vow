@@ -1,0 +1,3569 @@
+// The products of `std/bigint.vow` are right. `import "std/laws/bigmul.vow";`
+//
+// With `bigint.above(a)` and `bigint.below(a)` for what a number is worth (`std/laws/bigint.vow`):
+//
+// - `mul_above`: `above(a b)` is `above(a) above(b) + below(a) below(b)`;
+// - `mul_below`: `below(a b)` is `above(a) below(b) + below(a) above(b)`;
+// - `mul_within`: `a b` was made by the library and has at most as many digits as both together, which the laws for the next step ask for.
+//
+// They are for `bigint.Within(a, n)` and `bigint.Within(b, k)` with one of `n` and `k` up to 200 and the other up to 1000 digits of 28 bits: 5600
+// by 28000 bits. So far `bigint.mul` adds up rows (`bigint.rows`). Longer numbers are split in halves (Karatsuba) or go through
+// `std/ntt.vow`, of which nothing is proved here; the tests compare them with the BigInt of Node. Nor are quotients.
+//
+// How the proof goes: `bigint.sums` is what an array of sums is worth. A row adds `bigint.digits.times` (`row_is`), four at once add four of
+// them (`four_rows_is`), a sweep keeps the worth (`sweep_is`), and no sum gets larger than an `i64` holds, as `bigint.digits.lim` says for each
+// place. So all rows add the product (`rows_is`), and the digits that are made of the sums at the end are worth the same (`carried_is`),
+// since the product is less than 1 with as many zeros as there are digits (`bigint.digits.product_less`).
+//
+// All arguments but the numbers are ghosts or made at compile time: a proof costs nothing at run time.
+
+import "std/bigint.vow";
+import "std/eq.vow";
+import "std/laws/bigint.vow";
+import "std/laws/natural.vow";
+import "std/laws/seq.vow";
+
+// ----- Places -----
+
+fn bigint.digits.far_shift(
+  ghost w: natural.N, ghost i: i64, ghost k: i64, ghost lo: 0 <= i, ghost hi: i <= k,
+  ghost fits: k < 9000000000000000000
+) -> Eq(natural.N, bigint.digits.far(w, i + 1, k + 1), bigint.digits.far(w, i, k)) decreases k - i {
+  ghost let is: Eq(natural.N, bigint.digits.far(w, i + 1, k + 1), bigint.digits.far(w, i, k)) = if i
+    < k {
+    ghost let rest = bigint.digits.far_shift(w, i + 1, k, auto, auto, fits);
+    ghost let a = bigint.digits.far_next(w, i + 1, k + 1);
+    ghost let b = bigint.digits.far_next(w, i, k, lo);
+    auto
+  } else {
+    ghost let a = bigint.digits.far_end(w, i + 1, k + 1);
+    ghost let b = bigint.digits.far_end(w, i, k, lo);
+    auto
+  };
+  eq.trans(is, refl(natural.N, bigint.digits.far(w, i, k)))
+}
+
+// One place more.
+fn bigint.digits.far_one(
+  ghost x: natural.N, ghost k: i64, ghost lo: 0 <= k, ghost fits: k < 9000000000000000000
+) -> Eq(
+  natural.N, bigint.digits.far(x, 0, k + 1),
+  natural.mul(natural.of(268435456), bigint.digits.far(x, 0, k))
+) {
+  ghost let a = bigint.digits.far_next(x, 0, k + 1, refl(Bool, true));
+  ghost let b = bigint.digits.far_shift(x, 0, k, refl(Bool, true), lo, fits);
+  eq.trans(
+    a,
+    eq.cong(
+      natural.N, natural.N, fn(z: natural.N) => natural.mul(natural.of(268435456), z),
+      bigint.digits.far(x, 0 + 1, k + 1), bigint.digits.far(x, 0, k), b
+    ),
+  )
+}
+
+fn bigint.digits.far_none(ghost x: natural.N) -> Eq(natural.N, bigint.digits.far(x, 0, 0), x) {
+  bigint.digits.far_end(x, 0, 0, refl(Bool, true), refl(Bool, true))
+}
+
+// `x y` moved up is `x` times `y` moved up.
+fn bigint.digits.far_mul(
+  ghost w: natural.N, ghost y: natural.N, ghost k: i64, ghost lo: 0 <= k,
+  ghost fits: k < 9000000000000000000
+) -> Eq(
+  natural.N, bigint.digits.far(natural.mul(w, y), 0, k), natural.mul(w, bigint.digits.far(y, 0, k))
+) decreases k {
+  ghost let is: Eq(
+    natural.N, bigint.digits.far(natural.mul(w, y), 0, k),
+    natural.mul(w, bigint.digits.far(y, 0, k))
+  ) = if 0 < k {
+    ghost let rest = bigint.digits.far_mul(w, y, k - 1);
+    ghost let a = bigint.digits.far_one(natural.mul(w, y), k - 1);
+    ghost let b = bigint.digits.far_one(y, k - 1);
+    ghost let m = natural.mul_middle(natural.of(268435456), w, bigint.digits.far(y, 0, k - 1));
+    ghost let same: Eq(i64, k - 1 + 1, k) = auto;
+    auto
+  } else {
+    ghost let z: Eq(i64, k, 0) = auto;
+    ghost let a = bigint.digits.far_none(natural.mul(w, y));
+    ghost let b = bigint.digits.far_none(y);
+    auto
+  };
+  eq.trans(is, refl(natural.N, natural.mul(w, bigint.digits.far(y, 0, k))))
+}
+
+// Up twice is up once.
+fn bigint.digits.far_far(
+  ghost w: natural.N, ghost j: i64, ghost k: i64, ghost jlo: 0 <= j, ghost lo: 0 <= k,
+  ghost fits: k <= 4000000000000000000, ghost jf: j <= 4000000000000000000
+) -> Eq(
+  natural.N, bigint.digits.far(bigint.digits.far(w, 0, j), 0, k), bigint.digits.far(w, 0, k + j)
+) decreases k {
+  ghost let is: Eq(
+    natural.N, bigint.digits.far(bigint.digits.far(w, 0, j), 0, k), bigint.digits.far(w, 0, k + j)
+  ) = if 0 < k {
+    ghost let rest = bigint.digits.far_far(w, j, k - 1, jlo, auto, auto, jf);
+    ghost let a = bigint.digits.far_one(bigint.digits.far(w, 0, j), k - 1);
+    ghost let b = bigint.digits.far_one(w, k - 1 + j);
+    ghost let same: Eq(i64, k - 1 + 1, k) = auto;
+    ghost let same2: Eq(i64, k - 1 + j + 1, k + j) = auto;
+    auto
+  } else {
+    ghost let z: Eq(i64, k, 0) = auto;
+    ghost let z2: Eq(i64, k + j, j) = auto;
+    ghost let a = bigint.digits.far_none(bigint.digits.far(w, 0, j));
+    auto
+  };
+  eq.trans(is, refl(natural.N, bigint.digits.far(w, 0, k + j)))
+}
+
+// ----- Rows -----
+
+// The first `j` digits `f` times `b`, `at` places up.
+fn bigint.digits.times(f: (i: i64) -> i64, j: i64, b: i64, at: i64) -> natural.N {
+  bigint.digits.far(natural.mul(bigint.digits.value(f, 0, j), natural.of(b)), 0, at)
+}
+
+// One digit more.
+fn bigint.digits.times_next(
+  ghost f: (i: i64) -> i64, ghost j: i64, ghost b: i64, ghost at: i64, ghost jlo: 0 <= j,
+  ghost jhi: j <= 4000000000000000000, ghost alo: 0 <= at, ghost ahi: at <= 4000000000000000000,
+  ghost d: bigint.digits.is(f(j)), ghost e: bigint.digits.is(b)
+) -> Eq(
+  natural.N, bigint.digits.times(f, j + 1, b, at),
+  natural.add(bigint.digits.times(f, j, b, at), bigint.digits.far(natural.of(f(j) * b), 0, at + j))
+) {
+  ghost let same: Eq(i64, j + 1 - 1, j) = auto;
+  ghost let l: Eq(
+    natural.N, bigint.digits.value(f, 0, j + 1),
+    natural.add(bigint.digits.value(f, 0, j), bigint.digits.far(natural.of(f(j)), 0, j))
+  ) = eq.trans(
+    bigint.digits.value_last(f, 0, j + 1, refl(Bool, true)),
+    eq.cong(
+      i64, natural.N,
+      fn(z: i64) => natural.add(
+        bigint.digits.value(f, 0, z), bigint.digits.far(natural.of(f(z)), 0, z)
+      ),
+      j + 1 - 1, j, same
+    ),
+  );
+  ghost let d1 = natural.add_mul(
+    bigint.digits.value(f, 0, j), bigint.digits.far(natural.of(f(j)), 0, j), natural.of(b)
+  );
+  ghost let s1 = natural.mul_swap(bigint.digits.far(natural.of(f(j)), 0, j), natural.of(b));
+  ghost let m1 = bigint.digits.far_mul(natural.of(b), natural.of(f(j)), j);
+  ghost let s2 = natural.mul_swap(natural.of(b), natural.of(f(j)));
+  ghost let m2 = natural.of_mul(f(j), b);
+  ghost let one: Eq(
+    natural.N, natural.mul(bigint.digits.value(f, 0, j + 1), natural.of(b)),
+    natural.add(
+      natural.mul(bigint.digits.value(f, 0, j), natural.of(b)),
+      bigint.digits.far(natural.of(f(j) * b), 0, j)
+    ),
+  ) = auto;
+  ghost let a = bigint.digits.far_add(
+    natural.mul(bigint.digits.value(f, 0, j), natural.of(b)),
+    bigint.digits.far(natural.of(f(j) * b), 0, j), 0, at
+  );
+  ghost let u = bigint.digits.far_far(natural.of(f(j) * b), j, at);
+  eq.trans(
+    eq.cong(
+      natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, at),
+      natural.mul(bigint.digits.value(f, 0, j + 1), natural.of(b)),
+      natural.add(
+        natural.mul(bigint.digits.value(f, 0, j), natural.of(b)),
+        bigint.digits.far(natural.of(f(j) * b), 0, j)
+      ),
+      one
+    ),
+    eq.trans(
+      a,
+      eq.cong(
+        natural.N, natural.N, fn(z: natural.N) => natural.add(bigint.digits.times(f, j, b, at), z),
+        bigint.digits.far(bigint.digits.far(natural.of(f(j) * b), 0, j), 0, at),
+        bigint.digits.far(natural.of(f(j) * b), 0, at + j), u
+      ),
+    ),
+  )
+}
+
+fn bigint.digits.times_none(
+  ghost f: (i: i64) -> i64, ghost j: i64, ghost b: i64, ghost at: i64, ghost alo: 0 <= at,
+  ghost no: j == 0
+) -> Eq(natural.N, bigint.digits.times(f, j, b, at), natural.N.zero) {
+  ghost let e = bigint.digits.value_end(f, 0, j, refl(Bool, true));
+  ghost let m: Eq(
+    natural.N, natural.mul(bigint.digits.value(f, 0, j), natural.of(b)), natural.N.zero
+  ) = auto;
+  ghost let z = bigint.digits.far_zero(0, at);
+  eq.trans(
+    eq.cong(
+      natural.N, natural.N, fn(t: natural.N) => bigint.digits.far(t, 0, at),
+      natural.mul(bigint.digits.value(f, 0, j), natural.of(b)), natural.N.zero, m
+    ),
+    z
+  )
+}
+
+// ----- One digit changed -----
+
+fn bigint.digits.swap_in(a: natural.N, b: natural.N, c: natural.N, d: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(a, b), c), natural.add(natural.add(a, c), b)
+) {
+  auto
+}
+
+// `g` is `f` but for place `i`, where `x` came in and `p` went out.
+fn bigint.digits.changed(
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64, ghost l: i64, ghost i: i64, ghost n: i64,
+  ghost x: i64, ghost p: i64, ghost lo: 0 <= l, ghost in: l <= i, ghost hi: i < n,
+  ghost now: 0 <= g(i) && 0 <= p && 0 <= f(i) && 0 <= x && g(i) <= 9223372036854775807 - p
+    && f(i) <= 9223372036854775807 - x,
+  ghost sum: g(i) + p == f(i) + x,
+  ghost others: (ghost j: i64) -> (ghost jl: 0 <= j) -> (ghost jn: j < n) -> (ghost ne: j != i)
+    -> Eq(i64, g(j), f(j)),
+) -> Eq(
+  natural.N, natural.add(bigint.digits.value(g, l, n), bigint.digits.far(natural.of(p), l, i)),
+  natural.add(bigint.digits.value(f, l, n), bigint.digits.far(natural.of(x), l, i))
+) decreases i - l {
+  ghost let vf = bigint.digits.value_next(f, l, n, lo);
+  ghost let vg = bigint.digits.value_next(g, l, n, lo);
+  ghost let is: Eq(
+    natural.N, natural.add(bigint.digits.value(g, l, n), bigint.digits.far(natural.of(p), l, i)),
+    natural.add(bigint.digits.value(f, l, n), bigint.digits.far(natural.of(x), l, i))
+  ) = if l < i {
+    ghost let rest = bigint.digits.changed(
+      f, g, l + 1, i, n, x, p, auto, auto, hi, now, sum, others
+    );
+    ghost let here = others(l, lo, auto, auto);
+    ghost let fp = bigint.digits.far_next(natural.of(p), l, i, lo);
+    ghost let fx = bigint.digits.far_next(natural.of(x), l, i, lo);
+    ghost let a = natural.mul_add(
+      natural.of(268435456), bigint.digits.value(g, l + 1, n),
+      bigint.digits.far(natural.of(p), l + 1, i)
+    );
+    ghost let b = natural.mul_add(
+      natural.of(268435456), bigint.digits.value(f, l + 1, n),
+      bigint.digits.far(natural.of(x), l + 1, i)
+    );
+    ghost let ga = natural.add_group(
+      natural.of(g(l)), natural.mul(natural.of(268435456), bigint.digits.value(g, l + 1, n)),
+      natural.mul(natural.of(268435456), bigint.digits.far(natural.of(p), l + 1, i))
+    );
+    ghost let gb = natural.add_group(
+      natural.of(f(l)), natural.mul(natural.of(268435456), bigint.digits.value(f, l + 1, n)),
+      natural.mul(natural.of(268435456), bigint.digits.far(natural.of(x), l + 1, i))
+    );
+    auto
+  } else {
+    ghost let at: Eq(i64, l, i) = auto;
+    ghost let v = bigint.digits.value_same(
+      g, f, l + 1, n, auto, fn(ghost j, ghost jlo, ghost jhi) => others(j, auto, jhi, auto)
+    );
+    ghost let fp = bigint.digits.far_end(natural.of(p), l, i, lo);
+    ghost let fx = bigint.digits.far_end(natural.of(x), l, i, lo);
+    ghost let s1: Eq(
+      natural.N, natural.of(g(l) + p), natural.add(natural.of(g(l)), natural.of(p))
+    ) = natural.of_add(g(l), p);
+    ghost let s2: Eq(
+      natural.N, natural.of(f(l) + x), natural.add(natural.of(f(l)), natural.of(x))
+    ) = natural.of_add(f(l), x);
+    ghost let s3: Eq(natural.N, natural.of(g(l) + p), natural.of(f(l) + x)) = eq.cong(
+      i64, natural.N, natural.of, g(l) + p, f(l) + x, auto
+    );
+    ghost let w: natural.N = natural.mul(natural.of(268435456), bigint.digits.value(g, l + 1, n));
+    ghost let o1 = bigint.digits.swap_in(natural.of(g(l)), w, natural.of(p), w);
+    ghost let o2 = bigint.digits.swap_in(natural.of(f(l)), w, natural.of(x), w);
+    auto
+  };
+  eq.trans(
+    is,
+    refl(
+      natural.N, natural.add(bigint.digits.value(f, l, n), bigint.digits.far(natural.of(x), l, i))
+    ),
+  )
+}
+
+// ----- Sums in an array -----
+
+// Place `i` of `r`, or 0.
+fn bigint.cell(n: i64, ref r: Array(i64, n), i: i64) -> i64 {
+  if 0 <= i && i < n { r[i] } else { 0 }
+}
+
+// What the sums are worth.
+fn bigint.sums(n: i64, ref r: Array(i64, n)) -> natural.N {
+  bigint.digits.value(fn(i: i64) => bigint.cell(n, r, i), 0, n)
+}
+
+// No sum is negative or larger than `h` says.
+fn bigint.Under(ghost n: i64, ghost r: Array(i64, n), ghost h: (i: i64) -> i64) -> Type {
+  (ghost i: i64) -> 0 <= bigint.cell(n, r, i) && bigint.cell(n, r, i) <= h(i)
+}
+
+fn bigint.cell_set(
+  ghost n: i64, ghost r: Array(i64, n), ghost i: i64, ghost x: i64, ghost lo: 0 <= i,
+  ghost hi: i < n, ghost j: i64
+) -> Eq(i64, bigint.cell(n, Array.set(r, i, x), j), if j == i { x } else { bigint.cell(n, r, j) }) {
+  ghost let is: Eq(
+    i64, bigint.cell(n, Array.set(r, i, x), j), if j == i { x } else { bigint.cell(n, r, j) }
+  ) = if j == i {
+    ghost let at: Eq(i64, j, i) = auto;
+    ghost let g = Array.get_set_same(i64, n, r, i, x, lo, hi);
+    auto
+  } else {
+    if 0 <= j && j < n {
+      ghost let g = Array.get_set_other(i64, n, r, i, x, lo, hi, j);
+      auto
+    } else {
+      auto
+    }
+  };
+  eq.trans(is, refl(i64, if j == i { x } else { bigint.cell(n, r, j) }))
+}
+
+// `x` comes in at place `i`, and `p` goes out.
+fn bigint.sums_set(
+  ghost n: i64, ghost r: Array(i64, n), ghost i: i64, ghost y: i64, ghost x: i64, ghost p: i64,
+  ghost lo: 0 <= i, ghost hi: i < n,
+  ghost now: 0 <= y && 0 <= p && 0 <= bigint.cell(n, r, i) && 0 <= x && y <= 9223372036854775807 - p
+    && bigint.cell(n, r, i) <= 9223372036854775807 - x,
+  ghost sum: y + p == bigint.cell(n, r, i) + x
+) -> Eq(
+  natural.N,
+  natural.add(bigint.sums(n, Array.set(r, i, y)), bigint.digits.far(natural.of(p), 0, i)),
+  natural.add(bigint.sums(n, r), bigint.digits.far(natural.of(x), 0, i))
+) {
+  ghost let here = bigint.cell_set(n, r, i, y, lo, hi, i);
+  ghost let is: Eq(i64, bigint.cell(n, Array.set(r, i, y), i), y) = auto;
+  bigint.digits.changed(
+    fn(j: i64) => bigint.cell(n, r, j), fn(j: i64) => bigint.cell(n, Array.set(r, i, y), j), 0, i,
+    n, x, p, refl(Bool, true), lo, hi, auto, auto, fn(ghost j, ghost jl, ghost jn, ghost ne) => {
+      ghost let s = bigint.cell_set(n, r, i, y, lo, hi, j);
+      auto
+    },
+  )
+}
+
+// `x` more at place `i`.
+fn bigint.sums_add(
+  ghost n: i64, ghost r: Array(i64, n), ghost i: i64, ghost y: i64, ghost x: i64, ghost lo: 0 <= i,
+  ghost hi: i < n,
+  ghost now: 0 <= bigint.cell(n, r, i) && 0 <= x && bigint.cell(n, r, i) <= 9223372036854775807 - x,
+  ghost sum: y == bigint.cell(n, r, i) + x
+) -> Eq(
+  natural.N, bigint.sums(n, Array.set(r, i, y)),
+  natural.add(bigint.sums(n, r), bigint.digits.far(natural.of(x), 0, i))
+) {
+  ghost let s = bigint.sums_set(n, r, i, y, x, 0, lo, hi);
+  ghost let z: Eq(natural.N, bigint.digits.far(natural.of(0), 0, i), natural.N.zero) = eq.trans(
+    eq.cong(
+      natural.N, natural.N, fn(t: natural.N) => bigint.digits.far(t, 0, i), natural.of(0),
+      natural.N.zero, natural.of_zero(0)
+    ),
+    bigint.digits.far_zero(0, i)
+  );
+  ghost let e = natural.add_zero(bigint.sums(n, Array.set(r, i, y)));
+  auto
+}
+
+// `s` is `r` with `y` more and `x` less, and no sum is larger than `h` says.
+type bigint.Moved(
+  n: i64, r: Array(i64, n), s: Array(i64, n), x: natural.N, y: natural.N, h: (i: i64) -> i64
+) {
+  moved(
+    ghost value: Eq(
+      natural.N, natural.add(bigint.sums(n, s), x), natural.add(bigint.sums(n, r), y)
+    ),
+    ghost under: bigint.Under(n, s, h)
+  ),
+}
+
+fn bigint.digits.less_both(
+  ghost s: natural.N, ghost x: natural.N, ghost t: natural.N, ghost r: natural.N,
+  ghost y: natural.N, ghost r1: natural.N, ghost x1: natural.N,
+  ghost is: Eq(natural.N, natural.add(s, x1), natural.add(r1, y)),
+  ghost rs: Eq(natural.N, r1, natural.add(r, t)), ghost xs: Eq(natural.N, x1, natural.add(x, t))
+) -> Eq(natural.N, natural.add(s, x), natural.add(r, y)) {
+  ghost let a: Eq(
+    natural.N, natural.add(s, natural.add(x, t)), natural.add(natural.add(r, t), y)
+  ) = auto;
+  ghost let b: Eq(
+    natural.N, natural.add(t, natural.add(s, x)), natural.add(s, natural.add(x, t))
+  ) = auto;
+  ghost let c: Eq(
+    natural.N, natural.add(natural.add(r, t), y), natural.add(t, natural.add(r, y))
+  ) = auto;
+  ghost let q = natural.add_cancel(
+    t, natural.add(s, x), natural.add(r, y), eq.trans(b, eq.trans(a, c))
+  );
+  eq.trans(q, refl(natural.N, natural.add(r, y)))
+}
+
+// The sums from `at` to `end` may be larger by `w`.
+fn bigint.digits.more(l: (i: i64) -> i64, at: i64, end: i64, w: i64, c: i64) -> i64 {
+  if at <= c && c < end { l(c) +% w } else { l(c) }
+}
+
+// One more place has got its products.
+fn bigint.under_set(
+  ghost n: i64, ghost r: Array(i64, n), ghost l: (i: i64) -> i64, ghost at: i64, ghost e: i64,
+  ghost e1: i64, ghost w: i64, ghost y: i64, ghost x: i64, ghost lo: 0 <= at && at <= e,
+  ghost hi: e < n, ghost next: e1 == e + 1, ghost big: n <= 2199023255552,
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost ws: 0 <= x && x <= w && w <= 288230376151711744, ghost ys: y == bigint.cell(n, r, e) + x,
+  ghost under: bigint.Under(n, r, fn(c) => bigint.digits.more(l, at, e, w, c))
+) -> bigint.Under(n, Array.set(r, e, y), fn(c) => bigint.digits.more(l, at, e1, w, c)) {
+  fn(ghost c) => {
+    ghost let cs = bigint.cell_set(n, r, e, y, auto, auto, c);
+    ghost let u = under(c);
+    ghost let s = small(c);
+    ghost let is: 0 <= bigint.cell(n, Array.set(r, e, y), c) && bigint.cell(
+      n, Array.set(r, e, y), c
+    ) <= bigint.digits.more(l, at, e1, w, c) = if c == e {
+      ghost let same: Eq(i64, bigint.cell(n, r, c), bigint.cell(n, r, e)) = eq.cong(
+        i64, i64, fn(z: i64) => bigint.cell(n, r, z), c, e, auto
+      );
+      auto
+    } else {
+      auto
+    };
+    auto
+  }
+}
+
+fn bigint.row_is(
+  ghost n: i64, ghost r: Array(i64, n), ghost at: i64, ghost m: i64, ghost a: I32s(m),
+  ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64, ghost b: I32s(bn),
+  ghost k: i64, ghost i: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 0 <= i && at <= n - len && from <= m - len && 0 <= k && k < bn,
+  ghost il: i <= len, ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost under: bigint.Under(n, r, fn(c) => bigint.digits.more(l, at, at + i, 72057594037927936, c))
+) -> bigint.Moved(
+  n, r, bigint.row(n, r, at, m, a, from, len, bn, b, k, i, ok),
+  bigint.digits.times(fn(j: i64) => bigint.digit(m, a, len, j), i, b[k], at),
+  bigint.digits.times(fn(j: i64) => bigint.digit(m, a, len, j), len, b[k], at),
+  fn(c) => bigint.digits.more(l, at, at + len, 72057594037927936, c)
+) decreases len - i {
+  ghost let f: (i: i64) -> i64 = fn(j: i64) => bigint.digit(m, a, len, j);
+  ghost let u = bigint.row.unfold(n, r, at, m, a, from, len, bn, b, k, i, ok);
+  ghost let is: bigint.Moved(
+    n, r, bigint.row(n, r, at, m, a, from, len, bn, b, k, i, ok),
+    bigint.digits.times(f, i, b[k], at), bigint.digits.times(f, len, b[k], at),
+    fn(c) => bigint.digits.more(l, at, at + len, 72057594037927936, c)
+  ) = if i < len with go {
+    ghost let y: i64 = r[at + i] +% a[from + i] *% b[k];
+    ghost let s: Array(i64, n) = bigint.row(
+      n, Array.set(r, at + i, y), at, m, a, from, len, bn, b, k, i + 1
+    );
+    ghost let us: Eq(
+      Array(i64, n), bigint.row(n, r, at, m, a, from, len, bn, b, k, i, ok), s
+    ) = eq.trans(u, auto);
+    ghost let d = da(i);
+    ghost let o = under(at + i);
+    ghost let sm = small(at + i);
+    ghost let p: 0 <= f(i) * b[k] && f(i) * b[k] <= 72057594037927936 = auto;
+    ghost let zi: Eq(i64, f(from + i), f(i)) = eq.cong(i64, i64, f, from + i, i, auto);
+    ghost let zj: Eq(i64, a[from + i], f(i)) = auto;
+    ghost let zp: Eq(i64, a[from + i] * b[k], f(i) * b[k]) = eq.cong(
+      i64, i64, fn(z: i64) => z * b[k], a[from + i], f(i), zj
+    );
+    ghost let ys: y == bigint.cell(n, r, at + i) + f(i) * b[k] = auto;
+    ghost let set = bigint.sums_add(n, r, at + i, y, f(i) * b[k], auto, auto, auto, ys);
+    ghost let tn = bigint.digits.times_next(f, i, b[k], at);
+    ghost let rec = bigint.row_is(
+      n, Array.set(r, at + i, y), at, m, a, from, z0, len, bn, b, k, i + 1, l, auto, auto, big, da,
+      db, small,
+      bigint.under_set(
+        n, r, l, at, at + i, at + (i + 1), 72057594037927936, y, f(i) * b[k], auto, auto, auto, big,
+        small, auto, ys, under
+      ),
+    );
+    ghost let v = bigint.digits.less_both(
+      bigint.sums(n, s), bigint.digits.times(f, i, b[k], at),
+      bigint.digits.far(natural.of(f(i) * b[k]), 0, at + i), bigint.sums(n, r),
+      bigint.digits.times(f, len, b[k], at), bigint.sums(n, Array.set(r, at + i, y)),
+      bigint.digits.times(f, i + 1, b[k], at), rec.value, set, tn
+    );
+    eq.subst(
+      Array(i64, n),
+      fn(z: Array(i64, n)) => bigint.Moved(
+        n, r, z, bigint.digits.times(f, i, b[k], at), bigint.digits.times(f, len, b[k], at),
+        fn(c) => bigint.digits.more(l, at, at + len, 72057594037927936, c)
+      ),
+      s, bigint.row(n, r, at, m, a, from, len, bn, b, k, i, ok), eq.sym(us),
+      bigint.Moved.moved(v, rec.under)
+    )
+  } else {
+    ghost let same: Eq(i64, i, len) = auto;
+    ghost let us: Eq(
+      Array(i64, n), bigint.row(n, r, at, m, a, from, len, bn, b, k, i, ok), r
+    ) = eq.trans(u, auto);
+    ghost let ts: Eq(
+      natural.N, bigint.digits.times(f, i, b[k], at), bigint.digits.times(f, len, b[k], at)
+    ) = eq.cong(i64, natural.N, fn(z: i64) => bigint.digits.times(f, z, b[k], at), i, len, same);
+    eq.subst(
+      Array(i64, n),
+      fn(z: Array(i64, n)) => bigint.Moved(
+        n, r, z, bigint.digits.times(f, i, b[k], at), bigint.digits.times(f, len, b[k], at),
+        fn(c) => bigint.digits.more(l, at, at + len, 72057594037927936, c)
+      ),
+      r, bigint.row(n, r, at, m, a, from, len, bn, b, k, i, ok), eq.sym(us), bigint.Moved.moved(
+        eq.cong(
+          natural.N, natural.N, fn(z: natural.N) => natural.add(bigint.sums(n, r), z),
+          bigint.digits.times(f, i, b[k], at), bigint.digits.times(f, len, b[k], at), ts
+        ),
+        fn(ghost c) => {
+          ghost let w = under(c);
+          auto
+        },
+      ),
+    )
+  };
+  bigint.Moved.moved(is.value, is.under)
+}
+
+// ----- Four rows at once -----
+
+// A row goes on by the product `p` at place `c`, or stays.
+fn bigint.digits.goes(
+  f: (i: i64) -> i64, b: i64, at: i64, c: i64, j: i64, j1: i64, p: i64
+) -> Bool {
+  (j1 == j && p == 0) || (j1 == j +% 1 && at +% j == c && p == f(j) *% b)
+}
+
+fn bigint.digits.times_goes(
+  ghost f: (i: i64) -> i64, ghost b: i64, ghost at: i64, ghost c: i64, ghost j: i64, ghost j1: i64,
+  ghost p: i64, ghost jlo: 0 <= j && j <= 4000000000000000000,
+  ghost alo: 0 <= at && at <= 4000000000000000000, ghost clo: 0 <= c,
+  ghost d: bigint.digits.is(f(j)), ghost e: bigint.digits.is(b),
+  ghost go: bigint.digits.goes(f, b, at, c, j, j1, p)
+) -> Eq(
+  natural.N, bigint.digits.times(f, j1, b, at),
+  natural.add(bigint.digits.times(f, j, b, at), bigint.digits.far(natural.of(p), 0, c))
+) {
+  ghost let is: Eq(
+    natural.N, bigint.digits.times(f, j1, b, at),
+    natural.add(bigint.digits.times(f, j, b, at), bigint.digits.far(natural.of(p), 0, c))
+  ) = if j1 == j {
+    ghost let same: Eq(i64, j1, j) = auto;
+    ghost let none: Eq(i64, p, 0) = auto;
+    ghost let z: Eq(natural.N, bigint.digits.far(natural.of(p), 0, c), natural.N.zero) = eq.trans(
+      eq.cong(
+        natural.N, natural.N, fn(t: natural.N) => bigint.digits.far(t, 0, c), natural.of(p),
+        natural.N.zero, natural.of_zero(p)
+      ),
+      bigint.digits.far_zero(0, c)
+    );
+    ghost let y = natural.add_zero(bigint.digits.times(f, j, b, at));
+    ghost let x = eq.cong(
+      i64, natural.N, fn(z: i64) => bigint.digits.times(f, z, b, at), j1, j, same
+    );
+    auto
+  } else {
+    ghost let same: Eq(i64, j1, j + 1) = auto;
+    ghost let x = eq.cong(
+      i64, natural.N, fn(z: i64) => bigint.digits.times(f, z, b, at), j1, j + 1, same
+    );
+    ghost let n = bigint.digits.times_next(f, j, b, at, auto, auto, auto, auto, d, e);
+    ghost let q = eq.cong(
+      i64, natural.N, fn(z: i64) => bigint.digits.far(natural.of(z), 0, c), p, f(j) * b, auto
+    );
+    ghost let r = eq.cong(
+      i64, natural.N, fn(z: i64) => bigint.digits.far(natural.of(f(j) * b), 0, z), at + j, c, auto
+    );
+    auto
+  };
+  eq.trans(
+    is,
+    refl(
+      natural.N,
+      natural.add(bigint.digits.times(f, j, b, at), bigint.digits.far(natural.of(p), 0, c))
+    ),
+  )
+}
+
+// Four rows, each one place further up, of which `j0` to `j3` digits are done.
+fn bigint.digits.four(
+  f: (i: i64) -> i64, b0: i64, b1: i64, b2: i64, b3: i64, at: i64, j0: i64, j1: i64, j2: i64,
+  j3: i64
+) -> natural.N {
+  natural.add(
+    natural.add(bigint.digits.times(f, j0, b0, at), bigint.digits.times(f, j1, b1, at +% 1)),
+    natural.add(bigint.digits.times(f, j2, b2, at +% 2), bigint.digits.times(f, j3, b3, at +% 3))
+  )
+}
+
+fn bigint.digits.eight(
+  a: natural.N, b: natural.N, c: natural.N, d: natural.N, p: natural.N, q: natural.N, r: natural.N,
+  s: natural.N
+) -> Eq(
+  natural.N,
+  natural.add(
+    natural.add(natural.add(a, p), natural.add(b, q)),
+    natural.add(natural.add(c, r), natural.add(d, s))
+  ),
+  natural.add(
+    natural.add(natural.add(a, b), natural.add(c, d)),
+    natural.add(natural.add(natural.add(p, q), r), s)
+  ),
+) {
+  auto
+}
+
+// All four go on by what comes to place `c`.
+fn bigint.digits.four_go(
+  ghost f: (i: i64) -> i64, ghost b0: i64, ghost b1: i64, ghost b2: i64, ghost b3: i64,
+  ghost at: i64, ghost c: i64, ghost j0: i64, ghost j1: i64, ghost j2: i64, ghost j3: i64,
+  ghost i0: i64, ghost i1: i64, ghost i2: i64, ghost i3: i64, ghost p0: i64, ghost p1: i64,
+  ghost p2: i64, ghost p3: i64, ghost lo: 0 <= at && at < 2199023255552 && 0 <= c,
+  ghost l0: 0 <= j0 && j0 <= 4000000000000000000, ghost l1: 0 <= j1 && j1 <= 4000000000000000000,
+  ghost l2: 0 <= j2 && j2 <= 4000000000000000000, ghost l3: 0 <= j3 && j3 <= 4000000000000000000,
+  ghost d: (ghost j: i64) -> bigint.digits.is(f(j)), ghost e0: bigint.digits.is(b0),
+  ghost e1: bigint.digits.is(b1), ghost e2: bigint.digits.is(b2), ghost e3: bigint.digits.is(b3),
+  ghost g0: bigint.digits.goes(f, b0, at, c, j0, i0, p0),
+  ghost g1: bigint.digits.goes(f, b1, at + 1, c, j1, i1, p1),
+  ghost g2: bigint.digits.goes(f, b2, at + 2, c, j2, i2, p2),
+  ghost g3: bigint.digits.goes(f, b3, at + 3, c, j3, i3, p3),
+  ghost q0: 0 <= p0 && p0 <= 72057594037927936, ghost q1: 0 <= p1 && p1 <= 72057594037927936,
+  ghost q2: 0 <= p2 && p2 <= 72057594037927936, ghost q3: 0 <= p3 && p3 <= 72057594037927936
+) -> Eq(
+  natural.N, bigint.digits.four(f, b0, b1, b2, b3, at, i0, i1, i2, i3),
+  natural.add(
+    bigint.digits.four(f, b0, b1, b2, b3, at, j0, j1, j2, j3),
+    bigint.digits.far(natural.of(p0 + p1 + p2 + p3), 0, c)
+  ),
+) {
+  ghost let x0 = bigint.digits.times_goes(f, b0, at, c, j0, i0, p0, l0, auto, auto, d(j0), e0, g0);
+  ghost let x1 = bigint.digits.times_goes(
+    f, b1, at + 1, c, j1, i1, p1, l1, auto, auto, d(j1), e1, g1
+  );
+  ghost let x2 = bigint.digits.times_goes(
+    f, b2, at + 2, c, j2, i2, p2, l2, auto, auto, d(j2), e2, g2
+  );
+  ghost let x3 = bigint.digits.times_goes(
+    f, b3, at + 3, c, j3, i3, p3, l3, auto, auto, d(j3), e3, g3
+  );
+  ghost let s1 = natural.of_add(p0, p1);
+  ghost let s2 = natural.of_add(p0 + p1, p2);
+  ghost let s3 = natural.of_add(p0 + p1 + p2, p3);
+  ghost let a1 = bigint.digits.far_add(natural.of(p0), natural.of(p1), 0, c);
+  ghost let a2 = bigint.digits.far_add(natural.of(p0 + p1), natural.of(p2), 0, c);
+  ghost let a3 = bigint.digits.far_add(natural.of(p0 + p1 + p2), natural.of(p3), 0, c);
+  ghost let c1 = eq.cong(
+    natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, c), natural.of(p0 + p1),
+    natural.add(natural.of(p0), natural.of(p1)), s1
+  );
+  ghost let c2 = eq.cong(
+    natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, c), natural.of(p0 + p1 + p2),
+    natural.add(natural.of(p0 + p1), natural.of(p2)), s2
+  );
+  ghost let c3 = eq.cong(
+    natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, c),
+    natural.of(p0 + p1 + p2 + p3), natural.add(natural.of(p0 + p1 + p2), natural.of(p3)), s3
+  );
+  ghost let all: Eq(
+    natural.N, bigint.digits.far(natural.of(p0 + p1 + p2 + p3), 0, c),
+    natural.add(
+      natural.add(
+        natural.add(
+          bigint.digits.far(natural.of(p0), 0, c), bigint.digits.far(natural.of(p1), 0, c)
+        ),
+        bigint.digits.far(natural.of(p2), 0, c)
+      ),
+      bigint.digits.far(natural.of(p3), 0, c)
+    ),
+  ) = auto;
+  ghost let e = bigint.digits.eight(
+    bigint.digits.times(f, j0, b0, at), bigint.digits.times(f, j1, b1, at + 1),
+    bigint.digits.times(f, j2, b2, at + 2), bigint.digits.times(f, j3, b3, at + 3),
+    bigint.digits.far(natural.of(p0), 0, c), bigint.digits.far(natural.of(p1), 0, c),
+    bigint.digits.far(natural.of(p2), 0, c), bigint.digits.far(natural.of(p3), 0, c)
+  );
+  auto
+}
+
+// `s` is worth `r` and `x`, and no sum is larger than `h` says.
+type bigint.Got(n: i64, r: Array(i64, n), s: Array(i64, n), x: natural.N, h: (i: i64) -> i64) {
+  got(
+    ghost value: Eq(natural.N, bigint.sums(n, s), natural.add(bigint.sums(n, r), x)),
+    ghost under: bigint.Under(n, s, h)
+  ),
+}
+
+// A step of the four rows in the array.
+fn bigint.got_four(
+  ghost n: i64, ghost r: Array(i64, n), ghost s: Array(i64, n), ghost y: i64,
+  ghost l: (i: i64) -> i64, ghost f: (i: i64) -> i64, ghost b0: i64, ghost b1: i64, ghost b2: i64,
+  ghost b3: i64, ghost at: i64, ghost c: i64, ghost j0: i64, ghost j1: i64, ghost j2: i64,
+  ghost j3: i64, ghost i0: i64, ghost i1: i64, ghost i2: i64, ghost i3: i64, ghost p0: i64,
+  ghost p1: i64, ghost p2: i64, ghost p3: i64, ghost lo: 0 <= at && at < 2199023255552 && at <= c,
+  ghost hi: c < n, ghost big: n <= 2199023255552, ghost l0: 0 <= j0 && j0 <= 4000000000000000000,
+  ghost l1: 0 <= j1 && j1 <= 4000000000000000000, ghost l2: 0 <= j2 && j2 <= 4000000000000000000,
+  ghost l3: 0 <= j3 && j3 <= 4000000000000000000, ghost d: (ghost j: i64) -> bigint.digits.is(f(j)),
+  ghost e0: bigint.digits.is(b0), ghost e1: bigint.digits.is(b1), ghost e2: bigint.digits.is(b2),
+  ghost e3: bigint.digits.is(b3), ghost g0: bigint.digits.goes(f, b0, at, c, j0, i0, p0),
+  ghost g1: bigint.digits.goes(f, b1, at + 1, c, j1, i1, p1),
+  ghost g2: bigint.digits.goes(f, b2, at + 2, c, j2, i2, p2),
+  ghost g3: bigint.digits.goes(f, b3, at + 3, c, j3, i3, p3),
+  ghost q0: 0 <= p0 && p0 <= 72057594037927936, ghost q1: 0 <= p1 && p1 <= 72057594037927936,
+  ghost q2: 0 <= p2 && p2 <= 72057594037927936, ghost q3: 0 <= p3 && p3 <= 72057594037927936,
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost ys: y == bigint.cell(n, s, c) + (p0 + p1 + p2 + p3),
+  ghost was: bigint.Got(
+    n, r, s, bigint.digits.four(f, b0, b1, b2, b3, at, j0, j1, j2, j3),
+    fn(i) => bigint.digits.more(l, at, c, 288230376151711744, i)
+  ),
+) -> bigint.Got(
+  n, r, Array.set(s, c, y), bigint.digits.four(f, b0, b1, b2, b3, at, i0, i1, i2, i3),
+  fn(i) => bigint.digits.more(l, at, c + 1, 288230376151711744, i)
+) {
+  ghost let go = bigint.digits.four_go(
+    f, b0, b1, b2, b3, at, c, j0, j1, j2, j3, i0, i1, i2, i3, p0, p1, p2, p3, auto, l0, l1, l2, l3,
+    d, e0, e1, e2, e3, g0, g1, g2, g3, q0, q1, q2, q3
+  );
+  ghost let u = was.under(c);
+  ghost let sm = small(c);
+  ghost let set = bigint.sums_add(n, s, c, y, p0 + p1 + p2 + p3, auto, hi, auto, ys);
+  ghost let v = was.value;
+  ghost let g = natural.add_group(
+    bigint.sums(n, r), bigint.digits.four(f, b0, b1, b2, b3, at, j0, j1, j2, j3),
+    bigint.digits.far(natural.of(p0 + p1 + p2 + p3), 0, c)
+  );
+  ghost let w: Eq(
+    natural.N, bigint.sums(n, Array.set(s, c, y)),
+    natural.add(bigint.sums(n, r), bigint.digits.four(f, b0, b1, b2, b3, at, i0, i1, i2, i3))
+  ) = auto;
+  bigint.Got.got(
+    w,
+    bigint.under_set(
+      n, s, l, at, c, c + 1, 288230376151711744, y, p0 + p1 + p2 + p3, auto, hi, auto, big, small,
+      auto, ys, was.under
+    ),
+  )
+}
+
+// A product of the program, `i2` being `i` in other words.
+fn bigint.product_is(
+  ghost m: i64, ghost a: I32s(m), ghost len: i64, ghost bn: i64, ghost b: I32s(bn), ghost k: i64,
+  ghost i: i64, ghost i2: i64, ghost ok: 0 <= i && i < len && len <= m && 0 <= k && k < bn,
+  ghost same: i2 == i, ghost d: bigint.digits.is(bigint.digit(m, a, len, i)),
+  ghost e: bigint.digits.is(b[k])
+) -> a[i2] * b[k] == bigint.digit(m, a, len, i) * b[k] && 0 <= bigint.digit(m, a, len, i) * b[k]
+  && bigint.digit(m, a, len, i) * b[k] <= 72057594037927936 {
+  ghost let w = eq.cong(i64, i64, fn(j: i64) => bigint.digit(m, a, len, j), i2, i, auto);
+  ghost let z: Eq(i64, a[i2], bigint.digit(m, a, len, i)) = auto;
+  ghost let p = eq.cong(i64, i64, fn(z: i64) => z * b[k], a[i2], bigint.digit(m, a, len, i), z);
+  ghost let q: 0 <= bigint.digit(m, a, len, i) * b[k]
+    && bigint.digit(m, a, len, i) * b[k] <= 72057594037927936 = auto;
+  auto
+}
+
+fn bigint.middle_go(
+  ghost n: i64, ghost r: Array(i64, n), ghost at: i64, ghost m: i64, ghost a: I32s(m),
+  ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64, ghost b: I32s(bn),
+  ghost k: i64, ghost i: i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= i && at <= n - len && from <= m - len && 0 <= k
+    && k <= bn - 4,
+  ghost go: i < len
+) -> Eq(
+  Array(i64, n), bigint.middle(n, r, at, m, a, from, len, bn, b, k, i, ok),
+  bigint.middle(
+    n,
+    Array.set(
+      r, at + i,
+      r[at + i] +% a[from + i] *% b[k] +% a[from + i - 1] *% b[k + 1] +% a[from + i - 2] *% b[k + 2]
+        +% a[from + i - 3] *% b[k + 3],
+    ),
+    at, m, a, from, len, bn, b, k, i + 1
+  ),
+) {
+  eq.trans(
+    bigint.middle.unfold(n, r, at, m, a, from, len, bn, b, k, i, ok),
+    std.mem.then(
+      Array(i64, n), i < len,
+      bigint.middle(
+        n,
+        Array.set(
+          r, at + i,
+          r[at + i] +% a[from + i] *% b[k] +% a[from + i - 1] *% b[k + 1]
+            +% a[from + i - 2] *% b[k + 2] +% a[from + i - 3] *% b[k + 3],
+        ),
+        at, m, a, from, len, bn, b, k, i + 1
+      ),
+      r, go
+    ),
+  )
+}
+fn bigint.middle_end(
+  ghost n: i64, ghost r: Array(i64, n), ghost at: i64, ghost m: i64, ghost a: I32s(m),
+  ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64, ghost b: I32s(bn),
+  ghost k: i64, ghost i: i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= i && at <= n - len && from <= m - len && 0 <= k
+    && k <= bn - 4,
+  ghost done: len <= i
+) -> Eq(Array(i64, n), bigint.middle(n, r, at, m, a, from, len, bn, b, k, i, ok), r) {
+  ghost let u = bigint.middle.unfold(n, r, at, m, a, from, len, bn, b, k, i, ok);
+  auto
+}
+
+fn bigint.middle_y(
+  ghost n: i64, ghost r: Array(i64, n), ghost at: i64, ghost m: i64, ghost a: I32s(m),
+  ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64, ghost b: I32s(bn),
+  ghost k: i64, ghost i: i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= i && at <= n - len && from <= m - len && 0 <= k
+    && k <= bn - 4,
+  ghost il: i < len, ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost room: 0 <= bigint.cell(n, r, at + i) && bigint.cell(n, r, at + i) <= 5000000000000000000
+) -> r[at + i] +% a[from + i] *% b[k] +% a[from + i - 1] *% b[k + 1] +% a[from + i - 2] *% b[k + 2]
+  +% a[from + i - 3] *% b[k + 3]
+  == bigint.cell(n, r, at + i)
+    + (
+      bigint.digit(m, a, len, i) * b[k] + bigint.digit(m, a, len, i - 1) * b[k + 1]
+        + bigint.digit(m, a, len, i - 2) * b[k + 2] + bigint.digit(m, a, len, i - 3) * b[k + 3]
+    ) {
+  ghost let p0 = bigint.product_is(m, a, len, bn, b, k, i, from + i, auto, auto, da(i));
+  ghost let p1 = bigint.product_is(
+    m, a, len, bn, b, k + 1, i - 1, from + i - 1, auto, auto, da(i - 1)
+  );
+  ghost let p2 = bigint.product_is(
+    m, a, len, bn, b, k + 2, i - 2, from + i - 2, auto, auto, da(i - 2)
+  );
+  ghost let p3 = bigint.product_is(
+    m, a, len, bn, b, k + 3, i - 3, from + i - 3, auto, auto, da(i - 3)
+  );
+  auto
+}
+
+fn bigint.middle_step(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost y: i64, ghost at: i64,
+  ghost len: i64, ghost i: i64, ghost l: (i: i64) -> i64, ghost f: (i: i64) -> i64, ghost b0: i64,
+  ghost b1: i64, ghost b2: i64, ghost b3: i64, ghost ok: 0 <= at && 3 <= i && at <= n - len,
+  ghost il: i < len, ghost big: n <= 2199023255552,
+  ghost d: (ghost j: i64) -> bigint.digits.is(f(j)), ghost e0: bigint.digits.is(b0),
+  ghost e1: bigint.digits.is(b1), ghost e2: bigint.digits.is(b2), ghost e3: bigint.digits.is(b3),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost ys: y
+    == bigint.cell(n, r, at + i) + (f(i) * b0 + f(i - 1) * b1 + f(i - 2) * b2 + f(i - 3) * b3),
+  ghost was: bigint.Got(
+    n, r0, r, bigint.digits.four(f, b0, b1, b2, b3, at, i, i - 1, i - 2, i - 3),
+    fn(q) => bigint.digits.more(l, at, at + i, 288230376151711744, q)
+  ),
+) -> bigint.Got(
+  n, r0, Array.set(r, at + i, y),
+  bigint.digits.four(f, b0, b1, b2, b3, at, i + 1, i + 1 - 1, i + 1 - 2, i + 1 - 3),
+  fn(q) => bigint.digits.more(l, at, at + (i + 1), 288230376151711744, q)
+) {
+  ghost let d0 = d(i);
+  ghost let d1 = d(i - 1);
+  ghost let d2 = d(i - 2);
+  ghost let d3 = d(i - 3);
+  ghost let next = bigint.got_four(
+    n, r0, r, y, l, f, b0, b1, b2, b3, at, at + i, i, i - 1, i - 2, i - 3, i + 1, i + 1 - 1,
+    i + 1 - 2, i + 1 - 3, f(i) * b0, f(i - 1) * b1, f(i - 2) * b2, f(i - 3) * b3, auto, auto, big,
+    auto, auto, auto, auto, d, e0, e1, e2, e3, auto, auto, auto, auto, auto, auto, auto, auto,
+    small, ys, was
+  );
+  bigint.Got.got(next.value, fn(ghost c) => {
+    ghost let w = next.under(c);
+    auto
+  })
+}
+
+fn bigint.middle_is(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost at: i64, ghost m: i64,
+  ghost a: I32s(m), ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost k: i64, ghost i: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= i && at <= n - len && from <= m - len && 0 <= k
+    && k <= bn - 4,
+  ghost il: i <= len, ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost was: bigint.Got(
+    n, r0, r,
+    bigint.digits.four(
+      fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, i, i - 1,
+      i - 2, i - 3
+    ),
+    fn(q) => bigint.digits.more(l, at, at + i, 288230376151711744, q)
+  ),
+) -> bigint.Got(
+  n, r0, bigint.middle(n, r, at, m, a, from, len, bn, b, k, i, ok),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len - 1,
+    len - 2, len - 3
+  ),
+  fn(q) => bigint.digits.more(l, at, at + len, 288230376151711744, q)
+) decreases len - i {
+  ghost let is: bigint.Got(
+    n, r0, bigint.middle(n, r, at, m, a, from, len, bn, b, k, i, ok),
+    bigint.digits.four(
+      fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len,
+      len - 1, len - 2, len - 3
+    ),
+    fn(q) => bigint.digits.more(l, at, at + len, 288230376151711744, q)
+  ) = if i < len with go {
+    ghost let o = was.under(at + i);
+    ghost let sm = small(at + i);
+    ghost let step = bigint.middle_step(
+      n, r0, r,
+      r[at + i] +% a[from + i] *% b[k] +% a[from + i - 1] *% b[k + 1] +% a[from + i - 2] *% b[k + 2]
+        +% a[from + i - 3] *% b[k + 3],
+      at, len, i, l, fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3],
+      auto, go, big, da, auto, auto, auto, auto, small,
+      bigint.middle_y(n, r, at, m, a, from, z0, len, bn, b, k, i, ok, go, da, db), was
+    );
+    ghost let rec = bigint.middle_is(
+      n, r0,
+      Array.set(
+        r, at + i,
+        r[at + i] +% a[from + i] *% b[k] +% a[from + i - 1] *% b[k + 1]
+          +% a[from + i - 2] *% b[k + 2] +% a[from + i - 3] *% b[k + 3],
+      ),
+      at, m, a, from, z0, len, bn, b, k, i + 1, l, auto, auto, big, da, db, small, step
+    );
+    eq.subst(
+      Array(i64, n),
+      fn(z: Array(i64, n)) => bigint.Got(
+        n, r0, z,
+        bigint.digits.four(
+          fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len,
+          len - 1, len - 2, len - 3
+        ),
+        fn(q) => bigint.digits.more(l, at, at + len, 288230376151711744, q)
+      ),
+      bigint.middle(
+        n,
+        Array.set(
+          r, at + i,
+          r[at + i] +% a[from + i] *% b[k] +% a[from + i - 1] *% b[k + 1]
+            +% a[from + i - 2] *% b[k + 2] +% a[from + i - 3] *% b[k + 3],
+        ),
+        at, m, a, from, len, bn, b, k, i + 1
+      ),
+      bigint.middle(n, r, at, m, a, from, len, bn, b, k, i, ok),
+      eq.sym(bigint.middle_go(n, r, at, m, a, from, z0, len, bn, b, k, i, ok, go)), rec
+    )
+  } else {
+    ghost let same: Eq(i64, i, len) = auto;
+    ghost let e: bigint.Got(
+      n, r0, r,
+      bigint.digits.four(
+        fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len,
+        len - 1, len - 2, len - 3
+      ),
+      fn(q) => bigint.digits.more(l, at, at + len, 288230376151711744, q)
+    ) = eq.subst(
+      i64,
+      fn(z: i64) => bigint.Got(
+        n, r0, r,
+        bigint.digits.four(
+          fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, z,
+          z - 1, z - 2, z - 3
+        ),
+        fn(q) => bigint.digits.more(l, at, at + z, 288230376151711744, q)
+      ),
+      i, len, same, was
+    );
+    eq.subst(
+      Array(i64, n),
+      fn(z: Array(i64, n)) => bigint.Got(
+        n, r0, z,
+        bigint.digits.four(
+          fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len,
+          len - 1, len - 2, len - 3
+        ),
+        fn(q) => bigint.digits.more(l, at, at + len, 288230376151711744, q)
+      ),
+      r, bigint.middle(n, r, at, m, a, from, len, bn, b, k, i, ok),
+      eq.sym(bigint.middle_end(n, r, at, m, a, from, z0, len, bn, b, k, i, ok)), e
+    )
+  };
+  bigint.Got.got(is.value, is.under)
+}
+
+fn bigint.digits.four_none(
+  ghost f: (i: i64) -> i64, ghost b0: i64, ghost b1: i64, ghost b2: i64, ghost b3: i64,
+  ghost at: i64, ghost lo: 0 <= at && at < 2199023255552
+) -> Eq(natural.N, bigint.digits.four(f, b0, b1, b2, b3, at, 0, 0, 0, 0), natural.N.zero) {
+  ghost let a = bigint.digits.times_none(f, 0, b0, at, auto, refl(Bool, true));
+  ghost let b = bigint.digits.times_none(f, 0, b1, at + 1, auto, refl(Bool, true));
+  ghost let c = bigint.digits.times_none(f, 0, b2, at + 2, auto, refl(Bool, true));
+  ghost let d = bigint.digits.times_none(f, 0, b3, at + 3, auto, refl(Bool, true));
+  auto
+}
+
+// The first three places of four rows, and the last three.
+fn bigint.place_0(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost at: i64, ghost m: i64,
+  ghost a: I32s(m), ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost was: bigint.Got(
+    n, r0, r,
+    bigint.digits.four(
+      fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, 0, 0, 0, 0
+    ),
+    fn(q) => bigint.digits.more(l, at, at, 288230376151711744, q)
+  ),
+) -> bigint.Got(
+  n, r0, bigint.plus_at(n, r, at, a[from] * b[k]),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, 1, 0, 0, 0
+  ),
+  fn(q) => bigint.digits.more(l, at, at + 1, 288230376151711744, q)
+) {
+  ghost let o = was.under(at);
+  ghost let sm = small(at);
+  ghost let p0 = bigint.product_is(m, a, len, bn, b, k, 0, from, auto, auto, da(0));
+  ghost let ys: r[at] + (a[from] * b[k])
+    == bigint.cell(n, r, at) + (bigint.digit(m, a, len, 0) * b[k] + 0 + 0 + 0) = auto;
+  bigint.got_four(
+    n, r0, r, r[at] + (a[from] * b[k]), l, fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1],
+    b[k + 2], b[k + 3], at, at, 0, 0, 0, 0, 1, 0, 0, 0, bigint.digit(m, a, len, 0) * b[k], 0, 0, 0,
+    auto, auto, big, auto, auto, auto, auto, da, auto, auto, auto, auto, auto, auto, auto, auto,
+    auto, auto, auto, auto, small, ys, was
+  )
+}
+fn bigint.place_1(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost at: i64, ghost m: i64,
+  ghost a: I32s(m), ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost was: bigint.Got(
+    n, r0, r,
+    bigint.digits.four(
+      fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, 1, 0, 0, 0
+    ),
+    fn(q) => bigint.digits.more(l, at, at + 1, 288230376151711744, q)
+  ),
+) -> bigint.Got(
+  n, r0, bigint.plus_at(n, r, at + 1, a[from + 1] * b[k] + a[from] * b[k + 1]),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, 2, 1, 0, 0
+  ),
+  fn(q) => bigint.digits.more(l, at, at + 1 + 1, 288230376151711744, q)
+) {
+  ghost let o = was.under(at + 1);
+  ghost let sm = small(at + 1);
+  ghost let p0 = bigint.product_is(m, a, len, bn, b, k, 1, from + 1, auto, auto, da(1));
+  ghost let p1 = bigint.product_is(m, a, len, bn, b, k + 1, 0, from, auto, auto, da(0));
+  ghost let ys: r[at + 1] + (a[from + 1] * b[k] + a[from] * b[k + 1])
+    == bigint.cell(n, r, at + 1)
+      + (bigint.digit(m, a, len, 1) * b[k] + bigint.digit(m, a, len, 0) * b[k + 1] + 0 + 0) = auto;
+  bigint.got_four(
+    n, r0, r, r[at + 1] + (a[from + 1] * b[k] + a[from] * b[k + 1]), l,
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, at + 1, 1, 0,
+    0, 0, 2, 1, 0, 0, bigint.digit(m, a, len, 1) * b[k], bigint.digit(m, a, len, 0) * b[k + 1], 0,
+    0, auto, auto, big, auto, auto, auto, auto, da, auto, auto, auto, auto, auto, auto, auto, auto,
+    auto, auto, auto, auto, small, ys, was
+  )
+}
+fn bigint.place_2(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost at: i64, ghost m: i64,
+  ghost a: I32s(m), ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost was: bigint.Got(
+    n, r0, r,
+    bigint.digits.four(
+      fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, 2, 1, 0, 0
+    ),
+    fn(q) => bigint.digits.more(l, at, at + 2, 288230376151711744, q)
+  ),
+) -> bigint.Got(
+  n, r0,
+  bigint.plus_at(n, r, at + 2, a[from + 2] * b[k] + a[from + 1] * b[k + 1] + a[from] * b[k + 2]),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, 3, 2, 1, 0
+  ),
+  fn(q) => bigint.digits.more(l, at, at + 2 + 1, 288230376151711744, q)
+) {
+  ghost let o = was.under(at + 2);
+  ghost let sm = small(at + 2);
+  ghost let p0 = bigint.product_is(m, a, len, bn, b, k, 2, from + 2, auto, auto, da(2));
+  ghost let p1 = bigint.product_is(m, a, len, bn, b, k + 1, 1, from + 1, auto, auto, da(1));
+  ghost let p2 = bigint.product_is(m, a, len, bn, b, k + 2, 0, from, auto, auto, da(0));
+  ghost let ys: r[at + 2] + (a[from + 2] * b[k] + a[from + 1] * b[k + 1] + a[from] * b[k + 2])
+    == bigint.cell(n, r, at + 2)
+      + (
+        bigint.digit(m, a, len, 2) * b[k] + bigint.digit(m, a, len, 1) * b[k + 1]
+          + bigint.digit(m, a, len, 0) * b[k + 2] + 0
+      ) = auto;
+  bigint.got_four(
+    n, r0, r, r[at + 2] + (a[from + 2] * b[k] + a[from + 1] * b[k + 1] + a[from] * b[k + 2]), l,
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, at + 2, 2, 1,
+    0, 0, 3, 2, 1, 0, bigint.digit(m, a, len, 2) * b[k], bigint.digit(m, a, len, 1) * b[k + 1],
+    bigint.digit(m, a, len, 0) * b[k + 2], 0, auto, auto, big, auto, auto, auto, auto, da, auto,
+    auto, auto, auto, auto, auto, auto, auto, auto, auto, auto, auto, small, ys, was
+  )
+}
+fn bigint.place_3(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost at: i64, ghost m: i64,
+  ghost a: I32s(m), ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost was: bigint.Got(
+    n, r0, r,
+    bigint.digits.four(
+      fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len,
+      len - 1, len - 2, len - 3
+    ),
+    fn(q) => bigint.digits.more(l, at, at + len, 288230376151711744, q)
+  ),
+) -> bigint.Got(
+  n, r0,
+  bigint.plus_at(
+    n, r, at + len,
+    a[from + len - 1] * b[k + 1] + a[from + len - 2] * b[k + 2] + a[from + len - 3] * b[k + 3]
+  ),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len,
+    len - 1, len - 2
+  ),
+  fn(q) => bigint.digits.more(l, at, at + len + 1, 288230376151711744, q)
+) {
+  ghost let o = was.under(at + len);
+  ghost let sm = small(at + len);
+  ghost let p0 = bigint.product_is(
+    m, a, len, bn, b, k + 1, len - 1, from + len - 1, auto, auto, da(len - 1)
+  );
+  ghost let p1 = bigint.product_is(
+    m, a, len, bn, b, k + 2, len - 2, from + len - 2, auto, auto, da(len - 2)
+  );
+  ghost let p2 = bigint.product_is(
+    m, a, len, bn, b, k + 3, len - 3, from + len - 3, auto, auto, da(len - 3)
+  );
+  ghost let ys: r[at + len]
+    + (a[from + len - 1] * b[k + 1] + a[from + len - 2] * b[k + 2] + a[from + len - 3] * b[k + 3])
+    == bigint.cell(n, r, at + len)
+      + (
+        0 + bigint.digit(m, a, len, len - 1) * b[k + 1]
+          + bigint.digit(m, a, len, len - 2) * b[k + 2]
+          + bigint.digit(m, a, len, len - 3) * b[k + 3]
+      ) = auto;
+  bigint.got_four(
+    n, r0, r,
+    r[at + len]
+      + (
+        a[from + len - 1] * b[k + 1] + a[from + len - 2] * b[k + 2] + a[from + len - 3] * b[k + 3]
+      ),
+    l, fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, at + len,
+    len, len - 1, len - 2, len - 3, len, len, len - 1, len - 2, 0,
+    bigint.digit(m, a, len, len - 1) * b[k + 1], bigint.digit(m, a, len, len - 2) * b[k + 2],
+    bigint.digit(m, a, len, len - 3) * b[k + 3], auto, auto, big, auto, auto, auto, auto, da, auto,
+    auto, auto, auto, auto, auto, auto, auto, auto, auto, auto, auto, small, ys, was
+  )
+}
+fn bigint.place_4(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost at: i64, ghost m: i64,
+  ghost a: I32s(m), ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost was: bigint.Got(
+    n, r0, r,
+    bigint.digits.four(
+      fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len,
+      len - 1, len - 2
+    ),
+    fn(q) => bigint.digits.more(l, at, at + len + 1, 288230376151711744, q)
+  ),
+) -> bigint.Got(
+  n, r0,
+  bigint.plus_at(n, r, at + len + 1, a[from + len - 1] * b[k + 2] + a[from + len - 2] * b[k + 3]),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len, len,
+    len - 1
+  ),
+  fn(q) => bigint.digits.more(l, at, at + len + 1 + 1, 288230376151711744, q)
+) {
+  ghost let o = was.under(at + len + 1);
+  ghost let sm = small(at + len + 1);
+  ghost let p0 = bigint.product_is(
+    m, a, len, bn, b, k + 2, len - 1, from + len - 1, auto, auto, da(len - 1)
+  );
+  ghost let p1 = bigint.product_is(
+    m, a, len, bn, b, k + 3, len - 2, from + len - 2, auto, auto, da(len - 2)
+  );
+  ghost let ys: r[at + len + 1] + (a[from + len - 1] * b[k + 2] + a[from + len - 2] * b[k + 3])
+    == bigint.cell(n, r, at + len + 1)
+      + (
+        0 + 0 + bigint.digit(m, a, len, len - 1) * b[k + 2]
+          + bigint.digit(m, a, len, len - 2) * b[k + 3]
+      ) = auto;
+  bigint.got_four(
+    n, r0, r, r[at + len + 1] + (a[from + len - 1] * b[k + 2] + a[from + len - 2] * b[k + 3]), l,
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, at + len + 1,
+    len, len, len - 1, len - 2, len, len, len, len - 1, 0, 0,
+    bigint.digit(m, a, len, len - 1) * b[k + 2], bigint.digit(m, a, len, len - 2) * b[k + 3], auto,
+    auto, big, auto, auto, auto, auto, da, auto, auto, auto, auto, auto, auto, auto, auto, auto,
+    auto, auto, auto, small, ys, was
+  )
+}
+fn bigint.place_5(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost at: i64, ghost m: i64,
+  ghost a: I32s(m), ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost was: bigint.Got(
+    n, r0, r,
+    bigint.digits.four(
+      fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len,
+      len, len - 1
+    ),
+    fn(q) => bigint.digits.more(l, at, at + len + 2, 288230376151711744, q)
+  ),
+) -> bigint.Got(
+  n, r0, bigint.plus_at(n, r, at + len + 2, a[from + len - 1] * b[k + 3]),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len, len,
+    len
+  ),
+  fn(q) => bigint.digits.more(l, at, at + len + 2 + 1, 288230376151711744, q)
+) {
+  ghost let o = was.under(at + len + 2);
+  ghost let sm = small(at + len + 2);
+  ghost let p0 = bigint.product_is(
+    m, a, len, bn, b, k + 3, len - 1, from + len - 1, auto, auto, da(len - 1)
+  );
+  ghost let ys: r[at + len + 2] + (a[from + len - 1] * b[k + 3])
+    == bigint.cell(n, r, at + len + 2)
+      + (0 + 0 + 0 + bigint.digit(m, a, len, len - 1) * b[k + 3]) = auto;
+  bigint.got_four(
+    n, r0, r, r[at + len + 2] + (a[from + len - 1] * b[k + 3]), l,
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, at + len + 2,
+    len, len, len, len - 1, len, len, len, len, 0, 0, 0,
+    bigint.digit(m, a, len, len - 1) * b[k + 3], auto, auto, big, auto, auto, auto, auto, da, auto,
+    auto, auto, auto, auto, auto, auto, auto, auto, auto, auto, auto, small, ys, was
+  )
+}
+
+fn bigint.places_first(
+  ghost n: i64, ghost r: Array(i64, n), ghost at: i64, ghost m: i64, ghost a: I32s(m),
+  ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64, ghost b: I32s(bn),
+  ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost under: bigint.Under(n, r, l)
+) -> bigint.Got(
+  n, r,
+  bigint.plus_at(
+    n,
+    bigint.plus_at(
+      n, bigint.plus_at(n, r, at, a[from] * b[k]), at + 1, a[from + 1] * b[k] + a[from] * b[k + 1]
+    ),
+    at + 2, a[from + 2] * b[k] + a[from + 1] * b[k + 1] + a[from] * b[k + 2]
+  ),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, 3, 2, 1, 0
+  ),
+  fn(q) => bigint.digits.more(l, at, at + 3, 288230376151711744, q)
+) {
+  ghost let z = bigint.digits.four_none(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at
+  );
+  ghost let y0 = natural.add_zero(bigint.sums(n, r));
+  ghost let s0 = bigint.place_0(
+    n, r, r, at, m, a, from, z0, len, bn, b, k, l, ok, big, da, db, small, bigint.Got.got(
+      auto, fn(ghost c) => {
+        ghost let u = under(c);
+        auto
+      },
+    ),
+  );
+  ghost let s1 = bigint.place_1(
+    n, r, bigint.plus_at(n, r, at, a[from] * b[k]), at, m, a, from, z0, len, bn, b, k, l, ok, big,
+    da, db, small, bigint.Got.got(s0.value, fn(ghost c) => {
+      ghost let w = s0.under(c);
+      auto
+    }),
+  );
+  ghost let s2 = bigint.place_2(
+    n, r,
+    bigint.plus_at(
+      n, bigint.plus_at(n, r, at, a[from] * b[k]), at + 1, a[from + 1] * b[k] + a[from] * b[k + 1]
+    ),
+    at, m, a, from, z0, len, bn, b, k, l, ok, big, da, db, small, bigint.Got.got(
+      s1.value, fn(ghost c) => {
+        ghost let w = s1.under(c);
+        auto
+      },
+    ),
+  );
+  bigint.Got.got(s2.value, fn(ghost c) => {
+    ghost let w = s2.under(c);
+    auto
+  })
+}
+
+fn bigint.places_last(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost at: i64, ghost m: i64,
+  ghost a: I32s(m), ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost was: bigint.Got(
+    n, r0, r,
+    bigint.digits.four(
+      fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len,
+      len - 1, len - 2, len - 3
+    ),
+    fn(q) => bigint.digits.more(l, at, at + len, 288230376151711744, q)
+  ),
+) -> bigint.Got(
+  n, r0,
+  bigint.plus_at(
+    n,
+    bigint.plus_at(
+      n,
+      bigint.plus_at(
+        n, r, at + len,
+        a[from + len - 1] * b[k + 1] + a[from + len - 2] * b[k + 2] + a[from + len - 3] * b[k + 3]
+      ),
+      at + len + 1, a[from + len - 1] * b[k + 2] + a[from + len - 2] * b[k + 3]
+    ),
+    at + len + 2, a[from + len - 1] * b[k + 3]
+  ),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len, len,
+    len
+  ),
+  fn(q) => bigint.digits.more(l, at, at + len + 3, 288230376151711744, q)
+) {
+  ghost let s0 = bigint.place_3(
+    n, r0, r, at, m, a, from, z0, len, bn, b, k, l, ok, big, da, db, small, was
+  );
+  ghost let s1 = bigint.place_4(
+    n, r0,
+    bigint.plus_at(
+      n, r, at + len,
+      a[from + len - 1] * b[k + 1] + a[from + len - 2] * b[k + 2] + a[from + len - 3] * b[k + 3]
+    ),
+    at, m, a, from, z0, len, bn, b, k, l, ok, big, da, db, small, bigint.Got.got(
+      s0.value, fn(ghost c) => {
+        ghost let w = s0.under(c);
+        auto
+      },
+    ),
+  );
+  ghost let s2 = bigint.place_5(
+    n, r0,
+    bigint.plus_at(
+      n,
+      bigint.plus_at(
+        n, r, at + len,
+        a[from + len - 1] * b[k + 1] + a[from + len - 2] * b[k + 2] + a[from + len - 3] * b[k + 3]
+      ),
+      at + len + 1, a[from + len - 1] * b[k + 2] + a[from + len - 2] * b[k + 3]
+    ),
+    at, m, a, from, z0, len, bn, b, k, l, ok, big, da, db, small, bigint.Got.got(
+      s1.value, fn(ghost c) => {
+        ghost let w = s1.under(c);
+        auto
+      },
+    ),
+  );
+  bigint.Got.got(s2.value, fn(ghost c) => {
+    ghost let w = s2.under(c);
+    auto
+  })
+}
+
+// `bigint.four_rows` adds four rows.
+fn bigint.four_rows_is(
+  ghost n: i64, ghost r: Array(i64, n), ghost at: i64, ghost m: i64, ghost a: I32s(m),
+  ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64, ghost b: I32s(bn),
+  ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, len, j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost under: bigint.Under(n, r, l)
+) -> bigint.Got(
+  n, r, bigint.four_rows(n, r, at, m, a, from, len, bn, b, k, ok),
+  bigint.digits.four(
+    fn(j: i64) => bigint.digit(m, a, len, j), b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len, len,
+    len
+  ),
+  fn(q) => bigint.digits.more(l, at, at + len + 3, 288230376151711744, q)
+) {
+  ghost let first = bigint.places_first(
+    n, r, at, m, a, from, z0, len, bn, b, k, l, ok, big, da, db, small, under
+  );
+  ghost let mid = bigint.middle_is(
+    n, r,
+    bigint.plus_at(
+      n,
+      bigint.plus_at(
+        n, bigint.plus_at(n, r, at, a[from] * b[k]), at + 1, a[from + 1] * b[k] + a[from] * b[k + 1]
+      ),
+      at + 2, a[from + 2] * b[k] + a[from + 1] * b[k + 1] + a[from] * b[k + 2]
+    ),
+    at, m, a, from, z0, len, bn, b, k, 3, l, auto, auto, big, da, db, small, first
+  );
+  bigint.places_last(
+    n, r,
+    bigint.middle(
+      n,
+      bigint.plus_at(
+        n,
+        bigint.plus_at(
+          n, bigint.plus_at(n, r, at, a[from] * b[k]), at + 1,
+          a[from + 1] * b[k] + a[from] * b[k + 1]
+        ),
+        at + 2, a[from + 2] * b[k] + a[from + 1] * b[k + 1] + a[from] * b[k + 2]
+      ),
+      at, m, a, from, len, bn, b, k, 3
+    ),
+    at, m, a, from, z0, len, bn, b, k, l, ok, big, da, db, small, mid
+  )
+}
+
+// ----- Carrying -----
+
+// What is carried out of a place counts one place further up.
+fn bigint.digits.far_carry(
+  ghost q: i64, ghost i: i64, ghost lo: 0 <= i && i <= 2199023255552,
+  ghost qs: 0 <= q && q <= 34359738367
+) -> Eq(
+  natural.N, bigint.digits.far(natural.of(268435456 * q), 0, i),
+  bigint.digits.far(natural.of(q), 0, i + 1)
+) {
+  ghost let m = natural.of_base(268435456, q);
+  ghost let a = eq.cong(
+    natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, i), natural.of(268435456 * q),
+    natural.mul(natural.of(268435456), natural.of(q)), m
+  );
+  ghost let b = bigint.digits.far_mul(natural.of(268435456), natural.of(q), i);
+  ghost let c = bigint.digits.far_one(natural.of(q), i);
+  auto
+}
+
+// The sums while `bigint.sweep` runs from `i0` to `end` and is at `i`.
+fn bigint.digits.swept(i0: i64, i: i64, end: i64, q: i64) -> i64 {
+  if q < i0 {
+    4700000000000000000
+  } else if q < i {
+    34359738368
+  } else if q < end {
+    4700000000000000000
+  } else {
+    0
+  }
+}
+
+fn bigint.sweep_go(
+  ghost n: i64, ghost r: Array(i64, n), ghost i: i64, ghost end: i64, ghost c: i64,
+  ghost ok: 0 <= i && i <= end && end < n, ghost go: i < end
+) -> Eq(
+  Array(i64, n), bigint.sweep(false, n, r, i, end, c, ok),
+  bigint.sweep(
+    false, n, Array.set(r, i, i64.and(r[i] + c, 268435455)), i + 1, end, i64.shr_s(r[i] + c, 28)
+  ),
+) {
+  ghost let u = bigint.sweep.unfold(false, n, r, i, end, c, ok);
+  auto
+}
+fn bigint.sweep_end(
+  ghost n: i64, ghost r: Array(i64, n), ghost i: i64, ghost end: i64, ghost c: i64,
+  ghost ok: 0 <= i && i <= end && end < n, ghost done: i == end
+) -> Eq(Array(i64, n), bigint.sweep(false, n, r, i, end, c, ok), Array.set(r, i, r[i] + c)) {
+  ghost let u = bigint.sweep.unfold(false, n, r, i, end, c, ok);
+  auto
+}
+
+// `bigint.sweep` keeps what the sums are worth, with `c` at place `i`, and leaves small ones.
+fn bigint.sweep_is(
+  ghost n: i64, ghost r: Array(i64, n), ghost i0: i64, ghost i: i64, ghost end: i64, ghost c: i64,
+  ghost ok: 0 <= i && i <= end && end < n, ghost from: i0 <= i, ghost big: n <= 2199023255552,
+  ghost cs: 0 <= c && c <= 34359738367,
+  ghost under: bigint.Under(n, r, fn(q) => bigint.digits.swept(i0, i, end, q))
+) -> bigint.Got(
+  n, r, bigint.sweep(false, n, r, i, end, c, ok), bigint.digits.far(natural.of(c), 0, i),
+  fn(q) => bigint.digits.swept(i0, end + 1, end, q)
+) decreases end - i {
+  ghost let here = under(i);
+  ghost let is: bigint.Got(
+    n, r, bigint.sweep(false, n, r, i, end, c, ok), bigint.digits.far(natural.of(c), 0, i),
+    fn(q) => bigint.digits.swept(i0, end + 1, end, q)
+  ) = if i < end with go {
+    ghost let t: i64 = r[i] + c;
+    ghost let ts: t == bigint.cell(n, r, i) + c = auto;
+    ghost let y: i64 = i64.and(t, 268435455);
+    ghost let p: i64 = i64.shr_s(t, 28);
+    ghost let ps: 0 <= p && p <= 34359738367 = auto;
+    ghost let ys: 0 <= y && y < 268435456 && y + 268435456 * p == t = auto;
+    ghost let set = bigint.sums_set(n, r, i, y, c, 268435456 * p);
+    ghost let up = bigint.digits.far_carry(p, i, auto, ps);
+    ghost let rec = bigint.sweep_is(
+      n, Array.set(r, i, y), i0, i + 1, end, p, auto, auto, big, ps, fn(ghost q) => {
+        ghost let cs = bigint.cell_set(n, r, i, y, auto, auto, q);
+        ghost let w = under(q);
+        auto
+      },
+    );
+    ghost let rv = rec.value;
+    ghost let v: Eq(
+      natural.N, bigint.sums(n, bigint.sweep(false, n, Array.set(r, i, y), i + 1, end, p)),
+      natural.add(bigint.sums(n, r), bigint.digits.far(natural.of(c), 0, i))
+    ) = auto;
+    eq.subst(
+      Array(i64, n),
+      fn(z: Array(i64, n)) => bigint.Got(
+        n, r, z, bigint.digits.far(natural.of(c), 0, i),
+        fn(q) => bigint.digits.swept(i0, end + 1, end, q)
+      ),
+      bigint.sweep(false, n, Array.set(r, i, y), i + 1, end, p),
+      bigint.sweep(false, n, r, i, end, c, ok), eq.sym(bigint.sweep_go(n, r, i, end, c, ok, go)),
+      bigint.Got.got(v, rec.under)
+    )
+  } else {
+    ghost let at: i == end = auto;
+    ghost let ts: r[i] + c == bigint.cell(n, r, i) + c = auto;
+    ghost let v = bigint.sums_add(n, r, i, r[i] + c, c, auto, auto, auto, ts);
+    eq.subst(
+      Array(i64, n),
+      fn(z: Array(i64, n)) => bigint.Got(
+        n, r, z, bigint.digits.far(natural.of(c), 0, i),
+        fn(q) => bigint.digits.swept(i0, end + 1, end, q)
+      ),
+      Array.set(r, i, r[i] + c), bigint.sweep(false, n, r, i, end, c, ok),
+      eq.sym(bigint.sweep_end(n, r, i, end, c, ok, at)), bigint.Got.got(v, fn(ghost q) => {
+        ghost let cs = bigint.cell_set(n, r, i, r[i] + c, auto, auto, q);
+        ghost let w = under(q);
+        auto
+      }),
+    )
+  };
+  bigint.Got.got(is.value, is.under)
+}
+
+fn bigint.digits.far_nought(ghost i: i64) -> Eq(
+  natural.N, bigint.digits.far(natural.of(0), 0, i), natural.N.zero
+) {
+  eq.trans(
+    eq.cong(
+      natural.N, natural.N, fn(t: natural.N) => bigint.digits.far(t, 0, i), natural.of(0),
+      natural.N.zero, natural.of_zero(0)
+    ),
+    bigint.digits.far_zero(0, i)
+  )
+}
+
+// ----- All rows -----
+
+// The sums when `j` rows of `al` digits are added, `u` of them since the last sweep.
+fn bigint.digits.lim(j: i64, al: i64, u: i64, q: i64) -> i64 {
+  if q < j {
+    4700000000000000000
+  } else if q < j +% al {
+    34359738368 +% u *% 72057594037927936
+  } else {
+    0
+  }
+}
+
+// One digit more of the second number: one row more.
+fn bigint.digits.product_next(
+  ghost f: (i: i64) -> i64, ghost al: i64, ghost g: (i: i64) -> i64, ghost j: i64, ghost x: i64,
+  ghost lo: 0 <= j && j <= 1099511627776, ghost xs: Eq(i64, x, g(j)), ghost j1: i64,
+  ghost to: j1 == j + 1
+) -> Eq(
+  natural.N, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j1)),
+  natural.add(
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    bigint.digits.times(f, al, x, j)
+  ),
+) {
+  ghost let same: Eq(i64, j1 - 1, j) = auto;
+  ghost let l: Eq(
+    natural.N, bigint.digits.value(g, 0, j1),
+    natural.add(bigint.digits.value(g, 0, j), bigint.digits.far(natural.of(g(j)), 0, j))
+  ) = eq.trans(
+    bigint.digits.value_last(g, 0, j1, refl(Bool, true)),
+    eq.cong(
+      i64, natural.N,
+      fn(z: i64) => natural.add(
+        bigint.digits.value(g, 0, z), bigint.digits.far(natural.of(g(z)), 0, z)
+      ),
+      j1 - 1, j, same
+    ),
+  );
+  ghost let d = natural.mul_add(
+    bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j),
+    bigint.digits.far(natural.of(g(j)), 0, j)
+  );
+  ghost let m = bigint.digits.far_mul(bigint.digits.value(f, 0, al), natural.of(g(j)), j);
+  ghost let e: Eq(
+    natural.N, bigint.digits.times(f, al, x, j), bigint.digits.times(f, al, g(j), j)
+  ) = eq.cong(i64, natural.N, fn(z: i64) => bigint.digits.times(f, al, z, j), x, g(j), xs);
+  auto
+}
+
+fn bigint.digits.five_order(
+  p: natural.N, a: natural.N, b: natural.N, c: natural.N, d: natural.N
+) -> Eq(
+  natural.N, natural.add(natural.add(natural.add(natural.add(p, a), b), c), d),
+  natural.add(p, natural.add(natural.add(a, b), natural.add(c, d)))
+) {
+  auto
+}
+fn bigint.digits.five(
+  ghost p0: natural.N, ghost p1: natural.N, ghost p2: natural.N, ghost p3: natural.N,
+  ghost p4: natural.N, ghost a: natural.N, ghost b: natural.N, ghost c: natural.N,
+  ghost d: natural.N, ghost x0: Eq(natural.N, p1, natural.add(p0, a)),
+  ghost x1: Eq(natural.N, p2, natural.add(p1, b)), ghost x2: Eq(natural.N, p3, natural.add(p2, c)),
+  ghost x3: Eq(natural.N, p4, natural.add(p3, d))
+) -> Eq(natural.N, p4, natural.add(p0, natural.add(natural.add(a, b), natural.add(c, d)))) {
+  ghost let e = bigint.digits.five_order(p0, a, b, c, d);
+  auto
+}
+
+fn bigint.digits.product_four(
+  ghost f: (i: i64) -> i64, ghost al: i64, ghost g: (i: i64) -> i64, ghost j: i64, ghost b0: i64,
+  ghost b1: i64, ghost b2: i64, ghost b3: i64, ghost lo: 0 <= j && j <= 1099511627772,
+  ghost e0: Eq(i64, b0, g(j)), ghost e1: Eq(i64, b1, g(j + 1)), ghost e2: Eq(i64, b2, g(j + 2)),
+  ghost e3: Eq(i64, b3, g(j + 3))
+) -> Eq(
+  natural.N, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 4)),
+  natural.add(
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    bigint.digits.four(f, b0, b1, b2, b3, j, al, al, al, al)
+  ),
+) {
+  ghost let x0 = bigint.digits.product_next(f, al, g, j, b0, auto, e0, j + 1);
+  ghost let x1: Eq(
+    natural.N, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 2)),
+    natural.add(
+      natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 1)),
+      bigint.digits.times(f, al, b1, j + 1)
+    ),
+  ) = bigint.digits.product_next(f, al, g, j + 1, b1, auto, e1, j + 2);
+  ghost let x2: Eq(
+    natural.N, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 3)),
+    natural.add(
+      natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 2)),
+      bigint.digits.times(f, al, b2, j + 2)
+    ),
+  ) = bigint.digits.product_next(f, al, g, j + 2, b2, auto, e2, j + 3);
+  ghost let x3: Eq(
+    natural.N, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 4)),
+    natural.add(
+      natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 3)),
+      bigint.digits.times(f, al, b3, j + 3)
+    ),
+  ) = bigint.digits.product_next(f, al, g, j + 3, b3, auto, e3, j + 4);
+  bigint.digits.five(
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 1)),
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 2)),
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 3)),
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 4)),
+    bigint.digits.times(f, al, b0, j), bigint.digits.times(f, al, b1, j + 1),
+    bigint.digits.times(f, al, b2, j + 2), bigint.digits.times(f, al, b3, j + 3), x0, x1, x2, x3
+  )
+}
+
+// Before a sweep: the rows reach up to `end`, and are finished below `j`.
+fn bigint.digits.still(j: i64, end: i64, u: i64, q: i64) -> i64 {
+  if q < j {
+    4700000000000000000
+  } else if q < end {
+    34359738368 +% u *% 72057594037927936
+  } else {
+    0
+  }
+}
+
+// The sweep at the end of a round, from `j` to `end`; without one the sums stay as they are.
+fn bigint.round_swept(
+  ghost n: i64, ghost r0: Array(i64, n), ghost s: Array(i64, n), ghost x: natural.N, ghost j: i64,
+  ghost al: i64, ghost end: i64, ghost u: i64, ghost to: end == j + al - 1,
+  ghost ok: 0 <= j && j <= end && end < n, ghost big: n <= 2199023255552,
+  ghost us: 0 <= u && u <= 64,
+  ghost was: bigint.Got(n, r0, s, x, fn(q) => bigint.digits.still(j, end, u, q))
+) -> bigint.Got(
+  n, r0, bigint.sweep(false, n, s, j, end, 0, ok), x, fn(q) => bigint.digits.lim(j, al, 0, q)
+) {
+  ghost let sw = bigint.sweep_is(
+    n, s, j, j, end, 0, ok, auto, big, refl(Bool, true), fn(ghost q) => {
+      ghost let w = was.under(q);
+      auto
+    },
+  );
+  ghost let z = bigint.digits.far_nought(j);
+  ghost let sv = sw.value;
+  ghost let v = was.value;
+  ghost let e = natural.add_zero(bigint.sums(n, s));
+  bigint.Got.got(auto, fn(ghost q) => {
+    ghost let w = sw.under(q);
+    auto
+  })
+}
+fn bigint.round_kept(
+  ghost n: i64, ghost r0: Array(i64, n), ghost s: Array(i64, n), ghost x: natural.N, ghost j: i64,
+  ghost al: i64, ghost end: i64, ghost u: i64, ghost to: end == j + al - 1,
+  ghost ok: 0 <= j && 0 < al && j <= 1099511627776 && al <= 1099511627776,
+  ghost us: 0 <= u && u <= 64,
+  ghost was: bigint.Got(n, r0, s, x, fn(q) => bigint.digits.still(j, end, u, q))
+) -> bigint.Got(n, r0, s, x, fn(q) => bigint.digits.lim(j, al, u, q)) {
+  bigint.Got.got(was.value, fn(ghost q) => {
+    ghost let w = was.under(q);
+    ghost let up: 0 <= 34359738368 + u * 72057594037927936 = auto;
+    auto
+  })
+}
+
+// Digit `j` of the second number, `k` being its place in the program.
+fn bigint.second(
+  ghost bn: i64, ghost b: I32s(bn), ghost bl: i64, ghost fit: bl <= bn, ghost g: (i: i64) -> i64,
+  ghost ge: Eq((i: i64) -> i64, g, fn(t: i64) => bigint.digit(bn, b, bl, t)), ghost k: i64,
+  ghost j: i64, ghost ok: 0 <= j && j < bl, ghost same: k == j
+) -> Eq(i64, b[k], g(j)) {
+  ghost let c: Eq(i64, bigint.digit(bn, b, bl, k), bigint.digit(bn, b, bl, j)) = eq.cong(
+    i64, i64, fn(t: i64) => bigint.digit(bn, b, bl, t), k, j, auto
+  );
+  ghost let d: Eq(i64, g(j), bigint.digit(bn, b, bl, j)) = eq.cong(
+    (i: i64) -> i64, i64, fn(h: (i: i64) -> i64) => h(j), g,
+    fn(t: i64) => bigint.digit(bn, b, bl, t), ge
+  );
+  auto
+}
+fn bigint.digits.is_same(
+  ghost x: i64, ghost y: i64, ghost e: Eq(i64, x, y), ghost d: bigint.digits.is(y)
+) -> bigint.digits.is(x) {
+  auto
+}
+fn bigint.digits.got_on(
+  ghost s: natural.N, ghost r: natural.N, ghost r0: natural.N, ghost x: natural.N,
+  ghost y: natural.N, ghost z: natural.N, ghost a: Eq(natural.N, s, natural.add(r, y)),
+  ghost b: Eq(natural.N, r, natural.add(r0, x)), ghost c: Eq(natural.N, z, natural.add(x, y))
+) -> Eq(natural.N, s, natural.add(r0, z)) {
+  ghost let g = natural.add_group(r0, x, y);
+  auto
+}
+
+fn bigint.got_up(
+  ghost n: i64, ghost r: Array(i64, n), ghost s: Array(i64, n), ghost x: natural.N,
+  ghost h: (i: i64) -> i64, ghost k: (i: i64) -> i64, ghost up: (ghost q: i64) -> h(q) <= k(q),
+  ghost value: Eq(natural.N, bigint.sums(n, s), natural.add(bigint.sums(n, r), x)),
+  ghost under: bigint.Under(n, s, h)
+) -> bigint.Got(n, r, s, x, k) {
+  bigint.Got.got(value, fn(ghost q) => {
+    ghost let a = under(q);
+    ghost let b = up(q);
+    auto
+  })
+}
+// What the rows add, said of `f`.
+fn bigint.digits_of(
+  ghost m: i64, ghost a: I32s(m), ghost al: i64, ghost fit: al <= m, ghost f: (i: i64) -> i64,
+  ghost fe: Eq((i: i64) -> i64, f, fn(t: i64) => bigint.digit(m, a, al, t)),
+  ghost da: (ghost j: i64) -> bigint.digits.is(f(j))
+) -> (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, al, j)) {
+  fn(ghost j) => {
+    ghost let e: Eq(i64, f(j), bigint.digit(m, a, al, j)) = eq.cong(
+      (i: i64) -> i64, i64, fn(h: (i: i64) -> i64) => h(j), f,
+      fn(t: i64) => bigint.digit(m, a, al, t), fe
+    );
+    ghost let d = da(j);
+    auto
+  }
+}
+fn bigint.four_rows_of(
+  ghost n: i64, ghost r: Array(i64, n), ghost at: i64, ghost m: i64, ghost a: I32s(m),
+  ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64, ghost b: I32s(bn),
+  ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 3 <= len && at <= n - len - 3 && len <= n - 3 && from <= m - len
+    && 0 <= k && k <= bn - 4,
+  ghost big: n <= 2199023255552, ghost f: (i: i64) -> i64,
+  ghost fe: Eq((i: i64) -> i64, f, fn(t: i64) => bigint.digit(m, a, len, t)),
+  ghost da: (ghost j: i64) -> bigint.digits.is(f(j)),
+  ghost db: bigint.digits.is(b[k]) && bigint.digits.is(b[k + 1]) && bigint.digits.is(b[k + 2])
+    && bigint.digits.is(b[k + 3]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost under: bigint.Under(n, r, l)
+) -> bigint.Got(
+  n, r, bigint.four_rows(n, r, at, m, a, from, len, bn, b, k, ok),
+  bigint.digits.four(f, b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len, len, len),
+  fn(q) => bigint.digits.more(l, at, at + len + 3, 288230376151711744, q)
+) {
+  eq.subst(
+    (i: i64) -> i64,
+    fn(h: (i: i64) -> i64) => bigint.Got(
+      n, r, bigint.four_rows(n, r, at, m, a, from, len, bn, b, k, ok),
+      bigint.digits.four(h, b[k], b[k + 1], b[k + 2], b[k + 3], at, len, len, len, len),
+      fn(q) => bigint.digits.more(l, at, at + len + 3, 288230376151711744, q)
+    ),
+    fn(t: i64) => bigint.digit(m, a, len, t), f, eq.sym(fe),
+    bigint.four_rows_is(
+      n, r, at, m, a, from, z0, len, bn, b, k, l, ok, big,
+      bigint.digits_of(m, a, len, auto, f, fe, da), db, small, under
+    ),
+  )
+}
+fn bigint.round_four_on(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost s: Array(i64, n),
+  ghost m: i64, ghost a: I32s(m), ghost ao: i64, ghost z0: ao == 0, ghost al: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost bo: i64, ghost z1: bo == 0, ghost bl: i64, ghost j: i64, ghost u: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost go: j <= bl - 4 && 3 <= al, ghost big: n <= 2199023255552, ghost us: 0 <= u && u <= 60,
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64,
+  ghost fe: Eq((i: i64) -> i64, f, fn(t: i64) => bigint.digit(m, a, al, t)),
+  ghost ge: Eq((i: i64) -> i64, g, fn(t: i64) => bigint.digit(bn, b, bl, t)),
+  ghost da: (ghost j: i64) -> bigint.digits.is(f(j)),
+  ghost db: (ghost j: i64) -> bigint.digits.is(g(j)),
+  ghost was: bigint.Got(
+    n, r0, r, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    fn(q) => bigint.digits.lim(j, al, u, q)
+  ),
+  ghost rows: bigint.Got(
+    n, r, s,
+    bigint.digits.four(
+      f, b[bo + j], b[bo + j + 1], b[bo + j + 2], b[bo + j + 3], j, al, al, al, al
+    ),
+    fn(q) => bigint.digits.more(
+      fn(q) => bigint.digits.lim(j, al, u, q), j, j + al + 3, 288230376151711744, q
+    ),
+  ),
+) -> bigint.Got(
+  n, r0, s, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 4)),
+  fn(q) => bigint.digits.still(j + 4, j + 3 + al, u + 4, q)
+) {
+  ghost let e0 = bigint.second(bn, b, bl, auto, g, ge, bo + j, j);
+  ghost let d0 = bigint.digits.is_same(b[bo + j], g(j), e0, db(j));
+  ghost let e1 = bigint.second(bn, b, bl, auto, g, ge, bo + j + 1, j + 1);
+  ghost let d1 = bigint.digits.is_same(b[bo + j + 1], g(j + 1), e1, db(j + 1));
+  ghost let e2 = bigint.second(bn, b, bl, auto, g, ge, bo + j + 2, j + 2);
+  ghost let d2 = bigint.digits.is_same(b[bo + j + 2], g(j + 2), e2, db(j + 2));
+  ghost let e3 = bigint.second(bn, b, bl, auto, g, ge, bo + j + 3, j + 3);
+  ghost let d3 = bigint.digits.is_same(b[bo + j + 3], g(j + 3), e3, db(j + 3));
+  ghost let next = bigint.digits.product_four(
+    f, al, g, j, b[bo + j], b[bo + j + 1], b[bo + j + 2], b[bo + j + 3], auto, e0, e1, e2, e3
+  );
+  ghost let up: (ghost q: i64) -> bigint.digits.more(
+    fn(q) => bigint.digits.lim(j, al, u, q), j, j + al + 3, 288230376151711744, q
+  ) <= bigint.digits.still(j + 4, j + 3 + al, u + 4, q) = fn(ghost q) => {
+    ghost let nn: 0 <= u * 72057594037927936 = auto;
+    auto
+  };
+  ghost let whole = bigint.digits.got_on(
+    bigint.sums(n, s), bigint.sums(n, r), bigint.sums(n, r0),
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    bigint.digits.four(
+      f, b[bo + j], b[bo + j + 1], b[bo + j + 2], b[bo + j + 3], j, al, al, al, al
+    ),
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 4)), rows.value,
+    was.value, next
+  );
+  bigint.got_up(
+    n, r0, s, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 4)),
+    fn(q) => bigint.digits.more(
+      fn(q) => bigint.digits.lim(j, al, u, q), j, j + al + 3, 288230376151711744, q
+    ),
+    fn(q) => bigint.digits.still(j + 4, j + 3 + al, u + 4, q), up, whole, rows.under
+  )
+}
+fn bigint.round_four(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost m: i64, ghost a: I32s(m),
+  ghost ao: i64, ghost z0: ao == 0, ghost al: i64, ghost bn: i64, ghost b: I32s(bn), ghost bo: i64,
+  ghost z1: bo == 0, ghost bl: i64, ghost j: i64, ghost u: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost go: j <= bl - 4 && 3 <= al, ghost big: n <= 2199023255552, ghost us: 0 <= u && u <= 60,
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64,
+  ghost fe: Eq((i: i64) -> i64, f, fn(t: i64) => bigint.digit(m, a, al, t)),
+  ghost ge: Eq((i: i64) -> i64, g, fn(t: i64) => bigint.digit(bn, b, bl, t)),
+  ghost da: (ghost j: i64) -> bigint.digits.is(f(j)),
+  ghost db: (ghost j: i64) -> bigint.digits.is(g(j)),
+  ghost was: bigint.Got(
+    n, r0, r, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    fn(q) => bigint.digits.lim(j, al, u, q)
+  ),
+) -> bigint.Got(
+  n, r0, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j),
+  natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 4)),
+  fn(q) => bigint.digits.still(j + 4, j + 3 + al, u + 4, q)
+) {
+  ghost let e0 = bigint.second(bn, b, bl, auto, g, ge, bo + j, j);
+  ghost let d0 = bigint.digits.is_same(b[bo + j], g(j), e0, db(j));
+  ghost let e1 = bigint.second(bn, b, bl, auto, g, ge, bo + j + 1, j + 1);
+  ghost let d1 = bigint.digits.is_same(b[bo + j + 1], g(j + 1), e1, db(j + 1));
+  ghost let e2 = bigint.second(bn, b, bl, auto, g, ge, bo + j + 2, j + 2);
+  ghost let d2 = bigint.digits.is_same(b[bo + j + 2], g(j + 2), e2, db(j + 2));
+  ghost let e3 = bigint.second(bn, b, bl, auto, g, ge, bo + j + 3, j + 3);
+  ghost let d3 = bigint.digits.is_same(b[bo + j + 3], g(j + 3), e3, db(j + 3));
+  ghost let small: (ghost c: i64)
+    -> 0 <= bigint.digits.lim(j, al, u, c)
+      && bigint.digits.lim(j, al, u, c) <= 4700000000000000000 = fn(ghost c) => auto;
+  ghost let fits: 0 <= j && 0 <= ao && 3 <= al && j <= n - al - 3 && al <= n - 3 && ao <= m - al
+    && 0 <= bo + j && bo + j <= bn - 4 = auto;
+  bigint.round_four_on(
+    n, r0, r, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), m, a, ao, z0, al, bn, b, bo,
+    z1, bl, j, u, ok, go, big, us, f, g, fe, ge, da, db, was,
+    bigint.four_rows_of(
+      n, r, j, m, a, ao, z0, al, bn, b, bo + j, fn(q) => bigint.digits.lim(j, al, u, q), fits, big,
+      f, fe, da, auto, small, was.under
+    ),
+  )
+}
+
+// The rows are counted by the low bits of `j`.
+fn bigint.digits.low_60(
+  ghost j: i64, ghost lo: 0 <= j && j < 2199023255552, ghost m: i64.and(j, 3) == 0
+) -> i64.and(j, 63) <= 60 && i64.and(j + 4, 3) == 0 {
+  ghost let a: i64.and(j, 63) <= 60 = auto;
+  ghost let b: i64.and(j + 4, 3) == 0 = auto;
+  auto
+}
+fn bigint.digits.low_more(
+  ghost j: i64, ghost lo: 0 <= j && j < 2199023255552, ghost m: i64.and(j, 63) < 60
+) -> i64.and(j + 4, 63) == i64.and(j, 63) + 4 {
+  auto
+}
+fn bigint.digits.low_full(
+  ghost j: i64, ghost lo: 0 <= j && j < 2199023255552, ghost m: i64.and(j, 63) == 60
+) -> i64.and(j + 4, 63) == 0 {
+  auto
+}
+fn bigint.digits.low_next(
+  ghost j: i64, ghost lo: 0 <= j && j < 2199023255552, ghost m: i64.and(j, 63) < 63
+) -> i64.and(j + 1, 63) == i64.and(j, 63) + 1 {
+  auto
+}
+fn bigint.digits.low_last(
+  ghost j: i64, ghost lo: 0 <= j && j < 2199023255552, ghost m: i64.and(j, 63) == 63
+) -> i64.and(j + 1, 63) == 0 {
+  auto
+}
+
+fn bigint.row_of(
+  ghost n: i64, ghost r: Array(i64, n), ghost at: i64, ghost m: i64, ghost a: I32s(m),
+  ghost from: i64, ghost z0: from == 0, ghost len: i64, ghost bn: i64, ghost b: I32s(bn),
+  ghost k: i64, ghost l: (i: i64) -> i64,
+  ghost ok: 0 <= at && 0 <= from && 0 <= 0 && at <= n - len && from <= m - len && 0 <= k && k < bn,
+  ghost ln: 0 <= len, ghost big: n <= 2199023255552, ghost f: (i: i64) -> i64,
+  ghost fe: Eq((i: i64) -> i64, f, fn(t: i64) => bigint.digit(m, a, len, t)),
+  ghost da: (ghost j: i64) -> bigint.digits.is(f(j)), ghost db: bigint.digits.is(b[k]),
+  ghost small: (ghost c: i64) -> 0 <= l(c) && l(c) <= 4700000000000000000,
+  ghost under: bigint.Under(n, r, l)
+) -> bigint.Got(
+  n, r, bigint.row(n, r, at, m, a, from, len, bn, b, k, 0, ok),
+  bigint.digits.times(f, len, b[k], at),
+  fn(q) => bigint.digits.more(l, at, at + len, 72057594037927936, q)
+) {
+  ghost let d2 = bigint.digits_of(m, a, len, auto, f, fe, da);
+  ghost let row = bigint.row_is(
+    n, r, at, m, a, from, z0, len, bn, b, k, 0, l, ok, ln, big, d2, db, small, fn(ghost c) => {
+      ghost let u = under(c);
+      auto
+    },
+  );
+  ghost let v = row.value;
+  ghost let z = bigint.digits.times_none(
+    fn(t: i64) => bigint.digit(m, a, len, t), 0, b[k], at, auto, refl(Bool, true)
+  );
+  ghost let e = natural.add_zero(
+    bigint.sums(n, bigint.row(n, r, at, m, a, from, len, bn, b, k, 0, ok))
+  );
+  ghost let w: Eq(
+    natural.N, bigint.sums(n, bigint.row(n, r, at, m, a, from, len, bn, b, k, 0, ok)),
+    natural.add(
+      bigint.sums(n, r),
+      bigint.digits.times(fn(t: i64) => bigint.digit(m, a, len, t), len, b[k], at)
+    ),
+  ) = auto;
+  bigint.Got.got(
+    eq.subst(
+      (i: i64) -> i64,
+      fn(h: (i: i64) -> i64) => Eq(
+        natural.N, bigint.sums(n, bigint.row(n, r, at, m, a, from, len, bn, b, k, 0, ok)),
+        natural.add(bigint.sums(n, r), bigint.digits.times(h, len, b[k], at))
+      ),
+      fn(t: i64) => bigint.digit(m, a, len, t), f, eq.sym(fe), w
+    ),
+    row.under
+  )
+}
+fn bigint.round_one_on(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost s: Array(i64, n),
+  ghost m: i64, ghost a: I32s(m), ghost ao: i64, ghost z0: ao == 0, ghost al: i64, ghost bn: i64,
+  ghost b: I32s(bn), ghost bo: i64, ghost z1: bo == 0, ghost bl: i64, ghost j: i64, ghost u: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost go: j < bl, ghost big: n <= 2199023255552, ghost us: 0 <= u && u <= 63,
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64,
+  ghost fe: Eq((i: i64) -> i64, f, fn(t: i64) => bigint.digit(m, a, al, t)),
+  ghost ge: Eq((i: i64) -> i64, g, fn(t: i64) => bigint.digit(bn, b, bl, t)),
+  ghost da: (ghost j: i64) -> bigint.digits.is(f(j)),
+  ghost db: (ghost j: i64) -> bigint.digits.is(g(j)),
+  ghost was: bigint.Got(
+    n, r0, r, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    fn(q) => bigint.digits.lim(j, al, u, q)
+  ),
+  ghost rows: bigint.Got(
+    n, r, s, bigint.digits.times(f, al, b[bo + j], j),
+    fn(q) => bigint.digits.more(
+      fn(q) => bigint.digits.lim(j, al, u, q), j, j + al, 72057594037927936, q
+    ),
+  ),
+) -> bigint.Got(
+  n, r0, s, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 1)),
+  fn(q) => bigint.digits.still(j + 1, j + al, u + 1, q)
+) {
+  ghost let e0 = bigint.second(bn, b, bl, auto, g, ge, bo + j, j);
+  ghost let d0 = bigint.digits.is_same(b[bo + j], g(j), e0, db(j));
+  ghost let next = bigint.digits.product_next(f, al, g, j, b[bo + j], auto, e0, j + 1);
+  ghost let up: (ghost q: i64) -> bigint.digits.more(
+    fn(q) => bigint.digits.lim(j, al, u, q), j, j + al, 72057594037927936, q
+  ) <= bigint.digits.still(j + 1, j + al, u + 1, q) = fn(ghost q) => {
+    ghost let nn: 0 <= u * 72057594037927936 = auto;
+    auto
+  };
+  ghost let whole = bigint.digits.got_on(
+    bigint.sums(n, s), bigint.sums(n, r), bigint.sums(n, r0),
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    bigint.digits.times(f, al, b[bo + j], j),
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 1)), rows.value,
+    was.value, next
+  );
+  bigint.got_up(
+    n, r0, s, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 1)),
+    fn(q) => bigint.digits.more(
+      fn(q) => bigint.digits.lim(j, al, u, q), j, j + al, 72057594037927936, q
+    ),
+    fn(q) => bigint.digits.still(j + 1, j + al, u + 1, q), up, whole, rows.under
+  )
+}
+fn bigint.round_one(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost m: i64, ghost a: I32s(m),
+  ghost ao: i64, ghost z0: ao == 0, ghost al: i64, ghost bn: i64, ghost b: I32s(bn), ghost bo: i64,
+  ghost z1: bo == 0, ghost bl: i64, ghost j: i64, ghost u: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost go: j < bl, ghost big: n <= 2199023255552, ghost us: 0 <= u && u <= 63,
+  ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64,
+  ghost fe: Eq((i: i64) -> i64, f, fn(t: i64) => bigint.digit(m, a, al, t)),
+  ghost ge: Eq((i: i64) -> i64, g, fn(t: i64) => bigint.digit(bn, b, bl, t)),
+  ghost da: (ghost j: i64) -> bigint.digits.is(f(j)),
+  ghost db: (ghost j: i64) -> bigint.digits.is(g(j)),
+  ghost was: bigint.Got(
+    n, r0, r, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    fn(q) => bigint.digits.lim(j, al, u, q)
+  ),
+) -> bigint.Got(
+  n, r0, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0),
+  natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 1)),
+  fn(q) => bigint.digits.still(j + 1, j + al, u + 1, q)
+) {
+  ghost let e0 = bigint.second(bn, b, bl, auto, g, ge, bo + j, j);
+  ghost let d0 = bigint.digits.is_same(b[bo + j], g(j), e0, db(j));
+  ghost let small: (ghost c: i64)
+    -> 0 <= bigint.digits.lim(j, al, u, c)
+      && bigint.digits.lim(j, al, u, c) <= 4700000000000000000 = fn(ghost c) => auto;
+  ghost let fits: 0 <= j && 0 <= ao && 0 <= 0 && j <= n - al && ao <= m - al && 0 <= bo + j
+    && bo + j < bn = auto;
+  bigint.round_one_on(
+    n, r0, r, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), m, a, ao, z0, al, bn, b, bo, z1,
+    bl, j, u, ok, go, big, us, f, g, fe, ge, da, db, was,
+    bigint.row_of(
+      n, r, j, m, a, ao, z0, al, bn, b, bo + j, fn(q) => bigint.digits.lim(j, al, u, q), fits, auto,
+      big, f, fe, da, d0, small, was.under
+    ),
+  )
+}
+
+// The loop, by its five ways.
+fn bigint.rows_four_swept(
+  ghost n: i64, ghost r: Array(i64, n), ghost m: i64, ghost a: I32s(m), ghost ao: i64,
+  ghost al: i64, ghost bn: i64, ghost b: I32s(bn), ghost bo: i64, ghost bl: i64, ghost j: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost go: j <= bl - 4 && 3 <= al, ghost now: i64.and(j, 63) == 60 && j < bl - 4
+) -> Eq(
+  Array(i64, n), bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+  bigint.rows(
+    false, n,
+    bigint.sweep(
+      false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+    ),
+    m, a, ao, al, bn, b, bo, bl, j + 4
+  ),
+) {
+  eq.trans(
+    bigint.rows.unfold(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+    eq.trans(
+      seq.yes(
+        Array(i64, n), j <= bl - 4 && 3 <= al,
+        fn(ghost h) => bigint.rows(
+          false, n,
+          if i64.and(j, 63) == 60 && j < bl - 4 {
+            bigint.sweep(
+              false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+            )
+          } else {
+            bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j)
+          },
+          m, a, ao, al, bn, b, bo, bl, j + 4
+        ),
+        fn(ghost h) => if j < bl {
+          bigint.rows(
+            false, n,
+            if i64.and(j, 63) == 63 && j < bl - 1 {
+              bigint.sweep(
+                false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+              )
+            } else {
+              bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+            },
+            m, a, ao, al, bn, b, bo, bl, j + 1
+          )
+        } else {
+          r
+        },
+        go
+      ),
+      eq.cong(
+        Array(i64, n), Array(i64, n),
+        fn(z: Array(i64, n)) => bigint.rows(false, n, z, m, a, ao, al, bn, b, bo, bl, j + 4),
+        if i64.and(j, 63) == 60 && j < bl - 4 {
+          bigint.sweep(
+            false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+          )
+        } else {
+          bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j)
+        },
+        bigint.sweep(
+          false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+        ),
+        seq.yes(
+          Array(i64, n), i64.and(j, 63) == 60 && j < bl - 4,
+          fn(ghost h) => bigint.sweep(
+            false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+          ),
+          fn(ghost h) => bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), now
+        ),
+      ),
+    ),
+  )
+}
+fn bigint.rows_four_kept(
+  ghost n: i64, ghost r: Array(i64, n), ghost m: i64, ghost a: I32s(m), ghost ao: i64,
+  ghost al: i64, ghost bn: i64, ghost b: I32s(bn), ghost bo: i64, ghost bl: i64, ghost j: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost go: j <= bl - 4 && 3 <= al, ghost now: !(i64.and(j, 63) == 60 && j < bl - 4)
+) -> Eq(
+  Array(i64, n), bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+  bigint.rows(
+    false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), m, a, ao, al, bn, b, bo, bl,
+    j + 4
+  ),
+) {
+  eq.trans(
+    bigint.rows.unfold(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+    eq.trans(
+      seq.yes(
+        Array(i64, n), j <= bl - 4 && 3 <= al,
+        fn(ghost h) => bigint.rows(
+          false, n,
+          if i64.and(j, 63) == 60 && j < bl - 4 {
+            bigint.sweep(
+              false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+            )
+          } else {
+            bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j)
+          },
+          m, a, ao, al, bn, b, bo, bl, j + 4
+        ),
+        fn(ghost h) => if j < bl {
+          bigint.rows(
+            false, n,
+            if i64.and(j, 63) == 63 && j < bl - 1 {
+              bigint.sweep(
+                false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+              )
+            } else {
+              bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+            },
+            m, a, ao, al, bn, b, bo, bl, j + 1
+          )
+        } else {
+          r
+        },
+        go
+      ),
+      eq.cong(
+        Array(i64, n), Array(i64, n),
+        fn(z: Array(i64, n)) => bigint.rows(false, n, z, m, a, ao, al, bn, b, bo, bl, j + 4),
+        if i64.and(j, 63) == 60 && j < bl - 4 {
+          bigint.sweep(
+            false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+          )
+        } else {
+          bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j)
+        },
+        bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j),
+        seq.no(
+          Array(i64, n), i64.and(j, 63) == 60 && j < bl - 4,
+          fn(ghost h) => bigint.sweep(
+            false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+          ),
+          fn(ghost h) => bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), now
+        ),
+      ),
+    ),
+  )
+}
+fn bigint.rows_one_swept(
+  ghost n: i64, ghost r: Array(i64, n), ghost m: i64, ghost a: I32s(m), ghost ao: i64,
+  ghost al: i64, ghost bn: i64, ghost b: I32s(bn), ghost bo: i64, ghost bl: i64, ghost j: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost no: !(j <= bl - 4 && 3 <= al), ghost go: j < bl,
+  ghost now: i64.and(j, 63) == 63 && j < bl - 1
+) -> Eq(
+  Array(i64, n), bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+  bigint.rows(
+    false, n,
+    bigint.sweep(false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0),
+    m, a, ao, al, bn, b, bo, bl, j + 1
+  ),
+) {
+  eq.trans(
+    bigint.rows.unfold(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+    eq.trans(
+      seq.no(
+        Array(i64, n), j <= bl - 4 && 3 <= al,
+        fn(ghost h) => bigint.rows(
+          false, n,
+          if i64.and(j, 63) == 60 && j < bl - 4 {
+            bigint.sweep(
+              false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+            )
+          } else {
+            bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j)
+          },
+          m, a, ao, al, bn, b, bo, bl, j + 4
+        ),
+        fn(ghost h) => if j < bl {
+          bigint.rows(
+            false, n,
+            if i64.and(j, 63) == 63 && j < bl - 1 {
+              bigint.sweep(
+                false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+              )
+            } else {
+              bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+            },
+            m, a, ao, al, bn, b, bo, bl, j + 1
+          )
+        } else {
+          r
+        },
+        no
+      ),
+      eq.trans(
+        seq.yes(
+          Array(i64, n), j < bl,
+          fn(ghost h) => bigint.rows(
+            false, n,
+            if i64.and(j, 63) == 63 && j < bl - 1 {
+              bigint.sweep(
+                false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+              )
+            } else {
+              bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+            },
+            m, a, ao, al, bn, b, bo, bl, j + 1
+          ),
+          fn(ghost h) => r, go
+        ),
+        eq.cong(
+          Array(i64, n), Array(i64, n),
+          fn(z: Array(i64, n)) => bigint.rows(false, n, z, m, a, ao, al, bn, b, bo, bl, j + 1),
+          if i64.and(j, 63) == 63 && j < bl - 1 {
+            bigint.sweep(
+              false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+            )
+          } else {
+            bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+          },
+          bigint.sweep(
+            false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+          ),
+          seq.yes(
+            Array(i64, n), i64.and(j, 63) == 63 && j < bl - 1,
+            fn(ghost h) => bigint.sweep(
+              false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+            ),
+            fn(ghost h) => bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), now
+          ),
+        ),
+      ),
+    ),
+  )
+}
+fn bigint.rows_one_kept(
+  ghost n: i64, ghost r: Array(i64, n), ghost m: i64, ghost a: I32s(m), ghost ao: i64,
+  ghost al: i64, ghost bn: i64, ghost b: I32s(bn), ghost bo: i64, ghost bl: i64, ghost j: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost no: !(j <= bl - 4 && 3 <= al), ghost go: j < bl,
+  ghost now: !(i64.and(j, 63) == 63 && j < bl - 1)
+) -> Eq(
+  Array(i64, n), bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+  bigint.rows(
+    false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), m, a, ao, al, bn, b, bo, bl,
+    j + 1
+  ),
+) {
+  eq.trans(
+    bigint.rows.unfold(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+    eq.trans(
+      seq.no(
+        Array(i64, n), j <= bl - 4 && 3 <= al,
+        fn(ghost h) => bigint.rows(
+          false, n,
+          if i64.and(j, 63) == 60 && j < bl - 4 {
+            bigint.sweep(
+              false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+            )
+          } else {
+            bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j)
+          },
+          m, a, ao, al, bn, b, bo, bl, j + 4
+        ),
+        fn(ghost h) => if j < bl {
+          bigint.rows(
+            false, n,
+            if i64.and(j, 63) == 63 && j < bl - 1 {
+              bigint.sweep(
+                false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+              )
+            } else {
+              bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+            },
+            m, a, ao, al, bn, b, bo, bl, j + 1
+          )
+        } else {
+          r
+        },
+        no
+      ),
+      eq.trans(
+        seq.yes(
+          Array(i64, n), j < bl,
+          fn(ghost h) => bigint.rows(
+            false, n,
+            if i64.and(j, 63) == 63 && j < bl - 1 {
+              bigint.sweep(
+                false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+              )
+            } else {
+              bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+            },
+            m, a, ao, al, bn, b, bo, bl, j + 1
+          ),
+          fn(ghost h) => r, go
+        ),
+        eq.cong(
+          Array(i64, n), Array(i64, n),
+          fn(z: Array(i64, n)) => bigint.rows(false, n, z, m, a, ao, al, bn, b, bo, bl, j + 1),
+          if i64.and(j, 63) == 63 && j < bl - 1 {
+            bigint.sweep(
+              false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+            )
+          } else {
+            bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+          },
+          bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0),
+          seq.no(
+            Array(i64, n), i64.and(j, 63) == 63 && j < bl - 1,
+            fn(ghost h) => bigint.sweep(
+              false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+            ),
+            fn(ghost h) => bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), now
+          ),
+        ),
+      ),
+    ),
+  )
+}
+fn bigint.rows_end(
+  ghost n: i64, ghost r: Array(i64, n), ghost m: i64, ghost a: I32s(m), ghost ao: i64,
+  ghost al: i64, ghost bn: i64, ghost b: I32s(bn), ghost bo: i64, ghost bl: i64, ghost j: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost no: !(j <= bl - 4 && 3 <= al), ghost go: bl <= j
+) -> Eq(Array(i64, n), bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok), r) {
+  eq.trans(
+    bigint.rows.unfold(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+    eq.trans(
+      seq.no(
+        Array(i64, n), j <= bl - 4 && 3 <= al,
+        fn(ghost h) => bigint.rows(
+          false, n,
+          if i64.and(j, 63) == 60 && j < bl - 4 {
+            bigint.sweep(
+              false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+            )
+          } else {
+            bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j)
+          },
+          m, a, ao, al, bn, b, bo, bl, j + 4
+        ),
+        fn(ghost h) => if j < bl {
+          bigint.rows(
+            false, n,
+            if i64.and(j, 63) == 63 && j < bl - 1 {
+              bigint.sweep(
+                false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+              )
+            } else {
+              bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+            },
+            m, a, ao, al, bn, b, bo, bl, j + 1
+          )
+        } else {
+          r
+        },
+        no
+      ),
+      seq.no(
+        Array(i64, n), j < bl,
+        fn(ghost h) => bigint.rows(
+          false, n,
+          if i64.and(j, 63) == 63 && j < bl - 1 {
+            bigint.sweep(
+              false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+            )
+          } else {
+            bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0)
+          },
+          m, a, ao, al, bn, b, bo, bl, j + 1
+        ),
+        fn(ghost h) => r
+      ),
+    ),
+  )
+}
+
+fn bigint.rows_is(
+  ghost n: i64, ghost r0: Array(i64, n), ghost r: Array(i64, n), ghost m: i64, ghost a: I32s(m),
+  ghost ao: i64, ghost z0: ao == 0, ghost al: i64, ghost bn: i64, ghost b: I32s(bn), ghost bo: i64,
+  ghost z1: bo == 0, ghost bl: i64, ghost j: i64, ghost u: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= j && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost jb: j <= bl, ghost ph: i64.and(j, 3) == 0 || bl - 4 < j || al < 3,
+  ghost us: 0 <= u && u <= 64, ghost ju: bl <= j || u == i64.and(j, 63),
+  ghost big: n <= 2199023255552, ghost f: (i: i64) -> i64, ghost g: (i: i64) -> i64,
+  ghost fe: Eq((i: i64) -> i64, f, fn(t: i64) => bigint.digit(m, a, al, t)),
+  ghost ge: Eq((i: i64) -> i64, g, fn(t: i64) => bigint.digit(bn, b, bl, t)),
+  ghost da: (ghost j: i64) -> bigint.digits.is(f(j)),
+  ghost db: (ghost j: i64) -> bigint.digits.is(g(j)),
+  ghost was: bigint.Got(
+    n, r0, r, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j)),
+    fn(q) => bigint.digits.lim(j, al, u, q)
+  ),
+) -> bigint.Got(
+  n, r0, bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+  natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, bl)),
+  fn(q) => 4700000000000000000
+) decreases bl - j {
+  ghost let is: bigint.Got(
+    n, r0, bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+    natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, bl)),
+    fn(q) => 4700000000000000000
+  ) = if j <= bl - 4 && 3 <= al with go {
+    ghost let low = bigint.digits.low_60(j);
+    ghost let us2: u <= 60 = auto;
+    ghost let ph2: i64.and(j + 4, 3) == 0 || bl - 4 < j + 4 || al < 3 = auto;
+    if i64.and(j, 63) == 60 && j < bl - 4 with now {
+      ghost let full = bigint.digits.low_full(j);
+      ghost let ju2: bl <= j + 4 || 0 == i64.and(j + 4, 63) = auto;
+      ghost let round = bigint.round_four(
+        n, r0, r, m, a, ao, z0, al, bn, b, bo, z1, bl, j, u, ok, go, big, auto, f, g, fe, ge, da,
+        db, was
+      );
+      ghost let s = bigint.round_swept(
+        n, r0, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j),
+        natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 4)), j + 4, al,
+        j + 3 + al, u + 4, auto, auto, big, auto, round
+      );
+      eq.subst(
+        Array(i64, n),
+        fn(z: Array(i64, n)) => bigint.Got(
+          n, r0, z, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, bl)),
+          fn(q) => 4700000000000000000
+        ),
+        bigint.rows(
+          false, n,
+          bigint.sweep(
+            false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+          ),
+          m, a, ao, al, bn, b, bo, bl, j + 4
+        ),
+        bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+        eq.sym(bigint.rows_four_swept(n, r, m, a, ao, al, bn, b, bo, bl, j, ok, go, now)),
+        bigint.rows_is(
+          n, r0,
+          bigint.sweep(
+            false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), j + 4, j + 3 + al, 0
+          ),
+          m, a, ao, z0, al, bn, b, bo, z1, bl, j + 4, 0, auto, auto, ph2, refl(Bool, true), ju2,
+          big, f, g, fe, ge, da, db, s
+        ),
+      )
+    } else {
+      ghost let ju2: bl <= j + 4 || u + 4 == i64.and(j + 4, 63) = if bl <= j + 4 {
+        auto
+      } else {
+        ghost let more = bigint.digits.low_more(j);
+        auto
+      };
+      ghost let us3: 0 <= u + 4 && u + 4 <= 64 = auto;
+      ghost let round = bigint.round_four(
+        n, r0, r, m, a, ao, z0, al, bn, b, bo, z1, bl, j, u, ok, go, big, auto, f, g, fe, ge, da,
+        db, was
+      );
+      ghost let s = bigint.round_kept(
+        n, r0, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j),
+        natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 4)), j + 4, al,
+        j + 3 + al, u + 4, auto, auto, auto, round
+      );
+      eq.subst(
+        Array(i64, n),
+        fn(z: Array(i64, n)) => bigint.Got(
+          n, r0, z, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, bl)),
+          fn(q) => 4700000000000000000
+        ),
+        bigint.rows(
+          false, n, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), m, a, ao, al, bn, b, bo,
+          bl, j + 4
+        ),
+        bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+        eq.sym(bigint.rows_four_kept(n, r, m, a, ao, al, bn, b, bo, bl, j, ok, go)),
+        bigint.rows_is(
+          n, r0, bigint.four_rows(n, r, j, m, a, ao, al, bn, b, bo + j), m, a, ao, z0, al, bn, b,
+          bo, z1, bl, j + 4, u + 4, auto, auto, ph2, us3, ju2, big, f, g, fe, ge, da, db, s
+        ),
+      )
+    }
+  } else {
+    if j < bl with go {
+      ghost let us2: u <= 63 = auto;
+      ghost let ph2: i64.and(j + 1, 3) == 0 || bl - 4 < j + 1 || al < 3 = auto;
+      if i64.and(j, 63) == 63 && j < bl - 1 with now {
+        ghost let full = bigint.digits.low_last(j);
+        ghost let ju2: bl <= j + 1 || 0 == i64.and(j + 1, 63) = auto;
+        ghost let round = bigint.round_one(
+          n, r0, r, m, a, ao, z0, al, bn, b, bo, z1, bl, j, u, ok, go, big, auto, f, g, fe, ge, da,
+          db, was
+        );
+        ghost let s = bigint.round_swept(
+          n, r0, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0),
+          natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 1)), j + 1, al,
+          j + al, u + 1, auto, auto, big, auto, round
+        );
+        eq.subst(
+          Array(i64, n),
+          fn(z: Array(i64, n)) => bigint.Got(
+            n, r0, z, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, bl)),
+            fn(q) => 4700000000000000000
+          ),
+          bigint.rows(
+            false, n,
+            bigint.sweep(
+              false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+            ),
+            m, a, ao, al, bn, b, bo, bl, j + 1
+          ),
+          bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+          eq.sym(bigint.rows_one_swept(n, r, m, a, ao, al, bn, b, bo, bl, j, ok, auto, go, now)),
+          bigint.rows_is(
+            n, r0,
+            bigint.sweep(
+              false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), j + 1, j + al, 0
+            ),
+            m, a, ao, z0, al, bn, b, bo, z1, bl, j + 1, 0, auto, auto, ph2, refl(Bool, true), ju2,
+            big, f, g, fe, ge, da, db, s
+          ),
+        )
+      } else {
+        ghost let ju2: bl <= j + 1 || u + 1 == i64.and(j + 1, 63) = if bl <= j + 1 {
+          auto
+        } else {
+          ghost let more = bigint.digits.low_next(j);
+          auto
+        };
+        ghost let us3: 0 <= u + 1 && u + 1 <= 64 = auto;
+        ghost let round = bigint.round_one(
+          n, r0, r, m, a, ao, z0, al, bn, b, bo, z1, bl, j, u, ok, go, big, auto, f, g, fe, ge, da,
+          db, was
+        );
+        ghost let s = bigint.round_kept(
+          n, r0, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0),
+          natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, j + 1)), j + 1, al,
+          j + al, u + 1, auto, auto, auto, round
+        );
+        eq.subst(
+          Array(i64, n),
+          fn(z: Array(i64, n)) => bigint.Got(
+            n, r0, z, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, bl)),
+            fn(q) => 4700000000000000000
+          ),
+          bigint.rows(
+            false, n, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), m, a, ao, al, bn, b, bo,
+            bl, j + 1
+          ),
+          bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+          eq.sym(bigint.rows_one_kept(n, r, m, a, ao, al, bn, b, bo, bl, j, ok, auto, go)),
+          bigint.rows_is(
+            n, r0, bigint.row(n, r, j, m, a, ao, al, bn, b, bo + j, 0), m, a, ao, z0, al, bn, b, bo,
+            z1, bl, j + 1, u + 1, auto, auto, ph2, us3, ju2, big, f, g, fe, ge, da, db, s
+          ),
+        )
+      }
+    } else {
+      ghost let same: Eq(i64, j, bl) = auto;
+      ghost let v: Eq(
+        natural.N, bigint.sums(n, r),
+        natural.add(
+          bigint.sums(n, r0),
+          natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, bl))
+        ),
+      ) = eq.subst(
+        i64,
+        fn(z: i64) => Eq(
+          natural.N, bigint.sums(n, r),
+          natural.add(
+            bigint.sums(n, r0),
+            natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, z))
+          ),
+        ),
+        j, bl, same, was.value
+      );
+      eq.subst(
+        Array(i64, n),
+        fn(z: Array(i64, n)) => bigint.Got(
+          n, r0, z, natural.mul(bigint.digits.value(f, 0, al), bigint.digits.value(g, 0, bl)),
+          fn(q) => 4700000000000000000
+        ),
+        r, bigint.rows(false, n, r, m, a, ao, al, bn, b, bo, bl, j, ok),
+        eq.sym(bigint.rows_end(n, r, m, a, ao, al, bn, b, bo, bl, j, ok)), bigint.Got.got(
+          v, fn(ghost q) => {
+            ghost let w = was.under(q);
+            auto
+          },
+        ),
+      )
+    }
+  };
+  bigint.Got.got(is.value, is.under)
+}
+
+// ----- The digits of the sums -----
+
+// The digits of `s` from `i` on are proper ones, are worth the sums of `r` from there on and `c`, but for `e` that is carried out at the end; those before
+// `i` are those of `d`.
+type bigint.Carried(n: i64, r: Array(i64, n), d: I32s(n), s: I32s(n), i: i64, c: i64) {
+  carried(
+    ghost e: i64, ghost es: 0 <= e && e <= 34359738367,
+    ghost value: Eq(
+      natural.N,
+      natural.add(
+        bigint.digits.value(fn(t: i64) => bigint.digit(n, s, n, t), i, n),
+        bigint.digits.far(natural.of(e), i, n)
+      ),
+      natural.add(bigint.digits.value(fn(t: i64) => bigint.cell(n, r, t), i, n), natural.of(c))
+    ),
+    ghost proper: (ghost j: i64) -> (ghost jl: i <= j)
+      -> bigint.digits.is(bigint.digit(n, s, n, j)),
+    ghost keeps: (ghost j: i64) -> (ghost jl: j < i)
+      -> Eq(i64, bigint.digit(n, s, n, j), bigint.digit(n, d, n, j)),
+  ),
+}
+
+fn bigint.digit_set(
+  ghost n: i64, ghost d: I32s(n), ghost i: i64, ghost x: i64, ghost lo: 0 <= i, ghost hi: i < n,
+  ghost xs: bigint.digits.is(x), ghost j: i64
+) -> Eq(
+  i64, bigint.digit(n, I32s.set(d, i, x), n, j), if j == i { x } else { bigint.digit(n, d, n, j) }
+) {
+  ghost let is: Eq(
+    i64, bigint.digit(n, I32s.set(d, i, x), n, j), if j == i { x } else { bigint.digit(n, d, n, j) }
+  ) = if j == i {
+    ghost let at: Eq(i64, j, i) = auto;
+    ghost let g = I32s.get_set_same(n, d, i, x);
+    auto
+  } else {
+    if 0 <= j && j < n {
+      ghost let g = I32s.get_set_other(n, d, i, x, auto, auto, auto, auto, j, auto, auto);
+      auto
+    } else {
+      auto
+    }
+  };
+  eq.trans(is, refl(i64, if j == i { x } else { bigint.digit(n, d, n, j) }))
+}
+
+fn bigint.digits.carry_order(
+  y: natural.N, bs: natural.N, be: natural.N, br: natural.N, bp: natural.N, x: natural.N,
+  c: natural.N, ghost a: Eq(natural.N, natural.add(bs, be), natural.add(br, bp)),
+  ghost b: Eq(natural.N, natural.add(y, bp), natural.add(x, c))
+) -> Eq(natural.N, natural.add(natural.add(y, bs), be), natural.add(natural.add(x, br), c)) {
+  ghost let e1: Eq(
+    natural.N, natural.add(natural.add(y, bs), be), natural.add(y, natural.add(bs, be))
+  ) = natural.add_group(y, bs, be);
+  ghost let e2: Eq(
+    natural.N, natural.add(y, natural.add(br, bp)), natural.add(br, natural.add(y, bp))
+  ) = auto;
+  ghost let e3: Eq(
+    natural.N, natural.add(br, natural.add(x, c)), natural.add(natural.add(x, br), c)
+  ) = auto;
+  auto
+}
+
+fn bigint.carried_go(
+  ghost n: i64, ghost r: Array(i64, n), ghost d: I32s(n), ghost i: i64, ghost c: i64,
+  ghost ok: 0 <= i && n <= n, ghost go: i < n
+) -> Eq(
+  I32s(n), bigint.carried(false, n, r, n, d, i, c, ok),
+  bigint.carried(
+    false, n, r, n, I32s.set(d, i, i64.and(r[i] + c, 268435455)), i + 1, i64.shr_s(r[i] + c, 28)
+  ),
+) {
+  ghost let u = bigint.carried.unfold(false, n, r, n, d, i, c, ok);
+  auto
+}
+
+fn bigint.carried_is(
+  ghost n: i64, ghost r: Array(i64, n), ghost d: I32s(n), ghost i: i64, ghost c: i64,
+  ghost ok: 0 <= i && n <= n, ghost il: i <= n, ghost cs: 0 <= c && c <= 34359738367,
+  ghost under: bigint.Under(n, r, fn(q) => 4700000000000000000)
+) -> bigint.Carried(n, r, d, bigint.carried(false, n, r, n, d, i, c, ok), i, c) decreases n - i {
+  ghost let here = under(i);
+  ghost let is: bigint.Carried(n, r, d, bigint.carried(false, n, r, n, d, i, c, ok), i, c) = if i
+    < n with go {
+    ghost let t: i64 = r[i] + c;
+    ghost let ts: t == bigint.cell(n, r, i) + c = auto;
+    ghost let y: i64 = i64.and(t, 268435455);
+    ghost let p: i64 = i64.shr_s(t, 28);
+    ghost let ps: 0 <= p && p <= 34359738367 = auto;
+    ghost let ys: 0 <= y && y < 268435456 && y + 268435456 * p == t = auto;
+    ghost let g = bigint.carried_go(n, r, d, i, c, ok, go);
+    ghost let s: I32s(n) = bigint.carried(false, n, r, n, I32s.set(d, i, y), i + 1, p);
+    ghost let rec: bigint.Carried(n, r, I32s.set(d, i, y), s, i + 1, p) = bigint.carried_is(
+      n, r, I32s.set(d, i, y), i + 1, p, auto, auto, ps, under
+    );
+    ghost let set = bigint.digit_set(n, d, i, y, auto, auto, auto, i);
+    ghost let kept = rec.keeps(i, auto);
+    ghost let si: Eq(i64, bigint.digit(n, s, n, i), y) = auto;
+    ghost let v1 = bigint.digits.value_next(fn(t: i64) => bigint.digit(n, s, n, t), i, n, auto, go);
+    ghost let v2 = bigint.digits.value_next(fn(t: i64) => bigint.cell(n, r, t), i, n, auto, go);
+    ghost let f1 = bigint.digits.far_next(natural.of(rec.e), i, n, auto, go);
+    ghost let m1 = natural.mul_add(
+      natural.of(268435456), bigint.digits.value(fn(t: i64) => bigint.digit(n, s, n, t), i + 1, n),
+      bigint.digits.far(natural.of(rec.e), i + 1, n)
+    );
+    ghost let m2 = natural.mul_add(
+      natural.of(268435456), bigint.digits.value(fn(t: i64) => bigint.cell(n, r, t), i + 1, n),
+      natural.of(p)
+    );
+    ghost let m3 = eq.cong(
+      natural.N, natural.N, fn(z: natural.N) => natural.mul(natural.of(268435456), z),
+      natural.add(
+        bigint.digits.value(fn(t: i64) => bigint.digit(n, s, n, t), i + 1, n),
+        bigint.digits.far(natural.of(rec.e), i + 1, n)
+      ),
+      natural.add(bigint.digits.value(fn(t: i64) => bigint.cell(n, r, t), i + 1, n), natural.of(p)),
+      rec.value
+    );
+    ghost let b1 = natural.of_base(268435456, p);
+    ghost let b2 = natural.of_add(y, 268435456 * p);
+    ghost let b3 = natural.of_add(bigint.cell(n, r, i), c);
+    ghost let b4: Eq(
+      natural.N, natural.of(y + 268435456 * p), natural.of(bigint.cell(n, r, i) + c)
+    ) = eq.cong(i64, natural.N, natural.of, y + 268435456 * p, bigint.cell(n, r, i) + c, auto);
+    ghost let o = bigint.digits.carry_order(
+      natural.of(y),
+      natural.mul(
+        natural.of(268435456), bigint.digits.value(fn(t: i64) => bigint.digit(n, s, n, t), i + 1, n)
+      ),
+      natural.mul(natural.of(268435456), bigint.digits.far(natural.of(rec.e), i + 1, n)),
+      natural.mul(
+        natural.of(268435456), bigint.digits.value(fn(t: i64) => bigint.cell(n, r, t), i + 1, n)
+      ),
+      natural.mul(natural.of(268435456), natural.of(p)), natural.of(bigint.cell(n, r, i)),
+      natural.of(c), auto, auto
+    );
+    ghost let sy = eq.cong(i64, natural.N, natural.of, bigint.digit(n, s, n, i), y, si);
+    ghost let value: Eq(
+      natural.N,
+      natural.add(
+        bigint.digits.value(fn(t: i64) => bigint.digit(n, s, n, t), i, n),
+        bigint.digits.far(natural.of(rec.e), i, n)
+      ),
+      natural.add(bigint.digits.value(fn(t: i64) => bigint.cell(n, r, t), i, n), natural.of(c))
+    ) = auto;
+    eq.subst(
+      I32s(n), fn(z: I32s(n)) => bigint.Carried(n, r, d, z, i, c), s,
+      bigint.carried(false, n, r, n, d, i, c, ok), eq.sym(g), bigint.Carried.carried(
+        rec.e, rec.es, value, fn(ghost j, ghost jl) => {
+          ghost let is: bigint.digits.is(bigint.digit(n, s, n, j)) = if j == i {
+            ghost let sj: Eq(i64, bigint.digit(n, s, n, j), bigint.digit(n, s, n, i)) = eq.cong(
+              i64, i64, fn(z: i64) => bigint.digit(n, s, n, z), j, i, auto
+            );
+            auto
+          } else {
+            rec.proper(j, auto)
+          };
+          auto
+        },
+        fn(ghost j, ghost jl) => {
+          ghost let a = rec.keeps(j, auto);
+          ghost let b = bigint.digit_set(n, d, i, y, auto, auto, auto, j);
+          auto
+        },
+      ),
+    )
+  } else {
+    ghost let same: Eq(i64, i, n) = auto;
+    ghost let u = bigint.carried.unfold(false, n, r, n, d, i, c, ok);
+    ghost let g: Eq(I32s(n), bigint.carried(false, n, r, n, d, i, c, ok), d) = auto;
+    ghost let v1 = bigint.digits.value_end(fn(t: i64) => bigint.digit(n, d, n, t), i, n, auto);
+    ghost let v2 = bigint.digits.value_end(fn(t: i64) => bigint.cell(n, r, t), i, n, auto);
+    ghost let f1 = bigint.digits.far_end(natural.of(c), i, n, auto);
+    ghost let value: Eq(
+      natural.N,
+      natural.add(
+        bigint.digits.value(fn(t: i64) => bigint.digit(n, d, n, t), i, n),
+        bigint.digits.far(natural.of(c), i, n)
+      ),
+      natural.add(bigint.digits.value(fn(t: i64) => bigint.cell(n, r, t), i, n), natural.of(c))
+    ) = auto;
+    eq.subst(
+      I32s(n), fn(z: I32s(n)) => bigint.Carried(n, r, d, z, i, c), d,
+      bigint.carried(false, n, r, n, d, i, c, ok), eq.sym(g),
+      bigint.Carried.carried(
+        c, cs, value, fn(ghost j, ghost jl) => auto,
+        fn(ghost j, ghost jl) => refl(i64, bigint.digit(n, d, n, j))
+      ),
+    )
+  };
+  bigint.Carried.carried(is.e, is.es, is.value, is.proper, is.keeps)
+}
+
+// ----- The product fits -----
+
+// `k` digits are worth less than 1 with `k` zeros behind it.
+fn bigint.digits.value_less(
+  ghost f: (i: i64) -> i64, ghost k: i64, ghost lo: 0 <= k,
+  ghost d: (ghost j: i64) -> bigint.digits.is(f(j))
+) -> natural.Less(bigint.digits.value(f, 0, k), bigint.digits.far(natural.of(1), 0, k)) {
+  ghost let s = bigint.digits.value_small(f, 0, k, refl(Bool, true), lo, d);
+  ghost let w: natural.N = bigint.digits.value(fn(j: i64) => 268435455 - f(j), 0, k);
+  ghost let a = natural.of_next(1, refl(Bool, true));
+  ghost let b = natural.of_zero(0, refl(Bool, true));
+  ghost let o = natural.add_group(bigint.digits.value(f, 0, k), w, natural.of(1));
+  ghost let c = natural.add_succ(w, natural.N.zero);
+  ghost let z = natural.add_zero(w);
+  natural.Less.less(w, auto)
+}
+
+fn bigint.digits.product_less(
+  ghost f: (i: i64) -> i64, ghost k: i64, ghost g: (i: i64) -> i64, ghost l: i64, ghost n: i64,
+  ghost ok: 0 <= k && 0 <= l && k <= 1099511627776 && l <= 1099511627776, ghost sum: n == k + l,
+  ghost d: (ghost j: i64) -> bigint.digits.is(f(j)),
+  ghost e: (ghost j: i64) -> bigint.digits.is(g(j))
+) -> natural.Less(
+  natural.mul(bigint.digits.value(f, 0, k), bigint.digits.value(g, 0, l)),
+  bigint.digits.far(natural.of(1), 0, n)
+) {
+  ghost let a = bigint.digits.value_less(f, k, auto, d);
+  ghost let b = bigint.digits.value_less(g, l, auto, e);
+  ghost let m = bigint.digits.far_mul(bigint.digits.far(natural.of(1), 0, k), natural.of(1), l);
+  ghost let one = natural.mul_one(bigint.digits.far(natural.of(1), 0, k));
+  ghost let c = eq.cong(
+    natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, l),
+    natural.mul(bigint.digits.far(natural.of(1), 0, k), natural.of(1)),
+    bigint.digits.far(natural.of(1), 0, k), one
+  );
+  ghost let t = bigint.digits.far_far(natural.of(1), k, l);
+  ghost let u: Eq(
+    natural.N, bigint.digits.far(natural.of(1), 0, l + k), bigint.digits.far(natural.of(1), 0, n)
+  ) = eq.cong(i64, natural.N, fn(z: i64) => bigint.digits.far(natural.of(1), 0, z), l + k, n, auto);
+  natural.less_same(
+    natural.mul(bigint.digits.value(f, 0, k), bigint.digits.value(g, 0, l)),
+    natural.mul(bigint.digits.far(natural.of(1), 0, k), bigint.digits.far(natural.of(1), 0, l)),
+    natural.mul(bigint.digits.value(f, 0, k), bigint.digits.value(g, 0, l)),
+    bigint.digits.far(natural.of(1), 0, n),
+    refl(natural.N, natural.mul(bigint.digits.value(f, 0, k), bigint.digits.value(g, 0, l))), auto,
+    natural.less_mul(
+      bigint.digits.value(f, 0, k), bigint.digits.far(natural.of(1), 0, k),
+      bigint.digits.value(g, 0, l), bigint.digits.far(natural.of(1), 0, l), a, b
+    ),
+  )
+}
+
+// Nothing is carried out of a number that fits.
+fn bigint.digits.no_carry(
+  ghost v: natural.N, ghost p: natural.N, ghost e: i64, ghost n: i64,
+  ghost es: 0 <= e && e <= 34359738367,
+  ghost is: Eq(natural.N, natural.add(v, bigint.digits.far(natural.of(e), 0, n)), p),
+  ghost less: natural.Less(p, bigint.digits.far(natural.of(1), 0, n))
+) -> e == 0 {
+  ghost let r: e == 0 = if e == 0 {
+    auto
+  } else {
+    ghost let s = natural.of_add(e - 1, 1);
+    ghost let same: Eq(i64, e - 1 + 1, e) = auto;
+    ghost let a = bigint.digits.far_add(natural.of(e - 1), natural.of(1), 0, n);
+    ghost let b = eq.cong(
+      natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, n), natural.of(e),
+      natural.add(natural.of(e - 1), natural.of(1)), auto
+    );
+    ghost let g = natural.add_group(
+      v, bigint.digits.far(natural.of(e - 1), 0, n), bigint.digits.far(natural.of(1), 0, n)
+    );
+    ghost let l = less.is;
+    ghost let c1 = natural.add_succ(natural.add(p, less.w), natural.N.zero);
+    ghost let c2 = natural.add_zero(natural.add(p, less.w));
+    ghost let c3 = natural.add_succ(p, less.w);
+    ghost let no = bigint.digits.no_borrow(
+      natural.add(v, bigint.digits.far(natural.of(e - 1), 0, n)),
+      bigint.digits.far(natural.of(1), 0, n), p, less.w, auto, auto
+    );
+    auto
+  };
+  auto
+}
+
+// ----- `bigint.product` for up to 200 digits by up to 1000 -----
+
+// `s` has proper digits that are worth `v`.
+type bigint.Worth(n: i64, s: I32s(n), v: natural.N) {
+  worth(
+    ghost value: Eq(
+      natural.N, bigint.digits.value(fn(t: i64) => bigint.digit(n, s, n, t), 0, n), v
+    ),
+    ghost proper: (i: i64) -> bigint.digits.is(bigint.digit(n, s, n, i))
+  ),
+}
+
+fn bigint.cell_none(ghost n: i64, ghost lo: 0 <= n, ghost j: i64) -> bigint.cell(
+  n, Array.new(n, 0), j
+) == 0 {
+  ghost let is: bigint.cell(n, Array.new(n, 0), j) == 0 = if 0 <= j && j < n {
+    ghost let g = Array.get_new(i64, n, 0, lo, j);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+fn bigint.sums_none(ghost n: i64, ghost lo: 0 <= n) -> Eq(
+  natural.N, bigint.sums(n, Array.new(n, 0)), natural.N.zero
+) {
+  ghost let z = bigint.digits.value_zeros(
+    fn(t: i64) => bigint.cell(n, Array.new(n, 0), t), 0, 0, n, refl(Bool, true), lo, fn(
+      ghost j, ghost jl, ghost jh
+    ) => {
+      ghost let w = bigint.cell_none(n, lo, j);
+      auto
+    },
+  );
+  ghost let e = bigint.digits.value_end(
+    fn(t: i64) => bigint.cell(n, Array.new(n, 0), t), 0, 0, refl(Bool, true), refl(Bool, true)
+  );
+  eq.trans(z, e)
+}
+
+fn bigint.settled_is(
+  ghost n: i64, ghost r: Array(i64, n), ghost lo: 0 <= n, ghost v: natural.N,
+  ghost is: Eq(natural.N, bigint.sums(n, r), v),
+  ghost less: natural.Less(v, bigint.digits.far(natural.of(1), 0, n)),
+  ghost under: bigint.Under(n, r, fn(q) => 4700000000000000000)
+) -> bigint.Worth(n, bigint.settled(false, n, r, lo), v) {
+  ghost let c = bigint.carried_is(n, r, I32s.new(n, 0), 0, 0, auto, lo, refl(Bool, true), under);
+  ghost let cv = c.value;
+  ghost let z = natural.of_zero(0, refl(Bool, true));
+  ghost let y = natural.add_zero(bigint.sums(n, r));
+  ghost let none = bigint.digits.no_carry(
+    bigint.digits.value(
+      fn(t: i64) => bigint.digit(n, bigint.carried(false, n, r, n, I32s.new(n, 0), 0, 0), n, t), 0,
+      n
+    ),
+    v, c.e, n, c.es, auto, less
+  );
+  ghost let f1 = eq.cong(
+    i64, natural.N, fn(q: i64) => bigint.digits.far(natural.of(q), 0, n), c.e, 0, auto
+  );
+  ghost let f2 = bigint.digits.far_nought(n);
+  ghost let y2 = natural.add_zero(
+    bigint.digits.value(
+      fn(t: i64) => bigint.digit(n, bigint.carried(false, n, r, n, I32s.new(n, 0), 0, 0), n, t), 0,
+      n
+    ),
+  );
+  ghost let value: Eq(
+    natural.N,
+    bigint.digits.value(
+      fn(t: i64) => bigint.digit(n, bigint.carried(false, n, r, n, I32s.new(n, 0), 0, 0), n, t), 0,
+      n
+    ),
+    v
+  ) = auto;
+  bigint.Worth.worth(value, fn(i: i64) => {
+    ghost let is: bigint.digits.is(
+      bigint.digit(n, bigint.carried(false, n, r, n, I32s.new(n, 0), 0, 0), n, i)
+    ) = if 0 <= i { c.proper(i, auto) } else { auto };
+    auto
+  })
+}
+
+fn bigint.rows_worth(
+  ghost n: i64, ghost m: i64, ghost a: I32s(m), ghost ao: i64, ghost z0: ao == 0, ghost al: i64,
+  ghost bn: i64, ghost b: I32s(bn), ghost bo: i64, ghost z1: bo == 0, ghost bl: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= 0 && 0 < al && 0 <= bl && al <= n - bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost sum: n == al + bl, ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, al, j)),
+  ghost db: (ghost j: i64) -> bigint.digits.is(bigint.digit(bn, b, bl, j))
+) -> bigint.Worth(
+  n,
+  bigint.settled(
+    false, n, bigint.rows(false, n, Array.new(n, 0), m, a, ao, al, bn, b, bo, bl, 0, ok)
+  ),
+  natural.mul(
+    bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+    bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+  ),
+) {
+  ghost let none = bigint.sums_none(n);
+  ghost let v0 = bigint.digits.value_end(
+    fn(t: i64) => bigint.digit(bn, b, bl, t), 0, 0, refl(Bool, true), refl(Bool, true)
+  );
+  ghost let m0 = natural.mul_zero(
+    bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al)
+  );
+  ghost let start: Eq(
+    natural.N, bigint.sums(n, Array.new(n, 0)),
+    natural.add(
+      bigint.sums(n, Array.new(n, 0)),
+      natural.mul(
+        bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+        bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, 0)
+      ),
+    ),
+  ) = auto;
+  ghost let rows = bigint.rows_is(
+    n, Array.new(n, 0), Array.new(n, 0), m, a, ao, z0, al, bn, b, bo, z1, bl, 0, 0, ok, auto, auto,
+    refl(Bool, true), auto, auto, fn(t: i64) => bigint.digit(m, a, al, t),
+    fn(t: i64) => bigint.digit(bn, b, bl, t),
+    refl((i: i64) -> i64, fn(t: i64) => bigint.digit(m, a, al, t)),
+    refl((i: i64) -> i64, fn(t: i64) => bigint.digit(bn, b, bl, t)), da, db, bigint.Got.got(
+      start, fn(ghost q) => {
+        ghost let w = bigint.cell_none(n, auto, q);
+        auto
+      },
+    ),
+  );
+  ghost let rv = rows.value;
+  bigint.settled_is(
+    n, bigint.rows(false, n, Array.new(n, 0), m, a, ao, al, bn, b, bo, bl, 0, ok), auto,
+    natural.mul(
+      bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+      bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+    ),
+    auto,
+    bigint.digits.product_less(
+      fn(t: i64) => bigint.digit(m, a, al, t), al, fn(t: i64) => bigint.digit(bn, b, bl, t), bl, n,
+      auto, sum, da, db
+    ),
+    rows.under
+  )
+}
+
+fn bigint.none_worth(
+  ghost n: i64, ghost m: i64, ghost a: I32s(m), ghost ao: i64, ghost z0: ao == 0, ghost al: i64,
+  ghost bn: i64, ghost b: I32s(bn), ghost bo: i64, ghost z1: bo == 0, ghost bl: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= al && 0 <= bl && n == al + bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost none: bl == 0
+) -> bigint.Worth(
+  n, I32s.new(n, 0),
+  natural.mul(
+    bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+    bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+  ),
+) {
+  ghost let v0 = bigint.digits.value_end(
+    fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl, refl(Bool, true)
+  );
+  ghost let m0 = natural.mul_zero(
+    bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al)
+  );
+  ghost let z = bigint.digits.value_zeros(
+    fn(t: i64) => bigint.digit(n, I32s.new(n, 0), n, t), 0, 0, n, refl(Bool, true), auto, fn(
+      ghost j, ghost jl, ghost jh
+    ) => {
+      ghost let w = I32s.get_new(n, 0, auto, auto, auto, j);
+      auto
+    },
+  );
+  ghost let e = bigint.digits.value_end(
+    fn(t: i64) => bigint.digit(n, I32s.new(n, 0), n, t), 0, 0, refl(Bool, true), refl(Bool, true)
+  );
+  bigint.Worth.worth(auto, fn(i: i64) => {
+    ghost let is: bigint.digits.is(bigint.digit(n, I32s.new(n, 0), n, i)) = if 0 <= i && i < n {
+      ghost let w = I32s.get_new(n, 0, auto, auto, auto, i);
+      auto
+    } else {
+      auto
+    };
+    auto
+  })
+}
+
+// The longer number stands first.
+fn bigint.product_long(
+  ghost n: i64, ghost m: i64, ghost a: I32s(m), ghost ao: i64, ghost z0: ao == 0, ghost al: i64,
+  ghost bn: i64, ghost b: I32s(bn), ghost bo: i64, ghost z1: bo == 0, ghost bl: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= al && 0 <= bl && n == al + bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost long: bl <= al, ghost short: bl <= 200 && al <= 1000,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, al, j)),
+  ghost db: (ghost j: i64) -> bigint.digits.is(bigint.digit(bn, b, bl, j))
+) -> bigint.Worth(
+  n, bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok),
+  natural.mul(
+    bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+    bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+  ),
+) {
+  ghost let u = bigint.product.unfold(false, n, m, a, ao, al, bn, b, bo, bl, ok);
+  ghost let is: bigint.Worth(
+    n, bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok),
+    natural.mul(
+      bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+      bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+    ),
+  ) = if bl <= 0 with no {
+    ghost let e: Eq(
+      I32s(n), bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok), I32s.new(n, 0)
+    ) = auto;
+    eq.subst(
+      I32s(n),
+      fn(z: I32s(n)) => bigint.Worth(
+        n, z,
+        natural.mul(
+          bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+          bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+        ),
+      ),
+      I32s.new(n, 0), bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok), eq.sym(e),
+      bigint.none_worth(n, m, a, ao, z0, al, bn, b, bo, z1, bl, ok)
+    )
+  } else {
+    ghost let e: Eq(
+      I32s(n), bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok),
+      bigint.settled(
+        false, n, bigint.rows(false, n, Array.new(n, 0), m, a, ao, al, bn, b, bo, bl, 0)
+      ),
+    ) = eq.trans(
+      u, eq.trans(
+        seq.no(
+          I32s(n), al < bl, fn(ghost h) => bigint.product(false, n, bn, b, bo, bl, m, a, ao, al),
+          fn(ghost h) => if bl <= 0 {
+            I32s.new(n, 0)
+          } else {
+            if bl <= 200 && al <= 1000 {
+              bigint.settled(
+                false, n, bigint.rows(false, n, Array.new(n, 0), m, a, ao, al, bn, b, bo, bl, 0)
+              )
+            } else {
+              let h = al - i64.div(al, 2);
+              let far = if h < bl { bigint.transform(al, bl) } else { 0 };
+              if 0 < far && far <= 524288 {
+                ntt.product(false, n, far, m, a, ao, ao + al, bn, b, bo, bo + bl, false)
+              } else if bl <= h {
+                let low = bigint.product(false, h + bl, m, a, ao, h, bn, b, bo, bl);
+                let high = bigint.product(false, al - h + bl, m, a, ao + h, al - h, bn, b, bo, bl);
+                let r = bigint.plus(
+                  bigint.plus(Array.new(n, 0), 0, h + bl, low, 0, h + bl, 0), h, al - h + bl, high,
+                  0, al - h + bl, 0
+                );
+                let _ = I32s.drop(low);
+                let _ = I32s.drop(high);
+                bigint.settled(false, n, r)
+              } else {
+                let low = bigint.product(false, h + h, m, a, ao, h, bn, b, bo, h);
+                let high = bigint.product(
+                  false, n - h - h, m, a, ao + h, al - h, bn, b, bo + h, bl - h
+                );
+                let x = bigint.halves(false, m, a, ao, al, h);
+                let y = bigint.halves(false, bn, b, bo, bl, h);
+                let mid = bigint.product(false, h + h + 2, h + 1, x, 0, h + 1, h + 1, y, 0, h + 1);
+                let _ = I32s.drop(x);
+                let _ = I32s.drop(y);
+                bigint.three(false, n, h, low, high, mid)
+              }
+            }
+          },
+        ),
+        eq.trans(
+          seq.no(
+            I32s(n), bl <= 0, fn(ghost h) => I32s.new(n, 0), fn(ghost h) => if bl <= 200
+              && al <= 1000 {
+              bigint.settled(
+                false, n, bigint.rows(false, n, Array.new(n, 0), m, a, ao, al, bn, b, bo, bl, 0)
+              )
+            } else {
+              let h = al - i64.div(al, 2);
+              let far = if h < bl { bigint.transform(al, bl) } else { 0 };
+              if 0 < far && far <= 524288 {
+                ntt.product(false, n, far, m, a, ao, ao + al, bn, b, bo, bo + bl, false)
+              } else if bl <= h {
+                let low = bigint.product(false, h + bl, m, a, ao, h, bn, b, bo, bl);
+                let high = bigint.product(false, al - h + bl, m, a, ao + h, al - h, bn, b, bo, bl);
+                let r = bigint.plus(
+                  bigint.plus(Array.new(n, 0), 0, h + bl, low, 0, h + bl, 0), h, al - h + bl, high,
+                  0, al - h + bl, 0
+                );
+                let _ = I32s.drop(low);
+                let _ = I32s.drop(high);
+                bigint.settled(false, n, r)
+              } else {
+                let low = bigint.product(false, h + h, m, a, ao, h, bn, b, bo, h);
+                let high = bigint.product(
+                  false, n - h - h, m, a, ao + h, al - h, bn, b, bo + h, bl - h
+                );
+                let x = bigint.halves(false, m, a, ao, al, h);
+                let y = bigint.halves(false, bn, b, bo, bl, h);
+                let mid = bigint.product(false, h + h + 2, h + 1, x, 0, h + 1, h + 1, y, 0, h + 1);
+                let _ = I32s.drop(x);
+                let _ = I32s.drop(y);
+                bigint.three(false, n, h, low, high, mid)
+              }
+            },
+          ),
+          seq.yes(
+            I32s(n), bl <= 200 && al <= 1000,
+            fn(ghost h) => bigint.settled(
+              false, n, bigint.rows(false, n, Array.new(n, 0), m, a, ao, al, bn, b, bo, bl, 0)
+            ),
+            fn(ghost h) => {
+              let h = al - i64.div(al, 2);
+              let far = if h < bl { bigint.transform(al, bl) } else { 0 };
+              if 0 < far && far <= 524288 {
+                ntt.product(false, n, far, m, a, ao, ao + al, bn, b, bo, bo + bl, false)
+              } else if bl <= h {
+                let low = bigint.product(false, h + bl, m, a, ao, h, bn, b, bo, bl);
+                let high = bigint.product(false, al - h + bl, m, a, ao + h, al - h, bn, b, bo, bl);
+                let r = bigint.plus(
+                  bigint.plus(Array.new(n, 0), 0, h + bl, low, 0, h + bl, 0), h, al - h + bl, high,
+                  0, al - h + bl, 0
+                );
+                let _ = I32s.drop(low);
+                let _ = I32s.drop(high);
+                bigint.settled(false, n, r)
+              } else {
+                let low = bigint.product(false, h + h, m, a, ao, h, bn, b, bo, h);
+                let high = bigint.product(
+                  false, n - h - h, m, a, ao + h, al - h, bn, b, bo + h, bl - h
+                );
+                let x = bigint.halves(false, m, a, ao, al, h);
+                let y = bigint.halves(false, bn, b, bo, bl, h);
+                let mid = bigint.product(false, h + h + 2, h + 1, x, 0, h + 1, h + 1, y, 0, h + 1);
+                let _ = I32s.drop(x);
+                let _ = I32s.drop(y);
+                bigint.three(false, n, h, low, high, mid)
+              }
+            },
+            short
+          ),
+        ),
+      ),
+    );
+    eq.subst(
+      I32s(n),
+      fn(z: I32s(n)) => bigint.Worth(
+        n, z,
+        natural.mul(
+          bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+          bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+        ),
+      ),
+      bigint.settled(
+        false, n, bigint.rows(false, n, Array.new(n, 0), m, a, ao, al, bn, b, bo, bl, 0)
+      ),
+      bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok), eq.sym(e),
+      bigint.rows_worth(n, m, a, ao, z0, al, bn, b, bo, z1, bl, auto, auto, da, db)
+    )
+  };
+  bigint.Worth.worth(is.value, is.proper)
+}
+
+fn bigint.product_worth(
+  ghost n: i64, ghost m: i64, ghost a: I32s(m), ghost ao: i64, ghost z0: ao == 0, ghost al: i64,
+  ghost bn: i64, ghost b: I32s(bn), ghost bo: i64, ghost z1: bo == 0, ghost bl: i64,
+  ghost ok: 0 <= ao && 0 <= bo && 0 <= al && 0 <= bl && n == al + bl && ao <= m - al
+    && bo <= bn - bl && m <= 1099511627776 && bn <= 1099511627776,
+  ghost short: (al <= 200 && bl <= 1000) || (al <= 1000 && bl <= 200),
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(m, a, al, j)),
+  ghost db: (ghost j: i64) -> bigint.digits.is(bigint.digit(bn, b, bl, j))
+) -> bigint.Worth(
+  n, bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok),
+  natural.mul(
+    bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+    bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+  ),
+) {
+  ghost let is: bigint.Worth(
+    n, bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok),
+    natural.mul(
+      bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+      bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+    ),
+  ) = if al < bl with less {
+    ghost let u = bigint.product.unfold(false, n, m, a, ao, al, bn, b, bo, bl, ok);
+    ghost let e: Eq(
+      I32s(n), bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok),
+      bigint.product(false, n, bn, b, bo, bl, m, a, ao, al)
+    ) = auto;
+    ghost let w = bigint.product_long(
+      n, bn, b, bo, z1, bl, m, a, ao, z0, al, auto, auto, auto, db, da
+    );
+    ghost let s = natural.mul_swap(
+      bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl),
+      bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al)
+    );
+    eq.subst(
+      I32s(n),
+      fn(z: I32s(n)) => bigint.Worth(
+        n, z,
+        natural.mul(
+          bigint.digits.value(fn(t: i64) => bigint.digit(m, a, al, t), 0, al),
+          bigint.digits.value(fn(t: i64) => bigint.digit(bn, b, bl, t), 0, bl)
+        ),
+      ),
+      bigint.product(false, n, bn, b, bo, bl, m, a, ao, al),
+      bigint.product(false, n, m, a, ao, al, bn, b, bo, bl, ok), eq.sym(e),
+      bigint.Worth.worth(eq.trans(w.value, s), w.proper)
+    )
+  } else {
+    bigint.product_long(n, m, a, ao, z0, al, bn, b, bo, z1, bl, ok, auto, auto, da, db)
+  };
+  bigint.Worth.worth(is.value, is.proper)
+}
+
+fn bigint.mul_nat_worth(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost pa: bigint.Proper(a), ghost pb: bigint.Proper(b),
+  ghost short: (a.len <= 200 && b.len <= 1000) || (a.len <= 1000 && b.len <= 200)
+) -> bigint.Worth(
+  a.len + b.len, bigint.product(false, a.len + b.len, a.n, a.d, 0, a.len, b.n, b.d, 0, b.len),
+  natural.mul(bigint.value(a), bigint.value(b))
+) {
+  ghost let oa = a.ok;
+  ghost let ob = b.ok;
+  bigint.product_worth(
+    a.len + b.len, a.n, a.d, 0, refl(Bool, true), a.len, b.n, b.d, 0, refl(Bool, true), b.len, auto,
+    auto, fn(ghost j) => pa(j), fn(ghost j) => pb(j)
+  )
+}
+
+fn bigint.mul_nat_value(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost pa: bigint.Proper(a), ghost pb: bigint.Proper(b),
+  ghost short: (a.len <= 200 && b.len <= 1000) || (a.len <= 1000 && b.len <= 200)
+) -> Eq(
+  natural.N, bigint.value(bigint.mul_nat(false, a, b)),
+  natural.mul(bigint.value(a), bigint.value(b))
+) {
+  ghost let oa = a.ok;
+  ghost let ob = b.ok;
+  ghost let w = bigint.mul_nat_worth(a, b, pa, pb, short);
+  eq.trans(
+    bigint.nat_value(
+      a.len + b.len, bigint.product(false, a.len + b.len, a.n, a.d, 0, a.len, b.n, b.d, 0, b.len)
+    ),
+    w.value
+  )
+}
+
+fn bigint.mul_nat_good(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost pa: bigint.Proper(a), ghost pb: bigint.Proper(b),
+  ghost short: (a.len <= 200 && b.len <= 1000) || (a.len <= 1000 && b.len <= 200)
+) -> bigint.Good(bigint.mul_nat(false, a, b)) {
+  ghost let oa = a.ok;
+  ghost let ob = b.ok;
+  ghost let w = bigint.mul_nat_worth(a, b, pa, pb, short);
+  bigint.nat_good(
+    a.len + b.len, bigint.product(false, a.len + b.len, a.n, a.d, 0, a.len, b.n, b.d, 0, b.len),
+    auto, auto, w.proper
+  )
+}
+
+// ----- For programs -----
+
+// What stands above 0 and below it in a product, by the signs of its factors.
+fn bigint.mul_signs(
+  s: Bool, t: Bool, ghost c: bigint.Nat, ghost w: natural.N, ghost v: natural.N,
+  ghost is: Eq(natural.N, bigint.value(c), natural.mul(w, v))
+) -> Eq(
+  natural.N, bigint.above(bigint.signed(if s { !t } else { t }, c)),
+  natural.add(
+    natural.mul(if s { natural.N.zero } else { w }, if t { natural.N.zero } else { v }),
+    natural.mul(if s { w } else { natural.N.zero }, if t { v } else { natural.N.zero })
+  ),
+) {
+  ghost let p = bigint.signed_above(c, true);
+  ghost let q = bigint.signed_above(c, false);
+  ghost let z1 = natural.mul_zero(w);
+  ghost let z2 = natural.add_zero(natural.mul(w, v));
+  match s {
+    true => match t {
+      true => eq.trans(q, is),
+      false => eq.trans(p, eq.sym(z1)),
+    },
+    false => match t {
+      true => auto,
+      false => eq.trans(q, eq.trans(is, eq.sym(z2))),
+    },
+  }
+}
+fn bigint.mul_signs_below(
+  s: Bool, t: Bool, ghost c: bigint.Nat, ghost w: natural.N, ghost v: natural.N,
+  ghost is: Eq(natural.N, bigint.value(c), natural.mul(w, v))
+) -> Eq(
+  natural.N, bigint.below(bigint.signed(if s { !t } else { t }, c)),
+  natural.add(
+    natural.mul(if s { natural.N.zero } else { w }, if t { v } else { natural.N.zero }),
+    natural.mul(if s { w } else { natural.N.zero }, if t { natural.N.zero } else { v })
+  ),
+) {
+  ghost let p = bigint.signed_below(c, true);
+  ghost let q = bigint.signed_below(c, false);
+  ghost let z1 = natural.mul_zero(w);
+  ghost let z2 = natural.add_zero(natural.mul(w, v));
+  match s {
+    true => match t {
+      true => eq.trans(q, eq.sym(z1)),
+      false => eq.trans(p, is),
+    },
+    false => match t {
+      true => eq.trans(p, eq.trans(is, eq.sym(z2))),
+      false => auto,
+    },
+  }
+}
+
+// `a b` is right: with `above` and `below` for the parts of a number, `(p - q) (r - s) = (p r + q s) - (p s + q r)`.
+fn bigint.mul_above(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, ghost k: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, k), ghost short: (n <= 200 && k <= 1000) || (n <= 1000 && k <= 200)
+) -> Eq(
+  natural.N, bigint.above(bigint.mul(a, b)),
+  natural.add(
+    natural.mul(bigint.above(a), bigint.above(b)), natural.mul(bigint.below(a), bigint.below(b))
+  ),
+) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  ghost let v = bigint.mul_nat_value(a.m, b.m, ga.proper, gb.proper);
+  bigint.mul_signs(
+    a.negative, b.negative, bigint.mul_nat(false, a.m, b.m), bigint.value(a.m), bigint.value(b.m), v
+  )
+}
+
+fn bigint.mul_below(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, ghost k: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, k), ghost short: (n <= 200 && k <= 1000) || (n <= 1000 && k <= 200)
+) -> Eq(
+  natural.N, bigint.below(bigint.mul(a, b)),
+  natural.add(
+    natural.mul(bigint.above(a), bigint.below(b)), natural.mul(bigint.below(a), bigint.above(b))
+  ),
+) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  ghost let v = bigint.mul_nat_value(a.m, b.m, ga.proper, gb.proper);
+  bigint.mul_signs_below(
+    a.negative, b.negative, bigint.mul_nat(false, a.m, b.m), bigint.value(a.m), bigint.value(b.m), v
+  )
+}
+
+// A product has at most as many digits as both together.
+fn bigint.mul_within(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, ghost k: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, k), ghost short: (n <= 200 && k <= 1000) || (n <= 1000 && k <= 200)
+) -> bigint.Within(bigint.mul(a, b), n + k) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  ghost let oa = a.m.ok;
+  ghost let ob = b.m.ok;
+  ghost let top = bigint.top_within(
+    a.m.len + b.m.len,
+    bigint.product(false, a.m.len + b.m.len, a.m.n, a.m.d, 0, a.m.len, b.m.n, b.m.d, 0, b.m.len)
+  );
+  ghost let size: bigint.mul_nat(false, a.m, b.m).len <= n + k = auto;
+  bigint.Within.within(
+    bigint.mul(a, b), n + k, bigint.mul_nat_good(a.m, b.m, ga.proper, gb.proper), size
+  )
+}

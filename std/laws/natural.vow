@@ -276,3 +276,119 @@ fn natural.ordered_zero(
     },
   }
 }
+
+// ----- Products -----
+
+fn natural.mul_succ(a: natural.N, b: natural.N) -> Eq(
+  natural.N, natural.mul(a, natural.N.succ(b)), natural.add(a, natural.mul(a, b))
+) {
+  auto
+}
+
+fn natural.mul_swap(a: natural.N, b: natural.N) -> Eq(
+  natural.N, natural.mul(a, b), natural.mul(b, a)
+) {
+  match a {
+    zero => eq.sym(natural.mul_zero(b)),
+    succ(n) => {
+      ghost let less = natural.mul_swap(n, b);
+      ghost let s = natural.mul_succ(b, n);
+      auto
+    },
+  }
+}
+
+// A factor on the right.
+fn natural.add_mul(ghost a: natural.N, ghost b: natural.N, ghost m: natural.N) -> Eq(
+  natural.N, natural.mul(natural.add(a, b), m), natural.add(natural.mul(a, m), natural.mul(b, m))
+) {
+  ghost let s = natural.mul_swap(natural.add(a, b), m);
+  ghost let d = natural.mul_add(m, a, b);
+  ghost let x = natural.mul_swap(a, m);
+  ghost let y = natural.mul_swap(b, m);
+  auto
+}
+
+fn natural.mul_group(a: natural.N, b: natural.N, c: natural.N) -> Eq(
+  natural.N, natural.mul(natural.mul(a, b), c), natural.mul(a, natural.mul(b, c))
+) {
+  match a {
+    zero => auto,
+    succ(n) => {
+      ghost let less = natural.mul_group(n, b, c);
+      ghost let d = natural.add_mul(b, natural.mul(n, b), c);
+      auto
+    },
+  }
+}
+
+// `a (b c)` is `b (a c)`.
+fn natural.mul_middle(ghost a: natural.N, ghost b: natural.N, ghost c: natural.N) -> Eq(
+  natural.N, natural.mul(a, natural.mul(b, c)), natural.mul(b, natural.mul(a, c))
+) {
+  ghost let x = natural.mul_group(a, b, c);
+  ghost let y = natural.mul_group(b, a, c);
+  ghost let s = eq.cong(
+    natural.N, natural.N, fn(z: natural.N) => natural.mul(z, c), natural.mul(a, b),
+    natural.mul(b, a), natural.mul_swap(a, b)
+  );
+  auto
+}
+
+fn natural.mul_one(ghost x: natural.N) -> Eq(natural.N, natural.mul(x, natural.of(1)), x) {
+  ghost let a = natural.of_next(1, refl(Bool, true));
+  ghost let b = natural.of_zero(0, refl(Bool, true));
+  ghost let c = natural.mul_succ(x, natural.N.zero);
+  ghost let d = natural.mul_zero(x);
+  ghost let e = natural.add_zero(x);
+  auto
+}
+fn natural.less_order(p: natural.N, s: natural.N, z: natural.N, j: natural.N, w: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(p, s), natural.add(natural.add(z, natural.N.succ(j)), w)),
+  natural.add(p, natural.N.succ(natural.add(s, natural.add(natural.add(z, j), w))))
+) {
+  auto
+}
+
+// `x < y` and `z < w` give `x z < y w`.
+fn natural.less_mul(
+  ghost x: natural.N, ghost y: natural.N, ghost z: natural.N, ghost w: natural.N,
+  ghost p: natural.Less(x, y), ghost q: natural.Less(z, w)
+) -> natural.Less(natural.mul(x, z), natural.mul(y, w)) {
+  ghost let i: natural.N = p.w;
+  ghost let j: natural.N = q.w;
+  ghost let py: Eq(natural.N, y, natural.add(x, natural.N.succ(i))) = p.is;
+  ghost let qw: Eq(natural.N, w, natural.add(z, natural.N.succ(j))) = q.is;
+  ghost let a = natural.add_mul(x, natural.N.succ(i), w);
+  ghost let b = natural.mul_add(x, z, natural.N.succ(j));
+  ghost let whole: Eq(
+    natural.N, natural.mul(y, w),
+    natural.add(
+      natural.add(natural.mul(x, z), natural.mul(x, natural.N.succ(j))),
+      natural.add(w, natural.mul(i, w))
+    ),
+  ) = auto;
+  ghost let order: Eq(
+    natural.N,
+    natural.add(
+      natural.add(natural.mul(x, z), natural.mul(x, natural.N.succ(j))),
+      natural.add(natural.add(z, natural.N.succ(j)), natural.mul(i, w))
+    ),
+    natural.add(
+      natural.mul(x, z),
+      natural.N.succ(
+        natural.add(
+          natural.mul(x, natural.N.succ(j)), natural.add(natural.add(z, j), natural.mul(i, w))
+        ),
+      ),
+    ),
+  ) = natural.less_order(
+    natural.mul(x, z), natural.mul(x, natural.N.succ(j)), z, j, natural.mul(i, w)
+  );
+  natural.Less.less(
+    natural.add(
+      natural.mul(x, natural.N.succ(j)), natural.add(natural.add(z, j), natural.mul(i, w))
+    ),
+    auto
+  )
+}

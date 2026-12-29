@@ -601,3 +601,37 @@ fn the_laws_of_what_is_read_back_prove_no_more_than_is_so() {
     assert!(program(back, &format!("{chars}, {all}"), "encoding.chars_back(v, real)"));
     assert!(!program(back, chars, "encoding.chars_back(v, fn(ghost j, ghost lo, ghost hi) => auto)"));
 }
+
+/// The laws of `std/laws/bigmul.vow`: a product is worth the product, its sign follows from both, and long numbers are not covered.
+#[test]
+fn the_laws_of_products_of_big_numbers_prove_no_more_than_is_so() {
+    let dir = TempDir::new("bigmul_laws");
+    let program = |claim: &str, digits: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/bigint.vow\";\nimport \"std/laws/bigmul.vow\";\n\
+             fn claim(ref a: bigint.Int, ref b: bigint.Int, wa: bigint.Within(a, {digits}), wb: bigint.Within(b, {digits})) -> {claim} {{\n  {uses}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let sum = |part: &str, x: [&str; 4]| {
+        format!(
+            "Eq(natural.N, bigint.{part}(bigint.mul(a, b)), natural.add(natural.mul(bigint.{}(a), bigint.{}(b)), natural.mul(bigint.{}(a), bigint.{}(b))))",
+            x[0], x[1], x[2], x[3]
+        )
+    };
+    let law = |name: &str, digits: &str| format!("bigint.{name}(a, b, {digits}, {digits}, wa, wb, refl(Bool, true))");
+    let above = sum("above", ["above", "above", "below", "below"]);
+    let below = sum("below", ["above", "below", "below", "above"]);
+    assert!(program(&above, "200", &law("mul_above", "200")));
+    assert!(program(&below, "200", &law("mul_below", "200")));
+    assert!(!program(&below, "200", &law("mul_above", "200")));
+    assert!(!program(&sum("above", ["above", "above", "above", "below"]), "200", &law("mul_above", "200")));
+    // Beyond 200 by 1000 digits the program goes another way, of which nothing is proved.
+    assert!(!program(&above, "201", &law("mul_above", "201")));
+    let size = "bigint.Within(bigint.mul(a, b), 400)";
+    assert!(program(size, "200", &law("mul_within", "200")));
+    assert!(!program("bigint.Within(bigint.mul(a, b), 399)", "200", &law("mul_within", "200")));
+}
