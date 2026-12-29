@@ -586,7 +586,7 @@ proc main() -> i64 {
     wrong(why) => vmd.wrong_use(why),
     ok(options, rest) => if 0 < posix.given(options, "help")
       || 0 < posix.given(options, "version") {
-      let s = if 0 < posix.given(options, "help") { vmd.usage() } else { "vmd 0.3.0\n" };
+      let s = if 0 < posix.given(options, "help") { vmd.usage() } else { "vmd 0.3.1\n" };
       io.print_str(s);
       Str.drop(s);
       posix.free_given(options, rest);

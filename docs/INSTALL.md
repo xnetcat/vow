@@ -46,11 +46,11 @@ On Windows a program cannot call C and has no windows of its own yet ([the list]
 
 ## Other ways
 
-**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.3.0 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.3.0'`.
+**Options of the script.** Put them in front of `sh`, behind the `|`: `curl .. | VOW_VERSION=v0.3.1 sh`. In PowerShell set them first: `$env:VOW_VERSION = 'v0.3.1'`.
 
 | Variable | |
 |---|---|
-| `VOW_VERSION` | the release to install, such as `v0.3.0` |
+| `VOW_VERSION` | the release to install, such as `v0.3.1` |
 | `VOW_INSTALL_DIR` | the directory for `vow` |
 | `VOW_BASE_URL` | the address of the archives and `SHA256SUMS` |
 | `VOW_KEEP_PATH` | `1`: do not change `PATH` (only Windows) |

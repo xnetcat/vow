@@ -661,7 +661,7 @@ proc main() -> i64 {
     p, "EXPRESSION PATH",
     "What to look for (without -e and -f), files and directories; - is the standard input."
   );
-  let p = args.version(args.many(args.optional(p)), "0.3.0");
+  let p = args.version(args.many(args.optional(p)), "0.3.1");
   match args.read(p) {
     stop(status) => status,
     ok(a) => {
