@@ -156,3 +156,36 @@ fn first_is_least(v: vec.Vec(i64)) -> Bool {
   ok
 }
 proc test.the_proof() -> Bool { first_is_least(numbers(0, 500, 1)) }
+
+// What the network makes of the bits of `x`, each a number, with nothing behind it that would repair a wrong order.
+proc in_order(n: i64, x: i64) -> Bool {
+  let v = for i in 0..n with v: vec.Vec(i64) = vec.new() {
+    vec.push(v, i64.and(i64.shr_u(x, i64.and(i, 63)) +% i64.shr_u(i, 6) * (i +% x), 1))
+  };
+  if vec.len(v) <= 100 {
+    let turned(w, len, swaps, is) = sorted.few(
+      i64, fn(x) => x, fn(ghost a, ghost b, ghost is) => auto, v
+    );
+    let ok = for i in 1..vec.len(w) with ok: Bool = vec.len(w) == n { ok && w[i - 1] <= w[i] };
+    vec.drop(w);
+    ok
+  } else {
+    vec.drop(v);
+    false
+  }
+}
+
+// A network that sorts all zeros and ones sorts all numbers.
+proc test.the_network_alone() -> Bool {
+  let ok = for n in 0..15 with ok: Bool = true {
+    for x in 0..i64.shl(1, n) with ok: Bool = ok { ok && in_order(n, x) }
+  };
+  for n in 15..100 with ok: Bool = ok {
+    for k in 1..500 with ok: Bool = ok {
+      let x = (k + n) *% 6364136223846793005 *% 1442695040888963407;
+      // Ones, zeros and both in turn.
+      ok && in_order(n, i64.xor(x, i64.shr_u(x, 29))) && in_order(n, i64.shl(-1, i64.and(x, 63)))
+        && in_order(n, i64.shr_u(-1, i64.and(x, 63)))
+    }
+  }
+}

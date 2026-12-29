@@ -52,8 +52,8 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **Digits are appended one at a time**, and the length of the text goes through memory for each. Writing numbers as JSON takes 1.5 (whole) to
   2.3 times (floats) what `serde_json` takes. A builtin that appends eight bytes at once would help: eight digits made at once and copied with the
   builtins of today take fewer instructions and as many cycles.
-- **`sort.vec` for numbers** compares two at a time and takes 1.1 to 1.7 times what `sort_unstable` of Rust takes. It gets the order as a function and
-  cannot see that it is the one of the numbers; `sorted.vec` does, and is faster from 80 numbers on. Below that both take 1.3 times what Rust takes.
+- **`sort.vec` takes 1.1 to 1.7 times what `sort_unstable` of Rust takes for numbers.** It gets the order as a function and may not copy an element, so
+  for each pair it reads the place that the comparison has just chosen. `sorted.vec` copies the numbers and is as fast as Rust or faster at every length.
 - **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
   loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
 
