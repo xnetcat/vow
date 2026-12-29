@@ -51,13 +51,15 @@ On the 60 programs of `examples/`, each with all that it imports, together:
 
 | | Declarations |
 |---|---:|
-| proved | 16,329 |
+| proved | 12,665 |
+| proved, using axioms and functions without a body | 3,156 |
+| proved, using what was not judged | 508 |
 | believed | 8,725 |
 | not judged beyond their types | 15,444 |
 | not judged at all | 12,732 |
 | refused | 0 |
 
-Of the 15,444 there are 6,911 with linear values, 3,739 with `auto`, 2,767 with `decreases`, 1,766 that failed at something which was not judged, 198 with
+Of the 15,444 there are 6,897 with linear values, 3,698 with `auto`, 2,763 with `decreases`, 1,824 that failed at something which was not judged, 197 with
 texts, and the others with floating-point numbers or such data types. The library counts once for each program that imports it.
 
 Of its own 529 declarations it proves 307, and refuses none. Most of the others have linear values.
@@ -96,7 +98,7 @@ Proved, without an axiom of its own:
 - **Evaluation follows the rules**, and so does the test that a function ends and that a data type may exist.
 - **Laws of shifting and substitution**: shifting by nothing changes nothing, two shifts are one, a substitution undoes a shift, and a
   shift keeps a term in its scope.
-- **The program ends on every input** and reads nothing outside of its memory, like each `fn` in Vow. The reader takes any bytes.
+- **The reader and the checker end on every input** and touch no memory that is not theirs, like each `fn` in Vow. The reader takes any bytes. `main`, which gets the file and prints, is a `proc`.
 
 The proofs use eight laws of the library, which `vow check apps/vcheck/run.vow` lists: five on `vec.Vec`, two on `std.mem` and one on `Bytes`.
 
@@ -114,7 +116,7 @@ The proofs use eight laws of the library, which `vow check apps/vcheck/run.vow` 
 
 ## What has to be trusted
 
-The rules and what they are printed for; the reader and `run.vow`, as said above; the two checkers in Rust, which checked the proofs; the compiler that makes a program of
+The rules; the reader and `run.vow`, as said above; the two checkers in Rust, which checked the proofs; the compiler that makes a program of
 `apps/vcheck`, and the Rust compiler that made that one; the system and the processor.
 
 The checkers in Rust check the proofs about the checker in Vow, so a mistake in both of them could hide one in it. The gain is that a third
@@ -129,13 +131,18 @@ program, with written rules, looks at the same declarations.
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 1,174 damaged declarations of the test in the CI 194 were accepted by both, 728 refused by both, and 246 not judged; 6 had other marks in an arm. LONGN
+Of 1,174 damaged declarations of the test in the CI 194 were accepted by both, 728 refused by both, and 246 not judged; 6 had other marks in an arm. In the long run (20 seeds, 207,736
+damaged declarations: 35,729, 130,923, 40,232 and 852) the third accepted none that the second refuses, but for those marks.
 
 Differences that remain:
 
 - **Marks in arms.** The file says for each variable of an arm how it is owned, as the constructor does. The third checker takes what the constructor says. Damage to
   the copy is refused by the second only.
-- **`ref` on a parameter that is copied.** The second checker takes `ref x: i64` for `x: i64` in some comparisons of types. The third one refuses.
+- **`ref` on a parameter that is copied.** The second checker takes a function type with `ref x: i64` for one with `x: i64`. The third one refuses.
+- **`Type(0)` where `Own` is asked for.** The second takes `fn F() -> Own { i64 }`, [as it says](../LANGUAGE.md#71-linear-types). The third takes a type that may be copied only as an argument and where a term is checked
+  against `Own` itself.
+
+The second and the third of these make the third checker refuse what the second takes: 9 of the damaged declarations of the long run, and none of the library or the examples.
 
 The comparison found one mistake: the rules allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
@@ -216,7 +223,7 @@ What cost time, as a list for whoever works on the language or on `auto`:
 
 ## The way on
 
-The sizes of today's parts are lines of Rust without comments and tests. The sizes in Vow are estimates. This step has about 1,100 lines of rules and terms, 3,900 of checker and proofs, and 930 of reader and program.
+The sizes of today's parts are lines of Rust without comments and tests. The sizes in Vow are estimates. This step has about 1,100 lines of rules and terms, 3,800 of checker and proofs, and 930 of reader and program.
 
 | Part | Today | In Vow | Better proved, or checked afterwards |
 |---|---:|---:|---|
@@ -230,6 +237,6 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 
 Most to gain from Vow have the parts that decide: checkers, and the program that follows a certificate. Parts that only search or make things faster can stay as they are if something small checks what they make.
 
-Step 2 should be arithmetic. The two checkers in Rust share `crates/arith`, so a mistake there is the only one of a checker that nothing else can catch today, and `auto` is the reason for 3,739 of the declarations that are not judged.
+Step 2 should be arithmetic. The two checkers in Rust share `crates/arith`, so neither can find a mistake there, and `auto` is the reason for 3,698 of the declarations that are not judged.
 It needs a format for the reason that the solver gives (a sum of the known inequalities that cannot be, and the cases), a version 2 of the file above that has it at each `auto`, and a checker
 for it here. After that `decreases`, which mostly asks for the same inequalities, and then linear values.

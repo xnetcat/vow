@@ -23,6 +23,8 @@ stands in its README.
 | [`vtoml`](vtoml/README.md) | taplo, dasel | reading values of TOML, changing them with remarks and layout kept, and one layout for files |
 | [`vwc`](vwc/README.md) | GNU wc | counting lines, words, characters and bytes |
 
+[`vcheck`](../docs/internals/self.md) is no such tool: it is the checker for a part of the core language, in Vow, and `install.sh` leaves it out.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xnetcat/vow/main/install.sh | sh -s -- --tools      # vow and all of them
 vow build apps/vgrep/main.vow -o vgrep                                                           # one, from this directory
