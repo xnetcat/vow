@@ -10,6 +10,8 @@ state, messages and effects. The samples here are checked by `crates/cli/tests/g
 |---|---|
 | `std/ui/kit.vow` | the controls |
 | `std/ui/chart.vow` | bars and lines |
+| `std/ui/files.vow` | files that the user chooses |
+| `std/ui/prose.vow` | a field for text with headings, lists and emphasis, and the text as it looks |
 | `std/ui/valid.vow` | numbers and texts that were checked, with types that say so |
 | `std/ui/look.vow` | sizes, colours and type of a box; themes |
 | `std/ui/motion.vow` | springs |
@@ -430,6 +432,77 @@ quit
 | `picture FILE` | writes what the window shows as a PNG |
 | `quit` | ends the program, as the end of the file does |
 
+## The first picture from the server
+
+`dom.first(state, show, width, height)` draws a state on a server. `site.page_styled` puts the picture into the page as HTML, with its style sheet and with the state for the
+program in the browser. The page can be read before the program has arrived, and by programs that run no WebAssembly.
+
+```vow
+// native only: `answer`, for a server
+import "std/json.vow";
+import "std/site.vow";
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+
+type Model : Own { model(name: Str, cups: i64) } derive (free, json)
+type Msg { name, more }
+
+fn show(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
+  draw.within(draw.open(d, draw.Role.main, look.pad(look.col(12), 24)), fn(d) => {
+    let d = kit.field(d, kit.asks("name", "Who drinks it?"), s.name, Msg.name);
+    kit.button(d, kit.Kind.main, $"One more than {s.cups}", Msg.more)
+  })
+}
+
+// The page for this state.
+proc answer(ref s: site.Site, m: Model) -> http.Response {
+  let first(css, body) = dom.first(m, show, 1280, 800);
+  let data = json.to_str(Model.to_json(m));
+  Model.free(m);
+  site.page_styled(s, "Tea", css, body, data)
+}
+
+// In the browser: `data` is what `answer` wrote.
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  match json.read(data, Model.from_json) {
+    ok(m) => ui.done(m),
+    error(why) => {
+      Str.drop(why);
+      ui.done(Model.model("", 0))
+    },
+  }
+}
+
+proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  let model(name, cups) = m;
+  match msg {
+    name => {
+      Str.drop(name);
+      ui.done(Model.model(Str.clone(input.text), cups))
+    },
+    more => ui.done(Model.model(name, cups + 1)),
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, Model.free) }
+```
+
+- **The elements stay.** The program draws the same state and finds its elements there. It makes none of them again. [`WEB.md`](WEB.md#a-complete-application) shows a whole server; `site.open` and
+  `site.file` are the same for both kinds of page.
+- **What the server drew differently is corrected.** The program goes through the page once. A text, an attribute or an element that is not what `show` gives is changed, added or removed; the rest
+  stays. This happens when the window is not as wide as the server was told, or when `data` is another state than the picture.
+- **What the user has typed stays in its field**, with the focus, and `update` gets it as if it was typed after the start. The field is found by its `id`, also when it stands somewhere else now. When
+  the program has no field with that `id`, what was typed is gone, and the focus is in no other field. A button that is pressed before the program runs does nothing.
+- **Colours** for daylight and for the dark are both in the style sheet. What `show` asks of `draw.dark` is answered as in daylight.
+- **Dialogs and menus** that are open in the first picture are in the HTML, but nobody sees them until the program runs.
+- **`data` comes back from a page that the user controls**, like everything that a browser sends. It says what the page shows first, and nothing that a server may trust.
+- Text from the state stands as text everywhere in the page, and an address with `javascript:` becomes `about:invalid#refused`. The policy of the page has the hash of the style sheet, so
+  no other `style` element works in it.
+
 ## The controls
 
 All of them take the picture first. Those with `f` take a `kit.Field`, those with `id` a name that nothing else on the page has.
@@ -460,6 +533,108 @@ All of them take the picture first. Those with `f` take a `kit.Field`, those wit
 
 The keys are those of the [ARIA practices](https://www.w3.org/WAI/ARIA/apg/patterns/): arrows inside of a group, Tab from one to the next, Escape to
 close, Home and End, a letter for the next entry that begins with it. In a month PageUp and PageDown turn the page and keep the day.
+
+## Files and formatted text
+
+This page takes a letter and the papers that go with it. It runs in a browser only.
+
+```vow
+import "std/md.vow";
+import "std/ui/dom.vow";
+import "std/ui/files.vow";
+import "std/ui/kit.vow";
+import "std/ui/prose.vow";
+
+type Model : Own { model(letter: Str, shown: md.Doc, papers: vec.Vec(files.File), said: Str) }
+type Msg { letter, mark(x: prose.Mark), choose, chosen, send, sent, failed }
+
+proc free_model(m: Model) {
+  let model(letter, shown, papers, said) = m;
+  Str.drop(letter);
+  md.free(shown);
+  files.free(papers);
+  Str.drop(said);
+}
+
+fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
+  draw.within(draw.open(d, draw.Role.main, look.pad(look.col(16), 24)), fn(d) => {
+    let d = prose.field(
+      d, kit.asks("letter", "Letter"), 8, m.letter, Msg.letter, fn(x) => Msg.mark(x)
+    );
+    let d = prose.show(d, m.shown);
+    let d = files.field(
+      d, kit.help(kit.asks("papers", "Papers"), "PDF, up to 5 MB each."), m.papers, Msg.choose
+    );
+    let d = kit.button(d, kit.Kind.main, "Send papers", Msg.send);
+    draw.within(draw.open(d, draw.Role.status, look.plain()), fn(d) => draw.show(d, m.said))
+  })
+}
+
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.done(Model.model("", md.parse(""), vec.new(), ""))
+}
+
+proc say(m: Model, s: Str) -> ui.Step(Model, Msg) {
+  let model(letter, shown, papers, said) = m;
+  Str.drop(said);
+  ui.done(Model.model(letter, shown, papers, s))
+}
+
+proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match msg {
+    letter => {
+      let model(letter, shown, papers, said) = m;
+      Str.drop(letter);
+      md.free(shown);
+      ui.done(Model.model(Str.clone(input.text), md.parse(input.text), papers, said))
+    },
+    mark(x) => prose.mark(ui.done(Model, Msg, m), "letter", x, Msg.letter, Msg.failed),
+    choose => files.choose(ui.done(Model, Msg, m), "papers", ".pdf", true, Msg.chosen, Msg.failed),
+    chosen => {
+      let model(letter, shown, papers, said) = m;
+      files.free(papers);
+      ui.done(Model.model(letter, shown, files.of(input.text), said))
+    },
+    send => {
+      let ids = files.ids(m.papers);
+      files.send(ui.done(Model, Msg, m), "papers", ids, "/papers", Msg.sent, Msg.failed)
+    },
+    // What was sent is not sent again.
+    sent => {
+      let model(letter, shown, papers, said) = m;
+      files.free(papers);
+      say(Model.model(letter, shown, vec.new(), said), "The papers are there.")
+    },
+    failed => say(m, Str.clone(input.text)),
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, free_model) }
+
+proc main() {}
+```
+
+| Call | |
+|---|---|
+| `files.field(d, f, chosen, press)` | a button and the names and sizes of the files, which a screen reader tells when they change |
+| `files.choose(s, key, kinds, many, chosen, failed)` | opens the dialog of the browser. It does so only right after a press or a key |
+| `files.of(input.text)` | the files that `chosen` brings, each with `id`, `name`, `size` and `kind` |
+| `files.read(s, id, most, read, failed)` | the text in the file `id`, which must be UTF-8 and at most `most` bytes |
+| `files.send(s, key, files.ids(chosen), url, sent, failed)` | sends the files that are in the list, as a form does it: each as a field `file` for `std/multipart.vow` |
+| `prose.field(d, f, lines, value, edit, mark)` | a field for Markdown with a bar for bold, italic, heading, list and link. Ctrl+B and Ctrl+I work, too, and the browser can undo each |
+| `prose.mark(s, id, x, edit, failed)` | does what the bar says to the words or lines that are chosen, or takes it away when it is there |
+| `prose.show(d, doc)` | the text as it looks: headings, lists, quotes, tables and code |
+
+- The program gets a file's name, size, kind and content, and no path. Name and kind come from the user's system, so a server has to check what it receives.
+- The list of the program says what is sent. A file that is taken out of it, or a list that is emptied, is not sent again. When the user leaves the dialog without choosing, no message comes.
+- The field holds plain text and shows the signs of Markdown. What is pasted into it brings no markup.
+- `prose.show` shows HTML as text and a picture as its description, and loads nothing. A link with `javascript:`, `data:` or another address that `html.is_safe_url` refuses is only its words.
+- In the bar the arrow keys move from one button to the next, and Tab stops once.
+- In a window and in a terminal `failed` comes for all of these effects, with a text that says so.
 
 ## A control of your own
 
@@ -528,12 +703,12 @@ setting chooses between light and dark. `look.accented` changes the accent and `
 
 | Program | Shows | WebAssembly, bytes (gzip) |
 |---|---|--:|
-| `examples/ui/gallery.vow` | every control | 347,799 (103,847) |
-| `examples/ui/settings.vow` | a form that is saved in the browser only when all of it is right | 216,930 (66,659) |
-| `examples/ui/mail.vow` | a list of 100,000 messages with a search in all of them | 184,311 (59,995) |
-| `examples/ui/board.vow` | cards moved by pointer, finger and keyboard | 170,449 (54,342) |
+| `examples/ui/gallery.vow` | every control | 399,661 (109,950) |
+| `examples/ui/settings.vow` | a form that is saved in the browser only when all of it is right | 241,068 (68,434) |
+| `examples/ui/mail.vow` | a list of 100,000 messages with a search in all of them | 210,421 (61,247) |
+| `examples/ui/board.vow` | cards moved by pointer, finger and keyboard | 192,401 (55,844) |
 
-Each has 57 KB of JavaScript besides, which is the same for all.
+Each has 63 KB of JavaScript besides, which is the same for all. A page with a field of `std/ui/files.vow` has 2 KB more, one with `std/ui/prose.vow` too.
 
 ## Speed
 
@@ -546,11 +721,11 @@ A list of 100,000 messages has about 230 elements on the page.
 
 ## Limits
 
-- `std/site.vow` does not write the first picture on the server: the page is empty until the program runs. A page that has to be found by
-  search engines or read without WebAssembly is better written with `std/html.vow`.
+- Without WebAssembly the first picture from a server can be read and its links work, but no button and no form does. With `std/html.vow` a form can work without a program.
 - One page of `std/ui/dom.vow` at a time can be in a document. A second one fails with an error that says so.
 - The lines of `kit.list` and `kit.table` all have the same height.
 - `draw.each` keeps a line only in its own list. One that moves to another list is made anew.
-- There is no field for formatted text and none for files.
+- Files are chosen, and the bar of `prose.field` works, in a browser only. A file cannot be dropped onto the page.
+- `prose.field` shows the signs of Markdown while the text is written.
 - The controls speak English where they have words of their own: the names of months and "The month before", "Keep it".
 - Windows outside of a browser exist on macOS and Linux only ([Windows](#windows)). Terminals are another screen ([`TERMINAL.md`](TERMINAL.md#programs-that-fill-the-terminal)). [`internals/ui.md`](internals/ui.md) says what a screen has to do.

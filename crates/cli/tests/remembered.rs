@@ -212,6 +212,11 @@ import "std/vec.vow";
 import "std/html.vow";
 import "std/net.vow";
 import "std/ui/draw.vow";
+import "std/ui/parts.vow";
+type Row : Own { row(id: i64) } derive (free)
+fn Row.show(ref r: Row) -> html.Node(i64) { html.el(i64, "li") }
+fn Row.stamp(ref r: Row) -> i64 { r.id }
+type Rows : Own { rows(id: i64) } derive (free)
 type P: Type { p(a: i64, b: Bool) } derive(eq, hash)
 type Q: Type { q(p: P, n: i64) } derive(eq, hash)
 fn P.word(x: P) -> i64 { P.hash(x) }
@@ -234,7 +239,22 @@ proc test.index() -> Bool {
 }
 proc test.key() -> Bool { let e = html.key_text(i64, html.el(i64, "li"), "k"); let s = html.render(i64, e); let r = Str.len(s) > 0; let u = Str.drop(s); let u = html.free(i64, e); r }
 proc test.picture_key() -> Bool { let d = draw.local(i64, draw.new(i64), "menu", 0, fn(d, slot) => d); let r = vec.len(draw.Local, d.back.locals) == 1; draw.free(i64, d); r }
+proc slots(p: parts.Page(Rows, i64, Row, Row.stamp, Row.show)) -> i64 {
+  match p { unchecked(page, index) => { let n = vec.len(index); vec.drop(index); match page { page(state, shown, msgs, pending, next) => { Rows.free(state); Str.drop(shown); vec.drop(msgs); vec.free_all(pending, fn(x) => match x { pending(id, repeats, name, answer) => Str.drop(name) }); n } } } }
+}
+proc test.parts_index() -> Bool {
+  slots(parts.Page.unchecked(Rows, i64, Row, Row.stamp, Row.show, ui.Page.page(Rows.rows(1), "", vec.new(i64), vec.new(ui.Pending(i64)), 0), vec.new(parts.Entry))) == 0
+}
+proc test.part() -> Bool { let e = parts.Entry.entry(1, 2, 3); e.at == 2 }
 proc test.picture() -> Bool { let d = draw.local(i64, draw.new(i64), "menu", 0, fn(d, slot) => draw.text(i64, d, "a")); let r = 0 < Str.len(d.body); draw.free(i64, d); r }
+proc test.parts() -> Bool {
+  let s = Rows.rows(1);
+  let e = parts.whole(s, Row.show, fn(ref s: Rows, keep: (e: html.Node(i64), ref p: Row) -> html.Node(i64)) => { let r = Row.row(s.id); let e = keep(html.el(i64, "ul"), r); Row.free(r); e });
+  Rows.free(s);
+  let r = 0 < Str.len(e.body);
+  html.free(e);
+  r
+}
 proc test.map() -> Bool { let m = map.set(i64, map.new(i64), "k", 1); let r = map.len(i64, m) == 1; let u = map.free(i64, m, fn(x: i64) => Unit.unit); r }
 "#;
 
@@ -246,9 +266,9 @@ fn what_depends_on_the_outside_always_runs() {
     let first = test_in(&dir, &["t.vow"]);
     assert_eq!(first.status, Some(0), "{}{}", first.stdout, first.stderr);
     let mut want = said(&first);
-    assert_eq!(want.len(), 17);
+    assert_eq!(want.len(), 20);
     // Those that keep a hash inside of a map or a picture and do not look at it have nothing outside.
-    for (line, name) in want[15..].iter_mut().zip(["picture", "map"]) {
+    for (line, name) in want[17..].iter_mut().zip(["picture", "parts", "map"]) {
         assert!(line.starts_with(&format!("t.vow: test.{name}:")) || line.starts_with(&format!("t.vow: test.{name} ")), "{line}");
         *line = line.replace(" ran", " unchanged");
     }
@@ -607,7 +627,20 @@ fn hashes_do_not_leave_the_library_unseen() {
     // JSON objects go through the entries of a map. `ui` has a table like those of the maps for keyed children. The
     // fakes and `md` take an entry by its number, which is the one of its turn. `draw` names its parts and locals by the hash of a
     // text, and `dom` finds the class of a look by one; both only compare them, and who opens one of `HOLDERS` is noticed.
-    let ui = ["dom.class", "dom.grown", "draw.each_in", "draw.fill_index", "draw.local", "draw.look_up", "draw.part"];
+    // `parts.find` gives where a part begins in the page and the number of its first message. Both were counted along the page (`parts.collect`), and the stamp that
+    // comes with them is the one that was asked for. In `parts.index` only the slots depend on the secret, and only `parts.find` looks into them. The stamps are in the frames of
+    // the page, which the browser never gets: it gets operations, and a server sends `parts.whole`, which has no stamps. Which parts are kept does not change what is shown.
+    let ui = [
+        "dom.class",
+        "dom.grown",
+        "draw.each_in",
+        "draw.fill_index",
+        "draw.local",
+        "draw.look_up",
+        "draw.part",
+        "parts.find",
+        "parts.index",
+    ];
     let others = [
         "fake.crashed",
         "fake.env.var",

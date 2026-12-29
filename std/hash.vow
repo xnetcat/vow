@@ -9,8 +9,9 @@ import "std/vec.vow";
 import "std/list.vow";
 import "std/option.vow";
 
-// The hash `h` of what came before, and then `x`.
-fn hash.add(h: i64, x: i64) -> i64 { table.mix(i64.xor(h, x)) }
+// The hash `h` of what came before, and then `x`. `h` is mixed once more than `x`: with `h` and `x` in the same role `a, then b` would be `b, then a` when
+// both are hashes, and the lists `[[0]]` and `[[], []]` or two constructors of one type would have the same hash in every process.
+fn hash.add(h: i64, x: i64) -> i64 { table.mix(i64.xor(table.mix(h), x)) }
 
 fn hash.of_bool(b: Bool) -> i64 { if b { 1 } else { 0 } }
 

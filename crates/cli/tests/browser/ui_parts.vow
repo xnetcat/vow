@@ -1,0 +1,169 @@
+// `ui.vow` with a part (`std/ui/parts.vow`) for each element below the outermost one. `ui_page.js` describes trees for both. A line `@n` in an
+// element is a stamp that is wrong on purpose: it says that the element is the same as every other with this line.
+import "std/hash.vow";
+import "std/ui/parts.vow";
+
+extern proc test.log(n: i64, ref text: Str, number: i64) -> Unit = "test" "log";
+
+type Msg { set, hit(n: i64) }
+
+type Open : Own { nil, cons(e: html.Node(Msg), rest: Open) }
+
+type Part : Own { tree(s: Str), wrong(n: i64, s: Str) }
+
+fn stamp(ref p: Part) -> i64 {
+  match p {
+    tree(s) => hash.add(1, table.hash_str(s)),
+    wrong(n, s) => hash.add(2, n),
+  }
+}
+
+fn close(s: Open) -> Open {
+  match s {
+    nil => Open.nil,
+    cons(e, rest) => match rest {
+      nil => Open.cons(e, Open.nil),
+      cons(parent, more) => Open.cons(html.add(parent, e), more),
+    },
+  }
+}
+
+// The part `n` of the line between tabs.
+fn field(ref line: Str, from: i64, n: i64) -> Str decreases n {
+  let end = option.or(text.find_byte(line, 9, from), Str.len(line));
+  if 0 < n { field(line, end + 1, n - 1) } else { text.slice(line, from, end) }
+}
+
+fn number(ref line: Str, n: i64) -> i64 {
+  let s = field(line, 1, n);
+  let r = option.or(text.parse_i64(s), 0);
+  Str.drop(s);
+  r
+}
+
+fn one(e: html.Node(Msg), ref line: Str) -> html.Node(Msg) {
+  match text.byte_at(line, 0) {
+    '#' => html.key(e, number(line, 0)),
+    '=' => html.attr(e, field(line, 1, 0), field(line, 1, 1)),
+    '"' => html.text(e, field(line, 1, 0)),
+    '!' => html.on(e, field(line, 1, 0), Msg.hit(number(line, 2))),
+    'v' => html.value(e, field(line, 1, 0)),
+    'c' => html.checked(e, text.byte_at(line, 1) == '1'),
+    's' => html.selected(e, text.byte_at(line, 1) == '1'),
+    'R' => html.unchecked_html(e, field(line, 1, 0)),
+    _ => e,
+  }
+}
+
+fn read(ref s: Str, at: i64, open: Open, left: i64) -> Open decreases left {
+  if 0 < left && at < Str.len(s) {
+    let stop = option.or(text.find_byte(s, 10, at), Str.len(s));
+    let line = text.slice(s, at, stop);
+    let open = match text.byte_at(line, 0) {
+      '<' => Open.cons(html.el(field(line, 1, 0)), open),
+      '>' => close(open),
+      _ => match open {
+        nil => Open.nil,
+        cons(e, rest) => Open.cons(one(e, line), rest),
+      },
+    };
+    Str.drop(line);
+    read(s, stop + 1, open, left - 1)
+  } else {
+    open
+  }
+}
+
+fn free(s: Open) -> Unit {
+  match s {
+    nil => Unit.unit,
+    cons(e, rest) => {
+      html.free(e);
+      free(rest)
+    },
+  }
+}
+
+fn show(ref p: Part) -> html.Node(Msg) {
+  match read(
+    match ref p {
+      tree(s) => s,
+      wrong(n, s) => s,
+    },
+    0, Open.nil, 1000000000
+  ) {
+    nil => html.el("main"),
+    cons(e, rest) => {
+      free(rest);
+      e
+    },
+  }
+}
+
+// The end of the element that begins at `at`.
+proc after(ref s: Str, at: i64) -> i64 {
+  loop (at: i64 = at, depth: i64 = 0) -> i64 {
+    let stop = option.or(text.find_byte(s, 10, at), Str.len(s));
+    let c = text.byte_at(s, at);
+    let depth = if c == '<' { depth + 1 } else if c == '>' { depth - 1 } else { depth };
+    if depth == 0 || Str.len(s) <= stop { break(stop) } else { continue(stop + 1, depth) }
+  }
+}
+
+proc view(ref s: Str, keep: (e: html.Node(Msg), ref p: Part) -> html.Node(Msg)) -> html.Node(Msg) {
+  loop (at: i64 = 6, e: html.Node(Msg) = html.el(Msg, "main")) -> html.Node(Msg) {
+    if text.byte_at(s, at) == '<' {
+      let end = after(s, at);
+      let own = text.slice(s, at, end);
+      let mark = option.or(text.find(own, "\n@", 0), -1);
+      let p = if mark < 0 { Part.tree(own) } else { Part.wrong(text.byte_at(own, mark + 2), own) };
+      let e = keep(e, p);
+      match p {
+        tree(own) => Str.drop(own),
+        wrong(n, own) => Str.drop(own),
+      }
+      continue(end + 1, e)
+    } else if text.byte_at(s, at) == '"' {
+      let end = option.or(text.find_byte(s, 10, at), Str.len(s));
+      continue(end + 1, html.text(e, text.slice(s, at + 1, end)))
+    } else {
+      break(e)
+    }
+  }
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Str, Msg) {
+  test.log(-1, url, 0);
+  ui.listen(Str, Msg, ui.done(Str.clone(data)), "set", "set-tree", Msg.set)
+}
+
+proc update(s: Str, m: Msg, ref input: ui.Input) -> ui.Step(Str, Msg) {
+  match m {
+    set => {
+      Str.drop(s);
+      ui.done(Str.clone(input.text))
+    },
+    hit(n) => {
+      test.log(n, input.text, input.number);
+      ui.done(s)
+    },
+  }
+}
+
+fn Page() -> Own { parts.Page(Str, Msg, Part, stamp, show) }
+
+export proc page.start(data: Str, url: Str) -> Page() { parts.start(data, url, init) }
+export proc page.step(p: Page(), event: Str) -> Page() {
+  parts.step(event, stamp, show, p, update, view)
+}
+export proc page.stop(p: Page()) { parts.stop(p, fn(s: Str) => Str.drop(s)) }
+
+// What a server would send for the same description.
+export proc text_of(ref s: Str) -> Str {
+  let e = parts.whole(s, show, view);
+  let out = html.render(e);
+  html.free(e);
+  out
+}
+
+proc main() -> i64 { 0 }

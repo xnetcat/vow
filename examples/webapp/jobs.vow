@@ -1,5 +1,6 @@
 // The jobs of a crew, and everything that can happen to them. The server and the page in the browser both use this
 // file: a change is made in the browser at once with `board.apply`, and by the server with the same function.
+import "std/hash.vow";
 import "std/json.vow";
 
 // ----- One job -----
@@ -18,7 +19,7 @@ fn job.fits(ref title: Str, ref who: Str) -> Bool {
 // long, wherever it comes from, because no one can write such a value.
 type Job : Own {
   job(id: i64, title: Str, who: Str, done: Bool) where fits: job.fits(title, who),
-} derive (free, json)
+} derive (free, json, hash)
 
 type job.Checked : Own { ok(job: Job), failed(why: Str) }
 

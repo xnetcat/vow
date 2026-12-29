@@ -91,6 +91,72 @@ which would make it slower and larger.
 
 The WebAssembly comes from the compiler of this commit.
 
+## Parts that are drawn again only when they change
+
+`web/rows_parts.vow` is `web/rows.vow` with [`std/ui/parts.vow`](../docs/WEB.md#parts-that-are-drawn-again-only-when-they-change): each row is a part, and one whose value is the
+same is neither described nor compared.
+
+```sh
+vow build bench/web/rows.vow --target web -o target/bench/web/site --base /site/
+vow build bench/web/rows_parts.vow --target web -o target/bench/web/parts --base /parts/
+node bench/web/run.mjs target/bench/web --modules DIR --only vow,parts,vanilla,react --rounds 8 --cpu
+```
+
+8 rounds on 29 December 2026 on a machine with 8 threads and a load of 5 to 8. With `--cpu` the time counts in which the main thread was running. Lower quartile, median in parentheses.
+
+Script, ms:
+
+| | vow | vow, parts | vanilla | react 19.3.1 |
+|---|--:|--:|--:|--:|
+| create 1,000 rows | 16.9 (17.2) | 16.3 (21.7) | 6.7 (7.1) | 25.3 (29.4) |
+| replace 1,000 rows | 24.2 (35.1) | 24.0 (28.4) | 14.6 (15.6) | 41.9 (55.2) |
+| update every 10th of 1,000 | 9.1 (10.5) | 3.1 (3.7) | 0.6 (1.3) | 4.8 (8.9) |
+| select a row of 1,000 | 6.2 (8.3) | 2.0 (3.1) | 0.8 (1.3) | 1.9 (2.7) |
+| swap two of 1,000 | 5.4 (5.8) | 2.9 (4.0) | 0.7 (0.7) | 23.9 (31.6) |
+| remove one of 1,000 | 6.5 (10.2) | 3.9 (6.7) | 0.6 (0.6) | 2.5 (3.5) |
+| append 1,000 to 1,000 | 21.8 (22.3) | 14.5 (15.6) | 6.0 (6.9) | 30.4 (57.0) |
+| clear 1,000 rows | 7.5 (8.5) | 7.0 (8.8) | 8.4 (17.5) | 18.7 (19.1) |
+| create 10,000 rows | 131.0 (145.2) | 123.9 (146.0) | 73.1 (87.3) | 392.2 (525.5) |
+
+Script, layout and painting, ms:
+
+| | vow | vow, parts | vanilla | react 19.3.1 |
+|---|--:|--:|--:|--:|
+| create 1,000 rows | 102.6 (120.7) | 102.6 (117.1) | 91.8 (106.2) | 117.3 (130.1) |
+| replace 1,000 rows | 120.8 (152.4) | 123.5 (141.4) | 96.0 (103.3) | 160.1 (169.4) |
+| update every 10th of 1,000 | 38.2 (48.7) | 31.5 (34.1) | 30.3 (37.3) | 42.8 (45.1) |
+| select a row of 1,000 | 6.2 (8.3) | 2.5 (3.2) | 0.9 (1.3) | 2.0 (2.7) |
+| swap two of 1,000 | 22.4 (30.6) | 21.6 (42.8) | 17.2 (20.9) | 148.3 (160.5) |
+| remove one of 1,000 | 26.6 (34.4) | 26.8 (29.6) | 30.6 (36.0) | 23.3 (27.8) |
+| append 1,000 to 1,000 | 128.5 (140.5) | 124.5 (144.0) | 107.9 (132.0) | 146.1 (184.0) |
+| clear 1,000 rows | 8.3 (9.1) | 7.5 (9.4) | 8.9 (18.0) | 19.2 (20.0) |
+| create 10,000 rows | 957.1 (995.0) | 892.2 (939.9) | 731.4 (862.3) | 1133.1 (1385.1) |
+
+| | vow | vow, parts | vanilla | react 19.3.1 |
+|---|--:|--:|--:|--:|
+| memory when ready, KiB | 604 | 605 | 430 | 1571 |
+| memory with 1,000 rows, KiB | 867 | 867 | 715 | 5591 |
+| size, KiB | 124 | 133 | 3 | 651 |
+| size, gzip, KiB | 39 | 42 | 1 | 117 |
+
+A small change costs a third to a little over a half of the script that it costs without parts, and three to six times what it costs by hand: `view` still goes through all 1,000 rows and hashes
+each. Removing a row takes React less. The page is 9 KiB larger, 3 KiB with gzip.
+
+Size of the module in bytes, built with the compiler before `std/ui/parts.vow` and with the one that has it. `examples/webapp` uses parts now, the others do not:
+
+| | before | after |
+|---|--:|--:|
+| `bench/web/rows.vow` | 85,194 | 86,228 |
+| `bench/web/rows_kit.vow` | 168,606 | 168,605 |
+| `examples/web/queens.vow` | 119,453 | 120,227 |
+| `examples/webapp/browser.vow` | 291,941 | 306,361 |
+| `examples/books/page.vow` | 177,021 | 171,701 |
+| `examples/chat.vow` | 77,539 | 78,573 |
+| `examples/ui/gallery.vow` | 399,651 | 399,635 |
+| `examples/ui/settings.vow` | 241,057 | 241,042 |
+| `examples/ui/mail.vow` | 210,411 | 210,395 |
+| `examples/ui/board.vow` | 192,391 | 192,375 |
+
 ## The controls of `std/ui/`
 
 `web/rows_kit.vow` is the same table drawn with `std/ui/draw.vow`, where a row that did not change is skipped, and
