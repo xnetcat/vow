@@ -410,3 +410,30 @@ proc main() {
 ";
     runs("spawn-values", src, 0, "1\n2\n300\n6\n7000\n8\n1\n2\n3\n125\n45\n6\n4\n8\n9\n9\n");
 }
+
+/// Types with one constructor, each around the last one, 150 deep: passed as a whole, since the words of all of them would be too many locals (`rt/record.rs`). A smaller one beside it is not.
+#[test]
+fn a_thread_that_is_started_with_a_deep_value() {
+    let mut types =
+        String::from("type T0 { t0(n: i64) }\nproc in0(x: T0) -> i64 { match x { t0(n) => n } }\nproc of0(n: i64) -> T0 { T0.t0(n) }\n");
+    for k in 1..150 {
+        let j = k - 1;
+        types += &format!("type T{k} {{ t{k}(x: T{j}) }}\nproc in{k}(x: T{k}) -> i64 {{ match x {{ t{k}(y) => in{j}(y) }} }}\nproc of{k}(n: i64) -> T{k} {{ T{k}.t{k}(of{j}(n)) }}\n");
+    }
+    let src = format!(
+        "import \"std/chan.vow\";
+{types}
+proc later(s: chan.Sender(i64), a: T9, x: T149, b: T9) {{
+  match chan.send(s, in9(a) + in149(x) + in9(b)) {{ sent => Unit.unit, refused(n) => Unit.unit }};
+  chan.close(s)
+}}
+proc main() {{
+  let ends(s, r) = chan.new(i64, 1);
+  spawn later(s, of9(1), of149(20), of9(300));
+  match chan.recv(r) {{ closed => Unit.unit, got(n) => io.print_i64(n) }};
+  chan.finish(r, proc(x) => Unit.unit)
+}}
+"
+    );
+    runs("spawn-deep", &src, 0, "321\n");
+}

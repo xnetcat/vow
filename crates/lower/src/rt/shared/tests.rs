@@ -250,7 +250,7 @@ fn program_with(s: &Shape, page: i64, sparse: bool, rests: bool) -> Program {
             steps.push(call(leave, vec![]));
             steps.push(call(empty, vec![load(int(AREAS))]));
             steps.push(store(int(STORE_BYTES), int(0)));
-            steps.push(call(common, vec![int(0)]));
+            steps.push(call(common, vec![int(0), int(i64::MAX)]));
             steps.push(call(settle, vec![]));
             let none = if_(eq(load(int(LIVE_BLOCKS)), int(0)), eq(load(int(LIVE_BYTES)), int(0)), Expr::Bool(false), Ty::Bool);
             steps.push(check(none, LEAKED));

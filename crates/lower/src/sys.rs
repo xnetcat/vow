@@ -405,8 +405,12 @@ impl Lowerer<'_> {
                     let rest = perform(cx, *op, args, *give, After::Nothing, &out, &v);
                     cx.seq(room, rest)
                 }
-                ReadText => cx.bind(l.fns.rest_for(v[0].clone()), |cx, _| {
-                    cx.bind(load(v[1].clone()), |cx, len| {
+                ReadText => cx.bind(load(v[1].clone()), |cx, len| {
+                    // The rest comes first: a reservation can put the small blocks together and give back a part, and the others are then too few for a rest.
+                    // There will be no room if none is asked for and none is there.
+                    let now = sub(load(add(v[1].clone(), int(8))), len.clone());
+                    let some = prim(PrimOp::Or, vec![v[2].clone(), now]);
+                    cx.bind(l.fns.rest_for(v[0].clone(), some), |cx, _| {
                         let need = add(len.clone(), v[2].clone());
                         cx.bind(l.fns.str_reserve(v[1].clone(), need), |cx, s| {
                             cx.bind(sub(load(add(s.clone(), int(8))), len.clone()), |cx, room| {
@@ -434,7 +438,7 @@ impl Lowerer<'_> {
     /// What comes before an operation that may take long because nothing happens outside of the program (`rt/rest.rs`).
     fn rest_before(&mut self, op: SysOp, args: &[Expr]) -> Option<Expr> {
         match op {
-            SysOp::Read => Some(self.fns.rest_for(args[0].clone())),
+            SysOp::Read => Some(self.fns.rest_for(args[0].clone(), args[2].clone())),
             SysOp::Sleep => Some(self.fns.rest_until(args[2].clone())),
             SysOp::Watch => Some(self.fns.rest_many(args[2].clone(), args[1].clone())),
             _ => None,

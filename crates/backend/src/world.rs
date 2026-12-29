@@ -639,11 +639,12 @@ impl World {
                     _ => return Err(EAFNOSUPPORT),
                 };
                 // The low bits are the type; the rest are SOCK_CLOEXEC and SOCK_NONBLOCK.
-                self.add(match a[1] & 0xF {
+                let kind = match a[1] & 0xF {
                     1 => Kind::Socket { v6, bound: None },
                     2 => Kind::Datagram { v6, bound: None, arrived: VecDeque::new(), own: false },
                     _ => return Err(EINVAL),
-                })
+                };
+                self.add_as(kind, a[1])
             }
             SysOp::Connect => {
                 let far = address(&memory[at(1)..][..at(2)])?;
@@ -796,7 +797,7 @@ impl World {
                 }
                 self.pipes += 1;
                 for (i, writer) in [false, true].into_iter().enumerate() {
-                    let end = self.add(Kind::Pipe(self.pipes, writer))?;
+                    let end = self.add_as(Kind::Pipe(self.pipes, writer), a[1])?;
                     memory[at(0) + 4 * i..][..4].copy_from_slice(&(end as i32).to_le_bytes());
                 }
                 Ok(0)
@@ -979,6 +980,15 @@ impl World {
         let open = self.open.len() - 1;
         let handle = (0..1024).find(|h| !self.handles.contains_key(h)).ok_or(EMFILE)?;
         self.handles.insert(handle, open);
+        Ok(handle)
+    }
+
+    /// The same for something that is made with these flags, of which one says that nothing waits for it.
+    fn add_as(&mut self, kind: Kind, flags: i64) -> Result<i64, i64> {
+        let handle = self.add(kind)?;
+        if flags & 0o4000 != 0 {
+            self.at_once.insert(self.open.len() - 1);
+        }
         Ok(handle)
     }
 
@@ -1270,7 +1280,7 @@ impl World {
         if truncate && write {
             self.files[file].clear();
         }
-        self.add(Kind::File { file, at: 0, read, write, append })
+        self.add_as(Kind::File { file, at: 0, read, write, append }, flags)
     }
 
     /// The path that a name in the open directory `dir` has.

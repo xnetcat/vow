@@ -170,9 +170,9 @@ pub(super) fn uncounted(fb: &mut Fb, then: Expr) -> Expr {
 }
 
 impl FnTable {
-    /// Before a thread reads from the file `h`. Only a pipe that waits is known to wait for as long as nothing comes. A socket and a terminal can have a time
+    /// Before a thread reads `n` bytes from the file `h`. If that is 0 nothing waits. Only a pipe that waits is known to wait for as long as nothing comes. A socket and a terminal can have a time
     /// after which they do not (`net.set_timeouts`, `stty time`), and nothing else waits. A language server waits at such a pipe for hours.
-    pub(crate) fn rest_for(&mut self, h: Expr) -> Expr {
+    pub(crate) fn rest_for(&mut self, h: Expr, n: Expr) -> Expr {
         if self.gives_back == 0 {
             return int(0);
         }
@@ -200,7 +200,7 @@ impl FnTable {
             let body = ne0(call(worth, vec![]), some, int(0), Ty::I64);
             fb.finish("rt.rest_for", Ty::I64, body)
         });
-        call(f, vec![h])
+        ne0(n, call(f, vec![h]), int(0), Ty::I64)
     }
 
     /// Before a thread asks `poll` these two questions for `ns` nanoseconds, or for ever if that is negative: how many of them are over then.
@@ -267,9 +267,10 @@ impl FnTable {
                             fb.let_(Ty::I64, left, |fb, left| fb.seqs(set_time(&at, left), r))
                         })
                     });
-                    // A time that is none is for the system to refuse.
+                    // A time that is none is for the system to refuse, so it stays as it is. After a rest it could have become one.
                     let wrong = prim(PrimOp::Or, vec![s.clone(), sub_ns.clone()]);
-                    let some = if_(lt(wrong, int(0)), int(0), if_(long, ever, some, Ty::I64), Ty::I64);
+                    let some = if_(lt(sub_ns.clone(), int(1_000_000_000)), if_(long, ever, some, Ty::I64), int(0), Ty::I64);
+                    let some = if_(lt(wrong, int(0)), int(0), some, Ty::I64);
                     let some = ne0(call(worth, vec![]), some, int(0), Ty::I64);
                     let short = if_(eq(s, int(0)), lt(sub_ns, int(QUIET)), Expr::Bool(false), Ty::Bool);
                     if_(short, int(0), some, Ty::I64)

@@ -744,13 +744,16 @@ fn a_file_says_whether_it_waits() {
         s.sys(SysOp::Nonblock, &[3, 0x5421, how]);
         s.sys(SysOp::Flags, &[3, vow_ir::GET_FLAGS]);
     }
+    // One that was made so.
+    s.sys(SysOp::Pipe, &[BUF, 0o2_004_000]);
+    s.sys(SysOp::Flags, &[5, vow_ir::GET_FLAGS]);
     s.sys(SysOp::Flags, &[99, vow_ir::GET_FLAGS]); // EBADF
     let p = s.program(int(7));
-    let want = "0\n0\n0\n2048\n0\n0\n-9\n";
+    let want = "0\n0\n0\n2048\n0\n0\n0\n2048\n-9\n";
     let mut it = Interpreter::new(&p).expect("valid");
     assert_eq!(it.run_main().expect("runs"), Exit::Return(7));
     assert_eq!(String::from_utf8(it.take_output()).expect("text"), want);
-    let want = if cfg!(windows) { "0\n-38\n0\n-38\n0\n-38\n-38\n" } else { want };
+    let want = if cfg!(windows) { "0\n-38\n0\n-38\n0\n-38\n0\n-38\n-38\n" } else { want };
     for mode in NATIVE_MODES {
         let got = output(program(&install(&p, mode).0).stdout(Stdio::piped()));
         assert_eq!((String::from_utf8_lossy(&got.stdout).as_ref(), got.status.code()), (want, Some(7)), "{mode:?}");

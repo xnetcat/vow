@@ -3,9 +3,9 @@
 
 mod common;
 use common::*;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A tree of a million blocks of 32 bytes is made and dropped, with 100 strings that stay. Then comes the wait that the argument names. The program says
 /// how much memory it has before and after (in KiB, and 0 where there is no `/proc`), and how long it waited, in milliseconds. Of `naps` it also
@@ -34,16 +34,27 @@ proc peaks(n: i64, kept: vec.Vec(Str)) -> vec.Vec(Str) {
   }
 }
 
+// The number after `name` in the list. It is in KiB there, whatever the size of a page is.
+proc after(ref parts: text.List, ref name: Str, i: i64) -> i64 {
+  let word = text.nth(parts, i, "");
+  let here = word == name;
+  let over = Str.len(word) == 0;
+  Str.drop(word);
+  if here {
+    let n = text.nth(parts, i + 1, "0");
+    let kib = option.or(text.parse_i64(n), 0);
+    Str.drop(n);
+    kib
+  } else { if over { 0 } else { after(parts, name, i + 1) } }
+}
 proc rss() -> i64 {
-  match fs.read("/proc/self/statm") {
+  match fs.read("/proc/self/status") {
     ok(s) => {
       let parts = text.words(s);
-      let pages = text.nth(parts, 1, "0");
+      let kib = after(parts, "VmRSS:", 0);
       text.drop_list(parts);
-      let n = option.or(text.parse_i64(pages), 0);
-      Str.drop(pages);
       Str.drop(s);
-      n * 4
+      kib
     },
     error(code) => 0,
   }
@@ -112,6 +123,8 @@ proc main() -> i64 {
   let still = ms() - begin;
   let kept = peaks(3, vec.new());
   let before = rss();
+  // Whoever started this may wait for it. It is written before anything that waits.
+  if how == "read" { print_line("reads now") } else { Unit.unit };
   let begin = ms();
   wait(how);
   let took = ms() - begin;
@@ -124,6 +137,15 @@ proc main() -> i64 {
 }
 "#;
 
+/// With less than so many KiB a program has given its peak back.
+const SMALL: i64 = 12 << 10;
+
+/// How many KiB of memory a program has, on Linux.
+fn resident(id: u32) -> Option<i64> {
+    let status = std::fs::read_to_string(format!("/proc/{id}/status")).ok()?;
+    status.lines().find_map(|l| l.strip_prefix("VmRSS:")?.trim().strip_suffix(" kB")?.trim().parse().ok())
+}
+
 /// The naps of 100 ms after the peak.
 const NAPS: i64 = 60;
 
@@ -131,8 +153,6 @@ const NAPS: i64 = 60;
 fn a_quiet_program_gives_its_peak_back() {
     let dir = TempDir::new("quiet");
     let exe = built(&dir, "quiet", SOURCE);
-    /// When the input comes, after the start of the program.
-    const READ: u64 = 3_000;
     // Each wait: at least and less than so many milliseconds, and whether the memory goes back.
     let slack = 2_500;
     let waits = [
@@ -149,17 +169,29 @@ fn a_quiet_program_gives_its_peak_back() {
     ];
     let one = &|(how, least, gives): (&str, i64, bool)| {
         let mut child = Command::new(&exe).arg(how).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let mut input = child.stdin.take().unwrap();
+        let mut input = child.stdin.take();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        // How long it may take beyond `least`.
+        let mut slack = slack;
         if how == "read" {
-            // The peak takes about 0.2 s on a machine with nothing else to do.
-            std::thread::sleep(Duration::from_millis(READ));
-            input.write_all(b"x").unwrap();
-        } else {
-            assert!(child.wait().is_ok());
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(line.trim_end(), "reads now");
+            let begin = Instant::now();
+            // The input comes when the memory has gone back, or after a time in which it would have on any machine.
+            std::thread::sleep(Duration::from_millis(least as u64));
+            while resident(child.id()).is_some_and(|kib| kib >= SMALL) && begin.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // It reads to the end of the input, so that is closed here.
+            input.take().unwrap().write_all(b"x").unwrap();
+            slack += begin.elapsed().as_millis() as i64;
         }
+        let mut stdout = String::new();
+        output.read_to_string(&mut stdout).unwrap();
         drop(input);
         let out = child.wait_with_output().unwrap();
-        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success() && stderr.is_empty(), "{how}: {stdout}{stderr}");
         let n: Vec<i64> = stdout.split_whitespace().map(|x| x.parse().expect("numbers")).collect();
         let [before, after, took, kept, still] = n[..] else { panic!("{how}: {stdout}") };
@@ -170,7 +202,7 @@ fn a_quiet_program_gives_its_peak_back() {
         assert!((least..least + slack + late).contains(&took), "{how} took {took} ms, and 20 naps before the peak {still} ms");
         if cfg!(target_os = "linux") {
             assert!(before > 24 << 10, "{how}: a peak of {before} KiB is none");
-            assert_eq!(after < 12 << 10, gives, "{how}: of {before} KiB {after} are still there");
+            assert_eq!(after < SMALL, gives, "{how}: of {before} KiB {after} are still there");
         }
     };
     std::thread::scope(|scope| waits.map(|wait| scope.spawn(move || one(wait))).into_iter().for_each(joined));
@@ -330,5 +362,76 @@ proc some() -> i64 { let v = fill(1000, vec.new(i64)); let n = vec.len(v); vec.d
                 assert_eq!(has(name), *waits, "{target}: {name} in\n{text}");
             }
         }
+    }
+}
+
+/// Each time after a peak of 64 MB: reads of nothing from standard input, into bytes and into a text, five times, and the shortest of them in microseconds. Then waits for no file, with times that are
+/// none: the answer and the time afterwards, without a peak and after one.
+#[cfg(unix)]
+const NOTHING: &str = r#"
+proc least(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+proc bytes(ref h: io.Handle, n: i64, most: i64) -> i64 {
+  if n == 0 { most } else {
+    let k = count(make(21));
+    let begin = time.monotonic();
+    match io.read_once(h, Bytes.new(8, 0), 0, 0) { ok(b, k) => Bytes.drop(b), error(b, code) => Bytes.drop(b) };
+    let took = time.monotonic() - begin;
+    bytes(h, n - 1, least(most, took + k - k))
+  }
+}
+proc texts(ref h: io.Handle, n: i64, most: i64) -> i64 {
+  if n == 0 { most } else {
+    let k = count(make(21));
+    let begin = time.monotonic();
+    match io.read_text_once(h, "", 0) { ok(s, k) => Str.drop(s), error(s, code) => Str.drop(s) };
+    let took = time.monotonic() - begin;
+    texts(h, n - 1, least(most, took + k - k))
+  }
+}
+proc watch(peak: Bool, s: i64, ns: i64) {
+  let k = if peak { count(make(21)) } else { 0 };
+  let b = word.store(word.store(Bytes.new(16, 0), 0, s), 8, ns);
+  let code = match net.watch_once(b, 0) {
+    ok(b) => { print_line($"ok {word.load(b, 0)} {word.load(b, 8)}"); Bytes.drop(b); 0 },
+    error(b, code) => { print_line($"{code} {word.load(b, 0)} {word.load(b, 8)}"); Bytes.drop(b); k - k },
+  };
+  Unit.unit
+}
+proc main() {
+  match io.stdin() {
+    ok(h) => { print_line($"{us(bytes(h, 5, 1000000000))} {us(texts(h, 5, 1000000000))}"); match io.close(h) { ok => Unit.unit, error(code) => Unit.unit } },
+    error(code) => print_line("no input"),
+  };
+  watch(false, 0, 1000000000);
+  watch(true, 0, 1000000000);
+  watch(false, 1, -1);
+  watch(true, 1, -1);
+  watch(false, -1, 5);
+  watch(true, -1, 5)
+}
+"#;
+
+/// A read of 0 bytes does not wait, so there is no rest before it. A time that is none is none after a peak, too, and stays as it was.
+#[cfg(unix)]
+#[test]
+fn what_does_not_wait_or_is_wrong_has_no_rest() {
+    let dir = TempDir::new("nothing");
+    let exe = built(&dir, "nothing", &["import \"std/crypto/word.vow\";\nimport \"std/net.vow\";\n", TREES, NOTHING].concat());
+    // The input stays open, and nothing comes.
+    let mut child = Command::new(&exe).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let input = child.stdin.take().unwrap();
+    let out = child.wait_with_output().unwrap();
+    drop(input);
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(out.status.success() && lines.len() == 7, "{stdout}{stderr}");
+    // A rest begins with a wait of 50 ms.
+    let took: Vec<i64> = lines[0].split_whitespace().map(|x| x.parse().expect("numbers")).collect();
+    assert!(took.iter().all(|us| *us < 45_000), "reads of nothing took {took:?} us");
+    for pair in lines[1..].chunks(2) {
+        assert_eq!(pair[0], pair[1], "without a peak, and after one");
+    }
+    if cfg!(target_os = "linux") {
+        assert_eq!(lines[2..].iter().step_by(2).copied().collect::<Vec<_>>(), ["22 0 1000000000", "22 1 -1", "22 -1 5"]);
     }
 }

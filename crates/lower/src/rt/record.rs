@@ -6,6 +6,16 @@
 
 use super::*;
 
+/// A value of a type in a type in a type has the words of the innermost once in each of them, and all are locals. So a value is only passed as its fields as long
+/// as those of one `spawn` have no more words than this together. A deeper one is passed whole.
+const MOST: u64 = 256;
+
+/// The words of all values in a value of type `ty` that become locals.
+fn words(types: &Types, ty: Ty) -> u64 {
+    fields(types, ty)
+        .map_or(0, |all| all.iter().map(|f| types.value_slots(*f).saturating_add(words(types, *f))).fold(0, u64::saturating_add))
+}
+
 /// The types of the fields if a value of type `ty` is passed as those.
 fn fields(types: &Types, ty: Ty) -> Option<&[Ty]> {
     let Ty::Data(t) = ty else { return None };
@@ -44,22 +54,45 @@ impl FnTable {
             return Expr::Spawn { func, args };
         }
         let leave = self.leave();
+        let mut left = MOST;
+        let taken_apart = params.iter().map(|ty| {
+            let n = words(types, *ty);
+            let fits = fields(types, *ty).is_some() && n <= left;
+            left -= if fits { n } else { 0 };
+            fits
+        });
+        let taken_apart: Vec<bool> = taken_apart.collect();
+        let params = || params.iter().copied().zip(taken_apart.iter().copied());
         let run = self.memo(&format!("rt.spawned.{}", func.0), |_, _| {
             let mut given = Vec::new();
-            params.iter().for_each(|ty| parts(types, *ty, &mut given));
+            params().for_each(|(ty, fits)| if fits { parts(types, ty, &mut given) } else { given.push(ty) });
             let mut fb = Fb::new(&given);
             let mut locals = (0..given.len() as u32).map(|i| fb.p(i)).collect::<Vec<_>>().into_iter();
-            let args = params.iter().map(|ty| whole(types, *ty, &mut || locals.next().expect("a parameter for each part"))).collect();
+            let mut next = || locals.next().expect("a parameter for each part");
+            let args = params().map(|(ty, fits)| if fits { whole(types, ty, &mut next) } else { next() }).collect();
             let body = fb.seq(call(func, args), call(leave, vec![]));
             fb.finish("rt.spawned", Ty::Unit, body)
         });
+        if !taken_apart.contains(&true) {
+            return Expr::Spawn { func: run, args };
+        }
         // The arguments are evaluated in order, each before the next one is taken apart.
         let mut steps = Vec::new();
         let mut passed = Vec::new();
-        for (arg, ty) in args.into_iter().zip(params) {
-            let local = fresh(*ty);
-            steps.push(Step::Let(local, arg));
-            apart(types, *ty, local, fresh, &mut steps, &mut passed);
+        for (arg, (ty, fits)) in args.into_iter().zip(params()) {
+            let local = match arg {
+                Expr::Local(local) => local,
+                arg => {
+                    let local = fresh(ty);
+                    steps.push(Step::Let(local, arg));
+                    local
+                }
+            };
+            if fits {
+                apart(types, ty, local, fresh, &mut steps, &mut passed);
+            } else {
+                passed.push(Expr::Local(local));
+            }
         }
         steps.into_iter().rev().fold(Expr::Spawn { func: run, args: passed }, |then, step| match step {
             Step::Let(local, val) => Expr::Let { local, val: Box::new(val), body: Box::new(then) },

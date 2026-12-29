@@ -478,18 +478,14 @@ impl FnTable {
             let (kept, common) = (t.empty_kept(), t.empty_common());
             let mut fb = Fb::new(&[Ty::I64]);
             let rest = fb.p(0);
-            let less = |fb: &mut Fb, n: Expr| max(fb, int(0), sub(n, int(part)));
             let batches = call(first, vec![load(int(AREAS)), int(MIN_BLOCK)]);
             let shared = in_common(&mut fb, load(int(COMMON_BYTES)));
-            let then = fb.let_(Ty::I64, shared, |fb, n| {
-                let to = less(fb, n.clone());
-                let some = fb.seq(call(common, vec![to]), int(MORE));
-                ne0(n, some, batches, Ty::I64)
-            });
+            let some = fb.seq(call(common, vec![int(0), int(part)]), int(MORE));
+            let then = ne0(shared, some, batches, Ty::I64);
             let a = add(own(), int(NOWHERE));
             let mine = ne0(own(), load(add(a.clone(), int(KEPT_BYTES))), int(0), Ty::I64);
             let then = fb.let_(Ty::I64, mine, |fb, n| {
-                let to = less(fb, n.clone());
+                let to = max(fb, int(0), sub(n.clone(), int(part)));
                 let some = fb.seq(call(kept, vec![a.clone(), add(a, int(KEPT + 8 * (KEPT_CLASSES - 1))), to]), int(MORE));
                 ne0(n, some, then, Ty::I64)
             });
@@ -1000,34 +996,55 @@ impl FnTable {
     /// `rt.trim_common() -> Unit`: gives common blocks to the heap until there are half as many bytes of them as there may be.
     fn trim_common(&mut self) -> FuncId {
         self.memo("rt.trim_common", |t, _| {
-            let empty = t.empty_common();
             let mut fb = Fb::new(&[]);
             let limit = common_limit(&mut fb);
             let half = in_common(&mut fb, prim(PrimOp::ShrU, vec![limit, int(1)]));
-            let give = fb.let_(Ty::I64, half, |_, half| call(empty, vec![half]));
+            let give = fb.let_(Ty::I64, half, |_, half| t.common_down_to(half));
             let body = fb.seqs(vec![lock(), give], unlock());
             fb.finish("rt.trim_common", Ty::Unit, body)
         })
     }
 
-    /// `rt.empty_common(most) -> Unit`: gives common blocks to the heap, the largest first, until there are at most `most >= 0` bytes of them.
+    /// `rt.empty_common(most, n) -> Unit`: gives common blocks to the heap, the largest first, until there are at most `most >= 0` bytes of them, or it has given `n`
+    /// bytes: other threads put blocks there meanwhile, and a portion of a [`rest`](super::rest) does not become longer by that.
     /// The lock of the heap is held, that of the lists only to take each: others need not wait for the heap.
     pub(super) fn empty_common(&mut self) -> FuncId {
+        // Only a rest has a bound for `n`, and a program without one no such parameter.
+        let bounded = self.gives_back != 0;
         self.memo("rt.empty_common", |t, me| {
             let (release, last) = (t.release(), t.last_common());
-            let mut fb = Fb::new(&[Ty::I64]);
+            let mut fb = Fb::new(if bounded { &[Ty::I64, Ty::I64] } else { &[Ty::I64] });
             let most = fb.p(0);
+            let n = bounded.then(|| fb.p(1));
             let any =
                 if_(lt(most.clone(), load(int(COMMON_BYTES))), call(last, vec![int(COMMON + 8 * (COMMON_CLASSES - 1))]), int(0), Ty::I64);
             let any = in_common(&mut fb, any);
+            let any = match &n {
+                Some(n) => if_(lt(int(0), n.clone()), any, int(0), Ty::I64),
+                None => any,
+            };
             let body = fb.let_(Ty::I64, any, |fb, p| {
                 let b = sub(p.clone(), int(8));
-                let mut steps = uncount(size_of(load(b.clone())));
-                steps.push(call(release, vec![b]));
-                ne0(p, fb.seqs(steps, call(me, vec![most])), Expr::Unit, Ty::Unit)
+                let size = size_of(load(b.clone()));
+                let gone = |fb: &mut Fb, size: Expr, next: Vec<Expr>| {
+                    let mut steps = uncount(size);
+                    steps.push(call(release, vec![b]));
+                    fb.seqs(steps, call(me, next))
+                };
+                let gone = match n {
+                    Some(n) => fb.let_(Ty::I64, size, |fb, size| gone(fb, size.clone(), vec![most, sub(n, size)])),
+                    None => gone(fb, size, vec![most]),
+                };
+                ne0(p, gone, Expr::Unit, Ty::Unit)
             });
             fb.finish("rt.empty_common", Ty::Unit, body)
         })
+    }
+
+    /// The same without a bound for what is given.
+    fn common_down_to(&mut self, most: Expr) -> Expr {
+        let bound = (self.gives_back != 0).then(|| int(i64::MAX));
+        call(self.empty_common(), [most].into_iter().chain(bound).collect())
     }
 
     /// `rt.last_common(at) -> p`: takes a block from the common list at `at` or, if that is empty, from one before it. There is one.
@@ -1228,7 +1245,7 @@ impl FnTable {
     pub(super) fn more_shared(&mut self) -> FuncId {
         self.memo("rt.more", |t, _| {
             let (bump, empty, kept, take) = (t.bump(), t.empty_store(), t.empty_kept(), t.take());
-            let (common, own_all) = (t.empty_common(), t.empty_own());
+            let (common, own_all) = (t.common_down_to(int(0)), t.empty_own());
             let (slot_of, fit, carve) = (t.class_slot(), t.first_fit(), t.carve());
             let mut fb = Fb::new(&[Ty::I64]);
             let total = fb.p(0);
@@ -1242,7 +1259,7 @@ impl FnTable {
             // Without an area the word that would be read is the lock.
             let mine = ne0(own(), mine, Expr::Unit, Ty::Unit);
             let ours = in_common(&mut fb, load(int(COMMON_BYTES)));
-            let ours = fb.let_(Ty::I64, ours, |_, n| unless(le(n, int(COMMON_LEAST)), call(common, vec![int(0)])));
+            let ours = fb.let_(Ty::I64, ours, |_, n| unless(le(n, int(COMMON_LEAST)), common.clone()));
             let limit = max(&mut fb, store_limit(), int(QUICK_LIMIT));
             let limit = if_(le(total.clone(), int(REGION)), limit, int(0), Ty::I64);
             let stored = unless(le(load(int(STORE_BYTES)), limit), no_store(&mut fb));
@@ -1254,7 +1271,7 @@ impl FnTable {
             let everything = vec![
                 store(int(REFUSED), int(1)),
                 ne0(own(), call(own_all, vec![area()]), Expr::Unit, Ty::Unit),
-                call(common, vec![int(0)]),
+                common,
                 no_store(&mut fb),
                 store(int(LAST_TRY), int(2)),
             ];

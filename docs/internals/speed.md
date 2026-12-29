@@ -262,17 +262,17 @@ has none of it. Bytes of the whole file:
 |---|---:|---:|---:|---:|---:|---:|
 | prints a line | 1,501 | 1,501 | 1,568 | 1,568 | 155 | 155 |
 | a `Vec` of 1,000 numbers | 13,698 | 13,890 | 11,936 | 12,032 | 7,137 | 7,137 |
-| `par let` with two branches | 28,286 | 28,414 | 24,404 | 24,500 | 3,628 | 3,628 |
+| `par let` with two branches | 28,286 | 28,414 | 24,404 | 24,548 | 3,628 | 3,628 |
 | `time.sleep` once | 9,352 | 12,552 | 7,732 | 10,364 | 3,809 | 3,809 |
-| a thread and a channel | 22,014 | 28,094 | 18,920 | 23,908 | 12,960 | 12,960 |
+| a thread and a channel | 22,014 | 28,094 | 18,920 | 24,004 | 12,960 | 12,960 |
 
-What the second and third have more is the second try for pages of 2 MB. In the last one the optimiser puts nearly all of a rest into `Chan.await`, which has 5,687 bytes on x86-64 and did not stay a function of its own before. The parts, on
+What the second and third have more is the second try for pages of 2 MB. In the last one the optimiser puts nearly all of a rest into `Chan.await`, which has 5,675 bytes on x86-64 and did not stay a function of its own before. The parts, on
 ARM64 with `--no-opt`, where each is a function:
 
 | Part | Functions | Bytes |
 |---|---|---:|
 | when to begin, how long it is quiet, when to stop | `rt.rest_word`, `rt.looking`, `rt.tidying`, `rt.portions`, `rt.worth` | 1,804 |
-| small blocks put together | `rt.tidy`, `rt.tidy_own`, `rt.first_batch` | 1,284 |
+| small blocks put together | `rt.tidy`, `rt.tidy_own`, `rt.first_batch` | 1,276 |
 | pages given back | `rt.portion`, `rt.give`, `rt.give_part`, `rt.give_shared` | 1,136 |
 
 ## 6. The optimiser
