@@ -300,7 +300,9 @@ export async function runCases(context, report, wanted = []) {
       report(`ok      ${name} (${(performance.now() - start).toFixed(0)} ms)`);
     } catch (error) {
       failed++;
-      report(`FAILED  ${name}: ${error.stack ?? error}`);
+      // The stack of a Firefox does not say what the message was.
+      const stack = String(error.stack ?? error);
+      report(`FAILED  ${name}: ${stack.includes(error.message) ? stack : `${error.message}\n${stack}`}`);
     }
   }
   play.stop();
