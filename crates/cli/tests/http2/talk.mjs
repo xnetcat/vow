@@ -679,6 +679,29 @@ if (parts.includes("cuts")) {
     const right = want === null ? got === "" : got === want || got.startsWith("408");
     check(`${name}: ${what}`, r.why === "enough" && right && texts(r, 1).startsWith("408") && texts(r, 5) === "h2 GET /what a [-] [-] 0" && !ids.includes(9), [r.why, ids, got.slice(0, 100), texts(r, 1), goodbye(r)]);
   }))));
+  // The frame begins as soon as the body is waited for (with that the server gives a window), so that both have the same end. And a system that ends each read before its limit: that is no silence. A second body,
+  // which comes later, is still waited for then.
+  const [, before, f, , want] = list[1], down = (id) => frame(1, 4, id, fields(post));
+  await Promise.all(kinds.map(async ([name, o], n) => {
+    await Promise.all([4, 9, 200].map(async (k) => {
+      let over = false, begun = false;
+      const r = await hand(servers[n].port, [HELLO, down(1)], {
+        ms: 30000, ca: o.secure ? ca : undefined, enough: (f) => f.id === 5 && f.kind === 0 && f.flags & 1,
+        then: (g, c) => { if (g.kind === 8 && g.id === 1 && !begun) { begun = true; c.write(Buffer.concat([before, f.subarray(0, k)])); } if (g.id === 1 && g.kind === 0 && !over) { over = true; c.write(Buffer.concat([f.subarray(k), frame(1, 5, 5, fields(get))])); } },
+      });
+      check(`${name}: a frame that has to end with the body, cut after ${k}`, r.why === "enough" && [want, "408 Request Timeout\n"].includes(texts(r, 3)) && texts(r, 1).startsWith("408"), [r.why, texts(r, 1), texts(r, 3).slice(0, 100), goodbye(r)]);
+    }));
+    if (o.loop !== 1) return;
+    let over = false;
+    const r = await hand(servers[n].port, [HELLO, down(1), frame(1, 5, 7, fields({ ...get, ":path": "/early" }))], {
+      ms: 30000, ca: o.secure ? ca : undefined, enough: (f) => f.id === 11 && f.kind === 0 && f.flags & 1,
+      then: (g, c) => {
+        if (g.id === 7 && g.kind === 0) setTimeout(() => c.write(Buffer.concat([down(9), frame(1, 5, 11, fields(get)).subarray(0, 12)])), 1000);
+        if (g.id === 1 && g.kind === 0 && !over) { over = true; c.write(frame(1, 5, 11, fields(get)).subarray(12)); }
+      },
+    });
+    check(`${name}: reads that end early`, r.why === "enough" && texts(r, 1).startsWith("408") && texts(r, 11) === "h2 GET /what a [-] [-] 0", [r.why, r.frames.filter((f) => f.kind === 1).map((f) => f.id), texts(r, 1), goodbye(r)]);
+  }));
   // The same in the middle of a record of TLS: a relay keeps the last bytes of it until the time of the first body is over.
   const kept = new Map(), relays = [];
   await Promise.all([[3, 1], [3, 10], [4, 1], [4, 300], [4, 1900]].map(async ([n, k]) => {
@@ -741,7 +764,6 @@ if (parts.includes("limits")) {
   await Promise.all(kinds.map(async ([name, o]) => {
     const s = await serve({ threads: 8, wait: 60000, total: 1000, ...o });
     const flood = Buffer.concat(Array.from({ length: 1000 }, () => frame(0, 0, 3, Buffer.from("x"))));
-    let turn = 3;
     await Promise.all([
       // Frames without a pause. The body that they are for begins later: when its time is over as well, the server ends the connection, and what it has said may be lost.
       (async () => {
@@ -751,12 +773,19 @@ if (parts.includes("limits")) {
         });
         same(`${name}: a body that does not come, and many small frames`, [r.why, texts(r, 1).slice(0, 3)], ["enough", "408"]);
       })(),
-      // One request after the other, so that the server is never without one.
+      // Requests without a pause that are answered at once: they take the server no time that counts.
       (async () => {
-        const r = await hand(s.port, [HELLO, start(1), ...[3, 5, 7].map((id) => ask(id, "/slow?ms=60"))], {
-          ms: 20000, enough: (f) => f.kind === 3 && f.id === 1, then: (f, c) => { if (f.id > 1 && (f.kind === 0 || f.kind === 1) && f.flags & 1) { turn += 2; c.write(ask(turn + 4, "/slow?ms=60")); } },
+        let turn = 1;
+        const r = await hand(s.port, [HELLO, start(1), ...[3, 5, 7].map((id) => ask(id))], {
+          ms: 20000, enough: (f) => f.kind === 3 && f.id === 1, then: (f, c) => { if (f.id > 1 && f.kind === 0 && f.flags & 1) { turn += 2; c.write(Buffer.concat([ask(turn + 6), frame(8, 0, 0, u32(1000))])); } },
         });
         same(`${name}: a body that does not come, and requests that do`, [r.why, texts(r, 1).slice(0, 3)], ["enough", "408"]);
+      })(),
+      // While the server answers long ones nobody listens, and the body has its time after them.
+      (async () => {
+        const ids = Array.from({ length: 30 }, (_, i) => 3 + 2 * i);
+        const r = await hand(s.port, [HELLO, start(1), ...ids.map((id) => ask(id, "/slow?ms=60"))], { ms: 20000, enough: (f) => f.kind === 3 && f.id === 1 });
+        same(`${name}: a body that does not come, and long answers`, [r.why, texts(r, 1).slice(0, 3)], ["enough", "408"]);
       })(),
       // Over HTTP/1.1 a body that does not come is late after the same time.
       (async () => {
@@ -822,52 +851,102 @@ if (parts.includes("limits")) {
 }
 
 if (parts.includes("away")) {
-  // An answer takes three times as long as a message may, and nobody reads from the connection meanwhile. What has come by then is in time, however long the server was away. What
-  // has not come is late soon after, before anything else is answered.
+  // The time of a body runs while the server listens to its connection: not while a request of the same connection is answered, and not while no thread is free. An answer takes
+  // three times as long as a message may. A body that comes meanwhile is in time, one that does not come is late as long after it as it had left.
   certificate();
-  const ca = fs.readFileSync(`${dir}/cert.pem`);
-  const start = (id) => frame(1, 4, id, fields(post)), ask = (id, path) => frame(1, 5, id, fields({ ...get, ":path": path }));
+  const ca = fs.readFileSync(`${dir}/cert.pem`), wide = [PREFACE, frame(4, 0, 0, setting(4, 0x7fffffff)), frame(8, 0, 0, u32(0x7fff0000))], late = "408 Request Timeout\n";
+  const start = (id) => frame(1, 4, id, fields(post)), ask = (id, path = "/what") => frame(1, 5, id, fields({ ...get, ":path": path }));
   const big = bytes(1000000), pieces = (b, n) => Array.from({ length: Math.ceil(b.length / n) }, (_, i) => frame(0, (i + 1) * n >= b.length ? 1 : 0, 1, b.subarray(i * n, i * n + n)));
-  const slow = [ask(3, "/slow?ms=3000")], other = (id) => Buffer.concat([start(id), frame(0, 1, id, Buffer.from("whole"))]);
+  const slow = [ask(3, "/slow?ms=3000")], whole = (r, id) => Buffer.concat(r.frames.filter((f) => f.kind === 0 && f.id === id).map((f) => f.body)).toString("latin1");
+  const ended = (r) => r.frames.filter((f) => f.kind === 0 && f.flags & 1).map((f) => f.id), upTo = (...ids) => { const left = new Set(ids); return (f) => { if (f.kind === 0 && f.flags & 1) left.delete(f.id); return left.size === 0; }; };
+  // When this program did not run for 200 ms the last time. If the machine stood still, a body may have been late, and the case says nothing: it is tried again.
+  let stood = -1, last = performance.now();
+  const clock = setInterval(() => { const now = performance.now(); if (now - last > 200) stood = now; last = now; }, 20);
+  const steady = async (what, run) => {
+    for (let i = 1; ; i++) {
+      const from = performance.now();
+      const [yes, saw] = await run();
+      await sleep(50);
+      if (yes || i === 5 || stood < from) return check(what, yes, saw);
+    }
+  };
   // [what, what is asked for, what comes while that is answered, the answer to stream 1, what else is answered]
   const list = [
     ["a body that comes whole", slow, pieces(big, 16384), big.toString("latin1"), []],
     ["a body in many small frames", slow, pieces(big.subarray(0, 40000), 1), big.subarray(0, 40000).toString("latin1"), []],
     ["a body before two long answers", [...slow, ask(5, "/slow?ms=3000")], pieces(big, 16384), big.toString("latin1"), [5]],
-    ["a body and one that begins meanwhile", slow, [other(5), ...pieces(big, 16384)], big.toString("latin1"), [5]],
-    ["a body without its last byte", slow, [...pieces(big, 16384).slice(0, -1), frame(0, 0, 1, big.subarray(61 * 16384, -1)), ask(7, "/what")], "408 Request Timeout\n", [7]],
-    ["a short body without its last byte", slow, [frame(0, 0, 1, Buffer.from("b")), ask(7, "/what")], "408 Request Timeout\n", [7]],
-    ["a body that does not go on", slow, [ask(7, "/slow?ms=3000"), ask(9, "/slow?ms=3000")], "408 Request Timeout\n", [7, 9]],
+    ["a body and one that begins meanwhile", slow, [start(5), frame(0, 1, 5, Buffer.from("whole")), ...pieces(big, 16384)], big.toString("latin1"), [5]],
+    ["a body without its last byte", slow, [...pieces(big, 16384).slice(0, -1), frame(0, 0, 1, big.subarray(61 * 16384, -1)), ask(7)], late, [7]],
+    ["a body that does not go on", slow, [ask(7, "/slow?ms=1500"), ask(9)], late, [7, 9]],
   ];
   const kinds = [["http.serve_open", {}], ["http.serve", { loop: 3 }], ["http.next", { loop: 1 }], ["http.next with tokens", { loop: 2 }]].flatMap(([name, o]) => [[name, o], [`${name}, tls`, { ...o, secure: true }]]);
   await Promise.all(kinds.map(async ([name, o]) => {
-    const s = await serve({ threads: list.length, wait: 60000, total: 1000, ...o });
-    await Promise.all(list.map(async ([what, asks, then, want, more]) => {
-      let begun = false;
-      const left = new Set([1, 3, ...more]);
-      const r = await hand(s.port, [PREFACE, frame(4, 0, 0, setting(4, 0x7fffffff)), frame(8, 0, 0, u32(0x7fff0000)), start(1), frame(0, 0, 1, Buffer.alloc(0))], {
-        ms: 40000, ca: o.secure ? ca : undefined, enough: (f) => { if (f.kind === 0 && f.flags & 1) left.delete(f.id); return left.size === 0; },
-        // With its window the body is waited for.
-        then: (f, c) => { if (f.kind === 8 && f.id === 1 && !begun) { begun = true; c.write(Buffer.concat(asks)); setTimeout(() => c.write(Buffer.concat(then)), 500); } },
-      });
-      const ends = r.frames.filter((f) => f.kind === 0 && f.flags & 1).map((f) => f.id), got = Buffer.concat(r.frames.filter((f) => f.kind === 0 && f.id === 1).map((f) => f.body)).toString("latin1");
-      // The second long answer, or what was asked for last, comes after the word about the body.
-      const first = more.every((id) => id === 5 && what.includes("begins") || ends.indexOf(1) < ends.indexOf(id));
-      check(`${name}: ${what}`, r.why === "enough" && got === want && first && goodbye(r) === undefined, [r.why, ends, got.length, got.slice(0, 40), goodbye(r)]);
+    const more = { ms: 20000, ca: o.secure ? ca : undefined }, all = [];
+    const server = async (x) => { const s = await serve({ wait: 60000, total: 1000, ...o, ...x }); all.push(s); return s; };
+    // Runs `then` when the server has begun to wait for the body: with that it gives a window.
+    const waited = (then) => { let begun = false; return (f, c) => { if (f.kind === 8 && f.id === 1 && !begun) { begun = true; then(c); } }; };
+    const s = await server({ threads: 2 * list.length }), trials = list.map(([what, asks, then, want, others]) => steady(`${name}: ${what}`, async () => {
+      const r = await hand(s.port, [...wide, start(1), frame(0, 0, 1, Buffer.alloc(0))], { ...more, enough: upTo(1, 3, ...others), then: waited((c) => { c.write(Buffer.concat(asks)); setTimeout(() => c.write(Buffer.concat(then)), 500); }) });
+      return [r.why === "enough" && whole(r, 1) === want && goodbye(r) === undefined, [r.why, ended(r), whole(r, 1).length, whole(r, 1).slice(0, 40), goodbye(r)]];
     }));
-    s.p.kill();
-    // The only thread is busy with another connection when the body comes.
-    if (name.startsWith("http.serve")) {
-      const s = await serve({ threads: 1, wait: 60000, total: 1000, ...o }), more = { ms: 40000, ca: o.secure ? ca : undefined };
-      let begun = false, busy;
-      const r = await hand(s.port, [HELLO, start(1), frame(0, 0, 1, Buffer.alloc(0))], {
-        ...more, enough: (f) => f.id === 1 && f.kind === 0 && f.flags & 1,
-        then: (f, c) => { if (f.kind === 8 && f.id === 1 && !begun) { begun = true; busy = hand(s.port, [HELLO, ask(1, "/slow?ms=3000")], { ...more, enough: (f) => f.kind === 0 }); setTimeout(() => c.write(pieces(Buffer.from("all of it"), 4).reduce((a, b) => Buffer.concat([a, b]))), 500); } },
+    // Bodies that do not come end together, and hold up nothing before that.
+    trials.push(steady(`${name}: twenty bodies that do not come`, async () => {
+      const ids = Array.from({ length: 20 }, (_, i) => 11 + 2 * i), at = [];
+      const r = await hand(s.port, [...wide, ...ids.map(start), ask(51, "/slow?ms=3000")], { ...more, ms: 10000, enough: upTo(51, 53, ...ids), then: (f, c) => { if (f.kind === 0 && f.id === 51) c.write(ask(53)); if (f.kind === 3) at.push(performance.now()); } });
+      return [r.why === "enough" && ids.every((id) => texts(r, id) === late) && ended(r).slice(0, 2).join() === "51,53" && at.at(-1) - at[0] < 1000 && goodbye(r) === undefined, [r.why, ended(r), at.at(-1) - at[0], goodbye(r)]];
+    }));
+    // A limit that is shorter than a second. (With TLS the handshake would have no more time than that, too.)
+    const brief = await server({ threads: 4, total: 300 });
+    if (!o.secure) trials.push(steady(`${name}: a time of 300 ms`, async () => {
+      const r = await hand(brief.port, [...wide, start(1), frame(0, 0, 1, Buffer.from("a"))], { ...more, enough: upTo(1, 3, 5), then: (f, c) => { waits(f, c); if (f.kind === 3 && f.id === 1) c.write(Buffer.concat([frame(0, 1, 1, Buffer.from("b")), ask(5)])); } });
+      return [r.why === "enough" && texts(r, 1) === late && goodbye(r) === undefined, [r.why, ended(r), texts(r, 1), goodbye(r)]];
+    }));
+    const waits = (f, c) => { if (f.kind === 8 && f.id === 1 && !c.asked) { c.asked = true; c.write(ask(3, "/slow?ms=1000")); } };
+    // A frame in pieces does not make a body wait: that is late before the frame ends, which has its own time.
+    const slowly = await server({ threads: 4, total: 2000 });
+    trials.push(steady(`${name}: a frame byte by byte`, async () => {
+      const f = Buffer.concat([ask(3)]);
+      let k = 0, first = false, t;
+      const r = await hand(slowly.port, [...wide, start(1), frame(0, 0, 1, Buffer.from("a"))], {
+        ...more, enough: upTo(1, 3),
+        then: (x, c) => { if (x.kind === 3 && x.id === 1) first = k < f.length; waited((c) => { t = setTimeout(() => { t = setInterval(() => { if (k < f.length) c.write(f.subarray(k, ++k)); else clearInterval(t); }, 1600 / f.length); }, 1200); })(x, c); },
       });
-      same(`${name}: a body for which no thread is free`, [r.why, texts(r, 1), (await busy)?.why], ["enough", "all of it", "enough"]);
-      s.p.kill();
+      clearInterval(t);
+      return [r.why === "enough" && texts(r, 1) === late && first && goodbye(r) === undefined, [r.why, ended(r), texts(r, 1), first, goodbye(r)]];
+    }));
+    // The only thread is busy with another connection. What comes for this one meanwhile is in time.
+    if (name.startsWith("http.serve")) {
+      const busy = (s, ms) => hand(s.port, [HELLO, ask(1, `/slow?ms=${ms}`)], { ...more, enough: (f) => f.kind === 0 });
+      const one = await Promise.all(Array.from({ length: 5 }, () => server({ threads: 1 }))), wait = async (list) => { for (const [ms, f] of list) { await sleep(ms); f(); } };
+      const alone = (what, s, first, then, want) => steady(`${name}: ${what}, and no thread is free`, async () => {
+        const r = await hand(s.port, [...wide, ...first], { ...more, enough: upTo(...Object.keys(want).map(Number)), then });
+        await sleep(100);
+        return [r.why === "enough" && Object.entries(want).every(([id, x]) => texts(r, +id) === x) && goodbye(r) === undefined, [r.why, ended(r), Object.keys(want).map((id) => texts(r, +id)), goodbye(r)]];
+      });
+      const up = (id) => Buffer.concat([start(id), frame(0, 0, id, Buffer.from("a"))]), rest = (id) => frame(0, 1, id, Buffer.from("rest"));
+      const on = (id, go) => { let done = false; return (f, c) => { if (f.kind === 0 && f.id === id && !done) { done = true; go(c); } }; };
+      const both = (...fs) => { let own; return (f, c) => { if (c !== own) { own = c; for (const x of fs) x.now = x(); } for (const x of fs) x.now(f, c); }; };
+      trials.push(
+        alone("a body in pieces", one[0], [start(1), frame(0, 0, 1, Buffer.alloc(0))], both(() => waited((c) => wait([[0, () => busy(one[0], 3000)], [500, () => c.write(Buffer.concat(pieces(Buffer.from("all of it"), 4)))]]))), { 1: "all of it" }),
+        alone("a body after a long answer", one[1], [up(1), ask(3, "/slow?ms=2500")], both(() => on(3, (c) => wait([[100, () => busy(one[1], 1500)], [100, () => c.write(rest(1))]]))), { 1: "arest" }),
+        // Stream 1 has less time left than stream 3, and is late.
+        alone("two bodies after a long answer", one[2], [up(1)], both(() => waited((c) => wait([[600, () => c.write(up(3))], [50, () => c.write(ask(5, "/slow?ms=1500"))]])), () => on(5, (c) => wait([[50, () => busy(one[2], 2000)], [100, () => c.write(rest(3))]]))), { 1: late, 3: "arest" }),
+        alone("a frame in two pieces", one[3], [], both(() => { let done = false; return (f, c) => { if (f.kind === 4 && !done) { done = true; wait([[0, () => c.write(ask(3).subarray(0, 20))], [200, () => busy(one[3], 2500)], [100, () => c.write(ask(3).subarray(20))]]); } }; }), { 3: "h2 GET /what a [-] [-] 0" }),
+      );
+      if (!o.secure) trials.push(steady(`${name}: a request over HTTP/1.1 in two pieces, and no thread is free`, async () => {
+        const got = await new Promise((ok) => {
+          let all = "";
+          const c = net.connect(one[4].port, "127.0.0.1", () => c.write("GET /what HTTP/1.1\r\nho")), t = setTimeout(() => c.destroy(), 20000);
+          c.on("data", (d) => { all += d; c.destroy(); }).on("error", () => {}).on("close", () => { clearTimeout(t); ok(all); });
+          wait([[200, () => busy(one[4], 2500)], [100, () => c.write("st: a\r\n\r\n")]]);
+        });
+        return [got.startsWith("HTTP/1.1 200"), got.slice(0, 100)];
+      }));
     }
+    await Promise.all(trials);
+    for (const s of all) s.p.kill();
   }));
+  clearInterval(clock);
 }
 
 if (parts.includes("drips")) {

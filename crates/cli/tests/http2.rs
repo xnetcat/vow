@@ -76,13 +76,13 @@ fn frames_that_are_cut() {
     talk("cuts");
 }
 
-/// A body that is waited for gets no more time and no more memory because of what the client does beside it.
+/// A body that is waited for gets no more memory because of what the client does beside it, and more time only while the server answers something else.
 #[test]
 fn time_and_memory_of_bodies() {
     talk("limits");
 }
 
-/// Bodies that come while the server is busy with something else for longer than a message may take.
+/// The time of a body runs only while the server listens to its connection.
 #[test]
 fn bodies_behind_long_answers() {
     talk("away");

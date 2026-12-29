@@ -149,6 +149,8 @@ proc made(w: http.Waiting, ref q: http.Request) -> http.Turn(Unit) {
     10
   } else if Str.eq(path, "/named") {
     11
+  } else if Str.eq(path, "/early") {
+    12
   } else {
     0
   };
@@ -184,6 +186,11 @@ proc made(w: http.Waiting, ref q: http.Request) -> http.Turn(Unit) {
     11 => {
       let own = http.is_own_as(w, q, "shop.test, [::1]");
       http.Turn.go(u, http.respond(w, http.text(200, if own { "own" } else { "another" })))
+    },
+    // From now on each read ends at once when nothing is there, as if the system had ended it before its limit.
+    12 => {
+      net.set_at_once(w.i.r.h, true);
+      http.Turn.go(u, http.respond(w, http.text(200, "early")))
     },
     _ => {
       let r = told(q, w);
