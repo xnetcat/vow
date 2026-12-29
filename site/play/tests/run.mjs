@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The tests of play.js: suite.js in Node, and in a headless Chromium with the programs that have a page.
+// The tests of play.js: suite.js in Node, and in a headless Chromium or Firefox with the programs that have a page.
 //
 //   node site/play/tests/run.mjs [--node | --browser] [part of a name ..]
 //   node site/play/tests/run.mjs [--node | --browser] --speed
@@ -62,7 +62,7 @@ try {
 
   if (!flags.includes("--node")) {
     const { Browser, findBrowser } = await import("../../../crates/cli/tests/browser/cdp.mjs");
-    if (!findBrowser()) throw new Error("no browser found: VOW_BROWSER=/path/to/chromium names one");
+    if (!findBrowser()) throw new Error("no browser found: VOW_BROWSER=/path/to/chromium or /path/to/firefox names one");
     const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".wasm": "application/wasm" };
     let isolate = false; // whether the pages may have threads
     const roots = { play: PLAY, none: bases[0], wrong: bases[1], examples: path.join(ROOT, "examples"), docs: path.join(ROOT, "docs"), tests: import.meta.dirname };
@@ -77,7 +77,7 @@ try {
     await new Promise((go) => server.listen(0, "127.0.0.1", go));
     const browser = await Browser.start(path.join(TMP, "browser"));
     try {
-      for (const [where, names] of [["chromium", wanted], ["chromium with threads", ["threads"]]]) {
+      for (const [where, names] of [[browser.name, wanted], [`${browser.name} with threads`, ["threads"]]]) {
         if (isolate && (flags.includes("--speed") || (wanted.length > 0 && !wanted.includes("threads")))) continue;
         const page = await browser.page();
         await page.goto(`http://127.0.0.1:${server.address().port}/tests/page.html`);

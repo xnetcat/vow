@@ -46,7 +46,7 @@ async function open(name, width = 1440, height = 900) {
       if (expected !== undefined) assert.equal(await t.who(), expected, `${name}: after ${list}`);
     },
     async is(expression, expected) { await frames(); assert.deepEqual(await p.eval(expression), expected, `${name}: ${expression}`); },
-    mouse: (type, [x, y], buttons) => p.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 }),
+    mouse: (type, [x, y], buttons) => p.mouse(type, x, y, { button: "left", buttons }),
     async end() { assert.deepEqual(p.errors, [], name); },
   };
   return t;

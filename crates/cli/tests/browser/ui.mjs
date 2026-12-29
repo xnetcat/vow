@@ -252,7 +252,7 @@ await part("effects", async () => {
   await act("ghttp://other.example/"); assert.equal(await page.eval("location.host"), new URL(base).host);
   // Leaving the page for a script is refused.
   await page.eval("window.pwned = 0");
-  const gone = page.once("Page.frameNavigated").catch(() => null);
+  const gone = page.navigated().catch(() => null);
   await act("ljavascript:pwned=1").catch(() => {});
   await gone;
   assert.notEqual(await page.eval("window.pwned ?? 0"), 1);

@@ -1,9 +1,10 @@
 // Drives a headless Chromium over its debugging protocol from Node, without dependencies. For the tests
 // and the benchmark. The browser is found in the cache of Playwright; the variable VOW_BROWSER names another.
+// If that is a Firefox, it is driven over WebDriver BiDi (bidi.mjs): the same `Browser` and `Page` for the tests.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 /** The path of a browser, or null. */
 export function findBrowser() {
@@ -43,52 +44,58 @@ const KEYS = {
 const MODIFIERS = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
 
 export class Browser {
-  /** Starts a browser whose profile is in the new directory `dir`. `args`: more command line arguments. */
+  /** Starts a browser whose profile is in the new directory `dir`. `args`: more command line arguments, for a Chromium. */
   static async start(dir, args = []) {
     const path = findBrowser();
     if (!path) throw new Error("no browser found");
-    mkdirSync(dir, { recursive: true });
-    const child = spawn(
-      path,
-      [
-        "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
-        "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--mute-audio",
-        "--hide-scrollbars", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", `--user-data-dir=${dir}`,
-        ...args, "about:blank",
-      ],
-      { stdio: ["ignore", "ignore", "pipe"] },
-    );
+    if (/firefox/i.test(basename(path))) return (await import("./bidi.mjs")).Firefox.start(path, dir);
     const b = new Browser();
-    b.child = child;
-    b.dir = dir;
-    b.waiting = new Map();
+    b.name = "chromium";
     b.sessions = new Map();
-    b.next = 1;
-    b.kill = () => { try { child.kill("SIGKILL"); } catch {} };
-    process.on("exit", b.kill);
+    const address = await b.launch(path, [
+      "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
+      "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--mute-audio",
+      "--hide-scrollbars", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", `--user-data-dir=${dir}`,
+      ...args, "about:blank",
+    ], dir, /DevTools listening on (ws:\S+)/);
+    await b.connect(address);
+    return b;
+  }
+
+  /** Runs the program at `path` and gives the address that it writes to its standard error, found by `said`. */
+  async launch(path, args, dir, said) {
+    mkdirSync(dir, { recursive: true });
+    const child = spawn(path, args, { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, MOZ_CRASHREPORTER_DISABLE: "1" } });
+    Object.assign(this, { child, dir, waiting: new Map(), next: 1 });
+    this.kill = () => { try { child.kill("SIGKILL"); } catch {} };
+    process.on("exit", this.kill);
     const address = await new Promise((resolve, reject) => {
       let log = "";
       const timer = setTimeout(() => reject(new Error(`the browser did not start:\n${log}`)), 60000);
       child.stderr.on("data", (d) => {
         log += d;
-        const m = /DevTools listening on (ws:\S+)/.exec(log);
+        const m = said.exec(log);
         if (m) { clearTimeout(timer); resolve(m[1]); }
       });
       child.on("error", reject);
       child.on("exit", (code) => reject(new Error(`the browser ended with ${code}:\n${log}`)));
     });
-    child.on("exit", (code, signal) => { for (const w of [...b.waiting.values()]) w.reject(new Error(`the browser ended with ${code ?? signal} before it answered ${w.method}`)); });
-    b.socket = new WebSocket(address);
-    await new Promise((resolve, reject) => { b.socket.onopen = resolve; b.socket.onerror = () => reject(new Error("no connection to the browser")); });
-    b.socket.onmessage = (e) => {
-      const m = JSON.parse(e.data);
-      if (m.id) {
-        const w = b.waiting.get(m.id);
-        b.waiting.delete(m.id);
-        if (m.error) w?.reject(new Error(`${w.method}: ${m.error.message}`)); else w?.resolve(m.result);
-      } else b.sessions.get(m.sessionId)?.event(m.method, m.params);
-    };
-    return b;
+    child.on("exit", (code, signal) => { for (const w of [...this.waiting.values()]) w.reject(new Error(`the browser ended with ${code ?? signal} before it answered ${w.method}`)); });
+    return address;
+  }
+
+  async connect(address) {
+    this.socket = new WebSocket(address);
+    await new Promise((resolve, reject) => { this.socket.onopen = resolve; this.socket.onerror = () => reject(new Error("no connection to the browser")); });
+    this.socket.onmessage = (e) => this.received(JSON.parse(e.data));
+  }
+
+  received(m) {
+    if (m.id) {
+      const w = this.waiting.get(m.id);
+      this.waiting.delete(m.id);
+      if (m.error) w?.reject(new Error(`${w.method}: ${m.error.message}`)); else w?.resolve(m.result);
+    } else this.sessions.get(m.sessionId)?.event(m.method, m.params);
   }
 
   /** Rejects when no answer comes: a check that waits for ever says nothing about where it stands. */
@@ -105,7 +112,8 @@ export class Browser {
     });
   }
 
-  async page() {
+  /** A new page, of which `media` says what it is to prefer, as `{ "prefers-color-scheme": "dark" }`. */
+  async page(media) {
     const { browserContextId } = await this.send("Target.createBrowserContext");
     const { targetId } = await this.send("Target.createTarget", { url: "about:blank", browserContextId });
     const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
@@ -115,6 +123,7 @@ export class Browser {
     await page.send("Runtime.enable");
     await page.send("Network.enable");
     await page.send("Log.enable");
+    if (media) await page.send("Emulation.setEmulatedMedia", { features: Object.entries(media).map(([name, value]) => ({ name, value })) });
     return page;
   }
 
@@ -136,7 +145,7 @@ export class Browser {
 }
 
 /** Whether a question to a page has no answer because the page went away meanwhile. The browser has more than one way to say so. */
-const isGone = (e) => /Inspected target navigated|context was destroyed|Cannot find (default execution )?context|Promise was collected/.test(e.message);
+const isGone = (e) => /Inspected target navigated|context was destroyed|Cannot find (default execution )?context|Promise was collected|no such (frame|realm)|destroyed before|DiscardedBrowsingContext/.test(e.message);
 
 export class Page {
   constructor(browser, session, target) {
@@ -148,6 +157,8 @@ export class Page {
   close() { return this.browser.send("Target.closeTarget", { targetId: this.target }); }
 
   event(method, params) {
+    if (method === "Target.attachedToTarget" && params.targetInfo.type === "worker" && this.workers) { this.workers.now++; this.workers.ever++; }
+    if (method === "Target.detachedFromTarget" && this.workers) this.workers.now--;
     if (method === "Runtime.exceptionThrown") {
       const d = params.exceptionDetails;
       this.errors.push(d.exception?.description ?? d.text);
@@ -155,6 +166,10 @@ export class Page {
     if (method === "Runtime.consoleAPICalled") this.console.push(params.args.map((a) => a.value ?? a.description).join(" "));
     if (method === "Log.entryAdded" && params.entry.level === "error") this.errors.push(`${params.entry.text} ${params.entry.url ?? ""}`);
     if (method === "Network.requestWillBeSent") this.requests.push(params.request.url);
+    this.heard(method, params);
+  }
+
+  heard(method, params) {
     this.listeners = this.listeners.filter((l) => !(l.method === method && l.test(params) && (l.resolve(params), true)));
   }
 
@@ -231,18 +246,49 @@ export class Page {
   /** Clicks with the mouse on the middle of the element. */
   async click(selector, { modifiers = 0, button = "left" } = {}) {
     const { x, y } = await this.middle(selector);
-    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-    for (const type of ["mousePressed", "mouseReleased"])
-      await this.send("Input.dispatchMouseEvent", { type, x, y, button, clickCount: 1, modifiers });
+    await this.mouse("mouseMoved", x, y);
+    for (const type of ["mousePressed", "mouseReleased"]) await this.mouse(type, x, y, { button, modifiers });
     await this.frame();
+  }
+
+  /** One step of the mouse: "mouseMoved", "mousePressed" or "mouseReleased". */
+  mouse(type, x, y, { button = type === "mouseMoved" ? undefined : "left", buttons, modifiers } = {}) {
+    return this.send("Input.dispatchMouseEvent", { type, x, y, button, buttons, clickCount: 1, modifiers });
   }
 
   size(width, height, scale = 1) {
     return this.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: width < 600 });
   }
 
-  media(features) {
-    return this.send("Emulation.setEmulatedMedia", { features: Object.entries(features).map(([name, value]) => ({ name, value })) });
+  /** Runs the script `source` in every document before its own. */
+  beforeLoad(source) { return this.send("Page.addScriptToEvaluateOnNewDocument", { source }); }
+
+  /** Documents run none of their scripts from now on. */
+  noScripts() { return this.send("Emulation.setScriptExecutionDisabled", { value: true }); }
+
+  /** Resolves when the next document is loaded. */
+  loaded(ms) { return this.once("Page.loadEventFired", () => true, ms); }
+
+  /** Resolves when the frame has gone to another address. */
+  navigated() { return this.once("Page.frameNavigated"); }
+
+  /** Writes `text` where the focus is, as pasting does. */
+  insertText(text) { return this.send("Input.insertText", { text }); }
+
+  /** Requests for addresses like these, with `*`, fail from now on; none of them with `[]`. */
+  block(urls) { return this.send("Network.setBlockedURLs", { urls }); }
+
+  /** The workers that the page has and has had, `{ now, ever }`, from the next document on. */
+  async countWorkers() {
+    this.workers = { now: 0, ever: 0 };
+    await this.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    return this.workers;
+  }
+
+  /** What is used with a screen reader, `[{ role, name, level }]`, or null where the protocol cannot tell. */
+  async roles() {
+    const { nodes } = await this.send("Accessibility.getFullAXTree");
+    return nodes.filter((n) => !n.ignored).map((n) => ({ role: n.role?.value, name: n.name?.value ?? "", level: n.properties?.find((p) => p.name === "level")?.value.value }));
   }
 
   async screenshot(full = false) {

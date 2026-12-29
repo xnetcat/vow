@@ -1,0 +1,215 @@
+// Drives a headless Firefox over WebDriver BiDi, which it speaks itself, with no program in between: the `Browser` and
+// `Page` of cdp.mjs for it. VOW_BROWSER=/usr/bin/firefox chooses it.
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Browser, Page } from "./cdp.mjs";
+
+/** The keys that are not their own character, as WebDriver numbers them. */
+const KEYS = {
+  Alt: "\uE00A", Ctrl: "\uE009", Meta: "\uE03D", Shift: "\uE008", Enter: "\uE006", Tab: "\uE004", Escape: "\uE00C",
+  Backspace: "\uE003", Delete: "\uE017", ArrowUp: "\uE013", ArrowDown: "\uE015", ArrowLeft: "\uE012", ArrowRight: "\uE014",
+  Home: "\uE011", End: "\uE010", PageUp: "\uE00E", PageDown: "\uE00F",
+};
+/** As cdp.mjs takes them. */
+const MODIFIERS = [[1, "Alt"], [2, "Ctrl"], [4, "Meta"], [8, "Shift"]];
+
+/** Settings of a profile. What a page is to prefer can only be said for all of a browser. */
+function prefs(media) {
+  return {
+    // Scroll bars that take no room, as in the Chromium of the tests.
+    "ui.useOverlayScrollbars": 1,
+    "layout.css.prefers-color-scheme.content-override": media["prefers-color-scheme"] === "dark" ? 0 : 1,
+    "ui.prefersReducedMotion": media["prefers-reduced-motion"] === "reduce" ? 1 : 0,
+    // Nothing of its own goes to the network.
+    "app.update.disabledForTesting": true,
+    "datareporting.policy.dataSubmissionEnabled": false,
+    "browser.shell.checkDefaultBrowser": false,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "network.captive-portal-service.enabled": false,
+    "network.connectivity-service.enabled": false,
+  };
+}
+
+/** A value of the protocol as the JSON of it; what has no JSON, such as an element, is an empty object. */
+function value(v) {
+  switch (v.type) {
+    case "undefined": return undefined;
+    case "null": return null;
+    case "string": case "boolean": return v.value;
+    case "number": return Number(v.value);
+    case "array": return v.value.map(value);
+    case "object": return Object.fromEntries(v.value.map(([k, x]) => [typeof k === "string" ? k : value(k), value(x)]).filter(([, x]) => x !== undefined));
+    default: return {};
+  }
+}
+
+export class Firefox extends Browser {
+  /** `media`: what every page of this browser prefers. */
+  static async start(path, dir, media = {}) {
+    const b = new Firefox();
+    Object.assign(b, { name: "firefox", path, media, pages: new Map(), parents: new Map(), realms: new Map(), others: new Map() });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "user.js"), Object.entries(prefs(media)).map(([name, v]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(v)});\n`).join(""));
+    const address = await b.launch(path, ["--headless", "--no-remote", "--remote-debugging-port=0", "--profile", dir, "about:blank"], dir, /WebDriver BiDi listening on (ws:\S+)/);
+    await b.connect(`${address}/session`);
+    await b.send("session.new", { capabilities: {} });
+    await b.send("session.subscribe", {
+      events: ["log.entryAdded", "network.beforeRequestSent", "network.responseCompleted", "network.fetchError",
+        "browsingContext.contextCreated", "browsingContext.load", "script.realmCreated", "script.realmDestroyed"],
+    });
+    return b;
+  }
+
+  async page(media = this.media) {
+    // Another browser for what is preferred otherwise.
+    const key = (m) => JSON.stringify(prefs(m));
+    if (key(media) !== key(this.media)) {
+      if (!this.others.has(key(media))) this.others.set(key(media), Firefox.start(this.path, `${this.dir}-${this.others.size + 1}`, media));
+      return (await this.others.get(key(media))).page(media);
+    }
+    const { userContext } = await this.send("browser.createUserContext");
+    // A window of its own: a tab that is not in front draws no frames.
+    const { context } = await this.send("browsingContext.create", { type: "window", userContext });
+    const page = new FirefoxPage(this, undefined, context);
+    this.pages.set(context, page);
+    return page;
+  }
+
+  received(m) {
+    if (m.type === "event") return this.event(m.method, m.params);
+    const w = this.waiting.get(m.id);
+    this.waiting.delete(m.id);
+    if (m.type === "error") w?.reject(new Error(`${w.method}: ${m.error}: ${m.message}`)); else w?.resolve(m.result);
+  }
+
+  /** The page that a frame belongs to. */
+  pageOf(context) {
+    while (this.parents.get(context)) context = this.parents.get(context);
+    return this.pages.get(context);
+  }
+
+  event(method, params) {
+    if (method === "browsingContext.contextCreated") this.parents.set(params.context, params.parent);
+    else if (method === "script.realmCreated") {
+      if (params.type === "window") this.realms.set(params.realm, { context: params.context });
+      if (params.type === "dedicated-worker") {
+        const owner = this.realms.get(params.owners?.[0]);
+        this.realms.set(params.realm, { context: owner?.context, worker: true });
+        const workers = owner && !owner.worker && this.pageOf(owner.context)?.workers;
+        if (workers) { workers.now++; workers.ever++; this.realms.get(params.realm).counted = workers; }
+      }
+    } else if (method === "script.realmDestroyed") {
+      const gone = this.realms.get(params.realm);
+      if (gone?.counted) gone.counted.now--;
+      this.realms.delete(params.realm);
+    } else {
+      const context = params.context ?? params.source?.context ?? this.realms.get(params.source?.realm)?.context;
+      const page = this.pageOf(context);
+      // What has no page, such as an error of a worker of a worker, is nobody's to miss.
+      for (const p of page ? [page] : params.source ? this.pages.values() : []) p.event(method, params);
+    }
+  }
+
+  async close() {
+    for (const other of this.others.values()) await (await other).close();
+    await super.close();
+  }
+}
+
+class FirefoxPage extends Page {
+  get context() { return this.target; }
+
+  send(method) { assert.fail(`${method} is of the protocol of a Chromium`); }
+
+  command(method, params) { return this.browser.send(method, { context: this.context, ...params }); }
+
+  async close() {
+    await this.command("browsingContext.close");
+    this.browser.pages.delete(this.context);
+  }
+
+  event(method, params) {
+    if (method === "log.entryAdded") {
+      if (params.type === "console") this.console.push(params.args.map((a) => value(a)).join(" "));
+      else if (params.level === "error") this.errors.push(params.text);
+    } else if (method === "network.beforeRequestSent") {
+      const { url, request } = params.request;
+      this.requests.push(url);
+      if (params.isBlocked) {
+        const fails = this.blocked.some((pattern) => pattern.test(url));
+        this.browser.send(fails ? "network.failRequest" : "network.continueRequest", { request }).catch(() => {});
+      }
+    } else if (method === "network.responseCompleted") {
+      // A Chromium writes these two to its console; so that no test misses them here.
+      if (params.response.status >= 400) this.errors.push(`Failed to load resource: the server responded with a status of ${params.response.status} ${params.request.url}`);
+    } else if (method === "network.fetchError") {
+      const why = params.errorText.replace("NS_ERROR_NET_RESET", "ERR_CONNECTION_RESET").replace("NS_ERROR_NET_EMPTY_RESPONSE", "ERR_EMPTY_RESPONSE").replace("NS_ERROR_", "ERR_");
+      if (why !== "ERR_BINDING_ABORTED" && why !== "ERR_ABORTED") this.errors.push(`Failed to load resource: net::${why} ${params.request.url}`);
+    }
+    this.heard(method, params);
+  }
+
+  async goto(url) { await this.command("browsingContext.navigate", { url, wait: "complete" }); }
+
+  async eval(expression) {
+    const r = await this.browser.send("script.evaluate", { expression, target: { context: this.context }, awaitPromise: true, userActivation: true });
+    if (r.type === "exception") throw new Error(`${r.exceptionDetails.text}\n in ${expression.slice(0, 300)}`);
+    return value(r.result);
+  }
+
+  perform(source) { return this.command("input.performActions", { actions: [source] }); }
+
+  hold(type, keys) { return this.perform({ type: "key", id: "keyboard", actions: keys.map((k) => ({ type, value: KEYS[k] ?? k })) }); }
+
+  async key(name) {
+    const parts = name.length > 1 ? name.split("+") : [name];
+    await this.hold("keyDown", parts);
+    await this.hold("keyUp", parts.reverse());
+    await this.frame();
+  }
+
+  async mouse(type, x, y, { button = "left", modifiers = 0 } = {}) {
+    const held = MODIFIERS.filter(([bit]) => modifiers & bit).map(([, name]) => name);
+    const which = ["left", "middle", "right"].indexOf(button);
+    const actions = [{ type: "pointerMove", x: Math.round(x), y: Math.round(y) }];
+    if (type === "mousePressed") actions.push({ type: "pointerDown", button: which });
+    if (type === "mouseReleased") actions.push({ type: "pointerUp", button: which });
+    if (held.length && type === "mousePressed") await this.hold("keyDown", held);
+    await this.perform({ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions });
+    if (held.length && type === "mouseReleased") await this.hold("keyUp", held);
+  }
+
+  size(width, height, scale = 1) { return this.command("browsingContext.setViewport", { viewport: { width, height }, devicePixelRatio: scale }); }
+
+  async screenshot(full = false) {
+    const { data } = await this.command("browsingContext.captureScreenshot", { origin: full ? "document" : "viewport" });
+    return Buffer.from(data, "base64");
+  }
+
+  beforeLoad(source) { return this.browser.send("script.addPreloadScript", { functionDeclaration: `() => {\n${source}\n}`, contexts: [this.context] }); }
+
+  noScripts() { return this.browser.send("emulation.setScriptingEnabled", { enabled: false, contexts: [this.context] }); }
+
+  // Frames of the page load, too.
+  loaded(ms) { return this.once("browsingContext.load", (e) => e.context === this.context, ms); }
+
+  navigated() { return this.loaded(); }
+
+  /** As the editing commands of the page write it. */
+  async insertText(text) { assert(await this.eval(`document.execCommand("insertText", false, ${JSON.stringify(text)})`), "nothing has the focus"); }
+
+  async block(urls) {
+    this.blocked = urls.map((u) => new RegExp(`^${u.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`));
+    if (urls.length && !this.intercept) {
+      ({ intercept: this.intercept } = await this.browser.send("network.addIntercept", { phases: ["beforeRequestSent"], contexts: [this.context] }));
+    } else if (!urls.length && this.intercept) {
+      await this.browser.send("network.removeIntercept", { intercept: this.intercept });
+      this.intercept = undefined;
+    }
+  }
+
+  async countWorkers() { return (this.workers = { now: 0, ever: 0 }); }
+
+  async roles() { return null; }
+}

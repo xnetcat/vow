@@ -42,6 +42,40 @@ fn build(name: &str) -> PathBuf {
     out
 }
 
+/// The tests of modules of the library that compute with vectors, as WebAssembly with `simd128`, under Node and in a browser.
+#[test]
+fn vectors_compute_the_same_in_a_browser() {
+    let dir = work_dir("vectors-build");
+    let modules: Vec<PathBuf> = ["checksum", "blake3", "search"]
+        .iter()
+        .map(|name| {
+            let tests = std::fs::read_to_string(root().join(format!("crates/cli/tests/std/{name}.vow"))).expect("read");
+            let calls: String = tests
+                .lines()
+                .filter_map(|l| l.strip_prefix("proc ")?.split_once("() -> Bool"))
+                .filter(|(t, _)| t.starts_with("test."))
+                .map(|(t, _)| format!("  io.print_str(if {t}() {{ \"\\nok {t}\\n\" }} else {{ \"\\nfailed {t}\\n\" }});\n"))
+                .collect();
+            let source = dir.join(format!("{name}.vow"));
+            std::fs::write(&source, format!("{tests}\nproc main() -> i64 {{\n{calls}  0\n}}\n")).expect("write");
+            let built = |more: &[&str], out: PathBuf| {
+                let mut args = vec!["build", source.to_str().unwrap(), "--target", "wasm", "-o", out.to_str().unwrap()];
+                args.extend(more);
+                let res = vow(&args);
+                assert_eq!(res.status, Some(0), "{name}: {}{}", res.stdout, res.stderr);
+                out
+            };
+            let with = built(&[], dir.join(format!("{name}.wasm")));
+            let without = built(&["--no-simd"], dir.join(format!("{name}-scalar.wasm")));
+            assert_ne!(std::fs::read(&with).expect("read"), std::fs::read(without).expect("read"), "{name} has no vectors");
+            with
+        })
+        .collect();
+    let paths: Vec<&Path> = modules.iter().map(PathBuf::as_path).collect();
+    script("vectors", &paths, 300);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn no_string_can_add_markup() {
     let wasm = build("html");
