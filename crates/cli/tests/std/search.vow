@@ -54,8 +54,7 @@ proc random_text(rng: random.Rng, n: i64, k: i64) -> Made {
 // Whether `w` stands in `s` at `at`, from byte `i` on.
 fn slow_same(
   ref s: Str, ref w: Str, fold: Bool, at: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Bool
-  decreases Str.len(w) - i {
+) -> Bool decreases Str.len(w) - i {
   if i < Str.len(w) {
     let x = text.byte_at(s, at + i);
     let y = text.byte_at(w, i);
@@ -68,8 +67,7 @@ fn slow_same(
 
 fn slow_any(
   ref s: Str, ref words: vec.Vec(Str), fold: Bool, at: i64, j: i64, ghost lo: Eq(Bool, 0 <= j, true)
-) -> Bool
-  decreases vec.len(Str, words) - j {
+) -> Bool decreases vec.len(Str, words) - j {
   if j < vec.len(Str, words) {
     at + Str.len(vec.at(Str, words, j)) <= Str.len(s)
       && slow_same(s, vec.at(Str, words, j), fold, at, 0) || slow_any(s, words, fold, at, j + 1)
@@ -159,6 +157,10 @@ proc test.one_word() -> Bool { agree(1, 400, 140, 1, 1, 9) }
 proc test.empty_words() -> Bool { agree(2, 60, 80, 3, 0, 2) }
 proc test.a_long_word() -> Bool { agree(3, 60, 200, 1, 30, 70) }
 proc test.several_words() -> Bool { agree(4, 400, 140, 12, 1, 9) }
+// Two or three words of three bytes or more are compared, and all others are looked up in tables.
+proc test.two_or_three_words() -> Bool {
+  agree(6, 400, 140, 3, 3, 9) && agree(7, 200, 200, 2, 3, 4)
+}
 proc test.many_words() -> Bool { agree(5, 60, 140, 70, 3, 8) }
 
 // A word stands only at the place `at` of a text of `n` bytes: every `at`, and every end of the text.
@@ -180,8 +182,8 @@ proc test.each_place() -> Bool {
           );
           let ok = search.place(one, s, 0) == at && search.place(fold, s, 0) == at
             && search.place(several, s, 0) == at;
-          let ok = ok && search.place(one, s, at + 1) == -1 && search.place(several, s, at + 1)
-            == -1;
+          let ok = ok && search.place(one, s, at + 1) == -1
+            && search.place(several, s, at + 1) == -1;
           search.free(one);
           search.free(fold);
           search.free(several);
@@ -237,10 +239,16 @@ proc test.count() -> Bool {
       let mk(from, rng) = pick(rng, n + 1);
       let mk(size, rng) = pick(rng, n + 10);
       let one = loop (i: i64 = from, n: i64 = 0) -> i64 {
-        if i < from + size && i < Str.len(s) { continue(i + 1, if text.byte_at(s, i) == 'a' { n + 1 } else { n }) } else { break(n) }
+        if i < from + size && i < Str.len(s) {
+          continue(i + 1, if text.byte_at(s, i) == 'a' { n + 1 } else { n })
+        } else {
+          break(n)
+        }
       };
-      let ok = search.count(s, 'a', from, from + size) == one && search.count(s, 'a', from, from) == 0
-        && search.count(s, 'a', -5, n + 5) == search.count(s, 'a', 0, from) + search.count(s, 'a', from, n)
+      let ok = search.count(s, 'a', from, from + size) == one
+        && search.count(s, 'a', from, from) == 0
+        && search.count(s, 'a', -5, n + 5)
+          == search.count(s, 'a', 0, from) + search.count(s, 'a', from, n)
         && search.count(s, 'a' + 256, 0, n) == 0 && search.count(s, 'a' - 256, 0, n) == 0;
       Str.drop(s);
       if ok { continue(r + 1, rng) } else { break(false) }
@@ -254,5 +262,15 @@ proc test.nothing_to_look_for() -> Bool {
   let x = search.words(vec.new(Str), false);
   let ok = search.place(x, "abc", 0) == -1;
   search.free(x);
+  ok
+}
+
+// Without case the words are compared with a bit set that tells `a` from `A`, but also `@` from a backquote and `[` from `{`.
+proc test.bytes_that_are_no_letters() -> Bool {
+  let words = vec.push(vec.push(vec.push(vec.new(Str), "a@b"), "[x]"), "\x00\x01\x02");
+  let s = "A`B {X} \x20\x21\x22 ................................ A`B {X} A@B [X] a@b [x] \x00\x01\x02";
+  let ok = same(s, vec.clone(words, Str.clone), true);
+  let ok = same(s, words, false) && ok;
+  Str.drop(s);
   ok
 }

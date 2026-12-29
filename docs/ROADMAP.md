@@ -54,8 +54,8 @@ links. The order within a part is not a schedule. Times compared with other lang
   builtins of today take fewer instructions and as many cycles.
 - **`sort.vec` takes 1.1 to 1.7 times what `sort_unstable` of Rust takes for numbers.** It gets the order as a function and may not copy an element, so
   for each pair it reads the place that the comparison has just chosen. `sorted.vec` copies the numbers and is as fast as Rust or faster at every length.
-- **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
-  loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
+- **The search for more than three words, or for words of one or two bytes** (`std/search.vow`), looks up tables of 16 bytes, which is one instruction with
+  AVX2, NEON and `simd128` and a loop on x86-64 without AVX2: there it takes 50 times as long, 12 to 17 cycles for each byte.
 
 ## Safety
 

@@ -3,3 +3,7 @@
 - `sorted.vec` takes a third to a half of the time for 5 to 80 whole numbers: 12 cycles for each of 20 random numbers (38 before, 47 with `sort_unstable`
   of Rust) and 20 for each of 48 (40 before, 23 with Rust). A program with it is 3 KB smaller. New names: `sorted.few`, `sorted.pair`, `sorted.pair_in`, `sorted.eight`,
   `sorted.eights`, `sorted.across`, `sorted.ones`, `sorted.twos`, `sorted.fours`, `sorted.halving`, `sorted.merges` and `sorted.doubling`.
+- The search for two or three words of three bytes or more (`search.words`, and with it a `regex` such as `unlikely|likely|barrier`) takes 0.5 cycles for each byte on an x86-64
+  processor without AVX2, where it took 17. With AVX2 it is as fast as before. A program with such a search is 8 KB larger. New names: `search.Few`, `search.Bytes`, `search.Byte`,
+  `search.all_three`, `search.few_at`, `search.few_from`, `search.few_of`, `search.lanes`, `search.place_of_three`, `search.skip_few` and `search.spread`, and the constructor `few`
+  of `search.Search`.

@@ -4274,6 +4274,7 @@ fn regex.is_plain(ref r: regex.Regex, ref x: search.Search) -> Bool {
     },
     never => false,
     always => false,
+    few(_, _, _) => false,
     many(_, _, _) => false,
   }
 }
