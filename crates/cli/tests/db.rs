@@ -2579,6 +2579,51 @@ fn whole_numbers_of_checked_queries_on_postgres() {
     assert_eq!((ran.status, ran.text()), (Some(0), want));
 }
 
+/// A driver can be asked for a statement that has more parameters than values, or fewer. The server says that it is wrong; it is no answer without rows.
+#[test]
+fn a_statement_with_another_number_of_parameters() {
+    let types = |t: &[i32]| [&(t.len() as u16).to_be_bytes()[..], &t.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<_>>()].concat();
+    let (port, server) = serve(move |mut c| {
+        // What the server finds, and the types with which the statement is prepared then.
+        let cases: [(&[i32], &[i32]); 3] = [(&[23, 23], &[20]), (&[23], &[20, 0]), (&[23], &[20])];
+        let (mut n, mut asked) = (0, false);
+        rounds(&mut c, |round, _| {
+            let kinds: Vec<u8> = round.iter().map(|m| m.0).collect();
+            asked = !asked;
+            if asked {
+                assert_eq!(&kinds[..], b"PDS");
+                return [&msg(b'1', b"")[..], &msg(b't', &types(cases[n].0)), &msg(b'n', b""), READY].concat();
+            }
+            assert_eq!(&kinds[..], b"PBDES");
+            assert!(round[0].1.ends_with(&types(cases[n].1)), "{:?}", round[0]);
+            n += 1;
+            if n < 3 {
+                [&msg(b'1', b"")[..], &fault("08P01"), READY].concat()
+            } else {
+                [&msg(b'1', b"")[..], RAN].concat()
+            }
+        });
+        assert_eq!(n, 3);
+    });
+    let dir = Dir::new("counts");
+    let ran = db("counts").run(Target::Native, &[&format!("postgres://ada@127.0.0.1:{port}/shop")], b"", &dir.0);
+    server.join().unwrap_or_else(|_| panic!("{ran:?}"));
+    assert_eq!(
+        (ran.status, ran.text()),
+        (Some(0), "two for one: wrong: no (08P01)\none for two: wrong: no (08P01)\none for one: ok, 0 rows\n")
+    );
+    let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
+        eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
+        return;
+    };
+    let ran = db("counts").run(Target::Native, &[&address], b"", &dir.0);
+    let text = ran.text();
+    let lines: Vec<&str> = text.lines().collect();
+    // The type of a second parameter that is nowhere is not known.
+    let right = lines.len() == 3 && lines[0].ends_with("(08P01)") && lines[1].ends_with("(42P18)") && lines[2] == "one for one: ok, 1 rows";
+    assert!(right, "{text}");
+}
+
 // ----- Files ----------------------------------------------------------------------------
 
 /// `fs.resize`, `fs.lock` and `fs.find_lock` with two handles of one file.

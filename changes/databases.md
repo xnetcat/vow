@@ -23,3 +23,4 @@
   of the parameters, which is one round trip more.
 - Redis: a `subscribe` that the server refuses leaves the connection as it was. Attributes of RESP3 are read and left out; they ended the connection.
 - PostgreSQL: a carriage return ends a comment `--`, as it does on the server, also in checked queries.
+- PostgreSQL: a driver call for a checked query with fewer or more values than the statement has parameters was an answer without rows, though nothing had run. It is the error of the server now.

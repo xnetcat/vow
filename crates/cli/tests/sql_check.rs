@@ -569,7 +569,7 @@ fn what_is_accepted_runs() {
 /// The same on a real server, when `VOW_TEST_POSTGRES` names one as in `db.rs`. It uses a schema `vow_check` there.
 #[test]
 fn what_is_accepted_runs_on_postgres() {
-    let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
+    let Some((address, _alone)) = real_server() else {
         eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
         return;
     };
@@ -617,7 +617,7 @@ const TYPES_OF_POSTGRES: [&str; 32] = [
 /// Each operator and each function between values of each two types: what the check accepts, a server takes, `VOW_TEST_POSTGRES` as above.
 #[test]
 fn every_two_types_on_postgres() {
-    let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
+    let Some((address, _alone)) = real_server() else {
         eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
         return;
     };
@@ -741,7 +741,8 @@ fn every_two_types_on_postgres() {
     let ran = program("crates/cli/tests/db/queries.vow").run(Target::Native, &[&address], input.as_bytes(), &dir.0);
     assert_eq!(ran.status, Some(0), "{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
     let out = String::from_utf8_lossy(&ran.stdout).into_owned();
-    let lines: Vec<&str> = out.lines().filter(|l| !l.starts_with("schema: ")).collect();
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(!lines.iter().any(|l| l.starts_with("schema: ")), "{lines:?}");
     assert_eq!(lines.len(), asked.len());
     println!("{} of {} queries were accepted, and asked", asked.len(), queries.len());
     // The text '1' is no value of many types. A parameter beside a `char` and then beside a text has two types, which the documents say.
@@ -755,11 +756,36 @@ fn every_two_types_on_postgres() {
     assert!(faults.is_empty(), "{} do not run:\n{}", faults.len(), first.join("\n"));
 }
 
+/// The address in `VOW_TEST_POSTGRES`. Each of these tests makes the schema `vow_check` anew, so they run one after the other.
+fn real_server() -> Option<(String, std::sync::MutexGuard<'static, ()>)> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let address = std::env::var("VOW_TEST_POSTGRES").ok()?;
+    Some((address, ONE.lock().unwrap_or_else(|failed| failed.into_inner())))
+}
+
+/// Whether a parameter of `q` is in an argument of `substr`, `substring` or `round` behind the first one.
+fn in_a_later_argument(q: &str) -> bool {
+    let mut open: Vec<(bool, usize)> = Vec::new();
+    for (i, c) in q.char_indices() {
+        match c {
+            '(' => open.push((
+                ["substr", "substring", "round"].contains(&q[..i].trim_end().rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or("")),
+                0,
+            )),
+            ')' => drop(open.pop()),
+            ',' => open.iter_mut().rev().take(1).for_each(|(_, n)| *n += 1),
+            '?' if open.iter().any(|&(this, n)| this && n > 0) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// A whole number as a parameter gives what it gives when it is written into the query: for each function and operator that the check accepts, a
 /// small one and one of more than 32 bits. `VOW_TEST_POSTGRES` as above.
 #[test]
 fn numbers_as_parameters_and_written_out_on_postgres() {
-    let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
+    let Some((address, _alone)) = real_server() else {
         eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
         return;
     };
@@ -979,8 +1005,9 @@ fn numbers_as_parameters_and_written_out_on_postgres() {
     let ran = program("crates/cli/tests/db/queries.vow").run(Target::Native, &[&address], input.as_bytes(), &dir.0);
     assert_eq!(ran.status, Some(0), "{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
     let out = String::from_utf8_lossy(&ran.stdout).into_owned();
-    let lines: Vec<&str> = out.lines().filter(|l| !l.starts_with("schema: ")).collect();
-    assert_eq!(lines.len(), 2 * asked.len(), "{}", out.lines().take(3).collect::<Vec<_>>().join("\n"));
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(!lines.iter().any(|l| l.starts_with("schema: ")), "{}", lines[..3].join("\n"));
+    assert_eq!(lines.len(), 2 * asked.len(), "{}", lines[..3].join("\n"));
     println!("{} of {} queries were accepted, and asked with three numbers", asked.len() / 3, queries.len());
     assert!(asked.iter().any(|(q, _)| q.contains("(substring(t, ?) as text)")), "the one that the server takes for another function");
     let mut faults = Vec::new();
@@ -991,7 +1018,7 @@ fn numbers_as_parameters_and_written_out_on_postgres() {
             // A number that is written is an `integer` when it fits, and what is computed with it may not.
             || two[0].starts_with("R ") && two[1].contains("out of range")
             // In an argument that has to be an `integer`, a parameter is an `integer`, or as small as what it stands beside.
-            || of_the_size && ["substr", "round("].iter().any(|f| q.to_lowercase().contains(f));
+            || of_the_size && in_a_later_argument(&q.to_lowercase());
         if !good {
             faults.push(format!("{q} with {number}:\n    {}\n    {}", two[0], two[1]));
         }

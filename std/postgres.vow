@@ -1397,11 +1397,12 @@ proc postgres.settle(
       let g = postgres.collect(
         postgres.nothing(postgres.send(s, postgres.message(m, 'S', ""))), postgres.How.types
       );
-      if !postgres.fine(g.s) || vec.len(g.faults) != 0 || vec.len(g.kinds) != vec.len(types) {
+      if !postgres.fine(g.s) || vec.len(g.faults) != 0 {
         vec.drop(types);
         postgres.Types.error(g)
       } else {
         let got(s, names, kinds, cells, _, _, out, faults, _) = g;
+        // If the statement has more parameters than there are values, or fewer, the server says so when it gets them.
         let types = for i in 0..vec.len(kinds) with types: vec.Vec(i64) = types {
           let n = if text.byte_at(wide, i) == 'w' { postgres.wider(kinds[i]) } else { 0 };
           if n != 0 && i < vec.len(types) { vec.set(types, i, n) } else { types }

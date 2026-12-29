@@ -196,7 +196,7 @@ the same. The query stays one text however many values there are, and an empty l
 
 PostgreSQL gives a parameter the type of what stands beside it, down to the size: with `big = ? + 1` it would be an `integer`, and 5000000000 an error. In a checked query a whole number has 64 bits there: before
 the first run of a query with such parameters the client asks the server for their types, and prepares it with `bigint` in place of `integer` and `smallint`. That is one round trip more, once for each such query on a connection.
-Beside `real`, `double precision` and `numeric` the parameter has that type. The arguments of `substr`, `substring` and `round` behind the first one are an `integer`: a larger parameter is an error there, also deeper in such an argument. An index on an `integer` or `smallint` column is
+Beside `real`, `double precision` and `numeric` the parameter has that type. The arguments of `substr`, `substring` and `round` behind the first one are an `integer`. So is a parameter with which one begins, and a larger number is an error there. Deeper in such an argument a parameter has the type that the server finds, which can be an `integer` or a `smallint`, too. An index on an `integer` or `smallint` column is
 used as before. One on an expression, such as `(n + 1)`, is not used for `n + ? = ?`, which has 64 bits: write `n + cast(? as integer) = ?`.
 
 The sum of `bigint` values is a `numeric`, as with columns. So the sum of `n * ?`, `coalesce(n, ?)`, `case .. then ? else n end` or `n % ?` is one, when `n` is an `integer` or `smallint` and the parameter a whole number. A row type
