@@ -75,37 +75,43 @@ calls.vow:99:113: error[E2035]: the arithmetic solver could not prove `query.is_
    |                                                                                                                 ^
   = goal: false
   = the goal is false
-calls.vow:103:129: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
+calls.vow:103:132: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
     |
-103 | fn by_hand() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(sql.Value.null, query.Held.nil)) }
-    |                                                                                                                                 ^
+103 | fn by_hand() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(1, sql.Value.null, query.Held.nil)) }
+    |                                                                                                                                    ^
   = goal: false
   = the goal is false
-calls.vow:104:101: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
+calls.vow:104:145: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
     |
-104 | fn one_too_few() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.nil) }
+104 | fn of_another_kind() -> query.Args(query.Kinds.and(3, query.Kinds.nil)) { query.Args.args(query.Held.and(1, sql.Value.text("7"), query.Held.nil)) }
+    |                                                                                                                                                 ^
+  = goal: false
+  = the goal is false
+calls.vow:105:101: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
+    |
+105 | fn one_too_few() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.nil) }
     |                                                                                                     ^
   = goal: false
   = the goal is false
-calls.vow:105:116: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
+calls.vow:106:119: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
     |
-105 | fn one_too_many() -> query.Args(query.Kinds.nil) { query.Args.args(query.Held.and(sql.Value.int(1), query.Held.nil)) }
-    |                                                                                                                    ^
+106 | fn one_too_many() -> query.Args(query.Kinds.nil) { query.Args.args(query.Held.and(1, sql.Value.int(1), query.Held.nil)) }
+    |                                                                                                                       ^
   = goal: false
   = the goal is false
-calls.vow:106:149: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
+calls.vow:107:152: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
     |
-106 | fn a_pack_of_another_type() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(sql.Value.text("7"), query.Held.nil)) }
-    |                                                                                                                                                     ^
+107 | fn a_pack_of_another_type() -> query.Args(query.Kinds.and(1, query.Kinds.nil)) { query.Args.args(query.Held.and(1, sql.Value.text("7"), query.Held.nil)) }
+    |                                                                                                                                                        ^
   = goal: false
   = the goal is false
-calls.vow:107:175: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
+calls.vow:108:175: error[E2035]: the arithmetic solver could not prove `query.fit(kinds, values)`, argument 3 of `query.Args.args`, which was left out
     |
-107 | fn a_pack_of_another(p: query.Args(query.Kinds.and(1, query.Kinds.nil))) -> query.Args(query.Kinds.and(3, query.Kinds.nil)) { match p { args(values) => query.Args.args(values) } }
+108 | fn a_pack_of_another(p: query.Args(query.Kinds.and(1, query.Kinds.nil))) -> query.Args(query.Kinds.and(3, query.Kinds.nil)) { match p { args(values) => query.Args.args(values) } }
     |                                                                                                                                                                               ^
   = goal: query.fit(query.Kinds.and(3, query.Kinds.nil), values)
   = fact: query.fit(query.Kinds.and(1, query.Kinds.nil), values)
-  = the solver cannot exclude match values returns Bool { nil => false, and(v, more) => match v returns Bool { null => false, int(n) => false, real(x4) => false, text(s) => true, blob(s) => false } && match more returns Bool { nil => true, and(v1, more1) => false } } = false, match values returns Bool { nil => false, and(v, more) => match v returns Bool { null => false, int(n) => true, real(x4) => false, text(s) => false, blob(s) => false } && match more returns Bool { nil => true, and(v1, more1) => false } } = true, for which the goal is false; it did not look at `Eq(query.Args(query.Kinds.and(1, query.Kinds.nil)), p, query.Args.args(query.Kinds.and(1, query.Kinds.nil), values, x))`
-  = hint: `auto` knows the conditions of the `if`s around it, `ghost` parameters, loop invariants and lemmas in scope; let one of them say what is missing; or write a proof as argument 3
-22 error(s)
+  = the solver cannot exclude match values returns Bool { nil => false, and(k, v, more) => k == 3 && match v returns Bool { null => false, int(n) => false, real(x4) => false, text(s) => true, blob(s) => false } && match more returns Bool { nil => true, and(_, v1, more1) => false } } = false, match values returns Bool { nil => false, and(k, v, more) => k == 1 && match v returns Bool { null => false, int(n) => true, real(x4) => false, text(s) => false, blob(s) => false } && match more returns Bool { nil => true, and(_, v1, more1) => false } } = true, for which the goal is false; it did not look at `Eq(query.Args(query.Kinds.and(1, query.Kinds.nil)), p, query.Args.args(query.Kinds.and(1, query.Kinds.nil), values, x))`
+  = hint: it follows from this lemma, which `auto` uses here when it is declared before; its proof has to be written: `fn query.fit_is(ghost values: query.Held) -> query.fit(query.Kinds.and(3, query.Kinds.nil), values) where query.fit(query.Kinds.and(1, query.Kinds.nil), values) { auto }`
+23 error(s)
 more: vow guide E2035

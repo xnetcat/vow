@@ -71,13 +71,34 @@ int(2)
 error: wrong: `postgres.copy_in` sends the lines of a copy
 int(3)
 1 rows, 0 changed
-error: wrong: bind message supplies 0 parameters, but prepared statement "v39" requires 1 (08P01)
+error: wrong: bind message supplies 0 parameters, but prepared statement "vow_30" requires 1 (08P01)
 error: wrong: could not determine data type of parameter $2 (42P18)
 text("300000 times xend")
 1 rows, 0 changed
 error: mismatch: invalid input syntax for type uuid: "nouuid" (22P02)
 real(NaN) | real(inf) | real(-inf) | real(-2.5e-10) | real(1.0e-7) | real(5.0e-324)
 1 rows, 0 changed
+ok
+ok
+ok
+ok
+0 rows, 0 changed
+0 rows, 1 changed
+error: unsupported: late (0A000)
+int(2)
+1 rows, 0 changed
+0 rows, 0 changed
+error: unsupported: boom (0A000)
+error: unsupported: boom (0A000)
+error: unsupported: boom (0A000)
+int(1) | int(1)
+1 rows, 0 changed
+20000 in
+int(20000)
+1 rows, 0 changed
+error: wrong: this is no `copy .. from stdin`: it has run, and the lines went nowhere
+error: wrong: this is no `copy .. to stdout`: it has run, and gave no lines
+ok
 0 rows, 0 changed
 0 rows, 0 changed
 error: busy: canceling statement due to statement timeout (57014)

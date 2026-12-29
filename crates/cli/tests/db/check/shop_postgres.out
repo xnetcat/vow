@@ -287,7 +287,7 @@ select -name from users
 delete from users where nme = 1
     `nme`: the table `users` has no such column; it has id, email, name, password_hash, is_admin, prefs, created_at, updated_at
 select ? + 1
-    good int
+    good big
 select ?
     `?`: nothing tells PostgreSQL the type of this; write `cast(.. as ..)`
 select coalesce(?, name) from users

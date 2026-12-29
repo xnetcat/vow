@@ -56,6 +56,24 @@ select ?	i:1	i:2
 select repeat('x', 300000) || ?	t:end
 select ?::uuid	t:nouuid
 select 'NaN'::float8, 'Infinity'::float8, '-Infinity'::float8, ?::float8, 1e-7::float8, 5e-324::float8	r:-2.5e-10
+\script	drop table if exists vow_log, vow_flag, vow_loud; drop procedure if exists vow_twice(); drop function if exists vow_boom(), vow_loud(); create table vow_log(n int); create table vow_flag(b bool); insert into vow_flag values (false); create table vow_loud(t text)
+\script	create procedure vow_twice() language plpgsql as $$ begin insert into vow_log values (1); commit; if (select b from vow_flag) then raise exception 'late' using errcode = '0A000'; end if; end $$
+\script	create function vow_boom() returns int language plpgsql as $$ begin raise exception 'boom' using errcode = '0A000'; end $$
+\script	create function vow_loud() returns trigger language plpgsql as $$ begin raise notice '%', repeat('n', 1000); return new; end $$; create trigger loud before insert on vow_loud for each row execute function vow_loud()
+call vow_twice()
+update vow_flag set b = true
+call vow_twice()
+select count(*) from vow_log
+prepare mine as select 1
+select vow_boom()
+select vow_boom()
+select vow_boom()
+select count(*) filter (where name = 'mine'), count(*) filter (where statement = 'select vow_boom()') from pg_prepared_statements
+\copyraw	copy vow_loud from stdin	20000
+select count(*) from vow_loud
+\copyraw	insert into vow_loud values ('one')	3
+\copyout	select 1
+\script	drop table vow_log, vow_flag, vow_loud; drop procedure vow_twice(); drop function vow_boom(), vow_loud()
 \check
 set statement_timeout = 100
 select pg_sleep(5)

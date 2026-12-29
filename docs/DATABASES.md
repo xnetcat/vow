@@ -195,8 +195,16 @@ the same. The query stays one text however many values there are, and an empty l
 `query.postgres(text)` checks for PostgreSQL. Each of the two dialects accepts only the functions and types that its database has. A query that was checked for one is an error of the kind
 `unsupported` on a connection to the other, and is not sent.
 
+PostgreSQL gives a parameter the type of what stands beside it, down to the size: with `big = ? + 1` it would be an `integer`, and 5000000000 an error. In a checked query a whole number has 64 bits there: before
+the first run of a query with such parameters the client asks the server for their types, and prepares it with `bigint` in place of `integer` and `smallint`. That is one round trip more, once for each such query on a connection.
+Beside `real`, `double precision` and `numeric` the parameter has that type. The arguments of `substr`, `substring` and `round` behind the first one are an `integer`. So is a parameter with which one begins, and a larger number is an error there. Deeper in such an argument a parameter has the type that the server finds, which can be an `integer` or a `smallint`, too. An index on an `integer` or `smallint` column is
+used as before. One on an expression, such as `(n + 1)`, is not used for `n + ? = ?`, which has 64 bits: write `n + cast(? as integer) = ?`.
+
+The sum of `bigint` values is a `numeric`, as with columns. So the sum of `n * ?`, `coalesce(n, ?)`, `case .. then ? else n end` or `n % ?` is one, when `n` is an `integer` or `smallint` and the parameter a whole number. A row type
+with an `integer` for it does not compile; write `cast(sum(n * ?) as bigint)`.
+
 In PostgreSQL a parameter has one type for the whole statement, which the server finds from its first use. `? between a and b` and `? in (a, b)` with columns that are not texts, or that are `char(n)`,
-need `cast(? as bigint)` or the like. Values of `json` and `jsonb` are not compared, sorted or grouped in a checked query; `cast(data as text)` is.
+need `cast(? as bigint)` or the like. In `sql.run` and its like nothing is said to the server: write `cast(? as bigint)` there when the number may be larger than its neighbour. Values of `json` and `jsonb` are not compared, sorted or grouped in a checked query; `cast(data as text)` is.
 
 The compiler computes `query.verdict`, a function of the texts, and both of its checkers do. No database runs for it.
 
@@ -299,15 +307,19 @@ proc users(ref address: Str) -> sql.Count {
 ```
 
 Everything of `std/sql.vow` works on such a connection. `postgres.connect` gives one that also has `postgres.copy_in` and `postgres.copy_out` for many rows at once,
-and `postgres.listen`, `postgres.notify` and `postgres.wait`.
+and `postgres.listen`, `postgres.notify` and `postgres.wait`. A statement given to `postgres.copy_in` or `postgres.copy_out` that is no such `copy` runs, and is an error afterwards.
 
 - `?` becomes `$1`; `??` is the operator `?` of Postgres.
+- A statement is prepared once for each connection, under a name such as `vow_7`, and at most 250 are kept. When the server refuses a prepared statement before it runs, because a table has changed, it is
+  prepared anew and sent again; in a transaction the error is the program's. A statement that has begun to run is never sent twice. When the program has a statement of that name itself, the next name is
+  taken, and in a transaction one statement fails with 42P05 first.
+- While a statement is sent, `wait` begins anew only with bytes that the server takes, however few. More than 64 MB from the server before it has read a message is an error.
 - Whole numbers, `bool`, real numbers and `bytea` have types of their own. All other types come as the text that Postgres prints, so `numeric` keeps its digits.
 - `connect_timeout` in the address is the time to connect, in seconds, and 10 when nothing is said. A query may take as long as it wants, unless the options of `postgres.connect` have a `wait`.
 - A user or a password with one of the characters `@ : / ? # [ ] %` is written with `%40` and so on in an address. An error never shows a part of the address that can belong to it.
 - **Limits:** 1 GB for a statement or a parameter, as in the server, 600,000 rounds of SCRAM, and 65,536 notifications that nobody has asked for with `postgres.wait`. More is an error.
-- TLS is used unless the server is on this machine; `sslmode` in the address says otherwise. The certificate is always checked. A password is proved with SCRAM-SHA-256, and sent as
-  it is only over TLS. MD5 is refused.
+- TLS is used unless the server is on this machine; `sslmode` in the address says otherwise. The certificate is always checked. A password is proved with SCRAM-SHA-256, in the form of SASLprep (RFC 4013) that
+  the server and `psql` use: `²` is `2` there. It is sent as it is only over TLS. MD5 is refused.
 - **Not supported:** Unix sockets, cancelling a query, channel binding, and sending several queries at once.
 
 ## Redis
@@ -322,8 +334,12 @@ proc visit(ref c: redis.Conn, ref who: Str) -> redis.Got {
 }
 ```
 
-`redis.ask(c, command)` sends any command. `redis.all` sends many at once, and `redis.together` runs them as one transaction. `redis.subscribe` and `redis.wait` receive
-messages. A connection that has subscribed takes only commands about subscriptions, as Redis has it. A command that has no answer or several, such as `monitor` or `subscribe a b`, is refused before it
+`redis.ask(c, command)` sends any command. `redis.all` sends many at once, and `redis.together` runs them as one transaction: it sends `multi`,
+waits until the server takes it, and sends the commands and `exec`, so it waits twice for the network. After the error `said` none of them has run, unless its text says so. After `lost` the connection is over, and
+nobody knows whether they have run: the answer to `exec` may have been on its way. The program does not send `multi`, `exec` or `discard` between them. When it has sent `multi` itself before, `redis.together` sends
+nothing, and that transaction stays open. Between a `multi` and an `exec` of the program, `subscribe` and its like, `hello`, `reset` and `quit` are refused before they are sent.
+`redis.subscribe` and `redis.wait` receive
+messages. A connection that the server has subscribed to a channel takes only commands about subscriptions, as Redis has it, until it has left the last one; after `hello 3` it takes all. A command that has no answer or several, such as `monitor` or `subscribe a b`, is refused before it
 is sent. Connecting takes at most 10 seconds, unless the options of `redis.connect` say otherwise. 65,536 messages wait at most for `redis.wait`. Clusters and sentinels are not supported. This client was tested against a server that the tests script, and not against Redis itself.
 
 ## Keys and values in a file

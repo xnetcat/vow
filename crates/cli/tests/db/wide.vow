@@ -1,0 +1,38 @@
+// The letters of `query.wide` for texts in which something looks like a function whose arguments are of the type `integer`.
+import "std/query.vow";
+import "std/query/typed.vow";
+import "std/query/types.vow";
+
+proc one(ref q: Str) -> Unit {
+  let kinds = for i in 0..Str.len(q) with v: vec.Vec(i64) = vec.new() {
+    if q[i] == '?' { vec.push(v, query.INT) } else { v }
+  };
+  let s = query.wide(q, kinds);
+  vec.drop(kinds);
+  print_line($"{s}  {q}");
+  Str.drop(s)
+}
+
+proc main() -> i64 {
+  one("select substr(t, ?), round(m, ? + 1), substring(t, (? + 1), ?), a + ? from w");
+  one("select substr(t || cast(? as text), abs(?)), a = ? from w");
+  one("select ROUND (abs(m - ?), ?), a = ? from w");
+  one("insert into round(a, b) values (?, ?)");
+  one("insert into shop.round(a, b) values (?, ?), (?, ?)");
+  one("insert into \"x\"\"round\"(a, b) values (?, ?)");
+  one("insert into \"x \"\" round\" (a, b) values (?, ?)");
+  one("with round(a, b) as (select a, b + ? from w) select ?, a from round where b in (?, ?)");
+  one("select x.a from w as round(a, b) join v as substr(c) on (a, ?) = (c, ?)");
+  one(
+    "select 'it''s round(1, ' , ?, ? from w -- round(1,\n where a in (?, ?) /* substr(1, */ and b in (?, ?)",
+  );
+  one("select \"round\", my_round(a, ?), rounds(a, ?), round from w where a in (?, ?)");
+  // Only what an argument begins with has a type of its own there.
+  one(
+    "select substr(t, coalesce(?, 1), case when a in (?, ?) then 1 else n + ? end), round(m, -(? + 1) + cast(? as integer)), substr(t, /* ( */ ( ( ?) )), ? from w",
+  );
+  one(
+    "select substr(t || ?, ?), length(substr(t || ?, ?)) + 1, substr(t, length(substr(t || ?, ?))), ? from w",
+  );
+  0
+}
