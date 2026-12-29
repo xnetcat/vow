@@ -1,0 +1,162 @@
+// Whether two terms are equal by definition. A yes comes with the reason.
+import "reduce.vow";
+
+type tt.Verdict(l: tt.Defs, g: tt.Scope, a: tt.Term, b: tt.Term) {
+  yes(fuel: i64, ghost q: tt.Same, ghost ok: tt.equal(l, q, g, a, b)), no(fuel: i64),
+}
+
+rec {
+  fn tt.Env.same(depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, ref a: tt.Tree, ref b: tt.Tree)
+    -> tt.Verdict(e.l, tt.below(tt.scope_of(g), up), tt.of(a), tt.of(b)) where 0 <= up decreases depth {
+    if depth <= 0 || fuel <= 0 { tt.Verdict.no(fuel) }
+    else if tt.Tree.eq(a, b) {
+      ghost let _ = tt.Tree.eq_is(a, b);
+      ghost let _ = tt.Term.eq_refl(tt.of(a));
+      tt.Verdict.yes(fuel, tt.Same.same)
+    } else {
+      // Calls of one function with equal arguments are equal. Most often this saves looking at what they compute to.
+      match (if tt.Tree.is_call(a) && tt.Tree.called(a) == tt.Tree.called(b) && tt.Tree.count(a) == tt.Tree.count(b) {
+        tt.Env.same_parts(depth - 1, fuel - 1, e, g, up, a, b)
+      } else { tt.Verdict.no(fuel - 1) }) {
+        yes(fuel, q, ok) => tt.Verdict.yes(fuel, q),
+        no(fuel) => {
+          ghost let _ = tt.Tree.clone_is(a);
+          ghost let _ = tt.Tree.clone_is(b);
+          match tt.Env.head(depth - 1, fuel, e, g, up, tt.Tree.clone(a)) {
+            red(a1, fuel, qa, oka) => match tt.Env.head(depth - 1, fuel, e, g, up, tt.Tree.clone(b)) {
+              red(b1, fuel, qb, okb) => {
+                ghost let ma = tt.of(a1);
+                ghost let mb = tt.of(b1);
+                let r = tt.Env.same_parts(depth - 1, fuel, e, g, up, a1, b1);
+                tt.Tree.free(a1);
+                tt.Tree.free(b1);
+                match r {
+                  yes(fuel, q, ok) =>
+                    tt.Verdict.yes(fuel, tt.Same.then(ma, qa, tt.Same.then(mb, q, tt.Same.back(qb)))),
+                  no(fuel) => tt.Verdict.no(fuel),
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // The same for two terms that are looked at part by part.
+  fn tt.Env.same_parts(depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, ref a: tt.Tree, ref b: tt.Tree)
+    -> tt.Verdict(e.l, tt.below(tt.scope_of(g), up), tt.of(a), tt.of(b)) where 0 <= up decreases depth {
+    if depth <= 0 || fuel <= 0 || 1000000 < up { tt.Verdict.no(fuel) }
+    else if tt.Tree.eq(a, b) {
+      ghost let _ = tt.Tree.eq_is(a, b);
+      ghost let _ = tt.Term.eq_refl(tt.of(a));
+      tt.Verdict.yes(fuel, tt.Same.same)
+    } else {
+      ghost let _ = tt.below_below(g, up, 1);
+      match a {
+        app(f1, x1) => match b {
+          app(f2, x2) => match tt.Env.same_parts(depth - 1, fuel - 1, e, g, up, f1, f2) {
+            yes(fuel, p, okp) => match tt.Env.same(depth - 1, fuel, e, g, up, x1, x2) {
+              yes(fuel, q, okq) => tt.Verdict.yes(fuel, tt.Same.app(p, q)), no(fuel) => tt.Verdict.no(fuel),
+            },
+            no(fuel) => tt.Verdict.no(fuel),
+          },
+          _ => tt.Verdict.no(fuel),
+        },
+        pi(k1, a1, b1) => match b {
+          pi(k2, a2, b2) => if tt.alike(k1, k2) {
+            match tt.Env.same(depth - 1, fuel - 1, e, g, up, a1, a2) {
+              yes(fuel, p, okp) => match tt.Env.same(depth - 1, fuel, e, g, up + 1, b1, b2) {
+                yes(fuel, q, okq) => tt.Verdict.yes(fuel, tt.Same.pi(p, q)), no(fuel) => tt.Verdict.no(fuel),
+              },
+              no(fuel) => tt.Verdict.no(fuel),
+            }
+          } else { tt.Verdict.no(fuel) },
+          _ => tt.Verdict.no(fuel),
+        },
+        lam(_, _, b1) => match b {
+          lam(_, _, b2) => match tt.Env.same(depth - 1, fuel - 1, e, g, up + 1, b1, b2) {
+            yes(fuel, q, ok) => tt.Verdict.yes(fuel, tt.Same.lam(q)), no(fuel) => tt.Verdict.no(fuel),
+          },
+          _ => tt.Verdict.no(fuel),
+        },
+        eqn(a1, x1, y1) => match b {
+          eqn(a2, x2, y2) => match tt.Env.same(depth - 1, fuel - 1, e, g, up, a1, a2) {
+            yes(fuel, p, okp) => match tt.Env.same(depth - 1, fuel, e, g, up, x1, x2) {
+              yes(fuel, q, okq) => match tt.Env.same(depth - 1, fuel, e, g, up, y1, y2) {
+                yes(fuel, r, okr) => tt.Verdict.yes(fuel, tt.Same.eqn(p, q, r)), no(fuel) => tt.Verdict.no(fuel),
+              },
+              no(fuel) => tt.Verdict.no(fuel),
+            },
+            no(fuel) => tt.Verdict.no(fuel),
+          },
+          _ => tt.Verdict.no(fuel),
+        },
+        refl(a1, x1) => match b {
+          refl(a2, x2) => match tt.Env.same(depth - 1, fuel - 1, e, g, up, a1, a2) {
+            yes(fuel, p, okp) => match tt.Env.same(depth - 1, fuel, e, g, up, x1, x2) {
+              yes(fuel, q, okq) => tt.Verdict.yes(fuel, tt.Same.refl(p, q)), no(fuel) => tt.Verdict.no(fuel),
+            },
+            no(fuel) => tt.Verdict.no(fuel),
+          },
+          _ => tt.Verdict.no(fuel),
+        },
+        elim(a1, x1, y1, p1, h1, d1) => match b {
+          elim(a2, x2, y2, p2, h2, d2) => match tt.Env.same(depth - 1, fuel - 1, e, g, up, a1, a2) {
+            yes(fuel, qa, oka) => match tt.Env.same(depth - 1, fuel, e, g, up, x1, x2) {
+              yes(fuel, qx, okx) => match tt.Env.same(depth - 1, fuel, e, g, up, y1, y2) {
+                yes(fuel, qy, oky) => match tt.Env.same(depth - 1, fuel, e, g, up, p1, p2) {
+                  yes(fuel, qp, okp) => match tt.Env.same(depth - 1, fuel, e, g, up, h1, h2) {
+                    yes(fuel, qh, okh) => match tt.Env.same(depth - 1, fuel, e, g, up, d1, d2) {
+                      yes(fuel, qd, okd) => tt.Verdict.yes(fuel, tt.Same.elim(qa, qx, qy, qp, qh, qd)),
+                      no(fuel) => tt.Verdict.no(fuel),
+                    },
+                    no(fuel) => tt.Verdict.no(fuel),
+                  },
+                  no(fuel) => tt.Verdict.no(fuel),
+                },
+                no(fuel) => tt.Verdict.no(fuel),
+              },
+              no(fuel) => tt.Verdict.no(fuel),
+            },
+            no(fuel) => tt.Verdict.no(fuel),
+          },
+          _ => tt.Verdict.no(fuel),
+        },
+        case(h1, _, s1, t1, p1, arms1) => match b {
+          case(h2, _, s2, t2, p2, arms2) => if h1 == h2 {
+            let n = if h1 { 1 } else { 0 };
+            ghost let _ = tt.below_below(g, up, n);
+            match tt.Env.same(depth - 1, fuel - 1, e, g, up, s1, s2) {
+              yes(fuel, qs, oks) => match tt.Env.same(depth - 1, fuel, e, g, up, t1, t2) {
+                yes(fuel, qt, okt) => match tt.Env.same(depth - 1, fuel, e, g, up + 1, p1, p2) {
+                  yes(fuel, qp, okp) => match tt.Env.same_parts(depth - 1, fuel, e, g, up + n, arms1, arms2) {
+                    yes(fuel, qa, oka) => tt.Verdict.yes(fuel, tt.Same.case(qs, qt, qp, qa)),
+                    no(fuel) => tt.Verdict.no(fuel),
+                  },
+                  no(fuel) => tt.Verdict.no(fuel),
+                },
+                no(fuel) => tt.Verdict.no(fuel),
+              },
+              no(fuel) => tt.Verdict.no(fuel),
+            }
+          } else { tt.Verdict.no(fuel) },
+          _ => tt.Verdict.no(fuel),
+        },
+        arm(c1, n1, b1, rest1) => match b {
+          arm(c2, n2, b2, rest2) => if c1 == c2 && n1 == n2 && 0 <= n1 && n1 <= 1000000 {
+            ghost let _ = tt.below_below(g, up, n1);
+            match tt.Env.same(depth - 1, fuel - 1, e, g, up + n1, b1, b2) {
+              yes(fuel, qb, okb) => match tt.Env.same_parts(depth - 1, fuel, e, g, up, rest1, rest2) {
+                yes(fuel, qr, okr) => tt.Verdict.yes(fuel, tt.Same.arm(qb, qr)), no(fuel) => tt.Verdict.no(fuel),
+              },
+              no(fuel) => tt.Verdict.no(fuel),
+            }
+          } else { tt.Verdict.no(fuel) },
+          _ => tt.Verdict.no(fuel),
+        },
+        _ => tt.Verdict.no(fuel),
+      }
+    }
+  }
+}

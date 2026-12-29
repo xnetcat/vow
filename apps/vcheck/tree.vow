@@ -259,3 +259,5 @@ fn tt.Tree.taken_is(ref arms: tt.Tree, c: i64, m: i64, ref s: tt.Tree, n: i64)
     _ => auto,
   }
 }
+
+fn tt.Tree.is_call(ref t: tt.Tree) -> Bool { match t { app(_, _) => true, _ => false } }
