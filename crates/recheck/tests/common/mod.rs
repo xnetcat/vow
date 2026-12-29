@@ -7,6 +7,7 @@ use vow_core::{Decl, Diag};
 use vow_kernel::Env;
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
+pub mod damage;
 pub mod terms;
 
 pub fn repo() -> PathBuf {

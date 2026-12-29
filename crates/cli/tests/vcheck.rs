@@ -1,0 +1,697 @@
+//! The third checker, `apps/vcheck`, beside the second: on the programs of `examples/`, on parts of the library, and on
+//! declarations that were damaged at random. Where the third says that a declaration is proved, the second accepts it.
+//!
+//! The long run: `cargo test --release -p vow-cli --test vcheck -- --ignored --nocapture`.
+
+mod common;
+#[path = "../../recheck/tests/common/mod.rs"]
+mod real;
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use common::{run_cmd, s, vow, Out, TempDir};
+use real::damage::{mutate, pools, rename, Rng, OPS};
+use real::terms::*;
+use vow_core::{Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, FnDecl, FnKind, Motive, Mult, Param, Sort, Span, Term, TermRef};
+use vow_recheck::Rechecker;
+
+fn repo(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
+}
+
+/// The third checker as a program.
+fn checker() -> &'static Path {
+    static EXE: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
+    let (_, exe) = EXE.get_or_init(|| {
+        let dir = TempDir::new("vcheck");
+        let exe = dir.path("vcheck.exe");
+        let r = vow(&["build", s(&repo("apps/vcheck/run.vow")), "-o", s(&exe)]);
+        assert_eq!(r.status, Some(0), "{}", r.stderr);
+        assert!(r.stdout.contains("axioms used: none"), "the proofs of vcheck use an axiom: {}", r.stdout);
+        (dir, exe)
+    });
+    exe
+}
+
+fn check_file(file: &Path) -> Out {
+    let r = run_cmd(Command::new(checker()).arg(file), Duration::from_secs(60));
+    assert!(!r.timed_out, "vcheck did not end on {}", file.display());
+    r
+}
+
+/// What the checker says of each name, in order: `proved`, `believed`, `not judged`, `out` or `refused`, and why.
+fn verdicts(out: &str) -> Vec<(String, String, String)> {
+    let kinds = ["proved", "believed", "not judged", "out", "refused"];
+    let one = |l: &str| {
+        let kind = kinds.iter().find(|k| l.strip_prefix(**k).is_some_and(|r| r.starts_with(' ')))?;
+        let rest = &l[kind.len() + 1..];
+        let (name, why) = rest.split_once(": ").unwrap_or((rest, ""));
+        Some(((*kind).to_string(), name.to_string(), why.to_string()))
+    };
+    out.lines().filter_map(one).collect()
+}
+
+fn judge(tag: &str, decls: &[Decl]) -> Vec<(String, String, String)> {
+    let dir = TempDir::new(tag);
+    let file = dir.path("text.core");
+    let (bytes, left_out) = vow_core::written::write(decls);
+    assert!(left_out.is_empty(), "{left_out:?}");
+    std::fs::write(&file, bytes).expect("write");
+    let r = check_file(&file);
+    assert!(matches!(r.status, Some(0 | 1)), "{tag}: {:?} {}", r.status, r.stderr);
+    verdicts(&r.stdout)
+}
+
+/// No file of these is refused, and the program ends with 0.
+fn all_stand(files: Vec<PathBuf>) {
+    let dir = TempDir::new("stand");
+    let jobs = std::sync::Mutex::new(files.into_iter().enumerate());
+    let proved = std::sync::atomic::AtomicUsize::new(0);
+    checker();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let Some((i, file)) = jobs.lock().expect("jobs").next() else { return };
+                let core = dir.path(&format!("{i}.core"));
+                let w = vow(&["core", s(&file), "-o", s(&core)]);
+                assert_eq!(w.status, Some(0), "{}: {}", file.display(), w.stderr);
+                let r = check_file(&core);
+                let bad: Vec<&str> = r.stdout.lines().filter(|l| l.starts_with("refused")).collect();
+                assert!(bad.is_empty() && r.status == Some(0), "{}: {:?} {bad:?} {}", file.display(), r.status, r.stderr);
+                proved.fetch_add(r.stdout.lines().filter(|l| l.starts_with("proved ")).count(), std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+    });
+    let n = proved.load(std::sync::atomic::Ordering::SeqCst);
+    println!("{n} proved");
+    assert!(n > 500, "only {n} declarations were proved");
+}
+
+#[test]
+fn examples_stand() {
+    all_stand(common::vow_files(&repo("examples")));
+}
+
+#[test]
+fn parts_of_the_library_stand() {
+    all_stand(
+        ["list", "sort", "map", "ordmap", "bigint", "deque", "laws/sort", "laws/deque"].map(|n| repo(&format!("std/{n}.vow"))).into(),
+    );
+}
+
+/// `d` where the arms say nothing of how their variables are owned. They repeat what the constructor says, and the third checker
+/// goes by that.
+fn without_arm_marks(d: &Decl) -> String {
+    format!("{:?}", map_terms(d, &mut unmarked))
+}
+
+fn unmarked(t: &TermRef) -> TermRef {
+    let mut below = with_children(t, children(t).iter().map(unmarked).collect());
+    if let Term::Match { arms, .. } = Rc::make_mut(&mut below) {
+        arms.iter_mut().flat_map(|a| &mut a.mults).for_each(|m| *m = Mult::Many);
+    }
+    below
+}
+
+/// Damages the declarations that the third checker proves, `n` for each program, and compares.
+fn damaged(programs: &[&str], n: usize, seed: u64) {
+    let sources = |p: &&str| real::Program { name: (*p).into(), sources: vec![real::read(&repo(p))], file: true };
+    let programs: Vec<real::Program> = programs.iter().map(sources).collect();
+    checker();
+    let (mut both, mut neither, mut unsure, mut marks) = (0, 0, 0, 0);
+    let mut only_second: BTreeMap<String, usize> = BTreeMap::new();
+    let mut only_third = Vec::new();
+    for p in programs {
+        // Neither a declaration nor what the second checker says of it can move to another thread.
+        let r = std::thread::scope(|scope| {
+            let run = || one_program(&p, n, seed);
+            std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(scope, run).expect("thread").join().expect("no panic")
+        });
+        both += r.both;
+        neither += r.neither;
+        unsure += r.unsure;
+        marks += r.marks;
+        only_third.extend(r.only_third);
+        r.only_second.into_iter().for_each(|k| *only_second.entry(k).or_default() += 1);
+    }
+    println!("both accept {both}, both refuse {neither}, not judged {unsure}, marks of arms {marks}");
+    only_second.iter().for_each(|(k, n)| println!("  only the second accepts: {n:5} {k}"));
+    assert!(only_third.is_empty(), "the third checker accepts what the second refuses:\n{}", only_third.join("\n"));
+    assert!(neither > n / 4 && both > 0, "the damage does not reach the fragment");
+}
+
+#[derive(Default)]
+struct Compared {
+    both: usize,
+    neither: usize,
+    unsure: usize,
+    marks: usize,
+    only_second: Vec<String>,
+    only_third: Vec<String>,
+}
+
+fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
+    let e = real::elaborate(p).unwrap_or_else(|| panic!("{} does not parse", p.name));
+    assert_eq!(e.kernel_rejected, 0, "{}", p.name);
+    let first = judge("whole", &e.decls);
+    let refused: Vec<_> = first.iter().filter(|v| v.0 == "refused").collect();
+    assert!(refused.is_empty(), "{}: {refused:?}", p.name);
+    let proved: HashSet<String> = first.into_iter().filter(|v| v.0 == "proved").map(|v| v.1).collect();
+    let pools = pools(&e.decls);
+    let targets: Vec<usize> = (0..e.decls.len()).filter(|i| proved.contains(&**e.decls[*i].name())).collect();
+    let mut rng = Rng(seed | 1);
+    let mut wanted = vec![0; e.decls.len()];
+    (0..n).for_each(|_| wanted[targets[rng.below(targets.len())]] += 1);
+    let (mut second, mut all, mut made) = (Rechecker::new(), Vec::new(), Vec::new());
+    for (i, d) in e.decls.iter().enumerate() {
+        for _ in 0..wanted[i] {
+            let op = OPS[rng.below(OPS.len())];
+            // A proof that is searched for is not in the fragment.
+            let Some(m) = (op != "proof-to-auto").then(|| mutate(&mut rng, d, &pools, op)).flatten() else { continue };
+            let only_marks = without_arm_marks(&m) == without_arm_marks(d);
+            let m = rename(&m, &format!("{}~m{}", d.name(), made.len()));
+            let verdict = second.add(&m).map_err(|e| e.iter().map(|d| d.code).collect::<Vec<_>>().join(","));
+            made.push((m.name().clone(), op, verdict, only_marks, format!("{m:?}")));
+            all.push(m);
+        }
+        let _ = second.add(d);
+        all.push(d.clone());
+    }
+    let third = judge("damaged", &all);
+    let mut r = Compared::default();
+    for (name, op, verdict, only_marks, text) in made {
+        // A data type is right if each of its constructors is.
+        let mine: Vec<_> = third.iter().filter(|v| v.1 == *name || v.1.strip_prefix(&*name).is_some_and(|c| c.starts_with('.'))).collect();
+        assert!(!mine.is_empty(), "nothing is said of {name}");
+        let yes = mine.iter().all(|v| v.0 == "proved");
+        let no = mine.iter().any(|v| v.0 == "refused");
+        match (yes, no, verdict) {
+            (true, _, Ok(())) => r.both += 1,
+            (true, _, Err(_)) if only_marks => r.marks += 1,
+            (true, _, Err(e)) => r.only_third.push(format!("{} `{name}` [{op}] {e}: {}", p.name, &text[..text.len().min(1500)])),
+            (_, true, Err(_)) => r.neither += 1,
+            (_, true, Ok(())) => {
+                let why = &mine.iter().find(|v| v.0 == "refused").expect("one is refused").2;
+                r.only_second.push(format!("[{op}] {} `{name}`: {why}: {}", p.name, &text[..text.len().min(1500)]));
+            }
+            _ => r.unsure += 1,
+        }
+    }
+    r
+}
+
+/// Programs without imports whose proofs are mostly inside the fragment.
+const PROGRAMS: [&str; 4] = ["crates/cli/tests/vcheck/core.vow", "examples/nat.vow", "examples/light.vow", "examples/generic.vow"];
+
+#[test]
+fn damaged_declarations() {
+    damaged(&PROGRAMS, 600, 0x7E57);
+}
+
+#[test]
+#[ignore = "minutes"]
+fn damaged_declarations_long() {
+    for seed in 1..=20 {
+        damaged(&PROGRAMS, 5000, seed * 0x9E37_79B9);
+    }
+}
+
+// ----- Attacks -----
+
+fn ty(level: u32) -> TermRef {
+    mk(Term::Type { level, span: Span::NONE })
+}
+
+fn eq(t: TermRef, a: TermRef, b: TermRef) -> TermRef {
+    mk(Term::Eq { ty: t, lhs: a, rhs: b, span: Span::NONE })
+}
+
+fn refl(t: TermRef, a: TermRef) -> TermRef {
+    mk(Term::Refl { ty: t, val: a, span: Span::NONE })
+}
+
+fn pi(mult: Mult, dom: TermRef, cod: TermRef) -> TermRef {
+    mk(Term::Pi { mult, name: "x".into(), dom, cod, span: Span::NONE })
+}
+
+fn lam(mult: Mult, dom: TermRef, body: TermRef) -> TermRef {
+    mk(Term::Lam { mult, name: "x".into(), dom, body, span: Span::NONE })
+}
+
+fn param(mult: Mult, ty: TermRef) -> Param {
+    Param { mult, name: "x".into(), ty, span: Span::NONE }
+}
+
+fn data(name: &str, params: Vec<Param>, sort: Sort, ctors: Vec<(&str, Vec<Param>)>) -> Decl {
+    let ctors = ctors.into_iter().map(|(n, fields)| CtorDecl { name: n.into(), fields, span: Span::NONE }).collect();
+    Decl::Data(DataDecl { name: name.into(), params, sort, ctors, ends: None, span: Span::NONE })
+}
+
+fn function(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl {
+    Decl::Fn(FnDecl {
+        member: None,
+        kind: FnKind::Total,
+        name: name.into(),
+        params,
+        ret,
+        body,
+        export: false,
+        compile: false,
+        constant: false,
+        lends: None,
+        decreases: None,
+        ends: Ends::Unsaid,
+        span: Span::NONE,
+    })
+}
+
+/// `match scrut returns motive { arms }`, each arm with its number of fields.
+fn case(scrut: TermRef, scrut_ty: TermRef, eq_name: Option<&str>, motive: TermRef, arms: &[(&str, usize, TermRef)]) -> TermRef {
+    let arm = |(c, n, body): &(&str, usize, TermRef)| Arm {
+        ctor: (*c).into(),
+        binders: vec!["y".into(); *n],
+        mults: vec![Mult::Many; *n],
+        body: body.clone(),
+        span: Span::NONE,
+    };
+    mk(Term::Match {
+        scrut,
+        scrut_ty: Some(scrut_ty),
+        eq_name: eq_name.map(Into::into),
+        motive: Some(Motive { name: "z".into(), body: motive }),
+        arms: arms.iter().map(arm).collect(),
+        borrow: false,
+        span: Span::NONE,
+    })
+}
+
+/// `let x: N = N.z; body`.
+fn let_n(mult: Mult, val: TermRef, body: TermRef) -> TermRef {
+    let run = vow_core::Run::Here;
+    mk(Term::Let { mult, name: "x".into(), ty: Some(gl("N")), val, body, run, span: Span::NONE })
+}
+
+/// Ways to say something false, or to compute without an end. Each has a name that begins with `bad`, and neither checker takes it.
+fn attacks() -> Vec<Decl> {
+    let (many, ghost) = (Mult::Many, Mult::Ghost);
+    let (n, no, i64t, boolt) = (|| gl("N"), || gl("No"), || gl("i64"), || gl("Bool"));
+    let s = |x: TermRef| app(gl("N.s"), &[x]);
+    let one = |t: TermRef| vec![param(many, t)];
+    vec![
+        data("N", vec![], Sort::Type(0), vec![("z", vec![]), ("s", one(n()))]),
+        data("No", vec![], Sort::Type(0), vec![]),
+        // A type that is built from functions on itself has a value without an end.
+        data("bad_negative", vec![], Sort::Type(0), vec![("mk", one(pi(many, gl("bad_negative"), no())))]),
+        data("bad_behind", vec![], Sort::Type(0), vec![("mk", one(pi(many, pi(many, gl("bad_behind"), no()), no())))]),
+        data(
+            "bad_other_parameter",
+            vec![param(ghost, ty(0))],
+            Sort::Type(0),
+            vec![("mk", one(app(gl("bad_other_parameter"), &[eq(ty(0), var(0), var(0))])))],
+        ),
+        // A type that holds all types is as large as they are.
+        data("bad_small", vec![], Sort::Type(0), vec![("mk", one(ty(0)))]),
+        data("bad_forward", vec![], Sort::Type(0), vec![("mk", one(gl("bad_later")))]),
+        data("bad_type", vec![], Sort::Type(0), vec![("mk", one(int(3)))]),
+        function("bad_universe", vec![], ty(0), ty(0)),
+        function("bad_itself", vec![], no(), gl("bad_itself")),
+        function("bad_round", vec![param(many, n())], no(), app(gl("bad_round"), &[var(0)])),
+        function("bad_up", vec![param(many, n())], no(), app(gl("bad_up"), &[s(var(0))])),
+        function("bad_later", vec![], no(), gl("bad_nowhere")),
+        function("bad_in_its_type", vec![], eq(n(), gl("bad_in_its_type"), gl("N.z")), refl(n(), gl("N.z"))),
+        // Calls itself with a part of the wrong parameter, and with parts of a value that is no part.
+        function(
+            "bad_exchange",
+            vec![param(many, n()), param(many, n())],
+            no(),
+            case(
+                var(0),
+                n(),
+                None,
+                no(),
+                &[("z", 0, app(gl("bad_exchange"), &[var(0), var(1)])), ("s", 1, app(gl("bad_exchange"), &[var(2), var(0)]))],
+            ),
+        ),
+        function(
+            "bad_other_part",
+            vec![param(many, n())],
+            no(),
+            case(
+                s(var(0)),
+                n(),
+                None,
+                no(),
+                &[("z", 0, app(gl("bad_other_part"), &[var(0)])), ("s", 1, app(gl("bad_other_part"), &[var(0)]))],
+            ),
+        ),
+        function(
+            "bad_as_value",
+            vec![param(many, n())],
+            no(),
+            app(lam(many, pi(many, n(), no()), app(var(0), &[var(1)])), &[gl("bad_as_value")]),
+        ),
+        // Arms: one is missing, they are exchanged, there is one too many, one is of another type.
+        function("bad_few", vec![param(many, n())], n(), case(var(0), n(), None, n(), &[("s", 1, var(0))])),
+        function(
+            "bad_twice",
+            vec![param(many, n())],
+            n(),
+            case(var(0), n(), None, n(), &[("z", 0, var(0)), ("s", 1, var(0)), ("s", 1, var(0))]),
+        ),
+        function(
+            "bad_arm_of_other",
+            vec![param(many, n())],
+            n(),
+            case(var(0), boolt(), None, n(), &[("true", 0, var(0)), ("false", 0, var(0))]),
+        ),
+        function("bad_fields", vec![param(many, n())], n(), case(var(0), n(), None, n(), &[("z", 1, var(0)), ("s", 1, var(0))])),
+        function("bad_empty", vec![param(many, n())], no(), case(var(0), n(), None, no(), &[])),
+        // The motive speaks of the value, and the arms are about others.
+        function(
+            "bad_motive",
+            vec![param(many, n())],
+            eq(n(), var(0), gl("N.z")),
+            case(var(0), n(), None, eq(n(), var(0), gl("N.z")), &[("z", 0, refl(n(), gl("N.z"))), ("s", 1, refl(n(), gl("N.z")))]),
+        ),
+        // The equation of `with h` is the innermost variable, and says that the value is the constructor.
+        function(
+            "bad_equation",
+            vec![param(many, n())],
+            eq(n(), var(0), gl("N.z")),
+            case(var(0), n(), Some("h"), eq(n(), var(1), gl("N.z")), &[("z", 0, var(0)), ("s", 1, var(0))]),
+        ),
+        function(
+            "bad_field_for_equation",
+            vec![param(many, n())],
+            n(),
+            case(var(0), n(), Some("h"), n(), &[("z", 0, gl("N.z")), ("s", 1, var(0))]),
+        ),
+        // Equations.
+        function("bad_numbers", vec![], eq(i64t(), int(0), int(1)), refl(i64t(), int(0))),
+        function("bad_sum", vec![], eq(i64t(), app(gl("i64.add"), &[int(i64::MAX), int(1)]), int(0)), refl(i64t(), int(0))),
+        function(
+            "bad_quotient",
+            vec![param(ghost, no())],
+            eq(i64t(), app(gl("i64.shl"), &[int(1), int(64)]), int(0)),
+            refl(i64t(), int(0)),
+        ),
+        function("bad_truth", vec![], eq(boolt(), app(gl("i64.lt"), &[int(1), int(1)]), gl("Bool.true")), refl(boolt(), gl("Bool.true"))),
+        function("bad_refl", vec![], eq(i64t(), int(7), int(7)), refl(n(), int(7))),
+        function(
+            "bad_elim",
+            vec![param(ghost, eq(n(), gl("N.z"), s(gl("N.z"))))],
+            no(),
+            mk(Term::EqElim {
+                ty: n(),
+                lhs: gl("N.z"),
+                rhs: gl("N.z"),
+                motive: lam(ghost, n(), lam(ghost, eq(n(), gl("N.z"), var(0)), no())),
+                proof: var(0),
+                base: gl("Unit.unit"),
+                span: Span::NONE,
+            }),
+        ),
+        // Ways to use what is not there when a program runs.
+        function("bad_ghost", vec![param(ghost, n())], n(), var(0)),
+        function(
+            "bad_ghost_match",
+            vec![param(ghost, n())],
+            i64t(),
+            case(var(0), n(), None, i64t(), &[("z", 0, int(0)), ("s", 1, int(1))]),
+        ),
+        function("bad_ghost_argument", vec![param(ghost, n())], n(), app(lam(many, n(), var(0)), &[var(0)])),
+        // `ref` where nothing is lent.
+        data("bad_lent_parameter", vec![param(Mult::Ref, n())], Sort::Type(0), vec![]),
+        data("bad_lent_field", vec![], Sort::Type(0), vec![("mk", vec![param(Mult::Ref, n())])]),
+        data(
+            "bad_owned_field",
+            vec![param(ghost, mk(Term::Own { span: Span::NONE }))],
+            Sort::Type(0),
+            vec![("mk", vec![param(Mult::Linear, var(0))])],
+        ),
+        function("bad_lent_let", vec![], n(), let_n(ghost, let_n(Mult::Ref, gl("N.z"), var(0)), gl("N.z"))),
+        // Variables and calls.
+        function("bad_variable", vec![param(many, n())], n(), var(1)),
+        function("bad_far_variable", vec![param(many, n())], n(), var(u32::MAX)),
+        function("bad_call", vec![], n(), app(gl("N.z"), &[gl("N.z")])),
+        function("bad_argument", vec![], n(), s(int(1))),
+        function("bad_half", vec![], n(), gl("N.s")),
+        // A name twice, also one of the first.
+        data("Bool", vec![], Sort::Type(0), vec![("true", vec![])]),
+        function("i64.add", vec![param(many, i64t()), param(many, i64t())], i64t(), int(0)),
+        function("N", vec![], ty(0), no()),
+    ]
+}
+
+#[test]
+fn attacks_fail() {
+    let all = attacks();
+    let mut second = Rechecker::new();
+    let mut refused = Vec::new();
+    for (i, d) in all.iter().enumerate() {
+        let r = second.add(d);
+        assert_eq!(r.is_ok(), i < 2, "the second checker on `{}`: {r:?}", d.name());
+        if r.is_err() {
+            refused.push(d.name().to_string());
+        }
+    }
+    let said = judge("attacks", &all);
+    let of =
+        |name: &str| said.iter().filter(|v| v.1 == name || v.1.strip_prefix(name).is_some_and(|c| c.starts_with('.'))).collect::<Vec<_>>();
+    assert!(of("N").iter().take(3).all(|v| v.0 == "proved"), "{:?}", of("N"));
+    for name in refused.iter().filter(|n| n.starts_with("bad")) {
+        let v = of(name);
+        assert!(!v.is_empty() && v.iter().any(|v| v.0 != "proved"), "the third checker takes `{name}`: {v:?}");
+        // What is refused here has no way out as something that is only not judged, apart from a type inside of another.
+        assert!(v.iter().any(|v| v.0 == "refused" || v.2 == "a type inside another type" || v.2.starts_with("uses ")), "{name}: {v:?}");
+    }
+    let twice: Vec<_> = said.iter().filter(|v| v.2 == "declared twice").collect();
+    assert_eq!(twice.len(), 4, "{twice:?}");
+}
+
+/// `n` sums of a variable with itself, one in the other: a term of 2^n nodes in a text of a few thousand bytes.
+fn doubled(n: usize) -> TermRef {
+    let one = |v: TermRef, body: TermRef| {
+        mk(Term::Let { mult: Mult::Many, name: "x".into(), ty: Some(gl("i64")), val: v, body, run: vow_core::Run::Here, span: Span::NONE })
+    };
+    let twice = (0..n).fold(var(0), |t, _| one(app(gl("i64.add"), &[var(0), var(0)]), t));
+    one(int(3), twice)
+}
+
+#[test]
+fn large_and_deep_terms_end() {
+    let is = |t: TermRef| function("f", vec![], eq(gl("i64"), t, int(5)), refl(gl("i64"), int(5)));
+    let deep = |n: usize| (0..n).fold(int(1), |t, _| app(gl("i64.add"), &[int(1), t]));
+    let run = move || {
+        for (what, d) in [("doubled", is(doubled(60))), ("deep", is(deep(2500))), ("deeper", is(deep(40_000)))] {
+            let said = judge(what, std::slice::from_ref(&d));
+            assert!(said.len() == 1 && said[0].0 != "proved", "{what}: {said:?}");
+        }
+    };
+    // Writing such a term and giving it back takes stack, too.
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}
+
+/// Bytes that no compiler wrote. The program ends in order, and says that it cannot read them or what it thinks of the rest.
+#[test]
+fn any_bytes_end() {
+    let dir = TempDir::new("bytes");
+    let good = vow_core::written::write(&attacks()).0;
+    let mut texts: Vec<Vec<u8>> = vec![Vec::new(), good[..11].to_vec(), b"vow-core 2\n".to_vec()];
+    let mut rng = Rng(0xB17E);
+    for i in 0..120 {
+        let mut b = good.clone();
+        for _ in 0..[1, 3, 40][i % 3] {
+            let at = rng.below(b.len());
+            b[at] = [rng.below(256) as u8, 0xff, 0][rng.below(3)];
+        }
+        if i % 4 == 0 {
+            b.truncate(rng.below(good.len()));
+        }
+        texts.push(b);
+    }
+    let mut ends = BTreeMap::new();
+    for (i, t) in texts.iter().enumerate() {
+        let file = dir.path(&format!("{i}.core"));
+        std::fs::write(&file, t).expect("write");
+        let r = check_file(&file);
+        assert!(matches!(r.status, Some(0..=2)), "text {i}: {:?} {}", r.status, r.stderr);
+        if i < 3 {
+            assert_eq!(r.status, Some(2), "text {i}");
+        }
+        *ends.entry(r.status).or_insert(0) += 1;
+    }
+    println!("{ends:?}");
+    assert_eq!(run_cmd(Command::new(checker()).arg(dir.path("none")), Duration::from_secs(9)).status, Some(2));
+}
+
+/// `vow core`: what it says, and that it does not write over the program.
+#[test]
+fn core_writes_a_file() {
+    let dir = TempDir::new("core");
+    let (file, out) = (dir.path("p.vow"), dir.path("p.core"));
+    std::fs::write(&file, "fn f(x: i64) -> i64 { x }\nproc main() -> i64 { f(0) }\n").expect("write");
+    let r = vow(&["core", s(&file), "-o", s(&out)]);
+    assert_eq!(r.status, Some(0), "{}", r.stderr);
+    assert!(r.stdout.contains(" declarations, "), "{}", r.stdout);
+    let first = std::fs::read(&out).expect("read");
+    assert!(first.starts_with(vow_core::written::MAGIC));
+    assert_eq!(vow(&["core", s(&file), "-o", s(&out)]).status, Some(0));
+    assert_eq!(first, std::fs::read(&out).expect("read"), "the same program gives other bytes");
+    assert_ne!(vow(&["core", s(&file), "-o", s(&file)]).status, Some(0));
+    std::fs::write(&file, "fn f(x: i64) -> Bool { x }\n").expect("write");
+    let bad = vow(&["core", s(&file), "-o", s(&dir.path("bad.core"))]);
+    assert_eq!(bad.status, Some(1));
+    assert!(bad.stderr.contains("E2002") && !dir.path("bad.core").exists(), "{}", bad.stderr);
+}
+
+// ----- The rules -----
+
+/// What `vow check` refuses in `text`, a program beside rules.vow: the `fn`s in which it finds errors.
+fn refused_with(text: &str, rules: &str) -> BTreeSet<String> {
+    let dir = TempDir::new("forged");
+    std::fs::copy(repo("apps/vcheck/term.vow"), dir.path("term.vow")).expect("copy");
+    std::fs::write(dir.path("rules.vow"), rules).expect("write");
+    let file = dir.path("forged.vow");
+    std::fs::write(&file, text).expect("write");
+    let r = vow(&["check", s(&file)]);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = BTreeSet::new();
+    for l in r.stderr.lines().chain(r.stdout.lines()).filter(|l| l.contains(": error[")) {
+        assert!(l.contains("forged.vow:") && l.contains("error[E2035]"), "another error: {l}");
+        let at: usize = l.split("forged.vow:").nth(1).and_then(|l| l.split(':').next()?.parse().ok()).expect("a line");
+        let head = lines[..at].iter().rev().find_map(|l| l.strip_prefix("fn ")).expect("a fn");
+        found.insert(head.split('(').next().expect("a name").to_string());
+    }
+    assert_eq!(r.status == Some(0), found.is_empty(), "{}", r.stderr);
+    found
+}
+
+/// Ways in which older versions of the rules made `true` and `false` equal, step by step, and others: `vow check` refuses each
+/// `fn` that begins with `bad` and nothing else. Without the condition on what a step makes they would be right.
+#[test]
+fn forged_derivations_fail() {
+    let text = include_str!("vcheck/forged.txt");
+    let rules = std::fs::read_to_string(repo("apps/vcheck/rules.vow")).expect("rules");
+    let bad: BTreeSet<String> = text.lines().filter_map(|l| Some(format!("bad{}", l.strip_prefix("fn bad")?.split('(').next()?))).collect();
+    assert!(bad.len() >= 10);
+    assert_eq!(refused_with(text, &rules), bad);
+    let step = "step => tt.steps(l, g, a, b) && tt.fine(b, tt.wide(g))";
+    assert_eq!(rules.matches(step).count(), 1);
+    let weak = refused_with(text, &rules.replace(step, "step => tt.steps(l, g, a, b)"));
+    let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+    assert_eq!(gone, ["bad_lost_arms", "bad_no_arm", "bad_one_down", "bad_wrapped"]);
+    let place = "(tt.due(l) <= 0 || tt.Def.fills(d)) && ";
+    assert_eq!(rules.matches(place).count(), 1);
+    let weak = refused_with(text, &rules.replace(place, ""));
+    let gone: Vec<&str> = bad.difference(&weak).map(String::as_str).collect();
+    assert_eq!(gone, ["bad_data_between", "bad_hidden_arrow"]);
+}
+
+/// Nothing that runs needs laws.vow, so nothing else checks it: among others that `true` and `false` are not equal by these rules.
+#[test]
+fn laws_stand() {
+    let file = repo("apps/vcheck/laws.vow");
+    let r = vow(&["check", s(&file)]);
+    assert_eq!(r.status, Some(0), "{}", r.stderr);
+    assert!(r.stdout.contains("axioms used: none"), "{}", r.stdout);
+    let text = std::fs::read_to_string(&file).expect("read");
+    for law in ["each_stands", "only_constructors", "one_conv", "apart", "true_is_not_false", "shift_twice", "open_shift", "shift_inside"] {
+        assert!(text.contains(&format!("\nfn tt.{law}(")), "{law}");
+    }
+}
+
+// ----- What the report says -----
+
+/// `Q`, a type without a value that `ax` is said to have, and what somebody makes of it.
+fn from_nothing() -> Vec<Decl> {
+    let axiom = Decl::Axiom(AxiomDecl { name: "ax".into(), ty: gl("No"), span: Span::NONE });
+    vec![
+        data("No", vec![], Sort::Type(0), vec![]),
+        data("Gone", vec![], Sort::Type(0), vec![("a", vec![]), ("b", vec![])]),
+        data("P", vec![], Sort::Type(0), vec![]),
+        axiom,
+        function("bad", vec![], gl("No"), gl("ax")),
+        function("lost", vec![param(Mult::Many, gl("Gone"))], gl("i64"), int(1)),
+    ]
+}
+
+fn report(tag: &str, bytes: &[u8]) -> Out {
+    let dir = TempDir::new(tag);
+    let file = dir.path("text.core");
+    std::fs::write(&file, bytes).expect("write");
+    check_file(&file)
+}
+
+/// The place in the text of the only `what`.
+fn place(bytes: &[u8], what: &[u8]) -> usize {
+    let at: Vec<usize> = (0..=bytes.len() - what.len()).filter(|i| bytes[*i..].starts_with(what)).collect();
+    assert_eq!(at.len(), 1, "{at:?}");
+    at[0]
+}
+
+/// A declaration that cannot be read keeps its number, so that no later one gets it, and what a later one rests on is still said.
+#[test]
+fn an_unreadable_declaration_moves_nothing() {
+    let (mut bytes, _) = vow_core::written::write(&from_nothing());
+    let whole = verdicts(&report("whole", &bytes).stdout);
+    assert!(whole.iter().any(|v| v.1 == "bad" && v.0 == "proved" && v.2 == "uses axioms"), "{whole:?}");
+    // Past the first line and the names, then past the first declaration.
+    let size = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four")) as usize;
+    let names = "vow-core 1\n".len();
+    let after_names = (0..size(&bytes, names)).fold(names + 4, |at, _| at + 4 + size(&bytes, at));
+    let first = after_names + 4;
+    let second = first + 4 + size(&bytes, first);
+    // The name of the last constructor is wrong, so that all others were read before.
+    let end = second + 4 + size(&bytes, second);
+    bytes[end - 8..end - 4].copy_from_slice(&[0xff; 4]);
+    bytes[end - 4..end].copy_from_slice(&[0xff; 4]);
+    let r = report("unread", &bytes);
+    assert_eq!(r.status, Some(1), "{} {}", r.stdout, r.stderr);
+    let said = verdicts(&r.stdout);
+    let of = |name: &str| said.iter().filter(|v| v.1 == name).map(|v| (v.0.as_str(), v.2.as_str())).collect::<Vec<_>>();
+    assert_eq!(of("Gone"), [("refused", "cannot be read")]);
+    assert_eq!(of("P"), [("proved", "")]);
+    assert_eq!(of("bad"), [("proved", "uses axioms")]);
+    assert_eq!(of("lost"), [("out", "uses Gone")]);
+}
+
+/// A name stands for one declaration, and is no line of the report.
+#[test]
+fn names_that_mislead_are_refused() {
+    let (bytes, _) = vow_core::written::write(&from_nothing());
+    let mut twice = bytes.clone();
+    let (at, no) = (place(&bytes, b"\x01\0\0\0P"), place(&bytes, b"\x02\0\0\0No"));
+    twice.splice(at..at + 5, bytes[no..no + 6].iter().copied());
+    let r = report("twice", &twice);
+    assert_eq!(r.status, Some(2), "{}", r.stdout);
+    assert!(!r.stdout.contains("proved bad"), "{}", r.stdout);
+    for bad in ["bad\nproved x", "bad: uses axioms", "a b", "a\r", "a\u{7f}", "a\u{85}", "\u{202e}a"] {
+        let (bytes, _) = vow_core::written::write(&[data(bad, vec![], Sort::Type(0), vec![])]);
+        let r = report("name", &bytes);
+        assert_eq!(r.status, Some(2), "{bad:?}: {}", r.stdout);
+        assert!(!r.stdout.contains("proved x") && !r.stdout.contains("proved bad"), "{bad:?}: {}", r.stdout);
+    }
+}
+
+/// A `match` rests on what the constructors of its type rest on.
+#[test]
+fn a_match_rests_on_its_constructors() {
+    let q = Decl::Axiom(AxiomDecl { name: "Q".into(), ty: ty(0), span: Span::NONE });
+    let of_d = |body: TermRef| case(var(0), gl("D"), None, gl("i64"), &[("mk", 1, body)]);
+    let decls = vec![
+        q,
+        data("D", vec![], Sort::Type(0), vec![("mk", vec![param(Mult::Many, gl("Q"))])]),
+        function("g", vec![param(Mult::Many, gl("D"))], gl("i64"), of_d(int(1))),
+        function("same", vec![param(Mult::Many, gl("D"))], gl("D"), var(0)),
+    ];
+    let said = judge("rests", &decls);
+    let of = |name: &str| said.iter().find(|v| v.1 == name).map(|v| (v.0.as_str(), v.2.as_str()));
+    assert_eq!(of("g"), Some(("proved", "uses axioms")), "{said:?}");
+    assert_eq!(of("same"), Some(("proved", "")), "{said:?}");
+}

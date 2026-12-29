@@ -1,0 +1,211 @@
+// Declarations inside of what apps/vcheck judges, for the comparison in crates/cli/tests/vcheck.rs.
+
+type N { z, s(n: N) }
+fn N.add(a: N, b: N) -> N {
+  match a {
+    z => b,
+    s(n) => N.s(N.add(n, b)),
+  }
+}
+fn N.mul(a: N, b: N) -> N {
+  match a {
+    z => N.z,
+    s(n) => N.add(b, N.mul(n, b)),
+  }
+}
+fn N.to(a: N) -> i64 {
+  match a {
+    z => 0,
+    s(n) => N.to(n) +% 1,
+  }
+}
+fn N.even(a: N) -> Bool {
+  match a {
+    z => true,
+    s(n) => match n {
+      z => false,
+      s(m) => N.even(m),
+    },
+  }
+}
+
+fn id(ghost A: Type, x: A) -> A { x }
+fn flip(ghost A: Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)) -> Eq(A, b, a) {
+  Eq.elim(A, a, b, fn(ghost y: A, ghost _: Eq(A, a, y)) => Eq(A, y, a), h, refl(A, a))
+}
+fn chain(
+  ghost A: Type, ghost a: A, ghost b: A, ghost c: A, p: Eq(A, a, b), ghost q: Eq(A, b, c)
+) -> Eq(A, a, c) {
+  Eq.elim(A, b, c, fn(ghost y: A, ghost _: Eq(A, b, y)) => Eq(A, a, y), q, p)
+}
+fn along(
+  ghost A: Type, ghost B: Type, ghost f: (x: A) -> B, ghost a: A, ghost b: A, ghost h: Eq(A, a, b)
+) -> Eq(B, f(a), f(b)) {
+  Eq.elim(A, a, b, fn(ghost y: A, ghost _: Eq(A, a, y)) => Eq(B, f(a), f(y)), h, refl(B, f(a)))
+}
+fn carry(
+  ghost A: Type, ghost P: (x: A) -> Type, ghost a: A, ghost b: A, ghost h: Eq(A, a, b), p: P(a)
+) -> P(b) {
+  Eq.elim(A, a, b, fn(ghost y: A, ghost _: Eq(A, a, y)) => P(y), h, p)
+}
+
+fn add_z(a: N) -> Eq(N, N.add(a, N.z), a) {
+  match a {
+    z => refl(N, N.z),
+    s(n) => along(N, N, fn(x) => N.s(x), N.add(n, N.z), n, add_z(n)),
+  }
+}
+fn add_s(a: N, ghost b: N) -> Eq(N, N.add(a, N.s(b)), N.s(N.add(a, b))) {
+  match a {
+    z => refl(N, N.s(b)),
+    s(n) => along(N, N, fn(x) => N.s(x), N.add(n, N.s(b)), N.s(N.add(n, b)), add_s(n, b)),
+  }
+}
+fn add_comm(a: N, b: N) -> Eq(N, N.add(a, b), N.add(b, a)) {
+  match a {
+    z => flip(N, N.add(b, N.z), b, add_z(b)),
+    s(n) => chain(
+      N, N.s(N.add(n, b)), N.s(N.add(b, n)), N.add(b, N.s(n)),
+      along(N, N, fn(x) => N.s(x), N.add(n, b), N.add(b, n), add_comm(n, b)),
+      flip(N, N.add(b, N.s(n)), N.s(N.add(b, n)), add_s(b, n))
+    ),
+  }
+}
+fn add_assoc(a: N, ghost b: N, ghost c: N) -> Eq(N, N.add(N.add(a, b), c), N.add(a, N.add(b, c))) {
+  match a {
+    z => refl(N, N.add(b, c)),
+    s(n) => along(
+      N, N, fn(x) => N.s(x), N.add(N.add(n, b), c), N.add(n, N.add(b, c)), add_assoc(n, b, c)
+    ),
+  }
+}
+
+type L(A: Type) { nil, cons(x: A, xs: L(A)) }
+fn L.app(ghost A: Type, a: L(A), b: L(A)) -> L(A) {
+  match a {
+    nil => b,
+    cons(x, xs) => L.cons(A, x, L.app(A, xs, b)),
+  }
+}
+fn L.map(ghost A: Type, ghost B: Type, f: (x: A) -> B, a: L(A)) -> L(B) {
+  match a {
+    nil => L.nil(B),
+    cons(x, xs) => L.cons(B, f(x), L.map(A, B, f, xs)),
+  }
+}
+fn L.len(ghost A: Type, a: L(A)) -> N {
+  match a {
+    nil => N.z,
+    cons(x, xs) => N.s(L.len(A, xs)),
+  }
+}
+fn L.fold(ghost A: Type, ghost B: Type, f: (x: A, y: B) -> B, b: B, a: L(A)) -> B {
+  match a {
+    nil => b,
+    cons(x, xs) => f(x, L.fold(A, B, f, b, xs)),
+  }
+}
+fn L.len_app(ghost A: Type, a: L(A), ghost b: L(A)) -> Eq(
+  N, L.len(A, L.app(A, a, b)), N.add(L.len(A, a), L.len(A, b))
+) {
+  match a {
+    nil => refl(N, L.len(A, b)),
+    cons(x, xs) => along(
+      N, N, fn(n) => N.s(n), L.len(A, L.app(A, xs, b)), N.add(L.len(A, xs), L.len(A, b)),
+      L.len_app(A, xs, b)
+    ),
+  }
+}
+fn L.map_map(
+  ghost A: Type, ghost B: Type, ghost C: Type, ghost f: (x: A) -> B, ghost g: (x: B) -> C, a: L(A)
+) -> Eq(L(C), L.map(B, C, g, L.map(A, B, f, a)), L.map(A, C, fn(x) => g(f(x)), a)) {
+  match a {
+    nil => refl(L(C), L.nil(C)),
+    cons(x, xs) => along(
+      L(C), L(C), fn(r) => L.cons(C, g(f(x)), r), L.map(B, C, g, L.map(A, B, f, xs)),
+      L.map(A, C, fn(x) => g(f(x)), xs), L.map_map(A, B, C, f, g, xs)
+    ),
+  }
+}
+
+type No {}
+type Two(A: Type, B: Type) { two(a: A, b: B) }
+type One(A: Type, B: Type) { left(a: A), right(b: B) }
+type Some(A: Type, P: (x: A) -> Type) { some(x: A, ghost p: P(x)) }
+fn swap(ghost A: Type, ghost B: Type, p: Two(A, B)) -> Two(B, A) {
+  match p { two(a, b) => Two.two(B, A, b, a) }
+}
+fn swap_swap(ghost A: Type, ghost B: Type, p: Two(A, B)) -> Eq(
+  Two(A, B), swap(B, A, swap(A, B, p)), p
+) {
+  match p { two(a, b) => refl(Two(A, B), Two.two(A, B, a, b)) }
+}
+fn from_no(ghost A: Type, x: No) -> A { match x {} }
+fn is_z(a: N) -> Type {
+  match a {
+    z => Unit,
+    s(_) => No,
+  }
+}
+fn z_is_no_s(ghost n: N, ghost h: Eq(N, N.z, N.s(n))) -> No {
+  carry(N, is_z, N.z, N.s(n), h, Unit.unit)
+}
+fn down(a: N) -> N {
+  match a {
+    z => N.z,
+    s(n) => n,
+  }
+}
+fn s_is_one_to_one(ghost a: N, ghost b: N, ghost h: Eq(N, N.s(a), N.s(b))) -> Eq(N, a, b) {
+  along(N, N, down, N.s(a), N.s(b), h)
+}
+fn using(ghost a: N, ghost b: N, ghost h: Eq(N, a, b), x: N) -> N { x }
+fn down_too(a: N) -> N {
+  match a with h {
+    z => using(a, N.z, h, N.z),
+    s(n) => using(a, N.s(n), h, n),
+  }
+}
+fn a_witness() -> Some(N, fn(n) => Eq(N, N.add(n, n), N.s(N.s(N.z)))) {
+  Some.some(N, fn(n) => Eq(N, N.add(n, n), N.s(N.s(N.z))), N.s(N.z), refl(N, N.s(N.s(N.z))))
+}
+
+fn Every(P: (n: N) -> Type) -> Type { (n: N) -> P(n) }
+fn every_add(b: N) -> Every(fn(a) => Eq(N, N.add(a, b), N.add(b, a))) { fn(a: N) => add_comm(a, b) }
+fn first(ghost A: Type, a: L(A), other: A) -> A {
+  match a {
+    nil => other,
+    cons(x, _) => x,
+  }
+}
+fn seven() -> Eq(i64, 3 * 2 + 1, 7) { refl(i64, 7) }
+fn numbers(x: i64) -> i64 {
+  let y = x +% 1;
+  let z = y *% 2;
+  z -% x
+}
+fn numbers_at() -> Eq(i64, numbers(10), 12) { refl(i64, 12) }
+fn less(x: i64, y: i64) -> i64 { if x < y { x } else { y } }
+fn less_same(x: i64) -> Eq(i64, less(x, x), x) { auto }
+fn add_z_auto(a: N) -> Eq(N, N.add(a, N.z), a) {
+  match a {
+    z => auto,
+    s(n) => {
+      ghost let _ = add_z_auto(n);
+      auto
+    },
+  }
+}
+fn len_map(ghost A: Type, ghost B: Type, ghost f: (x: A) -> B, a: L(A)) -> Eq(
+  N, L.len(B, L.map(A, B, f, a)), L.len(A, a)
+) {
+  match a {
+    nil => auto,
+    cons(x, xs) => {
+      ghost let _ = len_map(A, B, f, xs);
+      auto
+    },
+  }
+}
+
+proc main() -> i64 { N.to(N.add(N.s(N.z), N.s(N.z))) - 2 }

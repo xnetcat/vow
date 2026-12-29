@@ -61,6 +61,7 @@ A source file passes through these crates, in this order:
 | Lexing, parsing, desugaring, names | `crates/syntax`, on the terms and diagnostics of `crates/core` |
 | Type checking and proofs | `crates/kernel`, with `crates/arith` (`auto`) and `crates/linear` (ownership) |
 | The same again, written separately | `crates/recheck`, with `crates/arith` |
+| A part of it once more, in Vow and with proofs | [`apps/vcheck`](docs/internals/self.md), on what `crates/core/src/written.rs` writes |
 | Remembering what was checked | `crates/cache` |
 | Erasure and lowering to the IR | `crates/lower`, `crates/ir` |
 | Optimiser, interpreter, x86-64 and WebAssembly emitters | `crates/backend` |

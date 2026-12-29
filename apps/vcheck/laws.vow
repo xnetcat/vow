@@ -1,0 +1,774 @@
+// Laws of moving terms between scopes. Nothing that runs needs them: they say that `tt.shift` and `tt.open` of term.vow do what
+// their comments promise, for every term. Variables are `i64`, so each law says up to which number it holds.
+import "rules.vow";
+
+// Whether each variable of `t` is one of the innermost `n`, and no more than `most` are in scope anywhere in it.
+fn tt.inside(t: tt.Term, n: i64, most: i64) -> Bool {
+  0 <= n && n <= most && match t {
+    var(i) => 0 <= i && i < n,
+    pi(_, a, b) => tt.inside(a, n, most) && tt.inside(b, n + 1, most),
+    lam(_, a, b) => tt.inside(a, n, most) && tt.inside(b, n + 1, most),
+    app(f, x) => tt.inside(f, n, most) && tt.inside(x, n, most),
+    def(_, a, v, b) => tt.inside(a, n, most) && tt.inside(v, n, most) && tt.inside(b, n + 1, most),
+    eqn(a, x, y) => tt.inside(a, n, most) && tt.inside(x, n, most) && tt.inside(y, n, most),
+    refl(a, x) => tt.inside(a, n, most) && tt.inside(x, n, most),
+    elim(a, x, y, p, h, d) => tt.inside(a, n, most) && tt.inside(x, n, most)
+      && tt.inside(y, n, most) && tt.inside(p, n, most) && tt.inside(h, n, most)
+      && tt.inside(d, n, most),
+    case(h, _, c, ty, p, arms) => tt.inside(c, n, most) && tt.inside(ty, n, most)
+      && tt.inside(p, n + 1, most) && tt.inside(arms, n + tt.extra(h), most),
+    arm(_, m, b, rest) => 0 <= m && m <= 1000000 && tt.inside(b, n + m, most)
+      && tt.inside(rest, n, most),
+    _ => true,
+  }
+}
+
+// Below no more binders a term is what it was.
+fn tt.shift_none(t: tt.Term, from: i64) -> Eq(tt.Term, tt.shift(t, 0, from), t) {
+  match t {
+    var(i) => auto,
+    glob(_) => auto,
+    sort(_) => auto,
+    own => auto,
+    pi(_, a, b) => {
+      ghost let _ = tt.shift_none(a, from);
+      ghost let _ = tt.shift_none(b, from + 1);
+      auto
+    },
+    lam(_, a, b) => {
+      ghost let _ = tt.shift_none(a, from);
+      ghost let _ = tt.shift_none(b, from + 1);
+      auto
+    },
+    app(f, x) => {
+      ghost let _ = tt.shift_none(f, from);
+      ghost let _ = tt.shift_none(x, from);
+      auto
+    },
+    def(_, a, v, b) => {
+      ghost let _ = tt.shift_none(a, from);
+      ghost let _ = tt.shift_none(v, from);
+      ghost let _ = tt.shift_none(b, from + 1);
+      auto
+    },
+    int(_) => auto,
+    eqn(a, x, y) => {
+      ghost let _ = tt.shift_none(a, from);
+      ghost let _ = tt.shift_none(x, from);
+      ghost let _ = tt.shift_none(y, from);
+      auto
+    },
+    refl(a, x) => {
+      ghost let _ = tt.shift_none(a, from);
+      ghost let _ = tt.shift_none(x, from);
+      auto
+    },
+    elim(a, x, y, p, h, d) => {
+      ghost let _ = tt.shift_none(a, from);
+      ghost let _ = tt.shift_none(x, from);
+      ghost let _ = tt.shift_none(y, from);
+      ghost let _ = tt.shift_none(p, from);
+      ghost let _ = tt.shift_none(h, from);
+      ghost let _ = tt.shift_none(d, from);
+      auto
+    },
+    case(h, _, c, ty, p, arms) => {
+      ghost let _ = tt.shift_none(c, from);
+      ghost let _ = tt.shift_none(ty, from);
+      ghost let _ = tt.shift_none(p, from + 1);
+      ghost let _ = tt.shift_none(arms, from + tt.extra(h));
+      auto
+    },
+    arm(_, m, b, rest) => {
+      ghost let _ = tt.shift_none(b, from + m);
+      ghost let _ = tt.shift_none(rest, from);
+      auto
+    },
+    done => auto,
+    alien(_) => auto,
+  }
+}
+
+// Moving by `a` and then by `b` is moving by both.
+fn tt.shift_twice(
+  t: tt.Term, a1: i64, b1: i64, from: i64, n: i64, most: i64
+) -> Eq(tt.Term, tt.shift(tt.shift(t, a1, from), b1, from), tt.shift(t, a1 + b1, from))
+  where tt.inside(t, n, most), most <= 1000000000000, 0 <= from, from <= n, 0 <= a1,
+    a1 <= 1000000000000, 0 <= b1, b1 <= 1000000000000 {
+  match t {
+    var(i) => auto,
+    glob(_) => auto,
+    sort(_) => auto,
+    own => auto,
+    pi(_, a, b) => {
+      ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(b, a1, b1, from + 1, n + 1, most);
+      auto
+    },
+    lam(_, a, b) => {
+      ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(b, a1, b1, from + 1, n + 1, most);
+      auto
+    },
+    app(f, x) => {
+      ghost let _ = tt.shift_twice(f, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
+      auto
+    },
+    def(_, a, v, b) => {
+      ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(v, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(b, a1, b1, from + 1, n + 1, most);
+      auto
+    },
+    int(_) => auto,
+    eqn(a, x, y) => {
+      ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(y, a1, b1, from, n, most);
+      auto
+    },
+    refl(a, x) => {
+      ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
+      auto
+    },
+    elim(a, x, y, p, h, d) => {
+      ghost let _ = tt.shift_twice(a, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(x, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(y, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(p, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(h, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(d, a1, b1, from, n, most);
+      auto
+    },
+    case(h, _, c, ty, p, arms) => {
+      ghost let _ = tt.shift_twice(c, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(ty, a1, b1, from, n, most);
+      ghost let _ = tt.shift_twice(p, a1, b1, from + 1, n + 1, most);
+      ghost let _ = tt.shift_twice(arms, a1, b1, from + tt.extra(h), n + tt.extra(h), most);
+      auto
+    },
+    arm(_, m, b, rest) => {
+      ghost let _ = tt.shift_twice(b, a1, b1, from + m, n + m, most);
+      ghost let _ = tt.shift_twice(rest, a1, b1, from, n, most);
+      auto
+    },
+    done => auto,
+    alien(_) => auto,
+  }
+}
+
+// A term that was moved past `n` variables uses none of them, so it does not matter what is put for them.
+fn tt.open_shift(
+  t: tt.Term, s: tt.Term, n: i64, at: i64, all: i64, most: i64
+) -> Eq(tt.Term, tt.open(tt.shift(t, n, at), s, n, at), t)
+  where tt.inside(t, all, most), most <= 1000000000000, 0 <= at, at <= all, 0 <= n,
+    n <= 1000000000000 {
+  match t {
+    var(i) => auto,
+    glob(_) => auto,
+    sort(_) => auto,
+    own => auto,
+    pi(_, a, b) => {
+      ghost let _ = tt.open_shift(a, s, n, at, all, most);
+      ghost let _ = tt.open_shift(b, s, n, at + 1, all + 1, most);
+      auto
+    },
+    lam(_, a, b) => {
+      ghost let _ = tt.open_shift(a, s, n, at, all, most);
+      ghost let _ = tt.open_shift(b, s, n, at + 1, all + 1, most);
+      auto
+    },
+    app(f, x) => {
+      ghost let _ = tt.open_shift(f, s, n, at, all, most);
+      ghost let _ = tt.open_shift(x, s, n, at, all, most);
+      auto
+    },
+    def(_, a, v, b) => {
+      ghost let _ = tt.open_shift(a, s, n, at, all, most);
+      ghost let _ = tt.open_shift(v, s, n, at, all, most);
+      ghost let _ = tt.open_shift(b, s, n, at + 1, all + 1, most);
+      auto
+    },
+    int(_) => auto,
+    eqn(a, x, y) => {
+      ghost let _ = tt.open_shift(a, s, n, at, all, most);
+      ghost let _ = tt.open_shift(x, s, n, at, all, most);
+      ghost let _ = tt.open_shift(y, s, n, at, all, most);
+      auto
+    },
+    refl(a, x) => {
+      ghost let _ = tt.open_shift(a, s, n, at, all, most);
+      ghost let _ = tt.open_shift(x, s, n, at, all, most);
+      auto
+    },
+    elim(a, x, y, p, h, d) => {
+      ghost let _ = tt.open_shift(a, s, n, at, all, most);
+      ghost let _ = tt.open_shift(x, s, n, at, all, most);
+      ghost let _ = tt.open_shift(y, s, n, at, all, most);
+      ghost let _ = tt.open_shift(p, s, n, at, all, most);
+      ghost let _ = tt.open_shift(h, s, n, at, all, most);
+      ghost let _ = tt.open_shift(d, s, n, at, all, most);
+      auto
+    },
+    case(h, _, c, ty, p, arms) => {
+      ghost let _ = tt.open_shift(c, s, n, at, all, most);
+      ghost let _ = tt.open_shift(ty, s, n, at, all, most);
+      ghost let _ = tt.open_shift(p, s, n, at + 1, all + 1, most);
+      ghost let _ = tt.open_shift(arms, s, n, at + tt.extra(h), all + tt.extra(h), most);
+      auto
+    },
+    arm(_, m, b, rest) => {
+      ghost let _ = tt.open_shift(b, s, n, at + m, all + m, most);
+      ghost let _ = tt.open_shift(rest, s, n, at, all, most);
+      auto
+    },
+    done => auto,
+    alien(_) => auto,
+  }
+}
+
+// A term that is moved by `by` is a term of the larger scope.
+fn tt.shift_inside(
+  t: tt.Term, by: i64, from: i64, n: i64, most: i64
+) -> tt.inside(tt.shift(t, by, from), n + by, most + by)
+  where tt.inside(t, n, most), most <= 1000000000000, 0 <= from, from <= n, 0 <= by,
+    by <= 1000000000 {
+  match t {
+    var(i) => auto,
+    glob(_) => auto,
+    sort(_) => auto,
+    own => auto,
+    pi(_, a, b) => {
+      ghost let _ = tt.shift_inside(a, by, from, n, most);
+      ghost let _ = tt.shift_inside(b, by, from + 1, n + 1, most);
+      auto
+    },
+    lam(_, a, b) => {
+      ghost let _ = tt.shift_inside(a, by, from, n, most);
+      ghost let _ = tt.shift_inside(b, by, from + 1, n + 1, most);
+      auto
+    },
+    app(f, x) => {
+      ghost let _ = tt.shift_inside(f, by, from, n, most);
+      ghost let _ = tt.shift_inside(x, by, from, n, most);
+      auto
+    },
+    def(_, a, v, b) => {
+      ghost let _ = tt.shift_inside(a, by, from, n, most);
+      ghost let _ = tt.shift_inside(v, by, from, n, most);
+      ghost let _ = tt.shift_inside(b, by, from + 1, n + 1, most);
+      auto
+    },
+    int(_) => auto,
+    eqn(a, x, y) => {
+      ghost let _ = tt.shift_inside(a, by, from, n, most);
+      ghost let _ = tt.shift_inside(x, by, from, n, most);
+      ghost let _ = tt.shift_inside(y, by, from, n, most);
+      auto
+    },
+    refl(a, x) => {
+      ghost let _ = tt.shift_inside(a, by, from, n, most);
+      ghost let _ = tt.shift_inside(x, by, from, n, most);
+      auto
+    },
+    elim(a, x, y, p, h, d) => {
+      ghost let _ = tt.shift_inside(a, by, from, n, most);
+      ghost let _ = tt.shift_inside(x, by, from, n, most);
+      ghost let _ = tt.shift_inside(y, by, from, n, most);
+      ghost let _ = tt.shift_inside(p, by, from, n, most);
+      ghost let _ = tt.shift_inside(h, by, from, n, most);
+      ghost let _ = tt.shift_inside(d, by, from, n, most);
+      auto
+    },
+    case(h, _, c, ty, p, arms) => {
+      ghost let _ = tt.shift_inside(c, by, from, n, most);
+      ghost let _ = tt.shift_inside(ty, by, from, n, most);
+      ghost let _ = tt.shift_inside(p, by, from + 1, n + 1, most);
+      ghost let _ = tt.shift_inside(arms, by, from + tt.extra(h), n + tt.extra(h), most);
+      auto
+    },
+    arm(_, m, b, rest) => {
+      ghost let _ = tt.shift_inside(b, by, from + m, n + m, most);
+      ghost let _ = tt.shift_inside(rest, by, from, n, most);
+      auto
+    },
+    done => auto,
+    alien(_) => auto,
+  }
+}
+
+// ----- What a right program means for one declaration -----
+
+// The declarations before the number `n`, and why the number `n` is right.
+fn tt.before(l: tt.Defs, n: i64) -> tt.Defs {
+  match l {
+    none => tt.Defs.none,
+    more(_, rest) => if tt.size(rest) == n { rest } else { tt.before(rest, n) },
+  }
+}
+fn tt.reason(l: tt.Defs, ws: tt.Proofs, n: i64) -> tt.Proof {
+  match l {
+    none => tt.Proof.proof(tt.Term.done, tt.Why.done, tt.Why.done),
+    more(_, rest) => match ws {
+      more(w, others) => if tt.size(rest) == n { w } else { tt.reason(rest, others, n) },
+      none => tt.Proof.proof(tt.Term.done, tt.Why.done, tt.Why.done),
+    },
+  }
+}
+// In a right program each declaration that is known may stand where it does. `tt.Env` in env.vow has such a proof for all that the
+// program accepted: with `tt.stands` this is a derivation of the type of each function that it says is proved.
+fn tt.each_stands(
+  l: tt.Defs, ws: tt.Proofs, n: i64
+) -> tt.next(tt.before(l, n), tt.find(l, n), tt.reason(l, ws, n))
+  where tt.right(l, ws), tt.Def.known(tt.find(l, n)) {
+  match l {
+    none => auto,
+    more(d, rest) => match ws {
+      more(w, others) => if tt.size(rest) == n {
+        auto
+      } else {
+        ghost let _ = tt.each_stands(rest, others, n);
+        auto
+      },
+      none => auto,
+    },
+  }
+}
+
+// ----- What is never equal -----
+
+// The head of a term that computes no further there: a number, a sort, a type, a `fn`, or a declaration without a value.
+type tt.Shape {
+  open,
+  num(v: i64),
+  sort(n: i64),
+  own,
+  pi,
+  lam,
+  eqn,
+  refl,
+  head(n: i64), // a constructor, a data type or an axiom, with any arguments
+} derive (eq)
+fn tt.Def.stuck(d: tt.Def) -> Bool {
+  match d {
+    given(_) => true,
+    data(_, _, _) => true,
+    ctor(_, _, _, _) => true,
+    _ => false,
+  }
+}
+fn tt.shape_of(l: tt.Defs, n: i64) -> tt.Shape {
+  if 0 <= n && tt.Def.stuck(tt.find(l, n)) { tt.Shape.head(n) } else { tt.Shape.open }
+}
+fn tt.shape(l: tt.Defs, t: tt.Term) -> tt.Shape {
+  match t {
+    int(v) => tt.Shape.num(v),
+    sort(n) => tt.Shape.sort(n),
+    own => tt.Shape.own,
+    pi(_, _, _) => tt.Shape.pi,
+    lam(_, _, _) => tt.Shape.lam,
+    eqn(_, _, _) => tt.Shape.eqn,
+    refl(_, _) => tt.Shape.refl,
+    glob(n) => tt.shape_of(l, n),
+    app(f, _) => tt.shape_of(l, tt.called(f)),
+    _ => tt.Shape.open,
+  }
+}
+fn tt.Shape.known(a: tt.Shape) -> Bool {
+  match a {
+    open => false,
+    _ => true,
+  }
+}
+// Whether `b` has the shape `a`, or `a` says nothing.
+fn tt.Shape.keeps(a: tt.Shape, b: tt.Shape) -> Bool { !tt.Shape.known(a) || tt.Shape.eq(a, b) }
+
+fn tt.Shape.refl_keeps(a: tt.Shape) -> tt.Shape.keeps(a, a) { match a { _ => auto } }
+fn tt.Shape.joined(a: tt.Shape, b: tt.Shape, c: tt.Shape) -> tt.Shape.keeps(a, c)
+  where tt.Shape.keeps(a, b), tt.Shape.keeps(b, c) {
+  match a {
+    open => auto,
+    num(_) => match b {
+      num(_) => match c {
+        num(_) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    },
+    sort(_) => match b {
+      sort(_) => match c {
+        sort(_) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    },
+    head(_) => match b {
+      head(_) => match c {
+        head(_) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    },
+    own => match b {
+      own => auto,
+      _ => auto,
+    },
+    pi => match b {
+      pi => auto,
+      _ => auto,
+    },
+    lam => match b {
+      lam => auto,
+      _ => auto,
+    },
+    eqn => match b {
+      eqn => auto,
+      _ => auto,
+    },
+    refl => match b {
+      refl => auto,
+      _ => auto,
+    },
+  }
+}
+// The same of a call and of what is called in it.
+fn tt.shape_app(
+  l: tt.Defs, f: tt.Term, h: tt.Term, x: tt.Term, y: tt.Term
+) -> tt.Shape.keeps(tt.shape(l, tt.Term.app(f, x)), tt.shape(l, tt.Term.app(h, y)))
+  where tt.Shape.keeps(tt.shape(l, f), tt.shape(l, h)) {
+  match f {
+    glob(n) => match h {
+      glob(m) => auto,
+      app(_, _) => auto,
+      _ => auto,
+    },
+    app(f1, _) => match h {
+      glob(m) => auto,
+      app(_, _) => auto,
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+// Such a term makes no step at its head.
+fn tt.no_step(l: tt.Defs, g: tt.Scope, a: tt.Term, b: tt.Term) -> !tt.Shape.known(tt.shape(l, a))
+  where tt.steps(l, g, a, b) {
+  match a {
+    glob(n) => match tt.find(l, n) { _ => auto },
+    app(f, x) => match f {
+      lam(_, _, _) => auto,
+      _ => match tt.find(l, tt.called(f)) { _ => auto },
+    },
+    _ => auto,
+  }
+}
+// Computing keeps the shape.
+fn tt.runs_keep(
+  l: tt.Defs, q: tt.Path, g: tt.Scope, a: tt.Term, b: tt.Term
+) -> tt.Shape.keeps(tt.shape(l, a), tt.shape(l, b))
+  where tt.runs(l, q, g, a, b) {
+  match q {
+    none => {
+      ghost let _ = tt.Term.eq_true(a, b);
+      ghost let _ = tt.Shape.refl_keeps(tt.shape(l, a));
+      auto
+    },
+    then(c, p, r) => {
+      ghost let _ = tt.runs_keep(l, p, g, a, c);
+      ghost let _ = tt.runs_keep(l, r, g, c, b);
+      tt.Shape.joined(tt.shape(l, a), tt.shape(l, c), tt.shape(l, b))
+    },
+    step => {
+      ghost let _ = tt.no_step(l, g, a, b);
+      auto
+    },
+    app(p, r) => match a {
+      app(f1, x1) => match b {
+        app(f2, x2) => {
+          ghost let _ = tt.runs_keep(l, p, g, f1, f2);
+          tt.shape_app(l, f1, f2, x1, x2)
+        },
+        _ => auto,
+      },
+      _ => auto,
+    },
+    elim(_) => match a { _ => auto },
+    case(_) => match a { _ => auto },
+  }
+}
+// Whether one of two shapes says nothing, or both are the same.
+fn tt.Shape.agree(a: tt.Shape, b: tt.Shape) -> Bool {
+  !tt.Shape.known(a) || !tt.Shape.known(b) || tt.Shape.eq(a, b)
+}
+fn tt.Shape.agree_turn(a: tt.Shape, b: tt.Shape) -> tt.Shape.agree(b, a)
+  where tt.Shape.agree(a, b) {
+  match a {
+    num(_) => match b { _ => auto },
+    sort(_) => match b { _ => auto },
+    head(_) => match b { _ => auto },
+    _ => match b { _ => auto },
+  }
+}
+fn tt.Shape.agree_both(a: tt.Shape, b: tt.Shape, c: tt.Shape, d: tt.Shape) -> tt.Shape.agree(a, b)
+  where tt.Shape.keeps(a, c), tt.Shape.keeps(b, d), tt.Shape.agree(c, d) {
+  match a {
+    open => auto,
+    num(_) => match c {
+      num(_) => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    sort(_) => match c {
+      sort(_) => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    head(_) => match c {
+      head(_) => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    own => match c {
+      own => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    pi => match c {
+      pi => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    lam => match c {
+      lam => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    eqn => match c {
+      eqn => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    refl => match c {
+      refl => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+  }
+}
+fn tt.agree_app(
+  l: tt.Defs, f: tt.Term, h: tt.Term, x: tt.Term, y: tt.Term
+) -> tt.Shape.agree(tt.shape(l, tt.Term.app(f, x)), tt.shape(l, tt.Term.app(h, y)))
+  where tt.Shape.agree(tt.shape(l, f), tt.shape(l, h)) {
+  match f {
+    glob(n) => match h {
+      glob(m) => auto,
+      app(_, _) => auto,
+      _ => auto,
+    },
+    app(f1, _) => match h {
+      glob(m) => auto,
+      app(_, _) => auto,
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+
+// Two terms that are equal by definition have the same shape, if both have one. So no derivation makes two constructors equal, or two
+// numbers, or a function type and a data type, in any scope and whatever the terms are.
+fn tt.apart(
+  l: tt.Defs, q: tt.Same, g: tt.Scope, a: tt.Term, b: tt.Term
+) -> tt.Shape.agree(tt.shape(l, a), tt.shape(l, b))
+  where tt.equal(l, q, g, a, b) {
+  match q {
+    same => {
+      ghost let _ = tt.Term.eq_true(a, b);
+      match tt.shape(l, a) { _ => auto }
+    },
+    turn(p) => {
+      ghost let _ = tt.apart(l, p, g, b, a);
+      tt.Shape.agree_turn(tt.shape(l, b), tt.shape(l, a))
+    },
+    run(c, d, p, q, r) => {
+      ghost let _ = tt.runs_keep(l, p, g, a, c);
+      ghost let _ = tt.runs_keep(l, q, g, b, d);
+      ghost let _ = tt.apart(l, r, g, c, d);
+      tt.Shape.agree_both(tt.shape(l, a), tt.shape(l, b), tt.shape(l, c), tt.shape(l, d))
+    },
+    app(p, _) => match a {
+      app(f1, x1) => match b {
+        app(f2, x2) => {
+          ghost let _ = tt.apart(l, p, g, f1, f2);
+          tt.agree_app(l, f1, f2, x1, x2)
+        },
+        _ => auto,
+      },
+      _ => auto,
+    },
+    extend(_, _) => match a { _ => auto },
+    pi(_, _) => match a {
+      pi(_, _, _) => match b { _ => auto },
+      _ => auto,
+    },
+    lam(_, _) => match a {
+      lam(_, _, _) => match b { _ => auto },
+      _ => auto,
+    },
+    eqn(_, _, _) => match a {
+      eqn(_, _, _) => match b { _ => auto },
+      _ => auto,
+    },
+    refl(_, _) => match a {
+      refl(_, _) => match b { _ => auto },
+      _ => auto,
+    },
+    elim(_, _, _, _, _, _) => match a { _ => auto },
+    case(_, _, _, _) => match a { _ => auto },
+    arm(_, _) => match a { _ => auto },
+  }
+}
+
+// The first declarations of a right program are what they always are.
+fn tt.first_stay(l: tt.Defs, ws: tt.Proofs, n: i64) -> tt.Def.eq(tt.find(l, n), tt.first(n))
+  where tt.right(l, ws), 0 <= n, n < 30, n < tt.size(l) {
+  match l {
+    none => auto,
+    more(d, rest) => match ws {
+      more(_, others) => if tt.size(rest) == n {
+        auto
+      } else {
+        ghost let _ = tt.first_stay(rest, others, n);
+        auto
+      },
+      none => auto,
+    },
+  }
+}
+// In a right program `true` and `false` are not equal by definition.
+fn tt.true_is_not_false(
+  l: tt.Defs, ws: tt.Proofs, q: tt.Same, g: tt.Scope
+) -> !tt.equal(l, q, g, tt.truth(true), tt.truth(false))
+  where tt.right(l, ws), 30 <= tt.size(l) {
+  if tt.equal(l, q, g, tt.truth(true), tt.truth(false)) {
+    ghost let _ = tt.apart(l, q, g, tt.truth(true), tt.truth(false));
+    ghost let _ = tt.first_stay(l, ws, 2);
+    ghost let _ = tt.first_stay(l, ws, 3);
+    match tt.find(l, 2) {
+      ctor(_, _, _, _) => match tt.find(l, 3) {
+        ctor(_, _, _, _) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    }
+  } else {
+    auto
+  }
+}
+
+// An equation computes only to itself.
+fn tt.equation_stays(
+  l: tt.Defs, p: tt.Path, g: tt.Scope, a: tt.Term, x: tt.Term, y: tt.Term, c: tt.Term
+) -> Eq(tt.Term, tt.Term.eqn(a, x, y), c)
+  where tt.runs(l, p, g, tt.Term.eqn(a, x, y), c) {
+  match p {
+    none => tt.Term.eq_true(tt.Term.eqn(a, x, y), c),
+    then(m, p1, p2) => {
+      ghost let e = tt.equation_stays(l, p1, g, a, x, y, m);
+      ghost let r = tt.runs(l, p2, g, m, c);
+      tt.equation_stays(l, p2, g, a, x, y, c)
+    },
+    _ => auto,
+  }
+}
+// The right sides of two equations that are equal by definition have the same shape, if both have one.
+fn tt.equations_apart(
+  l: tt.Defs, q: tt.Same, g: tt.Scope, a: tt.Term, x: tt.Term, y: tt.Term, b: tt.Term, z: tt.Term,
+  w: tt.Term
+) -> tt.Shape.agree(tt.shape(l, y), tt.shape(l, w))
+  where tt.equal(l, q, g, tt.Term.eqn(a, x, y), tt.Term.eqn(b, z, w)) {
+  match q {
+    same => {
+      ghost let _ = tt.Term.eq_true(tt.Term.eqn(a, x, y), tt.Term.eqn(b, z, w));
+      ghost let _ = tt.Term.eq_true(y, w);
+      tt.apart(l, tt.Same.same, g, y, w)
+    },
+    turn(p) => {
+      ghost let _ = tt.equations_apart(l, p, g, b, z, w, a, x, y);
+      tt.Shape.agree_turn(tt.shape(l, w), tt.shape(l, y))
+    },
+    run(c, d, p1, p2, r) => {
+      ghost let _ = tt.equation_stays(l, p1, g, a, x, y, c);
+      ghost let _ = tt.equation_stays(l, p2, g, b, z, w, d);
+      tt.equations_apart(l, r, g, a, x, y, b, z, w)
+    },
+    eqn(_, _, r) => tt.apart(l, r, g, y, w),
+    _ => auto,
+  }
+}
+// So the rule `conv`, used once, does not make a proof of `Eq(Bool, true, false)` of one of `Eq(Bool, true, true)`. This says nothing of
+// `conv` used several times with other types in between.
+fn tt.one_conv(
+  l: tt.Defs, ws: tt.Proofs, q: tt.Same, g: tt.Scope
+) -> !tt.equal(
+  l, q, g, tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(true)),
+  tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(false))
+)
+  where tt.right(l, ws), 30 <= tt.size(l) {
+  if tt.equal(
+    l, q, g, tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(true)),
+    tt.Term.eqn(tt.bool(), tt.truth(true), tt.truth(false))
+  ) {
+    ghost let _ = tt.equations_apart(
+      l, q, g, tt.bool(), tt.truth(true), tt.truth(true), tt.bool(), tt.truth(true), tt.truth(false)
+    );
+    ghost let _ = tt.first_stay(l, ws, 2);
+    ghost let _ = tt.first_stay(l, ws, 3);
+    match tt.find(l, 2) {
+      ctor(_, _, _, _) => match tt.find(l, 3) {
+        ctor(_, _, _, _) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    }
+  } else {
+    auto
+  }
+}
+
+// ----- What stands between a data type and its last constructor -----
+
+// Up to its last constructor, those that are due are those that it has not got.
+fn tt.due_is(
+  l: tt.Defs, ws: tt.Proofs, n: i64, ty: tt.Term, k: i64, m: i64,
+  ghost at: Eq(tt.Def, tt.find(l, n), tt.Def.data(ty, k, m))
+) -> Eq(i64, tt.due(l), n + m + 1 - tt.size(l))
+  where tt.right(l, ws), 30 <= n, n < tt.size(l), tt.size(l) <= n + m, m < tt.most(),
+    tt.size(l) <= tt.most() {
+  match l {
+    none => auto,
+    more(d, rest) => match ws {
+      more(_, others) => if tt.size(rest) == n {
+        auto
+      } else {
+        ghost let _ = tt.due_is(rest, others, n, ty, k, m, auto);
+        match d { _ => auto }
+      },
+      none => auto,
+    },
+  }
+}
+// In a right program nothing with a body and no other data type stands there. So no name can hide a function from the type.
+fn tt.only_constructors(
+  l: tt.Defs, ws: tt.Proofs, n: i64, ty: tt.Term, k: i64, m: i64, i: i64,
+  ghost at: Eq(tt.Def, tt.find(l, n), tt.Def.data(ty, k, m))
+) -> tt.Def.fills(tt.find(l, i))
+  where tt.right(l, ws), 30 <= n, n < i, i <= n + m, m < tt.most(), i < tt.size(l),
+    tt.size(l) <= tt.most() {
+  match l {
+    none => auto,
+    more(d, rest) => match ws {
+      more(_, others) => if tt.size(rest) == i {
+        ghost let _ = tt.due_is(rest, others, n, ty, k, m, auto);
+        auto
+      } else {
+        ghost let _ = tt.only_constructors(rest, others, n, ty, k, m, i, auto);
+        auto
+      },
+      none => auto,
+    },
+  }
+}

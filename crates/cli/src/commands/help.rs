@@ -275,6 +275,14 @@ and what of it each dependency reaches. `allow` in vow.pkg sets limits that `vow
         example: "vow effects prog.vow",
     },
     Command {
+        name: "core",
+        usage: "  vow core FILE -o OUT",
+        about: "Checks the program and writes its declarations, with all that it imports, as both checkers accepted them: as bytes, for
+another checker. docs/internals/self.md describes them, and apps/vcheck reads them.",
+        options: &["-o"],
+        example: "vow core prog.vow -o prog.core",
+    },
+    Command {
         name: "query",
         usage: "  vow query FILE --at LINE:COL | --symbols [--json]",
         about: "Answers a question about a file, also about one that does not check. FILE may be a module of the library, such as
