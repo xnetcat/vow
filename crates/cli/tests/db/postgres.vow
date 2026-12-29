@@ -57,6 +57,11 @@ proc said(d: sql.Done) {
     error(e) => error(e),
   }
 }
+proc repeated(ref what: Str, n: i64) -> Str {
+  loop (out: Str = "") -> Str {
+    if Str.len(out) < n * Str.len(what) { continue(Str.concat(out, what)) } else { break(out) }
+  }
+}
 proc counted(d: sql.Count) {
   match d {
     ok(n) => print_line($"{n} in"),
@@ -66,6 +71,10 @@ proc counted(d: sql.Count) {
 proc main() -> i64 {
   let ok(args) = env.args() else { error(code) => code };
   let address = text.nth(args, 0, "");
+  // How many milliseconds the server may be silent; 0: any time.
+  let still = text.nth(args, 1, "0");
+  let wait = 1000000 * option.or(text.parse_i64(still), 0);
+  Str.drop(still);
   text.drop_list(args);
   let set = postgres.parse(address);
   Str.drop(address);
@@ -76,7 +85,7 @@ proc main() -> i64 {
       2
     },
   };
-  let ok(p) = postgres.connect(o) else {
+  let ok(p) = postgres.connect(o with { wait = wait }) else {
     error(e) => {
       error(e);
       1
@@ -124,6 +133,14 @@ proc main() -> i64 {
           Str.drop(s)
         },
         error(e) => error(e),
+      }
+    } else if q == "\\copyraw" || q == "\\long" {
+      let n = if 2 < vec.len(w) { option.or(text.parse_i64(w[2]), 0) } else { 0 };
+      if q == "\\long" {
+        let s = repeated("x", n);
+        show(sql.run(c, a, vec.push(sql.none(), sql.Value.text(s))))
+      } else {
+        counted(postgres.copy_in(p, a, repeated("x\n", n)))
       }
     } else if q == "\\copyin" {
       let n = if 2 < vec.len(w) { option.or(text.parse_i64(w[2]), 0) } else { 0 };

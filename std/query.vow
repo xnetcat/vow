@@ -16,6 +16,8 @@
 // `query.postgres` in place of `query.sqlite` checks for PostgreSQL. A connection of the other kind is asked nothing: the call gives an
 // error.
 //
+// PostgreSQL would take a number of 32 bits for a parameter beside an `integer`. It is told that each whole number has 64: `sql.Ask.checked`.
+//
 // The same text makes the tables (`sql.script(c, SHOP)`, or a step of `sql.migrate`), so there is one schema. Whether the
 // database has these tables is known only when the program runs.
 //
@@ -39,6 +41,7 @@ import "std/query/types.vow";
 import "std/query/schema.vow";
 import "std/query/check.vow";
 import "std/query/says.vow";
+import "std/query/typed.vow";
 import "std/said.vow";
 
 // ----- The schema -----
@@ -79,8 +82,8 @@ fn query.right.says(ref q: Str, ref columns: Str, v: query.Verdict) -> said.Text
 
 // ----- Asking -----
 
-// Values of parameters, the last one first.
-type query.Held : Own { nil, and(value: sql.Value, before: query.Held) }
+// Values of parameters with their types, the last one first.
+type query.Held : Own { nil, and(kind: i64, value: sql.Value, before: query.Held) }
 
 // Whether `v` is a value of the type `kind`, one of `std/query/types.vow`, and `null` only where that may be null.
 fn query.is_of(kind: i64, ref v: sql.Value) -> Bool {
@@ -103,11 +106,11 @@ fn query.fit(kinds: query.Kinds, ref values: query.Held) -> Bool {
   match kinds {
     nil => match values {
       nil => true,
-      and(v, more) => false,
+      and(_, v, more) => false,
     },
     and(kind, before) => match values {
       nil => false,
-      and(v, more) => query.is_of(kind, v) && query.fit(before, more),
+      and(k, v, more) => k == kind && query.is_of(kind, v) && query.fit(before, more),
     },
   }
 }
@@ -125,7 +128,7 @@ fn query.push(
 ) -> query.Args(query.Kinds.and(kind, before))
   where query.is_of(kind, v) {
   match a {
-    args(values) => query.Args.args(query.Kinds.and(kind, before), query.Held.and(v, values)),
+    args(values) => query.Args.args(query.Kinds.and(kind, before), query.Held.and(kind, v, values)),
   }
 }
 
@@ -256,12 +259,35 @@ proc query.texts(ghost k: query.Kinds, a: query.Args(k), ref v: vec.Vec(Str)) ->
 fn query.listed(h: query.Held) -> vec.Vec(sql.Value) {
   match h {
     nil => vec.new(),
-    and(v, before) => vec.push(query.listed(before), v),
+    and(_, v, before) => vec.push(query.listed(before), v),
   }
 }
 
 fn query.values(ghost k: query.Kinds, a: query.Args(k)) -> vec.Vec(sql.Value) {
   match a { args(values) => query.listed(values) }
+}
+
+fn query.kinds_of(ref h: query.Held) -> vec.Vec(i64) {
+  match h {
+    nil => vec.new(),
+    and(kind, v, before) => vec.push(query.kinds_of(before), kind),
+  }
+}
+
+// Asks the query, which is right. PostgreSQL is told which parameters have the 64 bits on which the verdict counted; SQLite asks each value for
+// its own type.
+proc query.ask(
+  ghost k: query.Kinds, ref c: sql.Conn, schema: query.Schema, ref q: Str, a: query.Args(k)
+) -> sql.Answer {
+  if schema.post {
+    let args(values) = a;
+    let kinds = query.kinds_of(values);
+    let wide = query.wide(q, kinds);
+    vec.drop(kinds);
+    sql.ask(c, sql.Ask.checked(Str.clone(q), query.listed(values), wide))
+  } else {
+    sql.run(c, q, query.values(a))
+  }
 }
 
 // Whether the database at `c` speaks the SQL that the schema is for.
@@ -291,7 +317,7 @@ proc query.run(
 ) -> sql.Answer
   where query.right(q, "", query.verdict(schema.post, schema.all, q, kinds, "")) {
   if query.speaks(c, schema) {
-    sql.run(c, q, query.values(args))
+    query.ask(c, schema, q, args)
   } else {
     sql.free_values(query.values(args));
     sql.Answer.error(query.stranger(schema))
@@ -305,7 +331,7 @@ proc query.exec(
 ) -> sql.Count
   where query.right(q, "", query.verdict(schema.post, schema.all, q, kinds, "")) {
   if query.speaks(c, schema) {
-    sql.exec(c, q, query.values(args))
+    sql.changed_of(query.ask(c, schema, q, args))
   } else {
     sql.free_values(query.values(args));
     sql.Count.error(query.stranger(schema))
@@ -320,7 +346,7 @@ proc query.all(
 ) -> sql.All(T)
   where query.right(q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)) {
   if query.speaks(c, schema) {
-    sql.all(c, q, query.values(args), columns, read, free)
+    sql.all_of(query.ask(c, schema, q, args), columns, read, free)
   } else {
     sql.free_values(query.values(args));
     Str.drop(columns);
@@ -335,7 +361,7 @@ proc query.first(
 ) -> sql.First(T)
   where query.right(q, columns, query.verdict(schema.post, schema.all, q, kinds, columns)) {
   if query.speaks(c, schema) {
-    sql.first(c, q, query.values(args), columns, read)
+    sql.first_of(query.ask(c, schema, q, args), columns, read)
   } else {
     sql.free_values(query.values(args));
     Str.drop(columns);

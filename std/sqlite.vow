@@ -1102,6 +1102,10 @@ proc sqlite.answer_script(st: sqlite.State, words: Str) -> sqlite.Said {
 proc sqlite.answer(st: sqlite.State, a: sql.Ask) -> shared.Did(sqlite.State, sql.Answer) {
   let said(st, r) = match a {
     query(q, args) => sqlite.answer_query(st, q, args, true),
+    checked(q, args, wide) => {
+      Str.drop(wide);
+      sqlite.answer_query(st, q, args, true)
+    },
     script(q) => sqlite.answer_script(st, q),
     begin(write) => sqlite.control(st, sqlite.Statement.begin(write)),
     commit => sqlite.control(st, sqlite.Statement.commit),

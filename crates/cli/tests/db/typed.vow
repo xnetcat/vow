@@ -1,0 +1,199 @@
+// typed ADDRESS: checked queries whose whole numbers have 64 bits, on a PostgreSQL server.
+import "std/query.vow";
+import "std/postgres.vow";
+import "std/env.vow";
+import "std/row.vow";
+const SHOP: Str = "create table vow_typed(id integer primary key, big bigint not null, small smallint, m numeric, r real, d double precision, t text not null);";
+fn shop() -> query.Schema { query.postgres(SHOP) }
+type One : Own { one(n: i64) } derive (free, row)
+type Three : Own { three(x: f64, y: f64, z: f64) } derive (free, row)
+type Word : Own { word(s: Str) } derive (free, row)
+proc bad(e: sql.Error) -> Str {
+  let s = sql.message(e);
+  std.append("ERROR ", s)
+}
+proc said(ref what: Str, s: Str) {
+  print_line($"{what}: {s}");
+  Str.drop(s)
+}
+proc ones(ref what: Str, r: sql.All(One)) {
+  said(
+    what, match r {
+      ok(v) => {
+        let s = for i in 0..vec.len(v) with s: Str = "" { std.append(s, $"{v[i].n};") };
+        vec.free_all(v, One.free);
+        s
+      },
+      error(e) => bad(e),
+    },
+  )
+}
+proc reals(ref what: Str, r: sql.All(Three)) {
+  said(
+    what, match r {
+      ok(v) => {
+        let s = for i in 0..vec.len(v) with s: Str = "" {
+          std.append(s, $"{v[i].x} {v[i].y} {v[i].z};")
+        };
+        vec.free_all(v, Three.free);
+        s
+      },
+      error(e) => bad(e),
+    },
+  )
+}
+proc words(ref what: Str, r: sql.All(Word)) {
+  said(
+    what, match r {
+      ok(v) => {
+        let s = for i in 0..vec.len(v) with s: Str = "" { std.append(s, $"{v[i].s};") };
+        vec.free_all(v, Word.free);
+        s
+      },
+      error(e) => bad(e),
+    },
+  )
+}
+proc count(ref what: Str, r: sql.Count) {
+  said(
+    what, match r {
+      ok(n) => $"{n}",
+      error(e) => bad(e),
+    },
+  )
+}
+proc ask(ref c: sql.Conn) {
+  let five = 5000000000;
+  count(
+    "insert",
+    query.exec(
+      c, shop(),
+      "insert into vow_typed values (?, ?, ?, ?, 0.1, ?, ?), (2, ? + 1, null, null, null, null, 'x')",
+      query.int(
+        query.text(
+          query.int(
+            query.int(
+              query.int_or_null(query.int(query.int(query.none(), 1), five), option.Option.none()),
+              9
+            ),
+            five
+          ),
+          "abcdef"
+        ),
+        five
+      ),
+    ),
+  );
+  let one = fn(x: i64) => query.int(query.none(), x);
+  ones(
+    "sum",
+    query.all(
+      c, shop(), "select id as n from vow_typed where big = ? + 1", one(five), One.columns(),
+      One.of_row, One.free
+    ),
+  );
+  ones(
+    "coalesce",
+    query.all(
+      c, shop(), "select coalesce(small, ?) as n from vow_typed order by id", one(five),
+      One.columns(), One.of_row, One.free
+    ),
+  );
+  ones(
+    "product",
+    query.all(
+      c, shop(), "select id * ? as n from vow_typed order by id", one(five), One.columns(),
+      One.of_row, One.free
+    ),
+  );
+  // The server finds `real`, `double precision` and `numeric` for these, as it does without a word.
+  reals(
+    "real",
+    query.all(
+      c, shop(),
+      "select coalesce(r * ?, 0) as x, coalesce(d / ?, 0) as y, cast(coalesce(m + ?, 0) as double precision) as z from vow_typed where r < ? order by id",
+      query.int(query.int(query.int(one(3), 3), five), five), Three.columns(), Three.of_row,
+      Three.free
+    ),
+  );
+  // An index on `n + 1` with an `integer` is only for a number of this type.
+  ones(
+    "cast",
+    query.all(
+      c, shop(), "select id as n from vow_typed where id + cast(? as integer) = ?",
+      query.int(one(1), 3), One.columns(), One.of_row, One.free
+    ),
+  );
+  ones(
+    "list",
+    query.all(
+      c, shop(), "select id as n from vow_typed where small + ? in (?, 3) or m in (?, 4) or r = ?",
+      query.int(query.int(query.int(one(five), 1), 9), five), One.columns(), One.of_row, One.free
+    ),
+  );
+  let v = vec.push(vec.push(vec.new(i64), five), 9);
+  ones(
+    "any",
+    query.all(
+      c, shop(),
+      "select id as n from vow_typed where id = any (?) or m = any (?) or d = any (?) order by id",
+      query.ints(query.ints(query.ints(query.none(), v), v), v), One.columns(), One.of_row, One.free
+    ),
+  );
+  vec.drop(v);
+  ones(
+    "case",
+    query.all(
+      c, shop(), "select case when id = ? then ? else id end as n from vow_typed where id = 1",
+      query.int(one(1), five), One.columns(), One.of_row, One.free
+    ),
+  );
+  // Functions that want an `integer`, with names, comments and brackets in between.
+  words(
+    "substr",
+    query.all(
+      c, shop(),
+      "select substr(t, ?, length(substring (t, 1, ?)) - ?) || SUBSTR /* ( */ ('(,?', 1) || round(coalesce(m, 0) / 7, ?) as s from vow_typed -- substr(?,\r where id = ? and t <> 'substr(1, 2'",
+      query.int(query.int(query.int(query.int(one(2), 4), 1), 3), 1), Word.columns(), Word.of_row,
+      Word.free
+    ),
+  );
+  count(
+    "update",
+    query.exec(
+      c, shop(), "update vow_typed set big = big + ?, m = ?, d = ? where id < ?",
+      query.int(query.int(query.int(one(five), five), five), five)
+    ),
+  );
+  // A number that the column can't hold is an error, as before.
+  count(
+    "too large",
+    query.exec(c, shop(), "update vow_typed set small = ? where id = ?", query.int(one(five), 1))
+  );
+}
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let address = text.nth(args, 0, "");
+  text.drop_list(args);
+  let opened = postgres.open(address);
+  Str.drop(address);
+  match opened {
+    error(e) => {
+      said("open", bad(e));
+      1
+    },
+    ok(c) => {
+      match sql.script(c, "drop table if exists vow_typed") {
+        ok => Unit.unit,
+        error(e) => said("drop", bad(e)),
+      }
+      match sql.script(c, SHOP) {
+        ok => Unit.unit,
+        error(e) => said("create", bad(e)),
+      }
+      ask(c);
+      sql.close(c);
+      0
+    },
+  }
+}

@@ -1,0 +1,44 @@
+// counts ADDRESS: statements with more or fewer parameters than values, as a driver is asked for them, and one that is right after that.
+import "std/env.vow";
+import "std/postgres.vow";
+import "std/text.vow";
+proc said(ref what: Str, a: sql.Answer) {
+  match a {
+    ok(r) => {
+      print_line($"{what}: ok, {r.count} rows");
+      sql.Rows.free(r)
+    },
+    error(e) => {
+      let s = sql.message(e);
+      print_line($"{what}: {s}");
+      Str.drop(s)
+    },
+  }
+}
+// With `n` whole numbers.
+proc ask(ref c: sql.Conn, ref what: Str, q: Str, n: i64, wide: Str) {
+  let values = for i in 0..n with v: vec.Vec(sql.Value) = vec.new() {
+    vec.push(v, sql.Value.int(i))
+  };
+  said(what, sql.ask(c, sql.Ask.checked(q, values, wide)))
+}
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let address = text.nth(args, 0, "");
+  text.drop_list(args);
+  let opened = postgres.open(address);
+  Str.drop(address);
+  match opened {
+    error(e) => {
+      said("open", sql.Answer.error(e));
+      1
+    },
+    ok(c) => {
+      ask(c, "two for one", "select ? + 1, ?::integer", 1, "w");
+      ask(c, "one for two", "select ? + 1", 2, "ww");
+      ask(c, "one for one", "select ? + 1", 1, "w");
+      sql.close(c);
+      0
+    },
+  }
+}
