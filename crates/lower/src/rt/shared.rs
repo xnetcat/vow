@@ -363,14 +363,17 @@ pub(super) fn kept_for_later(fb: &mut Fb) -> Expr {
 }
 
 /// A number that is another one after a thread has taken memory from the heap or the store, or given it back. The lock is held.
-pub(super) fn state() -> Expr {
-    add(load(int(LIVE_BYTES)), add(mul(load(int(STORE_BYTES)), int(3)), mul(load(int(COMMON_BYTES)), int(5))))
+pub(super) fn state(fb: &mut Fb) -> Expr {
+    let common = in_common(fb, load(int(COMMON_BYTES)));
+    add(load(int(LIVE_BYTES)), add(mul(load(int(STORE_BYTES)), int(3)), mul(common, int(5))))
 }
 
 /// With the lock held: `then`, and what the heap looks like after it goes to `seen`, if it still looks as that word says; else [`BUSY`].
 pub(super) fn unless_used(fb: &mut Fb, seen: Expr, then: Expr) -> Expr {
-    let then = fb.let_(Ty::I64, then, |fb, r| fb.seq(store(seen.clone(), state()), r));
-    locked(fb, if_(eq(load(seen), state()), then, int(BUSY), Ty::I64))
+    let after = state(fb);
+    let then = fb.let_(Ty::I64, then, |fb, r| fb.seq(store(seen.clone(), after), r));
+    let before = state(fb);
+    locked(fb, if_(eq(load(seen), before), then, int(BUSY), Ty::I64))
 }
 
 impl FnTable {

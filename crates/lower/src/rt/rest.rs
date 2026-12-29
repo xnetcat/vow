@@ -292,7 +292,8 @@ impl FnTable {
                     let first = what.wait(fb, &a, &b, &own, q.clone());
                     let mut first = fb.let_(Ty::I64, first, |_, r| ne0(r, Expr::Unit, tidy, Ty::Unit));
                     if t.threaded {
-                        let seen = shared::locked(fb, shared::state());
+                        let state = shared::state(fb);
+                        let seen = shared::locked(fb, state);
                         first = fb.seq(store(add(own.clone(), int(SEEN)), seen), first);
                     }
                     let too_long = if matches!(what, For::Maybe) { lt(int(QUIET), q) } else { lt(sub(end, now), mul(q, int(2))) };
@@ -426,7 +427,8 @@ impl FnTable {
                 let mut steps = vec![];
                 let mut all = call(portions, vec![seen.clone()]);
                 if t.threaded {
-                    steps.push(store(seen.clone(), shared::locked(fb, shared::state())));
+                    let state = shared::state(fb);
+                    steps.push(store(seen.clone(), shared::locked(fb, state)));
                     let first = call(t.tidy_own(), vec![seen]);
                     all = fb.let_(Ty::I64, first, |_, r| if_(eq(r, int(BUSY)), int(BUSY), all, Ty::I64));
                 }

@@ -274,6 +274,7 @@ mod told {
     use Does::*;
 
     /// What the program does about large pages. `clock(k)` is what it reads the `k`th time, and `large` what every look finds.
+    #[allow(clippy::zombie_processes)] // It is `waitpid` that waits.
     pub fn run(exe: &std::path::Path, large: bool, clock: impl Fn(u64) -> u64) -> Vec<Does> {
         let mut command = Command::new(exe);
         command.stdout(Stdio::null());

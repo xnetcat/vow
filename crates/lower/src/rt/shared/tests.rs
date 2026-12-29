@@ -74,8 +74,8 @@ fn sparse(s: &Shape) -> Program {
 }
 
 /// The same, and now and then a thread does what it would before a long wait ([`rest`]).
-fn resting(s: &Shape) -> Program {
-    program_with(s, 256, false, true)
+fn resting(s: &Shape, sparse: bool) -> Program {
+    program_with(s, 256, sparse, true)
 }
 
 /// The same with pages of so many bytes, which a real system does not have as small as those of `program`.
@@ -544,15 +544,18 @@ fn rests_between() {
     let large = Shape { spread: 3000, ops: 300, ..shape };
     let one_way = Shape { one_way: true, ops: 3000, slots: 100, spread: 1, ..shape };
     let turns = Shape { threads: 3, turns: 8, ops: 60, slots: 12, spread: 900, ..shape };
+    // Common blocks, too.
+    let common = Shape { ops: 400, slots: 8, spread: 900_000, ..shape };
     std::thread::scope(|scope| {
-        for s in [shape, small, large, one_way, turns] {
+        for s in [shape, small, large, one_way, turns, common] {
             scope.spawn(move || {
-                let p = resting(&s);
+                let sparse = s.spread > KEPT_LIMIT;
+                let p = resting(&s, sparse);
                 for seed in 0..12 {
                     interpret_program(&p, &Shape { threads: s.threads * s.turns, ..s }, seed * 0x2_4680_1357);
                 }
                 let fewer = Shape { ops: s.ops / 5, ..s };
-                race(&resting(&fewer), s.threads * s.turns, 900..908);
+                race(&resting(&fewer, sparse), s.threads * s.turns, 900..908);
             });
         }
     });
