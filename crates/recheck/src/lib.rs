@@ -86,12 +86,14 @@ mod interfaces;
 mod known;
 mod machine;
 mod member;
+mod narrow;
 mod own;
 mod par;
 mod place;
 mod procs;
 mod read;
 mod shown;
+mod single;
 pub mod statement;
 mod termination;
 mod text;
@@ -376,7 +378,14 @@ impl Core {
         rc.globals.insert(PROC.into(), Global { ty: mk(effect), kind: Kind::Opaque, lends: None });
         for (name, ctors) in [(BOOL, &["true", "false"][..]), (UNIT, &["unit"][..])] {
             let ctors = ctors.iter().map(|c| CtorDecl { name: (*c).into(), fields: Vec::new(), span: Span::NONE });
-            let d = DataDecl { name: name.into(), params: Vec::new(), sort: Sort::Type(0), ctors: ctors.collect(), span: Span::NONE };
+            let d = DataDecl {
+                name: name.into(),
+                params: Vec::new(),
+                sort: Sort::Type(0),
+                ctors: ctors.collect(),
+                ends: None,
+                span: Span::NONE,
+            };
             // Closed and well formed: cannot fail.
             let _ = rc.check_data(&d);
         }
@@ -662,6 +671,7 @@ impl Core {
                 }
                 ctx.push(f.name.clone(), f.ty.clone(), f.mult);
             }
+            ck.ends_hold(&mut ctx, d)?;
         }
         Ok(())
     }

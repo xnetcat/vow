@@ -471,7 +471,7 @@ are a brace, and a `}` alone is `E1070`. In a `".."` without the `$` braces are 
 
 **`==` for other types.** `a == b` and `a != b` compare two `Bool`s, two `Str`s (`Str.eq`), or two values of a type `D` with a
 function `D.eq(a: D, b: D) -> Bool` in the file of `D` or in this one, such as `derive (eq)` writes. Both are only lent. `E1100` for a type without
-one, and for `f64`, which has `==.`. Where there is no `D.eq`, an instance of `std.Equal` (5.14) gives it, and one of `std.Show` a text for `$".."`. Of a refinement (5.11) it compares the values, whether or not there is a `D.eq` for it. In a condition for a proof the comparison of `i64`s is the one that `auto` calculates with.
+one, and for `f64` and `f32`, which have `==.`. Where there is no `D.eq`, an instance of `std.Equal` (5.14) gives it, and one of `std.Show` a text for `$".."`. Of a refinement (5.11) it compares the values, whether or not there is a `D.eq` for it. In a condition for a proof the comparison of `i64`s is the one that `auto` calculates with.
 
 **Ranges and sets of bytes.** `x in 0..n` is `0 <= x && x < n`, `x in 1..=12` is `1 <= x && x <= 12`, and `b in "+-*/"` is
 `b == '+' || b == '-' || ..`, for a string in ASCII. `x` is computed once and `n` only when `0 <= x` holds, as with `&&`. A range or a string without a number in it is `E0121`.
@@ -589,11 +589,11 @@ which may also declare `DIR.*` when it is a part of the module `DIR.vow`, as `sq
 one name, so any of them can be imported beside each other. A module
 may contain `builtin` declarations; its axioms count as library laws.
 
-The modules: `option`, `text`, `vec`, `list`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
+The modules: `option`, `text`, `vec`, `list`, `box`, `map`, `intmap`, `table`, `sort`, `eq`, `deque`, `heap`, `set`, `intset`,
 `ordmap`, `arena`, `encoding`, `url`, `regex`, `search`, `csv`, `gzip`, `deflate`, `inflate`, `lz`, `zstd`, `lz4`, `snappy`, `brotli`, `xz`, `stream`, `checksum`, `blake3`, `tar`, `zip`, `archive`, `image`, `png`, `jpeg`, `gif`, `bigint`, `u8`, `u16`, `u32`, `u64`, `i8`, `i16`, `i32`, `i128`, `usize`, `decimal`, `calendar`, `args`, `log`, `path`, `uuid`, `semver`, `md`, `toml`, `diff`
 ([`LIBRARY.md`](LIBRARY.md)), `zone`, `dates`, `cron`, `unicode`, `yaml`, `pack`, `msgpack`, `cbor`, `protobuf`, `xml`, `jwt`, `rational`, `matrix`, `stats`, `fft`, `graph`, `lru`, `trie`, `bloom`, `fuzzy`, `rrule`, `grammar`, `jsonrpc`
 ([`DATA.md`](DATA.md)), `io`, `fs`, `env`, `time`, `random`, `net`, `http`
-([`IO.md`](IO.md)), `client`, `content`, `cookie`, `multipart`, `sse`, `websocket`, `http2`, `hpack`, `watch` ([`HTTP.md`](HTTP.md)), `mcp` ([`MCP.md`](MCP.md)), `fun` (5.7), `hash` (5.8), `said` (8.1), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `par`, `task`, `order`
+([`IO.md`](IO.md)), `client`, `content`, `cookie`, `multipart`, `sse`, `websocket`, `http2`, `hpack`, `watch` ([`HTTP.md`](HTTP.md)), `mcp` ([`MCP.md`](MCP.md)), `fun` (5.7), `hash` (5.8), `said` (8.1), `fake`, `fake_http` (fakes of the services, [`LIBRARY.md`](LIBRARY.md)), `gen`, `bench` (10), `model` ([`LIBRARY.md`](LIBRARY.md) 7), `tls` and those in the directory `crypto` ([`TLS.md`](TLS.md)), `float`, `f32`, `math` ([`FLOATS.md`](FLOATS.md)), `simd`, `simd32` ([`VECTORS.md`](VECTORS.md)), `chan`, `shared`, `arc`, `par`, `task`, `order`
 ([`THREADS.md`](THREADS.md)), `work`, `html`, `ui`, `json`, `site` ([`WEB.md`](WEB.md)), `derive`, `cli`, `row`, `api`, `soa` ([`DERIVE.md`](DERIVE.md)), `sums` ([`VECTORS.md`](VECTORS.md)), `sql`, `query`, `sqlite`, `postgres`, `redis`, `kv`, `disk`, `peer`
 ([`DATABASES.md`](DATABASES.md)), those in the directory `ui` ([`UI.md`](UI.md)), and `process`, `prompt`, `term`, `tui` with its directory, `pty`, `vt`, `cells` ([`TERMINAL.md`](TERMINAL.md)). `brotli_words`, `mdtables`, `unitables`, `zones`,
 `zstd_pack` and `zstd_unpack` are parts of others.
@@ -757,7 +757,7 @@ structural recursion (6.5) computes on a literal, so `refl` proves what it finds
   (`E2028`). The fields of a type in `Own` are in `Type(0)` or `Own`.
 - **Positivity.** In its own declaration, `D` may appear only applied to exactly its own parameters in order, and only
   - as the whole type of a field,
-  - as the element type of a `vec.Vec`,
+  - as the element type of a `vec.Vec` or an `arc.Arc`,
   - as an argument for a parameter that another data type *carries*, as in `kids: list.List(D)`,
 
   and nested in any of these ways (`vec.Vec(list.List(D))`). Any other occurrence is `E2010`, also one that is not
@@ -789,7 +789,7 @@ structural recursion (6.5) computes on a literal, so `refl` proves what it finds
 **Why these occurrences are sound.** Read a type as the set of its values. For `D` to be the least set that is closed under its
 constructors, the set of each field must grow with `D`; for recursion on a value to end, all that the value contains of `D` must have
 been there before it. The set of a field that follows the rule is made of `D`, of sets that do not depend on it, of tuples, choices,
-finite sequences (`vec.Vec`), and of least sets of the same kind (a data type in a parameter it carries). Each of these grows with
+finite sequences (`vec.Vec`), of single values (`arc.Arc`, which is its value in the logic), and of least sets of the same kind (a data type in a parameter it carries). Each of these grows with
 its parts, and a value of it has finitely many of them. So `D` is the union of its finite stages, and what a `match` takes
 out of a value, through however many types, is of an earlier stage than the value. An occurrence to the left of an arrow does
 not grow, one to its right may have endlessly many parts, and in an equation or below a `fn` nothing is known; those are refused.
@@ -1120,7 +1120,7 @@ itself. It runs while the file is read, gets the type as data and gives the text
 7. **JSON.** A type with one constructor is an object with its fields. With several, a constructor without fields is its name, a string, and
    another one an object with one member, `{"circle": {"r": 1.0}}`. `option.Option` and `option.Owned` are the value or `null`, so
    an option of an option does not come back as it was. A `u64` or `i128` is a text with its digits, `"18446744073709551615"`, because many readers round a large number; one without quotes is read, too, if it is an `i64`. Members that the type does not have are ignored; one that is missing is
-   an error, unless it is an option or has a `@default`. The error says where, as in the program above.
+   an error, unless it is an option or has a `@default`. An `f32` is written with its own shortest digits, `0.1`, and read as the nearest `f64`, which is rounded. The error says where, as in the program above.
 8. **Options.** `@name` or `@name(arguments)` behind the type of a field, behind a constructor before its `where`, or behind the whole type tells the words of the clause
    something. `json` reads `@rename("userId")` for the name of a field or a constructor in the text, `@omit_empty` for a field that is left out
    when it is an empty text, `vec.Vec` or option, and is empty when it is missing, and `@default(e)` for the value of a field that is missing. `@json.rename("x")` is for
@@ -2579,9 +2579,14 @@ Lowering (`crates/lower`) does this:
   Fields stand in an order that leaves few gaps. A number is at a multiple of its bytes, and a value with fields at a multiple of what its largest number takes, as
   its own bytes are: an `Rgb` can be at any address, a `Token` at each fourth. A type that would take as much room
   with narrow fields has fields of 8 bytes; one that is in blocks of its own (a recursive one) has them if its block would be as large.
-- Only comparisons of the number with constants count, joined by `&&`, `||`, `!` and `if`. In `type Below(n: i64) = i64 where self in 0..n` the end is a
-  parameter, so a `Below(n)` takes 8 bytes with every `n`: a function may work on an `Array(Below(n), k)` for all of them. A field that is
-  declared as `x: Below(100)` takes one byte, because it is 100 for everybody.
+- Comparisons of the number with constants count, joined by `&&`, `||`, `!` and `if`, and what the solver of `auto` proves of a condition that computes something: `0 <= self && self * 2 in 0..256`
+  and `self - 48 in 0..10` take one byte. Both checkers prove the ends. In a condition `*` and `+` wrap around, so `where self * 2 < 256` takes 8 bytes: 2^62 is such a number, also with
+  `0 <= self`. `-2^63` is one for `self * 2 in 0..256`. Say `self in 0..128`.
+- In `type Below(n: i64) = i64 where self in 0..n` the end is a parameter, which can be known only at run time, so a `Below(n)` takes 8 bytes with every `n`: a function may work on an
+  `Array(Below(n), k)` for all of them. A field that is declared as `x: Below(100)` takes one byte, because it is 100 for everybody. This is so for conditions of comparisons alone: with
+  `where self * 2 in 0..n` such a field takes 8 bytes.
+- An `f32` ([`FLOATS.md`](FLOATS.md#f32)) takes 4 bytes, and so does a field `x: f64` of a type that has `ghost p: Eq(f64, F32s.round(x), x)` as a field, too.
+- A `box.Box(T)` is a pointer to a block with the value, and an `arc.Arc(T)` one to a block with a lock, the count and the value.
 - In registers, on the stack and as arguments numbers have 64 bits.
 - `Str` is a pointer to a block holding a length, a capacity and bytes. `Bytes(n)` is a pointer to
   such a block of length `n`, one byte per element, so `Bytes.to_str` and `Str.to_bytes` only change
@@ -3478,7 +3483,7 @@ code is missing here):
 - Pure functions that are stored or returned (procs can be, 5.7); methods, values that carry their instance (a type of procs does, 5.7); default values of parameters (3.7); tuples;
   mutation, exceptions, `return` (but 6.9 and `let .. else`, 3.4).
 - Integer types other than `i64` that are built in: `u8` to `i32` are refinements of it in the library, `u64` and `i128` data types
-  with operators (5.13). A field of the narrow ones takes their width in memory (9.3); `f32`; no characters (a byte is an `i64`), no Unicode type.
+  with operators (5.13). A field of the narrow ones takes their width in memory (9.3), and `f32` is a data type of the library ([`FLOATS.md`](FLOATS.md#f32)); no characters (a byte is an `i64`), no Unicode type.
 - In `auto`: a more general statement for an induction than the one that was asked (8.3), division by a number that may be
   negative, products of three unknowns. Floats are opaque to proofs.
 - Protection against deadlock, but for the locks, channels and shapes of `std/order.vow`, and against endless loops in a `proc` that does not say `ends`. Of the stack, only a program whose recursion has a bound is safe (9.1).

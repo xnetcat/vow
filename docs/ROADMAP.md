@@ -37,10 +37,9 @@ links. The order within a part is not a schedule. Times compared with other lang
   type for its environment in the logic, and has not been needed.
 - **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
-- **`f32` is only in arrays of vectors.** A field of the type `f64` takes 8 bytes.
-- **Some narrow numbers take 8 bytes.** The bounds have to be constants in the condition of the type: `Below(n)` on its own has a parameter, and `where self * 2 < 256` is a calculation.
-- **An explicit heap cell, and a shared one that counts its owners,** are not in the library. Recursive data types and `std/arena.vow` cover most of
-  their uses.
+- **An `f32` outside of vector loops is computed with 64 bits** and a conversion on both sides of each operation. A sum in which each step waits for the last one takes three times as long as with `f64`.
+  The code generators have instructions for 32 bits in vectors only.
+- **A field `Half(100)` takes 8 bytes** with `type Half(n: i64) = i64 where self * 2 in 0..n`: what a condition that computes something says is worked out once for a type, for all `n`.
 
 ## The library
 

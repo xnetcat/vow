@@ -326,7 +326,7 @@ pub fn data_s(name: &str, ps: Vec<P>, sort: Sort, ctors: Vec<(&str, Vec<P>)>) ->
             CtorDecl { name: c.into(), fields: self::params(&fs, &mut sc), span: Span::NONE }
         })
         .collect();
-    Decl::Data(DataDecl { name: name.into(), params, sort, ctors, span: Span::NONE })
+    Decl::Data(DataDecl { name: name.into(), params, sort, ctors, ends: None, span: Span::NONE })
 }
 
 fn fn_decl(kind: FnKind, name: &str, ps: Vec<P>, ret: N, body: N) -> Decl {

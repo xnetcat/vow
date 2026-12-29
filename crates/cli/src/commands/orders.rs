@@ -285,6 +285,7 @@ impl Program {
             "chan.send" | "task.send_once" => format!("sends to {thing}"),
             "chan.close" => format!("closes a sender of {thing}"),
             "chan.stop" => format!("drops a receiver of {thing}"),
+            "arc.release" => format!("gives back a handle to {thing}"),
             "task.ticket" => "draws the next number".into(),
             "task.flag" => "asks whether it is to stop".into(),
             "task.pause_once" => "waits for a stop".into(),
@@ -333,8 +334,14 @@ impl Program {
                 told.push(Told { thread: Some(*t), text: format!("{} {does}{at}", thread(*t)), does, waits: false, starts, ends });
             };
             match what {
-                What::Makes(op) if self.name(op.site) == "chan.new" => {
-                    let kind = if op.site.is_some_and(|s| self.places[s as usize].cell) { CELL } else { "channel" };
+                What::Makes(op) if matches!(self.name(op.site), "chan.new" | "arc.new") => {
+                    let kind = if self.name(op.site) == "arc.new" {
+                        "shared value"
+                    } else if op.site.is_some_and(|s| self.places[s as usize].cell) {
+                        CELL
+                    } else {
+                        "channel"
+                    };
                     let n = count.entry(kind).or_default();
                     *n += 1;
                     let name = format!("{kind} {n}");

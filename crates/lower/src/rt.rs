@@ -146,6 +146,7 @@
 //! All this is for a program with one thread. In a program with `par let` or `spawn` the
 //! module [`shared`] stands between it and the program.
 
+mod arc;
 pub(crate) mod back;
 mod chan;
 mod rest;
@@ -1411,6 +1412,7 @@ impl FnTable {
                 let f = self.store_fn(types, t, (types.cell(ty) != Some(cell)).then_some(cell));
                 call(f, vec![addr, v])
             }
+            Ty::F64 if cell == Cell::Word => prim(PrimOp::FStore, vec![addr, v]),
             _ => prim(cell.store(), vec![addr, v]),
         }
     }
@@ -1424,6 +1426,7 @@ impl FnTable {
                 let f = self.load_fn(types, t, (types.cell(ty) != Some(cell)).then_some(cell));
                 call(f, vec![addr])
             }
+            Ty::F64 if cell == Cell::Word => prim(PrimOp::FLoad, vec![addr]),
             _ => prim(cell.load(), vec![addr]),
         }
     }
@@ -1691,7 +1694,7 @@ impl FnTable {
         let mut first: Vec<Expr> = (0..k).map(|i| store(word(i), int(0))).collect();
         let mut any = (0..k).map(|i| load(word(i))).reduce(|a, b| prim(PrimOp::Or, vec![a, b])).unwrap_or(int(0));
         // A number as a whole word, which is read again at once: what is known about it stays known.
-        first.push(if types.cell(elem).is_some() {
+        first.push(if types.cell(elem).is_some_and(|c| c != Cell::F32) {
             any = if bytes < 8 { prim(PrimOp::And, vec![any, int((1 << (8 * bytes)) - 1)]) } else { any };
             self.store_cell(types, elem, Cell::Word, start.clone(), v)
         } else {
