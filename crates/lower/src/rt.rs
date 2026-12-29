@@ -149,6 +149,7 @@
 mod arc;
 pub(crate) mod back;
 mod chan;
+mod record;
 mod rest;
 pub(crate) mod shared;
 mod task;
@@ -505,21 +506,6 @@ impl FnTable {
         id
     }
 
-    /// The function that a new thread runs: `func`, whose parameters are `params`, and in a program with
-    /// threads then giving back what the thread holds of the heap.
-    pub(crate) fn spawned(&mut self, func: FuncId, params: &[Ty]) -> FuncId {
-        if !self.threaded {
-            return func;
-        }
-        let leave = self.leave();
-        self.memo(&format!("rt.spawned.{}", func.0), |_, _| {
-            let mut fb = Fb::new(params);
-            let args = (0..params.len() as u32).map(|i| fb.p(i)).collect();
-            let body = fb.seq(call(func, args), call(leave, vec![]));
-            fb.finish("rt.spawned", Ty::Unit, body)
-        })
-    }
-
     /// The functions of the allocator that call each other, with how often each is active at once at most.
     ///
     /// - [`FnTable::more`] tries again, once, after it has given back what kept it from raising the heap top. In a program with threads
@@ -860,7 +846,7 @@ impl FnTable {
                 })
             });
             let mut steps = vec![less];
-            steps.extend(t.threaded.then(shared::used));
+            steps.extend(t.threaded.then(|| t.count_use()));
             let body = fb.seqs(steps, body);
             fb.finish("rt.unlink", Ty::Unit, body)
         })
@@ -892,7 +878,7 @@ impl FnTable {
             let header = store(b.clone(), add(size.clone(), int(FREE)));
             let footer = store(add(b, sub(size.clone(), int(8))), size.clone());
             let mut steps = vec![header, footer, count(FREE_BYTES, size)];
-            steps.extend(t.threaded.then(shared::used));
+            steps.extend(t.threaded.then(|| t.count_use()));
             let body = fb.seqs(steps, link);
             fb.finish("rt.insert", Ty::Unit, body)
         })

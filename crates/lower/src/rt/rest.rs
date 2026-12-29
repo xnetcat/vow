@@ -450,7 +450,12 @@ impl FnTable {
         let give = self.give();
         self.memo("rt.portion", |t, _| {
             let tidy = t.tidy();
-            let give = if t.threaded { t.give_shared(give) } else { give };
+            let give = if t.threaded {
+                t.uses_count();
+                t.give_shared(give)
+            } else {
+                give
+            };
             let mut fb = Fb::new(&[Ty::I64]);
             let own = fb.p(0);
             let gives = call(give, vec![own.clone()]);

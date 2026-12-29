@@ -301,3 +301,34 @@ fn nobody_waits_for_a_rest() {
     }
     panic!("the latest message and the longest nap, in microseconds too late: {found:?}");
 }
+
+/// The code of a rest is only in programs that wait for something.
+#[test]
+fn a_program_that_never_waits_has_no_code_for_it() {
+    let dir = TempDir::new("no-rest");
+    let grows = "import \"std/vec.vow\";
+proc fill(n: i64, v: vec.Vec(i64)) -> vec.Vec(i64) { if n == 0 { v } else { fill(n - 1, vec.push(v, n)) } }
+proc some() -> i64 { let v = fill(1000, vec.new(i64)); let n = vec.len(v); vec.drop(v); n }
+";
+    let programs = [
+        (false, "proc main() { print_line(\"hello\") }\n".to_string()),
+        (false, format!("{grows}proc main() {{ io.print_i64(some()) }}\n")),
+        (false, format!("{grows}proc main() {{ par let a = some(), b = some(); io.print_i64(a + b) }}\n")),
+        (true, format!("import \"std/time.vow\";\n{grows}proc main() {{ io.print_i64(some()); match time.sleep(1) {{ ok => Unit.unit, error(c) => Unit.unit }} }}\n")),
+    ];
+    for target in ["linux-x86_64", "linux-arm64"] {
+        for (waits, text) in &programs {
+            let (source, exe) = (dir.path("p.vow"), dir.path("p"));
+            std::fs::write(&source, text).unwrap();
+            // So that each function has its name in the file.
+            let out = vow(&["build", s(&source), "--target", target, "--no-opt", "--symbols", "-o", s(&exe)]);
+            assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+            let file = std::fs::read(&exe).unwrap();
+            let has = |name: &str| file.windows(name.len()).any(|w| w == name.as_bytes());
+            assert!(has("main"), "{target}: no names");
+            for name in ["rt.looking", "rt.worth", "rt.portion", "rt.give_part"] {
+                assert_eq!(has(name), *waits, "{target}: {name} in\n{text}");
+            }
+        }
+    }
+}

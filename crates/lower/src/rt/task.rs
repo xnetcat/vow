@@ -452,13 +452,13 @@ impl FnTable {
             let body = fb.seq(call(run, args), call(close, vec![c]));
             fb.finish(&format!("{name}.one"), Ty::Unit, body)
         });
-        let one = self.spawned(one, &with(&[Ty::I64, Ty::I64]));
-        let start = self.memo(&format!("{name}.start"), |_, me| {
+        let start = self.memo(&format!("{name}.start"), |t, me| {
             let mut fb = Fb::new(&with(&[Ty::I64, Ty::I64, Ty::I64]));
             let (i, n, c) = (fb.p(k), fb.p(k + 1), fb.p(k + 2));
             let args = held(&fb, vec![i.clone(), call(clone, vec![c.clone()])]);
             let next = held(&fb, vec![add(i.clone(), int(1)), n.clone(), c]);
-            let some = fb.seq(Expr::Spawn { func: one, args }, call(me, next));
+            let first = t.spawn(types, (one, &with(&[Ty::I64, Ty::I64])), args, &mut |ty| fb.fresh(ty));
+            let some = fb.seq(first, call(me, next));
             let body = if_(lt(i, n), some, Expr::Unit, Ty::Unit);
             fb.finish(&format!("{name}.start"), Ty::Unit, body)
         });

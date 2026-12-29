@@ -98,7 +98,7 @@
 //! | [`LAST_TRY`] (4576) | how far `rt.more` is when it tries again, else 0 |
 //! | [`MAY_FAIL`] (4584) | 1 while who asks for a block can do with less |
 //! | [`REFUSED`] (4592) | 1 if there was no more memory when it was last asked for |
-//! | [`USES`] (4600) | how often a list of free blocks was changed, or a thread gave pages back |
+//! | [`USES`] (4600) | how often a list of free blocks was changed, or a thread gave pages back, in a program with a [`rest`](super::rest) |
 //! | [`STORE_BASE`] (4608) + s / 2 | the number of batches of blocks of `s` bytes in the store |
 //! | [`COMMON_LOCK`] (5120) | the lock of the common lists |
 //! | [`COMMON_BYTES`] (5184) | the bytes of the common blocks |
@@ -376,11 +376,6 @@ pub(super) fn has_room(then: Expr) -> Expr {
     ne0(own(), then, int(0), Ty::I64)
 }
 
-/// Counts a change of the lists of free blocks, with the lock held.
-pub(super) fn used() -> Expr {
-    count(USES, int(1))
-}
-
 /// A number that is nearly always another one after a thread has taken memory from the heap or the store, or given it back. The lock is held.
 fn state(fb: &mut Fb) -> Expr {
     let common = in_common(fb, load(int(COMMON_BYTES)));
@@ -409,7 +404,7 @@ fn unless_used(fb: &mut Fb, own: &Expr, then: Expr) -> Expr {
     let waited = eq(prim(PrimOp::LoadWord, vec![int(HEAP_LOCK)]), int(2));
     let then = fb.let_(Ty::I64, then, |fb, r| {
         let r = if_(eq(r.clone(), int(MORE)), if_(waited, int(BUSY), int(MORE), Ty::I64), r, Ty::I64);
-        fb.seqs(vec![used(), after], r)
+        fb.seqs(vec![count(USES, int(1)), after], r)
     });
     let before = state(fb);
     let same = eq(load(add(own.clone(), int(SEEN))), before);
@@ -424,13 +419,31 @@ pub(super) fn held() -> Expr {
 }
 
 impl FnTable {
+    /// Counts a change of the lists of free blocks, with the lock held. It is nothing in a program without a [`rest`](super::rest).
+    pub(super) fn count_use(&mut self) -> Expr {
+        if self.gives_back == 0 {
+            return Expr::Unit;
+        }
+        call(self.uses(), vec![])
+    }
+
+    fn uses(&mut self) -> FuncId {
+        self.memo("rt.uses", |_, _| Fb::new(&[]).finish("rt.uses", Ty::Unit, Expr::Unit))
+    }
+
+    /// From now on the program has a rest.
+    pub(super) fn uses_count(&mut self) {
+        let id = self.uses();
+        self.funcs[id.0 as usize] = Some(Fb::new(&[]).finish("rt.uses", Ty::Unit, count(USES, int(1))));
+    }
+
     /// `rt.tidy_own(own) -> I64`: gives the small blocks that this thread has for later to the heap: at most two batches of each size, and its region.
     pub(super) fn tidy_own(&mut self) -> FuncId {
         self.memo("rt.tidy_own", |t, _| {
-            let empty = t.empty_small();
             let mut fb = Fb::new(&[Ty::I64]);
             let rest = fb.p(0);
-            let mine = ne0(own(), call(empty, vec![add(own(), int(NOWHERE))]), Expr::Unit, Ty::Unit);
+            let mine = t.small_to_heap(&mut fb, &add(own(), int(NOWHERE)));
+            let mine = ne0(own(), fb.seqs(mine, Expr::Unit), Expr::Unit, Ty::Unit);
             let mine = fb.seq(mine, int(MORE));
             let mine = super::rest::uncounted(&mut fb, mine);
             let body = unless_used(&mut fb, &rest, mine);
@@ -1267,30 +1280,25 @@ impl FnTable {
         })
     }
 
-    /// `rt.empty_small(a) -> Unit`: gives the small blocks that the thread with the area at `a` has for later to the heap.
-    fn empty_small(&mut self) -> FuncId {
-        self.memo("rt.empty_small", |t, _| {
-            let (empty, release) = (t.empty_records(), t.release());
-            let mut fb = Fb::new(&[Ty::I64]);
-            let a = fb.p(0);
-            let region = add(a.clone(), int(REGION_AT));
-            let steps = vec![
-                fb.let_(Ty::I64, load(region.clone()), |_, b| ne0(b.clone(), call(release, vec![b]), Expr::Unit, Ty::Unit)),
-                store(region, int(0)),
-            ];
-            let body = fb.seqs(steps, call(empty, vec![add(a, int(MIN_BLOCK)), int(MIN_BLOCK)]));
-            fb.finish("rt.empty_small", Ty::Unit, body)
-        })
+    /// Gives the small blocks that the thread with the area at `a` has for later to the heap.
+    fn small_to_heap(&mut self, fb: &mut Fb, a: &Expr) -> Vec<Expr> {
+        let (empty, release) = (self.empty_records(), self.release());
+        let region = add(a.clone(), int(REGION_AT));
+        vec![
+            fb.let_(Ty::I64, load(region.clone()), |_, b| ne0(b.clone(), call(release, vec![b]), Expr::Unit, Ty::Unit)),
+            store(region, int(0)),
+            call(empty, vec![add(a.clone(), int(MIN_BLOCK)), int(MIN_BLOCK)]),
+        ]
     }
 
     /// `rt.empty_own(a) -> Unit`: gives all that the thread with the area at `a` has for later to the heap.
     fn empty_own(&mut self) -> FuncId {
         self.memo("rt.empty_own", |t, _| {
-            let (small, kept) = (t.empty_small(), t.empty_kept());
+            let kept = t.empty_kept();
             let mut fb = Fb::new(&[Ty::I64]);
             let a = fb.p(0);
-            let body =
-                fb.seq(call(small, vec![a.clone()]), call(kept, vec![a.clone(), add(a, int(KEPT + 8 * (KEPT_CLASSES - 1))), int(0)]));
+            let steps = t.small_to_heap(&mut fb, &a);
+            let body = fb.seqs(steps, call(kept, vec![a.clone(), add(a, int(KEPT + 8 * (KEPT_CLASSES - 1))), int(0)]));
             fb.finish("rt.empty_own", Ty::Unit, body)
         })
     }
