@@ -615,3 +615,32 @@ fn tt.Tree.room(ref b: tt.Tree, ref s: tt.Tree, n: i64) -> i64 {
 }
 // What is left of the steps after building this many nodes.
 fn tt.spend(fuel: i64, w: i64) -> i64 { fuel -% 1 -% i64.shr_u(w, 6) }
+
+// Whether `t` is a term with `n` variables in scope, at most `d` high (`tt.small`).
+fn tt.Tree.small(ref t: tt.Tree, n: i64, d: i64, arms: Bool) -> Bool {
+  0 < d && 0 <= n && n <= 1000000000 && match t {
+    var(i) => !arms && 0 <= i && i < n,
+    pi(_, a, b) => !arms && tt.Tree.small(a, n, d - 1, false)
+      && tt.Tree.small(b, n + 1, d - 1, false),
+    lam(_, a, b) => !arms && tt.Tree.small(a, n, d - 1, false)
+      && tt.Tree.small(b, n + 1, d - 1, false),
+    app(f, x) => !arms && tt.Tree.small(f, n, d - 1, false) && tt.Tree.small(x, n, d - 1, false),
+    def(_, a, v, b) => !arms && tt.Tree.small(a, n, d - 1, false)
+      && tt.Tree.small(v, n, d - 1, false) && tt.Tree.small(b, n + 1, d - 1, false),
+    eqn(a, x, y) => !arms && tt.Tree.small(a, n, d - 1, false) && tt.Tree.small(x, n, d - 1, false)
+      && tt.Tree.small(y, n, d - 1, false),
+    refl(a, x) => !arms && tt.Tree.small(a, n, d - 1, false) && tt.Tree.small(x, n, d - 1, false),
+    elim(a, x, y, p, h, e) => !arms && tt.Tree.small(a, n, d - 1, false)
+      && tt.Tree.small(x, n, d - 1, false) && tt.Tree.small(y, n, d - 1, false)
+      && tt.Tree.small(p, n, d - 1, false) && tt.Tree.small(h, n, d - 1, false)
+      && tt.Tree.small(e, n, d - 1, false),
+    case(h, _, s, a, p, rest) => !arms && tt.Tree.small(s, n, d - 1, false)
+      && tt.Tree.small(a, n, d - 1, false) && tt.Tree.small(p, n + 1, d - 1, false)
+      && tt.Tree.small(rest, n + tt.extra(h), d - 1, true),
+    arm(_, m, b, rest) => arms && 0 <= m && m <= 1000000 && tt.Tree.small(b, n + m, d - 1, false)
+      && tt.Tree.small(rest, n, d - 1, true),
+    done => arms,
+    alien(_) => false,
+    _ => !arms,
+  }
+}

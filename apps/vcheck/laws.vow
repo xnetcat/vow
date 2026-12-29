@@ -336,3 +336,325 @@ fn tt.each_stands(
     },
   }
 }
+
+// ----- What is never equal -----
+
+// The head of a term that computes no further there: a number, a sort, a type, a `fn`, or a declaration without a value.
+type tt.Shape {
+  open,
+  num(v: i64),
+  sort(n: i64),
+  own,
+  pi,
+  lam,
+  eqn,
+  refl,
+  head(n: i64), // a constructor, a data type or an axiom, with any arguments
+} derive (eq)
+fn tt.Def.stuck(d: tt.Def) -> Bool {
+  match d {
+    given(_) => true,
+    data(_, _, _) => true,
+    ctor(_, _, _, _) => true,
+    _ => false,
+  }
+}
+fn tt.shape_of(l: tt.Defs, n: i64) -> tt.Shape {
+  if 0 <= n && tt.Def.stuck(tt.find(l, n)) { tt.Shape.head(n) } else { tt.Shape.open }
+}
+fn tt.shape(l: tt.Defs, t: tt.Term) -> tt.Shape {
+  match t {
+    int(v) => tt.Shape.num(v),
+    sort(n) => tt.Shape.sort(n),
+    own => tt.Shape.own,
+    pi(_, _, _) => tt.Shape.pi,
+    lam(_, _, _) => tt.Shape.lam,
+    eqn(_, _, _) => tt.Shape.eqn,
+    refl(_, _) => tt.Shape.refl,
+    glob(n) => tt.shape_of(l, n),
+    app(f, _) => tt.shape_of(l, tt.called(f)),
+    _ => tt.Shape.open,
+  }
+}
+fn tt.Shape.known(a: tt.Shape) -> Bool {
+  match a {
+    open => false,
+    _ => true,
+  }
+}
+// Whether `b` has the shape `a`, or `a` says nothing.
+fn tt.Shape.keeps(a: tt.Shape, b: tt.Shape) -> Bool { !tt.Shape.known(a) || tt.Shape.eq(a, b) }
+
+fn tt.Shape.refl_keeps(a: tt.Shape) -> tt.Shape.keeps(a, a) { match a { _ => auto } }
+fn tt.Shape.joined(a: tt.Shape, b: tt.Shape, c: tt.Shape) -> tt.Shape.keeps(a, c)
+  where tt.Shape.keeps(a, b), tt.Shape.keeps(b, c) {
+  match a {
+    open => auto,
+    num(_) => match b {
+      num(_) => match c {
+        num(_) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    },
+    sort(_) => match b {
+      sort(_) => match c {
+        sort(_) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    },
+    head(_) => match b {
+      head(_) => match c {
+        head(_) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    },
+    own => match b {
+      own => auto,
+      _ => auto,
+    },
+    pi => match b {
+      pi => auto,
+      _ => auto,
+    },
+    lam => match b {
+      lam => auto,
+      _ => auto,
+    },
+    eqn => match b {
+      eqn => auto,
+      _ => auto,
+    },
+    refl => match b {
+      refl => auto,
+      _ => auto,
+    },
+  }
+}
+// The same of a call and of what is called in it.
+fn tt.shape_app(
+  l: tt.Defs, f: tt.Term, h: tt.Term, x: tt.Term, y: tt.Term
+) -> tt.Shape.keeps(tt.shape(l, tt.Term.app(f, x)), tt.shape(l, tt.Term.app(h, y)))
+  where tt.Shape.keeps(tt.shape(l, f), tt.shape(l, h)) {
+  match f {
+    glob(n) => match h {
+      glob(m) => auto,
+      app(_, _) => auto,
+      _ => auto,
+    },
+    app(f1, _) => match h {
+      glob(m) => auto,
+      app(_, _) => auto,
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+// Such a term makes no step at its head.
+fn tt.no_step(l: tt.Defs, g: tt.Scope, a: tt.Term, b: tt.Term) -> !tt.Shape.known(tt.shape(l, a))
+  where tt.steps(l, g, a, b) {
+  match a {
+    glob(n) => match tt.find(l, n) { _ => auto },
+    app(f, x) => match f {
+      lam(_, _, _) => auto,
+      _ => match tt.find(l, tt.called(f)) { _ => auto },
+    },
+    _ => auto,
+  }
+}
+// Computing keeps the shape.
+fn tt.runs_keep(
+  l: tt.Defs, q: tt.Run, g: tt.Scope, a: tt.Term, b: tt.Term
+) -> tt.Shape.keeps(tt.shape(l, a), tt.shape(l, b))
+  where tt.runs(l, q, g, a, b) {
+  match q {
+    none => {
+      ghost let _ = tt.Term.eq_true(a, b);
+      ghost let _ = tt.Shape.refl_keeps(tt.shape(l, a));
+      auto
+    },
+    then(c, p, r) => {
+      ghost let _ = tt.runs_keep(l, p, g, a, c);
+      ghost let _ = tt.runs_keep(l, r, g, c, b);
+      tt.Shape.joined(tt.shape(l, a), tt.shape(l, c), tt.shape(l, b))
+    },
+    step => {
+      ghost let _ = tt.no_step(l, g, a, b);
+      auto
+    },
+    app(p, r) => match a {
+      app(f1, x1) => match b {
+        app(f2, x2) => {
+          ghost let _ = tt.runs_keep(l, p, g, f1, f2);
+          tt.shape_app(l, f1, f2, x1, x2)
+        },
+        _ => auto,
+      },
+      _ => auto,
+    },
+    elim(_) => match a { _ => auto },
+    case(_) => match a { _ => auto },
+  }
+}
+// Whether one of two shapes says nothing, or both are the same.
+fn tt.Shape.agree(a: tt.Shape, b: tt.Shape) -> Bool {
+  !tt.Shape.known(a) || !tt.Shape.known(b) || tt.Shape.eq(a, b)
+}
+fn tt.Shape.agree_turn(a: tt.Shape, b: tt.Shape) -> tt.Shape.agree(b, a)
+  where tt.Shape.agree(a, b) {
+  match a {
+    num(_) => match b { _ => auto },
+    sort(_) => match b { _ => auto },
+    head(_) => match b { _ => auto },
+    _ => match b { _ => auto },
+  }
+}
+fn tt.Shape.agree_both(a: tt.Shape, b: tt.Shape, c: tt.Shape, d: tt.Shape) -> tt.Shape.agree(a, b)
+  where tt.Shape.keeps(a, c), tt.Shape.keeps(b, d), tt.Shape.agree(c, d) {
+  match a {
+    open => auto,
+    num(_) => match c {
+      num(_) => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    sort(_) => match c {
+      sort(_) => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    head(_) => match c {
+      head(_) => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    own => match c {
+      own => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    pi => match c {
+      pi => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    lam => match c {
+      lam => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    eqn => match c {
+      eqn => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+    refl => match c {
+      refl => match b { _ => match d { _ => auto } },
+      _ => auto,
+    },
+  }
+}
+fn tt.agree_app(
+  l: tt.Defs, f: tt.Term, h: tt.Term, x: tt.Term, y: tt.Term
+) -> tt.Shape.agree(tt.shape(l, tt.Term.app(f, x)), tt.shape(l, tt.Term.app(h, y)))
+  where tt.Shape.agree(tt.shape(l, f), tt.shape(l, h)) {
+  match f {
+    glob(n) => match h {
+      glob(m) => auto,
+      app(_, _) => auto,
+      _ => auto,
+    },
+    app(f1, _) => match h {
+      glob(m) => auto,
+      app(_, _) => auto,
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+
+// Two terms that are equal by definition have the same shape, if both have one. So no derivation makes two constructors equal, or two
+// numbers, or a function type and a data type, in any scope and whatever the terms are.
+fn tt.apart(
+  l: tt.Defs, q: tt.Same, g: tt.Scope, a: tt.Term, b: tt.Term
+) -> tt.Shape.agree(tt.shape(l, a), tt.shape(l, b))
+  where tt.equal(l, q, g, a, b) {
+  match q {
+    same => {
+      ghost let _ = tt.Term.eq_true(a, b);
+      match tt.shape(l, a) { _ => auto }
+    },
+    turn(p) => {
+      ghost let _ = tt.apart(l, p, g, b, a);
+      tt.Shape.agree_turn(tt.shape(l, b), tt.shape(l, a))
+    },
+    run(c, d, p, q, r) => {
+      ghost let _ = tt.runs_keep(l, p, g, a, c);
+      ghost let _ = tt.runs_keep(l, q, g, b, d);
+      ghost let _ = tt.apart(l, r, g, c, d);
+      tt.Shape.agree_both(tt.shape(l, a), tt.shape(l, b), tt.shape(l, c), tt.shape(l, d))
+    },
+    app(p, _) => match a {
+      app(f1, x1) => match b {
+        app(f2, x2) => {
+          ghost let _ = tt.apart(l, p, g, f1, f2);
+          tt.agree_app(l, f1, f2, x1, x2)
+        },
+        _ => auto,
+      },
+      _ => auto,
+    },
+    extend(_, _) => match a { _ => auto },
+    pi(_, _) => match a {
+      pi(_, _, _) => match b { _ => auto },
+      _ => auto,
+    },
+    lam(_, _) => match a {
+      lam(_, _, _) => match b { _ => auto },
+      _ => auto,
+    },
+    eqn(_, _, _) => match a {
+      eqn(_, _, _) => match b { _ => auto },
+      _ => auto,
+    },
+    refl(_, _) => match a {
+      refl(_, _) => match b { _ => auto },
+      _ => auto,
+    },
+    elim(_, _, _, _, _, _) => match a { _ => auto },
+    case(_, _, _, _) => match a { _ => auto },
+    arm(_, _) => match a { _ => auto },
+  }
+}
+
+// The first declarations of a right program are what they always are.
+fn tt.first_stay(l: tt.Defs, ws: tt.Proofs, n: i64) -> tt.Def.eq(tt.find(l, n), tt.first(n))
+  where tt.right(l, ws), 0 <= n, n < 30, n < tt.size(l) {
+  match l {
+    none => auto,
+    more(d, rest) => match ws {
+      more(_, others) => if tt.size(rest) == n {
+        auto
+      } else {
+        ghost let _ = tt.first_stay(rest, others, n);
+        auto
+      },
+      none => auto,
+    },
+  }
+}
+// In a right program `true` and `false` are not equal by definition.
+fn tt.true_is_not_false(
+  l: tt.Defs, ws: tt.Proofs, q: tt.Same, g: tt.Scope
+) -> !tt.equal(l, q, g, tt.truth(true), tt.truth(false))
+  where tt.right(l, ws), 30 <= tt.size(l) {
+  if tt.equal(l, q, g, tt.truth(true), tt.truth(false)) {
+    ghost let _ = tt.apart(l, q, g, tt.truth(true), tt.truth(false));
+    ghost let _ = tt.first_stay(l, ws, 2);
+    ghost let _ = tt.first_stay(l, ws, 3);
+    match tt.find(l, 2) {
+      ctor(_, _, _, _) => match tt.find(l, 3) {
+        ctor(_, _, _, _) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    }
+  } else {
+    auto
+  }
+}

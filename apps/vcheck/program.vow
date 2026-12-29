@@ -694,7 +694,7 @@ fn tt.deep() -> i64 { 6000 }
 
 type tt.Typing(l: tt.Defs, ty: tt.Term) : Own {
   yes(
-    ghost s: tt.Term, ghost p: tt.Why, ghost is: tt.is_sort(s),
+    ghost s: tt.Term, ghost p: tt.Why, ghost is: tt.is_sort(s), ghost fine: tt.fine(ty, 0),
     ghost ok: tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s))
   ),
   no(why: tt.No),
@@ -709,13 +709,21 @@ fn tt.Env.typing(ref e: tt.Env, ref ty: tt.Tree) -> tt.Typing(e.l, tt.of(ty)) {
       ghost let s = tt.of(r);
       tt.Vars.free(g);
       tt.Tree.free(r);
-      tt.Typing.yes(e.l, tt.of(ty), s, w)
+      ghost let _ = tt.Tree.fine_is(ty, 0);
+      if tt.Tree.fine(ty, 0) {
+        tt.Typing.yes(e.l, tt.of(ty), s, w)
+      } else {
+        tt.Typing.no(tt.No.tired)
+      }
     },
   }
 }
 
 type tt.Bodied(l: tt.Defs, t: tt.Term, ty: tt.Term) : Own {
-  yes(ghost q: tt.Why, ghost ok: tt.holds(l, q, false, tt.Scope.empty, tt.Claim.has(t, ty))),
+  yes(
+    ghost q: tt.Why, ghost fine: tt.fine(t, 0),
+    ghost ok: tt.holds(l, q, false, tt.Scope.empty, tt.Claim.has(t, ty))
+  ),
   no(why: tt.No),
 }
 fn tt.Env.body(ref e: tt.Env, ref t: tt.Tree, ref ty: tt.Tree) -> tt.Bodied(
@@ -728,7 +736,8 @@ fn tt.Env.body(ref e: tt.Env, ref t: tt.Tree, ref ty: tt.Tree) -> tt.Bodied(
     },
     yes(g, w, at, ok) => {
       tt.Vars.free(g);
-      tt.Bodied.yes(w, auto)
+      ghost let _ = tt.Tree.fine_is(t, 0);
+      if tt.Tree.fine(t, 0) { tt.Bodied.yes(w, auto, auto) } else { tt.Bodied.no(tt.No.tired) }
     },
   }
 }
@@ -738,7 +747,8 @@ fn tt.fun_stands(
   q: tt.Why, me: i64, ghost is1: Eq(tt.Defs, l1, tt.Defs.more(tt.Def.given(ty), l)),
   ghost is2: Eq(i64, me, tt.size(l))
 ) -> tt.next(l, tt.Def.fun(ty, b, n, on), tt.Proof.proof(s, p, q))
-  where 30 <= tt.size(l), tt.is_sort(s), tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)),
+  where 30 <= tt.size(l), tt.size(l) < tt.most(), tt.is_sort(s), tt.fine(ty, 0),
+    tt.fine(tt.closed(ty, b, n), 0), tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)),
     n <= tt.pis(ty), tt.holds(l1, q, false, tt.Scope.empty, tt.Claim.has(tt.closed(ty, b, n), ty)),
     tt.ends(b, me, n, on) {
   auto
@@ -753,7 +763,7 @@ fn tt.Env.judge_fun(
   ghost let size = e.size;
   match tt.Env.typing(e, ty) {
     no(why) => tt.Env.leave_out(e, tt.Entry.fun(ty, b, n, on0), why),
-    yes(s, p, is, ok) => {
+    yes(s, p, is, fine, ok) => {
       ghost let _ = tt.Tree.clone_is(ty);
       match tt.Env.push(e, tt.Entry.given(tt.Tree.clone(ty)), tt.Proof.proof(s, p, p), auto) {
         grown(e1, is1) => {
@@ -770,7 +780,7 @@ fn tt.Env.judge_fun(
               tt.Tree.free(b);
               tt.Judged.open(e1, why, auto)
             },
-            yes(q, okq) => {
+            yes(q, fine2, okq) => {
               let on = if tt.Tree.ends(b, me, n, -1) || n < 0 {
                 -1
               } else {
@@ -811,7 +821,7 @@ fn tt.Env.judge_data(
   if n == tt.Tree.pis(ty) && tt.Tree.ends_sort(ty, n) && tt.Tree.none_lent(ty) && 0 <= m {
     match tt.Env.typing(e, ty) {
       no(why) => tt.Env.leave_out(e, tt.Entry.data(ty, n, m), why),
-      yes(s, p, is, ok) => match tt.Env.push(
+      yes(s, p, is, fine, ok) => match tt.Env.push(
         e, tt.Entry.data(ty, n, m), tt.Proof.proof(s, p, p), auto
       ) { grown(e, is) => tt.Judged.right(e, 0, auto) },
     }
@@ -833,17 +843,22 @@ fn tt.Env.ctor_fine(ref e: tt.Env, ref ty: tt.Tree, of: i64, n: i64, m: i64) -> 
     ghost let _ = e.same(of, auto, auto);
     match ref e.v[of] {
       data(dty, k, all) => if n == k && m == tt.Tree.pis(ty) - n && vec.len(e.v) <= of + all {
-        match tt.Env.makes(tt.deep(), e, tt.Vars.empty, ty, dty, of, n, 0) {
-          no(g, why, at) => {
-            tt.Vars.free(g);
-            tt.Fine.no(why)
-          },
-          yes(g, r, w, at, is, ok, fine) => {
-            ghost let p = tt.Proof.proof(tt.of(r), w, w);
-            tt.Vars.free(g);
-            tt.Tree.free(r);
-            tt.Fine.yes(p, auto)
-          },
+        ghost let _ = tt.Tree.fine_is(ty, 0);
+        if !tt.Tree.fine(ty, 0) {
+          tt.Fine.no(tt.No.tired)
+        } else {
+          match tt.Env.makes(tt.deep(), e, tt.Vars.empty, ty, dty, of, n, 0) {
+            no(g, why, at) => {
+              tt.Vars.free(g);
+              tt.Fine.no(why)
+            },
+            yes(g, r, w, at, is, ok, fine) => {
+              ghost let p = tt.Proof.proof(tt.of(r), w, w);
+              tt.Vars.free(g);
+              tt.Tree.free(r);
+              tt.Fine.yes(p, auto)
+            },
+          }
         }
       } else {
         tt.Fine.no(tt.No.wrong)
@@ -863,9 +878,9 @@ fn tt.Env.judge_given(e: tt.Env, ty: tt.Tree) -> tt.Judged(e.l, tt.Def.given(tt.
   ghost let size = e.size;
   match tt.Env.typing(e, ty) {
     no(why) => tt.Env.leave_out(e, tt.Entry.given(ty), why),
-    yes(s, p, is, ok) => match tt.Env.push(e, tt.Entry.given(ty), tt.Proof.proof(s, p, p), auto) {
-      grown(e, is) => tt.Judged.right(e, 0, auto),
-    },
+    yes(s, p, is, fine, ok) => match tt.Env.push(
+      e, tt.Entry.given(ty), tt.Proof.proof(s, p, p), auto
+    ) { grown(e, is) => tt.Judged.right(e, 0, auto) },
   }
 }
 fn tt.Env.judge_ctor(

@@ -76,8 +76,27 @@ type tt.ArmShown(
       l, w, proof, tt.arm_scope(s, h, x, ty, f, tt.fill(tt.instead(ty, c), f)),
       tt.Claim.has(b, tt.arm_type(h, p, f, tt.fill(tt.instead(ty, c), f)))
     ),
+    ghost fine: tt.fine_arm(s, h, x, ty, p, f, tt.fill(tt.instead(ty, c), f))
   ),
   no(g: tt.Vars, why: tt.No, ghost at: Eq(tt.Scope, tt.scope_of(g), s)),
+}
+
+// An arm and the arms after it, from what is shown of each.
+fn tt.arm_holds(
+  l: tt.Defs, wb: tt.Why, wr: tt.Why, proof: Bool, g: tt.Scope, m: i64, b: tt.Term, rest: tt.Term,
+  d: i64, c: i64, h: Bool, s: tt.Term, ty: tt.Term, p: tt.Term, cty: tt.Term, n: i64, f: tt.Term,
+  ghost is: Eq(tt.Def, tt.Def.ctor(cty, tt.called(ty), n, m), tt.find(l, c)),
+  ghost isf: Eq(tt.Term, f, tt.fields(cty, ty))
+) -> tt.holds(
+  l, tt.Why.arm(wb, wr), proof, g, tt.Claim.arms(tt.Term.arm(d, m, b, rest), c, h, s, ty, p)
+)
+  where c == d, n == tt.count(ty), tt.pis(f) == m, tt.all_plain(proof, f), tt.fine(f, tt.wide(g)),
+    tt.fine_arm(g, h, s, ty, p, f, tt.fill(tt.instead(ty, c), f)),
+    tt.holds(
+      l, wb, proof, tt.arm_scope(g, h, s, ty, f, tt.fill(tt.instead(ty, c), f)),
+      tt.Claim.has(b, tt.arm_type(h, p, f, tt.fill(tt.instead(ty, c), f)))
+    ), tt.holds(l, wr, proof, g, tt.Claim.arms(rest, c + 1, h, s, ty, p)) {
+  auto
 }
 
 // How many steps one comparison may take.
@@ -221,6 +240,16 @@ fn tt.Vars.leave_fields(
   }
 }
 
+// Whether `t` is a term in the scope `g`.
+fn tt.Vars.fits(ref g: tt.Vars, ref t: tt.Tree) -> Bool { tt.Tree.fine(t, tt.Vars.wide(g)) }
+fn tt.Vars.fits_is(ref g: tt.Vars, ref t: tt.Tree) -> Eq(
+  Bool, tt.Vars.fits(g, t), tt.fine(tt.of(t), tt.wide(tt.scope_of(g)))
+) {
+  ghost let _ = tt.Vars.wide_is(g);
+  ghost let _ = tt.Tree.fine_is(t, tt.Vars.wide(g));
+  auto
+}
+
 rec {
   fn tt.Env.infer(depth: i64, ref e: tt.Env, proof: Bool, g: tt.Vars, ref t: tt.Tree) -> tt.Found(
     e.l, proof, tt.scope_of(g), tt.of(t)
@@ -337,7 +366,13 @@ rec {
                 ghost let w = tt.Why.app(k, tt.of(a), tt.of(b), w1, w2);
                 tt.Tree.free(a);
                 tt.Tree.free(b);
-                tt.Found.yes(g, c, w, auto, auto)
+                if tt.Vars.fits(g, c) {
+                  ghost let _ = tt.Vars.fits_is(g, c);
+                  tt.Found.yes(g, c, w, auto, auto)
+                } else {
+                  tt.Tree.free(c);
+                  tt.Found.no(g, tt.No.tired, auto)
+                }
               },
             }
           } else {
@@ -383,7 +418,13 @@ rec {
                     ghost let _ = tt.Term.eq_refl(tt.of(a));
                     tt.Tree.free(b);
                     match tt.Vars.leave_set(g, k, tt.of(x), tt.of(v), s, auto) {
-                      left(g, at) => tt.Found.yes(g, a, w, auto, auto),
+                      left(g, at) => if tt.Vars.fits(g, a) {
+                        ghost let _ = tt.Vars.fits_is(g, a);
+                        tt.Found.yes(g, a, w, auto, auto)
+                      } else {
+                        tt.Tree.free(a);
+                        tt.Found.no(g, tt.No.tired, auto)
+                      },
                     }
                   },
                 },
@@ -499,17 +540,23 @@ rec {
           tt.Tree.free(b);
           tt.Shown.no(g, if fuel <= 0 { tt.No.tired } else { tt.No.wrong }, auto)
         },
-        yes(_, q, same) => match tt.Env.kind(depth - 1, e, g, a) {
-          no(g, why, at) => {
-            tt.Tree.free(b);
-            tt.Shown.no(g, why, auto)
-          },
-          yes(g, r, w2, at, is, ok2) => {
-            ghost let w3 = tt.Why.conv(tt.of(b), tt.of(r), w, w2, q);
-            tt.Tree.free(b);
-            tt.Tree.free(r);
-            tt.Shown.yes(g, w3, auto, auto)
-          },
+        yes(_, q, same) => if !tt.Vars.fits(g, a) {
+          tt.Tree.free(b);
+          tt.Shown.no(g, tt.No.tired, auto)
+        } else {
+          ghost let _ = tt.Vars.fits_is(g, a);
+          match tt.Env.kind(depth - 1, e, g, a) {
+            no(g, why, at) => {
+              tt.Tree.free(b);
+              tt.Shown.no(g, why, auto)
+            },
+            yes(g, r, w2, at, is, ok2) => {
+              ghost let w3 = tt.Why.conv(tt.of(b), tt.of(r), w, w2, q);
+              tt.Tree.free(b);
+              tt.Tree.free(r);
+              tt.Shown.yes(g, w3, auto, auto)
+            },
+          }
         },
       }
     }
@@ -530,22 +577,31 @@ rec {
         } else {
           ghost let b = tt.of(a);
           match tt.Env.head(depth - 1, tt.steps_most(), e, g, 0, a) {
-            red(a, fuel, q, same) => match a {
-              own => tt.Kind.yes(
-                g, tt.Tree.own, tt.Why.conv(b, tt.Term.sort(1), w, tt.Why.own, q), auto, auto, auto
-              ),
-              sort(n) => if 0 <= n && n < 1000000 {
-                tt.Kind.yes(
-                  g, tt.Tree.sort(n), tt.Why.conv(b, tt.Term.sort(n + 1), w, tt.Why.sort, q), auto,
-                  auto, auto
-                )
-              } else {
-                tt.Kind.no(g, tt.No.wrong, auto)
-              },
-              whole => {
-                tt.Tree.free(whole);
-                tt.Kind.no(g, if fuel <= 0 { tt.No.tired } else { tt.No.wrong }, auto)
-              },
+            red(a, fuel, q, same) => if !tt.Vars.fits(g, a) {
+              tt.Tree.free(a);
+              tt.Kind.no(g, tt.No.tired, auto)
+            } else {
+              ghost let _ = tt.Vars.fits_is(g, a);
+              ghost let c = tt.of(a);
+              ghost let q = tt.Same.run(c, c, q, tt.Run.none, tt.Same.same);
+              match a {
+                own => tt.Kind.yes(
+                  g, tt.Tree.own, tt.Why.conv(b, tt.Term.sort(1), w, tt.Why.own, q), auto, auto,
+                  auto
+                ),
+                sort(n) => if 0 <= n && n < 1000000 {
+                  tt.Kind.yes(
+                    g, tt.Tree.sort(n), tt.Why.conv(b, tt.Term.sort(n + 1), w, tt.Why.sort, q),
+                    auto, auto, auto
+                  )
+                } else {
+                  tt.Kind.no(g, tt.No.wrong, auto)
+                },
+                whole => {
+                  tt.Tree.free(whole);
+                  tt.Kind.no(g, if fuel <= 0 { tt.No.tired } else { tt.No.wrong }, auto)
+                },
+              }
             },
           }
         },
@@ -567,22 +623,31 @@ rec {
           whole => {
             ghost let b = tt.of(whole);
             match tt.Env.head(depth - 1, tt.steps_most(), e, g, 0, whole) {
-              red(r, fuel, q, same) => match tt.Env.kind(depth - 1, e, g, r) {
-                no(g, why, at) => {
-                  tt.Tree.free(r);
-                  tt.Arrow.no(g, why, auto)
-                },
-                yes(g, z, w2, at, is, ok2) => {
-                  ghost let w3 = tt.Why.conv(b, tt.of(z), w, w2, q);
-                  tt.Tree.free(z);
-                  match r {
-                    pi(k, x, y) => tt.Arrow.yes(g, k, x, y, w3, auto, auto),
-                    other => {
-                      tt.Tree.free(other);
-                      tt.Arrow.no(g, if fuel <= 0 { tt.No.tired } else { tt.No.wrong }, auto)
-                    },
-                  }
-                },
+              red(r, fuel, q, same) => if !tt.Vars.fits(g, r) {
+                tt.Tree.free(r);
+                tt.Arrow.no(g, tt.No.tired, auto)
+              } else {
+                ghost let _ = tt.Vars.fits_is(g, r);
+                ghost let c = tt.of(r);
+                ghost let _ = tt.Term.eq_refl(c);
+                ghost let q = tt.Same.run(c, c, q, tt.Run.none, tt.Same.same);
+                match tt.Env.kind(depth - 1, e, g, r) {
+                  no(g, why, at) => {
+                    tt.Tree.free(r);
+                    tt.Arrow.no(g, why, auto)
+                  },
+                  yes(g, z, w2, at, is, ok2) => {
+                    ghost let w3 = tt.Why.conv(b, tt.of(z), w, w2, q);
+                    tt.Tree.free(z);
+                    match r {
+                      pi(k, x, y) => tt.Arrow.yes(g, k, x, y, w3, auto, auto),
+                      other => {
+                        tt.Tree.free(other);
+                        tt.Arrow.no(g, if fuel <= 0 { tt.No.tired } else { tt.No.wrong }, auto)
+                      },
+                    }
+                  },
+                }
               },
             }
           },
@@ -754,7 +819,13 @@ rec {
                               ghost let _ = tt.Tree.put_is(p, tt.Tree.clone(x));
                               let a = tt.Tree.put(p, tt.Tree.clone(x));
                               ghost let _ = tt.Term.eq_refl(tt.of(a));
-                              tt.Found.yes(g, a, tt.Why.case(r1, wt, wp, wa), auto, auto)
+                              if tt.Vars.fits(g, a) {
+                                ghost let _ = tt.Vars.fits_is(g, a);
+                                tt.Found.yes(g, a, tt.Why.case(r1, wt, wp, wa), auto, auto)
+                              } else {
+                                tt.Tree.free(a);
+                                tt.Found.no(g, tt.No.tired, auto)
+                              }
                             },
                           }
                         },
@@ -783,6 +854,7 @@ rec {
   ) -> tt.Shown(
     e.l, proof, tt.scope_of(g), tt.Claim.arms(tt.of(arms), c, h, tt.of(x), tt.of(ty), tt.of(p))
   ) decreases depth {
+    ghost let l = e.l;
     ghost let s = tt.scope_of(g);
     let n = tt.Tree.called(ty);
     let k = tt.Tree.count(ty);
@@ -810,7 +882,9 @@ rec {
           match ref e.v[c] {
             ctor(cty, of, n2, k2) => if of == n && n2 == k && k2 == m {
               let f = tt.Tree.fields(cty, ty, k, k);
+              ghost let f1 = tt.of(f);
               ghost let _ = tt.Tree.fields_is(cty, ty, k, k);
+              ghost let isf: Eq(tt.Term, f1, tt.fields(tt.of(cty), tt.of(ty))) = auto;
               ghost let _ = tt.Tree.pis_is(f);
               ghost let _ = tt.Tree.all_plain_is(proof, f);
               if tt.Tree.pis(f) != m {
@@ -819,17 +893,27 @@ rec {
               } else if !tt.Tree.all_plain(proof, f) {
                 tt.Tree.free(f);
                 tt.Shown.no(g, tt.No.linear, auto)
+              } else if !tt.Vars.fits(g, f) {
+                tt.Tree.free(f);
+                tt.Shown.no(g, tt.No.tired, auto)
               } else {
+                ghost let _ = tt.Vars.fits_is(g, f);
                 match tt.Env.check_arm(depth - 1, e, proof, g, b, h, x, ty, p, f, c) {
                   no(g, why, at) => {
                     tt.Tree.free(f);
                     tt.Shown.no(g, why, auto)
                   },
-                  yes(g, wb, at, okb) => {
+                  yes(g, wb, at, okb, fine) => {
                     tt.Tree.free(f);
                     match tt.Env.check_arms(depth - 1, e, proof, g, rest, c + 1, h, x, ty, p) {
                       no(g, why, at) => tt.Shown.no(g, why, auto),
-                      yes(g, wr, at, okr) => tt.Shown.yes(g, tt.Why.arm(wb, wr), auto, auto),
+                      yes(g, wr, at, okr) => {
+                        ghost let ok2 = tt.arm_holds(
+                          l, wb, wr, proof, s, m, tt.of(b), tt.of(rest), d, c, h, tt.of(x),
+                          tt.of(ty), tt.of(p), tt.of(cty), n2, f1, auto, isf
+                        );
+                        tt.Shown.yes(g, tt.Why.arm(wb, wr), auto, ok2)
+                      },
                     }
                   },
                 }
@@ -883,7 +967,10 @@ rec {
           let a = tt.Tree.put(p1, tt.Tree.shift(v, 1, 0));
           tt.Tree.free(p1);
           tt.Tree.free(v);
-          match tt.Env.check(depth - 1, e, proof, tt.Vars.bind(tt.Mark.erased, q, g1), b, a) {
+          let g2 = tt.Vars.bind(tt.Mark.erased, q, g1);
+          let good = tt.Vars.fits(g2, a);
+          ghost let _ = tt.Vars.fits_is(g2, a);
+          match tt.Env.check(depth - 1, e, proof, g2, b, a) {
             no(g, why, at) => {
               tt.Tree.free(a);
               match tt.Vars.leave(g, tt.Mark.erased, q1, tt.enter(s, tt.of(f)), auto) {
@@ -896,7 +983,11 @@ rec {
               tt.Tree.free(a);
               match tt.Vars.leave(g, tt.Mark.erased, q1, tt.enter(s, tt.of(f)), auto) {
                 left(g, at) => match tt.Vars.leave_fields(g, f, s, auto) {
-                  left(g, at) => tt.ArmShown.yes(g, w, auto, auto),
+                  left(g, at) => if good {
+                    tt.ArmShown.yes(g, w, auto, auto, auto)
+                  } else {
+                    tt.ArmShown.no(g, tt.No.tired, auto)
+                  },
                 },
               }
             },
@@ -907,6 +998,8 @@ rec {
           ghost let _ = tt.Tree.put_is(p1, v);
           let a = tt.Tree.put(p1, v);
           tt.Tree.free(p1);
+          let good = tt.Vars.fits(g1, a);
+          ghost let _ = tt.Vars.fits_is(g1, a);
           match tt.Env.check(depth - 1, e, proof, g1, b, a) {
             no(g, why, at) => {
               tt.Tree.free(a);
@@ -917,7 +1010,11 @@ rec {
             yes(g, w, at, ok) => {
               tt.Tree.free(a);
               match tt.Vars.leave_fields(g, f, s, auto) {
-                left(g, at) => tt.ArmShown.yes(g, w, auto, auto),
+                left(g, at) => if good {
+                  tt.ArmShown.yes(g, w, auto, auto, auto)
+                } else {
+                  tt.ArmShown.no(g, tt.No.tired, auto)
+                },
               }
             },
           }

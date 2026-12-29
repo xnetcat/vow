@@ -83,9 +83,7 @@ rec {
                 tt.Tree.free(a1);
                 tt.Tree.free(b1);
                 match r {
-                  yes(fuel, q, ok) => tt.Verdict.yes(
-                    fuel, tt.Same.then(ma, qa, tt.Same.then(mb, q, tt.Same.back(qb)))
-                  ),
+                  yes(fuel, q, ok) => tt.Verdict.yes(fuel, tt.Same.run(ma, mb, qa, qb, q)),
                   no(fuel) => tt.Verdict.no(fuel),
                 }
               },
@@ -115,7 +113,7 @@ rec {
           let r = tt.Env.same_parts(depth - 1, fuel - 1, e, g, up, c, b);
           tt.Tree.free(c);
           match r {
-            yes(fuel, q, ok) => tt.Verdict.yes(fuel, tt.Same.then(m, tt.Same.extend, q)),
+            yes(fuel, q, ok) => tt.Verdict.yes(fuel, tt.Same.extend(m, q)),
             no(fuel) => tt.Verdict.no(fuel),
           }
         },
@@ -129,7 +127,7 @@ rec {
           tt.Tree.free(c);
           match r {
             yes(fuel, q, ok) => tt.Verdict.yes(
-              fuel, tt.Same.then(m, q, tt.Same.back(tt.Same.extend))
+              fuel, tt.Same.turn(tt.Same.extend(m, tt.Same.turn(q)))
             ),
             no(fuel) => tt.Verdict.no(fuel),
           }
@@ -162,10 +160,17 @@ rec {
           },
           _ => tt.Verdict.no(fuel),
         },
-        lam(_, _, b1) => match b {
-          lam(_, _, b2) => match tt.Env.same(depth - 1, fuel - 1, e, g, up + 1, b1, b2) {
-            yes(fuel, q, ok) => tt.Verdict.yes(fuel, tt.Same.lam(q)),
-            no(fuel) => tt.Verdict.no(fuel),
+        lam(k1, a1, b1) => match b {
+          lam(k2, a2, b2) => if tt.alike(k1, k2) {
+            match tt.Env.same(depth - 1, fuel - 1, e, g, up, a1, a2) {
+              yes(fuel, p, okp) => match tt.Env.same(depth - 1, fuel, e, g, up + 1, b1, b2) {
+                yes(fuel, q, okq) => tt.Verdict.yes(fuel, tt.Same.lam(p, q)),
+                no(fuel) => tt.Verdict.no(fuel),
+              },
+              no(fuel) => tt.Verdict.no(fuel),
+            }
+          } else {
+            tt.Verdict.no(fuel)
           },
           _ => tt.Verdict.no(fuel),
         },
