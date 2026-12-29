@@ -437,6 +437,8 @@ fn every_module_of_the_library_both_ways() {
         "heap.vow: heap.order.push_items",
         "heap.vow: heap.order.top_ordered",
         "heap.vow: heap.replace",
+        "laws/bigdiv.vow: bigint.div_rem_is",
+        "laws/bigdiv.vow: bigint.div_within",
         "laws/bigint.vow: bigint.digits.all_below",
         "laws/bigint.vow: bigint.digits.less_past",
         "laws/bigint.vow: bigint.of_above",
