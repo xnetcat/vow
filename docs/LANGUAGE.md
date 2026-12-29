@@ -2794,6 +2794,7 @@ vow effects FILE [--window] [--json]
 vow fmt FILE... [--light] [--check]
 vow expand FILE
 vow query FILE (--at LINE:COL | --symbols) [--json]
+vow core FILE -o OUT
 vow lsp
 vow new NAME [--cli | --lib | --server | --page]
 vow add NAME (--path DIR | --git URL --rev HASH) | vow fetch
@@ -3109,6 +3110,12 @@ name that it needs, as in `for i in 0..=n { let n = i; .. }`, in a `with` with a
 // `?` at prog.vow:10:27
 //   error(code) => { Str.drop(first); Size.error(code) }
 ```
+
+### `vow core`
+
+`vow core FILE -o OUT` checks a program with both checkers and writes its declarations and those of all that it imports as bytes: elaborated, in
+the order in which the second checker gets them, without places in the source. [The format](internals/self.md#the-format) has a version. It is for other checkers;
+[`apps/vcheck`](internals/self.md) is one, in Vow. A declaration with more than 4,000,000 nodes is written as its name only, and the command says so.
 
 ### `vow lsp` and `vow query`
 

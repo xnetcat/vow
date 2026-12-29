@@ -337,3 +337,42 @@ impl Writer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DataDecl, Span};
+    use std::rc::Rc;
+
+    fn axiom(name: &str, ty: TermRef) -> Decl {
+        let params = vec![Param { mult: Mult::Ghost, name: "p".into(), ty, span: Span::NONE }];
+        Decl::Data(DataDecl { name: name.into(), params, sort: Sort::Type(0), ctors: Vec::new(), ends: None, span: Span::NONE })
+    }
+
+    /// The first version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.
+    #[test]
+    fn version_1() {
+        let sort: TermRef = Rc::new(Term::Type { level: 7, span: Span::NONE });
+        let (bytes, left_out) = write(&[axiom("D", sort)]);
+        assert!(left_out.is_empty());
+        let mut want = b"vow-core 1\n".to_vec();
+        // Two names: `D` and `p`.
+        want.extend([2, 0, 0, 0, 1, 0, 0, 0, b'D', 1, 0, 0, 0, b'p']);
+        // One declaration, and its length.
+        want.extend([1, 0, 0, 0, 29, 0, 0, 0]);
+        // A data type `D` with one parameter `p`, erased, of `Type 7`; in `Type 0`; no `decreases`; no constructor.
+        want.extend([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 2, 7, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(bytes, want);
+    }
+
+    /// A term that shares its parts has more nodes than memory: its declaration is left out by name, and the next one is there.
+    #[test]
+    fn a_shared_term_is_left_out() {
+        let one: TermRef = Rc::new(Term::Type { level: 0, span: Span::NONE });
+        let twice = |t: TermRef, _| -> TermRef { Rc::new(Term::App { fun: t.clone(), arg: t, span: Span::NONE }) };
+        let large = axiom("Large", (0..100).fold(one.clone(), twice));
+        let (bytes, left_out) = write(&[large, axiom("D", one)]);
+        assert_eq!(left_out, [Name::from("Large")]);
+        assert!(bytes.len() < 200, "{}", bytes.len());
+    }
+}

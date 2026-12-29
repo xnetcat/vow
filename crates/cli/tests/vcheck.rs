@@ -195,7 +195,10 @@ fn one_program(p: &real::Program, n: usize, seed: u64) -> Compared {
             (true, _, Err(_)) if only_marks => r.marks += 1,
             (true, _, Err(e)) => r.only_third.push(format!("{} `{name}` [{op}] {e}: {}", p.name, &text[..text.len().min(1500)])),
             (_, true, Err(_)) => r.neither += 1,
-            (_, true, Ok(())) => r.only_second.push(format!("[{op}] {} `{name}`", p.name)),
+            (_, true, Ok(())) => {
+                let why = &mine.iter().find(|v| v.0 == "refused").expect("one is refused").2;
+                r.only_second.push(format!("[{op}] {} `{name}`: {why}: {}", p.name, &text[..text.len().min(900)]));
+            }
             _ => r.unsure += 1,
         }
     }

@@ -1,5 +1,5 @@
-// The rules: what it means that a program is right. Nothing here runs. `check.vow` has the program, and a proof that it says yes
-// only where these rules do.
+// The rules: what it means that a program is right. Nothing here runs. `infer.vow` and `program.vow` have the program, and proofs that
+// it says yes only where these rules do.
 //
 // Each rule names the part of docs/LANGUAGE.md that it writes down.
 import "term.vow";
