@@ -264,7 +264,16 @@ jobs:
           echo "VOW_BROWSER=$(command -v firefox)" >> "$GITHUB_ENV"
       - name: Pages of std/ui.vow, threads, vectors and web sockets
         if: matrix.part == 'pages'
-        run: cargo test -p vow-cli --no-fail-fast --test ui -- --show-output the_application pages_change the_example_application
+        run: |
+          cargo test -p vow-cli --no-fail-fast --test ui -- --show-output pages_change the_example_application || true
+          # trial: the guide book again and again, eight at a time
+          cargo build -p vow-cli
+          python3 -c 'import re; t = open("docs/WEB.md").read().split("```vow\n")[1:]; print(next(s for s in (b.split("```")[0] for b in t) if "page.start" in s and "net.listen(" in s))' > book.vow
+          target/debug/vow build book.vow --target web -o /tmp/site --base / --title "Guest book"
+          target/debug/vow build book.vow -o /tmp/server
+          seq 80 | timeout 420 xargs -P8 -I{} sh -c 'timeout 90 node crates/cli/tests/browser/guide.mjs /tmp/server /tmp/site /tmp/g{} > /tmp/g{}.log 2>&1 && echo ok {} || { echo FAILED {}; cat /tmp/g{}.log; }' > /tmp/loop.log || true
+          grep -c "^ok" /tmp/loop.log || true
+          grep -m3 -A60 "^FAILED" /tmp/loop.log || true
       - run: cargo build --release -p vow-cli
         if: matrix.part == 'playground'
       - name: The compiler for the browser

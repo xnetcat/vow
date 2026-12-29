@@ -222,7 +222,12 @@ await part("effects", async () => {
   await act("f/echo"); await until(1); assert.deepEqual(await log(), [[-4, 'got {"a":1}', 200]]);
   assert.deepEqual(seen, [["POST", "application/json", '{"a":1}']]);
   await act("f/missing"); await until(1); assert.deepEqual(await log(), [[-3, "nothing here", 404]]);
-  await act("fhttp://127.0.0.1:1/"); await until(1); assert.deepEqual((await log()).map(([n, , k]) => [n, k]), [[-3, 0]]);
+  // A port on which nobody listens. A Firefox does not even try the low ones, such as 1.
+  const nobody = createServer();
+  await new Promise((r) => nobody.listen(0, "127.0.0.1", r));
+  const { port } = nobody.address();
+  await new Promise((r) => nobody.close(r));
+  await act(`fhttp://127.0.0.1:${port}/`); await until(1); assert.deepEqual((await log()).map(([n, , k]) => [n, k]), [[-3, 0]]);
   // The later request with a name counts; an ended one gives nothing.
   await act("f/slow"); await act("f/echo"); await until(1); answer(); await page.eval("new Promise((r) => setTimeout(r, 300))");
   assert.deepEqual(await log(), [[-4, 'got {"a":1}', 200]]);
@@ -248,7 +253,6 @@ await part("effects", async () => {
   // A fragment that cannot be decoded names nothing, and the page goes on.
   await act("g#%"); await until(1); assert.deepEqual(await log(), [[-4, "/at/one?a=1#%", 0]]);
   await act("kCtrl+k"); await page.key("Ctrl+k"); await page.key("k"); assert.deepEqual(await log(), [[-4, "Ctrl+k", 0]]);
-  console.error(page.errors);
   assert.deepEqual(page.errors.splice(0).map((e) => /404|ERR_|refused/i.test(e)), [true, true]);
   await act("ghttp://other.example/"); assert.equal(await page.eval("location.host"), new URL(base).host);
   // Leaving the page for a script is refused.

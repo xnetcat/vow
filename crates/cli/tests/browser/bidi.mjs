@@ -14,13 +14,14 @@ const KEYS = {
 /** As cdp.mjs takes them. */
 const MODIFIERS = [[1, "Alt"], [2, "Ctrl"], [4, "Meta"], [8, "Shift"]];
 
-/** Settings of a profile. What a page is to prefer can only be said for all of a browser. */
-function prefs(media) {
+/** Settings of a profile. What `Browser.page` takes can only be said for all of a browser here. */
+function prefs(options) {
   return {
+    "javascript.enabled": options.scripts !== false,
     // Scroll bars that take no room, as in the Chromium of the tests.
     "ui.useOverlayScrollbars": 1,
-    "layout.css.prefers-color-scheme.content-override": media["prefers-color-scheme"] === "dark" ? 0 : 1,
-    "ui.prefersReducedMotion": media["prefers-reduced-motion"] === "reduce" ? 1 : 0,
+    "layout.css.prefers-color-scheme.content-override": options["prefers-color-scheme"] === "dark" ? 0 : 1,
+    "ui.prefersReducedMotion": options["prefers-reduced-motion"] === "reduce" ? 1 : 0,
     // Nothing of its own goes to the network.
     "app.update.disabledForTesting": true,
     "datareporting.policy.dataSubmissionEnabled": false,
@@ -45,12 +46,12 @@ function value(v) {
 }
 
 export class Firefox extends Browser {
-  /** `media`: what every page of this browser prefers. */
-  static async start(path, dir, media = {}) {
+  /** `options`: what `page` takes, for every page of this browser. */
+  static async start(path, dir, options = {}) {
     const b = new Firefox();
-    Object.assign(b, { name: "firefox", path, media, pages: new Map(), parents: new Map(), realms: new Map(), others: new Map() });
+    Object.assign(b, { name: "firefox", path, options, pages: new Map(), parents: new Map(), realms: new Map(), others: new Map() });
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "user.js"), Object.entries(prefs(media)).map(([name, v]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(v)});\n`).join(""));
+    writeFileSync(join(dir, "user.js"), Object.entries(prefs(options)).map(([name, v]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(v)});\n`).join(""));
     const address = await b.launch(path, ["--headless", "--no-remote", "--remote-debugging-port=0", "--profile", dir, "about:blank"], dir, /WebDriver BiDi listening on (ws:\S+)/);
     await b.connect(`${address}/session`);
     await b.send("session.new", { capabilities: {} });
@@ -61,12 +62,12 @@ export class Firefox extends Browser {
     return b;
   }
 
-  async page(media = this.media) {
-    // Another browser for what is preferred otherwise.
-    const key = (m) => JSON.stringify(prefs(m));
-    if (key(media) !== key(this.media)) {
-      if (!this.others.has(key(media))) this.others.set(key(media), Firefox.start(this.path, `${this.dir}-${this.others.size + 1}`, media));
-      return (await this.others.get(key(media))).page(media);
+  async page(options = this.options) {
+    // Another browser for what is to be otherwise.
+    const key = JSON.stringify(prefs(options));
+    if (key !== JSON.stringify(prefs(this.options))) {
+      if (!this.others.has(key)) this.others.set(key, Firefox.start(this.path, `${this.dir}-${this.others.size + 1}`, options));
+      return (await this.others.get(key)).page(options);
     }
     const { userContext } = await this.send("browser.createUserContext");
     // A window of its own: a tab that is not in front draws no frames.
@@ -92,7 +93,10 @@ export class Firefox extends Browser {
   event(method, params) {
     if (method === "browsingContext.contextCreated") this.parents.set(params.context, params.parent);
     else if (method === "script.realmCreated") {
-      if (params.type === "window") this.realms.set(params.realm, { context: params.context });
+      if (params.type === "window") {
+        this.realms.set(params.realm, { context: params.context });
+        this.pages.get(params.context)?.heard(method, params);
+      }
       if (params.type === "dedicated-worker") {
         const owner = this.realms.get(params.owners?.[0]);
         this.realms.set(params.realm, { context: owner?.context, worker: true });
@@ -145,7 +149,8 @@ class FirefoxPage extends Page {
       if (params.response.status >= 400) this.errors.push(`Failed to load resource: the server responded with a status of ${params.response.status} ${params.request.url}`);
     } else if (method === "network.fetchError") {
       const why = params.errorText.replace("NS_ERROR_NET_RESET", "ERR_CONNECTION_RESET").replace("NS_ERROR_NET_EMPTY_RESPONSE", "ERR_EMPTY_RESPONSE").replace("NS_ERROR_", "ERR_");
-      if (why !== "ERR_BINDING_ABORTED" && why !== "ERR_ABORTED") this.errors.push(`Failed to load resource: net::${why} ${params.request.url}`);
+      // A request that the page itself gave up is not an error.
+      if (!why.includes("ABORT")) this.errors.push(`Failed to load resource: net::${why} ${params.request.url}`);
     }
     this.heard(method, params);
   }
@@ -162,11 +167,16 @@ class FirefoxPage extends Page {
 
   hold(type, keys) { return this.perform({ type: "key", id: "keyboard", actions: keys.map((k) => ({ type, value: KEYS[k] ?? k })) }); }
 
+  // A Firefox never answers a question that waits for a frame of a document that has been left meanwhile. There is a new
+  // document then, and nothing to wait for.
   async frame() {
-    const state = () => this.eval("JSON.stringify([document.visibilityState, document.hasFocus(), location.href, document.readyState])");
-    const timer = setTimeout(async () => { console.error("no frame", await state(), new Error().stack); console.error(await this.eval("new Promise((r) => setTimeout(() => r('timers run'), 100))")); process.exit(9); }, 15000);
-    await super.frame();
-    clearTimeout(timer);
+    let listener;
+    const left = new Promise((resolve) => {
+      listener = { method: "script.realmCreated", test: () => true, resolve };
+      this.listeners.push(listener);
+    });
+    await Promise.race([super.frame(), left]);
+    this.listeners = this.listeners.filter((l) => l !== listener);
   }
 
   async key(name) {
@@ -195,8 +205,6 @@ class FirefoxPage extends Page {
   }
 
   beforeLoad(source) { return this.browser.send("script.addPreloadScript", { functionDeclaration: `() => {\n${source}\n}`, contexts: [this.context] }); }
-
-  noScripts() { return this.browser.send("emulation.setScriptingEnabled", { enabled: false, contexts: [this.context] }); }
 
   // Frames of the page load, too.
   loaded(ms) { return this.once("browsingContext.load", (e) => e.context === this.context, ms); }

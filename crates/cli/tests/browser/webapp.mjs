@@ -302,7 +302,7 @@ const JOBS = [job(1, "Scrape the keel", "Ada"), job(2, "Paint <b>twice</b> & wai
 const browser = await Browser.start(join(DIR, "profile"));
 process.on("exit", () => browser.kill());
 let open = [];
-const newPage = async (media) => { const page = await browser.page(media); open.push(page); return page; };
+const newPage = async (options) => { const page = await browser.page(options); open.push(page); return page; };
 const pageWith = async (path = "/", media) => {
   const page = await newPage(media);
   // Counts what changes in the document before anything was done, and refused loads.
@@ -365,8 +365,7 @@ const parts = {
   },
 
   async without_scripts() {
-    const page = await newPage();
-    await page.noScripts();
+    const page = await newPage({ scripts: false });
     page.frame = () => wait(20); // nothing calls back
     await page.goto(server.url);
     const count = (await board()).jobs.length;

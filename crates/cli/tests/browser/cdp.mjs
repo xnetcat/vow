@@ -112,8 +112,8 @@ export class Browser {
     });
   }
 
-  /** A new page, of which `media` says what it is to prefer, as `{ "prefers-color-scheme": "dark" }`. */
-  async page(media) {
+  /** A new page. `media`: what it is to prefer, as `{ "prefers-color-scheme": "dark" }`; `scripts: false`: it runs none of its own. */
+  async page({ scripts = true, ...media } = {}) {
     const { browserContextId } = await this.send("Target.createBrowserContext");
     const { targetId } = await this.send("Target.createTarget", { url: "about:blank", browserContextId });
     const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
@@ -123,7 +123,8 @@ export class Browser {
     await page.send("Runtime.enable");
     await page.send("Network.enable");
     await page.send("Log.enable");
-    if (media) await page.send("Emulation.setEmulatedMedia", { features: Object.entries(media).map(([name, value]) => ({ name, value })) });
+    await page.send("Emulation.setEmulatedMedia", { features: Object.entries(media).map(([name, value]) => ({ name, value })) });
+    if (!scripts) await page.send("Emulation.setScriptExecutionDisabled", { value: true });
     return page;
   }
 
@@ -262,9 +263,6 @@ export class Page {
 
   /** Runs the script `source` in every document before its own. */
   beforeLoad(source) { return this.send("Page.addScriptToEvaluateOnNewDocument", { source }); }
-
-  /** Documents run none of their scripts from now on. */
-  noScripts() { return this.send("Emulation.setScriptExecutionDisabled", { value: true }); }
 
   /** Resolves when the next document is loaded. */
   loaded(ms) { return this.once("Page.loadEventFired", () => true, ms); }
