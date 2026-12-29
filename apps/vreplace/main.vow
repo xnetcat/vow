@@ -151,7 +151,11 @@ type vreplace.Found : Own { found(all: vec.Vec(vreplace.Change), errors: Str) }
 proc vreplace.fresh(ref _c: vreplace.Job) -> vreplace.Found { vreplace.Found.found(vec.new(), "") }
 
 proc vreplace.failed(r: vreplace.Found, ref path: Str, code: i64) -> vreplace.Found {
-  let why = if code == walk.in_circles() { "a link in a circle" } else { posix.error(code) };
+  let why = if code == walk.in_circles() {
+    "a link in a circle"
+  } else {
+    posix.error(if code == walk.moved() { posix.changed() } else { code })
+  };
   let line = posix.message("vreplace", $"{path}: {why}");
   Str.drop(why);
   let r = r with { errors = Str.concat(r.errors, line) };
@@ -397,38 +401,58 @@ fn vreplace.is_it(want: vreplace.Id, state: posix.State) -> Bool {
   }
 }
 
-// The directory with this identity at or below `h`, at most `deep` names down, without following a link.
-proc vreplace.search(h: io.Handle, want: vreplace.Id, deep: i64) -> io.Open {
-  if vreplace.is_it(want, posix.handle_state(h)) {
-    io.Open.ok(h)
-  } else {
-    let names = match dir.open_dir(h, ".") {
-      error(_) => vec.new(),
-      ok(list) => {
-        let names = match fs.names_of(list) {
-          ok(names) => text.to_vec(names),
-          error(_) => vec.new(),
-        };
-        io.close(list);
-        names
-      },
-    };
-    let r = loop (i: i64 = 0) -> io.Open where 0 <= i {
-      if deep <= 0 || vec.len(names) <= i {
-        break(io.Open.error(io.not_found()))
-      } else {
-        match dir.enter(h, names[i]) {
-          error(_) => continue(i + 1),
-          ok(g) => match vreplace.search(g, want, deep - 1) {
-            ok(found) => break(io.Open.ok(found)),
-            error(_) => continue(i + 1),
-          },
+// A directory that is still to be looked at: its names below the top, each with a `/`, and how many they are.
+type vreplace.Below : Own { below(rel: Str, level: i64) } derive (free)
+
+// `todo` with the directories in `h`, which is `level` names below the top.
+proc vreplace.more(
+  todo: vec.Vec(vreplace.Below), ref h: io.Handle, ref rel: Str, level: i64
+) -> vec.Vec(vreplace.Below) {
+  match walk.entries_of(h, false) {
+    error(_) => todo,
+    ok(v) => {
+      let todo = for e in v with todo: vec.Vec(vreplace.Below) = todo {
+        if e.kind == fs.file() || e.kind == fs.link() {
+          todo
+        } else {
+          let below = Str.push(Str.concat(Str.clone(rel), e.name), '/');
+          vec.push(todo, vreplace.Below.below(below, level + 1))
         }
+      };
+      vec.free_all(v, walk.Entry.free);
+      todo
+    },
+  }
+}
+
+// The directory with this identity at or below `top`, at most `deep` names down, without following a link. Each is reached from the top again, so
+// that a deep tree takes no more open files than a flat one.
+proc vreplace.search(ref top: io.Handle, want: vreplace.Id, deep: i64) -> io.Open {
+  let first = vec.push(vec.new(vreplace.Below), vreplace.Below.below("", 0));
+  loop (todo: vec.Vec(vreplace.Below) = first) -> io.Open {
+    if vec.len(todo) == 0 {
+      vec.free_all(todo, vreplace.Below.free);
+      break(io.Open.error(io.not_found()))
+    } else {
+      let taken(todo, next) = vec.pop(todo);
+      let below(rel, level) = next;
+      match walk.held_down(top, rel, 0) {
+        error(_) => {
+          Str.drop(rel);
+          continue(todo)
+        },
+        ok(h) => if vreplace.is_it(want, posix.handle_state(h)) {
+          vec.free_all(todo, vreplace.Below.free);
+          Str.drop(rel);
+          break(io.Open.ok(h))
+        } else {
+          let todo = if level < deep { vreplace.more(todo, h, rel, level) } else { todo };
+          io.close(h);
+          Str.drop(rel);
+          continue(todo)
+        },
       }
-    };
-    vec.free_all(names, Str.drop);
-    io.close(h);
-    r
+    }
   }
 }
 
@@ -445,19 +469,36 @@ proc vreplace.kept(want: vreplace.Id, last: posix.Last) -> io.Open {
   }
 }
 
-// The directory of `path`, if it is still the one with this identity. Links on the way may lead anywhere: only the directory counts. `last`, the
-// directory of the change before, is used if it is that one.
-proc vreplace.reopen(ref path: Str, want: vreplace.Id, last: posix.Last) -> io.Open {
+// The directory of `path`, if it is still the one with this identity. One that was found below `top` is reached from there by its names, through
+// no link; else links on the way may lead anywhere, since only the directory counts. `last`, the directory of the change before, is used if it is
+// that one.
+proc vreplace.reopen(ref path: Str, ref top: Str, want: vreplace.Id, last: posix.Last) -> io.Open {
   match vreplace.kept(want, last) {
     ok(h) => io.Open.ok(h),
-    error(_) => match posix.open_directory(path) {
-      error(code) => io.Open.error(code),
-      ok(h) => if vreplace.is_it(want, posix.handle_state(h)) {
-        io.Open.ok(h)
-      } else {
-        io.close(h);
-        io.Open.error(posix.changed())
-      },
+    error(_) => if Str.len(top) == 0 {
+      match posix.open_directory(path) {
+        error(code) => io.Open.error(code),
+        ok(h) => if vreplace.is_it(want, posix.handle_state(h)) {
+          io.Open.ok(h)
+        } else {
+          io.close(h);
+          io.Open.error(posix.changed())
+        },
+      }
+    } else {
+      match dir.open(top) {
+        error(code) => io.Open.error(code),
+        ok(d) => {
+          let dir(h) = d;
+          let at = posix.directory_of(path);
+          let r = walk.held_reach(
+            h, at, walk.base_of(top), fs.Identity.some(want.device, want.inode)
+          );
+          Str.drop(at);
+          io.close(h);
+          r
+        },
+      }
     },
   }
 }
@@ -478,8 +519,10 @@ proc vreplace.clear_away(ref x: vreplace.Change) {
     error(_) => {},
     ok(d) => {
       let dir(h) = d;
-      let deep = if Str.len(x.top) == 0 { 1 } else { 1000 };
-      match vreplace.search(h, want, deep) {
+      let deep = if Str.len(x.top) == 0 { 1 } else { 1000000 };
+      let found = vreplace.search(h, want, deep);
+      io.close(h);
+      match found {
         error(_) => {},
         ok(at) => {
           let made = posix.stamp_in(at, x.x.temp);
@@ -500,7 +543,7 @@ type vreplace.Home : Own { nowhere, at(dir: io.Handle, from: option.Owned(io.Han
 
 // The directories in which the new file of a change was written. If they are not there any more, that file is removed.
 proc vreplace.home(ref x: vreplace.Change, last: posix.Last) -> vreplace.Home {
-  match vreplace.reopen(x.x.file, x.dir, last) {
+  match vreplace.reopen(x.x.file, x.top, x.dir, last) {
     error(_) => {
       vreplace.clear_away(x);
       vreplace.Home.nowhere
@@ -508,7 +551,7 @@ proc vreplace.home(ref x: vreplace.Change, last: posix.Last) -> vreplace.Home {
     ok(h) => if !x.x.beside {
       vreplace.Home.at(h, option.Owned.none())
     } else {
-      match vreplace.reopen(x.x.temp, x.from, posix.Last.none) {
+      match vreplace.reopen(x.x.temp, "", x.from, posix.Last.none) {
         error(_) => {
           io.close(h);
           vreplace.clear_away(x);

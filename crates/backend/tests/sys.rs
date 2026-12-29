@@ -268,7 +268,7 @@ fn names_in_an_open_directory_agree() {
         for _ in 0..40 {
             let dir = 3 + rng.below(2) as i64;
             let (name, other) = (names[rng.below(5)], names[rng.below(5)]);
-            match rng.below(9) {
+            match rng.below(10) {
                 0..=2 => {
                     let flags = [0, 1, 0o101, 0o301, 0o1001, 0o200_000];
                     s.sys(SysOp::OpenAt, &[dir, name, flags[rng.below(6)] | 0o2_400_000, 0o644]);
@@ -280,6 +280,8 @@ fn names_in_an_open_directory_agree() {
                 5 | 6 => s.sys(SysOp::RenameAt, &[dir, name, 3 + rng.below(2) as i64, other, rng.below(2) as i64]),
                 // What is in a directory keeps it from being removed or replaced.
                 7 => s.sys(SysOp::Mkdir, &[inside, 0o755]),
+                // There is no link here: what there is, is none.
+                8 => s.sys(SysOp::ReadlinkAt, &[dir, name, BUF, 256]),
                 _ => {
                     s.push(prim(PrimOp::Store64, vec![int(BUF + 24), int(0)]));
                     s.sys(SysOp::StatAt, &[dir, name, BUF, 256]);
@@ -308,6 +310,9 @@ fn names_in_an_open_directory_agree() {
         s.sys(SysOp::OpenAt, &[0, empty, 0, 0]);
         s.sys(SysOp::OpenAt, &[77, d, 0, 0]);
         s.sys(SysOp::OpenAt, &[1, d, 0, 0]);
+        s.sys(SysOp::ReadlinkAt, &[77, d, BUF, 256]);
+        // Of a name that is there: macOS looks for the name before it looks at the size.
+        s.sys(SysOp::ReadlinkAt, &[3, here, BUF, 0]);
         s.program(int(0))
     };
     let seeds: Vec<u64> = (0..100).collect();

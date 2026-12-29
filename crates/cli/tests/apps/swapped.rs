@@ -542,3 +542,203 @@ fn a_directory_is_swapped_while_a_patch_is_applied() {
     });
     assert!(done, "vdiff was never stopped in time");
 }
+
+/// A program of the functions of `vdiff` and `posix`, with a stop between two of their steps: it prints a line there and waits for the end of its input. It is built
+/// in a copy of the packages, where it can import them.
+fn hook(top: &Path, name: &str, source: &str) -> PathBuf {
+    for package in ["posix", "walk", "vdiff"] {
+        let to = top.join("apps").join(package);
+        std::fs::create_dir_all(&to).expect("a directory");
+        for entry in std::fs::read_dir(root().join("apps").join(package)).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            std::fs::copy(&path, to.join(path.file_name().expect("a name"))).expect("a copy");
+        }
+    }
+    let file = top.join("apps/vdiff").join(format!("{name}.vow"));
+    std::fs::write(&file, source).expect("a program");
+    let exe = top.join(name);
+    let out = run_cmd(Command::new(vow_bin()).args(["build", s(&file), "-o", s(&exe)]), Duration::from_secs(600));
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    exe
+}
+
+/// Runs a `hook` in `dir`, does `then` while it waits, and lets it end. The status.
+fn hooked(exe: &Path, dir: &Path, then: impl FnOnce()) -> Option<i32> {
+    let mut command = Command::new(exe);
+    command.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().expect("start");
+    let mut out = std::io::BufReader::new(child.stdout.take().expect("an output"));
+    let mut said = String::new();
+    while said != "waits\n" {
+        said.clear();
+        assert_ne!(std::io::BufRead::read_line(&mut out, &mut said).expect("a line"), 0, "{said}");
+    }
+    then();
+    drop(child.stdin.take());
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut out, &mut rest).expect("the rest");
+    child.wait_with_output().expect("the end").status.code()
+}
+
+/// The two halves of `posix.locate`. It writes a line into what the link `d/l` leads to.
+const LOCATED: &str = r#"
+import "pkg:posix/replace.vow";
+
+proc main() -> i64 {
+  match posix.open_directory("d/l") {
+    error(_) => 2,
+    ok(h) => {
+      print_line("waits");
+      let _ = io.flush();
+      match io.read_stdin() {
+        ok(s) => Str.drop(s),
+        error(_) => {},
+      }
+      match posix.located_in(h, "d/l") {
+        error(_) => 1,
+        ok(spot) => {
+          let done = match posix.open_in(spot.dir, spot.file, 1025, 0) {
+            error(_) => 3,
+            ok(f) => {
+              let line = "written\n";
+              let _ = io.write_all(f, line);
+              let _ = io.close(f);
+              Str.drop(line);
+              0
+            },
+          };
+          posix.close_spot(spot);
+          done
+        },
+      }
+    },
+  }
+}
+"#;
+
+/// The directory of a link gets a link to a place outside in its stead, after the tool opened it and before it read the link in it.
+#[test]
+fn the_directory_of_a_link_is_swapped_before_the_link_is_read() {
+    let (top, files) = place("swapped_link_read");
+    let exe = hook(&top.path("build"), "located", LOCATED);
+    let cases: [(&str, &[(&str, &str)]); 3] = [
+        ("one link", &[("l", "f")]),
+        ("a chain", &[("l", "m"), ("m", "f")]),
+        ("through a directory", &[("l", "sub/m"), ("sub/m", "../f")]),
+    ];
+    for (name, links) in cases {
+        let dir = files.join(name.replace(' ', "_"));
+        let (tree, outside) = (dir.join("tree"), dir.join("outside"));
+        std::fs::create_dir_all(tree.join("d/sub")).expect("a directory");
+        std::fs::create_dir_all(outside.join("sub")).expect("a directory");
+        make(&tree.join("d/f"), OLD, 0o644);
+        make(&outside.join("victim"), OTHER, 0o644);
+        // What the same names lead to in the other directory.
+        for (from, to) in links {
+            std::os::unix::fs::symlink(to, tree.join("d").join(from)).expect("a link");
+            std::os::unix::fs::symlink(outside.join("victim"), outside.join(from)).expect("a link");
+        }
+        let status = hooked(&exe, &tree, || move_away(&tree.join("d"), &tree.join("gone"), &outside));
+        assert_eq!(status, Some(0), "{name}");
+        assert_eq!(text_of(&outside.join("victim")), OTHER, "{name}");
+        assert_eq!(text_of(&tree.join("gone/f")), format!("{OLD}written\n"), "{name}");
+    }
+}
+
+/// The two halves of `vdiff --apply`: the files of `../patch` are read, and then changed.
+const APPLIED: &str = r#"
+import "apply.vow";
+
+proc main() -> i64 {
+  match fs.read("../patch") {
+    error(_) => 3,
+    ok(patch) => {
+      let w = vdiff.work(patch, vdiff.Apply.apply(-2, false, false, 2));
+      Str.drop(patch);
+      print_line("waits");
+      let _ = io.flush();
+      match io.read_stdin() {
+        ok(s) => Str.drop(s),
+        error(_) => {},
+      }
+      vdiff.commit(w)
+    },
+  }
+}
+"#;
+
+/// A directory that a patch has read in is moved away before the patch makes directories below it: it is not made again, and everything goes where the files are.
+#[test]
+fn a_directory_of_a_patch_is_moved_away_before_one_is_made_in_it() {
+    let (top, files) = place("swapped_made");
+    let exe = hook(&top.path("build"), "applied", APPLIED);
+    let patch = "--- d/f\n+++ d/f\n@@ -1 +1 @@\n-a = 1\n+a = 2\n--- /dev/null\n+++ d/sub/deep/new\n@@ -0,0 +1 @@\n+a = 2\n";
+    for swapped in [false, true] {
+        let dir = files.join(swapped.to_string());
+        let (work, outside) = (dir.join("work"), dir.join("outside"));
+        std::fs::create_dir_all(work.join("d")).expect("a directory");
+        std::fs::create_dir_all(&outside).expect("a directory");
+        make(&work.join("d/f"), OLD, 0o600);
+        std::fs::write(dir.join("patch"), patch).expect("a patch");
+        let status = hooked(&exe, &work, || {
+            std::fs::rename(work.join("d"), work.join("moved")).expect("another name");
+            if swapped {
+                std::os::unix::fs::symlink(&outside, work.join("d")).expect("a link");
+            }
+        });
+        assert_eq!(status, Some(0));
+        assert_eq!(text_of(&work.join("moved/f")), "a = 2\n");
+        assert_eq!(text_of(&work.join("moved/sub/deep/new")), "a = 2\n");
+        let left: Vec<_> = std::fs::read_dir(&work).expect("a directory").map(|e| e.expect("an entry").file_name()).collect();
+        assert_eq!(left.len(), if swapped { 2 } else { 1 }, "{left:?}");
+        assert_eq!(std::fs::read_dir(&outside).expect("a directory").count(), 0);
+    }
+}
+
+/// A directory is moved out of the tree while `vreplace` is far below it, after the one over it was closed: `..` leads to another directory then, and nothing there is
+/// touched.
+#[test]
+fn a_parent_is_moved_away_while_vreplace_is_far_below_it() {
+    let (top, files) = place("swapped_parent");
+    let exe = top.path("vreplace");
+    build("vreplace", &exe, &[]);
+    let done = (0..20).any(|round| {
+        let at = files.join(round.to_string());
+        let (tree, outside) = (at.join("tree"), at.join("outside"));
+        let mut levels = vec![tree];
+        for _ in 0..60 {
+            let next = levels[levels.len() - 1].join("d");
+            levels.push(next);
+        }
+        std::fs::create_dir_all(&levels[60]).expect("a directory");
+        for dir in &levels {
+            make(&dir.join("f"), OLD, 0o600);
+        }
+        std::fs::create_dir_all(outside.join("d")).expect("a directory");
+        make(&outside.join("f"), OTHER, 0o644);
+        make(&outside.join("d/f"), OTHER, 0o644);
+        let child = start(&exe, &["--sync", "1", "2", "tree"], &at, "");
+        let seen = || !new_files(&levels[60]).is_empty();
+        let mut before = (0, 0);
+        let out = stopped(child, seen, || {
+            // The walk is still far below level 40, and the directory over that one, past the 24th, is closed.
+            let early = new_files(&levels[50]).is_empty() && text_of(&levels[50].join("f")) == OLD;
+            if early {
+                std::fs::rename(&levels[40], outside.join("moved")).expect("another name");
+                before = outside.metadata().map(|m| (m.mtime(), m.mtime_nsec())).expect("metadata");
+            }
+            early
+        });
+        let Some(out) = out else { return false };
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("changed since it was read"), "{err}");
+        // Nothing was made there, also not for a while.
+        assert_eq!(outside.metadata().map(|m| (m.mtime(), m.mtime_nsec())).expect("metadata"), before, "{err}");
+        for (dir, names) in [(outside.clone(), 3), (outside.join("d"), 1)] {
+            assert_eq!(std::fs::read_dir(&dir).expect("a directory").count(), names, "{err}");
+            assert_eq!(text_of(&dir.join("f")), OTHER, "{err}");
+        }
+        true
+    });
+    assert!(done, "vreplace was never stopped in time");
+}

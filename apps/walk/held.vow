@@ -1,6 +1,10 @@
 // `walk.below` for a tool that writes into what it finds, in directories that others may write. It opens each directory in the one above it and
 // follows no link: not at a name that was a directory or a file when the directory was read, and not at a file with rules. What somebody puts
 // there while the walk goes on leads nowhere else.
+//
+// Only `walk.max_held` directories below the top stay open at one time, however deep the tree is. Deeper, a directory is closed while the walk is
+// in one of its own, and opened again from that one by `..`. It has to be the same directory as before: else somebody moved something, and what
+// is left to do in it is not done.
 import "walk.vow";
 import "std/dir.vow";
 import "std/fs.vow";
@@ -162,51 +166,172 @@ proc walk.held_kind(ref h: io.Handle, ref name: Str) -> i64 {
   }
 }
 
-// As the procs of `walk.below`. `h` is the open directory whose path is `path`, `depth` how many are above what is in it.
+// The code that `fail` gets for a directory that is not found again, because somebody moved it or one below it.
+fn walk.moved() -> i64 { 1100 }
+
+// The directories below the top that stay open at one time, at most, in all that goes on at the same time together. It does not depend on the
+// limit of open files, so that a program that calls the walk can have its own.
+fn walk.max_held() -> i64 { 24 }
+
+// Which directory `h` is open on.
+proc walk.id_of(ref h: io.Handle) -> fs.Identity { fs.identity(fs.fstat_once(h, fs.stat_buffer())) }
+
+fn walk.is_one(a: fs.Identity, b: fs.Identity) -> Bool {
+  match a {
+    error(_) => false,
+    some(device, number) => match b {
+      error(_) => false,
+      some(other, node) => device == other && number == node,
+    },
+  }
+}
+
+// `h`, if it is the directory `want`. Else it is closed, and the error is `walk.moved()`.
+proc walk.only(h: io.Handle, want: fs.Identity) -> io.Open {
+  if walk.is_one(walk.id_of(h), want) {
+    io.Open.ok(h)
+  } else {
+    io.close(h);
+    io.Open.error(walk.moved())
+  }
+}
+
+// The directory with the names `path[from..]` below the open directory `top`, none of them through a link. One handle is open at a time.
+proc walk.held_down(ref top: io.Handle, ref path: Str, from: i64) -> io.Open {
+  loop (at: io.Open = dir.enter(top, "."), i: i64 = from) -> io.Open {
+    match at {
+      error(code) => break(io.Open.error(code)),
+      ok(g) => if Str.len(path) <= i {
+        break(io.Open.ok(g))
+      } else {
+        let end = option.or(text.find_byte(path, '/', i), Str.len(path));
+        if end <= i {
+          continue(io.Open.ok(g), i + 1)
+        } else {
+          let name = text.slice(path, i, end);
+          let next = dir.enter(g, name);
+          Str.drop(name);
+          io.close(g);
+          continue(next, end + 1)
+        }
+      },
+    }
+  }
+}
+
+// `walk.held_down`, if what it reaches is the directory `want`.
+proc walk.held_reach(ref top: io.Handle, ref path: Str, from: i64, want: fs.Identity) -> io.Open {
+  match walk.held_down(top, path, from) {
+    error(_) => io.Open.error(walk.moved()),
+    ok(h) => walk.only(h, want),
+  }
+}
+
+// The directory `want` again, which was closed: `below` is what is left of the one that the walk went into from it. `path[from..]` are its names
+// below `top`, for where `..` cannot be opened, as on Windows, and where `below` is lost itself.
+proc walk.held_up(
+  below: io.Open, ref top: io.Handle, ref path: Str, from: i64, want: fs.Identity
+) -> io.Open {
+  match below {
+    error(_) => walk.held_reach(top, path, from, want),
+    ok(g) => {
+      let up = dir.enter(g, "..");
+      io.close(g);
+      match up {
+        ok(h) => walk.only(h, want),
+        error(_) => walk.held_reach(top, path, from, want),
+      }
+    },
+  }
+}
+
+// What a directory gives back: what was found, and its handle. An error for the handle: it is lost, and `fail` has said so.
+type walk.Back(R: Own) : Own { back(r: R, h: io.Open) }
+
+// How many of the entries from `lo` up to `hi` may be directories.
+proc walk.directories(ref v: vec.Vec(walk.Entry), lo: i64, hi: i64) -> i64 {
+  for i in 0..vec.len(v) with n: i64 = 0 {
+    if lo <= i && i < hi && v[i].kind != fs.file() && v[i].kind != fs.link() { n + 1 } else { n }
+  }
+}
+
+// Whether two halves of the entries from `lo` up to `hi` are gone through at the same time, with `room` handles for directories. Each half gets
+// half of them, so a chain of directories is not split: only one of the halves would need them.
+proc walk.splits(ref v: vec.Vec(walk.Entry), lo: i64, hi: i64, room: i64, depth: i64) -> Bool {
+  if par.whole(lo, hi, 1) || 8 < depth || 0 <= lo && hi - lo <= 12 && walk.only_files(v, lo, hi) {
+    false
+  } else {
+    let dirs = walk.directories(v, lo, hi);
+    dirs == 0 || 2 <= room && 2 <= dirs
+  }
+}
+
+// As the procs of `walk.below`. `h` is the open directory whose path is `path`, `depth` how many are above what is in it, and `room` how many
+// directories below `h` may stay open. The top and the length of its path, with its `/`, are `top` and `base`.
 rec {
   proc walk.held_directory(
     ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
-    ref h: io.Handle, ref path: Str, depth: i64, fresh: proc(ref c: C) -> R,
-    visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
+    h: io.Handle, ref top: io.Handle, base: i64, ref path: Str, depth: i64, room: i64,
+    fresh: proc(ref c: C) -> R, visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
     fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
-  ) -> R {
+  ) -> walk.Back(R) {
     match walk.entries_of(h, o.down) {
-      error(code) => fail(r, path, code),
+      error(code) => walk.Back.back(fail(r, path, code), io.Open.ok(h)),
       ok(v) => {
         let git = o.rules && walk.has(v, ".git", 0);
-        let r = if o.rules
+        let own = o.rules
           && (
             git || walk.has(v, ".gitignore", 0) || walk.has(v, ".ignore", 0)
               || walk.has(v, o.own, 0)
-          ) {
-          let rules = walk.held_rules(o, walk.ignore.copy(rules), h, walk.base_of(path), git);
-          let r = walk.held_each(
-            c, o, r, rules, h, path, v, 0, vec.len(v), depth, fresh, visit, fail, join
           );
-          walk.ignore.free(rules);
-          r
+        let rules = if own {
+          walk.held_rules(o, walk.ignore.copy(rules), h, walk.base_of(path), git)
         } else {
-          walk.held_each(c, o, r, rules, h, path, v, 0, vec.len(v), depth, fresh, visit, fail, join)
+          walk.ignore.copy(rules)
         };
+        let n = vec.len(v);
+        let done = if walk.splits(v, 0, n, room, depth) {
+          let r = walk.held_some(
+            c, o, r, rules, h, top, base, path, v, 0, n, depth, room, fresh, visit, fail, join
+          );
+          walk.Back.back(r, io.Open.ok(h))
+        } else {
+          loop (i: i64 = 0, r: R = r, at: io.Open = io.Open.ok(h)) -> walk.Back(R) {
+            match at {
+              error(code) => break(walk.Back.back(r, io.Open.error(code))),
+              ok(h) => if 0 <= i && i < n && i < vec.len(v) && !task.stopped(o.stop) {
+                let back(r, at) = walk.held_step(
+                  c, o, r, rules, h, top, base, path, v[i].name, v[i].kind, depth, room, fresh,
+                  visit, fail, join
+                );
+                continue(i + 1, r, at)
+              } else {
+                break(walk.Back.back(r, io.Open.ok(h)))
+              },
+            }
+          }
+        };
+        walk.ignore.free(rules);
         vec.free_all(v, walk.Entry.free);
-        r
+        done
       },
     }
   }
 
-  // Every thread holds the directories above its place open. So only near the top one half is gone through at the same time as the other: a tree
-  // as deep as this takes few more open files with many processors than with one.
-  proc walk.held_each(
+  // Some of the entries of the directory `h`, which stays open.
+  proc walk.held_some(
     ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
-    ref h: io.Handle, ref path: Str, ref v: vec.Vec(walk.Entry), lo: i64, hi: i64, depth: i64,
-    fresh: proc(ref c: C) -> R, visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
+    ref h: io.Handle, ref top: io.Handle, base: i64, ref path: Str, ref v: vec.Vec(walk.Entry),
+    lo: i64, hi: i64, depth: i64, room: i64, fresh: proc(ref c: C) -> R,
+    visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
     fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
   ) -> R {
-    if par.whole(lo, hi, 1) || 8 < depth || 0 <= lo && hi - lo <= 12 && walk.only_files(v, lo, hi) {
+    if !walk.splits(v, lo, hi, room, depth) {
       loop (i: i64 = lo, r: R = r) -> R {
         if 0 <= i && i < hi && i < vec.len(v) && !task.stopped(o.stop) {
           let r = walk.held_entry(
-            c, o, r, rules, h, path, v[i].name, v[i].kind, depth, fresh, visit, fail, join
+            c, o, r, rules, h, top, base, path, v[i].name, v[i].kind, depth, room, fresh, visit,
+            fail, join
           );
           continue(i + 1, r)
         } else {
@@ -215,20 +340,32 @@ rec {
       }
     } else {
       let mid = par.middle(lo, hi);
-      par let a = walk.held_each(
-        c, o, r, rules, h, path, v, lo, mid, depth, fresh, visit, fail, join
+      // Halves without directories need no room, and take none away.
+      let left = if walk.directories(v, lo, mid) == 0 {
+        0
+      } else if walk.directories(v, mid, hi) == 0 {
+        room
+      } else {
+        room - i64.div(room, 2)
+      };
+      let right = if left == 0 { room } else if left == room { 0 } else { i64.div(room, 2) };
+      par let a = walk.held_some(
+        c, o, r, rules, h, top, base, path, v, lo, mid, depth, left, fresh, visit, fail, join
       ),
-        b = walk.held_each(
-          c, o, fresh(c), rules, h, path, v, mid, hi, depth, fresh, visit, fail, join
+        b = walk.held_some(
+          c, o, fresh(c), rules, h, top, base, path, v, mid, hi, depth, right, fresh, visit, fail,
+          join
         );
       join(a, b)
     }
   }
 
+  // An entry of a directory that stays open.
   proc walk.held_entry(
     ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
-    ref h: io.Handle, ref dir: Str, ref name: Str, kind: i64, depth: i64,
-    fresh: proc(ref c: C) -> R, visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
+    ref h: io.Handle, ref top: io.Handle, base: i64, ref dir: Str, ref name: Str, kind: i64,
+    depth: i64, room: i64, fresh: proc(ref c: C) -> R,
+    visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
     fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
   ) -> R {
     let path = fs.join(dir, name);
@@ -240,8 +377,17 @@ rec {
       match dir.open_dir(h, name) {
         error(code) => fail(r, path, code),
         ok(g) => {
-          let r = walk.held_directory(c, o, r, rules, g, path, depth + 1, fresh, visit, fail, join);
-          io.close(g);
+          // There is room for it: entries with directories are only split with room for each half.
+          let back(r, at) = walk.held_directory(
+            c, o, r, rules, g, top, base, path, depth + 1, std.max(room - 1, 0), fresh, visit, fail,
+            join
+          );
+          match at {
+            ok(g) => {
+              io.close(g);
+            },
+            error(_) => {},
+          }
           r
         },
       }
@@ -252,6 +398,45 @@ rec {
     };
     Str.drop(path);
     r
+  }
+
+  // An entry of a directory that can be closed meanwhile: it comes back with the handle, or with the reason why it is lost.
+  proc walk.held_step(
+    ghost C: Own, ghost R: Own, ref c: C, ref o: walk.Options, r: R, ref rules: walk.ignore.Rules,
+    h: io.Handle, ref top: io.Handle, base: i64, ref dir: Str, ref name: Str, kind: i64, depth: i64,
+    room: i64, fresh: proc(ref c: C) -> R,
+    visit: proc(ref c: C, r: R, ref h: io.Handle, ref path: Str) -> R,
+    fail: proc(r: R, ref path: Str, code: i64) -> R, join: proc(a: R, b: R) -> R
+  ) -> walk.Back(R) {
+    let kind = if kind == 0 { walk.held_kind(h, name) } else { kind };
+    if 0 < room || kind != fs.directory() {
+      let r = walk.held_entry(
+        c, o, r, rules, h, top, base, dir, name, kind, depth, room, fresh, visit, fail, join
+      );
+      walk.Back.back(r, io.Open.ok(h))
+    } else {
+      let path = fs.join(dir, name);
+      let done = if walk.leaves_out(o, rules, path, walk.base_of(dir), true) {
+        walk.Back.back(r, io.Open.ok(h))
+      } else {
+        match dir.open_dir(h, name) {
+          error(code) => walk.Back.back(fail(r, path, code), io.Open.ok(h)),
+          ok(g) => {
+            let want = walk.id_of(h);
+            io.close(h);
+            let back(r, below) = walk.held_directory(
+              c, o, r, rules, g, top, base, path, depth + 1, 0, fresh, visit, fail, join
+            );
+            match walk.held_up(below, top, dir, base, want) {
+              ok(h) => walk.Back.back(r, io.Open.ok(h)),
+              error(code) => walk.Back.back(fail(r, dir, code), io.Open.error(code)),
+            }
+          },
+        }
+      };
+      Str.drop(path);
+      done
+    }
   }
 }
 
@@ -266,7 +451,22 @@ proc walk.held(
   match walk.rules_around(o, path) {
     error(code) => fail(r, path, code),
     ok(rules) => {
-      let r = walk.held_directory(c, o, r, rules, top, path, 0, fresh, visit, fail, join);
+      let r = match dir.enter(top, ".") {
+        error(code) => fail(r, path, code),
+        ok(h) => {
+          let back(r, at) = walk.held_directory(
+            c, o, r, rules, h, top, walk.base_of(path), path, 0, walk.max_held(), fresh, visit,
+            fail, join
+          );
+          match at {
+            ok(h) => {
+              io.close(h);
+            },
+            error(_) => {},
+          }
+          r
+        },
+      };
       walk.ignore.free(rules);
       r
     },

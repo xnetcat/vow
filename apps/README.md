@@ -60,11 +60,22 @@ file is still there and nobody changed it, its rights or its owner. If not, what
 that something failed. GNU sed replaces what is there. For a file that is written over, the tool opens it to write, looks whether it is the same, and only then cuts it off. So a link, another
 file or a pipe that somebody puts there gets nothing of the content.
 
-These tools open the directory of a file, and read, write and rename in it. A link in a name that you give them is followed once, when the file is opened. In a
-directory that `vreplace` goes through, and in a name from a patch, no link is followed, also not one that somebody puts there while the tool works. If somebody
-moves the directory of a file away in that time, `vsed -i`, `vtoml`, `vproto -o` and `vdiff --apply` change the file that they read, where it is then. `vreplace`
-opens the directory again before the new file takes the name, and leaves the file if it finds another directory. Outside Linux, a directory that may be passed
-through but not be read is `Permission denied`.
+These tools open the directory of a file, and read, write and rename in it. A link in a name that you give them is followed once, when the file is opened, and
+each link is read in the open directory that has it. Where a link leads up with `..`, Windows and WASI have no such step from an open directory and go by the
+path. In a directory that `vreplace` goes through, and in a name from a patch, no link is followed, also not one that somebody puts there while the tool works.
+
+If somebody moves the directory of a file away while the tool works:
+
+- `vsed -i` changes the file that it read, where it is then.
+- `vtoml` and `vproto -o` do so once they have begun to save. Moved before that, `vtoml` says `changed since it was read` or that the file is not there, and
+  `vproto -o` writes to what the name leads to then.
+- `vdiff --apply` changes the files where they are then, for the 24 directories that it keeps open. For one beyond these it wants the same directory at the
+  name, and stops if it finds another or none.
+- `vreplace` opens the directory again before the new file takes the name, and leaves the file if it finds another one. While it goes through a tree it keeps
+  at most 24 directories on the way open. If the one above them is another when it comes back up, it says `changed since it was read`, and the status says that
+  something failed. An unfinished `.vreplaceXXXXXX` can stay in a directory that was moved out of the tree.
+
+On Windows a file in a directory that may be passed through but not be listed is `Permission denied`.
 
 `vsort -o` writes into the file itself, as GNU sort does. It opens it before it reads, and empties it when everything is sorted. The result goes into that file, whatever has its name by then.
 

@@ -29,7 +29,7 @@ A patch cannot have a file `n` and a file `n/m`, not even if it removes the firs
 What an error does not do, a kill can. If it is stopped
 between two files, each file has its old text or its new one; one that has to be written over can be cut off, with its whole new text beside it. A new file is empty for a moment: if it is stopped then, an empty file stays. The owner and the rights stay ([more](../README.md#files-that-a-tool-writes-again)). A name that is absolute, leads out of the directory with `..`, is a link or goes
 through one, or is no regular file is refused. `vdiff` reaches each directory of a name from the one where it was started, without following a link, and keeps
-up to 100 of them open until the patch is applied or taken back. A link that somebody puts at such a name meanwhile is not followed. `vdiff -r`, which writes
+24 of them open until the patch is applied or taken back; one beyond these is reached again, and has to be the same one. A link that somebody puts at such a name meanwhile is not followed. `vdiff -r`, which writes
 nothing, follows links below the two directories as GNU diff does. Parts for the same file under two spellings, `f` and `./f`, are done one after the other.
 A file that somebody changes after it was read stays as it is.
 Of the patches of git it does empty files that come or go, and changes of the permissions, too.

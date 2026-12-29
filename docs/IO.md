@@ -192,7 +192,11 @@ Until it is complete a file is called `.vow-N.part`, where `N` is a random numbe
 
 A link where a directory has to be is `io.not_directory()`, and one where a file has to be is `dir.is_link()`. A second name of a file (`ln` without `-s`) and a
 file system that is mounted below the directory are parts of it. `place`, `keep_new` and `rename_new` are the error `io.invalid()` on a file system that has no such rename,
-such as some that come over the network. A directory that may be passed through but not be read is passed through on Linux, and is `io.denied()` elsewhere.
+such as some that come over the network. A directory that may be passed through but not be read is passed through on Linux and by a native program on macOS,
+and is `io.denied()` elsewhere.
+
+For a program that goes from one open directory to the next, `std/dir.vow` also has calls that take one name, such as `dir.enter(h, name)`,
+`dir.open_name` and `dir.read_link_name(h, name)`, which says where a link leads.
 
 In WebAssembly:
 
@@ -436,7 +440,7 @@ On macOS the error numbers are those of Linux. What the system does differently 
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 60 and the type `io.Handle`. Each does one operation of the system
+The declarations with `builtin` in the modules are believed, not proved. There are 61 and the type `io.Handle`. Each does one operation of the system
 or one step on a string, and its comment says why it is safe:
 
 - The system gets the start of a `Bytes` or `Str` that the program holds, and an offset. The declaration demands proofs that the offset and the

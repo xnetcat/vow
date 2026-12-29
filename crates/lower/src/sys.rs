@@ -167,6 +167,7 @@ const BUILTINS: &[Builtin] = &[
     op("fs.mkdir_at_once", 7, 3, No, SysOp::MkdirAt, &[V(0), Data(1, 0), V(2)], Done),
     op("fs.unlink_at_once", 8, 3, No, SysOp::UnlinkAt, &[V(0), Data(1, 0), V(2)], Done),
     op("fs.rename_at_once", 14, 5, No, SysOp::RenameAt, &[V(0), Data(1, 0), V(2), Data(3, 0), V(4)], Done),
+    op("fs.read_link_at_once", 11, 4, No, SysOp::ReadlinkAt, &[V(0), Data(1, 0), Data(2, 0), V(3)], Read(2, 3)),
     op("fs.rename_once", 10, 2, No, SysOp::Rename, &[Data(0, 0), Data(1, 0)], Done),
     op("fs.mkdir_once", 6, 2, No, SysOp::Mkdir, &[Data(0, 0), V(1)], Done),
     op("fs.rmdir_once", 5, 1, No, SysOp::Rmdir, &[Data(0, 0)], Done),

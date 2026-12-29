@@ -1084,7 +1084,18 @@ proc vdiff.has_crossed(ref w: vdiff.Work) -> Bool {
 // Makes the directories for the new files. `dirs`: those that were not there, the outer ones first.
 type vdiff.Made : Own { made(dirs: vec.Vec(Str), code: i64) }
 
-proc vdiff.make_dirs(ref all: vec.Vec(vdiff.Change)) -> vdiff.Made {
+// The directory of the first `n` bytes of `path`, with the `/` that ends it, if the patch has looked at it, else "".
+proc vdiff.held_name(ref d: vdiff.Dirs, ref path: Str, n: i64) -> Str {
+  let key = text.slice(path, 0, std.max(0, std.min(n, Str.len(path))));
+  if map.has(d.index, key) || map.has(d.noted, key) {
+    key
+  } else {
+    Str.drop(key);
+    ""
+  }
+}
+
+proc vdiff.make_dirs(ref held: vdiff.Dirs, ref all: vec.Vec(vdiff.Change)) -> vdiff.Made {
   for c in all with m: vdiff.Made = vdiff.Made.made(vec.new(), 0) {
     if c.old || !c.new || m.code != 0 {
       m
@@ -1103,19 +1114,29 @@ proc vdiff.make_dirs(ref all: vec.Vec(vdiff.Change)) -> vdiff.Made {
               io.close(h);
               break(vdiff.Made.made(dirs, 0))
             },
+            // One that the patch holds is not made again, whatever is at its name by now.
             some(k) => {
-              let name = text.slice(c.path, i, k);
-              let tried = posix.code(dir.make_name(h, name));
-              // Some systems have another error for one that is there.
-              let there = tried == 0 || tried == io.exists() || match dir.look(h, name) {
-                ok(_, _, _, _) => true,
-                error(_) => false,
-              };
-              let dirs = if tried == 0 { vec.push(dirs, text.slice(c.path, 0, k)) } else { dirs };
-              let next = if there { dir.enter(h, name) } else { io.Open.error(tried) };
-              Str.drop(name);
-              io.close(h);
-              continue(k + 1, dirs, next)
+              let key = vdiff.held_name(held, c.path, k + 1);
+              if 0 < Str.len(key) {
+                io.close(h);
+                let next = vdiff.dir_of(held, key);
+                Str.drop(key);
+                continue(k + 1, dirs, next)
+              } else {
+                Str.drop(key);
+                let name = text.slice(c.path, i, k);
+                let tried = posix.code(dir.make_name(h, name));
+                // Some systems have another error for one that is there.
+                let there = tried == 0 || tried == io.exists() || match dir.look(h, name) {
+                  ok(_, _, _, _) => true,
+                  error(_) => false,
+                };
+                let dirs = if tried == 0 { vec.push(dirs, text.slice(c.path, 0, k)) } else { dirs };
+                let next = if there { dir.enter(h, name) } else { io.Open.error(tried) };
+                Str.drop(name);
+                io.close(h);
+                continue(k + 1, dirs, next)
+              }
             },
           },
         }
@@ -1460,7 +1481,7 @@ proc vdiff.hold_new(w: vdiff.Work) -> vdiff.Work {
 
 // Writes the new files and puts them in their places. The status.
 proc vdiff.commit(w: vdiff.Work) -> i64 {
-  let made(dirs, code) = vdiff.make_dirs(w.all);
+  let made(dirs, code) = vdiff.make_dirs(w.held, w.all);
   let w = if code == 0 { vdiff.prepare(vdiff.hold_new(w)) } else { vdiff.with_failed(w, 1) };
   let asides = if w.failed == 0 { vdiff.asides(w.held, w.all) } else { vec.new() };
   let ready = w.failed == 0 && vec.len(asides) == vec.len(w.all);

@@ -18,15 +18,20 @@ import "std/vec.vow";
 // ----- A name in an open directory -----
 // In all of these `h` is the open directory in which the last part of `path` is, and only that part is looked up.
 
-proc posix.open_directory(ref path: Str) -> io.Open {
-  let at = posix.directory_of(path);
-  let r = match dir.open(at) {
+// The directory `p`, whose links are followed.
+proc posix.open_directory_at(ref p: Str) -> io.Open {
+  match dir.open(p) {
     ok(d) => {
       let dir(h) = d;
       io.Open.ok(h)
     },
     error(code) => io.Open.error(code),
-  };
+  }
+}
+
+proc posix.open_directory(ref path: Str) -> io.Open {
+  let at = posix.directory_of(path);
+  let r = posix.open_directory_at(at);
   Str.drop(at);
   r
 }
@@ -124,35 +129,159 @@ proc posix.rename_side(
   }
 }
 
-// The path that is left when the last part of `path` is no link any more: that of the file it leads to. "" after 40 links, or for one that
-// cannot be read.
-proc posix.behind_links(ref path: Str) -> Str {
-  loop (p: Str = Str.clone(path), left: i64 = 40) -> Str {
-    if !posix.is_link(p) {
-      break(p)
-    } else if left == 0 {
-      Str.drop(p);
-      break("")
-    } else {
-      let read = match fs.read_link(p) {
-        ok(to) => io.Text.ok(fs.from_system(to)),
-        error(code) => io.Text.error(code),
-      };
-      match read {
-        error(_) => {
-          Str.drop(p);
-          break("")
-        },
-        ok(to) => if path.is_absolute(to) {
-          Str.drop(p);
-          continue(to, left - 1)
+// ----- Where a link leads -----
+// Each link is read by its name in an open directory, and what it says goes from there. Somebody who puts a link in the place of a directory on the way does not
+// change which link that is.
+
+// Whether a link that says `to` leads from the top and not from the directory of the link.
+proc posix.from_top(ref to: Str) -> Bool {
+  path.is_absolute(to) || fs.has_disks() && path.has_disk(to)
+}
+
+proc posix.read_in(ref h: io.Handle, ref name: Str) -> io.Text {
+  match dir.read_link_name(h, name) {
+    ok(to) => io.Text.ok(fs.from_system(to)),
+    error(code) => io.Text.error(code),
+  }
+}
+
+fn posix.past_slashes(ref s: Str, i: i64) -> i64 decreases Str.len(s) - i {
+  if i < Str.len(s) && text.byte_at(s, i) == '/' { posix.past_slashes(s, i + 1) } else { i }
+}
+
+// A directory that was reached, and how many links may still be followed.
+type posix.Way : Own { ok(h: io.Handle, left: i64), error(code: i64) }
+
+// The directory `p`, which a link says, reached from the open directory `h`, whose path is `seen`: "" or with a `/` at its end. The names are opened one by one, and
+// a link among them is read where it is.
+proc posix.way(ref h: io.Handle, ref seen: Str, ref p: Str, left: i64) -> posix.Way {
+  loop (
+    at: io.Open = dir.enter(h, "."), seen: Str = Str.clone(seen), rest: Str = Str.clone(p),
+    left: i64 = left
+  ) -> posix.Way {
+    match at {
+      error(code) => {
+        Str.drop(seen);
+        Str.drop(rest);
+        break(posix.Way.error(code))
+      },
+      ok(d) => if Str.len(rest) == 0 {
+        Str.drop(seen);
+        Str.drop(rest);
+        break(posix.Way.ok(d, left))
+      } else if posix.from_top(rest) {
+        // From the top, the system finds the way.
+        io.close(d);
+        let top = posix.open_directory_at(rest);
+        Str.drop(seen);
+        Str.drop(rest);
+        match top {
+          error(code) => break(posix.Way.error(code)),
+          ok(h) => break(posix.Way.ok(h, left)),
+        }
+      } else {
+        let cut = option.or(text.find_byte(rest, '/', 0), Str.len(rest));
+        let name = text.slice(rest, 0, cut);
+        // Without the slashes: what is left does not lead from the top.
+        let after = text.slice(rest, posix.past_slashes(rest, cut), Str.len(rest));
+        Str.drop(rest);
+        if Str.len(name) == 0 || name == "." {
+          Str.drop(name);
+          continue(io.Open.ok(d), seen, after, left)
         } else {
-          // Not `path.join`: `..` behind a link to a directory is above the place that it leads to.
-          let slash = text.slice(p, 0, posix.name_start(p));
-          Str.drop(p);
-          continue(std.append(slash, to), left - 1)
+          match dir.enter(d, name) {
+            ok(next) => {
+              io.close(d);
+              let seen = Str.push(std.append(seen, name), '/');
+              continue(io.Open.ok(next), seen, after, left)
+            },
+            error(code) => match posix.read_in(d, name) {
+              ok(to) => {
+                Str.drop(name);
+                if left <= 0 {
+                  io.close(d);
+                  Str.drop(to);
+                  Str.drop(after);
+                  Str.drop(seen);
+                  break(posix.Way.error(dir.is_link()))
+                } else {
+                  let to = std.append(Str.push(to, '/'), after);
+                  continue(io.Open.ok(d), seen, to, left - 1)
+                }
+              },
+              error(_) => {
+                io.close(d);
+                // Windows and WASI do not go up from an open directory: the way there is that of the text.
+                let up = name == ".." && (code == io.invalid() || code == io.denied());
+                Str.drop(name);
+                if up {
+                  let seen = std.append(seen, "../");
+                  let next = posix.open_directory_at(seen);
+                  continue(next, seen, after, left)
+                } else {
+                  Str.drop(seen);
+                  Str.drop(after);
+                  break(posix.Way.error(code))
+                }
+              },
+            },
+          }
+        }
+      },
+    }
+  }
+}
+
+// What a link leads to: its directory, open, and its path.
+type posix.Target : Own { ok(dir: io.Handle, file: Str, left: i64), error(code: i64) }
+
+// Where the link `file`, whose name is in `h`, leads.
+proc posix.follow(ref h: io.Handle, ref file: Str, left: i64) -> posix.Target {
+  let name = posix.name_of(file);
+  let read = posix.read_in(h, name);
+  Str.drop(name);
+  match read {
+    error(code) => posix.Target.error(code),
+    ok(to) => if left <= 0 {
+      Str.drop(to);
+      posix.Target.error(dir.is_link())
+    } else {
+      let top = posix.from_top(to);
+      let seen = if top { "" } else { text.slice(file, 0, posix.name_start(file)) };
+      let part = posix.directory_of(to);
+      let way = posix.way(h, seen, part, left - 1);
+      Str.drop(part);
+      // Not `path.join`: `..` behind a link to a directory is above the place that it leads to.
+      let full = std.append(seen, to);
+      match way {
+        error(code) => {
+          Str.drop(full);
+          posix.Target.error(code)
         },
+        ok(d, left) => posix.Target.ok(d, full, left),
       }
+    },
+  }
+}
+
+// Follows the link `file` in `h`, and those that it leads to, up to 40 in all.
+proc posix.behind(ref h: io.Handle, ref file: Str) -> posix.Target {
+  loop (t: posix.Target = posix.follow(h, file, 40)) -> posix.Target {
+    match t {
+      error(code) => break(posix.Target.error(code)),
+      ok(d, f, left) => {
+        let s = posix.stamp_in(d, f);
+        let link = posix.stamp_is_link(s);
+        Str.drop(s);
+        if !link {
+          break(posix.Target.ok(d, f, left))
+        } else {
+          let next = posix.follow(d, f, left);
+          io.close(d);
+          Str.drop(f);
+          continue(next)
+        }
+      },
     }
   }
 }
@@ -350,17 +479,6 @@ proc posix.close_spot(s: posix.Spot) {
   Str.drop(was);
 }
 
-// Why the links at the end of `path` lead nowhere, as the system says it.
-proc posix.why_nowhere(ref path: Str) -> i64 {
-  match fs.open_with(path, 2048, 0) {
-    error(code) => code,
-    ok(h) => {
-      io.close(h);
-      io.not_found()
-    },
-  }
-}
-
 // The directory that a tool opened last, which the next file is often in. To open a directory takes many times as long on some systems as to look
 // at one.
 type posix.Last : Own { none, open(dir: io.Handle) }
@@ -414,6 +532,39 @@ proc posix.open_directory_or(ref path: Str, last: posix.Last) -> io.Open {
   }
 }
 
+// Where `named` is, whose directory `h` is open.
+proc posix.located_in(h: io.Handle, named: Str) -> posix.Located {
+  let was = posix.stamp_in(h, named);
+  if !posix.stamp_is_link(was) {
+    Str.drop(was);
+    posix.Located.ok(posix.Spot.spot(h, named, option.Owned.none(), "", ""))
+  } else {
+    let target = posix.behind(h, named);
+    // The stamp is that of the link that was read.
+    let now = posix.stamp_in(h, named);
+    let same = now == was;
+    Str.drop(now);
+    match target {
+      error(code) => {
+        Str.drop(named);
+        Str.drop(was);
+        io.close(h);
+        posix.Located.error(if same { code } else { posix.changed() })
+      },
+      ok(there, file, _) => if same {
+        posix.Located.ok(posix.Spot.spot(there, file, option.Owned.some(h), named, was))
+      } else {
+        io.close(there);
+        Str.drop(file);
+        Str.drop(named);
+        Str.drop(was);
+        io.close(h);
+        posix.Located.error(posix.changed())
+      },
+    }
+  }
+}
+
 // Opens the directory of what the user named. Links in `path` are followed, also at its end: here, and not again. `last` is used or closed.
 proc posix.locate_after(ref path: Str, last: posix.Last) -> posix.Located {
   let named = fs.from_system(Str.clone(path));
@@ -422,36 +573,7 @@ proc posix.locate_after(ref path: Str, last: posix.Last) -> posix.Located {
       Str.drop(named);
       posix.Located.error(code)
     },
-    ok(h) => {
-      let was = posix.stamp_in(h, named);
-      if !posix.stamp_is_link(was) {
-        Str.drop(was);
-        posix.Located.ok(posix.Spot.spot(h, named, option.Owned.none(), "", ""))
-      } else {
-        let to = posix.behind_links(named);
-        if Str.len(to) == 0 {
-          let code = posix.why_nowhere(named);
-          Str.drop(to);
-          Str.drop(named);
-          Str.drop(was);
-          io.close(h);
-          posix.Located.error(code)
-        } else {
-          match posix.open_directory(to) {
-            error(code) => {
-              Str.drop(to);
-              Str.drop(named);
-              Str.drop(was);
-              io.close(h);
-              posix.Located.error(code)
-            },
-            ok(there) => posix.Located.ok(
-              posix.Spot.spot(there, to, option.Owned.some(h), named, was)
-            ),
-          }
-        }
-      }
-    },
+    ok(h) => posix.located_in(h, named),
   }
 }
 

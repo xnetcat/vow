@@ -131,6 +131,8 @@ pub enum SysOp {
     /// `renameat2`: with the flag 1 it is the error `EEXIST` when the new name is taken, with 0 as `Rename`. `EINVAL` where the file system
     /// cannot do the first.
     RenameAt,
+    /// `readlinkat`: as `Readlink`, for a name in an open directory.
+    ReadlinkAt,
     /// This and the three after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
     /// they do. They come last: whatever is before them is a call of the system. Which of the others there are: a sum of bits.
     Processor,
@@ -331,6 +333,7 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::MkdirAt, "mkdirat", 258, &[Int, Text, Int]),
     row(SysOp::UnlinkAt, "unlinkat", 263, &[Int, Text, Int]),
     row(SysOp::RenameAt, "renameat2", 316, &[Int, Text, Int, Text, Int]),
+    row(SysOp::ReadlinkAt, "readlinkat", 267, &[Int, Text, Writes(Operand(3)), Int]),
     // The numbers are none that Linux has.
     quiet(SysOp::Processor, "processor", 100_000, &[]),
     quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),

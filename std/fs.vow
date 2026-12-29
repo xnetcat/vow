@@ -161,6 +161,14 @@ builtin proc fs.rename_at_once(
   where tlo: 0 <= tlast, thi: tlast < Str.len(to), Str.byte(to, tlast, tlo, thi) == 0,
     flags == 0 || flags == 1;
 
+// `readlinkat`: as `fs.read_link_once`, for a name in the open directory `dir`. Safe: the first `len` bytes of `b` exist, and the name ends as in
+// `fs.open_once`.
+builtin proc fs.read_link_at_once(
+  ghost n: i64, ref dir: io.Handle, ref name: Str, b: Bytes(n), len: i64, ghost last: i64
+) -> io.Read(n, len)
+  where 0 <= len, len <= n, lo: 0 <= last, hi: last < Str.len(name),
+    Str.byte(name, last, lo, hi) == 0;
+
 // `getdents64`: the next entries of a directory, at most `len` bytes of them. Safe: the
 // first `len` bytes of `b` exist.
 builtin proc fs.entries_once(

@@ -1,6 +1,6 @@
 // The directories that a patch touches. Each name in them is reached from the directory where vdiff was started, one directory after the other,
-// without following a link, and many of them stay open until the patch is applied or taken back: what somebody puts at their names meanwhile
-// leads nowhere else.
+// without following a link. `vdiff.max_open` of them stay open until the patch is applied or taken back: what somebody puts at their names
+// meanwhile leads nowhere else. The others are reached again each time, and have to be the same ones then.
 import "pkg:posix/replace.vow";
 import "std/dir.vow";
 import "std/fs.vow";
@@ -10,21 +10,27 @@ import "std/path.vow";
 import "std/text.vow";
 import "std/vec.vow";
 
-// `index`: the place in `open` of the handle of a directory, by its path as `posix.directory_of` gives it.
-type vdiff.Dirs : Own { dirs(index: map.Map(i64), open: vec.Vec(io.Handle)) }
+// `index`: the place in `open` of the handle of a directory, by its path as `posix.directory_of` gives it. `noted`: which directory each of those
+// is that do not stay open.
+type vdiff.Dirs : Own {
+  dirs(index: map.Map(i64), open: vec.Vec(io.Handle), noted: map.Map(fs.Identity)),
+}
 
-proc vdiff.no_dirs() -> vdiff.Dirs { vdiff.Dirs.dirs(map.new(i64), vec.new(io.Handle)) }
+proc vdiff.no_dirs() -> vdiff.Dirs {
+  vdiff.Dirs.dirs(map.new(i64), vec.new(io.Handle), map.new(fs.Identity))
+}
 
 proc vdiff.close_dirs(d: vdiff.Dirs) {
-  let dirs(index, open) = d;
+  let dirs(index, open, noted) = d;
   map.free(index, fn(n) => Unit.unit);
+  map.free(noted, fn(n) => Unit.unit);
   vec.drain(open, proc(h) => {
     io.close(h);
   })
 }
 
-// The handles that stay open, at most. What a patch touches beyond these directories is reached anew each time.
-fn vdiff.max_open() -> i64 { 100 }
+// The handles that stay open, at most. It does not depend on the limit of open files.
+fn vdiff.max_open() -> i64 { 24 }
 
 // Whether a name of a patch is outside the directory where vdiff was started, as it is written.
 proc vdiff.is_outside(ref path: Str) -> Bool {
@@ -71,6 +77,65 @@ proc vdiff.reach_dir(ref path: Str) -> io.Open {
   }
 }
 
+// Which directory `h` is open on.
+proc vdiff.id_of(ref h: io.Handle) -> fs.Identity {
+  fs.identity(fs.fstat_once(h, fs.stat_buffer()))
+}
+
+// The directory `name` in `h`, whose path with a `/` behind it is `key`: the one that is kept open for that path, or else the one in `h`, which has to be the same as the
+// one that was looked at, if it was looked at. Else it is `posix.changed()`.
+proc vdiff.enter_step(ref d: vdiff.Dirs, ref h: io.Handle, ref name: Str, ref key: Str) -> io.Open {
+  let k = map.get(d.index, key, -1);
+  if 0 <= k && k < vec.len(d.open) {
+    dir.enter(d.open[k], ".")
+  } else {
+    match dir.enter(h, name) {
+      error(code) => io.Open.error(code),
+      ok(g) => {
+        let same = match map.get(d.noted, key, fs.Identity.error(0)) {
+          error(_) => true,
+          some(device, number) => match vdiff.id_of(g) {
+            error(_) => false,
+            some(other, node) => device == other && number == node,
+          },
+        };
+        if same {
+          io.Open.ok(g)
+        } else {
+          io.close(g);
+          io.Open.error(posix.changed())
+        }
+      },
+    }
+  }
+}
+
+// The directory `path` as `vdiff.reach_dir` takes it, and through the directories that are kept open: one of them that somebody moved away is gone through where it
+// is then.
+proc vdiff.reach_held(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
+  loop (at: io.Open = vdiff.reach_dir("."), i: i64 = 0) -> io.Open {
+    match at {
+      error(code) => break(io.Open.error(code)),
+      ok(g) => if Str.len(path) <= i {
+        break(io.Open.ok(g))
+      } else {
+        let end = option.or(text.find_byte(path, '/', i), Str.len(path));
+        if end == i {
+          continue(io.Open.ok(g), end + 1)
+        } else {
+          let name = text.slice(path, i, end);
+          let key = text.slice(path, 0, std.min(end + 1, Str.len(path)));
+          let next = vdiff.enter_step(d, g, name, key);
+          Str.drop(name);
+          Str.drop(key);
+          io.close(g);
+          continue(next, end + 1)
+        }
+      },
+    }
+  }
+}
+
 // The directory of `path`, open.
 proc vdiff.dir_of(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
   let at = posix.directory_of(path);
@@ -78,26 +143,31 @@ proc vdiff.dir_of(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
   let r = if 0 <= k && k < vec.len(d.open) {
     dir.enter(d.open[k], ".")
   } else {
-    vdiff.reach_dir(at)
+    vdiff.reach_held(d, at)
   };
   Str.drop(at);
   r
 }
 
-// Keeps the directory of `path` open, if it is there and not too many are.
+// Keeps the directory of `path` open, if it is there and not too many are, and else notes which one it is.
 proc vdiff.hold(d: vdiff.Dirs, ref path: Str) -> vdiff.Dirs {
   let at = posix.directory_of(path);
-  let dirs(index, open) = d;
-  let r = if map.has(index, at) || vdiff.max_open() <= vec.len(open) {
-    vdiff.Dirs.dirs(index, open)
+  let found = if map.has(d.index, at) || map.has(d.noted, at) {
+    io.Open.error(io.exists())
   } else {
-    match vdiff.reach_dir(at) {
-      error(_) => vdiff.Dirs.dirs(index, open),
-      ok(h) => {
-        let index = map.set(index, at, vec.len(open));
-        vdiff.Dirs.dirs(index, vec.push(open, h))
-      },
-    }
+    vdiff.reach_held(d, at)
+  };
+  let dirs(index, open, noted) = d;
+  let r = match found {
+    error(_) => vdiff.Dirs.dirs(index, open, noted),
+    ok(h) => if vec.len(open) < vdiff.max_open() {
+      let index = map.set(index, at, vec.len(open));
+      vdiff.Dirs.dirs(index, vec.push(open, h), noted)
+    } else {
+      let noted = map.set(noted, at, vdiff.id_of(h));
+      io.close(h);
+      vdiff.Dirs.dirs(index, open, noted)
+    },
   };
   Str.drop(at);
   r

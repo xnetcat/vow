@@ -595,6 +595,7 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         SysOp::OpenAt => open_at(rt, asm),
         SysOp::StatAt => stat(rt, asm, STAT_AT, false),
         SysOp::MkdirAt => rt.checked(asm, "_mkdirat"),
+        SysOp::ReadlinkAt => long(rt, asm, "_readlinkat"),
         SysOp::UnlinkAt => unlink_at(rt, asm),
         SysOp::RenameAt => {
             let (any, done) = (asm.label(), asm.label());
@@ -1324,6 +1325,8 @@ fn flags(asm: &mut Asm) {
         (17, 0x100),      // O_NOFOLLOW
         (19, 0x100_0000), // O_CLOEXEC
         (20, 0x80),       // O_SYNC
+        // With O_DIRECTORY this is O_PATH, and O_SEARCH here: a directory to pass through, which need not be readable.
+        (21, 0x4000_0000), // O_EXEC
     ] {
         let without = asm.label();
         asm.jump_bit(false, 1, bit, without);
@@ -1333,6 +1336,14 @@ fn flags(asm: &mut Asm) {
 }
 
 /// `openat(x0, x1, x2, x3)`. The name is no file that this runtime makes up.
+/// Goes to `no_path` if the flags in `r` have O_PATH without O_DIRECTORY, which macOS has no flag for.
+fn without_directory(asm: &mut Asm, r: u8, no_path: Label) {
+    let fine = asm.label();
+    asm.jump_bit(false, r, 21, fine);
+    asm.jump_bit(false, r, 16, no_path);
+    asm.bind(fine);
+}
+
 fn open_at(rt: &mut Runtime, asm: &mut Asm) {
     let [out, no_path, no_name] = std::array::from_fn(|_| asm.label());
     // As in `open`, and [32]: the directory
@@ -1340,7 +1351,7 @@ fn open_at(rt: &mut Runtime, asm: &mut Asm) {
     keep(asm, 3, 2, 0); // the mode for `openat`, and the flags
     asm.put(store(Mem::X, 1, SP, 16));
     asm.put(store(Mem::X, 0, SP, 32));
-    asm.jump_bit(true, 2, 21, no_path);
+    without_directory(asm, 2, no_path);
     asm.jump_bit(true, 2, 22, no_name);
     asm.put(mov(1, 2));
     flags(asm);
@@ -1397,7 +1408,7 @@ fn open(rt: &mut Runtime, asm: &mut Asm) {
     // [16]: the array of strings or the name, [24]: the handle
     asm.add_imm(SP, SP, -32);
     keep(asm, 2, 1, 0); // the mode for `open`, and the flags
-    asm.jump_bit(true, 1, 21, no_path);
+    without_directory(asm, 1, no_path);
     asm.jump_bit(true, 1, 22, no_name);
     flags(asm);
     asm.put(mov(1, 9));
@@ -1461,7 +1472,7 @@ fn open(rt: &mut Runtime, asm: &mut Asm) {
     asm.bind(denied);
     asm.mov_imm(0, -EACCES);
     asm.jump(out);
-    asm.bind(no_path); // O_PATH
+    asm.bind(no_path); // O_PATH for what is no directory
     asm.mov_imm(0, -EINVAL);
     asm.jump(out);
     asm.bind(no_name); // O_TMPFILE, which not every file system has on Linux either
