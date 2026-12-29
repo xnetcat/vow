@@ -250,9 +250,20 @@ proc peer.write_end(wait: i64, until: i64) -> i64 {
   }
 }
 
+// When to try a write again at the latest, though there is no room as far as the system says: some times in each `wait`, so that `wait`
+// begins soon after the bytes that were taken last.
+proc peer.look_again(wait: i64, end: i64) -> i64 {
+  if wait <= 0 {
+    end
+  } else {
+    std.min(end, time.after(time.monotonic(), std.max(10000000, i64.div(wait, 8))))
+  }
+}
+
 // Writes all of `x` as it is, on a connection that does not wait. When there is no room, the other side may be writing, too, and
 // go on only when somebody reads: so what came is appended to `in`, at most `most` bytes. Only bytes that were written begin the
-// time `wait` anew, however much comes from the other side.
+// time `wait` anew, however much comes from the other side. Whether some can be written, only writing says: Linux tells of room when a
+// third of its buffer is free, and a slow server may need longer than `wait` for that.
 proc peer.push_out(
   link: peer.Link, in: Str, ref x: Str, most: i64, wait: i64, until: i64
 ) -> peer.Received {
@@ -262,7 +273,7 @@ proc peer.push_out(
   ) -> peer.Received {
     if Str.len(x) <= at {
       break(peer.Received.received(link, in, 0))
-    } else if end != 0 && end <= time.monotonic() {
+    } else if until != 0 && until <= time.monotonic() {
       break(peer.Received.received(link, in, io.timed_out()))
     } else {
       match peer.write_part(link, x, at) {
@@ -273,9 +284,14 @@ proc peer.push_out(
         },
         error(code) => if code != io.timed_out() {
           break(peer.Received.received(link, in, code))
+        } else if end != 0 && end <= time.monotonic() {
+          break(peer.Received.received(link, in, code))
         } else {
-          let room(read, code) = peer.await_room(link, deaf, end);
-          if code != 0 {
+          let room(read, code) = peer.await_room(link, deaf, peer.look_again(wait, end));
+          if code == io.timed_out() {
+            // The next write decides.
+            continue(link, in, at, deaf, end)
+          } else if code != 0 {
             break(peer.Received.received(link, in, code))
           } else if !read {
             continue(link, in, at, deaf, end)

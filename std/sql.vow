@@ -398,7 +398,7 @@ proc sql.fit(r: sql.Rows, ref columns: Str) -> sql.Answer {
 // What a driver is asked. `begin(write)` with `true` gets the right to write at once, where there is such a thing.
 // `check` answers `ok` when the connection can be used again by somebody else; it ends a transaction that is open. `checked` is a `query` that
 // std/query.vow has checked: in `wide` stands a letter for each parameter, `w` for a whole number that has 64 bits in the query, whatever it stands
-// beside, or for a list of them, and `-` for others. A driver whose database asks each value for its own type does the same as for `query`.
+// beside, or for a list of them, `i` for one that has to be an `integer` of 32 bits, and `-` for others. A driver whose database asks each value for its own type does the same as for `query`.
 type sql.Ask : Own {
   query(q: Str, args: vec.Vec(sql.Value)),
   checked(q: Str, args: vec.Vec(sql.Value), wide: Str),

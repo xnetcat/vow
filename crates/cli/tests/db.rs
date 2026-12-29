@@ -1746,6 +1746,46 @@ fn names_of_statements_that_are_taken() {
     assert!(ran.text().starts_with("error: ") && ran.text().contains("(42P05)"), "{}", ran.text());
 }
 
+/// A server that is slow and takes something all the time keeps its connection. In each `wait` it takes less than a third of what the system
+/// holds for it, and Linux does not tell of room before that.
+#[test]
+fn a_slow_server_is_waited_for() {
+    let (port, server) = serve(|mut c| {
+        body(&mut c).expect("startup");
+        c.write_all(&[&msg(b'R', b"\0\0\0\0")[..], READY].concat()).expect("write");
+        message(&mut c).expect("the copy");
+        c.write_all(&msg(b'G', b"\0\0\0")).expect("write");
+        let mut start = vec![0; 32768];
+        c.read_exact(&mut start).expect("lines");
+        for _ in 0..36 {
+            std::thread::sleep(Duration::from_millis(250));
+            let from = start.len();
+            start.resize(from + 32768, 0);
+            c.read_exact(&mut start[from..]).expect("the client goes on");
+        }
+        // The rest at once.
+        let mut rest = std::io::Read::chain(&start[..], c.try_clone().expect("the same connection"));
+        let (mut size, mut kind) = (0, [0; 5]);
+        loop {
+            rest.read_exact(&mut kind).expect("a message");
+            let n = u32::from_be_bytes(kind[1..].try_into().expect("four bytes")) as usize - 4;
+            if kind[0] == b'c' {
+                break;
+            }
+            assert_eq!(kind[0], b'd');
+            std::io::copy(&mut rest.by_ref().take(n as u64), &mut std::io::sink()).expect("lines");
+            size += n;
+        }
+        c.write_all(&[msg(b'C', format!("COPY {}\0", size / 2).as_bytes()), READY.to_vec()].concat()).expect("write");
+    });
+    let dir = Dir::new("slow-server");
+    let address = format!("postgres://ada@127.0.0.1:{port}/shop");
+    let text = b"\\copyraw\tcopy t from stdin\t30000000\n";
+    let ran = db("postgres").run(Target::Native, &[&address, "3000"], text, &dir.0);
+    assert!(!ran.text().contains("error"), "{}", ran.text());
+    server.join().expect("server");
+}
+
 /// A server that speaks and reads nothing: what it says does not make the time to write longer, and there is a bound for it.
 #[test]
 fn a_server_that_only_speaks() {
@@ -2463,12 +2503,12 @@ fn lists_for_postgres() {
     assert_eq!((ran.status, ran.text()), (Some(0), want));
 }
 
-/// A name that is written like a function does not change which parameters are whole numbers of 64 bits.
+/// Which whole numbers have 64 bits and which 32. A name that is written like a function does not change it.
 #[test]
 fn names_like_functions_do_not_change_the_types() {
     let dir = Dir::new("wide");
     let ran = db("wide").run(Target::Native, &[] as &[&str], b"", &dir.0);
-    let want = ["----w", "w-w", "w-w", "ww", "wwww", "ww", "ww", "wwww", "ww", "wwwwww", "wwww"];
+    let want = ["iiiiw", "w-w", "wiw", "ww", "wwww", "ww", "ww", "wwww", "ww", "wwwwww", "wwww", "------iw", "wiwi-iw"];
     let text = ran.text();
     let got: Vec<&str> = text.lines().filter(|l| l.contains("  ") && !l.starts_with(' ')).collect();
     assert_eq!(got.len(), want.len(), "{ran:?}");
@@ -2493,8 +2533,8 @@ fn whole_numbers_of_checked_queries_on_postgres() {
         (&[21, 23, 1700, 700], &[20, 20, 0, 0]),
         (&[1007, 1231, 1022], &[1016, 0, 0]),
         (&[23, 23], &[20, 20]),
-        // Those in the brackets of `substr` and `round` have to be an `integer`.
-        (&[23, 23, 23, 23, 23], &[0, 0, 0, 0, 20]),
+        // Arguments of `substr` and `round` have to be an `integer`: 23, and that is said when the server is asked, too.
+        (&[23, 23, 23, 23, 23], &[23, 23, 0, 23, 20]),
         (&[20, 1700, 701, 23], &[0, 0, 0, 20]),
     ];
     let types = |t: &[i32]| [&(t.len() as u16).to_be_bytes()[..], &t.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<_>>()].concat();
@@ -2518,7 +2558,8 @@ fn whole_numbers_of_checked_queries_on_postgres() {
             // Nothing runs when it asks for the types.
             assert_eq!((&kinds[..], name), (&b"PDS"[..], 0));
             let Some((found, _)) = cases.get(n) else { return [&fault("42P01")[..], READY].concat() };
-            assert_eq!(with, types(&vec![0; found.len()]), "{}", String::from_utf8_lossy(&text));
+            let said: Vec<i32> = cases[n].1.iter().map(|t| if *t == 23 { 23 } else { 0 }).collect();
+            assert_eq!(with, types(&said), "{}", String::from_utf8_lossy(&text));
             (n, asked) = (n + 1, Some(text));
             [&msg(b'1', b"")[..], &msg(b't', &types(found)), &msg(b'n', b""), READY].concat()
         });

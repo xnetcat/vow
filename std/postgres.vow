@@ -1384,10 +1384,12 @@ type postgres.Types : Own { ok(s: postgres.State, types: vec.Vec(i64)), error(g:
 proc postgres.settle(
   s: postgres.State, ref words: Str, ref args: vec.Vec(sql.Value), ref wide: Str
 ) -> postgres.Types {
-  // 17 is `bytea`.
-  let types = vec.fold(
-    args, vec.new(i64), fn(v, ref x) => vec.push(v, if postgres.is_blob(x) { 17 } else { 0 })
-  );
+  // 17 is `bytea`, and 23 `integer`.
+  let types = for i in 0..vec.len(args) with v: vec.Vec(i64) = vec.new(i64) {
+    vec.push(
+      v, if postgres.is_blob(args[i]) { 17 } else if text.byte_at(wide, i) == 'i' { 23 } else { 0 }
+    )
+  };
   match text.find_byte(wide, 'w', 0) {
     none => postgres.Types.ok(s, types),
     some(at) => {
@@ -1450,16 +1452,14 @@ proc postgres.answer_query(
     postgres.Said.said(s, postgres.too_long())
   } else {
     let words = postgres.numbered(q);
-    // The same text with a blob or a whole number of 64 bits in another place is another statement.
+    // The same text with a blob or a whole number of another size in another place is another statement.
     let key = for i in 0..vec.len(args) with k: Str = text.push_byte(Str.clone(words), 0) {
       Str.push(
-        k,
-        if postgres.is_blob(args[i]) {
+        k, if postgres.is_blob(args[i]) {
           'b'
-        } else if text.byte_at(wide, i) == 'w' {
-          'w'
         } else {
-          '-'
+          let c = text.byte_at(wide, i);
+          if c == 'w' || c == 'i' { c } else { '-' }
         },
       )
     };

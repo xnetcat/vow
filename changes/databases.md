@@ -18,6 +18,7 @@
 - PostgreSQL: passwords with letters outside of ASCII are prepared for SCRAM as `libpq` and the server do it (SASLprep): `pa²ss` was refused. The tables for that
   add 90 KB to a program with `std/postgres.vow` (1.5 MB); other programs do not have them.
 - PostgreSQL: a prepared statement that is given up is closed on the server, and there are at most 250, also in a transaction. Those that a program makes itself with `prepare` stay.
+- Checked queries for PostgreSQL: `substring(t, ?)` with a whole number gave null or another part, because the server took the number for a pattern. It gives the part of the text now, as `substr(t, ?)` does.
 - Checked queries for PostgreSQL take every `i64` for a whole number: `big = ? + 1`, `coalesce(small, ?)` and `id * ?` failed with "out of range" for one that does not fit into 32 bits. The first run of such a query on a connection asks the server for the types
   of the parameters, which is one round trip more.
 - Redis: a `subscribe` that the server refuses leaves the connection as it was. Attributes of RESP3 are read and left out; they ended the connection.

@@ -754,3 +754,247 @@ fn every_two_types_on_postgres() {
     let first: Vec<String> = faults.iter().take(400).map(|(q, l)| format!("{q}: {l}")).collect();
     assert!(faults.is_empty(), "{} do not run:\n{}", faults.len(), first.join("\n"));
 }
+
+/// A whole number as a parameter gives what it gives when it is written into the query: for each function and operator that the check accepts, a
+/// small one and one of more than 32 bits. `VOW_TEST_POSTGRES` as above.
+#[test]
+fn numbers_as_parameters_and_written_out_on_postgres() {
+    let Ok(address) = std::env::var("VOW_TEST_POSTGRES") else {
+        eprintln!("VOW_TEST_POSTGRES is not set: no real Postgres server was asked");
+        return;
+    };
+    let columns = [
+        ("n", "integer", "7"),
+        ("s", "smallint", "3"),
+        ("b", "bigint", "9"),
+        ("m", "numeric", "12.3456"),
+        ("r", "real", "0.1"),
+        ("d", "double precision", "0.1"),
+        ("t", "text", "'abc2def'"),
+        ("v", "varchar(9)", "'2'"),
+        ("c", "char(3)", "'2'"),
+        ("f", "boolean", "true"),
+        ("x", "bytea", "'2'"),
+        ("day", "date", "'2024-01-02'"),
+        ("ts", "timestamp", "'2024-01-02 03:04:05'"),
+        ("i", "interval", "'1 day'"),
+        ("j", "jsonb", "'[1, 2, 3]'"),
+        ("a", "integer[]", "'{1,2,3}'"),
+    ];
+    let list = |f: fn(&(&str, &str, &str)) -> String| columns.iter().map(f).collect::<Vec<_>>().join(", ");
+    let schema = format!("create table w({}); ", list(|c| format!("{} {} not null", c.0, c.1)));
+    let mut check = Check::new();
+    check.schema(&schema, true);
+    assert_eq!(parts(&check.told).0, "query.Told.told");
+    let mut all: Vec<String> = Vec::new();
+    let known =
+        "count sum avg min max abs round length lower upper trim ltrim rtrim substr substring replace floor ceil sqrt coalesce nullif";
+    for f in known.split(' ') {
+        all.extend([format!("{f}(?)"), format!("{f}(?, ?)"), format!("{f}(?, ?, ?)")]);
+        for (c, ..) in columns {
+            let with = ["C, ?", "?, C", "C, ?, ?", "C, 1, ?", "C, ?, 1", "C, C, ?", "C, ?, C", "C + ?", "?, C, C"];
+            all.extend(with.map(|q| format!("{f}({})", q.replace('C', c))));
+        }
+    }
+    // Those that the check does not know are here for the day when it does.
+    let others = "btrim ceiling greatest least left right overlay position strpos repeat lpad rpad chr ascii mod power sign trunc concat split_part \
+        to_char to_hex to_timestamp date_trunc date_part make_date extract age md5 translate reverse format array_length array_append \
+        generate_series jsonb_build_array to_jsonb random now";
+    for f in others.split_whitespace() {
+        all.extend(["?", "n, ?", "t, ?", "?, t", "t, ?, ?", "t, t, ?"].map(|q| format!("{f}({q})")));
+    }
+    for (c, ..) in columns {
+        let with = [
+            "C + ?",
+            "? + C",
+            "C - ?",
+            "? - C",
+            "C * ?",
+            "? * C",
+            "C / ?",
+            "? / C",
+            "C % ?",
+            "? % C",
+            "C ^ ?",
+            "C & ?",
+            "C | ?",
+            "C # ?",
+            "C << ?",
+            "C >> ?",
+            "C || ?",
+            "? || C",
+            "C || ? || C",
+            "C -> ?",
+            "C ->> ?",
+            "C #> ?",
+            "C @> ?",
+            "C - ? - ?",
+            "C = ?",
+            "? = C",
+            "C < ?",
+            "C <> ?",
+            "? >= C",
+            "C like ?",
+            "? like C",
+            "C ilike ?",
+            "C in (?, ?)",
+            "? in (C, C)",
+            "C between ? and ?",
+            "? between C and C",
+            "C is distinct from ?",
+            "? is distinct from C",
+            "C = any (?)",
+            "case when f then ? else C end",
+            "case C when ? then 1 else 2 end",
+            "case ? when C then 1 else 2 end",
+            "case when C > ? then ? else 0 end",
+            "coalesce(nullif(C, ?), ?)",
+            "sum(C * ?)",
+            "sum(C + ?)",
+            "max(C) + ?",
+            "(select C union all select ? limit 1)",
+            "(select ? union all select C limit 1)",
+            "C + ? * ?",
+            "(C + ?) || 'x'",
+            "'x' || (C * ?)",
+            "-(C + ?)",
+            "C::text || ?",
+            "C + ?::integer",
+            "C[?]",
+        ];
+        all.extend(with.map(|q| q.replace('C', c)));
+    }
+    for of in "text integer bigint smallint numeric numeric(20,2) real varchar(20) char(12) boolean date interval jsonb bytea".split(' ') {
+        all.extend([format!("cast(? as {of})"), format!("?::{of}"), format!("cast(n + ? as {of})")]);
+    }
+    // Deeper in an argument that has to be an `integer`.
+    let deep = [
+        "?",
+        "(?)",
+        "((?))",
+        "+?",
+        "-?",
+        "-(?)",
+        "? + 1",
+        "1 + ?",
+        "? + ?",
+        "? + n",
+        "n + ?",
+        "s + ?",
+        "? * s",
+        "n - ? + 1",
+        "? % 3",
+        "coalesce(?, 1)",
+        "coalesce(n, ?)",
+        "coalesce(?, ?)",
+        "nullif(?, 1)",
+        "nullif(n, ?)",
+        "abs(?)",
+        "abs(n - ?)",
+        "abs(? - n)",
+        "cast(? as integer)",
+        "?::integer",
+        "cast(? as bigint)",
+        "cast(r * ? as integer)",
+        "cast(b + ? as integer)",
+        "cast(cast(? as text) as integer)",
+        "length(cast(? as text))",
+        "length(t || ?)",
+        "length(substring(t, ?))",
+        "length(substring(t || ?, 2))",
+        "length(substring(t || ?, ?))",
+        "length(replace(t, 'a', cast(? as text)))",
+        "case when f then ? else ? end",
+        "case when f then ? else 1 end",
+        "case when b > ? then 2 else ? end",
+        "case when n in (?, 7) then 2 else 1 end",
+        "case ? when 2 then 2 else 1 end",
+        "case when m > ? then 2 else 1 end",
+        "(select ?)",
+        "(select ? + 1)",
+        "(select max(?))",
+        "(select n from w where b <> ?)",
+        "(select ? union select ?)",
+        "(select 1 union select ?)",
+        "(select ? union select 1 limit 1)",
+        "(select coalesce(?, n) from w)",
+    ];
+    for q in deep {
+        for f in [
+            "substr(t, D)",
+            "substring(t, D)",
+            "substring(t, 2, D)",
+            "substring(t, D, D)",
+            "SUBSTRING (v, D)",
+            "substring(x, D)",
+            "round(m, D)",
+            "round(m * ?, D)",
+        ] {
+            all.push(f.replace('D', q));
+        }
+    }
+    let mut queries: Vec<(String, String)> = all.iter().map(|q| (format!("select cast({q} as text) as x from w"), q.clone())).collect();
+    for (c, ..) in columns {
+        for q in
+            ["insert into w(C) values (?)", "insert into w(C) select ? from w", "update w set C = ?", "update w set C = coalesce(?, C)"]
+        {
+            queries.push((q.replace('C', c), c.to_string()));
+        }
+    }
+    queries.extend(
+        [
+            "limit ?",
+            "offset ?",
+            "limit ? offset ?",
+            "group by n + ?",
+            "order by substring(t, ?)",
+            "where substring(t, ?) = 'bc2def'",
+            "where substring(t, ?) like ? || '%'",
+        ]
+        .map(|q| (format!("select 1 as x from w {q}"), q.to_string())),
+    );
+    let nulls = schema.replace(" not null", "");
+    let mut input = format!("S {nulls}insert into w values ({})\n", list(|c| c.2.to_string()));
+    let mut asked = Vec::new();
+    for (q, what) in &queries {
+        let n = q.matches('?').count();
+        if check.ask(q, &vec![1; n], "").is_err() {
+            continue;
+        }
+        for number in ["2", "40000", "5000000000"] {
+            // Beside a `real` a parameter is one, too, and a number that is written there makes a `double precision` of both.
+            let real = what.split(|c: char| !c.is_alphanumeric()).any(|w| w == "r") && !what.contains("::text");
+            let as_real = format!("cast({number} as real)");
+            let written = if what.contains("(r * ?") {
+                q.replace("(r * ?", &format!("(r * {as_real}")).replace('?', number)
+            } else {
+                q.replace('?', if real { &as_real } else { number })
+            };
+            let back = if q.starts_with("select") { "" } else { " returning *" };
+            input.push_str(&format!("Q {q}{back}{}\nQ {}{back}\n", format!("\ti{number}").repeat(n), written));
+            asked.push((q, number));
+        }
+    }
+    let dir = Dir::new("sql-numbers");
+    let ran = program("crates/cli/tests/db/queries.vow").run(Target::Native, &[&address], input.as_bytes(), &dir.0);
+    assert_eq!(ran.status, Some(0), "{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let lines: Vec<&str> = out.lines().filter(|l| !l.starts_with("schema: ")).collect();
+    assert_eq!(lines.len(), 2 * asked.len(), "{}", out.lines().take(3).collect::<Vec<_>>().join("\n"));
+    println!("{} of {} queries were accepted, and asked with three numbers", asked.len() / 3, queries.len());
+    assert!(asked.iter().any(|(q, _)| q.contains("(substring(t, ?) as text)")), "the one that the server takes for another function");
+    let mut faults = Vec::new();
+    for ((q, number), two) in asked.iter().zip(lines.chunks(2)) {
+        let of_the_size = two[0].starts_with("E ") && two[0].contains("out of range for type");
+        let good = two[0] == two[1]
+            || two[0].strip_prefix("E ").is_some_and(|e| two[1].starts_with("E ") && of_the_data_there(e, q))
+            // A number that is written is an `integer` when it fits, and what is computed with it may not.
+            || two[0].starts_with("R ") && two[1].contains("out of range")
+            // In an argument that has to be an `integer`, a parameter is an `integer`, or as small as what it stands beside.
+            || of_the_size && ["substr", "round("].iter().any(|f| q.to_lowercase().contains(f));
+        if !good {
+            faults.push(format!("{q} with {number}:\n    {}\n    {}", two[0], two[1]));
+        }
+    }
+    assert!(faults.is_empty(), "{} are not the same:\n{}", faults.len(), faults.join("\n"));
+}

@@ -27,5 +27,12 @@ proc main() -> i64 {
     "select 'it''s round(1, ' , ?, ? from w -- round(1,\n where a in (?, ?) /* substr(1, */ and b in (?, ?)",
   );
   one("select \"round\", my_round(a, ?), rounds(a, ?), round from w where a in (?, ?)");
+  // Only what an argument begins with has a type of its own there.
+  one(
+    "select substr(t, coalesce(?, 1), case when a in (?, ?) then 1 else n + ? end), round(m, -(? + 1) + cast(? as integer)), substr(t, /* ( */ ( ( ?) )), ? from w",
+  );
+  one(
+    "select substr(t || ?, ?), length(substr(t || ?, ?)) + 1, substr(t, length(substr(t || ?, ?))), ? from w",
+  );
   0
 }

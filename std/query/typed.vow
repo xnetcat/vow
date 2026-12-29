@@ -1,4 +1,4 @@
-// Which parameters of a query that was checked for PostgreSQL are whole numbers of 64 bits, for std/query.vow. Without a word about it the
+// Which size the whole numbers have that are parameters of a query that was checked for PostgreSQL, for std/query.vow. Without a word about it the
 // server gives a parameter the type of what it stands beside, down to the size: in `big = ? + 1` that is an `integer`, and 5000000000 an error.
 // `import "std/query/typed.vow";`
 
@@ -46,44 +46,68 @@ fn query.wants_small(ref s: Str, i: i64, to: i64) -> Bool {
   r
 }
 
-// What the brackets are that are open. `first`: those of such a function before the first comma, and `small`: behind it, and all that are
-// open in these.
-type query.Bracket { other, first, small } derive (eq)
+// What stands in brackets that are open: the first argument of such a function, those behind it, or something else.
+type query.Part { first, counts, other } derive (eq)
+
+// `deep`: whether they are in an argument behind the first one of a function that is open further out.
+type query.Bracket { bracket(part: query.Part, deep: Bool) }
+
+// What stood last before a place in a query: the name of such a function, the beginning of an argument or of brackets, or something else.
+type query.Last { name, start, other } derive (eq)
 
 fn query.with_top(v: vec.Vec(query.Bracket), b: query.Bracket) -> vec.Vec(query.Bracket) {
   if 0 < vec.len(v) { vec.set(v, vec.len(v) - 1, b) } else { v }
 }
 
-// A letter for each parameter of `q`: `w` for a whole number of 64 bits or a list of them, and `-` for others. `kinds` are those of
-// `std/query/types.vow`, the first one first. In an argument that has to be an `integer` it is `-`, as `query.in_small` has it in
-// std/query/check.vow. It is only right for a text that `query.verdict` finds good: there is no `$$`, no `E'..'` and no comment in a
-// comment, and the parameters stand in their order. A table or a column can have the name of such a function, but no parameter stands in
-// the brackets behind it.
+// A letter for each parameter of `q`, as `sql.Ask.checked` has them. `kinds` are those of `std/query/types.vow`, the first one first. A whole
+// number in an argument that has to be an `integer` is no `w`, as `query.in_small` has it in std/query/check.vow. When the argument begins
+// with it, it is an `i`: `substring(t, ?)` is another function for the server, which takes a text there. Deeper in it the server finds the
+// type: `verdict` refuses a query in which nothing tells it. This is only right for a text that `query.verdict` finds good: there is no `$$`,
+// no `E'..'` and no comment in a comment, and the parameters stand in their order. A table or a column can have the name of such a function,
+// but no parameter stands in the brackets behind it.
 proc query.wide(ref q: Str, ref kinds: vec.Vec(i64)) -> Str {
   loop (
     i: i64 = 0, out: Str = "", open: vec.Vec(query.Bracket) = vec.new(query.Bracket),
-    small: Bool = false
+    last: query.Last = query.Last.other
   ) -> Str {
     if i in 0..Str.len(q) {
       let b = q[i];
       let next = text.byte_at(q, i + 1);
-      let top = if 0 < vec.len(open) { open[vec.len(open) - 1] } else { query.Bracket.other };
+      let top = if 0 < vec.len(open) {
+        open[vec.len(open) - 1]
+      } else {
+        query.Bracket.bracket(query.Part.other, false)
+      };
+      let counts = top.part == query.Part.counts;
       if b == '?' {
         let k = Str.len(out);
         let kind = if k in 0..vec.len(kinds) { i64.and(kinds[k], -17) } else { 0 };
-        let is = (kind == 1 || kind == 257) && top != query.Bracket.small;
-        continue(i + 1, Str.push(out, if is { 'w' } else { '-' }), open, false)
-      } else if b == '(' {
-        let is = if top == query.Bracket.small {
-          top
-        } else if small {
-          query.Bracket.first
+        let letter = if kind != 1 && kind != 257 {
+          '-'
+        } else if counts && last == query.Last.start && kind == 1 {
+          'i'
+        } else if counts || top.deep {
+          '-'
         } else {
-          query.Bracket.other
+          'w'
         };
-        continue(i + 1, out, vec.push(open, is), false)
-      } else if b == ',' && top == query.Bracket.first {
-        continue(i + 1, out, query.with_top(open, query.Bracket.small), false)
+        continue(i + 1, Str.push(out, letter), open, query.Last.other)
+      } else if b == '(' {
+        let is = if last == query.Last.name {
+          query.Bracket.bracket(query.Part.first, counts || top.deep)
+        } else if counts && last == query.Last.start {
+          top
+        } else {
+          query.Bracket.bracket(query.Part.other, counts || top.deep)
+        };
+        continue(i + 1, out, vec.push(open, is), query.Last.start)
+      } else if b == ',' {
+        let open = if top.part == query.Part.first {
+          query.with_top(open, query.Bracket.bracket(query.Part.counts, top.deep))
+        } else {
+          open
+        };
+        continue(i + 1, out, open, query.Last.start)
       } else if b == ')' {
         let open = if 0 < vec.len(open) {
           let removed(open, _) = vec.take_last(open);
@@ -91,23 +115,24 @@ proc query.wide(ref q: Str, ref kinds: vec.Vec(i64)) -> Str {
         } else {
           open
         };
-        continue(i + 1, out, open, false)
+        continue(i + 1, out, open, query.Last.other)
       } else if b == '-' && next == '-' {
-        continue(query.line_end(q, i), out, open, small)
+        continue(query.line_end(q, i), out, open, last)
       } else if b == '/' && next == '*' {
         let to = match text.find(q, "*/", i + 2) {
           some(to) => std.sat_add(to, 2),
           none => Str.len(q),
         };
-        continue(to, out, open, small)
+        continue(to, out, open, last)
       } else if b == '\'' || b == '"' {
-        continue(query.quoted_end(q, i + 1, b), out, open, false)
+        continue(query.quoted_end(q, i + 1, b), out, open, query.Last.other)
       } else {
         let to = query.name_end(q, i);
         if i < to {
-          continue(to, out, open, query.wants_small(q, i, to))
+          let is = query.wants_small(q, i, to);
+          continue(to, out, open, if is { query.Last.name } else { query.Last.other })
         } else {
-          continue(i + 1, out, open, b <= 32 && small)
+          continue(i + 1, out, open, if b <= 32 { last } else { query.Last.other })
         }
       }
     } else {

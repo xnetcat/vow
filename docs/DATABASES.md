@@ -196,7 +196,7 @@ the same. The query stays one text however many values there are, and an empty l
 
 PostgreSQL gives a parameter the type of what stands beside it, down to the size: with `big = ? + 1` it would be an `integer`, and 5000000000 an error. In a checked query a whole number has 64 bits there: before
 the first run of a query with such parameters the client asks the server for their types, and prepares it with `bigint` in place of `integer` and `smallint`. That is one round trip more, once for each such query on a connection.
-Beside `real`, `double precision` and `numeric` the parameter has that type. An argument of `substr` and `round` stays an `integer`: a larger number is an error there. An index on an `integer` or `smallint` column is
+Beside `real`, `double precision` and `numeric` the parameter has that type. The arguments of `substr`, `substring` and `round` behind the first one are an `integer`: a larger parameter is an error there, also deeper in such an argument. An index on an `integer` or `smallint` column is
 used as before. One on an expression, such as `(n + 1)`, is not used for `n + ? = ?`, which has 64 bits: write `n + cast(? as integer) = ?`.
 
 The sum of `bigint` values is a `numeric`, as with columns. So the sum of `n * ?`, `coalesce(n, ?)`, `case .. then ? else n end` or `n % ?` is one, when `n` is an `integer` or `smallint` and the parameter a whole number. A row type
@@ -312,7 +312,7 @@ and `postgres.listen`, `postgres.notify` and `postgres.wait`. A statement given 
 - A statement is prepared once for each connection, under a name such as `vow_7`, and at most 250 are kept. When the server refuses a prepared statement before it runs, because a table has changed, it is
   prepared anew and sent again; in a transaction the error is the program's. A statement that has begun to run is never sent twice. When the program has a statement of that name itself, the next name is
   taken, and in a transaction one statement fails with 42P05 first.
-- While a statement is sent, `wait` begins anew only with bytes that the server takes. More than 64 MB from the server before it has read a message is an error.
+- While a statement is sent, `wait` begins anew only with bytes that the server takes, however few. More than 64 MB from the server before it has read a message is an error.
 - Whole numbers, `bool`, real numbers and `bytea` have types of their own. All other types come as the text that Postgres prints, so `numeric` keeps its digits.
 - `connect_timeout` in the address is the time to connect, in seconds, and 10 when nothing is said. A query may take as long as it wants, unless the options of `postgres.connect` have a `wait`.
 - A user or a password with one of the characters `@ : / ? # [ ] %` is written with `%40` and so on in an address. An error never shows a part of the address that can belong to it.
