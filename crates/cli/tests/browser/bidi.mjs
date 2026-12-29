@@ -32,15 +32,27 @@ function prefs(options) {
   };
 }
 
-/** A value of the protocol as the JSON of it; what has no JSON, such as an element, is an empty object. */
-function value(v) {
+/** A value of the protocol as the JSON of it; what has no JSON, such as an element, is an empty object. An object that comes again has only its number, under which it is in `seen`. */
+function value(v, seen = new Map()) {
   switch (v.type) {
     case "undefined": return undefined;
     case "null": return null;
     case "string": case "boolean": return v.value;
     case "number": return Number(v.value);
-    case "array": return v.value.map(value);
-    case "object": return Object.fromEntries(v.value.map(([k, x]) => [typeof k === "string" ? k : value(k), value(x)]).filter(([, x]) => x !== undefined));
+    case "array": case "object": {
+      if (!v.value) {
+        assert.ok(seen.has(v.internalId), `an ${v.type} without what is in it`);
+        return seen.get(v.internalId);
+      }
+      const made = v.type === "array" ? [] : {};
+      if (v.internalId) seen.set(v.internalId, made);
+      if (v.type === "array") for (const x of v.value) made.push(value(x, seen));
+      else for (const [k, x] of v.value) {
+        const inner = value(x, seen);
+        if (inner !== undefined) made[typeof k === "string" ? k : value(k, seen)] = inner;
+      }
+      return made;
+    }
     default: return {};
   }
 }

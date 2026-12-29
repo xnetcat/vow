@@ -602,6 +602,7 @@ const parts = {
       assert.ok(x >= 0 && y >= -1 && bottom <= 901, `the focus is at ${x}, ${y}`);
     }
     assert.equal(last, all - 1);
+    assert.deepEqual(page.errors, []);
 
     let shown;
     for (const scheme of ["light", "dark"]) for (const [width, height] of [[1280, 900], [768, 1024], [390, 844], [320, 640]]) {
