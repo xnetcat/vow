@@ -4,7 +4,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use vow_core::builtins::{HANDLES, VEC};
+use vow_core::builtins::{HANDLES, SEQUENCES};
 use vow_core::later::{brings, Later};
 use vow_core::{Arith, DataDecl, Decl, Name, TermRef};
 
@@ -305,7 +305,7 @@ pub(crate) fn former(globals: &Globals, name: &str) -> Former {
     let Some(g) = globals.get(name) else { return Former::Other };
     match (&g.kind, g.decl.as_deref()) {
         (Kind::Data { carried, .. }, _) => Former::Data(carried.clone()),
-        (_, Some(Decl::TypeConst(_))) if name == VEC => Former::Vector,
+        (_, Some(Decl::TypeConst(_))) if SEQUENCES.contains(&name) => Former::Vector,
         (_, Some(Decl::TypeConst(_))) if HANDLES.contains(&name) => Former::Handle,
         _ => Former::Other,
     }

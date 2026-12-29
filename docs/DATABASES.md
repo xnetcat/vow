@@ -62,6 +62,7 @@ in any order. A missing column, a value of another type and an unexpected `null`
 | Field | SQLite, `T.columns()` | PostgreSQL |
 |---|---|---|
 | `i64` | `integer` | `bigint`; an `integer` has 4 bytes, and a larger number is an error |
+| `f32` | `real` | `real` or `double precision` |
 | `f64` | `real` | `double precision`; **a `real` has 4 bytes, and the other digits are lost without an error** |
 | `Bool` | `integer` | `boolean` |
 | `Str`, a type of choices | `text` | `text` |

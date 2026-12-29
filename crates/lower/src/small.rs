@@ -9,12 +9,13 @@
 //! The answer is one of the *declaration* and never of what a type is given: a function with a parameter `n` that
 //! works on an `Array(Below(n), k)` is compiled once, for the `Array(Below(3), k)` of one caller and the
 //! `Array(Below(9999), k)` of another. So the conditions are looked at with nothing known about the
-//! parameters. A field that is declared as `x: Below(3)` is another matter: everybody who has the type around it sees the 3.
+//! parameters. What the condition computes, as in `self * 2 in 0..256`, is a question for the solver: the kernel asks it when the type is declared,
+//! the second checker asks again, and the declaration has the answer (`DataDecl::ends`). A field that is declared as `x: Below(3)` is another matter: everybody who has the type around it sees the 3.
 
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64, I64_EQ, I64_LE, I64_LT, REFINED, REFINED_VALUE};
-use vow_core::{Arm, DataDecl, Decl, Mult, Term, TermRef};
+use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, F32S_ROUND, F64, I64, I64_EQ, I64_LE, I64_LT, REFINED, REFINED_VALUE};
+use vow_core::{Arm, CtorDecl, DataDecl, Decl, Mult, Term, TermRef};
 
 use crate::term::{spine, subst_params};
 use crate::types::Cell;
@@ -130,9 +131,16 @@ impl Lowerer<'_> {
             for (i, f) in c.fields.iter().enumerate() {
                 let range = match f.mult {
                     Mult::Ghost => None,
-                    _ if i == 0 && is_refinement(d) => self.refined(&mut entries, &f.ty, &c.fields[1].ty, 0),
+                    _ if i == 0 && is_refinement(d) => {
+                        self.refined(&mut entries, &f.ty, &c.fields[1].ty, 0).map(|r| both(r, d.ends.unwrap_or(ALL)))
+                    }
                     _ => self.numbers(&mut entries, &f.ty, 0),
                 };
+                if f.mult != Mult::Ghost && self.is_f32(&entries, c, i) {
+                    cells.push(Cell::F32);
+                    entries.push(Entry::new(&f.name, &f.ty, Def::Abstract, Slot::Erased));
+                    continue;
+                }
                 // Nobody has a value of a type without numbers.
                 cells.push(range.filter(|r| r.0 <= r.1).map_or(Cell::Word, |r| Cell::of(r.0, r.1)));
                 entries.push(Entry::new(&f.name, &f.ty, Def::Abstract, Slot::Erased));
@@ -142,6 +150,39 @@ impl Lowerer<'_> {
         let all = Rc::new(all);
         self.small.insert(d.name.clone(), all.clone());
         all
+    }
+
+    /// Whether the field `i` of `c`, in scope of `entries`, is an `f64` and a later field the proof that rounding it to an `f32`
+    /// changes nothing: `Eq(f64, F32s.round(x), x)`, either way around. What is stored as an `f32` is read as the same number then.
+    fn is_f32(&mut self, entries: &[Entry], c: &CtorDecl, i: usize) -> bool {
+        let is_f64 = |t: &Term| matches!(t, Term::Global { name, .. } if **name == *F64);
+        if !c.fields[i + 1..].iter().any(|f| f.mult == Mult::Ghost) {
+            return false;
+        }
+        let ty = &c.fields[i].ty;
+        if !self.normalize_in(entries, ty, ty.span()).is_ok_and(|nf| is_f64(&nf.term)) {
+            return false;
+        }
+        let mut entries = entries.to_vec();
+        entries.push(Entry::new(&THE_NUMBER.into(), ty, Def::Abstract, Slot::Erased));
+        for f in &c.fields[i + 1..] {
+            if f.mult == Mult::Ghost {
+                if let Ok(nf) = self.normalize_in(&entries, &f.ty, f.ty.span()) {
+                    let is_it = |t: &Term| matches!(t, Term::Var { idx, .. } if nf.scope.len().checked_sub(*idx as usize + 1).is_some_and(|l| *nf.scope[l].name == *THE_NUMBER));
+                    let rounded = |t: &Term| match t {
+                        Term::App { fun, arg, .. } => matches!(&**fun, Term::Global { name, .. } if **name == *F32S_ROUND) && is_it(arg),
+                        _ => false,
+                    };
+                    if let Term::Eq { ty, lhs, rhs, .. } = &*nf.term {
+                        if is_f64(ty) && (rounded(lhs) && is_it(rhs) || is_it(lhs) && rounded(rhs)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            entries.push(Entry::new(&f.name, &f.ty, Def::Abstract, Slot::Erased));
+        }
+        false
     }
 
     /// The numbers that a value of the type `ty`, in scope of `entries`, can be; `None` when it is none.
@@ -156,10 +197,11 @@ impl Lowerer<'_> {
         if !is_refinement(d) || d.params.len() != args.len() || layers == MAX_LAYERS {
             return None;
         }
+        let ends = d.ends.unwrap_or(ALL);
         let args: Vec<TermRef> = args.into_iter().cloned().collect();
         let [value, cond] = [0, 1].map(|i| subst_params(&d.ctors[0].fields[i].ty, &args, i as u32));
         let mut scope = nf.scope;
-        self.refined(&mut scope, &value, &cond, layers + 1)
+        self.refined(&mut scope, &value, &cond, layers + 1).map(|r| both(r, ends))
     }
 
     /// The numbers of the type `value` for which the condition `cond` holds, which is in scope of one more.

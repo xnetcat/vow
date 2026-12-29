@@ -12,6 +12,7 @@
 //!   (`small.rs`), a `Bool` one, and so does the word that says which constructor it is. Parts are put where
 //!   they leave no gap: from a multiple of 8 on the largest first, behind something smaller the largest one
 //!   that may stand there.
+//!   So does an `f64` of which the declaration says that it is an `f32`: four bytes.
 //! - **Loose.** Every part has words of 8 bytes, in the order of the declaration.
 //!
 //! A type is tight if that takes less memory: a smaller value, or for one that lives in a block of its own a
@@ -31,6 +32,9 @@ pub(crate) enum Cell {
     I8,
     I16,
     I32,
+    /// An `f64` that is equal to a binary32 number, as that one.
+    F32,
+    /// 64 bits, those of an `f64` too.
     Word,
 }
 
@@ -58,7 +62,7 @@ impl Cell {
             Cell::I8 => (i8::MIN.into(), i8::MAX.into()),
             Cell::I16 => (i16::MIN.into(), i16::MAX.into()),
             Cell::I32 => (i32::MIN.into(), i32::MAX.into()),
-            Cell::Word => (i64::MIN, i64::MAX),
+            Cell::F32 | Cell::Word => (i64::MIN, i64::MAX),
         }
     }
 
@@ -66,7 +70,7 @@ impl Cell {
         match self {
             Cell::U8 | Cell::I8 => 1,
             Cell::U16 | Cell::I16 => 2,
-            Cell::U32 | Cell::I32 => 4,
+            Cell::U32 | Cell::I32 | Cell::F32 => 4,
             Cell::Word => 8,
         }
     }
@@ -79,16 +83,18 @@ impl Cell {
             Cell::I8 => PrimOp::Load8S,
             Cell::I16 => PrimOp::Load16,
             Cell::I32 => PrimOp::Load32,
+            Cell::F32 => PrimOp::FLoad32,
             Cell::Word => PrimOp::Load64,
         }
     }
 
     pub(crate) fn store(self) -> PrimOp {
-        match self.bytes() {
-            1 => PrimOp::Store8,
-            2 => PrimOp::Store16,
-            4 => PrimOp::Store32,
-            _ => PrimOp::Store64,
+        match self {
+            Cell::U8 | Cell::I8 => PrimOp::Store8,
+            Cell::U16 | Cell::I16 => PrimOp::Store16,
+            Cell::U32 | Cell::I32 => PrimOp::Store32,
+            Cell::F32 => PrimOp::FStore32,
+            Cell::Word => PrimOp::Store64,
         }
     }
 }

@@ -154,6 +154,8 @@ each other. A length whose size in bytes does not fit in memory stops the progra
 
 ### Arithmetic in binary32
 
+[`f32`](FLOATS.md#f32) rounds after every operation, so with an `Array(f32, n)` there is nothing to write for what follows.
+
 An element of `F32s` is an `f64` in the program, and `+.` and `*.` round to 53 bits. A vector
 loop computes with 4 or 8 floats at once instead of 2 or 4 (on ARM64 with 4 instead of 2) only where every single operation is
 rounded to binary32, by `F32s.set` or by `F32s.round`. For one `+.`, `-.`, `*.`, `/.` or

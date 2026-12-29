@@ -1,0 +1,220 @@
+// Floating point numbers of 32 bits, IEEE 754 binary32. `import "std/f32.vow";`
+//
+//   type Point { point(x: f32, y: f32) }                 // 8 bytes in an array or a vector
+//   let a: f32 = 0.1;
+//   print_line($"{a *. a +. 1.0} {f32.to_f64(a)}");      // 1.01 0.10000000149011612
+//
+// A value is the `f64` with the same number, `a.value`, and a proof that rounding it to an `f32` changes nothing. So an `f32` takes four bytes
+// where it is stored (docs/LANGUAGE.md 9.3), and 64 bits in a variable. Nothing goes from one type to the other unseen: `f32.of(x)`
+// rounds an `f64`, and `f32.to_f64(a)` is exact.
+//
+// Every operation gives the `f32` nearest to the exact result, ties to even, as a processor does with numbers of 32 bits. `+`, `-`, `*`, `/` and the
+// square root are computed as `f64` and rounded. That is the same: an `f64` has 53 digits, and rounding twice is rounding once from 2 * 24 + 2 on
+// (S. A. Figueroa, "When is double rounding innocuous?", 1995). It holds for these five, and not for `x * y + z` in one step or for `math.sin`:
+// `f32.of(math.sin(f32.to_f64(a)))` can be the neighbour of the nearest one.
+
+import "std/float.vow";
+import "std/operators.vow";
+import "std/option.vow";
+
+type f32 { exact(value: f64, ghost rounded: Eq(f64, F32s.round(value), value)) }
+
+// The `f32` nearest to `x`, ties to even. It is infinite from 2^128 - 2^103 on.
+fn f32.of(x: f64) -> f32 { f32.exact(F32s.round(x), F32s.round_twice(x)) }
+
+fn f32.to_f64(a: f32) -> f64 { a.value }
+
+// ----- Computing -----
+
+fn f32.add(a: f32, b: f32) -> f32 { f32.of(a.value +. b.value) }
+fn f32.sub(a: f32, b: f32) -> f32 { f32.of(a.value -. b.value) }
+fn f32.mul(a: f32, b: f32) -> f32 { f32.of(a.value *. b.value) }
+fn f32.div(a: f32, b: f32) -> f32 { f32.of(a.value /. b.value) }
+fn f32.sqrt(a: f32) -> f32 { f32.of(f64.sqrt(a.value)) }
+
+// These need no rounding: what they give is an `f32`.
+fn f32.neg(a: f32) -> f32 { f32.of(f64.neg(a.value)) }
+fn f32.abs(a: f32) -> f32 { f32.of(f64.abs(a.value)) }
+fn f32.floor(a: f32) -> f32 { f32.of(f64.floor(a.value)) }
+fn f32.ceil(a: f32) -> f32 { f32.of(f64.ceil(a.value)) }
+fn f32.trunc(a: f32) -> f32 { f32.of(f64.trunc(a.value)) }
+fn f32.round(a: f32) -> f32 { f32.of(f64.round(a.value)) }
+fn f32.min(a: f32, b: f32) -> f32 { f32.of(f64.min(a.value, b.value)) }
+fn f32.max(a: f32, b: f32) -> f32 { f32.of(f64.max(a.value, b.value)) }
+
+// ----- Comparing -----
+
+// As numbers: false with a NaN on either side, and `0.0 ==. -0.0` is true.
+fn f32.eq(a: f32, b: f32) -> Bool { a.value ==. b.value }
+fn f32.lt(a: f32, b: f32) -> Bool { a.value <. b.value }
+fn f32.le(a: f32, b: f32) -> Bool { a.value <=. b.value }
+
+// -1, 0 or 1, for `sort.vec` and maps: a NaN is equal to a NaN and larger than all numbers.
+fn f32.cmp(a: f32, b: f32) -> i64 { std.cmp_float(a.value, b.value) }
+
+fn f32.nan() -> f32 { f32.of(float.nan()) }
+fn f32.inf() -> f32 { f32.of(float.inf()) }
+fn f32.is_nan(a: f32) -> Bool { float.is_nan(a.value) }
+fn f32.is_finite(a: f32) -> Bool { float.is_finite(a.value) }
+// The sign bit: true for `-0.0`, false for NaN.
+fn f32.is_negative(a: f32) -> Bool { float.is_negative(a.value) }
+
+// ----- Whole numbers and bits -----
+
+// The `f32` nearest to `n`, ties to even; exact up to 2^24.
+fn f32.from_i64(n: i64) -> f32 {
+  // From 2^53 on an `f64` does not hold every number, and it would be rounded twice. Whether there is something in the lowest 11 bits is all that they can
+  // change.
+  let few = -9007199254740992 <= n && n <= 9007199254740992;
+  let rest = if i64.and(n, 2047) == 0 { 0 } else { 1024 };
+  f32.of(f64.from_i64(if few { n } else { i64.or(i64.and(n, -2048), rest) }))
+}
+
+// Towards zero. A value outside of `i64` gives the nearest `i64`, and NaN gives 0.
+fn f32.to_i64(a: f32) -> i64 { f64.to_i64(a.value) }
+
+// The number with these 32 bits; those above them are not looked at.
+fn f32.from_bits(bits: i64) -> f32 {
+  let e = i64.and(i64.shr_u(bits, 23), 255);
+  let m = i64.and(bits, 8388607);
+  let x = if e == 0 {
+    // 2^-149
+    f64.from_i64(m) *. 1.401298464324817e-45
+  } else {
+    f64.from_bits(i64.or(i64.shl(if e == 255 { 2047 } else { e + 896 }, 52), i64.shl(m, 29)))
+  };
+  f32.of(if i64.and(bits, 2147483648) == 0 { x } else { f64.neg(x) })
+}
+
+// The 32 bits of `a`, from 0 to 2^32 - 1; those of a NaN are 0x7fc00000.
+fn f32.to_bits(a: f32) -> i64 {
+  let bits = f64.to_bits(a.value);
+  let sign = i64.shl(i64.shr_u(bits, 63), 31);
+  let e = i64.and(i64.shr_u(bits, 52), 2047);
+  let m = i64.shr_u(i64.and(bits, 4503599627370495), 29);
+  let low = if e == 2047 {
+    i64.or(2139095040, m)
+  } else if 896 < e {
+    i64.or(i64.shl(e -% 896, 23), m)
+  } else {
+    // 2^149
+    f64.to_i64(f64.abs(a.value) *. 7.1362384635298e44)
+  };
+  i64.or(sign, low)
+}
+
+// ----- Text -----
+
+// The shortest digits of a finite value other than zero, as `float.decimal`: `0.digits * 10^exp` with 18 digits.
+fn f32.decimal(a: f32) -> float.Decimal {
+  let bits = i64.and(f32.to_bits(a), 2147483647);
+  let e = i64.shr_u(bits, 23);
+  let f = i64.and(bits, 8388607);
+  let c = if e == 0 { f } else { f + 8388608 };
+  let q = if e == 0 { -149 } else { e -% 150 };
+  // A whole number below 2^24 is its own shortest text.
+  if q <= 0 && -23 <= q && i64.and(c, float.mask(-q)) == 0 {
+    float.wide(i64.shr_u(c, -q), 0)
+  } else {
+    let mk(d, k) = float.shortest(c, q, c == 8388608 && 1 < e);
+    float.wide(d, k)
+  }
+}
+
+// Appends the shortest text that reads back as `a`: `0.1`, `1.0e21`, `inf`, `NaN`.
+fn f32.push(s: Str, a: f32) -> Str decreases 0 {
+  let x = a.value;
+  if x ==. 0.0 || !float.is_finite(x) {
+    float.push(s, x)
+  } else {
+    let mk(d, p) = f32.decimal(a);
+    float.push_number(if x <. 0.0 { float.push_minus(s) } else { s }, d, float.length(d), p)
+  }
+}
+
+fn f32.show(a: f32) -> Str { f32.push("", a) }
+
+// The `f64` with the same shortest text, for formats that have only these: 0.1 and not 0.10000000149011612. `f32.of` makes `a` of it.
+fn f32.short(a: f32) -> f64 {
+  let s = f32.show(a);
+  let x = match float.parse(s) {
+    some(x) => if F32s.round(x) ==. a.value { x } else { a.value },
+    none => a.value,
+  };
+  Str.drop(s);
+  x
+}
+
+// ----- Reading -----
+
+// Whether `x` is halfway between two `f32`: then rounding it says nothing about a number that `x` is only the nearest `f64` to.
+fn f32.is_halfway(x: f64) -> Bool {
+  // From 2^128 - 2^103 on it is infinite.
+  if f64.abs(x) ==. 3.4028235677973366e38 {
+    true
+  } else {
+    let near = F32s.round(x);
+    let other = near +. 2.0 *. (x -. near);
+    x !=. near && F32s.round(other) ==. other
+  }
+}
+
+// How the digits of a number, in `s` from `i` to `end` with a point, compare with those of `x`: -1, 0 or 1. `e` is its exponent.
+fn f32.order(ref s: Str, i: i64, end: i64, e: i64, x: f64) -> i64 where 0 <= i, end <= Str.len(s) {
+  let mk(c, q) = float.binary(f64.to_bits(f64.abs(x)));
+  let mk(a, len) = float.exact(c, q);
+  let first = float.first(a, 863);
+  let mk(j, m, n, e, more) = float.read(s, i, end, 0, 0, 0, e, false);
+  let mk(j, m, n, e, more) = (
+    if j < end {
+      float.read(s, j + 1, end, 1, m, n, e, more)
+    } else {
+      float.Read.mk(j, m, n, e, more)
+    }
+  );
+  let point = n +% e;
+  let place = first +% 1 -% float.places(q);
+  let order = if point == place {
+    let mk(i, m, n, e, more) = float.skip(s, i, end);
+    float.compare(s, i, end, a, first)
+  } else if point < place {
+    -1
+  } else {
+    1
+  };
+  Array.drop(a);
+  order
+}
+
+// The place of the `e` in `s` from `i` to `end`, or `end`.
+fn f32.mark(ref s: Str, i: i64, end: i64) -> i64 where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end { if i64.or(s[i], 32) == 'e' { i } else { f32.mark(s, i + 1, end) } } else { end }
+}
+
+// The `f32` nearest to the number written in `s` from `start` to `end`, ties to even, or `none`: what `float.parse_part` reads. It is rounded once.
+fn f32.parse_part(ref s: Str, start: i64, end: i64) -> option.Option(f32)
+  where 0 <= start, end <= Str.len(s) decreases 0 {
+  match float.parse_part(s, start, end) {
+    none => option.Option.none(),
+    some(x) => if f32.is_halfway(x) && start < end {
+      let i = if s[start] == '-' || s[start] == '+' { start + 1 } else { start };
+      let at = f32.mark(s, i, end);
+      let e = if at < end && 0 <= at {
+        option.or(float.power_of_ten(s, at + 1, end), 0)
+      } else {
+        0
+      };
+      let order = if at <= end { f32.order(s, i, at, e, x) } else { 0 };
+      // The next `f64` on the side of the number.
+      option.Option.some(f32.of(f64.from_bits(f64.to_bits(x) +% order)))
+    } else {
+      option.Option.some(f32.of(x))
+    },
+  }
+}
+
+fn f32.parse(ref s: Str) -> option.Option(f32) { f32.parse_part(s, 0, Str.len(s)) }
+
+instance std.Show(f32) {
+  fn show(a) { f32.show(a) }
+}

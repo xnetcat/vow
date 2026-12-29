@@ -810,3 +810,17 @@ proc main() -> i64 {
     // C writes at the end, after all that Vow writes.
     Project::new("ffi\n", src).gives(Some(0), "2\n2\nheld back\n", "");
 }
+
+/// A `float` of C is an `f64` in Vow, and an `f32` goes there and comes back as it is.
+#[test]
+fn a_float_of_c_is_an_f32() {
+    let src = r#"import "std/f32.vow";
+extern "C" proc t.half_of(x: c.float) -> c.float = "test" "half_of";
+proc half(x: f32) -> f32 { f32.of(t.half_of(f32.to_f64(x))) }
+proc main() {
+  let a: f32 = 0.1;
+  print_line($"{half(a)} {half(16777217.0)} {half(-1.0e-45)} {half(f32.inf())} {half(3.0e-45)} {half(a) ==. a /. 2.0}");
+}
+"#;
+    assert_eq!(Project::with_library(src).run().stdout, "0.05 8388608.0 -0.0 inf 1.0e-45 true\n");
+}

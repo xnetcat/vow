@@ -19,6 +19,7 @@ use crate::machine::{Ctx, Entry, Machine, R};
 use crate::member::recorded;
 use crate::own::type_of;
 use crate::read::{Binder, Expr};
+use crate::single::{single, single_of, SINGLE};
 use crate::statement::{arguments, at_variable, found, is_refinement, same_mult, Look, Means, Path, Written, MOST_LAYERS};
 use crate::wide::literal_of;
 use crate::{decl_terms, Core, FUEL};
@@ -265,7 +266,7 @@ where
                         "||" => choice(a, None, boolean(true), b),
                         "==" => equality(m, ctx, a, b),
                         "!=" => choice(equality(m, ctx, a, b), None, boolean(false), boolean(true)),
-                        "!=." => choice(apps(global("f64.eq"), &[a, b]), None, boolean(false), boolean(true)),
+                        "!=." => choice(of_floats(m, ctx, F64_EQ, a, b), None, boolean(false), boolean(true)),
                         _ => hole(),
                     },
                 }
@@ -456,7 +457,7 @@ where
 }
 
 /// The data type that `ty` is, and its arguments.
-fn data_of(m: &Machine, ty: &TermRef) -> Option<(Rc<vow_core::DataDecl>, Vec<TermRef>)> {
+pub(crate) fn data_of(m: &Machine, ty: &TermRef) -> Option<(Rc<vow_core::DataDecl>, Vec<TermRef>)> {
     let (head, args) = spine(ty);
     let Term::Global { name, .. } = &*head else { return None };
     match m.g.get(name).map(|g| &g.kind) {
@@ -483,7 +484,7 @@ pub(crate) fn unrefined(m: &Machine, ctx: &mut Ctx, mut t: TermRef, field: Optio
 /// out; one that has to be put into a refinement is a hole.
 fn fitted(m: &Machine, ctx: &mut Ctx, t: TermRef, want: &TermRef) -> TermRef {
     let Term::Global { name, .. } = &*spine(want).0 else { return t };
-    let t = literal_of(t, name);
+    let t = single_of(literal_of(t, name), name);
     let mut of = t.clone();
     for _ in 0..MOST_LAYERS {
         let Ok(ty) = type_of(m, ctx, &of).and_then(|ty| m.whnf(ctx, &ty)) else { return t };
@@ -525,7 +526,7 @@ fn operation(m: &Machine, ctx: &mut Ctx, name: &str, a: TermRef, b: TermRef) -> 
         I64_MUL => ("std.Mul.mul", false),
         I64_LE => ("std.Ord.le", false),
         I64_LT => ("std.Ord.le", true),
-        _ => return apps(global(name), &[a, b]),
+        _ => return of_floats(m, ctx, name, a, b),
     };
     // In `1 + x` the first operand is an `i64`.
     let (a, b) = if member == "std.Ord.le" || !matches!(*a, Term::Int { .. }) { of_one_type(m, ctx, a, b) } else { (a, b) };
@@ -547,6 +548,19 @@ fn operation(m: &Machine, ctx: &mut Ctx, name: &str, a: TermRef, b: TermRef) -> 
         app(global("std.not"), call)
     } else {
         call
+    }
+}
+
+/// What the operator of `f64` with the name `name` is for `a` and `b`: that of `f32` when the first of them that is no literal is one.
+fn of_floats(m: &Machine, ctx: &mut Ctx, name: &str, a: TermRef, b: TermRef) -> TermRef {
+    let says = if matches!(*a, Term::Float { .. }) { &b } else { &a };
+    let is_single = |t: &TermRef, ctx: &mut Ctx| {
+        let ty = type_of(m, ctx, t).and_then(|ty| m.whnf(ctx, &ty));
+        ty.is_ok_and(|ty| matches!(&*ty, Term::Global { name, .. } if **name == *SINGLE))
+    };
+    match single(name).filter(|_| m.g.contains_key(SINGLE)) {
+        Some(f) if is_single(says, ctx) => apps(global(f), &[single_of(a, SINGLE), single_of(b, SINGLE)]),
+        _ => apps(global(name), &[a, b]),
     }
 }
 
@@ -581,7 +595,7 @@ fn equality(m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
 }
 
 /// The field `name` of `of`: a match with one arm that is this field (6.4). Its type can mention the fields before it.
-fn field_term(m: &Machine, ctx: &mut Ctx, of: TermRef, name: &str) -> TermRef {
+pub(crate) fn field_term(m: &Machine, ctx: &mut Ctx, of: TermRef, name: &str) -> TermRef {
     let Ok(ty) = type_of(m, ctx, &of).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
     let (head, mut known) = spine(&ty);
     let Term::Global { name: data, .. } = &*head else { return hole() };

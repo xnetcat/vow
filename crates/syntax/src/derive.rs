@@ -289,6 +289,8 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
         "intmap.Map" => "intmap",
         "option.Option" => "option",
         "option.Owned" => "owned",
+        "box.Box" if matches!(op, Op::Clone | Op::Eq | Op::Cmp | Op::Hash | Op::Show) => "box",
+        "arc.Arc" if matches!(op, Op::Eq | Op::Cmp | Op::Hash | Op::Show) => "arc",
         "table.Table" if matches!(op, Op::Clone | Op::Show) => "table",
         _ => "",
     };
@@ -303,6 +305,7 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
         ("Str", Op::FromJson) => one("json.read_str"),
         ("Str", Op::Gen) => one("gen.str"),
         ("Str", Op::Schema) => one("json.schema_str"),
+        ("arc.Arc", Op::Clone) => one("arc.clone"),
         ("chan.Sender", Op::Clone) => one("chan.clone_sender"),
         ("chan.Receiver", Op::Clone) => one("chan.clone_receiver"),
         ("tls.Identity", Op::Clone) => one("tls.clone_identity"),
@@ -315,7 +318,7 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
         (_, Op::ToJson) => one(&format!("json.of_{module}")),
         (_, Op::FromJson) => one(&format!("json.read_{module}")),
         (_, Op::Schema) => one(&format!("json.schema_{module}")),
-        (_, Op::Hash) => Some((format!("hash.of_{module}"), format!("hash.of_{module}_with"))),
+        (_, Op::Hash) if !matches!(module, "box" | "arc") => Some((format!("hash.of_{module}"), format!("hash.of_{module}_with"))),
         ("option.Option" | "option.Owned", _) => None,
         _ => Some((format!("{module}.{}", op.name()), format!("{module}.{}_with", op.name()))),
     }
@@ -324,10 +327,10 @@ fn library(head: &str, op: Op) -> Option<(String, String)> {
 /// The module that a program imports for the name of the library `name`.
 fn module_of(name: &str) -> Option<&str> {
     let module = name.split('.').next()?;
-    const MODULES: [&str; 37] = [
-        "bigint", "calendar", "chan", "csv", "decimal", "deque", "float", "fs", "fun", "gen", "hash", "heap", "html", "http", "intmap",
-        "intset", "io", "json", "list", "map", "net", "option", "ordmap", "regex", "semver", "set", "site", "table", "tls", "url", "uuid",
-        "vec", "zone", "dates", "cron", "pack", "protobuf",
+    const MODULES: [&str; 39] = [
+        "arc", "box", "bigint", "calendar", "chan", "csv", "decimal", "deque", "float", "fs", "fun", "gen", "hash", "heap", "html", "http",
+        "intmap", "intset", "io", "json", "list", "map", "net", "option", "ordmap", "regex", "semver", "set", "site", "table", "tls",
+        "url", "uuid", "vec", "zone", "dates", "cron", "pack", "protobuf",
     ];
     MODULES.contains(&module).then_some(module)
 }
@@ -930,8 +933,8 @@ impl<'a> Gen<'a> {
             return Some(Piece { text: format!("gen.Of.made({h}, {make}({args}))"), proc: true });
         }
         let (x, y) = (operands.first().cloned().unwrap_or_default(), operands.get(1).cloned().unwrap_or_default());
-        // A program can have a function of its own for these two, and then it is that one.
-        let is_own = matches!(h, "u64" | "i128") && self.globals.visible_kind(&format!("{h}.{}", op.name()), self.vis).is_some();
+        // A program can have a function of its own for these, and then it is that one.
+        let is_own = matches!(h, "u64" | "i128" | "f32") && self.globals.visible_kind(&format!("{h}.{}", op.name()), self.vis).is_some();
         let leaf = match (h, op) {
             _ if is_own => None,
             ("i64", Op::Eq) => Some(format!("{x} == {y}")),
@@ -971,6 +974,13 @@ impl<'a> Gen<'a> {
             ("i128", Op::Schema) => Some("json.schema_digits(true)".into()),
             ("u64", Op::Gen) => Some(format!("gen.bits({x}, u64.of_bits)")),
             ("i128", Op::Gen) => Some(format!("gen.words({x}, i128.of_words)")),
+            // `f32.eq` compares numbers, and here a NaN is equal to itself, as for an `f64`.
+            ("f32", Op::Eq) => Some(format!("std.eq_float(f32.to_f64({x}), f32.to_f64({y}))")),
+            ("f32", Op::Hash) => Some(format!("hash.of_float(f32.to_f64({x}))")),
+            ("f32", Op::ToJson) => Some(format!("json.Value.num(f32.short({x}))")),
+            ("f32", Op::FromJson) => Some(format!("json.read_num_as(f32, {x}, f32.of)")),
+            ("f32", Op::Schema) => Some("json.schema_num()".into()),
+            ("f32", Op::Gen) => Some(format!("gen.float_as(f32, {x}, f32.of)")),
             ("Unit", Op::Gen) => return Some(Piece { text: "gen.Of.made(Unit, Unit.unit)".into(), proc: true }),
             _ => None,
         };

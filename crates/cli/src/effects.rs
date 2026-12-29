@@ -182,6 +182,7 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("chan.recv", &[]),
     ("chan.close", &[]),
     ("chan.stop", &[]),
+    ("arc.release", &[]),
     ("fun.new", &[]),
     ("fun.call", &[]),
     ("fun.drop", &[]),

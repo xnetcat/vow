@@ -71,13 +71,15 @@ impl Lowerer<'_> {
     pub(crate) fn announced(&mut self, cx: &mut Cx, name: &str, span: Span, v: &[Expr], e: Expr) -> Expr {
         // `None`: it makes something that others wait for.
         let what = match name {
-            "chan.send" | "chan.recv" | "chan.close" | "chan.stop" | "task.ticket" if !v.is_empty() => Some((v[0].clone(), NO_TOKEN)),
+            "chan.send" | "chan.recv" | "chan.close" | "chan.stop" | "task.ticket" | "arc.release" if !v.is_empty() => {
+                Some((v[0].clone(), NO_TOKEN))
+            }
             "task.recv_once" | "task.send_once" if !v.is_empty() => Some((v[0].clone(), ASKS_TOKEN)),
             "task.flag" | "task.pause_once" => Some((Expr::Int(0), ASKS_TOKEN)),
             "task.stop" => Some((Expr::Int(0), STOPS_TOKEN)),
             // Nobody notices these. The calling thread is there until all others have ended, or until a time.
             "task.threads" | "time.wait_once" => Some((Expr::Int(0), NO_TOKEN)),
-            "chan.new" | "task.make" | "task.sprout" => None,
+            "chan.new" | "arc.new" | "task.make" | "task.sprout" => None,
             _ => return e,
         };
         let Some(site) = self.site(cx, name, span) else { return e };

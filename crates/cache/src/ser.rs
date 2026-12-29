@@ -277,6 +277,11 @@ impl<'b> W<'b> {
                     self.params(&c.fields);
                     self.span(c.span);
                 }
+                self.u8(u8::from(d.ends.is_some()));
+                if let Some((from, to)) = d.ends {
+                    self.out.extend_from_slice(&from.to_le_bytes());
+                    self.out.extend_from_slice(&to.to_le_bytes());
+                }
                 self.span(d.span);
             }
             Decl::Fn(f) => {
@@ -795,8 +800,9 @@ impl<'a> Reader<'a> {
                     let span = self.span()?;
                     ctors.push(CtorDecl { name, fields, span });
                 }
+                let ends = if self.flag()? { Some((self.i64()?, self.i64()?)) } else { None };
                 let span = self.span()?;
-                Decl::Data(DataDecl { name, params, sort, ctors, span })
+                Decl::Data(DataDecl { name, params, sort, ctors, ends, span })
             }
             1 => Decl::Fn(self.function()?),
             2 => {

@@ -101,7 +101,7 @@ vow-cli:test:doc	15
 vow-cli:test:lint	90
 vow-backend:test:graphs	14
 vow-cli:test:passing	13
-vow-lower:test:small_fields	13
+vow-lower:test:small_fields	21
 vow-arith:test:fuzz	12
 vow-backend:test:halves	12
 vow-lower:test:texts	12
@@ -168,3 +168,7 @@ vow-cli:test:dirs	15
 vow-cli:test:shown	9
 vow-cli:test:wide	10
 vow-cli:test:rewrites	25
+vow-cli:test:single	25
+vow-cli:test:owners	5
+vow-recheck:test:narrow	9
+vow-lower:test:owners	18

@@ -1107,6 +1107,15 @@ fn json.read_num(ref v: json.Value) -> json.As(f64) {
   }
 }
 
+// A number of a type of its own, which `of` makes of the nearest `f64`: `json.read_num_as(f32, v, f32.of)`.
+fn json.read_num_as(ghost T: Type, ref v: json.Value, of: (x: f64) -> T) -> json.As(T) {
+  match v {
+    num(x) => json.As.ok(of(x)),
+    int(n) => json.As.ok(of(f64.from_i64(n))),
+    _ => json.expected(T, "a number"),
+  }
+}
+
 fn json.read_bool(ref v: json.Value) -> json.As(Bool) {
   match v {
     bool(b) => json.As.ok(b),

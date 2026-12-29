@@ -1,0 +1,76 @@
+// A value in a block of its own. `import "std/box.vow";`
+//
+//   type Shape : Own { dot, mesh(all: box.Box(Mesh)) }     // as large as a pointer, however much a `Mesh` holds
+//   let b = box.new(mesh);
+//   box.at(b)                                              // the value where it is, lent
+//   let mesh = box.take(b);                                // the value, and the block is freed
+//
+// A type that contains itself needs none: the compiler puts such a field into a block (docs/LANGUAGE.md 9.3). A `box.Box` is for a large value that is
+// moved often, and for a constructor that is much larger than the others of its type and seldom used, since each value of a type takes
+// the memory of the largest one.
+//
+// A box is owned like any other value, so the block is freed once. Nothing here is trusted: it is a data type that the compiler puts into a block.
+
+// The type of the field names the box itself, and that is what puts it into a block. `B` stands for nothing in the value.
+type box.Held(B: Own, T: Own) : Own { held(value: T) }
+type box.Box(T: Own) : Own { box(held: box.Held(box.Box(T), T)) }
+
+fn box.new(ghost T: Own, value: T) -> box.Box(T) {
+  box.Box.box(box.Held.held(box.Box(T), T, value))
+}
+
+fn box.at(ghost T: Own, ref b: box.Box(T)) -> ref T { b.held.value }
+
+fn box.take(ghost T: Own, b: box.Box(T)) -> T {
+  match b { box(h) => match h { held(value) => value } }
+}
+
+// The box with `f` of the value in it.
+fn box.update(ghost T: Own, b: box.Box(T), f: (value: T) -> T) -> box.Box(T) {
+  box.new(f(box.take(b)))
+}
+
+// ----- What `derive` uses -----
+
+fn box.free(ghost T: Own, b: box.Box(T), free: (value: T) -> Unit) -> Unit { free(box.take(b)) }
+proc box.free_with(ghost T: Own, b: box.Box(T), free: proc(value: T)) { free(box.take(b)) }
+
+fn box.clone(ghost T: Own, ref b: box.Box(T), clone: (ref value: T) -> T) -> box.Box(T) {
+  box.new(clone(box.at(b)))
+}
+proc box.clone_with(ghost T: Own, ref b: box.Box(T), clone: proc(ref value: T) -> T) -> box.Box(T) {
+  box.new(clone(box.at(b)))
+}
+
+fn box.eq(
+  ghost T: Own, ref a: box.Box(T), ref b: box.Box(T), eq: (ref a: T, ref b: T) -> Bool
+) -> Bool {
+  eq(box.at(a), box.at(b))
+}
+proc box.eq_with(
+  ghost T: Own, ref a: box.Box(T), ref b: box.Box(T), eq: proc(ref a: T, ref b: T) -> Bool
+) -> Bool {
+  eq(box.at(a), box.at(b))
+}
+
+fn box.cmp(
+  ghost T: Own, ref a: box.Box(T), ref b: box.Box(T), cmp: (ref a: T, ref b: T) -> i64
+) -> i64 {
+  cmp(box.at(a), box.at(b))
+}
+proc box.cmp_with(
+  ghost T: Own, ref a: box.Box(T), ref b: box.Box(T), cmp: proc(ref a: T, ref b: T) -> i64
+) -> i64 {
+  cmp(box.at(a), box.at(b))
+}
+
+fn box.hash(ghost T: Own, ref b: box.Box(T), hash: (ref value: T) -> i64) -> i64 { hash(box.at(b)) }
+proc box.hash_with(ghost T: Own, ref b: box.Box(T), hash: proc(ref value: T) -> i64) -> i64 {
+  hash(box.at(b))
+}
+
+// The text of the value.
+fn box.show(ghost T: Own, ref b: box.Box(T), show: (ref value: T) -> Str) -> Str { show(box.at(b)) }
+proc box.show_with(ghost T: Own, ref b: box.Box(T), show: proc(ref value: T) -> Str) -> Str {
+  show(box.at(b))
+}
