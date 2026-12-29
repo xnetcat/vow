@@ -220,6 +220,8 @@ pythons! { zone_like_python zone dates_like_python dates cron_like_python cron y
 fn the_library_text_names_what_is_there() {
     let read = |name: &str| std::fs::read_to_string(root().join(name)).expect("read");
     let text = read("docs/LIBRARY.md") + &read("docs/DATA.md");
+    // The laws of a module may stand in several files, such as those of `bigint`.
+    let laws: String = vow_files(&root().join("std/laws")).iter().map(|p| std::fs::read_to_string(p).expect("read")).collect();
     let mut seen = 0;
     for name in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')) {
         let Some((module, item)) = name.trim_end_matches('.').split_once('.') else { continue };
@@ -227,7 +229,7 @@ fn the_library_text_names_what_is_there() {
             continue;
         }
         let mut source = std::fs::read_to_string(root().join(format!("std/{module}.vow"))).expect("read");
-        source += &std::fs::read_to_string(root().join(format!("std/laws/{module}.vow"))).unwrap_or_default();
+        source += &laws;
         let item = item.split('.').next().unwrap_or(item);
         let declared = ["fn", "proc", "type", "service", "const", "interface"].iter().any(|k| {
             source.lines().any(|l| {
@@ -265,6 +267,172 @@ fn the_laws_of_maps_prove_no_more_than_is_so() {
     assert!(!program("map.get(map.set(m, a, 7), a, 0) == map.get(m, a, 0)", other));
     assert!(!program("map.get(map.set(m, a, 7), a, 0) == map.get(m, a, 0)", "map.get_set_other(right, a, 7, a, 0)"));
     assert!(!program("map.len(map.set(m, a, 7)) == map.len(m) + 1", "map.len_put(map.set_put(right, a, 7))"));
+    let old = "fn(old) => match old { none => 1, some(n) => n +% 1 }";
+    let same = format!("map.get_change(right, a, {old}, 0)");
+    let changed = |at: &str, is: &str| format!("map.get(map.change(m, a, {old}), {at}, 0) == {is}");
+    assert!(program(&changed("a", "map.look(m, a, 1, fn(n) => n +% 1)"), &same));
+    assert!(!program(&changed("a", "map.look(m, a, 0, fn(n) => n +% 1)"), &same));
+    assert!(!program(&changed("a", "map.look(m, b, 1, fn(n) => n +% 1)"), &same));
+    let other = |key: &str| format!("map.get_change_other(right, a, {old}, {key}, 0)");
+    assert!(program(&changed("b", "map.get(m, b, 0)"), &other("b")));
+    assert!(!program(&changed("b", "map.get(m, a, 0)"), &other("b")));
+    assert!(!program(&changed("a", "map.get(m, a, 0)"), &other("a")));
+}
+
+/// The laws of queues prove what is so and nothing else.
+#[test]
+fn the_laws_of_queues_prove_no_more_than_is_so() {
+    let dir = TempDir::new("deque_laws");
+    let program = |claim: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/deque.vow\";\nimport \"std/laws/deque.vow\";\nimport \"std/laws/lawseq.vow\";\n\
+             fn claim(ghost d: deque.Deque(i64), ghost a: i64, ghost b: i64) -> Eq(lawseq.Seq(i64), {claim})\n  \
+             where room: 0 <= deque.len(d) && deque.len(d) < 1000, some: 2 < deque.len(d) {{\n  ghost let is = {uses};\n  auto\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let back = "deque.items_push_back(i64, d, a)";
+    assert!(program("deque.items(deque.push_back(d, a)), lawseq.append(deque.items(d), lawseq.one(a))", back));
+    assert!(!program("deque.items(deque.push_back(d, a)), lawseq.append(deque.items(d), lawseq.one(b))", back));
+    assert!(!program("deque.items(deque.push_back(d, a)), lawseq.Seq.more(a, deque.items(d))", back));
+    let front = "deque.items_pop_front(i64, d)";
+    let (rest, value) = ("deque.items(deque.pop_front(d).rest)", "deque.pop_front(d).value");
+    assert!(program(&format!("deque.items(d), lawseq.Seq.more({value}, {rest})"), front));
+    assert!(!program(&format!("deque.items(d), {rest}"), front));
+    assert!(!program(&format!("deque.items(d), lawseq.append({rest}, lawseq.one({value}))"), front));
+    let swap = "deque.items_swap(i64, d, 1, a)";
+    assert!(program("deque.items(deque.swap(d, 1, a).rest), lawseq.set(deque.items(d), 1, a)", swap));
+    assert!(!program("deque.items(deque.swap(d, 1, a).rest), lawseq.set(deque.items(d), 2, a)", swap));
+    assert!(!program("deque.items(deque.swap(d, 1, a).rest), deque.items(d)", swap));
+}
+
+#[test]
+fn the_laws_of_ordered_maps_prove_no_more_than_is_so() {
+    let dir = TempDir::new("ordmap_laws");
+    let program = |claim: &str, given: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/ordmap.vow\";\nimport \"std/laws/lawseq.vow\";\nimport \"std/laws/ordtree.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/sort.vow\";\n\
+             fn le(x: i64, y: i64) -> Bool {{ x <= y }}\n\
+             fn claim(ghost order: sort.Preorder(i64, le), ghost m: ordmap.Map(i64, i64, le), ghost right: ordmap.Right(i64, i64, le, m), ghost a: i64, ghost b: i64)\n  \
+             -> {claim} where room: ordmap.room(i64, i64, le, m){given} {{\n  ghost let is = {uses};\n  auto\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let set = "ordmap.set(i64, i64, le, m, a, 5)";
+    let same = "ordmap.get_set(order, m, a, 5, 0, right, room)";
+    assert!(program(&format!("ordmap.get({set}, a, 0) == 5"), "", same));
+    assert!(!program(&format!("ordmap.get({set}, a, 0) == 6"), "", same));
+    assert!(!program(&format!("ordmap.get({set}, b, 0) == 5"), "", same));
+    let other = "ordmap.get_set_other(order, m, a, 5, b, 0, right, room, auto)";
+    assert!(program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a != b", other));
+    assert!(!program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a <= b", other));
+    assert!(!program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, a, 0)"), ", ne: a != b", other));
+    let insert = "ordmap.done(ordmap.insert(i64, i64, le, m, a, 5)).m";
+    let same = "ordmap.get_insert(order, m, a, 5, 0, right, room)";
+    assert!(program(&format!("ordmap.get({insert}, a, 0) == 5"), "", same));
+    assert!(!program(&format!("ordmap.get({insert}, b, 0) == 5"), "", same));
+    let other = "ordmap.get_insert_other(order, m, a, 5, b, 0, right, room, auto)";
+    assert!(program(&format!("ordmap.get({insert}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a != b", other));
+    assert!(!program(&format!("ordmap.get({insert}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a <= b", other));
+    let has = "ordmap.has_insert(order, m, a, 5, right, room)";
+    assert!(program(&format!("ordmap.has({insert}, a)"), "", has));
+    assert!(!program(&format!("ordmap.has({insert}, b)"), "", has));
+    let len = "ordmap.len_is(i64, i64, le, m, right)";
+    assert!(program("ordmap.len(m) == lawseq.len(ordmap.items(i64, i64, le, m))", "", len));
+    assert!(!program("ordmap.len(m) == lawseq.len(ordmap.items(i64, i64, le, m)) +% 1", "", len));
+    // The entry at the place that `ordmap.first` or `ordmap.last` gives, and that of a list.
+    let end = |place: &str, of: &str| {
+        let there = format!("ordmap.there(i64, i64, le, m, ordmap.{place}(i64, i64, le, m)).entry");
+        format!("Eq(lawseq.Opt(ordtree.Entry(i64, i64)), {there}, lawseq.{of}(ordmap.items(i64, i64, le, m), lawseq.Opt.none()))")
+    };
+    for (place, not) in [("first", "last"), ("last", "first")] {
+        let law = format!("ordmap.{place}_is(i64, i64, le, m, right)");
+        assert!(program(&end(place, place), "", &law), "{place}");
+        assert!(!program(&end(place, not), "", &law), "{place}");
+        assert!(!program(&end(not, place), "", &law), "{place}");
+    }
+}
+
+/// `ordmap.Right` says how many entries there are: with another number the map is not right.
+#[test]
+fn an_ordered_map_with_a_wrong_number_of_entries_is_not_right() {
+    let dir = TempDir::new("ordmap_count");
+    let file = dir.path("main.vow");
+    let with = |count: &str| {
+        let text = format!(
+            "import \"std/laws/ordmap.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/vec.vow\";\n\
+             fn le(x: i64, y: i64) -> Bool {{ x <= y }}\n\
+             fn claim(ghost nodes: vec.Vec(ordmap.Node(i64, i64)), ghost spare: vec.Vec(i64), ghost root: i64, ghost height: i64,\n  \
+             ghost a: i64, ghost b: i64, right: ordmap.Right(i64, i64, le, ordmap.Map.map(i64, i64, le, nodes, spare, root, height, a)))\n  \
+             -> ordmap.Right(i64, i64, le, ordmap.Map.map(i64, i64, le, nodes, spare, root, height, {count})) {{\n  \
+             match right {{ right(low, high, empty, tree, count) => ordmap.Right.right(\n    \
+             i64, i64, le, ordmap.Map.map(i64, i64, le, nodes, spare, root, height, {count}), low, high, empty, tree, count) }}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)])
+    };
+    let (same, other) = (with("a"), with("b"));
+    assert_eq!(same.status, Some(0), "{}{}", same.stdout, same.stderr);
+    assert_ne!(other.status, Some(0));
+    assert!(other.stderr.contains("E2002") || other.stdout.contains("E2002"), "{}{}", other.stdout, other.stderr);
+}
+
+/// All names of the library are taken, and a program that was right before the laws had lists has its own `seq.*`.
+#[test]
+fn a_program_with_a_module_seq_of_its_own_uses_the_laws() {
+    let dir = TempDir::new("own_seq");
+    let file = dir.path("main.vow");
+    std::fs::write(
+        &file,
+        "import \"std/laws/intmap.vow\";\nimport \"std/laws/map.vow\";\nimport \"std/laws/ordcut.vow\";\n\
+         type seq.Seq { nil, cons(head: i64, tail: seq.Seq) }\n\
+         fn seq.len(s: seq.Seq) -> i64 {\n  match s {\n    nil => 0,\n    cons(h, t) => 1 +% seq.len(t),\n  }\n}\n\
+         proc main() -> i64 { seq.len(seq.Seq.cons(1, seq.Seq.nil)) }\n",
+    )
+    .expect("write");
+    let r = vow(&["check", s(&file)]);
+    assert_eq!(r.status, Some(0), "{}{}", r.stdout, r.stderr);
+}
+
+/// The laws of `std/laws/ordcut.vow`: the key that was taken out is gone, the others have what they had, and no more.
+#[test]
+fn the_laws_of_what_is_taken_out_of_an_ordered_map_prove_no_more_than_is_so() {
+    let dir = TempDir::new("ordcut_laws");
+    let program = |claim: &str, given: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/ordcut.vow\";\nimport \"std/laws/ordmap.vow\";\nimport \"std/laws/lawseq.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/sort.vow\";\n\
+             fn le(x: i64, y: i64) -> Bool {{ x <= y }}\n\
+             fn claim(ghost order: sort.Preorder(i64, le), ghost m: ordmap.Map(i64, i64, le), ghost u: ordmap.Map(i64, i64, le),\n  \
+             ghost right: ordmap.Right(i64, i64, le, m), ghost a: i64, ghost b: i64, ghost left: ordmap.Left(i64, i64),\n  \
+             ghost w: ordcut.Without(i64, i64, le, m, a, left, u), ghost k: i64, ghost v: i64,\n  \
+             ghost first: Eq(ordmap.Removed(i64, i64, le), ordmap.pop_first(i64, i64, le, m), ordmap.Removed.removed(i64, i64, le, u, k, v)))\n  \
+             -> {claim}{given} {{\n  {uses}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let gone = "ghost let is = ordcut.get_without(order, m, u, a, left, 7, w); auto";
+    assert!(program("ordmap.get(u, a, 7) == 7", "", gone));
+    assert!(!program("ordmap.get(u, b, 7) == 7", "", gone));
+    assert!(!program("ordmap.get(m, a, 7) == 7", "", gone));
+    let other = "ghost let is = ordcut.get_without_other(order, m, u, a, left, b, 7, right, w, auto); auto";
+    assert!(program("ordmap.get(u, b, 7) == ordmap.get(m, b, 7)", " where ne: a != b", other));
+    assert!(!program("ordmap.get(u, b, 7) == ordmap.get(m, b, 7)", " where ne: a <= b", other));
+    let items = |entries: &str| format!("Eq(lawseq.Seq(ordtree.Entry(i64, i64)), ordmap.items(i64, i64, le, m), {entries})");
+    let popped = "eq.trans(ordcut.pop_first_removed(i64, i64, le, m, u, k, v, right, first).is, auto)";
+    let rest = "ordmap.items(i64, i64, le, u)";
+    assert!(program(&items(&format!("lawseq.Seq.more(ordtree.Entry.entry(k, v), {rest})")), "", popped));
+    assert!(!program(&items(&format!("lawseq.append({rest}, lawseq.one(ordtree.Entry.entry(k, v)))")), "", popped));
+    assert!(!program(&items(rest), "", popped));
 }
 
 /// `sort.stable_keeps` is about the stable sort and about elements that may both stand first.
@@ -457,4 +625,142 @@ fn every_module_is_checked_once() {
     assert!(all > 4000 && all == packed.len(), "{all} declarations were checked, and {} have an entry", packed.len());
     let again: Vec<&str> = modules().filter(|m| checked(m) > 0).collect();
     assert_eq!(again, [""; 0], "these are checked again");
+}
+
+/// The laws of `std/laws/protobuf.vow` and `std/laws/encoding.vow`: what was written is read, at its place, and nothing else.
+#[test]
+fn the_laws_of_what_is_read_back_prove_no_more_than_is_so() {
+    let dir = TempDir::new("back_laws");
+    let program = |claim: &str, given: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/encoding.vow\";\nimport \"std/laws/protobuf.vow\";\nimport \"std/laws/text.vow\";\n\
+             fn claim(ghost t: Str, ghost s: Str, ghost n: i64, ghost k: i64, {given}) -> {claim} where room: Str.len(s) < 1000 {{\n  {uses}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let begins = "ghost begins: text.Begins(t, protobuf.push_varint(s, n))";
+    let uses = "ghost let len = begins.len; ghost let is = protobuf.varint_back(t, s, n, Str.len(t), begins); auto";
+    let read = |at: &str, value: &str| {
+        format!("Eq(protobuf.Varint, protobuf.varint(t, {at}, Str.len(t)), protobuf.Varint.varint({value}, Str.len(protobuf.push_varint(s, n))))")
+    };
+    assert!(program(&read("Str.len(s)", "n"), begins, uses));
+    assert!(!program(&read("Str.len(s)", "k"), begins, uses));
+    assert!(!program(&read("0", "n"), begins, uses));
+    // The text has to begin with the number, and to hold all of it.
+    assert!(!program(&read("Str.len(s)", "n"), "ghost begins: text.Begins(t, s)", uses));
+    let short = "ghost let is = protobuf.varint_back(t, s, n, Str.len(s), begins); auto";
+    assert!(!program(&read("Str.len(s)", "n"), begins, short));
+
+    let begins = "ghost begins: text.Begins(t, text.push_char(s, n))";
+    let uses = "ghost let put = encoding.char_back(s, n, auto); ghost let is = put.see(t, begins); auto";
+    let seen = |value: &str| {
+        format!("Eq(encoding.Seen, encoding.seen_at(t, Str.len(s), Str.len_nonneg(s)), encoding.Seen.seen({value}, encoding.size({value}), false))")
+    };
+    assert!(program(&seen("encoding.written(n)"), begins, uses));
+    // `n` may be no character, and then U+FFFD stands there.
+    assert!(!program(&seen("n"), begins, uses));
+    assert!(program(&seen("n"), &format!("{begins}, ghost real: encoding.real(n)"), uses));
+    let chars = "ghost v: vec.Vec(i64), ghost few: vec.len(v) < 1000";
+    let all = "ghost real: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(v)) -> encoding.real(vec.at(v, j))";
+    let back = "Eq(vec.Vec(i64), encoding.chars(encoding.of_chars(v)), v)";
+    assert!(program(back, &format!("{chars}, {all}"), "encoding.chars_back(v, real)"));
+    assert!(!program(back, chars, "encoding.chars_back(v, fn(ghost j, ghost lo, ghost hi) => auto)"));
+}
+
+/// The laws of `std/laws/bigmul.vow`: a product is worth the product, its sign follows from both, and long numbers are not covered.
+#[test]
+fn the_laws_of_products_of_big_numbers_prove_no_more_than_is_so() {
+    let dir = TempDir::new("bigmul_laws");
+    let program = |claim: &str, digits: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/bigint.vow\";\nimport \"std/laws/bigmul.vow\";\n\
+             fn claim(ref a: bigint.Int, ref b: bigint.Int, wa: bigint.Within(a, {digits}), wb: bigint.Within(b, {digits})) -> {claim} {{\n  {uses}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let sum = |part: &str, x: [&str; 4]| {
+        format!(
+            "Eq(natural.N, bigint.{part}(bigint.mul(a, b)), natural.add(natural.mul(bigint.{}(a), bigint.{}(b)), natural.mul(bigint.{}(a), bigint.{}(b))))",
+            x[0], x[1], x[2], x[3]
+        )
+    };
+    let law = |name: &str, digits: &str| format!("bigmul.{name}(a, b, {digits}, {digits}, wa, wb, refl(Bool, true))");
+    let above = sum("above", ["above", "above", "below", "below"]);
+    let below = sum("below", ["above", "below", "below", "above"]);
+    assert!(program(&above, "200", &law("mul_above", "200")));
+    assert!(program(&below, "200", &law("mul_below", "200")));
+    assert!(!program(&below, "200", &law("mul_above", "200")));
+    assert!(!program(&sum("above", ["above", "above", "above", "below"]), "200", &law("mul_above", "200")));
+    // Beyond 200 by 1000 digits the program goes another way, of which nothing is proved.
+    assert!(!program(&above, "201", &law("mul_above", "201")));
+    let size = "bigint.Within(bigint.mul(a, b), 400)";
+    assert!(program(size, "200", &law("mul_within", "200")));
+    assert!(!program("bigint.Within(bigint.mul(a, b), 399)", "200", &law("mul_within", "200")));
+}
+
+/// The laws of `std/laws/bigdiv.vow`: the parts of a division by one digit, and not for a divisor that may be 0 or longer.
+#[test]
+fn the_laws_of_division_of_big_numbers_prove_no_more_than_is_so() {
+    let dir = TempDir::new("bigdiv_laws");
+    let program = |claim: &str, digits: &str, some: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/bigint.vow\";\nimport \"std/laws/bigdiv.vow\";\n\
+             fn claim(ref a: bigint.Int, ref b: bigint.Int, wa: bigint.Within(a, 1000), wb: bigint.Within(b, {digits}){some}) -> {claim} {{\n  {uses}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let some = ", ghost some: 0 < b.m.len";
+    let is = "bigdiv.Divides(a, b, bigint.div(a, b), bigint.rem(a, b))";
+    let law = "bigdiv.div_is(a, b, 1000, wa, wb, some)";
+    assert!(program(is, "1", some, law));
+    // The parts change places, or the quotient is given for the remainder.
+    assert!(!program("bigdiv.Divides(b, a, bigint.div(a, b), bigint.rem(a, b))", "1", some, law));
+    assert!(!program("bigdiv.Divides(a, b, bigint.rem(a, b), bigint.div(a, b))", "1", some, law));
+    // Nothing is said of a divisor that is 0 or has two digits.
+    assert!(!program(is, "2", some, law));
+    assert!(!program(is, "1", "", "bigdiv.div_is(a, b, 1000, wa, wb, auto)"));
+    let less = |x: &str, y: &str| format!("natural.Less(bigint.value({x}.m), bigint.value({y}.m))");
+    assert!(program(&less("bigint.rem(a, b)", "b"), "1", some, &format!("{law}.less")));
+    assert!(!program(&less("b", "bigint.rem(a, b)"), "1", some, &format!("{law}.less")));
+    assert!(program("bigint.Within(bigint.div(a, b), 1000)", "1", some, "bigdiv.div_within(a, b, 1000, wa, wb, some)"));
+    assert!(!program("bigint.Within(bigint.div(a, b), 999)", "1", some, "bigdiv.div_within(a, b, 1000, wa, wb, some)"));
+    assert!(program("bigint.Within(bigint.rem(a, b), 1)", "1", some, "bigdiv.rem_within(a, b, 1000, wa, wb, some)"));
+}
+
+/// The laws of `change` in `std/laws/intmap.vow`: what the function makes of the old value or of none, and only at its key.
+#[test]
+fn the_laws_of_a_changed_value_prove_no_more_than_is_so() {
+    let dir = TempDir::new("change_laws");
+    let program = |claim: &str, given: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/intmap.vow\";\nimport \"std/laws/intmap.vow\";\nimport \"std/option.vow\";\n\
+             fn more(old: option.Owned(i64)) -> i64 {{ match old {{ none => 1, some(x) => x +% 1 }} }}\n\
+             fn claim(ghost m: intmap.Map(i64), ghost right: intmap.Right(i64, m), ghost a: i64, ghost b: i64) -> {claim}\n  \
+             where room: intmap.len(m) < 1000{given} {{\n  ghost let is = {uses};\n  auto\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let at = |none: i64, by: i64| {
+        format!("Eq(i64, intmap.get(intmap.change(m, a, more), a, 0), intmap.look(i64, i64, m, a, {none}, fn(x: i64) => x +% {by}))")
+    };
+    let here = "intmap.get_change(right, a, more, 0)";
+    assert!(program(&at(1, 1), "", here));
+    assert!(!program(&at(0, 1), "", here));
+    assert!(!program(&at(1, 2), "", here));
+    let other = "intmap.get_change_other(right, a, more, b, 0)";
+    let kept = "intmap.get(intmap.change(m, a, more), b, 0) == intmap.get(m, b, 0)";
+    assert!(program(kept, ", ne: a != b", other));
+    assert!(!program(kept, ", ne: a <= b", other));
 }

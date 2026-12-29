@@ -21,7 +21,7 @@ vow-backend:test:sys	114
 vow-lower:lib:vow_lower	111
 vow-backend:test:straight	110
 vow-cli:test:properties	104
-vow-cli:test:light	103
+vow-cli:test:light	400
 vow-backend:test:random	102
 vow-lsp:test:engine	100
 vow-cli:test:work	130
