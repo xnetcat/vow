@@ -2,7 +2,7 @@
 // one at its end, so a queue is known by its first number and its length.
 import "std/deque.vow";
 import "std/laws/deque.vow";
-import "std/laws/seq.vow";
+import "std/laws/lawseq.vow";
 import "std/random.vow";
 import "std/vec.vow";
 
@@ -162,21 +162,21 @@ proc test.both_ends_in_turn() -> Bool {
 // ----- Programs that prove something with `std/laws/deque.vow` -----
 
 // A vector with a proof of what it holds.
-type laws.Holds(T: Own, s: seq.Seq(T)) : Own {
-  holds(v: vec.Vec(T), ghost is: Eq(seq.Seq(T), seq.of_vec(v), s)),
+type laws.Holds(T: Own, s: lawseq.Seq(T)) : Own {
+  holds(v: vec.Vec(T), ghost is: Eq(lawseq.Seq(T), lawseq.of_vec(v), s)),
 }
 
 // Takes everything out at the front: `v` gets the values of the queue in their order.
 fn laws.drain(
   ghost T: Own, d: deque.Deque(T), v: vec.Vec(T), left: i64, drop: (x: T) -> Unit
-) -> laws.Holds(T, seq.append(seq.of_vec(v), deque.items(d)))
+) -> laws.Holds(T, lawseq.append(lawseq.of_vec(v), deque.items(d)))
   where Eq(i64, deque.len(d), left), 0 <= left,
     vec.len(v) <= 9223372036854775807 - left decreases left {
   if 0 < left {
     ghost let first = deque.items_pop_front(T, d);
-    ghost let grown = seq.of_push(T, v, deque.pop_front(T, d).value);
-    ghost let whole = seq.append_append(
-      T, seq.of_vec(v), seq.one(deque.pop_front(T, d).value),
+    ghost let grown = lawseq.of_push(T, v, deque.pop_front(T, d).value);
+    ghost let whole = lawseq.append_append(
+      T, lawseq.of_vec(v), lawseq.one(deque.pop_front(T, d).value),
       deque.items(deque.pop_front(T, d).rest)
     );
     let popped(rest, x) = deque.pop_front(d);
@@ -203,7 +203,7 @@ fn laws.three(ghost a: i64, ghost b: i64, ghost c: i64) -> Eq(
   ghost let p2 = deque.items_push_back(i64, d1, b);
   ghost let p3 = deque.items_push_front(i64, d2, c);
   ghost let here: Eq(
-    seq.Opt(i64), seq.nth(deque.items(deque.push_front(d2, c)), 1), seq.Opt.some(a)
+    lawseq.Opt(i64), lawseq.nth(deque.items(deque.push_front(d2, c)), 1), lawseq.Opt.some(a)
   ) = auto;
   deque.get_at(i64, deque.push_front(d2, c), 1, a, here)
 }

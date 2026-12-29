@@ -12,7 +12,7 @@
 // `look_kept` say what a search finds afterwards. The hard part is `table.close`, which moves entries
 // into the slot that `remove` empties: `table.Gap` is what holds while it runs.
 
-import "std/laws/seq.vow";
+import "std/laws/lawseq.vow";
 import "std/option.vow";
 import "std/table.vow";
 import "std/vec.vow";
@@ -2933,8 +2933,8 @@ fn table.change_case(
         auto
       };
       ghost let g: (value: V) -> V = fn(value) => f(option.Owned.some(value));
-      ghost let new = seq.update_is(V, values, i, g);
-      ghost let whole = seq.sized(
+      ghost let new = lawseq.update_is(V, values, i, g);
+      ghost let whole = lawseq.sized(
         V, table.Table(K, V), vec.len(values), vec.update(V, values, i, g),
         fn(all, ghost len) => table.Table.table(K, V, keys, all, index)
       );

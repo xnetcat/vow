@@ -12,7 +12,7 @@
 
 import "std/encoding.vow";
 import "std/eq.vow";
-import "std/laws/seq.vow";
+import "std/laws/lawseq.vow";
 import "std/laws/sort.vow";
 import "std/laws/text.vow";
 import "std/text.vow";
@@ -152,7 +152,7 @@ fn encoding.to_two(
   },
 ) {
   eq.trans(
-    seq.no(
+    lawseq.no(
       encoding.Char(left), left <= 0, fn(ghost h) => encoding.Char.done(left),
       fn(ghost h) => if Str.byte(t, i) < 128 {
         encoding.Char.char(left, Str.byte(t, i), 1)
@@ -209,7 +209,7 @@ fn encoding.to_two(
       no0
     ),
     eq.trans(
-      seq.no(
+      lawseq.no(
         encoding.Char(left), Str.byte(t, i) < 128,
         fn(ghost h) => encoding.Char.char(left, Str.byte(t, i), 1),
         fn(ghost h) => if Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2 {
@@ -262,7 +262,7 @@ fn encoding.to_two(
         },
         no1
       ),
-      seq.no(
+      lawseq.no(
         encoding.Char(left), Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2,
         fn(ghost h) => encoding.Char.bad(left, 1),
         fn(ghost h) => if Str.byte(t, i + 1)
@@ -401,7 +401,7 @@ fn encoding.to_four(
   },
 ) {
   eq.trans(
-    seq.no(
+    lawseq.no(
       encoding.Char(left),
       Str.byte(t, i + 1)
         < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
@@ -445,7 +445,7 @@ fn encoding.to_four(
       },
       no3
     ),
-    seq.no(
+    lawseq.no(
       encoding.Char(left), Str.byte(t, i) < 224,
       fn(ghost h) => encoding.Char.char(
         left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2
@@ -538,7 +538,7 @@ fn encoding.to_three(
   ),
 ) {
   eq.trans(
-    seq.no(
+    lawseq.no(
       encoding.Char(left), left < 3, fn(ghost h) => encoding.Char.bad(left, 2),
       fn(ghost h) => if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
         encoding.Char.bad(left, 2)
@@ -570,7 +570,7 @@ fn encoding.to_three(
       no5
     ),
     eq.trans(
-      seq.no(
+      lawseq.no(
         encoding.Char(left), Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2),
         fn(ghost h) => encoding.Char.bad(left, 2),
         fn(ghost h) => if Str.byte(t, i) < 240 {
@@ -598,7 +598,7 @@ fn encoding.to_three(
         },
         no6
       ),
-      seq.yes(
+      lawseq.yes(
         encoding.Char(left), Str.byte(t, i) < 240,
         fn(ghost h) => encoding.Char.char(
           left,
@@ -687,7 +687,7 @@ fn encoding.to_last(
   },
 ) {
   eq.trans(
-    seq.no(
+    lawseq.no(
       encoding.Char(left), left < 3, fn(ghost h) => encoding.Char.bad(left, 2),
       fn(ghost h) => if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
         encoding.Char.bad(left, 2)
@@ -719,7 +719,7 @@ fn encoding.to_last(
       no5
     ),
     eq.trans(
-      seq.no(
+      lawseq.no(
         encoding.Char(left), Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2),
         fn(ghost h) => encoding.Char.bad(left, 2),
         fn(ghost h) => if Str.byte(t, i) < 240 {
@@ -747,7 +747,7 @@ fn encoding.to_last(
         },
         no6
       ),
-      seq.no(
+      lawseq.no(
         encoding.Char(left), Str.byte(t, i) < 240,
         fn(ghost h) => encoding.Char.char(
           left,
@@ -813,7 +813,7 @@ fn encoding.last_of_four(
   ),
 ) {
   eq.trans(
-    seq.no(
+    lawseq.no(
       encoding.Char(left), left < 4, fn(ghost h) => encoding.Char.bad(left, 3),
       fn(ghost h) => if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
         encoding.Char.bad(left, 3)
@@ -827,7 +827,7 @@ fn encoding.last_of_four(
       },
       no8
     ),
-    seq.no(
+    lawseq.no(
       encoding.Char(left), Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3),
       fn(ghost h) => encoding.Char.bad(left, 3),
       fn(ghost h) => encoding.Char.char(
@@ -849,7 +849,7 @@ fn encoding.see_1(
   ghost let path: Eq(
     encoding.Char(left), encoding.char_at(t, i), encoding.Char.char(left, Str.byte(t, i), 1)
   ) = eq.trans(
-    seq.no(
+    lawseq.no(
       encoding.Char(left), left <= 0, fn(ghost h) => encoding.Char.done(left),
       fn(ghost h) => if Str.byte(t, i) < 128 {
         encoding.Char.char(left, Str.byte(t, i), 1)
@@ -904,7 +904,7 @@ fn encoding.see_1(
         }
       },
     ),
-    seq.yes(
+    lawseq.yes(
       encoding.Char(left), Str.byte(t, i) < 128,
       fn(ghost h) => encoding.Char.char(left, Str.byte(t, i), 1),
       fn(ghost h) => if Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2 {
@@ -986,7 +986,7 @@ fn encoding.see_2(
   ) = eq.trans(
     encoding.to_two(t, i, left, refl(i64, left), lo),
     eq.trans(
-      seq.no(
+      lawseq.no(
         encoding.Char(left),
         Str.byte(t, i + 1)
           < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
@@ -1029,7 +1029,7 @@ fn encoding.see_2(
           }
         },
       ),
-      seq.yes(
+      lawseq.yes(
         encoding.Char(left), Str.byte(t, i) < 224,
         fn(ghost h) => encoding.Char.char(
           left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2
@@ -1642,7 +1642,7 @@ fn encoding.written_is(
       encoding.of_chars_from(v, i + 1, text.push_char(s, n))
     ) = eq.trans(
       encoding.of_chars_from.unfold(v, i, s, lo),
-      seq.yes(
+      lawseq.yes(
         Str, i < vec.len(v),
         fn(ghost h) => encoding.of_chars_from(v, i + 1, text.push_char(s, vec.at(v, i))),
         fn(ghost h) => s
@@ -1697,7 +1697,7 @@ fn encoding.read_is(
       Str, encoding.of_chars_from(v, i, s, lo), encoding.of_chars_from(v, i + 1, q)
     ) = eq.trans(
       encoding.of_chars_from.unfold(v, i, s, lo),
-      seq.yes(
+      lawseq.yes(
         Str, i < vec.len(v),
         fn(ghost h) => encoding.of_chars_from(v, i + 1, text.push_char(s, vec.at(v, i))),
         fn(ghost h) => s
@@ -1724,7 +1724,7 @@ fn encoding.read_is(
         eq.sym(
           eq.trans(
             encoding.read_all.unfold(A, v, i, r, f, lo),
-            seq.yes(
+            lawseq.yes(
               A, i < vec.len(v),
               fn(ghost h) => encoding.read_all(
                 A, v, i + 1, f(r, encoding.written(vec.at(v, i))), f
@@ -1740,7 +1740,7 @@ fn encoding.read_is(
       is,
       eq.trans(
         encoding.of_chars_from.unfold(v, i, s, lo),
-        seq.no(
+        lawseq.no(
           Str, i < vec.len(v),
           fn(ghost h) => encoding.of_chars_from(v, i + 1, text.push_char(s, vec.at(v, i))),
           fn(ghost h) => s
@@ -1755,7 +1755,7 @@ fn encoding.read_is(
       eq.sym(
         eq.trans(
           encoding.read_all.unfold(A, v, i, r, f, lo),
-          seq.no(
+          lawseq.no(
             A, i < vec.len(v),
             fn(ghost h) => encoding.read_all(A, v, i + 1, f(r, encoding.written(vec.at(v, i))), f),
             fn(ghost h) => r
@@ -1784,7 +1784,8 @@ fn encoding.read_real(
   ghost v: vec.Vec(i64), ghost i: i64, ghost r: vec.Vec(i64), ghost lo: 0 <= i,
   ghost hi: i <= vec.len(v), ghost short: vec.len(v) < 1000000000000000000,
   ghost here: Eq(i64, vec.len(r), i),
-  ghost same: (ghost j: i64) -> (ghost to: j < i) -> Eq(seq.Opt(i64), seq.at(r, j), seq.at(v, j)),
+  ghost same: (ghost j: i64) -> (ghost to: j < i)
+    -> Eq(lawseq.Opt(i64), lawseq.at(r, j), lawseq.at(v, j)),
   ghost real: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(v))
     -> encoding.real(vec.at(v, j)),
 ) -> Eq(vec.Vec(i64), encoding.read_all(vec.Vec(i64), v, i, r, fn(a, c) => vec.push(a, c), lo), v)
@@ -1801,18 +1802,18 @@ fn encoding.read_real(
       v, i + 1, next, auto, auto, short, auto,
       fn(ghost j, ghost to) => if j == i with last {
         eq.trans(
-          seq.at_push_last(i64, r, n, j),
-          eq.sym(eq.trans(seq.at_same(i64, v, j, i), seq.at_is(i64, v, i)))
+          lawseq.at_push_last(i64, r, n, j),
+          eq.sym(eq.trans(lawseq.at_same(i64, v, j, i), lawseq.at_is(i64, v, i)))
         )
       } else {
-        eq.trans(seq.at_push_other(i64, r, n, j), same(j, auto))
+        eq.trans(lawseq.at_push_other(i64, r, n, j), same(j, auto))
       },
       real
     );
     eq.trans(
       eq.trans(
         encoding.read_all.unfold(vec.Vec(i64), v, i, r, fn(a, c) => vec.push(a, c), lo),
-        seq.yes(
+        lawseq.yes(
           vec.Vec(i64), i < vec.len(v),
           fn(ghost h) => encoding.read_all(
             vec.Vec(i64), v, i + 1, vec.push(r, encoding.written(vec.at(v, i))),
@@ -1836,7 +1837,7 @@ fn encoding.read_real(
     eq.trans(
       eq.trans(
         encoding.read_all.unfold(vec.Vec(i64), v, i, r, fn(a, c) => vec.push(a, c), lo),
-        seq.no(
+        lawseq.no(
           vec.Vec(i64), i < vec.len(v),
           fn(ghost h) => encoding.read_all(
             vec.Vec(i64), v, i + 1, vec.push(r, encoding.written(vec.at(v, i))),
@@ -1850,9 +1851,11 @@ fn encoding.read_real(
         fn(ghost j, ghost a, ghost b, ghost c) => eq.trans(
           vec.at_irrel(i64, r, j, a, b),
           eq.trans(
-            seq.some_is(
+            lawseq.some_is(
               i64, vec.at(r, j), vec.at(v, j),
-              eq.trans(eq.sym(seq.at_is(i64, r, j)), eq.trans(same(j, auto), seq.at_is(i64, v, j)))
+              eq.trans(
+                eq.sym(lawseq.at_is(i64, r, j)), eq.trans(same(j, auto), lawseq.at_is(i64, v, j))
+              ),
             ),
             vec.at_irrel(i64, v, j, auto, auto, a, c)
           ),
@@ -1875,9 +1878,9 @@ fn encoding.chars_back(
     encoding.read_real(
       v, 0, vec.new(i64), refl(Bool, true), auto, short, auto,
       fn(ghost j, ghost to) => if j < 0 {
-        eq.trans(seq.at_out(i64, vec.new(i64), j), eq.sym(seq.at_out(i64, v, j)))
+        eq.trans(lawseq.at_out(i64, vec.new(i64), j), eq.sym(lawseq.at_out(i64, v, j)))
       } else {
-        sort.clash(Eq(seq.Opt(i64), seq.at(vec.new(i64), j), seq.at(v, j)), j < 0)
+        sort.clash(Eq(lawseq.Opt(i64), lawseq.at(vec.new(i64), j), lawseq.at(v, j)), j < 0)
       },
       real
     ),

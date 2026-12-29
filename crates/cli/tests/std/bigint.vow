@@ -424,8 +424,8 @@ proc test.long_squares() -> Bool {
 fn laws.either_way(
   ref a: bigint.Int, ref b: bigint.Int, wa: bigint.Within(a, 200), wb: bigint.Within(b, 200)
 ) -> Eq(natural.N, bigint.above(bigint.mul(a, b)), bigint.above(bigint.mul(b, a))) {
-  ghost let x = bigint.mul_above(a, b, 200, 200, wa, wb, refl(Bool, true));
-  ghost let y = bigint.mul_above(b, a, 200, 200, wb, wa, refl(Bool, true));
+  ghost let x = bigmul.mul_above(a, b, 200, 200, wa, wb, refl(Bool, true));
+  ghost let y = bigmul.mul_above(b, a, 200, 200, wb, wa, refl(Bool, true));
   ghost let s = natural.mul_swap(bigint.above(a), bigint.above(b));
   ghost let t = natural.mul_swap(bigint.below(a), bigint.below(b));
   auto
@@ -436,7 +436,7 @@ fn laws.product_is(ghost x: i64, ghost y: i64, ghost xs: 0 <= x, ghost ys: 0 <= 
   natural.N, bigint.above(bigint.mul(bigint.of(x), bigint.of(y))),
   natural.mul(natural.of(x), natural.of(y))
 ) {
-  ghost let is = bigint.mul_above(
+  ghost let is = bigmul.mul_above(
     bigint.of(x), bigint.of(y), 3, 3, bigint.of_within(x), bigint.of_within(y), refl(Bool, true)
   );
   ghost let a = bigint.of_above(x);
@@ -456,9 +456,9 @@ fn laws.tens(ref a: bigint.Int, wa: bigint.Within(a, 1000000)) -> Eq(
     bigint.above(bigint.rem(a, bigint.of(10)))
   ),
 ) {
-  ghost let some = bigint.of_some(10, refl(Bool, true), refl(Bool, true));
-  ghost let one = bigint.of_one(10, refl(Bool, true), refl(Bool, true));
-  ghost let is = bigint.div_is(a, bigint.of(10), 1000000, wa, one, some);
+  ghost let some = bigdiv.of_some(10, refl(Bool, true), refl(Bool, true));
+  ghost let one = bigdiv.of_one(10, refl(Bool, true), refl(Bool, true));
+  ghost let is = bigdiv.div_is(a, bigint.of(10), 1000000, wa, one, some);
   ghost let above = is.above;
   ghost let ten = bigint.of_above(10);
   ghost let none: Eq(natural.N, bigint.below(bigint.of(10)), natural.N.zero) = auto;

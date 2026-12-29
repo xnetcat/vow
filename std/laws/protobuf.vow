@@ -8,7 +8,7 @@
 // All arguments are ghosts: a proof costs nothing at run time.
 
 import "std/eq.vow";
-import "std/laws/seq.vow";
+import "std/laws/lawseq.vow";
 import "std/laws/text.vow";
 import "std/protobuf.vow";
 import "std/text.vow";
@@ -25,7 +25,7 @@ fn protobuf.rest_last(
 ) -> Eq(Str, protobuf.push_rest(out, n, left), text.push_byte(out, i64.and(n, 127))) {
   eq.trans(
     protobuf.push_rest.unfold(out, n, left),
-    seq.yes(
+    lawseq.yes(
       Str, left <= 1 || (0 <= n && n < 128), fn(ghost h) => text.push_byte(out, i64.and(n, 127)),
       fn(ghost h) => protobuf.push_rest(
         text.push_byte(out, i64.or(i64.and(n, 127), 128)), i64.shr_u(n, 7), left - 1
@@ -42,7 +42,7 @@ fn protobuf.rest_more(
 ) {
   eq.trans(
     protobuf.push_rest.unfold(out, n, left),
-    seq.no(
+    lawseq.no(
       Str, left <= 1 || (0 <= n && n < 128), fn(ghost h) => text.push_byte(out, i64.and(n, 127)),
       fn(ghost h) => protobuf.push_rest(
         text.push_byte(out, i64.or(i64.and(n, 127), 128)), i64.shr_u(n, 7), left - 1
@@ -242,7 +242,7 @@ fn protobuf.read_step(
   eq.trans(
     protobuf.varint_from.unfold(t, i, end, a, s),
     eq.trans(
-      seq.yes(
+      lawseq.yes(
         protobuf.Varint, i < end && s < 70,
         fn(ghost h) => if x < 128 {
           protobuf.Varint.varint(
@@ -325,7 +325,7 @@ fn protobuf.read_is(
     eq.trans(
       protobuf.read_step(t, i, end, a, s, b, at),
       eq.trans(
-        seq.yes(
+        lawseq.yes(
           protobuf.Varint, b < 128,
           fn(ghost h) => protobuf.Varint.varint(i64.or(a, i64.shl(i64.and(b, 127), s)), i + 1),
           fn(ghost h) => protobuf.varint_from(
@@ -378,7 +378,7 @@ fn protobuf.read_is(
     eq.trans(
       protobuf.read_step(t, i, end, a, s, b, at),
       eq.trans(
-        seq.no(
+        lawseq.no(
           protobuf.Varint, b < 128, fn(ghost h) => protobuf.Varint.varint(c, i + 1),
           fn(ghost h) => protobuf.varint_from(t, i + 1, end, c, s + 7)
         ),
@@ -435,7 +435,7 @@ fn protobuf.varint_back(
   ghost let nn = Str.len_nonneg(out);
   ghost let bits: Eq(i64, i64.or(0, i64.shl(n, 0)), n) = protobuf.all_bits(n);
   eq.trans(
-    seq.yes(
+    lawseq.yes(
       protobuf.Varint, 0 <= Str.len(out) && end <= Str.len(t),
       fn(ghost h) => protobuf.varint_from(t, Str.len(out), end, 0, 0),
       fn(ghost h) => protobuf.Varint.varint(0, -1)

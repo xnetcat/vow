@@ -351,7 +351,7 @@ proc main() {
 **`std/deque.vow`.** `push_back`, `push_front`, `pop_back` and `pop_front` (a `Popped` with the rest, the
 value and the new length, proved), `len`, `get`, `look`, `swap`, `fold`, `each`, `of_vec`, `to_vec`, `free`.
 `deque.find(T, d, i, ..)` says in which of the two vectors element `i` lies, as a place.
-`std/laws/deque.vow` proves that the values come out in their order: `deque.items(d)` is a `seq.Seq` (`std/laws/seq.vow`) with the values
+`std/laws/deque.vow` proves that the values come out in their order: `deque.items(d)` is a `lawseq.Seq` (`std/laws/lawseq.vow`) with the values
 of `d`, and `items_push_back`, `items_pop_front`, `items_swap`, `items_to_vec` and so on say what each function makes of it, `get_at` that
 `get` gives value number `i`, `fold_is` that a fold goes over all of them. `each` is a `proc`, and no law speaks about it.
 
@@ -370,9 +370,21 @@ something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `ea
 `ordmap.read` gives what a function makes of the key and the value there. It is proved, for every `le`, that
 the key at the place that `find` gives is the one looked for (`ordmap.find_is`) and that the other four give one on their side of `k`
 (`ordmap.floor_is` and so on). For an `le` that is an order (`sort.i64_order`, `sort.str_order`) `std/laws/ordmap.vow` proves that no key is overlooked:
-`ordmap.items(m)` is a `seq.Seq` with the entries, `items_sorted` says that their keys rise, and `get_set`, `get_set_other` and `has_set` what is found
-after a `set`; `get_update` and its like are for `update`. `std/laws/ordcut.vow` has `get_without`, `get_without_other` and others for `remove`, and says what
-`pop_first` and `pop_last` take out. `crates/cli/tests/std/ordmap.vow` has programs that use them. That `floor` and the other three give the nearest key, and
+`ordmap.items(m)` is a `lawseq.Seq` with the entries, and `ordmap.Right(m)` says that `m` was made by these functions. A law takes a `Right`; `right_new`, `set_right` and
+`update_right` give the one for the next map, as does the field `right` of `insert_is` and `ordcut.Without`.
+
+| Function | Laws |
+|---|---|
+| all of them | `ordmap.items_sorted`: the keys of `items(m)` rise, so none is there twice |
+| `len`, `first`, `last` | `ordmap.len_is`: the number of `items(m)`; `first_is`, `last_is`: the place of its first and its last entry (`ordmap.there` is the entry at a place), `absent` when there is none |
+| `get`, `has`, `find` | `ordmap.get_is`, `has_is`, `find_at`: the entry of `items(m)` with the key |
+| `set`, `update`, for keys and values that can be copied, like `i64` | `ordmap.get_set`, `get_set_other`, `has_set`, `has_set_other`; `get_update`, `get_update_other` |
+| `insert`, for all keys, `Str` too | `ordmap.get_insert`, `get_insert_other`, `has_insert`, about the map `ordmap.done(ordmap.insert(m, k, v)).m` |
+| `remove` | `std/laws/ordcut.vow`: `ordcut.get_without`, `get_without_other`, `has_without`, `has_without_other` |
+| `pop_first`, `pop_last` | `ordcut.pop_first_removed`, `pop_last_removed`: which entry comes out, and that the others stay |
+
+The laws of `set`, `update` and `insert` ask for `ordmap.room(m)`: fewer than 100 levels and 10^18 nodes, which a program can test and no map in a memory has.
+`crates/cli/tests/std/ordmap.vow` has programs that use them, one with `Str` as the key. That `floor` and the other three give the nearest key, and
 that a fold goes through all keys, is tested. `fold_range` and `each_from` go through
 a part of the keys, `pop_first` and `pop_last` take out one at an end. For `u64` keys `le` is `u64.le`, `i128.le` for `i128`; in a hash map a `u64` is the key `k.bits` of an `intmap.Map`.
 
@@ -1043,9 +1055,12 @@ their own numbers. There a number is worth `bigint.above(a)` less `bigint.below(
 
 | Law | What it says |
 |---|---|
-| `bigint.mul_above(a, b, n, k, wa, wb, short)`, `bigint.mul_below` | `above(a b)` is `above(a) above(b) + below(a) below(b)`, and `below(a b)` is `above(a) below(b) + below(a) above(b)`. `short`: one of `n` and `k` is at most 200, the other at most 1000. |
-| `bigint.div_is(a, b, n, wa, wb, some)` | `bigint.Divides(a, b, q, r)` for `bigint.div` and `bigint.rem`: `a = q b + r`, with an `r` smaller than `b` and of the sign of `a`. For a `b` of one digit that is not 0, so below 2^28 in size. |
-| `bigint.mul_within`, `div_within`, `rem_within`, `of_one` | How many digits the results have, and that `bigint.of(x)` has one for a small `x`. |
+| `bigmul.mul_above(a, b, n, k, wa, wb, short)`, `bigmul.mul_below` | `above(a b)` is `above(a) above(b) + below(a) below(b)`, and `below(a b)` is `above(a) below(b) + below(a) above(b)`. `short`: one of `n` and `k` is at most 200, the other at most 1000. |
+| `bigdiv.div_is(a, b, n, wa, wb, some)` | `bigdiv.Divides(a, b, q, r)` for `bigint.div` and `bigint.rem`: `a = q b + r`, with an `r` smaller than `b` and of the sign of `a`. For a `b` of one digit that is not 0, so below 2^28 in size. |
+| `bigmul.mul_within`, `bigdiv.div_within`, `bigdiv.rem_within` | How many digits the results have. |
+| `bigdiv.of_one(x, ..)`, `bigdiv.of_some(x, ..)` | `bigint.of(x)` has one digit for `x` between -2^28 and 2^28, and is not 0 for an `x` that is not 0. |
+
+`div_is` asks for `some`, that `b` is not 0, also when `b` is a constant like `bigint.of(7)`: `bigdiv.of_some(7, auto, auto)` gives it, and `bigdiv.of_one(7, auto, auto)` its `wb`.
 
 Products of longer numbers, division by more than one digit, `bigint.mod` and text have no proof yet.
 

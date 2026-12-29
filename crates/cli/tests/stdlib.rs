@@ -286,8 +286,8 @@ fn the_laws_of_queues_prove_no_more_than_is_so() {
     let program = |claim: &str, uses: &str| {
         let file = dir.path("main.vow");
         let text = format!(
-            "import \"std/deque.vow\";\nimport \"std/laws/deque.vow\";\nimport \"std/laws/seq.vow\";\n\
-             fn claim(ghost d: deque.Deque(i64), ghost a: i64, ghost b: i64) -> Eq(seq.Seq(i64), {claim})\n  \
+            "import \"std/deque.vow\";\nimport \"std/laws/deque.vow\";\nimport \"std/laws/lawseq.vow\";\n\
+             fn claim(ghost d: deque.Deque(i64), ghost a: i64, ghost b: i64) -> Eq(lawseq.Seq(i64), {claim})\n  \
              where room: 0 <= deque.len(d) && deque.len(d) < 1000, some: 2 < deque.len(d) {{\n  ghost let is = {uses};\n  auto\n}}\n\
              proc main() -> i64 {{ 0 }}\n"
         );
@@ -295,17 +295,17 @@ fn the_laws_of_queues_prove_no_more_than_is_so() {
         vow(&["check", s(&file)]).status == Some(0)
     };
     let back = "deque.items_push_back(i64, d, a)";
-    assert!(program("deque.items(deque.push_back(d, a)), seq.append(deque.items(d), seq.one(a))", back));
-    assert!(!program("deque.items(deque.push_back(d, a)), seq.append(deque.items(d), seq.one(b))", back));
-    assert!(!program("deque.items(deque.push_back(d, a)), seq.Seq.more(a, deque.items(d))", back));
+    assert!(program("deque.items(deque.push_back(d, a)), lawseq.append(deque.items(d), lawseq.one(a))", back));
+    assert!(!program("deque.items(deque.push_back(d, a)), lawseq.append(deque.items(d), lawseq.one(b))", back));
+    assert!(!program("deque.items(deque.push_back(d, a)), lawseq.Seq.more(a, deque.items(d))", back));
     let front = "deque.items_pop_front(i64, d)";
     let (rest, value) = ("deque.items(deque.pop_front(d).rest)", "deque.pop_front(d).value");
-    assert!(program(&format!("deque.items(d), seq.Seq.more({value}, {rest})"), front));
+    assert!(program(&format!("deque.items(d), lawseq.Seq.more({value}, {rest})"), front));
     assert!(!program(&format!("deque.items(d), {rest}"), front));
-    assert!(!program(&format!("deque.items(d), seq.append({rest}, seq.one({value}))"), front));
+    assert!(!program(&format!("deque.items(d), lawseq.append({rest}, lawseq.one({value}))"), front));
     let swap = "deque.items_swap(i64, d, 1, a)";
-    assert!(program("deque.items(deque.swap(d, 1, a).rest), seq.set(deque.items(d), 1, a)", swap));
-    assert!(!program("deque.items(deque.swap(d, 1, a).rest), seq.set(deque.items(d), 2, a)", swap));
+    assert!(program("deque.items(deque.swap(d, 1, a).rest), lawseq.set(deque.items(d), 1, a)", swap));
+    assert!(!program("deque.items(deque.swap(d, 1, a).rest), lawseq.set(deque.items(d), 2, a)", swap));
     assert!(!program("deque.items(deque.swap(d, 1, a).rest), deque.items(d)", swap));
 }
 
@@ -315,7 +315,7 @@ fn the_laws_of_ordered_maps_prove_no_more_than_is_so() {
     let program = |claim: &str, given: &str, uses: &str| {
         let file = dir.path("main.vow");
         let text = format!(
-            "import \"std/laws/ordmap.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/sort.vow\";\n\
+            "import \"std/laws/ordmap.vow\";\nimport \"std/laws/lawseq.vow\";\nimport \"std/laws/ordtree.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/sort.vow\";\n\
              fn le(x: i64, y: i64) -> Bool {{ x <= y }}\n\
              fn claim(ghost order: sort.Preorder(i64, le), ghost m: ordmap.Map(i64, i64, le), ghost right: ordmap.Right(i64, i64, le, m), ghost a: i64, ghost b: i64)\n  \
              -> {claim} where room: ordmap.room(i64, i64, le, m){given} {{\n  ghost let is = {uses};\n  auto\n}}\n\
@@ -333,6 +333,72 @@ fn the_laws_of_ordered_maps_prove_no_more_than_is_so() {
     assert!(program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a != b", other));
     assert!(!program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a <= b", other));
     assert!(!program(&format!("ordmap.get({set}, b, 0) == ordmap.get(m, a, 0)"), ", ne: a != b", other));
+    let insert = "ordmap.done(ordmap.insert(i64, i64, le, m, a, 5)).m";
+    let same = "ordmap.get_insert(order, m, a, 5, 0, right, room)";
+    assert!(program(&format!("ordmap.get({insert}, a, 0) == 5"), "", same));
+    assert!(!program(&format!("ordmap.get({insert}, b, 0) == 5"), "", same));
+    let other = "ordmap.get_insert_other(order, m, a, 5, b, 0, right, room, auto)";
+    assert!(program(&format!("ordmap.get({insert}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a != b", other));
+    assert!(!program(&format!("ordmap.get({insert}, b, 0) == ordmap.get(m, b, 0)"), ", ne: a <= b", other));
+    let has = "ordmap.has_insert(order, m, a, 5, right, room)";
+    assert!(program(&format!("ordmap.has({insert}, a)"), "", has));
+    assert!(!program(&format!("ordmap.has({insert}, b)"), "", has));
+    let len = "ordmap.len_is(i64, i64, le, m, right)";
+    assert!(program("ordmap.len(m) == lawseq.len(ordmap.items(i64, i64, le, m))", "", len));
+    assert!(!program("ordmap.len(m) == lawseq.len(ordmap.items(i64, i64, le, m)) +% 1", "", len));
+    // The entry at the place that `ordmap.first` or `ordmap.last` gives, and that of a list.
+    let end = |place: &str, of: &str| {
+        let there = format!("ordmap.there(i64, i64, le, m, ordmap.{place}(i64, i64, le, m)).entry");
+        format!("Eq(lawseq.Opt(ordtree.Entry(i64, i64)), {there}, lawseq.{of}(ordmap.items(i64, i64, le, m), lawseq.Opt.none()))")
+    };
+    for (place, not) in [("first", "last"), ("last", "first")] {
+        let law = format!("ordmap.{place}_is(i64, i64, le, m, right)");
+        assert!(program(&end(place, place), "", &law), "{place}");
+        assert!(!program(&end(place, not), "", &law), "{place}");
+        assert!(!program(&end(not, place), "", &law), "{place}");
+    }
+}
+
+/// `ordmap.Right` says how many entries there are: with another number the map is not right.
+#[test]
+fn an_ordered_map_with_a_wrong_number_of_entries_is_not_right() {
+    let dir = TempDir::new("ordmap_count");
+    let file = dir.path("main.vow");
+    let with = |count: &str| {
+        let text = format!(
+            "import \"std/laws/ordmap.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/vec.vow\";\n\
+             fn le(x: i64, y: i64) -> Bool {{ x <= y }}\n\
+             fn claim(ghost nodes: vec.Vec(ordmap.Node(i64, i64)), ghost spare: vec.Vec(i64), ghost root: i64, ghost height: i64,\n  \
+             ghost a: i64, ghost b: i64, right: ordmap.Right(i64, i64, le, ordmap.Map.map(i64, i64, le, nodes, spare, root, height, a)))\n  \
+             -> ordmap.Right(i64, i64, le, ordmap.Map.map(i64, i64, le, nodes, spare, root, height, {count})) {{\n  \
+             match right {{ right(low, high, empty, tree, count) => ordmap.Right.right(\n    \
+             i64, i64, le, ordmap.Map.map(i64, i64, le, nodes, spare, root, height, {count}), low, high, empty, tree, count) }}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)])
+    };
+    let (same, other) = (with("a"), with("b"));
+    assert_eq!(same.status, Some(0), "{}{}", same.stdout, same.stderr);
+    assert_ne!(other.status, Some(0));
+    assert!(other.stderr.contains("E2002") || other.stdout.contains("E2002"), "{}{}", other.stdout, other.stderr);
+}
+
+/// All names of the library are taken, and a program that was right before the laws had lists has its own `seq.*`.
+#[test]
+fn a_program_with_a_module_seq_of_its_own_uses_the_laws() {
+    let dir = TempDir::new("own_seq");
+    let file = dir.path("main.vow");
+    std::fs::write(
+        &file,
+        "import \"std/laws/intmap.vow\";\nimport \"std/laws/map.vow\";\nimport \"std/laws/ordcut.vow\";\n\
+         type seq.Seq { nil, cons(head: i64, tail: seq.Seq) }\n\
+         fn seq.len(s: seq.Seq) -> i64 {\n  match s {\n    nil => 0,\n    cons(h, t) => 1 +% seq.len(t),\n  }\n}\n\
+         proc main() -> i64 { seq.len(seq.Seq.cons(1, seq.Seq.nil)) }\n",
+    )
+    .expect("write");
+    let r = vow(&["check", s(&file)]);
+    assert_eq!(r.status, Some(0), "{}{}", r.stdout, r.stderr);
 }
 
 /// The laws of `std/laws/ordcut.vow`: the key that was taken out is gone, the others have what they had, and no more.
@@ -342,11 +408,11 @@ fn the_laws_of_what_is_taken_out_of_an_ordered_map_prove_no_more_than_is_so() {
     let program = |claim: &str, given: &str, uses: &str| {
         let file = dir.path("main.vow");
         let text = format!(
-            "import \"std/laws/ordcut.vow\";\nimport \"std/laws/ordmap.vow\";\nimport \"std/laws/seq.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/sort.vow\";\n\
+            "import \"std/laws/ordcut.vow\";\nimport \"std/laws/ordmap.vow\";\nimport \"std/laws/lawseq.vow\";\nimport \"std/ordmap.vow\";\nimport \"std/sort.vow\";\n\
              fn le(x: i64, y: i64) -> Bool {{ x <= y }}\n\
              fn claim(ghost order: sort.Preorder(i64, le), ghost m: ordmap.Map(i64, i64, le), ghost u: ordmap.Map(i64, i64, le),\n  \
              ghost right: ordmap.Right(i64, i64, le, m), ghost a: i64, ghost b: i64, ghost left: ordmap.Left(i64, i64),\n  \
-             ghost w: ordmap.Without(i64, i64, le, m, a, left, u), ghost k: i64, ghost v: i64,\n  \
+             ghost w: ordcut.Without(i64, i64, le, m, a, left, u), ghost k: i64, ghost v: i64,\n  \
              ghost first: Eq(ordmap.Removed(i64, i64, le), ordmap.pop_first(i64, i64, le, m), ordmap.Removed.removed(i64, i64, le, u, k, v)))\n  \
              -> {claim}{given} {{\n  {uses}\n}}\n\
              proc main() -> i64 {{ 0 }}\n"
@@ -354,18 +420,18 @@ fn the_laws_of_what_is_taken_out_of_an_ordered_map_prove_no_more_than_is_so() {
         std::fs::write(&file, text).expect("write");
         vow(&["check", s(&file)]).status == Some(0)
     };
-    let gone = "ghost let is = ordmap.get_without(order, m, u, a, left, 7, w); auto";
+    let gone = "ghost let is = ordcut.get_without(order, m, u, a, left, 7, w); auto";
     assert!(program("ordmap.get(u, a, 7) == 7", "", gone));
     assert!(!program("ordmap.get(u, b, 7) == 7", "", gone));
     assert!(!program("ordmap.get(m, a, 7) == 7", "", gone));
-    let other = "ghost let is = ordmap.get_without_other(order, m, u, a, left, b, 7, right, w, auto); auto";
+    let other = "ghost let is = ordcut.get_without_other(order, m, u, a, left, b, 7, right, w, auto); auto";
     assert!(program("ordmap.get(u, b, 7) == ordmap.get(m, b, 7)", " where ne: a != b", other));
     assert!(!program("ordmap.get(u, b, 7) == ordmap.get(m, b, 7)", " where ne: a <= b", other));
-    let items = |entries: &str| format!("Eq(seq.Seq(ordmap.Entry(i64, i64)), ordmap.items(i64, i64, le, m), {entries})");
-    let popped = "eq.trans(ordmap.pop_first_removed(i64, i64, le, m, u, k, v, right, first).is, auto)";
+    let items = |entries: &str| format!("Eq(lawseq.Seq(ordtree.Entry(i64, i64)), ordmap.items(i64, i64, le, m), {entries})");
+    let popped = "eq.trans(ordcut.pop_first_removed(i64, i64, le, m, u, k, v, right, first).is, auto)";
     let rest = "ordmap.items(i64, i64, le, u)";
-    assert!(program(&items(&format!("seq.Seq.more(ordmap.Entry.entry(k, v), {rest})")), "", popped));
-    assert!(!program(&items(&format!("seq.append({rest}, seq.one(ordmap.Entry.entry(k, v)))")), "", popped));
+    assert!(program(&items(&format!("lawseq.Seq.more(ordtree.Entry.entry(k, v), {rest})")), "", popped));
+    assert!(!program(&items(&format!("lawseq.append({rest}, lawseq.one(ordtree.Entry.entry(k, v)))")), "", popped));
     assert!(!program(&items(rest), "", popped));
 }
 
@@ -624,7 +690,7 @@ fn the_laws_of_products_of_big_numbers_prove_no_more_than_is_so() {
             x[0], x[1], x[2], x[3]
         )
     };
-    let law = |name: &str, digits: &str| format!("bigint.{name}(a, b, {digits}, {digits}, wa, wb, refl(Bool, true))");
+    let law = |name: &str, digits: &str| format!("bigmul.{name}(a, b, {digits}, {digits}, wa, wb, refl(Bool, true))");
     let above = sum("above", ["above", "above", "below", "below"]);
     let below = sum("below", ["above", "below", "below", "above"]);
     assert!(program(&above, "200", &law("mul_above", "200")));
@@ -653,21 +719,21 @@ fn the_laws_of_division_of_big_numbers_prove_no_more_than_is_so() {
         vow(&["check", s(&file)]).status == Some(0)
     };
     let some = ", ghost some: 0 < b.m.len";
-    let is = "bigint.Divides(a, b, bigint.div(a, b), bigint.rem(a, b))";
-    let law = "bigint.div_is(a, b, 1000, wa, wb, some)";
+    let is = "bigdiv.Divides(a, b, bigint.div(a, b), bigint.rem(a, b))";
+    let law = "bigdiv.div_is(a, b, 1000, wa, wb, some)";
     assert!(program(is, "1", some, law));
     // The parts change places, or the quotient is given for the remainder.
-    assert!(!program("bigint.Divides(b, a, bigint.div(a, b), bigint.rem(a, b))", "1", some, law));
-    assert!(!program("bigint.Divides(a, b, bigint.rem(a, b), bigint.div(a, b))", "1", some, law));
+    assert!(!program("bigdiv.Divides(b, a, bigint.div(a, b), bigint.rem(a, b))", "1", some, law));
+    assert!(!program("bigdiv.Divides(a, b, bigint.rem(a, b), bigint.div(a, b))", "1", some, law));
     // Nothing is said of a divisor that is 0 or has two digits.
     assert!(!program(is, "2", some, law));
-    assert!(!program(is, "1", "", "bigint.div_is(a, b, 1000, wa, wb, auto)"));
+    assert!(!program(is, "1", "", "bigdiv.div_is(a, b, 1000, wa, wb, auto)"));
     let less = |x: &str, y: &str| format!("natural.Less(bigint.value({x}.m), bigint.value({y}.m))");
     assert!(program(&less("bigint.rem(a, b)", "b"), "1", some, &format!("{law}.less")));
     assert!(!program(&less("b", "bigint.rem(a, b)"), "1", some, &format!("{law}.less")));
-    assert!(program("bigint.Within(bigint.div(a, b), 1000)", "1", some, "bigint.div_within(a, b, 1000, wa, wb, some)"));
-    assert!(!program("bigint.Within(bigint.div(a, b), 999)", "1", some, "bigint.div_within(a, b, 1000, wa, wb, some)"));
-    assert!(program("bigint.Within(bigint.rem(a, b), 1)", "1", some, "bigint.rem_within(a, b, 1000, wa, wb, some)"));
+    assert!(program("bigint.Within(bigint.div(a, b), 1000)", "1", some, "bigdiv.div_within(a, b, 1000, wa, wb, some)"));
+    assert!(!program("bigint.Within(bigint.div(a, b), 999)", "1", some, "bigdiv.div_within(a, b, 1000, wa, wb, some)"));
+    assert!(program("bigint.Within(bigint.rem(a, b), 1)", "1", some, "bigdiv.rem_within(a, b, 1000, wa, wb, some)"));
 }
 
 /// The laws of `change` in `std/laws/intmap.vow`: what the function makes of the old value or of none, and only at its key.
