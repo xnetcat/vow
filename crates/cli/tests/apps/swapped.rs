@@ -1,8 +1,10 @@
 //! Somebody who may write in the directory puts something else at the name of a file while a tool changes that file. The tool writes nothing into what is
 //! there then, gives its content to nobody, and leaves the old file as it was.
 use super::*;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::process::Child;
+use std::fs::File;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::process::{Child, Output};
+use std::time::Instant;
 
 extern "C" {
     fn kill(process: i32, signal: i32) -> i32;
@@ -97,14 +99,46 @@ fn start(exe: &Path, args: &[&str], dir: &Path, input: &str) -> Child {
     child
 }
 
-/// Writes to a pipe, which waits until the tool reads it.
-fn write_pipe(path: PathBuf) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let pipe = std::fs::OpenOptions::new().write(true).open(path).expect("a pipe");
-        // On macOS a reader that is still opening can miss the end of a pipe that is closed at once, and then waits for ever.
-        std::thread::sleep(Duration::from_millis(20));
-        drop(pipe);
-    })
+/// Opens a pipe to write into it, if somebody reads it: without `O_NONBLOCK` that would wait for a reader, for ever if none comes.
+fn writer(path: &Path) -> std::io::Result<File> {
+    let no_wait = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+    std::fs::OpenOptions::new().write(true).custom_flags(no_wait).open(path)
+}
+
+/// The pipe at `path`, once `child` reads it: the tool is held there until it is released. `case` names the tool and what is swapped.
+pub fn held_at(path: &Path, child: &mut Child, case: &str) -> File {
+    let start = Instant::now();
+    loop {
+        if let Ok(pipe) = writer(path) {
+            return pipe;
+        }
+        if child.try_wait().expect("a child").is_some() {
+            let mut said = String::new();
+            let _ = std::io::Read::read_to_string(child.stderr.as_mut().expect("an output"), &mut said);
+            panic!("{case}: the tool is gone and did not read the pipe: {said}");
+        }
+        if start.elapsed() >= Duration::from_secs(60) {
+            let _ = child.kill();
+            panic!("{case}: the tool did not read the pipe within a minute");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Closes the pipe and waits until `child` is gone. When the writer of a pipe closes it before the reader reads, macOS can leave the reader waiting for
+/// ever, also after a byte was written. So it is opened and closed again for as long as the tool is there.
+pub fn released(pipe: File, path: &Path, mut child: Child, case: &str) -> Output {
+    drop(pipe);
+    let start = Instant::now();
+    while child.try_wait().expect("a child").is_none() {
+        if start.elapsed() >= Duration::from_secs(60) {
+            let _ = child.kill();
+            panic!("{case}: the tool did not end within a minute of the end of the pipe");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        drop(writer(path));
+    }
+    child.wait_with_output().expect("the end")
 }
 
 fn wait_for_new(dir: &Path) {
@@ -115,8 +149,7 @@ fn wait_for_new(dir: &Path) {
     }
 }
 
-fn refused(child: Child, what: &str, tool: &str) {
-    let out = child.wait_with_output().expect("the end");
+fn refused(out: &Output, what: &str, tool: &str) {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{tool}: {what}");
     assert!(err.contains("changed since it was read"), "{tool}: {what}: {err}");
@@ -139,12 +172,13 @@ fn a_file_is_swapped_while_a_pipe_holds_the_tool() {
             let scene = Scene::new(&files, what);
             let pause = scene.dir.join("pause");
             pipe(&pause);
-            let child = start(&top.path(tool), args, &scene.dir, "");
+            let mut child = start(&top.path(tool), args, &scene.dir, "");
+            let case = format!("{tool}: {what}");
+            // It is past what it looks at before it reads the pipe, so the swap comes while it is held.
+            let held = held_at(&pause, &mut child, &case);
             wait_for_new(&scene.dir);
             scene.swap(what);
-            let writer = write_pipe(pause);
-            refused(child, what, tool);
-            writer.join().expect("the pipe");
+            refused(&released(held, &pause, child, &case), what, tool);
             scene.check(what, tool);
             assert!(!scene.dir.join("f.old").exists(), "{tool}: {what}");
         }
@@ -152,10 +186,10 @@ fn a_file_is_swapped_while_a_pipe_holds_the_tool() {
         let scene = Scene::new(&files, "none");
         let pause = scene.dir.join("pause");
         pipe(&pause);
-        let child = start(&top.path(tool), args, &scene.dir, "");
+        let mut child = start(&top.path(tool), args, &scene.dir, "");
+        let held = held_at(&pause, &mut child, tool);
         wait_for_new(&scene.dir);
-        write_pipe(pause).join().expect("the pipe");
-        assert!(child.wait_with_output().expect("the end").status.success(), "{tool}");
+        assert!(released(held, &pause, child, tool).status.success(), "{tool}");
         let f = scene.dir.join("f");
         assert_eq!(f.metadata().expect("metadata").mode() & 0o7777, 0o600, "{tool}");
         assert_eq!(text_of(&f), if tool == "vsed" { OLD } else { "a = 2\n" }, "{tool}");
@@ -182,24 +216,24 @@ fn a_file_that_is_written_over_is_swapped() {
             let pause = beside.join("pause");
             pipe(&pause);
             closed(&scene.dir, 0o555);
-            let child = start(&top.path(tool), args, &beside, "");
+            let mut child = start(&top.path(tool), args, &beside, "");
+            let case = format!("{tool}: {what}");
+            let held = held_at(&pause, &mut child, &case);
             wait_for_new(&beside);
             if what != "none" {
                 closed(&scene.dir, 0o755);
                 scene.swap(what);
                 closed(&scene.dir, 0o555);
             }
-            let writer = write_pipe(pause);
+            let out = released(held, &pause, child, &case);
             if what == "none" {
-                let out = child.wait_with_output().expect("the end");
                 assert!(out.status.success(), "{tool}: {}", String::from_utf8_lossy(&out.stderr));
                 let f = scene.dir.join("f");
                 assert_eq!(text_of(&f), if tool == "vsed" { OLD } else { "a = 2\n" }, "{tool}");
                 assert_eq!(f.metadata().expect("metadata").mode() & 0o7777, 0o600, "{tool}");
             } else {
-                refused(child, what, tool);
+                refused(&out, what, tool);
             }
-            writer.join().expect("the pipe");
             closed(&scene.dir, 0o755);
             if what != "none" {
                 scene.check(what, tool);
@@ -213,13 +247,14 @@ fn a_file_that_is_written_over_is_swapped() {
         let pause = beside.join("pause");
         pipe(&pause);
         closed(&scene.dir, 0o555);
-        let child = start(&top.path(tool), args, &beside, "");
+        let mut child = start(&top.path(tool), args, &beside, "");
+        let case = format!("{tool}: the new file");
+        let held = held_at(&pause, &mut child, &case);
         wait_for_new(&beside);
         let new = beside.join(&new_files(&beside)[0]);
         std::fs::remove_file(&new).expect("a file");
         std::os::unix::fs::symlink("other", &new).expect("a link");
-        write_pipe(pause).join().expect("the pipe");
-        refused(child, "the new file", tool);
+        refused(&released(held, &pause, child, &case), "the new file", tool);
         closed(&scene.dir, 0o755);
         assert_eq!((text_of(&scene.dir.join("f")), text_of(&scene.other)), (OLD.into(), OTHER.into()), "{tool}");
     }
@@ -254,7 +289,7 @@ fn a_file_is_swapped_while_the_tool_is_stopped() {
                         }
                         unsafe { kill(id, STOP[1]) };
                         if held {
-                            refused(child, what, tool);
+                            refused(&child.wait_with_output().expect("the end"), what, tool);
                             // `vdiff`, which may have changed other files by then, keeps the new content and says where it is.
                             for name in new_files(&scene.dir).into_iter().filter(|_| tool == "vdiff") {
                                 let new = scene.dir.join(name);
@@ -288,17 +323,16 @@ fn an_output_of_vsort_is_swapped() {
             make(&f, "b\na\n", 0o600);
             let pause = scene.dir.join("pause");
             pipe(&pause);
-            let child = start(&exe, &args, &scene.dir, "");
+            let mut child = start(&exe, &args, &scene.dir, "");
             // It opens the pipe when it has opened, and in the first order also read, the file.
-            let mut hold = std::fs::OpenOptions::new().write(true).open(&pause).expect("a pipe");
+            let mut hold = held_at(&pause, &mut child, what);
             std::thread::sleep(Duration::from_millis(20));
             scene.swap(what);
             if late && what == "a pipe" {
                 std::fs::remove_file(&f).expect("a pipe that nobody writes to would hold it");
             }
             hold.write_all(b"c\n").expect("the pipe");
-            drop(hold);
-            let out = child.wait_with_output().expect("the end");
+            let out = released(hold, &pause, child, what);
             let err = String::from_utf8_lossy(&out.stderr);
             assert_eq!(out.status.success(), !late, "{what}: {err}");
             let gone = text_of(&scene.dir.join("gone"));
@@ -397,14 +431,14 @@ fn a_directory_is_swapped_while_a_pipe_holds_the_tool() {
         make(&sub.join("f"), OLD, 0o600);
         let pause = at.join("pause");
         pipe(&pause);
-        let child = start(&top.path(tool), args, &work, "");
+        let mut child = start(&top.path(tool), args, &work, "");
+        let held = held_at(&pause, &mut child, tool);
         wait_for_new(&sub);
         decoy(&outside, &sub);
         let before = outside_of(&outside);
         let moved = work.join("moved");
         move_away(&sub, &moved, &outside);
-        write_pipe(pause).join().expect("the pipe");
-        let out = child.wait_with_output().expect("the end");
+        let out = released(held, &pause, child, tool);
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(outside_of(&outside), before, "{tool} {args:?}: {err}");
         // `vsed` holds the directory open and changes the file that it read. `vreplace` opens it again, and it is not the same one.
@@ -432,17 +466,16 @@ fn a_found_directory_is_swapped_after_the_new_files_are_written() {
     let pause = files.join("pause");
     pipe(&pause);
     // The tree is gone through first, and then the pipe is read.
-    let child = start(&exe, &["1", "2", "tree", "../pause"], &files.join("work"), "");
+    let mut child = start(&exe, &["1", "2", "tree", "../pause"], &files.join("work"), "");
+    let held = held_at(&pause, &mut child, "vreplace");
     for name in ["d2", "d1", "d0"] {
         wait_for_new(&tree.join(name));
     }
-    let writer_of_pipe = || write_pipe(pause.clone()).join().expect("the pipe");
     decoy(&outside, &tree.join("d1"));
     let before = outside_of(&outside);
     let moved = tree.join("moved");
     move_away(&tree.join("d1"), &moved, &outside);
-    writer_of_pipe();
-    refused(child, "a directory", "vreplace");
+    refused(&released(held, &pause, child, "vreplace"), "a directory", "vreplace");
     assert_eq!(outside_of(&outside), before);
     assert_eq!((text_of(&moved.join("f")), new_files(&moved)), (OLD.into(), Vec::new()));
     for name in ["d0", "d2"] {

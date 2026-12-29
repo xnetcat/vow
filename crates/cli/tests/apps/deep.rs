@@ -82,15 +82,12 @@ fn a_directory_that_is_gone_is_looked_for_once() {
     assert!(Command::new("mkfifo").arg(&pause).status().expect("mkfifo").success());
     let mut command = Command::new(&exe);
     command.args(["old", "new", "tree", "../pause"]).current_dir(files.join("work"));
-    let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("start");
     // The tree is gone through before the pipe is opened, so every new file is written when this returns.
-    let writer = std::fs::OpenOptions::new().write(true).open(&pause).expect("a pipe");
+    let held = swapped::held_at(&pause, &mut child, "vreplace");
     std::fs::rename(tree.join("z"), outside.join("z")).expect("another name");
     let start = std::time::Instant::now();
-    // On macOS a reader that is still opening can miss the end of a pipe that is closed at once.
-    std::thread::sleep(Duration::from_millis(20));
-    drop(writer);
-    let out = child.wait_with_output().expect("the end");
+    let out = swapped::released(held, &pause, child, "vreplace");
     let took = start.elapsed();
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("changed since it was read"));
     assert_eq!(std::fs::read_to_string(tree.join("d0/f")).expect("a text"), "new\n");
