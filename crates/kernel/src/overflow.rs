@@ -10,6 +10,7 @@ use std::rc::Rc;
 use vow_core::builtins::{BOOL, BOOL_TRUE};
 use vow_core::{Arith, Diag, Form, Span, Term, TermRef};
 
+use crate::auto;
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::E_OVERFLOW;
 use crate::laws::under_laws;
@@ -99,7 +100,14 @@ impl Checker<'_> {
 
     /// The operator for `plain`, the elaborated operation that wraps around, where `first` is its first operand as it was written.
     #[inline(never)]
-    fn tested(&mut self, ctx: &Ctx, (op, prove): (Arith, bool), first: &Term, (plain, ty): (TermRef, V), span: Span) -> R<(TermRef, V)> {
+    fn tested(
+        &mut self,
+        ctx: &mut Ctx,
+        (op, prove): (Arith, bool),
+        first: &Term,
+        (plain, ty): (TermRef, V),
+        span: Span,
+    ) -> R<(TermRef, V)> {
         let of = overflowing(op);
         // `-a` is the difference `0 - a`.
         let negates = op == Arith::Sub && matches!(first, Term::Int { value: 0, .. });
@@ -121,7 +129,11 @@ impl Checker<'_> {
             if prove || never { self.shown_to_fit(ctx, (op, negates), &goal, span, end)? } else { self.fits_shortly(ctx, &goal, end) };
         let sum = match proof {
             Some(proof) => mk(Term::App { fun: call(of.exact, [a, b], span), arg: proof, span }),
-            None => call(of.or_stop, [a, b], span),
+            None => {
+                let sum = call(of.or_stop, [a, b], span);
+                self.runs_here(ctx, of, &sum, &goal);
+                sum
+            }
         };
         let [va, vb] = values;
         self.sum = Some((sum.clone(), self.ev.apply(&self.ev.apply(&vglobal(of.wraps), va), vb)));
@@ -138,11 +150,15 @@ impl Checker<'_> {
         let auto = mk(Term::Auto { span });
         // Numbers that were computed one from the other are written out, each in the next.
         self.folding(ctx, || self.ev.quote_small(ctx.depth(), goal, MOST_NODES, MOST_LEVELS))?;
-        if self.proved_shortly(ctx, goal) {
+        let known = self.folding(ctx, || self.for_solver(ctx, goal));
+        if known.as_ref().is_some_and(|k| auto::prove(&k.facts.facts, &k.goal)) {
             return Some(auto);
         }
         let laws = self.laws(ctx, std::slice::from_ref(goal), false, span);
-        self.needed(ctx, &laws, goal, true).map(|laws| under_laws(&laws, auto, span))
+        if let Some(laws) = self.needed(ctx, &laws, goal, true, false) {
+            return Some(under_laws(&laws, auto, span));
+        }
+        self.fits_after(ctx, known?).then_some(auto)
     }
 
     /// The proof of `goal`, or `E1150`. `negates`: the first number is 0.

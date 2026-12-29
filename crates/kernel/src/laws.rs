@@ -39,6 +39,7 @@ use crate::codes::*;
 use crate::globals::Fast;
 use crate::hash::term_bytes;
 use crate::pretty::{render as pretty, unique_names};
+use crate::ran::{note_used, with_tests, Facts, MAX_WORK};
 use crate::rest::is_fact;
 use crate::suggest::false_when;
 use crate::term_util::{app, global, has_var, has_variables, map_free, mk, shift, spine, var, walk};
@@ -49,7 +50,7 @@ pub(crate) const LAWS: [&str; 4] = ["nonneg", "lo", "hi", "is"];
 /// Laws used for one goal.
 const MAX_LAWS: usize = 32;
 /// Laws shown when a goal was not proved, those nearest to it.
-const LAWS_SHOWN: usize = 8;
+pub(crate) const LAWS_SHOWN: usize = 8;
 /// Uses of equations for one goal.
 const MAX_REWRITES: usize = 16;
 /// The most nodes of a term that the use of an equation makes: chains such as `x = c(y, y)`,
@@ -142,30 +143,40 @@ pub(crate) fn told(ctx: &Ctx, laws: &[Law]) -> Ctx {
 
 impl Checker<'_> {
     /// The laws among `laws` that a proof of `goal` needs, when they and the facts in scope
-    /// prove it, all written shortly (`folding`) or in normal form.
-    pub(crate) fn needed(&self, ctx: &Ctx, laws: &[Law], goal: &V, shortly: bool) -> Option<Vec<Law>> {
-        if laws.is_empty() {
+    /// prove it, all written shortly (`folding`) or in normal form. The caller knows that the facts alone, without those of tests
+    /// (ran.rs), do not. `tests`: whether these may help.
+    pub(crate) fn needed(&self, ctx: &Ctx, laws: &[Law], goal: &V, shortly: bool, tests: bool) -> Option<Vec<Law>> {
+        let may_test = tests && !ctx.ran.is_empty();
+        if laws.is_empty() && !may_test {
             return None;
         }
         let known = extended(ctx, laws);
         let written = || {
             let mut atoms = Atoms::new(self.ev.g);
             let goal = auto::fact(&*self.ev.quote(known.depth(), goal)?, &mut atoms)?;
-            Some((self.hypotheses(&known, &mut atoms), goal))
+            Some((self.hypotheses(&known, &mut atoms), goal, atoms))
         };
-        let (facts, goal) = if shortly { self.folding(&known, written) } else { written() }?;
-        let proved = |used: &[bool]| {
-            let of_used = |l: usize| l.checked_sub(ctx.depth()).is_none_or(|i| used.get(i) == Some(&true));
-            let facts: Vec<Fact> = facts.iter().filter(|(_, l)| of_used(*l)).map(|(f, _)| f.clone()).collect();
-            auto::prove(&facts, &goal)
-        };
+        let (facts, goal, mut atoms) = if shortly { self.folding(&known, written) } else { written() }?;
+        let of = |used: &[bool]| facts.only(|_, l| l.checked_sub(ctx.depth()).is_none_or(|i| used.get(i) == Some(&true)));
         let mut used = vec![true; laws.len()];
-        if !proved(&used) {
-            return None;
+        let mut tests = Vec::new();
+        if laws.is_empty() || !auto::prove(&facts.facts, &goal) {
+            if !may_test {
+                return None;
+            }
+            let mut write = || self.tests(&known, &mut atoms);
+            tests = if shortly { self.folding(&known, write) } else { write() };
+            if tests.is_empty() || !with_tests(&facts, &tests, &goal, MAX_WORK) {
+                return None;
+            }
         }
+        let proved = |used: &[bool]| with_tests(&of(used), &tests, &goal, MAX_WORK);
         for i in (0..laws.len()).rev() {
             used[i] = false;
             used[i] = !used.contains(&true) || !proved(&used);
+        }
+        if !tests.is_empty() {
+            note_used(ctx, &of(&used), tests, &goal, MAX_WORK);
         }
         Some(laws.iter().zip(used).filter(|(_, u)| *u).map(|(l, _)| l.clone()).collect())
     }
@@ -219,7 +230,7 @@ impl Checker<'_> {
     /// Whether `law` is declared where a goal at `span` may use it as a law about `about`.
     pub(crate) fn is_law(&self, law: &str, about: &str, span: Span) -> bool {
         let file = |name: &str| self.ev.g.get(name)?.decl.as_ref().map(|d| d.span().file);
-        let Some(here) = file(law) else { return false };
+        let Some(here) = file(law).filter(|_| !self.left_out(law)) else { return false };
         self.ev.g.get(law).is_some_and(|g| g.checked) && (here == span.file || file(about) == Some(here))
     }
 
@@ -417,6 +428,7 @@ impl Checker<'_> {
     /// and `left` is what `what_is_left` says.
     pub(crate) fn unproved<T>(&mut self, ctx: &Ctx, mut d: Diag, failed: &V, why: Unproved<'_>) -> R<T> {
         let (argument, false_for, (case, lemma)) = why;
+        let ctx = &ctx.with_ran();
         let names = unique_names(&ctx.names);
         let is_law = |l: usize| self.ev.g.contains_key(&ctx.names[l]);
         let problem = || {
@@ -426,7 +438,7 @@ impl Checker<'_> {
         };
         let (facts, goal, atoms) = self.folding(ctx, problem);
         let mut laws = 0;
-        for (_, l) in &facts {
+        for l in &facts.levels {
             laws += usize::from(is_law(*l));
             if is_law(*l) && laws > LAWS_SHOWN {
                 continue;
@@ -444,7 +456,7 @@ impl Checker<'_> {
             d = d.note(format!("and {} more laws", laws - LAWS_SHOWN));
         }
         if let Some(values) = false_for {
-            d = d.note(false_when(if facts.is_empty() { "" } else { ", and the facts hold," }, &values));
+            d = d.note(false_when(if facts.facts.is_empty() { "" } else { ", and the facts hold," }, &values));
             d.values = values;
             self.diags.push(d);
             return Err(());
@@ -474,8 +486,7 @@ impl Checker<'_> {
             Some(open) => open,
             None => (facts, goal, atoms),
         };
-        let read: Vec<usize> = facts.iter().map(|(_, l)| *l).collect();
-        let facts: Vec<Fact> = facts.into_iter().map(|(f, _)| f).collect();
+        let Facts { facts, levels: read } = facts;
         let found = std::panic::catch_unwind(|| explain(&facts, &goal)).unwrap_or_default();
         let own = auto::unknowns(&goal);
         let show = |u: Unknown| atoms.term(u).map(|t| pretty(t, &ctx.names));

@@ -114,8 +114,14 @@ fn constructs_of_other_languages() {
         // The whole condition at once, not one part of it after the other.
         (
             "proc far(i: i64) -> i64 { 1 } proc f(ref s: Str) -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i {\
-             if i < Str.len(s) { let k = far(i); continue(i + k) } else { break(i) } } }",
+             if i < Str.len(s) { let k = far(i); continue(i +% k) } else { break(i) } } }",
             "it would follow from `0 <= k && k <= Str.len(s) - i`",
+        ),
+        // The program ends if `i + k` does not fit, so the rest is not asked for.
+        (
+            "proc far(i: i64) -> i64 { 1 } proc f(ref s: Str) -> i64 { loop (i: i64 = 0) -> i64 where 0 <= i {\
+             if i < Str.len(s) { let k = far(i); continue(i + k) } else { break(i) } } }",
+            "it would follow from `0 <= k`\n",
         ),
     ] {
         let e = refused(src);
@@ -123,7 +129,9 @@ fn constructs_of_other_languages() {
     }
     // What the hints recommend is accepted.
     let src = "import \"std/map.vow\";\nimport \"std/vec.vow\";\nproc f(m: map.Map(i64), n: map.Map(Str), v: vec.Vec(Str), w: vec.Vec(i64)) {\n  \
-        print_line(map.len(m) + map.len(n));\n  map.free(m, fn(x) => Unit.unit);\n  map.free(n, Str.drop);\n  vec.free_all(v, Str.drop);\n  vec.drop(w)\n}\n";
+        print_line(map.len(m) + map.len(n));\n  map.free(m, fn(x) => Unit.unit);\n  map.free(n, Str.drop);\n  vec.free_all(v, Str.drop);\n  vec.drop(w)\n}\n\
+        proc far(i: i64) -> i64 { 1 }\nproc f2(ref s: Str) -> i64 {\n  loop (i: i64 = 0) -> i64 where 0 <= i {\n    \
+        if i < Str.len(s) { let k = far(i); if 0 <= k { continue(i + k) } else { break(i) } } else { break(i) }\n  }\n}\n";
     let dir = TempDir::new("hints-free");
     std::fs::write(dir.path("main.vow"), src).expect("write");
     let out = vow(&["check", s(&dir.path("main.vow"))]);

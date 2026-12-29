@@ -243,6 +243,7 @@ fn every_second(ref v: vec.Vec(i64), i: i64, sum: i64) -> i64 where 0 <= i decre
 }
 ```
 
+In a `proc` the program ends at a sum that does not fit, so `auto` knows behind `i + 2` that it did. A `fn` may be called in a proof, where nothing runs, and does not know it.
 Compare first and add afterwards, `i < n - 2` and not `i + 2 < n`:
 
 ```vow
