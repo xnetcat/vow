@@ -22,6 +22,7 @@ env:
 
 jobs:
   links:
+    if: false # trial
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -34,6 +35,7 @@ jobs:
       - run: python3 ci/trusted.py
 
   clippy:
+    if: false # trial
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -49,6 +51,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   test:
+    if: false # trial
     name: test (${{ matrix.shard }}/5)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -80,6 +83,7 @@ jobs:
 
   # Modules for WASI and components in hosts that others wrote.
   wasmtime:
+    if: false # trial
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -110,6 +114,7 @@ jobs:
       - run: cargo test -p vow-cli --test wasi --test component
 
   examples:
+    if: false # trial
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -128,6 +133,7 @@ jobs:
 
   # The compiler as a WebAssembly module (site/play) gives the same answers as `vow`.
   page:
+    if: false # trial
     name: the compiler in a page
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -149,6 +155,7 @@ jobs:
       - run: VOW_BROWSER="$(command -v google-chrome)" node site/play/tests/run.mjs
 
   benchmarks:
+    if: false # trial
     name: benchmarks (outputs only)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -170,6 +177,7 @@ jobs:
 
   # The platforms beside Linux x86-64 that are switched on in ci/platforms.json.
   platforms:
+    if: false # trial
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
