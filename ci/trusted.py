@@ -22,6 +22,7 @@ SEARCH = {
     "closure.rs": "which terms are equal and why, for `search.rs` alone",
     "build.rs": "puts the terms of proofs together, for `search.rs` and `closure.rs`",
     "suggest.rs": "values and lemmas for the message when a proof fails; what it finds can only end a search sooner",
+    "suggest/general.rs": "more general lemmas for the same message",
 }
 
 # What is between a program and C, both ways.

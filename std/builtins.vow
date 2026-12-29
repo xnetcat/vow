@@ -79,6 +79,13 @@ builtin fn Str.to_bytes(s: Str) -> Bytes(Str.len(s));
 // check time, and nothing is stated about it: it is for arithmetic with long numbers.
 builtin fn i64.mul_high(a: i64, b: i64) -> i64;
 
+// Each ends the program with status 134 if the exact result is not an `i64`, and says where. So if it comes back, the
+// result fits, and that is what it returns. The compiler writes them where a `proc` computes `a + b`, `a - b` or
+// `a * b` and nothing proves that it fits.
+builtin proc i64.add_must_fit(a: i64, b: i64) -> Eq(Bool, i64.add_fits(a, b), true);
+builtin proc i64.sub_must_fit(a: i64, b: i64) -> Eq(Bool, i64.sub_fits(a, b), true);
+builtin proc i64.mul_must_fit(a: i64, b: i64) -> Eq(Bool, i64.mul_fits(a, b), true);
+
 // `i64.ctz(a)` is how many zeros are below the lowest bit of `a` that is set, and 64 for 0. The
 // kernel computes it on literals; these laws say what it is for any other number.
 axiom i64.ctz_range: (a: i64)

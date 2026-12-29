@@ -723,6 +723,7 @@ counts as level 0: a function type whose domain or codomain is linear lives in `
 | `i64.add_fits`, `i64.sub_fits`, `i64.mul_fits` | `(a: i64) -> (b: i64) -> Bool`: whether the exact result is an `i64` |
 | `i64.add_exact`, `i64.sub_exact`, `i64.mul_exact` | `(a, b, ghost fits: Eq(Bool, i64.add_fits(a, b), true)) -> i64`: equal to `i64.add(a, b)`, and exact |
 | `i64.add_or_stop`, `i64.sub_or_stop`, `i64.mul_or_stop` | `(a: i64) -> (b: i64) -> i64`: equal to `i64.add(a, b)`; a program ends that computes one which is not exact |
+| `i64.add_must_fit`, `i64.sub_must_fit`, `i64.mul_must_fit` | procs `(a: i64, b: i64) -> Eq(Bool, i64.add_fits(a, b), true)`: the program ends if the result is not exact (5.13) |
 | `i64.and`, `i64.or`, `i64.xor` | on each of the 64 bits |
 | `i64.shl`, `i64.shr_u`, `i64.shr_s` | `a` shifted by `b` bits |
 | `i64.eq`, `i64.lt`, `i64.le` | `-> Bool`, signed |
@@ -804,7 +805,8 @@ not grow, one to its right may have endlessly many parts, and in an equation or 
   to `d` when `h` is a `refl`.
 
 Two terms are definitionally equal when their normal forms agree, with eta for functions. Two
-`auto` proofs of one proposition are equal.
+`auto` proofs of one proposition are equal; an `auto` and another proof are not. Where a term proves the equation that is wanted but for the proofs in its calls,
+as `f.unfold(1, 0)` may (6.5), the kernel writes `{ ghost let u = f.unfold(1, 0); auto }` in its place, and `auto` proves the one equation from the other.
 
 ### 5.5 Function types and functions as arguments
 
@@ -1453,7 +1455,18 @@ proc main() {
 - `option.try_add(a, b)`, `option.try_sub` and `option.try_mul` of `std/option.vow` give an `option.Option(i64)`, `none` if the result does not fit.
   `std.sat_add`, `std.sat_sub` and `std.sat_mul` give the nearest number that does. `i64.add_fits(a, b)` and so on tell whether it does, and
   `auto` knows what they mean: behind `if i64.add_fits(a, b)` the sum is proved.
-- For a proof all of these are the same number. `a + b == a +% b` holds by definition, and a test is no fact for what comes after it.
+- For a proof all of these are the same number. `a + b == a +% b` holds by definition.
+- In a `proc`, `auto` knows behind `a + b` that it fitted, since the program would have ended there. So `s[a + 1]` needs no `if i64.add_fits(a, 1)`
+  behind `let c = a + 1`, and `i + 1` in a loop `where 0 <= i` proves the `0 <= i` of the next round. It is known in the rest of the statement and in all that comes behind
+  it, not in front of the sum, not behind an `if`, `match`, `&&` or `||` that may have left the sum out, not from a lambda, another branch of a `par let` or the round before, and
+  not where the sum wraps around. Nor is a sum known that is not computed, such as the one in `one(a + b)` when the result of `one` is an `Eq`, or one behind a call in the same statement that may
+  end the program: in `f(a) +% a * b` that is any `f` with a test of its own, one that calls itself and one that asks for memory. Operands are known like this that are numbers,
+  variables, fields and calls of `fn`s which only read, up to 8 sums in one statement, unless they compute to something large. Whether one sum fits because of those before it is
+  asked about the last 8.
+- In a `fn` nothing is known behind a sum. A proof may call it, and there nothing runs that could end: from `fn f(a: i64, b: i64) -> i64.add_fits(a, b) { let c = a + b; auto }`
+  it would follow that every sum fits. The operators of `u64` and `i128` are functions of the library, and nothing is known behind them either.
+- What the compiler writes for such a sum is `let h = i64.add_must_fit(a, b); i64.add_exact(a, b, h)`: a builtin proc that ends the program or gives the proof that the sum fits. A
+  program can call it, too. There are also `i64.sub_must_fit` and `i64.mul_must_fit`.
 - In a type, a condition, a `ghost` argument and a function that returns an `Eq`, nothing is computed when the program runs, and `+`, `-`, `*` wrap
   around. So `where i + 1 < n` says something about the sum that wraps; `where i < n - 1`, with a bound for `n`, may be what is meant.
 - A condition means the same where a program tests it: `T.check`, `from_json`, `gen`, a test with parameters and a `derive` of your own compute it with
@@ -2433,6 +2446,21 @@ fn after(m: Month) -> Month { if m == 12 { 1 } else { m + 1 } }
 fn after_differs(m: Month) -> after(m) != m { auto }
 ```
 
+**`auto(f, !g)`** uses the lemma `f` as well, whatever its name is and in whichever imported file it stands, and leaves `g` out. Any number of names may
+stand there. `f` and `g` are functions or axioms with parameters whose result is an equation or a condition; anything else is `E2034`. A lemma that is named is used before the others, in the same
+way: its arguments are found by comparing calls, and its conditions have to follow. The lemma that is being checked may name itself, which changes nothing: it is used for something smaller. So `ghost let _ = f(x);` is still what helps when no call in it says what `x` is.
+`!g` also holds for the laws of 8.2 and for the lemma that is being checked, which then is not used for something smaller. Facts and functions in scope are always used.
+
+```vow
+type Row { end, more(n: i64, rest: Row) }
+fn size(r: Row) -> i64 { match r { end => 0, more(_, t) => size(t) +% 1 } }
+fn then(a: Row, b: Row) -> Row { match a { end => b, more(n, t) => Row.more(n, then(t, b)) } }
+fn both(a: Row, b: Row) -> size(then(a, b)) == size(a) +% size(b) { auto }
+
+// `both` is not named after `size` or `then`.
+fn twice(a: Row) -> size(then(a, a)) == size(a) +% size(a) { auto(both) }
+```
+
 A lemma has to say enough for its own induction. `auto` does not find that `count(onto(s, Steps.done))` is `count(s)`, because the case of
 a step is about another list than `Steps.done`: it proves the statement about every `t`, `onto_count`, and then uses that.
 In the same way `add_comm` needs `add_zero` and `add_succ` in front of it.
@@ -2455,6 +2483,10 @@ error[E2035]: the arithmetic solver could not prove `h`, argument 3 of `need`
   = goal: count(app(a, b)) == count(a) + count(b)
   = hint: declare this lemma before, which `auto` proves and then uses here: `fn count_app(ghost a: Steps, ghost b: Steps) -> ..`
 ```
+
+Where an argument of a recursive function in the goal is a number, a constructor or a variable that stands twice, the lemma may be one about every such argument:
+for `len(onto(l, L.nil)) == len(l)` it is `fn len_onto(ghost l: L, ghost k: L) -> len(onto(l, k)) == len(l) + len(k)`. `auto` tries up to 12 statements of this kind, only for the message, and
+shows one only if it proves it and the goal with it. It does not declare it: a proof by induction is a function that calls itself, and that is a declaration of its own.
 
 ## 9. Runtime and targets
 
@@ -3287,7 +3319,7 @@ code is missing here):
 | `E2031` | A loop outside a proc body, in ghost code, inside a lambda, or not where a proc call may appear |
 | `E2032` | A continue or break that is not in tail position of a loop body, or a loop-body tail that is neither |
 | `E2033` | A continue whose number of arguments differs from the number of loop variables |
-| `E2034` | An auto whose goal is unknown, or is no arithmetic fact and was not proved |
+| `E2034` | An auto whose goal is unknown, or is no arithmetic fact and was not proved, or that is told to use or leave out something that is no lemma |
 | `E2035` | An auto goal the arithmetic solver could not prove; lists the goal and the facts available |
 | `E2036` | In a function with a measure, a recursive occurrence that is not a fully applied call |
 | `E2037` | A recursive call whose measure the solver could not show to decrease; lists the goals and facts |
@@ -3513,6 +3545,9 @@ fn i64.mul_exact(a: i64, b: i64, ghost fits: Eq(Bool, i64.mul_fits(a, b), true))
 fn i64.add_or_stop(a: i64, b: i64) -> i64  // `i64.add(a, b)`, or the end of the program with status 134 if that is not the exact sum
 fn i64.sub_or_stop(a: i64, b: i64) -> i64  // `i64.sub(a, b)`, or the end of the program with status 134 if that is not the exact difference
 fn i64.mul_or_stop(a: i64, b: i64) -> i64  // `i64.mul(a, b)`, or the end of the program with status 134 if that is not the exact product
+proc i64.add_must_fit(a: i64, b: i64) -> Eq(Bool, i64.add_fits(a, b), true)  // the proof that the sum fits, or the end of the program
+proc i64.sub_must_fit(a: i64, b: i64) -> Eq(Bool, i64.sub_fits(a, b), true)  // the proof that the difference fits, or the end of the program
+proc i64.mul_must_fit(a: i64, b: i64) -> Eq(Bool, i64.mul_fits(a, b), true)  // the proof that the product fits, or the end of the program
 fn i64.and(a: i64, b: i64) -> i64  // bitwise and
 fn i64.or(a: i64, b: i64) -> i64  // bitwise or
 fn i64.xor(a: i64, b: i64) -> i64  // bitwise exclusive or

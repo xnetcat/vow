@@ -2667,6 +2667,11 @@ fn hoist(f: &mut Fun, funcs: &[Effects], loads: bool) {
                     moved.push(i);
                 } else {
                     acted |= i.effect();
+                    // An address behind a test may be valid only because the sum fits.
+                    called |= matches!(
+                        i,
+                        Inst::Fits { .. } | Inst::Exact { .. } | Inst::BinMem { text: Some(_), .. } | Inst::Update { text: Some(_), .. }
+                    );
                     kept.push(i);
                 }
             }
@@ -4113,6 +4118,32 @@ mod tests {
             assert!(!Cfg::new(f).loops.is_empty() && !a_round_without(f, asks), "after {what}: {f:?}");
             if what == "second hoist" {
                 assert!(a_round_without(f, |i| matches!(i, Inst::Load { .. })), "the other load stays in the loop: {f:?}");
+            }
+        });
+    }
+
+    /// The address `p + 8 * n` may be one only if the sum in front of the load fits, although neither changes in the loop.
+    #[test]
+    fn a_load_stays_behind_the_test_of_a_sum() {
+        let mut f = Fun::default();
+        let [p, n, i, sum, got, up] = [(); 6].map(|()| f.fresh());
+        f.params = vec![p, n];
+        let to = |to: B, args: Vec<Op>| Edge { to, args };
+        f.add_block(vec![], vec![], Term::Jmp(to(1, vec![Op::I(0)])));
+        // The first test changes with `i`, so both stay in the loop.
+        let test = |a: V, b: i64| Inst::Fits { op: BinOp::Add, a: Op::V(a), b: Op::I(b), text: 0 };
+        let add = |dst: V, a: V, b: i64| Inst::Bin { op: BinOp::Add, dst, a: Op::V(a), b: Op::I(b) };
+        let load = Inst::Load { wide: true, dst: got, addr: Addr { index: Op::V(sum), shift: 3, ..Addr::of(Op::V(p)) } };
+        let body = vec![test(i, 7), add(up, i, 7), test(n, 1), add(sum, n, 1), load];
+        let more = Cond::cmp(Cc::L, Op::V(i), Op::V(got));
+        f.add_block(vec![i], body, Term::Br { cond: more, t: to(2, vec![]), f: to(3, vec![]) });
+        f.add_block(vec![], vec![], Term::Jmp(to(1, vec![Op::V(up)])));
+        f.add_block(vec![], vec![], Term::Ret(vec![Op::V(got)]));
+        after_each_pass(&f, |f, what| {
+            let mut tested = false;
+            for i in f.blocks[..].iter().flat_map(|b| &b.insts) {
+                tested |= matches!(i, Inst::Exact { a: Op::V(a), .. } | Inst::Fits { a: Op::V(a), .. } if *a == 1);
+                assert!(tested || !matches!(i, Inst::Load { .. } | Inst::LoadAs { .. }), "after {what}: {f:?}");
             }
         });
     }

@@ -96,7 +96,7 @@ impl<'g> Atoms<'g> {
         Atoms { globals: Some(globals), ..Atoms::default() }
     }
 
-    fn proofs(&self, name: &str) -> Rc<[bool]> {
+    pub(crate) fn proofs(&self, name: &str) -> Rc<[bool]> {
         if let Some(known) = self.proofs.borrow().get(name) {
             return known.clone();
         }
@@ -388,7 +388,7 @@ pub(crate) fn unknowns(f: &Fact) -> BTreeSet<Unknown> {
 }
 
 /// The atoms and flags of a fact, with repetitions; flags are numbered from the top.
-fn atoms_of(f: &Fact) -> Vec<u32> {
+pub(crate) fn atoms_of(f: &Fact) -> Vec<u32> {
     let mut out = Vec::new();
     let mut todo = vec![&f.lhs, &f.rhs];
     while let Some(e) = todo.pop() {
