@@ -175,14 +175,18 @@ mod real {
 
     /// What `ask` says. While another file takes the place of one, Windows refuses that one for a moment, and is asked again.
     fn settled<T>(ask: impl Fn() -> Result<T>) -> Result<T> {
-        let mut again = if cfg!(windows) { 20 } else { 0 };
+        let (mut again, mut missing) = if cfg!(windows) { (20, 2) } else { (0, 0) };
         loop {
             match ask() {
                 // A file that is closed to us says the same, and goes on to.
-                Err(e) if again > 0 && e.raw_os_error() == Some(super::REFUSED) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                Err(e) if again > 0 && e.raw_os_error() == Some(super::REFUSED) => {
+                    again -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                // Rarely it says that there is none. That is asked at once: most files that are missing are missing, and nobody waits for them.
+                Err(e) if missing > 0 && e.kind() == ErrorKind::NotFound => missing -= 1,
                 said => return said,
             }
-            again -= 1;
         }
     }
 
@@ -355,6 +359,21 @@ mod real {
                 }
             }
             std::fs::remove_dir_all(&dir).expect("rm");
+        }
+
+        /// Windows says for a moment that a file is refused, or not there, while another one takes its place.
+        #[cfg(windows)]
+        #[test]
+        fn what_is_said_for_a_moment_is_no_answer() {
+            let told = |errors: &[i32]| {
+                let left = std::cell::RefCell::new(errors.to_vec());
+                let said = settled(|| left.borrow_mut().pop().map_or(Ok("the file"), |e| Err(Error::from_raw_os_error(e))));
+                said.map_err(|e| e.raw_os_error())
+            };
+            assert_eq!(told(&[2]), Ok("the file"));
+            assert_eq!(told(&[2, super::super::REFUSED, 2]), Ok("the file"));
+            assert_eq!(told(&[2; 10]), Err(Some(2)));
+            assert_eq!(told(&[super::super::REFUSED; 30]), Err(Some(super::super::REFUSED)));
         }
 
         /// An editor writes a new file and gives it the name of the old one. Who reads meanwhile gets one of the two.
