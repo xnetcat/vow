@@ -2,7 +2,7 @@
 //   node files.mjs SITE DIR
 import { Browser, findBrowser } from "./cdp.mjs";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 
@@ -39,34 +39,35 @@ try {
   const page = await browser.page();
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.until("document.querySelector('#papers')");
-  await page.send("Page.setInterceptFileChooserDialog", { enabled: true });
   const status_ = () => page.eval("document.querySelector('[role=status]').innerText");
   const until = (text) => page.until(`document.querySelector('#said').textContent.startsWith(${JSON.stringify(text)})`);
   const button = async (name) => { const id = `b-${name.replaceAll(" ", "-")}`; await page.eval(`void ([...document.querySelectorAll('button')].find((b) => b.innerText === ${JSON.stringify(name)}).id ||= ${JSON.stringify(id)})`); await page.click(`#${id}`); };
   /** Opens the dialog with a key and takes these files. */
   const choose = async (paths) => {
-    const opened = page.once("Page.fileChooserOpened");
+    const opened = page.fileDialog();
     await page.eval("document.querySelector('#papers').focus()");
     await page.key("Enter");
-    const { mode, backendNodeId } = await opened;
-    assert.equal(mode, "selectMultiple");
-    await page.send("DOM.setFileInputFiles", { files: paths, backendNodeId });
+    const dialog = await opened;
+    assert.ok(dialog.many);
+    await dialog.take(paths);
     await page.frame();
   };
 
   /** Opens the dialog and leaves it without a file. */
   const leave = async () => {
-    const opened = page.once("Page.fileChooserOpened");
+    const opened = page.fileDialog();
     await page.click("#papers");
-    const { backendNodeId } = await opened, { object } = await page.send("DOM.resolveNode", { backendNodeId });
-    await page.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { this.dispatchEvent(new Event('cancel')); }" });
+    await (await opened).leave();
     await page.frame();
   };
 
   // What a reader of the screen is told.
-  const { nodes } = await page.send("Accessibility.getFullAXTree"), node = (role, name) => nodes.find((n) => n.role?.value === role && (!name || n.name?.value === name));
-  assert.equal(node("button", "Papers").description.value, "Text, up to 1 KB each.");
-  assert.ok(node("status"));
+  const roles = await page.roles();
+  if (!roles) console.error("skipping: the accessibility tree is read over the protocol of a Chromium");
+  else {
+    assert.equal(roles.find((n) => n.role === "button" && n.name === "Papers").description, "Text, up to 1 KB each.");
+    assert.ok(roles.some((n) => n.role === "status"));
+  }
   assert.equal(await status_(), "No file chosen");
   await button("Read");
   await until("failed 0: There is no such file.");
@@ -107,11 +108,11 @@ try {
   assert.ok((await status_()).includes("a.txt"));
   // So it does when the program waits no longer for a dialog in which something is chosen after that.
   {
-    const opened = page.once("Page.fileChooserOpened");
+    const opened = page.fileDialog();
     await page.click("#papers");
-    const { backendNodeId } = await opened;
+    const dialog = await opened;
     await button("Never mind");
-    await page.send("DOM.setFileInputFiles", { files: [file("late.txt", "late")], backendNodeId });
+    await dialog.take([file("late.txt", "late")]);
     await page.frame();
     assert.ok((await status_()).includes("a.txt") && !(await status_()).includes("late.txt"), await status_());
     await button("Read");
@@ -124,16 +125,22 @@ try {
     await button("Read");
     await until(`failed 0: ${why}`);
   }
-  const changing = file("changing.txt", "one");
-  await choose([changing]);
-  await page.until("document.querySelector('[role=status]').innerText.includes('changing.txt')");
-  await new Promise((r) => setTimeout(r, 1100));
-  appendFileSync(changing, "two");
-  await button("Read");
-  await until("failed 0: changing.txt could not be read.");
+  // A file that is longer or shorter than when it was chosen is neither read nor sent.
+  got = [];
+  for (const [what, name, change] of [["Read", "longer.txt", (path) => appendFileSync(path, "x".repeat(2000))], ["Send", "long.txt", (path) => appendFileSync(path, "two")],
+    ["Read", "shorter.txt", (path) => truncateSync(path, 1)], ["Send", "short.txt", (path) => truncateSync(path, 1)]]) {
+    const path = file(name, "one");
+    await choose([path]);
+    await page.until(`document.querySelector('[role=status]').innerText.includes(${JSON.stringify(name)})`);
+    await new Promise((r) => setTimeout(r, 1100));
+    change(path);
+    await button(what);
+    await until(`failed 0: ${name} could not be read.`);
+  }
+  assert.deepEqual(got, []);
   // Without a press the browser opens no dialog, and the program is told.
   await new Promise((r) => setTimeout(r, 5200));
-  await page.send("Runtime.evaluate", { expression: "document.querySelector('#papers').click()", userGesture: false });
+  await page.eval("document.querySelector('#papers').click()", false);
   await until("failed 0: A file can only be chosen right after a press or a key.");
   assert.equal(await page.eval("window.bad ?? 0"), 0);
   assert.deepEqual(page.errors.filter((e) => !e.includes("413")), []);

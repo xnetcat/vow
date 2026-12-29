@@ -739,6 +739,22 @@ function filesOf() {
   let last = 0;
   let asked = null; // kept, since the browser forgets an element that nobody has, with its dialog
   const file = (id) => { const f = files.get(id)?.[0]; if (!f) throw new Error("There is no such file."); return f; };
+  /** Reads all of `f`, into `bytes` if they are wanted. A Chromium reads no file that has changed since it was chosen. A Firefox reads what is there now, and sends
+   * a longer one without its end and never ends with a shorter one, so the bytes are counted. */
+  const pass = async (f, bytes) => {
+    const reader = f.stream().getReader();
+    let n = 0;
+    try {
+      for (let part; !(part = await reader.read()).done; n += part.value.length) {
+        if (n + part.value.length > f.size) throw new Error("longer");
+        bytes?.set(part.value, n);
+      }
+      if (n < f.size) throw new Error("shorter");
+    } catch {
+      reader.cancel().catch(() => {});
+      throw new Error(`${f.name} could not be read. It may have changed since it was chosen.`);
+    }
+  };
   return {
     "files.choose": (text, signal) => new Promise((done, failed) => {
       const { key, kinds, many } = JSON.parse(text);
@@ -757,13 +773,14 @@ function filesOf() {
     "files.read": async (text) => {
       const { id, most } = JSON.parse(text), f = file(id);
       if (f.size > most) throw new Error(`${f.name} has ${f.size} bytes, and ${most} are allowed.`);
-      const bytes = await f.arrayBuffer().catch(() => { throw new Error(`${f.name} could not be read. It may have changed since it was chosen.`); });
+      const bytes = new Uint8Array(f.size);
+      await pass(f, bytes);
       try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new Error(`${f.name} is not text in UTF-8.`); }
     },
     "files.send": async (text, signal) => {
       const { ids, url } = JSON.parse(text), body = new FormData();
       if (!ids.length) throw new Error("No file is chosen.");
-      for (const f of ids.map(file)) body.append("file", f, f.name);
+      for (const f of ids.map(file)) { await pass(f); body.append("file", f, f.name); }
       const r = await fetch(url, { method: "POST", headers: { accept: "application/json, text/plain;q=0.9, */*;q=0.1" }, body, signal });
       return [r.ok, r.status, await r.text()];
     },

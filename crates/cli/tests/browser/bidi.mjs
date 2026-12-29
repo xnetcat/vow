@@ -18,8 +18,9 @@ const MODIFIERS = [[1, "Alt"], [2, "Ctrl"], [4, "Meta"], [8, "Shift"]];
 function prefs(options) {
   return {
     "javascript.enabled": options.scripts !== false,
-    // Scroll bars that take no room, as in the Chromium of the tests.
+    // Scroll bars that take no room and are not seen, as in the Chromium of the tests: they fade, and then two pictures of one page differ.
     "ui.useOverlayScrollbars": 1,
+    "layout.testing.scrollbars.always-hidden": true,
     "layout.css.prefers-color-scheme.content-override": options["prefers-color-scheme"] === "dark" ? 0 : 1,
     "ui.prefersReducedMotion": options["prefers-reduced-motion"] === "reduce" ? 1 : 0,
     // Nothing of its own goes to the network.
@@ -70,7 +71,7 @@ export class Firefox extends Browser {
     await b.send("session.new", { capabilities: {} });
     await b.send("session.subscribe", {
       events: ["log.entryAdded", "network.beforeRequestSent", "network.responseCompleted", "network.fetchError",
-        "browsingContext.contextCreated", "browsingContext.load", "script.realmCreated", "script.realmDestroyed"],
+        "browsingContext.contextCreated", "browsingContext.load", "script.realmCreated", "script.realmDestroyed", "input.fileDialogOpened"],
     });
     return b;
   }
@@ -170,8 +171,10 @@ class FirefoxPage extends Page {
 
   async goto(url) { await this.command("browsingContext.navigate", { url, wait: "complete" }); }
 
-  async eval(expression) {
-    const r = await this.browser.send("script.evaluate", { expression, target: { context: this.context }, awaitPromise: true, userActivation: true });
+  begin(url) { return this.command("browsingContext.navigate", { url, wait: "none" }); }
+
+  async eval(expression, pressed = true) {
+    const r = await this.browser.send("script.evaluate", { expression, target: { context: this.context }, awaitPromise: true, userActivation: pressed });
     if (r.type === "exception") throw new Error(`${r.exceptionDetails.text}\n in ${expression.slice(0, 300)}`);
     return value(r.result);
   }
@@ -238,6 +241,17 @@ class FirefoxPage extends Page {
   }
 
   async countWorkers() { return (this.workers = { now: 0, ever: 0 }); }
+
+  async fileDialog() {
+    const { element: { sharedId, value: { attributes } } } = await this.once("input.fileDialogOpened");
+    return {
+      many: "multiple" in attributes,
+      take: (files) => this.command("input.setFiles", { element: { sharedId }, files }),
+      leave: () => this.browser.send("script.callFunction", {
+        functionDeclaration: "function () { this.dispatchEvent(new Event('cancel')); }", this: { sharedId }, target: { context: this.context }, awaitPromise: false,
+      }),
+    };
+  }
 
   async roles() { return null; }
 }

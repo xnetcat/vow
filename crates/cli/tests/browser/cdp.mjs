@@ -125,6 +125,7 @@ export class Browser {
     await page.send("Log.enable");
     await page.send("Emulation.setEmulatedMedia", { features: Object.entries(media).map(([name, value]) => ({ name, value })) });
     if (!scripts) await page.send("Emulation.setScriptExecutionDisabled", { value: true });
+    await page.send("Page.setInterceptFileChooserDialog", { enabled: true });
     return page;
   }
 
@@ -189,9 +190,12 @@ export class Page {
     await loaded;
   }
 
-  /** The value of the expression (promises are awaited), which must be JSON. */
-  async eval(expression) {
-    const r = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+  /** Begins to load the page, and does not wait for what it loads. */
+  begin(url) { return this.send("Page.navigate", { url }); }
+
+  /** The value of the expression (promises are awaited), which must be JSON. `pressed`: for the page the user has just pressed something. */
+  async eval(expression, pressed = true) {
+    const r = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: pressed });
     if (r.exceptionDetails) throw new Error(`${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}\n in ${expression.slice(0, 300)}`);
     return r.result.value;
   }
@@ -294,10 +298,23 @@ export class Page {
     return this.workers;
   }
 
-  /** What is used with a screen reader, `[{ role, name, level }]`, or null where the protocol cannot tell. */
+  /** Resolves when the page opens a dialog for files, which is not shown. `many`: it takes more than one, `take(paths)` chooses these, and `leave()` closes it without any. */
+  async fileDialog() {
+    const { mode, backendNodeId } = await this.once("Page.fileChooserOpened");
+    return {
+      many: mode === "selectMultiple",
+      take: (files) => this.send("DOM.setFileInputFiles", { files, backendNodeId }),
+      leave: async () => {
+        const { object } = await this.send("DOM.resolveNode", { backendNodeId });
+        await this.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { this.dispatchEvent(new Event('cancel')); }" });
+      },
+    };
+  }
+
+  /** What is used with a screen reader, `[{ role, name, description, level }]`, or null where the protocol cannot tell. */
   async roles() {
     const { nodes } = await this.send("Accessibility.getFullAXTree");
-    return nodes.filter((n) => !n.ignored).map((n) => ({ role: n.role?.value, name: n.name?.value ?? "", level: n.properties?.find((p) => p.name === "level")?.value.value }));
+    return nodes.filter((n) => !n.ignored).map((n) => ({ role: n.role?.value, name: n.name?.value ?? "", description: n.description?.value ?? "", level: n.properties?.find((p) => p.name === "level")?.value.value }));
   }
 
   async screenshot(full = false) {
