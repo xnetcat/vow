@@ -17,6 +17,7 @@ pub mod sha256;
 pub mod shown;
 pub mod stack;
 pub mod term;
+pub mod written;
 pub mod workers;
 
 pub use decl::{
