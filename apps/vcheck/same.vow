@@ -8,7 +8,7 @@ type tt.Verdict(l: tt.Defs, g: tt.Scope, a: tt.Term, b: tt.Term) {
 rec {
   fn tt.Env.same(depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, ref a: tt.Tree, ref b: tt.Tree)
     -> tt.Verdict(e.l, tt.below(tt.scope_of(g), up), tt.of(a), tt.of(b)) where 0 <= up decreases depth {
-    if depth <= 0 || fuel <= 0 { tt.Verdict.no(fuel) }
+    if depth <= 0 || fuel <= 0 { tt.Verdict.no(0) }
     else if tt.Tree.eq(a, b) {
       ghost let _ = tt.Tree.eq_is(a, b);
       ghost let _ = tt.Term.eq_refl(tt.of(a));
@@ -46,7 +46,7 @@ rec {
   // The same for two terms that are looked at part by part.
   fn tt.Env.same_parts(depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, ref a: tt.Tree, ref b: tt.Tree)
     -> tt.Verdict(e.l, tt.below(tt.scope_of(g), up), tt.of(a), tt.of(b)) where 0 <= up decreases depth {
-    if depth <= 0 || fuel <= 0 || 1000000 < up { tt.Verdict.no(fuel) }
+    if depth <= 0 || fuel <= 0 || 1000000 < up { tt.Verdict.no(0) }
     else if tt.Tree.eq(a, b) {
       ghost let _ = tt.Tree.eq_is(a, b);
       ghost let _ = tt.Term.eq_refl(tt.of(a));

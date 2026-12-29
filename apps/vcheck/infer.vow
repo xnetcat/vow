@@ -3,7 +3,7 @@ import "parts.vow";
 import "same.vow";
 
 // Why there is no answer. `wrong`: the rules do not allow it. The others say what this program does not judge.
-type tt.No { wrong, alien(what: i64), missing(n: i64), linear, tired, motive }
+type tt.No { wrong, alien(what: i64), missing(n: i64), linear, tired, motive, nested }
 
 // `t` has the type `a`. The variables come back.
 type tt.Found(l: tt.Defs, proof: Bool, s: tt.Scope, t: tt.Term) : Own {
@@ -555,6 +555,8 @@ rec {
                     }
                   }
                 } else { tt.Shown.no(g, tt.No.wrong, auto) },
+              given(_) => tt.Shown.no(g, tt.No.missing(c), auto),
+              missing => tt.Shown.no(g, tt.No.missing(c), auto),
               _ => tt.Shown.no(g, tt.No.wrong, auto),
             }
           } else { tt.Shown.no(g, tt.No.wrong, auto) },

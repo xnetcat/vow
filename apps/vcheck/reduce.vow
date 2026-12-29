@@ -64,7 +64,7 @@ rec {
     -> tt.Red(e.l, tt.below(tt.scope_of(g), up), tt.of(t)) where 0 <= up decreases depth {
     ghost let s = tt.below(tt.scope_of(g), up);
     ghost let a = tt.of(t);
-    if depth <= 0 || fuel <= 0 { tt.Red.stay(e.l, s, t, fuel) } else {
+    if depth <= 0 || fuel <= 0 { tt.Red.stay(e.l, s, t, 0) } else {
       match t {
         var(i) =>
           if i < up { tt.Red.stay(e.l, s, tt.Tree.var(i), fuel) } else {
@@ -181,7 +181,7 @@ rec {
   fn tt.Env.call(depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, t: tt.Tree)
     -> tt.Red(e.l, tt.below(tt.scope_of(g), up), tt.of(t)) where 0 <= up decreases depth {
     ghost let s = tt.below(tt.scope_of(g), up);
-    if depth <= 0 || fuel <= 0 { tt.Red.stay(e.l, s, t, fuel) } else {
+    if depth <= 0 || fuel <= 0 { tt.Red.stay(e.l, s, t, 0) } else {
       match tt.Env.wants(e, t) {
         never => tt.Red.stay(e.l, s, t, fuel),
         nothing => tt.Env.go_on(depth - 1, fuel - 1, e, g, up, t),
@@ -212,7 +212,7 @@ rec {
   fn tt.Env.go_on(depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, t: tt.Tree)
     -> tt.Red(e.l, tt.below(tt.scope_of(g), up), tt.of(t)) where 0 <= up decreases depth {
     ghost let s = tt.below(tt.scope_of(g), up);
-    if depth <= 0 || fuel <= 0 { tt.Red.stay(e.l, s, t, fuel) } else {
+    if depth <= 0 || fuel <= 0 { tt.Red.stay(e.l, s, t, 0) } else {
       match tt.Env.unfold(e, t) {
         none => tt.Red.stay(e.l, s, t, fuel),
         some(r, ok) => {
@@ -231,7 +231,7 @@ rec {
   fn tt.Env.arg(depth: i64, fuel: i64, ref e: tt.Env, ref g: tt.Vars, up: i64, t: tt.Tree, k: i64)
     -> tt.Red(e.l, tt.below(tt.scope_of(g), up), tt.of(t)) where 0 <= up decreases depth {
     ghost let s = tt.below(tt.scope_of(g), up);
-    if depth <= 0 || fuel <= 0 { tt.Red.stay(e.l, s, t, fuel) } else {
+    if depth <= 0 || fuel <= 0 { tt.Red.stay(e.l, s, t, 0) } else {
       match t {
         app(f, x) => {
           ghost let _ = tt.Term.eq_refl(tt.of(f));

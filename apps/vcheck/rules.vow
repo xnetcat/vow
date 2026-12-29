@@ -462,6 +462,10 @@ fn tt.size_at(ps: tt.Parts, t: tt.Term) -> tt.Size {
   match t { var(i) => tt.size_of(ps, i), _ => tt.Size.other }
 }
 
+// Whether `t` is a part of the parameter, and whether the fields of `t` are parts of it.
+fn tt.is_part(ps: tt.Parts, t: tt.Term) -> Bool { match tt.size_at(ps, t) { part => true, _ => false } }
+fn tt.has_parts(ps: tt.Parts, t: tt.Term) -> Bool { match tt.size_at(ps, t) { other => false, _ => true } }
+
 // Whether each call of the function `me` in `t` has all `n` arguments, and that number `on` is a part of the parameter `on`. `have` is how
 // many arguments `t` itself has. Of arms: whether their fields are parts, and whether they get an equation.
 fn tt.falls(t: tt.Term, me: i64, n: i64, on: i64, ps: tt.Parts, have: i64, part: Bool, h: Bool) -> Bool {
@@ -469,7 +473,7 @@ fn tt.falls(t: tt.Term, me: i64, n: i64, on: i64, ps: tt.Parts, have: i64, part:
     glob(m) => m != me || n <= have,
     app(f, x) =>
       tt.falls(f, me, n, on, ps, have + 1, false, false) && tt.falls(x, me, n, on, ps, 0, false, false)
-        && (tt.called(f) != me || tt.count(f) != on || tt.size_at(ps, x) == tt.Size.part),
+        && (tt.called(f) != me || tt.count(f) != on || tt.is_part(ps, x)),
     pi(_, a, b) =>
       tt.falls(a, me, n, on, ps, 0, false, false) && tt.falls(b, me, n, on, tt.Parts.more(1, false, ps), 0, false, false),
     lam(_, a, b) =>
@@ -488,7 +492,7 @@ fn tt.falls(t: tt.Term, me: i64, n: i64, on: i64, ps: tt.Parts, have: i64, part:
     case(e, _, s, a, p, arms) =>
       tt.falls(s, me, n, on, ps, 0, false, false) && tt.falls(a, me, n, on, ps, 0, false, false)
         && tt.falls(p, me, n, on, tt.Parts.more(1, false, ps), 0, false, false)
-        && tt.falls(arms, me, n, on, ps, 0, !(tt.size_at(ps, s) == tt.Size.other), e),
+        && tt.falls(arms, me, n, on, ps, 0, tt.has_parts(ps, s), e),
     arm(_, m, b, rest) =>
       tt.falls(
         b, me, n, on, if h { tt.Parts.more(1, false, tt.Parts.more(m, part, ps)) } else { tt.Parts.more(m, part, ps) }, 0,
@@ -607,14 +611,16 @@ fn tt.first(n: i64) -> tt.Def {
   else { tt.Def.prim(n - 5, tt.prim.says(n - 5)) }
 }
 
-// Whether a program is right: it begins with these 30, and every other declaration stands after those before it.
+// Whether `d` may be the next declaration: one of the first 30 is what it always is, and any other stands after those before it.
+fn tt.next(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
+  if tt.size(l) < 30 { tt.Def.eq(d, tt.first(tt.size(l))) } else { tt.stands(l, d, w) }
+}
+// Whether a program is right.
 fn tt.right(l: tt.Defs, ws: tt.Proofs) -> Bool {
   match l {
     none => true,
     more(d, rest) => match ws {
-      more(w, others) =>
-        (if tt.size(rest) < 30 { tt.Def.eq(d, tt.first(tt.size(rest))) } else { tt.stands(rest, d, w) })
-          && tt.right(rest, others),
+      more(w, others) => tt.next(rest, d, w) && tt.right(rest, others),
       none => false,
     },
   }
