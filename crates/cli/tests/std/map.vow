@@ -4,6 +4,7 @@
 import "std/map.vow";
 import "std/intmap.vow";
 import "std/vec.vow";
+import "std/option.vow";
 import "std/table.vow";
 import "std/laws/map.vow";
 import "std/laws/intmap.vow";
@@ -196,5 +197,71 @@ proc test.remove() -> Bool {
     }
   };
   map.free(m, Str.drop);
+  good
+}
+
+// ----- `change` -----
+
+fn laws.longer(old: option.Owned(vec.Vec(i64)), x: i64) -> vec.Vec(i64) {
+  match old {
+    none => vec.push(vec.new(i64), x),
+    some(v) => vec.push(v, x),
+  }
+}
+
+// A map whose values are vectors: `x` goes to the end of the one at `key`.
+fn laws.file(m: map.Map(vec.Vec(i64)), ref key: Str, x: i64) -> map.Map(vec.Vec(i64)) {
+  map.change(m, key, fn(old) => laws.longer(old, x))
+}
+
+// The last element, or -1.
+fn laws.last(ref v: vec.Vec(i64)) -> i64 { if 0 < vec.len(v) { v[vec.len(v) - 1] } else { -1 } }
+
+fn laws.last_push(ghost v: vec.Vec(i64), ghost x: i64) -> laws.last(vec.push(v, x)) == x
+  where vec.len(v) < 9223372036854775807 {
+  ghost let last = vec.at_push_last(v, x);
+  auto
+}
+
+fn laws.filed(
+  ghost m: map.Map(vec.Vec(i64)), ghost right: map.Right(vec.Vec(i64), m), ghost key: Str,
+  ghost x: i64
+) -> map.look(laws.file(m, key, x), key, -1, fn(ref v) => laws.last(v)) == x
+  where room: map.len(m) < 3221225472,
+    short: map.look(m, key, true, fn(ref v) => vec.len(v) < 9223372036854775807) {
+  // `laws.file` calls `map.change`, so the law is about it, too.
+  ghost let is: Eq(
+    i64, map.look(laws.file(m, key, x), key, -1, fn(ref v) => laws.last(v)),
+    map.look(m, key, laws.last(vec.push(vec.new(i64), x)), fn(ref v) => laws.last(vec.push(v, x)))
+  ) = map.look_change(right, key, fn(old) => laws.longer(old, x), -1, fn(ref v) => laws.last(v));
+  ghost let new = laws.last_push(vec.new(i64), x);
+  ghost let then: map.look(
+    m, key, laws.last(vec.push(vec.new(i64), x)), fn(ref v) => laws.last(vec.push(v, x))
+  ) == x = match map.find(m, key) {
+    absent => auto,
+    at(i) => {
+      ghost let old = laws.last_push(m.values[i], x);
+      auto
+    },
+  };
+  auto
+}
+
+proc test.change() -> Bool {
+  let m = loop (i: i64 = 0, m: map.Map(vec.Vec(i64)) = map.new()) -> map.Map(vec.Vec(i64)) {
+    if i < 1000 {
+      let key = $"k{i64.rem(i, 7)}";
+      let m = laws.file(m, key, i);
+      Str.drop(key);
+      continue(i + 1, m)
+    } else {
+      break(m)
+    }
+  };
+  // 999 is 142 * 7 + 5, and 993 is 141 * 7 + 6.
+  let good = map.len(m) == 7 && map.look(m, "k5", -1, fn(ref v) => laws.last(v)) == 999
+    && map.look(m, "k6", -1, fn(ref v) => laws.last(v)) == 993
+    && map.look(m, "k6", -1, fn(ref v) => vec.len(v)) == 142;
+  map.free(m, fn(v) => vec.drop(v));
   good
 }

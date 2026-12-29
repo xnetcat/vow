@@ -11,7 +11,7 @@
 // both have, so that at most four values move for each one taken, in whatever order the ends are used.
 //
 // What is proved: no access is out of bounds, everything is freed once, every function ends, and the
-// lengths. That the values come out in their order is tested against a model.
+// lengths. `std/laws/deque.vow` proves that the values come out in their order.
 
 import "std/vec.vow";
 

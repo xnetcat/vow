@@ -308,6 +308,9 @@ A value that does not fit, a field that the message does not have, and two value
 is no gRPC. Fields that the file does not have are skipped when a message is read. Of two
 entries of a map with one key the last counts. A number that is too large for a `float` is an error.
 
+`std/laws/protobuf.vow` proves that `protobuf.varint` reads the number that `protobuf.push_varint` wrote, whatever follows it (`varint_back`), and that
+`protobuf.unzigzag` undoes `protobuf.zigzag` (`unzigzag_back`). That whole messages come back is tested.
+
 A field that is missing in the bytes has a value in the object, so two bytes can become a message with a hundred fields. `protobuf.decode` and `protobuf.read` allow for 1,000,000 such
 values and four more for each byte; what needs more is an error.
 

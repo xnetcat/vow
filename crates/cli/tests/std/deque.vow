@@ -1,7 +1,10 @@
 // `std/deque.vow` against a model: the numbers in a queue are consecutive when each push adds the next
 // one at its end, so a queue is known by its first number and its length.
 import "std/deque.vow";
+import "std/laws/deque.vow";
+import "std/laws/lawseq.vow";
 import "std/random.vow";
+import "std/vec.vow";
 
 fn name(n: i64) -> Str { std.push_i64("value ", n) }
 
@@ -45,9 +48,8 @@ proc step(r: Run, op: i64, push: i64) -> Run {
   }
 }
 
-fn all_right(
-  ref d: deque.Deque(Str), first: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)
-) -> Bool decreases deque.len(Str, d) - i {
+fn all_right(ref d: deque.Deque(Str), first: i64, i: i64, ghost lo: Eq(Bool, 0 <= i, true)) -> Bool
+  decreases deque.len(Str, d) - i {
   if i < deque.len(Str, d) {
     let here = deque.look(Str, Bool, d, i, fn(ref s: Str) => named(s, first + i));
     here && all_right(d, first, i + 1)
@@ -154,5 +156,69 @@ proc test.both_ends_in_turn() -> Bool {
       deque.free(i64, d, fn(x: i64) => Unit.unit);
       break(ok && i == 100000)
     }
+  }
+}
+
+// ----- Programs that prove something with `std/laws/deque.vow` -----
+
+// A vector with a proof of what it holds.
+type laws.Holds(T: Own, s: lawseq.Seq(T)) : Own {
+  holds(v: vec.Vec(T), ghost is: Eq(lawseq.Seq(T), lawseq.of_vec(v), s)),
+}
+
+// Takes everything out at the front: `v` gets the values of the queue in their order.
+fn laws.drain(
+  ghost T: Own, d: deque.Deque(T), v: vec.Vec(T), left: i64, drop: (x: T) -> Unit
+) -> laws.Holds(T, lawseq.append(lawseq.of_vec(v), deque.items(d)))
+  where Eq(i64, deque.len(d), left), 0 <= left,
+    vec.len(v) <= 9223372036854775807 - left decreases left {
+  if 0 < left {
+    ghost let first = deque.items_pop_front(T, d);
+    ghost let grown = lawseq.of_push(T, v, deque.pop_front(T, d).value);
+    ghost let whole = lawseq.append_append(
+      T, lawseq.of_vec(v), lawseq.one(deque.pop_front(T, d).value),
+      deque.items(deque.pop_front(T, d).rest)
+    );
+    let popped(rest, x) = deque.pop_front(d);
+    let holds(w, is) = laws.drain(T, rest, vec.push(v, x), left - 1, drop);
+    laws.Holds.holds(w, auto)
+  } else {
+    ghost let none = deque.items_none(T, d);
+    let u = deque.free(d, drop);
+    laws.Holds.holds(v, auto)
+  }
+}
+
+// Values that were pushed at both ends of a new queue, and which one is at which place.
+fn laws.three(ghost a: i64, ghost b: i64, ghost c: i64) -> Eq(
+  i64, deque.get(deque.push_front(deque.push_back(deque.push_back(deque.new(i64), a), b), c), 1), a
+) {
+  ghost let d1: deque.Deque(i64) = deque.push_back(deque.new(i64), a);
+  ghost let d2: deque.Deque(i64) = deque.push_back(d1, b);
+  ghost let p0 = deque.items_new(i64);
+  ghost let n1 = deque.len_push_back(deque.new(i64), a);
+  ghost let n2 = deque.len_push_back(d1, b);
+  ghost let n3 = deque.len_push_front(d2, c);
+  ghost let p1 = deque.items_push_back(i64, deque.new(i64), a);
+  ghost let p2 = deque.items_push_back(i64, d1, b);
+  ghost let p3 = deque.items_push_front(i64, d2, c);
+  ghost let here: Eq(
+    lawseq.Opt(i64), lawseq.nth(deque.items(deque.push_front(d2, c)), 1), lawseq.Opt.some(a)
+  ) = auto;
+  deque.get_at(i64, deque.push_front(d2, c), 1, a, here)
+}
+
+proc test.drained() -> Bool {
+  let d = numbers(3, 5);
+  if 0 <= deque.len(d) {
+    let holds(v, is) = laws.drain(d, vec.new(), deque.len(d), fn(x) => Unit.unit);
+    // -3 to 4, as digits from 0 on.
+    let sum = vec.fold(v, 1, fn(acc, ref x) => acc * 10 + x + 3);
+    let ok = vec.len(v) == 8;
+    vec.free_all(v, fn(x) => Unit.unit);
+    ok && sum == 101234567
+  } else {
+    deque.free(d, fn(x) => Unit.unit);
+    false
   }
 }

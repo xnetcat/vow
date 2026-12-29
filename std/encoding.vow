@@ -8,8 +8,9 @@
 //
 // What is proved: no access is out of bounds, every function ends, the lengths in the types, and that
 // reading a digit or a character of base64 gives back what was written (`encoding.nibble_back`,
-// `encoding.sextet_back`). That decoding a whole text gives back the bytes is tested. The time depends
-// on what is decoded: for keys, `std/crypto` has a decoder of its own.
+// `encoding.sextet_back`). `std/laws/encoding.vow` proves that the characters of a text in UTF-8 come back. That decoding a whole
+// text of hexadecimal digits or base64 gives back the bytes is tested. The time depends on what is decoded: for keys, `std/crypto`
+// has a decoder of its own.
 //
 // Hexadecimal digits, base64 and the check for UTF-8 take 32 bytes in one step. Characters are read and those of base64 written with
 // comparisons of bytes, which every processor with vectors has; without vectors these take two to five times as long as sums would.

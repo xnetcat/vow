@@ -430,18 +430,29 @@ fn every_module_of_the_library_both_ways() {
         hidden.lock().expect("no panic").extend(here);
     });
     // What these stand for in full cannot be written with the names that they have: a type in it needs a variable that another one
-    // of that name hides, or a field that another field's type needs. A new declaration does better without; if it cannot, it goes here.
+    // of that name hides, or a field that another field's type needs, or an `auto` that would be a `refl` if it were read again.
+    // A new declaration does better without; if it cannot, it goes here.
     let known = [
         "bigint.vow: bigint.joined",
         "heap.vow: heap.fast",
         "heap.vow: heap.order.push_items",
         "heap.vow: heap.order.top_ordered",
         "heap.vow: heap.replace",
+        "laws/bigdiv.vow: bigdiv.div_rem_is",
+        "laws/bigdiv.vow: bigdiv.div_within",
+        "laws/bigdiv.vow: bigdiv.divide_less",
         "laws/bigint.vow: bigint.digits.all_below",
         "laws/bigint.vow: bigint.digits.less_past",
         "laws/bigint.vow: bigint.of_above",
         "laws/bigint.vow: bigint.of_below",
         "laws/natural.vow: natural.less_more",
+        "laws/ordcut.vow: ordcut.deep_to",
+        "laws/ordcut.vow: ordcut.pop_leaf",
+        "laws/ordcut.vow: ordcut.pop_some",
+        "laws/ordmap.vow: ordmap.edge_is",
+        "laws/ordmap.vow: ordmap.find_none",
+        "laws/ordtree.vow: ordtree.fill_is",
+        "laws/ordtree.vow: ordtree.out_twice",
         "laws/sort.vow: sort.check_saw",
         "laws/sort.vow: sort.finish_is",
         "laws/table.vow: table.change_here",
