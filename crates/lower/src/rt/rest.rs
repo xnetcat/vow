@@ -10,7 +10,7 @@
 //! the last one, the pages inside of all free blocks from [`LARGE`] on go back. Then it waits as it would have. A wait for a time
 //! begins with the portions, since nothing can come, and any wait with a limit keeps half of what is left of it.
 //!
-//! A program that is never idle for so long makes a few loads more for each such wait. One that is idle now and then
+//! A program that is never idle for so long makes a few loads more for each such wait, and with threads takes the lock of the heap for them. One that is idle now and then
 //! works for this at most a part of the time: until [`SHARE`] times as long as the last one took have passed ([`AGAIN`]), there is no other.
 //!
 //! With threads the store, the common blocks and what the waiting thread keeps go back, if no other thread has used the heap since the wait began.

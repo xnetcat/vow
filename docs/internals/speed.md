@@ -231,6 +231,28 @@ Peak memory in MB and cycles per element:
 
 A map is at its worst just after it has grown: three blocks of twice the size, and the old ones between them.
 
+### Pages of 2 MB
+
+On Linux the heap asks for pages of 2 MB (`MADV_HUGEPAGE`). When memory is scattered, the kernel looks for one while the program waits, and may find none. So the heap touches the first page of
+each 2 MB that it grows by itself, takes the time (`rdtsc`, on ARM64 `cntvct_el0`), and asks `mincore` whether the whole 2 MB are there. One that came as small pages, or two in a row that took
+more than 4,194,304 ticks (1 to 2 ms), and it asks no more (`MADV_NOHUGEPAGE`). After 2^35 ticks, 9 to 17 s, it tries once more, when it grows the next time; then one slow page is enough
+to stop. No file under `/proc` or `/sys` is read, and a container or a kernel without large pages is like one that has none to give.
+
+A program whose heap grows by little, as by the nodes of a tree, got no large pages on x86-64: it made just as much memory usable as it needed, never 2 MB at once. Now it takes a quarter more than
+it needs, at most 64 MB, as on ARM64. That is only address space until it is used. If the system refuses it (`ulimit -d`), the heap asks for what it needs. Trees of 512 MB in nodes of 32 bytes
+(8 virtual processors of an AMD EPYC, Linux 6.8, load 4 to 6, the range of several runs in turn):
+
+| | before | now |
+|---|---:|---:|
+| time on the processor | 665 to 816 ms | 300 to 458 ms |
+| cycles in the kernel | 1,270 M | 240 M |
+| page faults | 131,079 | 11,505 |
+| memory in large pages | 0 | 481 MB |
+| instructions of the program | 2,130.9 M | 2,130.8 M |
+
+The search in vain itself was not measured, since no machine with such memory was at hand. `crates/cli/tests/large_pages.rs` runs programs with large pages switched off for the process, and under a tracer that
+answers `rdtsc` and `mincore` in the place of the processor and the kernel.
+
 ## 6. The optimiser
 
 - **Conditions of several parts** (`mopt.rs`, `range.rs`): `lo <= x && x < hi` is one comparison without sign; branches
@@ -398,7 +420,7 @@ The optimiser and the allocator:
   written at an unknown index may be part of it, for all that the optimiser knows.
 - Asking for huge pages only from 32 MB of heap on, or never: up to 26% and 37% slower than asking always where the system has some (`sieve`, sorting 50 MB). Where it
   has none, asking always takes four times as long as never, and from 32 MB on three times. So `crates/backend/src/large.rs` looks at the first 2 MB that the heap grows by and stops asking
-  if they came as small pages.
+  if they came as small pages (section 5).
 - Asking for memory in pieces of 2 MB: no difference. (The heap asks for huge pages already, so what `maps` waits for
   is memory that is in no cache, twice for each lookup, and not the translation of addresses.)
 - Straight-line code four numbers at a time in the tuned `nbody`: its operands lie so far apart that putting them together
