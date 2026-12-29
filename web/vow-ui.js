@@ -570,6 +570,91 @@ function kitOf(root, host) {
   return { theme, looks, heard, make, roleOf, adopt, place, also, without, hook, around, settle, screen, stop };
 }
 
+// ----- Marks of std/ui/prose.vow -----
+
+/** The effect of `std/ui/prose.vow`: does something to what is chosen in a field for Markdown. `text` is what, a space, and the id of the field. */
+function markOf(text) {
+  const space = text.indexOf(" "), what = text.slice(0, space), e = document.getElementById(text.slice(space + 1));
+  if (e?.localName !== "textarea" || e.disabled || e.readOnly) throw new Error("There is no such field.");
+  const all = e.value;
+  let from = e.selectionStart, to = e.selectionEnd;
+  /** Puts `s` in place of what is between `a` and `b`, as typing does, so that it can be undone. */
+  const write = (a, b, s, start, end) => {
+    e.focus();
+    e.setSelectionRange(a, b);
+    if (all.slice(a, b) !== s && !(document.execCommand(s ? "insertText" : "delete", false, s) && e.value === all.slice(0, a) + s + all.slice(b))) {
+      e.value = all.slice(0, a) + s + all.slice(b);
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    e.setSelectionRange(start, end);
+  };
+  if (what === "heading" || what === "list") {
+    // The whole lines. An entry in a line that is empty is one that will be written.
+    const sign = what === "list" ? "- " : "## ", other = what === "list" ? /^(\s*)([-*+] |\d+[.)] )/ : /^()(#{1,6} )/;
+    if (to > from && all[to - 1] === "\n") to--;
+    const a = from === 0 ? 0 : all.lastIndexOf("\n", from - 1) + 1, next = all.indexOf("\n", to), b = next < 0 ? all.length : next;
+    const lines = all.slice(a, b).split("\n"), one = lines.length === 1;
+    const has = lines.every((l) => !l.trim() || other.test(l)) && lines.some((l) => l.trim());
+    const now = lines.map((l) => (has ? l.replace(other, "$1") : (one || l.trim()) && !other.test(l) ? sign + l : l)).join("\n");
+    // In one line the cursor stays at its letter.
+    const same = (k) => Math.max(a, a + now.length - (b - k));
+    write(a, b, now, one ? same(from) : a, one ? same(to) : a + now.length);
+    return e.value;
+  }
+  // Signs stand next to the words and not next to a gap.
+  while (from < to && /\s/.test(all[from])) from++;
+  while (from < to && /\s/.test(all[to - 1])) to--;
+  if (what === "link") {
+    const address = "https://", s = `[${all.slice(from, to)}](${address})`;
+    // First the words, when there are none, and then the address.
+    if (from === to) write(from, to, s, from + 1, from + 1); else write(from, to, s, from + s.length - 1 - address.length, from + s.length - 1);
+    return e.value;
+  }
+  // How many stars there are on both sides: 1 is italic, 2 bold, 3 both. They may be chosen, too.
+  let inner = 0;
+  while (inner < 3 && to - from > 2 * inner + 1 && all[from + inner] === "*" && all[to - 1 - inner] === "*") inner++;
+  from += inner; to -= inner;
+  let n = 0;
+  while (n < 3 && from - n > 0 && all[from - n - 1] === "*" && all[to + n] === "*") n++;
+  const one = what === "bold" ? 2 : 1, now = n & one ? n - one : n + one, stars = "*".repeat(now);
+  write(from - n, to + n, stars + all.slice(from, to) + stars, from - n + now, to - n + now);
+  return e.value;
+}
+
+// ----- Files of std/ui/files.vow -----
+
+/** The effects of `std/ui/files.vow`. Each is given what the program asks as JSON, and a signal that says when nobody waits any more. */
+function filesOf() {
+  const chosen = new Map(); // by key: the files that the user chose
+  let asked = null; // kept, since the browser forgets an element that nobody has, with its dialog
+  const listed = (key) => JSON.stringify((chosen.get(key) ?? []).map((f) => ({ name: f.name, size: f.size, kind: f.type })));
+  return {
+    "files.choose": (text) => new Promise((done, failed) => {
+      const { key, kinds, many } = JSON.parse(text);
+      if (navigator.userActivation?.isActive === false) { failed(new Error("A file can only be chosen right after a press or a key.")); return; }
+      asked = document.createElement("input");
+      Object.assign(asked, { type: "file", accept: kinds, multiple: many });
+      asked.addEventListener("change", (e) => { chosen.set(key, [...e.target.files]); done(listed(key)); });
+      asked.addEventListener("cancel", () => done(listed(key)));
+      asked.click();
+    }),
+    "files.read": async (text) => {
+      const { key, i, most } = JSON.parse(text), f = chosen.get(key)?.[i];
+      if (!f) throw new Error("There is no such file.");
+      if (f.size > most) throw new Error(`${f.name} has ${f.size} bytes, and ${most} are allowed.`);
+      const bytes = await f.arrayBuffer().catch(() => { throw new Error(`${f.name} could not be read. It may have changed since it was chosen.`); });
+      try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new Error(`${f.name} is not text in UTF-8.`); }
+    },
+    "files.send": async (text, signal) => {
+      const { key, url } = JSON.parse(text), all = chosen.get(key) ?? [], body = new FormData();
+      if (!all.length) throw new Error("There is no such file.");
+      for (const f of all) body.append("file", f, f.name);
+      const r = await fetch(url, { method: "POST", headers: { accept: "application/json, text/plain;q=0.9, */*;q=0.1" }, body, signal });
+      return [r.ok, r.status, await r.text()];
+    },
+  };
+}
+
 // ----- A page -----
 
 export async function mount(root, module, { name = "page", effects = {}, imports = {}, failed, processors, patience } = {}) {
@@ -589,6 +674,7 @@ export async function mount(root, module, { name = "page", effects = {}, imports
   const listening = new Map(); // events listened to: whether their listener may prevent
   const scrolled = new Set(); // elements that the user scrolled
   let kit = null; // for a page of std/ui/dom.vow
+  const ours = { ...filesOf(), "prose.mark": async (text) => markOf(text) }; // the effects of the library
 
   // ----- Changing the page -----
 
@@ -985,11 +1071,13 @@ export async function mount(root, module, { name = "page", effects = {}, imports
       running.set(id, () => channels.delete(channel));
     },
     5: (id, _, kind, text) => {
-      running.set(id, () => {});
+      const stop = new AbortController(), own = Object.hasOwn(effects, kind) ? effects : ours;
+      running.set(id, () => stop.abort());
       soon(async () => {
         try {
-          if (!Object.hasOwn(effects, kind)) throw new Error(`mount was given no effect "${kind}"`);
-          once(id, true, 0, String((await effects[kind](text)) ?? ""));
+          if (!Object.hasOwn(own, kind)) throw new Error(`mount was given no effect "${kind}"`);
+          const r = own === ours ? await ours[kind](text, stop.signal) : await effects[kind](text);
+          if (own === ours && Array.isArray(r)) once(id, ...r); else once(id, true, 0, String(r ?? ""));
         } catch (error) { once(id, false, 0, said(error)); }
       });
     },

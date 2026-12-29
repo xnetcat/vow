@@ -1174,5 +1174,5 @@ app.stop();                             // ends all threads; also when nothing g
 - An element that moves to another parent is made anew.
 - A page may have 4 GiB of HTML and 16777215 handlers.
 - An SVG or MathML element is one inside of `svg` or `math`.
-- Copying, uploading files, drawing on a canvas and web sockets need `ui.custom` or an `extern proc`, and some JavaScript.
+- Files that the user chooses are read and sent with the effects of `std/ui/files.vow` ([`UI.md`](UI.md#files-and-formatted-text)). Copying, drawing on a canvas and web sockets need `ui.custom` or an `extern proc`, and some JavaScript.
 - A state is lost when the page is loaded again, except for what `ui.store` and `ui.stored` keep.

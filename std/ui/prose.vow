@@ -1,0 +1,268 @@
+// Text with headings, lists, links and emphasis: a field to write it in, and the text as it looks. `import "std/ui/prose.vow";`
+//
+//   prose.field(d, kit.asks("notes", "Notes"), 8, s.notes, Msg.notes, fn(x) => Msg.mark(x))
+//   prose.show(d, s.shown)                                   // `shown` is `md.parse(s.notes)`, made in `update`
+//
+//   notes => .. the new text is `input.text`, as with `kit.field` ..
+//   mark(x) => prose.mark(ui.done(Model, Msg, s), "notes", x, Msg.notes, Msg.failed)
+//
+// The field holds Markdown (`std/md.vow`) and shows its signs, so what the user writes is plain text: nothing that is pasted into it can bring markup with it, and it works with the keys
+// and with a reader of the screen like every field of several lines.
+//
+// `prose.mark` needs a browser. In a window (`vow run --window`) and in a terminal `failed` comes, and the signs are typed: take `kit.area` there.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/md.vow";
+import "std/html.vow";
+import "std/ui.vow";
+import "std/ui/look.vow";
+import "std/ui/draw.vow";
+import "std/ui/kit.vow";
+
+type prose.Mark { bold, italic, heading, list, link }
+
+fn prose.mark_name(x: prose.Mark) -> Str {
+  match x {
+    bold => "bold",
+    italic => "italic",
+    heading => "heading",
+    list => "list",
+    link => "link",
+  }
+}
+
+// ----- Writing -----
+
+// Does to the text that is chosen in the field `id` what `m` says, or takes it away when it is there: bold and italic for the words, a heading or a list for the lines, and a link whose address
+// is then to be typed. The focus goes to the field. `edit` comes with the whole text, as after typing; the browser can undo it.
+fn prose.mark(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), id: Str, m: prose.Mark, edit: M, failed: M
+) -> ui.Step(S, M) {
+  let what = Str.concat(prose.mark_name(m), " ");
+  let ask = Str.concat(what, id);
+  ui.custom(s, id, "prose.mark", ask, edit, failed)
+}
+
+fn prose.tool(
+  ghost M: Type, d: draw.Draw(M), l: look.Look, name: Str, off: Bool, m: M
+) -> draw.Draw(M) {
+  let t = draw.open(d, draw.Role.button, look.pad_xy(kit.button_look(kit.Kind.quiet, off), 10, 5));
+  let t = if off { draw.is(t, draw.Is.off, true) } else { draw.on(t, draw.On.press, m) };
+  let d = draw.within(t, fn(d) => draw.box(d, l, fn(d) => draw.show(d, name)));
+  Str.drop(name);
+  d
+}
+
+// A field of `lines` lines for Markdown, with a bar above it. `edit` is sent after each change, `mark` by the bar and by Ctrl+B and Ctrl+I (on a Mac with the command key), for `prose.mark`.
+// In the bar the arrow keys move the focus, and Tab stops once.
+fn prose.field(
+  ghost M: Type, d: draw.Draw(M), f: kit.Field, lines: i64, ref value: Str, edit: M,
+  mark: (x: prose.Mark) -> M
+) -> draw.Draw(M) {
+  let f = kit.typed(f, draw.Typed.lines(lines));
+  let off = kit.flag(f, 4);
+  let d = kit.framed(d, f, "", fn(d) => {
+    draw.box(d, look.col(0), fn(d) => {
+      let bar = draw.name(
+        draw.open(d, draw.Role.toolbar, look.wrap(look.row(2))), Str.concat("Format: ", f.label)
+      );
+      let bar = draw.roam(draw.controls(bar, Str.clone(f.id)), 2);
+      let d = draw.within(bar, fn(d) => {
+        let plain = look.weight(look.plain(), 450);
+        let d = prose.tool(d, look.weight(look.plain(), 750), "Bold", off, mark(prose.Mark.bold));
+        let d = prose.tool(d, look.slanted(plain), "Italic", off, mark(prose.Mark.italic));
+        let d = prose.tool(d, plain, "Heading", off, mark(prose.Mark.heading));
+        let d = prose.tool(d, plain, "List", off, mark(prose.Mark.list));
+        prose.tool(d, look.underlined(plain), "Link", off, mark(prose.Mark.link))
+      });
+      let t = draw.on(kit.field_tag(d, f, value), draw.On.edit, edit);
+      let t = draw.on_key(t, "Ctrl+b", mark(prose.Mark.bold));
+      let t = draw.on_key(t, "Meta+b", mark(prose.Mark.bold));
+      let t = draw.on_key(t, "Ctrl+i", mark(prose.Mark.italic));
+      draw.done(draw.on_key(t, "Meta+i", mark(prose.Mark.italic)))
+    })
+  });
+  kit.free_field(f);
+  d
+}
+
+// ----- Reading -----
+
+// The look of words: `how` has 1 for strong, 2 for emphasis, 4 for struck out, 8 for code.
+fn prose.words_look(how: i64) -> look.Look {
+  let has = fn(n: i64) => i64.and(how, n) != 0;
+  let l = if has(1) { look.weight(look.plain(), 700) } else { look.plain() };
+  let l = if has(2) { look.slanted(l) } else { l };
+  let l = if has(4) { look.struck(l) } else { l };
+  if has(8) { look.fill(look.code(l), look.sunk()) } else { l }
+}
+
+fn prose.word(ghost M: Type, d: draw.Draw(M), how: i64, ref s: Str) -> draw.Draw(M) {
+  if how == 0 {
+    draw.show(d, s)
+  } else {
+    draw.within(draw.open(d, draw.Role.none, prose.words_look(how)), fn(d) => draw.show(d, s))
+  }
+}
+
+// What is inside of a line, one after the other. `link`: it is inside of a link, which has no other in it. A picture is shown as its text: one of somebody else would tell its server who reads.
+fn prose.line(
+  ghost M: Type, d: draw.Draw(M), ref v: vec.Vec(md.Node), how: i64, link: Bool, left: i64
+) -> draw.Draw(M) decreases left {
+  if left <= 0 {
+    d
+  } else {
+    vec.fold(v, d, fn(d, ref x) => match x {
+      text(s) => prose.word(d, how, s),
+      code(s) => prose.word(d, i64.or(how, 8), s),
+      html(s) => prose.word(d, how, s),
+      soft_break => draw.words(d, look.as_written(look.plain()), " "),
+      hard_break => draw.words(d, look.as_written(look.plain()), "\n"),
+      strong(inner) => prose.line(d, inner, i64.or(how, 1), link, left - 1),
+      emphasis(inner) => prose.line(d, inner, i64.or(how, 2), link, left - 1),
+      strike(inner) => prose.line(d, inner, i64.or(how, 4), link, left - 1),
+      image(to, title, inner) => prose.line(d, inner, how, link, left - 1),
+      link(to, title, inner) => if link || !html.is_safe_url(to, false) {
+        prose.line(d, inner, how, link, left - 1)
+      } else {
+        let l = look.underlined(look.colour(prose.words_look(how), look.accent()));
+        draw.within(
+          draw.leads(draw.open(d, draw.Role.link, l), Str.clone(to)),
+          fn(d) => prose.line(d, inner, 0, true, left - 1)
+        )
+      },
+      _ => d,
+    })
+  }
+}
+
+// What stands before the entry `i` of a list.
+fn prose.point(ghost M: Type, d: draw.Draw(M), ordered: Bool, n: i64, task: md.Task) -> draw.Draw(
+  M
+) {
+  let l = look.rigid(look.figures(look.colour(look.plain(), look.soft())));
+  match task {
+    open => draw.words(d, l, "☐"),
+    done => draw.words(d, l, "☑"),
+    none => if ordered {
+      draw.words(d, l, $"{n}.")
+    } else {
+      draw.within(
+        draw.is(draw.open(d, draw.Role.none, l), draw.Is.silent, true), fn(d) => draw.text(d, "•")
+      )
+    },
+  }
+}
+
+// Draws each with `inside`, which is given its number, from `start` on.
+fn prose.numbered(
+  ghost M: Type, d: draw.Draw(M), ref v: vec.Vec(md.Node), i: i64, start: i64,
+  inside: (d: draw.Draw(M), n: i64, ref x: md.Node) -> draw.Draw(M)
+) -> draw.Draw(M)
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) {
+    prose.numbered(inside(d, start +% i, v[i]), v, i + 1, start, inside)
+  } else {
+    d
+  }
+}
+
+// A row of a table. The first one has the names of the columns.
+fn prose.row(
+  ghost M: Type, d: draw.Draw(M), ref columns: vec.Vec(md.Align), ref x: md.Node, first: Bool,
+  left: i64
+) -> draw.Draw(M) {
+  let l = look.edges(look.pad_xy(look.leading(look.row(12)), 0, 6), look.line(), 0, 0, 1, 0);
+  match x {
+    row(cells) => draw.within(
+      draw.open(d, draw.Role.row, l), fn(d) => prose.numbered(
+        d, cells, 0, 0, fn(d, n, ref c) => match c {
+          cell(inner) => {
+            let l = look.shares(look.weight(look.plain(), if first { 700 } else { 400 }), 1);
+            let l = if 0 <= n && n < vec.len(columns) {
+              match columns[n] {
+                center => look.text_middle(l),
+                right => look.text_end(l),
+                _ => l,
+              }
+            } else {
+              l
+            };
+            draw.within(
+              draw.open(d, if first { draw.Role.head } else { draw.Role.cell }, l),
+              fn(d) => prose.line(d, inner, 0, false, left)
+            )
+          },
+          _ => d,
+        },
+      ),
+    ),
+    _ => d,
+  }
+}
+
+fn prose.blocks(ghost M: Type, d: draw.Draw(M), ref v: vec.Vec(md.Node), left: i64) -> draw.Draw(M)
+  decreases left {
+  if left <= 0 {
+    d
+  } else {
+    vec.fold(v, d, fn(d, ref x) => match x {
+      paragraph(inner) => draw.within(
+        draw.open(d, draw.Role.paragraph, look.plain()),
+        fn(d) => prose.line(d, inner, 0, false, left)
+      ),
+      heading(level, id, inner) => {
+        let step = if level <= 1 { 6 } else if level == 2 { 5 } else { 4 };
+        let l = look.display(look.sized(look.plain(), step));
+        draw.within(
+          draw.has(draw.open(d, draw.Role.heading, l), draw.Has.level, level),
+          fn(d) => prose.line(d, inner, 0, false, left)
+        )
+      },
+      quote(inner) => {
+        let l = look.edges(look.pad_each(look.col(8), 0, 0, 0, 14), look.line(), 0, 0, 0, 2);
+        draw.box(d, look.colour(l, look.soft()), fn(d) => prose.blocks(d, inner, left - 1))
+      },
+      list(ordered, start, tight, items) => {
+        draw.within(
+          draw.open(d, draw.Role.list, look.col(if tight { 2 } else { 8 })), fn(
+            d
+          ) => prose.numbered(d, items, 0, start, fn(d, n, ref x) => match x {
+            item(task, inner) => draw.within(
+              draw.open(d, draw.Role.item, look.leading(look.row(8))), fn(d) => {
+                let d = prose.point(d, ordered, n, task);
+                draw.box(d, look.shares(look.col(4), 1), fn(d) => prose.blocks(d, inner, left - 1))
+              },
+            ),
+            _ => d,
+          }),
+        )
+      },
+      code_block(info, s) => {
+        let l = look.as_written(look.code(look.fill(look.pad(look.col(0), 12), look.sunk())));
+        draw.within(
+          draw.open(d, draw.Role.none, look.scroll_x(look.round(l, 2))), fn(d) => draw.show(d, s)
+        )
+      },
+      html_block(s) => draw.within(
+        draw.open(d, draw.Role.paragraph, look.plain()), fn(d) => draw.show(d, s)
+      ),
+      rule => draw.done(
+        draw.open(d, draw.Role.separator, look.edges(look.plain(), look.line(), 1, 0, 0, 0))
+      ),
+      table(columns, rows) => draw.within(
+        draw.open(d, draw.Role.table, look.scroll_x(look.col(0))),
+        fn(d) => prose.numbered(
+          d, rows, 0, 0, fn(d, n, ref x) => prose.row(d, columns, x, n == 0, left)
+        ),
+      ),
+      _ => d,
+    })
+  }
+}
+
+// The text as it looks. A link whose address `html.is_safe_url` refuses is only its words, HTML is shown as text, and nothing is loaded from elsewhere.
+fn prose.show(ghost M: Type, d: draw.Draw(M), ref doc: md.Doc) -> draw.Draw(M) {
+  draw.box(d, look.col(12), fn(d) => prose.blocks(d, doc.nodes, 210))
+}

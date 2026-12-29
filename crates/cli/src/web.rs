@@ -158,7 +158,12 @@ const SECRET: (&str, &str) = ("// ----- The secret -----\n", SYSTEM.0);
 /// The function of the loader that a worker needs, too.
 const ABORTED: &str = "export function aborted(";
 /// The part of `web/vow-ui.js` for pages of std/ui/dom.vow.
-const KIT: (&str, &str) = ("// ----- Pages of std/ui/dom.vow -----\n", "// ----- A page -----\n");
+const KIT: (&str, &str) = ("// ----- Pages of std/ui/dom.vow -----\n", MARKS.0);
+/// The ones for std/ui/prose.vow and std/ui/files.vow. A program that uses them has the name of the effect among its texts.
+const MARKS: (&str, &str) = ("// ----- Marks of std/ui/prose.vow -----\n", FILES.0);
+const MARKED: &[u8] = b"prose.mark";
+const FILES: (&str, &str) = ("// ----- Files of std/ui/files.vow -----\n", "// ----- A page -----\n");
+const CHOOSES: &[u8] = b"files.choose";
 
 /// How `index.html` says who wrote it.
 const GENERATOR: &str = "<meta name=\"generator\" content=\"vow build --target web\">";
@@ -294,13 +299,18 @@ fn hashed(name: &str, kind: &str, bytes: &[u8]) -> String {
 }
 
 fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
-    // How the module's list of imports has it. The same bytes elsewhere only make the script longer.
-    let uses_system = has(&module, "\x03vow\x03sys");
-    // `vow.secret0` and so on, which are globals (3) and nothing else.
-    let uses_secret = has(&module, "\x03vow\x07secret");
-    let uses_kit = has(&module, "\x06vow-ui\x05paint");
+    let uses = |name: &[u8]| module.windows(name.len()).any(|w| w == name);
+    let used = Used {
+        // How the module's list of imports has it. The same bytes elsewhere only make the script longer.
+        system: has(&module, "\x03vow\x03sys"),
+        // `vow.secret0` and so on, which are globals (3) and nothing else.
+        secret: has(&module, "\x03vow\x07secret"),
+        kit: has(&module, "\x06vow-ui\x05paint"),
+        marks: uses(MARKED),
+        files: uses(CHOOSES),
+    };
     let worker = has(&module, "\x03vow\x06memory").then(|| {
-        let js = worker(uses_system).into_bytes();
+        let js = worker(used.system).into_bytes();
         (hashed("worker", "js", &js), js)
     });
     let wasm = hashed("app", "wasm", &module);
@@ -309,7 +319,7 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     if let Some((name, _)) = &own {
         js.push_str(&format!("import * as own from \"./{name}\";\n"));
     }
-    js.push_str(&runtime(uses_system, uses_secret, uses_kit, worker.as_ref().map(|w| &*w.0)));
+    js.push_str(&runtime(&used, worker.as_ref().map(|w| &*w.0)));
     // A namespace has the value `undefined` for what the module does not export, which `mount` takes as nothing given.
     let given = if own.is_some() { ", { imports: own.imports, effects: own.effects, patience: own.patience }" } else { "" };
     js.push_str(&format!("mount(document.getElementById(\"app\"), fetch(new URL(\"{wasm}\", import.meta.url)){given});\n"));
@@ -324,15 +334,23 @@ fn files(module: Vec<u8>, site: &Site) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// `web/vow.js` and `web/vow-ui.js` as one piece without comments, and without the outside world, the
-/// secret and what std/ui/dom.vow needs when the program does not use them. `worker`: the name of the script for the workers of a program with
+/// The parts of the scripts that a program needs.
+struct Used {
+    system: bool,
+    secret: bool,
+    kit: bool,
+    marks: bool,
+    files: bool,
+}
+
+/// `web/vow.js` and `web/vow-ui.js` as one piece without comments, and without the parts that the program does not use. `worker`: the name of the script for the workers of a program with
 /// threads; `web/vow-threads.js` is then in the piece, too.
-fn runtime(uses_system: bool, uses_secret: bool, uses_kit: bool, worker: Option<&str>) -> String {
+fn runtime(uses: &Used, worker: Option<&str>) -> String {
     let mut loader = LOADER.to_string();
     // The secret first: its part ends where that of the outside world starts, and so on.
     for (used, (from, to), instead) in [
-        (uses_secret, SECRET, "const secrets = () => ({});\n"),
-        (uses_system, SYSTEM, "const systemCalls = () => undefined;\n"),
+        (uses.secret, SECRET, "const secrets = () => ({});\n"),
+        (uses.system, SYSTEM, "const systemCalls = () => undefined;\n"),
         (false, THREADS, if worker.is_some() { "const threads = async () => ({ gather });\n" } else { "const threads = undefined;\n" }),
     ] {
         if !used {
@@ -342,9 +360,15 @@ fn runtime(uses_system: bool, uses_secret: bool, uses_kit: bool, worker: Option<
     }
     let team = worker.map(|name| TEAM.replace("./vow-worker.js", &format!("./{name}"))).unwrap_or_default();
     let mut ui = RUNTIME.replace("import { loadVow } from \"./vow.js\";\n", "");
-    if !uses_kit {
-        let (a, b) = (ui.find(KIT.0).unwrap_or(0), ui.find(KIT.1).unwrap_or(0));
-        ui.replace_range(a..b, "const ATTRIBUTES = [], kitOf = () => null;\n");
+    for (used, (from, to), instead) in [
+        (uses.kit, KIT, "const ATTRIBUTES = [], kitOf = () => null;\n"),
+        (uses.marks, MARKS, "const markOf = undefined;\n"),
+        (uses.files, FILES, "const filesOf = () => ({});\n"),
+    ] {
+        if !used {
+            let (a, b) = (ui.find(from).unwrap_or(0), ui.find(to).unwrap_or(0));
+            ui.replace_range(a..b, instead);
+        }
     }
     smaller(&format!("{loader}\n{team}\n{ui}"))
 }
@@ -493,8 +517,10 @@ mod tests {
             assert_eq!((LOADER.matches(from).count(), LOADER.matches(to).count()), (1, 1));
             assert!(LOADER.find(from) < LOADER.find(to));
         }
-        let all = [(true, true), (true, false), (false, true), (false, false)].map(|(s, k)| runtime(s, k, true, None));
-        let threads = runtime(true, true, false, Some("worker.0123456789abcdef.js"));
+        let all = [(true, true), (true, false), (false, true), (false, false)]
+            .map(|(system, secret)| runtime(&Used { system, secret, kit: true, marks: true, files: true }, None));
+        let bare = Used { system: true, secret: true, kit: false, marks: false, files: false };
+        let threads = runtime(&bare, Some("worker.0123456789abcdef.js"));
         for all in all.iter().chain([&threads, &worker(true), &worker(false)]) {
             assert!(
                 !all.contains("import {") && !all.contains("import(") && !all.lines().any(|l| l.starts_with("export ")),
@@ -504,6 +530,9 @@ mod tests {
         }
         assert_eq!(threads.matches("new URL(\"./worker.0123456789abcdef.js\", import.meta.url)").count(), 2);
         assert!(threads.contains("function gather(") && !all[0].contains("function gather("));
+        for part in ["\"files.choose\"", "function kitOf(", "function markOf("] {
+            assert!(all[0].contains(part) && !threads.contains(part), "{part}");
+        }
         assert!([worker(true), worker(false)].iter().all(|w| w.matches("function aborted(").count() == 1));
         assert!(worker(true).contains("function systemCalls(") && !worker(false).contains("function systemCalls("));
         let draws = |js: &str| js.matches("getRandomValues").count();

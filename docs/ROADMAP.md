@@ -115,5 +115,5 @@ links. The order within a part is not a schedule. Times compared with other lang
   on a machine with scattered memory was only tried with a clock and answers that a test made up.
 - **A small change to a list of 1,000 rows costs 2 to 4 ms of script with `std/ui/parts.vow`, and 0.6 to 0.8 ms when the DOM code is written by hand.** `view` still goes
   through all rows and hashes them ([`bench/WEB.md`](../bench/WEB.md#parts-that-are-drawn-again-only-when-they-change)).
-- **Interfaces of `std/ui/` are on pages, in the terminal, and in windows on macOS and Linux only.** On Windows `--window` is refused. There is no
-  field for formatted text or for files ([`UI.md`](UI.md#limits)).
+- **Interfaces of `std/ui/` are on pages, in the terminal, and in windows on macOS and Linux only.** On Windows `--window` is refused.
+  Files are chosen on pages only ([`UI.md`](UI.md#limits)).

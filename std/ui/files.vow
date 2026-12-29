@@ -1,0 +1,129 @@
+// Files that the user of a page chooses: a control, and effects that read them or send them to a server. `import "std/ui/files.vow";`
+//
+//   files.field(d, kit.help(kit.asks("papers", "Papers"), "PDF, up to 5 MB each."), s.papers, Msg.choose)
+//
+//   choose => files.choose(ui.done(Model, Msg, s), "papers", ".pdf", true, Msg.chosen, Msg.failed),   // the browser asks the user
+//   chosen => .. files.of(input.text) ..                                                      // what they are called and how large they are
+//   send => files.send(ui.done(Model, Msg, s), "papers", "/papers", Msg.sent, Msg.failed),
+//
+// The program names a choice by its `key` and never has a path: the browser keeps the files and lets the page have only those that the user chose. A new choice with the
+// same key takes the place of the one before. When the user leaves the dialog without choosing, `chosen` comes with what was there before.
+//
+// The effects also work on pages of `std/html.vow`, for a button of the page's own. A window (`vow run --window`) and a terminal have no such dialog: there `failed` comes, and its
+// text says so.
+
+import "std/text.vow";
+import "std/vec.vow";
+import "std/json.vow";
+import "std/ui.vow";
+import "std/ui/look.vow";
+import "std/ui/draw.vow";
+import "std/ui/kit.vow";
+
+// `kind` is the media type by the end of the name, such as "text/csv", or "". Name and type are what the user's system says: a server has to look for itself.
+type files.File : Own { file(name: Str, size: i64, kind: Str) } derive (free, json)
+
+proc files.asked(o: json.Value) -> Str { json.to_str(o) }
+
+// Lets the user choose a file, or several with `many`. `kinds` is what the dialog shows first, as in the attribute `accept`: ".pdf,image/*", or "" for all; the user can choose others.
+// `chosen` comes with the files as a text for `files.of`. The browser opens the dialog only right after a press or a key, so this belongs to the message of a button.
+proc files.choose(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str, kinds: Str, many: Bool, chosen: M,
+  failed: M
+) -> ui.Step(S, M) {
+  let o = json.put(json.object(), "key", json.Value.text(Str.clone(key)));
+  let o = json.put(json.put(o, "kinds", json.Value.text(kinds)), "many", json.Value.bool(many));
+  ui.custom(s, key, "files.choose", files.asked(o), chosen, failed)
+}
+
+// The files in the text of `chosen`.
+proc files.of(ref s: Str) -> vec.Vec(files.File) {
+  match json.read(s, proc(ref v) => json.read_vec(v, files.File.from_json, files.File.free)) {
+    ok(v) => v,
+    error(why) => {
+      Str.drop(why);
+      vec.new()
+    },
+  }
+}
+
+fn files.free(v: vec.Vec(files.File)) -> Unit { vec.free_all(v, fn(f) => files.File.free(f)) }
+
+// `read` comes with what is in the file number `i` of the choice, which has to be text in UTF-8 and at most `most` bytes long. A byte order mark at its beginning is left out.
+proc files.read(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str, i: i64, most: i64, read: M, failed: M
+) -> ui.Step(S, M) {
+  let name = $"{key} {i}";
+  let o = json.put(json.object(), "key", json.Value.text(key));
+  let o = json.put(json.put(o, "i", json.Value.int(i)), "most", json.Value.int(most));
+  ui.custom(s, name, "files.read", files.asked(o), read, failed)
+}
+
+// Sends the files of the choice to `url` in one POST, as a form does it: each is a field `file` (`std/multipart.vow` reads them). `sent` comes with the text of the answer when its status is 200
+// to 299, else `failed` with it, or with why there was none. `input.number` is the status, 0 without an answer. `ui.cancel` with the name `KEY send` ends it.
+proc files.send(
+  ghost S: Own, ghost M: Type, s: ui.Step(S, M), key: Str, url: Str, sent: M, failed: M
+) -> ui.Step(S, M) {
+  let name = $"{key} send";
+  let o = json.put(json.object(), "key", json.Value.text(key));
+  let o = json.put(o, "url", json.Value.text(url));
+  ui.custom(s, name, "files.send", files.asked(o), sent, failed)
+}
+
+// "812 bytes", "12.3 KB", "4.0 MB". A KB is 1000 bytes.
+fn files.size(n: i64) -> Str {
+  let part = fn(tenths: i64, name: Str) => {
+    let s = $"{i64.div(tenths, 10)}.{i64.rem(tenths, 10)} ";
+    let s = Str.concat(s, name);
+    Str.drop(name);
+    s
+  };
+  if n < 1000 {
+    $"{n} bytes"
+  } else if n < 1000000 {
+    part(i64.div(n, 100), "KB")
+  } else {
+    part(i64.div(n, 100000), "MB")
+  }
+}
+
+// A button with the label of the field, and the files that were chosen. `press` is for `files.choose`. The button says `kit.hint` of the field, or "Choose a file". A reader of the screen
+// tells what was chosen as soon as it is there.
+fn files.field(
+  ghost M: Type, d: draw.Draw(M), f: kit.Field, ref chosen: vec.Vec(files.File), press: M
+) -> draw.Draw(M) {
+  let off = kit.flag(f, 4);
+  let d = kit.framed(d, f, "", fn(d) => {
+    draw.box(d, look.wrap(look.row(12)), fn(d) => {
+      let t = kit.says(
+        draw.open(d, draw.Role.button, kit.button_look(kit.Kind.plain, off)), f, false
+      );
+      let d = draw.within(if off { t } else { draw.on(t, draw.On.press, press) }, fn(d) => {
+        if Str.len(f.hint) == 0 {
+          draw.words(d, look.plain(), "Choose a file")
+        } else {
+          draw.show(d, f.hint)
+        }
+      });
+      draw.within(draw.open(d, draw.Role.status, look.col(2)), fn(d) => {
+        if vec.len(chosen) == 0 {
+          draw.words(d, look.colour(look.plain(), look.soft()), "No file chosen")
+        } else {
+          vec.fold(chosen, d, fn(d, ref file) => {
+            draw.box(d, look.row(8), fn(d) => {
+              let d = draw.within(
+                draw.open(d, draw.Role.none, look.plain()), fn(d) => draw.show(d, file.name)
+              );
+              draw.words(
+                d, look.rigid(look.figures(look.colour(look.plain(), look.soft()))),
+                files.size(file.size)
+              )
+            })
+          })
+        }
+      })
+    })
+  });
+  kit.free_field(f);
+  d
+}

@@ -10,6 +10,8 @@ state, messages and effects. The samples here are checked by `crates/cli/tests/g
 |---|---|
 | `std/ui/kit.vow` | the controls |
 | `std/ui/chart.vow` | bars and lines |
+| `std/ui/files.vow` | files that the user chooses |
+| `std/ui/prose.vow` | a field for text with headings, lists and emphasis, and the text as it looks |
 | `std/ui/valid.vow` | numbers and texts that were checked, with types that say so |
 | `std/ui/look.vow` | sizes, colours and type of a box; themes |
 | `std/ui/motion.vow` | springs |
@@ -531,6 +533,99 @@ All of them take the picture first. Those with `f` take a `kit.Field`, those wit
 The keys are those of the [ARIA practices](https://www.w3.org/WAI/ARIA/apg/patterns/): arrows inside of a group, Tab from one to the next, Escape to
 close, Home and End, a letter for the next entry that begins with it. In a month PageUp and PageDown turn the page and keep the day.
 
+## Files and formatted text
+
+This page takes a letter and the papers that go with it. It runs in a browser only.
+
+```vow
+import "std/md.vow";
+import "std/ui/dom.vow";
+import "std/ui/files.vow";
+import "std/ui/kit.vow";
+import "std/ui/prose.vow";
+
+type Model : Own { model(letter: Str, shown: md.Doc, papers: vec.Vec(files.File), said: Str) }
+type Msg { letter, mark(x: prose.Mark), choose, chosen, send, sent, failed }
+
+proc free_model(m: Model) {
+  let model(letter, shown, papers, said) = m;
+  Str.drop(letter);
+  md.free(shown);
+  files.free(papers);
+  Str.drop(said);
+}
+
+fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
+  draw.within(draw.open(d, draw.Role.main, look.pad(look.col(16), 24)), fn(d) => {
+    let d = prose.field(
+      d, kit.asks("letter", "Letter"), 8, m.letter, Msg.letter, fn(x) => Msg.mark(x)
+    );
+    let d = prose.show(d, m.shown);
+    let d = files.field(
+      d, kit.help(kit.asks("papers", "Papers"), "PDF, up to 5 MB each."), m.papers, Msg.choose
+    );
+    let d = kit.button(d, kit.Kind.main, "Send papers", Msg.send);
+    draw.within(draw.open(d, draw.Role.status, look.plain()), fn(d) => draw.show(d, m.said))
+  })
+}
+
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.done(Model.model("", md.parse(""), vec.new(), ""))
+}
+
+proc say(m: Model, s: Str) -> ui.Step(Model, Msg) {
+  let model(letter, shown, papers, said) = m;
+  Str.drop(said);
+  ui.done(Model.model(letter, shown, papers, s))
+}
+
+proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match msg {
+    letter => {
+      let model(letter, shown, papers, said) = m;
+      Str.drop(letter);
+      md.free(shown);
+      ui.done(Model.model(Str.clone(input.text), md.parse(input.text), papers, said))
+    },
+    mark(x) => prose.mark(ui.done(Model, Msg, m), "letter", x, Msg.letter, Msg.failed),
+    choose => files.choose(ui.done(Model, Msg, m), "papers", ".pdf", true, Msg.chosen, Msg.failed),
+    chosen => {
+      let model(letter, shown, papers, said) = m;
+      files.free(papers);
+      ui.done(Model.model(letter, shown, files.of(input.text), said))
+    },
+    send => files.send(ui.done(Model, Msg, m), "papers", "/papers", Msg.sent, Msg.failed),
+    sent => say(m, "The papers are there."),
+    failed => say(m, Str.clone(input.text)),
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, free_model) }
+
+proc main() {}
+```
+
+| Call | |
+|---|---|
+| `files.field(d, f, chosen, press)` | a button and the names and sizes of the files, which a screen reader tells when they change |
+| `files.choose(s, key, kinds, many, chosen, failed)` | opens the dialog of the browser. It does so only right after a press or a key |
+| `files.of(input.text)` | the files that `chosen` brings, each with `name`, `size` and `kind` |
+| `files.read(s, key, i, most, read, failed)` | the text in the file `i`, which must be UTF-8 and at most `most` bytes |
+| `files.send(s, key, url, sent, failed)` | sends all of them as a form does, each as a field `file` for `std/multipart.vow` |
+| `prose.field(d, f, lines, value, edit, mark)` | a field for Markdown with a bar for bold, italic, heading, list and link. Ctrl+B and Ctrl+I work, too, and the browser can undo each |
+| `prose.mark(s, id, x, edit, failed)` | does what the bar says to the words or lines that are chosen, or takes it away when it is there |
+| `prose.show(d, doc)` | the text as it looks: headings, lists, quotes, tables and code |
+
+- The program gets a file's name, size, kind and content, and no path. Name and kind come from the user's system, so a server has to check what it receives.
+- The field holds plain text and shows the signs of Markdown. What is pasted into it brings no markup.
+- `prose.show` shows HTML as text and a picture as its description, and loads nothing. A link with `javascript:`, `data:` or another address that `html.is_safe_url` refuses is only its words.
+- In the bar the arrow keys move from one button to the next, and Tab stops once.
+- In a window and in a terminal `failed` comes for all of these effects, with a text that says so.
+
 ## A control of your own
 
 ```vow
@@ -598,12 +693,12 @@ setting chooses between light and dark. `look.accented` changes the accent and `
 
 | Program | Shows | WebAssembly, bytes (gzip) |
 |---|---|--:|
-| `examples/ui/gallery.vow` | every control | 347,799 (103,847) |
-| `examples/ui/settings.vow` | a form that is saved in the browser only when all of it is right | 216,930 (66,659) |
-| `examples/ui/mail.vow` | a list of 100,000 messages with a search in all of them | 184,311 (59,995) |
-| `examples/ui/board.vow` | cards moved by pointer, finger and keyboard | 170,449 (54,342) |
+| `examples/ui/gallery.vow` | every control | 399,661 (109,950) |
+| `examples/ui/settings.vow` | a form that is saved in the browser only when all of it is right | 241,068 (68,434) |
+| `examples/ui/mail.vow` | a list of 100,000 messages with a search in all of them | 210,421 (61,247) |
+| `examples/ui/board.vow` | cards moved by pointer, finger and keyboard | 192,401 (55,844) |
 
-Each has 57 KB of JavaScript besides, which is the same for all.
+Each has 63 KB of JavaScript besides, which is the same for all. A page with a field of `std/ui/files.vow` has 2 KB more, one with `std/ui/prose.vow` too.
 
 ## Speed
 
@@ -620,6 +715,7 @@ A list of 100,000 messages has about 230 elements on the page.
 - One page of `std/ui/dom.vow` at a time can be in a document. A second one fails with an error that says so.
 - The lines of `kit.list` and `kit.table` all have the same height.
 - `draw.each` keeps a line only in its own list. One that moves to another list is made anew.
-- There is no field for formatted text and none for files.
+- Files are chosen, and the bar of `prose.field` works, in a browser only. A file cannot be dropped onto the page, and one file of a choice cannot be taken out: the user chooses again.
+- `prose.field` shows the signs of Markdown while the text is written.
 - The controls speak English where they have words of their own: the names of months and "The month before", "Keep it".
 - Windows outside of a browser exist on macOS and Linux only ([Windows](#windows)). Terminals are another screen ([`TERMINAL.md`](TERMINAL.md#programs-that-fill-the-terminal)). [`internals/ui.md`](internals/ui.md) says what a screen has to do.

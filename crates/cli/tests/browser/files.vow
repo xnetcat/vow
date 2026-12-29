@@ -1,0 +1,92 @@
+// A page that lets the user choose files, reads the first one and sends all of them. files.mjs drives it, and the test below plays it without a browser.
+import "std/ui/dom.vow";
+import "std/ui/files.vow";
+import "std/ui/kit.vow";
+import "std/ui/stage.vow";
+
+type Model : Own { model(papers: vec.Vec(files.File), said: Str) }
+type Msg { choose, chosen, read, send, came, failed }
+
+fn free_model(m: Model) -> Unit {
+  let model(papers, said) = m;
+  files.free(papers);
+  Str.drop(said)
+}
+
+fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
+  draw.within(draw.open(d, draw.Role.main, look.pad(look.col(12), 24)), fn(d) => {
+    let f = kit.hint(
+      kit.help(kit.asks("papers", "Papers"), "Text, up to 1 KB each."), "Choose papers"
+    );
+    let d = files.field(d, f, m.papers, Msg.choose);
+    let d = kit.button(d, kit.Kind.plain, "Read", Msg.read);
+    let d = kit.button(d, kit.Kind.main, "Send", Msg.send);
+    draw.within(
+      draw.id(draw.open(d, draw.Role.none, look.plain()), "said"), fn(d) => draw.show(d, m.said)
+    )
+  })
+}
+
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.done(Model.model(vec.new(), "nothing yet"))
+}
+
+proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  let model(papers, said) = m;
+  match msg {
+    choose => files.choose(
+      ui.done(Model, Msg, Model.model(papers, said)), "papers", ".txt,text/*", true, Msg.chosen,
+      Msg.failed
+    ),
+    chosen => {
+      files.free(papers);
+      ui.done(Model.model(files.of(input.text), said))
+    },
+    read => files.read(
+      ui.done(Model, Msg, Model.model(papers, said)), "papers", 0, 1000, Msg.came, Msg.failed
+    ),
+    send => files.send(
+      ui.done(Model, Msg, Model.model(papers, said)), "papers", "/papers", Msg.came, Msg.failed
+    ),
+    came => {
+      Str.drop(said);
+      ui.done(Model.model(papers, $"came {input.number}: {input.text}"))
+    },
+    failed => {
+      Str.drop(said);
+      ui.done(Model.model(papers, $"failed {input.number}: {input.text}"))
+    },
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, free_model) }
+
+proc main() {}
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) {
+  stage.act(s, a, update, show)
+}
+
+proc test.a_choice_is_shown_and_a_failure_is_said() -> Bool {
+  let none = "";
+  let s = stage.begin(start(none, none), show);
+  Str.drop(none);
+  let s = act(s, stage.reads("No file chosen"));
+  let s = act(s, stage.press(draw.Role.button, "Papers"));
+  let two = "[{\"name\":\"a.txt\",\"size\":999,\"kind\":\"text/plain\"},{\"name\":\"b\",\"size\":12345678,\"kind\":\"\"}]";
+  let s = act(s, stage.Act.answer("papers", true, two));
+  let s = act(s, stage.reads("a.txt"));
+  let s = act(s, stage.reads("999 bytes"));
+  let s = act(s, stage.reads("12.3 MB"));
+  let s = act(s, stage.press(draw.Role.button, "Read"));
+  let s = act(s, stage.Act.answer("papers 0", false, "It is gone."));
+  let s = act(s, stage.reads("failed 0: It is gone."));
+  // An answer that is no list of files is no file.
+  let s = act(s, stage.press(draw.Role.button, "Papers"));
+  let s = act(s, stage.Act.answer("papers", true, "[{\"name\":1}]"));
+  stage.end(act(s, stage.reads("No file chosen")), free_model)
+}
