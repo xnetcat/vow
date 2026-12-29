@@ -933,8 +933,10 @@ impl<'a> Gen<'a> {
             return Some(Piece { text: format!("gen.Of.made({h}, {make}({args}))"), proc: true });
         }
         let (x, y) = (operands.first().cloned().unwrap_or_default(), operands.get(1).cloned().unwrap_or_default());
-        // A program can have a function of its own for these, and then it is that one.
-        let is_own = matches!(h, "u64" | "i128" | "f32") && self.globals.visible_kind(&format!("{h}.{}", op.name()), self.vis).is_some();
+        // A program can have a function of its own for these, and then it is that one. `f32.eq` is the library's: see below.
+        let is_own = matches!(h, "u64" | "i128" | "f32")
+            && (h, op) != ("f32", Op::Eq)
+            && self.globals.visible_kind(&format!("{h}.{}", op.name()), self.vis).is_some();
         let leaf = match (h, op) {
             _ if is_own => None,
             ("i64", Op::Eq) => Some(format!("{x} == {y}")),

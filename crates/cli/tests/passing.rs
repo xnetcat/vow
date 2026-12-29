@@ -128,7 +128,8 @@ fn the_functions_of_the_library_that_free() {
         "Array" => "Array(i64, n)".into(),
         "Bytes" | "I32s" | "I16s" | "F32s" => format!("{t}(n)"),
         "fun.Proc" | "fun.Once" => format!("{t}(Str, vec.Vec(Str))"),
-        "chan.Sender" | "chan.Receiver" | "shared.Cell" | "vec.Vec" | "list.List" | "deque.Deque" | "map.Map" | "intmap.Map" => {
+        "box.Box" | "arc.Arc" | "chan.Sender" | "chan.Receiver" | "shared.Cell" | "vec.Vec" | "list.List" | "deque.Deque" | "map.Map"
+        | "intmap.Map" => {
             format!("{t}(vec.Vec(Str))")
         }
         "table.Table" => "table.Table(Str, vec.Vec(json.Value))".into(),
@@ -146,7 +147,7 @@ fn the_functions_of_the_library_that_free() {
     let mut src = imports.concat() + "type Num { ok(n: i64), error(code: i64) }\nfn order(ref a: Str, ref b: Str) -> Bool { true }\nproc keep(ghost T: Own, v: T) -> Unit { keep(T, v) }\n";
     for (i, t) in named.iter().enumerate() {
         let t = with(t);
-        src += &format!("proc f{i}(n: i64, r: Num, v: {t}) -> Num {{ let k = r?; keep({t}, v); Num.ok(k) }}\n");
+        src += &format!("proc used{i}(n: i64, r: Num, v: {t}) -> Num {{ let k = r?; keep({t}, v); Num.ok(k) }}\n");
     }
     let dir = TempDir::new("passing-library");
     let file = write(&dir, "a.vow", &src);

@@ -346,6 +346,8 @@ fn derived() {
         "args(1.0, 2.0, some(0.3))",
         "--rate: \"x\" is not a number",
         "0.3",
+        // As for an `f64`: a NaN is the key that it is, also with other bits, and 0.0 and -0.0 are one.
+        "true 0 true, true 0 true, false -1",
     ];
     assert_eq!(out.stdout.lines().collect::<Vec<_>>(), lines);
 }
@@ -360,6 +362,7 @@ import "std/text.vow";
 import "std/vec.vow";
 
 type Dot : Own { dot(x: f32, all: vec.Vec(f32), maybe: option.Option(f32)) } derive (eq, cmp, hash, show, json, schema, free, clone)
+type Key { key(x: f32) } derive (eq, cmp, hash)
 type Share = f32 where 0.0 <=. self derive (json, schema, show)
 type Part { part(p: Share) } derive (json, schema, show)
 type Star { star(x: f32, y: f32) } derive (soa, show)
@@ -398,6 +401,13 @@ proc main() {
   told("--rate x 2");
   let a: f32 = 0.1;
   print_line(a +. 0.2);
+  let n = Key.key(f32.nan());
+  let m = Key.key(f32.neg(f32.nan()));
+  let o = Key.key(0.0);
+  let z = Key.key(-0.0);
+  print_line(
+    $"{Key.eq(n, m)} {Key.cmp(n, m)} {Key.hash(n) == Key.hash(m)}, {Key.eq(o, z)} {Key.cmp(o, z)} {Key.hash(o) == Key.hash(z)}, {Key.eq(o, n)} {Key.cmp(o, n)}"
+  );
 }
 "#;
 

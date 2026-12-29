@@ -4,6 +4,7 @@
   `f32`, and `derive` knows it. `f32.of` and `f32.to_f64` convert. A program that declares a type `f32` of its own has to rename it.
 - `std/arc.vow`: one value with several owners, also in different threads. The last handle that is given back gives the value to be freed.
 - `std/box.vow`: a value in a block of its own, for a constructor that is much larger than the others of its type.
+- A program that declares names which begin with `f32.`, `arc.` or `box.` has to rename them, also when it does not import these modules.
 
 ### The compiler and the tools
 
