@@ -273,6 +273,7 @@ impl Checker<'_> {
 
     /// The variables in scope where the goal is `goal`: their names made distinct, and their types.
     pub(crate) fn scope(&self, ctx: &Ctx, goal: Option<&V>) -> Vec<Variable> {
+        let ctx = &ctx.with_ran();
         // Entry `l` is printed in the scope of the entries before it. The names are made
         // distinct once and the scope grows as the loop goes, so a wide context costs
         // time linear in its size.

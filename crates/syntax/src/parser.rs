@@ -15,7 +15,7 @@ use crate::lexer::{Tok, Token};
 use crate::patterns::{self, Case, Pattern, Spent};
 use crate::Import;
 use std::rc::Rc;
-use vow_core::builtins::{BOOL, I64, PROC, REFINED, REFINED_VALUE, UNIT, UNIT_UNIT};
+use vow_core::builtins::{BOOL, I64, PROC, REFINED, REFINED_VALUE, UNIT, UNIT_UNIT, USE, WITHOUT};
 use vow_core::{Diag, Ends, FnKind, Link, Mult, Sort, Span};
 
 /// The deepest the parser recurses (parentheses, blocks, arms, `->`, unary `-`, ...).
@@ -2083,6 +2083,9 @@ impl<'a> Parser<'a> {
                     _ => ExprKind::Hole,
                 };
                 let span = self.bump();
+                if matches!(kind, ExprKind::Auto) && self.at(&Tok::LParen) {
+                    return self.told(span);
+                }
                 Ok(Expr { kind, span })
             }
             Tok::Continue => {
@@ -2525,6 +2528,26 @@ impl<'a> Parser<'a> {
             _ => Mult::Many,
         };
         Ok(LoopVar { mult, name, ty, init, span: self.since(start) })
+    }
+
+    /// The rest of `auto(f, !g)`, which is `%use(f, %without(g, auto))`.
+    fn told(&mut self, start: Span) -> P<Expr> {
+        self.bump();
+        let mut told = Vec::new();
+        loop {
+            let form = if self.eat(Tok::Bang) { WITHOUT } else { USE };
+            let path = self.path("the name of a lemma")?;
+            told.push((form, Expr { kind: ExprKind::Name(path.name), span: path.span }));
+            if !self.eat(Tok::Comma) || self.at(&Tok::RParen) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "`,` or `)`")?;
+        let span = self.since(start);
+        Ok(told.into_iter().rev().fold(Expr { kind: ExprKind::Auto, span }, |rest, (form, lemma)| {
+            let callee = Box::new(Expr { kind: ExprKind::Global(form), span: lemma.span });
+            Expr { kind: ExprKind::Call { callee, groups: vec![ArgGroup::new(vec![lemma, rest], span)] }, span }
+        }))
     }
 
     fn lambda(&mut self) -> P<Expr> {

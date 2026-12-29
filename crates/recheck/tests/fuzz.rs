@@ -12,6 +12,8 @@
 //! - `kernel-proves`: the mutation put an `auto` where the kernel searches for a proof (LANGUAGE.md
 //!   8.3). The rechecker does not search, so it rejects the `auto` itself, and accepts the
 //!   proof that the kernel wrote in its place.
+//! - `kernel-other-proof`: the mutation left a proof of the right equation, but for the proofs in its calls. The kernel writes
+//!   `{ ghost let _ = proof; auto }` there (LANGUAGE.md 5.4), and the rechecker accepts that. Nothing else may differ.
 //! - `ownership-only`: the kernel rejects only with ownership errors (E25xx, 7.2), which
 //!   the rechecker does not re-check by design.
 //! - `kernel-accepts-only` (unexplained) and `rechecker-accepts-only`: real
@@ -518,6 +520,15 @@ fn same_modulo_annotations(a: &Decl, b: &Decl) -> bool {
     ta.len() == tb.len() && ta.iter().zip(&tb).all(|(x, y)| same_term(x, y))
 }
 
+/// `d` with `t` for each `{ ghost let _ = t; auto }`.
+fn without_other_proofs(d: &Decl) -> Decl {
+    fn out(t: &TermRef) -> Option<TermRef> {
+        let Term::Let { mult: Mult::Ghost, name, val, body, .. } = &**t else { return None };
+        (&**name == "_" && matches!(**body, Term::Auto { .. })).then(|| rewrite(val, &mut out))
+    }
+    map_terms(d, &mut |t| rewrite(t, &mut out))
+}
+
 #[derive(Default)]
 struct Report {
     mutants: usize,
@@ -613,6 +624,11 @@ fn campaign_of(programs: Vec<Program>, ops: &'static [&'static str], n: usize, s
                                 "kernel-recomputes"
                             } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(&mine)) && rc.add(elab).is_ok() {
                                 "kernel-proves"
+                            } else if codes(&mine) == "E2602"
+                                && same_modulo_annotations(&without_other_proofs(&m), &without_other_proofs(elab))
+                                && rc.add(elab).is_ok()
+                            {
+                                "kernel-other-proof"
                             } else {
                                 "kernel-accepts-only"
                             };
@@ -674,7 +690,7 @@ fn type_for_own(d: &vow_core::Diag) -> bool {
 
 /// Unexplained disagreements: everything except the kernel recomputing an annotation or writing a proof, and `Type` for `Own`.
 fn unexplained(rep: &Report) -> Vec<String> {
-    let known = ["kernel-recomputes", "kernel-proves", "ownership-only", "type-for-own"];
+    let known = ["kernel-recomputes", "kernel-proves", "kernel-other-proof", "ownership-only", "type-for-own"];
     rep.classes.keys().filter(|c| !known.iter().any(|k| c.starts_with(k))).cloned().collect()
 }
 
