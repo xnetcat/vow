@@ -209,6 +209,17 @@ export class Page {
     }
   }
 
+  /** Waits until a program takes what the form of the page sends: a submit that it prevents says that it runs. A Firefox sends
+   * a form for an event that a script made, too, so the event is prevented here as well, after the program has had it. */
+  submitTaken() {
+    return this.until(`(() => {
+      let prevented;
+      addEventListener("submit", (e) => { prevented = e.defaultPrevented; e.preventDefault(); }, { once: true });
+      document.querySelector("form").dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+      return prevented;
+    })()`);
+  }
+
   /** Two animation frames: everything that an event started is on the page. A page that the event left has none. */
   async frame() {
     await this.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(0))))").catch((e) => { if (!isGone(e)) throw e; });

@@ -39,14 +39,8 @@ const browser = await Browser.start(DIR);
 process.on("exit", () => browser.kill());
 const p = await browser.page();
 await p.goto(`${base}/`);
-// A submit that is prevented says that the program runs. A Firefox sends a form for an event that a script made, too, so
-// this one is prevented here as well, after the program has had it.
-await p.until(`(() => {
-  let prevented;
-  addEventListener("submit", (e) => { prevented = e.defaultPrevented; e.preventDefault(); }, { once: true });
-  document.querySelector("form").dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
-  return prevented;
-})()`);
+// An event that is not from a user sends no form: the program has had it.
+await p.submitTaken();
 await p.until("document.querySelector('[role=status]').textContent === 'Who are you?'");
 await p.click("#name");
 await p.type("Bo");
