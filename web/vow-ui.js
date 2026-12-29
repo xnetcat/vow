@@ -606,6 +606,14 @@ function markOf(text) {
   while (from < to && /\s/.test(all[from])) from++;
   while (from < to && /\s/.test(all[to - 1])) to--;
   if (what === "link") {
+    // What stands in a link already, or in its address, is only its words then. A picture and a piece of code are none.
+    const a = all.lastIndexOf("\n\n", from - 1) + 1, next = all.indexOf("\n\n", to), near = all.slice(a, next < 0 ? all.length : next);
+    for (const m of near.matchAll(/\\[^]|(\x60+)(?!\x60)[^]*?(?<!\x60)\1(?!\x60)|\x60+|!?\[((?:\\[^]|[^\\[\]])*)\]\([^()\s]*\)/g)) {
+      const start = a + m.index, end = start + m[0].length;
+      if (m[2] === undefined || m[0][0] === "!" || from < start || to > end || (from === to && (from === start || to === end))) continue;
+      write(start, end, m[2], start, start + m[2].length);
+      return e.value;
+    }
     const address = "https://", s = `[${all.slice(from, to)}](${address})`;
     // First the words, when there are none, and then the address.
     if (from === to) write(from, to, s, from + 1, from + 1); else write(from, to, s, from + s.length - 1 - address.length, from + s.length - 1);
@@ -670,12 +678,13 @@ function lettersOf(s) {
       const before = s[m.index - 1] ?? " ", after = s[m.index + text.length] ?? " ";
       const gap = (c) => /\s/.test(c), sign = (c) => /[\p{P}\p{S}]/u.test(c);
       const opens = !gap(after) && (!sign(after) || gap(before) || sign(before)), closes = !gap(before) && (!sign(before) || gap(after) || sign(after));
-      const stars = Array.from(text, (c, k) => ({ text: c, at: m.index + k, how: 0 }));
+      const stars = Array.from(text, (c, k) => ({ text: c, at: m.index + k, how: 0, n: all.length + k }));
       all.push(...stars);
       runs.push({ opens, closes, size: stars.length, stars });
     } else all.push(l);
   }
-  const gone = new Set(), open = [];
+  // `marks`: how many pairs of one and of two stars begin (or end, below 0) before a letter.
+  const gone = new Set(), open = [], marks = [0, 1, 2].map(() => new Int32Array(all.length + 1));
   for (const r of runs) {
     while (r.closes && r.stars.length) {
       const k = open.findLastIndex((o) => !((o.closes || r.opens) && (o.size + r.size) % 3 === 0 && (o.size % 3 || r.size % 3)));
@@ -683,12 +692,15 @@ function lettersOf(s) {
       const o = open[k], n = o.stars.length > 1 && r.stars.length > 1 ? 2 : 1;
       open.length = k + 1;
       const a = o.stars.splice(-n), b = r.stars.splice(0, n);
-      for (const l of all.slice(all.indexOf(a[0]), all.indexOf(b[0]))) l.how |= n;
+      marks[n][a[0].n]++;
+      marks[n][b[0].n]--;
       for (const l of [...a, ...b]) gone.add(l);
       if (!o.stars.length) open.pop();
     }
     if (r.opens && r.stars.length) open.push(r);
   }
+  let one = 0, two = 0;
+  all.forEach((l, k) => { one += marks[1][k]; two += marks[2][k]; l.how = (one > 0 ? 1 : 0) + (two > 0 ? 2 : 0); });
   return all.filter((l) => !gone.has(l));
 }
 
@@ -728,12 +740,14 @@ function filesOf() {
   let asked = null; // kept, since the browser forgets an element that nobody has, with its dialog
   const file = (id) => { const f = files.get(id)?.[0]; if (!f) throw new Error("There is no such file."); return f; };
   return {
-    "files.choose": (text) => new Promise((done, failed) => {
+    "files.choose": (text, signal) => new Promise((done, failed) => {
       const { key, kinds, many } = JSON.parse(text);
       if (navigator.userActivation?.isActive === false) { failed(new Error("A file can only be chosen right after a press or a key.")); return; }
       asked = document.createElement("input");
       Object.assign(asked, { type: "file", accept: kinds, multiple: many });
       asked.addEventListener("change", (e) => {
+        // Nobody waits for these any more, and the program still has those before.
+        if (signal?.aborted) return;
         for (const [id, [, k]] of files) if (k === key) files.delete(id);
         done(JSON.stringify([...e.target.files].map((f) => { files.set(++last, [f, key]); return { id: last, name: f.name, size: f.size, kind: f.type }; })));
       });

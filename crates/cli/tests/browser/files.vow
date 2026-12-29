@@ -5,7 +5,7 @@ import "std/ui/kit.vow";
 import "std/ui/stage.vow";
 
 type Model : Own { model(papers: vec.Vec(files.File), said: Str) }
-type Msg { choose, chosen, read, less, send, sent, came, failed }
+type Msg { choose, chosen, leave, read, less, send, sent, came, failed }
 
 fn free_model(m: Model) -> Unit {
   let model(papers, said) = m;
@@ -21,6 +21,7 @@ fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
     let d = files.field(d, f, m.papers, Msg.choose);
     let d = kit.button(d, kit.Kind.plain, "Read", Msg.read);
     let d = kit.button(d, kit.Kind.plain, "Without the last", Msg.less);
+    let d = kit.button(d, kit.Kind.plain, "Never mind", Msg.leave);
     let d = kit.button(d, kit.Kind.main, "Send", Msg.send);
     draw.within(
       draw.id(draw.open(d, draw.Role.none, look.plain()), "said"), fn(d) => draw.show(d, m.said)
@@ -43,6 +44,7 @@ proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
       files.free(papers);
       ui.done(Model.model(files.of(input.text), said))
     },
+    leave => ui.cancel(ui.done(Model, Msg, Model.model(papers, said)), "papers"),
     read => {
       let id = if 0 < vec.len(papers) { papers[0].id } else { 0 };
       files.read(ui.done(Model, Msg, Model.model(papers, said)), id, 1000, Msg.came, Msg.failed)

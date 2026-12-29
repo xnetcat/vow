@@ -455,8 +455,27 @@ fn site.policy_with(styles: Str) -> Str {
 }
 fn site.policy() -> Str { site.policy_with("") }
 
-// `css` without the end of a `style` element in it: a style sheet reads `<\/` in a string as `</`.
+// `s` with `\n` for each `\r\n` and `\r`, which is what a browser makes of a page.
+proc site.lines(s: Str) -> Str {
+  let old = "\r";
+  let r = loop (out: Str = "", from: i64 = 0) -> Str {
+    match text.find(s, old, from) {
+      none => break(text.append_range(out, s, from, Str.len(s))),
+      some(at) => {
+        let next = if text.byte_at(s, at + 1) == '\n' { at + 2 } else { at + 1 };
+        continue(http.put(text.append_range(out, s, from, at), "\n"), next)
+      },
+    }
+  };
+  Str.drop(old);
+  Str.drop(s);
+  r
+}
+
+// `css` without the end of a `style` element in it: a style sheet reads `<\/` in a string as `</`. The ends of lines are as a browser reads them,
+// which looks at the hash of that.
 proc site.inline(css: Str) -> Str {
+  let css = site.lines(css);
   let close = "</";
   let r = loop (out: Str = "", from: i64 = 0) -> Str {
     match text.find(css, close, from) {

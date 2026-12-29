@@ -455,6 +455,51 @@ fn a_page_of_controls_comes_from_the_server() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A menu that has a width and a name is not seen in the first picture: its one `style` hides it. The style sheet has the ends of lines that a browser
+/// makes of it before it looks at the hash.
+#[test]
+fn a_menu_in_the_first_picture_is_hidden() {
+    let dir = work_dir("first-menu");
+    let file = dir.join("menu.vow");
+    let program = r#"import "std/site.vow";
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+
+type None : Own { none }
+
+fn show(d: draw.Draw(Unit), ref s: None) -> draw.Draw(Unit) {
+  draw.box(d, look.plain(), fn(d) => {
+    let t = draw.beside(draw.open(d, draw.Role.menu, kit.popup_look()), draw.Side.below, 0, 4);
+    let t = draw.at(draw.name(t, "More"), draw.Put.width, 120.0);
+    draw.within(t, fn(d) => draw.show(d, "Delete"))
+  })
+}
+
+proc main() {
+  let s = None.none;
+  let first(css, body) = dom.first(s, show, 1000, 800);
+  let none() = s;
+  Str.drop(css);
+  let page = html.render(body);
+  html.free(body);
+  print_line(page);
+  Str.drop(page);
+  let css = site.inline(Str.concat("a{}\r\nb{}\rc{}\r", "\r\n\n</style>"));
+  print_line($"{css}|");
+  Str.drop(css);
+}
+"#;
+    std::fs::write(&file, program).unwrap();
+    let res = vow(&["run", file.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let from = res.stdout.find("role=\"menu\"").unwrap_or_else(|| panic!("{}", res.stdout));
+    let from = res.stdout[..from].rfind('<').unwrap();
+    let menu = &res.stdout[from..from + res.stdout[from..].find('>').unwrap()];
+    assert!(menu.matches("style=").count() == 1 && menu.contains("display:none;") && menu.contains("width:120px"), "{menu}");
+    assert!(res.stdout.contains("a{}\nb{}\nc{}\n\n\n<\\/style>|") && !res.stdout.contains('\r'), "{:?}", res.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `dom.names` of `std/ui/dom.vow` has the same elements and attributes as the tables of `web/vow-ui.js`, in the same order.
 #[test]
 fn the_server_and_the_browser_make_the_same_elements() {

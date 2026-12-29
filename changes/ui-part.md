@@ -5,7 +5,7 @@
   `html.stamp_at`, `html.take_some`, `html.unchecked_part`, `html.unchecked_again`, `ui.Frame`, `ui.is_frame`, `ui.happen`, `ui.turn`.
 - `dom.first` of `std/ui/dom.vow` draws an interface of controls on a server, and `site.page_styled` of `std/site.vow` answers with it as HTML, its style sheet and its state. The program in
   the browser keeps the elements, corrects what is different, and keeps what the user has typed in the meantime. New names: `dom.First`, `dom.Names`, `dom.Told`, `dom.element`, `dom.entry`,
-  `dom.first`, `dom.free_out`, `dom.names`, `dom.no_out`, `dom.past`, `dom.placed`, `dom.styled`, `dom.ten_thousandths`, `dom.told`, `site.inline`, `site.page_styled`, `site.policy_with`.
+  `dom.first`, `dom.free_out`, `dom.is_layer`, `dom.names`, `dom.no_out`, `dom.past`, `dom.placed`, `dom.styled`, `dom.ten_thousandths`, `dom.told`, `site.inline`, `site.lines`, `site.page_styled`, `site.policy_with`.
 - `std/ui/files.vow`: a field for files, and effects that open the dialog of the browser, read a file as text and send all of them to a server. New names: everything that begins
   with `files.`.
 - `std/ui/prose.vow`: a field for Markdown with a bar for bold, italic, heading, list and link, and `prose.show`, which draws a parsed text without loading anything. New names: everything that

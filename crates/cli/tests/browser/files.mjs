@@ -105,6 +105,18 @@ try {
   // The user closes the dialog: what was chosen stays.
   await leave();
   assert.ok((await status_()).includes("a.txt"));
+  // So it does when the program waits no longer for a dialog in which something is chosen after that.
+  {
+    const opened = page.once("Page.fileChooserOpened");
+    await page.click("#papers");
+    const { backendNodeId } = await opened;
+    await button("Never mind");
+    await page.send("DOM.setFileInputFiles", { files: [file("late.txt", "late")], backendNodeId });
+    await page.frame();
+    assert.ok((await status_()).includes("a.txt") && !(await status_()).includes("late.txt"), await status_());
+    await button("Read");
+    await until("came 0: 1");
+  }
 
   for (const [name, bytes, why] of [["large.txt", "x".repeat(1001), "large.txt has 1001 bytes, and 1000 are allowed."], ["bytes.txt", Buffer.from([0x61, 0xff, 0xfe]), "bytes.txt is not text in UTF-8."]]) {
     await choose([file(name, bytes)]);

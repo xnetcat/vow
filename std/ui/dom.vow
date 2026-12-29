@@ -1846,13 +1846,29 @@ fn dom.styled(e: html.Node(Unit), style: Str) -> html.Node(Unit) {
 // `i`: the operation that is next, `t`: where its text begins. `css`: the rules of the looks so far.
 type dom.Told : Own { told(e: html.Node(Unit), css: Str, i: i64, t: i64) }
 
+// Whether the operations of the open element, from `i` on, make it a layer: a menu, a list of choices or the like next to another element.
+proc dom.is_layer(ref ops: Str, i: i64) -> Bool {
+  loop (i: i64 = i) -> Bool {
+    let w = draw.word(ops, i);
+    let op = i64.and(w, 255);
+    let x = look.bits(w, 8, 8);
+    if Str.len(ops) <= i || op == 8 || op == 25 {
+      break(false)
+    } else if op == 29 && (x == 3 || x == 4) {
+      break(true)
+    } else {
+      continue(i + 8)
+    }
+  }
+}
+
 rec {
   // Gives `e` what the operations from `i` on say, up to the one that closes it.
   proc dom.told(
     ref names: dom.Names, ref o: dom.Out, e: html.Node(Unit), kind: i64, css: Str, i: i64, t: i64
   ) -> dom.Told {
-    // A dialog or a menu gets its place when the program runs, and is not seen before that.
-    let style = if kind == 31 { "display:none;" } else { "" };
+    // A dialog or a menu gets its place when the program runs, and is not seen before that. An element has one `style`, before its other attributes.
+    let style = if kind == 31 || dom.is_layer(o.ops, i) { "display:none;" } else { "" };
     loop (
       e: html.Node(Unit) = e, css: Str = css, i: i64 = i, t: i64 = t, style: Str = style
     ) -> dom.Told {
@@ -1870,12 +1886,6 @@ rec {
         continue(html.add(dom.styled(e, style), child), css, next, t, "")
       } else if op == 24 {
         continue(e, css, next, t, dom.placed(style, x, y))
-      } else if op == 29 {
-        let layer = i64.and(x, 255) == 3 || i64.and(x, 255) == 4;
-        continue(
-          e, css, next, t,
-          if layer && Str.len(style) == 0 { dom.add(style, "display:none;") } else { style }
-        )
       } else if op == 9 || op == 22 || op == 27 || (op == 20 && x == 0) {
         let to = dom.past(o.texts, t, y);
         if op == 22 {

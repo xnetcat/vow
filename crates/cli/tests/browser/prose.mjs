@@ -96,6 +96,25 @@ try {
   // A link: the address is chosen, or the place for its words.
   await step("see |here| now", "Link", "see [here](|https://|) now");
   await step("see |", "Link", "see [|](https://)");
+  // In a link, or in its address, it takes the link away. A picture, a piece of code and what stands beside are none.
+  await step("see [here](|https://|) now", "Link", "see |here| now");
+  await step("[|word|](https://a.example) b", "Link", "|word| b");
+  await step("[a](b) |[one *two*](https://a.example)|", "Link", "[a](b) |one *two*|");
+  await step("[wo|rd](b)", "Link", "|word|");
+  await step("|[a](b) c|", "Link", "[[a](b) c](|https://|)");
+  await step("[a](b)|", "Link", "[a](b)[|](https://)");
+  await step("![|a|](b)", "Link", "![[a](|https://|)](b)");
+  await step("`[|a|](b)`", "Link", "`[[a](|https://|)](b)`");
+  // A long paragraph takes no longer for each star, side by side and one in another.
+  for (const [text, what] of [["*a* ".repeat(50000), "pairs"], ["*a **b ".repeat(24000) + "c** d* ".repeat(24000), "nested"]]) {
+    await put(`|word| ${text}`);
+    // The click only asks for it: the time goes on until the text is another.
+    const start = Date.now();
+    await page.eval(`[...document.querySelectorAll("button")].find((b) => b.innerText === "Bold").click()`);
+    await page.until(`${field}.value.startsWith("**word** ")`, 60000);
+    const time = Date.now() - start;
+    assert.ok(time < 10000, `${what}: ${time} ms`);
+  }
 
   // It can be undone, and typing goes on where the cursor is.
   await put("");
