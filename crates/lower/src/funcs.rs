@@ -232,7 +232,7 @@ impl Lowerer<'_> {
                     Slot::Func(f) => write!(id, "@{}", f.template),
                 };
             }
-            entries.push(Entry { name: e.name.clone(), ty: ety, def, slot, lin: e.lin, lent: e.lent });
+            entries.push(Entry { name: e.name.clone(), ty: ety, def, slot, lin: e.lin, lent: e.lent, tested: None });
         }
         let borrows = self.borrowed_in(cx, t, 0, &mut Vec::new());
         if borrows.is_some() {

@@ -535,6 +535,7 @@ Measured as in section 9, on 26 December 2026.
 What was tried and left out:
 
 - A `deque` as a ring with an `option.Owned` in each place: 679 against 504 million cycles, and 24 MB against 16.
+- The length of the vector that a `deque` turns around, in a register: 1.5% fewer instructions in a queue and 1.5% more in a window.
 - Eight decimal digits at once in one word, then `Str.concat` of a prepared text and `Bytes.set`: 727 against 984 instructions for a number of 19 digits, as many
   cycles, and slower for numbers below a million.
 - A heap that moves the gap to the bottom first and the item up from there: no faster than `heap.down` one level at a time, and 1.16 times the cycles of

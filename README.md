@@ -51,19 +51,19 @@ proc main() {
 `vow check window.vow` does not accept it:
 
 ```text
-window.vow:4:44: error[E2035]: the arithmetic solver could not prove `lo`, argument 5 of `Array.get`
-  = goal: 0 <= from + i
+window.vow:4:44: error[E2035]: the arithmetic solver could not prove `hi`, argument 6 of `Array.get`
+  = goal: from + i < n
   = fact: 0 <= from && from < n && 0 <= len && from + len <= n
   = fact: 0 <= i
   = fact: i < len
   = fact: Array.len_nonneg: 0 <= n
-  = the goal is false, and the facts hold, when from = 3, i = 9223372036854775805, len = 9223372036854775807, n = 4
-  = `from + i` does not fit into an `i64` then: it wraps around to -9223372036854775808
+  = fact: i64.add_fits(from, i)
+  = the goal is false, and the facts hold, when from = 9223372036854775805, i = 1, n = 9223372036854775806, len = 3
+  = `from + len` does not fit into an `i64` then: it wraps around to -9223372036854775808
 ```
 
-For a huge `len` the sum `from + len` does not fit into an `i64`. As a number that wraps around it is negative and passes the test, and a proof does not
-rely on the test that ends such a program. With
-`len <= n - from` instead, the program checks, and `vow run window.vow` prints `30` and `-1`. The loop in the executable has no bounds checks.
+For a huge `len` the sum `from + len` does not fit into an `i64`. As a number that wraps around it is negative and passes the test. The program would
+end at such a sum, but behind `&&` a sum need not have been computed, so no proof relies on that. With `len <= n - from` instead, the program checks, and `vow run window.vow` prints `30` and `-1`. The loop in the executable has no bounds checks.
 
 ## What it can do
 

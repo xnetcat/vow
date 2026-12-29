@@ -418,10 +418,12 @@ fn every_example_both_ways() {
     assert_eq!(hidden.into_inner().expect("no panic"), [""; 0]);
 }
 
+/// It takes an hour of processor time and has the same answer on every system, so one of them does it all.
 #[test]
 fn every_module_of_the_library_both_ways() {
+    let step = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { 1 } else { 8 };
     let own = [("std.vow", vow_cli::STD_SOURCE)];
-    let files: Vec<(&str, &str)> = STD_MODULES.iter().chain(&own).copied().collect();
+    let files: Vec<(&str, &str)> = own.iter().chain(STD_MODULES).step_by(step).copied().collect();
     let hidden = Mutex::new(Vec::new());
     each(&files, |(name, src)| {
         let before = Before::library(name, src).unwrap_or_else(|d| panic!("{name}: {d:?}"));
@@ -430,7 +432,8 @@ fn every_module_of_the_library_both_ways() {
         hidden.lock().expect("no panic").extend(here);
     });
     // What these stand for in full cannot be written with the names that they have: a type in it needs a variable that another one
-    // of that name hides, or a field that another field's type needs. A new declaration does better without; if it cannot, it goes here.
+    // of that name hides, or a field that another field's type needs, or an `auto` that would be a `refl` if it were read again.
+    // A new declaration does better without; if it cannot, it goes here.
     let known = [
         "bigint.vow: bigint.joined",
         "heap.vow: heap.fast",
@@ -439,6 +442,7 @@ fn every_module_of_the_library_both_ways() {
         "heap.vow: heap.replace",
         "laws/bigdiv.vow: bigdiv.div_rem_is",
         "laws/bigdiv.vow: bigdiv.div_within",
+        "laws/bigdiv.vow: bigdiv.divide_less",
         "laws/bigint.vow: bigint.digits.all_below",
         "laws/bigint.vow: bigint.digits.less_past",
         "laws/bigint.vow: bigint.of_above",

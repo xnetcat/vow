@@ -1330,6 +1330,26 @@ impl<'b> Solver<'b> {
     fn and(&mut self, a: Lin, b: Lin) -> Option<Lin> {
         // A literal comes first, as it has no terms.
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let inner = a.as_const().zip(b.as_var()).and_then(|(m, v)| self.masked(m, v));
+        let r = self.and_of(a, b)?;
+        // and(m, and(k, x)) is and(m & k, x), the same number bit by bit.
+        if let Some((both, x)) = inner {
+            let at_once = self.and(both, x)?;
+            self.defs.is_zero(r.add_scaled(&at_once, -1));
+        }
+        Some(r)
+    }
+
+    /// `m & k` and `x`, if the variable `v` stands for `and(k, x)` with a literal `k`.
+    fn masked(&self, m: i128, v: usize) -> Option<(Lin, Lin)> {
+        self.vars.iter().find_map(|(key, var)| match key {
+            Key::And(k, x) if *var == v => Some((Lin::constant(m & k.as_const()?), x.clone())),
+            _ => None,
+        })
+    }
+
+    /// `and(a, b)` for operands in order.
+    fn and_of(&mut self, a: Lin, b: Lin) -> Option<Lin> {
         match (a.as_const(), b.as_const()) {
             // Sign extension to 128 bits commutes with these operations.
             (Some(x), Some(y)) => return Some(Lin::constant(x & y)),

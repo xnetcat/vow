@@ -25,11 +25,10 @@ links. The order within a part is not a schedule. Times compared with other lang
 ## Proving
 
 - **`auto` proves by induction only what it is asked.** `len(rev(a)) == len(a)` needs a lemma about `rev_onto(a, b)` for every `b`
-  first. It names a lemma that would do, but does not generalise one.
-- **`auto` is not told which lemma to use, or to leave one out.** It takes those that are named after the functions in the goal. A lemma of
-  another name takes a `ghost let`.
-- **`f.unfold(1, 0)` may not have the type that one writes for it** where `f` calls itself and proves a condition: the proof in its type is not the
-  one of a call in the program, and the two are not taken as equal (`E2002`). `auto` proves the same equation.
+  first. The message has that lemma, ready to be pasted, but `auto` does not declare it: a second induction needs a second function that calls itself, and
+  a term has no place for one. A lemma with two new variables, or one that takes another lemma, is not found.
+- **`auto` does not reorder `i64.or`**: `i64.or(i64.or(x, y), z) == i64.or(x, i64.or(y, z))` is not proved. Nor is one step of a loop that reads `a[from + i]` of an `I32s`, unless
+  the two bounds of `from + i` are said before it.
 - **Only `std/sorted.vow` asks for an instance.** `derive` writes an equality or an order for a type, and containers and the other sorts take them as
   arguments, not by `where T: ..` (LANGUAGE.md 5.14).
 
@@ -45,23 +44,23 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 ## The library
 
-- **`regex` leaves its loop for each place where a match may begin.** Where most of them come to nothing and no word helps, as in
-  `[A-Z][a-z]+ [A-Z][a-z]+`, it takes 1.4 times the cycles of Rust's crate. `is_match` of a short text takes 130 to 560 instructions.
+- **An expression that begins with a run of any length** and has no word to look for, such as `[a-z]+[0-9]+ [a-z]+`, takes 1.3 to 1.6 times the cycles of
+  Rust's crate in `regex`: a match may begin at every letter. `is_match` of a short text takes 130 to 560 instructions.
 - **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and
   `vec` has no value for one. With an `option.Owned` in each place a ring took 1.35 times the cycles of the two vectors and 1.5 times their memory.
 - **Digits are appended one at a time**, and the length of the text goes through memory for each. Writing numbers as JSON takes 1.5 (whole) to
   2.3 times (floats) what `serde_json` takes. A builtin that appends eight bytes at once would help: eight digits made at once and copied with the
   builtins of today take fewer instructions and as many cycles.
-- **`sort.vec` for numbers** compares two at a time and takes 1.1 to 1.7 times what `sort_unstable` of Rust takes. It gets the order as a function and
-  cannot see that it is the one of the numbers; `sorted.vec` does, and is faster from 80 numbers on. Below that both take 1.3 times what Rust takes.
-- **The search for several words** (`std/search.vow`) looks up tables of 16 bytes, which is one instruction with AVX2, NEON and `simd128` and a
-  loop on x86-64 without AVX2: `unlikely|likely|barrier` takes 60 times as long there. Few words could be compared without tables.
+- **`sort.vec` takes 1.1 to 1.7 times what `sort_unstable` of Rust takes for numbers.** It gets the order as a function and may not copy an element, so
+  for each pair it reads the place that the comparison has just chosen. `sorted.vec` copies the numbers and is as fast as Rust or faster for random ones up to
+  80 and from 256 on. Around 100, and for few numbers that are almost in order, Rust is faster: 10 cycles for each of 48 with the last out of place, 23 here.
+- **The search for more than three words, or for words of one or two bytes** (`std/search.vow`), looks up tables of 16 bytes, which is one instruction with
+  AVX2, NEON and `simd128` and a loop on x86-64 without AVX2: there it takes 50 times as long, 12 to 17 cycles for each byte.
 
 ## Safety
 
-- **A test is no fact.** `a + b` that may not fit ends the program, but `auto` does not know after it that the sum did fit: say so with
-  `if i64.add_fits(a, b)`. A loop that adds up numbers which may be anything keeps its test in each round, and so does a sum of values that were read
-  from an array, also where the program never puts a large one there.
+- **A test is a fact only in a `proc`.** A `fn` can be called in a proof, where no test runs, so nothing is known there behind `a + b`. A loop that adds up numbers which may be
+  anything keeps its test in each round, and so does a sum of values that were read from an array, also where the program never puts a large one there.
 - **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
   `--waits` and `--stack` name what has no reason. Locks and channels of `std/order.vow` cannot be waited for in a circle; `std/chan.vow`, cells and tokens have no order. More than half of the procs of the library have no
   known end: many, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a loop without a measure or call themselves, and others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
@@ -96,7 +95,7 @@ links. The order within a part is not a schedule. Times compared with other lang
   folding needs the plain product of two words as a `fn`.
 - **A `fn` cannot ask what the processor has.** Base64 with a table of 16 bytes (`shuffle`) would take half as long with AVX2 and several times as long without
   vectors, so `std/encoding.vow` does without.
-- **gzip's `Level.fast` packs about 8% larger than libdeflate's first level**, and texts under 10 KB take 1.3 to 2 times as long at `usual` as they took in 0.2.
+- **gzip packs texts under 10 KB** at `usual` in 1.0 to 1.5 times the cycles of 0.2, up to 13% smaller. `Level.fast` packs as well as libdeflate's first level in 1.2 to 1.6 times its cycles.
 - **The code generator** does not keep the length of a vector in a register while a loop appends or pops, takes `min(a, min(b, c) + 1)` in a loop
   two steps longer than needed, and uses one instruction more than clang to multiply four numbers by one factor ([`internals/speed.md`](internals/speed.md), 9).
   On ARM64 two operations on vectors that a program names take several instructions ([`internals/arm64.md`](internals/arm64.md#vectors-that-a-program-names)).

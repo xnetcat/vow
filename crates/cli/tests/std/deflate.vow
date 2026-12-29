@@ -241,3 +241,89 @@ proc test.sizes_of_two_kinds() -> Bool {
   Str.drop(s);
   good
 }
+
+// ----- Level 1: two places for each hash -----
+
+fn letters(out: Str, x: i64, n: i64) -> Str decreases n {
+  if 0 < n {
+    letters(text.push_byte(out, 97 + i64.and(i64.shr_u(x, 5 * n), 15)), x, n - 1)
+  } else {
+    out
+  }
+}
+
+// `n` words of three to ten letters out of 200, some more often than others.
+fn sentences(n: i64, x: i64, out: Str) -> Str decreases n {
+  if 0 < n {
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
+    let k = i64.rem(i64.and(i64.shr_u(x, 40), 15) * i64.and(i64.shr_u(x, 50), 15), 200);
+    let word = k *% 7046029254386353131;
+    let long = 3 + i64.and(i64.shr_u(word, 8), 7);
+    let out = letters(out, word, long);
+    sentences(n - 1, x, text.push_byte(out, if i64.and(x, 0xf00000) == 0 { 10 } else { 32 }))
+  } else {
+    out
+  }
+}
+
+// `n` bytes that nothing can be found in again.
+fn random(n: i64, x: i64, out: Str) -> Str decreases n {
+  if 0 < n {
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
+    random(n - 1, x, text.push_byte(out, i64.shr_u(x, 56)))
+  } else {
+    out
+  }
+}
+
+// 2000 bytes that come again `far` bytes behind, and between them nothing that does: as near as a copy may be, one more, and as far as an entry
+// can say, where it could be taken for a near one.
+proc comes_again(far: i64, copied: Bool) -> Bool {
+  let s = random(2000, 5, random(100, 3, ""));
+  let s = random(far - 2000, 9, s);
+  let s = random(2000, 5, s);
+  let s = random(100, 13, s);
+  let n = Str.len(s);
+  let p = deflate.push("", s, 1);
+  let short = Str.len(p) < n;
+  let good = comes_back(p, s);
+  Str.drop(s);
+  good && short == copied
+}
+proc test.how_far_a_copy_may_be() -> Bool {
+  let near = comes_again(5000, true) && comes_again(32767, true) && comes_again(32768, true);
+  near && comes_again(32769, false) && comes_again(65535, false) && comes_again(65536, false)
+    && comes_again(65537, false) && comes_again(66536, false)
+}
+
+// Every length up to 700, at the levels that begin in different ways, and the ends of long matches.
+proc test.every_short_length() -> Bool {
+  let s = sentences(200, 11, "");
+  let good = loop (n: i64 = 0) -> Bool {
+    if 0 <= n && n <= 700 && n <= Str.len(s) {
+      let part = text.slice(s, 0, n);
+      let run = repeats(n, 0, 1 + i64.and(n, 3), 5, "");
+      let one = comes_back(deflate.push("", part, 1), part);
+      let two = comes_back(deflate.push("", part, 6), part);
+      let three = comes_back(deflate.push("", part, 9), part);
+      let four = comes_back(deflate.push("", run, 1), run);
+      Str.drop(part);
+      Str.drop(run);
+      if one && two && three && four { continue(n + 1) } else { break(false) }
+    } else {
+      break(700 < n)
+    }
+  };
+  Str.drop(s);
+  good
+}
+
+// With one place for each hash, and only the last place of a match entered, level 1 had 55924 bytes.
+proc test.sizes_of_sentences() -> Bool {
+  let s = sentences(30000, 11, "");
+  let part = text.slice(s, 0, 4000);
+  let good = fits(s, 1, 53520) && fits(s, 6, 46900) && fits(part, 1, 1250) && fits(part, 6, 1200);
+  Str.drop(s);
+  Str.drop(part);
+  good
+}
