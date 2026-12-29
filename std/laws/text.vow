@@ -1,0 +1,69 @@
+// What a text holds after something was appended. `import "std/laws/text.vow";`
+//
+// `text.Begins(t, r)` says that `t` begins with the bytes of `r`. What was appended to `r` can be read from every `t` of which
+// that is so: `text.begins_concat` gives it for `Str.concat(r, rest)`, `text.begins_byte` for one more byte, and
+// `text.begins_on` for one after the other. The laws `protobuf.varint_back` and `encoding.char_back` ask for it.
+
+import "std/eq.vow";
+import "std/text.vow";
+
+// `t` begins with the bytes of `r`.
+type text.Begins(t: Str, r: Str) {
+  begins(
+    ghost at: (ghost i: i64) -> (ghost in: i < Str.len(r)) -> Eq(i64, Str.at(t, i), Str.at(r, i)),
+    ghost len: Str.len(r) <= Str.len(t)
+  ),
+}
+
+fn text.len_push(
+  ghost out: Str, ghost b: i64
+) -> Eq(i64, Str.len(text.push_byte(out, b)), Str.len(out) + 1)
+  where room: Str.len(out) < 9000000000000000000 {
+  ghost let l = Str.len_push(out, i64.and(b, 255));
+  auto
+}
+fn text.at_push(
+  ghost out: Str, ghost b: i64, ghost i: i64
+) -> Eq(
+  i64, Str.at(text.push_byte(out, b), i),
+  if i == Str.len(out) { i64.and(b, 255) } else { Str.at(out, i) }
+)
+  where room: Str.len(out) < 9000000000000000000 {
+  ghost let l = Str.at_push(out, i64.and(b, 255), auto, auto, i);
+  eq.trans(l, auto)
+}
+fn text.push_same(
+  ghost b: i64, ghost i: i64, ghost l: i64, ghost o: i64, ghost here: i == l,
+  ghost small: 0 <= b && b < 256
+) -> Eq(i64, if i == l { i64.and(b, 255) } else { o }, b) {
+  auto
+}
+
+fn text.begins_self(ghost t: Str) -> text.Begins(t, t) {
+  text.Begins.begins(t, t, fn(ghost i, ghost in) => refl(i64, Str.at(t, i)))
+}
+fn text.begins_on(
+  ghost t: Str, ghost r: Str, ghost q: Str, ghost a: text.Begins(t, r), ghost b: text.Begins(r, q)
+) -> text.Begins(t, q) {
+  ghost let al = a.len;
+  ghost let bl = b.len;
+  text.Begins.begins(t, q, fn(ghost i, ghost in) => eq.trans(a.at(i, auto), b.at(i, in)))
+}
+fn text.begins_byte(
+  ghost out: Str, ghost b: i64, ghost room: Str.len(out) < 9000000000000000000
+) -> text.Begins(text.push_byte(out, b), out) {
+  ghost let l = text.len_push(out, b);
+  text.Begins.begins(text.push_byte(out, b), out, fn(ghost i, ghost in) => {
+    ghost let a = text.at_push(out, b, i);
+    eq.trans(a, auto)
+  })
+}
+fn text.begins_concat(ghost r: Str, ghost rest: Str) -> text.Begins(Str.concat(r, rest), r) {
+  ghost let l = Str.len_concat(r, rest);
+  ghost let n = Str.len_nonneg(rest);
+  ghost let m = Str.len_nonneg(r);
+  text.Begins.begins(Str.concat(r, rest), r, fn(ghost i, ghost in) => {
+    ghost let a = Str.at_concat(r, rest, i);
+    eq.trans(a, auto)
+  })
+}

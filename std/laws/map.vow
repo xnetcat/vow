@@ -4,10 +4,11 @@
 //
 // `map.Right(m)` says that `m` was made by the library: `map.new_right` gives it for a new map and
 // `map.set_right` for one after a `set`. With it, `map.get_set` and `map.get_set_other` say what
-// `get` finds after a `set`. For any change there are two types:
+// `get` finds after a `set`, and `map.look_change` and `look_change_other` (or `get_change`, for
+// values that may be copied) what is there after a `change`. For any change there are two types:
 //
 // - `map.Put(m, key, value, u)`, "`u` is `m` with `value` at `key`", which `map.set_put`,
-//   `map.update_put`, `map.insert_fresh` and `map.insert_replaced` give;
+//   `map.update_put`, `map.change_put`, `map.insert_fresh` and `map.insert_replaced` give;
 // - `map.Cut(m, key, u)`, "`u` is `m` without `key`", from `map.remove_missing` and
 //   `map.remove_removed`.
 //
@@ -15,8 +16,7 @@
 // the same names with `cut` what follows from the second; `.._other` is about the other keys. All
 // arguments are ghosts: a proof costs nothing at run time.
 //
-// A map has room for 3221225472 keys, so what adds one asks for fewer than that before it. Not proved
-// is `map.change`.
+// A map has room for 3221225472 keys, so what adds one asks for fewer than that before it.
 
 import "std/map.vow";
 import "std/laws/table.vow";
@@ -152,6 +152,30 @@ fn map.update_put(
         map.set(V, m, key, f(map.get(V, m, key, start))), map.update_set(V, m, key, start, f)
       ),
       map.set_put(V, m, right, key, f(map.get(V, m, key, start)), room).is
+    ),
+  )
+}
+
+// `change` puts what `f` makes of the old value at the key, or of `none` when the key is new.
+fn map.change_put(
+  ghost V: Own, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str,
+  ghost f: (old: option.Owned(V)) -> V
+) -> map.Put(
+  V, m, key, match map.find(V, m, key) {
+    absent => f(option.Owned.none(V)),
+    at(i) => f(option.Owned.some(V, vec.at(V, m.values, i))),
+  },
+  map.change(V, m, key, f)
+)
+  where room: map.len(V, m) < 3221225472 {
+  map.Put.put(
+    V, m, key, match map.find(V, m, key) {
+      absent => f(option.Owned.none(V)),
+      at(i) => f(option.Owned.some(V, vec.at(V, m.values, i))),
+    },
+    map.change(V, m, key, f), right.is,
+    table.change_is(
+      Str, V, table.hash_str, Str.eq, Str.clone, m, key, f, map.keys(), map.same_key, right.is, room
     ),
   )
 }
@@ -356,6 +380,131 @@ fn map.get_set_other(
     V, map.get(V, map.set(V, m, key, value), key2, other), map.get(V, m, key2, other),
     map.get(V, m, key2, other), is, refl(V, map.get(V, m, key2, other))
   )
+}
+
+// The same for `change`. What a function `g` finds at the key afterwards is what it makes of `f(old)`.
+fn map.change_right(
+  ghost V: Own, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str,
+  ghost f: (old: option.Owned(V)) -> V
+) -> map.Right(V, map.change(V, m, key, f))
+  where room: map.len(V, m) < 3221225472 {
+  map.put_right(
+    V, m, key, (
+      match map.find(V, m, key) {
+        absent => f(option.Owned.none(V)),
+        at(i) => f(option.Owned.some(V, vec.at(V, m.values, i))),
+      }
+    ),
+    map.change(V, m, key, f), map.change_put(V, m, right, key, f, room)
+  )
+}
+
+fn map.look_change(
+  ghost V: Own, ghost A: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str,
+  ghost f: (old: option.Owned(V)) -> V, ghost other: A, ghost g: (ref value: V) -> A
+) -> Eq(
+  A, map.look(V, A, map.change(V, m, key, f), key, other, g),
+  map.look(V, A, m, key, g(f(option.Owned.none(V))), fn(ref x: V) => g(f(option.Owned.some(V, x))))
+)
+  where room: map.len(V, m) < 3221225472 {
+  ghost let is: Eq(
+    A, map.look(V, A, map.change(V, m, key, f), key, other, g), g(
+      (
+        match map.find(V, m, key) {
+          absent => f(option.Owned.none(V)),
+          at(i) => f(option.Owned.some(V, vec.at(V, m.values, i))),
+        }
+      ),
+    ),
+  ) = map.look_put(
+    V, A, m, key, (
+      match map.find(V, m, key) {
+        absent => f(option.Owned.none(V)),
+        at(i) => f(option.Owned.some(V, vec.at(V, m.values, i))),
+      }
+    ),
+    map.change(V, m, key, f), map.change_put(V, m, right, key, f, room), other, g
+  );
+  ghost let at: Eq(
+    A, g(
+      (
+        match map.find(V, m, key) {
+          absent => f(option.Owned.none(V)),
+          at(i) => f(option.Owned.some(V, vec.at(V, m.values, i))),
+        }
+      ),
+    ),
+    map.look(
+      V, A, m, key, g(f(option.Owned.none(V))), fn(ref x: V) => g(f(option.Owned.some(V, x)))
+    ),
+  ) = match map.find(V, m, key) {
+    absent => auto,
+    at(i) => auto,
+  };
+  eq.trans(
+    is,
+    eq.trans(
+      at,
+      refl(
+        A,
+        map.look(
+          V, A, m, key, g(f(option.Owned.none(V))), fn(ref x: V) => g(f(option.Owned.some(V, x)))
+        ),
+      ),
+    ),
+  )
+}
+
+fn map.look_change_other(
+  ghost V: Own, ghost A: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str,
+  ghost f: (old: option.Owned(V)) -> V, ghost key2: Str, ghost other: A,
+  ghost g: (ref value: V) -> A
+) -> Eq(
+  A, map.look(V, A, map.change(V, m, key, f), key2, other, g), map.look(V, A, m, key2, other, g)
+)
+  where room: map.len(V, m) < 3221225472, ne: !Str.eq(key, key2) {
+  ghost let is: Eq(
+    A, map.look(V, A, map.change(V, m, key, f), key2, other, g), map.look(V, A, m, key2, other, g)
+  ) = map.look_put_other(
+    V, A, m, key, (
+      match map.find(V, m, key) {
+        absent => f(option.Owned.none(V)),
+        at(i) => f(option.Owned.some(V, vec.at(V, m.values, i))),
+      }
+    ),
+    map.change(V, m, key, f), map.change_put(V, m, right, key, f, room), key2, other, g, ne
+  );
+  eq.trans(is, refl(A, map.look(V, A, m, key2, other, g)))
+}
+
+// The same for values that may be copied.
+fn map.get_change(
+  ghost V: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str,
+  ghost f: (old: option.Owned(V)) -> V, ghost other: V
+) -> Eq(
+  V, map.get(V, map.change(V, m, key, f), key, other),
+  map.look(V, V, m, key, f(option.Owned.none(V)), fn(x: V) => f(option.Owned.some(V, x)))
+)
+  where room: map.len(V, m) < 3221225472 {
+  ghost let is: Eq(
+    V, map.get(V, map.change(V, m, key, f), key, other),
+    map.look(V, V, m, key, f(option.Owned.none(V)), fn(x: V) => f(option.Owned.some(V, x)))
+  ) = map.look_change(V, V, m, right, key, f, other, fn(x: V) => x, room);
+  eq.trans(
+    is,
+    refl(V, map.look(V, V, m, key, f(option.Owned.none(V)), fn(x: V) => f(option.Owned.some(V, x))))
+  )
+}
+
+fn map.get_change_other(
+  ghost V: Type, ghost m: map.Map(V), ghost right: map.Right(V, m), ghost key: Str,
+  ghost f: (old: option.Owned(V)) -> V, ghost key2: Str, ghost other: V
+) -> Eq(V, map.get(V, map.change(V, m, key, f), key2, other), map.get(V, m, key2, other))
+  where room: map.len(V, m) < 3221225472, ne: !Str.eq(key, key2) {
+  ghost let is: Eq(
+    V, map.get(V, map.change(V, m, key, f), key2, other), map.get(V, m, key2, other)
+  ) = map.look_change_other(V, V, m, right, key, f, key2, other, fn(x: V) => x, room, ne);
+  eq.trans(is, refl(V, map.get(V, m, key2, other)))
 }
 
 // ----- Taking a key out -----

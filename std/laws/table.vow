@@ -7,11 +7,12 @@
 // (`table.reaches`) from where its search starts without passing an empty slot, that there is an
 // empty slot, and that no two keys are the same.
 //
-// `table.set_is`, `table.insert_is` and `table.remove_is` prove that a change keeps this and say what
-// it did (`table.Changed`, `table.Gone`); `table.look_same`, `look_other`, `look_gone` and
+// `table.set_is`, `table.change_is`, `table.insert_is` and `table.remove_is` prove that a change keeps this
+// and say what it did (`table.Changed`, `table.Gone`); `table.look_same`, `look_other`, `look_gone` and
 // `look_kept` say what a search finds afterwards. The hard part is `table.close`, which moves entries
 // into the slot that `remove` empties: `table.Gap` is what holds while it runs.
 
+import "std/laws/lawseq.vow";
 import "std/option.vow";
 import "std/table.vow";
 import "std/vec.vow";
@@ -2870,6 +2871,172 @@ fn table.look_other(
           A,
           table.look_at(K, V, A, eq, t, key2, table.find(K, V, eq, t, key2, hash(key2)), other, f),
           f(kept), a
+        ),
+      )
+    },
+  }
+}
+
+// ----- `table.change` -----
+
+fn table.change_case(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool,
+  ghost copy: (ref key: K) -> K, ref keys: vec.Vec(K), ghost values: vec.Vec(V),
+  ref index: vec.Vec(i64), ghost paired: Eq(i64, vec.len(keys), vec.len(values)), ref key: K,
+  ghost f: (old: option.Owned(V)) -> V, s: table.Slot(K, eq, keys, index, key),
+  ghost se: Eq(
+    table.Slot(K, eq, keys, index, key), s, table.slot_of(K, eq, keys, index, key, hash(key))
+  ),
+  laws: table.Keys(K, hash, eq), ghost copies: (ghost k: K) -> eq(copy(k), k),
+  t: table.Right(K, hash, eq, keys, index), ghost room: vec.len(keys) < 3221225472
+) -> table.Set(
+  K, V, hash, eq, table.Table.table(K, V, keys, values, index, paired), key, match s {
+    empty(pos, phi) => f(option.Owned.none(V)),
+    used(pos, plo, phi, i, lo, hi, same) => f(option.Owned.some(V, vec.at(V, values, i))),
+  },
+  match s {
+    empty(pos, phi) => table.add(
+      K, V, table.Table.table(K, V, keys, values, index, paired), copy(key), hash(key), pos,
+      f(option.Owned.none(V)), phi
+    ),
+    used(pos, plo, phi, i, lo, hi, same) => table.update_at(
+      K, V, table.Table.table(K, V, keys, values, index, paired), i,
+      fn(value) => f(option.Owned.some(value))
+    ),
+  },
+) {
+  match s with e {
+    empty(pos, phi) => {
+      ghost let is: Eq(
+        table.Kind,
+        table.is_used(K, eq, keys, index, key, table.slot_of(K, eq, keys, index, key, hash(key))),
+        table.Kind.free(pos)
+      ) = table.kind_of(
+        K, eq, keys, index, key, table.Slot.empty(K, eq, keys, index, key, pos, phi),
+        table.slot_of(K, eq, keys, index, key, hash(key)), auto
+      );
+      table.added(
+        K, V, hash, eq, keys, values, index, vec.len(keys), paired, copy(key), key,
+        f(option.Owned.none(V)), pos, phi, refl(i64, vec.len(keys)), laws, t, room, copies(key),
+        table.is_missed(K, hash, eq, keys, index, key, laws, t, pos, is)
+      )
+    },
+    used(pos, plo, phi, i, lo, hi, same) => {
+      ghost let vhi: i < vec.len(values) = auto;
+      ghost let same2: eq(vec.at(K, keys, i, auto, hi), key) = {
+        ghost let c: Eq(
+          Bool, eq(vec.at(K, keys, i, auto, hi), key), eq(vec.at(K, keys, i, lo, hi), key)
+        ) = eq.cong(
+          K, Bool, fn(x: K) => eq(x, key), vec.at(K, keys, i, auto, hi), vec.at(K, keys, i, lo, hi),
+          vec.at_irrel(K, keys, i, auto, hi, lo, hi)
+        );
+        auto
+      };
+      ghost let g: (value: V) -> V = fn(value) => f(option.Owned.some(value));
+      ghost let new = lawseq.update_is(V, values, i, g);
+      ghost let whole = lawseq.sized(
+        V, table.Table(K, V), vec.len(values), vec.update(V, values, i, g),
+        fn(all, ghost len) => table.Table.table(K, V, keys, all, index)
+      );
+      ghost let u: table.Table(K, V) = table.update_at(
+        K, V, table.Table.table(K, V, keys, values, index, paired), i, g
+      );
+      ghost let to: table.Table(K, V) = table.Table.table(
+        K, V, keys, vec.update(V, values, i, g).value, index
+      );
+      ghost let is: Eq(table.Table(K, V), u, to) = whole;
+      ghost let ks: Eq(vec.Vec(K), u.keys, keys) = eq.cong(
+        table.Table(K, V), vec.Vec(K), fn(x) => x.keys, u, to, is
+      );
+      ghost let vs: Eq(vec.Vec(V), u.values, vec.update(V, values, i, g).value) = eq.cong(
+        table.Table(K, V), vec.Vec(V), fn(x) => x.values, u, to, is
+      );
+      table.Set.set(
+        K, V, hash, eq, table.Table.table(K, V, keys, values, index, paired), key,
+        f(option.Owned.some(V, vec.at(V, values, i))), u,
+        table.Changed.replaced(
+          K, V, eq, table.Table.table(K, V, keys, values, index, paired), key,
+          f(option.Owned.some(V, vec.at(V, values, i))), u, i, auto, hi, vhi, same2, ks,
+          eq.trans(vs, new)
+        ),
+        table.right_of(K, V, hash, eq, to, u, eq.sym(is), t)
+      )
+    },
+  }
+}
+
+// What `f` makes of the value at `key`, or of none.
+fn table.change_of(
+  ghost K: Own, ghost V: Own, ghost eq: (ref a: K, ref b: K) -> Bool, ghost t: table.Table(K, V),
+  ghost key: K, ghost f: (old: option.Owned(V)) -> V, s: table.Slot(K, eq, t.keys, t.index, key)
+) -> Eq(
+  V, match s {
+    empty(pos, phi) => f(option.Owned.none(V)),
+    used(pos, plo, phi, i, lo, hi, same) => f(option.Owned.some(V, vec.at(V, t.values, i))),
+  },
+  match table.placed(K, V, eq, t, key, s) {
+    absent => f(option.Owned.none(V)),
+    at(i, lo, hi) => f(option.Owned.some(V, vec.at(V, t.values, i))),
+  },
+) {
+  match s {
+    empty(pos, phi) => auto,
+    used(pos, plo, phi, i, lo, hi, same) => auto,
+  }
+}
+
+// `table.change` puts what `f` makes of the old value at `key`, and the table stays as it has to be.
+fn table.change_is(
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool,
+  ghost copy: (ref key: K) -> K, ref t: table.Table(K, V), ref key: K,
+  ghost f: (old: option.Owned(V)) -> V, laws: table.Keys(K, hash, eq),
+  ghost copies: (ghost k: K) -> eq(copy(k), k), right: table.Right(K, hash, eq, t.keys, t.index),
+  ghost room: vec.len(t.keys) < 3221225472
+) -> table.Set(
+  K, V, hash, eq, t, key, match table.find(K, V, eq, t, key, hash(key)) {
+    absent => f(option.Owned.none(V)),
+    at(i, lo, hi) => f(option.Owned.some(V, vec.at(V, t.values, i))),
+  },
+  table.change(K, V, hash, eq, copy, t, key, f)
+) {
+  match t with e {
+    table(keys, values, index, paired) => {
+      ghost let few: vec.len(keys) < 3221225472 = {
+        ghost let c: Eq(i64, vec.len(t.keys), vec.len(keys)) = eq.cong(
+          table.Table(K, V), i64, fn(x: table.Table(K, V)) => vec.len(x.keys), t,
+          table.Table.table(K, V, keys, values, index, paired), e
+        );
+        auto
+      };
+      ghost let all: table.Table(K, V) = table.Table.table(K, V, keys, values, index, paired);
+      ghost let of = table.change_of(
+        K, V, eq, all, key, f, table.slot_of(K, eq, keys, index, key, hash(key))
+      );
+      ghost let was: V = match table.slot_of(K, eq, keys, index, key, hash(key)) {
+        empty(pos, phi) => f(option.Owned.none(V)),
+        used(pos, plo, phi, i, lo, hi, same) => f(option.Owned.some(V, vec.at(V, values, i))),
+      };
+      ghost let now: V = match table.find(K, V, eq, all, key, hash(key)) {
+        absent => f(option.Owned.none(V)),
+        at(i, lo, hi) => f(option.Owned.some(V, vec.at(V, values, i))),
+      };
+      Eq.elim(
+        V, was, now,
+        fn(ghost x: V, ghost _: Eq(V, was, x)) => table.Set(
+          K, V, hash, eq, all, key, x, table.change(K, V, hash, eq, copy, all, key, f)
+        ),
+        of,
+        table.change_case(
+          K, V, hash, eq, copy, keys, values, index, paired, key, f,
+          table.slot_of(K, eq, keys, index, key, hash(key)),
+          refl(
+            table.Slot(K, eq, keys, index, key), table.slot_of(K, eq, keys, index, key, hash(key))
+          ),
+          laws, copies,
+          table.right_of(
+            K, V, hash, eq, t, table.Table.table(K, V, keys, values, index, paired), e, right
+          ),
+          few
         ),
       )
     },

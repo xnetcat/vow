@@ -1,0 +1,1888 @@
+// What `std/encoding.vow` writes in UTF-8, it reads. `import "std/laws/encoding.vow";`
+//
+// - `chars_back`: `encoding.chars(encoding.of_chars(v))` is `v`, when all of `v` are characters (`encoding.real`);
+// - `fold_back`: `encoding.fold` gives `f` the characters that `encoding.of_chars` wrote, in their order, with U+FFFD for a number that
+//   is none (`encoding.read_all` says it as a loop over the vector);
+// - `char_back`: `encoding.char_at` reads one character that `text.push_char` appended, in every text that begins with the result
+//   (`text.Begins`, `std/laws/text.vow`), whatever follows.
+//
+// Not proved: that `encoding.is_utf8` accepts what `encoding.of_chars` writes, and that hexadecimal digits and base64 come back.
+//
+// All arguments are ghosts: a proof costs nothing at run time.
+
+import "std/encoding.vow";
+import "std/eq.vow";
+import "std/laws/lawseq.vow";
+import "std/laws/sort.vow";
+import "std/laws/text.vow";
+import "std/text.vow";
+import "std/vec.vow";
+
+// ----- One character -----
+
+// Whether Unicode has given out the number `c` for a character.
+fn encoding.real(c: i64) -> Bool { 0 <= c && c < 1114112 && (c < 55296 || 57344 <= c) }
+
+// What `text.push_char` writes for `c`: U+FFFD when there is no such character.
+fn encoding.written(c: i64) -> i64 { if encoding.real(c) { c } else { 65533 } }
+
+// How many bytes it takes.
+fn encoding.size(c: i64) -> i64 {
+  if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 }
+}
+
+// What `encoding.fold` takes from a place: the character, U+FFFD for what is none, and how many bytes. `done`: the text ends.
+type encoding.Seen { seen(code: i64, size: i64, done: Bool) }
+fn encoding.seen(left: i64, x: encoding.Char(left)) -> encoding.Seen {
+  match x {
+    char(code, size) => encoding.Seen.seen(code, size, false),
+    bad(size) => encoding.Seen.seen(65533, size, false),
+    done => encoding.Seen.seen(0, 0, true),
+  }
+}
+fn encoding.seen_at(ref s: Str, i: i64) -> encoding.Seen where 0 <= i {
+  encoding.seen(Str.len(s) - i, encoding.char_at(s, i))
+}
+
+// ----- What `encoding.char_at` reads -----
+
+// The first conditions of `encoding.char_at` do not hold: what is left of it. The paths are written out, one lemma for each stretch.
+fn encoding.to_two(
+  ghost t: Str, ghost i: i64, ghost left: i64, ghost lf: Eq(i64, left, Str.len(t) - i),
+  ghost lo: 0 <= i, ghost in: 2 <= left, ghost no0: !(left <= 0),
+  ghost no1: !(Str.byte(t, i) < 128),
+  ghost no2: !(Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2)
+) -> Eq(
+  encoding.Char(left),
+  if left <= 0 {
+    encoding.Char.done(left)
+  } else {
+    if Str.byte(t, i) < 128 {
+      encoding.Char.char(left, Str.byte(t, i), 1)
+    } else {
+      if Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2 {
+        encoding.Char.bad(left, 1)
+      } else {
+        if Str.byte(t, i + 1)
+          < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+          || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+            < Str.byte(t, i + 1) {
+          encoding.Char.bad(left, 1)
+        } else {
+          if Str.byte(t, i) < 224 {
+            encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+          } else {
+            if left < 3 {
+              encoding.Char.bad(left, 2)
+            } else {
+              if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+                encoding.Char.bad(left, 2)
+              } else {
+                if Str.byte(t, i) < 240 {
+                  encoding.Char.char(
+                    left,
+                    (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                      + (Str.byte(t, i + 2) - 128),
+                    3
+                  )
+                } else {
+                  if left < 4 {
+                    encoding.Char.bad(left, 3)
+                  } else {
+                    if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                      encoding.Char.bad(left, 3)
+                    } else {
+                      encoding.Char.char(
+                        left,
+                        (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                          + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                        4
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  if Str.byte(t, i + 1)
+    < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+    || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+      < Str.byte(t, i + 1) {
+    encoding.Char.bad(left, 1)
+  } else {
+    if Str.byte(t, i) < 224 {
+      encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+    } else {
+      if left < 3 {
+        encoding.Char.bad(left, 2)
+      } else {
+        if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+          encoding.Char.bad(left, 2)
+        } else {
+          if Str.byte(t, i) < 240 {
+            encoding.Char.char(
+              left,
+              (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                + (Str.byte(t, i + 2) - 128),
+              3
+            )
+          } else {
+            if left < 4 {
+              encoding.Char.bad(left, 3)
+            } else {
+              if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                encoding.Char.bad(left, 3)
+              } else {
+                encoding.Char.char(
+                  left,
+                  (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                    + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                  4
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+) {
+  eq.trans(
+    lawseq.no(
+      encoding.Char(left), left <= 0, fn(ghost h) => encoding.Char.done(left),
+      fn(ghost h) => if Str.byte(t, i) < 128 {
+        encoding.Char.char(left, Str.byte(t, i), 1)
+      } else {
+        if Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2 {
+          encoding.Char.bad(left, 1)
+        } else {
+          if Str.byte(t, i + 1)
+            < (
+              if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 }
+            )
+            || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+              < Str.byte(t, i + 1) {
+            encoding.Char.bad(left, 1)
+          } else {
+            if Str.byte(t, i) < 224 {
+              encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+            } else {
+              if left < 3 {
+                encoding.Char.bad(left, 2)
+              } else {
+                if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+                  encoding.Char.bad(left, 2)
+                } else {
+                  if Str.byte(t, i) < 240 {
+                    encoding.Char.char(
+                      left,
+                      (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                        + (Str.byte(t, i + 2) - 128),
+                      3
+                    )
+                  } else {
+                    if left < 4 {
+                      encoding.Char.bad(left, 3)
+                    } else {
+                      if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                        encoding.Char.bad(left, 3)
+                      } else {
+                        encoding.Char.char(
+                          left,
+                          (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                            + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                          4
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      no0
+    ),
+    eq.trans(
+      lawseq.no(
+        encoding.Char(left), Str.byte(t, i) < 128,
+        fn(ghost h) => encoding.Char.char(left, Str.byte(t, i), 1),
+        fn(ghost h) => if Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2 {
+          encoding.Char.bad(left, 1)
+        } else {
+          if Str.byte(t, i + 1)
+            < (
+              if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 }
+            )
+            || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+              < Str.byte(t, i + 1) {
+            encoding.Char.bad(left, 1)
+          } else {
+            if Str.byte(t, i) < 224 {
+              encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+            } else {
+              if left < 3 {
+                encoding.Char.bad(left, 2)
+              } else {
+                if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+                  encoding.Char.bad(left, 2)
+                } else {
+                  if Str.byte(t, i) < 240 {
+                    encoding.Char.char(
+                      left,
+                      (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                        + (Str.byte(t, i + 2) - 128),
+                      3
+                    )
+                  } else {
+                    if left < 4 {
+                      encoding.Char.bad(left, 3)
+                    } else {
+                      if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                        encoding.Char.bad(left, 3)
+                      } else {
+                        encoding.Char.char(
+                          left,
+                          (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                            + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                          4
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        no1
+      ),
+      lawseq.no(
+        encoding.Char(left), Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2,
+        fn(ghost h) => encoding.Char.bad(left, 1),
+        fn(ghost h) => if Str.byte(t, i + 1)
+          < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+          || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+            < Str.byte(t, i + 1) {
+          encoding.Char.bad(left, 1)
+        } else {
+          if Str.byte(t, i) < 224 {
+            encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+          } else {
+            if left < 3 {
+              encoding.Char.bad(left, 2)
+            } else {
+              if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+                encoding.Char.bad(left, 2)
+              } else {
+                if Str.byte(t, i) < 240 {
+                  encoding.Char.char(
+                    left,
+                    (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                      + (Str.byte(t, i + 2) - 128),
+                    3
+                  )
+                } else {
+                  if left < 4 {
+                    encoding.Char.bad(left, 3)
+                  } else {
+                    if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                      encoding.Char.bad(left, 3)
+                    } else {
+                      encoding.Char.char(
+                        left,
+                        (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                          + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                        4
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        no2
+      ),
+    ),
+  )
+}
+fn encoding.to_four(
+  ghost t: Str, ghost i: i64, ghost left: i64, ghost lf: Eq(i64, left, Str.len(t) - i),
+  ghost lo: 0 <= i, ghost in: 3 <= left, ghost no0: !(left <= 0),
+  ghost no1: !(Str.byte(t, i) < 128),
+  ghost no2: !(Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2),
+  ghost no3: !(
+    Str.byte(t, i + 1)
+      < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+      || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+        < Str.byte(t, i + 1)
+  ),
+  ghost no4: !(Str.byte(t, i) < 224)
+) -> Eq(
+  encoding.Char(left),
+  if Str.byte(t, i + 1)
+    < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+    || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+      < Str.byte(t, i + 1) {
+    encoding.Char.bad(left, 1)
+  } else {
+    if Str.byte(t, i) < 224 {
+      encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+    } else {
+      if left < 3 {
+        encoding.Char.bad(left, 2)
+      } else {
+        if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+          encoding.Char.bad(left, 2)
+        } else {
+          if Str.byte(t, i) < 240 {
+            encoding.Char.char(
+              left,
+              (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                + (Str.byte(t, i + 2) - 128),
+              3
+            )
+          } else {
+            if left < 4 {
+              encoding.Char.bad(left, 3)
+            } else {
+              if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                encoding.Char.bad(left, 3)
+              } else {
+                encoding.Char.char(
+                  left,
+                  (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                    + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                  4
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  if left < 3 {
+    encoding.Char.bad(left, 2)
+  } else {
+    if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+      encoding.Char.bad(left, 2)
+    } else {
+      if Str.byte(t, i) < 240 {
+        encoding.Char.char(
+          left,
+          (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+            + (Str.byte(t, i + 2) - 128),
+          3
+        )
+      } else {
+        if left < 4 {
+          encoding.Char.bad(left, 3)
+        } else {
+          if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+            encoding.Char.bad(left, 3)
+          } else {
+            encoding.Char.char(
+              left,
+              (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+              4
+            )
+          }
+        }
+      }
+    }
+  },
+) {
+  eq.trans(
+    lawseq.no(
+      encoding.Char(left),
+      Str.byte(t, i + 1)
+        < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+        || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+          < Str.byte(t, i + 1),
+      fn(ghost h) => encoding.Char.bad(left, 1),
+      fn(ghost h) => if Str.byte(t, i) < 224 {
+        encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+      } else {
+        if left < 3 {
+          encoding.Char.bad(left, 2)
+        } else {
+          if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+            encoding.Char.bad(left, 2)
+          } else {
+            if Str.byte(t, i) < 240 {
+              encoding.Char.char(
+                left,
+                (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                  + (Str.byte(t, i + 2) - 128),
+                3
+              )
+            } else {
+              if left < 4 {
+                encoding.Char.bad(left, 3)
+              } else {
+                if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                  encoding.Char.bad(left, 3)
+                } else {
+                  encoding.Char.char(
+                    left,
+                    (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                      + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                    4
+                  )
+                }
+              }
+            }
+          }
+        }
+      },
+      no3
+    ),
+    lawseq.no(
+      encoding.Char(left), Str.byte(t, i) < 224,
+      fn(ghost h) => encoding.Char.char(
+        left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2
+      ),
+      fn(ghost h) => if left < 3 {
+        encoding.Char.bad(left, 2)
+      } else {
+        if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+          encoding.Char.bad(left, 2)
+        } else {
+          if Str.byte(t, i) < 240 {
+            encoding.Char.char(
+              left,
+              (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                + (Str.byte(t, i + 2) - 128),
+              3
+            )
+          } else {
+            if left < 4 {
+              encoding.Char.bad(left, 3)
+            } else {
+              if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                encoding.Char.bad(left, 3)
+              } else {
+                encoding.Char.char(
+                  left,
+                  (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                    + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                  4
+                )
+              }
+            }
+          }
+        }
+      },
+      no4
+    ),
+  )
+}
+fn encoding.to_three(
+  ghost t: Str, ghost i: i64, ghost left: i64, ghost lf: Eq(i64, left, Str.len(t) - i),
+  ghost lo: 0 <= i, ghost in: 3 <= left, ghost no0: !(left <= 0),
+  ghost no1: !(Str.byte(t, i) < 128),
+  ghost no2: !(Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2),
+  ghost no3: !(
+    Str.byte(t, i + 1)
+      < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+      || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+        < Str.byte(t, i + 1)
+  ),
+  ghost no4: !(Str.byte(t, i) < 224), ghost no5: !(left < 3),
+  ghost no6: !(Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2)),
+  ghost yes: Str.byte(t, i) < 240
+) -> Eq(
+  encoding.Char(left),
+  if left < 3 {
+    encoding.Char.bad(left, 2)
+  } else {
+    if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+      encoding.Char.bad(left, 2)
+    } else {
+      if Str.byte(t, i) < 240 {
+        encoding.Char.char(
+          left,
+          (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+            + (Str.byte(t, i + 2) - 128),
+          3
+        )
+      } else {
+        if left < 4 {
+          encoding.Char.bad(left, 3)
+        } else {
+          if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+            encoding.Char.bad(left, 3)
+          } else {
+            encoding.Char.char(
+              left,
+              (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+              4
+            )
+          }
+        }
+      }
+    }
+  },
+  encoding.Char.char(
+    left,
+    (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64 + (Str.byte(t, i + 2) - 128), 3
+  ),
+) {
+  eq.trans(
+    lawseq.no(
+      encoding.Char(left), left < 3, fn(ghost h) => encoding.Char.bad(left, 2),
+      fn(ghost h) => if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+        encoding.Char.bad(left, 2)
+      } else {
+        if Str.byte(t, i) < 240 {
+          encoding.Char.char(
+            left,
+            (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+              + (Str.byte(t, i + 2) - 128),
+            3
+          )
+        } else {
+          if left < 4 {
+            encoding.Char.bad(left, 3)
+          } else {
+            if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+              encoding.Char.bad(left, 3)
+            } else {
+              encoding.Char.char(
+                left,
+                (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                  + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                4
+              )
+            }
+          }
+        }
+      },
+      no5
+    ),
+    eq.trans(
+      lawseq.no(
+        encoding.Char(left), Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2),
+        fn(ghost h) => encoding.Char.bad(left, 2),
+        fn(ghost h) => if Str.byte(t, i) < 240 {
+          encoding.Char.char(
+            left,
+            (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+              + (Str.byte(t, i + 2) - 128),
+            3
+          )
+        } else {
+          if left < 4 {
+            encoding.Char.bad(left, 3)
+          } else {
+            if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+              encoding.Char.bad(left, 3)
+            } else {
+              encoding.Char.char(
+                left,
+                (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                  + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                4
+              )
+            }
+          }
+        },
+        no6
+      ),
+      lawseq.yes(
+        encoding.Char(left), Str.byte(t, i) < 240,
+        fn(ghost h) => encoding.Char.char(
+          left,
+          (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+            + (Str.byte(t, i + 2) - 128),
+          3
+        ),
+        fn(ghost h) => if left < 4 {
+          encoding.Char.bad(left, 3)
+        } else {
+          if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+            encoding.Char.bad(left, 3)
+          } else {
+            encoding.Char.char(
+              left,
+              (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+              4
+            )
+          }
+        },
+      ),
+    ),
+  )
+}
+fn encoding.to_last(
+  ghost t: Str, ghost i: i64, ghost left: i64, ghost lf: Eq(i64, left, Str.len(t) - i),
+  ghost lo: 0 <= i, ghost in: 4 <= left, ghost no0: !(left <= 0),
+  ghost no1: !(Str.byte(t, i) < 128),
+  ghost no2: !(Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2),
+  ghost no3: !(
+    Str.byte(t, i + 1)
+      < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+      || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+        < Str.byte(t, i + 1)
+  ),
+  ghost no4: !(Str.byte(t, i) < 224), ghost no5: !(left < 3),
+  ghost no6: !(Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2)),
+  ghost no7: !(Str.byte(t, i) < 240)
+) -> Eq(
+  encoding.Char(left),
+  if left < 3 {
+    encoding.Char.bad(left, 2)
+  } else {
+    if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+      encoding.Char.bad(left, 2)
+    } else {
+      if Str.byte(t, i) < 240 {
+        encoding.Char.char(
+          left,
+          (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+            + (Str.byte(t, i + 2) - 128),
+          3
+        )
+      } else {
+        if left < 4 {
+          encoding.Char.bad(left, 3)
+        } else {
+          if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+            encoding.Char.bad(left, 3)
+          } else {
+            encoding.Char.char(
+              left,
+              (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+              4
+            )
+          }
+        }
+      }
+    }
+  },
+  if left < 4 {
+    encoding.Char.bad(left, 3)
+  } else {
+    if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+      encoding.Char.bad(left, 3)
+    } else {
+      encoding.Char.char(
+        left,
+        (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+          + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+        4
+      )
+    }
+  },
+) {
+  eq.trans(
+    lawseq.no(
+      encoding.Char(left), left < 3, fn(ghost h) => encoding.Char.bad(left, 2),
+      fn(ghost h) => if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+        encoding.Char.bad(left, 2)
+      } else {
+        if Str.byte(t, i) < 240 {
+          encoding.Char.char(
+            left,
+            (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+              + (Str.byte(t, i + 2) - 128),
+            3
+          )
+        } else {
+          if left < 4 {
+            encoding.Char.bad(left, 3)
+          } else {
+            if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+              encoding.Char.bad(left, 3)
+            } else {
+              encoding.Char.char(
+                left,
+                (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                  + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                4
+              )
+            }
+          }
+        }
+      },
+      no5
+    ),
+    eq.trans(
+      lawseq.no(
+        encoding.Char(left), Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2),
+        fn(ghost h) => encoding.Char.bad(left, 2),
+        fn(ghost h) => if Str.byte(t, i) < 240 {
+          encoding.Char.char(
+            left,
+            (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+              + (Str.byte(t, i + 2) - 128),
+            3
+          )
+        } else {
+          if left < 4 {
+            encoding.Char.bad(left, 3)
+          } else {
+            if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+              encoding.Char.bad(left, 3)
+            } else {
+              encoding.Char.char(
+                left,
+                (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                  + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                4
+              )
+            }
+          }
+        },
+        no6
+      ),
+      lawseq.no(
+        encoding.Char(left), Str.byte(t, i) < 240,
+        fn(ghost h) => encoding.Char.char(
+          left,
+          (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+            + (Str.byte(t, i + 2) - 128),
+          3
+        ),
+        fn(ghost h) => if left < 4 {
+          encoding.Char.bad(left, 3)
+        } else {
+          if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+            encoding.Char.bad(left, 3)
+          } else {
+            encoding.Char.char(
+              left,
+              (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+              4
+            )
+          }
+        },
+        no7
+      ),
+    ),
+  )
+}
+fn encoding.last_of_four(
+  ghost t: Str, ghost i: i64, ghost left: i64, ghost lf: Eq(i64, left, Str.len(t) - i),
+  ghost lo: 0 <= i, ghost in: 4 <= left, ghost no0: !(left <= 0),
+  ghost no1: !(Str.byte(t, i) < 128),
+  ghost no2: !(Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2),
+  ghost no3: !(
+    Str.byte(t, i + 1)
+      < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+      || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+        < Str.byte(t, i + 1)
+  ),
+  ghost no4: !(Str.byte(t, i) < 224), ghost no5: !(left < 3),
+  ghost no6: !(Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2)),
+  ghost no7: !(Str.byte(t, i) < 240), ghost no8: !(left < 4),
+  ghost no9: !(Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3))
+) -> Eq(
+  encoding.Char(left),
+  if left < 4 {
+    encoding.Char.bad(left, 3)
+  } else {
+    if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+      encoding.Char.bad(left, 3)
+    } else {
+      encoding.Char.char(
+        left,
+        (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+          + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+        4
+      )
+    }
+  },
+  encoding.Char.char(
+    left,
+    (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+      + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+    4
+  ),
+) {
+  eq.trans(
+    lawseq.no(
+      encoding.Char(left), left < 4, fn(ghost h) => encoding.Char.bad(left, 3),
+      fn(ghost h) => if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+        encoding.Char.bad(left, 3)
+      } else {
+        encoding.Char.char(
+          left,
+          (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+            + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+          4
+        )
+      },
+      no8
+    ),
+    lawseq.no(
+      encoding.Char(left), Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3),
+      fn(ghost h) => encoding.Char.bad(left, 3),
+      fn(ghost h) => encoding.Char.char(
+        left,
+        (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+          + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+        4
+      ),
+      no9
+    ),
+  )
+}
+fn encoding.see_1(
+  ghost t: Str, ghost i: i64, ghost n: i64, ghost lo: 0 <= i, ghost in: i <= Str.len(t) - 1,
+  ghost is: 0 <= n && n < 128, ghost ai: Eq(i64, Str.at(t, i), n)
+) -> Eq(encoding.Seen, encoding.seen_at(t, i), encoding.Seen.seen(n, 1, false)) {
+  ghost let left: i64 = Str.len(t) - i;
+  ghost let a: Eq(i64, Str.byte(t, i), n) = auto;
+  ghost let path: Eq(
+    encoding.Char(left), encoding.char_at(t, i), encoding.Char.char(left, Str.byte(t, i), 1)
+  ) = eq.trans(
+    lawseq.no(
+      encoding.Char(left), left <= 0, fn(ghost h) => encoding.Char.done(left),
+      fn(ghost h) => if Str.byte(t, i) < 128 {
+        encoding.Char.char(left, Str.byte(t, i), 1)
+      } else {
+        if Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2 {
+          encoding.Char.bad(left, 1)
+        } else {
+          if Str.byte(t, i + 1)
+            < (
+              if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 }
+            )
+            || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+              < Str.byte(t, i + 1) {
+            encoding.Char.bad(left, 1)
+          } else {
+            if Str.byte(t, i) < 224 {
+              encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+            } else {
+              if left < 3 {
+                encoding.Char.bad(left, 2)
+              } else {
+                if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+                  encoding.Char.bad(left, 2)
+                } else {
+                  if Str.byte(t, i) < 240 {
+                    encoding.Char.char(
+                      left,
+                      (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                        + (Str.byte(t, i + 2) - 128),
+                      3
+                    )
+                  } else {
+                    if left < 4 {
+                      encoding.Char.bad(left, 3)
+                    } else {
+                      if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                        encoding.Char.bad(left, 3)
+                      } else {
+                        encoding.Char.char(
+                          left,
+                          (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                            + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                          4
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+    ),
+    lawseq.yes(
+      encoding.Char(left), Str.byte(t, i) < 128,
+      fn(ghost h) => encoding.Char.char(left, Str.byte(t, i), 1),
+      fn(ghost h) => if Str.byte(t, i) < 194 || 244 < Str.byte(t, i) || left < 2 {
+        encoding.Char.bad(left, 1)
+      } else {
+        if Str.byte(t, i + 1)
+          < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+          || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+            < Str.byte(t, i + 1) {
+          encoding.Char.bad(left, 1)
+        } else {
+          if Str.byte(t, i) < 224 {
+            encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+          } else {
+            if left < 3 {
+              encoding.Char.bad(left, 2)
+            } else {
+              if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+                encoding.Char.bad(left, 2)
+              } else {
+                if Str.byte(t, i) < 240 {
+                  encoding.Char.char(
+                    left,
+                    (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                      + (Str.byte(t, i + 2) - 128),
+                    3
+                  )
+                } else {
+                  if left < 4 {
+                    encoding.Char.bad(left, 3)
+                  } else {
+                    if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                      encoding.Char.bad(left, 3)
+                    } else {
+                      encoding.Char.char(
+                        left,
+                        (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                          + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                        4
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+    ),
+  );
+  ghost let whole: Eq(i64, Str.byte(t, i), n) = auto;
+  eq.trans(
+    eq.cong(
+      encoding.Char(left), encoding.Seen, fn(z: encoding.Char(left)) => encoding.seen(left, z),
+      encoding.char_at(t, i), encoding.Char.char(left, Str.byte(t, i), 1), path
+    ),
+    eq.cong(
+      i64, encoding.Seen, fn(z: i64) => encoding.Seen.seen(z, 1, false), Str.byte(t, i), n, whole
+    ),
+  )
+}
+fn encoding.see_2(
+  ghost t: Str, ghost i: i64, ghost n: i64, ghost lo: 0 <= i, ghost in: i <= Str.len(t) - 2,
+  ghost is: 128 <= n && n < 2048, ghost ai: Eq(i64, Str.at(t, i), 192 + i64.shr_u(n, 6)),
+  ghost bi: Eq(i64, Str.at(t, i + 1), 128 + i64.and(n, 63))
+) -> Eq(encoding.Seen, encoding.seen_at(t, i), encoding.Seen.seen(n, 2, false)) {
+  ghost let left: i64 = Str.len(t) - i;
+  ghost let a: Eq(i64, Str.byte(t, i), 192 + i64.shr_u(n, 6)) = auto;
+  ghost let b: Eq(i64, Str.byte(t, i + 1), 128 + i64.and(n, 63)) = auto;
+  ghost let n2: Eq(i64, i64.and(n, 63), n - i64.shr_u(n, 6) * 64) = auto;
+  ghost let least: (
+    if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 }
+  ) <= Str.byte(t, i + 1) = auto;
+  ghost let most: Str.byte(t, i + 1)
+    <= (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 }) = auto;
+  ghost let path: Eq(
+    encoding.Char(left), encoding.char_at(t, i),
+    encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+  ) = eq.trans(
+    encoding.to_two(t, i, left, refl(i64, left), lo),
+    eq.trans(
+      lawseq.no(
+        encoding.Char(left),
+        Str.byte(t, i + 1)
+          < (if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 })
+          || (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 })
+            < Str.byte(t, i + 1),
+        fn(ghost h) => encoding.Char.bad(left, 1),
+        fn(ghost h) => if Str.byte(t, i) < 224 {
+          encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2)
+        } else {
+          if left < 3 {
+            encoding.Char.bad(left, 2)
+          } else {
+            if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+              encoding.Char.bad(left, 2)
+            } else {
+              if Str.byte(t, i) < 240 {
+                encoding.Char.char(
+                  left,
+                  (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                    + (Str.byte(t, i + 2) - 128),
+                  3
+                )
+              } else {
+                if left < 4 {
+                  encoding.Char.bad(left, 3)
+                } else {
+                  if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                    encoding.Char.bad(left, 3)
+                  } else {
+                    encoding.Char.char(
+                      left,
+                      (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                        + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                      4
+                    )
+                  }
+                }
+              }
+            }
+          }
+        },
+      ),
+      lawseq.yes(
+        encoding.Char(left), Str.byte(t, i) < 224,
+        fn(ghost h) => encoding.Char.char(
+          left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2
+        ),
+        fn(ghost h) => if left < 3 {
+          encoding.Char.bad(left, 2)
+        } else {
+          if Str.byte(t, i + 2) < 128 || 191 < Str.byte(t, i + 2) {
+            encoding.Char.bad(left, 2)
+          } else {
+            if Str.byte(t, i) < 240 {
+              encoding.Char.char(
+                left,
+                (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+                  + (Str.byte(t, i + 2) - 128),
+                3
+              )
+            } else {
+              if left < 4 {
+                encoding.Char.bad(left, 3)
+              } else {
+                if Str.byte(t, i + 3) < 128 || 191 < Str.byte(t, i + 3) {
+                  encoding.Char.bad(left, 3)
+                } else {
+                  encoding.Char.char(
+                    left,
+                    (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+                      + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+                    4
+                  )
+                }
+              }
+            }
+          }
+        },
+      ),
+    ),
+  );
+  ghost let whole: Eq(i64, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), n) = auto;
+  eq.trans(
+    eq.cong(
+      encoding.Char(left), encoding.Seen, fn(z: encoding.Char(left)) => encoding.seen(left, z),
+      encoding.char_at(t, i),
+      encoding.Char.char(left, (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), 2), path
+    ),
+    eq.cong(
+      i64, encoding.Seen, fn(z: i64) => encoding.Seen.seen(z, 2, false),
+      (Str.byte(t, i) - 192) * 64 + (Str.byte(t, i + 1) - 128), n, whole
+    ),
+  )
+}
+fn encoding.see_3(
+  ghost t: Str, ghost i: i64, ghost n: i64, ghost lo: 0 <= i, ghost in: i <= Str.len(t) - 3,
+  ghost is: 2048 <= n && n < 65536 && (n < 55296 || 57344 <= n),
+  ghost ai: Eq(i64, Str.at(t, i), 224 + i64.shr_u(n, 12)),
+  ghost bi: Eq(i64, Str.at(t, i + 1), 128 + i64.and(i64.shr_u(n, 6), 63)),
+  ghost ci: Eq(i64, Str.at(t, i + 2), 128 + i64.and(n, 63))
+) -> Eq(encoding.Seen, encoding.seen_at(t, i), encoding.Seen.seen(n, 3, false)) {
+  ghost let left: i64 = Str.len(t) - i;
+  ghost let a: Eq(i64, Str.byte(t, i), 224 + i64.shr_u(n, 12)) = auto;
+  ghost let b: Eq(i64, Str.byte(t, i + 1), 128 + i64.and(i64.shr_u(n, 6), 63)) = auto;
+  ghost let c: Eq(i64, Str.byte(t, i + 2), 128 + i64.and(n, 63)) = auto;
+  ghost let n1: Eq(
+    i64, i64.and(i64.shr_u(n, 6), 63), i64.shr_u(n, 6) - i64.shr_u(n, 12) * 64
+  ) = auto;
+  ghost let n2: Eq(i64, i64.and(n, 63), n - i64.shr_u(n, 6) * 64) = auto;
+  ghost let least: (
+    if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 }
+  ) <= Str.byte(t, i + 1) = auto;
+  ghost let most: Str.byte(t, i + 1)
+    <= (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 }) = auto;
+  ghost let path: Eq(
+    encoding.Char(left), encoding.char_at(t, i),
+    encoding.Char.char(
+      left,
+      (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64 + (Str.byte(t, i + 2) - 128),
+      3
+    ),
+  ) = eq.trans(
+    encoding.to_two(t, i, left, refl(i64, left), lo),
+    eq.trans(
+      encoding.to_four(t, i, left, refl(i64, left), lo),
+      encoding.to_three(t, i, left, refl(i64, left), lo)
+    ),
+  );
+  ghost let whole: Eq(
+    i64,
+    (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64 + (Str.byte(t, i + 2) - 128), n
+  ) = auto;
+  eq.trans(
+    eq.cong(
+      encoding.Char(left), encoding.Seen, fn(z: encoding.Char(left)) => encoding.seen(left, z),
+      encoding.char_at(t, i),
+      encoding.Char.char(
+        left,
+        (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64
+          + (Str.byte(t, i + 2) - 128),
+        3
+      ),
+      path
+    ),
+    eq.cong(
+      i64, encoding.Seen, fn(z: i64) => encoding.Seen.seen(z, 3, false),
+      (Str.byte(t, i) - 224) * 4096 + (Str.byte(t, i + 1) - 128) * 64 + (Str.byte(t, i + 2) - 128),
+      n, whole
+    ),
+  )
+}
+fn encoding.see_4(
+  ghost t: Str, ghost i: i64, ghost n: i64, ghost lo: 0 <= i, ghost in: i <= Str.len(t) - 4,
+  ghost is: 65536 <= n && n < 1114112, ghost ai: Eq(i64, Str.at(t, i), 240 + i64.shr_u(n, 18)),
+  ghost bi: Eq(i64, Str.at(t, i + 1), 128 + i64.and(i64.shr_u(n, 12), 63)),
+  ghost ci: Eq(i64, Str.at(t, i + 2), 128 + i64.and(i64.shr_u(n, 6), 63)),
+  ghost di: Eq(i64, Str.at(t, i + 3), 128 + i64.and(n, 63))
+) -> Eq(encoding.Seen, encoding.seen_at(t, i), encoding.Seen.seen(n, 4, false)) {
+  ghost let left: i64 = Str.len(t) - i;
+  ghost let a: Eq(i64, Str.byte(t, i), 240 + i64.shr_u(n, 18)) = auto;
+  ghost let b: Eq(i64, Str.byte(t, i + 1), 128 + i64.and(i64.shr_u(n, 12), 63)) = auto;
+  ghost let c: Eq(i64, Str.byte(t, i + 2), 128 + i64.and(i64.shr_u(n, 6), 63)) = auto;
+  ghost let d: Eq(i64, Str.byte(t, i + 3), 128 + i64.and(n, 63)) = auto;
+  ghost let n1: Eq(
+    i64, i64.and(i64.shr_u(n, 6), 63), i64.shr_u(n, 6) - i64.shr_u(n, 12) * 64
+  ) = auto;
+  ghost let n2: Eq(i64, i64.and(n, 63), n - i64.shr_u(n, 6) * 64) = auto;
+  ghost let n0: Eq(
+    i64, i64.and(i64.shr_u(n, 12), 63), i64.shr_u(n, 12) - i64.shr_u(n, 18) * 64
+  ) = auto;
+  ghost let least: (
+    if Str.byte(t, i) == 224 { 160 } else if Str.byte(t, i) == 240 { 144 } else { 128 }
+  ) <= Str.byte(t, i + 1) = auto;
+  ghost let most: Str.byte(t, i + 1)
+    <= (if Str.byte(t, i) == 237 { 159 } else if Str.byte(t, i) == 244 { 143 } else { 191 }) = auto;
+  ghost let path: Eq(
+    encoding.Char(left), encoding.char_at(t, i),
+    encoding.Char.char(
+      left,
+      (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+        + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+      4
+    ),
+  ) = eq.trans(
+    encoding.to_two(t, i, left, refl(i64, left), lo),
+    eq.trans(
+      encoding.to_four(t, i, left, refl(i64, left), lo),
+      eq.trans(
+        encoding.to_last(t, i, left, refl(i64, left), lo),
+        encoding.last_of_four(t, i, left, refl(i64, left), lo)
+      ),
+    ),
+  );
+  ghost let whole: Eq(
+    i64,
+    (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+      + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+    n
+  ) = auto;
+  eq.trans(
+    eq.cong(
+      encoding.Char(left), encoding.Seen, fn(z: encoding.Char(left)) => encoding.seen(left, z),
+      encoding.char_at(t, i),
+      encoding.Char.char(
+        left,
+        (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+          + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+        4
+      ),
+      path
+    ),
+    eq.cong(
+      i64, encoding.Seen, fn(z: i64) => encoding.Seen.seen(z, 4, false),
+      (Str.byte(t, i) - 240) * 262144 + (Str.byte(t, i + 1) - 128) * 4096
+        + (Str.byte(t, i + 2) - 128) * 64 + (Str.byte(t, i + 3) - 128),
+      n, whole
+    ),
+  )
+}
+
+// ----- What `text.push_char` writes -----
+
+// What `text.push_char` appends for `n`, which is a character: `encoding.char_at` reads it there from every text that begins with it.
+type encoding.Put(s: Str, n: i64, to: Str) {
+  put(
+    ghost begins: text.Begins(to, s),
+    ghost len: Eq(i64, Str.len(to), Str.len(s) + encoding.size(n)),
+    ghost see: (ghost t: Str) -> (ghost b: text.Begins(t, to))
+      -> Eq(
+        encoding.Seen, encoding.seen_at(t, Str.len(s)),
+        encoding.Seen.seen(n, encoding.size(n), false)
+      ),
+  ),
+}
+fn encoding.put_1(
+  ghost s: Str, ghost n: i64, ghost room: Str.len(s) < 8000000000000000000,
+  ghost is: 0 <= n && n < 128
+) -> encoding.Put(s, n, text.push_byte(s, n)) {
+  ghost let nn = Str.len_nonneg(s);
+  ghost let size: Eq(i64, encoding.size(n), 1) = auto;
+  ghost let s1: Str = text.push_byte(s, n);
+  ghost let l1: Eq(i64, Str.len(s1), Str.len(s) + 1) = text.len_push(s, n);
+  ghost let b1: text.Begins(s1, s) = text.begins_byte(s, n);
+  encoding.Put.put(s, n, s1, b1, auto, fn(ghost t, ghost b) => {
+    ghost let r1: text.Begins(t, s1) = text.begins_on(t, s1, s1, b, text.begins_self(s1));
+    ghost let a1: Eq(i64, Str.at(t, Str.len(s)), n) = eq.trans(
+      r1.at(Str.len(s), auto),
+      eq.trans(
+        text.at_push(s, n, Str.len(s)),
+        text.push_same(n, Str.len(s), Str.len(s), Str.at(s, Str.len(s)))
+      ),
+    );
+    ghost let bl = b.len;
+    eq.trans(
+      encoding.see_1(t, Str.len(s), n, nn, auto, is, a1),
+      eq.cong(
+        i64, encoding.Seen, fn(z: i64) => encoding.Seen.seen(n, z, false), 1, encoding.size(n),
+        eq.sym(size)
+      ),
+    )
+  })
+}
+fn encoding.put_2(
+  ghost s: Str, ghost n: i64, ghost room: Str.len(s) < 8000000000000000000,
+  ghost is: 128 <= n && n < 2048
+) -> encoding.Put(
+  s, n, text.push_byte(text.push_byte(s, 192 + i64.shr_u(n, 6)), 128 + i64.and(n, 63))
+) {
+  ghost let nn = Str.len_nonneg(s);
+  ghost let size: Eq(i64, encoding.size(n), 2) = auto;
+  ghost let s1: Str = text.push_byte(s, 192 + i64.shr_u(n, 6));
+  ghost let l1: Eq(i64, Str.len(s1), Str.len(s) + 1) = text.len_push(s, 192 + i64.shr_u(n, 6));
+  ghost let b1: text.Begins(s1, s) = text.begins_byte(s, 192 + i64.shr_u(n, 6));
+  ghost let s2: Str = text.push_byte(s1, 128 + i64.and(n, 63));
+  ghost let l2: Eq(i64, Str.len(s2), Str.len(s1) + 1) = text.len_push(s1, 128 + i64.and(n, 63));
+  ghost let b2: text.Begins(s2, s1) = text.begins_byte(s1, 128 + i64.and(n, 63));
+  encoding.Put.put(s, n, s2, text.begins_on(s2, s1, s, b2, b1), auto, fn(ghost t, ghost b) => {
+    ghost let r1: text.Begins(t, s1) = text.begins_on(t, s2, s1, b, b2);
+    ghost let a1: Eq(i64, Str.at(t, Str.len(s)), 192 + i64.shr_u(n, 6)) = eq.trans(
+      r1.at(Str.len(s), auto),
+      eq.trans(
+        text.at_push(s, 192 + i64.shr_u(n, 6), Str.len(s)),
+        text.push_same(192 + i64.shr_u(n, 6), Str.len(s), Str.len(s), Str.at(s, Str.len(s)))
+      ),
+    );
+    ghost let r2: text.Begins(t, s2) = text.begins_on(t, s2, s2, b, text.begins_self(s2));
+    ghost let a2: Eq(i64, Str.at(t, Str.len(s) + 1), 128 + i64.and(n, 63)) = eq.trans(
+      r2.at(Str.len(s) + 1, auto),
+      eq.trans(
+        text.at_push(s1, 128 + i64.and(n, 63), Str.len(s) + 1),
+        text.push_same(
+          128 + i64.and(n, 63), Str.len(s) + 1, Str.len(s1), Str.at(s1, Str.len(s) + 1)
+        ),
+      ),
+    );
+    ghost let bl = b.len;
+    eq.trans(
+      encoding.see_2(t, Str.len(s), n, nn, auto, is, a1, a2),
+      eq.cong(
+        i64, encoding.Seen, fn(z: i64) => encoding.Seen.seen(n, z, false), 2, encoding.size(n),
+        eq.sym(size)
+      ),
+    )
+  })
+}
+fn encoding.put_3(
+  ghost s: Str, ghost n: i64, ghost room: Str.len(s) < 8000000000000000000,
+  ghost is: 2048 <= n && n < 65536 && (n < 55296 || 57344 <= n)
+) -> encoding.Put(
+  s, n,
+  text.push_byte(
+    text.push_byte(text.push_byte(s, 224 + i64.shr_u(n, 12)), 128 + i64.and(i64.shr_u(n, 6), 63)),
+    128 + i64.and(n, 63)
+  ),
+) {
+  ghost let nn = Str.len_nonneg(s);
+  ghost let size: Eq(i64, encoding.size(n), 3) = auto;
+  ghost let s1: Str = text.push_byte(s, 224 + i64.shr_u(n, 12));
+  ghost let l1: Eq(i64, Str.len(s1), Str.len(s) + 1) = text.len_push(s, 224 + i64.shr_u(n, 12));
+  ghost let b1: text.Begins(s1, s) = text.begins_byte(s, 224 + i64.shr_u(n, 12));
+  ghost let s2: Str = text.push_byte(s1, 128 + i64.and(i64.shr_u(n, 6), 63));
+  ghost let l2: Eq(i64, Str.len(s2), Str.len(s1) + 1) = text.len_push(
+    s1, 128 + i64.and(i64.shr_u(n, 6), 63)
+  );
+  ghost let b2: text.Begins(s2, s1) = text.begins_byte(s1, 128 + i64.and(i64.shr_u(n, 6), 63));
+  ghost let s3: Str = text.push_byte(s2, 128 + i64.and(n, 63));
+  ghost let l3: Eq(i64, Str.len(s3), Str.len(s2) + 1) = text.len_push(s2, 128 + i64.and(n, 63));
+  ghost let b3: text.Begins(s3, s2) = text.begins_byte(s2, 128 + i64.and(n, 63));
+  encoding.Put.put(
+    s, n, s3, text.begins_on(s3, s2, s, b3, text.begins_on(s2, s1, s, b2, b1)), auto, fn(
+      ghost t, ghost b
+    ) => {
+      ghost let r1: text.Begins(t, s1) = text.begins_on(
+        t, s3, s1, b, text.begins_on(s3, s2, s1, b3, b2)
+      );
+      ghost let a1: Eq(i64, Str.at(t, Str.len(s)), 224 + i64.shr_u(n, 12)) = eq.trans(
+        r1.at(Str.len(s), auto),
+        eq.trans(
+          text.at_push(s, 224 + i64.shr_u(n, 12), Str.len(s)),
+          text.push_same(224 + i64.shr_u(n, 12), Str.len(s), Str.len(s), Str.at(s, Str.len(s)))
+        ),
+      );
+      ghost let r2: text.Begins(t, s2) = text.begins_on(t, s3, s2, b, b3);
+      ghost let a2: Eq(
+        i64, Str.at(t, Str.len(s) + 1), 128 + i64.and(i64.shr_u(n, 6), 63)
+      ) = eq.trans(
+        r2.at(Str.len(s) + 1, auto),
+        eq.trans(
+          text.at_push(s1, 128 + i64.and(i64.shr_u(n, 6), 63), Str.len(s) + 1),
+          text.push_same(
+            128 + i64.and(i64.shr_u(n, 6), 63), Str.len(s) + 1, Str.len(s1),
+            Str.at(s1, Str.len(s) + 1)
+          ),
+        ),
+      );
+      ghost let r3: text.Begins(t, s3) = text.begins_on(t, s3, s3, b, text.begins_self(s3));
+      ghost let a3: Eq(i64, Str.at(t, Str.len(s) + 2), 128 + i64.and(n, 63)) = eq.trans(
+        r3.at(Str.len(s) + 2, auto),
+        eq.trans(
+          text.at_push(s2, 128 + i64.and(n, 63), Str.len(s) + 2),
+          text.push_same(
+            128 + i64.and(n, 63), Str.len(s) + 2, Str.len(s2), Str.at(s2, Str.len(s) + 2)
+          ),
+        ),
+      );
+      ghost let bl = b.len;
+      eq.trans(
+        encoding.see_3(t, Str.len(s), n, nn, auto, is, a1, a2, a3),
+        eq.cong(
+          i64, encoding.Seen, fn(z: i64) => encoding.Seen.seen(n, z, false), 3, encoding.size(n),
+          eq.sym(size)
+        ),
+      )
+    },
+  )
+}
+fn encoding.put_4(
+  ghost s: Str, ghost n: i64, ghost room: Str.len(s) < 8000000000000000000,
+  ghost is: 65536 <= n && n < 1114112
+) -> encoding.Put(
+  s, n,
+  text.push_byte(
+    text.push_byte(
+      text.push_byte(
+        text.push_byte(s, 240 + i64.shr_u(n, 18)), 128 + i64.and(i64.shr_u(n, 12), 63)
+      ),
+      128 + i64.and(i64.shr_u(n, 6), 63)
+    ),
+    128 + i64.and(n, 63)
+  ),
+) {
+  ghost let nn = Str.len_nonneg(s);
+  ghost let size: Eq(i64, encoding.size(n), 4) = auto;
+  ghost let s1: Str = text.push_byte(s, 240 + i64.shr_u(n, 18));
+  ghost let l1: Eq(i64, Str.len(s1), Str.len(s) + 1) = text.len_push(s, 240 + i64.shr_u(n, 18));
+  ghost let b1: text.Begins(s1, s) = text.begins_byte(s, 240 + i64.shr_u(n, 18));
+  ghost let s2: Str = text.push_byte(s1, 128 + i64.and(i64.shr_u(n, 12), 63));
+  ghost let l2: Eq(i64, Str.len(s2), Str.len(s1) + 1) = text.len_push(
+    s1, 128 + i64.and(i64.shr_u(n, 12), 63)
+  );
+  ghost let b2: text.Begins(s2, s1) = text.begins_byte(s1, 128 + i64.and(i64.shr_u(n, 12), 63));
+  ghost let s3: Str = text.push_byte(s2, 128 + i64.and(i64.shr_u(n, 6), 63));
+  ghost let l3: Eq(i64, Str.len(s3), Str.len(s2) + 1) = text.len_push(
+    s2, 128 + i64.and(i64.shr_u(n, 6), 63)
+  );
+  ghost let b3: text.Begins(s3, s2) = text.begins_byte(s2, 128 + i64.and(i64.shr_u(n, 6), 63));
+  ghost let s4: Str = text.push_byte(s3, 128 + i64.and(n, 63));
+  ghost let l4: Eq(i64, Str.len(s4), Str.len(s3) + 1) = text.len_push(s3, 128 + i64.and(n, 63));
+  ghost let b4: text.Begins(s4, s3) = text.begins_byte(s3, 128 + i64.and(n, 63));
+  encoding.Put.put(
+    s, n, s4,
+    text.begins_on(s4, s3, s, b4, text.begins_on(s3, s2, s, b3, text.begins_on(s2, s1, s, b2, b1))),
+    auto, fn(ghost t, ghost b) => {
+      ghost let r1: text.Begins(t, s1) = text.begins_on(
+        t, s4, s1, b, text.begins_on(s4, s3, s1, b4, text.begins_on(s3, s2, s1, b3, b2))
+      );
+      ghost let a1: Eq(i64, Str.at(t, Str.len(s)), 240 + i64.shr_u(n, 18)) = eq.trans(
+        r1.at(Str.len(s), auto),
+        eq.trans(
+          text.at_push(s, 240 + i64.shr_u(n, 18), Str.len(s)),
+          text.push_same(240 + i64.shr_u(n, 18), Str.len(s), Str.len(s), Str.at(s, Str.len(s)))
+        ),
+      );
+      ghost let r2: text.Begins(t, s2) = text.begins_on(
+        t, s4, s2, b, text.begins_on(s4, s3, s2, b4, b3)
+      );
+      ghost let a2: Eq(
+        i64, Str.at(t, Str.len(s) + 1), 128 + i64.and(i64.shr_u(n, 12), 63)
+      ) = eq.trans(
+        r2.at(Str.len(s) + 1, auto),
+        eq.trans(
+          text.at_push(s1, 128 + i64.and(i64.shr_u(n, 12), 63), Str.len(s) + 1),
+          text.push_same(
+            128 + i64.and(i64.shr_u(n, 12), 63), Str.len(s) + 1, Str.len(s1),
+            Str.at(s1, Str.len(s) + 1)
+          ),
+        ),
+      );
+      ghost let r3: text.Begins(t, s3) = text.begins_on(t, s4, s3, b, b4);
+      ghost let a3: Eq(
+        i64, Str.at(t, Str.len(s) + 2), 128 + i64.and(i64.shr_u(n, 6), 63)
+      ) = eq.trans(
+        r3.at(Str.len(s) + 2, auto),
+        eq.trans(
+          text.at_push(s2, 128 + i64.and(i64.shr_u(n, 6), 63), Str.len(s) + 2),
+          text.push_same(
+            128 + i64.and(i64.shr_u(n, 6), 63), Str.len(s) + 2, Str.len(s2),
+            Str.at(s2, Str.len(s) + 2)
+          ),
+        ),
+      );
+      ghost let r4: text.Begins(t, s4) = text.begins_on(t, s4, s4, b, text.begins_self(s4));
+      ghost let a4: Eq(i64, Str.at(t, Str.len(s) + 3), 128 + i64.and(n, 63)) = eq.trans(
+        r4.at(Str.len(s) + 3, auto),
+        eq.trans(
+          text.at_push(s3, 128 + i64.and(n, 63), Str.len(s) + 3),
+          text.push_same(
+            128 + i64.and(n, 63), Str.len(s) + 3, Str.len(s3), Str.at(s3, Str.len(s) + 3)
+          ),
+        ),
+      );
+      ghost let bl = b.len;
+      eq.trans(
+        encoding.see_4(t, Str.len(s), n, nn, auto, is, a1, a2, a3, a4),
+        eq.cong(
+          i64, encoding.Seen, fn(z: i64) => encoding.Seen.seen(n, z, false), 4, encoding.size(n),
+          eq.sym(size)
+        ),
+      )
+    },
+  )
+}
+
+fn encoding.put_real(
+  ghost s: Str, ghost n: i64, ghost room: Str.len(s) < 8000000000000000000,
+  ghost real: encoding.real(n)
+) -> encoding.Put(s, n, text.push_char(s, n)) {
+  ghost let r: encoding.Put(s, n, text.push_char(s, n)) = if n < 128 {
+    eq.subst(
+      Str, fn(z: Str) => encoding.Put(s, n, z), text.push_byte(s, n), text.push_char(s, n), auto,
+      encoding.put_1(s, n, room)
+    )
+  } else if n < 2048 {
+    eq.subst(
+      Str, fn(z: Str) => encoding.Put(s, n, z),
+      text.push_byte(text.push_byte(s, 192 + i64.shr_u(n, 6)), 128 + i64.and(n, 63)),
+      text.push_char(s, n), auto, encoding.put_2(s, n, room)
+    )
+  } else if n < 65536 {
+    eq.subst(
+      Str, fn(z: Str) => encoding.Put(s, n, z),
+      text.push_byte(
+        text.push_byte(
+          text.push_byte(s, 224 + i64.shr_u(n, 12)), 128 + i64.and(i64.shr_u(n, 6), 63)
+        ),
+        128 + i64.and(n, 63)
+      ),
+      text.push_char(s, n), auto, encoding.put_3(s, n, room)
+    )
+  } else {
+    eq.subst(
+      Str, fn(z: Str) => encoding.Put(s, n, z),
+      text.push_byte(
+        text.push_byte(
+          text.push_byte(
+            text.push_byte(s, 240 + i64.shr_u(n, 18)), 128 + i64.and(i64.shr_u(n, 12), 63)
+          ),
+          128 + i64.and(i64.shr_u(n, 6), 63)
+        ),
+        128 + i64.and(n, 63)
+      ),
+      text.push_char(s, n), auto, encoding.put_4(s, n, room)
+    )
+  };
+  encoding.Put.put(s, n, text.push_char(s, n), r.begins, r.len, r.see)
+}
+// What `text.push_char` appended for `n` is read from every text that begins with the result: the character, or U+FFFD for a number
+// that is none.
+fn encoding.char_back(
+  ghost s: Str, ghost n: i64, ghost room: Str.len(s) < 8000000000000000000
+) -> encoding.Put(s, encoding.written(n), text.push_char(s, n)) {
+  ghost let r: encoding.Put(s, encoding.written(n), text.push_char(s, n)) = if encoding.real(
+    n
+  ) with yes {
+    eq.subst(
+      i64, fn(z: i64) => encoding.Put(s, z, text.push_char(s, n)), n, encoding.written(n), auto,
+      encoding.put_real(s, n, room, yes)
+    )
+  } else {
+    ghost let e: Eq(i64, 65533, encoding.written(n)) = auto;
+    ghost let w: Eq(Str, text.push_char(s, 65533), text.push_char(s, n)) = auto;
+    eq.subst(
+      i64, fn(z: i64) => encoding.Put(s, z, text.push_char(s, n)), 65533, encoding.written(n), e,
+      eq.subst(
+        Str, fn(z: Str) => encoding.Put(s, 65533, z), text.push_char(s, 65533),
+        text.push_char(s, n), w, encoding.put_real(s, 65533, room)
+      ),
+    )
+  };
+  encoding.Put.put(s, encoding.written(n), text.push_char(s, n), r.begins, r.len, r.see)
+}
+
+//#LOOP
+
+// ----- A whole text -----
+
+// One step of `encoding.fold_from`: it takes the character that `encoding.seen_at` tells.
+fn encoding.seen_ok(left: i64, x: encoding.Char(left)) -> Eq(
+  Bool, 0 <= encoding.seen(left, x).size && encoding.seen(left, x).size <= 4, true
+) {
+  match x {
+    char(code, size, real, fits) => auto,
+    bad(size, fits) => auto,
+    done(none) => auto,
+  }
+}
+fn encoding.fold_go(
+  ghost A: Own, ghost t: Str, ghost i: i64, ghost lo: 0 <= i, ghost hi: i < 9000000000000000000,
+  ghost r: A, ghost f: (acc: A, c: i64) -> A, ghost x: encoding.Char(Str.len(t) - i),
+  ghost more: !encoding.seen(Str.len(t) - i, x).done,
+  ghost ok: 0 <= encoding.seen(Str.len(t) - i, x).size && encoding.seen(Str.len(t) - i, x).size <= 4
+) -> Eq(
+  A, match x {
+    char(code, size, _, _) => encoding.fold_from(A, t, i + size, f(r, code), f),
+    bad(size, _) => encoding.fold_from(A, t, i + size, f(r, 65533), f),
+    done(_) => r,
+  },
+  encoding.fold_from(
+    A, t, i + encoding.seen(Str.len(t) - i, x).size, f(r, encoding.seen(Str.len(t) - i, x).code), f
+  ),
+) {
+  auto
+}
+
+fn encoding.fold_same(
+  ghost A: Own, ghost t: Str, ghost i: i64, ghost p: i64, ghost r: A, ghost q: A,
+  ghost f: (acc: A, c: i64) -> A, ghost lo: 0 <= i, ghost ip: Eq(i64, i, p), ghost rq: Eq(A, r, q)
+) -> Eq(A, encoding.fold_from(A, t, i, r, f), encoding.fold_from(A, t, p, q, f))
+  where lp: 0 <= p {
+  auto
+}
+fn encoding.seen_same(
+  ghost t: Str, ghost i: i64, ghost p: i64, ghost ip: Eq(i64, i, p)
+) -> Eq(encoding.Seen, encoding.seen_at(t, i, lo), encoding.seen_at(t, p, lp))
+  where lo: 0 <= i, lp: 0 <= p {
+  auto
+}
+fn encoding.fold_step(
+  ghost A: Own, ghost t: Str, ghost i: i64, ghost r: A, ghost f: (acc: A, c: i64) -> A,
+  ghost c: i64, ghost k: i64, ghost p: i64, ghost lo: 0 <= i, ghost hi: i < 9000000000000000000,
+  ghost here: Eq(i64, i + k, p), ghost kin: 0 <= k && k <= 4,
+  ghost see: Eq(encoding.Seen, encoding.seen_at(t, i, lo), encoding.Seen.seen(c, k, false))
+) -> Eq(A, encoding.fold_from(A, t, i, r, f, lo), encoding.fold_from(A, t, p, f(r, c), f)) {
+  ghost let more: !encoding.seen_at(t, i, lo).done = eq.subst(
+    encoding.Seen, fn(z: encoding.Seen) => Eq(Bool, !z.done, true), encoding.Seen.seen(c, k, false),
+    encoding.seen_at(t, i, lo), eq.sym(see), refl(Bool, true)
+  );
+  ghost let ok = encoding.seen_ok(Str.len(t) - i, encoding.char_at(t, i));
+  ghost let sk: Eq(i64, encoding.seen_at(t, i, lo).size, k) = eq.cong(
+    encoding.Seen, i64, fn(z: encoding.Seen) => z.size, encoding.seen_at(t, i, lo),
+    encoding.Seen.seen(c, k, false), see
+  );
+  ghost let sc: Eq(i64, encoding.seen_at(t, i, lo).code, c) = eq.cong(
+    encoding.Seen, i64, fn(z: encoding.Seen) => z.code, encoding.seen_at(t, i, lo),
+    encoding.Seen.seen(c, k, false), see
+  );
+  ghost let go = encoding.fold_go(A, t, i, lo, hi, r, f, encoding.char_at(t, i), more, ok);
+  eq.trans(
+    encoding.fold_from.unfold(A, t, i, r, f, lo),
+    eq.trans(
+      go,
+      encoding.fold_same(
+        A, t, i + encoding.seen_at(t, i, lo).size, p, f(r, encoding.seen_at(t, i, lo).code),
+        f(r, c), f, auto, auto,
+        eq.cong(i64, A, fn(z: i64) => f(r, z), encoding.seen_at(t, i, lo).code, c, sc)
+      ),
+    ),
+  )
+}
+fn encoding.fold_end(
+  ghost A: Own, ghost t: Str, ghost i: i64, ghost r: A, ghost f: (acc: A, c: i64) -> A,
+  ghost lo: 0 <= i, ghost end: Str.len(t) <= i
+) -> Eq(A, encoding.fold_from(A, t, i, r, f, lo), r) {
+  auto
+}
+
+// What `f` makes of the characters of `v` from `i` on, with U+FFFD for a number that is none.
+fn encoding.read_all(ghost A: Own, ref v: vec.Vec(i64), i: i64, r: A, f: (acc: A, c: i64) -> A) -> A
+  where 0 <= i decreases vec.len(v) - i {
+  if i < vec.len(v) { encoding.read_all(v, i + 1, f(r, encoding.written(v[i])), f) } else { r }
+}
+
+// Every character appended leaves what stood before it, and takes at most four bytes.
+type encoding.Written(s: Str, t: Str, most: i64) {
+  written(ghost begins: text.Begins(t, s), ghost few: Str.len(t) <= Str.len(s) + most),
+}
+fn encoding.written_is(
+  ghost v: vec.Vec(i64), ghost i: i64, ghost s: Str, ghost lo: 0 <= i, ghost hi: i <= vec.len(v),
+  ghost short: vec.len(v) < 1000000000000000000, ghost room: Str.len(s) <= 4 * i
+) -> encoding.Written(s, encoding.of_chars_from(v, i, s, lo), 4 * (vec.len(v) - i))
+  decreases vec.len(v) - i {
+  ghost let r: encoding.Written(s, encoding.of_chars_from(v, i, s, lo), 4 * (vec.len(v) - i)) = if i
+    < vec.len(v) {
+    ghost let n: i64 = vec.at(v, i);
+    ghost let p = encoding.char_back(s, n);
+    ghost let pl = p.len;
+    ghost let size: 1 <= encoding.size(encoding.written(n))
+      && encoding.size(encoding.written(n)) <= 4 = auto;
+    ghost let w = encoding.written_is(v, i + 1, text.push_char(s, n), auto, auto, short);
+    ghost let wf = w.few;
+    ghost let u: Eq(
+      Str, encoding.of_chars_from(v, i, s, lo),
+      encoding.of_chars_from(v, i + 1, text.push_char(s, n))
+    ) = eq.trans(
+      encoding.of_chars_from.unfold(v, i, s, lo),
+      lawseq.yes(
+        Str, i < vec.len(v),
+        fn(ghost h) => encoding.of_chars_from(v, i + 1, text.push_char(s, vec.at(v, i))),
+        fn(ghost h) => s
+      ),
+    );
+    eq.subst(
+      Str, fn(z: Str) => encoding.Written(s, z, 4 * (vec.len(v) - i)),
+      encoding.of_chars_from(v, i + 1, text.push_char(s, n)), encoding.of_chars_from(v, i, s, lo),
+      eq.sym(u),
+      encoding.Written.written(
+        s, encoding.of_chars_from(v, i + 1, text.push_char(s, n)), 4 * (vec.len(v) - i),
+        text.begins_on(
+          encoding.of_chars_from(v, i + 1, text.push_char(s, n)), text.push_char(s, n), s, w.begins,
+          p.begins
+        ),
+      ),
+    )
+  } else {
+    ghost let u: Eq(Str, encoding.of_chars_from(v, i, s, lo), s) = eq.trans(
+      encoding.of_chars_from.unfold(v, i, s, lo), auto
+    );
+    eq.subst(
+      Str, fn(z: Str) => encoding.Written(s, z, 4 * (vec.len(v) - i)), s,
+      encoding.of_chars_from(v, i, s, lo), eq.sym(u),
+      encoding.Written.written(s, s, 4 * (vec.len(v) - i), text.begins_self(s))
+    )
+  };
+  encoding.Written.written(
+    s, encoding.of_chars_from(v, i, s, lo), 4 * (vec.len(v) - i), r.begins, r.few
+  )
+}
+fn encoding.read_is(
+  ghost A: Own, ghost v: vec.Vec(i64), ghost i: i64, ghost s: Str, ghost t: Str, ghost at: i64,
+  ghost lo2: 0 <= at, ghost r: A, ghost f: (acc: A, c: i64) -> A, ghost lo: 0 <= i,
+  ghost hi: i <= vec.len(v), ghost short: vec.len(v) < 1000000000000000000,
+  ghost room: Str.len(s) <= 4 * i, ghost here: at == Str.len(s),
+  ghost is: Eq(Str, t, encoding.of_chars_from(v, i, s, lo))
+) -> Eq(A, encoding.fold_from(A, t, at, r, f, lo2), encoding.read_all(A, v, i, r, f, lo))
+  decreases vec.len(v) - i {
+  ghost let e: Eq(
+    A, encoding.fold_from(A, t, at, r, f, lo2), encoding.read_all(A, v, i, r, f, lo)
+  ) = if i < vec.len(v) {
+    ghost let n: i64 = vec.at(v, i);
+    ghost let c: i64 = encoding.written(n);
+    ghost let k: i64 = encoding.size(c);
+    ghost let q: Str = text.push_char(s, n);
+    ghost let p = encoding.char_back(s, n);
+    ghost let pl: Eq(i64, Str.len(q), Str.len(s) + k) = p.len;
+    ghost let size: 1 <= k && k <= 4 = auto;
+    ghost let w = encoding.written_is(v, i + 1, q, auto, auto, short);
+    ghost let u: Eq(
+      Str, encoding.of_chars_from(v, i, s, lo), encoding.of_chars_from(v, i + 1, q)
+    ) = eq.trans(
+      encoding.of_chars_from.unfold(v, i, s, lo),
+      lawseq.yes(
+        Str, i < vec.len(v),
+        fn(ghost h) => encoding.of_chars_from(v, i + 1, text.push_char(s, vec.at(v, i))),
+        fn(ghost h) => s
+      ),
+    );
+    ghost let tq: Eq(Str, t, encoding.of_chars_from(v, i + 1, q)) = eq.trans(is, u);
+    ghost let see = p.see(
+      t,
+      eq.subst(
+        Str, fn(z: Str) => text.Begins(z, q), encoding.of_chars_from(v, i + 1, q), t, eq.sym(tq),
+        w.begins
+      ),
+    );
+    ghost let see2: Eq(
+      encoding.Seen, encoding.seen_at(t, at, lo2), encoding.Seen.seen(c, k, false)
+    ) = eq.trans(encoding.seen_same(t, at, Str.len(s), auto, lo2), see);
+    ghost let rec = encoding.read_is(
+      A, v, i + 1, q, t, at + k, auto, f(r, c), f, auto, auto, short, auto, auto, tq
+    );
+    eq.trans(
+      encoding.fold_step(A, t, at, r, f, c, k, at + k, lo2, auto, refl(i64, at + k), auto, see2),
+      eq.trans(
+        rec,
+        eq.sym(
+          eq.trans(
+            encoding.read_all.unfold(A, v, i, r, f, lo),
+            lawseq.yes(
+              A, i < vec.len(v),
+              fn(ghost h) => encoding.read_all(
+                A, v, i + 1, f(r, encoding.written(vec.at(v, i))), f
+              ),
+              fn(ghost h) => r
+            ),
+          ),
+        ),
+      ),
+    )
+  } else {
+    ghost let u: Eq(Str, t, s) = eq.trans(
+      is,
+      eq.trans(
+        encoding.of_chars_from.unfold(v, i, s, lo),
+        lawseq.no(
+          Str, i < vec.len(v),
+          fn(ghost h) => encoding.of_chars_from(v, i + 1, text.push_char(s, vec.at(v, i))),
+          fn(ghost h) => s
+        ),
+      ),
+    );
+    ghost let l: Eq(i64, Str.len(t), Str.len(s)) = eq.cong(
+      Str, i64, fn(ref z: Str) => Str.len(z), t, s, u
+    );
+    eq.trans(
+      encoding.fold_end(A, t, at, r, f, lo2),
+      eq.sym(
+        eq.trans(
+          encoding.read_all.unfold(A, v, i, r, f, lo),
+          lawseq.no(
+            A, i < vec.len(v),
+            fn(ghost h) => encoding.read_all(A, v, i + 1, f(r, encoding.written(vec.at(v, i))), f),
+            fn(ghost h) => r
+          ),
+        ),
+      ),
+    )
+  };
+  eq.trans(e, refl(A, encoding.read_all(A, v, i, r, f, lo)))
+}
+
+// ----- The laws -----
+
+// `encoding.fold` gives `f` the characters that `encoding.of_chars` wrote, one after the other.
+fn encoding.fold_back(
+  ghost A: Own, ghost v: vec.Vec(i64), ghost r: A, ghost f: (acc: A, c: i64) -> A
+) -> Eq(A, encoding.fold(A, encoding.of_chars(v), r, f), encoding.read_all(A, v, 0, r, f))
+  where short: vec.len(v) < 1000000000000000000 {
+  ghost let e: Eq(i64, 0, Str.len("")) = auto;
+  encoding.read_is(
+    A, v, 0, "", encoding.of_chars(v), 0, refl(Bool, true), r, f, refl(Bool, true), auto, short,
+    auto, auto, refl(Str, encoding.of_chars(v))
+  )
+}
+fn encoding.read_real(
+  ghost v: vec.Vec(i64), ghost i: i64, ghost r: vec.Vec(i64), ghost lo: 0 <= i,
+  ghost hi: i <= vec.len(v), ghost short: vec.len(v) < 1000000000000000000,
+  ghost here: Eq(i64, vec.len(r), i),
+  ghost same: (ghost j: i64) -> (ghost to: j < i)
+    -> Eq(lawseq.Opt(i64), lawseq.at(r, j), lawseq.at(v, j)),
+  ghost real: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(v))
+    -> encoding.real(vec.at(v, j)),
+) -> Eq(vec.Vec(i64), encoding.read_all(vec.Vec(i64), v, i, r, fn(a, c) => vec.push(a, c), lo), v)
+  decreases vec.len(v) - i {
+  ghost let e: Eq(
+    vec.Vec(i64), encoding.read_all(vec.Vec(i64), v, i, r, fn(a, c) => vec.push(a, c), lo), v
+  ) = if i < vec.len(v) {
+    ghost let n: i64 = vec.at(v, i);
+    ghost let ok = real(i, auto, auto);
+    ghost let w: Eq(i64, encoding.written(n), n) = auto;
+    ghost let next: vec.Vec(i64) = vec.push(r, n);
+    ghost let ln: Eq(i64, vec.len(next), vec.len(r) + 1) = vec.len_push(r, n);
+    ghost let rec = encoding.read_real(
+      v, i + 1, next, auto, auto, short, auto,
+      fn(ghost j, ghost to) => if j == i with last {
+        eq.trans(
+          lawseq.at_push_last(i64, r, n, j),
+          eq.sym(eq.trans(lawseq.at_same(i64, v, j, i), lawseq.at_is(i64, v, i)))
+        )
+      } else {
+        eq.trans(lawseq.at_push_other(i64, r, n, j), same(j, auto))
+      },
+      real
+    );
+    eq.trans(
+      eq.trans(
+        encoding.read_all.unfold(vec.Vec(i64), v, i, r, fn(a, c) => vec.push(a, c), lo),
+        lawseq.yes(
+          vec.Vec(i64), i < vec.len(v),
+          fn(ghost h) => encoding.read_all(
+            vec.Vec(i64), v, i + 1, vec.push(r, encoding.written(vec.at(v, i))),
+            fn(a, c) => vec.push(a, c)
+          ),
+          fn(ghost h) => r
+        ),
+      ),
+      eq.trans(
+        eq.cong(
+          i64, vec.Vec(i64),
+          fn(z: i64) => encoding.read_all(
+            vec.Vec(i64), v, i + 1, vec.push(r, z), fn(a, c) => vec.push(a, c)
+          ),
+          encoding.written(n), n, w
+        ),
+        rec
+      ),
+    )
+  } else {
+    eq.trans(
+      eq.trans(
+        encoding.read_all.unfold(vec.Vec(i64), v, i, r, fn(a, c) => vec.push(a, c), lo),
+        lawseq.no(
+          vec.Vec(i64), i < vec.len(v),
+          fn(ghost h) => encoding.read_all(
+            vec.Vec(i64), v, i + 1, vec.push(r, encoding.written(vec.at(v, i))),
+            fn(a, c) => vec.push(a, c)
+          ),
+          fn(ghost h) => r
+        ),
+      ),
+      vec.ext(
+        i64, r, v, auto,
+        fn(ghost j, ghost a, ghost b, ghost c) => eq.trans(
+          vec.at_irrel(i64, r, j, a, b),
+          eq.trans(
+            lawseq.some_is(
+              i64, vec.at(r, j), vec.at(v, j),
+              eq.trans(
+                eq.sym(lawseq.at_is(i64, r, j)), eq.trans(same(j, auto), lawseq.at_is(i64, v, j))
+              ),
+            ),
+            vec.at_irrel(i64, v, j, auto, auto, a, c)
+          ),
+        ),
+      ),
+    )
+  };
+  eq.trans(e, refl(vec.Vec(i64), v))
+}
+// `encoding.chars` reads the characters that `encoding.of_chars` wrote. `real` says that they are characters.
+fn encoding.chars_back(
+  ghost v: vec.Vec(i64),
+  ghost real: (ghost j: i64) -> (ghost lo: 0 <= j) -> (ghost hi: j < vec.len(v))
+    -> encoding.real(vec.at(v, j)),
+) -> Eq(vec.Vec(i64), encoding.chars(encoding.of_chars(v)), v)
+  where short: vec.len(v) < 1000000000000000000 {
+  ghost let l = vec.len_new(i64);
+  eq.trans(
+    encoding.fold_back(vec.Vec(i64), v, vec.new(i64), fn(a, c) => vec.push(a, c)),
+    encoding.read_real(
+      v, 0, vec.new(i64), refl(Bool, true), auto, short, auto,
+      fn(ghost j, ghost to) => if j < 0 {
+        eq.trans(lawseq.at_out(i64, vec.new(i64), j), eq.sym(lawseq.at_out(i64, v, j)))
+      } else {
+        sort.clash(Eq(lawseq.Opt(i64), lawseq.at(vec.new(i64), j), lawseq.at(v, j)), j < 0)
+      },
+      real
+    ),
+  )
+}
