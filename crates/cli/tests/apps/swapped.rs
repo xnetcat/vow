@@ -125,20 +125,28 @@ pub fn held_at(path: &Path, child: &mut Child, case: &str) -> File {
     }
 }
 
-/// Closes the pipe and waits until `child` is gone. When the writer of a pipe closes it before the reader reads, macOS can leave the reader waiting for
-/// ever, also after a byte was written. So it is opened and closed again for as long as the tool is there.
-pub fn released(pipe: File, path: &Path, mut child: Child, case: &str) -> Output {
+/// Closes the pipe and waits until `child` is gone, and reads what it says meanwhile: 400 complaints may be more than a pipe holds. When the writer of a pipe
+/// closes it before the reader reads, macOS can leave the reader waiting for ever, also after a byte was written. So it is opened and closed again for as long as
+/// the tool is there.
+pub fn released(pipe: File, path: &Path, child: Child, case: &str) -> Output {
     drop(pipe);
-    let start = Instant::now();
-    while child.try_wait().expect("a child").is_none() {
-        if start.elapsed() >= Duration::from_secs(60) {
-            let _ = child.kill();
-            panic!("{case}: the tool did not end within a minute of the end of the pipe");
+    let (id, path) = (i32::try_from(child.id()).expect("a number of a process"), path.to_path_buf());
+    let (there, gone) = std::sync::mpsc::channel::<()>();
+    let again = std::thread::spawn(move || {
+        let start = Instant::now();
+        while gone.recv_timeout(Duration::from_millis(5)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            if start.elapsed() >= Duration::from_secs(60) {
+                unsafe { kill(id, 9) };
+                return false;
+            }
+            drop(writer(&path));
         }
-        std::thread::sleep(Duration::from_millis(5));
-        drop(writer(path));
-    }
-    child.wait_with_output().expect("the end")
+        true
+    });
+    let out = child.wait_with_output().expect("the end");
+    drop(there);
+    assert!(again.join().expect("the pipe"), "{case}: the tool did not end within a minute of the end of the pipe");
+    out
 }
 
 fn wait_for_new(dir: &Path) {
@@ -783,6 +791,60 @@ fn a_directory_of_a_patch_is_moved_away_before_the_first_rename() {
     for (i, name) in names.iter().enumerate() {
         let at = if i == 25 { moved.join("f") } else { work.join(name) };
         assert_eq!(text_of(&at), OLD, "{name}");
+    }
+}
+
+/// The directories of the parts `a/b/f`, `a/g` and `a/b/c/f` of a patch, with a stop before the last, in which it makes a file. `MOST` of them stay open.
+const BELOW: &str = r#"
+import "held.vow";
+
+proc main() -> i64 {
+  let dirs(index, open, noted, _, near) = vdiff.no_dirs();
+  let d = vdiff.Dirs.dirs(index, open, noted, MOST, near);
+  let d = vdiff.hold(vdiff.hold(d, "a/b/f"), "a/g");
+  print_line("waits");
+  let _ = io.flush();
+  match io.read_stdin() {
+    ok(s) => Str.drop(s),
+    error(_) => {},
+  }
+  let d = vdiff.hold(d, "a/b/c/f");
+  let r = match vdiff.dir_held(d, "a/b/c/f") {
+    error(_) => 2,
+    ok(h) => {
+      let r = match dir.open_name(h, "made", 193, 420) {
+        error(_) => 3,
+        ok(f) => {
+          io.close(f);
+          0
+        },
+      };
+      io.close(h);
+      r
+    },
+  };
+  vdiff.close_dirs(d);
+  r
+}
+"#;
+
+/// Another directory gets the name of one that `vdiff` has open or has noted, while it is in the one above it. What is below that name is looked for in the
+/// one that it knows, or not at all.
+#[test]
+fn a_directory_of_a_patch_is_swapped_between_two_parts() {
+    let (top, files) = place("swapped_below");
+    for (most, status) in [("24", 0), ("0", 2)] {
+        let exe = hook(&top.path(&format!("build{most}")), "below", &BELOW.replace("MOST", most));
+        let work = files.join(format!("work{most}"));
+        for dir in ["a/b/c", "other/c"] {
+            std::fs::create_dir_all(work.join(dir)).expect("a directory");
+        }
+        let (now, _) = hooked(&exe, &work, || {
+            std::fs::rename(work.join("a/b"), work.join("moved")).expect("another name");
+            std::fs::rename(work.join("other"), work.join("a/b")).expect("another name");
+        });
+        assert!(!work.join("a/b/c/made").exists(), "{most} stay open: a file in the wrong directory");
+        assert_eq!((now, work.join("moved/c/made").exists()), (Some(status), status == 0), "{most} stay open");
     }
 }
 

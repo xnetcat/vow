@@ -143,10 +143,10 @@ proc vdiff.enter_step(ref d: vdiff.Dirs, ref h: io.Handle, ref name: Str, ref ke
   }
 }
 
-// The directory `path` as `vdiff.reach_dir` takes it, and through the directories that are kept open: one of them that somebody moved away is gone through where it
-// is then.
-proc vdiff.reach_held(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
-  loop (at: io.Open = vdiff.reach_dir("."), i: i64 = 0) -> io.Open {
+// The directory with the names `path[from..]` below `at`, whose path is what is before them, and through the directories that are kept open: one of them that somebody
+// moved away is gone through where it is then. `at` is closed.
+proc vdiff.reach_on(ref d: vdiff.Dirs, at: io.Open, ref path: Str, from: i64) -> io.Open {
+  loop (at: io.Open = at, i: i64 = from) -> io.Open {
     match at {
       error(code) => break(io.Open.error(code)),
       ok(g) => if Str.len(path) <= i {
@@ -167,6 +167,11 @@ proc vdiff.reach_held(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
       },
     }
   }
+}
+
+// The directory `path` as `vdiff.reach_dir` takes it, through those that are kept open.
+proc vdiff.reach_held(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
+  vdiff.reach_on(d, vdiff.reach_dir("."), path, 0)
 }
 
 // The directory `at`, which was noted, from `near` on: up by `..` and down by names. Only the very directory that was noted counts.
@@ -222,14 +227,15 @@ proc vdiff.dir_held(ref d: vdiff.Dirs, ref path: Str) -> io.Open {
   r
 }
 
-// The directory `at`, to be noted or held. From `near` on only downwards, which is as going through a directory that stays open.
+// The directory `at`, to be noted or held. From `near` on only downwards, which is as going through a directory that stays open. One that is held or noted
+// may be on the way there, too.
 proc vdiff.reach_new(ref d: vdiff.Dirs, ref at: Str, near: vdiff.Near) -> io.Open {
   match near {
     none => vdiff.reach_held(d, at),
     at(h, was) => {
       let below = 0 < Str.len(was) && walk.shared(was, at) == Str.len(was);
       let r = if below {
-        match walk.held_on(io.Open.ok(h), at, Str.len(was)) {
+        match vdiff.reach_on(d, io.Open.ok(h), at, Str.len(was)) {
           ok(g) => io.Open.ok(g),
           error(_) => vdiff.reach_held(d, at),
         }
