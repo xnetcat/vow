@@ -45,8 +45,8 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 ## The library
 
-- **`regex` leaves its loop for each place where a match may begin.** Where most of them come to nothing and no word helps, as in
-  `[A-Z][a-z]+ [A-Z][a-z]+`, it takes 1.4 times the cycles of Rust's crate. `is_match` of a short text takes 130 to 560 instructions.
+- **An expression that begins with a run of any length** and has no word to look for, such as `[a-z]+[0-9]+ [a-z]+`, takes 1.3 to 1.6 times the cycles of
+  Rust's crate in `regex`: a match may begin at every letter. `is_match` of a short text takes 130 to 560 instructions.
 - **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and
   `vec` has no value for one. With an `option.Owned` in each place a ring took 1.35 times the cycles of the two vectors and 1.5 times their memory.
 - **Digits are appended one at a time**, and the length of the text goes through memory for each. Writing numbers as JSON takes 1.5 (whole) to

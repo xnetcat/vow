@@ -7,3 +7,6 @@
   processor without AVX2, where it took 17. With AVX2 it is as fast as before. A program with such a search is 8 KB larger. New names: `search.Few`, `search.Bytes`, `search.Byte`,
   `search.all_three`, `search.few_at`, `search.few_from`, `search.few_of`, `search.lanes`, `search.place_of_three`, `search.skip_few` and `search.spread`, and the constructor `few`
   of `search.Search`.
+- `regex` stays in its loop where a match may begin and comes to nothing, and looks for rare places of a match with vectors where up to 5 of 100 places fit (2 before).
+  `[A-Z][a-z]+ [A-Z][a-z]+` takes 1.9 cycles for each byte of C headers (9.6 before, 6.3 with Rust's crate), `[a-z]+[0-9]+ [a-z]+` 10 (15 before, 6.3 with Rust).
+  `(?m)^#define\s+\w+` takes 1 % more instructions and no more cycles. New names: `regex.Trace`, `regex.traced` and `regex.halts`.

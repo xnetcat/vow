@@ -864,6 +864,7 @@ proc one_word(p: Str, s: Str, ref want: Str) -> Bool {
       words(x, _, _, _) => (
         match x {
           one(_, _, _) => true,
+          few(_, _, _) => false,
           many(_, _, _) => false,
           always => false,
           never => false,
@@ -1545,4 +1546,80 @@ proc test.words_skipped_to() -> Bool {
   Str.drop(names);
   Str.drop(s);
   ok
+}
+
+// ----- Where matches begin and come to nothing -----
+
+// The place behind the bytes from `lo` to `hi` that begin at `i`.
+fn past_these(ref s: Str, i: i64, lo: i64, hi: i64) -> i64 where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) && lo <= s[i] && s[i] <= hi { past_these(s, i + 1, lo, hi) } else { i }
+}
+
+// The end of a match of one or more bytes from `a` to `b`, one or more from `c` to `d`, the byte `e`, and one or more from `a` to `b`, that begins at `i`; else -1.
+// No byte is in two of the classes, so there is one way to read it.
+fn by_hand(ref s: Str, i: i64, a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 where 0 <= i {
+  let j = past_these(s, i, a, b);
+  let k = if i < j { past_these(s, j, c, d) } else { -1 };
+  if 0 <= j && j < k && k < Str.len(s) && s[k] == e {
+    let m = past_these(s, k + 1, a, b);
+    if k + 1 < m { m } else { -1 }
+  } else {
+    -1
+  }
+}
+
+// Whether `find_all` says what `by_hand` does, and whether a search from every 97th place finds the next one.
+proc as_by_hand(p: Str, ref s: Str, a: i64, b: i64, c: i64, d: i64, e: i64) -> Bool {
+  let r = made(p);
+  let v = regex.find_all(r, s);
+  let same = loop (i: i64 = 0, k: i64 = 0) -> Bool {
+    if 0 <= i && i < Str.len(s) {
+      let end = by_hand(s, i, a, b, c, d, e);
+      let here = i64.rem(i, 97) != 0
+        || after(r, s, i) == if 0 <= k && k < vec.len(v) { v[k].from } else { -1 };
+      if !here {
+        break(false)
+      } else if end < 0 {
+        continue(i + 1, k)
+      } else if 0 <= k && k < vec.len(v) && v[k].from == i && v[k].to == end {
+        continue(end, k + 1)
+      } else {
+        break(false)
+      }
+    } else {
+      break(k == vec.len(v) && (0 < k || Str.len(s) < 20000))
+    }
+  };
+  vec.drop(v);
+  regex.free(r);
+  Str.drop(p);
+  same
+}
+
+// `n` pieces of `of`, of random kinds and lengths, and now and then a long one.
+proc dense(ref of: Str, n: i64, seed: i64) -> Str {
+  loop (i: i64 = 0, x: i64 = seed, s: Str = "") -> Str {
+    if i < n {
+      let x = next(x);
+      let k = i64.and(i64.shr_u(x, 3), 7);
+      let most = if i64.rem(x, 211) == 0 { 60 } else { 1 + i64.and(x, 3) };
+      let s = for j in 0..most with s: Str = s {
+        if 0 <= k && k < Str.len(of) { Str.push(s, of[k]) } else { s }
+      };
+      continue(i + 1, x, s)
+    } else {
+      break(s)
+    }
+  }
+}
+
+proc test.starts_that_come_to_nothing() -> Bool {
+  for seed in 1..25 with good: Bool = true {
+    let s = dense("aA1 .a1A", 100 * seed, seed);
+    let one = as_by_hand("[a-z]+[0-9]+ [a-z]+", s, 97, 122, 48, 57, 32);
+    let two = as_by_hand("[A-Z]+[a-z]+ [A-Z]+", s, 65, 90, 97, 122, 32);
+    let three = as_by_hand("[0-9]+[A-Z]+\\.[0-9]+", s, 48, 57, 65, 90, 46);
+    Str.drop(s);
+    good && one && two && three
+  }
 }

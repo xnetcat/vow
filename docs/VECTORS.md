@@ -443,7 +443,7 @@ must have, for places that few bytes fit, or for the bytes with which one can be
 saves less than it costs. It finds the runs of one class 64 bytes at a time.
 Cycles for each byte of 4 MB of C headers (`include/` of Linux 6.8, the first files in the order of their names), in the library before
 27 December 2026, now, and in the crate `regex` 1.13 of Rust (for bytes, without Unicode). They are the least of 3 runs on a machine with other work, and
-differ by up to a fifth from one measurement to the next:
+differ by up to a fifth from one measurement to the next. The row of `[A-Z][a-z]+ [A-Z][a-z]+` is from 29 December, over 2.6 MB of such headers:
 
 | Expression | before | now | Rust |
 |---|---:|---:|---:|
@@ -454,7 +454,7 @@ differ by up to a fifth from one measurement to the next:
 | `\bint\b` | 1.2 | 0.35 | 0.82 |
 | `struct\s+\w+\s*\*` | 1.9 | 0.99 | 0.97 |
 | `(?m)^#define\s+\w+` | 14.0 | 6.0 | 7.7 |
-| `[A-Z][a-z]+ [A-Z][a-z]+` | 8.0 | 8.9 | 6.3 |
+| `[A-Z][a-z]+ [A-Z][a-z]+` | 8.0 | 1.9 | 6.3 |
 | `[0-9]+` | 24.2 | 6.2 | 10.7 |
 | `\w+` | 60.5 | 17.9 | 34.3 |
 | `"[^"]*"` | 0.32 | 0.34 | 0.17 |
