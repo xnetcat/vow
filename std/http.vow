@@ -2982,30 +2982,32 @@ proc http.feed(i: http.In) -> http.Sent {
   http.pump(http.change(i, proc(s) => http2.feed(s, now)))
 }
 
-// Waits for a frame until `by`, and no longer than `l.wait`. One that comes in small pieces has no more time than that either; when it goes on later it has
-// its own again. The clock says when a time is over: the system may end a read a little before its limit, and that is not silence.
+// Waits for a frame until `by`, or until its own time is over, and no longer than `l.wait`. One that comes in small pieces has no more time than that either; when it
+// goes on after `by` it has its own again. The clock says when a time is over: the system may end a read a little before its limit, and that is not silence.
 proc http.listen_until(i: http.In, l: http.Limits, by: i64) -> http.More {
   loop (i: http.In = i) -> http.More {
     let now = time.monotonic();
-    let left = by - now;
-    let short = left < l.wait;
     let until = if i.until == 0 { std.sat_add(now, i.total) } else { i.until };
-    // What is there already is read, even if the time is over.
-    let sooner = 0 < left && by < until;
-    let i = if short { http.patient(i, left) } else { i };
-    match http.listen(if sooner { http.with_until(i, by) } else { i }) {
-      some(i) => {
-        let i = if sooner { http.with_until(i, until) } else { i };
-        break(http.More.some(if short { http.patient(i, l.wait) } else { i }))
-      },
-      bad(i, problem) => {
-        let i = if sooner { http.with_until(i, until) } else { i };
-        if short && problem == 408 && time.monotonic() < std.min(by, until) {
-          continue(i)
-        } else {
-          break(http.More.bad(if short { http.patient(i, l.wait) } else { i }, problem))
-        }
-      },
+    let left = std.min(by, until) - now;
+    // What is there already is read, even if the time is over. But a read would wait for a moment, and with small frames that come all the time, for long.
+    if left <= 0 && http.is_quiet(i) && !watch.readable(i.r.h, 0) {
+      break(http.More.bad(i, 408))
+    } else {
+      let short = left < l.wait;
+      let sooner = 0 < left && by < until;
+      let i = if short { http.patient(i, left) } else { i };
+      match http.listen(if sooner { http.with_until(i, by) } else { i }) {
+        some(i) => {
+          let i = if sooner { http.with_until(i, until) } else { i };
+          break(http.More.some(if short { http.patient(i, l.wait) } else { i }))
+        },
+        bad(i, problem) => {
+          let i = if sooner { http.with_until(i, until) } else { i };
+          let again = short && problem == 408 && time.monotonic() < std.min(by, until);
+          let i = if short && !again { http.patient(i, l.wait) } else { i };
+          if again { continue(i) } else { break(http.More.bad(i, problem)) }
+        },
+      }
     }
   }
 }
@@ -3137,7 +3139,8 @@ proc http.next_two(
         ok(i) => {
           // Not `by` from above: `http.feed` lets times stand still, and go on.
           let by = if waited { http.wire_due(i.w).by } else { http.never_over() };
-          let bound = waited && by != http.never_over() && !http.wire_tries(i.w);
+          // A frame that has begun has its own time, also when nobody waits for a body yet.
+          let bound = (by != http.never_over() || !calm) && !http.wire_tries(i.w);
           match if bound { http.listen_until(i, l, by) } else { http.listen(i) } {
             // A frame has ended, so the next one has a time of its own.
             some(i) => {

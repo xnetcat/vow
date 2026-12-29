@@ -246,8 +246,8 @@ What is different:
   Requests that nobody has looked at are given back to it.
 - An answer before the end of the body (`http.unread`) ends only the stream. So does a request that is wrong, too large,
   or given up by the client, or whose body does not come in time (408): each has the time of `http.Limits` for itself. That time runs
-  while the server listens to the connection: not while it answers other requests of the connection, while no thread is free, or while it has no room for
-  more of the body. When a body is read in pieces with `http.read`, and does not come in time or is given up, the connection ends.
+  while the server listens to the connection, which it also does when all threads are busy. It stands still while other requests of the connection are answered,
+  while something that has come waits for a free thread, and while there is no room for more of the body. When a body is read in pieces with `http.read`, and does not come in time or is given up, the connection ends.
 - There is no WebSocket over HTTP/2 (RFC 8441), no server push, and priorities are read and not used. Browsers open a
   connection with HTTP/1.1 for a WebSocket by themselves.
 

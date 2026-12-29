@@ -77,7 +77,11 @@ const hello = (path, more = {}, port = 1) => {
 const raw = (port, parts, { gap = 0, half = false, limit = 9000, until } = {}) => new Promise((done) => {
   const s = net.connect(port, "127.0.0.1"), got = [];
   const started = Date.now();
+  let over = false;
+  // The first reason is the one: after an error comes `close` as well.
   const finish = (cut) => {
+    if (over) return;
+    over = true;
     clearTimeout(timer);
     s.destroy();
     const b = Buffer.concat(got), at = b.indexOf("\r\n\r\n");

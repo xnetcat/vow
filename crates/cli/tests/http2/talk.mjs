@@ -914,6 +914,13 @@ if (parts.includes("away")) {
       clearInterval(t);
       return [r.why === "enough" && texts(r, 1) === late && first && goodbye(r) === undefined, [r.why, ended(r), texts(r, 1), first, goodbye(r)]];
     }));
+    // A frame has its time also when nobody waits for a body yet: the fields come in one piece with the beginning of the next frame, and nothing after that.
+    const silent = await server({ threads: 4, wait: 8000 });
+    trials.push(steady(`${name}: a frame without its end, behind the fields`, async () => {
+      const from = performance.now(), r = await hand(silent.port, Buffer.concat([...wide, start(1), frame(0, 0, 1, Buffer.from("all of it")).subarray(0, 12)]), more);
+      const ms = performance.now() - from;
+      return [r.why === "end" && ms > 900 && ms < 5000, [r.why, ms, texts(r, 1), goodbye(r)]];
+    }));
     // The only thread is busy with another connection. What comes for this one meanwhile is in time.
     if (name.startsWith("http.serve")) {
       const busy = (s, ms) => hand(s.port, [HELLO, ask(1, `/slow?ms=${ms}`)], { ...more, enough: (f) => f.kind === 0 });
