@@ -48,6 +48,7 @@ import "std/table.vow";
 //   element:  [size | handlers in it, itself included, 24 bits | flags, 8 bits]
 //             [bytes of tag and attributes, 32 bits | bytes of the tag, 32 bits]
 //             [key, 64 bits, only with the flag "has a key"]
+//             [stamp, 64 bits, only with the flag "is a part"]
 //             the tag, the attributes, the frames of the children
 //
 // A size counts the frame from its first byte. An attribute is a word and its two texts:
@@ -60,7 +61,8 @@ import "std/table.vow";
 //
 // Flags of an element: 1 always, 2 has a key, 4 holds state of its own in a browser (a text field, a
 // video, ..), 8 takes no children, 16 has no end tag, 32 a browser skips a newline at its beginning,
-// 64 its text is not markup (`style`, `script`).
+// 64 its text is not markup (`style`, `script`), 128 is a part of `std/ui/parts.vow`: two with the same stamp are the
+// same to the last byte. Only a frame has this flag, never a `html.Node`: what is in a part cannot be changed.
 //
 // Kinds of attributes: 1 an attribute, 2 the live value of a text field, 3 a live state (`checked`,
 // `selected`; the flag 1 says it is on), 4 a handler (the name is the event, the value a key or "";
@@ -99,9 +101,14 @@ fn html.flags(w: i64) -> i64 { i64.shr_u(w, 56) }
 
 fn html.has(flags: i64, one: i64) -> Bool { if i64.and(flags, one) == 0 { false } else { true } }
 
+// Where the stamp of the part at `at` is, and the tag of an element that is none.
+fn html.stamp_at(at: i64, w: i64) -> i64 {
+  if html.has(html.flags(w), 2) { at + 24 } else { at + 16 }
+}
+
 // Where the tag of the element at `at` begins.
 fn html.tag_at(at: i64, w: i64) -> i64 {
-  if html.has(html.flags(w), 2) { at + 24 } else { at + 16 }
+  html.stamp_at(at, w) + (if html.has(html.flags(w), 128) { 8 } else { 0 })
 }
 
 fn html.frame_word(size: i64, handlers: i64, flags: i64) -> i64 {
@@ -879,6 +886,17 @@ fn html.take_msgs(ghost M: Type, to: vec.Vec(M), ref from: vec.Vec(M), i: i64) -
   }
 }
 
+// The same for those from `i` to `end`.
+fn html.take_some(ghost M: Type, to: vec.Vec(M), ref from: vec.Vec(M), i: i64, end: i64) -> vec.Vec(
+  M
+) decreases end - i {
+  if 0 <= i && i < end && i < vec.len(from) {
+    html.take_some(vec.push(to, from[i]), from, i + 1, end)
+  } else {
+    to
+  }
+}
+
 fn html.free(ghost M: Type, e: html.Node(M)) -> Unit {
   match e {
     unchecked(body, msgs, tag, head, own, last, flags, key) => {
@@ -928,6 +946,55 @@ fn html.add(ghost M: Type, parent: html.Node(M), child: html.Node(M)) -> html.No
             }
           },
         }
+      },
+    }
+  }
+}
+
+// `parent` with `child` as its last child, which is a part with this `stamp`: for `std/ui/parts.vow`, which knows what the stamp says.
+// With the same stamp for two different children a page would show the old one.
+fn html.unchecked_part(
+  ghost M: Type, parent: html.Node(M), child: html.Node(M), stamp: i64
+) -> html.Node(M) {
+  if html.has(parent.flags, 8) {
+    html.add(parent, child)
+  } else {
+    match parent {
+      unchecked(body, msgs, tag, head, own, last, flags, key) => match child {
+        unchecked(body2, msgs2, tag2, head2, own2, last2, flags2, key2) => {
+          let more = if html.has(flags2, 2) { 32 } else { 24 };
+          let first = html.frame_word(Str.len(body2) + more, vec.len(msgs2), i64.or(flags2, 128));
+          let words = i64.or(html.low(head2), i64.shl(tag2, 32));
+          let body = text.push_word(text.push_word(body, first), words);
+          let body = if html.has(flags2, 2) { text.push_word(body, key2) } else { body };
+          let body = Str.concat(text.push_word(body, stamp), body2);
+          Str.drop(body2);
+          let msgs = html.take_msgs(M, msgs, msgs2, 0, refl(Bool, true));
+          vec.drop(msgs2);
+          html.Node.unchecked(
+            body, msgs, tag, head, own, -1, i64.or(flags, i64.and(flags2, 4)), key
+          )
+        },
+      },
+    }
+  }
+}
+
+// The same with the frame at `at` of `page`, whose first message is the one at `first` of `all`.
+fn html.unchecked_again(
+  ghost M: Type, parent: html.Node(M), ref page: Str, at: i64, ref all: vec.Vec(M), first: i64
+) -> html.Node(M) {
+  if html.has(parent.flags, 8) {
+    html.refuse(parent, "child")
+  } else {
+    match parent {
+      unchecked(body, msgs, tag, head, own, last, flags, key) => {
+        let w = html.word(page, at);
+        html.Node.unchecked(
+          text.append_range(body, page, at, at + html.size(w)),
+          html.take_some(msgs, all, first, first + html.handlers(w)), tag, head, own, -1,
+          i64.or(flags, i64.and(html.flags(w), 4)), key
+        )
       },
     }
   }

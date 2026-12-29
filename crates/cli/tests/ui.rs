@@ -51,9 +51,10 @@ fn no_string_can_add_markup() {
 
 #[test]
 fn pages_change_as_told() {
-    let wasm = build("ui");
-    script("ui", &[&wasm], 300);
+    let (wasm, parts) = (build("ui"), build("ui_parts"));
+    script("ui", &[&wasm, &parts], 300);
     let _ = std::fs::remove_file(wasm);
+    let _ = std::fs::remove_file(parts);
 }
 
 #[test]
@@ -335,5 +336,68 @@ fn the_example_with_threads_behind_a_page() {
     let res = vow(&["build", source.to_str().unwrap(), "--target", native(), "-o", server.to_str().unwrap()]);
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     script("queens", &[&server, &site], 300);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `std/ui/parts.vow`: a part that would show something which its value does not say does not check, however it is tried.
+#[test]
+fn a_part_cannot_show_what_it_does_not_name() {
+    let dir = work_dir("parts");
+    let file = dir.join("p.vow");
+    let program = r#"import "std/hash.vow";
+import "std/time.vow";
+import "std/ui/parts.vow";
+type Row : Own { row(id: i64, label: Str) } derive (free, hash)
+type Model : Own { model(rows: vec.Vec(Row), chosen: i64) } derive (free)
+type Part : Own { line(r: Row, chosen: Bool) } derive (hash)
+type Msg { pick(id: i64) }
+fn show_as(ref p: Part, more: i64) -> html.Node(Msg) {
+  match p { line(r, chosen) => html.on(html.show(Msg, html.el("li"), r.label), "click", Msg.pick(r.id + more)) }
+}
+fn show(ref p: Part) -> html.Node(Msg) { show_as(p, 0) }
+fn Page() -> Own { parts.Page(Model, Msg, Part, Part.hash, show) }
+fn view(ref s: Model, keep: (e: html.Node(Msg), ref p: Part) -> html.Node(Msg)) -> html.Node(Msg) {
+  vec.fold(s.rows, html.el(Msg, "ul"), fn(e, ref r) => keep(e, Part.line(r, r.id == s.chosen)))
+}
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(Model.model(vec.new(), 0)) }
+proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) { ui.done(s) }
+export proc page.start(data: Str, url: Str) -> Page() { parts.start(data, url, init) }
+export proc page.step(p: Page(), event: Str) -> Page() { parts.step(event, Part.hash, show, p, update, view) }
+export proc page.stop(p: Page()) { parts.stop(p, fn(s) => Model.free(s)) }
+"#;
+    let step = "{ parts.step(event, Part.hash, show, p, update, view) }";
+    let keep = "keep(e, Part.line(r, r.id == s.chosen))";
+    // What is replaced, with what, and the code of the error.
+    let tries: &[(&str, &str, &str)] = &[
+        ("", "", ""),
+        // A number from around the function: from the clock, or from what came with the event.
+        (step, "{ let t = time.now(); parts.step(event, Part.hash, fn(ref p) => show_as(p, t), p, update, view) }", "E2002"),
+        (step, "{ let n = Str.len(event); parts.step(event, Part.hash, fn(ref p) => show_as(p, n), p, update, view) }", "E2002"),
+        // The state, which is what the function is to say that it uses.
+        (step, "{ let n = p.page.state.chosen; parts.step(event, Part.hash, fn(ref p) => show_as(p, n), p, update, view) }", "E2002"),
+        // Another function than the one that made the parts which are there, or another stamp.
+        (step, "{ parts.step(event, Part.hash, fn(ref p) => show_as(p, 1), p, update, view) }", "E2002"),
+        (step, "{ parts.step(event, fn(ref q: Part) => 0, show, p, update, view) }", "E2002"),
+        // One that asks the clock itself.
+        ("ref p: Part) -> html.Node(Msg) { show_as(p, 0) }", "ref p: Part) -> html.Node(Msg) { show_as(p, time.now()) }", "E1010"),
+        // The view gives a function, or an element, in place of a value.
+        (keep, "keep(e, show(Part.line(r, r.id == s.chosen)))", "E2002"),
+        // Something is added to a part from outside: what `keep` gives is the parent, whose type is that of any element, and here `e` is used twice.
+        (keep, "html.add(e, html.class(keep(e, Part.line(r, r.id == s.chosen)), \"x\"))", "E2502"),
+        // A field whose type says nothing about when two values are the same.
+        ("line(r: Row, chosen: Bool) }", "line(r: Row, chosen: Bool, m: map.Map(i64)) }", "E1041"),
+    ];
+    for (n, (from, to, want)) in tries.iter().enumerate() {
+        assert!(program.contains(from), "{from}");
+        let text = if from.is_empty() { program.to_string() } else { program.replace(from, to) };
+        let text = if to.contains("map.Map") { format!("import \"std/map.vow\";\n{text}") } else { text };
+        std::fs::write(&file, &text).unwrap();
+        let res = vow(&["check", "--json", file.to_str().unwrap()]);
+        if want.is_empty() {
+            assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+        } else {
+            assert!(res.status == Some(1) && res.stdout.contains(&format!("\"{want}\"")), "{n}: {to}\n{}{}", res.stdout, res.stderr);
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

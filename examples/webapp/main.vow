@@ -125,7 +125,7 @@ proc show_page(s: Server, ref target: Str, entry: Entry, status: i64) -> Answer(
   let server(site, board, file, seat) = s;
   let seat = seat_after(seat);
   let m = model.first(board, seat, filter.of(target), entry);
-  let mk(was, headers, body) = site.page(site, "", view(m), model.data(m));
+  let mk(was, headers, body) = site.page(site, "", parts.whole(m, show_part, view), model.data(m));
   let model(board, entry, editing, edit, filter, net, note, drag) = m;
   Entry.free(entry);
   Entry.free(edit);

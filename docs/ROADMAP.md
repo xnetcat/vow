@@ -113,7 +113,7 @@ links. The order within a part is not a schedule. Times compared with other lang
   of a `par let` has for itself (up to 4 MiB, or its part of a quarter of the heap if that is more) stays with it while it has nothing to do. WebAssembly gives nothing back.
 - **The heap of a program for Linux looks at every page of 2 MB when it asks for more memory, and not again when it uses pages that it gave back.** Whether that search is slow
   on a machine with scattered memory was only tried with a clock and answers that a test made up.
-- **`view` of `std/ui.vow` builds the whole page again.** A small change on a large page costs five to ten times what
-  hand-written DOM code costs. `std/ui/draw.vow` skips parts that did not change; `std/html.vow` has no way to say so.
+- **A small change to a list of 1,000 rows costs 2 to 4 ms of script with `std/ui/parts.vow`, and 0.6 to 0.8 ms when the DOM code is written by hand.** `view` still goes
+  through all rows and hashes them ([`bench/WEB.md`](../bench/WEB.md#parts-that-are-drawn-again-only-when-they-change)).
 - **Interfaces of `std/ui/` are on pages, in the terminal, and in windows on macOS and Linux only.** On Windows `--window` is refused. There is no first picture from the server, and
   no field for formatted text or for files ([`UI.md`](UI.md#limits)).

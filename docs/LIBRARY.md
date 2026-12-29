@@ -1796,6 +1796,7 @@ Interfaces made of controls. [`UI.md`](UI.md) shows how to write one, with all c
 | `std/ui/layout.vow` | `layout.run`: where each box is. It knows no screen: the caller says how large a text is. |
 | `std/ui/paint.vow` | `paint.canvas`, `paint.box`, `paint.shadow`, `paint.filled`: a picture in memory. |
 | `std/ui/shell.vow` | `shell.step`, `shell.event`: a window without a system. It takes events and gives the pixels that are new. `vow run --window` puts it into a real one. |
+| `std/ui/parts.vow` | `parts.start`, `parts.step`, `parts.whole`: for pages of `std/html.vow`, parts that are drawn again only when their value changes ([`WEB.md`](WEB.md#parts-that-are-drawn-again-only-when-they-change)). |
 | `std/ui/reader.vow` | `reader.parts`: what a screen reader hears of the tree, with roles, names, values and places. |
 
 ### Threads
