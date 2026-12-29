@@ -100,6 +100,7 @@ const part = async (name, f) => { if (!only || name.includes(only)) { try { awai
 // What the tests read from a page is whole, also an object that is in it more than once.
 await part("values", async () => {
   assert.deepEqual(await page.eval("(() => { const x = { a: [1, null], b: undefined }; return [x, x, { x, y: x.a }]; })()"), [{ a: [1, null] }, { a: [1, null] }, { x: { a: [1, null] }, y: [1, null] }]);
+  assert.equal(JSON.stringify(await page.eval(`JSON.parse('{"__proto__":{"a":1}}')`)), '{"__proto__":{"a":1}}');
 });
 await part("transitions", async () => assert.equal(await page.eval("ui.transitions(1, 150)"), 1800));
 await part("adoption", async () => assert.equal(await page.eval("ui.adoption(1, 150)"), 150));

@@ -48,8 +48,9 @@ function value(v, seen = new Map()) {
       if (v.internalId) seen.set(v.internalId, made);
       if (v.type === "array") for (const x of v.value) made.push(value(x, seen));
       else for (const [k, x] of v.value) {
-        const inner = value(x, seen);
-        if (inner !== undefined) made[typeof k === "string" ? k : value(k, seen)] = inner;
+        const inner = value(x, seen), key = typeof k === "string" ? k : value(k, seen);
+        // Not by `=`, which takes `__proto__` for something else.
+        if (inner !== undefined) Object.defineProperty(made, key, { value: inner, enumerable: true, configurable: true, writable: true });
       }
       return made;
     }
