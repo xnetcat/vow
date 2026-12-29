@@ -323,6 +323,19 @@ if (parts.includes("proxy")) {
   const e = client(["env"], { http_proxy: `127.0.0.1:${P}`, no_proxy: "localhost", CA: `${dir}/cert.pem` });
   same("from the environment", [(await e.ask({ url: "http://a.test/e" })).status, did.at(-1).how, did.at(-1).login], [200, "http://a.test/e", undefined]);
   e.p.stdin.end();
+  // Whom the proxy is asked for: a name with a port is that port alone, and an address of IPv6 is a number, however it is written.
+  const around = async (direct, url) => {
+    const before = did.length, v = client([`http://127.0.0.1:${P}`, direct]);
+    await v.ask({ url });
+    v.p.stdin.end();
+    return did.length === before;
+  };
+  for (const [direct, url, want] of [
+    [`127.0.0.1:${pa}`, `http://127.0.0.1:${pa}/x`, true], [`127.0.0.1:${pb}`, `http://127.0.0.1:${pa}/x`, false], ["localhost:1", "http://localhost:1/", true],
+    [".direct.test:81", "http://x.direct.test:81/", true], [".direct.test:81", "http://x.direct.test/", false], ["direct.test:80", "http://direct.test/", true],
+    ["[::1]", "http://[::1]:1/", true], ["::1", "http://[::1]:1/", true], ["[::1]:1", "http://[::1]:1/", true], ["[::1]:2", "http://[::1]:1/", false],
+    ["0:0:0:0:0:0:0:1", "http://[::1]:1/", true], ["::2", "http://[::1]:1/", false], ["*", "http://a.test/", true], ["other.test, [::1]:1", "http://[::1]:1/", true],
+  ]) same(`${url} with ${direct} around the proxy`, await around(direct, url), want);
   // An address that is none, or that could be read wrong, is an error. It does not mean that there is no proxy.
   const all = a.seen.length, passed = did.length;
   for (const via of ["https://127.0.0.1:1", "socks5://127.0.0.1:1", "http://me:a#b@127.0.0.1:1", `http://127.0.0.1:${P}#b@else.test`, "http://a b", "127.0.0.1:x"]) {

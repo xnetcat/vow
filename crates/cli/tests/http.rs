@@ -1671,6 +1671,33 @@ fn every_operation_of_the_client_can_fail() {
     assert_eq!(String::from_utf8_lossy(&good.output), "200\nTransfer-Encoding=chunked\n\nabc\n");
 }
 
+/// "Broken pipe" says that a request can be sent again. The system says it for a write too, on a connection that the server has closed, and then the
+/// server may have seen the beginning: that is another error.
+#[test]
+fn a_request_that_breaks_is_not_one_that_nobody_saw() {
+    // The server takes the request and closes. Then what it said, and how much of a request went out.
+    let run = |fail: Option<u64>, body: &str| {
+        let (it, _) = client().interpret(|w| {
+            w.add_server("127.0.0.1:81".parse().expect("address"), Vec::new());
+            w.set_args(&["ask", "127.0.0.1", "81", "1000", "10000", "60000", "POST", "/", body]);
+            if let Some(n) = fail {
+                w.fail_at(n, 32);
+            }
+        });
+        let sent = it.world().connections().first().map_or(0, |c| c.sent.len());
+        (String::from_utf8_lossy(it.output()).into_owned(), sent)
+    };
+    for body in ["", "a body", "pieces"] {
+        assert_eq!(run(None, body).0, "error 71\n");
+        let said: Vec<(String, usize)> = (0..60).map(|n| run(Some(n), body)).collect();
+        let breaks: Vec<usize> = (0..60).filter(|&n| said[n].0 == "error 104\n").collect();
+        // The write and the read. Whatever fails before them is about a connection that has seen nothing.
+        assert!(breaks.len() >= 2 && said[breaks[0]].1 == 0 && said[breaks[1]].1 > 0, "{body:?}: {breaks:?} {said:?}");
+        assert!(said[breaks[0]..].iter().all(|(s, _)| s != "error 32\n"), "{body:?}: {said:?}");
+        assert!(said[..breaks[0]].iter().any(|(s, _)| s == "error 32\n"), "{body:?}: {said:?}");
+    }
+}
+
 /// The client against damaged answers: it returns, with an answer or an error, and what it
 /// makes of one does not depend on how the bytes are cut.
 #[test]

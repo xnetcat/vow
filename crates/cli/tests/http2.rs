@@ -58,6 +58,36 @@ fn what_drips() {
     talk("drips");
 }
 
+/// A server that has said everything and is silent after that, and one that goes away in the middle.
+#[test]
+fn servers_that_are_silent() {
+    talk("silent");
+}
+
+/// Bodies that do not come, next to requests that are complete.
+#[test]
+fn beside_a_slow_body() {
+    talk("beside");
+}
+
+/// A frame of which only a part is there when the time of a body is over: at many places, for each way to run a server, with TLS, and for the client.
+#[test]
+fn frames_that_are_cut() {
+    talk("cuts");
+}
+
+/// A body that is waited for gets no more memory because of what the client does beside it, and more time only while the server answers something else.
+#[test]
+fn time_and_memory_of_bodies() {
+    talk("limits");
+}
+
+/// The time of a body runs only while the server listens to its connection.
+#[test]
+fn bodies_behind_long_answers() {
+    talk("away");
+}
+
 #[test]
 fn noise() {
     talk("noise");
