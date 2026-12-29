@@ -635,3 +635,35 @@ fn the_laws_of_products_of_big_numbers_prove_no_more_than_is_so() {
     assert!(program(size, "200", &law("mul_within", "200")));
     assert!(!program("bigint.Within(bigint.mul(a, b), 399)", "200", &law("mul_within", "200")));
 }
+
+/// The laws of `std/laws/bigdiv.vow`: the parts of a division by one digit, and not for a divisor that may be 0 or longer.
+#[test]
+fn the_laws_of_division_of_big_numbers_prove_no_more_than_is_so() {
+    let dir = TempDir::new("bigdiv_laws");
+    let program = |claim: &str, digits: &str, some: &str, uses: &str| {
+        let file = dir.path("main.vow");
+        let text = format!(
+            "import \"std/laws/bigint.vow\";\nimport \"std/laws/bigdiv.vow\";\n\
+             fn claim(ref a: bigint.Int, ref b: bigint.Int, wa: bigint.Within(a, 1000), wb: bigint.Within(b, {digits}){some}) -> {claim} {{\n  {uses}\n}}\n\
+             proc main() -> i64 {{ 0 }}\n"
+        );
+        std::fs::write(&file, text).expect("write");
+        vow(&["check", s(&file)]).status == Some(0)
+    };
+    let some = ", ghost some: 0 < b.m.len";
+    let is = "bigint.Divides(a, b, bigint.div(a, b), bigint.rem(a, b))";
+    let law = "bigint.div_is(a, b, 1000, wa, wb, some)";
+    assert!(program(is, "1", some, law));
+    // The parts change places, or the quotient is given for the remainder.
+    assert!(!program("bigint.Divides(b, a, bigint.div(a, b), bigint.rem(a, b))", "1", some, law));
+    assert!(!program("bigint.Divides(a, b, bigint.rem(a, b), bigint.div(a, b))", "1", some, law));
+    // Nothing is said of a divisor that is 0 or has two digits.
+    assert!(!program(is, "2", some, law));
+    assert!(!program(is, "1", "", "bigint.div_is(a, b, 1000, wa, wb, auto)"));
+    let less = |x: &str, y: &str| format!("natural.Less(bigint.value({x}.m), bigint.value({y}.m))");
+    assert!(program(&less("bigint.rem(a, b)", "b"), "1", some, &format!("{law}.less")));
+    assert!(!program(&less("b", "bigint.rem(a, b)"), "1", some, &format!("{law}.less")));
+    assert!(program("bigint.Within(bigint.div(a, b), 1000)", "1", some, "bigint.div_within(a, b, 1000, wa, wb, some)"));
+    assert!(!program("bigint.Within(bigint.div(a, b), 999)", "1", some, "bigint.div_within(a, b, 1000, wa, wb, some)"));
+    assert!(program("bigint.Within(bigint.rem(a, b), 1)", "1", some, "bigint.rem_within(a, b, 1000, wa, wb, some)"));
+}

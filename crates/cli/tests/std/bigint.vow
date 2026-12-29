@@ -1,6 +1,7 @@
 // `std/bigint.vow`: known numbers, signs, sizes at which the way of calculating changes, and hostile text.
 // `peer/bigint.mjs` compares it with the BigInt of Node on random numbers.
 import "std/bigint.vow";
+import "std/laws/bigdiv.vow";
 import "std/laws/bigint.vow";
 import "std/laws/bigmul.vow";
 
@@ -442,5 +443,28 @@ fn laws.product_is(ghost x: i64, ghost y: i64, ghost xs: 0 <= x, ghost ys: 0 <= 
   ghost let b = bigint.of_above(y);
   ghost let none: Eq(natural.N, bigint.below(bigint.of(x)), natural.N.zero) = auto;
   ghost let z = natural.add_zero(natural.mul(natural.of(x), natural.of(y)));
+  auto
+}
+
+// ----- Division by a number of one digit -----
+
+// A number is ten times its quotient by 10 and its last decimal digit.
+fn laws.tens(ref a: bigint.Int, wa: bigint.Within(a, 1000000)) -> Eq(
+  natural.N, bigint.above(a),
+  natural.add(
+    natural.mul(bigint.above(bigint.div(a, bigint.of(10))), natural.of(10)),
+    bigint.above(bigint.rem(a, bigint.of(10)))
+  ),
+) {
+  ghost let some = bigint.of_some(10, refl(Bool, true), refl(Bool, true));
+  ghost let one = bigint.of_one(10, refl(Bool, true), refl(Bool, true));
+  ghost let is = bigint.div_is(a, bigint.of(10), 1000000, wa, one, some);
+  ghost let above = is.above;
+  ghost let ten = bigint.of_above(10);
+  ghost let none: Eq(natural.N, bigint.below(bigint.of(10)), natural.N.zero) = auto;
+  ghost let z = natural.mul_zero(bigint.below(bigint.div(a, bigint.of(10))));
+  ghost let y = natural.add_zero(
+    natural.mul(bigint.above(bigint.div(a, bigint.of(10))), natural.of(10))
+  );
   auto
 }

@@ -1,0 +1,989 @@
+// Division by a number of one digit in `std/bigint.vow` is right. `import "std/laws/bigdiv.vow";`
+//
+// With `bigint.above(a)` and `bigint.below(a)` for what a number is worth (`std/laws/bigint.vow`), and a `b` of one digit of 28 bits that is
+// not 0:
+//
+// - `div_is`: `a = q b + r` for `q = bigint.div(a, b)` and `r = bigint.rem(a, b)`, with an `r` smaller than `b` and of the sign of `a`;
+//   `div_rem_is` says it of `bigint.div_rem`;
+// - `div_within`, `rem_within`: what comes out was made by the library, and how many digits it has;
+// - `of_one`, `of_some`: `bigint.of(x)` has one digit for `x` between -2^28 and 2^28, and it is not 0 for an `x` that is not 0.
+//
+// `a` may have up to 2^40 digits. For a `b` of two digits and more the program guesses each digit with an `f64` (`bigint.guess`), of which
+// nothing is proved here; the tests compare those quotients with the BigInt of Node. Nor is anything said of `bigint.mod`.
+//
+// How the proof goes: `bigint.short_from` takes the digits from the last one down, and `bigint.Shared` says what it has when `i` digits are
+// left: with `rest` above them, they are worth the quotient so far times `v` and what is left (`short_from_is`).
+//
+// All arguments but the numbers are ghosts or made at compile time: a proof costs nothing at run time.
+
+import "std/bigint.vow";
+import "std/eq.vow";
+import "std/laws/bigint.vow";
+import "std/laws/bigmul.vow";
+import "std/laws/natural.vow";
+import "std/laws/seq.vow";
+
+// ----- One step -----
+
+// Of `t = rest * 2^28 + d`, divided by `v`: what the parts are worth at place `k`.
+fn bigint.digits.share(
+  ghost rest: i64, ghost d: i64, ghost v: i64, ghost x: i64, ghost left: i64, ghost k: i64,
+  ghost lo: 0 <= k, ghost fits: k < 9000000000000000000, ghost rs: 0 <= rest && rest < 268435456,
+  ghost ds: 0 <= d && d < 268435456, ghost vs: 0 < v && v < 268435456,
+  ghost xs: 0 <= x && x < 268435456, ghost ls: 0 <= left && left < v,
+  ghost is: 268435456 * rest + d == x * v + left
+) -> Eq(
+  natural.N,
+  natural.add(
+    natural.mul(bigint.digits.far(natural.of(x), 0, k), natural.of(v)),
+    bigint.digits.far(natural.of(left), 0, k)
+  ),
+  natural.add(bigint.digits.far(natural.of(rest), 0, k + 1), bigint.digits.far(natural.of(d), 0, k))
+) {
+  ghost let xv: 0 <= x * v && x * v <= 72057594037927936 = auto;
+  ghost let m1 = natural.of_base(268435456, rest);
+  ghost let s1 = natural.of_add(268435456 * rest, d);
+  ghost let s2 = natural.of_add(x * v, left);
+  ghost let m2 = natural.of_mul(x, v);
+  ghost let e = eq.cong(i64, natural.N, natural.of, 268435456 * rest + d, x * v + left, auto);
+  ghost let whole: Eq(
+    natural.N, natural.add(natural.mul(natural.of(268435456), natural.of(rest)), natural.of(d)),
+    natural.add(natural.mul(natural.of(x), natural.of(v)), natural.of(left))
+  ) = auto;
+  ghost let c = eq.cong(
+    natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, k),
+    natural.add(natural.mul(natural.of(268435456), natural.of(rest)), natural.of(d)),
+    natural.add(natural.mul(natural.of(x), natural.of(v)), natural.of(left)), whole
+  );
+  ghost let a1 = bigint.digits.far_add(
+    natural.mul(natural.of(268435456), natural.of(rest)), natural.of(d), 0, k
+  );
+  ghost let a2 = bigint.digits.far_add(
+    natural.mul(natural.of(x), natural.of(v)), natural.of(left), 0, k
+  );
+  ghost let b1 = bigint.digits.far_mul(natural.of(268435456), natural.of(rest), k, lo, fits);
+  ghost let b2 = bigint.digits.far_one(natural.of(rest), k, lo, fits);
+  ghost let w1 = natural.mul_swap(natural.of(x), natural.of(v));
+  ghost let w2 = bigint.digits.far_mul(natural.of(v), natural.of(x), k, lo, fits);
+  ghost let w3 = natural.mul_swap(natural.of(v), bigint.digits.far(natural.of(x), 0, k));
+  ghost let w4 = eq.cong(
+    natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, k),
+    natural.mul(natural.of(x), natural.of(v)), natural.mul(natural.of(v), natural.of(x)), w1
+  );
+  auto
+}
+
+// The last two of three change places.
+fn bigint.digits.last_two(ghost a: natural.N, ghost b: natural.N, ghost c: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(a, b), c), natural.add(natural.add(a, c), b)
+) {
+  ghost let g1 = natural.add_group(a, b, c);
+  ghost let g2 = natural.add_group(a, c, b);
+  ghost let s = natural.add_swap(b, c);
+  auto
+}
+
+// `(q + f) v + r` for `q v + r = a + g` and `f v + g = h + e`.
+fn bigint.digits.shares_add(
+  ghost q: natural.N, ghost f: natural.N, ghost v: natural.N, ghost r: natural.N,
+  ghost a: natural.N, ghost g: natural.N, ghost h: natural.N, ghost e: natural.N,
+  ghost one: Eq(natural.N, natural.add(natural.mul(q, v), r), natural.add(a, g)),
+  ghost two: Eq(natural.N, natural.add(natural.mul(f, v), g), natural.add(h, e))
+) -> Eq(
+  natural.N, natural.add(natural.mul(natural.add(q, f), v), r), natural.add(natural.add(a, e), h)
+) {
+  ghost let d = natural.add_mul(q, f, v);
+  ghost let s1: Eq(
+    natural.N, natural.add(natural.add(natural.mul(q, v), natural.mul(f, v)), r),
+    natural.add(natural.add(natural.mul(q, v), r), natural.mul(f, v))
+  ) = bigint.digits.last_two(natural.mul(q, v), natural.mul(f, v), r);
+  ghost let s2: Eq(
+    natural.N, natural.add(natural.add(a, g), natural.mul(f, v)),
+    natural.add(a, natural.add(natural.mul(f, v), g))
+  ) = eq.trans(
+    natural.add_group(a, g, natural.mul(f, v)),
+    eq.cong(
+      natural.N, natural.N, fn(z: natural.N) => natural.add(a, z),
+      natural.add(g, natural.mul(f, v)), natural.add(natural.mul(f, v), g),
+      natural.add_swap(g, natural.mul(f, v))
+    ),
+  );
+  ghost let s3: Eq(
+    natural.N, natural.add(a, natural.add(h, e)), natural.add(natural.add(a, e), h)
+  ) = eq.trans(eq.sym(natural.add_group(a, h, e)), bigint.digits.last_two(a, h, e));
+  auto
+}
+
+// ----- The loop of `bigint.short_from` -----
+
+// What the loop gives for the first `i` digits of `a` and `rest` above them.
+type bigint.Shared(
+  n: i64, a: I32s(n), len: i64, ln: len <= n, k: i64, q: I32s(k), i: i64, v: i64, rest: i64,
+  s: bigint.Short(k)
+) {
+  shared(
+    ghost value: Eq(
+      natural.N,
+      natural.add(
+        natural.mul(
+          bigint.digits.value(fn(t: i64) => bigint.digit(k, s.q, k, t), 0, i), natural.of(v)
+        ),
+        natural.of(s.rest)
+      ),
+      natural.add(
+        bigint.digits.value(fn(t: i64) => bigint.digit(n, a, len, t), 0, i),
+        bigint.digits.far(natural.of(rest), 0, i)
+      ),
+    ),
+    ghost less: 0 <= s.rest && s.rest < v,
+    ghost kept: (ghost j: i64) -> (ghost jlo: i <= j)
+      -> Eq(i64, bigint.digit(k, s.q, k, j), bigint.digit(k, q, k, j)),
+    ghost small: (ghost j: i64) -> (ghost jhi: j < i)
+      -> bigint.digits.is(bigint.digit(k, s.q, k, j)),
+  ),
+}
+
+fn bigint.short_step(
+  ghost n: i64, ghost a: I32s(n), ghost len: i64, ghost ln: len <= n, ghost k: i64,
+  ghost q: I32s(k), ghost i: i64, ghost v: i64, ghost rest: i64, ghost s: bigint.Short(k),
+  ghost t: i64, ghost x: i64, ghost i1: 0 < i, ghost il: i <= len, ghost ik: i <= k,
+  ghost fits: k < 9000000000000000000, ghost vs: 0 < v && v < 268435456,
+  ghost rs: 0 <= rest && rest < v, ghost d: bigint.digits.is(bigint.digit(n, a, len, i - 1)),
+  ghost xs: 0 <= x && x < 268435456, ghost ls: 0 <= t - x * v && t - x * v < v,
+  ghost ts: t == 268435456 * rest + bigint.digit(n, a, len, i - 1),
+  ghost r: bigint.Shared(n, a, len, ln, k, I32s.set(k, q, i - 1, x), i - 1, v, t - x * v, s)
+) -> bigint.Shared(n, a, len, ln, k, q, i, v, rest, s) {
+  ghost let top: Eq(i64, bigint.digit(k, s.q, k, i - 1), x) = eq.trans(r.kept(i - 1, auto), auto);
+  ghost let l1 = bigint.digits.value_last(
+    fn(t: i64) => bigint.digit(k, s.q, k, t), 0, i, refl(Bool, true), i1
+  );
+  ghost let l2 = bigint.digits.value_last(
+    fn(t: i64) => bigint.digit(n, a, len, t), 0, i, refl(Bool, true), i1
+  );
+  ghost let e1 = eq.cong(
+    i64, natural.N, fn(z: i64) => bigint.digits.far(natural.of(z), 0, i - 1),
+    bigint.digit(k, s.q, k, i - 1), x, top
+  );
+  ghost let share = bigint.digits.share(
+    rest, bigint.digit(n, a, len, i - 1), v, x, t - x * v, i - 1, auto, auto, auto, auto, vs, xs, ls
+  );
+  ghost let same: Eq(i64, i - 1 + 1, i) = auto;
+  ghost let e2 = eq.cong(
+    i64, natural.N, fn(z: i64) => bigint.digits.far(natural.of(rest), 0, z), i - 1 + 1, i, same
+  );
+  ghost let sum = bigint.digits.shares_add(
+    bigint.digits.value(fn(t: i64) => bigint.digit(k, s.q, k, t), 0, i - 1),
+    bigint.digits.far(natural.of(x), 0, i - 1), natural.of(v), natural.of(s.rest),
+    bigint.digits.value(fn(t: i64) => bigint.digit(n, a, len, t), 0, i - 1),
+    bigint.digits.far(natural.of(t - x * v), 0, i - 1), bigint.digits.far(natural.of(rest), 0, i),
+    bigint.digits.far(natural.of(bigint.digit(n, a, len, i - 1)), 0, i - 1), r.value, auto
+  );
+  bigint.Shared.shared(
+    auto, r.less, fn(ghost j, ghost jlo) => {
+      ghost let one = r.kept(j, auto);
+      if j < k {
+        ghost let two = I32s.get_set_other(k, q, i - 1, x, auto, auto, auto, auto, j);
+        auto
+      } else {
+        auto
+      }
+    },
+    fn(ghost j, ghost jhi) => if j < i - 1 {
+      r.small(j, auto)
+    } else {
+      ghost let e: Eq(i64, j, i - 1) = auto;
+      ghost let _ = eq.cong(i64, i64, fn(z: i64) => bigint.digit(k, s.q, k, z), j, i - 1, e);
+      auto
+    },
+  )
+}
+
+fn bigint.short_from_is(
+  ghost n: i64, ghost a: I32s(n), ghost len: i64, ghost ln: len <= n, ghost k: i64,
+  ghost q: I32s(k), i: i64, ghost v: i64, ghost rest: i64, ghost ok: i <= n && i <= k && 0 < v,
+  ghost il: 0 <= i && i <= len, ghost fits: k < 9000000000000000000, ghost vs: v < 268435456,
+  ghost rs: 0 <= rest && rest < v,
+  ghost da: (ghost j: i64) -> bigint.digits.is(bigint.digit(n, a, len, j))
+) -> bigint.Shared(n, a, len, ln, k, q, i, v, rest, bigint.short_from(n, a, i, v, k, q, rest, ok))
+  decreases i {
+  ghost let u = bigint.short_from.unfold(n, a, i, v, k, q, rest, ok);
+  if 0 < i {
+    ghost let t: i64 = i64.shl(rest, 28) + a[i - 1];
+    ghost let x: i64 = i64.div(t, v);
+    ghost let d = da(i - 1);
+    ghost let ts: t == 268435456 * rest + bigint.digit(n, a, len, i - 1) = auto;
+    ghost let xs: 0 <= x && x < 268435456 = auto;
+    ghost let ls: 0 <= t - x * v && t - x * v < v = auto;
+    ghost let m: Eq(i64, i64.and(x, 268435455), x) = auto;
+    ghost let e: Eq(
+      bigint.Short(k), bigint.short_from(n, a, i, v, k, q, rest, ok),
+      bigint.short_from(n, a, i - 1, v, k, I32s.set(k, q, i - 1, x), t - x * v)
+    ) = auto;
+    ghost let r = bigint.short_from_is(
+      n, a, len, ln, k, I32s.set(k, q, i - 1, x), i - 1, v, t - x * v, auto, auto, fits, vs, ls, da
+    );
+    ghost let w = bigint.short_step(
+      n, a, len, ln, k, q, i, v, rest,
+      bigint.short_from(n, a, i - 1, v, k, I32s.set(k, q, i - 1, x), t - x * v), t, x, auto, auto,
+      auto, fits, auto, rs, d, xs, ls, ts, r
+    );
+    ghost let z = eq.subst(
+      bigint.Short(k), fn(s: bigint.Short(k)) => bigint.Shared(n, a, len, ln, k, q, i, v, rest, s),
+      bigint.short_from(n, a, i - 1, v, k, I32s.set(k, q, i - 1, x), t - x * v),
+      bigint.short_from(n, a, i, v, k, q, rest, ok), eq.sym(e), w
+    );
+    bigint.Shared.shared(z.value, z.less, z.kept, z.small)
+  } else {
+    ghost let e: Eq(
+      bigint.Short(k), bigint.short_from(n, a, i, v, k, q, rest, ok), bigint.Short.short(q, rest)
+    ) = auto;
+    ghost let i0: Eq(i64, i, 0) = auto;
+    ghost let v1 = bigint.digits.value_end(
+      fn(t: i64) => bigint.digit(k, q, k, t), 0, i, refl(Bool, true)
+    );
+    ghost let v2 = bigint.digits.value_end(
+      fn(t: i64) => bigint.digit(n, a, len, t), 0, i, refl(Bool, true)
+    );
+    ghost let v3 = bigint.digits.far_end(natural.of(rest), 0, i, refl(Bool, true));
+    ghost let w: bigint.Shared(
+      n, a, len, ln, k, q, i, v, rest, bigint.Short.short(q, rest)
+    ) = bigint.Shared.shared(
+      auto, rs, fn(ghost j, ghost jlo) => auto, fn(ghost j, ghost jhi) => auto
+    );
+    ghost let z = eq.subst(
+      bigint.Short(k), fn(s: bigint.Short(k)) => bigint.Shared(n, a, len, ln, k, q, i, v, rest, s),
+      bigint.Short.short(q, rest), bigint.short_from(n, a, i, v, k, q, rest, ok), eq.sym(e), w
+    );
+    bigint.Shared.shared(z.value, z.less, z.kept, z.small)
+  }
+}
+
+// Only the first digit is not 0.
+fn bigint.nat_one(
+  ghost n: i64, ghost d: I32s(n), ghost lo: 0 <= n, ghost hi: n <= 1099511627776,
+  ghost none: (ghost j: i64) -> (ghost j0: 1 <= j) -> (ghost jn: j < n)
+    -> bigint.digit(n, d, n, j) == 0,
+) -> bigint.nat(n, d, lo).len <= 1 {
+  ghost let small = bigint.top_small(n, d, n);
+  ghost let last = bigint.top_last(n, d, n);
+  ghost let same: Eq(i64, bigint.nat(n, d, lo).len, bigint.top(n, d, n).len) = eq.cong(
+    bigint.Nat, i64, fn(x: bigint.Nat) => x.len, bigint.nat(n, d, lo),
+    bigint.Nat.nat(bigint.top(n, d, n).len, n, d), bigint.nat_is(n, d, lo, hi)
+  );
+  ghost let is: bigint.top(n, d, n).len <= 1 = if 1 < bigint.top(n, d, n).len {
+    ghost let z = none(bigint.top(n, d, n).len - 1, auto, auto);
+    auto
+  } else {
+    auto
+  };
+  auto
+}
+
+// A number of one digit has one.
+fn bigint.small_one(ghost x: i64, ghost lo: 0 <= x, ghost hi: x < 268435456) -> bigint.small(x).len
+  <= 1 {
+  bigint.nat_one(
+    3, bigint.small_digits(x), refl(Bool, true), refl(Bool, true), fn(
+      ghost j, ghost j0, ghost jn
+    ) => {
+      ghost let d1 = bigint.small_1(x);
+      ghost let d2 = bigint.small_2(x);
+      ghost let is: bigint.digit(3, bigint.small_digits(x), 3, j) == 0 = if j == 1 {
+        ghost let c = eq.cong(
+          i64, i64, fn(z: i64) => bigint.digit(3, bigint.small_digits(x), 3, z), j, 1, auto
+        );
+        auto
+      } else {
+        ghost let c = eq.cong(
+          i64, i64, fn(z: i64) => bigint.digit(3, bigint.small_digits(x), 3, z), j, 2, auto
+        );
+        auto
+      };
+      auto
+    },
+  )
+}
+
+// ----- Numbers without a sign -----
+
+// What a quotient and a remainder are. `bigint.divide_nat` gives them.
+type bigint.Quotient(a: bigint.Nat, b: bigint.Nat, s: bigint.Shares) {
+  quotient(
+    ghost value: Eq(
+      natural.N, bigint.value(a),
+      natural.add(natural.mul(bigint.value(s.quotient), bigint.value(b)), bigint.value(s.remainder))
+    ),
+    ghost less: natural.Less(bigint.value(s.remainder), bigint.value(b)),
+    ghost good: bigint.Good(s.quotient), ghost rest: bigint.Good(s.remainder),
+    ghost size: s.quotient.len <= a.len, ghost least: s.remainder.len <= 1
+  ),
+}
+
+fn bigint.short_shares(ghost k: i64, ghost k0: 0 <= k, ref s: bigint.Short(k)) -> Eq(
+  bigint.Shares,
+  match s { short(q, rest) => bigint.Shares.shares(bigint.nat(k, q, k0), bigint.small(rest)) },
+  bigint.Shares.shares(bigint.nat(k, s.q, k0), bigint.small(s.rest))
+) {
+  match s { short(q, rest) => auto }
+}
+
+fn bigint.digits.quotient_sum(
+  ghost a: natural.N, ghost q: natural.N, ghost q1: natural.N, ghost v: natural.N,
+  ghost v1: natural.N, ghost r: natural.N, ghost r1: natural.N, ghost f: natural.N,
+  ghost value: Eq(natural.N, natural.add(natural.mul(q, v), r), natural.add(a, f)),
+  ghost none: Eq(natural.N, f, natural.N.zero), ghost qs: Eq(natural.N, q1, q),
+  ghost vs: Eq(natural.N, v1, v), ghost rs: Eq(natural.N, r1, r)
+) -> Eq(natural.N, a, natural.add(natural.mul(q1, v1), r1)) {
+  ghost let z = natural.add_zero(a);
+  auto
+}
+
+fn bigint.short_div_is(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost v: i64, ghost v0: 0 < v, ghost vs: v < 268435456,
+  ghost pa: bigint.Proper(a), ghost bv: Eq(natural.N, bigint.value(b), natural.of(v))
+) -> bigint.Quotient(a, b, bigint.short_div(a, v, v0)) {
+  ghost let oa = a.ok;
+  ghost let ok: a.len <= a.n && a.len <= a.len && 0 < v = auto;
+  ghost let s: bigint.Short(a.len) = bigint.short_from(
+    a.n, a.d, a.len, v, a.len, I32s.new(a.len, 0), 0, ok
+  );
+  ghost let r = bigint.short_from_is(
+    a.n, a.d, a.len, auto, a.len, I32s.new(a.len, 0), a.len, v, 0, ok, auto, auto, vs, auto,
+    fn(ghost j) => pa(j)
+  );
+  ghost let e: Eq(
+    bigint.Shares, bigint.short_div(a, v, v0),
+    bigint.Shares.shares(bigint.nat(a.len, s.q), bigint.small(s.rest))
+  ) = eq.trans(
+    bigint.short_shares(a.len, auto, s),
+    refl(bigint.Shares, bigint.Shares.shares(bigint.nat(a.len, s.q), bigint.small(s.rest)))
+  );
+  ghost let z = natural.of_zero(0, refl(Bool, true));
+  ghost let f0 = bigint.digits.far_zero(0, a.len);
+  ghost let f1 = eq.cong(
+    natural.N, natural.N, fn(z: natural.N) => bigint.digits.far(z, 0, a.len), natural.of(0),
+    natural.N.zero, z
+  );
+  ghost let less: 0 <= s.rest && s.rest < v = r.less;
+  ghost let qv = bigint.nat_value(a.len, s.q);
+  ghost let rv = bigint.small_value(s.rest);
+  ghost let rl = natural.of_less(s.rest, v);
+  ghost let top = bigint.top_within(a.len, s.q);
+  ghost let low = bigint.small_one(s.rest);
+  ghost let whole: Eq(
+    natural.N, bigint.value(a),
+    natural.add(
+      natural.mul(bigint.value(bigint.nat(a.len, s.q)), bigint.value(b)),
+      bigint.value(bigint.small(s.rest))
+    ),
+  ) = bigint.digits.quotient_sum(
+    bigint.value(a),
+    bigint.digits.value(fn(t: i64) => bigint.digit(a.len, s.q, a.len, t), 0, a.len),
+    bigint.value(bigint.nat(a.len, s.q)), natural.of(v), bigint.value(b), natural.of(s.rest),
+    bigint.value(bigint.small(s.rest)), bigint.digits.far(natural.of(0), 0, a.len), r.value,
+    eq.trans(f1, f0), qv, bv, rv
+  );
+  ghost let w: bigint.Quotient(
+    a, b, bigint.Shares.shares(bigint.nat(a.len, s.q), bigint.small(s.rest))
+  ) = bigint.Quotient.quotient(
+    whole,
+    natural.less_same(
+      natural.of(s.rest), natural.of(v), bigint.value(bigint.small(s.rest)), bigint.value(b),
+      eq.sym(rv), eq.sym(bv), rl
+    ),
+    bigint.nat_good(
+      a.len, s.q, auto, auto, fn(i: i64) => if i < a.len { r.small(i, auto) } else { auto }
+    ),
+    bigint.small_good(s.rest), top, low
+  );
+  ghost let y = eq.subst(
+    bigint.Shares, fn(s: bigint.Shares) => bigint.Quotient(a, b, s),
+    bigint.Shares.shares(bigint.nat(a.len, s.q), bigint.small(s.rest)), bigint.short_div(a, v, v0),
+    eq.sym(e), w
+  );
+  bigint.Quotient.quotient(y.value, y.less, y.good, y.rest, y.size, y.least)
+}
+
+// `bigint.copied`, from digit `i` on.
+fn bigint.copied_is(
+  ghost m: i64, ghost a: I32s(m), ghost from: i64, ghost n: i64, ghost d: I32s(n), ghost i: i64,
+  ghost ok: 0 <= i && 0 <= from && from <= m - n && m <= 1099511627776, ghost j: i64,
+  ghost j0: 0 <= j, ghost jn: j < n
+) -> Eq(
+  i64, I32s.get(n, bigint.copied(m, a, from, n, d, i, ok), j),
+  if i <= j { I32s.get(m, a, from + j) } else { I32s.get(n, d, j) }
+) decreases n - i {
+  ghost let u = bigint.copied.unfold(m, a, from, n, d, i, ok);
+  ghost let is: Eq(
+    i64, I32s.get(n, bigint.copied(m, a, from, n, d, i, ok), j),
+    if i <= j { I32s.get(m, a, from + j) } else { I32s.get(n, d, j) }
+  ) = if i < n {
+    ghost let x: i64 = I32s.get(m, a, from + i);
+    ghost let rest = bigint.copied_is(m, a, from, n, I32s.set(n, d, i, x), i + 1, auto, j, j0, jn);
+    ghost let e: Eq(
+      I32s(n), bigint.copied(m, a, from, n, d, i, ok),
+      bigint.copied(m, a, from, n, I32s.set(n, d, i, x), i + 1)
+    ) = eq.trans(
+      u,
+      seq.yes(
+        I32s(n), i < n,
+        fn(ghost h: Eq(Bool, i < n, true)) => bigint.copied(
+          m, a, from, n, I32s.set(n, d, i, I32s.get(m, a, from + i)), i + 1
+        ),
+        fn(ghost h: Eq(Bool, i < n, false)) => d
+      ),
+    );
+    ghost let g = eq.cong(
+      I32s(n), i64, fn(z: I32s(n)) => I32s.get(n, z, j), bigint.copied(m, a, from, n, d, i, ok),
+      bigint.copied(m, a, from, n, I32s.set(n, d, i, x), i + 1), e
+    );
+    if j == i {
+      ghost let s = I32s.get_set_same(n, d, i, x);
+      ghost let c = eq.cong(
+        i64, i64, fn(z: i64) => bigint.digit(m, a, m, z), from + j, from + i, auto
+      );
+      ghost let c2 = eq.cong(
+        i64, i64, fn(z: i64) => bigint.digit(n, I32s.set(n, d, i, x), n, z), j, i, auto
+      );
+      auto
+    } else {
+      ghost let s = I32s.get_set_other(n, d, i, x, auto, auto, auto, auto, j);
+      auto
+    }
+  } else {
+    auto
+  };
+  eq.trans(is, refl(i64, if i <= j { I32s.get(m, a, from + j) } else { I32s.get(n, d, j) }))
+}
+
+fn bigint.copy_digit(
+  ref a: bigint.Nat, ghost ok: 0 <= 0 && 0 <= 0 && 0 <= a.n - a.len && a.n <= 1099511627776, j: i64
+) -> Eq(
+  i64, bigint.digit(a.len, bigint.copied(a.n, a.d, 0, a.len, I32s.new(a.len, 0), 0, ok), a.len, j),
+  bigint.digit(a.n, a.d, a.len, j)
+) {
+  ghost let oa = a.ok;
+  if 0 <= j && j < a.len {
+    ghost let is = bigint.copied_is(a.n, a.d, 0, a.len, I32s.new(a.len, 0), 0, ok, j);
+    auto
+  } else {
+    auto
+  }
+}
+
+fn bigint.copy_value(ref a: bigint.Nat) -> Eq(
+  natural.N, bigint.value(bigint.copy(a)), bigint.value(a)
+) {
+  ghost let oa = a.ok;
+  ghost let v = bigint.nat_value(a.len, bigint.copied(a.n, a.d, 0, a.len, I32s.new(a.len, 0), 0));
+  ghost let s = bigint.digits.value_same(
+    fn(i: i64) => bigint.digit(
+      a.len, bigint.copied(a.n, a.d, 0, a.len, I32s.new(a.len, 0), 0), a.len, i
+    ),
+    fn(i: i64) => bigint.digit(a.n, a.d, a.len, i), 0, a.len, refl(Bool, true),
+    fn(ghost j, ghost jlo, ghost jhi) => bigint.copy_digit(a, auto, j)
+  );
+  eq.trans(v, s)
+}
+
+fn bigint.copy_good(ref a: bigint.Nat, ghost pa: bigint.Proper(a)) -> bigint.Good(bigint.copy(a)) {
+  ghost let oa = a.ok;
+  bigint.nat_good(
+    a.len, bigint.copied(a.n, a.d, 0, a.len, I32s.new(a.len, 0), 0), auto, auto, fn(i: i64) => {
+      ghost let is = bigint.copy_digit(a, auto, i);
+      ghost let p = pa(i);
+      auto
+    },
+  )
+}
+
+fn bigint.divide_digit(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost v: i64, ghost v0: 0 < v, ghost vs: v < 268435456,
+  ghost pa: bigint.Proper(a), ghost bv: Eq(natural.N, bigint.value(b), natural.of(v)),
+  ghost one: b.len == 1, ghost vis: v == bigint.digit(b.n, b.d, b.len, 0),
+  ghost more: 0 <= bigint.compare_nat(a, b)
+) -> bigint.Quotient(a, b, bigint.divide_short(a, b)) {
+  ghost let w = bigint.short_div_is(a, b, v, v0, vs, pa, bv);
+  ghost let e: Eq(bigint.Shares, bigint.divide_short(a, b), bigint.short_div(a, v, v0)) = auto;
+  ghost let y = eq.subst(
+    bigint.Shares, fn(s: bigint.Shares) => bigint.Quotient(a, b, s), bigint.short_div(a, v, v0),
+    bigint.divide_short(a, b), eq.sym(e), w
+  );
+  bigint.Quotient.quotient(y.value, y.less, y.good, y.rest, y.size, y.least)
+}
+
+fn bigint.one_value(ghost b: bigint.Nat, ghost one: b.len == 1) -> Eq(
+  natural.N, bigint.value(b), natural.of(bigint.digit(b.n, b.d, b.len, 0))
+) {
+  ghost let ob = b.ok;
+  ghost let a = bigint.digits.value_next(
+    fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0, b.len, refl(Bool, true)
+  );
+  ghost let z = bigint.digits.value_end(
+    fn(i: i64) => bigint.digit(b.n, b.d, b.len, i), 0 + 1, b.len, refl(Bool, true)
+  );
+  ghost let m = natural.mul_zero(natural.of(268435456));
+  ghost let n = natural.add_zero(natural.of(bigint.digit(b.n, b.d, b.len, 0)));
+  auto
+}
+
+fn bigint.zero_good() -> bigint.Good(bigint.zero()) {
+  bigint.Good.good(bigint.zero(), fn(i: i64) => auto)
+}
+
+fn bigint.divide_less(
+  ghost a: bigint.Nat, ghost b: bigint.Nat, ghost pa: bigint.Proper(a), ghost one: b.len == 1,
+  ghost short: a.len <= 1, ghost less: natural.Less(bigint.value(a), bigint.value(b))
+) -> bigint.Quotient(a, b, bigint.Shares.shares(bigint.zero(), bigint.copy(a))) {
+  ghost let oa = a.ok;
+  ghost let c = bigint.copy_value(a);
+  ghost let z = bigint.value_none(bigint.zero(), refl(Bool, true));
+  ghost let l = natural.less_same(
+    bigint.value(a), bigint.value(b), bigint.value(bigint.copy(a)), bigint.value(b), eq.sym(c),
+    refl(natural.N, bigint.value(b)), less
+  );
+  ghost let top = bigint.top_within(
+    a.len, bigint.copied(a.n, a.d, 0, a.len, I32s.new(a.len, 0), 0)
+  );
+  bigint.Quotient.quotient(
+    eq.trans(
+      eq.sym(c),
+      eq.sym(
+        eq.cong(
+          natural.N, natural.N,
+          fn(z: natural.N) => natural.add(
+            natural.mul(z, bigint.value(b)), bigint.value(bigint.copy(a))
+          ),
+          bigint.value(bigint.zero()), natural.N.zero, z
+        ),
+      ),
+    ),
+    l, bigint.zero_good(), bigint.copy_good(a, pa), auto, auto
+  )
+}
+
+fn bigint.divide_short_is(
+  ref a: bigint.Nat, ref b: bigint.Nat, ga: bigint.Good(a), gb: bigint.Good(b),
+  ghost one: b.len == 1
+) -> bigint.Quotient(a, b, bigint.divide_short(a, b)) {
+  ghost let oa = a.ok;
+  ghost let ob = b.ok;
+  ghost let pa = ga.proper;
+  ghost let v: i64 = bigint.digit(b.n, b.d, b.len, 0);
+  ghost let vb = bigint.one_value(b, one);
+  ghost let vd = gb.proper(0);
+  ghost let nb = gb.normal;
+  ghost let v1 = eq.cong(
+    i64, i64, fn(z: i64) => bigint.digit(b.n, b.d, b.len, z), b.len - 1, 0, auto
+  );
+  ghost let v0: 0 < v = auto;
+  match bigint.compare_nat_is(a, b, ga, gb) {
+    less(is, by) => {
+      ghost let short: a.len <= 1 = auto;
+      ghost let w = bigint.divide_less(a, b, fn(i: i64) => pa(i), one, short, by);
+      ghost let e: Eq(
+        bigint.Shares, bigint.divide_short(a, b),
+        bigint.Shares.shares(bigint.zero(), bigint.copy(a))
+      ) = auto;
+      ghost let y = eq.subst(
+        bigint.Shares, fn(s: bigint.Shares) => bigint.Quotient(a, b, s),
+        bigint.Shares.shares(bigint.zero(), bigint.copy(a)), bigint.divide_short(a, b), eq.sym(e), w
+      );
+      bigint.Quotient.quotient(y.value, y.less, y.good, y.rest, y.size, y.least)
+    },
+    same(is, by) => bigint.divide_digit(a, b, v, v0, auto, fn(i: i64) => pa(i), vb, one),
+    more(is, by) => bigint.divide_digit(a, b, v, v0, auto, fn(i: i64) => pa(i), vb, one),
+  }
+}
+
+fn bigint.divide_nat_is(
+  ref a: bigint.Nat, ref b: bigint.Nat, ga: bigint.Good(a), gb: bigint.Good(b),
+  ghost one: b.len == 1
+) -> bigint.Quotient(a, b, bigint.divide_nat(a, b)) {
+  ghost let oa = a.ok;
+  ghost let w = bigint.divide_short_is(a, b, ga, gb, one);
+  ghost let u = bigint.divide_in.unfold(a, b, 100);
+  ghost let e: Eq(bigint.Shares, bigint.divide_nat(a, b), bigint.divide_short(a, b)) = auto;
+  ghost let y = eq.subst(
+    bigint.Shares, fn(s: bigint.Shares) => bigint.Quotient(a, b, s), bigint.divide_short(a, b),
+    bigint.divide_nat(a, b), eq.sym(e), w
+  );
+  bigint.Quotient.quotient(y.value, y.less, y.good, y.rest, y.size, y.least)
+}
+
+// ----- For programs -----
+
+// `a = q b + r` for the parts of `a` above 0 and below it, with an `r` smaller than `b`. So `q` is rounded toward 0, and `r` has the sign
+// of `a`.
+type bigint.Divides(a: bigint.Int, b: bigint.Int, q: bigint.Int, r: bigint.Int) {
+  divides(
+    ghost above: Eq(
+      natural.N, bigint.above(a),
+      natural.add(
+        natural.add(
+          natural.mul(bigint.above(q), bigint.above(b)),
+          natural.mul(bigint.below(q), bigint.below(b))
+        ),
+        bigint.above(r)
+      ),
+    ),
+    ghost below: Eq(
+      natural.N, bigint.below(a),
+      natural.add(
+        natural.add(
+          natural.mul(bigint.above(q), bigint.below(b)),
+          natural.mul(bigint.below(q), bigint.above(b))
+        ),
+        bigint.below(r)
+      ),
+    ),
+    less: natural.Less(bigint.value(r.m), bigint.value(b.m))
+  ),
+}
+
+fn bigint.digits.parts(
+  ghost w: natural.N, ghost a: natural.N, ghost b: natural.N, ghost c: natural.N,
+  ghost x: natural.N, ghost y: natural.N, ghost a1: natural.N, ghost b1: natural.N,
+  ghost c1: natural.N, ghost ea: Eq(natural.N, a, a1), ghost eb: Eq(natural.N, b, b1),
+  ghost ec: Eq(natural.N, c, c1),
+  ghost is: Eq(natural.N, w, natural.add(natural.add(natural.mul(a1, x), natural.mul(b1, y)), c1))
+) -> Eq(natural.N, w, natural.add(natural.add(natural.mul(a, x), natural.mul(b, y)), c)) {
+  auto
+}
+
+fn bigint.digits.part_sum(
+  ghost w: natural.N, ghost q: natural.N, ghost v: natural.N, ghost r: natural.N,
+  ghost is: Eq(natural.N, w, natural.add(natural.mul(q, v), r))
+) -> Eq(natural.N, w, natural.add(natural.add(natural.mul(q, v), natural.N.zero), r)) {
+  ghost let z = natural.add_zero(natural.mul(q, v));
+  auto
+}
+
+fn bigint.digits.part_none(ghost q: natural.N) -> Eq(
+  natural.N, natural.N.zero, natural.add(natural.mul(q, natural.N.zero), natural.N.zero)
+) {
+  ghost let z = natural.mul_zero(q);
+  auto
+}
+
+fn bigint.digits.part_none2(ghost q: natural.N) -> Eq(
+  natural.N, natural.N.zero,
+  natural.add(natural.add(natural.mul(q, natural.N.zero), natural.N.zero), natural.N.zero)
+) {
+  ghost let z = natural.mul_zero(q);
+  auto
+}
+
+fn bigint.divide_above(
+  s: Bool, t: Bool, ghost q: bigint.Nat, ghost r: bigint.Nat, ghost w: natural.N,
+  ghost v: natural.N,
+  ghost is: Eq(natural.N, w, natural.add(natural.mul(bigint.value(q), v), bigint.value(r)))
+) -> Eq(
+  natural.N, if s { natural.N.zero } else { w },
+  natural.add(
+    natural.add(
+      natural.mul(
+        bigint.above(bigint.signed(if s { !t } else { t }, q)), if t { natural.N.zero } else { v }
+      ),
+      natural.mul(
+        bigint.below(bigint.signed(if s { !t } else { t }, q)), if t { v } else { natural.N.zero }
+      ),
+    ),
+    bigint.above(bigint.signed(s, r))
+  ),
+) {
+  match s {
+    true => match t {
+      true => bigint.digits.parts(
+        natural.N.zero, bigint.above(bigint.signed(false, q)),
+        bigint.below(bigint.signed(false, q)), bigint.above(bigint.signed(true, r)), natural.N.zero,
+        v, bigint.value(q), natural.N.zero, natural.N.zero, bigint.signed_above(q, false),
+        bigint.signed_below(q, false), bigint.signed_above(r, true),
+        bigint.digits.part_none2(bigint.value(q))
+      ),
+      false => bigint.digits.parts(
+        natural.N.zero, bigint.above(bigint.signed(true, q)), bigint.below(bigint.signed(true, q)),
+        bigint.above(bigint.signed(true, r)), v, natural.N.zero, natural.N.zero, bigint.value(q),
+        natural.N.zero, bigint.signed_above(q, true), bigint.signed_below(q, true),
+        bigint.signed_above(r, true), bigint.digits.part_none(bigint.value(q))
+      ),
+    },
+    false => match t {
+      true => bigint.digits.parts(
+        w, bigint.above(bigint.signed(true, q)), bigint.below(bigint.signed(true, q)),
+        bigint.above(bigint.signed(false, r)), natural.N.zero, v, natural.N.zero, bigint.value(q),
+        bigint.value(r), bigint.signed_above(q, true), bigint.signed_below(q, true),
+        bigint.signed_above(r, false), is
+      ),
+      false => bigint.digits.parts(
+        w, bigint.above(bigint.signed(false, q)), bigint.below(bigint.signed(false, q)),
+        bigint.above(bigint.signed(false, r)), v, natural.N.zero, bigint.value(q), natural.N.zero,
+        bigint.value(r), bigint.signed_above(q, false), bigint.signed_below(q, false),
+        bigint.signed_above(r, false),
+        bigint.digits.part_sum(w, bigint.value(q), v, bigint.value(r), is)
+      ),
+    },
+  }
+}
+
+fn bigint.divide_below(
+  s: Bool, t: Bool, ghost q: bigint.Nat, ghost r: bigint.Nat, ghost w: natural.N,
+  ghost v: natural.N,
+  ghost is: Eq(natural.N, w, natural.add(natural.mul(bigint.value(q), v), bigint.value(r)))
+) -> Eq(
+  natural.N, if s { w } else { natural.N.zero },
+  natural.add(
+    natural.add(
+      natural.mul(
+        bigint.above(bigint.signed(if s { !t } else { t }, q)), if t { v } else { natural.N.zero }
+      ),
+      natural.mul(
+        bigint.below(bigint.signed(if s { !t } else { t }, q)), if t { natural.N.zero } else { v }
+      ),
+    ),
+    bigint.below(bigint.signed(s, r))
+  ),
+) {
+  match s {
+    true => match t {
+      true => bigint.digits.parts(
+        w, bigint.above(bigint.signed(false, q)), bigint.below(bigint.signed(false, q)),
+        bigint.below(bigint.signed(true, r)), v, natural.N.zero, bigint.value(q), natural.N.zero,
+        bigint.value(r), bigint.signed_above(q, false), bigint.signed_below(q, false),
+        bigint.signed_below(r, true),
+        bigint.digits.part_sum(w, bigint.value(q), v, bigint.value(r), is)
+      ),
+      false => bigint.digits.parts(
+        w, bigint.above(bigint.signed(true, q)), bigint.below(bigint.signed(true, q)),
+        bigint.below(bigint.signed(true, r)), natural.N.zero, v, natural.N.zero, bigint.value(q),
+        bigint.value(r), bigint.signed_above(q, true), bigint.signed_below(q, true),
+        bigint.signed_below(r, true), is
+      ),
+    },
+    false => match t {
+      true => bigint.digits.parts(
+        natural.N.zero, bigint.above(bigint.signed(true, q)), bigint.below(bigint.signed(true, q)),
+        bigint.below(bigint.signed(false, r)), v, natural.N.zero, natural.N.zero, bigint.value(q),
+        natural.N.zero, bigint.signed_above(q, true), bigint.signed_below(q, true),
+        bigint.signed_below(r, false), bigint.digits.part_none(bigint.value(q))
+      ),
+      false => bigint.digits.parts(
+        natural.N.zero, bigint.above(bigint.signed(false, q)),
+        bigint.below(bigint.signed(false, q)), bigint.below(bigint.signed(false, r)),
+        natural.N.zero, v, bigint.value(q), natural.N.zero, natural.N.zero,
+        bigint.signed_above(q, false), bigint.signed_below(q, false), bigint.signed_below(r, false),
+        bigint.digits.part_none2(bigint.value(q))
+      ),
+    },
+  }
+}
+
+fn bigint.div_parts(ref a: bigint.Int, ref b: bigint.Int, ref x: bigint.Shares) -> Eq(
+  bigint.Divided,
+  match x {
+    shares(q, r) => bigint.Divided.divided(
+      bigint.signed(if a.negative { !b.negative } else { b.negative }, q),
+      bigint.signed(a.negative, r)
+    ),
+  },
+  bigint.Divided.divided(
+    bigint.signed(if a.negative { !b.negative } else { b.negative }, x.quotient),
+    bigint.signed(a.negative, x.remainder)
+  ),
+) {
+  match x { shares(q, r) => auto }
+}
+
+// `bigint.div_rem` is right for a `b` of one digit that is not 0.
+fn bigint.div_rem_is(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, 1), ghost some: 0 < b.m.len
+) -> bigint.Divides(a, b, bigint.div_rem(a, b).quotient, bigint.div_rem(a, b).remainder) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  ghost let w = bigint.divide_nat_is(a.m, b.m, ga, gb);
+  ghost let q: bigint.Nat = bigint.divide_nat(a.m, b.m).quotient;
+  ghost let r: bigint.Nat = bigint.divide_nat(a.m, b.m).remainder;
+  ghost let e: Eq(
+    bigint.Divided, bigint.div_rem(a, b),
+    bigint.Divided.divided(
+      bigint.signed(if a.negative { !b.negative } else { b.negative }, q),
+      bigint.signed(a.negative, r)
+    ),
+  ) = bigint.div_parts(a, b, bigint.divide_nat(a.m, b.m));
+  ghost let y: bigint.Divides(
+    a, b, bigint.signed(if a.negative { !b.negative } else { b.negative }, q),
+    bigint.signed(a.negative, r)
+  ) = bigint.Divides.divides(
+    bigint.divide_above(
+      a.negative, b.negative, q, r, bigint.value(a.m), bigint.value(b.m), w.value
+    ),
+    bigint.divide_below(
+      a.negative, b.negative, q, r, bigint.value(a.m), bigint.value(b.m), w.value
+    ),
+    w.less
+  );
+  ghost let z = eq.subst(
+    bigint.Divided, fn(d: bigint.Divided) => bigint.Divides(a, b, d.quotient, d.remainder),
+    bigint.Divided.divided(
+      bigint.signed(if a.negative { !b.negative } else { b.negative }, q),
+      bigint.signed(a.negative, r)
+    ),
+    bigint.div_rem(a, b), eq.sym(e), y
+  );
+  bigint.Divides.divides(z.above, z.below, natural.Less.less(z.less.w, z.less.is))
+}
+
+fn bigint.signed_within(
+  ref m: bigint.Nat, ghost s: Bool, ghost n: i64, good: bigint.Good(m), ghost size: m.len <= n
+) -> bigint.Within(bigint.signed(s, m), n) {
+  bigint.Within.within(bigint.signed(s, m), n, good, size)
+}
+
+fn bigint.div_quotient(ref d: bigint.Divided) -> Eq(
+  bigint.Int, d.quotient, match d {
+    divided(q, r) => {
+      let _ = bigint.free(r);
+      q
+    },
+  },
+) {
+  match d { divided(q, r) => auto }
+}
+
+fn bigint.div_rest(s: Bool, t: Bool, ref x: bigint.Shares) -> Eq(
+  bigint.Int,
+  (
+    match x { shares(q, r) => bigint.Divided.divided(bigint.signed(t, q), bigint.signed(s, r)) }
+  ).remainder,
+  bigint.signed(
+    s, match x {
+      shares(q, r) => {
+        let _ = bigint.free_nat(q);
+        r
+      },
+    },
+  ),
+) {
+  match x { shares(q, r) => auto }
+}
+
+// The same for `bigint.div` and `bigint.rem`.
+fn bigint.div_is(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, 1), ghost some: 0 < b.m.len
+) -> bigint.Divides(a, b, bigint.div(a, b), bigint.rem(a, b)) {
+  let divides(above, below, less) = bigint.div_rem_is(a, b, n, wa, wb, some);
+  ghost let q: Eq(
+    bigint.Int, bigint.div_rem(a, b).quotient, bigint.div(a, b)
+  ) = bigint.div_quotient(bigint.div_rem(a, b));
+  ghost let r: Eq(bigint.Int, bigint.div_rem(a, b).remainder, bigint.rem(a, b)) = bigint.div_rest(
+    a.negative, if a.negative { !b.negative } else { b.negative }, bigint.divide_nat(a.m, b.m)
+  );
+  ghost let z: bigint.Divides(a, b, bigint.div(a, b), bigint.rem(a, b)) = eq.subst(
+    bigint.Int, fn(x: bigint.Int) => bigint.Divides(a, b, bigint.div(a, b), x),
+    bigint.div_rem(a, b).remainder, bigint.rem(a, b), r,
+    eq.subst(
+      bigint.Int, fn(x: bigint.Int) => bigint.Divides(a, b, x, bigint.div_rem(a, b).remainder),
+      bigint.div_rem(a, b).quotient, bigint.div(a, b), q, bigint.Divides.divides(above, below, less)
+    ),
+  );
+  bigint.Divides.divides(z.above, z.below, natural.Less.less(z.less.w, z.less.is))
+}
+
+fn bigint.rest_part(ref x: bigint.Shares) -> Eq(
+  bigint.Nat, x.remainder, match x {
+    shares(q, r) => {
+      let _ = bigint.free_nat(q);
+      r
+    },
+  },
+) {
+  match x { shares(q, r) => auto }
+}
+
+// The quotient has at most as many digits as `a`, and the remainder at most one.
+fn bigint.div_within(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, 1), ghost some: 0 < b.m.len
+) -> bigint.Within(bigint.div(a, b), n) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  ghost let w = bigint.divide_nat_is(a.m, b.m, ga, gb);
+  ghost let p = bigint.div_parts(a, b, bigint.divide_nat(a.m, b.m));
+  ghost let e = eq.trans(
+    eq.sym(bigint.div_quotient(bigint.div_rem(a, b))),
+    eq.cong(
+      bigint.Divided, bigint.Int, fn(d: bigint.Divided) => d.quotient, bigint.div_rem(a, b),
+      bigint.Divided.divided(
+        bigint.signed(
+          if a.negative { !b.negative } else { b.negative }, bigint.divide_nat(a.m, b.m).quotient
+        ),
+        bigint.signed(a.negative, bigint.divide_nat(a.m, b.m).remainder)
+      ),
+      p
+    ),
+  );
+  ghost let y = eq.subst(
+    bigint.Int, fn(x: bigint.Int) => bigint.Within(x, n),
+    bigint.signed(
+      if a.negative { !b.negative } else { b.negative }, bigint.divide_nat(a.m, b.m).quotient
+    ),
+    bigint.div(a, b), eq.sym(e),
+    bigint.signed_within(
+      bigint.divide_nat(a.m, b.m).quotient, if a.negative { !b.negative } else { b.negative }, n,
+      w.good
+    ),
+  );
+  bigint.Within.within(
+    bigint.div(a, b), n, bigint.Good.good(bigint.div(a, b).m, y.good.proper, y.good.normal), y.size,
+    y.sign
+  )
+}
+
+fn bigint.rem_within(
+  ref a: bigint.Int, ref b: bigint.Int, ghost n: i64, wa: bigint.Within(a, n),
+  wb: bigint.Within(b, 1), ghost some: 0 < b.m.len
+) -> bigint.Within(bigint.rem(a, b), 1) {
+  let within(ga, la, sa) = wa;
+  let within(gb, lb, sb) = wb;
+  ghost let w = bigint.divide_nat_is(a.m, b.m, ga, gb);
+  ghost let e = bigint.rest_part(bigint.divide_nat(a.m, b.m));
+  ghost let y = eq.subst(
+    bigint.Nat, fn(x: bigint.Nat) => bigint.Within(bigint.signed(a.negative, x), 1),
+    bigint.divide_nat(a.m, b.m).remainder, bigint.rest_nat(a.m, b.m), e,
+    bigint.signed_within(bigint.divide_nat(a.m, b.m).remainder, a.negative, 1, w.rest, w.least)
+  );
+  bigint.Within.within(
+    bigint.rem(a, b), 1, bigint.Good.good(bigint.rem(a, b).m, y.good.proper, y.good.normal), y.size,
+    y.sign
+  )
+}
+
+// A number between -2^28 and 2^28 has one digit.
+fn bigint.of_one(ghost x: i64, ghost lo: -268435456 < x, ghost hi: x < 268435456) -> bigint.Within(
+  bigint.of(x), 1
+) {
+  ghost let size = bigint.small_one(if x < 0 { 0 -% x } else { x });
+  bigint.Within.within(bigint.of(x), 1, bigint.of_good(x), size)
+}
+
+// A number that is not 0 has a digit.
+fn bigint.of_some(x: i64, ghost some: x != 0, ghost least: -9223372036854775808 < x) -> 0
+  < bigint.of(x).m.len {
+  let y = if x < 0 { 0 -% x } else { x };
+  ghost let y0: 0 < y = auto;
+  ghost let v = bigint.small_value(y);
+  ghost let n = natural.of_next(y, y0);
+  ghost let is: 0 < bigint.small(y).len = if 0 < bigint.small(y).len {
+    auto
+  } else {
+    ghost let z = bigint.value_none(bigint.small(y));
+    ghost let c: Eq(natural.N, natural.N.succ(natural.of(y - 1)), natural.N.zero) = auto;
+    ghost let f: Eq(Bool, false, true) = eq.cong(
+      natural.N, Bool, natural.is_zero, natural.N.succ(natural.of(y - 1)), natural.N.zero, c
+    );
+    auto
+  };
+  auto
+}

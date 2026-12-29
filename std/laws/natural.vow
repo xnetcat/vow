@@ -392,3 +392,16 @@ fn natural.less_mul(
     auto
   )
 }
+
+// `natural.of` keeps the order.
+fn natural.of_less(ghost x: i64, ghost y: i64, ghost lo: 0 <= x, ghost by: x < y) -> natural.Less(
+  natural.of(x), natural.of(y)
+) {
+  ghost let w: i64 = y - x - 1;
+  ghost let a = natural.of_next(w + 1);
+  ghost let b = natural.of_add(x, w + 1, lo);
+  ghost let s: Eq(i64, w + 1 - 1, w) = auto;
+  ghost let t: Eq(i64, x + (w + 1), y) = auto;
+  ghost let u = eq.cong(i64, natural.N, natural.of, x + (w + 1), y, t);
+  natural.Less.less(natural.of(w), auto)
+}

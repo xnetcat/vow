@@ -8,7 +8,7 @@
 //
 // They are for `bigint.Within(a, n)` and `bigint.Within(b, k)` with one of `n` and `k` up to 200 and the other up to 1000 digits of 28 bits: 5600
 // by 28000 bits. So far `bigint.mul` adds up rows (`bigint.rows`). Longer numbers are split in halves (Karatsuba) or go through
-// `std/ntt.vow`, of which nothing is proved here; the tests compare them with the BigInt of Node. Nor are quotients.
+// `std/ntt.vow`, of which nothing is proved here; the tests compare them with the BigInt of Node.
 //
 // How the proof goes: `bigint.sums` is what an array of sums is worth. A row adds `bigint.digits.times` (`row_is`), four at once add four of
 // them (`four_rows_is`), a sweep keeps the worth (`sweep_is`), and no sum gets larger than an `i64` holds, as `bigint.digits.lim` says for each
