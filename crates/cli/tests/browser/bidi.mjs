@@ -110,7 +110,7 @@ export class Firefox extends Browser {
     } else {
       const context = params.context ?? params.source?.context ?? this.realms.get(params.source?.realm)?.context;
       const page = this.pageOf(context);
-      // What has no page, such as an error of a worker of a worker, is nobody's to miss.
+      // An error that leads to no page, such as one of a worker of a worker, counts for every page, so that none goes unseen.
       for (const p of page ? [page] : params.source ? this.pages.values() : []) p.event(method, params);
     }
   }
