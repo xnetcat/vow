@@ -787,7 +787,11 @@ impl World {
             }
             SysOp::Watch => {
                 let word = |at: usize| i64::from_le_bytes(memory[at..][..8].try_into().unwrap());
-                let limit = word(at(2)).saturating_mul(NS).saturating_add(word(at(2) + 8));
+                let (seconds, more) = (word(at(2)), word(at(2) + 8));
+                if seconds < 0 || !(0..NS).contains(&more) {
+                    return Err(EINVAL);
+                }
+                let limit = seconds.saturating_mul(NS).saturating_add(more);
                 self.poll(&mut memory[at(0)..][..a[1] as usize / 8 * 8], Some(limit))
             }
             SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),

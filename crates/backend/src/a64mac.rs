@@ -905,9 +905,15 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
         }
         SysOp::Watch => {
             // poll(x0, how many entries, milliseconds, rounded up)
+            let (wrong, out) = (asm.label(), asm.label());
             asm.put(a64::extract(false, 1, 1, 3, 61));
             asm.put(load(Mem::X, 9, 2, 0));
             asm.put(load(Mem::X, 10, 2, 8));
+            // Linux refuses a time that is none. Without a sign it would be a long one.
+            asm.jump_bit(true, 9, 63, wrong);
+            asm.mov_imm(11, 1_000_000_000);
+            asm.put(a64::cmp(10, 11));
+            asm.jump_if(Cc::Hs, wrong);
             asm.mov_imm(11, 2_000_000);
             asm.put(a64::cmp(9, 11));
             asm.put(a64::select(a64::Else::Same, 9, 9, 11, Cc::Lo));
@@ -919,6 +925,10 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             asm.put(a64::udiv(10, 10, 11));
             asm.put(a64::add(2, 9, 10));
             rt.checked(asm, "_poll");
+            asm.jump(out);
+            asm.bind(wrong);
+            asm.mov_imm(0, -EINVAL);
+            asm.bind(out);
         }
         SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
         SysOp::Sigwait => {

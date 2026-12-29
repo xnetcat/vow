@@ -431,7 +431,5 @@ fn what_does_not_wait_or_is_wrong_has_no_rest() {
     for pair in lines[1..].chunks(2) {
         assert_eq!(pair[0], pair[1], "without a peak, and after one");
     }
-    if cfg!(target_os = "linux") {
-        assert_eq!(lines[2..].iter().step_by(2).copied().collect::<Vec<_>>(), ["22 0 1000000000", "22 1 -1", "22 -1 5"]);
-    }
+    assert_eq!(lines[2..].iter().step_by(2).copied().collect::<Vec<_>>(), ["22 0 1000000000", "22 1 -1", "22 -1 5"]);
 }

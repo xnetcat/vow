@@ -733,6 +733,27 @@ fn files_that_are_waited_for() {
     }
 }
 
+/// Every system refuses a time to wait that is none, and the time stays as it was. As a number without a sign it would be a long one.
+#[test]
+fn a_wrong_time_to_wait() {
+    let mut s = Steps::new();
+    for (seconds, more) in [(-1, 0), (-1, 5), (i64::MIN, 0), (0, -1), (1, i64::MIN), (0, 1_000_000_000), (0, i64::MAX), (0, 999_999)] {
+        s.push(store64(int(BUF), int(seconds)));
+        s.push(store64(int(BUF + 8), int(more)));
+        s.sys(SysOp::Watch, &[BUF + 16, 0, BUF, 0, 0]);
+        s.push(print(load64(int(BUF))));
+    }
+    let p = s.program(int(7));
+    let want = format!("-22\n-1\n-22\n-1\n-22\n{}\n-22\n0\n-22\n1\n-22\n0\n-22\n0\n0\n0\n", i64::MIN);
+    let mut it = Interpreter::new(&p).expect("valid");
+    assert_eq!(it.run_main().expect("runs"), Exit::Return(7));
+    assert_eq!(String::from_utf8(it.take_output()).expect("text"), want);
+    for mode in NATIVE_MODES {
+        let got = output(program(&install(&p, mode).0).stdout(Stdio::piped()));
+        assert_eq!((String::from_utf8_lossy(&got.stdout).as_ref(), got.status.code()), (want.as_str(), Some(7)), "{mode:?}");
+    }
+}
+
 /// Whether a file waits can be asked, whoever said that it does not. Windows does not say.
 #[test]
 fn a_file_says_whether_it_waits() {
