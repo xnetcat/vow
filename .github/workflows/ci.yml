@@ -244,7 +244,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [pages]
+        part: [pages, playground]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -264,19 +264,28 @@ jobs:
           echo "VOW_BROWSER=$(command -v firefox)" >> "$GITHUB_ENV"
       - name: Pages of std/ui.vow, threads, vectors and web sockets
         if: matrix.part == 'pages'
+        run: cargo test -p vow-cli --no-fail-fast --test ui --test kit --test websocket -- --show-output
+      # trial: does a refusal of the policy of a page reach the tests?
+      - name: trial
+        if: matrix.part == 'pages'
         run: |
-          cargo test -p vow-cli --no-fail-fast --test ui -- --show-output pages_change || true
-          # trial: again and again, eight at a time
-          cargo build -p vow-cli
-          python3 -c 'import re; t = open("docs/WEB.md").read().split("```vow\n")[1:]; print(next(s for s in (b.split("```")[0] for b in t) if "page.start" in s and "net.listen(" in s))' > book.vow
-          target/debug/vow build book.vow --target web -o /tmp/site --base / --title "Guest book"
-          target/debug/vow build book.vow -o /tmp/server
-          target/debug/vow build examples/webapp/browser.vow --target web -o /tmp/wsite --base / --title "Before we launch" --style examples/webapp/style.css
-          target/debug/vow build examples/webapp/main.vow -o /tmp/wserver
-          seq 80 | timeout 300 xargs -P8 -I{} sh -c 'timeout 90 node crates/cli/tests/browser/guide.mjs /tmp/server /tmp/site /tmp/g{} > /tmp/g{}.log 2>&1 && echo ok {} || { echo FAILED {}; cat /tmp/g{}.log; }' > /tmp/loop.log || true
-          echo "guide: $(grep -c '^ok' /tmp/loop.log) ok, $(grep -c '^FAILED' /tmp/loop.log) failed"; grep -m1 -A40 "^FAILED" /tmp/loop.log || true
-          seq 48 | VOW_ONLY=elsewhere timeout 300 xargs -P6 -I{} sh -c 'timeout 90 node crates/cli/tests/browser/webapp.mjs /tmp/wserver /tmp/wsite /tmp/w{} > /tmp/w{}.log 2>&1 && echo ok {} $(grep "^T " /tmp/w{}.log) || { echo FAILED {}; cat /tmp/w{}.log; }' > /tmp/wloop.log || true
-          echo "webapp: $(grep -c '^ok' /tmp/wloop.log) ok, $(grep -c '^FAILED' /tmp/wloop.log) failed"; grep -m5 "document left" /tmp/wloop.log || true; grep -m1 -A40 "^FAILED" /tmp/wloop.log || true
+          mkdir -p target/tmp
+          cat > target/tmp/csp.mjs <<'JS'
+          import { Browser } from "../../crates/cli/tests/browser/cdp.mjs";
+          import { createServer } from "node:http";
+          const server = createServer((q, r) => {
+            r.writeHead(200, { "content-type": "text/html", "content-security-policy": "default-src 'self'" });
+            r.end('<!doctype html><link rel=icon href="data:,"><script>1</script><p style="color:red">x</p><img src="http://example.invalid/a.png"><script type=module src=/no></script>');
+          });
+          await new Promise((r) => server.listen(0, "127.0.0.1", r));
+          const b = await Browser.start("target/tmp/csp-profile"), p = await b.page();
+          await p.goto(`http://127.0.0.1:${server.address().port}/`);
+          await p.eval("new Promise((r) => setTimeout(r, 500))");
+          await p.eval("document.body.style.cssText = 'x'; document.body.innerHTML = '<b onclick=\"1\">y</b>'; document.querySelector('b').click(); new Promise((r) => setTimeout(r, 500))");
+          console.log("ERRORS", p.errors, "CONSOLE", p.console);
+          await b.close(); server.close();
+          JS
+          node target/tmp/csp.mjs
       - run: cargo build --release -p vow-cli
         if: matrix.part == 'playground'
       - name: The compiler for the browser

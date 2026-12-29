@@ -175,10 +175,7 @@ class FirefoxPage extends Page {
       listener = { method: "script.realmCreated", test: () => true, resolve };
       this.listeners.push(listener);
     });
-    const f = super.frame();
-    let settled = false;
-    f.then(() => { settled = true; }, () => { settled = true; });
-    if (await Promise.race([f.then(() => false), left.then(() => true)])) { await new Promise((r) => setTimeout(r, 3000)); console.error("T document left during a frame; the question was answered:", settled); }
+    await Promise.race([super.frame(), left]);
     this.listeners = this.listeners.filter((l) => l !== listener);
   }
 

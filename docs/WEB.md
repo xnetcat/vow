@@ -302,6 +302,8 @@ proc main() {
 - Every field needs a `label` whose `for` is its `id`, or an `aria-label`. `aria-describedby` ties the message to the field, and `ui.focus` leads
   there.
 - `problem` is called on both sides: in the page so that the user knows at once, on the server because a request can come from anywhere.
+- To send a form from JavaScript of your own, call `form.requestSubmit()`. A `submit` event that a script makes reaches the program, too, and in
+  Firefox it also sends the form if nothing prevents that, for example before the program runs.
 
 ## Effects: requests, timers, addresses, storage
 
