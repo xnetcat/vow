@@ -20,7 +20,7 @@
 //! | [`GROUP_BASE`] (80) + 8 g | how many size classes of group g have a free block, for g in 0..39; group g is the classes 8 g to 8 g + 7 |
 //! | [`CLASS_BASE`] (392) + 8 c | the first free block of size class c, or 0, for c in 0..312 |
 //! | [`QUICK_BASE`] (2888) + s / 2 | the contents of the first block in the quick list for blocks of s bytes, or 0, for s below 1024 |
-//! | [`back::FREED`] (3400) .. | six words for giving memory back to the system |
+//! | [`back::FREED`] (3400) .. | seven words for giving memory back to the system |
 //! | [`HEAP_START`] (3456) .. | blocks, one after another up to the heap top |
 //!
 //! # Blocks
@@ -147,6 +147,7 @@
 
 pub(crate) mod back;
 mod chan;
+mod rest;
 pub(crate) mod shared;
 mod task;
 mod vec;
@@ -463,6 +464,8 @@ pub(crate) struct FnTable {
     pub threaded: bool,
     /// It gives memory back to the system in pieces of this size, a power of two, or 0: it does not ([`back`]).
     pub gives_back: i64,
+    /// What [`FnTable::rest_for`] calls, if it was needed.
+    reads: Option<FuncId>,
     /// Nobody is there who could read what a failure says: a component has no standard error.
     pub silent: bool,
     /// The functions of [`FnTable::box_fn`].
@@ -1752,19 +1755,21 @@ mod tests {
     }
 
     const STOP: i64 = i64::MIN;
+    const REST: i64 = i64::MIN + 1;
 
     /// Exports `alloc(n, w)`, which first makes the contents of the new block 0 with
     /// `rt.fill`, as a new array of zeros does, and gives them to the host's `zeroed(p, words)`;
     /// then it fills every word the block can hold with `w`, as strings may. Exports `free(p)`
     /// and `flush()`, too. `main` performs the operations the host gives: it calls
     /// `next(result of the last operation)`, which answers `n >= 0` to allocate `n` bytes
-    /// filled with `word()`, `-p` to free `p`, or `STOP`. And it exports `extend(p, n, w)`, which
+    /// filled with `word()`, `-p` to free `p`, `REST` for what a rest does ([`rest`]), or `STOP`. And it exports `extend(p, n, w)`, which
     /// makes the block at `p` one for `n` bytes with `rt.extend`, fills it with `w` and
     /// answers 1, or 0 when it stays as it is.
     fn program() -> Program {
         let mut t = FnTable { gives_back: 256, ..FnTable::default() };
         let main = t.reserve();
         let (alloc, free, fill, flush, extend) = (t.alloc(), t.free(), t.fill(), t.flush(), t.extend());
+        let rest = t.rest_at_once();
         let import = |k: u32, args: Vec<Expr>| Expr::CallImport { import: ImportId(k), args };
         let filled = t.memo("filled", |_, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
@@ -1787,6 +1792,8 @@ mod tests {
             let body = fb.let_(Ty::I64, import(0, vec![last]), |fb, op| {
                 let give = call(me, vec![call(filled, vec![op.clone(), import(1, vec![])])]);
                 let take = fb.seq(call(free, vec![sub(int(0), op.clone())]), call(me, vec![int(0)]));
+                let pause = fb.seq(call(rest, vec![]), call(me, vec![int(0)]));
+                let take = if_(eq(op.clone(), int(REST)), pause, take, Ty::I64);
                 let act = if_(le(int(0), op.clone()), give, take, Ty::I64);
                 if_(eq(op, int(STOP)), int(0), act, Ty::I64)
             });
@@ -1812,7 +1819,7 @@ mod tests {
             c: None,
         };
         let imports = vec![import("next", 1, Ty::I64), import("word", 0, Ty::I64), import("zeroed", 2, Ty::Unit)];
-        let exports = [("alloc", filled), ("free", free), ("flush", flush_all), ("extend", longer)]
+        let exports = [("alloc", filled), ("free", free), ("flush", flush_all), ("extend", longer), ("rest", rest)]
             .map(|(name, func)| Export { name: name.into(), func })
             .to_vec();
         let funcs = t.funcs.into_iter().map(|f| f.expect("defined")).collect();
@@ -2111,7 +2118,10 @@ mod tests {
             // The number of live blocks wanders around the target, with a dip every 1000.
             let want = if k % 1000 < 100 { target / 4 } else { target };
             let live = model.live.len() as u64;
-            let op = if k > len {
+            let op = if k <= len && rng.below(100) == 0 {
+                model.ops += 1;
+                REST
+            } else if k > len {
                 if live == 0 {
                     return Ok(STOP);
                 }
@@ -2156,6 +2166,46 @@ mod tests {
             // Measured: at most 113%.
             assert!(ratio <= 150, "{name}: the heap was {ratio}% of the peak live bytes");
         }
+    }
+
+    #[test]
+    fn a_rest_gives_back_all_that_is_free() {
+        let p = program();
+        let mut sim = Sim::new(&p);
+        let mut rng = Rng(5);
+        for round in 0..6 {
+            let kept: Vec<i64> = (0..400)
+                .map(|k| (k, sim.alloc(rng.below(if k % 7 == 0 { 3000 } else { 200 }) as i64)))
+                .filter(|(k, _)| k % 60 == round)
+                .map(|(_, a)| a)
+                .collect();
+            while let Some(i) = sim.m.live.iter().position(|b| !kept.contains(&b.addr)) {
+                sim.free(i);
+            }
+            sim.it.call_export("rest", &[]).expect("rest runs");
+            sim.m.check(sim.it.memory());
+            // One block was needed for the rest itself.
+            let quick = (0..SMALL_LIMIT / 16).filter(|c| sim.word(QUICK_BASE + 8 * c) != 0).count();
+            assert_eq!(quick, 1, "quick lists with a block");
+            // The interpreter fills with 0xDB what is given back.
+            let (mem, top) = (sim.it.memory(), sim.word(HEAP_TOP));
+            let (mut b, mut pages) = (HEAP_START, 0);
+            while b < top {
+                let size = header_size(mem, b);
+                if word(mem, b) & FREE != 0 {
+                    let (from, to) = ((b + 24 + 255) & -256, (b + size - 8) & -256);
+                    if from < to && size >= back::LEAST {
+                        assert!(mem[from as usize..to as usize].iter().all(|x| *x == 0xDB), "{size} bytes at {b} in round {round}");
+                        pages += (to - from) / 256;
+                    }
+                }
+                b += size;
+            }
+            assert!(pages > 20 || round == 0, "{pages} pages in round {round}");
+            // The rest's own block was live then.
+            assert_eq!(sim.word(back::CLEAN), sim.word(USED_END).max(top) - sim.word(LIVE_BYTES) - 48);
+        }
+        sim.free_all();
     }
 
     #[test]

@@ -131,6 +131,7 @@
 //! The first word of a block in a list is the next one, or 0; the second word of the first
 //! block of a batch in the store is the first block of the next batch.
 
+use super::rest::{BUSY, DONE, MORE};
 use super::*;
 
 pub const NOWHERE: i64 = HEAP_START;
@@ -210,11 +211,11 @@ fn own() -> Expr {
     prim(PrimOp::Own, vec![])
 }
 
-fn lock() -> Expr {
+pub(super) fn lock() -> Expr {
     prim(PrimOp::Lock, vec![int(HEAP_LOCK)])
 }
 
-fn unlock() -> Expr {
+pub(super) fn unlock() -> Expr {
     prim(PrimOp::Unlock, vec![int(HEAP_LOCK)])
 }
 
@@ -314,7 +315,7 @@ fn bump_word(at: Expr, n: Expr) -> Expr {
 }
 
 /// `then` with the lock held; it is of type `I64`.
-fn locked(fb: &mut Fb, then: Expr) -> Expr {
+pub(super) fn locked(fb: &mut Fb, then: Expr) -> Expr {
     let result = fb.let_(Ty::I64, then, |fb, r| fb.seq(unlock(), r));
     fb.seq(lock(), result)
 }
@@ -355,7 +356,65 @@ pub(super) fn untouched_after(fb: &mut Fb, p: Expr) -> Expr {
     })
 }
 
+/// The bytes of the common blocks and of the large ones that this thread keeps, with the lock held.
+pub(super) fn kept_for_later(fb: &mut Fb) -> Expr {
+    let common = in_common(fb, load(int(COMMON_BYTES)));
+    add(common, ne0(own(), load(add(own(), int(NOWHERE + KEPT_BYTES))), int(0), Ty::I64))
+}
+
+/// A number that is another one after a thread has taken memory from the heap or the store, or given it back. The lock is held.
+pub(super) fn state() -> Expr {
+    add(load(int(LIVE_BYTES)), add(mul(load(int(STORE_BYTES)), int(3)), mul(load(int(COMMON_BYTES)), int(5))))
+}
+
+/// With the lock held: `then`, and what the heap looks like after it goes to `seen`, if it still looks as that word says; else [`BUSY`].
+pub(super) fn unless_used(fb: &mut Fb, seen: Expr, then: Expr) -> Expr {
+    let then = fb.let_(Ty::I64, then, |fb, r| fb.seq(store(seen.clone(), state()), r));
+    locked(fb, if_(eq(load(seen), state()), then, int(BUSY), Ty::I64))
+}
+
 impl FnTable {
+    /// `rt.tidy_own(seen) -> I64`: gives all that this thread has for later, and the common blocks, to the heap.
+    pub(super) fn tidy_own(&mut self) -> FuncId {
+        self.memo("rt.tidy_own", |t, _| {
+            let (own_all, common) = (t.empty_own(), t.empty_common());
+            let mut fb = Fb::new(&[Ty::I64]);
+            let seen = fb.p(0);
+            let mine = ne0(own(), call(own_all, vec![add(own(), int(NOWHERE))]), Expr::Unit, Ty::Unit);
+            let all = fb.seqs(vec![mine, call(common, vec![int(0)])], int(MORE));
+            let body = unless_used(&mut fb, seen, all);
+            fb.finish("rt.tidy_own", Ty::I64, body)
+        })
+    }
+
+    /// `rt.tidy(seen) -> I64`: gives one batch of the store to the heap.
+    pub(super) fn tidy_store(&mut self) -> FuncId {
+        let first = self.memo("rt.first_batch", |t, me| {
+            let list = t.release_list();
+            let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
+            let (a, size) = (fb.p(0), fb.p(1));
+            let slot = add(a.clone(), add(size.clone(), int(STORED)));
+            let here = fb.let_(Ty::I64, load(slot.clone()), |fb, b| {
+                let gone = vec![
+                    store(slot, load(add(b.clone(), int(8)))),
+                    bump_stored(size.clone(), -1),
+                    count(STORE_BYTES, sub(int(0), mul(batch(size.clone()), size.clone()))),
+                    call(list, vec![b.clone()]),
+                ];
+                ne0(b, fb.seqs(gone, int(MORE)), call(me, vec![a.clone(), add(size.clone(), int(16))]), Ty::I64)
+            });
+            let next = call(me, vec![load(add(a.clone(), int(NEXT))), int(MIN_BLOCK)]);
+            let body = ne0(a, if_(lt(size, int(SMALL_LIMIT)), here, next, Ty::I64), int(DONE), Ty::I64);
+            fb.finish("rt.first_batch", Ty::I64, body)
+        });
+        self.memo("rt.tidy", |_, _| {
+            let mut fb = Fb::new(&[Ty::I64]);
+            let seen = fb.p(0);
+            let body = unless_used(&mut fb, seen, call(first, vec![load(int(AREAS)), int(MIN_BLOCK)]));
+            fb.finish("rt.tidy", Ty::I64, body)
+        })
+    }
+
     /// `rt.area() -> own`: the thread's word, after giving it an area if it has none.
     fn area(&mut self) -> FuncId {
         self.memo("rt.area", |t, _| {

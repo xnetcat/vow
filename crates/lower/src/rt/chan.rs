@@ -131,13 +131,15 @@ impl FnTable {
     /// `Chan.await(c, event) -> Unit`: gives the lock back, waits for the event, and takes the
     /// lock again. It may also return without the event.
     pub(super) fn chan_await(&mut self) -> FuncId {
-        self.memo("Chan.await", |_, _| {
+        self.memo("Chan.await", |t, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (c, event) = (fb.p(0), fb.p(1));
             let body = fb.let_(Ty::I64, add(c.clone(), event), |fb, e| {
                 fb.let_(Ty::I64, load(e.clone()), |fb, seen| {
                     let wait = |ns: i64| prim(PrimOp::Wait, vec![e.clone(), seen.clone(), int(ns)]);
-                    let sleep = fb.seqs(vec![change(&e, WAITING, 1), unlock(&c), wait(-1), lock(&c)], change(&e, WAITING, -1));
+                    let rest = t.rest_word(e.clone(), seen.clone(), int(-1));
+                    let rest = fb.let_(Ty::I64, rest, |_, _| wait(-1));
+                    let sleep = fb.seqs(vec![change(&e, WAITING, 1), unlock(&c), rest, lock(&c)], change(&e, WAITING, -1));
                     let still = if_(eq(load(e.clone()), seen.clone()), sleep, Expr::Unit, Ty::Unit);
                     fb.seqs(vec![unlock(&c), wait(0), lock(&c)], still)
                 })

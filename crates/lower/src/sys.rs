@@ -385,34 +385,47 @@ impl Lowerer<'_> {
                 Op(op, args, give) => {
                     l.concurrency.socket |= *op == SysOp::Socket;
                     l.concurrency.opens |= *op == SysOp::Open;
-                    let args = args.iter().map(|a| operand(*a, &v)).collect();
+                    l.concurrency.hurries |= matches!(op, SysOp::Nonblock | SysOp::Setsockopt);
+                    let args: Vec<Expr> = args.iter().map(|a| operand(*a, &v)).collect();
+                    let rest = l.rest_before(*op, &args);
                     let after = match give {
                         Handle => After::Handle(l.fns.handle()),
                         Frees(b) => After::Free(call(l.fns.str_drop(), vec![v[*b].clone()])),
                         _ => After::Nothing,
                     };
                     let e = perform(cx, *op, args, *give, after, &out, &v);
+                    let e = match rest {
+                        Some(rest) => cx.bind(rest, |_, _| e),
+                        None => e,
+                    };
                     l.announced(cx, b.name, span, &v, e)
                 }
                 Address(at, op, args, give) => {
                     let room = store(add(v[*at].clone(), int(STR_BYTES + ADDRESS_LENGTH)), int(ADDRESS_BYTES));
-                    let args = args.iter().map(|a| operand(*a, &v)).collect();
-                    let rest = perform(cx, *op, args, *give, After::Nothing, &out, &v);
-                    cx.seq(room, rest)
+                    let args: Vec<Expr> = args.iter().map(|a| operand(*a, &v)).collect();
+                    let rest = l.rest_before(*op, &args);
+                    let e = perform(cx, *op, args, *give, After::Nothing, &out, &v);
+                    let e = cx.seq(room, e);
+                    match rest {
+                        Some(rest) => cx.bind(rest, |_, _| e),
+                        None => e,
+                    }
                 }
-                ReadText => cx.bind(load(v[1].clone()), |cx, len| {
-                    let need = add(len.clone(), v[2].clone());
-                    cx.bind(l.fns.str_reserve(v[1].clone(), need), |cx, s| {
-                        cx.bind(sub(load(add(s.clone(), int(8))), len.clone()), |cx, room| {
-                            let to = data(&s, len.clone());
-                            let read = prim(PrimOp::Sys(SysOp::Read), vec![v[0].clone(), to, room.clone()]);
-                            cx.bind(read, |cx, r| {
-                                let error = out.error(vec![s.clone(), sub(int(0), r.clone())]);
-                                let bad = out.error(vec![s.clone(), int(BAD_ANSWER)]);
-                                let longer = store(s.clone(), add(len, r.clone()));
-                                let ok = cx.seq(longer, out.ok(vec![s, r.clone()]));
-                                let ty = Ty::Data(out.ty);
-                                if_(lt(r.clone(), int(0)), error, if_(lt(room, r), bad, ok, ty), ty)
+                ReadText => cx.bind(l.fns.rest_for(v[0].clone()), |cx, _| {
+                    cx.bind(load(v[1].clone()), |cx, len| {
+                        let need = add(len.clone(), v[2].clone());
+                        cx.bind(l.fns.str_reserve(v[1].clone(), need), |cx, s| {
+                            cx.bind(sub(load(add(s.clone(), int(8))), len.clone()), |cx, room| {
+                                let to = data(&s, len.clone());
+                                let read = prim(PrimOp::Sys(SysOp::Read), vec![v[0].clone(), to, room.clone()]);
+                                cx.bind(read, |cx, r| {
+                                    let error = out.error(vec![s.clone(), sub(int(0), r.clone())]);
+                                    let bad = out.error(vec![s.clone(), int(BAD_ANSWER)]);
+                                    let longer = store(s.clone(), add(len, r.clone()));
+                                    let ok = cx.seq(longer, out.ok(vec![s, r.clone()]));
+                                    let ty = Ty::Data(out.ty);
+                                    if_(lt(r.clone(), int(0)), error, if_(lt(room, r), bad, ok, ty), ty)
+                                })
                             })
                         })
                     })
@@ -422,6 +435,16 @@ impl Lowerer<'_> {
                 }
             })
         })
+    }
+
+    /// What comes before an operation that may take long because nothing happens outside of the program (`rt/rest.rs`).
+    fn rest_before(&mut self, op: SysOp, args: &[Expr]) -> Option<Expr> {
+        match op {
+            SysOp::Read | SysOp::Accept | SysOp::Recvfrom => Some(self.fns.rest_for(args[0].clone())),
+            SysOp::Sleep => Some(self.fns.rest_until(args[2].clone())),
+            SysOp::Watch => Some(self.fns.rest_many(args[2].clone(), args[1].clone())),
+            _ => None,
+        }
     }
 
     /// The representation of the builtin's result, once it is known to be a data type

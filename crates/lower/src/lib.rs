@@ -608,6 +608,8 @@ struct Concurrency {
     socket: bool,
     /// It opens files.
     opens: bool,
+    /// It asks that a file does not wait, or not for longer than a time.
+    hurries: bool,
 }
 
 impl Threads {
@@ -751,6 +753,7 @@ fn lower_with(
         }
     }
     l.finish_stored();
+    l.fns.define_reads(l.concurrency.hurries);
     if !l.diags.is_empty() {
         return Err(l.diags);
     }
