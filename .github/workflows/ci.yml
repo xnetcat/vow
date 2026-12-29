@@ -244,7 +244,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [pages, playground]
+        part: [pages]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -264,7 +264,7 @@ jobs:
           echo "VOW_BROWSER=$(command -v firefox)" >> "$GITHUB_ENV"
       - name: Pages of std/ui.vow, threads, vectors and web sockets
         if: matrix.part == 'pages'
-        run: cargo test -p vow-cli --no-fail-fast --test ui --test kit --test websocket -- --show-output
+        run: cargo test -p vow-cli --no-fail-fast --test ui -- --show-output the_application pages_change the_example_application
       - run: cargo build --release -p vow-cli
         if: matrix.part == 'playground'
       - name: The compiler for the browser

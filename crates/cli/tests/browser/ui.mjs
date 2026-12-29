@@ -248,6 +248,7 @@ await part("effects", async () => {
   // A fragment that cannot be decoded names nothing, and the page goes on.
   await act("g#%"); await until(1); assert.deepEqual(await log(), [[-4, "/at/one?a=1#%", 0]]);
   await act("kCtrl+k"); await page.key("Ctrl+k"); await page.key("k"); assert.deepEqual(await log(), [[-4, "Ctrl+k", 0]]);
+  console.error(page.errors);
   assert.deepEqual(page.errors.splice(0).map((e) => /404|ERR_|refused/i.test(e)), [true, true]);
   await act("ghttp://other.example/"); assert.equal(await page.eval("location.host"), new URL(base).host);
   // Leaving the page for a script is refused.

@@ -646,6 +646,7 @@ for (const [name, run] of Object.entries(parts)) {
   if (only && !only.includes(name)) continue;
   save(JOBS);
   await start();
+  console.error("part", name);
   const page = await run();
   assert.deepEqual(page.errors, [], name);
   for (const p of open.splice(0)) await p.close();

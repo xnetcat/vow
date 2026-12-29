@@ -162,6 +162,13 @@ class FirefoxPage extends Page {
 
   hold(type, keys) { return this.perform({ type: "key", id: "keyboard", actions: keys.map((k) => ({ type, value: KEYS[k] ?? k })) }); }
 
+  async frame() {
+    const state = () => this.eval("JSON.stringify([document.visibilityState, document.hasFocus(), location.href, document.readyState])");
+    const timer = setTimeout(async () => { console.error("no frame", await state(), new Error().stack); console.error(await this.eval("new Promise((r) => setTimeout(() => r('timers run'), 100))")); process.exit(9); }, 15000);
+    await super.frame();
+    clearTimeout(timer);
+  }
+
   async key(name) {
     const parts = name.length > 1 ? name.split("+") : [name];
     await this.hold("keyDown", parts);
