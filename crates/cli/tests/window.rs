@@ -11,6 +11,13 @@ use std::path::{Path, PathBuf};
 /// The key that shortcuts are held with.
 const HOLD: &str = if cfg!(target_os = "macos") { "Meta" } else { "Ctrl" };
 
+/// On macOS all programs have one clipboard, so a test that copies and pastes there runs alone among those that do.
+#[cfg(target_os = "macos")]
+fn the_clipboard() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|failed| failed.into_inner())
+}
+
 /// An X server without a screen, which ends with the test.
 struct Screen(std::process::Child, String);
 
@@ -149,6 +156,8 @@ fn keys_the_clipboard_and_an_input_method() {
         "size 420 400\npress 200 65\ntext Åse\nkey {HOLD}+a\nkey {HOLD}+c\nkey ArrowRight\nkey {HOLD}+v\nkey Shift+ArrowLeft\n\
          key Backspace\nkey Tab\nwork か\nwork かん\ntext 漢字\n{begun}press 200 65\ntext !\nquit\n"
     );
+    #[cfg(target_os = "macos")]
+    let _alone = the_clipboard();
     let dir = work.run(&exe, "a", &script);
     assert_eq!(read(&dir, "typed"), "ÅseÅs!");
     assert_eq!(read(&dir, "noted"), noted);
@@ -371,6 +380,7 @@ fn an_intel_mac_does_the_same() {
     }
     let Some(work) = Work::new("intel") else { return };
     let exe = work.build(PROGRAM, "macos-x86_64");
+    let _alone = the_clipboard();
     let dir =
         work.run(&exe, "a", "size 420 400\npress 200 65\nwork かん\ntext 漢字\nkey Meta+a\nkey Meta+c\nkey ArrowRight\nkey Meta+v\nquit\n");
     assert_eq!(read(&dir, "typed"), "漢字漢字");
