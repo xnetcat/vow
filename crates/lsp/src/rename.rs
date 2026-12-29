@@ -18,12 +18,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use vow_core::builtins::{SPECIAL_EQ, UNFOLD_SUFFIX};
-use vow_core::passing::SUCCESSES;
 use vow_core::{Decl, Term, TermRef};
+use vow_syntax::comments::keeps_comments;
 use vow_syntax::{Derived, Tok, DERIVE_WORDS, RESULT};
 
 use crate::edits::Edits;
 use crate::engine::{declared, Front, Loaded, Report};
+use crate::found::{self, first, last, laws, links, told, By, Form, Link, BESIDE};
 use crate::names::{derived, Binder, Names, Role, Site, SiteKind};
 use crate::outline::{self, Item, Kind};
 use crate::program::{children, Reference, Renaming, Target, View};
@@ -87,55 +88,8 @@ impl Collected {
     }
 }
 
-/// What the name of a law adds to that of the function or type that it is about. `auto` finds
-/// laws in this way.
-const LAWS: [&str; 5] = ["_nonneg", "_lo", "_hi", "_is", ".len_nonneg"];
-
-/// Which of `names` are laws, and what they are about.
-fn laws(names: &BTreeSet<&str>) -> BTreeSet<(String, String)> {
-    let pairs = names.iter().flat_map(|n| LAWS.iter().filter_map(move |s| Some((n.to_string(), n.strip_suffix(s)?.to_string()))));
-    pairs.filter(|(_, of)| names.contains(&**of)).collect()
-}
-
-/// Who finds a declaration that nobody names there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum By {
-    /// `auto` finds the law `f_g` for an unknown `f(.., g(..))`: the law, `f` and `g`.
-    Auto,
-    /// `?` finds `T.free` or `T.free_with` for a `T` that is alive: the function and the type.
-    Passing,
-    /// `$"..{x}.."` finds `T.show`.
-    Text,
-    /// `vow test` finds `T.gen` for the parameters of a test.
-    Test,
-    /// `?` takes the constructor `ok` or `some` for a success, and passes any other one on as the one of the same
-    /// name of the result: the constructor, and one of another type.
-    Constructor,
-    /// The compiler has names of the library in it.
-    Library,
-}
-
-/// A declaration and what it is found for.
-type Link = (By, Vec<String>);
-
 fn is_exported(names: &Names, site: &Site) -> bool {
     !site.kind.is_member() && names.tokens[names.items[site.item].tokens.start].tok == Tok::Export
-}
-
-fn last(name: &str) -> &str {
-    name.rsplit('.').next().unwrap_or(name)
-}
-
-fn first(name: &str) -> &str {
-    name.split('.').next().unwrap_or(name)
-}
-
-/// What a declaration is, for those who find it by its name.
-#[derive(Clone, Copy)]
-struct Form {
-    kind: SiteKind,
-    /// Whether it may prove something, as a law does.
-    proves: bool,
 }
 
 /// What is known of a name that a program declares.
@@ -197,69 +151,6 @@ fn known(programs: &[Candidate]) -> Declared {
         }
     }
     out
-}
-
-/// What is found by its name among `names`, as far as one of `touched` is part of it.
-fn links(names: &HashMap<&str, Form>, touched: &HashSet<&str>) -> BTreeSet<Link> {
-    let mut out = BTreeSet::new();
-    let mut add = |by: By, parts: &[&str]| {
-        if parts.iter().any(|p| touched.contains(p)) {
-            out.insert((by, parts.iter().map(|p| p.to_string()).collect()));
-        }
-    };
-    let mut by_last: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (n, form) in names {
-        if !matches!(form.kind, SiteKind::Type | SiteKind::Service | SiteKind::Interface | SiteKind::Operation) {
-            by_last.entry(last(n)).or_default().push(n);
-        }
-    }
-    let constructor = |n: &str| names.get(n).is_some_and(|f| f.kind == SiteKind::Constructor);
-    let successful: HashSet<&str> =
-        names.keys().filter(|n| constructor(n) && SUCCESSES.contains(&last(n))).filter_map(|n| Some(n.rsplit_once('.')?.0)).collect();
-    for (name, form) in names {
-        match form.kind {
-            SiteKind::Type => {
-                for (function, by) in [("free", By::Passing), ("free_with", By::Passing), ("show", By::Text), ("gen", By::Test)] {
-                    let function = format!("{name}.{function}");
-                    if names.contains_key(&*function) {
-                        add(by, &[&function, name]);
-                    }
-                }
-            }
-            SiteKind::Constructor => {
-                let (ty, own) = name.rsplit_once('.').unwrap_or(("", name));
-                if SUCCESSES.contains(&own) {
-                    add(By::Constructor, &[name]);
-                } else if successful.contains(ty) {
-                    by_last[own].iter().filter(|o| *o != name && constructor(o)).for_each(|o| add(By::Constructor, &[name, o]));
-                }
-            }
-            _ if !form.proves => {}
-            _ => {
-                let start = name.len() - last(name).len();
-                for (i, _) in last(name).match_indices('_') {
-                    let (of, inner) = (&name[..start + i], &name[start + i + 1..]);
-                    if names.contains_key(of) {
-                        by_last.get(inner).into_iter().flatten().for_each(|g| add(By::Auto, &[name, of, g]));
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-/// What a link says, of the one of `was` and `is` that is there.
-fn told((by, parts): &Link) -> String {
-    let name = &parts[0];
-    match by {
-        By::Auto => format!("`auto` finds `{name}` as a law of `{}` by its name", parts[1]),
-        By::Passing => format!("`?` finds `{name}` by its name"),
-        By::Text => format!("a text with values finds `{name}` by its name"),
-        By::Test => format!("`vow test` finds `{name}` by its name"),
-        By::Constructor => format!("`?` goes by the names of constructors such as `{name}`"),
-        By::Library => format!("the compiler knows names such as `{name}` of the library"),
-    }
 }
 
 /// Whether `decl` says something about `f(.., g(..))` for all its parameters, as a law does.
@@ -331,8 +222,19 @@ impl Session {
     }
 
     /// The changes that give what is named at `at` the name `new`. The program means the same
-    /// afterwards, as the comment of the module says.
+    /// afterwards, as the comment of the module says, and all comments are there.
     pub fn rename(&mut self, path: &Path, at: usize, new: &str, stop: Stop) -> Result<Vec<FileEdits>, Refused> {
+        let edits = self.renamed(path, at, new, stop)?;
+        // One can stand behind the dot of a name.
+        if let Some(f) = edits.iter().find(|f| !keeps_comments(&f.names.text, &f.apply(), &[])) {
+            let within = |(at, _): &&(Range<usize>, String)| f.names.text[at.clone()].contains("//");
+            let line = f.edits.iter().find(within).map_or(1, |e| vow_core::lines::line_of(&f.names.text, e.0.start).0);
+            return because(format!("a comment stands inside of the name in line {line} of `{}`, and would go with it", f.canon.display()));
+        }
+        Ok(edits)
+    }
+
+    fn renamed(&mut self, path: &Path, at: usize, new: &str, stop: Stop) -> Result<Vec<FileEdits>, Refused> {
         let (view, _, target) = self.renamable(path, at, stop)?;
         let tokens = vow_syntax::tokens(new);
         let whole =
@@ -491,6 +393,10 @@ impl Session {
                 (e, _) => e,
             })?;
         if let Some(link) = found {
+            // What the checkers find is the same, and only the words are not.
+            if link.0 == By::Message {
+                return because(format!("{}, and would no longer", told(&link)));
+            }
             self.same_results(&compared, &with, &link, &renaming, stop)?;
         }
         Ok(edits)
@@ -741,8 +647,9 @@ fn together(changes: &mut Vec<(String, String)>, known: &Declared, programs: &[C
         // Each with the sentence that says why.
         let mut more: Vec<(String, String, String)> = Vec::new();
         if !own.is_member() {
-            for s in LAWS {
-                more.push((format!("{old}{s}"), format!("{new}{s}"), format!("`auto` finds `{old}{s}` as a law of `{old}` by its name")));
+            for (s, by) in BESIDE {
+                let found = (by, vec![format!("{old}{s}"), old.clone()]);
+                more.push((format!("{old}{s}"), format!("{new}{s}"), told(&found)));
             }
         }
         for link in links(&forms, &HashSet::from([&*old])) {
@@ -753,8 +660,10 @@ fn together(changes: &mut Vec<(String, String)>, known: &Declared, programs: &[C
             }
         }
         if own == SiteKind::Type {
-            for (function, _) in DERIVE_WORDS.iter().flat_map(|w| derived(w)) {
-                let of = format!("{old}.{function}");
+            let written = DERIVE_WORDS.iter().flat_map(|w| derived(w)).map(|(f, _)| format!("{old}.{f}"));
+            let all: BTreeSet<String> = written.chain(found::of_type(&old).map(|f| f.0)).collect();
+            for of in all {
+                let function = last(&of);
                 if kind(&of).is_some_and(|k| !matches!(k, SiteKind::Derived { .. } | SiteKind::Constructor)) {
                     more.push((of.clone(), format!("{new}.{function}"), format!("`{of}` is found by the name of its type")));
                 }

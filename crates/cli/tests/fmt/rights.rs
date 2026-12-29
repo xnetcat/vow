@@ -80,6 +80,26 @@ fn a_changed_file_keeps_its_permissions() {
     }
 }
 
+/// The directory would let it be replaced, but whoever made it read-only wants it as it is.
+#[test]
+fn a_read_only_file_stays() {
+    let top = TempDir::new("fmt-read-only");
+    let dir = start(&top);
+    let f = dir.join("a.vow");
+    mode(&f, 0o444);
+    // Whoever may write everything can write this one.
+    if std::fs::OpenOptions::new().append(true).open(&f).is_ok() {
+        return;
+    }
+    for args in [&["fmt", "a.vow"][..], &["fmt", "--light", "a.vow"], &["lint", "a.vow", "--fix"]] {
+        let o = run(&dir, args);
+        assert!(o.status == Some(2) && o.stderr.contains("cannot write a.vow"), "{args:?}: {}", o.stderr);
+        assert_eq!(std::fs::read_to_string(&f).expect("it reads"), BEFORE, "{args:?}");
+    }
+    // To look at it is no change.
+    assert_eq!(run(&dir, &["fmt", "--check", "a.vow"]).status, Some(1));
+}
+
 /// A file of another group that this user is in, if there is one.
 #[test]
 fn a_changed_file_keeps_its_group() {
@@ -167,7 +187,9 @@ fn a_file_of_somebody_else() {
         let (before, all) = (look(), names(&dir));
         let o = run(&dir, &["fmt", "a.vow"]);
         assert_eq!(o.status, Some(if changes { 0 } else { 2 }), "{bits}: {}", o.stderr);
-        assert_eq!(o.stderr.contains("owner, access rights and attributes"), !changes, "{bits}: {}", o.stderr);
+        // One that only its owner may write is not even tried.
+        let why = if bits == "644" { "denied" } else { "owner, access rights and attributes" };
+        assert_eq!(o.stderr.contains(why), !changes, "{bits}: {}", o.stderr);
         assert_eq!(read(&f) == BEFORE, !changes, "{bits}");
         assert_eq!((look(), names(&dir)), (before, all), "{bits}");
     }
@@ -273,16 +295,15 @@ mod linux {
             kept("fmt-list", prepare, make(None), rights);
             kept("fmt-list", prepare, make(Some(6)), rights);
         }
-        // A list that lets its owner only read, and an attribute, which only somebody who may write can set. `vow lint --fix` leaves such a file alone.
+        // A list that lets its owner only read, and an attribute, which only somebody who may write can set. The commands leave such a file alone.
         let top = TempDir::new("fmt-list");
         let f = top.path("a.vow");
         std::fs::write(&f, BEFORE).expect("a file");
         set(&f, "user.note", b"mine");
         set(&f, LIST, &list(4, 0));
         let before = rights(&f);
-        assert_eq!(vow(&["fmt", s(&f)]).status, Some(0));
-        assert_ne!(read(&f), BEFORE);
-        assert_eq!(rights(&f), before);
+        rewrite(&f, BEFORE.as_bytes(), b"new").expect("it is replaced");
+        assert_eq!((read(&f).as_str(), rights(&f)), ("new", before));
     }
 
     /// The new file is for its owner alone until it has the list of the old one, and it has that before there is anything in it.

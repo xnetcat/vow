@@ -103,10 +103,6 @@ impl<'a> Source<'a> {
         &self.src[s.start as usize..s.end as usize]
     }
 
-    fn comments(&self) -> Vec<String> {
-        self.trivia.iter().flat_map(|t| t.leading.iter().map(|c| c.text.clone()).chain(t.trailing.clone())).collect()
-    }
-
     /// The comments before token `i`, and the empty line before it when `blanks`.
     fn before(&self, i: usize, blanks: bool, out: &mut Vec<Doc>) {
         let t = &self.trivia[i];
@@ -1107,14 +1103,31 @@ pub fn format_file(path: &str, src: &str) -> Result<String, FormatError> {
 /// [`format_file`] with a short form wherever it leaves the program the same ([`light`]). The file
 /// has to check.
 pub fn format_light(path: &str, src: &str) -> Result<String, FormatError> {
-    let light = light::lighten(path, &implied::shorten(path, src, &|_| None)?, &|_| None)?;
-    // The end of a round that a `for` leaves out can be all that an `else` had.
-    format(&implied::shorten(path, &light, &|_| None)?)
+    let mut text = implied::shorten(path, src, &|_| None)?;
+    // The end of a round that a `for` leaves out can be all that an `else` had, and without that there can be another short form.
+    for _ in 0..light::MOST_TIMES {
+        let light = light::lighten(path, &text, &|_| None)?;
+        let new = implied::shorten(path, &light, &|_| None)?;
+        let done = new == light;
+        text = new;
+        if done {
+            break;
+        }
+    }
+    kept(src, format(&text)?)
 }
 
 /// [`format_file`], with the texts of the files that are `open`.
 pub fn format_open(path: &str, src: &str, open: crate::load::Open) -> Result<String, FormatError> {
-    format(&implied::shorten(path, src, open)?)
+    kept(src, format(&implied::shorten(path, src, open)?)?)
+}
+
+/// `out`, which was made from `src`, if it has the comments of that. [`format`] only knows what it was given itself.
+fn kept(src: &str, out: String) -> Result<String, FormatError> {
+    if !vow_syntax::comments::keeps_comments(src, &out, &[]) {
+        return Err(FormatError::Unfaithful("a comment would be lost or moved past another".into()));
+    }
+    Ok(out)
 }
 
 /// The canonical layout of `src`.
@@ -1125,8 +1138,5 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     if before != after {
         return Err(FormatError::Unfaithful("the result parses to another program".into()));
     }
-    if Source::new(src).comments() != Source::new(&out).comments() {
-        return Err(FormatError::Unfaithful("a comment would be lost or moved past another".into()));
-    }
-    Ok(out)
+    kept(src, out)
 }

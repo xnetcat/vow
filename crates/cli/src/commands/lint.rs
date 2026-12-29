@@ -152,8 +152,6 @@ fn prepare(file: &File) -> Result<(&File, Ready), Failure> {
     if path != file.path || crate::disk::read_itself(&path).map_err(fail)? != file.before.as_bytes() {
         return Err(Failure::Io(format!("{} changed while it was looked at; nothing was changed", file.shown)));
     }
-    // One that is read-only is meant to stay as it is, though its directory would let it be replaced.
-    std::fs::OpenOptions::new().append(true).open(&file.path).map_err(fail)?;
     let ready = Ready::new(&file.path, file.before.as_bytes(), file.text.as_bytes()).map_err(fail)?;
     Ok((file, ready))
 }
@@ -210,20 +208,25 @@ pub fn lint(argv: &[String]) -> Result<u8, Failure> {
             Ok(found) => found,
             Err(Refused::Errors(analysis)) if round == 0 => return Ok(refused(&analysis, &session, &args)),
             // The changes of the last round do not go together over the files.
-            Err(_) => return Err(Failure::Io("the fixes do not check together, and nothing was changed (a bug in `vow lint`)".into())),
+            Err(why) => {
+                let first = match &why {
+                    Refused::Errors(a) => a.diags.first().map_or(String::new(), |d| format!(": {} ({})", d.message, d.code)),
+                    Refused::Stopped => String::new(),
+                };
+                let what = format!("the fixes do not check together, and nothing was changed (a bug in `vow lint`){first}");
+                return Err(Failure::Io(what));
+            }
         };
         let mut changed = false;
         for (f, findings) in files.iter_mut().zip(found) {
             let open = findings.open;
             (f.findings, f.too_much) = (findings.findings, findings.too_much);
             if args.fix && round + 1 < MAX_ROUNDS {
-                let fixes = f.findings.iter().filter_map(|x| x.fix.as_ref());
-                let edits: Vec<_> = fixes.clone().flat_map(|x| x.edits.iter().cloned()).collect();
-                let count = fixes.count();
+                let count = f.findings.iter().filter(|x| x.fix.is_some()).count();
                 if count == 0 {
                     continue;
                 }
-                let new = lint::apply(&f.text, &edits);
+                let new = lint::apply(&f.text, &lint::fix_all(&f.findings));
                 // What was in the layout stays in it.
                 let laid_out = crate::fmt::format_file(&f.shown, &f.text).is_ok_and(|t| t == f.text);
                 let formatted = if laid_out { crate::fmt::format_file(&f.shown, &new).ok() } else { None };

@@ -8,6 +8,7 @@ pub mod complete;
 pub mod disk;
 pub mod edits;
 pub mod engine;
+pub mod found;
 pub mod hints;
 pub mod host;
 pub mod json;

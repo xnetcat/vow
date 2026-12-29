@@ -124,6 +124,8 @@ pub enum Answer {
     No,
     /// They would, if every sum in them did fit.
     UnlessItStops,
+    /// They do, and a comment of the text would be gone or behind another one.
+    ButForAComment,
 }
 
 /// Which sums count as something that can end the program.

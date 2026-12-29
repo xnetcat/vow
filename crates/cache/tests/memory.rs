@@ -309,6 +309,28 @@ fn goal(n: i64) -> Eq(Bool, 0 - 1 < size(grown(n)), true) { auto }
     });
 }
 
+/// Nor are the functions that `a[i]` and `for x in a` find by the type of `a`: one that is there again is found again.
+#[test]
+fn what_gives_the_elements_can_come_later() {
+    vow_kernel::with_big_stack(|| {
+        const RING: &str = "type Ring { of(n: i64) }\n";
+        const USES: &str = "fn second(r: Ring) -> i64 { r[1] }\nproc sum(r: Ring) -> i64 { for x in r with s: i64 = 0 { s + x } }\n";
+        let at = |value: &str| format!("fn Ring.at(r: Ring, i: i64) -> i64 {{ {value} }}\n");
+        let len = "fn Ring.len(r: Ring) -> i64 { 3 }\n";
+        let versions = [String::new(), at("i"), at("true"), at("i") + len, at("missing") + len, at("i * 2") + len];
+        let memory = Memory::new(1 << 24);
+        let mut accepted = Vec::new();
+        for more in versions.iter().chain(&versions).chain(versions.iter().rev()) {
+            compare(&memory, true, &format!("{RING}{more}{USES}"));
+            let (got, _) = run(fresh(true).with_memory(&memory), &parse(&format!("{RING}{more}{USES}")));
+            accepted.push(["second", "sum"].map(|n| got.iter().any(|r| r.0 == n && r.1.is_ok())));
+        }
+        let once = [[false, false], [true, false], [true, false], [true, true], [false, false], [true, true]];
+        let back = once.iter().rev();
+        assert_eq!(accepted, once.iter().chain(&once).chain(back).copied().collect::<Vec<_>>());
+    });
+}
+
 /// Nor is `P.ext`, which says when two values of `P` are equal.
 #[test]
 fn what_makes_values_equal_can_come_later() {

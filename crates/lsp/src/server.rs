@@ -17,7 +17,7 @@ use vow_core::shown::conditions;
 use vow_kernel::sha256;
 
 use crate::complete;
-use crate::edits::Edits;
+use crate::edits::{merged, Edits};
 use crate::engine::{identity, Engine, Step};
 use crate::host::{Host, NotFormatted};
 use crate::json::{Json, Value};
@@ -1031,12 +1031,12 @@ impl<W: Write> Server<'_, W> {
                     let found = self.linted.get(&path).filter(|(of, _)| *of == text).map_or(&[][..], |l| &l.1);
                     let here = found.iter().filter(|f| f.at.start <= within.end && within.start <= f.at.end);
                     let fixes = here.filter_map(|f| f.fix.as_ref());
-                    all.extend(fixes.map(|f| action(f.title.clone(), "quickfix", f.edits.clone(), self)));
+                    all.extend(fixes.map(|f| action(f.title.clone(), "quickfix", merged(&f.edits), self)));
                 }
                 // Whoever saves with fixes asks for this. It can take some seconds, so nobody else gets it.
                 if wants(FIX_ALL) {
-                    let edits: Edits = match self.findings(&path, stop) {
-                        Ok(found) => found.iter().filter_map(|f| f.fix.as_ref()).flat_map(|f| f.edits.iter().cloned()).collect(),
+                    let edits = match self.findings(&path, stop) {
+                        Ok(found) => lint::fix_all(found),
                         Err(lint::Refused::Stopped) => return Err(Stopped.into()),
                         Err(lint::Refused::Errors(_)) => Vec::new(),
                     };

@@ -1026,6 +1026,7 @@ fn completion() {
         "proc f(p: geo.Point) -> i64 { par let a = same(p.|x), b = same(1); a }",
         "proc f(p: geo.Point) -> i64 { par let a = same(1), b = same(p.|",
         "proc f(p: geo.Point) -> i64 { par let a = same(1), b = same(2); let c = p.|x; c }",
+        "fn f(p: geo.Point) -> i64 { p // größer 🙂\n. // ü\n |x }",
     ] {
         assert_eq!(labels(&format!("{more}{text}")).0, ["x", "y"], "{text}");
     }
@@ -1516,6 +1517,11 @@ fn what_an_action_changes_checks() {
         (
             "fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x,\n  }\n}\n",
             Some("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x,\n    line(a, b) => ?,\n    none => ?,\n  }\n}\n"),
+        ),
+        // A comment stays with what it is about.
+        (
+            "fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x // \u{1f600} K1\n    // K2\n  }\n}\n",
+            Some("fn f(s: S) -> i64 {\n  match s {\n    dot(x) => x, // \u{1f600} K1\n    line(a, b) => ?,\n    none => ?,\n    // K2\n  }\n}\n"),
         ),
         (
             "fn f(s: S) -> i64 { match s { none => 1 } }\n",

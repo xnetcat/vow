@@ -105,7 +105,8 @@ A file is checked as by `vow check FILE`. The files of a workspace are the regul
 **Rename** takes along what belongs to a declaration by its name: the functions that `derive` writes (`T.free`), the laws that `auto` finds
 (`f_nonneg`), and the operations of a service with those of the modules that provide it. Every file must mean the same afterwards. If one would not, nothing
 is renamed, and the message says why: the new name is taken, somebody outside knows the old one (`main`, a test, an `export`), or a file
-that has it does not load. What `derive (show, json)` prints changes with the names.
+that has it does not load. What a `derive` makes of the names changes with them: the texts of `derive (show, json)`, the names of the options of `derive (cli)` and of
+the columns of `derive (row)`, and whatever a `derive` of your own reads. So after such a rename an old command line, table or JSON text may no longer fit, and nothing says so.
 
 ## Options
 

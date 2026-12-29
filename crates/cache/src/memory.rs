@@ -31,8 +31,8 @@ use crate::{on_stack_for, ser, stack, CachedEnv, Hash, Sem, INLINE_DEPTH};
 
 /// What the kernel adds to a name to look for another one that no declaration mentions: the laws of
 /// `auto` (LANGUAGE.md 8.2), which are `f_nonneg`, or `f_g` for `f(g(..))`, `D.ext` and the functions that
-/// `$"..{x}.."` and `a == b` find by a type (3.7), and `f.says`, the message of the condition `f`. With those that `a[i]` finds, all of them are called laws here.
-const BEHIND_A_TYPE: [&str; 4] = [".len_nonneg", ".show", ".says", ".eq"];
+/// `$"..{x}.."`, `a == b`, `a[i]` and `for x in a` find by a type (3.7), and `f.says`, the message of the condition `f`. All of them are called laws here.
+const BEHIND_A_TYPE: [&str; 6] = [".len_nonneg", ".show", ".says", ".eq", ".at", ".len"];
 const EXT: &str = ".ext";
 const BY_TYPE: [&str; 5] = [STD_PUSH_I64, STD_APPEND, STD_SHOW_BOOL, FLOAT_PUSH, STR_CONCAT];
 
@@ -386,6 +386,9 @@ impl CachedEnv {
 
         self.settle(decl, &names);
         let result = self.check_or_load(decl);
+        // Else a failure would be remembered when such a name is there again.
+        let unknown = || self.last.values().flat_map(|a| &a.names).find(|n| about(n).next().is_none());
+        debug_assert!(unknown().is_none(), "the kernel looks for `{:?}` by its name, and `about` does not say so", unknown());
         match &result {
             Ok(elab) => {
                 let sure = self.sem.contains_key(&**decl.name());

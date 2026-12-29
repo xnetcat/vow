@@ -811,3 +811,127 @@ fn a_file_that_cannot_be_written() {
     assert_eq!(std::fs::read_to_string(dir.path("a.vow")).expect("read"), text);
     assert_eq!(std::fs::read_dir(&dir.0).expect("it reads").count(), 2);
 }
+
+/// What `vow test` calls is used, though no text says so, and so is what gives a message its words.
+#[test]
+fn what_is_found_by_its_name_stays() {
+    let same = |rule: &str, text: &str| assert_eq!(linted("lint-by-name", text, rule), (Vec::new(), text.to_string()), "{text}");
+    let small = "type Small { small(n: i64), } derive (show)\n\n";
+    let three = "fn made() -> Small { Small.small(3) }\n\nproc Small.gen(ref t: gen.Tape) -> gen.Of(Small) { gen.Of.made(made()) }\n\n";
+    let test = "proc test.is_three(s: Small) -> Bool { match s { small(n) => n == 3 } }\n\n";
+    let main = "proc main() {}\n";
+    same("unused-declaration,unused-import", &format!("import \"std/gen.vow\";\n\n{small}{three}{test}{main}"));
+    // In a type that has a `derive (gen)`, and in a vector.
+    let outer = "type Big { big(s: Small, n: i64) } derive (show, gen)\n\nproc test.big(b: Big) -> Bool { b.s.n == 3 }\n\n";
+    same("unused-declaration,unused-import", &format!("import \"std/gen.vow\";\n\n{small}{three}{outer}{main}"));
+    let list = "proc test.all(v: vec.Vec(Small)) -> Bool { let n = vec.len(v); vec.drop(v); 0 <= n }\n\n";
+    same("unused-declaration,unused-import", &format!("import \"std/gen.vow\";\nimport \"std/vec.vow\";\n\n{small}{three}{list}{main}"));
+    // Without a test it is not used, and goes with what only it needs.
+    let (found, now) = linted("lint-by-name", &format!("import \"std/gen.vow\";\n\n{small}{three}{main}"), "unused-declaration");
+    assert!(found.len() == 3 && !now.contains("Small"), "{found:?}\n{now}");
+    let says = "fn even(n: i64) -> Bool { n == 2 }\n\nfn even.says(n: i64) -> Str { \"the number is two\" }\n\nfn half(n: i64) -> i64 where even(n) { n }\n\nproc main() { print(half(2)); }\n";
+    same("unused-declaration", says);
+}
+
+/// In two files: the test is in the one that imports the other.
+#[test]
+fn a_test_of_another_file_needs_what_it_calls() {
+    let dir = TempDir::new("lint-other-test");
+    let small = "import \"std/gen.vow\";\n\ntype Small { small(n: i64) } derive (show)\n\nproc Small.gen(ref t: gen.Tape) -> gen.Of(Small) { gen.Of.made(Small.small(3)) }\n\nproc main() {}\n";
+    std::fs::write(dir.path("small.vow"), small).expect("write");
+    let test = "import \"std/gen.vow\";\nimport \"small.vow\";\n\nproc test.three(s: Small) -> Bool { s.n == 3 }\n";
+    std::fs::write(dir.path("all.vow"), test).expect("write");
+    for files in [&["small.vow"][..], &["small.vow", "all.vow"]] {
+        let out = lint(&dir.0, &[files, &["--fix", "--rule", "unused-declaration"]].concat());
+        assert!(out.code == Some(0) && out.stderr.is_empty(), "{files:?}: {out:?}");
+        assert_eq!(std::fs::read_to_string(dir.path("small.vow")).expect("read"), small, "{files:?}");
+    }
+}
+
+/// The fix of each function in a chain takes away all that use it: 80,000 pieces of the text for these, and each was compared with each.
+#[test]
+fn a_long_chain_of_unused_functions() {
+    let first = "fn step0(x: i64) -> i64 { x }\n\n".to_string();
+    let chain: String = (1..400).map(|i| format!("fn step{i}(x: i64) -> i64 {{ step{}(x) }}\n\n", i - 1)).collect();
+    let (found, now) = linted("lint-chain", &(first + &chain + "proc main() {}\n"), "unused-declaration");
+    assert!(found.len() == 400 && now == "proc main() {}\n", "{} found\n{now}", found.len());
+}
+
+/// Lint looks what happens without `Ring.at`, and the error of that is none when the function is there again.
+#[test]
+fn a_fix_beside_elements_found_by_a_type() {
+    let ring = "type Ring { of(n: i64) }\n\nfn Ring.at(r: Ring, i: i64) -> i64 { r.n + i }\n\nfn second(r: Ring) -> i64 { r[1] }\n\n";
+    let main = |unused: &str| format!("{ring}proc main() {{\n{unused}  print(second(Ring.of(1)));\n}}\n");
+    let dir = TempDir::new("lint-elements");
+    std::fs::write(dir.path("a.vow"), main("  let unused = 5;\n")).expect("write");
+    let out = lint(&dir.0, &["a.vow", "--fix"]);
+    assert!(out.code == Some(0) && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(dir.path("a.vow")).expect("read"), main(""));
+}
+
+/// What stands on the line of an unused declaration stays, and so does a comment of which nobody knows whose it is.
+#[test]
+fn a_declaration_goes_alone() {
+    cases(&[
+        (
+            "unused-declaration",
+            "fn dead() -> i64 { 1 } proc test.must_hold() -> Bool { 1 == 2 }\n",
+            &["1:4"],
+            "proc test.must_hold() -> Bool { 1 == 2 }\n",
+        ),
+        (
+            "unused-declaration",
+            "// About one of them.\nfn dead() -> i64 { 1 } proc main() { print(1); } fn late() -> i64 { 2 } // Behind.\n",
+            &["2:4", "2:53"],
+            "// About one of them.\nproc main() { print(1); } // Behind.\n",
+        ),
+        (
+            "unused-declaration",
+            "proc main() { print(1); } fn a() -> i64 { 1 } fn b() -> i64 { a() }\n",
+            &["1:30", "1:50"],
+            "proc main() { print(1); }\n",
+        ),
+        (
+            "unused-declaration",
+            "// The file.\r\n\r\n// Nobody.\r\nfn a() -> i64 { 1 } // Nor here.\r\n\r\nproc main() { print(1); }\r\n",
+            &["4:4"],
+            "// The file.\r\n\r\nproc main() { print(1); }\r\n",
+        ),
+        // The line above ends a text.
+        (
+            "unused-declaration",
+            "const A: Str = \"\"\"\n  // no comment\n  \"\"\";\nfn a() -> i64 { 1 }\n\nproc main() { print(A); }",
+            &["4:4"],
+            "const A: Str = \"\"\"\n  // no comment\n  \"\"\";\nproc main() { print(A); }",
+        ),
+    ]);
+}
+
+/// A fix that would take a comment away is not made, and what was found is still said, with the reason.
+#[test]
+fn a_fix_takes_no_comment_away() {
+    cases(&[
+        (
+            "unused-variable",
+            "fn f(n: i64) -> i64 {\n  let y = // K1\n    2;\n  n\n}\n\nproc main() { print(f(1)); }\n",
+            &["2:7"],
+            "fn f(n: i64) -> i64 {\n  let _ = // K1\n    2;\n  n\n}\n\nproc main() { print(f(1)); }\n",
+        ),
+        (
+            "constant-condition",
+            "fn f(n: i64) -> i64 {\n  if 1 == 1 { n } // K2\n  else { 0 }\n}\n\nproc main() { print(f(1)); }\n",
+            &["2:6"],
+            "fn f(n: i64) -> i64 {\n  if 1 == 1 { n } // K2\n  else { 0 }\n}\n\nproc main() { print(f(1)); }\n",
+        ),
+        (
+            "unused-import",
+            "import // the import; of\n  \"std/vec.vow\"; // K3\n\nproc main() { print(1); }\n",
+            &["1:1"],
+            "import // the import; of\n  \"std/vec.vow\"; // K3\n\nproc main() { print(1); }\n",
+        ),
+    ]);
+    let dir = TempDir::new("lint-comment-why");
+    std::fs::write(dir.path("a.vow"), "proc main() {\n  1 + // K\n    2;\n}\n").expect("write");
+    let out = lint(&dir.0, &["a.vow", "--fix"]);
+    assert!(out.code == Some(1) && out.stdout.contains("no-effect") && out.stdout.contains("a comment would go with it"), "{out:?}");
+}
