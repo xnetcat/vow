@@ -594,7 +594,7 @@ proc main() -> i64 {
       let s = if 0 < posix.given(options, "help") {
         vdu.usage()
       } else {
-        "vdu 0.3.0, after du of GNU coreutils 9.4\n"
+        "vdu 0.3.1, after du of GNU coreutils 9.4\n"
       };
       io.print_str(s);
       Str.drop(s);
