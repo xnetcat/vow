@@ -10,3 +10,6 @@
 - `regex` stays in its loop where a match may begin and comes to nothing, and looks for rare places of a match with vectors where up to 5 of 100 places fit (2 before).
   `[A-Z][a-z]+ [A-Z][a-z]+` takes 1.9 cycles for each byte of C headers (9.6 before, 6.3 with Rust's crate), `[a-z]+[0-9]+ [a-z]+` 10 (15 before, 6.3 with Rust).
   `(?m)^#define\s+\w+` takes 1 % more instructions and no more cycles. New names: `regex.Trace`, `regex.traced` and `regex.halts`.
+- `gzip.Level.fast` packs 4 to 9 % smaller, as well as the first level of libdeflate, in 14 to 23 % more instructions and about as many cycles as before. `Level.usual` takes 16 to 27 % fewer
+  instructions for texts of 1 to 10 KB, which come out 0.1 to 0.9 % larger. A program that packs is 5 KB larger. New names: `deflate.alike_near`, `deflate.alike_far`, `deflate.enter_one`,
+  `deflate.enter` and `deflate.Chosen`.
