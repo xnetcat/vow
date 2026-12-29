@@ -21,6 +21,7 @@ use crate::passing::{is_try, Passing};
 use crate::place::{bind_before, bind_lent, Lent};
 use crate::pretty::{mult_prefix, render as pretty, unique_names};
 use crate::procs::proc_result;
+use crate::ran::{Facts, Ran};
 use crate::rest::Named;
 use crate::returned::{borrows_around, Given};
 use crate::search::{has_auto, Induction, Left};
@@ -29,6 +30,7 @@ use crate::signature::is_no_value;
 use crate::structural::takes_apart;
 use crate::suggest::false_when;
 use crate::term_util::{abstract_level, has_hole, has_loop, has_var, map_free, mk, shift, spine, unshift, walk};
+use crate::told::{auto_at, Told};
 use crate::uses::Passed;
 use crate::value::{is_hole, vbad, vglobal, vvar, Budget, Clo, Ev, Head, Val, STEP_LIMIT, V};
 use crate::wide::begins_with_number;
@@ -37,6 +39,8 @@ pub(crate) type R<T> = Result<T, ()>;
 
 /// The largest normal form, in term nodes, printed in a diagnostic.
 pub(crate) const SHOW_LIMIT: usize = 4_000;
+const NO_GOAL: &str = "`auto` must be checked against a known goal";
+
 /// Printed in place of a normal form larger than [`SHOW_LIMIT`].
 pub(crate) const TOO_LARGE: &str = "<a term too large to print>";
 
@@ -167,7 +171,7 @@ pub(crate) struct RecInfo {
 
 impl RecInfo {
     /// The number of parameters and the measure of `name`, if a call of it is one in the circle.
-    fn callee(&self, name: &str) -> Option<(usize, TermRef)> {
+    pub(crate) fn callee(&self, name: &str) -> Option<(usize, TermRef)> {
         if *self.name == *name {
             return Some((self.arity, self.measure.clone()));
         }
@@ -189,6 +193,8 @@ pub(crate) struct Ctx {
     pub functions: Vec<usize>,
     /// The functions among the variables of a `let` that borrow what is around them, ascending (returned.rs).
     pub borrowing: Vec<usize>,
+    /// The sums that were tested in front of a statement around this place (ran.rs).
+    pub ran: Vec<Ran>,
 }
 
 impl Ctx {
@@ -236,6 +242,7 @@ impl Ctx {
             lets: self.lets.split_off(at),
             functions: self.functions.split_off(self.functions.partition_point(|l| *l < at)),
             borrowing: self.borrowing.split_off(self.borrowing.partition_point(|l| *l < at)),
+            ran: Vec::new(),
         }
     }
 
@@ -299,6 +306,8 @@ pub(crate) struct Checker<'g> {
     pub(crate) checked: Option<R<TermRef>>,
     /// Whether the declaration was tried before (`Env::check_proof`).
     pub(crate) again: bool,
+    /// Whether the term that is being checked was written from a value. A proof in it that `auto` made is one that has no place.
+    pub(crate) from_value: bool,
     /// The questions of a search that the solver did not answer with the work it may do.
     pub(crate) open_questions: Cell<u32>,
     /// The laws tried for the goal at hand (`laws.rs`).
@@ -314,6 +323,13 @@ pub(crate) struct Checker<'g> {
     /// The terms that were made values of another type (refine.rs), as far as they can say which type a call around them is
     /// about (short.rs).
     pub(crate) converted: Vec<Converted>,
+    /// The statement that is being checked, as the number of variables around it, while what is checked is a part of it that always
+    /// runs (ran.rs).
+    pub(crate) statement: Option<usize>,
+    /// Whether tests may stand in front of statements: not in the value of a `let` that has no effect without them.
+    pub(crate) tests: bool,
+    /// What the `auto` that is being proved was told (told.rs).
+    pub(crate) told: Option<Rc<Told>>,
     /// See `Env::with_ownership_aside`.
     pub(crate) aside: Option<Rc<RefCell<Vec<Diag>>>>,
 }
@@ -401,11 +417,15 @@ impl<'g> Checker<'g> {
             sum: None,
             checked: None,
             again: false,
+            from_value: false,
             open_questions: Cell::new(0),
             tried: None,
             copied: 0,
             repeated: 0,
             passing: Passing::default(),
+            statement: None,
+            tests: true,
+            told: None,
             aside: None,
             laws: Laws::default(),
             converted: Vec::new(),
@@ -710,6 +730,9 @@ impl<'g> Checker<'g> {
 
     /// The rules for `infer` (look.rs).
     pub(crate) fn infer_term(&mut self, ctx: &mut Ctx, t: &Term, mode: Mode, pos: Pos) -> R<(TermRef, V)> {
+        if self.begins(t, mode, pos) {
+            return self.behind_tests(ctx, |me, ctx| me.infer_term(ctx, t, mode, pos));
+        }
         self.tail_ok(t, pos)?;
         match t {
             Term::Var { idx, span } => {
@@ -751,7 +774,7 @@ impl<'g> Checker<'g> {
                 let de = self.written_out(ctx, de, &dv, *mult, *span)?;
                 ctx.push_var(name.clone(), *mult, dv.clone());
                 self.lam_depth += 1;
-                let r = self.infer(ctx, body, mode, Pos::Other);
+                let r = self.apart(|me| me.infer(ctx, body, mode, Pos::Other));
                 self.lam_depth -= 1;
                 let r = r.and_then(|(be, bt)| Ok((be, self.quote(ctx, &bt, *span)?)));
                 ctx.pop(1);
@@ -798,7 +821,7 @@ impl<'g> Checker<'g> {
                 }
                 Ok((Rc::new(t.clone()), vglobal(STR)))
             }
-            Term::Auto { span } => self.err(E_AUTO_GOAL, *span, "`auto` must be checked against a known goal"),
+            Term::Auto { span } => self.err(E_AUTO_GOAL, *span, NO_GOAL),
             // Sound because `f64` is an abstract type: nothing eliminates it, and the only
             // reductions that see a literal are those that compare two of them (`conv`), by
             // the bits that identify the value. A program can tell two values apart exactly
@@ -832,6 +855,9 @@ impl<'g> Checker<'g> {
 
     /// The rules for `check` (look.rs).
     pub(crate) fn check_term(&mut self, ctx: &mut Ctx, t: &Term, goal: &V, mode: Mode, pos: Pos) -> R<TermRef> {
+        if self.begins(t, mode, pos) {
+            return self.behind_tests(ctx, |me, ctx| me.check_term(ctx, t, goal, mode, pos).map(|e| (e, ()))).map(|(e, ())| e);
+        }
         self.tail_ok(t, pos)?;
         match t {
             Term::Lam { mult, name, dom, body, span } if matches!(&**goal, Val::Pi(..)) => {
@@ -868,7 +894,7 @@ impl<'g> Checker<'g> {
                 } else {
                     self.lam_depth += 1;
                     let before = self.diags.len();
-                    let r = self.check(ctx, body, &bgoal, mode, Pos::Other);
+                    let r = self.apart(|me| me.check(ctx, body, &bgoal, mode, Pos::Other));
                     self.lam_depth -= 1;
                     // A proc called in what is not yet a body, or a value where a function is wanted: most often a parameter is missing.
                     let last = !matches!(&**body, Term::Lam { .. });
@@ -898,6 +924,13 @@ impl<'g> Checker<'g> {
             }
             Term::Continue { .. } | Term::Break { .. } => self.jump(ctx, t, Some(goal), mode).map(|(e, _)| e),
             _ => {
+                if let Some(told) = self.told_in(t) {
+                    let (told, span) = told?;
+                    let before = self.told.replace(told.clone());
+                    let r = self.check_term(ctx, &Term::Auto { span }, goal, mode, pos);
+                    self.told = before;
+                    return r.map_err(|()| self.not_with(&told, span));
+                }
                 if let Term::Int { value, span } = t {
                     if let Some(made) = self.wide_literal(ctx, (*value, *span), goal, mode, pos) {
                         return made;
@@ -909,6 +942,8 @@ impl<'g> Checker<'g> {
                     Ok(e)
                 } else if let Some(r) = self.refine(ctx, t, (&e, &ty), goal, mode, pos) {
                     r
+                } else if let Some(e) = self.with_other_proofs(ctx, (&e, &ty), goal, t.span()) {
+                    Ok(e)
                 } else {
                     let note = if matches!(t, Term::Refl { .. }) { self.refl_note(ctx, goal) } else { None };
                     let r = self.mismatch(ctx, t.span(), goal, &ty);
@@ -938,7 +973,7 @@ impl<'g> Checker<'g> {
     /// `ref` says nothing, so `(a: i64) -> R` is accepted for `(ref a: T) -> R` when `T` is
     /// `i64` (LANGUAGE.md 5.5).
     pub(crate) fn check_arg(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, mode: Mode, pos: Pos) -> R<TermRef> {
-        let whole = matches!(arg, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. } | Term::Auto { .. } | Term::Lam { .. });
+        let whole = matches!(arg, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. } | Term::Lam { .. }) || auto_at(arg).is_some();
         if whole || !matches!(**dom, Val::Own | Val::Pi(..)) {
             return self.check(ctx, arg, dom, mode, pos);
         }
@@ -1090,6 +1125,9 @@ impl<'g> Checker<'g> {
                 return self.length(ctx, a.0, *span, mode, pos);
             }
         }
+        if let Some(span) = auto_at(t) {
+            return self.err(E_AUTO_GOAL, span, NO_GOAL);
+        }
         let mut rec_args = Vec::new();
         let (mut fe, mut fty) = match head {
             Term::Global { name, span } => {
@@ -1144,7 +1182,7 @@ impl<'g> Checker<'g> {
             let ty = fty.clone();
             match &*ty {
                 Val::Pi(m, pname, dom, c) => {
-                    if let Term::Auto { .. } = &**arg {
+                    if auto_at(arg).is_some() {
                         self.argument = Some(Param {
                             of: Of::Call(mk(head.clone())),
                             name: pname.clone(),
@@ -1278,6 +1316,20 @@ impl<'g> Checker<'g> {
             (false, _) => Pos::Other,
         };
         let lent = |me: &Self, ctx: &Ctx, val: &Term, ty: &V| vmode == Mode::Runtime && vpos.lends() && me.view(ctx, val, ty);
+        let tests = self.tests;
+        self.tests &= run == Run::Here && self.in_proc && (self.mentions_proc(val) || has_loop(val));
+        let bound = self.let_parts(ctx, (mult, ty, val, span), (vmode, vpos), &lent);
+        self.tests = tests;
+        bound
+    }
+
+    fn let_parts(
+        &mut self,
+        ctx: &mut Ctx,
+        (mult, ty, val, span): (Mult, Option<&TermRef>, &TermRef, Span),
+        (vmode, vpos): (Mode, Pos),
+        lent: &dyn Fn(&Self, &Ctx, &Term, &V) -> bool,
+    ) -> R<Bound> {
         match ty {
             Some(ty) => {
                 let (te, sort) = self.check_type(ctx, ty)?;
@@ -1351,8 +1403,9 @@ impl<'g> Checker<'g> {
         let proc_uses = self.proc_uses;
         let parts = (*mult, ty.as_ref(), val, *span);
         let bound = match beside {
-            0 => self.let_value(ctx, parts, *run, mode, pos),
-            n => self.branch_value(ctx, n, parts, Run::WithNext, mode, pos),
+            0 if *run == Run::Here => self.let_value(ctx, parts, *run, mode, pos),
+            0 => self.apart(|me| me.let_value(ctx, parts, *run, mode, pos)),
+            n => self.apart(|me| me.branch_value(ctx, n, parts, Run::WithNext, mode, pos)),
         };
         let bound = bound.or_else(|()| {
             let (ty, tyv, m) = self.type_or_hole(ctx, ty.as_ref(), *span)?;
@@ -1368,12 +1421,15 @@ impl<'g> Checker<'g> {
             ctx.borrowing.push(ctx.depth());
         }
         ctx.push(name.clone(), m, tv, vv, true);
+        // What follows is a statement of its own.
+        let statement = self.statement.take();
         let r = match (run, goal) {
             (Run::WithNext, _) if matches!(**body, Term::Let { .. }) => self.let_beside(ctx, body, beside + 1, goal, mode, pos),
             (Run::WithNext, _) => self.err(E_PAR_RESULT, *span, "the last branch of a `par let` is missing"),
             (_, Some(g)) => self.check(ctx, body, g, mode, pos).map(|e| (e, g.clone())),
             (_, None) => self.infer(ctx, body, mode, pos),
         };
+        self.statement = statement;
         let r = r.and_then(|(be, bt)| {
             if goal.is_none() && opaque && has_var(&*self.quote_outside(ctx, &bt, 1, *span)?, 0) {
                 return self.err(
@@ -1765,7 +1821,7 @@ impl<'g> Checker<'g> {
         let (cval, mults, like) = self.open_arm(ctx, m, ci, arm)?;
         self.arm_hides(ctx, m, ci, arm, mode);
         let cgoal = self.ev.inst(motive, cval);
-        let r = self.check(ctx, &arm.body, &cgoal, mode, pos);
+        let r = self.apart(|me| me.check(ctx, &arm.body, &cgoal, mode, pos));
         ctx.pop(ctx.depth() - base);
         Ok(Self::closed_arm(m, arm, mults, &like, r?))
     }
@@ -1777,7 +1833,7 @@ impl<'g> Checker<'g> {
         let (_, mults, like) = self.open_arm(ctx, m, ci, arm)?;
         self.arm_hides(ctx, m, ci, arm, mode);
         let k = ctx.depth() - base;
-        let r = self.infer(ctx, &arm.body, mode, pos);
+        let r = self.apart(|me| me.infer(ctx, &arm.body, mode, pos));
         let r = r.and_then(|(e, ty)| Ok((e, self.quote_outside(ctx, &ty, k, arm.body.span())?)));
         ctx.pop(k);
         let (e, ty) = r?;
@@ -1826,7 +1882,7 @@ impl<'g> Checker<'g> {
             let m = self.binder_mult(v.mult, sort, true, v.span)?;
             let goal = self.ev.eval(&init_env, &te);
             let imode = if m == Mult::Ghost { Mode::Ghost } else { mode };
-            if let Term::Auto { .. } = &*v.init {
+            if auto_at(&v.init).is_some() {
                 self.argument = names.last().map(|n| Param {
                     of: Of::Start,
                     name: n.clone(),
@@ -1848,6 +1904,7 @@ impl<'g> Checker<'g> {
             mults.push(m);
             out.push(LoopVar { mult: m, name: v.name.clone(), ty: te, init: ie, span: v.span });
         }
+        inner.ran = ctx.ran.clone();
         let (measure, found) = match ends {
             Rounds::By(m) => (Some(self.check(&mut inner, m, &vglobal(I64), Mode::Ghost, Pos::Other)?), Vec::new()),
             Rounds::Unsaid | Rounds::Apart if !self.quiet => (None, self.may_get_smaller(&inner, ctx.depth(), &mults)),
@@ -1857,7 +1914,7 @@ impl<'g> Checker<'g> {
         let frame = Rc::new(LoopFrame { outer_env: self.ev.capture(&ctx.env), tys, mults, names, ret: rv.clone(), gives, measure, found });
         self.round_hides(ctx, &frame.outer_env, &frame.tys, &init_env[ctx.depth()..], *span);
         self.loops.push(frame.clone());
-        let r = self.check(&mut inner, body, &rv, mode, Pos::LoopTail);
+        let r = self.apart(|me| me.check(&mut inner, body, &rv, mode, Pos::LoopTail));
         self.loops.pop();
         let be = r?;
         let lends = gives == Pos::Place || (gives.lends() && self.gives_view(ctx, &be, &rv, vars.len()));
@@ -1935,7 +1992,7 @@ impl<'g> Checker<'g> {
                 for ((a, te), m) in args.iter().zip(&frame.tys).zip(&frame.mults) {
                     let g = self.ev.eval(&env, te);
                     let amode = if *m == Mult::Ghost { Mode::Ghost } else { mode };
-                    if let (Term::Auto { .. }, Some(name)) = (&**a, frame.names.get(out.len())) {
+                    if let (Some(_), Some(name)) = (auto_at(a), frame.names.get(out.len())) {
                         self.argument =
                             Some(Param { of: Of::Next, name: name.clone(), position: out.len() + 1, whole: *span, before: Vec::new() });
                     }
@@ -1967,11 +2024,10 @@ impl<'g> Checker<'g> {
         }
     }
 
-    /// The facts among the types of the variables in scope, each with the level of its
-    /// variable, all in normal form in the full context (or in the short form of `folding`).
-    pub(crate) fn hypotheses(&self, ctx: &Ctx, atoms: &mut Atoms) -> Vec<(Fact, usize)> {
+    /// The facts among the types of the variables in scope, all in normal form in the full context (or in the short form of `folding`).
+    pub(crate) fn hypotheses(&self, ctx: &Ctx, atoms: &mut Atoms) -> Facts {
         let d = ctx.depth();
-        let mut out = Vec::new();
+        let mut out = Facts::default();
         for (l, ty) in ctx.tys.iter().enumerate() {
             // Only an equation of numbers or truth values can be a fact; skip everything else
             // without quoting it.
@@ -1981,7 +2037,8 @@ impl<'g> Checker<'g> {
             }
             let Some(t) = self.ev.quote(d, ty) else { continue };
             if let Some(f) = auto::fact(&t, atoms) {
-                out.push((f, l));
+                out.facts.push(f);
+                out.levels.push(l);
             }
         }
         out
@@ -1997,24 +2054,29 @@ impl<'g> Checker<'g> {
     /// short form of a value is not unique, so two unknowns may be one; then the proof may
     /// need the normal forms.
     pub(crate) fn proved_shortly(&self, ctx: &Ctx, goal: &V) -> bool {
-        self.folding(ctx, || self.proved_computed(ctx, goal))
+        self.folding(ctx, || self.proved_computed(ctx, goal, false))
     }
 
     /// The same, where calls that took an arm on their way are opened (`Ev::opening`). The normal form may be out of reach: that of an
     /// `eq` of nested types doubles with each level.
     fn proved_opened(&self, ctx: &Ctx, goal: &V) -> bool {
-        self.ev.opened.get() && self.folding(ctx, || self.ev.opening(|| self.proved_computed(ctx, goal)))
+        self.ev.opened.get() && self.folding(ctx, || self.ev.opening(|| self.proved_computed(ctx, goal, false)))
     }
 
     /// Whether the facts in scope prove `goal` when all are in normal form (outside of
-    /// `folding`): a call of a function that is not recursive is then what its body computes to.
-    fn proved_computed(&self, ctx: &Ctx, goal: &V) -> bool {
+    /// `folding`): a call of a function that is not recursive is then what its body computes to. `tests`: also with the facts of
+    /// tests (ran.rs).
+    fn proved_computed(&self, ctx: &Ctx, goal: &V, tests: bool) -> bool {
         let mut atoms = Atoms::new(self.ev.g);
         let Some(goal) = self.ev.quote(ctx.depth(), goal).and_then(|t| auto::fact(&t, &mut atoms)) else {
             return false;
         };
-        let facts: Vec<Fact> = self.hypotheses(ctx, &mut atoms).into_iter().map(|(f, _)| f).collect();
-        auto::prove(&facts, &goal)
+        let facts = self.hypotheses(ctx, &mut atoms);
+        if tests {
+            self.follows(ctx, &facts, &goal, &mut atoms)
+        } else {
+            auto::prove(&facts.facts, &goal)
+        }
     }
 
     /// `auto` against `goal` (section 8.1).
@@ -2029,14 +2091,15 @@ impl<'g> Checker<'g> {
         // A goal whose two sides are the same literal is proved by `refl`. This is the case
         // of every fact about literals, such as `0 <= 4`, which computes to
         // `Eq(Bool, true, true)`. The elaborated term is that `refl`, checked by the rule for
-        // `refl`; the solver is not involved.
+        // `refl`; the solver is not involved. One of a value that was written as a term stays an `auto`: the
+        // term has to have that value, and an `auto` and a `refl` are not equal.
         if let Val::Eq(_, x, y) = &**goal {
             let literal = |v: &V| match &**v {
                 Val::Int(_) => true,
                 Val::Neu(Head::Global(n), args) => args.is_empty() && matches!(&**n, BOOL_TRUE | BOOL_FALSE),
                 _ => false,
             };
-            if literal(x) && literal(y) && !self.searching {
+            if literal(x) && literal(y) && !self.searching && !(self.from_value && span == Span::NONE) {
                 if let Some(e) = self.by_refl(ctx, goal, span) {
                     return e;
                 }
@@ -2047,7 +2110,7 @@ impl<'g> Checker<'g> {
             return Ok(e);
         }
         let laws = self.laws(ctx, std::slice::from_ref(goal), false, span);
-        if let Some(laws) = self.needed(ctx, &laws, goal, true) {
+        if let Some(laws) = self.needed(ctx, &laws, goal, true, true) {
             return Ok(under_laws(&laws, e, span));
         }
         if self.proved_opened(ctx, goal) {
@@ -2079,8 +2142,8 @@ impl<'g> Checker<'g> {
             self.diags.push(d);
             return Err(());
         };
-        let facts: Vec<Fact> = self.hypotheses(ctx, &mut atoms).into_iter().map(|(f, _)| f).collect();
-        if auto::prove(&facts, &gf) {
+        let facts = self.hypotheses(ctx, &mut atoms);
+        if self.follows(ctx, &facts, &gf, &mut atoms) {
             return Ok(e);
         }
         // Two sides that are equal by definition can have different normal forms.
@@ -2088,11 +2151,11 @@ impl<'g> Checker<'g> {
             return e;
         }
         // A law about `n` may be what decides the tests in the body of a call `f(n)`.
-        if let Some(laws) = self.needed(ctx, &laws, goal, false) {
+        if let Some(laws) = self.needed(ctx, &laws, goal, false, true) {
             return Ok(under_laws(&laws, e, span));
         }
         let laws = self.laws(ctx, std::slice::from_ref(goal), true, span);
-        if let Some(laws) = [true, false].into_iter().find_map(|shortly| self.needed(ctx, &laws, goal, shortly)) {
+        if let Some(laws) = [true, false].into_iter().find_map(|shortly| self.needed(ctx, &laws, goal, shortly, true)) {
             return Ok(under_laws(&laws, e, span));
         }
         let left = match self.search(ctx, goal, (&laws, &laws), span) {
@@ -2107,6 +2170,7 @@ impl<'g> Checker<'g> {
         let mut ck = Checker::with_budget(self.ev.g, false, self.ev.budget.clone());
         ck.in_laws = 2;
         ck.searching = true;
+        ck.told = self.told.clone();
         ck
     }
 
@@ -2119,10 +2183,17 @@ impl<'g> Checker<'g> {
         if self.soon_false(ctx, goal) {
             return Err(None);
         }
-        let work = self.work_for(span);
-        let found = self.search_within(ctx, goal, laws, span, work.clone());
-        self.searched(span, &work, found.is_ok());
-        found
+        let look = |ctx: &Ctx| {
+            let work = self.work_for(span);
+            let found = self.search_within(ctx, goal, laws, span, work.clone());
+            self.searched(span, &work, found.is_ok());
+            found
+        };
+        // The facts of tests (ran.rs) come last here too: with more facts a search may give up on what it finds without them.
+        if ctx.ran.is_empty() {
+            return look(ctx);
+        }
+        look(&ctx.without_ran()).or_else(|_| look(ctx))
     }
 
     /// `search` with this budget. What `propose` gives is only a term. It is a proof when it checks against `goal` like one that is
@@ -2137,20 +2208,27 @@ impl<'g> Checker<'g> {
         budget: Rc<Budget>,
     ) -> Result<TermRef, Option<Box<Left>>> {
         let mut own = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
+        own.told = self.told.clone();
         own.again = self.again;
         own.induction = self.induction.clone();
         let (term, left) = own.propose(ctx, goal, laws, span);
         let checked = term.and_then(|t| {
             // The proof in a value that the program makes, such as `R.r(m.n + 1, auto)`, may need a law: that of a field of `m`.
             let known = (!facts.is_empty()).then(|| under_laws(facts, t.clone(), span));
-            std::iter::once(t).chain(known).find_map(|t| {
+            // So may one of a condition in the goal itself, such as `0 <= len(l)` for `f(l, len(l))`.
+            let inside = std::iter::once_with(|| {
+                let numbers = own.numbers_with_laws(ctx, goal, span);
+                let laws = Checker::with_budget(self.ev.g, false, budget.clone()).laws(ctx, &numbers, false, span);
+                (!laws.is_empty()).then(|| under_laws(&laws, t.clone(), span))
+            });
+            std::iter::once(t.clone()).chain(known).chain(inside.flatten()).find_map(|t| {
                 let mut ck = Checker::with_budget(self.ev.g, false, budget.clone()).for_search();
                 ck.rec = self.rec.clone();
                 let e = ck.check(&mut ctx.clone(), &t, goal, Mode::Ghost, Pos::Other).ok()?;
                 (ck.diags.is_empty() && !budget.spent()).then_some(e)
             })
         });
-        checked.ok_or(left)
+        checked.or_else(|| self.as_in_scope(ctx, goal)).ok_or(left)
     }
 
     /// Reports that `auto` did not prove `goal`, for `argument`; `known` is `ctx` with the laws
@@ -2193,15 +2271,29 @@ impl<'g> Checker<'g> {
         })
     }
 
+    /// Checks a term that was written from a value.
+    pub(crate) fn of_value<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
+        let before = std::mem::replace(&mut self.from_value, true);
+        let r = check(self);
+        self.from_value = before;
+        r
+    }
+
     /// `t`, written from the value `v`, with the proofs in it made again by `check`: a value has none of the laws that the
     /// solver needed for them. When that fails or gives another value, `t` stays as it is, and the second checker says whether
     /// its proofs hold.
-    fn proofs_again(&mut self, ctx: &Ctx, t: TermRef, v: &V, check: impl FnOnce(&mut Self, &mut Ctx, &TermRef) -> R<TermRef>) -> TermRef {
+    pub(crate) fn proofs_again(
+        &mut self,
+        ctx: &Ctx,
+        t: TermRef,
+        v: &V,
+        check: impl FnOnce(&mut Self, &mut Ctx, &TermRef) -> R<TermRef>,
+    ) -> TermRef {
         if !has_auto(&t) {
             return t;
         }
         let before = self.diags.len();
-        let made = check(self, &mut ctx.clone(), &t);
+        let made = self.of_value(|me| check(me, &mut ctx.clone(), &t));
         let clean = self.diags.len() == before;
         self.diags.truncate(before);
         made.ok().filter(|e| clean && self.conv(ctx, v, &self.eval(ctx, e))).unwrap_or(t)
@@ -2261,22 +2353,21 @@ impl<'g> Checker<'g> {
         };
         let exprs = (auto::expr(&nt, &mut atoms), auto::expr(&mt, &mut atoms));
         let hyps = self.hypotheses(ctx, &mut atoms);
-        let facts: Vec<Fact> = hyps.iter().map(|(f, _)| f.clone()).collect();
         let failed = match exprs {
             (Some(a), Some(b)) => {
                 let lt = Fact { rel: Rel::Lt, lhs: a.clone(), rhs: b, holds: true };
                 let nonneg = Fact { rel: Rel::Le, lhs: Expr::Const(0), rhs: a, holds: true };
-                [lt, nonneg].iter().take(goals.len()).position(|f| !auto::prove(&facts, f))
+                [lt, nonneg].iter().take(goals.len()).position(|f| !self.follows(ctx, &hyps, f, &mut atoms))
             }
             _ => Some(0),
         };
         let Some(failed) = failed.and_then(|i| goals.get(i)) else { return Ok(Vec::new()) };
-        if !laws.is_empty() && goals.iter().all(|g| self.proved_computed(&known, g)) {
+        if !laws.is_empty() && goals.iter().all(|g| self.proved_computed(&known, g, true)) {
             return Ok(laws);
         }
         let laws = self.laws(ctx, goals, true, span);
         let known = extended(ctx, &laws);
-        if proved(self, &known).is_none() || goals.iter().all(|g| self.proved_computed(&known, g)) {
+        if proved(self, &known).is_none() || goals.iter().all(|g| self.proved_computed(&known, g, true)) {
             return Ok(laws);
         }
         let d = Diag::new(code, span, message);

@@ -25,6 +25,7 @@ fn i64.shr_s(a: i64, n: i64) -> i64  // Shifted right, filled with the sign.
 fn i64.ctz(a: i64) -> i64  // How many zeros are below the lowest bit that is set; 64 for 0.
 fn i64.add_fits(a: i64, b: i64) -> Bool  // Whether the exact sum is an `i64`; `i64.sub_fits` and `i64.mul_fits` for `-` and `*`.
 fn i64.add_or_stop(a: i64, b: i64) -> i64  // `a + b`, and the program ends if it does not fit; also `i64.sub_or_stop`, `i64.mul_or_stop`.
+proc i64.add_must_fit(a: i64, b: i64) -> Eq(Bool, i64.add_fits(a, b), true)  // The proof that the sum fits, or the end of the program; also `i64.sub_must_fit`, `i64.mul_must_fit`.
 ";
 
 /// The modules of [`USED`] with their names.

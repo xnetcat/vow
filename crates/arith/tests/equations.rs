@@ -97,3 +97,28 @@ fn has_odd(h: &Fact, w: u32) -> bool {
     let at = |env: [i64; 3]| (eval(&h.lhs, w, &env) - eval(&h.rhs, w, &env)) & 1;
     (0..8).any(|k| at([k & 1, k >> 1 & 1, k >> 2]) != at([0; 3]))
 }
+
+/// Two masks one behind the other are one, however many runs of ones they have. At a width of 8 every value is tried.
+#[test]
+fn a_mask_of_a_mask() {
+    let x = || a(0);
+    let (outer, inner) = ([15, 255, 0x5555, -256], [1085102592571150095, 0x5555_5555, 0x0101_0101_0101_0101]);
+    for (k, m) in inner.iter().flat_map(|k| outer.iter().map(move |m| (*k, *m))) {
+        let goal = |rest: i64| eq(and(c(m), and(x(), c(k))), and(x(), c(rest)));
+        assert!(prove(&[], &goal(m & k)), "{}", show(&goal(m & k)));
+        assert!(!prove(&[], &goal((m & k) ^ 1)), "{}", show(&goal((m & k) ^ 1)));
+    }
+    for k in [0x55, 0x5B, 0x6D, 0x2A] {
+        for m in (-128..128).step_by(5) {
+            for rest in [m & k, m & k ^ 4, m, k] {
+                let goal = eq(and(and(x(), c(k)), c(m)), and(c(rest), x()));
+                let is = valid(8, &[], &goal);
+                assert!(is || !prove_width(8, &[], &goal), "{}", show(&goal));
+                assert!(rest != m & k || prove_width(8, &[], &goal), "{}", show(&goal));
+            }
+        }
+        // What was known about the value between them still is.
+        let less = le(and(and(x(), c(k)), c(15)), and(x(), c(k)));
+        assert!(valid(8, &[], &less) && prove_width(8, &[], &less), "{}", show(&less));
+    }
+}

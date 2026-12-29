@@ -60,19 +60,47 @@ pub const I64_ADD_OR_STOP: &str = "i64.add_or_stop";
 pub const I64_SUB_OR_STOP: &str = "i64.sub_or_stop";
 pub const I64_MUL_OR_STOP: &str = "i64.mul_or_stop";
 
-/// The four functions of each operator on `i64`.
+/// What the elaborator writes in a proc in front of `i64.add_exact`, where the sum would else be an `i64.add_or_stop`: a proc, so
+/// what it returns, the proof that the sum fits, is there only behind a call that has come back. `std/builtins.vow` declares it.
+pub const I64_ADD_MUST_FIT: &str = "i64.add_must_fit";
+pub const I64_SUB_MUST_FIT: &str = "i64.sub_must_fit";
+pub const I64_MUL_MUST_FIT: &str = "i64.mul_must_fit";
+
+/// The functions of each operator on `i64`.
 pub struct Overflowing {
     pub op: Arith,
     pub wraps: &'static str,
     pub fits: &'static str,
     pub exact: &'static str,
     pub or_stop: &'static str,
+    pub must_fit: &'static str,
 }
 
 pub const OVERFLOWING: [Overflowing; 3] = [
-    Overflowing { op: Arith::Add, wraps: I64_ADD, fits: I64_ADD_FITS, exact: I64_ADD_EXACT, or_stop: I64_ADD_OR_STOP },
-    Overflowing { op: Arith::Sub, wraps: I64_SUB, fits: I64_SUB_FITS, exact: I64_SUB_EXACT, or_stop: I64_SUB_OR_STOP },
-    Overflowing { op: Arith::Mul, wraps: I64_MUL, fits: I64_MUL_FITS, exact: I64_MUL_EXACT, or_stop: I64_MUL_OR_STOP },
+    Overflowing {
+        op: Arith::Add,
+        wraps: I64_ADD,
+        fits: I64_ADD_FITS,
+        exact: I64_ADD_EXACT,
+        or_stop: I64_ADD_OR_STOP,
+        must_fit: I64_ADD_MUST_FIT,
+    },
+    Overflowing {
+        op: Arith::Sub,
+        wraps: I64_SUB,
+        fits: I64_SUB_FITS,
+        exact: I64_SUB_EXACT,
+        or_stop: I64_SUB_OR_STOP,
+        must_fit: I64_SUB_MUST_FIT,
+    },
+    Overflowing {
+        op: Arith::Mul,
+        wraps: I64_MUL,
+        fits: I64_MUL_FITS,
+        exact: I64_MUL_EXACT,
+        or_stop: I64_MUL_OR_STOP,
+        must_fit: I64_MUL_MUST_FIT,
+    },
 ];
 
 pub const IO_PRINT_I64: &str = "io.print_i64";
@@ -249,7 +277,11 @@ pub const EACH: &str = "%each";
 pub const OPERAND: &str = "%operand";
 /// The names of forms that a declaration mentions like a global before the kernel has seen it, although nothing
 /// declares them. What each stands for is in the elaborated declaration.
-pub const FORMS: &[&str] = &[WITH, LENGTH];
+pub const FORMS: &[&str] = &[WITH, LENGTH, USE, WITHOUT];
+/// `auto(f, !g)` between the parser and the kernel is `%use(f, %without(g, auto))`: the lemmas that `auto` is told to use, and to leave
+/// out.
+pub const USE: &str = "%use";
+pub const WITHOUT: &str = "%without";
 /// The constructor of a refinement type, and its field for the value.
 pub const REFINED: &str = "of";
 pub const REFINED_VALUE: &str = "self";

@@ -148,16 +148,182 @@ fn the_lemma_of_a_message_can_be_pasted() {
     });
 }
 
+/// The same where the lemma says more than the goal: it is about every accumulator, or about two arguments that are one in the goal.
+#[test]
+fn a_more_general_lemma_can_be_pasted() {
+    vow_kernel::with_big_stack(|| {
+        const MORE: &str = "fn app_nil(a: L) -> Eq(L, app(a, L.nil), a) { auto }
+fn app_app(a: L, b: L, c: L) -> Eq(L, app(app(a, b), c), app(a, app(b, c))) { auto }
+fn slow(l: L) -> L { match l { nil => L.nil, cons(n, r) => app(slow(r), L.cons(n, L.nil)) } }
+fn sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { sum(n - 1) + n } }
+fn sum_from(n: i64, acc: i64) -> i64 decreases n { if n <= 0 { acc } else { sum_from(n - 1, acc + n) } }
+fn power(b: i64, n: i64) -> i64 decreases n { if n <= 0 { 1 } else { b * power(b, n - 1) } }
+fn power.from(b: i64, n: i64, acc: i64) -> i64 decreases n { if n <= 0 { acc } else { power.from(b, n - 1, acc * b) } }
+";
+        for (goal, lemma) in [
+            ("fn f(l: L) -> len(onto(l, L.nil)) == len(l) { auto }", "len(onto(l, on)) == len(l) + len(on)"),
+            ("fn f(l: L) -> len(l) == len(onto(l, L.nil)) { auto }", "len(l) + len(on) == len(onto(l, on))"),
+            ("fn f(l: L) -> Eq(L, onto(l, L.nil), slow(l)) { auto }", "Eq(L, onto(l, on), app(slow(l), on))"),
+            ("fn f(n: i64) -> Eq(i64, sum(n), sum_from(n, 0)) { auto }", "Eq(i64, sum(n) + acc, sum_from(n, acc))"),
+            (
+                "fn f(b: i64, n: i64) -> Eq(i64, power.from(b, n, 1), power(b, n)) { auto }",
+                "Eq(i64, power.from(b, n, acc), power(b, n) * acc)",
+            ),
+            ("fn f(l: L) -> Eq(i64, len(onto(l, L.cons(5, L.nil))), len(l) + 1) { auto }", "Eq(i64, len(onto(l, on)), len(l) + len(on))"),
+            (
+                "fn f(l: L) -> i64 { ghost let _: Eq(i64, len(onto(l, l)), len(l) + len(l)) = auto; 0 }",
+                "Eq(i64, len(onto(l1, l)), len(l1) + len(l))",
+            ),
+        ] {
+            let said = notes(&format!("{LISTS}{MORE}{goal}"));
+            let hint =
+                said.iter().find_map(|n| n.strip_prefix("hint: declare this lemma before, which `auto` proves and then uses here: `"));
+            let found = hint.and_then(|h| h.strip_suffix('`')).unwrap_or_else(|| panic!("{goal}: {said:?}"));
+            assert!(found.contains(lemma), "{goal}: {found}");
+            let all = check(&format!("{LISTS}{MORE}{found}\n{goal}"));
+            assert!(all.iter().all(|r| r.1.is_ok()), "{found}: {all:?}");
+        }
+        // Nothing is guessed for what is false.
+        for goal in ["Eq(i64, len(onto(l, L.nil)), len(l) + 1)", "Eq(L, onto(l, L.nil), l)"] {
+            let said = notes(&format!("{LISTS}{MORE}fn f(l: L) -> {goal} {{ auto }}")).join("\n");
+            assert!(said.contains("the goal is false") && !said.contains("declare this lemma"), "{goal}: {said}");
+        }
+    });
+}
+
+/// The type of `f.unfold` has the proofs in it that are in the body of `f`, and who writes the equation has others.
+#[test]
+fn an_unfolded_call_proves_what_one_writes_for_it() {
+    vow_kernel::with_big_stack(|| {
+        let f = "fn f(n: i64, k: i64) -> i64 where 0 <= n decreases n { if n <= 0 { k } else { f(n - 1, k + 1) } }\n";
+        let list =
+            "fn g(n: i64, ghost h: Eq(Bool, 0 <= n, true)) -> L decreases n { if n <= 0 { L.nil } else { L.cons(n, g(n - 1, auto)) } }\n";
+        let accepted = |text: &str| check(&format!("{LISTS}{f}{list}{text}")).iter().all(|r| r.1.is_ok());
+        for text in [
+            "fn a() -> Eq(i64, f(1, 0), f(0, 1)) { f.unfold(1, 0) }",
+            "fn a() -> Eq(i64, f(2, 0), if 2 <= 0 { 0 } else { f(1, 1) }) { f.unfold(2, 0) }",
+            "fn a(n: i64, k: i64) -> Eq(i64, f(n, k), if n <= 0 { k } else { f(n - 1, k + 1) }) where 0 <= n { f.unfold(n, k) }",
+            "fn a() -> i64 { ghost let h: Eq(i64, f(1, 0), f(0, 1)) = f.unfold(1, 0); 0 }",
+            "fn need(ghost h: Eq(i64, f(1, 0), f(0, 1))) -> i64 { 0 }\nfn a() -> i64 { need(f.unfold(1, 0)) }",
+            "fn a() -> Eq(L, g(1), L.cons(1, g(0))) { g.unfold(1) }",
+        ] {
+            assert!(accepted(text), "{text}: {:?}", check(&format!("{LISTS}{f}{list}{text}")));
+        }
+        for text in [
+            "fn a() -> Eq(i64, f(1, 0), f(0, 2)) { f.unfold(1, 0) }",
+            "fn a() -> Eq(i64, f(0, 1), f(1, 0)) { f.unfold(1, 0) }",
+            "fn a() -> Eq(i64, f(1, 0), f(0, 1)) { f.unfold(2, 0) }",
+            "fn a() -> Eq(L, g(1), L.cons(2, g(0))) { g.unfold(1) }",
+            "fn a() -> Eq(L, g(1), g(0)) { g.unfold(1) }",
+        ] {
+            assert!(!accepted(text), "{text}");
+        }
+    });
+}
+
+/// The type of `cut` has the proofs of the conditions of `items` in it, and the one of `0 <= size(l)` takes the law `size_nonneg`. The kernel
+/// makes these proofs again when it writes the type, but it took the result for another type, because it had `refl` for `0 <= 0`, and left
+/// them out. Then the second checker refused the program.
+#[test]
+fn a_type_that_is_found_has_its_proofs() {
+    vow_kernel::with_big_stack(|| {
+        const ITEMS: &str = "fn size(l: L) -> i64 { match l { nil => 0, cons(n, r) => if size(r) < 1000 { size(r) +% 1 } else { 1000 } } }
+fn size_nonneg(l: L) -> Eq(Bool, 0 <= size(l), true) { auto }
+fn items(l: L, i: i64, k: i64, to: L) -> L where 0 <= i, k <= size(l) decreases k - i { if i < k { L.cons(i, items(l, i + 1, k, to)) } else { to } }
+fn split(l: L, i: i64, m: i64, k: i64, to: L) -> Eq(L, items(l, i, k, to), items(l, i, m, items(l, m, k, to))) where 0 <= i, i <= m, m <= k, k <= size(l) decreases m - i { auto }
+fn all(l: L, m: i64) -> (to: L) -> Eq(L, items(l, m, size(l), to), items(l, m, size(l), to)) where 0 <= m { fn(to: L) => auto }
+";
+        for text in [
+            "fn cut(l: L, to: L) -> i64 { ghost let cut = split(l, 0, size(l), size(l), to); 0 }",
+            "fn cut(l: L, to: L) -> Eq(L, items(l, 0, size(l), to), items(l, 0, size(l), items(l, size(l), size(l), to))) { let cut = split(l, 0, size(l), size(l), to); cut }",
+            "fn cut(l: L, to: L) -> Eq(L, items(l, 0, size(l), to), items(l, 0, size(l), items(l, size(l), size(l), to))) { split(l, 0, size(l), size(l), to) }",
+            "fn cut(l: L) -> i64 { ghost let cut = all(l, size(l)); 0 }",
+            "fn cut(l: L) -> i64 { let cut = all(l, size(l)); 0 }",
+        ] {
+            let all = check(&format!("{LISTS}{ITEMS}{text}"));
+            assert!(all.iter().all(|r| r.1.is_ok()), "{text}: {all:?}");
+        }
+        for text in [
+            "fn cut(l: L, to: L) -> i64 { ghost let cut = split(l, 0 - size(l), size(l), size(l), to); 0 }",
+            "fn cut(l: L, to: L) -> i64 { ghost let cut = split(l, 0, size(l), size(l) + 1, to); 0 }",
+            "fn cut(l: L) -> i64 { ghost let cut = all(l, 0 - 1); 0 }",
+        ] {
+            assert!(check(&format!("{LISTS}{ITEMS}{text}")).iter().any(|r| r.1.is_err()), "{text}");
+        }
+    });
+}
+
+/// An argument that is left out is found as a value and written as a term. In the one of `trans` stands `at(l, if false { 1 } else { 0 }, auto, auto)`,
+/// and the kernel wrote `refl` for the first of the proofs, `0 <= 0`. Then it was not what the type of `pick.unfold` has, and only the second
+/// checker saw it.
+#[test]
+fn an_argument_that_is_found_keeps_its_proofs() {
+    vow_kernel::with_big_stack(|| {
+        const PICK: &str = "fn size(l: L) -> i64 { match l { nil => 0, cons(n, r) => if size(r) < 1000 { size(r) +% 1 } else { 1000 } } }
+fn at(l: L, i: i64) -> i64 where 0 <= i, i < size(l) decreases i { if i <= 0 { size(l) } else { 1 +% at(l, i - 1) } }
+fn pick(last: Bool, l: L, best: i64, left: i64) -> i64 decreases left {
+  let i = if last { 1 } else { 0 };
+  if i < size(l) && 0 < left { pick(last, l, at(l, i), left - 1) } else { best }
+}
+fn trans(ghost T: Type, ghost a: T, ghost b: T, ghost c: T, ghost ab: Eq(T, a, b), ghost bc: Eq(T, b, c)) -> Eq(T, a, c) { auto }
+";
+        let given = "l: L, best: i64, left: i64";
+        for text in [
+            format!("fn a({given}, ghost none: size(l) == 0) -> Eq(i64, pick(false, l, best, left), best) {{ trans(pick.unfold(false, l, best, left), auto) }}"),
+            format!("fn a({given}, last: Bool, ghost none: size(l) == 0) -> Eq(i64, pick(last, l, best, left), best) {{ trans(pick.unfold(last, l, best, left), auto) }}"),
+        ] {
+            let all = check(&format!("{LISTS}{PICK}{text}"));
+            assert!(all.iter().all(|r| r.1.is_ok()), "{text}: {all:?}");
+        }
+        for text in [
+            // Not without the condition, nor for the other index.
+            format!("fn a({given}) -> Eq(i64, pick(false, l, best, left), best) {{ trans(pick.unfold(false, l, best, left), auto) }}"),
+            format!("fn a({given}, ghost one: size(l) == 1) -> Eq(i64, pick(false, l, best, left), best) {{ trans(pick.unfold(false, l, best, left), auto) }}"),
+            format!("fn a({given}, ghost none: size(l) == 0) -> Eq(i64, pick(false, l, best, left), best) {{ trans(pick.unfold(true, l, best, left), auto) }}"),
+            // Two calls that have proofs about different numbers.
+            "fn a(l: L, ghost two: 2 <= size(l)) -> Eq(i64, at(l, 0), at(l, 1)) { auto }".to_string(),
+            "fn a(l: L, ghost two: 2 <= size(l)) -> Eq(i64, at(l, 0), at(l, 1)) { refl(i64, at(l, 0)) }".to_string(),
+            "fn a(l: L, k: Bool, ghost two: 2 <= size(l), ghost is: Eq(i64, at(l, if k { 1 } else { 0 }), 5)) -> Eq(i64, at(l, 0), 5) { is }".to_string(),
+            "fn a(l: L, ghost two: 2 <= size(l), ghost is: Eq(i64, at(l, 1), 5)) -> Eq(i64, at(l, 0), 5) { trans(auto, is) }".to_string(),
+        ] {
+            assert!(check(&format!("{LISTS}{PICK}{text}")).iter().any(|r| r.1.is_err()), "{text}");
+        }
+    });
+}
+
+/// A goal that is a fact in scope word for word, with a function in it, which the search does not look into.
+#[test]
+fn a_fact_proves_itself() {
+    vow_kernel::with_big_stack(|| {
+        const VALUE: &str = "type Nat { nat(n: i64, d: L) }
+fn at(l: L, i: i64) -> i64 where 0 <= i { match l { nil => 0, cons(n, r) => if i <= 0 { n } else { at(r, i - 1) } } }
+fn worth(f: (i64) -> i64, i: i64, l: L) -> L { match l { nil => L.nil, cons(_, r) => L.cons(f(i), worth(f, i +% 1, r)) } }
+fn value(q: Nat) -> L { worth(fn(i) => if 0 <= i && i < q.n { at(q.d, i) } else { 0 }, 0, q.d) }
+";
+        let accepted = |text: &str| check(&format!("{LISTS}{VALUE}{text}")).iter().all(|r| r.1.is_ok());
+        let given = "w: L, q: Nat, v: L, ghost is: Eq(L, w, app(value(q), v))";
+        assert!(accepted(&format!("fn same({given}) -> Eq(L, w, app(value(q), v)) {{ auto }}")));
+        assert!(accepted(&format!("proc same({given}) -> Eq(L, w, app(value(q), v)) {{ let h: Eq(L, w, app(value(q), v)) = auto; h }}")));
+        for wrong in ["Eq(L, v, app(value(q), v))", "Eq(L, w, app(value(q), w))", "Eq(L, w, value(q))"] {
+            assert!(!accepted(&format!("fn same({given}) -> {wrong} {{ auto }}")), "{wrong}");
+        }
+        // The function is another one: 1 and not 0 behind the end.
+        let other = "worth(fn(i) => if 0 <= i && i < q.n { at(q.d, i) } else { 1 }, 0, q.d)";
+        assert!(!accepted(&format!("fn same({given}) -> Eq(L, w, app({other}, v)) {{ auto }}")));
+    });
+}
+
 #[test]
 fn a_message_has_the_case_that_is_left_or_values() {
     vow_kernel::with_big_stack(|| {
-        // It takes a statement about every list to put `l` onto. The message says so by the one that is left.
+        // It takes a statement about every list to put `l` onto. The message says so by the one that is left, and has that statement.
         let said = notes(&format!("{LISTS}fn len_back(l: L) -> Eq(i64, len(onto(l, L.nil)), len(l)) {{ auto }}")).join("\n");
         assert!(
             said.contains("left to prove when `l` is `L.cons(n, l1)`: Eq(i64, len(onto(l1, L.cons(n, L.nil))), len(l1) + 1)"),
             "{said}"
         );
-        assert!(said.contains("its proof has to be written: `fn len_onto(ghost n: i64, ghost l1: L) ->"), "{said}");
+        let lemma = "`fn len_onto(ghost l: L, ghost on: L) -> Eq(i64, len(onto(l, on)), len(l) + len(on)) { auto }`";
+        assert!(said.contains(&format!("which `auto` proves and then uses here: {lemma}")), "{said}");
         // Values are computed, so the goal is false for them.
         let said = notes(&format!("{LISTS}fn f(a: L, b: L) -> Eq(L, app(a, b), app(b, a)) {{ auto }}")).join("\n");
         assert!(said.contains("the goal is false when a = L.cons(") && !said.contains("hint"), "{said}");

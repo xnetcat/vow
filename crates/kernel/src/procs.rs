@@ -93,7 +93,9 @@ impl Checker<'_> {
         self.proc_value(mode, span, "a function for a `proc` parameter")?;
         let depth = std::mem::take(&mut self.lam_depth);
         let loops = std::mem::take(&mut self.loops);
-        let r = self.check(ctx, body, b, Mode::Runtime, Pos::Stmt);
+        let tests = std::mem::replace(&mut self.tests, true);
+        let r = self.apart(|me| me.check(ctx, body, b, Mode::Runtime, Pos::Stmt));
+        self.tests = tests;
         self.lam_depth = depth;
         self.loops = loops;
         r
@@ -104,7 +106,9 @@ impl Checker<'_> {
         self.proc_value(mode, span, "a function for a `proc` parameter")?;
         let depth = std::mem::take(&mut self.lam_depth);
         let loops = std::mem::take(&mut self.loops);
-        let r = self.infer(ctx, body, Mode::Runtime, Pos::Stmt);
+        let tests = std::mem::replace(&mut self.tests, true);
+        let r = self.apart(|me| me.infer(ctx, body, Mode::Runtime, Pos::Stmt));
+        self.tests = tests;
         self.lam_depth = depth;
         self.loops = loops;
         r

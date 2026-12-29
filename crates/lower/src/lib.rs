@@ -889,6 +889,8 @@ struct Entry {
     lin: bool,
     /// A borrowed variable (`Mult::Ref`).
     lent: bool,
+    /// The sum that it proves to fit, if that was tested in this function.
+    tested: Option<Rc<overflow::Tested>>,
 }
 
 impl Entry {
@@ -898,7 +900,7 @@ impl Entry {
     }
 
     fn new(name: &Name, ty: &TermRef, def: Def, slot: Slot) -> Entry {
-        Entry { name: name.clone(), ty: ty.clone(), def, slot, lin: false, lent: false }
+        Entry { name: name.clone(), ty: ty.clone(), def, slot, lin: false, lent: false, tested: None }
     }
 }
 
@@ -2369,6 +2371,11 @@ impl<'e> Lowerer<'e> {
             cx.entries.push(Entry::new(name, &ty, def, Slot::Erased).bound(*mult));
             return Ok(None);
         }
+        if let Some((sum, tested)) = self.lower_tested(cx, val)? {
+            let local = tested.sum();
+            cx.entries.push(Entry { tested: Some(Rc::new(tested)), ..Entry::new(name, &ty, def, Slot::Erased) });
+            return Ok(Some((local, sum)));
+        }
         let v = self.lower_as(cx, val, rt, lent)?;
         let local = cx.fresh(ir(rt));
         let slot = if rt.is_some() { Slot::Local(local) } else { Slot::Erased };
@@ -2393,6 +2400,9 @@ impl<'e> Lowerer<'e> {
                     .note(format!("term: {}", pretty(t, &cx.names()))))
             }
         };
+        if let Some((sum, tested)) = self.lower_tested(cx, t)? {
+            return Ok(Expr::Let { local: tested.sum(), val: Box::new(sum), body: Box::new(Expr::Unit) });
+        }
         let partial = |arity: usize| {
             err(
                 E_PARTIAL_APP,
@@ -2411,6 +2421,9 @@ impl<'e> Lowerer<'e> {
         if let Some((op, arity)) = prim(&name) {
             if args.len() != arity {
                 return Err(partial(arity));
+            }
+            if let Some(sum) = self.tested_sum(cx, &name, &args) {
+                return Ok(Expr::Local(sum));
             }
             let mults = prim_mults(op, arity);
             let args: Vec<_> = args.iter().zip(mults).map(|(a, m)| (*a, ArgPos::of(m, Some(prim_param(op))))).collect();
@@ -2763,7 +2776,7 @@ impl<'e> Lowerer<'e> {
         cx.loops += 1;
         let name = format!("{}.loop{}", cx.name, cx.loops);
         let mut locals: Vec<Ty> = var_info.iter().filter(|(m, _)| *m != Mult::Ghost).map(|(_, rt)| ir(*rt)).collect();
-        let mut inner_entries: Vec<Entry> = cx.entries.iter().map(|e| Entry { slot: Slot::Erased, ..e.clone() }).collect();
+        let mut inner_entries: Vec<Entry> = cx.entries.iter().map(|e| Entry { slot: Slot::Erased, tested: None, ..e.clone() }).collect();
         let mut captured_outer = Vec::new();
         let mut captured_inner = Vec::new();
         for l in &levels {

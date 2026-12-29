@@ -85,6 +85,9 @@ pub(crate) struct Searches {
     pub says: RefCell<HashMap<*const Val, (V, bool)>>,
     /// The work for the notes on what does not check, once there was some.
     pub notes: OnceCell<Rc<Budget>>,
+    /// The same for the guesses of a more general lemma, and whether one is being tried.
+    pub guesses: OnceCell<Rc<Budget>>,
+    pub generalises: Cell<bool>,
 }
 
 impl Searches {
@@ -565,7 +568,12 @@ impl<'s, 'g> Search<'s, 'g> {
         if first {
             // Something that no name is equal to, so that this happens once.
             done.heads.insert("".into());
-            if let Some(i) = &self.ck.induction {
+            for name in self.ck.told.iter().flat_map(|t| &t.uses) {
+                if let Some(l) = self.lemma(c, &global(name), false).filter(|l| done.statements.insert(l.statement())) {
+                    done.lemmas.push(l);
+                }
+            }
+            if let Some(i) = self.ck.induction.as_ref().filter(|i| !self.ck.left_out(&i.name)) {
                 done.lemmas.extend(self.lemma(c, &global(&i.name), true));
             }
             for l in (0..c.ctx.depth()).rev().filter(|l| matches!(&*c.ctx.tys[*l], Val::Pi(..))) {

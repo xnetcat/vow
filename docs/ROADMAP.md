@@ -23,11 +23,10 @@ links. The order within a part is not a schedule. Times compared with other lang
 ## Proving
 
 - **`auto` proves by induction only what it is asked.** `len(rev(a)) == len(a)` needs a lemma about `rev_onto(a, b)` for every `b`
-  first. It names a lemma that would do, but does not generalise one.
-- **`auto` is not told which lemma to use, or to leave one out.** It takes those that are named after the functions in the goal. A lemma of
-  another name takes a `ghost let`.
-- **`f.unfold(1, 0)` may not have the type that one writes for it** where `f` calls itself and proves a condition: the proof in its type is not the
-  one of a call in the program, and the two are not taken as equal (`E2002`). `auto` proves the same equation.
+  first. The message has that lemma, ready to be pasted, but `auto` does not declare it: a second induction needs a second function that calls itself, and
+  a term has no place for one. A lemma with two new variables, or one that takes another lemma, is not found.
+- **`auto` does not reorder `i64.or`**: `i64.or(i64.or(x, y), z) == i64.or(x, i64.or(y, z))` is not proved. Nor is one step of a loop that reads `a[from + i]` of an `I32s`, unless
+  the two bounds of `from + i` are said before it.
 - **Only `std/sorted.vow` asks for an instance.** `derive` writes an equality or an order for a type, and containers and the other sorts take them as
   arguments, not by `where T: ..` (LANGUAGE.md 5.14).
 
@@ -60,9 +59,8 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 ## Safety
 
-- **A test is no fact.** `a + b` that may not fit ends the program, but `auto` does not know after it that the sum did fit: say so with
-  `if i64.add_fits(a, b)`. A loop that adds up numbers which may be anything keeps its test in each round, and so does a sum of values that were read
-  from an array, also where the program never puts a large one there.
+- **A test is a fact only in a `proc`.** A `fn` can be called in a proof, where no test runs, so nothing is known there behind `a + b`. A loop that adds up numbers which may be
+  anything keeps its test in each round, and so does a sum of values that were read from an array, also where the program never puts a large one there.
 - **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
   `--waits` and `--stack` name what has no reason. Locks and channels of `std/order.vow` cannot be waited for in a circle; `std/chan.vow`, cells and tokens have no order. More than half of the procs of the library have no
   known end: many, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a loop without a measure or call themselves, and others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a

@@ -122,6 +122,9 @@ impl Kinds {
 /// What each `builtin proc` of the library reaches. One that is missing here counts as everything;
 /// a test sees to it that none is.
 const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
+    ("i64.add_must_fit", &[]),
+    ("i64.sub_must_fit", &[]),
+    ("i64.mul_must_fit", &[]),
     ("io.print_str", &[Kind::Output]),
     ("io.flush", &[Kind::Output]),
     ("io.standard", &[Kind::Input, Kind::Output]),
@@ -612,8 +615,9 @@ mod tests {
     #[test]
     fn what_has_no_kind_is_an_answer_or_stays_in_the_program() {
         let stays = |n: &str| {
-            // Stored functions, channels and tokens. Files that are open need something that opened them. Ciphers and sums only count.
-            let own = ["fun.", "chan.", "task.", "io."].iter().any(|m| n.starts_with(m));
+            // Stored functions, channels and tokens. Files that are open need something that opened them. Ciphers and sums only count, and a
+            // sum that has to fit does so each time or never.
+            let own = ["fun.", "chan.", "task.", "io.", "i64."].iter().any(|m| n.starts_with(m));
             own || ["fs.seek_once", "fs.sync_once", "fs.resize_once", "process.share"].contains(&n)
                 || (n.starts_with("hard.") && n != "hard.processor_once")
         };

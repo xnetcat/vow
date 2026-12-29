@@ -353,7 +353,7 @@ impl Checker<'_> {
                 self.diags.push(d);
                 return Err(());
             }
-            match self.check_arg(ctx, &written, &dom.ty, am, Pos::Other) {
+            match self.of_value(|me| me.check_arg(ctx, &written, &dom.ty, am, Pos::Other)) {
                 Ok(e) => {
                     // The text of a call has no arguments for members.
                     let written_before = args[..k].iter().filter(|(a, _)| mark(a).is_none()).count();
