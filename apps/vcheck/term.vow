@@ -22,7 +22,7 @@ type tt.Term {
   // `match s returns p { arms }` for an `s` of the type `t`; `p` binds one. `h`: each arm gets the equation of `with h`.
   // `l`: it only looks at `s`.
   case(h: Bool, l: Bool, s: tt.Term, t: tt.Term, p: tt.Term, arms: tt.Term),
-  arm(c: i64, n: i64, b: tt.Term, rest: tt.Term),          // the constructor `c`; `b` binds its `n` fields, and the equation
+  arm(c: i64, n: i64, b: tt.Term, rest: tt.Term),          // the constructor `c`; `b` binds its `n` fields, and then the equation
   done,                                                    // no more arms; anywhere else it has no meaning
   alien(what: i64),                                        // what these rules say nothing about
 } derive (eq)
@@ -112,6 +112,9 @@ fn tt.called(t: tt.Term) -> i64 { match t { app(f, x) => tt.called(f), glob(n) =
 
 // ----- Moving a term to another scope -----
 
+// How many variables `with h` adds to those of an arm.
+fn tt.extra(h: Bool) -> i64 { if h { 1 } else { 0 } }
+
 // `t` where `by` more variables are in scope, below the innermost `from`.
 fn tt.shift(t: tt.Term, by: i64, from: i64) -> tt.Term {
   match t {
@@ -134,7 +137,7 @@ fn tt.shift(t: tt.Term, by: i64, from: i64) -> tt.Term {
     case(h, l, s, t, p, arms) =>
       tt.Term.case(
         h, l, tt.shift(s, by, from), tt.shift(t, by, from), tt.shift(p, by, from + 1),
-        tt.shift(arms, by, from)),
+        tt.shift(arms, by, from + tt.extra(h))),
     arm(c, n, b, rest) => tt.Term.arm(c, n, tt.shift(b, by, from + n), tt.shift(rest, by, from)),
     done => tt.Term.done,
     alien(what) => tt.Term.alien(what),
@@ -166,7 +169,7 @@ fn tt.open(t: tt.Term, s: tt.Term, n: i64, at: i64) -> tt.Term {
     case(h, l, c, t, p, arms) =>
       tt.Term.case(
         h, l, tt.open(c, s, n, at), tt.open(t, s, n, at), tt.open(p, s, n, at + 1),
-        tt.open(arms, s, n, at)),
+        tt.open(arms, s, n, at + tt.extra(h))),
     arm(c, m, b, rest) => tt.Term.arm(c, m, tt.open(b, s, n, at + m), tt.open(rest, s, n, at)),
     done => tt.Term.done,
     alien(what) => tt.Term.alien(what),

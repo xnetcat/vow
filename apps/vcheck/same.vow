@@ -125,7 +125,7 @@ rec {
         },
         case(h1, _, s1, t1, p1, arms1) => match b {
           case(h2, _, s2, t2, p2, arms2) => if h1 == h2 {
-            let n = if h1 { 1 } else { 0 };
+            let n = tt.extra(h1);
             ghost let _ = tt.below_below(g, up, n);
             match tt.Env.same(depth - 1, fuel - 1, e, g, up, s1, s2) {
               yes(fuel, qs, oks) => match tt.Env.same(depth - 1, fuel, e, g, up, t1, t2) {

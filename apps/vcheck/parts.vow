@@ -1,0 +1,101 @@
+// The helpers of the typing rules (rules.vow) as programs over trees, each with the proof that it computes the same.
+import "reduce.vow";
+
+fn tt.Mark.plain(proof: Bool, k: tt.Mark) -> Bool { tt.plain(proof, k) }
+
+fn tt.Tree.is_sort(ref s: tt.Tree) -> Bool { match s { sort(_) => true, own => true, _ => false } }
+fn tt.Tree.is_sort_is(ref s: tt.Tree) -> Eq(Bool, tt.Tree.is_sort(s), tt.is_sort(tt.of(s))) { match s { _ => auto } }
+fn tt.Tree.level(ref s: tt.Tree) -> i64 { match s { sort(n) => n, _ => 0 } }
+fn tt.Tree.level_is(ref s: tt.Tree) -> Eq(i64, tt.Tree.level(s), tt.level(tt.of(s))) { match s { _ => auto } }
+fn tt.Tree.is_own(ref s: tt.Tree) -> Bool { match s { own => true, _ => false } }
+fn tt.Tree.is_own_is(ref s: tt.Tree) -> Eq(Bool, tt.Tree.is_own(s), tt.is_own(tt.of(s))) { match s { _ => auto } }
+fn tt.Tree.is_low(ref s: tt.Tree) -> Bool { match s { own => true, sort(n) => n == 0, _ => false } }
+fn tt.Tree.is_low_is(ref s: tt.Tree) -> Eq(Bool, tt.Tree.is_low(s), tt.is_low(tt.of(s))) { match s { _ => auto } }
+
+fn tt.Tree.fits(k: tt.Mark, ref s: tt.Tree) -> Bool {
+  match k { erased => true, many => !tt.Tree.is_own(s), owned => tt.Tree.is_low(s), lent => tt.Tree.is_low(s) }
+}
+fn tt.Tree.fits_is(k: tt.Mark, ref s: tt.Tree) -> Eq(Bool, tt.Tree.fits(k, s), tt.fits(k, tt.of(s))) {
+  ghost let _ = tt.Tree.is_own_is(s);
+  ghost let _ = tt.Tree.is_low_is(s);
+  match k { erased => auto, many => auto, owned => auto, lent => auto }
+}
+
+fn tt.Tree.pis(ref t: tt.Tree) -> i64 { match t { pi(_, _, b) => tt.Tree.pis(b) + 1, _ => 0 } }
+fn tt.Tree.pis_is(ref t: tt.Tree) -> Eq(i64, tt.Tree.pis(t), tt.pis(tt.of(t))) {
+  match t { pi(_, _, b) => { ghost let _ = tt.Tree.pis_is(b); auto } _ => auto }
+}
+
+// The type of a constructor behind its `n` parameters, which are the arguments of `t`.
+fn tt.Tree.fields(ref ty: tt.Tree, ref t: tt.Tree, k: i64, n: i64) -> tt.Tree {
+  match ty { pi(_, _, b) => if k <= 0 { tt.Tree.open(ty, t, n, 0) } else { tt.Tree.fields(b, t, k - 1, n) }, _ => tt.Tree.open(ty, t, n, 0) }
+}
+fn tt.Tree.fields_is(ref ty: tt.Tree, ref t: tt.Tree, k: i64, n: i64)
+  -> Eq(tt.Term, tt.of(tt.Tree.fields(ty, t, k, n)), tt.open(tt.after(tt.of(ty), k), tt.of(t), n, 0)) {
+  ghost let _ = tt.Tree.open_is(ty, t, n, 0);
+  match ty {
+    pi(_, _, b) => if k <= 0 { auto } else { ghost let _ = tt.Tree.fields_is(b, t, k - 1, n); auto },
+    _ => auto,
+  }
+}
+fn tt.Tree.ends_own(ref ty: tt.Tree, n: i64) -> Bool {
+  match ty { pi(_, _, b) => if n <= 0 { false } else { tt.Tree.ends_own(b, n - 1) }, own => true, _ => false }
+}
+fn tt.Tree.ends_own_is(ref ty: tt.Tree, n: i64) -> Eq(Bool, tt.Tree.ends_own(ty, n), tt.is_own(tt.after(tt.of(ty), n))) {
+  match ty { pi(_, _, b) => if n <= 0 { auto } else { ghost let _ = tt.Tree.ends_own_is(b, n - 1); auto }, _ => auto }
+}
+fn tt.Tree.ends_sort(ref ty: tt.Tree, n: i64) -> Bool {
+  match ty { pi(_, _, b) => if n <= 0 { false } else { tt.Tree.ends_sort(b, n - 1) }, own => true, sort(_) => true, _ => false }
+}
+fn tt.Tree.ends_sort_is(ref ty: tt.Tree, n: i64) -> Eq(Bool, tt.Tree.ends_sort(ty, n), tt.is_sort(tt.after(tt.of(ty), n))) {
+  match ty { pi(_, _, b) => if n <= 0 { auto } else { ghost let _ = tt.Tree.ends_sort_is(b, n - 1); auto }, _ => auto }
+}
+
+fn tt.Tree.instead(ref t: tt.Tree, c: i64) -> tt.Tree {
+  match t { app(f, x) => tt.Tree.app(tt.Tree.instead(f, c), tt.Tree.clone(x)), _ => tt.Tree.glob(c) }
+}
+fn tt.Tree.instead_is(ref t: tt.Tree, c: i64) -> Eq(tt.Term, tt.of(tt.Tree.instead(t, c)), tt.instead(tt.of(t), c)) {
+  match t { app(f, x) => { ghost let _ = tt.Tree.instead_is(f, c); ghost let _ = tt.Tree.clone_is(x); auto } _ => auto }
+}
+fn tt.Tree.fill(v: tt.Tree, ref f: tt.Tree) -> tt.Tree {
+  match f {
+    pi(_, _, b) => {
+      let u = tt.Tree.shift(v, 1, 0);
+      tt.Tree.free(v);
+      tt.Tree.fill(tt.Tree.app(u, tt.Tree.var(0)), b)
+    }
+    _ => v,
+  }
+}
+fn tt.Tree.fill_is(ref v: tt.Tree, ref f: tt.Tree) -> Eq(tt.Term, tt.of(tt.Tree.fill(v, f)), tt.fill(tt.of(v), tt.of(f))) {
+  match f {
+    pi(_, _, b) => {
+      ghost let _ = tt.Tree.shift_is(v, 1, 0);
+      ghost let _ = tt.Tree.fill_is(tt.Tree.app(tt.Tree.shift(v, 1, 0), tt.Tree.var(0)), b);
+      auto
+    }
+    _ => auto,
+  }
+}
+fn tt.Tree.all_plain(proof: Bool, ref f: tt.Tree) -> Bool {
+  match f { pi(k, _, b) => tt.plain(proof, k) && tt.Tree.all_plain(proof, b), _ => true }
+}
+fn tt.Tree.all_plain_is(proof: Bool, ref f: tt.Tree) -> Eq(Bool, tt.Tree.all_plain(proof, f), tt.all_plain(proof, tt.of(f))) {
+  match f { pi(k, _, b) => { ghost let _ = tt.Tree.all_plain_is(proof, b); auto } _ => auto }
+}
+fn tt.Vars.enter(g: tt.Vars, ref f: tt.Tree) -> tt.Vars {
+  match f { pi(k, a, b) => tt.Vars.enter(tt.Vars.bind(k, tt.Tree.clone(a), g), b), _ => g }
+}
+fn tt.Vars.enter_is(ref g: tt.Vars, ref f: tt.Tree)
+  -> Eq(tt.Scope, tt.scope_of(tt.Vars.enter(g, f)), tt.enter(tt.scope_of(g), tt.of(f))) {
+  match f {
+    pi(k, a, b) => {
+      ghost let _ = tt.Tree.clone_is(a);
+      ghost let _ = tt.Vars.enter_is(tt.Vars.bind(k, tt.Tree.clone(a), g), b);
+      auto
+    }
+    _ => auto,
+  }
+}
+fn tt.Tree.is_type(ref t: tt.Tree) -> Bool { match t { sort(n) => n == 0, _ => false } }
+fn tt.Tree.is_type_is(ref t: tt.Tree, ghost h: tt.Tree.is_type(t)) -> Eq(tt.Term, tt.of(t), tt.Term.sort(0)) { match t { _ => auto } }
