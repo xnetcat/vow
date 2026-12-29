@@ -188,6 +188,13 @@ wants no motion, things are at their goal at once.
 
 `crates/cli/tests/view.rs` plays 400 events in a random order on each program of `examples/ui/`, and compares the picture and the layout after each fourth with new ones that have no past.
 
+## The first picture on a server
+
+`dom.first` draws a state as for a new page and lets `dom.make` write its operations. `dom.told` reads them and calls the functions of `std/html.vow`, so texts and addresses are written by the same code
+as in every other page. `dom.names` has the tables `KINDS` and `ATTRIBUTES` of `web/vow-ui.js` once more; a test compares them. In the browser the first frame says `anew`, and `apply` looks for an element of
+the same kind and role in each place before it makes one. The style sheet of the server, `style#vow-look`, goes when the program has drawn once, in the same step in which its own sheets come.
+Nothing in it depends on chance: the looks get their numbers in the order in which they are drawn, so both sides have the same classes when they draw the same.
+
 ## What the tests check
 
 `crates/cli/tests/kit.rs` runs the kit's tests on the stage, and the pages of `examples/ui` in Chromium with the keyboard only. A new screen should pass the first kind of test with its own events, and show the

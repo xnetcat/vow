@@ -1,11 +1,13 @@
 // What the page knows and what it looks like. The server shows its first state as text, the browser every later one.
+import "std/hash.vow";
 import "std/html.vow";
+import "std/ui/parts.vow";
 import "jobs.vow";
 
 // ----- What the page knows -----
 
 // What is typed into a form, and what is wrong with it.
-type Entry : Own { entry(title: Str, who: Str, problem: Str) } derive (free, json)
+type Entry : Own { entry(title: Str, who: Str, problem: Str) } derive (free, json, hash)
 
 // Which jobs are shown: those with `find` in them, and those of `who`: "" everyone's, " " those of nobody.
 type Filter : Own { filter(find: Str, who: Str) } derive (free)
@@ -292,7 +294,7 @@ proc show_filter(ref f: Filter, ref b: Board) -> html.Node(Msg) {
   )
 }
 
-proc show_edit(ref j: Job, ref e: Entry) -> html.Node(Msg) {
+fn show_edit(ref j: Job, ref e: Entry) -> html.Node(Msg) {
   let form = html.on_key(
     html.on(class(el("form"), "edit"), "submit", Msg.save), "Escape", Msg.cancel
   );
@@ -310,8 +312,7 @@ proc show_edit(ref j: Job, ref e: Entry) -> html.Node(Msg) {
   add(class(html.key(el("li"), j.id), "job"), show_problem(form, e.problem))
 }
 
-// `place`: which one it is of those to do, or 0 when it is done. `mark`: 1 the dragged job would go before this one, 2 after it.
-proc show_job(ref j: Job, place: i64, held: Bool, mark: i64) -> html.Node(Msg) {
+fn show_job(ref j: Job, place: i64, held: Bool, mark: i64) -> html.Node(Msg) {
   let id = j.id;
   let e = class(html.key(el("li"), id), "job");
   let box = with_id("done-", id);
@@ -370,10 +371,27 @@ proc show_job(ref j: Job, place: i64, held: Bool, mark: i64) -> html.Node(Msg) {
   }
 }
 
+// A line of a list. As long as its value is the same, the line on the page stays and `show_part` does not run for it.
+type Part : Own {
+  // `place`: which one it is of those to do, or 0 when it is done. `mark`: 1 the dragged job would go before this one, 2 after it.
+  line(j: Job, place: i64, held: Bool, mark: i64),
+  form(j: Job, e: Entry),
+} derive (hash)
+
+fn show_part(ref p: Part) -> html.Node(Msg) {
+  match p {
+    line(j, place, held, mark) => show_job(j, place, held, mark),
+    form(j, e) => show_edit(j, e),
+  }
+}
+
 type Shown : Own { shown(list: html.Node(Msg), count: i64, all: i64) }
 
 // Puts the jobs that are done, or those that are not, into `list`, if the filter shows them.
-proc show_jobs(ref m: Model, list: html.Node(Msg), done: Bool) -> Shown {
+proc show_jobs(
+  ref m: Model, list: html.Node(Msg), done: Bool,
+  keep: (e: html.Node(Msg), ref p: Part) -> html.Node(Msg)
+) -> Shown {
   let held = m.drag.held;
   let from = board.find(m.board, held);
   loop (i: i64 = 0, list: html.Node(Msg) = list, count: i64 = 0, all: i64 = 0) -> Shown
@@ -389,14 +407,13 @@ proc show_jobs(ref m: Model, list: html.Node(Msg), done: Bool) -> Shown {
           } else {
             if m.drag.over == id { if from < i { 2 } else { 1 } } else { 0 }
           };
-          let row = if m.editing == id {
-            show_edit(vec.at(Job, m.board.jobs, i, lo, hi), m.edit)
+          let place = if done { 0 } else { all + 1 };
+          let list = if m.editing == id {
+            keep(list, Part.form(vec.at(Job, m.board.jobs, i, lo, hi), m.edit))
           } else {
-            show_job(
-              vec.at(Job, m.board.jobs, i, lo, hi), if done { 0 } else { all + 1 }, held == id, mark
-            )
+            keep(list, Part.line(vec.at(Job, m.board.jobs, i, lo, hi), place, held == id, mark))
           };
-          continue(i + 1, add(list, row), count + 1, all + 1)
+          continue(i + 1, list, count + 1, all + 1)
         } else {
           continue(i + 1, list, count, all + 1)
         }
@@ -444,14 +461,16 @@ proc show_state(ref n: Net) -> html.Node(Msg) {
   if n.failing { class(e, "failing") } else { e }
 }
 
-proc view(ref m: Model) -> html.Node(Msg) {
+proc view(ref m: Model, keep: (e: html.Node(Msg), ref p: Part) -> html.Node(Msg)) -> html.Node(
+  Msg
+) {
   let head = add(el("header"), label("h1", "Before we launch"));
   let head = add(
     add(head, label("p", "What the crew still has to do, in the order in which it has to happen.")),
     show_state(m.net)
   );
-  match show_jobs(m, class(el("ol"), "jobs"), false) {
-    shown(todo, todo_count, todo_all) => match show_jobs(m, class(el("ul"), "jobs"), true) {
+  match show_jobs(m, class(el("ol"), "jobs"), false, keep) {
+    shown(todo, todo_count, todo_all) => match show_jobs(m, class(el("ul"), "jobs"), true, keep) {
       shown(done, done_count, done_all) => {
         let dry = class(put(el("section"), "aria-labelledby", "to-do"), "dry");
         let dry = add(

@@ -51,9 +51,10 @@ fn no_string_can_add_markup() {
 
 #[test]
 fn pages_change_as_told() {
-    let wasm = build("ui");
-    script("ui", &[&wasm], 300);
+    let (wasm, parts) = (build("ui"), build("ui_parts"));
+    script("ui", &[&wasm, &parts], 300);
     let _ = std::fs::remove_file(wasm);
+    let _ = std::fs::remove_file(parts);
 }
 
 #[test]
@@ -336,4 +337,180 @@ fn the_example_with_threads_behind_a_page() {
     assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
     script("queens", &[&server, &site], 300);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `std/ui/parts.vow`: a part that would show something which its value does not say does not check, however it is tried.
+#[test]
+fn a_part_cannot_show_what_it_does_not_name() {
+    let dir = work_dir("parts");
+    let file = dir.join("p.vow");
+    let program = r#"import "std/hash.vow";
+import "std/time.vow";
+import "std/ui/parts.vow";
+type Row : Own { row(id: i64, label: Str) } derive (free, hash)
+type Model : Own { model(rows: vec.Vec(Row), chosen: i64) } derive (free)
+type Part : Own { line(r: Row, chosen: Bool) } derive (hash)
+type Msg { pick(id: i64) }
+fn show_as(ref p: Part, more: i64) -> html.Node(Msg) {
+  match p { line(r, chosen) => html.on(html.show(Msg, html.el("li"), r.label), "click", Msg.pick(r.id + more)) }
+}
+fn show(ref p: Part) -> html.Node(Msg) { show_as(p, 0) }
+fn Page() -> Own { parts.Page(Model, Msg, Part, Part.hash, show) }
+fn view(ref s: Model, keep: (e: html.Node(Msg), ref p: Part) -> html.Node(Msg)) -> html.Node(Msg) {
+  vec.fold(s.rows, html.el(Msg, "ul"), fn(e, ref r) => keep(e, Part.line(r, r.id == s.chosen)))
+}
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(Model.model(vec.new(), 0)) }
+proc update(s: Model, m: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) { ui.done(s) }
+export proc page.start(data: Str, url: Str) -> Page() { parts.start(data, url, init) }
+export proc page.step(p: Page(), event: Str) -> Page() { parts.step(event, Part.hash, show, p, update, view) }
+export proc page.stop(p: Page()) { parts.stop(p, fn(s) => Model.free(s)) }
+"#;
+    let step = "{ parts.step(event, Part.hash, show, p, update, view) }";
+    let keep = "keep(e, Part.line(r, r.id == s.chosen))";
+    // What is replaced, with what, and the code of the error.
+    let tries: &[(&str, &str, &str)] = &[
+        ("", "", ""),
+        // A number from around the function: from the clock, or from what came with the event.
+        (step, "{ let t = time.now(); parts.step(event, Part.hash, fn(ref p) => show_as(p, t), p, update, view) }", "E2002"),
+        (step, "{ let n = Str.len(event); parts.step(event, Part.hash, fn(ref p) => show_as(p, n), p, update, view) }", "E2002"),
+        // The state, which is what the function is to say that it uses.
+        (step, "{ let n = p.page.state.chosen; parts.step(event, Part.hash, fn(ref p) => show_as(p, n), p, update, view) }", "E2002"),
+        // Another function than the one that made the parts which are there, or another stamp.
+        (step, "{ parts.step(event, Part.hash, fn(ref p) => show_as(p, 1), p, update, view) }", "E2002"),
+        (step, "{ parts.step(event, fn(ref q: Part) => 0, show, p, update, view) }", "E2002"),
+        // One that asks the clock itself.
+        ("ref p: Part) -> html.Node(Msg) { show_as(p, 0) }", "ref p: Part) -> html.Node(Msg) { show_as(p, time.now()) }", "E1010"),
+        // The view gives a function, or an element, in place of a value.
+        (keep, "keep(e, show(Part.line(r, r.id == s.chosen)))", "E2002"),
+        // Something is added to a part from outside: what `keep` gives is the parent, whose type is that of any element, and here `e` is used twice.
+        (keep, "html.add(e, html.class(keep(e, Part.line(r, r.id == s.chosen)), \"x\"))", "E2502"),
+        // A field whose type says nothing about when two values are the same.
+        ("line(r: Row, chosen: Bool) }", "line(r: Row, chosen: Bool, m: map.Map(i64)) }", "E1041"),
+    ];
+    for (n, (from, to, want)) in tries.iter().enumerate() {
+        assert!(program.contains(from), "{from}");
+        let text = if from.is_empty() { program.to_string() } else { program.replace(from, to) };
+        let text = if to.contains("map.Map") { format!("import \"std/map.vow\";\n{text}") } else { text };
+        std::fs::write(&file, &text).unwrap();
+        let res = vow(&["check", "--json", file.to_str().unwrap()]);
+        if want.is_empty() {
+            assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+        } else {
+            assert!(res.status == Some(1) && res.stdout.contains(&format!("\"{want}\"")), "{n}: {to}\n{}{}", res.stdout, res.stderr);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `main` for a page of `examples/ui`: it writes the page that a server answers, with the first picture in it.
+const FIRST: &str = r#"proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let dir = text.nth(args, 0, "");
+  text.drop_list(args);
+  let opened = site.open(dir);
+  Str.drop(dir);
+  let ok(s) = opened else { failed(why) => { Str.drop(why); 1 } };
+  let none = "";
+  let step(m, effects) = start(none, none);
+  Str.drop(none);
+  vec.free_all(effects, fn(e) => ui.free_effect(e));
+  let first(css, body) = dom.first(m, show, 1000, 800);
+  free_model(m);
+  let mk(status, headers, body) = site.page_styled(s, "", css, body, "");
+  let name = "content-security-policy";
+  let policy = http.get(headers, name, "");
+  Str.drop(name);
+  print_line(policy);
+  Str.drop(policy);
+  http.drop_headers(headers);
+  site.free(s);
+  print(body);
+  Str.drop(body);
+  0
+}
+"#;
+
+/// The first picture of a page of `std/ui/dom.vow` from a server: every control, texts of others in it, and a program that would show something else.
+#[test]
+fn a_page_of_controls_comes_from_the_server() {
+    let dir = work_dir("first-build");
+    let both = |source: &Path, server: &Path, site: &Path| {
+        let res = build_site(source, site, &["--base", "/"]);
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+        let res = vow(&["build", source.to_str().unwrap(), "--target", native(), "-o", server.to_str().unwrap()]);
+        assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    };
+    let (program, site, examples) = (dir.join("program"), dir.join("site"), dir.join("examples"));
+    both(&root().join("crates/cli/tests/browser/first.vow"), &program, &site);
+    std::fs::create_dir(&examples).unwrap();
+    for name in ["gallery", "settings", "mail", "board"] {
+        let text = std::fs::read_to_string(root().join(format!("examples/ui/{name}.vow"))).unwrap();
+        assert!(text.contains("proc main() {}\n"), "{name}");
+        let text = format!("import \"std/env.vow\";\nimport \"std/site.vow\";\n{}", text.replace("proc main() {}\n", FIRST));
+        let source = dir.join(format!("{name}.vow"));
+        std::fs::write(&source, text).unwrap();
+        both(&source, &examples.join(format!("{name}.server")), &examples.join(format!("{name}.site")));
+    }
+    script("first", &[&program, &site, &examples], 240);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A menu that has a width and a name is not seen in the first picture: its one `style` hides it. The style sheet has the ends of lines that a browser
+/// makes of it before it looks at the hash.
+#[test]
+fn a_menu_in_the_first_picture_is_hidden() {
+    let dir = work_dir("first-menu");
+    let file = dir.join("menu.vow");
+    let program = r#"import "std/site.vow";
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+
+type None : Own { none }
+
+fn show(d: draw.Draw(Unit), ref s: None) -> draw.Draw(Unit) {
+  draw.box(d, look.plain(), fn(d) => {
+    let t = draw.beside(draw.open(d, draw.Role.menu, kit.popup_look()), draw.Side.below, 0, 4);
+    let t = draw.at(draw.name(t, "More"), draw.Put.width, 120.0);
+    draw.within(t, fn(d) => draw.show(d, "Delete"))
+  })
+}
+
+proc main() {
+  let s = None.none;
+  let first(css, body) = dom.first(s, show, 1000, 800);
+  let none() = s;
+  Str.drop(css);
+  let page = html.render(body);
+  html.free(body);
+  print_line(page);
+  Str.drop(page);
+  let css = site.inline(Str.concat("a{}\r\nb{}\rc{}\r", "\r\n\n</style>"));
+  print_line($"{css}|");
+  Str.drop(css);
+}
+"#;
+    std::fs::write(&file, program).unwrap();
+    let res = vow(&["run", file.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    let from = res.stdout.find("role=\"menu\"").unwrap_or_else(|| panic!("{}", res.stdout));
+    let from = res.stdout[..from].rfind('<').unwrap();
+    let menu = &res.stdout[from..from + res.stdout[from..].find('>').unwrap()];
+    assert!(menu.matches("style=").count() == 1 && menu.contains("display:none;") && menu.contains("width:120px"), "{menu}");
+    assert!(res.stdout.contains("a{}\nb{}\nc{}\n\n\n<\\/style>|") && !res.stdout.contains('\r'), "{:?}", res.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `dom.names` of `std/ui/dom.vow` has the same elements and attributes as the tables of `web/vow-ui.js`, in the same order.
+#[test]
+fn the_server_and_the_browser_make_the_same_elements() {
+    let js = std::fs::read_to_string(root().join("web/vow-ui.js")).unwrap();
+    let vow = std::fs::read_to_string(root().join("std/ui/dom.vow")).unwrap();
+    let names = &vow[vow.find("fn dom.names()").unwrap()..];
+    let strings = |s: &str| s.split('"').skip(1).step_by(2).map(String::from).collect::<Vec<_>>();
+    let ours = strings(&names[..names.find("\n}\n").unwrap()]);
+    for (n, table) in ["const KINDS = (", "const ATTRIBUTES = ("].iter().enumerate() {
+        let from = js.find(table).unwrap() + table.len();
+        let theirs = strings(&js[from..from + js[from..].find(").split(").unwrap()]).concat();
+        assert!(theirs.len() > 300 && ours[n] == theirs, "{table}\n{}\n{theirs}", ours[n]);
+    }
 }

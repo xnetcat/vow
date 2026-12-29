@@ -2,6 +2,7 @@
 // headless Chromium. Nothing is downloaded.
 //
 //   vow build bench/web/rows.vow --target web -o target/bench/web/site --base /site/
+//   vow build bench/web/rows_parts.vow --target web -o target/bench/web/parts --base /parts/          (may be left out)
 //   vow build bench/web/rows_kit.vow --target web -o target/bench/web/kit --base /kit/                (may be left out)
 //   vow build bench/web/rows_frame.vow --target wasm -o target/bench/web/rows_frame.wasm     (may be left out)
 //   node bench/web/run.mjs target/bench/web [--modules DIR]... [--rounds N] [--only a,b] [--ops TEXT] [--cpu] [--json FILE]
@@ -45,6 +46,11 @@ const TABLE = { row: "tbody>tr", pick: "td:nth-child(2)>a", remove: "td:nth-chil
 const BOXES = { row: "[role=table]>[role=row]", pick: "[role=cell]:nth-child(2)>button", remove: "[role=cell]:nth-child(3)>button" };
 const add = (name, script, uses, map, table = TABLE) => { kinds[name] = { page: page(script, map), uses, table }; };
 kinds.vow = { page: files["/site/index.html"], uses: site, table: TABLE };
+if (existsSync(join(dir, "parts"))) {
+  const parts = readdirSync(join(dir, "parts")).map((f) => `/parts/${f}`);
+  for (const f of parts) files[f] = [types[f.split(".").pop()], readFileSync(join(dir, f))];
+  kinds["vow, parts"] = { page: files["/parts/index.html"], uses: parts, table: TABLE };
+}
 add("vanilla", 'import { start } from "/vanilla.js"; start(document.getElementById("app"));', ["/vanilla.js"]);
 if (existsSync(join(dir, "kit"))) {
   const kit = readdirSync(join(dir, "kit")).map((f) => `/kit/${f}`);

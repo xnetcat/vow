@@ -61,6 +61,15 @@ proc dom.stop(ghost S: Own, ghost M: Type, p: dom.Page(S, M), free: proc(s: S)) 
   match p { page(p) => shell.free(p, proc(s) => free(window.state(s))) }
 }
 
+// `main` of a file that is also a server uses `dom.first`. It is checked with the file, but a window never runs it: there is no page to write.
+type dom.First : Own { first(css: Str, body: html.Node(Unit)) }
+proc dom.first(
+  ghost S: Own, ghost M: Type, ref s: S, show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M),
+  width: i64, height: i64
+) -> dom.First {
+  dom.First.first("", html.el(Unit, "div"))
+}
+
 // ----- What a program is asked by its window -----
 
 // The three exports of a page as one value.

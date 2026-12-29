@@ -6,6 +6,7 @@ A page in Vow is a state, messages and a view, built with one command. You write
 |---|---|
 | `std/html.vow` | elements, attributes, text and events; writing them as HTML; reading the fields of forms |
 | `std/ui.vow` | the page in a browser, and effects such as requests and timers |
+| `std/ui/parts.vow` | parts of a page that are drawn again only when their value changes |
 | `std/json.vow` | reading and writing JSON |
 | `std/site.vow` | the server's part: the files of a page, and the page with its first view in it |
 | `std/work.vow` | work in the background |
@@ -494,6 +495,95 @@ Cross-Origin-Embedder-Policy: require-corp
 
 `examples/web/queens.vow` is a whole application with several threads, progress and a button that cancels.
 
+## Parts that are drawn again only when they change
+
+`view` runs from the beginning for every change. For a long list, give what each row shows as a value, and add the row with `keep`. While the page has a part with
+the same value, `show` does not run for it and its elements are not compared.
+
+```vow
+// parts.vow. vow build parts.vow --target web -o list
+// prints: <ul><li class="chosen">Bread</li></ul>
+import "std/hash.vow";
+import "std/ui/parts.vow";
+
+type Row : Own { row(id: i64, label: Str) } derive (free, hash)
+type Model : Own { model(rows: vec.Vec(Row), chosen: i64) } derive (free)
+type Msg { choose(id: i64) }
+
+type Part : Own { line(r: Row, chosen: Bool) } derive (hash)
+
+fn show(ref p: Part) -> html.Node(Msg) {
+  match p {
+    line(r, chosen) => {
+      let e = html.on(html.show(html.key(html.el(Msg, "li"), r.id), r.label), "click", Msg.choose(r.id));
+      if chosen { html.class(e, "chosen") } else { e }
+    },
+  }
+}
+
+fn view(ref m: Model, keep: (e: html.Node(Msg), ref p: Part) -> html.Node(Msg)) -> html.Node(Msg) {
+  vec.fold(m.rows, html.el(Msg, "ul"), fn(e, ref r) => keep(e, Part.line(r, r.id == m.chosen)))
+}
+
+proc init(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) {
+  ui.done(Model.model(vec.push(vec.push(vec.new(Row), Row.row(1, "Bread")), Row.row(2, "Milk")), 1))
+}
+
+proc update(m: Model, msg: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) {
+  let model(rows, chosen) = m;
+  match msg { choose(id) => ui.done(Model.model(rows, id)) }
+}
+
+fn Page() -> Own { parts.Page(Model, Msg, Part, Part.hash, show) }
+export proc page.start(data: Str, url: Str) -> Page() { parts.start(data, url, init) }
+export proc page.step(p: Page(), event: Str) -> Page() { parts.step(event, Part.hash, show, p, update, view) }
+export proc page.stop(p: Page()) { parts.stop(p, Model.free) }
+
+proc main() {
+  let m = Model.model(vec.push(vec.new(Row), Row.row(1, "Bread")), 1);
+  let e = parts.whole(m, show, view);
+  let page = html.render(e);
+  html.free(e);
+  print_line(page);
+  Str.drop(page);
+  Model.free(m);
+}
+```
+
+`Part.line(r, ..)` lends the row and copies nothing. `parts.whole` draws every part: a server gives its result to `site.page`, and tests can read it.
+
+A part cannot show what its value does not have. `show` gets nothing else, it is a `fn` and so cannot ask the clock, and it belongs to the type of the page. A function that
+takes something from around it is another one:
+
+```vow-error
+// expect: E2002
+import "std/hash.vow";
+import "std/ui/parts.vow";
+type Model : Own { model(names: vec.Vec(Str), chosen: i64) }
+type Part : Own { line(name: Str) } derive (hash)
+type Msg { none }
+fn show_as(ref p: Part, chosen: i64) -> html.Node(Msg) {
+  match p { line(name) => html.number(html.show(Msg, html.el("li"), name), chosen) }
+}
+fn show(ref p: Part) -> html.Node(Msg) { show_as(p, 0) }
+fn Page() -> Own { parts.Page(Model, Msg, Part, Part.hash, show) }
+fn view(ref m: Model, keep: (e: html.Node(Msg), ref p: Part) -> html.Node(Msg)) -> html.Node(Msg) {
+  vec.fold(m.names, html.el(Msg, "ul"), fn(e, ref name) => keep(e, Part.line(name)))
+}
+proc update(m: Model, msg: Msg, ref input: ui.Input) -> ui.Step(Model, Msg) { ui.done(m) }
+export proc page.step(p: Page(), event: Str) -> Page() {
+  let chosen = p.page.state.chosen;
+  parts.step(event, Part.hash, fn(ref p) => show_as(p, chosen), p, update, view)
+}
+```
+
+- `derive (hash)` looks at every field. A hash of 64 bits that you write yourself and that leaves a field out shows the old part when only that field changes. It is not made for
+  a type with a `map.Map` or a decimal number in it (`E1041`).
+- Two values with the same hash are the same part. The hash has 64 bits and depends on a secret that is drawn when the page starts, so which values share one is chance and
+  another one each time. It is no cryptographic hash. `-0.0` and `0.0` have the same one.
+- `keep` gives the parent. Nothing can be added to a part from outside, and a part has no parts in it.
+- Parts keep their messages: a handler in a row that was not drawn again works, wherever the row has moved.
+
 ## JSON
 
 ```vow
@@ -776,7 +866,10 @@ proc main() -> i64 {
   keep it, or `none`. No path of a request reaches the file system. A link in the directory to a file in it is that file; one that leads out of it is an error. `content.fit(q, r)` then sends it compressed, or not again when the browser has it
   ([`HTTP.md`](HTTP.md)).
 - `site.page(s, title, view, data)` is the answer with the page: `view` in its place, and `data` for `init`. Where the view is not what the page shows for
-  this data, the page is corrected, and what the user has typed is kept.
+  this data, the page is corrected, and what the user has typed, ticked or chosen is kept in its field. That is the one
+  with the same `id`; without an `id` the one in the same place with the same `name` and `type`.
+- `site.page_styled(s, title, css, view, data)` has a style sheet in the page as well, until the program runs: for controls of `std/ui/kit.vow`
+  ([`UI.md`](UI.md#the-first-picture-from-the-server)).
 - `site.is_own(w, q)` is true for a request that asks for this server as `localhost`, `127.0.0.1` or `[::1]` and that no page of another site made; on a server with TLS a page
   without is another site. Following a link from another site to a page of yours is allowed, and nothing else: no picture, script or frame of yours in a page of theirs, also not of another
   name under your domain. The table in [`HTTP.md`](HTTP.md#pages-of-other-sites) has each case, with old browsers. Ask it before every answer that is not for everybody, also to a `GET`: a page of another site can have its own name lead to this machine. **A server that
@@ -1077,10 +1170,10 @@ app.stop();                             // ends all threads; also when nothing g
 ## What it costs, and limits
 
 - `view` runs from the beginning for every frame in which something changed: about 3 milliseconds for a table of 1,000 rows. `bench/WEB.md` compares it with
-  other ways. `std/ui/draw.vow` skips parts that did not change ([`UI.md`](UI.md)).
+  other ways. With `std/ui/parts.vow` `view` still goes through the list, but a row that did not change costs a hash of its value.
 - `--small` makes the module of a page smaller, and its program slower ([`internals/wasm.md`](internals/wasm.md)).
 - An element that moves to another parent is made anew.
 - A page may have 4 GiB of HTML and 16777215 handlers.
 - An SVG or MathML element is one inside of `svg` or `math`.
-- Copying, uploading files, drawing on a canvas and web sockets need `ui.custom` or an `extern proc`, and some JavaScript.
+- Files that the user chooses are read and sent with the effects of `std/ui/files.vow` ([`UI.md`](UI.md#files-and-formatted-text)). Copying, drawing on a canvas and web sockets need `ui.custom` or an `extern proc`, and some JavaScript.
 - A state is lost when the page is loaded again, except for what `ui.store` and `ui.stored` keep.

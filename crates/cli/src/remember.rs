@@ -233,7 +233,7 @@ pub const HASHES: &[&str] = &[
 ];
 
 /// Types of the library in whose values such a number is, besides `table.Table`: whoever opens one can read it.
-pub const HOLDERS: &[&str] = &["draw.Kid", "draw.Local", "draw.Back", "dom.Out"];
+pub const HOLDERS: &[&str] = &["draw.Kid", "draw.Local", "draw.Back", "dom.Out", "parts.Page", "parts.Entry"];
 
 /// What a function of the user does with hashes.
 #[derive(PartialEq)]

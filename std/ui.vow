@@ -14,7 +14,7 @@
 // `update` takes the state and gives the next one, with the effects to start: `ui.done(Model, Msg, s)` for
 // none, and `ui.fetch`, `ui.after`, `ui.go`, .. add one. Their results come back as messages. `view` shows a
 // state, always from the beginning; what is different from the page as it is, and only that, is changed in the
-// browser, at most once for each frame that it draws.
+// browser, at most once for each frame that it draws. For long lists `std/ui/parts.vow` draws only what changed.
 
 import "std/text.vow";
 import "std/vec.vow";
@@ -351,7 +351,7 @@ fn ui.same_type(ref a: Str, e: ui.Element, ref b: Str, f: ui.Element) -> Bool {
 fn ui.alike(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
   let v = html.flags(html.word(a, i));
   let w = html.flags(html.word(b, j));
-  if i64.and(v, 251) == i64.and(w, 251) {
+  if i64.and(v, 123) == i64.and(w, 123) {
     if w == 0 {
       true
     } else {
@@ -375,10 +375,16 @@ fn ui.alike(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
   }
 }
 
-// Whether the two frames are the same, byte for byte.
+// Whether the two frames are the same, byte for byte. Of two parts the stamps say it.
 fn ui.equal(ref a: Str, i: i64, ref b: Str, j: i64) -> Bool {
   let w = html.word(a, i);
-  if w == html.word(b, j) { ui.same_bytes(a, i, b, j, html.size(w)) } else { false }
+  if w != html.word(b, j) {
+    false
+  } else if html.has(html.flags(w), 128) {
+    html.word(a, html.stamp_at(i, w)) == html.word(b, html.stamp_at(j, w))
+  } else {
+    ui.same_bytes(a, i, b, j, html.size(w))
+  }
 }
 
 // The attribute of `s` between `at` and `end` with the kind and the name of the one at `j` of `t`. A `word` of 0: none.
@@ -1006,14 +1012,13 @@ proc ui.start(
   ui.run(step, "", vec.new(), vec.new(), 1)
 }
 
-// Shows the state. `anew`: what is there was not made by this page, or was changed by something else: the browser is told
+// Shows `e`. `anew`: what is there was not made by this page, or was changed by something else: the browser is told
 // about every element, and keeps those that are as they should be.
-proc ui.show(
-  ghost S: Own, ghost M: Type, p: ui.Page(S, M), anew: Bool, view: proc(ref s: S) -> html.Node(M)
-) -> ui.Page(S, M) {
+proc ui.turn(ghost S: Own, ghost M: Type, p: ui.Page(S, M), anew: Bool, e: html.Node(M)) -> ui.Page(
+  S, M
+) {
   match p {
     page(state, shown, msgs, pending, next) => {
-      let e = view(state);
       let new = html.frame(e);
       let old = if anew { 0 } else { Str.len(shown) };
       match ui.children(ui.Out.out("", ""), shown, 0, old, new, 0, Str.len(new), std.not(anew)) {
@@ -1033,6 +1038,13 @@ proc ui.show(
       }
     },
   }
+}
+
+proc ui.show(
+  ghost S: Own, ghost M: Type, p: ui.Page(S, M), anew: Bool, view: proc(ref s: S) -> html.Node(M)
+) -> ui.Page(S, M) {
+  let e = view(p.state);
+  ui.turn(p, anew, e)
 }
 
 // The handler that an event goes to: its number among all of the page, or -1 for none and -2 when the path leads to
@@ -1157,91 +1169,112 @@ type ui.Sent(M: Type) : Own {
 //   a frame:   [3 | anew, 8 bits]: the browser is about to draw
 //
 // Whatever else is in it is passed over; no event can do more than send one of the messages that the page shows.
-proc ui.step(
+proc ui.happen(
   ghost S: Own, ghost M: Type, p: ui.Page(S, M), event: Str,
-  update: proc(s: S, m: M, ref input: ui.Input) -> ui.Step(S, M),
-  view: proc(ref s: S) -> html.Node(M)
+  update: proc(s: S, m: M, ref input: ui.Input) -> ui.Step(S, M)
 ) -> ui.Page(S, M) {
   let w = html.word(event, 0);
   let kind = i64.and(w, 255);
   let flag = if i64.and(i64.shr_u(w, 8), 255) == 0 { false } else { true };
-  if kind == 3 {
-    Str.drop(event);
-    ui.show(p, flag, view)
-  } else {
-    match p {
-      page(state, shown, msgs, pending, next) => {
-        let found: ui.Sent(M) = if kind == 1 {
-          let depth = i64.shr_u(w, 32);
-          let lens = html.word(event, 24);
-          let h = ui.find_handler(
-            shown, event, if depth < 65536 { depth } else { 0 }, flag, html.low(lens),
-            i64.shr_u(lens, 32)
-          );
-          if h.at == 0 - 2 { ui.host_caught(4) }
-          let i = h.at;
-          let from = 32 + (depth * 8) + html.low(lens) + i64.shr_u(lens, 32);
-          if 0 <= i with lo {
-            if i < vec.len(msgs) with hi {
-              ui.host_caught(if h.prevent { 3 } else { 1 });
-              ui.Sent.sent(option.Option.some(vec.at(M, msgs, i, lo, hi)), pending, from)
-            } else {
-              ui.Sent.sent(M, option.Option.none(), pending, 0)
+  match p {
+    page(state, shown, msgs, pending, next) => {
+      let found: ui.Sent(M) = if kind == 1 {
+        let depth = i64.shr_u(w, 32);
+        let lens = html.word(event, 24);
+        let h = ui.find_handler(
+          shown, event, if depth < 65536 { depth } else { 0 }, flag, html.low(lens),
+          i64.shr_u(lens, 32)
+        );
+        if h.at == 0 - 2 { ui.host_caught(4) }
+        let i = h.at;
+        let from = 32 + (depth * 8) + html.low(lens) + i64.shr_u(lens, 32);
+        if 0 <= i with lo {
+          if i < vec.len(msgs) with hi {
+            ui.host_caught(if h.prevent { 3 } else { 1 });
+            ui.Sent.sent(option.Option.some(vec.at(M, msgs, i, lo, hi)), pending, from)
+          } else {
+            ui.Sent.sent(M, option.Option.none(), pending, 0)
+          }
+        } else {
+          ui.Sent.sent(M, option.Option.none(), pending, 0)
+        }
+      } else {
+        let none = "";
+        let i = if kind == 2 {
+          ui.find_pending(pending, html.word(event, 8), none, false)
+        } else {
+          0 - 1
+        };
+        Str.drop(none);
+        if 0 <= i with lo {
+          if i < vec.len(pending) with hi {
+            match vec.at(ui.Pending(M), pending, i, lo, hi) {
+              pending(id, repeats, name, answer) => {
+                let m = match answer { answer(ok, failed) => if flag { failed } else { ok } };
+                ui.host_caught(1);
+                ui.Sent.sent(
+                  option.Option.some(m),
+                  // `failed` is the last message, also of an effect that repeats.
+                  if repeats && !flag { pending } else { ui.remove_pending(pending, i) },
+                  32
+                )
+              },
             }
           } else {
             ui.Sent.sent(M, option.Option.none(), pending, 0)
           }
         } else {
-          let none = "";
-          let i = if kind == 2 {
-            ui.find_pending(pending, html.word(event, 8), none, false)
-          } else {
-            0 - 1
-          };
-          Str.drop(none);
-          if 0 <= i with lo {
-            if i < vec.len(pending) with hi {
-              match vec.at(ui.Pending(M), pending, i, lo, hi) {
-                pending(id, repeats, name, answer) => {
-                  let m = match answer { answer(ok, failed) => if flag { failed } else { ok } };
-                  ui.host_caught(1);
-                  ui.Sent.sent(
-                    option.Option.some(m),
-                    // `failed` is the last message, also of an effect that repeats.
-                    if repeats && !flag { pending } else { ui.remove_pending(pending, i) },
-                    32
-                  )
-                },
-              }
-            } else {
-              ui.Sent.sent(M, option.Option.none(), pending, 0)
-            }
-          } else {
-            ui.Sent.sent(M, option.Option.none(), pending, 0)
-          }
-        };
-        match found {
-          sent(m, pending, from) => match m {
-            none => {
-              Str.drop(event);
-              ui.Page.page(state, shown, msgs, pending, next)
-            },
-            some(m) => {
-              let at = html.word(event, if kind == 1 { 16 } else { 24 });
-              let number = html.word(event, if kind == 1 { 8 } else { 16 });
-              let input = ui.Input.input(
-                html.clean(text.slice(event, from, Str.len(event))), number,
-                i64.shr_s(i64.shl(at, 32), 32), i64.shr_s(at, 32)
-              );
-              Str.drop(event);
-              let step = update(state, m, input);
-              match input { input(t, number, x, y) => Str.drop(t) }
-              ui.run(step, shown, msgs, pending, next)
-            },
-          },
+          ui.Sent.sent(M, option.Option.none(), pending, 0)
         }
-      },
-    }
+      };
+      match found {
+        sent(m, pending, from) => match m {
+          none => {
+            Str.drop(event);
+            ui.Page.page(state, shown, msgs, pending, next)
+          },
+          some(m) => {
+            let at = html.word(event, if kind == 1 { 16 } else { 24 });
+            let number = html.word(event, if kind == 1 { 8 } else { 16 });
+            let input = ui.Input.input(
+              html.clean(text.slice(event, from, Str.len(event))), number,
+              i64.shr_s(i64.shl(at, 32), 32), i64.shr_s(at, 32)
+            );
+            Str.drop(event);
+            let step = update(state, m, input);
+            match input { input(t, number, x, y) => Str.drop(t) }
+            ui.run(step, shown, msgs, pending, next)
+          },
+        },
+      }
+    },
+  }
+}
+
+type ui.Frame { frame(anew: Bool), other }
+
+// Whether the event is that the browser is about to draw.
+fn ui.is_frame(ref event: Str) -> ui.Frame {
+  let w = html.word(event, 0);
+  if i64.and(w, 255) == 3 {
+    ui.Frame.frame(i64.and(i64.shr_u(w, 8), 255) != 0)
+  } else {
+    ui.Frame.other
+  }
+}
+
+// One event of the page: a message for `update`, or the next picture from `view`.
+proc ui.step(
+  ghost S: Own, ghost M: Type, p: ui.Page(S, M), event: Str,
+  update: proc(s: S, m: M, ref input: ui.Input) -> ui.Step(S, M),
+  view: proc(ref s: S) -> html.Node(M)
+) -> ui.Page(S, M) {
+  match ui.is_frame(event) {
+    frame(anew) => {
+      Str.drop(event);
+      ui.show(p, anew, view)
+    },
+    other => ui.happen(p, event, update),
   }
 }
 

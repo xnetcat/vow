@@ -81,3 +81,28 @@ fn the_example_pages_work_with_the_keyboard() {
     script("kit_apps", &dir.join("pages"), &dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The page `name` of `tests/browser`: its tests on the stage, and in Chromium what `name.mjs` does with it.
+fn on_the_stage_and_in_a_page(name: &str) {
+    let file = format!("crates/cli/tests/browser/{name}.vow");
+    on_the_stage(&file, 1);
+    if !has_node() {
+        return;
+    }
+    let dir = work_dir(name);
+    let site = dir.join("site");
+    let res = vow(&["build", root().join(file).to_str().unwrap(), "--target", "web", "-o", site.to_str().unwrap()]);
+    assert_eq!(res.status, Some(0), "{}{}", res.stdout, res.stderr);
+    script(name, &site, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn files_are_chosen_read_and_sent() {
+    on_the_stage_and_in_a_page("files");
+}
+
+#[test]
+fn a_text_with_headings_and_emphasis_is_written_and_shown() {
+    on_the_stage_and_in_a_page("prose");
+}

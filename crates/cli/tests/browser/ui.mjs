@@ -1,5 +1,5 @@
 // std/ui.vow and web/vow-ui.js in a real browser.
-//   node ui.mjs ui.wasm DIR
+//   node ui.mjs ui.wasm ui_parts.wasm DIR [NAME]
 import { Browser, findBrowser } from "./cdp.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -67,6 +67,7 @@ const files = {
   "/vow-ui.js": ["text/javascript", readFileSync(join(web, "vow-ui.js"))],
   "/ui_page.js": ["text/javascript", readFileSync(join(here, "ui_page.js"))],
   "/ui.wasm": ["application/wasm", readFileSync(process.argv[2])],
+  "/ui_parts.wasm": ["application/wasm", readFileSync(process.argv[3])],
 };
 const seen = [];
 // Requests that get no answer before `answer` is called: by then the page wants none any more.
@@ -88,13 +89,13 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${server.address().port}`;
-const browser = await Browser.start(process.argv[3]);
+const browser = await Browser.start(process.argv[4]);
 setTimeout(() => { console.error("this took too long"); process.exit(1); }, 200000).unref();
 const page = await browser.page();
 await page.goto(`${base}/`);
 await page.until("'ui' in window");
 
-const only = process.argv[4];
+const only = process.argv[5];
 const part = async (name, f) => { if (!only || name.includes(only)) { try { await f(); } catch (e) { e.message = `${name}: ${e.message}`; throw e; } } };
 
 await part("transitions", async () => assert.equal(await page.eval("ui.transitions(1, 150)"), 1800));
@@ -105,6 +106,57 @@ const boot = (t, text = "") => page.eval(`ui.boot(${JSON.stringify(t)}, ${JSON.s
 const set = (t) => page.eval(`ui.set(${JSON.stringify(t)})`);
 const act = async (what) => { await page.eval(`ui.act(${JSON.stringify(`do:${what}`)})`); await page.frame(); };
 const until = (n) => page.until(`ui.log.length >= ${n}`);
+
+// The same page with a part for each element below the outermost one.
+await part("parts", async () => {
+  await page.eval("ui.useParts(true)");
+  assert.equal(await page.eval("ui.transitions(1, 150)"), 1800);
+  assert.equal(await page.eval("ui.adoption(1, 60)"), 60);
+
+  // Each part has its own messages wherever it is: after parts have moved, came, went, and with two that are the same.
+  let seed = 5;
+  const random = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return Math.floor((seed / 4294967296) * n); };
+  const row = (n) => ({ tag: "li", key: n, kids: [{ tag: "a", on: [["click", "", 10 * n]], kids: [`${n}`] }, ...(n % 3 ? [{ tag: "b", on: [["click", "", 10 * n + 1]], kids: ["x"] }] : [])] });
+  let list = Array.from({ length: 12 }, (_, i) => i + 1), next = 13;
+  await boot({ tag: "main", kids: list.map(row) });
+  await page.eval("ui.log.length = 0");
+  for (let round = 0; round < 40; round++) {
+    for (let k = random(4); k >= 0; k--) {
+      const i = random(list.length + 1);
+      if (random(3) === 0) list.splice(i, 0, next++); else if (random(3) === 0) list.splice(i, 1); else if (random(6) === 0) list.push(list[0]); else [list[0], list[i]] = [list[i] ?? 1, list[0] ?? 1];
+    }
+    const tree = { tag: "main", kids: list.map(row) };
+    await set(tree);
+    await page.eval(`ui.check(ui.root.firstChild, ${JSON.stringify(tree)})`);
+    const said = await page.eval("(() => { for (const e of ui.root.querySelectorAll('a, b')) e.click(); return ui.log.splice(0).map(([n]) => n); })()");
+    assert.deepEqual(said, list.flatMap((n) => (n % 3 ? [10 * n, 10 * n + 1] : [10 * n])), `round ${round}`);
+  }
+
+  // A part whose stamp is that of one that is there is neither described nor compared: this one says something wrong, and the page stays as it was.
+  const lazy = (s) => ({ tag: "p", attrs: { title: s }, kids: [s, { tag: "i", kids: [s] }] });
+  const act = async (t) => { await page.eval(`ui.act(${JSON.stringify(t)})`); await page.frame(); };
+  const shown = () => page.eval("ui.root.firstChild.innerHTML");
+  const stamped = (n, s) => `<main\n<p\n@${n}\n"${s}\n>\n>`;
+  await boot({ tag: "main", kids: [lazy("one")] });
+  await act(stamped(1, "two"));
+  assert.equal(await shown(), "<p>two</p>");
+  await act(stamped(1, "three"));
+  assert.equal(await shown(), "<p>two</p>");
+  await act(stamped(2, "three"));
+  assert.equal(await shown(), "<p>three</p>");
+  // A part that was gone for one picture is made again.
+  await act("<main\n>");
+  await act(stamped(2, "four"));
+  assert.equal(await shown(), "<p>four</p>");
+
+  // Something else changes the page: what is in a part is put right, too.
+  await boot({ tag: "main", kids: [lazy("one"), lazy("two")] });
+  await page.eval("ui.root.querySelectorAll('i')[1].textContent = 'strange'");
+  await page.frame();
+  await page.frame();
+  assert.equal(await page.eval("ui.root.querySelectorAll('i')[1].textContent"), "two");
+  await page.eval("ui.useParts(false)");
+});
 
 await part("events", async () => {
   await boot({
@@ -212,6 +264,37 @@ await part("early", async () => {
     return [ui.log.splice(0), document.querySelector("#i").value, document.querySelector("#i").kept];
   }, t);
   assert.deepEqual(got, [[[1, "early", 0], [2, "on", 1]], "early", true]);
+  // What was typed, ticked or chosen in one field is never in another one, and goes with its own field to where that stands now. The first: what the server wrote; the second: what the program says.
+  const field = (id, type, more = {}) => ({ tag: "input", attrs: { id, type, ...more } });
+  const select = (id) => ({ tag: "select", attrs: { id }, kids: ["a", "b"].map((value) => ({ tag: "option", attrs: { value }, kids: [value] })) });
+  const box = (kid) => ({ tag: "label", kids: [kid] });
+  for (const [was, is, want] of [
+    [[field("secret", "password"), field("all", "checkbox"), select("pick"), field("paper", "file")], [field("find", "text"), field("other", "checkbox"), select("sort"), field("photo", "file")], ["", false, "a", 0]],
+    [[field("", "password")], [field("", "search")], [""]],
+    [[field("", "text", { name: "first" })], [field("", "text", { name: "last" })], [""]],
+    [[field("", "text", { name: "last" })], [field("", "text", { name: "last" })], ["typed"]],
+    [[field("x", "text"), field("secret", "password"), select("pick"), field("paper", "file"), field("all", "checkbox")].map(box), [field("all", "checkbox"), field("paper", "file"), select("pick"), field("secret", "password")].map(box), [true, 1, "b", "typed"]],
+  ]) {
+    const got = await page.call(async (was, is) => {
+      const of = (e) => (e.type === "checkbox" ? e.checked : e.type === "file" ? e.files.length : e.value);
+      await ui.boot({ tag: "main" });
+      const text = ui.textOf(was), { append } = document.body;
+      document.body.append = function (...n) {
+        append.apply(this, n);
+        for (const e of n[1].querySelectorAll("input,select")) {
+          if (e.type === "checkbox") e.checked = true;
+          else if (e.type === "file") { const all = new DataTransfer(); all.items.add(new File(["x"], "x.txt")); e.files = all.files; }
+          else e.value = e.localName === "select" ? "b" : "typed";
+        }
+      };
+      let root;
+      try { root = await ui.boot(is, text); } finally { document.body.append = append; }
+      ui.check(root.firstChild, is);
+      ui.log.splice(0);
+      return [...root.querySelectorAll("input,select")].map(of);
+    }, { tag: "main", kids: was }, { tag: "main", kids: is });
+    assert.deepEqual(got, want, JSON.stringify(is));
+  }
   // A page that the server wrote differently becomes what the program says.
   for (const text of ["<main><p>old</p></main>", "<div></div>text", "<main title=x data-b=c>text<input id=i class=old></main><p>more</p>", "<!-- c --><main><!-- c --><input id=i><input></main>"])
     await page.eval(`ui.boot(${JSON.stringify(t)}, ${JSON.stringify(text)}).then((r) => { if (r.childNodes.length !== 1) throw new Error("more than one"); ui.check(r.firstChild, ${JSON.stringify(t)}); })`);

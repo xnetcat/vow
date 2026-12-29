@@ -126,7 +126,11 @@ const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
 export const act = (what) => window.dispatchEvent(new CustomEvent("set-tree", { detail: what }));
 export async function set(t) { act(describe(t)); await frame(); }
 const imports = { "test.log": { params: ["i64", "str", "i64"], result: "unit", fn: (n, text, number) => log.push([n, text, number]) } };
-const wasm = fetch("/ui.wasm").then((r) => r.arrayBuffer());
+const load = (path) => fetch(path).then((r) => (r.ok ? r.arrayBuffer() : null));
+const wasm = load("/ui.wasm"), withParts = load("/ui_parts.wasm");
+/** Whether `boot` takes `ui_parts.vow`, where each element below the outermost one is a part. */
+let parts = false;
+export const useParts = (on) => { parts = on; };
 
 /** Shows `t` in a new element. `text`: what a server has put there, else nothing. */
 export async function boot(t, text = "", effects = {}) {
@@ -141,7 +145,7 @@ export async function boot(t, text = "", effects = {}) {
   root.id = "app";
   root.innerHTML = text;
   document.body.append(data, root);
-  app = await (window.other ?? mount)(root, await wasm, { imports, effects });
+  app = await (window.other ?? mount)(root, await (parts ? withParts : wasm), { imports, effects });
   log.shift();
   return root;
 }
@@ -199,4 +203,4 @@ export async function adoption(first, count) {
   return done;
 }
 
-Object.assign(window, { ui: { boot, set, act, check, describe, transitions, adoption, log, textOf, theApp, frame, get root() { return root; } } });
+Object.assign(window, { ui: { useParts, boot, set, act, check, describe, transitions, adoption, log, textOf, theApp, frame, get root() { return root; } } });

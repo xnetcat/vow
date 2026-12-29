@@ -1,0 +1,85 @@
+// A field for text with headings, lists and emphasis, and the text as it looks. prose.mjs drives it, and the tests below play it without a browser.
+import "std/md.vow";
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+import "std/ui/prose.vow";
+import "std/ui/stage.vow";
+
+type Model : Own { model(notes: Str, shown: md.Doc, said: Str) }
+type Msg { notes, mark(x: prose.Mark), failed }
+
+fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
+  draw.within(draw.open(d, draw.Role.main, look.pad(look.col(20), 24)), fn(d) => {
+    let f = kit.help(kit.asks("notes", "Notes"), "Markdown works here.");
+    let d = prose.field(d, f, 6, m.notes, Msg.notes, fn(x) => Msg.mark(x));
+    let d = draw.within(
+      draw.id(draw.open(d, draw.Role.article, look.plain()), "shown"),
+      fn(d) => prose.show(d, m.shown)
+    );
+    draw.within(draw.open(d, draw.Role.status, look.plain()), fn(d) => draw.show(d, m.said))
+  })
+}
+
+proc noted(ref s: Str) -> Model { Model.model(Str.clone(s), md.parse(s), "") }
+
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(noted("")) }
+
+proc free_model(m: Model) {
+  let model(notes, shown, said) = m;
+  Str.drop(notes);
+  md.free(shown);
+  Str.drop(said);
+}
+
+proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  match msg {
+    notes => {
+      free_model(m);
+      ui.done(noted(input.text))
+    },
+    mark(x) => prose.mark(ui.done(Model, Msg, m), "notes", x, Msg.notes, Msg.failed),
+    failed => {
+      let model(notes, shown, said) = m;
+      Str.drop(said);
+      ui.done(Model.model(notes, shown, Str.clone(input.text)))
+    },
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, free_model) }
+
+proc main() {}
+
+proc act(s: stage.Stage(Model, Msg), a: stage.Act) -> stage.Stage(Model, Msg) {
+  stage.act(s, a, update, show)
+}
+
+proc test.what_is_written_is_shown() -> Bool {
+  let none = "";
+  let s = stage.begin(start(none, none), show);
+  Str.drop(none);
+  let s = act(
+    s,
+    stage.write(
+      "Notes",
+      "# Tides\n\nHigh at **six**, *low* at [noon](https://a.example/x).\n\n3. Rope\n4. [x] Oars\n\n> Wind",
+    ),
+  );
+  let s = act(s, stage.sees(draw.Role.heading, "Tides"));
+  let s = act(s, stage.sees(draw.Role.link, "noon"));
+  let s = act(s, stage.reads("six"));
+  let s = act(s, stage.reads("3."));
+  let s = act(s, stage.reads("☑"));
+  let s = act(s, stage.press(draw.Role.button, "Bold"));
+  let s = act(s, stage.Act.answer("notes", false, "a window has no effect"));
+  let s = act(s, stage.reads("a window has no effect"));
+  // The keys do what the bar does, and the text that the browser gives back is taken.
+  let s = act(s, stage.focus(draw.Role.field, "Notes"));
+  let s = act(s, stage.key("Ctrl+b"));
+  let s = act(s, stage.Act.answer("notes", true, "**all**"));
+  stage.end(act(s, stage.misses(draw.Role.heading, "Tides")), free_model)
+}

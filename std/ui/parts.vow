@@ -1,0 +1,166 @@
+// Parts of a page that are drawn again only when what they show is another value. `import "std/ui/parts.vow";`
+//
+//   type Part : Own { row(r: Row, chosen: Bool), foot(count: i64) } derive (hash)
+//
+//   fn show(ref p: Part) -> html.Node(Msg) {
+//     match p { row(r, chosen) => .., foot(count) => .. }
+//   }
+//
+//   fn view(ref s: Model, keep: (e: html.Node(Msg), ref p: Part) -> html.Node(Msg)) -> html.Node(Msg) {
+//     let rows = vec.fold(s.rows, html.el(Msg, "tbody"), fn(e, ref r) => keep(e, Part.row(r, r.id == s.chosen)));
+//     ..
+//   }
+//
+//   fn Page() -> Own { parts.Page(Model, Msg, Part, Part.hash, show) }
+//   export proc page.start(data: Str, url: Str) -> Page() { parts.start(data, url, init) }
+//   export proc page.step(p: Page(), event: Str) -> Page() { parts.step(event, Part.hash, show, p, update, view) }
+//   export proc page.stop(p: Page()) { parts.stop(p, free_model) }
+//
+// `keep(e, p)` gives `e` with what `show` makes of `p` as its last child. When the page has a part with the same value already, `show` does
+// not run, and what is in the part is not compared. The value is only lent: `Part.row(r, ..)` copies nothing.
+//
+// A part cannot show something that is not in its value. `show` gets nothing else, and it is an argument of the type of the page, which is the same as long
+// as the page is there: a function that uses a variable from around it is another one, and does not check (E2002). `show` is a `fn`, so the clock and
+// everything else outside cannot be asked either. `derive (hash)` looks at every field. A hash that is written by hand and leaves one out shows an old part.
+//
+// `keep` gives the whole parent and never the part, so nothing can be added to a part from outside.
+
+import "std/vec.vow";
+import "std/html.vow";
+import "std/ui.vow";
+
+// Where the part with this stamp begins in the page, or -1, and the number of its first message.
+type parts.Entry { entry(stamp: i64, at: i64, first: i64) }
+
+// `index`: the parts of the page by their stamps. Its length is a power of two, and at least a quarter of it is empty.
+type parts.Page(
+  S: Own, M: Type, P: Own, stamp: (ref p: P) -> i64, show: (ref p: P) -> html.Node(M)
+) : Own {
+  unchecked(page: ui.Page(S, M), index: vec.Vec(parts.Entry)),
+}
+
+// ----- The index -----
+
+// The place of this stamp in the index: that of the part, or the empty one where it would be.
+fn parts.place(ref index: vec.Vec(parts.Entry), stamp: i64, h: i64, left: i64) -> i64
+  decreases left {
+  if 0 < left && 0 <= h && h < vec.len(index) && 0 <= index[h].at && index[h].stamp != stamp {
+    parts.place(index, stamp, i64.and(h + 1, vec.len(index) - 1), left - 1)
+  } else {
+    h
+  }
+}
+
+fn parts.find(ref index: vec.Vec(parts.Entry), stamp: i64) -> parts.Entry {
+  let n = vec.len(index);
+  let h = parts.place(index, stamp, ui.slot(stamp, n - 1), n);
+  if 0 <= h && h < vec.len(index) { index[h] } else { parts.Entry.entry(stamp, -1, 0) }
+}
+
+// The parts between `at` and `end` of the page, in their order, after those of `v`. `first`: the number of the first message there.
+proc parts.collect(
+  v: vec.Vec(parts.Entry), ref page: Str, at: i64, end: i64, first: i64
+) -> vec.Vec(parts.Entry) {
+  loop (v: vec.Vec(parts.Entry) = v, at: i64 = at, first: i64 = first) -> vec.Vec(parts.Entry) {
+    if at < end {
+      let w = html.word(page, at);
+      let flags = html.flags(w);
+      let v = if html.has(flags, 128) {
+        vec.push(v, parts.Entry.entry(html.word(page, html.stamp_at(at, w)), at, first))
+      } else if flags == 0 {
+        v
+      } else {
+        let e = ui.element(page, at);
+        let own = ui.own_count(page, e.attrs, e.inside);
+        parts.collect(v, page, e.inside, e.end, first + own)
+      };
+      continue(v, at + html.size(w), first + html.handlers(w))
+    } else {
+      break(v)
+    }
+  }
+}
+
+// Of parts with the same stamp only the first is there: they are the same.
+proc parts.index(ref page: Str) -> vec.Vec(parts.Entry) {
+  let all = parts.collect(vec.new(), page, 0, Str.len(page), 0);
+  let size = loop (size: i64 = 8) -> i64 {
+    if size < 2 * vec.len(all) { continue(size * 2) } else { break(size) }
+  };
+  let none = parts.Entry.entry(0, -1, 0);
+  let empty = vec.with_capacity(parts.Entry, size);
+  let index = for i in 0..size with v: vec.Vec(parts.Entry) = empty { vec.push(v, none) };
+  let index = for i in 0..vec.len(all) with index: vec.Vec(parts.Entry) = index {
+    let x = all[i];
+    let h = parts.place(index, x.stamp, ui.slot(x.stamp, size - 1), size);
+    if 0 <= h && h < vec.len(index) && index[h].at < 0 { vec.set(index, h, x) } else { index }
+  };
+  vec.drop(all);
+  index
+}
+
+// ----- The page -----
+
+// What `keep` of the view is.
+fn parts.keep(
+  ghost M: Type, ghost P: Own, e: html.Node(M), ref page: Str, ref msgs: vec.Vec(M),
+  ref index: vec.Vec(parts.Entry), stamp: i64, show: (ref p: P) -> html.Node(M), ref p: P
+) -> html.Node(M) {
+  let old = parts.find(index, stamp);
+  if old.at < 0 {
+    html.unchecked_part(e, show(p), stamp)
+  } else {
+    html.unchecked_again(e, page, old.at, msgs, old.first)
+  }
+}
+
+// `ui.start` for a page with parts.
+proc parts.start(
+  ghost S: Own, ghost M: Type, ghost P: Own, ghost stamp: (ref p: P) -> i64,
+  ghost show: (ref p: P) -> html.Node(M), data: Str, url: Str,
+  init: proc(ref data: Str, ref url: Str) -> ui.Step(S, M)
+) -> parts.Page(S, M, P, stamp, show) {
+  parts.Page.unchecked(S, M, P, stamp, show, ui.start(data, url, init), vec.new())
+}
+
+// `ui.step` for a page with parts. `stamp` and `show` are those of the type of the page.
+proc parts.step(
+  ghost S: Own, ghost M: Type, ghost P: Own, event: Str, stamp: (ref p: P) -> i64,
+  show: (ref p: P) -> html.Node(M), p: parts.Page(S, M, P, stamp, show),
+  update: proc(s: S, m: M, ref input: ui.Input) -> ui.Step(S, M),
+  view: proc(ref s: S, keep: (e: html.Node(M), ref p: P) -> html.Node(M)) -> html.Node(M)
+) -> parts.Page(S, M, P, stamp, show) {
+  let unchecked(page, index) = p;
+  match ui.is_frame(event) {
+    frame(anew) => {
+      Str.drop(event);
+      let e = view(
+        page.state,
+        fn(e, ref p) => parts.keep(M, P, e, page.shown, page.msgs, index, stamp(p), show, p)
+      );
+      vec.drop(index);
+      let page = ui.turn(page, anew, e);
+      let index = parts.index(page.shown);
+      parts.Page.unchecked(S, M, P, stamp, show, page, index)
+    },
+    other => parts.Page.unchecked(S, M, P, stamp, show, ui.happen(page, event, update), index),
+  }
+}
+
+// `ui.stop` for a page with parts.
+proc parts.stop(
+  ghost S: Own, ghost M: Type, ghost P: Own, ghost stamp: (ref p: P) -> i64,
+  ghost show: (ref p: P) -> html.Node(M), p: parts.Page(S, M, P, stamp, show), free: proc(s: S)
+) {
+  let unchecked(page, index) = p;
+  vec.drop(index);
+  ui.stop(page, free)
+}
+
+// The page for a state, with every part drawn: for a server (`site.page`) and for tests.
+proc parts.whole(
+  ghost S: Own, ghost M: Type, ghost P: Own, ref s: S, show: (ref p: P) -> html.Node(M),
+  view: proc(ref s: S, keep: (e: html.Node(M), ref p: P) -> html.Node(M)) -> html.Node(M)
+) -> html.Node(M) {
+  view(s, fn(e, ref p) => html.add(e, show(p)))
+}

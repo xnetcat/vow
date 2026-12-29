@@ -64,7 +64,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `crawl.vow` | finds the broken links of a site, several pages at a time, with a time limit and an end at Ctrl-C (`std/task.vow`); without an address it serves a small site itself |
 | `chat.vow` | a room to talk in, server and page in one file: what one writes goes to all over a WebSocket (`std/websocket.vow`) |
 | `notebook.vow` | a server of the Model Context Protocol (`std/mcp.vow`) that keeps notes for a language model: tools, a resource, a prompt, and a question to the user |
-| `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it; adding, changing, ordering, filtering, dragging, work without a connection |
+| `webapp/` | a task list for a crew: one program for the server and one for the browser, which share the jobs, their rules and the view; the first page is HTML, the browser goes on with it and draws only the jobs that change; adding, changing, ordering, filtering, dragging, work without a connection |
 | `tui/processes.vow` | in the terminal: the programs that run, sorted and searched, with a chart, and a way to stop one |
 | `tui/files.vow` | in the terminal: a folder and what is in the chosen file, new folders, other names, removing |
 | `tui/chat.vow` | in the terminal: a chat through a file that several people have open |

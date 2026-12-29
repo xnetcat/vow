@@ -1,0 +1,169 @@
+// The first picture of a page of controls from a server. `main SITE SHOWN DATA WIDTH CSS` prints the policy and the page that `site.page_styled` answers: with the picture of the
+// state SHOWN and the state DATA for the browser, both as JSON; CSS stands in place of the style sheet when it is not empty.
+import "std/env.vow";
+import "std/json.vow";
+import "std/site.vow";
+import "std/ui/dom.vow";
+import "std/ui/kit.vow";
+
+type Model : Own {
+  model(
+    words: Str, address: Str, picture: Str, typed: Str, heard: i64, asked: Bool, more: Bool,
+    secret: Str, found: Str
+  ),
+} derive (free, json)
+type Msg { typed, notes, close, secret, found }
+
+// The usual theme with typefaces of this name.
+fn theme(name: Str) -> look.Theme {
+  let theme(colours, steps, corners, space, words, display, code) = look.paper();
+  Str.drop(words);
+  look.Theme.theme(colours, steps, corners, space, name, display, code)
+}
+
+fn show(d: draw.Draw(Msg), ref m: Model) -> draw.Draw(Msg) {
+  let d = draw.theme(d, 1, fn(n) => theme(Str.clone(m.words)));
+  draw.within(draw.open(d, draw.Role.main, look.pad(look.col(12), 24)), fn(d) => {
+    let d = kit.title(d, 1, Str.clone(m.words));
+    let d = draw.window(
+      d,
+      fn(d, width, height) => draw.words(
+        d, look.plain(), if 700 < width { "wide" } else { "narrow" }
+      ),
+    );
+    // A window that is wide has one field more, before the other.
+    let d = draw.window(d, fn(d, width, height) => {
+      let d = if 700 < width {
+        let d = kit.field(
+          d, kit.typed(kit.asks("secret", "Password"), draw.Typed.secret), m.secret, Msg.secret
+        );
+        kit.button(d, kit.Kind.plain, "Delete", Msg.close)
+      } else {
+        d
+      };
+      let d = kit.field(d, kit.asks("find", "Search"), m.found, Msg.found);
+      kit.button(d, kit.Kind.plain, "Save", Msg.close)
+    });
+    let d = kit.link(d, "a link", Str.clone(m.address));
+    let picture = draw.source(draw.open(d, draw.Role.picture, look.plain()), Str.clone(m.picture));
+    let d = draw.done(draw.name(picture, Str.clone(m.words)));
+    let d = kit.field(d, kit.asks("name", Str.clone(m.words)), m.typed, Msg.typed);
+    let d = kit.area(d, kit.asks("notes", "Notes"), 3, m.words, Msg.notes);
+    let d = draw.words(d, look.plain(), $"{m.heard} heard");
+    // Boxes in a paragraph, which a parser of HTML does not leave in a `p`.
+    let d = draw.within(draw.open(d, draw.Role.paragraph, look.plain()), fn(d) => {
+      let d = draw.words(draw.text(d, "High at "), look.weight(look.plain(), 700), "six");
+      draw.text(d, ".")
+    });
+    let d = if m.more { draw.words(d, look.fill(look.plain(), look.accent()), "more") } else { d };
+    if m.asked {
+      kit.dialog(
+        d, "asked", Str.clone(m.words), Msg.close,
+        fn(d) => kit.button(d, kit.Kind.main, "Yes", Msg.close)
+      )
+    } else {
+      d
+    }
+  })
+}
+
+fn empty() -> Model { Model.model("", "/", "", "", 0, false, false, "", "") }
+
+proc read(ref data: Str) -> Model {
+  match json.read(data, Model.from_json) {
+    ok(m) => m,
+    error(why) => {
+      Str.drop(why);
+      empty()
+    },
+  }
+}
+
+proc start(ref data: Str, ref url: Str) -> ui.Step(Model, Msg) { ui.done(read(data)) }
+
+proc update(m: Model, msg: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
+  let model(words, address, picture, typed, heard, asked, more, secret, found) = m;
+  match msg {
+    typed => {
+      Str.drop(typed);
+      ui.done(
+        Model.model(
+          words, address, picture, Str.clone(input.text), heard + 1, asked, more, secret, found
+        ),
+      )
+    },
+    close => ui.done(
+      Model.model(words, address, picture, typed, heard, false, more, secret, found)
+    ),
+    secret => {
+      Str.drop(secret);
+      ui.done(
+        Model.model(
+          words, address, picture, typed, heard + 1, asked, more, Str.clone(input.text), found
+        ),
+      )
+    },
+    found => {
+      Str.drop(found);
+      ui.done(
+        Model.model(
+          words, address, picture, typed, heard + 1, asked, more, secret, Str.clone(input.text)
+        ),
+      )
+    },
+    _ => ui.done(Model.model(words, address, picture, typed, heard, asked, more, secret, found)),
+  }
+}
+
+export proc page.start(data: Str, url: Str) -> dom.Page(Model, Msg) { dom.start(data, url, start) }
+export proc page.step(p: dom.Page(Model, Msg), event: Str) -> dom.Page(Model, Msg) {
+  dom.step(p, event, update, show)
+}
+export proc page.stop(p: dom.Page(Model, Msg)) { dom.stop(p, Model.free) }
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let dir = text.nth(args, 0, "");
+  let shown = text.nth(args, 1, "");
+  let data = text.nth(args, 2, "");
+  let width = text.nth(args, 3, "1000");
+  let own = text.nth(args, 4, "");
+  text.drop_list(args);
+  let m = read(shown);
+  Str.drop(shown);
+  let opened = site.open(dir);
+  Str.drop(dir);
+  let wide = option.or(text.parse_i64(width), 1000);
+  Str.drop(width);
+  let r = match opened {
+    failed(why) => {
+      io.eprint_line(why);
+      Str.drop(own);
+      Str.drop(data);
+      1
+    },
+    ok(s) => {
+      let first(css, body) = dom.first(m, show, wide, 800);
+      let css = if Str.len(own) == 0 {
+        Str.drop(own);
+        css
+      } else {
+        Str.drop(css);
+        own
+      };
+      let mk(status, headers, body) = site.page_styled(s, "", css, body, data);
+      let name = "content-security-policy";
+      let policy = http.get(headers, name, "");
+      Str.drop(name);
+      print_line(policy);
+      Str.drop(policy);
+      http.drop_headers(headers);
+      site.free(s);
+      print(body);
+      Str.drop(body);
+      0
+    },
+  };
+  Model.free(m);
+  r
+}
