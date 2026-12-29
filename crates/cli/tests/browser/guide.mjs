@@ -38,10 +38,15 @@ if (!findBrowser()) {
 const browser = await Browser.start(DIR);
 process.on("exit", () => browser.kill());
 const p = await browser.page();
-await p.beforeLoad(`console.log("T document", location.href); for (const t of ["submit", "click", "input", "beforeunload", "pageshow"]) addEventListener(t, (e) => console.log("T", t, e.target?.localName, e.defaultPrevented, e.isTrusted, e.submitter?.localName, document.querySelector("[role=status]")?.textContent, performance.now() | 0));`);
 await p.goto(`${base}/`);
-// An event that is not from a user sends no form; that it is prevented says that the program runs.
-await p.until("!document.querySelector('form').dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }))");
+// A submit that is prevented says that the program runs. A Firefox sends a form for an event that a script made, too, so
+// this one is prevented here as well, after the program has had it.
+await p.until(`(() => {
+  let prevented;
+  addEventListener("submit", (e) => { prevented = e.defaultPrevented; e.preventDefault(); }, { once: true });
+  document.querySelector("form").dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+  return prevented;
+})()`);
 await p.until("document.querySelector('[role=status]').textContent === 'Who are you?'");
 await p.click("#name");
 await p.type("Bo");
@@ -55,7 +60,6 @@ assert.equal(await p.eval("document.querySelector('ol > li:last-child').innerHTM
 assert.deepEqual(await p.eval("[document.querySelector('[role=status]').textContent, document.activeElement.id, document.querySelector('#name').value, document.querySelector('#words').value]"), ["Thank you.", "words", "Bo", ""]);
 assert.match(await page(), /<cite>Bo<\/cite>/);
 assert.equal(await p.eval("location.pathname"), "/");
-console.error(p.console.join("\n"), p.requests);
 assert.deepEqual(p.errors, []);
 await browser.close();
 server.kill();
