@@ -66,7 +66,7 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
   `--waits` and `--stack` name what has no reason. Locks and channels of `std/order.vow` cannot be waited for in a circle; `std/chan.vow`, cells and tokens have no order, and a program
   that wants one for its channels takes `order.channel`. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
-- **473 of the 3,973 procs of the library have no known end**, 77 of them for a reason of their own ([the list](../crates/cli/tests/library_ends/left.txt)); the others call these. They are TLS and certificates, whose loops have
+- **583 of the 3,978 procs of the library have no known end**, 79 of them for a reason of their own ([the list](../crates/cli/tests/library_ends/left.txt)); the others call these. They are TLS, certificates, SHA-1 and SHA-2, whose loops have
   no measure yet, and so all that may read from a connection with TLS (HTTP, Redis, WebSocket); what runs a stored function (drivers of databases, tools of MCP, typefaces, and so the layout of pages); what calls the page; and servers.
 - **"It ends" does not say when.** Many loops of the library end because they count their rounds, so what is proved is at most 2^63 of them. And it says nothing about waiting: that a thread which waits for a channel is woken is a
   property of `crates/lower/src/rt`, whose waits and wakes would have to be modelled and proved.
