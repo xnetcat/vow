@@ -3625,7 +3625,7 @@ fn Str.eq(ref a: Str, ref b: Str) -> Bool  // byte equality
 fn Str.clone(ref s: Str) -> Str  // a copy
 fn Str.from_i64(n: i64) -> Str  // decimal text of `n`
 fn Str.drop(s: Str) -> Unit  // frees the string
-fn text.cut(s: Str, n: i64, ghost p1: Eq(Bool, 0 <= n, true), ghost p2: Eq(Bool, n <= Str.len(s), true)) -> Str  // the first `n` bytes, without a copy
+fn text.cut(s: Str, n: i64) -> Str where 0 <= n, n <= Str.len(s)  // the first `n` bytes, without a copy
 fn text.push_word(s: Str, x: i64) -> Str  // appends the eight bytes of `x`, the lowest first
 fn Str.to_bytes(s: Str) -> Bytes(Str.len(s))  // the buffer with the bytes of `s`; no copy
 proc io.print_str(ref s: Str) -> Unit  // writes the bytes, no newline
@@ -3720,7 +3720,7 @@ fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -
 fn std.eight_digits(v: i64) -> i64  // the eight digits of `v`, 0 to 99999999, as the bytes 0 to 9 of a word, the first one lowest
 fn std.push_low(s: Str, x: i64, n: i64) -> Str  // appends the `n` lowest bytes of `x`, at most 8
 fn std.push_short(s: Str, v: i64) -> Str  // a part of `std.push_i64`: appends `v`, 1 to 99999999
-fn std.push_above(s: Str, v: i64) -> Str  // a part of `std.push_i64`: appends `v`, above 0
+fn std.push_above(s: Str, v: i64) -> Str decreases v  // a part of `std.push_i64`: appends `v`, above 0
 fn std.push_i64(s: Str, n: i64) -> Str  // appends the decimal text of `n`
 fn std.push_newline(s: Str) -> Str  // appends a newline
 proc std.print(s: Str) -> Unit  // prints `s` and frees it
