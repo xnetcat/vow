@@ -427,6 +427,8 @@ impl Lowerer<'_> {
         while i < self.fns.funcs.len() {
             if let Some(mut f) = self.fns.funcs[i].take() {
                 rewrite(&mut f.body, &mut |op, args| match op {
+                    // The processor is not outside.
+                    PrimOp::Sys(op) if op.is_instruction() => None,
                     PrimOp::Sys(_) | PrimOp::PrintI64 | PrimOp::PrintBytes => {
                         uses = Some(());
                         None

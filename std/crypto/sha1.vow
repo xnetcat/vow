@@ -107,6 +107,42 @@ proc sha1.block(ghost n: i64, x: sha1.Work, ref b: Bytes(n), at: i64) -> sha1.Wo
   sha1.Work.mk(sum, w)
 }
 
+// The hash after the whole blocks of 64 bytes among the `len` bytes of `s` from `at` on, with what every processor has. `r`: its five words so far, the
+// lowest byte first.
+proc sha1.plain(r: Bytes(20), ref s: Str, at: i64, len: i64) -> Bytes(20)
+  where 0 <= at, 0 <= len, len <= Str.len(s) - at {
+  let ab = word.load(r, 0);
+  let cd = word.load(r, 8);
+  let start = sha1.State.mk(
+    word.low32(ab), i64.shr_u(ab, 32), word.low32(cd), i64.shr_u(cd, 32),
+    i64.shr_u(word.load(r, 12), 32)
+  );
+  let work = sha1.Work.mk(start, I32s.new(80, 0));
+  loop (
+    i: i64 = 0, x: sha1.Work = work, b: Bytes(64) = Bytes.new(64, 0), r: Bytes(20) = r
+  ) -> Bytes(20) where 0 <= i, i <= len {
+    if 64 <= len - i {
+      let b = word.put_text(b, 0, s, at + i, 64);
+      let x = sha1.block(x, b, 0);
+      continue(i + 64, x, b, r)
+    } else {
+      let mk(s, w) = x;
+      I32s.drop(w);
+      Bytes.drop(b);
+      let r = word.store(
+        word.store(r, 0, i64.or(s.a, i64.shl(s.b, 32))), 8, i64.or(s.c, i64.shl(s.d, 32))
+      );
+      break(word.store(r, 12, i64.or(s.d, i64.shl(s.e, 32))))
+    }
+  }
+}
+
+// The same. A processor with instructions for it runs those in place of this body (`crates/lower/src/quick.rs`).
+proc sha1.blocks(r: Bytes(20), ref s: Str, at: i64, len: i64) -> Bytes(20)
+  where 0 <= at, 0 <= len, len <= Str.len(s) - at {
+  sha1.plain(r, s, at, len)
+}
+
 fn sha1.put(s: Str, x: i64) -> Str {
   let s = text.push_byte(text.push_byte(s, i64.shr_u(x, 24)), i64.shr_u(x, 16));
   text.push_byte(text.push_byte(s, i64.shr_u(x, 8)), x)
@@ -115,26 +151,21 @@ fn sha1.put(s: Str, x: i64) -> Str {
 // The 20 bytes of the hash of `s`. `encoding.hex` writes them as text.
 proc sha1.of(ref s: Str) -> Str {
   let n = Str.len(s);
-  // A 1, zeros, and the length in bits in the last eight bytes of a block.
-  let filled = loop (p: Str = text.push_byte(Str.clone(s), 128)) -> Str {
+  let r = word.store(Bytes.new(20, 0), 0, -1167088121787636991);
+  let r = word.store(word.store(r, 8, 1167088121787636990), 12, -4336155070024231818);
+  let r = sha1.blocks(r, s, 0, n);
+  // What is left, a 1, zeros, and the length in bits in the last eight bytes of a block.
+  let left = text.push_byte(text.append_range(text.with_capacity(128), s, i64.and(n, -64), n), 128);
+  let last = loop (p: Str = left) -> Str {
     if i64.and(Str.len(p), 63) == 56 { break(p) } else { continue(text.push_byte(p, 0)) }
   };
-  let padded = sha1.put(sha1.put(filled, i64.shr_u(n, 29)), word.low32(i64.shl(n, 3)));
-  let size = Str.len(padded);
-  let b = Str.to_bytes(padded);
-  let start = sha1.State.mk(1732584193, 4023233417, 2562383102, 271733878, 3285377520);
-  let mk(r, w) = loop (
-    at: i64 = 0, x: sha1.Work = sha1.Work.mk(start, I32s.new(80, 0))
-  ) -> sha1.Work where 0 <= at {
-    if at <= size - 64 {
-      let x = sha1.block(x, b, at);
-      continue(at + 64, x)
-    } else {
-      break(x)
-    }
-  };
-  I32s.drop(w);
-  Bytes.drop(b);
-  let mk(a, b, c, d, e) = r;
-  sha1.put(sha1.put(sha1.put(sha1.put(sha1.put("", a), b), c), d), e)
+  let last = text.push_word(last, word.swap(i64.shl(n, 3)));
+  let r = sha1.blocks(r, last, 0, Str.len(last));
+  Str.drop(last);
+  let ab = word.load(r, 0);
+  let cd = word.load(r, 8);
+  let e = i64.shr_u(word.load(r, 12), 32);
+  Bytes.drop(r);
+  let out = sha1.put(sha1.put(text.with_capacity(20), ab), i64.shr_u(ab, 32));
+  sha1.put(sha1.put(sha1.put(out, cd), i64.shr_u(cd, 32)), e)
 }

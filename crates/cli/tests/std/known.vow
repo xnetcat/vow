@@ -1,0 +1,68 @@
+// What has another way to run on some processors (`crates/lower/src/quick.rs`), and what is built on it, for a text of 1000 bytes: long enough
+// for the other way. The answers in `crates/cli/tests/quick.rs` are those of Node and Python. `known` returns them as a text, as a
+// component cannot print.
+import "std/checksum.vow";
+import "std/crypto/ed25519.vow";
+import "std/crypto/hmac.vow";
+import "std/crypto/sha1.vow";
+import "std/crypto/sha2.vow";
+import "std/encoding.vow";
+
+// `n` bytes, of which each is 7 more than the one before it.
+fn counted(n: i64, x: i64, r: Str) -> Str decreases n {
+  if 0 < n { counted(n - 1, i64.and(x +% 7, 255), text.push_byte(r, x)) } else { r }
+}
+
+fn line(r: Str, ref name: Str, value: Str) -> Str {
+  let r = Str.concat(Str.concat(Str.concat(Str.concat(r, name), " "), value), "\n");
+  Str.drop(value);
+  r
+}
+
+fn bytes(r: Str, ref name: Str, value: Str) -> Str {
+  let digits = encoding.hex(value);
+  Str.drop(value);
+  line(r, name, digits)
+}
+
+fn said(b: Bool) -> Str { if b { "right" } else { "wrong" } }
+
+proc known() -> Str {
+  let m = counted(1000, 3, "");
+  let r = bytes("", "sha1", sha1.of(m));
+  let r = bytes(r, "sha256", sha2.of(256, m));
+  let r = bytes(r, "sha384", sha2.of(384, m));
+  let r = bytes(r, "sha512", sha2.of(512, m));
+  let r = bytes(r, "sha1 abc", sha1.of("abc"));
+  let r = bytes(r, "sha256 abc", sha2.of(256, "abc"));
+  let r = bytes(r, "sha512 abc", sha2.of(512, "abc"));
+  let r = bytes(r, "hmac256", hmac.of(256, "key", m));
+  let r = bytes(r, "hmac384", hmac.of(384, "key", m));
+  let r = bytes(r, "hmac512", hmac.of(512, "key", m));
+  let r = line(r, "crc32", $"{checksum.crc32(m)}");
+  let r = line(r, "crc32c", $"{checksum.crc32c(m)}");
+  let r = line(r, "crc64", $"{checksum.crc64(m)}");
+  let b = encoding.base64(m);
+  let r = bytes(r, "base64", sha2.of(256, b));
+  let back = match encoding.unbase64(b) {
+    ok(s) => {
+      let same = Str.eq(s, m);
+      Str.drop(s);
+      same
+    },
+    bad(at) => false,
+  };
+  Str.drop(b);
+  let r = line(r, "unbase64", said(back));
+  let public = "\x03\xa1\x07\xbf\xf3\xce\x10\xbe\x1d\x70\xdd\x18\xe7\x4b\xc0\x99\x67\xe4\xd6\x30\x9b\xa5\x0d\x5f\x1d\xdc\x86\x64\x12\x55\x31\xb8";
+  let sig = "\x57\xf3\xec\x07\xf8\xbb\xd5\x50\x46\x6b\x91\xc7\xaa\xc9\x79\xa1\x9a\xc8\x4a\x09\x0c\xc0\x67\xdf\x8a\x71\x3a\x75\x04\xa8\x92\x5c\x33\xaa\xb6\x67\x51\x85\x7c\x52\x8b\x2e\xc9\xdb\x03\xcb\x2e\x55\x83\x25\xad\x1c\x32\x9c\xf3\x08\x76\xfb\x89\x53\x99\xba\xac\x07";
+  let r = line(r, "ed25519", said(ed25519.verify(public, m, sig)));
+  // The same signature for another text.
+  let other = counted(1000, 4, "");
+  let r = line(r, "ed25519 of another text", said(ed25519.verify(public, other, sig)));
+  Str.drop(other);
+  Str.drop(sig);
+  Str.drop(public);
+  Str.drop(m);
+  r
+}
