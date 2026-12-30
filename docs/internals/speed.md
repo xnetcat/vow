@@ -610,14 +610,14 @@ too much at the end is cut off. So `$"{n}"` looks at the room in the text once f
 
 **The length of a text or a vector in a loop** (`crates/backend/src/lengths.rs`). A loop that appends reads the length, writes the next one, and reads that in the next turn. The reads are now values that go around
 the loop. Every write stays where it was, so a call, a stop, another thread and whoever has a `ref` find in memory what they found before. A write that might hit the length ends what is known, unless the analysis
-of the addresses says that it is another place. On an EPYC of 2021 or later this alone is worth little: the processor passes what was stored to the next read without a delay. Older ones need 4 to 5 cycles for that in each turn.
+of the addresses says that it is another place. A read in front of the loop needs an access to the same place that comes before every stop: behind one, the address may be good only because the program went on. On an EPYC of 2021 or later this alone is worth little: the processor passes what was stored to the next read without a delay. Older ones need 4 to 5 cycles for that in each turn.
 
 **What makes room stays out of the way.** `str_grow` and `vec_grow` are never inlined (`symbols::apart`), and the blocks that call them stand behind the function (`x86opt::rooms_last`). Before, one that had
 a single caller was put into the loop and its values took the registers there. The programs of `bench/` are 8 % smaller in total.
 
 **The smallest of several numbers, one of them the last result** (`crates/backend/src/chain.rs`): `new = min(a, min(b, old) + 1)`, as in the table of an edit distance. Each step from `old` to `new` is one that the next
 turn waits for. As `min(min(a, b + 1), old + 1)` they are three in place of five. The two differ when one of the new sums wraps around. That is tested, and a block beside the loop then computes it as it was written.
-The processor guesses both tests. `editdist` takes 148 ms in place of 191. A loop with `max(a, max(b, old) - 3)` takes 112 in place of 193. C may leave the tests out, as a sum that does not fit has no meaning there.
+All of this stands where the test for a sum that ends the program was, so what is in front of that comes before it still. The processor guesses both tests. `editdist` takes 148 ms in place of 191. A loop with `max(a, max(b, old) - 3)` takes 112 in place of 193. C may leave the tests out, as a sum that does not fit has no meaning there.
 
 **128 bits by 64.** x86-64 has `div`, which ends the program when the quotient has more than 64 bits. `u64.quotient(high, low, d)` has `where u64.lt(high, d)`, so a caller has proved that it fits.
 Its body in Vow (Knuth's algorithm D) is what the proofs, the interpreter, ARM64 and WebAssembly have. For x86-64 the backend puts the instruction in its place (`wide.rs`), which is trusted like the

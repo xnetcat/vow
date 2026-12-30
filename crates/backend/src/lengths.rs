@@ -492,7 +492,16 @@ mod tests {
         let and = Inst::Bin { op: BinOp::And, dst: n, a: Op::V(given), b: Op::I(0xFFF0) };
         f.add_block(vec![], vec![and, Inst::Load { wide: true, dst, addr: Addr::of(Op::V(n)) }], Term::Ret(vec![]));
         let def = vec![(NONE, u32::MAX), (0, 0), (0, 1)];
-        let x = Finder { f: &mut f, funcs: &[], def, length: vec![false; 3], known: Map::default(), plan: Plan::default(), left: 0, around: NONE };
+        let x = Finder {
+            f: &mut f,
+            funcs: &[],
+            def,
+            length: vec![false; 3],
+            known: Map::default(),
+            plan: Plan::default(),
+            left: 0,
+            around: NONE,
+        };
         let word = (Op::V(n), 0);
         assert!(matches!(x.meets(&Addr::of(Op::V(n)), Elem::Word, word), Meets::It));
         for shift in 1..=3 {
