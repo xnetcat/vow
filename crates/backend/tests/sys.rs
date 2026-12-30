@@ -1126,7 +1126,7 @@ fn harmless(op: SysOp) -> Vec<i64> {
 
 #[test]
 fn every_operation_runs_on_every_target() {
-    // `crypt.rs` has the last four, which no system performs.
+    // `crypt.rs` has the last seven, which no system performs.
     let rows = || SYS_TABLE.iter().filter(|r| r.op < SysOp::Processor);
     let mut s = Steps::new();
     for row in rows() {

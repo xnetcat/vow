@@ -1368,7 +1368,9 @@ impl Runtime {
                 asm.put(a64::extract(false, 1, 1, 3, 61));
                 self.svc(asm, 73);
             }
-            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
+            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest | SysOp::Digest1 | SysOp::Digest512 | SysOp::Fold => {
+                unreachable!("instructions, of `crypt.rs`")
+            }
             SysOp::Discard => self.svc(asm, 233),
             SysOp::Truncate => self.svc(asm, 46),
             SysOp::Lock | SysOp::FindLock | SysOp::Flags => self.svc(asm, 25),

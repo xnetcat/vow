@@ -931,7 +931,9 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             asm.mov_imm(0, -EINVAL);
             asm.bind(out);
         }
-        SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
+        SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest | SysOp::Digest1 | SysOp::Digest512 | SysOp::Fold => {
+            unreachable!("instructions, of `crypt.rs`")
+        }
         SysOp::Sigwait => {
             // It gives the number of an error, and the signal in memory.
             let failed = asm.label();

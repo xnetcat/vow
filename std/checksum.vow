@@ -6,7 +6,8 @@
 // They find data that was damaged by accident. Whoever wants to can make other data with the same sum; `std/blake3.vow` is
 // for that. `std/hash.vow` hashes the keys of a table.
 //
-// How the CRCs are fast without an instruction for them: a CRC is the remainder of a division by a polynomial P. If P divides
+// On a processor that multiplies without carries (nearly every x86-64, every Mac with an ARM64 processor) `checksum.run` takes that instruction,
+// and says in Vow what comes out. The others, WebAssembly among them, and long texts do without: a CRC is the remainder of a division by a polynomial P. If P divides
 // x^300 + x^155 + x^117 + x^89 + 1, it also divides the 64th power of that, which has the same five terms with 64 times the
 // exponents. So a word of 64 bits can be replaced by the same word added in four places behind it, 145 words away or more,
 // and as nothing nearer changes, four words go at once in a vector. (After K. Russell, "Chorba: A novel CRC32 implementation", 2024.)
@@ -218,73 +219,42 @@ fn checksum.rest(ref s: Str, i: i64, ref w: Str, at: i64, j: i64, castagnoli: Bo
   }
 }
 
-// The remainder after `s[i .. end]`, from the remainder `crc` of what came before.
-fn checksum.crc_from(ref s: Str, i: i64, end: i64, crc: i64, castagnoli: Bool) -> i64
-  where 0 <= i, i <= end, end <= Str.len(s), end <= 0x1000000000000000 decreases end - i {
+// A text of 2400 to 2440 bytes with the remainder that `s[i .. end]` has after the remainder `crc`.
+fn checksum.shorter(ref s: Str, i: i64, end: i64, crc: i64, castagnoli: Bool) -> Str
+  where 0 <= i, i <= end, end <= Str.len(s) {
+  // The remainder is added to the first word, which has one of `w` for itself at the longest distance.
+  let first = if castagnoli { 2400 - 1672 } else { 0 };
+  let w = Bytes.new(10592, 0);
+  let w = Bytes.set(w, first, i64.and(crc, 255));
+  let w = Bytes.set(w, first + 1, i64.and(i64.shr_u(crc, 8), 255));
+  let w = Bytes.set(w, first + 2, i64.and(i64.shr_u(crc, 16), 255));
+  let w = Bytes.set(w, first + 3, i64.and(i64.shr_u(crc, 24), 255));
+  let w = Bytes.set(w, first + 4, i64.and(i64.shr_u(crc, 32), 255));
+  let w = Bytes.set(w, first + 5, i64.and(i64.shr_u(crc, 40), 255));
+  let w = Bytes.set(w, first + 6, i64.and(i64.shr_u(crc, 48), 255));
+  let w = Bytes.set(w, first + 7, i64.shr_u(crc, 56));
+  let folded(w, k, at) = if castagnoli {
+    checksum.fold32c(s, i, end, w, 2400)
+  } else {
+    checksum.fold32(s, i, end, w, 2400)
+  };
+  let w = Bytes.to_str(w);
+  let out = checksum.rest(s, k, w, at, 0, castagnoli, text.with_capacity(2440));
+  let _ = Str.drop(w);
+  text.append_range(out, s, k + 2400, end)
+}
+
+// The remainder after `s[i .. end]`, from the remainder `crc` of what came before, with what every processor has.
+fn checksum.words(ref s: Str, i: i64, end: i64, crc: i64, castagnoli: Bool) -> i64
+  where 0 <= i, i <= end, end <= Str.len(s), end <= 0x1000000000000000 {
   if end - i < 48 {
     checksum.crc_bytes(s, i, end, crc, castagnoli)
-  } else if end - i < 6000 {
-    if castagnoli {
-      checksum.words32c(s, i, end, crc, 0, 0, 0)
-    } else {
-      checksum.words32(s, i, end, crc, 0, 0, 0, 0)
-    }
+  } else if castagnoli {
+    checksum.words32c(s, i, end, crc, 0, 0, 0)
   } else {
-    // The remainder is added to the first four bytes, which have a word of `w` for themselves at the longest distance.
-    let first = if castagnoli { 2400 - 1672 } else { 0 };
-    let w = Bytes.new(10592, 0);
-    let w = Bytes.set(w, first, i64.and(crc, 255));
-    let w = Bytes.set(w, first + 1, i64.and(i64.shr_u(crc, 8), 255));
-    let w = Bytes.set(w, first + 2, i64.and(i64.shr_u(crc, 16), 255));
-    let w = Bytes.set(w, first + 3, i64.and(i64.shr_u(crc, 24), 255));
-    let folded(w, k, at) = if castagnoli {
-      checksum.fold32c(s, i, end, w, 2400)
-    } else {
-      checksum.fold32(s, i, end, w, 2400)
-    };
-    let w = Bytes.to_str(w);
-    let out = checksum.rest(s, k, w, at, 0, castagnoli, text.with_capacity(2440));
-    let _ = Str.drop(w);
-    let out = text.append_range(out, s, k + 2400, end);
-    let n = Str.len(out);
-    let crc = if 48 <= n && n < 6000 {
-      if castagnoli {
-        checksum.words32c(out, 0, n, 0, 0, 0, 0)
-      } else {
-        checksum.words32(out, 0, n, 0, 0, 0, 0, 0)
-      }
-    } else {
-      0
-    };
-    let _ = Str.drop(out);
-    crc
+    checksum.words32(s, i, end, crc, 0, 0, 0, 0)
   }
 }
-
-fn checksum.crc_more(sum: i64, ref s: Str, from: i64, to: i64, castagnoli: Bool) -> i64 {
-  if 0 <= from && from <= to && to <= Str.len(s) && to <= 0x1000000000000000 {
-    let crc = i64.xor(i64.and(sum, 0xffffffff), 0xffffffff);
-    i64.xor(checksum.crc_from(s, from, to, crc, castagnoli), 0xffffffff)
-  } else {
-    sum
-  }
-}
-
-// The CRC-32 of what has the sum `sum` and then `s[from .. to]`. A range that is not in `s` adds nothing.
-fn checksum.crc32_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
-  checksum.crc_more(sum, s, from, to, false)
-}
-
-// The CRC-32 of gzip, zip, PNG and Ethernet, from 0 to 4294967295.
-fn checksum.crc32(ref s: Str) -> i64 { checksum.crc32_more(0, s, 0, Str.len(s)) }
-
-// The same for CRC-32C, the one of Castagnoli.
-fn checksum.crc32c_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
-  checksum.crc_more(sum, s, from, to, true)
-}
-
-// The CRC-32C of iSCSI, ext4 and snappy, from 0 to 4294967295.
-fn checksum.crc32c(ref s: Str) -> i64 { checksum.crc32c_more(0, s, 0, Str.len(s)) }
 
 // ----- CRC-64 -----
 
@@ -342,18 +312,100 @@ fn checksum.crc64_words(ref s: Str, i: i64, end: i64, ref t: Array(i64, 2048), c
   }
 }
 
+// The remainder after the bytes that `crc64_words` and `crc64_bytes` go over.
+fn checksum.plain64(ref s: Str, i: i64, end: i64, crc: i64) -> i64
+  where 0 <= i, i <= end, end <= Str.len(s) {
+  // The tables cost as much as about 600 bytes without them.
+  if end - i < 1024 {
+    checksum.crc64_bytes(s, i, end, crc)
+  } else {
+    let t = checksum.table64(Array.new(2048, 0), 0);
+    let crc = checksum.crc64_words(s, i, end, t, crc);
+    let _ = Array.drop(t);
+    crc
+  }
+}
+
+// ----- The remainder of all three -----
+
+// The remainder after the `len` bytes of `s` from `at` on, from the remainder `crc` of what came before: of CRC-32 for the `kind` 0, of CRC-32C
+// for 1, and of CRC-64 for 2. With what every processor has.
+fn checksum.plain(kind: i64, crc: i64, ref s: Str, at: i64, len: i64) -> i64
+  where 0 <= kind, kind <= 2, 0 <= at, 16 <= len, len <= Str.len(s) - at,
+    at <= 0x1000000000000000 - len {
+  if kind == 2 {
+    checksum.plain64(s, at, at + len, crc)
+  } else if len < 6000 {
+    checksum.words(s, at, at + len, crc, kind == 1)
+  } else {
+    let short = checksum.shorter(s, at, at + len, crc, kind == 1);
+    let n = Str.len(short);
+    let crc = if n < 6000 { checksum.words(short, 0, n, 0, kind == 1) } else { 0 };
+    let _ = Str.drop(short);
+    crc
+  }
+}
+
+// The same. A processor that multiplies without carries runs an operation for it in place of this body (`crates/lower/src/quick.rs`), which gives
+// the same.
+fn checksum.run(kind: i64, crc: i64, ref s: Str, at: i64, len: i64) -> i64
+  where 0 <= kind, kind <= 2, 0 <= at, 16 <= len, len <= Str.len(s) - at,
+    at <= 0x1000000000000000 - len {
+  checksum.plain(kind, crc, s, at, len)
+}
+
+// The remainder after `s[i .. end]`, from the remainder `crc` of what came before.
+fn checksum.crc_from(ref s: Str, i: i64, end: i64, crc: i64, castagnoli: Bool) -> i64
+  where 0 <= i, i <= end, end <= Str.len(s), end <= 0x1000000000000000 {
+  let kind = if castagnoli { 1 } else { 0 };
+  if end - i < 16 {
+    checksum.crc_bytes(s, i, end, crc, castagnoli)
+  } else if end - i < 32768 {
+    checksum.run(kind, crc, s, i, end - i)
+  } else {
+    // From about 30 KB on, four words at once are faster than products (with AVX2).
+    let short = checksum.shorter(s, i, end, crc, castagnoli);
+    let n = Str.len(short);
+    let crc = if 16 <= n && n < 6000 { checksum.run(kind, 0, short, 0, n) } else { 0 };
+    let _ = Str.drop(short);
+    crc
+  }
+}
+
+fn checksum.crc_more(sum: i64, ref s: Str, from: i64, to: i64, castagnoli: Bool) -> i64 {
+  if 0 <= from && from <= to && to <= Str.len(s) && to <= 0x1000000000000000 {
+    let crc = i64.xor(i64.and(sum, 0xffffffff), 0xffffffff);
+    i64.xor(checksum.crc_from(s, from, to, crc, castagnoli), 0xffffffff)
+  } else {
+    sum
+  }
+}
+
+// The CRC-32 of what has the sum `sum` and then `s[from .. to]`. A range that is not in `s` adds nothing.
+fn checksum.crc32_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
+  checksum.crc_more(sum, s, from, to, false)
+}
+
+// The CRC-32 of gzip, zip, PNG and Ethernet, from 0 to 4294967295.
+fn checksum.crc32(ref s: Str) -> i64 { checksum.crc32_more(0, s, 0, Str.len(s)) }
+
+// The same for CRC-32C, the one of Castagnoli.
+fn checksum.crc32c_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
+  checksum.crc_more(sum, s, from, to, true)
+}
+
+// The CRC-32C of iSCSI, ext4 and snappy, from 0 to 4294967295.
+fn checksum.crc32c(ref s: Str) -> i64 { checksum.crc32c_more(0, s, 0, Str.len(s)) }
+
 // The CRC-64 of xz files (that of ECMA-182, the lowest bit first) of what has the sum `sum` and then `s[from .. to]`; all 64 bits, as
 // an `i64`. A range that is not in `s` adds nothing.
 fn checksum.crc64_more(sum: i64, ref s: Str, from: i64, to: i64) -> i64 {
-  if 0 <= from && from <= to && to <= Str.len(s) {
-    // The tables cost as much as about 600 bytes without them.
-    let crc = if to - from < 1024 {
-      checksum.crc64_bytes(s, from, to, i64.xor(sum, -1))
+  if 0 <= from && from <= to && to <= Str.len(s) && to <= 0x1000000000000000 {
+    let crc = i64.xor(sum, -1);
+    let crc = if to - from < 16 {
+      checksum.crc64_bytes(s, from, to, crc)
     } else {
-      let t = checksum.table64(Array.new(2048, 0), 0);
-      let crc = checksum.crc64_words(s, from, to, t, i64.xor(sum, -1));
-      let _ = Array.drop(t);
-      crc
+      checksum.run(2, crc, s, from, to - from)
     };
     i64.xor(crc, -1)
   } else {

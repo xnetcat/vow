@@ -135,12 +135,35 @@ pub enum SysOp {
     Flags,
     /// `readlinkat`: as `Readlink`, for a name in an open directory.
     ReadlinkAt,
-    /// This and the three after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
+    /// This and the six after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
     /// they do. They come last: whatever is before them is a call of the system. Which of the others there are: a sum of bits.
     Processor,
     Cipher,
     Multiply,
     Digest,
+    Digest1,
+    Digest512,
+    Fold,
+}
+
+impl SysOp {
+    /// Whether it is no system call but instructions of the processor. No host is asked for these: the backend knows for each target what there is.
+    pub fn is_instruction(self) -> bool {
+        self >= SysOp::Processor
+    }
+
+    /// The bit of [`processor`] that says whether there are the instructions this is made of. 0 for one that needs none. Who asks before
+    /// the operation and the operation itself both take it from here.
+    pub fn needs(self) -> i64 {
+        match self {
+            SysOp::Cipher | SysOp::Multiply => processor::AES,
+            SysOp::Digest => processor::SHA256,
+            SysOp::Digest1 => processor::SHA1,
+            SysOp::Digest512 => processor::SHA512,
+            SysOp::Fold => processor::FOLD,
+            _ => 0,
+        }
+    }
 }
 
 /// The description of a program for [`SysOp::Spawn`], in words of 8 bytes: the number of words; the index `e` of the first one for
@@ -167,6 +190,18 @@ pub mod hold {
     pub const RAW: i64 = 1;
     /// What is typed is not shown.
     pub const SILENT: i64 = 2;
+}
+
+/// Bits of the result of [`SysOp::Processor`].
+pub mod processor {
+    /// The instructions for AES, and those for the product without carries, which [`FOLD`] asks for alone.
+    pub const AES: i64 = 1;
+    pub const SHA256: i64 = 2;
+    pub const SHA1: i64 = 4;
+    pub const SHA512: i64 = 8;
+    pub const FOLD: i64 = 16;
+    /// `shuffle` of 32 bytes is one instruction, or two of 16 bytes. Said of the way that the program is compiled, too.
+    pub const SHUFFLE: i64 = 32;
 }
 
 /// The longest text that [`SysOp::Hold`] takes.
@@ -344,6 +379,9 @@ pub const SYS_TABLE: &[Row] = &[
     quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),
     quiet(SysOp::Multiply, "multiply", 100_002, &[Updates(Bytes(16)), Reads(Bytes(128)), Reads(Operand(3)), Int]),
     quiet(SysOp::Digest, "digest", 100_003, &[Updates(Bytes(32)), Reads(Operand(2)), Int]),
+    quiet(SysOp::Digest1, "digest1", 100_004, &[Updates(Bytes(20)), Reads(Operand(2)), Int]),
+    quiet(SysOp::Digest512, "digest512", 100_005, &[Updates(Bytes(64)), Reads(Operand(2)), Int]),
+    quiet(SysOp::Fold, "fold", 100_006, &[Int, Reads(Operand(2)), Int, Int]),
 ];
 
 impl SysOp {

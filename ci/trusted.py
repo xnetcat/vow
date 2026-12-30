@@ -113,6 +113,9 @@ def main():
           f"and {to_c} between a program and C, {windows} of the runtime for Windows")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
+    table = (ROOT / "crates/lower/src/quick.rs").read_text().split("const TABLE: &[Quick] = &[\n")[1].split("\n];")[0]
+    quick = len(re.findall(r'(?:Quick \{ name: |hash\()"[\w.]+"', table))
+    print(f"functions that run in another way on some processors: {quick}")
     wanted = {
         "docs/TRUST.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]
         + [(r"(\| the search for proofs[^|]*\| )[\d,]+( lines)", search)]
@@ -122,7 +125,8 @@ def main():
         + [(r"(`system\.rt` in `crates/backend/src/x86win`: )[\d,]+( lines)", windows)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
-        + [(r"(\| trusted `builtin`s in `std/` \| \d+ functions, )\d+( types)", str(len(types)))],
+        + [(r"(\| trusted `builtin`s in `std/` \| \d+ functions, )\d+( types)", str(len(types)))]
+        + [(r"(\| functions that run in another way on some processors[^|]*\| )\d+( \|)", str(quick))],
         "docs/IO.md": [(r"(There are )\d+( and the type `io\.Handle`)", str(outside))],
         "site/index.html": [
             (rf"(<tr><th scope=\"row\">{part}</th><td>)[\d,]+( lines)", sizes[crate])

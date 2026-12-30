@@ -1,0 +1,267 @@
+// The functions of the library that run in another way on a processor with instructions for it (`crates/lower/src/quick.rs`), compared with their
+// own bodies, which are there under another name, and the CRCs also with a loop over single bits: for each length from 0 to 300 and some long ones, at
+// each start modulo 32. The state in front is any, not only one that the library makes.
+import "std/checksum.vow";
+import "std/crypto/sha1.vow";
+import "std/crypto/sha2.vow";
+import "std/encoding.vow";
+
+fn mixed(i: i64, x: i64, r: Str) -> Str decreases i {
+  if 0 < i {
+    let x = x *% 6364136223846793005 +% 1442695040888963407;
+    mixed(i - 1, x, text.push_byte(r, i64.shr_u(x, 40)))
+  } else {
+    r
+  }
+}
+
+fn bits(crc: i64, poly: i64, n: i64) -> i64 decreases n {
+  if 0 < n {
+    bits(i64.xor(i64.shr_u(crc, 1), if i64.and(crc, 1) == 1 { poly } else { 0 }), poly, n - 1)
+  } else {
+    crc
+  }
+}
+
+fn slow(ref s: Str, i: i64, end: i64, crc: i64, poly: i64) -> i64
+  where 0 <= i, end <= Str.len(s) decreases end - i {
+  if i < end { slow(s, i + 1, end, bits(i64.xor(crc, s[i]), poly, 8), poly) } else { crc }
+}
+
+fn poly(kind: i64) -> i64 {
+  if kind == 0 { 0xEDB88320 } else if kind == 1 { 0x82F63B78 } else { -3932672073523589310 }
+}
+
+// The number of the length that comes after `n`: all up to 300, and then a few.
+fn after(n: i64) -> i64 {
+  if n < 300 {
+    n + 1
+  } else if n < 1000 {
+    n + 211
+  } else if n < 9000 {
+    n * 2 + 17
+  } else {
+    n + 30000
+  }
+}
+
+// Prints where they differ, and says how often they were compared.
+proc crcs(kind: i64, ref s: Str) -> i64 where 0 <= kind, kind <= 2 {
+  loop (at: i64 = 0, len: i64 = 16, crc: i64 = -1, n: i64 = 0) -> i64 where 0 <= at, 16 <= len {
+    if at < 32 {
+      if len <= 1000000 && len <= Str.len(s) - at {
+        let a = checksum.run(kind, crc, s, at, len);
+        let b = checksum.plain(kind, crc, s, at, len);
+        let c = slow(s, at, at + len, crc, poly(kind));
+        if a == c && b == c {} else {
+          std.print_line($"remainder {kind}, at {at}, {len} bytes: {a}, {b}, {c}")
+        }
+        continue(at, after(len), i64.xor(c *% 6364136223846793005, crc), n + 1)
+      } else {
+        continue(at + 1, 16, crc, n)
+      }
+    } else {
+      break(n)
+    }
+  }
+}
+
+proc state(n: i64, seed: i64) -> Bytes(n) where 0 <= n {
+  let s = mixed(n, seed, "");
+  let b = word.put_text(Bytes.new(n, 0), 0, s, 0, if n <= Str.len(s) { n } else { 0 });
+  Str.drop(s);
+  b
+}
+
+proc hashes(kind: i64, ref s: Str) -> i64 {
+  loop (at: i64 = 0, len: i64 = 0, n: i64 = 0) -> i64 where 0 <= at, 0 <= len {
+    if at < 32 {
+      if len <= 1000000 && len <= Str.len(s) - at {
+        let seed = at * 1000003 + len;
+        let same = if kind == 1 {
+          let a = Bytes.to_str(sha1.blocks(state(20, seed), s, at, len));
+          let b = Bytes.to_str(sha1.plain(state(20, seed), s, at, len));
+          let same = Str.eq(a, b);
+          Str.drop(a);
+          Str.drop(b);
+          same
+        } else {
+          let a = Bytes.to_str(
+            if kind == 256 {
+              sha2.text256(state(64, seed), s, at, len)
+            } else {
+              sha2.text512(state(64, seed), s, at, len)
+            },
+          );
+          let b = Bytes.to_str(sha2.plain(kind, state(64, seed), s, at, len));
+          let same = Str.eq(a, b);
+          Str.drop(a);
+          Str.drop(b);
+          same
+        };
+        if same {} else { std.print_line($"hash {kind}, at {at}, {len} bytes") }
+        continue(at, after(len), n + 1)
+      } else {
+        continue(at + 1, 0, n)
+      }
+    } else {
+      break(n)
+    }
+  }
+}
+
+proc same(a: Str, b: Str) -> Bool {
+  let same = Str.eq(a, b);
+  Str.drop(a);
+  Str.drop(b);
+  same
+}
+
+// A buffer for `n` bytes or up to 40 fewer, and where to begin in it. What is in it before is not 0, and all of it is compared.
+fn room(n: i64, x: i64) -> i64 {
+  let n = if i64.and(x, 3) == 0 { n - i64.and(i64.shr_u(x, 2), 31) - 9 } else { n };
+  if 0 <= n && n <= 100000000 { n } else { 0 }
+}
+
+// Base64, with both alphabets, and with `=` for the first two kinds.
+proc written(kind: i64, ref s: Str) -> i64 {
+  let web = kind == 1 || kind == 3;
+  let pad = kind <= 1;
+  loop (at: i64 = 0, len: i64 = 0, n: i64 = 0) -> i64 where 0 <= at, 0 <= len {
+    if at < 32 {
+      if len <= 1000000 && len <= Str.len(s) - at {
+        // The text ends where the comparison does, so that a byte read behind it would be another one.
+        let t = text.slice(s, 0, at + len);
+        let start = i64.and(len * 7 + at, 15);
+        let size = start + encoding.base64_len(len, pad);
+        let size = room(size, at * 5 + len);
+        let a = Bytes.new(size, 165);
+        let b = Bytes.new(size, 165);
+        let same = same(
+          Bytes.to_str(encoding.base64_from(t, at, a, start, web, pad)),
+          Bytes.to_str(encoding.base64_plain(t, at, b, start, web, pad))
+        );
+        Str.drop(t);
+        if same {} else { std.print_line($"written {kind}, at {at}, {len} bytes") }
+        continue(at, after(len), n + 1)
+      } else {
+        continue(at + 1, 0, n)
+      }
+    } else {
+      break(n)
+    }
+  }
+}
+
+proc like(a: encoding.Decoded, b: encoding.Decoded) -> Bool {
+  match a {
+    ok(s) => match b {
+      ok(t) => same(s, t),
+      bad(at) => {
+        Str.drop(s);
+        false
+      },
+    },
+    bad(i) => match b {
+      ok(t) => {
+        Str.drop(t);
+        false
+      },
+      bad(j) => i == j,
+    },
+  }
+}
+
+proc read_both(ref t: Str, at: i64, end: i64, x: i64, web: Bool) -> Bool
+  where 0 <= at, at <= end, end <= Str.len(t) {
+  let len = end - at;
+  let start = i64.and(x, 15);
+  let size = room(
+    start + (if len <= 1000000 { i64.shr_u(len * 3, 2) } else { 0 }), i64.shr_u(x, 4)
+  );
+  like(
+    encoding.unbase64_from(t, at, end, Bytes.new(size, 165), start, web),
+    encoding.unbase64_plain(t, at, end, Bytes.new(size, 165), start, web)
+  )
+}
+
+// Right texts of all lengths, and then one of 64 characters with each byte at each of 40 places.
+proc read(web: Bool, ref s: Str) -> i64 {
+  let u = if web { encoding.base64url(s, false) } else { encoding.base64_as(s, false, false) };
+  let n = loop (at: i64 = 0, len: i64 = 0, n: i64 = 0) -> i64 where 0 <= at, 0 <= len {
+    if at < 32 {
+      if len <= 1000000 && len <= Str.len(u) - at {
+        if read_both(u, at, at + len, at * 77 + len * 13, web) {} else {
+          std.print_line($"read, at {at}, {len} characters")
+        }
+        continue(at, after(len), n + 1)
+      } else {
+        continue(at + 1, 0, n)
+      }
+    } else {
+      break(n)
+    }
+  };
+  let head = text.slice(u, 0, 64);
+  Str.drop(u);
+  let n = loop (i: i64 = 0, n: i64 = n) -> i64 where 0 <= i {
+    if i < 10240 {
+      let place = i64.shr_u(i, 8);
+      let t = text.slice(head, 0, place);
+      let t = text.append_range(text.push_byte(t, i64.and(i, 255)), head, place + 1, 64);
+      let same = read_both(t, 0, Str.len(t), 48, web);
+      Str.drop(t);
+      if same {} else { std.print_line($"read, byte {i64.and(i, 255)} at {place}") }
+      continue(i + 1, n + 1)
+    } else {
+      break(n)
+    }
+  };
+  Str.drop(head);
+  n
+}
+
+// Texts of `len` bytes and as many characters, in buffers of every size up to 40 bytes more than they need, written from a few places on: also from
+// behind the end of the buffer, and from behind the end of the text.
+proc sizes(web: Bool, ref s: Str) -> i64 {
+  let u = if web { encoding.base64url(s, false) } else { encoding.base64_as(s, false, false) };
+  let n = loop (len: i64 = 0, size: i64 = 0, n: i64 = 0) -> i64 where 0 <= len, 0 <= size {
+    if len <= 100 && size < 200 && len <= Str.len(s) && len <= Str.len(u) {
+      if size <= 40 + i64.shr_s(len * 11, 3) {
+        let start = i64.and(len * 5 + size, 7) * (if i64.and(size, 31) == 9 { 32 } else { 1 });
+        let from = if i64.and(size, 63) == 17 { len + 3 } else { 0 };
+        let start = if 0 <= start { start } else { 0 };
+        let t = text.slice(s, 0, len);
+        let written = same(
+          Bytes.to_str(encoding.base64_from(t, from, Bytes.new(size, 165), start, web, true)),
+          Bytes.to_str(encoding.base64_plain(t, from, Bytes.new(size, 165), start, web, true))
+        );
+        Str.drop(t);
+        let read = like(
+          encoding.unbase64_from(u, from, len, Bytes.new(size, 165), start, web),
+          encoding.unbase64_plain(u, from, len, Bytes.new(size, 165), start, web)
+        );
+        if written && read {} else {
+          std.print_line($"{len} bytes in a buffer of {size}, from {start} on: {written} {read}")
+        }
+        continue(len, size + 1, n + 1)
+      } else {
+        continue(len + 1, 0, n)
+      }
+    } else {
+      break(n)
+    }
+  };
+  Str.drop(u);
+  n
+}
+
+proc main() {
+  let s = mixed(70000, 1, "");
+  std.print_line($"{crcs(0, s)} {crcs(1, s)} {crcs(2, s)}");
+  std.print_line($"{hashes(1, s)} {hashes(256, s)} {hashes(512, s)}");
+  std.print_line($"{written(0, s)} {written(1, s)} {written(2, s)} {written(3, s)}");
+  std.print_line($"{read(false, s)} {read(true, s)}");
+  std.print_line($"{sizes(false, s)} {sizes(true, s)}");
+  Str.drop(s)
+}

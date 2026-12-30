@@ -794,7 +794,9 @@ impl World {
                 let limit = seconds.saturating_mul(NS).saturating_add(more);
                 self.poll(&mut memory[at(0)..][..a[1] as usize / 8 * 8], Some(limit))
             }
-            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest => unreachable!("instructions, of `crypt.rs`"),
+            SysOp::Processor | SysOp::Cipher | SysOp::Multiply | SysOp::Digest | SysOp::Digest1 | SysOp::Digest512 | SysOp::Fold => {
+                unreachable!("instructions, of `crypt.rs`")
+            }
             SysOp::Pipe => {
                 if a[1] & !0o2_004_000 != 0 {
                     return Err(EINVAL);
@@ -1497,6 +1499,15 @@ fn instructions(op: SysOp, a: &[i64], memory: &mut [u8]) -> i64 {
             let data = of(memory, a[1], a[2]);
             crypt::digest(&mut memory[a[0] as usize..][..32], &data);
         }
+        SysOp::Digest1 => {
+            let data = of(memory, a[1], a[2]);
+            crypt::digest1(&mut memory[a[0] as usize..][..20], &data);
+        }
+        SysOp::Digest512 => {
+            let data = of(memory, a[1], a[2]);
+            crypt::digest512(&mut memory[a[0] as usize..][..64], &data);
+        }
+        SysOp::Fold => return crypt::fold(a[0], &of(memory, a[1], a[2]), a[3]),
         _ => {}
     }
     0
