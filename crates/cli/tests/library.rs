@@ -393,24 +393,23 @@ fn a_stack_of_the_host_gets_no_guard() {
     std::fs::write(dir.path("s.vow"), "export fn s.one(n: i64) -> i64 { n + 1 }\n").expect("write");
     let main = r#"#include "s.h"
 #include <windows.h>
-#include <intrin.h>
 #include <stdio.h>
 #include <stdlib.h>
 static long long got;
 static void call(void) { got = s_one(6); }
 int main(void) {
-    enum { SIZE = 200000, DEALLOCATION = 0x1478 };
+    enum { SIZE = 200000 };
     char *room = calloc(1, SIZE);
     ULONG_PTR low = (ULONG_PTR)room, top = (low + SIZE) & ~(ULONG_PTR)63;
-    ULONG_PTR old[3] = {__readgsqword(8), __readgsqword(16), __readgsqword(DEALLOCATION)};
-    __writegsqword(8, top);
-    __writegsqword(16, low);
-    __writegsqword(DEALLOCATION, low);
+    // Where Windows has the ends of the stack of this thread, as `boost::context` and others set them.
+    volatile ULONG_PTR *of_thread = (ULONG_PTR *)NtCurrentTeb();
+    const int fields[3] = {1, 2, 0x1478 / 8};
+    const ULONG_PTR mine[3] = {top, low, low};
+    ULONG_PTR old[3];
+    for (int k = 0; k < 3; k++) { old[k] = of_thread[fields[k]]; of_thread[fields[k]] = mine[k]; }
     __asm__ volatile("movq %%rsp, %%rbx\n movq %0, %%rsp\n subq $32, %%rsp\n callq *%1\n movq %%rbx, %%rsp\n"
                      : : "r"(top), "r"(call) : "rax", "rbx", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory");
-    __writegsqword(8, old[0]);
-    __writegsqword(16, old[1]);
-    __writegsqword(DEALLOCATION, old[2]);
+    for (int k = 0; k < 3; k++) of_thread[fields[k]] = old[k];
     int guards = 0;
     for (ULONG_PTR at = low; at < top; at += 4096) {
         MEMORY_BASIC_INFORMATION about;
