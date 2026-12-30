@@ -18,8 +18,16 @@ fn new() -> Pair { Pair.pair(Str.clone("a"), Str.clone("b")) }
 fn length(ref s: Str) -> i64 { Str.len(s) }
 "#;
 
-const FILES: [&str; 7] =
-    ["std/vec.vow", "std/option.vow", "std/text.vow", "std/table.vow", "std/map.vow", "std/intmap.vow", "std/ordmap.vow"];
+const FILES: [&str; 8] = [
+    "std/vec.vow",
+    "std/option.vow",
+    "std/text.vow",
+    "std/table/key.vow",
+    "std/table.vow",
+    "std/map.vow",
+    "std/intmap.vow",
+    "std/ordmap.vow",
+];
 
 fn prints(main: &str, expected: &str) {
     let src = format!("{DECLS}{main}");

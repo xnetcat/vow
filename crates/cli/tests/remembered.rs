@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use vow_core::Overflow;
 
-use vow_cli::remember::{Contents, Key, Passed, Store, HASHES};
+use vow_cli::remember::{Contents, Key, Passed, Store};
 use vow_cli::{build_test, check_tests, load, new_checker, Target, CACHE_DIR_VAR, FIRST_USER_FILE};
 
 /// `vow test ARGS` in `dir`, which has a cache of its own.
@@ -234,6 +234,9 @@ proc test.thread() -> Bool { spawn quiet(4); true }
 proc test.a_hash() -> Bool { i64.and(P.word(P.p(3, true)), 1) >= 0 }
 proc test.text_hash() -> Bool { table.hash_str("a") != 0 }
 proc test.nested_hash() -> Bool { Q.hash(Q.q(P.p(1, false), 2)) != 0 }
+fn key(ghost K: Own, ref k: K) -> i64 where K: table.Key { table.Key.hash(k) }
+proc test.key_hash() -> Bool { table.Key.hash("a") != 0 }
+proc test.any_key_hash() -> Bool { key(3) != key(4) }
 proc test.index() -> Bool {
   match map.set(i64, map.new(i64), "k", 1) { table(keys, values, index, _) => { let r = vec.len(i64, index) > 0; let u = vec.free_all(Str, keys, Str.drop); let u = vec.drop(i64, values); let u = vec.drop(i64, index); r } }
 }
@@ -266,9 +269,9 @@ fn what_depends_on_the_outside_always_runs() {
     let first = test_in(&dir, &["t.vow"]);
     assert_eq!(first.status, Some(0), "{}{}", first.stdout, first.stderr);
     let mut want = said(&first);
-    assert_eq!(want.len(), 20);
+    assert_eq!(want.len(), 22);
     // Those that keep a hash inside of a map or a picture and do not look at it have nothing outside.
-    for (line, name) in want[17..].iter_mut().zip(["picture", "parts", "map"]) {
+    for (line, name) in want[19..].iter_mut().zip(["picture", "parts", "map"]) {
         assert!(line.starts_with(&format!("t.vow: test.{name}:")) || line.starts_with(&format!("t.vow: test.{name} ")), "{line}");
         *line = line.replace(" ran", " unchanged");
     }
@@ -609,7 +612,7 @@ fn hashes_do_not_leave_the_library_unseen() {
     let loaded = load::load("t.vow", Some(modules), FIRST_USER_FILE).expect("a program");
     let checked = check_tests(new_checker(false, false), &loaded);
     assert!(checked.ok(), "{:?}", checked.diags.first());
-    let is_hash = |n: &str| HASHES.iter().any(|h| n.starts_with(h));
+    let is_hash = vow_cli::remember::gives_hash;
     let mut using = BTreeSet::new();
     for d in checked.checker.env().decls() {
         for f in d.fns() {

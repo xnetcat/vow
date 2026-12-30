@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use vow_core::Diag;
 
-const FILES: [&str; 5] = ["std/vec.vow", "std/option.vow", "std/list.vow", "std/table.vow", "std/map.vow"];
+const FILES: [&str; 6] = ["std/vec.vow", "std/option.vow", "std/list.vow", "std/table/key.vow", "std/table.vow", "std/map.vow"];
 
 const TYPES: &str = r#"
 type Num { ok(n: i64), error(code: i64) }

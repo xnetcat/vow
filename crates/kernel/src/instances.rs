@@ -23,6 +23,7 @@
 
 use std::rc::Rc;
 
+use vow_core::builtins::{LEFT_BY, LEFT_BY_FIRST};
 use vow_core::{Decl, Diag, FnDecl, FnKind, MemberOf, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
@@ -45,6 +46,14 @@ const MOST_SHOWN: usize = 60;
 pub(crate) fn mark(t: &Term) -> Option<&Name> {
     match t {
         Term::Field { scrut, field, .. } if matches!(**scrut, Term::LeftOut { .. }) => Some(field),
+        _ => None,
+    }
+}
+
+/// What stands for the argument `t` that a call leaves to an instance: a parameter with a `by`.
+pub(crate) fn by_instance(t: &Term) -> Option<&TermRef> {
+    match t {
+        Term::Field { scrut, field, .. } if **field == *LEFT_BY || **field == *LEFT_BY_FIRST => Some(scrut),
         _ => None,
     }
 }
@@ -157,6 +166,8 @@ pub(crate) struct Members<'a> {
     ready: Vec<Option<Ready>>,
     /// Which of the arguments left out the expected type said, and no argument.
     by_goal: Vec<bool>,
+    /// Which of them are functions of an instance for a parameter with a `by`.
+    instances: Vec<bool>,
     /// For each argument that is a mark the argument whose type it is about; empty when there is no mark.
     about: Vec<Option<usize>>,
     /// The type that the marks after it are about.
@@ -170,18 +181,19 @@ impl<'a> Members<'a> {
     pub(crate) fn new((span, head, ty): (Span, &'a Term, &V), args: &'a [(&'a TermRef, Span)], ready: Vec<Option<Ready>>) -> Self {
         let marks = args.iter().any(|(a, _)| mark(a).is_some());
         let about = if marks { (0..args.len()).map(|i| mark(args[i].0).and_then(|_| about(args, i))).collect() } else { Vec::new() };
-        Members { span, head, ty: ty.clone(), args, ready, by_goal: Vec::new(), about, of: None, type_before: None }
+        Members { span, head, ty: ty.clone(), args, ready, by_goal: Vec::new(), instances: Vec::new(), about, of: None, type_before: None }
     }
 
     /// Takes what [`Checker::follow`] found.
     #[inline(never)]
     pub(crate) fn follow(&mut self, found: Followed) {
         let ready = found.first.into_iter().chain(found.rest.into_iter().map(|(t, _)| t));
-        (self.ready, self.by_goal) = (ready.map(|term| Some(Ready { term, taken_as: None })).collect(), found.by_goal);
+        self.ready = ready.map(|term| Some(Ready { term, taken_as: None })).collect();
+        (self.by_goal, self.instances) = (found.by_goal, found.instances);
     }
 
     pub(crate) fn call(&self) -> Asking<'_> {
-        Asking { span: self.span, head: self.head, ty: &self.ty, args: self.args, by_goal: &self.by_goal }
+        Asking { span: self.span, head: self.head, ty: &self.ty, args: self.args, by_goal: &self.by_goal, instances: &self.instances }
     }
 
     /// Whether the marks after argument `i` are about it.
@@ -383,6 +395,30 @@ impl Checker<'_> {
         Ok(t)
     }
 
+    /// Checks `of`, which stands for an argument that a call leaves to an instance, for a parameter of the type `dom`. The
+    /// text of the program does not have it, so what is wrong with it is said of the call.
+    #[inline(never)]
+    pub(crate) fn instance_argument(&mut self, ctx: &mut Ctx, of: &TermRef, dom: &V, mode: Mode) -> R<TermRef> {
+        let before = self.diags.len();
+        // Nor is what this leaves out itself a finding for the text: it would stand where those of the call do.
+        let finds = self.ev.budget.finds.clone();
+        let found = finds.as_ref().map_or(0, |f| f.borrow().len());
+        let checked = self.apart(|me| me.check(ctx, of, dom, mode, Pos::Other));
+        if let Some(f) = finds {
+            f.borrow_mut().truncate(found);
+        }
+        if checked.is_err() {
+            let mut called = of;
+            while let Term::Lam { body, .. } = &**called {
+                called = body;
+            }
+            if let (Term::Global { name, .. }, Some(d)) = (spine(called).0, self.diags.get_mut(before)) {
+                d.notes.push(format!("the call leaves an argument out, which is what `{name}` is for its type; hint: give another one"));
+            }
+        }
+        checked
+    }
+
     /// Argument `i` of a call, whose parameter is `(mult, name, dom)`, when it is elaborated already or a member.
     #[inline(never)]
     pub(crate) fn member_argument(
@@ -536,6 +572,25 @@ impl Checker<'_> {
         matches!(&*rest, Val::Pi(Mult::Ghost, ..))
     }
 
+    /// The functions of the interface `name` without its laws, as they are written there.
+    fn functions_of(&self, name: &str) -> Vec<String> {
+        let mut own: Vec<(u32, String)> = self
+            .ev
+            .g
+            .names()
+            .filter_map(|n| {
+                let member = n.strip_prefix(name)?.strip_prefix('.').filter(|m| !m.contains('.'))?;
+                let g = self.ev.g.get(n)?;
+                let Decl::Fn(f) = g.decl.as_deref()? else { return None };
+                let proves = matches!(&*f.ret, Term::Eq { .. });
+                (!proves).then(|| (f.span.start, member.to_string()))
+            })
+            .collect();
+        own.sort();
+        own.dedup();
+        own.into_iter().map(|(_, m)| m).collect()
+    }
+
     fn no_instance<T>(&mut self, ctx: &Ctx, ty: &V, member: &str, span: Span) -> R<T> {
         let interface = member.rsplit_once('.').map_or(member, |(i, _)| i);
         let shown = self.show(ctx, ty);
@@ -556,7 +611,24 @@ impl Checker<'_> {
             }
             Val::Neu(Head::Global(d), sp) => {
                 let of = if sp.is_empty() { d.to_string() } else { format!("{d}(..)") };
-                format!("hint: write `instance {interface}({of}) {{ .. }}` in the file of `{d}` or in that of `{interface}`, before this")
+                let file = |name: &str| Some(self.ev.g.get(name)?.decl.as_ref()?.span().file);
+                if file(d) != Some(span.file) && file(member) != Some(span.file) {
+                    format!(
+                        "hint: `instance {interface}({of})` stands in the file of `{d}` or in that of `{interface}`; where neither is yours, declare a type of your own around `{of}`"
+                    )
+                } else if OPERATED.contains(&interface) {
+                    format!(
+                        "hint: write `instance {interface}({of}) by derive`, or with the functions between `{{` and `}}`, in the file of `{d}` or in that of `{interface}`, before this"
+                    )
+                } else {
+                    let own = self.functions_of(interface);
+                    let has: Vec<String> = own.iter().map(|m| format!("`{d}.{m}`")).collect();
+                    format!(
+                        "hint: write `instance {interface}({of}) {{ .. }}` before this, or `instance {interface}({of}) by derive` if there is {}; `derive ({})` after the type writes those that it knows",
+                        has.join(", "),
+                        own.join(", ")
+                    )
+                }
             }
             _ => "hint: only a type with a name has instances; declare one around this".to_string(),
         };

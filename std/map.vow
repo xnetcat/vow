@@ -119,7 +119,8 @@ fn map.clone(ghost V: Own, ref m: map.Map(V), clone: (ref x: V) -> V) -> map.Map
 
 // Whether both have the same keys with the same values, in whatever order.
 fn map.eq(
-  ghost V: Own, ref a: map.Map(V), ref b: map.Map(V), eq: (ref a: V, ref b: V) -> Bool
+  ghost V: Own, ref a: map.Map(V), ref b: map.Map(V),
+  eq: (ref a: V, ref b: V) -> Bool by std.Equal.eq
 ) -> Bool {
   table.eq(table.hash_str, Str.eq, eq, a, b)
 }

@@ -135,7 +135,7 @@
           }
         },
         { "name": "storage.type.law.vow", "match": "\\blaw(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\()" },
-        { "name": "keyword.control.derive.vow", "match": "\\bby\\s+derive\\b" },
+        { "name": "keyword.control.derive.vow", "match": "\\bby(?=\\s+(?:derive\\b|[A-Za-z_][A-Za-z0-9_.]*\\s*[,)]))" },
         { "name": "storage.type.bench.vow", "match": "\\bbench(?=\\s+\")" },
         { "name": "keyword.control.service.vow", "match": "\\b(?:needs|provide)(?=\\s+[A-Za-z_])" },
         { "name": "keyword.operator.try.vow", "match": "(?<=[A-Za-z0-9_)\\]}\"'?])\\?" }

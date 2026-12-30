@@ -11,6 +11,7 @@ use vow_backend::{Exit, Interpreter};
 
 const VEC: &str = "std/vec.vow";
 const OPTION: &str = "std/option.vow";
+const KEY: &str = "std/table/key.vow";
 const TABLE: &str = "std/table.vow";
 const TEXT: &str = "std/text.vow";
 const HTML: &str = "std/html.vow";
@@ -159,7 +160,7 @@ proc main() -> i64 {
 }
 "#;
     // Each `html.add` copies the child into its parent: a tree as deep as it is large costs the square of its size.
-    let w = work(&[VEC, OPTION, TABLE, TEXT, HTML], src, &SIZES[..3]);
+    let w = work(&[VEC, OPTION, KEY, TABLE, TEXT, HTML], src, &SIZES[..3]);
     eprintln!("html.add, nested: {w:?} steps at {:?}", &SIZES[..3]);
     assert!(w[2] > 3 * w[1], "html.add copies no longer: make this a test that it is linear");
 }
@@ -200,7 +201,7 @@ proc main() -> i64 {{
     )
 }
 
-const UI_FILES: [&str; 6] = [VEC, OPTION, TABLE, TEXT, HTML, UI];
+const UI_FILES: [&str; 7] = [VEC, OPTION, KEY, TABLE, TEXT, HTML, UI];
 
 #[test]
 fn children_with_keys() {

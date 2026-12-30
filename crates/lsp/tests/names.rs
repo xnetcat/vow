@@ -138,7 +138,9 @@ fn same_when_renamed(path: &Path, text: &str) -> Rc<Names> {
         let service = names.services.iter().rfind(|s| s.end <= from).map(|s| text[s.end..from].trim());
         let begins = service.is_some_and(|between| between == "=" || between.starts_with('(') && between.ends_with(") ="));
         let special = special || names.c_word(u).is_some() || globals.is_interface(&u.path) || operation(&names, &u.path);
-        assert!(special || begins || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
+        // A file of the library does not import what a parameter leaves to an instance.
+        let left = text[..from].trim_end().ends_with(" by");
+        assert!(special || begins || left || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
     }
     names
 }
@@ -167,6 +169,19 @@ fn h(ghost T: Type, x: T, y: i64) -> i64 where T: I, x: Eq(i64, y, 2) { I.n(x) +
     let names = same_when_renamed(Path::new("small.vow"), text);
     let of = |name: &str| names.binders.iter().filter(|b| b.name == name).count();
     assert_eq!((of("T"), of("x")), (2, 2 + 2 + 3 + 2));
+}
+
+/// What stands behind `by` is the function, also when a parameter before it has its name.
+#[test]
+fn a_by_names_a_function() {
+    let text = "type Evidence(T: Type) { e }
+fn witness(ghost T: Type) -> Evidence(T) { Evidence.e() }
+fn pick(witness: i64, ghost e: Evidence(i64) by witness) -> i64 { witness }
+";
+    let names = same_when_renamed(Path::new("small.vow"), text);
+    let at = text.find("by witness").expect("there") + "by ".len();
+    let named = names.uses.iter().find(|u| u.at().start == at).expect("a use");
+    assert!(matches!(named.kind, UseKind::Path { variable: None }), "{:?}", named.kind);
 }
 
 /// Whether `path` is an operation of a service or an interface of this text. An operation without a standard is no global name of the

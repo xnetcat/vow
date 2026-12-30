@@ -5,6 +5,7 @@
 
 import "std/operators.vow";
 import "std/option.vow";
+import "std/table/key.vow";
 import "std/u64.vow";
 
 // The upper 64 bits, with the sign, and the lower ones.
@@ -299,3 +300,9 @@ instance std.Mul(i128) {
 fn i128.sum_is(a: i128, b: i128) -> Eq(i128, a + b, a +% b) { refl(i128, a +% b) }
 fn i128.difference_is(a: i128, b: i128) -> Eq(i128, a - b, a -% b) { refl(i128, a -% b) }
 fn i128.product_is(a: i128, b: i128) -> Eq(i128, a * b, a *% b) { refl(i128, a *% b) }
+
+instance table.Key(i128) {
+  fn eq(a, b) { i128.eq(a, b) }
+  fn hash(a) { table.mix(i64.xor(table.mix(a.high), a.low)) }
+  fn clone(a) { a }
+}

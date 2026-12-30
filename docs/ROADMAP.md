@@ -31,13 +31,16 @@ links. The order within a part is not a schedule. Times compared with other lang
   a term has no place for one. A lemma with two new variables, or one that takes another lemma, is not found.
 - **`auto` does not reorder `i64.or`**: `i64.or(i64.or(x, y), z) == i64.or(x, i64.or(y, z))` is not proved. Nor is one step of a loop that reads `a[from + i]` of an `I32s`, unless
   the two bounds of `from + i` are said before it.
-- **Only `std/sorted.vow` asks for an instance.** `derive` writes an equality or an order for a type, and containers and the other sorts take them as
-  arguments, not by `where T: ..` (LANGUAGE.md 5.14).
+- **No interface has a comparison with three results.** `vec.cmp` and `list.cmp` take one as an argument, since `std.Ord` has only `le`. What sorts, `ordmap`, `heap`
+  and the equality of containers take it from the instance (LANGUAGE.md 5.14, `by`).
+- **`table.Key` has no law.** Nothing proves that keys which are equal have the same hash. A table with keys of your own type is safe, but does not find a key when
+  they have not. For the order of keys, `std.Ord`, the laws are proved.
 
 ## The language
 
-- **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a
-  type for its environment in the logic, and has not been needed.
+- **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a rule in both checkers: a type `Fun(A, R)` with
+  `Fun.make(E, env, f)` for `f: (ref e: E, a: A) -> R`, where `Fun.call(Fun.make(E, env, f), a)` computes to `f(env, a)`. `E` is a type hidden in a value, so `E` has to be
+  smaller than `Fun(A, R)`: with `Fun` itself in the environment a function could call itself, and one that does not end proves anything.
 - **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
 - **An `f32` outside of vector loops is computed with 64 bits** and a conversion on both sides of each operation. A sum in which each step waits for the last one takes three times as long as with `f64`.

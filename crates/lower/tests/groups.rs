@@ -457,7 +457,7 @@ proc main() -> i64 { let t = Tree.node(1, L.nil(Tree)); match t { node(n, kids) 
 /// Which types of the library may have the type itself in them, as docs/LANGUAGE.md 5.3 says.
 #[test]
 fn types_of_the_library_that_carry_their_parameter() {
-    let std = ["std/vec.vow", "std/list.vow", "std/option.vow", "std/table.vow", "std/hash.vow", "std/map.vow"];
+    let std = ["std/vec.vow", "std/list.vow", "std/option.vow", "std/table/key.vow", "std/table.vow", "std/hash.vow", "std/map.vow"];
     let declares = |d: &str| {
         let mut files = std.to_vec();
         files.push(d);

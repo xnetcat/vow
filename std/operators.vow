@@ -99,6 +99,72 @@ fn std.cmp_str_from_trans(
   }
 }
 
+// What runs for `a <= b`: it stops at the first byte that differs, without working out which of three results there is.
+fn std.le_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> Bool
+  decreases Str.len(a) - i {
+  if i < Str.len(a) {
+    if i < Str.len(b) {
+      let x = Str.byte(a, i);
+      let y = Str.byte(b, i);
+      if x == y { std.le_str_from(a, b, i + 1, auto) } else { x < y }
+    } else {
+      false
+    }
+  } else {
+    true
+  }
+}
+fn std.le_step(
+  ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i
+) -> Eq(Bool, std.le_str_from(a, b, i, lo), std.le_str_from(a, b, i + 1, auto))
+  where ha: i < Str.len(a), hb: i < Str.len(b), Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) {
+  ghost let u = std.le_str_from.unfold(a, b, i, lo);
+  auto
+}
+fn std.le_differ(
+  ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i
+) -> Eq(Bool, std.le_str_from(a, b, i, lo), Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb))
+  where ha: i < Str.len(a), hb: i < Str.len(b),
+    !(Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb)) {
+  ghost let u = std.le_str_from.unfold(a, b, i, lo);
+  auto
+}
+fn std.le_ends(
+  ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i
+) -> Eq(Bool, std.le_str_from(a, b, i, lo), !(i < Str.len(a)))
+  where !(i < Str.len(a) && i < Str.len(b)) {
+  ghost let u = std.le_str_from.unfold(a, b, i, lo);
+  auto
+}
+fn std.le_str_from_is(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> Eq(
+  Bool, std.cmp_str_from(a, b, i, lo) <= 0, std.le_str_from(a, b, i, lo)
+) decreases Str.len(a) - i {
+  if i < Str.len(a) && i < Str.len(b) with h {
+    ghost let ha: i < Str.len(a) = auto;
+    ghost let hb: i < Str.len(b) = auto;
+    if Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb) with e {
+      ghost let r = std.le_str_from_is(a, b, i + 1, auto);
+      ghost let x = std.cmp_step(a, b, i, lo, ha, hb, e);
+      ghost let y = std.le_step(a, b, i, lo, ha, hb, e);
+      auto
+    } else {
+      ghost let x = std.cmp_differ(a, b, i, lo, ha, hb, auto);
+      ghost let y = std.le_differ(a, b, i, lo, ha, hb, auto);
+      auto
+    }
+  } else {
+    ghost let x = std.cmp_ends(a, b, i, lo);
+    ghost let y = std.le_ends(a, b, i, lo);
+    auto
+  }
+}
+fn std.le_str_short(ref a: Str, ref b: Str) -> Bool { std.le_str_from(a, b, 0, auto) }
+compile fn std.le_str_is(ref a: Str, ref b: Str) -> Eq(
+  Bool, std.le_str(a, b), std.le_str_short(a, b)
+) {
+  std.le_str_from_is(a, b, 0, auto)
+}
+
 // ----- What the operators call (LANGUAGE.md 5.14) -----
 
 // `==` and `!=`.

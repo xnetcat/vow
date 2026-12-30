@@ -51,6 +51,14 @@ pub(crate) struct Interface {
     broken: bool,
 }
 
+impl Interface {
+    /// The parameters of the member with the full name `name`, when it is no law.
+    pub(crate) fn function(&self, name: &str) -> Option<Vec<Param>> {
+        let m = self.members.iter().find(|m| !m.law && m.full == name)?;
+        Some(m.params[..m.params.len() - m.facts].to_vec())
+    }
+}
+
 /// Where an instance is declared, and whether its header has no error.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Declared {
@@ -297,7 +305,7 @@ impl Env<'_> {
                     }
                     let ty = m.ty(&named(ident.name.clone(), name.span), name.span);
                     let mult = if m.law { Mult::Ghost } else { Mult::Many };
-                    out.push(Param { mult, name: Ident { name: hidden.clone(), span: name.span }, ty, span: name.span });
+                    out.push(Param { mult, name: Ident { name: hidden.clone(), span: name.span }, ty, by: None, span: name.span });
                     names.push(hidden);
                     bounds.given.push((n, m.full.clone()));
                 }
@@ -599,6 +607,7 @@ impl Opened {
             mult: if k.law { Mult::Ghost } else { Mult::Many },
             name: Ident { name: format!("{}.{}", self.param.name.name, k.full), span: self.name.span },
             ty: k.ty(&of, self.name.span),
+            by: None,
             span: self.name.span,
         }));
         (params, Bounds { given: members.iter().map(|k| (0, k.full.clone())).collect() })
@@ -952,7 +961,7 @@ fn is_call_of(body: &Expr, f: &str, params: &[Ident]) -> bool {
 
 /// Whether an operator calls a member of the interface `name`.
 fn is_operated(name: &str) -> bool {
-    name.strip_prefix("std.").is_some_and(|n| crate::OPERATED.contains(&n))
+    name.strip_prefix("std.").is_some_and(|n| crate::operators::OPERATED.contains(&n))
 }
 
 /// The members that an operator uses only when the type has no function with this name of its own.
@@ -1062,7 +1071,7 @@ impl Instance {
             copy.names.insert(p.name.name.clone(), name.name.clone());
             let whole = matches!(&p.ty.kind, ExprKind::Name(n) if n == "%$0");
             let mult = if whole && copies && p.mult == Mult::Ref { Mult::Many } else { p.mult };
-            own.push(Param { mult, name, ty, span });
+            own.push(Param { mult, name, ty, by: None, span });
         }
         let ret = copy.of(&m.ret);
         let above = interface.members.iter().take_while(|k| k.full != m.full).map(|k| k.full.clone());
