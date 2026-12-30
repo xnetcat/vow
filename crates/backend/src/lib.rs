@@ -84,6 +84,7 @@ mod a64rt;
 mod a64twins;
 pub mod abi;
 mod cabi;
+mod chain;
 mod check;
 mod crypt;
 mod elf;
@@ -99,8 +100,8 @@ mod interp;
 mod large;
 mod layout;
 mod lengths;
-mod macho;
 mod library;
+mod macho;
 mod middle;
 mod mir;
 mod mopt;
@@ -672,12 +673,12 @@ fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<N
         if worth_it.is_some() {
             validated = check::validate_for(program, target, options.workers)?;
         }
-        foreign::library(program, &validated.uses, target, options)?;
         let divides = wide::by_instruction(program);
         let program = divides.as_ref().unwrap_or(program);
         if divides.is_some() {
             validated = check::validate_for(program, target, options.workers)?;
         }
+        foreign::library(program, &validated.uses, target, options)?;
         if options.optimize {
             let result = match optimized(program, &validated, target, false, options.workers)? {
                 Some((optimized, v, origin)) => intel(origin, &|n| x86opt::emit(&optimized, &v, options, system, n)),

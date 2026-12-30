@@ -202,6 +202,10 @@ fn lengths_in_random_loops() {
         let (a, b) = s.split_once("..")?;
         Some(a.parse().ok()?..b.parse().ok()?)
     });
-    let programs: Vec<(String, Program)> = seeds.unwrap_or(0..200).map(|s: u64| (format!("lengths {s}"), random(s))).collect();
+    let all: Vec<(String, Program)> = seeds.unwrap_or(0..200).map(|s: u64| (format!("lengths {s}"), random(s))).collect();
+    // Where both containers become one, the block that one of them leaves may get elements behind its end. The interpreter refuses that.
+    let right = parallel(&all, |(_, p)| interp_session(p, &[("main", vec![])], None).is_ok());
+    let programs: Vec<(String, Program)> = all.into_iter().zip(right).filter_map(|(p, right)| right.then_some(p)).collect();
+    println!("{} programs", programs.len());
     programs.chunks(500).for_each(|p| drop(check_all(p)));
 }

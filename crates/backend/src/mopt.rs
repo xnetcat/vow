@@ -3856,6 +3856,10 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
         check(f, "spread_dispatch");
         simplify_as(f, funcs, true, ROUNDS);
     }
+    // Behind the last pass that makes choices of branches.
+    if !traits.small && (traits.x86_forms || traits.arm64_forms) && crate::chain::run(f) {
+        check(f, "chain");
+    }
     hoist(f, funcs, !bounds_checks);
     check(f, "hoist");
     // Before a product by a constant becomes shifts and sums.
