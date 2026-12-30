@@ -8,17 +8,25 @@ use vow_kernel::Env;
 use vow_recheck::{certificates_from, Rechecker};
 use vow_syntax::{parse_file, Globals, ParseOptions};
 
-/// Each has one goal for the solver, or two of the same kind.
-const PROGRAMS: [(&str, &str); 4] = [
+/// In the last declaration of each is one goal for the solver, or two of the same kind.
+const PROGRAMS: [(&str, &str); 5] = [
     ("fn sum(x: i64, y: i64) -> x < y + 1 where 0 <= y, y < 9, x <= y { auto }", "E2631"),
     ("fn low(x: i64) -> i64.shl(x, -1) < 64 where x <= x -% 1 { auto }", "E2631"),
     ("fn down(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { down(n - 1) } }", "E2633"),
     ("proc down(n: i64) -> i64 { loop (k: i64 = n) -> i64 { if k <= 0 { break(0) } else { continue(k - 1) } } }", "E2707"),
+    // The call leaves out the function of the instance, and the fact behind it.
+    (
+        "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } }
+fn pick(ghost T: Own, a: T, n: i64, le: (ref a: T, ref b: T) -> Bool by Rank.le, ghost h: 0 < n) -> T { a }
+fn of(x: i64, n: i64) -> i64 where 4 < n { pick(x, n) }",
+        "E2631",
+    ),
 ];
 
 type Source = fn(&[Fact], &Fact) -> Option<Vec<u8>>;
 
-/// The codes of what the second checker says about `text`, one declaration that the kernel accepts, with certificates from `source`.
+/// The codes of what the second checker says about the last declaration of `text`, which the kernel accepts, with certificates from `source`.
 fn with(source: Source, text: &str) -> Vec<&'static str> {
     let text = text.to_string();
     vow_kernel::with_big_stack(move || {

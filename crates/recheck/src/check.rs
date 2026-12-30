@@ -91,6 +91,8 @@ enum Why {
 
 pub(crate) struct Checker<'g> {
     pub m: Machine<'g>,
+    /// The fuel that is left for the reasons of each `auto`. They take none from `m`: what is accepted does not depend on who wants them.
+    for_reasons: u64,
     pub in_proc: bool,
     pub rec: Option<Rec>,
     pub loops: Vec<Frame>,
@@ -127,7 +129,18 @@ fn looked_at(m: Mult) -> Pos {
 
 impl<'g> Checker<'g> {
     pub fn new(m: Machine<'g>, in_proc: bool) -> Self {
-        Checker { m, in_proc, rec: None, loops: Vec::new(), effects: 0, tests: Vec::new(), laws: Vec::new(), types: Types::default() }
+        let for_reasons = m.fuel();
+        Checker {
+            m,
+            for_reasons,
+            in_proc,
+            rec: None,
+            loops: Vec::new(),
+            effects: 0,
+            tests: Vec::new(),
+            laws: Vec::new(),
+            types: Types::default(),
+        }
     }
 
     pub(crate) fn kind(&self, name: &str) -> Option<&'g Kind> {
@@ -883,7 +896,7 @@ impl<'g> Checker<'g> {
                 return Ok(why);
             }
         }
-        if self.equal(ctx, goal)? {
+        if equal(&self.m, ctx, goal)? {
             return Ok(Why::Equal);
         }
         if self.m.left_a_call() {
@@ -918,16 +931,6 @@ impl<'g> Checker<'g> {
         err(code, span, msg)
     }
 
-    /// Whether `goal` is an equation of numbers or of truth values whose sides are equal by definition.
-    fn equal(&self, ctx: &mut Ctx, goal: &TermRef) -> R<bool> {
-        if let Term::Eq { ty, lhs, rhs, .. } = &*self.m.whnf(ctx, goal)? {
-            let t = self.m.whnf(ctx, ty)?;
-            let arith = matches!(&*t, Term::Global { name, .. } if &**name == I64 || &**name == BOOL);
-            return Ok(arith && self.m.conv(ctx, lhs, rhs)?);
-        }
-        Ok(false)
-    }
-
     /// The `auto` `t`.
     fn auto(&mut self, ctx: &mut Ctx, t: &TermRef, goal: &TermRef, span: Span) -> R<()> {
         let why = self.why(ctx, goal)?;
@@ -938,7 +941,13 @@ impl<'g> Checker<'g> {
         }
         if let Some(all) = &self.m.g.reasons {
             let reason = match why {
-                Why::Facts(form, from) => self.reason(ctx, goal, form, from)?,
+                Why::Facts(form, from) => {
+                    let own = Machine::new(self.m.g, self.for_reasons, span);
+                    own.depth.set(self.m.depth.get());
+                    let found = unless_too_much(reason(&own, ctx, goal, form, from));
+                    self.for_reasons = own.fuel();
+                    found?
+                }
                 _ => Some(Reason::Equal),
             };
             if let (Some(reason), Ok(scope)) = (reason, u32::try_from(ctx.len())) {
@@ -946,42 +955,6 @@ impl<'g> Checker<'g> {
             }
         }
         Ok(())
-    }
-
-    /// That its sides are equal, or the certificate for the goal from the types of the variables at these places, in this form, or from those of them that it needs.
-    fn reason(&self, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut from: Vec<usize>) -> R<Option<Reason>> {
-        let d = ctx.len();
-        let mut found = None;
-        loop {
-            // Numbered as in the goal and these facts alone.
-            let mut atoms = Atoms::default();
-            let Some(goal) = atoms.fact_in(&self.m, ctx, goal_type, form)? else { break };
-            let mut hyps = Vec::new();
-            for l in &from {
-                let ty = self.m.shift(&ctx.e[*l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
-                hyps.extend(atoms.fact_in(&self.m, ctx, &ty, form)?);
-            }
-            let Some((certificate, used)) = certificate(&hyps, &goal) else { break };
-            let form = match form {
-                Written::Light => 0,
-                Written::Short => 1,
-                Written::Open => 2,
-                Written::Normal => 3,
-            };
-            let facts = from.iter().map(|l| u32::try_from(d - 1 - l).unwrap_or(u32::MAX)).collect();
-            found = Some(Reason::Facts { form, facts, certificate, plan: None });
-            if used.is_empty() && self.equal(ctx, goal_type)? {
-                return Ok(Some(Reason::Equal));
-            }
-            if used.len() == from.len() {
-                break;
-            }
-            from = used.into_iter().filter_map(|i| from.get(i).copied()).collect();
-        }
-        if let Some(Reason::Facts { plan, .. }) = &mut found {
-            *plan = planned(&self.m, ctx, goal_type, &from)?;
-        }
-        Ok(found)
     }
 
     /// At a call of `name`, which is the function itself or one on a circle of calls with it: `m' < m` and `0 <= m'` (8.1), each a
@@ -1019,6 +992,60 @@ fn is_test(val: &TermRef) -> bool {
 
 /// The last tests that `proved_from_fewer` tries.
 const LAST_TESTS: usize = 16;
+
+/// Whether `goal` is an equation of numbers or of truth values whose sides are equal by definition.
+fn equal(m: &Machine, ctx: &mut Ctx, goal: &TermRef) -> R<bool> {
+    if let Term::Eq { ty, lhs, rhs, .. } = &*m.whnf(ctx, goal)? {
+        let t = m.whnf(ctx, ty)?;
+        let arith = matches!(&*t, Term::Global { name, .. } if &**name == I64 || &**name == BOOL);
+        return Ok(arith && m.conv(ctx, lhs, rhs)?);
+    }
+    Ok(false)
+}
+
+/// What is only looked for to say why something holds that is proved. When that is too much work, there is nothing to say.
+fn unless_too_much<T: Default>(found: R<T>) -> R<T> {
+    match found {
+        Err(e) if [E_GAVE_UP, E_TOO_DEEP].contains(&e.code) => Ok(T::default()),
+        found => found,
+    }
+}
+
+/// That its sides are equal, or the certificate for the goal from the types of the variables at these places, in this form, or from those of them that it needs.
+fn reason(m: &Machine, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut from: Vec<usize>) -> R<Option<Reason>> {
+    let d = ctx.len();
+    let mut found = None;
+    loop {
+        // Numbered as in the goal and these facts alone.
+        let mut atoms = Atoms::default();
+        let Some(goal) = atoms.fact_in(m, ctx, goal_type, form)? else { break };
+        let mut hyps = Vec::new();
+        for l in &from {
+            let ty = m.shift(&ctx.e[*l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
+            hyps.extend(atoms.fact_in(m, ctx, &ty, form)?);
+        }
+        let Some((certificate, used)) = certificate(&hyps, &goal) else { break };
+        let form = match form {
+            Written::Light => 0,
+            Written::Short => 1,
+            Written::Open => 2,
+            Written::Normal => 3,
+        };
+        let facts = from.iter().map(|l| u32::try_from(d - 1 - l).unwrap_or(u32::MAX)).collect();
+        found = Some(Reason::Facts { form, facts, certificate, plan: None });
+        if used.is_empty() && unless_too_much(equal(m, ctx, goal_type))? {
+            return Ok(Some(Reason::Equal));
+        }
+        if used.len() == from.len() {
+            break;
+        }
+        from = used.into_iter().filter_map(|i| from.get(i).copied()).collect();
+    }
+    if let Some(Reason::Facts { plan, .. }) = &mut found {
+        *plan = unless_too_much(planned(m, ctx, goal_type, &from))?;
+    }
+    Ok(found)
+}
 
 /// Whether `goal` follows from `hyps` without `tests`, some of them, or with one or two of those. The kernel writes the tests of sums in
 /// front of a statement after it has proved what stands behind it, each because some proof needs it. So another proof may have been

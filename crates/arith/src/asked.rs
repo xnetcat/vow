@@ -118,6 +118,7 @@ impl Known {
     }
 
     /// The certificate for the question with this key, if its proof is still here and can be told.
+    /// It is kept if there is room.
     fn certificate(&mut self, key: &[u8]) -> Option<Vec<u8>> {
         let proof = &mut self.answers.get_mut(key)?.proof;
         match std::mem::replace(proof, Proof::None) {
@@ -130,8 +131,11 @@ impl Known {
             Proof::Later(told) => {
                 self.later = self.later.saturating_sub(told.size());
                 let out = told.written()?;
-                self.bytes = self.bytes.saturating_add(out.len());
-                *proof = Proof::Written(out.as_slice().into());
+                let bytes = self.bytes.saturating_add(out.len());
+                if bytes <= MOST {
+                    self.bytes = bytes;
+                    *proof = Proof::Written(out.as_slice().into());
+                }
                 Some(out)
             }
         }
@@ -343,6 +347,25 @@ mod tests {
         out.push(Expr::Add(b(Expr::Add(x.clone(), y.clone())), z.clone()));
         out.push(Expr::Add(x, b(Expr::Add(y, z))));
         out
+    }
+
+    /// A certificate that would be more than [`MOST`] with all others is given back, and not kept.
+    #[test]
+    fn a_certificate_is_kept_only_if_there_is_room() {
+        let less = |a: u32, b: u32| fact(Rel::Lt, Expr::Atom(a), Expr::Atom(b));
+        let (hyps, goal) = ([less(0, 1), less(1, 2)], less(0, 2));
+        let key = write(&hyps, &goal, MAX_STEPS, |_, a| a).expect("short");
+        let all = certificate(&hyps, &goal).expect("proved");
+        for (room, kept) in [(all.len(), true), (all.len() - 1, false), (0, false)] {
+            let mut k = KNOWN.with(|k| k.replace(Known { wanted: true, ..Known::default() }));
+            assert!(answer(&hyps, &goal, MAX_STEPS).0);
+            k = KNOWN.with(|now| now.replace(k));
+            assert!(matches!(k.answers[&key[..]].proof, Proof::Later(_)));
+            k.bytes = MOST - room;
+            assert_eq!(k.certificate(&key).as_ref(), Some(&all), "{room}");
+            assert_eq!((matches!(k.answers[&key[..]].proof, Proof::Written(_)), k.bytes), (kept, if kept { MOST } else { MOST - room }));
+            assert_eq!(k.later, 0);
+        }
     }
 
     /// With new numbers the key is the one of the question that the solver gets, and that is the same question: two unknowns stay two, also when

@@ -32,7 +32,8 @@ No part of `vow check` or `vow build` uses this checker. It is a first step, and
 ## What it knows
 
 Universes, `Pi`, `fn`, calls, `let`, variables, declarations, numbers and the arithmetic of `i64` on them, `Eq`, `refl`, `Eq.elim`, data
-types, `match` with and without `with h`, `fn`s that recurse on parts of a parameter, equality by evaluation, and `auto` where the file has a [plan](#plans) for it.
+types, `match` with and without `with h`, `fn`s that recurse on parts of a parameter, equality by evaluation, and `auto` where both sides of the goal are equal by definition or the file has a
+[plan](#plans) for it.
 
 The language also has [`f` equal to `fn(x) => f(x)`](../LANGUAGE.md#54-equality). The rules here do not, and nothing in `examples/` or `std/` that was tried asks for it.
 
@@ -46,26 +47,26 @@ It says of each declaration one of five things:
 | `out` | it is not judged at all, and what mentions it is not either |
 | `refused` | it breaks a rule, or cannot be read. What mentions it is `out` |
 
-Not judged are linear values and `ref`, an `auto` without a plan, functions with `decreases`, procs, loops, texts, floating-point numbers, and data types
+Not judged are linear values and `ref`, an `auto` with neither equal sides nor a plan, functions with `decreases`, procs, loops, texts, floating-point numbers, and data types
 that have themselves inside another type, such as a tree with a list of trees. The reason stands behind the name.
 
 On the 61 programs of `examples/`, each with all that it imports, together:
 
 | | Declarations |
 |---|---:|
-| proved | 15,024 |
+| proved | 15,030 |
 | proved, using axioms and functions without a body | 3,556 |
 | proved, using what was not judged | 855 |
 | believed | 9,191 |
-| not judged beyond their types | 14,968 |
-| not judged at all | 14,521 |
+| not judged beyond their types | 15,197 |
+| not judged at all | 14,603 |
 | refused | 0 |
 
-Of the 14,968 there are 7,513 with linear values, 2,160 with `auto`, 2,910 with `decreases`, 2,118 that failed at something which was not judged, 202 with
+Of the 15,197 there are 7,514 with linear values, 2,167 with `auto`, 2,914 with `decreases`, 2,124 that failed at something which was not judged, 210 members of instances, 202 with
 texts, and the others with floating-point numbers or such data types. The library counts once for each program that imports it. Before the checker followed plans there were
 3,700 with `auto`, on 60 of these programs.
 
-Of its own 1,202 declarations it proves 768, of which 179 use an axiom or something that was not judged. It does not judge 372, most of them for linear values, and 62 are `out`.
+Of its own 1,201 declarations it proves 768, of which 179 use an axiom or something that was not judged. It does not judge 372, most of them for linear values, and 61 are `out`.
 
 ## What is proved
 
@@ -103,7 +104,7 @@ Proved, without an axiom of its own:
   only with a proof of `tt.stands`. So the declarations that the program holds always satisfy `tt.right`.
 - **What that means for one declaration**: `tt.each_stands` in `laws.vow`. Each declaration of a right program that is not left out stands after those before it.
 - **A goal with a plan holds for all numbers**: `tt.follows_true` in `follow.vow`. Give each term that is not arithmetic any `i64`, and each condition that is not a comparison any truth value. If the facts
-  hold for them, so does the goal, with arithmetic that wraps as in `i64`. The rule for `auto` asks for such a plan (`tt.follows`), and `tt.Env.argue` returns one only with a proof that it is one, whatever the bytes are.
+  hold for them, so does the goal, with arithmetic that wraps as in `i64`. The rule for `auto` asks for two sides that are equal by definition, or for such a plan (`tt.follows`). `tt.Env.argue` returns a plan only with a proof that it is one, whatever the bytes are.
 - **Evaluation follows the rules**, and so does the test that a function ends and that a data type may exist.
 - **Equality by definition keeps constructors apart**: `tt.apart` in `laws.vow`. If `tt.equal` relates two terms, and both are calls of constructors, numbers, universes, function types, calls of
   data types, equations or `refl`, then they are of the same kind, with the same constructor or number. This holds in every scope and for all terms, also those without a type.
@@ -159,7 +160,7 @@ for `D` in the fields as they are written, and `F` does not show it. Nothing fal
 has to be one, or one of which only the type is known, or nothing (`tt.due`, `tt.Def.fills`).
 
 These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 25. It also takes the condition on steps out of the rules, and then four of them are accepted,
-the condition on what follows a data type, and then two others are, and the condition that an `auto` has a plan, and then eight others are.
+the condition on what follows a data type, and then two others are, and the condition that an `auto` whose sides are not equal has a plan, and then eight others are.
 
 ### Why evaluation should be confluent
 
@@ -272,7 +273,7 @@ The reason of an `auto` is what the second checker found (`crates/recheck/src/de
 
 | Byte | The goal holds because | What follows |
 |---:|---|---|
-| 0 | this is not known: the second checker did not get here, or the declaration is a builtin | nothing |
+| 0 | this is not known: the second checker did not get here, saying it was too much work, or the declaration is a builtin | nothing |
 | 1 | its two sides are equal by definition | nothing |
 | 2 | it follows from the types of some variables, by arithmetic | the form in which types are read, `u32 n` and as many `u32` variables, `u32 n` and as many bytes of certificate |
 | 3 | the same | the same, and then `u32 n` and as many bytes of [plan](#plans) |
@@ -369,5 +370,5 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 
 Most to gain from Vow have the parts that decide: checkers, and the program that follows a certificate. Parts that only search or make things faster can stay as they are if something small checks what they make.
 
-Step 2 is arithmetic, and a part of it is there. Next in it is that a sum fits: a fact of its own beside comparisons. 2,160 declarations of `examples/` are not judged for `auto`. Then come types that have to be
+Step 2 is arithmetic, and a part of it is there. Next in it is that a sum fits: a fact of its own beside comparisons. 2,167 declarations of `examples/` are not judged for `auto`. Then come types that have to be
 computed first. After that `decreases`, which mostly asks for the same inequalities, and then linear values.
