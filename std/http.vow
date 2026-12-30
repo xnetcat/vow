@@ -24,6 +24,7 @@
 // With TLS a server takes connections by `http.open_secure` or `http.serve_secure`; a client
 // uses it for addresses that begin with `https://`. See `std/tls.vow` and docs/TLS.md.
 
+import "std/arc.vow";
 import "std/net.vow";
 import "std/tls.vow";
 import "std/http2.vow";
@@ -1462,6 +1463,19 @@ proc http.wire_peer(ref w: http.Wire) -> Str {
 
 // The certificate that the client has shown, in DER, or empty: see `tls.ask_clients`. It was checked, and `x509.read` reads it.
 proc http.peer(ref w: http.Waiting) -> Str { http.wire_peer(w.i.w) }
+
+proc http.wire_name(ref w: http.Wire) -> Str {
+  match w {
+    plain => "",
+    secure(t) => Str.clone(t.about.name),
+    until(soft, hard, p, w) => http.wire_name(w),
+    two(s, w) => http.wire_name(w),
+  }
+}
+
+// The name that the client has asked TLS for when it connected, as `tls.name_of` gives it. The field `host` of a request may have another one: a browser
+// uses a connection of HTTP/2 for all names of the certificate that it was shown, and others may write what they like.
+proc http.name_of(ref w: http.Waiting) -> Str { http.wire_name(w.i.w) }
 
 type http.Next : Own {
   request(w: http.Waiting, q: http.Request),
@@ -5252,13 +5266,14 @@ proc http.converse(
   goes
 }
 
-// What a server shows to those who connect.
-type http.Front : Own { plain, secure(id: tls.Identity) }
+// What a server shows to those who connect. `live`: certificates that `tls.exchange` can replace while the server runs.
+type http.Front : Own { plain, secure(id: tls.Identity), live(l: tls.Live) }
 
-fn http.clone_front(ref f: http.Front) -> http.Front {
+proc http.clone_front(ref f: http.Front) -> http.Front {
   match f {
     plain => http.Front.plain,
     secure(id) => http.Front.secure(tls.clone_identity(id)),
+    live(l) => http.Front.live(tls.clone_live(l)),
   }
 }
 
@@ -5266,7 +5281,26 @@ proc http.drop_front(f: http.Front) {
   match f {
     plain => Unit.unit,
     secure(id) => tls.drop_identity(id),
+    live(l) => tls.drop_live(l),
   }
+}
+
+// The same for the threads of a server, which look anew for each client; none without TLS.
+proc http.live_front(f: http.Front) -> option.Owned(tls.Live) {
+  match f {
+    plain => option.Owned.none(),
+    secure(id) => option.Owned.some(tls.live(id)),
+    live(l) => option.Owned.some(l),
+  }
+}
+
+// A handshake that waits, and who the server was when it began.
+type http.Meeting : Own { mk(a: tls.Aside, id: arc.Arc(tls.Identity)) }
+
+proc http.drop_meeting(m: http.Meeting) {
+  let mk(a, id) = m;
+  tls.drop_aside(a);
+  tls.let_go(id)
 }
 
 // ----- The threads of a server -----
@@ -5296,7 +5330,7 @@ type http.Job : Own {
   known(h: io.Handle, w: http.Wire, late: Bool),
   // One that waited in the middle of a request, or of a handshake. `late`: nothing came, and its time is over. `since`: when the porter saw that.
   part(h: io.Handle, x: http.Held, late: Bool, since: i64),
-  greeting(h: io.Handle, a: tls.Aside, late: Bool),
+  greeting(h: io.Handle, m: http.Meeting, late: Bool),
   // One of which more was read than has been answered, for a thread that has done enough for it.
   whole(c: http.Conn),
   // Everything was said, and what still comes is dropped: see `http.say_bye`.
@@ -5310,7 +5344,7 @@ type http.Rest : Own {
   fresh,
   known(w: http.Wire),
   part(x: http.Held),
-  greeting(a: tls.Aside),
+  greeting(m: http.Meeting),
   // Until then, whatever comes.
   leaving(end: i64),
 }
@@ -5320,7 +5354,7 @@ proc http.drop_rest(r: http.Rest) {
     fresh => Unit.unit,
     known(w) => http.drop_wire(w),
     part(x) => http.drop_held(x),
-    greeting(a) => tls.drop_aside(a),
+    greeting(m) => http.drop_meeting(m),
     leaving(end) => Unit.unit,
   }
 }
@@ -5338,8 +5372,8 @@ proc http.drop_job(j: http.Job) {
       http.drop_held(x);
       io.close(h);
     },
-    greeting(h, a, late) => {
-      tls.drop_aside(a);
+    greeting(h, m, late) => {
+      http.drop_meeting(m);
       io.close(h);
     },
     whole(c) => http.close(c),
@@ -5407,7 +5441,7 @@ proc http.job_held(ref j: http.Job) -> i64 {
     fresh(h) => 0,
     known(h, w, late) => http.idle_held(w),
     part(h, x, late, since) => http.part_held(x),
-    greeting(h, a, late) => http.aside_held(a),
+    greeting(h, m, late) => http.aside_held(m.a),
     whole(c) => http.wire_held(c.i.w),
     leaving(h) => 0,
     end => 0,
@@ -5786,26 +5820,25 @@ proc http.guarded(ref a: http.Hall, c: http.Conn) -> http.Conn {
 type http.Met : Own { some(c: http.Conn), none(b: option.Owned(Bytes(65536))) }
 
 // Goes on with a handshake.
-proc http.meet(ref a: http.Hall, ref f: http.Front, l: http.Limits, g: tls.Greeting) -> http.Met {
-  let offers = match f {
-    // Never: without a certificate there is no handshake.
-    plain => "",
-    secure(id) => http.offers(id),
-  };
-  let met = match f {
-    plain => tls.Greeted.later(g),
-    secure(id) => tls.greet(g, id, offers, l.wait, true, proc(ref h, writing, ns) => io.Done.ok),
-  };
+proc http.meet(
+  ref a: http.Hall, l: http.Limits, g: tls.Greeting, id: arc.Arc(tls.Identity)
+) -> http.Met {
+  let offers = http.offers(arc.at(id));
+  let met = tls.greet(g, arc.at(id), offers, l.wait, true, proc(ref h, writing, ns) => io.Done.ok);
   Str.drop(offers);
   match met {
-    ok(c) => http.Met.some(http.guarded(a, http.over_tls(c, false, l))),
+    ok(c) => {
+      tls.let_go(id);
+      http.Met.some(http.guarded(a, http.over_tls(c, false, l)))
+    },
     fail(r, t, code) => {
+      tls.let_go(id);
       http.give_up_on(a, tls.say_why(r, t, code));
       http.Met.none(option.Owned.none())
     },
     later(g) => {
       let mk(h, x, b) = tls.put_aside(g);
-      http.give_back(a, http.Job.greeting(h, x, false), false);
+      http.give_back(a, http.Job.greeting(h, http.Meeting.mk(x, id), false), false);
       http.Met.none(option.Owned.some(b))
     },
   }
@@ -5813,26 +5846,27 @@ proc http.meet(ref a: http.Hall, ref f: http.Front, l: http.Limits, g: tls.Greet
 
 // The connection of somebody who has just come.
 proc http.welcome(
-  ref a: http.Hall, ref f: http.Front, l: http.Limits, h: io.Handle, b: option.Owned(Bytes(65536))
+  ref a: http.Hall, ref f: option.Owned(tls.Live), l: http.Limits, h: io.Handle,
+  b: option.Owned(Bytes(65536))
 ) -> http.Met {
   net.set_at_once(h, true);
   match f {
-    plain => {
+    none => {
       net.set_no_delay(h);
       let r = io.Reader.mk(h, http.buffer(b), 0, 0, false);
       http.Met.some(
         http.guarded(a, http.Conn.mk(http.In.mk(r, 0, l.total, http.Wire.plain), l, false))
       )
     },
-    secure(id) => {
+    some(live) => {
       option.free(b, proc(b) => Bytes.drop(b));
-      http.meet(a, f, l, tls.greeting(h, http.handshake(l)))
+      http.meet(a, l, tls.greeting(h, http.handshake(l)), tls.current(live))
     },
   }
 }
 
 proc http.work(
-  ghost S: Own, ref a: http.Hall, ref f: http.Front, l: http.Limits, s: S,
+  ghost S: Own, ref a: http.Hall, ref f: option.Owned(tls.Live), l: http.Limits, s: S,
   whole: proc(ref q: http.Request) -> Bool,
   answer: proc(s: S, u: http.Upload, q: http.Request) -> http.Turn(S)
 ) -> S {
@@ -5892,15 +5926,17 @@ proc http.work(
           continue(s, b)
         }
       },
-      greeting(h, x, late) => {
+      greeting(h, m, late) => {
+        let mk(x, id) = m;
         let g = tls.take_up(h, x, http.buffer(b));
         if late {
+          tls.let_go(id);
           let mk(r, t, server, first, until) = g;
           tls.drop_server(server);
           http.give_up_on(a, tls.say_why(r, t, io.timed_out()));
           continue(s, option.Owned.none())
         } else {
-          match http.meet(a, f, l, g) {
+          match http.meet(a, l, g, id) {
             none(b) => continue(s, b),
             some(c) => {
               let served(s, b) = http.attend(a, c, http.Stage.none, s, whole, answer);
@@ -5990,8 +6026,8 @@ proc http.take_in(
           continue(http.seat(s, h, until, size, http.Rest.part(x)), sent, coming)
         },
         greeting(h, x, late) => {
-          let until = if x.until == 0 { until } else { http.sooner(until, x.until) };
-          let size = http.aside_held(x);
+          let until = if x.a.until == 0 { until } else { http.sooner(until, x.a.until) };
+          let size = http.aside_held(x.a);
           continue(http.seat(s, h, until, size, http.Rest.greeting(x)), sent, coming)
         },
         leaving(h) => {
@@ -6121,7 +6157,7 @@ proc http.dismiss(
       sent
     },
     greeting(x) => {
-      tls.drop_aside(x);
+      http.drop_meeting(x);
       io.close(h);
       sent
     },
@@ -6364,6 +6400,7 @@ proc http.host(
     },
     ok(bell) => {
       net.set_at_once(l.h, true);
+      let f = http.live_front(f);
       let ends(jobs, work) = chan.new(http.Order, 1024);
       let ends(tell, told) = chan.new(i64, 1);
       let more = if option.has(until) { 2 } else { 1 };
@@ -6396,7 +6433,10 @@ proc http.host(
         },
       );
       http.close_door(door);
-      http.drop_front(f);
+      match f {
+        none => Unit.unit,
+        some(live) => tls.drop_live(live),
+      }
       let hall(lobby, bell, jobs, work, until, calm, most) = a;
       task.drop(calm);
       http.drop_until(until);
@@ -6444,6 +6484,7 @@ proc http.serve_as(
   http.host(l, f, crew, limits, option.Owned.none(), 0, seats, whole, answer, free)
 }
 
+// `http.serve` for whatever `f` is: see `http.Front`.
 proc http.serve_only(
   l: net.Listener, f: http.Front, threads: i64, limits: http.Limits,
   answer: proc(w: http.Waiting, q: http.Request) -> http.Step
@@ -6508,7 +6549,8 @@ proc http.serve_secure_with(
   )
 }
 
-// `http.serve_with` for requests whose bodies are read in pieces, with `http.read`. `f`: `http.Front.plain`, or `http.Front.secure(id)` for TLS.
+// `http.serve_with` for requests whose bodies are read in pieces, with `http.read`. `f`: `http.Front.plain`, `http.Front.secure(id)` for TLS, or
+// `http.Front.live(l)` with certificates that are exchanged while it runs.
 // `whole` says which requests wait for their bodies without a thread, as they do with the other servers: `answer` gives those to `http.on_whole`. For
 // the others `answer` is called when the fields are there, and its thread waits for whatever `http.read` waits for.
 proc http.serve_open(
@@ -6521,6 +6563,7 @@ proc http.serve_open(
 
 // ----- A server that can be stopped -----
 
+// `http.serve_until` for whatever `f` is: see `http.Front`.
 proc http.serve_front_until(
   l: net.Listener, f: http.Front, threads: i64, limits: http.Limits, ref s: task.Stop, grace: i64,
   answer: proc(w: http.Waiting, q: http.Request) -> http.Step

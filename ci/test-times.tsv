@@ -32,7 +32,7 @@ vow-cli:test:window	54	26
 vow-cli:test:parallel	52	56
 vow-backend:lib:vow_backend	51	56
 vow-backend:test:shapes	50	48
-vow-cli:test:crypto	48	39
+vow-cli:test:crypto	64	52
 vow-cli:test:processors	48	43
 vow-backend:test:straight	47	44
 vow-backend:test:room	39	35
@@ -52,7 +52,7 @@ vow-cli:test:order_model	29	26
 vow-backend:test:states	28	25
 vow-cli:test:sql_check	28	33
 vow-cli:test:made	27	29
-vow-cli:test:tls	27	54
+vow-cli:test:tls	46	92
 vow-cli:test:websocket	25	14
 vow-cli:test:properties	24	24
 vow-backend:test:limits	23	23

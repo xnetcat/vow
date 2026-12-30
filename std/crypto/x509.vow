@@ -6,17 +6,20 @@
 //
 // A certificate that says something critical that is not understood here is refused, and so is every
 // signature with SHA-1 or MD5 and every RSA key below 2048 bits. Whether a certificate was revoked is
-// not asked here, but in `std/crypto/ocsp.vow`.
+// looked up here if `roots` have lists of those that were, see `std/crypto/crl.vow`; answers of servers about it are
+// read in `std/crypto/ocsp.vow`.
 //
 // Whoever sends certificates chooses how many names, limits and issuers there are to compare, so all of it has
 // a bound: see `x509.Budget`.
 
+import "std/arc.vow";
 import "std/crypto/der.vow";
 import "std/crypto/ecdsa.vow";
 import "std/crypto/ed25519.vow";
 import "std/crypto/pem.vow";
 import "std/crypto/rsa.vow";
 import "std/net.vow";
+import "std/set.vow";
 import "std/vec.vow";
 
 // The bytes from `from` up to and without `to`; from 0 to 0 when something is not there.
@@ -42,6 +45,8 @@ type x509.Extensions {
     strange: Bool,
     // Whoever shows it has to show as well that it was not revoked ("must staple").
     staple: Bool,
+    // Where the lists of revoked certificates are that say something about this one, as it stands there.
+    points: x509.Range,
   ),
 }
 
@@ -160,51 +165,28 @@ fn x509.bits(ref s: Str, i: der.Item) -> x509.Range {
 type x509.Extended { ok(e: x509.Extensions), bad }
 
 fn x509.with_ca(e: x509.Extensions, ca: Bool, depth: i64) -> x509.Extensions {
-  let mk(version, a, b, usage, purpose, names, permitted, excluded, strange, staple) = e;
-  x509.Extensions.mk(
-    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
-  )
+  e with { ca = ca, depth = depth }
 }
-fn x509.with_usage(e: x509.Extensions, usage: i64) -> x509.Extensions {
-  let mk(version, ca, depth, u, purpose, names, permitted, excluded, strange, staple) = e;
-  x509.Extensions.mk(
-    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
-  )
-}
+fn x509.with_usage(e: x509.Extensions, usage: i64) -> x509.Extensions { e with { usage = usage } }
 fn x509.with_purpose(e: x509.Extensions, purpose: i64) -> x509.Extensions {
-  let mk(version, ca, depth, usage, p, names, permitted, excluded, strange, staple) = e;
-  x509.Extensions.mk(
-    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
-  )
+  e with { purpose = purpose }
 }
 fn x509.with_names(e: x509.Extensions, names: x509.Range) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, n, permitted, excluded, strange, staple) = e;
-  x509.Extensions.mk(
-    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
-  )
+  e with { names = names }
 }
 fn x509.with_limits(
   e: x509.Extensions, permitted: x509.Range, excluded: x509.Range
 ) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, names, p, x, strange, staple) = e;
-  x509.Extensions.mk(
-    version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple
-  )
+  e with { permitted = permitted, excluded = excluded }
 }
-fn x509.with_strange(e: x509.Extensions) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, true, staple)
-}
-
-fn x509.with_staple(e: x509.Extensions) -> x509.Extensions {
-  let mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange, staple) = e;
-  x509.Extensions.mk(version, ca, depth, usage, purpose, names, permitted, excluded, strange, true)
-}
+fn x509.with_strange(e: x509.Extensions) -> x509.Extensions { e with { strange = true } }
+fn x509.with_staple(e: x509.Extensions) -> x509.Extensions { e with { staple = true } }
 
 // Those of a certificate that has none.
 fn x509.no_extensions(version: i64) -> x509.Extensions {
   x509.Extensions.mk(
-    version, false, -1, -1, -1, x509.nothing(), x509.nothing(), x509.nothing(), false, false
+    version, false, -1, -1, -1, x509.nothing(), x509.nothing(), x509.nothing(), false, false,
+    x509.nothing()
   )
 }
 
@@ -414,6 +396,10 @@ proc x509.extension(
   } else if der.is(s, a, b, "\x2b\x06\x01\x05\x05\x07\x01\x18") {
     x509.read_features(s, from, to, e)
   }
+  // It is read when there is a list to compare it with: see `x509.is_at`.
+  else if which == 31 && !critical {
+    x509.Extended.ok(e with { points = x509.Range.mk(from, to) })
+  }
   // Policies may be critical: none is asked for, so every one will do.
   else if critical && which != 32 {
     x509.Extended.ok(x509.with_strange(e))
@@ -438,9 +424,34 @@ proc x509.is_repeated(ref s: Str, from: i64, at: i64, a: i64, b: i64) -> Bool {
 // How many extensions a certificate may have: each is compared with all before it. Ten or so are usual.
 fn x509.most_extensions() -> i64 { 64 }
 
-// Extensions ::= SEQUENCE SIZE (1..MAX) OF SEQUENCE { OBJECT IDENTIFIER, BOOLEAN DEFAULT FALSE, OCTET STRING }
+type x509.Extension {
+  // Its name and its content, and where the next one begins.
+  ok(name: x509.Range, content: x509.Range, critical: Bool, next: i64),
+  bad,
+}
+
+// The extension at `at`, of those that begin at `first` and end at `end`.
+//
+// SEQUENCE { OBJECT IDENTIFIER, BOOLEAN DEFAULT FALSE, OCTET STRING }
 //
 // None may be there twice, known or not (RFC 5280, 4.2).
+proc x509.next_extension(ref s: Str, first: i64, at: i64, end: i64) -> x509.Extension {
+  let bad = x509.Extension.bad;
+  let ok(t1, a1, b1) = der.expect(s, 48, at, end) else { bad => bad };
+  let ok(t2, a2, b2) = der.expect(s, 6, a1, b1) else { bad => bad };
+  let critical = text.byte_at(s, b2) == 1;
+  let after = if critical { b2 + 3 } else { b2 };
+  if critical && (text.byte_at(s, b2 + 1) != 1 || text.byte_at(s, b2 + 2) != 255) {
+    bad
+  } else if a2 == b2 || x509.is_repeated(s, first, at, a2, b2) {
+    bad
+  } else {
+    let ok(t3, a3, b3) = der.only(s, 4, after, b1) else { bad => bad };
+    x509.Extension.ok(x509.Range.mk(a2, b2), x509.Range.mk(a3, b3), critical, b1)
+  }
+}
+
+// Extensions ::= SEQUENCE SIZE (1..MAX) OF Extension
 proc x509.read_extensions(ref s: Str, from: i64, to: i64, e: x509.Extensions) -> x509.Extended {
   let ok(t, a, b) = der.only(s, 48, from, to) else { bad => x509.Extended.bad };
   if a == b {
@@ -454,21 +465,13 @@ proc x509.read_extensions(ref s: Str, from: i64, to: i64, e: x509.Extensions) ->
       } else if left == 0 {
         break(x509.Extended.bad)
       } else {
-        let ok(t1, a1, b1) = der.expect(s, 48, at, b) else { bad => break(x509.Extended.bad) };
-        let ok(t2, a2, b2) = der.expect(s, 6, a1, b1) else { bad => break(x509.Extended.bad) };
-        let critical = text.byte_at(s, b2) == 1;
-        let after = if critical { b2 + 3 } else { b2 };
-        if critical && (text.byte_at(s, b2 + 1) != 1 || text.byte_at(s, b2 + 2) != 255) {
-          break(x509.Extended.bad)
-        } else if a2 == b2 || x509.is_repeated(s, a, at, a2, b2) {
-          break(x509.Extended.bad)
-        } else {
-          let ok(t3, a3, b3) = der.only(s, 4, after, b1) else { bad => break(x509.Extended.bad) };
-          let ok(e) = x509.extension(s, a2, b2, a3, b3, critical, e) else {
-            bad => break(x509.Extended.bad),
-          };
-          continue(b1, left - 1, e)
-        }
+        let ok(name, content, critical, next) = x509.next_extension(s, a, at, b) else {
+          bad => break(x509.Extended.bad),
+        };
+        let ok(e) = x509.extension(
+          s, name.from, name.to, content.from, content.to, critical, e
+        ) else { bad => break(x509.Extended.bad) };
+        continue(next, left - 1, e)
       }
     }
   }
@@ -557,12 +560,174 @@ proc x509.read(ref s: Str, from: i64, to: i64) -> x509.Read {
   }
 }
 
+// The serial number of a certificate: the content of the number.
+fn x509.serial(ref s: Str, c: x509.Cert) -> x509.Range {
+  match der.item(s, c.signed.from, c.signed.to) {
+    bad => x509.nothing(),
+    ok(t, a, b) => {
+      // The version stands before it, unless it is 1.
+      let at = if text.byte_at(s, a) == 160 { a + 5 } else { a };
+      match der.expect(s, 2, at, b) {
+        bad => x509.nothing(),
+        ok(t, from, to) => x509.Range.mk(from, to),
+      }
+    },
+  }
+}
+
+// ----- Lists of revoked certificates -----
+
+// How far the clock of who makes a list may be from ours, in seconds.
+fn x509.apart() -> i64 { 300 }
+
+// A list that was found to be signed with `key`: see `std/crypto/crl.vow`, which reads them.
+type x509.List : Own {
+  mk(
+    // The name of who signed it, and the key as `x509.Cert` has it.
+    issuer: Str,
+    kind: i64, key: Str,
+    // From when on and until when it is good, in seconds since 1970 began.
+    from: i64,
+    until: i64,
+    // Where a certificate says that its list is for this one to be about it (GeneralNames), or empty: it is about all.
+    point: Str,
+    // 0: about all, 1: only about those that are no authorities, 2: only about authorities.
+    whom: i64,
+    // The serial numbers, as they stand in certificates.
+    revoked: set.Set,
+    // Its number among those of its issuer, without zeros in front, or empty when it has none; and the hash of all of it.
+    number: Str,
+    mark: Str
+  ),
+}
+
+// `mark`: a hash of all that was added, or empty.
+type x509.Lists : Own { mk(all: vec.Vec(x509.List), mark: Str) }
+
+// Which certificates have to be on record as good: all but the trusted one, the first one, or none. A certificate that is on
+// a list is refused in any case.
+type x509.Need { all, first, none }
+
+fn x509.no_lists() -> x509.Lists { x509.Lists.mk(vec.new(), "") }
+
+fn x509.drop_list(l: x509.List) -> Unit {
+  let mk(issuer, kind, key, from, until, point, whom, revoked, number, mark) = l;
+  Str.drop(number);
+  Str.drop(mark);
+  Str.drop(issuer);
+  Str.drop(key);
+  Str.drop(point);
+  set.free(revoked)
+}
+
+proc x509.drop_lists(l: x509.Lists) {
+  let mk(all, mark) = l;
+  Str.drop(mark);
+  vec.free_all(all, x509.drop_list)
+}
+
+// Whether one of the names in `t` from `at` to `end` is among those in `s` from `from` to `to`.
+proc x509.share_name(ref s: Str, from: i64, to: i64, ref t: Str, at: i64, end: i64) -> Bool {
+  loop (i: i64 = from) -> Bool {
+    if to <= i {
+      break(false)
+    } else {
+      let ok(tag, a, b) = der.item(s, i, to) else { bad => break(false) };
+      let here = loop (j: i64 = at) -> Bool {
+        if end <= j {
+          break(false)
+        } else {
+          let ok(tag, c, d) = der.item(t, j, end) else { bad => break(false) };
+          if der.same(s, i, b, t, j, d) { break(true) } else { continue(d) }
+        }
+      };
+      if here { break(true) } else { continue(b) }
+    }
+  }
+}
+
+// Whether the certificate `c` in `s` says that all about it stands at `point`.
+//
+// CRLDistributionPoints ::= SEQUENCE SIZE (1..MAX) OF SEQUENCE { distributionPoint [0] CHOICE { fullName [0] GeneralNames, .. }
+//   OPTIONAL, reasons [1] ReasonFlags OPTIONAL, cRLIssuer [2] GeneralNames OPTIONAL }
+//
+// One with `reasons` leaves some out, and one with `cRLIssuer` is for a list of somebody else.
+proc x509.is_at(ref s: Str, c: x509.Cert, ref point: Str) -> Bool {
+  let r = c.more.points;
+  let ok(t, a, b) = der.only(s, 48, r.from, r.to) else { bad => false };
+  loop (at: i64 = a) -> Bool {
+    if at == b {
+      break(false)
+    } else {
+      let ok(t1, a1, b1) = der.expect(s, 48, at, b) else { bad => break(false) };
+      let here = match der.only(s, 160, a1, b1) {
+        bad => false,
+        ok(t2, a2, b2) => match der.only(s, 160, a2, b2) {
+          bad => false,
+          ok(t3, a3, b3) => x509.share_name(s, a3, b3, point, 0, Str.len(point)),
+        },
+      };
+      if here { break(true) } else { continue(b1) }
+    }
+  }
+}
+
+type x509.Record {
+  // A list is about it, and does not have it.
+  good,
+  revoked,
+  // No list is about it.
+  unknown,
+}
+
+// What the lists say about the certificate `c` in `s`, which `by` in `t` has signed.
+//
+// A list counts if the same name and the same key have signed it and the certificate. One that has it means that it was revoked,
+// also when the list is too old or for others: a serial number is given once. That it was not revoked says only a list that is
+// about it, and that is good at the time `now`.
+proc x509.record(
+  ref l: x509.Lists, ref s: Str, c: x509.Cert, ref t: Str, by: x509.Cert, now: i64
+) -> x509.Record {
+  if vec.len(l.all) == 0 {
+    x509.Record.unknown
+  } else {
+    let r = x509.serial(s, c);
+    let serial = text.slice(s, r.from, r.to);
+    // Whether its key may sign lists, if it says what it may do.
+    let may = by.more.usage < 0 || i64.and(by.more.usage, 2) != 0;
+    let said = for x in l.all with said: x509.Record = x509.Record.unknown {
+      let its = x.kind == by.kind && der.is(s, c.issuer.from, c.issuer.to, x.issuer)
+        && der.is(t, by.key.from, by.key.to, x.key);
+      if !its {
+        said
+      } else if set.has(x.revoked, serial) {
+        break(x509.Record.revoked)
+      } else {
+        let about = x.whom == 0 || (if c.more.ca { x.whom == 2 } else { x.whom == 1 });
+        let in_time = x.from <= now + x509.apart() && now <= x.until + x509.apart();
+        if may && about && in_time && (Str.len(x.point) == 0 || x509.is_at(s, c, x.point)) {
+          x509.Record.good
+        } else {
+          said
+        }
+      }
+    };
+    Str.drop(serial);
+    said
+  }
+}
+
 // ----- Many -----
 
-// Certificates, and the string that their ranges are in.
-type x509.Pool : Own { mk(s: Str, certs: vec.Vec(x509.Cert)) }
+// Certificates, and the string that their ranges are in. For those that are trusted `lists` say what they have revoked, and
+// `need` which certificates have to be on record as good: see `std/crypto/crl.vow`.
+type x509.Pool : Own {
+  mk(s: Str, certs: vec.Vec(x509.Cert), lists: arc.Arc(x509.Lists), need: x509.Need),
+}
 
-fn x509.empty() -> x509.Pool { x509.Pool.mk("", vec.new()) }
+fn x509.empty() -> x509.Pool {
+  x509.Pool.mk("", vec.new(), arc.new(x509.no_lists()), x509.Need.none)
+}
 
 fn x509.count(ref p: x509.Pool) -> i64 { vec.len(p.certs) }
 
@@ -574,26 +739,46 @@ fn x509.cert(ref p: x509.Pool, i: i64) -> option.Option(x509.Cert) {
   }
 }
 
-fn x509.drop(p: x509.Pool) -> Unit {
-  let mk(s, certs) = p;
+proc x509.drop(p: x509.Pool) {
+  let mk(s, certs, lists, need) = p;
   Str.drop(s);
-  vec.drop(certs)
+  vec.drop(certs);
+  arc.free(lists, x509.drop_lists)
 }
 
+// Lists are not copied: both have the same.
 fn x509.clone(ref p: x509.Pool) -> x509.Pool {
-  x509.Pool.mk(Str.clone(p.s), vec.clone(p.certs, fn(ref c) => c))
+  x509.Pool.mk(Str.clone(p.s), vec.clone(p.certs, fn(ref c) => c), arc.clone(p.lists), p.need)
+}
+
+// Something that is the same only for the same lists and the same wishes, or empty when nothing is asked.
+fn x509.mark(ref p: x509.Pool) -> Str {
+  let l = arc.at(p.lists);
+  match p.need {
+    none => Str.clone(l.mark),
+    first => text.push_byte(Str.clone(l.mark), 1),
+    all => text.push_byte(Str.clone(l.mark), 2),
+  }
+}
+
+// The first time from `now` on at which one of the lists ends, or `most`.
+proc x509.lists_end(ref p: x509.Pool, now: i64, most: i64) -> i64 {
+  let l = arc.at(p.lists);
+  for x in l.all with end: i64 = most {
+    if now <= x.until + x509.apart() && x.until < end { x.until } else { end }
+  }
 }
 
 type x509.Added : Own { ok(p: x509.Pool), bad(p: x509.Pool) }
 
 // Adds a certificate in DER.
 proc x509.add(p: x509.Pool, ref der: Str) -> x509.Added {
-  let mk(s, certs) = p;
+  let mk(s, certs, lists, need) = p;
   let from = Str.len(s);
   let s = Str.concat(s, der);
   match x509.read(s, from, Str.len(s)) {
-    ok(c) => x509.Added.ok(x509.Pool.mk(s, vec.push(certs, c))),
-    bad => x509.Added.bad(x509.Pool.mk(text.truncate(s, from), certs)),
+    ok(c) => x509.Added.ok(x509.Pool.mk(s, vec.push(certs, c), lists, need)),
+    bad => x509.Added.bad(x509.Pool.mk(text.truncate(s, from), certs, lists, need)),
   }
 }
 
@@ -701,27 +886,36 @@ proc x509.is_name(ref s: Str, from: i64, to: i64, ref host: Str, dot: i64) -> Bo
   }
 }
 
-// Whether a certificate is for `host`: only what stands in its list of names counts, never the common name.
-proc x509.is_for(ref s: Str, c: x509.Cert, ref host: x509.Host) -> Bool {
+// How a certificate is for `host`: 2 with this very name or address, 1 with a star that stands for it, 0 not at all. Only what
+// stands in its list of names counts, never the common name.
+proc x509.fit(ref s: Str, c: x509.Cert, ref host: x509.Host) -> i64 {
   let names = c.more.names;
   let dot = match host {
     name(n) => option.or(text.find_byte(n, '.', 0), -1),
     _ => -1,
   };
-  loop (at: i64 = names.from) -> Bool {
+  loop (at: i64 = names.from, best: i64 = 0) -> i64 {
     if at < names.to {
-      let ok(tag, a, b) = der.item(s, at, names.to) else { bad => break(false) };
+      let ok(tag, a, b) = der.item(s, at, names.to) else { bad => break(best) };
       let here = match host {
         address(bytes) => tag == 135 && der.is(s, a, b, bytes),
         name(n) => tag == 130 && x509.is_name(s, a, b, n, dot),
         bad => false,
       };
-      if here { break(true) } else { continue(b) }
+      if !here {
+        continue(b, best)
+      } else if text.byte_at(s, a) == '*' && tag == 130 {
+        continue(b, 1)
+      } else {
+        break(2)
+      }
     } else {
-      break(false)
+      break(best)
     }
   }
 }
+
+proc x509.is_for(ref s: Str, c: x509.Cert, ref host: x509.Host) -> Bool { 0 < x509.fit(s, c, host) }
 
 // ----- Limits on names -----
 
@@ -972,6 +1166,9 @@ type x509.Why {
   forbidden_name,
   // There is more to compare than a check may take.
   too_much,
+  // A list says that one was revoked; and one has to be on record as good, and no list is about it.
+  revoked,
+  unlisted,
 }
 
 fn x509.say(w: x509.Why) -> Str {
@@ -986,6 +1183,8 @@ fn x509.say(w: x509.Why) -> Str {
     strange => "a certificate has a critical part that is not understood",
     forbidden_name => "a certificate has a name that its issuer may not give",
     too_much => "the certificates take too much work to check",
+    revoked => "the certificate was revoked",
+    unlisted => "no list that is good now says whether a certificate was revoked",
   }
 }
 
@@ -1099,10 +1298,10 @@ proc x509.may_name(
 type x509.Tried { good(left: x509.Budget), wrong(why: x509.Why, left: x509.Budget) }
 
 // Whether the certificate `by` in `t` stands above the last one of the path, `c`. First what costs nothing, then
-// the signature, and what the certificates say about names only if that is right.
+// the signature, and what the certificates say about names, and lists about them, only if that is right.
 proc x509.try(
-  ref p: x509.Pool, path: x509.Path, c: x509.Cert, ref t: Str, by: x509.Cert, root: Bool, now: i64,
-  purpose: i64, left: x509.Budget
+  ref p: x509.Pool, path: x509.Path, c: x509.Cert, ref t: Str, by: x509.Cert, ref roots: x509.Pool,
+  root: Bool, now: i64, purpose: i64, left: x509.Budget
 ) -> x509.Tried {
   let mk(signatures, work) = left;
   let none = x509.Budget.mk(0, 0);
@@ -1114,11 +1313,50 @@ proc x509.try(
       x509.Tried.wrong(x509.Why.bad_signature, x509.Budget.mk(signatures - 1, work))
     } else {
       match x509.may_name(p, path, t, by, work) {
-        yes(work) => x509.Tried.good(x509.Budget.mk(signatures - 1, work)),
+        yes(work) => {
+          let left = x509.Budget.mk(signatures - 1, work);
+          let needs = match roots.need {
+            all => true,
+            first => path.count == 1,
+            none => false,
+          };
+          match x509.record(arc.at(roots.lists), p.s, c, t, by, now) {
+            good => x509.Tried.good(left),
+            revoked => x509.Tried.wrong(x509.Why.revoked, left),
+            unknown => if needs {
+              x509.Tried.wrong(x509.Why.unlisted, left)
+            } else {
+              x509.Tried.good(left)
+            },
+          }
+        },
         no => x509.Tried.wrong(x509.Why.forbidden_name, x509.Budget.mk(signatures - 1, work)),
         too_much => x509.Tried.wrong(x509.Why.too_much, none),
       }
     },
+  }
+}
+
+// Whether a list names the certificate `c` in `s`, which is trusted, as revoked. Whoever signed it need not be there: the list has
+// the name and the key. What has signed itself is not looked up, since a list by a key that is no longer good says nothing.
+proc x509.struck(ref l: x509.Lists, ref s: Str, c: x509.Cert) -> Bool {
+  if vec.len(l.all) == 0 {
+    false
+  } else {
+    let r = x509.serial(s, c);
+    let serial = text.slice(s, r.from, r.to);
+    let said = for x in l.all with said: Bool = false {
+      let itself = c.own && x.kind == c.kind && der.is(s, c.key.from, c.key.to, x.key);
+      if itself || !der.is(s, c.issuer.from, c.issuer.to, x.issuer) || !set.has(x.revoked, serial) {
+        said
+      } else {
+        // Another authority of the same name may have given the same number.
+        let by = c with { kind = x.kind, key = x509.Range.mk(0, Str.len(x.key)) };
+        if x509.issued(s, c, x.key, by) { break(true) } else { said }
+      }
+    };
+    Str.drop(serial);
+    said
   }
 }
 
@@ -1132,6 +1370,7 @@ type x509.Climbed {
 fn x509.worse(a: x509.Why, b: x509.Why) -> x509.Why {
   match a {
     too_much => a,
+    revoked => a,
     _ => match b {
       unknown_issuer => a,
       _ => b,
@@ -1156,12 +1395,22 @@ proc x509.climb(
   ) -> x509.Climbed {
     let some(r) = x509.cert(roots, i) else { none => break(x509.Climbed.lost(why, left)) };
     if x509.same_range(p.s, c.all, roots.s, r.all) {
-      break(x509.Climbed.found)
+      break(
+        if x509.struck(arc.at(roots.lists), p.s, c) {
+          x509.Climbed.lost(x509.Why.revoked, left)
+        } else {
+          x509.Climbed.found
+        }
+      )
     } else if !x509.same_range(p.s, c.issuer, roots.s, r.subject) {
       continue(i + 1, why, left)
     } else {
-      match x509.try(p, path, c, roots.s, r, true, now, purpose, left) {
-        good(left) => break(x509.Climbed.found),
+      match x509.try(p, path, c, roots.s, r, roots, true, now, purpose, left) {
+        good(left) => if x509.struck(arc.at(roots.lists), roots.s, r) {
+          continue(i + 1, x509.Why.revoked, left)
+        } else {
+          break(x509.Climbed.found)
+        },
         wrong(w, left) => continue(i + 1, x509.worse(why, w), left),
       }
     }
@@ -1175,7 +1424,7 @@ proc x509.climb(
       if 63 < i || x509.is_on(path, i) || !x509.same_range(p.s, c.issuer, p.s, r.subject) {
         continue(i + 1, why, left)
       } else {
-        match x509.try(p, path, c, p.s, r, false, now, purpose, left) {
+        match x509.try(p, path, c, p.s, r, roots, false, now, purpose, left) {
           wrong(w, left) => continue(i + 1, x509.worse(why, w), left),
           good(left) => {
             let next = x509.Path.mk(i64.or(path.bits, i64.shl(i, 6 * path.count)), path.count + 1);

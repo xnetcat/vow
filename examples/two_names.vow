@@ -1,0 +1,119 @@
+// An HTTPS server with two names, each with a certificate of its own. It reads the files again after every PAUSE seconds, so a renewed certificate is
+// shown without a new start. For a trial on this machine `openssl` makes both:
+//
+//     for n in one two; do
+//       openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 \
+//         -subj /CN=$n.localhost -addext subjectAltName=DNS:$n.localhost -keyout $n.key -out $n.pem
+//     done
+//     vow run examples/two_names.vow -- 8443 3600
+//     curl --cacert two.pem https://two.localhost:8443/
+//
+// Without a port it takes any that is free. It listens on 127.0.0.1 only, and ends at Ctrl-C.
+
+import "std/env.vow";
+import "std/http.vow";
+
+proc fail(ref what: Str, code: i64) {
+  let s = tls.message(code);
+  io.eprint_line($"{what}: {s}");
+  Str.drop(s)
+}
+
+// Who asks for another name than these two is refused.
+proc names() -> tls.Identified {
+  let one = tls.identity("one.pem", "one.key")?;
+  let two = tls.identity("two.pem", "two.key")?;
+  let both = tls.also(one, two)?;
+  tls.Identified.ok(http.with_two(tls.only_named(both)))
+}
+
+// Files that cannot be used, as when one of them is new and its key is not yet, leave the server with what it has.
+proc renew(ref live: tls.Live, ref s: task.Stop, pause: i64) {
+  loop () -> Unit {
+    if task.sleep(s, pause) {
+      match names() {
+        ok(id) => tls.exchange(live, id),
+        error(code) => fail("the certificates", code),
+      }
+      continue()
+    } else {
+      break(Unit.unit)
+    }
+  }
+}
+
+// `http.name_of` is the name for which the client has a certificate. The field `host` may say something else, and then it gets 421: a client of HTTP/2
+// tries again with a new connection.
+proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+  let name = http.name_of(w);
+  let host = http.get(q.headers, "host", "");
+  // `Shop.test.:8443` has the name `shop.test`, too.
+  let port = option.or(text.find_byte(host, ':', 0), Str.len(host));
+  let end = if text.byte_at(host, port - 1) == '.' { port - 1 } else { port };
+  let asked = text.slice(host, 0, end);
+  let same = text.same_ignoring_case(asked, name);
+  Str.drop(asked);
+  let r = if same {
+    http.text(200, $"This is {name}, and you asked for {q.target}.\n")
+  } else {
+    http.text(421, "This connection is for another name.\n")
+  };
+  Str.drop(name);
+  Str.drop(host);
+  http.drop_request(q);
+  http.Step.go(http.respond(w, r))
+}
+
+proc serve(l: net.Listener, live: tls.Live, ref s: task.Stop) -> io.Done {
+  let r = http.serve_front_until(
+    l, http.Front.live(live), 16, http.limits(), s, 5000000000, answer
+  );
+  task.stop(s);
+  r
+}
+
+proc number(ref a: text.List, at: i64, other: i64) -> i64 {
+  let s = text.nth(a, at, "");
+  let n = option.or(text.parse_i64(s), other);
+  Str.drop(s);
+  n
+}
+
+proc main() -> i64 {
+  let ok(a) = env.args() else { error(code) => 2 };
+  let port = number(a, 0, 0);
+  let pause = std.max(1, std.min(number(a, 1, 3600), 1000000));
+  text.drop_list(a);
+  let ok(id) = names() else {
+    error(code) => {
+      fail("the certificates", code);
+      1
+    },
+  };
+  let live = tls.live(id);
+  let s = task.new();
+  task.on_signals(s);
+  let code = match net.listen(net.local(port)) {
+    error(code) => {
+      fail("listen", code);
+      1
+    },
+    ok(l) => {
+      match net.listener_address(l) {
+        ok(at) => std.print_line(std.push_i64("listening on port ", net.port(at))),
+        error(code) => fail("the address", code),
+      }
+      par let done = serve(l, tls.clone_live(live), s), u = renew(live, s, pause * 1000000000);
+      match done {
+        ok => 0,
+        error(code) => {
+          fail("serve", code);
+          1
+        },
+      }
+    },
+  };
+  task.drop(s);
+  tls.drop_live(live);
+  code
+}

@@ -1,0 +1,96 @@
+// How long a large list of revoked certificates takes. `lists DIR` with the files that `crls.mjs large` writes prints what the list says about
+// two certificates, and then the milliseconds for reading it in DER and in PEM, and the nanoseconds for looking one up.
+import "std/crypto/crl.vow";
+import "std/env.vow";
+import "std/fs.vow";
+import "std/time.vow";
+
+proc read(ref dir: Str, ref name: Str) -> Str {
+  let path = $"{dir}/{name}";
+  let r = match fs.read(path) {
+    ok(s) => s,
+    error(code) => "",
+  };
+  Str.drop(path);
+  r
+}
+
+proc pool(ref dir: Str, ref name: Str) -> x509.Pool {
+  let s = read(dir, name);
+  let p = x509.roots(s);
+  Str.drop(s);
+  p
+}
+
+proc load(ref dir: Str, ref name: Str, ref root: x509.Pool) -> x509.Lists {
+  let s = read(dir, name);
+  let start = time.monotonic();
+  let l = match crl.add(crl.new(), s, root) {
+    ok(l) => l,
+    bad(l, why) => {
+      std.print_line(crl.say(why));
+      l
+    },
+  };
+  Str.drop(s);
+  print_line($"{name} ms: {i64.div(time.monotonic() - start, 1000000)}");
+  l
+}
+
+proc judge(ref what: Str, ref sent: x509.Pool, ref roots: x509.Pool) {
+  let s = match x509.verify(sent, roots, "www.example.com", 1800000000) {
+    fine => "fine",
+    wrong(why) => x509.say(why),
+  };
+  print_line($"{what}: {s}");
+  Str.drop(s)
+}
+
+// Looks for the certificate `count` times.
+proc search(ref sent: x509.Pool, ref roots: x509.Pool, count: i64) {
+  match x509.cert(sent, 0) {
+    none => Unit.unit,
+    some(c) => match x509.cert(roots, 0) {
+      none => Unit.unit,
+      some(by) => {
+        let start = time.monotonic();
+        let found = for i in 0..count with n: i64 = 0 {
+          match x509.record(arc.at(roots.lists), sent.s, c, roots.s, by, 1800000000) {
+            revoked => n + 1,
+            _ => n,
+          }
+        };
+        print_line(
+          $"found {found} times, ns for one: {i64.div(time.monotonic() - start, std.max(1, count))}"
+        );
+      },
+    },
+  }
+}
+
+proc main() -> i64 {
+  let ok(args) = env.args() else { error(code) => code };
+  let dir = text.nth(args, 0, ".");
+  text.drop_list(args);
+  let root = pool(dir, "root.pem");
+  let good = pool(dir, "good.pem");
+  let bad = pool(dir, "bad.pem");
+  x509.drop_lists(load(dir, "list.pem", root));
+  let l = load(dir, "list.der", root);
+  let roots = crl.trust(root, l);
+  judge("good", good, roots);
+  judge("bad", bad, roots);
+  // One for each of so many connections: with a copy of the list this would be tens of gigabytes.
+  let all = for i in 0..20000 with v: vec.Vec(x509.Pool) = vec.new() {
+    vec.push(v, x509.clone(roots))
+  };
+  print_line($"pools: {vec.len(all)}");
+  vec.drain(all, x509.drop);
+  search(good, roots, 200000);
+  search(bad, roots, 200000);
+  x509.drop(roots);
+  x509.drop(good);
+  x509.drop(bad);
+  Str.drop(dir);
+  0
+}

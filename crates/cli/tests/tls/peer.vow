@@ -383,7 +383,7 @@ fn copied(ref s: option.Owned(tls.Session)) -> option.Owned(tls.Session) {
     some(s) => option.Owned.some(
       tls.Session.mk(
         s.suite, Str.clone(s.key), Str.clone(s.ticket), s.add, s.since, s.until, Str.clone(s.host),
-        s.checked
+        s.checked, Str.clone(s.lists)
       ),
     ),
   }
@@ -580,14 +580,14 @@ proc shake(ref w: World, turn: i64, change: Change) -> Both {
   let begun = if w.twice {
     begin_wrong(w.host, w.protocol, old)
   } else {
-    tls.begin(w.host, w.protocol, old, w.strict)
+    tls.begin(w.host, w.protocol, w.roots, old, w.strict)
   };
   let ok(c, hello) = begun else {
     error(code) => Both.mk(Client.failed(code), Server.failed(code), 0, 0),
   };
   loop (
     c: Client = Client.waits(c),
-    s: Server = Server.waits(tls.Server.hello("", 0, 0), tls.Keys.open),
+    s: Server = Server.waits(tls.Server.hello("", 0, 0, ""), tls.Keys.open),
     to_server: text.List = text.List.cons(hello, text.List.nil),
     to_client: text.List = text.List.nil, n: i64 = 0, size: i64 = 0
   ) -> Both {
@@ -811,8 +811,9 @@ proc session_of(ref w: World) -> option.Owned(tls.Session) {
         ok(a) => a,
         bad(a) => a,
       };
-      let mk(protocol, peer, ticket, source, session) = about;
+      let mk(protocol, name, peer, ticket, source, session) = about;
       Str.drop(protocol);
+      Str.drop(name);
       Str.drop(peer);
       Str.drop(ticket);
       tls.drop_source(source);
@@ -1461,7 +1462,8 @@ proc idle_records(ref l: net.Listener, port: i64) -> Unit {
 // hello again, or the error. `group`: whether another key is wished for, too.
 proc cookie(ref content: Str, group: Bool) -> i64 {
   let host = "localhost";
-  let r = match tls.begin(host, "", tls.no_session(), false) {
+  let roots = x509.empty();
+  let r = match tls.begin(host, "", roots, tls.no_session(), false) {
     error(code) => code,
     ok(c, hello) => {
       let s = Str.concat(
@@ -1474,7 +1476,6 @@ proc cookie(ref content: Str, group: Bool) -> i64 {
       let e = if group { tls.extension(e, 51, "\x00\x17") } else { e };
       let m = tls.framed(2, tls.put(s, 2, tls.extension(e, 44, Str.clone(content))));
       Str.drop(hello);
-      let roots = x509.empty();
       let me = tls.nobody();
       let r = match tls.client_step(c, m, host, "", roots, me, false, 0) {
         again(c, reply) => {
@@ -1504,11 +1505,11 @@ proc cookie(ref content: Str, group: Bool) -> i64 {
         fail(code) => code,
       };
       Str.drop(m);
-      x509.drop(roots);
       tls.free_identity(me);
       r
     },
   };
+  x509.drop(roots);
   Str.drop(host);
   r
 }
@@ -1578,39 +1579,83 @@ proc comes_to(
   drop_world(w)
 }
 
-type Edit { key, ticket, host, old, suite, add, checked(until: i64) }
+type Edit { key, ticket, host, old, suite, add, checked(until: i64), lists }
 
 // A session that somebody has changed.
 fn edited(s: option.Owned(tls.Session), e: Edit) -> option.Owned(tls.Session) {
   match s {
     none => tls.no_session(),
-    some(s) => {
-      let mk(suite, key, ticket, add, since, until, host, checked) = s;
-      let s = match e {
+    some(s) => option.Owned.some(
+      match e {
         key => {
+          let mk(suite, key, ticket, add, since, until, host, checked, lists) = s;
           Str.drop(key);
           tls.Session.mk(
-            suite, "0123456789abcdef0123456789abcdef", ticket, add, since, until, host, checked
+            suite, "0123456789abcdef0123456789abcdef", ticket, add, since, until, host, checked,
+            lists
           )
         },
         ticket => {
+          let mk(suite, key, ticket, add, since, until, host, checked, lists) = s;
           let n = Str.len(ticket);
           let last = text.byte_at(ticket, n - 1);
           let ticket = text.push_byte(text.truncate(ticket, n - 1), if last == 7 { 8 } else { 7 });
-          tls.Session.mk(suite, key, ticket, add, since, until, host, checked)
+          tls.Session.mk(suite, key, ticket, add, since, until, host, checked, lists)
         },
         host => {
+          let mk(suite, key, ticket, add, since, until, host, checked, lists) = s;
           Str.drop(host);
-          tls.Session.mk(suite, key, ticket, add, since, until, "another.test", checked)
+          tls.Session.mk(suite, key, ticket, add, since, until, "another.test", checked, lists)
         },
-        old => tls.Session.mk(suite, key, ticket, add, since, 1000000000, host, checked),
-        suite => tls.Session.mk(4866, key, ticket, add, since, until, host, checked),
-        checked(until1) => tls.Session.mk(suite, key, ticket, add, since, until, host, until1),
-        add => tls.Session.mk(suite, key, ticket, 4294967295, since, until, host, checked),
-      };
-      option.Owned.some(s)
-    },
+        lists => {
+          let mk(suite, key, ticket, add, since, until, host, checked, lists) = s;
+          Str.drop(lists);
+          tls.Session.mk(suite, key, ticket, add, since, until, host, checked, "others")
+        },
+        old => s with { until = 1000000000 },
+        suite => s with { suite = 4866 },
+        checked(until) => s with { checked = until },
+        add => s with { add = 4294967295 },
+      },
+    ),
   }
+}
+
+proc who_may_go_on(
+  ref id: tls.Identity, ref roots: x509.Pool, ref host: Str, ref old: option.Owned(tls.Session)
+) {
+  // Who has to see that the certificate was not revoked goes on only with a session that knows it. This server does not say it.
+  expect("what a server without an answer has shown", tls.checked_of(old), 0);
+  comes_to(
+    with_strict(
+      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() + 1000)))
+    ),
+    "strict, with a session that knows", 0, 5, false, false, ""
+  );
+  comes_to(
+    with_strict(with_old(world(id, roots, host, ""), copied(old))),
+    "strict, with a session that does not know", 4011, 0, false, false, ""
+  );
+  comes_to(
+    with_strict(
+      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() - 1)))
+    ),
+    "strict, with a session that knew", 4011, 0, false, false, ""
+  );
+  // The proof is made with another hash than the server's.
+  comes_to(
+    with_old(world(id, roots, host, ""), edited(copied(old), Edit.suite)), "with another cipher",
+    2051, 0, false, false, ""
+  );
+  // Who has to show a certificate cannot use a session instead.
+  comes_to(
+    asking(with_old(world(id, roots, host, ""), copied(old)), roots, true),
+    "a session in place of a certificate", 2116, 0, false, false, ""
+  );
+  comes_to(
+    asking(with_old(world(id, roots, host, ""), copied(old)), roots, false),
+    "a session where a certificate is wanted", 0, 9, true, false, ""
+  )
 }
 
 proc sessions(ref id: tls.Identity, ref other: tls.Identity, ref roots: x509.Pool) -> Unit {
@@ -1673,40 +1718,19 @@ proc sessions(ref id: tls.Identity, ref other: tls.Identity, ref roots: x509.Poo
     with_old(world(id, roots, host, ""), edited(copied(old), Edit.add)), "with another age", 0, 5,
     false, false, ""
   );
-  // Who has to see that the certificate was not revoked goes on only with a session that knows it. This server does not say it.
-  expect("what a server without an answer has shown", tls.checked_of(old), 0);
-  comes_to(
-    with_strict(
-      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() + 1000)))
-    ),
-    "strict, with a session that knows", 0, 5, false, false, ""
-  );
-  comes_to(
-    with_strict(with_old(world(id, roots, host, ""), copied(old))),
-    "strict, with a session that does not know", 4011, 0, false, false, ""
-  );
-  comes_to(
-    with_strict(
-      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() - 1)))
-    ),
-    "strict, with a session that knew", 4011, 0, false, false, ""
-  );
-  // The proof is made with another hash than the server's.
-  comes_to(
-    with_old(world(id, roots, host, ""), edited(copied(old), Edit.suite)), "with another cipher",
-    2051, 0, false, false, ""
-  );
-  // Who has to show a certificate cannot use a session instead.
-  comes_to(
-    asking(with_old(world(id, roots, host, ""), copied(old)), roots, true),
-    "a session in place of a certificate", 2116, 0, false, false, ""
-  );
-  comes_to(
-    asking(with_old(world(id, roots, host, ""), copied(old)), roots, false),
-    "a session where a certificate is wanted", 0, 9, true, false, ""
-  );
+  who_may_go_on(id, roots, host, old);
   tls.free_session(old);
   Str.drop(host)
+}
+
+// A session that was made when others were on record as revoked.
+proc listed(ref id: tls.Identity, ref roots: x509.Pool) -> Unit {
+  let w = world(id, roots, "localhost", "");
+  let old = session_of(w);
+  comes_to(
+    with_old(w, edited(old, Edit.lists)), "with a session from before another list", 0, 7, true,
+    false, ""
+  )
 }
 
 // `me`: signed by `roots` for clients.
@@ -1798,7 +1822,8 @@ proc protocols(ref id: tls.Identity, ref roots: x509.Pool) -> Unit {
 proc hello_with(
   ref old: option.Owned(tls.Session), suite: i64, ref index: Str, again: Bool
 ) -> i64 {
-  match tls.begin("localhost", "", copied(old), false) {
+  let roots = x509.empty();
+  let r = match tls.begin("localhost", "", roots, copied(old), false) {
     error(code) => code,
     ok(c, hello) => {
       let s = if again {
@@ -1823,7 +1848,6 @@ proc hello_with(
       let e = tls.extension(e, 41, Str.clone(index));
       let m = tls.framed(2, tls.put(text.push_byte(s, 0), 2, e));
       Str.drop(hello);
-      let roots = x509.empty();
       let me = tls.nobody();
       let r = match tls.client_step(c, m, "localhost", "", roots, me, false, 0) {
         again(c, reply) => {
@@ -1851,11 +1875,12 @@ proc hello_with(
         fail(code) => code,
       };
       Str.drop(m);
-      x509.drop(roots);
       tls.free_identity(me);
       r
     },
-  }
+  };
+  x509.drop(roots);
+  r
 }
 
 proc answers(ref id: tls.Identity, ref roots: x509.Pool) -> Unit {
@@ -1880,7 +1905,7 @@ proc answers(ref id: tls.Identity, ref roots: x509.Pool) -> Unit {
 // A ticket in place of others that a client must not keep.
 proc kept(ref m: Str) -> i64 {
   let a = tls.About.mk(
-    "", "", "", tls.Source.some(4865, ecdsa.repeated(32, 1), "localhost", 9000000000, 0),
+    "", "", "", "", tls.Source.some(4865, ecdsa.repeated(32, 1), "localhost", 9000000000, 0, ""),
     tls.no_session()
   );
   match tls.keep(m, 0, Str.len(m), a) {
@@ -1930,6 +1955,7 @@ proc again(ref a: text.List) -> Unit {
                 error(code) => fail("identity", code),
                 ok(me) => {
                   sessions(id, other, roots);
+                  listed(id, roots);
                   clients(id, me, other, roots);
                   protocols(id, roots);
                   answers(id, roots);

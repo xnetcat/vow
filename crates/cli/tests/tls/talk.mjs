@@ -344,7 +344,7 @@ const sessions = async () => {
   {
     const r = await run(PEER, ["again", ids.p256.chain, ids.p256.key, roots, mine.p256.chain, mine.p256.key]);
     const lines = r.out.toString().trim().split("\n"), bad = lines.filter((l) => !l.startsWith("ok "));
-    check("in memory", clean(r) && r.err === "" && lines.length === 140 && bad.length === 0, r.err + bad.join("; ") + lines.length);
+    check("in memory", clean(r) && r.err === "" && lines.length === 145 && bad.length === 0, r.err + bad.join("; ") + lines.length);
   }
   // Our client comes back to OpenSSL's server, which has to say that it knows it.
   for (const suite of suites) for (const args of [[], ["-stateless"], ["-groups", "P-256"], ["-no_ticket"]]) {
