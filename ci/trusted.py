@@ -41,6 +41,19 @@ FORMS = {
     "update.rs": "`x with { f = e }`, as a `match` that builds the value again",
 }
 
+# Files of `crates/arith/src` that write down why something is proved. The second checker reads that with code of its own and believes nothing
+# else, and whether the kernel accepts something does not depend on it.
+CERTIFICATES = {
+    "trace.rs": "what the solver notes while it works",
+    "write.rs": "the steps of a proof out of these notes",
+}
+
+# Files of `crates/recheck/src` that read it.
+READER = ("numbers.rs", "certificate.rs", "certificate/form.rs", "certificate/poly.rs", "certificate/rules.rs")
+
+# Files of `crates/recheck/src` that decide nothing: they put a certificate into other words for `apps/vcheck`, which checks what it gets.
+PLANS = ("question.rs", "certificate/plan.rs")
+
 # Files of `crates/recheck/src` that check ownership a second time.
 OWNERSHIP = ("own.rs", "hidden.rs")
 
@@ -95,7 +108,7 @@ def main():
     axioms = declared("axiom")
     types = [line for _, line in declared("builtin type")]
     builtins = declared("builtin")
-    apart = {"kernel": {**SEARCH, **FORMS}, "recheck": OWNERSHIP}
+    apart = {"kernel": {**SEARCH, **FORMS}, "recheck": (*OWNERSHIP, *READER, *PLANS), "arith": CERTIFICATES}
     for crate, names in apart.items():
         for name in names:
             if not (ROOT / "crates" / crate / "src" / name).is_file():
@@ -104,12 +117,15 @@ def main():
     search, forms = (f"{lines('kernel', only=files):,}" for files in (SEARCH, FORMS))
     to_c = f"{lines('', only=TO_C):,}"
     ownership = f"{lines('recheck', only=OWNERSHIP):,}"
+    reader = f"{lines('recheck', only=READER):,}"
+    writer = f"{lines('arith', only=CERTIFICATES):,}"
+    plans = f"{lines('recheck', only=PLANS):,}"
     windows = f"{lines('backend', only=['x86win/system.rt']):,}"
     outside = sum(len(re.findall(r"^builtin (?!type )", (ROOT / f"std/{name}.vow").read_text(), re.M)) for name in OUTSIDE)
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
-    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership, "
+    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership, {reader} there for certificates and {writer} that write them, {plans} that write plans, "
           f"and {to_c} between a program and C, {windows} of the runtime for Windows")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
@@ -122,6 +138,9 @@ def main():
         + [(r"(\| what writes out [^|]*\| )[\d,]+( lines)", forms)]
         + [(r"(\| the code between a program and C[^|]*\| )[\d,]+( lines)", to_c)]
         + [(r"(\| the second ownership checker[^|]*\| )[\d,]+( lines)", ownership)]
+        + [(r"(\| the reader of certificates[^|]*\| )[\d,]+( lines)", reader)]
+        + [(r"(\| what writes certificates[^|]*\| )[\d,]+( lines)", writer)]
+        + [(r"(\| what writes plans[^|]*\| )[\d,]+( lines)", plans)]
         + [(r"(`system\.rt` in `crates/backend/src/x86win`: )[\d,]+( lines)", windows)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]
@@ -135,6 +154,7 @@ def main():
         + [(r"(<tr><th scope=\"row\">The search for proofs</th><td>)[\d,]+( lines)", search)]
         + [(r"(<tr><th scope=\"row\">Short forms</th><td>)[\d,]+( lines)", forms)]
         + [(r"(<tr><th scope=\"row\">The second ownership checker</th><td>)[\d,]+( lines)", ownership)]
+        + [(r"(<tr><th scope=\"row\">The second check of arithmetic</th><td>)[\d,]+( lines)", reader)]
         + [(r"(<tr><th scope=\"row\">Laws of [^<]*</th><td>)\d+( axioms)", str(len(axioms)))],
     }
     wrong = 0

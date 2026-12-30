@@ -1,0 +1,625 @@
+// Plans: a certificate as this program follows it. `tt.follows` checks one, step by step, and `tt.follows_true` says what a yes means: whatever
+// numbers and truth values the terms have that are not arithmetic, if all facts hold, so does the goal.
+import "plan.vow";
+
+// ----- The facts so far -----
+
+// The last one has the number 0.
+type tt.Facts { none, more(f: tt.num.Fact, rest: tt.Facts) }
+fn tt.Facts.at(fs: tt.Facts, i: i64) -> tt.num.Fact {
+  match fs {
+    none => tt.num.small(0, 0),
+    more(f, rest) => if i == 0 { f } else { tt.Facts.at(rest, i - 1) },
+  }
+}
+fn tt.Facts.hold(fs: tt.Facts, us: i64 -> natural.N) -> Type {
+  (i: i64) -> tt.num.holds(tt.Facts.at(fs, i), us)
+}
+fn tt.Facts.none_hold(us: i64 -> natural.N) -> tt.Facts.hold(tt.Facts.none, us) {
+  fn(i) => tt.num.small_holds(0, 0, us)
+}
+fn tt.Facts.more_hold(
+  f: tt.num.Fact, fs: tt.Facts, us: i64 -> natural.N, p: tt.num.holds(f, us),
+  all: tt.Facts.hold(fs, us)
+) -> tt.Facts.hold(tt.Facts.more(f, fs), us) {
+  fn(i) => match i == 0 as b returns tt.num.holds(if b { f } else { tt.Facts.at(fs, i - 1) }, us) {
+    true => p,
+    false => all(i - 1),
+  }
+}
+
+// ----- The steps -----
+
+type tt.Step {
+  given(i: i64), // what the literal number `i` says
+  node(t: tt.Term), // a term of arithmetic, and its parts
+  range(t: tt.Term), // a number is one of 64 bits
+  free(r: tt.num.Row), // nothing is at most `r`
+  top, // 2^62 is this number
+  whole, // 2^64 is near 0
+  sum(f: i64, i: i64, a: Bool, g: i64, j: i64, b: Bool), // `f` times one fact and `g` times another; `a` and `b`: turned round
+  close(i: i64, j: i64, k: i64), // near, and less than 2^64 apart, is equal
+  divide(i: i64, d: i64, q: tt.num.Row, r: i64, s: i64), // a common divisor, rounded
+}
+fn tt.num.Fact.turned(x: tt.num.Fact, b: Bool) -> tt.num.Fact {
+  if b { tt.num.Fact.turn(x) } else { x }
+}
+fn tt.num.Fact.turns(x: tt.num.Fact, b: Bool) -> Bool { !b || !(x.of == tt.num.Sort.at_most) }
+fn tt.num.turned_holds(
+  x: tt.num.Fact, b: Bool, us: i64 -> natural.N, p: tt.num.holds(x, us)
+) -> tt.num.holds(tt.num.Fact.turned(x, b), us)
+  where tt.num.Fact.turns(x, b) {
+  match b as b returns (ok: tt.num.Fact.turns(x, b)) -> tt.num.holds(tt.num.Fact.turned(x, b), us) {
+    true => fn(ok) => tt.num.turn_holds(x, us, p),
+    false => fn(ok) => p,
+  } (auto)
+}
+fn tt.num.Fact.near(x: tt.num.Fact) -> Bool { x.of == tt.num.Sort.near }
+fn tt.num.closes(x: tt.num.Fact, y: tt.num.Fact, z: tt.num.Fact) -> Bool {
+  tt.num.Fact.near(x) && tt.num.Fact.eq(y, tt.num.within(x.row))
+    && tt.num.Fact.eq(z, tt.num.within(tt.num.Row.flip(x.row))) && tt.num.within_ok(x.row)
+    && tt.num.within_ok(tt.num.Row.flip(x.row))
+}
+fn tt.num.closes_holds(
+  x: tt.num.Fact, y: tt.num.Fact, z: tt.num.Fact, us: i64 -> natural.N,
+  unit: Eq(natural.N, us(0), tt.num.unit()), p: tt.num.holds(x, us), q: tt.num.holds(y, us),
+  r: tt.num.holds(z, us)
+) -> tt.num.holds(tt.num.Fact.fact(tt.num.Sort.equal, x.row), us)
+  where tt.num.closes(x, y, z) {
+  let a = tt.num.within(x.row);
+  let b = tt.num.within(tt.num.Row.flip(x.row));
+  let l: natural.N = tt.num.Row.side(x.row, false, us);
+  let m: natural.N = tt.num.Row.side(x.row, true, us);
+  let h = fn(f: tt.num.Fact) => tt.num.holds(f, us);
+  tt.num.close_holds(
+    x.row, us, unit,
+    eq.subst(
+      tt.num.Sort, fn(k: tt.num.Sort) => tt.num.says(k, l, m), x.of, tt.num.Sort.near,
+      tt.num.Sort.eq_true(x.of, tt.num.Sort.near), p
+    ),
+    eq.subst(tt.num.Fact, h, y, a, tt.num.Fact.eq_true(y, a), q),
+    eq.subst(tt.num.Fact, h, z, b, tt.num.Fact.eq_true(z, b), r)
+  )
+}
+
+fn tt.num.sums(f: i64, x: tt.num.Fact, a: Bool, g: i64, y: tt.num.Fact, b: Bool) -> Bool {
+  tt.num.Fact.turns(x, a) && tt.num.Fact.turns(y, b)
+    && tt.num.Fact.ok(f, tt.num.Fact.turned(x, a), g, tt.num.Fact.turned(y, b))
+}
+fn tt.num.sums_holds(
+  f: i64, x: tt.num.Fact, a: Bool, g: i64, y: tt.num.Fact, b: Bool, us: i64 -> natural.N,
+  p: tt.num.holds(x, us), q: tt.num.holds(y, us), ok: Eq(Bool, tt.num.sums(f, x, a, g, y, b), true)
+) -> tt.num.holds(tt.num.Fact.sum(f, tt.num.Fact.turned(x, a), g, tt.num.Fact.turned(y, b)), us) {
+  let ta = tt.num.Fact.turns(x, a);
+  let tb = tt.num.Fact.turns(y, b);
+  let both = tt.num.Fact.ok(f, tt.num.Fact.turned(x, a), g, tt.num.Fact.turned(y, b));
+  let rest: Eq(Bool, tb && both, true) = tt.both_right(ta, tb && both, ok);
+  tt.num.sum_holds(
+    f, tt.num.Fact.turned(x, a), g, tt.num.Fact.turned(y, b), us,
+    tt.num.turned_holds(x, a, us, p, tt.both_left(ta, tb && both, ok)),
+    tt.num.turned_holds(y, b, us, q, tt.both_left(tb, both, rest)), tt.both_right(tb, both, rest)
+  )
+}
+
+// What the step adds, and whether it may.
+fn tt.Step.fact(s: tt.Step, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts) -> tt.num.Fact {
+  match s {
+    given(i) => tt.Told.fact(tt.told(l, tt.Lits.at(ls, i)), ts),
+    node(t) => tt.Pair.fact(tt.Terms.node(ts, l, t)),
+    range(t) => tt.Terms.range(ts, t),
+    free(r) => tt.num.Fact.fact(tt.num.Sort.at_most, r),
+    top => tt.num.top(),
+    whole => tt.num.whole(),
+    sum(f, i, a, g, j, b) => tt.num.Fact.sum(
+      f, tt.num.Fact.turned(tt.Facts.at(fs, i), a), g, tt.num.Fact.turned(tt.Facts.at(fs, j), b)
+    ),
+    close(i, _, _) => tt.num.Fact.fact(tt.num.Sort.equal, tt.Facts.at(fs, i).row),
+    divide(_, _, q, _, _) => tt.num.Fact.fact(tt.num.Sort.at_most, q),
+  }
+}
+fn tt.Step.ok(s: tt.Step, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts) -> Bool {
+  match s {
+    given(i) => tt.Told.ok(tt.told(l, tt.Lits.at(ls, i)), ts),
+    node(t) => tt.Pair.fine(tt.Terms.node(ts, l, t)),
+    range(t) => tt.Terms.range_ok(ts, t),
+    free(r) => tt.num.Row.free(r),
+    top => true,
+    whole => true,
+    sum(f, i, a, g, j, b) => tt.num.sums(f, tt.Facts.at(fs, i), a, g, tt.Facts.at(fs, j), b),
+    close(i, j, k) => tt.num.closes(tt.Facts.at(fs, i), tt.Facts.at(fs, j), tt.Facts.at(fs, k)),
+    divide(i, d, q, r, s) => tt.num.divides(d, q, r, s, tt.Facts.at(fs, i)),
+  }
+}
+fn tt.Step.holds(
+  s: tt.Step, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts, w: tt.Term -> i64,
+  v: tt.Term -> Bool, hold: tt.Lits.hold(ls, l, w, v),
+  all: tt.Facts.hold(fs, tt.Terms.us(ts, l, w)), ok: Eq(Bool, tt.Step.ok(s, l, ts, ls, fs), true)
+) -> tt.num.holds(tt.Step.fact(s, l, ts, ls, fs), tt.Terms.us(ts, l, w)) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w);
+  let unit: Eq(natural.N, us(0), tt.num.unit()) = auto;
+  match s as s returns (ok: Eq(Bool, tt.Step.ok(s, l, ts, ls, fs), true)) -> tt.num.holds(
+    tt.Step.fact(s, l, ts, ls, fs), us
+  ) {
+    given(i) => fn(ok) => tt.Told.fact_holds(
+      tt.told(l, tt.Lits.at(ls, i)), ts, l, w, ok,
+      tt.told_is(l, w, v, tt.Lits.at(ls, i), tt.Lits.at_holds(ls, i, l, w, v, hold))
+    ),
+    node(t) => fn(ok) => tt.Pair.fact_holds(
+      tt.Terms.node(ts, l, t), us,
+      tt.Terms.node_is(
+        ts, l, w, t,
+        tt.both_left(
+          tt.Terms.node(ts, l, t).ok,
+          tt.num.apart_ok(tt.Terms.node(ts, l, t).a, tt.Terms.node(ts, l, t).b), ok
+        ),
+      ),
+      ok
+    ),
+    range(t) => fn(ok) => tt.Terms.range_holds(ts, l, w, t, ok),
+    free(r) => fn(ok) => tt.num.Row.free_holds(r, us, ok),
+    top => fn(ok) => tt.num.top_holds(us, unit),
+    whole => fn(ok) => tt.num.whole_holds(us, unit),
+    sum(f, i, a, g, j, b) => fn(ok) => tt.num.sums_holds(
+      f, tt.Facts.at(fs, i), a, g, tt.Facts.at(fs, j), b, us, all(i), all(j), ok
+    ),
+    close(i, j, k) => fn(ok) => tt.num.closes_holds(
+      tt.Facts.at(fs, i), tt.Facts.at(fs, j), tt.Facts.at(fs, k), us, unit, all(i), all(j), all(k),
+      ok
+    ),
+    divide(i, d, q, r, s) => fn(ok) => tt.num.divides_holds(
+      d, q, r, s, tt.Facts.at(fs, i), us, all(i), ok
+    ),
+  } (ok)
+}
+
+// ----- The plan -----
+
+// `x` and `y` are different numbers.
+type tt.Apart { none, some(x: tt.Term, y: tt.Term) }
+fn tt.Test.apart(e: tt.Test, b: Bool) -> tt.Apart {
+  match e {
+    none => tt.Apart.none,
+    some(op, x, y) => if op == 10 && !b { tt.Apart.some(x, y) } else { tt.Apart.none },
+  }
+}
+fn tt.Lit.apart(f: tt.Lit, l: tt.Defs) -> tt.Apart {
+  match f {
+    same(x, y, b) => if b { tt.Apart.none } else { tt.Apart.some(x, y) },
+    test(c, b) => tt.Test.apart(tt.test(l, c), b),
+    other => tt.Apart.none,
+  }
+}
+// The arms of an `if`.
+type tt.Fork { none, some(s: tt.Term, yes: tt.Term, no: tt.Term) }
+fn tt.fork(t: tt.Term) -> tt.Fork {
+  match t {
+    case(h, _, s, ty, _, arms) => match arms {
+      arm(c, _, yes, more) => match more {
+        arm(d, _, no, end) => if !h && tt.Term.eq(ty, tt.bool()) && c == 2 && d == 3 {
+          tt.Fork.some(s, yes, no)
+        } else {
+          tt.Fork.none
+        },
+        _ => tt.Fork.none,
+      },
+      _ => tt.Fork.none,
+    },
+    _ => tt.Fork.none,
+  }
+}
+type tt.Plan {
+  step(s: tt.Step, rest: tt.Plan),
+  wrong(i: i64), // the fact number `i` can not be
+  never(i: i64), // nor the literal: `true` is false, or `false` is true
+  clash(i: i64, j: i64), // the literals `i` and `j` say the opposite of each other
+  fork(i: i64, p: tt.Plan, q: tt.Plan), // the literal `i` is about an `if`: its condition holds, or not
+  apart(i: i64, p: tt.Plan, q: tt.Plan), // the literal `i` says `x != y`: `x < y`, or `y < x`
+  cut(r: tt.num.Row, p: tt.Plan, q: tt.Plan), // the left side of `r` is at most the right, or more
+  cases(c: tt.Term, p: tt.Plan, q: tt.Plan), // the condition `c` holds, or not
+}
+fn tt.Lit.never(f: tt.Lit) -> Bool {
+  match f {
+    test(c, b) => tt.Term.eq(c, tt.truth(!b)),
+    _ => false,
+  }
+}
+fn tt.Lit.clash(f: tt.Lit, g: tt.Lit) -> Bool {
+  match f {
+    test(c, b) => match g {
+      test(d, e) => tt.Term.eq(c, d) && !(b == e),
+      _ => false,
+    },
+    same(x, y, b) => match g {
+      same(x2, y2, e) => tt.Term.eq(x, x2) && tt.Term.eq(y, y2) && !(b == e),
+      _ => false,
+    },
+    _ => false,
+  }
+}
+fn tt.Lit.fork(f: tt.Lit) -> tt.Fork {
+  match f {
+    test(c, _) => tt.fork(c),
+    _ => tt.Fork.none,
+  }
+}
+fn tt.Lit.truth(f: tt.Lit) -> Bool {
+  match f {
+    test(_, b) => b,
+    _ => true,
+  }
+}
+fn tt.Fork.is(f: tt.Fork) -> Bool {
+  match f {
+    none => false,
+    some(_, _, _) => true,
+  }
+}
+// The condition is `on`, and the arm that this takes is `b`.
+fn tt.Fork.taken(f: tt.Fork, on: Bool, b: Bool, ls: tt.Lits) -> tt.Lits {
+  match f {
+    none => ls,
+    some(s, yes, no) => tt.Lits.more(
+      tt.Lit.test(if on { yes } else { no }, b), tt.Lits.more(tt.Lit.test(s, on), ls)
+    ),
+  }
+}
+fn tt.Apart.is(a: tt.Apart) -> Bool {
+  match a {
+    none => false,
+    some(_, _) => true,
+  }
+}
+fn tt.Apart.less(a: tt.Apart, first: Bool) -> tt.Told {
+  match a {
+    none => tt.Told.none,
+    some(x, y) => if first { tt.Told.less(x, y) } else { tt.Told.less(y, x) },
+  }
+}
+// Whether `p` shows that these literals and facts can not all hold.
+fn tt.Plan.ok(p: tt.Plan, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts) -> Bool {
+  match p {
+    step(s, rest) => tt.Step.ok(s, l, ts, ls, fs)
+      && tt.Plan.ok(rest, l, ts, ls, tt.Facts.more(tt.Step.fact(s, l, ts, ls, fs), fs)),
+    wrong(i) => tt.num.Fact.wrong(tt.Facts.at(fs, i)),
+    never(i) => tt.Lit.never(tt.Lits.at(ls, i)),
+    clash(i, j) => tt.Lit.clash(tt.Lits.at(ls, i), tt.Lits.at(ls, j)),
+    fork(i, p, q) => tt.Fork.is(tt.Lit.fork(tt.Lits.at(ls, i)))
+      && tt.Plan.ok(
+        p, l, ts,
+        tt.Fork.taken(tt.Lit.fork(tt.Lits.at(ls, i)), true, tt.Lit.truth(tt.Lits.at(ls, i)), ls), fs
+      )
+      && tt.Plan.ok(
+        q, l, ts,
+        tt.Fork.taken(tt.Lit.fork(tt.Lits.at(ls, i)), false, tt.Lit.truth(tt.Lits.at(ls, i)), ls),
+        fs
+      ),
+    apart(i, p, q) => tt.Apart.is(tt.Lit.apart(tt.Lits.at(ls, i), l))
+      && tt.Told.ok(tt.Apart.less(tt.Lit.apart(tt.Lits.at(ls, i), l), true), ts)
+      && tt.Told.ok(tt.Apart.less(tt.Lit.apart(tt.Lits.at(ls, i), l), false), ts)
+      && tt.Plan.ok(
+        p, l, ts, ls,
+        tt.Facts.more(tt.Told.fact(tt.Apart.less(tt.Lit.apart(tt.Lits.at(ls, i), l), true), ts), fs)
+      )
+      && tt.Plan.ok(
+        q, l, ts, ls,
+        tt.Facts.more(
+          tt.Told.fact(tt.Apart.less(tt.Lit.apart(tt.Lits.at(ls, i), l), false), ts), fs
+        ),
+      ),
+    cut(r, p, q) => tt.num.Row.over_ok(r)
+      && tt.Plan.ok(p, l, ts, ls, tt.Facts.more(tt.num.Fact.fact(tt.num.Sort.at_most, r), fs))
+      && tt.Plan.ok(q, l, ts, ls, tt.Facts.more(tt.num.Row.over(r), fs)),
+    cases(c, p, q) => tt.Plan.ok(p, l, ts, tt.Lits.more(tt.Lit.test(c, true), ls), fs)
+      && tt.Plan.ok(q, l, ts, tt.Lits.more(tt.Lit.test(c, false), ls), fs),
+  }
+}
+fn tt.Lit.never_is(
+  f: tt.Lit, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool
+) -> Eq(Bool, true, false)
+  where tt.Lit.never(f), tt.Lit.holds(f, l, w, v) {
+  match f {
+    test(c, b) => {
+      ghost let _ = tt.Term.eq_true(c, tt.truth(!b));
+      if b { auto } else { auto }
+    },
+    _ => auto,
+  }
+}
+fn tt.Lit.clash_is(
+  f: tt.Lit, g: tt.Lit, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool
+) -> Eq(Bool, true, false)
+  where tt.Lit.clash(f, g), tt.Lit.holds(f, l, w, v), tt.Lit.holds(g, l, w, v) {
+  match f {
+    test(c, b) => match g {
+      test(d, e) => {
+        ghost let _ = tt.Term.eq_true(c, d);
+        auto
+      },
+      _ => auto,
+    },
+    same(x, y, b) => match g {
+      same(x2, y2, e) => {
+        ghost let _ = tt.Term.eq_true(x, x2);
+        ghost let _ = tt.Term.eq_true(y, y2);
+        auto
+      },
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+fn tt.fork_is(
+  t: tt.Term, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, s: tt.Term, yes: tt.Term,
+  no: tt.Term, is: Eq(tt.Fork, tt.fork(t), tt.Fork.some(s, yes, no))
+) -> Eq(
+  Bool, tt.truth_of(l, w, v, t),
+  if tt.truth_of(l, w, v, s) { tt.truth_of(l, w, v, yes) } else { tt.truth_of(l, w, v, no) }
+) {
+  match t {
+    case(h, _, s1, ty, _, arms) => match arms {
+      arm(c, _, yes1, more) => match more {
+        arm(d, _, no1, end) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+// One of the two ways to go on holds.
+type tt.Either(a: Bool, b: Bool) { first(p: Eq(Bool, a, true)), second(p: Eq(Bool, b, true)) }
+fn tt.Fork.either(
+  t: tt.Term, b: Bool, ls: tt.Lits, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool,
+  hold: tt.Lits.hold(ls, l, w, v), is: Eq(Bool, tt.truth_of(l, w, v, t), b)
+) -> tt.Either(
+  tt.Lits.hold(tt.Fork.taken(tt.fork(t), true, b, ls), l, w, v),
+  tt.Lits.hold(tt.Fork.taken(tt.fork(t), false, b, ls), l, w, v)
+) {
+  match tt.fork(t) as f returns (h: Eq(tt.Fork, tt.fork(t), f)) -> tt.Either(
+    tt.Lits.hold(tt.Fork.taken(f, true, b, ls), l, w, v),
+    tt.Lits.hold(tt.Fork.taken(f, false, b, ls), l, w, v)
+  ) {
+    none => fn(h) => tt.Either.first(hold),
+    some(s, yes, no) => fn(h) => {
+      ghost let _ = tt.fork_is(t, l, w, v, s, yes, no, h);
+      if tt.truth_of(l, w, v, s) with c { tt.Either.first(auto) } else { tt.Either.second(auto) }
+    },
+  } (auto)
+}
+fn tt.Lit.either(
+  f: tt.Lit, ls: tt.Lits, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool,
+  hold: tt.Lits.hold(ls, l, w, v), is: tt.Lit.holds(f, l, w, v)
+) -> tt.Either(
+  tt.Lits.hold(tt.Fork.taken(tt.Lit.fork(f), true, tt.Lit.truth(f), ls), l, w, v),
+  tt.Lits.hold(tt.Fork.taken(tt.Lit.fork(f), false, tt.Lit.truth(f), ls), l, w, v)
+) {
+  match f as f returns (is: tt.Lit.holds(f, l, w, v)) -> tt.Either(
+    tt.Lits.hold(tt.Fork.taken(tt.Lit.fork(f), true, tt.Lit.truth(f), ls), l, w, v),
+    tt.Lits.hold(tt.Fork.taken(tt.Lit.fork(f), false, tt.Lit.truth(f), ls), l, w, v)
+  ) {
+    test(c, b) => fn(is) => tt.Fork.either(c, b, ls, l, w, v, hold, auto),
+    same(_, _, _) => fn(is) => tt.Either.first(hold),
+    other => fn(is) => tt.Either.first(hold),
+  } (is)
+}
+fn tt.Test.apart_is(
+  l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, c: tt.Term, b: Bool, x: tt.Term, y: tt.Term,
+  h: Eq(tt.Apart, tt.Test.apart(tt.test(l, c), b), tt.Apart.some(x, y)),
+  is: Eq(Bool, tt.truth_of(l, w, v, c), b)
+) -> Eq(Bool, tt.value(l, w, x) == tt.value(l, w, y), false) {
+  match tt.test(l, c) as e
+    returns (
+      at: Eq(tt.Test, tt.test(l, c), e), h: Eq(tt.Apart, tt.Test.apart(e, b), tt.Apart.some(x, y))
+    ) -> Eq(Bool, tt.value(l, w, x) == tt.value(l, w, y), false) {
+    none => fn(at, h) => auto,
+    some(op, x1, y1) => fn(at, h) => {
+      ghost let _ = tt.test_is(l, w, v, c, op, x1, y1, at);
+      auto
+    },
+  } (auto, h)
+}
+fn tt.Lit.apart_is(
+  f: tt.Lit, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, x: tt.Term, y: tt.Term,
+  h: Eq(tt.Apart, tt.Lit.apart(f, l), tt.Apart.some(x, y)), is: tt.Lit.holds(f, l, w, v)
+) -> Eq(Bool, tt.value(l, w, x) == tt.value(l, w, y), false) {
+  match f as f
+    returns (h: Eq(tt.Apart, tt.Lit.apart(f, l), tt.Apart.some(x, y)), is: tt.Lit.holds(f, l, w, v))
+    -> Eq(Bool, tt.value(l, w, x) == tt.value(l, w, y), false) {
+      test(c, b) => fn(h, is) => tt.Test.apart_is(l, w, v, c, b, x, y, h, auto),
+      same(x1, y1, b) => fn(h, is) => auto,
+      other => fn(h, is) => auto,
+    } (h, is)
+}
+fn tt.Apart.either(
+  f: tt.Lit, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, is: tt.Lit.holds(f, l, w, v)
+) -> tt.Either(
+  tt.Told.holds(tt.Apart.less(tt.Lit.apart(f, l), true), l, w),
+  tt.Told.holds(tt.Apart.less(tt.Lit.apart(f, l), false), l, w)
+) {
+  match tt.Lit.apart(f, l) as a returns (h: Eq(tt.Apart, tt.Lit.apart(f, l), a)) -> tt.Either(
+    tt.Told.holds(tt.Apart.less(a, true), l, w), tt.Told.holds(tt.Apart.less(a, false), l, w)
+  ) {
+    none => fn(h) => tt.Either.first(auto),
+    some(x, y) => fn(h) => {
+      ghost let _ = tt.Lit.apart_is(f, l, w, v, x, y, h, is);
+      if tt.value(l, w, x) < tt.value(l, w, y) with c {
+        tt.Either.first(auto)
+      } else {
+        tt.Either.second(auto)
+      }
+    },
+  } (auto)
+}
+
+// What a plan shows: the literals and facts can not all hold.
+fn tt.Plan.shows(
+  p: tt.Plan, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts, w: tt.Term -> i64,
+  v: tt.Term -> Bool, hold: tt.Lits.hold(ls, l, w, v),
+  all: tt.Facts.hold(fs, tt.Terms.us(ts, l, w)), ok: Eq(Bool, tt.Plan.ok(p, l, ts, ls, fs), true)
+) -> Eq(Bool, true, false) {
+  let us: i64 -> natural.N = tt.Terms.us(ts, l, w);
+  match p as p returns (ok: Eq(Bool, tt.Plan.ok(p, l, ts, ls, fs), true)) -> Eq(Bool, true, false) {
+    step(s, rest) => fn(ok) => {
+      let f = tt.Step.fact(s, l, ts, ls, fs);
+      let a = tt.Step.ok(s, l, ts, ls, fs);
+      let b = tt.Plan.ok(rest, l, ts, ls, tt.Facts.more(f, fs));
+      tt.Plan.shows(
+        rest, l, ts, ls, tt.Facts.more(f, fs), w, v, hold,
+        tt.Facts.more_hold(
+          f, fs, us, tt.Step.holds(s, l, ts, ls, fs, w, v, hold, all, tt.both_left(a, b, ok)), all
+        ),
+        tt.both_right(a, b, ok)
+      )
+    },
+    wrong(i) => fn(ok) => tt.num.wrong_not(tt.Facts.at(fs, i), us, auto, all(i), ok),
+    never(i) => fn(ok) => tt.Lit.never_is(
+      tt.Lits.at(ls, i), l, w, v, ok, tt.Lits.at_holds(ls, i, l, w, v, hold)
+    ),
+    clash(i, j) => fn(ok) => tt.Lit.clash_is(
+      tt.Lits.at(ls, i), tt.Lits.at(ls, j), l, w, v, ok, tt.Lits.at_holds(ls, i, l, w, v, hold),
+      tt.Lits.at_holds(ls, j, l, w, v, hold)
+    ),
+    fork(i, p, q) => fn(ok) => {
+      let f = tt.Lits.at(ls, i);
+      let k = tt.Fork.is(tt.Lit.fork(f));
+      let yes = tt.Fork.taken(tt.Lit.fork(f), true, tt.Lit.truth(f), ls);
+      let no = tt.Fork.taken(tt.Lit.fork(f), false, tt.Lit.truth(f), ls);
+      let a = tt.Plan.ok(p, l, ts, yes, fs);
+      let b = tt.Plan.ok(q, l, ts, no, fs);
+      match tt.Lit.either(f, ls, l, w, v, hold, tt.Lits.at_holds(ls, i, l, w, v, hold)) {
+        first(h) => tt.Plan.shows(
+          p, l, ts, yes, fs, w, v, h, all, tt.both_left(a, b, tt.both_right(k, a && b, ok))
+        ),
+        second(h) => tt.Plan.shows(
+          q, l, ts, no, fs, w, v, h, all, tt.both_right(a, b, tt.both_right(k, a && b, ok))
+        ),
+      }
+    },
+    apart(i, p, q) => fn(ok) => {
+      let f = tt.Lits.at(ls, i);
+      let k = tt.Apart.is(tt.Lit.apart(f, l));
+      let x = tt.Apart.less(tt.Lit.apart(f, l), true);
+      let y = tt.Apart.less(tt.Lit.apart(f, l), false);
+      let xk = tt.Told.ok(x, ts);
+      let yk = tt.Told.ok(y, ts);
+      let a = tt.Plan.ok(p, l, ts, ls, tt.Facts.more(tt.Told.fact(x, ts), fs));
+      let b = tt.Plan.ok(q, l, ts, ls, tt.Facts.more(tt.Told.fact(y, ts), fs));
+      let o1: Eq(Bool, xk && yk && a && b, true) = tt.both_right(k, xk && yk && a && b, ok);
+      let o2: Eq(Bool, yk && a && b, true) = tt.both_right(xk, yk && a && b, o1);
+      let o3: Eq(Bool, a && b, true) = tt.both_right(yk, a && b, o2);
+      match tt.Apart.either(f, l, w, v, tt.Lits.at_holds(ls, i, l, w, v, hold)) {
+        first(h) => tt.Plan.shows(
+          p, l, ts, ls, tt.Facts.more(tt.Told.fact(x, ts), fs), w, v, hold,
+          tt.Facts.more_hold(
+            tt.Told.fact(x, ts), fs, us,
+            tt.Told.fact_holds(x, ts, l, w, tt.both_left(xk, yk && a && b, o1), h), all
+          ),
+          tt.both_left(a, b, o3)
+        ),
+        second(h) => tt.Plan.shows(
+          q, l, ts, ls, tt.Facts.more(tt.Told.fact(y, ts), fs), w, v, hold,
+          tt.Facts.more_hold(
+            tt.Told.fact(y, ts), fs, us,
+            tt.Told.fact_holds(y, ts, l, w, tt.both_left(yk, a && b, o2), h), all
+          ),
+          tt.both_right(a, b, o3)
+        ),
+      }
+    },
+    cut(r, p, q) => fn(ok) => {
+      let x: natural.N = tt.num.Row.side(r, false, us);
+      let y: natural.N = tt.num.Row.side(r, true, us);
+      let m = tt.num.Fact.fact(tt.num.Sort.at_most, r);
+      let n = tt.num.Row.over(r);
+      let k = tt.num.Row.over_ok(r);
+      let a = tt.Plan.ok(p, l, ts, ls, tt.Facts.more(m, fs));
+      let b = tt.Plan.ok(q, l, ts, ls, tt.Facts.more(n, fs));
+      let pk: Eq(Bool, a && b, true) = tt.both_right(k, a && b, ok);
+      match tt.num.order(x, y) {
+        low(d, is) => tt.Plan.shows(
+          p, l, ts, ls, tt.Facts.more(m, fs), w, v, hold,
+          tt.Facts.more_hold(m, fs, us, tt.num.Le.le(natural.N.succ(d), is), all),
+          tt.both_left(a, b, pk)
+        ),
+        same(is) => tt.Plan.shows(
+          p, l, ts, ls, tt.Facts.more(m, fs), w, v, hold,
+          tt.Facts.more_hold(m, fs, us, tt.num.le_equal(x, y, is), all), tt.both_left(a, b, pk)
+        ),
+        high(d, is) => tt.Plan.shows(
+          q, l, ts, ls, tt.Facts.more(n, fs), w, v, hold,
+          tt.Facts.more_hold(
+            n, fs, us, tt.num.Row.over_holds(r, us, d, is, tt.both_left(k, a && b, ok)), all
+          ),
+          tt.both_right(a, b, pk)
+        ),
+      }
+    },
+    cases(c, p, q) => fn(ok) => {
+      let yes = tt.Lits.more(tt.Lit.test(c, true), ls);
+      let no = tt.Lits.more(tt.Lit.test(c, false), ls);
+      let a = tt.Plan.ok(p, l, ts, yes, fs);
+      let b = tt.Plan.ok(q, l, ts, no, fs);
+      if tt.truth_of(l, w, v, c) with h {
+        tt.Plan.shows(p, l, ts, yes, fs, w, v, auto, all, tt.both_left(a, b, ok))
+      } else {
+        tt.Plan.shows(q, l, ts, no, fs, w, v, auto, all, tt.both_right(a, b, ok))
+      }
+    },
+  } (ok)
+}
+
+// ----- What follows -----
+
+fn tt.Lit.is(f: tt.Lit) -> Bool {
+  match f {
+    other => false,
+    _ => true,
+  }
+}
+// Whether `p` shows that the type `goal` holds when the facts `ls` do.
+fn tt.follows(l: tt.Defs, ts: tt.Terms, ls: tt.Lits, goal: tt.Term, p: tt.Plan) -> Bool {
+  tt.Lit.is(tt.says(goal, true))
+    && tt.Plan.ok(p, l, ts, tt.Lits.more(tt.says(goal, false), ls), tt.Facts.none)
+}
+fn tt.says_or(
+  goal: tt.Term, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool,
+  no: Eq(Bool, tt.Lit.holds(tt.says(goal, true), l, w, v), false)
+) -> tt.Lit.holds(tt.says(goal, false), l, w, v) {
+  match goal {
+    eqn(ty, x, y) => if tt.Term.eq(ty, tt.i64()) {
+      auto
+    } else if tt.Term.eq(ty, tt.bool()) {
+      if tt.Term.eq(y, tt.truth(true)) {
+        auto
+      } else if tt.Term.eq(y, tt.truth(false)) {
+        auto
+      } else {
+        auto
+      }
+    } else {
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.follows_true(
+  l: tt.Defs, ts: tt.Terms, ls: tt.Lits, goal: tt.Term, p: tt.Plan, w: tt.Term -> i64,
+  v: tt.Term -> Bool, hold: tt.Lits.hold(ls, l, w, v)
+) -> tt.Lit.holds(tt.says(goal, true), l, w, v)
+  where tt.follows(l, ts, ls, goal, p) {
+  if tt.Lit.holds(tt.says(goal, true), l, w, v) with h {
+    auto
+  } else {
+    let more = tt.Lits.more(tt.says(goal, false), ls);
+    ghost let _ = tt.says_or(goal, l, w, v, h);
+    tt.num.absurd(
+      Eq(Bool, tt.Lit.holds(tt.says(goal, true), l, w, v), true),
+      tt.Plan.shows(
+        p, l, ts, more, tt.Facts.none, w, v, auto, tt.Facts.none_hold(tt.Terms.us(ts, l, w)),
+        tt.both_right(
+          tt.Lit.is(tt.says(goal, true)), tt.Plan.ok(p, l, ts, more, tt.Facts.none), auto
+        ),
+      ),
+    )
+  }
+}

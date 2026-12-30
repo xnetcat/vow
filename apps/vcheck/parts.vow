@@ -11,6 +11,23 @@ fn tt.Tree.is_sort(ref s: tt.Tree) -> Bool {
 fn tt.Tree.is_sort_is(ref s: tt.Tree) -> Eq(Bool, tt.Tree.is_sort(s), tt.is_sort(tt.of(s))) {
   match s { _ => auto }
 }
+fn tt.Tree.is_unsaid(ref t: tt.Tree) -> Bool {
+  match t {
+    unsaid(_) => true,
+    _ => false,
+  }
+}
+fn tt.Tree.is_unsaid_is(ref t: tt.Tree) -> Eq(tt.Term, tt.of(t), tt.Term.unsaid)
+  where tt.Tree.is_unsaid(t) {
+  match t { _ => auto }
+}
+// Where the reason of an `auto` stands.
+fn tt.Tree.place(ref t: tt.Tree) -> i64 {
+  match t {
+    unsaid(at) => at.at,
+    _ => -1,
+  }
+}
 fn tt.Tree.level(ref s: tt.Tree) -> i64 {
   match s {
     sort(n) => n,
@@ -19,6 +36,13 @@ fn tt.Tree.level(ref s: tt.Tree) -> i64 {
 }
 fn tt.Tree.level_is(ref s: tt.Tree) -> Eq(i64, tt.Tree.level(s), tt.level(tt.of(s))) {
   match s { _ => auto }
+}
+// `done` stands for a type that nobody knows (`tt.Env.infer_for`).
+fn tt.Tree.is_done(ref t: tt.Tree) -> Bool {
+  match t {
+    done => true,
+    _ => false,
+  }
 }
 fn tt.Tree.is_own(ref s: tt.Tree) -> Bool {
   match s {
@@ -285,6 +309,45 @@ fn tt.Tree.remarked_is(ref a: tt.Tree, ref b: tt.Tree) -> tt.remarked(tt.of(a), 
       ghost let _ = tt.Tree.eq_is(a, b);
       ghost let _ = tt.Term.eq_refl(tt.of(a));
       auto
+    },
+  }
+}
+
+// ----- The type of a variable -----
+
+fn tt.typed(d: tt.Local, k: tt.Mark, a: tt.Term, by: i64) -> Bool {
+  match d {
+    bind(j, b) => j == k && tt.Term.eq(a, tt.up(b, by)),
+    set(j, b, _) => j == k && tt.Term.eq(a, tt.up(b, by)),
+    nothing => false,
+  }
+}
+type tt.Typed(g: tt.Scope, i: i64, by: i64) : Own {
+  none,
+  some(k: tt.Mark, a: tt.Tree, ghost ok: tt.typed(tt.local(g, i), k, tt.of(a), by)),
+}
+fn tt.Vars.typed(ref g: tt.Vars, i: i64, by: i64) -> tt.Typed(tt.scope_of(g), i, by) {
+  match g {
+    empty => tt.Typed.none(),
+    bind(k, a, rest) => if i == 0 {
+      ghost let _ = tt.Tree.shift_is(a, by, 0);
+      ghost let _ = tt.Term.eq_refl(tt.of(tt.Tree.shift(a, by, 0)));
+      tt.Typed.some(k, tt.Tree.shift(a, by, 0), auto)
+    } else {
+      match tt.Vars.typed(rest, i - 1, by) {
+        none => tt.Typed.none(),
+        some(j, b, ok) => tt.Typed.some(j, b, auto),
+      }
+    },
+    set(k, a, v, rest) => if i == 0 {
+      ghost let _ = tt.Tree.shift_is(a, by, 0);
+      ghost let _ = tt.Term.eq_refl(tt.of(tt.Tree.shift(a, by, 0)));
+      tt.Typed.some(k, tt.Tree.shift(a, by, 0), auto)
+    } else {
+      match tt.Vars.typed(rest, i - 1, by) {
+        none => tt.Typed.none(),
+        some(j, b, ok) => tt.Typed.some(j, b, auto),
+      }
     },
   }
 }

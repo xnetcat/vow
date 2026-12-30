@@ -124,12 +124,6 @@ fn tt.Names.of(ref n: tt.Names, ref who: vec.Vec(i64), k: i64) -> Str {
   let i = if k < -1 { -2 -% k } else if 0 <= k && k < vec.len(who) { who[k] } else { -1 };
   if 0 <= i && i < vec.len(n.texts) { Str.clone(n.texts[i]) } else { "?" }
 }
-fn tt.No.is_wrong(why: tt.No) -> Bool {
-  match why {
-    wrong => true,
-    _ => false,
-  }
-}
 fn tt.No.say(why: tt.No, ref n: tt.Names, ref who: vec.Vec(i64)) -> Str {
   match why {
     wrong => "",
@@ -380,7 +374,7 @@ fn tt.report(ref s: Str) -> tt.Report {
   let header(n, at) = tt.header(s);
   let who = tt.fill_who(n, vec.new(i64), 30);
   let r = tt.Run.run(
-    tt.Env.start(), n, who, tt.zeros(vec.new(i64), 30), tt.zeros(vec.new(i64), 7), ""
+    tt.Env.start(Str.clone(s)), n, who, tt.zeros(vec.new(i64), 30), tt.zeros(vec.new(i64), 7), ""
   );
   let left = tt.u32(s, at);
   let ran(r, ok) = if at < 0 || left < 0 {

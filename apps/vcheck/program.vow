@@ -461,7 +461,7 @@ fn tt.Env.push(
 ) -> tt.Grown(e.l, tt.def_of(d))
   where vec.len(e.v) < 1000000000 {
   match e {
-    env(v, l, size, same, ws, right, due, due_is) => {
+    env(v, l, size, same, ws, right, due, due_is, text) => {
       ghost let _ = tt.Entry.due_is(d, l);
       let due2 = tt.Entry.due(d, due);
       ghost let same2 = fn(
@@ -470,7 +470,7 @@ fn tt.Env.push(
       tt.Grown.grown(
         tt.Env.env(
           vec.push(v, d), tt.Defs.more(tt.def_of(d), l), auto, same2, tt.Proofs.more(w, ws), auto,
-          due2
+          due2, auto, text
         ),
         auto
       )
@@ -536,7 +536,7 @@ fn tt.Env.put(
 ) -> tt.Grown(l, tt.def_of(d))
   where some: 0 < vec.len(e.v) {
   match e with he {
-    env(v, l1, size, same, ws, right, _, _) => {
+    env(v, l1, size, same, ws, right, _, _, text) => {
       ghost let is1: Eq(tt.Defs, l1, tt.Defs.more(old, l)) = auto;
       ghost let ws2 = match ws {
         more(_, others) => others,
@@ -560,7 +560,7 @@ fn tt.Env.put(
           tt.Grown.grown(
             tt.Env.env(
               v2, tt.Defs.more(tt.def_of(d), l), auto, same2, tt.Proofs.more(w, ws2), auto, due,
-              due_is
+              due_is, text
             ),
             auto
           )
@@ -1049,8 +1049,10 @@ fn tt.none_same(ghost i: i64, ghost lo: 0 <= i, ghost hi: i < vec.len(vec.new(tt
 ) {
   std.impossible(Eq(tt.Def, tt.def_of(vec.at(vec.new(tt.Entry), i)), tt.find(tt.Defs.none, i)))
 }
-fn tt.Env.none() -> tt.Env {
-  tt.Env.env(vec.new(tt.Entry), tt.Defs.none, auto, tt.none_same, tt.Proofs.none, auto, 0)
+fn tt.Env.none(text: Str) -> tt.Env {
+  tt.Env.env(
+    vec.new(tt.Entry), tt.Defs.none, auto, tt.none_same, tt.Proofs.none, auto, 0, auto, text
+  )
 }
 // A program of the first 30 declarations.
 fn tt.Env.fill(e: tt.Env, left: i64) -> tt.Env decreases left {
@@ -1065,4 +1067,4 @@ fn tt.Env.fill(e: tt.Env, left: i64) -> tt.Env decreases left {
     ) { grown(e, is) => tt.Env.fill(e, left - 1) }
   }
 }
-fn tt.Env.start() -> tt.Env { tt.Env.fill(tt.Env.none(), 30) }
+fn tt.Env.start(text: Str) -> tt.Env { tt.Env.fill(tt.Env.none(text), 30) }

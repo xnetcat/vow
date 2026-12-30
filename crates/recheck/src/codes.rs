@@ -103,7 +103,7 @@ pub const ALL: &[(&str, &str)] = &[
     (E_PROJECTION, "a projection used at run time without all its arguments, or with a linear result outside place position"),
     (E_BORROW_MARK, "a match whose mark for borrowing disagrees with what it looks at"),
     (E_TOO_DEEP, "terms nested beyond the rechecker's limit; not verified"),
-    (E_GAVE_UP, "the reduction budget ran out; not verified"),
+    (E_GAVE_UP, "the reduction budget ran out, or a proof of the solver is too long to be followed; not verified"),
     (E_FLOAT_TYPE, "a float literal while `f64` is not a declared builtin type with no parameters of sort Type"),
     (E_RUN_MARK, "a `let` marked as a branch of a `par let` or as spawned that breaks a rule for these"),
     (E_REC_MEMBER, "a member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others"),

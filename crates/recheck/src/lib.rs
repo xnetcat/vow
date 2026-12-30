@@ -38,8 +38,9 @@
 //!   functions never unfold, and `f.unfold : (ghost params) -> Eq(R, f(params), body)` is
 //!   declared beside them after checking that it is a type.
 //! - `auto`: the goal and hypotheses are translated by this crate's own code into solver
-//!   facts (LANGUAGE.md 8.1), and `vow_arith::prove` decides: first in shorter forms that are
-//!   equal to the normal forms by definition, then in normal form (`facts.rs`).
+//!   facts (LANGUAGE.md 8.1): first in shorter forms that are equal to the normal forms by
+//!   definition, then in normal form (`facts.rs`). `vow_arith::certificate` gives a proof with
+//!   every step of it, and `certificate.rs` follows the steps with code of its own.
 //! - Multiplicities (7.1): every non-ghost binder (parameter, Pi, lambda, let, field,
 //!   loop variable, arm binder) is `linear` when its type has sort `Own`, and only then or
 //!   when that sort is `Type(0)`; `ref` only on parameters of functions, function types and
@@ -73,10 +74,15 @@
 //! checking it, leaving the state `add` would.
 
 mod by;
+#[doc(hidden)]
+pub mod certificate;
 mod check;
 pub mod codes;
 mod compile;
 mod computed;
+mod decide;
+#[doc(hidden)]
+pub use decide::certificates_from;
 mod ends;
 mod env;
 mod eval;
@@ -88,10 +94,13 @@ mod known;
 mod machine;
 mod member;
 mod narrow;
+#[doc(hidden)]
+pub mod numbers;
 mod own;
 mod par;
 mod place;
 mod procs;
+mod question;
 mod read;
 mod shown;
 mod single;
@@ -104,6 +113,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::*;
 use vow_core::later::Later;
+use vow_core::written::Reasons;
 use vow_core::{
     AxiomDecl, CtorDecl, DataDecl, Decl, Diag, Ends, ExternDecl, FnDecl, FnKind, Lends, Link, Mult, Name, Param, RecDecl, Sort, Span, Term,
     TermRef, TypeConstDecl,
@@ -261,6 +271,16 @@ impl Rechecker {
     /// The builtins of LANGUAGE.md 5.2.
     pub fn new() -> Self {
         Rechecker { core: Core::new() }
+    }
+
+    /// From here on this rechecker notes why each `auto` that it accepts holds, for [`Rechecker::reasons`].
+    pub fn note_reasons(&mut self) {
+        self.core.globals.reasons = Some(Default::default());
+    }
+
+    /// The reasons that were noted so far. The addresses in them are those of terms in the declarations that [`Rechecker::add`] was given.
+    pub fn reasons(&mut self) -> Reasons {
+        self.core.globals.reasons.as_ref().map(|r| r.take()).unwrap_or_default()
     }
 
     /// How many steps the body of the last function took, for tests.

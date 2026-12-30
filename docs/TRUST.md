@@ -4,11 +4,14 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 14,138 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 14,161 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,878 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 10,545 lines | written separately; it checks every declaration that the first one accepts |
-| `crates/arith`, the solver behind `auto` | 3,578 lines | accept a false fact; both checkers use it |
+| `crates/recheck`, the second checker | 10,770 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/arith`, the solver behind `auto` | 5,049 lines | accept a false fact, if the reader of certificates does too |
+| what writes certificates, in `crates/arith` too (not trusted) | 2,436 lines | give a proof that the second checker does not follow, which refuses the program |
+| the reader of certificates, in `crates/recheck` (`READER` in `ci/trusted.py`) | 1,092 lines | nothing alone: the solver has to claim the same false fact |
+| what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,300 lines | nothing in `vow check`, which does not use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 8,941 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
@@ -32,8 +35,8 @@ Also trusted:
   rests on the first checker, as far as the types do not say it. What a function gets for `where T: Rank` is checked by both.
 - What a statement says about a member of an interface for a type that has to be computed, `Rank.le` for `Op(true)`, or that the type which is expected can
   have decided ([Language](LANGUAGE.md#96-checking-and-trust)). It is not compared with its file, and `vow check` lists it as such.
-- What the solver keeps of its answers while `vow` runs (`asked.rs` in `crates/arith`). Both checkers put the same questions to the same solver, and what one of them
-  asked is not worked out again for the other. An answer counts for a question that is the same in every byte. Nothing of this is written to a file.
+- What the solver keeps of its answers while `vow` runs (`asked.rs` in `crates/arith`), as far as the first checker uses it. An answer counts for a question that is the same in every byte.
+  The second checker takes the certificate from there, reads it, and remembers for the same facts and goal that it did (`decide.rs`). Nothing of this is written to a file.
 - What hands declarations to several threads and collects the verdicts: [below](#several-threads).
 - That the count of an `arc.Arc` ([Threads](THREADS.md#stdarcvow)) is the number of its handles: `crates/lower/src/rt/arc.rs`. With a count that is too low a value would be freed while others read it. The type system sees to it that
   each handle is given back once.
@@ -54,7 +57,7 @@ Also trusted:
   numbers below a power of two (`range/room.rs`). A mistake there gives a wrong number, or an index that was proved for another one. `crates/backend/tests/room.rs` compares
   such loops with the interpreter, with numbers that start at the edge.
 - How many bytes a field takes ([Language](LANGUAGE.md#93-representation)). `crates/lower/src/small.rs` reads the ends of the numbers from the condition of the type, whose proof both
-  checkers saw for every value. Where the condition computes something, the solver finds the ends, and each checker asks it (`narrow.rs` in both). A mistake there cuts numbers off when they are stored. So does a condition that is not true: one that an `axiom` of the program
+  checkers saw for every value. Where the condition computes something, the solver finds the ends, and each checker asks it (`narrow.rs` in both), the second one for a certificate. A mistake there cuts numbers off when they are stored. So does a condition that is not true: one that an `axiom` of the program
   says, or one that a library for C cannot test and its caller breaks. Numbers from C, JavaScript, files and the network are never of such a type before a test.
 - Which function runs instead of which, after `compile fn` ([Language](LANGUAGE.md#515-a-function-that-runs-as-another)): both checkers accept the proof and compare
   the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so

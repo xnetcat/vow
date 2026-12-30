@@ -17,8 +17,8 @@ impl Checker<'_> {
     /// `ctx` has the parameters of `d` and the two fields of its constructor.
     pub(crate) fn ends_hold(&self, ctx: &mut Ctx, d: &DataDecl) -> R<()> {
         let Some((from, to)) = d.ends else { return Ok(()) };
-        let bad =
-            |what: &str| err(E_AUTO_UNPROVED, d.span, format!("`{}` was said to have the numbers {from} to {to} only, {what}", d.name));
+        let said = |what: &str| format!("`{}` was said to have the numbers {from} to {to} only, {what}", d.name);
+        let bad = |what: &str| err(E_AUTO_UNPROVED, d.span, said(what));
         if !is_refinement(d) {
             return bad("but it is no refinement");
         }
@@ -43,7 +43,7 @@ impl Checker<'_> {
         let int = |value| mk(Term::Int { value, span: Span::NONE });
         for goal in [is_true(I64_LE, &int(from), &number), is_true(I64_LE, &number, &int(to))] {
             if self.proved(ctx, &goal)? != Some(true) {
-                return bad("and the solver does not prove it");
+                return self.unproved(E_AUTO_UNPROVED, d.span, said("and the solver does not prove it"));
             }
         }
         Ok(())

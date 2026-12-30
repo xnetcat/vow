@@ -557,7 +557,7 @@ declaration for which the kernel has to write more than 1,000,000 parts in all, 
 What a computation makes is limited by the steps alone. A declaration that uses up all 20,000,000 can take about 1 GB: with `fn e1(x: i64) -> i64 { e0(x) +% e0(x) }` and so on up to `e22`, a proof about `e22(x)` does.
 
 The second checker has 40,000,000 steps for a declaration (`E2691`), and its steps nest at most 200,000 deep (`E2690`). The message says what to do: split the declaration, or state in between what a
-part of it computes to.
+part of it computes to. `E2691` also says that the solver has a proof that the second checker cannot follow, because it has too many steps or too large numbers: state a step of it in front of it.
 
 ## 4. Modules and packages
 
@@ -2349,7 +2349,8 @@ enumerates paths, on 60,000 random terms; the second checker has the rule in `cr
 
 ### 8.1 Arithmetic automation: `auto`
 
-`auto` is a proof found by the arithmetic solver (`crates/arith`, part of the trusted base). It
+`auto` is a proof found by the arithmetic solver (`crates/arith`). The first checker believes the solver. The second one asks it for a
+**certificate**, a list of steps such as "2 times this fact plus that one", and accepts the proof only when its own reader follows each step to a contradiction. It
 must be checked against a known goal. The goal and every hypothesis in scope are put in normal
 form. A **fact** is an equation or comparison of `i64` terms (`Eq(Bool, c, true)`,
 `Eq(Bool, c, false)` with `c` made of `i64.eq`, `i64.lt`, `i64.le`, `&&`, `||` and `!`, or
@@ -2381,8 +2382,9 @@ makes a wrong message and proves nothing.
 `auto` is accepted when the solver proves that the goal follows from the facts among the
 hypotheses for every assignment of 64-bit values to the unknowns, under the wrapping semantics of
 5.2. The solver is sound and incomplete. It is first given the hypotheses nearest the goal, then
-more, and finally all of them; each attempt uses a subset of the real hypotheses, so whatever it
-proves follows from the full set. A branch condition is a hypothesis in the branch (`if c with h`
+more, up to all that share an unknown with it, directly or through others. The rest can prove it
+only by contradicting each other, which is asked last. Each attempt uses a subset of the real
+hypotheses, so whatever it proves follows from the full set. A branch condition is a hypothesis in the branch (`if c with h`
 names it; `auto` uses it anyway).
 
 | It decides over | |
@@ -2413,7 +2415,8 @@ diagnostic says so, and a `ghost let` with a step in between helps. Facts that d
 be in scope: they only cost steps. That the proof does not matter is sound because `Eq(Bool, a, b)`
 has at most one value (`sort.same_proof` in `std/sort.vow` for `b = true`). The rules and their
 arguments are at the top of `crates/arith/src/lib.rs`; its tests compare it with an exhaustive check
-on narrow widths and with random values on 64 bits.
+on narrow widths and with random values on 64 bits. The steps of a certificate are listed at the top of `crates/recheck/src/certificate.rs`. That file and those
+beside it share no code with the solver.
 
 ### 8.2 Laws and fields
 
@@ -2771,7 +2774,7 @@ uses memory of C, where they would say nothing, such a program is `E3015` ([`FFI
 
 A declaration is *verified* only when the kernel and the second checker (`crates/recheck`, written
 separately from this document) both accept it. The second checker re-checks the kernel's elaborated
-form, ownership included. `--no-recheck` turns it off.
+form, ownership included. For arithmetic it reads the steps of the proof (8.1). With `--no-recheck`, which turns it off, the solver is believed.
 
 The parser and the elaborator run only once, and what they get wrong both checkers would check. So the second checker
 reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
@@ -3470,7 +3473,7 @@ code is missing here):
 | `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2661` | An argument for a member of an interface that is not the one of the type, or a function recorded as a member that has another type |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
-| `E2691` | The reduction budget ran out; not verified |
+| `E2691` | The reduction budget ran out, or a proof of the solver is too long to be followed; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
 | `E2701` | A thread that may need more stack than `vow check --stack --most` allows |
 | `E2702` | A proc that says that it ends, or that only its loops go on `forever`, and does something of which that is not known |
