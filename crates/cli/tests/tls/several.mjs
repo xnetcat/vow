@@ -389,6 +389,11 @@ const example = async () => {
   const port = await new Promise((done) => p.stdout.on("data", (d) => done(Number(/port (\d+)/.exec(d)?.[1]))));
   const [a, b, c] = [await get(port, "/a", { headers: { host: "shop.test:8443" } }), await get(port, "/b", { servername: "shop.test", headers: { host: "shop.test:8443" } }), await get(port, "/c", { servername: "other.test" })];
   check("two names", a.seen === "main" && a.status === 421 && b.seen === "shop" && b.body === "This is shop.test, and you asked for /b.\n" && /unrecognized name/i.test(c.error), JSON.stringify([a, b, c]));
+  // Upper case, a dot at the end and the port make no other name of it. More or fewer letters do.
+  for (const [host, want] of [["SHOP.test:8443", 200], ["shop.test.:8443", 200], ["Shop.Test.", 200], ["shop.test", 200], ["shop.test..", 421], ["shop.test.main.test", 421], ["shop.tes", 421], [".:8443", 421], ["[::1]:8443", 421]]) {
+    const r = await get(port, "/h", { servername: "shop.test", headers: { host } });
+    check(`the field host ${host}`, r.status === want, JSON.stringify(r));
+  }
   writeFileSync(`${DIR}/two.key`, readFileSync(made["shop-renewed"].key));
   writeFileSync(`${DIR}/two.pem`, readFileSync(made["shop-renewed"].chain));
   let last;

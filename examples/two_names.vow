@@ -47,8 +47,12 @@ proc renew(ref live: tls.Live, ref s: task.Stop, pause: i64) {
 proc answer(w: http.Waiting, q: http.Request) -> http.Step {
   let name = http.name_of(w);
   let host = http.get(q.headers, "host", "");
+  // `Shop.test.:8443` has the name `shop.test`, too.
   let port = option.or(text.find_byte(host, ':', 0), Str.len(host));
-  let same = port == Str.len(name) && text.starts_with(host, name);
+  let end = if text.byte_at(host, port - 1) == '.' { port - 1 } else { port };
+  let asked = text.slice(host, 0, end);
+  let same = text.same_ignoring_case(asked, name);
+  Str.drop(asked);
   let r = if same {
     http.text(200, $"This is {name}, and you asked for {q.target}.\n")
   } else {

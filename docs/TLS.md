@@ -157,7 +157,8 @@ A session goes on only for the name it was made for, with the certificate it was
 
 The field `host` of a request (`:authority` in HTTP/2) may have another name than the connection, also with `tls.only_named`: a browser uses one
 connection of HTTP/2 for all names of a certificate, and another client may write what it likes. A server whose names must be kept apart compares
-`host` with `http.name_of(w)` and answers 421 when they differ, as `examples/two_names.vow` does.
+`host` with `http.name_of(w)` and answers 421 when they differ, as `examples/two_names.vow` does. `host` may have a port, capital letters and a dot at
+its end, and `http.name_of(w)` has none of them.
 
 ## New certificates while the server runs
 
