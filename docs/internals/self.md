@@ -58,7 +58,7 @@ On the 61 programs of `examples/`, each with all that it imports, together:
 | proved, using what was not judged | 855 |
 | believed | 9,191 |
 | not judged beyond their types | 14,968 |
-| not judged at all | 14,413 |
+| not judged at all | 14,521 |
 | refused | 0 |
 
 Of the 14,968 there are 7,513 with linear values, 2,160 with `auto`, 2,910 with `decreases`, 2,118 that failed at something which was not judged, 202 with
