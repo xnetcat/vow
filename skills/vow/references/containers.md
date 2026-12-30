@@ -6,7 +6,7 @@
 | `vec.Vec(T)` | anything that grows | `std/vec.vow` |
 | `map.Map(V)`, `intmap.Map(V)` | values by a `Str` or an `i64` | `std/map.vow`, `std/intmap.vow` |
 | `set.Set`, `intset.Set` | what was seen | `std/set.vow`, `std/intset.vow` |
-| `ordmap.Map(K, V, le)`, `heap.Heap(T, le)` | any key in order; the next one of many. The comparison is part of the type | `std/ordmap.vow`, `std/heap.vow` |
+| `ordmap.Map(K, V)`, `heap.Heap(T)` | any key in order; the next one of many. `ordmap.new()`, `ordmap.set(m, k, x)`, `ordmap.get(m, k, 0)`. The order is that of the type of the keys (`std.Ord`); `ordmap.Map(K, V, le)` and `ordmap.new(le)` have another one | `std/ordmap.vow`, `std/heap.vow` |
 | `deque.Deque(T)`, `list.List(T)` | queues; lists for proofs | `std/deque.vow`, `std/list.vow` |
 | `Bytes(n)`, `I32s`, `I16s`, `F32s`, `simd.u8x16` | bytes, narrow numbers, many at once | built in, `std/simd.vow` ([Vector instructions](https://xnetcat.github.io/vow/docs/simd.md)) |
 
@@ -27,7 +27,7 @@ proc main() {
   let m = vec.fold(words, map.new(i64), fn(m, ref w) => map.update(m, w, 0, fn(n) => n + 1));
   print_line(map.get(m, "pear", 0));                     // 0 when it is not there
   let v = map.fold(m, vec.new(Word), fn(v, ref k, n) => vec.push(v, Word.word(Str.clone(k), n)));
-  let v = sort.vec(v, before);                           // `sort.stable` keeps the order of equal ones
+  let v = sort.vec(v, before);                           // `sort.vec(v)` takes the order of the type; `sort.stable` keeps equal ones in place
   vec.each(v, proc(i, ref w) => print_line($"{i + 1}. {w.text} {w.n}"));
   vec.free_all(v, Word.free);
   map.free(m, fn(n) => Unit.unit);

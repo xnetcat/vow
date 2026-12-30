@@ -161,6 +161,18 @@ fn list(layout: Layout) -> Option<usize> {
     (last < MOST && layout.align() <= UNIT).then_some(last / UNIT)
 }
 
+/// Tells the processor that what is at this address, if anything, is read soon.
+#[inline(always)]
+fn soon(block: Block) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: this reads nothing, and an address without memory does no harm.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(block.cast());
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = block;
+}
+
 impl List {
     const EMPTY: List = List { first: null_mut(), room: 0, spare: null_mut() };
 }
@@ -181,6 +193,8 @@ impl Pool {
         // SAFETY: what is in a list is a block that nobody uses, with the address of the next one in it (`put`).
         list.first = unsafe { (*block).next };
         list.room += 1;
+        // The next one was often freed long ago. Waiting for its address took a seventh of a check.
+        soon(list.first);
         block.cast()
     }
 

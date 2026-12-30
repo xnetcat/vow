@@ -1,0 +1,27 @@
+// Numbers in the bytes of a file. Whatever is not there is -1.
+
+fn tt.move(at: i64, by: i64) -> i64 {
+  if at < 0 || by < 0 || 4000000000 < at || 4000000000 < by { -1 } else { at + by }
+}
+fn tt.u8(ref s: Str, at: i64) -> i64 { Str.at(s, at) }
+// Four bytes, the lowest first, or -1.
+fn tt.u32(ref s: Str, at: i64) -> i64 {
+  let top = Str.at(s, tt.move(at, 3));
+  if top < 0 {
+    -1
+  } else {
+    Str.at(s, at) +% i64.shl(Str.at(s, at + 1), 8) +% i64.shl(Str.at(s, at + 2), 16)
+      +% i64.shl(top, 24)
+  }
+}
+fn tt.word(ref s: Str, at: i64) -> i64 {
+  i64.or(tt.u32(s, at), i64.shl(tt.u32(s, tt.move(at, 4)), 32))
+}
+// The place behind the certificate of an `auto` whose reason stands at `at`: its form, the variables and the bytes.
+fn tt.behind_certificate(ref s: Str, at: i64) -> i64 {
+  let form = tt.u8(s, tt.move(at, 1));
+  let facts = tt.u32(s, tt.move(at, 2));
+  let bytes = if form < 0 || 3 < form || facts < 0 { -1 } else { tt.move(at, 6 +% facts *% 4) };
+  let length = tt.u32(s, bytes);
+  if length < 0 { -1 } else { tt.move(bytes, 4 +% length) }
+}

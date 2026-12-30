@@ -22,10 +22,8 @@ impl Checker<'_> {
         let Some(f) = d.ctors.get(ctor as usize).and_then(|c| c.fields.get(field as usize)) else {
             return err(E_AUTO_UNPROVED, d.span, format!("`{}` was said to have the ends of a field that it does not have", d.name));
         };
-        let bad = |what: &str| {
-            let text = format!("the field `{}` of `{}` was said to have the numbers {from} to {to} only, {what}", f.name, d.name);
-            err(E_AUTO_UNPROVED, d.span, text)
-        };
+        let said = |what: &str| format!("the field `{}` of `{}` was said to have the numbers {from} to {to} only, {what}", f.name, d.name);
+        let bad = |what: &str| err(E_AUTO_UNPROVED, d.span, said(what));
         let behind = u32::from(is_refinement(d));
         let mut number: TermRef = mk(Term::Var { idx: behind, span: Span::NONE });
         let mut ty = self.m.shift(&f.ty, behind + 1)?;
@@ -48,7 +46,7 @@ impl Checker<'_> {
         let int = |value| mk(Term::Int { value, span: Span::NONE });
         for goal in [is_true(I64_LE, &int(from), &number), is_true(I64_LE, &number, &int(to))] {
             if self.proved(ctx, &goal)? != Some(true) {
-                return bad("and the solver does not prove it");
+                return self.unproved(E_AUTO_UNPROVED, d.span, said("and the solver does not prove it"));
             }
         }
         Ok(())

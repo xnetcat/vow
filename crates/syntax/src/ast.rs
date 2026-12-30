@@ -466,6 +466,8 @@ pub struct Param {
     pub mult: Mult,
     pub name: Ident,
     pub ty: Expr,
+    /// `by std.Ord.le`: the function whose instance a call takes that leaves the argument out ([`crate::by`]).
+    pub by: Option<Ident>,
     pub span: Span,
 }
 

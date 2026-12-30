@@ -9,6 +9,7 @@ use common::*;
 
 const VEC: &str = "std/vec.vow";
 const OPTION: &str = "std/option.vow";
+const KEY: &str = "std/table/key.vow";
 const TABLE: &str = "std/table.vow";
 const MAP: &str = "std/map.vow";
 const INTMAP: &str = "std/intmap.vow";
@@ -62,7 +63,7 @@ proc main() -> i64 {
 "#;
     let s = vow_backend::DEFAULT_SECRET;
     let want: String = [0, 1, -1, i64::MAX].iter().map(|x| format!("{}\n", mix(&s, *x))).collect();
-    assert_eq!(run_interp_files(&[VEC, OPTION, TABLE, src]), (want, 0));
+    assert_eq!(run_interp_files(&[VEC, OPTION, KEY, TABLE, src]), (want, 0));
 }
 
 #[test]
@@ -87,7 +88,7 @@ proc main() -> i64 {{
 }}
 "#
     );
-    assert_eq!(run_all_files(&[VEC, OPTION, TABLE, &src]), ("64006464\n1000\n".into(), 0));
+    assert_eq!(run_all_files(&[VEC, OPTION, KEY, TABLE, &src]), ("64006464\n1000\n".into(), 0));
 }
 
 /// A map as `std/map.vow` describes it: in the order of insertion, and a removed key is
@@ -203,7 +204,7 @@ proc main() -> i64 {{ run(0, 1); run(1, 2); run(2, 3); 0 }}
         let all = (0..64).fold(0i64, |s, j| s.wrapping_mul(31).wrapping_add(m.at(j).map_or(-9, |v| *v)));
         want.push_str(&format!("{all}\n"));
     }
-    assert_eq!(run_all_files(&[VEC, OPTION, TABLE, MAP, INTMAP, &src]), (want, 0));
+    assert_eq!(run_all_files(&[VEC, OPTION, KEY, TABLE, MAP, INTMAP, &src]), (want, 0));
 }
 
 /// Keys and values that own memory: each is freed once, whatever happens to it.
@@ -279,7 +280,7 @@ proc main() -> i64 {{
         want.push_str(&format!("{}: {}\n", name(*j), v.len() + name(*j).len()));
     }
     want.push_str(&format!("{}\n", m.at(4).map_or(-1, |v| v.len() as i64)));
-    assert_eq!(run_all_files(&[VEC, OPTION, TABLE, MAP, INTMAP, &src]), (want, 0));
+    assert_eq!(run_all_files(&[VEC, OPTION, KEY, TABLE, MAP, INTMAP, &src]), (want, 0));
 }
 
 /// A map of maps, and one of vectors: values of any type.
@@ -313,7 +314,7 @@ proc main() -> i64 {
   0
 }
 "#;
-    assert_eq!(run_all_files(&[VEC, OPTION, TABLE, MAP, INTMAP, src]), ("301\n20\n50\n2\n".into(), 0));
+    assert_eq!(run_all_files(&[VEC, OPTION, KEY, TABLE, MAP, INTMAP, src]), ("301\n20\n50\n2\n".into(), 0));
 }
 
 #[test]
@@ -578,7 +579,7 @@ proc main() -> i64 {{
 }}
 "#
     );
-    assert_eq!(run_all_files(&[OPTION, VEC, TABLE, MAP, INTMAP, &src]), (String::new(), 59057));
+    assert_eq!(run_all_files(&[OPTION, VEC, KEY, TABLE, MAP, INTMAP, &src]), (String::new(), 59057));
 }
 
 /// Ways to use the library that would touch memory that is gone, or lose some.
@@ -647,7 +648,7 @@ fn show(ref s: Str) -> i64 { Str.len(s) }
     ];
     let mut wrong = Vec::new();
     for (src, code) in cases {
-        let r = check_files(&[OPTION, VEC, TABLE, MAP, INTMAP, LIST, SORT, &format!("{TOOLS}{src}")]);
+        let r = check_files(&[OPTION, VEC, KEY, TABLE, MAP, INTMAP, LIST, SORT, &format!("{TOOLS}{src}")]);
         match r.map(|_| ()) {
             Err(d) if d[0].code == *code => {}
             r => wrong.push(format!("expected {code}: {r:?}\n{src}")),

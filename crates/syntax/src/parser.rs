@@ -132,6 +132,9 @@ struct Parser<'a> {
     /// The options behind the parts of the type being parsed, and the constructor whose fields these are.
     attrs: Vec<Attr>,
     field_of: Option<usize>,
+    /// Whether the parameters that are read next can have a `by`: those of a function or a type, and not those of a
+    /// function type in them.
+    takes_by: bool,
     /// The names alone in the patterns so far.
     names: Vec<PatternName>,
     /// What the patterns of the declaration being parsed have used up.
@@ -364,6 +367,7 @@ impl<'a> Parser<'a> {
             header: None,
             attrs: Vec::new(),
             field_of: None,
+            takes_by: false,
             names: Vec::new(),
             spent: Spent::default(),
             exit: false,
@@ -781,7 +785,8 @@ impl<'a> Parser<'a> {
         let start = self.bump();
         self.attrs.clear();
         let name = self.path("a type name")?;
-        let params = if self.at(&Tok::LParen) { self.param_list(false, true, Some("a data type parameter"))? } else { Vec::new() };
+        self.takes_by = self.at(&Tok::LParen);
+        let params = if self.takes_by { self.param_list(false, true, Some("a data type parameter"))? } else { Vec::new() };
         self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Data { params: count(params.len()), ctors: Vec::new() } });
         let sort = if self.eat(Tok::Colon) { self.sort()? } else { Sort::Type(0) };
         if self.eat(Tok::Assign) {
@@ -834,7 +839,7 @@ impl<'a> Parser<'a> {
             return Err(());
         }
         self.bump();
-        let value = Param { mult: Mult::Many, name: Ident { name: REFINED_VALUE.into(), span: at }, ty: base, span: of };
+        let value = Param { mult: Mult::Many, name: Ident { name: REFINED_VALUE.into(), span: at }, ty: base, by: None, span: of };
         let fields = vec![value, self.condition()?];
         let span = self.since(at);
         let ctors = vec![Ctor { name: Ident { name: REFINED.into(), span: at }, fields, span }];
@@ -937,7 +942,7 @@ impl<'a> Parser<'a> {
         }
         let cond = self.expr()?;
         let ty = Expr { span: cond.span, kind: ExprKind::Condition(Box::new(cond)) };
-        Ok(Param { mult: Mult::Ghost, name, ty, span: self.since(start) })
+        Ok(Param { mult: Mult::Ghost, name, ty, by: None, span: self.since(start) })
     }
 
     /// `("where" condition,+)?`, before `{` or a word that ends it.
@@ -1298,6 +1303,7 @@ impl<'a> Parser<'a> {
         let kind = if self.at(&Tok::Fn) { FnKind::Total } else { FnKind::Proc };
         self.bump();
         let name = self.path("a function name")?;
+        self.takes_by = true;
         let mut params = self.param_list(true, true, None)?;
         self.header =
             Some(Header { name: name.name.clone(), kind: HeaderKind::Fn { kind, params: count(params.len()), decreases: false } });
@@ -1532,7 +1538,7 @@ impl<'a> Parser<'a> {
         } else {
             let name = Ident { name: "_".into(), span: start };
             let ty = Expr { kind: ExprKind::LeftOut, span: start };
-            let params = vec![Param { mult: Mult::Many, name, ty, span: start }];
+            let params = vec![Param { mult: Mult::Many, name, ty, by: None, span: start }];
             let round = Expr { kind: ExprKind::Lam { params, body: Box::new(block), is_proc: true }, span };
             let callee = Box::new(Expr { kind: ExprKind::Name("bench.each".into()), span: start });
             Expr { kind: ExprKind::Call { callee, groups: vec![ArgGroup::new(vec![round], span)] }, span }
@@ -1701,7 +1707,15 @@ impl<'a> Parser<'a> {
             }
             // Only those of the constructor itself have options, not those of a function type in it.
             let field_of = self.field_of.take();
-            params.push(self.param(no_ref, untyped)?);
+            let takes_by = std::mem::take(&mut self.takes_by);
+            let mut param = self.param(no_ref, untyped)?;
+            if takes_by && self.at_word(BY) {
+                self.bump();
+                param.by = Some(self.path("the function of an interface")?);
+                param.span = param.span.to(self.since(param.span));
+            }
+            self.takes_by = takes_by;
+            params.push(param);
             if let Some(ctor) = field_of {
                 self.attributes(Place::Field(ctor, params.len() - 1))?;
                 self.field_of = field_of;
@@ -1710,6 +1724,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        self.takes_by = false;
         self.expect(Tok::RParen, "`,` or `)`")?;
         Ok(params)
     }
@@ -1753,7 +1768,7 @@ impl<'a> Parser<'a> {
             self.expect(Tok::Colon, "`:`")?;
             self.expr()?
         };
-        Ok(Param { mult, name, ty, span: self.since(start) })
+        Ok(Param { mult, name, ty, by: None, span: self.since(start) })
     }
 
     fn universe(&mut self) -> P<(u32, Span)> {

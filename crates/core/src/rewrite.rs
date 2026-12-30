@@ -64,6 +64,8 @@ pub enum Piece {
     /// These bytes of the source, with the changes in them.
     Source(Span),
     Found(Span, Slot),
+    /// The same, and this text if the kernel found nothing there.
+    FoundOr(Span, Slot, String),
     /// These pieces, if what the kernel found there starts with this word.
     When(Span, Slot, &'static str, Vec<Piece>),
     /// These, if it starts with another one.
@@ -213,6 +215,7 @@ fn write(
             Piece::Text(t) => out.push_str(t),
             Piece::Source(s) => out.push_str(&source(*s)?),
             Piece::Found(at, slot) => out.push_str(&found(*at, *slot)?),
+            Piece::FoundOr(at, slot, text) => out.push_str(found(*at, *slot).as_ref().unwrap_or(text)),
             Piece::New(new) => new.write(out, src, source, &Taken::read(&found(new.at, Slot::With)?)?)?,
             Piece::Field(new, field) => {
                 let text = found(new.at, Slot::With)?;

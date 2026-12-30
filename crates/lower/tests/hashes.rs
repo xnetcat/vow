@@ -1,4 +1,4 @@
-//! The hashes of `std/table.vow` with the secret of the process (docs/LIBRARY.md):
+//! The hashes of `std/table/key.vow` with the secret of the process (docs/LIBRARY.md):
 //! what they compute on every target, against models in Rust; that keys made to collide for a
 //! secret that is known cost no more than other keys under the one the process drew; and that
 //! keys with a structure, which programs use, spread over the index as well as random ones.
@@ -10,6 +10,7 @@ use vow_backend::{Exit, Interpreter, DEFAULT_SECRET};
 
 const VEC: &str = "std/vec.vow";
 const OPTION: &str = "std/option.vow";
+const KEY: &str = "std/table/key.vow";
 const TABLE: &str = "std/table.vow";
 const INTMAP: &str = "std/intmap.vow";
 
@@ -131,7 +132,7 @@ fn numbers(out: &str) -> Vec<i64> {
 #[test]
 fn the_hash_of_strings_is_siphash_1_3_on_every_target() {
     let mut keys = Vec::new();
-    for (target, out) in outputs_all_files(&[VEC, OPTION, TABLE, STRINGS]) {
+    for (target, out) in outputs_all_files(&[VEC, OPTION, KEY, TABLE, STRINGS]) {
         let got = numbers(&out);
         let (k0, k1) = (got[0], got[1]);
         let want: Vec<i64> = [k0, k1].into_iter().chain((0..=40).flat_map(|n| [sip13(k0, k1, &bytes(n)), 1])).collect();
@@ -151,7 +152,7 @@ fn the_hash_of_numbers_is_the_model_on_every_target() {
     let xs: [i64; 8] = [0, 1, -1, i64::MIN, i64::MAX, 1 << 32, 0x7f12_3456_7890, -0x0123_4567_89ab_cdef];
     let prints: String = xs.iter().map(|x| format!("io.print_i64(table.mix({x}));\n")).collect();
     let src = format!("proc main() -> i64 {{\n io.print_i64(table.secret0()); io.print_i64(table.secret1()); io.print_i64(table.secret2());\n{prints} 0\n}}\n");
-    for (target, out) in outputs_all_files(&[VEC, OPTION, TABLE, &src]) {
+    for (target, out) in outputs_all_files(&[VEC, OPTION, KEY, TABLE, &src]) {
         let got = numbers(&out);
         let want: Vec<i64> = got[..3].iter().copied().chain(xs.iter().map(|x| mix(&got[..3], *x))).collect();
         assert_eq!(got, want, "{target}");
@@ -194,7 +195,7 @@ proc main() -> i64 {{
 /// The steps the interpreter takes for `flood(n, mode)` with the secret `words`.
 fn steps(n: i64, mode: i64, words: [i64; 5]) -> u64 {
     let src = flood(n, mode);
-    let env = check_files(&[VEC, OPTION, TABLE, INTMAP, &src]).unwrap_or_else(|d| panic!("{d:#?}"));
+    let env = check_files(&[VEC, OPTION, KEY, TABLE, INTMAP, &src]).unwrap_or_else(|d| panic!("{d:#?}"));
     let p = vow_lower::lower(&env).unwrap_or_else(|d| panic!("{d:#?}"));
     let mut it = Interpreter::new(&p).expect("valid");
     let fuel = 1 << 40;
@@ -224,7 +225,7 @@ fn keys_made_for_a_known_secret_cost_what_other_keys_cost() {
 #[test]
 fn keys_made_for_a_known_secret_are_fast_natively() {
     let src = flood(100_000, 1);
-    let env = check_files(&[VEC, OPTION, TABLE, INTMAP, &src]).unwrap_or_else(|d| panic!("{d:#?}"));
+    let env = check_files(&[VEC, OPTION, KEY, TABLE, INTMAP, &src]).unwrap_or_else(|d| panic!("{d:#?}"));
     let here = vow_lower::lower_for(&env, host()).unwrap_or_else(|d| panic!("{d:#?}"));
     let start = std::time::Instant::now();
     let o = native_with(&here, &vow_backend::Options::default());

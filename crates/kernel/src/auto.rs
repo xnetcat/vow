@@ -311,18 +311,20 @@ pub(crate) fn fact(t: &Term, atoms: &mut Atoms<'_>) -> Option<Fact> {
 
 /// Asks the solver. A panic in the solver is a failure to prove, never a proof.
 pub(crate) fn prove(hyps: &[Fact], goal: &Fact) -> bool {
-    std::panic::catch_unwind(|| prove_in_stages(hyps, goal, &mut vow_arith::prove)).unwrap_or(false)
+    let mut solve = |hyps: &[&Fact], goal: &Fact| vow_arith::prove_from(hyps, goal, u64::MAX).0;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prove_in_stages(hyps, goal, Rest::Alone, &mut solve))).unwrap_or(false)
 }
 
-/// [`prove`] with at most `work` steps for each question to the solver, and how many it took in all.
+/// [`prove`] with at most `work` steps for each question to the solver, and how many it took in all. For searches, which ask many questions that
+/// have no proof and stop when a few of them took all of this work: the last question has all hypotheses, or a search would go on for longer.
 pub(crate) fn prove_counted(hyps: &[Fact], goal: &Fact, work: u64) -> (bool, u64) {
     let steps = Cell::new(0);
-    let mut solve = |hyps: &[Fact], goal: &Fact| {
-        let (proved, n) = vow_arith::prove_within(hyps, goal, work);
+    let mut solve = |hyps: &[&Fact], goal: &Fact| {
+        let (proved, n) = vow_arith::prove_from(hyps, goal, work);
         steps.set(steps.get() + n);
         proved
     };
-    let proved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prove_in_stages(hyps, goal, &mut solve)));
+    let proved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prove_in_stages(hyps, goal, Rest::WithGoal, &mut solve)));
     (proved.unwrap_or(false), steps.get())
 }
 
@@ -331,54 +333,86 @@ pub(crate) fn prove_counted(hyps: &[Fact], goal: &Fact, work: u64) -> (bool, u64
 const FIRST_STAGE: usize = 8;
 const STAGE_GROWTH: usize = 4;
 
+/// What follows only from hypotheses that contradict each other.
+const NEVER: Fact = Fact { rel: Rel::Eq, lhs: Expr::Const(0), rhs: Expr::Const(1), holds: true };
+
+/// How the hypotheses are asked for that are not connected with the goal.
+#[derive(Clone, Copy, PartialEq)]
+enum Rest {
+    /// Whether they contradict each other.
+    Alone,
+    /// All hypotheses together, for the goal.
+    WithGoal,
+}
+
 /// Asks `solve` for a proof of `goal` from the hypotheses nearest to it, then from more of
-/// them, and last from all of them. The nearest share an atom with the goal, the next
-/// nearest share one with those, and so on; a hypothesis without atoms is always included.
+/// them. The nearest share an atom with the goal, the next nearest share one with those, and
+/// so on; a hypothesis without atoms is always included, and one that is there twice counts
+/// once. When all that are connected with the goal in this way do not prove it, the others are
+/// asked as `last` says.
 ///
 /// The solver's time grows quickly with the number of hypotheses, while a proof mostly
 /// needs a few that are near the goal. A stage has about `STAGE_GROWTH` times the
 /// hypotheses of the one before, so those before the last cost little next to it.
 ///
 /// Soundness: `solve` answers `true` only when `goal` follows from the hypotheses it is
-/// given. These are always some of `hyps`, so then `goal` follows from `hyps` too.
-/// Completeness: the last stage is `solve(hyps, goal)` itself, so nothing that call
-/// proves is lost.
-fn prove_in_stages(hyps: &[Fact], goal: &Fact, solve: &mut dyn FnMut(&[Fact], &Fact) -> bool) -> bool {
-    if hyps.len() <= FIRST_STAGE {
-        return solve(hyps, goal);
+/// given. These are always some of `hyps`, so then `goal` follows from `hyps` too, and so it
+/// does when some of `hyps` contradict each other.
+/// Completeness: the connected hypotheses with the goal, and the others, have no atom in
+/// common. If each of the two had values that the goal is false for, these together would be
+/// values for all. So what follows from `hyps` follows from one of the two questions.
+fn prove_in_stages(hyps: &[Fact], goal: &Fact, last: Rest, solve: &mut dyn FnMut(&[&Fact], &Fact) -> bool) -> bool {
+    let hyps = &distinct(hyps)[..];
+    // Those of all hypotheses one after the other, and where those of each end.
+    let (mut all, mut ends, mut todo) = (Vec::with_capacity(64), Vec::with_capacity(hyps.len() + 1), Vec::with_capacity(16));
+    ends.push(0);
+    for h in hyps {
+        add_atoms(h, &mut todo, &mut all);
+        ends.push(all.len());
     }
-    let atoms: Vec<Vec<u32>> = hyps.iter().map(atoms_of).collect();
-    let mut known: HashSet<u32> = atoms_of(goal).into_iter().collect();
-    let mut taken: Vec<bool> = atoms.iter().map(Vec::is_empty).collect();
+    let atoms = |i: usize| &all[ends[i]..ends[i + 1]];
+    let mut known: HashSet<u32, Fast> = atoms_of(goal).into_iter().collect();
+    let mut taken: Vec<bool> = (0..hyps.len()).map(|i| atoms(i).is_empty()).collect();
     let mut count = taken.iter().filter(|t| **t).count();
-    let mut target = FIRST_STAGE;
+    let mut target = if hyps.len() <= FIRST_STAGE { usize::MAX } else { FIRST_STAGE };
+    let some =
+        |taken: &[bool], which: bool| -> Vec<&Fact> { hyps.iter().zip(taken).filter(|(_, t)| **t == which).map(|(h, _)| *h).collect() };
+    let mut asked = None;
     loop {
         let mut more = true;
-        let before = count;
         while more && count < target {
-            let ring: Vec<usize> = (0..hyps.len()).filter(|&i| !taken[i] && atoms[i].iter().any(|a| known.contains(a))).collect();
+            let ring: Vec<usize> = (0..hyps.len()).filter(|&i| !taken[i] && atoms(i).iter().any(|a| known.contains(a))).collect();
             more = !ring.is_empty();
             count += ring.len();
             for i in ring {
                 taken[i] = true;
-                known.extend(&atoms[i]);
+                known.extend(atoms(i));
             }
         }
-        if count == hyps.len() {
-            return solve(hyps, goal);
+        // With few hypotheses there is one question.
+        let only = last == Rest::WithGoal && hyps.len() <= FIRST_STAGE;
+        if !only && asked.replace(count) != Some(count) && solve(&some(&taken, true), goal) {
+            return true;
         }
-        if count > before || target == FIRST_STAGE {
-            let near: Vec<Fact> = hyps.iter().zip(&taken).filter(|(_, t)| **t).map(|(h, _)| h.clone()).collect();
-            if solve(&near, goal) {
-                return true;
-            }
-        }
-        if !more {
-            // The rest shares nothing with the goal; it matters only if it is contradictory.
-            return solve(hyps, goal);
+        if !more || count == hyps.len() {
+            break;
         }
         target = count.saturating_mul(STAGE_GROWTH);
     }
+    let rest = some(&taken, false);
+    match last {
+        Rest::Alone => !rest.is_empty() && solve(&rest, &NEVER),
+        Rest::WithGoal => asked != Some(hyps.len()) && solve(hyps, goal),
+    }
+}
+
+/// Each fact once. They are few, mostly.
+fn distinct(hyps: &[Fact]) -> Vec<&Fact> {
+    if hyps.len() <= 32 {
+        return hyps.iter().enumerate().filter(|(i, h)| !hyps[..*i].contains(h)).map(|(_, h)| h).collect();
+    }
+    let mut seen: HashSet<&Fact, Fast> = HashSet::default();
+    hyps.iter().filter(|h| seen.insert(h)).collect()
 }
 
 /// The unknowns of a fact, in the order of their numbers: a message is about the first that fits.
@@ -390,7 +424,13 @@ pub(crate) fn unknowns(f: &Fact) -> BTreeSet<Unknown> {
 /// The atoms and flags of a fact, with repetitions; flags are numbered from the top.
 pub(crate) fn atoms_of(f: &Fact) -> Vec<u32> {
     let mut out = Vec::new();
-    let mut todo = vec![&f.lhs, &f.rhs];
+    add_atoms(f, &mut Vec::new(), &mut out);
+    out
+}
+
+/// Puts them behind `out`. `todo` is empty before and after it.
+fn add_atoms<'f>(f: &'f Fact, todo: &mut Vec<&'f Expr>, out: &mut Vec<u32>) {
+    todo.extend([&f.lhs, &f.rhs]);
     while let Some(e) = todo.pop() {
         match e {
             Expr::Const(_) => {}
@@ -413,7 +453,6 @@ pub(crate) fn atoms_of(f: &Fact) -> Vec<u32> {
             }
         }
     }
-    out
 }
 
 /// Translates each of `types`, terms in normal form in one common context, into the fact
@@ -440,11 +479,15 @@ mod tests {
 
     /// Proves `goal`; returns the verdict and the hypotheses given to each solver call.
     fn counted(hyps: &[Fact], goal: &Fact) -> (bool, Vec<usize>) {
+        counted_as(hyps, goal, Rest::Alone)
+    }
+
+    fn counted_as(hyps: &[Fact], goal: &Fact, last: Rest) -> (bool, Vec<usize>) {
         let mut calls = Vec::new();
-        let r = prove_in_stages(hyps, goal, &mut |h, g| {
+        let r = prove_in_stages(hyps, goal, last, &mut |h, g| {
             assert!(h.iter().all(|f| hyps.contains(f)), "a stage uses only the hypotheses given");
             calls.push(h.len());
-            vow_arith::prove(h, g)
+            vow_arith::prove_from(h, g, u64::MAX).0
         });
         (r, calls)
     }
@@ -484,6 +527,27 @@ mod tests {
         let (proved, calls) = counted(&hyps, &lt(atom(7), atom(3)));
         assert!(!proved && calls.last() == Some(&60), "{calls:?}");
         assert_eq!(counted(&[], &goal), (false, vec![0]));
+    }
+
+    /// A fact that is there twice is asked once.
+    #[test]
+    fn a_question_has_each_fact_once() {
+        let (one, two) = (lt(atom(70), atom(30)), lt(atom(30), Expr::Flag(70)));
+        let goal = lt(atom(70), Expr::Flag(70));
+        for times in [1, 5, 40] {
+            let hyps: Vec<Fact> = (0..times).flat_map(|_| [one.clone(), two.clone()]).collect();
+            assert_eq!(counted(&hyps, &goal), (true, vec![2]));
+            assert_eq!(counted(&hyps, &lt(atom(30), atom(70))), (false, vec![2]));
+        }
+        // A contradiction elsewhere is asked for on its own.
+        let far = [lt(atom(1), atom(2)), lt(atom(2), atom(1)), one];
+        assert_eq!(counted(&far, &lt(atom(70), atom(29))), (true, vec![1, 2]));
+        // A search asks for all at once in the end.
+        assert_eq!(counted_as(&far, &lt(atom(70), atom(29)), Rest::WithGoal), (true, vec![3]));
+        let many: Vec<Fact> = (0..12).map(|i| lt(atom(100 + i), atom(200 + i))).chain(far).collect();
+        assert_eq!(counted_as(&many, &lt(atom(70), atom(29)), Rest::WithGoal), (true, vec![1, 15]));
+        assert_eq!(counted_as(&many[..13], &lt(atom(1), atom(2)), Rest::WithGoal), (true, vec![1]));
+        assert_eq!(counted_as(&[], &lt(atom(70), atom(29)), Rest::WithGoal), (false, vec![0]));
     }
 
     /// Against the solver on all the hypotheses, over pseudo-random small systems: a goal

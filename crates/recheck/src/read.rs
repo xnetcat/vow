@@ -81,6 +81,8 @@ pub(crate) struct Param<'s> {
     pub ty: Expr<'s>,
     /// Whether it stands behind `where`.
     pub condition: bool,
+    /// The name after `by`: a call that leaves the argument out takes this function of the instance (5.14).
+    pub by: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -802,7 +804,7 @@ impl<'s> Reader<'s> {
 
     fn function(&mut self, is_proc: bool, export: bool) -> R<Function<'s>> {
         self.need("(")?;
-        let mut params = self.list(")", Self::param)?;
+        let mut params = self.list(")", Self::own_param)?;
         let arrow = self.sign("->");
         let lends = if arrow && self.word("ref") { Some(self.lenders()?) } else { None };
         let ret = if arrow { Some(self.expr()?) } else { None };
@@ -864,7 +866,7 @@ impl<'s> Reader<'s> {
         } else {
             "_"
         };
-        Ok(Param { mult: Mult::Ghost, name, ty: self.expr()?, condition: true })
+        Ok(Param { mult: Mult::Ghost, name, ty: self.expr()?, condition: true, by: None })
     }
 
     fn mult(&mut self) -> Mult {
@@ -881,12 +883,21 @@ impl<'s> Reader<'s> {
         let mult = self.mult();
         let name = self.identifier()?;
         self.need(":")?;
-        Ok(Param { mult, name, ty: self.expr()?, condition: false })
+        Ok(Param { mult, name, ty: self.expr()?, condition: false, by: None })
+    }
+
+    /// A parameter of a declaration, which can have a `by`.
+    fn own_param(&mut self) -> R<Param<'s>> {
+        let mut param = self.param()?;
+        if self.word("by") {
+            param.by = Some(self.path()?.join("."));
+        }
+        Ok(param)
     }
 
     fn params_if_any(&mut self) -> R<Vec<Param<'s>>> {
         if self.sign("(") {
-            self.list(")", Self::param)
+            self.list(")", Self::own_param)
         } else {
             Ok(Vec::new())
         }
@@ -922,7 +933,7 @@ impl<'s> Reader<'s> {
         let sort = if self.sign(":") { self.sort()? } else { Sort::Type(0) };
         let ctors = if self.sign("=") {
             // A refinement is the type `{ of(self: base) where condition }` (5.11).
-            let base = Param { mult: Mult::Many, name: REFINED_VALUE, ty: self.expr()?, condition: false };
+            let base = Param { mult: Mult::Many, name: REFINED_VALUE, ty: self.expr()?, condition: false, by: None };
             if !self.word("where") {
                 return self.unread("a refinement without a condition");
             }
@@ -1108,7 +1119,7 @@ impl<'s> Reader<'s> {
             let mut params = Vec::new();
             for b in binders {
                 let Some(ty) = b.ty else { return self.unread("a parameter without a type") };
-                params.push(Param { mult: b.mult, name: b.name, ty, condition: false });
+                params.push(Param { mult: b.mult, name: b.name, ty, condition: false, by: None });
             }
             let ret = if self.sign("->") { Some(Box::new(self.expr()?)) } else { None };
             if self.word("where") {
@@ -1119,7 +1130,7 @@ impl<'s> Reader<'s> {
         let e = self.or()?;
         if self.sign("->") {
             let to = self.expr()?;
-            return Ok(Expr::Arrow(vec![Param { mult: Mult::Many, name: "_", ty: e, condition: false }], Box::new(to)));
+            return Ok(Expr::Arrow(vec![Param { mult: Mult::Many, name: "_", ty: e, condition: false, by: None }], Box::new(to)));
         }
         Ok(e)
     }

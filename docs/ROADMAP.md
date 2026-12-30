@@ -10,7 +10,7 @@ links. The order within a part is not a schedule. Times compared with other lang
   once: a mistake there can make a program do something else than its text, within what its statements promise. The language
   server and the playground do not compare statements.
 - **The checker in Vow knows a part of the core.** [`apps/vcheck`](internals/self.md) is proved to follow written rules for functions, data types and equality.
-  Arithmetic by `auto`, `decreases`, linear values, procs and loops are open, in this order, and `vow check` does not use it.
+  Arithmetic by `auto` is there in part: what has [no plan](internals/self.md#plans) is not judged. `decreases`, linear values, procs and loops are open, in this order, and `vow check` does not use it.
 - **The value of a first argument that a call leaves out is not compared with the text**, which does not say it. Both checkers check that
   the types fit it (LANGUAGE.md 9.6).
 - **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
@@ -31,13 +31,16 @@ links. The order within a part is not a schedule. Times compared with other lang
   a term has no place for one. A lemma with two new variables, or one that takes another lemma, is not found.
 - **`auto` does not reorder `i64.or`**: `i64.or(i64.or(x, y), z) == i64.or(x, i64.or(y, z))` is not proved. Nor is one step of a loop that reads `a[from + i]` of an `I32s`, unless
   the two bounds of `from + i` are said before it.
-- **Only `std/sorted.vow` asks for an instance.** `derive` writes an equality or an order for a type, and containers and the other sorts take them as
-  arguments, not by `where T: ..` (LANGUAGE.md 5.14).
+- **No interface has a comparison with three results.** `vec.cmp` and `list.cmp` take one as an argument, since `std.Ord` has only `le`. What sorts, `ordmap`, `heap`
+  and the equality of containers take it from the instance (LANGUAGE.md 5.14, `by`).
+- **`table.Key` has no law.** Nothing proves that keys which are equal have the same hash. A table with keys of your own type is safe, but does not find a key when
+  they have not. For the order of keys, `std.Ord`, the laws are proved.
 
 ## The language
 
-- **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a
-  type for its environment in the logic, and has not been needed.
+- **Stored pure functions.** `std/fun.vow` stores functions with effects. One that proofs may call would need a rule in both checkers: a type `Fun(A, R)` with
+  `Fun.make(E, env, f)` for `f: (ref e: E, a: A) -> R`, where `Fun.call(Fun.make(E, env, f), a)` computes to `f(env, a)`. `E` is a type hidden in a value, so `E` has to be
+  smaller than `Fun(A, R)`: with `Fun` itself in the environment a function could call itself, and one that does not end proves anything.
 - **A constant has at most about 400,000 numbers.** The kernel gives up after 20 million steps for a declaration. `vow check` takes about 2 KB of memory for each `i64` or text in a
   list, 5 KB for each `u8` and 11 KB for a row of three numbers. An
   empty `Array` cannot be written, a list stands only in a constant, and `T.unfold()` says what a table is, but `auto` does not read an element off it. On Windows the constants behind the first 16 KiB

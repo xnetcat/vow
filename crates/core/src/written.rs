@@ -9,20 +9,40 @@ use std::collections::HashMap;
 use crate::{Arm, Decl, Ends, FnDecl, FnKind, Link, Mult, Name, Param, Rounds, Run, Sort, Term, TermRef};
 
 /// The first bytes. A change of the format changes the number.
-pub const MAGIC: &[u8] = b"vow-core 1\n";
+pub const MAGIC: &[u8] = b"vow-core 2\n";
 
 /// The most nodes that one declaration is written with, bytes of texts among them. A term can hold the same part many times, and here
 /// each is written out.
 pub const MOST_NODES: usize = 4_000_000;
 
-/// Writes `decls`. The names of those that have more than [`MOST_NODES`] nodes come back; nothing of them but the name is written.
-pub fn write<'d>(decls: impl IntoIterator<Item = &'d Decl>) -> (Vec<u8>, Vec<Name>) {
-    let mut w = Writer::default();
+/// Why the goal of an `auto` holds, for a checker that has no solver.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reason {
+    /// Its two sides are equal by definition.
+    Equal,
+    /// It follows from what the types of these variables say, 0 for the innermost, each read in this form (`crates/recheck/src/facts.rs`):
+    /// 0 as it stands, 1 and 2 computed but for some calls, 3 in normal form. The certificate counts them from 1.
+    /// `plan`: the same in smaller steps, for terms as they stand, if there is one (`docs/internals/self.md`, "Plans").
+    Facts { form: u8, facts: Vec<u32>, certificate: Vec<u8>, plan: Option<Vec<u8>> },
+}
+
+/// The reasons that somebody found, for each `auto` by its address and the number of variables in its scope. A term that is there twice
+/// can stand in two scopes.
+pub type Reasons = HashMap<(usize, u32), Reason>;
+
+/// The address of a term, for [`Reasons`].
+pub fn address(t: &TermRef) -> usize {
+    std::rc::Rc::as_ptr(t).cast::<u8>() as usize
+}
+
+/// Writes `decls`, each `auto` with its reason if it is in `reasons`. The names of those that have more than [`MOST_NODES`] nodes come back; nothing of them but the name is written.
+pub fn write<'d>(decls: impl IntoIterator<Item = &'d Decl>, reasons: &Reasons) -> (Vec<u8>, Vec<Name>) {
+    let mut w = Writer { reasons: Some(reasons), ..Writer::default() };
     let (mut count, mut left_out) = (0u32, Vec::new());
     for d in decls {
         let start = w.out.len();
         w.u32(0);
-        w.nodes = 0;
+        (w.nodes, w.scope) = (0, 0);
         w.decl(d);
         if w.nodes > MOST_NODES {
             w.out.truncate(start + 4);
@@ -50,7 +70,10 @@ fn size(n: usize) -> [u8; 4] {
 }
 
 #[derive(Default)]
-struct Writer {
+struct Writer<'r> {
+    reasons: Option<&'r Reasons>,
+    /// The variables in scope.
+    scope: u32,
     out: Vec<u8>,
     names: Vec<Name>,
     numbers: HashMap<Name, u32>,
@@ -59,7 +82,7 @@ struct Writer {
     nodes: usize,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn u8(&mut self, x: u8) {
         self.out.push(x);
     }
@@ -104,13 +127,23 @@ impl Writer {
         }
     }
 
+    /// They are in scope behind it.
     fn params(&mut self, ps: &[Param]) {
         self.len(ps.len());
         for p in ps {
             self.mark(p.mult);
             self.name(&p.name);
             self.term(&p.ty);
+            self.scope += 1;
         }
+    }
+
+    /// `t`, with `n` more variables.
+    fn under(&mut self, n: usize, t: &TermRef) {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        self.scope = self.scope.saturating_add(n);
+        self.term(t);
+        self.scope = self.scope.saturating_sub(n);
     }
 
     fn lends(&mut self, of: &crate::Lends) {
@@ -119,6 +152,7 @@ impl Writer {
 
     /// What says that a function is more than its type and its body, as bits.
     fn function(&mut self, f: &FnDecl) {
+        let outside = self.scope;
         self.name(&f.name);
         let bits = [f.kind == FnKind::Proc, f.lends.is_some(), f.compile, f.member.is_some(), f.export, f.constant];
         self.u8(bits.iter().enumerate().map(|(i, b)| u8::from(*b) << i).sum());
@@ -134,6 +168,7 @@ impl Writer {
             self.term(m);
         }
         self.term(&f.body);
+        self.scope = outside;
     }
 
     fn decl(&mut self, d: &Decl) {
@@ -142,6 +177,7 @@ impl Writer {
                 self.u8(0);
                 self.name(&d.name);
                 self.params(&d.params);
+                let inside = self.scope;
                 self.sort(d.sort);
                 // Those of the first field that has some: a reader learns that the layout depends on something that it has to prove.
                 self.u8(u8::from(!d.ends.is_empty()));
@@ -155,6 +191,7 @@ impl Writer {
                 for c in &d.ctors {
                     self.name(&format!("{}.{}", d.name, c.name));
                     self.params(&c.fields);
+                    self.scope = inside;
                 }
             }
             Decl::Fn(f) => {
@@ -207,6 +244,30 @@ impl Writer {
         (all, name.clone())
     }
 
+    /// Why the `auto` at this address holds: 0 if that is not known, 1 for [`Reason::Equal`], 2 with the form and the rest for facts, and 3 for the same with a plan behind it.
+    fn reason(&mut self, at: usize) {
+        match self.reasons.and_then(|r| r.get(&(at, self.scope))) {
+            None => self.u8(0),
+            Some(Reason::Equal) => self.u8(1),
+            Some(Reason::Facts { form, facts, certificate, plan }) => {
+                self.nodes += facts.len() + certificate.len() + plan.as_ref().map_or(0, Vec::len);
+                if self.nodes > MOST_NODES {
+                    return;
+                }
+                self.u8(if plan.is_some() { 3 } else { 2 });
+                self.u8(*form);
+                self.len(facts.len());
+                facts.iter().for_each(|f| self.u32(*f));
+                self.len(certificate.len());
+                self.out.extend_from_slice(certificate);
+                if let Some(plan) = plan {
+                    self.len(plan.len());
+                    self.out.extend_from_slice(plan);
+                }
+            }
+        }
+    }
+
     fn all(&mut self, ts: &[&TermRef]) {
         ts.iter().for_each(|t| self.term(t));
     }
@@ -234,13 +295,15 @@ impl Writer {
                 self.u8(4);
                 self.mark(*mult);
                 self.name(name);
-                self.all(&[dom, cod]);
+                self.term(dom);
+                self.under(1, cod);
             }
             Term::Lam { mult, name, dom, body, .. } => {
                 self.u8(5);
                 self.mark(*mult);
                 self.name(name);
-                self.all(&[dom, body]);
+                self.term(dom);
+                self.under(1, body);
             }
             Term::App { fun, arg, .. } => {
                 self.u8(6);
@@ -255,7 +318,8 @@ impl Writer {
                     Run::WithNext => 1,
                     Run::Spawn => 2,
                 });
-                self.all(&[ty, val, body]);
+                self.all(&[ty, val]);
+                self.under(1, body);
             }
             Term::Int { value, .. } => {
                 self.u8(8);
@@ -279,7 +343,7 @@ impl Writer {
                 self.name(eq_name.as_deref().unwrap_or(""));
                 self.all(&[scrut, ty]);
                 self.name(&motive.name);
-                self.term(&motive.body);
+                self.under(1, &motive.body);
                 let (arms, data) = self.in_order(Some(ty), arms);
                 self.len(arms.len());
                 for a in arms {
@@ -289,7 +353,7 @@ impl Writer {
                         self.mark(a.mults.get(i).copied().unwrap_or(Mult::Many));
                         self.name(b);
                     }
-                    self.term(&a.body);
+                    self.under(a.binders.len() + usize::from(eq_name.is_some()), &a.body);
                 }
             }
             Term::Str { bytes, .. } => {
@@ -306,14 +370,18 @@ impl Writer {
                 self.u8(14);
                 self.out.extend_from_slice(&crate::canonical_f64(*bits).to_le_bytes());
             }
-            Term::Auto { .. } => self.u8(15),
+            Term::Auto { .. } => {
+                self.u8(15);
+                self.reason(address(t));
+            }
             Term::Loop { vars, ret, ends, body, .. } => {
                 self.u8(16);
                 self.len(vars.len());
-                for v in vars {
+                for (i, v) in vars.iter().enumerate() {
                     self.mark(v.mult);
                     self.name(&v.name);
-                    self.all(&[&v.ty, &v.init]);
+                    self.under(i, &v.ty);
+                    self.term(&v.init);
                 }
                 self.term(ret);
                 self.u8(match ends {
@@ -322,7 +390,7 @@ impl Writer {
                     Rounds::Apart => 2,
                     Rounds::Forever => 3,
                 });
-                self.all(&ends.measure().into_iter().chain([body]).collect::<Vec<_>>());
+                ends.measure().into_iter().chain([body]).for_each(|t| self.under(vars.len(), t));
             }
             Term::Continue { args, .. } => {
                 self.u8(17);
@@ -356,13 +424,13 @@ mod tests {
         Decl::Data(DataDecl { name: name.into(), params, sort: Sort::Type(0), ctors: Vec::new(), ends: Vec::new(), span: Span::NONE })
     }
 
-    /// The first version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.
+    /// The second version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.
     #[test]
-    fn version_1() {
+    fn version_2() {
         let sort: TermRef = Rc::new(Term::Type { level: 7, span: Span::NONE });
-        let (bytes, left_out) = write(&[axiom("D", sort)]);
+        let (bytes, left_out) = write(&[axiom("D", sort)], &Reasons::new());
         assert!(left_out.is_empty());
-        let mut want = b"vow-core 1\n".to_vec();
+        let mut want = b"vow-core 2\n".to_vec();
         // Two names: `D` and `p`.
         want.extend([2, 0, 0, 0, 1, 0, 0, 0, b'D', 1, 0, 0, 0, b'p']);
         // One declaration, and its length.
@@ -372,13 +440,37 @@ mod tests {
         assert_eq!(bytes, want);
     }
 
+    /// The reason of an `auto` stands behind it. One term in two scopes has two, and what has none says so.
+    #[test]
+    fn a_reason_stands_behind_its_auto() {
+        let auto: TermRef = Rc::new(Term::Auto { span: Span::NONE });
+        let lam = |body: TermRef| -> TermRef {
+            Rc::new(Term::Lam { mult: Mult::Many, name: "p".into(), dom: auto.clone(), body, span: Span::NONE })
+        };
+        let decl = |t: TermRef| Decl::Axiom(crate::AxiomDecl { name: "D".into(), ty: t, span: Span::NONE });
+        let mut reasons = Reasons::new();
+        reasons.insert((address(&auto), 0), Reason::Equal);
+        reasons.insert((address(&auto), 1), Reason::Facts { form: 3, facts: vec![0], certificate: vec![1, 1], plan: None });
+        let d = decl(lam(lam(auto.clone())));
+        let (bytes, _) = write([&d], &reasons);
+        // The names `D` and `p`, one declaration, an axiom with the name `D`.
+        let mut want = b"vow-core 2\n".to_vec();
+        want.extend([2, 0, 0, 0, 1, 0, 0, 0, b'D', 1, 0, 0, 0, b'p', 1, 0, 0, 0, 38, 0, 0, 0, 3, 0, 0, 0, 0]);
+        want.extend([5, 1, 1, 0, 0, 0, 15, 1]);
+        want.extend([5, 1, 1, 0, 0, 0, 15, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1]);
+        want.extend([15, 0]);
+        assert_eq!(bytes, want);
+        // Without reasons each says 0.
+        assert_eq!(write([&d], &Reasons::new()).0.len() + 15, bytes.len());
+    }
+
     /// A term that shares its parts has more nodes than memory: its declaration is left out by name, and the next one is there.
     #[test]
     fn a_shared_term_is_left_out() {
         let one: TermRef = Rc::new(Term::Type { level: 0, span: Span::NONE });
         let twice = |t: TermRef, _| -> TermRef { Rc::new(Term::App { fun: t.clone(), arg: t, span: Span::NONE }) };
         let large = axiom("Large", (0..100).fold(one.clone(), twice));
-        let (bytes, left_out) = write(&[large, axiom("D", one)]);
+        let (bytes, left_out) = write(&[large, axiom("D", one)], &Reasons::new());
         assert_eq!(left_out, [Name::from("Large")]);
         assert!(bytes.len() < 200, "{}", bytes.len());
     }
@@ -389,7 +481,7 @@ mod tests {
         let text = |n: usize| -> TermRef { Rc::new(Term::Str { bytes: vec![b'x'; n].into(), span: Span::NONE }) };
         let half = text(MOST_NODES / 2);
         let twice: TermRef = Rc::new(Term::App { fun: half.clone(), arg: half, span: Span::NONE });
-        let (bytes, left_out) = write(&[axiom("Long", text(MOST_NODES)), axiom("Twice", twice), axiom("D", text(10))]);
+        let (bytes, left_out) = write(&[axiom("Long", text(MOST_NODES)), axiom("Twice", twice), axiom("D", text(10))], &Reasons::new());
         assert_eq!(left_out, [Name::from("Long"), Name::from("Twice")]);
         assert!(bytes.len() < 200, "{}", bytes.len());
     }

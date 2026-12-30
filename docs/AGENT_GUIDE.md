@@ -100,7 +100,7 @@ your own types, `vec.Vec(T)` and the other containers.
 
 Operators from the loosest: `||`, `&&`, comparisons (`a < b < c` is an error), `+ -`, `*`, `!a -a`. For `f64` they are `+. -. *. /. <. <=. ==.` and so on.
 
-- For your own types: `instance std.Ord(D) by derive` gives `<=`, `instance std.Add(D) { fn add(a, b) { .. } }` gives `+` (also `std.Equal`, `std.Sub`, `std.Mul`, `std.Show`); `fn f(..) where T: std.Ord` compares a `T` ([`LANGUAGE.md`](LANGUAGE.md#514-interfaces-and-instances)).
+- For your own types: `instance std.Ord(D) by derive` gives `<=`, `sort.vec(v)`, `ordmap.new(D, i64)` and `heap.new(D)`, `instance std.Add(D) { fn add(a, b) { .. } }` gives `+` (also `std.Equal`, `std.Sub`, `std.Mul`, `std.Show`); `fn f(..) where T: std.Ord` compares a `T` ([`LANGUAGE.md`](LANGUAGE.md#514-interfaces-and-instances)).
 - Numbers: `std.min(a, b)`, `std.max(a, b)`, `std.abs(n)`. Bits: `i64.and(a, b)`, `i64.or`, `i64.xor`, `i64.shl`, `i64.shr_u`, `i64.shr_s`. `vow guide i64` has them all.
 - `'a'` is the number 97, so `s[i] == 'a'` compares a byte. `n in 1..=12` and `c in 'a'..='z'` test a range, `c in "+-*/"` one of several bytes.
 - Floats: `1.0`, `2.5e-3`; `f64.from_i64(n)`, `f64.to_i64(x)`, `f64.sqrt(x)`; `float.parse` and `float.to_fixed` are in `std/float.vow`, `math.sin` in `std/math.vow`.
@@ -426,7 +426,7 @@ Literals have `\n \t \r \0 \\ \" \xHH \u{e9}`; in `$"..."` a brace is `{{`. `r"\
 | `vec.Vec(T)` | anything that grows | `std/vec.vow` |
 | `map.Map(V)`, `intmap.Map(V)` | values by a `Str` or an `i64` | `std/map.vow`, `std/intmap.vow` |
 | `set.Set`, `intset.Set` | what was seen | `std/set.vow`, `std/intset.vow` |
-| `ordmap.Map(K, V, le)`, `heap.Heap(T, le)` | any key in order; the next one of many. The comparison is part of the type | `std/ordmap.vow`, `std/heap.vow` |
+| `ordmap.Map(K, V)`, `heap.Heap(T)` | any key in order; the next one of many. `ordmap.new()`, `ordmap.set(m, k, x)`, `ordmap.get(m, k, 0)`. The order is that of the type of the keys (`std.Ord`); `ordmap.Map(K, V, le)` and `ordmap.new(le)` have another one | `std/ordmap.vow`, `std/heap.vow` |
 | `deque.Deque(T)`, `list.List(T)` | queues; lists for proofs | `std/deque.vow`, `std/list.vow` |
 | `Bytes(n)`, `I32s`, `I16s`, `F32s`, `simd.u8x16` | bytes, narrow numbers, many at once | built in, `std/simd.vow` ([`VECTORS.md`](VECTORS.md)) |
 
@@ -447,7 +447,7 @@ proc main() {
   let m = vec.fold(words, map.new(i64), fn(m, ref w) => map.update(m, w, 0, fn(n) => n + 1));
   print_line(map.get(m, "pear", 0));                     // 0 when it is not there
   let v = map.fold(m, vec.new(Word), fn(v, ref k, n) => vec.push(v, Word.word(Str.clone(k), n)));
-  let v = sort.vec(v, before);                           // `sort.stable` keeps the order of equal ones
+  let v = sort.vec(v, before);                           // `sort.vec(v)` takes the order of the type; `sort.stable` keeps equal ones in place
   vec.each(v, proc(i, ref w) => print_line($"{i + 1}. {w.text} {w.n}"));
   vec.free_all(v, Word.free);
   map.free(m, fn(n) => Unit.unit);
@@ -790,8 +790,8 @@ fn map.fold(ghost V: Own, ghost A: Own, ref m: map.Map(V), start: A, f: (acc: A,
 proc map.each(ghost V: Own, ref m: map.Map(V), run: proc(ref key: Str, ref value: V))
 fn map.free(ghost V: Own, m: map.Map(V), drop: (value: V) -> Unit) -> Unit
 // `import "std/sort.vow";`, `std/option.vow`
-fn sort.vec(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> vec.Vec(T)  // `le(x, y)`: whether `x` may come first
-fn sort.stable(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> vec.Vec(T)
+fn sort.vec(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le) -> vec.Vec(T)  // `sort.vec(v)`, or `sort.vec(v, le)`
+fn sort.stable(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le) -> vec.Vec(T)
 fn sort.str_le(ref a: Str, ref b: Str) -> Bool
 type option.Option(T: Type) { none, some(value: T) }
 fn option.or(ghost T: Type, o: option.Option(T), other: T) -> T

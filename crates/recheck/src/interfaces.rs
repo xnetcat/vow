@@ -124,7 +124,7 @@ impl<'s> Statements<'s> {
         out
     }
 
-    fn member(&self, name: &str) -> Option<Full<'_, 's>> {
+    pub(crate) fn member(&self, name: &str) -> Option<Full<'_, 's>> {
         let (interface, m) = name.rsplit_once('.')?;
         let of = self.interface(interface)?;
         let member = of.members.iter().find(|x| x.name == m)?;
@@ -444,7 +444,7 @@ where
             return Some(self.is_noted(answer, || is_open_for(&full.name)));
         }
         let first = self.parameters(&full.name)?.checked_sub(own.len())?;
-        let call = Short { name: &full.name, first, given, core: own, wrapped };
+        let call = Short { name: &full.name, first, given, by: &[], core: own, wrapped };
         Some(self.shows_left_out(&call, 0, &want, || is_open_for(&full.name)))
     }
 
@@ -472,7 +472,7 @@ where
                 }
                 None => return true,
             };
-            let call = Short { name, first: all, given, core: &args[all..], wrapped };
+            let call = Short { name, first: all, given, by: &[], core: &args[all..], wrapped };
             self.shows_left_out(&call, *i, &args[*i], note)
         })
     }
@@ -613,7 +613,7 @@ where
 
     /// Whether `t` is the member `full` of the type `ty`: a parameter, or the function of an instance, which gets
     /// what it needs for the parameters of the type first. When the text does not say which type `ty` is, that is noted.
-    fn is_member_value(&mut self, t: &TermRef, ty: &TermRef, full: &str) -> bool {
+    pub(crate) fn is_member_value(&mut self, t: &TermRef, ty: &TermRef, full: &str) -> bool {
         let values = if is_of_values(full) { self.values_of(ty) } else { None };
         if matches!(&**t, Term::Lam { .. }) {
             // What is called is the member: `fn(a, b) => f(a, b)`, and for a refinement `f(a.self, b.self)` with that of the

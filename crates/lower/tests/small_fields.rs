@@ -28,9 +28,10 @@ impl Rng {
     }
 }
 
-const FILES: [&str; 12] = [
+const FILES: [&str; 13] = [
     "std/option.vow",
     "std/vec.vow",
+    "std/table/key.vow",
     "std/u8.vow",
     "std/i8.vow",
     "std/u16.vow",

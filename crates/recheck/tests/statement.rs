@@ -986,7 +986,9 @@ fn every_changed_word_is_a_difference() {
                 let lambda = before.rfind(['(', ')']).is_some_and(|i| before[i..].starts_with('(') && before[..i].ends_with("fn"));
                 // What `derive` writes is compared as declarations of its own.
                 let derive = before.trim_end_matches(|c| c != '(').trim_end_matches(['(', ' ']).ends_with("derive");
-                if after.starts_with(':') || lambda || derive {
+                // Nor is the function behind `by` in the declaration: it is compared where a call leaves it to the instance.
+                let by = before.rfind(" by ").is_some_and(|i| before[i + 4..].chars().all(|c| c.is_alphanumeric() || "._".contains(c)));
+                if after.starts_with(':') || lambda || derive || by {
                     continue;
                 }
                 let Some(to) = changed(word, &words, i) else { continue };
@@ -2528,7 +2530,7 @@ fn the_names_that_this_checker_knows_are_listed() {
 /// `5` where a `u64` or an `i128` stands is the constructor of the type with this number and no other one (5.13).
 #[test]
 fn numbers_of_wide_types() {
-    let library = || Checked::library(&["builtins", "std", "operators", "option", "u64", "i128"]);
+    let library = || Checked::library(&["builtins", "std", "operators", "option", "table/key", "u64", "i128"]);
     let mut cases: Vec<(String, Vec<String>)> = Vec::new();
     for of in ["u64", "i128"] {
         let head = format!("interface Size(T: Type) {{ fn size(x: T) -> i64; }} instance Size(i64) {{ fn size(x) {{ 1 }} }} instance Size({of}) {{ fn size(x) {{ 2 }} }}\n");
@@ -2722,4 +2724,197 @@ fn numbers_of_32_bits() {
     }
     let others: Vec<Vec<&str>> = cases.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
     pairs_in(library, &cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
+}
+
+/// A call that leaves an argument to the instance: the text does not say which function that is, so it is compared with what
+/// stands behind `by` and with the type in the parameter.
+#[test]
+fn arguments_that_an_instance_gives() {
+    let given = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; fn ge(ref a: T, ref b: T) -> Bool; law self(a: T) -> le(a, a); }
+instance Rank(i64) { fn le(a, b) { a <= b } fn ge(a, b) { b <= a } }
+instance Rank(Bool) { fn le(a, b) { true } fn ge(a, b) { true } }
+type Box(T: Own, le: (ref a: T, ref b: T) -> Bool by Rank.le) : Own { box(v: vec.Vec(T)) }
+type Laws(T: Own, le: (ref a: T, ref b: T) -> Bool) { laws(ghost self: (a: T) -> le(a, a)) }
+fn laws(ghost T: Own) -> Laws(T, fn(ref a, ref b) => Rank.le(a, b)) where T: Rank { Laws.laws(T, fn(ref a, ref b) => Rank.le(a, b), fn(a) => Rank.self(a)) }
+fn first(ghost T: Own, ref v: vec.Vec(T), i: i64, le: (ref a: T, ref b: T) -> Bool by Rank.le) -> Bool { 0 <= i && 0 < vec.len(v) && le(v[0], v[0]) }
+fn law(ghost T: Own, ghost le: (ref a: T, ref b: T) -> Bool by Rank.le, ghost l: Laws(T, le) by laws, ghost x: T) -> le(x, x) { ghost let h = l.self(x); auto }
+";
+    let with = |tail: &str| format!("{given}{tail}");
+    let cases: [(&str, &[(&str, &str)]); 6] = [
+        ("fn f(b: Box(i64)) -> Box(i64) { b }", &[
+            ("fn f(b: Box(i64)) -> Box(i64) { b }", "fn f(b: Box(Bool)) -> Box(i64) { b }"),
+            ("fn f(b: Box(i64)) -> Box(i64) { b }", "fn f(b: Box(i64, fn(a, b) => b <= a)) -> Box(i64) { b }"),
+            ("Bool by Rank.le) : Own", "Bool by Rank.ge) : Own"),
+        ]),
+        ("fn f(ghost T: Own, b: Box(T)) -> Box(T) where T: Rank { b }", &[("b: Box(T)) -> Box(T)", "b: Box(T)) -> Box(i64)")]),
+        // A call in a statement, with the type of the elements and without.
+        ("fn f(ref v: vec.Vec(i64)) -> i64 where first(v, 1) { 1 }", &[
+            ("first(v, 1) {", "first(v, 2) {"),
+            ("first(v, 1) {", "first(v, 1, fn(a, b) => b <= a) {"),
+            ("i: i64, le: (ref a: T, ref b: T) -> Bool by Rank.le", "i: i64, le: (ref a: T, ref b: T) -> Bool by Rank.ge"),
+        ]),
+        ("fn f(ref v: vec.Vec(i64)) -> i64 where first(i64, v, 1) { 1 }", &[("first(i64, v, 1) {", "first(Bool, v, 1) {")]),
+        // A function whose arguments follow from the parameter.
+        ("fn f(x: i64) -> Eq(Eq(Bool, Rank.le(x, x), true), law(i64, x), law(i64, x)) { refl(Eq(Bool, Rank.le(x, x), true), law(i64, x)) }", &[(
+            "law(i64, x), law(i64, x)) {",
+            "law(i64, x), law(i64, 3)) {",
+        )]),
+        ("fn f(x: i64) -> i64 { let b: Box(i64) = Box.box(vec.new(i64)); let box(v) = b; vec.drop(v); x }", &[]),
+    ];
+    for (tail, others) in cases {
+        changes(&with(tail), others);
+    }
+}
+
+/// What is said of `other` when `text` was checked, as a kernel would have done that takes a wrong function for an argument that a
+/// call in `other` leaves out.
+fn said_of(text: &str, other: &str) -> Vec<String> {
+    vow_kernel::with_big_stack(|| {
+        let mut c = base();
+        c.add(text, false);
+        let mut texts = c.texts.clone();
+        *texts.last_mut().expect("one") = other.to_string();
+        c.against(&texts)
+    })
+}
+
+const TAGS: &str = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; fn ge(ref a: T, ref b: T) -> Bool; }
+type Card { card(rank: i64) }
+instance Rank(Card) { fn le(a, b) { a.rank <= b.rank } fn ge(a, b) { b.rank <= a.rank } }
+type Tag(T: Type, le: (ref a: T, ref b: T) -> Bool) { tag(x: T, y: T) }
+fn g(ghost T: Type, ghost le: (ref a: T, ref b: T) -> Bool by Rank.le, x: T, y: T, c: (ref a: T, ref b: T) -> Bool by Rank.le) -> Tag(T, le) { Tag.tag(x, y) }
+fn one(ghost T: Type, ghost le: (ref a: T, ref b: T) -> Bool by Rank.le, x: T, y: T) -> Tag(T, le) { Tag.tag(x, y) }
+fn ask(ghost T: Type, le: (ref a: T, ref b: T) -> Bool, t: Tag(T, le)) -> Bool { match t { tag(x, y) => le(x, y) } }
+fn asks(ghost T: Type, le: (ref a: T, ref b: T) -> Bool by Rank.le, t: Tag(T, le), y: T) -> Bool { match t { tag(x, _) => le(x, y) } }
+";
+
+/// A parameter with a `by` among the first ones that a call leaves out with the types. In `g` and `one` nothing but the result shows
+/// it, in `asks` the tag does.
+#[test]
+fn a_first_argument_that_an_instance_gives() {
+    let (up, down) = ("fn(ref a: Card, ref b: Card) => Rank.le(a, b)", "fn(ref a: Card, ref b: Card) => Rank.ge(a, b)");
+    let with = |tail: &str| format!("{TAGS}{tail}");
+    let g = |le: &str, c: &str| with(&format!("fn thm() -> i64 where ask(g(Card, {le}, Card.card(2), Card.card(1), {c})) {{ 1 }}"));
+    let short = with("fn thm() -> i64 where ask(g(Card.card(2), Card.card(1))) { 1 }");
+    assert_eq!(said_of(&short, &short), Vec::<String>::new());
+    assert_eq!(said_of(&g(up, up), &short), Vec::<String>::new());
+    // The call can have been expected to be a tag of another order, which the text does not say: it is listed.
+    let listed = said_of(&g(down, up), &short);
+    assert!(listed.len() == 1 && listed[0].starts_with("unread `thm`") && listed[0].contains("a call of `g` leaves out"), "{listed:?}");
+    let refused = said_of(&g(up, down), &short);
+    assert!(refused.iter().any(|d| d.starts_with("E4109") && d.contains("`thm`")), "{refused:?}");
+    // The same where nothing behind it is left out.
+    let one = |le: &str| with(&format!("fn thm() -> i64 where ask(one(Card, {le}, Card.card(2), Card.card(1))) {{ 1 }}"));
+    let short = with("fn thm() -> i64 where ask(one(Card.card(2), Card.card(1))) { 1 }");
+    assert_eq!(said_of(&one(up), &short), Vec::<String>::new());
+    let listed = said_of(&one(down), &short);
+    assert!(listed.len() == 1 && listed[0].starts_with("unread `thm`") && listed[0].contains("a call of `one` leaves out"), "{listed:?}");
+    // An expected type does say it: the tag of a parameter of `same`. The text of the call alone does not, so it is listed.
+    let same = "fn same(ghost le: (ref a: Card, ref b: Card) -> Bool, t: Tag(Card, le), u: Tag(Card, le)) -> Bool { true }\n";
+    let other = with(&format!("{same}fn thm(t: Tag(Card, {down})) -> i64 where same(t, one(Card.card(2), Card.card(1))) {{ 1 }}"));
+    let listed = said_of(&other, &other);
+    assert!(listed.len() == 1 && listed[0].starts_with("unread `thm`") && listed[0].contains("a call of `one` leaves out"), "{listed:?}");
+    // Another argument shows an order that is not the one of the instance, and with the instance it is another call.
+    let shown = with(&format!("fn thm(t: Tag(Card, {down})) -> i64 where asks(t, Card.card(1)) {{ 1 }}"));
+    assert_eq!(said_of(&shown, &shown), Vec::<String>::new());
+    let shown = with(&format!("fn thm(t: Tag(Card, {down}), u: Tag(Card, {up})) -> i64 where asks(t, Card.card(1)) {{ 1 }}"));
+    let refused = said_of(&shown, &shown.replace("asks(t,", "asks(u,"));
+    assert!(refused.iter().any(|d| d.starts_with("E4109") && d.contains("`thm`")), "{refused:?}");
+}
+
+/// The type that a member is taken for stands anywhere in the types of its parameters, or in that of its result alone.
+#[test]
+fn where_the_type_of_an_instance_is_found() {
+    let given = "interface Conv(T: Own) { fn conv(n: i64, ref a: T) -> i64; fn back(n: i64, ref a: T) -> i64; }
+instance Conv(i64) { fn conv(n, a) { n + 1 } fn back(n, a) { n - 1 } }
+instance Conv(Bool) { fn conv(n, a) { n } fn back(n, a) { n } }
+interface All(T: Own) { fn all(ref v: vec.Vec(T)) -> Bool; fn any(ref v: vec.Vec(T)) -> Bool; }
+instance All(i64) { fn all(v) { true } fn any(v) { false } }
+interface Make(T: Own) { fn make(n: i64) -> T; fn next(n: i64) -> T; }
+instance Make(i64) { fn make(n) { n } fn next(n) { n + 1 } }
+type Pair(A: Own, B: Own) : Own { pair(a: A, b: B) }
+instance Conv(Pair(A: Own, B: Own)) where A: Conv, B: Conv { fn conv(n, p) { Conv.conv(n, p.a) + Conv.conv(n, p.b) } fn back(n, p) { n } }
+fn f(ghost T: Own, ref a: T, c: (n: i64, ref a: T) -> i64 by Conv.conv) -> i64 { c(1, a) }
+fn g(ghost T: Own, ref v: vec.Vec(T), c: (ref v: vec.Vec(T)) -> Bool by All.all) -> Bool { c(v) }
+fn m(ghost T: Own, ref a: T, c: (n: i64) -> T by Make.make) -> T { c(1) }
+";
+    for (tail, short, written) in [
+        ("fn thm(x: i64) -> i64 where CALL == 2 { 1 }", "f(x)", "f(i64, x, fn(n: i64, ref a: i64) => Conv.back(n, a))"),
+        (
+            "fn thm(ghost T: Own, ref x: T) -> i64 where T: Conv, CALL == 2 { 1 }",
+            "f(x)",
+            "f(T, x, fn(n: i64, ref a: T) => Conv.back(n, a))",
+        ),
+        (
+            "fn thm(ref x: Pair(i64, Bool)) -> i64 where CALL == 2 { 1 }",
+            "f(x)",
+            "f(Pair(i64, Bool), x, fn(n: i64, ref a: Pair(i64, Bool)) => Conv.back(n, a))",
+        ),
+        ("fn thm(ref v: vec.Vec(i64)) -> i64 where CALL { 1 }", "g(v)", "g(i64, v, fn(ref v: vec.Vec(i64)) => All.any(v))"),
+        ("fn thm(x: i64) -> i64 where CALL == 1 { 1 }", "m(x)", "m(i64, x, fn(n: i64) => Make.next(n))"),
+    ] {
+        let with = |call: &str| format!("{given}{}", tail.replace("CALL", call));
+        assert_eq!(said_of(&with(short), &with(short)), Vec::<String>::new(), "{tail}");
+        let right = written.replace("back", "conv").replace("any", "all").replace("next", "make");
+        assert_eq!(said_of(&with(&right), &with(short)), Vec::<String>::new(), "{right}");
+        let said = said_of(&with(written), &with(short));
+        assert!(said.iter().any(|d| d.starts_with("E4109") && d.contains("`thm`")), "{written}: {said:?}");
+    }
+}
+
+/// A member in whose types the type that it is about does not stay. The kernel refuses the call (`E1128`). Of a kernel that takes one,
+/// the text is not compared with the function, and that is listed.
+#[test]
+fn an_instance_whose_type_is_not_found_is_listed() {
+    let given = "fn Num(ghost T: Own) -> Type { i64 }
+interface Size(T: Own) { fn of(n: Num(T)) -> i64; fn to(n: Num(T)) -> i64; }
+instance Size(Bool) { fn of(n) { n } fn to(n) { n + 1 } }
+fn f(ghost T: Type, x: T, c: (n: Num(T)) -> i64 by Size.of) -> i64 { c(1) }
+";
+    let with = |call: &str| format!("{given}fn thm() -> i64 where {call} == 2 {{ 1 }}");
+    let said = said_of(&with("f(Bool, true, fn(n: i64) => n)"), &with("f(true)"));
+    assert!(
+        said.len() == 1 && said[0].starts_with("unread `thm`") && said[0].contains("for which type a call takes `Size.of`"),
+        "{said:?}"
+    );
+}
+
+/// One among the first arguments that only an argument mentions which the call leaves out, too: nothing in the text says it but the
+/// instance, and what stands for the other one goes with every order. And facts with a `by`.
+#[test]
+fn an_argument_that_is_left_out_shows_nothing() {
+    let given = "interface Rank(T: Type) { fn le(a: T, b: T) -> Bool; fn ge(a: T, b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } fn ge(a, b) { b <= a } }
+type Is(T: Type, le: (a: T, b: T) -> Bool) { is }
+fn is(ghost T: Type, ghost le: (a: T, b: T) -> Bool) -> Is(T, le) { Is.is(T, le) }
+fn g(ghost T: Type, le: (a: T, b: T) -> Bool by Rank.le, x: T, ghost t: Is(T, le) by is) -> Bool { le(x, x) }
+fn same(ghost a: i64) -> Eq(i64, a, a) { auto }
+fn f(a: i64, le: (a: i64, b: i64) -> Bool by Rank.le, ghost h: Eq(i64, a, a), ghost j: Eq(i64, a, a) by same) -> Bool { le(a, a) }
+";
+    let with = |call: &str| format!("{given}fn thm() -> i64 where {call} {{ 1 }}");
+    let order = |name: &str| format!("fn(a: i64, b: i64) => Rank.{name}(a, b)");
+    for (short, full) in [("g(1)", "g(i64, ORDER, 1, is(i64, ORDER))"), ("f(1)", "f(1, ORDER, auto, same(1))")] {
+        let short = with(short);
+        for text in [short.clone(), with(&full.replace("ORDER", &order("le")))] {
+            assert_eq!(said_of(&text, &short), Vec::<String>::new(), "{text}");
+        }
+        let said = said_of(&with(&full.replace("ORDER", &order("ge"))), &short);
+        assert!(said.iter().any(|d| d.starts_with("E4109") && d.contains("`thm`")), "{full}: {said:?}");
+    }
+}
+
+/// In a type that has to be computed a call which leaves a function to an instance is not computed. The statement is listed and is no
+/// difference, with the type in front and without.
+#[test]
+fn a_computed_type_with_a_function_of_an_instance() {
+    let given = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } }
+fn Op(two: Bool) -> Type { if two { (a: i64, b: i64) -> i64 } else { (a: i64) -> i64 } }
+fn yes(ghost T: Type, a: T, le: (ref a: T, ref b: T) -> Bool by Rank.le) -> Bool { true }
+";
+    for call in ["yes(3)", "yes(i64, 3)"] {
+        let text = format!("{given}fn f(g: Op({call})) -> i64 {{ 1 }}");
+        let said = said_of(&text, &text);
+        assert!(said.len() == 1 && said[0].starts_with("unread `f`"), "{call}: {said:?}");
+    }
 }

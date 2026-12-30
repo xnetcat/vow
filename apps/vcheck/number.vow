@@ -1,0 +1,636 @@
+// Whole numbers, for what the reader of certificates says (`certain.vow`). Two sides of natural numbers: `x <= y`, `x = y`, or that `x` and `y`
+// differ by a multiple of 2^64.
+import "std/eq.vow";
+import "std/laws/natural.vow";
+
+// 2^62. Nothing here computes it: `natural.of` has a measure, so it unfolds nowhere by itself.
+fn tt.num.unit() -> natural.N { natural.of(4611686018427387904) }
+fn tt.num.half() -> natural.N { natural.add(tt.num.unit(), tt.num.unit()) }
+// 2^64.
+fn tt.num.all() -> natural.N { natural.add(tt.num.half(), tt.num.half()) }
+
+type tt.num.Le(x: natural.N, y: natural.N) {
+  le(d: natural.N, is: Eq(natural.N, natural.add(x, d), y)),
+}
+type tt.num.Near(x: natural.N, y: natural.N) {
+  near(
+    i: natural.N, j: natural.N,
+    is: Eq(
+      natural.N, natural.add(x, natural.mul(i, tt.num.all())),
+      natural.add(y, natural.mul(j, tt.num.all()))
+    ),
+  ),
+}
+
+fn tt.num.le_add(
+  a: natural.N, b: natural.N, x: natural.N, y: natural.N, p: tt.num.Le(a, b), q: tt.num.Le(x, y)
+) -> tt.num.Le(natural.add(a, x), natural.add(b, y)) {
+  match p {
+    le(d, is) => match q {
+      le(e, os) => {
+        ghost let _ = natural.add_four(a, d, x, e);
+        ghost let _ = natural.add_four(a, x, d, e);
+        tt.num.Le.le(natural.add(d, e), auto)
+      },
+    },
+  }
+}
+fn tt.num.le_times(f: natural.N, a: natural.N, b: natural.N, p: tt.num.Le(a, b)) -> tt.num.Le(
+  natural.mul(f, a), natural.mul(f, b)
+) {
+  match p {
+    le(d, is) => {
+      ghost let _ = natural.mul_add(f, a, d);
+      tt.num.Le.le(natural.mul(f, d), auto)
+    },
+  }
+}
+fn tt.num.le_cancel(
+  c: natural.N, a: natural.N, b: natural.N, p: tt.num.Le(natural.add(c, a), natural.add(c, b))
+) -> tt.num.Le(a, b) {
+  match p {
+    le(d, is) => {
+      ghost let _ = natural.add_group(c, a, d);
+      tt.num.Le.le(d, natural.add_cancel(c, natural.add(a, d), b, auto))
+    },
+  }
+}
+fn tt.num.le_equal(a: natural.N, b: natural.N, p: Eq(natural.N, a, b)) -> tt.num.Le(a, b) {
+  ghost let _ = natural.add_zero(a);
+  tt.num.Le.le(natural.N.zero, auto)
+}
+fn tt.num.near_equal(a: natural.N, b: natural.N, p: Eq(natural.N, a, b)) -> tt.num.Near(a, b) {
+  tt.num.Near.near(natural.N.zero, natural.N.zero, auto)
+}
+fn tt.num.near_turn(a: natural.N, b: natural.N, p: tt.num.Near(a, b)) -> tt.num.Near(b, a) {
+  match p { near(i, j, is) => tt.num.Near.near(j, i, auto) }
+}
+fn tt.num.near_add(
+  a: natural.N, b: natural.N, x: natural.N, y: natural.N, p: tt.num.Near(a, b), q: tt.num.Near(x, y)
+) -> tt.num.Near(natural.add(a, x), natural.add(b, y)) {
+  match p {
+    near(i, j, is) => match q {
+      near(k, m, os) => {
+        ghost let _ = natural.add_mul(i, k, tt.num.all());
+        ghost let _ = natural.add_mul(j, m, tt.num.all());
+        ghost let _ = natural.add_four(
+          a, x, natural.mul(i, tt.num.all()), natural.mul(k, tt.num.all())
+        );
+        ghost let _ = natural.add_four(
+          b, y, natural.mul(j, tt.num.all()), natural.mul(m, tt.num.all())
+        );
+        tt.num.Near.near(natural.add(i, k), natural.add(j, m), auto)
+      },
+    },
+  }
+}
+fn tt.num.near_cancel(
+  c: natural.N, a: natural.N, b: natural.N, p: tt.num.Near(natural.add(c, a), natural.add(c, b))
+) -> tt.num.Near(a, b) {
+  match p {
+    near(i, j, is) => {
+      ghost let _ = natural.add_group(c, a, natural.mul(i, tt.num.all()));
+      ghost let _ = natural.add_group(c, b, natural.mul(j, tt.num.all()));
+      tt.num.Near.near(
+        i, j,
+        natural.add_cancel(
+          c, natural.add(a, natural.mul(i, tt.num.all())),
+          natural.add(b, natural.mul(j, tt.num.all())), auto
+        ),
+      )
+    },
+  }
+}
+fn tt.num.near_times(f: natural.N, a: natural.N, b: natural.N, p: tt.num.Near(a, b)) -> tt.num.Near(
+  natural.mul(f, a), natural.mul(f, b)
+) {
+  match p {
+    near(i, j, is) => {
+      ghost let _ = natural.mul_add(f, a, natural.mul(i, tt.num.all()));
+      ghost let _ = natural.mul_add(f, b, natural.mul(j, tt.num.all()));
+      ghost let _ = natural.mul_group(f, i, tt.num.all());
+      ghost let _ = natural.mul_group(f, j, tt.num.all());
+      tt.num.Near.near(natural.mul(f, i), natural.mul(f, j), auto)
+    },
+  }
+}
+
+fn tt.num.which(P: Type, b: Bool) -> Type { if b { Unit } else { P } }
+// From `true = false` follows everything.
+fn tt.num.absurd(ghost P: Type, ghost no: Eq(Bool, true, false)) -> P {
+  eq.subst(Bool, fn(b: Bool) => tt.num.which(P, b), true, false, no, Unit.unit)
+}
+
+type tt.num.Order(a: natural.N, b: natural.N) {
+  low(d: natural.N, is: Eq(natural.N, natural.add(a, natural.N.succ(d)), b)),
+  same(is: Eq(natural.N, a, b)),
+  high(d: natural.N, is: Eq(natural.N, natural.add(b, natural.N.succ(d)), a)),
+}
+fn tt.num.order(a: natural.N, b: natural.N) -> tt.num.Order(a, b) {
+  match a {
+    zero => match b {
+      zero => tt.num.Order.same(auto),
+      succ(m) => tt.num.Order.low(m, auto),
+    },
+    succ(n) => match b {
+      zero => tt.num.Order.high(n, auto),
+      succ(m) => match tt.num.order(n, m) {
+        low(d, is) => tt.num.Order.low(d, auto),
+        same(is) => tt.num.Order.same(auto),
+        high(d, is) => tt.num.Order.high(d, auto),
+      },
+    },
+  }
+}
+fn tt.num.shape(z: natural.N, r: natural.N, e: natural.N) -> Eq(
+  natural.N, natural.add(z, natural.N.succ(natural.add(r, e))),
+  natural.add(natural.N.succ(natural.add(z, r)), e)
+) {
+  auto
+}
+// `x` and `y` differ by a multiple of `m`, and by less than `m`: then they are the same. Here `i` is less than `j`.
+fn tt.num.not_near(
+  x: natural.N, y: natural.N, i: natural.N, d: natural.N, m: natural.N,
+  is: Eq(
+    natural.N, natural.add(x, natural.mul(i, m)),
+    natural.add(y, natural.mul(natural.add(i, natural.N.succ(d)), m))
+  ),
+  p: tt.num.Le(natural.N.succ(x), natural.add(y, m))
+) -> Eq(Bool, true, false) {
+  match p {
+    le(e, os) => {
+      let s: natural.N = natural.mul(i, m);
+      let r: natural.N = natural.mul(d, m);
+      ghost let _ = natural.add_mul(i, natural.N.succ(d), m);
+      ghost let a: Eq(
+        natural.N, natural.add(x, s), natural.add(y, natural.add(s, natural.add(m, r)))
+      ) = auto;
+      ghost let b: Eq(
+        natural.N, natural.add(s, x), natural.add(s, natural.add(natural.add(y, m), r))
+      ) = auto;
+      ghost let c: Eq(natural.N, x, natural.add(natural.add(y, m), r)) = natural.add_cancel(
+        s, x, natural.add(natural.add(y, m), r), b
+      );
+      let z: natural.N = natural.add(y, m);
+      ghost let t: Eq(natural.N, natural.add(natural.N.succ(natural.add(z, r)), e), z) = eq.trans(
+        natural.N, natural.add(natural.N.succ(natural.add(z, r)), e),
+        natural.add(natural.N.succ(x), e), z,
+        eq.cong(
+          natural.N, natural.N, fn(v: natural.N) => natural.add(natural.N.succ(v), e),
+          natural.add(z, r), x, eq.sym(natural.N, x, natural.add(z, r), c)
+        ),
+        os
+      );
+      natural.not_more(
+        z, natural.add(r, e),
+        eq.trans(
+          natural.N, natural.add(z, natural.N.succ(natural.add(r, e))),
+          natural.add(natural.N.succ(natural.add(z, r)), e), z, tt.num.shape(z, r, e), t
+        ),
+      )
+    },
+  }
+}
+fn tt.num.close(
+  x: natural.N, y: natural.N, p: tt.num.Near(x, y),
+  u: tt.num.Le(natural.N.succ(x), natural.add(y, tt.num.all())),
+  v: tt.num.Le(natural.N.succ(y), natural.add(x, tt.num.all()))
+) -> Eq(natural.N, x, y) {
+  match p {
+    near(i, j, is) => match tt.num.order(i, j) {
+      low(d, os) => {
+        ghost let _ = tt.num.not_near(x, y, i, d, tt.num.all(), auto, u);
+        auto
+      },
+      same(os) => {
+        let a: Eq(
+          natural.N, natural.add(natural.mul(i, tt.num.all()), x),
+          natural.add(natural.mul(i, tt.num.all()), y)
+        ) = auto;
+        natural.add_cancel(natural.mul(i, tt.num.all()), x, y, a)
+      },
+      high(d, os) => {
+        ghost let _ = tt.num.not_near(y, x, j, d, tt.num.all(), auto, v);
+        auto
+      },
+    },
+  }
+}
+
+fn tt.num.le_shape(z: natural.N, d: natural.N, q: natural.N, r: natural.N, u: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(natural.add(z, natural.add(d, q)), r), u),
+  natural.add(z, natural.add(natural.add(r, d), natural.add(q, u)))
+) {
+  auto
+}
+fn tt.num.le_sum(s: natural.N, v: natural.N, w: natural.N) -> Eq(
+  natural.N, natural.add(natural.add(natural.N.succ(s), v), w),
+  natural.add(s, natural.N.succ(natural.add(v, w)))
+) {
+  auto
+}
+// The other way round it cannot be.
+fn tt.num.le_not(
+  d: natural.N, a: natural.N, b: natural.N, e: natural.N, r: natural.N, s: natural.N,
+  is: Eq(natural.N, natural.add(b, natural.N.succ(e)), a),
+  p: tt.num.Le(natural.add(natural.mul(d, a), r), natural.add(natural.mul(d, b), s)),
+  small: tt.num.Le(natural.N.succ(s), natural.add(r, d))
+) -> Eq(Bool, true, false) {
+  match p {
+    le(u, ps) => match small {
+      le(v, ss) => {
+        let z: natural.N = natural.mul(d, b);
+        let q: natural.N = natural.mul(d, e);
+        ghost let _ = natural.mul_add(d, b, natural.N.succ(e));
+        ghost let _ = natural.mul_succ(d, e);
+        ghost let a1: Eq(natural.N, natural.mul(d, a), natural.add(z, natural.add(d, q))) = auto;
+        ghost let _ = tt.num.le_shape(z, d, q, r, u);
+        let a2: Eq(
+          natural.N, natural.add(z, natural.add(natural.add(r, d), natural.add(q, u))),
+          natural.add(z, s)
+        ) = auto;
+        ghost let a3 = natural.add_cancel(
+          z, natural.add(natural.add(r, d), natural.add(q, u)), s, a2
+        );
+        ghost let a4: Eq(
+          natural.N, natural.add(natural.add(natural.N.succ(s), v), natural.add(q, u)), s
+        ) = eq.trans(
+          natural.N, natural.add(natural.add(natural.N.succ(s), v), natural.add(q, u)),
+          natural.add(natural.add(r, d), natural.add(q, u)), s,
+          eq.cong(
+            natural.N, natural.N, fn(k: natural.N) => natural.add(k, natural.add(q, u)),
+            natural.add(natural.N.succ(s), v), natural.add(r, d), ss
+          ),
+          a3
+        );
+        natural.not_more(
+          s, natural.add(v, natural.add(q, u)),
+          eq.trans(
+            natural.N, natural.add(s, natural.N.succ(natural.add(v, natural.add(q, u)))),
+            natural.add(natural.add(natural.N.succ(s), v), natural.add(q, u)), s,
+            eq.sym(
+              natural.N, natural.add(natural.add(natural.N.succ(s), v), natural.add(q, u)),
+              natural.add(s, natural.N.succ(natural.add(v, natural.add(q, u)))),
+              tt.num.le_sum(s, v, natural.add(q, u))
+            ),
+            a4
+          ),
+        )
+      },
+    },
+  }
+}
+// Rounding: `d a + r <= d b + s` for `s < r + d` gives `a <= b`, and for `s < r` even `a + 1 <= b`.
+fn tt.num.le_part(
+  d: natural.N, a: natural.N, b: natural.N, r: natural.N, s: natural.N,
+  p: tt.num.Le(natural.add(natural.mul(d, a), r), natural.add(natural.mul(d, b), s)),
+  small: tt.num.Le(natural.N.succ(s), natural.add(r, d))
+) -> tt.num.Le(a, b) {
+  match tt.num.order(a, b) {
+    low(e, is) => tt.num.Le.le(natural.N.succ(e), auto),
+    same(is) => tt.num.le_equal(a, b, auto),
+    high(e, is) => {
+      ghost let no: Eq(Bool, true, false) = tt.num.le_not(d, a, b, e, r, s, is, p, small);
+      tt.num.absurd(tt.num.Le(a, b), no)
+    },
+  }
+}
+
+// ----- Numbers of `i64` -----
+
+// `x + 2^63`, which is not below 0.
+fn tt.num.up(x: i64) -> natural.N {
+  if x < 0 {
+    natural.of(x + 4611686018427387904 + 4611686018427387904)
+  } else {
+    natural.add(natural.of(x), tt.num.half())
+  }
+}
+fn tt.num.of_le(x: i64, y: i64) -> tt.num.Le(natural.of(x), natural.of(y)) where 0 <= x, x <= y {
+  ghost let _ = natural.of_add(x, y - x);
+  ghost let _: Eq(i64, x + (y - x), y) = auto;
+  tt.num.Le.le(natural.of(y - x), auto)
+}
+fn tt.num.of_half() -> Eq(
+  natural.N, natural.N.succ(natural.of(9223372036854775807)), tt.num.half()
+) {
+  ghost let _ = natural.of_add(4611686018427387904, 4611686018427387903);
+  ghost let _ = natural.of_next(4611686018427387904);
+  auto
+}
+
+fn tt.num.up_low(x: i64) -> tt.num.Le(natural.N.succ(tt.num.up(x)), tt.num.half()) where x < 0 {
+  let y: i64 = x + 4611686018427387904 + 4611686018427387904;
+  ghost let _ = tt.num.of_half();
+  ghost let is: Eq(natural.N, tt.num.up(x), natural.of(y)) = auto;
+  match tt.num.of_le(y, 9223372036854775807) { le(d, os) => tt.num.Le.le(d, auto) }
+}
+fn tt.num.up_high(x: i64) -> Eq(natural.N, tt.num.up(x), natural.add(natural.of(x), tt.num.half()))
+  where 0 <= x {
+  auto
+}
+fn tt.num.le_same(
+  a: natural.N, b: natural.N, x: natural.N, y: natural.N, p: Eq(natural.N, a, x),
+  q: Eq(natural.N, b, y), by: tt.num.Le(a, b)
+) -> tt.num.Le(x, y) {
+  match by { le(d, is) => tt.num.Le.le(d, auto) }
+}
+fn tt.num.le_trans(
+  a: natural.N, b: natural.N, c: natural.N, p: tt.num.Le(a, b), q: tt.num.Le(b, c)
+) -> tt.num.Le(a, c) {
+  match p {
+    le(d, is) => match q {
+      le(e, os) => {
+        ghost let _ = natural.add_group(a, d, e);
+        tt.num.Le.le(natural.add(d, e), auto)
+      },
+    },
+  }
+}
+fn tt.num.le_more(a: natural.N, b: natural.N) -> tt.num.Le(b, natural.add(a, b)) {
+  ghost let _ = natural.add_swap(a, b);
+  tt.num.Le.le(a, auto)
+}
+fn tt.num.up_le(x: i64, y: i64) -> tt.num.Le(tt.num.up(x), tt.num.up(y)) where x <= y {
+  if x < 0 with h {
+    if y < 0 with k {
+      let p = tt.num.of_le(
+        x + 4611686018427387904 + 4611686018427387904, y + 4611686018427387904 + 4611686018427387904
+      );
+      ghost let a: Eq(
+        natural.N, tt.num.up(x), natural.of(x + 4611686018427387904 + 4611686018427387904)
+      ) = auto;
+      ghost let b: Eq(
+        natural.N, tt.num.up(y), natural.of(y + 4611686018427387904 + 4611686018427387904)
+      ) = auto;
+      tt.num.le_same(
+        natural.of(x + 4611686018427387904 + 4611686018427387904),
+        natural.of(y + 4611686018427387904 + 4611686018427387904), tt.num.up(x), tt.num.up(y), auto,
+        auto, p
+      )
+    } else {
+      let p = tt.num.up_low(x);
+      let q = tt.num.le_more(natural.of(y), tt.num.half());
+      let r = tt.num.le_trans(
+        tt.num.up(x), natural.N.succ(tt.num.up(x)), tt.num.half(),
+        tt.num.le_more(natural.N.succ(natural.N.zero), tt.num.up(x)), p
+      );
+      ghost let _ = tt.num.up_high(y);
+      tt.num.le_same(
+        tt.num.up(x), natural.add(natural.of(y), tt.num.half()), tt.num.up(x), tt.num.up(y), auto,
+        auto,
+        tt.num.le_trans(
+          tt.num.up(x), tt.num.half(), natural.add(natural.of(y), tt.num.half()), r, q
+        ),
+      )
+    }
+  } else {
+    let p = tt.num.of_le(x, y);
+    ghost let _ = tt.num.up_high(x);
+    ghost let _ = tt.num.up_high(y);
+    tt.num.le_same(
+      natural.add(natural.of(x), tt.num.half()), natural.add(natural.of(y), tt.num.half()),
+      tt.num.up(x), tt.num.up(y), auto, auto,
+      tt.num.le_add(
+        natural.of(x), natural.of(y), tt.num.half(), tt.num.half(), p,
+        tt.num.le_equal(tt.num.half(), tt.num.half(), auto)
+      ),
+    )
+  }
+}
+fn tt.num.up_next(x: i64) -> Eq(natural.N, tt.num.up(x + 1), natural.N.succ(tt.num.up(x)))
+  where x < 9223372036854775807 {
+  if x < -1 {
+    ghost let _ = natural.of_next(x + 4611686018427387904 + 4611686018427387904 + 1);
+    ghost let _: Eq(
+      i64, x + 4611686018427387904 + 4611686018427387904 + 1,
+      x + 1 + 4611686018427387904 + 4611686018427387904
+    ) = auto;
+    ghost let _: Eq(
+      i64, x + 1 + 4611686018427387904 + 4611686018427387904 - 1,
+      x + 4611686018427387904 + 4611686018427387904
+    ) = auto;
+    auto
+  } else if x < 0 {
+    ghost let _ = tt.num.of_half();
+    ghost let _: Eq(i64, x, -1) = auto;
+    ghost let _ = natural.of_zero(0);
+    auto
+  } else {
+    ghost let _ = natural.of_next(x + 1);
+    ghost let _: Eq(i64, x + 1 - 1, x) = auto;
+    auto
+  }
+}
+fn tt.num.up_less(x: i64, y: i64) -> tt.num.Le(natural.N.succ(tt.num.up(x)), tt.num.up(y))
+  where x < y {
+  ghost let _ = tt.num.up_next(x);
+  tt.num.le_same(
+    tt.num.up(x + 1), tt.num.up(y), natural.N.succ(tt.num.up(x)), tt.num.up(y), auto, auto,
+    tt.num.up_le(x + 1, y)
+  )
+}
+
+fn tt.num.near_same(
+  a: natural.N, b: natural.N, x: natural.N, y: natural.N, p: Eq(natural.N, a, x),
+  q: Eq(natural.N, b, y), by: tt.num.Near(a, b)
+) -> tt.num.Near(x, y) {
+  match by { near(i, j, is) => tt.num.Near.near(i, j, auto) }
+}
+fn tt.num.near_trans(
+  a: natural.N, b: natural.N, c: natural.N, p: tt.num.Near(a, b), q: tt.num.Near(b, c)
+) -> tt.num.Near(a, c) {
+  // From both sums `b` is taken away.
+  tt.num.near_cancel(
+    b, a, c,
+    tt.num.near_same(
+      natural.add(a, b), natural.add(b, c), natural.add(b, a), natural.add(b, c),
+      natural.add_swap(a, b), auto, tt.num.near_add(a, b, b, c, p, q)
+    ),
+  )
+}
+fn tt.num.near_all(a: natural.N) -> tt.num.Near(natural.add(a, tt.num.all()), a) {
+  let one: natural.N = natural.N.succ(natural.N.zero);
+  ghost let _ = natural.add_zero(tt.num.all());
+  ghost let _ = natural.add_zero(natural.add(a, tt.num.all()));
+  tt.num.Near.near(natural.N.zero, one, auto)
+}
+fn tt.num.up_step(z: i64) -> tt.num.Near(tt.num.up(z +% 1), natural.N.succ(tt.num.up(z))) {
+  if z < 9223372036854775807 with h {
+    ghost let _ = tt.num.up_next(z);
+    ghost let _: Eq(i64, z +% 1, z + 1) = auto;
+    tt.num.near_equal(tt.num.up(z +% 1), natural.N.succ(tt.num.up(z)), auto)
+  } else {
+    ghost let is: Eq(i64, z, 9223372036854775807) = auto;
+    ghost let _ = tt.num.of_half();
+    ghost let _ = natural.of_zero(0);
+    let b: Eq(
+      natural.N, natural.add(natural.N.zero, tt.num.all()), natural.N.succ(tt.num.up(z))
+    ) = auto;
+    let a: Eq(natural.N, natural.N.zero, tt.num.up(z +% 1)) = auto;
+    tt.num.near_same(
+      natural.N.zero, natural.add(natural.N.zero, tt.num.all()), tt.num.up(z +% 1),
+      natural.N.succ(tt.num.up(z)), a, b,
+      tt.num.near_turn(
+        natural.add(natural.N.zero, tt.num.all()), natural.N.zero, tt.num.near_all(natural.N.zero)
+      ),
+    )
+  }
+}
+fn tt.num.up_least(x: i64) -> tt.num.Near(
+  natural.add(tt.num.up(x +% -9223372036854775808), tt.num.half()), tt.num.up(x)
+) {
+  let z: i64 = x +% -9223372036854775808;
+  if x < 0 with h {
+    let w: i64 = x + 4611686018427387904 + 4611686018427387904;
+    ghost let _: Eq(i64, z, w) = auto;
+    ghost let _ = tt.num.up_high(z);
+    ghost let _ = natural.add_group(natural.of(w), tt.num.half(), tt.num.half());
+    let a: Eq(
+      natural.N, natural.add(natural.of(w), tt.num.all()), natural.add(tt.num.up(z), tt.num.half())
+    ) = auto;
+    tt.num.near_same(
+      natural.add(natural.of(w), tt.num.all()), natural.of(w),
+      natural.add(tt.num.up(z), tt.num.half()), tt.num.up(x), a, auto,
+      tt.num.near_all(natural.of(w))
+    )
+  } else {
+    ghost let _: z < 0 = auto;
+    ghost let _: Eq(i64, z + 4611686018427387904 + 4611686018427387904, x) = auto;
+    tt.num.near_equal(natural.add(tt.num.up(z), tt.num.half()), tt.num.up(x), auto)
+  }
+}
+fn tt.num.next_shape(a: natural.N, b: natural.N) -> Eq(
+  natural.N, natural.add(a, natural.N.succ(b)), natural.N.succ(natural.add(a, b))
+) {
+  auto
+}
+// One more on both sides.
+fn tt.num.up_more(
+  x: i64, y: i64,
+  p: tt.num.Near(
+    natural.add(tt.num.up(x +% y), tt.num.half()), natural.add(tt.num.up(x), tt.num.up(y))
+  ),
+) -> tt.num.Near(
+  natural.add(tt.num.up(x +% (y + 1)), tt.num.half()), natural.add(tt.num.up(x), tt.num.up(y + 1))
+)
+  where y < 9223372036854775807 {
+  let z: i64 = x +% y;
+  let one: natural.N = natural.N.succ(natural.N.zero);
+  ghost let _: Eq(i64, x +% (y + 1), z +% 1) = auto;
+  let a = tt.num.near_add(
+    tt.num.up(z +% 1), natural.N.succ(tt.num.up(z)), tt.num.half(), tt.num.half(),
+    tt.num.up_step(z), tt.num.near_equal(tt.num.half(), tt.num.half(), auto)
+  );
+  let b = tt.num.near_add(
+    one, one, natural.add(tt.num.up(z), tt.num.half()), natural.add(tt.num.up(x), tt.num.up(y)),
+    tt.num.near_equal(one, one, auto), p
+  );
+  ghost let _ = tt.num.up_next(y);
+  ghost let _ = tt.num.next_shape(tt.num.up(x), tt.num.up(y));
+  let c = tt.num.near_same(
+    natural.add(one, natural.add(tt.num.up(z), tt.num.half())),
+    natural.add(one, natural.add(tt.num.up(x), tt.num.up(y))),
+    natural.add(natural.N.succ(tt.num.up(z)), tt.num.half()),
+    natural.add(tt.num.up(x), tt.num.up(y + 1)), auto, auto, b
+  );
+  tt.num.near_same(
+    natural.add(tt.num.up(z +% 1), tt.num.half()), natural.add(tt.num.up(x), tt.num.up(y + 1)),
+    natural.add(tt.num.up(x +% (y + 1)), tt.num.half()),
+    natural.add(tt.num.up(x), tt.num.up(y + 1)), auto, auto,
+    tt.num.near_trans(
+      natural.add(tt.num.up(z +% 1), tt.num.half()),
+      natural.add(natural.N.succ(tt.num.up(z)), tt.num.half()),
+      natural.add(tt.num.up(x), tt.num.up(y + 1)), a, c
+    ),
+  )
+}
+fn tt.num.up_low_add(
+  x: i64, y: i64
+) -> tt.num.Near(
+  natural.add(tt.num.up(x +% y), tt.num.half()), natural.add(tt.num.up(x), tt.num.up(y))
+)
+  where y < 0 decreases y + 4611686018427387904 + 4611686018427387904 {
+  if y == -9223372036854775808 with h {
+    ghost let _ = natural.of_zero(0);
+    ghost let _ = natural.add_zero(tt.num.up(x));
+    tt.num.near_same(
+      natural.add(tt.num.up(x +% -9223372036854775808), tt.num.half()), tt.num.up(x),
+      natural.add(tt.num.up(x +% y), tt.num.half()), natural.add(tt.num.up(x), tt.num.up(y)), auto,
+      auto, tt.num.up_least(x)
+    )
+  } else {
+    ghost let _: Eq(i64, y - 1 + 1, y) = auto;
+    let r = tt.num.up_more(x, y - 1, tt.num.up_low_add(x, y - 1));
+    tt.num.near_same(
+      natural.add(tt.num.up(x +% (y - 1 + 1)), tt.num.half()),
+      natural.add(tt.num.up(x), tt.num.up(y - 1 + 1)),
+      natural.add(tt.num.up(x +% y), tt.num.half()), natural.add(tt.num.up(x), tt.num.up(y)), auto,
+      auto, r
+    )
+  }
+}
+// The sum that wraps.
+fn tt.num.up_add(x: i64, y: i64) -> tt.num.Near(
+  natural.add(tt.num.up(x +% y), tt.num.half()), natural.add(tt.num.up(x), tt.num.up(y))
+) decreases y {
+  if y < 0 {
+    tt.num.up_low_add(x, y)
+  } else {
+    ghost let _: Eq(i64, y - 1 + 1, y) = auto;
+    let q = if y == 0 { tt.num.up_low_add(x, y - 1) } else { tt.num.up_add(x, y - 1) };
+    let r = tt.num.up_more(x, y - 1, q);
+    tt.num.near_same(
+      natural.add(tt.num.up(x +% (y - 1 + 1)), tt.num.half()),
+      natural.add(tt.num.up(x), tt.num.up(y - 1 + 1)),
+      natural.add(tt.num.up(x +% y), tt.num.half()), natural.add(tt.num.up(x), tt.num.up(y)), auto,
+      auto, r
+    )
+  }
+}
+
+fn tt.num.up_sub(x: i64, y: i64) -> tt.num.Near(
+  natural.add(tt.num.up(x), tt.num.half()), natural.add(tt.num.up(x -% y), tt.num.up(y))
+) {
+  ghost let _: Eq(i64, x -% y +% y, x) = auto;
+  tt.num.near_same(
+    natural.add(tt.num.up(x -% y +% y), tt.num.half()),
+    natural.add(tt.num.up(x -% y), tt.num.up(y)), natural.add(tt.num.up(x), tt.num.half()),
+    natural.add(tt.num.up(x -% y), tt.num.up(y)), auto, auto, tt.num.up_add(x -% y, y)
+  )
+}
+fn tt.num.up_top(x: i64) -> tt.num.Le(natural.N.succ(tt.num.up(x)), tt.num.all()) {
+  let max: i64 = 9223372036854775807;
+  ghost let _ = tt.num.of_half();
+  tt.num.le_same(
+    natural.add(natural.N.succ(natural.N.zero), tt.num.up(x)),
+    natural.add(natural.N.succ(natural.N.zero), tt.num.up(max)), natural.N.succ(tt.num.up(x)),
+    tt.num.all(), auto, auto,
+    tt.num.le_add(
+      natural.N.succ(natural.N.zero), natural.N.succ(natural.N.zero), tt.num.up(x), tt.num.up(max),
+      tt.num.le_equal(natural.N.succ(natural.N.zero), natural.N.succ(natural.N.zero), auto),
+      tt.num.up_le(x, max)
+    ),
+  )
+}
+// Products of numbers that fit.
+fn tt.num.of_times(
+  f: i64, y: i64
+) -> Eq(natural.N, natural.of(f * y), natural.mul(natural.of(f), natural.of(y)))
+  where 0 <= f, 0 <= y, i64.mul_fits(f, y) decreases f {
+  if 0 < f {
+    ghost let _: i64.mul_fits(f - 1, y) = auto;
+    ghost let _: 0 <= (f - 1) * y = auto;
+    ghost let _: i64.add_fits((f - 1) * y, y) = auto;
+    ghost let _ = tt.num.of_times(f - 1, y);
+    ghost let _ = natural.of_next(f);
+    ghost let _: y <= 9223372036854775807 - (f - 1) * y = auto;
+    ghost let _ = natural.of_add(y, (f - 1) * y);
+    ghost let _: Eq(i64, f * y, y + (f - 1) * y) = auto;
+    auto
+  } else {
+    ghost let _ = natural.of_zero(f);
+    ghost let _ = natural.of_zero(f * y);
+    auto
+  }
+}

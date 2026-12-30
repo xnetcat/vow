@@ -195,7 +195,7 @@ proc main() {
   vec.free_all(words, Str.drop);
   // A map has no order: sort the keys.
   let keys = map.fold(counts, vec.new(Str), fn(v, ref k, ref n) => vec.push(v, Str.clone(k)));
-  let keys = sort.vec(keys, sort.str_le);
+  let keys = sort.vec(keys);
   vec.each(keys, proc(i, ref k) => print_line($"{k} {map.get(counts, k, 0)}"));
   vec.free_all(keys, Str.drop);
   map.free(counts, fn(n) => Unit.unit);

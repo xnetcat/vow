@@ -1,0 +1,265 @@
+// What terms say about numbers. The values of the terms that are not arithmetic are free: `w` gives each a number, and `v` each condition a truth
+// value. A term of arithmetic has the value that its parts give it, with the arithmetic of `i64`, which wraps.
+import "defs.vow";
+import "steps.vow";
+
+// Which function of `i64` the term `t` is, or 0 (`tt.prim.compute`).
+fn tt.prim_of(l: tt.Defs, t: tt.Term) -> i64 {
+  match t {
+    glob(n) => match tt.find(l, n) {
+      prim(op, _) => op,
+      _ => 0,
+    },
+    _ => 0,
+  }
+}
+// The arithmetic that a certificate speaks of, by how many arguments it is written with: 1 `+`, 2 `-`, 3 `*`.
+fn tt.arith_two(op: i64) -> i64 {
+  if op == 1 || op == 16 {
+    1
+  } else if op == 2 || op == 17 {
+    2
+  } else if op == 3 || op == 18 {
+    3
+  } else {
+    0
+  }
+}
+fn tt.arith_three(op: i64) -> i64 {
+  if op == 22 { 1 } else if op == 23 { 2 } else if op == 24 { 3 } else { 0 }
+}
+fn tt.arith(op: i64, x: i64, y: i64) -> i64 {
+  if op == 1 { x +% y } else if op == 2 { x -% y } else { x *% y }
+}
+
+// `t` as arithmetic on two terms.
+type tt.Arith { none, some(op: i64, x: tt.Term, y: tt.Term) }
+fn tt.parts(l: tt.Defs, t: tt.Term) -> tt.Arith {
+  match t {
+    app(f, y) => match f {
+      app(g, x) => match g {
+        app(h, z) => if tt.arith_three(tt.prim_of(l, h)) == 0 {
+          tt.Arith.none
+        } else {
+          tt.Arith.some(tt.arith_three(tt.prim_of(l, h)), z, x)
+        },
+        glob(_) => if tt.arith_two(tt.prim_of(l, g)) == 0 {
+          tt.Arith.none
+        } else {
+          tt.Arith.some(tt.arith_two(tt.prim_of(l, g)), x, y)
+        },
+        _ => tt.Arith.none,
+      },
+      _ => tt.Arith.none,
+    },
+    _ => tt.Arith.none,
+  }
+}
+
+// The number that `t` is.
+fn tt.value(l: tt.Defs, w: tt.Term -> i64, t: tt.Term) -> i64 {
+  match t {
+    int(k) => k,
+    app(f, y) => match f {
+      app(g, x) => match g {
+        app(h, z) => if tt.arith_three(tt.prim_of(l, h)) == 0 {
+          w(t)
+        } else {
+          tt.arith(tt.arith_three(tt.prim_of(l, h)), tt.value(l, w, z), tt.value(l, w, x))
+        },
+        glob(_) => if tt.arith_two(tt.prim_of(l, g)) == 0 {
+          w(t)
+        } else {
+          tt.arith(tt.arith_two(tt.prim_of(l, g)), tt.value(l, w, x), tt.value(l, w, y))
+        },
+        _ => w(t),
+      },
+      _ => w(t),
+    },
+    _ => w(t),
+  }
+}
+fn tt.value_is(
+  l: tt.Defs, w: tt.Term -> i64, t: tt.Term, op: i64, x: tt.Term, y: tt.Term,
+  is: Eq(tt.Arith, tt.parts(l, t), tt.Arith.some(op, x, y))
+) -> Eq(i64, tt.value(l, w, t), tt.arith(op, tt.value(l, w, x), tt.value(l, w, y))) {
+  match t {
+    app(f, y1) => match f {
+      app(g, x1) => match g {
+        app(h, z) => auto,
+        glob(_) => auto,
+        _ => auto,
+      },
+      _ => auto,
+    },
+    _ => auto,
+  }
+}
+
+// ----- Conditions -----
+
+// `x == y`, `x < y` or `x <= y`, by the number of the function: 10, 11 or 12.
+type tt.Test { none, some(op: i64, x: tt.Term, y: tt.Term) }
+fn tt.test(l: tt.Defs, t: tt.Term) -> tt.Test {
+  match t {
+    app(f, y) => match f {
+      app(g, x) => if 10 <= tt.prim_of(l, g) && tt.prim_of(l, g) <= 12 {
+        tt.Test.some(tt.prim_of(l, g), x, y)
+      } else {
+        tt.Test.none
+      },
+      _ => tt.Test.none,
+    },
+    _ => tt.Test.none,
+  }
+}
+fn tt.compare(op: i64, x: i64, y: i64) -> Bool {
+  if op == 10 { x == y } else if op == 11 { x < y } else { x <= y }
+}
+
+// The truth value that `t` is. `if`, which is a `match` on a `Bool` without an equation, is one of its arms.
+fn tt.truth_of(l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, t: tt.Term) -> Bool {
+  match t {
+    glob(n) => if n == 2 { true } else if n == 3 { false } else { v(t) },
+    app(f, y) => match f {
+      app(g, x) => if 10 <= tt.prim_of(l, g) && tt.prim_of(l, g) <= 12 {
+        tt.compare(tt.prim_of(l, g), tt.value(l, w, x), tt.value(l, w, y))
+      } else {
+        v(t)
+      },
+      _ => v(t),
+    },
+    case(h, _, s, ty, _, arms) => match arms {
+      arm(c, _, yes, more) => match more {
+        arm(d, _, no, end) => if !h && tt.Term.eq(ty, tt.bool()) && c == 2 && d == 3 {
+          if tt.truth_of(l, w, v, s) { tt.truth_of(l, w, v, yes) } else { tt.truth_of(l, w, v, no) }
+        } else {
+          v(t)
+        },
+        _ => v(t),
+      },
+      _ => v(t),
+    },
+    _ => v(t),
+  }
+}
+
+// ----- What is known -----
+
+// The condition `c` is `b`, or the numbers `x` and `y` are equal or not.
+type tt.Lit { test(c: tt.Term, b: Bool), same(x: tt.Term, y: tt.Term, b: Bool), other }
+type tt.Lits { none, more(f: tt.Lit, rest: tt.Lits) }
+fn tt.Lits.at(ls: tt.Lits, i: i64) -> tt.Lit {
+  match ls {
+    none => tt.Lit.other,
+    more(f, rest) => if i == 0 { f } else { tt.Lits.at(rest, i - 1) },
+  }
+}
+fn tt.Lit.holds(f: tt.Lit, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool) -> Bool {
+  match f {
+    test(c, b) => tt.truth_of(l, w, v, c) == b,
+    same(x, y, b) => (tt.value(l, w, x) == tt.value(l, w, y)) == b,
+    other => true,
+  }
+}
+fn tt.Lits.hold(ls: tt.Lits, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool) -> Bool {
+  match ls {
+    none => true,
+    more(f, rest) => tt.Lit.holds(f, l, w, v) && tt.Lits.hold(rest, l, w, v),
+  }
+}
+fn tt.Lits.at_holds(
+  ls: tt.Lits, i: i64, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool
+) -> tt.Lit.holds(tt.Lits.at(ls, i), l, w, v)
+  where tt.Lits.hold(ls, l, w, v) {
+  match ls {
+    none => auto,
+    more(f, rest) => if i == 0 {
+      auto
+    } else {
+      ghost let _ = tt.Lits.at_holds(rest, i - 1, l, w, v);
+      auto
+    },
+  }
+}
+// `a && b` is an `if` with a proof of its condition in scope of the arms. Where no arm names it, this is the same `if` without. `t` stands below `k`
+// such proofs, and what comes out does not.
+fn tt.flat(t: tt.Term, k: i64) -> tt.Term {
+  match t {
+    case(h, _, s, ty, _, arms) => match arms {
+      arm(c, _, yes, more) => match more {
+        arm(d, _, no, end) => if tt.Term.eq(ty, tt.bool()) && c == 2 && d == 3 {
+          tt.Term.case(
+            false, false, tt.flat(s, k), tt.bool(), tt.Term.done,
+            tt.Term.arm(
+              2, 0, tt.flat(yes, k + tt.extra(h)),
+              tt.Term.arm(3, 0, tt.flat(no, k + tt.extra(h)), tt.Term.done)
+            ),
+          )
+        } else {
+          tt.shift(t, 0 - k, 0)
+        },
+        _ => tt.shift(t, 0 - k, 0),
+      },
+      _ => tt.shift(t, 0 - k, 0),
+    },
+    _ => tt.shift(t, 0 - k, 0),
+  }
+}
+// Whether `t` names none of the `k` variables behind the innermost `from`.
+fn tt.above(t: tt.Term, k: i64, from: i64) -> Bool {
+  match t {
+    var(i) => i < from || from + k <= i,
+    pi(_, a, b) => tt.above(a, k, from) && tt.above(b, k, from + 1),
+    lam(_, a, b) => tt.above(a, k, from) && tt.above(b, k, from + 1),
+    app(f, x) => tt.above(f, k, from) && tt.above(x, k, from),
+    def(_, a, v, b) => tt.above(a, k, from) && tt.above(v, k, from) && tt.above(b, k, from + 1),
+    eqn(a, x, y) => tt.above(a, k, from) && tt.above(x, k, from) && tt.above(y, k, from),
+    refl(a, x) => tt.above(a, k, from) && tt.above(x, k, from),
+    elim(a, x, y, p, h, d) => tt.above(a, k, from) && tt.above(x, k, from) && tt.above(y, k, from)
+      && tt.above(p, k, from) && tt.above(h, k, from) && tt.above(d, k, from),
+    case(h, _, s, t, p, arms) => tt.above(s, k, from) && tt.above(t, k, from)
+      && tt.above(p, k, from + 1) && tt.above(arms, k, from + tt.extra(h)),
+    arm(_, n, b, rest) => tt.above(b, k, from + n) && tt.above(rest, k, from),
+    _ => true,
+  }
+}
+// Whether no arm names a proof.
+fn tt.flats(t: tt.Term, k: i64) -> Bool {
+  match t {
+    case(h, _, s, ty, _, arms) => match arms {
+      arm(c, _, yes, more) => match more {
+        arm(d, _, no, end) => if tt.Term.eq(ty, tt.bool()) && c == 2 && d == 3 {
+          tt.flats(s, k) && tt.flats(yes, k + tt.extra(h)) && tt.flats(no, k + tt.extra(h))
+        } else {
+          tt.above(t, k, 0)
+        },
+        _ => tt.above(t, k, 0),
+      },
+      _ => tt.above(t, k, 0),
+    },
+    _ => tt.above(t, k, 0),
+  }
+}
+// How a condition is read.
+fn tt.condition(t: tt.Term) -> tt.Term { if tt.flats(t, 0) { tt.flat(t, 0) } else { t } }
+
+// What a type says, if it is an equation of numbers, or that a condition is `true` or `false`. `yes`: else that it is not so.
+fn tt.says(t: tt.Term, yes: Bool) -> tt.Lit {
+  match t {
+    eqn(ty, x, y) => if tt.Term.eq(ty, tt.i64()) {
+      tt.Lit.same(x, y, yes)
+    } else if tt.Term.eq(ty, tt.bool()) {
+      if tt.Term.eq(y, tt.truth(true)) {
+        tt.Lit.test(tt.condition(x), yes)
+      } else if tt.Term.eq(y, tt.truth(false)) {
+        tt.Lit.test(tt.condition(x), !yes)
+      } else {
+        tt.Lit.other
+      }
+    } else {
+      tt.Lit.other
+    },
+    _ => tt.Lit.other,
+  }
+}

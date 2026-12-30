@@ -61,8 +61,8 @@ fn map.fold(ghost V: Own, ghost A: Own, ref m: map.Map(V), start: A, f: (acc: A,
 proc map.each(ghost V: Own, ref m: map.Map(V), run: proc(ref key: Str, ref value: V))
 fn map.free(ghost V: Own, m: map.Map(V), drop: (value: V) -> Unit) -> Unit
 // `import "std/sort.vow";`, `std/option.vow`
-fn sort.vec(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> vec.Vec(T)  // `le(x, y)`: whether `x` may come first
-fn sort.stable(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T)) -> vec.Vec(T)
+fn sort.vec(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le) -> vec.Vec(T)  // `sort.vec(v)`, or `sort.vec(v, le)`
+fn sort.stable(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le) -> vec.Vec(T)
 fn sort.str_le(ref a: Str, ref b: Str) -> Bool
 type option.Option(T: Type) { none, some(value: T) }
 fn option.or(ghost T: Type, o: option.Option(T), other: T) -> T

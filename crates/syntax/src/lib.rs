@@ -9,6 +9,7 @@
 //! derives ([`derive`]) is text that takes the same way right after the type.
 
 mod ast;
+mod by;
 pub mod codes;
 pub mod comments;
 mod constant;
@@ -26,6 +27,7 @@ mod literal;
 mod long;
 mod made;
 mod notes;
+mod operators;
 mod par;
 mod parser;
 mod part;
@@ -43,7 +45,6 @@ use derive::TypeInfo;
 use implied::{Gives, Implied, Names, Own};
 use notes::Noted;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::rc::Rc;
 use vow_core::builtins::{
     GlobalKind, BUILTINS, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_REM, OVERFLOWING, SPECIAL_EQ, SPECIAL_EQ_ELIM, SPECIAL_REFL,
@@ -63,6 +64,7 @@ pub use made::{
     DERIVE_MODULE, MADE_FILE, MOST_MADE, MOST_STEPS, MOST_STEPS_IN_EDITOR,
 };
 pub use notes::Wanted;
+pub use operators::{names_operators, ASKING, OPERATORS};
 pub use parser::{MAX_LEVEL, MAX_NESTING};
 
 /// The globals known so far: builtins plus every declaration parsed through this table,
@@ -95,6 +97,8 @@ pub struct Globals {
     instances: HashMap<(String, String), interfaces::Declared>,
     /// The functions that ask for some.
     bounds: HashMap<String, Rc<interfaces::Bounds>>,
+    /// The functions and types with a parameter that is `by` the function of an interface.
+    defaults: HashMap<String, Rc<by::Defaults>>,
     /// The functions that instances stand for, and what is said of an error in one that the program
     /// does not write.
     members: HashMap<String, Option<String>>,
@@ -155,6 +159,7 @@ impl Globals {
             interfaces: HashMap::new(),
             instances: HashMap::new(),
             bounds: HashMap::new(),
+            defaults: HashMap::new(),
             members: HashMap::new(),
             tested: None,
             library: HashSet::new(),
@@ -323,6 +328,17 @@ impl Globals {
         self.visible_kind(name, vis).map(|_| known)
     }
 
+    /// The parameters of `name` with a `by`, for a call from the file of `vis`.
+    pub(crate) fn defaults(&self, name: &str, vis: Vis) -> Option<&Rc<by::Defaults>> {
+        let known = self.defaults.get(name.strip_prefix("%.").unwrap_or(name))?;
+        self.visible_kind(name, vis).map(|_| known)
+    }
+
+    /// The parameters of `name`, when it is a member of an interface that runs, without those that are facts.
+    pub(crate) fn interface_function(&self, name: &str) -> Option<Vec<ast::Param>> {
+        self.interfaces.get(name.rsplit_once('.')?.0)?.function(name)
+    }
+
     /// Whether `name` is a function that an instance stands for. Its name starts with that of the type,
     /// whichever file the instance is in.
     pub fn is_member(&self, name: &str) -> bool {
@@ -423,24 +439,6 @@ pub fn imports(file: u32, src: &str) -> Result<Vec<Import>, Vec<Diag>> {
         diags.sort_by_key(|d| (d.span.start, d.span.end));
         Err(diags)
     }
-}
-
-/// The interfaces that the operators call, which are in [`OPERATORS`].
-const OPERATED: [&str; 6] = ["Ord", "Equal", "Show", "Add", "Sub", "Mul"];
-/// The module of the library that a file imports by naming one of its interfaces.
-pub const OPERATORS: &str = "std/operators.vow";
-
-/// Where `src` names an interface that the operators call, such as `std.Ord`: a file that does has the module
-/// [`OPERATORS`] without an import. In a comment it counts, too; that is only a module more.
-pub fn names_operators(src: &str) -> Option<Range<usize>> {
-    let part = |c: char| c.is_alphanumeric() || c == '_';
-    src.match_indices("std").find_map(|(at, _)| {
-        // `std . Ord` is the same name.
-        let rest = src[at + "std".len()..].trim_start().strip_prefix('.')?.trim_start();
-        let word = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
-        let whole = !src[..at].ends_with(|c| part(c) || c == '.');
-        (whole && OPERATED.contains(&word)).then(|| at..src.len() - rest.len() + word.len())
-    })
 }
 
 /// The part of `src` that says what [`imports`] returns: the text up to the end of the last import.

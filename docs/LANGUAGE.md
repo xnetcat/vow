@@ -121,7 +121,7 @@ bench_decl   := "bench" STRING block
 where        := "where" condition,+
 condition    := (IDENT ":")? expr
 params       := "(" param,+ ")"
-param        := ("ghost" | "ref")? IDENT ":" expr
+param        := ("ghost" | "ref")? IDENT ":" expr ("by" PATH)?     -- `by` in a `fn`, `proc` or `type`: 5.14
 path         := IDENT ("." IDENT)*
 ```
 
@@ -404,7 +404,7 @@ other. `E2070` says what does not follow, and how the call is written in full. I
 arguments that would be right but hide something: one that is owned, which the call would take
 without a word, and one that exists at run time and whose value calls a function. With
 `size(n: i64, b: Box(n))` and `make(n: i64) -> Box(n)`, the call `size(make(slow(k)))` would compute
-`slow(k)` twice. Fields, arithmetic and variables are fine.
+`slow(k)` twice. Fields, arithmetic, variables and functions are fine: `ordmap.get(m, k, 0)` takes the comparison off the type of `m`.
 
 A lambda that is passed to a function may leave out the types of its parameters when the arguments
 before it say them, `vec.fold(v, 0, fn(sum, ref x) => sum + x)`; `ghost` and `ref` stay (`E2071`).
@@ -417,6 +417,7 @@ are written. Each argument of the first list may have one, those with a name and
 
 There are no default values. A default would be a value of the call that is not written there, a change of it would change calls without a word, and a
 call with fewer arguments already means that these follow from the others or are proved. A record of them does it: `Options.new() with { width = 80 }`.
+An argument that the *type* of the parameter decides is no such choice, and a call can leave it to the instance (5.14, `by`): `sort.vec(v)`.
 
 **Constants.** `const LIMIT: i64 = 4 * 1024;` declares a value with a name, which is used without `()`. The value is made of
 literals, operators, the numeric functions of `i64`, constructors and other constants (`E0127`), so it is known when the program is compiled, and `auto`
@@ -586,7 +587,7 @@ declaration for which the kernel has to write more than 1,000,000 parts in all, 
 What a computation makes is limited by the steps alone. A declaration that uses up all 20,000,000 can take about 1 GB: with `fn e1(x: i64) -> i64 { e0(x) +% e0(x) }` and so on up to `e22`, a proof about `e22(x)` does.
 
 The second checker has 40,000,000 steps for a declaration (`E2691`), and its steps nest at most 200,000 deep (`E2690`). The message says what to do: split the declaration, or state in between what a
-part of it computes to.
+part of it computes to. `E2691` also says that the solver has a proof that the second checker cannot follow, because it has too many steps or too large numbers: state a step of it in front of it.
 
 ## 4. Modules and packages
 
@@ -712,7 +713,7 @@ A proc can reach the system it runs on only through procs of the library, an `ex
 A proc reaches what every proc reaches that its text mentions: called, given to
 another proc or stored, also in a branch that is never taken. So the answer can say too much, but never too little. A proc that
 comes in as an argument counts where it is mentioned, not where it is called. A file or connection counts where it is opened, not
-where it is used; `fs.open_with` with flags that are not a number in the call counts as reading and writing. The secret of the maps (`std/table.vow`),
+where it is used; `fs.open_with` with flags that are not a number in the call counts as reading and writing. The secret of the maps (`std/table/key.vow`),
 which each process draws when it starts, does not count.
 
 **Limits.** With a line `allow KIND..` in `vow.pkg`, `vow check`, `build` and `run` refuse a program of this package that
@@ -1616,6 +1617,51 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
    checked in the same way. The function of another instance cannot stand there: it is for its own type and member only (`E1128`, `E2661`). A
    function of an instance is called without members, `Pair.Rank.le(p, q)`. Without
    `where` a function takes its operations as before, as named parameters (5.5): that is better where a second order is common.
+7. **Left to the instance.** `le: (ref a: T, ref b: T) -> Bool by std.Ord.le` in the parameters of a `fn`, `proc` or `type` takes an argument like any other, and a call
+   without it means `fn(ref a, ref b) => std.Ord.le(a, b)`. So `sort.vec(v)` sorts by the order of the type, `sort.vec(v, fn(a, b) => b <= a)` by another one, and
+   `ordmap.Map(Str, i64)` is the type of a map in the order of `Str`. After `by` stands a function of an interface, or a `fn` whose arguments all follow from its result, which the call
+   means then: `order: sort.Preorder(T, le) by sort.type_order` gives a law the laws of the order.
+   - A call leaves out all parameters with `by` or none. What it says already goes first: with `g` arguments it means what 3.7 says when that fits, and a fact with a `by` that is left out so
+     takes its function, too. Otherwise, for `n` parameters, `k` facts without a `by`, the first `m` that follow and `d` with a `by`, it leaves those out when `n - d - k <= g <= n - d` and `m` is 0 or the first argument is a type, as in `sort.vec(Str, v)`. When the first
+     argument is no type, it leaves out the first `m`, too, and `d` are the ones behind these. A type that has only parameters with `by` is written `Marker()`; `Marker` alone is the function
+     that waits for them.
+   - `T` is found where the member has it in the type of a parameter or of its result: `c: (ref v: vec.Vec(T)) -> Bool by All.all` takes that of `Bool` for a `vec.Vec(Bool)`. When the arguments are of two types with an
+     instance each, such as a refinement and its base, the call is `E1127` as with `where T: Rank`.
+   - A parameter with `by` among the first `m` comes from the arguments of the call where they show it, so `ordmap.right_new()` takes the instance and a law about `m` the order of `m`. What the call is
+     expected to give decides it only for a `ghost` one. `ordmap.new()` where a map in another order is expected is an error (`E2002`), and never takes that order without a word.
+   - What stands there is checked like an argument that the program writes. A type without the instance is `E1128`. The parameter is no condition: `fn all(ghost T: Own, v: vec.Vec(T))` needs
+     `where T: std.Ord` to call `sort.vec(v)`. `vow expand` writes it out, but leaves the call as it is where a variable hides the function.
+   - It is no default value (3.7): only the type of the parameter decides it, and there is one instance for a type. After `by` anything else is `E1122`, and so is an interface whose file is not imported. The files that call such a function do not need to
+     import the module of the interface; a file that calls one of the library `by` an interface of the operators has their module. The file is searched for such calls before it is
+     read, so one with a type of another file in small letters in front, `sort.vec(app.id, v)`, is not seen, and is `E1121` if nothing else needs the module: write `sort.vec(v)`, or `import "std/operators.vow";`.
+
+```vow
+import "std/ordmap.vow";
+import "std/sort.vow";
+import "std/vec.vow";
+
+type Card { of(suit: i64, number: i64) } derive (cmp)
+instance std.Ord(Card) by derive
+
+fn count(cards: ordmap.Map(Card, i64), c: Card) -> ordmap.Map(Card, i64) {
+  ordmap.set(cards, c, ordmap.get(cards, c, 0) + 1)
+}
+
+// prints: 1 9
+// prints: 2 3
+// prints: 2 9
+// prints: 1 of 9
+// prints: 2 of 3
+proc main() {
+  let v = vec.push(vec.push(vec.push(vec.new(Card), Card.of(2, 9)), Card.of(1, 9)), Card.of(2, 3));
+  let v = sort.vec(v);
+  for c in v { print_line($"{c.suit} {c.number}"); }
+  vec.drop(v);
+  let m = count(count(count(ordmap.new(), Card.of(2, 3)), Card.of(1, 9)), Card.of(2, 3));
+  ordmap.each(m, proc(c, n) => print_line($"{n} of {c.number}"));
+  ordmap.free(m, fn(c) => Unit.unit, fn(n) => Unit.unit);
+}
+```
 
 **The interfaces of the library** are what operators call when the first operand is not a number. They are in `std/operators.vow`. A file that names one of
 them has that module without an import, so a program that needs none of them does not check their laws:
@@ -1662,7 +1708,7 @@ proc main() {
 }
 ```
 
-`interface`, `instance` and `law` are words only before a name at these places. `E1128` says that a type has no instance, and where to write it.
+`interface`, `instance`, `law` and `by` are words only at these places. `E1128` says that a type has no instance, and where to write it.
 
 ### 5.15 A function that runs as another
 
@@ -2333,7 +2379,8 @@ enumerates paths, on 60,000 random terms; the second checker has the rule in `cr
 
 ### 8.1 Arithmetic automation: `auto`
 
-`auto` is a proof found by the arithmetic solver (`crates/arith`, part of the trusted base). It
+`auto` is a proof found by the arithmetic solver (`crates/arith`). The first checker believes the solver. The second one asks it for a
+**certificate**, a list of steps such as "2 times this fact plus that one", and accepts the proof only when its own reader follows each step to a contradiction. It
 must be checked against a known goal. The goal and every hypothesis in scope are put in normal
 form. A **fact** is an equation or comparison of `i64` terms (`Eq(Bool, c, true)`,
 `Eq(Bool, c, false)` with `c` made of `i64.eq`, `i64.lt`, `i64.le`, `&&`, `||` and `!`, or
@@ -2365,8 +2412,9 @@ makes a wrong message and proves nothing.
 `auto` is accepted when the solver proves that the goal follows from the facts among the
 hypotheses for every assignment of 64-bit values to the unknowns, under the wrapping semantics of
 5.2. The solver is sound and incomplete. It is first given the hypotheses nearest the goal, then
-more, and finally all of them; each attempt uses a subset of the real hypotheses, so whatever it
-proves follows from the full set. A branch condition is a hypothesis in the branch (`if c with h`
+more, up to all that share an unknown with it, directly or through others. The rest can prove it
+only by contradicting each other, which is asked last. Each attempt uses a subset of the real
+hypotheses, so whatever it proves follows from the full set. A branch condition is a hypothesis in the branch (`if c with h`
 names it; `auto` uses it anyway).
 
 | It decides over | |
@@ -2397,7 +2445,8 @@ diagnostic says so, and a `ghost let` with a step in between helps. Facts that d
 be in scope: they only cost steps. That the proof does not matter is sound because `Eq(Bool, a, b)`
 has at most one value (`sort.same_proof` in `std/sort.vow` for `b = true`). The rules and their
 arguments are at the top of `crates/arith/src/lib.rs`; its tests compare it with an exhaustive check
-on narrow widths and with random values on 64 bits.
+on narrow widths and with random values on 64 bits. The steps of a certificate are listed at the top of `crates/recheck/src/certificate.rs`. That file and those
+beside it share no code with the solver.
 
 ### 8.2 Laws and fields
 
@@ -2757,7 +2806,7 @@ uses memory of C, where they would say nothing, such a program is `E3015` ([`FFI
 
 A declaration is *verified* only when the kernel and the second checker (`crates/recheck`, written
 separately from this document) both accept it. The second checker re-checks the kernel's elaborated
-form, ownership included. `--no-recheck` turns it off.
+form, ownership included. For arithmetic it reads the steps of the proof (8.1). With `--no-recheck`, which turns it off, the solver is believed.
 
 The parser and the elaborator run only once, and what they get wrong both checkers would check. So the second checker
 reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
@@ -2777,6 +2826,10 @@ statement is compared.
 
 Where a first argument is left out (3.7), the text does not say its value. The comparison does not look at the value that the
 elaborator found. It appears in the types of the other arguments, and both checkers check those.
+
+A function that a call leaves to an instance (5.14) is in no text and in no type, so it is compared wherever its parameter stands: with the function that the
+instance has for the type in the parameter, or, for one of the first arguments that another argument shows, with the one that is shown. A `ghost` one that no argument
+shows can be what the call was expected to give. If it is not that of the instance, or if its type is not found, `vow check` lists the statement as not compared.
 
 Whether `a.b` is a field or a function `a.b` of another file depends on the imports (3.5), which this parser does not follow. Where both
 are there, the path is listed as not compared.
@@ -3319,7 +3372,7 @@ code is missing here):
 | `E1105` | A `const` with a value that is not known when the program is compiled |
 | `E1120` | An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters, or a parameter twice |
 | `E1121` | Something that is no interface after `instance`, or after `T:` in a `where` |
-| `E1122` | `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it |
+| `E1122` | `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it; after `by` something else than the function of an interface or one whose arguments follow from its result |
 | `E1123` | An instance for something that is no type, for only some of the types that a type with parameters makes, or for an owned type when the interface is for `T: Type`; one of `std.Ord` and the like for a refinement |
 | `E1124` | An instance that is neither in the file of its interface nor in that of its type |
 | `E1125` | A second instance of an interface for a type |
@@ -3452,7 +3505,7 @@ code is missing here):
 | `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2661` | An argument for a member of an interface that is not the one of the type, or a function recorded as a member that has another type |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
-| `E2691` | The reduction budget ran out; not verified |
+| `E2691` | The reduction budget ran out, or a proof of the solver is too long to be followed; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
 | `E2701` | A thread that may need more stack than `vow check --stack --most` allows |
 | `E2702` | A proc that says that it ends, or that only its loops go on `forever`, and does something of which that is not known |
@@ -3787,6 +3840,13 @@ fn std.cmp_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) ->
 fn std.cmp_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), if i < Str.len(b) { -1 } else if i < Str.len(a) { 1 } else { 0 }) where !(i < Str.len(a) && i < Str.len(b))  // `std.cmp_str_from` where one of the two ends at `i`
 fn std.cmp_str_from_sign(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, b, i, lo) == -std.cmp_str_from(b, a, i, lo) decreases Str.len(a) - i  // the other way round `std.cmp_str` has the other sign
 fn std.cmp_str_from_trans(ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, c, i, lo) <= 0 where ab: std.cmp_str_from(a, b, i, lo) <= 0, bc: std.cmp_str_from(b, c, i, lo) <= 0 decreases Str.len(a) - i  // `std.cmp_str` is transitive
+fn std.le_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> Bool decreases Str.len(a) - i  // `a <= b` from byte `i` on, without three results
+fn std.le_step(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(Bool, std.le_str_from(a, b, i, lo), std.le_str_from(a, b, i + 1, auto)) where ha: i < Str.len(a), hb: i < Str.len(b), Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb)  // `std.le_str_from` where the bytes are equal
+fn std.le_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(Bool, std.le_str_from(a, b, i, lo), Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb)) where ha: i < Str.len(a), hb: i < Str.len(b), !(Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb))  // where they differ
+fn std.le_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(Bool, std.le_str_from(a, b, i, lo), !(i < Str.len(a))) where !(i < Str.len(a) && i < Str.len(b))  // and at the end of one
+fn std.le_str_from_is(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> Eq(Bool, std.cmp_str_from(a, b, i, lo) <= 0, std.le_str_from(a, b, i, lo)) decreases Str.len(a) - i  // the two agree
+fn std.le_str_short(ref a: Str, ref b: Str) -> Bool  // what runs for `std.le_str` where this module is
+compile fn std.le_str_is(ref a: Str, ref b: Str) -> Eq(Bool, std.le_str(a, b), std.le_str_short(a, b))  // why it may
 fn std.or_true(ghost p: Bool) -> p || true  // a part of the proofs of `by derive` (5.14), like those that follow
 fn std.clause(ghost goal: Bool, ghost x: Bool, ghost y: Bool, ghost p: !x || !y || goal, ghost h: x, ghost k: y) -> goal  // a law from its clause and its conditions
 fn std.order_by(ab: Bool, ba: Bool, rest: Bool) -> Bool  // the order of two values from that of their first fields, both ways, and that of the rest

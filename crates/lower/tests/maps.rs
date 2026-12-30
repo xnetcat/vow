@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use std::collections::HashMap;
 
-const FILES: [&str; 5] = ["std/vec.vow", "std/option.vow", "std/table.vow", "std/map.vow", "std/intmap.vow"];
+const FILES: [&str; 6] = ["std/vec.vow", "std/option.vow", "std/table/key.vow", "std/table.vow", "std/map.vow", "std/intmap.vow"];
 
 /// The sizes to go to, one after the other. The index is full at 3/4 of a power of two, a
 /// vector at one.
@@ -188,8 +188,8 @@ proc free(m: map.Map(Str)) -> Unit {{ map.free(Str, m, Str.drop) }}
             want.push_str(&format!("{sum}\n{all}\n{each}\n"));
         },
     );
-    let [a, b, c, d, e] = FILES;
-    assert_eq!(run_all_files(&[a, b, c, d, e, &src]), (want, 0));
+    let [a, b, c, d, e, f] = FILES;
+    assert_eq!(run_all_files(&[a, b, c, d, e, f, &src]), (want, 0));
 }
 
 #[test]
@@ -249,6 +249,6 @@ proc free(m: intmap.Map(i64)) -> Unit {{ intmap.free(i64, m, fn(v: i64) => Unit.
             want.push_str(&format!("{sum}\n{all}\n{each}\n"));
         },
     );
-    let [a, b, c, d, e] = FILES;
-    assert_eq!(run_all_files(&[a, b, c, d, e, &src]), (want, 0));
+    let [a, b, c, d, e, f] = FILES;
+    assert_eq!(run_all_files(&[a, b, c, d, e, f, &src]), (want, 0));
 }

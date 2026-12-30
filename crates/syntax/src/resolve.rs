@@ -6,6 +6,7 @@
 //! but its name is still added to the globals.
 
 use crate::ast::{self, Arm as SArm, BinOp, Expr, ExprKind, Param as SParam, Stmt};
+use crate::by;
 use crate::codes;
 use crate::constant;
 use crate::depth::{self, MAX_CORE_DEPTH};
@@ -357,7 +358,11 @@ pub(crate) fn resolve_items(
 /// Writes out what `d` asks of its types, and remembers it for calls of `d`.
 fn open(globals: &mut Globals, d: &mut ast::Decl, vis: Vis, later: &HashMap<String, Option<FnKind>>, diags: &mut Vec<Diag>) {
     let env = interfaces::Env { globals, vis, later: &|n| later.contains_key(n) };
-    let Some((name, bounds)) = interfaces::open(d, &env, diags) else { return };
+    let bounds = interfaces::open(d, &env, diags);
+    if let Some((name, defaults)) = by::declared(d, globals, vis, diags) {
+        globals.defaults.entry(name).or_insert(defaults);
+    }
+    let Some((name, bounds)) = bounds else { return };
     let bounds = Rc::new(bounds);
     if let ast::Decl::Fn { decreases: Some(_), .. } = d {
         globals.bounds.entry(unfold_name(&name)).or_insert(bounds.clone());

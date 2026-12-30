@@ -299,6 +299,12 @@ pub const REFINED_VALUE: &str = "self";
 /// this suffix (LANGUAGE.md 8.1).
 pub const UNFOLD_SUFFIX: &str = ".unfold";
 
+/// The field of a term that stands for an argument which a call leaves to the instance for a type (LANGUAGE.md 5.14): the
+/// kernel checks the term itself, once the type of the parameter is known.
+pub const LEFT_BY: &str = "%by";
+/// The same for one among the first arguments of a call that leaves these out, so that others can show it.
+pub const LEFT_BY_FIRST: &str = "%by.first";
+
 /// Names that the parser turns into dedicated term nodes, never into `Global`.
 pub const SPECIAL_EQ: &str = "Eq";
 pub const SPECIAL_REFL: &str = "refl";
