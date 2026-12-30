@@ -186,6 +186,55 @@ for _ in range(3):
     }
 }
 
+/// The same with the tools of Windows: the compiler and the linker of Visual Studio, Python and Rust.
+#[cfg(windows)]
+#[test]
+fn other_languages_call_the_example_on_windows() {
+    let example = |name: &str| root().join("examples/library").join(name);
+    let want = std::fs::read_to_string(example("output.txt")).expect("read");
+    let dir = TempDir::new("languages");
+    std::fs::copy(example("series.vow"), dir.path("series.vow")).expect("copy");
+    let says = |cmd: &mut Command| assert_eq!(done(cmd).stdout.replace("\r\n", "\n"), want, "{cmd:?}");
+    let studio = Path::new("C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe");
+    let found = done(Command::new(studio).args(["-latest", "-products", "*", "-property", "installationPath"]));
+    let start = Path::new(found.stdout.trim()).join("VC/Auxiliary/Build/vcvars64.bat");
+    // Every warning of the compiler and of the linker is an error.
+    let cl = |arguments: &str| {
+        let lines = format!("@call \"{}\" >nul\r\n@cl /nologo /W4 /WX /MD {arguments} /link /WX\r\n", start.display());
+        std::fs::write(dir.path("cl.bat"), lines).expect("write");
+        done(Command::new("cmd").args(["/d", "/c", "cl.bat"]).current_dir(dir.path("")));
+    };
+    std::fs::copy(example("main.c"), dir.path("main.c")).expect("copy");
+    for (kind, with) in [("obj", "series.obj"), ("lib", "series.lib"), ("shared", "series.dll.lib")] {
+        for options in [&[][..], &["--no-opt"]] {
+            emit("windows-x86_64", &dir, "series.vow", kind, options);
+            // What a program is protected with has to fit to the library, too.
+            for more in ["", "/guard:cf", "/Od /Zi"] {
+                cl(&format!("{more} main.c {with} /Fe{kind}.exe"));
+                says(&mut Command::new(dir.path(&format!("{kind}.exe"))));
+            }
+        }
+    }
+    // The header is one for C++, too.
+    std::fs::write(dir.path("header.cpp"), "#include \"series.h\"\nint main() { return 0; }\n").expect("write");
+    cl("/EHsc header.cpp");
+    let shared = dir.path("series.dll");
+    says(Command::new("python").arg(example("main.py")).arg(&shared));
+    // Closed and opened again, many times: the memory of the library does not stay behind.
+    let again = "import sys, ctypes, _ctypes
+for _ in range(3000):
+    lib = ctypes.CDLL(sys.argv[1])
+    lib.series_new.restype = ctypes.c_void_p
+    assert lib.series_new(b'x', 1)
+    _ctypes.FreeLibrary(lib._handle)";
+    done(Command::new("python").args(["-c", again]).arg(&shared));
+    let rust = dir.path("rust.exe");
+    let mut rustc = Command::new("rustc");
+    rustc.args(["--edition", "2021", "-l", "static=series", "-L"]).arg(dir.path("")).arg(example("main.rs"));
+    done(rustc.arg("-o").arg(&rust));
+    says(&mut Command::new(rust));
+}
+
 /// Two libraries in one process have nothing to do with each other, also where one is called while the other runs. The
 /// host uses the segment register `gs`, with which a library for x86-64 finds its memory, and gets it back, on a
 /// processor that lets a program change it and (`-DSLOW`) on one that does not.

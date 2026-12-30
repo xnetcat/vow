@@ -2679,7 +2679,7 @@ Lowering (`crates/lower`) does this:
 | Waiting | yes | yes | yes | yes | in a worker |
 | Sockets, so `net` and `http` | yes | yes | yes | in workers | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | `E3900` when reached | yes | yes |
-| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | `E4070` when reached | `E3900` when reached | `E3900` when reached |
+| `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | yes | `E3900` when reached | `E3900` when reached |
 | `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | no | yes | yes |
 | `spawn`, channels | yes | yes | yes | in workers | in workers, on a page that may share memory |
 | `par let` | in threads | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
@@ -3493,7 +3493,6 @@ code is missing here):
 | `E4048` | An `export` of a WebAssembly module with a condition that cannot be tested while it runs |
 | `E4050` | A library (`vow build --emit`) of a program without an `export` |
 | `E4051` | An `export` whose name cannot be one in C, that has the same one there as another, or that has one of the C library |
-| `E4070` | A program that calls C and is built for `windows-x86_64` |
 | `E4100` | Second ownership checker: a variable, or a part of it, is used after it was consumed |
 | `E4101` | Second ownership checker: a linear variable is not consumed on some path through its scope |
 | `E4102` | Second ownership checker: the arms of a match consume different variables |

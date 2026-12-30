@@ -109,7 +109,7 @@ pub fn shared(target: &str, dir: &Path, name: &str, source: &Path, options: &[&s
     if cfg!(windows) {
         // Clang takes the headers and the linker of Visual Studio, as `cl` does.
         let mut c = Command::new("clang");
-        c.args(["-shared", "-D_CRT_SECURE_NO_WARNINGS"]).args(options).arg("-o").arg(&file).arg(source);
+        c.args(["-shared", "-fms-runtime-lib=dll", "-D_CRT_SECURE_NO_WARNINGS"]).args(options).arg("-o").arg(&file).arg(source);
         done(c.args(names.iter().map(|n| format!("-Wl,/EXPORT:{n}"))));
         return file;
     }
@@ -188,8 +188,14 @@ pub fn program(target: &str, dir: &Path, exe: &str, files: &[&Path], options: &[
     let files: Vec<PathBuf> = files.iter().map(imported).collect();
     if cfg!(windows) {
         let mut c = Command::new("clang");
-        c.args(STRICT).args(["-D_CRT_SECURE_NO_WARNINGS", "-I"]).arg(host.join("posix")).arg("-I").arg(dir).args(options).args(&files);
-        done(c.arg("-o").arg(&exe));
+        c.args(STRICT)
+            .args(["-fms-runtime-lib=dll", "-D_CRT_SECURE_NO_WARNINGS", "-I"])
+            .arg(host.join("posix"))
+            .arg("-I")
+            .arg(dir)
+            .args(options)
+            .args(&files);
+        done(c.arg(host.join("binary.c")).arg("-o").arg(&exe));
         return exe;
     }
     let mut link = Command::new(lld_link().expect("lld-link"));

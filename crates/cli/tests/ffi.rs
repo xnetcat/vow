@@ -712,6 +712,20 @@ fn the_example_of_the_guide() {
     assert_eq!(lines(blocks[3]), lines(&out.stdout));
 }
 
+/// `vow test` builds the tests of a program for this system, and those can call C.
+#[test]
+fn tests_that_call_c() {
+    let dir = TempDir::new("ffi");
+    std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\nffi\n").expect("write");
+    let src = "extern \"C\" proc c.abs(n: c.int) -> c.int = \"c\" \"abs\";\nproc test.good() -> Bool { c.abs(-7) == 7 }\n\
+               proc test.bad() -> Bool { c.abs(-7) == -7 }\n";
+    std::fs::write(dir.path("t.vow"), src).expect("write");
+    let out = vow(&["test", s(&dir.path("t.vow"))]);
+    assert_eq!(out.status, Some(1), "{}{}", out.stdout, out.stderr);
+    let said = out.stdout + &out.stderr;
+    assert!(said.contains("test.good") && said.contains("test.bad") && said.contains("1 passed"), "{said}");
+}
+
 /// An exception of C++ stops at a proc: the program ends, and the `catch` further out does not run.
 #[test]
 fn an_exception_does_not_pass_through_a_proc() {
