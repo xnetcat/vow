@@ -77,8 +77,9 @@ pub struct Took {
     /// Of all processors, for the program and for the system on its behalf.
     pub user: Duration,
     pub system: Duration,
-    /// The most memory it had at one time, in bytes.
-    pub memory: u64,
+    /// The most memory it had at one time, in bytes. `None` where the system does not say: Linux counts what this process had when it
+    /// started the program, so only more than that is known ([`peak`] asks in another way).
+    pub memory: Option<u64>,
     pub instructions: Option<u64>,
 }
 
@@ -102,39 +103,113 @@ pub fn run(command: &mut Command, counter: Option<&Counter>) -> std::io::Result<
 struct Used {
     user: Duration,
     system: Duration,
-    memory: u64,
+    memory: Option<u64>,
 }
 
-/// Waits for the end of `child`.
+/// The start of `struct rusage`: the fields up to the memory are the same in 64 bits on Linux and macOS but for its unit.
 #[cfg(unix)]
-fn wait(child: Child) -> std::io::Result<(ExitStatus, Used)> {
-    /// The fields of `struct rusage` up to the memory, which are the same in 64 bits on both systems but for the unit.
-    #[repr(C)]
-    struct Usage {
-        user: [i64; 2],
-        system: [i64; 2],
-        memory: i64,
-        others: [i64; 13],
-    }
-    extern "C" {
-        fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Usage) -> i32;
-    }
-    let mut usage = Usage { user: [0; 2], system: [0; 2], memory: 0, others: [0; 13] };
-    let mut status = 0;
+#[repr(C)]
+#[derive(Default)]
+struct Usage {
+    user: [i64; 2],
+    system: [i64; 2],
+    memory: i64,
+    others: [i64; 13],
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Usage) -> i32;
+}
+
+/// Waits until the child `pid` of this process ends, or stops while this one traces it. The status is that of the system.
+#[cfg(unix)]
+fn wait_for(pid: u32) -> std::io::Result<(i32, Usage)> {
+    let (mut status, mut usage) = (0, Usage::default());
     // SAFETY: the process is a child of this one that nobody else waits for, and the two places are of the types that the call
     // writes.
-    while unsafe { wait4(child.id() as i32, &mut status, 0, &mut usage) } < 0 {
+    while unsafe { wait4(pid as i32, &mut status, 0, &mut usage) } < 0 {
         let e = std::io::Error::last_os_error();
         if e.kind() != std::io::ErrorKind::Interrupted {
             return Err(e);
         }
     }
+    Ok((status, usage))
+}
+
+/// Waits for the end of `child`.
+#[cfg(unix)]
+fn wait(child: Child) -> std::io::Result<(ExitStatus, Used)> {
+    let (status, usage) = wait_for(child.id())?;
     let _ = usage.others;
     // On macOS the upper half of the second number is padding.
     let time = |[s, us]: [i64; 2]| Duration::from_secs(s.max(0) as u64) + Duration::from_micros((us as i32).max(0) as u64);
     let memory = usage.memory.max(0) as u64 * if cfg!(target_os = "macos") { 1 } else { 1024 };
+    #[cfg(target_os = "linux")]
+    let memory = Some(memory).filter(|m| most_of("self").is_some_and(|own| *m > own));
+    #[cfg(not(target_os = "linux"))]
+    let memory = Some(memory);
     let ended = std::os::unix::process::ExitStatusExt::from_raw(status);
     Ok((ended, Used { user: time(usage.user), system: time(usage.system), memory }))
+}
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    /// A look at a child, or a change of it, while it is stopped.
+    pub(crate) fn ptrace(request: i64, pid: i64, address: u64, data: u64) -> i64;
+}
+
+/// The most memory that the process `pid` had at one time since it began with its program.
+#[cfg(target_os = "linux")]
+fn most_of(pid: &str) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let kb = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?.trim().strip_suffix("kB")?;
+    kb.trim().parse::<u64>().ok()?.checked_mul(1024)
+}
+
+/// Runs `command` once more for the most memory that it has at one time, without what it starts itself. It stops when it is about to
+/// end, and is looked at there, so its time is not that of a run by itself. `None` where the system does not say or allow it.
+#[cfg(target_os = "linux")]
+pub fn peak(command: &mut Command) -> Option<u64> {
+    use std::os::unix::process::CommandExt;
+    const TRACE_ME: i64 = 0;
+    const GO_ON: i64 = 7;
+    const SET_OPTIONS: i64 = 0x4200;
+    // It stops at its end, and does not outlive this process.
+    const OPTIONS: u64 = 1 << 6 | 1 << 20;
+    const TRAP: i32 = 5;
+    const AT_ITS_END: i32 = TRAP | 6 << 8;
+    // SAFETY: between the start of the process and that of its program this is one call to the system, which needs no memory.
+    unsafe {
+        command.pre_exec(|| if ptrace(TRACE_ME, 0, 0, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+    let pid = command.spawn().ok()?.id();
+    let (mut most, mut begun) = (None, false);
+    loop {
+        let (status, _) = wait_for(pid).ok()?;
+        if status & 0xff != 0x7f {
+            return most;
+        }
+        let mut signal = (status >> 8 & 0xff) as u64;
+        if status >> 8 == AT_ITS_END {
+            most = most_of(&pid.to_string());
+            signal = 0;
+        } else if !begun && status >> 8 == TRAP {
+            // The first stop is that at the start of the program.
+            begun = true;
+            signal = 0;
+            // SAFETY: the process is stopped, and this thread traces it. The call reads and writes no memory of this one.
+            unsafe { ptrace(SET_OPTIONS, i64::from(pid), 0, OPTIONS) };
+        }
+        // SAFETY: as above.
+        unsafe { ptrace(GO_ON, i64::from(pid), 0, signal) };
+    }
+}
+
+/// What the end of a run says is the memory of the program here.
+#[cfg(not(target_os = "linux"))]
+pub fn peak(_command: &mut Command) -> Option<u64> {
+    None
 }
 
 /// Waits for the end of `child`. What it uses is that of the process alone, without those that it started.
@@ -170,7 +245,7 @@ fn wait(mut child: Child) -> std::io::Result<(ExitStatus, Used)> {
     }
     // In units of 100 ns.
     let time = |n: u64| Duration::from_nanos(n.saturating_mul(100));
-    Ok((status, Used { user: time(user), system: time(system), memory: memory.most as u64 }))
+    Ok((status, Used { user: time(user), system: time(system), memory: Some(memory.most as u64) }))
 }
 
 #[cfg(test)]
@@ -184,7 +259,10 @@ mod tests {
         // It waits a second between two of them.
         let (took, failed) = cmd("ping -n 2 127.0.0.1");
         assert!(failed.is_none() && took.wall >= Duration::from_millis(500) && took.wall < Duration::from_secs(20), "{took:?}");
-        assert!(took.user + took.system < Duration::from_secs(1) && took.memory > 100_000 && took.memory < 1 << 30, "{took:?}");
+        assert!(
+            took.user + took.system < Duration::from_secs(1) && took.memory.is_none_or(|m| (100_000..1 << 30).contains(&m)),
+            "{took:?}"
+        );
         let (took, _) = cmd("for /l %i in (1,1,300000) do @rem");
         assert!(took.user + took.system > Duration::from_millis(10), "{took:?}");
         assert_eq!(cmd("exit 3").1.as_deref(), Some("ended with status 3"));
@@ -196,7 +274,10 @@ mod tests {
         let counter = Counter::new(None);
         let (took, failed) = run(Command::new("sh").args(["-c", "sleep 0.05; exit 0"]), counter.as_ref()).expect("sh");
         assert!(failed.is_none() && took.wall >= Duration::from_millis(50) && took.wall < Duration::from_secs(20), "{took:?}");
-        assert!(took.user + took.system < Duration::from_secs(1) && took.memory > 100_000 && took.memory < 1 << 30, "{took:?}");
+        assert!(
+            took.user + took.system < Duration::from_secs(1) && took.memory.is_none_or(|m| (100_000..1 << 30).contains(&m)),
+            "{took:?}"
+        );
         if let Some(n) = took.instructions {
             assert!((10_000..100_000_000).contains(&n), "{n}");
         }
@@ -204,6 +285,29 @@ mod tests {
         assert_eq!(failed.as_deref(), Some("ended with status 3"));
         let (_, failed) = run(Command::new("sh").args(["-c", "kill -9 $$"]), None).expect("sh");
         assert_eq!(failed.as_deref(), Some("was killed by signal 9"));
+    }
+
+    /// The memory of who starts a program is not that of the program: `ls` was said to have the 5 MiB of `vow`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn memory_is_that_of_the_program() {
+        let sh = |line: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", line]);
+            c
+        };
+        let held = std::hint::black_box(vec![1u8; 64 << 20]);
+        let (took, failed) = run(&mut sh("exit 0"), None).expect("sh");
+        assert!(failed.is_none() && took.memory.is_none(), "{took:?}");
+        let small = peak(&mut sh("exit 0")).expect("a process can be traced");
+        assert!((100_000..32 << 20).contains(&small), "{small}");
+        // A signal arrives, and the end is seen after it.
+        let caught = peak(&mut sh("trap 'exit 0' USR1; kill -USR1 $$; exit 1")).expect("a process can be traced");
+        assert!((100_000..32 << 20).contains(&caught), "{caught}");
+        let large = peak(&mut sh("x=$(head -c 40000000 /dev/zero | tr '\\0' a); exit 0")).expect("a process can be traced");
+        assert!(large > 40_000_000, "{large}");
+        assert_eq!(peak(&mut Command::new("/no/such/program")), None);
+        drop(held);
     }
 
     #[cfg(unix)]
