@@ -5,6 +5,7 @@ use crate::a64::{Else, Shift};
 use crate::a64low::ArmOp;
 use crate::mir::{min_max, BinOp, Cc, Cond, ConvOp, Elem, FBinOp, FUnOp, Inst, WideOp};
 use crate::simd::lanewise::{Act, Lanewise};
+use crate::single::SingleOp;
 use vow_ir::{Lanes, SimdOp};
 use vow_validate::meaning::{Asks, Lane, LaneOp, Meaning, Other, Real, RealOne, Whole};
 use vow_validate::{Is, Test};
@@ -92,6 +93,14 @@ pub(super) fn of(i: &Inst, test: Option<Test>, zero: bool, small: bool) -> Meani
             ConvOp::ToBits | ConvOp::FromBits => Meaning::Elsewhere,
         },
         Inst::LoadAs { elem: Elem::F32, .. } => Meaning::LoadSingle,
+        Inst::LoadAs { elem: Elem::Single, .. } => Meaning::LoadShort,
+        Inst::Single { op, .. } => match op {
+            SingleOp::Bin(op) => Meaning::Short(real(*op)),
+            SingleOp::Un(op) => Meaning::ShortOne(one(*op)),
+            SingleOp::Pick(more) => Meaning::ShortPick { more: *more },
+            SingleOp::Shorten => Meaning::Shorten,
+            SingleOp::Lengthen => Meaning::Lengthen,
+        },
         Inst::StoreAs { elem: Elem::F32, .. } => Meaning::StoreSingle,
         Inst::Wide { op, .. } => match op {
             WideOp::Float(op) => Meaning::PairReal(real(*op)),

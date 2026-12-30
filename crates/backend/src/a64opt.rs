@@ -63,6 +63,7 @@ use crate::mir::{self, Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, 
 use crate::mopt::{self, Traits};
 use crate::ra::{allocate, on_stack, registers, Alloc, Brief, Loc, Place, Save, Set};
 use crate::recent::Recent;
+use crate::single::SingleOp;
 use crate::stack::{self, Frames, Native, Nested};
 use crate::told::{self, Told};
 use crate::vector::arm::{self, Kernels};
@@ -921,32 +922,31 @@ impl Gen<'_> {
                 self.flags = None;
             }
             Inst::FBin { op, a, b, .. } => {
-                let op = match op {
-                    FBinOp::Add => F2::Add,
-                    FBinOp::Sub => F2::Sub,
-                    FBinOp::Mul => F2::Mul,
-                    FBinOp::Div => F2::Div,
-                    FBinOp::Min => F2::Min,
-                    FBinOp::Max => F2::Max,
-                };
-                self.a.put(a64::float2(op, d, self.reg(*a), self.reg(*b)));
+                self.a.put(a64::float2(two_floats(*op), d, self.reg(*a), self.reg(*b)));
             }
             Inst::FUn { op, a, .. } => {
                 let a = self.reg(*a);
-                let op = match op {
-                    FUnOp::Sqrt => F1::Sqrt,
-                    FUnOp::Abs => F1::Abs,
-                    FUnOp::Neg => F1::Neg,
-                    FUnOp::Floor => F1::Down,
-                    FUnOp::Ceil => F1::Up,
-                    FUnOp::Trunc => F1::Zero,
-                    FUnOp::Nearest => F1::Nearest,
-                    FUnOp::Narrow => {
-                        self.a.put(a64::float1(F1::Narrow, d, a));
-                        return self.a.put(a64::widen(d, d));
+                self.a.put(a64::float1(one_float(*op), d, a));
+                if *op == FUnOp::Narrow {
+                    self.a.put(a64::widen(d, d));
+                }
+            }
+            Inst::Single { op, a, b, .. } => {
+                let a = self.reg(*a);
+                let word = match op {
+                    SingleOp::Bin(op) => a64::short(a64::float2(two_floats(*op), d, a, self.reg(*b))),
+                    SingleOp::Un(op) => a64::short(a64::float1(one_float(*op), d, a)),
+                    SingleOp::Shorten => a64::float1(F1::Narrow, d, a),
+                    SingleOp::Lengthen => a64::widen(d, a),
+                    SingleOp::Pick(more) => {
+                        let b = self.reg(*b);
+                        let (x, y) = if *more { (b, a) } else { (a, b) };
+                        self.a.put(a64::short(a64::fcmp(x, y)));
+                        self.flags = None;
+                        a64::short(a64::fselect(d, a, b, Flag::Mi))
                     }
                 };
-                self.a.put(a64::float1(op, d, a));
+                self.a.put(word);
             }
             Inst::Conv { op, a, .. } => {
                 let a = self.reg(*a);
@@ -1296,6 +1296,31 @@ fn wide(op: WideOp, d: u8, a: u8, b: u8) -> Vec<u32> {
 
 /// Where the innermost loops start: at a multiple of so many bytes.
 const LOOP_ALIGNMENT: u32 = 16;
+
+fn two_floats(op: FBinOp) -> F2 {
+    match op {
+        FBinOp::Add => F2::Add,
+        FBinOp::Sub => F2::Sub,
+        FBinOp::Mul => F2::Mul,
+        FBinOp::Div => F2::Div,
+        FBinOp::Min => F2::Min,
+        FBinOp::Max => F2::Max,
+    }
+}
+
+/// `Narrow`: to 32 bits only.
+fn one_float(op: FUnOp) -> F1 {
+    match op {
+        FUnOp::Sqrt => F1::Sqrt,
+        FUnOp::Abs => F1::Abs,
+        FUnOp::Neg => F1::Neg,
+        FUnOp::Floor => F1::Down,
+        FUnOp::Ceil => F1::Up,
+        FUnOp::Trunc => F1::Zero,
+        FUnOp::Nearest => F1::Nearest,
+        FUnOp::Narrow => F1::Narrow,
+    }
+}
 
 fn logic_of(op: BinOp) -> Logic {
     match op {

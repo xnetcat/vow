@@ -966,7 +966,7 @@ impl Select<'_> {
                     Elem::U16 => op::I64_LOAD16_U,
                     Elem::U32 => op::I64_LOAD32_U,
                     Elem::F32 => op::F32_LOAD,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Quad | Elem::Length => {
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Quad | Elem::Length | Elem::Single => {
                         unreachable!("an `Inst::Load` or a pair")
                     }
                 };
@@ -979,7 +979,7 @@ impl Select<'_> {
                     Elem::I16 | Elem::U16 => op::I64_STORE16,
                     Elem::I32 | Elem::U32 => op::I64_STORE32,
                     Elem::F32 => op::F32_STORE,
-                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Quad | Elem::Length => {
+                    Elem::U8 | Elem::Word | Elem::Pair | Elem::Quad | Elem::Length | Elem::Single => {
                         unreachable!("an `Inst::Store` or a pair")
                     }
                 };
@@ -996,6 +996,7 @@ impl Select<'_> {
             Inst::Secret { dst, word } => self.put(Code::GlobalGet(self.idx.secret(*word)), Order::Pure, vec![], vec![*dst]),
             Inst::Own { dst } => self.put(Code::GlobalGet(self.idx.threads().own), Order::Read, vec![], vec![*dst]),
             Inst::Arm { .. } => unreachable!("only made for ARM64"),
+            Inst::Single { .. } => unreachable!("only made for x86-64 and ARM64"),
             Inst::LoadShared { .. } | Inst::StoreShared { .. } => unreachable!("a `Routine` here"),
             Inst::Call { func, args, rets } => {
                 let args = args.iter().map(|a| self.wide(*a)).collect();

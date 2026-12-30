@@ -6,6 +6,7 @@ use crate::a64::{Else, Shift};
 use crate::a64low::ArmOp;
 use crate::mir::{BinOp, ConvOp, Elem, FBinOp, FUnOp, Inst, Op, WideOp};
 use crate::simd::lanewise::{Act, Lanewise};
+use crate::single::SingleOp;
 use vow_ir::{Lanes, SimdOp};
 use vow_validate::work::*;
 
@@ -57,6 +58,7 @@ pub(super) fn of(i: &Inst, known: bool, arm64: bool) -> Steps {
         Inst::Conv { op: ConvOp::ToInt, .. } => &[TO_INT | CONST | W64],
         Inst::Wide { op, .. } => wide(*op, arm64),
         Inst::Arm { op, args, .. } => arm(*op, args),
+        Inst::Single { op, .. } => single(*op, arm64),
         Inst::Lanes { op, args, .. } if arm64 => neon(*op, args),
         Inst::Lanes { op, .. } => sse(*op),
         _ => &[],
@@ -144,6 +146,35 @@ fn one_float(op: FUnOp, arm64: bool) -> Steps {
         (FUnOp::Ceil, _) => &[UP | FROM_INT | OPERAND | W64, UP | FADD | OPERAND | W64, UP | OR | OPERAND | W64],
         (FUnOp::Trunc, _) => &[CUT | FROM_INT | OPERAND | W64, CUT | OR | OPERAND | W64],
         (FUnOp::Nearest, _) => &[NEAREST | FADD | OPERAND | W64, NEAREST | FSUB | OPERAND | W64, NEAREST | OR | OPERAND | W64],
+    }
+}
+
+/// The same with 32 bits.
+fn single(op: SingleOp, arm64: bool) -> Steps {
+    match op {
+        SingleOp::Bin(op) => match op {
+            FBinOp::Add => &[FADD | W32],
+            FBinOp::Sub => &[FSUB | W32],
+            FBinOp::Mul => &[FMUL | W32],
+            FBinOp::Div => &[FDIV | W32],
+            FBinOp::Min if arm64 => &[FMIN | W32],
+            FBinOp::Max if arm64 => &[FMAX | W32],
+            FBinOp::Min => &[FMIN | W32, OR],
+            FBinOp::Max => &[FMAX | W32, XOR, OR, FSUB | W32],
+        },
+        SingleOp::Pick(_) if arm64 => &[CHOOSE | W32],
+        SingleOp::Pick(false) => &[FMIN | W32],
+        SingleOp::Pick(true) => &[FMAX | W32],
+        SingleOp::Un(op) => match (op, arm64) {
+            (FUnOp::Sqrt, _) => &[SQRT | W32],
+            (FUnOp::Abs, true) => &[FABS | W32],
+            (FUnOp::Neg, true) => &[FNEG | W32],
+            (FUnOp::Abs, _) => &[AND],
+            (FUnOp::Neg, _) => &[XOR],
+            _ => unreachable!("`single.rs` makes no others"),
+        },
+        SingleOp::Shorten => &[SINGLE],
+        SingleOp::Lengthen => &[DOUBLE],
     }
 }
 

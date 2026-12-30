@@ -596,3 +596,10 @@ Left out:
 - The counters of eight chunks of BLAKE3 computed once: 6%. The places of its words from a table of bytes: slower.
 - `crc32x` of ARM64 and `crc32` of SSE4.2: folding serves all three CRCs with one operation. An ARM64 processor with `crc32x` and without PMULL (Raspberry Pi 4) runs the body.
 - VPCLMULQDQ, and SHA512 of x86-64: no machine here has them.
+
+## 12. Numbers of 32 bits, digits and divisions
+
+**An `f32` outside of vector loops** (`crates/backend/src/single.rs`, x86-64 and ARM64). The library computes `x *. y` with 53 bits and rounds the result to 24. One instruction for 32 bits gives the same
+number for `+`, `-`, `*`, `/` and `sqrt` (the proof is at the top of the file). The pass runs late, when the graph is almost done: it looks for values that are an `f32` in any case, and keeps those that an
+operation on 32 bits needs in 32 bits, also around a loop. What needs the longer number gets it from one conversion, behind the loop if it can. A sum in which each step waits for the last one,
+`acc *. x[i] +. 0.5`, takes 175 ms in place of 595 (the same with `f64`: 179; processor time, the least of 12 runs in turns).

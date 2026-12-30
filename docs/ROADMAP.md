@@ -40,8 +40,8 @@ links. The order within a part is not a schedule. Times compared with other lang
   type for its environment in the logic, and has not been needed.
 - **Constants are numbers, texts, data and tables.** There is no list in a list and no `Array`. On ARM64, and below 32 KiB on every processor, a
   table is copied when the program starts. The compiler takes about 22 KB of memory for each element of one.
-- **An `f32` outside of vector loops is computed with 64 bits** and a conversion on both sides of each operation. A sum in which each step waits for the last one takes three times as long as with `f64`.
-  The code generators have instructions for 32 bits in vectors only.
+- **An `f32` that is a parameter or a result** of a function that is not made part of its caller is converted to 64 bits and back, and so is one
+  in a comparison. In WebAssembly every operation on an `f32` outside of vector loops is one on 64 bits with a conversion on both sides.
 - **A field `Half(100)` takes 8 bytes** with `type Half(n: i64) = i64 where self * 2 in 0..n`: what a condition that computes something says is worked out once for a type, for all `n`.
 
 ## The library

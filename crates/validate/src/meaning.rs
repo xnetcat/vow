@@ -205,6 +205,18 @@ pub enum Meaning {
     /// A float of 32 bits that is read from memory, or written there.
     LoadSingle,
     StoreSingle,
+    /// Operands and result are the lowest 32 bits of registers, and what is above them means nothing.
+    Short(Real),
+    ShortOne(RealOne),
+    /// As `Pick`.
+    ShortPick {
+        more: bool,
+    },
+    /// Such a number from memory.
+    LoadShort,
+    /// The nearest one to a float of 64 bits, and the float of 64 bits that has the same value.
+    Shorten,
+    Lengthen,
     /// The same for each word of a pair.
     PairWhole(Whole),
     PairShift(Whole, u8),
@@ -224,6 +236,8 @@ pub(crate) enum Like {
     Bits,
     Single,
     Double,
+    /// The lowest 32 bits as `Single`; the others are not looked at.
+    Short,
 }
 
 impl Like {
@@ -232,6 +246,7 @@ impl Like {
         match self {
             _ if a == b => true,
             Like::Bits => false,
+            Like::Short => single(a, b),
             Like::Single => single(a, b) && single(a >> 32, b >> 32),
             Like::Double => f64::from_bits(a).is_nan() && f64::from_bits(b).is_nan(),
         }
@@ -592,6 +607,15 @@ impl Meaning {
             // Of a load the operand is what is in memory.
             Meaning::LoadSingle => word(f64::from(f32::from_bits(c as u32)).to_bits()),
             Meaning::StoreSingle => word((f64::from_bits(c) as f32).to_bits().into()),
+            Meaning::Short(op) => word(single(op, a as u32, b as u32).into()),
+            Meaning::ShortOne(op) => word(single_one(op, a as u32).into()),
+            Meaning::ShortPick { more } => {
+                let (x, y) = (f32::from_bits(a as u32), f32::from_bits(b as u32));
+                word(if if more { x > y } else { x < y } { a } else { b })
+            }
+            Meaning::LoadShort => word(c & u64::from(u32::MAX)),
+            Meaning::Shorten => word((f64::from_bits(a) as f32).to_bits().into()),
+            Meaning::Lengthen => word(f64::from(f32::from_bits(a as u32)).to_bits()),
             Meaning::PairWhole(op) => pair(&|k| whole(op, x[0][k], x[1][k])),
             Meaning::PairShift(op, by) => pair(&|k| whole(op, x[0][k], by.into())),
             Meaning::PairReal(op) => pair(&|k| double(op, x[0][k], x[1][k])),
@@ -600,10 +624,18 @@ impl Meaning {
         }
     }
 
+    /// The result is the lowest 32 bits of what is in its place.
+    pub(crate) fn short(self) -> bool {
+        use Meaning::{LoadShort, Short, ShortOne, ShortPick, Shorten};
+        matches!(self, Short(_) | ShortOne(_) | ShortPick { .. } | LoadShort | Shorten)
+    }
+
     pub(crate) fn like(self) -> Like {
         match self {
             Meaning::Real(_) | Meaning::RealOne(_) | Meaning::LoadSingle | Meaning::PairReal(_) | Meaning::PairOne(_) => Like::Double,
             Meaning::StoreSingle => Like::Single,
+            Meaning::Lengthen => Like::Double,
+            _ if self.short() => Like::Short,
             // What a comparison, an order of lanes or an operation on bits gives is no float.
             Meaning::Lanes { op, lane: Lane::F32, .. } if op.computes() => Like::Single,
             Meaning::Lanes { op, lane: Lane::F64, .. } if op.computes() => Like::Double,

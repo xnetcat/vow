@@ -28,6 +28,7 @@ pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
 use crate::range::calls::Given;
 use crate::simd::lanewise::{self, Lanewise};
+use crate::single::SingleOp;
 use crate::vector::Kernel;
 use crate::x86par::{self, Records, Routine};
 use crate::BackendError;
@@ -615,6 +616,13 @@ pub(crate) enum Inst {
         dst: V,
         args: [Op; 3],
     },
+    /// An operation on floats of 32 bits (`single.rs`, just before registers are given out). Pure.
+    Single {
+        op: SingleOp,
+        dst: V,
+        a: Op,
+        b: Op,
+    },
 }
 
 /// What an [`Inst::Wide`] does. The two numbers of a pair are called lanes, and lane 0 is the
@@ -688,6 +696,8 @@ pub(crate) enum Elem {
     Pair,
     /// Two pairs, for a [`Class::Quad`].
     Quad,
+    /// The lowest 32 bits of a register for floats, whose other bits mean nothing (`single.rs`).
+    Single,
     /// A word that is a length (`PrimOp::LoadLen`), from 0 to [`vow_ir::MAX_LEN`]. Only until the tests of sums are looked at:
     /// [`crate::range::plain_lengths`] makes ordinary loads of them, so that the emitters do not see them.
     Length,
@@ -698,7 +708,7 @@ impl Elem {
         match self {
             Elem::U8 | Elem::I8 => 1,
             Elem::U16 | Elem::I16 => 2,
-            Elem::U32 | Elem::I32 | Elem::F32 => 4,
+            Elem::U32 | Elem::I32 | Elem::F32 | Elem::Single => 4,
             Elem::Word | Elem::Length => 8,
             Elem::Pair => 16,
             Elem::Quad => 32,
@@ -708,7 +718,7 @@ impl Elem {
     /// What is loaded or stored by [`Inst::LoadAs`] and [`Inst::StoreAs`].
     pub(crate) fn class(self) -> Class {
         match self {
-            Elem::F32 => Class::Float,
+            Elem::F32 | Elem::Single => Class::Float,
             Elem::Pair => Class::Pair,
             Elem::Quad => Class::Quad,
             _ => Class::Int,
@@ -748,7 +758,7 @@ impl Elem {
             Elem::I16 => (i16::MIN.into(), i16::MAX.into()),
             Elem::I32 => (i32::MIN.into(), i32::MAX.into()),
             Elem::Length => (0, vow_ir::MAX_LEN),
-            Elem::F32 | Elem::Word | Elem::Pair | Elem::Quad => (i64::MIN, i64::MAX),
+            Elem::F32 | Elem::Single | Elem::Word | Elem::Pair | Elem::Quad => (i64::MIN, i64::MAX),
         }
     }
 }
@@ -881,6 +891,12 @@ impl Inst {
                 f(*b, if one && (op.commutes() || a == b) { Until::Start } else { Until::End }, false);
                 f(*c, Until::End, false);
             }
+            Inst::Single { op, a, b, .. } => {
+                f(*a, if op.twice() { Until::End } else { Until::Start }, true);
+                if op.two() {
+                    f(*b, if !op.twice() && (op.commutes() || a == b) { Until::Start } else { Until::End }, true);
+                }
+            }
         }
     }
 
@@ -904,7 +920,8 @@ impl Inst {
             | Inst::Exact { a, b, .. }
             | Inst::Div { a, b, .. }
             | Inst::MulHigh { a, b, .. }
-            | Inst::Wide { a, b, .. } => {
+            | Inst::Wide { a, b, .. }
+            | Inst::Single { a, b, .. } => {
                 f(a);
                 f(b);
             }
@@ -993,6 +1010,7 @@ impl Inst {
             | Inst::Wide { dst, .. }
             | Inst::Arm { dst, .. }
             | Inst::Lanes { dst, .. }
+            | Inst::Single { dst, .. }
             | Inst::MemSize { dst } => Some(*dst),
             Inst::Store { .. }
             | Inst::StoreAs { .. }
@@ -1033,6 +1051,7 @@ impl Inst {
             | Inst::Wide { dst, .. }
             | Inst::Arm { dst, .. }
             | Inst::Lanes { dst, .. }
+            | Inst::Single { dst, .. }
             | Inst::MemSize { dst } => f(dst),
             Inst::Store { .. }
             | Inst::StoreAs { .. }
@@ -1065,6 +1084,7 @@ impl Inst {
             | Inst::Wide { .. }
             | Inst::Arm { .. }
             | Inst::Lanes { .. }
+            | Inst::Single { .. }
             | Inst::Copy { .. } => true,
             Inst::Div { b, .. } => matches!(b, Op::I(k) if *k != 0),
             _ => false,
@@ -2548,6 +2568,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::Rt { args, ret, .. } => args.iter().all(|a| is(a, Int)) && ret.is_none_or(|r| f.class(r) == Int),
         Inst::FBin { a, b, .. } => is(a, Float) && is(b, Float) && dst(Float),
         Inst::FUn { a, .. } => is(a, Float) && dst(Float),
+        Inst::Single { a, b, .. } => is(a, Float) && is(b, Float) && dst(Float),
         Inst::Conv { op, a, .. } => is(a, op.classes().0) && dst(op.classes().1),
         Inst::FConst { .. } => dst(Float),
         Inst::FBinMem { a, addr: m, .. } => is(a, Float) && addr(m) && dst(Float),

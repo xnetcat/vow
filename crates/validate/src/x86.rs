@@ -818,9 +818,11 @@ impl Decoder<'_, '_> {
             0x11 | 0x13 | 0x17 | 0xD6 => {
                 self.s.read(XMM + reg);
                 let (bytes, lane) = if (op, x.pp) == (0x11, 2) { (4, 0) } else { (8, u8::from(op == 0x17)) };
-                let from = if bytes == 8 { of(Rm::R(reg))(lane) } else { Item::Unknown };
+                let word = of(Rm::R(reg))(lane);
+                let from = if bytes == 8 { word } else { Item::Unknown };
                 match (rm, op) {
-                    (Rm::M(a), _) => self.s.writes.push(crate::machine::Write { to: Slot::At(a), bytes, from }),
+                    // The lowest bytes of the word.
+                    (Rm::M(a), _) => self.s.writes.push(crate::machine::Write { to: Slot::At(a), bytes, from: word }),
                     (Rm::R(r), 0xD6) => self.wide_write(r, x, |lane| if lane == 0 { from } else { Item::Const(0) }),
                     (Rm::R(r), _) => self.s.write(Slot::Reg(XMM + r, 0), from),
                 }

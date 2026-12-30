@@ -96,6 +96,14 @@ const FROM_INT: [u64; 5] = [5, 7u64.wrapping_neg(), (1 << 53) + 1, MAX, MIN];
 
 const SINGLES: [f64; 5] = [0.1, 1e300, NAN, -1e-46, -2.5];
 
+/// The same for 32 bits, and two whose result is too large for them, or has less than 24 digits.
+const SHORT: [(f64, f64); 4] = [PLAIN[0], PLAIN[1], (3e38, 1.5e38), (1.3e-30, 3.7e-12)];
+
+/// The float of 32 bits next to `x`. Whoever works on 64 bits, or on the upper half, finds a number there that has nothing to do with it.
+fn short(x: f64, round: usize) -> u64 {
+    NOISE[round % NOISE.len()] << 32 | u64::from((x as f32).to_bits())
+}
+
 fn negative(n: u64) -> u64 {
     n.wrapping_neg()
 }
@@ -245,6 +253,14 @@ impl Meaning {
             Meaning::ToInt => TO_INT.get(round).map(|n| v.number(0, n.to_bits())).is_some(),
             Meaning::LoadSingle => SINGLES.get(round).map(|n| v.number(2, (*n as f32).to_bits().into())).is_some(),
             Meaning::StoreSingle => SINGLES.get(round).map(|n| v.number(2, n.to_bits())).is_some(),
+            Meaning::Short(Real::Min | Real::Max) | Meaning::ShortPick { .. } => {
+                PAIRS.get(round).map(|(a, b)| v.two((short(*a, round), short(*b, round + 1)))).is_some()
+            }
+            Meaning::Short(_) => SHORT.get(round).map(|(a, b)| v.two((short(*a, round), short(*b, round + 1)))).is_some(),
+            Meaning::ShortOne(op) => op.values().get(round).map(|n| v.number(0, short(*n, round))).is_some(),
+            Meaning::Lengthen => SINGLES.get(round).map(|n| v.number(0, short(*n, round))).is_some(),
+            Meaning::Shorten => SINGLES.get(round).map(|n| v.number(0, n.to_bits())).is_some(),
+            Meaning::LoadShort => SINGLES.get(round).map(|n| v.number(2, (*n as f32).to_bits().into())).is_some(),
             Meaning::Lanes { op, lane, .. } => op.tries(lane, round, v),
             _ => round < 2,
         }

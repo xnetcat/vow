@@ -7,6 +7,7 @@ use crate::a64low::ArmOp;
 use crate::mir::{BinOp, Cc, Class, Cond, FBinOp, Fun, Inst, Op, Term, V};
 use crate::ra::{Alloc, Loc, Machine, Set};
 use crate::simd::lanewise::Act;
+use crate::single::SingleOp;
 use crate::{ErrorKind, Options, Target};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -112,10 +113,12 @@ pub enum Fault {
     /// The code for AVX2 runs where the processor does not have it, or its test has no jump behind it.
     Unable,
     Unasked,
+    /// An operation on floats of 32 bits is the one on 64.
+    Width,
 }
 
 /// Those that are made in programs.
-pub const ALL: [Fault; 48] = [
+pub const ALL: [Fault; 49] = [
     Fault::Register,
     Fault::Slot,
     Fault::Constant,
@@ -164,6 +167,7 @@ pub const ALL: [Fault; 48] = [
     Fault::Jump,
     Fault::Unable,
     Fault::Unasked,
+    Fault::Width,
 ];
 
 thread_local! {
@@ -349,7 +353,8 @@ pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
     | Inst::Exact { a: Op::V(a), b, .. }
     | Inst::Fits { a: Op::V(a), b, .. }
     | Inst::MulHigh { a: Op::V(a), b, .. }
-    | Inst::Div { a: Op::V(a), b, .. } = &mut i
+    | Inst::Div { a: Op::V(a), b, .. }
+    | Inst::Single { a: Op::V(a), b, .. } = &mut i
     {
         match b {
             Op::V(x) if x != a && here(Fault::Operand) => *x = *a,
@@ -363,9 +368,13 @@ pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
         | Inst::Fits { op: BinOp::Sub, a, b, .. }
         | Inst::Div { a, b, .. }
         | Inst::FBin { op: FBinOp::Sub | FBinOp::Div, a, b, .. }
+        | Inst::Single { op: SingleOp::Bin(FBinOp::Sub | FBinOp::Div) | SingleOp::Pick(_), a, b, .. }
             if a != b && matches!((&*a, &*b), (Op::V(_), Op::V(_))) && here(Fault::Swap) =>
         {
             std::mem::swap(a, b);
+        }
+        Inst::Single { op: SingleOp::Bin(op), dst, a, b } if matches!((&*a, &*b), (Op::V(_), Op::V(_))) && here(Fault::Width) => {
+            i = Inst::FBin { op: *op, dst: *dst, a: *a, b: *b };
         }
         Inst::Arm { op, .. } => match op {
             ArmOp::Shifted { by, .. } if here(Fault::Amount) => *by ^= 1,
@@ -418,7 +427,8 @@ fn ordered(act: Act) -> bool {
 pub(crate) fn of_one_value(i: &Inst) -> bool {
     let all = crate::told::operands(i, Some);
     let one = all.iter().all(|o| matches!((o, all.first()), (Some(Op::V(a)), Some(Some(Op::V(b)))) if a == b));
-    let computes = matches!(i, Inst::Bin { .. } | Inst::FBin { .. } | Inst::FUn { .. } | Inst::Ctz { .. } | Inst::Arm { .. });
+    let computes =
+        matches!(i, Inst::Bin { .. } | Inst::FBin { .. } | Inst::FUn { .. } | Inst::Ctz { .. } | Inst::Arm { .. } | Inst::Single { .. });
     computes && one && i.dst().is_some()
 }
 
@@ -490,7 +500,7 @@ pub fn count(programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]
             loop {
                 let k = next.fetch_add(1, Ordering::Relaxed);
                 match ALL.get(k) {
-                    Some(fault) => mine.push((k, one_kind(*fault, programs, target, most, run))),
+                    Some(fault) => mine.push((k, count_of(*fault, programs, target, most, run))),
                     None => return mine,
                 }
             }
@@ -506,7 +516,8 @@ pub fn count(programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]
     })
 }
 
-fn one_kind(fault: Fault, programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
+/// The same for one kind of them.
+pub fn count_of(fault: Fault, programs: &[Case], target: Target, most: usize, run: &(dyn Fn(&[u8]) -> Ran + Sync)) -> Count {
     /// For each program.
     const PLACES: usize = 4;
     let emit = |p: &Program, validate| {

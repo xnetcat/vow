@@ -3369,6 +3369,8 @@ fn legalize(f: &mut Fun) {
                     x.float(b);
                 }
                 Inst::FUn { a, .. } | Inst::Conv { a, .. } => x.register(a),
+                // As `single.rs` left it, and seen here after `tails`.
+                Inst::Single { .. } => {}
                 Inst::Wide { op: WideOp::Splat(_), a, .. } => x.register(a),
                 Inst::Wide { op: WideOp::Join(_), a, b, .. } => {
                     x.register(a);
@@ -3900,6 +3902,10 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
     }
     if traits.arm64_forms {
         a64low::legalize(f);
+    }
+    if (traits.x86_forms || traits.arm64_forms) && crate::single::run(f) {
+        remove_dead(f);
+        check(f, "single");
     }
     split_exits(f);
     sink(f);

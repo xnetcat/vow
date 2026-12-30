@@ -115,6 +115,7 @@ mod resources;
 mod same;
 pub mod schedule;
 mod simd;
+mod single;
 mod slp;
 mod split;
 pub mod stack;

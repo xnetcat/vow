@@ -58,6 +58,7 @@ vow-cli:test:websocket	25	14
 vow-cli:test:properties	24	24
 vow-backend:test:limits	23	23
 vow-backend:test:vectors	22	17
+vow-backend:test:shorts	22	22
 vow-cli:test:order	22	16
 vow-cli:test:robust	22	13
 vow-cli:test:short	22	23
