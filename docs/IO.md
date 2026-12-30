@@ -282,6 +282,9 @@ A connection is an `io.Handle`, so everything of `io` works on it.
 - **Several threads.** `http.serve` has several and keeps up to 10,000 connections open besides (see [slow clients](#http)). For a server of your own, `net.share_listener`
   gives each thread a handle of the same listener ([`THREADS.md`](THREADS.md), section 4).
 
+In a component of WASI 0.2 ([`WEB.md`](WEB.md#a-program-as-a-component)) all of this is there but the servers with several threads. The host looks up names,
+IPv4 first, and `/etc/hosts` and `/etc/resolv.conf` are not read.
+
 ### Waiting that can be stopped
 
 `net.accept_until`, `connect_until`, `dial_until`, `lookup_until`, `fill_until`, `write_until` and `receive_until` take a `task.Stop` as their last

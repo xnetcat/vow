@@ -1066,7 +1066,7 @@ world tally {
   export proc now() -> i64 { time.now() }      // import wasi:clocks/wall-clock@0.2.0;
   ```
 
-  A component whose exports only compute imports nothing.
+  A component whose exports only compute imports nothing. Files bring in `wasi:clocks/wall-clock`, too, whose type their times have.
 - Threads are `E3900`, and so are more than 16 parameters (a string counts as two) and an `extern proc` with a string.
 - What would end a program is a trap, without a message.
 - `main` is not in a component. [`--target wasi2`](#a-program-as-a-component) is for a whole program.

@@ -97,6 +97,54 @@ The module documentation of `wasmopt.rs` lists what a new one, such as `v128`, n
 `Vt`, a class of values in the graph, and its instructions. Locals, calls, results and the saved
 variables of loops then work for it.
 
+## Components
+
+A component is the module with a description around it (`crates/cli/src/component.rs`). `--target component` lifts the exports of a program, `--target wasi2`
+its `main` as `wasi:cli/run`.
+
+- `crates/cli/src/wasi.wit` has the interfaces of WASI 0.2.0 as they were released, without the comments. `wit.rs` reads the file and writes the types of
+  what is imported. A test compares each function of the lowering with it: the numbers of the canonical ABI, in their order.
+- `crates/lower/src/wasi.rs` replaces the operations of the system by functions that call the host, and `wasi/two.rs` has what is different with 0.2. It
+  first looks for what the program can reach. Only that has code, and what has no code is not imported.
+- A handle is the address of a block in the memory of the program that holds the resource and what came out of it. Children are dropped before their parents. A handle that is closed is
+  free at once, but for a connection whose other side does not read yet: it goes into a list that every wait looks at.
+- A host may say that a connection can be read when it cannot (wasmtime 52 does for a new one). So `poll` reads a piece before it believes it, and keeps the piece for the next read.
+- `cabi_realloc` is `rt.realloc` of the program. The lists that a host puts there are given back when they were read.
+- `wasm-component-ld` of the Rust toolchain makes the same bytes from the module and the `.wit` file. The tests compare them.
+
+### WASI 0.3
+
+This is a design. Nothing of it is written.
+
+WASI 0.3 has no `wasi:io`. A function that waits has the type `async func`, and bytes come and go as `stream<u8>` with a `future` for the error:
+`wasi:cli/run` is `run: async func() -> result`, and `wasi:cli/stdin` has `read-via-stream: func() -> tuple<stream<u8>, future<result<_, error-code>>>`. A
+function without `async` in its type must not wait: it traps.
+
+| Vow | with 0.3 |
+|---|---|
+| `main` | `run`, lifted without `callback`: it keeps its stack while it waits |
+| an `export proc` that can wait | `async func` in the `.wit` file. `vow effects` knows which can: those that wait, or use streams, files or the network |
+| an operation that waits | the import lowered with `async`, then `waitable-set.wait` on its subtask, or `waitable-set.poll` with a deadline |
+| a deadline | the subtask of `monotonic-clock.wait-until` in the same set, and `subtask.cancel` for what is late |
+| a handle of a connection | the two ends of its streams, and a buffer for what arrived behind a deadline |
+| `spawn`, `task.threads` | a cooperative thread: `thread.new-indirect`, which hosts have from 0.3.3 on |
+| a channel, a lock | `thread.suspend` and `thread.resume-later` instead of `memory.atomic.wait32`. No memory is shared |
+
+What the code generator and the encoder need:
+
+1. A table of functions with an element section, and a function type for its entries. Modules have no tables today. `crates/validate` has nothing for modules, so this rests on tests.
+2. A stack for each thread. Values that do not fit into locals are on the heap already, so the only state for each thread is the word `rt.own`, for which
+   there is `context.get` and `context.set`.
+3. In the encoder: the types `stream`, `future` and `async func`, the options `async` and `callback` of `canon lower` and `canon lift`, and the built-in functions
+   for tasks, subtasks, waitable sets, streams and threads. `wit.rs` needs `async`, `stream<..>` and `future<..>`.
+4. In the lowering: a third form beside `Wasi` and `Two`. `two.await` and `two.poll` are the only places in which 0.2 waits, and they become `waitable-set.wait`. Files change most,
+   because reading at a place is a stream.
+5. The reads of a stream write into memory while the program goes on. A buffer that a read has must not be freed or moved until the read is over or cancelled,
+   so reads go into a block of the handle and never into a `Bytes` of the program.
+
+Order: `main` with streams and files, sockets, `async` exports, threads. The first three are of use without threads. With threads, `http.serve` runs as it is, on one
+processor. An engine has to have 0.3 in the pinned version of CI first; jco 1.44.0 and wasmtime 52 have to be tried for that.
+
 ## Tests
 
 `cargo test -p vow-backend` compares modules with the interpreter; with `VOW_ENGINE=bun` or

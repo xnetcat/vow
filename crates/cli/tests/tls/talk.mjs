@@ -875,7 +875,10 @@ const silence = async () => {
   p.kill();
 };
 
+const bytes = (n) => crypto.createHash("shake256", { outputLength: n }).update(`${SEED} ${n}`).digest();
+
 const web = async () => {
+  const noise = bytes;
   await drips();
   await silence();
   const { SERVER: OURS, FETCH } = process.env;
@@ -898,7 +901,6 @@ const web = async () => {
     q.on("error", (e) => done({ status: 0, body: Buffer.from(String(e.code)) }));
     (async () => { for (const p of pieces) if (p !== undefined) { q.write(p); await sleep(5); } q.end(); })();
   });
-  const noise = (n) => crypto.createHash("shake256", { outputLength: n }).update(`${SEED} ${n}`).digest();
   const million = noise(1 << 20), much = put("much", million);
 
   // The signatures that curl says it can check: the extension 13 of its first message.
@@ -994,7 +996,12 @@ const web = async () => {
     check(`https, ${id.name}: the server`, id === ids.p256 ? clean(end) && end.err === "" : end.err === "", end.err + end.code);
   }
 
-  // Our client, and servers of Node's.
+  await fetching();
+};
+
+// Our client `FETCH`, and servers of Node's.
+const fetching = async () => {
+  const { FETCH } = process.env, million = bytes(1 << 20);
   const seen = [];
   let cutting;
   const pages = {
@@ -1095,7 +1102,7 @@ const lies = async () => {
   }
 };
 
-const all = { withServers, refusals, withClients, big, memory, sessions, clients, answers, hybrid, lies, attacks, early, waits, web };
-for (const part of (process.env.PARTS ?? Object.keys(all).filter((p) => p !== "web" || process.env.SERVER).join(",")).split(",")) await all[part]();
+const all = { withServers, refusals, withClients, big, memory, sessions, clients, answers, hybrid, lies, attacks, early, waits, web, fetching };
+for (const part of (process.env.PARTS ?? Object.keys(all).filter((p) => p !== "fetching" && (p !== "web" || process.env.SERVER)).join(",")).split(",")) await all[part]();
 console.log(`${checks} checks, ${wrong} wrong`);
 process.exit(wrong ? 1 : 0);

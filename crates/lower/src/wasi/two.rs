@@ -2507,8 +2507,7 @@ mod tests {
     fn every_error_has_a_number() {
         // access, exist, no-entry, not-directory, unsupported, cross-device
         assert_eq!([0, 7, 20, 24, 27, 36].map(|e: usize| super::ERRORS[FILE_ERRORS[e] as usize]), [13, 17, 2, 20, 95, 18]);
-        // refused, reset, in use
-        assert_eq!([14, 15, 12].map(|e: usize| i64::from(SOCKET_ERRORS[e])), [REFUSED, RESET, 98]);
-        assert_eq!(SOCKET_ERRORS[WOULD_BLOCK as usize], AGAIN as u8);
+        // would-block, refused, reset, in use
+        assert_eq!([8, 14, 15, 12].map(|e: usize| i64::from(SOCKET_ERRORS[e])), [AGAIN, REFUSED, RESET, 98]);
     }
 }
