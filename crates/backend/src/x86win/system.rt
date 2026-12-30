@@ -11,6 +11,7 @@ dll kernel32 {
   u64 VirtualQuery(at, about, size);
   u64 VirtualAlloc(at, size, kind, protection);
   u32 VirtualFree(at, size, kind);
+  u32 VirtualProtect(at, size, protection, before);
   u32 DiscardVirtualMemory(at, size);
   u64 GetModuleHandleW(name);
   u64 GetCurrentProcess();
@@ -206,6 +207,7 @@ const COMMIT = 0x1000;
 const RELEASE = 0x8000;
 const READ_WRITE = 4;
 const NO_ACCESS = 1;
+const READ_ONLY = 2;
 const SLOT = 0x1000 - 3072;       // `SLOT` of `x86win.rs`, from the memory downwards
 
 state heap[8];
@@ -355,7 +357,11 @@ fn leave_library() {
 // for ever. `uncaught` does not see all of them: Windows looks for it by the unwind data, which the routines of `x86rt.rs` do not have.
 state watcher[8];
 
-fn watch_stack() { u64[watcher] = AddVectoredExceptionHandler(1, &full_stack); }
+fn watch_stack() {
+  u64[watcher] = AddVectoredExceptionHandler(1, &full_stack);
+  // Windows had no memory for it.
+  if u64[watcher] == 0 { no_memory(); }
+}
 
 fn unwatch_stack() {
   if u64[watcher] { RemoveVectoredExceptionHandler(u64[watcher]); }
@@ -553,6 +559,12 @@ fn map(at, size) {
 fn commit(at, size) {
   if VirtualAlloc(at, size, COMMIT, READ_WRITE) { return 0; }
   return -ENOMEM;
+}
+
+// If Windows refuses, what is there can be written to, and all goes on.
+fn protect(at, size) {
+  let before[8];
+  return VirtualProtect(at, size, READ_ONLY, before);
 }
 
 fn sys_discard(at, size, advice) {

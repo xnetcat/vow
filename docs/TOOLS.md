@@ -161,13 +161,15 @@ than the difference. Exit status 1 when something is slower. `DIR` is one that `
 
 ```text
 $ vow bench --seconds 2 -- ls /usr/bin -- ls -l /usr/bin
-ls /usr/bin     7.07 ms  ±6.33 % !  6.14 ms .. 14.9 ms  5.41M instructions
-  6.49 ms of all processors, 3.75 MiB
-ls -l /usr/bin  34.2 ms  ±7.00 % !  28.9 ms .. 55.2 ms  20.8M instructions
-  30.6 ms of all processors, 3.75 MiB
+ls /usr/bin     5.30 ms  ±2.29 % !  4.62 ms .. 6.77 ms
+  4.89 ms of all processors, 2.94 MiB
+ls -l /usr/bin  22.9 ms  ±2.16 % !  21.0 ms .. 26.5 ms
+  22.5 ms of all processors, 3.30 MiB
 ! less exact than 1.00 %: the time was up (2.00 s for each); --seconds gives it more
-`ls -l /usr/bin` is 4.68 times slower (4.47 to 4.85) than `ls /usr/bin`
+`ls -l /usr/bin` is 4.40 times slower (4.21 to 4.49) than `ls /usr/bin`
 ```
+
+The memory is the most that the program had at one time. On Linux each program runs once more for that, without being timed, and what it starts itself does not count.
 
 **`--json`** prints one document, which is also the file `bench.json` in the directory of `--save`: `{"format", "ok", "compiler", "target", "confidence", "within", "filtered", "benches":
 [{"file", "name", "ok", "reason", "ns", "low", "high", "p10", "p90", "instructions", "cpu", "memory", "against": {"ns", "instructions", "verdict", "ratio", "low", "high"}, "notes", "samples"}],

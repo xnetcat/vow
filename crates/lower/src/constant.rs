@@ -3,19 +3,25 @@
 //! table is a block like that of a `vec.Vec`, a text one like that of a `Str`. Nothing owns them,
 //! and the ownership rules only let them be lent, so nothing writes to them or frees them.
 
-use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, F32S_ROUND, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, STR, STR_EQ, VEC};
+use vow_core::builtins::{
+    BOOL_FALSE, BOOL_TRUE, F32S_ROUND, F64_ADD, F64_DIV, F64_EQ, F64_LE, F64_LT, F64_MUL, F64_SUB, REFINED, STR, STR_EQ, VEC,
+};
 use vow_core::{canonical_f64, Decl, FnDecl, Sort, Span, Term, TermRef};
 use vow_ir::{Expr, Ty, TypeId};
 use vow_kernel::codes::E_CONSTANT;
 
 use crate::term::{app, map_terms, mk, spine};
 use crate::types::{Cell, Types};
-use crate::{err, internal, ir, rt, Cx, LResult, Lowerer, Rt};
+use crate::{err, ir, rt, Cx, LResult, Lowerer, Rt};
 
 /// The functions of `std/vec.vow` that a list is made of.
 const NONE: &str = "vec.table_none";
-const ONE: &str = "vec.table_one";
+const SOME: [&str; 6] = ["vec.table_one", "vec.table_2", "vec.table_3", "vec.table_4", "vec.table_8", "vec.table_64"];
 const JOIN: &str = "vec.table_join";
+const ARRAY: &str = "vec.table_array";
+
+/// How the names begin that lists have while the value around them is computed. No program can write one.
+pub(crate) const LIST: &str = "[";
 
 impl Lowerer<'_> {
     /// The value of the constant `f`, which has the runtime representation `want`; `None` when it is
@@ -24,17 +30,10 @@ impl Lowerer<'_> {
         if let Some(known) = self.constants.get(&f.name) {
             return Ok(Some(known.clone()));
         }
-        let mut elements = Vec::new();
-        let value = if self.is_vec(VEC) && self.elements(&f.body, &mut elements) {
-            let Some(Ty::Data(ty)) = want else { return Err(internal(f.span, "`vec.Table` is not a refinement")) };
-            let block = self.table(cx, &elements, f.span)?;
-            Expr::Ctor { ty, ctor: 0, args: vec![block] }
-        } else {
-            match self.known(cx, &f.body, want, f.span)? {
-                Some(v) => v,
-                None if f.decreases.is_none() && !self.owned(&f.ret) => return Ok(None),
-                None => return Err(unknown(f.span)),
-            }
+        let value = match self.known(cx, &f.body, want, f.span)? {
+            Some(v) => v,
+            None if f.decreases.is_none() && !self.owned(&f.ret) => return Ok(None),
+            None => return Err(unknown(f.span)),
         };
         self.constants.insert(f.name.clone(), value.clone());
         Ok(Some(value))
@@ -58,7 +57,7 @@ impl Lowerer<'_> {
             let Term::Global { name, .. } = &**head else { return false };
             match (&**name, args.as_slice()) {
                 (NONE, [_]) => {}
-                (ONE, [ty, x]) => out.push(((*ty).clone(), (*x).clone())),
+                (f, [ty, some @ ..]) if SOME.contains(&f) => out.extend(some.iter().map(|x| ((*ty).clone(), (*x).clone()))),
                 (JOIN, [_, _, _, v, w, ..]) => open.extend([(*w).clone(), (*v).clone()]),
                 _ => return false,
             }
@@ -66,26 +65,82 @@ impl Lowerer<'_> {
         true
     }
 
-    /// The address of a table.
-    fn table(&mut self, cx: &mut Cx, elements: &[(TermRef, TermRef)], span: Span) -> LResult<Expr> {
-        let Some((ty, _)) = elements.first() else { return Ok(rt::int(rt::EMPTY_STR)) };
+    /// The address of the block of the list `t`, if it is one.
+    fn list(&mut self, cx: &mut Cx, t: &TermRef, span: Span) -> LResult<Option<Expr>> {
+        if !self.is_vec(VEC) {
+            return Ok(None);
+        }
+        // Where a `vec.Vec` is expected, the vector is taken out of the `vec.Table`.
+        let mut t = t.clone();
+        while let Term::Match { scrut, arms, .. } = &*t {
+            let within = matches!(arms.as_slice(), [a] if *a.ctor == *REFINED && matches!(&*a.body, Term::Var { idx: 1, .. }));
+            if !within {
+                return Ok(None);
+            }
+            t = scrut.clone();
+        }
+        let (head, args) = spine(&t);
+        let (is_array, t) = match (&**head, args.as_slice()) {
+            (Term::Global { name, .. }, [_, _, v, ..]) if **name == *ARRAY => (true, (*v).clone()),
+            (Term::Global { .. }, _) => (false, t.clone()),
+            _ => return Ok(None),
+        };
+        let mut elements = Vec::new();
+        if !self.elements(&t, &mut elements) {
+            return Ok(None);
+        }
+        let Some((ty, _)) = elements.first() else { return Ok(Some(rt::int(rt::EMPTY_STR))) };
         let nf = self.normalize_in(&[], ty, span)?;
         let of = self.elem_rt(&nf, span)?;
-        let len = elements.len() as i64;
-        let mut bytes = [len.to_le_bytes(), len.to_le_bytes()].concat();
-        for (_, x) in elements {
+        let len = (elements.len() as i64).to_le_bytes();
+        let (mut bytes, stride) = match is_array {
+            true => (len.to_vec(), self.types.bytes(ir(of))),
+            false => ([len, len].concat(), rt::vec_stride(&self.types, ir(of))),
+        };
+        for (_, x) in &elements {
             let at = if x.span() == Span::NONE { span } else { x.span() };
             let v = self.known(cx, x, of, at)?.ok_or_else(|| unknown(at))?;
-            let next = bytes.len() + usize::try_from(rt::vec_stride(&self.types, ir(of))).unwrap_or(0);
+            let next = bytes.len() + usize::try_from(stride).unwrap_or(0);
             bytes.extend(bytes_of(&self.types, ir(of), &v).ok_or_else(|| unknown(at))?);
             bytes.resize(next, 0);
         }
-        Ok(rt::int(self.fns.static_block(&bytes)))
+        Ok(Some(rt::int(self.fns.static_block(&bytes))))
+    }
+
+    /// `t` with a name in the place of each list in it: [`Lowerer::listed`] knows them. As a term a list would be computed like a call.
+    fn with_lists(&mut self, cx: &mut Cx, t: &TermRef, span: Span) -> LResult<TermRef> {
+        let mut failed = None;
+        let t = map_terms(t, 0, &mut |t, _| {
+            if failed.is_some() || !matches!(&**t, Term::App { .. } | Term::Match { .. }) {
+                return None;
+            }
+            match self.list(cx, t, span) {
+                Ok(at) => {
+                    self.lists.push(at?);
+                    Some(mk(Term::Global { name: format!("{LIST}{}", self.lists.len() - 1).into(), span: t.span() }))
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    None
+                }
+            }
+        });
+        failed.map_or(Ok(t), Err)
+    }
+
+    /// The value of a name that `with_lists` gave a list, with the representation `want`.
+    pub(crate) fn listed(&self, name: &str, want: Rt) -> Option<Expr> {
+        let block = self.lists.get(name.strip_prefix(LIST)?.parse::<usize>().ok()?)?.clone();
+        Some(match want {
+            Some(Ty::Data(ty)) => Expr::Ctor { ty, ctor: 0, args: vec![block] },
+            _ => block,
+        })
     }
 
     /// The value of the closed term `t`, if it can be computed.
     fn known(&mut self, cx: &mut Cx, t: &TermRef, want: Rt, span: Span) -> LResult<Option<Expr>> {
-        let mut t = self.normalize_in(&[], t, span)?.term;
+        let t = self.with_lists(cx, t, span)?;
+        let mut t = self.normalize_in(&[], &t, span)?.term;
         loop {
             // Each time there are fewer operations left.
             let mut done = false;

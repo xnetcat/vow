@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use vow_core::later::{brings, Later};
+use vow_core::written::Reasons;
 use vow_core::{DataDecl, Ends, Lends, Mult, Name, Param, Sort, Span, Term, TermRef};
 
 use crate::eval::Constant;
@@ -153,6 +154,8 @@ pub(crate) struct Globals {
     own: Rc<Table>,
     stored: Option<Stored>,
     pub constants: Constants,
+    /// Where the reasons for each `auto` go, if somebody wants them.
+    pub reasons: Option<Rc<RefCell<Reasons>>>,
 }
 
 #[derive(Clone)]

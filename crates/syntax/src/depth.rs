@@ -82,7 +82,7 @@ pub fn bound(e: &Expr) -> u64 {
         }
         ExprKind::Not { operand, .. } => bound(operand).saturating_add(1),
         // `Eq(Bool, e, true)`.
-        ExprKind::Condition(e) | ExprKind::Holds(e) => bound(e).saturating_add(1),
+        ExprKind::Condition(e) | ExprKind::Holds(e) | ExprKind::List(e) => bound(e).saturating_add(1),
         // `f(T, n, a, i, auto, auto)`: the arguments of the type are found by the kernel.
         ExprKind::At { base, index } => bound(base).max(bound(index)).saturating_add(BY_TYPE),
         // Each part is added to the ones before it.

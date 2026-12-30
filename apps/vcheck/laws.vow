@@ -86,6 +86,7 @@ fn tt.shift_none(t: tt.Term, from: i64) -> Eq(tt.Term, tt.shift(t, 0, from), t) 
     },
     done => auto,
     alien(_) => auto,
+    unsaid => auto,
   }
 }
 
@@ -156,6 +157,7 @@ fn tt.shift_twice(
     },
     done => auto,
     alien(_) => auto,
+    unsaid => auto,
   }
 }
 
@@ -226,6 +228,7 @@ fn tt.open_shift(
     },
     done => auto,
     alien(_) => auto,
+    unsaid => auto,
   }
 }
 
@@ -296,6 +299,7 @@ fn tt.shift_inside(
     },
     done => auto,
     alien(_) => auto,
+    unsaid => auto,
   }
 }
 

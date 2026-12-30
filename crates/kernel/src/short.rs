@@ -293,7 +293,16 @@ impl Checker<'_> {
         }
         let mut from_goal = vec![None; m];
         if let Some(g) = goal {
-            self.read(ctx.depth(), ctx.depth(), &t, g, &mut from_goal);
+            // In a constant a list is a `vec.Table`, which also goes where a `vec.Vec` is expected. Elsewhere the type is not looked
+            // through: what follows there is a rule of the language (E2070).
+            let head = |ty: &V| if let Val::Neu(Head::Global(n), _) = &**ty { Some(n.clone()) } else { None };
+            let mut of = t.clone();
+            while self.in_constant && head(g).is_some() && head(&of) != head(g) {
+                let Some(under) = self.refined(&of) else { break };
+                of = under;
+            }
+            let of = if head(&of) == head(g) { of } else { t };
+            self.read(ctx.depth(), ctx.depth(), &of, g, &mut from_goal);
         }
         // The goal can itself mention what the call around this one leaves out: that says nothing yet.
         for v in &mut from_goal {
@@ -308,8 +317,10 @@ impl Checker<'_> {
             shown[k] |= call.instances[k];
         }
         // `option.Option.some(3)` where an `option.Option(Month)` is expected: the argument alone would say `i64`.
+        // A constant always goes by what is expected: `option.Owned.some([3])` where an `option.Owned(vec.Vec(i64))` is, and `[0.5]`
+        // where a `vec.Vec(f32)` is.
         for (k, v) in from_goal.iter().enumerate().filter(|(k, _)| shown[*k]) {
-            call.found[k] = v.clone().filter(|v| self.mentions_refinement(v));
+            call.found[k] = v.clone().filter(|v| self.in_constant || self.mentions_refinement(v));
             call.by_goal[k] = call.found[k].is_some();
         }
         if shown.contains(&false) {
@@ -485,6 +496,10 @@ impl Checker<'_> {
             return Ok(());
         }
         let mut converted = self.converted.split_off(before);
+        // The walk below goes through all parameters, for each argument.
+        if left_out(call.args) == 0 {
+            return Ok(());
+        }
         let mut ends = Vec::new();
         let mut todo: Vec<&Term> = vec![call.args[i].0];
         while let Some(t) = todo.pop() {

@@ -206,7 +206,7 @@ fn a_literal_needs_the_builtin_type() {
     let constant = |params: Vec<Param>, sort: Sort| Decl::TypeConst(TypeConstDecl { name: "f64".into(), params, sort, span: Span::NONE });
     let param = Param { mult: Mult::Ghost, name: "a".into(), ty: mk(Term::Type { level: 0, span: Span::NONE }), span: Span::NONE };
     let data =
-        Decl::Data(DataDecl { name: "f64".into(), params: vec![], sort: Sort::Type(0), ctors: vec![], ends: None, span: Span::NONE });
+        Decl::Data(DataDecl { name: "f64".into(), params: vec![], sort: Sort::Type(0), ctors: vec![], ends: Vec::new(), span: Span::NONE });
     let wrong = [None, Some(constant(vec![], Sort::Own)), Some(constant(vec![param], Sort::Type(0))), Some(data)];
     for before in wrong {
         let (mut env, mut rc) = (Env::new(), Rechecker::new());

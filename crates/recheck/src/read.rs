@@ -17,6 +17,8 @@ use crate::text;
 pub(crate) enum Expr<'s> {
     /// `a.b.c`: a variable with fields, or a global.
     Name(Vec<&'s str>),
+    /// `[a, b]`, in the value of a constant.
+    List(Vec<Expr<'s>>),
     Int(i64),
     Float(f64),
     Text(Vec<u8>),
@@ -188,14 +190,6 @@ pub(crate) enum Sort {
     Own,
 }
 
-/// The value of a constant (3.7).
-#[derive(Clone, Debug)]
-pub(crate) enum Value<'s> {
-    One(Expr<'s>),
-    /// `[a, b]`
-    Table(Vec<Expr<'s>>),
-}
-
 #[derive(Clone, Debug)]
 pub(crate) enum Says<'s> {
     Function(Function<'s>),
@@ -217,7 +211,9 @@ pub(crate) enum Says<'s> {
     Axiom(Expr<'s>),
     Constant {
         ty: Expr<'s>,
-        value: Value<'s>,
+        value: Expr<'s>,
+        /// Whether a list `[a, b]` is in the value.
+        listed: bool,
     },
     Service {
         params: Vec<Param<'s>>,
@@ -398,6 +394,8 @@ struct Reader<'s> {
     above: u32,
     /// The most parts on a path through what was read since `part` began.
     reach: u32,
+    /// Whether there was a list in the constant that is read.
+    listed: bool,
     /// The name of the declaration that is being read.
     name: String,
 }
@@ -437,7 +435,7 @@ pub(crate) fn statements(of: Origin, text: &str) -> (Vec<Statement<'_>>, Vec<Unr
         // Nothing of it is compared, so that a declaration of the file has no statement (E4110).
         return (Vec::new(), vec![Unread { span, name: String::new(), what: what.to_string() }]);
     }
-    let mut r = Reader { of, toks: tokens(text), at: 0, depth: 0, above: 0, reach: 0, name: String::new() };
+    let mut r = Reader { of, toks: tokens(text), at: 0, depth: 0, above: 0, reach: 0, listed: false, name: String::new() };
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     let mut group = None;
     while *r.peek() != Tok::End {
@@ -685,15 +683,11 @@ impl<'s> Reader<'s> {
                 self.need(":")?;
                 let mut ty = self.expr()?;
                 self.need("=")?;
-                let value = if self.sign("[") {
-                    let elements = self.list("]", Self::expr)?;
-                    counted(&mut ty, elements.len());
-                    Value::Table(elements)
-                } else {
-                    Value::One(self.expr()?)
-                };
+                self.listed = false;
+                let value = self.expr()?;
+                counted(&mut ty, &value);
                 self.need(";")?;
-                (name, Says::Constant { ty, value })
+                (name, Says::Constant { ty, value, listed: self.listed })
             }
             "axiom" => {
                 let name = self.named()?;
@@ -1308,6 +1302,11 @@ impl<'s> Reader<'s> {
                 return Ok(e);
             }
             Tok::Sign("{") => return self.block(),
+            Tok::Sign("[") => {
+                self.at += 1;
+                self.listed = true;
+                return Ok(Expr::List(self.list("]", Self::expr)?));
+            }
             Tok::Word(w) => match *w {
                 "Type" => {
                     self.at += 1;
@@ -1433,16 +1432,30 @@ impl<'s> Reader<'s> {
     }
 }
 
-/// `n` for the `_` in `vec.Table(T, _)`, the type of a list of `n` elements (3.7).
-fn counted(ty: &mut Expr, n: usize) {
-    let Expr::Call(f, args) = ty else { return };
-    let ([_, count], true) = (args.as_mut_slice(), matches!(&**f, Expr::Name(p) if p.as_slice() == ["vec", "Table"])) else { return };
-    let count = match count {
-        Expr::Named(_, e) => &mut **e,
-        e => e,
+/// `n` for the `_` in `vec.Table(T, _)` and `Array(T, _)`, the types of the list `value` of `n` elements (3.7). For one in `T` the first
+/// element that is a list counts, and one that is written in another way does not.
+fn counted(ty: &mut Expr, value: &Expr) {
+    let (Expr::Call(f, args), Expr::List(elements)) = (unnamed(ty), value) else { return };
+    let Expr::Name(path) = &**f else { return };
+    let of = match (path.as_slice(), args.as_mut_slice()) {
+        (["vec", "Table"] | ["Array"], [of, count]) => {
+            let count = unnamed(count);
+            if matches!(count, Expr::Name(p) if p.as_slice() == ["_"]) {
+                *count = Expr::Int(i64::try_from(elements.len()).unwrap_or(i64::MAX));
+            }
+            of
+        }
+        (["vec", "Vec"], [of]) => of,
+        _ => return,
     };
-    if matches!(count, Expr::Name(p) if p.as_slice() == ["_"]) {
-        *count = Expr::Int(i64::try_from(n).unwrap_or(i64::MAX));
+    elements.iter().for_each(|e| counted(of, e));
+}
+
+/// `e` for the argument `x = e`.
+fn unnamed<'e, 's>(e: &'e mut Expr<'s>) -> &'e mut Expr<'s> {
+    match e {
+        Expr::Named(_, e) => e,
+        e => e,
     }
 }
 
@@ -1456,6 +1469,7 @@ pub(crate) fn names(e: &Expr, f: &mut dyn FnMut(&[&str])) {
             names(g, f);
             args.iter().for_each(|a| names(a, f));
         }
+        Expr::List(elements) => elements.iter().for_each(|e| names(e, f)),
         Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) => names(a, f),
         Expr::At(a, b) | Expr::Two(_, a, b) => {
             names(a, f);

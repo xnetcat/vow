@@ -131,6 +131,82 @@ proc main() {
     assert_eq!(Project::new("ffi\n", src).run().stdout, "7\n");
 }
 
+/// Behind 16 KiB of constants the others lie in pages that nobody can write to, and the texts here take more than that. For C a
+/// text gets a zero into its own block when there is room. The program also starts itself again, which maps the pages once more.
+#[test]
+fn texts_in_pages_that_nobody_can_write_to() {
+    if native().starts_with("macos-") {
+        texts_in_read_only_pages(true, true);
+    } else {
+        // To start a program takes a lock, which a program that calls C has only on macOS.
+        texts_in_read_only_pages(true, false);
+        texts_in_read_only_pages(false, true);
+    }
+}
+
+fn texts_in_read_only_pages(for_c: bool, starts_again: bool) {
+    let word = |n: usize| "abcdefgh".chars().cycle().take(n).collect::<String>();
+    let words: Vec<String> = (1..=70).map(|n| format!("{:?}", word(n))).collect();
+    let literals: String = (71..=250).map(|n| format!("      let sum = sum + t.len({:?});\n", word(n))).collect();
+    let len = if for_c {
+        "extern \"C\" proc t.len(ref s: c.string) -> c.ulong = \"c\" \"strlen\";"
+    } else {
+        "proc t.len(ref s: Str) -> i64 { Str.len(s) }"
+    };
+    let again = if starts_again {
+        r#"proc again(me: Str) {
+  let c = process.env(process.command(me), "IN_HERE", "a value");
+  match process.run(process.arg(c, "one argument")) {
+    exited(code) => print_line($"ended with {code}"),
+    _ => print_line("did not end"),
+  }
+}"#
+    } else {
+        "proc again(me: Str) { Str.drop(me); }"
+    };
+    let process = if starts_again { "import \"std/process.vow\";" } else { "" };
+    let src = format!(
+        r#"import "std/env.vow";
+import "std/fs.vow";
+import "std/vec.vow";
+{process}
+{again}
+{len}
+const WORDS: vec.Table(Str, _) = [{}];
+
+proc here(value: Str) {{
+  print_line(value);
+  Str.drop(value);
+  match env.args() {{
+    ok(args) => {{ print_line(text.join(args, "+")); text.drop_list(args) }},
+    error(code) => print_line("no arguments"),
+  }}
+}}
+
+proc main() {{
+  match env.var("IN_HERE") {{
+    value(s) => here(s),
+    _ => {{
+      let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {{ if i in 0..70 {{ continue(i + 1, sum + t.len(WORDS[i])) }} else {{ break(sum) }} }};
+{literals}      print_line(sum);
+      match env.strings("/proc/self/cmdline") {{
+        ok(names) => match names {{
+          cons(me, rest) => {{ text.drop_list(rest); again(me) }},
+          nil => print_line("no name"),
+        }},
+        error(code) => print_line("no name"),
+      }}
+    }},
+  }}
+}}
+"#,
+        words.join(", ")
+    );
+    let sum = 250 * 251 / 2;
+    let rest = if starts_again { "a value\none argument\nended with 0\n" } else { "" };
+    Project::new("ffi\n", &src).gives(Some(0), &format!("{sum}\n{rest}"), "");
+}
+
 #[test]
 fn every_kind_of_value_reaches_c_and_comes_back() {
     let src = std::fs::read_to_string(root().join("crates/cli/tests/ffi/calls.vow")).expect("read");

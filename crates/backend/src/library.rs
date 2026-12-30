@@ -84,8 +84,9 @@ pub(crate) const STEP: i64 = 2048;
 
 /// Machine code that is not linked yet.
 pub(crate) struct Code {
-    /// It has to be loaded at a multiple of [`ALIGN`].
     pub(crate) bytes: Vec<u8>,
+    /// It has to be loaded at a multiple of this, which is at least [`ALIGN`]: more if it has constants in pages of their own.
+    pub(crate) align: u64,
     /// The functions for C, by their names in the file, with their places in the code.
     pub(crate) symbols: Vec<(String, u64)>,
     /// Each instruction that refers to the data.

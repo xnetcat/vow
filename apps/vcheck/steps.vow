@@ -1,0 +1,538 @@
+// Steps of a certificate on rows: numbers alone, dividing, and what can not be.
+import "row.vow";
+
+fn tt.num.none() -> tt.num.Slot { tt.num.Slot.slot(0, 0) }
+fn tt.num.nil() -> tt.num.Quad {
+  tt.num.Quad.quad(tt.num.none(), tt.num.none(), tt.num.none(), tt.num.none())
+}
+// `u` times 2^62, and the number `k`.
+fn tt.num.only(u: tt.num.Slot, k: tt.num.Slot) -> tt.num.Row {
+  tt.num.Row.row(
+    tt.num.Quad.quad(u, tt.num.none(), tt.num.none(), tt.num.none()), tt.num.nil(), tt.num.nil(), k
+  )
+}
+fn tt.num.nil_is(r: Bool, us: i64 -> natural.N, at: i64) -> Eq(
+  natural.N, tt.num.Quad.side(tt.num.nil(), r, us, at), natural.N.zero
+) {
+  ghost let _ = natural.of_zero(0);
+  match r {
+    true => auto,
+    false => auto,
+  }
+}
+fn tt.num.times_one(a: natural.N) -> Eq(natural.N, natural.mul(a, tt.num.one()), a) {
+  ghost let _ = natural.mul_succ(a, natural.N.zero);
+  ghost let _ = natural.mul_zero(a);
+  ghost let _ = natural.add_zero(a);
+  auto
+}
+fn tt.num.first_is(
+  a: natural.N, z: natural.N, x: natural.N, y: natural.N, w: natural.N,
+  is: Eq(natural.N, z, natural.N.zero)
+) -> Eq(natural.N, tt.num.four(a, natural.mul(z, x), natural.mul(z, y), natural.mul(z, w)), a) {
+  ghost let _ = natural.add_zero(a);
+  auto
+}
+fn tt.num.ends_is(
+  p: natural.N, a: natural.N, x: natural.N, y: natural.N, q: natural.N, b: natural.N,
+  e1: Eq(natural.N, p, a), e2: Eq(natural.N, x, natural.N.zero),
+  e3: Eq(natural.N, y, natural.N.zero), e4: Eq(natural.N, q, b)
+) -> Eq(natural.N, tt.num.four(p, x, y, q), natural.add(a, b)) {
+  ghost let _ = natural.add_zero(a);
+  auto
+}
+fn tt.num.only_is(u: tt.num.Slot, k: tt.num.Slot, r: Bool, us: i64 -> natural.N) -> Eq(
+  natural.N, tt.num.Row.side(tt.num.only(u, k), r, us),
+  natural.add(
+    natural.mul(natural.of(tt.num.Slot.on(u, r)), us(0)), natural.of(tt.num.Slot.on(k, r))
+  ),
+) {
+  ghost let _ = natural.of_zero(0);
+  let a: natural.N = natural.mul(natural.of(tt.num.Slot.on(u, r)), us(0));
+  let b: natural.N = natural.of(tt.num.Slot.on(k, r));
+  ghost let _ = tt.num.nil_is(r, us, 4);
+  ghost let _ = tt.num.nil_is(r, us, 8);
+  ghost let _ = tt.num.times_one(b);
+  ghost let _: Eq(
+    natural.N,
+    tt.num.Quad.side(tt.num.Quad.quad(u, tt.num.none(), tt.num.none(), tt.num.none()), r, us, 0), a
+  ) = match r as r returns Eq(
+    natural.N,
+    tt.num.Quad.side(tt.num.Quad.quad(u, tt.num.none(), tt.num.none(), tt.num.none()), r, us, 0),
+    natural.mul(natural.of(tt.num.Slot.on(u, r)), us(0))
+  ) {
+    true => tt.num.first_is(
+      natural.mul(natural.of(u.b), us(0)), natural.of(0), us(1), us(2), us(3), auto
+    ),
+    false => tt.num.first_is(
+      natural.mul(natural.of(u.a), us(0)), natural.of(0), us(1), us(2), us(3), auto
+    ),
+  };
+  tt.num.ends_is(
+    tt.num.Quad.side(tt.num.Quad.quad(u, tt.num.none(), tt.num.none(), tt.num.none()), r, us, 0), a,
+    tt.num.Quad.side(tt.num.nil(), r, us, 4), tt.num.Quad.side(tt.num.nil(), r, us, 8),
+    tt.num.Slot.side(k, r, tt.num.one()), b, auto, auto, auto, auto
+  )
+}
+// ----- What kind of fact stays when both sides get the same -----
+
+fn tt.num.untidy_holds(
+  k: tt.num.Sort, s: tt.num.Row, us: i64 -> natural.N,
+  p: tt.num.holds(tt.num.Fact.fact(k, tt.num.Row.tidy(s)), us)
+) -> tt.num.holds(tt.num.Fact.fact(k, s), us)
+  where tt.num.Row.plus(s) {
+  let c: natural.N = tt.num.Row.side(tt.num.Row.both(s), false, us);
+  let a: natural.N = tt.num.Row.side(tt.num.Row.tidy(s), false, us);
+  let b: natural.N = tt.num.Row.side(tt.num.Row.tidy(s), true, us);
+  tt.num.says_same(
+    k, natural.add(c, a), natural.add(c, b), tt.num.Row.side(s, false, us),
+    tt.num.Row.side(s, true, us),
+    eq.sym(
+      natural.N, tt.num.Row.side(s, false, us), natural.add(c, a), tt.num.Row.tidy_is(s, false, us)
+    ),
+    eq.sym(
+      natural.N, tt.num.Row.side(s, true, us), natural.add(c, b), tt.num.Row.tidy_is(s, true, us)
+    ),
+    tt.num.says_plus(k, c, c, a, b, tt.num.says_equal(k, c, c, auto), p)
+  )
+}
+
+// ----- Numbers -----
+
+// `0 <= u 2^62 + k`.
+fn tt.num.small(u: i64, k: i64) -> tt.num.Fact {
+  tt.num.Fact.fact(tt.num.Sort.at_most, tt.num.only(tt.num.Slot.slot(0, u), tt.num.Slot.slot(0, k)))
+}
+fn tt.num.small_holds(u: i64, k: i64, us: i64 -> natural.N) -> tt.num.holds(
+  tt.num.small(u, k), us
+) {
+  ghost let _ = natural.of_zero(0);
+  let r: natural.N = tt.num.Row.side(tt.num.small(u, k).row, true, us);
+  ghost let _ = tt.num.only_is(tt.num.Slot.slot(0, u), tt.num.Slot.slot(0, k), false, us);
+  ghost let l: Eq(
+    natural.N, tt.num.Row.side(tt.num.small(u, k).row, false, us), natural.N.zero
+  ) = auto;
+  tt.num.le_same(
+    natural.N.zero, r, tt.num.Row.side(tt.num.small(u, k).row, false, us), r, auto, auto,
+    tt.num.Le.le(r, auto)
+  )
+}
+// 2^62 is this number.
+fn tt.num.top() -> tt.num.Fact {
+  tt.num.Fact.fact(
+    tt.num.Sort.equal, tt.num.only(tt.num.Slot.slot(1, 0), tt.num.Slot.slot(0, 4611686018427387904))
+  )
+}
+fn tt.num.of_one() -> Eq(natural.N, natural.of(1), tt.num.one()) {
+  ghost let _ = natural.of_next(1);
+  ghost let _ = natural.of_zero(0);
+  auto
+}
+fn tt.num.one_times(a: natural.N) -> Eq(natural.N, natural.mul(natural.of(1), a), a) {
+  ghost let _ = tt.num.of_one();
+  ghost let _ = natural.add_zero(a);
+  auto
+}
+fn tt.num.top_holds(
+  us: i64 -> natural.N, unit: Eq(natural.N, us(0), tt.num.unit())
+) -> tt.num.holds(tt.num.top(), us) {
+  let u = tt.num.Slot.slot(1, 0);
+  let k = tt.num.Slot.slot(0, 4611686018427387904);
+  ghost let _ = natural.of_zero(0);
+  ghost let _ = tt.num.one_times(us(0));
+  ghost let _ = natural.add_zero(us(0));
+  ghost let a: Eq(natural.N, tt.num.Row.side(tt.num.only(u, k), false, us), us(0)) = eq.trans(
+    natural.N, tt.num.Row.side(tt.num.only(u, k), false, us),
+    natural.add(natural.mul(natural.of(1), us(0)), natural.of(0)), us(0),
+    tt.num.only_is(u, k, false, us), auto
+  );
+  ghost let b: Eq(
+    natural.N, tt.num.Row.side(tt.num.only(u, k), true, us), tt.num.unit()
+  ) = eq.trans(
+    natural.N, tt.num.Row.side(tt.num.only(u, k), true, us),
+    natural.add(natural.mul(natural.of(0), us(0)), natural.of(4611686018427387904)), tt.num.unit(),
+    tt.num.only_is(u, k, true, us), auto
+  );
+  eq.trans(
+    natural.N, tt.num.Row.side(tt.num.only(u, k), false, us), us(0),
+    tt.num.Row.side(tt.num.only(u, k), true, us), a,
+    eq.trans(
+      natural.N, us(0), tt.num.unit(), tt.num.Row.side(tt.num.only(u, k), true, us), unit,
+      eq.sym(natural.N, tt.num.Row.side(tt.num.only(u, k), true, us), tt.num.unit(), b)
+    ),
+  )
+}
+
+// ----- Turning an equation round -----
+
+fn tt.num.Fact.turn(x: tt.num.Fact) -> tt.num.Fact {
+  tt.num.Fact.fact(x.of, tt.num.Row.flip(x.row))
+}
+fn tt.num.says_turn(
+  k: tt.num.Sort, x: natural.N, y: natural.N, p: tt.num.says(k, x, y),
+  ok: Eq(Bool, k == tt.num.Sort.at_most, false)
+) -> tt.num.says(k, y, x) {
+  match k as k returns (p: tt.num.says(k, x, y), ok: Eq(Bool, k == tt.num.Sort.at_most, false))
+    -> tt.num.says(k, y, x) {
+      at_most => fn(p, ok) => tt.num.absurd(tt.num.Le(y, x)),
+      equal => fn(p, ok) => auto,
+      near => fn(p, ok) => tt.num.near_turn(x, y, p),
+    } (p, ok)
+}
+fn tt.num.turn_holds(
+  x: tt.num.Fact, us: i64 -> natural.N, p: tt.num.holds(x, us)
+) -> tt.num.holds(tt.num.Fact.turn(x), us)
+  where !(x.of == tt.num.Sort.at_most) {
+  let l: natural.N = tt.num.Row.side(x.row, false, us);
+  let r: natural.N = tt.num.Row.side(x.row, true, us);
+  tt.num.says_same(
+    x.of, r, l, tt.num.Row.side(tt.num.Row.flip(x.row), false, us),
+    tt.num.Row.side(tt.num.Row.flip(x.row), true, us),
+    eq.sym(
+      natural.N, tt.num.Row.side(tt.num.Row.flip(x.row), false, us), r,
+      tt.num.Row.flip_is(x.row, false, us)
+    ),
+    eq.sym(
+      natural.N, tt.num.Row.side(tt.num.Row.flip(x.row), true, us), l,
+      tt.num.Row.flip_is(x.row, true, us)
+    ),
+    tt.num.says_turn(x.of, l, r, p, auto)
+  )
+}
+
+// ----- What can not be -----
+
+fn tt.num.Slot.zero(s: tt.num.Slot) -> Bool { s.b == 0 }
+fn tt.num.Quad.zero(s: tt.num.Quad) -> Bool { s.p.b == 0 && s.q.b == 0 && s.r.b == 0 && s.s.b == 0 }
+// `.. + k <= m` for `m < k`, or `.. + 2^62 + .. <= m` for a smaller `m`.
+fn tt.num.Fact.wrong(x: tt.num.Fact) -> Bool {
+  x.of == tt.num.Sort.at_most && tt.num.Quad.zero(x.row.x) && tt.num.Quad.zero(x.row.y)
+    && tt.num.Quad.zero(x.row.z) && 0 <= x.row.k.b
+    && (x.row.k.b < x.row.k.a || 0 < x.row.x.p.a && x.row.k.b < 4611686018427387904)
+}
+fn tt.num.zero_times(
+  b: i64, u: natural.N
+) -> Eq(natural.N, natural.mul(natural.of(b), u), natural.N.zero)
+  where b == 0 {
+  ghost let _ = natural.of_zero(b);
+  auto
+}
+fn tt.num.four_none(
+  p: natural.N, q: natural.N, r: natural.N, s: natural.N, a: Eq(natural.N, p, natural.N.zero),
+  b: Eq(natural.N, q, natural.N.zero), c: Eq(natural.N, r, natural.N.zero),
+  d: Eq(natural.N, s, natural.N.zero)
+) -> Eq(natural.N, tt.num.four(p, q, r, s), natural.N.zero) {
+  auto
+}
+fn tt.num.Quad.zero_is(
+  s: tt.num.Quad, us: i64 -> natural.N, at: i64
+) -> Eq(natural.N, tt.num.Quad.side(s, true, us, at), natural.N.zero)
+  where tt.num.Quad.zero(s) {
+  tt.num.four_none(
+    natural.mul(natural.of(s.p.b), us(at)), natural.mul(natural.of(s.q.b), us(at + 1)),
+    natural.mul(natural.of(s.r.b), us(at + 2)), natural.mul(natural.of(s.s.b), us(at + 3)),
+    tt.num.zero_times(s.p.b, us(at)), tt.num.zero_times(s.q.b, us(at + 1)),
+    tt.num.zero_times(s.r.b, us(at + 2)), tt.num.zero_times(s.s.b, us(at + 3))
+  )
+}
+fn tt.num.le_plus(a: natural.N, b: natural.N, c: natural.N, p: tt.num.Le(a, b)) -> tt.num.Le(
+  a, natural.add(b, c)
+) {
+  tt.num.le_trans(a, b, natural.add(b, c), p, tt.num.Le.le(c, auto))
+}
+fn tt.num.le_after(a: natural.N, b: natural.N, c: natural.N, p: tt.num.Le(a, b)) -> tt.num.Le(
+  a, natural.add(c, b)
+) {
+  tt.num.le_trans(a, b, natural.add(c, b), p, tt.num.le_more(c, b))
+}
+fn tt.num.of_less(m: i64, k: i64) -> tt.num.Le(natural.N.succ(natural.of(m)), natural.of(k))
+  where 0 <= m, m < k {
+  ghost let _ = natural.of_next(m + 1);
+  ghost let _: Eq(i64, m + 1 - 1, m) = auto;
+  tt.num.le_same(
+    natural.of(m + 1), natural.of(k), natural.N.succ(natural.of(m)), natural.of(k), auto, auto,
+    tt.num.of_le(m + 1, k)
+  )
+}
+// Something above the left side of a sum with four parts: its last part, or its first.
+fn tt.num.four_last(
+  a: natural.N, p: natural.N, q: natural.N, r: natural.N, s: natural.N, by: tt.num.Le(a, s)
+) -> tt.num.Le(a, tt.num.four(p, q, r, s)) {
+  tt.num.le_after(a, natural.add(r, s), natural.add(p, q), tt.num.le_after(a, s, r, by))
+}
+fn tt.num.four_first(
+  a: natural.N, p: natural.N, q: natural.N, r: natural.N, s: natural.N, by: tt.num.Le(a, p)
+) -> tt.num.Le(a, tt.num.four(p, q, r, s)) {
+  tt.num.le_plus(a, natural.add(p, q), natural.add(r, s), tt.num.le_plus(a, p, q, by))
+}
+fn tt.num.le_product(a: i64, b: natural.N) -> tt.num.Le(b, natural.mul(natural.of(a), b))
+  where 0 < a {
+  ghost let _ = natural.of_next(a);
+  tt.num.Le.le(natural.mul(natural.of(a - 1), b), auto)
+}
+fn tt.num.next_shape2(a: natural.N, d: natural.N) -> Eq(
+  natural.N, natural.add(a, natural.N.succ(d)), natural.add(natural.N.succ(a), d)
+) {
+  auto
+}
+fn tt.num.not_less(
+  a: natural.N, b: natural.N, p: tt.num.Le(natural.N.succ(a), b), q: tt.num.Le(b, a)
+) -> Eq(Bool, true, false) {
+  match tt.num.le_trans(natural.N.succ(a), b, a, p, q) {
+    le(d, is) => {
+      natural.not_more(
+        a, d,
+        eq.trans(
+          natural.N, natural.add(a, natural.N.succ(d)), natural.add(natural.N.succ(a), d), a,
+          tt.num.next_shape2(a, d), is
+        ),
+      )
+    },
+  }
+}
+fn tt.num.wrong_not(
+  x: tt.num.Fact, us: i64 -> natural.N, unit: Eq(natural.N, us(0), tt.num.unit()),
+  p: tt.num.holds(x, us)
+) -> Eq(Bool, true, false)
+  where tt.num.Fact.wrong(x) {
+  let s = x.row;
+  let m: natural.N = natural.of(s.k.b);
+  let l: natural.N = tt.num.Row.side(s, false, us);
+  let r: natural.N = tt.num.Row.side(s, true, us);
+  let z: natural.N = natural.N.zero;
+  ghost let at: Eq(tt.num.Sort, x.of, tt.num.Sort.at_most) = tt.num.Sort.eq_true(
+    x.of, tt.num.Sort.at_most
+  );
+  let q: tt.num.Le(l, r) = eq.subst(
+    tt.num.Sort, fn(k: tt.num.Sort) => tt.num.says(k, l, r), x.of, tt.num.Sort.at_most, at, p
+  );
+  let right: Eq(natural.N, r, natural.add(z, m)) = tt.num.ends_is(
+    tt.num.Quad.side(s.x, true, us, 0), z, tt.num.Quad.side(s.y, true, us, 4),
+    tt.num.Quad.side(s.z, true, us, 8), tt.num.Slot.side(s.k, true, tt.num.one()), m,
+    tt.num.Quad.zero_is(s.x, us, 0), tt.num.Quad.zero_is(s.y, us, 4),
+    tt.num.Quad.zero_is(s.z, us, 8), tt.num.times_one(m)
+  );
+  let a: natural.N = natural.N.succ(m);
+  let p1: natural.N = tt.num.Quad.side(s.x, false, us, 0);
+  let p2: natural.N = tt.num.Quad.side(s.y, false, us, 4);
+  let p3: natural.N = tt.num.Quad.side(s.z, false, us, 8);
+  let p4: natural.N = tt.num.Slot.side(s.k, false, tt.num.one());
+  let more: tt.num.Le(a, l) = if s.k.b < s.k.a {
+    tt.num.four_last(
+      a, p1, p2, p3, p4,
+      tt.num.le_same(
+        a, natural.of(s.k.a), a, p4, auto,
+        eq.sym(natural.N, p4, natural.of(s.k.a), tt.num.times_one(natural.of(s.k.a))),
+        tt.num.of_less(s.k.b, s.k.a)
+      ),
+    )
+  } else {
+    let u: natural.N = natural.mul(natural.of(s.x.p.a), us(0));
+    let b: tt.num.Le(a, us(0)) = tt.num.le_same(
+      a, tt.num.unit(), a, us(0), auto, auto, tt.num.of_less(s.k.b, 4611686018427387904)
+    );
+    let c: tt.num.Le(a, u) = tt.num.le_trans(a, us(0), u, b, tt.num.le_product(s.x.p.a, us(0)));
+    tt.num.four_first(
+      a, p1, p2, p3, p4,
+      tt.num.four_first(
+        a, u, natural.mul(natural.of(s.x.q.a), us(1)), natural.mul(natural.of(s.x.r.a), us(2)),
+        natural.mul(natural.of(s.x.s.a), us(3)), c
+      ),
+    )
+  };
+  tt.num.not_less(m, l, more, tt.num.le_same(l, r, l, m, auto, auto, q))
+}
+
+// ----- A number that is less than 2^64 away from what it differs from by a multiple of that -----
+
+// `x + 1 <= y + 2^64`.
+fn tt.num.within(x: tt.num.Row) -> tt.num.Fact {
+  tt.num.Fact.fact(
+    tt.num.Sort.at_most,
+    tt.num.Row.tidy(
+      tt.num.Row.sum(1, x, 1, tt.num.only(tt.num.Slot.slot(0, 4), tt.num.Slot.slot(1, 0)))
+    ),
+  )
+}
+fn tt.num.within_ok(x: tt.num.Row) -> Bool {
+  tt.num.Row.ok(1, x, 1, tt.num.only(tt.num.Slot.slot(0, 4), tt.num.Slot.slot(1, 0)))
+    && tt.num.Row.plus(
+      tt.num.Row.sum(1, x, 1, tt.num.only(tt.num.Slot.slot(0, 4), tt.num.Slot.slot(1, 0)))
+    )
+}
+fn tt.num.four_units(u: natural.N) -> Eq(
+  natural.N, natural.mul(natural.of(4), u), natural.add(natural.add(u, u), natural.add(u, u))
+) {
+  ghost let _ = natural.of_next(4);
+  ghost let _ = natural.of_next(3);
+  ghost let _ = natural.of_next(2);
+  ghost let _ = tt.num.of_one();
+  ghost let _ = natural.add_zero(u);
+  auto
+}
+fn tt.num.one_more(
+  a: natural.N, b: natural.N, x: natural.N, y: natural.N,
+  p: Eq(natural.N, x, natural.add(a, natural.add(natural.N.zero, tt.num.one()))),
+  q: Eq(natural.N, y, natural.add(b, natural.add(tt.num.all(), natural.N.zero))),
+  by: tt.num.Le(x, y)
+) -> tt.num.Le(natural.N.succ(a), natural.add(b, tt.num.all())) {
+  ghost let _ = natural.add_zero(tt.num.all());
+  ghost let _ = natural.add_zero(a);
+  tt.num.le_same(x, y, natural.N.succ(a), natural.add(b, tt.num.all()), auto, auto, by)
+}
+fn tt.num.mix_ones(
+  s: natural.N, a: natural.N, c: natural.N, d: natural.N,
+  p: Eq(natural.N, s, tt.num.mix(natural.of(1), a, natural.of(1), c)), q: Eq(natural.N, c, d)
+) -> Eq(natural.N, s, natural.add(a, d)) {
+  ghost let _ = tt.num.one_times(a);
+  ghost let _ = tt.num.one_times(c);
+  auto
+}
+fn tt.num.within_is(
+  x: tt.num.Row, us: i64 -> natural.N, unit: Eq(natural.N, us(0), tt.num.unit()),
+  p: tt.num.holds(tt.num.within(x), us)
+) -> tt.num.Le(
+  natural.N.succ(tt.num.Row.side(x, false, us)),
+  natural.add(tt.num.Row.side(x, true, us), tt.num.all())
+)
+  where tt.num.within_ok(x) {
+  let u = tt.num.Slot.slot(0, 4);
+  let k = tt.num.Slot.slot(1, 0);
+  let c = tt.num.only(u, k);
+  let s = tt.num.Row.sum(1, x, 1, c);
+  let q = tt.num.untidy_holds(tt.num.Sort.at_most, s, us, p);
+  let a: natural.N = tt.num.Row.side(x, false, us);
+  let b: natural.N = tt.num.Row.side(x, true, us);
+  ghost let _ = natural.of_zero(0);
+  ghost let _ = tt.num.four_units(us(0));
+  ghost let _ = tt.num.of_one();
+  let cl: Eq(
+    natural.N, tt.num.Row.side(c, false, us), natural.add(natural.N.zero, tt.num.one())
+  ) = eq.trans(
+    natural.N, tt.num.Row.side(c, false, us),
+    natural.add(natural.mul(natural.of(0), us(0)), natural.of(1)),
+    natural.add(natural.N.zero, tt.num.one()), tt.num.only_is(u, k, false, us), auto
+  );
+  let cr: Eq(
+    natural.N, tt.num.Row.side(c, true, us), natural.add(tt.num.all(), natural.N.zero)
+  ) = eq.trans(
+    natural.N, tt.num.Row.side(c, true, us),
+    natural.add(natural.mul(natural.of(4), us(0)), natural.of(0)),
+    natural.add(tt.num.all(), natural.N.zero), tt.num.only_is(u, k, true, us), auto
+  );
+  tt.num.one_more(
+    a, b, tt.num.Row.side(s, false, us), tt.num.Row.side(s, true, us),
+    tt.num.mix_ones(
+      tt.num.Row.side(s, false, us), a, tt.num.Row.side(c, false, us),
+      natural.add(natural.N.zero, tt.num.one()), tt.num.Row.sum_is(1, x, 1, c, false, us), cl
+    ),
+    tt.num.mix_ones(
+      tt.num.Row.side(s, true, us), b, tt.num.Row.side(c, true, us),
+      natural.add(tt.num.all(), natural.N.zero), tt.num.Row.sum_is(1, x, 1, c, true, us), cr
+    ),
+    q
+  )
+}
+fn tt.num.close_holds(
+  x: tt.num.Row, us: i64 -> natural.N, unit: Eq(natural.N, us(0), tt.num.unit()),
+  p: tt.num.holds(tt.num.Fact.fact(tt.num.Sort.near, x), us), u: tt.num.holds(tt.num.within(x), us),
+  v: tt.num.holds(tt.num.within(tt.num.Row.flip(x)), us)
+) -> tt.num.holds(tt.num.Fact.fact(tt.num.Sort.equal, x), us)
+  where tt.num.within_ok(x), tt.num.within_ok(tt.num.Row.flip(x)) {
+  let l: natural.N = tt.num.Row.side(x, false, us);
+  let r: natural.N = tt.num.Row.side(x, true, us);
+  let f = tt.num.Row.flip(x);
+  let a = tt.num.within_is(x, us, unit, u);
+  let b = tt.num.within_is(f, us, unit, v);
+  ghost let _ = tt.num.Row.flip_is(x, false, us);
+  ghost let _ = tt.num.Row.flip_is(x, true, us);
+  let c: tt.num.Le(natural.N.succ(r), natural.add(l, tt.num.all())) = tt.num.le_same(
+    natural.N.succ(tt.num.Row.side(f, false, us)),
+    natural.add(tt.num.Row.side(f, true, us), tt.num.all()), natural.N.succ(r),
+    natural.add(l, tt.num.all()),
+    eq.cong(
+      natural.N, natural.N, fn(z: natural.N) => natural.N.succ(z), tt.num.Row.side(f, false, us), r,
+      tt.num.Row.flip_is(x, false, us)
+    ),
+    eq.cong(
+      natural.N, natural.N, fn(z: natural.N) => natural.add(z, tt.num.all()),
+      tt.num.Row.side(f, true, us), l, tt.num.Row.flip_is(x, true, us)
+    ),
+    b
+  );
+  tt.num.close(l, r, p, a, c)
+}
+
+// ----- Dividing by `d`, with what is left over -----
+
+fn tt.num.scaled(d: i64, q: tt.num.Row, r: i64, s: i64) -> tt.num.Row {
+  tt.num.Row.sum(d, q, 1, tt.num.only(tt.num.none(), tt.num.Slot.slot(r, s)))
+}
+// Whether `d q` and `r <= s` are `x`, so that `q` alone is right.
+fn tt.num.divides(d: i64, q: tt.num.Row, r: i64, s: i64, x: tt.num.Fact) -> Bool {
+  tt.num.Fact.eq(
+    x, tt.num.Fact.fact(tt.num.Sort.at_most, tt.num.Row.tidy(tt.num.scaled(d, q, r, s)))
+  ) && tt.num.Row.ok(d, q, 1, tt.num.only(tt.num.none(), tt.num.Slot.slot(r, s)))
+    && tt.num.Row.plus(tt.num.scaled(d, q, r, s)) && 0 <= r && 0 <= s && 0 < d && i64.add_fits(r, d)
+    && s < r +% d
+}
+fn tt.num.mix_rest(
+  s: natural.N, d: natural.N, a: natural.N, c: natural.N, e: natural.N,
+  p: Eq(natural.N, s, tt.num.mix(d, a, natural.of(1), c)), q: Eq(natural.N, c, e)
+) -> Eq(natural.N, s, natural.add(natural.mul(d, a), e)) {
+  ghost let _ = tt.num.one_times(c);
+  auto
+}
+fn tt.num.divides_holds(
+  d: i64, q: tt.num.Row, r: i64, s: i64, x: tt.num.Fact, us: i64 -> natural.N,
+  p: tt.num.holds(x, us)
+) -> tt.num.holds(tt.num.Fact.fact(tt.num.Sort.at_most, q), us)
+  where tt.num.divides(d, q, r, s, x) {
+  let k = tt.num.Slot.slot(r, s);
+  let c = tt.num.only(tt.num.none(), k);
+  let w = tt.num.scaled(d, q, r, s);
+  let y = tt.num.Fact.fact(tt.num.Sort.at_most, tt.num.Row.tidy(w));
+  ghost let same = tt.num.Fact.eq_true(x, y);
+  let p2: tt.num.holds(y, us) = eq.subst(
+    tt.num.Fact, fn(f: tt.num.Fact) => tt.num.holds(f, us), x, y, same, p
+  );
+  let p3 = tt.num.untidy_holds(tt.num.Sort.at_most, w, us, p2);
+  let a: natural.N = tt.num.Row.side(q, false, us);
+  let b: natural.N = tt.num.Row.side(q, true, us);
+  ghost let _ = natural.of_zero(0);
+  let cl: Eq(natural.N, tt.num.Row.side(c, false, us), natural.of(r)) = eq.trans(
+    natural.N, tt.num.Row.side(c, false, us),
+    natural.add(natural.mul(natural.of(0), us(0)), natural.of(r)), natural.of(r),
+    tt.num.only_is(tt.num.none(), k, false, us), auto
+  );
+  let cr: Eq(natural.N, tt.num.Row.side(c, true, us), natural.of(s)) = eq.trans(
+    natural.N, tt.num.Row.side(c, true, us),
+    natural.add(natural.mul(natural.of(0), us(0)), natural.of(s)), natural.of(s),
+    tt.num.only_is(tt.num.none(), k, true, us), auto
+  );
+  ghost let _ = natural.of_add(r, d);
+  let small: tt.num.Le(
+    natural.N.succ(natural.of(s)), natural.add(natural.of(r), natural.of(d))
+  ) = tt.num.le_same(
+    natural.N.succ(natural.of(s)), natural.of(r + d), natural.N.succ(natural.of(s)),
+    natural.add(natural.of(r), natural.of(d)), auto, auto, tt.num.of_less(s, r + d)
+  );
+  tt.num.le_part(
+    natural.of(d), a, b, natural.of(r), natural.of(s),
+    tt.num.le_same(
+      tt.num.Row.side(w, false, us), tt.num.Row.side(w, true, us),
+      natural.add(natural.mul(natural.of(d), a), natural.of(r)),
+      natural.add(natural.mul(natural.of(d), b), natural.of(s)),
+      tt.num.mix_rest(
+        tt.num.Row.side(w, false, us), natural.of(d), a, tt.num.Row.side(c, false, us),
+        natural.of(r), tt.num.Row.sum_is(d, q, 1, c, false, us), cl
+      ),
+      tt.num.mix_rest(
+        tt.num.Row.side(w, true, us), natural.of(d), b, tt.num.Row.side(c, true, us), natural.of(s),
+        tt.num.Row.sum_is(d, q, 1, c, true, us), cr
+      ),
+      p3
+    ),
+    small
+  )
+}
