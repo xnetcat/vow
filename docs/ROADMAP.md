@@ -82,9 +82,9 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
   streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
 - **WebAssembly in Safari is tested only as Playwright's WebKit** on a Mac.
-- **A program with threads can stand still in the playground in Firefox.** `examples/workers.vow` in a page that has the headers for threads
-  did not end within 30 seconds in 8 of 120 runs (Firefox 161, four at a time on a CI machine), and wrote no error. Chrome has not shown it,
-  and the pages of `ui.rs` with threads have not in Firefox. Why is not known. `site/play/tests` lets this one outcome through and says so.
+- **A module with threads that a worker loads with `loadVow` can stand still in Firefox** while a WebDriver is attached. `new Worker` in a worker
+  then sometimes never returns, also in a page without Vow (27 of 1,012 in Firefox 162, and none of 7,231 without a WebDriver): a wake-up goes to the
+  wrong thread. By the source of Firefox its developer tools can cause it too; that was not seen. Pages of `--target web` and the playground start their threads from the page, where it does not happen.
 - **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
   has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
 - **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,

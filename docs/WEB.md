@@ -1160,6 +1160,8 @@ app.stop();                             // ends all threads; also when nothing g
 
 - **The thread that calls `loadVow`** starts the workers, runs the `extern proc`s and writes the output, so it must come back to its event loop.
   `app.exports.f(..)` runs on it. If the program has to wait for another thread there, that is an error, which ends the program.
+  In a page, call `loadVow` from the page and not from a worker: `main` has a worker anyway, and in a worker Firefox may never finish
+  `new Worker` while a WebDriver is attached.
 - **`main` runs once.** A second `app.main()` is an error, and changes nothing for the first.
 - **The end.** When `main` returns, the program is over, whatever its threads do. When a thread aborts, overflows its stack or finds no memory, or an
   `extern proc` throws, each `app.call` and `app.main` that has not returned fails with the error; if there is none, the function `ended` is told. After the

@@ -45,6 +45,59 @@ const more = {
     equal([wrong.ok, wrong.diagnostics.length > 0], [false, true]);
     wrong.stop();
   },
+
+  async "threads are workers of the page"({ play, example }) {
+    if (!crossOriginIsolated) return;
+    // A worker that a worker starts is not seen here. A Firefox that is watched may never start it: `inPage` in play.js.
+    const Page = globalThis.Worker, made = [];
+    globalThis.Worker = class extends Page {
+      constructor(url, options) { super(url, options); made.push({ name: new URL(url).pathname.split("/").at(-1), worker: this, ended: false }); }
+      terminate() { for (const m of made) if (m.worker === this) m.ended = true; super.terminate(); }
+    };
+    const threads = () => made.filter((m) => m.name === "vow-worker.js");
+    try {
+      for (let n = 1; n <= 5; n++) {
+        const ran = await play.run(await example("workers"), { seconds: 30 });
+        equal([ran.stopped, ran.code, ran.errors, ran.output], [null, 0, "", "88890\n"], `run ${n}`);
+        assert(threads().length >= 5, `${threads().length} threads`);
+        assert(threads().every((m) => m.ended), "a thread is left");
+        made.length = 0;
+      }
+      // What does not end is stopped, with all its threads, and the page goes on meanwhile.
+      const forever = (line) => `proc busy(n: i64) -> Unit { loop () -> Unit { ${line} continue() } }
+proc main() -> i64 { spawn busy(1); spawn busy(2); std.print_line("on"); busy(3); 0 }\n`;
+      const computes = await play.run(forever(""), { seconds: 1 });
+      equal([computes.diagnostics.map((d) => d.text), computes.stopped, computes.code, computes.output], [[], "time", null, "on\n"]);
+      assert(computes.ran < 5000, computes.ran);
+      const writes = await play.run(forever('std.print_line("a line that is written again and again");'), { most: 1 << 16, seconds: 30 });
+      equal([writes.stopped, writes.output.length], ["output", 1 << 16]);
+      const gives = new AbortController();
+      const given = await play.run(forever(""), { seconds: 30, signal: gives.signal, onOutput: () => gives.abort() });
+      equal([given.stopped, given.output], ["stopped", "on\n"]);
+      assert(threads().length >= 9 && threads().every((m) => m.ended), "a thread is left");
+      const fails = await play.run(`proc square(n: i64) -> Unit { io.print_i64(n * n) }
+proc main() -> i64 { spawn square(1000000000000); loop () -> i64 { continue() } }\n`, { seconds: 30 });
+      equal([fails.diagnostics.map((d) => d.text), fails.stopped, fails.code], [[], null, 134]);
+      assert(fails.errors.includes("does not fit"), fails.errors);
+    } finally { globalThis.Worker = Page; }
+    equal((await play.run("proc main() -> i64 { 7 }")).code, 7, "the next program");
+  },
+
+  async "threads and an onOutput that throws"({ play }) {
+    const lines = 'std.print_line("one"); std.print_line("two"); 5 }\n', thrown = [];
+    const caught = (e) => { if (e.message.includes("of the page")) { thrown.push(e.message); e.preventDefault(); } };
+    addEventListener("error", caught);
+    try {
+      const alone = `proc main() -> i64 { ${lines}`, spawns = `proc one() -> Unit { Unit.unit }\nproc main() -> i64 { spawn one(); ${lines}`;
+      for (const source of crossOriginIsolated ? [alone, spawns] : [alone]) {
+        const said = [];
+        const ran = await play.run(source, { seconds: 10, onOutput: (text) => { said.push(text); throw new Error("of the page"); } });
+        equal([ran.diagnostics.map((d) => d.text), ran.stopped, ran.code, ran.errors, ran.output, said.join("")], [[], null, 5, "", "one\ntwo\n", "one\ntwo\n"]);
+        assert(thrown.length === said.length && said.length > 0, `${thrown.length} of ${said.length}`);
+        thrown.length = 0;
+      }
+    } finally { removeEventListener("error", caught); }
+  },
 };
 
 globalThis.lines = [];
