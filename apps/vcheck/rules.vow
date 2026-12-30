@@ -87,11 +87,11 @@ fn tt.fine(t: tt.Term, n: i64) -> Bool { tt.small(t, n, tt.most(), false) }
 type tt.Value { none, int(v: i64), truth(b: Bool) }
 // The function number `op` of `i64`.
 fn tt.prim.compute(op: i64, x: i64, y: i64) -> tt.Value {
-  if op == 1 || op == 16 || op == 22 {
+  if op == 1 {
     tt.Value.int(x +% y)
-  } else if op == 2 || op == 17 || op == 23 {
+  } else if op == 2 {
     tt.Value.int(x -% y)
-  } else if op == 3 || op == 18 || op == 24 {
+  } else if op == 3 {
     tt.Value.int(x *% y)
   } else if op == 4 {
     tt.Value.int(i64.and(x, y))
@@ -134,6 +134,18 @@ fn tt.prim.defined(op: i64, x: i64, y: i64) -> Bool {
   }
 }
 fn tt.prim.count(op: i64) -> i64 { if op < 20 { 2 } else { 3 } }
+// `i64.add_or_stop(a, b)` and `i64.add_exact(a, b, h)` are `i64.add(a, b)`, whatever `a` and `b` are, and so on for `sub` and `mul`: the
+// number of that function, or 0.
+fn tt.prim.plain(op: i64) -> i64 {
+  if 15 < op && op < 19 { op - 10 } else if 21 < op && op < 25 { op - 16 } else { 0 }
+}
+// Its call with the first two arguments, as a body for `tt.open`.
+fn tt.prim.body(op: i64) -> tt.Term {
+  let n = tt.prim.count(op);
+  tt.Term.app(
+    tt.Term.app(tt.Term.glob(tt.prim.plain(op)), tt.Term.var(n -% 1)), tt.Term.var(n -% 2)
+  )
+}
 fn tt.prim.value(op: i64, x: i64, y: i64) -> tt.Term {
   match tt.prim.compute(op, x, y) {
     int(v) => tt.Term.int(v),
@@ -150,17 +162,22 @@ fn tt.built(l: tt.Defs, t: tt.Term) -> Bool {
   }
 }
 
-// Whether the call `a` computes to `b`: a `fn` with all its arguments, whose recursive one is a constructor (6.5), or arithmetic on numbers.
+// Whether the call `a` computes to `b`: a `fn` with all its arguments, whose recursive one is a constructor (6.5), arithmetic on
+// numbers, or arithmetic that is another one by definition.
 fn tt.unfolds(l: tt.Defs, a: tt.Term, b: tt.Term) -> Bool {
   0 <= tt.called(a) && match tt.find(l, tt.called(a)) {
     fun(_, c, n, on) => tt.count(a) == n && (on < 0 || tt.built(l, tt.arg(a, n - 1 - on)))
       && tt.Term.eq(b, tt.open(c, a, n, 0)),
-    prim(op, _) => tt.count(a) == tt.prim.count(op) && match tt.arg(a, tt.prim.count(op) - 1) {
-      int(x) => match tt.arg(a, tt.prim.count(op) - 2) {
-        int(y) => tt.prim.defined(op, x, y) && tt.Term.eq(b, tt.prim.value(op, x, y)),
+    prim(op, _) => tt.count(a) == tt.prim.count(op) && if tt.prim.plain(op) != 0 {
+      tt.Term.eq(b, tt.open(tt.prim.body(op), a, tt.prim.count(op), 0))
+    } else {
+      match tt.arg(a, tt.prim.count(op) - 1) {
+        int(x) => match tt.arg(a, tt.prim.count(op) - 2) {
+          int(y) => tt.prim.defined(op, x, y) && tt.Term.eq(b, tt.prim.value(op, x, y)),
+          _ => false,
+        },
         _ => false,
-      },
-      _ => false,
+      }
     },
     _ => false,
   }

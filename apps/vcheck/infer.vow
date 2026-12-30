@@ -558,7 +558,7 @@ rec {
       ghost let G = tt.scope_of(g);
       ghost let u = tt.of(a);
       match tt.Env.argue(
-        e, e.text, tt.move(tt.behind_certificate(e.text, tt.Tree.place(t)), 4), g, a
+        depth, e, e.text, tt.move(tt.behind_certificate(e.text, tt.Tree.place(t)), 4), g, a
       ) {
         no => tt.Shown.no(g, tt.No.alien(15), auto),
         yes(vs, ts, p, shown) => match tt.Env.kind(depth - 1, e, g, a) {

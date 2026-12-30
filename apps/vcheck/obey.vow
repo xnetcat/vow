@@ -588,8 +588,8 @@ fn tt.LitList.when(ref ls: tt.LitList, arm: tt.Tree, b: Bool, c: tt.Tree, on: Bo
 
 rec {
   fn tt.Env.obey(
-    depth: i64, ref e: tt.Env, ref s: Str, at: i64, ref ts: tt.TreeList, ref ls: tt.LitList,
-    fs: tt.FactList
+    depth: i64, deep: i64, ref e: tt.Env, ref s: Str, at: i64, ref ts: tt.TreeList,
+    ref ls: tt.LitList, fs: tt.FactList
   ) -> tt.Went(e.l, tt.terms_of(ts), tt.lits_of(ls), tt.facts_of(fs)) decreases depth {
     ghost let T = tt.terms_of(ts);
     ghost let L = tt.lits_of(ls);
@@ -605,7 +605,7 @@ rec {
           tt.Went.no(e.l, T, L, F)
         },
         yes(f, at, st, is, may) => match tt.Env.obey(
-          depth - 1, e, s, at, ts, ls, tt.FactList.more(f, fs)
+          depth - 1, deep, e, s, at, ts, ls, tt.FactList.more(f, fs)
         ) {
           no => tt.Went.no(e.l, T, L, F),
           yes(at, p, ok) => tt.Went.yes(
@@ -627,20 +627,20 @@ rec {
           tt.Went.no(e.l, T, L, F)
         }
       } else {
-        tt.Env.branch(depth - 1, e, s, tag, tt.move(at, 1), ts, ls, fs)
+        tt.Env.branch(depth - 1, deep - 1, e, s, tag, tt.move(at, 1), ts, ls, fs)
       };
       tt.FactList.free(fs);
       r
     }
   }
   fn tt.Env.branch(
-    depth: i64, ref e: tt.Env, ref s: Str, tag: i64, at: i64, ref ts: tt.TreeList,
+    depth: i64, deep: i64, ref e: tt.Env, ref s: Str, tag: i64, at: i64, ref ts: tt.TreeList,
     ref ls: tt.LitList, ref fs: tt.FactList
   ) -> tt.Went(e.l, tt.terms_of(ts), tt.lits_of(ls), tt.facts_of(fs)) decreases depth {
     ghost let T = tt.terms_of(ts);
     ghost let L = tt.lits_of(ls);
     ghost let F = tt.facts_of(fs);
-    if depth <= 0 {
+    if depth <= 0 || deep < 0 {
       tt.Went.no(e.l, T, L, F)
     } else if tag == 14 {
       let n = tt.u8(s, at);
@@ -649,12 +649,12 @@ rec {
       let o = tt.num.Row.over(r);
       if tt.num.Row.over_ok(r) with h {
         match tt.Env.obey(
-          depth - 1, e, s, tt.move(at, 1 +% n *% 10), ts, ls,
+          depth - 1, deep, e, s, tt.move(at, 1 +% n *% 10), ts, ls,
           tt.FactList.more(m, tt.FactList.clone(fs))
         ) {
           no => tt.Went.no(e.l, T, L, F),
           yes(at, p, a) => match tt.Env.obey(
-            depth - 1, e, s, at, ts, ls, tt.FactList.more(o, tt.FactList.clone(fs))
+            depth - 1, deep, e, s, at, ts, ls, tt.FactList.more(o, tt.FactList.clone(fs))
           ) {
             no => tt.Went.no(e.l, T, L, F),
             yes(at, q, b) => tt.Went.yes(
@@ -727,10 +727,10 @@ rec {
               ),
             ) = auto;
             ghost let kk: Eq(tt.Fork, tt.Fork.some(tc, ty, tn), tt.Lit.fork(u)) = auto;
-            let r = match tt.Env.obey(depth - 1, e, s, at, ts, m, tt.FactList.clone(fs)) {
+            let r = match tt.Env.obey(depth - 1, deep, e, s, at, ts, m, tt.FactList.clone(fs)) {
               no => tt.Went.no(e.l, T, L, F),
               yes(at, p, a) => match tt.Env.obey(
-                depth - 1, e, s, at, ts, n, tt.FactList.clone(fs)
+                depth - 1, deep, e, s, at, ts, n, tt.FactList.clone(fs)
               ) {
                 no => tt.Went.no(e.l, T, L, F),
                 yes(at, q, b) => tt.Went.yes(
@@ -763,11 +763,11 @@ rec {
             yes(fx, ex, kx) => match tt.Env.way(e, ts, f, false, y, refl(tt.Told, y)) {
               no => tt.Went.no(e.l, T, L, F),
               yes(fy, ey, ky) => match tt.Env.obey(
-                depth - 1, e, s, at, ts, ls, tt.FactList.more(fx, tt.FactList.clone(fs))
+                depth - 1, deep, e, s, at, ts, ls, tt.FactList.more(fx, tt.FactList.clone(fs))
               ) {
                 no => tt.Went.no(e.l, T, L, F),
                 yes(at, p, a) => match tt.Env.obey(
-                  depth - 1, e, s, at, ts, ls, tt.FactList.more(fy, tt.FactList.clone(fs))
+                  depth - 1, deep, e, s, at, ts, ls, tt.FactList.more(fy, tt.FactList.clone(fs))
                 ) {
                   no => tt.Went.no(e.l, T, L, F),
                   yes(at, q, b) => tt.Went.yes(
@@ -805,10 +805,12 @@ rec {
         ghost let em: Eq(tt.Lits, M, tt.Lits.more(tt.Lit.test(tc, true), L)) = auto;
         ghost let en: Eq(tt.Lits, N, tt.Lits.more(tt.Lit.test(tc, false), L)) = auto;
         let r = match tt.Env.obey(
-          depth - 1, e, s, tt.move(at, 1 +% n), ts, m, tt.FactList.clone(fs)
+          depth - 1, deep, e, s, tt.move(at, 1 +% n), ts, m, tt.FactList.clone(fs)
         ) {
           no => tt.Went.no(e.l, T, L, F),
-          yes(at, p, a) => match tt.Env.obey(depth - 1, e, s, at, ts, o, tt.FactList.clone(fs)) {
+          yes(at, p, a) => match tt.Env.obey(
+            depth - 1, deep, e, s, at, ts, o, tt.FactList.clone(fs)
+          ) {
             no => tt.Went.no(e.l, T, L, F),
             yes(at, q, b) => tt.Went.yes(
               e.l, T, L, F, at, tt.Plan.cases(tc, p, q),
@@ -1413,9 +1415,14 @@ fn tt.Tree.is_fact_is(ref a: tt.Tree) -> Eq(
     eq.cong(tt.Lit, Bool, tt.Lit.is, tt.lit_of(tt.Tree.says(a, true)), tt.says(tt.of(a), true), e)
   )
 }
-fn tt.Env.argue(ref e: tt.Env, ref s: Str, at: i64, ref g: tt.Vars, ref a: tt.Tree) -> tt.Argued(
-  e.l, tt.scope_of(g), tt.of(a)
-) {
+// How many steps a plan may take where `depth` is left of the depth of the whole check: a step takes about as much of the stack as two of that.
+fn tt.plan_steps(depth: i64) -> i64 { if depth < 4000 { i64.shr_s(depth, 1) } else { 2000 } }
+// How many plans may stand in one another. Those of the programs in `examples/` have at most 12. Each takes more of the stack than a step, and has a
+// copy of all facts.
+fn tt.plan_deep() -> i64 { 64 }
+fn tt.Env.argue(
+  depth: i64, ref e: tt.Env, ref s: Str, at: i64, ref g: tt.Vars, ref a: tt.Tree
+) -> tt.Argued(e.l, tt.scope_of(g), tt.of(a)) {
   ghost let G = tt.scope_of(g);
   ghost let u = tt.of(a);
   ghost let known = tt.Tree.is_fact_is(a);
@@ -1431,7 +1438,10 @@ fn tt.Env.argue(ref e: tt.Env, ref s: Str, at: i64, ref g: tt.Vars, ref a: tt.Tr
         let n = tt.u8(s, at);
         let ts = tt.Env.terms(e, s, tt.move(at, 1), all, n);
         ghost let T = tt.terms_of(ts);
-        let r = match tt.Env.obey(4000, e, s, tt.move(at, 1 +% n *% 4), ts, all, tt.FactList.none) {
+        let r = match tt.Env.obey(
+          tt.plan_steps(depth), tt.plan_deep(), e, s, tt.move(at, 1 +% n *% 4), ts, all,
+          tt.FactList.none
+        ) {
           no => tt.Argued.no(e.l, G, u),
           yes(_, p, ok) => tt.Argued.yes(
             e.l, G, u, vs, T, p,

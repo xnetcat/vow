@@ -860,3 +860,241 @@ fn damaged_plans_prove_nothing_false() {
     println!("{} still proved, {} not judged; of the opposites {no} not judged", yes.0, yes.1);
     assert!(yes.0 > 50 && yes.1 > 50 && no > 500, "{yes:?} {no}");
 }
+
+/// Each function of `i64` that computes, as LANGUAGE.md 5.2 has it: `None` for a division by 0.
+fn by_the_language(op: &str, x: i64, y: i64) -> Option<TermRef> {
+    let (a, b) = (i128::from(x), i128::from(y));
+    let truth = |t: bool| Some(gl(if t { "Bool.true" } else { "Bool.false" }));
+    let fits = |r: i128| truth((-(1i128 << 63)..1i128 << 63).contains(&r));
+    // Around 2^64, between the ends.
+    let around = |r: i128| ((r + (1i128 << 63)).rem_euclid(1i128 << 64) - (1i128 << 63)) as i64;
+    let bits = |f: fn(bool, bool) -> bool| (0..64).filter(|i| f(x >> i & 1 == 1, y >> i & 1 == 1)).fold(0u64, |r, i| r | 1 << i) as i64;
+    let far = 1i128 << b.rem_euclid(64);
+    Some(int(match op {
+        "add" | "add_or_stop" | "add_exact" => around(a + b),
+        "sub" | "sub_or_stop" | "sub_exact" => around(a - b),
+        "mul" | "mul_or_stop" | "mul_exact" => around(a * b),
+        "and" => bits(|p, q| p && q),
+        "or" => bits(|p, q| p || q),
+        "xor" => bits(|p, q| p != q),
+        "shl" => around(a * far),
+        "shr_u" => around(a.rem_euclid(1i128 << 64) / far),
+        "shr_s" => around(a.div_euclid(far)),
+        "div" | "rem" if y == 0 => return None,
+        // Toward 0, and the remainder has the sign of `x`.
+        "div" => around(a.signum() * b.signum() * (a.abs() / b.abs())),
+        "rem" => around(a.signum() * (a.abs() % b.abs())),
+        "eq" => return truth(a == b),
+        "lt" => return truth(a < b),
+        "le" => return truth(a <= b),
+        "add_fits" => return fits(a + b),
+        "sub_fits" => return fits(a - b),
+        "mul_fits" => return fits(a * b),
+        _ => panic!("{op}"),
+    }))
+}
+
+/// Every function of `i64` by its name, on numbers and at the ends: the checker proves what the language says that it gives, and no other result.
+#[test]
+fn each_operation_gives_what_the_language_says() {
+    const OPS: [&str; 23] = [
+        "add",
+        "sub",
+        "mul",
+        "and",
+        "or",
+        "xor",
+        "shl",
+        "shr_u",
+        "shr_s",
+        "eq",
+        "lt",
+        "le",
+        "add_fits",
+        "sub_fits",
+        "mul_fits",
+        "add_or_stop",
+        "sub_or_stop",
+        "mul_or_stop",
+        "div",
+        "rem",
+        "add_exact",
+        "sub_exact",
+        "mul_exact",
+    ];
+    let numbers = [
+        (7, 5),
+        (-7, 5),
+        (7, -5),
+        (0, 1),
+        (3, 0),
+        (5, 5),
+        (i64::MAX, 1),
+        (i64::MIN, -1),
+        (i64::MIN, 1),
+        (i64::MAX, 65),
+        (1 << 40, 1 << 23),
+    ];
+    let (mut decls, mut want) = (Vec::new(), BTreeMap::new());
+    for op in OPS {
+        for (i, (x, y)) in numbers.into_iter().enumerate() {
+            let Some(is) = by_the_language(op, x, y) else { continue };
+            let truth = matches!(*is, Term::Global { .. });
+            let mut args = vec![int(x), int(y)];
+            // The proof that the third argument is.
+            if op.ends_with("_exact") {
+                if !matches!(&*by_the_language(&op.replace("exact", "fits"), x, y).expect("a truth value"), Term::Global { name, .. } if &**name == "Bool.true")
+                {
+                    continue;
+                }
+                args.push(refl(gl("Bool"), gl("Bool.true")));
+            } else if ["div", "rem"].contains(&op) {
+                args.push(refl(gl("Bool"), gl("Bool.false")));
+            }
+            let t = || gl(if truth { "Bool" } else { "i64" });
+            let other = match &*is {
+                Term::Int { value, .. } => int(value.wrapping_add(1)),
+                Term::Global { name, .. } => gl(if &**name == "Bool.true" { "Bool.false" } else { "Bool.true" }),
+                _ => panic!("a number or a truth value"),
+            };
+            for (name, value, kind) in [("is", is, "proved"), ("not", other, "refused")] {
+                let name = format!("{op}.{name}{i}");
+                decls.push(function(&name, vec![], eq(t(), app(gl(&format!("i64.{op}")), &args), value.clone()), refl(t(), value)));
+                want.insert(name, kind);
+            }
+        }
+    }
+    let said = judge("operations", &decls);
+    let of: BTreeMap<_, _> = said.iter().map(|v| (v.1.as_str(), v.0.as_str())).collect();
+    let wrong: Vec<_> = want.iter().filter(|(n, k)| of.get(n.as_str()) != Some(*k)).map(|(n, k)| (n, k, of.get(n.as_str()))).collect();
+    assert!(wrong.is_empty() && want.len() > 400, "{} of {}: {wrong:?}", wrong.len(), want.len());
+}
+
+/// `x + 3`, `x - 3` and `x * 3` for an unknown `x`, each written with the three functions that there are for it. A plan for one of the three
+/// results proves it of these, and of nothing else.
+#[test]
+fn a_plan_reads_each_operation_as_the_language_says() {
+    let x = || var(1);
+    let forms = ["", "_or_stop", "_exact"];
+    let results = [
+        ("add", app(gl("i64.add"), &[int(3), x()])),
+        ("sub", app(gl("i64.add"), &[int(-3), x()])),
+        ("mul", app(gl("i64.add"), &[x(), app(gl("i64.add"), &[x(), x()])])),
+    ];
+    let lemma = |form: &str, op: &str, result: &TermRef, name: &str| {
+        let fits = eq(gl("Bool"), app(gl(&format!("i64.{op}_fits")), &[var(0), int(3)]), gl("Bool.true"));
+        let mut args = vec![x(), int(3)];
+        args.extend((form == "_exact").then(|| var(0)));
+        let auto = mk(Term::Auto { span: Span::NONE });
+        let goal = eq(gl("i64"), app(gl(&format!("i64.{op}{form}")), &args), fresh(result));
+        function(name, vec![param(Mult::Many, gl("i64")), param(Mult::Ghost, fits)], goal, auto)
+    };
+    let auto_of = |d: &Decl| match d {
+        Decl::Fn(f) => (vow_core::written::address(&f.body), 2),
+        _ => panic!("a function"),
+    };
+    let right: Vec<Decl> = forms
+        .iter()
+        .flat_map(|f| results.iter().map(move |(op, r)| (f, op, r)))
+        .map(|(f, op, r)| lemma(f, op, r, &format!("{op}{f}")))
+        .collect();
+    let known = reasons(&right);
+    let (mut all, mut said) = (Vec::new(), Reasons::new());
+    for (n, d) in right.iter().enumerate() {
+        let plan = known.get(&auto_of(d)).unwrap_or_else(|| panic!("no reason for {}", d.name()));
+        assert!(matches!(plan, Reason::Facts { plan: Some(_), .. }), "no plan for {}: {plan:?}", d.name());
+        let (made, result) = &results[n % 3];
+        for form in forms {
+            for op in ["add", "sub", "mul"] {
+                let d = lemma(form, op, result, &format!("{}.{op}{form}{n}", if op == *made { "yes" } else { "no" }));
+                said.insert(auto_of(&d), plan.clone());
+                all.push(d);
+            }
+        }
+    }
+    let r = report("meaning", &vow_core::written::write(&all, &said).0);
+    let said = verdicts(&r.stdout);
+    let (yes, no): (Vec<_>, Vec<_>) = said.iter().filter(|v| v.1.contains('.')).partition(|v| v.1.starts_with("yes."));
+    assert!(yes.len() == 27 && yes.iter().all(|v| v.0 == "proved"), "{yes:?}");
+    let no: Vec<_> = no.into_iter().filter(|v| v.1.starts_with("no.")).collect();
+    assert!(no.len() == 54 && no.iter().all(|v| v.0 == "not judged" && v.2 == "`auto`"), "{no:?}");
+}
+
+/// Plans in plans: up to 64 the checker follows them, and beyond it says that it does not judge them, however many there are.
+#[test]
+fn plans_in_plans_end() {
+    let decls = declarations("crates/cli/tests/vcheck/plans.vow");
+    let known = reasons(&decls);
+    let f = decls.iter().find_map(|d| if let Decl::Fn(f) = d { (&*f.name == "order").then_some(f) } else { None }).expect("order");
+    let ((_, scope), reason) = known.iter().find(|((at, _), _)| *at == vow_core::written::address(&f.body)).expect("a reason");
+    let Reason::Facts { plan: Some(plan), .. } = reason else { panic!("no plan") };
+    // The facts, 5 bytes each, and the terms, 4 bytes each.
+    let facts = 1 + usize::from(plan[0]) * 5;
+    let (head, steps) = plan.split_at(facts + 1 + usize::from(plan[facts]) * 4);
+    // `0 <= 0`, or not: then `1 <= 0`, which cannot be.
+    const CUT: [u8; 2] = [14, 0];
+    const WRONG: [u8; 5] = [9, 0, 0, 0, 0];
+    // The condition of the goal, which is the last fact, holds or not.
+    const CASES: [u8; 6] = [15, 0, 0, 0, 0, 0];
+    let first = |n: usize| [CUT.repeat(n), steps.to_vec(), WRONG.repeat(n)].concat();
+    let second = |n: usize| [[&CUT, steps].concat().repeat(n), WRONG.to_vec()].concat();
+    let plans = [
+        ("first64", first(64), true),
+        ("second64", second(64), true),
+        ("first65", first(65), false),
+        ("second65", second(65), false),
+        ("first2000", first(2000), false),
+        ("second2000", second(2000), false),
+        ("cut50000", CUT.repeat(50_000), false),
+        ("cases2000", CASES.repeat(2000), false),
+        ("cases50000", CASES.repeat(50_000), false),
+        // Many steps one after the other: `1 <= 0` is not among them.
+        ("steps1900", [[4u8].repeat(1900), steps.to_vec()].concat(), true),
+        ("steps50000", [4u8].repeat(50_000), false),
+        ("steps_in_cuts", [[4u8].repeat(1500), CUT.repeat(64), [4u8].repeat(3000)].concat(), false),
+    ];
+    // Each in a file of its own: one that ends the program would hide what the others do.
+    for (name, steps, proved) in plans {
+        let mut twin = f.clone();
+        (twin.name, twin.body) = (name.into(), fresh(&f.body));
+        let mut reason = reason.clone();
+        if let Reason::Facts { plan, .. } = &mut reason {
+            *plan = Some([head, &steps].concat());
+        }
+        let said = Reasons::from([((vow_core::written::address(&twin.body), *scope), reason)]);
+        let r = report("nested", &vow_core::written::write(&[Decl::Fn(twin)], &said).0);
+        assert_eq!(r.status, Some(0), "{name}: {} {}", r.stdout, r.stderr);
+        let said = verdicts(&r.stdout);
+        let v = said.iter().find(|v| v.1 == name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(v.0, if proved { "proved" } else { "not judged" }, "{name}: {}", v.2);
+    }
+}
+
+/// The deeper an `auto` stands, the fewer steps its plan may have: both take of the same stack.
+#[test]
+fn long_plans_in_deep_terms_end() {
+    let run = || {
+        let (mut all, mut said) = (Vec::new(), Reasons::new());
+        for lets in [0, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000] {
+            for (i, steps) in [vec![4u8; 50_000], [14u8, 0].repeat(64).into_iter().chain([4; 50_000]).collect()].into_iter().enumerate() {
+                let auto = mk(Term::Auto { span: Span::NONE });
+                said.insert(
+                    (vow_core::written::address(&auto), lets),
+                    Reason::Facts { form: 1, facts: vec![], certificate: vec![], plan: Some([vec![0, 0], steps].concat()) },
+                );
+                let one = |body: TermRef, _| {
+                    let (name, ty, run) = ("x".into(), Some(gl("i64")), vow_core::Run::Here);
+                    mk(Term::Let { mult: Mult::Many, name, ty, val: int(1), body, run, span: Span::NONE })
+                };
+                let goal = eq(gl("Bool"), app(gl("i64.lt"), &[int(5), int(3)]), gl("Bool.true"));
+                all.push(function(&format!("deep{lets}.{i}"), vec![], goal, (0..lets).fold(auto, one)));
+            }
+        }
+        let r = report("deep_plans", &vow_core::written::write(&all, &said).0);
+        assert_eq!(r.status, Some(0), "{} {}", r.stdout, r.stderr);
+        let said: Vec<_> = verdicts(&r.stdout).into_iter().filter(|v| v.1.starts_with("deep")).collect();
+        assert!(said.len() == all.len() && said.iter().all(|v| v.0 == "not judged"), "{said:?}");
+    };
+    // Writing such a term and giving it back takes stack, too.
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}

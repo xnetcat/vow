@@ -34,8 +34,7 @@ No part of `vow check` or `vow build` uses this checker. It is a first step, and
 Universes, `Pi`, `fn`, calls, `let`, variables, declarations, numbers and the arithmetic of `i64` on them, `Eq`, `refl`, `Eq.elim`, data
 types, `match` with and without `with h`, `fn`s that recurse on parts of a parameter, equality by evaluation, and `auto` where the file has a [plan](#plans) for it.
 
-The language also has [`f` equal to `fn(x) => f(x)`](../LANGUAGE.md#54-equality). The rules here do not, and nothing in `examples/` or `std/` that was tried asks for it. Two lemmas of `apps/vcheck` itself, `tt.Lits.at_holds` and `tt.valued_says`, are
-`refused`, and the second checker takes them. Their proofs come from the search of the kernel. Which equality of the second checker is missing here has not been found.
+The language also has [`f` equal to `fn(x) => f(x)`](../LANGUAGE.md#54-equality). The rules here do not, and nothing in `examples/` or `std/` that was tried asks for it.
 
 It says of each declaration one of five things:
 
@@ -115,6 +114,8 @@ Proved, without an axiom of its own:
 - **Laws of shifting and substitution**: shifting by nothing changes nothing, two shifts are one, a substitution undoes a shift, and a
   shift keeps a term in its scope.
 - **The reader and the checker end on every input** and touch no memory that is not theirs, like each `fn` in Vow. The reader takes any bytes. `main`, which gets the file and prints, is a `proc`.
+  How much stack and memory they take is not proved. Limits keep the stack small: terms are at most 6,000 deep, a plan has at most 2,000 steps in a row and fewer far down in a term, and at most 64 plans stand in one another.
+  Tests try each limit. A file can still name facts and terms that need more memory than there is, and then the program ends with an error and no verdict.
 
 The proofs use nine laws of the library, which `vow check apps/vcheck/run.vow` lists: six on `vec.Vec`, two on `std.mem` and one on `Bytes`.
 
@@ -182,7 +183,8 @@ Each step has a pattern on its left side in which no variable of the pattern is 
   and the step on a constructor gives the same term before it and after it.
 - **`Eq.elim(A, a, b, P, refl(B, c), d)`** gives `d` and does not compare `a`, `b` and `c`. A comparison there would be a second use of the same variable. That the ends are equal is a matter of the typing rule.
 - **Functions unfold** with all their arguments, and one that recurses only if the argument it recurses on is a complete constructor. That argument stays a constructor whatever is computed in it.
-- **Arithmetic** needs two numbers. There is no rule for `a + 0` or `a - a`.
+- **Arithmetic** needs two numbers. There is no rule for `a + 0` or `a - a`. `i64.add_or_stop(a, b)` and `i64.add_exact(a, b, h)` give `i64.add(a, b)` for all `a` and `b`, and so on for `sub` and `mul`.
+  They have no rule for numbers of their own, so one step fits there and no more.
 - **No rule goes by the type**: no two proofs are equal because they prove the same, and no two values of `Unit` because it has one.
 
 The numbers of variables cannot wrap: each term that a rule makes or brings in has a height and a scope of at most 10^9, and a rule adds a few such numbers.
@@ -319,7 +321,7 @@ There is no plan yet, and `not judged` is what the checker says, for
 - whether `x + y`, `x - y` or `x * y` fits into an `i64`, which `+`, `-` and `*` ask: the largest group;
 - `i64.div`, `i64.rem`, shifts and the operations on bits, products of two unknown numbers, and numbers that are an `if`;
 - some sums that wrap, such as `x -% y <= x`, and constants at the ends of `i64`;
-- more than 11 terms, or more than 1,500 steps.
+- more than 11 terms, more than 1,500 steps, or more than 64 plans in one another. In `examples/` it is at most 12.
 
 ## Where the language stood in the way
 

@@ -19,6 +19,8 @@ fn thirds(x: i64, y: i64) -> x <= y where 3 *% x <= 3 *% y +% 2, 0 <= x, x < 100
 }
 fn never(x: i64) -> x < 0 where 5 < 3 { auto }
 fn flag(b: Bool, x: i64) -> x < 5 where if b { x < 3 } else { x < 4 } { auto }
+fn stopped(x: i64) -> 1 <= i64.sub_or_stop(x, 1) where 2 <= x, x <= 100 { auto }
+fn exact(x: i64) -> 1 <= x - 1 where 2 <= x { auto }
 
 // For these the second checker writes no plan yet, and `apps/vcheck` says that it does not judge them.
 fn unplanned_minus(x: i64, y: i64) -> x -% y <= x where 0 <= y, y <= x { auto }
