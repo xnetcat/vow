@@ -1,6 +1,8 @@
 //! The numbers of the solver: checked integers with an infinity for bounds, linear forms
 //! over the solver's variables, and polynomials modulo a power of two.
 
+use crate::few::Few;
+
 /// Bounds and values at least this large in magnitude count as infinite: a bound only ever
 /// moves outwards when it is rounded to an infinity, so it stays valid. The product of two
 /// 64-bit numbers is below it.
@@ -19,6 +21,13 @@ pub(crate) fn is_infinite(x: i128) -> bool {
 
 /// `a * bound` for a coefficient `a`, infinite when `bound` is or when it is too large.
 pub(crate) fn scale_bound(a: i128, bound: i128) -> i128 {
+    // Nearly every coefficient is one of these, and multiplying takes long.
+    if a == 1 {
+        return clip(bound);
+    }
+    if a == -1 {
+        return clip(bound.saturating_neg());
+    }
     if a == 0 || bound == 0 {
         return 0;
     }
@@ -32,17 +41,17 @@ pub(crate) fn scale_bound(a: i128, bound: i128) -> i128 {
 /// `sum coef * var + k`, with `terms` sorted by variable and free of zero coefficients.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Lin {
-    pub terms: Vec<(usize, i128)>,
+    pub terms: Few<(usize, i128), 3>,
     pub k: i128,
 }
 
 impl Lin {
     pub fn constant(k: i128) -> Lin {
-        Lin { terms: Vec::new(), k }
+        Lin { terms: Few::new(), k }
     }
 
     pub fn var(v: usize) -> Lin {
-        Lin { terms: vec![(v, 1)], k: 0 }
+        Lin { terms: [(v, 1)].into(), k: 0 }
     }
 
     pub fn as_const(&self) -> Option<i128> {
@@ -51,7 +60,7 @@ impl Lin {
 
     /// The variable this form is, when it is one.
     pub fn as_var(&self) -> Option<usize> {
-        match self.terms.as_slice() {
+        match &*self.terms {
             [(v, 1)] if self.k == 0 => Some(*v),
             _ => None,
         }
@@ -63,14 +72,19 @@ impl Lin {
 
     /// `self + m * other`; `None` when a number becomes too large.
     pub fn add_scaled(&self, other: &Lin, m: i128) -> Option<Lin> {
+        let times = |c: i128| match m {
+            1 => Some(c),
+            -1 => c.checked_neg(),
+            _ => c.checked_mul(m),
+        };
         let (mut a, mut b) = (self.terms.iter().peekable(), other.terms.iter().peekable());
-        let mut terms = Vec::with_capacity(self.terms.len().saturating_add(other.terms.len()));
+        let mut terms = Few::with_capacity(self.terms.len().saturating_add(other.terms.len()));
         loop {
             let (v, c) = match (a.peek().copied(), b.peek().copied()) {
                 (Some(&(va, ca)), Some(&(vb, cb))) if va == vb => {
                     a.next();
                     b.next();
-                    (va, ca.checked_add(cb.checked_mul(m)?)?)
+                    (va, ca.checked_add(times(cb)?)?)
                 }
                 (Some(&(va, ca)), Some(&(vb, _))) if va < vb => {
                     a.next();
@@ -82,7 +96,7 @@ impl Lin {
                 }
                 (_, Some(&(vb, cb))) => {
                     b.next();
-                    (vb, cb.checked_mul(m)?)
+                    (vb, times(cb)?)
                 }
                 (None, None) => break,
             };
@@ -93,7 +107,7 @@ impl Lin {
                 terms.push((v, c));
             }
         }
-        Some(Lin { terms, k: self.k.checked_add(other.k.checked_mul(m)?)? })
+        Some(Lin { terms, k: self.k.checked_add(times(other.k)?)? })
     }
 
     pub fn scale(&self, m: i128) -> Option<Lin> {
@@ -157,7 +171,7 @@ pub(crate) fn div_ceil(a: i128, b: i128) -> Option<i128> {
 /// are sorted by monomial (a sorted list of variables; the empty one is the constant term)
 /// and have no zero coefficient, so two polynomials are equal exactly when they are the
 /// same after collecting terms.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Poly {
     pub terms: Vec<(Vec<usize>, u64)>,
 }

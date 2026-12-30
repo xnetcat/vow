@@ -4,11 +4,13 @@ use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, OVERFLOWING,
 use vow_core::{Diag, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
+use crate::decide::follows;
 use crate::env::*;
 use crate::facts::{Atoms, Written};
 use crate::known::Types;
 use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
 use crate::member::{asked, asked_of, Known};
+use crate::numbers::{Fact, Number};
 use crate::termination;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -924,7 +926,7 @@ const LAST_TESTS: usize = 16;
 /// Whether `goal` follows from `hyps` without `tests`, some of them, or with one or two of those. The kernel writes the tests of sums in
 /// front of a statement after it has proved what stands behind it, each because some proof needs it. So another proof may have been
 /// found without it, and the solver can lose a proof when it gets one more fact. What follows from some of the facts follows from all.
-fn proved_from_fewer(hyps: &[vow_arith::Fact], tests: &[usize], goal: &vow_arith::Fact) -> bool {
+fn proved_from_fewer(hyps: &[Fact], tests: &[usize], goal: &Fact) -> bool {
     let with = |some: &[usize]| {
         let taken = hyps.iter().enumerate().filter(|(i, _)| !tests.contains(i) || some.contains(i));
         prove(&taken.map(|(_, h)| h.clone()).collect::<Vec<_>>(), goal)
@@ -941,7 +943,7 @@ fn proved_from_fewer(hyps: &[vow_arith::Fact], tests: &[usize], goal: &vow_arith
 /// number of steps from the goal through hypotheses that share an unknown. Dropping
 /// hypotheses only weakens what is assumed, so a proof from some of them is a proof; and
 /// the last attempt is the solver on all of them, so no proof is lost.
-fn prove(hyps: &[vow_arith::Fact], goal: &vow_arith::Fact) -> bool {
+fn prove(hyps: &[Fact], goal: &Fact) -> bool {
     let dist = distances(hyps, goal);
     let reach = |limit: usize| dist.iter().filter(|d| **d <= limit).count();
     let farthest = dist.iter().copied().filter(|d| *d != usize::MAX).max().unwrap_or(0);
@@ -957,7 +959,7 @@ fn prove(hyps: &[vow_arith::Fact], goal: &vow_arith::Fact) -> bool {
                 break;
             }
             let near: Vec<_> = hyps.iter().zip(&dist).filter(|(_, d)| **d <= limit).map(|(h, _)| h.clone()).collect();
-            if vow_arith::prove(&near, goal) {
+            if follows(&near, goal) {
                 return true;
             }
             if limit == farthest {
@@ -966,30 +968,24 @@ fn prove(hyps: &[vow_arith::Fact], goal: &vow_arith::Fact) -> bool {
             wanted = n.saturating_mul(4);
         }
     }
-    vow_arith::prove(hyps, goal)
+    follows(hyps, goal)
 }
 
 /// The distance of each hypothesis from the goal: 0 without unknowns, 1 when it shares one
 /// with the goal, one more than the nearest hypothesis it shares one with otherwise, and
 /// `usize::MAX` when nothing connects them.
-fn distances(hyps: &[vow_arith::Fact], goal: &vow_arith::Fact) -> Vec<usize> {
-    use vow_arith::{Expr, Fact};
+fn distances(hyps: &[Fact], goal: &Fact) -> Vec<usize> {
     let unknowns = |f: &Fact| {
         let mut out = Vec::new();
         let mut stack = vec![&f.lhs, &f.rhs];
-        while let Some(e) = stack.pop() {
-            match e {
-                Expr::Const(_) => {}
-                Expr::Atom(a) => out.push(*a),
-                Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) | Expr::Rem(a, b) => {
-                    stack.push(a);
-                    stack.push(b);
-                }
-                Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => stack.extend([&**a, &**b]),
-                Expr::Shl(a, b) | Expr::ShrU(a, b) | Expr::ShrS(a, b) => stack.extend([&**a, &**b]),
+        while let Some(n) = stack.pop() {
+            match n {
+                Number::Const(_) => {}
+                Number::Unknown(a) => out.push(*a),
                 // Counted down, so that a truth value is not taken for a number.
-                Expr::Flag(a) => out.push(!*a),
-                Expr::If(c, a, b) => stack.extend([&c.lhs, &c.rhs, &**a, &**b]),
+                Number::Flag(a) => out.push(!*a),
+                Number::Op(_, a, b) => stack.extend([&**a, &**b]),
+                Number::If(c, a, b) => stack.extend([&c.lhs, &c.rhs, &**a, &**b]),
             }
         }
         out
@@ -1033,17 +1029,18 @@ fn finds_type(t: &Term) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{distances, prove};
-    use vow_arith::{Expr, Fact, Rel};
+    use super::{distances, follows, prove};
+    use crate::numbers::Rel;
+    use crate::numbers::{Fact, Number};
 
-    fn lt(a: Expr, b: Expr) -> Fact {
+    fn lt(a: Number, b: Number) -> Fact {
         Fact { rel: Rel::Lt, lhs: a, rhs: b, holds: true }
     }
 
     #[test]
     fn hypotheses_are_ordered_by_distance_from_the_goal() {
-        let a = Expr::Atom;
-        let hyps = [lt(a(3), a(4)), lt(a(1), a(2)), lt(a(2), a(3)), lt(a(8), a(9)), lt(Expr::Const(1), Expr::Const(2))];
+        let a = Number::Unknown;
+        let hyps = [lt(a(3), a(4)), lt(a(1), a(2)), lt(a(2), a(3)), lt(a(8), a(9)), lt(Number::Const(1), Number::Const(2))];
         assert_eq!(distances(&hyps, &lt(a(0), a(1))), [3, 1, 2, usize::MAX, 0]);
     }
 
@@ -1051,15 +1048,15 @@ mod tests {
     /// contradiction that shares nothing with the goal.
     #[test]
     fn proofs_survive_the_selection() {
-        let a = Expr::Atom;
+        let a = Number::Unknown;
         let chain: Vec<Fact> = (0..60).map(|i| lt(a(i), a(i + 1))).collect();
         assert!(prove(&chain, &lt(a(20), a(23))));
         assert!(prove(&chain, &lt(a(0), a(60))));
         assert!(!prove(&chain, &lt(a(5), a(2))));
-        let apart: Vec<Fact> = (0..500).map(|i| lt(a(i), Expr::Const(100))).collect();
-        assert!(!vow_arith::prove(&apart, &lt(a(499), Expr::Const(200))));
-        assert!(prove(&apart, &lt(a(499), Expr::Const(200))));
-        assert!(!prove(&apart, &lt(a(499), Expr::Const(50))));
+        let apart: Vec<Fact> = (0..500).map(|i| lt(a(i), Number::Const(100))).collect();
+        assert!(!follows(&apart, &lt(a(499), Number::Const(200))));
+        assert!(prove(&apart, &lt(a(499), Number::Const(200))));
+        assert!(!prove(&apart, &lt(a(499), Number::Const(50))));
         let mut absurd = chain;
         absurd.extend([lt(a(80), a(81)), lt(a(81), a(80))]);
         assert!(prove(&absurd, &lt(a(90), a(91))));

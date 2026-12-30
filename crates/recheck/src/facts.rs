@@ -1,4 +1,4 @@
-//! Translation of normal forms into the facts of the arithmetic solver (LANGUAGE.md 8.1),
+//! Translation of normal forms into facts about numbers (LANGUAGE.md 8.1),
 //! written independently of the kernel's: a soundness bug would live here.
 //!
 //! A fact is `Eq(i64, a, b)`, or `Eq(Bool, c, true|false)` / `Eq(Bool, true|false, c)`
@@ -29,14 +29,12 @@
 //! atoms that are equal may be written differently in one that is not normal, so when all
 //! fail the normal forms decide. No two forms are mixed in one attempt.
 
-use vow_arith::{Exact, Expr, Fact, Rel};
 use vow_core::builtins::*;
 use vow_core::{Term, TermRef};
 
 use crate::env::{apps, mk, spine};
 use crate::machine::{Ctx, Machine, R};
-
-type BinOp = fn(Box<Expr>, Box<Expr>) -> Expr;
+use crate::numbers::{Fact, Number, Op, Rel};
 
 /// How a fact is written before it is translated.
 #[derive(Clone, Copy, PartialEq)]
@@ -106,11 +104,11 @@ fn binary(t: &TermRef) -> Option<(String, TermRef, TermRef)> {
 }
 
 /// `i64.div(a, b, proof)` or `i64.rem(a, b, proof)`: the operation, dividend and divisor.
-fn division(t: &TermRef) -> Option<(BinOp, TermRef, TermRef)> {
+fn division(t: &TermRef) -> Option<(Op, TermRef, TermRef)> {
     let (h, args) = spine(t);
-    let op: BinOp = match global_name(&h)? {
-        I64_DIV => Expr::Div,
-        I64_REM => Expr::Rem,
+    let op = match global_name(&h)? {
+        I64_DIV => Op::Div,
+        I64_REM => Op::Rem,
         _ => return None,
     };
     match args.as_slice() {
@@ -125,9 +123,9 @@ fn relation(name: &str) -> Option<Rel> {
         I64_LT => Some(Rel::Lt),
         I64_LE => Some(Rel::Le),
         // That the sum, difference or product over the integers is an `i64`.
-        I64_ADD_FITS => Some(Rel::Fits(Exact::Add)),
-        I64_SUB_FITS => Some(Rel::Fits(Exact::Sub)),
-        I64_MUL_FITS => Some(Rel::Fits(Exact::Mul)),
+        I64_ADD_FITS => Some(Rel::Fits(Op::Add)),
+        I64_SUB_FITS => Some(Rel::Fits(Op::Sub)),
+        I64_MUL_FITS => Some(Rel::Fits(Op::Mul)),
         _ => None,
     }
 }
@@ -135,7 +133,7 @@ fn relation(name: &str) -> Option<Rel> {
 impl Atoms {
     /// The unknown that `t` is. `t` is under `proofs` binders of proofs; `None` when it
     /// mentions one of them.
-    fn atom(&mut self, m: &Machine, t: &TermRef, sort: Sort, proofs: u32) -> R<Option<Expr>> {
+    fn atom(&mut self, m: &Machine, t: &TermRef, sort: Sort, proofs: u32) -> R<Option<Number>> {
         for i in 0..proofs {
             if m.has_free(t, i)? {
                 return Ok(None);
@@ -143,9 +141,9 @@ impl Atoms {
         }
         let holes = vec![mk(Term::Hole { span: vow_core::Span::NONE }); proofs as usize];
         let t = m.rebind(t, &holes, 0)?;
-        let (seen, unknown): (_, fn(u32) -> Expr) = match sort {
-            Sort::Number => (&mut self.terms, Expr::Atom),
-            Sort::Truth => (&mut self.truths, Expr::Flag),
+        let (seen, unknown): (_, fn(u32) -> Number) = match sort {
+            Sort::Number => (&mut self.terms, Number::Unknown),
+            Sort::Truth => (&mut self.truths, Number::Flag),
         };
         for (i, s) in seen.iter().enumerate() {
             if m.equal_but_proofs(s, &t)? {
@@ -158,7 +156,7 @@ impl Atoms {
 
     /// The solver term of `t` under `proofs` binders of proofs, or `None` when an atom in it
     /// mentions one of them.
-    fn value(&mut self, m: &Machine, t: &TermRef, sort: Sort, proofs: u32) -> R<Option<Expr>> {
+    fn value(&mut self, m: &Machine, t: &TermRef, sort: Sort, proofs: u32) -> R<Option<Number>> {
         let _g = m.enter()?;
         m.tick(1)?;
         if let Some(c) = choice(t) {
@@ -166,45 +164,45 @@ impl Atoms {
             if let Some(yes) = self.value(m, &c.yes, sort, under)? {
                 if let Some(no) = self.value(m, &c.no, sort, under)? {
                     let Some(test) = self.test(m, &c.scrut, true, proofs)? else { return Ok(None) };
-                    return Ok(Some(Expr::If(Box::new(test), Box::new(yes), Box::new(no))));
+                    return Ok(Some(Number::If(Box::new(test), Box::new(yes), Box::new(no))));
                 }
             }
             return self.atom(m, t, sort, proofs);
         }
         if sort == Sort::Truth {
             if let Some(b) = truth(t) {
-                return Ok(Some(Expr::Const(i64::from(b))));
+                return Ok(Some(Number::Const(i64::from(b))));
             }
             if binary(t).is_some_and(|(op, _, _)| relation(&op).is_some()) {
                 let Some(test) = self.test(m, t, true, proofs)? else { return Ok(None) };
-                return Ok(Some(Expr::If(Box::new(test), Box::new(Expr::Const(1)), Box::new(Expr::Const(0)))));
+                return Ok(Some(Number::If(Box::new(test), Box::new(Number::Const(1)), Box::new(Number::Const(0)))));
             }
             return self.atom(m, t, sort, proofs);
         }
         if let Term::Int { value, .. } = &**t {
-            return Ok(Some(Expr::Const(*value)));
+            return Ok(Some(Number::Const(*value)));
         }
         let operation = binary(t).and_then(|(op, a, b)| {
-            let mk: BinOp = match op.as_str() {
-                I64_ADD => Expr::Add,
-                I64_SUB => Expr::Sub,
-                I64_MUL => Expr::Mul,
-                I64_AND => Expr::And,
-                I64_OR => Expr::Or,
-                I64_XOR => Expr::Xor,
-                I64_SHL => Expr::Shl,
-                I64_SHR_U => Expr::ShrU,
-                I64_SHR_S => Expr::ShrS,
+            let op = match op.as_str() {
+                I64_ADD => Op::Add,
+                I64_SUB => Op::Sub,
+                I64_MUL => Op::Mul,
+                I64_AND => Op::And,
+                I64_OR => Op::Or,
+                I64_XOR => Op::Xor,
+                I64_SHL => Op::Shl,
+                I64_SHR_U => Op::ShrU,
+                I64_SHR_S => Op::ShrS,
                 _ => return None,
             };
-            Some((mk, a, b))
+            Some((op, a, b))
         });
-        let Some((mk, a, b)) = operation.or_else(|| division(t)) else {
+        let Some((op, a, b)) = operation.or_else(|| division(t)) else {
             return self.atom(m, t, sort, proofs);
         };
         let Some(x) = self.value(m, &a, sort, proofs)? else { return Ok(None) };
         let Some(y) = self.value(m, &b, sort, proofs)? else { return Ok(None) };
-        Ok(Some(mk(Box::new(x), Box::new(y))))
+        Ok(Some(Number::Op(op, Box::new(x), Box::new(y))))
     }
 
     /// The fact that the truth value `t` is `holds`; `proofs` as for `value`.
@@ -217,7 +215,7 @@ impl Atoms {
             }
         }
         let lhs = self.value(m, t, Sort::Truth, proofs)?;
-        Ok(lhs.map(|lhs| Fact { rel: Rel::Eq, lhs, rhs: Expr::Const(i64::from(holds)), holds: true }))
+        Ok(lhs.map(|lhs| Fact { rel: Rel::Eq, lhs, rhs: Number::Const(i64::from(holds)), holds: true }))
     }
 
     /// The fact a type in normal form states, if it is one.

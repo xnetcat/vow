@@ -4,21 +4,25 @@
 //! The solver is a function of the hypotheses in their order, the goal and the steps it may take, and has no state. The key is
 //! all three, written out so that no two questions have the same bytes ([`write`]), and it is compared in full: an answer
 //! is only given for the question that it was found for. What was forgotten is worked out again.
+//!
+//! A proof is written down when it is found, so that the second checker, which reads it, does not make the solver find it again.
 
 use std::cell::RefCell;
 
 use crate::num::Map;
-use crate::{counted, Exact, Expr, Fact, Rel};
+use crate::{worked_out, Exact, Expr, Fact, Rel, Told, MAX_STEPS};
 
-/// The bytes of all keys together. When they would be more, everything is forgotten.
+/// The bytes of all keys and certificates together. When they would be more, everything is forgotten.
 const MOST: usize = 4 << 20;
 /// The bytes of a question that is remembered.
 const LONGEST: usize = 1 << 13;
 
+/// Whether it was proved, the steps that took, and the certificate, if the proof has one.
+type Answer = (bool, u64, Option<Box<[u8]>>);
+
 #[derive(Default)]
 struct Known {
-    /// Whether it was proved, and the steps that took.
-    answers: Map<Box<[u8]>, (bool, u64)>,
+    answers: Map<Box<[u8]>, Answer>,
     bytes: usize,
     /// The questions that were asked, and how many of them were worked out.
     count: (u64, u64),
@@ -41,25 +45,47 @@ pub(crate) fn answer(hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
     let known = KNOWN.with(|k| {
         let mut k = k.borrow_mut();
         k.count.0 = k.count.0.saturating_add(1);
-        k.answers.get(key.as_deref()?).copied()
+        k.answers.get(key.as_deref()?).map(|a| (a.0, a.1))
     });
     if let Some(found) = known {
         return found;
     }
     // If this panics, nothing is kept.
-    let found = counted(64, hyps, goal, steps);
+    let mut told = Told::default();
+    let (proved, steps) = worked_out(64, hyps, goal, steps, key.is_some().then_some(&mut told));
     KNOWN.with(|k| {
         let mut k = k.borrow_mut();
         k.count.1 = k.count.1.saturating_add(1);
-        let Some(key) = key else { return };
-        k.bytes = k.bytes.saturating_add(key.len());
+    });
+    if let Some(key) = key {
+        let certificate = (proved && !told.missing).then(|| told.bytes.into());
+        keep(key, (proved, steps, certificate));
+    }
+    (proved, steps)
+}
+
+fn keep(key: Vec<u8>, answer: Answer) {
+    KNOWN.with(|k| {
+        let mut k = k.borrow_mut();
+        let size = key.len().saturating_add(answer.2.as_ref().map_or(0, |c| c.len()));
+        k.bytes = k.bytes.saturating_add(size);
         if k.bytes > MOST {
             k.answers.clear();
-            k.bytes = key.len();
+            k.bytes = size;
         }
-        k.answers.insert(key.into(), found);
+        k.answers.insert(key.into(), answer);
     });
-    found
+}
+
+/// Whether the solver proves `goal`, with a certificate. What was asked before and not proved is known.
+pub(crate) fn certificate(hyps: &[Fact], goal: &Fact) -> Option<Vec<u8>> {
+    let key = write(hyps, goal, MAX_STEPS);
+    match KNOWN.with(|k| k.borrow().answers.get(key.as_deref()?).cloned()) {
+        Some((false, ..)) => None,
+        Some((true, _, Some(told))) => Some(told.into()),
+        // Forgotten, or a proof that cannot be told: there may be another one that can.
+        _ => crate::certificate_width(64, hyps, goal),
+    }
 }
 
 /// The question as bytes: a tag for each node in front of its parts, whose number the tag says, and numbers of a fixed length.

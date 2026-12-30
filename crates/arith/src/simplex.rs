@@ -7,8 +7,10 @@
 //! cancel and a number above 0 is left that would have to be at most 0, there is no solution.
 //! A bound that the search asks for ([`Table::bounds`]) is read off a constraint too.
 
+use crate::few::Few;
 use crate::linear::{Answer, Deps, Row, ALWAYS};
 use crate::num::{gcd, Lin, Map};
+use crate::trace::{Beside, Trace, Why};
 use crate::Budget;
 
 /// Exchanges for one question at most: the rule for choosing them ends, but not always soon.
@@ -19,14 +21,14 @@ const MAX_EXCHANGES: usize = 200;
 const MAX_BOUND: i128 = 1 << 70;
 
 /// The contradiction that the sum of `rows` with these multipliers is; `None` when it is none.
-fn adds_up(rows: &[Row], sum: &[(usize, i128)]) -> Option<Answer> {
+fn adds_up(rows: &[Row], sum: &[(usize, i128)], tr: &mut Trace) -> Option<Answer> {
     let (mut total, mut deps): (Lin, Deps) = (Lin::constant(0), ALWAYS);
     for &(i, m) in sum {
         let row = rows.get(i).filter(|_| m > 0)?;
         total = total.add_scaled(&row.lin, m)?;
         deps |= row.deps;
     }
-    (total.as_const()? > 0).then_some(Answer::Absurd(deps))
+    (total.as_const()? > 0).then(|| Answer::Absurd(deps, Beside(tr.sum(|| sum.iter().filter_map(|&(i, m)| Some((rows.get(i)?.why.0, m)))))))
 }
 
 /// A bound of a quantity, and the constraint that says it.
@@ -49,7 +51,7 @@ pub(crate) struct Table {
     /// The quantities by number: the terms of a sum, the first with a positive coefficient.
     numbers: Map<Vec<(usize, i128)>, usize>,
     /// The terms of each.
-    terms: Vec<Vec<(usize, i128)>>,
+    terms: Vec<Few<(usize, i128), 3>>,
     lower: Vec<Bound>,
     upper: Vec<Bound>,
     /// Where a quantity is: a column or, counted down from the greatest number, a line.
@@ -137,15 +139,15 @@ impl Table {
 
     /// The bounds of a sum whose first coefficient is positive, each with the decisions of the
     /// constraint that says it. They are read off the constraints: the table only says which.
-    pub fn bounds(&self, terms: &[(usize, i128)]) -> [Option<(i128, Deps)>; 2] {
+    pub fn bounds(&self, terms: &[(usize, i128)]) -> [Option<(i128, Deps, Why)>; 2] {
         let Some(&of) = self.numbers.get(terms) else { return [None, None] };
         let row = |side: &[Bound]| self.rows.get(side.get(of).copied()??.1);
         // k - sum <= 0, and sum + k <= 0
         let low = row(&self.lower).filter(|r| {
             r.lin.terms.len() == terms.len() && r.lin.terms.iter().zip(terms).all(|(m, t)| m.0 == t.0 && Some(m.1) == t.1.checked_neg())
         });
-        let high = row(&self.upper).filter(|r| r.lin.terms == terms);
-        [low.map(|r| (r.lin.k, r.deps)), high.and_then(|r| Some((r.lin.k.checked_neg()?, r.deps)))]
+        let high = row(&self.upper).filter(|r| *r.lin.terms == *terms);
+        [low.map(|r| (r.lin.k, r.deps, r.why)), high.and_then(|r| Some((r.lin.k.checked_neg()?, r.deps, r.why)))]
     }
 
     /// The number of the sum `terms`.
@@ -181,7 +183,7 @@ impl Table {
             self.lines.push(sum);
         }
         self.numbers.insert(terms.to_vec(), self.lower.len());
-        self.terms.push(terms.to_vec());
+        self.terms.push(terms.iter().copied().collect());
         self.lower.push(None);
         self.upper.push(None);
         Some(self.lower.len().saturating_sub(1))
@@ -189,12 +191,12 @@ impl Table {
 
     /// Looks for values within all bounds. `None` when that takes too long or numbers become
     /// too large.
-    pub fn solve(&mut self, budget: &mut Budget) -> Option<Answer> {
+    pub fn solve(&mut self, budget: &mut Budget, tr: &mut Trace) -> Option<Answer> {
         // A quantity whose bounds contradict each other.
         for (l, u) in self.lower.iter().zip(&self.upper) {
             if let (Some((l, i)), Some((u, j))) = (l, u) {
                 if l > u {
-                    return adds_up(&self.rows, &[(*i, 1), (*j, 1)]);
+                    return adds_up(&self.rows, &[(*i, 1), (*j, 1)], tr);
                 }
             }
         }
@@ -203,7 +205,7 @@ impl Table {
             match self.step(budget)? {
                 Step::Exchanged => {}
                 Step::Solved => return Some(Answer::Open),
-                Step::Stuck(sum) => return adds_up(&self.rows, &sum),
+                Step::Stuck(sum) => return adds_up(&self.rows, &sum, tr),
             }
         }
         None
@@ -377,7 +379,7 @@ mod tests {
     }
 
     fn row(seed: &mut u64) -> Row {
-        let mut terms = Vec::new();
+        let mut terms = Few::new();
         for v in 0..4 {
             let a = random(seed, 7) - 3;
             if a != 0 && (random(seed, 2) == 0 || terms.is_empty()) {
@@ -390,7 +392,7 @@ mod tests {
         let lin = Lin { terms, k: random(seed, 21) - 10 };
         let g = i128::try_from(lin.gcd()).expect("a small number");
         let lin = if lin.k.rem_euclid(g) == 0 { lin.divided(g).expect("divisible") } else { lin };
-        Row { lin, deps: 1 << random(seed, 60) }
+        Row { lin, deps: 1 << random(seed, 60), why: Beside(0) }
     }
 
     /// The bounds that the table knows are the best that single constraints say.
@@ -399,7 +401,7 @@ mod tests {
             let up = r.lin.terms[0].1 > 0;
             let sum = if up { r.lin.clone() } else { r.lin.scale(-1).expect("small numbers") };
             let bound = |r: &Row| if up { -r.lin.k } else { r.lin.k };
-            let (b, deps) = t.bounds(&sum.terms)[usize::from(up)].expect("a constraint says one");
+            let (b, deps, _) = t.bounds(&sum.terms)[usize::from(up)].expect("a constraint says one");
             let same: Vec<&Row> = rows.iter().filter(|s| s.lin.terms == r.lin.terms).collect();
             assert!(same.iter().any(|s| bound(s) == b && s.deps == deps), "{b} {deps} {rows:?}");
             assert!(same.iter().all(|s| if up { b <= bound(s) } else { b >= bound(s) }), "{b} {rows:?}");
@@ -407,7 +409,7 @@ mod tests {
     }
 
     fn solved(t: &mut Table) -> bool {
-        let answer = t.solve(&mut Budget { left: 1 << 40 }).expect("an answer for small numbers");
+        let answer = t.solve(&mut Budget { left: 1 << 40 }, &mut Trace::default()).expect("an answer for small numbers");
         let below = |l: &Lin| {
             let value = |v: usize| t.value(v).expect("a value");
             let scale: i128 = l.terms.iter().map(|x| value(x.0).1).product();
@@ -461,18 +463,18 @@ mod tests {
     fn a_wrong_certificate_is_refused() {
         // x <= 3 and x >= 5
         let rows = [
-            Row { lin: Lin { terms: vec![(0, 1)], k: -3 }, deps: 1 },
-            Row { lin: Lin { terms: vec![(0, -1)], k: 5 }, deps: 4 },
-            Row { lin: Lin { terms: vec![(0, -1)], k: 3 }, deps: 2 },
+            Row { lin: Lin { terms: [(0, 1)].into(), k: -3 }, deps: 1, why: Beside(0) },
+            Row { lin: Lin { terms: [(0, -1)].into(), k: 5 }, deps: 4, why: Beside(0) },
+            Row { lin: Lin { terms: [(0, -1)].into(), k: 3 }, deps: 2, why: Beside(0) },
         ];
-        assert_eq!(adds_up(&rows, &[(0, 1), (1, 1)]), Some(Answer::Absurd(5)));
-        assert_eq!(adds_up(&rows, &[(0, 2), (1, 2)]), Some(Answer::Absurd(5)));
+        assert_eq!(adds_up(&rows, &[(0, 1), (1, 1)], &mut Trace::default()), Some(Answer::Absurd(5, Beside(0))));
+        assert_eq!(adds_up(&rows, &[(0, 2), (1, 2)], &mut Trace::default()), Some(Answer::Absurd(5, Beside(0))));
         // 3 <= 3; an unknown is left; no constraint; a multiplier that turns it around.
-        assert_eq!(adds_up(&rows, &[(0, 1), (2, 1)]), None);
-        assert_eq!(adds_up(&rows, &[(0, 1), (1, 2)]), None);
-        assert_eq!(adds_up(&rows, &[(0, 1), (3, 1)]), None);
-        assert_eq!(adds_up(&rows, &[(0, 1), (1, 1), (2, 0)]), None);
-        assert_eq!(adds_up(&rows, &[(1, -1), (2, 1)]), None);
-        assert_eq!(adds_up(&rows, &[]), None);
+        assert_eq!(adds_up(&rows, &[(0, 1), (2, 1)], &mut Trace::default()), None);
+        assert_eq!(adds_up(&rows, &[(0, 1), (1, 2)], &mut Trace::default()), None);
+        assert_eq!(adds_up(&rows, &[(0, 1), (3, 1)], &mut Trace::default()), None);
+        assert_eq!(adds_up(&rows, &[(0, 1), (1, 1), (2, 0)], &mut Trace::default()), None);
+        assert_eq!(adds_up(&rows, &[(1, -1), (2, 1)], &mut Trace::default()), None);
+        assert_eq!(adds_up(&rows, &[], &mut Trace::default()), None);
     }
 }

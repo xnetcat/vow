@@ -2301,7 +2301,8 @@ enumerates paths, on 60,000 random terms; the second checker has the rule in `cr
 
 ### 8.1 Arithmetic automation: `auto`
 
-`auto` is a proof found by the arithmetic solver (`crates/arith`, part of the trusted base). It
+`auto` is a proof found by the arithmetic solver (`crates/arith`). The first checker believes the solver. The second one asks it for a
+**certificate**, a list of steps such as "2 times this fact plus that one", and accepts the proof only when its own reader follows each step to a contradiction. It
 must be checked against a known goal. The goal and every hypothesis in scope are put in normal
 form. A **fact** is an equation or comparison of `i64` terms (`Eq(Bool, c, true)`,
 `Eq(Bool, c, false)` with `c` made of `i64.eq`, `i64.lt`, `i64.le`, `&&`, `||` and `!`, or
@@ -2365,7 +2366,8 @@ diagnostic says so, and a `ghost let` with a step in between helps. Facts that d
 be in scope: they only cost steps. That the proof does not matter is sound because `Eq(Bool, a, b)`
 has at most one value (`sort.same_proof` in `std/sort.vow` for `b = true`). The rules and their
 arguments are at the top of `crates/arith/src/lib.rs`; its tests compare it with an exhaustive check
-on narrow widths and with random values on 64 bits.
+on narrow widths and with random values on 64 bits. The steps of a certificate are listed at the top of `crates/recheck/src/certificate.rs`. That file and those
+beside it share no code with the solver.
 
 ### 8.2 Laws and fields
 
@@ -2721,7 +2723,7 @@ checks, since every index is proved; a program with axioms of its own gets them 
 
 A declaration is *verified* only when the kernel and the second checker (`crates/recheck`, written
 separately from this document) both accept it. The second checker re-checks the kernel's elaborated
-form, ownership included. `--no-recheck` turns it off.
+form, ownership included. For arithmetic it reads the steps of the proof (8.1). With `--no-recheck`, which turns it off, the solver is believed.
 
 The parser and the elaborator run only once, and what they get wrong both checkers would check. So the second checker
 reads the *statement* of each declaration again from its file, with a parser of its own (`crates/recheck/src/read.rs`),
