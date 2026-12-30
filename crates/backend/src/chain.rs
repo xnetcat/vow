@@ -7,6 +7,8 @@
 //! **Both are the same unless a sum does not fit.** `min(b, old) + k` is `min(b + k, old + k)` if neither of these wraps around. Whether one does is
 //! tested, and a block that is seldom run ([`Block::rare`](crate::mir::Block)) computes it as it was written, with its test for a sum that ends the
 //! program. The tests cost two instructions that the processor guesses right, and nobody waits for them.
+//!
+//! All of this is where the test was that ends the program: what is in front of it, such as output or another test, comes before it still.
 
 use crate::mir::{BinOp, Cc, Cfg, Cond, Edge, Fun, Inst, Op, Term, B, NONE, V};
 
@@ -107,8 +109,7 @@ fn find(f: &Fun, cfg: &Cfg) -> Option<Found> {
                     continue;
                 }
                 let Some((_, c, d)) = extreme(&block.insts[inner]).filter(|e| e.0 == more) else { continue };
-                // Everything is there where the first of these steps is.
-                let first = test.into_iter().chain(sum.map(|s| s.0)).min().unwrap_or(outer);
+                let first = place(sum, test, outer);
                 if first <= inner || at(a, outer).is_some_and(|k| k >= first) {
                     continue;
                 }
@@ -127,6 +128,12 @@ fn find(f: &Fun, cfg: &Cfg) -> Option<Found> {
         }
     }
     None
+}
+
+/// Where the new steps are, and `a` has to be known. A test stays where it is, as what is in front of it may be seen. A sum may be there before it,
+/// where the same one is needed without a test, but only the outer choice asks for it, so it can wait.
+fn place(sum: Option<(usize, i64)>, test: Option<usize>, outer: usize) -> usize {
+    test.or(sum.map(|s| s.0)).unwrap_or(outer)
 }
 
 /// The values of a loop through which its result `new` comes back to itself in the next turn.
@@ -181,7 +188,7 @@ fn rewrite(f: &mut Fun, g: &Found) {
         f.blocks[block as usize].insts = insts;
         return;
     };
-    let first = g.test.map_or(sum, |t| t.min(sum));
+    let first = place(g.sum, g.test, g.outer);
     // As it was, for sums that do not fit.
     let mut slow: Vec<Inst> = Vec::new();
     let mut places = vec![g.inner, sum, g.outer];
@@ -193,8 +200,8 @@ fn rewrite(f: &mut Fun, g: &Found) {
     let as_written = f.fresh();
     let Some(Inst::Select { dst, .. }) = slow.last_mut() else { unreachable!("the outer choice is the last one") };
     *dst = as_written;
-    // The inner choice stood in front of `first`.
-    let tail = insts.split_off(first - 1);
+    // The inner choice stood in front of `first`, and the sum may have.
+    let tail = insts.split_off(first - 1 - usize::from(sum < first));
     let [b1, old1, near, quick] = [0; 4].map(|_| f.fresh());
     let plus = |dst: V, a: Op| Inst::Bin { op: BinOp::Add, dst, a, b: Op::I(k) };
     insts.extend([plus(b1, b), plus(old1, old)]);
@@ -220,6 +227,14 @@ mod tests {
 
     /// `do { a = [i]; b = [i + 8]; inner = min(b, old); sum = inner + 1; new = outer(a, sum); WHAT; old = new; i = i - 1 } while (0 < i)`
     fn table(stops: bool, more: bool, what: impl Fn(V, V) -> Vec<Inst>) -> (Fun, bool) {
+        let mut f = as_written(false, stops, more, 1, what);
+        let changed = run(&mut f);
+        crate::mopt::check(&f, "chain");
+        (f, changed)
+    }
+
+    /// The same before the pass, with `inner` as `new` is if `both`, and with `+ by`.
+    fn as_written(both: bool, stops: bool, more: bool, by: i64, what: impl Fn(V, V) -> Vec<Inst>) -> Fun {
         let mut f = Fun::default();
         let [times, i, old, a, b, inner, sum, new, less] = [(); 9].map(|()| f.fresh());
         f.params = vec![times];
@@ -227,20 +242,87 @@ mod tests {
         let turn = |i, old| Edge { to: 1, args: vec![i, old] };
         let load = |dst: V, disp: i64| Inst::Load { wide: true, dst, addr: Addr { disp, ..Addr::of(v(i)) } };
         f.add_block(vec![], vec![], Term::Jmp(turn(v(times), Op::I(5))));
-        let mut insts = vec![load(a, 0), load(b, 8), choose(false, inner, v(b), v(old))];
+        let mut insts = vec![load(a, 0), load(b, 8), choose(both && more, inner, v(b), v(old))];
         if stops {
-            insts.push(Inst::Fits { op: BinOp::Add, a: v(inner), b: Op::I(1), text: 64 });
+            insts.push(Inst::Fits { op: BinOp::Add, a: v(inner), b: Op::I(by), text: 64 });
         }
-        insts.push(Inst::Bin { op: BinOp::Add, dst: sum, a: v(inner), b: Op::I(1) });
+        insts.push(Inst::Bin { op: BinOp::Add, dst: sum, a: v(inner), b: Op::I(by) });
         insts.push(choose(more, new, v(a), v(sum)));
         insts.extend(what(sum, new));
         insts.push(Inst::Bin { op: BinOp::Sub, dst: less, a: v(i), b: Op::I(1) });
         let goes_on = Cond::cmp(Cc::G, v(less), Op::I(0));
         f.add_block(vec![i, old], insts, Term::Br { cond: goes_on, t: turn(v(less), v(new)), f: Edge { to: 2, args: vec![] } });
         f.add_block(vec![], vec![], Term::Ret(vec![]));
-        let changed = run(&mut f);
-        crate::mopt::check(&f, "chain");
-        (f, changed)
+        f
+    }
+
+    /// One turn of the loop in block 1: the next `old`, or `None` if the program ends, and whether a block ran that is rare. Every load gives the
+    /// next one of `loads`.
+    fn one_turn(f: &Fun, old: i64, loads: [i64; 2]) -> (Option<i64>, bool) {
+        let mut vals = vec![0; f.nv as usize];
+        let mut loads = loads.into_iter();
+        vals[f.blocks[1].params[1] as usize] = old;
+        // More turns follow.
+        vals[f.blocks[1].params[0] as usize] = 9;
+        let (mut at, mut rare) = (1, false);
+        loop {
+            let block = &f.blocks[at];
+            rare |= block.rare;
+            for i in &block.insts {
+                let of = |o: &Op| match o {
+                    Op::I(k) => *k,
+                    Op::V(v) => vals[*v as usize],
+                    Op::F(_) => unreachable!("no floats here"),
+                };
+                let (dst, val) = match i {
+                    Inst::Load { dst, .. } => (*dst, loads.next().expect("two loads")),
+                    Inst::Bin { op: BinOp::Add, dst, a, b } => (*dst, of(a).wrapping_add(of(b))),
+                    Inst::Bin { op: BinOp::Sub, dst, a, b } => (*dst, of(a).wrapping_sub(of(b))),
+                    Inst::Select { dst, cond, t, f } => (*dst, of(if cond.cc.eval(of(&cond.a), of(&cond.b)) { t } else { f })),
+                    Inst::Fits { a, b, .. } if of(a).checked_add(of(b)).is_none() => return (None, rare),
+                    Inst::Fits { .. } => continue,
+                    i => unreachable!("{i:?}"),
+                };
+                vals[dst as usize] = val;
+            }
+            let of = |o: &Op| if let Op::V(v) = o { vals[*v as usize] } else { unreachable!("{o:?}") };
+            let edge = match &block.term {
+                Term::Jmp(e) => e,
+                Term::Br { cond, t, f } => {
+                    let b = if let Op::I(k) = cond.b { k } else { of(&cond.b) };
+                    if cond.cc.eval(of(&cond.a), b) {
+                        t
+                    } else {
+                        f
+                    }
+                }
+                t => unreachable!("{t:?}"),
+            };
+            if edge.to == 1 {
+                return (Some(of(&edge.args[1])), rare);
+            }
+            let given: Vec<i64> = edge.args.iter().map(of).collect();
+            at = edge.to as usize;
+            f.blocks[at].params.iter().zip(given).for_each(|(p, x)| vals[*p as usize] = x);
+        }
+    }
+
+    /// The block beside the loop runs where one of the sums does not fit, and only there.
+    #[test]
+    fn sums_that_fit_take_the_short_way() {
+        const NUMBERS: [i64; 9] = [i64::MIN, i64::MIN + 1, i64::MIN + 3, -7, 0, 5, i64::MAX - 3, i64::MAX - 1, i64::MAX];
+        for (stops, more, by) in [false, true].into_iter().flat_map(|s| [(s, false, 1), (s, true, 1), (s, false, -3), (s, true, -3)]) {
+            let written = as_written(true, stops, more, by, |_, _| vec![]);
+            let mut f = written.clone();
+            assert!(run(&mut f), "{f:?}");
+            for a in NUMBERS {
+                for (b, old) in NUMBERS.into_iter().flat_map(|b| NUMBERS.map(|old| (b, old))) {
+                    let (new, rare) = one_turn(&f, old, [a, b]);
+                    assert_eq!(new, one_turn(&written, old, [a, b]).0, "{a} {b} {old} {by}");
+                    assert_eq!(rare, b.checked_add(by).is_none() || old.checked_add(by).is_none(), "{b} + {by} and {old} + {by}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -7,6 +7,17 @@ use common::*;
 const A: i64 = 4096;
 /// How many numbers are in memory.
 const N: i64 = 64;
+/// What sums that end the program say.
+const TEXTS: [i64; 2] = [8192, 8256];
+
+fn texts() -> [(i64, Vec<u8>); 2] {
+    [0, 1].map(|k| message(TEXTS[k], &format!("{STOPPED}sum {k}\n")))
+}
+
+/// `a + k`, which ends the program with a text if it does not fit.
+fn checked(a: Expr, k: i64, text: usize) -> Expr {
+    prim(PrimOp::AddOrStop, vec![a, int(k), int(TEXTS[text])])
+}
 
 fn two(op: PrimOp, a: Expr, b: Expr) -> Expr {
     prim(op, vec![a, b])
@@ -49,8 +60,8 @@ fn program(seed: u64) -> Program {
     pb.define(turn, |fb, p| {
         let i = p[0].clone();
         let mut steps: Vec<(LocalId, Expr)> = Vec::new();
-        let mut bind = |fb: &mut Fb, x: Expr| {
-            let l = fb.fresh(Ty::I64);
+        let mut bind = |fb: &mut Fb, ty: Ty, x: Expr| {
+            let l = fb.fresh(ty);
             steps.push((l, x));
             Expr::Local(l)
         };
@@ -68,12 +79,31 @@ fn program(seed: u64) -> Program {
                     1 => int(number(&mut rng)),
                     _ => at(rng.below(4) as i64),
                 };
-                let b = bind(fb, b);
+                let b = bind(fb, Ty::I64, b);
                 let inner = choice(&mut rng, more, b, old.clone());
-                let mut x = bind(fb, inner);
+                let mut x = bind(fb, Ty::I64, inner);
                 if rng.chance(75) {
                     let k = [1, 1, -1, 3, -3, 1 << 20, 1 << 40, i64::MIN][rng.below(8)];
-                    x = bind(fb, add(x.clone(), int(k)));
+                    let made = add(x.clone(), int(k));
+                    if rng.chance(25) {
+                        // The same sum twice, once with a test, and between them what may not change places with the test.
+                        let test = checked(x.clone(), k, 0);
+                        let (first, second) = if rng.chance(75) { (made, test) } else { (test, made) };
+                        x = bind(fb, Ty::I64, first);
+                        for _ in 0..1 + rng.below(2) {
+                            if rng.chance(50) {
+                                let shown = print(add(i.clone(), int(c as i64)));
+                                bind(fb, Ty::Unit, shown);
+                            } else {
+                                let other = [i.clone(), p[1].clone(), p[2 + rng.below(chains)].clone()][rng.below(3)].clone();
+                                bind(fb, Ty::I64, checked(other, 3, 1));
+                            }
+                        }
+                        let second = bind(fb, Ty::I64, second);
+                        x = if rng.chance(50) { x } else { second };
+                    } else {
+                        x = bind(fb, Ty::I64, made);
+                    }
                 }
                 let a = match rng.below(8) {
                     0 => p[2 + rng.below(chains)].clone(),
@@ -84,14 +114,14 @@ fn program(seed: u64) -> Program {
                 if rng.chance(15) {
                     sum = add(sum, x.clone());
                 }
-                let a = bind(fb, a);
+                let a = bind(fb, Ty::I64, a);
                 let outer = choice(&mut rng, more, a, x);
-                old = bind(fb, outer);
+                old = bind(fb, Ty::I64, outer);
             }
             sum = add(mul(sum, int(31)), old.clone());
             news.push(old);
         }
-        let sum = bind(fb, sum);
+        let sum = bind(fb, Ty::I64, sum);
         // A chain may go on in the place of another one.
         if rng.chance(20) {
             news.reverse();
@@ -109,7 +139,53 @@ fn program(seed: u64) -> Program {
     });
     let mut p = pb.finish(main);
     p.data = vec![(A, data)];
+    p.data.extend(texts());
     p
+}
+
+/// `m = min(MAX - 2 + i, old); y = m + 1; BETWEEN; test that m + 1 fits; old = min(MAX, y)` for `i` from 0. In the second turn `m + 1` is the largest
+/// number, and in the third it does not fit.
+fn late(ty: Ty, between: fn(&Expr) -> Expr) -> Program {
+    let mut pb = ProgramBuilder::new();
+    let turn = pb.declare("turn", &[Ty::I64; 2], Ty::I64);
+    let min = |a: Expr, b: Expr| if_(two(PrimOp::Lt, a.clone(), b.clone()), a, b, Ty::I64);
+    pb.define(turn, |fb, p| {
+        let (i, old) = (p[0].clone(), p[1].clone());
+        // From memory, so that nobody knows what fits.
+        let numbers = [0, 1].map(|k| load64(add(int(A + 64 * k), mul(i.clone(), int(8)))));
+        let [first, last] = numbers;
+        let next = fb.let_(Ty::I64, first, |fb, first| {
+            fb.let_(Ty::I64, last, |fb, last| {
+                fb.let_(Ty::I64, min(first, old.clone()), |fb, m| {
+                    fb.let_(Ty::I64, add(m.clone(), int(1)), |fb, y| {
+                        let again = call(turn, vec![add(i.clone(), int(1)), min(last, y)]);
+                        let test = fb.let_(Ty::I64, checked(m, 1, 0), |_, _| again);
+                        fb.let_(ty, between(&i), |_, _| test)
+                    })
+                })
+            })
+        });
+        if_(lt(i, int(5)), next, old, Ty::I64)
+    });
+    let main = pb.func("main", &[], Ty::I64, |fb, _| {
+        let r = print(call(turn, vec![int(0), int(i64::MAX)]));
+        fb.seq(r, int(0))
+    });
+    let mut p = pb.finish(main);
+    let numbers = (0..8).map(|i| i64::MAX - 2 + i64::min(i, 2)).chain([i64::MAX; 8]);
+    p.data = vec![(A, numbers.flat_map(i64::to_le_bytes).collect())];
+    p.data.extend(texts());
+    p
+}
+
+/// A sum that stands in front of its test: what is between the two comes before the program ends. `check` compares the text at the end, too.
+#[test]
+fn what_stands_in_front_of_a_test_stays_there() {
+    let seen = |name: &str, p: Program| String::from_utf8(check(name, p).output).expect("text");
+    assert_eq!(seen("output in front of a test", late(Ty::Unit, |i| print(i.clone()))), "0\n1\n2\n");
+    // This one does not fit in the third turn, either.
+    let other = late(Ty::I64, |i| checked(add(i.clone(), int(i64::MAX - 4)), 3, 1));
+    assert_eq!(seen("a test in front of a test", other), "");
 }
 
 /// A quarter of them also with sums that end the program (`check_all`), at which it must not go by.
