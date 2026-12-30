@@ -2664,7 +2664,8 @@ Lowering (`crates/lower`) does this:
 - `vow check` reports these errors for every `extern` and `export`, reached from `main` or not, and
   whatever the build target.
 - The module exports its memory as `memory` whenever it has one.
-- `vow build --emit obj|lib|shared` makes a library for C of the exports ([`FFI.md`](FFI.md#calling-vow-from-c)).
+- `vow build --emit obj|lib|shared` makes a library for C of the exports ([`FFI.md`](FFI.md#calling-vow-from-c)). An `export` there can also have several linear values, structs, arrays whose
+  length is another parameter, functions of C as `proc`s and results in parts. `vow check` accepts these, and a build for WebAssembly refuses them with the codes above.
 
 ### 9.5 Targets and optimisation
 
@@ -3445,8 +3446,8 @@ code is missing here):
 | `E3013` | A function or data type needs too many instances: it calls itself with ever new type or function arguments |
 | `E3014` | An `extern proc` whose signature the host interface does not allow (9.4) |
 | `E3015` | An `export` function whose signature or name the host interface does not allow (9.4) |
-| `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter |
-| `E3056` | An `export` function with more than one linear parameter besides strings |
+| `E3055` | An `export` function with a linear parameter or result whose type depends on another parameter. In a library for C an array may |
+| `E3056` | An `export` function with more than one linear parameter besides strings, but for a library for C |
 | `E3057` | An `export` function with a name that belongs to the runtime (`vow.*`) |
 | `E3058` | A program without the exports `page.start`, `page.step` and `page.stop`, or with ones that do not fit together, built with `--target web` |
 | `E3060` | A page (`--target web`) that sends to a channel or receives from one outside of a `spawn`: its thread must not wait |

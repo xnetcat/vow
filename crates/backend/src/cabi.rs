@@ -80,14 +80,17 @@ pub(crate) enum Shape<'a> {
     Value(&'a CValue),
     /// The `...` begins.
     Rest,
+    /// Nothing that is passed.
+    Nothing,
 }
 
 /// The shape of a parameter of C.
 pub(crate) fn shape(p: &Pass) -> Shape<'_> {
     match p {
         Pass::Value(v) => Shape::Value(v),
-        Pass::Address | Pass::In(_) | Pass::Out(_) | Pass::InOut(_) | Pass::Is(_) | Pass::Function(_) => Shape::Word,
+        Pass::Address | Pass::Memory | Pass::In(_) | Pass::Out(_) | Pass::InOut(_) | Pass::Is(_) | Pass::Function(_) => Shape::Word,
         Pass::Rest => Shape::Rest,
+        Pass::Target => Shape::Nothing,
     }
 }
 
@@ -245,6 +248,7 @@ pub(crate) fn plan(abi: Abi, args: &[Shape], ret: Option<&CValue>) -> Plan {
     for a in args {
         match a {
             Shape::Rest => p.rest = true,
+            Shape::Nothing => {}
             Shape::Word => {
                 let to = p.word();
                 given.push(Given::Pieces(vec![Piece { at: 0, bytes: 8, to }]));
@@ -273,7 +277,7 @@ pub(crate) fn only_numbers(f: &Foreign) -> bool {
     let plain = |p: &Pass| match p {
         Pass::Value(v) => !v.structure,
         Pass::Address | Pass::Is(_) | Pass::Function(_) | Pass::Rest => true,
-        Pass::In(_) | Pass::Out(_) | Pass::InOut(_) => false,
+        Pass::In(_) | Pass::Out(_) | Pass::InOut(_) | Pass::Memory | Pass::Target => false,
     };
     f.args.iter().all(plain) && f.ret.as_ref().is_none_or(|v| !v.structure)
 }

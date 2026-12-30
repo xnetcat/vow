@@ -264,9 +264,16 @@ A `const` in the `where` has its value there. The tables and texts of a library 
 | Vow | C |
 |---|---|
 | `i64`, `f64`, `Bool`, result `Unit` | `int64_t`, `double`, `bool`, `void` |
+| `m: Month`, a number with a condition | `int64_t m`; the function tests the condition |
 | parameter `Str` or `ref Str` | `const char *s, size_t s_size`; the function copies the bytes |
 | result `Str` | `char *`, which the caller gives to `free()`. A last parameter `size_t *size` gets the number of bytes, unless it is null. A zero follows the text |
-| at most one parameter, and the result, of a linear type | a pointer to a struct without contents |
+| `p: geo.Point`, a type with one constructor and without `Own` | `geo_Point p`, a `struct` with the same fields ([Structs](#structs)) |
+| `ref p: ptr.To(geo.Point)` | `const geo_Point *p` |
+| `p: ptr.To(geo.Point)`, given back in the result | `geo_Point *p`, which the function changes |
+| `ref a: Array(T, n)`, where `n` is another parameter | `const T *a`, without a copy ([Arrays](#arrays)) |
+| `a: Array(T, n)`, given back in the result | `T *a`, which the function changes |
+| any other linear type | a pointer to a struct without contents ([Values that C holds](#values-that-c-holds)) |
+| `f: proc(x: f64) -> f64` | `double (*f)(void *data, double x), void *f_data` ([Functions of C](#functions-of-c)) |
 
 - Every name in C starts with that of the library, which is that of the file: in `series.vow` both `series.mean` and `mean` become `series_mean`, and
   `stats.mean` becomes `series_stats_mean`. So a function does not take the place of one that the host or its C library calls.
@@ -279,7 +286,144 @@ A `const` in the `where` has its value there. The tables and texts of a library 
 - A parameter whose name is a word or a macro in C or C++ has another one in the header (`linux_` for `linux`), and the comment says so.
 - No function gives C a part of what it was lent: an `export` with the result `-> ref T` is `E2550`, because C would not know how long it may use
   it. Give a copy (`Str.clone`). The same holds for a proc that C calls (`E2050`) and for the result of an `extern "C" proc` (`E2550`).
-- A function with `T` takes the value: the pointer is not valid any more. One with `ref T` leaves it.
+
+`curve.vow` has a struct, arrays, a value that C holds and a function of C:
+
+```vow
+import "std/vec.vow";
+
+type curve.Point { point(x: f64, y: f64) }
+
+/// How long the way through the points is.
+export proc curve.length(n: i64, ref points: Array(curve.Point, n)) -> f64 {
+  loop (i: i64 = 1, sum: f64 = 0.0) -> f64 where 1 <= i {
+    if i < n {
+      let a = points[i - 1];
+      let b = points[i];
+      let dx = b.x -. a.x;
+      let dy = b.y -. a.y;
+      continue(i + 1, sum +. f64.sqrt(dx *. dx +. dy *. dy))
+    } else { break(sum) }
+  }
+}
+
+/// Moves every point.
+export proc curve.move(n: i64, points: Array(curve.Point, n), by: curve.Point) -> Array(curve.Point, n) {
+  loop (i: i64 = 0, points: Array(curve.Point, n) = points) -> Array(curve.Point, n) where 0 <= i {
+    if i < n {
+      let p = points[i];
+      continue(i + 1, Array.set(points, i, curve.Point.point(p.x +. by.x, p.y +. by.y)))
+    } else { break(points) }
+  }
+}
+
+/// The points of a function from 0 to `n - 1`.
+export proc curve.sample(n: i64, f: proc(x: f64) -> f64) -> vec.Vec(curve.Point) where n in 0..=1000 {
+  loop (i: i64 = 0, all: vec.Vec(curve.Point) = vec.new(curve.Point)) -> vec.Vec(curve.Point) where 0 <= i {
+    if i < n {
+      let x = f64.from_i64(i);
+      let y = f(x);
+      continue(i + 1, vec.push(all, curve.Point.point(x, y)))
+    } else { break(all) }
+  }
+}
+```
+
+`vow build curve.vow --emit obj` writes `curve.o` and `curve.h`. `main.c`, built with `cc main.c curve.o -o main`:
+
+```c
+#include "curve.h"
+#include <stdio.h>
+
+static double times(void *factor, double x) { return x * *(const double *)factor; }
+
+int main(void) {
+    curve_Point p[] = {{0, 0}, {3, 4}, {3, 5}};
+    printf("%g\n", curve_length(3, p));
+    curve_move(3, p, (curve_Point){10, 1});
+    printf("%g %g\n", p[2].x, p[2].y);
+
+    double factor = 2;
+    curve_vec_Vec_curve_Point *line = curve_sample(5, times, &factor);
+    const curve_Point *q = curve_vec_Vec_curve_Point_data(line);
+    printf("%g %g\n", q[4].x, q[4].y);
+    printf("%g\n", curve_length(5, q));
+    curve_vec_Vec_curve_Point_free(line);
+}
+```
+
+```text
+6
+13 6
+4 8
+8.94427
+```
+
+### Structs
+
+A type with one constructor whose fields are numbers, `Bool`s or other such types is a `struct` in the header, by value as a parameter, as a result, in an array and
+in a function of C. Its fields have the names and the order that they have in Vow. An `i64`, an `f64` and a `Bool` are `int64_t`, `double` and `bool`. A number with a condition
+has the narrowest type that holds it: `u8` is `uint8_t`, `i32` is `int32_t`, `type Percent = i64 where self in 0..=100` is `uint8_t`, and an `f32` is a `float`. A `ghost` field is not there.
+The header tests the size of each struct and the place of each field with `_Static_assert`, or `static_assert` in C++.
+
+The function tests the conditions of the fields when it is called, and `ghost` fields that are an `Eq(Bool, .., true)`. A type with a proof that no program can test is refused.
+
+A `ptr.To(T)` (`std/ptr.vow`) is a struct or a number behind a pointer of C. A null pointer ends the process.
+
+### Results in parts
+
+A result can be a type with several fields. A field with the name and the type of a parameter that the function took is that parameter, given back: C keeps its pointer.
+The first of the other fields is what the function returns in C, and each one after it goes to a pointer at the end of the parameters, which must not be null.
+
+```text
+type geo.Popped : Own { popped(path: geo.Path, point: geo.Point, left: i64) }
+export fn geo.pop(path: geo.Path) -> geo.Popped where 0 < vec.len(path.points)
+
+geo_Point geo_pop(geo_Path *path, int64_t *left);
+```
+
+A type of this kind in which no field is a parameter is one value, to which C has a pointer.
+
+### Arrays
+
+The type of the array names its length, which can be computed: `ref a: Array(f64, rows * cols)`. Vow reads and writes the memory of C itself. The elements are numbers, `Bool`s or structs, and
+`Bytes(n)`, `I32s(n)`, `I16s(n)` and `F32s(n)` are arrays of `uint8_t`, `int32_t`, `int16_t` and `float`.
+
+- A null pointer is right for no elements. With another length, or if the length is negative or larger than any memory, the process ends.
+- Elements with a condition in their type are all tested when the function is called.
+- C promises that there are as many elements as it says, and that nobody else writes to them before the function returns, or uses them if the function changes them.
+- The process ends if two arrays of one call share memory and one of them is changed. The same holds for an array of a call that has not returned yet, because it called C. Two that are only read may be the same.
+- A function that changes an array has to give it back: `-> Array(T, n)`, or a field of the result. If it gives back another one, the process ends. If it gives none back, it does not compile (`E3055`).
+- A function keeps nothing of an array. It copies what it needs later, into a `vec.Vec` for example.
+- A program that declares an `axiom` of its own can have no such array (`E3015`): each of its addresses is tested, and nothing knows where the memory of C ends.
+- Vow puts the fields of a struct in an order that leaves few gaps, and C keeps them as they are. An array of a struct is refused (`E3055`) where the two differ: put the larger fields first, and leave no gap.
+
+### Values that C holds
+
+C has a pointer to a value of a linear type and cannot look inside. A function with `T` takes the value: the pointer is not valid any more. One with `ref T` leaves it, and one that
+gives the value back in its result changes it, so the pointer stays valid. There can be several of them in one call.
+
+The process ends with a message when C passes
+
+- a pointer that a function has taken already, twice the same in one call where one of the two is taken or changed, a null pointer, one to a value of another type, or any other address;
+- a value to a function that takes or changes it, while another function that has it has not returned yet, because it called C.
+
+One mistake is not found: the pointer to a value that was taken, when the library has made a new value of the same type in the same place since then. It is that value.
+
+A `vec.Vec(T)`, or an `Array` whose length is in its type, of numbers or structs, has three functions more: `.._data` gives a pointer to the elements without a copy, `.._size` their number, and
+`.._free` frees it. The pointer is good until a function changes or takes the value. Any other type needs an `export` that frees it.
+
+### Functions of C
+
+A parameter of the type `proc(..) -> R` is a function pointer, and behind it a `void *` that the function gets as its first argument. Vow calls it as it calls any other
+`proc`. It takes numbers, structs and `ref Str`, and gives a number, a struct or nothing. What it gives is tested like an argument of an `export`.
+A function without effects, `(x: f64) -> f64`, is refused, since one of C may give something else each time.
+
+- It may call the library again.
+- It has to return: `longjmp`, an exception, `pthread_exit` and the cancellation of the thread are not found, and leave the library locked and its values half changed.
+- It must not wait for another thread that calls the library, since that one waits for the lock.
+- It is called on the thread that called the library, before that call returns. If the library puts it into a value that it gives to C, it can be called as long as that value is there, and the `void *` has to be good for as long.
+- A text that it gets is there until it returns.
 
 ### What the caller has to make sure of
 
@@ -288,10 +432,10 @@ C proves nothing, so the header says what is expected, in one of two forms:
 - `ends the process unless ..`: the function tests the `where` first. If it is false, the process ends with status 133 and a message. The same happens
   for a null pointer in place of a value or of a text that is not empty.
   For each such function there is a second one, `NAME_unchecked`, without the test.
-  A number with a condition in its type (`m: Month`) is refused (`E3015`): take an `i64` with the condition in the `where`.
+  It leaves out the conditions of numbers and structs, too. Null pointers, lengths and values that C holds are always tested.
 - `YOU PROMISE, and nothing can test: ..`: what is said about all numbers, for example, has no test. If it is false, everything that was proved with it is, too.
 
-Nothing can test that a pointer came from the library, that it was not used after a function took it, or that a text has as many bytes as the caller says.
+Nothing can test that a text or an array has as many bytes or elements as the caller says.
 Rust, Python and Swift need the same care, so wrap the functions in a type of that language that frees its value once.
 
 ### Threads, stacks and failures
@@ -328,6 +472,9 @@ When all arguments are numbers in registers, a call costs a few moves more than 
 `crates/cli/tests/ffi/lib.c` is a library that the C compiler of the system builds in the tests, with a function for each of these cases.
 
 For a library, `library.rs` says what happens before and after each of its functions, and `object.rs` writes object files and archives.
+`crates/lower/src/side.rs` says what an `export` is in C, and `cross.rs` writes the tests and the conversions around it.
+A pointer of C is an address of the program: the distance from the start of its memory, which can be negative. So an array of C is read with the instructions for one of Vow. A library that takes arrays has no
+bounds tests in the code of `--no-opt` either.
 On x86-64 the code of a function reaches the memory through `gs`. `segment` in `x86opt.rs` ends the compiler with an error if an access does not say that it is one
 to the memory, in every program. The tests that make up programs also build some of them as a library, load it, and compare what it prints with the interpreter
 (`crates/backend/tests/common/library.rs`).

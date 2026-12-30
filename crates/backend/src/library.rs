@@ -46,6 +46,13 @@ pub(crate) fn is_list(import: &Import) -> bool {
     import.name == vow_ir::foreign::LIBRARY && import.c.is_some()
 }
 
+/// Whether C lends the program memory of its own ([`Pass::Memory`]). An access may then be anywhere, so the tests are left out that ask
+/// whether it is in the memory of the program: in code without optimisation, with `Options::bounds_checks` and in the runtime.
+pub(crate) fn is_lent_memory(program: &Program) -> bool {
+    let lent = |i: &Import| i.c.iter().flat_map(|c| c.entries()).any(|e| e.args.contains(&Pass::Memory));
+    program.imports.iter().any(|i| is_list(i) && lent(i))
+}
+
 /// How many functions the library has, or `None` if the program is none.
 pub(crate) fn functions(program: &Program) -> Option<usize> {
     let list = program.imports.iter().find(|i| is_list(i))?;

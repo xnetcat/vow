@@ -1,0 +1,7 @@
+// A value that somebody else keeps, and that an `export` for C gets as a pointer (docs/FFI.md).
+//
+//     export fn point.length(ref p: ptr.To(point.Point)) -> f64 { let to(p) = p; .. }
+//
+// `ref p: ptr.To(T)` is `const T *p` in C. `p: ptr.To(T)` that the function gives back is `T *p`, and C finds the new value there.
+
+type ptr.To(T: Type) : Own { to(value: T) }

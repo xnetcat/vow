@@ -35,6 +35,7 @@ vow-backend:test:shapes	50	48
 vow-cli:test:crypto	64	52
 vow-cli:test:processors	48	43
 vow-backend:test:straight	47	44
+vow-cli:test:exports	40	25
 vow-backend:test:room	39	35
 vow-cli:test:http2	39	42
 vow-lower:test:strangers	39	32

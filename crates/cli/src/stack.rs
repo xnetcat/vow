@@ -103,7 +103,7 @@ impl Report {
     pub fn of(checked: &Checked, target: Target, window: bool, validate: bool) -> Result<Report, Vec<Diag>> {
         let env = checked.checker.env();
         let options = vow_backend::Options { validate, ..Default::default() };
-        let functions = if env.decl("main").is_none() { library_functions(&vow_lower::interface(env)) } else { Vec::new() };
+        let functions = if env.decl("main").is_none() { library_functions(&vow_lower::c_interface(env)) } else { Vec::new() };
         if window || functions.is_empty() {
             let (program, nesting) = match window {
                 true => vow_lower::lower_tests_counted(checked.given(), &[crate::load::WINDOW_START], 0, 1)?,
@@ -177,11 +177,13 @@ impl Report {
         let mut exports: Vec<(String, Need)> = Vec::new();
         for (f, entry) in library.iter().zip(entries) {
             let need = (used.of_entry(entry.func), way(Some(entry.func)));
+            // What frees a value or looks into it calls nothing of the program.
+            let LibraryFunction::Export { sig, .. } = f else { continue };
             // The one that tests its conditions, and the one that does not.
-            match exports.iter_mut().find(|(name, _)| *name == f.sig.name) {
+            match exports.iter_mut().find(|(name, _)| *name == sig.name) {
                 Some((_, old)) if old.0.is_none() || need.0.is_some_and(|n| Some(n) <= old.0) => {}
                 Some((_, old)) => *old = need,
-                None => exports.push((f.sig.name.clone(), need)),
+                None => exports.push((sig.name.clone(), need)),
             }
         }
         Report { target, main, exports, threads: used.threads.map(|t| (t, way(None))), unbounded }
