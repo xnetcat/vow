@@ -22,8 +22,11 @@ const MAX_DEPTH: usize = 100;
 /// The formula for a problem to refute: what is assumed, the most important first.
 #[derive(Clone, Debug)]
 pub(crate) struct Problem {
-    pub facts: Vec<Form>,
+    /// Each with its number: 0 for that the goal does not hold, then the hypotheses, and then the conditions that were decided.
+    pub facts: Vec<(usize, Form)>,
     bits: u32,
+    /// The number for the next condition.
+    next: usize,
 }
 
 /// Limits the size of a translation.
@@ -242,30 +245,30 @@ impl Problem {
             return None;
         }
         let mut b = Builder { left: MAX_FORMS, bits };
-        let mut facts = vec![b.form(goal, false, 0)?];
-        for h in hyps {
+        let mut facts = vec![(0, b.form(goal, false, 0)?)];
+        for (n, h) in (1..).zip(hyps) {
             if small(h) {
                 let mut own = Builder { left: b.left, bits };
                 if let Some(f) = own.form(h, true, 0) {
                     b.left = own.left;
-                    facts.push(f);
+                    facts.push((n, f));
                 }
             }
         }
-        Some(Problem { facts, bits })
+        Some(Problem { facts, bits, next: hyps.len().checked_add(1)? })
     }
 
-    /// The first condition on which a term inside arithmetic depends.
-    pub fn condition(&self) -> Option<Fact> {
-        self.facts.iter().find_map(Form::condition).cloned()
+    /// The first condition on which a term inside arithmetic depends, and the number of the fact with it.
+    pub fn condition(&self) -> Option<(usize, Fact)> {
+        self.facts.iter().find_map(|(n, f)| Some((*n, f.condition()?.clone())))
     }
 
     /// The problem when `c` is `value`: a case that has to be refuted, like the other one.
     pub fn case(&self, c: &Fact, value: bool) -> Option<Problem> {
         let mut b = Builder { left: MAX_FORMS, bits: self.bits };
         let known = b.form(c, value, 0)?;
-        let facts = self.facts.iter().map(|f| f.decide(c, value, &mut b));
-        let facts = facts.chain([Some(known)]).collect::<Option<_>>()?;
-        Some(Problem { facts, bits: self.bits })
+        let facts = self.facts.iter().map(|(n, f)| Some((*n, f.decide(c, value, &mut b)?)));
+        let facts = facts.chain([Some((self.next, known))]).collect::<Option<_>>()?;
+        Some(Problem { facts, bits: self.bits, next: self.next.checked_add(1)? })
     }
 }

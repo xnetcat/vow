@@ -1,5 +1,6 @@
-//! The arithmetic solver behind `auto` and `decreases` (LANGUAGE.md 8.1). It is part of the trusted base: when [`prove`] answers `true` the
-//! kernel accepts a proof.
+//! The arithmetic solver behind `auto` and `decreases` (LANGUAGE.md 8.1). When [`prove`] answers `true` the kernel accepts a proof. The second
+//! checker takes a [`certificate`], and believes only what it follows there itself. The solver notes where each fact comes from while it works
+//! (`trace.rs`), and `write.rs` makes the certificate from these notes.
 //!
 //! Terms denote signed integers of a fixed bit width with wrapping arithmetic, exactly as
 //! the builtins `i64.add`, `i64.sub`, `i64.mul`, `i64.div` and `i64.rem` compute, and the bit
@@ -13,6 +14,8 @@
 //! the atoms that satisfies the hypotheses and falsifies the goal; the procedure answers
 //! `true` only after deriving a contradiction from facts that `s` satisfies. Leaving a fact
 //! out only makes that harder, so whatever is too large or not understood is left out.
+//!
+//! Before that it tries a few numbers (`example.rs`). If the hypotheses hold for them and the goal does not, the answer is no.
 //!
 //! 0. **Equations with products** (`ring.rs`). A goal `a == b` in which terms are multiplied holds when the polynomial `a - b` is a
 //!    sum of multiples of the polynomials `x - y` of the hypotheses `x == y`, modulo `2^bits`. This is looked at first, on its own.
@@ -155,6 +158,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod asked;
+mod example;
 mod explain;
 mod form;
 mod linear;
@@ -162,6 +166,8 @@ mod num;
 mod ring;
 mod simplex;
 mod solver;
+mod trace;
+mod write;
 
 pub use asked::questions;
 pub use explain::{explain, Explanation, Unknown};
@@ -294,19 +300,130 @@ pub fn prove_within(hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
     asked::answer(hyps, goal, steps.min(MAX_STEPS))
 }
 
+/// [`prove_within`] from some hypotheses, for the same question with the unknowns numbered from 0 in the order in which they stand in the goal
+/// and the hypotheses, and the truth values too. It has the same answer, and questions that differ only in what else there was are one, which
+/// is remembered.
+pub fn prove_from(hyps: &[&Fact], goal: &Fact, steps: u64) -> (bool, u64) {
+    asked::answer_from(hyps, goal, steps.min(MAX_STEPS))
+}
+
+/// A certificate for what [`prove`] proves: every step of the proof, for a reader that does not search. `None` when there is no proof, or
+/// one with a step that cannot be told. What the bytes say is described in `crates/recheck/src/certificate.rs`, whose reader follows them.
+pub fn certificate(hyps: &[Fact], goal: &Fact) -> Option<Vec<u8>> {
+    asked::certificate(hyps, goal)
+}
+
+/// [`certificate`] for integers of `bits` bits.
+pub fn certificate_width(bits: u32, hyps: &[Fact], goal: &Fact) -> Option<Vec<u8>> {
+    let mut told = Told { only: true, ..Told::default() };
+    if worked_out(bits, hyps, goal, MAX_STEPS, Some(&mut told)).0 {
+        told.written()
+    } else {
+        None
+    }
+}
+
 fn counted(bits: u32, hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
+    worked_out(bits, hyps, goal, steps, None)
+}
+
+/// With what [`certificate`] says: only the goal, one case and the other, or steps.
+const GOAL: u8 = 1;
+const CASE: u8 = 2;
+const STEPS: u8 = 3;
+
+/// The certificate of a proof while it is found. Many are never asked for, so the steps are kept as the solver found them until then.
+#[derive(Default)]
+struct Told {
+    bytes: Vec<u8>,
+    later: Vec<Steps>,
+    /// Whether a proof that cannot be told does not count. Else the answer is what it is without a certificate.
+    only: bool,
+}
+
+/// Steps that are not written yet.
+struct Steps {
+    /// Where in the bytes they belong.
+    at: usize,
+    bits: u32,
+    trace: trace::Trace,
+    given: Vec<(usize, form::Form)>,
+    end: trace::Id,
+}
+
+impl Told {
+    /// Adds the steps to the contradiction `end`, and gives whether the proof counts.
+    fn steps(&mut self, bits: u32, trace: &mut trace::Trace, given: Vec<(usize, form::Form)>, end: trace::Id) -> bool {
+        let before = self.bytes.len();
+        self.bytes.push(STEPS);
+        if self.only {
+            let told = write::steps(bits, trace, &given, end, &mut self.bytes).is_some();
+            if !told {
+                self.bytes.truncate(before);
+            }
+            return told;
+        }
+        self.later.push(Steps { at: self.bytes.len(), bits, trace: trace.taken(end), given, end });
+        true
+    }
+
+    /// The bytes, unless there is a step that cannot be told.
+    fn written(self) -> Option<Vec<u8>> {
+        if self.later.is_empty() {
+            return Some(self.bytes);
+        }
+        let (mut out, mut from) = (Vec::with_capacity(256), 0);
+        for s in &self.later {
+            out.extend_from_slice(self.bytes.get(from..s.at)?);
+            write::steps(s.bits, &s.trace, &s.given, s.end, &mut out)?;
+            from = s.at;
+        }
+        out.extend_from_slice(self.bytes.get(from..)?);
+        Some(out)
+    }
+
+    /// About how many bytes of memory it takes.
+    fn size(&self) -> usize {
+        self.later.iter().fold(self.bytes.capacity(), |n, s| n.saturating_add(s.trace.size()))
+    }
+}
+
+/// Where the certificate goes, if one is asked for.
+type Out<'a> = Option<&'a mut Told>;
+
+/// Whether `goal` is proved, and the steps that took.
+fn worked_out(bits: u32, hyps: &[Fact], goal: &Fact, steps: u64, mut out: Out) -> (bool, u64) {
+    if !(2..=64).contains(&bits) {
+        return (false, 0);
+    }
     // What satisfies every hypothesis satisfies one that is the goal itself, however large it is.
-    if (2..=64).contains(&bits) && hyps.contains(goal) {
+    if let Some(i) = hyps.iter().position(|h| h == goal) {
+        if let Some(out) = out {
+            out.bytes.push(GOAL);
+            write::number(&mut out.bytes, i.saturating_add(1));
+        }
         return (true, 0);
+    }
+    // With numbers for which it is false there is no proof. Not for a question with fewer steps: a search for a proof asks those, and it stops
+    // when a few of them were too much work.
+    if bits == 64 && steps >= MAX_STEPS && example::found(hyps, goal).is_some() {
+        return (false, steps.min(1));
     }
     let mut budget = Budget { left: steps };
     let mut part = budget.part(4);
     let given = part.left;
-    let in_ring = (2..=64).contains(&bits) && ring::follows(bits, hyps, goal, &mut part).unwrap_or(false);
+    let in_ring = ring::follows(bits, hyps, goal, &mut part, out.as_deref_mut()).unwrap_or(false);
     budget.left = budget.left.saturating_sub(given.saturating_sub(part.left));
-    let proved = (2..=64).contains(&bits)
-        && (in_ring || Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, true, &mut budget)).unwrap_or(false));
+    let proved =
+        in_ring || Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, true, &mut budget, out)).unwrap_or(false);
     (proved, steps.saturating_sub(budget.left))
+}
+
+/// The numbers for which [`prove`] says no without looking for a proof: of the unknowns, of the truth values, and of all others.
+/// Exposed so that tests compute the facts with them.
+#[doc(hidden)]
+pub fn example(hyps: &[Fact], goal: &Fact) -> Option<(Vec<i64>, Vec<i64>, i64)> {
+    example::found(hyps, goal)
 }
 
 /// [`prove_width`] with every possibly wrapping subterm a plain unknown: the weaker retry
@@ -315,28 +432,32 @@ fn counted(bits: u32, hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u64) {
 pub fn prove_width_opaque(bits: u32, hyps: &[Fact], goal: &Fact) -> bool {
     let mut budget = Budget { left: MAX_STEPS };
     (2..=64).contains(&bits)
-        && Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, false, &mut budget)).unwrap_or(false)
+        && Problem::new(bits, hyps, goal, MAX_NODES).and_then(|p| refuted(bits, &p, 0, false, &mut budget, None)).unwrap_or(false)
 }
 
 /// Whether nothing satisfies all of `problem`: the solver shows it, or it does so for both
 /// cases of a condition that a term depends on. `None` when it gives up.
-fn refuted(bits: u32, problem: &Problem, depth: usize, link: bool, budget: &mut Budget) -> Option<bool> {
-    let Some(condition) = problem.condition().filter(|_| depth < MAX_CONDITIONS) else {
-        return unsplit(bits, problem, link, budget);
+fn refuted(bits: u32, problem: &Problem, depth: usize, link: bool, budget: &mut Budget, mut out: Out) -> Option<bool> {
+    let Some((n, condition)) = problem.condition().filter(|_| depth < MAX_CONDITIONS) else {
+        return unsplit(bits, problem, link, budget, out);
     };
     // Without splitting, a term that depends on a condition is an unknown between the
     // bounds of its two values. That is enough when a fact is about the same term.
     let mut part = budget.part(4);
     let given = part.left;
-    let found = unsplit(bits, problem, link, &mut part);
+    let found = unsplit(bits, problem, link, &mut part, out.as_deref_mut());
     budget.left = budget.left.saturating_sub(given.saturating_sub(part.left));
     if found == Some(true) {
         return found;
     }
     let deeper = depth.checked_add(1)?;
+    if let Some(out) = &mut out {
+        out.bytes.push(CASE);
+        write::number(&mut out.bytes, n);
+    }
     for value in [true, false] {
         let case = problem.case(&condition, value)?;
-        if !refuted(bits, &case, deeper, link, budget)? {
+        if !refuted(bits, &case, deeper, link, budget, out.as_deref_mut())? {
             return Some(false);
         }
     }
@@ -344,19 +465,25 @@ fn refuted(bits: u32, problem: &Problem, depth: usize, link: bool, budget: &mut 
 }
 
 /// Runs the solver on `problem` as it is.
-fn unsplit(bits: u32, problem: &Problem, link: bool, budget: &mut Budget) -> Option<bool> {
+fn unsplit(bits: u32, problem: &Problem, link: bool, budget: &mut Budget, mut out: Out) -> Option<bool> {
+    let run = |link: bool, budget: &mut Budget, out: Out| {
+        let mut solver = Solver::new(bits, link, out.is_some(), budget)?;
+        let found = solver.contradiction(&problem.facts)?;
+        let (Some(end), Some(out)) = (found, out) else { return Some(found.is_some()) };
+        Some(out.steps(bits, &mut solver.trace, problem.facts.clone(), end))
+    };
     if link {
         // Tying wrapped values to exact ones takes much work with many of them; when it
         // takes too much, retry with wrapped values as plain unknowns.
         let mut half = budget.part(2);
         let given = half.left;
-        let found = Solver::new(bits, true, &mut half)?.refute(&problem.facts);
+        let found = run(true, &mut half, out.as_deref_mut());
         budget.left = budget.left.saturating_sub(given.saturating_sub(half.left));
         if found.is_some() {
             return found;
         }
     }
-    Solver::new(bits, false, budget)?.refute(&problem.facts)
+    run(false, budget, out)
 }
 
 /// Steps of work one call of [`prove`] may take, over all its attempts: a step is a term
@@ -401,5 +528,20 @@ impl Budget {
     /// A budget of one `n`-th of what is left.
     fn part(&self, n: u64) -> Budget {
         Budget { left: self.left.checked_div(n).unwrap_or(0) }
+    }
+}
+
+#[cfg(test)]
+mod told_tests {
+    use super::{trace, Told};
+
+    /// The solver may find another proof when one cannot be told, and its steps come after nothing of the first.
+    #[test]
+    fn a_proof_that_cannot_be_told_leaves_nothing_behind() {
+        let mut told = Told { only: true, bytes: vec![7], ..Told::default() };
+        let mut trace = trace::Trace::new(true);
+        let end = trace.add(|| trace::Node::Missing);
+        assert!(!told.steps(64, &mut trace, Vec::new(), end));
+        assert_eq!(told.written(), Some(vec![7]));
     }
 }

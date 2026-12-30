@@ -2,56 +2,7 @@
 // it says yes only where these rules do.
 //
 // Each rule names the part of docs/LANGUAGE.md that it writes down.
-import "term.vow";
-
-// ----- What is declared -----
-
-type tt.Def {
-  missing, // nothing is known, and nothing may mention it
-  given(ty: tt.Term), // believed: an axiom, a builtin, or what was not judged
-  prim(op: i64, ty: tt.Term), // a function of `i64` that computes on numbers (5.2)
-  // A `fn` with the body `b` in the scope of its `n` parameters. `on`: the one it recurses on, or -1.
-  fun(ty: tt.Term, b: tt.Term, n: i64, on: i64),
-  data(ty: tt.Term, n: i64, m: i64), // a type with `n` parameters; the next `m` declarations are its constructors
-  ctor(ty: tt.Term, of: i64, n: i64, m: i64), // of the type number `of`, with `n` parameters and `m` fields
-} derive (eq)
-
-// The last one first. The first one has the number 0.
-type tt.Defs { none, more(d: tt.Def, rest: tt.Defs) }
-
-fn tt.size(l: tt.Defs) -> i64 {
-  match l {
-    none => 0,
-    more(d, rest) => tt.size(rest) + 1,
-  }
-}
-fn tt.find(l: tt.Defs, n: i64) -> tt.Def {
-  match l {
-    none => tt.Def.missing,
-    more(d, rest) => if tt.size(rest) == n { d } else { tt.find(rest, n) },
-  }
-}
-fn tt.Def.known(d: tt.Def) -> Bool {
-  match d {
-    missing => false,
-    _ => true,
-  }
-}
-fn tt.Def.says(d: tt.Def) -> tt.Term {
-  match d {
-    missing => tt.Term.done,
-    given(ty) => ty,
-    prim(_, ty) => ty,
-    fun(ty, _, _, _) => ty,
-    data(ty, _, _) => ty,
-    ctor(ty, _, _, _) => ty,
-  }
-}
-
-// The first declarations of every program (5.2).
-fn tt.i64() -> tt.Term { tt.Term.glob(0) }
-fn tt.bool() -> tt.Term { tt.Term.glob(1) }
-fn tt.truth(b: Bool) -> tt.Term { if b { tt.Term.glob(2) } else { tt.Term.glob(3) } }
+import "follow.vow";
 
 // ----- Variables in scope -----
 
@@ -136,11 +87,11 @@ fn tt.fine(t: tt.Term, n: i64) -> Bool { tt.small(t, n, tt.most(), false) }
 type tt.Value { none, int(v: i64), truth(b: Bool) }
 // The function number `op` of `i64`.
 fn tt.prim.compute(op: i64, x: i64, y: i64) -> tt.Value {
-  if op == 1 || op == 16 || op == 22 {
+  if op == 1 {
     tt.Value.int(x +% y)
-  } else if op == 2 || op == 17 || op == 23 {
+  } else if op == 2 {
     tt.Value.int(x -% y)
-  } else if op == 3 || op == 18 || op == 24 {
+  } else if op == 3 {
     tt.Value.int(x *% y)
   } else if op == 4 {
     tt.Value.int(i64.and(x, y))
@@ -183,6 +134,18 @@ fn tt.prim.defined(op: i64, x: i64, y: i64) -> Bool {
   }
 }
 fn tt.prim.count(op: i64) -> i64 { if op < 20 { 2 } else { 3 } }
+// `i64.add_or_stop(a, b)` and `i64.add_exact(a, b, h)` are `i64.add(a, b)`, whatever `a` and `b` are, and so on for `sub` and `mul`: the
+// number of that function, or 0.
+fn tt.prim.plain(op: i64) -> i64 {
+  if 15 < op && op < 19 { op - 10 } else if 21 < op && op < 25 { op - 16 } else { 0 }
+}
+// Its call with the first two arguments, as a body for `tt.open`.
+fn tt.prim.body(op: i64) -> tt.Term {
+  let n = tt.prim.count(op);
+  tt.Term.app(
+    tt.Term.app(tt.Term.glob(tt.prim.plain(op)), tt.Term.var(n -% 1)), tt.Term.var(n -% 2)
+  )
+}
 fn tt.prim.value(op: i64, x: i64, y: i64) -> tt.Term {
   match tt.prim.compute(op, x, y) {
     int(v) => tt.Term.int(v),
@@ -199,17 +162,22 @@ fn tt.built(l: tt.Defs, t: tt.Term) -> Bool {
   }
 }
 
-// Whether the call `a` computes to `b`: a `fn` with all its arguments, whose recursive one is a constructor (6.5), or arithmetic on numbers.
+// Whether the call `a` computes to `b`: a `fn` with all its arguments, whose recursive one is a constructor (6.5), arithmetic on
+// numbers, or arithmetic that is another one by definition.
 fn tt.unfolds(l: tt.Defs, a: tt.Term, b: tt.Term) -> Bool {
   0 <= tt.called(a) && match tt.find(l, tt.called(a)) {
     fun(_, c, n, on) => tt.count(a) == n && (on < 0 || tt.built(l, tt.arg(a, n - 1 - on)))
       && tt.Term.eq(b, tt.open(c, a, n, 0)),
-    prim(op, _) => tt.count(a) == tt.prim.count(op) && match tt.arg(a, tt.prim.count(op) - 1) {
-      int(x) => match tt.arg(a, tt.prim.count(op) - 2) {
-        int(y) => tt.prim.defined(op, x, y) && tt.Term.eq(b, tt.prim.value(op, x, y)),
+    prim(op, _) => tt.count(a) == tt.prim.count(op) && if tt.prim.plain(op) != 0 {
+      tt.Term.eq(b, tt.open(tt.prim.body(op), a, tt.prim.count(op), 0))
+    } else {
+      match tt.arg(a, tt.prim.count(op) - 1) {
+        int(x) => match tt.arg(a, tt.prim.count(op) - 2) {
+          int(y) => tt.prim.defined(op, x, y) && tt.Term.eq(b, tt.prim.value(op, x, y)),
+          _ => false,
+        },
         _ => false,
-      },
-      _ => false,
+      }
     },
     _ => false,
   }
@@ -579,6 +547,33 @@ fn tt.remarked(a: tt.Term, b: tt.Term) -> Bool {
   }
 }
 
+// Facts for a plan: what the type of a variable says, or that a `let` has the value of its number.
+type tt.Picks { none, says(i: i64, rest: tt.Picks), value(i: i64, rest: tt.Picks) }
+fn tt.Local.says(d: tt.Local, i: i64) -> tt.Lit {
+  match d {
+    bind(_, a) => tt.says(tt.up(a, i + 1), true),
+    set(_, a, _) => tt.says(tt.up(a, i + 1), true),
+    nothing => tt.Lit.other,
+  }
+}
+fn tt.Local.value(d: tt.Local, i: i64) -> tt.Lit {
+  match d {
+    set(_, a, v) => if tt.Term.eq(a, tt.i64()) {
+      tt.Lit.same(tt.Term.var(i), tt.up(v, i + 1), true)
+    } else {
+      tt.Lit.other
+    },
+    _ => tt.Lit.other,
+  }
+}
+fn tt.picked(g: tt.Scope, vs: tt.Picks) -> tt.Lits {
+  match vs {
+    none => tt.Lits.none,
+    says(i, rest) => tt.Lits.more(tt.Local.says(tt.local(g, i), i), tt.picked(g, rest)),
+    value(i, rest) => tt.Lits.more(tt.Local.value(tt.local(g, i), i), tt.picked(g, rest)),
+  }
+}
+
 // What a derivation shows.
 type tt.Claim {
   has(t: tt.Term, a: tt.Term), // `t` has the type `a`
@@ -609,6 +604,8 @@ type tt.Why {
   conv(b: tt.Term, s: tt.Term, p: tt.Why, q: tt.Why, e: tt.Same),
   low(p: tt.Why),
   marks(b: tt.Term, s: tt.Term, p: tt.Why, q: tt.Why),
+  equal(b: tt.Term, x: tt.Term, p: tt.Why),
+  plan(s: tt.Term, q: tt.Why, vs: tt.Picks, ts: tt.Terms, p: tt.Plan),
 }
 
 // Whether `w` is a derivation of `c` in the scope `g`. `proof`: in ghost mode (6.2).
@@ -722,6 +719,17 @@ fn tt.holds(l: tt.Defs, w: tt.Why, proof: Bool, g: tt.Scope, c: tt.Claim) -> Boo
       // Nobody owns anything in a proof (6.2).
       marks(b, s, p, q) => proof && tt.is_sort(s) && tt.holds(l, p, true, g, tt.Claim.has(t, b))
         && tt.holds(l, q, true, g, tt.Claim.has(a, s)) && tt.remarked(b, a),
+      // `auto` proves an equation whose sides are equal by definition: what `refl` has as its type (8.1).
+      equal(b, x, p) => match t {
+        unsaid => tt.holds(l, p, proof, g, tt.Claim.has(tt.Term.refl(b, x), a)),
+        _ => false,
+      },
+      // And what follows by arithmetic from facts in scope: see `tt.follows_true`.
+      plan(s, q, vs, ts, p) => match t {
+        unsaid => tt.is_sort(s) && tt.holds(l, q, true, g, tt.Claim.has(a, s))
+          && tt.follows(l, ts, tt.picked(g, vs), a, p),
+        _ => false,
+      },
       arm(_, _) => false,
       done => false,
     },
