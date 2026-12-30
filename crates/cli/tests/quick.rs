@@ -91,7 +91,8 @@ fn vectors_of_16_bytes() {
 /// is left there. That both give the same is what `widths.vow` says, whose numbers are Python's, as WebAssembly and the interpreter run the body.
 #[test]
 fn the_quotient_of_128_bits_is_one_instruction() {
-    let text = "import \"std/i128.vow\";\nimport \"std/option.vow\";\nproc main() -> i64 {\n  let n = args.count();\n  \
+    let text =
+        "import \"std/i128.vow\";\nimport \"std/option.vow\";\nimport \"std/time.vow\";\nproc main() -> i64 {\n  let n = time.now();\n  \
                 if n != 0 { option.or(i128.mul_div(n *% 6364136223846793005, n +% 97000000679, n), 0) } else { 0 }\n}\n";
     let program = lowered(text.into());
     let mut other = program.clone();
