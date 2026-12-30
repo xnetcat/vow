@@ -179,7 +179,7 @@ fn bounds(x: &Ident, t: &CType) -> Vec<Expr> {
 fn condition_param(cond: Expr) -> Param {
     let span = cond.span;
     let none = Ident { name: "_".into(), span: Span::new(span.file, span.start, span.start) };
-    Param { mult: Mult::Ghost, name: none, ty: at(ExprKind::Condition(Box::new(cond)), span), span }
+    Param { mult: Mult::Ghost, name: none, ty: at(ExprKind::Condition(Box::new(cond)), span), by: None, span }
 }
 
 /// A field of the result.
@@ -811,8 +811,10 @@ impl Declare<'_> {
         let sort = if fields.iter().any(|f| f.linear) { Sort::Own } else { Sort::Type(0) };
         let place = id.span;
         let named = |n: &str| Ident { name: n.into(), span: place };
-        let fields =
-            fields.iter().map(|f| Param { mult: Mult::Many, name: named(&f.name), span: f.ty.span, ty: moved(&f.ty, f.knows) }).collect();
+        let fields = fields
+            .iter()
+            .map(|f| Param { mult: Mult::Many, name: named(&f.name), span: f.ty.span, by: None, ty: moved(&f.ty, f.knows) })
+            .collect();
         let ctors = vec![Ctor { name: named(GOT), fields, span: place }];
         let ty = match of.is_empty() {
             true => name(&full.name, place),
@@ -829,7 +831,7 @@ impl Declare<'_> {
         };
         let inner = |(i, p): &(usize, &Param)| {
             let name = Ident { name: format!("%{}", p.name.name), span: p.name.span };
-            Param { mult: Mult::Many, name, ty: moved(&p.ty, *i), span: p.span }
+            Param { mult: Mult::Many, name, ty: moved(&p.ty, *i), by: None, span: p.span }
         };
         let own = of.iter().map(inner).collect();
         Some((Decl::Data { name: full, params: own, sort, ctors, derives: Vec::new(), refines: false, attrs: Vec::new(), span }, ty))

@@ -296,6 +296,7 @@ fn parameters(name: &str, service: &Service, args: &[Expr], span: Span, types_at
         mult: Mult::Many,
         name: Ident { name: variable(name, &op.name, 0), span },
         ty: type_of(op, args, types_at),
+        by: None,
         span,
     };
     service.ops.iter().map(param).collect()
@@ -672,8 +673,13 @@ impl Expander<'_> {
                 let proc = named(absolute(&format!("{name}.{}", op.name)), span);
                 if op.params.is_empty() {
                     // Its parameter of type `Unit`.
-                    let params =
-                        vec![Param { mult: Mult::Many, name: Ident { name: "_".into(), span }, ty: named(absolute(UNIT), span), span }];
+                    let params = vec![Param {
+                        mult: Mult::Many,
+                        name: Ident { name: "_".into(), span },
+                        ty: named(absolute(UNIT), span),
+                        by: None,
+                        span,
+                    }];
                     let body = Box::new(call(proc, args.clone(), span));
                     at(ExprKind::Lam { params, body, is_proc: true }, span)
                 } else if args.is_empty() {
@@ -1023,10 +1029,10 @@ fn lambda(op: &Operation, args: &[Expr], params: &[Ident], body: Expr, span: Spa
             names.push((own.clone(), now.clone()));
         }
         copy.names.insert(p.name.name.clone(), now.clone());
-        out.push(Param { mult: p.mult, name: Ident { name: now, span: own.span }, ty, span });
+        out.push(Param { mult: p.mult, name: Ident { name: now, span: own.span }, ty, by: None, span });
     }
     if out.is_empty() {
-        out.push(Param { mult: Mult::Many, name: Ident { name: "_".into(), span }, ty: named(absolute(UNIT), span), span });
+        out.push(Param { mult: Mult::Many, name: Ident { name: "_".into(), span }, ty: named(absolute(UNIT), span), by: None, span });
     }
     let body = if names.is_empty() { body } else { at(ExprKind::Rename { names, body: Box::new(body) }, span) };
     at(ExprKind::Lam { params: out, body: Box::new(body), is_proc: true }, span)

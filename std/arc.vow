@@ -52,7 +52,8 @@ proc arc.drop(ghost T: Type, a: arc.Arc(T)) {
 // ----- What `derive` uses -----
 
 fn arc.eq(
-  ghost T: Own, ref a: arc.Arc(T), ref b: arc.Arc(T), eq: (ref a: T, ref b: T) -> Bool
+  ghost T: Own, ref a: arc.Arc(T), ref b: arc.Arc(T),
+  eq: (ref a: T, ref b: T) -> Bool by std.Equal.eq
 ) -> Bool {
   eq(arc.at(a), arc.at(b))
 }

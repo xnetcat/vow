@@ -1,8 +1,9 @@
 // A priority queue: values of which the first one is always at hand. `import "std/heap.vow";`
 //
-// `le(x, y)` says whether `x` may come out before `y`, as for `std/sort.vow`: with `x <= y` the smallest
-// value comes first, with `y <= x` the largest. It is part of the type, so that a heap is never used
-// with two orders. Values that may come before each other come out in any order. Adding a value and
+// The first value of a `heap.Heap(T)`, which `heap.new()` and `heap.of_vec(v)` give, is the smallest in the order of its
+// type, the `std.Ord` of `T` (LANGUAGE.md 5.14). `heap.Heap(T, le)`, from `heap.new(le)`, has another order: `le(x, y)` says
+// whether `x` may come out before `y`, as for `std/sort.vow`: with `y <= x` the largest comes first. It is part of the type,
+// so that a heap is never used with two orders, and every other function reads it there. Values that may come before each other come out in any order. Adding a value and
 // taking the first one take O(log n) comparisons, looking at the first one none.
 //
 // It is a binary heap in a vector: `le(items[(i - 1) / 2], items[i])` for every `i` from 1 on.
@@ -17,12 +18,12 @@
 import "std/eq.vow";
 import "std/vec.vow";
 
-type heap.Heap(T: Own, le: (ref x: T, ref y: T) -> Bool) : Own {
+type heap.Heap(T: Own, le: (ref x: T, ref y: T) -> Bool by std.Ord.le) : Own {
   // The first value is `items[0]`: the place `vec.at(T, h.items, 0)`.
   heap(items: vec.Vec(T)),
 }
 
-fn heap.new(ghost T: Own, le: (ref x: T, ref y: T) -> Bool) -> heap.Heap(T, le) {
+fn heap.new(ghost T: Own, le: (ref x: T, ref y: T) -> Bool by std.Ord.le) -> heap.Heap(T, le) {
   heap.Heap.heap(T, le, vec.new())
 }
 
@@ -91,7 +92,7 @@ fn heap.push(
 
 // What is asked of `le`: of two values one may come first, and what may come before something that may come before `z`
 // may come before `z`.
-type heap.Order(T: Own, le: (ref x: T, ref y: T) -> Bool) {
+type heap.Order(T: Own, le: (ref x: T, ref y: T) -> Bool by std.Ord.le) {
   order(
     ghost total: (ghost x: T) -> (ghost y: T) -> (ghost no: Eq(Bool, le(x, y), false)) -> le(y, x),
     ghost trans: (ghost x: T) -> (ghost y: T) -> (ghost z: T) -> (ghost xy: le(x, y))
@@ -2053,7 +2054,9 @@ fn heap.order.taken_least(
 
 // A heap that a value was taken out of, with what is known about both: the length, that the value stood first
 // in `from`, and, when `from` was in order, that the rest is and that the value may come before every value in it.
-type heap.Popped(T: Own, le: (ref x: T, ref y: T) -> Bool, from: heap.Heap(T, le), n: i64) : Own {
+type heap.Popped(
+  T: Own, le: (ref x: T, ref y: T) -> Bool by std.Ord.le, from: heap.Heap(T, le), n: i64
+) : Own {
   popped(
     rest: heap.Heap(T, le), value: T, ghost len: Eq(i64, heap.len(rest), n),
     ghost first: (ghost lo: 0 <= 0, ghost hi: 0 < vec.len(from.items))
@@ -2127,7 +2130,9 @@ fn heap.pop(
 }
 
 // The value that `heap.pop` takes out with the proof that it stood first, and nothing about the order.
-type heap.First(T: Own, le: (ref x: T, ref y: T) -> Bool, from: heap.Heap(T, le)) : Own {
+type heap.First(
+  T: Own, le: (ref x: T, ref y: T) -> Bool by std.Ord.le, from: heap.Heap(T, le)
+) : Own {
   first(
     rest: heap.Heap(T, le), value: T, ghost len: Eq(i64, heap.len(rest), heap.len(from) - 1),
     ghost is: (ghost lo: 0 <= 0, ghost hi: 0 < vec.len(from.items))
@@ -2144,7 +2149,9 @@ fn heap.pop_first(
 }
 
 // What `heap.replace` gives: as `heap.Popped`, but the value taken out may come before the others only if it may come before `x`.
-type heap.Replaced(T: Own, le: (ref x: T, ref y: T) -> Bool, from: heap.Heap(T, le), x: T) : Own {
+type heap.Replaced(
+  T: Own, le: (ref x: T, ref y: T) -> Bool by std.Ord.le, from: heap.Heap(T, le), x: T
+) : Own {
   popped(
     rest: heap.Heap(T, le), value: T, ghost len: Eq(i64, heap.len(rest), heap.len(from)),
     ghost first: (ghost lo: 0 <= 0, ghost hi: 0 < vec.len(from.items))
@@ -2207,7 +2214,9 @@ fn heap.settle(
 }
 
 // The heap of the values of `v`, in O(n) comparisons and without a copy.
-fn heap.of_vec(ghost T: Own, le: (ref x: T, ref y: T) -> Bool, v: vec.Vec(T)) -> heap.Heap(T, le) {
+fn heap.of_vec(
+  ghost T: Own, le: (ref x: T, ref y: T) -> Bool by std.Ord.le, v: vec.Vec(T)
+) -> heap.Heap(T, le) {
   let n = vec.len(v);
   let sized(v) = heap.settle(le, n, v, i64.shr_u(n, 1));
   heap.Heap.heap(v)
@@ -2324,8 +2333,8 @@ fn heap.push_ordered(
 }
 
 // A heap without values is in order.
-fn heap.new_ordered(ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool) -> heap.Ordered(
-  T, le, heap.new(T, le).items
-) {
+fn heap.new_ordered(
+  ghost T: Own, ghost le: (ref x: T, ref y: T) -> Bool by std.Ord.le
+) -> heap.Ordered(T, le, heap.new(T, le).items) {
   fn(ghost j, ghost some) => heap.order.out(T, le, vec.new(T), heap.above(j), j)
 }

@@ -8,6 +8,7 @@
 // gets smaller by that (docs/LANGUAGE.md 9.3). In a variable it has 64 bits.
 
 import "std/option.vow";
+import "std/table/key.vow";
 
 type u8 = i64 where self in 0..=255
 
@@ -16,3 +17,10 @@ fn u8.wrap(x: i64) -> u8 { i64.and(x, 255) }
 
 // The number of the type that is nearest to `x`.
 fn u8.sat(x: i64) -> u8 { if x < 0 { 0 } else if 255 < x { 255 } else { x } }
+
+// As a key of a hash table it is the number that it is as an `i64`.
+instance table.Key(u8) {
+  fn eq(a, b) { table.same(a, b) }
+  fn hash(a) { table.mix(a) }
+  fn clone(a) { a }
+}

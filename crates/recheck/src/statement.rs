@@ -1273,12 +1273,22 @@ where
         let all = args.clone();
         let Some(args) = self.without_members(&name, args) else { return false };
         let (first, facts) = self.left_out(&name, lists.len(), given.len());
-        if args.len() != first + given.len() + facts || !self.fit(&names, &name, first) {
+        let left = if lists.len() == 1 { self.left_to_instances(&name, &given, &args) } else { None };
+        let fits = args.len() == first + given.len() + facts;
+        // With a type in front none of the first ones is left out.
+        match left {
+            Some(left) if !fits || first > left.first => {
+                return self.by_instances(&name, &left, (&names, &given), (&args, wrapped));
+            }
+            None if !fits => return false,
+            _ => {}
+        }
+        if !self.fit(&names, &name, first) || !self.first_by((&name, first, wrapped), (&given, &[]), &args) {
             return false;
         }
         let (rest, last) = args[first..].split_at(given.len());
         let (before, wide) = (self.passed, self.wide);
-        let same = last.iter().all(|a| self.proved(a)) && self.all(&given, rest);
+        let same = self.last_facts(&name, last) && self.all(&given, rest);
         let is_through = self.passed != before || wrapped.is_some();
         same && (first == 0 || !is_through || self.left_out_types((&name, first, wrapped), &given, &all, self.wide != wide))
     }
@@ -1323,7 +1333,7 @@ where
         if lists != 1 || given >= n {
             return (0, 0);
         }
-        let facts = params.iter().rev().take_while(|fact| **fact).count();
+        let facts = self.facts_of(name);
         if n - facts <= given {
             return (0, n - given);
         }
@@ -1332,6 +1342,11 @@ where
             return (first, n - first - given);
         }
         (0, 0)
+    }
+
+    /// How many of the last parameters of the declaration `name` are facts.
+    pub(crate) fn facts_of(&self, name: &str) -> usize {
+        self.ghosts_of(name).iter().rev().take_while(|fact| **fact).count()
     }
 
     /// For each parameter of the declaration `name`, whether it is ghost and of the type of a fact. Empty for a
@@ -1363,7 +1378,7 @@ where
 
     /// The number of first parameters that follow from the others (3.7), of the `n` of the declaration `name`, the
     /// last `facts` of which are facts. It is read from the text.
-    fn follow(&self, name: &str, n: usize, facts: usize) -> usize {
+    pub(crate) fn follow(&self, name: &str, n: usize, facts: usize) -> usize {
         let Some((params, of_data, ret)) = self.written(name).filter(|(params, ..)| params.len() == n) else { return 0 };
         let written = &params[..n - facts];
         let shows = |ty: &Expr, i: usize| self.shows(ty, params[i].name);
@@ -1382,7 +1397,7 @@ where
 
     /// The parameters of the declaration `name` as they are written, how many of the first are those of a data type, and
     /// the result.
-    fn written(&self, name: &str) -> Option<(Vec<&'p Written<'s>>, usize, Option<&'p Expr<'s>>)> {
+    pub(crate) fn written(&self, name: &str) -> Option<(Vec<&'p Written<'s>>, usize, Option<&'p Expr<'s>>)> {
         let of = |s: &'p Statement<'s>| -> Option<(Vec<&'p Written<'s>>, usize, Option<&'p Expr<'s>>)> {
             match &s.says {
                 Says::Function(f) => Some((self.asked(&f.params).0, 0, f.ret.as_ref())),
@@ -1422,7 +1437,7 @@ where
     }
 
     /// Whether a value of the type `ty` shows the variable `name`.
-    fn shows(&self, ty: &Expr, name: &str) -> bool {
+    pub(crate) fn shows(&self, ty: &Expr, name: &str) -> bool {
         let arrows = |params: &[Written], to: Option<&Expr>| {
             for p in params {
                 if self.shows(&p.ty, name) {

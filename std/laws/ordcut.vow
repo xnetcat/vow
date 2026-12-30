@@ -8788,7 +8788,7 @@ fn ordcut.remove_of(
 }
 fn ordcut.remove_some(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le),
   ghost right: ordmap.Right(K, V, le, m), ghost key: K, ghost some: vec.len(m.nodes) != 0
 ) -> ordcut.Remove(
   K, V, le, m, key,
@@ -9010,7 +9010,7 @@ fn ordcut.removing(
 // What `ordmap.remove` gives: the entries of `m` without the one that has the key.
 fn ordcut.remove_is(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
   ghost right: ordmap.Right(K, V, le, m)
 ) -> ordcut.Remove(K, V, le, m, key, ordmap.remove(K, V, le, m, key)) {
   ghost let r: ordcut.Remove(K, V, le, m, key, ordmap.remove(K, V, le, m, key)) = eq.subst(
@@ -9142,8 +9142,8 @@ fn ordcut.cut_here(
 }
 fn ordcut.cut_other(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost u: ordmap.Map(K, V, le),
-  ghost key: K, ghost left: ordmap.Left(K, V),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le),
+  ghost u: ordmap.Map(K, V, le), ghost key: K, ghost left: ordmap.Left(K, V),
   ghost cut: ordcut.Cut(K, V, le, ordmap.items(K, V, le, m), key, left, ordmap.items(K, V, le, u)),
   ghost other: K, ghost no: !ordmap.alike(K, le, key, other)
 ) -> Eq(
@@ -9186,7 +9186,7 @@ type ordcut.Without(
 // `r` may be what `match ordmap.remove(m, key) with is { .. }` found.
 fn ordcut.remove_as(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
   ghost r: ordmap.Removed(K, V, le), ghost right: ordmap.Right(K, V, le, m),
   ghost is: Eq(ordmap.Removed(K, V, le), ordmap.remove(K, V, le, m, key), r)
 ) -> ordcut.Remove(K, V, le, m, key, r) {
@@ -9197,7 +9197,7 @@ fn ordcut.remove_as(
 }
 fn ordcut.remove_missing(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
   ghost u: ordmap.Map(K, V, le), ghost right: ordmap.Right(K, V, le, m),
   ghost is: Eq(
     ordmap.Removed(K, V, le), ordmap.remove(K, V, le, m, key), ordmap.Removed.missing(K, V, le, u)
@@ -9210,7 +9210,7 @@ fn ordcut.remove_missing(
 }
 fn ordcut.remove_removed(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
   ghost u: ordmap.Map(K, V, le), ghost k: K, ghost v: V, ghost right: ordmap.Right(K, V, le, m),
   ghost is: Eq(
     ordmap.Removed(K, V, le), ordmap.remove(K, V, le, m, key),
@@ -9226,8 +9226,8 @@ fn ordcut.remove_removed(
 // The key is gone, and the other keys have what they had.
 fn ordcut.get_without(
   ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost u: ordmap.Map(K, V, le),
-  ghost key: K, ghost left: ordmap.Left(K, V), ghost start: V,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le),
+  ghost u: ordmap.Map(K, V, le), ghost key: K, ghost left: ordmap.Left(K, V), ghost start: V,
   ghost w: ordcut.Without(K, V, le, m, key, left, u)
 ) -> Eq(V, ordmap.get(K, V, le, u, key, start), start) {
   eq.trans(
@@ -9241,10 +9241,10 @@ fn ordcut.get_without(
 }
 fn ordcut.get_without_other(
   ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost u: ordmap.Map(K, V, le),
-  ghost key: K, ghost left: ordmap.Left(K, V), ghost other: K, ghost start: V,
-  ghost right: ordmap.Right(K, V, le, m), ghost w: ordcut.Without(K, V, le, m, key, left, u),
-  ghost no: !(le(key, other) && le(other, key))
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le),
+  ghost u: ordmap.Map(K, V, le), ghost key: K, ghost left: ordmap.Left(K, V), ghost other: K,
+  ghost start: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost w: ordcut.Without(K, V, le, m, key, left, u), ghost no: !(le(key, other) && le(other, key))
 ) -> Eq(V, ordmap.get(K, V, le, u, other, start), ordmap.get(K, V, le, m, other, start)) {
   eq.trans(
     ordmap.get_is(K, V, le, order, u, other, start, w.right),
@@ -9261,8 +9261,9 @@ fn ordcut.get_without_other(
 }
 fn ordcut.has_without(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost u: ordmap.Map(K, V, le),
-  ghost key: K, ghost left: ordmap.Left(K, V), ghost w: ordcut.Without(K, V, le, m, key, left, u)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le),
+  ghost u: ordmap.Map(K, V, le), ghost key: K, ghost left: ordmap.Left(K, V),
+  ghost w: ordcut.Without(K, V, le, m, key, left, u)
 ) -> !ordmap.has(K, V, le, u, key) {
   ghost let is: Eq(Bool, ordmap.has(K, V, le, u, key), false) = eq.trans(
     ordmap.has_is(K, V, le, order, u, key, w.right),
@@ -9276,8 +9277,8 @@ fn ordcut.has_without(
 }
 fn ordcut.has_without_other(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost u: ordmap.Map(K, V, le),
-  ghost key: K, ghost left: ordmap.Left(K, V), ghost other: K,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le),
+  ghost u: ordmap.Map(K, V, le), ghost key: K, ghost left: ordmap.Left(K, V), ghost other: K,
   ghost right: ordmap.Right(K, V, le, m), ghost w: ordcut.Without(K, V, le, m, key, left, u),
   ghost no: !(le(key, other) && le(other, key))
 ) -> Eq(Bool, ordmap.has(K, V, le, u, other), ordmap.has(K, V, le, m, other)) {
@@ -9297,8 +9298,8 @@ fn ordcut.has_without_other(
 // What came out is what `m` had at the key.
 fn ordcut.get_was(
   ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost u: ordmap.Map(K, V, le),
-  ghost key: K, ghost left: ordmap.Left(K, V), ghost start: V,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le),
+  ghost u: ordmap.Map(K, V, le), ghost key: K, ghost left: ordmap.Left(K, V), ghost start: V,
   ghost right: ordmap.Right(K, V, le, m), ghost w: ordcut.Without(K, V, le, m, key, left, u)
 ) -> Eq(V, ordmap.get(K, V, le, m, key, start), ordmap.value_or(K, V, left, start)) {
   eq.trans(
@@ -9312,9 +9313,9 @@ fn ordcut.get_was(
 }
 fn ordcut.has_was(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost u: ordmap.Map(K, V, le),
-  ghost key: K, ghost left: ordmap.Left(K, V), ghost right: ordmap.Right(K, V, le, m),
-  ghost w: ordcut.Without(K, V, le, m, key, left, u)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le),
+  ghost u: ordmap.Map(K, V, le), ghost key: K, ghost left: ordmap.Left(K, V),
+  ghost right: ordmap.Right(K, V, le, m), ghost w: ordcut.Without(K, V, le, m, key, left, u)
 ) -> Eq(Bool, ordmap.has(K, V, le, m, key), ordmap.some_left(K, V, left)) {
   eq.trans(
     ordmap.has_is(K, V, le, order, m, key, right),

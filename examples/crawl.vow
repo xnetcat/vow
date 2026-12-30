@@ -128,7 +128,7 @@ proc crawl.all(start: Str, limit: i64, ref s: task.Stop) -> i64 {
   Str.drop(site);
   let whole = !task.stopped(s);
   let good = shared.read(c, whole, proc(ref s, whole) => {
-    let lines = sort.vec(vec.clone(s.broken, Str.clone), sort.str_le);
+    let lines = sort.vec(vec.clone(s.broken, Str.clone));
     vec.each(lines, proc(i, ref line) => std.print_line(Str.clone(line)));
     vec.free_all(lines, Str.drop);
     let line = std.push_i64(

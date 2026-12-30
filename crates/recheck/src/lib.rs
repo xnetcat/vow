@@ -73,6 +73,7 @@
 //! a declaration accepted earlier (by a proof cache entry both checkers verified) without
 //! checking it, leaving the state `add` would.
 
+mod by;
 #[doc(hidden)]
 pub mod certificate;
 mod check;
