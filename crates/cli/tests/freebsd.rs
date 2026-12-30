@@ -1,0 +1,72 @@
+//! Programs for FreeBSD (docs/internals/freebsd.md). What their files say is looked at on every system, and that Linux gets a message. That they run,
+//! `ci/freebsd.py` tries on FreeBSD, with all other tests of programs.
+
+mod common;
+
+use common::{root, run_cmd, s, vow, TempDir, PATIENCE};
+use std::process::Command;
+
+fn built(file: &str, options: &[&str]) -> (TempDir, Vec<u8>) {
+    let dir = TempDir::new("freebsd");
+    let (from, to) = (root().join(file), dir.path("program"));
+    let out = vow(&[&["build", s(&from), "--target", "freebsd-x86_64", "-o", s(&to)], options].concat());
+    assert_eq!(out.status, Some(0), "{file} {options:?}: {}", out.stderr);
+    let bytes = std::fs::read(&to).expect("the program");
+    (dir, bytes)
+}
+
+fn long(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().expect("eight bytes"))
+}
+
+fn word(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"))
+}
+
+/// The kernel refuses a page that can be written and executed when `kern.elf64.allow_wx` is 0, and takes a file for one of FreeBSD by the byte 7 and the note.
+#[test]
+fn the_file_says_what_the_system_should_know() {
+    for file in ["examples/fib.vow", "examples/parallel.vow", "examples/echo_server.vow", "examples/chat.vow"] {
+        for options in [&[][..], &["--no-opt"], &["--cpu", "avx2"]] {
+            let (_dir, b) = built(file, options);
+            let what = format!("{file} {options:?}");
+            assert_eq!((&b[..8], b[16], b[18]), (&b"\x7fELF\x02\x01\x01\x09"[..], 2, 62), "{what}");
+            let segments: Vec<usize> = (0..usize::from(b[56])).map(|k| long(&b, 32) as usize + 56 * k).collect();
+            let mut loaded = Vec::new();
+            for at in &segments {
+                let (kind, flags) = (word(&b, *at), word(&b, at + 4));
+                assert!(flags & 3 != 3, "{what}: a segment can be written and executed");
+                if kind == 1 {
+                    let (from, to) = (long(&b, at + 16), long(&b, at + 40));
+                    // Nothing is where the memory of the program goes.
+                    assert!(from + to <= 0x2000_0000, "{what}: {from:#x} + {to:#x}");
+                    loaded.push((from, from + to, flags));
+                }
+                if kind == 4 {
+                    let note = long(&b, at + 8) as usize;
+                    assert_eq!(&b[note..note + 20], b"\x08\0\0\0\x04\0\0\0\x01\0\0\0FreeBSD\0", "{what}");
+                    assert_eq!(word(&b, note + 20), 1_404_000, "{what}");
+                }
+            }
+            assert!(segments.iter().any(|at| word(&b, *at) == 4), "{what}: no note");
+            // No file but the program itself is needed: neither a dynamic linker nor a library.
+            assert!(segments.iter().all(|at| !matches!(word(&b, *at), 2 | 3)), "{what}");
+            assert!(
+                loaded.iter().any(|(from, to, flags)| (from..to).contains(&&long(&b, 24)) && flags & 1 == 1),
+                "{what}: the entry point"
+            );
+        }
+    }
+}
+
+/// The byte for FreeBSD does not keep Linux from starting the file, and its system calls mean something else there.
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn linux_gets_a_message() {
+    for options in [&[][..], &["--no-opt"]] {
+        // It would print something, and has a memory and threads.
+        let (dir, _) = built("examples/parallel.vow", options);
+        let out = run_cmd(&mut Command::new(dir.path("program")), PATIENCE);
+        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(126), "", "this program is for FreeBSD\n"), "{options:?}");
+    }
+}

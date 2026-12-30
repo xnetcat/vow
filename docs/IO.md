@@ -130,8 +130,8 @@ pipe has gone.
 | `fs.resize(h, size)` | cuts a file or fills it with zeros |
 | `fs.lock(h, kind, first, count)`, `fs.find_lock` | locks on some bytes of a file, against other processes: `read`, `write` or `none`; not in WebAssembly. On Windows others cannot read what has a `write` lock ([more](internals/windows.md)) |
 | `fs.set_mode(h, mode)`, `fs.set_owner(h, uid, gid)` | permissions and owner of an open file; the owner first, since that clears setuid; -1 leaves an owner or a group as it is |
-| `fs.copy_access(from, to)` | the access list of an open file for another one: who may do what beside owner, group and others (POSIX ACL, ACL of macOS, DACL); on Windows not of a directory, which is the error `io.invalid()` |
-| `fs.attributes(h)`, `fs.attribute(h, name)`, `fs.set_attribute(h, name, value)`, `fs.remove_attribute(h, name)` | extended attributes on Linux and macOS, such as `user.note`; elsewhere the error 95 or 38 |
+| `fs.copy_access(from, to)` | the access list of an open file for another one: who may do what beside owner, group and others (POSIX ACL, ACL of macOS, ACL of NFSv4, DACL); on Windows not of a directory, which is the error `io.invalid()` |
+| `fs.attributes(h)`, `fs.attribute(h, name)`, `fs.set_attribute(h, name, value)`, `fs.remove_attribute(h, name)` | extended attributes on Linux, macOS and FreeBSD, such as `user.note`; elsewhere the error 95 or 38 |
 | `fs.sync_path(path)` | `fs.sync` for a file or a directory by its path |
 | `fs.metadata`, `fs.link_metadata`, `fs.metadata_of_handle`, `fs.exists` | kind, size, mode, time of change |
 | `fs.read_link`, `fs.real_path` | where a link leads, and a path from the root on without links, `.` and `..`; an error where a link leads to a place that has no path |
@@ -425,7 +425,7 @@ In a page `ui.socket` uses the one of the browser: [`WEB.md`](WEB.md).
 
 ## What works where
 
-| | Linux, macOS | WebAssembly in Node | WebAssembly in a browser |
+| | Linux, macOS, FreeBSD | WebAssembly in Node | WebAssembly in a browser |
 |---|---|---|---|
 | Streams, arguments, environment | yes | yes | those given to `loadVow` |
 | Files and directories | yes | yes | `io.unsupported()` |
@@ -435,7 +435,7 @@ In a page `ui.socket` uses the one of the browser: [`WEB.md`](WEB.md).
 
 A WebAssembly module imports the one function `vow.sys`, and only when it uses an operation. `web/vow.js` implements it.
 
-On macOS the error numbers are those of Linux. What the system does differently stays: `a` and `A` are usually the same file, names must be UTF-8 (error
+On macOS and FreeBSD the error numbers are those of Linux. [`internals/freebsd.md`](internals/freebsd.md) has the few things of FreeBSD that show through. What macOS does differently stays: `a` and `A` are usually the same file, names must be UTF-8 (error
 84), there is no `/proc`, a path has at most 1023 bytes (error 36), and the time of a file ends in the year 2262.
 
 ## What is trusted

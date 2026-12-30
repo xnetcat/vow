@@ -25,7 +25,8 @@ EXE = ".exe" if os.name == "nt" else ""
 VOW = os.path.abspath(os.environ.get("VOW", os.path.join(ROOT, "target", "release", "vow" + EXE)))
 RUNNER = os.path.join(ROOT, "crates", "cli", "tests", "run_wasm.mjs")
 TARGETS = {("Linux", "x86_64"): "linux-x86_64", ("Linux", "aarch64"): "linux-arm64", ("Darwin", "arm64"): "macos-arm64",
-           ("Darwin", "x86_64"): "macos-x86_64", ("Windows", "AMD64"): "windows-x86_64"}
+           ("Darwin", "x86_64"): "macos-x86_64", ("Windows", "AMD64"): "windows-x86_64",
+           ("FreeBSD", "amd64"): "freebsd-x86_64"}
 NATIVE = TARGETS.get((platform.system(), platform.machine()))
 
 failures = []
@@ -77,8 +78,8 @@ def refused(path, target, out, env):
     codes = {d["code"] for d in json.loads(done.stdout)["diagnostics"]} if done.returncode == 1 else set()
     name = os.path.relpath(path, EXAMPLES)
     # A call of C in WebAssembly, and a library that the system does not have.
-    # And a program for Windows cannot call C yet.
-    code = {"wasm": "E3900", "windows-x86_64": "E4070"}.get(target, "E4046")
+    # And a program for Windows or FreeBSD cannot call C yet.
+    code = {"wasm": "E3900", "windows-x86_64": "E4070", "freebsd-x86_64": "E3900"}.get(target, "E4046")
     expect(codes == {code}, f"{name}: must be refused for {target}, has {codes}", done)
 
 

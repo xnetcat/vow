@@ -813,6 +813,9 @@ fn other_targets() {
     assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}", out.stderr);
     let out = build("windows-x86_64");
     assert!(out.status == Some(1) && out.stderr.contains("error[E4070]"), "{}", out.stderr);
+    let out = build("freebsd-x86_64");
+    let said = "error[E3900]: `t.abs` is a function of C, and a program for FreeBSD cannot call C yet";
+    assert!(out.status == Some(1) && out.stderr.contains(said), "{}", out.stderr);
     for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
         let out = build(target);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);

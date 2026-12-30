@@ -86,7 +86,7 @@ def build():
     flags = ["--target=" + TARGET, "--sysroot=" + sysroot(min(RELEASES)), "-fuse-ld=lld", *("-B" + d for d in lld)]
     name = "CARGO_TARGET_" + TARGET.upper().replace("-", "_")
     env = dict(os.environ, CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_DEV_STRIP="symbols")
-    env.update({name + "_LINKER": "clang", name + "_RUSTFLAGS": " ".join("-Clink-arg=" + f for f in flags)})
+    env.update({name + "_LINKER": "clang", name + "_RUSTFLAGS": " ".join([*("-Clink-arg=" + f for f in flags), os.environ.get("VOW_FREEBSD_RUSTFLAGS", "")])})
     tests = [a for package, names in TESTS.items() for a in ("-p", package, *(x for n in names for x in ("--test", n)))]
     print("+ cargo test --no-run ..", flush=True)
     made = subprocess.run(["cargo", "test", "--locked", "--no-run", "--target", TARGET, "--message-format=json-render-diagnostics", *tests],
@@ -95,8 +95,11 @@ def build():
     for line in made.splitlines():
         m = json.loads(line)
         if m.get("reason") == "compiler-artifact" and m.get("executable"):
+            package = os.path.dirname(m["manifest_path"])
             if m["profile"]["test"]:
-                found.append((m["target"]["name"], os.path.dirname(m["manifest_path"]), m["executable"]))
+                # Cargo takes a name from every package that has it.
+                if m["target"]["name"] in TESTS["vow-" + os.path.basename(package)]:
+                    found.append((os.path.basename(package) + "-" + m["target"]["name"], package, m["executable"]))
             elif m["target"]["name"] == "vow":
                 vow = m["executable"]
     if len(found) != sum(map(len, TESTS.values())) or not vow:

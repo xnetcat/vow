@@ -82,9 +82,9 @@ links. The order within a part is not a schedule. Times compared with other lang
   which has 64 bits in the proofs and 32 in the C of Microsoft. There is no target for ARM64: `x28` or another register would have to hold the start of
   the memory, and `system.rt` a second translation. Windows 11 on ARM64 runs the programs for x86-64. Also missing there are `term.suspend` and `path` functions for names as Windows writes them
   ([the list](internals/windows.md#what-is-missing)).
-- **No BSD.** It needs WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
-  translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
-- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) start no threads, and there are none for Intel Macs and Windows. Several threads of C can call one, and it runs one at a time.
+- **FreeBSD** ([`internals/freebsd.md`](internals/freebsd.md)): a program there cannot call C, there are no libraries for C, no windows for `std/ui`, no target for ARM64, and no
+  `vow` in the releases. A program that calls C has to be linked dynamically and start its threads with `pthread_create`, as on macOS. The other BSDs have no target.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) start no threads, and there are none for Intel Macs, Windows and FreeBSD. Several threads of C can call one, and it runs one at a time.
   On x86-64 Linux a thread of Vow has its block at `fs`, which belongs to the C library in a process of C. An array of structs needs fields in the order in which Vow stores them.
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
