@@ -234,6 +234,10 @@ static void fault(int signal, siginfo_t *info, void *context) {
     struct { u32 code, flags; u64 next, at; u32 count; u64 more[15]; } record = {
         signal == SIGILL ? 0xC000001D : overflow ? 0xC00000FD : 0xC0000005, 0, 0, at, 0, {0}};
     void *both[2] = {&record, 0};
+    if (signal == SIGSEGV && !memcmp((void *)at, "\xCD\x29", 2)) {
+        fprintf(stderr, "host: int 29h with %d\n", (int)c->uc_mcontext.gregs[REG_RCX]);
+        _exit(98);
+    }
     if (on_fault) on_fault(both);
     fprintf(stderr, "host: signal %d at %lx\n", signal, at);
     _exit(98);

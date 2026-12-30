@@ -2758,7 +2758,7 @@ pub(crate) fn emit(
         x86rt::emit_exit(&mut asm);
         asm.bind(rt.fault);
         x86rt::emit_call_flush(&mut asm, &uses, &rt.io, threads);
-        asm.bytes(&[0x0F, 0x0B]); // ud2
+        x86rt::emit_stop(&mut asm);
     }
     if uses.stops {
         asm.bind(rt.overflow);

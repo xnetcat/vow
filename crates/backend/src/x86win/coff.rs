@@ -14,6 +14,8 @@ const CODE: u32 = 0x6000_0020;
 const CONSTANT: u32 = 0x4000_0040;
 const DATA: u32 = 0xC000_0040;
 const ZEROS: u32 = 0xC000_0080;
+/// Of a section with more fields than its header can count: the number is in front of them, as one more field.
+const MANY: u32 = 0x0100_0000;
 /// For the linker alone.
 const NOTE: u32 = 0xA00;
 
@@ -87,35 +89,35 @@ impl Object {
         self.count - 1
     }
 
-    fn file(mut self) -> Result<Vec<u8>, BackendError> {
+    fn file(mut self) -> Vec<u8> {
         let mut out = Vec::new();
         half(&mut out, AMD64);
         half(&mut out, self.sections.len() as u16);
         word(&mut out, 0); // no date, so that the same program is the same file
         let sections = std::mem::take(&mut self.sections);
         let heads = 20 + 40 * sections.len() as u32;
-        let size: usize = sections.iter().map(|s| s.bytes.len() + 10 * s.fields.len()).sum();
-        word(&mut out, heads + size as u32);
+        let many = |s: &Section| s.fields.len() >= 0xFFFF;
+        let fields = |s: &Section| s.fields.len() as u32 + u32::from(many(s));
+        let size: u32 = sections.iter().map(|s| s.bytes.len() as u32 + 10 * fields(s)).sum();
+        word(&mut out, heads + size);
         word(&mut out, self.count);
         word(&mut out, 0);
         let mut at = heads;
         for s in &sections {
-            if s.fields.len() > 0xFFFF {
-                return Err(BackendError::limit("the library exceeds the code size limit"));
-            }
             let name = self.name(s.name, true);
             out.extend(name);
             let size = s.bytes.len() as u32;
             let place = |n: usize, at: u32| if n == 0 { 0 } else { at };
             [0, 0, size.max(s.size), place(s.bytes.len(), at), place(s.fields.len(), at + size), 0].iter().for_each(|v| word(&mut out, *v));
-            half(&mut out, s.fields.len() as u16);
+            half(&mut out, fields(s).min(0xFFFF) as u16);
             half(&mut out, 0);
-            word(&mut out, s.flags);
-            at += size + 10 * s.fields.len() as u32;
+            word(&mut out, s.flags | if many(s) { MANY } else { 0 });
+            at += size + 10 * fields(s);
         }
         for s in &sections {
             out.extend(&s.bytes);
-            for (at, symbol, how) in &s.fields {
+            let count = many(s).then(|| (fields(s), 0, 0));
+            for (at, symbol, how) in count.iter().chain(&s.fields) {
                 word(&mut out, *at);
                 word(&mut out, *symbol);
                 half(&mut out, *how);
@@ -124,7 +126,7 @@ impl Object {
         out.extend(&self.symbols);
         word(&mut out, self.names.len() as u32 + 4);
         out.extend(&self.names);
-        Ok(out)
+        out
     }
 }
 
@@ -193,7 +195,7 @@ pub(super) fn object(p: &pe::Program, functions: &Imports, exports: &[(String, u
     if !wishes.is_empty() {
         o.sections.push(Section::new(".drectve", NOTE, 1, wishes.into_bytes()));
     }
-    o.file()
+    Ok(o.file())
 }
 
 /// An archive of these files with both tables of the names in it: that which all linkers read, and the sorted one of Microsoft.
@@ -284,17 +286,17 @@ pub fn import_library(dll: &str, symbols: &[String]) -> Result<Vec<u8>, BackendE
     let mut text: Vec<u8> = dll.bytes().chain([0]).collect();
     text.resize(text.len().next_multiple_of(2), 0);
     o.sections = vec![entry, Section::new(".idata$6", DATA, 2, text)];
-    let first = o.file()?;
+    let first = o.file();
 
     let mut o = Object::default();
     o.symbol(end, 0, 1, false, EXTERNAL);
     o.sections = vec![Section::new(".idata$3", DATA, 4, vec![0; 20])];
-    let second = o.file()?;
+    let second = o.file();
 
     let mut o = Object::default();
     o.symbol(&last, 0, 1, false, EXTERNAL);
     o.sections = vec![Section::new(".idata$5", DATA, 8, vec![0; 8]), Section::new(".idata$4", DATA, 8, vec![0; 8])];
-    let third = o.file()?;
+    let third = o.file();
 
     let mut members = vec![(dll, first, vec![head]), (dll, second, vec![end.to_string()]), (dll, third, vec![last])];
     let mut sorted: Vec<&String> = symbols.iter().collect();
@@ -309,4 +311,30 @@ pub fn import_library(dll: &str, symbols: &[String]) -> Result<Vec<u8>, BackendE
         members.push((dll, out, vec![name.clone(), format!("__imp_{name}")]));
     }
     Ok(library(&members))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Up to 65534 fields are counted in the header of a section. From there on their number, itself included, is in front of them.
+    #[test]
+    fn a_section_with_many_fields() {
+        for n in [1, 0xFFFE, 0xFFFF, 70000] {
+            let mut o = Object::default();
+            let a = o.symbol("a", 0, 1, false, STATIC);
+            let mut section = Section::new(".rdata", CONSTANT, 8, vec![0; 16]);
+            section.fields = vec![(8, a, ADDRESS); n];
+            o.sections = vec![section];
+            let file = o.file();
+            let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().expect("4 bytes"));
+            let (count, flags, first) = (u32::from(u16::from_le_bytes([file[52], file[53]])), word(56), word(44) as usize);
+            let many = n >= 0xFFFF;
+            assert_eq!((count, flags & MANY != 0), (if many { 0xFFFF } else { n as u32 }, many), "{n}");
+            assert_eq!(word(first), if many { n as u32 + 1 } else { 8 }, "{n}");
+            // The symbols are behind the last one.
+            let end = first + 10 * (n + usize::from(many));
+            assert_eq!((word(8) as usize, word(end - 10), word(end)), (end, 8, u32::from(b'a')), "{n}");
+        }
+    }
 }

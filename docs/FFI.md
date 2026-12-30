@@ -503,6 +503,7 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - A DLL that another program loads and lets go of again and again leaves no memory behind: `FreeLibrary` gives all of it back. No thread may be in the library then.
 - A library for Windows names the DLLs that it calls without a directory, and Windows looks for them where the program looks for its own. A `link` with a directory is an error there.
 - A full stack in a DLL ends the process with `0xC00000FD`: the library has no handler that says more.
+- On Windows a check that fails in a library ends the process with `0xC0000409`, as `abort` of C does, and no `__except` or handler of the process is asked.
 - A process can have any number of libraries made by Vow, and they can call each other through C. Each has a memory of its own.
 - The memory is where the system finds room. On x86-64 Linux a library reaches it through the segment register `gs`. Each function sets it, and gives back
   what was there when it returns. C that a library calls sees the value of the library.

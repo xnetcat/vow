@@ -248,6 +248,21 @@ sched_priority si_addr si_addr_lsb si_arch si_band si_call_addr si_fd si_int si_
 si_stime si_syscall si_timerid si_uid si_upper si_utime si_value sigev_notify_attributes sigev_notify_function signgam st_atime st_ctime \
 st_mtime st_birthtime stderr stdin stdout ";
 
+/// Those of `windows.h` and what goes with it, from `clang -dM -E` on Windows, without the constants of cryptography that start with `sz`, `dw` and `cPRIV`.
+const WINDOWS_MACROS: &str =
+    " abnormal_termination auxGetDevCaps cbNDRContext cdecl ctlFirst ctlLast exception_code far gai_strerror hmemcpy hyper \
+in_addr6 interface isascii iscsym iscsymf joyGetDevCaps lstrcat lstrcmp lstrcmpi lstrcpy lstrcpyn lstrlen matherr \
+mciGetDeviceID mciGetDeviceIDFromElementID mciGetErrorString mciSendCommand mciSendString midiInGetDevCaps \
+midiInGetErrorText midiOutGetDevCaps midiOutGetErrorText midl_user_allocate midl_user_free mixerGetControlDetails \
+mixerGetDevCaps mixerGetLineControls mixerGetLineInfo mmioInstallIOProc mmioOpen mmioRename mmioStringToFOURCC near \
+onexit_t pascal pshHelp rpc_binding_handle_t rpc_binding_vector_t s6_bytes s6_words s_addr s_host s_imp s_impno s_lh \
+s_net small sndPlaySound sys_errlist sys_nerr toascii ua_CharUpper ua_lstrcmp ua_lstrcmpi ua_lstrlen ua_tcscpy \
+ua_tcscpy_s uuid_t uuid_vector_t waveInGetDevCaps waveInGetErrorText waveOutGetDevCaps waveOutGetErrorText wcswcs \
+wglUseFontBitmaps wglUseFontOutlines wsprintf wvsprintf ";
+
+/// `windows.h` gives these a number behind them: `rad1`, `edt16`, `stc32`.
+const DIALOGS: [&str; 13] = ["chx", "cmb", "ctl", "edt", "frm", "grp", "ico", "lst", "psh", "rad", "rct", "scr", "stc"];
+
 /// What the headers define that the one of a library includes.
 const HEADERS: &str = " size_t ptrdiff_t max_align_t nullptr_t offsetof \
 int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t intptr_t uintptr_t intmax_t uintmax_t \
@@ -263,7 +278,10 @@ fn is_in_a_header(name: &str) -> bool {
 /// Whether some header of C may define `name` as a macro. A name without small letters is one by custom (`I`, `M_PI`, `EOF`, `BUFSIZ`),
 /// and the host may have its own.
 fn may_be_a_macro(name: &str) -> bool {
-    !name.contains(|c: char| c.is_ascii_lowercase()) || MACROS.contains(&format!(" {name} "))
+    let family = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    !name.contains(|c: char| c.is_ascii_lowercase())
+        || [MACROS, WINDOWS_MACROS].iter().any(|all| all.contains(&format!(" {name} ")))
+        || family != name && DIALOGS.contains(&family)
 }
 
 /// `name` for a parameter or a field in C that nothing else there has.
@@ -569,6 +587,14 @@ mod tests {
             ["linux", "size_t", "INT8_MAX", "INT_FAST16_WIDTH", "max", "I", "M_PI", "errno", "X_"].map(|n| parameter(n, &mut taken)),
             ["linux_", "size_t_", "INT8_MAX_", "INT_FAST16_WIDTH_", "max", "I_", "M_PI_", "errno_", "X_"]
         );
+    }
+
+    /// `windows.h` has these as macros. In a header that is included before it, and in one behind it, a field would have two names.
+    #[test]
+    fn names_of_parameters_are_no_macros_of_windows() {
+        let mut taken = BTreeSet::new();
+        let names = ["near", "far", "small", "interface", "rad1", "stc32", "rad", "radius1", "nearest"].map(|n| parameter(n, &mut taken));
+        assert_eq!(names, ["near_", "far_", "small_", "interface_", "rad1_", "stc32_", "rad", "radius1", "nearest"]);
     }
 
     #[test]

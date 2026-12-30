@@ -282,26 +282,32 @@ fn what_c_cannot_have() {
         assert!(!c::emitted(target, &dir.path(""), "t", "obj").exists() && !dir.path("t.h").exists(), "{f}");
     }
     // Without memory of C it is a library, and has its tests.
-    let dir = TempDir::new("axiom");
-    let fine = "axiom t.a: (n: i64, k: i64) -> Eq(Bool, 0 <= k && k < n, true);\n\
-                fn t.get(n: i64, ref a: Array(i64, n), k: i64) -> i64 { let h = t.a(n, k); a[k] }\n\
-                export fn t.f(k: i64) -> ptr.Parts(t.One) { let a = Array.new(4, 7); let r = t.get(4, a, k); Array.drop(a); ptr.Parts.parts(t.One.one(r)) }\n";
-    std::fs::write(dir.path("t.vow"), format!("{types}type t.One {{ one(a: i64) }}\n{fine}")).expect("write");
-    let out = vow(&["build", s(&dir.path("t.vow")), "--emit", "obj", "--target", target]);
-    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
     if none_here() {
         return;
     }
-    let c = "#include \"t.h\"\n#include <stdio.h>\nint main(int n, char **v) { (void)v; printf(\"%ld\\n\", (long)t_f(n > 1 ? -1000000000 : 2)); }\n";
-    std::fs::write(dir.path("main.c"), c).expect("write");
-    let exe = compile(target, &dir, &dir.path("main.c"), &c::emitted(target, &dir.path(""), "t", "obj"), "main", &[]);
-    assert_eq!(done(&mut Command::new(&exe)).stdout, "7\n");
-    let status = Command::new(&exe).arg("far").output().expect("run").status;
-    // An instruction that stops the program, and no access.
-    #[cfg(unix)]
-    assert!([4, 5].contains(&std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)), "{status:?}");
-    #[cfg(windows)]
-    assert_eq!(status.code(), Some(0xC000_001D_u32 as i32));
+    for target in targets() {
+        let dir = TempDir::new("axiom");
+        let fine = "axiom t.a: (n: i64, k: i64) -> Eq(Bool, 0 <= k && k < n, true);\n\
+                    fn t.get(n: i64, ref a: Array(i64, n), k: i64) -> i64 { let h = t.a(n, k); a[k] }\n\
+                    export fn t.f(k: i64) -> ptr.Parts(t.One) { let a = Array.new(4, 7); let r = t.get(4, a, k); Array.drop(a); ptr.Parts.parts(t.One.one(r)) }\n";
+        std::fs::write(dir.path("t.vow"), format!("{types}type t.One {{ one(a: i64) }}\n{fine}")).expect("write");
+        let out = vow(&["build", s(&dir.path("t.vow")), "--emit", "obj", "--target", target]);
+        assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+        let c = "#include \"t.h\"\n#include <stdio.h>\nint main(int n, char **v) { (void)v; printf(\"%ld\\n\", (long)t_f(n > 1 ? -1000000000 : 2)); }\n";
+        std::fs::write(dir.path("main.c"), c).expect("write");
+        let exe = compile(target, &dir, &dir.path("main.c"), &c::emitted(target, &dir.path(""), "t", "obj"), "main", &[]);
+        assert_eq!(done(&mut c::command(target, &exe)).stdout, "7\n");
+        let out = c::command(target, &exe).arg("far").output().expect("run");
+        // An instruction that stops the program, and no access.
+        match (c::system(target), cfg!(windows)) {
+            ("windows", true) => assert_eq!(out.status.code(), Some(0xC000_0409_u32 as i32)),
+            ("windows", false) => assert_eq!(String::from_utf8_lossy(&out.stderr), "host: int 29h with 7\n"),
+            #[cfg(unix)]
+            _ => assert!([4, 5].contains(&std::os::unix::process::ExitStatusExt::signal(&out.status).unwrap_or(0)), "{:?}", out.status),
+            #[cfg(not(unix))]
+            _ => unreachable!("a target of another system"),
+        }
+    }
 }
 
 /// A result in parts of which nothing is left, and one with a new value behind a pointer.

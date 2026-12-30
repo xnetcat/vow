@@ -33,7 +33,7 @@ A program does the same as on the other targets. What of Windows shows through:
 | `std/pty.vow` | is a ConPTY. Windows draws anew what the program wrote, so the bytes differ from those of the program and the picture is the same. When the window is closed, the program that was started in it gets a `SIGTERM`, and is ended if it is still there 6 seconds later. |
 | 0.0.0.0 and `::` | are this machine for whoever connects or sends there, as on Linux |
 | Signals | Ctrl-C and Ctrl-Break are `SIGINT`; closing the window, logging off and shutting down are `SIGTERM`, and the system then waits some seconds |
-| The status | is that of `main` from 0 to 255. A full stack ends with `0xC00000FD`, a check that fails with `0xC000001D`. |
+| The status | is that of `main` from 0 to 255. A full stack ends with `0xC00000FD`, a check that fails with `0xC000001D`, and in a library for C with `0xC0000409` (`emit_stop` in `x86rt.rs`). |
 | Name servers and certificates | are those of the system. Windows downloads some roots only when a program of its own needs them; those that it has not downloaded yet are missing. |
 | Renaming over an empty directory | takes two steps, and another program can see that there is none for a moment |
 | Renaming over a file that is open | works on NTFS; on a file system without that, such as FAT, it is error 13 |

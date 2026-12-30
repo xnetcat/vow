@@ -204,9 +204,14 @@ fn other_languages_call_the_example_on_windows() {
     let cl = |arguments: &str| {
         let lines = format!("@call \"{}\" >nul\r\n@cl /nologo /W4 /WX /MD {arguments} /link /WX\r\n", start.display());
         std::fs::write(dir.path("cl.bat"), lines).expect("write");
-        // With the PATH of Cargo the one that this makes would be longer than a line for `cmd` may be.
+        // `cmd` has room for 8191 letters in a line, and the script of Visual Studio puts what it sets in front of what is there. So it gets little.
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/d", "/c", "cl.bat"]).current_dir(dir.path("")).env_clear();
+        for name in ["SystemRoot", "SystemDrive", "ComSpec", "TEMP", "TMP", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "PATHEXT"] {
+            cmd.envs(std::env::var_os(name).map(|v| (name, v)));
+        }
         let system = std::env::var("SystemRoot").expect("a directory of the system");
-        done(Command::new("cmd").args(["/d", "/c", "cl.bat"]).current_dir(dir.path("")).env("PATH", format!("{system}\\System32")));
+        done(cmd.env("PATH", format!("{system}\\System32")));
     };
     std::fs::copy(example("main.c"), dir.path("main.c")).expect("copy");
     for (kind, with) in [("obj", "series.obj"), ("lib", "series.lib"), ("shared", "series.dll.lib")] {
@@ -237,6 +242,27 @@ for _ in range(3000):
     rustc.args(["--edition", "2021", "-l", "static=series", "-L"]).arg(dir.path("")).arg(example("main.rs"));
     done(rustc.arg("-o").arg(&rust));
     says(&mut Command::new(rust));
+}
+
+/// `windows.h` has macros with small letters. The names in a header are none of them, whichever of the two is included first.
+#[cfg(windows)]
+#[test]
+fn a_header_goes_with_that_of_windows() {
+    let dir = TempDir::new("macros");
+    let src = "import \"std/ptr.vow\";\ntype t.S { s(near: i64, far: i64, small: i64, interface: i64, rad1: i64) }\n\
+               export fn t.sum(p: ptr.To(t.S), hyper: i64, pascal: i64, s_addr: i64) -> i64 {\n  \
+                 match p { to(s) => match s { s(a, b, c, d, e) => i64.add(hyper, i64.add(a, e)) } }\n}\n";
+    std::fs::write(dir.path("t.vow"), src).expect("write");
+    let object = emit("windows-x86_64", &dir, "t.vow", "obj", &[]);
+    for (name, first, second) in [("before", "t.h", "windows.h"), ("behind", "windows.h", "t.h")] {
+        let main = format!(
+            "#include <winsock2.h>\n#include <commdlg.h>\n#include \"{first}\"\n#include \"{second}\"\n#include <stdio.h>\n\
+             int main(void) {{ t_S s = {{ .near_ = 1, .far_ = 2, .small_ = 3, .interface_ = 4, .rad1_ = 5 }}; printf(\"%d\\n\", (int)t_sum(&s, 10, 0, 0)); }}\n"
+        );
+        std::fs::write(dir.path("main.c"), main).expect("write");
+        let exe = link("windows-x86_64", &dir, &dir.path("main.c"), &object, name);
+        assert_eq!(done(&mut Command::new(exe)).stdout, "16\n", "{name}");
+    }
 }
 
 /// An exception of C++ from a function that a library calls ends the process at the library: nobody could go on with a lock that stays closed.
