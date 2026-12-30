@@ -503,7 +503,7 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - A DLL that another program loads and lets go of again and again leaves no memory behind: `FreeLibrary` gives all of it back. No thread may be in the library then.
 - A library for Windows names the DLLs that it calls without a directory, and Windows looks for them where the program looks for its own. A `link` with a directory is an error there.
 - A full stack in a library for Windows ends the process with `0xC00000FD` and without a message. For this a thread that calls the library keeps 32 KiB of its stack free from then on. A thread that has less than
-  26 KiB left when it calls for the first time, beside the structs that it passes, cannot, and the status can be `0xC0000005` then.
+  30 KiB left when it calls for the first time, beside the structs that it passes, cannot, and the status can be `0xC0000005` then.
 - On Windows a library that ends the process does so at once, with `TerminateProcess`: no `DllMain` runs. A full stack ends it as long as its thread is in the library, also in C that the library
   called, and nobody can catch it.
 - On Windows a check that fails in a library ends the process with `0xC0000409`, as `abort` of C does, and no `__except` or handler of the process is asked.

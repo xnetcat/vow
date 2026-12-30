@@ -330,7 +330,7 @@ static DWORD WINAPI run(void *none) {
         ULONG_PTR low, high;
         GetCurrentThreadStackLimits(&low, &high);
         // The struct is on the stack twice before the function of Vow begins.
-        until(low + (strcmp(what, "big") ? 28 : 40) * 1024 + 8 * (ULONG_PTR)more);
+        until(low + (strcmp(what, "big") ? 32 : 44) * 1024 + 8 * (ULONG_PTR)more);
     } else {
         volatile char *room = _alloca(16 + more);
         room[0] = 1;
