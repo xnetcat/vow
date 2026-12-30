@@ -56,9 +56,10 @@ proc watch.ring(ref b: watch.Bell) {
 
 proc watch.hush(ref b: watch.Bell) {
   let mk(h) = b;
-  loop (b: Bytes(8) = Bytes.new(8, 0)) -> Unit {
+  loop (b: Bytes(8) = Bytes.new(8, 0), rounds: i64 = 0) -> Unit {
+    let round = rounds + 1;
     match io.read_once(h, b, 0, 8) {
-      ok(b, count) => continue(b),
+      ok(b, count) => if count == 0 { break(Bytes.drop(b)) } else { continue(b, round) },
       error(b, code) => break(Bytes.drop(b)),
     }
   }
@@ -241,13 +242,14 @@ proc watch.oldest(ghost T: Own, s: watch.Set(T)) -> watch.Out(T) {
 
 // Closes all of them.
 proc watch.empty(ghost T: Own, s: watch.Set(T), free: proc(value: T)) -> watch.Set(T) {
-  loop (s: watch.Set(T) = s) -> watch.Set(T) {
+  loop (s: watch.Set(T) = s, rounds: i64 = 0) -> watch.Set(T) {
+    let round = rounds + 1;
     match watch.take(s, 0) {
       none(s) => break(s),
       some(s, h, size, value) => {
         io.close(h);
         free(value);
-        continue(s)
+        continue(s, round)
       },
     }
   }

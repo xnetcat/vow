@@ -105,7 +105,8 @@ proc rsa.masked(kind: i64, s: Str, from: i64, len: i64, ref seed: Str) -> Str {
         }
       };
       Str.drop(h);
-      continue(i +% 1, at +% some, b)
+      let next = at +% some;
+      if at < next { continue(i +% 1, next, b) } else { break(b) }
     } else {
       break(b)
     }

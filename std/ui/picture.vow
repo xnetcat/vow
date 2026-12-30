@@ -74,17 +74,20 @@ fn picture.three(n: i64, b: Bytes(n), j: i64, r: i64, g: i64, l: i64) -> Bytes(n
 proc picture.rows(ref c: paint.Canvas) -> Str {
   let long = 1 + 3 * std.max(c.w, 0);
   let size = std.max(long * std.max(c.h, 0), 0);
-  let out = loop (b: Bytes(size) = Bytes.new(size, 1), y: i64 = 0, x: i64 = 0) -> Bytes(size) {
+  let out = loop (
+    b: Bytes(size) = Bytes.new(size, 1), y: i64 = 0, x: i64 = 0, rounds: i64 = 0
+  ) -> Bytes(size) {
+    let round = rounds + 1;
     if c.h <= y {
       break(b)
     } else if c.w <= x {
-      continue(b, y + 1, 0)
+      continue(b, y + 1, 0, round)
     } else {
       let i = (y * c.w + x) * 4;
       let j = y * long + 1 + 3 * x;
       let old = fn(k: i64) => if 0 < x && 0 <= k && k < c.n { c.px[k] } else { 0 };
       let less = fn(k: i64) => if 0 <= k && k < c.n { c.px[k] - old(k - 4) } else { 0 };
-      continue(picture.three(size, b, j, less(i + 2), less(i + 1), less(i)), y, x + 1)
+      continue(picture.three(size, b, j, less(i + 2), less(i + 1), less(i)), y, x + 1, round)
     }
   };
   Bytes.to_str(out)

@@ -100,9 +100,11 @@ proc mcp.of_content(c: mcp.Content) -> json.Value {
 }
 
 proc mcp.turned(v: vec.Vec(json.Value)) -> vec.Vec(json.Value) {
-  loop (v: vec.Vec(json.Value) = v, out: vec.Vec(json.Value) = vec.new()) -> vec.Vec(json.Value) {
+  loop (v: vec.Vec(json.Value) = v, out: vec.Vec(json.Value) = vec.new()) -> vec.Vec(
+    json.Value
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
-      let taken(v, x) = vec.pop(v);
+      let removed(v, x) = vec.take_last(v);
       continue(v, vec.push(out, x))
     } else {
       json.free(json.Value.list(v));
@@ -114,9 +116,9 @@ proc mcp.turned(v: vec.Vec(json.Value)) -> vec.Vec(json.Value) {
 proc mcp.of_contents(v: vec.Vec(mcp.Content)) -> json.Value {
   let out = loop (v: vec.Vec(mcp.Content) = v, out: vec.Vec(json.Value) = vec.new()) -> vec.Vec(
     json.Value
-  ) {
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
-      let taken(v, c) = vec.pop(v);
+      let removed(v, c) = vec.take_last(v);
       continue(v, vec.push(out, mcp.of_content(c)))
     } else {
       vec.drain(v, proc(c) => json.free(mcp.of_content(c)));
@@ -832,7 +834,8 @@ proc mcp.give(ref s: mcp.Server, id: json.Value, modern: Bool, one: json.Value) 
 
 proc mcp.read_resource(ref s: mcp.Server, id: json.Value, modern: Bool, uri: Str) -> mcp.Reply {
   // The one with this address, or else the first whose address begins like it and that has something there.
-  let found = loop (i: i64 = 0, whole: Bool = true) -> mcp.Read where 0 <= i {
+  let found = loop (i: i64 = 0, whole: Bool = true, rounds: i64 = 0) -> mcp.Read where 0 <= i {
+    let round = rounds + 1;
     if i < vec.len(s.resources) {
       let fits = if s.resources[i].whole {
         whole && Str.eq(s.resources[i].uri, uri)
@@ -841,16 +844,16 @@ proc mcp.read_resource(ref s: mcp.Server, id: json.Value, modern: Bool, uri: Str
       };
       if fits {
         match fun.call(s.resources[i].read, Str.clone(uri)) {
-          none => continue(i + 1, whole),
+          none => continue(i + 1, whole, round),
           text(kind, t) => break(mcp.Read.text(kind, t)),
           bytes(kind, t) => break(mcp.Read.bytes(kind, t)),
           failed(why) => break(mcp.Read.failed(why)),
         }
       } else {
-        continue(i + 1, whole)
+        continue(i + 1, whole, round)
       }
     } else if whole {
-      continue(0, false)
+      continue(0, false, round)
     } else {
       break(mcp.Read.none)
     }
@@ -903,9 +906,9 @@ proc mcp.get_prompt(
       ok(messages) => {
         let all = loop (
           m: vec.Vec(mcp.Message) = messages, out: vec.Vec(json.Value) = vec.new()
-        ) -> vec.Vec(json.Value) {
+        ) -> vec.Vec(json.Value) ends by vec.len(m) {
           if 0 < vec.len(m) {
-            let taken(m, one) = vec.pop(m);
+            let removed(m, one) = vec.take_last(m);
             let one = match one {
               user(c) => json.put(
                 json.put_str(json.object(), "role", "user"), "content", mcp.of_content(c)
@@ -1058,9 +1061,9 @@ proc mcp.stop_calls(ref all: mcp.All(), id: Str, over: Bool) {
   shared.use(all, id, proc(v, id) => {
     let left = loop (v: vec.Vec(mcp.Running) = v, out: vec.Vec(mcp.Running) = vec.new()) -> vec.Vec(
       mcp.Running
-    ) {
+    ) ends by vec.len(v) {
       if 0 < vec.len(v) {
-        let taken(v, one) = vec.pop(v);
+        let removed(v, one) = vec.take_last(v);
         if Str.len(id) == 0 || Str.eq(one.id, id) {
           if over {
             mcp.drop_running(one);
@@ -1086,7 +1089,8 @@ proc mcp.work(
   s: mcp.Server, jobs: chan.Receiver(mcp.Job), out: shared.Cell(mcp.Out), all: mcp.All(),
   over: chan.Sender(Unit)
 ) {
-  loop () -> Unit {
+  loop (rounds: i64 = 0) -> Unit {
+    let round = rounds + 1;
     match chan.recv(jobs) {
       closed => break(Unit.unit),
       got(job) => {
@@ -1102,7 +1106,7 @@ proc mcp.work(
         }
         task.drop(stop);
         mcp.stop_calls(all, id, true);
-        continue()
+        continue(round)
       },
     }
   }
@@ -1148,7 +1152,8 @@ proc mcp.serve_lines(
     mcp.drop_request(q);
     task.drop(stop)
   });
-  let code = loop (r: io.Reader = r) -> i64 {
+  let code = loop (r: io.Reader = r, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     match io.read_line_max(r, mcp.longest()) {
       end(r) => {
         io.close_reader(r);
@@ -1192,7 +1197,7 @@ proc mcp.serve_lines(
           }
         }
         Str.drop(line);
-        continue(r)
+        continue(r, round)
       },
     }
   };
@@ -1288,9 +1293,11 @@ type mcp.Param : Own { param(name: Str, path: vec.Vec(Str)) } derive (free)
 
 rec {
   // The arguments of `schema` that are headers, after `out`.
-  proc mcp.params(
-    ref schema: json.Value, ref path: vec.Vec(Str), out: vec.Vec(mcp.Param)
-  ) -> vec.Vec(mcp.Param) {
+  proc mcp.params_at(
+    ref schema: json.Value, ref path: vec.Vec(Str), out: vec.Vec(mcp.Param), levels: i64
+  ) -> vec.Vec(mcp.Param)
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     match schema {
       null => out,
       bool(b) => out,
@@ -1300,14 +1307,20 @@ rec {
       list(items) => out,
       object(names, values) => {
         let i = mcp.position(names, "properties");
-        if 0 <= i && i < vec.len(values) { mcp.params_in(values[i], path, out) } else { out }
+        if 0 <= i && i < vec.len(values) {
+          mcp.params_in(values[i], path, out, deeper)
+        } else {
+          out
+        }
       },
     }
   }
 
   proc mcp.params_in(
-    ref members: json.Value, ref path: vec.Vec(Str), out: vec.Vec(mcp.Param)
-  ) -> vec.Vec(mcp.Param) {
+    ref members: json.Value, ref path: vec.Vec(Str), out: vec.Vec(mcp.Param), levels: i64
+  ) -> vec.Vec(mcp.Param)
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     match members {
       null => out,
       bool(b) => out,
@@ -1322,7 +1335,7 @@ rec {
         if i < vec.len(names) && i < vec.len(values) {
           let here = vec.push(vec.clone(path, fn(ref s) => Str.clone(s)), Str.clone(names[i]));
           let name = json.str(values[i], "x-mcp-header", "");
-          let out = mcp.params(values[i], here, out);
+          let out = mcp.params_at(values[i], here, out, deeper);
           if Str.len(name) == 0 {
             Str.drop(name);
             json.free_names(here);
@@ -1338,9 +1351,17 @@ rec {
   }
 }
 
-// The argument at `path` as the text of a header, or `none` when it is not given.
-proc mcp.argument(ref v: json.Value, ref path: vec.Vec(Str), at: i64) -> option.Owned(Str)
-  where 0 <= at {
+proc mcp.params(ref schema: json.Value, ref path: vec.Vec(Str), out: vec.Vec(mcp.Param)) -> vec.Vec(
+  mcp.Param
+) {
+  mcp.params_at(schema, path, out, 0)
+}
+
+proc mcp.argument_at(
+  ref v: json.Value, ref path: vec.Vec(Str), at: i64, levels: i64
+) -> option.Owned(Str)
+  where 0 <= at, 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   if at < vec.len(path) {
     match v {
       null => option.Owned.none(),
@@ -1352,7 +1373,7 @@ proc mcp.argument(ref v: json.Value, ref path: vec.Vec(Str), at: i64) -> option.
       object(names, values) => {
         let i = json.find_from(names, path[at], vec.len(names));
         if 0 <= i && i < vec.len(values) {
-          mcp.argument(values[i], path, at + 1)
+          mcp.argument_at(values[i], path, at + 1, deeper)
         } else {
           option.Owned.none()
         }
@@ -1369,6 +1390,12 @@ proc mcp.argument(ref v: json.Value, ref path: vec.Vec(Str), at: i64) -> option.
       object(names, values) => option.Owned.none(),
     }
   }
+}
+
+// The argument at `path` as the text of a header, or `none` when it is not given.
+proc mcp.argument(ref v: json.Value, ref path: vec.Vec(Str), at: i64) -> option.Owned(Str)
+  where 0 <= at {
+  mcp.argument_at(v, path, at, 0)
 }
 
 // Whether the header `name` says `want`, once.
@@ -1708,7 +1735,8 @@ proc mcp.answered(ref s: Str, id: i64) -> mcp.Word {
 
 // The answer among events.
 proc mcp.answered_in(ref s: Str, id: i64) -> mcp.Word {
-  loop (at: i64 = 0) -> mcp.Word {
+  loop (at: i64 = 0, rounds: i64 = 0) -> mcp.Word {
+    let round = rounds + 1;
     match sse.next(s, at) {
       none => break(mcp.Word.no),
       some(name, number, data, retry, next) => {
@@ -1717,7 +1745,7 @@ proc mcp.answered_in(ref s: Str, id: i64) -> mcp.Word {
         let r = mcp.answered(data, id);
         Str.drop(data);
         match r {
-          no => continue(next),
+          no => continue(next, round),
           ok(result) => break(mcp.Word.ok(result)),
           refused(code, why, data) => break(mcp.Word.refused(code, why, data)),
         }
@@ -1745,7 +1773,8 @@ proc mcp.ask_way(w: mcp.Way, m: json.Value, id: i64, hs: http.Headers) -> mcp.As
         ok => if id < 0 {
           mcp.Asking.ok(mcp.Way.lines(r, out), mcp.Word.no)
         } else {
-          loop (r: io.Reader = r, out: io.Handle = out) -> mcp.Asking {
+          loop (r: io.Reader = r, out: io.Handle = out, rounds: i64 = 0) -> mcp.Asking {
+            let round = rounds + 1;
             match io.read_line_max(r, mcp.longest()) {
               end(r) => {
                 mcp.close_way(mcp.Way.lines(r, out), "");
@@ -1759,7 +1788,7 @@ proc mcp.ask_way(w: mcp.Way, m: json.Value, id: i64, hs: http.Headers) -> mcp.As
                 let said = mcp.answered(s, id);
                 Str.drop(s);
                 match said {
-                  no => continue(r, out),
+                  no => continue(r, out, round),
                   ok(result) => break(mcp.Asking.ok(mcp.Way.lines(r, out), mcp.Word.ok(result))),
                   refused(code, why, data) => break(
                     mcp.Asking.ok(mcp.Way.lines(r, out), mcp.Word.refused(code, why, data))
@@ -1991,8 +2020,9 @@ proc mcp.connect_lines(r: io.Reader, out: io.Handle, name: Str, version: Str) ->
   mcp.begin(mcp.client_over(mcp.Way.lines(r, out), name, version))
 }
 
-// How often `name` is the name of a member somewhere in `v`.
-proc mcp.mentions(ref v: json.Value, ref name: Str) -> i64 {
+proc mcp.mentions_at(ref v: json.Value, ref name: Str, levels: i64) -> i64
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match v {
     null => 0,
     bool(b) => 0,
@@ -2001,7 +2031,7 @@ proc mcp.mentions(ref v: json.Value, ref name: Str) -> i64 {
     text(s) => 0,
     list(items) => loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
       if i < vec.len(items) {
-        let m = mcp.mentions(items[i], name);
+        let m = mcp.mentions_at(items[i], name, deeper);
         continue(i + 1, n + m)
       } else {
         break(n)
@@ -2009,7 +2039,7 @@ proc mcp.mentions(ref v: json.Value, ref name: Str) -> i64 {
     },
     object(names, values) => loop (i: i64 = 0, n: i64 = 0) -> i64 where 0 <= i {
       if i < vec.len(names) && i < vec.len(values) {
-        let m = mcp.mentions(values[i], name);
+        let m = mcp.mentions_at(values[i], name, deeper);
         continue(i + 1, n + m + if Str.eq(names[i], name) { 1 } else { 0 })
       } else {
         break(n)
@@ -2017,6 +2047,9 @@ proc mcp.mentions(ref v: json.Value, ref name: Str) -> i64 {
     },
   }
 }
+
+// How often `name` is the name of a member somewhere in `v`.
+proc mcp.mentions(ref v: json.Value, ref name: Str) -> i64 { mcp.mentions_at(v, name, 0) }
 
 // Whether the schema at `path` is of a type that fits into a header.
 proc mcp.is_plain(ref tool: json.Value, ref path: vec.Vec(Str)) -> Bool {
@@ -2080,9 +2113,9 @@ proc mcp.sound_ones(all: json.Value, out: json.Value) -> json.Value {
   match all {
     list(items) => loop (
       v: vec.Vec(json.Value) = mcp.turned(items), out: json.Value = out
-    ) -> json.Value {
+    ) -> json.Value ends by vec.len(v) {
       if 0 < vec.len(v) {
-        let taken(v, one) = vec.pop(v);
+        let removed(v, one) = vec.take_last(v);
         if mcp.is_sound(one) {
           continue(v, json.add(out, one))
         } else {

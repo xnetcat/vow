@@ -311,13 +311,14 @@ proc csv.next(x: csv.Reader) -> csv.Next {
   } else {
     loop (
       r: io.Reader = r, s: Str = text.clear(s), ends: vec.Vec(i64) = ends, line: i64 = line,
-      mode: i64 = mode
+      mode: i64 = mode, rounds: i64 = 0
     ) -> csv.Next {
+      let round = rounds + 1;
       if mode == 6 {
         let line = line + 1 + csv.newlines(s, 0, 0);
         break(csv.Next.row(csv.Reader.mk(r, separator, most, csv.Row.row(s, ends), line, 0)))
       } else if mode == 7 {
-        continue(r, s, ends, line + 1, 0)
+        continue(r, s, ends, line + 1, 0, round)
       } else if 10 <= mode {
         break(
           csv.Next.bad(
@@ -329,14 +330,14 @@ proc csv.next(x: csv.Reader) -> csv.Next {
           some(r) => {
             let mk(h, b, at, end, ended) = r;
             let scan(i, s, ends, mode) = csv.scan(b, at, at, end, separator, most, s, ends, mode);
-            continue(io.Reader.mk(h, b, i, end, ended), s, ends, line, mode)
+            continue(io.Reader.mk(h, b, i, end, ended), s, ends, line, mode, round)
           },
           end(r) => {
             let last(s, ends, mode) = csv.last(s, ends, mode);
             if mode == 7 {
               break(csv.Next.end(csv.Reader.mk(r, separator, most, csv.Row.row(s, ends), line, 8)))
             } else {
-              continue(r, s, ends, line, mode)
+              continue(r, s, ends, line, mode, round)
             }
           },
           error(r, code) => break(

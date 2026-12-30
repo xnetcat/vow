@@ -55,8 +55,9 @@ proc multipart.quoted(ref s: Str, from: i64) -> multipart.Taken {
 proc multipart.parameter(ref s: Str, ref name: Str) -> option.Owned(Str) {
   loop (
     at: i64 = option.or(text.find_byte(s, ';', 0), Str.len(s)),
-    found: option.Owned(Str) = option.Owned.none()
+    found: option.Owned(Str) = option.Owned.none(), rounds: i64 = 0
   ) -> option.Owned(Str) {
+    let round = rounds + 1;
     if Str.len(s) <= at {
       break(found)
     } else {
@@ -84,10 +85,10 @@ proc multipart.parameter(ref s: Str, ref name: Str) -> option.Owned(Str) {
         },
         some(v) => if !same {
           Str.drop(v);
-          continue(next, found)
+          continue(next, found, round)
         } else {
           match found {
-            none => continue(next, option.Owned.some(v)),
+            none => continue(next, option.Owned.some(v), round),
             some(old) => {
               Str.drop(old);
               Str.drop(v);
@@ -256,7 +257,10 @@ proc multipart.read(ref kind: Str, ref body: Str, most: i64) -> multipart.Parts 
       }
     };
     Str.drop(first);
-    let r = loop (at: i64 = start, v: vec.Vec(multipart.Part) = vec.new()) -> multipart.Parts {
+    let r = loop (
+      at: i64 = start, v: vec.Vec(multipart.Part) = vec.new(), rounds: i64 = 0
+    ) -> multipart.Parts {
+      let round = rounds + 1;
       let last = text.matches_at(body, "--", at);
       // Spaces may stand behind the border.
       let end = option.or(text.find(body, "\r\n", at), -1);
@@ -287,7 +291,7 @@ proc multipart.read(ref kind: Str, ref body: Str, most: i64) -> multipart.Parts 
             let to = option.or(text.find(body, line, from - 2), -1);
             let s = text.slice(body, from, to);
             let v = vec.push(v, multipart.Part.part(name, file, kind, s));
-            continue(if to < 0 { -1 } else { to + Str.len(line) }, v)
+            continue(if to < 0 { -1 } else { to + Str.len(line) }, v, round)
           },
         }
       }

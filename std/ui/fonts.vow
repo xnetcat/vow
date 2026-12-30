@@ -60,8 +60,9 @@ proc fonts.all(dirs: text.List) -> vec.Vec(Str) {
   };
   loop (
     todo: vec.Vec(Str) = text.to_vec(dirs), deep: vec.Vec(i64) = deep,
-    out: vec.Vec(Str) = vec.new(Str), seen: i64 = 0
+    out: vec.Vec(Str) = vec.new(Str), seen: i64 = 0, rounds: i64 = 0
   ) -> vec.Vec(Str) {
+    let round = rounds + 1;
     if vec.len(todo) <= 0 || 20000 < seen {
       vec.free_all(todo, fn(s) => Str.drop(s));
       vec.drop(deep);
@@ -73,15 +74,15 @@ proc fonts.all(dirs: text.List) -> vec.Vec(Str) {
           let level = if 0 < n { deep[n - 1] } else { 6 };
           let deep = if 0 < n { match vec.pop(deep) { taken(d, x) => d } } else { deep };
           if fonts.is_file(path) {
-            continue(todo, deep, vec.push(out, path), seen + 1)
+            continue(todo, deep, vec.push(out, path), seen + 1, round)
           } else if 6 < level {
             Str.drop(path);
-            continue(todo, deep, out, seen + 1)
+            continue(todo, deep, out, seen + 1, round)
           } else {
             match fs.list(path) {
               error(code) => {
                 Str.drop(path);
-                continue(todo, deep, out, seen + 1)
+                continue(todo, deep, out, seen + 1, round)
               },
               ok(names) => {
                 let names = text.to_vec(names);
@@ -105,7 +106,7 @@ proc fonts.all(dirs: text.List) -> vec.Vec(Str) {
                 };
                 vec.free_all(names, fn(s) => Str.drop(s));
                 Str.drop(path);
-                match r { todo(todo, deep) => continue(todo, deep, out, seen + many) }
+                match r { todo(todo, deep) => continue(todo, deep, out, seen + many, round) }
               },
             }
           }
@@ -117,7 +118,8 @@ proc fonts.all(dirs: text.List) -> vec.Vec(Str) {
 
 // Whether a file has the name of a family with one of the `ends`, words with one space between; a space at the beginning stands for no end. And: the number of the first such file, or -1.
 proc fonts.same_name(ref name: Str, ref family: Str, ref ends: Str) -> Bool {
-  loop (i: i64 = 0) -> Bool {
+  loop (i: i64 = 0, rounds: i64 = 0) -> Bool {
+    let round = rounds + 1;
     if Str.len(ends) <= i {
       break(false)
     } else {
@@ -125,7 +127,7 @@ proc fonts.same_name(ref name: Str, ref family: Str, ref ends: Str) -> Bool {
       let all = std.append(Str.clone(family), text.slice(ends, i, j));
       let same = Str.eq(all, name);
       Str.drop(all);
-      if same { break(true) } else { continue(j + 1) }
+      if same { break(true) } else { continue(j + 1, round) }
     }
   }
 }
@@ -141,7 +143,8 @@ proc fonts.find(ref names: vec.Vec(Str), ref family: Str, ref ends: Str) -> i64 
 
 // The first of the families, written with commas between them, that is there with one of these ends.
 proc fonts.first(ref names: vec.Vec(Str), ref families: Str, ref ends: Str) -> i64 {
-  loop (i: i64 = 0) -> i64 {
+  loop (i: i64 = 0, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     if Str.len(families) <= i || i < 0 {
       break(-1)
     } else {
@@ -149,7 +152,7 @@ proc fonts.first(ref names: vec.Vec(Str), ref families: Str, ref ends: Str) -> i
       let family = fonts.plain("", families, i, j);
       let k = if Str.len(family) == 0 { -1 } else { fonts.find(names, family, ends) };
       Str.drop(family);
-      if 0 <= k { break(k) } else { continue(j + 1) }
+      if 0 <= k { break(k) } else { continue(j + 1, round) }
     }
   }
 }
@@ -157,12 +160,13 @@ proc fonts.first(ref names: vec.Vec(Str), ref families: Str, ref ends: Str) -> i
 // The family of the file `i`: its name without the end that it has.
 proc fonts.family(ref names: vec.Vec(Str), i: i64, ref ends: Str) -> Str {
   if 0 <= i && i < vec.len(names) {
-    loop (at: i64 = 0) -> Str {
+    loop (at: i64 = 0, rounds: i64 = 0) -> Str {
+      let round = rounds + 1;
       let j = option.or(text.find_byte(ends, ' ', at), Str.len(ends));
       if Str.len(ends) <= at {
         break(Str.clone(names[i]))
       } else if j <= at {
-        continue(j + 1)
+        continue(j + 1, round)
       } else {
         let end = text.slice(ends, at, j);
         let has = text.ends_with(names[i], end) && Str.len(end) < Str.len(names[i]);
@@ -170,7 +174,7 @@ proc fonts.family(ref names: vec.Vec(Str), i: i64, ref ends: Str) -> Str {
         if has {
           break(text.slice(names[i], 0, Str.len(names[i]) - (j - at)))
         } else {
-          continue(j + 1)
+          continue(j + 1, round)
         }
       }
     }

@@ -160,8 +160,9 @@ proc reader.parts(ghost M: Type, ref d: draw.Draw(M), ref v: view.View) -> vec.V
   // `around`: the places in the list of the parts that are around the node, the innermost last, and where each of them ends.
   loop (
     out: vec.Vec(reader.Part) = vec.new(reader.Part), i: i64 = from,
-    around: vec.Vec(i64) = vec.new(i64), ends: vec.Vec(i64) = vec.new(i64)
-  ) -> vec.Vec(reader.Part) where 0 <= i {
+    around: vec.Vec(i64) = vec.new(i64), ends: vec.Vec(i64) = vec.new(i64), rounds: i64 = 0
+  ) -> vec.Vec(reader.Part) where 0 <= i ends by - 1 - rounds {
+    let round = rounds + 1;
     if end <= i || vec.len(v.nodes) <= i {
       vec.drop(around);
       vec.drop(ends);
@@ -171,7 +172,7 @@ proc reader.parts(ghost M: Type, ref d: draw.Draw(M), ref v: view.View) -> vec.V
       if 0 <= last && view.at(ends, last, 0) <= i {
         continue(
           out, i, vec.truncate(around, last, fn(x) => Unit.unit),
-          vec.truncate(ends, last, fn(x) => Unit.unit)
+          vec.truncate(ends, last, fn(x) => Unit.unit), round
         )
       } else {
         let n = v.nodes[i];
@@ -181,18 +182,18 @@ proc reader.parts(ghost M: Type, ref d: draw.Draw(M), ref v: view.View) -> vec.V
           let s = stage.words(d, v.nodes, i, i + 1, "");
           if text.trimmed_from(s, Str.len(s)) == 0 || Str.len(s) == 0 {
             Str.drop(s);
-            continue(out, i + 1, around, ends)
+            continue(out, i + 1, around, ends, round)
           } else {
             let p = reader.Part.part(
               i, view.id(v, i), parent, reader.TEXT(), s, "", "", "", 0, 0, 0, 0, 0, 0, 0,
               reader.text_box(v, i, n.parent)
             );
-            continue(vec.push(out, p), i + 1, around, ends)
+            continue(vec.push(out, p), i + 1, around, ends, round)
           }
         } else if n.role == 44 || (n.role == 46 && !stage.focusable(d, v.nodes, i)) {
-          continue(out, next, around, ends)
+          continue(out, next, around, ends, round)
         } else if n.role == 0 || n.role == 36 {
-          continue(out, i + 1, around, ends)
+          continue(out, i + 1, around, ends, round)
         } else {
           let whole = n.role == 9 || n.role == 42 || n.role == 43
             || (
@@ -204,11 +205,11 @@ proc reader.parts(ghost M: Type, ref d: draw.Draw(M), ref v: view.View) -> vec.V
           if (n.role == 42 || n.role == 43) && Str.len(p.name) == 0 {
             // A picture that nobody has described decorates.
             reader.free(p);
-            continue(out, next, around, ends)
+            continue(out, next, around, ends, round)
           } else if whole {
-            continue(vec.push(out, p), next, around, ends)
+            continue(vec.push(out, p), next, around, ends, round)
           } else {
-            continue(vec.push(out, p), i + 1, vec.push(around, at), vec.push(ends, next))
+            continue(vec.push(out, p), i + 1, vec.push(around, at), vec.push(ends, next), round)
           }
         }
       }

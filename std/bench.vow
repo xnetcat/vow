@@ -54,7 +54,8 @@ proc bench.serve(
     },
   };
   gen.say(to, std.push_newline(text.push_byte("", letter)));
-  let state = loop (r: io.Reader = io.reader(from), state: S = state) -> S {
+  let state = loop (r: io.Reader = io.reader(from), state: S = state, rounds: i64 = 0) -> S {
+    let round = rounds + 1;
     match io.read_line(r) {
       end(r) => {
         io.close_reader(r);
@@ -70,7 +71,7 @@ proc bench.serve(
         let took(state, ns) = run(state, gen.nth(q, 1), gen.nth(q, 0), gen.nth(q, 2));
         vec.drop(q);
         gen.say(to, std.push_newline(std.push_i64("", ns)));
-        continue(r, state)
+        continue(r, state, round)
       },
     }
   };
@@ -92,9 +93,9 @@ proc bench.each(ghost T: Type, run: proc(i: i64) -> T) {
 proc bench.use_all(
   ghost A: Own, ghost T: Type, run: proc(a: A) -> T, v: vec.Vec(A), kept: Array(T, 1)
 ) -> Array(T, 1) {
-  loop (v: vec.Vec(A) = v, kept: Array(T, 1) = kept) -> Array(T, 1) {
+  loop (v: vec.Vec(A) = v, kept: Array(T, 1) = kept) -> Array(T, 1) ends by vec.len(v) {
     if 0 < vec.len(v) {
-      let taken(v, a) = vec.pop(v);
+      let removed(v, a) = vec.take_last(v);
       continue(v, Array.set(kept, 0, run(a)))
     } else {
       vec.free(v);
@@ -109,8 +110,9 @@ proc bench.fresh(ghost A: Own, ghost T: Type, make: proc(i: i64) -> A, run: proc
   let cost = bench.clock_cost();
   let kept = bench.serve(
     'f', Array.new(1, run(make(0))), proc(kept, from, n, batch) => loop (
-      done: i64 = 0, ns: i64 = 0, kept: Array(T, 1) = kept
+      done: i64 = 0, ns: i64 = 0, kept: Array(T, 1) = kept, rounds: i64 = 0
     ) -> bench.Took(Array(T, 1)) {
+      let round = rounds + 1;
       if done < n {
         let size = std.min(n - done, std.max(batch, 1));
         let v = loop (i: i64 = 0, v: vec.Vec(A) = vec.with_capacity(size)) -> vec.Vec(A) {
@@ -119,7 +121,7 @@ proc bench.fresh(ghost A: Own, ghost T: Type, make: proc(i: i64) -> A, run: proc
         let start = time.monotonic();
         let kept = bench.use_all(run, v, kept);
         let t = time.monotonic() - start;
-        continue(done + size, ns + std.max(t - cost, 0), kept)
+        continue(done + size, ns + std.max(t - cost, 0), kept, round)
       } else {
         break(bench.Took.took(kept, ns))
       }

@@ -249,7 +249,8 @@ proc main() -> i64 {
    same time; a thread that is spawned gets one of its own.
 4. **Values do not stay behind.** `chan.stop` returns `stopped` only for a receiver that is not the last one or when
    the channel is empty. From the first `stop` of the last receiver on, sends are refused, so the
-   number of values left only falls. The type of `chan.stop` makes the caller say what happens to each. When the
+   number of values left only falls. The type of `chan.stop` makes the caller say what happens to each. `chan.finish` and `chan.drop` are known to end, so a `main` with channels
+   may say `ends` (LANGUAGE.md 5.12). That a thread which waits is woken is not proved. When the
    program ends while threads still run, what they and their channels hold goes with it.
 5. The thread that draws a page must not wait. So `vow build --target web` rejects a program whose page functions can reach
    `chan.send` or `chan.recv` otherwise than through a `spawn` (`E3060`); `std/work.vow` brings what a

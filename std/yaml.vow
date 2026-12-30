@@ -160,7 +160,7 @@ type yaml.Step : Own { step(x: yaml.Work, p: yaml.Place), failed(x: yaml.Work, w
 proc yaml.blank(ref s: Str, i: i64, line: i64) -> yaml.Place {
   loop (
     i: i64 = i, line: i64 = line, indent: i64 = 0, tab: Bool = false, fresh: Bool = i == line
-  ) -> yaml.Place {
+  ) -> yaml.Place ends by - 1 - i {
     let b = text.byte_at(s, i);
     if b == ' ' {
       continue(i + 1, line, if i == line + indent { indent + 1 } else { indent }, tab, fresh)
@@ -170,7 +170,12 @@ proc yaml.blank(ref s: Str, i: i64, line: i64) -> yaml.Place {
       continue(i + 1, line, indent, true, fresh)
     } else if b == '#'
       && (i == line || text.byte_at(s, i - 1) == ' ' || text.byte_at(s, i - 1) == '\t') {
-      continue(option.or(text.find_byte(s, '\n', i), Str.len(s)), line, indent, tab, fresh)
+      let next = option.or(text.find_byte(s, '\n', i), Str.len(s));
+      if i < next {
+        continue(next, line, indent, tab, fresh)
+      } else {
+        continue(i + 1, line, indent, tab, fresh)
+      }
     } else {
       break(yaml.Place.place(i, line, indent, tab, fresh))
     }
@@ -247,7 +252,7 @@ fn yaml.inside(ref s: Str, p: yaml.Place, n: i64) -> Bool {
 
 // The string between `'`, whose first byte is at `i`.
 proc yaml.single(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
-  loop (out: Str = "", from: i64 = i, i: i64 = i, line: i64 = line) -> yaml.String {
+  loop (out: Str = "", from: i64 = i, i: i64 = i, line: i64 = line) -> yaml.String ends by - 1 - i {
     let b = text.byte_at(s, i);
     if b == '\'' {
       let out = text.append_range(out, s, from, i);
@@ -262,7 +267,7 @@ proc yaml.single(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
       if Str.len(s) <= p.i {
         break(yaml.no_string(out, 2, p.i))
       } else if yaml.inside(s, p, n) {
-        continue(out, p.i, p.i, p.line)
+        if i < p.i { continue(out, p.i, p.i, p.line) } else { continue(out, p.i, i + 1, p.line) }
       } else {
         break(yaml.no_string(out, 5, p.i))
       }
@@ -310,7 +315,7 @@ fn yaml.escape(b: i64) -> i64 {
 
 // The string between `"`, whose first byte is at `i`.
 proc yaml.double(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
-  loop (out: Str = "", from: i64 = i, i: i64 = i, line: i64 = line) -> yaml.String {
+  loop (out: Str = "", from: i64 = i, i: i64 = i, line: i64 = line) -> yaml.String ends by - 1 - i {
     let b = text.byte_at(s, i);
     if b == '"' {
       break(yaml.String.string(text.append_range(out, s, from, i), i + 1, line))
@@ -322,7 +327,12 @@ proc yaml.double(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
         if Str.len(s) <= p.i {
           break(yaml.no_string(out, 2, p.i))
         } else if yaml.inside(s, p, n) {
-          continue(yaml.newlines(out, count - 1), p.i, p.i, p.line)
+          let grown = yaml.newlines(out, count - 1);
+          if i < p.i {
+            continue(grown, p.i, p.i, p.line)
+          } else {
+            continue(grown, p.i, i + 1, p.line)
+          }
         } else {
           break(yaml.no_string(out, 5, p.i))
         }
@@ -346,17 +356,25 @@ proc yaml.double(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
               -1
             };
             if digits == 4 && c < 56320 && 56320 <= low && low < 57344 {
-              continue(
-                text.push_char(out, 65536 + i64.shl(c - 55296, 10) + (low - 56320)), next + 6,
-                next + 6, line
-              )
+              let written = text.push_char(out, 65536 + i64.shl(c - 55296, 10) + (low - 56320));
+              let on = next + 6;
+              if i < on {
+                continue(written, on, on, line)
+              } else {
+                continue(written, on, i + 1, line)
+              }
             } else {
               break(yaml.no_string(out, 8, i))
             }
           } else if c < 0 || 1114111 < c {
             break(yaml.no_string(out, 8, i))
           } else {
-            continue(text.push_char(out, c), next, next, line)
+            let made = text.push_char(out, c);
+            if i < next {
+              continue(made, next, next, line)
+            } else {
+              continue(made, next, i + 1, line)
+            }
           }
         }
       }
@@ -366,7 +384,7 @@ proc yaml.double(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
       if Str.len(s) <= p.i {
         break(yaml.no_string(out, 2, p.i))
       } else if yaml.inside(s, p, n) {
-        continue(out, p.i, p.i, p.line)
+        if i < p.i { continue(out, p.i, p.i, p.line) } else { continue(out, p.i, i + 1, p.line) }
       } else {
         break(yaml.no_string(out, 5, p.i))
       }
@@ -422,8 +440,9 @@ proc yaml.plain(ref s: Str, i: i64, line: i64, n: i64, flow: Bool) -> yaml.Strin
   let end = yaml.plain_end(s, i, flow);
   let trimmed = yaml.trimmed(s, i, end);
   loop (
-    out: Str = text.slice(s, i, trimmed), last: i64 = trimmed, end: i64 = end, line: i64 = line
-  ) -> yaml.String {
+    out: Str = text.slice(s, i, trimmed), last: i64 = trimmed, end: i64 = end, line: i64 = line,
+    rounds: i64 = 0
+  ) -> yaml.String ends by - 1 - rounds {
     if text.byte_at(s, end) == '\n' {
       let fold(count, p) = yaml.lines(s, end, line);
       let end = if yaml.inside(s, p, n) && text.byte_at(s, p.i) != '#' {
@@ -433,7 +452,10 @@ proc yaml.plain(ref s: Str, i: i64, line: i64, n: i64, flow: Bool) -> yaml.Strin
       };
       if p.i < end {
         let trimmed = yaml.trimmed(s, p.i, end);
-        continue(text.append_range(yaml.folded(out, count), s, p.i, trimmed), trimmed, end, p.line)
+        let round = rounds + 1;
+        continue(
+          text.append_range(yaml.folded(out, count), s, p.i, trimmed), trimmed, end, p.line, round
+        )
       } else {
         break(yaml.String.string(out, last, line))
       }
@@ -556,12 +578,12 @@ proc yaml.closed(ref s: Str, i: i64) -> i64 {
 
 // Where the `:` is that makes what is at `i` a name, or -1. A name stands on one line.
 proc yaml.colon(ref s: Str, i: i64) -> i64 {
-  loop (i: i64 = i) -> i64 {
+  loop (i: i64 = i) -> i64 ends by - 1 - i {
     let b = text.byte_at(s, i);
     if b == '&' || b == '!' {
       let end = yaml.word_end(s, i);
       let next = yaml.blanks(s, end);
-      if next == end { break(-1) } else { continue(next) }
+      if next == end { break(-1) } else { if i < next { continue(next) } else { continue(i + 1) } }
     } else {
       let end = if b == '"' || b == '\'' || b == '[' || b == '{' {
         yaml.closed(s, i)
@@ -607,9 +629,10 @@ proc yaml.put_string(x: yaml.Work, ref s: Str, r: yaml.String, plain: Bool, at: 
 
 rec {
   // The value at `p` inside of brackets.
-  proc yaml.flow(
-    x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, props: yaml.Props, depth: i64
-  ) -> yaml.Step {
+  proc yaml.flow_at(
+    x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, props: yaml.Props, depth: i64, levels: i64
+  ) -> yaml.Step
+    where 0 <= levels ends by 9223372036854775807 - levels {
     let b = text.byte_at(s, p.i);
     let wrong = yaml.wrong(s, p, n);
     if wrong != 0 {
@@ -617,7 +640,10 @@ rec {
     } else if b == '&' || b == '!' {
       match yaml.property(x, s, p.i, props) {
         failed(x, what, at) => yaml.Step.failed(x, what, at),
-        property(x, props, i) => yaml.flow(x, s, yaml.blank(s, i, p.line), n, props, depth),
+        property(x, props, i) => {
+          let deeper = levels + 1;
+          yaml.flow_at(x, s, yaml.blank(s, i, p.line), n, props, depth, deeper)
+        },
       }
     } else if b == '*' {
       yaml.alias(x, s, p.i, p.line, props)
@@ -626,7 +652,12 @@ rec {
     } else if b == '\'' {
       yaml.put_string(x, s, yaml.single(s, p.i + 1, p.line, n), false, p.i)
     } else if b == '[' || b == '{' {
-      if depth < 1 { yaml.Step.failed(x, 15, p.i) } else { yaml.brackets(x, s, p, n, depth) }
+      if depth < 1 {
+        yaml.Step.failed(x, 15, p.i)
+      } else {
+        let deeper = levels + 1;
+        yaml.brackets(x, s, p, n, depth, deeper)
+      }
     } else if yaml.plain_start(s, p.i, true) {
       yaml.put_string(x, s, yaml.plain(s, p.i, p.line, n, true), true, p.i)
     } else if b == ',' || b == ']' || b == '}' || b == ':' {
@@ -637,11 +668,17 @@ rec {
   }
 
   // The list or object whose `[` or `{` is at `p`.
-  proc yaml.brackets(x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, depth: i64) -> yaml.Step {
+  proc yaml.brackets(
+    x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, depth: i64, levels: i64
+  ) -> yaml.Step
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let object = text.byte_at(s, p.i) == '{';
     let close = if object { '}' } else { ']' };
     let x = yaml.push(x, if object { yaml.Kind.object } else { yaml.Kind.list }, p.i);
-    loop (x: yaml.Work = x, p: yaml.Place = yaml.blank(s, p.i + 1, p.line)) -> yaml.Step {
+    loop (
+      x: yaml.Work = x, p: yaml.Place = yaml.blank(s, p.i + 1, p.line), rounds: i64 = 0
+    ) -> yaml.Step ends by - 1 - rounds {
       let b = text.byte_at(s, p.i);
       let wrong = yaml.wrong(s, p, n);
       if wrong != 0 {
@@ -655,14 +692,16 @@ rec {
         let x = if object { x } else { yaml.push(x, yaml.Kind.nothing, p.i) };
         let question = b == '?' && std.not(yaml.plain_start(s, p.i, true));
         let start = if question { yaml.blank(s, p.i + 1, p.line) } else { p };
-        let r = match yaml.flow(x, s, start, n, yaml.no_props(), depth - 1) {
+        let r = match yaml.flow_at(x, s, start, n, yaml.no_props(), depth - 1, deeper) {
           failed(x, what, at) => yaml.Step.failed(x, what, at),
           step(x, q) => if text.byte_at(s, q.i) == ':' {
             if std.not(object || question) && q.line != p.line {
               yaml.Step.failed(x, 24, p.i)
             } else {
               let x = if object { x } else { yaml.set_pair(x, first) };
-              yaml.flow(x, s, yaml.blank(s, q.i + 1, q.line), n, yaml.no_props(), depth - 1)
+              yaml.flow_at(
+                x, s, yaml.blank(s, q.i + 1, q.line), n, yaml.no_props(), depth - 1, deeper
+              )
             }
           } else if object {
             yaml.Step.step(yaml.push(x, yaml.Kind.empty, q.i), q)
@@ -680,9 +719,10 @@ rec {
             if wrong != 0 {
               break(yaml.Step.failed(x, wrong, q.i))
             } else if b == ',' {
-              continue(x, yaml.blank(s, q.i + 1, q.line))
+              let round = rounds + 1;
+              continue(x, yaml.blank(s, q.i + 1, q.line), round)
             } else if b == close {
-              continue(x, q)
+              continue(x, q, rounds + 1)
             } else {
               break(yaml.Step.failed(x, 12, q.i))
             }
@@ -691,6 +731,12 @@ rec {
       }
     }
   }
+}
+
+proc yaml.flow(
+  x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, props: yaml.Props, depth: i64
+) -> yaml.Step {
+  yaml.flow_at(x, s, p, n, props, depth, 0)
 }
 
 // ----- Blocks of text: `|` and `>` -----
@@ -722,13 +768,14 @@ fn yaml.spaces(ref s: Str, i: i64, most: i64) -> i64 where 0 <= i decreases Str.
 type yaml.Depth { depth(n: i64), wrong(at: i64) }
 
 proc yaml.find_depth(ref s: Str, i: i64) -> yaml.Depth {
-  loop (i: i64 = i, most: i64 = 0) -> yaml.Depth {
+  loop (i: i64 = i, most: i64 = 0) -> yaml.Depth ends by - 1 - i {
     let end = if 0 <= i { yaml.spaces(s, i, Str.len(s)) } else { i };
     let b = text.byte_at(s, end);
     let n = end - i;
     let most = if most < n && (b == '\n' || b < 0) { n } else { most };
     if b == '\n' && 0 <= end {
-      continue(end + 1, most)
+      let next = end + 1;
+      if i < next { continue(next, most) } else { continue(i + 1, most) }
     } else {
       break(
         if b < 0 {
@@ -770,15 +817,15 @@ proc yaml.block_text(x: yaml.Work, ref s: Str, p: yaml.Place, n: i64) -> yaml.St
         // `count` line ends wait; `wide`: the last line began with white space, and its line ends stay.
         loop (
           x: yaml.Work = x, out: Str = "", i: i64 = first, count: i64 = 0, wide: Bool = false,
-          some: Bool = false
-        ) -> yaml.Step {
+          some: Bool = false, rounds: i64 = 0
+        ) -> yaml.Step ends by - 1 - rounds {
           let start = if 0 <= i { yaml.spaces(s, i, d) } else { i };
           let b = text.byte_at(s, start);
           if b == '\n' {
-            continue(x, out, start + 1, count + 1, wide, some)
+            continue(x, out, start + 1, count + 1, wide, some, rounds + 1)
           } else if b < 0 && i < start {
             // A last line of nothing but spaces counts, though nothing ends it.
-            continue(x, out, start, count + 1, wide, some)
+            continue(x, out, start, count + 1, wide, some, rounds + 1)
           } else if b == '\t' && start < i + d {
             break(yaml.fail_text(x, out, 6, start))
           } else if b < 0 || start < i + d || (start == i && yaml.marker(s, i)) {
@@ -800,10 +847,12 @@ proc yaml.block_text(x: yaml.Work, ref s: Str, p: yaml.Place, n: i64) -> yaml.St
             let end = option.or(text.find_byte(s, '\n', start), Str.len(s));
             let out = text.append_range(out, s, start, end);
             if end < Str.len(s) {
-              continue(x, out, end + 1, 1, now, true)
+              continue(x, out, end + 1, 1, now, true, rounds + 1)
             } else {
+              let round = rounds + 1;
               continue(
-                x, out, end, if yaml.trimmed(s, start, end) == start { 1 } else { 0 }, now, true
+                x, out, end, if yaml.trimmed(s, start, end) == start { 1 } else { 0 }, now, true,
+                round
               )
             }
           }
@@ -842,10 +891,11 @@ fn yaml.after(ref s: Str, p: yaml.Place, c: i64) -> i64 {
   }
 }
 
-// The name at `i` that ends before the `:` at `colon`.
-proc yaml.name(
-  x: yaml.Work, ref s: Str, i: i64, line: i64, colon: i64, props: yaml.Props, depth: i64
-) -> yaml.Step {
+proc yaml.name_at(
+  x: yaml.Work, ref s: Str, i: i64, line: i64, colon: i64, props: yaml.Props, depth: i64,
+  levels: i64
+) -> yaml.Step
+  where 0 <= levels ends by 9223372036854775807 - levels {
   let b = text.byte_at(s, i);
   let p = yaml.Place.place(i, line, 0, false, false);
   if i == colon {
@@ -853,7 +903,10 @@ proc yaml.name(
   } else if b == '&' || b == '!' {
     match yaml.property(x, s, i, props) {
       failed(x, what, at) => yaml.Step.failed(x, what, at),
-      property(x, props, i) => yaml.name(x, s, yaml.blanks(s, i), line, colon, props, depth),
+      property(x, props, i) => {
+        let deeper = levels + 1;
+        yaml.name_at(x, s, yaml.blanks(s, i), line, colon, props, depth, deeper)
+      },
     }
   } else if b == '[' || b == '{' || b == '"' || b == '\'' || b == '*' {
     yaml.flow(x, s, p, -1, props, depth)
@@ -862,13 +915,21 @@ proc yaml.name(
   }
 }
 
+// The name at `i` that ends before the `:` at `colon`.
+proc yaml.name(
+  x: yaml.Work, ref s: Str, i: i64, line: i64, colon: i64, props: yaml.Props, depth: i64
+) -> yaml.Step {
+  yaml.name_at(x, s, i, line, colon, props, depth, 0)
+}
+
 rec {
   // The value at `p` inside of something that is indented by `n`. `compact`: a list or an object may begin on this line, as after a `-`; `same`: a list may
   // be indented by just `n`, as after a name.
-  proc yaml.block(
+  proc yaml.block_at(
     x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, compact: Bool, same: Bool, props: yaml.Props,
-    depth: i64
-  ) -> yaml.Step {
+    depth: i64, levels: i64
+  ) -> yaml.Step
+    where 0 <= levels ends by 9223372036854775807 - levels {
     let b = text.byte_at(s, p.i);
     let dash = b == '-' && yaml.apart(s, p.i + 1);
     let open = p.fresh || compact;
@@ -881,7 +942,8 @@ rec {
       } else if depth < 1 {
         yaml.Step.failed(x, 15, p.i)
       } else {
-        yaml.sequence(x, s, p, depth - 1)
+        let deeper = levels + 1;
+        yaml.sequence(x, s, p, depth - 1, deeper)
       }
     } else if open && ((b == '?' && yaml.apart(s, p.i + 1)) || 0 <= yaml.colon(s, p.i)) {
       if p.tab {
@@ -889,14 +951,16 @@ rec {
       } else if depth < 1 {
         yaml.Step.failed(x, 15, p.i)
       } else {
-        yaml.mapping(x, s, p, depth - 1)
+        let deeper = levels + 1;
+        yaml.mapping(x, s, p, depth - 1, deeper)
       }
     } else if b == '&' || b == '!' {
       match yaml.property(x, s, p.i, props) {
         failed(x, what, at) => yaml.Step.failed(x, what, at),
-        property(x, props, i) => yaml.block(
-          x, s, yaml.blank(s, i, p.line), n, false, same, props, depth
-        ),
+        property(x, props, i) => {
+          let deeper = levels + 1;
+          yaml.block_at(x, s, yaml.blank(s, i, p.line), n, false, same, props, depth, deeper)
+        },
       }
     } else if b == '|' || b == '>' {
       yaml.block_text(x, s, p, n)
@@ -910,17 +974,21 @@ rec {
   }
 
   // The list whose first `-` is at `p`.
-  proc yaml.sequence(x: yaml.Work, ref s: Str, p: yaml.Place, depth: i64) -> yaml.Step {
+  proc yaml.sequence(x: yaml.Work, ref s: Str, p: yaml.Place, depth: i64, levels: i64) -> yaml.Step
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let c = p.i - p.line;
-    loop (x: yaml.Work = yaml.push(x, yaml.Kind.list, p.i), p: yaml.Place = p) -> yaml.Step {
-      match yaml.block(
-        x, s, yaml.blank(s, p.i + 1, p.line), c, true, false, yaml.no_props(), depth
+    loop (
+      x: yaml.Work = yaml.push(x, yaml.Kind.list, p.i), p: yaml.Place = p, rounds: i64 = 0
+    ) -> yaml.Step {
+      match yaml.block_at(
+        x, s, yaml.blank(s, p.i + 1, p.line), c, true, false, yaml.no_props(), depth, deeper
       ) {
         failed(x, what, at) => break(yaml.Step.failed(x, what, at)),
         step(x, p) => {
           let after = yaml.after(s, p, c);
           if after == 0 && text.byte_at(s, p.i) == '-' && yaml.apart(s, p.i + 1) {
-            continue(x, p)
+            continue(x, p, rounds + 1)
           } else if after <= 1 {
             break(yaml.Step.step(yaml.push(x, yaml.Kind.end, p.i), p))
           } else {
@@ -932,17 +1000,23 @@ rec {
   }
 
   // The object whose first name is at `p`.
-  proc yaml.mapping(x: yaml.Work, ref s: Str, p: yaml.Place, depth: i64) -> yaml.Step {
+  proc yaml.mapping(x: yaml.Work, ref s: Str, p: yaml.Place, depth: i64, levels: i64) -> yaml.Step
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let c = p.i - p.line;
-    loop (x: yaml.Work = yaml.push(x, yaml.Kind.object, p.i), p: yaml.Place = p) -> yaml.Step {
+    loop (
+      x: yaml.Work = yaml.push(x, yaml.Kind.object, p.i), p: yaml.Place = p, rounds: i64 = 0
+    ) -> yaml.Step {
       let r = if text.byte_at(s, p.i) == '?' && yaml.apart(s, p.i + 1) {
-        match yaml.block(
-          x, s, yaml.blank(s, p.i + 1, p.line), c, true, true, yaml.no_props(), depth
+        match yaml.block_at(
+          x, s, yaml.blank(s, p.i + 1, p.line), c, true, true, yaml.no_props(), depth, deeper
         ) {
           failed(x, what, at) => yaml.Step.failed(x, what, at),
           step(x, p) => if yaml.after(s, p, c) == 0 && text.byte_at(s, p.i) == ':'
             && yaml.apart(s, p.i + 1) {
-            yaml.block(x, s, yaml.blank(s, p.i + 1, p.line), c, true, true, yaml.no_props(), depth)
+            yaml.block_at(
+              x, s, yaml.blank(s, p.i + 1, p.line), c, true, true, yaml.no_props(), depth, deeper
+            )
           } else {
             yaml.Step.step(yaml.push(x, yaml.Kind.empty, p.i), p)
           },
@@ -954,9 +1028,12 @@ rec {
         } else {
           match yaml.name(x, s, p.i, p.line, colon, yaml.no_props(), depth) {
             failed(x, what, at) => yaml.Step.failed(x, what, at),
-            step(x, _) => yaml.block(
-              x, s, yaml.blank(s, colon + 1, p.line), c, false, true, yaml.no_props(), depth
-            ),
+            step(x, _) => {
+              yaml.block_at(
+                x, s, yaml.blank(s, colon + 1, p.line), c, false, true, yaml.no_props(), depth,
+                deeper
+              )
+            },
           }
         }
       };
@@ -965,7 +1042,7 @@ rec {
         step(x, p) => {
           let after = yaml.after(s, p, c);
           if after == 0 {
-            continue(x, p)
+            continue(x, p, rounds + 1)
           } else if after == 1 {
             break(yaml.Step.step(yaml.push(x, yaml.Kind.end, p.i), p))
           } else {
@@ -975,6 +1052,13 @@ rec {
       }
     }
   }
+}
+
+proc yaml.block(
+  x: yaml.Work, ref s: Str, p: yaml.Place, n: i64, compact: Bool, same: Bool, props: yaml.Props,
+  depth: i64
+) -> yaml.Step {
+  yaml.block_at(x, s, p, n, compact, same, props, depth, 0)
 }
 
 // ----- Values -----
@@ -1103,24 +1187,38 @@ type yaml.Built : Own { built(v: json.Value, i: i64, left: i64), failed(what: i6
 // `copied`: an alias brought the name.
 type yaml.Named : Own { named(name: Str, i: i64, copied: Bool), failed(what: i64, at: i64) }
 
-// The name in an object whose first event is at `i`.
-proc yaml.build_name(ref e: vec.Vec(yaml.Event), i: i64) -> yaml.Named {
+proc yaml.build_name_at(ref e: vec.Vec(yaml.Event), i: i64, levels: i64) -> yaml.Named
+  where 0 <= levels ends by 9223372036854775807 - levels {
   if 0 <= i && i < vec.len(e) {
     match e[i].kind {
       plain(s) => yaml.Named.named(Str.clone(s), i + 1, false),
       string(s) => yaml.Named.named(Str.clone(s), i + 1, false),
       empty => yaml.Named.named("", i + 1, false),
-      tag(_) => yaml.build_name(e, i + 1),
-      nothing => yaml.build_name(e, i + 1),
-      alias(target) => match yaml.build_name(e, if target < i { target } else { -1 }) {
-        named(name, _, _) => yaml.Named.named(name, i + 1, true),
-        failed(what, _) => yaml.Named.failed(what, e[i].at),
+      tag(_) => {
+        let deeper = levels + 1;
+        yaml.build_name_at(e, i + 1, deeper)
+      },
+      nothing => {
+        let deeper = levels + 1;
+        yaml.build_name_at(e, i + 1, deeper)
+      },
+      alias(target) => {
+        let deeper = levels + 1;
+        match yaml.build_name_at(e, if target < i { target } else { -1 }, deeper) {
+          named(name, _, _) => yaml.Named.named(name, i + 1, true),
+          failed(what, _) => yaml.Named.failed(what, e[i].at),
+        }
       },
       _ => yaml.Named.failed(14, e[i].at),
     }
   } else {
     yaml.Named.failed(14, 0)
   }
+}
+
+// The name in an object whose first event is at `i`.
+proc yaml.build_name(ref e: vec.Vec(yaml.Event), i: i64) -> yaml.Named {
+  yaml.build_name_at(e, i, 0)
 }
 
 // The names of one object while it is made. From the 17th on they are in a table, too.
@@ -1172,14 +1270,30 @@ fn yaml.is_end(ref e: vec.Vec(yaml.Event), i: i64) -> Bool {
 
 rec {
   // The number of the event after the value whose first event is at `i`.
-  proc yaml.skip_value(ref e: vec.Vec(yaml.Event), i: i64) -> i64 {
+  proc yaml.skip_value_at(ref e: vec.Vec(yaml.Event), i: i64, levels: i64) -> i64
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if 0 <= i && i < vec.len(e) {
       match e[i].kind {
-        nothing => yaml.skip_value(e, i + 1),
-        tag(_) => yaml.skip_value(e, i + 1),
-        pair => yaml.skip_value(e, yaml.skip_value(e, i + 1)),
-        list => yaml.skip_all(e, i + 1),
-        object => yaml.skip_all(e, i + 1),
+        nothing => {
+          let deeper = levels + 1;
+          yaml.skip_value_at(e, i + 1, deeper)
+        },
+        tag(_) => {
+          let deeper = levels + 1;
+          yaml.skip_value_at(e, i + 1, deeper)
+        },
+        pair => {
+          let deeper = levels + 1;
+          yaml.skip_value_at(e, yaml.skip_value_at(e, i + 1, deeper), deeper)
+        },
+        list => {
+          let deeper = levels + 1;
+          yaml.skip_all(e, i + 1, deeper)
+        },
+        object => {
+          let deeper = levels + 1;
+          yaml.skip_all(e, i + 1, deeper)
+        },
         _ => i + 1,
       }
     } else {
@@ -1187,12 +1301,21 @@ rec {
     }
   }
 
-  proc yaml.skip_all(ref e: vec.Vec(yaml.Event), i: i64) -> i64 {
-    loop (i: i64 = i) -> i64 {
-      if yaml.is_end(e, i) { break(i + 1) } else { continue(yaml.skip_value(e, i)) }
+  proc yaml.skip_all(ref e: vec.Vec(yaml.Event), i: i64, levels: i64) -> i64
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    loop (i: i64 = i) -> i64 ends by - 1 - i {
+      if yaml.is_end(e, i) {
+        break(i + 1)
+      } else {
+        let deeper = levels + 1;
+        let next = yaml.skip_value_at(e, i, deeper);
+        if i < next { continue(next) } else { continue(i + 1) }
+      }
     }
   }
 }
+
+proc yaml.skip_value(ref e: vec.Vec(yaml.Event), i: i64) -> i64 { yaml.skip_value_at(e, i, 0) }
 
 fn yaml.at(ref e: vec.Vec(yaml.Event), i: i64) -> i64 {
   if 0 <= i && i < vec.len(e) { e[i].at } else { 0 }
@@ -1250,12 +1373,14 @@ rec {
   // Adds the members whose first event is at `i` up to the `end`, or just one if `single`. `weak`: a name that is there stays as it is, and is no error.
   proc yaml.fill(
     m: yaml.Members, ref e: vec.Vec(yaml.Event), i: i64, single: Bool, weak: Bool, copied: Bool,
-    left: i64, depth: i64
-  ) -> yaml.Filled {
+    left: i64, depth: i64, levels: i64
+  ) -> yaml.Filled
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     // What a `<<` adds comes after all members of the object itself, which are stronger.
     let r = loop (
-      m: yaml.Members = m, i: i64 = i, left: i64 = left, merges: i64 = 0
-    ) -> yaml.Filled {
+      m: yaml.Members = m, i: i64 = i, left: i64 = left, merges: i64 = 0, rounds: i64 = 0
+    ) -> yaml.Filled ends by - 1 - rounds {
       if left < 0 {
         break(yaml.fail_members(m, 16, yaml.at(e, i)))
       } else if yaml.is_end(e, i) {
@@ -1266,7 +1391,7 @@ rec {
         if single {
           break(yaml.Filled.filled(m, -1 - next, left))
         } else {
-          continue(m, next, left, merges + 1)
+          continue(m, next, left, merges + 1, rounds + 1)
         }
       } else {
         match yaml.build_name(e, i) {
@@ -1283,7 +1408,7 @@ rec {
                 yaml.fail_members(m, 13, yaml.at(e, i))
               }
             } else {
-              match yaml.build(e, next, copied, left, depth) {
+              match yaml.build_at(e, next, copied, left, depth, deeper) {
                 failed(what, at) => {
                   Str.drop(name);
                   yaml.fail_members(m, what, at)
@@ -1296,7 +1421,7 @@ rec {
               filled(m, next, left) => if single {
                 break(yaml.Filled.filled(m, next, left))
               } else {
-                continue(m, next, left, merges)
+                continue(m, next, left, merges, rounds + 1)
               },
             }
           },
@@ -1309,7 +1434,9 @@ rec {
         yaml.Filled.filled(m, end, left)
       } else {
         // Once more, now for the `<<`.
-        loop (m: yaml.Members = m, i: i64 = i, left: i64 = left) -> yaml.Filled {
+        loop (
+          m: yaml.Members = m, i: i64 = i, left: i64 = left, rounds: i64 = 0
+        ) -> yaml.Filled ends by - 1 - rounds {
           if left < 0 {
             break(yaml.fail_members(m, 16, yaml.at(e, i)))
           } else if yaml.is_end(e, i) || (single && -1 - end <= i) {
@@ -1318,12 +1445,12 @@ rec {
             let value = yaml.skip_value(e, i);
             let next = yaml.skip_value(e, value);
             if yaml.is_merge(e, i) {
-              match yaml.merge(m, e, value, true, left, depth) {
+              match yaml.merge(m, e, value, true, left, depth, deeper) {
                 failed(what, at) => break(yaml.Filled.failed(what, at)),
-                filled(m, _, left) => continue(m, next, left),
+                filled(m, _, left) => continue(m, next, left, rounds + 1),
               }
             } else {
-              continue(m, next, left)
+              continue(m, next, left, rounds + 1)
             }
           }
         }
@@ -1333,28 +1460,51 @@ rec {
 
   // Adds the members of the object, or of the objects in the list, at `i` that are not there.
   proc yaml.merge(
-    m: yaml.Members, ref e: vec.Vec(yaml.Event), i: i64, lists: Bool, left: i64, depth: i64
-  ) -> yaml.Filled {
+    m: yaml.Members, ref e: vec.Vec(yaml.Event), i: i64, lists: Bool, left: i64, depth: i64,
+    levels: i64
+  ) -> yaml.Filled
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if depth < 1 {
       yaml.fail_members(m, 15, yaml.at(e, i))
     } else if left < 0 {
       yaml.fail_members(m, 16, yaml.at(e, i))
     } else if 0 <= i && i < vec.len(e) {
       match e[i].kind {
-        nothing => yaml.merge(m, e, i + 1, lists, left, depth),
-        tag(_) => yaml.merge(m, e, i + 1, lists, left, depth),
-        alias(target) => yaml.merge(m, e, target, lists, left - 1, depth - 1),
-        object => yaml.fill(m, e, i + 1, false, true, true, left, depth - 1),
-        pair => yaml.fill(m, e, i + 1, true, true, true, left, depth - 1),
+        nothing => {
+          let deeper = levels + 1;
+          yaml.merge(m, e, i + 1, lists, left, depth, deeper)
+        },
+        tag(_) => {
+          let deeper = levels + 1;
+          yaml.merge(m, e, i + 1, lists, left, depth, deeper)
+        },
+        alias(target) => {
+          let deeper = levels + 1;
+          yaml.merge(m, e, target, lists, left - 1, depth - 1, deeper)
+        },
+        object => {
+          let deeper = levels + 1;
+          yaml.fill(m, e, i + 1, false, true, true, left, depth - 1, deeper)
+        },
+        pair => {
+          let deeper = levels + 1;
+          yaml.fill(m, e, i + 1, true, true, true, left, depth - 1, deeper)
+        },
         list => if lists {
-          loop (m: yaml.Members = m, i: i64 = i + 1, left: i64 = left) -> yaml.Filled {
+          loop (
+            m: yaml.Members = m, i: i64 = i + 1, left: i64 = left, rounds: i64 = 0
+          ) -> yaml.Filled ends by - 1 - rounds {
             if yaml.is_end(e, i) {
               break(yaml.Filled.filled(m, i, left))
             } else {
-              match yaml.merge(m, e, i, false, left, depth) {
+              let deeper = levels + 1;
+              match yaml.merge(m, e, i, false, left, depth, deeper) {
                 failed(what, at) => break(yaml.Filled.failed(what, at)),
                 // An object without members takes a step, too.
-                filled(m, _, left) => continue(m, yaml.skip_value(e, i), left - 1),
+                filled(m, _, left) => {
+                  let round = rounds + 1;
+                  continue(m, yaml.skip_value(e, i), left - 1, round)
+                },
               }
             }
           }
@@ -1369,11 +1519,14 @@ rec {
   }
 
   proc yaml.object(
-    ref e: vec.Vec(yaml.Event), i: i64, single: Bool, copied: Bool, left: i64, depth: i64
-  ) -> yaml.Built {
+    ref e: vec.Vec(yaml.Event), i: i64, single: Bool, copied: Bool, left: i64, depth: i64,
+    levels: i64
+  ) -> yaml.Built
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     match yaml.fill(
       yaml.Members.members(vec.new(), vec.new(), map.new(Unit)), e, i, single, false, copied, left,
-      depth
+      depth, deeper
     ) {
       failed(what, at) => yaml.Built.failed(what, at),
       filled(m, i, left) => {
@@ -1385,44 +1538,64 @@ rec {
   }
 
   // The value whose first event is at `i`.
-  proc yaml.build(
-    ref e: vec.Vec(yaml.Event), i: i64, copied: Bool, left: i64, depth: i64
-  ) -> yaml.Built {
+  proc yaml.build_at(
+    ref e: vec.Vec(yaml.Event), i: i64, copied: Bool, left: i64, depth: i64, levels: i64
+  ) -> yaml.Built
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if left < 0 {
       yaml.Built.failed(16, yaml.at(e, i))
     } else if depth < 1 {
       yaml.Built.failed(15, yaml.at(e, i))
     } else if 0 <= i && i < vec.len(e) {
       match e[i].kind {
-        nothing => yaml.build(e, i + 1, copied, left, depth),
+        nothing => {
+          let deeper = levels + 1;
+          yaml.build_at(e, i + 1, copied, left, depth, deeper)
+        },
         empty => yaml.Built.built(json.Value.null, i + 1, yaml.cost(left, copied, 0)),
         plain(s) => yaml.Built.built(yaml.meaning(s), i + 1, yaml.cost(left, copied, Str.len(s))),
         string(s) => yaml.Built.built(
           json.Value.text(Str.clone(s)), i + 1, yaml.cost(left, copied, Str.len(s))
         ),
-        pair => yaml.object(e, i + 1, true, copied, yaml.cost(left, copied, 0), depth - 1),
-        object => yaml.object(e, i + 1, false, copied, yaml.cost(left, copied, 0), depth - 1),
+        pair => {
+          let deeper = levels + 1;
+          yaml.object(e, i + 1, true, copied, yaml.cost(left, copied, 0), depth - 1, deeper)
+        },
+        object => {
+          let deeper = levels + 1;
+          yaml.object(e, i + 1, false, copied, yaml.cost(left, copied, 0), depth - 1, deeper)
+        },
         list => loop (
           items: vec.Vec(json.Value) = vec.new(), i: i64 = i + 1,
           left: i64 = yaml.cost(left, copied, 0)
-        ) -> yaml.Built {
+        ) -> yaml.Built ends by - vec.len(items) {
           if yaml.is_end(e, i) {
             break(yaml.Built.built(json.Value.list(items), i + 1, left))
           } else {
-            match yaml.build(e, i, copied, left, depth - 1) {
+            let deeper = levels + 1;
+            match yaml.build_at(e, i, copied, left, depth - 1, deeper) {
               failed(what, at) => {
                 json.free(json.Value.list(items));
                 break(yaml.Built.failed(what, at))
               },
-              built(v, i, left) => continue(vec.push(items, v), i, left),
+              built(v, i, left) => {
+                let more = vec.len(items) + 1;
+                continue(vec.push(items, v), i, left)
+              },
             }
           }
         },
-        alias(target) => match yaml.build(e, target, true, left - 1, depth - 1) {
-          built(v, _, left) => yaml.Built.built(v, i + 1, left),
-          failed(what, _) => yaml.Built.failed(what, e[i].at),
+        alias(target) => {
+          let deeper = levels + 1;
+          match yaml.build_at(e, target, true, left - 1, depth - 1, deeper) {
+            built(v, _, left) => yaml.Built.built(v, i + 1, left),
+            failed(what, _) => yaml.Built.failed(what, e[i].at),
+          }
         },
-        tag(name) => yaml.tagged(e, i + 1, name, copied, left, depth),
+        tag(name) => {
+          let deeper = levels + 1;
+          yaml.tagged(e, i + 1, name, copied, left, depth, deeper)
+        },
         end => yaml.Built.built(json.Value.null, i, left),
       }
     } else {
@@ -1432,8 +1605,10 @@ rec {
 
   // The value at `i`, which follows the tag `name`.
   proc yaml.tagged(
-    ref e: vec.Vec(yaml.Event), i: i64, ref name: Str, copied: Bool, left: i64, depth: i64
-  ) -> yaml.Built {
+    ref e: vec.Vec(yaml.Event), i: i64, ref name: Str, copied: Bool, left: i64, depth: i64,
+    levels: i64
+  ) -> yaml.Built
+    where 0 <= levels ends by 9223372036854775807 - levels {
     let kind = yaml.kind_of(name);
     let r = if 0 <= i && i < vec.len(e) && 1 <= kind && kind <= 5 {
       match e[i].kind {
@@ -1449,10 +1624,14 @@ rec {
           if kind == 1 { json.Value.text("") } else { json.Value.null }, i + 1,
           yaml.cost(left, copied, 0)
         ),
-        _ => yaml.build(e, i, copied, left, depth),
+        _ => {
+          let deeper = levels + 1;
+          yaml.build_at(e, i, copied, left, depth, deeper)
+        },
       }
     } else {
-      yaml.build(e, i, copied, left, depth)
+      let deeper = levels + 1;
+      yaml.build_at(e, i, copied, left, depth, deeper)
     };
     match r {
       failed(what, at) => yaml.Built.failed(what, at),
@@ -1485,11 +1664,17 @@ rec {
   }
 }
 
+proc yaml.build(
+  ref e: vec.Vec(yaml.Event), i: i64, copied: Bool, left: i64, depth: i64
+) -> yaml.Built {
+  yaml.build_at(e, i, copied, left, depth, 0)
+}
+
 // ----- Documents -----
 
 // The place of the first control character, or of the first byte that is not UTF-8, or -1.
 proc yaml.bad_byte(ref s: Str) -> i64 {
-  loop (i: i64 = 0) -> i64 {
+  loop (i: i64 = 0) -> i64 ends by - 1 - i {
     let b = text.byte_at(s, i);
     if b < 0 {
       break(-1)
@@ -1499,7 +1684,12 @@ proc yaml.bad_byte(ref s: Str) -> i64 {
       continue(i + 1)
     } else {
       let n = text.utf8_at(s, i);
-      if n < 0 { break(i) } else { continue(i + n) }
+      if n < 0 {
+        break(i)
+      } else {
+        let next = i + n;
+        if i < next { continue(next) } else { continue(i + 1) }
+      }
     }
   }
 }
@@ -1536,14 +1726,15 @@ proc yaml.directive(ref s: Str, i: i64) -> i64 {
 
 // The lines that begin with `%`, up to the `---`.
 proc yaml.directives(ref s: Str, p: yaml.Place) -> yaml.Directives {
-  loop (p: yaml.Place = p, version: Bool = false) -> yaml.Directives {
+  loop (p: yaml.Place = p, version: Bool = false, rounds: i64 = 0) -> yaml.Directives {
     if p.i == p.line && text.byte_at(s, p.i) == '%' {
       let kind = yaml.directive(s, p.i);
       let end = option.or(text.find_byte(s, '\n', p.i), Str.len(s));
       if kind == 0 || (kind == 2 && version) {
         break(yaml.Directives.wrong(25, p.i))
       } else {
-        continue(yaml.blank(s, end, p.line), version || kind == 2)
+        let round = rounds + 1;
+        continue(yaml.blank(s, end, p.line), version || kind == 2, round)
       }
     } else if p.i == p.line && yaml.marker(s, p.i) && text.byte_at(s, p.i) == '-' {
       break(yaml.Directives.ok(p))
@@ -1559,7 +1750,7 @@ proc yaml.documents(ref s: Str, one: Bool) -> yaml.Documents {
   // `free`: a document without `---` may begin, as at the start and after a `...`. `left`: how much the aliases of all that follow may stand for.
   loop (
     out: vec.Vec(json.Value) = vec.new(), p: yaml.Place = yaml.blank(s, start, start),
-    free: Bool = true, left: i64 = 10000000 + 10 * Str.len(s)
+    free: Bool = true, left: i64 = 10000000 + 10 * Str.len(s), rounds: i64 = 0
   ) -> yaml.Documents {
     let fail: proc(out: vec.Vec(json.Value), what: i64, at: i64) -> yaml.Documents = proc(
       out, what, at
@@ -1572,7 +1763,7 @@ proc yaml.documents(ref s: Str, one: Bool) -> yaml.Documents {
     } else if p.i == p.line && yaml.marker(s, p.i) && text.byte_at(s, p.i) == '.' {
       let next = yaml.blank(s, p.i + 3, p.line);
       if next.fresh || Str.len(s) <= next.i {
-        continue(out, next, true, left)
+        continue(out, next, true, left, rounds + 1)
       } else {
         break(fail(out, 4, next.i))
       }
@@ -1604,7 +1795,10 @@ proc yaml.documents(ref s: Str, one: Bool) -> yaml.Documents {
                 yaml.free_work(x);
                 match r {
                   failed(what, at) => break(fail(out, what, at)),
-                  built(v, _, left) => continue(vec.push(out, v), p, false, left),
+                  built(v, _, left) => {
+                    let round = rounds + 1;
+                    continue(vec.push(out, v), p, false, left, round)
+                  },
                 }
               },
             }
@@ -1617,13 +1811,16 @@ proc yaml.documents(ref s: Str, one: Bool) -> yaml.Documents {
 
 // `s` with `\n` for `\r\n` and `\r`.
 proc yaml.with_newlines(ref s: Str) -> Str {
-  loop (out: Str = "", from: i64 = 0) -> Str {
+  loop (out: Str = "", from: i64 = 0, rounds: i64 = 0) -> Str ends by - 1 - rounds {
     match text.find_byte(s, '\r', from) {
       none => break(text.append_range(out, s, from, Str.len(s))),
-      some(i) => continue(
-        Str.push(text.append_range(out, s, from, i), '\n'),
-        if text.byte_at(s, i + 1) == '\n' { i + 2 } else { i + 1 }
-      ),
+      some(i) => {
+        let round = rounds + 1;
+        continue(
+          Str.push(text.append_range(out, s, from, i), '\n'),
+          if text.byte_at(s, i + 1) == '\n' { i + 2 } else { i + 1 }, round
+        )
+      },
     }
   }
 }
@@ -1700,7 +1897,7 @@ proc yaml.read(ghost T: Own, ref s: Str, from: proc(ref v: json.Value) -> json.A
 
 // Appends `s` in quotes. Bytes that are not UTF-8 become U+FFFD.
 proc yaml.push_quoted(out: Str, ref s: Str) -> Str {
-  loop (out: Str = Str.push(out, '"'), i: i64 = 0) -> Str {
+  loop (out: Str = Str.push(out, '"'), i: i64 = 0) -> Str ends by - 1 - i {
     let b = text.byte_at(s, i);
     if b < 0 {
       break(Str.push(out, '"'))
@@ -1727,7 +1924,9 @@ proc yaml.push_quoted(out: Str, ref s: Str) -> Str {
     } else {
       let n = text.utf8_at(s, i);
       if n < 0 {
-        continue(Str.concat(out, "\u{fffd}"), i - n)
+        let grown = Str.concat(out, "\u{fffd}");
+        let next = i - n;
+        if i < next { continue(grown, next) } else { continue(grown, i + 1) }
       } else {
         // Some readers take these for line ends, and U+FEFF for the mark of a file; U+0080 to U+009F have no form.
         let second = text.byte_at(s, i + 1);
@@ -1744,7 +1943,8 @@ proc yaml.push_quoted(out: Str, ref s: Str) -> Str {
         } else {
           text.append_range(out, s, i, i + n)
         };
-        continue(escaped, i + n)
+        let next = i + n;
+        if i < next { continue(escaped, next) } else { continue(escaped, i + 1) }
       }
     }
   }
@@ -1752,7 +1952,7 @@ proc yaml.push_quoted(out: Str, ref s: Str) -> Str {
 
 // Whether all of `s` can stand in a text as it is. Line ends only if `lines`.
 proc yaml.printable(ref s: Str, lines: Bool) -> Bool {
-  loop (i: i64 = 0) -> Bool {
+  loop (i: i64 = 0) -> Bool ends by - 1 - i {
     let b = text.byte_at(s, i);
     if b < 0 {
       break(true)
@@ -1767,7 +1967,8 @@ proc yaml.printable(ref s: Str, lines: Bool) -> Bool {
         || (b == 239 && second == 187 && third == 191) {
         break(false)
       } else {
-        continue(i + n)
+        let next = i + n;
+        if i < next { continue(next) } else { continue(i + 1) }
       }
     }
   }
@@ -1815,16 +2016,17 @@ proc yaml.push_text(out: Str, ref s: Str, n: i64) -> Str {
     let out = Str.concat(
       out, if std.not(ends) { "|-" } else if text.byte_at(s, len - 2) == '\n' { "|+" } else { "|" }
     );
-    loop (out: Str = out, i: i64 = 0) -> Str {
+    loop (out: Str = out, i: i64 = 0) -> Str ends by - 1 - i {
       if len <= i {
         break(out)
       } else {
         let end = option.or(text.find_byte(s, '\n', i), len);
         let out = Str.push(out, '\n');
-        continue(
-          text.append_range(if i < end { yaml.push_spaces(out, n) } else { out }, s, i, end),
-          end + 1
-        )
+        let grown = text.append_range(
+          if i < end { yaml.push_spaces(out, n) } else { out }, s, i, end
+        );
+        let next = end + 1;
+        if i < next { continue(grown, next) } else { continue(grown, i + 1) }
       }
     }
   } else {
@@ -1856,9 +2058,8 @@ proc yaml.push_num(out: Str, x: f64) -> Str {
   }
 }
 
-// Appends `v`, whose lines are indented by `n` spaces. `fresh`: the text stands at this place already, after a `- ` or at the start of a line; otherwise it
-// ends with a `:`.
-proc yaml.push_value(out: Str, ref v: json.Value, n: i64, fresh: Bool) -> Str {
+proc yaml.push_value_at(out: Str, ref v: json.Value, n: i64, fresh: Bool, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
   let space: proc(out: Str) -> Str = proc(out) => if fresh { out } else { Str.push(out, ' ') };
   match v {
     null => Str.concat(space(out), "null"),
@@ -1869,10 +2070,11 @@ proc yaml.push_value(out: Str, ref v: json.Value, n: i64, fresh: Bool) -> Str {
     list(items) => if vec.len(items) == 0 {
       Str.concat(space(out), "[]")
     } else {
-      loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
+      loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i ends by - 1 - i {
         if i < vec.len(items) {
           let out = if fresh && i == 0 { out } else { yaml.push_spaces(Str.push(out, '\n'), n) };
-          continue(yaml.push_value(Str.concat(out, "- "), items[i], n + 2, true), i + 1)
+          let deeper = levels + 1;
+          continue(yaml.push_value_at(Str.concat(out, "- "), items[i], n + 2, true, deeper), i + 1)
         } else {
           break(out)
         }
@@ -1897,13 +2099,20 @@ proc yaml.push_value(out: Str, ref v: json.Value, n: i64, fresh: Bool) -> Str {
             let out = yaml.push_quoted(Str.concat(out, "? "), names[i]);
             Str.push(yaml.push_spaces(Str.push(out, '\n'), n), ':')
           };
-          continue(yaml.push_value(out, values[i], n + 2, false), i + 1)
+          let deeper = levels + 1;
+          continue(yaml.push_value_at(out, values[i], n + 2, false, deeper), i + 1)
         } else {
           break(out)
         }
       }
     },
   }
+}
+
+// Appends `v`, whose lines are indented by `n` spaces. `fresh`: the text stands at this place already, after a `- ` or at the start of a line; otherwise it
+// ends with a `:`.
+proc yaml.push_value(out: Str, ref v: json.Value, n: i64, fresh: Bool) -> Str {
+  yaml.push_value_at(out, v, n, fresh, 0)
 }
 
 // `v` as YAML. Frees `v`. An object that has a name twice, which only a program can make, is written so and cannot be read.

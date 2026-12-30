@@ -40,6 +40,18 @@ type chan.Got(T: Own) : Own { closed, got(value: T) }
 // Takes the next value, and waits while there is none.
 builtin proc chan.recv(ghost T: Own, ref r: chan.Receiver(T)) -> chan.Got(T);
 
+proc chan.never_at(ghost A: Own, ghost B: Own, x: A, at: i64) -> B
+  where 0 <= at ends by 9223372036854775807 - at {
+  let fits = i64.add_must_fit(at, 1);
+  chan.never_at(x, i64.add_exact(at, 1, fits))
+}
+
+// For an arm that is never taken, because whoever sends holds a receiver, too, or the other way round: it gives any value,
+// and would end the program there as a sum that does not fit does.
+proc chan.never(ghost A: Own, ghost B: Own, x: A) -> B ends {
+  chan.never_at(x, 9223372036854775807)
+}
+
 // Gives a sender back. After the last one, `chan.recv` waits no more.
 builtin proc chan.close(ghost T: Own, s: chan.Sender(T));
 
@@ -53,13 +65,15 @@ type chan.Stopped(T: Own) : Own { stopped, left(value: T, receiver: chan.Receive
 builtin proc chan.stop(ghost T: Own, r: chan.Receiver(T)) -> chan.Stopped(T);
 
 // Stops a receiver and calls `free` with every value that nobody received.
-proc chan.finish(ghost T: Own, r: chan.Receiver(T), free: proc(value: T)) {
-  loop (r: chan.Receiver(T) = r) -> Unit {
+proc chan.finish(ghost T: Own, r: chan.Receiver(T), free: proc(value: T)) ends {
+  // There are at most as many as the channel has room for. That is in no type, so they are counted.
+  loop (r: chan.Receiver(T) = r, n: i64 = 0) -> Unit {
     match chan.stop(r) {
       stopped => break(Unit.unit),
       left(value, r) => {
         free(value);
-        continue(r)
+        let fits = i64.add_must_fit(n, 1);
+        continue(r, i64.add_exact(n, 1, fits))
       },
     }
   }
@@ -68,7 +82,7 @@ proc chan.finish(ghost T: Own, r: chan.Receiver(T), free: proc(value: T)) {
 // ----- For values that may be dropped -----
 
 // Sends `value` and says whether somebody can still receive it.
-proc chan.put(ghost T: Type, ref s: chan.Sender(T), value: T) -> Bool {
+proc chan.put(ghost T: Type, ref s: chan.Sender(T), value: T) -> Bool ends {
   match chan.send(s, value) {
     sent => true,
     refused(value) => false,
@@ -76,11 +90,6 @@ proc chan.put(ghost T: Type, ref s: chan.Sender(T), value: T) -> Bool {
 }
 
 // Stops a receiver and drops what nobody received.
-proc chan.drop(ghost T: Type, r: chan.Receiver(T)) {
-  loop (r: chan.Receiver(T) = r) -> Unit {
-    match chan.stop(r) {
-      stopped => break(Unit.unit),
-      left(value, r) => continue(r),
-    }
-  }
+proc chan.drop(ghost T: Type, r: chan.Receiver(T)) ends {
+  chan.finish(T, r, proc(value) => Unit.unit)
 }

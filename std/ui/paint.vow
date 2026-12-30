@@ -96,7 +96,7 @@ fn paint.dot(n: i64, px: Bytes(n), i: i64, colour: i64, a: i64) -> Bytes(n) {
 proc paint.solid(n: i64, px: Bytes(n), i: i64, end: i64, colour: i64) -> Bytes(n) {
   let p = paint.pixel(colour);
   let end = std.min(end, n);
-  loop (i: i64 = i, px: Bytes(n) = px) -> Bytes(n) {
+  loop (i: i64 = i, px: Bytes(n) = px) -> Bytes(n) ends by n - i {
     if 0 <= i && i <= n - 16 && i <= end - 16 {
       continue(i + 16, simd.u8x16.store(px, i, p))
     } else if 0 <= i && i <= end - 4 {
@@ -132,7 +132,7 @@ proc paint.wash(n: i64, px: Bytes(n), i: i64, end: i64, colour: i64, a: i64) -> 
     let p = paint.pixel(colour);
     let much = simd.u8x16.splat(a);
     let end = std.min(end, n);
-    loop (i: i64 = i, px: Bytes(n) = px) -> Bytes(n) {
+    loop (i: i64 = i, px: Bytes(n) = px) -> Bytes(n) ends by n - i {
       if 0 <= i && i <= n - 16 && i <= end - 16 {
         let old = simd.u8x16.load(px, i);
         continue(i + 16, simd.u8x16.store(px, i, paint.mix16(old, p, much)))
@@ -683,7 +683,10 @@ type paint.Turn { turn(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) }
 
 // Reads a path written as in SVG with `M L C Q Z` and absolute places. What cannot be read ends it.
 proc paint.read_path(ref s: Str, t: paint.Turn) -> paint.Path {
-  loop (p: paint.Path = paint.path(), i: i64 = 0, cmd: i64 = 0) -> paint.Path {
+  loop (
+    p: paint.Path = paint.path(), i: i64 = 0, cmd: i64 = 0, rounds: i64 = 0
+  ) -> paint.Path ends by - 1 - rounds {
+    let round = rounds + 1;
     let i = loop (i: i64 = i) -> i64 {
       let b = text.byte_at(s, i);
       if i < Str.len(s) && (b == 32 || b == 44 || b == 10) { continue(i + 1) } else { break(i) }
@@ -696,7 +699,7 @@ proc paint.read_path(ref s: Str, t: paint.Turn) -> paint.Path {
       let cmd = if letter { b } else { cmd };
       let i = if letter { i + 1 } else { i };
       if cmd == 'Z' {
-        if letter { continue(paint.shut(p), i, 0) } else { break(p) }
+        if letter { continue(paint.shut(p), i, 0, round) } else { break(p) }
       } else {
         let a = paint.number(s, i);
         let b = paint.number(s, a.next);
@@ -705,16 +708,16 @@ proc paint.read_path(ref s: Str, t: paint.Turn) -> paint.Path {
         if a.next < 0 || b.next < 0 {
           break(p)
         } else if cmd == 'M' {
-          continue(paint.go(p, x(a, b), y(a, b)), b.next, 'L')
+          continue(paint.go(p, x(a, b), y(a, b)), b.next, 'L', round)
         } else if cmd == 'L' {
-          continue(paint.line(p, x(a, b), y(a, b)), b.next, 'L')
+          continue(paint.line(p, x(a, b), y(a, b)), b.next, 'L', round)
         } else if cmd == 'Q' || cmd == 'C' {
           let c = paint.number(s, b.next);
           let d = paint.number(s, c.next);
           if c.next < 0 || d.next < 0 {
             break(p)
           } else if cmd == 'Q' {
-            continue(paint.bend(p, x(a, b), y(a, b), x(c, d), y(c, d)), d.next, cmd)
+            continue(paint.bend(p, x(a, b), y(a, b), x(c, d), y(c, d)), d.next, cmd, round)
           } else {
             let e = paint.number(s, d.next);
             let f = paint.number(s, e.next);
@@ -722,7 +725,8 @@ proc paint.read_path(ref s: Str, t: paint.Turn) -> paint.Path {
               break(p)
             } else {
               continue(
-                paint.curve(p, x(a, b), y(a, b), x(c, d), y(c, d), x(e, f), y(e, f)), f.next, cmd
+                paint.curve(p, x(a, b), y(a, b), x(c, d), y(c, d), x(e, f), y(e, f)), f.next, cmd,
+                round
               )
             }
           }
@@ -1065,15 +1069,20 @@ proc paint.trim(c: paint.Canvas, k: paint.Kept, s: paint.Shape) -> paint.Canvas 
   match k {
     kept(r, m, old) => match c {
       canvas(w, h, n, px) => {
-        let px = loop (y: i64 = r.y0, x: i64 = r.x0, px: Bytes(n) = px) -> Bytes(n) {
+        let px = loop (y: i64 = r.y0, x: i64 = r.x0, px: Bytes(n) = px, rounds: i64 = 0) -> Bytes(
+          n
+        ) ends by - 1 - rounds {
+          let round = rounds + 1;
           if r.y1 <= y {
             break(px)
           } else if r.x1 <= x {
-            continue(y + 1, r.x0, px)
+            continue(y + 1, r.x0, px, round)
           } else if s.x + paint.round_left(s, y) <= x && x < s.x + s.w - paint.round_right(s, y)
             && s.y <= y && y < s.y + s.h {
             // The middle of the row stays.
-            continue(y, std.max(std.min(s.x + s.w - paint.round_right(s, y), r.x1), x + 1), px)
+            continue(
+              y, std.max(std.min(s.x + s.w - paint.round_right(s, y), r.x1), x + 1), px, round
+            )
           } else {
             let a = 255 - paint.covers(s, x, y);
             let j = ((y - r.y0) * (r.x1 - r.x0) + x - r.x0) * 4;
@@ -1085,7 +1094,7 @@ proc paint.trim(c: paint.Canvas, k: paint.Kept, s: paint.Shape) -> paint.Canvas 
             } else {
               0
             };
-            continue(y, x + 1, paint.dot(n, px, (y * w + x) * 4, colour, a))
+            continue(y, x + 1, paint.dot(n, px, (y * w + x) * 4, colour, a), round)
           }
         };
         Bytes.drop(old);

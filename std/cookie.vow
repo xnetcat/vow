@@ -178,7 +178,8 @@ proc cookie.add(r: http.Response, c: cookie.Cookie) -> http.Response {
 
 // The value of `name` in `s`, `a=1; b=2`, or `none`. The first one counts: it is the one with the longest path.
 proc cookie.find(ref s: Str, ref name: Str) -> option.Owned(Str) {
-  loop (at: i64 = 0) -> option.Owned(Str) {
+  loop (at: i64 = 0, rounds: i64 = 0) -> option.Owned(Str) {
+    let round = rounds + 1;
     let end = option.or(text.find_byte(s, ';', at), Str.len(s));
     let equals = option.or(text.find_byte_until(s, '=', at, end), end);
     let raw = text.slice(s, at, equals);
@@ -199,7 +200,7 @@ proc cookie.find(ref s: Str, ref name: Str) -> option.Owned(Str) {
         break(option.Owned.some(value))
       }
     } else if end < Str.len(s) {
-      continue(end + 1)
+      continue(end + 1, round)
     } else {
       break(option.Owned.none())
     }
@@ -345,7 +346,10 @@ proc cookie.month(ref s: Str, i: i64) -> i64 {
 // The date of a cookie in seconds since 1970, or -1. Servers have written dates in many ways, so this only looks for a time, a day, a month and a year, in
 // the order in which they come. One before 1970 is 0.
 proc cookie.date(ref s: Str) -> i64 {
-  loop (i: i64 = 0, clock: i64 = -1, day: i64 = -1, month: i64 = -1, year: i64 = -1) -> i64 {
+  loop (
+    i: i64 = 0, clock: i64 = -1, day: i64 = -1, month: i64 = -1, year: i64 = -1, rounds: i64 = 0
+  ) -> i64 {
+    let round = rounds + 1;
     let b = text.byte_at(s, i);
     if b < 0 {
       let y = if 70 <= year && year <= 99 {
@@ -364,7 +368,7 @@ proc cookie.date(ref s: Str) -> i64 {
         }
       )
     } else if cookie.is_between(b) {
-      continue(i + 1, clock, day, month, year)
+      continue(i + 1, clock, day, month, year, round)
     } else {
       let end = loop (j: i64 = i) -> i64 {
         let b = text.byte_at(s, j);
@@ -375,15 +379,15 @@ proc cookie.date(ref s: Str) -> i64 {
       let m = if month < 0 { cookie.month(s, i) } else { -1 };
       let y = cookie.number(s, i, 4);
       if c != -1 {
-        continue(end, c, day, month, year)
+        continue(end, c, day, month, year, round)
       } else if 0 <= d {
-        continue(end, clock, d, month, year)
+        continue(end, clock, d, month, year, round)
       } else if 0 <= m {
-        continue(end, clock, day, m, year)
+        continue(end, clock, day, m, year, round)
       } else if year < 0 && 0 <= y.n && 2 <= y.to - i {
-        continue(end, clock, day, month, y.n)
+        continue(end, clock, day, month, y.n, round)
       } else {
-        continue(end, clock, day, month, year)
+        continue(end, clock, day, month, year, round)
       }
     }
   }
@@ -412,8 +416,9 @@ type cookie.Said : Own {
 
 proc cookie.attributes(ref s: Str, at: i64) -> cookie.Said {
   loop (
-    at: i64 = at, r: cookie.Said = cookie.Said.said("", "", false, -1, -1, false)
+    at: i64 = at, r: cookie.Said = cookie.Said.said("", "", false, -1, -1, false), rounds: i64 = 0
   ) -> cookie.Said {
+    let round = rounds + 1;
     if Str.len(s) <= at {
       break(r)
     } else {
@@ -452,7 +457,7 @@ proc cookie.attributes(ref s: Str, at: i64) -> cookie.Said {
         cookie.Said.said(domain, path, secure, age, date, everywhere)
       };
       Str.drop(key);
-      continue(end, r)
+      continue(end, r, round)
     }
   }
 }
@@ -483,9 +488,9 @@ proc cookie.without(v: vec.Vec(cookie.Kept), ref c: cookie.Kept, now: i64) -> co
       break(cookie.Some.some(v, n, at))
     }
   };
-  let v = loop (v: vec.Vec(cookie.Kept) = v) -> vec.Vec(cookie.Kept) {
+  let v = loop (v: vec.Vec(cookie.Kept) = v) -> vec.Vec(cookie.Kept) ends by vec.len(v) {
     if n < vec.len(v) && 0 < vec.len(v) {
-      let taken(v, x) = vec.pop(v);
+      let removed(v, x) = vec.take_last(v);
       cookie.Kept.free(x);
       continue(v)
     } else {
@@ -697,7 +702,7 @@ proc cookie.given(ref j: cookie.Jar, ref host: Str, ref path: Str, secure: Bool)
         break(best)
       }
     };
-    if longest < 0 {
+    if longest < 0 || below <= longest {
       break(out)
     } else {
       let out = loop (i: i64 = 0, out: Str = out) -> Str where 0 <= i {

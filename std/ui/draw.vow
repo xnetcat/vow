@@ -1526,8 +1526,9 @@ fn draw.push_kids(gone: vec.Vec(i64), ref kids: vec.Vec(draw.Kid), i: i64) -> ve
 proc draw.sweep(ghost M: Type, d: draw.Draw(M)) -> draw.Draw(M) {
   match d {
     draw(body, msgs, back) => loop (
-      body: Str = body, msgs: vec.Vec(M) = msgs, back: draw.Back(M) = back
+      body: Str = body, msgs: vec.Vec(M) = msgs, back: draw.Back(M) = back, rounds: i64 = 0
     ) -> draw.Draw(M) {
+      let round = rounds + 1;
       match back {
         back(kids, locals, store, spare, gone, find, nums, theme) => if 0 < vec.len(gone) {
           match vec.pop(gone) {
@@ -1547,12 +1548,14 @@ proc draw.sweep(ghost M: Type, d: draw.Draw(M)) -> draw.Draw(M) {
                       draw.Back.back(
                         kids, locals, store, vec.push(spare, id), gone, find, nums, theme
                       ),
+                      round
                     )
                   },
                 }
               } else {
                 continue(
-                  body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme)
+                  body, msgs, draw.Back.back(kids, locals, store, spare, gone, find, nums, theme),
+                  round
                 )
               }
             },

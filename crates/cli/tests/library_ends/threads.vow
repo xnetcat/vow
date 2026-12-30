@@ -1,0 +1,61 @@
+// A program with channels, tasks, a shared value and a deadline, of which it is known that it ends.
+
+import "std/chan.vow";
+import "std/par.vow";
+import "std/shared.vow";
+import "std/task.vow";
+
+proc put_all(s: chan.Sender(Str), n: i64) ends {
+  for i in 0..n {
+    match chan.send(s, $"{i}") {
+      sent => Unit.unit,
+      refused(x) => Str.drop(x),
+    }
+  }
+  chan.close(s)
+}
+
+// Takes `n` texts, and then the channel apart with those that nobody took.
+proc take(r: chan.Receiver(Str), n: i64) -> i64 ends {
+  let sum = for i in 0..n with sum: i64 = 0 {
+    match chan.recv(r) {
+      closed => break(sum),
+      got(s) => {
+        let k = Str.len(s);
+        Str.drop(s);
+        sum + k
+      },
+    }
+  };
+  chan.finish(r, proc(s) => Str.drop(s));
+  sum
+}
+
+proc main() -> i64 ends {
+  let ends(s, r) = chan.new(Str, 4);
+  par let a = put_all(s, 1000), b = take(r, 900);
+  print_line(b);
+  // Eight threads, each with its part.
+  let v = task.all(1000, 8, proc(i) => i * i);
+  print_line(vec.fold(v, 0, fn(sum, x) => sum + x));
+  vec.drop(v);
+  // Nobody sends, so only the deadline ends the wait.
+  let ends(s, r) = chan.new(i64, 1);
+  let stop = task.new_for(20000000);
+  match task.recv(r, stop) {
+    got(x) => print(x),
+    closed => print("closed"),
+    stopped => print("stopped"),
+  }
+  task.drop(stop);
+  chan.close(s);
+  chan.drop(r);
+  let h = shared.new(5);
+  print(shared.read(h, 2, proc(ref x, y) => x + y));
+  shared.drop(h, proc(x) => Unit.unit);
+  let v: vec.Vec(i64) = vec.push(vec.push(vec.push(vec.new(i64), 3), 1), 2);
+  let sized(sorted) = par.sort(i64, v, 1, fn(x: i64, y: i64) => x <= y);
+  print_line(vec.show(sorted, fn(x: i64) => $"{x}"));
+  vec.drop(sorted);
+  0
+}

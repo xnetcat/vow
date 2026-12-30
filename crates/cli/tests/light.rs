@@ -465,6 +465,11 @@ fn every_module_of_the_library_both_ways() {
         "soa.vow: soa.set_other",
         "sort.vow: sort.check",
         "sort.vow: sort.risen",
+        // The proof of a size is about a sum that is tested in front of it, and that has no name in the text.
+        "bigint.vow: bigint.power_of_base",
+        "bigint.vow: bigint.reduced",
+        "regex.vow: regex.room",
+        "regex.vow: regex.wide_room",
     ];
     let mut new = hidden.into_inner().expect("no panic");
     new.retain(|n| !known.contains(&n.as_str()));
@@ -1548,6 +1553,16 @@ fn light_is_done_at_once() {
     let once = vow_cli::fmt::format_light("p.vow", src).unwrap_or_else(|_| panic!("{src}"));
     assert!(once.starts_with("fn f(b: i64) -> Bool { b in 97..=122 || b in 48..=57 }\n"), "{once}");
     assert_eq!(vow_cli::fmt::format_light("p.vow", &once).ok(), Some(once.clone()));
+}
+
+/// Both ways read a file as the compiler does: here `+` is tested when the program runs, and the loop ends for that reason alone.
+#[test]
+fn sums_are_tested_in_both_ways() {
+    let src = "import \"std/json.vow\";\n\nproc f(n: i64) -> i64 ends {\n  loop (i: i64 = 0) -> i64 {\n    if i == n || (97 <= n && n <= 122) { break(i) } else { continue(i + 1) }\n  }\n}\n";
+    let once = vow_cli::fmt::format_light("p.vow", src).unwrap_or_else(|_| panic!("{src}"));
+    assert!(once.contains("n in 97..=122") && once.contains("continue(i + 1)"), "{once}");
+    let before = Before::new("p.vow", &once, &|_| None).expect("the imports check");
+    assert!(in_full(before, &once).is_ok());
 }
 
 /// A function after `derive` can say what the type says, so its text stays; everything else is written in full.

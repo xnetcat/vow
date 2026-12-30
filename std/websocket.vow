@@ -80,7 +80,7 @@ fn websocket.twice(mask: i64) -> i64 { i64.or(word.low32(mask), i64.shl(mask, 32
 proc websocket.masked(ghost n: i64, b: Bytes(n), from: i64, mask: i64) -> Bytes(n) where 0 <= from {
   let size = Bytes.len(b);
   let m = websocket.twice(mask);
-  loop (i: i64 = from, b: Bytes(n) = b) -> Bytes(n) where 0 <= i {
+  loop (i: i64 = from, b: Bytes(n) = b) -> Bytes(n) where 0 <= i ends by size - i {
     ghost let _ = Bytes.len_nonneg(b);
     if i <= size - 8 {
       let x = i64.xor(word.load(b, i), m);
@@ -411,7 +411,8 @@ type websocket.Number : Own { some(i: http.In, x: i64), bad(i: http.In, problem:
 
 // The next `k` bytes as a number, the highest first.
 proc websocket.number(i: http.In, k: i64) -> websocket.Number {
-  loop (i: http.In = i, k: i64 = k, x: i64 = 0) -> websocket.Number {
+  loop (i: http.In = i, k: i64 = k, x: i64 = 0, rounds: i64 = 0) -> websocket.Number {
+    let round = rounds + 1;
     if k <= 0 {
       break(websocket.Number.some(i, x))
     } else {
@@ -420,10 +421,10 @@ proc websocket.number(i: http.In, k: i64) -> websocket.Number {
       if at < end {
         let next = b[at];
         let r = io.Reader.mk(h, b, at + 1, end, ended);
-        continue(http.In.mk(r, until, total, w), k - 1, i64.shl(x, 8) + next)
+        continue(http.In.mk(r, until, total, w), k - 1, i64.shl(x, 8) + next, round)
       } else {
         match http.more(http.In.mk(io.Reader.mk(h, b, at, end, ended), until, total, w)) {
-          some(i) => continue(i, k, x),
+          some(i) => continue(i, k, x, round),
           bad(i, problem) => break(websocket.Number.bad(i, problem)),
         }
       }
@@ -684,9 +685,10 @@ proc websocket.renewed(ghost open: Bool, c: websocket.Conn(open)) -> websocket.C
 
 // Waits for the next message, or for the end. The connection comes back with a message, and only then.
 proc websocket.next(open: Bool, c: websocket.Conn(open)) -> websocket.Next(open) {
-  loop (c: websocket.Conn(open) = c) -> websocket.Next(open) {
+  loop (c: websocket.Conn(open) = c, rounds: i64 = 0) -> websocket.Next(open) {
+    let round = rounds + 1;
     match websocket.turn(websocket.renewed(c)) {
-      again(c) => continue(c),
+      again(c) => continue(c, round),
       out(n) => break(n),
     }
   }
@@ -721,15 +723,16 @@ proc websocket.finish(c: websocket.Conn(true), code: i64, ref why: Str) -> webso
 proc websocket.close(c: websocket.Conn(true)) -> io.Done {
   match websocket.finish(c, 1000, "") {
     error(code) => io.Done.error(code),
-    ok(c) => loop (c: websocket.Conn(false) = c) -> io.Done {
+    ok(c) => loop (c: websocket.Conn(false) = c, rounds: i64 = 0) -> io.Done {
+      let round = rounds + 1;
       match websocket.next(c) {
         text(c, s) => {
           Str.drop(s);
-          continue(c)
+          continue(c, round)
         },
         binary(c, s) => {
           Str.drop(s);
-          continue(c)
+          continue(c, round)
         },
         closed(code, why) => {
           Str.drop(why);
@@ -843,7 +846,8 @@ proc websocket.is_key(ref key: Str) -> Bool {
 
 // The first of `ours` that is in the list `theirs` as well, or the empty text.
 proc websocket.agreed(ref ours: Str, ref theirs: Str) -> Str {
-  loop (at: i64 = 0) -> Str {
+  loop (at: i64 = 0, rounds: i64 = 0) -> Str {
+    let round = rounds + 1;
     let end = option.or(text.find_byte(ours, ',', at), Str.len(ours));
     let piece = text.slice(ours, at, end);
     let name = text.trim(piece);
@@ -852,7 +856,7 @@ proc websocket.agreed(ref ours: Str, ref theirs: Str) -> Str {
       break(name)
     } else {
       Str.drop(name);
-      if end < Str.len(ours) { continue(end + 1) } else { break("") }
+      if end < Str.len(ours) { continue(end + 1, round) } else { break("") }
     }
   }
 }

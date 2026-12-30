@@ -250,10 +250,13 @@ fn sqlite.record(ref v: vec.Vec(sql.Value)) -> Str {
 // All values of a record.
 proc sqlite.values(ref s: Str) -> vec.Vec(sql.Value) {
   let v = sqlite.head(vec.new(), s);
-  let r = loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new()) -> vec.Vec(sql.Value)
+  let r = loop (i: i64 = 0, out: vec.Vec(sql.Value) = vec.new(), rounds: i64 = 0) -> vec.Vec(
+    sql.Value
+  )
     where 0 <= i {
+    let round = rounds + 1;
     if i < vec.len(v) - 1 {
-      continue(i + 2, vec.push(out, sqlite.value(s, v[i], v[i + 1])))
+      continue(i + 2, vec.push(out, sqlite.value(s, v[i], v[i + 1])), round)
     } else {
       break(out)
     }

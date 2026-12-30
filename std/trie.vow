@@ -153,7 +153,9 @@ type trie.Next(V: Own, t: trie.Trie(V)) : Own {
 
 // Goes on to the next key, in the order of their bytes.
 proc trie.next(ghost V: Own, ref t: trie.Trie(V), w: trie.Walk) -> trie.Next(V, t) {
-  loop (w: trie.Walk = w) -> trie.Next(V, t) {
+  loop (w: trie.Walk = w, rounds: i64 = 0) -> trie.Next(V, t) {
+    let fits = i64.add_must_fit(rounds, 1);
+    let round = i64.add_exact(rounds, 1, fits);
     let walk(at, step, above, key) = w;
     let x = trie.node(t.nodes, at);
     match step {
@@ -162,27 +164,27 @@ proc trie.next(ghost V: Own, ref t: trie.Trie(V), w: trie.Walk) -> trie.Next(V, 
         if x.value in 0..vec.len(t.values) {
           break(trie.Next.key(V, t, w, x.value))
         } else {
-          continue(w)
+          continue(w, round)
         }
       },
       down => {
         let byte = trie.node(t.nodes, x.down).byte;
         if byte in 0..256 {
           continue(
-            trie.Walk.walk(x.down, trie.Step.value, vec.push(above, at), Str.push(key, byte))
+            trie.Walk.walk(x.down, trie.Step.value, vec.push(above, at), Str.push(key, byte)), round
           )
         } else {
-          continue(trie.Walk.walk(at, trie.Step.on, above, key))
+          continue(trie.Walk.walk(at, trie.Step.on, above, key), round)
         }
       },
       on => if 0 < vec.len(above) {
         let key = text.truncate(key, Str.len(key) - 1);
         let byte = trie.node(t.nodes, x.next).byte;
         if byte in 0..256 {
-          continue(trie.Walk.walk(x.next, trie.Step.value, above, Str.push(key, byte)))
+          continue(trie.Walk.walk(x.next, trie.Step.value, above, Str.push(key, byte)), round)
         } else {
           let taken(above, up) = vec.pop(above);
-          continue(trie.Walk.walk(up, trie.Step.on, above, key))
+          continue(trie.Walk.walk(up, trie.Step.on, above, key), round)
         }
       } else {
         trie.free_walk(trie.Walk.walk(at, step, above, key));
@@ -194,13 +196,17 @@ proc trie.next(ghost V: Own, ref t: trie.Trie(V), w: trie.Walk) -> trie.Next(V, 
 
 // The keys that begin with `prefix`, in the order of their bytes, at most `most` of them.
 proc trie.under(ghost V: Own, ref t: trie.Trie(V), ref prefix: Str, most: i64) -> vec.Vec(Str) {
-  loop (w: trie.Walk = trie.from(t, prefix), v: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) {
+  loop (
+    w: trie.Walk = trie.from(t, prefix), v: vec.Vec(Str) = vec.new(), rounds: i64 = 0
+  ) -> vec.Vec(Str) {
+    let fits = i64.add_must_fit(rounds, 1);
+    let round = i64.add_exact(rounds, 1, fits);
     if vec.len(v) < most {
       match trie.next(t, w) {
         end => break(v),
         key(w, _) => {
           let k = Str.clone(w.key);
-          continue(w, vec.push(v, k))
+          continue(w, vec.push(v, k), round)
         },
       }
     } else {

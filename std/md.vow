@@ -68,13 +68,621 @@ type md.Node : Own {
   link(to: Str, title: Str, inner: vec.Vec(md.Node)),
   image(to: Str, title: Str, inner: vec.Vec(md.Node)),
   html(text: Str),
-} derive (free, clone, eq, show)
+}
+
+// Values of which `levels` stand around these. What has no others in it is freed here, without a call.
+proc md.free_nodes(values: vec.Vec(md.Node), levels: i64)
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  loop (rest: vec.Vec(md.Node) = values) -> Unit ends by vec.len(rest) {
+    if 0 < vec.len(rest) {
+      let removed(rest, x) = vec.take_last(rest);
+      match x {
+        paragraph(x_inner) => {
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        heading(_, x_id, x_inner) => {
+          Str.drop(x_id);
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        quote(x_inner) => {
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        list(_, _, _, x_items) => {
+          let deeper = levels + 1;
+          md.free_nodes(x_items, deeper)
+        },
+        item(_, x_inner) => {
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        code_block(x_info, x_text) => {
+          Str.drop(x_info);
+          Str.drop(x_text)
+        },
+        html_block(x_text) => Str.drop(x_text),
+        rule => Unit.unit,
+        table(x_columns, x_rows) => {
+          vec.drop(md.Align, x_columns);
+          let deeper = levels + 1;
+          md.free_nodes(x_rows, deeper)
+        },
+        row(x_cells) => {
+          let deeper = levels + 1;
+          md.free_nodes(x_cells, deeper)
+        },
+        cell(x_inner) => {
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        text(x_text) => Str.drop(x_text),
+        soft_break => Unit.unit,
+        hard_break => Unit.unit,
+        code(x_text) => Str.drop(x_text),
+        emphasis(x_inner) => {
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        strong(x_inner) => {
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        strike(x_inner) => {
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        link(x_to, x_title, x_inner) => {
+          Str.drop(x_to);
+          Str.drop(x_title);
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        image(x_to, x_title, x_inner) => {
+          Str.drop(x_to);
+          Str.drop(x_title);
+          let deeper = levels + 1;
+          md.free_nodes(x_inner, deeper)
+        },
+        html(x_text) => Str.drop(x_text),
+      }
+      continue(rest)
+    } else {
+      vec.free(rest);
+      break(Unit.unit)
+    }
+  }
+}
+
+// As `derive` writes them, but for the level, with which it is known that they end.
+proc md.Node.free(x: md.Node) -> Unit {
+  match x {
+    paragraph(x_inner) => { md.free_nodes(x_inner, 0) },
+    heading(_, x_id, x_inner) => {
+      Str.drop(x_id);
+      md.free_nodes(x_inner, 0)
+    },
+    quote(x_inner) => { md.free_nodes(x_inner, 0) },
+    list(_, _, _, x_items) => { md.free_nodes(x_items, 0) },
+    item(_, x_inner) => { md.free_nodes(x_inner, 0) },
+    code_block(x_info, x_text) => {
+      Str.drop(x_info);
+      Str.drop(x_text)
+    },
+    html_block(x_text) => Str.drop(x_text),
+    rule => Unit.unit,
+    table(x_columns, x_rows) => {
+      vec.drop(md.Align, x_columns);
+      md.free_nodes(x_rows, 0)
+    },
+    row(x_cells) => { md.free_nodes(x_cells, 0) },
+    cell(x_inner) => { md.free_nodes(x_inner, 0) },
+    text(x_text) => Str.drop(x_text),
+    soft_break => Unit.unit,
+    hard_break => Unit.unit,
+    code(x_text) => Str.drop(x_text),
+    emphasis(x_inner) => { md.free_nodes(x_inner, 0) },
+    strong(x_inner) => { md.free_nodes(x_inner, 0) },
+    strike(x_inner) => { md.free_nodes(x_inner, 0) },
+    link(x_to, x_title, x_inner) => {
+      Str.drop(x_to);
+      Str.drop(x_title);
+      md.free_nodes(x_inner, 0)
+    },
+    image(x_to, x_title, x_inner) => {
+      Str.drop(x_to);
+      Str.drop(x_title);
+      md.free_nodes(x_inner, 0)
+    },
+    html(x_text) => Str.drop(x_text),
+  }
+}
+
+proc md.Node.clone_at(ref x: md.Node, levels: i64) -> md.Node
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  match x {
+    paragraph(x_inner) => {
+      md.Node.paragraph(
+        vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    heading(x_level, x_id, x_inner) => {
+      md.Node.heading(
+        x_level, Str.clone(x_id), vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    quote(x_inner) => {
+      md.Node.quote(
+        vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    list(x_ordered, x_start, x_tight, x_items) => {
+      md.Node.list(
+        x_ordered, x_start, x_tight, vec.clone_with(md.Node, x_items, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    item(x_task, x_inner) => {
+      md.Node.item(
+        x_task, vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    code_block(x_info, x_text) => md.Node.code_block(Str.clone(x_info), Str.clone(x_text)),
+    html_block(x_text) => md.Node.html_block(Str.clone(x_text)),
+    rule => md.Node.rule,
+    table(x_columns, x_rows) => {
+      md.Node.table(
+        vec.clone(md.Align, x_columns, fn(x: md.Align) => x), vec.clone_with(
+          md.Node, x_rows, proc(ref x) => {
+            let deeper = levels + 1;
+            md.Node.clone_at(x, deeper)
+          },
+        ),
+      )
+    },
+    row(x_cells) => {
+      md.Node.row(
+        vec.clone_with(md.Node, x_cells, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    cell(x_inner) => {
+      md.Node.cell(
+        vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    text(x_text) => md.Node.text(Str.clone(x_text)),
+    soft_break => md.Node.soft_break,
+    hard_break => md.Node.hard_break,
+    code(x_text) => md.Node.code(Str.clone(x_text)),
+    emphasis(x_inner) => {
+      md.Node.emphasis(
+        vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    strong(x_inner) => {
+      md.Node.strong(
+        vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    strike(x_inner) => {
+      md.Node.strike(
+        vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    link(x_to, x_title, x_inner) => {
+      md.Node.link(
+        Str.clone(x_to), Str.clone(x_title), vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    image(x_to, x_title, x_inner) => {
+      md.Node.image(
+        Str.clone(x_to), Str.clone(x_title), vec.clone_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.clone_at(x, deeper)
+        }),
+      )
+    },
+    html(x_text) => md.Node.html(Str.clone(x_text)),
+  }
+}
+
+proc md.Node.clone(ref x: md.Node) -> md.Node { md.Node.clone_at(x, 0) }
+
+proc md.Node.eq_at(ref a: md.Node, ref b: md.Node, levels: i64) -> Bool
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  match a {
+    paragraph(a_inner) => {
+      match b {
+        paragraph(b_inner) => vec.eq_with(md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+          let deeper = levels + 1;
+          md.Node.eq_at(a, b, deeper)
+        }),
+        _ => false,
+      }
+    },
+    heading(a_level, a_id, a_inner) => {
+      match b {
+        heading(b_level, b_id, b_inner) => a_level == b_level && Str.eq(a_id, b_id) && vec.eq_with(
+          md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+            let deeper = levels + 1;
+            md.Node.eq_at(a, b, deeper)
+          },
+        ),
+        _ => false,
+      }
+    },
+    quote(a_inner) => {
+      match b {
+        quote(b_inner) => vec.eq_with(md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+          let deeper = levels + 1;
+          md.Node.eq_at(a, b, deeper)
+        }),
+        _ => false,
+      }
+    },
+    list(a_ordered, a_start, a_tight, a_items) => {
+      match b {
+        list(b_ordered, b_start, b_tight, b_items) => std.eq_bool(a_ordered, b_ordered)
+          && a_start == b_start && std.eq_bool(a_tight, b_tight) && vec.eq_with(
+          md.Node, a_items, b_items, proc(ref a, ref b) => {
+            let deeper = levels + 1;
+            md.Node.eq_at(a, b, deeper)
+          },
+        ),
+        _ => false,
+      }
+    },
+    item(a_task, a_inner) => {
+      match b {
+        item(b_task, b_inner) => md.Task.eq(a_task, b_task) && vec.eq_with(
+          md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+            let deeper = levels + 1;
+            md.Node.eq_at(a, b, deeper)
+          },
+        ),
+        _ => false,
+      }
+    },
+    code_block(a_info, a_text) => match b {
+      code_block(b_info, b_text) => Str.eq(a_info, b_info) && Str.eq(a_text, b_text),
+      _ => false,
+    },
+    html_block(a_text) => match b {
+      html_block(b_text) => Str.eq(a_text, b_text),
+      _ => false,
+    },
+    rule => match b {
+      rule => true,
+      _ => false,
+    },
+    table(a_columns, a_rows) => {
+      match b {
+        table(b_columns, b_rows) => vec.eq(md.Align, a_columns, b_columns, md.Align.eq)
+          && vec.eq_with(md.Node, a_rows, b_rows, proc(ref a, ref b) => {
+            let deeper = levels + 1;
+            md.Node.eq_at(a, b, deeper)
+          }),
+        _ => false,
+      }
+    },
+    row(a_cells) => {
+      match b {
+        row(b_cells) => vec.eq_with(md.Node, a_cells, b_cells, proc(ref a, ref b) => {
+          let deeper = levels + 1;
+          md.Node.eq_at(a, b, deeper)
+        }),
+        _ => false,
+      }
+    },
+    cell(a_inner) => {
+      match b {
+        cell(b_inner) => vec.eq_with(md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+          let deeper = levels + 1;
+          md.Node.eq_at(a, b, deeper)
+        }),
+        _ => false,
+      }
+    },
+    text(a_text) => match b {
+      text(b_text) => Str.eq(a_text, b_text),
+      _ => false,
+    },
+    soft_break => match b {
+      soft_break => true,
+      _ => false,
+    },
+    hard_break => match b {
+      hard_break => true,
+      _ => false,
+    },
+    code(a_text) => match b {
+      code(b_text) => Str.eq(a_text, b_text),
+      _ => false,
+    },
+    emphasis(a_inner) => {
+      match b {
+        emphasis(b_inner) => vec.eq_with(md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+          let deeper = levels + 1;
+          md.Node.eq_at(a, b, deeper)
+        }),
+        _ => false,
+      }
+    },
+    strong(a_inner) => {
+      match b {
+        strong(b_inner) => vec.eq_with(md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+          let deeper = levels + 1;
+          md.Node.eq_at(a, b, deeper)
+        }),
+        _ => false,
+      }
+    },
+    strike(a_inner) => {
+      match b {
+        strike(b_inner) => vec.eq_with(md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+          let deeper = levels + 1;
+          md.Node.eq_at(a, b, deeper)
+        }),
+        _ => false,
+      }
+    },
+    link(a_to, a_title, a_inner) => {
+      match b {
+        link(b_to, b_title, b_inner) => Str.eq(a_to, b_to) && Str.eq(a_title, b_title)
+          && vec.eq_with(md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+            let deeper = levels + 1;
+            md.Node.eq_at(a, b, deeper)
+          }),
+        _ => false,
+      }
+    },
+    image(a_to, a_title, a_inner) => {
+      match b {
+        image(b_to, b_title, b_inner) => Str.eq(a_to, b_to) && Str.eq(a_title, b_title)
+          && vec.eq_with(md.Node, a_inner, b_inner, proc(ref a, ref b) => {
+            let deeper = levels + 1;
+            md.Node.eq_at(a, b, deeper)
+          }),
+        _ => false,
+      }
+    },
+    html(a_text) => match b {
+      html(b_text) => Str.eq(a_text, b_text),
+      _ => false,
+    },
+  }
+}
+
+proc md.Node.eq(ref a: md.Node, ref b: md.Node) -> Bool { md.Node.eq_at(a, b, 0) }
+
+proc md.Node.show_at(ref x: md.Node, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  match x {
+    paragraph(x_inner) => {
+      let out = "paragraph(";
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    heading(x_level, x_id, x_inner) => {
+      let out = "heading(";
+      let out = std.append(out, Str.from_i64(x_level));
+      let out = Str.concat(out, ", ");
+      let out = std.append(out, std.show_str(x_id));
+      let out = Str.concat(out, ", ");
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    quote(x_inner) => {
+      let out = "quote(";
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    list(x_ordered, x_start, x_tight, x_items) => {
+      let out = "list(";
+      let out = std.append(out, std.show_bool(x_ordered));
+      let out = Str.concat(out, ", ");
+      let out = std.append(out, Str.from_i64(x_start));
+      let out = Str.concat(out, ", ");
+      let out = std.append(out, std.show_bool(x_tight));
+      let out = Str.concat(out, ", ");
+      let out = std.append(
+        out, vec.show_with(md.Node, x_items, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    item(x_task, x_inner) => {
+      let out = "item(";
+      let out = std.append(out, md.Task.show(x_task));
+      let out = Str.concat(out, ", ");
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    code_block(x_info, x_text) => {
+      let out = "code_block(";
+      let out = std.append(out, std.show_str(x_info));
+      let out = Str.concat(out, ", ");
+      let out = std.append(out, std.show_str(x_text));
+      Str.push(out, ')')
+    },
+    html_block(x_text) => {
+      let out = "html_block(";
+      let out = std.append(out, std.show_str(x_text));
+      Str.push(out, ')')
+    },
+    rule => "rule",
+    table(x_columns, x_rows) => {
+      let out = "table(";
+      let out = std.append(out, vec.show(md.Align, x_columns, md.Align.show));
+      let out = Str.concat(out, ", ");
+      let out = std.append(
+        out, vec.show_with(md.Node, x_rows, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    row(x_cells) => {
+      let out = "row(";
+      let out = std.append(
+        out, vec.show_with(md.Node, x_cells, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    cell(x_inner) => {
+      let out = "cell(";
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    text(x_text) => {
+      let out = "text(";
+      let out = std.append(out, std.show_str(x_text));
+      Str.push(out, ')')
+    },
+    soft_break => "soft_break",
+    hard_break => "hard_break",
+    code(x_text) => {
+      let out = "code(";
+      let out = std.append(out, std.show_str(x_text));
+      Str.push(out, ')')
+    },
+    emphasis(x_inner) => {
+      let out = "emphasis(";
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    strong(x_inner) => {
+      let out = "strong(";
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    strike(x_inner) => {
+      let out = "strike(";
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    link(x_to, x_title, x_inner) => {
+      let out = "link(";
+      let out = std.append(out, std.show_str(x_to));
+      let out = Str.concat(out, ", ");
+      let out = std.append(out, std.show_str(x_title));
+      let out = Str.concat(out, ", ");
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    image(x_to, x_title, x_inner) => {
+      let out = "image(";
+      let out = std.append(out, std.show_str(x_to));
+      let out = Str.concat(out, ", ");
+      let out = std.append(out, std.show_str(x_title));
+      let out = Str.concat(out, ", ");
+      let out = std.append(
+        out, vec.show_with(md.Node, x_inner, proc(ref x) => {
+          let deeper = levels + 1;
+          md.Node.show_at(x, deeper)
+        }),
+      );
+      Str.push(out, ')')
+    },
+    html(x_text) => {
+      let out = "html(";
+      let out = std.append(out, std.show_str(x_text));
+      Str.push(out, ')')
+    },
+  }
+}
+
+proc md.Node.show(ref x: md.Node) -> Str { md.Node.show_at(x, 0) }
 
 type md.Doc : Own { doc(nodes: vec.Vec(md.Node)) } derive (clone, eq, show)
 
 proc md.free(d: md.Doc) {
   let doc(nodes) = d;
-  vec.drain(nodes, md.Node.free)
+  md.free_nodes(nodes, 0)
 }
 
 // What is read besides CommonMark.
@@ -248,13 +856,14 @@ proc md.push_plain(out: Str, ref s: Str, i: i64, end: i64) -> Str {
     if b < 0 {
       break(text.append_range(out, s, from, end))
     } else if b == '\\' && md.is_mark(md.byte(s, i + 1, end)) {
-      continue(text.append_range(out, s, from, i), i + 1, i + 2)
+      let next = i + 2;
+      continue(text.append_range(out, s, from, i), i + 1, next)
     } else if b == '&' {
       match md.entity_at(s, i, end) {
         entity(t, next) => {
           let out = Str.concat(text.append_range(out, s, from, i), t);
           Str.drop(t);
-          continue(out, next, next)
+          if i < next { continue(out, next, next) } else { continue(out, i + 1, i + 1) }
         },
         none => continue(out, from, i + 1),
       }
@@ -284,10 +893,11 @@ fn md.clean_words(ref s: Str, i: i64) -> i64 where 0 <= i decreases Str.len(s) -
 // The first place from `i` on with something that `md.cleaned` changes, or the end.
 proc md.clean_end(ref s: Str, i: i64) -> i64 {
   loop (i: i64 = i) -> i64 {
-    let i = if 0 <= i { md.clean_words(s, i) } else { i };
-    let n = text.utf8_at(s, i);
-    let b = text.byte_at(s, i);
-    if 0 < n && b != 0 && b != '\r' { continue(i + n) } else { break(i) }
+    let at = if 0 <= i { md.clean_words(s, i) } else { i };
+    let n = text.utf8_at(s, at);
+    let b = text.byte_at(s, at);
+    let next = at + n;
+    if 0 < n && b != 0 && b != '\r' && i < next { continue(next) } else { break(at) }
   }
 }
 
@@ -300,12 +910,14 @@ proc md.cleaned(ref s: Str, i: i64) -> Str {
     if b < 0 {
       break(out)
     } else if b == '\r' {
-      continue(
-        text.push_byte(out, '\n'), if text.byte_at(s, end + 1) == '\n' { end + 2 } else { end + 1 }
-      )
+      let next = if text.byte_at(s, end + 1) == '\n' { end + 2 } else { end + 1 };
+      let out = text.push_byte(out, '\n');
+      if i < next { continue(out, next) } else { continue(out, i + 1) }
     } else {
       let n = text.utf8_at(s, end);
-      continue(text.push_char(out, 65533), if n < 0 { end - n } else { end + 1 })
+      let next = if n < 0 { end - n } else { end + 1 };
+      let out = text.push_char(out, 65533);
+      if i < next { continue(out, next) } else { continue(out, i + 1) }
     }
   }
 }
@@ -341,26 +953,32 @@ fn md.indent(ref s: Str, p: md.At) -> md.Indent {
   if 0 <= i { md.indent_from(s, i, p.column, from) } else { md.Indent.indent(i, 0) }
 }
 
-// `p` after `n` more columns of spaces and tabs, or before what comes first.
-proc md.take(ref s: Str, p: md.At, n: i64) -> md.At {
+proc md.take_at(ref s: Str, p: md.At, n: i64, levels: i64) -> md.At
+  where 0 <= levels ends by 9223372036854775807 - levels {
   let at(i, column, rest) = p;
   if n <= 0 {
     p
   } else if 0 < rest {
     let k = if n < rest { n } else { rest };
-    md.take(s, md.At.at(i, column, rest - k), n - k)
+    let deeper = levels + 1;
+    md.take_at(s, md.At.at(i, column, rest - k), n - k, deeper)
   } else {
     let b = text.byte_at(s, i);
     if b == ' ' {
-      md.take(s, md.At.at(i + 1, column + 1, 0), n - 1)
+      let deeper = levels + 1;
+      md.take_at(s, md.At.at(i + 1, column + 1, 0), n - 1, deeper)
     } else if b == '\t' {
       let w = 4 - i64.and(column, 3);
-      md.take(s, md.At.at(i + 1, column + w, w), n)
+      let deeper = levels + 1;
+      md.take_at(s, md.At.at(i + 1, column + w, w), n, deeper)
     } else {
       p
     }
   }
 }
+
+// `p` after `n` more columns of spaces and tabs, or before what comes first.
+proc md.take(ref s: Str, p: md.At, n: i64) -> md.At { md.take_at(s, p, n, 0) }
 
 // ----- Blocks -----
 //
@@ -557,9 +1175,12 @@ proc md.name(ref s: Str, i: i64, end: i64) -> Str {
     if b < 0 {
       break(out)
     } else if md.is_gap(b) {
-      continue(Str.push(out, ' '), md.skip(s, i, end))
+      let next = md.skip(s, i, end);
+      let out = Str.push(out, ' ');
+      if i < next { continue(out, next) } else { continue(out, i + 1) }
     } else if b < 128 {
-      continue(text.push_byte(out, text.lower_byte(b)), i + 1)
+      let next = i + 1;
+      continue(text.push_byte(out, text.lower_byte(b)), next)
     } else {
       let n = md.width(b);
       let c = text.slice(s, i, i + n);
@@ -569,9 +1190,14 @@ proc md.name(ref s: Str, i: i64, end: i64) -> Str {
         some(t) => {
           let out = Str.concat(out, t);
           Str.drop(t);
-          continue(out, i + n)
+          let next = i + n;
+          if i < next { continue(out, next) } else { continue(out, i + 1) }
         },
-        none => continue(text.push_char(out, mdtables.lower(md.char_at(s, i))), i + n),
+        none => {
+          let next = i + n;
+          let out = text.push_char(out, mdtables.lower(md.char_at(s, i)));
+          if i < next { continue(out, next) } else { continue(out, i + 1) }
+        },
       }
     }
   }
@@ -685,19 +1311,25 @@ proc md.close_leaf(x: md.Reader) -> md.Reader {
   md.Reader.mk(blocks, open, -1, buf, targets, missing)
 }
 
-// Closes the leaf and all but the first `n` of the open blocks.
-proc md.close(x: md.Reader, n: i64) -> md.Reader {
+proc md.close_at(x: md.Reader, n: i64, levels: i64) -> md.Reader
+  where 0 <= levels ends by 9223372036854775807 - levels {
   let x = if 0 <= x.leaf { md.close_leaf(x) } else { x };
   let mk(blocks, open, leaf, buf, targets, missing) = x;
   if n < vec.len(open) && 0 < vec.len(open) {
     let taken(open, i) = vec.pop(open);
     let outer = md.number_at(open, vec.len(open) - 1);
     let last = md.block_at(blocks, i).last;
-    md.close(md.Reader.mk(md.reach(blocks, outer, last), open, leaf, buf, targets, missing), n)
+    let deeper = levels + 1;
+    md.close_at(
+      md.Reader.mk(md.reach(blocks, outer, last), open, leaf, buf, targets, missing), n, deeper
+    )
   } else {
     md.Reader.mk(blocks, open, leaf, buf, targets, missing)
   }
 }
+
+// Closes the leaf and all but the first `n` of the open blocks.
+proc md.close(x: md.Reader, n: i64) -> md.Reader { md.close_at(x, n, 0) }
 
 // The kind of the innermost open block.
 fn md.top(ref x: md.Reader) -> md.Kind {
@@ -827,9 +1459,9 @@ proc md.attributes(ref s: Str, i: i64, end: i64) -> i64 {
       let e = md.skip(s, n, end);
       if md.byte(s, e, end) == '=' {
         let v = md.attribute_value(s, md.skip(s, e + 1, end), end);
-        if v < 0 { break(-1) } else { continue(v) }
+        if v < 0 { break(-1) } else { if i < v { continue(v) } else { continue(i + 1) } }
       } else {
-        continue(n)
+        if i < n { continue(n) } else { continue(i + 1) }
       }
     }
   }
@@ -932,7 +1564,8 @@ proc md.html_ends(ref s: Str, i: i64, kind: i64) -> Bool {
             && md.is_in(" script pre style textarea ", s, j + 2, to) {
             break(true)
           } else {
-            continue(j + 2)
+            let next = j + 2;
+            if i < next { continue(next) } else { continue(i + 1) }
           }
         },
       }
@@ -959,7 +1592,8 @@ proc md.bar(ref s: Str, i: i64, end: i64) -> i64 {
     if b < 0 || b == '|' {
       break(i)
     } else {
-      continue(if b == '\\' && i + 1 < end { i + 2 } else { i + 1 })
+      let next = if b == '\\' && i + 1 < end { i + 2 } else { i + 1 };
+      if i < next { continue(next) } else { continue(i + 1) }
     }
   }
 }
@@ -1017,19 +1651,22 @@ proc md.meet(x: md.Reader, ref s: Str, p: md.At, line: i64) -> md.Met {
         quote => if width < 4 && b == '>' {
           let mk(blocks, open, leaf, buf, targets, missing) = x;
           let q = md.At.at(next + 1, p.column - p.rest + width + 1, 0);
+          let next = n + 1;
           continue(
-            md.Reader.mk(md.reach(blocks, i, line), open, leaf, buf, targets, missing), n + 1,
+            md.Reader.mk(md.reach(blocks, i, line), open, leaf, buf, targets, missing), next,
             md.take(s, q, 1)
           )
         } else {
           break(md.Met.met(x, n, p))
         },
         item(pad) => if pad <= width {
-          continue(x, n + 1, md.take(s, p, pad))
+          let next = n + 1;
+          continue(x, next, md.take(s, p, pad))
         }
         // An item that begins with an empty line has nothing after a second one.
         else if md.is_end(b) && i + 1 < vec.len(x.blocks) {
-          continue(x, n + 1, md.At.at(next, p.column - p.rest + width, 0))
+          let count = n + 1;
+          continue(x, count, md.At.at(next, p.column - p.rest + width, 0))
         } else {
           break(md.Met.met(x, n, p))
         },
@@ -1178,10 +1815,11 @@ proc md.text_line(
   }
 }
 
-// The rest of a line, from `p` to `end`, after the marks of the first `n` open blocks.
-proc md.begin(
-  x: md.Reader, ref s: Str, p: md.At, end: i64, line: i64, n: i64, before: md.Before, d: md.Dialect
-) -> md.Reader {
+proc md.begin_at(
+  x: md.Reader, ref s: Str, p: md.At, end: i64, line: i64, n: i64, before: md.Before, d: md.Dialect,
+  levels: i64
+) -> md.Reader
+  where 0 <= levels ends by 9223372036854775807 - levels {
   let indent(i, width) = md.indent(s, p);
   let b = text.byte_at(s, i);
   let goes_on = md.Before.eq(before, md.Before.paragraph);
@@ -1202,7 +1840,8 @@ proc md.begin(
     let x = md.add(md.make_room(x, n), md.Kind.quote, line);
     let q = md.take(s, md.At.at(i + 1, p.column - p.rest + width + 1, 0), 1);
     let n = vec.len(x.open);
-    md.begin(x, s, q, end, line, n, md.Before.other, d)
+    let deeper = levels + 1;
+    md.begin_at(x, s, q, end, line, n, md.Before.other, d, deeper)
   } else {
     let run = md.run(s, b, i, end);
     let after = text.byte_at(s, run);
@@ -1249,7 +1888,8 @@ proc md.begin(
         if is_item {
           let began(x, q) = md.item_line(md.close(x, n), s, p, i, width, m, line);
           let n = vec.len(x.open);
-          md.begin(x, s, q, end, line, n, md.Before.other, d)
+          let deeper = levels + 1;
+          md.begin_at(x, s, q, end, line, n, md.Before.other, d, deeper)
         } else if goes_on && d.tables && (b == '|' || b == ':' || b == '-') {
           let tabled(x, yes) = md.table_line(x, s, i, end, line);
           if yes { x } else { md.text_line(x, s, i, end, line, n, before) }
@@ -1259,6 +1899,13 @@ proc md.begin(
       }
     }
   }
+}
+
+// The rest of a line, from `p` to `end`, after the marks of the first `n` open blocks.
+proc md.begin(
+  x: md.Reader, ref s: Str, p: md.At, end: i64, line: i64, n: i64, before: md.Before, d: md.Dialect
+) -> md.Reader {
+  md.begin_at(x, s, p, end, line, n, before, d, 0)
 }
 
 // The line from `from` to `end`, which is line number `line`.
@@ -1493,7 +2140,7 @@ proc md.pair(x: md.Scan, bottom: i64) -> md.Scan {
     let first = md.run_at(runs, bottom);
     let paired(tokens, runs, low) = loop (
       tokens: vec.Vec(md.Token) = tokens, runs: vec.Vec(md.Run) = runs, low: Array(i64, 16) = low,
-      i: i64 = bottom, h: i64 = bottom, r: md.Run = first
+      i: i64 = bottom, h: i64 = bottom, r: md.Run = first, rounds: i64 = 0
     ) -> md.Paired {
       let run(token, mark, count, left, opens, closes) = r;
       let sort = i64.and(md.sort_of(r), 15);
@@ -1507,9 +2154,10 @@ proc md.pair(x: md.Scan, bottom: i64) -> md.Scan {
         let runs = md.run_put(
           runs, j, md.Run.run(a.token, a.mark, a.count, a.left - n, a.opens, a.closes)
         );
+        let round = rounds + 1;
         continue(
           tokens, runs, low, i, if a.left == n { j } else { j + 1 },
-          md.Run.run(token, mark, count, left - n, opens, closes)
+          md.Run.run(token, mark, count, left - n, opens, closes), round
         )
       } else {
         // Nothing before this run fits its kind.
@@ -1524,7 +2172,7 @@ proc md.pair(x: md.Scan, bottom: i64) -> md.Scan {
         let h = if keep { h + 1 } else { h };
         if i + 1 < vec.len(runs) {
           let r = md.run_at(runs, i + 1);
-          continue(tokens, runs, low, i + 1, h, r)
+          continue(tokens, runs, low, i + 1, h, r, rounds + 1)
         } else {
           break(md.Paired.paired(tokens, runs, low))
         }
@@ -1564,18 +2212,26 @@ proc md.marks(x: md.Scan, ref s: Str, from: i64, i: i64, j: i64) -> md.Scan {
 
 // For every length of a run of backticks from `i` to `end` where the last one begins.
 proc md.last_ticks(ref s: Str, i: i64, end: i64) -> vec.Vec(i64) {
-  loop (v: vec.Vec(i64) = vec.push(i64, vec.new(), -1), i: i64 = i) -> vec.Vec(i64) {
+  loop (v: vec.Vec(i64) = vec.push(i64, vec.new(), -1), i: i64 = i, rounds: i64 = 0) -> vec.Vec(
+    i64
+  ) {
     let i = md.find(s, '`', i, end);
     if i < 0 {
       break(v)
     } else {
       let j = md.run(s, '`', i, end);
       let n = j - i;
-      let v = loop (v: vec.Vec(i64) = v) -> vec.Vec(i64) {
-        if vec.len(v) <= n { continue(vec.push(v, -1)) } else { break(v) }
+      let v = loop (v: vec.Vec(i64) = v, rounds: i64 = 0) -> vec.Vec(i64) {
+        if vec.len(v) <= n {
+          let round = rounds + 1;
+          let round = rounds + 1;
+          continue(vec.push(v, -1), round)
+        } else {
+          break(v)
+        }
       };
       let v = if 0 <= n && n < vec.len(v) { vec.set(v, n, i) } else { v };
-      continue(v, j)
+      continue(v, j, rounds + 1)
     }
   }
 }
@@ -1583,9 +2239,9 @@ proc md.last_ticks(ref s: Str, i: i64, end: i64) -> vec.Vec(i64) {
 // The next run of just `n` backticks from `i` on, which is there.
 proc md.same_ticks(ref s: Str, n: i64, i: i64, end: i64) -> i64 {
   loop (i: i64 = i) -> i64 {
-    let i = md.find(s, '`', i, end);
-    let j = md.run(s, '`', i, end);
-    if i < 0 || j - i == n { break(i) } else { continue(j) }
+    let at = md.find(s, '`', i, end);
+    let j = md.run(s, '`', at, end);
+    if at < 0 || j - at == n || j <= i { break(at) } else { continue(j) }
   }
 }
 
@@ -1703,7 +2359,8 @@ proc md.after(ref s: Str, ref what: Str, i: i64, end: i64) -> i64 {
     } else if text.matches_at(s, what, j) && j + Str.len(what) <= end {
       break(j + Str.len(what))
     } else {
-      continue(j + 1)
+      let next = j + 1;
+      if i < next { continue(next) } else { continue(i + 1) }
     }
   }
 }
@@ -2140,13 +2797,14 @@ proc md.tokens(
     vec.truncate(brackets, 0, fn(b) => Unit.unit), vec.truncate(links, 0, fn(l) => Unit.unit),
     text.clear(made), vec.truncate(last, 0, fn(i) => Unit.unit), low, 0, 0, 0, room
   );
-  loop (x: md.Scan = x, t: i64 = from, i: i64 = from) -> md.Scan {
+  loop (x: md.Scan = x, t: i64 = from, i: i64 = from, rounds: i64 = 0) -> md.Scan {
+    let round = rounds + 1;
     let i = if 0 <= i { md.plain_from(s, i, end, d.addresses) } else { i };
     if end <= i {
       break(md.pair(md.push_text(x, t, end), 0))
     } else {
       let step(x, t, next) = md.special(x, s, from, t, i, end, targets, d);
-      continue(x, t, next)
+      continue(x, t, next, round)
     }
   }
 }
@@ -2248,7 +2906,9 @@ proc md.code_text(ref s: Str, from: i64, to: i64) -> Str {
     if j < 0 {
       break(text.append_range(out, s, i, end))
     } else {
-      continue(Str.push(text.append_range(out, s, i, j), ' '), j + 1)
+      let next = j + 1;
+      let out = Str.push(text.append_range(out, s, i, j), ' ');
+      if i < next { continue(out, next) } else { continue(out, i + 1) }
     }
   }
 }
@@ -2350,35 +3010,78 @@ proc md.inner(
 // Appends the text of the nodes, without any marks: an empty line between blocks, a newline between the lines of a
 // paragraph, items and rows, and a tab between cells. HTML is left out.
 rec {
-  proc md.push_text_of(out: Str, ref n: md.Node, lines: Bool) -> Str {
+  proc md.push_text_of_at(out: Str, ref n: md.Node, lines: Bool, levels: i64) -> Str
+    where 0 <= levels ends by 9223372036854775807 - levels {
     match n {
-      paragraph(inner) => md.push_texts(out, inner, 0, lines),
-      heading(_, _, inner) => md.push_texts(out, inner, 0, lines),
-      quote(inner) => md.push_texts(out, inner, 2, lines),
-      list(_, _, tight, items) => md.push_texts(out, items, if tight { 1 } else { 2 }, lines),
-      item(_, inner) => md.push_texts(out, inner, 1, lines),
+      paragraph(inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 0, lines, deeper)
+      },
+      heading(_, _, inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 0, lines, deeper)
+      },
+      quote(inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 2, lines, deeper)
+      },
+      list(_, _, tight, items) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, items, if tight { 1 } else { 2 }, lines, deeper)
+      },
+      item(_, inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 1, lines, deeper)
+      },
       code_block(_, t) => text.append_range(
         out, t, 0, if text.byte_at(t, Str.len(t) - 1) == '\n' { Str.len(t) - 1 } else { Str.len(t) }
       ),
       html_block(_) => out,
       rule => out,
-      table(_, rows) => md.push_texts(out, rows, 1, lines),
-      row(cells) => md.push_texts(out, cells, 3, lines),
-      cell(inner) => md.push_texts(out, inner, 0, lines),
+      table(_, rows) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, rows, 1, lines, deeper)
+      },
+      row(cells) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, cells, 3, lines, deeper)
+      },
+      cell(inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 0, lines, deeper)
+      },
       text(t) => Str.concat(out, t),
       soft_break => Str.push(out, if lines { '\n' } else { ' ' }),
       hard_break => Str.push(out, if lines { '\n' } else { ' ' }),
       code(t) => Str.concat(out, t),
-      emphasis(inner) => md.push_texts(out, inner, 0, lines),
-      strong(inner) => md.push_texts(out, inner, 0, lines),
-      strike(inner) => md.push_texts(out, inner, 0, lines),
-      link(_, _, inner) => md.push_texts(out, inner, 0, lines),
-      image(_, _, inner) => md.push_texts(out, inner, 0, lines),
+      emphasis(inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 0, lines, deeper)
+      },
+      strong(inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 0, lines, deeper)
+      },
+      strike(inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 0, lines, deeper)
+      },
+      link(_, _, inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 0, lines, deeper)
+      },
+      image(_, _, inner) => {
+        let deeper = levels + 1;
+        md.push_texts_at(out, inner, 0, lines, deeper)
+      },
       html(_) => out,
     }
   }
   // `between`: 1 a newline, 2 an empty line, 3 a tab.
-  proc md.push_texts(out: Str, ref v: vec.Vec(md.Node), between: i64, lines: Bool) -> Str {
+  proc md.push_texts_at(
+    out: Str, ref v: vec.Vec(md.Node), between: i64, lines: Bool, levels: i64
+  ) -> Str
+    where 0 <= levels ends by 9223372036854775807 - levels {
     loop (out: Str = out, i: i64 = 0, from: i64 = -1) -> Str where 0 <= i {
       if i < vec.len(v) {
         // Nothing stands between two of which one is empty, but cells keep their columns.
@@ -2391,7 +3094,8 @@ rec {
           out
         };
         let start = Str.len(out);
-        let out = md.push_text_of(out, v[i], lines);
+        let deeper = levels + 1;
+        let out = md.push_text_of_at(out, v[i], lines, deeper);
         if Str.len(out) == start {
           continue(text.truncate(out, if between == 3 { start } else { some }), i + 1, from)
         } else {
@@ -2402,6 +3106,14 @@ rec {
       }
     }
   }
+}
+
+proc md.push_text_of(out: Str, ref n: md.Node, lines: Bool) -> Str {
+  md.push_text_of_at(out, n, lines, 0)
+}
+
+proc md.push_texts(out: Str, ref v: vec.Vec(md.Node), between: i64, lines: Bool) -> Str {
+  md.push_texts_at(out, v, between, lines, 0)
 }
 
 // The text of nodes that are in one line or paragraph, on one line.
@@ -2426,17 +3138,17 @@ proc md.slug(ref s: Str) -> Str {
       } else {
         -1
       };
-      continue(if c < 0 { out } else { text.push_byte(out, c) }, i + 1)
+      let next = i + 1;
+      continue(if c < 0 { out } else { text.push_byte(out, c) }, next)
     } else {
       let c = md.char_at(s, i);
-      continue(
-        if md.is_punctuation(c) || md.is_white(c) {
-          out
-        } else {
-          text.push_char(out, mdtables.lower(c))
-        },
-        i + md.width(b)
-      )
+      let next = i + md.width(b);
+      let out = if md.is_punctuation(c) || md.is_white(c) {
+        out
+      } else {
+        text.push_char(out, mdtables.lower(c))
+      };
+      if i < next { continue(out, next) } else { continue(out, i + 1) }
     }
   }
 }
@@ -2474,7 +3186,9 @@ type md.Built : Own { built(work: md.Work, nodes: vec.Vec(md.Node), next: i64, l
 // The columns that the line of dashes in `s` from `i` to `end` declares.
 proc md.aligns(ref s: Str, i: i64, end: i64) -> vec.Vec(md.Align) {
   let end = md.trim(s, i, end);
-  loop (i: i64 = md.cells_from(s, i, end), v: vec.Vec(md.Align) = vec.new()) -> vec.Vec(md.Align) {
+  loop (
+    i: i64 = md.cells_from(s, i, end), v: vec.Vec(md.Align) = vec.new(), rounds: i64 = 0
+  ) -> vec.Vec(md.Align) {
     if end <= i {
       break(v)
     } else {
@@ -2490,7 +3204,8 @@ proc md.aligns(ref s: Str, i: i64, end: i64) -> vec.Vec(md.Align) {
       } else {
         md.Align.none
       };
-      continue(j + 1, vec.push(v, a))
+      let round = rounds + 1;
+      continue(j + 1, vec.push(v, a), round)
     }
   }
 }
@@ -2502,9 +3217,12 @@ proc md.without_bars(ref s: Str, i: i64, end: i64) -> Str {
     if j < 0 {
       break(text.append_range(out, s, from, end))
     } else if md.byte(s, j + 1, end) == '|' {
-      continue(text.append_range(out, s, from, j), j + 1, j + 2)
+      let next = j + 2;
+      let out = text.append_range(out, s, from, j);
+      if i < next { continue(out, j + 1, next) } else { continue(out, j + 1, i + 1) }
     } else {
-      continue(out, from, j + 2)
+      let next = j + 2;
+      if i < next { continue(out, from, next) } else { continue(out, from, i + 1) }
     }
   }
 }
@@ -2544,13 +3262,14 @@ fn md.task(ref s: Str, i: i64, end: i64) -> md.Task {
   }
 }
 
-// The blocks from number `i` on that are at `depth` or deeper. In a paragraph that is the first block of an item, a task was read.
-proc md.build(
-  work: md.Work, ref x: md.Reader, i: i64, depth: i64, columns: i64, task: Bool, d: md.Dialect
-) -> md.Built {
+proc md.build_at(
+  work: md.Work, ref x: md.Reader, i: i64, depth: i64, columns: i64, task: Bool, d: md.Dialect,
+  levels: i64
+) -> md.Built
+  where 0 <= levels ends by 9223372036854775807 - levels {
   loop (
     work: md.Work = work, nodes: vec.Vec(md.Node) = md.no_nodes(), i: i64 = i, last: i64 = -1,
-    loose: Bool = false, task: Bool = task
+    loose: Bool = false, task: Bool = task, rounds: i64 = 0
   ) -> md.Built {
     let block(kind, deep, first, end, from, mid, to) = md.block_at(x.blocks, i);
     if vec.len(x.blocks) <= i || deep < depth {
@@ -2558,15 +3277,17 @@ proc md.build(
     } else {
       let loose = loose || (0 <= last && last + 1 < first);
       match kind {
-        nothing => continue(work, nodes, i + 1, end, loose, false),
+        nothing => continue(work, nodes, i + 1, end, loose, false, rounds + 1),
         paragraph => {
           let mk(scan, names) = work;
           let inner(scan, inner) = md.inner(
             scan, x.buf, if task { md.skip(x.buf, from + 3, to) } else { from }, to, x.targets, d
           );
+          let next = i + 1;
+          let round = rounds + 1;
           continue(
-            md.Work.mk(scan, names), vec.push(nodes, md.Node.paragraph(inner)), i + 1, end, loose,
-            false
+            md.Work.mk(scan, names), vec.push(nodes, md.Node.paragraph(inner)), next, end, loose,
+            false, round
           )
         },
         heading(level) => {
@@ -2580,37 +3301,61 @@ proc md.build(
           } else {
             md.Named.named(names, "")
           };
+          let next = i + 1;
+          let round = rounds + 1;
           continue(
-            md.Work.mk(scan, names), vec.push(nodes, md.Node.heading(level, id, inner)), i + 1, end,
-            loose, false
+            md.Work.mk(scan, names), vec.push(nodes, md.Node.heading(level, id, inner)), next, end,
+            loose, false, round
           )
         },
         fence(_, _, _) => {
           let info = md.push_plain("", x.buf, from, md.trim(x.buf, from, mid));
+          let next = i + 1;
+          let round = rounds + 1;
           continue(
-            work, vec.push(nodes, md.Node.code_block(info, text.slice(x.buf, mid, to))), i + 1, end,
-            loose, false
+            work, vec.push(nodes, md.Node.code_block(info, text.slice(x.buf, mid, to))), next, end,
+            loose, false, round
           )
         },
-        indented => continue(
-          work, vec.push(nodes, md.Node.code_block("", text.slice(x.buf, from, to))), i + 1, end,
-          loose, false
-        ),
-        html(_) => continue(
-          work, vec.push(nodes, md.Node.html_block(text.slice(x.buf, from, to))), i + 1, end, loose,
-          false
-        ),
-        rule => continue(work, vec.push(nodes, md.Node.rule), i + 1, end, loose, false),
+        indented => {
+          let next = i + 1;
+          let round = rounds + 1;
+          continue(
+            work, vec.push(nodes, md.Node.code_block("", text.slice(x.buf, from, to))), next, end,
+            loose, false, round
+          )
+        },
+        html(_) => {
+          let next = i + 1;
+          let round = rounds + 1;
+          continue(
+            work, vec.push(nodes, md.Node.html_block(text.slice(x.buf, from, to))), next, end,
+            loose, false, round
+          )
+        },
+        rule => {
+          let next = i + 1;
+          let round = rounds + 1;
+          continue(work, vec.push(nodes, md.Node.rule), next, end, loose, false, round)
+        },
         quote => {
-          let built(work, inner, next, _) = md.build(work, x, i + 1, depth + 1, 0, false, d);
-          continue(work, vec.push(nodes, md.Node.quote(inner)), next, end, loose, false)
+          let deeper = levels + 1;
+          let built(work, inner, next, _) = md.build_at(
+            work, x, i + 1, depth + 1, 0, false, d, deeper
+          );
+          let round = rounds + 1;
+          continue(work, vec.push(nodes, md.Node.quote(inner)), next, end, loose, false, round)
         },
         list(mark, start) => {
-          let built(work, items, next, apart) = md.build(work, x, i + 1, depth + 1, 0, false, d);
+          let deeper = levels + 1;
+          let built(work, items, next, apart) = md.build_at(
+            work, x, i + 1, depth + 1, 0, false, d, deeper
+          );
           let ordered = mark == '.' || mark == ')';
+          let round = rounds + 1;
           continue(
             work, vec.push(nodes, md.Node.list(ordered, start, !apart, items)), next, end, loose,
-            false
+            false, round
           )
         },
         item(_) => {
@@ -2623,28 +3368,47 @@ proc md.build(
             },
             _ => md.Task.none,
           };
-          let built(work, inner, next, apart) = md.build(
-            work, x, i + 1, depth + 1, 0, !md.Task.eq(task, md.Task.none), d
+          let deeper = levels + 1;
+          let built(work, inner, next, apart) = md.build_at(
+            work, x, i + 1, depth + 1, 0, !md.Task.eq(task, md.Task.none), d, deeper
           );
+          let round = rounds + 1;
           continue(
-            work, vec.push(nodes, md.Node.item(task, inner)), next, end, loose || apart, false
+            work, vec.push(nodes, md.Node.item(task, inner)), next, end, loose || apart, false,
+            round
           )
         },
         table(columns) => {
-          let built(work, rows, next, _) = md.build(work, x, i + 1, depth + 1, columns, false, d);
+          let deeper = levels + 1;
+          let built(work, rows, next, _) = md.build_at(
+            work, x, i + 1, depth + 1, columns, false, d, deeper
+          );
           let aligns = md.aligns(x.buf, from, to);
-          continue(work, vec.push(nodes, md.Node.table(aligns, rows)), next, end, loose, false)
+          let round = rounds + 1;
+          continue(
+            work, vec.push(nodes, md.Node.table(aligns, rows)), next, end, loose, false, round
+          )
         },
         row => {
           let mk(scan, names) = work;
           let inner(scan, cells) = md.cells(scan, x.buf, from, to, columns, x.targets, d);
+          let next = i + 1;
+          let round = rounds + 1;
           continue(
-            md.Work.mk(scan, names), vec.push(nodes, md.Node.row(cells)), i + 1, end, loose, false
+            md.Work.mk(scan, names), vec.push(nodes, md.Node.row(cells)), next, end, loose, false,
+            round
           )
         },
       }
     }
   }
+}
+
+// The blocks from number `i` on that are at `depth` or deeper. In a paragraph that is the first block of an item, a task was read.
+proc md.build(
+  work: md.Work, ref x: md.Reader, i: i64, depth: i64, columns: i64, task: Bool, d: md.Dialect
+) -> md.Built {
+  md.build_at(work, x, i, depth, columns, task, d, 0)
 }
 
 proc md.parse_clean(ref s: Str, d: md.Dialect) -> md.Doc {
@@ -2710,9 +3474,11 @@ proc md.push_address(out: Str, ref s: Str) -> Str {
     if b < 0 {
       break(out)
     } else if b == '&' {
-      continue(Str.concat(out, "&amp;"), i + 1)
+      let next = i + 1;
+      continue(Str.concat(out, "&amp;"), next)
     } else if b == '\'' {
-      continue(Str.concat(out, "&#39;"), i + 1)
+      let next = i + 1;
+      continue(Str.concat(out, "&#39;"), next)
     } else if b <= ' ' || 127 <= b || b == '"' || b == '<' || b == '>' || b == '\\' || b == '['
       || b == ']' || b == '`' || b == '{' || b == '|' || b == '}' || b == '^' {
       let hex = "0123456789ABCDEF";
@@ -2723,7 +3489,8 @@ proc md.push_address(out: Str, ref s: Str) -> Str {
       Str.drop(hex);
       continue(out, i + 1)
     } else {
-      continue(text.push_byte(out, b), i + 1)
+      let next = i + 1;
+      continue(text.push_byte(out, b), next)
     }
   }
 }
@@ -2787,13 +3554,15 @@ fn md.push_align(out: Str, a: md.Align) -> Str {
 }
 
 rec {
-  proc md.push_nodes(
+  proc md.push_nodes_at(
     ghost C: Own, out: Str, ref v: vec.Vec(md.Node), tight: Bool, allow: md.Allow, ref c: C,
-    take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took
-  ) -> Str {
+    take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took, levels: i64
+  ) -> Str
+    where 0 <= levels ends by 9223372036854775807 - levels {
     loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
       if i < vec.len(v) {
-        continue(md.push_node(out, v[i], tight, allow, c, take), i + 1)
+        let deeper = levels + 1;
+        continue(md.push_node_at(out, v[i], tight, allow, c, take, deeper), i + 1)
       } else {
         break(out)
       }
@@ -2801,8 +3570,10 @@ rec {
   }
   proc md.push_row(
     ghost C: Own, out: Str, ref n: md.Node, head: Bool, ref columns: vec.Vec(md.Align),
-    allow: md.Allow, ref c: C, take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took
-  ) -> Str {
+    allow: md.Allow, ref c: C, take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took,
+    levels: i64
+  ) -> Str
+    where 0 <= levels ends by 9223372036854775807 - levels {
     match n {
       row(cells) => {
         let out = loop (out: Str = Str.concat(out, "<tr>\n"), i: i64 = 0) -> Str where 0 <= i {
@@ -2814,7 +3585,10 @@ rec {
               '>'
             );
             let out = match cells[i] {
-              cell(inner) => md.push_nodes(out, inner, false, allow, c, take),
+              cell(inner) => {
+                let deeper = levels + 1;
+                md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+              },
               _ => out,
             };
             continue(Str.concat(out, if head { "</th>\n" } else { "</td>\n" }), i + 1)
@@ -2827,46 +3601,87 @@ rec {
       _ => out,
     }
   }
-  proc md.push_node(
+  proc md.push_node_at(
     ghost C: Own, out: Str, ref n: md.Node, tight: Bool, allow: md.Allow, ref c: C,
-    take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took
-  ) -> Str {
+    take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took, levels: i64
+  ) -> Str
+    where 0 <= levels ends by 9223372036854775807 - levels {
     match take(c, out, n) {
       mine(out) => out,
       around(out, after) => {
         let out = match n {
-          paragraph(inner) => md.push_nodes(out, inner, false, allow, c, take),
-          heading(_, _, inner) => md.push_nodes(out, inner, false, allow, c, take),
-          quote(inner) => md.push_nodes(out, inner, false, allow, c, take),
-          list(_, _, tight, items) => md.push_nodes(out, items, tight, allow, c, take),
-          item(_, inner) => md.push_nodes(out, inner, tight, allow, c, take),
-          emphasis(inner) => md.push_nodes(out, inner, false, allow, c, take),
-          strong(inner) => md.push_nodes(out, inner, false, allow, c, take),
-          strike(inner) => md.push_nodes(out, inner, false, allow, c, take),
-          link(_, _, inner) => md.push_nodes(out, inner, false, allow, c, take),
+          paragraph(inner) => {
+            let deeper = levels + 1;
+            md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+          },
+          heading(_, _, inner) => {
+            let deeper = levels + 1;
+            md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+          },
+          quote(inner) => {
+            let deeper = levels + 1;
+            md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+          },
+          list(_, _, tight, items) => {
+            let deeper = levels + 1;
+            md.push_nodes_at(out, items, tight, allow, c, take, deeper)
+          },
+          item(_, inner) => {
+            let deeper = levels + 1;
+            md.push_nodes_at(out, inner, tight, allow, c, take, deeper)
+          },
+          emphasis(inner) => {
+            let deeper = levels + 1;
+            md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+          },
+          strong(inner) => {
+            let deeper = levels + 1;
+            md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+          },
+          strike(inner) => {
+            let deeper = levels + 1;
+            md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+          },
+          link(_, _, inner) => {
+            let deeper = levels + 1;
+            md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+          },
           // These have no nodes inside that are written as such.
-          _ => md.push_usual(out, n, tight, allow, c, take),
+          _ => {
+            let deeper = levels + 1;
+            md.push_usual(out, n, tight, allow, c, take, deeper)
+          },
         };
         let out = Str.concat(out, after);
         Str.drop(after);
         out
       },
-      usual(out) => md.push_usual(out, n, tight, allow, c, take),
+      usual(out) => {
+        let deeper = levels + 1;
+        md.push_usual(out, n, tight, allow, c, take, deeper)
+      },
     }
   }
   proc md.push_usual(
     ghost C: Own, out: Str, ref n: md.Node, tight: Bool, allow: md.Allow, ref c: C,
-    take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took
-  ) -> Str {
+    take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took, levels: i64
+  ) -> Str
+    where 0 <= levels ends by 9223372036854775807 - levels {
     match n {
       text(t) => md.push_escaped(out, t),
-      paragraph(inner) => if tight {
-        md.push_nodes(out, inner, false, allow, c, take)
-      } else {
-        Str.concat(
-          md.push_nodes(Str.concat(md.fresh_line(out), "<p>"), inner, false, allow, c, take),
-          "</p>\n"
-        )
+      paragraph(inner) => {
+        if tight {
+          let deeper = levels + 1;
+          md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+        } else {
+          let deeper = levels + 1;
+          Str.concat(
+            md.push_nodes_at(
+              Str.concat(md.fresh_line(out), "<p>"), inner, false, allow, c, take, deeper
+            ),
+            "</p>\n"
+          )
+        }
       },
       heading(level, id, inner) => {
         let out = Str.push(Str.concat(md.fresh_line(out), "<h"), 48 + i64.and(level, 7));
@@ -2875,17 +3690,21 @@ rec {
         } else {
           Str.push(md.push_escaped(Str.concat(out, " id=\""), id), '"')
         };
-        let out = md.push_nodes(Str.push(out, '>'), inner, false, allow, c, take);
+        let deeper = levels + 1;
+        let out = md.push_nodes_at(Str.push(out, '>'), inner, false, allow, c, take, deeper);
         Str.concat(Str.push(Str.concat(out, "</h"), 48 + i64.and(level, 7)), ">\n")
       },
-      quote(inner) => Str.concat(
-        md.fresh_line(
-          md.push_nodes(
-            Str.concat(md.fresh_line(out), "<blockquote>\n"), inner, false, allow, c, take
+      quote(inner) => {
+        let deeper = levels + 1;
+        Str.concat(
+          md.fresh_line(
+            md.push_nodes_at(
+              Str.concat(md.fresh_line(out), "<blockquote>\n"), inner, false, allow, c, take, deeper
+            ),
           ),
-        ),
-        "</blockquote>\n"
-      ),
+          "</blockquote>\n"
+        )
+      },
       list(ordered, start, tight, items) => {
         let out = md.fresh_line(out);
         let out = if !ordered {
@@ -2895,8 +3714,9 @@ rec {
         } else {
           Str.concat(std.push_i64(Str.concat(out, "<ol start=\""), start), "\">\n")
         };
+        let deeper = levels + 1;
         Str.concat(
-          md.push_nodes(out, items, tight, allow, c, take),
+          md.push_nodes_at(out, items, tight, allow, c, take, deeper),
           if ordered { "</ol>\n" } else { "</ul>\n" }
         )
       },
@@ -2907,7 +3727,8 @@ rec {
           open => Str.concat(out, "<input type=\"checkbox\" disabled=\"\" /> "),
           done => Str.concat(out, "<input type=\"checkbox\" checked=\"\" disabled=\"\" /> "),
         };
-        Str.concat(md.push_nodes(out, inner, tight, allow, c, take), "</li>\n")
+        let deeper = levels + 1;
+        Str.concat(md.push_nodes_at(out, inner, tight, allow, c, take, deeper), "</li>\n")
       },
       code_block(info, t) => {
         let out = Str.push(
@@ -2927,7 +3748,8 @@ rec {
       table(columns, rows) => {
         let out = Str.concat(md.fresh_line(out), "<table>\n<thead>\n");
         let out = if 0 < vec.len(rows) {
-          md.push_row(out, rows[0], true, columns, allow, c, take)
+          let deeper = levels + 1;
+          md.push_row(out, rows[0], true, columns, allow, c, take, deeper)
         } else {
           out
         };
@@ -2936,7 +3758,8 @@ rec {
         );
         let out = loop (out: Str = out, i: i64 = 1) -> Str where 0 <= i {
           if i < vec.len(rows) {
-            continue(md.push_row(out, rows[i], false, columns, allow, c, take), i + 1)
+            let deeper = levels + 1;
+            continue(md.push_row(out, rows[i], false, columns, allow, c, take, deeper), i + 1)
           } else {
             break(out)
           }
@@ -2945,24 +3768,38 @@ rec {
       },
       // Rows and cells are written with their table.
       row(cells) => out,
-      cell(inner) => md.push_nodes(out, inner, false, allow, c, take),
+      cell(inner) => {
+        let deeper = levels + 1;
+        md.push_nodes_at(out, inner, false, allow, c, take, deeper)
+      },
       soft_break => Str.push(out, '\n'),
       hard_break => Str.concat(out, "<br />\n"),
       code(t) => Str.concat(md.push_escaped(Str.concat(out, "<code>"), t), "</code>"),
-      emphasis(inner) => Str.concat(
-        md.push_nodes(Str.concat(out, "<em>"), inner, false, allow, c, take), "</em>"
-      ),
-      strong(inner) => Str.concat(
-        md.push_nodes(Str.concat(out, "<strong>"), inner, false, allow, c, take), "</strong>"
-      ),
-      strike(inner) => Str.concat(
-        md.push_nodes(Str.concat(out, "<del>"), inner, false, allow, c, take), "</del>"
-      ),
+      emphasis(inner) => {
+        let deeper = levels + 1;
+        Str.concat(
+          md.push_nodes_at(Str.concat(out, "<em>"), inner, false, allow, c, take, deeper), "</em>"
+        )
+      },
+      strong(inner) => {
+        let deeper = levels + 1;
+        Str.concat(
+          md.push_nodes_at(Str.concat(out, "<strong>"), inner, false, allow, c, take, deeper),
+          "</strong>"
+        )
+      },
+      strike(inner) => {
+        let deeper = levels + 1;
+        Str.concat(
+          md.push_nodes_at(Str.concat(out, "<del>"), inner, false, allow, c, take, deeper), "</del>"
+        )
+      },
       link(to, title, inner) => {
         let out = Str.push(
           md.push_target(Str.concat(out, "<a href=\""), to, title, allow, false), '>'
         );
-        Str.concat(md.push_nodes(out, inner, false, allow, c, take), "</a>")
+        let deeper = levels + 1;
+        Str.concat(md.push_nodes_at(out, inner, false, allow, c, take, deeper), "</a>")
       },
       image(to, title, inner) => {
         let out = md.push_target(Str.concat(out, "<img src=\""), to, "", allow, true);
@@ -2979,6 +3816,20 @@ rec {
       html(t) => if allow.html { Str.concat(out, t) } else { md.push_escaped(out, t) },
     }
   }
+}
+
+proc md.push_node(
+  ghost C: Own, out: Str, ref n: md.Node, tight: Bool, allow: md.Allow, ref c: C,
+  take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took
+) -> Str {
+  md.push_node_at(out, n, tight, allow, c, take, 0)
+}
+
+proc md.push_nodes(
+  ghost C: Own, out: Str, ref v: vec.Vec(md.Node), tight: Bool, allow: md.Allow, ref c: C,
+  take: proc(ref c: C, out: Str, ref n: md.Node) -> md.Took
+) -> Str {
+  md.push_nodes_at(out, v, tight, allow, c, take, 0)
 }
 
 // The document in HTML. `take` is asked about every node but rows and cells, before the nodes inside; `c` is what it needs to
@@ -3006,7 +3857,10 @@ proc md.to_html(ref d: md.Doc) -> Str {
 
 type md.Heading : Own { heading(level: i64, id: Str, text: Str) } derive (free, clone, eq, show)
 
-proc md.headings_in(ref v: vec.Vec(md.Node), out: vec.Vec(md.Heading)) -> vec.Vec(md.Heading) {
+proc md.headings_in_at(
+  ref v: vec.Vec(md.Node), out: vec.Vec(md.Heading), levels: i64
+) -> vec.Vec(md.Heading)
+  where 0 <= levels ends by 9223372036854775807 - levels {
   loop (out: vec.Vec(md.Heading) = out, i: i64 = 0) -> vec.Vec(md.Heading) where 0 <= i {
     if i < vec.len(v) {
       let out = match v[i] {
@@ -3014,9 +3868,18 @@ proc md.headings_in(ref v: vec.Vec(md.Node), out: vec.Vec(md.Heading)) -> vec.Ve
           let t = md.line_of(inner);
           vec.push(out, md.Heading.heading(level, Str.clone(id), t))
         },
-        quote(inner) => md.headings_in(inner, out),
-        list(_, _, _, items) => md.headings_in(items, out),
-        item(_, inner) => md.headings_in(inner, out),
+        quote(inner) => {
+          let deeper = levels + 1;
+          md.headings_in_at(inner, out, deeper)
+        },
+        list(_, _, _, items) => {
+          let deeper = levels + 1;
+          md.headings_in_at(items, out, deeper)
+        },
+        item(_, inner) => {
+          let deeper = levels + 1;
+          md.headings_in_at(inner, out, deeper)
+        },
         _ => out,
       };
       continue(out, i + 1)
@@ -3024,6 +3887,10 @@ proc md.headings_in(ref v: vec.Vec(md.Node), out: vec.Vec(md.Heading)) -> vec.Ve
       break(out)
     }
   }
+}
+
+proc md.headings_in(ref v: vec.Vec(md.Node), out: vec.Vec(md.Heading)) -> vec.Vec(md.Heading) {
+  md.headings_in_at(v, out, 0)
 }
 
 // The headings in the order of the text, for a table of contents.

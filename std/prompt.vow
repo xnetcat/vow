@@ -28,10 +28,11 @@ proc prompt.line() -> prompt.Answer {
   match io.stdin() {
     error(code) => prompt.Answer.nothing,
     ok(h) => {
-      let r = loop (b: Bytes(1) = Bytes.new(1, 0), s: Str = "") -> prompt.Answer {
+      let r = loop (b: Bytes(1) = Bytes.new(1, 0), s: Str = "", rounds: i64 = 0) -> prompt.Answer {
+        let round = rounds + 1;
         match io.read(h, b, 0, 1) {
           error(b, code) => if code == io.interrupted() {
-            continue(b, s)
+            continue(b, s, round)
           } else {
             Bytes.drop(b);
             Str.drop(s);
@@ -53,7 +54,7 @@ proc prompt.line() -> prompt.Answer {
                 break(prompt.Answer.said(s))
               }
             } else {
-              continue(b, Str.push(s, c))
+              continue(b, Str.push(s, c), round)
             }
           },
         }
@@ -139,7 +140,8 @@ proc prompt.secret(ref question: Str) -> prompt.Answer {
 
 // Asks for yes or no. An empty answer is `other`, and so is the end of the input. Anything else is asked again.
 proc prompt.confirm(ref question: Str, other: Bool) -> Bool {
-  loop (again: Bool = false) -> Bool {
+  loop (again: Bool = false, rounds: i64 = 0) -> Bool {
+    let round = rounds + 1;
     let q = prompt.words(question);
     prompt.show(if other { $"{q} [Y/n] " } else { $"{q} [y/N] " });
     Str.drop(q);
@@ -150,7 +152,7 @@ proc prompt.confirm(ref question: Str, other: Bool) -> Bool {
         let yes = text.same_ignoring_case(s, "y") || text.same_ignoring_case(s, "yes");
         let no = text.same_ignoring_case(s, "n") || text.same_ignoring_case(s, "no");
         Str.drop(s);
-        if n == 0 { break(other) } else if yes || no { break(yes) } else { continue(true) }
+        if n == 0 { break(other) } else if yes || no { break(yes) } else { continue(true, round) }
       },
     }
   }
@@ -223,7 +225,8 @@ proc prompt.choosing(
   t: term.Term, ref question: Str, ref options: vec.Vec(Str), at: i64, have: cells.Colours
 ) -> i64 {
   let n = vec.len(options);
-  loop (t: term.Term = t, at: i64 = at, from: i64 = 0, drawn: i64 = 0) -> i64 {
+  loop (t: term.Term = t, at: i64 = at, from: i64 = 0, drawn: i64 = 0, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     // `drawn` lines are above the cursor. Their number stays the same but for another size of the terminal.
     let rows = std.max(1, std.min(n, t.rows - 2));
     let from = cells.between(std.max(0, at - rows + 1), from, at);
@@ -243,7 +246,7 @@ proc prompt.choosing(
       break(-1)
     } else {
       match term.next(t, -1) {
-        quiet(t) => continue(t, at, from, drawn),
+        quiet(t) => continue(t, at, from, drawn, round),
         over(t) => {
           term.close(t);
           break(-1)
@@ -295,7 +298,7 @@ proc prompt.choosing(
             term.close(t);
             break(if done { at } else { -1 })
           } else {
-            continue(t, to, from, drawn)
+            continue(t, to, from, drawn, round)
           }
         },
       }
@@ -368,7 +371,8 @@ type prompt.Spinner : Own { spinner(stop: task.Stop, over: chan.Receiver(i64), s
 const prompt.TURNS: vec.Table(Str, 10) = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 proc prompt.turn(stop: task.Stop, over: chan.Sender(i64), words: Str) {
-  loop (k: i64 = 0) -> Unit where 0 <= k {
+  loop (k: i64 = 0, rounds: i64 = 0) -> Unit where 0 <= k {
+    let round = rounds + 1;
     let i = i64.rem(k, 10);
     if i in 0..10 {
       let s = Str.clone(prompt.TURNS[i]);
@@ -378,7 +382,7 @@ proc prompt.turn(stop: task.Stop, over: chan.Sender(i64), words: Str) {
       Str.drop(s)
     }
     if task.sleep(stop, 80000000) {
-      continue(if k < 1000000 { k + 1 } else { 0 })
+      continue(if k < 1000000 { k + 1 } else { 0 }, round)
     } else {
       break(Unit.unit)
     }

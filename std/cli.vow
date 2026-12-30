@@ -51,15 +51,19 @@ fn cli.free_item(i: cli.Item) -> Unit {
   Str.drop(values)
 }
 
-proc cli.free_node(n: cli.Node) {
+proc cli.free_node_at(n: cli.Node, levels: i64)
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   let node(name, aliases, about, version, _, items, subs) = n;
   Str.drop(name);
   vec.free_all(aliases, Str.drop);
   Str.drop(about);
   Str.drop(version);
   vec.free_all(items, cli.free_item);
-  vec.drain(subs, cli.free_node)
+  vec.drain(subs, proc(n) => cli.free_node_at(n, deeper))
 }
+
+proc cli.free_node(n: cli.Node) { cli.free_node_at(n, 0) }
 
 // A command without anything in it. `aliases` has spaces between the names.
 proc cli.command(name: Str, ref aliases: Str, about: Str, version: Str, hidden: Bool) -> cli.Node {
@@ -98,18 +102,20 @@ proc cli.adopt(n: cli.Node, other: cli.Node) -> cli.Node {
   // The last ones of `more` first, and then all of them the other way round.
   let back = loop (v: vec.Vec(cli.Node) = more, w: vec.Vec(cli.Node) = vec.new()) -> vec.Vec(
     cli.Node
-  ) {
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
-      let taken(v, x) = vec.pop(v);
+      let removed(v, x) = vec.take_last(v);
       continue(v, vec.push(w, x))
     } else {
       vec.free(v);
       break(w)
     }
   };
-  let subs = loop (v: vec.Vec(cli.Node) = back, w: vec.Vec(cli.Node) = subs) -> vec.Vec(cli.Node) {
+  let subs = loop (v: vec.Vec(cli.Node) = back, w: vec.Vec(cli.Node) = subs) -> vec.Vec(
+    cli.Node
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
-      let taken(v, x) = vec.pop(v);
+      let removed(v, x) = vec.take_last(v);
       continue(v, vec.push(w, x))
     } else {
       vec.free(v);
@@ -402,22 +408,31 @@ proc cli.fish_words(ref s: Str) -> Str {
   r
 }
 
-// `each` for `n`, called as `path`, and then for each command in it.
-proc cli.walk(
+proc cli.walk_at(
   ref n: cli.Node, ref path: Str, out: Str,
-  each: proc(out: Str, ref n: cli.Node, ref path: Str) -> Str
-) -> Str {
+  each: proc(out: Str, ref n: cli.Node, ref path: Str) -> Str, levels: i64
+) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   let out = each(out, n, path);
   for sub in n.subs with out: Str = out {
     if sub.hidden {
       out
     } else {
       let p = $"{path} {sub.name}";
-      let out = cli.walk(sub, p, out, each);
+      let out = cli.walk_at(sub, p, out, each, deeper);
       Str.drop(p);
       out
     }
   }
+}
+
+// `each` for `n`, called as `path`, and then for each command in it.
+proc cli.walk(
+  ref n: cli.Node, ref path: Str, out: Str,
+  each: proc(out: Str, ref n: cli.Node, ref path: Str) -> Str
+) -> Str {
+  cli.walk_at(n, path, out, each, 0)
 }
 
 // The options of `n` that take the next word as their value, each as `one` writes it, for the command `path`.
@@ -874,8 +889,9 @@ proc cli.first(ref n: cli.Node, l: text.List) -> cli.Parsed(text.List) {
   }
 }
 
-// How the command that `l` gives to `n` is called, as far as there is one: `git remote rm`.
-proc cli.called(ref n: cli.Node, path: Str, l: text.List) -> Str {
+proc cli.called_at(ref n: cli.Node, path: Str, l: text.List, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   let p = cli.program(n.items, path);
   let parts(own, rest) = cli.split(p.specs, l);
   args.free(p);
@@ -893,12 +909,15 @@ proc cli.called(ref n: cli.Node, path: Str, l: text.List) -> Str {
   };
   Str.drop(first);
   if i in 0..vec.len(n.subs) {
-    cli.called(n.subs[i], std.append(path, $" {n.subs[i].name}"), after)
+    cli.called_at(n.subs[i], std.append(path, $" {n.subs[i].name}"), after, deeper)
   } else {
     text.drop_list(after);
     path
   }
 }
+
+// How the command that `l` gives to `n` is called, as far as there is one: `git remote rm`.
+proc cli.called(ref n: cli.Node, path: Str, l: text.List) -> Str { cli.called_at(n, path, l, 0) }
 
 // Reads the arguments of this program, which `n` describes, with `parse`, and says what has to be said: help on the standard output, and what is
 // wrong on the standard error.

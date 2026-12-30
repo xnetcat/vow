@@ -47,16 +47,20 @@ type redis.Value : Own {
   error(why: Str),
 }
 
-proc redis.free_value(v: redis.Value) {
+proc redis.free_value_at(v: redis.Value, levels: i64)
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match v {
     null => Unit.unit,
     int(n) => Unit.unit,
     real(x) => Unit.unit,
     text(s) => Str.drop(s),
     error(s) => Str.drop(s),
-    list(v) => vec.drain(v, redis.free_value),
+    list(v) => vec.drain(v, proc(v) => redis.free_value_at(v, deeper)),
   }
 }
+
+proc redis.free_value(v: redis.Value) { redis.free_value_at(v, 0) }
 
 type redis.Reply : Own { ok(v: redis.Value), error(e: redis.Error) }
 
@@ -118,14 +122,15 @@ type redis.Line : Own { line(w: peer.Peer, s: Str) }
 
 // Takes a line without its end. At most 64 kilobytes: longer texts are sent with their length.
 proc redis.line(w: peer.Peer) -> redis.Line {
-  loop (w: peer.Peer = w, i: i64 = 0) -> redis.Line {
+  loop (w: peer.Peer = w, i: i64 = 0, rounds: i64 = 0) -> redis.Line {
+    let round = rounds + 1;
     let b = peer.byte(w, i);
     if b < 0 {
       if 65536 < i || !peer.fine(w) {
         let w = peer.with_code(w, io.malformed());
         break(redis.Line.line(w, ""))
       } else {
-        continue(peer.need(w, i + 1), i)
+        continue(peer.need(w, i + 1), i, round)
       }
     } else if b == '\r' {
       let w = peer.need(w, i + 2);
@@ -133,7 +138,7 @@ proc redis.line(w: peer.Peer) -> redis.Line {
       let w = if peer.byte(w, i + 1) == '\n' { w } else { peer.with_code(w, io.malformed()) };
       break(redis.Line.line(peer.skip(w, i + 2), s))
     } else {
-      continue(w, i + 1)
+      continue(w, i + 1, round)
     }
   }
 }
@@ -154,7 +159,8 @@ rec {
   // Takes the attributes that stand in front of an answer (`|`, RESP3): names and values that a client need not know. Each has a price, so
   // they come to an end.
   proc redis.bare(w: peer.Peer, deep: i64, room: i64) -> redis.Bare {
-    loop (w: peer.Peer = peer.need(w, 1), room: i64 = room) -> redis.Bare {
+    loop (w: peer.Peer = peer.need(w, 1), room: i64 = room, rounds: i64 = 0) -> redis.Bare {
+      let round = rounds + 1;
       if peer.byte(w, 0) == '|' {
         let line(w, s) = redis.line(peer.skip(w, 1));
         let n = option.or(text.parse_i64(s), -1);
@@ -165,7 +171,7 @@ rec {
           let read(w, v, room) = redis.items(w, 2 * n, deep - 1, room - 1 - 2 * n);
           redis.free_value(v);
           if peer.fine(w) {
-            continue(peer.need(w, 1), room)
+            continue(peer.need(w, 1), room, round)
           } else {
             break(redis.Bare.bare(w, room))
           }
@@ -387,13 +393,14 @@ proc redis.one(s: redis.State, wants: Bool) -> redis.One {
 
 // The next answer.
 proc redis.next(s: redis.State, wants: Bool) -> redis.Told {
-  loop (s: redis.State = s) -> redis.Told {
+  loop (s: redis.State = s, rounds: i64 = 0) -> redis.Told {
+    let round = rounds + 1;
     let one(s, said, v) = redis.one(s, wants);
     if said {
       break(redis.Told.told(s, v))
     } else {
       redis.free_value(v);
-      if peer.fine(s.w) { continue(s) } else { break(redis.Told.told(s, redis.Value.null)) }
+      if peer.fine(s.w) { continue(s, round) } else { break(redis.Told.told(s, redis.Value.null)) }
     }
   }
 }
@@ -470,7 +477,8 @@ fn redis.confirms(sort: redis.Sort) -> Bool { sort == redis.Sort.subs || sort ==
 // The version that the answer of `hello` names: "proto" and a number, one after the other.
 proc redis.version(ref v: redis.Value) -> i64 {
   match v {
-    list(v) => loop (i: i64 = 0) -> i64 where 0 <= i {
+    list(v) => loop (i: i64 = 0, rounds: i64 = 0) -> i64 where 0 <= i {
+      let round = rounds + 1;
       if i < vec.len(v) - 1 {
         if redis.is_text(v[i], "proto") {
           break(
@@ -480,7 +488,7 @@ proc redis.version(ref v: redis.Value) -> i64 {
             }
           )
         } else {
-          continue(i + 2)
+          continue(i + 2, round)
         }
       } else {
         break(0)
@@ -1144,7 +1152,10 @@ fn redis.unseen() -> redis.Seen { redis.Seen.seen(0, 1, 0, redis.most_values()) 
 
 // Goes on where `x` ends. When nothing is left the answer is whole. What is wrong counts as whole: `redis.read` gives the error.
 proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
-  loop (i: i64 = x.i, left: i64 = x.left, j: i64 = x.j, room: i64 = x.room) -> redis.Seen {
+  loop (
+    i: i64 = x.i, left: i64 = x.left, j: i64 = x.j, room: i64 = x.room, rounds: i64 = 0
+  ) -> redis.Seen {
+    let round = rounds + 1;
     if left <= 0 {
       break(redis.Seen.seen(i, 0, i, room))
     } else {
@@ -1164,11 +1175,11 @@ proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
         let next = to + 2;
         if kind == '$' || kind == '!' || kind == '=' {
           if n < 0 {
-            continue(next, left - 1, next, room)
+            continue(next, left - 1, next, room, round)
           } else if peer.held(w) < next + n + 2 && n < w.most - 2 {
             break(redis.Seen.seen(i, left, to, room))
           } else {
-            continue(next + n + 2, left - 1, next + n + 2, room)
+            continue(next + n + 2, left - 1, next + n + 2, room, round)
           }
         } else if kind == '*' || kind == '~' || kind == '>' || kind == '%' {
           let more = std.max(0, if kind == '%' { std.sat_mul(2, n) } else { n });
@@ -1176,7 +1187,7 @@ proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
           if room < more {
             break(redis.Seen.seen(next, 0, next, room))
           } else {
-            continue(next, left - 1 + more, next, room - more)
+            continue(next, left - 1 + more, next, room - more, round)
           }
         } else if kind == '|' {
           // Names and values, and then the thing itself. `redis.bare` counts in the same way.
@@ -1184,10 +1195,10 @@ proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
           if room < more {
             break(redis.Seen.seen(next, 0, next, room))
           } else {
-            continue(next, left - 1 + more, next, room - more)
+            continue(next, left - 1 + more, next, room - more, round)
           }
         } else {
-          continue(next, left - 1, next, room)
+          continue(next, left - 1, next, room, round)
         }
       }
     }
@@ -1198,9 +1209,10 @@ proc redis.look(ref w: peer.Peer, x: redis.Seen) -> redis.Seen {
 proc redis.wait(ref c: redis.Conn, wait: i64) -> redis.Heard {
   let until = time.after(time.monotonic(), wait);
   shared.use(c.s, until, proc(s, until) => {
-    loop (s: redis.State = s, x: redis.Seen = redis.unseen()) -> shared.Did(
+    loop (s: redis.State = s, x: redis.Seen = redis.unseen(), rounds: i64 = 0) -> shared.Did(
       redis.State, redis.Heard
     ) {
+      let round = rounds + 1;
       let state(w, notes, mode) = s;
       let x = if deque.len(notes) == 0 { redis.look(w, x) } else { x };
       if 0 < deque.len(notes) {
@@ -1213,13 +1225,13 @@ proc redis.wait(ref c: redis.Conn, wait: i64) -> redis.Heard {
       } else if x.left == 0 {
         let one(s, _, v) = redis.one(redis.State.state(w, notes, mode), false);
         redis.free_value(v);
-        continue(s, redis.unseen())
+        continue(s, redis.unseen(), round)
       } else {
         let left = until - time.monotonic();
         if left <= 0 {
           break(shared.Did.did(redis.State.state(w, notes, mode), redis.Heard.none))
         } else {
-          continue(redis.State.state(peer.more_for(w, left), notes, mode), x)
+          continue(redis.State.state(peer.more_for(w, left), notes, mode), x, round)
         }
       }
     }
