@@ -117,7 +117,7 @@ proc same(a: Str, b: Str) -> Bool {
   same
 }
 
-// A buffer for `n` bytes or up to 40 fewer, and where to begin in it.
+// A buffer for `n` bytes or up to 40 fewer, and where to begin in it. What is in it before is not 0, and all of it is compared.
 fn room(n: i64, x: i64) -> i64 {
   let n = if i64.and(x, 3) == 0 { n - i64.and(i64.shr_u(x, 2), 31) - 9 } else { n };
   if 0 <= n && n <= 100000000 { n } else { 0 }
@@ -135,8 +135,8 @@ proc written(kind: i64, ref s: Str) -> i64 {
         let start = i64.and(len * 7 + at, 15);
         let size = start + encoding.base64_len(len, pad);
         let size = room(size, at * 5 + len);
-        let a = Bytes.new(size, 0);
-        let b = Bytes.new(size, 0);
+        let a = Bytes.new(size, 165);
+        let b = Bytes.new(size, 165);
         let same = same(
           Bytes.to_str(encoding.base64_from(t, at, a, start, web, pad)),
           Bytes.to_str(encoding.base64_plain(t, at, b, start, web, pad))
@@ -180,8 +180,8 @@ proc read_both(ref t: Str, at: i64, end: i64, x: i64, web: Bool) -> Bool
     start + (if len <= 1000000 { i64.shr_u(len * 3, 2) } else { 0 }), i64.shr_u(x, 4)
   );
   like(
-    encoding.unbase64_from(t, at, end, Bytes.new(size, 0), start, web),
-    encoding.unbase64_plain(t, at, end, Bytes.new(size, 0), start, web)
+    encoding.unbase64_from(t, at, end, Bytes.new(size, 165), start, web),
+    encoding.unbase64_plain(t, at, end, Bytes.new(size, 165), start, web)
   )
 }
 
@@ -221,11 +221,47 @@ proc read(web: Bool, ref s: Str) -> i64 {
   n
 }
 
+// Texts of `len` bytes and as many characters, in buffers of every size up to 40 bytes more than they need, written from a few places on: also from
+// behind the end of the buffer, and from behind the end of the text.
+proc sizes(web: Bool, ref s: Str) -> i64 {
+  let u = if web { encoding.base64url(s, false) } else { encoding.base64_as(s, false, false) };
+  let n = loop (len: i64 = 0, size: i64 = 0, n: i64 = 0) -> i64 where 0 <= len, 0 <= size {
+    if len <= 100 && size < 200 && len <= Str.len(s) && len <= Str.len(u) {
+      if size <= 40 + i64.shr_s(len * 11, 3) {
+        let start = i64.and(len * 5 + size, 7) * (if i64.and(size, 31) == 9 { 32 } else { 1 });
+        let from = if i64.and(size, 63) == 17 { len + 3 } else { 0 };
+        let start = if 0 <= start { start } else { 0 };
+        let t = text.slice(s, 0, len);
+        let written = same(
+          Bytes.to_str(encoding.base64_from(t, from, Bytes.new(size, 165), start, web, true)),
+          Bytes.to_str(encoding.base64_plain(t, from, Bytes.new(size, 165), start, web, true))
+        );
+        Str.drop(t);
+        let read = like(
+          encoding.unbase64_from(u, from, len, Bytes.new(size, 165), start, web),
+          encoding.unbase64_plain(u, from, len, Bytes.new(size, 165), start, web)
+        );
+        if written && read {} else {
+          std.print_line($"{len} bytes in a buffer of {size}, from {start} on: {written} {read}")
+        }
+        continue(len, size + 1, n + 1)
+      } else {
+        continue(len + 1, 0, n)
+      }
+    } else {
+      break(n)
+    }
+  };
+  Str.drop(u);
+  n
+}
+
 proc main() {
   let s = mixed(70000, 1, "");
   std.print_line($"{crcs(0, s)} {crcs(1, s)} {crcs(2, s)}");
   std.print_line($"{hashes(1, s)} {hashes(256, s)} {hashes(512, s)}");
   std.print_line($"{written(0, s)} {written(1, s)} {written(2, s)} {written(3, s)}");
   std.print_line($"{read(false, s)} {read(true, s)}");
+  std.print_line($"{sizes(false, s)} {sizes(true, s)}");
   Str.drop(s)
 }

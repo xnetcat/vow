@@ -100,7 +100,37 @@ impl Lowerer<'_> {
                 self.lower_as(cx, &t, sig.ret, sig.lends)?
             }
         };
-        let has = prim(PrimOp::And, vec![prim(PrimOp::Sys(SysOp::Processor), vec![]), int(q.needs)]);
-        Ok(if_(prim(PrimOp::Eq, vec![has, int(0)]), body, quick, ir(sig.ret)))
+        Ok(if_(has(prim(PrimOp::Sys(SysOp::Processor), vec![]), q.needs), quick, body, ir(sig.ret)))
+    }
+}
+
+/// Whether `processor` is a sum with the bit `needs`. A number below 0 is an error and has no bits, though `-38 & 2` is 2: so the upper half and the
+/// highest bit of the lower one have to be 0.
+fn has(processor: Expr, needs: i64) -> Expr {
+    let and = prim(PrimOp::And, vec![processor, int(i64::from(i32::MIN) | needs)]);
+    prim(PrimOp::Eq, vec![and, int(needs)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vow_backend::Exit;
+    use vow_ir::{Func, FuncId, Program, Ty};
+
+    #[test]
+    fn an_error_is_not_read_as_bits() {
+        let all = TABLE.iter().fold(0, |all, q| all | q.needs);
+        for q in TABLE {
+            assert!(q.needs.count_ones() == 1 && q.needs < 1 << 31, "{}", q.name);
+            let answers =
+                [(all, 1), (q.needs, 1), (all & !q.needs, 0), (0, 0), (-1, 0), (-22, 0), (-38, 0), (-4095, 0), (i64::MIN | all, 0)];
+            for (answer, want) in answers {
+                let body = if_(has(int(answer), q.needs), int(1), int(0), Ty::I64);
+                let f = Func { name: "main".into(), params: 0, ret: Ty::I64, locals: vec![], body };
+                let none = Program { types: vec![], funcs: vec![f], main: FuncId(0), imports: vec![], exports: vec![], data: vec![] };
+                let run = vow_backend::interpret(&none, 100).expect("runs");
+                assert_eq!(run.exit, Exit::Return(want), "{}: {answer}", q.name);
+            }
+        }
     }
 }

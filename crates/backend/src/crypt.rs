@@ -41,7 +41,7 @@ const MOST_ROUNDS: i64 = 14;
 
 /// Whether the operation is one of these.
 pub(crate) fn is(op: SysOp) -> bool {
-    op >= SysOp::Processor
+    op.is_instruction()
 }
 
 /// What all but the first give where there are no such instructions.

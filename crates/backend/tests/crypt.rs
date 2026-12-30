@@ -53,11 +53,50 @@ fn fold(crc: i64, at: i64, data: Vec<u8>, kind: i64) -> Case {
     Case { before: vec![(DATA + at, data)], op: SysOp::Fold, args, shows: (DATA, 0) }
 }
 
+/// What is in the bytes that a case shows before it puts its own there. So no case sees what another one left.
+const OLD: u8 = 0xA5;
+
+impl Case {
+    fn words(&self) -> usize {
+        (self.shows.1 as usize).div_ceil(8)
+    }
+
+    /// The result and the words of a processor without the instructions: an error, and nothing has changed.
+    fn refused(&self) -> Vec<i64> {
+        let mut shown = vec![OLD; 8 * self.words()];
+        for (at, bytes) in &self.before {
+            // They are stored in whole words.
+            let mut stored = bytes.clone();
+            stored.resize(bytes.len().next_multiple_of(8), 0);
+            for (i, b) in stored.iter().enumerate() {
+                let place = usize::try_from(at + i as i64 - self.shows.0);
+                if let Some(old) = place.ok().and_then(|p| shown.get_mut(p)) {
+                    *old = *b;
+                }
+            }
+        }
+        [vec![-38], words(&shown)].concat()
+    }
+}
+
+/// The operations, and the bit that says whether the processor has them.
+const OPS: [(SysOp, i64); 6] = [
+    (SysOp::Cipher, processor::AES),
+    (SysOp::Multiply, processor::AES),
+    (SysOp::Digest, processor::SHA256),
+    (SysOp::Digest1, processor::SHA1),
+    (SysOp::Digest512, processor::SHA512),
+    (SysOp::Fold, processor::FOLD),
+];
+
 /// Prints what the processor has, and for each case the result and the bytes in words.
 fn program(cases: &[Case]) -> Program {
     main_only(|fb| {
         let mut steps = vec![print(sys(SysOp::Processor, vec![]))];
         for c in cases {
+            for i in 0..c.words() {
+                steps.push(store64(int(c.shows.0 + 8 * i as i64), int(i64::from_le_bytes([OLD; 8]))));
+            }
             for (at, bytes) in &c.before {
                 for (i, chunk) in bytes.chunks(8).enumerate() {
                     let mut word = [0; 8];
@@ -66,8 +105,8 @@ fn program(cases: &[Case]) -> Program {
                 }
             }
             steps.push(print(sys(c.op, c.args.iter().map(|a| int(*a)).collect())));
-            for i in 0..(c.shows.1 + 7) / 8 {
-                steps.push(print(load64(int(c.shows.0 + 8 * i))));
+            for i in 0..c.words() {
+                steps.push(print(load64(int(c.shows.0 + 8 * i as i64))));
             }
         }
         steps.into_iter().rev().fold(int(0), |rest, e| fb.seq(e, rest))
@@ -175,14 +214,27 @@ fn published_examples() {
     }
 }
 
-/// Fails with all cases whose results differ, so that one run says which of the operations are wrong.
+/// Each operation that the processor has does what it does in the interpreter, and one that it has not gives -38 and changes nothing. Prints which
+/// were compared. Fails with all cases that are wrong, so that one run says which of the operations are.
 #[track_caller]
 fn same(what: &str, cases: &[Case], got: &[i64], want: &[i64]) {
     assert_eq!(got.len(), want.len(), "{what}");
+    let names = |there: bool| {
+        let of = OPS.iter().filter(|(_, bit)| (got[0] & bit != 0) == there).map(|(op, _)| format!("{op:?}"));
+        let names = of.collect::<Vec<_>>().join(", ");
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names
+        }
+    };
+    eprintln!("{what}: compared {}; not there: {}", names(true), names(false));
     let (mut at, mut wrong) = (1, Vec::new());
     for (i, c) in cases.iter().enumerate() {
-        let n = 1 + (c.shows.1 as usize).div_ceil(8);
-        if got[at..at + n] != want[at..at + n] {
+        let (_, bit) = OPS.iter().find(|(op, _)| *op == c.op).expect("one of them");
+        let n = 1 + c.words();
+        let right = if got[0] & bit != 0 { want[at..at + n].to_vec() } else { c.refused() };
+        if got[at..at + n] != right {
             wrong.push(format!("case {i}, {:?} {:?}", c.op, c.args));
         }
         at += n;
@@ -254,12 +306,6 @@ fn native_code_does_what_the_interpreter_does() {
     assert_eq!(want[0], 0, "the interpreter's processor has none");
     for mode in NATIVE_MODES {
         let got = lines(&run_elf(&emit_native(&p, mode).expect("emit")).expect("run").0);
-        eprintln!("the processor has {}", got[0]);
-        if got[0] & ALL != ALL {
-            // Those that are not there say so, and `sys.rs` tests that they leave the memory alone.
-            assert!(got.contains(&-38));
-            continue;
-        }
         same(&format!("{mode:?}"), &cases, &got, &want);
     }
     // The other processor in an emulator, which has all of the instructions.
@@ -277,15 +323,15 @@ fn native_code_does_what_the_interpreter_does() {
         }
     }
     // In WebAssembly nobody has them, but for `shuffle` where vectors are vectors, and the module asks nobody.
-    let refused = program(&[cipher(some(240), 10, some(16), some(16))]);
     for optimize in MODES {
         for vectors in [vow_backend::Vectors::Auto, vow_backend::Vectors::Off] {
             let options = vow_backend::Options { optimize, vectors, ..Default::default() };
-            let module = vow_backend::emit_wasm(&refused, &options).expect("emit");
+            let module = vow_backend::emit_wasm(&p, &options).expect("emit");
             assert!(!module.windows(3).any(|w| w == b"sys"), "it imports `sys`");
             let out = lines(&run_wasm_batch(&[module])[0].as_ref().expect("run").output);
             let has = if optimize && vectors != vow_backend::Vectors::Off { processor::SHUFFLE } else { 0 };
-            assert_eq!(out[..2], [has, -38]);
+            assert_eq!(out[0], has);
+            same(&format!("WebAssembly, optimize: {optimize}, vectors: {vectors:?}"), &cases, &out, &want);
         }
     }
 }

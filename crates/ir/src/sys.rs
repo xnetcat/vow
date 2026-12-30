@@ -146,6 +146,13 @@ pub enum SysOp {
     Fold,
 }
 
+impl SysOp {
+    /// Whether it is no system call but instructions of the processor. No host is asked for these: the backend knows for each target what there is.
+    pub fn is_instruction(self) -> bool {
+        self >= SysOp::Processor
+    }
+}
+
 /// The description of a program for [`SysOp::Spawn`], in words of 8 bytes: the number of words; the index `e` of the first one for
 /// the environment; the name of the file; the directory to start in, or 0; the arguments, then 0; from `e` on the environment,
 /// then 0. A text is given by its distance from the start and ends at a zero byte. An implementation checks that every text begins

@@ -864,9 +864,9 @@ fn encoding.looked_up(c: simd32.u8x32, web: Bool) -> encoding.Sextets {
   )
 }
 
-// The 24 bytes of 32 sextets, and 4 zeros behind them.
+// The 24 bytes of 32 sextets, as `encoding.unbase64_step`.
 fn encoding.unbase64_24(ghost n: i64, x: simd32.i64x4, r: Bytes(n), o: i64) -> Bytes(n)
-  where 0 <= o, o <= n - 28 {
+  where 0 <= o, o <= n - 24 {
   let x = simd32.i32x8.of_bytes(simd32.i64x4.bytes(x));
   let a = simd32.i32x8.or(
     simd32.i32x8.and(simd32.i32x8.shl(x, 2), encoding.numbers(0xfc)),
@@ -883,18 +883,23 @@ fn encoding.unbase64_24(ghost n: i64, x: simd32.i64x4, r: Bytes(n), o: i64) -> B
   let x = simd32.u8x32.shuffle(
     simd32.i32x8.bytes(simd32.i32x8.or(simd32.i32x8.or(a, b), c)),
     simd32.u8x32.load_str(
-      "\x00\x01\x02\x04\x05\x06\x08\x09\x0a\x0c\x0d\x0e\xff\xff\xff\xff\x00\x01\x02\x04\x05\x06\x08\x09\x0a\x0c\x0d\x0e\xff\xff\xff\xff",
+      "\x00\x01\x02\x04\x05\x06\x08\x09\x0a\x0c\x0d\x0e\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x04\x05\x06\x08\x09\x0a\x0c\x0d\x0e",
       0
     ),
   );
-  simd.u8x16.store(simd.u8x16.store(r, o, simd32.u8x32.lo(x)), o + 12, simd32.u8x32.hi(x))
+  // The second 12 bytes have 4 zeros in front of them, where the last 4 of the first are put. Nothing behind the 24 is written.
+  let first = simd.i64x2.of_bytes(simd32.u8x32.lo(x));
+  let second = simd.i64x2.of_bytes(simd32.u8x32.hi(x));
+  let second = simd.i64x2.or(second, simd.i64x2.make(simd.i64x2.lane(first, 1), 0));
+  let r = simd.u8x16.store(r, o, simd.i64x2.bytes(first));
+  simd.u8x16.store(r, o + 8, simd.i64x2.bytes(second))
 }
 
 fn encoding.unbase64_shuffled(
   ghost n: i64, ref s: Str, i: i64, end: i64, r: Bytes(n), o: i64, web: Bool
 ) -> encoding.Decoded
   where 0 <= i, 0 <= o, end <= Str.len(s) decreases end - i {
-  if 32 <= end && i <= end - 32 && o <= Bytes.len(r) - 28 {
+  if 32 <= end && i <= end - 32 && o <= Bytes.len(r) - 24 {
     let sextets(x, right) = encoding.looked_up(simd32.u8x32.load_str(s, i), web);
     if right {
       encoding.unbase64_shuffled(s, i + 32, end, encoding.unbase64_24(x, r, o), o + 24, web)

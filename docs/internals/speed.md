@@ -552,12 +552,14 @@ a processor without special instructions use the body. On other processors somet
 in Vow that uses `shuffle`. The table is in `crates/lower/src/quick.rs`. The function asks the processor each time it is called:
 
 ```text
-if processor() & FOLD == 0 { the body } else { the operation }
+if processor() & (UPPER | FOLD) == FOLD { the operation } else { the body }
 ```
 
+`UPPER` is all bits from 31 on. A number below 0 is an error, and those have bits in them: `-38 & 2` is 2.
+
 The value is the same, so a program cannot see which one ran, and a proof about the body holds for both. Nothing checks this: it is trusted ([`TRUST.md`](../TRUST.md)). `crates/cli/tests/quick.rs`
-compares the two for every length from 0 to 300 and some up to 70,000, at each start modulo 32, from any state, and a CRC also with a loop over its bits. `crates/backend/tests/crypt.rs` compares the
-operations with a model in Rust. A new row needs a body with a name of its own to compare with (`checksum.plain`), and has to give the same for every argument that the type allows.
+compares the two for every length from 0 to 300 and some up to 70,000, at each start modulo 32, from any state, and a CRC also with a loop over its bits. It compares whole buffers, which are not
+empty before. It also has known answers for every target. `crates/backend/tests/crypt.rs` compares the operations with a model in Rust. A new row needs a body with a name of its own to compare with (`checksum.plain`), and has to give the same for every argument that the type allows.
 
 | | x86-64 | ARM64 |
 |---|---|---|
@@ -566,7 +568,7 @@ operations with a model in Rust. A new row needs a body with a name of its own t
 | SHA-512, SHA-384 | AVX2 and BMI2: the schedule of two blocks at once | SHA512 |
 | base64 | AVX2 | NEON |
 
-WebAssembly has `shuffle`, and the bodies for the rest. The three CRCs are one operation: a CRC-32 is a CRC-64 whose polynomial is multiplied by x^32. From 32 KB on, CRC-32 and CRC-32C take four words at once
+WebAssembly has `shuffle`, and the bodies for the rest. A module for WASI and a component have the same: the backend says so, and no host is asked. The three CRCs are one operation: a CRC-32 is a CRC-64 whose polynomial is multiplied by x^32. From 32 KB on, CRC-32 and CRC-32C take four words at once
 without products, which is faster than folding with AVX2 from about 30 KB.
 
 Cycles for each byte on x86-64 (EPYC with AVX2 and SHA, one thread, the least of 60 runs, four times, on a machine with other work; time multiplied by 4.15 GHz), for 64 bytes, 1 KB and 1 MB:
