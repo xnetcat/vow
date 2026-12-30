@@ -92,34 +92,42 @@ fn what_another_kernel_does_wrong() {
 #[test]
 fn a_wait_that_is_disturbed() {
     use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     let dir = TempDir::new("waits");
     let (main, program) = (root().join("crates/cli/tests/outside/waits.vow"), dir.path("program"));
     for options in [&[][..], &["--no-opt"]] {
         let out = vow(&[&["build", s(&main), "-o", s(&program)], options].concat());
         assert_eq!(out.status, Some(0), "{}", out.stderr);
-        let mut child =
-            Command::new(&program).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("start");
+        let piped = std::process::Stdio::piped;
+        let mut child = Command::new(&program).stdin(piped()).stdout(piped()).spawn().expect("start");
         let id = child.id();
-        // Until the output has ended: nobody else gets the number of the process before `wait`.
-        let over = std::sync::atomic::AtomicBool::new(false);
+        // How often it is still disturbed in this wait: a time limit of `accept` begins again each time on Linux.
+        const TIMES: usize = 20;
+        let (times, over) = (AtomicUsize::new(TIMES), AtomicBool::new(false));
         let mut lines = Vec::new();
         std::thread::scope(|scope| {
+            // Nobody else gets the number of the process before `wait`.
             scope.spawn(|| {
-                while !over.load(std::sync::atomic::Ordering::Relaxed) {
-                    let send = format!("kill -STOP {id} && sleep 0.002; kill -CONT {id} && sleep 0.005");
-                    assert!(Command::new("sh").args(["-c", &send]).status().expect("sh").success());
+                while !over.load(SeqCst) {
+                    if times.load(SeqCst) > 0 {
+                        times.fetch_sub(1, SeqCst);
+                        let send = format!("kill -STOP {id} && sleep 0.002; kill -CONT {id}");
+                        assert!(Command::new("sh").args(["-c", &send]).status().expect("sh").success());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
             });
             let mut input = child.stdin.take();
             for line in BufReader::new(child.stdout.take().expect("the output")).lines() {
                 lines.push(line.expect("a line"));
+                times.store(TIMES, SeqCst);
                 if lines.len() == 4 {
                     // It waits for this for a while.
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     input.take().expect("the input").write_all(b"the input").expect("write");
                 }
             }
-            over.store(true, std::sync::atomic::Ordering::Relaxed);
+            over.store(true, SeqCst);
         });
         assert_eq!(child.wait().expect("the end").code(), Some(0), "{options:?}: {lines:?}");
         assert_eq!(lines, ["begins", "a sleep: true", "a thread: true", "a connection: true", "the input"], "{options:?}");

@@ -620,6 +620,11 @@ const S_IFDIR = 0x4000;
 const S_IFREG = 0x8000;
 
 fn sys_read(file, to, count) {
+  // Even nothing cannot be read from a directory on Linux.
+  if count == 0 {
+    let s[sizeof__stat];
+    if fstat(file, s) == 0 && (u16[s + stat__st_mode] & S_IFMT) == S_IFDIR { return -L_EISDIR; }
+  }
   return read(file, to, least(count, L_MOST));
 }
 
@@ -1699,6 +1704,8 @@ const POLLHUP = 0x10;
 const POLLRDHUP = 0x4000;
 const L_POLLRDHUP = 0x2000;
 const sockaddr_in__sin_family = 1;
+const sockaddr_in__sin_addr = 4;
+const sockaddr_in6__sin6_addr = 8;
 const sizeof__sockaddr_in = 16;
 const sizeof__sockaddr_in6 = 28;
 const sockaddr_un__sun_path = 2;
@@ -2240,10 +2247,26 @@ const OUR_TEXT = 1024;
 state waiter[4];
 state its_pipe[4];
 
+// When a program that leads its session ends, the system takes the terminal away from everybody, and the process that waits comes too late. So the usual
+// signals give it back first. The handler is gone then, and the signal comes once more when this returns.
+fn let_go(signal) {
+  sys_release();
+  kill(getpid(), signal);
+}
+
 // As `x86proc.rs` does it: a process stays behind that does nothing but wait for the end of a pipe, whose other end only this program has. The system closes that
 // when the program ends, whatever ended it. It gets the way in which the terminal reads through the pipe, and changes it only if it still is that: a
 // shell that was faster has set its own.
 fn sys_hold(file, how, text, count, output) {
+  let n = 1;
+  // SIGHUP, SIGINT, SIGQUIT and SIGTERM.
+  while n < 16 {
+    if n < 4 || n == 15 {
+      let old[sizeof__sigaction];
+      if sigaction(n, 0, old) == 0 && u64[old] == SIG_DFL { on_signal(n, &let_go, SA_ONSTACK | SA_RESETHAND); }
+    }
+    n = n + 1;
+  }
   if below(file, 3) || below(output, 3) || below(OUR_TEXT, count) || below(OUR_SILENT, how) { return -L_EINVAL; }
   // One terminal at a time.
   if cas(waiter, 0, -1) { return -L_EBUSY; }
