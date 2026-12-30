@@ -127,6 +127,12 @@ fn servers_with_several_certificates() {
     several("choice");
 }
 
+/// By what the client says about signatures, for keys and in certificates.
+#[test]
+fn certificates_that_the_client_can_check_go_first() {
+    several("signatures");
+}
+
 #[test]
 fn certificates_exchanged_while_the_server_runs() {
     several("exchange");

@@ -108,11 +108,11 @@ const main = () => {
   ask(SIGNATURE, [l({ ...six, by: rk, sign: "sha512-ec" })]);
   // Somebody else's list is taken when it is given with its issuer, and says nothing about this certificate.
   ask(UNLISTED, [crl({ ...five, by: xk, issuer: "other" })], { issuers: [other, root] });
-  // The same name and another key: whoever took the name cannot revoke or vouch for what the first one has signed.
   // The same key under another name is another authority.
   const alias = rootOf({ subject: "other", issuer: "other" });
   ask(UNLISTED, [l({ ...six, issuer: "other" })], { issuers: [alias] });
   ask("fine", [l({ ...five, issuer: "other" })], { issuers: [alias], need: "none" });
+  // The same name and another key: whoever took the name cannot revoke or vouch for what the first one has signed.
   const twin = rootOf({ key: xk });
   ask(UNLISTED, [crl({ ...six, by: xk })], { issuers: [twin], alone: true });
   ask("fine", [crl({ ...five, by: xk })], { issuers: [twin], need: "none" });
@@ -155,14 +155,59 @@ const main = () => {
   // A second way, which nobody has revoked, is taken in place of the first.
   const again = certificate({ subject: "middle", issuer: "root", key: mk, by: rk, serial: [10], exts: [ca(0), usage(6)] });
   ask("fine", [l({ entries: [[9]] }), mine(six)], { sent: [...deep, again], issuers, alone: true });
-  // What is trusted itself is on no list.
+  // What is trusted itself needs no list.
   ask("fine", [], { roots: deep.slice(0, 1), sent: deep.slice(0, 1), alone: true });
   ask("fine", [mine(six)], { roots: [between], sent: deep, issuers, alone: true });
+  // But it is refused when one has it, with its issuer or without: the certificate of the other side, or an authority above it.
+  const [five5, nine] = [l(five), l({ entries: [[9]] })], leaf = leafOf([5]);
+  for (const need of ["all", "first", "none"]) {
+    const more = { need, alone: true };
+    for (const roots of [[root, leaf], [leaf, root], [leaf]]) {
+      ask(REVOKED, [five5], { ...more, roots, sent: [leaf], issuers: [root] });
+      ask("fine", [l(six)], { ...more, roots, sent: [leaf], issuers: [root] });
+    }
+    for (const roots of [[root, between], [between, root], [between]]) for (const sent of [deep, deep.slice(0, 1)]) {
+      ask(REVOKED, [nine, mine(six)], { ...more, roots, sent, issuers });
+      ask("fine", [l(six), mine(six)], { ...more, roots, sent, issuers });
+    }
+    // Another authority of the same name has given the number to somebody else, and a root is on its own list.
+    ask("fine", [crl({ ...five, by: xk })], { ...more, roots: [leaf], sent: [leaf], issuers: [twin] });
+    const top = rootOf({ serial: [5], exts: [ca(), names(host)] });
+    ask("fine", [five5], { ...more, roots: [top], sent: [top], issuers: [root] });
+    ask("fine", [l({ entries: [[5]] })], { ...more, roots: [top], sent: [leafOf([6])], issuers: [root] });
+  }
+  // A new key of the root, signed with the old one, has not signed itself.
+  const turned = certificate({ subject: "root", issuer: "root", key: xk, by: rk, serial: [5], exts: [ca(), usage(6)] });
+  const under = certificate({ subject: "leaf", issuer: "root", key: lk, by: xk, serial: [6], exts: [names(host)] });
+  ask(REVOKED, [five5], { roots: [turned], sent: [under], issuers: [root], need: "none", alone: true });
 
   // Of two for the same the newer one counts, in whatever order they come.
   const old = l({ ...five, from: NOW - 3000 }), recent = l({ ...six, from: NOW - 1000 });
   for (const lists of [[old, recent], [recent, old]]) ask("fine", lists, { alone: true });
   for (const lists of [[l({ ...six, from: NOW - 3000 }), l({ ...five, from: NOW - 1000 })], [l({ ...five, from: NOW - 1000 }), l({ ...six, from: NOW - 3000 })]]) ask(REVOKED, lists);
+
+  // Of the same day the one with the higher number counts. When neither is newer, what one of them has is revoked.
+  const same = (entries, ...n) => l({ entries, from: NOW - 1000, exts: n.length ? [ext("2.5.29.20", tlv(2, n))] : undefined });
+  const either = (answer, a, b, o = {}) => { for (const lists of [[a, b], [b, a], [a, b, a]]) ask(answer, lists, { ...o, alone: true }); };
+  for (const [low, high] of [[[1], [2]], [[0], [1]], [[127], [0, 128]], [[0, 255], [1, 0]], [[1, 9], [2, 1]], [Array(20).fill(100), [101, ...Array(19).fill(0)]]]) {
+    either(REVOKED, same([[5]], ...high), same([[6]], ...low));
+    either("fine", same([[5]], ...low), same([[6]], ...high));
+  }
+  for (const [n, m] of [[[], []], [[7], [7]], [[], [7]]]) for (const need of ["all", "none"]) either(REVOKED, same([[5]], ...n), same([[6]], ...m), { need });
+  // The day comes before the number, and a list after both replaces both.
+  either("fine", l({ ...five, from: NOW - 2000, exts: [ext("2.5.29.20", int(9))] }), same([[6]], 3));
+  ask("fine", [same([[5]], 7), same([[6]], 7), l({ ...six, from: NOW - 500 })], { alone: true });
+  for (const n of [[], [128], [255], [0, 1], [0, 0]]) ask(UNREADABLE, [l({ ...six, exts: [ext("2.5.29.20", tlv(2, n))] })]);
+  ask(UNREADABLE, [l({ ...six, exts: [ext("2.5.29.20", tlv(4, [1]))] })]);
+  ask(STRANGE, [l({ ...six, exts: [ext("2.5.29.20", int(1), true)] })]);
+  // One from the future takes the place of none that is good now, and of two from the future the later one stays.
+  const later = (entries, more = 1000) => l({ entries, from: NOW + more, to: NOW + 9000 });
+  for (const need of ["all", "none"]) {
+    either(REVOKED, l(five), later([[6]]), { need });
+    either(REVOKED, l(six), later([[5]]), { need });
+    either("fine", l(six), later([[7]]), { need });
+    either("fine", later([[6]], 2000), later([[5]]), { need: "none" });
+  }
 
   // For whom a list is.
   const here = "http://lists.test/1.crl", there = "http://lists.test/2.crl";

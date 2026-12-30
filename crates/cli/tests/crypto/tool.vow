@@ -852,7 +852,7 @@ proc crl_check(ref a: text.List) -> Str {
       break(crl.Added.ok(l))
     } else {
       let s = data(a, i);
-      let r = crl.add(l, s, issuers);
+      let r = crl.add_at(l, s, issuers, number(a, 2));
       Str.drop(s);
       match r {
         ok(l) => continue(i + 1, l),

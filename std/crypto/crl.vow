@@ -15,6 +15,7 @@ import "std/crypto/pem.vow";
 import "std/crypto/sha2.vow";
 import "std/crypto/x509.vow";
 import "std/set.vow";
+import "std/time.vow";
 
 type crl.Why {
   // It is no list, or not of the one form that it must have.
@@ -43,6 +44,9 @@ fn crl.say(w: crl.Why) -> Str {
 
 // What the extensions say: where a certificate has to say that it is for this list, or nothing, and `whom` as in `x509.List`.
 type crl.Scope { ok(point: x509.Range, whom: i64), strange, bad }
+
+// The same for all extensions, and `number`: which of the lists of its issuer it is, or nothing.
+type crl.Said { ok(point: x509.Range, whom: i64, number: x509.Range), strange, bad }
 
 // Whether what stands at `at` is TRUE with this tag. FALSE is the default, and must be left out.
 fn crl.is_true(ref s: Str, tag: i64, at: i64, end: i64) -> Bool {
@@ -102,17 +106,25 @@ fn crl.number(ref s: Str, r: x509.Range) -> i64 {
   }
 }
 
+// Whether the content of an INTEGER has as few bytes as can be. It may be negative: some authorities have given such numbers,
+// and a certificate with one is refused anyway.
+fn crl.is_short(ref s: Str, from: i64, to: i64) -> Bool {
+  let a = text.byte_at(s, from);
+  let b = text.byte_at(s, from + 1);
+  from < to && (to == from + 1 || !(a == 0 && b < 128 || a == 255 && 128 <= b))
+}
+
 // The extensions of a list.
-proc crl.extensions(ref s: Str, from: i64, to: i64) -> crl.Scope {
-  let bad = crl.Scope.bad;
+proc crl.extensions(ref s: Str, from: i64, to: i64) -> crl.Said {
+  let bad = crl.Said.bad;
   let ok(t, a, b) = der.only(s, 48, from, to) else { bad => bad };
   if a == b {
     bad
   } else {
     loop (
       at: i64 = a, left: i64 = x509.most_extensions(),
-      r: crl.Scope = crl.Scope.ok(x509.nothing(), 0)
-    ) -> crl.Scope {
+      r: crl.Said = crl.Said.ok(x509.nothing(), 0, x509.nothing())
+    ) -> crl.Said {
       if at == b {
         break(r)
       } else if left == 0 {
@@ -125,17 +137,35 @@ proc crl.extensions(ref s: Str, from: i64, to: i64) -> crl.Scope {
         if which == 28 {
           match crl.scope(s, content.from, content.to) {
             bad => break(bad),
-            strange => continue(next, left - 1, crl.Scope.strange),
+            strange => continue(next, left - 1, crl.Said.strange),
             ok(point, whom) => continue(
               next, left - 1, match r {
-                ok(p, w) => crl.Scope.ok(point, whom),
+                ok(p, w, number) => crl.Said.ok(point, whom, number),
                 _ => r,
               },
             ),
           }
+        } else if which == 20 {
+          let ok(t, c, d) = der.only(s, 2, content.from, content.to) else { bad => break(bad) };
+          if !crl.is_short(s, c, d) || 128 <= text.byte_at(s, c) {
+            break(bad)
+          } else {
+            // The zero in front of a high bit says only that the number is not negative.
+            let c = if c + 1 < d && text.byte_at(s, c) == 0 { c + 1 } else { c };
+            continue(
+              next, left - 1, match r {
+                ok(point, whom, was) => if critical {
+                  crl.Said.strange
+                } else {
+                  crl.Said.ok(point, whom, x509.Range.mk(c, d))
+                },
+                _ => r,
+              },
+            )
+          }
         } else if critical || which == 27 {
           // 27: it says only what has changed since another list.
-          continue(next, left - 1, crl.Scope.strange)
+          continue(next, left - 1, crl.Said.strange)
         } else {
           continue(next, left - 1, r)
         }
@@ -187,14 +217,6 @@ proc crl.entry(ref s: Str, from: i64, to: i64) -> crl.Entry {
       }
     }
   }
-}
-
-// Whether the content of an INTEGER has as few bytes as can be. It may be negative: some authorities have given such numbers,
-// and a certificate with one is refused anyway.
-fn crl.is_short(ref s: Str, from: i64, to: i64) -> Bool {
-  let a = text.byte_at(s, from);
-  let b = text.byte_at(s, from + 1);
-  from < to && (to == from + 1 || !(a == 0 && b < 128 || a == 255 && 128 <= b))
 }
 
 // The serial numbers of the entries from `from` to `to`.
@@ -306,20 +328,20 @@ proc crl.read(ref s: Str, ref issuers: x509.Pool) -> crl.Read {
     let ok(until) = der.time(s, t6, a6, b6) else { bad => crl.unread() };
     let entries = x509.group(s, 48, b6, b1);
     let end = if entries.to == 0 { b6 } else { entries.to };
-    let scope = if end == b1 {
-      crl.Scope.ok(x509.nothing(), 0)
+    let said = if end == b1 {
+      crl.Said.ok(x509.nothing(), 0, x509.nothing())
     } else if version == 1 {
-      crl.Scope.bad
+      crl.Said.bad
     } else {
       match der.only(s, 160, end, b1) {
-        bad => crl.Scope.bad,
+        bad => crl.Said.bad,
         ok(t, c, d) => crl.extensions(s, c, d),
       }
     };
-    match scope {
+    match said {
       bad => crl.unread(),
       strange => crl.Read.bad(crl.Why.strange),
-      ok(point, whom) => if until < since {
+      ok(point, whom, which) => if until < since {
         crl.unread()
       } else {
         let message = text.slice(s, a, b1);
@@ -337,7 +359,8 @@ proc crl.read(ref s: Str, ref issuers: x509.Pool) -> crl.Read {
             ok(all) => crl.Read.ok(
               x509.List.mk(
                 text.slice(s, a4, b4), by.kind, text.slice(issuers.s, by.key.from, by.key.to),
-                since, until, text.slice(s, point.from, point.to), whom, all
+                since, until, text.slice(s, point.from, point.to), whom, all,
+                text.slice(s, which.from, which.to), sha2.of(256, s)
               ),
             ),
           },
@@ -362,53 +385,76 @@ fn crl.is_same(ref a: x509.List, ref b: x509.List) -> Bool {
     && a.point == b.point
 }
 
-// Puts a list in, whose hash is `h`. Of two for the same the newer one stays: who sends lists over the network could send an old one.
-proc crl.put(l: x509.Lists, x: x509.List, ref h: Str) -> x509.Lists {
+type crl.Sorted : Own { mk(all: vec.Vec(x509.List), stays: Bool) }
+
+// Which of two lists for the same is the newer one: 1 for `a`, -1 for `b`, 0 when nothing says so. The date comes first: an authority that was set up
+// again may count from the beginning.
+fn crl.order(ref a: x509.List, ref b: x509.List) -> i64 {
+  let n = Str.len(a.number);
+  let m = Str.len(b.number);
+  if a.from != b.from {
+    if a.from < b.from { -1 } else { 1 }
+  } else if n == 0 || m == 0 {
+    0
+  } else if n != m {
+    if n < m { -1 } else { 1 }
+  } else {
+    let r = text.compare(a.number, b.number);
+    if r < 0 { -1 } else if 0 < r { 1 } else { 0 }
+  }
+}
+
+// Puts a list in. Of two for the same the newer one stays: who sends lists over the network could send an old one. Both stay when nothing says which
+// is newer, and when only one of them is from the future at `now`: what either has is revoked then, in whatever order they come.
+proc crl.put(l: x509.Lists, x: x509.List, now: i64) -> x509.Lists {
   let mk(all, mark) = l;
-  let at = for i in 0..vec.len(all) with at: i64 = -1 {
-    if crl.is_same(all[i], x) { break(i) } else { at }
-  };
-  let marked = Str.concat(mark, h);
+  let marked = Str.concat(mark, x.mark);
   let mark = sha2.of(256, marked);
   Str.drop(marked);
-  if at < 0 {
-    x509.Lists.mk(vec.push(all, x), mark)
-  } else if at < vec.len(all) {
-    let removed(rest, old) = vec.remove(all, at);
-    if old.from <= x.from {
-      x509.drop_list(old);
-      x509.Lists.mk(vec.push(rest, x), mark)
+  let early = now + x509.apart() < x.from;
+  let mk(all, stays) = loop (
+    i: i64 = 0, all: vec.Vec(x509.List) = all, stays: Bool = true
+  ) -> crl.Sorted {
+    if i < 0 || vec.len(all) <= i {
+      break(crl.Sorted.mk(all, stays))
     } else {
-      x509.drop_list(x);
-      x509.Lists.mk(vec.push(rest, old), mark)
+      let same = crl.is_same(all[i], x) && early == (now + x509.apart() < all[i].from);
+      let order = if same { crl.order(x, all[i]) } else { 0 };
+      if order == 1 {
+        let removed(rest, old) = vec.remove(all, i);
+        x509.drop_list(old);
+        continue(i, rest, stays)
+      } else {
+        let known = order == -1 || (same && x.mark == all[i].mark);
+        continue(i + 1, all, stays && !known)
+      }
     }
-  } else {
+  };
+  if stays {
     x509.Lists.mk(vec.push(all, x), mark)
+  } else {
+    x509.drop_list(x);
+    x509.Lists.mk(all, mark)
   }
 }
 
-proc crl.add_one(l: x509.Lists, ref s: Str, ref issuers: x509.Pool) -> crl.Added {
+proc crl.add_one(l: x509.Lists, ref s: Str, ref issuers: x509.Pool, now: i64) -> crl.Added {
   match crl.read(s, issuers) {
     bad(why) => crl.Added.bad(l, why),
-    ok(x) => {
-      let h = sha2.of(256, s);
-      let l = crl.put(l, x, h);
-      Str.drop(h);
-      crl.Added.ok(l)
-    },
+    ok(x) => crl.Added.ok(crl.put(l, x, now)),
   }
 }
 
-// Adds what a file has: one list in DER, up to 16 megabytes, or one or more in PEM ("X509 CRL").
-proc crl.add(l: x509.Lists, ref file: Str, ref issuers: x509.Pool) -> crl.Added {
+// Adds what a file has at the time `now`, in seconds since 1970 began: one list in DER, up to 16 megabytes, or one or more in PEM ("X509 CRL").
+proc crl.add_at(l: x509.Lists, ref file: Str, ref issuers: x509.Pool, now: i64) -> crl.Added {
   match der.only(file, 48, 0, Str.len(file)) {
-    ok(t, a, b) => crl.add_one(l, file, issuers),
+    ok(t, a, b) => crl.add_one(l, file, issuers, now),
     bad => loop (l: x509.Lists = l, at: i64 = 0) -> crl.Added {
       match pem.find(file, "X509 CRL", at) {
         none => break(if at == 0 { crl.Added.bad(l, crl.Why.unreadable) } else { crl.Added.ok(l) }),
         bad => break(crl.Added.bad(l, crl.Why.unreadable)),
         ok(s, next) => {
-          let r = crl.add_one(l, s, issuers);
+          let r = crl.add_one(l, s, issuers, now);
           Str.drop(s);
           match r {
             ok(l) => continue(l, next),
@@ -418,6 +464,11 @@ proc crl.add(l: x509.Lists, ref file: Str, ref issuers: x509.Pool) -> crl.Added 
       }
     },
   }
+}
+
+// The same now.
+proc crl.add(l: x509.Lists, ref file: Str, ref issuers: x509.Pool) -> crl.Added {
+  crl.add_at(l, file, issuers, i64.div(time.now(), 1000000000))
 }
 
 // When the first of the lists is over, in seconds since 1970 began, or 0 when there is none.

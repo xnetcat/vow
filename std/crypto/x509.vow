@@ -595,6 +595,9 @@ type x509.List : Own {
     whom: i64,
     // The serial numbers, as they stand in certificates.
     revoked: set.Set,
+    // Its number among those of its issuer, without zeros in front, or empty when it has none; and the hash of all of it.
+    number: Str,
+    mark: Str
   ),
 }
 
@@ -608,7 +611,9 @@ type x509.Need { all, first, none }
 fn x509.no_lists() -> x509.Lists { x509.Lists.mk(vec.new(), "") }
 
 fn x509.drop_list(l: x509.List) -> Unit {
-  let mk(issuer, kind, key, from, until, point, whom, revoked) = l;
+  let mk(issuer, kind, key, from, until, point, whom, revoked, number, mark) = l;
+  Str.drop(number);
+  Str.drop(mark);
   Str.drop(issuer);
   Str.drop(key);
   Str.drop(point);
@@ -1332,6 +1337,29 @@ proc x509.try(
   }
 }
 
+// Whether a list names the certificate `c` in `s`, which is trusted, as revoked. Whoever signed it need not be there: the list has
+// the name and the key. What has signed itself is not looked up, since a list by a key that is no longer good says nothing.
+proc x509.struck(ref l: x509.Lists, ref s: Str, c: x509.Cert) -> Bool {
+  if vec.len(l.all) == 0 {
+    false
+  } else {
+    let r = x509.serial(s, c);
+    let serial = text.slice(s, r.from, r.to);
+    let said = for x in l.all with said: Bool = false {
+      let itself = c.own && x.kind == c.kind && der.is(s, c.key.from, c.key.to, x.key);
+      if itself || !der.is(s, c.issuer.from, c.issuer.to, x.issuer) || !set.has(x.revoked, serial) {
+        said
+      } else {
+        // Another authority of the same name may have given the same number.
+        let by = c with { kind = x.kind, key = x509.Range.mk(0, Str.len(x.key)) };
+        if x509.issued(s, c, x.key, by) { break(true) } else { said }
+      }
+    };
+    Str.drop(serial);
+    said
+  }
+}
+
 type x509.Climbed {
   found,
   // Why not, and what may still be done.
@@ -1367,12 +1395,22 @@ proc x509.climb(
   ) -> x509.Climbed {
     let some(r) = x509.cert(roots, i) else { none => break(x509.Climbed.lost(why, left)) };
     if x509.same_range(p.s, c.all, roots.s, r.all) {
-      break(x509.Climbed.found)
+      break(
+        if x509.struck(arc.at(roots.lists), p.s, c) {
+          x509.Climbed.lost(x509.Why.revoked, left)
+        } else {
+          x509.Climbed.found
+        }
+      )
     } else if !x509.same_range(p.s, c.issuer, roots.s, r.subject) {
       continue(i + 1, why, left)
     } else {
       match x509.try(p, path, c, roots.s, r, roots, true, now, purpose, left) {
-        good(left) => break(x509.Climbed.found),
+        good(left) => if x509.struck(arc.at(roots.lists), roots.s, r) {
+          continue(i + 1, x509.Why.revoked, left)
+        } else {
+          break(x509.Climbed.found)
+        },
         wrong(w, left) => continue(i + 1, x509.worse(why, w), left),
       }
     }

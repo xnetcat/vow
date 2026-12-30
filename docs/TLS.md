@@ -106,7 +106,7 @@ connection belongs to one thread, unless `tls.halve` makes one half that reads a
 ## A server with several certificates
 
 `tls.also(id, other)` is the server `id`, which has the certificate of `other`, too. Each entry has its own chain, key and answer about revocation
-(`tls.with_status`). The program is the same for all of them; the field `host` of a request says which name was asked for.
+(`tls.with_status`). The program is the same for all of them; `http.name_of(w)`, or `tls.name_of(c)`, is the name that the client asked for when it connected.
 
 ```vow
 import "std/http.vow";
@@ -118,9 +118,9 @@ proc names() -> tls.Identified {
 }
 
 proc answer(w: http.Waiting, q: http.Request) -> http.Step {
-  let host = http.get(q.headers, "host", "");
-  let r = http.text(200, $"You asked {host}.\n");
-  Str.drop(host);
+  let name = http.name_of(w);
+  let r = http.text(200, $"This is {name}.\n");
+  Str.drop(name);
   http.drop_request(q);
   http.Step.go(http.respond(w, r))
 }
@@ -139,26 +139,32 @@ proc main() -> i64 {
 ```
 
 A client gets the certificate that has the very name it asks for, else one with a star that stands for it (one part, as below), else the first. Upper
-and lower case and a dot at the end of the name make no difference. Only certificates that the client can check are looked at, so one name may
-have two, such as one with ECDSA and one with RSA. Of several that fit, the one added first counts.
+and lower case and a dot at the end of the name make no difference. Only certificates with a kind of key that the client can check are looked at, so one name may
+have two, such as one with ECDSA and one with RSA. Of several with the name, one goes first if the client can check how it and those it is sent with are
+signed. The one added first counts among the rest.
 
 | The client asks for | It gets |
 |---|---|
 | a name of one of the certificates | that certificate, or alert 40 when it can check the key of none that has the name |
 | another name, no name, an address, or what cannot be a name | the first certificate that it can check; with `tls.only_named(id)` alert 112 (`unrecognized_name`) |
-| two names | alert 47 |
+| two names, or another name when the server asks for a second hello | alert 47 |
+| a list of names that is not well formed | alert 50 |
 
 What `http.with_two`, `tls.ask_clients` and `tls.only_named` say holds for the whole server, and is said of the result of `tls.also`. An `other` with such a
 wish of its own is the error `tls.bad_entry()`, and so is one without a name for a server.
 
 A session goes on only for the name it was made for, with the certificate it was made with.
 
+The field `host` of a request (`:authority` in HTTP/2) may have another name than the connection, also with `tls.only_named`: a browser uses one
+connection of HTTP/2 for all names of a certificate, and another client may write what it likes. A server whose names must be kept apart compares
+`host` with `http.name_of(w)` and answers 421 when they differ, as `examples/two_names.vow` does.
+
 ## New certificates while the server runs
 
 A server given the constructor `live(l)` of `http.Front` can exchange its certificates. `tls.live(id)` makes `l`, `tls.clone_live(l)` a second handle for
 another thread, and `tls.exchange(l, id)` puts `id` in the place of what was there. Clients that connect from then on meet `id`. A handshake that
-has begun ends with the certificate it began with, and connections go on. Sessions from before lead to a full handshake. The old keys
-are wiped when the last handshake that uses them is over.
+has begun ends with the certificate it began with, and connections go on. Sessions from before lead to a full handshake, also when `id` is a copy
+of what was there (`tls.clone_identity`): it gets another key for tickets. The old keys are wiped when the last handshake that uses them is over.
 
 ```vow
 import "std/http.vow";
@@ -260,11 +266,12 @@ looks at the certificates of clients. The third argument of `crl.add` has the ce
 authority in between that is a pool with its certificate (`x509.roots`).
 
 A certificate that is on a list is refused with the error 4010, in every case and for every reason, also when the list is over: a certificate on
-hold may come back only by a later list without it. What happens when no list says anything about a certificate is for the program to say:
+hold may come back only by a later list without it. That holds for a certificate that stands in `roots` itself, too, that of the other side or of an authority
+in between. One that has signed itself is never looked up: take it out of `roots` when it is no longer good. What happens when no list says anything about a certificate is for the program to say:
 
 | | A certificate on which no list is good now |
 |---|---|
-| `crl.trust(roots, l)` | is refused with the error 4012, and so is one of an authority in between. The trusted one at the end needs none |
+| `crl.trust(roots, l)` | is refused with the error 4012, and so is one of an authority in between. One that stands in `roots` needs none |
 | `crl.trust_by(roots, l, x509.Need.first)` | is refused when it is that of the other side itself; authorities need none |
 | `crl.trust_by(roots, l, x509.Need.none)` | is taken |
 
@@ -275,7 +282,8 @@ points) or for only authorities, or only others, says nothing about the rest. Th
 `crl.add` refuses, with `bad(l, why)` and the lists that were there: a wrong signature; a list from somebody who is not among the issuers; one that does not say when
 the next comes; one with a critical extension that is not known; one that holds only what changed (delta), only some reasons, or certificates of other
 authorities (indirect), and an entry `removeFromCRL`, which only a delta can have; and one over 16 MB. Of two lists with the same scope the newer
-stays.
+stays: the one with the later date, and of the same day and second the one with the higher number (`cRLNumber`). When neither is newer both stay, and a certificate on
+either is refused. A list from the future displaces none that is good now, and both stay until the next one is added. `crl.add_at` is `crl.add` with the time as an argument.
 
 The signature is checked once, when the list is added. What is kept is a table of the serial numbers, which all copies of the pool share. With
 100,000 entries (4.9 MB in DER) adding takes 23 ms from DER and 64 ms from PEM, and a lookup 0.1 microseconds, on one core of an AMD EPYC (Zen 3).
@@ -313,7 +321,7 @@ goodbye.
 | Key exchange | X25519 together with ML-KEM-768 (`X25519MLKEM768`); X25519; P-256. A client sends keys for the first two |
 | Signatures of either side | ECDSA with P-256 and P-384, Ed25519, RSA-PSS |
 | Signatures in certificates | the same, and RSA PKCS #1 v1.5; with SHA-256, SHA-384 or SHA-512. RSA-PSS with the same hash for its mask and a salt as long as the hash, as in TLS |
-| Extensions | the server's name (SNI), by which a server chooses its certificate and which it confirms, protocols (ALPN: `h2` and `http/1.1` for HTTP), a cookie for the second hello, tickets with a new key exchange, an answer about the certificate (OCSP) |
+| Extensions | the server's name (SNI), by which a server chooses its certificate and which it confirms, the signatures that a client knows in certificates (`signature_algorithms_cert`), protocols (ALPN: `h2` and `http/1.1` for HTTP), a cookie for the second hello, tickets with a new key exchange, an answer about the certificate (OCSP) |
 | After the handshake | new keys (KeyUpdate) when asked and after 8,388,608 records; one ticket for each connection; the goodbye (`close_notify`) in both directions |
 
 With ML-KEM a recording of today cannot be read by somebody who has a large quantum computer one day, as long as either of the two
@@ -411,7 +419,7 @@ these ciphers, that certificates are judged as RFC 5280 wants, and that TLS is T
   at every place, and answers that OpenSSL has made;
 - lists of revoked certificates that are right or wrong in one way each, one cut at every place, and those that `openssl ca -gencrl` makes, with
   `openssl verify -crl_check` as the second opinion;
-- a server with five certificates, asked by OpenSSL for right, wrong and impossible names, and exchanges of certificates while clients connect;
+- a server with seven certificates, asked by OpenSSL for right, wrong and impossible names, and exchanges of certificates while clients connect;
 - connections with OpenSSL's `s_client` and `s_server`, `curl` and Node, with every cipher and kind of key, with
   sessions, certificates of clients, answers about certificates, and with ML-KEM (Node with OpenSSL 3.5);
 - sessions that were changed, are too old, or come to another server or name;

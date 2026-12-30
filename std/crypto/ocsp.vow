@@ -22,6 +22,9 @@ type ocsp.Said {
 // The same, with the time, in seconds since 1970 began, until which the answer is good.
 type ocsp.Found { good(until: i64), revoked, useless }
 
+// The serial number of a certificate: see `x509.serial`.
+fn ocsp.serial(ref s: Str, c: x509.Cert) -> x509.Range { x509.serial(s, c) }
+
 // How far the clocks may be apart, in seconds.
 fn ocsp.apart() -> i64 { 300 }
 

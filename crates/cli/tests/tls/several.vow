@@ -2,7 +2,8 @@
 //
 //   server HOW FIRST SECOND: a server for HTTPS with HTTP/2 at a port that it writes first. FIRST and SECOND are files with three lines for
 //     each certificate: its file, that of its key, and that of an answer of OCSP or `-`. It begins with FIRST. `/next` exchanges them for
-//     SECOND, `/first` for FIRST, and `/end` ends it. HOW: `named`: it refuses names that it does not have.
+//     SECOND, `/first` for FIRST, `/again` for a copy of what is there, and `/end` ends it. `/name` says for which name the connection is. HOW: `named`: it refuses names that it does not have.
+//   choose FILE HELLO: the number of the certificate in FILE for a client with this hello, in hexadecimal digits, or the alert that it gets.
 //   asks CERTIFICATES KEY ROOTS LISTS: a server that wants certificates of clients which are on record as good.
 //   client PORT HOST ROOTS LISTS..: connects once for each file with lists, each time with the session from before. ` -` in front of a file: those that no list is about
 //     are taken, too.
@@ -83,6 +84,20 @@ proc answer(s: Site, w: http.Waiting, q: http.Request) -> http.Turn(Site) {
   let r = match q.target {
     "/next" => change(s, s.second),
     "/first" => change(s, s.first),
+    "/again" => {
+      let id = tls.current(s.live);
+      tls.exchange(s.live, tls.clone_identity(arc.at(id)));
+      tls.let_go(id);
+      http.text(200, "changed\n")
+    },
+    "/name" => {
+      let name = http.name_of(w);
+      let host = http.get(q.headers, "host", "");
+      let r = http.text(200, $"{name} for {host}\n");
+      Str.drop(name);
+      Str.drop(host);
+      r
+    },
     _ => http.text(200, $"{q.method} {q.target}\n"),
   };
   http.drop_request(q);
@@ -131,6 +146,32 @@ proc server(ref a: text.List) {
       drop_site(s)
     },
   }
+}
+
+fn digit(b: i64) -> i64 { if b < 58 { b - 48 } else { b - 87 } }
+
+proc choose(ref a: text.List) {
+  let file = text.nth(a, 1, "");
+  let hex = text.nth(a, 2, "");
+  let m = for i in 0..i64.shr_u(Str.len(hex), 1) with s: Str = "" {
+    text.push_byte(s, 16 * digit(text.byte_at(hex, 2 * i)) + digit(text.byte_at(hex, 2 * i + 1)))
+  };
+  match all(file, false) {
+    error(code) => fail("identity", code),
+    ok(id) => {
+      match tls.read_offer(m, id, "", 0, 0, "") {
+        ok(
+          suite, group, which, scheme, host, named, protocol, session, share, tickets, early,
+          status, may
+        ) => print_line($"{which}"),
+        fail(code) => print_line($"alert {tls.alert_of(code)}"),
+      }
+      tls.drop_identity(id)
+    },
+  }
+  Str.drop(m);
+  Str.drop(hex);
+  Str.drop(file)
 }
 
 // `roots` with the lists in `file`, which they have signed.
@@ -283,6 +324,7 @@ proc main() -> i64 {
   match what {
     "server" => server(a),
     "asks" => asks(a),
+    "choose" => choose(a),
     _ => client(a),
   }
   Str.drop(what);

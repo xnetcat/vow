@@ -587,7 +587,7 @@ proc shake(ref w: World, turn: i64, change: Change) -> Both {
   };
   loop (
     c: Client = Client.waits(c),
-    s: Server = Server.waits(tls.Server.hello("", 0, 0), tls.Keys.open),
+    s: Server = Server.waits(tls.Server.hello("", 0, 0, ""), tls.Keys.open),
     to_server: text.List = text.List.cons(hello, text.List.nil),
     to_client: text.List = text.List.nil, n: i64 = 0, size: i64 = 0
   ) -> Both {
@@ -811,8 +811,9 @@ proc session_of(ref w: World) -> option.Owned(tls.Session) {
         ok(a) => a,
         bad(a) => a,
       };
-      let mk(protocol, peer, ticket, source, session) = about;
+      let mk(protocol, name, peer, ticket, source, session) = about;
       Str.drop(protocol);
+      Str.drop(name);
       Str.drop(peer);
       Str.drop(ticket);
       tls.drop_source(source);
@@ -1620,6 +1621,43 @@ fn edited(s: option.Owned(tls.Session), e: Edit) -> option.Owned(tls.Session) {
   }
 }
 
+proc who_may_go_on(
+  ref id: tls.Identity, ref roots: x509.Pool, ref host: Str, ref old: option.Owned(tls.Session)
+) {
+  // Who has to see that the certificate was not revoked goes on only with a session that knows it. This server does not say it.
+  expect("what a server without an answer has shown", tls.checked_of(old), 0);
+  comes_to(
+    with_strict(
+      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() + 1000)))
+    ),
+    "strict, with a session that knows", 0, 5, false, false, ""
+  );
+  comes_to(
+    with_strict(with_old(world(id, roots, host, ""), copied(old))),
+    "strict, with a session that does not know", 4011, 0, false, false, ""
+  );
+  comes_to(
+    with_strict(
+      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() - 1)))
+    ),
+    "strict, with a session that knew", 4011, 0, false, false, ""
+  );
+  // The proof is made with another hash than the server's.
+  comes_to(
+    with_old(world(id, roots, host, ""), edited(copied(old), Edit.suite)), "with another cipher",
+    2051, 0, false, false, ""
+  );
+  // Who has to show a certificate cannot use a session instead.
+  comes_to(
+    asking(with_old(world(id, roots, host, ""), copied(old)), roots, true),
+    "a session in place of a certificate", 2116, 0, false, false, ""
+  );
+  comes_to(
+    asking(with_old(world(id, roots, host, ""), copied(old)), roots, false),
+    "a session where a certificate is wanted", 0, 9, true, false, ""
+  )
+}
+
 proc sessions(ref id: tls.Identity, ref other: tls.Identity, ref roots: x509.Pool) -> Unit {
   let host = "localhost";
   let first = world(id, roots, host, "");
@@ -1680,38 +1718,7 @@ proc sessions(ref id: tls.Identity, ref other: tls.Identity, ref roots: x509.Poo
     with_old(world(id, roots, host, ""), edited(copied(old), Edit.add)), "with another age", 0, 5,
     false, false, ""
   );
-  // Who has to see that the certificate was not revoked goes on only with a session that knows it. This server does not say it.
-  expect("what a server without an answer has shown", tls.checked_of(old), 0);
-  comes_to(
-    with_strict(
-      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() + 1000)))
-    ),
-    "strict, with a session that knows", 0, 5, false, false, ""
-  );
-  comes_to(
-    with_strict(with_old(world(id, roots, host, ""), copied(old))),
-    "strict, with a session that does not know", 4011, 0, false, false, ""
-  );
-  comes_to(
-    with_strict(
-      with_old(world(id, roots, host, ""), edited(copied(old), Edit.checked(seconds() - 1)))
-    ),
-    "strict, with a session that knew", 4011, 0, false, false, ""
-  );
-  // The proof is made with another hash than the server's.
-  comes_to(
-    with_old(world(id, roots, host, ""), edited(copied(old), Edit.suite)), "with another cipher",
-    2051, 0, false, false, ""
-  );
-  // Who has to show a certificate cannot use a session instead.
-  comes_to(
-    asking(with_old(world(id, roots, host, ""), copied(old)), roots, true),
-    "a session in place of a certificate", 2116, 0, false, false, ""
-  );
-  comes_to(
-    asking(with_old(world(id, roots, host, ""), copied(old)), roots, false),
-    "a session where a certificate is wanted", 0, 9, true, false, ""
-  );
+  who_may_go_on(id, roots, host, old);
   tls.free_session(old);
   Str.drop(host)
 }
@@ -1898,7 +1905,7 @@ proc answers(ref id: tls.Identity, ref roots: x509.Pool) -> Unit {
 // A ticket in place of others that a client must not keep.
 proc kept(ref m: Str) -> i64 {
   let a = tls.About.mk(
-    "", "", "", tls.Source.some(4865, ecdsa.repeated(32, 1), "localhost", 9000000000, 0, ""),
+    "", "", "", "", tls.Source.some(4865, ecdsa.repeated(32, 1), "localhost", 9000000000, 0, ""),
     tls.no_session()
   );
   match tls.keep(m, 0, Str.len(m), a) {

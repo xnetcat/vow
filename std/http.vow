@@ -1464,6 +1464,19 @@ proc http.wire_peer(ref w: http.Wire) -> Str {
 // The certificate that the client has shown, in DER, or empty: see `tls.ask_clients`. It was checked, and `x509.read` reads it.
 proc http.peer(ref w: http.Waiting) -> Str { http.wire_peer(w.i.w) }
 
+proc http.wire_name(ref w: http.Wire) -> Str {
+  match w {
+    plain => "",
+    secure(t) => Str.clone(t.about.name),
+    until(soft, hard, p, w) => http.wire_name(w),
+    two(s, w) => http.wire_name(w),
+  }
+}
+
+// The name that the client has asked TLS for when it connected, as `tls.name_of` gives it. The field `host` of a request may have another one: a browser
+// uses a connection of HTTP/2 for all names of the certificate that it was shown, and others may write what they like.
+proc http.name_of(ref w: http.Waiting) -> Str { http.wire_name(w.i.w) }
+
 type http.Next : Own {
   request(w: http.Waiting, q: http.Request),
   // There are no more requests, and the connection was closed. `why` is 0 when all is well;
