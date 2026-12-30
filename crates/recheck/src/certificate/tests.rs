@@ -663,10 +663,15 @@ impl Steps<'_> {
                 self.step(&out)
             }
             _ => {
-                let kind = self.random.below(11) as u8;
+                let kind = self.random.below(12) as u8;
                 out.push(kind);
                 match kind {
                     0 | 1 => write(&mut out, self.random.below(2) as u128),
+                    11 => {
+                        let v = self.some_var(|v| matches!(v, Var::If(..)))?;
+                        write(&mut out, v as u128);
+                        write_poly(&mut out, &p);
+                    }
                     _ => write_poly(&mut out, &p),
                 }
                 if kind == 3 {
@@ -745,4 +750,20 @@ fn a_step_needs_all_that_it_names() {
     assert!(step(two(), vec![], &[33, 0, 1, 2, 1, 0, 0, 1, 2, 1, 0]));
     assert!(!step(two(), vec![], &[33, 0, 1, 2, 1, 0, 0, 1, 2, 1, 1]));
     assert!(!step(two(), vec![], &[33, 1, 0, 1, 2, 1, 0, 0, 1, 2, 0, 0, 1, 2, 1, 0]));
+    // Numbers of the width are between its ends, and nothing else is for its name alone: -128 / -1 is 128, and a sum has no ends.
+    let (one, least) = (|| Poly::number(-1), || Poly::number(-128));
+    for (v, has_ends) in [
+        (Var::Unknown(0), true),
+        (Var::Wrap(least()), true),
+        (Var::Flag(0), true),
+        (Var::Quotient(least(), one()), false),
+        (Var::Remainder(least(), one()), false),
+        (Var::Floor(least(), 1), false),
+        (Var::Name(Poly::number(1000)), false),
+        (Var::And(least(), one()), false),
+        (Var::Shift(Op::Shl, least(), one()), false),
+        (Var::If(goal.clone(), Poly::number(1000), Poly::number(1000)), false),
+    ] {
+        assert_eq!(step(vec![v.clone()], vec![], &[11, 0]), has_ends, "{v:?}");
+    }
 }

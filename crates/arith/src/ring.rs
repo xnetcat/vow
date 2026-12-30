@@ -60,7 +60,7 @@ pub(crate) fn follows(bits: u32, hyps: &[Fact], goal: &Fact, budget: &mut Budget
     for (n, f, holds) in (1..).zip(hyps).map(|(n, h)| (n, h, true)).chain([(0, sides, false)]) {
         given.extend(crate::form::when(bits, f, holds).map(|f| (n, f)));
     }
-    Some(out.steps(|bytes| crate::write::steps(bits, &r.trace, &given, end, bytes)))
+    Some(out.steps(bits, &mut r.trace, given, end))
 }
 
 /// Whether there is a product of two terms that are no literals.

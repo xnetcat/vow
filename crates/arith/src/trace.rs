@@ -204,8 +204,8 @@ pub(crate) enum Node {
     Bound(Lin, Lin, Id, bool, Id, Id, Id),
     /// The same for `r`.
     Limit(Lin, Lin, Id, bool, Id),
-    /// Block: `q - x = 0` and `r - y = 0`, with facts for `x >= 0`, `y >= 0`, `b - y >= 1`.
-    Unique(Lin, Lin, Lin, Lin, [Id; 3]),
+    /// Block, for `a`, `b`, `x` and `y`: `q - x = 0` and `r - y = 0`, with facts for `x >= 0`, `y >= 0`, `b - y >= 1`.
+    Unique(Box<[Lin; 4]>, [Id; 3]),
     /// `m & b` for a number `m`, as a sum of shifted parts of `b`.
     Mask(i128, Lin),
     /// `(m & (k & x)) - ((m & k) & x) = 0`.
@@ -244,20 +244,37 @@ pub(crate) struct List {
     n: u32,
 }
 
-/// A node as the trace keeps it. There are hundreds for each question, and most are small.
+/// A fact, and its factor if that is below [`LARGE`] and above `-LARGE`, or `LARGE` and the place in [`Trace::large`].
+#[derive(Clone, Copy, Debug)]
+struct Part(Id, i32);
+
+const LARGE: i32 = 1 << 30;
+
+/// Of a sum: whether it is as it is, or it is at most 0, or 0, and divided by what the part behind the list has as its factor.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum How {
+    No,
+    By,
+    Exactly,
+}
+
+/// A node as the trace keeps it, in 16 bytes. There are hundreds for each question, and the proof uses one in eight.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kept {
-    Given(usize),
+    Given(u32),
     Piece(Id, u32),
     Range(Tid, bool),
     Wrap(Tid),
-    Sum(List, Tight),
-    Divides(u32, List),
-    /// [`Node::Close`].
-    Close(u32, u32, [List; 3]),
+    Sum(List, How),
+    /// Divided by two to this.
+    Divides(u8, List),
+    /// The place in [`Trace::whats`], and all three lists in one. It is 0: `2^k` divides it, and it is less than that away from 0.
+    Close(u32, u8, List),
     /// One of [`Trace::others`].
     Other(u32),
 }
+
+const _: () = assert!(std::mem::size_of::<Kept>() == 16 && std::mem::size_of::<Part>() == 8);
 
 /// Nodes that a spare trace has room for at most.
 const MOST_SPARE: usize = 1 << 14;
@@ -266,9 +283,12 @@ const MOST_SPARE: usize = 1 << 14;
 pub(crate) struct Trace {
     pub on: bool,
     pub nodes: Vec<Kept>,
-    parts: Vec<(Id, i128)>,
-    /// What the nodes `Close` say is 0.
-    whats: Vec<What>,
+    /// The numbers of the nodes in order, if not all are there.
+    ids: Vec<Id>,
+    parts: Vec<Part>,
+    large: Vec<i128>,
+    /// What the nodes `Close` say is 0, and how many of the parts of each are in its three lists.
+    whats: Vec<(What, [u32; 3])>,
     others: Vec<Node>,
     pub terms: Vec<TermNode>,
     /// What each variable of the solver is.
@@ -286,7 +306,9 @@ impl Drop for Trace {
             let mut t = Trace {
                 on: false,
                 nodes: take(&mut self.nodes),
+                ids: Vec::new(),
                 parts: take(&mut self.parts),
+                large: take(&mut self.large),
                 whats: take(&mut self.whats),
                 others: take(&mut self.others),
                 terms: take(&mut self.terms),
@@ -294,6 +316,7 @@ impl Drop for Trace {
             };
             t.nodes.clear();
             t.parts.clear();
+            t.large.clear();
             t.whats.clear();
             t.others.clear();
             t.terms.clear();
@@ -309,6 +332,11 @@ fn place<T>(all: &[T]) -> u32 {
     u32::try_from(all.len().saturating_sub(1)).unwrap_or(u32::MAX)
 }
 
+/// An exponent of two. One that is too large is none that the reader takes.
+fn small(k: u32) -> u8 {
+    u8::try_from(k).unwrap_or(u8::MAX)
+}
+
 impl Trace {
     pub fn new(on: bool) -> Trace {
         let mut t = if on { SPARE.take().unwrap_or_default() } else { Trace::default() };
@@ -321,8 +349,97 @@ impl Trace {
         t
     }
 
-    pub fn what(&self, n: u32) -> Option<&What> {
-        self.whats.get(usize::try_from(n).ok()?)
+    /// What the proof of the contradiction `end` uses, which is little of all that is written down. This one keeps its memory for the next
+    /// question, and nothing else.
+    pub fn taken(&mut self, end: Id) -> Trace {
+        let mut out = Trace::default();
+        let mut met = vec![false; self.nodes.len()];
+        let mut todo = vec![end];
+        while let Some(id) = todo.pop() {
+            let Some(met) = usize::try_from(id).ok().and_then(|n| met.get_mut(n)) else { continue };
+            if !std::mem::replace(met, true) {
+                out.ids.push(id);
+                if let Some(n) = self.node(id) {
+                    crate::write::sources(self, n, &mut |s| todo.push(s));
+                }
+            }
+        }
+        out.ids.sort_unstable();
+        out.nodes.reserve_exact(out.ids.len());
+        for n in 0..out.ids.len() {
+            let Some(node) = out.ids.get(n).and_then(|id| self.node(*id)).copied() else { continue };
+            let node = match node {
+                Kept::Sum(l, how) => Kept::Sum(out.copied(self, l, !matches!(how, How::No)), how),
+                Kept::Divides(k, l) => Kept::Divides(k, out.copied(self, l, false)),
+                Kept::Close(x, k, l) => {
+                    let what = usize::try_from(x).ok().and_then(|x| self.whats.get_mut(x));
+                    out.whats.extend(what.map(|w| (std::mem::replace(&mut w.0, What::Value(0)), w.1)));
+                    Kept::Close(place(&out.whats), k, out.copied(self, l, false))
+                }
+                Kept::Other(x) => {
+                    let other = usize::try_from(x).ok().and_then(|x| self.others.get_mut(x));
+                    out.others.push(other.map_or(Node::Missing, |n| std::mem::replace(n, Node::Missing)));
+                    Kept::Other(place(&out.others))
+                }
+                node => node,
+            };
+            out.nodes.push(node);
+        }
+        out.terms = self.terms.drain(..).collect();
+        out.vars = self.vars.drain(..).collect();
+        out
+    }
+
+    /// The same list of `from` here, and the part behind it if `more`.
+    fn copied(&mut self, from: &Trace, l: List, more: bool) -> List {
+        let at = self.parts.len();
+        for p in from.some(List { at: l.at, n: l.n.saturating_add(u32::from(more)) }) {
+            self.part((p.0, from.factor(p)));
+        }
+        List { at: u32::try_from(at).unwrap_or(u32::MAX), n: l.n }
+    }
+
+    /// The place of a node.
+    pub fn place_of(&self, id: Id) -> Option<usize> {
+        if self.ids.is_empty() {
+            usize::try_from(id).ok()
+        } else {
+            self.ids.binary_search(&id).ok()
+        }
+    }
+
+    pub fn node(&self, id: Id) -> Option<&Kept> {
+        self.nodes.get(self.place_of(id)?)
+    }
+
+    /// About how many bytes of memory it takes.
+    pub fn size(&self) -> usize {
+        fn of<T>(all: &Vec<T>) -> usize {
+            all.capacity().saturating_mul(std::mem::size_of::<T>())
+        }
+        let all = [
+            of(&self.nodes),
+            of(&self.ids),
+            of(&self.parts),
+            of(&self.large),
+            of(&self.whats),
+            of(&self.others),
+            of(&self.terms),
+            of(&self.vars),
+        ];
+        all.into_iter().fold(0, usize::saturating_add)
+    }
+
+    /// What a node `Close` is about, and its three lists.
+    pub fn closed(&self, n: u32, all: List) -> Option<(&What, [List; 3])> {
+        let (what, counts) = self.whats.get(usize::try_from(n).ok()?)?;
+        let mut at = all.at;
+        let lists = counts.map(|n| {
+            let list = List { at, n };
+            at = at.saturating_add(n);
+            list
+        });
+        Some((what, lists))
     }
 
     /// The rare kinds of nodes. Those that [`Kept`] has itself are [`Node::Plain`] here.
@@ -331,16 +448,51 @@ impl Trace {
         usize::try_from(*n).ok().and_then(|n| self.others.get(n)).unwrap_or(&Node::Missing)
     }
 
-    pub fn list(&self, l: List) -> &[(Id, i128)] {
+    fn some(&self, l: List) -> &[Part] {
         let at = usize::try_from(l.at).unwrap_or(usize::MAX);
         let end = at.saturating_add(usize::try_from(l.n).unwrap_or(0));
         self.parts.get(at..end).unwrap_or(&[])
     }
 
+    fn factor(&self, p: &Part) -> i128 {
+        match p.1.checked_sub(LARGE).and_then(|n| usize::try_from(n).ok()) {
+            Some(n) => self.large.get(n).copied().unwrap_or(0),
+            None => i128::from(p.1),
+        }
+    }
+
+    pub fn list(&self, l: List) -> Parts {
+        self.some(l).iter().map(|p| (p.0, self.factor(p))).collect()
+    }
+
+    /// The facts of a list.
+    pub fn facts(&self, l: List) -> impl Iterator<Item = Id> + '_ {
+        self.some(l).iter().map(|p| p.0)
+    }
+
+    /// How the sum of the list is made smaller.
+    pub fn made_smaller(&self, l: List, how: How) -> Tight {
+        let by = self.some(List { at: l.at.saturating_add(l.n), n: 1 }).first().map_or(0, |p| self.factor(p));
+        match how {
+            How::No => Tight::No,
+            How::By => Tight::By(by),
+            How::Exactly => Tight::Exactly(by),
+        }
+    }
+
+    fn part(&mut self, (id, m): (Id, i128)) {
+        let small = i32::try_from(m).ok().filter(|m| (LARGE.wrapping_neg()..LARGE).contains(m));
+        let m = small.unwrap_or_else(|| {
+            self.large.push(m);
+            i32::try_from(place(&self.large)).unwrap_or(LARGE).saturating_add(LARGE)
+        });
+        self.parts.push(Part(id, m));
+    }
+
     /// Keeps the parts that say something.
     fn keep(&mut self, parts: impl IntoIterator<Item = (Id, i128)>) -> List {
         let at = self.parts.len();
-        self.parts.extend(parts.into_iter().filter(|p| p.0 != PLAIN && p.1 != 0));
+        parts.into_iter().filter(|p| p.0 != PLAIN && p.1 != 0).for_each(|p| self.part(p));
         let n = self.parts.len().saturating_sub(at);
         List { at: u32::try_from(at).unwrap_or(u32::MAX), n: u32::try_from(n).unwrap_or(0) }
     }
@@ -361,7 +513,7 @@ impl Trace {
 
     pub fn given(&mut self, n: usize) -> Id {
         if self.on {
-            self.push(Kept::Given(n))
+            self.push(Kept::Given(u32::try_from(n).unwrap_or(u32::MAX)))
         } else {
             PLAIN
         }
@@ -391,14 +543,14 @@ impl Trace {
             return PLAIN;
         }
         let list = self.keep(parts());
-        match self.list(list) {
+        match self.some(list) {
             [] => PLAIN,
-            [(id, 1)] => {
+            [Part(id, 1)] => {
                 let id = *id;
                 self.parts.pop();
                 id
             }
-            _ => self.push(Kept::Sum(list, Tight::No)),
+            _ => self.push(Kept::Sum(list, How::No)),
         }
     }
 
@@ -408,7 +560,18 @@ impl Trace {
             return PLAIN;
         }
         let list = self.keep(parts());
-        self.push(Kept::Sum(list, tight))
+        let how = match tight {
+            Tight::No => How::No,
+            Tight::By(by) => {
+                self.part((PLAIN, by));
+                How::By
+            }
+            Tight::Exactly(by) => {
+                self.part((PLAIN, by));
+                How::Exactly
+            }
+        };
+        self.push(Kept::Sum(list, how))
     }
 
     /// The same as something that is at most 0, also when the facts say that something is 0.
@@ -425,7 +588,7 @@ impl Trace {
         if list.n == 0 {
             return PLAIN;
         }
-        self.push(Kept::Divides(k, list))
+        self.push(Kept::Divides(small(k), list))
     }
 
     /// `2^k` divides what `why` says that it divides, or 0.
@@ -434,7 +597,7 @@ impl Trace {
             return PLAIN;
         }
         let list = self.keep([(why, 1)]);
-        self.push(Kept::Divides(k, list))
+        self.push(Kept::Divides(small(k), list))
     }
 
     /// `x = 0`: `2^k` divides it, and it is less than that away from 0, as the two sums say.
@@ -450,8 +613,9 @@ impl Trace {
             return PLAIN;
         }
         let lists = [self.keep(by), self.keep(high), self.keep(low)];
-        self.whats.push(x());
-        self.push(Kept::Close(place(&self.whats), k, lists))
+        self.whats.push((x(), lists.map(|l| l.n)));
+        let n = lists.iter().fold(0, |n: u32, l| n.saturating_add(l.n));
+        self.push(Kept::Close(place(&self.whats), small(k), List { at: lists[0].at, n }))
     }
 
     /// `x = 0`, for two sums that say that it is at most 0 and at least 0.

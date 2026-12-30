@@ -33,7 +33,12 @@ impl Poly {
 
     /// `self + m q`.
     pub fn plus(&self, q: &Poly, m: i128) -> Option<Poly> {
-        self.added(q, |a, b| a.checked_add(b.checked_mul(m)?))
+        // Nearly every factor is one of these, and multiplying takes long.
+        match m {
+            1 => self.added(q, i128::checked_add),
+            -1 => self.added(q, i128::checked_sub),
+            _ => self.added(q, |a, b| a.checked_add(b.checked_mul(m)?)),
+        }
     }
 
     /// The same where only what is left modulo a power of two up to `2^128` counts.

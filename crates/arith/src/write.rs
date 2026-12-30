@@ -10,7 +10,6 @@
 use std::hash::BuildHasher;
 use std::rc::Rc;
 
-use crate::few::Few;
 use crate::form::Form;
 use crate::num::{Fast, Lin, Map, Poly};
 use crate::trace::{Factor, Id, Kept, Node, Op, Out, TermNode, Tid, Tight, Trace, What, PLAIN};
@@ -65,8 +64,17 @@ fn wide(out: &mut Vec<u8>, mut n: u128) {
     out.push(u8::try_from(n).unwrap_or(0));
 }
 
+fn bits(n: i128) -> u32 {
+    128u32.saturating_sub(n.unsigned_abs().leading_zeros())
+}
+
 /// Terms of one sum. The reader takes no more.
 const MOST_TERMS: usize = 1 << 10;
+/// The bits of a fact with its factor, up to which it is not written for that alone ([`Writer::gather`]). A few of them together stay below
+/// the 127 of a number here.
+const MOST_SUM: u32 = 120;
+/// Facts of a certificate. The reader takes no more either.
+const MOST_FACTS: usize = 1 << 14;
 /// Bytes of a certificate.
 const MOST_BYTES: usize = 1 << 20;
 
@@ -87,12 +95,12 @@ fn some<T>(x: Option<T>) -> Res<T> {
 /// A sum of products of at most eight variables, 16 bits for each, sorted, with a factor.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 struct Sum {
-    terms: Few<(u128, i128), 3>,
+    terms: Vec<(u128, i128)>,
 }
 
 impl Sum {
     fn number(k: i128) -> Sum {
-        Sum { terms: if k == 0 { Few::new() } else { [(0, k)].into() } }
+        Sum { terms: if k == 0 { Vec::new() } else { [(0, k)].into() } }
     }
 
     fn as_number(&self) -> Option<i128> {
@@ -109,7 +117,7 @@ impl Sum {
             return Ok(q.clone());
         }
         let (mut a, mut b) = (self.terms.iter().peekable(), q.terms.iter().peekable());
-        let mut terms = Few::with_capacity(self.terms.len().saturating_add(q.terms.len()));
+        let mut terms = Vec::with_capacity(self.terms.len().saturating_add(q.terms.len()));
         while let Some(at) = [a.peek(), b.peek()].into_iter().flatten().map(|t| t.0).min() {
             let x = a.next_if(|t| t.0 == at).map_or(0, |t| t.1);
             let y = b.next_if(|t| t.0 == at).map_or(0, |t| t.1);
@@ -142,7 +150,7 @@ impl Sum {
             }
         }
         all.sort_unstable_by_key(|t| t.0);
-        let mut terms: Few<(u128, i128), 3> = Few::with_capacity(all.len());
+        let mut terms: Vec<(u128, i128)> = Vec::with_capacity(all.len());
         for (x, a) in all {
             match terms.last_mut() {
                 Some(last) if last.0 == x => {
@@ -176,7 +184,7 @@ impl Sum {
                 _ => None,
             }
         };
-        let mut terms: Few<_, 3> = some(self.terms.iter().map(part).collect::<Option<_>>())?;
+        let mut terms: Vec<_> = some(self.terms.iter().map(part).collect::<Option<_>>())?;
         terms.retain(|t| t.1 != 0);
         Ok(Sum { terms })
     }
@@ -186,8 +194,14 @@ impl Sum {
         some(self.plus(q, -1, None)?.as_number())
     }
 
-    fn vars(&self) -> Vec<usize> {
-        self.terms.iter().flat_map(|t| factors(t.0)).collect()
+    fn vars(&self) -> impl Iterator<Item = usize> + '_ {
+        self.terms.iter().flat_map(|t| factors(t.0))
+    }
+
+    /// The variable, if this has only one in all.
+    fn only_var(&self) -> Option<usize> {
+        let mut vars = self.vars();
+        vars.next().filter(|_| vars.next().is_none())
     }
 }
 
@@ -199,21 +213,19 @@ fn low(c: i128, k: u32) -> i128 {
     }
 }
 
-fn factors(mut x: u128) -> Few<usize, 8> {
-    let mut out = Few::new();
-    while x != 0 {
-        out.extend(usize::try_from(x & 0xFFFF).ok().and_then(|v| v.checked_sub(1)));
+fn factors(mut x: u128) -> impl Iterator<Item = usize> + Clone {
+    std::iter::from_fn(move || {
+        let v = usize::try_from(x & 0xFFFF).ok()?.checked_sub(1)?;
         x >>= 16;
-    }
-    out
+        Some(v)
+    })
 }
 
 fn product(x: u128, y: u128) -> Option<u128> {
     if x == 0 || y == 0 {
         return Some(x | y);
     }
-    let mut all = factors(x);
-    all.extend(factors(y));
+    let mut all: Vec<usize> = factors(x).chain(factors(y)).collect();
     all.sort_unstable();
     if all.len() > 8 {
         return None;
@@ -255,8 +267,22 @@ enum Said {
 #[derive(Clone, Debug)]
 struct Known {
     kind: Kind,
-    sum: Sum,
-    from: Few<(usize, i128), 3>,
+    /// What it says, unless that is the sum of these facts, which nearly nobody asks for ([`Writer::sum_of`]).
+    sum: Option<Sum>,
+    from: Vec<(usize, i128)>,
+}
+
+/// What is known of a node that the proof uses.
+#[derive(Clone, Default)]
+struct Own {
+    /// What it is here.
+    got: Option<Got>,
+    /// The assumptions that it rests on.
+    rests: Option<Rc<[Id]>>,
+    /// How often it is used.
+    uses: u32,
+    /// The scope that met it last.
+    met: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -280,19 +306,23 @@ struct Writer<'t> {
     touching: bool,
     /// What the reader holds.
     facts: Vec<Option<Rc<Known>>>,
-    /// The place of a fact, for a number that is made from what it says. Several facts may have the same.
-    places: Map<u64, usize>,
-    /// What the nodes are here, and in which order they came.
-    got: Vec<Option<Got>>,
+    /// The bits of the largest number in each.
+    sizes: Vec<u32>,
+    /// For each a number that is made from what it says, to find it by. Several facts may have the same.
+    hashes: Vec<u64>,
+    /// The nodes that the proof uses, their numbers, and for each node its place here, counted from 1.
+    own: Vec<Own>,
+    used: Vec<Id>,
+    slots: Vec<u32>,
+    /// In which order the nodes came.
     order: Vec<Id>,
-    /// For each node the assumptions that it rests on, and how often it is used.
-    rests: Vec<Option<Rc<[Id]>>>,
-    uses: Vec<u32>,
-    /// The scope that met a node last.
-    met: Vec<u32>,
     scopes: u32,
     open: Vec<Id>,
     terms: Vec<Option<Sum>>,
+    /// What the variables of the solver are.
+    vars: Vec<Option<Sum>>,
+    /// `0 = 0`.
+    nothing: Rc<Known>,
     out: Vec<u8>,
 }
 
@@ -303,20 +333,22 @@ pub(crate) fn steps(bits: u32, trace: &Trace, given: &[(usize, Form)], end: Id, 
         trace,
         given,
         defs: Vec::new(),
-        ids: Map::default(),
+        ids: Map::with_capacity_and_hasher(16, Fast),
         names: Vec::new(),
         seen: Vec::new(),
         touching: false,
         facts: Vec::with_capacity(32),
-        places: Map::default(),
-        got: vec![None; trace.nodes.len()],
+        sizes: Vec::with_capacity(32),
+        hashes: Vec::with_capacity(32),
+        own: Vec::with_capacity(64),
+        used: Vec::with_capacity(64),
+        slots: vec![0; trace.nodes.len()],
         order: Vec::with_capacity(64),
-        rests: vec![None; trace.nodes.len()],
-        uses: vec![0; trace.nodes.len()],
-        met: vec![0; trace.nodes.len()],
         scopes: 0,
         open: Vec::new(),
         terms: vec![None; trace.terms.len()],
+        vars: vec![None; trace.vars.len()],
+        nothing: Rc::new(Known { kind: Kind::Equal, sum: None, from: Vec::new() }),
         out: Vec::with_capacity(256),
     };
     w.count(end)?;
@@ -326,12 +358,11 @@ pub(crate) fn steps(bits: u32, trace: &Trace, given: &[(usize, Form)], end: Id, 
 }
 
 /// The nodes that `n` comes from.
-fn sources(trace: &Trace, n: &Kept, each: &mut dyn FnMut(Id)) {
+pub(crate) fn sources(trace: &Trace, n: &Kept, each: &mut dyn FnMut(Id)) {
     let n = match n {
         Kept::Given(_) | Kept::Range(..) | Kept::Wrap(_) => return,
         Kept::Piece(of, _) => return each(*of),
-        Kept::Sum(parts, _) | Kept::Divides(_, parts) => return trace.list(*parts).iter().for_each(|p| each(p.0)),
-        Kept::Close(_, _, all) => return all.iter().for_each(|l| trace.list(*l).iter().for_each(|p| each(p.0))),
+        Kept::Sum(parts, _) | Kept::Divides(_, parts) | Kept::Close(_, _, parts) => return trace.facts(*parts).for_each(each),
         Kept::Other(_) => trace.other(n),
     };
     match n {
@@ -360,29 +391,51 @@ fn sources(trace: &Trace, n: &Kept, each: &mut dyn FnMut(Id)) {
 
 impl Writer<'_> {
     fn node(&self, id: Id) -> Option<&Kept> {
-        self.trace.nodes.get(usize::try_from(id).ok()?)
+        self.trace.node(id)
+    }
+
+    fn slot(&self, id: Id) -> Option<usize> {
+        usize::try_from(*self.slots.get(self.trace.place_of(id)?)?).ok()?.checked_sub(1)
+    }
+
+    fn own(&self, id: Id) -> Option<&Own> {
+        self.own.get(self.slot(id)?)
+    }
+
+    fn own_mut(&mut self, id: Id) -> Option<&mut Own> {
+        let at = self.slot(id)?;
+        self.own.get_mut(at)
     }
 
     fn rests(&self, id: Id) -> &[Id] {
-        usize::try_from(id).ok().and_then(|n| self.rests.get(n)?.as_deref()).unwrap_or(&[])
+        self.own(id).and_then(|o| o.rests.as_deref()).unwrap_or(&[])
     }
 
-    /// Which assumptions each node rests on. The nodes that one comes from have smaller numbers.
+    /// Finds the nodes that the proof uses, and which assumptions each rests on. The nodes that one comes from have smaller numbers.
     fn count(&mut self, end: Id) -> Option<()> {
         let mut stack = vec![end];
+        let mut assumes = false;
         while let Some(id) = stack.pop() {
-            let uses = self.uses.get_mut(usize::try_from(id).ok()?)?;
-            *uses = uses.saturating_add(1);
-            if *uses == 1 {
-                sources(self.trace, self.node(id)?, &mut |s| stack.push(s));
+            let slot = self.slots.get_mut(self.trace.place_of(id)?)?;
+            if *slot == 0 {
+                self.own.push(Own { uses: 1, ..Own::default() });
+                self.used.push(id);
+                *slot = u32::try_from(self.own.len()).ok()?;
+                let node = self.node(id)?;
+                assumes |= matches!(self.trace.other(node), Node::Assume);
+                sources(self.trace, node, &mut |s| stack.push(s));
+            } else {
+                let own = self.own_mut(id)?;
+                own.uses = own.uses.saturating_add(1);
             }
         }
+        if !assumes {
+            return Some(());
+        }
+        let mut used = self.used.clone();
+        used.sort_unstable();
         let mut all: Vec<Id> = Vec::new();
-        for at in 0..self.uses.len() {
-            if self.uses.get(at) == Some(&0) {
-                continue;
-            }
-            let id = Id::try_from(at).ok()?;
+        for id in used {
             all.clear();
             let node = self.node(id)?;
             match self.trace.other(node) {
@@ -398,7 +451,7 @@ impl Writer<'_> {
             if !all.is_empty() {
                 all.sort_unstable();
                 all.dedup();
-                *self.rests.get_mut(at)? = Some(Rc::from(&*all));
+                self.own_mut(id)?.rests = Some(Rc::from(&*all));
             }
         }
         Some(())
@@ -410,8 +463,8 @@ impl Writer<'_> {
         let now = self.scopes;
         let (mut todo, mut stack) = (Vec::new(), vec![end]);
         while let Some(id) = stack.pop() {
-            let at = some(usize::try_from(id).ok())?;
-            if self.got.get(at).is_some_and(Option::is_some) || std::mem::replace(some(self.met.get_mut(at))?, now) == now {
+            let own = some(self.own_mut(id))?;
+            if own.got.is_some() || std::mem::replace(&mut own.met, now) == now {
                 continue;
             }
             sources(self.trace, some(self.node(id))?, &mut |s| stack.push(s));
@@ -469,7 +522,7 @@ impl Writer<'_> {
         for (x, c) in &s.terms {
             self.signed(*c)?;
             let vars = factors(*x);
-            self.size(vars.len());
+            self.size(vars.clone().count());
             for v in vars {
                 self.var(v)?;
             }
@@ -551,7 +604,7 @@ impl Writer<'_> {
         for s in &of {
             self.tell(s)?;
         }
-        if let Def::If(..) = d {
+        if let Def::If(c, a, b) = &d {
             // Its condition is not a number that could be written: it is met where it stands, in a fact or in the condition of another one.
             let given = self.given;
             for (n, _) in given {
@@ -570,7 +623,16 @@ impl Writer<'_> {
                     return Ok(());
                 }
             }
-            return Err(Stop::Failed);
+            // Or with other arms, when the solver works with what they are equal to.
+            let like = self.seen.iter().copied().find(|w| matches!(self.defs.get(*w), Some(Def::If(other, ..)) if other == c));
+            let like = some(like)?;
+            self.byte(DEFINE);
+            self.byte(11);
+            self.var(like)?;
+            self.sum(a)?;
+            self.sum(b)?;
+            self.touch(v);
+            return Ok(());
         }
         self.byte(DEFINE);
         self.byte(match &d {
@@ -603,7 +665,7 @@ impl Writer<'_> {
 
     /// The reader adds what holds. What it says, piece by piece.
     fn push(&mut self, s: Said, out: &mut Vec<Got>) -> Res<()> {
-        if self.out.len() > MOST_BYTES {
+        if self.out.len() > MOST_BYTES || self.facts.len() >= MOST_FACTS {
             return Err(Stop::Failed);
         }
         match s {
@@ -619,6 +681,8 @@ impl Writer<'_> {
             Said::Any(any) => {
                 out.push(Got::Any(Rc::new(any), self.facts.len()));
                 self.facts.push(None);
+                self.sizes.push(0);
+                self.hashes.push(0);
             }
             Said::Is(kind, sum) => {
                 let wrong = sum.as_number().is_some_and(|k| if kind == Kind::AtMost { k > 0 } else { k != 0 });
@@ -626,8 +690,9 @@ impl Writer<'_> {
                 if wrong {
                     return Err(Stop::Done);
                 }
-                self.places.insert(Fast.hash_one((kind, &sum)), place);
-                let known = Rc::new(Known { kind, sum, from: [(place, 1)].into() });
+                self.sizes.push(sum.terms.iter().map(|t| bits(t.1)).max().unwrap_or(0));
+                self.hashes.push(Fast.hash_one((kind, &sum)));
+                let known = Rc::new(Known { kind, sum: Some(sum), from: [(place, 1)].into() });
                 self.facts.push(Some(known.clone()));
                 out.push(Got::Fact(known));
             }
@@ -652,25 +717,40 @@ impl Writer<'_> {
     /// The place of a fact, which is written if it was not yet.
     fn place(&mut self, k: &Known) -> Res<usize> {
         if let [(at, 1)] = &*k.from {
-            if self.facts.get(*at).is_some_and(|f| f.as_ref().is_some_and(|f| f.kind == k.kind && f.sum == k.sum)) {
+            if self.facts.get(*at).is_some_and(|f| f.as_ref().is_some_and(|f| f.kind == k.kind && (k.sum.is_none() || f.sum == k.sum))) {
                 return Ok(*at);
             }
         }
-        if let Some(at) = self.there_at(k.kind, &k.sum) {
+        let sum = self.sum_of(k)?;
+        if let Some(at) = self.there_at(k.kind, &sum) {
             return Ok(at);
         }
-        self.total(k, 1)?;
+        self.total(k, sum, 1)?;
         some(self.facts.len().checked_sub(1))
     }
 
-    /// Writes the sum that a fact is, divided by `d`.
-    fn total(&mut self, k: &Known, d: i128) -> Res<Rc<Known>> {
+    /// What `k` says.
+    fn sum_of(&self, k: &Known) -> Res<Sum> {
+        match &k.sum {
+            Some(sum) => Ok(sum.clone()),
+            None => self.added(k),
+        }
+    }
+
+    /// The sum of the facts that `k` comes from.
+    fn added(&self, k: &Known) -> Res<Sum> {
         let modulo = if let Kind::Divides(k) = k.kind { Some(k) } else { None };
         let mut all = Sum::default();
         for (at, m) in &k.from {
-            let f = some(some(self.facts.get(*at))?.as_ref())?;
-            all = all.plus(&f.sum, *m, modulo)?;
+            let f = some(self.facts.get(*at).and_then(|f| f.as_ref()?.sum.as_ref()))?;
+            all = all.plus(f, *m, modulo)?;
         }
+        Ok(all)
+    }
+
+    /// Writes the fact `k`, which says `sum`, divided by `d`.
+    fn total(&mut self, k: &Known, sum: Sum, d: i128) -> Res<Rc<Known>> {
+        let less = if k.sum.is_none() { 0 } else { self.added(k)?.less(&sum)? };
         self.byte(match k.kind {
             Kind::AtMost => AT_MOST,
             Kind::Equal => EQUAL,
@@ -684,7 +764,6 @@ impl Writer<'_> {
             self.at(*at);
             self.signed(*m)?;
         }
-        let less = all.less(&k.sum)?;
         match k.kind {
             Kind::AtMost => {
                 self.number(some(u128::try_from(less).ok())?);
@@ -694,15 +773,23 @@ impl Writer<'_> {
             Kind::Divides(_) if less == 0 && d == 1 => {}
             _ => return Err(Stop::Failed),
         }
-        self.known(Said::Is(k.kind, k.sum.divided(d)?))
+        self.known(Said::Is(k.kind, if d == 1 { sum } else { sum.divided(d)? }))
     }
 
     /// `k`, which is at most 0, as `sum <= 0` for a smaller sum.
     fn weaker(&mut self, k: &Known, sum: Sum) -> Res<Known> {
-        if matches!(k.kind, Kind::Divides(_)) || k.sum.less(&sum)? < 0 {
+        if matches!(k.kind, Kind::Divides(_)) || self.sum_of(k)?.less(&sum)? < 0 {
             return Err(Stop::Failed);
         }
-        Ok(Known { kind: Kind::AtMost, sum, from: k.from.clone() })
+        Ok(Known { kind: Kind::AtMost, sum: Some(sum), from: k.from.clone() })
+    }
+
+    /// `k`, which is 0 or at most 0, as something that is at most 0.
+    fn at_most(&self, k: &Known) -> Res<Known> {
+        if matches!(k.kind, Kind::Divides(_)) {
+            return Err(Stop::Failed);
+        }
+        Ok(Known { kind: Kind::AtMost, ..k.clone() })
     }
 
     // ----- what the nodes are -----
@@ -712,31 +799,59 @@ impl Writer<'_> {
     }
 
     fn has(&self, id: Id) -> Option<&Got> {
-        self.got.get(usize::try_from(id).ok()?)?.as_ref()
+        self.own(id)?.got.as_ref()
     }
 
     fn gets(&mut self, id: Id, got: Got) {
-        if let Some(place) = usize::try_from(id).ok().and_then(|n| self.got.get_mut(n)) {
-            *place = Some(got);
+        if let Some(own) = self.own_mut(id) {
+            own.got = Some(got);
             self.order.push(id);
+        }
+    }
+
+    fn known_node(&self, id: Id) -> Res<&Rc<Known>> {
+        match self.has(id) {
+            Some(Got::Fact(k)) => Ok(k),
+            _ => Err(Stop::Failed),
         }
     }
 
     fn fact(&self, id: Id) -> Res<Rc<Known>> {
         if id == PLAIN {
-            return Ok(Rc::new(Known { kind: Kind::Equal, sum: Sum::default(), from: Few::new() }));
+            return Ok(self.nothing.clone());
         }
-        match self.has(id) {
-            Some(Got::Fact(k)) => Ok(k.clone()),
-            _ => Err(Stop::Failed),
-        }
+        self.known_node(id).cloned()
     }
 
-    /// The sum of facts, that it is 0, at most 0, or divided by `2^k`.
-    fn gather(&self, parts: &[(Id, i128)], divides: Option<u32>) -> Res<Known> {
-        let mut all = Known { kind: divides.map_or(Kind::Equal, Kind::Divides), sum: Sum::default(), from: Few::new() };
-        for (id, m) in parts {
+    /// The sum of facts, that it is 0, at most 0, or divided by `2^k`. Where the factors would get large, each part is written first, and
+    /// starts again with the factor 1: a sum of facts with large factors may be too large on the way to what is a small number in the end.
+    fn gather(&mut self, parts: &[(Id, i128)], divides: Option<u32>) -> Res<Known> {
+        if let Some(k) = self.combined(parts, divides, MOST_SUM)? {
+            return Ok(k);
+        }
+        for (id, _) in parts {
             let k = self.fact(*id)?;
+            if !matches!(&*k.from, [] | [(_, 1)]) {
+                let at = self.place(&k)?;
+                let known = some(some(self.facts.get(at))?.clone())?;
+                self.gets(*id, Got::Fact(known));
+            }
+        }
+        some(self.combined(parts, divides, u32::MAX)?)
+    }
+
+    /// [`Writer::gather`] without writing anything. `None` when a fact with its factor has numbers of more than `most` bits.
+    fn combined(&self, parts: &[(Id, i128)], divides: Option<u32>, most: u32) -> Res<Option<Known>> {
+        let mut all = Known { kind: divides.map_or(Kind::Equal, Kind::Divides), sum: None, from: Vec::new() };
+        // Whether all of them say the sum of the facts that they come from. A fact that was written does.
+        let own = |k: &Rc<Known>| {
+            k.sum.is_none()
+                || matches!(&*k.from, [(at, 1)] if self.facts.get(*at).is_some_and(|f| f.as_ref().is_some_and(|f| Rc::ptr_eq(f, k))))
+        };
+        let mut sum = Sum::default();
+        let whole = parts.iter().all(|(id, _)| matches!(self.has(*id), Some(Got::Fact(k)) if own(k)) || *id == PLAIN);
+        for (id, m) in parts {
+            let k = if *id == PLAIN { &self.nothing } else { self.known_node(*id)? };
             match (all.kind, k.kind) {
                 (Kind::Equal, Kind::AtMost) if *m > 0 => all.kind = Kind::AtMost,
                 (Kind::AtMost, Kind::AtMost) if *m > 0 => {}
@@ -744,12 +859,25 @@ impl Writer<'_> {
                 (Kind::Divides(k), Kind::Divides(j)) if j >= k => {}
                 _ => return Err(Stop::Failed),
             }
-            all.sum = all.sum.plus(&k.sum, *m, divides)?;
+            if !whole {
+                sum = sum.plus(&self.sum_of(k)?, *m, divides)?;
+            }
             for (at, n) in &k.from {
-                let more = if divides.is_some() { n.wrapping_mul(*m) } else { some(n.checked_mul(*m))? };
-                match all.from.iter_mut().find(|f| f.0 == *at) {
-                    Some(f) => f.1 = if divides.is_some() { f.1.wrapping_add(more) } else { some(f.1.checked_add(more))? },
-                    None => all.from.push((*at, more)),
+                let size = self.sizes.get(*at).copied().unwrap_or(0);
+                let old = all.from.iter_mut().find(|f| f.0 == *at);
+                let so_far = old.as_ref().map_or(0, |f| f.1);
+                let new = if divides.is_some() {
+                    so_far.wrapping_add(n.wrapping_mul(*m))
+                } else {
+                    match n.checked_mul(*m).and_then(|more| so_far.checked_add(more)).filter(|new| bits(*new).saturating_add(size) <= most)
+                    {
+                        Some(new) => new,
+                        None => return Ok(None),
+                    }
+                };
+                match old {
+                    Some(f) => f.1 = new,
+                    None => all.from.push((*at, new)),
                 }
             }
         }
@@ -763,16 +891,16 @@ impl Writer<'_> {
             }
         }
         all.from.retain(|f| f.1 != 0);
-        Ok(all)
+        all.sum = (!whole).then_some(sum);
+        Ok(Some(all))
     }
 
     /// A fact that is used often is written, so that it is not added up each time.
     fn kept(&mut self, id: Id, k: Known) -> Res<Got> {
-        let often = usize::try_from(id).ok().and_then(|n| self.uses.get(n)).is_some_and(|n| *n > 1);
-        let false_ = k.sum.as_number().is_some_and(|n| if k.kind == Kind::AtMost { n > 0 } else { n != 0 });
-        if false_ || k.from.len() > if often { 2 } else { 12 } {
+        let often = self.own(id).is_some_and(|o| o.uses > 1);
+        if k.from.len() > if often { 2 } else { 12 } {
             let at = self.place(&k)?;
-            return Ok(Got::Fact(Rc::new(Known { from: [(at, 1)].into(), ..k })));
+            return Ok(Got::Fact(some(some(self.facts.get(at))?.clone())?));
         }
         Ok(Got::Fact(Rc::new(k)))
     }
@@ -782,8 +910,7 @@ impl Writer<'_> {
         if of.as_number().is_some() {
             return Ok(None);
         }
-        let k = self.fact(id)?;
-        let k = self.weaker(&k, k.sum.clone())?;
+        let k = self.at_most(&*self.fact(id)?)?;
         self.place(&k).map(Some)
     }
 
@@ -791,7 +918,9 @@ impl Writer<'_> {
     fn least(&self, at: Option<usize>, of: &Sum) -> Res<i128> {
         match at {
             None => some(of.as_number()),
-            Some(at) => some(some(self.facts.get(at))?.as_ref())?.sum.plus(of, 1, None).and_then(|n| some(n.as_number())),
+            Some(at) => {
+                some(self.facts.get(at).and_then(|f| f.as_ref()?.sum.as_ref()))?.plus(of, 1, None).and_then(|n| some(n.as_number()))
+            }
         }
     }
 
@@ -801,10 +930,10 @@ impl Writer<'_> {
 
     fn step(&mut self, id: Id) -> Res<Got> {
         let trace = self.trace;
-        let node = some(usize::try_from(id).ok().and_then(|n| trace.nodes.get(n)))?;
+        let node = some(trace.node(id))?;
         let bits = self.bits;
         let node = match node {
-            Kept::Given(n) => return self.give(*n),
+            Kept::Given(n) => return self.give(some(usize::try_from(*n).ok())?),
             Kept::Piece(of, n) => {
                 return match some(self.has(*of))? {
                     Got::Block(all) => some(usize::try_from(*n).ok().and_then(|n| all.get(n).cloned())),
@@ -823,19 +952,20 @@ impl Writer<'_> {
                 return self.pushed(vec![Said::Is(Kind::Divides(bits), sum)]);
             }
             Kept::Sum(parts, tight) => {
-                let k = self.gather(trace.list(*parts), None)?;
-                return self.made_tight(id, k, *tight);
+                let k = self.gather(&trace.list(*parts), None)?;
+                return self.made_tight(id, k, trace.made_smaller(*parts, *tight));
             }
             Kept::Divides(k, parts) => {
-                let k = self.gather(trace.list(*parts), Some(*k))?;
+                let k = self.gather(&trace.list(*parts), Some(u32::from(*k)))?;
                 return self.kept(id, k);
             }
-            Kept::Close(x, k, [by, high, low]) => {
-                let x = self.what(some(trace.what(*x))?)?;
+            Kept::Close(x, k, all) => {
+                let (what, [by, high, low]) = some(trace.closed(*x, *all))?;
+                let x = self.what(what)?;
                 if x == Sum::default() {
                     return Ok(Got::Fact(self.fact(PLAIN)?));
                 }
-                return Ok(Got::Fact(self.close(*k, trace.list(*by), trace.list(*high), trace.list(*low), &x)?));
+                return Ok(Got::Fact(self.close(u32::from(*k), &trace.list(by), &trace.list(high), &trace.list(low), &x)?));
             }
             Kept::Other(_) => trace.other(node),
         };
@@ -862,23 +992,24 @@ impl Writer<'_> {
             }
             Node::Odd(of) => {
                 let k = self.fact(*of)?;
-                let g = k.sum.terms.iter().filter(|t| t.0 != 0).fold(0u128, |g, t| crate::num::gcd(g, t.1.unsigned_abs()));
+                let g = self.sum_of(&k)?.terms.iter().filter(|t| t.0 != 0).fold(0u128, |g, t| crate::num::gcd(g, t.1.unsigned_abs()));
                 let d = some(i128::try_from(g).ok())?.max(1);
                 let mut ends = Vec::new();
                 for sign in [1i128, -1] {
                     let mut half = self.gather(&[(*of, sign)], None)?;
                     half.kind = Kind::AtMost;
-                    ends.extend(self.total(&half, d)?.from.iter().copied());
+                    let sum = self.sum_of(&half)?;
+                    ends.extend(self.total(&half, sum, d)?.from.iter().copied());
                 }
                 let sum = Sum::number(1);
-                self.place(&Known { kind: Kind::AtMost, sum, from: ends.into_iter().collect() })?;
+                self.place(&Known { kind: Kind::AtMost, sum: Some(sum), from: ends.into_iter().collect() })?;
                 return Err(Stop::Failed);
             }
             Node::Times(of, by) => {
                 let k = self.fact(*of)?;
                 let by = self.factor(by)?;
                 if by.as_number() == Some(0) || k.from.is_empty() {
-                    return Ok(Got::Fact(Rc::new(Known { sum: Sum::default(), from: Few::new(), ..(*k).clone() })));
+                    return Ok(Got::Fact(Rc::new(Known { kind: k.kind, sum: None, from: Vec::new() })));
                 }
                 self.tell(&by)?;
                 let at = self.place(&k)?;
@@ -886,14 +1017,15 @@ impl Writer<'_> {
                 self.at(at);
                 self.sum(&by)?;
                 let modulo = if let Kind::Divides(k) = k.kind { Some(k) } else { None };
-                self.pushed(vec![Said::Is(k.kind, k.sum.times(&by, modulo)?)])?
+                let sum = self.sum_of(&k)?.times(&by, modulo)?;
+                self.pushed(vec![Said::Is(k.kind, sum)])?
             }
             Node::Product(a, b) => {
                 let mut of = Vec::new();
                 for id in [a, b] {
                     let k = self.fact(*id)?;
-                    let k = self.weaker(&k, k.sum.clone())?;
-                    of.push((self.place(&k)?, k.sum));
+                    let k = self.at_most(&k)?;
+                    of.push((self.place(&k)?, self.sum_of(&k)?));
                 }
                 self.byte(PRODUCT);
                 of.iter().for_each(|o| self.at(o.0));
@@ -951,12 +1083,16 @@ impl Writer<'_> {
                 if d == 1 {
                     return self.kept(id, k);
                 }
-                if let Some(old) = self.there(Kind::AtMost, &k.sum.divided(d)?) {
+                let sum = self.sum_of(&k)?;
+                if let Some(old) = self.there(Kind::AtMost, &sum.divided(d)?) {
                     return Ok(Got::Fact(old));
                 }
-                Ok(Got::Fact(self.total(&k, d)?))
+                Ok(Got::Fact(self.total(&k, sum, d)?))
             }
-            Tight::Exactly(d) if k.kind == Kind::Equal => Ok(Got::Fact(self.total(&k, d)?)),
+            Tight::Exactly(d) if k.kind == Kind::Equal => {
+                let sum = self.sum_of(&k)?;
+                Ok(Got::Fact(self.total(&k, sum, d)?))
+            }
             Tight::Exactly(_) => Err(Stop::Failed),
         }
     }
@@ -982,9 +1118,10 @@ impl Writer<'_> {
     }
 
     fn there_at(&self, kind: Kind, sum: &Sum) -> Option<usize> {
-        let at = *self.places.get(&Fast.hash_one((kind, sum)))?;
-        let f = self.facts.get(at)?.as_ref()?;
-        (f.kind == kind && f.sum == *sum).then_some(at)
+        let hash = Fast.hash_one((kind, sum));
+        let is =
+            |at: &usize| self.facts.get(*at).is_some_and(|f| f.as_ref().is_some_and(|f| f.kind == kind && f.sum.as_ref() == Some(sum)));
+        self.hashes.iter().enumerate().rev().filter(|h| *h.1 == hash).map(|h| h.0).find(is)
     }
 
     fn give(&mut self, n: usize) -> Res<Got> {
@@ -1042,9 +1179,11 @@ impl Writer<'_> {
             }
         }
         self.facts.truncate(facts);
-        for id in self.order.drain(order..) {
-            if let Some(got) = usize::try_from(id).ok().and_then(|n| self.got.get_mut(n)) {
-                *got = None;
+        self.sizes.truncate(facts);
+        self.hashes.truncate(facts);
+        for id in self.order.split_off(order) {
+            if let Some(own) = self.own_mut(id) {
+                own.got = None;
             }
         }
         done
@@ -1055,7 +1194,7 @@ impl Writer<'_> {
             return Ok(k);
         }
         let by = self.gather(by, Some(k))?;
-        if by.sum != x.modulo(k) {
+        if self.sum_of(&by)? != x.modulo(k) {
             return Err(Stop::Failed);
         }
         let most = Sum::number(some(1i128.checked_shl(k).and_then(|n| n.checked_sub(1)))?);
@@ -1080,7 +1219,7 @@ impl Writer<'_> {
             TermNode::Const(_) => {
                 // A number of the width: nothing to show.
                 let sum = self.value(t)?.scaled(sign)?.plus(&Sum::number(end), -1, None)?;
-                return Ok(Rc::new(Known { kind: Kind::AtMost, sum, from: Few::new() }));
+                return Ok(Rc::new(Known { kind: Kind::AtMost, sum: Some(sum), from: Vec::new() }));
             }
             _ => self.variable(t)?,
         };
@@ -1113,7 +1252,7 @@ impl Writer<'_> {
 
     /// What is at most 0 for both arms of the `if` with the factor `sign`, is so for the `if`.
     fn either(&mut self, v: usize, sign: i128, arms: [(Sum, Known); 2]) -> Res<Rc<Known>> {
-        let rest = |(arm, k): &(Sum, Known)| k.sum.plus(arm, sign.wrapping_neg(), None);
+        let rest = |(arm, k): &(Sum, Known)| self.sum_of(k)?.plus(arm, sign.wrapping_neg(), None);
         let (x, y) = (rest(&arms[0])?, rest(&arms[1])?);
         // The same for both: the larger bound.
         let less = x.less(&y)?.max(0);
@@ -1172,7 +1311,7 @@ impl Writer<'_> {
                         (*self.known(Said::Is(Kind::AtMost, square.scaled(-1)?))?).clone()
                     }
                 };
-                let low = if low.sum.less(&least.sum)? > 0 { low } else { least };
+                let low = if self.sum_of(&low)?.less(&self.sum_of(&least)?)? > 0 { low } else { least };
                 own = (square, low, high);
             }
             all = Some(match all {
@@ -1195,7 +1334,7 @@ impl Writer<'_> {
                 if of.as_number().is_some() {
                     places.push(None);
                 } else {
-                    let k = self.weaker(k, k.sum.clone())?;
+                    let k = self.at_most(k)?;
                     places.push(Some(self.place(&k)?));
                 }
             }
@@ -1250,14 +1389,15 @@ impl Writer<'_> {
                 places.iter().for_each(|p| self.at(*p));
                 return Ok(Got::Fact(self.known(Said::Is(Kind::Equal, x))?));
             }
-            Node::Unique(a, b, ..) => (a, b, PLAIN),
+            Node::Unique(of, _) => (&of[0], &of[1], PLAIN),
             _ => return Err(Stop::Failed),
         };
         let (a, b) = (self.lin(a)?, self.lin(b)?);
         self.tell(&a)?;
         self.tell(&b)?;
         let (q, r) = (self.def(Def::Quotient(a.clone(), b.clone()))?, self.def(Def::Remainder(a.clone(), b.clone()))?);
-        if let Node::Unique(_, _, x, y, facts) = node {
+        if let Node::Unique(of, facts) = node {
+            let [_, _, x, y] = &**of;
             let (x, y) = (self.lin(x)?, self.lin(y)?);
             self.tell(&x)?;
             self.tell(&y)?;
@@ -1358,7 +1498,7 @@ impl Writer<'_> {
 
     /// The value of a function less its value for the operands that equations give is 0.
     fn same(&mut self, what: &What, eqs: &[Rc<Known>]) -> Res<Known> {
-        let nothing = Known { kind: Kind::Equal, sum: Sum::default(), from: Few::new() };
+        let nothing = Known { kind: Kind::Equal, sum: None, from: Vec::new() };
         if eqs.iter().any(|e| e.kind != Kind::Equal) {
             return Err(Stop::Failed);
         }
@@ -1384,24 +1524,24 @@ impl Writer<'_> {
         if let Some((what, m)) = of {
             parts.push((Rc::new(self.same_function(&what, eqs)?), m));
         }
-        let mut all = nothing;
+        let (mut all, mut sum) = (nothing, Sum::default());
         for (k, m) in parts {
-            all.sum = all.sum.plus(&k.sum, m, None)?;
+            sum = sum.plus(&self.sum_of(&k)?, m, None)?;
             for (at, n) in &k.from {
                 all.from.push((*at, some(n.checked_mul(m))?));
             }
         }
+        all.sum = Some(sum);
         Ok(all)
     }
 
     fn same_function(&mut self, what: &What, eqs: &[Rc<Known>]) -> Res<Known> {
-        let nothing = Known { kind: Kind::Equal, sum: Sum::default(), from: Few::new() };
+        let nothing = Known { kind: Kind::Equal, sum: None, from: Vec::new() };
         let x = self.what(what)?;
-        let v = match x.vars().as_slice() {
-            [v] => *v,
-            [] => return Ok(nothing),
-            _ => return Err(Stop::Failed),
-        };
+        if x.as_number().is_some() {
+            return Ok(nothing);
+        }
+        let v = some(x.only_var())?;
         let mut d = some(self.defs.get(v))?.clone();
         let of: Vec<&mut Sum> = match &mut d {
             Def::Atom(_) | Def::Flag(_) => return Err(Stop::Failed),
@@ -1412,7 +1552,7 @@ impl Writer<'_> {
             return Err(Stop::Failed);
         }
         for (a, e) in of.into_iter().zip(eqs) {
-            *a = a.plus(&e.sum, -1, None)?;
+            *a = a.plus(&self.sum_of(e)?, -1, None)?;
         }
         let y = self.of_def(d.clone())?;
         let sum = x.plus(&y, -1, None)?;
@@ -1424,7 +1564,7 @@ impl Writer<'_> {
         }
         let mut places = Vec::new();
         for e in eqs {
-            places.push(if e.sum == Sum::default() { None } else { Some(self.place(e)?) });
+            places.push(if self.sum_of(e)? == Sum::default() { None } else { Some(self.place(e)?) });
         }
         self.tell_var(v)?;
         self.byte(SAME);
@@ -1477,7 +1617,7 @@ impl Writer<'_> {
             Node::Masks(m, k, x) => {
                 let x = self.lin(x)?;
                 let v = self.and(&Sum::number(*k), &x)?;
-                let [n] = v.vars()[..] else { return Err(Stop::Failed) };
+                let n = some(v.only_var())?;
                 self.tell_var(n)?;
                 self.byte(MASKS);
                 self.signed(*m)?;
@@ -1547,7 +1687,7 @@ impl Writer<'_> {
                     for (got, sign) in all.iter_mut().zip([-1i128, 1]) {
                         let Got::Fact(k) = got else { return Err(Stop::Failed) };
                         let mut t = (*t).clone();
-                        t.sum = t.sum.scaled(sign)?;
+                        t.sum = Some(self.sum_of(&t)?.scaled(sign)?);
                         t.from.iter_mut().for_each(|f| f.1 = f.1.wrapping_mul(sign));
                         *got = Got::Fact(self.both(k, &t)?);
                     }
@@ -1593,8 +1733,10 @@ impl Writer<'_> {
                 let eqs = [self.fact(facts[0])?, self.fact(facts[1])?];
                 if self.value(*count)?.as_number().is_some() {
                     // The reader knows the count too.
-                    let mut all = Known { kind: Kind::Equal, sum: value.plus(&is, -1, None)?, from: Few::new() };
-                    if all.sum == Sum::default() {
+                    let sum = value.plus(&is, -1, None)?;
+                    let same = sum == Sum::default();
+                    let mut all = Known { kind: Kind::Equal, sum: Some(sum), from: Vec::new() };
+                    if same {
                         return Ok(Got::Fact(Rc::new(all)));
                     }
                     if *op == Op::Shl || *c == 0 {
@@ -1620,9 +1762,9 @@ impl Writer<'_> {
                 }
                 let same = self.same_function(&What::Inner(*t), &eqs)?;
                 // A shift of the form by the number, which the equations made it.
-                let number = self.value(*count)?.plus(&eqs[1].sum, -1, None)?;
+                let number = self.value(*count)?.plus(&self.sum_of(&eqs[1])?, -1, None)?;
                 let shift = self.def(Def::Shift(*op, form.clone(), number))?;
-                let [n] = shift.vars()[..] else { return Err(Stop::Failed) };
+                let n = some(shift.only_var())?;
                 let ends = if *op == Op::ShrU { vec![self.end(facts[2], &form)?, self.end(facts[3], &form)?] } else { vec![] };
                 self.tell_var(n)?;
                 self.byte(SHIFTED);
@@ -1636,7 +1778,7 @@ impl Writer<'_> {
             Node::ShiftedLess(op, a, k, facts) => {
                 let (a, k) = (self.lin(a)?, self.lin(k)?);
                 let v = self.def(Def::Shift(*op, a.clone(), k))?;
-                let [n] = v.vars()[..] else { return Err(Stop::Failed) };
+                let n = some(v.only_var())?;
                 let ends = [self.end(facts[0], &a)?, self.end(facts[1], &a)?];
                 self.tell_var(n)?;
                 self.byte(MOVED);
@@ -1652,7 +1794,7 @@ impl Writer<'_> {
     fn both(&self, k: &Known, e: &Known) -> Res<Rc<Known>> {
         let mut from = k.from.clone();
         from.extend(e.from.iter().copied());
-        Ok(Rc::new(Known { kind: k.kind, sum: k.sum.plus(&e.sum, 1, None)?, from }))
+        Ok(Rc::new(Known { kind: k.kind, sum: Some(self.sum_of(k)?.plus(&self.sum_of(e)?, 1, None)?), from }))
     }
 
     /// `(a & b) - (b & a) = 0`.
@@ -1763,10 +1905,7 @@ impl Writer<'_> {
 
     /// The variable that the value of a term is.
     fn variable(&mut self, t: Tid) -> Res<usize> {
-        match self.value(t)?.vars().as_slice() {
-            [v] => Ok(*v),
-            _ => Err(Stop::Failed),
-        }
+        some(self.value(t)?.only_var())
     }
 
     /// What the operation of a term gives over the whole numbers.
@@ -1829,7 +1968,17 @@ impl Writer<'_> {
     /// What a variable of the solver is.
     fn of_solver(&mut self, v: usize) -> Res<Sum> {
         let trace = self.trace;
-        self.what(some(trace.vars.get(v))?)
+        if self.touching {
+            return self.what(some(trace.vars.get(v))?);
+        }
+        if let Some(Some(s)) = self.vars.get(v) {
+            return Ok(s.clone());
+        }
+        let s = self.what(some(trace.vars.get(v))?)?;
+        if let Some(own) = self.vars.get_mut(v) {
+            *own = Some(s.clone());
+        }
+        Ok(s)
     }
 
     fn factor(&mut self, f: &Factor) -> Res<Sum> {

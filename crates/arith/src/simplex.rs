@@ -7,7 +7,6 @@
 //! cancel and a number above 0 is left that would have to be at most 0, there is no solution.
 //! A bound that the search asks for ([`Table::bounds`]) is read off a constraint too.
 
-use crate::few::Few;
 use crate::linear::{Answer, Deps, Row, ALWAYS};
 use crate::num::{gcd, Lin, Map};
 use crate::trace::{Beside, Trace, Why};
@@ -51,7 +50,7 @@ pub(crate) struct Table {
     /// The quantities by number: the terms of a sum, the first with a positive coefficient.
     numbers: Map<Vec<(usize, i128)>, usize>,
     /// The terms of each.
-    terms: Vec<Few<(usize, i128), 3>>,
+    terms: Vec<Vec<(usize, i128)>>,
     lower: Vec<Bound>,
     upper: Vec<Bound>,
     /// Where a quantity is: a column or, counted down from the greatest number, a line.
@@ -183,7 +182,7 @@ impl Table {
             self.lines.push(sum);
         }
         self.numbers.insert(terms.to_vec(), self.lower.len());
-        self.terms.push(terms.iter().copied().collect());
+        self.terms.push(terms.to_vec());
         self.lower.push(None);
         self.upper.push(None);
         Some(self.lower.len().saturating_sub(1))
@@ -379,7 +378,7 @@ mod tests {
     }
 
     fn row(seed: &mut u64) -> Row {
-        let mut terms = Few::new();
+        let mut terms = Vec::new();
         for v in 0..4 {
             let a = random(seed, 7) - 3;
             if a != 0 && (random(seed, 2) == 0 || terms.is_empty()) {

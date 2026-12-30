@@ -1,8 +1,6 @@
 //! The numbers of the solver: checked integers with an infinity for bounds, linear forms
 //! over the solver's variables, and polynomials modulo a power of two.
 
-use crate::few::Few;
-
 /// Bounds and values at least this large in magnitude count as infinite: a bound only ever
 /// moves outwards when it is rounded to an infinity, so it stays valid. The product of two
 /// 64-bit numbers is below it.
@@ -41,13 +39,13 @@ pub(crate) fn scale_bound(a: i128, bound: i128) -> i128 {
 /// `sum coef * var + k`, with `terms` sorted by variable and free of zero coefficients.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Lin {
-    pub terms: Few<(usize, i128), 3>,
+    pub terms: Vec<(usize, i128)>,
     pub k: i128,
 }
 
 impl Lin {
     pub fn constant(k: i128) -> Lin {
-        Lin { terms: Few::new(), k }
+        Lin { terms: Vec::new(), k }
     }
 
     pub fn var(v: usize) -> Lin {
@@ -78,7 +76,7 @@ impl Lin {
             _ => c.checked_mul(m),
         };
         let (mut a, mut b) = (self.terms.iter().peekable(), other.terms.iter().peekable());
-        let mut terms = Few::with_capacity(self.terms.len().saturating_add(other.terms.len()));
+        let mut terms = Vec::with_capacity(self.terms.len().saturating_add(other.terms.len()));
         loop {
             let (v, c) = match (a.peek().copied(), b.peek().copied()) {
                 (Some(&(va, ca)), Some(&(vb, cb))) if va == vb => {

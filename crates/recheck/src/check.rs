@@ -5,13 +5,13 @@ use vow_core::written::Reason;
 use vow_core::{Diag, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
-use crate::decide::{certificate, follows};
+use crate::decide::{certificate, follows, untold};
 use crate::env::*;
 use crate::facts::{Atoms, Written};
 use crate::known::Types;
 use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
 use crate::member::{asked, asked_of, Known};
-use crate::numbers::{Fact, Number};
+use crate::numbers::{Fact, Number, Rel};
 use crate::question::planned;
 use crate::termination;
 
@@ -820,7 +820,7 @@ impl<'g> Checker<'g> {
                 };
                 let less = is_true(I64_LT, &self.m.rebind(&m, args, lift)?, &self.m.shift(&m, since)?);
                 if self.proved(ctx, &less)? != Some(true) {
-                    return err(E_ROUNDS, *span, "cannot show that the measure of the loop gets smaller here");
+                    return self.unproved(E_ROUNDS, *span, "cannot show that the measure of the loop gets smaller here");
                 }
                 Ok(())
             }
@@ -875,6 +875,7 @@ impl<'g> Checker<'g> {
     }
 
     fn why(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Why> {
+        untold();
         self.m.left_a_call();
         for form in [Written::Light, Written::Short] {
             let why = self.proved_in(ctx, goal, form, false)?;
@@ -904,6 +905,19 @@ impl<'g> Checker<'g> {
         Ok(Why::Unproved)
     }
 
+    /// The error for a goal that [`Checker::why`] just found no proof of: this one, unless the solver has a proof that it could not write down.
+    pub(crate) fn unproved<T>(&self, code: &'static str, span: Span, msg: impl Into<String>) -> R<T> {
+        if untold() {
+            return err(
+                E_GAVE_UP,
+                span,
+                "the solver proves this, but its proof has too many steps or too large numbers to be followed; not verified. \
+                 State a step of the proof in front of it",
+            );
+        }
+        err(code, span, msg)
+    }
+
     /// Whether `goal` is an equation of numbers or of truth values whose sides are equal by definition.
     fn equal(&self, ctx: &mut Ctx, goal: &TermRef) -> R<bool> {
         if let Term::Eq { ty, lhs, rhs, .. } = &*self.m.whnf(ctx, goal)? {
@@ -919,7 +933,7 @@ impl<'g> Checker<'g> {
         let why = self.why(ctx, goal)?;
         match why {
             Why::Equal | Why::Facts(..) => {}
-            Why::Unproved => return err(E_AUTO_UNPROVED, span, "the solver did not prove the goal of `auto`"),
+            Why::Unproved => return self.unproved(E_AUTO_UNPROVED, span, "the solver did not prove the goal of `auto`"),
             Why::NoFact => return err(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact"),
         }
         if let Some(all) = &self.m.g.reasons {
@@ -983,7 +997,7 @@ impl<'g> Checker<'g> {
         let zero = mk(Term::Int { value: 0, span: Span::NONE });
         for goal in [is_true(I64_LT, &next, &now), is_true(I64_LE, &zero, &next)] {
             if self.proved(ctx, &goal)? != Some(true) {
-                return err(E_DECREASES_UNPROVED, span, format!("cannot show that the measure of `{name}` decreases here"));
+                return self.unproved(E_DECREASES_UNPROVED, span, format!("cannot show that the measure of `{name}` decreases here"));
             }
         }
         Ok(())
@@ -1025,36 +1039,35 @@ fn proved_from_fewer(hyps: &[Fact], tests: &[usize], goal: &Fact) -> Option<Vec<
 }
 
 /// Asks the solver, first with the hypotheses nearest to the goal, then with about four
-/// times as many, and so on, last with all of them. The distance of a hypothesis is the
-/// number of steps from the goal through hypotheses that share an unknown. Dropping
-/// hypotheses only weakens what is assumed, so a proof from some of them is a proof; and
-/// the last attempt is the solver on all of them, so no proof is lost. The places of those that it was proved from.
+/// times as many, and so on. The distance of a hypothesis is the number of steps from the goal
+/// through hypotheses that share an unknown. Dropping hypotheses only weakens what is assumed, so
+/// a proof from some of them is a proof. Those that nothing connects with the goal say something about it
+/// only when they contradict each other, which is asked last. The places of those that it was proved from.
 fn prove(hyps: &[Fact], goal: &Fact) -> Option<Vec<usize>> {
+    // A fact that is there twice is taken once.
+    let mut seen: std::collections::HashSet<&Fact, crate::env::Fast> = Default::default();
+    let own: Vec<usize> = (0..hyps.len()).filter(|i| seen.insert(&hyps[*i])).collect();
     let dist = distances(hyps, goal);
-    let reach = |limit: usize| dist.iter().filter(|d| **d <= limit).count();
-    let farthest = dist.iter().copied().filter(|d| *d != usize::MAX).max().unwrap_or(0);
-    let mut wanted = 8;
-    let mut limit = 0;
-    if hyps.len() > wanted {
-        loop {
-            while limit < farthest && reach(limit) < wanted {
-                limit += 1;
-            }
-            let n = reach(limit);
-            if n == hyps.len() {
-                break;
-            }
-            let near: Vec<usize> = (0..hyps.len()).filter(|i| dist[*i] <= limit).collect();
-            if follows(&near.iter().map(|i| hyps[*i].clone()).collect::<Vec<_>>(), goal) {
-                return Some(near);
-            }
-            if limit == farthest {
-                break;
-            }
-            wanted = n.saturating_mul(4);
+    let within = |limit: usize| own.iter().copied().filter(|i| dist[*i] <= limit).collect::<Vec<usize>>();
+    let farthest = own.iter().map(|i| dist[*i]).filter(|d| *d != usize::MAX).max().unwrap_or(0);
+    let (mut wanted, mut limit) = (8, if own.len() <= 8 { farthest } else { 0 });
+    loop {
+        let mut near = within(limit);
+        while limit < farthest && near.len() < wanted {
+            limit += 1;
+            near = within(limit);
         }
+        if follows(near.iter().map(|i| &hyps[*i]), goal) {
+            return Some(near);
+        }
+        if limit == farthest {
+            break;
+        }
+        wanted = near.len().saturating_mul(4);
     }
-    follows(hyps, goal).then(|| (0..hyps.len()).collect())
+    let rest: Vec<usize> = own.into_iter().filter(|i| dist[*i] == usize::MAX).collect();
+    let never = Fact { rel: Rel::Eq, lhs: Number::Const(0), rhs: Number::Const(1), holds: true };
+    (!rest.is_empty() && follows(rest.iter().map(|i| &hyps[*i]), &never)).then_some(rest)
 }
 
 /// The distance of each hypothesis from the goal: 0 without unknowns, 1 when it shares one
@@ -1116,8 +1129,8 @@ fn finds_type(t: &Term) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{distances, follows, prove};
-    use crate::numbers::Rel;
-    use crate::numbers::{Fact, Number};
+
+    use crate::numbers::{Fact, Number, Rel};
 
     fn lt(a: Number, b: Number) -> Fact {
         Fact { rel: Rel::Lt, lhs: a, rhs: b, holds: true }

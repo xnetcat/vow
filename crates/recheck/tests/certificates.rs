@@ -81,6 +81,50 @@ fn every_proof_is_told_and_followed() {
     assert!(count.iter().all(|n| *n > 300), "{count:?}");
 }
 
+/// A question about two unknowns and numbers near the ends of the width, near 0, and powers of two.
+fn far(rng: &mut Rng, bits: u32) -> (Vec<Asked>, Asked) {
+    let term = |rng: &mut Rng| {
+        let near = rng.below(4) as i64;
+        let k = common::c(match rng.below(4) {
+            0 => common::max_of(bits) - near,
+            1 => common::min_of(bits) + near,
+            2 => 1 << rng.below(u64::from(bits) - 1),
+            _ => near - 2,
+        });
+        let x = common::a(rng.below(2) as u32);
+        match rng.below(8) {
+            0 | 1 => x,
+            2 => k,
+            3 => common::add(x, k),
+            4 => common::sub(x, k),
+            5 => common::shl(x, k),
+            6 => common::mul(x, k),
+            _ => common::shr_u(x, k),
+        }
+    };
+    let fact = |rng: &mut Rng| {
+        let (l, r) = (term(rng), term(rng));
+        match rng.below(5) {
+            0 => common::eq(l, r),
+            1 | 2 => common::lt(l, r),
+            _ => common::le(l, r),
+        }
+    };
+    let hyps = (0..1 + rng.below(3)).map(|_| fact(rng)).collect();
+    (hyps, fact(rng))
+}
+
+/// There a sum of facts may be too large on the way to what is a small number in the end.
+#[test]
+fn a_proof_near_the_ends_is_told_and_followed() {
+    for bits in [32, 63, 64] {
+        let mut rng = Rng::new(5 + u64::from(bits));
+        let questions = (0..10_000).map(|_| far(&mut rng, bits));
+        let count = questions.filter(|(hyps, goal)| told(bits, hyps, goal).is_some()).count();
+        assert!(count > 2_000, "{count}");
+    }
+}
+
 /// The hardest questions of the library and the examples, and one in a hundred of the others (`questions.txt`).
 #[test]
 fn the_questions_of_the_library_are_told_and_followed() {

@@ -556,7 +556,7 @@ declaration for which the kernel has to write more than 1,000,000 parts in all, 
 What a computation makes is limited by the steps alone. A declaration that uses up all 20,000,000 can take about 1 GB: with `fn e1(x: i64) -> i64 { e0(x) +% e0(x) }` and so on up to `e22`, a proof about `e22(x)` does.
 
 The second checker has 40,000,000 steps for a declaration (`E2691`), and its steps nest at most 200,000 deep (`E2690`). The message says what to do: split the declaration, or state in between what a
-part of it computes to.
+part of it computes to. `E2691` also says that the solver has a proof that the second checker cannot follow, because it has too many steps or too large numbers: state a step of it in front of it.
 
 ## 4. Modules and packages
 
@@ -2334,8 +2334,9 @@ makes a wrong message and proves nothing.
 `auto` is accepted when the solver proves that the goal follows from the facts among the
 hypotheses for every assignment of 64-bit values to the unknowns, under the wrapping semantics of
 5.2. The solver is sound and incomplete. It is first given the hypotheses nearest the goal, then
-more, and finally all of them; each attempt uses a subset of the real hypotheses, so whatever it
-proves follows from the full set. A branch condition is a hypothesis in the branch (`if c with h`
+more, up to all that share an unknown with it, directly or through others. The rest can prove it
+only by contradicting each other, which is asked last. Each attempt uses a subset of the real
+hypotheses, so whatever it proves follows from the full set. A branch condition is a hypothesis in the branch (`if c with h`
 names it; `auto` uses it anyway).
 
 | It decides over | |
@@ -3418,7 +3419,7 @@ code is missing here):
 | `E2660` | A member of a `rec` group that is a `fn` without a measure, or not of the same kind as the others |
 | `E2661` | An argument for a member of an interface that is not the one of the type, or a function recorded as a member that has another type |
 | `E2690` | Terms nested beyond the rechecker's limit; not verified |
-| `E2691` | The reduction budget ran out; not verified |
+| `E2691` | The reduction budget ran out, or a proof of the solver is too long to be followed; not verified |
 | `E2700` | A thread whose stack has no bound, with `vow check --stack --most` |
 | `E2701` | A thread that may need more stack than `vow check --stack --most` allows |
 | `E2702` | A proc that says that it ends, or that only its loops go on `forever`, and does something of which that is not known |

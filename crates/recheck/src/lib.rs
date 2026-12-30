@@ -80,6 +80,8 @@ pub mod codes;
 mod compile;
 mod computed;
 mod decide;
+#[doc(hidden)]
+pub use decide::certificates_from;
 mod ends;
 mod env;
 mod eval;

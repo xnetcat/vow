@@ -6,6 +6,7 @@ use crate::linear::{Answer, Deps, Linear, Row, ALWAYS};
 use crate::num::{clip, div_ceil, div_floor, inverse, is_infinite, scale_bound, Lin, Map, Poly, Set, INF};
 use crate::trace::{Beside, Factor, Id, Node, Op, Out, Parts, TermNode, Tid, Tight, Trace, What, Why, PLAIN};
 use crate::{Budget, Exact, Expr, Fact, Rel};
+use std::collections::hash_map::Entry;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -502,39 +503,51 @@ impl<'b> Solver<'b> {
     /// forms that `known` shows to be equal, adds that they are equal to the definitions.
     /// Whether there were any that `known` does not say.
     fn congruences(&mut self, known: &Linear) -> Option<bool> {
-        let mut keys: Vec<(usize, Key)> = self.vars.iter().map(|(k, v)| (*v, k.clone())).collect();
+        let mut keys: Vec<(usize, &Key)> = self.vars.iter().filter(|(k, _)| k.is_operation()).map(|(k, v)| (*v, k)).collect();
         keys.sort_unstable_by_key(|k| k.0);
-        type First = (usize, Key, Vec<(Lin, Lin, Id)>);
+        type First = (usize, Vec<(Lin, Lin, Id)>);
         let mut first: Map<Key, First> = Map::default();
         let mut found = Vec::new();
         for (v, key) in keys {
             let mut whys = Vec::new();
+            let (trace, budget) = (&mut self.trace, &mut self.budget);
             let mut same = |l: &Lin| {
                 // Out of steps: the next charge says so.
-                let _ = self.budget.charge(l.terms.len());
+                let _ = budget.charge(l.terms.len());
                 // reduced - l = 0
-                let row = known.reduced(&Row::always(l.clone(), PLAIN), &mut self.trace)?;
-                whys.push((l.clone(), row.lin.clone(), row.why.0));
+                let row = known.reduced(&Row::always(l.clone(), PLAIN), trace)?;
+                if trace.on {
+                    whys.push((l.clone(), row.lin.clone(), row.why.0));
+                }
                 Some(row.lin)
             };
             let Some(new) = key.with(&mut same) else { continue };
-            match first.get(&new) {
-                Some((u, other, from)) => {
-                    let lin = Lin::var(*u).add_scaled(&Lin::var(v), -1);
-                    let why = if self.trace.on { self.congruent((*u, other), from, (v, &key), &whys) } else { PLAIN };
-                    found.extend(lin.map(|l| (l, why)));
+            match first.entry(new) {
+                Entry::Occupied(e) => {
+                    let (u, from) = e.get();
+                    found.push((*u, v, self.trace.on.then(|| (from.clone(), whys))));
                 }
-                None => {
-                    first.insert(new, (v, key, whys));
+                Entry::Vacant(e) => {
+                    e.insert((v, whys));
                 }
             }
         }
-        found.retain(|(l, _)| {
-            let same = known.reduced(&Row::always(l.clone(), PLAIN), &mut Trace::default());
+        found.retain(|(u, v, _)| {
+            let l = Lin::var(*u).add_scaled(&Lin::var(*v), -1);
+            let same = l.and_then(|l| known.reduced(&Row::always(l, PLAIN), &mut Trace::default()));
             same.is_none_or(|r| r.lin.as_const() != Some(0))
         });
         let any = !found.is_empty();
-        self.defs.eqs.extend(found.into_iter().map(|(l, why)| Row::always(l, why)));
+        for (u, v, whys) in found {
+            let why = whys.map_or(PLAIN, |(from, to)| {
+                let key = |n: usize| self.vars.iter().find(|k| *k.1 == n).map(|k| k.0.clone());
+                match key(u).zip(key(v)) {
+                    Some((x, y)) => self.congruent((u, &x), &from, (v, &y), &to),
+                    None => PLAIN,
+                }
+            });
+            self.defs.eqs.extend(Lin::var(u).add_scaled(&Lin::var(v), -1).map(|l| Row::always(l, why)));
+        }
         Some(any)
     }
 
@@ -807,7 +820,7 @@ impl<'b> Solver<'b> {
         // left out.
         let Some(d) = lhs.lin.add_scaled(&rhs.lin, -1) else { return Some(None) };
         // The two values less each other, plus this, is d; and the same turned.
-        let more = |sign: i128| vec![(lhs.why, sign.saturating_neg()), (rhs.why, sign)];
+        let more = |sign: i128| said([(lhs.why, sign.saturating_neg()), (rhs.why, sign)]);
         let how = |sign: i128| How::Piece(at, more(sign));
         let first = |sign: i128| How::Piece(0, more(sign));
         let c = match (f.rel, f.holds) {
@@ -879,8 +892,8 @@ impl<'b> Solver<'b> {
         let Some(l) = exact else { return Some(None) };
         // The result for the terms less that for the forms is the sum of these.
         let more: Parts = match op {
-            Exact::Add => vec![(a.why, 1), (b.why, 1)],
-            Exact::Sub => vec![(a.why, 1), (b.why, -1)],
+            Exact::Add => said([(a.why, 1), (b.why, 1)]),
+            Exact::Sub => said([(a.why, 1), (b.why, -1)]),
             Exact::Mul => self.product_whys(&a, &b),
         };
         let turned = |sign: i128| more.iter().map(|&(id, m)| (id, m.saturating_mul(sign))).collect::<Parts>();
@@ -951,7 +964,7 @@ impl<'b> Solver<'b> {
     fn product_whys(&mut self, a: &Term, b: &Term) -> Parts {
         let one = if a.why == PLAIN { PLAIN } else { self.trace.add(|| Node::Times(a.why, Factor::Value(b.of))) };
         let other = if b.why == PLAIN { PLAIN } else { self.trace.add(|| Node::Times(b.why, Factor::Lin(a.lin.clone()))) };
-        vec![(one, 1), (other, 1)]
+        said([(one, 1), (other, 1)])
     }
 
     /// What the key of a variable says that it is, or is congruent to. `None` for what is not an operation of forms.
@@ -1085,7 +1098,7 @@ impl<'b> Solver<'b> {
     }
 
     /// That `2^bits` divides the value of the term `of` less what its operation gives, plus `more`.
-    fn wrapping(&mut self, of: Tid, more: Parts) -> Id {
+    fn wrapping(&mut self, of: Tid, more: impl IntoIterator<Item = (Id, i128)>) -> Id {
         let own = self.trace.wrap(of);
         self.trace.divides(self.bits, || [(own, 1)].into_iter().chain(more))
     }
@@ -1106,6 +1119,9 @@ impl<'b> Solver<'b> {
     fn choice(&mut self, c: &Fact, of: Tid, a: Term, b: Term) -> Option<Term> {
         let ((alo, ahi), (blo, bhi)) = (self.range(&a.lin), self.range(&b.lin));
         let mut bound = |greatest: bool| {
+            if !self.trace.on {
+                return PLAIN;
+            }
             let sign: i128 = if greatest { 1 } else { -1 };
             let [x, y] = [&a, &b].map(|t| {
                 let mut parts = self.range_parts(&t.lin, greatest);
@@ -1131,7 +1147,7 @@ impl<'b> Solver<'b> {
                 None => None,
             };
             // The value less the arm is 0.
-            let how = How::Piece(at, vec![(why, -1), (y.why, 1)]);
+            let how = How::Piece(at, said([(why, -1), (y.why, 1)]));
             let same = x.add_scaled(&y.lin, -1).map(|l| Con::Eq(l, how));
             alts.push(Con::All(known.into_iter().chain(same).collect()));
         }
@@ -1275,7 +1291,7 @@ impl<'b> Solver<'b> {
     }
 
     fn sum(&mut self, of: Tid, a: Term, b: Term, sign: i128) -> Option<Term> {
-        let by = self.wrapping(of, vec![(a.why, 1), (b.why, sign)]);
+        let by = self.wrapping(of, [(a.why, 1), (b.why, sign)]);
         let found = match a.lin.add_scaled(&b.lin, sign) {
             Some(exact) => self.fit(exact, of, by)?,
             None => {
@@ -1697,7 +1713,7 @@ impl<'b> Solver<'b> {
             if let Some(room) = b.add_scaled(a, -1) {
                 if let Some(less) = self.at_least(&room, 1)? {
                     let zero = Lin::constant(0);
-                    let block = self.trace.add(|| Node::Unique(a.clone(), b.clone(), zero.clone(), a.clone(), [PLAIN, from, less]));
+                    let block = self.trace.add(|| Node::Unique([a, b, &zero, a].map(Lin::clone).into(), [PLAIN, from, less]));
                     let why = self.trace.piece(block, u32::from(rem));
                     return Some(width(self, if rem { a } else { &zero }, why));
                 }
@@ -1719,7 +1735,7 @@ impl<'b> Solver<'b> {
                     }
                 }
                 if all {
-                    let block = self.trace.add(|| Node::Unique(a.clone(), b.clone(), x.clone(), y.clone(), facts));
+                    let block = self.trace.add(|| Node::Unique([a, b, &x, &y].map(Lin::clone).into(), facts));
                     let why = self.trace.piece(block, u32::from(rem));
                     return Some(width(self, if rem { &y } else { &x }, why));
                 }
@@ -1890,6 +1906,11 @@ fn is_plain(f: &Form) -> bool {
         Form::All(fs) => fs.iter().all(is_plain),
         Form::Any(_) => false,
     }
+}
+
+/// The facts that say something, with their factors.
+fn said<const N: usize>(all: [(Id, i128); N]) -> Parts {
+    all.into_iter().filter(|p| p.0 != PLAIN).collect()
 }
 
 /// The number of the width that begins at `min` which is congruent to `x`.

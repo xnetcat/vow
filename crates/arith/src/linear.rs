@@ -239,7 +239,7 @@ mod tests {
     use super::*;
 
     fn row(terms: &[(usize, i128)], k: i128, deps: Deps) -> Row {
-        Row { lin: Lin { terms: terms.iter().copied().collect(), k }, deps, why: Beside(PLAIN) }
+        Row { lin: Lin { terms: terms.to_vec(), k }, deps, why: Beside(PLAIN) }
     }
 
     fn says(l: &Linear, of: &Lin) -> Option<Result<(), Deps>> {

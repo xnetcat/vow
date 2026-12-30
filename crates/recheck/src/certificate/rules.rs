@@ -244,7 +244,8 @@ impl Reader<'_> {
         })
     }
 
-    /// Names a value, which says nothing about it. The kinds are those of [`Var`] in order, with one for each shift.
+    /// Names a value, which says nothing about it. The kinds are those of [`Var`] in order, with one for each shift. An `if` has the condition
+    /// of another one.
     fn define(&mut self) -> Option<bool> {
         let kind = self.byte()?;
         let v = match kind {
@@ -259,6 +260,11 @@ impl Reader<'_> {
             8 => Var::Shift(Op::Shl, self.poly()?, self.poly()?),
             9 => Var::Shift(Op::ShrU, self.poly()?, self.poly()?),
             10 => Var::Shift(Op::ShrS, self.poly()?, self.poly()?),
+            11 => {
+                let (like, _) = self.var_at()?;
+                let Var::If(c, ..) = self.vars.get(like)?.clone() else { return None };
+                Var::If(c, self.poly()?, self.poly()?)
+            }
             _ => return None,
         };
         self.var(v)?;
