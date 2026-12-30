@@ -150,8 +150,9 @@ impl Finder<'_> {
         let Some((parts, n, k)) = self.parts(a) else { return Meets::Maybe };
         let mut parts = parts[..n].iter();
         if let Op::V(_) = root {
-            // The index with a shift comes first, and is no address.
-            if parts.clone().skip(usize::from(a.shift != 0)).filter(|p| **p == root).count() != 1 {
+            // The index with a shift comes first, and is no address: as the root it would be counted twice.
+            let index = usize::from(a.shift != 0);
+            if parts.clone().take(index).any(|p| *p == root) || parts.clone().skip(index).filter(|p| **p == root).count() != 1 {
                 return Meets::Maybe;
             }
         }
@@ -276,8 +277,9 @@ impl Finder<'_> {
         let near = |i: &Inst, (root, at): Word| {
             i.access().and_then(|(a, _)| self.word(a)).is_some_and(|(r, k)| r == root && k.wrapping_sub(at).unsigned_abs() <= NEAR as u64)
         };
-        // What comes behind a call may not run.
-        let goes_on = |i: &&Inst| !matches!(i, Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. });
+        // What comes behind a call may not run, nor what comes behind a test that ends the program: the address may be good only because
+        // the sum fits.
+        let goes_on = |i: &&Inst| !i.effect() || matches!(i, Inst::Store { .. } | Inst::StoreAs { .. });
         if self.f.blocks[b as usize].insts.iter().take_while(goes_on).any(|i| near(i, word)) {
             return true;
         }
@@ -394,6 +396,11 @@ mod tests {
     /// `do { n = [p]; [p + 8 n + 16] = p; [p] = n + 1; WHAT; i = i - 1 } while (0 < i)`, where `p` is a parameter of the loop. `what` gets `p`, `n`
     /// and the number of the loop.
     fn filled(what: impl Fn(V, V, V) -> Vec<Inst>) -> (Fun, bool) {
+        filled_behind(|_, _| vec![], what)
+    }
+
+    /// The same with `first`, which gets `p` and the number of the loop, in front of the read.
+    fn filled_behind(first: impl Fn(V, V) -> Vec<Inst>, what: impl Fn(V, V, V) -> Vec<Inst>) -> (Fun, bool) {
         let mut f = Fun::default();
         let [given, times, p, i, n, more, less, at] = [(); 8].map(|()| f.fresh());
         f.params = vec![given, times];
@@ -401,11 +408,12 @@ mod tests {
         let v = Op::V;
         let turn = |p, i| Edge { to: 1, args: vec![p, i] };
         f.add_block(vec![], vec![], Term::Jmp(turn(v(given), v(times))));
-        let mut insts = vec![
+        let mut insts = first(p, i);
+        insts.extend([
             Inst::Load { wide: true, dst: n, addr: Addr::of(v(p)) },
             Inst::Bin { op: BinOp::Add, dst: at, a: v(p), b: Op::I(16) },
             Inst::Store { wide: true, addr: Addr { index: v(n), shift: 3, ..Addr::of(v(at)) }, val: v(p) },
-        ];
+        ]);
         insts.push(Inst::Bin { op: BinOp::Add, dst: more, a: v(n), b: Op::I(1) });
         insts.push(Inst::Store { wide: true, addr: Addr::of(v(p)), val: v(more) });
         insts.extend(what(p, n, i));
@@ -456,6 +464,42 @@ mod tests {
         for what in all {
             let (f, changed) = filled(what);
             assert!(!changed && f.blocks[1].params.len() == 2, "{f:?}");
+        }
+    }
+
+    /// The address may be good only because the program goes on.
+    #[test]
+    fn nothing_is_read_in_front_of_what_may_end_the_program() {
+        let all: [&dyn Fn(V) -> Inst; 4] = [
+            &|i| Inst::Fits { op: BinOp::Add, a: Op::V(i), b: Op::I(1), text: 64 },
+            &|i| Inst::Check { wide: true, addr: Op::V(i) },
+            &|i| Inst::Update { op: BinOp::Add, addr: Addr::of(Op::I(64)), val: Op::V(i), text: Some(64) },
+            &|_| Inst::Call { func: 1, args: vec![], rets: vec![] },
+        ];
+        for stop in all {
+            assert!(!filled_behind(|_, i| vec![stop(i)], |_, _, _| vec![]).1, "{:?}", stop(1));
+        }
+        // A write does not end it.
+        assert!(filled_behind(|p, _| vec![store(p, Op::I(0), 64)], |_, _, _| vec![]).1);
+    }
+
+    /// `n + (n << k)` and a constant is an address in which `n` stands twice.
+    #[test]
+    fn a_root_that_is_the_index_too_says_nothing() {
+        let mut f = Fun::default();
+        let [given, n, dst] = [(); 3].map(|()| f.fresh());
+        f.params = vec![given];
+        let and = Inst::Bin { op: BinOp::And, dst: n, a: Op::V(given), b: Op::I(0xFFF0) };
+        f.add_block(vec![], vec![and, Inst::Load { wide: true, dst, addr: Addr::of(Op::V(n)) }], Term::Ret(vec![]));
+        let def = vec![(NONE, u32::MAX), (0, 0), (0, 1)];
+        let x = Finder { f: &mut f, funcs: &[], def, length: vec![false; 3], known: Map::default(), plan: Plan::default(), left: 0, around: NONE };
+        let word = (Op::V(n), 0);
+        assert!(matches!(x.meets(&Addr::of(Op::V(n)), Elem::Word, word), Meets::It));
+        for shift in 1..=3 {
+            for disp in [0, 8, 64] {
+                let twice = Addr { index: Op::V(n), shift, disp, ..Addr::of(Op::V(n)) };
+                assert!(matches!(x.meets(&twice, Elem::Word, word), Meets::Maybe), "{twice:?}");
+            }
         }
     }
 }

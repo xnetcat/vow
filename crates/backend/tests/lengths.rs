@@ -209,3 +209,37 @@ fn lengths_in_random_loops() {
     println!("{} programs", programs.len());
     programs.chunks(500).for_each(|p| drop(check_all(p)));
 }
+
+/// A loop that ends the program before it looks at the length for the first time: until then nobody has said that there is one at this address.
+#[test]
+fn a_length_behind_a_stop_is_not_read_before_it() {
+    const TEXT: i64 = 8192;
+    let mut pb = ProgramBuilder::new();
+    let turn = pb.declare("turn", &[Ty::I64; 3], Ty::I64);
+    pb.define(turn, |fb, a| {
+        let (i, p, x) = (a[0].clone(), a[1].clone(), a[2].clone());
+        // Of a number that nobody knows, so that the test stays in the loop.
+        let sum = prim(PrimOp::AddOrStop, vec![x, load64(int(NEXT - 8)), int(TEXT)]);
+        let next = fb.let_(Ty::I64, sum, |fb, x| {
+            fb.let_(Ty::I64, len(&p), |fb, n| {
+                let put = store64(element(&p, n.clone()), x.clone());
+                let longer = store64(p.clone(), add(n, int(1)));
+                let next = call(turn, vec![sub(i.clone(), int(1)), p.clone(), x]);
+                let next = fb.seq(longer, next);
+                fb.seq(put, next)
+            })
+        });
+        if_(lt(int(0), i), next, a[2].clone(), Ty::I64)
+    });
+    // One loop over a good address, and one over an address far behind the memory, where the first sum does not fit.
+    let main = pb.func("main", &[], Ty::I64, |fb, _| {
+        let run = |k: i64| print(call(turn, vec![load64(int(NEXT)), load64(int(NEXT + 8 * k)), load64(int(NEXT + 8 * k + 8))]));
+        let last = fb.seq(run(3), int(0));
+        let last = fb.seq(print(len(&int(FIRST))), last);
+        fb.seq(run(1), last)
+    });
+    let mut p = pb.finish(main);
+    let words = [1, 9, FIRST, 5, 1 << 50, i64::MAX];
+    p.data = vec![(NEXT - 8, words.into_iter().flat_map(i64::to_le_bytes).collect()), message(TEXT, &format!("{STOPPED}the sum\n"))];
+    assert_eq!(String::from_utf8(check("a length behind a stop", p).output).unwrap(), "14\n9\n");
+}
