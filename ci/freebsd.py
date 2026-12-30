@@ -152,6 +152,7 @@ sysctl kern.corefile=/dev/null kern.coredump=0 > /dev/null
 # `kcmp` of a process with itself, by which locks of files know their file, has to work without the right to look into other processes.
 sysctl security.bsd.unprivileged_proc_debug=0 > /dev/null
 export ASSUME_ALWAYS_YES=yes
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin"
 pkg install @PACKAGES@ > /results/packages 2>&1 &&
   pkg install "$(python3 -c 'import sys; print("py3%d-sqlite3" % sys.version_info[1])')" >> /results/packages 2>&1 ||
   { say "FAILED packages"; tail -5 /results/packages; }
