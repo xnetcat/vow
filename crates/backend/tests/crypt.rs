@@ -2,12 +2,16 @@
 
 mod common;
 use common::*;
+use vow_ir::processor;
 
 /// Where the operands are in the memory.
 const KEYS: i64 = 4096;
 const COUNTER: i64 = 4400;
 const STATE: i64 = 4432;
 const DATA: i64 = 8192;
+
+/// What the processor has when it has all of these instructions.
+const ALL: i64 = processor::AES | processor::SHA256 | processor::SHA1 | processor::SHA512 | processor::FOLD;
 
 /// Bytes in the memory before the operation, the operation, and which bytes are printed after its result.
 struct Case {
@@ -31,6 +35,22 @@ fn multiply(sum: Vec<u8>, powers: Vec<u8>, data: Vec<u8>) -> Case {
 fn digest(state: Vec<u8>, data: Vec<u8>) -> Case {
     let args = vec![STATE, DATA, data.len() as i64];
     Case { before: vec![(STATE, state), (DATA, data)], op: SysOp::Digest, args, shows: (STATE, 48) }
+}
+
+fn digest1(state: Vec<u8>, data: Vec<u8>) -> Case {
+    let args = vec![STATE, DATA, data.len() as i64];
+    Case { before: vec![(STATE, state), (DATA, data)], op: SysOp::Digest1, args, shows: (STATE, 32) }
+}
+
+fn digest512(state: Vec<u8>, data: Vec<u8>) -> Case {
+    let args = vec![KEYS, DATA, data.len() as i64];
+    Case { before: vec![(KEYS, state), (DATA, data)], op: SysOp::Digest512, args, shows: (KEYS, 80) }
+}
+
+/// `at`: how far the data is from a multiple of 16. Its result is the remainder.
+fn fold(crc: i64, at: i64, data: Vec<u8>, kind: i64) -> Case {
+    let args = vec![crc, DATA + at, data.len() as i64, kind];
+    Case { before: vec![(DATA + at, data)], op: SysOp::Fold, args, shows: (DATA, 0) }
 }
 
 /// Prints what the processor has, and for each case the result and the bytes in words.
@@ -98,11 +118,61 @@ fn published_examples() {
     let mut y = hex("d1a24ddd2721d006bbe45f20d3c9f362");
     y.reverse();
     let hash = multiply(vec![0; 16], h, [x, y].concat());
-    let p = program(&[block, digest(start, abc), hash]);
+    // FIPS 180-4 for the same message, and what the catalogue of CRCs says of "123456789", here behind seven zeros.
+    let start1: Vec<u8> = [0x67452301_u32, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut end1: Vec<u8> = hex("a9993e364706816aba3e25717850c26c9cd0d89d").chunks(4).flat_map(|w| [w[3], w[2], w[1], w[0]]).collect();
+    end1.extend([0; 4]);
+    let start512: Vec<u8> = [
+        0x6a09e667f3bcc908_u64,
+        0xbb67ae8584caa73b,
+        0x3c6ef372fe94f82b,
+        0xa54ff53a5f1d36f1,
+        0x510e527fade682d1,
+        0x9b05688c2b3e6c1f,
+        0x1f83d9abfb41bd6b,
+        0x5be0cd19137e2179,
+    ]
+    .iter()
+    .flat_map(|w| w.to_le_bytes())
+    .collect();
+    let mut long = b"abc\x80".to_vec();
+    long.resize(127, 0);
+    long.push(24);
+    let end512: Vec<u8> = hex(
+        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+    )
+    .chunks(8)
+    .flat_map(|w| w.iter().rev().copied().collect::<Vec<u8>>())
+    .collect();
+    let digits = |crc: i64, kind| fold(crc, 0, [vec![0; 7], b"123456789".to_vec()].concat(), kind);
+    // The remainder in front of seven zeros that is all ones behind them.
+    let before = |poly: u64, ones: u64| {
+        (0..56).fold(ones, |x, _| if x & 1 << (63 - ones.leading_zeros()) != 0 { (x ^ poly) << 1 | 1 } else { x << 1 }) as i64
+    };
+    let crcs = [
+        (0xEDB8_8320, 0xFFFF_FFFF, 0xCBF4_3926),
+        (0x82F6_3B78, 0xFFFF_FFFF, 0xE306_9283),
+        (0xC96C_5795_D787_0F42, u64::MAX, 0x995D_C9BB_DF19_39FA_u64),
+    ];
+    let p = program(&[
+        block,
+        digest(start, abc.clone()),
+        hash,
+        digest1(start1, abc),
+        digest512(start512, long),
+        digits(before(crcs[0].0, crcs[0].1), 0),
+        digits(before(crcs[1].0, crcs[1].1), 1),
+        digits(before(crcs[2].0, crcs[2].1), 2),
+    ]);
     let out = here(&p);
     assert_eq!(out[1..4], [&[0][..], &words(&hex("3925841d02dc09fbdc118597196a0b32"))].concat());
     assert_eq!(out[6..11], [&[0][..], &words(&end)].concat());
     assert_eq!(out[13..16], [&[0][..], &words(&hex("f7a3b47b846119fae5b7866cf5e5b77e"))].concat());
+    assert_eq!(out[18..22], [&[0][..], &words(&end1)].concat());
+    assert_eq!(out[23..32], [&[0][..], &words(&end512)].concat());
+    for ((_, ones, sum), got) in crcs.iter().zip(&out[34..]) {
+        assert_eq!(*got as u64 ^ ones, *sum);
+    }
 }
 
 /// Fails with all cases whose results differ, so that one run says which of the operations are wrong.
@@ -164,6 +234,20 @@ fn native_code_does_what_the_interpreter_does() {
     }
     for len in [0, 63, 64, 65, 128, 191, 640] {
         cases.push(digest(some(32), some(len)));
+        cases.push(digest1(some(20), some(len)));
+    }
+    for len in [0, 127, 128, 129, 255, 256, 384, 400, 512, 1280] {
+        cases.push(digest512(some(64), some(len)));
+    }
+    let number = |b: Vec<u8>| i64::from_le_bytes(b.try_into().expect("eight"));
+    for len in (0..=150).chain([191, 192, 193, 255, 256, 257, 1000, 4096]) {
+        for kind in 0..3 {
+            let crc = if len % 7 == 0 { -1 } else { number(some(8)) };
+            cases.push(fold(crc, len as i64 % 16, some(len), kind));
+        }
+    }
+    for kind in [-1, 3, i64::MIN, i64::MAX] {
+        cases.push(fold(1, 0, some(64), kind));
     }
     let p = program(&cases);
     let want = here(&p);
@@ -171,7 +255,7 @@ fn native_code_does_what_the_interpreter_does() {
     for mode in NATIVE_MODES {
         let got = lines(&run_elf(&emit_native(&p, mode).expect("emit")).expect("run").0);
         eprintln!("the processor has {}", got[0]);
-        if got[0] != 3 {
+        if got[0] & ALL != ALL {
             // Those that are not there say so, and `sys.rs` tests that they leave the memory alone.
             assert!(got.contains(&-38));
             continue;
@@ -188,16 +272,20 @@ fn native_code_does_what_the_interpreter_does() {
                 break;
             };
             let got = lines(&out);
-            assert_eq!(got[0], 3, "the emulator has the instructions");
+            assert_eq!(got[0] & ALL, ALL, "the emulator has the instructions");
             same(&format!("ARM64, optimize: {optimize}"), &cases, &got, &want);
         }
     }
-    // In WebAssembly nobody has them, and the module asks nobody.
+    // In WebAssembly nobody has them, but for `shuffle` where vectors are vectors, and the module asks nobody.
     let refused = program(&[cipher(some(240), 10, some(16), some(16))]);
     for optimize in MODES {
-        let module = emit_wasm_with(&refused, optimize).expect("emit");
-        assert!(!module.windows(3).any(|w| w == b"sys"), "it imports `sys`");
-        let out = lines(&run_wasm_batch(&[module])[0].as_ref().expect("run").output);
-        assert_eq!(out[..2], [0, -38]);
+        for vectors in [vow_backend::Vectors::Auto, vow_backend::Vectors::Off] {
+            let options = vow_backend::Options { optimize, vectors, ..Default::default() };
+            let module = vow_backend::emit_wasm(&refused, &options).expect("emit");
+            assert!(!module.windows(3).any(|w| w == b"sys"), "it imports `sys`");
+            let out = lines(&run_wasm_batch(&[module])[0].as_ref().expect("run").output);
+            let has = if optimize && vectors != vow_backend::Vectors::Off { processor::SHUFFLE } else { 0 };
+            assert_eq!(out[..2], [has, -38]);
+        }
     }
 }

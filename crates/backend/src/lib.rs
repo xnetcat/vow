@@ -451,7 +451,7 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
     options.nothing_compared();
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::Wasm, options.workers)?;
-        let bare = validated.uses.crypt().then(|| crypt::without(program));
+        let bare = validated.uses.crypt().then(|| crypt::without(program, options.optimize && options.vectors != Vectors::Off));
         let program = bare.as_ref().unwrap_or(program);
         if bare.is_some() {
             validated = check::validate_for(program, Target::Wasm, options.workers)?;

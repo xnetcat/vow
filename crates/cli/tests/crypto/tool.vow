@@ -226,11 +226,12 @@ proc chacha_speed(size: i64, times: i64) -> Unit {
 
 // SHA-256 with what every processor has: the hash of nothing in particular.
 proc plain_speed(size: i64, times: i64) -> Unit {
-  let k = sha2.Work.mk(sha2.start(256), Bytes.new(128, 1), Array.new(i64, 80, 0));
+  let b = Bytes.new(128, 1);
+  let k = sha2.Work.mk(sha2.start(256), Array.new(i64, 80, 0));
   let k = loop (i: i64 = 0, k: sha2.Work = k) -> sha2.Work {
-    if i < times * i64.div(size, 64) { continue(i + 1, sha2.plain_half(k, 0)) } else { break(k) }
+    if i < times * i64.div(size, 64) { continue(i + 1, sha2.block256(k, b)) } else { break(k) }
   };
-  let mk(s, b, w) = k;
+  let mk(s, w) = k;
   Bytes.drop(128, b);
   Array.drop(i64, 80, w);
   print(i64.and(s.a, 0));

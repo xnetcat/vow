@@ -65,6 +65,7 @@ vow-backend:test:turns	21	19
 vow-cli:test:term	21	22
 vow-lsp:test:names	21	24
 vow-recheck:test:fuzz	21	21
+vow-cli:test:quick	20	15
 vow-cli:test:overflow	20	16
 vow-cli:test:view	20	24
 vow-cli:test:effects	19	17

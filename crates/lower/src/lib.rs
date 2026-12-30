@@ -65,6 +65,7 @@ mod nest;
 mod order;
 mod overflow;
 mod par;
+mod quick;
 mod rt;
 mod schedule;
 mod simd;
@@ -109,6 +110,7 @@ use compile::Replaced;
 use funcs::{ends_in_eq, ends_in_universe, FuncVal, Template};
 pub use nest::{Nesting, Origin};
 pub use order::{for_use as order_for_use, Wait};
+pub use quick::quick_functions;
 use rt::FnTable;
 use schedule::Sites;
 use term::{app, free_vars, global, is_closed, key, map_free, mk, shift, spine, subst_params, var};
@@ -2227,6 +2229,10 @@ impl<'e> Lowerer<'e> {
         let mut cx = Cx::new(sig.entries.clone(), sig.locals.clone(), sig.span, sig.name.clone());
         self.lowering = Some(id);
         let body = self.lower_as(&mut cx, &sig.body, sig.ret, sig.lends)?;
+        let body = match quick::find(&sig.name) {
+            Some(q) => self.quicker(&mut cx, q, body, &sig)?,
+            None => body,
+        };
         let nparams = u32::try_from(sig.locals.len()).unwrap_or(u32::MAX);
         self.fns.define(id, Func { name: sig.name.clone(), params: nparams, locals: cx.locals, ret: ir(sig.ret), body });
         Ok(())

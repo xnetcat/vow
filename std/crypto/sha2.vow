@@ -6,7 +6,6 @@
 // do not fit in a string. The time depends on the length of the message only.
 
 import "std/crypto/ct.vow";
-import "std/crypto/hard.vow";
 import "std/simd.vow";
 import "std/simd32.vow";
 import "std/text.vow";
@@ -304,19 +303,111 @@ proc sha2.schedule512(ref b: Bytes(128), w: Array(i64, 80)) -> Array(i64, 80) {
   }
 }
 
-// ----- Messages -----
+// ----- Blocks -----
+//
+// The hash so far is in 64 bytes: eight words of 64 bits, the lowest byte first. For SHA-256 the words have 32 bits, and the other 32 bytes stay as they are.
+//
+// What `text256` and `text512` give is what stands here. A processor with instructions for it runs those in their place
+// (`crates/lower/src/quick.rs`), which take the same time for all data, too.
 
-// The hash of a message that comes in pieces. `kind`: 256, 384, or else 512. The last `have` bytes
-// of the `total` so far wait in `b` for the rest of a block; `w` is the schedule.
-type sha2.Hasher : Own {
-  mk(
-    kind: i64, s: sha2.State, b: Bytes(128), w: Array(i64, 80), have: i64, total: i64,
-    ghost lo: 0 <= have, ghost hi: have < 128
-  ),
+type sha2.Work : Own { mk(s: sha2.State, w: Array(i64, 80)) }
+
+fn sha2.pack256(r: Bytes(64), s: sha2.State) -> Bytes(64) {
+  let mk(a, b, c, d, e, f, g, h) = s;
+  let two = fn(x: i64, y: i64) => i64.or(word.low32(x), i64.shl(y, 32));
+  let r = word.store(word.store(r, 0, two(a, b)), 8, two(c, d));
+  word.store(word.store(r, 16, two(e, f)), 24, two(g, h))
 }
 
+fn sha2.pack512(r: Bytes(64), s: sha2.State) -> Bytes(64) {
+  let mk(a, b, c, d, e, f, g, h) = s;
+  let r = word.store(word.store(word.store(word.store(r, 0, a), 8, b), 16, c), 24, d);
+  word.store(word.store(word.store(word.store(r, 32, e), 40, f), 48, g), 56, h)
+}
+
+fn sha2.unpack256(ref r: Bytes(64)) -> sha2.State {
+  let ab = word.load(r, 0);
+  let cd = word.load(r, 8);
+  let ef = word.load(r, 16);
+  let gh = word.load(r, 24);
+  sha2.State.mk(
+    word.low32(ab), i64.shr_u(ab, 32), word.low32(cd), i64.shr_u(cd, 32), word.low32(ef),
+    i64.shr_u(ef, 32), word.low32(gh), i64.shr_u(gh, 32)
+  )
+}
+
+fn sha2.unpack512(ref r: Bytes(64)) -> sha2.State {
+  sha2.State.mk(
+    word.load(r, 0), word.load(r, 8), word.load(r, 16), word.load(r, 24), word.load(r, 32),
+    word.load(r, 40), word.load(r, 48), word.load(r, 56)
+  )
+}
+
+// The hash after the block at the start of `b`.
+proc sha2.block256(k: sha2.Work, ref b: Bytes(128)) -> sha2.Work {
+  let mk(s, w) = k;
+  let w = sha2.schedule256(b, 0, w);
+  let s = sha2.rounds256(w, s);
+  sha2.Work.mk(s, w)
+}
+
+proc sha2.block512(k: sha2.Work, ref b: Bytes(128)) -> sha2.Work {
+  let mk(s, w) = k;
+  let w = sha2.schedule512(b, w);
+  let s = sha2.rounds512(w, s);
+  sha2.Work.mk(s, w)
+}
+
+// The hash after the whole blocks among the `len` bytes of `t` from `at` on, with what every processor has.
+proc sha2.plain(kind: i64, r: Bytes(64), ref t: Str, at: i64, len: i64) -> Bytes(64)
+  where 0 <= at, 0 <= len, len <= Str.len(t) - at {
+  let short = kind == 256;
+  let size = if short { 64 } else { 128 };
+  let start = if short { sha2.unpack256(r) } else { sha2.unpack512(r) };
+  loop (
+    i: i64 = 0, k: sha2.Work = sha2.Work.mk(start, Array.new(80, 0)),
+    b: Bytes(128) = Bytes.new(128, 0), r: Bytes(64) = r
+  ) -> Bytes(64) where 0 <= i, i <= len {
+    if size <= len - i && 0 <= size && size <= 128 {
+      let b = word.put_text(b, 0, t, at + i, size);
+      let k = if short { sha2.block256(k, b) } else { sha2.block512(k, b) };
+      continue(i + size, k, b, r)
+    } else {
+      let mk(s, w) = k;
+      ct.wipe(b);
+      ct.wipe_words(w);
+      break(if short { sha2.pack256(r, s) } else { sha2.pack512(r, s) })
+    }
+  }
+}
+
+proc sha2.text256(r: Bytes(64), ref t: Str, at: i64, len: i64) -> Bytes(64)
+  where 0 <= at, 0 <= len, len <= Str.len(t) - at {
+  sha2.plain(256, r, t, at, len)
+}
+
+proc sha2.text512(r: Bytes(64), ref t: Str, at: i64, len: i64) -> Bytes(64)
+  where 0 <= at, 0 <= len, len <= Str.len(t) - at {
+  sha2.plain(512, r, t, at, len)
+}
+
+proc sha2.blocks(kind: i64, r: Bytes(64), ref t: Str, at: i64, len: i64) -> Bytes(64)
+  where 0 <= at, 0 <= len, len <= Str.len(t) - at {
+  if kind == 256 { sha2.text256(r, t, at, len) } else { sha2.text512(r, t, at, len) }
+}
+
+// ----- Messages -----
+
+// The hash of a message that comes in pieces. `kind`: 256, 384, or else 512. The last bytes of the `total` so far, fewer than 128, wait in `held` for
+// the rest of a block.
+type sha2.Hasher : Own { mk(kind: i64, r: Bytes(64), held: Str, total: i64) }
+
 fn sha2.new(kind: i64) -> sha2.Hasher {
-  sha2.Hasher.mk(kind, sha2.start(kind), Bytes.new(128, 0), Array.new(80, 0), 0, 0)
+  let r = Bytes.new(64, 0);
+  let s = sha2.start(kind);
+  let r = if kind == 256 { sha2.pack256(r, s) } else { sha2.pack512(r, s) };
+  // Room for the end of the message, too, so that no copy stays behind.
+  sha2.Hasher.mk(kind, r, text.with_capacity(256), 0)
 }
 
 // How many bytes a hash has.
@@ -325,84 +416,36 @@ fn sha2.size(kind: i64) -> i64 { if kind == 256 { 32 } else if kind == 384 { 48 
 // The size of a block: 64 or 128 bytes.
 fn sha2.block(kind: i64) -> i64 { if kind == 256 { 64 } else { 128 } }
 
-// What the rounds work on: the hash so far, a block or two of the message, and the schedule.
-type sha2.Work : Own { mk(s: sha2.State, b: Bytes(128), w: Array(i64, 80)) }
-
-// The state of SHA-256 as `std/crypto/hard.vow` has it, and back.
-fn sha2.packed(s: sha2.State) -> Bytes(32) {
-  let mk(a, b, c, d, e, f, g, h) = s;
-  let two = fn(x: i64, y: i64) => i64.or(word.low32(x), i64.shl(y, 32));
-  let r = word.store(word.store(Bytes.new(32, 0), 0, two(a, b)), 8, two(c, d));
-  word.store(word.store(r, 16, two(e, f)), 24, two(g, h))
-}
-
-proc sha2.unpacked(r: Bytes(32)) -> sha2.State {
-  let ab = word.load(r, 0);
-  let cd = word.load(r, 8);
-  let ef = word.load(r, 16);
-  let gh = word.load(r, 24);
-  ct.wipe(r);
-  sha2.State.mk(
-    word.low32(ab), i64.shr_u(ab, 32), word.low32(cd), i64.shr_u(cd, 32), word.low32(ef),
-    i64.shr_u(ef, 32), word.low32(gh), i64.shr_u(gh, 32)
-  )
-}
-
-// The hash after the 64 bytes of the buffer from `from` on, for SHA-256, with what every processor has.
-proc sha2.plain_half(k: sha2.Work, from: i64) -> sha2.Work where 0 <= from, from <= 64 {
-  let mk(s, b, w) = k;
-  let w = sha2.schedule256(b, from, w);
-  let s = sha2.rounds256(w, s);
-  sha2.Work.mk(s, b, w)
-}
-
-proc sha2.mix_half(k: sha2.Work, from: i64) -> sha2.Work where 0 <= from, from <= 64 {
-  if hard.has(hard.sha256()) {
-    let mk(s, b, w) = k;
-    let r = hard.done(hard.digest_once(sha2.packed(s), b, from, 64));
-    sha2.Work.mk(sha2.unpacked(r), b, w)
-  } else {
-    sha2.plain_half(k, from)
-  }
-}
-
-// The hash after all 128 bytes: two blocks for SHA-256, one for the others.
-proc sha2.mix(kind: i64, k: sha2.Work) -> sha2.Work {
-  if kind == 256 {
-    sha2.mix_half(sha2.mix_half(k, 0), 64)
-  } else {
-    let mk(s, b, w) = k;
-    let w = sha2.schedule512(b, w);
-    let s = sha2.rounds512(w, s);
-    sha2.Work.mk(s, b, w)
-  }
+// Frees `held` with zeros in all of the 128 bytes that it may have had something in.
+proc sha2.wipe(held: Str) {
+  let held = loop (s: Str = held) -> Str {
+    if Str.len(s) < 128 { continue(text.push_byte(s, 0)) } else { break(s) }
+  };
+  ct.wipe_text(held)
 }
 
 // The hasher after the `len` bytes of `t` from `from` on.
 proc sha2.add_part(h: sha2.Hasher, ref t: Str, from: i64, len: i64) -> sha2.Hasher
   where 0 <= from, 0 <= len, len <= Str.len(t) - from {
-  let mk(kind, s, b, w, have, total) = h;
-  loop (
-    s: sha2.State = s, b: Bytes(128) = b, w: Array(i64, 80) = w, have: i64 = have, at: i64 = from,
-    left: i64 = len
-  ) -> sha2.Hasher where 0 <= have, have < 128, 0 <= at, 0 <= left, left <= Str.len(t) - at {
-    if left < 128 - have {
-      let b = word.put_text(b, have, t, at, left);
-      break(sha2.Hasher.mk(kind, s, b, w, have + left, total +% len))
-    } else if 256 <= left && have == 0 && kind == 256 && hard.has(hard.sha256()) {
-      let n = 128 * i64.shr_u(left, 7);
-      if 0 < n && n <= left {
-        let r = hard.done(hard.digest_text_once(sha2.packed(s), t, at, n));
-        continue(sha2.unpacked(r), b, w, 0, at + n, left - n)
-      } else {
-        // Never.
-        break(sha2.Hasher.mk(kind, s, b, w, 0, total))
-      }
+  let mk(kind, r, held, total) = h;
+  let total = total +% len;
+  let have = Str.len(held);
+  if len < 128 - have {
+    sha2.Hasher.mk(kind, r, text.append(held, t, from, len), total)
+  } else {
+    // The rest of a block, whole blocks, and what is left.
+    let first = if 0 < have && have <= 128 { 128 - have } else { 0 };
+    let held = text.append(held, t, from, first);
+    let r = if 0 < first { sha2.blocks(kind, r, held, 0, Str.len(held)) } else { r };
+    let held = if 0 < first { text.cut(held, 0) } else { held };
+    let whole = i64.and(len - first, -128);
+    if 0 <= whole && whole <= len - first {
+      let r = sha2.blocks(kind, r, t, from + first, whole);
+      let held = text.append(held, t, from + first + whole, len - first - whole);
+      sha2.Hasher.mk(kind, r, held, total)
     } else {
-      let n = 128 - have;
-      let b = word.put_text(b, have, t, at, n);
-      let mk(s, b, w) = sha2.mix(kind, sha2.Work.mk(s, b, w));
-      continue(s, b, w, 0, at + n, left - n)
+      // Never.
+      sha2.Hasher.mk(kind, r, held, total)
     }
   }
 }
@@ -430,37 +473,41 @@ fn sha2.digest(kind: i64, s: sha2.State) -> Str {
 
 // The hash of everything that was added. What the hasher held is wiped.
 proc sha2.finish(h: sha2.Hasher) -> Str {
-  let mk(kind, s, b, w, have, total) = h;
+  let mk(kind, r, held, total) = h;
   // A byte 128, zeros, and the length in bits at the end of a block. SHA-512 has 16 bytes for
   // the length, of which the first 8 are always 0 here.
-  let b = word.fill(Bytes.set(b, have, 128), have + 1, 127 - have, 0);
-  let k = sha2.Work.mk(s, b, w);
-  let short = kind == 256;
-  let over = if short { 119 < have } else { 111 < have };
-  let k = if over {
-    let mk(s, b, w) = sha2.mix(kind, k);
-    let b = word.fill(b, 0, 128, 0);
-    sha2.Work.mk(s, b, w)
-  } else {
-    k
+  let size = sha2.block(kind);
+  let most = if kind == 256 { 56 } else { 120 };
+  let need = if kind == 256 { 56 } else { 112 };
+  let held = text.push_byte(held, 128);
+  // It is never more than 128.
+  let have = if Str.len(held) <= 128 { Str.len(held) } else { 128 };
+  let past = i64.and(have, size - 1);
+  let end = have - past + most + (if need < past { size } else { 0 });
+  let held = loop (s: Str = held) -> Str {
+    if Str.len(s) <= end - 8 {
+      continue(text.push_word(s, 0))
+    } else if Str.len(s) < end {
+      continue(text.push_byte(s, 0))
+    } else {
+      break(s)
+    }
   };
-  let mk(s, b, w) = k;
-  let mk(s, b, w) = if (if short { over || have < 56 } else { false }) {
-    sha2.mix_half(sha2.Work.mk(s, word.store_high(b, 56, 8 *% total), w), 0)
-  } else {
-    sha2.mix(kind, sha2.Work.mk(s, word.store_high(b, 120, 8 *% total), w))
-  };
-  ct.wipe(b);
-  ct.wipe_words(w);
+  let held = text.push_word(held, word.swap(8 *% total));
+  let r = sha2.blocks(kind, r, held, 0, Str.len(held));
+  sha2.wipe(held);
+  let s = if kind == 256 { sha2.unpack256(r) } else { sha2.unpack512(r) };
+  ct.wipe(r);
   sha2.digest(kind, s)
 }
 
 // The hash of what was added so far; more can be added after it.
 proc sha2.so_far(ref h: sha2.Hasher) -> Str {
   match h {
-    mk(kind, s, b, w, have, total) => {
-      let copy = word.put_bytes(Bytes.new(128, 0), 0, 128, b, 0, 128);
-      sha2.finish(sha2.Hasher.mk(kind, s, copy, Array.new(80, 0), have, total))
+    mk(kind, r, held, total) => {
+      let copy = word.put_bytes(Bytes.new(64, 0), 0, 64, r, 0, 64);
+      let more = text.append(text.with_capacity(256), held, 0, Str.len(held));
+      sha2.finish(sha2.Hasher.mk(kind, copy, more, total))
     },
   }
 }
@@ -470,7 +517,7 @@ proc sha2.of(kind: i64, ref t: Str) -> Str { sha2.finish(sha2.add(sha2.new(kind)
 
 // Frees a hasher whose hash nobody wants.
 proc sha2.drop(h: sha2.Hasher) {
-  let mk(kind, s, b, w, have, total) = h;
-  ct.wipe(b);
-  ct.wipe_words(w)
+  let mk(kind, r, held, total) = h;
+  ct.wipe(r);
+  sha2.wipe(held)
 }

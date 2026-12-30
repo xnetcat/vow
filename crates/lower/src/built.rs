@@ -20,7 +20,7 @@ use vow_kernel::Env;
 
 use crate::compile::Replaced;
 use crate::term::spine;
-use crate::walk_globals;
+use crate::{quick, walk_globals};
 
 /// The names of constructors, with that of their type before them.
 pub(crate) struct Built(HashSet<String>);
@@ -79,6 +79,9 @@ impl Scan<'_> {
             Some(d @ (Decl::Fn(_) | Decl::Rec(_))) => {
                 if self.seen.insert(name.to_string()) {
                     self.queue.extend(d.fns().map(|f| f.body.clone()));
+                    if let Some(other) = quick::called(name) {
+                        self.global(other);
+                    }
                 }
             }
             Some(Decl::Extern(e)) => {
