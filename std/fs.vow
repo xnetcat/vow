@@ -749,7 +749,7 @@ proc fs.from_system(p: Str) -> Str {
 // setting or a user. On Windows they know disks, machines and `\`, and elsewhere they are those of `std/path.vow`. For a name that means the same
 // on every system, as in an archive or on a page, ask `std/path.vow`.
 
-// Whether `p` means the same place wherever the program runs: `/a`, and on Windows `C:\a` and `\\server\share\a`, but not `\a` or `C:a`.
+// Whether `p` means the same place wherever the program runs: `/a`, but on Windows only `C:\a` and `\\server\share\a`, not `/a` or `C:a`.
 proc fs.is_absolute(ref p: Str) -> Bool {
   if fs.has_disks() { winpath.is_absolute(p) } else { path.is_absolute(p) }
 }

@@ -31,6 +31,14 @@ fn cc() -> Command {
     cc
 }
 
+/// Whether this processor has AVX2.
+fn avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 fn source(name: &str) -> PathBuf {
     root().join("crates/cli/tests/library").join(name)
 }
@@ -75,7 +83,14 @@ fn link(target: &str, dir: &TempDir, main: &Path, library: &Path, exe: &str) -> 
 fn c_calls_a_library() {
     for target in targets() {
         let dir = project(&std::fs::read_to_string(source("all.vow")).expect("read"));
-        for options in [&[][..], &["--no-opt"], &["--cpu", if target == native() { "native" } else { "avx2" }]] {
+        let mut all = vec![&[][..], &["--no-opt"]];
+        if target == native() {
+            all.push(&["--cpu", "native"]);
+        } else if avx2() {
+            // The programs for another system run on this processor, too.
+            all.push(&["--cpu", "avx2"]);
+        }
+        for options in all {
             for kind in ["obj", "lib", "shared"] {
                 let library = emit(target, &dir, "all.vow", kind, options);
                 let exe = link(target, &dir, &source("main.c"), &library, kind);
@@ -851,6 +866,23 @@ fn the_import_library_is_not_the_source() {
         assert!(ran.stderr.contains("p.dll.lib is the input file"), "{}", ran.stderr);
         assert_eq!(std::fs::read_to_string(&source).expect("read"), src);
         assert!(!out.exists());
+    }
+}
+
+/// Only its handler sees a full stack in all of a library, so a call without one does not begin. `host.c` can refuse it.
+#[test]
+fn a_library_needs_its_handler() {
+    for target in targets().filter(|t| c::system(t) == "windows" && !cfg!(windows)) {
+        let dir = TempDir::new("handler");
+        std::fs::write(dir.path("t.vow"), "export fn t.one(n: i64) -> i64 { n + 1 }\n").expect("write");
+        std::fs::write(dir.path("main.c"), "#include \"t.h\"\nint main(void) { return (int)t_one(4); }\n").expect("write");
+        for kind in ["obj", "shared"] {
+            let library = emit(target, &dir, "t.vow", kind, &[]);
+            let exe = link(target, &dir, &dir.path("main.c"), &library, kind);
+            assert_eq!(run_cmd(&mut c::command(target, &exe), TIME).status, Some(5), "{kind}");
+            let out = run_cmd(c::command(target, &exe).env("NO_HANDLERS", "1"), TIME);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(134), "", "out of memory\n"), "{kind}");
+        }
     }
 }
 

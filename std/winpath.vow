@@ -64,7 +64,11 @@ fn winpath.slashes(ref p: Str) -> Str {
     winpath.turned(p, 0, "")
   };
   let n = Str.len(q);
-  if text.starts_with(q, "\\\\?/UNC/") {
+  let unc = text.starts_with(q, "\\\\?/") && text.lower_byte(text.byte_at(q, 4)) == 'u'
+    && text.lower_byte(text.byte_at(q, 5)) == 'n'
+    && text.lower_byte(text.byte_at(q, 6)) == 'c'
+    && text.byte_at(q, 7) == '/';
+  if unc {
     let r = text.append_range("\\\\", q, 8, n);
     let _ = Str.drop(q);
     r

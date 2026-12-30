@@ -27,6 +27,10 @@ proc test.normal() -> Bool {
     && gives(winpath.normal("\\\\s\\"), "\\\\s/") && gives(winpath.normal("\\\\s"), "\\\\s/")
     && gives(winpath.normal("\\\\?\\C:\\a\\b"), "C:/a/b")
     && gives(winpath.normal("\\\\?\\UNC\\server\\share\\a"), "\\\\server/share/a")
+    // Windows takes it in small letters, too. The names keep theirs.
+    && gives(winpath.normal("\\\\?\\unc\\Server\\Share\\a"), "\\\\Server/Share/a")
+    && gives(winpath.name("\\\\?\\Unc\\s\\t"), "")
+    && gives(winpath.normal("\\\\?\\UNCLE\\s\\t"), "\\\\?/UNCLE/s/t")
     && gives(winpath.normal("\\\\?\\Volume{1}\\a"), "\\\\?/Volume{1}/a")
     && gives(winpath.normal("\\\\.\\pipe\\a"), "\\\\./pipe/a")
     && gives(winpath.normal("\\a\\..\\.."), "/") && gives(winpath.normal(""), ".")

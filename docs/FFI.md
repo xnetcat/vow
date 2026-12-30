@@ -500,7 +500,8 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
   that made it, and what large blocks took goes back to the system some time after they are freed. The addresses stay taken until the process ends, also after `dlclose`.
 - `env.args` and `env.var` give what the process has that uses the library.
 - On Linux the process needs the C library of GNU.
-- A DLL that another program loads and lets go of again and again leaves no memory behind: `FreeLibrary` gives all of it back. No thread may be in the library then.
+- A DLL that `--emit shared` made leaves no memory behind when a program loads it and lets go of it again and again: `FreeLibrary` gives all of it back. No thread may be in the library then.
+  A library from `--emit obj` or `--emit lib` in a DLL of C keeps its memory and its addresses until the process ends, so load such a DLL once.
 - A library for Windows names the DLLs that it calls without a directory, and Windows looks for them where the program looks for its own. A `link` with a directory is an error there.
 - A full stack in a library for Windows ends the process with `0xC00000FD` and without a message. For this a thread that calls the library keeps 32 KiB of its stack free from then on. A thread that has less than
   30 KiB left when it calls for the first time, beside the structs that it passes, cannot, and the status can be `0xC0000005` then.

@@ -270,6 +270,8 @@ static void fault(int signal, siginfo_t *info, void *context) {
     _exit(98);
 }
 static W void *AddVectoredExceptionHandler_(u32 first, void *f) {
+    // As if the system had no memory for it.
+    if (getenv("NO_HANDLERS")) return 0;
     for (int k = 0; k < 16; k++) if (!on_fault[k].f) { on_fault[k].f = f; return &on_fault[k]; }
     fail("has no room", "for more handlers");
 }
