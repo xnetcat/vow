@@ -257,7 +257,7 @@ fn a_header_goes_with_that_of_windows() {
 
 /// C can catch a full stack on Windows, with `__except`, as `ctypes` of Python does around every call. It would go on with a library that is locked for
 /// ever, so the process ends with 0xC00000FD, wherever the stack ran out: in a function of Vow, in its allocator, in C that it called or in what C calls. The
-/// thread may be any: a new one, one with 64 KiB, one whose stack was full once before, and one with little left of it. In which place of a page the
+/// thread may be any: a new one, one with 64 KiB, one whose stack was full once before, whether it had used the library or not, and one with little left of it. In which place of a page the
 /// stack ends is different in each run. On a processor with AMX Windows needs 12 KiB there, and calls no handler if they are not kept.
 #[cfg(windows)]
 #[test]
@@ -288,7 +288,8 @@ fn nobody_catches_a_full_stack() {
         export proc r.text(n: i64) -> i64 { text(n, \"\") }\n\
         export proc r.through(n: i64) -> i64 { through(n) }\n\
         export proc r.down(n: i64) -> i64 { down(n) }\n\
-        export proc r.circle(n: i64) -> i64 { circle(n) }\n";
+        export proc r.circle(n: i64) -> i64 { circle(n) }\n\
+        export fn r.one(n: i64) -> i64 { n }\n";
     std::fs::write(dir.path("r.vow"), src).expect("write");
     // The arguments: what to call, on which thread, and how many bytes further down the stack.
     let main = r#"#include "r.h"
@@ -318,20 +319,24 @@ static __declspec(noinline) int until(ULONG_PTR to) {
 }
 static DWORD WINAPI run(void *none) {
     (void)none;
-    if (!strcmp(thread, "again")) {
+    if (!strcmp(thread, "used")) r_one(1);
+    if (!strcmp(thread, "again") || !strcmp(thread, "used")) {
+        // Or this one ends the process on a processor with AMX.
+        ULONG room = 32768;
+        SetThreadStackGuarantee(&room);
         __try { again(1); } __except (EXCEPTION_EXECUTE_HANDLER) { }
     }
     if (!strcmp(thread, "little")) {
         ULONG_PTR low, high;
         GetCurrentThreadStackLimits(&low, &high);
-        until(low + 24 * 1024 + 8 * (ULONG_PTR)more);
+        // The struct is on the stack twice before the function of Vow begins.
+        until(low + (strcmp(what, "big") ? 28 : 40) * 1024 + 8 * (ULONG_PTR)more);
     } else {
         volatile char *room = _alloca(16 + more);
         room[0] = 1;
         call();
     }
-    printf("caught %lx, and goes on
-", caught);
+    printf("caught %lx, and goes on\n", caught);
     return 0;
 }
 int main(int argc, char **argv) {
@@ -358,7 +363,7 @@ int main(int argc, char **argv) {
                 &["-fms-extensions", "-Wno-language-extension-token"],
             );
             std::thread::scope(|s| {
-                for thread in ["main", "new", "small", "again", "little"] {
+                for thread in ["main", "new", "small", "again", "used", "little"] {
                     let exe = &exe;
                     s.spawn(move || {
                         for what in ["deep", "big", "text", "through", "down", "circle"] {
@@ -378,6 +383,47 @@ int main(int argc, char **argv) {
             assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (full, "", ""), "ctypes {what} {options:?}");
         }
     }
+}
+
+/// A program can switch to a stack of its own, as coroutines do. A library puts no guard into it: that would stay in the memory after `free`.
+#[cfg(windows)]
+#[test]
+fn a_stack_of_the_host_gets_no_guard() {
+    let dir = TempDir::new("switch");
+    std::fs::write(dir.path("s.vow"), "export fn s.one(n: i64) -> i64 { n + 1 }\n").expect("write");
+    let main = r#"#include "s.h"
+#include <windows.h>
+#include <intrin.h>
+#include <stdio.h>
+#include <stdlib.h>
+static long long got;
+static void call(void) { got = s_one(6); }
+int main(void) {
+    enum { SIZE = 200000, DEALLOCATION = 0x1478 };
+    char *room = calloc(1, SIZE);
+    ULONG_PTR low = (ULONG_PTR)room, top = (low + SIZE) & ~(ULONG_PTR)63;
+    ULONG_PTR old[3] = {__readgsqword(8), __readgsqword(16), __readgsqword(DEALLOCATION)};
+    __writegsqword(8, top);
+    __writegsqword(16, low);
+    __writegsqword(DEALLOCATION, low);
+    __asm__ volatile("movq %%rsp, %%rbx\n movq %0, %%rsp\n subq $32, %%rsp\n callq *%1\n movq %%rbx, %%rsp\n"
+                     : : "r"(top), "r"(call) : "rax", "rbx", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory");
+    __writegsqword(8, old[0]);
+    __writegsqword(16, old[1]);
+    __writegsqword(DEALLOCATION, old[2]);
+    int guards = 0;
+    for (ULONG_PTR at = low; at < top; at += 4096) {
+        MEMORY_BASIC_INFORMATION about;
+        VirtualQuery((void *)at, &about, sizeof about);
+        guards += (about.Protect & PAGE_GUARD) != 0;
+    }
+    printf("%lld %d\n", got, guards);
+}
+"#;
+    std::fs::write(dir.path("main.c"), main).expect("write");
+    let library = emit("windows-x86_64", &dir, "s.vow", "obj", &[]);
+    let exe = c::program("windows-x86_64", &dir.path(""), "main", &[&dir.path("main.c"), &library], &["-O1", "-fms-extensions"]);
+    assert_eq!(done(&mut Command::new(&exe)).stdout.replace('\r', ""), "7 0\n");
 }
 
 /// What a debugger, a profiler or an exception reads about the functions for C: from inside of a call, the way back to C has all registers that C keeps

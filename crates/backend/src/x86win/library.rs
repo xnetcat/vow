@@ -9,7 +9,7 @@ use crate::library::{Kind, Library};
 use crate::ra::{R15, RAX, RBP, RCX, RDX, RSP, XMM0};
 use crate::x86::{Asm, Label};
 use crate::x86c;
-use crate::x86opt::{alu_imm, based, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
+use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
 use crate::x86rt::{pop, push, Labels};
 use crate::BackendError;
 
@@ -38,6 +38,11 @@ pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels, (enter, leave): (La
     let start = open(asm, 32);
     let l = routine(asm, "enter_library");
     asm.call(l);
+    let good = asm.label();
+    enc(asm, false, false, &[0x85], RAX, Rm::R(RAX)); // test
+    asm.jcc(0x4, good);
+    x86c::call_on_windows(asm, None, "_resetstkoflw");
+    asm.bind(good);
     close(asm, start);
 
     asm.bind(leave);

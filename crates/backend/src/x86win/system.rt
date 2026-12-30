@@ -7,6 +7,8 @@ dll kernel32 {
   u64 AddVectoredExceptionHandler(first, handler);
   u32 RemoveVectoredExceptionHandler(handler);
   u32 SetThreadStackGuarantee(size);
+  u32 GetCurrentThreadStackLimits(low, high);
+  u64 VirtualQuery(at, about, size);
   u64 VirtualAlloc(at, size, kind, protection);
   u32 VirtualFree(at, size, kind);
   u32 DiscardVirtualMemory(at, size);
@@ -238,16 +240,33 @@ fn no_memory() {
 
 // So many bytes of the stack are left when it is full. Windows writes the registers there before it calls anybody: 3 KiB, and 12 KiB on a processor with
 // AMX, which is more than a thread keeps of its own. Without room for them the process ends with 0xC0000005 and no handler runs. Windows refuses what
-// does not lie below the part that is in use, so this asks for less then. A thread keeps the most that anybody asked for. Where the guard of the stack is used up,
-// since somebody caught a full stack, this makes a new one.
+// does not lie below the part that is in use, so this asks for less then. A thread keeps the most that anybody asked for.
 fn keep_stack(bytes) {
   let size[8];
-  while bytes >= 0x3000 {
+  while bytes >= 0x4000 {
     u32[size] = bytes;
     if SetThreadStackGuarantee(size) { return 1; }
     bytes = bytes - 0x1000;
   }
   return 0;
+}
+
+// The same for a thread of C that calls the library. Whether the guard of its stack is used up: C caught a full stack and went on. The next one would end with
+// 0xC0000005, so the caller of this makes a new guard.
+fn keep_stack_of_c() {
+  let kept[8];
+  u32[kept] = 0;
+  SetThreadStackGuarantee(kept);
+  let low[8];
+  let high[8];
+  GetCurrentThreadStackLimits(low, high);
+  let used_up = u64[low] + 0x1000;
+  if u32[kept] >= 0x8000 && stack_end() != used_up { return 0; }
+  // A program that switches between stacks of its own may have them from `malloc`. A guard would stay in that memory when it is free again.
+  let about[48];
+  if VirtualQuery(kept, about, 48) == 0 || u64[about + 8] != u64[low] { return 0; }
+  keep_stack(0x8000);
+  return stack_end() == used_up;
 }
 
 fn quit(status) {
@@ -306,19 +325,21 @@ state inside[8];                  // which one, or 0
 state depth[8];                   // how many of its calls have not returned
 state ready[8];                   // whether the memory and what else the library needs is there
 
-// Before each function that C calls. No other thread writes the number of this one there.
+// Before each function that C calls. No other thread writes the number of this one there. The result: whether the stack needs a new guard.
 fn enter_library() {
   let thread = GetCurrentThreadId();
+  let again = 0;
   if u32[inside] != thread {
     AcquireSRWLockExclusive(gate);
     u32[inside] = thread;
-    keep_stack(0x8000);
+    again = keep_stack_of_c();
     if u32[ready] == 0 {
       set_up();
       u32[ready] = 1;
     }
   }
   u64[depth] = u64[depth] + 1;
+  return again;
 }
 
 // Behind each of them.

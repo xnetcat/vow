@@ -119,6 +119,9 @@ directions (`crates/cli/tests/c_signatures.rs`).
 - Each function for C, and each stub that calls C, has unwind data with all that it saves and with a handler (`uncaught` in `system.rt`) that ends the process: C could catch the exception, and the library would stay locked.
   For a full stack there is a vectored handler as well (`full_stack`), since the routines of `x86rt.rs` have no unwind data. It acts only on a thread that is in the library. `loaded` removes it, and in a library
   that is a part of another file `atexit` of that file does.
+- `enter_library` keeps 32 KiB at the end of the stack of the thread (`keep_stack`, `SetThreadStackGuarantee`). Windows writes the registers there before it calls a handler: 11,567 bytes on an Intel processor
+  with AMX, and 1,663 to 3,263 on others. A thread keeps less than 12 KiB of its own, and without room the process ends with `0xC0000005`. If less than 41 KiB are left when C calls, the library keeps
+  what Windows allows, down to 16 KiB. If C caught a full stack before and left the thread without a guard, `enter` makes a new one with `_resetstkoflw`. A stack that Windows did not make stays as it is: that of a coroutine can be from `malloc`.
 - A library ends the process with `TerminateProcess`. `ExitProcess` would stop the other threads and then call every `DllMain`, which may wait for one of them or for the library.
 - What a DLL calls is in its import table. In an object file each function of C is an external name, and `.drectve` names the libraries of the system for the linker.
 - The object says that it knows Control Flow Guard (`@feat.00`, `.gfids$y`), so a program with `/guard:cf` can be linked with it.

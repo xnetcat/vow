@@ -887,6 +887,11 @@ impl<'a, 'b> Writer<'a, 'b> {
             }
         };
         match name {
+            // Where the part of the stack ends that is in use: mov rax, gs:[0x10]
+            "stack_end" => {
+                count(self, 0);
+                self.asm.bytes(&[0x65, 0x48, 0x8B, 0x04, 0x25, 0x10, 0, 0, 0]);
+            }
             "swap" => {
                 count(self, 2);
                 enc(self.asm, false, false, &[0x87], RDX, based(RCX, 0)); // xchg [rcx], edx

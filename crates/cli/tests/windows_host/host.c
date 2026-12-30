@@ -45,6 +45,7 @@ static void own_block(void) {
     b->words[0x30 / 8] = (u64)b;
     b->words[0x48 / 8] = (u64)syscall(SYS_gettid);
     b->words[0x08 / 8] = ~0ul;  // the ends of the stack, for __chkstk
+    b->words[0x10 / 8] = 0x5000;
     if (syscall(SYS_arch_prctl, ARCH_SET_GS, b)) fail("cannot set", "gs");
 }
 
@@ -246,6 +247,8 @@ static W int SetThreadStackGuarantee_(u32 *n) {
     *n = before;
     return 1;
 }
+static W void GetCurrentThreadStackLimits_(u64 *low, u64 *high) { *low = 0; *high = ~0ul; }
+static W int _resetstkoflw_(void) { fail("makes a new guard", "for a good stack"); }
 static void fault(int signal, siginfo_t *info, void *context) {
     ucontext_t *c = context;
     u64 at = c->uc_mcontext.gregs[REG_RIP];
@@ -284,6 +287,8 @@ static W void *VirtualAlloc_(void *at, u64 size, u32 kind, u32 protection) {
     u64 from = (u64)at & ~4095ul, to = ((u64)at + size + 4095) & ~4095ul;
     return mprotect((void *)from, to - from, PROT_READ | PROT_WRITE) ? 0 : at;
 }
+// Only which stack this is: none that Windows made with a size to ask for.
+static W u64 VirtualQuery_(u64 at, u64 *about, u64 size) { memset(about, 0, size); return size; }
 static W int VirtualFree_(void *at, u64 size, u32 kind) {
     if (kind == 0x4000) return 1;
     for (int k = 0; k < 64; k++)
@@ -605,7 +610,7 @@ static W int vsscanf_(u64 options, const char *from, u64 room, const char *text,
 #define F(library, name) {library ".dll", #name, name##_},
 #define G(library, name, at) {library ".dll", #name, at},
 static const struct function functions[] = {
-    F("kernel32", AddVectoredExceptionHandler) F("kernel32", RemoveVectoredExceptionHandler) F("kernel32", SetThreadStackGuarantee) F("kernel32", VirtualAlloc) F("kernel32", VirtualFree)
+    F("kernel32", AddVectoredExceptionHandler) F("kernel32", RemoveVectoredExceptionHandler) F("kernel32", SetThreadStackGuarantee) F("kernel32", GetCurrentThreadStackLimits) F("kernel32", VirtualQuery) F("ucrtbase", _resetstkoflw) F("kernel32", VirtualAlloc) F("kernel32", VirtualFree)
     F("kernel32", DiscardVirtualMemory) F("kernel32", GetModuleHandleW) F("kernel32", GetModuleHandleExW) F("kernel32", GetCurrentProcess)
     F("kernel32", GetCurrentThread) F("kernel32", ExitProcess) F("kernel32", TerminateProcess) F("kernel32", GetLastError)
     F("kernel32", SetLastError) F("kernel32", GetStdHandle) F("kernel32", GetConsoleMode) F("kernel32", GetFileType) F("kernel32", WriteFile)

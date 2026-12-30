@@ -1646,7 +1646,7 @@ Names of files as Windows reads them: with a disk, a machine, `\` and `/`. It is
 | `winpath.relative(from, to)` | The way from one directory to another. None between two disks. Letters from A to Z are the same large and small. |
 | `winpath.slashes(p)` | `p` with `/` for each `\`, without a `\\?\` in front that says nothing, and with one `/` between a machine and its share. |
 
-`path.win32` of Node and `ntpath` of Python read some names in another way:
+Node (`win32` of its module `path`) and `ntpath` of Python read some names in another way:
 
 | | here | Node and Python |
 |---|---|---|
