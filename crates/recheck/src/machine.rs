@@ -95,6 +95,35 @@ enum Same {
 /// What one substitution made of the parts of a term, by node and how many binders are around it.
 type Made = RefCell<HashMap<(*const Term, u32), TermRef, Fast>>;
 
+/// Whether `t` has no parts.
+fn is_leaf(t: &Term) -> bool {
+    matches!(
+        t,
+        Term::Var { .. }
+            | Term::Global { .. }
+            | Term::Type { .. }
+            | Term::Int { .. }
+            | Term::Hole { .. }
+            | Term::LeftOut { .. }
+            | Term::Own { .. }
+            | Term::Str { .. }
+            | Term::Auto { .. }
+            | Term::Float { .. }
+    )
+}
+
+/// `Machine::fv` of a leaf, or of applications of leaves that are nested at most `levels` deep. To look for these in a table takes longer.
+fn few_variables(t: &Term, levels: u32) -> Option<u32> {
+    match t {
+        Term::Var { idx, .. } => Some(idx.saturating_add(1)),
+        Term::App { fun, arg, .. } => {
+            let levels = levels.checked_sub(1)?;
+            Some(few_variables(arg, levels)?.max(few_variables(fun, levels)?))
+        }
+        t => is_leaf(t).then_some(0),
+    }
+}
+
 /// Whether `t` is a `match` or one that is applied to arguments.
 fn is_match(mut t: &TermRef) -> bool {
     while let Term::App { fun, .. } = &**t {
@@ -131,10 +160,11 @@ pub(crate) struct Machine<'g> {
     pub stuck: Cell<u32>,
     pub span: Cell<Span>,
     pub paid: Paid,
-    /// `fv(t)` and `acts(t)`, by node: one more than the largest free index (0 when closed), and
-    /// whether it mentions a proc or a loop. The term is kept alive so that its address is not
+    /// `fv(t)` by node: one more than the largest free index (0 when closed). The term is kept alive so that its address is not
     /// reused.
-    fv_memo: RefCell<HashMap<*const Term, (TermRef, u32, bool), Fast>>,
+    fv_memo: RefCell<HashMap<*const Term, (TermRef, u32), Fast>>,
+    /// `acts(t)` by node: whether it mentions a proc or a loop.
+    acts_memo: RefCell<HashMap<*const Term, (TermRef, bool), Fast>>,
     /// The weak-head normal form of a term without free variables, by node. Such a term means the
     /// same in every context, and a substitution hands it on without a copy. So an argument that
     /// is used many times is reduced once.
@@ -175,7 +205,8 @@ impl<'g> Machine<'g> {
             stuck: Cell::new(0),
             span: Cell::new(span),
             paid: Paid::default(),
-            fv_memo: RefCell::new(HashMap::default()),
+            fv_memo: RefCell::default(),
+            acts_memo: RefCell::default(),
             closed: RefCell::default(),
             equals: RefCell::default(),
             unequal: RefCell::default(),
@@ -279,43 +310,50 @@ impl<'g> Machine<'g> {
 
     /// One more than the largest free variable index of `t`; 0 when `t` is closed.
     pub fn fv(&self, t: &TermRef) -> R<u32> {
-        Ok(self.seen(t)?.0)
-    }
-
-    /// What [`Machine::opaque_value`] says. It looks once at a part that stands in many places.
-    pub fn acts(&self, t: &TermRef) -> R<bool> {
-        Ok(self.seen(t)?.1)
-    }
-
-    fn seen(&self, t: &TermRef) -> R<(u32, bool)> {
-        match &**t {
-            Term::Var { idx, .. } => return Ok((idx.saturating_add(1), false)),
-            Term::Global { name, .. } => return Ok((0, matches!(self.g.get(name).map(|g| &g.kind), Some(Kind::Proc { .. })))),
-            Term::Type { .. }
-            | Term::Int { .. }
-            | Term::Hole { .. }
-            | Term::LeftOut { .. }
-            | Term::Own { .. }
-            | Term::Str { .. }
-            | Term::Auto { .. }
-            | Term::Float { .. } => return Ok((0, false)),
-            _ => {}
+        if let Some(v) = few_variables(t, 2) {
+            return Ok(v);
         }
         let key = Rc::as_ptr(t);
-        if let Some((_, v, acts)) = self.fv_memo.borrow().get(&key) {
-            return Ok((*v, *acts));
+        if let Some((_, v)) = self.fv_memo.borrow().get(&key) {
+            return Ok(*v);
         }
         let _g = self.enter()?;
         self.tick(1)?;
         let mut v = 0u32;
-        let mut acts = matches!(&**t, Term::Loop { .. });
-        let mut sub = |x: &TermRef, k: u32| -> R<()> {
-            let (free, act) = self.seen(x)?;
-            v = v.max(free.saturating_sub(k));
-            acts = acts || act;
+        self.parts(t, &mut |x, k| {
+            v = v.max(self.fv(x)?.saturating_sub(k));
             Ok(())
-        };
+        })?;
+        self.fv_memo.borrow_mut().insert(key, (t.clone(), v));
+        Ok(v)
+    }
+
+    /// What [`Machine::opaque_value`] says. It looks once at a part that stands in many places.
+    pub fn acts(&self, t: &TermRef) -> R<bool> {
         match &**t {
+            Term::Global { name, .. } => return Ok(matches!(self.g.get(name).map(|g| &g.kind), Some(Kind::Proc { .. }))),
+            Term::Loop { .. } => return Ok(true),
+            t if is_leaf(t) => return Ok(false),
+            _ => {}
+        }
+        let key = Rc::as_ptr(t);
+        if let Some((_, acts)) = self.acts_memo.borrow().get(&key) {
+            return Ok(*acts);
+        }
+        let _g = self.enter()?;
+        self.tick(1)?;
+        let mut acts = false;
+        self.parts(t, &mut |x, _| {
+            acts = acts || self.acts(x)?;
+            Ok(())
+        })?;
+        self.acts_memo.borrow_mut().insert(key, (t.clone(), acts));
+        Ok(acts)
+    }
+
+    /// Calls `sub` with each part of `t` and the number of variables that are bound around it there.
+    fn parts(&self, t: &Term, sub: &mut dyn FnMut(&TermRef, u32) -> R<()>) -> R<()> {
+        match t {
             Term::Pi { dom, cod, .. } => {
                 sub(dom, 0)?;
                 sub(cod, 1)?;
@@ -385,8 +423,7 @@ impl<'g> Machine<'g> {
             }
             _ => {}
         }
-        self.fv_memo.borrow_mut().insert(key, (t.clone(), v, acts));
-        Ok((v, acts))
+        Ok(())
     }
 
     /// `t` below `c` binders of what `s` is for.
@@ -611,7 +648,7 @@ impl<'g> Machine<'g> {
     }
 
     /// For each parameter of the global `name`, whether its type is `Eq(Bool, x, y)`.
-    fn proof_params(&self, name: &Name) -> R<Rc<[bool]>> {
+    pub fn proof_params(&self, name: &Name) -> R<Rc<[bool]>> {
         if let Some(known) = self.proofs.borrow().get(name) {
             return Ok(known.clone());
         }
@@ -1339,6 +1376,12 @@ impl<'g> Machine<'g> {
         self.opened_one.take()
     }
 
+    /// Says that a call was left, or opened, as if that had been done now.
+    pub fn told(&self, left: bool, opened: bool) {
+        self.left_one.set(self.left_one.get() || left);
+        self.opened_one.set(self.opened_one.get() || opened);
+    }
+
     /// `t` with every part of it in weak-head normal form, or in one of the short ones.
     fn written(&self, ctx: &mut Ctx, t: &TermRef, form: Form) -> R<TermRef> {
         let _g = self.enter()?;
@@ -1475,6 +1518,29 @@ mod tests {
             return ap(global("pure"), last.clone());
         }
         ap(many(levels - 1, last), many(levels - 1, last))
+    }
+
+    /// Small terms are looked at each time and larger ones once. Both say the same number.
+    #[test]
+    fn the_free_variables_of_small_and_large_terms() {
+        let g = globals();
+        let m = Machine::new(&g, 1_000_000, S);
+        let leaves = [var(0), var(3), var(8), int(5), global("pure")];
+        let mut terms: Vec<(TermRef, u32)> = leaves.iter().map(|t| (t.clone(), few_variables(t, 0).expect("a leaf"))).collect();
+        assert_eq!(terms.iter().map(|t| t.1).collect::<Vec<_>>(), [1, 4, 9, 0, 0]);
+        for _ in 0..2 {
+            let some: Vec<_> = terms.iter().step_by(terms.len().div_ceil(12)).cloned().collect();
+            for (a, n) in &some {
+                terms.extend(some.iter().map(|(b, k)| (ap(a.clone(), b.clone()), *n.max(k))));
+            }
+        }
+        for (t, n) in &terms {
+            assert!(few_variables(t, 2).is_none_or(|v| v == *n));
+            // The second time from the table.
+            for _ in 0..2 {
+                assert_eq!((m.fv(t).ok(), m.fv(&lam(t.clone())).ok()), (Some(*n), Some(n.saturating_sub(1))));
+            }
+        }
     }
 
     /// The same term stands outside of a function and in it, where its first variable is the parameter.

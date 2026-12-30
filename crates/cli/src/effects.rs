@@ -538,14 +538,21 @@ impl<'a> Effects<'a> {
     /// Where a program starts: `main` and every `export`. A file with neither is a library or has
     /// tests, and what counts are its procs for which `callable` holds.
     pub fn starts(&self, callable: &dyn Fn(&str) -> bool) -> Vec<Name> {
-        let mut all: Vec<&FnDecl> = self.env.decls().into_iter().filter(|d| !self.is_library(d.span().file)).flat_map(Decl::fns).collect();
         // In the order of the text.
-        all.sort_by_key(|f| (f.span.file, f.span.start));
-        let names = |which: &dyn Fn(&FnDecl) -> bool| all.iter().filter(|f| which(f)).map(|f| f.name.clone()).collect::<Vec<Name>>();
-        let starts = names(&|f| f.export || &*f.name == "main");
+        let own = |decls: Vec<&'a Decl>| {
+            let mut all: Vec<&FnDecl> = decls.into_iter().filter(|d| !self.is_library(d.span().file)).flat_map(Decl::fns).collect();
+            all.sort_by_key(|f| (f.span.file, f.span.start));
+            all
+        };
+        // Only what the host sees is read, unless there is none: most declarations may still be bytes of the cache.
+        let mut seen = self.env.linked();
+        seen.extend(self.env.decl("main"));
+        let starts: Vec<Name> = own(seen).into_iter().filter(|f| f.export || &*f.name == "main").map(|f| f.name.clone()).collect();
         if !starts.is_empty() {
             return starts;
         }
+        let all = own(self.env.decls());
+        let names = |which: &dyn Fn(&FnDecl) -> bool| all.iter().filter(|f| which(f)).map(|f| f.name.clone()).collect::<Vec<Name>>();
         let first = Some(self.loaded.first_file);
         names(&|f| (self.number)(f.span.file) == first && f.kind == FnKind::Proc && callable(&f.name))
     }

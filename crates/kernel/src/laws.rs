@@ -273,13 +273,16 @@ impl Checker<'_> {
         self.folding(ctx, || {
             let d = ctx.depth();
             let mut atoms = Atoms::new(self.ev.g);
-            for v in goals.iter().chain(ctx.tys.iter().rev().filter(|ty| matches!(***ty, Val::Eq(..)))) {
+            for v in goals {
                 let Some(t) = self.ev.quote(d, v) else { continue };
                 if matches!(&**v, Val::Eq(..)) {
                     let _ = auto::fact(&t, &mut atoms);
                 } else {
                     let _ = auto::expr(&t, &mut atoms);
                 }
+            }
+            for (_, t) in self.quoted.borrow_mut().types(&self.ev, ctx).iter().rev() {
+                let _ = auto::fact(t, &mut atoms);
             }
             let known = |law: &str, about: &str| self.is_law(law, about, span);
             let (mut out, mut proofs) = (Vec::new(), Vec::new());

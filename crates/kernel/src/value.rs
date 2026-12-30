@@ -376,6 +376,8 @@ pub(crate) struct Ev<'g> {
     /// Globals that were asked for, each at a place that its name has by its address: a loop asks for the same few again and again. The
     /// name is held here, so that no other one can get its address.
     recent: RefCell<Vec<Option<(Name, &'g Global)>>>,
+    /// How many were not found there since it has its size.
+    missed: Cell<usize>,
     /// Empty lists that were used and can be used again.
     spare: RefCell<Vec<Vec<V>>>,
     /// The values of functions without parameters that were asked for, `None` for one that is not kept, and how many parts they have.
@@ -386,8 +388,8 @@ pub(crate) struct Ev<'g> {
     pub(crate) sieve: Sieve,
 }
 
-/// The places of `Ev::recent`, a power of two.
-const RECENT: usize = 1024;
+/// The places of `Ev::recent` at first and at most, both a power of two. Many evaluators ask for a few globals only.
+const RECENT: (usize, usize) = (16, 1024);
 
 /// The most lists in `Ev::spare`, and the largest one.
 const SPARE: usize = 64;
@@ -440,6 +442,7 @@ impl<'g> Ev<'g> {
             budget,
             bools,
             recent: RefCell::default(),
+            missed: Cell::new(0),
             spare: RefCell::default(),
             kept: RefCell::default(),
             parts: Cell::new(0),
@@ -450,15 +453,25 @@ impl<'g> Ev<'g> {
 
     /// The value of `t`; an ill-formed value once the budget is spent.
     pub(crate) fn global(&self, name: &Name) -> Option<&'g Global> {
-        let place = (Rc::as_ptr(name).cast::<u8>() as usize >> 4) % RECENT;
-        if let Some(Some((n, g))) = self.recent.borrow().get(place) {
+        let number = Rc::as_ptr(name).cast::<u8>() as usize >> 4;
+        let mut recent = self.recent.borrow_mut();
+        // No place while it is empty.
+        let place = number & recent.len().wrapping_sub(1);
+        if let Some(Some((n, g))) = recent.get(place) {
             if Rc::ptr_eq(n, name) {
                 return Some(g);
             }
         }
+        // Nothing here evaluates: that a global is read for the first time does not ask this evaluator.
         let g = self.g.get(name)?;
-        let mut recent = self.recent.borrow_mut();
-        recent.resize(RECENT, None);
+        let missed = self.missed.replace(self.missed.get() + 1);
+        if missed >= recent.len() && recent.len() < RECENT.1 {
+            let more = (recent.len() * 4).max(RECENT.0);
+            recent.clear();
+            recent.resize(more, None);
+            self.missed.set(0);
+        }
+        let place = number & (recent.len() - 1);
         recent[place] = Some((name.clone(), g));
         Some(g)
     }
@@ -1046,6 +1059,11 @@ impl<'g> Ev<'g> {
         let r = f();
         self.open.set(false);
         r
+    }
+
+    /// How terms are written now: 0 in full, 1 during `folding`, 2 during `opening` too.
+    pub fn form(&self) -> usize {
+        self.named.borrow().as_ref().map_or(0, |_| 1 + usize::from(self.open.get()))
     }
 
     /// The variable or the call that `v` is written as during `folding`.

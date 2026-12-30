@@ -26,7 +26,7 @@ pub(crate) fn follows(bits: u32, hyps: &[Fact], goal: &Fact, budget: &mut Budget
     if !(goal.holds && goal.rel == Rel::Eq && small(goal) && (multiplies(&goal.lhs) || multiplies(&goal.rhs))) {
         return Some(false);
     }
-    let mut r = Ring { bits, mask, parts: HashMap::new(), trace: Trace::new(out.is_some()) };
+    let mut r = Ring { bits, mask, parts: HashMap::new(), trace: Trace::new(out.as_deref().map_or(0, |out| out.most)) };
     let sides = goal;
     let (mut goal, ends, mut why) = r.difference(goal, budget)?;
     // Each with the place of its odd coefficient, which is 1. No other one has a term with the same product.

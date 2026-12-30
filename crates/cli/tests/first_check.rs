@@ -1,5 +1,6 @@
 //! What a check takes when nothing is remembered of an earlier one, by both checkers: the blocks of memory that it asks for, which are
-//! about one for every node that is made, and the questions to the arithmetic solver. Neither depends on the machine.
+//! about one for every node that is made, the questions to the arithmetic solver, and the certificates that the second checker reads. None of
+//! them depends on the machine.
 //!
 //! A check of `std/vec.vow` once became five times as slow in a few months, and one of an `auto` that fails thirty times, and nobody saw it. When a
 //! number here is too large, look first for work that is done twice. If the library or the checkers have more to do, raise it.
@@ -40,6 +41,8 @@ struct Work {
     /// The questions that the solver worked out.
     solved: u64,
     asked: u64,
+    /// The certificates that were written, or kept from an earlier question, and read.
+    certificates: u64,
     errors: usize,
 }
 
@@ -50,10 +53,11 @@ fn check(text: &str) -> Work {
         BLOCKS.with(|b| b.set(0));
         // What this thread knows of another check is forgotten with it: each has a thread of its own.
         vow_arith::questions();
+        vow_arith::certificates();
         let loaded = load::load(&root.to_string_lossy(), Some(text), FIRST_USER_FILE).unwrap_or_else(|_| panic!("the program is not read"));
         let checked = check_loaded(new_checker(true, true), &loaded);
         let (asked, solved) = vow_arith::questions();
-        Work { blocks: BLOCKS.with(Cell::get), solved, asked, errors: checked.diags.len() }
+        Work { blocks: BLOCKS.with(Cell::get), solved, asked, certificates: vow_arith::certificates(), errors: checked.diags.len() }
     })
 }
 
@@ -65,18 +69,22 @@ fn alone(text: String) -> Work {
 #[test]
 fn a_module_is_checked_with_little_work() {
     let mut too_much = Vec::new();
-    for (module, blocks, solved) in [
-        ("vec", 2_500_000, 800),
-        ("map", 3_100_000, 1_100),
-        ("site", 36_500_000, 13_500),
-        ("ui", 5_700_000, 2_450),
-        ("xml", 5_000_000, 2_350),
+    for (module, blocks, solved, certificates) in [
+        ("vec", 1_850_000, 660, 360),
+        ("map", 2_400_000, 870, 450),
+        ("chan", 550_000, 215, 140),
+        ("site", 32_000_000, 11_000, 6_000),
+        ("ui", 4_650_000, 1_930, 920),
+        ("xml", 4_150_000, 1_820, 910),
+        // Proofs with many facts, whose certificates are long.
+        ("laws/table", 54_500_000, 7_300, 3_400),
     ] {
         let w = alone(format!("import \"std/{module}.vow\";\n"));
         assert_eq!(w.errors, 0);
         // The second checker asks what the kernel asked before.
-        if w.blocks > blocks || w.solved > solved || w.asked < 2 * w.solved {
-            too_much.push(format!("std/{module}.vow: {w:?}, and {blocks} blocks and {solved} solved are allowed"));
+        if w.blocks > blocks || w.solved > solved || w.certificates > certificates || w.asked < 2 * w.solved {
+            too_much
+                .push(format!("std/{module}.vow: {w:?}, and {blocks} blocks, {solved} solved and {certificates} certificates are allowed"));
         }
     }
     assert!(too_much.is_empty(), "{too_much:#?}");
@@ -146,4 +154,29 @@ fn an_auto_that_fails_costs_little() {
         }
     }
     assert!(too_much.is_empty(), "{too_much:#?}");
+}
+
+/// Whoever looks for what a text may leave out reads it many times with all names that are known there. Each of them was copied each time.
+#[test]
+fn to_shorten_a_program_costs_little() {
+    let blocks = |calls: usize| {
+        let call = |i: usize| format!("fn f{i}(ref v: vec.Vec(i64)) -> i64 {{ vec.len(i64, v) }}\n");
+        let text = "import \"std/vec.vow\";\n".to_string() + &(0..calls).map(call).collect::<String>();
+        std::thread::spawn(move || {
+            vow_kernel::with_big_stack(move || {
+                let path = root().join("first_check.vow");
+                BLOCKS.with(|b| b.set(0));
+                let short =
+                    vow_cli::fmt::light::lighten(&path.to_string_lossy(), &text, &|_| None).unwrap_or_else(|_| panic!("it is not read"));
+                assert_eq!(short.matches("vec.len(v)").count(), calls);
+                BLOCKS.with(Cell::get)
+            })
+        })
+        .join()
+        .expect("no panic")
+    };
+    // The first one may fill the cache that `vow fmt` has.
+    blocks(1);
+    let each = (blocks(40) - blocks(20)) / 20;
+    assert!(each <= 2_100, "{each} blocks for each call that gets shorter");
 }

@@ -79,7 +79,22 @@ impl Number {
     }
 }
 
+impl Number {
+    fn parts(&self) -> u64 {
+        match self {
+            Number::Const(_) | Number::Unknown(_) | Number::Flag(_) => 1,
+            Number::Op(_, a, b) => 1 + a.parts() + b.parts(),
+            Number::If(c, a, b) => c.parts() + a.parts() + b.parts(),
+        }
+    }
+}
+
 impl Fact {
+    /// How many parts it is written with.
+    pub(crate) fn parts(&self) -> u64 {
+        1 + self.lhs.parts() + self.rhs.parts()
+    }
+
     /// The fact in the words of the solver.
     pub fn asked(&self) -> vow_arith::Fact {
         let rel = match self.rel {

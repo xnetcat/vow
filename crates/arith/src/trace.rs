@@ -276,12 +276,15 @@ pub(crate) enum Kept {
 
 const _: () = assert!(std::mem::size_of::<Kept>() == 16 && std::mem::size_of::<Part>() == 8);
 
-/// Nodes that a spare trace has room for at most.
-const MOST_SPARE: usize = 1 << 14;
+/// The nodes of a trace that is written before anybody asks for it ([`Trace::new`]), and those that a spare one has room for at most.
+pub(crate) const FEW_NODES: usize = 1 << 14;
 
 #[derive(Default)]
 pub(crate) struct Trace {
     pub on: bool,
+    /// The nodes that there may be, none in a spare one and in what [`Trace::taken`] gives, and whether there would have been more. Then nothing is left of it.
+    most: usize,
+    pub lost: bool,
     pub nodes: Vec<Kept>,
     /// The numbers of the nodes in order, if not all are there.
     ids: Vec<Id>,
@@ -302,9 +305,11 @@ thread_local! {
 
 impl Drop for Trace {
     fn drop(&mut self) {
-        if self.on && self.nodes.capacity() < MOST_SPARE {
+        if self.most > 0 && self.nodes.capacity() <= FEW_NODES {
             let mut t = Trace {
                 on: false,
+                most: 0,
+                lost: false,
                 nodes: take(&mut self.nodes),
                 ids: Vec::new(),
                 parts: take(&mut self.parts),
@@ -314,13 +319,7 @@ impl Drop for Trace {
                 terms: take(&mut self.terms),
                 vars: take(&mut self.vars),
             };
-            t.nodes.clear();
-            t.parts.clear();
-            t.large.clear();
-            t.whats.clear();
-            t.others.clear();
-            t.terms.clear();
-            t.vars.clear();
+            t.clear();
             // At the end of a thread there may be no place for it any more.
             let _ = SPARE.try_with(|s| s.set(Some(t)));
         }
@@ -338,15 +337,28 @@ fn small(k: u32) -> u8 {
 }
 
 impl Trace {
-    pub fn new(on: bool) -> Trace {
+    /// One with at most so many nodes; without any it is off. To write them all takes several times as long as to solve a long question, and
+    /// the memory of all that it did. So one that becomes too large is given up, and written anew if somebody asks.
+    pub fn new(most: usize) -> Trace {
+        let on = most > 0;
         let mut t = if on { SPARE.take().unwrap_or_default() } else { Trace::default() };
-        t.on = on;
+        (t.on, t.most) = (on, most);
         if on {
             t.others.push(Node::Plain);
             t.nodes.push(Kept::Other(0));
             t.terms.push(TermNode::Const(0));
         }
         t
+    }
+
+    fn clear(&mut self) {
+        self.nodes.clear();
+        self.parts.clear();
+        self.large.clear();
+        self.whats.clear();
+        self.others.clear();
+        self.terms.clear();
+        self.vars.clear();
     }
 
     /// What the proof of the contradiction `end` uses, which is little of all that is written down. This one keeps its memory for the next
@@ -498,6 +510,11 @@ impl Trace {
     }
 
     fn push(&mut self, node: Kept) -> Id {
+        if self.nodes.len() >= self.most {
+            (self.on, self.lost) = (false, true);
+            self.clear();
+            return PLAIN;
+        }
         self.nodes.push(node);
         Id::try_from(self.nodes.len().saturating_sub(1)).unwrap_or(PLAIN)
     }

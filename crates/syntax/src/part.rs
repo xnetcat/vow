@@ -209,7 +209,7 @@ impl Globals {
         for (name, kind) in own {
             put_str(&mut out, name);
             put_kind(&mut out, kind);
-            out.push(u8::from(self.constants.contains(name)));
+            out.push(u8::from(self.constants.contains_key(name)));
             put_option(&mut out, self.types.get(name), put_type);
             put_option(&mut out, self.implied.get(name), put_implied);
             put_option(&mut out, self.names.get(name), |out, names| {
@@ -259,7 +259,7 @@ impl Globals {
                 return None;
             }
             if r.u8()? == 1 {
-                self.constants.insert(name.clone());
+                self.constants.insert(name.clone(), ());
             }
             if r.u8()? == 1 {
                 let info = type_info(&mut r)?;
@@ -347,7 +347,7 @@ impl Globals {
 
     /// The constants of `file`, by their names: what is written of them must not depend on the order of a table.
     pub fn constants_of(&self, file: u32) -> Vec<&str> {
-        let mut all: Vec<&str> = self.constants.iter().filter(|c| self.file_of(c) == Some(file)).map(String::as_str).collect();
+        let mut all: Vec<&str> = self.constants.iter().map(|(c, _)| c.as_str()).filter(|c| self.file_of(c) == Some(file)).collect();
         all.sort_unstable();
         all
     }

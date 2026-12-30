@@ -390,7 +390,7 @@ pub(crate) struct Solver<'b> {
 }
 
 impl<'b> Solver<'b> {
-    pub fn new(bits: u32, link: bool, trace: bool, budget: &'b mut Budget) -> Option<Solver<'b>> {
+    pub fn new(bits: u32, link: bool, most_nodes: usize, budget: &'b mut Budget) -> Option<Solver<'b>> {
         let modulus = 1i128.checked_shl(bits)?;
         let min = modulus.checked_div(2)?.checked_neg()?;
         let max = min.checked_neg()?.checked_sub(1)?;
@@ -414,7 +414,7 @@ impl<'b> Solver<'b> {
             fit_queries: 0,
             fit: budget.part(4),
             budget,
-            trace: Trace::new(trace),
+            trace: Trace::new(most_nodes),
             wide: Map::default(),
             given: BTreeMap::new(),
         })
@@ -515,7 +515,7 @@ impl<'b> Solver<'b> {
                 // Out of steps: the next charge says so.
                 let _ = budget.charge(l.terms.len());
                 // reduced - l = 0
-                let row = known.reduced(&Row::always(l.clone(), PLAIN), trace)?;
+                let row = known.reduced(Row::always(l.clone(), PLAIN), trace)?;
                 if trace.on {
                     whys.push((l.clone(), row.lin.clone(), row.why.0));
                 }
@@ -534,7 +534,7 @@ impl<'b> Solver<'b> {
         }
         found.retain(|(u, v, _)| {
             let l = Lin::var(*u).add_scaled(&Lin::var(*v), -1);
-            let same = l.and_then(|l| known.reduced(&Row::always(l, PLAIN), &mut Trace::default()));
+            let same = l.and_then(|l| known.reduced(Row::always(l, PLAIN), &mut Trace::default()));
             same.is_none_or(|r| r.lin.as_const() != Some(0))
         });
         let any = !found.is_empty();
@@ -1244,7 +1244,7 @@ impl<'b> Solver<'b> {
         // Truncating to 64 bits is the residue modulo 2^64 for negative numbers too.
         let mut p = Poly::constant(l.k as u64, self.mask);
         for &(v, a) in &l.terms {
-            p = p.add_scaled(&self.info[v].res, a as u64, self.mask)?;
+            p = p.and_scaled(&self.info[v].res, a as u64, self.mask)?;
         }
         Some(p)
     }

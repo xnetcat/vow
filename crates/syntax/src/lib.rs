@@ -35,6 +35,7 @@ mod patterns;
 mod resolve;
 mod rounds;
 mod services;
+mod shared;
 mod short;
 mod shorter;
 mod similar;
@@ -44,6 +45,7 @@ mod walk;
 use derive::TypeInfo;
 use implied::{Gives, Implied, Names, Own};
 use notes::Noted;
+use shared::Shared;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use vow_core::builtins::{
@@ -75,13 +77,13 @@ pub use parser::{MAX_LEVEL, MAX_NESTING};
 #[derive(Clone, Debug)]
 pub struct Globals {
     /// Each global's kind and declaring file; `None` for the builtin table.
-    map: HashMap<String, (GlobalKind, Option<u32>)>,
+    map: Shared<(GlobalKind, Option<u32>)>,
     /// What calls of a global may leave out; those that are not here, nothing.
-    implied: HashMap<String, Implied>,
+    implied: Shared<Implied>,
     /// The names of the parameters of a declaration.
-    names: HashMap<String, Names>,
+    names: Shared<Names>,
     /// The types, for derived code. The builtin ones without a declaration may be copied.
-    types: HashMap<String, TypeInfo>,
+    types: Shared<TypeInfo>,
     /// First path segments that later files may not declare names under.
     reserved: Vec<String>,
     /// The services. Each is also a proc of the same name ([`services`]).
@@ -99,7 +101,7 @@ pub struct Globals {
     defaults: HashMap<String, Rc<by::Defaults>>,
     /// The functions that instances stand for, and what is said of an error in one that the program
     /// does not write.
-    members: HashMap<String, Option<String>>,
+    members: Shared<Option<String>>,
     /// The file whose tests with parameters get what runs them ([`Globals::run_tests_of`]).
     tested: Option<u32>,
     /// The files of the standard library.
@@ -121,7 +123,7 @@ pub struct Globals {
     /// The types that an `extern "C" type` declared.
     foreign: HashMap<String, foreign::Known>,
     /// What `const` declares. A use of it looks like one of a variable or of its field.
-    constants: HashSet<String>,
+    constants: Shared<()>,
 }
 
 impl Globals {
@@ -148,7 +150,7 @@ impl Globals {
             map,
             implied: known.map(|(n, i)| (n.to_string(), i)).collect(),
             names: names.collect(),
-            types: HashMap::new(),
+            types: Shared::default(),
             reserved: Vec::new(),
             services: HashMap::new(),
             operations: HashMap::new(),
@@ -157,7 +159,7 @@ impl Globals {
             instances: HashMap::new(),
             bounds: HashMap::new(),
             defaults: HashMap::new(),
-            members: HashMap::new(),
+            members: Shared::default(),
             tested: None,
             library: HashSet::new(),
             library_names: None,
@@ -168,8 +170,18 @@ impl Globals {
             sees: HashMap::new(),
             making: None,
             foreign: HashMap::new(),
-            constants: HashSet::new(),
+            constants: Shared::default(),
         }
+    }
+
+    /// From now on copies of this hold together the names that are here.
+    fn share(&mut self) {
+        self.map.share();
+        self.implied.share();
+        self.names.share();
+        self.types.share();
+        self.members.share();
+        self.constants.share();
     }
 
     /// What `+`, `-` and `*` in `file` do when a result does not fit. A driver says it for each file before it is parsed; in one
@@ -260,7 +272,7 @@ impl Globals {
 
     /// Whether `name` is declared with `const` where the file of `vis` sees it.
     pub(crate) fn is_constant(&self, name: &str, vis: Vis) -> bool {
-        self.constants.contains(name) && self.visible_kind(name, vis).is_some()
+        self.constants.contains_key(name) && self.visible_kind(name, vis).is_some()
     }
 
     /// Whether `path` is a constant that the file of `vis` sees, or a part of one.
@@ -271,18 +283,18 @@ impl Globals {
     /// Whether the path `x.f` is this global also where `x` is a variable. A constant is not: `x.f` would look like the
     /// field of the variable, and a new constant in a package would change what the programs that use it do.
     pub(crate) fn beats_variable(&self, path: &str, vis: Vis) -> bool {
-        self.visible_kind(path, vis).is_some() && !self.constants.contains(path)
+        self.visible_kind(path, vis).is_some() && !self.constants.contains_key(path)
     }
 
     pub(crate) fn insert_constant(&mut self, name: String, file: u32) {
-        self.constants.insert(name.clone());
+        self.constants.insert(name.clone(), ());
         self.insert(name, GlobalKind::Const, file);
     }
 
     /// The constant whose name goes on where `name` ends, or the other way round. `a.b.c` could be the field `c` of `a.b`.
     pub(crate) fn overlapping_constant(&self, name: &str) -> Option<&str> {
         let goes_on = |long: &str, short: &str| short.contains('.') && long.strip_prefix(short).is_some_and(|r| r.starts_with('.'));
-        self.constants.iter().filter(|c| goes_on(c, name) || goes_on(name, c)).map(String::as_str).min()
+        self.constants.iter().map(|(c, _)| c.as_str()).filter(|c| goes_on(c, name) || goes_on(name, c)).min()
     }
 
     /// [`Globals::visible_kind`] of a function of the standard library: that of one which a program
@@ -301,7 +313,7 @@ impl Globals {
     }
 
     pub(crate) fn insert_type(&mut self, name: String, info: TypeInfo) {
-        self.types.entry(name).or_insert(info);
+        self.types.insert_first(name, info);
     }
 
     /// What is known of the type `name`, unless the file of `vis` does not see it.
@@ -344,7 +356,7 @@ impl Globals {
 
     /// All of them, each with its [`Globals::member_note`].
     pub fn members(&self) -> HashMap<String, Option<String>> {
-        self.members.clone()
+        self.members.iter().map(|(n, note)| (n.clone(), note.clone())).collect()
     }
 
     /// What to say of an error in the function `name`, which an instance stands for and the program
@@ -377,7 +389,7 @@ impl Globals {
             self.insert_implied(n, i);
         }
         for (n, names) in own.names {
-            self.names.entry(n).or_insert(names);
+            self.names.insert_first(n, names);
         }
     }
 
@@ -390,7 +402,7 @@ impl Globals {
     pub(crate) fn insert_implied(&mut self, name: String, implied: Implied) {
         // Where a function asks for members, the number of its parameters tells a call that gives these from one that does not.
         if implied.says_something() || self.bounds.contains_key(&name) {
-            self.implied.entry(name).or_insert(implied);
+            self.implied.insert_first(name, implied);
         }
     }
 }
@@ -682,6 +694,7 @@ fn parse_file_noted(
         constants_in_patterns(globals, vis, &names, &mut decls, &mut diags);
     }
     diags.sort_by_key(|d| (d.span.start, d.span.end));
+    globals.share();
     (decls, diags)
 }
 

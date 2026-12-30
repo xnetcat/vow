@@ -88,6 +88,7 @@ mod env;
 mod eval;
 mod facts;
 mod foreign;
+mod given;
 mod hidden;
 mod interfaces;
 mod known;
