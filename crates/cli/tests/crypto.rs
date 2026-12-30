@@ -103,12 +103,35 @@ fn vectors_of_others() {
 /// Certificates that are good or wrong in one way each, and one with every third byte changed or missing.
 #[test]
 fn certificates() {
-    let asked = asked_of("certs.mjs", &[]);
+    in_parts("certificates", &asked_of("certs.mjs", &[]));
+}
+
+/// Lists of revoked certificates that are good or wrong in one way each, one of them cut off everywhere, and some that OpenSSL made.
+#[test]
+fn lists_of_revoked_certificates() {
+    in_parts("lists", &asked_of("crls.mjs", &[]));
+}
+
+/// 100,000 entries in 5 MB are read twice and looked up; with a copy of them for each of the 20,000 connections it would take much longer.
+#[test]
+fn a_large_list_of_revoked_certificates() {
+    let dir = Dir::new("lists");
+    let ran = run(Command::new("node").arg(root().join("crates/cli/tests/crypto/crls.mjs")).arg("large").arg(&dir.0).arg("100000"), b"");
+    assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+    let exe = program("crates/cli/tests/crypto/lists.vow").build(Target::Native);
+    let ran = run_for(10, &exe, &[dir.0.to_str().unwrap()], &root(), b"");
+    assert_eq!(ran.status, Some(0), "{}", ran.text());
+    for want in ["\ngood: fine\nbad: the certificate was revoked\npools: 20000\nfound 0 times,", "\nfound 200000 times,"] {
+        assert!(ran.text().contains(want), "{}", ran.text());
+    }
+}
+
+fn in_parts(what: &str, asked: &[(String, String)]) {
     for target in TARGETS {
         // In four processes: without optimisation one would take over a minute.
         std::thread::scope(|scope| {
             for part in asked.chunks(asked.len().div_ceil(4)) {
-                scope.spawn(move || compare(target, "certificates", part));
+                scope.spawn(move || compare(target, what, part));
             }
         });
     }

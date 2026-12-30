@@ -60,6 +60,7 @@ call C (`cocoa/`, `sqlite/`) run only on the systems that their `vow.pkg` names,
 | `echo_server.vow` | a TCP server that gives each line back, on 127.0.0.1 |
 | `http_server.vow` | an HTTP/1.1 server with a few routes, on 127.0.0.1, that serves several clients at a time, with a count that a server of its own keeps for all threads (`order.serve`) |
 | `https_server.vow` | the same over TLS, with the files of a certificate and its key as arguments |
+| `two_names.vow` | an HTTPS server with two names and a certificate for each, which reads its files again while it runs |
 | `fetch.vow` | fetches an `http://` or `https://` address to a file, and checks the server's certificate |
 | `crawl.vow` | finds the broken links of a site, several pages at a time, with a time limit and an end at Ctrl-C (`std/task.vow`); without an address it serves a small site itself |
 | `chat.vow` | a room to talk in, server and page in one file: what one writes goes to all over a WebSocket (`std/websocket.vow`) |

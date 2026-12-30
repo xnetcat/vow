@@ -1,0 +1,437 @@
+// Lists of revoked certificates (CRL, RFC 5280, section 5). `import "std/crypto/crl.vow";`
+//
+//     let l = crl.add(crl.new(), file, issuers)?;        // `file`: what the authority publishes
+//     let roots = crl.trust(roots, l);                   // whoever is checked with these must be on record as good
+//
+// Nothing is fetched here: the program gives the bytes, in DER or PEM. A list is checked once, when it is added, and
+// kept as a table of serial numbers, which all copies of `roots` share. `crl.end` says when the next one is due.
+//
+// `issuers` has the certificates of those who sign the lists. It only says which key to try: a list counts for a
+// certificate if the same name and key have signed both, and whether these are trusted is found out as always.
+
+import "std/arc.vow";
+import "std/crypto/der.vow";
+import "std/crypto/pem.vow";
+import "std/crypto/sha2.vow";
+import "std/crypto/x509.vow";
+import "std/set.vow";
+
+type crl.Why {
+  // It is no list, or not of the one form that it must have.
+  unreadable,
+  // It says something that is not understood here and changes what it means: only what is new since another list, only some reasons,
+  // certificates of other authorities, or something else that is critical.
+  strange,
+  // It does not say when the next one comes, and could be shown for ever.
+  endless,
+  // None of the certificates given is that of its issuer and may sign lists.
+  unknown_issuer,
+  bad_signature,
+}
+
+fn crl.say(w: crl.Why) -> Str {
+  match w {
+    unreadable => "the list of revoked certificates cannot be read",
+    strange => "the list of revoked certificates has a part that is not understood",
+    endless => "the list of revoked certificates does not say until when it is good",
+    unknown_issuer => "the list of revoked certificates comes from somebody else",
+    bad_signature => "the signature of the list of revoked certificates is wrong, or of a kind that is not known",
+  }
+}
+
+// ----- For whom a list is -----
+
+// What the extensions say: where a certificate has to say that it is for this list, or nothing, and `whom` as in `x509.List`.
+type crl.Scope { ok(point: x509.Range, whom: i64), strange, bad }
+
+// Whether what stands at `at` is TRUE with this tag. FALSE is the default, and must be left out.
+fn crl.is_true(ref s: Str, tag: i64, at: i64, end: i64) -> Bool {
+  match der.expect(s, tag, at, end) {
+    ok(t, a, b) => b - a == 1 && text.byte_at(s, a) == 255,
+    bad => false,
+  }
+}
+
+// IssuingDistributionPoint ::= SEQUENCE { distributionPoint [0] CHOICE { fullName [0] GeneralNames, .. } OPTIONAL,
+//   onlyContainsUserCerts [1], onlyContainsCACerts [2] BOOLEAN DEFAULT FALSE, onlySomeReasons [3] ReasonFlags OPTIONAL,
+//   indirectCRL [4], onlyContainsAttributeCerts [5] BOOLEAN DEFAULT FALSE }
+proc crl.scope(ref s: Str, from: i64, to: i64) -> crl.Scope {
+  let bad = crl.Scope.bad;
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => bad };
+  let first = x509.group(s, 160, a, b);
+  let at = if first.to == 0 { a } else { first.to };
+  let user = crl.is_true(s, 129, at, b);
+  let at = if user { at + 3 } else { at };
+  let ca = crl.is_true(s, 130, at, b);
+  let at = if ca { at + 3 } else { at };
+  if a == b || (user && ca) {
+    bad
+  } else if at != b {
+    // Only some reasons, other issuers or other things than certificates, or what should not be there.
+    match der.item(s, at, b) {
+      bad => bad,
+      ok(tag, c, d) => if 131 <= tag && tag <= 133 { crl.Scope.strange } else { bad },
+    }
+  } else {
+    let whom = if user { 1 } else if ca { 2 } else { 0 };
+    if first.to == 0 {
+      crl.Scope.ok(x509.nothing(), whom)
+    } else {
+      match der.only(s, 160, first.from, first.to) {
+        ok(tag, c, d) => if x509.is_row(s, c, d) {
+          crl.Scope.ok(x509.Range.mk(c, d), whom)
+        } else {
+          bad
+        },
+        // A name that begins with that of the issuer.
+        bad => match der.only(s, 161, first.from, first.to) {
+          ok(tag, c, d) => crl.Scope.strange,
+          bad => bad,
+        },
+      }
+    }
+  }
+}
+
+// The number behind `2.5.29.` in the name of an extension, or -1.
+fn crl.number(ref s: Str, r: x509.Range) -> i64 {
+  if r.to - r.from == 3 && text.byte_at(s, r.from) == 85 && text.byte_at(s, r.from + 1) == 29 {
+    text.byte_at(s, r.from + 2)
+  } else {
+    -1
+  }
+}
+
+// The extensions of a list.
+proc crl.extensions(ref s: Str, from: i64, to: i64) -> crl.Scope {
+  let bad = crl.Scope.bad;
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => bad };
+  if a == b {
+    bad
+  } else {
+    loop (
+      at: i64 = a, left: i64 = x509.most_extensions(),
+      r: crl.Scope = crl.Scope.ok(x509.nothing(), 0)
+    ) -> crl.Scope {
+      if at == b {
+        break(r)
+      } else if left == 0 {
+        break(bad)
+      } else {
+        let ok(name, content, critical, next) = x509.next_extension(s, a, at, b) else {
+          bad => break(bad),
+        };
+        let which = crl.number(s, name);
+        if which == 28 {
+          match crl.scope(s, content.from, content.to) {
+            bad => break(bad),
+            strange => continue(next, left - 1, crl.Scope.strange),
+            ok(point, whom) => continue(
+              next, left - 1, match r {
+                ok(p, w) => crl.Scope.ok(point, whom),
+                _ => r,
+              },
+            ),
+          }
+        } else if critical || which == 27 {
+          // 27: it says only what has changed since another list.
+          continue(next, left - 1, crl.Scope.strange)
+        } else {
+          continue(next, left - 1, r)
+        }
+      }
+    }
+  }
+}
+
+// ----- Reading -----
+
+type crl.Read : Own { ok(l: x509.List), bad(why: crl.Why) }
+
+type crl.Numbers : Own { ok(s: set.Set), bad(why: crl.Why) }
+
+// Whether the extensions of an entry can be passed over. All reasons mean the same here, but one: that the certificate is
+// to be taken off a list, which only a list of changes can say. An entry for a certificate of another issuer changes what those
+// after it mean.
+type crl.Entry { fine, strange, bad }
+
+proc crl.entry(ref s: Str, from: i64, to: i64) -> crl.Entry {
+  let bad = crl.Entry.bad;
+  let ok(t, a, b) = der.only(s, 48, from, to) else { bad => bad };
+  if a == b {
+    bad
+  } else {
+    loop (
+      at: i64 = a, left: i64 = x509.most_extensions(), r: crl.Entry = crl.Entry.fine
+    ) -> crl.Entry {
+      if at == b {
+        break(r)
+      } else if left == 0 {
+        break(bad)
+      } else {
+        let ok(name, content, critical, next) = x509.next_extension(s, a, at, b) else {
+          bad => break(bad),
+        };
+        let which = crl.number(s, name);
+        if which == 21 {
+          let ok(t, c, d) = der.only(s, 10, content.from, content.to) else { bad => break(bad) };
+          let reason = text.byte_at(s, c);
+          if d - c != 1 || 10 < reason || reason == 7 {
+            break(bad)
+          } else {
+            continue(next, left - 1, if reason == 8 { crl.Entry.strange } else { r })
+          }
+        } else {
+          continue(next, left - 1, if critical || which == 29 { crl.Entry.strange } else { r })
+        }
+      }
+    }
+  }
+}
+
+// Whether the content of an INTEGER has as few bytes as can be. It may be negative: some authorities have given such numbers,
+// and a certificate with one is refused anyway.
+fn crl.is_short(ref s: Str, from: i64, to: i64) -> Bool {
+  let a = text.byte_at(s, from);
+  let b = text.byte_at(s, from + 1);
+  from < to && (to == from + 1 || !(a == 0 && b < 128 || a == 255 && 128 <= b))
+}
+
+// The serial numbers of the entries from `from` to `to`.
+//
+// SEQUENCE OF SEQUENCE { userCertificate INTEGER, revocationDate Time, crlEntryExtensions Extensions OPTIONAL }
+proc crl.numbers(ref s: Str, from: i64, to: i64, version: i64) -> crl.Numbers {
+  loop (at: i64 = from, all: set.Set = set.new()) -> crl.Numbers {
+    if at == to {
+      break(crl.Numbers.ok(all))
+    } else {
+      let ok(t, a, b) = der.expect(s, 48, at, to) else {
+        bad => {
+          set.free(all);
+          break(crl.Numbers.bad(crl.Why.unreadable))
+        },
+      };
+      let number = match der.expect(s, 2, a, b) {
+        bad => x509.nothing(),
+        ok(t, c, d) => x509.Range.mk(c, d),
+      };
+      let time = match der.item(s, number.to, b) {
+        bad => x509.nothing(),
+        ok(t, c, d) => match der.time(s, t, c, d) {
+          bad => x509.nothing(),
+          ok(seconds) => x509.Range.mk(c, d),
+        },
+      };
+      let more = if time.to == b {
+        crl.Entry.fine
+      } else if version == 2 {
+        crl.entry(s, time.to, b)
+      } else {
+        crl.Entry.bad
+      };
+      let good = number.to != 0 && time.to != 0 && crl.is_short(s, number.from, number.to);
+      let why = match more {
+        fine => crl.Why.unreadable,
+        bad => crl.Why.unreadable,
+        strange => crl.Why.strange,
+      };
+      let fine = match more {
+        fine => good,
+        _ => false,
+      };
+      if fine {
+        let changed(all, did) = set.insert(all, text.slice(s, number.from, number.to));
+        continue(b, all)
+      } else {
+        set.free(all);
+        break(crl.Numbers.bad(why))
+      }
+    }
+  }
+}
+
+// The one of `p` that has the name of the issuer, may sign lists and has signed this one, or -1: none has the name, or -2: the signature
+// is of none of them.
+proc crl.signer(
+  ref s: Str, issuer: x509.Range, scheme: i64, ref message: Str, ref sig: Str, ref p: x509.Pool
+) -> i64 {
+  loop (i: i64 = 0, r: i64 = -1) -> i64 {
+    let some(by) = x509.cert(p, i) else { none => break(r) };
+    let may = by.more.usage < 0 || i64.and(by.more.usage, 2) != 0;
+    if !may || !x509.same_range(s, issuer, p.s, by.subject) {
+      continue(i + 1, r)
+    } else if scheme != 0 && x509.signed_by(scheme, p.s, by, message, sig) {
+      break(i)
+    } else {
+      continue(i + 1, -2)
+    }
+  }
+}
+
+fn crl.unread() -> crl.Read { crl.Read.bad(crl.Why.unreadable) }
+
+// CertificateList ::= SEQUENCE { TBSCertList, AlgorithmIdentifier, BIT STRING }
+// TBSCertList ::= SEQUENCE { version INTEGER OPTIONAL, signature AlgorithmIdentifier, issuer Name, thisUpdate Time,
+//   nextUpdate Time OPTIONAL, revokedCertificates SEQUENCE OF .. OPTIONAL, crlExtensions [0] Extensions OPTIONAL }
+proc crl.read(ref s: Str, ref issuers: x509.Pool) -> crl.Read {
+  let ok(t, a, b) = der.only(s, 48, 0, Str.len(s)) else { bad => crl.unread() };
+  let ok(t1, a1, b1) = der.expect(s, 48, a, b) else { bad => crl.unread() };
+  let ok(t2, a2, b2) = der.expect(s, 48, b1, b) else { bad => crl.unread() };
+  let bits = x509.bits(s, der.only(s, 3, b2, b));
+  // The second version is written as 1, and the first one not at all.
+  let version = if text.byte_at(s, a1) != 2 {
+    1
+  } else if der.is(s, a1, a1 + 3, "\x02\x01\x01") {
+    2
+  } else {
+    0
+  };
+  let ok(t3, a3, b3) = der.expect(s, 48, if version == 1 { a1 } else { a1 + 3 }, b1) else {
+    bad => crl.unread(),
+  };
+  let ok(t4, a4, b4) = der.expect(s, 48, b3, b1) else { bad => crl.unread() };
+  let ok(t5, a5, b5) = der.item(s, b4, b1) else { bad => crl.unread() };
+  let ok(since) = der.time(s, t5, a5, b5) else { bad => crl.unread() };
+  let next = if b5 == b1 { 0 } else { text.byte_at(s, b5) };
+  if version == 0 || bits.to == 0 || a4 == b4 || !der.same(s, a3, b3, s, a2, b2) {
+    crl.unread()
+  } else if next != 23 && next != 24 {
+    if next == 0 || next == 48 || next == 160 {
+      crl.Read.bad(crl.Why.endless)
+    } else {
+      crl.unread()
+    }
+  } else {
+    let ok(t6, a6, b6) = der.item(s, b5, b1) else { bad => crl.unread() };
+    let ok(until) = der.time(s, t6, a6, b6) else { bad => crl.unread() };
+    let entries = x509.group(s, 48, b6, b1);
+    let end = if entries.to == 0 { b6 } else { entries.to };
+    let scope = if end == b1 {
+      crl.Scope.ok(x509.nothing(), 0)
+    } else if version == 1 {
+      crl.Scope.bad
+    } else {
+      match der.only(s, 160, end, b1) {
+        bad => crl.Scope.bad,
+        ok(t, c, d) => crl.extensions(s, c, d),
+      }
+    };
+    match scope {
+      bad => crl.unread(),
+      strange => crl.Read.bad(crl.Why.strange),
+      ok(point, whom) => if until < since {
+        crl.unread()
+      } else {
+        let message = text.slice(s, a, b1);
+        let sig = text.slice(s, bits.from, bits.to);
+        let i = crl.signer(s, x509.Range.mk(a4, b4), x509.scheme(s, a2, b2), message, sig, issuers);
+        Str.drop(message);
+        Str.drop(sig);
+        match x509.cert(issuers, i) {
+          none => crl.Read.bad(
+            if i == -1 { crl.Why.unknown_issuer } else { crl.Why.bad_signature }
+          ),
+          // Only now, when it is known who says so, what may be a hundred thousand entries.
+          some(by) => match crl.numbers(s, entries.from, entries.to, version) {
+            bad(why) => crl.Read.bad(why),
+            ok(all) => crl.Read.ok(
+              x509.List.mk(
+                text.slice(s, a4, b4), by.kind, text.slice(issuers.s, by.key.from, by.key.to),
+                since, until, text.slice(s, point.from, point.to), whom, all
+              ),
+            ),
+          },
+        }
+      },
+    }
+  }
+}
+
+// ----- Many -----
+
+fn crl.new() -> x509.Lists { x509.no_lists() }
+
+fn crl.count(ref l: x509.Lists) -> i64 { vec.len(l.all) }
+
+// The lists as they are now, and `why` one could not be added. Those that stand before it in the file are in.
+type crl.Added : Own { ok(l: x509.Lists), bad(l: x509.Lists, why: crl.Why) }
+
+// Whether two lists are from the same and for the same certificates.
+fn crl.is_same(ref a: x509.List, ref b: x509.List) -> Bool {
+  a.kind == b.kind && a.whom == b.whom && a.issuer == b.issuer && a.key == b.key
+    && a.point == b.point
+}
+
+// Puts a list in, whose hash is `h`. Of two for the same the newer one stays: who sends lists over the network could send an old one.
+proc crl.put(l: x509.Lists, x: x509.List, ref h: Str) -> x509.Lists {
+  let mk(all, mark) = l;
+  let at = for i in 0..vec.len(all) with at: i64 = -1 {
+    if crl.is_same(all[i], x) { break(i) } else { at }
+  };
+  let marked = Str.concat(mark, h);
+  let mark = sha2.of(256, marked);
+  Str.drop(marked);
+  if at < 0 {
+    x509.Lists.mk(vec.push(all, x), mark)
+  } else if at < vec.len(all) {
+    let removed(rest, old) = vec.remove(all, at);
+    if old.from <= x.from {
+      x509.drop_list(old);
+      x509.Lists.mk(vec.push(rest, x), mark)
+    } else {
+      x509.drop_list(x);
+      x509.Lists.mk(vec.push(rest, old), mark)
+    }
+  } else {
+    x509.Lists.mk(vec.push(all, x), mark)
+  }
+}
+
+proc crl.add_one(l: x509.Lists, ref s: Str, ref issuers: x509.Pool) -> crl.Added {
+  match crl.read(s, issuers) {
+    bad(why) => crl.Added.bad(l, why),
+    ok(x) => {
+      let h = sha2.of(256, s);
+      let l = crl.put(l, x, h);
+      Str.drop(h);
+      crl.Added.ok(l)
+    },
+  }
+}
+
+// Adds what a file has: one list in DER, up to 16 megabytes, or one or more in PEM ("X509 CRL").
+proc crl.add(l: x509.Lists, ref file: Str, ref issuers: x509.Pool) -> crl.Added {
+  match der.only(file, 48, 0, Str.len(file)) {
+    ok(t, a, b) => crl.add_one(l, file, issuers),
+    bad => loop (l: x509.Lists = l, at: i64 = 0) -> crl.Added {
+      match pem.find(file, "X509 CRL", at) {
+        none => break(if at == 0 { crl.Added.bad(l, crl.Why.unreadable) } else { crl.Added.ok(l) }),
+        bad => break(crl.Added.bad(l, crl.Why.unreadable)),
+        ok(s, next) => {
+          let r = crl.add_one(l, s, issuers);
+          Str.drop(s);
+          match r {
+            ok(l) => continue(l, next),
+            bad(l, why) => break(crl.Added.bad(l, why)),
+          }
+        },
+      }
+    },
+  }
+}
+
+// When the first of the lists is over, in seconds since 1970 began, or 0 when there is none.
+fn crl.end(ref l: x509.Lists) -> i64 {
+  vec.fold(l.all, 0, fn(end, ref x) => if end == 0 || x.until < end { x.until } else { end })
+}
+
+// `p` with these lists in place of those that it had. `need`: which certificates have to be on record as good, by a list that is
+// about them and not over. One that a list has is refused in any case.
+proc crl.trust_by(p: x509.Pool, l: x509.Lists, need: x509.Need) -> x509.Pool {
+  let mk(s, certs, old, was) = p;
+  arc.free(old, x509.drop_lists);
+  x509.Pool.mk(s, certs, arc.new(l), need)
+}
+
+// The same, and all of them have to be but the trusted one.
+proc crl.trust(p: x509.Pool, l: x509.Lists) -> x509.Pool { crl.trust_by(p, l, x509.Need.all) }

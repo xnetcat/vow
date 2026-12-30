@@ -587,7 +587,15 @@ fn the_text_on_tls_checks_and_names_what_is_there() {
     let text = doc("TLS.md");
     let (good, _) = check_samples("tls-doc", &text);
     assert!(good >= 2, "{good} samples");
-    let modules = [("tls", "tls"), ("http", "http"), ("net", "net"), ("ct", "crypto/ct"), ("word", "crypto/word")];
+    let modules = [
+        ("tls", "tls"),
+        ("http", "http"),
+        ("net", "net"),
+        ("ct", "crypto/ct"),
+        ("word", "crypto/word"),
+        ("x509", "crypto/x509"),
+        ("crl", "crypto/crl"),
+    ];
     let source = |file: &str| std::fs::read_to_string(root().join(format!("std/{file}.vow"))).expect("module");
     let names: Vec<String> = modules.iter().flat_map(|(_, file)| declarations(&source(file))).map(|(name, _)| name).collect();
     let mut seen = 0;

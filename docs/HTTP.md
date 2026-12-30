@@ -231,6 +231,9 @@ limits `http.with_known_two(limits)` also HTTP/2 with a client that begins with 
 `curl --http2-prior-knowledge` does. The program is the same for both: requests, answers, bodies in pieces, trailers and
 events. `http.spoken(w)` says which it was, `"h2"` or `"http/1.1"`.
 
+A server with a certificate for each of several names, and with certificates that are exchanged while it runs, is in
+[`TLS.md`](TLS.md#a-server-with-several-certificates).
+
 What is different:
 
 - **One connection, one request at a time.** A browser opens up to six connections with HTTP/1.1 and one with HTTP/2. The

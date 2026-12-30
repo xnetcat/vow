@@ -95,13 +95,84 @@ HTTP: `wait` for each read or write of the handshake, and `total` for all of it.
 
 `http.serve_secure_until` ends when a token is stopped, and `tls.accept_until` and `tls.connect_until` are handshakes that do ([`THREADS.md`](THREADS.md), section 7).
 
-The files are read once. A new certificate needs a new start of the server.
+The files are read once, by `tls.identity`; the next but one section shows a server that takes new ones.
 
 `protocol` may name several with commas, the best first (`"h2,http/1.1"`), for clients and servers. The server's order
 counts, and `tls.spoken(c)` is what was agreed.
 
 A server that shares a port among threads gives each its own copy of the key (`tls.clone_identity`). A
 connection belongs to one thread, unless `tls.halve` makes one half that reads and one that writes.
+
+## A server with several certificates
+
+`tls.also(id, other)` is the server `id`, which has the certificate of `other`, too. Each entry has its own chain, key and answer about revocation
+(`tls.with_status`). The program is the same for all of them; the field `host` of a request says which name was asked for.
+
+```vow
+import "std/http.vow";
+
+proc names() -> tls.Identified {
+  let one = tls.identity("one.pem", "one.key")?;
+  let two = tls.identity("two.pem", "two.key")?;
+  tls.also(one, two)
+}
+
+proc answer(w: http.Waiting, q: http.Request) -> http.Step {
+  let host = http.get(q.headers, "host", "");
+  let r = http.text(200, $"You asked {host}.\n");
+  Str.drop(host);
+  http.drop_request(q);
+  http.Step.go(http.respond(w, r))
+}
+
+// Files and a port of this machine: not run by the tests.
+proc main() -> i64 {
+  let ok(id) = names() else { error(code) => 1 };
+  match net.listen(net.local(8443)) {
+    error(code) => { tls.drop_identity(id); 1 },
+    ok(l) => match http.serve_secure(l, http.with_two(id), 16, http.limits(), answer) {
+      ok => 0,
+      error(code) => 1,
+    },
+  }
+}
+```
+
+A client gets the certificate that has the very name it asks for, else one with a star that stands for it (one part, as below), else the first. Upper
+and lower case and a dot at the end of the name make no difference. Only certificates that the client can check are looked at, so one name may
+have two, such as one with ECDSA and one with RSA. Of several that fit, the one added first counts.
+
+| The client asks for | It gets |
+|---|---|
+| a name of one of the certificates | that certificate, or alert 40 when it can check the key of none that has the name |
+| another name, no name, an address, or what cannot be a name | the first certificate that it can check; with `tls.only_named(id)` alert 112 (`unrecognized_name`) |
+| two names | alert 47 |
+
+What `http.with_two`, `tls.ask_clients` and `tls.only_named` say holds for the whole server, and is said of the result of `tls.also`. An `other` with such a
+wish of its own is the error `tls.bad_entry()`, and so is one without a name for a server.
+
+A session goes on only for the name it was made for, with the certificate it was made with.
+
+## New certificates while the server runs
+
+A server given the constructor `live(l)` of `http.Front` can exchange its certificates. `tls.live(id)` makes `l`, `tls.clone_live(l)` a second handle for
+another thread, and `tls.exchange(l, id)` puts `id` in the place of what was there. Clients that connect from then on meet `id`. A handshake that
+has begun ends with the certificate it began with, and connections go on. Sessions from before lead to a full handshake. The old keys
+are wiped when the last handshake that uses them is over.
+
+```vow
+import "std/http.vow";
+
+// Files that cannot be used leave the server with what it has.
+proc renew(ref live: tls.Live, ref chain: Str, ref key: Str) -> io.Done {
+  let ok(id) = tls.identity(chain, key) else { error(code) => io.Done.error(code) };
+  tls.exchange(live, id);
+  io.Done.ok
+}
+```
+
+`http.serve_front_until` and `http.serve_open` take an `http.Front`. `examples/two_names.vow` is a server with two names that reads its files again every
+hour. In a loop of one's own, `tls.current(l)` is the identity for one client, `arc.at` lends it to `tls.accept` or `http.open_secure`, and `tls.let_go` gives it back.
 
 ## Certificates of clients
 
@@ -152,8 +223,65 @@ An authority says in a signed answer (OCSP) that a certificate is still good, an
 A client always asks for it. An answer that the certificate was revoked ends the handshake with the error 4010. When there is no
 answer, or an old one, or one from nobody who may give it, the handshake goes on, unless the certificate itself says that
 there must be one ("must staple") or `strict` was given to `tls.connect_by`: then the error is 4011. A client does not ask the
-authority itself, and there are no lists. So without one of these two a stolen certificate that was revoked still works, because
+authority itself. So without one of these two, or a list (below), a stolen certificate that was revoked still works, because
 the thief sends no answer. `ocsp.check` in `std/crypto/ocsp.vow` reads such an answer on its own.
+
+## Lists of revoked certificates
+
+An authority also publishes a list of what it has revoked (CRL, RFC 5280, section 5). `std/crypto/crl.vow` reads such lists, in DER or PEM. It
+fetches nothing: the program brings the bytes, and brings new ones before `crl.end(l)`, when the first of the lists is over.
+
+```vow
+import "std/tls.vow";
+import "std/crypto/crl.vow";
+
+// The trusted certificates in `roots`, and the list of the authority. `none` when either cannot be used.
+proc trusted(ref roots: Str, ref file: Str) -> option.Owned(x509.Pool) {
+  let ok(p) = tls.roots(roots) else { error(code) => option.Owned.none() };
+  let s = match fs.read(file) { ok(s) => s, error(code) => "" };
+  let r = match crl.add(crl.new(), s, p) {
+    ok(l) => option.Owned.some(crl.trust(p, l)),
+    bad(l, why) => {
+      io.eprint_line(crl.say(why));
+      x509.drop_lists(l);
+      x509.drop(p);
+      option.Owned.none()
+    },
+  };
+  Str.drop(s);
+  r
+}
+
+proc main() -> i64 { 0 }
+```
+
+The result is a pool of trusted certificates as any other: for `tls.connect_by` and `http.connect_secure`, and for `tls.ask_clients`, which then
+looks at the certificates of clients. The third argument of `crl.add` has the certificates that sign lists. For the list of an
+authority in between that is a pool with its certificate (`x509.roots`).
+
+A certificate that is on a list is refused with the error 4010, in every case and for every reason, also when the list is over: a certificate on
+hold may come back only by a later list without it. What happens when no list says anything about a certificate is for the program to say:
+
+| | A certificate on which no list is good now |
+|---|---|
+| `crl.trust(roots, l)` | is refused with the error 4012, and so is one of an authority in between. The trusted one at the end needs none |
+| `crl.trust_by(roots, l, x509.Need.first)` | is refused when it is that of the other side itself; authorities need none |
+| `crl.trust_by(roots, l, x509.Need.none)` | is taken |
+
+A list is about a certificate when the same name and key have signed both. Then it says that the certificate is good when it is within its time (five minutes
+of difference between the clocks are allowed) and its scope: a list for a part of the certificates, by the places from which it comes (distribution
+points) or for only authorities, or only others, says nothing about the rest. The key must be allowed to sign lists (`cRLSign`), when its certificate says what it may do.
+
+`crl.add` refuses, with `bad(l, why)` and the lists that were there: a wrong signature; a list from somebody who is not among the issuers; one that does not say when
+the next comes; one with a critical extension that is not known; one that holds only what changed (delta), only some reasons, or certificates of other
+authorities (indirect), and an entry `removeFromCRL`, which only a delta can have; and one over 16 MB. Of two lists with the same scope the newer
+stays.
+
+The signature is checked once, when the list is added. What is kept is a table of the serial numbers, which all copies of the pool share. With
+100,000 entries (4.9 MB in DER) adding takes 23 ms from DER and 64 ms from PEM, and a lookup 0.1 microseconds, on one core of an AMD EPYC (Zen 3).
+
+A session goes on only with the same lists, and not beyond their time: with new ones the next handshake is a full one. Exchange the identity of a
+server (`tls.exchange`) to give it new lists for its clients.
 
 ## Errors
 
@@ -165,6 +293,9 @@ They are numbers like those of `std/io.vow`, from 2000 on, and `tls.message(code
 | 3000 + alert | the other side ended the connection with this alert |
 | 4000 to 4009 | why the certificate was refused: expired, for another name, from nobody who is trusted, too much work to check, .. |
 | 4010, 4011 | the certificate was revoked; nobody says that it was not, and somebody must |
+| 4012 | no list that is good now says whether the certificate was revoked, and one must |
+| `tls.unknown_name()` | 2112: the client asked for a name that the server has not, and `tls.only_named` refuses that |
+| `tls.bad_entry()` | the second argument of `tls.also` has no name, or wishes that hold for a whole server |
 | `tls.cut_off()` | the connection ended without the goodbye that TLS has: something may be missing |
 | `tls.bad_identity()` | the files hold no certificate and its key |
 | `tls.no_roots()` | no trusted certificates were found |
@@ -182,14 +313,17 @@ goodbye.
 | Key exchange | X25519 together with ML-KEM-768 (`X25519MLKEM768`); X25519; P-256. A client sends keys for the first two |
 | Signatures of either side | ECDSA with P-256 and P-384, Ed25519, RSA-PSS |
 | Signatures in certificates | the same, and RSA PKCS #1 v1.5; with SHA-256, SHA-384 or SHA-512. RSA-PSS with the same hash for its mask and a salt as long as the hash, as in TLS |
-| Extensions | the server's name (SNI), protocols (ALPN: `h2` and `http/1.1` for HTTP), a cookie for the second hello, tickets with a new key exchange, an answer about the certificate (OCSP) |
+| Extensions | the server's name (SNI), by which a server chooses its certificate and which it confirms, protocols (ALPN: `h2` and `http/1.1` for HTTP), a cookie for the second hello, tickets with a new key exchange, an answer about the certificate (OCSP) |
 | After the handshake | new keys (KeyUpdate) when asked and after 8,388,608 records; one ticket for each connection; the goodbye (`close_notify`) in both directions |
 
 With ML-KEM a recording of today cannot be read by somebody who has a large quantum computer one day, as long as either of the two
 key exchanges holds. The signatures are the usual ones.
 
-Not there: TLS 1.2 and older; data before the end of the handshake (0-RTT); certificates of clients that are asked for
-after the handshake; lists of revoked certificates; certificate transparency; a server with a certificate for each name.
+Not there: TLS 1.2 and older; certificates of clients that are asked for after the handshake; certificate transparency; lists of
+revoked certificates that hold only changes, only some reasons or certificates of several authorities.
+
+There is no data before the end of the handshake (0-RTT), on purpose. Whoever records it can send it to the server again, and the server cannot tell
+the copy from the first, so an order could be carried out twice.
 
 A certificate is accepted when it leads, by at most seven others that were sent, in whatever order, to one
 that is trusted (or is itself trusted), and when for all of them: the signature is right; the time is within their dates; no critical
@@ -227,6 +361,7 @@ Everything that the other side can make long or repeat has a limit, before and a
 | Names compared with limits on names, on the whole way | 8,388,608 bytes | the same |
 | Data sent before the handshake is over (0-RTT), which is skipped if it was announced | 65,536 bytes | alert 20, or 10 when a second hello is due |
 | Tickets of a client that a server looks at | 4 | a full handshake |
+| The name that a client asks for | 253 bytes, parts of 63 | it is no name: the first certificate, or alert 112 |
 | Answers about certificates that are looked at in one of OCSP | 64, and 2 certificates of who may answer | it is of no use |
 | Records in a row without data after the handshake: empty ones, new keys, tickets | 32 | alert 10 |
 
@@ -274,6 +409,9 @@ these ciphers, that certificates are judged as RFC 5280 wants, and that TLS is T
   one run of the tests);
 - answers about certificates that are right or wrong in one way each, one with a bit of every byte changed or cut
   at every place, and answers that OpenSSL has made;
+- lists of revoked certificates that are right or wrong in one way each, one cut at every place, and those that `openssl ca -gencrl` makes, with
+  `openssl verify -crl_check` as the second opinion;
+- a server with five certificates, asked by OpenSSL for right, wrong and impossible names, and exchanges of certificates while clients connect;
 - connections with OpenSSL's `s_client` and `s_server`, `curl` and Node, with every cipher and kind of key, with
   sessions, certificates of clients, answers about certificates, and with ML-KEM (Node with OpenSSL 3.5);
 - sessions that were changed, are too old, or come to another server or name;
@@ -313,7 +451,7 @@ They can be used on their own, but it is easy to use them wrongly; each file say
 | `std/crypto/mlkem.vow`, `sha3.vow` | ML-KEM-768 (FIPS 203); SHA-3 and SHAKE |
 | `std/crypto/ecdsa.vow`, `ed25519.vow`, `rsa.vow` | signatures and checking them |
 | `std/crypto/x509.vow`, `der.vow`, `pem.vow`, `keys.vow` | certificates, their encoding, base64, files of keys |
-| `std/crypto/ocsp.vow` | answers whether a certificate was revoked |
+| `std/crypto/ocsp.vow`, `crl.vow` | answers whether a certificate was revoked; lists of those that were |
 | `std/crypto/f25519.vow`, `mont.vow`, `ec.vow` | arithmetic for the above |
 | `std/crypto/word.vow`, `ct.vow` | words in buffers; choices, comparisons and wiping that take the same time |
 

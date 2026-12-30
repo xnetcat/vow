@@ -220,6 +220,12 @@ proc looped(ref l: net.Listener, ref f: http.Front, limits: http.Limits, tokens:
       } else {
         http.open_secure(h, id, limits)
       },
+      live(l) => {
+        let id = tls.current(l);
+        let r = http.open_secure(h, arc.at(id), limits);
+        tls.let_go(id);
+        r
+      },
     };
     match opened {
       error(code) => continue(),

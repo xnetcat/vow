@@ -30,13 +30,17 @@ fn after_the_handshake() {
     all_well(&peer("late"), 2137);
 }
 
-/// Runs parts of `talk.mjs`; of its attacks every `step`th is made, on data of `size` MiB.
-fn talk(parts: &str, seed: u64, step: usize, size: usize) {
+fn needs_openssl_3() {
     // Version 1.1.1 has not all of the options, and its server ends without the goodbye of TLS. LibreSSL is no OpenSSL.
     let version = Command::new("openssl").arg("version").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     let version = version.unwrap_or_else(|e| e.to_string());
     let major = version.strip_prefix("OpenSSL ").and_then(|v| v.split('.').next()?.parse::<u32>().ok());
     assert!(major.is_some_and(|m| m >= 3), "these tests need OpenSSL 3 or later as `openssl`: {}", version.trim());
+}
+
+/// Runs parts of `talk.mjs`; of its attacks every `step`th is made, on data of `size` MiB.
+fn talk(parts: &str, seed: u64, step: usize, size: usize) {
+    needs_openssl_3();
     let dir = Dir::new("talk");
     let exe = program("crates/cli/tests/tls/peer.vow").build(Target::Native);
     let mut cmd = Command::new("node");
@@ -102,6 +106,40 @@ fn time_limits_and_noise() {
 #[test]
 fn https_with_curl_and_node() {
     talk("web", 1, 1, 1);
+}
+
+/// Runs a part of `several.mjs`.
+fn several(part: &str) {
+    needs_openssl_3();
+    let dir = Dir::new("several");
+    let exe = program("crates/cli/tests/tls/several.vow").build(Target::Native);
+    let mut cmd = Command::new("node");
+    if part == "example" {
+        cmd.env("EXAMPLE", program("examples/two_names.vow").build(Target::Native));
+    }
+    let ran = node(cmd.arg(root().join("crates/cli/tests/tls/several.mjs")).arg(exe).arg(&dir.0).env("PARTS", part), 120);
+    assert!(ran.status == Some(0), "{part}: {}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+}
+
+/// By the name that the client asks for and the keys that it knows; and names that nobody has.
+#[test]
+fn servers_with_several_certificates() {
+    several("choice");
+}
+
+#[test]
+fn certificates_exchanged_while_the_server_runs() {
+    several("exchange");
+}
+
+#[test]
+fn a_server_with_two_names() {
+    several("example");
+}
+
+#[test]
+fn lists_of_revoked_certificates_in_connections() {
+    several("lists");
 }
 
 #[test]

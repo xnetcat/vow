@@ -31,6 +31,7 @@ pub fn free(head: &str) -> (String, String) {
         "http.Request" => one("http.drop_request"),
         "http.Response" => one("http.drop_response"),
         "tls.Identity" => one("tls.drop_identity"),
+        "tls.Live" => one("tls.drop_live"),
         "csv.Row" => one("csv.free_row"),
         "url.Field" => one("url.free_field"),
         "text.List" => one("text.drop_list"),
@@ -42,6 +43,7 @@ pub fn free(head: &str) -> (String, String) {
         "args.Spec" => one("args.free_spec"),
         "args.Result" => one("args.free_result"),
         "x509.Pool" => one("x509.drop"),
+        "x509.Lists" => one("x509.drop_lists"),
         "set.Set" | "intset.Set" | "url.Url" | "bigint.Int" | "decimal.Dec" | "semver.Version" | "regex.Regex" => {
             one(&format!("{module}.free"))
         }

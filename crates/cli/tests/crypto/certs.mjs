@@ -16,8 +16,8 @@ export const tlv = (tag, ...parts) => {
   return Buffer.concat([Buffer.from([tag, ...len]), body]);
 };
 export const seq = (...parts) => tlv(48, ...parts);
-const int = (n) => tlv(2, [n]);
-const oid = (text) => {
+export const int = (n) => tlv(2, [n]);
+export const oid = (text) => {
   const [a, b, ...rest] = text.split(".").map(Number);
   const out = [];
   for (const n of [40 * a + b, ...rest]) {
@@ -27,21 +27,21 @@ const oid = (text) => {
   }
   return tlv(6, out);
 };
-const name = (cn) => seq(tlv(49, seq(oid("2.5.4.3"), tlv(12, Buffer.from(cn)))));
+export const name = (cn) => seq(tlv(49, seq(oid("2.5.4.3"), tlv(12, Buffer.from(cn)))));
 // With two digits for the year until 2049, as RFC 5280 wants it and LibreSSL insists on.
-const time = (t) => {
+export const time = (t) => {
   const s = new Date(t * 1000).toISOString().replace(/[-:T]|\.000/g, "");
   return s < "2050" ? tlv(23, Buffer.from(s.slice(2))) : tlv(24, Buffer.from(s));
 };
-const ext = (id, value, critical = false) => seq(oid(id), critical ? tlv(1, [255]) : [], tlv(4, value));
+export const ext = (id, value, critical = false) => seq(oid(id), critical ? tlv(1, [255]) : [], tlv(4, value));
 
-const algorithms = {
+export const algorithms = {
   "sha256-rsa": seq(oid("1.2.840.113549.1.1.11"), tlv(5)), "sha384-rsa": seq(oid("1.2.840.113549.1.1.12"), tlv(5)), "sha512-rsa": seq(oid("1.2.840.113549.1.1.13"), tlv(5)),
   "sha1-rsa": seq(oid("1.2.840.113549.1.1.5"), tlv(5)), "sha256-ec": seq(oid("1.2.840.10045.4.3.2")), "sha384-ec": seq(oid("1.2.840.10045.4.3.3")), "sha512-ec": seq(oid("1.2.840.10045.4.3.4")),
   "ed25519": seq(oid("1.3.101.112")),
 };
 // RSA-PSS: `hash` is 256, 384 or 512, `mask` the hash of its mask, `salt` the length of the salt. `bare`: without the empty parameters.
-const pss = (hash, { mask = hash, salt = hash / 8, bare = false, more = [] } = {}) => {
+export const pss = (hash, { mask = hash, salt = hash / 8, bare = false, more = [] } = {}) => {
   const digest = (n) => seq(oid(`2.16.840.1.101.3.4.2.${{ 256: 1, 384: 2, 512: 3 }[n]}`), bare ? [] : tlv(5));
   const how = `pss-${hash}-${mask}-${salt}-${bare}-${more.length}`;
   algorithms[how] = seq(oid("1.2.840.113549.1.1.10"), seq(tlv(160, digest(hash)), tlv(161, seq(oid("1.2.840.113549.1.1.8"), digest(mask))), tlv(162, int(salt)), more));
@@ -72,11 +72,11 @@ export const pair = (kind, id = 0) => (keys[kind + id] ??= make(kind));
 export const NOW = 1_800_000_000;
 let serial = 1;
 
-const algorithm = (by) => {
+export const algorithm = (by) => {
   const { asymmetricKeyType: type, asymmetricKeyDetails: details } = by.privateKey;
   return type === "ed25519" ? "ed25519" : type === "rsa" ? "sha256-rsa" : details.namedCurve === "secp384r1" ? "sha384-ec" : "sha256-ec";
 };
-const sign = (alg, body, by) => alg.startsWith("pss-") ? crypto.sign(`sha${alg.split("-")[1]}`, body, { key: by.privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: Number(alg.split("-")[3]) }) : crypto.sign(alg === "ed25519" ? null : alg.split("-")[0], body, by.privateKey);
+export const sign = (alg, body, by) => alg.startsWith("pss-") ? crypto.sign(`sha${alg.split("-")[1]}`, body, { key: by.privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: Number(alg.split("-")[3]) }) : crypto.sign(alg === "ed25519" ? null : alg.split("-")[0], body, by.privateKey);
 
 // Signs with the key of `by`; `subject` and `issuer` are common names. `signature`: takes this for one; `sign`: signs in this way, whatever it says.
 export const certificate = (o) => {
@@ -105,7 +105,7 @@ export const ocsp = (cert, issuer, key, o = {}) => {
   return seq(tlv(10, [o.result ?? 0]), tlv(160, seq(o.type ?? oid("1.3.6.1.5.5.7.48.1.1"), tlv(4, seq(body, algorithms[how], tlv(3, [0], sign(how, body, by)), o.certs ? tlv(160, seq(...o.certs)) : [])))));
 };
 // The bytes of the serial number.
-const serialOf = (der) => {
+export const serialOf = (der) => {
   const hex = new crypto.X509Certificate(der).serialNumber, b = Buffer.from(hex, "hex");
   return b[0] & 128 ? Buffer.concat([[0], b].map((x) => Buffer.from(x))) : b;
 };

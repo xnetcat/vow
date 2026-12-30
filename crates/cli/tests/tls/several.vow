@@ -1,0 +1,291 @@
+// The other side in the tests of a server with several certificates and of lists of revoked ones: see `several.mjs`.
+//
+//   server HOW FIRST SECOND: a server for HTTPS with HTTP/2 at a port that it writes first. FIRST and SECOND are files with three lines for
+//     each certificate: its file, that of its key, and that of an answer of OCSP or `-`. It begins with FIRST. `/next` exchanges them for
+//     SECOND, `/first` for FIRST, and `/end` ends it. HOW: `named`: it refuses names that it does not have.
+//   asks CERTIFICATES KEY ROOTS LISTS: a server that wants certificates of clients which are on record as good.
+//   client PORT HOST ROOTS LISTS..: connects once for each file with lists, each time with the session from before. ` -` in front of a file: those that no list is about
+//     are taken, too.
+import "std/crypto/crl.vow";
+import "std/env.vow";
+import "std/http.vow";
+import "std/tls.vow";
+
+proc fail(ref what: Str, code: i64) {
+  let s = tls.message(code);
+  io.eprint_line($"{what}: {s}");
+  Str.drop(s)
+}
+
+proc one(ref lines: vec.Vec(Str), at: i64) -> tls.Identified {
+  if 0 <= at && at < 1000000 && at + 2 < vec.len(lines) {
+    let id = tls.identity(lines[at], lines[at + 1])?;
+    match fs.read(lines[at + 2]) {
+      ok(s) => tls.Identified.ok(tls.with_status(id, s)),
+      error(code) => tls.Identified.ok(id),
+    }
+  } else {
+    tls.Identified.error(tls.bad_identity())
+  }
+}
+
+proc all(ref file: Str, named: Bool) -> tls.Identified {
+  let s = match fs.read(file) {
+    ok(s) => s,
+    error(code) => "",
+  };
+  let lines = text.to_vec(text.lines(s));
+  Str.drop(s);
+  let r = loop (i: i64 = 3, r: tls.Identified = one(lines, 0)) -> tls.Identified {
+    if vec.len(lines) <= i {
+      break(r)
+    } else {
+      match r {
+        error(code) => break(tls.Identified.error(code)),
+        ok(id) => match one(lines, i) {
+          error(code) => {
+            tls.drop_identity(id);
+            break(tls.Identified.error(code))
+          },
+          ok(other) => continue(i + 3, tls.also(id, other)),
+        },
+      }
+    }
+  };
+  vec.free_all(lines, Str.drop);
+  match r {
+    error(code) => tls.Identified.error(code),
+    ok(id) => tls.Identified.ok(http.with_two(if named { tls.only_named(id) } else { id })),
+  }
+}
+
+type Site : Own { site(live: tls.Live, named: Bool, first: Str, second: Str) }
+
+proc drop_site(s: Site) {
+  let site(live, named, first, second) = s;
+  tls.drop_live(live);
+  Str.drop(first);
+  Str.drop(second)
+}
+
+proc change(ref s: Site, ref file: Str) -> http.Response {
+  match all(file, s.named) {
+    ok(id) => {
+      tls.exchange(s.live, id);
+      http.text(200, "changed\n")
+    },
+    error(code) => http.text(500, tls.message(code)),
+  }
+}
+
+proc answer(s: Site, w: http.Waiting, q: http.Request) -> http.Turn(Site) {
+  let ends = q.target == "/end";
+  let r = match q.target {
+    "/next" => change(s, s.second),
+    "/first" => change(s, s.first),
+    _ => http.text(200, $"{q.method} {q.target}\n"),
+  };
+  http.drop_request(q);
+  let step = http.respond(w, r);
+  if ends { http.Turn.stop(s, step) } else { http.Turn.go(s, step) }
+}
+
+proc say_port(ref l: net.Listener) {
+  match net.listener_address(l) {
+    ok(a) => std.print_line(Str.from_i64(net.port(a))),
+    error(code) => fail("address", code),
+  }
+}
+
+proc server(ref a: text.List) {
+  let how = text.nth(a, 1, "");
+  let named = how == "named";
+  Str.drop(how);
+  let first = text.nth(a, 2, "");
+  let second = text.nth(a, 3, "");
+  match all(first, named) {
+    error(code) => {
+      Str.drop(first);
+      Str.drop(second);
+      fail("identity", code)
+    },
+    ok(id) => {
+      let s = Site.site(tls.live(id), named, first, second);
+      match net.listen(net.local(0)) {
+        error(code) => fail("listen", code),
+        ok(l) => {
+          say_port(l);
+          let r = http.serve_open(
+            l, http.Front.live(tls.clone_live(s.live)), 4, http.limits(), s,
+            proc(ref s: Site) => Site.site(
+              tls.clone_live(s.live), s.named, Str.clone(s.first), Str.clone(s.second)
+            ),
+            http.always, proc(s, u, q) => http.on_whole(s, u, q, answer), drop_site
+          );
+          match r {
+            ok => Unit.unit,
+            error(code) => fail("serve", code),
+          }
+        },
+      }
+      drop_site(s)
+    },
+  }
+}
+
+// `roots` with the lists in `file`, which they have signed.
+proc with_lists(roots: x509.Pool, ref file: Str) -> x509.Pool {
+  let soft = text.byte_at(file, 0) == ' ';
+  let path = if soft { text.slice(file, 2, Str.len(file)) } else { Str.clone(file) };
+  let s = match fs.read(path) {
+    ok(s) => s,
+    error(code) => "",
+  };
+  Str.drop(path);
+  let l = match crl.add(crl.new(), s, roots) {
+    ok(l) => l,
+    bad(l, why) => {
+      if 0 < Str.len(s) { io.eprint_line(crl.say(why)) }
+      l
+    },
+  };
+  Str.drop(s);
+  if soft { crl.trust_by(roots, l, x509.Need.none) } else { crl.trust(roots, l) }
+}
+
+proc asks(ref a: text.List) {
+  let chain = text.nth(a, 1, "");
+  let key = text.nth(a, 2, "");
+  let file = text.nth(a, 3, "");
+  let lists = text.nth(a, 4, "");
+  let id = tls.identity(chain, key);
+  let roots = tls.roots(file);
+  Str.drop(chain);
+  Str.drop(key);
+  Str.drop(file);
+  match id {
+    error(code) => {
+      match roots {
+        ok(p) => x509.drop(p),
+        error(code) => Unit.unit,
+      }
+      fail("identity", code)
+    },
+    ok(id) => match roots {
+      error(code) => {
+        tls.drop_identity(id);
+        fail("roots", code)
+      },
+      ok(p) => {
+        let id = tls.ask_clients(id, with_lists(p, lists), true);
+        match net.listen(net.local(0)) {
+          error(code) => fail("listen", code),
+          ok(l) => {
+            say_port(l);
+            for i in 0..3 {
+              match net.accept(l) {
+                error(code) => fail("accept", code),
+                ok(h) => match tls.accept(h, id, "", 5000000000, 20000000000) {
+                  error(code) => fail("handshake", code),
+                  ok(c) => {
+                    io.eprint_line("welcome");
+                    tls.close(c);
+                  },
+                },
+              }
+            }
+            net.close_listener(l);
+          },
+        }
+        tls.drop_identity(id)
+      },
+    },
+  }
+  Str.drop(lists)
+}
+
+// The session, if there is one.
+proc visit(
+  port: i64, ref host: Str, ref roots: x509.Pool, old: option.Owned(tls.Session)
+) -> option.Owned(tls.Session) {
+  match net.connect(net.local(port), 5000000000) {
+    error(code) => {
+      tls.free_session(old);
+      fail("connect", code);
+      tls.no_session()
+    },
+    ok(h) => {
+      let me = tls.nobody();
+      let r = tls.connect_by(
+        h, host, "", roots, me, old, false, 5000000000, 20000000000, net.limit
+      );
+      tls.free_identity(me);
+      match r {
+        error(code) => {
+          std.print_line(tls.message(code));
+          tls.no_session()
+        },
+        ok(c) => {
+          let peer = tls.peer(c);
+          std.print_line(if Str.len(peer) == 0 { "resumed" } else { "new" });
+          Str.drop(peer);
+          let c = match tls.write(c, "GET / HTTP/1.0\r\n\r\n") {
+            ok(c) => c,
+            error(c, code) => c,
+          };
+          let c = match tls.read(c) {
+            some(c, s) => {
+              Str.drop(s);
+              c
+            },
+            end(c) => c,
+            error(c, code) => c,
+          };
+          let mk(c, s) = tls.take_session(c);
+          tls.close(c);
+          s
+        },
+      }
+    },
+  }
+}
+
+proc client(ref a: text.List) {
+  let digits = text.nth(a, 1, "0");
+  let port = option.or(text.parse_i64(digits), 0);
+  Str.drop(digits);
+  let host = text.nth(a, 2, "");
+  let file = text.nth(a, 3, "");
+  let last = for i in 4..text.length(a) with old: option.Owned(tls.Session) = tls.no_session() {
+    match tls.roots(file) {
+      error(code) => {
+        fail("roots", code);
+        old
+      },
+      ok(p) => {
+        let lists = text.nth(a, i, "");
+        let roots = with_lists(p, lists);
+        Str.drop(lists);
+        let s = visit(port, host, roots, old);
+        x509.drop(roots);
+        s
+      },
+    }
+  };
+  tls.free_session(last);
+  Str.drop(host);
+  Str.drop(file)
+}
+
+proc main() -> i64 {
+  let ok(a) = env.args() else { error(code) => code };
+  let what = text.nth(a, 0, "");
+  match what {
+    "server" => server(a),
+    "asks" => asks(a),
+    _ => client(a),
+  }
+  Str.drop(what);
+  text.drop_list(a);
+  0
+}

@@ -25,21 +25,6 @@ type ocsp.Found { good(until: i64), revoked, useless }
 // How far the clocks may be apart, in seconds.
 fn ocsp.apart() -> i64 { 300 }
 
-// The serial number of a certificate: the content of the number.
-fn ocsp.serial(ref s: Str, c: x509.Cert) -> x509.Range {
-  match der.item(s, c.signed.from, c.signed.to) {
-    bad => x509.nothing(),
-    ok(t, a, b) => {
-      // The version stands before it, unless it is 1.
-      let at = if text.byte_at(s, a) == 160 { a + 5 } else { a };
-      match der.expect(s, 2, at, b) {
-        bad => x509.nothing(),
-        ok(t, from, to) => x509.Range.mk(from, to),
-      }
-    },
-  }
-}
-
 // The hash of a name of a certificate, with its head, which `r` leaves out.
 proc ocsp.name_hash(sha1: Bool, ref s: Str, r: x509.Range) -> Str {
   let n = r.to - r.from;
@@ -80,7 +65,7 @@ proc ocsp.is_about(
     || der.is(s, a1, b1, "\x06\x05\x2b\x0e\x03\x02\x1a");
   let sha256 = der.is(s, a1, b1, "\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00")
     || der.is(s, a1, b1, "\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01");
-  let serial = ocsp.serial(p, c);
+  let serial = x509.serial(p, c);
   if (!sha1 && !sha256) || serial.from == serial.to
     || !der.same(s, a4, b4, p, serial.from, serial.to) {
     false

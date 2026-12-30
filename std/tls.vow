@@ -10,6 +10,7 @@
 // The errors are numbers, those of `std/io.vow` and others from 2000 on; `tls.message` gives the text
 // of all. docs/TLS.md says what is proved, what is tested, and that nobody from outside has looked at it.
 
+import "std/arc.vow";
 import "std/crypto/aead.vow";
 import "std/crypto/ecdh.vow";
 import "std/crypto/hard.vow";
@@ -22,6 +23,7 @@ import "std/crypto/x509.vow";
 import "std/fs.vow";
 import "std/io.vow";
 import "std/random.vow";
+import "std/shared.vow";
 import "std/time.vow";
 
 // ----- Errors -----
@@ -41,6 +43,7 @@ fn tls.internal() -> i64 { 2080 }
 fn tls.missing() -> i64 { 2109 }
 fn tls.no_certificate() -> i64 { 2116 }
 fn tls.unasked() -> i64 { 2110 }
+fn tls.unknown_name() -> i64 { 2112 }
 fn tls.no_protocol() -> i64 { 2120 }
 
 // The connection ended although the other side had not said that it would: something may be missing.
@@ -49,6 +52,15 @@ fn tls.cut_off() -> i64 { 5000 }
 fn tls.bad_identity() -> i64 { 5001 }
 // No certificates that are trusted were found.
 fn tls.no_roots() -> i64 { 5002 }
+// A certificate that `tls.also` cannot add.
+fn tls.bad_entry() -> i64 { 5004 }
+
+// The certificate, or one that leads to it, was revoked: whoever signed it says so.
+fn tls.revoked() -> i64 { 4010 }
+// The server did not show that its certificate was not revoked, and it has to.
+fn tls.no_status() -> i64 { 4011 }
+// No list of revoked certificates that is good now is about it, and one has to be: see `std/crypto/crl.vow`.
+fn tls.unlisted() -> i64 { 4012 }
 
 // 4000 and more: why the server's certificate was refused.
 fn tls.of_why(w: x509.Why) -> i64 {
@@ -63,13 +75,10 @@ fn tls.of_why(w: x509.Why) -> i64 {
     strange => 4007,
     forbidden_name => 4008,
     too_much => 4009,
+    revoked => tls.revoked(),
+    unlisted => tls.unlisted(),
   }
 }
-
-// The server's certificate was revoked: whoever signed it says so.
-fn tls.revoked() -> i64 { 4010 }
-// Nobody said that it was not, and it has to be shown.
-fn tls.no_status() -> i64 { 4011 }
 
 // The alert that tells the other side about an error, or -1 if it cannot or need not hear of it.
 fn tls.alert_of(code: i64) -> i64 {
@@ -85,6 +94,8 @@ fn tls.alert_of(code: i64) -> i64 {
     44
   } else if code == 4011 {
     113
+  } else if code == 4012 {
+    46
   } else if 4000 <= code && code < 5000 {
     42
   } else {
@@ -184,12 +195,16 @@ fn tls.message(code: i64) -> Str {
     "the certificate was revoked"
   } else if code == 4011 {
     "nothing was said about whether the certificate was revoked"
+  } else if code == 4012 {
+    x509.say(x509.Why.unlisted)
   } else if code == 5000 {
     "the connection was cut off"
   } else if code == 5001 {
     "no certificate with its key in the files"
   } else if code == 5002 {
     "no trusted certificates were found"
+  } else if code == 5004 {
+    "the certificate has no name of a server, or comes with wishes that only the first one can have"
   } else {
     io.message(code)
   }
@@ -438,18 +453,24 @@ type tls.Session : Own {
     until: i64, host: Str,
     // Until when the server has shown that its certificate was not revoked, in seconds since 1970 began, or 0.
     checked: i64,
+    // Which lists of revoked certificates did not have it: `x509.mark`.
+    lists: Str,
   ),
 }
 
 proc tls.drop_session(s: tls.Session) {
-  let mk(suite, key, ticket, add, since, until, host, checked) = s;
+  let mk(suite, key, ticket, add, since, until, host, checked, lists) = s;
   ct.wipe_text(key);
   Str.drop(ticket);
-  Str.drop(host)
+  Str.drop(host);
+  Str.drop(lists)
 }
 
-// What a client makes sessions of: `secret` and a ticket. `until`: when the certificate that it has seen ends. `checked`: as in a session.
-type tls.Source : Own { none, some(suite: i64, secret: Str, host: Str, until: i64, checked: i64) }
+// What a client makes sessions of: `secret` and a ticket. `until`: when the certificate that it has seen ends. `checked` and `lists`: as in a session.
+type tls.Source : Own {
+  none,
+  some(suite: i64, secret: Str, host: Str, until: i64, checked: i64, lists: Str),
+}
 
 type tls.About : Own {
   mk(
@@ -470,9 +491,10 @@ fn tls.nothing() -> tls.About { tls.About.mk("", "", "", tls.Source.none, tls.no
 proc tls.drop_source(s: tls.Source) {
   match s {
     none => Unit.unit,
-    some(suite, secret, host, until, checked) => {
+    some(suite, secret, host, until, checked, lists) => {
       ct.wipe_text(secret);
-      Str.drop(host)
+      Str.drop(host);
+      Str.drop(lists)
     },
   }
 }
@@ -508,6 +530,12 @@ fn tls.key_of(ref s: option.Owned(tls.Session)) -> Str {
   match s {
     none => "",
     some(s) => Str.clone(s.key),
+  }
+}
+fn tls.lists_of(ref s: option.Owned(tls.Session)) -> Str {
+  match s {
+    none => "",
+    some(s) => Str.clone(s.lists),
   }
 }
 
@@ -1293,14 +1321,27 @@ proc tls.name_place(ref s: Str, ref m: Str, v: i64, w: i64) -> i64 {
 
 // ----- Identities -----
 
-// Who somebody is: a certificate with those that lead to one that is trusted, and its key. The rest is for servers.
-type tls.Identity : Own {
+// A certificate with those that lead to one that is trusted, and its key.
+type tls.Shown : Own {
   mk(
-    // The first certificate, and the others as they are sent.
+    // The first certificate and what it says, and the others as they are sent.
     first: Str,
-    rest: Str, key: keys.Key,
+    cert: x509.Cert, rest: Str, key: keys.Key,
     // What whoever signed the certificate says about whether it was revoked: an answer of OCSP, or empty.
     status: Str,
+    // Its hash, which says for which certificate a ticket was made.
+    mark: Str,
+  ),
+}
+
+// Who somebody is. All but `main` is for servers.
+type tls.Identity : Own {
+  mk(
+    main: tls.Shown,
+    // More certificates, for other names or with another kind of key.
+    others: vec.Vec(tls.Shown),
+    // Whether a client has to ask for a name that one of them has.
+    named: Bool,
     // Whose clients have to show a certificate, and whether they have to: 0 nobody is asked, 1 may, 2 has to.
     asks: x509.Pool,
     must: i64,
@@ -1313,12 +1354,19 @@ type tls.Identity : Own {
 
 type tls.Identified : Own { ok(i: tls.Identity), error(code: i64) }
 
-proc tls.drop_identity(i: tls.Identity) {
-  let mk(first, rest, key, status, asks, must, seal, offers) = i;
+proc tls.drop_shown(s: tls.Shown) {
+  let mk(first, cert, rest, key, status, mark) = s;
   Str.drop(first);
   Str.drop(rest);
   keys.drop(key);
   Str.drop(status);
+  Str.drop(mark)
+}
+
+proc tls.drop_identity(i: tls.Identity) {
+  let mk(main, others, named, asks, must, seal, offers) = i;
+  tls.drop_shown(main);
+  vec.drain(others, tls.drop_shown);
   x509.drop(asks);
   Str.drop(offers);
   ct.wipe_text(seal)
@@ -1334,11 +1382,18 @@ proc tls.free_identity(i: option.Owned(tls.Identity)) {
   }
 }
 
+fn tls.clone_shown(ref s: tls.Shown) -> tls.Shown {
+  let mk(first, cert, rest, key, status, mark) = s;
+  tls.Shown.mk(
+    Str.clone(first), cert, Str.clone(rest), keys.clone(key), Str.clone(status), Str.clone(mark)
+  )
+}
+
 // Another one for another thread.
 fn tls.clone_identity(ref i: tls.Identity) -> tls.Identity {
-  let mk(first, rest, key, status, asks, must, seal, offers) = i;
+  let mk(main, others, named, asks, must, seal, offers) = i;
   tls.Identity.mk(
-    Str.clone(first), Str.clone(rest), keys.clone(key), Str.clone(status), x509.clone(asks), must,
+    tls.clone_shown(main), vec.clone(others, tls.clone_shown), named, x509.clone(asks), must,
     Str.clone(seal), Str.clone(offers)
   )
 }
@@ -1346,24 +1401,78 @@ fn tls.clone_identity(ref i: tls.Identity) -> tls.Identity {
 // The same server, which asks clients for a certificate that leads to one of `roots`. With `must` it refuses those
 // that have none. `tls.peer` says who came.
 proc tls.ask_clients(i: tls.Identity, roots: x509.Pool, must: Bool) -> tls.Identity {
-  let mk(first, rest, key, status, asks, old, seal, offers) = i;
+  let mk(main, others, named, asks, old, seal, offers) = i;
   x509.drop(asks);
-  tls.Identity.mk(first, rest, key, status, roots, if must { 2 } else { 1 }, seal, offers)
+  tls.Identity.mk(main, others, named, roots, if must { 2 } else { 1 }, seal, offers)
 }
 
 // The same server, which offers these protocols, the best first, with commas between them. `std/http.vow` offers only `http/1.1` without this.
 proc tls.offer(i: tls.Identity, protocols: Str) -> tls.Identity {
-  let mk(first, rest, key, status, asks, must, seal, offers) = i;
+  let mk(main, others, named, asks, must, seal, offers) = i;
   Str.drop(offers);
-  tls.Identity.mk(first, rest, key, status, asks, must, seal, protocols)
+  tls.Identity.mk(main, others, named, asks, must, seal, protocols)
 }
 
 // The same server, which sends clients the answer of its authority, in DER, that its certificate was not revoked,
-// as `openssl ocsp -respout` writes it. Such an answer is good for some days.
+// as `openssl ocsp -respout` writes it. Such an answer is good for some days. Of a server with several certificates it is about the
+// first: the others get theirs before `tls.also`.
 proc tls.with_status(i: tls.Identity, answer: Str) -> tls.Identity {
-  let mk(first, rest, key, status, asks, must, seal, offers) = i;
+  let mk(main, others, named, asks, must, seal, offers) = i;
+  let mk(first, cert, rest, key, status, mark) = main;
   Str.drop(status);
-  tls.Identity.mk(first, rest, key, answer, asks, must, seal, offers)
+  tls.Identity.mk(
+    tls.Shown.mk(first, cert, rest, key, answer, mark), others, named, asks, must, seal, offers
+  )
+}
+
+// Whether a certificate has a name of a machine.
+proc tls.has_name(ref s: Str, c: x509.Cert) -> Bool {
+  let names = c.more.names;
+  loop (at: i64 = names.from) -> Bool {
+    if names.to <= at {
+      break(false)
+    } else {
+      let ok(tag, a, b) = der.item(s, at, names.to) else { bad => break(false) };
+      if tag == 130 { break(true) } else { continue(b) }
+    }
+  }
+}
+
+// The server `i`, which has the certificate of `other`, too. A client gets one that has the very name it asks for, else one with a star
+// that stands for it, and only one with a kind of key that it knows: so a name may have two, such as one with ECDSA and one with
+// RSA. Of several that fit the first that was added counts. Who asks for a name that none has, or for none, gets the
+// first, or with `tls.only_named` an error.
+//
+// What `tls.ask_clients`, `tls.offer` and `tls.only_named` say is for all names, and is said of the result: an `other` that has such a
+// wish of its own is the error `tls.bad_entry()`, and so is one without a name.
+proc tls.also(i: tls.Identity, other: tls.Identity) -> tls.Identified {
+  let few = vec.len(i.others) < 1000000 && vec.len(other.others) < 1000000;
+  let good = few && other.must == 0 && Str.len(other.offers) == 0 && !other.named
+    && tls.has_name(other.main.first, other.main.cert);
+  if good {
+    let mk(main, others, named, asks, must, seal, offers) = i;
+    let mk(main2, others2, named2, asks2, must2, seal2, offers2) = other;
+    x509.drop(asks2);
+    ct.wipe_text(seal2);
+    Str.drop(offers2);
+    let sized(all, size) = vec.append(vec.push(others, main2), others2);
+    tls.Identified.ok(tls.Identity.mk(main, all, named, asks, must, seal, offers))
+  } else {
+    tls.drop_identity(i);
+    tls.drop_identity(other);
+    tls.Identified.error(tls.bad_entry())
+  }
+}
+
+// The same server, which refuses clients that ask for no name, or for one that none of its certificates has.
+proc tls.only_named(i: tls.Identity) -> tls.Identity {
+  let mk(main, others, named, asks, must, seal, offers) = i;
+  tls.Identity.mk(main, others, true, asks, must, seal, offers)
+}
+
+// The certificate number `n`: 0 is the first one.
+fn tls.shown(ref i: tls.Identity, n: i64) -> ref tls.Shown {
+  if 1 <= n { if n <= vec.len(i.others) { i.others[n - 1] } else { i.main } } else { i.main }
 }
 
 type tls.Listed : Own { ok(first: Str, rest: Str, fits: Bool), bad }
@@ -1414,15 +1523,29 @@ proc tls.identity_of(ref chain: Str, ref key: Str) -> tls.Identified {
     },
     ok(first, rest, fits) => {
       let seal = if fits { tls.random(32) } else { tls.Random.error(tls.bad_identity()) };
-      match seal {
-        ok(seal) => tls.Identified.ok(
-          tls.Identity.mk(first, rest, k, "", x509.empty(), 0, seal, "")
-        ),
-        error(code) => {
+      match x509.read(first, 0, Str.len(first)) {
+        ok(cert) => match seal {
+          ok(seal) => {
+            let mark = sha2.of(256, first);
+            let main = tls.Shown.mk(first, cert, rest, k, "", mark);
+            tls.Identified.ok(tls.Identity.mk(main, vec.new(), false, x509.empty(), 0, seal, ""))
+          },
+          error(code) => {
+            Str.drop(first);
+            Str.drop(rest);
+            keys.drop(k);
+            tls.Identified.error(code)
+          },
+        },
+        bad => {
+          match seal {
+            ok(seal) => ct.wipe_text(seal),
+            error(code) => Unit.unit,
+          }
           Str.drop(first);
           Str.drop(rest);
           keys.drop(k);
-          tls.Identified.error(code)
+          tls.Identified.error(tls.bad_identity())
         },
       }
     },
@@ -1445,16 +1568,41 @@ proc tls.identity(ref chain: Str, ref key: Str) -> tls.Identified {
   r
 }
 
-// How `i` signs: the first of what its key can do that the other side knows, or 0. `s` from `from` to
-// `to` is the other side's list.
-proc tls.scheme(ref i: tls.Identity, ref s: Str, from: i64, to: i64) -> i64 {
-  match i.key {
-    ec(bits, d) => {
-      let x = if bits == 256 { 1027 } else { 1283 };
-      if tls.lists(s, from, to, x) { x } else { 0 }
-    },
-    ed(seed) => if tls.lists(s, from, to, 2055) { 2055 } else { 0 },
-    rsa(k) => if tls.lists(s, from, to, 2052) {
+// An identity that can be exchanged while a server uses it. Each thread has a handle of its own.
+type tls.Live : Own { mk(now: shared.Cell(arc.Arc(tls.Identity))) }
+
+proc tls.let_go(i: arc.Arc(tls.Identity)) { arc.free(i, tls.drop_identity) }
+
+proc tls.live(i: tls.Identity) -> tls.Live { tls.Live.mk(shared.new(arc.new(i))) }
+
+proc tls.clone_live(ref l: tls.Live) -> tls.Live { tls.Live.mk(shared.clone(l.now)) }
+
+proc tls.drop_live(l: tls.Live) {
+  let mk(now) = l;
+  shared.drop(now, tls.let_go)
+}
+
+// Who the server is for a client that comes now. Give it back with `tls.let_go`; it stays what it is until then.
+proc tls.current(ref l: tls.Live) -> arc.Arc(tls.Identity) {
+  shared.read(l.now, Unit.unit, proc(ref i, u) => arc.clone(i))
+}
+
+// From now on clients meet `i`. Handshakes that have begun end with who the server was, and connections go on. Sessions from before lead to a full
+// handshake.
+proc tls.exchange(ref l: tls.Live, i: tls.Identity) {
+  tls.let_go(shared.use(l.now, arc.new(i), proc(old, new) => shared.Did.did(new, old)))
+}
+
+// Which signatures of each kind the other side knows, as numbers of TLS, or 0: P-256, P-384, Ed25519, and the first of three with RSA.
+type tls.Signs { mk(p256: i64, p384: i64, ed: i64, rsa: i64) }
+
+// `s` from `from` to `to` is the other side's list.
+proc tls.signs(ref s: Str, from: i64, to: i64) -> tls.Signs {
+  tls.Signs.mk(
+    if tls.lists(s, from, to, 1027) { 1027 } else { 0 },
+    if tls.lists(s, from, to, 1283) { 1283 } else { 0 },
+    if tls.lists(s, from, to, 2055) { 2055 } else { 0 },
+    if tls.lists(s, from, to, 2052) {
       2052
     } else if tls.lists(s, from, to, 2053) {
       2053
@@ -1463,11 +1611,20 @@ proc tls.scheme(ref i: tls.Identity, ref s: Str, from: i64, to: i64) -> i64 {
     } else {
       0
     },
+  )
+}
+
+// How `i` signs for somebody who knows these, or 0.
+fn tls.scheme(ref i: tls.Shown, k: tls.Signs) -> i64 {
+  match i.key {
+    ec(bits, d) => if bits == 256 { k.p256 } else { k.p384 },
+    ed(seed) => k.ed,
+    rsa(key) => k.rsa,
   }
 }
 
 // The signature of `s`, or the empty string when that failed.
-proc tls.sign(ref i: tls.Identity, scheme: i64, ref s: Str) -> Str {
+proc tls.sign(ref i: tls.Shown, scheme: i64, ref s: Str) -> Str {
   match i.key {
     ec(bits, d) => {
       let hash = sha2.of(bits, s);
@@ -1504,7 +1661,7 @@ proc tls.sign(ref i: tls.Identity, scheme: i64, ref s: Str) -> Str {
 }
 
 // The message with our certificates. `status`: whether the other side wants to hear if ours was revoked.
-fn tls.certificates(ref i: tls.Identity, status: Bool) -> Str {
+fn tls.certificates(ref i: tls.Shown, status: Bool) -> Str {
   let more = if status && 0 < Str.len(i.status) {
     tls.extension("", 5, tls.put("\x01", 3, Str.clone(i.status)))
   } else {
@@ -1516,7 +1673,7 @@ fn tls.certificates(ref i: tls.Identity, status: Bool) -> Str {
 }
 
 // The message that shows that we have the key, or empty when we could not sign.
-proc tls.signature(ref i: tls.Identity, scheme: i64, ref m: tls.Middle, of_server: Bool) -> Str {
+proc tls.signature(ref i: tls.Shown, scheme: i64, ref m: tls.Middle, of_server: Bool) -> Str {
   let signed = tls.signed_text(m, of_server);
   let sig = tls.sign(i, scheme, signed);
   Str.drop(signed);
@@ -1675,11 +1832,12 @@ proc tls.first_of(ref p: x509.Pool) -> Str {
 
 // ----- The client -----
 
-// What a client keeps of the messages for afterwards: the protocol, the server's certificate, until when it is good, and `checked` as in a session.
-type tls.Facts : Own { mk(protocol: Str, peer: Str, until: i64, checked: i64) }
+// What a client keeps of the messages for afterwards: the protocol, the server's certificate, until when it is good, and `checked` and `lists` as in a session.
+type tls.Facts : Own { mk(protocol: Str, peer: Str, until: i64, checked: i64, lists: Str) }
 
 proc tls.drop_facts(f: tls.Facts) {
-  let mk(protocol, peer, until, checked) = f;
+  let mk(protocol, peer, until, checked, lists) = f;
+  Str.drop(lists);
   Str.drop(protocol);
   Str.drop(peer)
 }
@@ -1694,8 +1852,8 @@ type tls.Client : Own {
   ),
   // What the server says about its answers to our extensions.
   extensions(m: tls.Middle),
-  // The same when it goes on with our session, which was good `until` then, and `checked`.
-  resumed(m: tls.Middle, until: i64, checked: i64),
+  // The same when it goes on with our session, which was good `until` then, `checked`, and with `lists`.
+  resumed(m: tls.Middle, until: i64, checked: i64, lists: Str),
   // Its certificate, or first that it wants one of ours. `asked`: how we shall sign then, 0 when we have none that
   // it takes, -1 when it did not ask.
   certificate(m: tls.Middle, asked: i64, f: tls.Facts),
@@ -1713,7 +1871,10 @@ proc tls.drop_client(c: tls.Client) {
       tls.free_session(old)
     },
     extensions(m) => tls.drop_middle(m),
-    resumed(m, until, checked) => tls.drop_middle(m),
+    resumed(m, until, checked, lists) => {
+      tls.drop_middle(m);
+      Str.drop(lists)
+    },
     certificate(m, asked, f) => {
       tls.drop_middle(m);
       tls.drop_facts(f)
@@ -1827,19 +1988,23 @@ proc tls.client_hello(
 type tls.Begun : Own { ok(c: tls.Client, hello: Str), error(code: i64) }
 
 // Whether a session is for this server, and not too old. `strict`: only while it is known that the certificate was not revoked. The server does not show
-// that again with a session.
-proc tls.is_good(ref s: tls.Session, ref host: Str, strict: Bool) -> Bool {
+// that again with a session, and no list is asked again: so they have to be those from before.
+proc tls.is_good(ref s: tls.Session, ref host: Str, ref roots: x509.Pool, strict: Bool) -> Bool {
   let now = i64.div(time.now(), 1000000000);
-  text.compare(s.host, host) == 0 && now < s.until && (!strict || now < s.checked)
+  let lists = x509.mark(roots);
+  let same = s.lists == lists;
+  Str.drop(lists);
+  same && text.compare(s.host, host) == 0 && now < s.until && (!strict || now < s.checked)
 }
 
 // The state of a client at the beginning, and its first message.
 proc tls.begin(
-  ref host: Str, ref protocol: Str, old: option.Owned(tls.Session), strict: Bool
+  ref host: Str, ref protocol: Str, ref roots: x509.Pool, old: option.Owned(tls.Session),
+  strict: Bool
 ) -> tls.Begun {
   let old = match old {
     none => tls.no_session(),
-    some(s) => if tls.is_good(s, host, strict) {
+    some(s) => if tls.is_good(s, host, roots, strict) {
       option.Owned.some(s)
     } else {
       tls.drop_session(s);
@@ -2016,6 +2181,7 @@ proc tls.hear_hello(
           Str.drop(log);
           let until = tls.end_of(old);
           let checked = tls.checked_of(old);
+          let lists = if resumed { tls.lists_of(old) } else { "" };
           let psk = if resumed { tls.key_of(old) } else { "" };
           tls.free_session(old);
           let next = tls.middle(suite, h, common, psk);
@@ -2023,8 +2189,9 @@ proc tls.hear_hello(
           let in = tls.middle_keys(next, true);
           let out = tls.middle_keys(next, false);
           let c = if resumed {
-            tls.Client.resumed(next, until, checked)
+            tls.Client.resumed(next, until, checked, lists)
           } else {
+            Str.drop(lists);
             tls.Client.extensions(next)
           };
           tls.ClientStep.keys(c, in, out)
@@ -2132,7 +2299,7 @@ proc tls.asked(ref m: Str, ref me: option.Owned(tls.Identity)) -> i64 {
     } else {
       match me {
         none => 0,
-        some(id) => tls.scheme(id, m, a, b),
+        some(id) => tls.scheme(id.main, tls.signs(m, a, b)),
       }
     }
   }
@@ -2177,13 +2344,16 @@ proc tls.hear_certificate(
           ok(checked, needed) => {
             let most = now + tls.most_life();
             let last = if needed && checked < most { checked } else { most };
+            // What the lists have said is good for as long as they are.
+            let last = x509.lists_end(roots, now, last);
             let until = match x509.cert(p, 0) {
               none => 0,
               some(c) => if c.to < last { c.to } else { last },
             };
-            let mk(protocol, old, was, none) = f;
+            let mk(protocol, old, was, none, same) = f;
             Str.drop(old);
-            let f = tls.Facts.mk(protocol, tls.first_of(p), until, checked);
+            Str.drop(same);
+            let f = tls.Facts.mk(protocol, tls.first_of(p), until, checked, x509.mark(roots));
             tls.ClientStep.next(tls.Client.proof(tls.heard(m0, m), asked, p, f))
           },
           wrong(code) => {
@@ -2228,7 +2398,7 @@ proc tls.hear_finished(
         some(id) => if asked == 0 {
           tls.framed(11, "\x00\x00\x00\x00")
         } else {
-          tls.certificates(id, false)
+          tls.certificates(id.main, false)
         },
       }
     };
@@ -2238,7 +2408,7 @@ proc tls.hear_finished(
     } else {
       match me {
         none => "",
-        some(id) => tls.signature(id, asked, m0, false),
+        some(id) => tls.signature(id.main, asked, m0, false),
       }
     };
     let failed = 0 < asked && Str.len(shown) == 0;
@@ -2248,8 +2418,9 @@ proc tls.hear_finished(
     let secret = tls.last_secret(m0, "res master");
     let suite = m0.suite;
     tls.drop_middle(m0);
-    let mk(protocol, peer, until, checked) = f;
+    let mk(protocol, peer, until, checked, lists) = f;
     if failed {
+      Str.drop(lists);
       Str.drop(mine);
       Str.drop(shown);
       Str.drop(last);
@@ -2260,7 +2431,7 @@ proc tls.hear_finished(
       tls.drop_keys(out);
       tls.ClientStep.fail(tls.internal())
     } else {
-      let source = tls.Source.some(suite, secret, Str.clone(host), until, checked);
+      let source = tls.Source.some(suite, secret, Str.clone(host), until, checked, lists);
       tls.ClientStep.done(
         tls.joined(tls.joined(mine, shown), last), in, out,
         tls.About.mk(protocol, peer, "", source, tls.no_session())
@@ -2281,18 +2452,19 @@ proc tls.client_step(
     ),
     extensions(m0) => match tls.answers(m, protocol) {
       ok(chosen) => tls.ClientStep.next(
-        tls.Client.certificate(tls.heard(m0, m), -1, tls.Facts.mk(chosen, "", 0, 0))
+        tls.Client.certificate(tls.heard(m0, m), -1, tls.Facts.mk(chosen, "", 0, 0, ""))
       ),
       fail(code) => {
         tls.drop_middle(m0);
         tls.ClientStep.fail(code)
       },
     },
-    resumed(m0, until, checked) => match tls.answers(m, protocol) {
+    resumed(m0, until, checked, lists) => match tls.answers(m, protocol) {
       ok(chosen) => tls.ClientStep.next(
-        tls.Client.finished(tls.heard(m0, m), -1, tls.Facts.mk(chosen, "", until, checked))
+        tls.Client.finished(tls.heard(m0, m), -1, tls.Facts.mk(chosen, "", until, checked, lists))
       ),
       fail(code) => {
+        Str.drop(lists);
         tls.drop_middle(m0);
         tls.ClientStep.fail(code)
       },
@@ -2742,7 +2914,7 @@ proc tls.connect_by(
   net.set_no_delay(h);
   let r = io.reader(h);
   let t = tls.start(false);
-  let ok(c, hello) = tls.begin(host, protocol, old, strict) else {
+  let ok(c, hello) = tls.begin(host, protocol, roots, old, strict) else {
     error(code) => tls.give_up(r, t, code),
   };
   let sent = tls.send_message(r, t, hello, false, l, ready);
@@ -2922,13 +3094,13 @@ proc tls.new_session(
       Str.drop(ticket);
       tls.no_session()
     },
-    some(suite, secret, host, until, checked) => {
+    some(suite, secret, host, until, checked, lists) => {
       let now = i64.div(time.now(), 1000000);
       let last = i64.div(now, 1000) + life;
       option.Owned.some(
         tls.Session.mk(
           suite, tls.session_key(suite, secret, nonce), ticket, add, now,
-          if last < until { last } else { until }, Str.clone(host), checked
+          if last < until { last } else { until }, Str.clone(host), checked, Str.clone(lists)
         ),
       )
     },
@@ -3260,8 +3432,8 @@ type tls.Server : Own {
   certificate(m: tls.Middle, in: tls.Keys, protocol: Str),
   // The signature that shows that it has the key of the certificate, which was checked.
   proof(m: tls.Middle, in: tls.Keys, protocol: Str, chain: x509.Pool),
-  // The client's last message. `peer`: its certificate, `ticket`: whether it gets one.
-  finished(m: tls.Middle, in: tls.Keys, protocol: Str, peer: Str, ticket: Bool),
+  // The client's last message. `peer`: its certificate, `bond`: what a ticket for it is bound to, or empty when it gets none.
+  finished(m: tls.Middle, in: tls.Keys, protocol: Str, peer: Str, bond: Str),
 }
 
 proc tls.drop_server(s: tls.Server) {
@@ -3278,7 +3450,8 @@ proc tls.drop_server(s: tls.Server) {
       Str.drop(protocol);
       x509.drop(chain)
     },
-    finished(m, in, protocol, peer, ticket) => {
+    finished(m, in, protocol, peer, bond) => {
+      Str.drop(bond);
       tls.drop_middle(m);
       tls.drop_keys(in);
       Str.drop(protocol);
@@ -3304,7 +3477,10 @@ type tls.ServerStep : Own {
 // What is chosen of what a client offers.
 type tls.Offer {
   ok(
-    suite: i64, group: i64, scheme: i64,
+    suite: i64, group: i64,
+    // The certificate, by its number, how to sign with its key, the name that was asked for, and whether it has that.
+    which: i64,
+    scheme: i64, host: tls.Span, named: Bool,
     // The name of the protocol, and its key for the group, if it sent one.
     protocol: tls.Span,
     session: tls.Span, share: tls.Span,
@@ -3417,6 +3593,100 @@ proc tls.are_tickets(ref m: Str, from: i64, to: i64) -> Bool {
   0 < count && count == proofs
 }
 
+// ----- Which certificate -----
+
+// The name of a server that a client asks for, if it is one that a machine can have.
+type tls.Called { ok(name: tls.Span), fail(code: i64) }
+
+// Reads the extension with the name (RFC 6066, 3): a list with one name of a machine. Names of other kinds have never been
+// given out, and are passed over.
+proc tls.called(ref m: Str, at: tls.Span) -> tls.Called {
+  let bad = tls.Called.fail(tls.malformed());
+  match at {
+    bad => tls.Called.ok(tls.Span.bad),
+    ok(v, w) => {
+      let ok(x, y) = tls.all(m, v, w, 2) else { bad => bad };
+      loop (at: i64 = x, found: tls.Span = tls.Span.bad) -> tls.Called {
+        if at == y {
+          break(if x == y { bad } else { tls.Called.ok(found) })
+        } else {
+          let ok(a, b) = tls.span(m, at + 1, y, 2) else { bad => break(bad) };
+          if a == b {
+            break(bad)
+          } else if text.byte_at(m, at) != 0 {
+            continue(b, found)
+          } else if tls.is_there(found) {
+            break(tls.Called.fail(tls.illegal()))
+          } else {
+            continue(b, tls.Span.ok(a, b))
+          }
+        }
+      }
+    },
+  }
+}
+
+// The name there in small letters and without a dot at its end. What is no name of a machine, such as an address, is as good as none.
+proc tls.host_at(ref m: Str, at: tls.Span) -> x509.Host {
+  let n = tls.width(at);
+  if n == 0 || 254 < n {
+    x509.Host.bad
+  } else {
+    let s = tls.text_of(m, at);
+    let h = x509.host(s);
+    Str.drop(s);
+    match h {
+      address(s) => {
+        Str.drop(s);
+        x509.Host.bad
+      },
+      name(s) => x509.Host.name(s),
+      bad => x509.Host.bad,
+    }
+  }
+}
+
+// `which`: the number of a certificate, or -1 when the client can check none that could be meant, or -2 when it has to
+// ask for another name. `by_name`: it has the name that was asked for.
+type tls.Pick { mk(which: i64, scheme: i64, by_name: Bool) }
+
+// The certificate for a client that asks for `host` and knows these signatures: see `tls.also`.
+proc tls.pick(ref id: tls.Identity, ref host: x509.Host, k: tls.Signs) -> tls.Pick {
+  // `best`: how well that number `at` fits. `first`: the first that the client can check. `known`: one has the name.
+  let n = vec.len(id.others);
+  loop (i: i64 = 0, best: i64 = 0, at: i64 = -1, first: i64 = -1, known: Bool = false) -> tls.Pick {
+    if best == 2 || n < i {
+      let which = if 0 < best { at } else if known { -1 } else if id.named { -2 } else { first };
+      break(
+        tls.Pick.mk(
+          which, if which < 0 { 0 } else { tls.scheme(tls.shown(id, which), k) }, 0 < best
+        )
+      )
+    } else {
+      let one = tls.shown(id, i);
+      let fits = x509.fit(one.first, one.cert, host);
+      let can = tls.scheme(one, k) != 0;
+      let better = can && best < fits;
+      continue(
+        i + 1, if better { fits } else { best }, if better { i } else { at },
+        if first < 0 && can { i } else { first }, known || 0 < fits
+      )
+    }
+  }
+}
+
+// What a ticket is bound to: the certificate, and the name that was asked for. Whoever comes back for another name or meets another
+// certificate has to look at that.
+proc tls.bond(ref i: tls.Shown, ref m: Str, at: tls.Span) -> Str {
+  let r = Str.concat("std/tls.vow ticket 2", i.mark);
+  match tls.host_at(m, at) {
+    name(s) => tls.joined(r, s),
+    // Never: see `tls.host_at`.
+    address(s) => tls.joined(r, s),
+    bad => r,
+  }
+}
+
 // Reads a client's hello. `suite` and `group` are those chosen before, or 0.
 proc tls.read_offer(
   ref m: Str, ref id: tls.Identity, ref protocol: Str, suite0: i64, group0: i64
@@ -3500,27 +3770,34 @@ proc tls.read_offer(
             0
           };
           let share = if group == 29 { x25519 } else if group == 23 { p256 } else { hybrid };
-          let scheme = tls.scheme(id, m, s1, s2);
+          let ok(name) = tls.called(m, e.name) else { fail(code) => tls.Offer.fail(code) };
+          let host = tls.host_at(m, name);
+          let mk(which, scheme, by_name) = tls.pick(id, host, tls.signs(m, s1, s2));
+          x509.drop_host(host);
           let speaks = match e.protocols {
             bad => tls.Spoken.ok(tls.Span.bad),
             ok(v, w) => tls.offers(m, v, w, protocol),
           };
           match speaks {
             bad => bad,
-            none => if suite == 0 || group == 0 || scheme == 0 {
+            none => if suite == 0 || group == 0 || which == -1 {
               none
+            } else if which < 0 {
+              tls.Offer.fail(tls.unknown_name())
             } else {
               tls.Offer.fail(tls.no_protocol())
             },
-            ok(name) => if suite == 0 || group == 0 || scheme == 0 {
+            ok(chosen) => if suite == 0 || group == 0 || which == -1 {
               none
+            } else if which < 0 {
+              tls.Offer.fail(tls.unknown_name())
             }
             // What was asked for has to be there now, and nothing else may have changed.
             else if group0 != 0 && (suite != suite0 || !tls.is_there(share)) {
               wrong
             } else {
               tls.Offer.ok(
-                suite, group, scheme, name, tls.Span.ok(a, b), share,
+                suite, group, which, scheme, name, by_name, chosen, tls.Span.ok(a, b), share,
                 if modes == 1 { e.psk } else { tls.Span.bad }, e.early, tls.is_there(e.status),
                 modes == 1
               )
@@ -3540,15 +3817,15 @@ proc tls.read_offer(
 // How many seconds a ticket is good for: a day.
 fn tls.ticket_life() -> i64 { 86400 }
 
-fn tls.ticket_name() -> Str { "std/tls.vow ticket 1" }
-
 // 12 random bytes as they stand.
 fn tls.nonce_of(ref s: Str) -> chacha.Nonce {
   chacha.Nonce.mk(tls.get_big(s, 0, 4), tls.get_big(s, 4, 8))
 }
 
 // A ticket for the key `psk`, or empty when there are no random bytes: 12 for the nonce, then the rest.
-proc tls.new_ticket(ref id: tls.Identity, suite: i64, ref psk: Str, now: i64) -> Str {
+proc tls.new_ticket(
+  ref id: tls.Identity, ref bond: Str, suite: i64, ref psk: Str, now: i64
+) -> Str {
   let ok(nonce) = tls.random(12) else { error(code) => "" };
   let plain = tls.push_big(tls.push_big(text.with_capacity(64), suite, 2), now, 8);
   let len = Str.len(psk);
@@ -3563,19 +3840,17 @@ proc tls.new_ticket(ref id: tls.Identity, suite: i64, ref psk: Str, now: i64) ->
     let b = word.put_text(Bytes.new(n, 0), 0, plain, 0, len);
     ct.wipe_text(plain);
     let key = aead.key(4867, Str.clone(id.seal));
-    let ad = tls.ticket_name();
-    let b = aead.seal(b, 0, len, ad, key, tls.nonce_of(nonce));
+    let b = aead.seal(b, 0, len, bond, key, tls.nonce_of(nonce));
     aead.drop(key);
-    Str.drop(ad);
     tls.joined(nonce, Bytes.to_str(b))
   }
 }
 
 type tls.Ticket : Own { ok(psk: Str), none }
 
-// What stands in the ticket from `from` to `to`, if it is one of ours for this cipher and not too old.
+// What stands in the ticket from `from` to `to`, if it is one of ours for this cipher and bond, and not too old.
 proc tls.open_ticket(
-  ref id: tls.Identity, ref m: Str, from: i64, to: i64, suite: i64, now: i64
+  ref id: tls.Identity, ref bond: Str, ref m: Str, from: i64, to: i64, suite: i64, now: i64
 ) -> tls.Ticket {
   let size = to - from - 28;
   // Two bytes, eight, and a key of 32 or 48.
@@ -3590,10 +3865,8 @@ proc tls.open_ticket(
     let b = if len == n { word.put_text(b, 0, rest, 0, n) } else { b };
     Str.drop(rest);
     let key = aead.key(4867, Str.clone(id.seal));
-    let ad = tls.ticket_name();
-    let r = aead.open(b, 0, size, ad, key, tls.nonce_of(nonce));
+    let r = aead.open(b, 0, size, bond, key, tls.nonce_of(nonce));
     aead.drop(key);
-    Str.drop(ad);
     Str.drop(nonce);
     match r {
       forged(b) => {
@@ -3630,7 +3903,7 @@ type tls.Resumed : Own {
 // Looks for a ticket of ours in the list of a hello, of which only the first four count. The list was found
 // well formed. `log`: what was said before the hello.
 proc tls.resume(
-  ref m: Str, ref log: Str, at: tls.Span, suite: i64, ref id: tls.Identity, now: i64
+  ref m: Str, ref log: Str, at: tls.Span, suite: i64, ref id: tls.Identity, ref bond: Str, now: i64
 ) -> tls.Resumed {
   let ok(from, to) = at else { bad => tls.Resumed.none };
   let ok(a, b) = tls.span(m, from, to, 2) else { bad => tls.Resumed.none };
@@ -3641,7 +3914,7 @@ proc tls.resume(
     } else {
       let ok(x, y) = tls.span(m, at, b, 2) else { bad => break(tls.Resumed.none) };
       let ok(v, w) = tls.span(m, proof, d, 1) else { bad => break(tls.Resumed.none) };
-      match tls.open_ticket(id, m, x, y, suite, now) {
+      match tls.open_ticket(id, bond, m, x, y, suite, now) {
         none => continue(i + 1, y + 4, w),
         ok(psk) => {
           let kind = aead.hash(suite);
@@ -3680,17 +3953,19 @@ fn tls.server_hello(ref random: Str, ref session: Str, suite: i64, share: Str, t
 }
 
 // The messages after our hello, and what they lead to. `resumed`: both know each other from before. `status`: the client
-// wants to know whether our certificate was revoked. `may`: it can use tickets.
+// wants to know whether our certificate was revoked. `bond`: for a ticket, or empty when it can use none. `named`: it gets the certificate
+// for the name that it has asked for.
 proc tls.flight(
-  m: tls.Middle, hello: Str, scheme: i64, ref id: tls.Identity, protocol: Str, resumed: Bool,
-  status: Bool, may: Bool, early: Bool
+  m: tls.Middle, hello: Str, scheme: i64, ref id: tls.Identity, ref shown: tls.Shown, named: Bool,
+  protocol: Str, resumed: Bool, status: Bool, bond: Str, early: Bool
 ) -> tls.ServerStep {
   let first = tls.middle_keys(m, true);
   let in = tls.middle_keys(m, false);
+  let e = if named { tls.extension("", 0, "") } else { "" };
   let e = if Str.len(protocol) == 0 {
-    ""
+    e
   } else {
-    tls.extension("", 16, tls.put("", 2, tls.put("", 1, Str.clone(protocol))))
+    tls.extension(e, 16, tls.put("", 2, tls.put("", 1, Str.clone(protocol))))
   };
   let rest = tls.framed(8, tls.put("", 2, e));
   let asks = !resumed && id.must != 0;
@@ -3700,14 +3975,15 @@ proc tls.flight(
   } else {
     rest
   };
-  let rest = if resumed { rest } else { tls.joined(rest, tls.certificates(id, status)) };
+  let rest = if resumed { rest } else { tls.joined(rest, tls.certificates(shown, status)) };
   let m = tls.heard(m, rest);
-  let proof = if resumed { "" } else { tls.signature(id, scheme, m, true) };
+  let proof = if resumed { "" } else { tls.signature(shown, scheme, m, true) };
   if !resumed && Str.len(proof) == 0 {
     Str.drop(proof);
     Str.drop(rest);
     Str.drop(hello);
     Str.drop(protocol);
+    Str.drop(bond);
     tls.drop_keys(first);
     tls.drop_keys(in);
     tls.drop_middle(m);
@@ -3719,10 +3995,10 @@ proc tls.flight(
     let out = tls.final_keys(m, true);
     let later = tls.final_keys(m, false);
     let next = if asks {
+      Str.drop(bond);
       tls.Server.certificate(m, later, protocol)
     } else {
-      // Who has to show a certificate shows it every time.
-      tls.Server.finished(m, later, protocol, "", may && id.must == 0)
+      tls.Server.finished(m, later, protocol, "", bond)
     };
     tls.ServerStep.flight(
       next, hello, first, tls.joined(tls.joined(rest, proof), last), in, out, early
@@ -3738,7 +4014,7 @@ proc tls.hear_offer(
       Str.drop(log);
       tls.ServerStep.fail(code)
     },
-    ok(suite, group, scheme, name, at, share, tickets, early, status, may) => {
+    ok(suite, group, which, scheme, host, named, name, at, share, tickets, early, status, may) => {
       let session = tls.text_of(m, at);
       match share {
         bad => {
@@ -3752,8 +4028,11 @@ proc tls.hear_offer(
           tls.ServerStep.again(tls.Server.hello(log, suite, group), reply, early)
         },
         ok(a, b) => {
+          let shown = tls.shown(id, which);
+          // Who has to show a certificate shows it every time.
+          let bond = if id.must == 0 { tls.bond(shown, m, host) } else { "" };
           let found = if id.must == 0 {
-            tls.resume(m, log, tickets, suite, id, now)
+            tls.resume(m, log, tickets, suite, id, bond, now)
           } else {
             tls.Resumed.none
           };
@@ -3771,6 +4050,7 @@ proc tls.hear_offer(
           Str.drop(theirs);
           let ok(common, public) = answer else {
             error(code) => {
+              Str.drop(bond);
               Str.drop(session);
               Str.drop(log);
               ct.wipe_text(psk);
@@ -3781,6 +4061,7 @@ proc tls.hear_offer(
             error(code) => {
               ct.wipe_text(common);
               ct.wipe_text(psk);
+              Str.drop(bond);
               Str.drop(session);
               Str.drop(log);
               Str.drop(public);
@@ -3797,8 +4078,15 @@ proc tls.hear_offer(
               Str.drop(log);
               let next = tls.middle(suite, h, common, psk);
               ct.wipe_text(psk);
+              let bond = if may {
+                bond
+              } else {
+                Str.drop(bond);
+                ""
+              };
               tls.flight(
-                next, hello, scheme, id, tls.text_of(m, name), 0 <= ticket, status, may, early
+                next, hello, scheme, id, shown, named, tls.text_of(m, name), 0 <= ticket, status,
+                bond, early
               )
             },
           }
@@ -3842,7 +4130,7 @@ proc tls.hear_client(
         tls.ServerStep.fail(code)
       } else if none {
         x509.drop(p);
-        tls.ServerStep.next(tls.Server.finished(tls.heard(m0, m), in, protocol, "", false))
+        tls.ServerStep.next(tls.Server.finished(tls.heard(m0, m), in, protocol, "", ""))
       } else {
         tls.ServerStep.next(tls.Server.proof(tls.heard(m0, m), in, protocol, p))
       }
@@ -3851,12 +4139,12 @@ proc tls.hear_client(
 }
 
 // The message with a ticket for a client, or empty.
-proc tls.give_ticket(ref m: tls.Middle, ref id: tls.Identity, now: i64) -> Str {
+proc tls.give_ticket(ref m: tls.Middle, ref id: tls.Identity, ref bond: Str, now: i64) -> Str {
   let secret = tls.last_secret(m, "res master");
   // One ticket for each connection, so one number will do.
   let psk = tls.session_key(m.suite, secret, "\x00");
   ct.wipe_text(secret);
-  let ticket = tls.new_ticket(id, m.suite, psk, now);
+  let ticket = tls.new_ticket(id, bond, m.suite, psk, now);
   ct.wipe_text(psk);
   let add = if Str.len(ticket) == 0 { tls.Random.error(0) } else { tls.random(4) };
   match add {
@@ -3884,7 +4172,7 @@ proc tls.server_step(
       let peer = tls.first_of(chain);
       x509.drop(chain);
       if code == 0 {
-        tls.ServerStep.next(tls.Server.finished(tls.heard(m0, m), in, protocol, peer, false))
+        tls.ServerStep.next(tls.Server.finished(tls.heard(m0, m), in, protocol, peer, ""))
       } else {
         tls.drop_middle(m0);
         tls.drop_keys(in);
@@ -3893,7 +4181,7 @@ proc tls.server_step(
         tls.ServerStep.fail(code)
       }
     },
-    finished(m0, in, protocol, peer, gives) => {
+    finished(m0, in, protocol, peer, bond) => {
       let proof = tls.proof(m0, false);
       let theirs = text.slice(m, 4, Str.len(m));
       let good = ct.same_text(proof, theirs);
@@ -3901,7 +4189,8 @@ proc tls.server_step(
       Str.drop(theirs);
       if text.byte_at(m, 0) == 20 && good {
         let m0 = tls.heard(m0, m);
-        let ticket = if gives { tls.give_ticket(m0, id, now) } else { "" };
+        let ticket = if Str.len(bond) == 0 { "" } else { tls.give_ticket(m0, id, bond, now) };
+        Str.drop(bond);
         tls.drop_middle(m0);
         tls.ServerStep.done(
           in, tls.About.mk(protocol, peer, ticket, tls.Source.none, tls.no_session())
@@ -3911,6 +4200,7 @@ proc tls.server_step(
         tls.drop_keys(in);
         Str.drop(protocol);
         Str.drop(peer);
+        Str.drop(bond);
         tls.ServerStep.fail(
           if text.byte_at(m, 0) == 20 { tls.bad_proof() } else { tls.unexpected() }
         )

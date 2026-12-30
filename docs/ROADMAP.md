@@ -85,8 +85,8 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **A program with threads can stand still in the playground in Firefox.** `examples/workers.vow` in a page that has the headers for threads
   did not end within 30 seconds in 8 of 120 runs (Firefox 161, four at a time on a CI machine), and wrote no error. Chrome has not shown it,
   and the pages of `ui.rs` with threads have not in Firefox. Why is not known. `site/play/tests` lets this one outcome through and says so.
-- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, a server
-  has one certificate, and a client learns that a certificate was revoked only from the server's own answer.
+- **TLS has had no outside audit** ([`TLS.md`](TLS.md)). It is TLS 1.3 without 0-RTT, and a client
+  learns that a certificate was revoked only from the server's own answer or from a list that the program brings.
 - **The stack of a thread in WebAssembly** is chosen by the engine everywhere but in Node. Bun 1.4 can stand still for ever, inside of the engine,
   when a process starts and ends several programs with threads at the same time (about once in 700); one after the other works.
 
