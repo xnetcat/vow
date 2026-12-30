@@ -581,3 +581,35 @@ proc main() {{
     assert_eq!(given.len(), 1);
     assert_eq!(counts(""), given);
 }
+
+/// `vow expand` writes the function that a call takes: the one that another argument or the expected type shows, and that of the
+/// instance where neither does.
+#[test]
+fn in_full_a_call_has_the_function_that_it_takes() {
+    let text = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+type Card { card(rank: i64) }
+instance Rank(Card) { fn le(a, b) { a.rank <= b.rank } }
+type Tag(T: Type, le: (ref a: T, ref b: T) -> Bool) { tag(x: T, y: T) }
+fn one(ghost T: Type, ghost le: (ref a: T, ref b: T) -> Bool by Rank.le, x: T, y: T) -> Tag(T, le) { Tag.tag(T, le, x, y) }
+fn asks(ghost T: Type, le: (ref a: T, ref b: T) -> Bool by Rank.le, t: Tag(T, le), y: T) -> Bool { match t { tag(x, _) => le(x, y) } }
+fn both(ghost T: Type, ghost le: (ref a: T, ref b: T) -> Bool by Rank.le, x: T, ghost other: (ref a: T, ref b: T) -> Bool by Rank.le) -> Tag(T, le) { Tag.tag(T, le, x, x) }
+fn down(a: Card, b: Card) -> Bool { b.rank <= a.rank }
+";
+    for (short, long) in [
+        ("fn f(x: Card) -> Tag(Card, down) { one(x, x) }", "one(Card, down, x, x)"),
+        ("fn f(t: Tag(Card, down), x: Card) -> Bool { asks(t, x) }", "asks(Card, down, t, x)"),
+        ("fn f(x: Card) -> i64 { let t = one(x, x); 1 }", "one(Card, fn(ref a, ref b) => Rank.le(a, b), x, x)"),
+        ("fn f(x: Card) -> Tag(Card, down) { both(x) }", "both(Card, down, x, fn(ref a, ref b) => Rank.le(a, b))"),
+    ] {
+        let (_dir, main) = file(&[("main.vow", &format!("{text}{short}\n"))]);
+        let out = vow(&["expand", &main]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        assert!(out.stdout.contains(long), "no `{long}` for `{short}`:\n{}", out.stdout);
+        // It is the same program.
+        let body = &short[short.rfind("{ ").expect("a body")..];
+        let call = &body[body.rfind(['=', '{']).expect("one") + 2..body.rfind([')']).expect("one") + 1];
+        let (_dir, main) = file(&[("main.vow", &format!("{text}{}\n", short.replace(call, long)))]);
+        let out = vow(&["check", &main]);
+        assert_eq!(out.status, Some(0), "{}\n{}", short.replace(call, long), out.stderr);
+    }
+}

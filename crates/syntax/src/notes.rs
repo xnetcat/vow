@@ -417,6 +417,8 @@ impl Notes<'_> {
             for (k, a) in args.iter().enumerate() {
                 let piece = match &a.kind {
                     ExprKind::LeftOut if k < first => Piece::Found(at, Slot::Argument(k)),
+                    // Another argument can show it, or the expected type.
+                    _ if k < first && by::is_left(a) => Piece::FoundOr(at, Slot::Argument(k), by(k)),
                     _ if by::is_left(a) => by(k).as_str().into(),
                     _ if k >= args.len() - last => "auto".into(),
                     _ => {

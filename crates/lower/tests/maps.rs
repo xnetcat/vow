@@ -188,8 +188,8 @@ proc free(m: map.Map(Str)) -> Unit {{ map.free(Str, m, Str.drop) }}
             want.push_str(&format!("{sum}\n{all}\n{each}\n"));
         },
     );
-    let [a, b, c, d, e] = FILES;
-    assert_eq!(run_all_files(&[a, b, c, d, e, &src]), (want, 0));
+    let [a, b, c, d, e, f] = FILES;
+    assert_eq!(run_all_files(&[a, b, c, d, e, f, &src]), (want, 0));
 }
 
 #[test]
@@ -249,6 +249,6 @@ proc free(m: intmap.Map(i64)) -> Unit {{ intmap.free(i64, m, fn(v: i64) => Unit.
             want.push_str(&format!("{sum}\n{all}\n{each}\n"));
         },
     );
-    let [a, b, c, d, e] = FILES;
-    assert_eq!(run_all_files(&[a, b, c, d, e, &src]), (want, 0));
+    let [a, b, c, d, e, f] = FILES;
+    assert_eq!(run_all_files(&[a, b, c, d, e, f, &src]), (want, 0));
 }
