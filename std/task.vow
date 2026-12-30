@@ -111,14 +111,15 @@ proc task.stopped(ref s: task.Stop) -> Bool { task.left(s) == 0 }
 // ----- Waiting -----
 
 // The next value of a channel. When the token is stopped it takes nothing, not even what is there.
-proc task.recv(ghost T: Own, ref r: chan.Receiver(T), ref s: task.Stop) -> task.Got(T) {
-  loop () -> task.Got(T) {
+proc task.recv(ghost T: Own, ref r: chan.Receiver(T), ref s: task.Stop) -> task.Got(T) ends {
+  // A wait may end early. The rounds are counted, so there are not infinitely many.
+  loop (n: i64 = 0) -> task.Got(T) {
     let left = task.left(s);
     if left == 0 {
       break(task.Got.stopped())
     } else {
       match task.recv_once(r, s, if left == task.never() { -1 } else { left }) {
-        stopped => continue(),
+        stopped => continue(n + 1),
         closed => break(task.Got.closed()),
         got(value) => break(task.Got.got(value)),
       }
@@ -127,15 +128,17 @@ proc task.recv(ghost T: Own, ref r: chan.Receiver(T), ref s: task.Stop) -> task.
 }
 
 // Sends `value`, and waits while the channel is full.
-proc task.send(ghost T: Own, ref c: chan.Sender(T), ref s: task.Stop, value: T) -> task.Sent(T) {
-  loop (value: T = value) -> task.Sent(T) {
+proc task.send(ghost T: Own, ref c: chan.Sender(T), ref s: task.Stop, value: T) -> task.Sent(
+  T
+) ends {
+  loop (value: T = value, n: i64 = 0) -> task.Sent(T) {
     let left = task.left(s);
     if left == 0 {
       break(task.Sent.stopped(value))
     } else {
       match task.send_once(c, s, value, if left == task.never() { -1 } else { left }) {
         sent => break(task.Sent.sent()),
-        stopped(value) => continue(value),
+        stopped(value) => continue(value, n + 1),
         refused(value) => break(task.Sent.refused(value)),
       }
     }
@@ -144,9 +147,9 @@ proc task.send(ghost T: Own, ref c: chan.Sender(T), ref s: task.Stop, value: T) 
 
 // Waits until reading from `h`, or writing to it, does not wait, or is over; no longer than `ns` nanoseconds if that is positive (then it
 // is the error `io.timed_out()`), and no longer than until the token is stopped (`io.stopped()`).
-proc task.ready(ref s: task.Stop, ref h: io.Handle, writing: Bool, ns: i64) -> io.Done {
+proc task.ready(ref s: task.Stop, ref h: io.Handle, writing: Bool, ns: i64) -> io.Done ends {
   let end = if 0 < ns { task.in_ns(ns) } else { task.never() };
-  loop () -> io.Done {
+  loop (n: i64 = 0) -> io.Done {
     let left = task.left(s);
     if left == 0 {
       break(io.Done.error(io.stopped()))
@@ -157,7 +160,7 @@ proc task.ready(ref s: task.Stop, ref h: io.Handle, writing: Bool, ns: i64) -> i
       } else {
         let least = if left < more { left } else { more };
         match task.ready_once(s, h, writing, if least == task.never() { -1 } else { least }) {
-          ok(so) => if so == 0 { continue() } else { break(io.Done.ok) },
+          ok(so) => if so == 0 { continue(n + 1) } else { break(io.Done.ok) },
           error(code) => break(io.Done.error(code)),
         }
       }
@@ -166,9 +169,9 @@ proc task.ready(ref s: task.Stop, ref h: io.Handle, writing: Bool, ns: i64) -> i
 }
 
 // Waits for so many nanoseconds, and says whether it did: `false` when the token was stopped before.
-proc task.sleep(ref s: task.Stop, ns: i64) -> Bool {
+proc task.sleep(ref s: task.Stop, ns: i64) -> Bool ends {
   let end = task.in_ns(ns);
-  loop () -> Bool {
+  loop (n: i64 = 0) -> Bool {
     let left = task.left(s);
     if left == 0 {
       break(false)
@@ -180,21 +183,21 @@ proc task.sleep(ref s: task.Stop, ns: i64) -> Bool {
         break(true)
       } else {
         task.pause_once(s, if left < more { left } else { more });
-        continue()
+        continue(n + 1)
       }
     }
   }
 }
 
 // Waits until the token is stopped.
-proc task.wait(ref s: task.Stop) {
-  loop () -> Unit {
+proc task.wait(ref s: task.Stop) ends {
+  loop (n: i64 = 0) -> Unit {
     let left = task.left(s);
     if left == 0 {
       break(Unit.unit)
     } else {
       task.pause_once(s, if left == task.never() { -1 } else { left });
-      continue()
+      continue(n + 1)
     }
   }
 }
@@ -234,10 +237,14 @@ proc task.read(
 // ----- Signals -----
 
 proc task.watch(s: task.Stop, set: Bytes(8)) {
-  loop () -> Unit {
+  loop (tries: i64 = io.tries()) -> Unit {
     match task.signal_once(set) {
       ok(signal) => break(Unit.unit),
-      error(code) => if code == io.interrupted() { continue() } else { break(Unit.unit) },
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
+      } else {
+        break(Unit.unit)
+      },
     }
   }
   task.stop(s);
@@ -277,10 +284,16 @@ fn task.crew(n: i64, limit: i64) -> i64 {
 }
 
 // Sends into a channel that has room and a receiver.
-proc task.give(ghost T: Own, ref c: chan.Sender(T), x: T) {
-  match chan.send(c, x) {
-    sent => Unit.unit,
-    refused(x) => task.give(c, x),
+proc task.give(ghost T: Own, ref c: chan.Sender(T), x: T) ends {
+  loop (x: T = x) -> Unit ends by 0 {
+    match chan.send(c, x) {
+      sent => break(Unit.unit),
+      // Never: whoever calls this has a receiver. It would end the program, as `chan.never` does.
+      refused(x) => {
+        let never = i64.add_must_fit(9223372036854775807, 1);
+        continue(x)
+      },
+    }
   }
 }
 
@@ -289,7 +302,7 @@ type task.At(T: Own) : Own { at(i: i64, value: T) }
 
 // `all` followed by the elements of `more`, last one first.
 proc task.pour(ghost T: Own, all: vec.Vec(T), more: vec.Vec(T)) -> vec.Vec(T) {
-  loop (all: vec.Vec(T) = all, more: vec.Vec(T) = more) -> vec.Vec(T) {
+  loop (all: vec.Vec(T) = all, more: vec.Vec(T) = more) -> vec.Vec(T) ends by vec.len(more) {
     if 0 < vec.len(more) {
       let removed(rest, x) = vec.take_last(more);
       continue(vec.push(all, x), rest)
@@ -304,21 +317,24 @@ proc task.pour(ghost T: Own, all: vec.Vec(T), more: vec.Vec(T)) -> vec.Vec(T) {
 proc task.order(ghost T: Own, v: vec.Vec(task.At(T))) -> vec.Vec(T) {
   let n = vec.len(v);
   // Every exchange puts a value where it stays, and the first number is to be the last one.
-  let v = loop (v: vec.Vec(task.At(T)) = v, j: i64 = 0) -> vec.Vec(task.At(T)) {
+  let v = loop (v: vec.Vec(task.At(T)) = v, j: i64 = 0, moves: i64 = 0) -> vec.Vec(task.At(T)) {
+    let round = moves + 1;
     if 0 <= j && j < vec.len(v) with hj {
       let i = vec.len(v) - 1 - v[j].i;
       if i == j {
-        continue(v, j + 1)
+        continue(v, j + 1, round)
       } else if 0 <= i && i < vec.len(v) with hi {
-        continue(vec.exchange(v, i, j), j)
+        continue(vec.exchange(v, i, j), j, round)
       } else {
-        continue(v, j + 1)
+        continue(v, j + 1, round)
       }
     } else {
       break(v)
     }
   };
-  loop (v: vec.Vec(task.At(T)) = v, out: vec.Vec(T) = vec.with_capacity(n)) -> vec.Vec(T) {
+  loop (v: vec.Vec(task.At(T)) = v, out: vec.Vec(T) = vec.with_capacity(n)) -> vec.Vec(
+    T
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
       let removed(rest, last) = vec.take_last(v);
       let at(i, value) = last;
@@ -332,12 +348,12 @@ proc task.order(ghost T: Own, v: vec.Vec(task.At(T))) -> vec.Vec(T) {
 
 // What the threads of a group have made: a vector from each. All of them have ended.
 proc task.gather(ghost T: Own, r: chan.Receiver(vec.Vec(task.At(T)))) -> vec.Vec(T) {
-  loop (r: chan.Receiver(vec.Vec(task.At(T))) = r, all: vec.Vec(task.At(T)) = vec.new()) -> vec.Vec(
-    T
-  ) {
+  loop (
+    r: chan.Receiver(vec.Vec(task.At(T))) = r, all: vec.Vec(task.At(T)) = vec.new(), n: i64 = 0
+  ) -> vec.Vec(T) {
     match chan.stop(r) {
       stopped => break(task.order(all)),
-      left(some, r) => continue(r, task.pour(all, some)),
+      left(some, r) => continue(r, task.pour(all, some), n + 1),
     }
   }
 }
@@ -350,11 +366,12 @@ proc task.all(ghost T: Own, n: i64, limit: i64, run: proc(i: i64) -> T) -> vec.V
     let ends(send, come) = chan.new(vec.Vec(task.At(T)), crew);
     let next = task.new();
     task.start(crew, proc(k) => {
-      let mine = loop (v: vec.Vec(task.At(T)) = vec.new()) -> vec.Vec(task.At(T)) {
+      let mine = loop (v: vec.Vec(task.At(T)) = vec.new(), last: i64 = -1) -> vec.Vec(task.At(T)) {
+        // It is larger than the last one of this thread.
         let i = task.ticket(next);
-        if i < n {
+        if last < i && i < n {
           let x = run(i);
-          continue(vec.push(v, task.At.at(i, x)))
+          continue(vec.push(v, task.At.at(i, x)), i)
         } else {
           break(v)
         }
@@ -376,15 +393,15 @@ proc task.each(
   // Stopped when an element was left out.
   let next = task.new();
   task.start(
-    task.crew(vec.len(v), limit), proc(k) => loop () -> Unit {
+    task.crew(vec.len(v), limit), proc(k) => loop (last: i64 = -1) -> Unit {
       let i = task.ticket(next);
-      if 0 <= i && i < vec.len(v) with some {
+      if last < i && 0 <= i && i < vec.len(v) with some {
         if task.stopped(s) {
           task.stop(next);
           break(Unit.unit)
         } else {
           run(i, v[i]);
-          continue()
+          continue(i)
         }
       } else {
         break(Unit.unit)
@@ -423,13 +440,13 @@ proc task.all_ok(
     // Stopped by an error, and only by that.
     let next = task.new();
     task.start(crew, proc(k) => {
-      let mine = loop (v: vec.Vec(task.At(T)) = vec.new()) -> vec.Vec(task.At(T)) {
+      let mine = loop (v: vec.Vec(task.At(T)) = vec.new(), last: i64 = -1) -> vec.Vec(task.At(T)) {
         let i = task.ticket(next);
         if task.flag(next) {
           break(v)
-        } else if i < n {
+        } else if last < i && i < n {
           match run(i, group) {
-            ok(x) => continue(vec.push(v, task.At.at(i, x))),
+            ok(x) => continue(vec.push(v, task.At.at(i, x)), i),
             error(e) => {
               task.give(fail, e);
               task.stop(next);
@@ -476,11 +493,11 @@ proc task.first_ok(
   let group = task.child(s);
   let next = task.new();
   task.start(
-    crew, proc(k) => loop () -> Unit {
+    crew, proc(k) => loop (last: i64 = -1) -> Unit {
       let i = task.ticket(next);
       if task.flag(next) {
         break(Unit.unit)
-      } else if i < n {
+      } else if last < i && i < n {
         match run(i, group) {
           ok(x) => {
             task.give(win, x);
@@ -490,14 +507,14 @@ proc task.first_ok(
           },
           // There is room for the first one only.
           error(e) => match task.send_once(fail, next, e, 0) {
-            sent => continue(),
+            sent => continue(i),
             stopped(e) => {
               drop(task.Result.error(e));
-              continue()
+              continue(i)
             },
             refused(e) => {
               drop(task.Result.error(e));
-              continue()
+              continue(i)
             },
           },
         }
@@ -622,13 +639,13 @@ proc task.job_done(ghost J: Own, ref q: task.Queue(J)) {
 proc task.jobs(
   ghost J: Own, first: vec.Vec(J), limit: i64, ref s: task.Stop,
   run: proc(job: J, ref q: task.Queue(J)), drop: proc(job: J)
-) -> Bool {
+) -> Bool forever {
   let crew = if limit < 1 { 1 } else { limit };
   let ends(bell, heard) = chan.new(Unit, if 0 < crew { crew } else { 1 });
   let open = vec.len(first);
   let q = task.Queue.queue(shared.new(task.Jobs.jobs(deque.of_vec(first), open, 0)), bell, heard);
   task.start(
-    crew, proc(k) => loop () -> Unit {
+    crew, proc(k) => loop () -> Unit forever {
       if task.stopped(s) {
         break(Unit.unit)
       } else {

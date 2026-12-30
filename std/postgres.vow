@@ -330,11 +330,12 @@ fn postgres.kind_of(ref code: Str) -> sql.Kind {
 
 // The part `kind` of an error, whose fields begin at `i`; "" when there is none.
 proc postgres.part(ref w: peer.Peer, kind: i64, i: i64, end: i64) -> Str {
-  loop (i: i64 = i) -> Str {
+  loop (i: i64 = i, rounds: i64 = 0) -> Str {
+    let round = rounds + 1;
     let k = peer.byte(w, i);
     if i < end && 0 < k {
       let to = postgres.name_end(w, i + 1, end);
-      if k == kind { break(peer.piece(w, i + 1, to)) } else { continue(to + 1) }
+      if k == kind { break(peer.piece(w, i + 1, to)) } else { continue(to + 1, round) }
     } else {
       break("")
     }
@@ -579,7 +580,8 @@ type postgres.How { simple, lines, parts, types } derive (eq)
 
 // Reads messages until the server is ready, or until it waits for the lines of a `copy from stdin` when `lines`.
 proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
-  loop (g: postgres.Got = g) -> postgres.Got {
+  loop (g: postgres.Got = g, rounds: i64 = 0) -> postgres.Got {
+    let round = rounds + 1;
     let got(s, names, kinds, cells, count, changed, out, faults, marks) = g;
     let next(s, size) = postgres.next(s);
     let k = peer.byte(s.w, 0);
@@ -588,7 +590,9 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
     } else if k == 'D' {
       let cells(cells, good) = postgres.row(s.w, size, kinds, cells);
       let s = postgres.skip(if good { s } else { postgres.malformed(s) }, size);
-      continue(postgres.Got.got(s, names, kinds, cells, count + 1, changed, out, faults, marks))
+      continue(
+        postgres.Got.got(s, names, kinds, cells, count + 1, changed, out, faults, marks), round
+      )
     } else if k == 'Z' {
       let tx = peer.byte(s.w, 5);
       let s = postgres.with_tx(postgres.skip(s, size), tx);
@@ -602,14 +606,14 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
       };
       let good = k == 'T' || size == 7 + 4 * vec.len(kinds);
       let s = postgres.skip(if good { s } else { postgres.malformed(s) }, size);
-      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
+      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks), round)
     } else if k == 'T' {
       vec.free_all(names, Str.drop);
       vec.drop(kinds);
       sql.free_values(cells);
       let heads(names, kinds, good) = postgres.heads(s.w, size);
       let s = postgres.skip(if good { s } else { postgres.malformed(s) }, size);
-      continue(postgres.Got.got(s, names, kinds, vec.new(), 0, changed, out, faults, marks))
+      continue(postgres.Got.got(s, names, kinds, vec.new(), 0, changed, out, faults, marks), round)
     } else if k == 'C' {
       let more = postgres.changed(s.w, size);
       let tag = peer.piece(s.w, 5, size - 1);
@@ -621,6 +625,7 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
           s, names, kinds, cells, count, changed + more, out, faults,
           marks with { undone = marks.undone || back }
         ),
+        round
       )
     } else if k == 'E' {
       let x = postgres.fault_at(s.w, 5, size);
@@ -629,11 +634,12 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
         postgres.Got.got(
           s, names, kinds, cells, count, changed, out, postgres.add_fault(faults, x), marks
         ),
+        round
       )
     } else if k == 'A' {
       let x = postgres.notice_at(s.w, size);
       let s = postgres.add_notice(postgres.skip(s, size), x);
-      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
+      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks), round)
     } else if k == 'd' {
       let more = peer.piece(s.w, 5, size);
       let s = postgres.skip(s, size);
@@ -641,6 +647,7 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
         postgres.Got.got(
           s, names, kinds, cells, count, changed, std.append(out, more), faults, marks
         ),
+        round
       )
     } else if k == 'G' {
       let s = postgres.skip(s, size);
@@ -664,7 +671,9 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
         let s = postgres.send(s, if parts { postgres.message(m, 'S', "") } else { m });
         let e = sql.fault(sql.Kind.wrong, "`postgres.copy_in` sends the lines of a copy");
         let faults = postgres.add_fault(faults, postgres.Fault.fault("", e));
-        continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
+        continue(
+          postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks), round
+        )
       }
     } else if k == '1' || k == '2' || k == 'H' {
       let s = postgres.skip(s, size);
@@ -675,13 +684,13 @@ proc postgres.collect(g: postgres.Got, how: postgres.How) -> postgres.Got {
       } else {
         marks with { gives = true }
       };
-      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
+      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks), round)
     } else {
       // `3`, `n`, `s`, `t`, `I`, `c`: nothing to do. `N` and `S`: news of the server. Another letter: somebody else.
       let known = k == '3' || k == 'n' || k == 's' || k == 't' || k == 'I' || k == 'c' || k == 'N'
         || k == 'S';
       let s = postgres.skip(if known { s } else { postgres.malformed(s) }, size);
-      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks))
+      continue(postgres.Got.got(s, names, kinds, cells, count, changed, out, faults, marks), round)
     }
   }
 }
@@ -960,8 +969,9 @@ proc postgres.answer_login(
 
 proc postgres.login(s: postgres.State, ref o: postgres.Options) -> postgres.Entered {
   loop (
-    s: postgres.State = s, x: postgres.Step = postgres.Step.fresh, in: Bool = false
+    s: postgres.State = s, x: postgres.Step = postgres.Step.fresh, in: Bool = false, rounds: i64 = 0
   ) -> postgres.Entered {
+    let round = rounds + 1;
     let next(s, size) = postgres.next(s);
     let k = peer.byte(s.w, 0);
     if size == 0 {
@@ -976,7 +986,7 @@ proc postgres.login(s: postgres.State, ref o: postgres.Options) -> postgres.Ente
     } else if k == 'R' && !in {
       let come = postgres.get4(s.w, 5) == 0;
       match postgres.answer_login(s, x, size, o) {
-        next(s, x) => continue(s, x, come),
+        next(s, x) => continue(s, x, come, round),
         error(s, e) => break(postgres.Entered.error(s, e)),
       }
     } else if k == 'Z' && in {
@@ -984,7 +994,7 @@ proc postgres.login(s: postgres.State, ref o: postgres.Options) -> postgres.Ente
       let tx = peer.byte(s.w, 5);
       break(postgres.Entered.ok(postgres.with_tx(postgres.skip(s, size), tx)))
     } else if (k == 'S' || k == 'K') && in || k == 'N' {
-      continue(postgres.skip(s, size), x, in)
+      continue(postgres.skip(s, size), x, in, round)
     } else {
       postgres.Step.free(x);
       break(postgres.refuse(s, "this is not a Postgres server, or one with another protocol"))
@@ -1175,12 +1185,13 @@ fn postgres.dollar_end(ref q: Str, i: i64) -> i64 {
 // `q` with `$1`, `$2` for `?`, `?2`, and with `?` for `??`.
 proc postgres.numbered(ref q: Str) -> Str {
   let n = Str.len(q);
-  loop (i: i64 = 0, k: i64 = 0, out: Str = "") -> Str {
+  loop (i: i64 = 0, k: i64 = 0, out: Str = "", rounds: i64 = 0) -> Str {
+    let round = rounds + 1;
     if i in 0..Str.len(q) {
       let b = q[i];
       let next = text.byte_at(q, i + 1);
       if b == '?' && next == '?' {
-        continue(i + 2, k, text.push_byte(out, '?'))
+        continue(i + 2, k, text.push_byte(out, '?'), round)
       } else if b == '?' {
         let to = loop (j: i64 = i + 1) -> i64 {
           if text.is_digit(text.byte_at(q, j)) { continue(j + 1) } else { break(j) }
@@ -1192,7 +1203,7 @@ proc postgres.numbered(ref q: Str) -> Str {
           option.or(text.parse_i64(digits), 0)
         };
         Str.drop(digits);
-        continue(to, std.max(k, own), std.append(out, $"${own}"))
+        continue(to, std.max(k, own), std.append(out, $"${own}"), round)
       } else {
         let word = postgres.word_end(q, i);
         let end = if b == '\'' {
@@ -1213,7 +1224,7 @@ proc postgres.numbered(ref q: Str) -> Str {
           i + 1
         };
         let end = std.max(i + 1, end);
-        continue(end, k, text.append_range(out, q, i, end))
+        continue(end, k, text.append_range(out, q, i, end), round)
       }
     } else {
       break(out)
@@ -1464,7 +1475,10 @@ proc postgres.answer_query(
         },
       )
     };
-    let r = loop (s: postgres.State = s, again: Bool = true, taken: i64 = 0) -> postgres.Said {
+    let r = loop (
+      s: postgres.State = s, again: Bool = true, taken: i64 = 0, rounds: i64 = 0
+    ) -> postgres.Said {
+      let round = rounds + 1;
       let idle = s.tx == 'I';
       let s = postgres.with_room(s);
       let known = map.get(s.kept.known, key, 0) != 0;
@@ -1500,7 +1514,7 @@ proc postgres.answer_query(
             sql.free_values(cells);
             Str.drop(out);
             vec.free_all(faults, postgres.free_fault);
-            continue(s, again && !stale, if other { taken + 1 } else { taken })
+            continue(s, again && !stale, if other { taken + 1 } else { taken }, round)
           } else {
             break(
               postgres.finish(
@@ -1665,7 +1679,8 @@ type postgres.News : Own { news(s: postgres.State, more: Bool) }
 
 // Takes the messages that are there already and are news of the server or notes for `postgres.wait`. It does not wait.
 proc postgres.news(s: postgres.State) -> postgres.News {
-  loop (s: postgres.State = s) -> postgres.News {
+  loop (s: postgres.State = s, rounds: i64 = 0) -> postgres.News {
+    let round = rounds + 1;
     let size = postgres.get4(s.w, 1);
     let k = peer.byte(s.w, 0);
     if peer.held(s.w) < 5 || !postgres.fine(s) {
@@ -1676,9 +1691,9 @@ proc postgres.news(s: postgres.State) -> postgres.News {
       break(postgres.News.news(s, false))
     } else if k == 'A' {
       let x = postgres.notice_at(s.w, size + 1);
-      continue(postgres.add_notice(postgres.skip(s, size + 1), x))
+      continue(postgres.add_notice(postgres.skip(s, size + 1), x), round)
     } else {
-      continue(postgres.skip(s, size + 1))
+      continue(postgres.skip(s, size + 1), round)
     }
   }
 }
@@ -1843,7 +1858,8 @@ type postgres.Heard : Own { some(x: postgres.Notice), none, error(e: sql.Error) 
 proc postgres.wait(ref c: postgres.Conn, wait: i64) -> postgres.Heard {
   let until = time.after(time.monotonic(), wait);
   shared.use(c.s, until, proc(s, until) => {
-    loop (s: postgres.State = s) -> shared.Did(postgres.State, postgres.Heard) {
+    loop (s: postgres.State = s, rounds: i64 = 0) -> shared.Did(postgres.State, postgres.Heard) {
+      let round = rounds + 1;
       let state(w, tx, kept, notes) = s;
       let size = postgres.get4(w, 1);
       if 0 < deque.len(notes) {
@@ -1856,23 +1872,23 @@ proc postgres.wait(ref c: postgres.Conn, wait: i64) -> postgres.Heard {
         let s = postgres.State.state(w, tx, kept, notes);
         let k = peer.byte(s.w, 0);
         if size < 4 || 1073741820 < size {
-          continue(postgres.malformed(s))
+          continue(postgres.malformed(s), round)
         } else if k == 'A' {
           let x = postgres.notice_at(s.w, size + 1);
-          continue(postgres.add_notice(postgres.skip(s, size + 1), x))
+          continue(postgres.add_notice(postgres.skip(s, size + 1), x), round)
         } else if k == 'E' {
           let fault(code, e) = postgres.fault_at(s.w, 5, size + 1);
           Str.drop(code);
           break(shared.Did.did(postgres.skip(s, size + 1), postgres.Heard.error(e)))
         } else {
-          continue(postgres.skip(s, size + 1))
+          continue(postgres.skip(s, size + 1), round)
         }
       } else {
         let left = until - time.monotonic();
         if left <= 0 {
           break(shared.Did.did(postgres.State.state(w, tx, kept, notes), postgres.Heard.none))
         } else {
-          continue(postgres.State.state(peer.more_for(w, left), tx, kept, notes))
+          continue(postgres.State.state(peer.more_for(w, left), tx, kept, notes), round)
         }
       }
     }

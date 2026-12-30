@@ -42,7 +42,8 @@ proc built.new() -> built.Built {
   let at = loop (i: i64 = 0, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
     if i < 128 { continue(i + 1, vec.push(v, -1)) } else { break(v) }
   };
-  let at = loop (i: i64 = 0, v: vec.Vec(i64) = at) -> vec.Vec(i64) {
+  let at = loop (i: i64 = 0, v: vec.Vec(i64) = at, rounds: i64 = 0) -> vec.Vec(i64) {
+    let round = rounds + 1;
     if Str.len(all) <= i || i < 0 {
       break(v)
     } else {
@@ -50,10 +51,10 @@ proc built.new() -> built.Built {
         + 1;
       if i < first {
         let c = text.byte_at(all, i);
-        continue(end, if 0 <= c && c < vec.len(v) { vec.set(v, c, i + 1) } else { v })
+        continue(end, if 0 <= c && c < vec.len(v) { vec.set(v, c, i + 1) } else { v }, round)
       } else {
         let n = paint.number(all, i);
-        continue(end, vec.push(vec.push(v, f64.to_i64(n.x)), std.max(n.next, 0) + 1))
+        continue(end, vec.push(vec.push(v, f64.to_i64(n.x)), std.max(n.next, 0) + 1), round)
       }
     }
   };
@@ -75,9 +76,10 @@ proc built.find(ref b: built.Built, c: i64) -> built.Entry {
   let at = if 0 <= c && c < 128 && c < vec.len(b.at) {
     b.at[c]
   } else {
-    loop (i: i64 = 128) -> i64 {
+    loop (i: i64 = 128, rounds: i64 = 0) -> i64 {
+      let round = rounds + 1;
       if 0 <= i && i < vec.len(b.at) - 1 {
-        if b.at[i] == c { break(b.at[i + 1]) } else { continue(i + 2) }
+        if b.at[i] == c { break(b.at[i + 1]) } else { continue(i + 2, round) }
       } else {
         break(-1)
       }
@@ -99,7 +101,8 @@ proc built.apart(ref b: built.Built, c: i64) -> built.Parts {
   if c < 192 {
     built.Parts.parts(c, 0)
   } else {
-    loop (i: i64 = 0) -> built.Parts {
+    loop (i: i64 = 0, rounds: i64 = 0) -> built.Parts ends by - 1 - rounds {
+      let round = rounds + 1;
       if Str.len(b.marked) - 4 <= i || i < 0 {
         break(built.Parts.parts(c, 0))
       } else {
@@ -107,7 +110,7 @@ proc built.apart(ref b: built.Built, c: i64) -> built.Parts {
         if (d(0) - 48) * 100 + (d(1) - 48) * 10 + d(2) - 48 == c {
           break(built.Parts.parts(d(3), d(4) - 48))
         } else {
-          continue(i + 5)
+          continue(i + 5, round)
         }
       }
     }

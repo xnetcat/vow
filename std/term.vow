@@ -703,18 +703,16 @@ proc term.suspend(t: term.Term) -> term.Opened {
 
 // Writes to the terminal, as it is.
 proc term.write(ref t: term.Term, ref s: Str) -> io.Done {
-  loop (from: i64 = 0) -> io.Done where 0 <= from, from <= Str.len(s) {
+  loop (from: i64 = 0, n: i64 = 0) -> io.Done where 0 <= from, from <= Str.len(s) {
     if from == Str.len(s) {
       break(io.Done.ok)
     } else {
-      match io.write_text_once(t.output, s, from, Str.len(s) - from) {
-        ok(count) => continue(from + count),
-        error(code) => if code == io.interrupted() {
-          continue(from)
-        } else if code == io.timed_out() {
+      match io.write_text_part(t.output, s, from, Str.len(s) - from) {
+        ok(count) => continue(from + count, n + 1),
+        error(code) => if code == io.timed_out() {
           // Another program has set the terminal so that nothing waits for it.
           match task.ready(t.stop, t.output, true, 0) {
-            ok => continue(from),
+            ok => continue(from, n + 1),
             error(code) => break(io.Done.error(code)),
           }
         } else {
@@ -774,14 +772,15 @@ type term.Taken : Own { event(t: term.Term, e: term.Event), none(t: term.Term) }
 
 // The next thing in what has come. What only this file has to know stays here.
 proc term.take(t: term.Term, over: Bool) -> term.Taken {
-  loop (t: term.Term = t) -> term.Taken {
+  // `last`: where the one before this began.
+  loop (t: term.Term = t, last: i64 = -1) -> term.Taken where - 1 <= last {
     let at = t.at;
-    if !(0 <= at && at <= 9000000000000000000) {
+    if !(last < at && at <= 9000000000000000000) {
       break(term.Taken.none(t))
     } else {
       match term.decode(t.held, at, t.known, over) {
         more => break(term.Taken.none(t)),
-        nothing(next) => continue(t with { at = next }),
+        nothing(next) => continue(t with { at = next }, at),
         event(e, next) => {
           let t = t with { at = next };
           match e {
@@ -789,7 +788,7 @@ proc term.take(t: term.Term, over: Bool) -> term.Taken {
               let same = t.columns == columns && t.rows == rows;
               let t = t with { told = true, columns = columns, rows = rows };
               if same {
-                continue(t)
+                continue(t, at)
               } else {
                 break(term.Taken.event(t, term.Event.size(columns, rows)))
               }
@@ -800,7 +799,7 @@ proc term.take(t: term.Term, over: Bool) -> term.Taken {
                 term.write(t, "\x1b[?2048h");
               }
               Str.drop(s);
-              continue(t)
+              continue(t, at)
             } else {
               break(term.Taken.event(t, term.Event.other(s)))
             },
@@ -815,7 +814,8 @@ proc term.take(t: term.Term, over: Bool) -> term.Taken {
 // The same, and returns `quiet` when the token is stopped, too.
 proc term.next_until(t: term.Term, ns: i64, ref s: task.Stop) -> term.Next {
   let end = if ns < 0 { task.never() } else { task.in_ns(ns) };
-  loop (t: term.Term = t) -> term.Next {
+  // Each round has waited.
+  loop (t: term.Term = t, n: i64 = 0) -> term.Next {
     match term.take(t, false) {
       event(t, e) => break(term.Next.event(t, e)),
       none(t) => {
@@ -833,7 +833,7 @@ proc term.next_until(t: term.Term, ns: i64, ref s: task.Stop) -> term.Next {
         let wait = std.min(pause, std.max(left, 1));
         match task.ready(s, t.input, false, wait) {
           ok => match term.read(t) {
-            ok(t) => continue(t),
+            ok(t) => continue(t, n + 1),
             over(t) => match term.take(t, true) {
               event(t, e) => break(term.Next.event(t, e)),
               none(t) => break(term.Next.over(t)),
@@ -845,7 +845,7 @@ proc term.next_until(t: term.Term, ns: i64, ref s: task.Stop) -> term.Next {
             } else if begun && pause <= std.max(left, 1) {
               match term.take(t, true) {
                 event(t, e) => break(term.Next.event(t, e)),
-                none(t) => continue(t),
+                none(t) => continue(t, n + 1),
               }
             } else {
               let size = if t.told { term.Size.unknown } else { term.size_of(t.output) };
@@ -860,9 +860,9 @@ proc term.next_until(t: term.Term, ns: i64, ref s: task.Stop) -> term.Next {
                 } else if left == 0 {
                   break(term.Next.quiet(t))
                 } else {
-                  continue(t)
+                  continue(t, n + 1)
                 },
-                unknown => if left == 0 { break(term.Next.quiet(t)) } else { continue(t) },
+                unknown => if left == 0 { break(term.Next.quiet(t)) } else { continue(t, n + 1) },
               }
             }
           },

@@ -214,7 +214,7 @@ proc mont.load(
   // `at` counts down over the bytes, `x` has `bits` bits that are not stored yet.
   let part = loop (
     i: i64 = 0, at: i64 = len - 1, x: i64 = 0, bits: i64 = 0, w: Array(i64, n) = w
-  ) -> Array(i64, n) where 0 <= i, at < len {
+  ) -> Array(i64, n) where 0 <= i, -1 <= at, at < len ends by at - i {
     if i < k {
       if bits < 52 && 0 <= at {
         // A byte that crosses the end of a part is split: `bits` is at most 51 before it.
@@ -328,18 +328,20 @@ proc mont.power(
   // Until the first bit that is 1 the power is 1, and there is nothing to compute.
   loop (
     i: i64 = 0, bit: i64 = 7, w: Array(i64, n) = mont.enter(mont.set(w, m.k, r, 1), m, r, r),
-    some: Bool = false
+    some: Bool = false, rounds: i64 = 0
   ) -> Array(i64, n) where 0 <= i {
     if i < len {
+      let fits = i64.add_must_fit(rounds, 1);
+      let rounds = i64.add_exact(rounds, 1, fits);
       if 0 <= bit {
         let w = if some { mont.mul(w, m, r, r, r) } else { w };
         if i64.and(i64.shr_u(e[i], bit), 1) == 1 {
-          continue(i, bit - 1, mont.mul(w, m, r, r, a), true)
+          continue(i, bit - 1, mont.mul(w, m, r, r, a), true, rounds)
         } else {
-          continue(i, bit - 1, w, some)
+          continue(i, bit - 1, w, some, rounds)
         }
       } else {
-        continue(i + 1, 7, w, some)
+        continue(i + 1, 7, w, some, rounds)
       }
     } else {
       break(w)

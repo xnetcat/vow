@@ -118,7 +118,8 @@ proc sqlite.row_of(ref db: sqlite.Db(), ref x: sqlite.Rel, ref s: Str, row: i64)
   sql.Value
 ) {
   let v = sqlite.values_of(db, s);
-  let v = loop (v: vec.Vec(sql.Value) = v) -> vec.Vec(sql.Value) {
+  let v = loop (v: vec.Vec(sql.Value) = v, rounds: i64 = 0) -> vec.Vec(sql.Value) {
+    let round = rounds + 1;
     let k = vec.len(v);
     if k < vec.len(x.columns) {
       let other = if k < vec.len(x.others) {
@@ -129,7 +130,7 @@ proc sqlite.row_of(ref db: sqlite.Db(), ref x: sqlite.Rel, ref s: Str, row: i64)
       } else {
         sql.Value.null
       };
-      continue(vec.push(v, sqlite.apply(other, x.columns[k].affinity)))
+      continue(vec.push(v, sqlite.apply(other, x.columns[k].affinity)), round)
     } else {
       break(v)
     }
@@ -217,7 +218,10 @@ proc sqlite.same_key(
   if sqlite.any_null(key) {
     sqlite.Limit.none
   } else {
-    loop (c: sqlite.Cursor = sqlite.seek_entry(db, i.root, key, i.orders, false)) -> sqlite.Limit {
+    loop (
+      c: sqlite.Cursor = sqlite.seek_entry(db, i.root, key, i.orders, false), rounds: i64 = 0
+    ) -> sqlite.Limit {
+      let round = rounds + 1;
       if sqlite.is_past(c) {
         sqlite.drop_cursor(c);
         break(sqlite.Limit.none)
@@ -236,7 +240,7 @@ proc sqlite.same_key(
           sqlite.drop_cursor(c);
           break(sqlite.Limit.none)
         } else if mine {
-          continue(sqlite.next(db, c))
+          continue(sqlite.next(db, c), round)
         } else {
           sqlite.drop_cursor(c);
           break(sqlite.Limit.at(row))
@@ -694,8 +698,9 @@ proc sqlite.rows_with(
       c: sqlite.Cursor = sqlite.seek_entry(
         db, x.indexes[index].root, what.values, x.indexes[index].orders, false
       ),
-      out: vec.Vec(i64) = vec.new()
+      out: vec.Vec(i64) = vec.new(), rounds: i64 = 0
     ) -> vec.Vec(i64) {
+      let round = rounds + 1;
       if sqlite.is_past(c) || most <= vec.len(out) {
         sqlite.drop_cursor(c);
         break(out)
@@ -707,7 +712,7 @@ proc sqlite.rows_with(
         vec.drop(head);
         Str.drop(s);
         if same {
-          continue(sqlite.next(db, c), vec.push(out, row))
+          continue(sqlite.next(db, c), vec.push(out, row), round)
         } else {
           sqlite.drop_cursor(c);
           break(out)
@@ -715,9 +720,10 @@ proc sqlite.rows_with(
       }
     }
   } else {
-    loop (c: sqlite.Cursor = sqlite.first(db, x.root), out: vec.Vec(i64) = vec.new()) -> vec.Vec(
-      i64
-    ) {
+    loop (
+      c: sqlite.Cursor = sqlite.first(db, x.root), out: vec.Vec(i64) = vec.new(), rounds: i64 = 0
+    ) -> vec.Vec(i64) {
+      let round = rounds + 1;
       if sqlite.is_past(c) || most <= vec.len(out) {
         sqlite.drop_cursor(c);
         break(out)
@@ -726,7 +732,7 @@ proc sqlite.rows_with(
         let cells = sqlite.read_row(db, x, row);
         let same = sqlite.row_has(cells, columns, what);
         sqlite.free_values(cells);
-        continue(sqlite.next(db, c), if same { vec.push(out, row) } else { out })
+        continue(sqlite.next(db, c), if same { vec.push(out, row) } else { out }, round)
       }
     }
   }
@@ -936,7 +942,7 @@ proc sqlite.settle_owed(
 ) -> vec.Vec(sqlite.Owed) {
   loop (v: vec.Vec(sqlite.Owed) = v, out: vec.Vec(sqlite.Owed) = vec.new()) -> vec.Vec(
     sqlite.Owed
-  ) {
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
       let removed(v, x) = vec.take_last(v);
       if !sqlite.is_unpaid(w, s, x) {
@@ -1002,9 +1008,12 @@ type sqlite.Both : Own { both(new: vec.Vec(sql.Value), old: vec.Vec(sql.Value)) 
 
 rec {
   // Deletes a row, its entries, and what refers to it, as the foreign keys say. `cells` is the row.
-  proc sqlite.remove_row(
-    ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, cells: vec.Vec(sql.Value), done: sqlite.Done
-  ) -> sqlite.Done {
+  proc sqlite.remove_row_at(
+    ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, cells: vec.Vec(sql.Value), done: sqlite.Done,
+    levels: i64
+  ) -> sqlite.Done
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     if k in 0..vec.len(s.rels) {
       let row = sqlite.row_number(cells);
       let cells = loop (i: i64 = 0, cells: vec.Vec(sql.Value) = cells) -> vec.Vec(sql.Value)
@@ -1017,7 +1026,7 @@ rec {
       };
       sqlite.delete_row(w.db, s.rels[k].root, row);
       let none = vec.new(sql.Value);
-      let done = sqlite.follow(w, s, k, cells, none, done);
+      let done = sqlite.follow(w, s, k, cells, none, done, deeper);
       vec.free(none);
       sqlite.free_values(cells);
       done
@@ -1030,8 +1039,10 @@ rec {
   // The rows that refer to a row of table `k` which was `old` and is `new` now, or gone when `new` is empty.
   proc sqlite.follow(
     ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, ref old: vec.Vec(sql.Value),
-    ref new: vec.Vec(sql.Value), done: sqlite.Done
-  ) -> sqlite.Done {
+    ref new: vec.Vec(sql.Value), done: sqlite.Done, levels: i64
+  ) -> sqlite.Done
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     if done.foreign && k in 0..vec.len(s.rels) {
       // The newest table and its last key come first, as in SQLite: `restrict` refuses only what an earlier key did not take away.
       for j in 0..vec.len(s.rels) with done: sqlite.Done = done {
@@ -1077,7 +1088,7 @@ rec {
                 sqlite.free_values(is);
                 done
               } else {
-                sqlite.follow_one(w, s, k, m, i, was, is, done)
+                sqlite.follow_one(w, s, k, m, i, was, is, done, deeper)
               }
             }
           }
@@ -1092,8 +1103,10 @@ rec {
   // too.
   proc sqlite.follow_one(
     ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, m: i64, i: i64, was: vec.Vec(sql.Value),
-    is: vec.Vec(sql.Value), done: sqlite.Done
-  ) -> sqlite.Done {
+    is: vec.Vec(sql.Value), done: sqlite.Done, levels: i64
+  ) -> sqlite.Done
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     if m in 0..vec.len(s.rels) && k in 0..vec.len(s.rels) {
       if i in 0..vec.len(s.rels[m].foreign) {
         let gone = vec.len(is) == 0;
@@ -1137,7 +1150,7 @@ rec {
                 vec.free(cells);
                 continue(j + 1, done)
               } else if action == 3 && gone {
-                continue(j + 1, sqlite.remove_row(w, s, m, cells, done))
+                continue(j + 1, sqlite.remove_row_at(w, s, m, cells, done, deeper))
               } else {
                 let new = loop (
                   c: i64 = 0, new: vec.Vec(sql.Value) = sqlite.clone_values(cells)
@@ -1162,7 +1175,10 @@ rec {
                     break(new)
                   }
                 };
-                continue(j + 1, sqlite.replace_row(w, s, m, cells, new, sqlite.Clash.abort, done))
+                continue(
+                  j + 1,
+                  sqlite.replace_row_at(w, s, m, cells, new, sqlite.Clash.abort, done, deeper)
+                )
               }
             } else {
               break(done)
@@ -1187,10 +1203,12 @@ rec {
 
   // Puts the row `new` in the place of `old`, or as a new one when `old` is empty. Rows that are in the way go with `replace`; with
   // `ignore` nothing happens then. The last row of `done.back` is not touched: that is for whoever calls this.
-  proc sqlite.replace_row(
+  proc sqlite.replace_row_at(
     ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, old: vec.Vec(sql.Value),
-    new: vec.Vec(sql.Value), clash: sqlite.Clash, done: sqlite.Done
-  ) -> sqlite.Done {
+    new: vec.Vec(sql.Value), clash: sqlite.Clash, done: sqlite.Done, levels: i64
+  ) -> sqlite.Done
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     if k in 0..vec.len(s.rels) {
       let checked(new, good) = sqlite.checked(w, s.rels[k], new, clash);
       let own = if vec.len(old) == 0 {
@@ -1205,15 +1223,17 @@ rec {
       } else {
         // Every round either ends or takes one row away.
         loop (
-          new: vec.Vec(sql.Value) = new, old: vec.Vec(sql.Value) = old, done: sqlite.Done = done
+          new: vec.Vec(sql.Value) = new, old: vec.Vec(sql.Value) = old, done: sqlite.Done = done,
+          rounds: i64 = 0
         ) -> sqlite.Done {
+          let round = rounds + 1;
           let clashing(new, index, row) = sqlite.clash_of(w, s.rels[k], new, own);
           if !sqlite.fine(w.db) {
             sqlite.free_values(old);
             sqlite.free_values(new);
             break(done)
           } else if index == -2 {
-            break(sqlite.write_row(w, s, k, old, new, done))
+            break(sqlite.write_row(w, s, k, old, new, done, deeper))
           } else if clash == sqlite.Clash.replace {
             let other = sqlite.read_row(w.db, s.rels[k], row);
             if vec.len(other) == 0 {
@@ -1222,9 +1242,9 @@ rec {
                 w.db, sql.Kind.damaged,
                 $"an index of `{s.rels[k].name}` has a row that is not there"
               );
-              continue(new, old, done)
+              continue(new, old, done, round)
             } else {
-              let done = sqlite.remove_row(w, s, k, other, done);
+              let done = sqlite.remove_row_at(w, s, k, other, done, deeper);
               // What referred to that row changed or went with it, which can be the row in question, too.
               let there = vec.len(old) != 0;
               let old = if there {
@@ -1239,7 +1259,7 @@ rec {
                 sqlite.free_values(new);
                 break(done)
               } else {
-                continue(new, old, done)
+                continue(new, old, done, round)
               }
             }
           } else {
@@ -1264,8 +1284,10 @@ rec {
   // Writes a row that breaks no rule.
   proc sqlite.write_row(
     ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, old: vec.Vec(sql.Value),
-    new: vec.Vec(sql.Value), done: sqlite.Done
-  ) -> sqlite.Done {
+    new: vec.Vec(sql.Value), done: sqlite.Done, levels: i64
+  ) -> sqlite.Done
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     if k in 0..vec.len(s.rels) {
       let row = sqlite.row_number(new);
       let before = sqlite.row_number(old);
@@ -1311,7 +1333,7 @@ rec {
       if there && before != row { sqlite.delete_row(w.db, s.rels[k].root, before) }
       let new = sqlite.store_row(w, s.rels[k], new);
       let done = sqlite.owe_child(s, k, new, sqlite.keep_row(done, new));
-      let done = if there { sqlite.follow(w, s, k, old, new, done) } else { done };
+      let done = if there { sqlite.follow(w, s, k, old, new, done, deeper) } else { done };
       sqlite.free_values(old);
       sqlite.free_values(new);
       done with {
@@ -1324,4 +1346,17 @@ rec {
       done
     }
   }
+}
+
+proc sqlite.remove_row(
+  ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, cells: vec.Vec(sql.Value), done: sqlite.Done
+) -> sqlite.Done {
+  sqlite.remove_row_at(w, s, k, cells, done, 0)
+}
+
+proc sqlite.replace_row(
+  ref w: sqlite.Work, ref s: sqlite.Schema, k: i64, old: vec.Vec(sql.Value),
+  new: vec.Vec(sql.Value), clash: sqlite.Clash, done: sqlite.Done
+) -> sqlite.Done {
+  sqlite.replace_row_at(w, s, k, old, new, clash, done, 0)
 }

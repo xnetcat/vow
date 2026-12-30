@@ -627,24 +627,26 @@ fn ordmap.fold_range(
   ordmap.range_in(m, from, to, start, f, m.root, -1, true, true, n)
 }
 
-// Goes on at item `i` of node `j`, or where `from` is when `i` is negative. Whether to go on after it.
-proc ordmap.each_in(
+proc ordmap.each_in_at(
   ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
-  ref from: K, run: proc(ref key: K, ref value: V) -> Bool, j: i64, i: i64, low: Bool, left: i64
-) -> Bool {
+  ref from: K, run: proc(ref key: K, ref value: V) -> Bool, j: i64, i: i64, low: Bool, left: i64,
+  levels: i64
+) -> Bool
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   if 0 <= j && j < vec.len(m.nodes) {
     if i < 0 {
       let c = if low { ordmap.lower(le, m.nodes[j].keys, from).i } else { 0 };
-      ordmap.each_in(m, from, run, j, c, low, left)
+      ordmap.each_in_at(m, from, run, j, c, low, left, deeper)
     } else {
       let on = if i < vec.len(m.nodes[j].kids) && 0 < left {
-        ordmap.each_in(m, from, run, m.nodes[j].kids[i], -1, low, left - 1)
+        ordmap.each_in_at(m, from, run, m.nodes[j].kids[i], -1, low, left - 1, deeper)
       } else {
         true
       };
       if on && i < vec.len(m.nodes[j].keys) {
         let on = run(m.nodes[j].keys[i], m.nodes[j].values[i]);
-        if on { ordmap.each_in(m, from, run, j, i + 1, false, left) } else { false }
+        if on { ordmap.each_in_at(m, from, run, j, i + 1, false, left, deeper) } else { false }
       } else {
         on
       }
@@ -654,20 +656,37 @@ proc ordmap.each_in(
   }
 }
 
+// Goes on at item `i` of node `j`, or where `from` is when `i` is negative. Whether to go on after it.
+proc ordmap.each_in(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
+  ref from: K, run: proc(ref key: K, ref value: V) -> Bool, j: i64, i: i64, low: Bool, left: i64
+) -> Bool {
+  ordmap.each_in_at(m, from, run, j, i, low, left, 0)
+}
+
+proc ordmap.all_in_at(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
+  run: proc(ref key: K, ref value: V), j: i64, i: i64, left: i64, levels: i64
+)
+  where 0 <= i, 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
+  if 0 <= j && j < vec.len(m.nodes) {
+    if i < vec.len(m.nodes[j].kids) && 0 < left {
+      ordmap.all_in_at(m, run, m.nodes[j].kids[i], 0, left - 1, deeper)
+    }
+    if i < vec.len(m.nodes[j].keys) {
+      run(m.nodes[j].keys[i], m.nodes[j].values[i]);
+      ordmap.all_in_at(m, run, j, i + 1, left, deeper)
+    }
+  }
+}
+
 proc ordmap.all_in(
   ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, ref m: ordmap.Map(K, V, le),
   run: proc(ref key: K, ref value: V), j: i64, i: i64, left: i64
 )
   where 0 <= i {
-  if 0 <= j && j < vec.len(m.nodes) {
-    if i < vec.len(m.nodes[j].kids) && 0 < left {
-      ordmap.all_in(m, run, m.nodes[j].kids[i], 0, left - 1)
-    }
-    if i < vec.len(m.nodes[j].keys) {
-      run(m.nodes[j].keys[i], m.nodes[j].values[i]);
-      ordmap.all_in(m, run, j, i + 1, left)
-    }
-  }
+  ordmap.all_in_at(m, run, j, i, left, 0)
 }
 
 // Calls `run` for each key and its value, in the order of the keys, as long as it gives `true`; from the

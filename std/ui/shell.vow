@@ -374,8 +374,10 @@ proc shell.fields(ghost M: Type, ref d: draw.Draw(M), v: view.View) -> view.View
   match v {
     view(nodes, w, ids, tops, dress, eases, ops, turns, was, scrolls, edits, text, dark, late) => {
       let edits = loop (
-        old: vec.Vec(edit.Edit) = edits, out: vec.Vec(edit.Edit) = vec.new(edit.Edit)
+        old: vec.Vec(edit.Edit) = edits, out: vec.Vec(edit.Edit) = vec.new(edit.Edit),
+        rounds: i64 = 0
       ) -> vec.Vec(edit.Edit) {
+        let round = rounds + 1;
         if vec.len(old) == 0 {
           vec.free_all(old, edit.free);
           break(out)
@@ -385,7 +387,7 @@ proc shell.fields(ghost M: Type, ref d: draw.Draw(M), v: view.View) -> view.View
               let i = shell.index(ids, e.id, 0);
               if i < 0 || vec.len(nodes) <= i {
                 edit.free(e);
-                continue(old, out)
+                continue(old, out, round)
               } else {
                 let e = if 0 <= e.mark || !stage.has_fact(d, nodes[i], 14, 0) {
                   e
@@ -400,7 +402,7 @@ proc shell.fields(ghost M: Type, ref d: draw.Draw(M), v: view.View) -> view.View
                     edit.go(edit.replace(e, 0, n, said, 0), at, false)
                   }
                 };
-                continue(old, vec.push(out, e))
+                continue(old, vec.push(out, e), round)
               }
             },
           }
@@ -1404,7 +1406,8 @@ proc shell.dismiss(
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> shell.Shell(S, M) {
   let first = shell.layer_before(p, vec.len(p.v.nodes));
-  loop (p: shell.Shell(S, M) = p, l: i64 = first) -> shell.Shell(S, M) {
+  loop (p: shell.Shell(S, M) = p, l: i64 = first, rounds: i64 = 0) -> shell.Shell(S, M) {
+    let round = rounds + 1;
     let h = shell.hit(p, p.at.x, p.at.y);
     if l < 0 {
       break(p)
@@ -1423,7 +1426,7 @@ proc shell.dismiss(
             if dialog && !done {
               break(p)
             } else {
-              continue(p, shell.layer_before(p, std.min(l, vec.len(p.v.nodes))))
+              continue(p, shell.layer_before(p, std.min(l, vec.len(p.v.nodes))), round)
             }
           },
         }
@@ -1790,9 +1793,10 @@ proc shell.work(
 proc shell.caught_up(
   ghost M: Type, v: vec.Vec(stage.Wait(M)), out: vec.Vec(stage.Wait(M)), now: i64
 ) -> vec.Vec(stage.Wait(M)) {
-  loop (v: vec.Vec(stage.Wait(M)) = v, out: vec.Vec(stage.Wait(M)) = out) -> vec.Vec(
-    stage.Wait(M)
-  ) {
+  loop (
+    v: vec.Vec(stage.Wait(M)) = v, out: vec.Vec(stage.Wait(M)) = out, rounds: i64 = 0
+  ) -> vec.Vec(stage.Wait(M)) {
+    let round = rounds + 1;
     if vec.len(v) == 0 {
       vec.free_all(v, fn(w) => stage.free_wait(w));
       break(out)
@@ -1800,7 +1804,7 @@ proc shell.caught_up(
       match vec.pop(v) {
         taken(v, w) => {
           let late = 0 < w.every && 0 <= w.due && w.due + w.every <= now;
-          continue(v, vec.push(out, if late { w with { due = now } } else { w }))
+          continue(v, vec.push(out, if late { w with { due = now } } else { w }), round)
         },
       }
     }
