@@ -204,14 +204,21 @@ impl Gen {
             let x = some(&mut self.rng);
             return float(x.into());
         }
+        if self.rng.chance(4) {
+            return self.no_short();
+        }
         self.of(|g| &g.shorts)
+    }
+
+    /// A constant that has more than 24 digits, or is too large or too small: an operation with it is none on 32 bits.
+    fn no_short(&mut self) -> Expr {
+        float([0.1, 1e-40, 3.5e38, 1e300, 1.000_000_06, -0.7][self.rng.below(6)])
     }
 
     fn long(&mut self) -> Expr {
         match self.rng.below(5) {
             0 => self.short(),
-            // Not one of 24 digits.
-            1 => float([0.1, 1e-40, 3.5e38, 1e300, 1.000_000_06, -2.5][self.rng.below(6)]),
+            1 => self.no_short(),
             _ => self.of(|g| &g.longs),
         }
     }
