@@ -1107,13 +1107,13 @@ comes from another program, or is borrowed by a running call is an error that is
 not freed. JavaScript that calls the functions of the module directly with numbers of its own, or writes to its memory, is outside of the guarantee.
 
 The type of the linear value must not depend on a parameter (`E3055`), there is at most one besides strings (`E3056`), and names that begin with `vow.` are
-the runtime's (`E3057`). After an export that stops with `abort`, or in which an import throws, every later call is an error.
+the runtime's (`E3057`). A library for C may have more than one such value, so `vow check` accepts that, and a build for WebAssembly says `E3056`. After an export that stops with `abort`, or in which an import throws, every later call is an error.
 
 ```vow-error
-// expect: E3056
-type Tally : Own { tally(words: Str) }
+// expect: E3055
+type Row(n: i64) : Own { row(words: Str) }
 
-export fn both(a: Tally, ref b: Tally) -> Tally { a }
+export fn row(n: i64, words: Str) -> Row(n) { Row.row(n, words) }
 ```
 
 ## Programs that never end

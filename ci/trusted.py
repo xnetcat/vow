@@ -28,7 +28,7 @@ SEARCH = {
 # What is between a program and C, both ways.
 TO_C = [
     *(f"backend/src/{name}.rs" for name in ("a64c", "cabi", "elfdyn", "foreign", "library", "object", "x86c")),
-    *(f"lower/src/{name}.rs" for name in ("foreign", "host", "library")),
+    *(f"lower/src/{name}.rs" for name in ("foreign", "host", "library", "side", "cross")),
 ]
 
 # Files that write a short form out as the term it stands for, before anything is checked. The kernel then checks that term

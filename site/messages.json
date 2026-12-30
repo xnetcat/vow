@@ -236,7 +236,7 @@
   "message": "prog.vow:17:65: error[E2002]: type mismatch\n   |\n17 |   parts.step(event, Part.hash, fn(ref p) => show_as(p, chosen), p, update, view)\n   |                                                                 ^\n  = expected: parts.Page(Model, Msg, Part, Part.hash, fn(ref p2: Part) => show_as(p2, p.page.state.chosen))\n  = actual: parts.Page(Model, Msg, Part, Part.hash, show)\n  = argument 7 is for the parameter `p: parts.Page(S, M, P, stamp, show)` of `parts.step(ghost S: Own, ghost M: Type, ghost P: Own, event: Str, stamp: (ref p: P) -> i64, show: (ref p: P) -> html.Node(M), p: parts.Page(S, M, P, stamp, show), update: proc(s: S, m: M, ref input: ui.Input) -> ui.Step(S, M), view: proc(ref s: S, keep: html.Node(M) -> (ref p1: P) -> html.Node(M)) -> html.Node(M)) -> parts.Page(S, M, P, stamp, show)`"
  },
  {
-  "program": "type Tally : Own { tally(words: Str) }\n\nexport fn both(a: Tally, ref b: Tally) -> Tally { a }",
-  "message": "prog.vow:3:26: error[E3056]: `export both`: `a` and `b` are both linear values; the host passes one\n  |\n3 | export fn both(a: Tally, ref b: Tally) -> Tally { a }\n  |                          ^^^^^^^^^^^^\n  = put them in one linear data type"
+  "program": "type Row(n: i64) : Own { row(words: Str) }\n\nexport fn row(n: i64, words: Str) -> Row(n) { Row.row(n, words) }",
+  "message": "prog.vow:3:1: error[E3055]: `export row`: the type of the result depends on another parameter, which the host could give any value\n  |\n3 | export fn row(n: i64, words: Str) -> Row(n) { Row.row(n, words) }\n  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  = type: Row(n)\n  = put the value and the linear value that depends on it in one linear data type"
  }
 ]

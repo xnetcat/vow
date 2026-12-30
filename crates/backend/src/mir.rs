@@ -1413,7 +1413,7 @@ fn build_within(
         cur: 0,
         env: vec![Vec::new(); func.locals.len()],
         header: HEADER,
-        bounds_checks,
+        bounds_checks: bounds_checks && !crate::library::is_lent_memory(program),
         insts: 0,
         most,
     };

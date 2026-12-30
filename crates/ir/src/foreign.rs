@@ -11,6 +11,10 @@ use crate::FuncId;
 /// [`Pass::Function`]s are the functions of the library.
 pub const LIBRARY: &str = "vow.library";
 
+/// The name of an import that is a function whose pointer the program got from C: the first of its parameters is
+/// [`Pass::Target`].
+pub const POINTER: &str = "vow.pointer";
+
 /// A number as C has it. In the program it is an `F64` when `float`, a `Bool` when `truth`, and otherwise an `I64`
 /// which holds the same number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,6 +58,11 @@ pub enum Pass {
     Value(CValue),
     /// The next number is an address in the program's memory; C gets the pointer.
     Address,
+    /// Of an [`Entry`]: a pointer, which the function gets as an address of the program, from which loads and stores reach what is
+    /// there. Null is 0. The memory of the program ends below or above it, unless the pointer is one into that.
+    Memory,
+    /// The next number is the pointer to the function that is called ([`POINTER`]). No parameter.
+    Target,
     /// A pointer to a place with the next numbers.
     In(CValue),
     /// A pointer to a place that is all zeros, whose numbers afterwards are results.
@@ -73,9 +82,10 @@ pub enum Pass {
 pub struct Entry {
     /// It takes the numbers of `args`, in order.
     pub func: FuncId,
-    /// [`Pass::Value`], [`Pass::Address`] and [`Pass::In`] only. For an `Address` the function gets
+    /// [`Pass::Value`], [`Pass::Address`], [`Pass::In`] and [`Pass::Memory`] only. For an `Address` the function gets
     /// the pointer as the number that it is.
     pub args: Vec<Pass>,
+    /// The function gives the numbers of it: one as it is, and several in a type with one constructor.
     pub ret: Option<CValue>,
 }
 
@@ -91,7 +101,7 @@ impl Pass {
     pub fn takes(&self) -> &[(u32, CNumber)] {
         match self {
             Pass::Value(v) | Pass::In(v) | Pass::InOut(v) => &v.numbers,
-            Pass::Address => &[(0, CNumber::WORD)],
+            Pass::Address | Pass::Memory | Pass::Target => &[(0, CNumber::WORD)],
             Pass::Out(_) | Pass::Is(_) | Pass::Function(_) | Pass::Rest => &[],
         }
     }

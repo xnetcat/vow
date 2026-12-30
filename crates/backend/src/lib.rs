@@ -148,7 +148,7 @@ pub use stack::StackUse;
 pub use vow_core::workers::Workers;
 
 pub use interp::{interpret, Exit, HostCall, Interpreter, Run, ValidProgram, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
-pub use library::{Kind, Library};
+pub use library::{lent_memory, Kind, Library};
 pub use world::{Connection, Event, World};
 
 /// Why a program was rejected or could not be run or compiled.
@@ -311,7 +311,8 @@ pub struct Options {
     /// 32 bits. With checks, optimised code traps for one that does not fit; without, it is cut
     /// to 32 bits, so such an access may reach other data of the program, but nothing else.
     ///
-    /// Has no effect with `optimize: false`: that code always checks.
+    /// Has no effect with `optimize: false`: that code always checks. A library to which C lends memory ([`lent_memory`]) has no
+    /// checks, whatever this says.
     pub bounds_checks: bool,
     /// The vector instructions that optimised code may use. None with `bounds_checks`, as a
     /// vector loop makes one access of many.

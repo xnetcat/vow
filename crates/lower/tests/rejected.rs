@@ -103,7 +103,10 @@ extern proc good(ref s: Str) -> Bool = "m" "good";
     let env = check(&format!("{src}{MAIN}"));
     let checked = vow_lower::check_interface(&env);
     let Err(lowered) = vow_lower::lower(&env) else { panic!("lowered") };
-    assert_eq!(format!("{checked:?}"), format!("{lowered:?}"));
+    // But for the reason why a library for C cannot have it either.
+    let parts = |d: &[vow_core::Diag]| d.iter().map(|d| format!("{} {} {:?}", d.code, d.message, d.span)).collect::<Vec<_>>();
+    assert_eq!(parts(&checked), parts(&lowered));
+    assert!(checked.iter().any(|d| d.message.contains("hook") && d.notes.iter().any(|n| n.contains("in a library for C"))));
 
     // Nothing else is checked: these are errors of lowering, not of the interface.
     let other = "type Nat { z, s(n: Nat) }\nexport fn f(x: i64) -> i64 { match Nat.z { z => 0, s(n) => 1 } }\nproc main() -> i64 { 0 }";
