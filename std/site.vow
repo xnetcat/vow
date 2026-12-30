@@ -128,8 +128,9 @@ proc site.is_in(ref p: Str, ref home: Str) -> Bool {
   r
 }
 
-// What is called `p` below `d`, for the link `name`. Each part of `p` is a name that the system gave, also one that is in no path of `std/dir.vow`.
-proc site.below(ref name: Str, ref d: dir.Dir, ref p: Str) -> site.Read {
+proc site.below_at(ref name: Str, ref d: dir.Dir, ref p: Str, levels: i64) -> site.Read
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match text.find_byte(p, '/', 0) {
     none => match dir.look(d.h, p) {
       ok(kind, _, _, _) => if kind == fs.directory() {
@@ -148,7 +149,7 @@ proc site.below(ref name: Str, ref d: dir.Dir, ref p: Str) -> site.Read {
         ok(h) => {
           let next = dir.Dir.dir(h);
           let rest = text.slice(p, j + 1, Str.len(p));
-          let r = site.below(name, next, rest);
+          let r = site.below_at(name, next, rest, deeper);
           Str.drop(rest);
           dir.close(next);
           r
@@ -156,6 +157,11 @@ proc site.below(ref name: Str, ref d: dir.Dir, ref p: Str) -> site.Read {
       }
     },
   }
+}
+
+// What is called `p` below `d`, for the link `name`. Each part of `p` is a name that the system gave, also one that is in no path of `std/dir.vow`.
+proc site.below(ref name: Str, ref d: dir.Dir, ref p: Str) -> site.Read {
+  site.below_at(name, d, p, 0)
 }
 
 // What the link `name` leads to, if that is in the directory, too. The way there is gone once more without links: a place that changes in the
@@ -458,12 +464,13 @@ fn site.policy() -> Str { site.policy_with("") }
 // `s` with `\n` for each `\r\n` and `\r`, which is what a browser makes of a page.
 proc site.lines(s: Str) -> Str {
   let old = "\r";
-  let r = loop (out: Str = "", from: i64 = 0) -> Str {
+  let r = loop (out: Str = "", from: i64 = 0, rounds: i64 = 0) -> Str {
+    let round = rounds + 1;
     match text.find(s, old, from) {
       none => break(text.append_range(out, s, from, Str.len(s))),
       some(at) => {
         let next = if text.byte_at(s, at + 1) == '\n' { at + 2 } else { at + 1 };
-        continue(http.put(text.append_range(out, s, from, at), "\n"), next)
+        continue(http.put(text.append_range(out, s, from, at), "\n"), next, round)
       },
     }
   };
@@ -477,10 +484,11 @@ proc site.lines(s: Str) -> Str {
 proc site.inline(css: Str) -> Str {
   let css = site.lines(css);
   let close = "</";
-  let r = loop (out: Str = "", from: i64 = 0) -> Str {
+  let r = loop (out: Str = "", from: i64 = 0, rounds: i64 = 0) -> Str {
+    let round = rounds + 1;
     match text.find(css, close, from) {
       none => break(text.append_range(out, css, from, Str.len(css))),
-      some(at) => continue(http.put(text.append_range(out, css, from, at), "<\\/"), at + 2),
+      some(at) => continue(http.put(text.append_range(out, css, from, at), "<\\/"), at + 2, round),
     }
   };
   Str.drop(close);

@@ -993,19 +993,21 @@ proc view.break_lines(v: view.View, ref s: Str, style: i64, room: i64, one: Bool
     view.Lines.lines(v, vec.push(vec.new(view.Line), view.Line.line(0, n, n + 1)))
   } else {
     loop (
-      v: view.View = v, out: vec.Vec(view.Line) = vec.new(), from: i64 = 0, i: i64 = 0, x: i64 = 0
+      v: view.View = v, out: vec.Vec(view.Line) = vec.new(), from: i64 = 0, i: i64 = 0, x: i64 = 0,
+      rounds: i64 = 0
     ) -> view.Lines {
+      let round = rounds + 1;
       let p = layout.piece(s, i, n, true);
       if p.kind == 0 {
         break(view.Lines.lines(v, vec.push(out, view.Line.line(from, n, n + 1))))
       } else if p.kind == 3 {
-        continue(v, vec.push(out, view.Line.line(from, p.from, p.end)), p.end, p.end, 0)
+        continue(v, vec.push(out, view.Line.line(from, p.from, p.end)), p.end, p.end, 0, round)
       } else {
         match view.wide(v, s, p.from, p.end, style) {
           wide(v, w) => if x + w <= room || p.kind == 2 {
-            continue(v, out, from, p.end, x + w)
+            continue(v, out, from, p.end, x + w, round)
           } else if from < i {
-            continue(v, vec.push(out, view.Line.line(from, i, i)), i, i, 0)
+            continue(v, vec.push(out, view.Line.line(from, i, i)), i, i, 0, round)
           } else {
             // A word that is wider than the field: as many signs as fit.
             let cut = loop (v: view.View = v, k: i64 = edit.next(s, i)) -> view.Wide {
@@ -1023,7 +1025,7 @@ proc view.break_lines(v: view.View, ref s: Str, style: i64, room: i64, one: Bool
               }
             };
             match cut {
-              wide(v, k) => continue(v, vec.push(out, view.Line.line(from, k, k)), k, k, 0),
+              wide(v, k) => continue(v, vec.push(out, view.Line.line(from, k, k)), k, k, 0, round),
             }
           },
         }
@@ -1372,13 +1374,14 @@ proc view.drawing(
 // Where the node `i` and all in it can paint.
 proc view.bounds(ref v: view.View, i: i64, z: view.Zoom) -> paint.Area {
   let end = layout.next_of(v.nodes, i);
-  loop (k: i64 = i, a: paint.Area = paint.nothing()) -> paint.Area {
+  loop (k: i64 = i, a: paint.Area = paint.nothing(), rounds: i64 = 0) -> paint.Area {
+    let round = rounds + 1;
     if end <= k {
       break(view.grown(a, view.thick(z, 4)))
     } else {
       let n = layout.get_node(v.w.nodes, k);
       if k != i && i64.and(n.fact, 1) == 1 {
-        continue(layout.next_of(v.nodes, k), a)
+        continue(layout.next_of(v.nodes, k), a, round)
       } else {
         let l = layout.get_look(v.w.looks, k);
         let b = view.area(z, layout.get_box(v.w.boxes, k));
@@ -1390,7 +1393,7 @@ proc view.bounds(ref v: view.View, i: i64, z: view.Zoom) -> paint.Area {
         };
         let c = view.area(z, layout.get_box(v.w.clips, k));
         continue(
-          k + 1, paint.join(a, if lifted == 0 { paint.meet(b, view.grown(c, 0)) } else { b })
+          k + 1, paint.join(a, if lifted == 0 { paint.meet(b, view.grown(c, 0)) } else { b }), round
         )
       }
     }
@@ -1824,12 +1827,13 @@ fn view.as_hand(d: face.Drawn, kept: vec.Vec(paint.Kept)) -> view.Hand {
 proc view.dashes(c: paint.Canvas, clip: paint.Area, o: view.Op) -> paint.Canvas {
   let one = std.max(look.bits(o.g, 0, 16), 1);
   let step = one * 6;
-  loop (c: paint.Canvas = c, side: i64 = 0, at: i64 = 0) -> paint.Canvas {
+  loop (c: paint.Canvas = c, side: i64 = 0, at: i64 = 0, rounds: i64 = 0) -> paint.Canvas {
+    let round = rounds + 1;
     let long = if side < 2 { o.c } else { o.d };
     if 3 < side {
       break(c)
     } else if long <= at {
-      continue(c, side + 1, 0)
+      continue(c, side + 1, 0, round)
     } else {
       let end = std.min(at + one * 3, long);
       let t = look.bits(
@@ -1851,7 +1855,7 @@ proc view.dashes(c: paint.Canvas, clip: paint.Area, o: view.Op) -> paint.Canvas 
           c, clip, paint.Shape.shape(a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0, 0, 0, 0, 0), o.f, 100
         )
       };
-      continue(c, side, at + step)
+      continue(c, side, at + step, round)
     }
   }
 }

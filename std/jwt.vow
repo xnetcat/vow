@@ -728,12 +728,18 @@ proc jwt.known(ref v: vec.Vec(json.Value)) -> vec.Vec(jwt.Key) {
   }
 }
 
-proc jwt.set(ref v: json.Value, inside: Bool) -> vec.Vec(jwt.Key) {
+proc jwt.set_at(ref v: json.Value, inside: Bool, levels: i64) -> vec.Vec(jwt.Key)
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match v {
     list(items) => if inside { jwt.known(items) } else { vec.new() },
     object(names, values) => {
       let i = json.find_from(names, "keys", vec.len(names));
-      if 0 <= i && i < vec.len(values) && !inside { jwt.set(values[i], true) } else { vec.new() }
+      if 0 <= i && i < vec.len(values) && !inside {
+        jwt.set_at(values[i], true, deeper)
+      } else {
+        vec.new()
+      }
     },
     null => vec.new(),
     bool(_) => vec.new(),
@@ -742,6 +748,8 @@ proc jwt.set(ref v: json.Value, inside: Bool) -> vec.Vec(jwt.Key) {
     text(_) => vec.new(),
   }
 }
+
+proc jwt.set(ref v: json.Value, inside: Bool) -> vec.Vec(jwt.Key) { jwt.set_at(v, inside, 0) }
 
 // The keys in a JWK set, `{"keys": [..]}`, as a server that signs publishes it. Those of a kind that is not known here are left out,
 // so a text that is no such set has none.

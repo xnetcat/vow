@@ -33,7 +33,9 @@ extern proc work.host_tell(channel: i64, over: Bool, ref text: Str) -> Bool = "v
 
 // Passes on what comes out of `r`, for as long as the page wants it.
 proc work.forward(channel: i64, r: chan.Receiver(Str)) {
-  loop () -> Unit {
+  loop (rounds: i64 = 0) -> Unit {
+    let fits = i64.add_must_fit(rounds, 1);
+    let round = i64.add_exact(rounds, 1, fits);
     match chan.recv(r) {
       closed => {
         let none = "";
@@ -44,7 +46,7 @@ proc work.forward(channel: i64, r: chan.Receiver(Str)) {
       got(text) => {
         let wanted = work.host_tell(channel, false, text);
         Str.drop(text);
-        if wanted { continue() } else { break(Unit.unit) }
+        if wanted { continue(round) } else { break(Unit.unit) }
       },
     }
   }

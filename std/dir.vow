@@ -219,8 +219,9 @@ proc dir.find(ref d: dir.Dir, ref p: Str, makes: Bool) -> dir.Place {
   } else {
     let s = path.normal(p);
     let r = loop (
-      at: option.Owned(io.Handle) = option.Owned.none(io.Handle), i: i64 = 0
+      at: option.Owned(io.Handle) = option.Owned.none(io.Handle), i: i64 = 0, rounds: i64 = 0
     ) -> dir.Place {
+      let round = rounds + 1;
       match text.find_byte(s, '/', i) {
         none => break(dir.Place.ok(at, if s == "." { "" } else { text.slice(s, i, Str.len(s)) })),
         some(j) => {
@@ -233,7 +234,7 @@ proc dir.find(ref d: dir.Dir, ref p: Str, makes: Bool) -> dir.Place {
           dir.leave(at);
           match next {
             error(code) => break(dir.Place.error(code)),
-            ok(h) => continue(option.Owned.some(h), j + 1),
+            ok(h) => continue(option.Owned.some(h), j + 1, round),
           }
         },
       }

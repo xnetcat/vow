@@ -400,45 +400,48 @@ fn vt.count_params(ref b: Str, i: i64, end: i64, n: i64) -> i64
 
 proc vt.new_look(l: cells.Look, ref b: Str, from: i64, end: i64) -> cells.Look where 0 <= from {
   let count = vt.count_params(b, from, end, 1);
-  loop (l: cells.Look = l, k: i64 = 0) -> cells.Look {
+  loop (l: cells.Look = l, k: i64 = 0, rounds: i64 = 0) -> cells.Look {
+    let round = rounds + 1;
     if k < count && k < 32 {
       let n = cells.param(b, from, end, k, 0, 0);
       let next = k + 1;
       match n {
-        0 => continue(cells.plain(), next),
-        1 => continue(vt.marked(l, cells.BOLD, 0), next),
-        2 => continue(vt.marked(l, cells.DIM, 0), next),
-        3 => continue(vt.marked(l, cells.SLANTED, 0), next),
+        0 => continue(cells.plain(), next, round),
+        1 => continue(vt.marked(l, cells.BOLD, 0), next, round),
+        2 => continue(vt.marked(l, cells.DIM, 0), next, round),
+        3 => continue(vt.marked(l, cells.SLANTED, 0), next, round),
         4 => {
           let on = cells.param(b, from, end, k, 1, 1) != 0;
-          continue(vt.marked(l, if on { cells.UNDERLINED } else { 0 }, cells.UNDERLINED), next)
+          continue(
+            vt.marked(l, if on { cells.UNDERLINED } else { 0 }, cells.UNDERLINED), next, round
+          )
         },
-        5 => continue(vt.marked(l, cells.BLINKING, 0), next),
-        7 => continue(vt.marked(l, cells.REVERSED, 0), next),
-        8 => continue(vt.marked(l, cells.HIDDEN, 0), next),
-        9 => continue(vt.marked(l, cells.STRUCK, 0), next),
-        21 => continue(vt.marked(l, cells.UNDERLINED, 0), next),
-        22 => continue(vt.marked(l, 0, cells.BOLD + cells.DIM), next),
-        23 => continue(vt.marked(l, 0, cells.SLANTED), next),
-        24 => continue(vt.marked(l, 0, cells.UNDERLINED), next),
-        25 => continue(vt.marked(l, 0, cells.BLINKING), next),
-        27 => continue(vt.marked(l, 0, cells.REVERSED), next),
-        28 => continue(vt.marked(l, 0, cells.HIDDEN), next),
-        29 => continue(vt.marked(l, 0, cells.STRUCK), next),
+        5 => continue(vt.marked(l, cells.BLINKING, 0), next, round),
+        7 => continue(vt.marked(l, cells.REVERSED, 0), next, round),
+        8 => continue(vt.marked(l, cells.HIDDEN, 0), next, round),
+        9 => continue(vt.marked(l, cells.STRUCK, 0), next, round),
+        21 => continue(vt.marked(l, cells.UNDERLINED, 0), next, round),
+        22 => continue(vt.marked(l, 0, cells.BOLD + cells.DIM), next, round),
+        23 => continue(vt.marked(l, 0, cells.SLANTED), next, round),
+        24 => continue(vt.marked(l, 0, cells.UNDERLINED), next, round),
+        25 => continue(vt.marked(l, 0, cells.BLINKING), next, round),
+        27 => continue(vt.marked(l, 0, cells.REVERSED), next, round),
+        28 => continue(vt.marked(l, 0, cells.HIDDEN), next, round),
+        29 => continue(vt.marked(l, 0, cells.STRUCK), next, round),
         38 => {
           let colour(c, next) = vt.colour(b, from, end, k, l.ink);
-          continue(l with { ink = c }, next)
+          continue(l with { ink = c }, next, round)
         },
-        39 => continue(l with { ink = 0 }, next),
+        39 => continue(l with { ink = 0 }, next, round),
         48 => {
           let colour(c, next) = vt.colour(b, from, end, k, l.paper);
-          continue(l with { paper = c }, next)
+          continue(l with { paper = c }, next, round)
         },
-        49 => continue(l with { paper = 0 }, next),
+        49 => continue(l with { paper = 0 }, next, round),
         // The colour of an underline, which is not kept.
         58 => {
           let colour(c, next) = vt.colour(b, from, end, k, 0);
-          continue(l, next)
+          continue(l, next, round)
         },
         _ => {
           let l = if n in 30..38 {
@@ -452,7 +455,7 @@ proc vt.new_look(l: cells.Look, ref b: Str, from: i64, end: i64) -> cells.Look w
           } else {
             l
           };
-          continue(l, next)
+          continue(l, next, round)
         },
       }
     } else {
@@ -761,7 +764,8 @@ proc vt.feed(s: vt.Screen, ref more: Str) -> vt.Screen {
     },
   };
   let n = Str.len(b);
-  let s = loop (s: vt.Screen = s, i: i64 = 0) -> vt.Screen where 0 <= i {
+  let s = loop (s: vt.Screen = s, i: i64 = 0, rounds: i64 = 0) -> vt.Screen where 0 <= i {
+    let round = rounds + 1;
     if i < n && i < Str.len(b) {
       let c = b[i];
       if s.skips {
@@ -778,10 +782,18 @@ proc vt.feed(s: vt.Screen, ref more: Str) -> vt.Screen {
               }
             )
           },
-          whole(end) => if i < end { continue(s with { skips = false }, end) } else { break(s) },
+          whole(end) => if i < end {
+            continue(s with { skips = false }, end, round)
+          } else {
+            break(s)
+          },
           broken(end) => {
             let s = s with { skips = false };
-            if i < end { continue(s, end) } else { if c == 27 { continue(s, i) } else { break(s) } }
+            if i < end {
+              continue(s, end, round)
+            } else {
+              if c == 27 { continue(s, i, round) } else { break(s) }
+            }
           },
         }
       } else if c == 27 {
@@ -797,25 +809,25 @@ proc vt.feed(s: vt.Screen, ref more: Str) -> vt.Screen {
             )
           } else if text.byte_at(b, i + 1) == '[' {
             // No order is so long.
-            continue(s, i + 2)
+            continue(s, i + 2, round)
           } else {
-            continue(s with { skips = true }, i + 2)
+            continue(s with { skips = true }, i + 2, round)
           },
-          broken(end) => if i < end { continue(s, end) } else { break(s) },
+          broken(end) => if i < end { continue(s, end, round) } else { break(s) },
           whole(end) => {
             let s = if text.byte_at(b, i + 1) == '[' {
               vt.control(s, b, i + 2, end)
             } else {
               vt.escape(s, b, i + 1, end)
             };
-            if i < end { continue(s, end) } else { break(s) }
+            if i < end { continue(s, end, round) } else { break(s) }
           },
         }
       } else if c < 32 || c == 127 {
-        continue(vt.control_byte(s, c), i + 1)
+        continue(vt.control_byte(s, c), i + 1, round)
       } else if c < 128 && (n <= i + 1 || text.byte_at(b, i + 1) < 128) {
         let c = vt.drawn(s.pen.drawing, c);
-        continue(vt.print(s, b, i, i + 1, c, true), i + 1)
+        continue(vt.print(s, b, i, i + 1, c, true), i + 1, round)
       } else if cells.is_begun(b, i) {
         break(
           s with {
@@ -829,11 +841,11 @@ proc vt.feed(s: vt.Screen, ref more: Str) -> vt.Screen {
         let char(c, next) = unicode.at(b, i);
         // Bytes 128 to 159 as characters are orders of a kind that nobody uses in UTF-8.
         if c in 128..160 {
-          continue(s, next)
+          continue(s, next, round)
         } else {
           let end = unicode.cluster_end(b, i);
           let end = if end < next { next } else { end };
-          continue(vt.print(s, b, i, end, c, end <= next), end)
+          continue(vt.print(s, b, i, end, c, end <= next), end, round)
         }
       }
     } else {
@@ -907,7 +919,8 @@ type vt.Mods { mods(bits: i64, from: i64) }
 
 // The keys that go before the name: 1 Shift, 2 Alt, 4 Ctrl, 8 Meta.
 proc vt.mods_of(ref name: Str) -> vt.Mods {
-  loop (from: i64 = 0, bits: i64 = 0) -> vt.Mods where 0 <= from {
+  loop (from: i64 = 0, bits: i64 = 0, rounds: i64 = 0) -> vt.Mods where 0 <= from {
+    let round = rounds + 1;
     if from < Str.len(name) {
       let rest = text.slice(name, from, Str.len(name));
       let bit = if text.starts_with(rest, "Shift+") {
@@ -922,7 +935,7 @@ proc vt.mods_of(ref name: Str) -> vt.Mods {
       let long = option.or(text.find_byte(rest, '+', 0), 0);
       Str.drop(rest);
       if bit != 0 && 0 < long && long < 10 {
-        continue(std.max(0, from + long + 1), i64.or(bits, bit))
+        continue(std.max(0, from + long + 1), i64.or(bits, bit), round)
       } else {
         break(vt.Mods.mods(bits, from))
       }

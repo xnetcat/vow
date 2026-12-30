@@ -11,7 +11,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use vow_backend::{Exit, Interpreter, Options, Target, Vectors};
-use vow_core::Diag;
+use vow_core::{Diag, Overflow};
 use vow_ir::Program;
 use vow_kernel::Env;
 use vow_lower::runtime::{LIVE_BLOCKS, LIVE_BYTES};
@@ -38,6 +38,10 @@ pub fn check_files(files: &[&str]) -> Result<Env, Vec<Diag>> {
     }));
     for (i, (src, allow_builtin)) in all.iter().enumerate() {
         let opts = ParseOptions { allow_builtin: *allow_builtin, visible: None };
+        if *allow_builtin {
+            // As the compiler reads the modules that need it: a loop that counts its rounds ends because the sum is tested.
+            globals.set_overflow(i as u32, Overflow::Trap);
+        }
         let decls = parse_file(&mut globals, i as u32, src, &opts)?;
         let mut diags = Vec::new();
         for d in &decls {

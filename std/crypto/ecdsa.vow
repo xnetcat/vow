@@ -188,12 +188,16 @@ proc ecdsa.sign(kind: i64, bits: i64, ref key: Str, ref hash: Str) -> ecdsa.Sign
     let key1 = ecdsa.next_key(kind, key0, v, 1, seed);
     let v = ecdsa.next_value(kind, key1, v);
     ct.wipe_text(seed);
-    loop (gen: Str = key1, v: Str = v) -> ecdsa.Signed {
-      let mk(v, k) = loop (v: Str = v, t: Str = text.with_capacity(size +% 64)) -> ecdsa.Drawn {
+    // The draws are counted. One is refused about once in 2^32 times or less.
+    loop (gen: Str = key1, v: Str = v, draws: i64 = 0) -> ecdsa.Signed {
+      let mk(v, k) = loop (
+        v: Str = v, t: Str = text.with_capacity(size +% 64), parts: i64 = 0
+      ) -> ecdsa.Drawn {
         if Str.len(t) < size {
           let v = ecdsa.next_value(kind, gen, v);
           let t = text.append(t, v, 0, Str.len(v));
-          continue(v, t)
+          let fits = i64.add_must_fit(parts, 1);
+          continue(v, t, i64.add_exact(parts, 1, fits))
         } else {
           break(ecdsa.Drawn.mk(v, text.truncate(t, size)))
         }
@@ -209,7 +213,8 @@ proc ecdsa.sign(kind: i64, bits: i64, ref key: Str, ref hash: Str) -> ecdsa.Sign
           ct.wipe_text(k);
           let gen = ecdsa.next_key(kind, gen, v, 0, "");
           let v = ecdsa.next_value(kind, gen, v);
-          continue(gen, v)
+          let fits = i64.add_must_fit(draws, 1);
+          continue(gen, v, i64.add_exact(draws, 1, fits))
         },
       }
     }

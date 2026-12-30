@@ -188,7 +188,8 @@ type kv.Loaded : Own { ok(keys: kv.Index(), live: i64, end: i64), error(e: kv.Er
 
 // Whether a write that is whole follows the one at `at`, which is not, and says that `at` was on the disk before.
 proc kv.is_followed(ref s: Str, at: i64, base: i64) -> Bool {
-  loop (i: i64 = at + 8, work: i64 = 0) -> Bool {
+  loop (i: i64 = at + 8, work: i64 = 0, rounds: i64 = 0) -> Bool {
+    let round = rounds + 1;
     if i <= Str.len(s) - 24 {
       let safe = kv.word(s, i + 16);
       let len = kv.word(s, i + 8);
@@ -197,10 +198,10 @@ proc kv.is_followed(ref s: Str, at: i64, base: i64) -> Bool {
         if 0 < kv.frame(s, i, base) || 16 * Str.len(s) < work {
           break(true)
         } else {
-          continue(i + 8, work + len)
+          continue(i + 8, work + len, round)
         }
       } else {
-        continue(i + 8, work)
+        continue(i + 8, work, round)
       }
     } else {
       break(false)
@@ -215,8 +216,9 @@ proc kv.load(ref d: disk.Disk, file: i64) -> kv.Loaded {
     error(code) => kv.Loaded.error(kv.Error.io(code)),
     ok(size) => loop (
       at: i64 = 64, keys: kv.Index() = ordmap.new(kv.le), live: i64 = 0, s: Str = "",
-      base: i64 = 64, want: i64 = 4194304
+      base: i64 = 64, want: i64 = 4194304, rounds: i64 = 0
     ) -> kv.Loaded {
+      let round = rounds + 1;
       let whole = kv.frame(s, at - base, base);
       if 0 < whole {
         let i = at - base;
@@ -228,7 +230,7 @@ proc kv.load(ref d: disk.Disk, file: i64) -> kv.Loaded {
           kv.free_keys(keys);
           break(kv.Loaded.error(kv.Error.damaged(bad)))
         } else {
-          continue(at + whole, keys, live, s, base, 4194304)
+          continue(at + whole, keys, live, s, base, 4194304, round)
         }
       } else if base + Str.len(s) < size {
         // The next piece; when that is not enough for one write, all of the write, and at last the rest of the file.
@@ -244,7 +246,7 @@ proc kv.load(ref d: disk.Disk, file: i64) -> kv.Loaded {
             Str.drop(s);
             break(kv.Loaded.ok(keys, live, at))
           } else {
-            continue(at, keys, live, s, at, want)
+            continue(at, keys, live, s, at, want, round)
           },
           error(code) => {
             kv.free_keys(keys);
@@ -514,14 +516,18 @@ proc kv.gather(ref db: kv.Db, x: kv.Ends) -> kv.Pairs {
       p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.ceiling(
         Str, kv.Entry, kv.le, s.keys, x.from
       ),
+      rounds: i64 = 0
     ) -> kv.Pairs {
+      let round = rounds + 1;
       match p {
         absent => break(kv.Pairs.ok(out)),
         at(j, i) => if vec.len(out) < x.most && kv.is_in(s.keys.nodes[j].keys[i], x) {
           match kv.read(s, s.keys.nodes[j].values[i]) {
             some(v) => {
               let out = vec.push(out, kv.Pair.pair(Str.clone(s.keys.nodes[j].keys[i]), v));
-              continue(out, ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i]))
+              continue(
+                out, ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i]), round
+              )
             },
             none => break(kv.Pairs.ok(out)),
             error(e) => {
@@ -689,8 +695,10 @@ proc kv.put_frame(ref d: disk.Disk, file: i64, b: kv.Batch, end: i64) -> kv.Copy
 proc kv.copy_all(ref s: kv.State, file: i64) -> kv.Done {
   loop (
     b: kv.Batch = kv.batch(), end: i64 = 64,
-    p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys)
+    p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys),
+    rounds: i64 = 0
   ) -> kv.Done {
+    let round = rounds + 1;
     match p {
       absent => {
         let copy(b, _, r) = kv.put_frame(s.d, file, b, end);
@@ -708,7 +716,7 @@ proc kv.copy_all(ref s: kv.State, file: i64) -> kv.Done {
           };
           match r {
             ok => continue(
-              b, end, ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i])
+              b, end, ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i]), round
             ),
             error(e) => {
               kv.Batch.free(b);
@@ -938,14 +946,16 @@ proc kv.size(ref db: kv.Db) -> kv.Size {
 proc kv.check(ref db: kv.Db) -> kv.Done {
   shared.read(db.s, Unit.unit, proc(ref s, u) => {
     loop (
-      p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys)
+      p: ordmap.Place(Str, kv.Entry, kv.le, s.keys) = ordmap.first(Str, kv.Entry, kv.le, s.keys),
+      rounds: i64 = 0
     ) -> kv.Done {
+      let round = rounds + 1;
       match p {
         absent => break(kv.Done.ok),
         at(j, i) => match kv.read(s, s.keys.nodes[j].values[i]) {
           some(v) => {
             Str.drop(v);
-            continue(ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i]))
+            continue(ordmap.above(Str, kv.Entry, kv.le, s.keys, s.keys.nodes[j].keys[i]), round)
           },
           none => break(kv.Done.ok),
           error(e) => break(kv.Done.error(e)),

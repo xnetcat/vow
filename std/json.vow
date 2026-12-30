@@ -47,34 +47,48 @@ type json.Parsed : Own { ok(value: json.Value), error(error: json.Error) }
 
 fn json.free_names(v: vec.Vec(Str)) -> Unit { vec.free_all(v, fn(s) => Str.drop(s)) }
 
-proc json.free(v: json.Value) {
-  let rest: vec.Vec(json.Value) = match v {
-    null => vec.new(),
-    bool(b) => vec.new(),
-    int(n) => vec.new(),
-    num(x) => vec.new(),
-    text(s) => {
-      Str.drop(s);
-      vec.new()
-    },
-    list(items) => items,
-    object(names, values) => {
-      json.free_names(names);
-      values
-    },
-  };
-  loop (rest: vec.Vec(json.Value) = rest) -> Unit {
-    if 0 < vec.len(rest) with some {
-      match vec.pop(json.Value, rest, some) {
-        taken(rest, x) => {
-          json.free(x);
-          continue(rest)
+// Values of which `depth` lists and objects stand in each other. What has no others in it is freed here, without a call.
+proc json.free_values(values: vec.Vec(json.Value), depth: i64)
+  where 0 <= depth ends by 9223372036854775807 - depth {
+  loop (rest: vec.Vec(json.Value) = values) -> Unit ends by vec.len(rest) {
+    if 0 < vec.len(rest) {
+      let removed(rest, v) = vec.take_last(rest);
+      match v {
+        null => Unit.unit,
+        bool(b) => Unit.unit,
+        int(n) => Unit.unit,
+        num(x) => Unit.unit,
+        text(s) => Str.drop(s),
+        list(items) => {
+          let deeper = depth + 1;
+          json.free_values(items, deeper)
+        },
+        object(names, values) => {
+          json.free_names(names);
+          let deeper = depth + 1;
+          json.free_values(values, deeper)
         },
       }
+      continue(rest)
     } else {
       vec.free(rest);
       break(Unit.unit)
     }
+  }
+}
+
+proc json.free(v: json.Value) ends {
+  match v {
+    null => Unit.unit,
+    bool(b) => Unit.unit,
+    int(n) => Unit.unit,
+    num(x) => Unit.unit,
+    text(s) => Str.drop(s),
+    list(items) => json.free_values(items, 0),
+    object(names, values) => {
+      json.free_names(names);
+      json.free_values(values, 0)
+    },
   }
 }
 
@@ -147,7 +161,12 @@ proc json.skip(ref s: Str, i: i64) -> i64 {
     };
     // After a line feed there is often more.
     if space {
-      continue(if b == 10 && i in 0..Str.len(s) { json.blank(s, i + 1) } else { i + 1 })
+      if b == 10 && i in 0..Str.len(s) {
+        let next = json.blank(s, i + 1);
+        if i < next { continue(next) } else { break(i) }
+      } else {
+        continue(i + 1)
+      }
     } else {
       break(i)
     }
@@ -231,30 +250,33 @@ proc json.string(ref s: Str, i: i64) -> json.String {
           };
           let pair = if c < 56320 { if low < 56320 { false } else { low < 57344 } } else { false };
           if pair {
-            continue(
-              text.push_char(out, 65536 + i64.shl(c - 55296, 10) + (low - 56320)), i + 12, i + 12
-            )
+            let next = i + 12;
+            let c = 65536 + i64.shl(c - 55296, 10) + (low - 56320);
+            continue(text.push_char(out, c), next, next)
           } else {
             break(json.no_string(out, 10, i))
           }
         } else {
-          continue(text.push_char(out, c), i + 6, i + 6)
+          let next = i + 6;
+          continue(text.push_char(out, c), next, next)
         }
       } else {
         let c = json.escape(e);
         if c < 0 {
           break(json.no_string(out, if e < 0 { 2 } else { 9 }, i))
         } else {
-          continue(text.push_byte(out, c), i + 2, i + 2)
+          let next = i + 2;
+          continue(text.push_byte(out, c), next, next)
         }
       }
     } else if b < 32 {
       break(json.no_string(out, if b < 0 { 2 } else { 8 }, i))
     } else if b < 128 {
-      continue(out, from, json.after_plain(s, i))
+      let next = json.after_plain(s, i);
+      if i < next { continue(out, from, next) } else { break(json.no_string(out, 2, i)) }
     } else {
       let n = text.utf8_at(s, i);
-      if n < 0 { break(json.no_string(out, 11, i)) } else { continue(out, from, i + n) }
+      if n < 1 { break(json.no_string(out, 11, i)) } else { continue(out, from, i + n) }
     }
   }
 }
@@ -367,7 +389,7 @@ proc json.word(ref s: Str, i: i64, word: Str, value: json.Value) -> json.Read {
 }
 
 // The value that begins at `i`, with at most `depth` levels of lists and objects.
-proc json.value(ref s: Str, i: i64, depth: i64) -> json.Read {
+proc json.value(ref s: Str, i: i64, depth: i64) -> json.Read ends by depth {
   let b = text.byte_at(s, i);
   if b == 34 {
     match json.string(s, i + 1) {
@@ -384,7 +406,7 @@ proc json.value(ref s: Str, i: i64, depth: i64) -> json.Read {
       } else {
         loop (
           at: i64 = start, names: vec.Vec(Str) = vec.new(), values: vec.Vec(json.Value) = vec.new()
-        ) -> json.Read {
+        ) -> json.Read ends by - vec.len(values) {
           let q = text.byte_at(s, at);
           let name = if q == 34 {
             json.string(s, at + 1)
@@ -406,6 +428,7 @@ proc json.value(ref s: Str, i: i64, depth: i64) -> json.Read {
                     break(json.fail(what, at))
                   },
                   read(v, next) => {
+                    let more = vec.len(values) + 1;
                     let values = vec.push(values, v);
                     let next = json.skip(s, next);
                     let c = text.byte_at(s, next);
@@ -436,13 +459,15 @@ proc json.value(ref s: Str, i: i64, depth: i64) -> json.Read {
       if text.byte_at(s, start) == 93 {
         json.Read.read(json.Value.list(vec.new()), start + 1)
       } else {
-        loop (at: i64 = start, items: vec.Vec(json.Value) = vec.new()) -> json.Read {
+        loop (at: i64 = start, items: vec.Vec(json.Value) = vec.new()) -> json.Read ends by
+          - vec.len(items) {
           match json.value(s, at, depth - 1) {
             failed(what, at) => {
               json.free(json.Value.list(items));
               break(json.fail(what, at))
             },
             read(v, next) => {
+              let more = vec.len(items) + 1;
               let items = vec.push(items, v);
               let next = json.skip(s, next);
               let c = text.byte_at(s, next);
@@ -673,20 +698,26 @@ fn json.as_items(ghost T: Own, ref v: json.Value, read: (ref x: json.Value) -> T
   }
 }
 
-// A copy that shares nothing with `v`.
-proc json.clone(ref v: json.Value) -> json.Value {
+proc json.clone_at(ref v: json.Value, depth: i64) -> json.Value
+  where 0 <= depth ends by 9223372036854775807 - depth {
   match v {
     null => json.Value.null,
     bool(b) => json.Value.bool(b),
     int(n) => json.Value.int(n),
     num(x) => json.Value.num(x),
     text(s) => json.Value.text(Str.clone(s)),
-    list(items) => json.Value.list(vec.clone_with(json.Value, items, json.clone)),
+    list(items) => json.Value.list(
+      vec.clone_with(json.Value, items, proc(ref x) => json.clone_at(x, depth + 1))
+    ),
     object(names, values) => json.Value.object(
-      vec.clone(names, fn(ref s) => Str.clone(s)), vec.clone_with(json.Value, values, json.clone)
+      vec.clone(names, fn(ref s) => Str.clone(s)),
+      vec.clone_with(json.Value, values, proc(ref x) => json.clone_at(x, depth + 1))
     ),
   }
 }
+
+// A copy that shares nothing with `v`.
+proc json.clone(ref v: json.Value) -> json.Value ends { json.clone_at(v, 0) }
 
 // `v` with `null` in the place of its member `name`, and what was there; `null` when there was none.
 type json.Taken : Own { taken(rest: json.Value, value: json.Value) }
@@ -905,7 +936,9 @@ proc json.push_str(out: Str, ref s: Str) -> Str {
         if 0 < n {
           continue(out, from, i + n)
         } else {
-          continue(Str.concat(text.append_range(out, s, from, i), "\u{fffd}"), i - n, i - n)
+          let next = i - n;
+          let out = Str.concat(text.append_range(out, s, from, i), "\u{fffd}");
+          if i < next { continue(out, next, next) } else { break(out) }
         }
       } else {
         let quote = if b == 34 { true } else { b == 92 };
@@ -916,7 +949,8 @@ proc json.push_str(out: Str, ref s: Str) -> Str {
         } else if b < 32 {
           continue(json.push_control(text.append_range(out, s, from, i), b), i + 1, i + 1)
         } else {
-          continue(out, from, json.after_plain(s, i))
+          let next = json.after_plain(s, i);
+          if i < next { continue(out, from, next) } else { break(out) }
         }
       }
     } else {
@@ -934,8 +968,9 @@ fn json.push_num(out: Str, x: f64) -> Str {
   }
 }
 
-// Appends `v` as JSON without white space.
-proc json.push(out: Str, ref v: json.Value) -> Str {
+proc json.push_at(out: Str, ref v: json.Value, depth: i64) -> Str
+  where 0 <= depth ends by 9223372036854775807 - depth {
+  let below = depth + 1;
   match v {
     null => json.push_all(out, "null"),
     bool(b) => json.push_all(out, if b { "true" } else { "false" }),
@@ -944,7 +979,7 @@ proc json.push(out: Str, ref v: json.Value) -> Str {
     text(s) => json.push_str(out, s),
     list(items) => {
       let out = for i in 0..vec.len(items) with out: Str = Str.push(out, '[') {
-        json.push(if i == 0 { out } else { Str.push(out, ',') }, items[i])
+        json.push_at(if i == 0 { out } else { Str.push(out, ',') }, items[i], below)
       };
       text.push_byte(out, 93)
     },
@@ -952,7 +987,7 @@ proc json.push(out: Str, ref v: json.Value) -> Str {
       let out = for i in 0..vec.len(values) with out: Str = Str.push(out, '{') {
         if i < vec.len(names) {
           let out = json.push_str(if i == 0 { out } else { Str.push(out, ',') }, names[i]);
-          json.push(Str.push(out, ':'), values[i])
+          json.push_at(Str.push(out, ':'), values[i], below)
         } else {
           break(out)
         }
@@ -961,6 +996,9 @@ proc json.push(out: Str, ref v: json.Value) -> Str {
     },
   }
 }
+
+// Appends `v` as JSON without white space.
+proc json.push(out: Str, ref v: json.Value) -> Str ends { json.push_at(out, v, 0) }
 
 // `v` as JSON. Frees `v`.
 proc json.to_str(v: json.Value) -> Str {

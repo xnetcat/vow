@@ -293,5 +293,6 @@ vow-syntax:test:v1	1	1
 vow-validate:doc:vow_validate	1	1
 vow-cli:test:tested	7	7
 vow-cli:test:told	10	10
-vow-cli:test:vcheck	120
+vow-cli:test:vcheck	65
+vow-cli:test:library_ends	60	60
 vow-recheck:test:certificates	8

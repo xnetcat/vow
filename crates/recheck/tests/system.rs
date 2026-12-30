@@ -6,7 +6,7 @@ mod common;
 use common::terms::*;
 use common::*;
 use std::collections::HashSet;
-use vow_core::{Decl, ExternDecl, FnDecl, Param, Span, Term, TermRef};
+use vow_core::{Decl, ExternDecl, FnDecl, Overflow, Param, Span, Term, TermRef};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -92,6 +92,8 @@ fn a_wrong_type_is_refused_for_each() {
         let (mut g, mut env, mut rc) = (Globals::with_builtins(), Env::new(), Rechecker::new());
         let mut found = Vec::new();
         for (i, (text, b)) in files.iter().enumerate() {
+            // As the compiler reads these modules: a loop that counts its rounds ends because the sum is tested.
+            g.set_overflow(i as u32, Overflow::Trap);
             for d in parse_file(&mut g, i as u32, text, &ParseOptions { allow_builtin: *b, visible: None }).expect("std parses") {
                 let d = env.check_decl(&d).unwrap_or_else(|e| panic!("`{}`: {e:?}", d.name()));
                 rc.add(&d).unwrap_or_else(|e| panic!("`{}`: {e:?}", d.name()));
