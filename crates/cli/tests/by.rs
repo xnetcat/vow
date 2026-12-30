@@ -880,3 +880,75 @@ type Marker(le: (a: i64, b: i64) -> Bool by Rank.le) {{ m }}
         assert_eq!(out.status, Some(0), "{whole}\n{}", out.stderr);
     }
 }
+
+/// A call that takes a function from an instance does not take the end from a proc (5.12): in a loop, in its measure, and in a call of
+/// the proc itself.
+#[test]
+fn procs_with_such_calls_end() {
+    let text = r#"import "std/hash.vow";
+import "std/heap.vow";
+import "std/ordmap.vow";
+import "std/sort.vow";
+import "std/table.vow";
+import "std/vec.vow";
+
+type Card { card(rank: i64) } derive (cmp, eq, hash, clone)
+instance std.Ord(Card) by derive
+instance table.Key(Card) by derive
+
+// A sum over a vector that a call sorts.
+proc sorted(v: vec.Vec(i64)) -> i64 ends {
+  let v = sort.vec(v);
+  let s = loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {
+    if i < vec.len(v) { continue(i + 1, s +% v[i]) } else { break(s) }
+  };
+  vec.drop(v);
+  s
+}
+proc again(v: vec.Vec(i64)) -> i64 ends {
+  loop (v: vec.Vec(i64) = v, n: i64 = 3) -> i64 {
+    if 0 < n { continue(sort.vec(v), n - 1) } else { break(sorted(v)) }
+  }
+}
+proc drained(v: vec.Vec(i64)) -> i64 ends {
+  loop (h: heap.Heap(i64) = heap.of_vec(v), n: i64 = 0) -> i64 ends by heap.len(h) {
+    if 0 < heap.len(h) {
+      let popped(rest, x, l, a, b, c) = heap.pop(h);
+      continue(rest, n *% 10 +% x)
+    } else {
+      heap.free(h, fn(x) => Unit.unit);
+      break(n)
+    }
+  }
+}
+proc fill(n: i64) -> i64 ends {
+  let m = loop (i: i64 = 0, m: ordmap.Map(i64, i64) = ordmap.new(i64, i64)) -> ordmap.Map(i64, i64)
+    where 0 <= i {
+    if i < n { continue(i + 1, ordmap.set(m, i64.rem(i *% 7, 11), i)) } else { break(m) }
+  };
+  let r = ordmap.len(m);
+  ordmap.free(m, fn(k) => Unit.unit, fn(x) => Unit.unit);
+  r
+}
+proc cards(n: i64) -> i64 ends {
+  let t = loop (i: i64 = 0, t: table.Table(Card, i64) = table.new(Card, i64)) -> table.Table(
+    Card, i64
+  )
+    where 0 <= i {
+    if i < n { continue(i + 1, table.set(t, Card.card(i64.rem(i, 5)), i)) } else { break(t) }
+  };
+  let r = table.len(t);
+  table.free(t, fn(k) => Unit.unit, fn(x) => Unit.unit);
+  r
+}
+proc deep(n: i64, v: vec.Vec(i64)) -> i64 where 0 <= n ends by n {
+  if 0 < n { deep(n - 1, sort.vec(v)) } else { sorted(v) }
+}
+proc main() ends {
+  print_line(
+    $"{sorted(vec.push(vec.push(vec.new(i64), 3), 1))} {again(vec.push(vec.push(vec.new(i64), 3), 1))} {drained(vec.push(vec.push(vec.new(i64), 3), 1))} {fill(30)} {cards(30)} {deep(3, vec.push(vec.new(i64), 4))}",
+  );
+}
+"#;
+    assert_eq!(runs(text), "4 4 13 11 5 4\n");
+}
