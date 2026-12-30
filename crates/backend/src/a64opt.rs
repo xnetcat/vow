@@ -67,7 +67,7 @@ use crate::single::SingleOp;
 use crate::stack::{self, Frames, Native, Nested};
 use crate::told::{self, Told};
 use crate::vector::arm::{self, Kernels};
-use crate::x86opt::layout;
+use crate::x86opt::{layout, rooms_last};
 use crate::x86par::Records;
 use crate::{a64c, a64par, foreign, vector, BackendError, Counts, Options, Vectors, Workers};
 use vow_ir::{FuncId, Program};
@@ -1349,8 +1349,9 @@ fn function(
     tell: Option<&str>,
 ) -> Result<Option<Tale>, BackendError> {
     let cfg = Cfg::new(f);
-    let order = layout(f, &cfg);
-    let freq = freq::frequencies(f, &cfg, asks);
+    let mut order = layout(f, &cfg);
+    let (freq, rooms) = freq::with_rooms(f, &cfg, asks);
+    rooms_last(&mut order, &rooms);
     asks[index] = freq::of_function(f, &cfg, &freq, asks);
     // `f` is not the function above once values have other names: it knows which of those are floats.
     #[cfg(debug_assertions)]

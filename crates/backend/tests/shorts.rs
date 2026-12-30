@@ -110,6 +110,7 @@ fn some(rng: &mut Rng) -> f32 {
 /// All pairs of `values` through each operation; the bits of the results go into one number for each row.
 fn pairs(name: &str, values: &[f32]) {
     type Rust = fn(f32, f32) -> f32;
+    type One = fn(f32) -> f32;
     let ops: [(PrimOp, Rust); 6] = [
         (PrimOp::FAdd, |a, b| a + b),
         (PrimOp::FSub, |a, b| a - b),
@@ -118,7 +119,7 @@ fn pairs(name: &str, values: &[f32]) {
         (PrimOp::FMin, min),
         (PrimOp::FMax, |a, b| -min(-a, -b)),
     ];
-    let one: [(PrimOp, fn(f32) -> f32); 3] = [(PrimOp::FSqrt, f32::sqrt), (PrimOp::FAbs, f32::abs), (PrimOp::FNeg, |x| -x)];
+    let one: [(PrimOp, One); 3] = [(PrimOp::FSqrt, f32::sqrt), (PrimOp::FAbs, f32::abs), (PrimOp::FNeg, |x| -x)];
     let n = values.len() as i64;
     let mut pb = ProgramBuilder::new();
     let mix = |h: Expr, x: Expr| {

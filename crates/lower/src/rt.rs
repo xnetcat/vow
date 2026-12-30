@@ -260,6 +260,11 @@ pub(crate) fn load(a: Expr) -> Expr {
     prim(PrimOp::Load64, vec![a])
 }
 
+/// The length of the text or vector `a`.
+pub(crate) fn len_of(a: Expr) -> Expr {
+    prim(PrimOp::LoadLen, vec![a])
+}
+
 pub(crate) fn store(a: Expr, v: Expr) -> Expr {
     prim(PrimOp::Store64, vec![a, v])
 }
@@ -1187,7 +1192,7 @@ impl FnTable {
     /// `rt.str_grow(s, need) -> Str`: `s` with room for `need` bytes and at least twice as many
     /// as before, in its block if that can be made longer, or in a new one.
     fn str_grow(&mut self) -> FuncId {
-        self.memo("rt.str_grow", |t, _| {
+        self.memo(vow_ir::STR_GROW, |t, _| {
             let (with_cap, drop) = (t.str_with_cap(), t.str_drop());
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (s, need) = (fb.p(0), fb.p(1));
@@ -1203,7 +1208,7 @@ impl FnTable {
                     t.extended(fb, s, size.clone(), sub(size, int(STR_BYTES + 8)), moved)
                 })
             });
-            fb.finish("rt.str_grow", Ty::I64, body)
+            fb.finish(vow_ir::STR_GROW, Ty::I64, body)
         })
     }
 
@@ -1247,7 +1252,7 @@ impl FnTable {
         self.memo("rt.str_push", |t, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (s, b) = (fb.p(0), fb.p(1));
-            let body = fb.let_(Ty::I64, load(s.clone()), |fb, len| {
+            let body = fb.let_(Ty::I64, len_of(s.clone()), |fb, len| {
                 fb.let_(Ty::I64, add(len.clone(), int(1)), |fb, new_len| {
                     fb.let_(Ty::I64, t.str_reserve(s, new_len.clone()), |fb, s| {
                         let put = store8(add(add(s.clone(), int(STR_BYTES)), len), b);
@@ -1264,8 +1269,8 @@ impl FnTable {
         self.memo("rt.str_concat", |t, _| {
             let mut fb = Fb::new(&[Ty::I64, Ty::I64]);
             let (a, b) = (fb.p(0), fb.p(1));
-            let body = fb.let_(Ty::I64, load(a.clone()), |fb, la| {
-                fb.let_(Ty::I64, load(b.clone()), |fb, lb| {
+            let body = fb.let_(Ty::I64, len_of(a.clone()), |fb, la| {
+                fb.let_(Ty::I64, len_of(b.clone()), |fb, lb| {
                     // Room for the whole words of `b`.
                     fb.let_(Ty::I64, add(la.clone(), round_up8(lb.clone())), |fb, need| {
                         fb.let_(Ty::I64, t.str_reserve(a, need), |fb, s| {

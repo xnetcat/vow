@@ -3065,8 +3065,18 @@ fn function(
 ) -> Result<Compiled, BackendError> {
     let cfg = Cfg::new(&f);
     let mut order = layout(&f, &cfg);
-    let freq = freq::frequencies(&f, &cfg, asks);
+    let (freq, rooms) = freq::with_rooms(&f, &cfg, asks);
+    rooms_last(&mut order, &rooms);
     place::turn_loops(&f, &cfg, &freq, &mut order);
+/// Puts the blocks that make room in a container behind all others, so that a loop which fills one jumps over nothing.
+pub(crate) fn rooms_last(order: &mut Vec<B>, rooms: &[bool]) {
+    if !rooms.is_empty() {
+        let (mut first, late): (Vec<B>, Vec<B>) = order.iter().partition(|b| !rooms[**b as usize]);
+        first.extend(late);
+        *order = first;
+    }
+}
+
     let its_asks = freq::of_function(&f, &cfg, &freq, asks);
     if rt.reach == Reach::R15 {
         one_register(&mut f);

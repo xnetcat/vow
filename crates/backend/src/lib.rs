@@ -99,6 +99,7 @@ mod interp;
 mod large;
 mod layout;
 mod library;
+mod lengths;
 mod macho;
 mod middle;
 mod mir;

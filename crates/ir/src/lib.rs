@@ -462,6 +462,16 @@ pub const MAX_LEN: i64 = 1 << 40;
 /// How many words the secret of a process has.
 pub const SECRET_WORDS: u8 = 5;
 
+/// The function that makes room in a text that is full, and the beginning of the names of those that do it for vectors.
+pub const STR_GROW: &str = "rt.str_grow";
+pub const VEC_GROW: &str = "Vec.grow";
+
+/// Whether the function of this name makes room in a container that is full. A program calls it seldom and from loops that fill
+/// one, so the code generators leave it a function: as a part of the loop it would take the registers of what runs in every turn.
+pub fn makes_room(name: &str) -> bool {
+    name == STR_GROW || name.strip_prefix(VEC_GROW).is_some_and(|n| n.is_empty() || n.starts_with('.'))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Expr {
     Local(LocalId),

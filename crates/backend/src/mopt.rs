@@ -153,7 +153,7 @@ pub(crate) struct Effects {
 pub(crate) const ANY_EFFECT: Effects = Effects { writes: true, grows: true };
 
 /// The effects of `i`, given those of the functions.
-fn effects(i: &Inst, funcs: &[Effects]) -> Effects {
+pub(crate) fn effects(i: &Inst, funcs: &[Effects]) -> Effects {
     match i {
         Inst::Store { .. } | Inst::StoreAs { .. } | Inst::StoreShared { .. } | Inst::Update { .. } => {
             Effects { writes: true, grows: false }
@@ -255,10 +255,10 @@ impl Defs {
 }
 
 /// Replacements of vregs by operands, followed transitively.
-struct Rep(Vec<Op>);
+pub(crate) struct Rep(Vec<Op>);
 
 impl Rep {
-    fn new(n: V) -> Rep {
+    pub(crate) fn new(n: V) -> Rep {
         Rep((0..n).map(Op::V).collect())
     }
 
@@ -284,11 +284,11 @@ impl Rep {
         root
     }
 
-    fn set(&mut self, v: V, op: Op) {
+    pub(crate) fn set(&mut self, v: V, op: Op) {
         self.0[v as usize] = op;
     }
 
-    fn apply(&mut self, f: &mut Fun) {
+    pub(crate) fn apply(&mut self, f: &mut Fun) {
         for b in &mut f.blocks {
             for i in &mut b.insts {
                 i.ops_mut(|o| *o = self.get(*o));
@@ -3840,6 +3840,10 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
     }
     if crate::strength::run(f) {
         check(f, "strength");
+    if !traits.small && crate::lengths::run(f, funcs) {
+        check(f, "lengths");
+        simplify_as(f, funcs, true, 1);
+    }
         simplify_as(f, funcs, true, ROUNDS);
     }
     if traits.free_jumps && past_dispatch(f) {

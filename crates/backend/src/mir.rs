@@ -1294,6 +1294,8 @@ impl Fun {
 
     /// A new vreg that holds what `v` does.
     pub(crate) fn fresh_like(&mut self, v: V) -> V {
+    /// Results of loads of a length, for `lengths.rs`. A copy of a load is not here.
+    pub(crate) lengths: Vec<V>,
         self.fresh_of(self.class(v))
     }
 
