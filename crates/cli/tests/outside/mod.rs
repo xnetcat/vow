@@ -50,11 +50,48 @@ pub enum Target {
     Loaded,
     /// WebAssembly for a host of WASI, which is Node here.
     Wasi,
+    /// A component for a host of WASI 0.2, in the `wasmtime` that `VOW_WASMTIME` names.
+    Wasmtime,
+    /// The same in Node, by the `jco` that `VOW_JCO` names.
+    Jco,
+}
+
+/// The hosts of WASI 0.2 that are there.
+pub fn hosts_of_two() -> Vec<Target> {
+    let there = |name: &str, target| std::env::var_os(name).map(|_| target);
+    let all: Vec<Target> = [there("VOW_WASMTIME", Target::Wasmtime), there("VOW_JCO", Target::Jco)].into_iter().flatten().collect();
+    if all.is_empty() {
+        println!("skipped for WASI 0.2: neither VOW_WASMTIME nor VOW_JCO names a host");
+    }
+    all
 }
 
 pub const TARGETS: [Target; 3] = [Target::Native, Target::Plain, Target::Wasm];
 /// For programs with neither threads nor sockets.
-pub const WITH_WASI: [Target; 4] = [Target::Native, Target::Plain, Target::Wasm, Target::Wasi];
+pub fn with_wasi() -> Vec<Target> {
+    let mut all = vec![Target::Native, Target::Plain, Target::Wasm, Target::Wasi];
+    all.extend(hosts_of_two());
+    all
+}
+
+/// The status with which a program for a target ends that would end with `status` elsewhere: WASI 0.2 knows only whether it is 0.
+pub fn status_on(target: Target, status: i32) -> i32 {
+    if target.is_two() {
+        i32::from(status != 0)
+    } else {
+        status
+    }
+}
+
+impl Target {
+    pub fn is_wasi(self) -> bool {
+        self == Target::Wasi || self.is_two()
+    }
+
+    pub fn is_two(self) -> bool {
+        matches!(self, Target::Wasmtime | Target::Jco)
+    }
+}
 
 /// A checked program and what it was built to.
 pub struct Program {
@@ -186,6 +223,45 @@ pub fn node(cmd: &mut Command, seconds: u64) -> Ran {
     ran
 }
 
+/// Writes a program as a component beside `out`, and what the host makes of it to `out`.
+pub fn build_two(checked: &vow_cli::Checked, out: &Path, target: Target, options: &vow_backend::Options) -> PathBuf {
+    let c = vow_cli::component::build_program(checked, "prog", options).unwrap_or_else(|e| panic!("{e:?}"));
+    let component = out.with_extension("component");
+    std::fs::write(&component, c.bytes).expect("write");
+    let host = |name| Command::new(std::env::var_os(name).expect("a host"));
+    let ran = match target {
+        Target::Wasmtime => run(host("VOW_WASMTIME").args(["compile", "-o"]).arg(out).arg(&component), b""),
+        _ => run(
+            host("VOW_JCO").arg("transpile").arg(&component).args(["--name", "prog", "--instantiation", "sync", "-q", "-o"]).arg(out),
+            b"",
+        ),
+    };
+    assert_eq!(ran.status, Some(0), "{}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+    out.into()
+}
+
+/// A command that runs what [`build_two`] made, with the network and these directories: `PATH`, or `NAME=PATH` for another name in the program.
+pub fn two(built: &Path, target: Target, dirs: &[&str]) -> Command {
+    let named = |d: &str| d.split_once('=').map_or((d.to_owned(), d.to_owned()), |(name, path)| (name.into(), path.into()));
+    if target == Target::Wasmtime {
+        let mut c = Command::new(std::env::var_os("VOW_WASMTIME").expect("wasmtime"));
+        c.args(["run", "--allow-precompiled", "-S", "inherit-env,inherit-network,allow-ip-name-lookup"]);
+        for (name, path) in dirs.iter().map(|d| named(d)) {
+            c.args(["--dir", &format!("{path}::{name}")]);
+        }
+        c.arg(built);
+        return c;
+    }
+    // Beside `.bin`, where the command is.
+    let shim = PathBuf::from(std::env::var_os("VOW_JCO").expect("jco"));
+    let shim = shim.parent().and_then(Path::parent).expect("a directory").join("@bytecodealliance/preview2-shim");
+    let mut c = Command::new("node");
+    c.arg(root().join("crates/cli/tests/run_wasi2.mjs")).arg(built).arg(shim);
+    let dirs: Vec<String> = dirs.iter().map(|d| named(d)).map(|(name, path)| format!("{name}={path}")).collect();
+    c.env("WASI_DIRS", dirs.join(","));
+    c
+}
+
 /// Runs a command with this standard input and collects what it writes.
 pub fn run(cmd: &mut Command, stdin: &[u8]) -> Ran {
     let mut child = cmd
@@ -276,6 +352,10 @@ impl Program {
                 let end = if target == Target::Wasm { "" } else { std::env::consts::EXE_SUFFIX };
                 let out = dir.join(format!("{}-{n}{end}", std::process::id()));
                 let options = vow_backend::Options { optimize: target != Target::Plain, ..Default::default() };
+                if target.is_two() {
+                    let name = self.path.to_str().expect("path");
+                    return build_two(&vow_cli::check_program(vow_cli::new_checker(true, false), name, &self.text), &out, target, &options);
+                }
                 if matches!(target, Target::Loaded | Target::Wasi) {
                     let name = self.path.to_str().expect("path");
                     let checked = vow_cli::check_program(vow_cli::new_checker(true, false), name, &self.text);
@@ -306,6 +386,8 @@ impl Program {
             // And without what makes `node:wasi` of Node 22 end with a segmentation fault now and then: docs/WEB.md, "A module for WASI".
             c.args(["--no-warnings", "--no-turbo-fast-api-calls"]).arg(root().join("crates/cli/tests/run_wasi.mjs")).arg(built);
             c
+        } else if target.is_two() {
+            two(&built, target, &[".", "/"])
         } else if target == Target::Loaded {
             // `VOW_ENGINE`: `bun`, or `deno run -A`.
             let engine = std::env::var("VOW_ENGINE").unwrap_or("node".into());

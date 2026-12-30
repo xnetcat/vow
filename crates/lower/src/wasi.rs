@@ -1,5 +1,6 @@
 //! Programs for a host of WASI preview 1 (`vow build --target wasi`): what a program does with the outside world
-//! becomes calls of functions made here, and those call the host (`vow_backend::abi`).
+//! becomes calls of functions made here, and those call the host (`vow_backend::abi`). For WASI 0.2 ([`two`]) the same functions
+//! call others that are made there.
 //!
 //! The library knows the numbers and the layouts of Linux, so each function takes and gives those of `vow_ir::SYS_TABLE`:
 //! minus the error number of Linux, its `stat` and its entries of directories.
@@ -21,8 +22,10 @@
 
 use crate::rt::{add, and, call, div, eq, if_, int, le, load, load8, lt, mul, ne0, prim, rem, store, store8, sub};
 use crate::rt::{Fb, FnTable, STR_BYTES};
-use vow_backend::abi::{EXIT, STOP};
+use vow_backend::abi::{canonical, EXIT, STOP};
 use vow_ir::{Export, Expr, FuncId, Import, ImportId, LocalId, ParCall, PrimOp, SysOp, Ty, FIRST_HANDLE, SECRET_WORDS, STAT_BYTES};
+
+pub(crate) mod two;
 
 /// The first handle of a file, and of a block.
 const FILES: i64 = 16;
@@ -132,6 +135,8 @@ pub(crate) struct Wasi<'a> {
     errors: i64,
     /// The program opens files, so a handle can be that of a text.
     opens: bool,
+    /// For a host of WASI 0.2.
+    two: Option<two::Two>,
 }
 
 pub(crate) fn load32(a: Expr) -> Expr {
@@ -162,8 +167,8 @@ pub(crate) fn word(cond: Expr, then: Expr, els: Expr) -> Expr {
     if_(cond, then, els, Ty::I64)
 }
 
-/// Replaces the operations in `e` for which `by` gives a function, which may change the arguments.
-pub(crate) fn rewrite(e: &mut Expr, by: &mut dyn FnMut(PrimOp, &mut Vec<Expr>) -> Option<FuncId>) {
+/// Replaces the operations in `e` for which `by` gives something else, for which it may take the arguments.
+pub(crate) fn rewrite(e: &mut Expr, by: &mut dyn FnMut(PrimOp, &mut Vec<Expr>) -> Option<Expr>) {
     // Long programs nest deeply to the right, in the body of a `Let`.
     let mut e = e;
     loop {
@@ -191,8 +196,8 @@ pub(crate) fn rewrite(e: &mut Expr, by: &mut dyn FnMut(PrimOp, &mut Vec<Expr>) -
             }
             Expr::Prim { op, args } => {
                 args.iter_mut().for_each(|a| rewrite(a, by));
-                if let Some(func) = by(*op, args) {
-                    *e = call(func, std::mem::take(args));
+                if let Some(new) = by(*op, args) {
+                    *e = new;
                 }
                 return;
             }
@@ -201,17 +206,23 @@ pub(crate) fn rewrite(e: &mut Expr, by: &mut dyn FnMut(PrimOp, &mut Vec<Expr>) -
 }
 
 /// Makes a lowered program one for WASI and returns its exports: `_start`, which calls `main` and ends the program with its
-/// status, and [`STOP`] if the program has sums that end it.
-pub(crate) fn adapt(fns: &mut FnTable, imports: &mut Vec<Import>, main: Option<FuncId>, opens: bool) -> Vec<Export> {
+/// status, and [`STOP`] if the program has sums that end it. With `two` it is one for WASI 0.2, and the first export is
+/// `wasi:cli/run`.
+pub(crate) fn adapt(fns: &mut FnTable, imports: &mut Vec<Import>, main: Option<FuncId>, opens: bool, two: Option<two::Two>) -> Vec<Export> {
     let room = Room(fns.static_block(&[0; ROOM]));
     let errors = fns.static_block(&[&ERRORS[..], &KINDS[..]].concat());
-    let mut w = Wasi { fns, imports, room: &room, errors, opens };
+    let mut w = Wasi { fns, imports, room: &room, errors, opens, two };
+    w.resolver();
+    // Without a program that may end itself, what would end it is a trap.
+    let ends = two.is_none_or(|t| t.command);
     // Also those that this adds, which may allocate.
     let (mut i, mut stops) = (0, false);
+    let mut realloc = None;
     while i < w.fns.funcs.len() {
         if let Some(mut f) = w.fns.funcs[i].take() {
             rewrite(&mut f.body, &mut |op, args| {
-                stops |= matches!(op, PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop);
+                stops |= ends && matches!(op, PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop);
+                stops |= ends && two.is_some() && op == PrimOp::Abort;
                 w.replaced(op, args)
             });
             if stops {
@@ -221,9 +232,21 @@ pub(crate) fn adapt(fns: &mut FnTable, imports: &mut Vec<Import>, main: Option<F
             w.fns.funcs[i] = Some(f);
         }
         i += 1;
+        if i == w.fns.funcs.len() && realloc.is_none() && two.is_some() && two::gets_memory(w.imports) {
+            realloc = Some(crate::component::realloc(w.fns));
+        }
     }
     let stop = stops.then(|| Export { name: STOP.into(), func: w.stop() });
     let start = main.map(|main| {
+        if two.is_some() {
+            // The result has an error if the status is another one than 0: WASI 0.2 has no others.
+            let func = w.func("wasi.run", 0, Ty::I64, |w, b, _| {
+                let status = b.set(call(main, vec![]));
+                b.run(w.finish());
+                ne0(and(status, 0xFF), int(1), int(0), Ty::I64)
+            });
+            return Export { name: canonical("", "4", &format!("{}#run", two::interface(two::RUN))), func };
+        }
         let func = w.func("wasi.start", 0, Ty::Unit, |w, b, _| {
             let status = b.set(call(main, vec![]));
             let end = w.host(EXIT, vec![status.clone()]);
@@ -232,13 +255,18 @@ pub(crate) fn adapt(fns: &mut FnTable, imports: &mut Vec<Import>, main: Option<F
         });
         Export { name: START.into(), func }
     });
-    start.into_iter().chain(stop).collect()
+    start.into_iter().chain(stop).chain(realloc).collect()
 }
 
 impl Wasi<'_> {
-    /// The function that does what `op` does, if that needs one.
-    fn replaced(&mut self, op: PrimOp, args: &mut Vec<Expr>) -> Option<FuncId> {
-        Some(match op {
+    /// What does what `op` does, if that needs something else.
+    fn replaced(&mut self, op: PrimOp, args: &mut Vec<Expr>) -> Option<Expr> {
+        if self.two.is_some() {
+            if let Some(new) = self.alone(op, args) {
+                return Some(new);
+            }
+        }
+        let func = match op {
             // The backend says what the processor has, and that is not for the host to know.
             PrimOp::Sys(op) if op.is_instruction() => return None,
             PrimOp::Sys(op) => self.operation(op),
@@ -246,21 +274,27 @@ impl Wasi<'_> {
             PrimOp::PrintBytes => self.print_bytes(),
             PrimOp::Secret(k) => {
                 args.push(int(i64::from(k)));
-                self.secret()
+                match self.two {
+                    Some(_) => crate::component::secret(self.fns, self.imports),
+                    None => self.secret(),
+                }
             }
             // The backend ends the program with the function that is imported here.
             PrimOp::Abort => {
-                self.import(EXIT);
+                if self.two.is_none() {
+                    self.import(EXIT);
+                }
                 return None;
             }
             _ => return None,
-        })
+        };
+        Some(call(func, std::mem::take(args)))
     }
 
     fn func(&mut self, name: &str, params: usize, ret: Ty, body: impl FnOnce(&mut Wasi, &mut Steps, FuncId) -> Expr) -> FuncId {
-        let (imports, room, errors, opens) = (&mut *self.imports, self.room, self.errors, self.opens);
+        let (imports, room, errors, opens, two) = (&mut *self.imports, self.room, self.errors, self.opens, self.two);
         self.fns.memo(name, |fns, me| {
-            let mut w = Wasi { fns, imports, room, errors, opens };
+            let mut w = Wasi { fns, imports, room, errors, opens, two };
             let mut steps = Steps::new(&vec![Ty::I64; params]);
             let body = steps.branch(|b| body(&mut w, b, me));
             steps.fb.finish(name, ret, body)
@@ -292,6 +326,9 @@ impl Wasi<'_> {
     }
 
     fn host(&mut self, name: &str, args: Vec<Expr>) -> Expr {
+        if self.two.is_some() {
+            return self.host2(name, args);
+        }
         Expr::CallImport { import: self.import(name), args }
     }
 
@@ -319,6 +356,11 @@ impl Wasi<'_> {
 
     fn operation(&mut self, op: SysOp) -> FuncId {
         use SysOp::*;
+        if self.two.is_some() {
+            if let Some(func) = self.operation2(op) {
+                return func;
+            }
+        }
         match op {
             Read => self.read(),
             Write => self.write(),
@@ -509,6 +551,14 @@ impl Wasi<'_> {
     /// would have to wait. That call has to be the last thing here, so that it is a loop: a host may return from a wait at once, any number of times.
     fn transfer(&mut self, name: &str) -> FuncId {
         const AGAIN: i64 = 6;
+        if self.two.is_some() {
+            // Those wait themselves, and know for how long they may.
+            let func = if name == "fd_read" { self.read2() } else { self.write2() };
+            return self.func(&format!("wasi.{name}"), 3, Ty::I64, |w, b, _| {
+                let file = w.file(b.p(0));
+                call(func, vec![file, b.p(1), b.p(2)])
+            });
+        }
         self.func(&format!("wasi.{name}"), 3, Ty::I64, |w, b, me| {
             let file = w.file(b.p(0));
             let (range, done) = (w.room.out(0), w.room.out(1));
@@ -818,21 +868,37 @@ impl Wasi<'_> {
             let next = call(me, vec![add(x.clone(), int(1)), add(y.clone(), int(1))]);
             word(eq(byte(&x, 0), byte(&y, 0)), ne0(byte(&x, 0), next, int(1), Ty::I64), int(0))
         });
-        let file = self.open_file();
+        let file = self.two.is_none_or(|t| t.files).then(|| self.open_file());
         self.func("wasi.open", 3, Ty::I64, |w, b, _| {
-            let mut r = call(file, vec![b.p(0), b.p(1)]);
+            const NO_ENTRY: i64 = 2;
+            let mut r = file.map_or(int(-NO_ENTRY), |f| call(f, vec![b.p(0), b.p(1)]));
             for (path, name, what) in [("/proc/self/environ", "wasi.environ", "environ"), ("/proc/self/cmdline", "wasi.args", "args")] {
-                let text = w.text(name, what);
+                if !w.has_path(path) {
+                    continue;
+                }
+                let text = match w.two {
+                    Some(_) => w.text2(name, what),
+                    None => w.text(name, what),
+                };
                 let at = w.fns.static_block(&[path.as_bytes(), b"\0"].concat());
                 r = ne0(call(same, vec![b.p(0), int(at)]), call(text, vec![]), r, Ty::I64);
             }
             // Links to pipes on Linux, which a host follows as if they were names.
-            for (stream, path) in ["/dev/stdin", "/dev/stdout", "/dev/stderr"].into_iter().enumerate() {
+            for (stream, path) in two::STREAMS {
+                if !w.has_path(path) {
+                    continue;
+                }
                 let at = w.fns.static_block(&[path.as_bytes(), b"\0"].concat());
-                r = ne0(call(same, vec![b.p(0), int(at)]), int(FIRST_HANDLE + stream as i64), r, Ty::I64);
+                r = ne0(call(same, vec![b.p(0), int(at)]), int(FIRST_HANDLE + stream), r, Ty::I64);
             }
             r
         })
+    }
+
+    /// Whether a path stands for something else than a file. For what is not there for its `main` that is so if the program says the path: what the
+    /// host has to give is only what it uses.
+    fn has_path(&self, path: &str) -> bool {
+        self.two.is_none_or(|t| t.command) || self.fns.said.contains(path.as_bytes())
     }
 
     /// Opens the texts that the host gives with `{what}_get`, each with a zero at its end.

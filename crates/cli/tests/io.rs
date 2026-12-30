@@ -308,7 +308,7 @@ fn texts_agree_with_rust() {
     assert_eq!(result, 0);
     compare(it.output(), "interpreter");
     let dir = Dir::new("texts");
-    for target in WITH_WASI {
+    for target in with_wasi() {
         let ran = p.run::<&str>(target, &[], input.as_bytes(), &dir.0);
         assert_eq!(ran.status, Some(0), "{target:?}");
         compare(&ran.stdout, &format!("{target:?}"));
@@ -804,8 +804,8 @@ fn lines_through_a_reader_and_a_writer() {
     for (input, most) in &inputs {
         let want = numbered(input, *most);
         let count = want.as_ref().map(|w| format!("lines {}\n", w.split(|b| *b == b'\n').count() - 1)).unwrap_or_default();
-        let check = |result: i64, output: &[u8], file: Option<&[u8]>, what: &str| match (&want, file) {
-            (Err(code), _) => assert_eq!(result, *code, "{what}"),
+        let check = |result: i64, code: fn(i64) -> i64, output: &[u8], file: Option<&[u8]>, what: &str| match (&want, file) {
+            (Err(e), _) => assert_eq!(result, code(*e), "{what}"),
             (Ok(want), None) => {
                 assert_eq!(result, 0, "{what}");
                 assert!(output == [want, count.as_bytes()].concat(), "{what}: {} bytes", input.len());
@@ -824,14 +824,16 @@ fn lines_through_a_reader_and_a_writer() {
                     w.set_args(&["lines", &most, path]);
                     w.limit_transfers(transfer);
                 });
-                check(result, it.output(), it.world().file("/out"), "interpreter");
+                check(result, |e| e, it.output(), it.world().file("/out"), "interpreter");
             }
         }
-        for target in WITH_WASI {
+        for target in with_wasi() {
             for path in ["-", "out"] {
                 let ran = p.run(target, &[&most, path], input, &dir.0);
                 let file = std::fs::read(dir.path("out")).ok().filter(|_| path == "out");
-                check(ran.status.expect("status") as i64, &ran.stdout, file.as_deref(), &format!("{target:?}"));
+                // WASI 0.2 only has right and wrong.
+                let code = if target.is_two() { |e| i64::from(e != 0) } else { |e| e };
+                check(ran.status.expect("status") as i64, code, &ran.stdout, file.as_deref(), &format!("{target:?}"));
             }
         }
     }
@@ -841,7 +843,7 @@ fn lines_through_a_reader_and_a_writer() {
 #[test]
 fn slow_input() {
     let p = program("crates/cli/tests/outside/lines.vow");
-    for target in WITH_WASI {
+    for target in with_wasi() {
         let mut child = p.command(target).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("start");
         let mut to = child.stdin.take().expect("stdin");
         for piece in ["one\ntw", "o", "\n", "\nfour", "", " and more"] {
@@ -884,7 +886,7 @@ fn exact_numbers_of_bytes() {
         assert_eq!(String::from_utf8_lossy(it.output()), want);
     }
     let dir = Dir::new("exact");
-    for target in WITH_WASI {
+    for target in with_wasi() {
         assert_eq!(p.run::<&str>(target, &[], input.as_bytes(), &dir.0).text(), want, "{target:?}");
     }
 }
@@ -920,8 +922,14 @@ fn times_of_files() {
     } else {
         assert!(far > 0, "this file system keeps no time after the year 2262");
     }
-    for target in WITH_WASI {
+    for target in with_wasi() {
         let ran = program("crates/cli/tests/outside/files.vow").run::<&str>(target, &[], input.as_bytes(), &dir.0);
+        // A time of WASI 0.2 has no sign. wasmtime makes a time before 1970 the start of 1970; jco makes nanoseconds of it that are no part of a second.
+        let want = match target {
+            Target::Wasmtime => want.replace("ok -1500000000\n", "ok 0\n"),
+            Target::Jco => want.replace("ok -1500000000\n", "ok 2794967296\n"),
+            _ => want.clone(),
+        };
         assert_eq!(ran.text(), want, "{target:?}");
     }
 }
@@ -1096,7 +1104,7 @@ fn arguments_environment_clocks_and_large_files() {
     let p = program("crates/cli/tests/outside/environment.vow");
     let want = "a\n\nx y\n\u{fc}\n--\na=b\n\nmissing\n0\n0\nend\n";
     let dir = Dir::new("environment");
-    for target in WITH_WASI {
+    for target in with_wasi() {
         let ran = run(
             p.command(target)
                 .args(["a", "", "x y", "\u{fc}", "--"])
@@ -1169,7 +1177,7 @@ fn odd_files() {
     if !linux {
         println!("skipped: a file of the system without a size, and /dev/full, which only Linux has");
     }
-    for target in WITH_WASI {
+    for target in with_wasi() {
         let ran = wc.run(target, &["/dev/stdin", "empty", "/dev/null"], b"a b\n", &dir.0);
         assert_eq!((ran.status, ran.text()), (Some(0), "1 2 4 /dev/stdin\n0 0 0 empty\n0 0 0 /dev/null\n1 2 4 total\n"), "{target:?}");
         let ran = wc.run(target, &["."], b"", &dir.0);
@@ -1180,8 +1188,12 @@ fn odd_files() {
         // Size 0 and yet not empty.
         let ran = files.run::<&str>(target, &[], b"read %2fproc%2fself%2fmounts\n", &dir.0);
         assert!(ran.text().starts_with("ok ") && ran.stdout.len() > 50, "{target:?}: {}", ran.text());
+        if target == Target::Jco {
+            // It ends a program that writes to a full file.
+            continue;
+        }
         let ran = lines.run(target, &["100", "/dev/full"], b"a\n", &dir.0);
-        assert_eq!((ran.status, &ran.stderr[..]), (Some(28), &b"no space left\n"[..]), "{target:?}");
+        assert_eq!((ran.status, &ran.stderr[..]), (Some(status_on(target, 28)), &b"no space left\n"[..]), "{target:?}");
     }
     for target in [Target::Native, Target::Plain] {
         // What `print` holds back does not fit: the status says so. (A file that is only open for
@@ -1219,12 +1231,16 @@ fn examples_agree_with_the_tools_of_the_system() {
     let names: Vec<&str> = names.iter().map(|n| &n[..]).collect();
     let wc = program("examples/wc.vow");
     let grep = program("examples/grep.vow");
-    for target in WITH_WASI {
+    for target in with_wasi() {
         for files in [&names[..], &names[..1], &names[3..7], &[]] {
             // The same but for the width of the columns.
             let columns = |ran: &Ran| ran.text().lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
             let (ours, theirs) = (wc.run(target, files, b"a word\nand Another\n", &dir.0), tool("wc", files));
-            assert_eq!((ours.status, columns(&ours)), (theirs.status, columns(&theirs)), "{target:?} {files:?}");
+            assert_eq!(
+                (ours.status, columns(&ours)),
+                (theirs.status.map(|s| status_on(target, s)), columns(&theirs)),
+                "{target:?} {files:?}"
+            );
         }
         for options in [&[][..], &["-n"], &["-v"], &["-c"], &["-i"], &["-i", "-v", "-n"], &["-c", "-v"]] {
             for wanted in ["ab", "", "A b", "nothing"] {
@@ -1235,7 +1251,7 @@ fn examples_agree_with_the_tools_of_the_system() {
                     let args = [options, &[wanted], files].concat();
                     let ours = grep.run(target, &args, b"a word\nand Another\n", &dir.0);
                     let theirs = tool("grep", &[&["-F", "-a"], &args[..]].concat());
-                    assert_eq!(ours.status, theirs.status, "{target:?} {args:?}");
+                    assert_eq!(ours.status, theirs.status.map(|s| status_on(target, s)), "{target:?} {args:?}");
                     assert!(ours.stdout == theirs.stdout, "{target:?} {args:?}");
                 }
             }

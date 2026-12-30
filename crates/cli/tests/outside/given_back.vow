@@ -1,0 +1,176 @@
+// Opens and gives back everything that a host has for a program, many times. For `wasi.rs`, where the host holds only a few things at once.
+import "std/fs.vow";
+import "std/dir.vow";
+import "std/time.vow";
+import "std/random.vow";
+import "std/net.vow";
+import "std/task.vow";
+
+proc g.code(r: io.Done) -> i64 {
+  match r {
+    ok => 0,
+    error(code) => code,
+  }
+}
+
+proc g.round(i: i64) -> i64 {
+  let a = "a.txt";
+  let d = "d";
+  let none = "none/x";
+  let up = "../x";
+  let c = match fs.create(a) {
+    error(code) => code,
+    ok(h) => {
+      let s = "hello";
+      let r = g.code(io.write_all(h, s));
+      Str.drop(s);
+      fs.seek(h, 1);
+      io.close(h);
+      r
+    },
+  };
+  let c2 = match fs.append(a) {
+    error(code) => code,
+    ok(h) => {
+      let s = "more";
+      let r = g.code(io.write_all(h, s));
+      io.write_all(h, s);
+      Str.drop(s);
+      io.close(h);
+      r
+    },
+  };
+  let c3 = match fs.open(a) {
+    error(code) => code,
+    ok(h) => {
+      let r = match io.read_all(h) {
+        ok(s) => {
+          let n = Str.len(s);
+          Str.drop(s);
+          n - 13
+        },
+        error(code) => code,
+      };
+      io.close(h);
+      r
+    },
+  };
+  fs.create_dir(d);
+  let c4 = match fs.list(d) {
+    error(code) => code,
+    ok(l) => {
+      text.drop_list(l);
+      0
+    },
+  };
+  let c5 = match fs.open(none) {
+    error(code) => code - 2,
+    ok(h) => {
+      io.close(h);
+      1
+    },
+  };
+  let c6 = match fs.open(up) {
+    error(code) => if code == 0 { 1 } else { 0 },
+    ok(h) => {
+      io.close(h);
+      1
+    },
+  };
+  let c7 = match fs.metadata(a) {
+    ok(kind, size, mode, modified) => size - 13,
+    error(code) => code,
+  };
+  time.sleep(1);
+  let c8 = match random.seed() {
+    ok(n) => 0,
+    error(code) => code,
+  };
+  Str.drop(a);
+  Str.drop(d);
+  Str.drop(none);
+  Str.drop(up);
+  let r = c + c2 + c3 + c4 + c5 + c6 + c7 + c8;
+  if r != 0 {
+    print_line($"{i}: {c} {c2} {c3} {c4} {c5} {c6} {c7} {c8}");
+  }
+  r
+}
+
+// A connection that is closed with something unread, of which a part was read, and that waited in vain before.
+proc g.connection(ref l: net.Listener, a: net.Address) -> i64 {
+  let ok(c) = net.connect(a, 0) else { error(code) => code };
+  let ok(s) = net.accept(l) else {
+    error(code) => {
+      io.close(c);
+      code
+    },
+  };
+  let t = task.new();
+  let vain = g.code(task.ready(t, s, false, 1000000));
+  let hello = "hello";
+  let sent = g.code(net.write_until(c, hello, t));
+  let there = g.code(task.ready(t, s, false, 0));
+  let n = match io.read_once(s, Bytes.new(3, 0), 0, 3) {
+    ok(b, n) => {
+      Bytes.drop(b);
+      n
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      0 - code
+    },
+  };
+  Str.drop(hello);
+  task.drop(t);
+  io.close(s);
+  io.close(c);
+  if vain == 0 { 1 } else { sent + there + (n - 3) }
+}
+
+// A datagram that nobody takes.
+proc g.datagram() -> i64 {
+  let ok(u) = net.udp(net.local(0)) else { error(code) => code };
+  let r = match net.udp_address(u) {
+    error(code) => code,
+    ok(a) => {
+      let s = "one";
+      let sent = g.code(net.send_to(u, a, s));
+      Str.drop(s);
+      let t = task.new();
+      let there = g.code(task.ready(t, u.h, false, 0));
+      task.drop(t);
+      sent + there
+    },
+  };
+  net.close_udp(u);
+  r
+}
+
+proc main() -> i64 {
+  let ok(l) = net.listen(net.local(0)) else { error(code) => code };
+  let ok(a) = net.listener_address(l) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  let r = loop (i: i64 = 0) -> i64 {
+    if i == 500 {
+      break(i)
+    } else {
+      let files = g.round(i);
+      let there = g.connection(l, a);
+      let one = g.datagram();
+      if files + there + one == 0 {
+        continue(i + 1)
+      } else {
+        print_line($"{files} {there} {one}");
+        break(0 - i)
+      }
+    }
+  };
+  net.close_listener(l);
+  print(r);
+  0
+}

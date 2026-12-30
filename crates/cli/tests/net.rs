@@ -15,7 +15,11 @@ fn net() -> &'static Program {
     program("crates/cli/tests/outside/net.vow")
 }
 
-const TARGETS: [Target; 3] = [Target::Native, Target::Plain, Target::Loaded];
+fn targets() -> Vec<Target> {
+    let mut all = vec![Target::Native, Target::Plain, Target::Loaded];
+    all.extend(hosts_of_two());
+    all
+}
 
 fn have_ipv6() -> bool {
     TcpListener::bind("[::1]:0").is_ok()
@@ -51,7 +55,7 @@ fn the_address_without_a_machine() {
         let port = v6.local_addr().expect("an address").port().to_string();
         dials.push(("::", port.clone(), format!("[::1]:{port}\n")));
     }
-    for target in TARGETS {
+    for target in targets() {
         for (name, port, want) in &dials {
             let ran = net().run(target, &["dial", name, port], b"", &dir.0);
             assert_eq!((ran.status, ran.text()), (Some(0), &want[..]), "{target:?}: {name}");
@@ -62,7 +66,7 @@ fn the_address_without_a_machine() {
 #[test]
 fn a_program_talks_to_itself() {
     let dir = Dir::new("talk");
-    for target in TARGETS {
+    for target in targets() {
         for version in versions() {
             let ran = net().run(target, &["talk", version], b"", &dir.0);
             let want = "nobody: timed out\nagain: address in use\ntoo late: timed out\nthe addresses match\nwithout an end: timed out\nserver read: hello\n\
@@ -102,7 +106,7 @@ fn numbers_that_are_no_ports() {
     let dir = Dir::new("ports");
     // A port that is free, and one more than the last: its low bits are those of the free one.
     let port = i64::from(TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("address").port());
-    for target in TARGETS {
+    for target in targets() {
         for port in [-1, 65536, 65536 + port, port - 65536, i64::MIN, i64::MAX] {
             let ran = net().run(target, &["port", &port.to_string()], b"", &dir.0);
             let error = |what: &str| format!("{what}: invalid argument\n");
@@ -118,7 +122,7 @@ fn numbers_that_are_no_ports() {
 
 #[test]
 fn datagrams_with_rust() {
-    for target in TARGETS {
+    for target in targets() {
         for version in versions() {
             let sizes = [0usize, 1, 1000, 65_000];
             let count = sizes.len().to_string();
@@ -146,7 +150,7 @@ fn datagrams_with_rust() {
 /// The program in `examples/`, which answers by lines.
 #[test]
 fn the_example_echo_server_works() {
-    for target in TARGETS {
+    for target in targets() {
         let mut child = program("examples/echo_server.vow").command(target).stdout(Stdio::piped()).spawn().expect("start");
         let mut line = String::new();
         BufReader::new(child.stdout.take().expect("stdout")).read_line(&mut line).expect("line");
@@ -467,7 +471,7 @@ fn a_name_server_that_answers_slowly() {
 fn a_real_name_server_that_answers_slowly() {
     let dir = Dir::new("slow-dns");
     let pause = || std::thread::sleep(Duration::from_millis(350));
-    for target in TARGETS {
+    for target in targets() {
         let (udp, tcp) = both();
         let port = udp.local_addr().expect("address").port().to_string();
         std::thread::scope(|scope| {
@@ -509,7 +513,7 @@ fn both() -> (UdpSocket, TcpListener) {
 #[test]
 fn a_real_name_server() {
     let dir = Dir::new("dns");
-    for target in TARGETS {
+    for target in targets() {
         let (udp, tcp) = both();
         let port = udp.local_addr().expect("address").port().to_string();
         std::thread::scope(|scope| {
@@ -545,5 +549,26 @@ fn a_real_name_server() {
         drop((udp, tcp));
         let ran = net().run(target, &["ask", &port, "host.example", "1"], b"", &dir.0);
         assert!(["error: connection refused\n", "error: timed out\n"].contains(&ran.text()), "{}", ran.text());
+    }
+}
+
+/// A token and a limit end what waits: a listener, reading and writing. A host may say that a new connection can be read before anything came.
+#[test]
+fn deadlines_in_one_thread() {
+    let dir = Dir::new("deadlines");
+    for target in targets() {
+        let ran = program("crates/cli/tests/outside/deadlines.vow").run::<&str>(target, &[], b"", &dir.0);
+        let want = "accept 125 in time\nread 125 in time\nlimit 11 in time\nwritable\nwrite 11 in time\n";
+        assert_eq!((ran.status, ran.text()), (Some(0), want), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// Connections that are closed while the other side reads nothing: closing does not wait, all that was written arrives, and then the end.
+#[test]
+fn closing_loses_nothing() {
+    let dir = Dir::new("left");
+    for target in targets() {
+        let ran = program("crates/cli/tests/outside/left.vow").run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.status, ran.text()), (Some(0), "20 whole\n"), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
 }

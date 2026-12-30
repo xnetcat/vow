@@ -174,7 +174,7 @@ fn known_answers_on_every_target() {
     assert_eq!((status, String::from_utf8_lossy(&it.take_output()).as_ref()), (0, KNOWN), "the interpreter");
     let dir = TempDir::new("quick-known");
     let mut wrong = Vec::new();
-    for target in outside::WITH_WASI {
+    for target in outside::with_wasi() {
         let ran = program.run(target, &[""; 0], b"", &dir.0);
         if ran.lossy() != KNOWN || ran.status != Some(0) {
             wrong.push(format!("{target:?}: {:?}\n{}{}", ran.status, ran.lossy(), String::from_utf8_lossy(&ran.stderr)));

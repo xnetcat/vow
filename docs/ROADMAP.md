@@ -87,8 +87,8 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) start no threads, and there are none for Intel Macs and Windows. Several threads of C can call one, and it runs one at a time.
   On x86-64 Linux a thread of Vow has its block at `fs`, which belongs to the C library in a process of C. An array of structs needs fields in the order in which Vow stores them.
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
-- **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
-  streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
+- **Programs for WASI and components have no threads**, because neither preview 1 nor 0.2 has a way to start one, so a server there takes one
+  connection after the other. WASI 0.3 has asynchronous calls and streams: [`internals/wasm.md`](internals/wasm.md#wasi-03) says what they need.
 - **WebAssembly in Safari is tested only as Playwright's WebKit** on a Mac.
 - **A module with threads that a worker loads with `loadVow` can stand still in Firefox** while a WebDriver is attached. `new Worker` in a worker
   then sometimes never returns, also in a page without Vow (27 of 1,012 in Firefox 162, and none of 7,231 without a WebDriver): a wake-up goes to the

@@ -78,6 +78,12 @@ builtin proc net.receive_from_once(
 ) -> io.Read(n, len)
   where 0 <= len, len <= n - 40;
 
+// Asks the system for the addresses of the machine with the name in the first `len` bytes of `name`. Each read of 28 bytes or more gives the
+// next one, as in `net.near_once`, and one of 0 bytes is the end. Only a host of WASI 0.2 has this. Elsewhere it is the error 38, and
+// `net.lookup` finds the names itself.
+builtin proc net.resolve_once(ref name: Str, len: i64) -> io.Open
+  where 0 <= len, len <= Str.len(name);
+
 // ----- Waiting for many -----
 
 // The number of an open file for the system. Nothing makes a handle of a number, so it says something only to `net.watch_once`.
@@ -1336,7 +1342,57 @@ proc net.settings(path: Str) -> io.Text {
   }
 }
 
-proc net.lookup_name(
+// The addresses that the system gives on `h` (`net.resolve_once`), in 10 seconds at most: that is how long asking its name servers takes elsewhere.
+proc net.resolved(
+  h: io.Handle, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done
+) -> net.Found {
+  let until = time.after(time.monotonic(), 10000000000);
+  let r = loop (
+    four: net.Addresses = net.Addresses.nil, six: net.Addresses = net.Addresses.nil, count: i64 = 0
+  ) -> net.Found {
+    let left = std.sat_sub(until, time.monotonic());
+    let waited = if left <= 0 { io.Done.error(io.timed_out()) } else { ready(h, false, left) };
+    let ok() = waited else {
+      error(code) => {
+        net.drop_addresses(four);
+        net.drop_addresses(six);
+        break(net.Found.error(code))
+      },
+    };
+    match io.read(h, Bytes.new(40, 0), 0, 28) {
+      error(b, code) => {
+        Bytes.drop(b);
+        net.drop_addresses(four);
+        net.drop_addresses(six);
+        break(net.Found.error(code))
+      },
+      ok(b, got) => {
+        let a = if got == 28 { net.decoded(b) } else { net.Named.error(io.failed()) };
+        Bytes.drop(b);
+        if got == 0 {
+          let four = net.move_addresses(four, net.Addresses.nil);
+          break(net.found_any(net.move_addresses(four, net.move_addresses(six, net.Addresses.nil)), io.not_found()))
+        } else {
+          match a {
+            error(code) => continue(four, six, count + 1),
+            ok(a) => {
+              let a = net.with_port(a, port);
+              if net.is_v6(a) {
+                continue(four, net.Addresses.cons(a, six), count + 1)
+              } else {
+                continue(net.Addresses.cons(a, four), six, count + 1)
+              }
+            },
+          }
+        }
+      },
+    }
+  };
+  io.close(h);
+  r
+}
+
+proc net.lookup_here(
   ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
   connect: proc(a: net.Address, wait: i64) -> io.Open
 ) -> net.Found {
@@ -1356,6 +1412,21 @@ proc net.lookup_name(
         net.drop_addresses(servers);
         r
       }
+    },
+  }
+}
+
+proc net.lookup_name(
+  ref name: Str, port: i64, ready: proc(ref h: io.Handle, writing: Bool, ns: i64) -> io.Done,
+  connect: proc(a: net.Address, wait: i64) -> io.Open
+) -> net.Found {
+  match net.resolve_once(name, Str.len(name)) {
+    ok(h) => net.resolved(h, port, ready),
+    // The system finds no names itself.
+    error(code) => if code == 38 {
+      net.lookup_here(name, port, ready, connect)
+    } else {
+      net.Found.error(code)
     },
   }
 }

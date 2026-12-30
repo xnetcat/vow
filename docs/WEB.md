@@ -972,8 +972,43 @@ host has to give it. `--small` works as above.
 - WASI has times of files from 1970 on. A time that seems to be before December 1901 is taken for one after the year 2262, and is the last that an `i64` can say.
 - WASI has no permissions of files: `mode` in `fs.Metadata` is 0, a file that is created has those that the host chooses, and
   `fs.set_mode`, `fs.set_owner`, `fs.copy_access` and extended attributes are the error 38, "function not implemented".
-- WASI preview 1 has neither threads nor a way to open a socket. A program that reaches one of them does not build (`E3900`).
+- WASI preview 1 has neither threads nor a way to open a socket. A program that reaches one of them does not build (`E3900`). Sockets are in
+  [WASI 0.2](#a-program-as-a-component).
 - wasmtime takes a status from 126 on for an error of its own and ends with another one.
+
+## A program as a component
+
+```sh
+vow build prog.vow --target wasi2         # prog.wasm and prog.wit
+wasmtime run --dir . prog.wasm a b
+jco run prog.wasm a b
+```
+
+`--target wasi2` makes a component for hosts of WASI 0.2, such as wasmtime and jco: `main` is `wasi:cli/run`. It needs no adapter. The interfaces are those of
+version 0.2.0, which every later 0.2 has, too. `prog.wit` names the ones that this program imports: a program that prints needs `wasi:cli/stdout`,
+`wasi:cli/exit`, `wasi:io/streams` and `wasi:io/error`, and one that opens no file does not ask for files.
+
+It has what a module for WASI has, and sockets:
+
+```sh
+vow build examples/fetch.vow --target wasi2
+wasmtime run -S inherit-network -S allow-ip-name-lookup fetch.wasm https://example.com/
+```
+
+- `net`, `http` and `tls` work with deadlines and tokens, and the errors are those of Linux. The host decides about the network: wasmtime gives a program none
+  without `-S inherit-network`, and no names without `-S allow-ip-name-lookup`. Then `net.connect` is the error 13, "permission denied".
+- WASI 0.2 cannot start a thread. A program that reaches `spawn` or `task.threads` does not build (`E3900`), and with it `http.serve` and
+  what else answers several connections at once. Channels, tokens and `par let` work in the one thread. A server that takes one connection after the
+  other uses `net.accept` and `http.next`.
+- A program ends as right or wrong: WASI 0.2 has no other statuses. Each status but 0 is 1 in wasmtime.
+- `export`s of the program have no effect. For them, see the next section. An `extern proc` is an import of the component.
+- Paths, the names of the streams, permissions and the current directory are as in a module for WASI, and a time before 1970 is what the host makes of it: 0 in
+  wasmtime.
+- Names of files, arguments and the environment are UTF-8. Another name is the error 84.
+- A named pipe cannot be opened with `fs.open_at_once` and the like, because opening waits for the other side: the error is 22.
+- When a connection is closed before the other side has taken everything, the rest is sent while the program waits for something else or ends, for at most
+  10 seconds then.
+- jco 1.44.0 ends the program when a file system is full, and says of a closed standard output that everything was written.
 
 ## A component
 
@@ -1024,10 +1059,17 @@ world tally {
   own, which may be a `proc` and call the host.
 - A `Str` that is not UTF-8 ends the component when it is a result.
 - An export tests its conditions (`where`), which stand above it in the `.wit` file, and traps if one is false. One that cannot be tested is `E4048`.
-- The exports may use hash maps, whose secret is from `wasi:random`. Streams, files, clocks and threads are `E3900`, and so are more than 16 parameters
-  (a string counts as two) and an `extern proc` with a string.
-- `main` is not in a component. For a whole program, `--target wasi` makes a module, and `wasm-tools component new prog.wasm --adapt
-  wasi_snapshot_preview1.command.wasm` a component of WASI 0.2 with the adapter that wasmtime publishes.
+- The exports may use hash maps, whose secret is from `wasi:random`, and files, streams, clocks, random numbers, the environment and sockets as
+  [a program](#a-program-as-a-component) may. The component imports the interfaces that they need, and its `.wit` file says which:
+
+  ```text
+  export proc now() -> i64 { time.now() }      // import wasi:clocks/wall-clock@0.2.0;
+  ```
+
+  A component whose exports only compute imports nothing.
+- Threads are `E3900`, and so are more than 16 parameters (a string counts as two) and an `extern proc` with a string.
+- What would end a program is a trap, without a message.
+- `main` is not in a component. [`--target wasi2`](#a-program-as-a-component) is for a whole program.
 
 ## Servers
 

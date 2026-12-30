@@ -1,15 +1,34 @@
-//! `vow build --target wasi`: programs for hosts of WASI preview 1, which is `node:wasi` here. That files, streams, arguments and
+//! `vow build --target wasi` and `--target wasi2`: programs for hosts of WASI preview 1, which is `node:wasi` here, and of WASI 0.2, which are
+//! wasmtime and jco if `VOW_WASMTIME` and `VOW_JCO` name them. That files, streams, arguments and
 //! clocks do what they do elsewhere is in `io.rs`; this is what only such a host has. With the path of `wasmtime` in `VOW_WASMTIME` some of it runs there, too.
 
 mod outside;
 
-use outside::{program, root, run, source, Dir, Ran, Target};
+use outside::{hosts_of_two, program, root, run, source, status_on, two, Dir, Program, Ran, Target};
 use std::process::Command;
 use vow_backend::Options;
 
-fn files(dirs: &str, dir: &Dir, input: &str) -> Ran {
+/// The hosts of both forms.
+fn hosts() -> Vec<Target> {
+    let mut all = vec![Target::Wasi];
+    all.extend(hosts_of_two());
+    all
+}
+
+/// A command that runs `p` with these directories: `NAME=PATH`, with commas between.
+fn with(p: &Program, target: Target, dirs: &str) -> Command {
+    if target.is_two() {
+        let dirs: Vec<&str> = dirs.split(',').filter(|d| !d.is_empty()).collect();
+        return two(&p.build(target), target, &dirs);
+    }
+    let mut c = p.command(target);
+    c.env("WASI_DIRS", dirs);
+    c
+}
+
+fn files(target: Target, dirs: &str, dir: &Dir, input: &str) -> Ran {
     let p = program("crates/cli/tests/outside/files.vow");
-    run(p.command(Target::Wasi).env("WASI_DIRS", dirs).current_dir(&dir.0), input.as_bytes())
+    run(with(p, target, dirs).current_dir(&dir.0), input.as_bytes())
 }
 
 /// A path belongs to the directory with the longest name that it begins with, by whole parts, and to nothing if there is none.
@@ -35,40 +54,42 @@ fn a_program_sees_the_directories_it_was_given() {
         // A name with a `/` at its end, and one that is relative beside one that is not.
         ("/a/=one,a=two", &[("/a/f", "ok 1"), ("a/f", "ok 3"), ("./a/f", "ok 3"), ("b", "13")]),
     ];
-    for (dirs, paths) in cases {
+    for (target, (dirs, paths)) in hosts().into_iter().flat_map(|t| cases.map(|c| (t, c))) {
         let encode = |s: &str| s.bytes().map(|b| format!("%{b:02x}")).collect::<String>();
         let input: String = paths.iter().map(|(path, _)| format!("read {} \n", encode(path))).collect();
-        let ran = files(dirs, &dir, &input);
+        let ran = files(target, dirs, &dir, &input);
         let want: String = paths.iter().map(|(_, r)| r.replace("ok ", "ok %3") + "\n").collect();
         let got = ran.text().lines().map(|l| if l.starts_with("ok ") && !l.contains('%') { l.replace("ok ", "ok %3") } else { l.into() });
-        assert_eq!(got.map(|l| l + "\n").collect::<String>(), want, "{dirs}: {}", String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(got.map(|l| l + "\n").collect::<String>(), want, "{target:?} {dirs}: {}", String::from_utf8_lossy(&ran.stderr));
     }
 }
 
 /// What is outside of the directories stays there, whatever the path.
 #[test]
 fn no_path_leads_out_of_a_directory() {
-    let dir = Dir::new("sandbox");
-    std::fs::create_dir(dir.path("in")).expect("directory");
-    std::fs::write(dir.path("secret"), "secret").expect("write");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink("../secret", dir.path("in/link")).expect("link");
-    // Without the link its name is one like any other.
-    let link = if cfg!(unix) { "link" } else { ".." };
-    let paths = ["../secret", "./../secret", "x/../../secret", link, "/../secret", "..", "../"];
-    let input: String = paths
-        .iter()
-        .flat_map(|p| [format!("read {p} \n"), format!("write {p} x\n"), format!("remove {p} \n"), format!("rename {p} got\n")])
-        .collect();
-    let ran = files(".=in", &dir, &input);
-    assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
-    assert_eq!(ran.text().lines().count(), input.lines().count());
-    for (line, answer) in input.lines().zip(ran.text().lines()) {
-        // The link itself is in the directory.
-        let own = line.starts_with("remove link") || line.starts_with("rename link");
-        assert!(own || answer.parse::<u32>().is_ok(), "{line}: {answer}");
+    for target in hosts() {
+        let dir = Dir::new(&format!("sandbox-{target:?}"));
+        std::fs::create_dir(dir.path("in")).expect("directory");
+        std::fs::write(dir.path("secret"), "secret").expect("write");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../secret", dir.path("in/link")).expect("link");
+        // Without the link its name is one like any other.
+        let link = if cfg!(unix) { "link" } else { ".." };
+        let paths = ["../secret", "./../secret", "x/../../secret", link, "/../secret", "..", "../"];
+        let input: String = paths
+            .iter()
+            .flat_map(|p| [format!("read {p} \n"), format!("write {p} x\n"), format!("remove {p} \n"), format!("rename {p} got\n")])
+            .collect();
+        let ran = files(target, ".=in", &dir, &input);
+        assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(ran.text().lines().count(), input.lines().count());
+        for (line, answer) in input.lines().zip(ran.text().lines()) {
+            // The link itself is in the directory.
+            let own = line.starts_with("remove link") || line.starts_with("rename link");
+            assert!(own || answer.parse::<u32>().is_ok(), "{target:?} {line}: {answer}");
+        }
+        assert_eq!(std::fs::read(dir.path("secret")).expect("read"), b"secret");
     }
-    assert_eq!(std::fs::read(dir.path("secret")).expect("read"), b"secret");
 }
 
 /// WASI has 64 bits without a sign for a time, and hosts give one before 1970 as if there were a sign.
@@ -211,34 +232,46 @@ fn the_wrong_direction() {
 fn streams_by_name() {
     let p = program("crates/cli/tests/outside/files.vow");
     let dir = Dir::new("streams");
-    let ran = run(
-        p.command(Target::Wasi).env("WASI_DIRS", ".=.").current_dir(&dir.0),
-        b"write %2fdev%2fstdout there%0a\nread %2fdev%2fnull \nread %2fdev%2fstdin \nlast",
-    );
-    assert!(ran.text().starts_with("there\n") && ran.text().contains("\n13\n"), "{}", ran.text());
-    assert_eq!(ran.status, Some(0));
-    let wc = program("examples/wc.vow");
-    let ran = run(wc.command(Target::Wasi).env("WASI_DIRS", "").arg("/dev/stdin").current_dir(&dir.0), b"a b\n");
-    assert_eq!((ran.status, ran.text()), (Some(0), "1 2 4 /dev/stdin\n"), "{}", String::from_utf8_lossy(&ran.stderr));
+    for target in hosts() {
+        let ran = run(
+            with(p, target, ".=.").current_dir(&dir.0),
+            b"write %2fdev%2fstdout there%0a\nread %2fdev%2fnull \nread %2fdev%2fstdin \nlast",
+        );
+        assert!(ran.text().starts_with("there\n") && ran.text().contains("\n13\n"), "{target:?}: {}", ran.text());
+        assert_eq!(ran.status, Some(0));
+        let ran = run(with(program("examples/wc.vow"), target, "").arg("/dev/stdin").current_dir(&dir.0), b"a b\n");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!((ran.status, ran.text()), (Some(0), "1 2 4 /dev/stdin\n"), "{target:?}: {said}");
+    }
 }
 
 /// The host gets the low eight bits of what `main` returns, and nothing is lost of what was printed before.
 #[test]
 fn status_and_output() {
     let dir = Dir::new("status");
-    for (result, status) in [(0, 0), (3, 3), (256, 0), (-1, 255), (300, 44)] {
+    // WASI 0.2 only has right and wrong.
+    for (target, (result, status)) in hosts().into_iter().flat_map(|t| [(0, 0), (3, 3), (256, 0), (-1, 255), (300, 44)].map(|r| (t, r))) {
         let p = source(&format!("status{result}.vow"), &format!("proc main() -> i64 {{\n  io.print_i64({result});\n  {result}\n}}\n"));
-        let ran = p.run::<&str>(Target::Wasi, &[], b"", &dir.0);
-        assert_eq!((ran.status, ran.text()), (Some(status), &format!("{result}\n")[..]));
+        let ran = p.run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.status, ran.text()), (Some(status_on(target, status)), &format!("{result}\n")[..]), "{target:?}");
     }
     let numbers = "proc main() -> i64 {\n  io.print_i64(-9223372036854775807 - 1);\n  io.print_i64(9223372036854775807);\n  io.print_i64(-10);\n  io.print_i64(10);\n  io.print_i64(-9);\n  0\n}\n";
-    let ran = source("numbers.vow", numbers).run::<&str>(Target::Wasi, &[], b"", &dir.0);
-    assert_eq!(ran.text(), "-9223372036854775808\n9223372036854775807\n-10\n10\n-9\n");
-    // An output that nobody can write to ends the program with status 1. This file is only open for reading.
     std::fs::write(dir.path("file"), "").expect("write");
-    let file = std::fs::File::open(dir.path("file")).expect("open");
-    let status = source("numbers.vow", numbers).command(Target::Wasi).stdout(file).status().expect("run");
-    assert_eq!(status.code(), Some(1));
+    for target in hosts() {
+        let ran = source("numbers.vow", numbers).run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!(ran.text(), "-9223372036854775808\n9223372036854775807\n-10\n10\n-9\n", "{target:?}");
+        // An output that nobody can write to ends the program with status 1.
+        let broken = match target {
+            // It says of every output that it was written to.
+            Target::Jco => continue,
+            // It says so of a file that is only open for reading, but not of one that is full.
+            Target::Wasmtime if cfg!(target_os = "linux") => std::fs::File::create("/dev/full").expect("open"),
+            Target::Wasmtime => continue,
+            _ => std::fs::File::open(dir.path("file")).expect("open"),
+        };
+        let status = source("numbers.vow", numbers).command(target).stdout(broken).status().expect("run");
+        assert_eq!(status.code(), Some(1), "{target:?}");
+    }
 }
 
 /// A sum that does not fit ends the program as elsewhere: what was printed before is there, then the message, and the status is 134.
@@ -254,6 +287,10 @@ fn a_sum_that_does_not_fit() {
         assert_eq!((here.status, here.text()), (Some(134), "before\n"), "{what}: {message}");
         assert!(message.contains(&format!("the {what} does not fit")), "{what}: {message}");
         // The native program is lowered without the places here.
+        for target in hosts_of_two() {
+            let ran = p.run::<&str>(target, &[], b"", &dir.0);
+            assert_eq!((ran.status, ran.text(), &ran.stderr[..]), (Some(1), "before\n", &here.stderr[..]), "{target:?} {what}");
+        }
         let place = format!("far-{what}.vow:1:25: ");
         assert_eq!((there.status, &*message), (Some(134), &*format!("{place}{}", String::from_utf8_lossy(&there.stderr))), "{what}");
         for options in [Options::default(), Options { optimize: false, ..Options::default() }] {
@@ -366,10 +403,12 @@ fn maps_have_a_secret() {
         panic!("{:?}", checked.diags);
     }
     let dir = Dir::new("secret");
-    let once = || source("secret.vow", text).run::<&str>(Target::Wasi, &[], b"", &dir.0).text().to_string();
-    let (a, b) = (once(), once());
-    let words: Vec<&str> = a.lines().collect();
-    assert!(words[0] == words[1] && words[0] != words[2] && a != b, "{a} {b}");
+    for target in hosts() {
+        let once = || source("secret.vow", text).run::<&str>(target, &[], b"", &dir.0).text().to_string();
+        let (a, b) = (once(), once());
+        let words: Vec<&str> = a.lines().collect();
+        assert!(words[0] == words[1] && words[0] != words[2] && a != b, "{target:?}: {a} {b}");
+    }
 }
 
 /// A command that runs a program in wasmtime, with the directory where it starts and nothing else.
@@ -450,4 +489,44 @@ fn the_outside_world_in_wasmtime() {
         "{}",
         String::from_utf8_lossy(&ran.stderr)
     );
+}
+
+/// The outside world of WASI 0.2: the same program does there what it does natively.
+#[test]
+fn the_outside_world_of_two() {
+    let p = program("crates/cli/tests/outside/files.vow");
+    let input = "write a hello\nread a \nappend a %20you\nread a \nnew a x\nnew b x\npatch a XY\nread a \ncopy a c\nread c \nread none \n\
+                 mkdir d \nmkdir d \nmkdirs d/e/f \nwrite d/g 1\nwrite d/a-longer-name 2\nlist d \nlist . \nlist a \nrmdir d \nrename c d/c\n\
+                 stat d \nstat d/c \nstat none \nexists d/c \nexists c \nremove d/c \nremove d/c \nread d \nread \n";
+    let native = Dir::new("native-of-two");
+    let want = p.run::<&str>(Target::Native, &[], input.as_bytes(), &native.0);
+    for target in hosts_of_two() {
+        let there = Dir::new(&format!("there-{target:?}"));
+        let ran = run(with(p, target, ".=.").current_dir(&there.0), input.as_bytes());
+        assert_eq!((ran.status, ran.text()), (Some(0), want.text()), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        // Names that are no text: WASI has no way to say them.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            std::fs::create_dir(there.path("odd")).expect("directory");
+            std::fs::write(there.path("odd").join(std::ffi::OsStr::from_bytes(b"\xff")), "").expect("write");
+            let ran = run(with(p, target, ".=.").current_dir(&there.0), b"read odd/%ff \nwrite odd/%ff x\nread a \n");
+            let lines: Vec<&str> = ran.text().lines().collect();
+            assert_eq!(lines, ["84", "84", "ok helXY%20you"], "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        }
+    }
+}
+
+/// Nothing that a program opens in WASI 0.2 stays with the host: 500 rounds with every kind of it, where the host holds only a few.
+#[test]
+fn nothing_is_left_with_the_host() {
+    let p = program("crates/cli/tests/outside/given_back.vow");
+    if hosts_of_two().is_empty() {
+        return;
+    }
+    let dir = Dir::new("given-back");
+    let mut c = Command::new(std::env::var_os("VOW_WASMTIME").expect("wasmtime"));
+    c.args(["run", "--allow-precompiled", "--dir", ".", "-S", "inherit-network,max-resources=20", "-S", "max-component-handles=20"]);
+    let ran = run(c.arg(p.build(Target::Wasmtime)).current_dir(&dir.0), b"");
+    assert_eq!((ran.status, ran.text()), (Some(0), "500"), "{}", String::from_utf8_lossy(&ran.stderr));
 }

@@ -109,7 +109,13 @@ enum How {
     SetWord,
     /// The number of the handle `args[0]`.
     Number,
+    /// Opens the addresses of the machine whose name is in the first `args[1]` bytes of `args[0]`, or is the error [`NO_RESOLVER`] where the
+    /// system does not have them.
+    Resolve,
 }
+
+/// `ENOSYS`: there is no such operation.
+const NO_RESOLVER: i64 = 38;
 
 pub(crate) struct Builtin {
     name: &'static str,
@@ -179,6 +185,8 @@ const BUILTINS: &[Builtin] = &[
     op("time.wait_once", 1, 1, Unlisted("it ends at a time that it is given"), SysOp::Sleep, &[K(1), K(1), Data(0, 0), K(0)], Done),
     op("random.fill_once", 7, 3, Unlisted("only while the system starts"), SysOp::Getrandom, &[At(0, 1), V(2), K(0)], Read(0, 2)),
     op("net.socket_once", 2, 2, No, SysOp::Socket, &[V(0), V(1), K(0)], Handle),
+    // A host answers later, to who reads.
+    Builtin { name: "net.resolve_once", params: 4, runtime: 2, keeps: No, how: Resolve },
     op("net.bind_once", 6, 3, No, SysOp::Bind, &[V(0), Data(1, 0), V(2)], Done),
     op("net.connect_once", 6, 3, Outside, SysOp::Connect, &[V(0), Data(1, 0), V(2)], Done),
     op("net.listen_once", 2, 2, No, SysOp::Listen, &[V(0), V(1)], Done),
@@ -377,6 +385,7 @@ impl Lowerer<'_> {
                     return Ok(call(f, vec![data(&v[0], v[1].clone()), data(&v[2], v[3].clone()), int(0), v[4].clone()]));
                 }
                 ReadText => Read(1, 2),
+                Resolve => Handle,
                 Op(_, _, give) | Address(_, _, _, give) => give,
             };
             let out = l.outcome(b.name, give, want, span)?;
@@ -427,6 +436,14 @@ impl Lowerer<'_> {
                         })
                     })
                 }),
+                Resolve => {
+                    let result = match l.fns.host_of_two {
+                        true => call(l.fns.resolver(), vec![data(&v[0], int(0)), v[1].clone()]),
+                        false => int(-NO_RESOLVER),
+                    };
+                    let handle = l.fns.handle();
+                    given(cx, call(handle, vec![result]), Handle, None, &out, &v)
+                }
                 Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail | SetWord | Number | End | Pair(..) => {
                     return Err(internal(span, b.name, "has no result type"))
                 }
@@ -516,6 +533,11 @@ fn perform(cx: &mut Cx, op: SysOp, args: Vec<Expr>, give: Give, after: After, ou
         After::Free(e) => (result, Some(e)),
         After::Nothing => (result, None),
     };
+    given(cx, result, give, free, out, v)
+}
+
+/// Gives the result of an operation the form the library sees. `free`: what is done with it before that.
+fn given(cx: &mut Cx, result: Expr, give: Give, free: Option<Expr>, out: &Outcome, v: &[Expr]) -> Expr {
     cx.bind(result, |cx, r| {
         let ty = Ty::Data(out.ty);
         let code = sub(int(0), r.clone());

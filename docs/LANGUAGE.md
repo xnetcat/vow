@@ -2739,8 +2739,11 @@ Lowering (`crates/lower`) does this:
 as `wasm` in Node does. A program that reaches a socket, a `spawn` or a channel is `E3900` there, and a `par let` runs in order
 ([`WEB.md`](WEB.md#a-module-for-wasi)).
 
-`--target component` makes a component of the exports, with a `.wit` file beside it. A program whose exports reach the streams, files,
-clocks, `spawn` or a channel is `E3900` there; hash maps are allowed. A host may drop a value of an owned type at any time, which frees it as a `?` would
+`--target wasi2` makes a component of a program with a `main`, for hosts of WASI 0.2. It has what `wasi` has, and sockets and channels; `spawn` is
+`E3900` ([`WEB.md`](WEB.md#a-program-as-a-component)).
+
+`--target component` makes a component of the exports, with a `.wit` file beside it, which names the interfaces of WASI 0.2 that they need. `spawn` is
+`E3900` there, too. A host may drop a value of an owned type at any time, which frees it as a `?` would
 (6.9), so an export with an owned type that no function frees is `E3900`, too ([`WEB.md`](WEB.md#a-component)).
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
@@ -2835,7 +2838,7 @@ unless `VOW_THREADS` is set. `vow lsp` uses one thread.
 
 ```sh
 vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES] [--no-validate]] [--json] [--watch] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|wasi|wasi2|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
 vow run FILE|URL [--window] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
@@ -3510,7 +3513,7 @@ code is missing here):
 | `E3070` | Two `compile fn`s for one function, or one whose second function needs the first while it runs (5.15) |
 | `E3071` | A `compile fn` that replaces a function of another package or of the library (5.15) |
 | `E3072` | A `compile fn` whose second function has a sum that can end the program, where the first has none (5.15) |
-| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world or a type that nothing frees in a component |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket for WASI preview 1, a thread for WASI and in a component, a type that nothing frees in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |

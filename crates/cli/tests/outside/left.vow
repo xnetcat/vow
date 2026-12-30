@@ -1,0 +1,85 @@
+// Connections that are closed while the other side does not read yet: nothing is lost, and closing does not wait.
+import "std/http.vow";
+import "std/task.vow";
+
+proc s.big(n: i64, s: Str) -> Str {
+  loop (i: i64 = 0, s: Str = s) -> Str {
+    if i < n {
+      let t = $"{s}{s}";
+      Str.drop(s);
+      continue(i + 1, t)
+    } else {
+      break(s)
+    }
+  }
+}
+proc s.fill(ref h: io.Handle, ref t: Str) -> i64 {
+  let n = Str.len(t);
+  loop (sum: i64 = 0, rounds: i64 = 0) -> i64 {
+    match io.write_text_once(h, t, 0, n) {
+      ok(k) => continue(sum + k, rounds + 1),
+      error(code) => break(sum),
+    }
+  }
+}
+proc s.count(h: io.Handle) -> i64 {
+  loop (r: io.Reader = io.reader(h), sum: i64 = 0, rounds: i64 = 0) -> i64 {
+    match io.fill(r) {
+      some(r) => {
+        let mk(r, t) = io.take(r, "", 100000);
+        let n = Str.len(t);
+        Str.drop(t);
+        continue(r, sum + n, rounds + 1)
+      },
+      end(r) => {
+        io.close_reader(r);
+        break(sum)
+      },
+      error(r, code) => {
+        io.close_reader(r);
+        break(0 - code)
+      },
+    }
+  }
+}
+proc s.one(ref l: net.Listener, a: net.Address, ref t: Str, n: i64) -> i64 {
+  if n == 0 {
+    0
+  } else {
+    let ok(c) = net.connect(a, 1000000000) else { error(code) => code };
+    let ok(s) = net.accept(l) else {
+      error(code) => {
+        io.close(c);
+        code
+      },
+    };
+    net.set_timeouts(s, 0, 20000000);
+    let sent = s.fill(s, t);
+    io.close(s);
+    let r = s.one(l, a, t, n - 1);
+    let got = s.count(c);
+    if got == sent {
+      r + 1
+    } else {
+      print_line($"{n}: {sent} sent, {got} came");
+      r
+    }
+  }
+}
+proc main() -> i64 {
+  let ok(l) = net.listen(net.local(0)) else { error(code) => code };
+  let ok(a) = net.listener_address(l) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  let t = s.big(17, "x");
+  let from = time.monotonic();
+  let n = s.one(l, a, t, 20);
+  let took = i64.div(time.monotonic() - from, 1000000000);
+  print_line(if took < 5 { $"{n} whole" } else { $"{n} whole, {took} s" });
+  Str.drop(t);
+  net.close_listener(l);
+  0
+}
