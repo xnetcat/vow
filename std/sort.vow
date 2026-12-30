@@ -2173,7 +2173,9 @@ fn sort.sorted_as(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T), stable: Bool
 
 // Sorts `v` in place, in O(n log n) steps whatever it holds. `le(x, y)` says whether `x` may
 // stand before `y`. Elements that may stand before each other can end up in any order.
-fn sort.sorted(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le) -> sort.Sorted(T, le, v) {
+fn sort.sorted(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le) -> sort.Sorted(
+  T, le, v
+) {
   sort.sorted_as(v, le, false)
 }
 
@@ -2185,7 +2187,9 @@ fn sort.vec(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le) -> v
 
 // The same, but elements that may stand before each other keep their order: that is
 // `sort.stable_keeps` of `std/laws/sort.vow`. It takes no memory either, but more time.
-fn sort.stable_sorted(ghost T: Own, v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le) -> sort.Sorted(T, le, v) {
+fn sort.stable_sorted(
+  ghost T: Own, v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le
+) -> sort.Sorted(T, le, v) {
   sort.sorted_as(v, le, true)
 }
 
@@ -2380,7 +2384,9 @@ fn sort.sorted_array(
 }
 
 // The same without the proofs.
-fn sort.array(ghost T: Type, ghost n: i64, a: Array(T, n), le: sort.Compare(T) by std.Ord.le) -> Array(T, n) {
+fn sort.array(
+  ghost T: Type, ghost n: i64, a: Array(T, n), le: sort.Compare(T) by std.Ord.le
+) -> Array(T, n) {
   let sorted(w, swaps) = sort.sorted_array(a, le);
   w
 }

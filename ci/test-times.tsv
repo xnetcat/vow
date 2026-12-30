@@ -68,6 +68,7 @@ vow-recheck:test:fuzz	21	21
 vow-cli:test:overflow	20	16
 vow-cli:test:view	20	24
 vow-cli:test:effects	19	17
+vow-cli:test:by	50	50
 vow-cli:test:kit	19	8
 vow-cli:test:simd_laws	19	15
 vow-backend:test:sums	18	30

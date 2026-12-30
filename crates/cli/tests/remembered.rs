@@ -234,6 +234,9 @@ proc test.thread() -> Bool { spawn quiet(4); true }
 proc test.a_hash() -> Bool { i64.and(P.word(P.p(3, true)), 1) >= 0 }
 proc test.text_hash() -> Bool { table.hash_str("a") != 0 }
 proc test.nested_hash() -> Bool { Q.hash(Q.q(P.p(1, false), 2)) != 0 }
+fn key(ghost K: Own, ref k: K) -> i64 where K: table.Key { table.Key.hash(k) }
+proc test.key_hash() -> Bool { table.Key.hash("a") != 0 }
+proc test.any_key_hash() -> Bool { key(3) != key(4) }
 proc test.index() -> Bool {
   match map.set(i64, map.new(i64), "k", 1) { table(keys, values, index, _) => { let r = vec.len(i64, index) > 0; let u = vec.free_all(Str, keys, Str.drop); let u = vec.drop(i64, values); let u = vec.drop(i64, index); r } }
 }
@@ -266,9 +269,9 @@ fn what_depends_on_the_outside_always_runs() {
     let first = test_in(&dir, &["t.vow"]);
     assert_eq!(first.status, Some(0), "{}{}", first.stdout, first.stderr);
     let mut want = said(&first);
-    assert_eq!(want.len(), 20);
+    assert_eq!(want.len(), 22);
     // Those that keep a hash inside of a map or a picture and do not look at it have nothing outside.
-    for (line, name) in want[17..].iter_mut().zip(["picture", "parts", "map"]) {
+    for (line, name) in want[19..].iter_mut().zip(["picture", "parts", "map"]) {
         assert!(line.starts_with(&format!("t.vow: test.{name}:")) || line.starts_with(&format!("t.vow: test.{name} ")), "{line}");
         *line = line.replace(" ran", " unchanged");
     }

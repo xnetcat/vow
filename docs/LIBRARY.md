@@ -456,7 +456,7 @@ proc main() {
   let m = ordmap.set(ordmap.new(i64, i64), 1, 2000);
   let m = ordmap.set(ordmap.set(m, 50, 1500), 100, 1200);
   let amount = 70;
-  let price = ordmap.read(m, ordmap.floor(m, amount), fn(from, price) => price);
+  let price = ordmap.read(ordmap.floor(m, amount), fn(from, price) => price);
   match price { none => Unit.unit, some(p) => print_line(p) };
   ordmap.free(m, fn(k) => Unit.unit, fn(v) => Unit.unit);
 }
