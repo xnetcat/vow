@@ -1606,7 +1606,8 @@ proc main() -> i64 {
 
 ### `std/path.vow`
 
-Names of files as text; nothing here looks at the disk.
+Names of files as text; nothing here looks at the disk. `/` stands between the names, on every system: use it for names that mean the same everywhere, as in an archive or on a page. For files that a
+program opens, `fs.resolve`, `fs.name` and the others of [`std/fs.vow`](IO.md) read a name as the system does, on Windows with [`std/winpath.vow`](#stdwinpathvow).
 
 | Function | What it does |
 |---|---|
@@ -1629,6 +1630,32 @@ proc serve(ref name: Str) {
 proc main() {
   serve("./x/../a.txt");
   serve("x/../../secret");
+}
+```
+
+### `std/winpath.vow`
+
+Names of files as Windows reads them: with a disk, a machine, `\` and `/`. It is the same on every system, so a server on Linux can take a name from Windows apart, and what comes out has `/` between the names.
+
+| Function | What it does |
+|---|---|
+| `winpath.is_absolute(p)` | Whether `p` has a disk or a machine and begins at its root: `C:\a`, `\\server\share\a`. `\a` and `C:a` do not: what they mean depends on where the program is. |
+| `winpath.normal(p)` | The shortest path that means the same: `C:/b` for `C:\a\..\b\`. |
+| `winpath.join(dir, name)`, `winpath.resolve(dir, p)` | As in `std/path.vow`. In `C:\w`, `\a` is `C:/a`, `C:a` is `C:/w/a`, and `D:\a` is `D:/a`. |
+| `winpath.name(p)`, `winpath.parent(p)` | `c.txt` and `C:/a` of `C:\a\c.txt`. |
+| `winpath.relative(from, to)` | The way from one directory to another. None between two disks. Letters from A to Z are the same large and small. |
+| `winpath.slashes(p)` | `p` with `/` for each `\`, and nothing else changed but a `\\?\` in front that says nothing. |
+
+```vow
+import "std/winpath.vow";
+
+// prints: C:/work/notes/a.txt
+// prints: a.txt
+// prints: \\server/share/b
+proc main() {
+  print_line(winpath.resolve("C:\\work\\src", "..\\notes\\a.txt"));
+  print_line(winpath.name("C:\\work\\a.txt"));
+  print_line(winpath.normal("\\\\server\\share\\a\\..\\b"));
 }
 ```
 

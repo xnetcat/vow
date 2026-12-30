@@ -98,6 +98,11 @@ An argument has to fit. `count.crc(0, s, 4294967296)` is refused, since `c.uint`
 that it is not negative. A `c.ulong` of 2^63 or more is a negative number in Vow, and a `c.size` in a struct
 that C gives and that is so large ends the program.
 
+`long` has 64 bits on Linux and macOS and 32 on Windows. `c.long` and `c.ulong` are numbers of 64 bits in Vow on every system, so the same program checks and builds for all of them.
+On Windows a number that does not fit ends the program where it goes to C, with status 133 and `a number does not fit into a `long` of C, which has 32 bits on Windows`. No proof says that it
+fits: ask with `if` where it matters, or use `i64` for a `long long` or an `int64_t`. An `extern "C" type` with a `c.long` in it has the layout of the system.
+Only memory that a library reads in place cannot have one there: an `export` with an `Array(T, n)` or a `ptr.To(T)` of such a `T` is refused for Windows (`E3015`).
+
 ### Pointers to one value
 
 | Parameter | C gets | The caller |
@@ -175,27 +180,36 @@ extern "C" proc t.each(
 - C may call it on a thread that the program started, `main` included. On any other thread the program ends with status 133 and a message.
 - A null pointer for a `c.in(T)` ends the program with status 133 and a message.
 - An exception of C++ or Objective-C, a `longjmp`, `pthread_exit` or the cancellation of a thread must not pass through a proc. An exception that gets
-  there ends the program.
+  there ends the program. On Windows it does so with status 133 and a message.
 
 ## Libraries
 
 The first string of a declaration names a library, as `-l` does for a linker. Which file that is stands in `vow.pkg`:
 
 ```text
-link NAME macos "PATH" linux "SONAME"
+link NAME macos "PATH" linux "SONAME" windows "FILE"
 ```
 
 Without a line for it:
 
 - on macOS `"c"` and `"m"` are the C library, a name with a capital letter is a framework of the system (`"AppKit"`), and any other name is `/usr/lib/libNAME.dylib`;
-- on Linux `"c"` and `"m"` are the C library, and any other name is `E4046`, because the file name has a version in it that you have to choose.
+- on Linux `"c"` and `"m"` are the C library, and any other name is `E4046`, because the file name has a version in it that you have to choose;
+- on Windows `"c"` and `"m"` are `ucrtbase.dll`, the C library of Windows 10 and later, and any other name is `NAME.dll`.
+
+On Windows a `FILE` without a directory is looked for beside the program, then in the directory of the system, then in those of `PATH`, and never in the current directory. One with a directory
+(`"C:/sdk/bin/foo.dll"`, with `/`) is that file. If a library or a function is missing, the program ends before `main` with status 127 and says which:
+`the library foo.dll is not there, or one that it needs`.
 
 All functions are looked up before the program starts. If a library or a function is missing, the loader says which, and
 nothing of the program runs. A program that calls no C is linked as before: on Linux it is static.
 
 An executable for Linux that calls C needs the C library of GNU (Debian, Ubuntu, Fedora, Arch). On a system with another one (Alpine) it does not start.
 
-What the program has printed is held back in a buffer of its own, so its order with what C prints is not fixed. Both are written at the end.
+What the program has printed is held back in a buffer of its own, so its order with what C prints is not fixed. Both are written at the end. When C ends the process itself with
+`exit`, what Vow holds back is lost.
+
+On Windows a program whose threads call C is possible, too; on Linux `spawn` in a program that calls C is `E3900`. What C prints there has the ends of lines of Windows, and what Vow prints does not.
+The functions of the C library with a format (`printf`, `snprintf`, `sscanf`) are no functions of `ucrtbase.dll`, only of the headers: Vow has those itself, for the names of C99.
 
 ## Objective-C
 
@@ -245,7 +259,21 @@ vow build series.vow --emit obj        # series.o, an object file
 cc main.c libseries.a -o main
 ```
 
-`--target` can be `linux-x86_64`, `linux-arm64` or `macos-arm64`, on any machine. `examples/library` has a library and programs in C, Rust, Python and Swift that
+For Windows the files have the names of Windows:
+
+```bat
+vow build series.vow --emit shared --target windows-x86_64
+rem series.dll, and series.dll.lib for the linker
+cl /MD main.c series.dll.lib
+vow build series.vow --emit lib --target windows-x86_64
+rem series.lib, a static library, with a name of its own beside the other one
+cl /MD main.c series.lib
+```
+
+`cl /MD` and `clang -fms-runtime-lib=dll` use the C library that a DLL of Vow takes its memory from. With another one (`/MT`, or `/MDd` for tests) `free` belongs to another library than the `malloc` of a
+result: link `series.lib` or `series.obj` there, which take both from the program.
+
+`--target` can be `linux-x86_64`, `linux-arm64`, `macos-arm64` or `windows-x86_64`, on any machine. `examples/library` has a library and programs in C, Rust, Python and Swift that
 use it.
 
 ### What a function looks like
@@ -472,23 +500,26 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
   that made it, and what large blocks took goes back to the system some time after they are freed. The addresses stay taken until the process ends, also after `dlclose`.
 - `env.args` and `env.var` give what the process has that uses the library.
 - On Linux the process needs the C library of GNU.
+- A DLL that another program loads and lets go of again and again leaves no memory behind: `FreeLibrary` gives all of it back. No thread may be in the library then.
+- A library for Windows names the DLLs that it calls without a directory, and Windows looks for them where the program looks for its own. A `link` with a directory is an error there.
+- A full stack in a DLL ends the process with `0xC00000FD`: the library has no handler that says more.
 - A process can have any number of libraries made by Vow, and they can call each other through C. Each has a memory of its own.
-- The memory is where the system finds room. On x86-64 a library reaches it through the segment register `gs`. Each function sets it, and gives back
+- The memory is where the system finds room. On x86-64 Linux a library reaches it through the segment register `gs`. Each function sets it, and gives back
   what was there when it returns. C that a library calls sees the value of the library.
 
 ## How a call is made
 
 The compiler makes a small function, a *stub*, for each declared one that is reached. It moves the arguments from the registers of Vow's
-own convention to those of C (AAPCS64, Apple's variant of it, or System V for x86-64), aligns the stack, calls through a pointer that the loader has filled in, and turns the result back.
+own convention to those of C (AAPCS64, Apple's variant of it, System V for x86-64, or that of Microsoft on Windows), aligns the stack, calls through a pointer that the loader has filled in, and turns the result back.
 When all arguments are numbers in registers, a call costs a few moves more than one in C, and the look at the register with the mode for floats
 (`mxcsr`, `fpcr`): about half a nanosecond on ARM64, and up to four on x86-64.
-`crates/backend/src/cabi.rs` says which part of a value goes where, `a64c.rs` and `x86c.rs` write the code, and `macho.rs` and `elfdyn.rs` the tables of the loader.
+`crates/backend/src/cabi.rs` says which part of a value goes where, `a64c.rs` and `x86c.rs` write the code, and `macho.rs`, `elfdyn.rs` and `x86win/pe.rs` the tables of the loader.
 `crates/cli/tests/ffi/lib.c` is a library that the C compiler of the system builds in the tests, with a function for each of these cases.
 
-For a library, `library.rs` says what happens before and after each of its functions, and `object.rs` writes object files and archives.
+For a library, `library.rs` says what happens before and after each of its functions, and `object.rs` writes object files and archives, those for Windows `x86win/coff.rs`.
 `crates/lower/src/side.rs` says what an `export` is in C, and `cross.rs` writes the tests and the conversions around it.
 A pointer of C is an address of the program: the distance from the start of its memory, which can be negative. So an array of C is read with the instructions for one of Vow. A library that uses memory of C (an
 array, a `ptr.To`, a part of a result that goes to a pointer) has no bounds tests in the code of `--no-opt` either. A program that needs them, one with an `axiom`, is refused as such a library.
-On x86-64 the code of a function reaches the memory through `gs`. `segment` in `x86opt.rs` ends the compiler with an error if an access does not say that it is one
+On x86-64 Linux the code of a function reaches the memory through `gs`, and on Windows through `r15` ([how](internals/windows.md#calls-of-c)). `segment` in `x86opt.rs` ends the compiler with an error if an access does not say that it is one
 to the memory, in every program. The tests that make up programs also build some of them as a library, load it, and compare what it prints with the interpreter
 (`crates/backend/tests/common/library.rs`).

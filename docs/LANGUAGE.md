@@ -2680,7 +2680,7 @@ Lowering (`crates/lower`) does this:
 | Sockets, so `net` and `http` | yes | yes | yes | in workers | `io.unsupported()` |
 | `extern proc` | `E3900` when reached | `E3900` when reached | `E3900` when reached | yes | yes |
 | `extern "C" proc` ([`FFI.md`](FFI.md)) | yes, without threads | yes, on Linux without threads | yes | `E3900` when reached | `E3900` when reached |
-| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | no | yes | yes |
+| `export` | in a library (`--emit`) | in a library, but not for `macos-x86_64` | in a library | yes | yes |
 | `spawn`, channels | yes | yes | yes | in workers | in workers, on a page that may share memory |
 | `par let` | in threads | in threads | in threads | runs in order, or in workers (`--threads`) | runs in order, or in workers (`--threads`) |
 

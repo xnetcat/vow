@@ -904,8 +904,8 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
         }
         (Cmd::Build, Some(target)) => {
             return match (args.emit, ran.files.as_slice()) {
-                (Some(kind), [(_, bytes), (name, header)]) => {
-                    write_library(args, ran, (kind, bytes), (name, header), &output_path(args, target))
+                (Some(kind), [(_, bytes), (name, header), import @ ..]) => {
+                    write_library(args, ran, (kind, bytes), (name, header), import, &output_path(args, target))
                 }
                 _ => write(args, ran, target, there),
             }
@@ -961,8 +961,15 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
     ExitCode::SUCCESS
 }
 
-/// Writes a library, and its header beside it.
-fn write_library(args: &Args, ran: &Ran, (kind, bytes): (library::Kind, &[u8]), (name, text): (&str, &[u8]), out: &Path) -> ExitCode {
+/// Writes a library, and beside it its header and what else a linker needs, the `import` library of a DLL.
+fn write_library(
+    args: &Args,
+    ran: &Ran,
+    (kind, bytes): (library::Kind, &[u8]),
+    (name, text): (&str, &[u8]),
+    import: &[(String, Vec<u8>)],
+    out: &Path,
+) -> ExitCode {
     let header = out.with_file_name(name);
     if header == out {
         complain!("vow: {} is where the header goes; choose another -o", out.display());
@@ -974,15 +981,17 @@ fn write_library(args: &Args, ran: &Ran, (kind, bytes): (library::Kind, &[u8]), 
         return ExitCode::from(2);
     }
     let mode = if kind == library::Kind::Shared { 0o755 } else { 0o644 };
-    for (path, bytes, mode) in [(out, bytes, mode), (&header, text, 0o644)] {
-        if let Err(e) = write_file(path, bytes, mode) {
+    let import: Vec<_> = import.iter().map(|(name, bytes)| (out.with_file_name(name), &bytes[..], 0o644)).collect();
+    for (path, bytes, mode) in [(out.to_path_buf(), bytes, mode), (header, text, 0o644)].iter().chain(&import) {
+        if let Err(e) = write_file(path, bytes, *mode) {
             complain!("vow: cannot write {}: {e}", path.display());
             return ExitCode::from(2);
         }
     }
     show(ran);
     if !args.json {
-        say!("wrote {} ({} bytes), and {name} beside it", out.display(), bytes.len());
+        let more: String = ran.files.iter().skip(2).map(|(name, _)| format!(" and {name}")).collect();
+        say!("wrote {} ({} bytes), and {name}{more} beside it", out.display(), bytes.len());
     }
     say_counts(args);
     ExitCode::SUCCESS

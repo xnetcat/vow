@@ -40,14 +40,12 @@ A program does the same as on the other targets. What of Windows shows through:
 
 ## What is missing
 
-- Calls of C and libraries for C (`E4070`), and windows for `std/ui` (`--window` is refused).
+- Windows for `std/ui` (`--window` is refused).
 - Of locks of files, what `LockFileEx` cannot do: see the table above.
 - What a process that is ended from outside with `TerminateProcess`, as by the task manager, leaves at a console: its settings stay as `std/term.vow` made them. Every other
   end restores them, also a panic and a full stack.
 - A program that is just starting in a terminal of `std/pty.vow` when the program with the window ends: on Windows 11 24H2 and Server 2025 nobody ends it.
-- `term.suspend` (`Ctrl+z`): Windows has no jobs of a shell that stop and go on.
-- `path` functions for names as Windows writes them. `path.name` of `src\main.vow` is all of it, and `path.resolve(dir, "C:/x")` is a path in `dir`. `fs.from_system` turns
-  the `\` of an argument into `/` first.
+- A way to stop a program as `Ctrl+z` does: Windows has no jobs of a shell. `term.suspend` gives the terminal back as it is, and `term.can_suspend()` is `false`.
 
 ## How it works
 
@@ -99,14 +97,39 @@ A routine of `x86win.rs` leads from the registers of Vow to those of the Microso
 - *A terminal for a program* is a ConPTY between two pipes. A thread waits for each program in it and closes the ConPTY after the last one, since only then the output ends. When the window goes first,
   the same thread ends the program after 6 seconds: Windows tells the programs of a console that it is closed, but does not reach one that is just starting.
 
-**The file.** `x86win/pe.rs` writes it. `.text` has no address that the loader would change, and nothing that can be written can be run.
+### Calls of C
+
+`cabi.rs` has the convention of Microsoft beside those of System V and ARM64: the first four arguments by their position in `rcx`, `rdx`, `r8`, `r9` or `xmm0` to `xmm3`, a float behind `...` in both, a struct of
+1, 2, 4 or 8 bytes as a number and any other one as the address of a copy, and 32 bytes for C above the return address. The tests compare it with what clang does for `x86_64-pc-windows-msvc`, on random signatures in both
+directions (`crates/cli/tests/c_signatures.rs`).
+
+- The DLLs of a program are no imports of the file. `bind` in `system.rt` loads them before `main` and fills a table with the addresses, so that a missing one gives a message and not a window of Windows. A call goes
+  through that table.
+- A proc that C calls, and a stub that calls C, keep `rdi`, `rsi`, `rbx`, `rbp`, `r12` to `r15` and `xmm6` to `xmm15`. They have unwind data with a handler: an exception or a `longjmp` that reaches it ends
+  the program with a message.
+- `r15` holds the start of the memory only while Vow runs. C keeps it, but a function that C calls cannot count on it: it reads the start from the state, which it finds relative to itself.
+
+### Libraries
+
+`x86win/library.rs` lays out a library, `pe.rs` writes the DLL and `coff.rs` object files, archives and import libraries.
+
+- There is no register for the memory as `gs` on Linux is. Each function of the library loads `r15` from its own data and gives C its value back, so two libraries in a process do not know of each other.
+- `enter_library` and `leave_library` in `system.rt` hold the lock: an `SRWLOCK`, the number of the thread that has it and how often. The first call makes the memory.
+- `loaded` is the `DllMain`. When the library is unloaded, it gives the memory back. A library installs no handler of exceptions.
+- What a DLL calls is in its import table. In an object file each function of C is an external name, and `.drectve` names the libraries of the system for the linker.
+- The object says that it knows Control Flow Guard (`@feat.00`, `.gfids$y`), so a program with `/guard:cf` can be linked with it.
+
+### The file
+
+`x86win/pe.rs` writes it. `.text` has no address that the loader would change, and nothing that can be written can be run.
 
 ## Safety
 
 - `DYNAMICBASE`, `HIGHENTROPYVA` and `NXCOMPAT` are set.
 - Control Flow Guard: the file lists the functions that may be called by address. The calls that the runtime makes through an address ask
   Windows first. Those of a program through its tables of functions stay inside of the table by their check, as on every target.
-- Libraries are loaded only from the directory of the system, so a `ws2_32.dll` next to the program is not used.
+- The runtime loads libraries only from the directory of the system, so a `ws2_32.dll` next to the program is not used. The DLLs that a program names itself are looked for beside it first ([where](../FFI.md#libraries)),
+  and never in the current directory.
 - Every function has unwind data, so a debugger or a profiler can walk the stack. The hand-written routines of `x86rt.rs` and `x86par.rs` have none; a
   walk that begins inside of one of them goes wrong.
 
@@ -124,3 +147,6 @@ A routine of `x86win.rs` leads from the registers of Vow to those of the Microso
 `crates/cli/tests/windows.rs` reads the files that the compiler writes on every system. On Windows `python3 ci/test.py` runs the tests that need no
 other tools of Unix, among them all that compare compiled programs with the interpreter, and `crates/backend/tests/sys.rs`, which gives the same thousands of
 operations on files to Windows and to the model of Linux in `crates/backend/src/world.rs`.
+
+The tests of C (`ffi`, `c_signatures`, `exports`, `library`) run programs for Windows on Linux on x86-64, too, if `clang` and `lld-link` are there. `crates/cli/tests/windows_host/host.c` loads them: it has the
+few functions of the system that these tests need, with the convention of Microsoft. It is no Windows: what depends on the system is tested on Windows.

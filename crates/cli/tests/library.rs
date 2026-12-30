@@ -927,6 +927,31 @@ fn libraries_for_other_systems() {
     }
 }
 
+/// A DLL has its import library beside it, which is written again with it, also when other functions are in it.
+#[test]
+fn the_import_library_follows_the_dll() {
+    let dir = TempDir::new("import");
+    for (src, names) in [
+        ("export fn f(n: i64) -> i64 { n }", &["p_f"][..]),
+        ("export fn g(n: i64) -> i64 { n }\nexport fn h() -> i64 { 1 }", &["p_g", "p_h"]),
+    ] {
+        std::fs::write(dir.path("p.vow"), src).expect("write");
+        let built = vow(&["build", s(&dir.path("p.vow")), "--emit", "shared", "--target", "windows-x86_64"]);
+        assert_eq!(built.status, Some(0), "{}", built.stderr);
+        assert!(
+            built.stdout.contains("p.dll (") && built.stdout.contains(" bytes), and p.h and p.dll.lib beside it\n"),
+            "{}",
+            built.stdout
+        );
+        let bytes = std::fs::read(dir.path("p.dll.lib")).expect("read");
+        assert!(bytes.starts_with(b"!<arch>\n"));
+        for name in ["p_f", "p_g", "p_h"] {
+            let symbol = format!("\0__imp_{name}\0");
+            assert_eq!(bytes.windows(symbol.len()).any(|w| w == symbol.as_bytes()), names.contains(&name), "{name}");
+        }
+    }
+}
+
 /// A terminal that a library holds stays so until the library lets go of it, or the process ends: not only until C runs again. The
 /// memory of the host is not that of the library, whose process that watches gives its own back.
 #[cfg(unix)]

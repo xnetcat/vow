@@ -608,6 +608,58 @@ fn a_size_that_is_no_number() {
     }
 }
 
+/// A `long` in a struct of an `export` is one of C, whose width is that of the system, by value and through a function of C. One that does not
+/// fit into 32 bits on Windows ends the process. An array of them is read in place, which it cannot be there: Vow has 64 bits in its memory.
+#[test]
+fn a_long_in_an_export() {
+    let dir = TempDir::new("long");
+    std::fs::write(dir.path("vow.pkg"), "package l\nversion 0.1.0\nffi\n").expect("write");
+    let vow_source = "extern \"C\" type l.L { l(c: i64, a: c.long, b: c.ulong) }\n\
+        extern \"C\" proc l.none(l: l.L) = \"c\" \"abort\";\n\
+        proc weigh(l: l.L) -> i64 { let l(c, a, b) = l; a + b * 10 + c * 100 }\n\
+        export proc l.sum(x: i64, l: l.L) -> i64 { x + weigh(l) }\n\
+        export proc l.give(n: i64) -> l.L { l.L.l(n, n, 2) }\n\
+        export proc l.ask(n: i64, f: proc(l: l.L) -> l.L) -> i64 { weigh(f(l.L.l(7, n, 0))) }\n";
+    std::fs::write(dir.path("l.vow"), vow_source).expect("write");
+    let c = "#include \"l.h\"\n#include <stdio.h>\n#include <string.h>\n\
+        static l_L turn(void *data, l_L l) { (void)data; l_L r = {l.a, (long)l.c, 1}; return r; }\n\
+        int main(int argc, char **argv) {\n    int64_t big = (int64_t)1 << 40;\n\
+        \x20   if (argc > 1 && !strcmp(argv[1], \"give\")) { l_L l = l_give(big); printf(\"%d\\n\", (int64_t)l.a == big); return 0; }\n\
+        \x20   if (argc > 1) { printf(\"%d\\n\", l_ask(big, turn, NULL) == big * 100 + 17); return 0; }\n\
+        \x20   l_L a = {3, -1, 4000000000u}, g = l_give(-7);\n\
+        \x20   printf(\"%lld %d %lld\\n\", (long long)l_sum(5, a), g.a == -7 && g.b == 2 && g.c == -7,\n\
+        \x20          (long long)l_ask(-3, turn, NULL));\n}\n";
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    for target in targets() {
+        for options in [&[][..], &["--no-opt"]] {
+            let object = emit(target, &dir, "l.vow", options);
+            let exe = compile(target, &dir, &dir.path("main.c"), &object, "main", &["-O1"]);
+            let run = |arguments: &[&str]| {
+                let out = run_cmd(c::command(target, &exe).args(arguments), TIME);
+                (out.status, out.stdout, out.stderr)
+            };
+            assert_eq!(run(&[]), (Some(0), "40000000304 1 -283\n".to_string(), String::new()), "{target} {options:?}");
+            for what in ["give", "ask"] {
+                let far = "a number does not fit into a `long` of C, which has 32 bits on Windows\n";
+                let want = if c::system(target) == "windows" { (Some(133), "", far) } else { (Some(0), "1\n", "") };
+                let (status, out, err) = run(&[what]);
+                assert_eq!((status, &out[..], &err[..]), want, "{target} {what} {options:?}");
+            }
+        }
+        let row =
+            format!("{vow_source}export proc l.first(n: i64, ref a: Array(l.L, n)) -> i64 {{ if 0 < n {{ weigh(a[0]) }} else {{ 0 }} }}\n");
+        std::fs::write(dir.path("row.vow"), row).expect("write");
+        let out = vow(&["build", s(&dir.path("row.vow")), "--emit", "obj", "--target", target]);
+        let refused = out.stderr.contains("error[E3015]") && out.stderr.contains("the fields of a `l.L` are in other places than in C");
+        assert_eq!(
+            (out.status, refused),
+            if c::system(target) == "windows" { (Some(1), true) } else { (Some(0), false) },
+            "{}",
+            out.stderr
+        );
+    }
+}
+
 /// Names of fields and parameters that are macros in some header of C, or the name of a type, in a program that includes them all.
 #[cfg(unix)]
 #[test]
