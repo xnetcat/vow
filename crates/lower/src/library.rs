@@ -1,36 +1,42 @@
 //! A program as a library for C (docs/FFI.md): each `export` becomes a function of C.
 //!
-//! What the functions take and give is the host interface of `host.rs`, whose entry functions are used
-//! here, too. Around each is one more function, with the numbers and pointers of C:
+//! What the functions take and give is in `side.rs`. Where that is no more than the numbers and texts of `host.rs`, the entry
+//! functions of that are used here, too, and `cross.rs` has the others. Around each is one more function, with the numbers and pointers of C:
 //!
 //! - **`Str`**: a pointer and a number of bytes, which are copied to a new string.
 //! - **A result `Str`**: a copy with a zero behind it, in memory of `malloc`, so that C frees it like any other. One more
 //!   parameter at the end is a pointer to the place for the number of bytes, or null.
-//! - **A linear value**: the address of its block in the memory of the program, which means nothing to C.
 //!
 //! The program has a `main` that only names these functions, for `vow_backend::Library`.
 
 use super::*;
-use crate::rt::{add, call, eq, if_, int, load, lt, prim, Fb, OOM_STATUS, STR_BYTES};
+use crate::rt::{add, call, eq, if_, int, load, prim, Fb, OOM_STATUS, STR_BYTES};
+use crate::side::{CInterface, CSig, CWhat};
 use vow_ir::foreign::{self as abi, CNumber, CValue, Entry as CEntry, Pass, LIBRARY};
 
 /// The library of `malloc` and the functions that copy.
 const LIBC: &str = "c";
 
-/// A function of the library: an export, and whether it tests the conditions.
+/// A function of the library.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LibraryFunction {
-    pub sig: ExportSig,
-    pub tests: bool,
+pub enum LibraryFunction {
+    /// An export, and whether it tests what C has to make sure of.
+    Export { sig: Box<CSig>, tests: bool },
+    /// What there is for the values of a type that C can look into: the number of the type in [`CInterface::types`].
+    Part { ty: usize, part: Part },
 }
 
-/// The functions that [`lower_library`] makes of these exports, in the same order: each one, and behind them those
-/// that leave out the tests of the conditions.
-pub fn library_functions(interface: &Interface) -> Vec<LibraryFunction> {
-    let all = |tests: bool| move |s: &ExportSig| LibraryFunction { sig: s.clone(), tests };
-    let tested = |s: &&ExportSig| s.conditions.iter().any(|c| c.tested);
+/// The functions that [`lower_library`] makes of these exports, in the same order: each one, behind them those
+/// that leave out the tests, and then those of the types.
+pub fn library_functions(interface: &CInterface) -> Vec<LibraryFunction> {
+    let all = |tests: bool| move |s: &CSig| LibraryFunction::Export { sig: Box::new(s.clone()), tests };
+    let tested = |s: &&CSig| s.conditions.iter().any(|c| c.tested) || s.params.iter().any(|p| p.tested);
     let without = interface.exports.iter().filter(tested).map(all(false));
-    interface.exports.iter().map(all(true)).chain(without).collect()
+    // Only what C gets from a function: what it never has it need not free.
+    let given = |n: usize| interface.exports.iter().flat_map(|s| &s.result).any(|p| p.what == CWhat::Handle(n));
+    let seen = (0..interface.types.len()).filter(|n| interface.types[*n].1.is_some() && given(*n));
+    let parts = seen.flat_map(|ty| [Part::Data, Part::Size, Part::Free].map(|part| LibraryFunction::Part { ty, part }));
+    interface.exports.iter().map(all(true)).chain(without).chain(parts).collect()
 }
 
 fn number(n: CNumber) -> Pass {
@@ -48,13 +54,24 @@ pub(crate) fn truth_of(t: &TermRef) -> Option<&TermRef> {
 impl Lowerer<'_> {
     /// The `main` of a library.
     pub(crate) fn library_main(&mut self) -> LResult<FuncId> {
-        let interface = self.interface.clone();
+        let interface = self.c_interface();
+        self.prepare_c(&interface);
         let mut functions = Vec::new();
         for f in library_functions(&interface) {
-            let export = self.env.decl(&f.sig.name);
-            let Some(Decl::Fn(decl)) = export else { return Err(internal(Span::NONE, "an export that is no function")) };
-            let decl = decl.clone();
-            let entry = self.library_entry(&decl, &f)?;
+            let entry = match &f {
+                LibraryFunction::Part { ty, part } => {
+                    self.part_entry(*ty, *part, &format!("{} of {}", part.name(), interface.types[*ty].0))?
+                }
+                LibraryFunction::Export { sig, tests } => {
+                    let export = self.env.decl(&sig.name);
+                    let Some(Decl::Fn(decl)) = export else { return Err(internal(Span::NONE, "an export that is no function")) };
+                    let decl = decl.clone();
+                    match &sig.plain {
+                        Some(plain) => self.library_entry(&decl, plain, *tests)?,
+                        None => self.cross_entry(&decl, sig, *tests)?,
+                    }
+                }
+            };
             functions.push(Pass::Function(Box::new(entry)));
         }
         let c = abi::Foreign { args: functions, ret: None };
@@ -67,10 +84,10 @@ impl Lowerer<'_> {
         Ok(id)
     }
 
-    fn library_entry(&mut self, decl: &FnDecl, f: &LibraryFunction) -> LResult<CEntry> {
-        let target = self.export_entry(decl, &f.sig, f.tests)?;
+    fn library_entry(&mut self, decl: &FnDecl, sig: &ExportSig, tests: bool) -> LResult<CEntry> {
+        let target = self.export_entry(decl, sig, tests)?;
         let (mut args, mut types) = (Vec::new(), Vec::new());
-        for (ty, _) in &f.sig.params {
+        for (ty, _) in &sig.params {
             let (pass, ty) = match ty {
                 HostType::F64 => (number(CNumber::DOUBLE), Ty::F64),
                 HostType::Bool => (number(CNumber::TRUTH), Ty::Bool),
@@ -84,13 +101,13 @@ impl Lowerer<'_> {
             args.push(pass);
             types.push(ty);
         }
-        let (ret, given) = match f.sig.ret {
+        let (ret, given) = match sig.ret {
             HostType::Unit => (Ty::Unit, None),
             HostType::F64 => (Ty::F64, Some(CNumber::DOUBLE)),
             HostType::Bool => (Ty::Bool, Some(CNumber::TRUTH)),
             _ => (Ty::I64, Some(CNumber::WORD)),
         };
-        if f.sig.ret == HostType::Str {
+        if sig.ret == HostType::Str {
             args.push(Pass::Address);
             types.push(Ty::I64);
         }
@@ -102,19 +119,18 @@ impl Lowerer<'_> {
         };
         // What the function takes; a text and a handle need a step before.
         let mut before: Vec<Expr> = Vec::new();
-        for (ty, _) in &f.sig.params {
+        for (ty, _) in &sig.params {
             let p = param();
             before.push(match ty {
                 HostType::Str => {
                     let n = param();
                     call(self.c_bytes(), vec![p, n])
                 }
-                HostType::Handle(_) => call(self.fns.c_handle(), vec![p]),
                 _ => p,
             });
         }
-        let last = (f.sig.ret == HostType::Str).then(&mut param);
-        let locals: Vec<(LocalId, Expr)> = before.into_iter().zip(self.export_types(&f.sig)).map(|(v, t)| (fb.fresh(t), v)).collect();
+        let last = (sig.ret == HostType::Str).then(&mut param);
+        let locals: Vec<(LocalId, Expr)> = before.into_iter().zip(self.export_types(sig)).map(|(v, t)| (fb.fresh(t), v)).collect();
         let made = call(target, locals.iter().map(|(l, _)| Expr::Local(*l)).collect());
         let made = match last {
             Some(size) => call(self.c_give(), vec![made, size]),
@@ -122,7 +138,7 @@ impl Lowerer<'_> {
         };
         let body = locals.into_iter().rev().fold(made, |body, (local, v)| Expr::Let { local, val: Box::new(v), body: Box::new(body) });
         let id = self.fns.reserve();
-        self.fns.define(id, fb.finish(&format!("C calls {}", f.sig.name), ret, body));
+        self.fns.define(id, fb.finish(&format!("C calls {}", sig.name), ret, body));
         Ok(CEntry { func: id, args, ret: given.map(CValue::number) })
     }
 
@@ -137,7 +153,7 @@ impl Lowerer<'_> {
     }
 
     /// `rt.c_bytes(p, n) -> Str`: a copy of the `n` bytes at the pointer `p` of C.
-    fn c_bytes(&mut self) -> FuncId {
+    pub(crate) fn c_bytes(&mut self) -> FuncId {
         let memcpy = self.memcpy();
         self.fns.memo("rt.c_bytes", |t, _| {
             let new = t.host_str_new();
@@ -157,7 +173,7 @@ impl Lowerer<'_> {
 
     /// `rt.c_give(s, size) -> i64`: the pointer to a copy of `s` for C, whose number of bytes goes to the pointer `size`
     /// if that is not null. Frees `s`.
-    fn c_give(&mut self) -> FuncId {
+    pub(crate) fn c_give(&mut self) -> FuncId {
         let word = || number(CNumber::WORD);
         let value = || Some(CValue::number(CNumber::WORD));
         let malloc = self.c_import(LIBC, "malloc", abi::Foreign { args: vec![word()], ret: value() }, vec![Ty::I64], Ty::I64);
@@ -191,15 +207,24 @@ impl Lowerer<'_> {
     /// The function that tests condition `i` of the parameters of `f`, if a program can: the condition is that something
     /// of type `Bool` is `true`, and it uses nothing that only proofs have.
     pub(crate) fn condition(&self, f: &FnDecl, i: usize) -> Option<FnDecl> {
-        let value = truth_of(&f.params[i].ty)?;
-        let lend = |p: &vow_core::Param| vow_core::Param { mult: if p.mult == Mult::Ghost { Mult::Ghost } else { Mult::Ref }, ..p.clone() };
-        let test = FnDecl {
+        let test = self.test_function(f, i, truth_of(&f.params[i].ty)?.clone());
+        self.has_code(&test).then_some(test)
+    }
+
+    /// A function that gives `body`, which is in scope of the parameters of `f` before the one with the number `i`.
+    pub(crate) fn test_function(&self, f: &FnDecl, i: usize, body: TermRef) -> FnDecl {
+        // A function that C gave is no value that could be tested.
+        let kind = |p: &vow_core::Param| match &*p.ty {
+            Term::Pi { .. } if p.mult != Mult::Ghost => vow_core::Param { mult: Mult::Ghost, ty: global(UNIT), ..p.clone() },
+            _ => vow_core::Param { mult: if p.mult == Mult::Ghost { Mult::Ghost } else { Mult::Ref }, ..p.clone() },
+        };
+        FnDecl {
             kind: FnKind::Total,
             name: format!("{} where {i}", f.name).as_str().into(),
-            params: f.params[..i].iter().map(lend).collect(),
+            params: f.params[..i].iter().map(kind).collect(),
             ret: global(BOOL),
             lends: None,
-            body: value.clone(),
+            body,
             export: false,
             compile: false,
             decreases: None,
@@ -207,32 +232,22 @@ impl Lowerer<'_> {
             constant: false,
             member: None,
             span: f.span,
-        };
-        // Whether it has code is known once it was made.
+        }
+    }
+
+    /// Whether `test` uses nothing that only proofs have, which is known once its code was made.
+    pub(crate) fn has_code(&self, test: &FnDecl) -> bool {
         let mut trial = Lowerer::new(self.env);
         trial.built = self.built.clone();
-        let mut fine = trial.condition_function(&test).is_ok();
+        let mut fine = trial.condition_function(test).is_ok();
         while let (true, Some(id)) = (fine, trial.queue.pop_front()) {
             fine = trial.lower_func(id).is_ok();
         }
-        (fine && trial.diags.is_empty()).then_some(test)
+        fine && trial.diags.is_empty()
     }
 
     pub(crate) fn condition_function(&mut self, test: &FnDecl) -> LResult<FuncId> {
         let cx = Cx::new(Vec::new(), Vec::new(), test.span, String::new());
         self.func_instance(test, &cx, &[], test.span).map(|(id, _)| id)
-    }
-}
-
-impl FnTable {
-    /// `rt.c_handle(p) -> i64`: `p`, unless it is null.
-    fn c_handle(&mut self) -> FuncId {
-        self.memo("rt.c_handle", |t, _| {
-            let null = t.c_failure("C gave a null pointer in place of a value\n", Ty::I64);
-            let fb = Fb::new(&[Ty::I64]);
-            let p = fb.p(0);
-            let body = if_(lt(int(0), p.clone()), p, call(null, Vec::new()), Ty::I64);
-            fb.finish("rt.c_handle", Ty::I64, body)
-        })
     }
 }

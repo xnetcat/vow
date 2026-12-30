@@ -203,6 +203,9 @@ export proc words(ref s: Str) -> Str {{ $\"{{s}}{{s}}\" }}
     assert!(out.status == Some(1) && out.stderr.contains("E2701") && out.stderr.contains("`small` may need"), "{}", out.stderr);
     let out = check("proc work(n: i64) -> Unit { io.print_i64(n) }\nexport proc f(n: i64) -> i64 { spawn work(n); n }", &[]);
     assert!(out.status == Some(1) && out.stderr.contains("a library for C cannot use threads"), "{}", out.stderr);
+    // Neither the search in the list of the arrays that C lent nor the tests of the elements are deep.
+    let out = said("type Even = i64 where i64.rem(self, 2) == 0\nexport proc f(n: i64, ref a: Array(Even, n)) -> i64 { Array.len(a) }\n");
+    assert!(out.contains("stack of f, called by C (") && !out.contains("no bound"), "{out}");
     // One without a bound is named, and the others keep their numbers.
     let out = said(
         "export proc down(n: i64) -> i64 { if n <= 0 { 0 } else { let r = down(n - 1); i64.xor(r * 3, n) + 1 } }
