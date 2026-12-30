@@ -945,7 +945,7 @@ impl Wasi<'_> {
                 });
                 r = word(w.is_kind(&d, A_FILE), file, r);
             }
-            if t.sockets() {
+            if t.tcp {
                 let stream = w.read_stream("two.receive_some", RESET);
                 let tcp = b.branch(|b| {
                     let until = b.set(call(w.until(), vec![d.clone(), int(READS)]));
@@ -1020,7 +1020,7 @@ impl Wasi<'_> {
                 });
                 r = word(w.is_kind(&d, A_FILE), file, r);
             }
-            if t.sockets() {
+            if t.tcp {
                 let stream = w.write_stream("two.send_some", false, RESET);
                 let tcp = b.branch(|b| {
                     let until = b.set(call(w.until(), vec![d.clone(), int(WRITES)]));
@@ -1108,7 +1108,7 @@ impl Wasi<'_> {
                     });
                     b.run(if1(w.is_kind(&d, A_FILE), drop));
                 }
-                if t.sockets() {
+                if t.tcp {
                     let drop = b.branch(|b| {
                         b.set(call(w.sweep_all(), vec![]));
                         let free = w.forget(b, &d);
@@ -1131,6 +1131,8 @@ impl Wasi<'_> {
                         ne0(call(w.settled(), vec![d.clone()]), over, later, Ty::I64)
                     });
                     later = b.set(word(w.is_kind(&d, TCP), drop, int(0)));
+                }
+                if t.udp {
                     let drop = b.branch(|b| {
                         let free = w.forget(b, &d);
                         b.run(free);
@@ -1979,13 +1981,13 @@ impl Wasi<'_> {
 
     /// Whether one call of the host may wait for as long as it takes.
     fn may_block(&self, until: &Expr) -> Expr {
-        let alone = if self.t().sockets() { is(&load(self.cell(place::CLOSED)), 0) } else { is(&int(0), 0) };
+        let alone = if self.t().tcp { is(&load(self.cell(place::CLOSED)), 0) } else { is(&int(0), 0) };
         both(is(until, -1), alone)
     }
 
     /// The longest that a wait may take: less while there are such connections, so that the other side hears soon that they are over.
     fn pause(&mut self) -> Expr {
-        match self.t().sockets() {
+        match self.t().tcp {
             true => ne0(call(self.sweep_all(), vec![]), int(SOON), int(PAUSE), Ty::I64),
             false => int(PAUSE),
         }
@@ -1993,7 +1995,7 @@ impl Wasi<'_> {
 
     /// Before a program ends: what was written to connections and is not with the system yet has some more time.
     pub(super) fn finish(&mut self) -> Expr {
-        if !self.t().sockets() {
+        if !self.t().tcp {
             return Expr::Unit;
         }
         let wait = self.func("two.finish_until", 1, Ty::Unit, |w, b, me| {
@@ -2028,6 +2030,9 @@ impl Wasi<'_> {
         self.func("two.look", 1, Ty::I64, |w, b, _| {
             let d = b.p(0);
             let stream = b.branch(|b| {
+                if !w.t().tcp {
+                    return int(0);
+                }
                 let stream = sub(field(&d, IN), int(1));
                 b.run(w.wasi("io/streams", "[method]input-stream.read", vec![stream, int(LOOK), w.ret(0)]));
                 let error = b.branch(|b| {
@@ -2361,13 +2366,15 @@ impl Wasi<'_> {
                 let p = w.wasi("sockets/ip-name-lookup", "[method]resolve-address-stream.subscribe", vec![field(&d, RESOURCE)]);
                 r = word(w.is_kind(&d, NAMES), p, r);
             }
-            if t.sockets() {
+            if t.tcp {
                 let (reads, sends) = (child(w, IN, "io/streams", "input-stream"), child(w, OUT, "io/streams", "output-stream"));
                 let open = ne0(writes.clone(), sends, reads, Ty::I64);
                 let itself = w.wasi("sockets/tcp", "[method]tcp-socket.subscribe", vec![field(&d, RESOURCE)]);
                 let state = field(&d, STATE);
                 let waits = either(is(&state, CONNECTING), is(&state, LISTENING));
                 r = word(w.is_kind(&d, TCP), word(is(&state, OPEN), open, word(waits, itself, int(NOW))), r);
+            }
+            if t.udp {
                 let reads = child(w, IN, "sockets/udp", "incoming-datagram-stream");
                 let sends = child(w, OUT, "sockets/udp", "outgoing-datagram-stream");
                 r = word(w.is_kind(&d, UDP), ne0(writes, sends, reads, Ty::I64), r);
