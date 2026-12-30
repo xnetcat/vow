@@ -80,7 +80,8 @@ proc content.quality(ref s: Str) -> i64 {
 
 // How much `what` is wanted by the list `s`, such as `gzip;q=0.8, *;q=0`: from 0, not at all, to 1000. When neither it nor `*` is there, `missing`.
 proc content.wanted(ref s: Str, ref what: Str, missing: i64) -> i64 {
-  loop (at: i64 = 0, own: i64 = -1, any: i64 = -1) -> i64 {
+  loop (at: i64 = 0, own: i64 = -1, any: i64 = -1, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     let end = option.or(text.find_byte(s, ',', at), Str.len(s));
     let mark = option.or(text.find_byte_until(s, ';', at, end), end);
     let raw = text.slice(s, at, mark);
@@ -104,7 +105,7 @@ proc content.wanted(ref s: Str, ref what: Str, missing: i64) -> i64 {
     let any = if http.is_exactly(name, "*") { q } else { any };
     Str.drop(name);
     if end < Str.len(s) {
-      continue(end + 1, own, any)
+      continue(end + 1, own, any, round)
     } else {
       break(if 0 <= own { own } else if 0 <= any { any } else { missing })
     }
@@ -117,12 +118,13 @@ proc content.wanted(ref s: Str, ref what: Str, missing: i64) -> i64 {
 proc content.names_tag(ref s: Str, ref tag: Str, weak: Bool) -> Bool {
   let from = if text.starts_with(tag, "W/") { 2 } else { 0 };
   let bare = text.slice(tag, from, Str.len(tag));
-  let r = loop (at: i64 = 0) -> Bool {
+  let r = loop (at: i64 = 0, rounds: i64 = 0) -> Bool {
+    let round = rounds + 1;
     let start = text.skip(s, at, false);
     if Str.len(s) <= start {
       break(false)
     } else if text.byte_at(s, start) == ',' {
-      continue(start + 1)
+      continue(start + 1, round)
     } else if text.byte_at(s, start) == '*' {
       break(0 < Str.len(tag))
     } else {
@@ -135,7 +137,7 @@ proc content.names_tag(ref s: Str, ref tag: Str, weak: Bool) -> Bool {
         && (weak || !is_weak && from == 0) {
         break(true)
       } else {
-        continue(close + 1)
+        continue(close + 1, round)
       }
     }
   };

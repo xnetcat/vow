@@ -37,14 +37,17 @@ proc sqlite.enter_page(a: sqlite.Audit, n: i64) -> sqlite.Entering {
 proc sqlite.audit_chain(
   ref db: sqlite.Db(), a: sqlite.Audit, c: sqlite.Cell, usable: i64
 ) -> sqlite.Audit {
-  loop (n: i64 = c.next, left: i64 = c.size - c.local, a: sqlite.Audit = a) -> sqlite.Audit {
+  loop (
+    n: i64 = c.next, left: i64 = c.size - c.local, a: sqlite.Audit = a, rounds: i64 = 0
+  ) -> sqlite.Audit {
+    let round = rounds + 1;
     if 0 < left {
       let entering(a, good) = sqlite.enter_page(a, n);
       if good {
         let page = sqlite.page(db, n);
         let next = sqlite.u32(page, 0);
         Str.drop(page);
-        continue(next, left - (usable - 4), a)
+        continue(next, left - (usable - 4), a, round)
       } else {
         break(a)
       }
@@ -59,9 +62,11 @@ fn sqlite.is_well_so_far(ref a: sqlite.Audit) -> Bool { vec.len(a.bad) == 0 }
 // Looks at the tree below page `n`, which is `height` pages high, or -1 as long as nobody knows: its height.
 type sqlite.High : Own { high(a: sqlite.Audit, height: i64) }
 
-proc sqlite.audit_tree(
-  ref db: sqlite.Db(), a: sqlite.Audit, n: i64, table: Bool, depth: i64
-) -> sqlite.High {
+proc sqlite.audit_tree_at(
+  ref db: sqlite.Db(), a: sqlite.Audit, n: i64, table: Bool, depth: i64, levels: i64
+) -> sqlite.High
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   let entering(a, good) = sqlite.enter_page(a, n);
   if !good {
     sqlite.High.high(a, 0)
@@ -86,7 +91,7 @@ proc sqlite.audit_tree(
           let below = if sqlite.is_leaf(kind) {
             sqlite.High.high(a, 0)
           } else {
-            sqlite.audit_tree(db, a, sqlite.below(page, i), table, depth + 1)
+            sqlite.audit_tree_at(db, a, sqlite.below(page, i), table, depth + 1, deeper)
           };
           let high(a, h) = below;
           let a = if 0 <= height && h != height && sqlite.is_well_so_far(a) {
@@ -142,6 +147,12 @@ proc sqlite.audit_tree(
   }
 }
 
+proc sqlite.audit_tree(
+  ref db: sqlite.Db(), a: sqlite.Audit, n: i64, table: Bool, depth: i64
+) -> sqlite.High {
+  sqlite.audit_tree_at(db, a, n, table, depth, 0)
+}
+
 // The list of pages that nobody uses.
 proc sqlite.audit_free(ref db: sqlite.Db(), a: sqlite.Audit) -> sqlite.Audit {
   let head = sqlite.page(db, 1);
@@ -149,7 +160,8 @@ proc sqlite.audit_free(ref db: sqlite.Db(), a: sqlite.Audit) -> sqlite.Audit {
   let told = sqlite.u32(head, 36);
   Str.drop(head);
   let usable = sqlite.usable(db);
-  loop (n: i64 = first, a: sqlite.Audit = a, free: i64 = 0) -> sqlite.Audit {
+  loop (n: i64 = first, a: sqlite.Audit = a, free: i64 = 0, rounds: i64 = 0) -> sqlite.Audit {
+    let round = rounds + 1;
     if n == 0 {
       break(if free == told { a } else { sqlite.note(a, $"{free} pages are free and not {told}") })
     } else {
@@ -167,7 +179,7 @@ proc sqlite.audit_free(ref db: sqlite.Db(), a: sqlite.Audit) -> sqlite.Audit {
           }
         };
         Str.drop(page);
-        continue(next, a, free + 1 + count)
+        continue(next, a, free + 1 + count, round)
       } else {
         break(a)
       }
@@ -180,8 +192,9 @@ proc sqlite.audit_index(
   ref w: sqlite.Work, a: sqlite.Audit, ref x: sqlite.Rel, ref i: sqlite.Index, entries: i64
 ) -> sqlite.Audit {
   let high(a, rows) = loop (
-    c: sqlite.Cursor = sqlite.first(w.db, x.root), a: sqlite.Audit = a, n: i64 = 0
+    c: sqlite.Cursor = sqlite.first(w.db, x.root), a: sqlite.Audit = a, n: i64 = 0, rounds: i64 = 0
   ) -> sqlite.High {
+    let round = rounds + 1;
     if sqlite.is_past(c) || !sqlite.fine(w.db) {
       sqlite.drop_cursor(c);
       break(sqlite.High.high(a, n))
@@ -211,7 +224,7 @@ proc sqlite.audit_index(
       } else {
         sqlite.note(a, $"row {row} of `{x.name}` is missing in the index `{i.name}`")
       };
-      continue(sqlite.next(w.db, c), a, if there { n + 1 } else { n })
+      continue(sqlite.next(w.db, c), a, if there { n + 1 } else { n }, round)
     }
   };
   let a = if rows == entries {
@@ -220,8 +233,10 @@ proc sqlite.audit_index(
     sqlite.note(a, $"the index `{i.name}` has {entries} entries for {rows} rows")
   };
   let bad = loop (
-    c: sqlite.Cursor = sqlite.first(w.db, i.root), before: vec.Vec(sql.Value) = vec.new()
+    c: sqlite.Cursor = sqlite.first(w.db, i.root), before: vec.Vec(sql.Value) = vec.new(),
+    rounds: i64 = 0
   ) -> Bool {
+    let round = rounds + 1;
     if sqlite.is_past(c) || !sqlite.fine(w.db) {
       sqlite.drop_cursor(c);
       sqlite.free_values(before);
@@ -233,7 +248,7 @@ proc sqlite.audit_index(
       let v = sqlite.values(s);
       Str.drop(s);
       if good {
-        continue(sqlite.next(w.db, c), v)
+        continue(sqlite.next(w.db, c), v, round)
       } else {
         sqlite.drop_cursor(c);
         sqlite.free_values(v);

@@ -158,12 +158,13 @@ proc pty.step(p: pty.Pty, ns: i64) -> pty.Pty {
 // Takes what comes until `what` is to be seen on one row, or `ns` nanoseconds are over, or the program has ended. `vt.has(p.screen, what)` says whether it is.
 proc pty.wait_text(p: pty.Pty, ref what: Str, ns: i64) -> pty.Pty {
   let end = task.in_ns(ns);
-  loop (p: pty.Pty = p) -> pty.Pty {
+  loop (p: pty.Pty = p, rounds: i64 = 0) -> pty.Pty {
+    let round = rounds + 1;
     let left = end - time.monotonic();
     if vt.has(p.screen, what) || p.over || left <= 0 {
       break(p)
     } else {
-      continue(pty.step(p, left))
+      continue(pty.step(p, left), round)
     }
   }
 }
@@ -184,9 +185,10 @@ proc pty.settle(p: pty.Pty, quiet: i64) -> pty.Pty {
 // Waits until the program has ended by itself, and takes what it still writes; ends it after `ns` nanoseconds.
 proc pty.finish(p: pty.Pty, ns: i64) -> process.End {
   let end = task.in_ns(ns);
-  let p = loop (p: pty.Pty = p) -> pty.Pty {
+  let p = loop (p: pty.Pty = p, rounds: i64 = 0) -> pty.Pty {
+    let round = rounds + 1;
     let left = end - time.monotonic();
-    if p.over || left <= 0 { break(p) } else { continue(pty.step(p, left)) }
+    if p.over || left <= 0 { break(p) } else { continue(pty.step(p, left), round) }
   };
   let pty(outside, child, screen, over) = p;
   vt.Screen.free(screen);

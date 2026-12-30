@@ -171,8 +171,9 @@ proc peer.need(w: peer.Peer, n: i64) -> peer.Peer {
   if w.most < n {
     peer.with_code(w, io.too_long())
   } else {
-    loop (w: peer.Peer = w) -> peer.Peer {
-      if n <= peer.held(w) || !peer.fine(w) { break(w) } else { continue(peer.more(w)) }
+    loop (w: peer.Peer = w, rounds: i64 = 0) -> peer.Peer {
+      let round = rounds + 1;
+      if n <= peer.held(w) || !peer.fine(w) { break(w) } else { continue(peer.more(w), round) }
     }
   }
 }
@@ -269,8 +270,9 @@ proc peer.push_out(
 ) -> peer.Received {
   loop (
     link: peer.Link = link, in: Str = in, at: i64 = 0, deaf: Bool = false,
-    end: i64 = peer.write_end(wait, until)
+    end: i64 = peer.write_end(wait, until), rounds: i64 = 0
   ) -> peer.Received {
+    let round = rounds + 1;
     if Str.len(x) <= at {
       break(peer.Received.received(link, in, 0))
     } else if until != 0 && until <= time.monotonic() {
@@ -278,7 +280,7 @@ proc peer.push_out(
     } else {
       match peer.write_part(link, x, at) {
         ok(count) => if 0 < count {
-          continue(link, in, at + count, deaf, peer.write_end(wait, until))
+          continue(link, in, at + count, deaf, peer.write_end(wait, until), round)
         } else {
           break(peer.Received.received(link, in, io.failed()))
         },
@@ -290,20 +292,20 @@ proc peer.push_out(
           let room(read, code) = peer.await_room(link, deaf, peer.look_again(wait, end));
           if code == io.timed_out() {
             // The next write decides.
-            continue(link, in, at, deaf, end)
+            continue(link, in, at, deaf, end, round)
           } else if code != 0 {
             break(peer.Received.received(link, in, code))
           } else if !read {
-            continue(link, in, at, deaf, end)
+            continue(link, in, at, deaf, end, round)
           } else {
             let received(link, in, code) = peer.receive_once(link, in);
             if most < Str.len(in) {
               break(peer.Received.received(link, in, io.too_long()))
             } else if code == 0 || code == io.timed_out() {
-              continue(link, in, at, deaf, end)
+              continue(link, in, at, deaf, end, round)
             } else if code == io.reset() {
               // Nothing more comes, and the other side may read all the same. If it does not, writing says so.
-              continue(link, in, at, true, end)
+              continue(link, in, at, true, end, round)
             } else {
               break(peer.Received.received(link, in, code))
             }
@@ -407,8 +409,11 @@ proc peer.more_for(w: peer.Peer, wait: i64) -> peer.Peer {
   let peer(link, in, at, most, code, usual, until) = w;
   let near = time.after(time.monotonic(), std.max(1, wait));
   let had = Str.len(in);
-  let w = loop (w: peer.Peer = peer.Peer.peer(link, in, at, most, code, 0, near)) -> peer.Peer {
-    if peer.fine(w) && Str.len(w.in) == had { continue(peer.more(w)) } else { break(w) }
+  let w = loop (
+    w: peer.Peer = peer.Peer.peer(link, in, at, most, code, 0, near), rounds: i64 = 0
+  ) -> peer.Peer {
+    let round = rounds + 1;
+    if peer.fine(w) && Str.len(w.in) == had { continue(peer.more(w), round) } else { break(w) }
   };
   let peer(link, in, at, most, code, _, _) = w;
   let code = if code == io.timed_out() { 0 } else { code };

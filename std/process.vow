@@ -334,10 +334,18 @@ proc process.find(ref name: Str, ref inside: Str) -> option.Owned(Str) {
           break(option.Owned.some(path))
         } else {
           Str.drop(path);
-          if end < Str.len(paths) { continue(end + 1) } else { break(option.Owned.none()) }
+          if from <= end && end < Str.len(paths) {
+            continue(end + 1)
+          } else {
+            break(option.Owned.none())
+          }
         }
       } else {
-        if end < Str.len(paths) { continue(end + 1) } else { break(option.Owned.none()) }
+        if from <= end && end < Str.len(paths) {
+          continue(end + 1)
+        } else {
+          break(option.Owned.none())
+        }
       }
     };
     Str.drop(paths);
@@ -664,7 +672,7 @@ type process.Waited { ended(end: process.End), running }
 
 // `options`: 0 to wait, 1 only to ask.
 proc process.ask(pid: i64, options: i64) -> process.Waited {
-  loop (b: Bytes(4) = Bytes.new(4, 0)) -> process.Waited {
+  loop (b: Bytes(4) = Bytes.new(4, 0), tries: i64 = io.tries()) -> process.Waited {
     match process.wait_once(pid, b, options) {
       ok(b, who) => {
         let status = b[0] + 256 * b[1] + 65536 * b[2] + 16777216 * b[3];
@@ -680,8 +688,8 @@ proc process.ask(pid: i64, options: i64) -> process.Waited {
         )
       },
       error(b, code) => {
-        if code == io.interrupted() {
-          continue(b)
+        if code == io.interrupted() && 0 < tries {
+          continue(b, tries - 1)
         } else {
           Bytes.drop(b);
           break(process.Waited.ended(process.End.error(code)))
@@ -730,10 +738,10 @@ proc process.drain(h: option.Owned(io.Handle)) -> Unit {
   match h {
     none => Unit.unit,
     some(h) => {
-      let b = loop (b: Bytes(65536) = Bytes.new(65536, 0)) -> Bytes(65536) {
-        match io.read_once(h, b, 0, 65536) {
-          ok(b, count) => if count == 0 { break(b) } else { continue(b) },
-          error(b, code) => if code == io.interrupted() { continue(b) } else { break(b) },
+      let b = loop (b: Bytes(65536) = Bytes.new(65536, 0), pieces: i64 = 0) -> Bytes(65536) {
+        match io.read(h, b, 0, 65536) {
+          ok(b, count) => if count == 0 { break(b) } else { continue(b, pieces + 1) },
+          error(b, code) => break(b),
         }
       };
       Bytes.drop(b);
@@ -822,7 +830,10 @@ proc process.skip(h: option.Owned(io.Handle), ref s: task.Stop) -> process.Skipp
 // `process.wait`: a full pipe would keep it from ending. Asks again and again, 50 times a second in the end: no system has another
 // way that all of them have.
 proc process.wait_until(c: process.Child, ref s: task.Stop) -> process.Asked {
-  loop (c: process.Child = c, ns: i64 = 200000) -> process.Asked {
+  loop (
+    c: process.Child = c, ns: i64 = 200000, n: i64 = 0, rounds: i64 = 0
+  ) -> process.Asked ends by - 1 - rounds {
+    let round = rounds + 1;
     match process.try_wait(c) {
       ended(end) => break(process.Asked.ended(end)),
       running(c) => {
@@ -832,7 +843,9 @@ proc process.wait_until(c: process.Child, ref s: task.Stop) -> process.Asked {
         let c = process.Child.child(pid, input, output, errors);
         // One that writes much gets no pause.
         if if a || b { !task.stopped(s) } else { task.sleep(s, ns) } {
-          continue(c, if a || b { 200000 } else if ns < 10000000 { 2 * ns } else { 20000000 })
+          continue(
+            c, if a || b { 200000 } else if ns < 10000000 { 2 * ns } else { 20000000 }, n + 1, round
+          )
         } else { break(process.Asked.running(c)) }
       },
     }
@@ -946,9 +959,9 @@ proc process.feed(c: process.Command, input: Str) -> process.Output {
 proc process.reversed(v: vec.Vec(process.Command)) -> vec.Vec(process.Command) {
   loop (v: vec.Vec(process.Command) = v, r: vec.Vec(process.Command) = vec.new()) -> vec.Vec(
     process.Command
-  ) {
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
-      let taken(v, c) = vec.pop(v);
+      let removed(v, c) = vec.take_last(v);
       continue(v, vec.push(r, c))
     } else {
       vec.free(v);
@@ -963,9 +976,9 @@ proc process.pipeline(all: vec.Vec(process.Command)) -> process.Output {
   loop (
     all: vec.Vec(process.Command) = process.reversed(all),
     from: option.Owned(io.Handle) = option.Owned.none(), running: vec.Vec(i64) = vec.new()
-  ) -> process.Output {
+  ) -> process.Output ends by vec.len(all) {
     if 0 < vec.len(all) {
-      let taken(all, c) = vec.pop(all);
+      let removed(all, c) = vec.take_last(all);
       let c = match from {
         none => c,
         some(h) => process.input(c, process.Stream.file(h)),
@@ -1085,5 +1098,6 @@ proc process.id() -> i64 {
 // held (`std/term.vow`) is as it was, and nothing else is done: files of a buffered writer that was not finished lack their end.
 proc process.exit(ghost A: Own, status: i64) -> A {
   process.end(i64.and(status, 255));
-  loop () -> A { continue() }
+  // The system has ended it before anything comes here.
+  chan.never(Unit.unit)
 }

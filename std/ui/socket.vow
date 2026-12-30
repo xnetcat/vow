@@ -210,7 +210,7 @@ proc socket.now() -> i64 { i64.div(time.monotonic(), 1000000) }
 
 // The same with the last one first.
 proc socket.back_first(ghost T: Own, v: vec.Vec(T)) -> vec.Vec(T) {
-  loop (v: vec.Vec(T) = v, out: vec.Vec(T) = vec.new(T)) -> vec.Vec(T) {
+  loop (v: vec.Vec(T) = v, out: vec.Vec(T) = vec.new(T)) -> vec.Vec(T) ends by vec.len(v) {
     if 0 < vec.len(v) {
       match vec.take_last(v) { removed(v, x) => continue(v, vec.push(out, x)) }
     } else {

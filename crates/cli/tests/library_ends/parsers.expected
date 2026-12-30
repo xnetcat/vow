@@ -1,0 +1,31 @@
+json [1]: refused, refused without an end
+json {"a":1}: refused, refused without an end
+yaml [1]: refused, refused without an end
+yaml {a: 1}: refused, refused without an end
+yaml - 1: refused, refused without an end
+toml a.a = 1: refused, refused without an end
+xml <a>1</a>: refused, refused without an end
+md > a: read, read without an end
+md - a: read, read without an end
+md [a](b): read, read without an end
+md *a _b c b_ a*: read, read without an end
+cbor 81: true for 100 in each other, false for 200000, false without an end
+cbor a16161: true for 100 in each other, false for 200000, false without an end
+cbor 9f: false for 100 in each other, false for 200000, false without an end
+cbor c1: true for 100 in each other, false for 200000, false without an end
+msgpack 91: true for 100 in each other, false for 200000, false without an end
+msgpack 81a161: true for 100 in each other, false for 200000, false without an end
+grammar ('a'): refused, refused without an end
+protobuf message A {}: refused, refused without an end
+regex (a): refused, refused without an end
+regex [a&&b]: refused, refused without an end
+json: read, 44 of 213 broken ones too
+yaml: read, 152 of 249 broken ones too
+toml: read, 71 of 258 broken ones too
+xml: read, 75 of 306 broken ones too
+md: read, 333 of 333 broken ones too
+grammar: read, 81 of 171 broken ones too
+protobuf: read, 89 of 390 broken ones too
+cbor: read, 8 of 129 broken ones too
+msgpack: read, 17 of 111 broken ones too
+regex: read, 61 of 123 broken ones too

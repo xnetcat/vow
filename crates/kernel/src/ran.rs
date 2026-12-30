@@ -213,6 +213,21 @@ impl Checker<'_> {
         proved
     }
 
+    /// `follows`, where the tests are looked at only if one of them is about a number of `goal`. Most goals that are asked here are false.
+    pub(crate) fn follows_nearby(&self, ctx: &Ctx, facts: &Facts, goal: &Fact, atoms: &mut Atoms) -> bool {
+        if auto::prove(&facts.facts, goal) {
+            return true;
+        }
+        let about: HashSet<u32> = atoms_of(goal).into_iter().collect();
+        let mut tests = self.tests(ctx, atoms);
+        tests.retain(|t| atoms_of(&t.fact).iter().any(|a| about.contains(a)));
+        let proved = !tests.is_empty() && with_tests(facts, &tests, goal, MAX_WORK);
+        if proved {
+            note_used(ctx, facts, tests, goal, MAX_WORK);
+        }
+        proved
+    }
+
     /// Whether the sum of which `known.goal` says that it fits does so because of tests before it. Most sums that keep their test
     /// come here in vain, so this is one short question about the facts next to it.
     pub(crate) fn fits_after(&self, ctx: &Ctx, mut known: Known<'_>) -> bool {

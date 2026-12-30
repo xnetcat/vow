@@ -1,0 +1,94 @@
+# The procs of the library that have no known end for a reason of their own: `vow check --ends` says which. One name in a line, under why.
+
+# TLS, certificates and SHA-1: loops and calls that have no measure yet.
+crl.add_at
+crl.numbers
+crl.put
+sha1.of
+tls.called
+tls.connect_by
+tls.extensions
+tls.greet
+tls.has_name
+tls.late
+tls.linger
+tls.list
+tls.name_list
+tls.name_place
+tls.next_message
+tls.offers
+tls.send
+tls.shares
+x509.climb
+x509.fit
+x509.is_at
+x509.is_repeated
+x509.is_row
+x509.limited
+x509.read_features
+x509.read_purpose
+x509.read_trees
+x509.roots
+x509.share_name
+x509.within_limits
+
+# They read from a connection, which may be one of TLS. How deep the lists of an answer are has a limit.
+redis.bare
+redis.items
+redis.read
+
+# They run a function that was stored, of which nobody knows whether it ends: that of a driver, a tool or a typeface.
+face.find
+face.free
+face.sign
+face.with_host
+mcp.call_tool
+mcp.drop
+mcp.get_prompt
+mcp.read_resource
+sql.ask
+sql.close
+sql.pool.take
+sql.pool_close
+
+# They call the page or the system, which may call back.
+dom.show
+dom.step
+ui.happen
+ui.run
+ui.stop
+ui.stop_named
+ui.turn
+work.forward
+work.receive
+
+# A server goes on until it is stopped.
+http.converse_on
+http.keep_door
+http.work
+
+# What is laid out and drawn measures its texts with a function that was stored.
+layout.block
+layout.column
+layout.extent
+layout.grid
+layout.inside
+layout.place
+layout.rows
+layout.stack
+view.kids
+view.put
+view.rest
+view.whole
+
+# The parts of a page call each other, and call the page.
+dom.anew
+dom.children
+dom.make
+dom.middle
+dom.part
+dom.parts
+dom.same
+
+# What is behind the pointer is of a type that has itself among its parameters.
+protobuf.Far.free

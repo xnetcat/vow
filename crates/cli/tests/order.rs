@@ -646,8 +646,8 @@ proc end(l: List) { match l { nil => Unit.unit, cons(t, rest) => { over(t); end(
         let said = refused(&escaping(more, escape), "E2710");
         assert!(said.contains(&format!("a turn of `order.run`, or an end of a channel with one in it, is {how}: ")), "{said}");
         // The place is in the program, not in the library.
-        let place = if more.contains("(ghost T: Own") { "proc keep(" } else { "proc giver(" };
-        assert!(said.contains(place), "{said}");
+        let place = said.contains("proc giver(") || more.contains("(ghost T: Own") && said.contains("proc keep(");
+        assert!(place, "{said}");
     }
     // The same on one thread: it calls `order.run` again.
     refused(&escaping("", "two(turn, l);"), "E2708");

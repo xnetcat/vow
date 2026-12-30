@@ -134,7 +134,7 @@ proc main() -> i64 { f() }",
     (
         "up past the largest number",
         "E2702",
-        r"proc f() -> i64 ends { loop (i: i64 = 0) -> i64 { if i == 0 - 1 { break(i) } else { continue(i + 1) } } }
+        r"proc f() -> i64 ends { loop (i: i64 = 0) -> i64 { if i == 0 - 1 { break(i) } else { continue(i +% 1) } } }
 proc main() -> i64 { f() }",
     ),
     (
@@ -404,7 +404,7 @@ proc main() -> i64 { f(Box.box(g)) }";
 
 #[test]
 fn the_list_says_what_is_in_the_way() {
-    let text = "proc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 7 { break(i) } else { continue(i + 2) } } }
+    let text = "proc spin(n: i64) -> i64 { loop (i: i64 = n) -> i64 { if i == 7 { break(i) } else { continue(i +% 2) } } }
 proc serve() forever { loop () -> Unit forever { continue() } }
 proc fine() ends {}
 proc main() -> i64 { fine(); spin(1) }
@@ -532,4 +532,57 @@ proc main() -> i64 { io.print_i64(fib(25)); 0 }";
     let out = check(text, &["--stack", "--most", "1M"]);
     assert_eq!(out.status, Some(0), "{}", out.stderr);
     assert!(out.stdout.contains("): at most ") && out.stdout.contains(" x 26"), "{}", out.stdout);
+}
+
+/// Under `overflow trap` a sum is tested when the program runs. Behind the test it is known that it fitted, so a number that is counted
+/// up gets larger, also in a loop whose body says nothing about it.
+#[test]
+fn a_sum_that_is_tested_gets_larger() {
+    let run = |line: &str, text: &str| {
+        let dir = TempDir::new("ends-trap");
+        std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\n{line}\n")).unwrap();
+        let file = dir.path("t.vow");
+        std::fs::write(&file, format!("{text}\nproc main() -> i64 {{ 0 }}\n")).unwrap();
+        vow(&["check", file.to_str().unwrap(), "--no-cache"])
+    };
+    // How often it goes round is for `go` to say.
+    let counted = "proc f(go: proc(i: i64) -> Bool) -> i64 ends {
+  loop (i: i64 = 0) -> i64 { let next = i + 1; if go(i) { continue(next) } else { break(i) } }
+}";
+    let in_the_round = "proc f(go: proc(i: i64) -> Bool) -> i64 ends {
+  loop (i: i64 = 0) -> i64 { if go(i) { continue(i + 1) } else { break(i) } }
+}";
+    for text in [counted, in_the_round] {
+        let out = run("overflow trap", text);
+        assert_eq!(out.status, Some(0), "{text}\n{}", out.stderr);
+        // Where the sum wraps the number can come back to where it was, and where it has to be proved that it fits it is not known.
+        for line in ["overflow wrap", "overflow prove"] {
+            let out = run(line, text);
+            assert_eq!(out.status, Some(1), "{line}\n{text}\n{}", out.stderr);
+        }
+        // A program without the line is one with `overflow trap`.
+        assert_eq!(run("", text).status, Some(0));
+        let out = run("overflow trap", &text.replace("i + 1", "i +% 1"));
+        assert!(out.status == Some(1) && out.stderr.contains("E2702"), "{text}\n{}", out.stderr);
+    }
+    // A test proves only what it tests, and only in the rounds that make it.
+    for (what, text) in [
+        ("another sum", "let next = i + 1; let far = i + 5; if go(far) { continue(i) } else { break(next) }"),
+        ("one of two ways", "if go(i) { let next = i + 1; continue(next) } else { continue(i) }"),
+        ("up and down", "let up = i + 1; let down = i - 1; if go(i) { continue(up) } else { continue(down) }"),
+        ("nothing is added", "let next = i + 0; if go(i) { continue(next) } else { break(i) }"),
+        (
+            "a number that may be below 0",
+            "let k = if go(i) { 1 } else { -1 }; let next = i + k; if go(i) { continue(next) } else { break(i) }",
+        ),
+        (
+            "tested in a function that is passed",
+            "let f: proc(k: i64) -> i64 = proc(k) => i + k; if go(i) { continue(i) } else { break(f(1)) }",
+        ),
+        ("a sum in a ghost value", "ghost let next = i + 1; if go(i) { continue(i) } else { break(i) }"),
+    ] {
+        let text = format!("proc f(go: proc(i: i64) -> Bool) -> i64 ends {{\n  loop (i: i64 = 0) -> i64 {{ {text} }}\n}}");
+        let out = run("overflow trap", &text);
+        assert!(out.status == Some(1) && out.stderr.contains("E2702"), "{what}\n{text}\n{}{}", out.stdout, out.stderr);
+    }
 }

@@ -878,36 +878,39 @@ proc tui.tree(
   let later(c, layers, pinned) = x;
   loop (
     c: tui.Canvas = c, layers: vec.Vec(i64) = layers, pinned: vec.Vec(i64) = pinned,
-    open: vec.Vec(i64) = vec.new(), i: i64 = from
+    open: vec.Vec(i64) = vec.new(), i: i64 = from, rounds: i64 = 0
   ) -> tui.Later {
+    let round = rounds + 1;
     let top = cells.get(open, vec.len(open) - 1);
     if 0 < vec.len(open) && placed.at(p.boxes, top).next <= i {
       let c = tui.after(c, d, v, p, top, now);
-      let taken(open, j) = vec.pop(open);
-      continue(c, layers, pinned, open, i)
+      let removed(open, j) = vec.take_last(open);
+      continue(c, layers, pinned, open, i, round)
     } else if i < end && 0 <= i && i < vec.len(v) {
       let b = placed.at(p.boxes, i);
       let next = std.max(i + 1, b.next);
       let stays = look.bits(b.l.flow, 21, 1) == 1;
       if i != from && b.layer != 0 {
-        continue(c, vec.push(layers, i), pinned, open, next)
+        continue(c, vec.push(layers, i), pinned, open, next, round)
       } else if i != from && stays {
-        continue(c, layers, vec.push(pinned, i), open, next)
+        continue(c, layers, vec.push(pinned, i), open, next, round)
       } else if b.part < 5 || b.kind == placed.GONE {
-        continue(c, layers, pinned, open, next)
+        continue(c, layers, pinned, open, next, round)
       } else if b.kind == placed.INSIDE {
         // The paragraph around it has painted it.
-        continue(c, layers, pinned, vec.push(open, i), i + 1)
+        continue(c, layers, pinned, vec.push(open, i), i + 1, round)
       } else if b.y1 <= b.y0 || b.x1 <= b.x0 {
         // Nothing of it can be seen, but a layer in it can.
-        continue(c, layers, pinned, open, i + 1)
+        continue(c, layers, pinned, open, i + 1, round)
       } else {
-        continue(tui.box(c, d, v, p, fields, i, now), layers, pinned, vec.push(open, i), i + 1)
+        continue(
+          tui.box(c, d, v, p, fields, i, now), layers, pinned, vec.push(open, i), i + 1, round
+        )
       }
     } else if 0 < vec.len(open) {
       let c = tui.after(c, d, v, p, top, now);
-      let taken(open, j) = vec.pop(open);
-      continue(c, layers, pinned, open, i)
+      let removed(open, j) = vec.take_last(open);
+      continue(c, layers, pinned, open, i, round)
     } else {
       vec.drop(open);
       break(tui.Later.later(c, layers, pinned))
@@ -919,12 +922,13 @@ proc tui.pinned(
   ghost M: Type, x: tui.Later, ref d: draw.Draw(M), ref v: vec.Vec(draw.Node), ref p: placed.Plan,
   ref fields: vec.Vec(tui.Field), now: tui.Now
 ) -> tui.Later {
-  loop (x: tui.Later = x) -> tui.Later {
+  loop (x: tui.Later = x, rounds: i64 = 0) -> tui.Later {
+    let round = rounds + 1;
     if 0 < vec.len(x.pinned) {
       let later(c, layers, pinned) = x;
       let first = cells.get(pinned, 0);
       let removed(pinned, i) = vec.remove(pinned, 0);
-      continue(tui.tree(tui.Later.later(c, layers, pinned), d, v, p, fields, first, now))
+      continue(tui.tree(tui.Later.later(c, layers, pinned), d, v, p, fields, first, now), round)
     } else {
       break(x)
     }
@@ -941,7 +945,8 @@ proc tui.painted(
   let c = tui.Canvas.canvas(grid, owners, -1, -1);
   let x = tui.tree(tui.Later.later(c, vec.new(), vec.new()), d, v, p, fields, 0, now);
   let x = tui.pinned(x, d, v, p, fields, now);
-  let x = loop (x: tui.Later = x) -> tui.Later {
+  let x = loop (x: tui.Later = x, rounds: i64 = 0) -> tui.Later {
+    let round = rounds + 1;
     if 0 < vec.len(x.layers) {
       let later(c, layers, pinned) = x;
       let i = cells.get(layers, 0);
@@ -957,7 +962,7 @@ proc tui.painted(
         c
       };
       let x = tui.tree(tui.Later.later(c, layers, pinned), d, v, p, fields, i, now);
-      continue(tui.pinned(x, d, v, p, fields, now))
+      continue(tui.pinned(x, d, v, p, fields, now), round)
     } else {
       break(x)
     }
@@ -1449,14 +1454,14 @@ proc tui.settle(
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> tui.App(S, M) {
-  loop (a: tui.App(S, M) = tui.settled(a, update, show), i: i64 = 0, left: i64 = 100) -> tui.App(
-    S, M
-  )
-    where 0 <= i {
+  loop (
+    a: tui.App(S, M) = tui.settled(a, update, show), i: i64 = 0, left: i64 = 100, rounds: i64 = 0
+  ) -> tui.App(S, M) where 0 <= i {
+    let round = rounds + 1;
     if i < vec.len(a.s.more.todo) {
       let kind = a.s.more.todo[i].kind;
       if kind != 17 && kind != 18 && kind != tui.QUIT {
-        continue(a, i + 1, left)
+        continue(a, i + 1, left, round)
       } else {
         let text = Str.clone(a.s.more.todo[i].a);
         let a = a with { s = a.s with { more = tui.without(a.s.more, i) } };
@@ -1477,7 +1482,7 @@ proc tui.settle(
           a
         };
         Str.drop(text);
-        continue(a, i, left - 1)
+        continue(a, i, left - 1, round)
       }
     } else {
       break(a)
@@ -1640,9 +1645,10 @@ proc tui.edited(
     let x = placed.width(s, start, at);
     let from = std.max(0, cells.get(v, 2 * to));
     let stop = cells.get(v, 2 * to + 1);
-    loop (i: i64 = from) -> i64 {
+    loop (i: i64 = from, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
+      let round = rounds + 1;
       if i < stop && placed.width(s, from, i) < x {
-        continue(std.max(i + 1, tui.after_char(s, i)))
+        continue(std.max(i + 1, tui.after_char(s, i)), round)
       } else {
         break(std.min(i, stop))
       }
@@ -2150,11 +2156,12 @@ proc tui.put_cursor(
     let from = std.max(0, cells.get(v, 2 * line));
     let end = cells.get(v, 2 * line + 1);
     vec.drop(v);
-    let at = loop (at: i64 = from, w: i64 = 0) -> i64 {
+    let at = loop (at: i64 = from, w: i64 = 0, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
+      let round = rounds + 1;
       if at < end {
         let next = std.max(at + 1, tui.after_char(a.fields[k].text, at));
         let wide = if secret { 1 } else { placed.width(a.fields[k].text, at, next) };
-        if col < w + wide { break(at) } else { continue(next, w + wide) }
+        if col < w + wide { break(at) } else { continue(next, w + wide, round) }
       } else {
         break(std.min(at, n))
       }
@@ -2680,21 +2687,22 @@ proc tui.answered(
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
   show: (d: draw.Draw(M), ref s: S) -> draw.Draw(M)
 ) -> tui.App(S, M) {
-  loop (a: tui.App(S, M) = a, v: vec.Vec(tui.Letter) = answers) -> tui.App(S, M) {
+  loop (a: tui.App(S, M) = a, v: vec.Vec(tui.Letter) = answers, rounds: i64 = 0) -> tui.App(S, M) {
+    let round = rounds + 1;
     if 0 < vec.len(v) {
       let removed(v, l) = vec.remove(v, 0);
       let letter(id, answer) = l;
       let i = tui.numbered(a.s.waits, id, 0);
       if i < 0 {
         tui.Answer.free(answer);
-        continue(a, v)
+        continue(a, v, round)
       } else {
         let now = std.max(now, a.s.now);
         let a = match answer {
           ok(text) => a with { s = stage.finish(a.s, i, true, now, text, update, show) },
           failed(text) => a with { s = stage.finish(a.s, i, false, now, text, update, show) },
         };
-        continue(a, v)
+        continue(a, v, round)
       }
     } else {
       vec.free_all(v, fn(l) => match l { letter(id, answer) => tui.Answer.free(answer) });
@@ -2757,8 +2765,9 @@ proc tui.go(
 ) -> tui.Ended(S) {
   loop (
     t: term.Term = t, a: tui.App(S, M) = a, wake: task.Stop = wake,
-    old: cells.Grid = cells.new(1, 1), x: i64 = -1, y: i64 = -1, whole: Bool = true
+    old: cells.Grid = cells.new(1, 1), x: i64 = -1, y: i64 = -1, whole: Bool = true, rounds: i64 = 0
   ) -> tui.Ended(S) {
+    let round = rounds + 1;
     let a = tui.outside(a, name, mail, does);
     let orders = tui.orders(a, old, whole, x, y);
     let gone = if Str.len(orders) == 0 {
@@ -2797,7 +2806,7 @@ proc tui.go(
             match term.suspend(t) {
               ok(t) => {
                 let a = tui.event(a, term.Event.size(t.columns, t.rows), now, update, show);
-                continue(t, a, wake, old, x, y, true)
+                continue(t, a, wake, old, x, y, true, round)
               },
               error(code) => {
                 cells.Grid.free(old);
@@ -2810,7 +2819,7 @@ proc tui.go(
           } else {
             let whole = tui.is_size(e);
             let a = tui.event(a, e, now, update, show);
-            continue(t, a, wake, old, x, y, whole)
+            continue(t, a, wake, old, x, y, whole, round)
           }
         },
         quiet(t) => {
@@ -2820,9 +2829,9 @@ proc tui.go(
             task.drop(wake);
             let fetched(answers, wake) = shared.use(mail, Unit.unit, tui.collect);
             let a = tui.answered(a, answers, now, update, show);
-            continue(t, a, wake, old, x, y, false)
+            continue(t, a, wake, old, x, y, false, round)
           } else {
-            continue(t, a, wake, old, x, y, false)
+            continue(t, a, wake, old, x, y, false, round)
           }
         },
         over(t) => {

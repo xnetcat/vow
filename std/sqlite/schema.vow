@@ -132,41 +132,55 @@ fn sqlite.is_lasting(f: sqlite.F) -> Bool {
 }
 
 rec {
-  proc sqlite.lasts(ref c: sqlite.Code) -> Bool {
+  proc sqlite.lasts(ref c: sqlite.Code, levels: i64) -> Bool
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     match c {
-      un(op, a) => sqlite.lasts(a),
-      math(op, a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
-      concat(a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
-      test(op, by, a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
-      both(a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
-      either(a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
-      once(a, b) => if sqlite.lasts(a) { sqlite.lasts(b) } else { false },
-      before(op, by, a, b, rest) => if sqlite.lasts(a) && sqlite.lasts(b) {
-        sqlite.lasts(rest)
+      un(op, a) => sqlite.lasts(a, deeper),
+      math(op, a, b) => if sqlite.lasts(a, deeper) { sqlite.lasts(b, deeper) } else { false },
+      concat(a, b) => if sqlite.lasts(a, deeper) { sqlite.lasts(b, deeper) } else { false },
+      test(op, by, a, b) => if sqlite.lasts(a, deeper) { sqlite.lasts(b, deeper) } else { false },
+      both(a, b) => if sqlite.lasts(a, deeper) { sqlite.lasts(b, deeper) } else { false },
+      either(a, b) => if sqlite.lasts(a, deeper) { sqlite.lasts(b, deeper) } else { false },
+      once(a, b) => if sqlite.lasts(a, deeper) { sqlite.lasts(b, deeper) } else { false },
+      before(op, by, a, b, rest) => if sqlite.lasts(a, deeper) && sqlite.lasts(b, deeper) {
+        sqlite.lasts(rest, deeper)
       } else {
         false
       },
-      fit(a, to) => sqlite.lasts(a),
-      cast(a, to) => sqlite.lasts(a),
-      collate(a, by) => sqlite.lasts(a),
-      list(a, items, by) => if sqlite.lasts(a) { sqlite.last_all(items) } else { false },
-      case(whens, other) => if sqlite.last_all(whens) { sqlite.last_all(other) } else { false },
-      call(f, args) => if sqlite.is_lasting(f) { sqlite.last_all(args) } else { false },
+      fit(a, to) => sqlite.lasts(a, deeper),
+      cast(a, to) => sqlite.lasts(a, deeper),
+      collate(a, by) => sqlite.lasts(a, deeper),
+      list(a, items, by) => if sqlite.lasts(a, deeper) {
+        sqlite.last_all_at(items, deeper)
+      } else {
+        false
+      },
+      case(whens, other) => if sqlite.last_all_at(whens, deeper) {
+        sqlite.last_all_at(other, deeper)
+      } else {
+        false
+      },
+      call(f, args) => if sqlite.is_lasting(f) { sqlite.last_all_at(args, deeper) } else { false },
       param(i) => false,
       _ => true,
     }
   }
 
-  proc sqlite.last_all(ref v: vec.Vec(sqlite.Code)) -> Bool {
+  proc sqlite.last_all_at(ref v: vec.Vec(sqlite.Code), levels: i64) -> Bool
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     loop (i: i64 = 0) -> Bool where 0 <= i {
       if i < vec.len(v) {
-        if sqlite.lasts(v[i]) { continue(i + 1) } else { break(false) }
+        if sqlite.lasts(v[i], deeper) { continue(i + 1) } else { break(false) }
       } else {
         break(true)
       }
     }
   }
 }
+
+proc sqlite.last_all(ref v: vec.Vec(sqlite.Code)) -> Bool { sqlite.last_all_at(v, 0) }
 
 fn sqlite.not_lasting() -> Str {
   "an index cannot have a function in it that says something else each time"
@@ -389,7 +403,7 @@ proc sqlite.whole_conds(v: vec.Vec(sqlite.Code), ref plans: vec.Vec(sqlite.Plan)
 ) {
   let conjs = loop (v: vec.Vec(sqlite.Code) = v, out: vec.Vec(sqlite.Conj) = vec.new()) -> vec.Vec(
     sqlite.Conj
-  ) {
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
       let removed(v, c) = vec.take_last(v);
       continue(v, sqlite.split_and(out, plans, c))
@@ -400,7 +414,7 @@ proc sqlite.whole_conds(v: vec.Vec(sqlite.Code), ref plans: vec.Vec(sqlite.Plan)
   };
   loop (v: vec.Vec(sqlite.Conj) = conjs, out: vec.Vec(sqlite.Code) = vec.new()) -> vec.Vec(
     sqlite.Code
-  ) {
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
       let removed(v, x) = vec.take_last(v);
       let conj(c, mask) = x;

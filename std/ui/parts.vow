@@ -57,11 +57,15 @@ fn parts.find(ref index: vec.Vec(parts.Entry), stamp: i64) -> parts.Entry {
   if 0 <= h && h < vec.len(index) { index[h] } else { parts.Entry.entry(stamp, -1, 0) }
 }
 
-// The parts between `at` and `end` of the page, in their order, after those of `v`. `first`: the number of the first message there.
-proc parts.collect(
-  v: vec.Vec(parts.Entry), ref page: Str, at: i64, end: i64, first: i64
-) -> vec.Vec(parts.Entry) {
-  loop (v: vec.Vec(parts.Entry) = v, at: i64 = at, first: i64 = first) -> vec.Vec(parts.Entry) {
+proc parts.collect_at(
+  v: vec.Vec(parts.Entry), ref page: Str, at: i64, end: i64, first: i64, levels: i64
+) -> vec.Vec(parts.Entry)
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
+  loop (v: vec.Vec(parts.Entry) = v, at: i64 = at, first: i64 = first, rounds: i64 = 0) -> vec.Vec(
+    parts.Entry
+  ) {
+    let round = rounds + 1;
     if at < end {
       let w = html.word(page, at);
       let flags = html.flags(w);
@@ -72,20 +76,28 @@ proc parts.collect(
       } else {
         let e = ui.element(page, at);
         let own = ui.own_count(page, e.attrs, e.inside);
-        parts.collect(v, page, e.inside, e.end, first + own)
+        parts.collect_at(v, page, e.inside, e.end, first + own, deeper)
       };
-      continue(v, at + html.size(w), first + html.handlers(w))
+      continue(v, at + html.size(w), first + html.handlers(w), round)
     } else {
       break(v)
     }
   }
 }
 
+// The parts between `at` and `end` of the page, in their order, after those of `v`. `first`: the number of the first message there.
+proc parts.collect(
+  v: vec.Vec(parts.Entry), ref page: Str, at: i64, end: i64, first: i64
+) -> vec.Vec(parts.Entry) {
+  parts.collect_at(v, page, at, end, first, 0)
+}
+
 // Of parts with the same stamp only the first is there: they are the same.
 proc parts.index(ref page: Str) -> vec.Vec(parts.Entry) {
   let all = parts.collect(vec.new(), page, 0, Str.len(page), 0);
-  let size = loop (size: i64 = 8) -> i64 {
-    if size < 2 * vec.len(all) { continue(size * 2) } else { break(size) }
+  let size = loop (size: i64 = 8, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
+    if size < 2 * vec.len(all) { continue(size * 2, round) } else { break(size) }
   };
   let none = parts.Entry.entry(0, -1, 0);
   let empty = vec.with_capacity(parts.Entry, size);

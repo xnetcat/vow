@@ -808,7 +808,7 @@ fn sqlite.swap_bytes(x: i64) -> i64 {
 
 // The sums go on over `n` bytes from `at` on, eight at a time.
 proc sqlite.sums(ref s: Str, at: i64, n: i64, from: sqlite.Sums, big: Bool) -> sqlite.Sums {
-  loop (i: i64 = at, a: i64 = from.a, b: i64 = from.b) -> sqlite.Sums {
+  loop (i: i64 = at, a: i64 = from.a, b: i64 = from.b) -> sqlite.Sums ends by Str.len(s) - i {
     if i < at + n && 0 <= i && i <= Str.len(s) - 8 {
       let w = text.word(s, i);
       let x = i64.and(w, 4294967295);
@@ -857,8 +857,9 @@ proc sqlite.read_frames(p: sqlite.Pager) -> sqlite.Pager {
   let l = p.m.log;
   loop (
     p: sqlite.Pager = p, at: i64 = l.end, sums: sqlite.Sums = sqlite.Sums.sums(l.s0, l.s1),
-    new: vec.Vec(i64) = vec.new()
+    new: vec.Vec(i64) = vec.new(), rounds: i64 = 0
   ) -> sqlite.Pager {
+    let round = rounds + 1;
     match disk.read(p.d, p.m.log.file, at, size + 24) {
       error(code) => {
         vec.drop(new);
@@ -878,11 +879,13 @@ proc sqlite.read_frames(p: sqlite.Pager) -> sqlite.Pager {
           let new = vec.push(vec.push(new, n), at);
           let next = at + size + 24;
           if commit == 0 {
-            continue(p, next, sums, new)
+            continue(p, next, sums, new, round)
           } else {
-            let p = loop (i: i64 = 0, p: sqlite.Pager = p) -> sqlite.Pager where 0 <= i {
+            let p = loop (i: i64 = 0, p: sqlite.Pager = p, rounds: i64 = 0) -> sqlite.Pager
+              where 0 <= i {
+              let round = rounds + 1;
               if i < vec.len(new) - 1 {
-                continue(i + 2, sqlite.add_frame(p, new[i], new[i + 1]))
+                continue(i + 2, sqlite.add_frame(p, new[i], new[i + 1]), round)
               } else {
                 break(p)
               }
@@ -890,7 +893,7 @@ proc sqlite.read_frames(p: sqlite.Pager) -> sqlite.Pager {
             let p = sqlite.set_log(
               p, l with { end = next, s0 = sums.a, s1 = sums.b, pages = commit }
             );
-            continue(p, next, sums, sqlite.clear(new))
+            continue(p, next, sums, sqlite.clear(new), round)
           }
         } else {
           vec.drop(new);
@@ -1341,7 +1344,8 @@ proc sqlite.begin(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
     } else {
       0
     };
-    let p = loop (p: sqlite.Pager = p, pause: i64 = 500000) -> sqlite.Pager {
+    let p = loop (p: sqlite.Pager = p, pause: i64 = 500000, rounds: i64 = 0) -> sqlite.Pager {
+      let round = rounds + 1;
       let p = sqlite.look(p, write);
       if sqlite.ok(p) {
         break(p)
@@ -1349,7 +1353,7 @@ proc sqlite.begin(p: sqlite.Pager, write: Bool) -> sqlite.Pager {
         let p = sqlite.unlock(p);
         if sqlite.is_busy(p) && 0 < until && time.monotonic() < until {
           time.sleep(pause);
-          continue(sqlite.no_fault(p), std.min(pause * 2, 20000000))
+          continue(sqlite.no_fault(p), std.min(pause * 2, 20000000), round)
         } else {
           break(p)
         }
@@ -1470,8 +1474,9 @@ proc sqlite.back(p: sqlite.Pager) -> sqlite.Pager {
 
 // Undoes the whole transaction.
 proc sqlite.undo_all(p: sqlite.Pager) -> sqlite.Pager {
-  let p = loop (p: sqlite.Pager = p) -> sqlite.Pager {
-    if 1 < vec.len(p.saves) { continue(sqlite.release(p)) } else { break(p) }
+  let p = loop (p: sqlite.Pager = p, rounds: i64 = 0) -> sqlite.Pager {
+    let round = rounds + 1;
+    if 1 < vec.len(p.saves) { continue(sqlite.release(p), round) } else { break(p) }
   };
   sqlite.end(sqlite.back(p))
 }
@@ -1500,11 +1505,12 @@ proc sqlite.failed(p: sqlite.Pager) -> sqlite.Pager {
 
 proc sqlite.wait_exclusive(p: sqlite.Pager) -> sqlite.Pager {
   let until = time.after(time.monotonic(), std.sat_mul(p.m.wait, 1000000));
-  loop (p: sqlite.Pager = p, pause: i64 = 100000) -> sqlite.Pager {
+  loop (p: sqlite.Pager = p, pause: i64 = 100000, rounds: i64 = 0) -> sqlite.Pager {
+    let round = rounds + 1;
     let p = sqlite.exclusive(p);
     if sqlite.is_busy(p) && 0 < p.m.wait && time.monotonic() < until {
       time.sleep(pause);
-      continue(sqlite.no_fault(p), std.min(pause * 2, 10000000))
+      continue(sqlite.no_fault(p), std.min(pause * 2, 10000000), round)
     } else {
       break(p)
     }
@@ -1514,8 +1520,9 @@ proc sqlite.wait_exclusive(p: sqlite.Pager) -> sqlite.Pager {
 // Makes everything the transaction did there for good. After an error nothing of it is, unless that is `lost`: when the
 // last sync fails nobody can know.
 proc sqlite.commit(p: sqlite.Pager) -> sqlite.Pager {
-  let p = loop (p: sqlite.Pager = p) -> sqlite.Pager {
-    if 1 < vec.len(p.saves) { continue(sqlite.release(p)) } else { break(p) }
+  let p = loop (p: sqlite.Pager = p, rounds: i64 = 0) -> sqlite.Pager {
+    let round = rounds + 1;
+    if 1 < vec.len(p.saves) { continue(sqlite.release(p), round) } else { break(p) }
   };
   if p.m.file < 0 || p.m.tx < 2 || intmap.len(p.dirty) == 0 {
     sqlite.end(p)

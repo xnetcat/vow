@@ -894,7 +894,7 @@ proc sqlite.add_later(st: sqlite.State, more: vec.Vec(sqlite.Owed)) -> sqlite.St
   let state(w, schema, kept, places, tx, points, foreign, defined, later) = st;
   let later = loop (
     more: vec.Vec(sqlite.Owed) = more, later: vec.Vec(sqlite.Owed) = later
-  ) -> vec.Vec(sqlite.Owed) {
+  ) -> vec.Vec(sqlite.Owed) ends by vec.len(more) {
     if 0 < vec.len(more) {
       let removed(more, x) = vec.take_last(more);
       continue(more, vec.push(later, x))

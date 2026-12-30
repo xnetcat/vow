@@ -344,14 +344,16 @@ proc soa.tail(ref d: derive.Data, most: i64) -> Str {
   let names = for j in 0..most with v: vec.Vec(Str) = names {
     vec.push(vec.push(vec.push(vec.push(vec.push(v, $"x{j}"), $"a{j}"), $"b{j}"), $"e{j}"), $"q{j}")
   };
-  let r = loop (t: Str = "") -> Str {
+  let r = loop (t: Str = "", rounds: i64 = 0) -> Str {
+    let fits = i64.add_must_fit(rounds, 1);
+    let round = i64.add_exact(rounds, 1, fits);
     let used = for n in names with r: Bool = false {
       let name = $"{n}{t}";
       let u = derive.is_used(d, name);
       Str.drop(name);
       r || u
     };
-    if used { continue(Str.push(t, '_')) } else { break(t) }
+    if used { continue(Str.push(t, '_'), round) } else { break(t) }
   };
   vec.free_all(names, Str.drop);
   r

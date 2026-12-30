@@ -176,6 +176,21 @@ proc io.write_text_part(ref h: io.Handle, ref s: Str, from: i64, len: i64) -> io
   }
 }
 
+// `io.read_text_once`, again when a signal interrupted it (`io.tries()`).
+proc io.read_text_part(ref h: io.Handle, s: Str, room: i64) -> io.Grown
+  where 0 <= room, room <= 1073741824 ends {
+  loop (s: Str = s, tries: i64 = io.tries()) -> io.Grown {
+    match io.read_text_once(h, s, room) {
+      ok(s, count) => break(io.Grown.ok(s, count)),
+      error(s, code) => if code == io.interrupted() && 0 < tries {
+        continue(s, tries - 1)
+      } else {
+        break(io.Grown.error(s, code))
+      },
+    }
+  }
+}
+
 // Writes all of `b[from .. from + len]`. After an error some of it may have been written.
 proc io.write(ghost n: i64, ref h: io.Handle, ref b: Bytes(n), from: i64, len: i64) -> io.Done
   where 0 <= from, 0 <= len, len <= n - from ends {
@@ -217,29 +232,21 @@ proc io.write_all(ref h: io.Handle, ref s: Str) -> io.Done ends {
 
 // Appends everything up to the end of the input to `s`. `size` is a guess of how much there
 // is; the string grows as needed. After an error `s` has what was read before it.
-proc io.read_onto(ref h: io.Handle, s: Str, size: i64) -> io.Grown {
+proc io.read_onto(ref h: io.Handle, s: Str, size: i64) -> io.Grown ends {
   let start = Str.len(s);
   // One more byte, to see the end without growing.
   let guess = if size < 0 { 1 } else if size < 1073741824 { size + 1 } else { 1073741824 };
   if 0 <= guess {
     if guess <= 1073741824 {
-      loop (s: Str = s, room: i64 = guess) -> io.Grown where 0 <= room, room <= 1073741824 {
-        match io.read_text_once(h, s, room) {
+      // Every piece makes it longer.
+      loop (s: Str = s, room: i64 = guess, had: i64 = start) -> io.Grown
+        where 0 <= room, room <= 1073741824 {
+        match io.read_text_part(h, s, room) {
           ok(s, count) => {
-            if count == 0 {
-              let total = Str.len(s) - start;
-              break(io.Grown.ok(s, total))
-            } else {
-              continue(s, 1)
-            }
+            let have = Str.len(s);
+            if had < have { continue(s, 1, have) } else { break(io.Grown.ok(s, have - start)) }
           },
-          error(s, code) => {
-            if code == io.interrupted() {
-              continue(s, room)
-            } else {
-              break(io.Grown.error(s, code))
-            }
-          },
+          error(s, code) => break(io.Grown.error(s, code)),
         }
       }
     } else {
@@ -422,9 +429,10 @@ type io.Exact : Own {
 
 // Appends the next `n` bytes to `s`. When there are fewer, or reading fails, `s` has those
 // that came.
-proc io.take_exact(r: io.Reader, s: Str, n: i64) -> io.Exact {
-  // What is missing is counted down: the length at the end can be more than there is a number for.
-  loop (r: io.Reader = r, s: Str = s, missing: i64 = n) -> io.Exact {
+proc io.take_exact(r: io.Reader, s: Str, n: i64) -> io.Exact ends {
+  // What is missing is counted down: the length at the end can be more than there is a number for. And the rounds are counted, each a
+  // piece that came from outside.
+  loop (r: io.Reader = r, s: Str = s, missing: i64 = n, pieces: i64 = 0) -> io.Exact {
     let before = Str.len(s);
     let mk(r, s) = io.take(r, s, missing);
     let missing = missing - (Str.len(s) - before);
@@ -432,7 +440,7 @@ proc io.take_exact(r: io.Reader, s: Str, n: i64) -> io.Exact {
       break(io.Exact.ok(r, s))
     } else {
       match io.fill(r) {
-        some(r) => continue(r, s, missing),
+        some(r) => continue(r, s, missing, pieces + 1),
         end(r) => break(io.Exact.end(r, s)),
         error(r, code) => break(io.Exact.error(r, s, code)),
       }
@@ -451,8 +459,8 @@ type io.Line : Own {
 }
 
 // The next line, of at most `most` bytes and a newline.
-proc io.read_line_max(r: io.Reader, most: i64) -> io.Line {
-  loop (r: io.Reader = r, s: Str = "") -> io.Line {
+proc io.read_line_max(r: io.Reader, most: i64) -> io.Line ends {
+  loop (r: io.Reader = r, s: Str = "", pieces: i64 = 0) -> io.Line {
     match io.take_until(r, s, '\n', most) {
       found(r, s) => break(io.Line.line(r, s)),
       full(r, s) => {
@@ -461,7 +469,7 @@ proc io.read_line_max(r: io.Reader, most: i64) -> io.Line {
       },
       more(r, s) => {
         match io.fill(r) {
-          some(r) => continue(r, s),
+          some(r) => continue(r, s, pieces + 1),
           end(r) => {
             if Str.len(s) == 0 {
               Str.drop(s);

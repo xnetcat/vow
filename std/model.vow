@@ -100,9 +100,11 @@ proc model.add(
   ghost S: Own, eq: (ref a: S, ref b: S) -> Bool, hash: (ref s: S) -> i64, free: (s: S) -> Unit,
   wanted: (ref s: S) -> Bool, seen: table.Table(S, i64), states: vec.Vec(S), from: i64, room: i64
 ) -> model.Added(S) {
-  loop (seen: table.Table(S, i64) = seen, states: vec.Vec(S) = states) -> model.Added(S) {
+  loop (seen: table.Table(S, i64) = seen, states: vec.Vec(S) = states) -> model.Added(
+    S
+  ) ends by vec.len(states) {
     if 0 < vec.len(states) {
-      let taken(states, s) = vec.pop(states);
+      let removed(states, s) = vec.take_last(states);
       let h = hash(s);
       match table.slot_of(eq, seen.keys, seen.index, s, h) {
         used(_, _, _, _) => {
@@ -146,9 +148,9 @@ proc model.name_of(
     loop (
       states: vec.Vec(S) = states, names: vec.Vec(Str) = names,
       name: Str = "a step that is not there the second time"
-    ) -> Str {
+    ) -> Str ends by vec.len(states) {
       if 0 < vec.len(states) && 0 < vec.len(names) {
-        let taken(states, s) = vec.pop(states);
+        let removed(states, s) = vec.take_last(states);
         let taken(names, n) = vec.pop(names);
         let same = eq(s, seen.keys[b]);
         free(s);
@@ -172,9 +174,9 @@ proc model.name_of(
 
 // `v` from the last element to the first.
 proc model.turned(ghost T: Own, v: vec.Vec(T)) -> vec.Vec(T) {
-  loop (v: vec.Vec(T) = v, out: vec.Vec(T) = vec.new()) -> vec.Vec(T) {
+  loop (v: vec.Vec(T) = v, out: vec.Vec(T) = vec.new()) -> vec.Vec(T) ends by vec.len(v) {
     if 0 < vec.len(v) {
-      let taken(v, x) = vec.pop(v);
+      let removed(v, x) = vec.take_last(v);
       continue(v, vec.push(out, x))
     } else {
       vec.free(v);
@@ -189,8 +191,9 @@ proc model.way(
   next: proc(ref s: S, out: model.Steps(S)) -> model.Steps(S), seen: table.Table(S, i64), last: i64
 ) -> vec.Vec(model.Step(S)) {
   // The numbers of the states on it, the last one first.
-  let numbers = loop (i: i64 = last, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
-    if 0 <= i { continue(model.before(seen, i), vec.push(v, i)) } else { break(v) }
+  let numbers = loop (i: i64 = last, v: vec.Vec(i64) = vec.new(), rounds: i64 = 0) -> vec.Vec(i64) {
+    let round = rounds + 1;
+    if 0 <= i { continue(model.before(seen, i), vec.push(v, i), round) } else { break(v) }
   };
   // The names of the steps, the last one at the end.
   let names = loop (
@@ -210,10 +213,10 @@ proc model.way(
   let back = loop (
     keys: vec.Vec(S) = keys, names: vec.Vec(Str) = names, k: i64 = 0,
     back: vec.Vec(model.Step(S)) = vec.new()
-  ) -> vec.Vec(model.Step(S)) where 0 <= k {
+  ) -> vec.Vec(model.Step(S)) where 0 <= k ends by vec.len(keys) {
     if 0 < vec.len(keys) {
       let i = vec.len(keys) - 1;
-      let taken(keys, s) = vec.pop(keys);
+      let removed(keys, s) = vec.take_last(keys);
       if k < vec.len(numbers) && numbers[k] == i && 0 < vec.len(names) {
         let taken(names, n) = vec.pop(names);
         continue(keys, names, k + 1, vec.push(back, model.Step.step(n, s)))
@@ -309,9 +312,9 @@ fn model.states_text(n: i64) -> Str { model.count(n, "state", "states") }
 proc model.print_way(
   ghost S: Own, show: (ref s: S) -> Str, free: (s: S) -> Unit, way: vec.Vec(model.Step(S))
 ) {
-  loop (way: vec.Vec(model.Step(S)) = model.turned(way), i: i64 = 0) -> Unit {
+  loop (way: vec.Vec(model.Step(S)) = model.turned(way), i: i64 = 0) -> Unit ends by vec.len(way) {
     if 0 < vec.len(way) {
-      let taken(way, x) = vec.pop(way);
+      let removed(way, x) = vec.take_last(way);
       let step(name, s) = x;
       let head = if i == 0 {
         Str.drop(name);

@@ -418,7 +418,7 @@ fn sha2.block(kind: i64) -> i64 { if kind == 256 { 64 } else { 128 } }
 
 // Frees `held` with zeros in all of the 128 bytes that it may have had something in.
 proc sha2.wipe(held: Str) {
-  let held = loop (s: Str = held) -> Str {
+  let held = loop (s: Str = held) -> Str ends by 128 - Str.len(s) {
     if Str.len(s) < 128 { continue(text.push_byte(s, 0)) } else { break(s) }
   };
   ct.wipe_text(held)
@@ -484,14 +484,17 @@ proc sha2.finish(h: sha2.Hasher) -> Str {
   let have = if Str.len(held) <= 128 { Str.len(held) } else { 128 };
   let past = i64.and(have, size - 1);
   let end = have - past + most + (if need < past { size } else { 0 });
-  let held = loop (s: Str = held) -> Str {
+  // No law says how long a string is after `push_word`, so these rounds are counted. A sum that does not fit would end the program.
+  let held = loop (s: Str = held, rounds: i64 = 0) -> Str ends by - 1 - rounds {
     if Str.len(s) <= end - 8 {
-      continue(text.push_word(s, 0))
-    } else if Str.len(s) < end {
-      continue(text.push_byte(s, 0))
+      let fits = i64.add_must_fit(rounds, 1);
+      continue(text.push_word(s, 0), i64.add_exact(rounds, 1, fits))
     } else {
       break(s)
     }
+  };
+  let held = loop (s: Str = held) -> Str ends by end - Str.len(s) {
+    if Str.len(s) < end { continue(text.push_byte(s, 0)) } else { break(s) }
   };
   let held = text.push_word(held, word.swap(8 *% total));
   let r = sha2.blocks(kind, r, held, 0, Str.len(held));

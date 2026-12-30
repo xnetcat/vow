@@ -107,7 +107,9 @@ proc sqlite.read_chain(ref db: sqlite.Db(), s: Str, n: i64, size: i64, usable: i
     sqlite.damaged(db, n);
     s
   } else {
-    loop (s: Str = s, n: i64 = n, mark: i64 = 0, steps: i64 = 1, turn: i64 = 1) -> Str {
+    loop (
+      s: Str = s, n: i64 = n, mark: i64 = 0, steps: i64 = 1, turn: i64 = 1, rounds: i64 = 0
+    ) -> Str ends by - 1 - rounds {
       let left = size - Str.len(s);
       if left <= 0 {
         break(s)
@@ -123,9 +125,10 @@ proc sqlite.read_chain(ref db: sqlite.Db(), s: Str, n: i64, size: i64, usable: i
         if before == Str.len(s) {
           break(s)
         } else if steps == turn {
-          continue(s, next, n, 1, 2 * turn)
+          let round = rounds + 1;
+          continue(s, next, n, 1, 2 * turn, round)
         } else {
-          continue(s, next, mark, steps + 1, turn)
+          continue(s, next, mark, steps + 1, turn, rounds + 1)
         }
       }
     }
@@ -279,9 +282,9 @@ proc sqlite.enter(
 proc sqlite.descend(
   ref db: sqlite.Db(), c: sqlite.Cursor, n: i64, place: (ref page: Str) -> i64
 ) -> sqlite.Cursor {
-  loop (c: sqlite.Cursor = c, n: i64 = n) -> sqlite.Cursor {
+  loop (c: sqlite.Cursor = c, n: i64 = n, rounds: i64 = 0) -> sqlite.Cursor {
     let down(c, next) = sqlite.enter(db, c, n, place);
-    if next == 0 { break(c) } else { continue(c, next) }
+    if next == 0 { break(c) } else { continue(c, next, rounds + 1) }
   }
 }
 
@@ -318,19 +321,19 @@ proc sqlite.fetch(ref db: sqlite.Db(), c: sqlite.Cursor) -> sqlite.Cursor {
 
 // From past the last cell of a leaf to the next entry.
 proc sqlite.climb(ref db: sqlite.Db(), c: sqlite.Cursor) -> sqlite.Cursor {
-  loop (c: sqlite.Cursor = c) -> sqlite.Cursor {
+  loop (c: sqlite.Cursor = c, rounds: i64 = 0) -> sqlite.Cursor {
     let c = sqlite.pop_page(c);
     let i = sqlite.last_at(c);
     if sqlite.is_past(c) {
       break(c)
     } else if sqlite.count(c) <= i {
-      continue(c)
+      continue(c, rounds + 1)
     } else if c.table {
       let n = sqlite.turn_to(db, c, i + 1);
       let c = sqlite.move_to(c, i + 1);
       let c = if n == 0 { sqlite.past(c) } else { sqlite.descend(db, c, n, sqlite.first_place) };
       // A leaf without cells is passed over.
-      if sqlite.is_past(c) || 0 < sqlite.count(c) { break(c) } else { continue(c) }
+      if sqlite.is_past(c) || 0 < sqlite.count(c) { break(c) } else { continue(c, rounds + 1) }
     } else {
       break(sqlite.fetch(db, c))
     }
@@ -358,18 +361,18 @@ proc sqlite.next(ref db: sqlite.Db(), c: sqlite.Cursor) -> sqlite.Cursor {
 
 // From before the first cell of a leaf to the entry before it.
 proc sqlite.climb_back(ref db: sqlite.Db(), c: sqlite.Cursor) -> sqlite.Cursor {
-  loop (c: sqlite.Cursor = c) -> sqlite.Cursor {
+  loop (c: sqlite.Cursor = c, rounds: i64 = 0) -> sqlite.Cursor {
     let c = sqlite.pop_page(c);
     let i = sqlite.last_at(c) - 1;
     if sqlite.is_past(c) {
       break(c)
     } else if i < 0 {
-      continue(c)
+      continue(c, rounds + 1)
     } else if c.table {
       let n = sqlite.turn_to(db, c, i);
       let c = sqlite.move_to(c, i);
       let c = if n == 0 { sqlite.past(c) } else { sqlite.descend(db, c, n, sqlite.last_place) };
-      if sqlite.is_past(c) || 0 <= sqlite.last_at(c) { break(c) } else { continue(c) }
+      if sqlite.is_past(c) || 0 <= sqlite.last_at(c) { break(c) } else { continue(c, rounds + 1) }
     } else {
       break(sqlite.fetch(db, sqlite.move_to(c, i)))
     }
@@ -495,11 +498,17 @@ proc sqlite.entry_in(
   ref db: sqlite.Db(), ref page: Str, usable: i64, ref key: vec.Vec(sql.Value),
   ref by: vec.Vec(sqlite.Order), after: Bool
 ) -> i64 {
-  loop (lo: i64 = 0, hi: i64 = sqlite.cells(page, sqlite.top_of(page))) -> i64 {
+  loop (
+    lo: i64 = 0, hi: i64 = sqlite.cells(page, sqlite.top_of(page)), rounds: i64 = 0
+  ) -> i64 ends by - 1 - rounds {
     if lo < hi {
       let mid = lo + i64.shr_u(hi - lo, 1);
       let c = sqlite.compare_cell(db, page, usable, mid, key, by);
-      if 0 < c || after && c == 0 { continue(mid + 1, hi) } else { continue(lo, mid) }
+      if 0 < c || after && c == 0 {
+        continue(mid + 1, hi, rounds + 1)
+      } else {
+        continue(lo, mid, rounds + 1)
+      }
     } else {
       break(lo)
     }
@@ -546,7 +555,7 @@ proc sqlite.path_to_entry(
 ) -> sqlite.Cursor {
   let c = sqlite.new_cursor(db);
   let usable = c.usable;
-  loop (c: sqlite.Cursor = c, n: i64 = root) -> sqlite.Cursor {
+  loop (c: sqlite.Cursor = c, n: i64 = root, rounds: i64 = 0) -> sqlite.Cursor {
     let c = sqlite.descend(
       db, c, n,
       fn(ref page) => sqlite.entry_place(
@@ -562,7 +571,7 @@ proc sqlite.path_to_entry(
         break(c)
       } else {
         let n = sqlite.below(c.page, i);
-        continue(c, n)
+        continue(c, n, rounds + 1)
       }
     }
   }
@@ -757,19 +766,22 @@ proc sqlite.divide(ref cells: vec.Vec(Str), kind: i64, room: i64, goal: i64) -> 
   let n = vec.len(cells);
   let moves = kind != 13;
   loop (
-    v: vec.Vec(i64) = vec.push(vec.new(i64), 0), from: i64 = 0, i: i64 = 0, full: i64 = 0
-  ) -> vec.Vec(i64) where 0 <= i {
+    v: vec.Vec(i64) = vec.push(vec.new(i64), 0), from: i64 = 0, i: i64 = 0, full: i64 = 0,
+    rounds: i64 = 0
+  ) -> vec.Vec(i64) where 0 <= i ends by - 1 - rounds {
     if i < n && i < vec.len(cells) {
       let need = 2 + sqlite.room_for(cells[i]);
       if from < i && (room < full + need || from == 0 && goal <= full) && (!moves || from + 1 < i) {
         if moves {
           // Cell `i - 1` goes up.
-          continue(vec.push(vec.push(v, i - 1), i), i, i, 0)
+          let round = rounds + 1;
+          continue(vec.push(vec.push(v, i - 1), i), i, i, 0, round)
         } else {
-          continue(vec.push(vec.push(v, i), i), i, i, 0)
+          let round = rounds + 1;
+          continue(vec.push(vec.push(v, i), i), i, i, 0, round)
         }
       } else {
-        continue(v, from, i + 1, full + need)
+        continue(v, from, i + 1, full + need, rounds + 1)
       }
     } else {
       break(vec.push(v, n))
@@ -798,7 +810,7 @@ type sqlite.Halves : Own { two(head: vec.Vec(Str), tail: vec.Vec(Str)) }
 
 // `v` and then what `w` has, the last one first.
 proc sqlite.turned_onto(v: vec.Vec(Str), w: vec.Vec(Str)) -> vec.Vec(Str) {
-  loop (v: vec.Vec(Str) = v, w: vec.Vec(Str) = w) -> vec.Vec(Str) {
+  loop (v: vec.Vec(Str) = v, w: vec.Vec(Str) = w) -> vec.Vec(Str) ends by vec.len(w) {
     if 0 < vec.len(w) {
       let removed(w, s) = vec.take_last(w);
       continue(vec.push(v, s), w)
@@ -811,7 +823,9 @@ proc sqlite.turned_onto(v: vec.Vec(Str), w: vec.Vec(Str)) -> vec.Vec(Str) {
 
 // `v` with `new` in the place of the cells `from..to`.
 proc sqlite.replaced(v: vec.Vec(Str), from: i64, to: i64, new: vec.Vec(Str)) -> vec.Vec(Str) {
-  let two(v, tail) = loop (v: vec.Vec(Str) = v, tail: vec.Vec(Str) = vec.new()) -> sqlite.Halves {
+  let two(v, tail) = loop (
+    v: vec.Vec(Str) = v, tail: vec.Vec(Str) = vec.new()
+  ) -> sqlite.Halves ends by vec.len(v) {
     if to < vec.len(v) && 0 < vec.len(v) {
       let removed(v, s) = vec.take_last(v);
       continue(v, vec.push(tail, s))
@@ -900,12 +914,11 @@ proc sqlite.joined(
   sqlite.Node.node(kind, sqlite.turned_onto(a, sqlite.turned_onto(vec.new(), b)), right)
 }
 
-// Writes a changed list of cells to the page at `level` of the path, over several pages when it is too long and together
-// with a neighbour when it is short; and then what that changes above. `path`: for each level the page and which part below it was
-// taken. `last`: the cells grew at the end, as when rows come in order; then pages are filled.
-proc sqlite.settle(
-  ref db: sqlite.Db(), ref path: vec.Vec(i64), level: i64, x: sqlite.Node, last: Bool
-) {
+proc sqlite.settle_at(
+  ref db: sqlite.Db(), ref path: vec.Vec(i64), level: i64, x: sqlite.Node, last: Bool, levels: i64
+)
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   let node(kind, cells, right) = x;
   let page = sqlite.path_at(path, 2 * level);
   let usable = sqlite.usable(db);
@@ -961,7 +974,7 @@ proc sqlite.settle(
     let above = sqlite.with_child(
       sqlite.Node.node(k, sqlite.replaced(above, i, i, dividers), r), i + more, end
     );
-    sqlite.settle(db, path, level - 1, above, last)
+    sqlite.settle_at(db, path, level - 1, above, last, deeper)
   } else if n != 0 && usable < 3 * need {
     sqlite.write_node(db, page, kind, cells, 0, n, right);
     vec.free_all(cells, Str.drop)
@@ -973,7 +986,7 @@ proc sqlite.settle(
       // below a root is damage to the C library.
       sqlite.write_node(db, page, kind, cells, 0, n, right);
       vec.free_all(cells, Str.drop);
-      sqlite.settle(db, path, level - 1, above, false)
+      sqlite.settle_at(db, path, level - 1, above, false, deeper)
     } else {
       // Together with the page before it, or the one after it.
       let j = std.max(i - 1, 0);
@@ -1009,10 +1022,19 @@ proc sqlite.settle(
         let above = sqlite.with_child(
           sqlite.Node.node(k, sqlite.replaced(cells, j, j + 1, dividers), r), j + more, end
         );
-        sqlite.settle(db, path, level - 1, above, false)
+        sqlite.settle_at(db, path, level - 1, above, false, deeper)
       }
     }
   }
+}
+
+// Writes a changed list of cells to the page at `level` of the path, over several pages when it is too long and together
+// with a neighbour when it is short; and then what that changes above. `path`: for each level the page and which part below it was
+// taken. `last`: the cells grew at the end, as when rows come in order; then pages are filled.
+proc sqlite.settle(
+  ref db: sqlite.Db(), ref path: vec.Vec(i64), level: i64, x: sqlite.Node, last: Bool
+) {
+  sqlite.settle_at(db, path, level, x, last, 0)
 }
 
 // ----- Inserting and deleting -----
@@ -1128,8 +1150,8 @@ proc sqlite.make_cell(ref db: sqlite.Db(), table: Bool, key: i64, ref payload: S
 proc sqlite.free_chain(ref db: sqlite.Db(), c: sqlite.Cell, usable: i64) {
   let most = sqlite.page_count(db);
   let v = loop (
-    n: i64 = c.next, left: i64 = c.size - c.local, v: vec.Vec(i64) = vec.new()
-  ) -> vec.Vec(i64) {
+    n: i64 = c.next, left: i64 = c.size - c.local, v: vec.Vec(i64) = vec.new(), rounds: i64 = 0
+  ) -> vec.Vec(i64) ends by - 1 - rounds {
     if 0 < left && sqlite.fine(db) {
       if n == 0 || most < vec.len(v) {
         sqlite.damaged(db, n);
@@ -1138,7 +1160,8 @@ proc sqlite.free_chain(ref db: sqlite.Db(), c: sqlite.Cell, usable: i64) {
         let page = sqlite.page(db, n);
         let next = sqlite.u32(page, 0);
         Str.drop(page);
-        continue(next, left - (usable - 4), vec.push(v, n))
+        let round = rounds + 1;
+        continue(next, left - (usable - 4), vec.push(v, n), round)
       }
     } else {
       break(v)
@@ -1317,8 +1340,9 @@ proc sqlite.new_tree(ref db: sqlite.Db(), table: Bool) -> i64 {
   n
 }
 
-// Gives back the pages of a tree below its root, and with `all` the root, too; else the root is an empty leaf then.
-proc sqlite.clear_tree(ref db: sqlite.Db(), n: i64, all: Bool, depth: i64) {
+proc sqlite.clear_tree_at(ref db: sqlite.Db(), n: i64, all: Bool, depth: i64, levels: i64)
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   let page = sqlite.tree_page(db, n, 0);
   let top = sqlite.top_of(page);
   let kind = sqlite.u8(page, top);
@@ -1333,7 +1357,7 @@ proc sqlite.clear_tree(ref db: sqlite.Db(), n: i64, all: Bool, depth: i64) {
         if sqlite.fine(db) { sqlite.free_chain(db, c, usable) }
       }
       if !sqlite.is_leaf(kind) && sqlite.fine(db) {
-        sqlite.clear_tree(db, sqlite.below(page, i), true, depth + 1)
+        sqlite.clear_tree_at(db, sqlite.below(page, i), true, depth + 1, deeper)
       }
     }
     if all {
@@ -1345,4 +1369,9 @@ proc sqlite.clear_tree(ref db: sqlite.Db(), n: i64, all: Bool, depth: i64) {
     }
   }
   Str.drop(page)
+}
+
+// Gives back the pages of a tree below its root, and with `all` the root, too; else the root is an empty leaf then.
+proc sqlite.clear_tree(ref db: sqlite.Db(), n: i64, all: Bool, depth: i64) {
+  sqlite.clear_tree_at(db, n, all, depth, 0)
 }

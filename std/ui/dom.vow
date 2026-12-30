@@ -412,7 +412,8 @@ proc dom.find_class(
   h: i64
 ) -> i64 {
   let mask = vec.len(slots) - 1;
-  loop (h: i64 = i64.and(h, mask)) -> i64 {
+  loop (h: i64 = i64.and(h, mask), rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     let k = draw.num(slots, h);
     if k == 0 {
       break(0)
@@ -422,7 +423,7 @@ proc dom.find_class(
       if to - from == end - at && ui.same_bytes(looks, from, s, at, end - at) {
         break(k)
       } else {
-        continue(i64.and(h + 1, mask))
+        continue(i64.and(h + 1, mask), round)
       }
     }
   }
@@ -1066,13 +1067,14 @@ proc dom.order(ref was: vec.Vec(i64)) -> vec.Vec(i64) {
       if k < 0 {
         continue(c + 1, ends, vec.push(before, -1))
       } else {
-        let l = loop (lo: i64 = 0, hi: i64 = vec.len(ends)) -> i64 {
+        let l = loop (lo: i64 = 0, hi: i64 = vec.len(ends), rounds: i64 = 0) -> i64 {
+          let round = rounds + 1;
           if lo < hi {
             let mid = i64.shr_u(lo + hi, 1);
             if draw.num(was, draw.num(ends, mid)) < k {
-              continue(mid + 1, hi)
+              continue(mid + 1, hi, round)
             } else {
-              continue(lo, mid)
+              continue(lo, mid, round)
             }
           } else {
             break(lo)
@@ -1255,26 +1257,29 @@ rec {
     ghost M: Type, o: dom.Out, ref store: vec.Vec(draw.Scope(M)), old: dom.Run, new: dom.Run,
     copy: Bool
   ) -> dom.Out {
-    loop (o: dom.Out = o, i: i64 = old.at, j: i64 = new.at, p: dom.Run = dom.none()) -> dom.Out {
+    loop (
+      o: dom.Out = o, i: i64 = old.at, j: i64 = new.at, p: dom.Run = dom.none(), rounds: i64 = 0
+    ) -> dom.Out {
+      let round = rounds + 1;
       if j < new.end {
         let w = dom.word(store, new.s, j);
         let next = j + draw.size(w);
         let me = if draw.kind(w) == 2 { dom.Run.run(new.s, j, next) } else { dom.none() };
         if old.end <= i {
-          continue(dom.make(o, store, p, new.s, j, copy), i, next, me)
+          continue(dom.make(o, store, p, new.s, j, copy), i, next, me, round)
         } else {
           let v = dom.word(store, old.s, i);
           let i2 = i + draw.size(v);
           if dom.is_equal(store, old.s, i, new.s, j) {
-            continue(dom.pass(o), i2, next, me)
+            continue(dom.pass(o), i2, next, me, round)
           }
           // The next one is the same: one came or went.
           else if i2 < old.end && dom.is_equal(store, old.s, i2, new.s, j) {
-            continue(dom.op(o, 11, 0, dom.many(v, dom.word(store, old.s, i + 8))), i2, j, p)
+            continue(dom.op(o, 11, 0, dom.many(v, dom.word(store, old.s, i + 8))), i2, j, p, round)
           } else if next < new.end && dom.is_equal(store, old.s, i, new.s, next) {
-            continue(dom.make(o, store, p, new.s, j, copy), i, next, me)
+            continue(dom.make(o, store, p, new.s, j, copy), i, next, me, round)
           } else if dom.is_like(store, old.s, i, new.s, j) {
-            continue(dom.same(o, store, old.s, i, new.s, j, copy), i2, next, me)
+            continue(dom.same(o, store, old.s, i, new.s, j, copy), i2, next, me, round)
           } else {
             break(
               dom.middle(
@@ -1864,14 +1869,19 @@ proc dom.is_layer(ref ops: Str, i: i64) -> Bool {
 
 rec {
   // Gives `e` what the operations from `i` on say, up to the one that closes it.
-  proc dom.told(
-    ref names: dom.Names, ref o: dom.Out, e: html.Node(Unit), kind: i64, css: Str, i: i64, t: i64
-  ) -> dom.Told {
+  proc dom.told_at(
+    ref names: dom.Names, ref o: dom.Out, e: html.Node(Unit), kind: i64, css: Str, i: i64, t: i64,
+    levels: i64
+  ) -> dom.Told
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     // A dialog or a menu gets its place when the program runs, and is not seen before that. An element has one `style`, before its other attributes.
     let style = if kind == 31 || dom.is_layer(o.ops, i) { "display:none;" } else { "" };
     loop (
-      e: html.Node(Unit) = e, css: Str = css, i: i64 = i, t: i64 = t, style: Str = style
+      e: html.Node(Unit) = e, css: Str = css, i: i64 = i, t: i64 = t, style: Str = style,
+      rounds: i64 = 0
     ) -> dom.Told {
+      let round = rounds + 1;
       let w = draw.word(o.ops, i);
       let op = i64.and(w, 255);
       let x = look.bits(w, 8, 24);
@@ -1880,16 +1890,16 @@ rec {
       if Str.len(o.ops) <= i || op == 8 {
         break(dom.Told.told(dom.styled(e, style), css, next, t))
       } else if op == 25 {
-        let told(child, css, next, t) = dom.told(
-          names, o, dom.element(names, y, x), y, css, next, t
+        let told(child, css, next, t) = dom.told_at(
+          names, o, dom.element(names, y, x), y, css, next, t, deeper
         );
-        continue(html.add(dom.styled(e, style), child), css, next, t, "")
+        continue(html.add(dom.styled(e, style), child), css, next, t, "", round)
       } else if op == 24 {
-        continue(e, css, next, t, dom.placed(style, x, y))
+        continue(e, css, next, t, dom.placed(style, x, y), round)
       } else if op == 9 || op == 22 || op == 27 || (op == 20 && x == 0) {
         let to = dom.past(o.texts, t, y);
         if op == 22 {
-          continue(e, text.append_range(css, o.texts, t, to), next, to, style)
+          continue(e, text.append_range(css, o.texts, t, to), next, to, style, round)
         } else {
           let s = text.slice(o.texts, t, to);
           let e = if op == 9 {
@@ -1907,13 +1917,19 @@ rec {
               e
             }
           };
-          continue(e, css, next, to, "")
+          continue(e, css, next, to, "", round)
         }
       } else {
-        continue(e, css, next, t, style)
+        continue(e, css, next, t, style, round)
       }
     }
   }
+}
+
+proc dom.told(
+  ref names: dom.Names, ref o: dom.Out, e: html.Node(Unit), kind: i64, css: Str, i: i64, t: i64
+) -> dom.Told {
+  dom.told_at(names, o, e, kind, css, i, t, 0)
 }
 
 // The first picture of a page as HTML. `show` draws the state `s` as it does in the browser, for a window of this size in daylight: a server does not know the real one.
@@ -1926,7 +1942,8 @@ proc dom.first(
   let names = dom.names();
   let css = dom.add(dom.sheet(d.back.theme, draw.get(d, draw.TONE())), "body{margin:0}");
   // The rules of the outermost box stand before it.
-  let r = loop (css: Str = css, i: i64 = 0, t: i64 = 0) -> dom.First {
+  let r = loop (css: Str = css, i: i64 = 0, t: i64 = 0, rounds: i64 = 0) -> dom.First {
+    let round = rounds + 1;
     let w = draw.word(o.ops, i);
     let op = i64.and(w, 255);
     let y = i64.shr_s(w, 32);
@@ -1938,9 +1955,9 @@ proc dom.first(
       break(dom.First.first(css, e))
     } else if op == 22 {
       let to = dom.past(o.texts, t, y);
-      continue(text.append_range(css, o.texts, t, to), i + 8, to)
+      continue(text.append_range(css, o.texts, t, to), i + 8, to, round)
     } else {
-      continue(css, i + 8, t)
+      continue(css, i + 8, t, round)
     }
   };
   let names(kinds, attributes) = names;

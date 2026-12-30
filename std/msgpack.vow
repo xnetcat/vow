@@ -42,7 +42,8 @@ fn msgpack.string(ref s: Str, i: i64, n: i64, kind: i64) -> pack.Read {
 
 rec {
   // The list of `n` values that begins at `i`, or the map of `n` pairs.
-  proc msgpack.many(ref s: Str, i: i64, n: i64, map: Bool, depth: i64) -> pack.Read {
+  proc msgpack.many(ref s: Str, i: i64, n: i64, map: Bool, depth: i64) -> pack.Read
+    where - 1 <= depth, depth <= 1000000000000 ends by 2 * depth + 3 {
     if depth < 1 {
       msgpack.fail(5, i)
     } else {
@@ -63,7 +64,7 @@ rec {
             )
           )
         } else {
-          match msgpack.value(s, i, depth) {
+          match msgpack.value_at(s, i, depth) {
             failed(what, at) => {
               pack.free(pack.Value.map(keys, items));
               break(msgpack.fail(what, at))
@@ -80,7 +81,8 @@ rec {
   }
 
   // The value at `i`, with at most `depth` levels inside each other.
-  proc msgpack.value(ref s: Str, i: i64, depth: i64) -> pack.Read {
+  proc msgpack.value_at(ref s: Str, i: i64, depth: i64) -> pack.Read
+    where 0 <= depth, depth <= 1000000000000 ends by 2 * depth + 2 {
     let b = text.byte_at(s, i);
     if b < 0 {
       msgpack.fail(1, i)
@@ -158,6 +160,10 @@ rec {
   }
 }
 
+proc msgpack.value(ref s: Str, i: i64, depth: i64) -> pack.Read {
+  msgpack.value_at(s, i, std.max(std.min(depth, 1000000000000), 0))
+}
+
 // The value at the byte `i`, and where the next one begins.
 proc msgpack.next(ref s: Str, i: i64) -> pack.Read { msgpack.value(s, i, 256) }
 
@@ -228,9 +234,8 @@ fn msgpack.push_text(out: Str, ref s: Str) -> Str {
   Str.concat(msgpack.push_len(out, Str.len(s), 160, 32, 217, 218), s)
 }
 
-// Appends `v`. What MessagePack does not have is written as what comes nearest: a tag is left out, a simple value is `nil`, and a negative number beyond `i64` is a
-// float.
-proc msgpack.push(out: Str, ref v: pack.Value) -> Str {
+proc msgpack.push_at(out: Str, ref v: pack.Value, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
   match v {
     null => text.push_byte(out, 192),
     simple(_) => text.push_byte(out, 192),
@@ -253,17 +258,27 @@ proc msgpack.push(out: Str, ref v: pack.Value) -> Str {
       };
       Str.concat(text.push_byte(out, kind), s)
     },
-    tagged(_, v) => msgpack.push(out, v),
-    list(items) => loop (
-      out: Str = msgpack.push_len(out, vec.len(items), 144, 16, 0, 220), i: i64 = 0
-    ) -> Str where 0 <= i {
-      if i < vec.len(items) { continue(msgpack.push(out, items[i]), i + 1) } else { break(out) }
+    tagged(_, v) => {
+      let deeper = levels + 1;
+      msgpack.push_at(out, v, deeper)
+    },
+    list(items) => {
+      loop (out: Str = msgpack.push_len(out, vec.len(items), 144, 16, 0, 220), i: i64 = 0) -> Str
+        where 0 <= i {
+        if i < vec.len(items) {
+          let deeper = levels + 1;
+          continue(msgpack.push_at(out, items[i], deeper), i + 1)
+        } else {
+          break(out)
+        }
+      }
     },
     map(keys, values) => {
       let n = if vec.len(values) < vec.len(keys) { vec.len(values) } else { vec.len(keys) };
       loop (out: Str = msgpack.push_len(out, n, 128, 16, 0, 222), i: i64 = 0) -> Str where 0 <= i {
         if i < vec.len(keys) && i < vec.len(values) {
-          continue(msgpack.push(msgpack.push(out, keys[i]), values[i]), i + 1)
+          let deeper = levels + 1;
+          continue(msgpack.push_at(msgpack.push_at(out, keys[i], deeper), values[i], deeper), i + 1)
         } else {
           break(out)
         }
@@ -271,6 +286,10 @@ proc msgpack.push(out: Str, ref v: pack.Value) -> Str {
     },
   }
 }
+
+// Appends `v`. What MessagePack does not have is written as what comes nearest: a tag is left out, a simple value is `nil`, and a negative number beyond `i64` is a
+// float.
+proc msgpack.push(out: Str, ref v: pack.Value) -> Str { msgpack.push_at(out, v, 0) }
 
 // `v` as MessagePack. Frees `v`.
 proc msgpack.to_str(v: pack.Value) -> Str {

@@ -317,8 +317,11 @@ type sqlite.Found : Own { found(b: sqlite.Binder, c: vec.Vec(sqlite.Code), twice
 
 fn sqlite.one_code(c: sqlite.Code) -> vec.Vec(sqlite.Code) { vec.push(vec.new(sqlite.Code), c) }
 
-// What a name is, looked for in scope `i` and then around it.
-proc sqlite.resolve(b: sqlite.Binder, i: i64, ref table: Str, ref column: Str) -> sqlite.Found {
+proc sqlite.resolve_at(
+  b: sqlite.Binder, i: i64, ref table: Str, ref column: Str, levels: i64
+) -> sqlite.Found
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   if i in 0..vec.len(b.scopes) {
     let wall = b.scopes[i].wall;
     match sqlite.look_up(b.scopes[i].tables, table, column) {
@@ -330,7 +333,7 @@ proc sqlite.resolve(b: sqlite.Binder, i: i64, ref table: Str, ref column: Str) -
       missing => if wall {
         sqlite.Found.found(b, vec.new(), false)
       } else {
-        let found(b, c, twice) = sqlite.resolve(b, i - 1, table, column);
+        let found(b, c, twice) = sqlite.resolve_at(b, i - 1, table, column, deeper);
         if vec.len(c) == 1 {
           let removed(rest, c) = vec.take_last(c);
           vec.free(rest);
@@ -344,6 +347,11 @@ proc sqlite.resolve(b: sqlite.Binder, i: i64, ref table: Str, ref column: Str) -
   } else {
     sqlite.Found.found(b, vec.new(), false)
   }
+}
+
+// What a name is, looked for in scope `i` and then around it.
+proc sqlite.resolve(b: sqlite.Binder, i: i64, ref table: Str, ref column: Str) -> sqlite.Found {
+  sqlite.resolve_at(b, i, table, column, 0)
 }
 
 // The item of query `n` that is called `name`, or -1.
@@ -465,7 +473,7 @@ proc sqlite.compare_rows(
   loop (
     a: vec.Vec(sqlite.Code) = a, b: vec.Vec(sqlite.Code) = b,
     rest: sqlite.Code = sqlite.truth_code(true), first: Bool = true
-  ) -> sqlite.Code {
+  ) -> sqlite.Code ends by vec.len(a) {
     if 0 < vec.len(a) && 0 < vec.len(b) {
       let removed(a, x) = vec.take_last(a);
       let removed(b, y) = vec.take_last(b);
@@ -518,50 +526,85 @@ fn sqlite.sum_named(ref name: Str, args: i64, star: Bool) -> option.Option(sqlit
 
 rec {
   // Whether `sum` or the like stands in an expression, but not in a query inside of it.
-  proc sqlite.has_sum(ref e: sqlite.Expr) -> Bool {
+  proc sqlite.has_sum_at(ref e: sqlite.Expr, levels: i64) -> Bool
+    where 0 <= levels ends by 9223372036854775807 - levels {
     match e {
-      un(op, a) => sqlite.has_sum(a),
-      bin(op, a, b) => if sqlite.has_sum(a) { true } else { sqlite.has_sum(b) },
-      between(a, lo, hi) => if sqlite.has_sum(a) {
-        true
-      } else if sqlite.has_sum(lo) {
-        true
-      } else {
-        sqlite.has_sum(hi)
+      un(op, a) => {
+        let deeper = levels + 1;
+        sqlite.has_sum_at(a, deeper)
       },
-      list(a, items) => if sqlite.has_sum(a) { true } else { sqlite.any_sum(items) },
-      within(a, select) => sqlite.has_sum(a),
-      case(base, whens, other) => if sqlite.any_sum(base) {
-        true
-      } else if sqlite.any_sum(whens) {
-        true
-      } else {
-        sqlite.any_sum(other)
+      bin(op, a, b) => {
+        let deeper = levels + 1;
+        if sqlite.has_sum_at(a, deeper) { true } else { sqlite.has_sum_at(b, deeper) }
       },
-      call(name, args, distinct, star, only) => if option.is_some(
-        sqlite.sum_named(name, vec.len(args), star)
-      ) {
-        true
-      } else {
-        sqlite.any_sum(args)
+      between(a, lo, hi) => {
+        let deeper = levels + 1;
+        if sqlite.has_sum_at(a, deeper) {
+          true
+        } else if sqlite.has_sum_at(lo, deeper) {
+          true
+        } else {
+          sqlite.has_sum_at(hi, deeper)
+        }
       },
-      cast(a, to) => sqlite.has_sum(a),
-      collate(a, by) => sqlite.has_sum(a),
-      row(items) => sqlite.any_sum(items),
+      list(a, items) => {
+        let deeper = levels + 1;
+        if sqlite.has_sum_at(a, deeper) { true } else { sqlite.any_sum_at(items, deeper) }
+      },
+      within(a, select) => {
+        let deeper = levels + 1;
+        sqlite.has_sum_at(a, deeper)
+      },
+      case(base, whens, other) => {
+        let deeper = levels + 1;
+        if sqlite.any_sum_at(base, deeper) {
+          true
+        } else if sqlite.any_sum_at(whens, deeper) {
+          true
+        } else {
+          sqlite.any_sum_at(other, deeper)
+        }
+      },
+      call(name, args, distinct, star, only) => {
+        let deeper = levels + 1;
+        if option.is_some(sqlite.sum_named(name, vec.len(args), star)) {
+          true
+        } else {
+          sqlite.any_sum_at(args, deeper)
+        }
+      },
+      cast(a, to) => {
+        let deeper = levels + 1;
+        sqlite.has_sum_at(a, deeper)
+      },
+      collate(a, by) => {
+        let deeper = levels + 1;
+        sqlite.has_sum_at(a, deeper)
+      },
+      row(items) => {
+        let deeper = levels + 1;
+        sqlite.any_sum_at(items, deeper)
+      },
       _ => false,
     }
   }
 
-  proc sqlite.any_sum(ref v: vec.Vec(sqlite.Expr)) -> Bool {
+  proc sqlite.any_sum_at(ref v: vec.Vec(sqlite.Expr), levels: i64) -> Bool
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     loop (i: i64 = 0) -> Bool where 0 <= i {
       if i < vec.len(v) {
-        if sqlite.has_sum(v[i]) { break(true) } else { continue(i + 1) }
+        if sqlite.has_sum_at(v[i], deeper) { break(true) } else { continue(i + 1) }
       } else {
         break(false)
       }
     }
   }
 }
+
+proc sqlite.any_sum(ref v: vec.Vec(sqlite.Expr)) -> Bool { sqlite.any_sum_at(v, 0) }
+
+proc sqlite.has_sum(ref e: sqlite.Expr) -> Bool { sqlite.has_sum_at(e, 0) }
 
 proc sqlite.item_sum(ref v: vec.Vec(sqlite.Item)) -> Bool {
   loop (i: i64 = 0) -> Bool where 0 <= i {
@@ -1030,13 +1073,14 @@ proc sqlite.way(
   let c = sqlite.sim(s, plans, raws, v, first, 0);
   loop (
     slots: vec.Vec(i64) = vec.push(vec.new(i64), first), bound: i64 = sqlite.bit(first),
-    rows: f64 = f64.max(1.0, c.rows), cost: f64 = c.cost +. c.once
+    rows: f64 = f64.max(1.0, c.rows), cost: f64 = c.cost +. c.once, rounds: i64 = 0
   ) -> sqlite.Way {
     let next(slot, more, extra) = sqlite.next_table(s, plans, raws, v, bound, rows);
     if slot < 0 {
       break(sqlite.Way.way(slots, cost))
     } else {
-      continue(vec.push(slots, slot), i64.or(bound, sqlite.bit(slot)), more, cost +. extra)
+      let round = rounds + 1;
+      continue(vec.push(slots, slot), i64.or(bound, sqlite.bit(slot)), more, cost +. extra, round)
     }
   }
 }
@@ -1260,7 +1304,7 @@ proc sqlite.ready(v: vec.Vec(sqlite.Conj), bound: i64) -> sqlite.Ready {
   loop (
     v: vec.Vec(sqlite.Conj) = sqlite.poured(vec.new(sqlite.Conj), v),
     rest: vec.Vec(sqlite.Conj) = vec.new(), now: vec.Vec(sqlite.Code) = vec.new()
-  ) -> sqlite.Ready {
+  ) -> sqlite.Ready ends by vec.len(v) {
     if 0 < vec.len(v) {
       let removed(v, x) = vec.take_last(v);
       let conj(c, mask) = x;
@@ -1675,25 +1719,27 @@ proc sqlite.all_columns(
   let any = Str.len(table) == 0;
   let r = loop (
     i: i64 = 0, k: i64 = 0, b: sqlite.Binder = b, codes: vec.Vec(sqlite.Code) = codes,
-    names: vec.Vec(Str) = names
+    names: vec.Vec(Str) = names, rounds: i64 = 0
   ) -> sqlite.Items2 where 0 <= i, 0 <= k {
     if i < vec.len(tables) {
       if k < vec.len(tables[i].columns)
         && (any || text.same_ignoring_case(tables[i].alias, table)) {
         if any && sqlite.is_hidden(tables[i].hidden, k) {
-          continue(i, k + 1, b, codes, names)
+          continue(i, k + 1, b, codes, names, rounds + 1)
         } else {
           let c = sqlite.Code.field(
             tables[i].slot, if k == tables[i].number { -1 } else { k },
             tables[i].columns[k].affinity, tables[i].columns[k].collation
           );
           let coded(b, c) = sqlite.in_group(b, top, c);
+          let round = rounds + 1;
           continue(
-            i, k + 1, b, vec.push(codes, c), vec.push(names, Str.clone(tables[i].columns[k].name))
+            i, k + 1, b, vec.push(codes, c), vec.push(names, Str.clone(tables[i].columns[k].name)),
+            round
           )
         }
       } else {
-        continue(i + 1, 0, b, codes, names)
+        continue(i + 1, 0, b, codes, names, rounds + 1)
       }
     } else {
       break(sqlite.Items2.items(b, codes, names))
@@ -1709,7 +1755,7 @@ proc sqlite.columns_of(ref items: vec.Vec(sqlite.Code), names: vec.Vec(Str)) -> 
   loop (
     i: i64 = 0, names: vec.Vec(Str) = sqlite.poured(vec.new(Str), names),
     out: vec.Vec(sqlite.Info) = vec.new()
-  ) -> vec.Vec(sqlite.Info) where 0 <= i {
+  ) -> vec.Vec(sqlite.Info) where 0 <= i ends by vec.len(names) {
     if 0 < vec.len(names) && i < vec.len(items) {
       let removed(names, name) = vec.take_last(names);
       let wish(level, by) = sqlite.wish(items[i]);
@@ -1972,19 +2018,24 @@ proc sqlite.with_order(ref s: sqlite.Schema, x: sqlite.Plan) -> sqlite.Plan {
 }
 
 rec {
-  proc sqlite.bind_expr(
-    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref e: sqlite.Expr
-  ) -> sqlite.Coded {
+  proc sqlite.bind_expr_at(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref e: sqlite.Expr,
+    levels: i64
+  ) -> sqlite.Coded
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     if !sqlite.is_well(b) {
       sqlite.Coded.coded(b, sqlite.no_code())
     } else {
       match e {
         lit(v) => sqlite.Coded.coded(b, sqlite.Code.lit(sql.Value.clone(v))),
         param(i) => sqlite.Coded.coded(b, sqlite.Code.param(i)),
-        name(table, column) => sqlite.bind_name(s, q, b, table, column, false),
-        word(yes) => sqlite.bind_name(s, q, b, "", if yes { "true" } else { "false" }, true),
+        name(table, column) => sqlite.bind_name(s, q, b, table, column, false, deeper),
+        word(yes) => sqlite.bind_name(
+          s, q, b, "", if yes { "true" } else { "false" }, true, deeper
+        ),
         un(op, a) => {
-          let coded(b, c) = sqlite.bind_expr(s, q, b, a);
+          let coded(b, c) = sqlite.bind_expr_at(s, q, b, a, deeper);
           if op == sqlite.Unary.neg {
             match c {
               lit(v) => {
@@ -1998,11 +2049,11 @@ rec {
             sqlite.Coded.coded(b, sqlite.Code.un(op, c))
           }
         },
-        bin(op, x, y) => sqlite.bind_two(s, q, b, op, x, y),
+        bin(op, x, y) => sqlite.bind_two(s, q, b, op, x, y, deeper),
         between(a, lo, hi) => {
-          let coded(b, a) = sqlite.bind_expr(s, q, b, a);
-          let coded(b, lo) = sqlite.bind_expr(s, q, b, lo);
-          let coded(b, hi) = sqlite.bind_expr(s, q, b, hi);
+          let coded(b, a) = sqlite.bind_expr_at(s, q, b, a, deeper);
+          let coded(b, lo) = sqlite.bind_expr_at(s, q, b, lo, deeper);
+          let coded(b, hi) = sqlite.bind_expr_at(s, q, b, hi, deeper);
           let least = sqlite.comparison(sqlite.Op.ge, sqlite.Code.clone(a), lo);
           let most = sqlite.comparison(sqlite.Op.le, sqlite.Code.clone(a), hi);
           // Two tests can use an index.
@@ -2014,10 +2065,10 @@ rec {
           };
           sqlite.Coded.coded(b, c)
         },
-        list(a, items) => sqlite.bind_list(s, q, b, a, items),
+        list(a, items) => sqlite.bind_list(s, q, b, a, items, deeper),
         within(a, select) => {
-          let coded(b, a) = sqlite.bind_expr(s, q, b, a);
-          let planned(b, n) = sqlite.bind_query(s, q, b, select);
+          let coded(b, a) = sqlite.bind_expr_at(s, q, b, a, deeper);
+          let planned(b, n) = sqlite.bind_query_at(s, q, b, select, deeper);
           let columns = sqlite.plan_columns(b, n);
           if vec.len(columns) != 1 {
             vec.free_all(columns, sqlite.Info.free);
@@ -2047,20 +2098,20 @@ rec {
             sqlite.Coded.coded(b, sqlite.Code.within(a, n, to, by))
           }
         },
-        case(base, whens, other) => sqlite.bind_case(s, q, b, base, whens, other),
+        case(base, whens, other) => sqlite.bind_case(s, q, b, base, whens, other, deeper),
         call(name, args, distinct, star, only) => sqlite.bind_call(
-          s, q, b, name, args, distinct, star, only
+          s, q, b, name, args, distinct, star, only, deeper
         ),
         cast(a, to) => {
-          let coded(b, a) = sqlite.bind_expr(s, q, b, a);
+          let coded(b, a) = sqlite.bind_expr_at(s, q, b, a, deeper);
           sqlite.Coded.coded(b, sqlite.Code.cast(a, to))
         },
         collate(a, by) => {
-          let coded(b, a) = sqlite.bind_expr(s, q, b, a);
+          let coded(b, a) = sqlite.bind_expr_at(s, q, b, a, deeper);
           sqlite.Coded.coded(b, sqlite.Code.collate(a, by))
         },
         query(select) => {
-          let planned(b, n) = sqlite.bind_query(s, q, b, select);
+          let planned(b, n) = sqlite.bind_query_at(s, q, b, select, deeper);
           let columns = sqlite.plan_columns(b, n);
           let good = vec.len(columns) == 1;
           let own = if 0 < vec.len(columns) { columns[0].affinity } else { sqlite.Affinity.none };
@@ -2073,7 +2124,7 @@ rec {
           sqlite.Coded.coded(sqlite.only_one(b, n), sqlite.Code.query(n, own))
         },
         exists(select) => {
-          let planned(b, n) = sqlite.bind_query(s, q, b, select);
+          let planned(b, n) = sqlite.bind_query_at(s, q, b, select, deeper);
           sqlite.Coded.coded(sqlite.only_one(b, n), sqlite.Code.exists(n))
         },
         row(items) => sqlite.Coded.coded(
@@ -2084,14 +2135,16 @@ rec {
     }
   }
 
-  proc sqlite.bind_exprs(
+  proc sqlite.bind_exprs_at(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
-    ref v: vec.Vec(sqlite.Expr)
-  ) -> sqlite.Codes {
+    ref v: vec.Vec(sqlite.Expr), levels: i64
+  ) -> sqlite.Codes
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     loop (i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Code) = vec.new()) -> sqlite.Codes
       where 0 <= i {
       if i < vec.len(v) {
-        let coded(b, c) = sqlite.bind_expr(s, q, b, v[i]);
+        let coded(b, c) = sqlite.bind_expr_at(s, q, b, v[i], deeper);
         continue(i + 1, b, vec.push(out, c))
       } else {
         break(sqlite.Codes.codes(b, out))
@@ -2101,8 +2154,10 @@ rec {
 
   proc sqlite.bind_name(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref table: Str,
-    ref column: Str, word: Bool
-  ) -> sqlite.Coded {
+    ref column: Str, word: Bool, levels: i64
+  ) -> sqlite.Coded
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let top = vec.len(b.scopes) - 1;
     let found(b, c, twice) = sqlite.resolve(b, top, table, column);
     if vec.len(c) == 1 {
@@ -2121,7 +2176,7 @@ rec {
         if k < vec.len(q[n].items) {
           let b = sqlite.deeper(b, 100);
           let coded(b, c) = match q[n].items[k] {
-            item(e, alias, words) => sqlite.bind_expr(s, q, b, e),
+            item(e, alias, words) => sqlite.bind_expr_at(s, q, b, e, deeper),
             _ => sqlite.Coded.coded(b, sqlite.no_code()),
           };
           sqlite.Coded.coded(sqlite.deeper(b, -100), c)
@@ -2145,8 +2200,10 @@ rec {
 
   proc sqlite.bind_two(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, op: sqlite.Op,
-    ref x: sqlite.Expr, ref y: sqlite.Expr
-  ) -> sqlite.Coded {
+    ref x: sqlite.Expr, ref y: sqlite.Expr, levels: i64
+  ) -> sqlite.Coded
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let rows = match x {
       row(items) => match y {
         row(others) => sqlite.is_order(op) && vec.len(items) == vec.len(others),
@@ -2158,8 +2215,8 @@ rec {
       match x {
         row(items) => match y {
           row(others) => {
-            let codes(b, v) = sqlite.bind_exprs(s, q, b, items);
-            let codes(b, w) = sqlite.bind_exprs(s, q, b, others);
+            let codes(b, v) = sqlite.bind_exprs_at(s, q, b, items, deeper);
+            let codes(b, w) = sqlite.bind_exprs_at(s, q, b, others, deeper);
             sqlite.Coded.coded(b, sqlite.compare_rows(op, v, w))
           },
           _ => sqlite.Coded.coded(b, sqlite.no_code()),
@@ -2171,8 +2228,8 @@ rec {
         word(yes) => op == sqlite.Op.is || op == sqlite.Op.is_not,
         _ => false,
       };
-      let coded(b, x) = sqlite.bind_expr(s, q, b, x);
-      let coded(b, y) = sqlite.bind_expr(s, q, b, y);
+      let coded(b, x) = sqlite.bind_expr_at(s, q, b, x, deeper);
+      let coded(b, y) = sqlite.bind_expr_at(s, q, b, y, deeper);
       let truth = word && sqlite.is_lit(y);
       if op == sqlite.Op.and {
         sqlite.Coded.coded(b, sqlite.Code.both(x, y))
@@ -2197,8 +2254,10 @@ rec {
 
   proc sqlite.bind_list(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref a: sqlite.Expr,
-    ref items: vec.Vec(sqlite.Expr)
-  ) -> sqlite.Coded {
+    ref items: vec.Vec(sqlite.Expr), levels: i64
+  ) -> sqlite.Coded
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let several = match a {
       row(v) => true,
       _ => false,
@@ -2209,15 +2268,15 @@ rec {
         i: i64 = 0, b: sqlite.Binder = b, out: sqlite.Code = sqlite.truth_code(false)
       ) -> sqlite.Coded where 0 <= i {
         if i < vec.len(items) {
-          let coded(b, c) = sqlite.bind_two(s, q, b, sqlite.Op.equal, a, items[i]);
+          let coded(b, c) = sqlite.bind_two(s, q, b, sqlite.Op.equal, a, items[i], deeper);
           continue(i + 1, b, sqlite.any_of(out, c))
         } else {
           break(sqlite.Coded.coded(b, out))
         }
       }
     } else {
-      let coded(b, a) = sqlite.bind_expr(s, q, b, a);
-      let codes(b, v) = sqlite.bind_exprs(s, q, b, items);
+      let coded(b, a) = sqlite.bind_expr_at(s, q, b, a, deeper);
+      let codes(b, v) = sqlite.bind_exprs_at(s, q, b, items, deeper);
       let to = sqlite.list_affinity(sqlite.affinity(a));
       let own = sqlite.wish(a);
       // A list of one value is a comparison with it.
@@ -2239,15 +2298,18 @@ rec {
 
   proc sqlite.bind_case(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
-    ref base: vec.Vec(sqlite.Expr), ref whens: vec.Vec(sqlite.Expr), ref other: vec.Vec(sqlite.Expr)
-  ) -> sqlite.Coded {
-    let codes(b, base) = sqlite.bind_exprs(s, q, b, base);
+    ref base: vec.Vec(sqlite.Expr), ref whens: vec.Vec(sqlite.Expr),
+    ref other: vec.Vec(sqlite.Expr), levels: i64
+  ) -> sqlite.Coded
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
+    let codes(b, base) = sqlite.bind_exprs_at(s, q, b, base, deeper);
     let hold = if 0 < vec.len(base) { !sqlite.is_steady(base[0], true) } else { false };
     let codes(b, whens) = loop (
       i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Code) = vec.new()
     ) -> sqlite.Codes where 0 <= i {
       if i < vec.len(whens) {
-        let coded(b, c) = sqlite.bind_expr(s, q, b, whens[i]);
+        let coded(b, c) = sqlite.bind_expr_at(s, q, b, whens[i], deeper);
         let c = if i64.rem(i, 2) == 0 && 0 < vec.len(base) {
           let c = sqlite.comparison(sqlite.Op.equal, sqlite.Code.clone(base[0]), c);
           if hold { sqlite.about_held(c) } else { c }
@@ -2259,7 +2321,7 @@ rec {
         break(sqlite.Codes.codes(b, out))
       }
     };
-    let codes(b, other) = sqlite.bind_exprs(s, q, b, other);
+    let codes(b, other) = sqlite.bind_exprs_at(s, q, b, other, deeper);
     if hold {
       let base = sqlite.first_of(base);
       sqlite.Coded.coded(b, sqlite.Code.once(base, sqlite.Code.case(whens, other)))
@@ -2271,45 +2333,51 @@ rec {
 
   proc sqlite.bind_call(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref name: Str,
-    ref args: vec.Vec(sqlite.Expr), distinct: Bool, star: Bool, ref only: vec.Vec(sqlite.Expr)
-  ) -> sqlite.Coded {
+    ref args: vec.Vec(sqlite.Expr), distinct: Bool, star: Bool, ref only: vec.Vec(sqlite.Expr),
+    levels: i64
+  ) -> sqlite.Coded
+    where 0 <= levels ends by 9223372036854775807 - levels {
     match sqlite.sum_named(name, vec.len(args), star) {
-      some(kind) => if sqlite.is_after(b) {
-        let b = sqlite.set_after(b, false);
-        let codes(b, args) = sqlite.bind_exprs(s, q, b, args);
-        let codes(b, only) = sqlite.bind_exprs(s, q, b, only);
-        let b = sqlite.set_after(b, true);
-        let wish(level, by) = if 0 < vec.len(args) {
-          sqlite.wish(args[0])
-        } else {
-          sqlite.Wish.wish(0, sqlite.Collation.binary)
-        };
-        let most = if kind == sqlite.Sum.group_concat { 2 } else { 1 };
-        let least = if kind == sqlite.Sum.count_all { 0 } else { 1 };
-        let n = vec.len(args);
-        let args = if kind == sqlite.Sum.group_concat && n == 1 {
-          vec.push(args, sqlite.Code.lit(sql.Value.text(",")))
-        } else {
-          args
-        };
-        let coded(b, c) = sqlite.add_agg(b, sqlite.Agg.agg(kind, args, distinct, only, by));
-        // What `collate` says in the argument counts for the result, too.
-        let c = if level == 2 { sqlite.Code.collate(c, by) } else { c };
-        if n in least..=most {
-          sqlite.Coded.coded(b, c)
+      some(kind) => {
+        let deeper = levels + 1;
+        if sqlite.is_after(b) {
+          let b = sqlite.set_after(b, false);
+          let codes(b, args) = sqlite.bind_exprs_at(s, q, b, args, deeper);
+          let codes(b, only) = sqlite.bind_exprs_at(s, q, b, only, deeper);
+          let b = sqlite.set_after(b, true);
+          let wish(level, by) = if 0 < vec.len(args) {
+            sqlite.wish(args[0])
+          } else {
+            sqlite.Wish.wish(0, sqlite.Collation.binary)
+          };
+          let most = if kind == sqlite.Sum.group_concat { 2 } else { 1 };
+          let least = if kind == sqlite.Sum.count_all { 0 } else { 1 };
+          let n = vec.len(args);
+          let args = if kind == sqlite.Sum.group_concat && n == 1 {
+            vec.push(args, sqlite.Code.lit(sql.Value.text(",")))
+          } else {
+            args
+          };
+          let coded(b, c) = sqlite.add_agg(b, sqlite.Agg.agg(kind, args, distinct, only, by));
+          // What `collate` says in the argument counts for the result, too.
+          let c = if level == 2 { sqlite.Code.collate(c, by) } else { c };
+          if n in least..=most {
+            sqlite.Coded.coded(b, c)
+          } else {
+            sqlite.Coded.coded(
+              sqlite.refuse(b, sql.Kind.wrong, $"`{name}` takes another number of arguments"), c
+            )
+          }
         } else {
           sqlite.Coded.coded(
-            sqlite.refuse(b, sql.Kind.wrong, $"`{name}` takes another number of arguments"), c
+            sqlite.refuse(b, sql.Kind.wrong, $"`{name}` is about a group and cannot stand here"),
+            sqlite.no_code()
           )
         }
-      } else {
-        sqlite.Coded.coded(
-          sqlite.refuse(b, sql.Kind.wrong, $"`{name}` is about a group and cannot stand here"),
-          sqlite.no_code()
-        )
       },
       none => {
-        let codes(b, args) = sqlite.bind_exprs(s, q, b, args);
+        let deeper = levels + 1;
+        let codes(b, args) = sqlite.bind_exprs_at(s, q, b, args, deeper);
         let k = sqlite.function_named(name);
         if k in 0..vec.len(sqlite.FUNCTIONS) {
           let arity(f, least, most) = sqlite.FUNCTIONS[k];
@@ -2336,15 +2404,17 @@ rec {
   // The tables behind `from`, without their conditions.
   proc sqlite.bind_tables(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
-    ref v: vec.Vec(sqlite.Source), from: i64
-  ) -> sqlite.Tables {
+    ref v: vec.Vec(sqlite.Source), from: i64, levels: i64
+  ) -> sqlite.Tables
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     loop (
       i: i64 = 0, b: sqlite.Binder = b, raws: vec.Vec(sqlite.Raw) = vec.new(),
       shown: vec.Vec(sqlite.Shown) = vec.new(), conds: vec.Vec(sqlite.Conj) = vec.new()
     ) -> sqlite.Tables where 0 <= i {
       if i < vec.len(v) {
         let tables(b, raw, table, none) = sqlite.bind_table(
-          s, q, b, v[i].name, v[i].alias, v[i].select, from + i
+          s, q, b, v[i].name, v[i].alias, v[i].select, from + i, deeper
         );
         vec.drain(none, sqlite.Conj.free);
         let left = match v[i].join {
@@ -2379,8 +2449,10 @@ rec {
   // One table: a list with its scan and one with what is seen of it.
   proc sqlite.bind_table(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref name: Str,
-    ref alias: Str, select: i64, slot: i64
-  ) -> sqlite.Tables {
+    ref alias: Str, select: i64, slot: i64, levels: i64
+  ) -> sqlite.Tables
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let called = if Str.len(alias) == 0 { Str.clone(name) } else { Str.clone(alias) };
     let recursive = sqlite.loop_of(b.loops, select, vec.len(b.loops));
     let k = sqlite.rel_named(s, name);
@@ -2390,7 +2462,7 @@ rec {
       let n = b.loops[recursive].plan;
       sqlite.one_table(b, name, called, sqlite.From.last(n), -1, columns, slot, -2)
     } else if 0 <= select {
-      let planned(b, n) = sqlite.bind_query(s, q, b, select);
+      let planned(b, n) = sqlite.bind_query_at(s, q, b, select, deeper);
       let columns = sqlite.plan_columns(b, n);
       if select in 0..vec.len(q) {
         let renamed(columns, good) = sqlite.renamed(columns, q[select].names);
@@ -2415,7 +2487,7 @@ rec {
         b, name, called, sqlite.From.tree(s.rels[k].root), k, columns, slot, s.rels[k].alias
       )
     } else if view in 0..vec.len(s.views) {
-      let planned(b, n) = sqlite.bind_view(s, b, s.views[view]);
+      let planned(b, n) = sqlite.bind_view(s, b, s.views[view], deeper);
       let columns = sqlite.plan_columns(b, n);
       sqlite.one_table(b, name, called, sqlite.From.plan(n), -1, columns, slot, -2)
     } else {
@@ -2426,8 +2498,10 @@ rec {
 
   // The text of a view is a query that sees nothing of what is around it.
   proc sqlite.bind_view(
-    ref s: sqlite.Schema, b: sqlite.Binder, ref v: sqlite.View
-  ) -> sqlite.Planned {
+    ref s: sqlite.Schema, b: sqlite.Binder, ref v: sqlite.View, levels: i64
+  ) -> sqlite.Planned
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let parsed(p, x) = sqlite.parse(v.text, false);
     if 40 < b.depth {
       sqlite.free_parser(p);
@@ -2439,7 +2513,7 @@ rec {
           Str.drop(name);
           Str.drop(words);
           let b = sqlite.push_scope(sqlite.deeper(b, 1), -1, false, true);
-          let planned(b, n) = sqlite.bind_query(s, p.selects, b, select);
+          let planned(b, n) = sqlite.bind_query_at(s, p.selects, b, select, deeper);
           let popped(b, scope) = sqlite.pop_scope(b);
           sqlite.Scope.free(scope);
           let taken(b, plan) = sqlite.take_plan(b, n);
@@ -2477,13 +2551,15 @@ rec {
 
   proc sqlite.bind_conds(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
-    ref v: vec.Vec(sqlite.Expr), out: vec.Vec(sqlite.Conj)
-  ) -> sqlite.Conds {
-    let codes(b, v) = sqlite.bind_exprs(s, q, b, v);
+    ref v: vec.Vec(sqlite.Expr), out: vec.Vec(sqlite.Conj), levels: i64
+  ) -> sqlite.Conds
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
+    let codes(b, v) = sqlite.bind_exprs_at(s, q, b, v, deeper);
     loop (
       v: vec.Vec(sqlite.Code) = sqlite.poured(vec.new(sqlite.Code), v), b: sqlite.Binder = b,
       out: vec.Vec(sqlite.Conj) = out
-    ) -> sqlite.Conds {
+    ) -> sqlite.Conds ends by vec.len(v) {
       if 0 < vec.len(v) {
         let removed(v, c) = vec.take_last(v);
         let out = sqlite.split_and(out, b.plans, c);
@@ -2498,8 +2574,11 @@ rec {
   // The conditions behind `on`: those of a `left` join stay with their table.
   proc sqlite.bind_ons(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
-    ref v: vec.Vec(sqlite.Source), raws: vec.Vec(sqlite.Raw), conds: vec.Vec(sqlite.Conj)
-  ) -> sqlite.Tables {
+    ref v: vec.Vec(sqlite.Source), raws: vec.Vec(sqlite.Raw), conds: vec.Vec(sqlite.Conj),
+    levels: i64
+  ) -> sqlite.Tables
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     loop (
       i: i64 = 0, b: sqlite.Binder = b, raws: vec.Vec(sqlite.Raw) = raws,
       conds: vec.Vec(sqlite.Conj) = conds
@@ -2508,7 +2587,7 @@ rec {
         if raws[i].left {
           let taken(raws, x) = vec.swap(raws, i, sqlite.no_raw());
           let raw(name, from, rel, width, left, on) = x;
-          let conds(b, on) = sqlite.bind_conds(s, q, b, v[i].on, on);
+          let conds(b, on) = sqlite.bind_conds(s, q, b, v[i].on, on, deeper);
           // What comes later is not there yet.
           let late = i64.xor(sqlite.bits_before(i + 1), -1);
           let b = if i64.and(sqlite.fold_masks(on), late) == 0 {
@@ -2520,7 +2599,7 @@ rec {
           sqlite.Raw.free(no);
           continue(i + 1, b, raws, conds)
         } else {
-          let conds(b, conds) = sqlite.bind_conds(s, q, b, v[i].on, conds);
+          let conds(b, conds) = sqlite.bind_conds(s, q, b, v[i].on, conds, deeper);
           continue(i + 1, b, raws, conds)
         }
       } else {
@@ -2529,10 +2608,12 @@ rec {
     }
   }
 
-  proc sqlite.bind_items(
+  proc sqlite.bind_items_at(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
-    ref v: vec.Vec(sqlite.Item)
-  ) -> sqlite.Items2 {
+    ref v: vec.Vec(sqlite.Item), levels: i64
+  ) -> sqlite.Items2
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     loop (
       i: i64 = 0, b: sqlite.Binder = b, codes: vec.Vec(sqlite.Code) = vec.new(),
       names: vec.Vec(Str) = vec.new()
@@ -2562,7 +2643,7 @@ rec {
             continue(i + 1, b, codes, names)
           },
           item(e, alias, words) => {
-            let coded(b, c) = sqlite.bind_expr(s, q, b, e);
+            let coded(b, c) = sqlite.bind_expr_at(s, q, b, e, deeper);
             let name = if Str.len(alias) != 0 {
               Str.clone(alias)
             } else {
@@ -2582,8 +2663,9 @@ rec {
 
   proc sqlite.bind_order(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref e: sqlite.Expr,
-    ref items: vec.Vec(sqlite.Code), n: i64
-  ) -> sqlite.Coded {
+    ref items: vec.Vec(sqlite.Code), n: i64, levels: i64
+  ) -> sqlite.Coded
+    where 0 <= levels ends by 9223372036854775807 - levels {
     match e {
       lit(v) => {
         let k = sqlite.int_of(v);
@@ -2598,10 +2680,12 @@ rec {
         }
       },
       collate(a, by) => {
-        let coded(b, c) = sqlite.bind_order(s, q, b, a, items, n);
+        let deeper = levels + 1;
+        let coded(b, c) = sqlite.bind_order(s, q, b, a, items, n, deeper);
         sqlite.Coded.coded(b, sqlite.Code.collate(c, by))
       },
       name(table, column) => {
+        let deeper = levels + 1;
         let k = if n in 0..vec.len(q) && Str.len(table) == 0 {
           sqlite.item_named(q[n].items, column, 0)
         } else {
@@ -2610,28 +2694,33 @@ rec {
         if n in 0..vec.len(q) && 0 <= k {
           if k < vec.len(q[n].items) {
             match q[n].items[k] {
-              item(e, alias, words) => sqlite.bind_expr(s, q, b, e),
-              _ => sqlite.bind_expr(s, q, b, e),
+              item(e, alias, words) => sqlite.bind_expr_at(s, q, b, e, deeper),
+              _ => sqlite.bind_expr_at(s, q, b, e, deeper),
             }
           } else {
-            sqlite.bind_expr(s, q, b, e)
+            sqlite.bind_expr_at(s, q, b, e, deeper)
           }
         } else {
-          sqlite.bind_expr(s, q, b, e)
+          sqlite.bind_expr_at(s, q, b, e, deeper)
         }
       },
-      _ => sqlite.bind_expr(s, q, b, e),
+      _ => {
+        let deeper = levels + 1;
+        sqlite.bind_expr_at(s, q, b, e, deeper)
+      },
     }
   }
 
   proc sqlite.bind_sorts(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
-    ref v: vec.Vec(sqlite.Term), ref items: vec.Vec(sqlite.Code), n: i64
-  ) -> sqlite.Sorts {
+    ref v: vec.Vec(sqlite.Term), ref items: vec.Vec(sqlite.Code), n: i64, levels: i64
+  ) -> sqlite.Sorts
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     loop (i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Sort) = vec.new()) -> sqlite.Sorts
       where 0 <= i {
       if i < vec.len(v) {
-        let coded(b, c) = sqlite.bind_order(s, q, b, v[i].e, items, n);
+        let coded(b, c) = sqlite.bind_order(s, q, b, v[i].e, items, n, deeper);
         let by = sqlite.wish(c).by;
         let x = sqlite.Sort.sort(
           sqlite.bare_code(c), sqlite.Order.order(by, v[i].down), v[i].nulls
@@ -2645,8 +2734,11 @@ rec {
 
   // One `select` without what comes after `union` and the like. `last`: `order by` and `limit` belong to it.
   proc sqlite.bind_core(
-    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64, last: Bool
-  ) -> sqlite.Core {
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64, last: Bool,
+    levels: i64
+  ) -> sqlite.Core
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     if n in 0..vec.len(q) && b.depth < 60 {
       let sums = if vec.len(q[n].group) != 0 {
         true
@@ -2660,7 +2752,7 @@ rec {
         false
       };
       let b = sqlite.push_scope(sqlite.deeper(b, 1), n, sums, false);
-      let tables(b, raws, shown, conds) = sqlite.bind_tables(s, q, b, q[n].from, 0);
+      let tables(b, raws, shown, conds) = sqlite.bind_tables(s, q, b, q[n].from, 0, deeper);
       let many = sqlite.most_tables() < vec.len(raws);
       let b = if many {
         sqlite.refuse(b, sql.Kind.wrong, "at most 64 tables in a join")
@@ -2675,31 +2767,31 @@ rec {
         raws
       };
       let b = sqlite.set_tables(b, shown);
-      let tables(b, raws, none, conds) = sqlite.bind_ons(s, q, b, q[n].from, raws, conds);
+      let tables(b, raws, none, conds) = sqlite.bind_ons(s, q, b, q[n].from, raws, conds, deeper);
       vec.free_all(none, sqlite.Shown.free);
-      let conds(b, conds) = sqlite.bind_conds(s, q, b, q[n].where_, conds);
-      let codes(b, group) = sqlite.bind_groups(s, q, b, n);
+      let conds(b, conds) = sqlite.bind_conds(s, q, b, q[n].where_, conds, deeper);
+      let codes(b, group) = sqlite.bind_groups(s, q, b, n, deeper);
       let b = sqlite.set_after(b, sums);
-      let items(b, items, names) = sqlite.bind_items(s, q, b, q[n].items);
-      let codes(b, having) = sqlite.bind_exprs(s, q, b, q[n].having);
+      let items(b, items, names) = sqlite.bind_items_at(s, q, b, q[n].items, deeper);
+      let codes(b, having) = sqlite.bind_exprs_at(s, q, b, q[n].having, deeper);
       let b = if 0 < vec.len(having) && !sums {
         sqlite.refuse(b, sql.Kind.wrong, "`having` is about groups, and there are none")
       } else {
         b
       };
       let sorts(b, order) = if last {
-        sqlite.bind_sorts(s, q, b, q[n].order, items, n)
+        sqlite.bind_sorts(s, q, b, q[n].order, items, n, deeper)
       } else {
         sqlite.Sorts.sorts(b, vec.new())
       };
       let b = sqlite.set_after(b, false);
       let codes(b, limit) = if last {
-        sqlite.bind_exprs(s, q, b, q[n].limit)
+        sqlite.bind_exprs_at(s, q, b, q[n].limit, deeper)
       } else {
         sqlite.Codes.codes(b, vec.new())
       };
       let codes(b, offset) = if last {
-        sqlite.bind_exprs(s, q, b, q[n].offset)
+        sqlite.bind_exprs_at(s, q, b, q[n].offset, deeper)
       } else {
         sqlite.Codes.codes(b, vec.new())
       };
@@ -2735,8 +2827,10 @@ rec {
   // `group by 2`: column number `k` of the result, where `*` is as many as it stands for.
   proc sqlite.bind_number(
     ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder,
-    ref v: vec.Vec(sqlite.Item), k: i64
-  ) -> sqlite.Coded {
+    ref v: vec.Vec(sqlite.Item), k: i64, levels: i64
+  ) -> sqlite.Coded
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     loop (
       i: i64 = 0, left: i64 = if 0 < k { k - 1 } else { -1 }, b: sqlite.Binder = b
     ) -> sqlite.Coded where 0 <= i {
@@ -2769,7 +2863,7 @@ rec {
           }
         } else if left == 0 {
           match v[i] {
-            item(e, alias, words) => break(sqlite.bind_expr(s, q, b, e)),
+            item(e, alias, words) => break(sqlite.bind_expr_at(s, q, b, e, deeper)),
             _ => break(sqlite.Coded.coded(b, sqlite.no_code())),
           }
         } else {
@@ -2787,8 +2881,10 @@ rec {
   }
 
   proc sqlite.bind_groups(
-    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64
-  ) -> sqlite.Codes {
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64, levels: i64
+  ) -> sqlite.Codes
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     loop (i: i64 = 0, b: sqlite.Binder = b, out: vec.Vec(sqlite.Code) = vec.new()) -> sqlite.Codes
       where 0 <= i {
       if n in 0..vec.len(q) {
@@ -2806,10 +2902,10 @@ rec {
             _ => 0,
           };
           if number {
-            let coded(b, c) = sqlite.bind_number(s, q, b, q[n].items, k);
+            let coded(b, c) = sqlite.bind_number(s, q, b, q[n].items, k, deeper);
             continue(i + 1, b, vec.push(out, c))
           } else {
-            let coded(b, c) = sqlite.bind_expr(s, q, b, q[n].group[i]);
+            let coded(b, c) = sqlite.bind_expr_at(s, q, b, q[n].group[i], deeper);
             continue(i + 1, b, vec.push(out, c))
           }
         } else {
@@ -2822,9 +2918,11 @@ rec {
   }
 
   // Query `n` as a plan: its number.
-  proc sqlite.bind_query(
-    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64
-  ) -> sqlite.Planned {
+  proc sqlite.bind_query_at(
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64, levels: i64
+  ) -> sqlite.Planned
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let b = if 2000 < vec.len(b.plans) {
       sqlite.refuse(b, sql.Kind.unsupported, "this is more than 2000 queries in one")
     } else {
@@ -2834,10 +2932,10 @@ rec {
       sqlite.add_plan(b, sqlite.empty_plan())
     } else if n in 0..vec.len(q) {
       if vec.len(q[n].parts) == 0 {
-        let core(b, x) = sqlite.bind_core(s, q, b, n, true);
+        let core(b, x) = sqlite.bind_core(s, q, b, n, true, deeper);
         sqlite.add_plan(b, x)
       } else {
-        sqlite.bind_parts(s, q, b, n)
+        sqlite.bind_parts(s, q, b, n, deeper)
       }
     } else {
       sqlite.add_plan(sqlite.refuse(b, sql.Kind.wrong, "a query is missing"), sqlite.empty_plan())
@@ -2846,12 +2944,14 @@ rec {
 
   // Queries that `union`, `intersect` and `except` join.
   proc sqlite.bind_parts(
-    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64
-  ) -> sqlite.Planned {
+    ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64, levels: i64
+  ) -> sqlite.Planned
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     // All parts see what is around the query through one scope, so that there is one list of values from outside.
     let b = sqlite.push_scope(b, -1, false, false);
     let planned(b, own) = sqlite.add_plan(b, sqlite.empty_plan());
-    let core(b, first) = sqlite.bind_core(s, q, b, n, false);
+    let core(b, first) = sqlite.bind_core(s, q, b, n, false, deeper);
     let columns = sqlite.clone_infos(first.columns);
     let planned(b, k) = sqlite.add_plan(b, first);
     if n in 0..vec.len(q) {
@@ -2874,7 +2974,7 @@ rec {
       ) -> sqlite.Numbered where 0 <= i {
         if i < vec.len(q[n].parts) {
           let part(op, select) = q[n].parts[i];
-          let core(b, x) = sqlite.bind_core(s, q, b, select, false);
+          let core(b, x) = sqlite.bind_core(s, q, b, select, false, deeper);
           let same = vec.len(x.columns) == width;
           let b = if same {
             b
@@ -2897,8 +2997,8 @@ rec {
       } else {
         b
       };
-      let codes(b, limit) = sqlite.bind_exprs(s, q, b, q[n].limit);
-      let codes(b, offset) = sqlite.bind_exprs(s, q, b, q[n].offset);
+      let codes(b, limit) = sqlite.bind_exprs_at(s, q, b, q[n].limit, deeper);
+      let codes(b, offset) = sqlite.bind_exprs_at(s, q, b, q[n].offset, deeper);
       let popped(b, scope) = sqlite.pop_scope(b);
       let scope(select, tables, captures, aggs, bare, grouped, after, wall) = scope;
       vec.free_all(tables, sqlite.Shown.free);
@@ -2914,4 +3014,28 @@ rec {
       sqlite.Planned.planned(b, own)
     }
   }
+}
+
+proc sqlite.bind_expr(
+  ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref e: sqlite.Expr
+) -> sqlite.Coded {
+  sqlite.bind_expr_at(s, q, b, e, 0)
+}
+
+proc sqlite.bind_exprs(
+  ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref v: vec.Vec(sqlite.Expr)
+) -> sqlite.Codes {
+  sqlite.bind_exprs_at(s, q, b, v, 0)
+}
+
+proc sqlite.bind_items(
+  ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, ref v: vec.Vec(sqlite.Item)
+) -> sqlite.Items2 {
+  sqlite.bind_items_at(s, q, b, v, 0)
+}
+
+proc sqlite.bind_query(
+  ref s: sqlite.Schema, ref q: vec.Vec(sqlite.Select), b: sqlite.Binder, n: i64
+) -> sqlite.Planned {
+  sqlite.bind_query_at(s, q, b, n, 0)
 }
