@@ -162,7 +162,19 @@ fn texts_in_read_only_pages(for_c: bool, starts_again: bool) {
   }
 }"#
     } else {
-        "proc again(me: Str) { Str.drop(me); }"
+        ""
+    };
+    let start = if starts_again {
+        r#"      match env.strings("/proc/self/cmdline") {
+        ok(names) => match names {
+          cons(me, rest) => { text.drop_list(rest); again(me) },
+          nil => print_line("no name"),
+        },
+        error(code) => print_line("no name"),
+      }
+"#
+    } else {
+        ""
     };
     let process = if starts_again { "import \"std/process.vow\";" } else { "" };
     let src = format!(
@@ -189,14 +201,7 @@ proc main() {{
     _ => {{
       let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {{ if i in 0..70 {{ continue(i + 1, sum + t.len(WORDS[i])) }} else {{ break(sum) }} }};
 {literals}      print_line(sum);
-      match env.strings("/proc/self/cmdline") {{
-        ok(names) => match names {{
-          cons(me, rest) => {{ text.drop_list(rest); again(me) }},
-          nil => print_line("no name"),
-        }},
-        error(code) => print_line("no name"),
-      }}
-    }},
+{start}    }},
   }}
 }}
 "#,
@@ -204,7 +209,13 @@ proc main() {{
     );
     let sum = 250 * 251 / 2;
     let rest = if starts_again { "a value\none argument\nended with 0\n" } else { "" };
-    Project::new("ffi\n", &src).gives(Some(0), &format!("{sum}\n{rest}"), "");
+    let (p, want) = (Project::new("ffi\n", &src), format!("{sum}\n{rest}"));
+    if for_c {
+        return p.gives(Some(0), &want, "");
+    }
+    // `host.c` starts no programs.
+    let out = p.run_on(native());
+    assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), &want[..], ""));
 }
 
 #[test]

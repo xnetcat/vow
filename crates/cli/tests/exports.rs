@@ -146,10 +146,12 @@ int main(void) {
 }
 "#;
     std::fs::write(&main, c).expect("write");
-    for options in [&[][..], &["--no-opt"], &["--no-simd"]] {
-        let object = emit(&dir, "big.vow", options);
-        let out = run_cmd(&mut Command::new(compile(&dir, &main, &object, "main", &["-O1"])), TIME);
-        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{options:?}");
+    for target in targets() {
+        for options in [&[][..], &["--no-opt"], &["--no-simd"]] {
+            let object = emit(target, &dir, "big.vow", options);
+            let out = run_cmd(&mut c::command(target, &compile(target, &dir, &main, &object, "main", &["-O1"])), TIME);
+            assert_eq!((out.status, &out.stdout.replace('\r', "")[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{target} {options:?}");
+        }
     }
 }
 
