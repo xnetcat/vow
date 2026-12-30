@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use vow_backend::symbols::Symbol;
 
+use crate::measure::ptrace;
+
 use super::log::Log;
 
 /// Not a divisor of a round number, so that nothing that happens a thousand times a second is always hit or never.
@@ -81,7 +83,6 @@ struct Piece {
 }
 
 extern "C" {
-    fn ptrace(request: i64, pid: i64, address: u64, data: u64) -> i64;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn process_vm_readv(pid: i32, to: *const Piece, tos: u64, from: *const Piece, froms: u64, flags: u64) -> isize;
     fn syscall(number: i64, ...) -> i64;
