@@ -94,7 +94,7 @@ impl Before {
     }
 
     /// Adds the declarations of `text` and returns what they mean.
-    fn add(&mut self, text: &str) -> Result<Meaning, Vec<Diag>> {
+    pub fn add(&mut self, text: &str) -> Result<Meaning, Vec<Diag>> {
         let options = ParseOptions { allow_builtin: self.allow_builtin, visible: Some(&self.visible) };
         let decls = parse_file(&mut self.globals, self.file, text, &options)?;
         let named = |n: &str| Some(sha256(n.as_bytes()));

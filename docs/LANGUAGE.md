@@ -1589,16 +1589,17 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
    without it means `fn(ref a, ref b) => std.Ord.le(a, b)`. So `sort.vec(v)` sorts by the order of the type, `sort.vec(v, fn(a, b) => b <= a)` by another one, and
    `ordmap.Map(Str, i64)` is the type of a map in the order of `Str`. After `by` stands a function of an interface, or a `fn` whose arguments all follow from its result, which the call
    means then: `order: sort.Preorder(T, le) by sort.type_order` gives a law the laws of the order.
-   - A call leaves out all parameters with `by` or none. What it says already goes first: with `g` arguments it means what 3.7 says when that fits. Otherwise, for `n` parameters, `k` facts,
-     the first `m` that follow and `d` with a `by`, it leaves those out when `n - d - k <= g <= n - d` and `m` is 0 or the first argument is a type, as in `sort.vec(Str, v)`. When the first
-     argument is no type, it leaves out the first `m`, too, and `d` are the ones behind these.
+   - A call leaves out all parameters with `by` or none. What it says already goes first: with `g` arguments it means what 3.7 says when that fits, and a fact with a `by` that is left out so
+     takes its function, too. Otherwise, for `n` parameters, `k` facts without a `by`, the first `m` that follow and `d` with a `by`, it leaves those out when `n - d - k <= g <= n - d` and `m` is 0 or the first argument is a type, as in `sort.vec(Str, v)`. When the first
+     argument is no type, it leaves out the first `m`, too, and `d` are the ones behind these. A type that has only parameters with `by` is written `Marker()`; `Marker` alone is the function
+     that waits for them.
    - `T` is found where the member has it in the type of a parameter or of its result: `c: (ref v: vec.Vec(T)) -> Bool by All.all` takes that of `Bool` for a `vec.Vec(Bool)`. When the arguments are of two types with an
      instance each, such as a refinement and its base, the call is `E1127` as with `where T: Rank`.
-   - A parameter with `by` among the first `m` comes from the other arguments where they show it, so `ordmap.right_new()` takes the instance and a law about `m` the order of `m`. What the call is
+   - A parameter with `by` among the first `m` comes from the arguments of the call where they show it, so `ordmap.right_new()` takes the instance and a law about `m` the order of `m`. What the call is
      expected to give decides it only for a `ghost` one. `ordmap.new()` where a map in another order is expected is an error (`E2002`), and never takes that order without a word.
    - What stands there is checked like an argument that the program writes. A type without the instance is `E1128`. The parameter is no condition: `fn all(ghost T: Own, v: vec.Vec(T))` needs
-     `where T: std.Ord` to call `sort.vec(v)`.
-   - It is no default value (3.7): only the type of the parameter decides it, and there is one instance for a type. After `by` anything else is `E1122`. The files that call such a function do not need to
+     `where T: std.Ord` to call `sort.vec(v)`. `vow expand` writes it out, but leaves the call as it is where a variable hides the function.
+   - It is no default value (3.7): only the type of the parameter decides it, and there is one instance for a type. After `by` anything else is `E1122`, and so is an interface whose file is not imported. The files that call such a function do not need to
      import the module of the interface; a file that calls one of the library `by` an interface of the operators has their module. The file is searched for such calls before it is
      read, so one with a type of another file in small letters in front, `sort.vec(app.id, v)`, is not seen, and is `E1121` if nothing else needs the module: write `sort.vec(v)`, or `import "std/operators.vow";`.
 

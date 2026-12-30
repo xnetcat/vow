@@ -1098,7 +1098,8 @@ impl Scan<'_> {
                 }
                 Tok::Ident(_) if !lambda && self.word(0, "by") && matches!(self.ahead(1), Tok::Ident(_)) => {
                     self.contextual();
-                    self.path(UseKind::Path { variable: None });
+                    // A parameter of that name is something else.
+                    self.unhidden_name();
                 }
                 _ => {
                     let start = self.i;

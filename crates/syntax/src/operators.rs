@@ -1,6 +1,7 @@
 //! When a file has [`OPERATORS`] without an import: it names an interface of that module, or it calls a function of the
 //! library that takes the function of such an interface (`by`, `docs/LANGUAGE.md` 5.14).
 
+use std::cmp::Ordering;
 use std::ops::Range;
 
 /// The interfaces that the operators call, which are in [`OPERATORS`].
@@ -61,12 +62,32 @@ pub const ASKING: &[(&str, usize, usize)] = &[
 pub fn names_operators(src: &str, library: bool) -> Option<Range<usize>> {
     let named = src.match_indices("std").find_map(|(at, _)| {
         // `std . Ord` is the same name.
-        let rest = src[at + "std".len()..].trim_start().strip_prefix('.')?.trim_start();
+        let rest = after_space(after_space(&src[at + "std".len()..]).strip_prefix('.')?);
         let word = &rest[..rest.find(|c| !part(c)).unwrap_or(rest.len())];
         let whole = whole(src, at) && OPERATED.contains(&word);
         (whole && !(library && (after_by(src, at) || in_comment(src, at)))).then(|| at..src.len() - rest.len() + word.len())
     });
     named.or_else(|| asks(src, library))
+}
+
+/// `src` without the space and the comments that it begins with.
+fn after_space(src: &str) -> &str {
+    let mut rest = src.trim_start();
+    while let Some(comment) = rest.strip_prefix("//") {
+        rest = comment[comment.find('\n').unwrap_or(comment.len())..].trim_start();
+    }
+    rest
+}
+
+/// `src` without the space and the comments that it ends with.
+fn before_space(src: &str) -> &str {
+    let mut rest = src;
+    while rest.ends_with(char::is_whitespace) {
+        rest = rest.trim_end();
+        let line = rest.rfind('\n').map_or(0, |n| n + 1);
+        rest = rest[line..].find("//").map_or(rest, |n| &rest[..line + n]);
+    }
+    rest
 }
 
 /// A character of a name.
@@ -94,9 +115,14 @@ fn asks(src: &str, library: bool) -> Option<Range<usize>> {
     let mut from = 0;
     while let Some(dot) = src[from..].find('.').map(|n| from + n) {
         from = dot + 1;
-        let start = src[..dot].rfind(|c| !part(c)).map_or(0, |n| n + src[n..].chars().next().map_or(1, char::len_utf8));
-        let end = src[from..].find(|c| !part(c)).map_or(src.len(), |n| from + n);
-        let Ok(k) = ASKING.binary_search_by(|(name, ..)| (*name).cmp(&src[start..end])) else { continue };
+        let module = before_space(&src[..dot]);
+        let start = module.rfind(|c| !part(c)).map_or(0, |n| n + src[n..].chars().next().map_or(1, char::len_utf8));
+        let function = after_space(&src[from..]);
+        let at = src.len() - function.len();
+        let end = src[at..].find(|c| !part(c)).map_or(src.len(), |n| at + n);
+        let (module, function) = (&module[start..], &src[at..end]);
+        let named = |name: &str| name.split_once('.').map(|(m, f)| (m, f).cmp(&(module, function)));
+        let Ok(k) = ASKING.binary_search_by(|(name, ..)| named(name).unwrap_or(Ordering::Less)) else { continue };
         // `%` is no part of a name in a file.
         let (_, typed, short) = ASKING[k];
         let most = if begins_with_type(src, end) { typed } else { short };
@@ -110,23 +136,30 @@ fn asks(src: &str, library: bool) -> Option<Range<usize>> {
 /// Whether the first argument of the call whose name ends at `end` looks like a type: `Str`, `vec.Vec(T)`, `u8`, or a name that
 /// the text declares as one. A type of another file with a small letter is not known here.
 fn begins_with_type(src: &str, end: usize) -> bool {
-    let Some(first) = src[end..].trim_start().strip_prefix('(').map(str::trim_start) else { return false };
-    let path = &first[..first.find(|c| !part(c) && c != '.').unwrap_or(first.len())];
-    let word = path.rsplit('.').next().unwrap_or(path);
+    let Some(first) = after_space(&src[end..]).strip_prefix('(').map(after_space) else { return false };
+    let mut word = &first[..first.find(|c| !part(c)).unwrap_or(first.len())];
+    let path = word;
+    let mut rest = &first[word.len()..];
+    // The last one of a path: `Vec` in `vec.Vec(T)`.
+    while let Some(next) = after_space(rest).strip_prefix('.').map(after_space) {
+        word = &next[..next.find(|c| !part(c)).unwrap_or(next.len())];
+        rest = &next[word.len()..];
+    }
     let number =
         |w: &str| w.strip_prefix(['i', 'u', 'f']).is_some_and(|n| n == "size" || !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     word.starts_with(char::is_uppercase)
         || number(word)
         || !path.is_empty()
+            && word == path
             && src
                 .match_indices("type")
-                .any(|(at, t)| whole(src, at) && src[at + t.len()..].trim_start().strip_prefix(path).is_some_and(|r| !r.starts_with(part)))
+                .any(|(at, t)| whole(src, at) && after_space(&src[at + t.len()..]).strip_prefix(path).is_some_and(|r| !r.starts_with(part)))
 }
 
 /// Whether `rest` begins with a list of at most `most` arguments, none of which is written as a function: with one the call
 /// leaves none out.
 fn few(rest: &str, most: usize) -> bool {
-    let rest = rest.trim_start();
+    let rest = after_space(rest);
     if !rest.starts_with('(') {
         return false;
     }
@@ -166,7 +199,7 @@ fn few(rest: &str, most: usize) -> bool {
                 begins = true;
                 continue;
             }
-            'f' if begins && rest[at..].strip_prefix("fn").is_some_and(|r| r.trim_start().starts_with('(')) => return false,
+            'f' if begins && rest[at..].strip_prefix("fn").is_some_and(|r| after_space(r).starts_with('(')) => return false,
             _ => {}
         }
         begins = false;

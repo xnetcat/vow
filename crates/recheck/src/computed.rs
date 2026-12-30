@@ -442,6 +442,9 @@ where
                 // Which function that is depends on the types.
                 return Some(hole());
             }
+            if self.has_by_at_end(name, facts) {
+                return Some(hole());
+            }
             if !self.fit(&names, name, first) {
                 return None;
             }

@@ -2814,6 +2814,30 @@ fn f(ghost T: Type, x: T, c: (n: Num(T)) -> i64 by Size.of) -> i64 { c(1) }
     );
 }
 
+/// One among the first arguments that only an argument mentions which the call leaves out, too: nothing in the text says it but the
+/// instance, and what stands for the other one goes with every order. And facts with a `by`.
+#[test]
+fn an_argument_that_is_left_out_shows_nothing() {
+    let given = "interface Rank(T: Type) { fn le(a: T, b: T) -> Bool; fn ge(a: T, b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } fn ge(a, b) { b <= a } }
+type Is(T: Type, le: (a: T, b: T) -> Bool) { is }
+fn is(ghost T: Type, ghost le: (a: T, b: T) -> Bool) -> Is(T, le) { Is.is(T, le) }
+fn g(ghost T: Type, le: (a: T, b: T) -> Bool by Rank.le, x: T, ghost t: Is(T, le) by is) -> Bool { le(x, x) }
+fn same(ghost a: i64) -> Eq(i64, a, a) { auto }
+fn f(a: i64, le: (a: i64, b: i64) -> Bool by Rank.le, ghost h: Eq(i64, a, a), ghost j: Eq(i64, a, a) by same) -> Bool { le(a, a) }
+";
+    let with = |call: &str| format!("{given}fn thm() -> i64 where {call} {{ 1 }}");
+    let order = |name: &str| format!("fn(a: i64, b: i64) => Rank.{name}(a, b)");
+    for (short, full) in [("g(1)", "g(i64, ORDER, 1, is(i64, ORDER))"), ("f(1)", "f(1, ORDER, auto, same(1))")] {
+        let short = with(short);
+        for text in [short.clone(), with(&full.replace("ORDER", &order("le")))] {
+            assert_eq!(said_of(&text, &short), Vec::<String>::new(), "{text}");
+        }
+        let said = said_of(&with(&full.replace("ORDER", &order("ge"))), &short);
+        assert!(said.iter().any(|d| d.starts_with("E4109") && d.contains("`thm`")), "{full}: {said:?}");
+    }
+}
+
 /// In a type that has to be computed a call which leaves a function to an instance is not computed. The statement is listed and is no
 /// difference, with the type in front and without.
 #[test]

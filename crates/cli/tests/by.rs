@@ -385,6 +385,13 @@ fn the_module_of_the_operators_is_loaded_when_a_call_asks() {
         "// std.Show",
         "type low { low }\nfn f(v: vec.Vec(low)) -> vec.Vec(low) { sort.vec(low, v) }",
         "fn f() -> i64 { sort.vec(",
+        "fn f(v: vec.Vec(i64)) -> vec.Vec(i64) { sort . vec(v) }",
+        "fn f(v: vec.Vec(i64)) -> vec.Vec(i64) { sort // a\n  .vec // b\n  (v) }",
+        "fn f(v: vec.Vec(i64)) -> vec.Vec(i64) { sort.vec(\n // a note\n i64, v) }",
+        "fn f(v: vec.Vec(i64)) -> vec.Vec(i64) { sort. // a. (\n // b\n vec( // c\n i64, v) }",
+        "fn f(v: vec.Vec(option.Option(i64))) -> i64 { sort.vec(option . Option(i64), v) }",
+        "type // it is\n low { low }\nfn f(v: vec.Vec(low)) -> vec.Vec(low) { sort.vec(low, v) }",
+        "fn f(T: Type, a: T) -> T where T: std // a\n . Ord { a }",
     ] {
         assert!(has(text), "{text}");
     }
@@ -394,7 +401,10 @@ fn the_module_of_the_operators_is_loaded_when_a_call_asks() {
         "fn f(v: vec.Vec(i64)) -> vec.Vec(i64) { sort.vec(v, le) }",
         "fn f(m: ordmap.Map(Str, i64, sort.str_le)) -> i64 { ordmap.len(m) }",
         "fn f(v: vec.Vec(i64)) -> i64 { my.sort.vec(v) }",
+        "fn f(v: vec.Vec(i64)) -> vec.Vec(i64) { sort . vec(v, // a, b\n fn // c\n (a, b) => b <= a) }",
         "fn f(v: vec.Vec(i64)) -> i64 { vec.len(v) }",
+        "fn f() -> i64 { sort. // a",
+        "fn f() -> i64 { sort // a",
     ] {
         assert!(!has(text), "{text}");
     }
@@ -611,5 +621,262 @@ fn down(a: Card, b: Card) -> Bool { b.rank <= a.rank }
         let (_dir, main) = file(&[("main.vow", &format!("{text}{}\n", short.replace(call, long)))]);
         let out = vow(&["check", &main]);
         assert_eq!(out.status, Some(0), "{}\n{}", short.replace(call, long), out.stderr);
+    }
+}
+
+const RANK: &str = "interface Rank(T: Type) { fn le(a: T, b: T) -> Bool; fn ge(a: T, b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } fn ge(a, b) { b <= a } }
+type Tag(T: Type, le: (a: T, b: T) -> Bool) { tag(x: T) }
+fn same(ghost a: i64) -> Eq(i64, a, a) { auto }
+";
+
+/// Of the parameters: `x` one that has to be given, `b` one with a `by`, `h` a fact, `j` a fact with a `by`; `T` a type, which follows
+/// from the `v` behind it; `l` a `ghost` one with a `by`, which the `t` behind it shows.
+struct Order<'a> {
+    kinds: &'a [char],
+}
+
+impl Order<'_> {
+    fn parameters(&self) -> String {
+        let (mut ty, mut le) = ("i64".to_string(), None);
+        let mut out = Vec::new();
+        for (i, k) in self.kinds.iter().enumerate() {
+            out.push(match k {
+                'x' => format!("x{i}: i64"),
+                'b' => format!("b{i}: (a: i64, b: i64) -> Bool by Rank.le"),
+                'h' => format!("ghost h{i}: Eq(i64, 3, 3)"),
+                'j' => format!("ghost j{i}: Eq(i64, 3, 3) by same"),
+                'T' => {
+                    ty = format!("T{i}");
+                    format!("ghost {ty}: Type")
+                }
+                'v' => format!("v{i}: {ty}"),
+                'l' => {
+                    le = Some(format!("l{i}"));
+                    format!("ghost l{i}: (a: i64, b: i64) -> Bool by Rank.le")
+                }
+                _ => format!("t{i}: Tag(i64, {})", le.as_deref().unwrap_or("fn(a, b) => a <= b")),
+            });
+        }
+        out.join(", ")
+    }
+
+    /// What a call may give for the parameter of the kind `k`.
+    fn argument(&self, i: usize) -> &'static str {
+        match self.kinds[i] {
+            'x' | 'v' => "3",
+            'b' | 'l' => "fn(a, b) => Rank.ge(a, b)",
+            'h' | 'j' => "refl(i64, 3)",
+            'T' => "i64",
+            _ if self.kinds[..i].contains(&'l') => "o",
+            _ => "p",
+        }
+    }
+
+    /// All arguments of the call that gives `written` for the parameters in `given`, with what stands for the others.
+    fn in_full(&self, given: usize, written: &[&'static str]) -> Vec<&'static str> {
+        let mut rest = written.iter();
+        let mut out: Vec<Option<&str>> =
+            (0..self.kinds.len()).map(|i| (given >> i & 1 == 1).then(|| rest.next().copied()).flatten()).collect();
+        for i in 0..out.len() {
+            // What is given behind it for a parameter whose type is about it.
+            let about = |by: char| {
+                let mine = (i + 1..out.len()).take_while(|j| self.kinds[*j] != self.kinds[i]);
+                mine.filter(|j| self.kinds[*j] == by).find_map(|j| out[j])
+            };
+            let stands = match self.kinds[i] {
+                'h' => "auto",
+                'j' => "same(3)",
+                'T' => match about('v') {
+                    Some("refl(i64, 3)") => "Eq(i64, 3, 3)",
+                    Some("o") => "Tag(i64, fn(a, b) => b <= a)",
+                    Some("p") => "Tag(i64, fn(a, b) => a <= b)",
+                    _ => "i64",
+                },
+                'l' => match about('t') {
+                    Some("o") => "fn(a, b) => b <= a",
+                    Some("p") => "fn(a, b) => a <= b",
+                    _ => "fn(a, b) => Rank.le(a, b)",
+                },
+                'b' => "fn(a, b) => Rank.le(a, b)",
+                _ => "it_has_to_be_given",
+            };
+            out[i].get_or_insert(stands);
+        }
+        out.into_iter().flatten().collect()
+    }
+}
+
+/// Every order of up to four of these parameters, with every choice of the arguments that a call gives: nothing panics, and a call that is
+/// accepted is one of the calls in full that have these arguments and, where it leaves one out, what stands for that parameter.
+#[test]
+fn every_order_of_parameters_and_every_number_of_arguments() {
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use vow_cli::fmt::light::Before;
+    let kinds = ['x', 'b', 'h', 'j', 'T', 'v', 'l', 't'];
+    let mut orders: Vec<Vec<char>> = vec![Vec::new()];
+    let mut from = 0;
+    for _ in 0..4 {
+        let to = orders.len();
+        for i in from..to {
+            let longer: Vec<_> = kinds.iter().map(|k| [&orders[i][..], &[*k]].concat()).collect();
+            orders.extend(longer);
+        }
+        from = to;
+    }
+    let accepted = AtomicUsize::new(0);
+    let statements = std::sync::Mutex::new(Vec::new());
+    let next = AtomicUsize::new(0);
+    let one = |start: &Before, kinds: &[char]| {
+        let order = Order { kinds };
+        let declared = format!("fn f({}) -> i64 {{ 1 }}\n", order.parameters());
+        let mut here = start.clone();
+        if kinds.is_empty() || here.add(&declared).is_err() {
+            return;
+        }
+        let call = |args: &[&str]| {
+            format!("fn g(o: Tag(i64, fn(a, b) => b <= a), p: Tag(i64, fn(a, b) => a <= b)) -> i64 {{ f({}) }}", args.join(", "))
+        };
+        let all = 0..1_usize << kinds.len();
+        let mut seen = HashSet::new();
+        for given in all.clone().rev().skip(1) {
+            let written: Vec<&str> = (0..kinds.len()).filter(|i| given >> i & 1 == 1).map(|i| order.argument(i)).collect();
+            if !seen.insert(written.clone()) {
+                continue;
+            }
+            let text = call(&written);
+            let Ok(short) = here.meaning(&text) else { continue };
+            let n = accepted.fetch_add(1, Ordering::Relaxed);
+            let mut others = all.clone().filter(|other| other.count_ones() == given.count_ones());
+            let same = others.any(|other| here.meaning(&call(&order.in_full(other, &written))).is_ok_and(|m| m == short));
+            assert!(same, "{declared}{text}");
+            if kinds.len() < 4 {
+                let of = |text: &str| text.replace("fn f(", &format!("fn of_{n}(")).replace("{ f(", &format!("{{ of_{n}("));
+                let text =
+                    of(&text).replace("fn g(", &format!("fn g{n}(")).replace("-> i64 { ", "-> i64 where ").replace(" }", " == 1 { 1 }");
+                statements.lock().expect("no panic").push(format!("{}{text}\n", of(&declared)));
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut start = Before::new("p.vow", RANK, &|_| None).expect("the library");
+                start.add(RANK).expect("checks");
+                while let Some(kinds) = orders.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    one(&start, kinds);
+                }
+            });
+        }
+    });
+    assert!(accepted.into_inner() > 1000);
+    // The second checker reads the short calls of up to three as statements, and compares each.
+    let statements = statements.into_inner().expect("no panic");
+    assert!(statements.len() > 100);
+    let (_dir, main) = file(&[("main.vow", &format!("{RANK}{}", statements.concat()))]);
+    let out = vow(&["check", &main]);
+    assert_eq!(out.status, Some(0), "{}", out.stderr);
+    assert!(!out.stdout.contains("not compared") && !out.stderr.contains("not compared"), "{}{}", out.stdout, out.stderr);
+}
+
+/// A fact with a `by` is one parameter: it takes what that says, and a call that lacks another argument is told so.
+#[test]
+fn a_fact_with_a_by_is_left_out_once() {
+    refused(&[(
+        "fn same(ghost a: i64) -> Eq(i64, a, a) { auto }\nfn f(a: i64, ghost h: Eq(i64, a, a) by same) -> i64 { a }\nfn g() -> i64 { f() }",
+        "E1007",
+        "expected at least one argument",
+    )]);
+    let text = format!(
+        "{RANK}fn f(a: i64, le: (a: i64, b: i64) -> Bool by Rank.le, ghost h: Eq(i64, a, a), ghost j: Eq(i64, a, a) by same) -> i64 {{ a }}
+fn g() -> i64 {{ f(1) }}
+fn h() -> i64 where f(1) == 1 {{ 1 }}
+fn i() -> i64 where f(1, fn(a, b) => Rank.ge(a, b)) == 1 {{ 1 }}
+"
+    );
+    let (_dir, main) = file(&[("main.vow", &text)]);
+    let out = vow(&["check", &main]);
+    assert!(out.status == Some(0) && !(out.stdout + &out.stderr).contains("not compared"));
+    let full = vow(&["expand", &main]).stdout;
+    assert!(full.contains("f(1, fn(a, b) => Rank.le(a, b), auto, same())"), "{full}");
+    // There is no `by` behind a `where`.
+    let short = vow_cli::fmt::light::lighten("main.vow", &text, &|_| None).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(short.contains("by same)") && !short.contains("where a == a"), "{short}");
+}
+
+/// What a call leaves out shows nothing of another one that it leaves out, and what it gives shows also the very first one.
+#[test]
+fn what_is_left_out_shows_nothing() {
+    let given = format!(
+        "{RANK}type Is(T: Type, le: (a: T, b: T) -> Bool) {{ is }}
+fn is(ghost T: Type, ghost le: (a: T, b: T) -> Bool) -> Is(T, le) {{ Is.is(T, le) }}
+fn g(ghost T: Type, le: (a: T, b: T) -> Bool by Rank.le, x: T, y: T, ghost t: Is(T, le) by is) -> Bool {{ le(x, y) }}
+type Only(le: (a: i64, b: i64) -> Bool) {{ only }}
+fn first(ghost le: (a: i64, b: i64) -> Bool by Rank.le, t: Only(le)) -> Only(le) {{ t }}
+"
+    );
+    let text = "fn down(t: Only(fn(a, b) => b <= a)) -> Only(fn(a, b) => b <= a) { first(t) }
+proc main() {
+  let down = g(i64, fn(a, b) => b <= a, 2, 1, Is.is());
+  print_line($\"{g(1, 2)} {g(2, 1)} {down}\");
+}
+";
+    assert_eq!(runs(&format!("{given}{text}")), "true false true\n");
+}
+
+/// A file sees the interface behind a `by` or it does not, whatever else the program has.
+#[test]
+fn an_interface_of_a_file_that_is_not_imported() {
+    let user = "fn f(ghost T: Type, x: T, le: (a: T, b: T) -> Bool by Rank.le) -> T { x }\n";
+    let main = "import \"rank.vow\";\nimport \"user.vow\";\nproc main() { print_line(f(1)); }\n";
+    let (dir, path) = file(&[("main.vow", main), ("rank.vow", RANK), ("user.vow", user)]);
+    let user_path = s(&dir.path("user.vow")).to_string();
+    for file in [&path, &user_path] {
+        let out = vow(&["check", file]);
+        assert!(out.stderr.contains("E1122") && out.stderr.contains("which this file does not see"), "{}", out.stderr);
+    }
+    std::fs::write(dir.path("user.vow"), format!("import \"rank.vow\";\n{user}")).expect("write");
+    assert_eq!(vow(&["run", &path]).stdout, "1\n");
+}
+
+/// The text in full of a parameter that is `ghost`, of a function that a variable hides, and of a type that has nothing else.
+#[test]
+fn in_full_the_text_is_the_program() {
+    let given = format!(
+        "{RANK}interface Conv(T: Type) {{ fn conv(ghost n: i64, a: T) -> i64; }}
+instance Conv(i64) {{ fn conv(n, a) {{ a }} }}
+fn f(ghost T: Type, a: T, c: (ghost n: i64, a: T) -> i64 by Conv.conv) -> i64 {{ c(1, a) }}
+type Evidence(T: Type) {{ e }}
+fn witness(ghost T: Type) -> Evidence(T) {{ Evidence.e() }}
+fn pick(x: i64, ghost e: Evidence(i64) by witness) -> i64 {{ x }}
+type Marker(le: (a: i64, b: i64) -> Bool by Rank.le) {{ m }}
+"
+    );
+    for (short, long) in [
+        ("fn g() -> i64 { f(1) }", Some("fn g() -> i64 { f(i64, 1, fn(ghost n, a) => Conv.conv(n, a)) }")),
+        ("fn g(n: i64) -> i64 { pick(n) }", Some("fn g(n: i64) -> i64 { pick(n, witness()) }")),
+        // There `witness` is the variable, so the call stays as it is.
+        ("fn g(witness: i64) -> i64 { pick(witness) }", None),
+        (
+            "fn g(witness: i64) -> i64 { let e = Evidence.e(i64); pick(witness) + f(1) }",
+            Some("pick(witness) + f(i64, 1, fn(ghost n, a) =>"),
+        ),
+        ("fn g(a: Marker()) -> i64 { 1 }", Some("fn g(a: Marker(fn(a, b) => Rank.le(a, b))) -> i64 { 1 }")),
+    ] {
+        let (_dir, main) = file(&[("main.vow", &format!("{given}{short}\n"))]);
+        let out = vow(&["check", &main]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        let out = vow(&["expand", &main]).stdout;
+        assert!(!out.contains("has a number after its name"), "{out}");
+        let Some(long) = long else {
+            assert!(!out.contains("fn g("), "{out}");
+            continue;
+        };
+        assert!(out.contains(long), "no `{long}` in\n{out}");
+        let whole = &out[out.find("fn g(").expect("g")..];
+        let (_dir, main) = file(&[("main.vow", &format!("{given}{whole}\n"))]);
+        let out = vow(&["check", &main]);
+        assert_eq!(out.status, Some(0), "{whole}\n{}", out.stderr);
     }
 }

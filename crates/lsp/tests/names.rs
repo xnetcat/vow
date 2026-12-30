@@ -171,6 +171,19 @@ fn h(ghost T: Type, x: T, y: i64) -> i64 where T: I, x: Eq(i64, y, 2) { I.n(x) +
     assert_eq!((of("T"), of("x")), (2, 2 + 2 + 3 + 2));
 }
 
+/// What stands behind `by` is the function, also when a parameter before it has its name.
+#[test]
+fn a_by_names_a_function() {
+    let text = "type Evidence(T: Type) { e }
+fn witness(ghost T: Type) -> Evidence(T) { Evidence.e() }
+fn pick(witness: i64, ghost e: Evidence(i64) by witness) -> i64 { witness }
+";
+    let names = same_when_renamed(Path::new("small.vow"), text);
+    let at = text.find("by witness").expect("there") + "by ".len();
+    let named = names.uses.iter().find(|u| u.at().start == at).expect("a use");
+    assert!(matches!(named.kind, UseKind::Path { variable: None }), "{:?}", named.kind);
+}
+
 /// Whether `path` is an operation of a service or an interface of this text. An operation without a standard is no global name of the
 /// compiler, as nothing is declared for it: only a proc that `needs` the service can call it. An interface is no value either.
 fn operation(names: &Names, path: &str) -> bool {

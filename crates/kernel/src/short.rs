@@ -15,8 +15,8 @@
 use std::rc::Rc;
 
 use vow_core::builtins::{
-    BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR, STR_CONCAT,
-    STR_EQ, TEXT_PART, VEC_PART,
+    BOOL, COUNTED, F64, FLOAT_PUSH, I64, I64_EQ, INDEXED, LEFT_BY_FIRST, PROC, STD_APPEND, STD_EQ_BOOL, STD_PUSH_I64, STD_SHOW_BOOL, STR,
+    STR_CONCAT, STR_EQ, TEXT_PART, VEC_PART,
 };
 use vow_core::rewrite::Slot;
 use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
@@ -41,7 +41,12 @@ const PLACE: usize = 1 << (usize::BITS - 2);
 
 /// How many arguments are left out at the start of `args`.
 pub(crate) fn left_out(args: &[(&TermRef, Span)]) -> usize {
-    if !args.first().is_some_and(|(a, _)| matches!(&***a, Term::LeftOut { .. })) {
+    let begins = |a: &Term| match a {
+        Term::LeftOut { .. } => true,
+        Term::Field { field, .. } => **field == *LEFT_BY_FIRST,
+        _ => false,
+    };
+    if !args.first().is_some_and(|(a, _)| begins(a)) {
         return 0;
     }
     args.iter().take_while(|(a, _)| matches!(&***a, Term::LeftOut { .. }) || mark(a).is_some() || by_instance(a).is_some()).count()
@@ -272,7 +277,8 @@ impl Checker<'_> {
         for (i, (arg, _)) in args.iter().enumerate() {
             let next = match &*t {
                 Val::Pi(_, _, dom, c) => {
-                    if i >= m && !matches!(&***arg, Term::Auto { .. }) {
+                    // An argument that is left out, too, shows nothing.
+                    if i >= m && !matches!(&***arg, Term::Auto { .. }) && by_instance(arg).is_none() {
                         self.shown_in(ctx.depth(), dom, &mut |k| {
                             if let Some(s) = shown.get_mut(k) {
                                 *s = true;

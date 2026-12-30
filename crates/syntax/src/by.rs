@@ -20,7 +20,7 @@ use crate::services::{absolute, at, call, named};
 use crate::{codes, Globals, Lookup, Vis};
 
 /// No field of a program has this name.
-pub use vow_core::builtins::LEFT_BY as LEFT;
+pub use vow_core::builtins::{LEFT_BY as LEFT, LEFT_BY_FIRST as LEFT_FIRST};
 
 /// The parameters with a `by` of a declaration.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,27 +31,65 @@ pub(crate) struct Defaults {
     pub by: Vec<(usize, String)>,
 }
 
-/// Which arguments a call leaves out.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct LeftOut {
-    /// How many first ones.
-    pub first: usize,
-    /// Whether it leaves out those with a `by`.
-    pub by: bool,
-    /// How many final ones, which are facts.
-    pub last: usize,
+/// What stands for a parameter in a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// The next argument that the call gives.
+    Given,
+    /// What the other arguments show, or the expected type.
+    Follows,
+    /// The function of its `by`. Among the first ones only where nothing else says it.
+    By,
+    /// `auto`.
+    Proof,
 }
 
-impl Defaults {
-    /// What a call with `given` arguments leaves out that says neither these nor what follows from them, when the first
-    /// `first` parameters follow from the others and the last `facts` are facts. `by_type` says whether the first
-    /// argument is a type, for a parameter that is one.
-    pub fn left_out(&self, given: usize, (first, facts): (usize, usize), by_type: bool) -> Option<LeftOut> {
-        // Those among the first follow like these, so they are left out together.
-        let (first, by) =
-            if first > 0 && !by_type { (first, self.by.iter().filter(|(i, _)| *i >= first).count()) } else { (0, self.by.len()) };
-        let last = self.params.checked_sub(first + by + given)?;
-        (by > 0 && last <= facts).then_some(LeftOut { first, by: true, last })
+/// The parameters of a declaration, as a call sees them (`docs/LANGUAGE.md` 3.7 and 5.14).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Params<'a> {
+    pub count: usize,
+    /// How many first ones follow from the others.
+    pub first: usize,
+    /// How many of the last ones are facts.
+    pub facts: usize,
+    /// Those with a `by`.
+    pub by: &'a [(usize, String)],
+}
+
+impl Params<'_> {
+    /// What stands for each parameter in a call with `given` arguments, or `None` when it cannot leave out as many as it does.
+    /// `typed` says that the first argument is a type for a parameter that is one: then none of the first ones is left out.
+    pub fn plan(self, given: usize, typed: bool) -> Option<Vec<Stands>> {
+        let missing = self.count.checked_sub(given)?;
+        let first = if typed { 0 } else { self.first };
+        let is_by = |i: usize| self.by.iter().any(|(k, _)| *k == i);
+        let left = |first: usize, by: bool, facts: usize| -> Vec<Stands> {
+            // Those with a `by` are left out for that, and then as many facts as are missing yet, the last ones.
+            let mut facts = facts;
+            let mut out = vec![Stands::Given; self.count];
+            for (i, s) in out.iter_mut().enumerate().rev() {
+                if i < first {
+                    *s = if is_by(i) { Stands::By } else { Stands::Follows };
+                } else if by && is_by(i) {
+                    *s = Stands::By;
+                } else if facts > 0 {
+                    *s = if is_by(i) { Stands::By } else { Stands::Proof };
+                    facts -= 1;
+                }
+            }
+            out
+        };
+        // What the arguments and the facts say goes first.
+        if missing <= self.facts {
+            return Some(left(0, false, missing));
+        }
+        if let Some(facts) = missing.checked_sub(first).filter(|n| first > 0 && *n <= self.facts) {
+            return Some(left(first, false, facts));
+        }
+        let by = self.by.iter().filter(|(i, _)| *i >= first).count();
+        let counted = self.by.iter().filter(|(i, _)| *i >= self.count - self.facts).count();
+        let facts = missing.checked_sub(first + by)?;
+        (by > 0 && facts + counted <= self.facts).then(|| left(first, true, facts))
     }
 }
 
@@ -92,7 +130,7 @@ pub(crate) fn declared(d: &Decl, globals: &Globals, vis: Vis, diags: &mut Vec<Di
         }
         let known = matches!(found, Lookup::Found(_));
         let function = matches!(found, Lookup::Found(GlobalKind::Fn { .. }));
-        if !(globals.interface_function(&by.name).is_some() || function && globals.implied(&by.name, vis).all_follow()) {
+        if !(known && globals.interface_function(&by.name).is_some() || function && globals.implied(&by.name, vis).all_follow()) {
             let message = format!(
                 "expected the function of an interface after `by`, or one whose arguments all follow from its result, found `{}`{}",
                 by.name,
@@ -124,15 +162,18 @@ pub(crate) fn argument(what: &str, globals: &Globals, span: Span) -> Option<Expr
     Some(e)
 }
 
-/// The argument `e` of [`argument`] as the kernel gets it.
-pub(crate) fn left(e: Expr) -> Expr {
+/// The argument `e` of [`argument`] as the kernel gets it. `first`: it is among those that follow from the others, which the
+/// kernel sees by its first argument.
+pub(crate) fn left(e: Expr, first: bool) -> Expr {
     let span = e.span;
-    at(ExprKind::Field { scrut: Box::new(e), field: Ident { name: LEFT.into(), span } }, span)
+    let field = if first { LEFT_FIRST } else { LEFT };
+    at(ExprKind::Field { scrut: Box::new(e), field: Ident { name: field.into(), span } }, span)
 }
 
-/// Whether [`left`] made `e`.
-pub(crate) fn is_left(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Field { field, .. } if field.name == LEFT)
+/// Whether what a program would write for an argument that is `by` the function `what` means something else where `local` tells the
+/// names of variables: one can hide the function.
+pub(crate) fn is_hidden(what: &str, local: impl Fn(&str) -> bool) -> bool {
+    what.split('.').next().is_some_and(local)
 }
 
 /// The text that a program would write for an argument that is `by` the function `what`.
@@ -145,6 +186,7 @@ pub(crate) fn text(what: &str, globals: &Globals) -> String {
         .zip(&names)
         .map(|(p, name)| match p.mult {
             vow_core::Mult::Ref => format!("ref {name}"),
+            vow_core::Mult::Ghost => format!("ghost {name}"),
             _ => name.to_string(),
         })
         .collect();
@@ -154,24 +196,76 @@ pub(crate) fn text(what: &str, globals: &Globals) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Stands::{By, Follows, Given, Proof};
+
+    fn plan(count: usize, (first, facts): (usize, usize), by: &[usize], given: usize, typed: bool) -> Option<Vec<Stands>> {
+        let by: Vec<_> = by.iter().map(|i| (*i, String::new())).collect();
+        Params { count, first, facts, by: &by }.plan(given, typed)
+    }
 
     #[test]
     fn counting_decides_whether_an_instance_is_taken() {
-        let of = |params, by: &[usize]| Defaults { params, by: by.iter().map(|i| (*i, String::new())).collect() };
-        let left = |first, last| Some(LeftOut { first, by: true, last });
         // `sort.vec(T, v, le)`: with a type in front, and without.
-        assert_eq!(of(3, &[2]).left_out(2, (1, 0), true), left(0, 0));
-        assert_eq!(of(3, &[2]).left_out(1, (1, 0), false), left(1, 0));
-        assert_eq!(of(3, &[2]).left_out(1, (1, 0), true), None);
-        assert_eq!(of(3, &[2]).left_out(0, (1, 0), false), None);
+        assert_eq!(plan(3, (1, 0), &[2], 2, true), Some(vec![Given, Given, By]));
+        assert_eq!(plan(3, (1, 0), &[2], 1, false), Some(vec![Follows, Given, By]));
+        assert_eq!(plan(3, (1, 0), &[2], 1, true), None);
+        assert_eq!(plan(3, (1, 0), &[2], 0, false), None);
         // The type `ordmap.Map(K, V, le)`.
-        assert_eq!(of(3, &[2]).left_out(2, (0, 0), true), left(0, 0));
+        assert_eq!(plan(3, (0, 0), &[2], 2, true), Some(vec![Given, Given, By]));
         // `get_set(K, V, le, order, m, k, v, right, room)`, where `room` is a fact.
-        assert_eq!(of(9, &[3]).left_out(4, (3, 1), false), left(3, 1));
-        assert_eq!(of(9, &[3]).left_out(5, (3, 1), false), left(3, 0));
+        let set = |given| plan(9, (3, 1), &[3], given, false);
+        assert_eq!(set(4), Some(vec![Follows, Follows, Follows, By, Given, Given, Given, Given, Proof]));
+        assert_eq!(set(5), Some(vec![Follows, Follows, Follows, Given, Given, Given, Given, Given, Proof]));
         // One among the first follows like the others there.
-        assert_eq!(of(4, &[2, 3]).left_out(0, (3, 0), false), left(3, 0));
-        assert_eq!(of(4, &[2, 3]).left_out(2, (3, 0), true), left(0, 0));
-        assert_eq!(of(3, &[2]).left_out(0, (3, 0), false), None);
+        assert_eq!(plan(4, (3, 0), &[2, 3], 0, false), Some(vec![Follows, Follows, By, By]));
+        assert_eq!(plan(4, (3, 0), &[2, 3], 2, true), Some(vec![Given, Given, By, By]));
+        assert_eq!(plan(3, (3, 0), &[2], 0, false), Some(vec![Follows, Follows, By]));
+        // A fact with a `by` is one parameter, and is not left out twice.
+        assert_eq!(plan(2, (0, 1), &[1], 0, false), None);
+        assert_eq!(plan(2, (0, 1), &[1], 1, false), Some(vec![Given, By]));
+        assert_eq!(plan(4, (0, 2), &[1, 3], 1, false), Some(vec![Given, By, Proof, By]));
+        assert_eq!(plan(4, (0, 2), &[1, 3], 2, false), Some(vec![Given, Given, Proof, By]));
+        assert_eq!(plan(4, (0, 2), &[1, 2], 1, false), Some(vec![Given, By, By, Proof]));
+        assert_eq!(plan(4, (0, 2), &[1, 2], 0, false), None);
+    }
+
+    /// Every declaration of up to six parameters and every number of arguments: as many are given as the call has, what is left out
+    /// may be, and a call that can leave something out does.
+    #[test]
+    fn every_order_of_parameters() {
+        for count in 0..=6_usize {
+            for bits in 0..1_usize << count {
+                let by: Vec<usize> = (0..count).filter(|i| bits >> i & 1 == 1).collect();
+                for (first, facts) in (0..=count).flat_map(|f| (0..=count - f).map(move |k| (f, k))) {
+                    for (given, typed) in (0..=count + 1).flat_map(|g| [(g, false), (g, true)]) {
+                        let what = format!("{count} {first} {facts} {by:?} {given} {typed}");
+                        let first = if typed { 0 } else { first };
+                        let behind: Vec<usize> = by.iter().copied().filter(|i| *i >= first).collect();
+                        let plain = (count - facts..count).filter(|i| !by.contains(i)).count();
+                        let missing = count.checked_sub(given);
+                        let can = missing.is_some_and(|n| {
+                            n <= facts || first > 0 && (first..=first + facts).contains(&n) || {
+                                let least = first + behind.len();
+                                !behind.is_empty() && (least..=least + plain).contains(&n)
+                            }
+                        });
+                        let found = plan(count, (first, facts), &by, given, typed);
+                        assert_eq!(found.is_some(), can, "{what}");
+                        let Some(found) = found else { continue };
+                        assert_eq!(found.len(), count, "{what}");
+                        assert_eq!(found.iter().filter(|s| **s == Given).count(), given, "{what}: {found:?}");
+                        for (i, s) in found.iter().enumerate() {
+                            let right = match s {
+                                Given => true,
+                                Follows => i < first && !by.contains(&i),
+                                By => by.contains(&i),
+                                Proof => i >= count - facts && !by.contains(&i),
+                            };
+                            assert!(right, "{what}: {found:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

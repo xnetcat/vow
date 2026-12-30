@@ -23,7 +23,7 @@
 
 use std::rc::Rc;
 
-use vow_core::builtins::LEFT_BY;
+use vow_core::builtins::{LEFT_BY, LEFT_BY_FIRST};
 use vow_core::{Decl, Diag, FnDecl, FnKind, MemberOf, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
@@ -53,7 +53,7 @@ pub(crate) fn mark(t: &Term) -> Option<&Name> {
 /// What stands for the argument `t` that a call leaves to an instance: a parameter with a `by`.
 pub(crate) fn by_instance(t: &Term) -> Option<&TermRef> {
     match t {
-        Term::Field { scrut, field, .. } if **field == *LEFT_BY => Some(scrut),
+        Term::Field { scrut, field, .. } if **field == *LEFT_BY || **field == *LEFT_BY_FIRST => Some(scrut),
         _ => None,
     }
 }
@@ -400,7 +400,13 @@ impl Checker<'_> {
     #[inline(never)]
     pub(crate) fn instance_argument(&mut self, ctx: &mut Ctx, of: &TermRef, dom: &V, mode: Mode) -> R<TermRef> {
         let before = self.diags.len();
+        // Nor is what this leaves out itself a finding for the text: it would stand where those of the call do.
+        let finds = self.ev.budget.finds.clone();
+        let found = finds.as_ref().map_or(0, |f| f.borrow().len());
         let checked = self.apart(|me| me.check(ctx, of, dom, mode, Pos::Other));
+        if let Some(f) = finds {
+            f.borrow_mut().truncate(found);
+        }
         if checked.is_err() {
             let mut called = of;
             while let Term::Lam { body, .. } = &**called {

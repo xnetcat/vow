@@ -38,7 +38,7 @@
 //! start that of the function.
 
 use crate::ast::*;
-use crate::by::{self, Defaults, LeftOut};
+use crate::by::{self, Defaults, Stands};
 use crate::codes;
 use crate::interfaces::{is_given, is_mark, Bounds, Own as Members};
 use crate::notes::{Notes, Wanted};
@@ -151,6 +151,11 @@ fn facts_at_end(params: &[P]) -> usize {
         mult == Mult::Ghost && is_fact(ty, &|n| hides.iter().any(|(m, at)| *m == n && at < i))
     };
     (0..params.len()).rev().take_while(fact).count()
+}
+
+/// How many of the last of `params` can stand behind a `where`: facts without a `by`, which has no place there.
+fn conditions_at_end(params: &[Param]) -> usize {
+    facts_at_end(&listed(params)).min(params.iter().rev().take_while(|p| p.by.is_none()).count())
 }
 
 /// How many of the last of `params`, which are completed, are facts.
@@ -551,7 +556,7 @@ impl Completer<'_> {
                 }
             }
             Decl::Fn { kind, name, params, ret, body, .. } => {
-                self.notes.facts(&placed(params), facts_at_end(&listed(params)), name.span.end, ret.span.end, Some(d.span()), "");
+                self.notes.facts(&placed(params), conditions_at_end(params), name.span.end, ret.span.end, Some(d.span()), "");
                 match kind {
                     FnKind::Proc if name.name == "main" => self.notes.main(ret, body),
                     FnKind::Proc => self.notes.result(ret, matches!(&ret.kind, ExprKind::Name(n) if n == UNIT && !hidden(params, n))),
@@ -560,7 +565,7 @@ impl Completer<'_> {
             }
             Decl::Extern { kind, name, params, ret, link, .. } => {
                 if *link == Link::Builtin {
-                    self.notes.facts(&placed(params), facts_at_end(&listed(params)), name.span.end, ret.span.end, Some(d.span()), "");
+                    self.notes.facts(&placed(params), conditions_at_end(params), name.span.end, ret.span.end, Some(d.span()), "");
                 }
                 if *kind == FnKind::Proc {
                     self.notes.result(ret, matches!(&ret.kind, ExprKind::Name(n) if n == UNIT && !hidden(params, n)));
@@ -675,7 +680,7 @@ impl Completer<'_> {
         let notes = std::mem::replace(&mut self.notes.wanted, Wanted::Nothing);
         self.expr(&mut e);
         self.notes.wanted = notes;
-        by::left(e)
+        e
     }
 
     /// Writes the function that the name of a member means in the place of `callee`, and gives it its
@@ -797,8 +802,15 @@ impl Completer<'_> {
         callee: Span,
         whole: Span,
     ) -> Vec<usize> {
-        let autos = args.iter().rev().take(i.facts as usize).take_while(|a| matches!(a.kind, ExprKind::Auto) && a.span.start < a.span.end);
-        let autos = if args.len() == i.params as usize { autos.count() } else { 0 };
+        let by = defaults.map_or(&[][..], |d| &d.by);
+        // Of a type nothing else is known.
+        let count = defaults.map_or(i.params as usize, |d| d.params);
+        let (_, facts, first) = i.counts();
+        // Where one with a `by` is left out something else stands.
+        let is_auto =
+            |(k, a): &(usize, &Expr)| matches!(a.kind, ExprKind::Auto) && a.span.start < a.span.end && by.iter().all(|(at, _)| at != k);
+        let autos = args.iter().enumerate().rev().take(facts).take_while(is_auto);
+        let autos = if args.len() == count { autos.count() } else { 0 };
         if let (Some(last), true) = (args.last(), autos > 0) {
             let from = args.len().checked_sub(autos + 1).and_then(|k| args.get(k)).map(|a| a.span.end);
             let at = args.len() - autos;
@@ -806,41 +818,30 @@ impl Completer<'_> {
             let first = named.or(args.get(at).map(|a| a.span.start)).unwrap_or(last.span.start);
             self.notes.written.push(Span::new(last.span.file, from.unwrap_or(first), last.span.end));
         }
-        let by_type = args.first().is_some_and(|a| self.is_type(a));
-        let (first, last) = i.left_out(args.len(), by_type);
-        let mut left = LeftOut { first, by: false, last };
-        if let Some(d) = defaults.filter(|_| first == 0 && last == 0 && args.len() != i.params as usize) {
-            // Of a call of a type nothing else is known.
-            let (_, facts, first) = i.counts();
-            left = d.left_out(args.len(), (first, facts), by_type && (first == 0 || i.first_is_type)).unwrap_or(left);
+        let typed = i.first_is_type && args.first().is_some_and(|a| self.is_type(a));
+        let Some(plan) = (by::Params { count, first, facts, by }).plan(args.len(), typed) else { return Vec::new() };
+        let behind = |at: usize| by.iter().find(|(k, _)| *k == at).map_or("", |(_, what)| what.as_str());
+        let end = Span::new(whole.file, whole.end.saturating_sub(1), whole.end.saturating_sub(1));
+        let (mut given, mut written) = (std::mem::take(args).into_iter(), Vec::new());
+        for (k, s) in plan.iter().enumerate() {
+            let follows = k < first && plan[0] != Stands::Given;
+            args.push(match s {
+                Stands::Given => {
+                    let Some(a) = given.next() else { break };
+                    written.push((k, a.span));
+                    a
+                }
+                // No file needs to have what is behind a `by` as long as something else can say it.
+                Stands::By if !follows || self.globals.has(behind(k)) => by::left(self.by_instance(behind(k), callee), follows),
+                Stands::By | Stands::Follows => Expr { kind: ExprKind::LeftOut, span: callee },
+                Stands::Proof => Expr { kind: ExprKind::Auto, span: end },
+            });
         }
-        // Where the first ones are left out and all others are there, those of the first that have a `by` take it when nothing shows
-        // them. No file needs to have what is behind it as long as something does.
-        let all_there = first > 0;
-        let by: Vec<(usize, String)> = defaults
-            .iter()
-            .flat_map(|d| &d.by)
-            .filter(|(at, what)| if all_there { *at < first && self.globals.has(what) } else { left.by })
-            .cloned()
-            .collect();
-        left.by = !by.is_empty();
-        args.splice(0..0, (0..left.first).map(|_| Expr { kind: ExprKind::LeftOut, span: callee }));
-        for (at, what) in &by {
-            let e = self.by_instance(what, callee);
-            if *at < left.first {
-                args[*at] = e;
-            } else {
-                args.insert(*at, e);
-            }
-        }
-        let at = whole.end.saturating_sub(1);
-        args.extend((0..left.last).map(|_| Expr { kind: ExprKind::Auto, span: Span::new(whole.file, at, at) }));
         // Who writes the names of arguments wants to see them.
-        let could = if names.is_empty() { i.first as usize } else { 0 };
-        self.notes.arguments(args, callee, left, could, whole.end, &|at| {
-            by.iter().find(|(i, _)| *i == at).map_or_else(String::new, |(_, what)| by::text(what, self.globals))
-        });
-        (0..args.len()).filter(|k| *k < left.first || by::is_left(&args[*k])).collect()
+        let could = if names.is_empty() { first } else { 0 };
+        let hidden = by.iter().any(|(k, what)| plan[*k] == Stands::By && by::is_hidden(what, |n| self.local(n).is_some()));
+        self.notes.arguments(&plan, callee, &written, (could, hidden), whole.end, &|at| by::text(behind(at), self.globals));
+        (0..args.len()).filter(|k| !matches!(plan[*k], Stands::Given | Stands::Proof)).collect()
     }
 
     /// The call at `span` of `path` with `args`, for `vow fmt --light`: a constructor that takes fields of another value.

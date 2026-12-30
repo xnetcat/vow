@@ -1288,7 +1288,7 @@ where
         }
         let (rest, last) = args[first..].split_at(given.len());
         let (before, wide) = (self.passed, self.wide);
-        let same = last.iter().all(|a| self.proved(a)) && self.all(&given, rest);
+        let same = self.last_facts(&name, last) && self.all(&given, rest);
         let is_through = self.passed != before || wrapped.is_some();
         same && (first == 0 || !is_through || self.left_out_types((&name, first, wrapped), &given, &all, self.wide != wide))
     }
