@@ -16,7 +16,7 @@ use crate::bound::Deep;
 use crate::codes::*;
 use crate::ends::from_above;
 use crate::globals::{data_decl, Global, Globals, Kind};
-use crate::instances::{calls_member, is_member_name, Laws, Members, Ready};
+use crate::instances::{by_instance, calls_member, is_member_name, Laws, Members, Ready};
 use crate::laws::{extended, told, under_laws, Law, Of, Param, Tried, GOAL_FALSE};
 use crate::passing::{is_try, Passing};
 use crate::place::{bind_before, bind_lent, Lent};
@@ -858,6 +858,7 @@ impl<'g> Checker<'g> {
             Term::Field { scrut, field, .. } if is_member_name(field) && !matches!(**scrut, Term::LeftOut { .. }) => {
                 self.instance_law(ctx, t, mode)
             }
+            Term::Field { .. } if by_instance(t).is_some() => self.err(E_LEFT_OUT, t.span(), "nothing says what is left out here"),
             Term::Field { scrut, field, span } => self.field(ctx, scrut, field, *span, mode, pos),
             Term::ByType { form: Form::Arith { op, prove }, args, span } => self.arithmetic(ctx, (*op, *prove), args, *span, mode, pos),
             Term::ByType { form, args, span } => self.by_type(ctx, *form, args, *span, mode, pos),
@@ -991,6 +992,9 @@ impl<'g> Checker<'g> {
     /// `ref` says nothing, so `(a: i64) -> R` is accepted for `(ref a: T) -> R` when `T` is
     /// `i64` (LANGUAGE.md 5.5).
     pub(crate) fn check_arg(&mut self, ctx: &mut Ctx, arg: &Term, dom: &V, mode: Mode, pos: Pos) -> R<TermRef> {
+        if let Some(of) = by_instance(arg) {
+            return self.instance_argument(ctx, of, dom, mode);
+        }
         let whole = matches!(arg, Term::Let { .. } | Term::Match { .. } | Term::Hole { .. } | Term::Lam { .. }) || auto_at(arg).is_some();
         if whole || !matches!(**dom, Val::Own | Val::Pi(..)) {
             return self.check(ctx, arg, dom, mode, pos);

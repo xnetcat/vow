@@ -449,7 +449,7 @@ fn imports_api() {
 /// Whole names only; in a comment it counts.
 #[test]
 fn the_interfaces_of_the_operators_are_found_in_a_text() {
-    let named = |src: &str| vow_syntax::names_operators(src).map(|at| src[at].to_string());
+    let named = |src: &str| vow_syntax::names_operators(src, false).map(|at| src[at].to_string());
     for (src, name) in [
         ("where T: std.Ord {", "std.Ord"),
         ("std.not(std.Equal.eq(a, b))", "std.Equal"),
@@ -464,6 +464,48 @@ fn the_interfaces_of_the_operators_are_found_in_a_text() {
         ["", "std.", "std.Order", "my.std.Ord", "xstd.Ord", "std.Ord_x", "Ord", "std.ord", "é.std.Ord", "std.é", "std Ord", "std . x.Ord"]
     {
         assert_eq!(named(src), None, "{src}");
+    }
+}
+
+/// A call of a function of the library that can take an instance, with few enough arguments, asks for the same module. A
+/// file of the library does not ask for it by the declaration of such a function, nor by a comment.
+#[test]
+fn calls_that_take_an_instance_are_found_in_a_text() {
+    let named = |src: &str, library| vow_syntax::names_operators(src, library).map(|at| src[at].to_string());
+    for src in [
+        "sort.vec(v)",
+        "sort.vec(T, v)",
+        "é sort.vec\n (f(a, b, c))",
+        "sort.vec(my.Vec(T), v)",
+        "sort.vec(",
+        "sort.vec(\")\", // ,\n)",
+        "fn sort.vec(v)",
+        "sort.vec(fnord)",
+    ] {
+        assert_eq!(named(src, false).as_deref(), Some("sort.vec"), "{src}");
+        assert_eq!(named(src, true).as_deref(), Some("sort.vec"), "{src}");
+    }
+    for src in [
+        "sort.vec",
+        "sort.vec v",
+        "sort.vec(T, v, le)",
+        "sort.vec(v, le)",
+        "sort.vec(v, fn(a, b) => a)",
+        "sort.vec(T, fn (a) => a)",
+        "my.sort.vec(v)",
+        "sort.vecs(v)",
+    ] {
+        assert_eq!(named(src, false), None, "{src}");
+    }
+    for (src, in_library) in [
+        ("le: L by std.Ord.le", None),
+        ("le: L by\n  std.Ord.le", None),
+        ("// std.Ord, sort.vec(v)", None),
+        ("rugby std.Ord", Some("std.Ord")),
+        ("le: L by std.Ord.le) where T: std.Show {", Some("std.Show")),
+    ] {
+        assert!(named(src, false).is_some(), "{src}");
+        assert_eq!(named(src, true).as_deref(), in_library, "{src}");
     }
 }
 

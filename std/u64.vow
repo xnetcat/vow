@@ -9,6 +9,7 @@
 
 import "std/operators.vow";
 import "std/option.vow";
+import "std/table/key.vow";
 
 type u64 { of_bits(bits: i64) } derive (eq)
 
@@ -229,3 +230,9 @@ instance std.Mul(u64) {
 fn u64.sum_is(a: u64, b: u64) -> Eq(u64, a + b, a +% b) { refl(u64, a +% b) }
 fn u64.difference_is(a: u64, b: u64) -> Eq(u64, a - b, a -% b) { refl(u64, a -% b) }
 fn u64.product_is(a: u64, b: u64) -> Eq(u64, a * b, a *% b) { refl(u64, a *% b) }
+
+instance table.Key(u64) {
+  fn eq(a, b) { u64.eq(a, b) }
+  fn hash(a) { table.mix(a.bits) }
+  fn clone(a) { a }
+}

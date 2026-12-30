@@ -43,7 +43,8 @@ proc box.clone_with(ghost T: Own, ref b: box.Box(T), clone: proc(ref value: T) -
 }
 
 fn box.eq(
-  ghost T: Own, ref a: box.Box(T), ref b: box.Box(T), eq: (ref a: T, ref b: T) -> Bool
+  ghost T: Own, ref a: box.Box(T), ref b: box.Box(T),
+  eq: (ref a: T, ref b: T) -> Bool by std.Equal.eq
 ) -> Bool {
   eq(box.at(a), box.at(b))
 }

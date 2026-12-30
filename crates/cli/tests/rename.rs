@@ -955,3 +955,34 @@ fn what_is_accepted_changes_nothing() {
     }
     assert!(done > refused && refused > 0, "{done} accepted, {refused} refused");
 }
+
+/// `by Rank.before` on a parameter is a use of the member: a call that leaves the argument out does not write it.
+#[test]
+fn what_a_parameter_leaves_to_an_instance() {
+    let dir = directory("rename-by");
+    let rank = "interface Rank(T: Own) { fn before(ref a: T, ref b: T) -> Bool; }
+instance Rank(i64) { fn before(a, b) { a <= b } }
+";
+    let main = "import \"rank.vow\";
+fn first(ghost T: Own, ref a: T, ref b: T, le: (ref a: T, ref b: T) -> Bool by Rank.before) -> Bool { le(a, b) }
+proc main() { print_line(first(1, 2)); print_line(first(1, 2, fn(a, b) => b <= a)); }
+";
+    let files: Texts = [("rank.vow", rank), ("main.vow", main)].map(|(n, t)| (n.to_string(), t.to_string())).into();
+    write(&dir, &files);
+    let printed = run(dir.join("main.vow"));
+    assert_eq!(printed.0, "true\nfalse\n");
+    for (file, before, old, new) in [
+        ("rank.vow", "{ fn ", "before", "ahead"),
+        ("main.vow", "by Rank.", "before", "ahead"),
+        ("main.vow", "by ", "Rank", "Order"),
+        ("rank.vow", "interface ", "Rank", "Order"),
+    ] {
+        let at = files[file].find(before).expect("the place") + before.len();
+        let out = rename(&dir, &files, file, at, new).unwrap_or_else(|why| panic!("{new} from {file}: {why}"));
+        let expected: Texts = files.iter().map(|(n, t)| (n.clone(), t.replace(old, new))).collect();
+        assert_eq!(out, expected, "{new} from {file}");
+        write(&dir, &out);
+        assert_eq!(run(dir.join("main.vow")), printed, "{new} from {file}");
+        write(&dir, &files);
+    }
+}

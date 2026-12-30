@@ -127,7 +127,8 @@ fn intmap.clone(ghost V: Own, ref m: intmap.Map(V), clone: (ref x: V) -> V) -> i
 
 // Whether both have the same keys with the same values, in whatever order.
 fn intmap.eq(
-  ghost V: Own, ref a: intmap.Map(V), ref b: intmap.Map(V), eq: (ref a: V, ref b: V) -> Bool
+  ghost V: Own, ref a: intmap.Map(V), ref b: intmap.Map(V),
+  eq: (ref a: V, ref b: V) -> Bool by std.Equal.eq
 ) -> Bool {
   table.eq(table.mix, table.same, eq, a, b)
 }

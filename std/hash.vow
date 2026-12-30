@@ -1,6 +1,7 @@
 // Hashes of values, for the keys of a `table.Table`. `import "std/hash.vow";`
 //
-// `derive (hash)` builds `T.hash` from these (LANGUAGE.md 5.8). Two values that are equal for
+// `derive (hash)` builds `T.hash` from these (LANGUAGE.md 5.8), and `instance table.Key(T) by derive` makes it the hash of
+// the keys of a table. Two values that are equal for
 // `T.eq` have the same hash. It depends on the secret of the process (std/table.vow): it is
 // another one each time a program runs, and nobody outside can choose keys that collide.
 
@@ -18,7 +19,7 @@ fn hash.of_bool(b: Bool) -> i64 { if b { 1 } else { 0 } }
 // `0.0` and `-0.0` are equal, and adding zero makes one of both.
 fn hash.of_float(x: f64) -> i64 { f64.to_bits(x +. 0.0) }
 
-fn hash.of_vec(ghost T: Own, ref v: vec.Vec(T), hash: (ref x: T) -> i64) -> i64 {
+fn hash.of_vec(ghost T: Own, ref v: vec.Vec(T), hash: (ref x: T) -> i64 by table.Key.hash) -> i64 {
   vec.fold(v, vec.len(v), fn(h, ref x) => hash.add(h, hash(x)))
 }
 
@@ -28,7 +29,9 @@ proc hash.of_vec_with(ghost T: Own, ref v: vec.Vec(T), hash: proc(ref x: T) -> i
   }
 }
 
-fn hash.of_list(ghost T: Own, ref l: list.List(T), hash: (ref x: T) -> i64) -> i64 {
+fn hash.of_list(
+  ghost T: Own, ref l: list.List(T), hash: (ref x: T) -> i64 by table.Key.hash
+) -> i64 {
   list.fold(l, 0, fn(h, ref x) => hash.add(h, hash(x)))
 }
 
@@ -62,7 +65,9 @@ proc hash.of_option_with(ghost T: Type, o: option.Option(T), hash: proc(x: T) ->
   }
 }
 
-fn hash.of_owned(ghost T: Own, ref o: option.Owned(T), hash: (ref x: T) -> i64) -> i64 {
+fn hash.of_owned(
+  ghost T: Own, ref o: option.Owned(T), hash: (ref x: T) -> i64 by table.Key.hash
+) -> i64 {
   match o {
     none => 0,
     some(x) => hash.add(1, hash(x)),
