@@ -70,3 +70,17 @@ fn linux_gets_a_message() {
         assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(126), "", "this program is for FreeBSD\n"), "{options:?}");
     }
 }
+
+/// 3,000 threads one after the other, and a file of more than 4 GiB, of which most is a hole. Every system runs this.
+#[test]
+fn what_another_kernel_does_wrong() {
+    let dir = TempDir::new("edges");
+    let main = root().join("crates/cli/tests/outside/edges.vow");
+    for options in [&[][..], &["--no-opt"]] {
+        let mut run = Command::new(common::vow_bin());
+        let out = run_cmd(run.arg("run").args(options).arg(&main).current_dir(&dir.0), PATIENCE);
+        let want = "4498500\nmoved: 5368709127\nwritten\nsize: 5368709139\nback: 5368709134\n4 GiB\n";
+        assert_eq!((&out.stdout[..], out.status), (want, Some(0)), "{options:?}: {}", out.stderr);
+        std::fs::remove_file(dir.path("far")).expect("the file");
+    }
+}

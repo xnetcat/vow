@@ -7,13 +7,13 @@ A program does the same as on the other targets. What of FreeBSD shows through:
 
 | | |
 |---|---|
-| Threads | A process has 1,500 at once unless the system says otherwise (`kern.threads.max_threads_per_proc`). A `spawn` beyond that is `none`, and a `par let` runs its calls in order. |
+| Threads | A process has 1,500 at once unless the system says otherwise (`kern.threads.max_threads_per_proc`). A `spawn` beyond that ends the program with status 134 and a message, as on every system that starts no more threads. |
 | `/proc/self/cmdline`, `/proc/self/environ` | can be read, and give what the program was started with. Nothing else below `/proc` is there. |
 | Attributes of files (`fs.attribute` and others) | are those of the namespace `user`. Other names give the error 95. |
 | `fs.copy_access` | copies the lists of POSIX.1e (UFS) and of NFSv4 (ZFS), between two files that have the same kind. |
-| `fs.rename_new` on 14.x and 15.0 | has no call of the kernel. A file gets its second name with a hard link and loses the first one after that; for a moment it has both. A directory first becomes an empty one with the new name. |
-| Locks of files | belong to an open file, as on Linux. FreeBSD has only locks of a process, so the runtime keeps a list of its own. A child that `process` starts has none of them. |
-| `SIGPWR`, `SIGSTKFLT` | do not exist: `signal` gives the error 22 for them |
+| `dir.rename_new` on 14.x and 15.0 | has no call of the kernel. A file gets its second name with a hard link and loses the first one after that; for a moment it has both. A directory first becomes an empty one with the new name. |
+| Locks of files (`fs.lock`) | belong to an open file, as on Linux. FreeBSD has only locks of a process, so the runtime keeps a list of its own. |
+| `SIGPWR`, `SIGSTKFLT` | do not exist: `process.send` gives the error 22 for them |
 | `localhost` and other names | are looked up as on Linux: `/etc/hosts` and the servers in `/etc/resolv.conf` |
 
 ## What is missing
@@ -65,7 +65,7 @@ and later mappings only. The memory can never become executable (`PROT_MAX`).
 so the block can be used again. `_umtx_op` with the operations 15 and 16 waits and wakes for one word, in place of the futex.
 
 **Signals.** An access to the page below a stack is `SIGSEGV` or `SIGBUS`, by the state of the page. The handler runs on a stack of its own, prints the message for a full stack, and ends the
-program by `SIGSEGV` (status 139 in a shell) in both cases. FreeBSD throws away a signal that is ignored even while it is held back, and `signal.wait` would never see it; so such a signal has a handler
+program by `SIGSEGV` (status 139 in a shell) in both cases. FreeBSD throws away a signal that is ignored even while it is held back, and `task.on_signals` would never see it; so such a signal has a handler
 that does nothing for as long.
 
 **Sockets.** An address begins with a byte for its length, and `AF_INET6` and all options have other numbers. `accept` and `connect` know no time limits there, so the runtime waits with `poll` first.

@@ -104,6 +104,7 @@ const L_EISDIR = 21;
 const L_EINVAL = 22;
 const L_EMLINK = 31;
 const L_ERANGE = 34;
+const L_ENAMETOOLONG = 36;
 const L_ENOLCK = 37;
 const L_ENOTEMPTY = 39;
 const L_ELOOP = 40;
@@ -687,6 +688,7 @@ fn open_at(directory, path, flags, mode) {
       | flag(flags, L_O_ASYNC, O_ASYNC) | flag(flags, L_O_DIRECT, O_DIRECT) | flag(flags, L_O_SYNC, O_SYNC);
   }
   let r = openat(directory, path, own, mode & 0xFFF);
+  if is_of_names(r) { r = open_error(directory, path, flags, r); }
   // A link, where none is to be followed.
   if r == -L_EMLINK && flags & L_O_NOFOLLOW {
     if flags & L_O_DIRECTORY { return -L_ENOTDIR; }
@@ -694,6 +696,187 @@ fn open_at(directory, path, flags, mode) {
   }
   return r;
 }
+
+// ----- What Linux says of a name
+//
+// Both systems refuse the same names, but not with the same error where there are several reasons: FreeBSD looks at the length of a part and at the end of the path before it
+// has been to the directory. So when a call failed with such an error, this goes the way of Linux and gives the error that comes first there.
+
+// The most bytes of a path, with the zero byte.
+const OUR_PATH = 1024;
+// The most bytes of a name.
+const OUR_NAME_MOST = 255;
+// What is last in a path.
+const OUR_ROOT = 0;
+const OUR_DOT = 1;
+const OUR_DOT_DOT = 2;
+const OUR_NAME = 3;
+const OUR_LONG = 4;
+// More than those: slashes behind it.
+const OUR_SLASH = 8;
+
+fn is_of_names(r) {
+  return r == -L_ENOENT || r == -L_EEXIST || r == -L_ENOTDIR || r == -L_EISDIR || r == -L_EINVAL || r == -L_ENAMETOOLONG || r == -L_ENOTEMPTY
+    || r == -L_EPERM || r == -L_EBUSY;
+}
+
+// What is last in the path, or the error that comes before that. Everything in front of it is a directory then.
+fn place(directory, path) {
+  let own[OUR_PATH];
+  let s[sizeof__stat];
+  let n = length(path);
+  if n == 0 { return -L_ENOENT; }
+  if n >= OUR_PATH { return -L_ENAMETOOLONG; }
+  copy(own, path, n + 1);
+  let last = OUR_ROOT;
+  let at = 0;
+  while 1 {
+    let before = at;
+    while u8[own + at] == '/' { at = at + 1; }
+    if u8[own + at] == 0 { return last | (at != before) * OUR_SLASH; }
+    if at {
+      let kept = u8[own + at];
+      u8[own + at] = 0;
+      let r = fstatat(directory, own, s, 0);
+      u8[own + at] = kept;
+      if r { return r; }
+    }
+    let from = at;
+    while u8[own + at] && u8[own + at] != '/' { at = at + 1; }
+    let size = at - from;
+    last = OUR_NAME;
+    if size > OUR_NAME_MOST { last = OUR_LONG; }
+    if u8[own + from] == '.' {
+      if size == 1 { last = OUR_DOT; }
+      if size == 2 && u8[own + from + 1] == '.' { last = OUR_DOT_DOT; }
+    }
+  }
+}
+
+// `r` for a call that only looks for the name, or what Linux says.
+fn looked(directory, path, r) {
+  if r != -L_ENAMETOOLONG && r != -L_EINVAL { return r; }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  if (last & 7) == OUR_LONG { return -L_ENAMETOOLONG; }
+  return r;
+}
+
+fn open_error(directory, path, flags, r) {
+  if !(flags & L_O_CREAT) { return looked(directory, path, r); }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  if (last & 7) >= OUR_NAME && last & OUR_SLASH { return -L_EISDIR; }
+  if last == OUR_LONG { return -L_ENAMETOOLONG; }
+  if last != OUR_NAME {
+    if flags & L_O_EXCL { return -L_EEXIST; }
+    return -L_EISDIR;
+  }
+  return r;
+}
+
+fn mkdir_error(directory, path, r) {
+  if r == 0 || !is_of_names(r) { return r; }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  last = last & 7;
+  if last == OUR_LONG { return -L_ENAMETOOLONG; }
+  if last != OUR_NAME || r == -L_ENOTDIR || r == -L_EISDIR { return -L_EEXIST; }
+  return r;
+}
+
+fn rmdir_error(directory, path, r) {
+  if r == 0 || !is_of_names(r) { return r; }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  last = last & 7;
+  if last == OUR_LONG { return -L_ENAMETOOLONG; }
+  if last == OUR_DOT { return -L_EINVAL; }
+  if last == OUR_DOT_DOT { return -L_ENOTEMPTY; }
+  if last == OUR_ROOT { return -L_EBUSY; }
+  return r;
+}
+
+fn unlink_error(directory, path, r) {
+  if r == 0 || !is_of_names(r) { return r; }
+  let last = place(directory, path);
+  if last < 0 { return last; }
+  last = last & 7;
+  if last == OUR_LONG { return -L_ENAMETOOLONG; }
+  if last != OUR_NAME { return -L_EISDIR; }
+  if r == -L_EPERM && kind_at(directory, path, AT_SYMLINK_NOFOLLOW) == S_IFDIR { return -L_EISDIR; }
+  return r;
+}
+
+fn rename_error(from, name, to, other, new, r) {
+  if r == 0 || !is_of_names(r) { return r; }
+  let a = place(from, name);
+  if a < 0 { return a; }
+  let b = place(to, other);
+  if b < 0 { return b; }
+  if (a & 7) < OUR_NAME { return -L_EBUSY; }
+  if (b & 7) < OUR_NAME {
+    if new { return -L_EEXIST; }
+    return -L_EBUSY;
+  }
+  if (a & 7) == OUR_LONG { return -L_ENAMETOOLONG; }
+  let what[sizeof__stat];
+  let there[sizeof__stat];
+  // Slashes behind a file say here that it is none; the check of them comes later.
+  let missing = plain_stat(from, name, what);
+  if missing { return missing; }
+  if (b & 7) == OUR_LONG { return -L_ENAMETOOLONG; }
+  let is_there = plain_stat(to, other, there) == 0;
+  if is_there && new { return -L_EEXIST; }
+  let is_directory = (u16[what + stat__st_mode] & S_IFMT) == S_IFDIR;
+  if !is_directory && (a | b) & OUR_SLASH { return -L_ENOTDIR; }
+  if is_directory && is_above(what, to, other) { return -L_EINVAL; }
+  if is_there && is_above(there, from, name) { return -L_ENOTEMPTY; }
+  return r;
+}
+
+// `lstat` of a path without the slashes at its end.
+fn plain_stat(directory, path, s) {
+  let own[OUR_PATH];
+  let n = length(path);
+  copy(own, path, n + 1);
+  while n > 1 && u8[own + n - 1] == '/' {
+    n = n - 1;
+    u8[own + n] = 0;
+  }
+  return fstatat(directory, own, s, AT_SYMLINK_NOFOLLOW);
+}
+
+// Whether what `s` is about is a directory that the last name of the path lies in, at any depth. The name itself is not.
+fn is_above(s, directory, path) {
+  let own[OUR_PATH];
+  let now[sizeof__stat];
+  let n = length(path);
+  copy(own, path, n + 1);
+  while n && u8[own + n - 1] == '/' { n = n - 1; }
+  while n && u8[own + n - 1] != '/' { n = n - 1; }
+  if n == 0 {
+    u8[own] = '.';
+    u8[own + 1] = '/';
+    n = 2;
+  }
+  let device = -1;
+  let number = -1;
+  while n + 4 < OUR_PATH {
+    u8[own + n] = 0;
+    if fstatat(directory, own, now, 0) { return 0; }
+    if u64[now + stat__st_ino] == u64[s + stat__st_ino] && u64[now + stat__st_dev] == u64[s + stat__st_dev] { return 1; }
+    // The root is above itself.
+    if u64[now + stat__st_ino] == number && u64[now + stat__st_dev] == device { return 0; }
+    number = u64[now + stat__st_ino];
+    device = u64[now + stat__st_dev];
+    copy(own + n, "../", 3);
+    n = n + 3;
+  }
+  return 0;
+}
+
+// ----- Closing, and what is there
 
 fn sys_close(file) {
   if LOCKS { return close_locked(file); }
@@ -728,12 +911,12 @@ fn give_stat(r, s, to) {
 
 fn sys_stat(path, to) {
   let s[sizeof__stat];
-  return give_stat(fstatat(AT_FDCWD, path, s, 0), s, to);
+  return give_stat(looked(AT_FDCWD, path, fstatat(AT_FDCWD, path, s, 0)), s, to);
 }
 
 fn sys_lstat(path, to) {
   let s[sizeof__stat];
-  return give_stat(fstatat(AT_FDCWD, path, s, AT_SYMLINK_NOFOLLOW), s, to);
+  return give_stat(looked(AT_FDCWD, path, fstatat(AT_FDCWD, path, s, AT_SYMLINK_NOFOLLOW)), s, to);
 }
 
 fn sys_fstat(file, to) {
@@ -744,7 +927,7 @@ fn sys_fstat(file, to) {
 fn sys_statat(directory, path, to, flags) {
   if u8[path] == 0 { return -L_ENOENT; }
   let s[sizeof__stat];
-  return give_stat(fstatat(directory, path, s, AT_SYMLINK_NOFOLLOW), s, to);
+  return give_stat(looked(directory, path, fstatat(directory, path, s, AT_SYMLINK_NOFOLLOW)), s, to);
 }
 
 // The kind of what has this name, or 0.
@@ -768,7 +951,8 @@ fn sys_dup(file, command, least_number) {
 fn sys_flags(file) {
   let f = fcntl(file, F_GETFL, 0);
   if f < 0 { return f; }
-  return f & 3 | flag(f, O_NONBLOCK, L_O_NONBLOCK) | flag(f, O_APPEND, L_O_APPEND);
+  // Only this one is asked for. What a pipe is for says another number here: both of its ends can do both.
+  return flag(f, O_NONBLOCK, L_O_NONBLOCK);
 }
 
 fn sys_fsync(file) {
@@ -788,37 +972,31 @@ fn sys_truncate(file, size) {
 }
 
 fn sys_rename(from, to) {
-  return rename(from, to);
+  return rename_error(AT_FDCWD, from, AT_FDCWD, to, 0, rename(from, to));
 }
 
 fn sys_mkdir(path, mode) {
-  return mkdir(path, mode & 0xFFF);
+  return mkdir_error(AT_FDCWD, path, mkdir(path, mode & 0xFFF));
 }
 
 fn sys_rmdir(path) {
-  return rmdir(path);
+  return rmdir_error(AT_FDCWD, path, rmdir(path));
 }
 
 fn sys_unlink(path) {
-  return unlink_at(AT_FDCWD, path);
-}
-
-fn unlink_at(directory, path) {
-  let r = unlinkat(directory, path, 0);
-  if r == -L_EPERM && kind_at(directory, path, AT_SYMLINK_NOFOLLOW) == S_IFDIR { return -L_EISDIR; }
-  return r;
+  return unlink_error(AT_FDCWD, path, unlinkat(AT_FDCWD, path, 0));
 }
 
 fn sys_unlinkat(directory, path, flags) {
   if u8[path] == 0 { return -L_ENOENT; }
   if flags & ~L_AT_REMOVEDIR { return -L_EINVAL; }
-  if flags { return unlinkat(directory, path, AT_REMOVEDIR); }
-  return unlink_at(directory, path);
+  if flags { return rmdir_error(directory, path, unlinkat(directory, path, AT_REMOVEDIR)); }
+  return unlink_error(directory, path, unlinkat(directory, path, 0));
 }
 
 fn sys_mkdirat(directory, path, mode) {
   if u8[path] == 0 { return -L_ENOENT; }
-  return mkdirat(directory, path, mode & 0xFFF);
+  return mkdir_error(directory, path, mkdirat(directory, path, mode & 0xFFF));
 }
 
 const AT_RENAME_NOREPLACE = 1;
@@ -841,13 +1019,13 @@ fn release() {
 fn sys_renameat(from, name, to, other, flags) {
   if u8[name] == 0 || u8[other] == 0 { return -L_ENOENT; }
   if flags & ~AT_RENAME_NOREPLACE { return -L_EINVAL; }
-  if !flags { return renameat(from, name, to, other); }
+  if !flags { return rename_error(from, name, to, other, 0, renameat(from, name, to, other)); }
   if release() >= OUR_RENAMEAT2 {
     let r = renameat2(from, name, to, other, AT_RENAME_NOREPLACE);
     if r == -L_EOPNOTSUPP { return -L_EINVAL; }
-    return r;
+    return rename_error(from, name, to, other, 1, r);
   }
-  return rename_new(from, name, to, other);
+  return rename_error(from, name, to, other, 1, rename_new(from, name, to, other));
 }
 
 // A new name that nobody else has, for a kernel that cannot do it at once. A second link is made only where nothing is, and so is a directory, which another one
@@ -912,13 +1090,13 @@ fn sys_getdents(file, to, count) {
 
 fn sys_readlink(path, to, count) {
   if count <= 0 { return -L_EINVAL; }
-  return readlink(path, to, count);
+  return looked(AT_FDCWD, path, readlink(path, to, count));
 }
 
 fn sys_readlinkat(directory, path, to, count) {
   if u8[path] == 0 { return -L_ENOENT; }
   if count <= 0 { return -L_EINVAL; }
-  return readlinkat(directory, path, to, count);
+  return looked(directory, path, readlinkat(directory, path, to, count));
 }
 
 // Linux gives the number of bytes with the zero.
@@ -1517,6 +1695,7 @@ const MSG_NOSIGNAL = 0x20000;
 const FIONBIO = 0x8004667E;
 const POLLIN = 1;
 const POLLOUT = 4;
+const POLLHUP = 0x10;
 const POLLRDHUP = 0x4000;
 const L_POLLRDHUP = 0x2000;
 const sockaddr_in__sin_family = 1;
@@ -1641,6 +1820,16 @@ fn linux_address(r, at, count) {
   return r;
 }
 
+// Whoever sends to 0.0.0.0 or `::` means this machine, on Linux. Since FreeBSD 15 that is an error here.
+fn to_this_machine(a) {
+  if u8[a + sockaddr_in__sin_family] == AF_INET && u32[a + sockaddr_in__sin_addr] == 0 { u32[a + sockaddr_in__sin_addr] = 127 | 1 << 24; }
+  if u8[a + sockaddr_in__sin_family] == AF_INET6 && u64[a + sockaddr_in6__sin6_addr] == 0 {
+    let low = u64[a + sockaddr_in6__sin6_addr + 8];
+    if low == 0 { u64[a + sockaddr_in6__sin6_addr + 8] = 1 << 56; }
+    if low == 0xFFFF0000 { u32[a + sockaddr_in6__sin6_addr + 12] = 127 | 1 << 24; }
+  }
+}
+
 fn sys_bind(socket, from, count) {
   let to[OUR_ADDRESS];
   let size = own_address(from, count, to);
@@ -1660,6 +1849,7 @@ fn sys_connect(socket, from, count) {
   let to[OUR_ADDRESS];
   let size = own_address(from, count, to);
   if size < 0 { return size; }
+  to_this_machine(to);
   let again = option(socket, OUR_OVER);
   if again {
     let e = error_of(socket);
@@ -1700,6 +1890,8 @@ fn keep_limit(socket) {
 }
 
 fn sys_listen(socket, waiting) {
+  // One that has ended does not begin again here.
+  if option(socket, SO_ACCEPTCONN) && option(socket, OUR_OVER) { return -L_EINVAL; }
   let r = listen(socket, waiting);
   if r == 0 && limit_of(socket, SO_RCVTIMEO) { keep_limit(socket); }
   return r;
@@ -1766,6 +1958,7 @@ fn sys_sendto(socket, from, count, flags, address, size) {
   if size {
     size = own_address(address, size, to);
     if size < 0 { return size; }
+    to_this_machine(to);
     place = to;
   }
   return sendto(socket, from, least(count, L_MOST), message_flags(flags), place, size);
@@ -1851,9 +2044,22 @@ fn swap_bits(files, count, at, from, to) {
   return any;
 }
 
+// Of a listener that has ended Linux says only that, and FreeBSD also that a connection is there.
+fn without_connections(files, count) {
+  let k = 0;
+  while k < count {
+    let at = files + 8 * k;
+    if (u16[at + 6] & (POLLIN | POLLHUP)) == (POLLIN | POLLHUP) && option(u32[at], SO_ACCEPTCONN) {
+      u16[at + 6] = u16[at + 6] & ~POLLIN | u16[at + 4] & POLLOUT;
+    }
+    k = k + 1;
+  }
+}
+
 fn sys_poll(files, count, time) {
   let any = swap_bits(files, count, 4, L_POLLRDHUP, POLLRDHUP);
   let r = poll(files, count, time);
+  if r > 0 && SOCKETS { without_connections(files, count); }
   if any {
     swap_bits(files, count, 4, POLLRDHUP, L_POLLRDHUP);
     if r >= 0 { swap_bits(files, count, 6, POLLRDHUP, L_POLLRDHUP); }
@@ -1865,6 +2071,7 @@ fn sys_watch(files, size, time) {
   let count = size / 8;
   let any = swap_bits(files, count, 4, L_POLLRDHUP, POLLRDHUP);
   let r = ppoll(files, count, time, 0);
+  if r > 0 && SOCKETS { without_connections(files, count); }
   if any {
     swap_bits(files, count, 4, POLLRDHUP, L_POLLRDHUP);
     if r >= 0 { swap_bits(files, count, 6, POLLRDHUP, L_POLLRDHUP); }

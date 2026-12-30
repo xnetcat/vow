@@ -341,9 +341,9 @@ fn an_interface_that_is_disturbed() {
     let signals = if cfg!(windows) { &[][..] } else { &[("!9", "killed(9)\n"), ("!15", "killed(15)\n"), ("!1", "killed(1)\n")] };
     for &(signal, end) in signals {
         let shown = driven("60x14", &["+file0", signal], &files, &[at], &dir);
-        // This program leads its session. When such a one ends, macOS takes the terminal away from everybody, and nobody can do
+        // This program leads its session. When such a one ends, macOS and FreeBSD take the terminal away from everybody, and nobody can do
         // anything between that and `kill -9`.
-        if cfg!(target_os = "macos") && signal == "!9" {
+        if cfg!(any(target_os = "macos", target_os = "freebsd")) && signal == "!9" {
             assert!(shown.ends_with(end), "{shown}");
         } else {
             assert_eq!(shown, format!("{AS_BEFORE}{end}"));
@@ -461,7 +461,12 @@ fn the_example_that_stops_a_program() {
     let dir = folder("processes");
     let name = format!("nap{}", std::process::id());
     let sleeps = source("nap.vow", "import \"std/time.vow\";\nproc main() -> i64 { time.sleep(300000000000); 0 }\n").build(Target::Native);
-    std::os::unix::fs::symlink(sleeps, dir.join(&name)).expect("link");
+    // The name of a program is that of the link on Linux and macOS, and that of the file on FreeBSD.
+    if cfg!(target_os = "freebsd") {
+        std::fs::copy(sleeps, dir.join(&name)).expect("copy");
+    } else {
+        std::os::unix::fs::symlink(sleeps, dir.join(&name)).expect("link");
+    }
     let mut child = Command::new(dir.join(&name)).spawn().expect("start");
     let processes = program("examples/tui/processes.vow").build(Target::Native);
     let (search, asks) = (format!("={name}"), format!("+Stop {name}?"));

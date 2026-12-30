@@ -7,7 +7,7 @@
 //
 // While it is open every key comes at once, and none ends the program: `Ctrl+c` is a key like others. `term.close` makes the terminal
 // what it was. So does the end of the program, whatever it is: `process.exit`, an access outside of the memory, a full stack, a signal, and `kill -9`,
-// since a small process of its own waits for it (on macOS not after `kill -9` of a program that leads its session: docs/TERMINAL.md). On Windows the
+// since a small process of its own waits for it (on macOS and FreeBSD not after `kill -9` of a program that leads its session: docs/TERMINAL.md). On Windows the
 // program does it itself, so not after `TerminateProcess`, as by the task manager. If the size changes, that is an event, too.
 //
 // Text that comes from elsewhere does not belong on a terminal as it is: what is in it could be orders. `term.clean` makes them signs, and

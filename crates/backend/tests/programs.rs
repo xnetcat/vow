@@ -662,7 +662,8 @@ fn emitted_files_have_the_expected_shape() {
         for (target, machine) in [(Target::X86_64Linux, "X86-64"), (Target::Arm64Linux, "AArch64")] {
             let elf = vow_backend::emit_native(&p, &options, target).unwrap();
             assert_eq!(&elf[..4], b"\x7fELF");
-            if which("readelf") {
+            // FreeBSD's own `readelf` uses other words.
+            if which("readelf") && !cfg!(target_os = "freebsd") {
                 readelf(&elf, machine);
             }
         }

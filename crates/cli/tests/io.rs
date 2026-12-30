@@ -534,9 +534,9 @@ fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
     let world = String::from_utf8_lossy(it.output()).replace("proc,", "");
     let world: Vec<&str> = world.lines().collect();
     // Which of several errors an operation reports is up to the system. The interpreter's world
-    // says what Linux does, and so does a native program for macOS. Rust's library and Node, which
-    // runs WebAssembly, say there what macOS does.
-    let own_errors = cfg!(target_os = "macos");
+    // says what Linux does, and so does a native program for macOS or FreeBSD. Rust's library and Node, which
+    // runs WebAssembly, say there what the system does.
+    let own_errors = cfg!(any(target_os = "macos", target_os = "freebsd"));
     let compare = |got: &[&str], what: &str, any_error: bool| {
         assert_eq!(got.len(), want.len(), "{what}");
         let mut wrong = String::new();
@@ -570,8 +570,8 @@ fn compare_files(targets: &[Target], change: impl Fn(Vec<u8>) -> Vec<u8>) {
 #[test]
 fn the_mode_and_the_owner_of_an_open_file() {
     use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
-    // macOS refuses some of the higher bits, depending on the group of the directory.
-    let modes: &[u32] = if cfg!(target_os = "macos") {
+    // macOS and FreeBSD refuse some of the higher bits, depending on the group of the directory.
+    let modes: &[u32] = if cfg!(any(target_os = "macos", target_os = "freebsd")) {
         &[0, 0o600, 0o666, 0o4755]
     } else {
         &[0, 0o600, 0o644, 0o664, 0o666, 0o775, 0o4755, 0o2755, 0o2644, 0o7777]
@@ -651,8 +651,8 @@ fn paths_without_links() {
     std::fs::create_dir_all(here.join("a/b/c")).expect("directories");
     std::fs::create_dir_all(here.join("x/y")).expect("directories");
     std::fs::write(here.join("a/b/f"), "").expect("a file");
-    // On macOS a link holds 1023 bytes at most.
-    let long = format!("{}a/b", "./".repeat(if cfg!(target_os = "macos") { 400 } else { 1500 }));
+    // On macOS and FreeBSD a link holds 1023 bytes at most.
+    let long = format!("{}a/b", "./".repeat(if cfg!(any(target_os = "macos", target_os = "freebsd")) { 400 } else { 1500 }));
     let absolute = text(&here.join("a/b/../b/c"));
     let links = [
         ("a/up", ".."),
@@ -705,8 +705,8 @@ fn paths_without_links() {
                 assert_eq!(ran.status, Some(0), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
                 // (What runs a module prints the result behind it.)
                 let got = ran.text().trim_end().trim_end_matches("\nmain: 0").to_string();
-                // Which of the errors it is, macOS and Rust's library say in another way.
-                let plain = |all: &str| match cfg!(target_os = "macos") {
+                // Which of the errors it is, macOS, FreeBSD and Rust's library say in another way.
+                let plain = |all: &str| match cfg!(any(target_os = "macos", target_os = "freebsd")) {
                     true => all.lines().map(|l| if l.starts_with("error") { "error" } else { l }).collect::<Vec<_>>().join("\n"),
                     false => all.to_string(),
                 };

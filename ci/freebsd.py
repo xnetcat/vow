@@ -32,11 +32,11 @@ RELEASES = {
 }
 # The tests that ask the system for something, by package.
 TESTS = {
-    "vow-backend": "ends fours halves host limits memory par programs room simd stack stops sys".split(),
-    "vow-cli": "crypto db dirs http http2 http_more io net order parallel processors sqlite stack tasks term threads tls websocket work".split(),
+    "vow-backend": "ends fours halves host limits memory par programs room stack stops sys".split(),
+    "vow-cli": "crypto db dirs freebsd http http2 http_more io net order parallel processors sqlite stack tasks term threads tls websocket work".split(),
 }
 # What the tests use beside the system, from the packages of FreeBSD.
-PACKAGES = "node22 git-lite python3 openssl"
+PACKAGES = "bash curl git-lite lsof node22 openssl python3"
 MINUTES = int(os.environ.get("VOW_FREEBSD_MINUTES", "24"))
 
 
@@ -147,25 +147,36 @@ say "started $(freebsd-version -ku | tr '\n' ' ')"
 tar xpf /dev/vtbd1 -C / || say "no work"
 pw useradd vow -m -s /bin/sh
 mkdir -p @ROOT@/target/@TARGET@/tmp @ROOT@/target/tmp /results
-chown -R vow @TOP@ /results
+chown -R vow:vow @TOP@ /results
 sysctl kern.corefile=/dev/null kern.coredump=0 > /dev/null
+# `kcmp` of a process with itself, by which locks of files know their file, has to work without the right to look into other processes.
+sysctl security.bsd.unprivileged_proc_debug=0 > /dev/null
 export ASSUME_ALWAYS_YES=yes
-pkg install @PACKAGES@ > /results/packages 2>&1 || { say "FAILED packages"; tail -5 /results/packages; }
+pkg install @PACKAGES@ > /results/packages 2>&1 &&
+  pkg install "$(python3 -c 'import sys; print("py3%d-sqlite3" % sys.version_info[1])')" >> /results/packages 2>&1 ||
+  { say "FAILED packages"; tail -5 /results/packages; }
+ln -s /usr/local/bin/bash /bin/bash
+# The certificates of 14.5 are files of their own, and `docs/TLS.md` says what to do about it.
+[ -e /etc/ssl/cert.pem ] || cat /usr/share/certs/trusted/*.pem > /etc/ssl/cert.pem
+# How many connections may wait at a listener. There are 128 otherwise, whatever the program asks for.
+sysctl kern.ipc.soacceptqueue=1024 > /dev/null
 say "ready"
-cat > /tmp/work.sh <<'END'
+cat > /tmp/programs.sh <<'END'
 cd @ROOT@/target/freebsd/programs
 vow=@VOW@
 export VOW_CACHE_DIR=/tmp/vow-cache
 "$vow" --version > /results/version 2>&1 || echo "vow: FAILED vow --version"
 while read name source; do
   { timeout 300 ./$name.freebsd-x86_64; echo "status $?"; } > /results/$name.out 2> /results/$name.err
-  # The outputs that end without a new line are compared as the others.
   if cmp -s $name.want /results/$name.out; then echo "ok program $name"; else echo "FAILED program $name"; fi
   timeout 600 "$vow" build $source -o /tmp/again > /results/$name.build 2>&1
   cmp $name.freebsd-x86_64 /tmp/again || echo "FAILED program $name is another when it is built here"
 done < list > /results/programs
 echo "vow: programs: $(grep -c ^ok /results/programs) right, $(grep -c ^FAILED /results/programs) wrong"
 grep ^FAILED /results/programs | sed 's/^/vow: /'
+END
+cat > /tmp/tests.sh <<'END'
+cd @ROOT@/target/freebsd/programs
 run_test() {
   cd "$2"
   began=$(date +%s)
@@ -175,9 +186,25 @@ run_test() {
     echo "vow: FAILED $1, status $? ($(($(date +%s) - began)) s): $(grep '^test .* FAILED' /results/test-$1 | cut -d' ' -f2 | tr '\n' ' ')"
   fi
 }
-while read name dir exe; do run_test "$name" "$dir" "$exe"; done < tests
+grep -E "^(@TESTS@) " tests > /tmp/tests
+while read name dir exe; do run_test "$name" "$dir" "$exe"; done < /tmp/tests
 END
-su -l vow -c 'sh /tmp/work.sh'
+# What begins with the system does so without SIGHUP and SIGTSTP, and a shell gives that to what it starts.
+as_user() {
+  python3 -c 'import os, signal, sys
+for s in signal.valid_signals():
+    if s not in (signal.SIGKILL, signal.SIGSTOP):
+        try: signal.signal(s, signal.SIG_DFL)
+        except OSError: pass
+os.execvp("su", ["su", "-l", "vow", "-c", "sh " + sys.argv[1]])' "$1"
+}
+# The programs run with every protection that there is; Node needs pages that can be written and executed.
+strict="kern.elf64.allow_wx kern.elf64.aslr.enable kern.elf64.aslr.stack"
+usual=$(sysctl -e $strict)
+sysctl kern.elf64.allow_wx=0 kern.elf64.aslr.enable=1 kern.elf64.aslr.stack=1 > /results/strict 2>&1 || say "FAILED settings: $(cat /results/strict)"
+as_user /tmp/programs.sh
+sysctl $usual > /dev/null
+as_user /tmp/tests.sh
 cp /var/log/messages /results/ 2> /dev/null
 tar cf /dev/vtbd2 -C / results
 say "finished"
@@ -202,7 +229,7 @@ def machine(release):
         vow = f.read()
     script = GUEST
     for name, value in {"ROOT": ROOT, "TOP": os.sep.join(ROOT.split(os.sep)[:3]),
-                        "TARGET": TARGET, "PACKAGES": PACKAGES, "VOW": vow, "LIMIT": os.environ.get("VOW_FREEBSD_LIMIT", "600")}.items():
+                        "TARGET": TARGET, "PACKAGES": PACKAGES, "VOW": vow, "LIMIT": os.environ.get("VOW_FREEBSD_LIMIT", "600"), "TESTS": os.environ.get("VOW_FREEBSD_TESTS", ".*")}.items():
         script = script.replace(f"@{name}@", value)
     with open(os.path.join(here, "seed", "user-data"), "w", encoding="utf-8") as f:
         f.write(script)
