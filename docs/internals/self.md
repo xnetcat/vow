@@ -226,7 +226,7 @@ The last three make the third checker refuse what the second takes: 38 of the da
 
 The comparison found one mistake: the rules allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
-The 61 programs of `examples/` take the third checker 2 to 11 s together, from the file to the verdicts, depending on what else runs, and none more than 0.5 s. The second checker takes about 16 s for them, and judges all: that is how much longer
+The 61 programs of `examples/` take the third checker 2 to 11 s together, from the file to the verdicts, depending on what else runs, and none more than 0.5 s. The second checker takes about 15 s for them, and judges all: that is how much longer
 `vow check --no-cache` takes than with `--no-recheck`, on one thread. Both on the same busy machine with eight processors.
 
 ## The format
