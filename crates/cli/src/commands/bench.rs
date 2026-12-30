@@ -476,10 +476,14 @@ fn costs_nothing(instructions: [Option<f64>; 2], times: [f64; 2]) -> Option<bool
 /// What a run took, and how it ended, if not with the status 0.
 type Ran = std::io::Result<(measure::Took, Option<String>)>;
 
-fn start(command: &[String], counter: Option<&Counter>) -> Ran {
+fn quiet(command: &[String]) -> Command {
     let mut c = Command::new(&command[0]);
     c.args(&command[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    measure::run(&mut c, counter)
+    c
+}
+
+fn start(command: &[String], counter: Option<&Counter>) -> Ran {
+    measure::run(&mut quiet(command), counter)
 }
 
 /// Runs the programs in turns with `start`, so that what happens to the machine happens to all of them.
@@ -508,7 +512,7 @@ fn programs(args: &Args, mut start: impl FnMut(&[String]) -> Ran) -> Vec<Row> {
                     let r = &mut rows[i];
                     r.now.samples.push(vec![took.wall.as_nanos() as f64]);
                     r.now.counts.extend(took.instructions.map(|n| n as f64));
-                    r.memory = Some(r.memory.unwrap_or(0.0).max(took.memory as f64));
+                    r.memory = r.memory.into_iter().chain(took.memory.map(|n| n as f64)).reduce(f64::max);
                     cpu[i].push((took.user + took.system).as_nanos() as f64);
                 }
                 Ok(_) => {}
@@ -564,6 +568,15 @@ fn new_directory(dir: &Path) -> Result<(), Failure> {
             }
             names.iter().try_for_each(|n| std::fs::remove_file(dir.join(n))).map_err(fail)
         }
+    }
+}
+
+/// Bytes, as a person reads them.
+fn memory(n: f64) -> String {
+    if n < 1048576.0 {
+        format!("{} KiB", decimal(n / 1024.0))
+    } else {
+        format!("{} MiB", decimal(n / 1048576.0))
     }
 }
 
@@ -687,8 +700,9 @@ fn table(args: &Args, rows: &[Row]) -> Vec<String> {
         };
         let [a, b, c, d, e] = widths;
         out.push(format!("{gap}{name:a$}  {median:>b$}  {within:c$}  {range:d$}  {count:>e$}").trim_end().to_string());
-        if let (Some(cpu), Some(memory)) = (r.cpu, r.memory) {
-            out.push(format!("{gap}  {} of all processors, {} MiB", time(cpu), decimal(memory / 1048576.0)));
+        if let Some(cpu) = r.cpu {
+            let memory = r.memory.map_or(String::new(), |m| format!(", {}", memory(m)));
+            out.push(format!("{gap}  {} of all processors{memory}", time(cpu)));
         }
         if let Some((b, change)) = r.before.as_ref().zip(r.change.as_ref()) {
             let counts = b.instructions().zip(r.now.instructions()).filter(|(a, _)| *a > 0.0);
@@ -803,6 +817,9 @@ pub fn bench(argv: &[String]) -> Result<u8, Failure> {
     } else {
         let counter = Counter::new(None);
         rows = programs(&args, |c| start(c, counter.as_ref()));
+        for (r, c) in rows.iter_mut().zip(&args.commands).filter(|(r, _)| r.failure.is_none() && r.memory.is_none()) {
+            r.memory = measure::peak(&mut quiet(c)).map(|n| n as f64);
+        }
     }
     let doc = document(&args, &rows, &broken, filtered);
     if let Some(dir) = &args.save {
@@ -915,7 +932,7 @@ mod tests {
                 n += usize::from(command[0] == "quick");
                 let ms = if command[0] == "slow" { slow } else { [32, 490][usize::from(held.contains(&n))] };
                 let (wall, none) = (Duration::from_millis(ms), Duration::ZERO);
-                Ok((measure::Took { wall, user: none, system: none, memory: 1, instructions: None }, None))
+                Ok((measure::Took { wall, user: none, system: none, memory: Some(1), instructions: None }, None))
             });
             (rows[0].now.samples.len(), among(&rows)[0].1.verdict)
         };
@@ -933,6 +950,7 @@ mod tests {
         let shown = [0.123, 5.0, 12.34, 99.96, 999.4, 999.6, 1234.0, 5.5e6, 2.5e9].map(time);
         assert_eq!(shown, ["0.12 ns", "5.00 ns", "12.3 ns", "100 ns", "999 ns", "1.00 µs", "1.23 µs", "5.50 ms", "2.50 s"]);
         assert_eq!([3.0, 12.5, 1000.0, 1.5e6, 2.0e9].map(count), ["3", "12.5", "1k", "1.5M", "2G"]);
+        assert_eq!([28672.0, 1048576.0, 3420160.0].map(memory), ["28.0 KiB", "1.00 MiB", "3.26 MiB"]);
     }
 
     #[test]
