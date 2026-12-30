@@ -51,6 +51,9 @@ CERTIFICATES = {
 # Files of `crates/recheck/src` that read it.
 READER = ("numbers.rs", "certificate.rs", "certificate/form.rs", "certificate/poly.rs", "certificate/rules.rs")
 
+# Files of `crates/recheck/src` that decide nothing: they put a certificate into other words for `apps/vcheck`, which checks what it gets.
+PLANS = ("question.rs", "certificate/plan.rs")
+
 # Files of `crates/recheck/src` that check ownership a second time.
 OWNERSHIP = ("own.rs", "hidden.rs")
 
@@ -105,7 +108,7 @@ def main():
     axioms = declared("axiom")
     types = [line for _, line in declared("builtin type")]
     builtins = declared("builtin")
-    apart = {"kernel": {**SEARCH, **FORMS}, "recheck": (*OWNERSHIP, *READER), "arith": CERTIFICATES}
+    apart = {"kernel": {**SEARCH, **FORMS}, "recheck": (*OWNERSHIP, *READER, *PLANS), "arith": CERTIFICATES}
     for crate, names in apart.items():
         for name in names:
             if not (ROOT / "crates" / crate / "src" / name).is_file():
@@ -116,12 +119,13 @@ def main():
     ownership = f"{lines('recheck', only=OWNERSHIP):,}"
     reader = f"{lines('recheck', only=READER):,}"
     writer = f"{lines('arith', only=CERTIFICATES):,}"
+    plans = f"{lines('recheck', only=PLANS):,}"
     windows = f"{lines('backend', only=['x86win/system.rt']):,}"
     outside = sum(len(re.findall(r"^builtin (?!type )", (ROOT / f"std/{name}.vow").read_text(), re.M)) for name in OUTSIDE)
     by_file = {}
     for name, _ in axioms:
         by_file[name] = by_file.get(name, 0) + 1
-    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership, {reader} there for certificates and {writer} that write them, "
+    print(f"lines: {sizes}, and {search} in the kernel that search for proofs, {forms} that write out short forms, {ownership} in the second checker for ownership, {reader} there for certificates and {writer} that write them, {plans} that write plans, "
           f"and {to_c} between a program and C, {windows} of the runtime for Windows")
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
@@ -133,6 +137,7 @@ def main():
         + [(r"(\| the second ownership checker[^|]*\| )[\d,]+( lines)", ownership)]
         + [(r"(\| the reader of certificates[^|]*\| )[\d,]+( lines)", reader)]
         + [(r"(\| what writes certificates[^|]*\| )[\d,]+( lines)", writer)]
+        + [(r"(\| what writes plans[^|]*\| )[\d,]+( lines)", plans)]
         + [(r"(`system\.rt` in `crates/backend/src/x86win`: )[\d,]+( lines)", windows)]
         + [(r"(\| `axiom`s in `std/` \| )\d+( \|)", str(len(axioms)))]
         + [(r"(\| trusted `builtin`s in `std/` \| )\d+( functions)", str(len(builtins) - len(types)))]

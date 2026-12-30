@@ -14,6 +14,7 @@
 //!   proof that the kernel wrote in its place.
 //! - `kernel-other-proof`: the mutation left a proof of the right equation, but for the proofs in its calls. The kernel writes
 //!   `{ ghost let _ = proof; auto }` there (LANGUAGE.md 5.4), and the rechecker accepts that. Nothing else may differ.
+//!   For an equation that is not about numbers it writes the proof that it found in the place of `auto`.
 //! - `ownership-only`: the kernel rejects only with ownership errors (E25xx, 7.2), which
 //!   the rechecker does not re-check by design.
 //! - `kernel-accepts-only` (unexplained) and `rechecker-accepts-only`: real
@@ -151,6 +152,15 @@ fn without_other_proofs(d: &Decl) -> Decl {
     map_terms(d, &mut |t| rewrite(t, &mut out))
 }
 
+/// Whether `kernel` is `mutant` but for its body, which is `{ ghost let _ = body of mutant; .. }`.
+fn keeps_the_proof(mutant: &Decl, kernel: &Decl) -> bool {
+    let (Decl::Fn(m), Decl::Fn(k)) = (mutant, kernel) else { return false };
+    let Term::Let { mult: Mult::Ghost, val, .. } = &*k.body else { return false };
+    let mut kept = k.clone();
+    kept.body = val.clone();
+    same_term(&m.body, val) && same_modulo_annotations(mutant, &Decl::Fn(kept))
+}
+
 #[derive(Default)]
 struct Report {
     mutants: usize,
@@ -247,7 +257,8 @@ fn campaign_of(programs: Vec<Program>, ops: &'static [&'static str], n: usize, s
                             } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(&mine)) && rc.add(elab).is_ok() {
                                 "kernel-proves"
                             } else if codes(&mine) == "E2602"
-                                && same_modulo_annotations(&without_other_proofs(&m), &without_other_proofs(elab))
+                                && (same_modulo_annotations(&without_other_proofs(&m), &without_other_proofs(elab))
+                                    || op == "proof-to-auto" && keeps_the_proof(&m, elab))
                                 && rc.add(elab).is_ok()
                             {
                                 "kernel-other-proof"

@@ -133,7 +133,6 @@ fn product(x: Product, y: Product) -> Option<Product> {
     Some(all)
 }
 
-#[cfg(test)]
 impl Poly {
     /// Each term's variables and coefficient.
     pub fn terms(&self) -> impl Iterator<Item = (Vec<usize>, i128)> + '_ {
@@ -147,7 +146,10 @@ impl Poly {
         };
         self.terms.iter().map(move |t| (vars(t.0), t.1))
     }
+}
 
+#[cfg(test)]
+impl Poly {
     /// The value for these values of the variables.
     pub fn value(&self, of: &[i128]) -> i128 {
         self.terms().map(|(vars, c)| c * vars.iter().map(|v| of[*v]).product::<i128>()).sum()

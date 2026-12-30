@@ -12,6 +12,7 @@ use crate::known::Types;
 use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
 use crate::member::{asked, asked_of, Known};
 use crate::numbers::{Fact, Number};
+use crate::question::planned;
 use crate::termination;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -954,7 +955,7 @@ impl<'g> Checker<'g> {
                 Written::Normal => 3,
             };
             let facts = from.iter().map(|l| u32::try_from(d - 1 - l).unwrap_or(u32::MAX)).collect();
-            found = Some(Reason::Facts { form, facts, certificate });
+            found = Some(Reason::Facts { form, facts, certificate, plan: None });
             if used.is_empty() && self.equal(ctx, goal_type)? {
                 return Ok(Some(Reason::Equal));
             }
@@ -962,6 +963,9 @@ impl<'g> Checker<'g> {
                 break;
             }
             from = used.into_iter().filter_map(|i| from.get(i).copied()).collect();
+        }
+        if let Some(Reason::Facts { plan, .. }) = &mut found {
+            *plan = planned(&self.m, ctx, goal_type, &from)?;
         }
         Ok(found)
     }

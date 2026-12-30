@@ -49,6 +49,7 @@
 use crate::numbers::{Fact, Number, Op, Rel};
 
 mod form;
+pub(crate) mod plan;
 mod poly;
 mod rules;
 
@@ -99,6 +100,7 @@ enum Form {
     Any(Vec<Form>),
 }
 
+#[derive(Clone)]
 struct Reader<'a> {
     bits: u32,
     bytes: &'a [u8],

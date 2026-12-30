@@ -64,15 +64,15 @@ enum Sort {
 }
 
 /// A `match` on a `Bool`.
-struct Choice {
-    scrut: TermRef,
+pub(crate) struct Choice {
+    pub scrut: TermRef,
     /// Whether the arms are in scope of a proof of what the scrutinee is.
-    proof: bool,
-    yes: TermRef,
-    no: TermRef,
+    pub proof: bool,
+    pub yes: TermRef,
+    pub no: TermRef,
 }
 
-fn choice(t: &Term) -> Option<Choice> {
+pub(crate) fn choice(t: &Term) -> Option<Choice> {
     let Term::Match { scrut, scrut_ty: Some(ty), eq_name, arms, .. } = t else { return None };
     let [a, b] = arms.as_slice() else { return None };
     if global_name(ty) != Some(BOOL) || !a.binders.is_empty() || !b.binders.is_empty() {
@@ -86,7 +86,7 @@ fn choice(t: &Term) -> Option<Choice> {
     Some(Choice { scrut: scrut.clone(), proof: eq_name.is_some(), yes: yes.body.clone(), no: no.body.clone() })
 }
 
-fn global_name(t: &Term) -> Option<&str> {
+pub(crate) fn global_name(t: &Term) -> Option<&str> {
     match t {
         Term::Global { name, .. } => Some(name),
         _ => None,
@@ -241,7 +241,7 @@ impl Atoms {
 }
 
 /// The value of a constructor of `Bool`.
-fn truth(t: &Term) -> Option<bool> {
+pub(crate) fn truth(t: &Term) -> Option<bool> {
     match global_name(t) {
         Some(BOOL_TRUE) => Some(true),
         Some(BOOL_FALSE) => Some(false),

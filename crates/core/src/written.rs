@@ -22,7 +22,8 @@ pub enum Reason {
     Equal,
     /// It follows from what the types of these variables say, 0 for the innermost, each read in this form (`crates/recheck/src/facts.rs`):
     /// 0 as it stands, 1 and 2 computed but for some calls, 3 in normal form. The certificate counts them from 1.
-    Facts { form: u8, facts: Vec<u32>, certificate: Vec<u8> },
+    /// `plan`: the same in smaller steps, for terms as they stand, if there is one (`docs/internals/self.md`, "Plans").
+    Facts { form: u8, facts: Vec<u32>, certificate: Vec<u8>, plan: Option<Vec<u8>> },
 }
 
 /// The reasons that somebody found, for each `auto` by its address and the number of variables in its scope. A term that is there twice
@@ -242,22 +243,26 @@ impl Writer<'_> {
         (all, name.clone())
     }
 
-    /// Why the `auto` at this address holds: 0 if that is not known, 1 for [`Reason::Equal`], and 2 with the form and the rest for facts.
+    /// Why the `auto` at this address holds: 0 if that is not known, 1 for [`Reason::Equal`], 2 with the form and the rest for facts, and 3 for the same with a plan behind it.
     fn reason(&mut self, at: usize) {
         match self.reasons.and_then(|r| r.get(&(at, self.scope))) {
             None => self.u8(0),
             Some(Reason::Equal) => self.u8(1),
-            Some(Reason::Facts { form, facts, certificate }) => {
-                self.nodes += facts.len() + certificate.len();
+            Some(Reason::Facts { form, facts, certificate, plan }) => {
+                self.nodes += facts.len() + certificate.len() + plan.as_ref().map_or(0, Vec::len);
                 if self.nodes > MOST_NODES {
                     return;
                 }
-                self.u8(2);
+                self.u8(if plan.is_some() { 3 } else { 2 });
                 self.u8(*form);
                 self.len(facts.len());
                 facts.iter().for_each(|f| self.u32(*f));
                 self.len(certificate.len());
                 self.out.extend_from_slice(certificate);
+                if let Some(plan) = plan {
+                    self.len(plan.len());
+                    self.out.extend_from_slice(plan);
+                }
             }
         }
     }
@@ -444,7 +449,7 @@ mod tests {
         let decl = |t: TermRef| Decl::Axiom(crate::AxiomDecl { name: "D".into(), ty: t, span: Span::NONE });
         let mut reasons = Reasons::new();
         reasons.insert((address(&auto), 0), Reason::Equal);
-        reasons.insert((address(&auto), 1), Reason::Facts { form: 3, facts: vec![0], certificate: vec![1, 1] });
+        reasons.insert((address(&auto), 1), Reason::Facts { form: 3, facts: vec![0], certificate: vec![1, 1], plan: None });
         let d = decl(lam(lam(auto.clone())));
         let (bytes, _) = write([&d], &reasons);
         // The names `D` and `p`, one declaration, an axiom with the name `D`.

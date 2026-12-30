@@ -163,3 +163,47 @@ fn x.f_is() -> tt.next(
   tt.Defs.more(x.mk(1), tt.Defs.more(x.mk(1), x.after_d())), x.f(),
   tt.Proof.proof(tt.Term.sort(1), tt.Why.sort, x.from())
 ) { auto }
+
+// ----- An `auto` that says why -----
+
+// The type `0 < n`, and that it is one.
+fn x.less(n: i64) -> tt.Term {
+  tt.Term.eqn(tt.bool(), tt.Term.app(tt.Term.app(tt.Term.glob(16), tt.Term.int(0)), tt.Term.int(n)), tt.Term.glob(2))
+}
+fn x.less_type() -> tt.Why {
+  tt.Why.eqn(tt.Term.sort(0), tt.Why.glob, tt.Why.app(tt.Mark.many, tt.i64(), tt.bool(),
+    tt.Why.app(tt.Mark.many, tt.i64(), tt.Term.pi(tt.Mark.many, tt.i64(), tt.bool()), tt.Why.glob, tt.Why.int), tt.Why.int), tt.Why.glob)
+}
+fn x.said(n: i64, vs: tt.Picks, p: tt.Plan) -> Bool {
+  tt.holds(x.first(), tt.Why.plan(tt.Term.sort(0), x.less_type(), vs, tt.Terms.none, p), true, tt.Scope.empty, tt.Claim.has(tt.Term.unsaid, x.less(n)))
+}
+// `n <= 0` is what the plan starts from, and for 1 that is false.
+fn x.plain() -> tt.Plan { tt.Plan.step(tt.Step.given(0), tt.Plan.wrong(0)) }
+fn x.less_is() -> x.said(1, tt.Picks.none, x.plain()) { auto }
+fn bad_less() -> x.said(0, tt.Picks.none, x.plain()) { auto }
+fn bad_no_steps() -> x.said(0, tt.Picks.none, tt.Plan.wrong(0)) { auto }
+fn bad_never() -> x.said(0, tt.Picks.none, tt.Plan.never(0)) { auto }
+fn bad_clash() -> x.said(0, tt.Picks.none, tt.Plan.clash(0, 0)) { auto }
+fn bad_no_variable() -> x.said(0, tt.Picks.says(0, tt.Picks.none), tt.Plan.step(tt.Step.given(1), tt.Plan.wrong(0))) { auto }
+// `-1` times a `<=`, and `1 <= 0` as something that nothing is needed for.
+fn bad_turned() -> x.said(
+  0, tt.Picks.none, tt.Plan.step(tt.Step.given(0), tt.Plan.step(tt.Step.sum(-1, 0, false, 0, 0, false), tt.Plan.wrong(0)))
+) { auto }
+fn x.one_none() -> tt.num.Row {
+  let n = tt.num.Slot.slot(0, 0);
+  let q = tt.num.Quad.quad(n, n, n, n);
+  tt.num.Row.row(q, q, q, tt.num.Slot.slot(1, 0))
+}
+fn bad_free() -> x.said(0, tt.Picks.none, tt.Plan.step(tt.Step.free(x.one_none()), tt.Plan.wrong(0))) { auto }
+// One side of a cut is not enough.
+fn bad_cut() -> x.said(0, tt.Picks.none, tt.Plan.cut(x.one_none(), tt.Plan.wrong(0), tt.Plan.wrong(0))) { auto }
+// Equal by definition: `true` and `true`, and not `true` and `false`.
+fn x.equal(b: tt.Term) -> Bool {
+  let p = tt.Why.refl(tt.Term.sort(0), tt.Why.glob, tt.Why.glob);
+  tt.holds(
+    x.first(), tt.Why.equal(tt.bool(), tt.Term.glob(2), p), true, tt.Scope.empty,
+    tt.Claim.has(tt.Term.unsaid, tt.Term.eqn(tt.bool(), tt.Term.glob(2), b))
+  )
+}
+fn x.equal_is() -> x.equal(tt.Term.glob(2)) { auto }
+fn bad_equal() -> x.equal(tt.Term.glob(3)) { auto }
