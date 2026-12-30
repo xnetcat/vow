@@ -111,10 +111,38 @@ fn is_number(t: &Term, k: u32) -> bool {
 }
 
 /// Whether `d` is written like a refinement (docs/LANGUAGE.md 5.11).
-fn is_refinement(d: &DataDecl) -> bool {
+pub(crate) fn is_refinement(d: &DataDecl) -> bool {
     let [c] = d.ctors.as_slice() else { return false };
     let [value, cond] = c.fields.as_slice() else { return false };
     *c.name == *REFINED && *value.name == *REFINED_VALUE && value.mult != Mult::Ghost && cond.mult == Mult::Ghost
+}
+
+/// The numbers of the refinement `d` of `i64`, if its condition says nothing but between which two they are.
+pub(crate) fn interval(d: &DataDecl) -> Option<Range> {
+    fn bounds(t: &Term) -> bool {
+        match t {
+            Term::Global { name, .. } => **name == *BOOL_TRUE,
+            Term::App { fun, arg: b, .. } => {
+                let Term::App { fun, arg: a, .. } = &**fun else { return false };
+                let known = matches!(&**fun, Term::Global { name, .. } if [I64_LE, I64_LT, I64_EQ].contains(&&**name));
+                let number = |t: &Term| matches!(t, Term::Var { idx: 0, .. });
+                known && matches!((&**a, &**b), (Term::Int { .. }, x) | (x, Term::Int { .. }) if number(x))
+            }
+            // `a && b`.
+            Term::Match { scrut, eq_name: None, arms, .. } => {
+                let no = |t: &Term| matches!(t, Term::Global { name, .. } if **name == *BOOL_FALSE);
+                let fine =
+                    |a: &Arm| a.binders.is_empty() && if *a.ctor == *"true" { bounds(&a.body) } else { *a.ctor == *"false" && no(&a.body) };
+                bounds(scrut) && arms.len() == 2 && arms.iter().all(fine)
+            }
+            _ => false,
+        }
+    }
+    let [value, cond] = d.ctors.first()?.fields.as_slice() else { return None };
+    let is_i64 = matches!(&*value.ty, Term::Global { name, .. } if **name == *I64);
+    let Term::Eq { lhs, rhs, .. } = &*cond.ty else { return None };
+    let holds = matches!(&**rhs, Term::Global { name, .. } if **name == *BOOL_TRUE);
+    (is_refinement(d) && is_i64 && holds && bounds(lhs)).then(|| where_it_is(lhs, 0)[0])
 }
 
 impl Lowerer<'_> {

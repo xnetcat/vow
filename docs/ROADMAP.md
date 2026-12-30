@@ -76,8 +76,8 @@ links. The order within a part is not a schedule. Times compared with other lang
   ([the list](internals/windows.md#what-is-missing)).
 - **No BSD.** It needs WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
   translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
-- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs and Windows.
-  An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) start no threads, and there are none for Intel Macs and Windows. Several threads of C can call one, and it runs one at a time.
+  On x86-64 Linux a thread of Vow has its block at `fs`, which belongs to the C library in a process of C. An array of structs needs fields in the order in which Vow stores them.
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
   streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.
@@ -92,11 +92,9 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 ## Speed
 
-- **SHA-1, SHA-512, BLAKE3 and the CRCs use no instruction made for them**, though most processors have some. SHA-1 and SHA-512 take about four and two
-  times what OpenSSL takes. `hard.multiply_once` multiplies without carries, but only as GHASH needs it, and is a `proc`, while `checksum.crc32` is a `fn`:
-  folding needs the plain product of two words as a `fn`.
-- **A `fn` cannot ask what the processor has.** Base64 with a table of 16 bytes (`shuffle`) would take half as long with AVX2 and several times as long without
-  vectors, so `std/encoding.vow` does without.
+- **BLAKE3 takes 2.2 times the cycles of its C library with AVX2 on 1 MB**, SHA-512 1.5 times those of OpenSSL ([`internals/speed.md`](internals/speed.md), 11). The eight states of BLAKE3 are read from memory
+  and written again in every round, because vectors of 32 bytes that a loop carries are split. AVX-512, VPCLMULQDQ and the x86-64 instructions for SHA-512 are not used.
+- **Which functions run in another way on some processors** is a table in the compiler ([`internals/speed.md`](internals/speed.md), 11). A program cannot add its own.
 - **gzip packs texts under 10 KB** at `usual` in 1.0 to 1.5 times the cycles of 0.2, up to 13% smaller. `Level.fast` packs as well as libdeflate's first level in 1.2 to 1.6 times its cycles.
 - **The code generator** does not keep the length of a vector in a register while a loop appends or pops, takes `min(a, min(b, c) + 1)` in a loop
   two steps longer than needed, and uses one instruction more than clang to multiply four numbers by one factor ([`internals/speed.md`](internals/speed.md), 9).

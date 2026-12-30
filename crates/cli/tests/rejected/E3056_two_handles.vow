@@ -1,6 +1,6 @@
 // expect: E3056
-// An exported function with two linear parameters besides strings: the host interface has
-// one state per call. `vow check` rejects it, so it builds for no target.
+// An exported function with two linear parameters besides strings: the host interface
+// of WebAssembly has one state per call. A library for C may have more, so `vow check` accepts it.
 
 type Page : Own {
   page(text: Str),

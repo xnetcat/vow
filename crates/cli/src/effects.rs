@@ -229,8 +229,6 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("hard.processor_once", &[]),
     ("hard.cipher_once", &[]),
     ("hard.multiply_once", &[]),
-    ("hard.digest_once", &[]),
-    ("hard.digest_text_once", &[]),
 ];
 
 /// Those that no kind is about, since they do nothing to anybody, but whose answer is that of the system or of the machine and can be another

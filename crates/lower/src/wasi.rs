@@ -239,6 +239,8 @@ impl Wasi<'_> {
     /// The function that does what `op` does, if that needs one.
     fn replaced(&mut self, op: PrimOp, args: &mut Vec<Expr>) -> Option<FuncId> {
         Some(match op {
+            // The backend says what the processor has, and that is not for the host to know.
+            PrimOp::Sys(op) if op.is_instruction() => return None,
             PrimOp::Sys(op) => self.operation(op),
             PrimOp::PrintI64 => self.print_i64(),
             PrimOp::PrintBytes => self.print_bytes(),
@@ -454,10 +456,12 @@ impl Wasi<'_> {
             // Each one by its name, so that nobody forgets one that WASI has.
             Socket | Connect | Accept | Sendto | Recvfrom | Shutdown | Bind | Listen | Getsockname | Getpeername | Setsockopt | Poll
             | Pipe | Nonblock | Sigmask | Sigwait | Watch | Discard | Lock | FindLock | Spawn | Wait | Kill | Getpid | Screen | Pty
-            | Hold | Release | Getcwd | Fchmod | Fchown | Getxattr | Setxattr | Listxattr | Removexattr | CopyAccess | Flags
-            | Processor | Cipher | Multiply | Digest => {
+            | Hold | Release | Getcwd | Fchmod | Fchown | Getxattr | Setxattr | Listxattr | Removexattr | CopyAccess | Flags => {
                 let n = op.row().args.len();
                 self.func(&format!("wasi.none{n}"), n, Ty::I64, |_, _, _| int(-NOT_THERE))
+            }
+            Processor | Cipher | Multiply | Digest | Digest1 | Digest512 | Fold => {
+                unreachable!("instructions, which `replaced` leaves alone")
             }
         }
     }

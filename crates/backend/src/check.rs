@@ -124,7 +124,7 @@ impl Uses {
 
     /// Whether the program asks what the processor has.
     pub(crate) fn crypt(&self) -> bool {
-        [SysOp::Processor, SysOp::Cipher, SysOp::Multiply, SysOp::Digest].iter().any(|op| self.has_sys(*op))
+        vow_ir::SYS_TABLE.iter().any(|r| crate::crypt::is(r.op) && self.has_sys(r.op))
     }
 
     fn note(&mut self, op: PrimOp) {

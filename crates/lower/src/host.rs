@@ -105,10 +105,21 @@ pub fn interface(env: &Env) -> Interface {
 /// The types of handles seen so far, by their normal forms.
 pub(crate) type HandleTypes = HashMap<String, usize>;
 
+/// The names that no export has, whatever it is built for: so a program has the same errors everywhere.
+pub(crate) fn named(f: &FnDecl) -> LResult<()> {
+    if &*f.name == "memory" {
+        return Err(err(E_EXPORT_SIG, f.span, "`export memory`: the name `memory` is taken by the module's exported memory"));
+    }
+    if f.name.split('.').next() == Some(RESERVED) {
+        return Err(err(E_EXPORT_NAME, f.span, format!("`export {}`: names that start with `{RESERVED}.` are the runtime's", f.name)));
+    }
+    Ok(())
+}
+
 impl Lowerer<'_> {
     /// The type of a parameter or result of an export that is not a number, from its normal
     /// form, or `None` when the host interface does not allow it.
-    fn host_type(&mut self, nf: &Nf) -> Option<HostType> {
+    pub(crate) fn host_type(&mut self, nf: &Nf) -> Option<HostType> {
         let (head, args) = spine(&nf.term);
         let Term::Global { name, .. } = &**head else { return None };
         let linear = match (&**name, args.len()) {
@@ -141,14 +152,9 @@ impl Lowerer<'_> {
             )
             .note("instead of a type with a condition, `type T = i64 where ..`, take the number, with the condition in a `where`, which is tested")
         };
-        if &*f.name == "memory" {
-            return Err(bad(f.span, "the name `memory` is taken by the module's exported memory".into()));
-        }
+        named(f)?;
         if self.wasi && &*f.name == crate::wasi::START {
             return Err(err(E_EXPORT_NAME, f.span, "`export _start`: for WASI this name is that of the function that runs `main`"));
-        }
-        if f.name.split('.').next() == Some(RESERVED) {
-            return Err(err(E_EXPORT_NAME, f.span, format!("`export {}`: names that start with `{RESERVED}.` are the runtime's", f.name)));
         }
         let mut entries = Vec::new();
         let (mut params, mut names, mut conditions) = (Vec::new(), Vec::new(), Vec::new());
@@ -161,10 +167,7 @@ impl Lowerer<'_> {
                 if !self.is_proposition(&nf) {
                     return Err(bad(pspan, format!("parameter `{}` is ghost; the host cannot pass ghost arguments", p.name)));
                 }
-                let tested = self.condition(f, i).is_some();
-                let stated = self.with_values(library::truth_of(&p.ty).unwrap_or(&p.ty))?;
-                let shown = pretty(&stated, &f.params[..i].iter().map(|p| p.name.clone()).collect::<Vec<_>>());
-                conditions.push(Condition { text: shown, tested });
+                conditions.push(self.export_condition(f, i)?);
                 entries.push(Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased).bound(p.mult));
                 continue;
             }
@@ -198,6 +201,15 @@ impl Lowerer<'_> {
         Ok(ExportSig { name: f.name.to_string(), params, ret, names, conditions })
     }
 
+    /// The condition that is parameter `i` of the export `f`.
+    pub(crate) fn export_condition(&mut self, f: &FnDecl, i: usize) -> LResult<Condition> {
+        let p = &f.params[i];
+        let tested = self.condition(f, i).is_some();
+        let stated = self.with_values(library::truth_of(&p.ty).unwrap_or(&p.ty))?;
+        let text = pretty(&stated, &f.params[..i].iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+        Ok(Condition { text, tested })
+    }
+
     /// `t` with the values of the constants in it instead of their names, which the host does not know.
     fn with_values(&mut self, t: &TermRef) -> LResult<TermRef> {
         let mut failed = None;
@@ -213,7 +225,7 @@ impl Lowerer<'_> {
         failed.map_or(Ok(out), Err)
     }
 
-    fn closed_handle(&self, f: &FnDecl, nf: &Nf, span: Span, what: &str) -> LResult<()> {
+    pub(crate) fn closed_handle(&self, f: &FnDecl, nf: &Nf, span: Span, what: &str) -> LResult<()> {
         if is_closed(&nf.term) {
             return Ok(());
         }
@@ -260,16 +272,6 @@ impl Lowerer<'_> {
         if gives {
             let func = self.fns.str_drop();
             self.exports.push(Export { name: STR_DROP.into(), func });
-        }
-    }
-
-    /// The signatures of all exports; an error goes to the list.
-    pub(crate) fn signatures(&mut self) {
-        for f in self.export_decls() {
-            match self.export_sig(&f) {
-                Ok(sig) => self.interface.exports.push(sig),
-                Err(d) => self.push_diag(d),
-            }
         }
     }
 

@@ -442,9 +442,10 @@ or on the stack is not, nor what the system wrote to its swap space; and a text 
 where it was. `std/crypto/ct.vow` has `ct.wipe` and `ct.wipe_text` for keys of one's own.
 
 **Trusted** beyond the operations of [`IO.md`](IO.md) are `i64.mul_high`, `word.load`, `word.store`, and those of
-`std/crypto/hard.vow`, which are the instructions of the processor for AES, carry-less multiplication and SHA-256 on x86-64
+`std/crypto/hard.vow`, which are the instructions of the processor for AES and carry-less multiplication on x86-64
 and ARM64. All of them demand proofs that the bytes are inside the buffers. `hard.has` asks the processor; without the
-instructions, in WebAssembly and in the interpreter the versions in Vow run, which are tested against the same vectors.
+instructions, in WebAssembly and in the interpreter the versions in Vow run, which are tested against the same vectors. SHA-1 and
+SHA-2 are written in Vow, and the compiler puts the instructions of the processor in place of their bodies ([`TRUST.md`](TRUST.md)).
 
 ## The parts
 
