@@ -21,8 +21,8 @@ use std::rc::Rc;
 
 use vow_core::foreign::Foreign;
 use vow_core::{
-    Arith, Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, MemberOf, Motive, Mult,
-    Name, Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
+    Arith, Arm, AxiomDecl, Between, CtorDecl, DataDecl, Decl, Ends, ExternDecl, FnDecl, FnKind, Form, Lends, Link, LoopVar, MemberOf,
+    Motive, Mult, Name, Param, RecDecl, Rounds, Run, Sort, Span, Term, TermRef, TypeConstDecl,
 };
 
 /// The deepest term nesting the reader accepts. Equal to the kernel's own limit, so
@@ -277,10 +277,12 @@ impl<'b> W<'b> {
                     self.params(&c.fields);
                     self.span(c.span);
                 }
-                self.u8(u8::from(d.ends.is_some()));
-                if let Some((from, to)) = d.ends {
-                    self.out.extend_from_slice(&from.to_le_bytes());
-                    self.out.extend_from_slice(&to.to_le_bytes());
+                self.len(d.ends.len());
+                for b in &d.ends {
+                    self.len(b.ctor as usize);
+                    self.len(b.field as usize);
+                    self.out.extend_from_slice(&b.from.to_le_bytes());
+                    self.out.extend_from_slice(&b.to.to_le_bytes());
                 }
                 self.span(d.span);
             }
@@ -800,7 +802,11 @@ impl<'a> Reader<'a> {
                     let span = self.span()?;
                     ctors.push(CtorDecl { name, fields, span });
                 }
-                let ends = if self.flag()? { Some((self.i64()?, self.i64()?)) } else { None };
+                let mut ends = Vec::new();
+                for _ in 0..self.count()? {
+                    let (ctor, field) = (self.u32()?, self.u32()?);
+                    ends.push(Between { ctor, field, from: self.i64()?, to: self.i64()? });
+                }
                 let span = self.span()?;
                 Decl::Data(DataDecl { name, params, sort, ctors, ends, span })
             }

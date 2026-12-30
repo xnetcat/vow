@@ -239,7 +239,7 @@ Both checkers have accepted them then. Nothing in the file refers to another fil
 | file | `vow-core 2` and a line feed; `u32 n, name..`; `u32 n, declaration..` |
 | name | `u32 n`, and the bytes. The reader in Vow refuses a file with a name twice, or with a name that has a byte outside of `!` to `~`, or `:`. Elsewhere `name` is a `u32`, a place in this table |
 | declaration | `u32` length of the rest, a byte for the kind, and what follows below |
-| 0 data | name, params, sort, 0 or 1 and two `i64` (the ends of its numbers), `u32 n`, and for each constructor its name `T.c` and params |
+| 0 data | name, params, sort, 0 or 1 and two `i64` (the ends of the first field that has some, `DataDecl::ends`), `u32 n`, and for each constructor its name `T.c` and params |
 | 1 function | name, bits (1 proc, 2 lends, 4 compile, 8 member, 16 export, 32 constant), ends (0 unsaid, 1 `ends`, 2 `forever`), params, type of the result, 0 or 1 and the measure, body |
 | 2 group | `u32 n`, and functions without their kind |
 | 3 axiom | name, type |

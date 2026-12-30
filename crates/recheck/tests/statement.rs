@@ -453,12 +453,77 @@ fn tables() {
     ]);
 }
 
+/// Each element of a list in a list is compared, and so is the number that a `_` stands for in the type of the inner one.
+#[test]
+fn tables_in_tables() {
+    pairs(&[
+        (
+            "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [], [5]];",
+            &[
+                "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [], [6]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [5]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[2], [3], [5]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [], [5, 5]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[], [2, 3], [5]];",
+            ],
+        ),
+        (
+            "const T: vec.Table(vec.Table(i64, _), _) = [[2, 3], [5, 7]];",
+            &[
+                "const T: vec.Table(vec.Table(i64, _), _) = [[2], [5]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [5, 7]];",
+                "const T: vec.Table(vec.Table(i64, _), _) = [[2, 3], [7, 5]];",
+                "const T: vec.Table(Array(i64, _), _) = [[2, 3], [5, 7]];",
+            ],
+        ),
+        (
+            "const T: Array(i64, _) = [2, 3, 5];",
+            &["const T: Array(i64, _) = [2, 3];", "const T: Array(i64, _) = [2, 3, 6];", "const T: vec.Table(i64, _) = [2, 3, 5];"],
+        ),
+        (
+            "type R : Own { r(s: Str, xs: vec.Vec(i64), a: Array(i64, 2)) }\nconst T: R = R.r(\"a\", [1, 2], [3, 4]);",
+            &[
+                "type R : Own { r(s: Str, xs: vec.Vec(i64), a: Array(i64, 2)) }\nconst T: R = R.r(\"a\", [1, 3], [3, 4]);",
+                "type R : Own { r(s: Str, xs: vec.Vec(i64), a: Array(i64, 2)) }\nconst T: R = R.r(\"a\", [1, 2], [3, 5]);",
+                "type R : Own { r(s: Str, xs: vec.Vec(i64), a: Array(i64, 2)) }\nconst T: R = R.r(\"a\", [1], [3, 4]);",
+            ],
+        ),
+    ]);
+}
+
 /// What is long is not unread: the elements stand beside each other.
 #[test]
 fn a_long_table() {
     let table = |last: &str| format!("const T: vec.Table(i64, _) = [{}{last}];", "1 + 2 * 3, ".repeat(9_999));
     let (text, other) = (table("4"), table("5"));
     pairs(&[(&text, &[&other])]);
+}
+
+/// No element is skipped: one other number is found at every place of a list, also where the functions that take several elements begin
+/// and end.
+#[test]
+fn every_element_of_a_table() {
+    let table = |n: usize, wrong: Option<usize>| {
+        let numbers: Vec<String> = (0..n).map(|i| if Some(i) == wrong { "-1".into() } else { i.to_string() }).collect();
+        format!("const T: vec.Table(i64, _) = [{}];", numbers.join(", "))
+    };
+    vow_kernel::with_big_stack(|| {
+        let base = base();
+        for (n, places) in [(207, (0..207).collect::<Vec<_>>()), (4_200, [4_031, 4_032, 4_094, 4_095, 4_096, 4_097, 4_199].to_vec())] {
+            let mut c = base.clone();
+            c.add(&table(n, None), false);
+            let mut texts = c.texts.clone();
+            assert_eq!(c.against(&texts), Vec::<String>::new());
+            for i in places {
+                *texts.last_mut().expect("one") = table(n, Some(i));
+                let found = c.against(&texts);
+                assert!(
+                    matches!(&found[..], [d] if d.starts_with("E4109") && d.contains(&format!("the element {i}"))),
+                    "{i} of {n}: {found:?}"
+                );
+            }
+        }
+    });
 }
 
 /// 3.5: a function or a type comes before a variable, and a constant after it.

@@ -434,6 +434,50 @@ pub(crate) fn memory_setup(asm: &mut Asm, place: Place, no_memory: Label, initia
     }
 }
 
+/// Makes the pages with these `bytes` at `rsi`, a part of the code, those at `rdi`, too. `rax` is 0 if it worked. They cannot be written to.
+pub(crate) fn remap(asm: &mut Asm, bytes: u32) {
+    // mach_vm_remap(this process, &to, bytes, 0, fixed and in place of what is there, this process, from, no copy, &now, &most, a copy for a child)
+    alu_imm(asm, 5, Rm::R(RSP), 80);
+    mov_rm_r(asm, sp(40), RDI);
+    mov_rm_r(asm, sp(0), RSI);
+    x86c::system(asm, "_mach_task_self");
+    enc(asm, false, false, &[0x89], RAX, Rm::R(RDI)); // mov edi, eax
+    enc(asm, false, false, &[0x89], RAX, Rm::R(R9));
+    put(asm, sp(8), 0);
+    lea(asm, RAX, sp(48));
+    mov_rm_r(asm, sp(16), RAX);
+    lea(asm, RAX, sp(56));
+    mov_rm_r(asm, sp(24), RAX);
+    put(asm, sp(32), if planted!(Refused) { 99 } else { 1 });
+    lea(asm, RSI, sp(40));
+    imm(asm, RDX, bytes.into());
+    imm(asm, RCX, 0);
+    imm(asm, R8, 0x4000);
+    x86c::system(asm, "_mach_vm_remap");
+    alu_imm(asm, 0, Rm::R(RSP), 80);
+}
+
+/// New pages at `rdi`, which may be without any after a [`remap`] that failed. `rdi` and `rsi` stay.
+pub(crate) fn renew(asm: &mut Asm, bytes: u32) {
+    push(asm, RDI);
+    push(asm, RSI);
+    imm(asm, RSI, bytes.into());
+    imm(asm, RDX, 3); // PROT_READ | PROT_WRITE
+    imm(asm, RCX, 0x1012); // MAP_FIXED | MAP_PRIVATE | MAP_ANON
+    imm(asm, R8, -1);
+    imm(asm, R9, 0);
+    x86c::system(asm, "_mmap");
+    pop(asm, RSI);
+    pop(asm, RDI);
+}
+
+/// Nobody can write to the pages at `rdi` any more.
+pub(crate) fn protect(asm: &mut Asm, bytes: u32) {
+    imm(asm, RSI, bytes.into());
+    imm(asm, RDX, 1); // PROT_READ
+    x86c::system(asm, "_mprotect");
+}
+
 // ---------------------------------------------------------------------------------------
 // Operations
 

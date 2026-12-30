@@ -1156,12 +1156,321 @@ proc main() {
     );
 }
 
-/// The elements of a table are the ones that its functions make, however many they are. Above
-/// 32 KiB its pages are mapped, not copied.
+/// Lists in lists, in records and in arrays. The kernel finds the types of the elements, and a `_` is the length of the first list.
+#[test]
+fn lists_in_lists() {
+    prints(
+        r#"import "std/vec.vow";
+import "std/u8.vow";
+import "std/option.vow";
+const F2: i64 = 7;
+type R : Own { r(name: Str, xs: vec.Vec(u8)) }
+type A : Own { a(n: i64, xs: Array(u8, 3), deep: vec.Vec(vec.Vec(Str))) }
+type R2 : Own { r(xs: Array(i64, 2)) }
+type P(T: Own) : Own { p(x: T, y: i64) }
+const J: vec.Table(vec.Vec(i64), _) = [[1, 2], [3], [], [4, 5, 6]];
+const M: vec.Table(vec.Table(i64, _), _) = [[1, 2, 3], [4, 5, 6]];
+const N: vec.Table(Array(u8, _), 2) = [[1, 2, 3], [4, 5, 255]];
+const F: Array(i64, 4) = [10, 20, 30, 40];
+const G: Array(u8, _) = [1, 2, 200];
+const RS: vec.Table(R, _) = [R.r("a", [1, 2]), R.r("b", []), R.r("c", [1, 2, 3, 4, 5, 6, 7, 8, 9])];
+const AS: vec.Table(A, _) = [A.a(1, [7, 8, 9], [["x", "y"], [], ["zz"]])];
+const ONE: R = R.r("one", [9]);
+const PS: vec.Table(P(vec.Vec(i64)), _) = [P.p([1, 2], 3)];
+const O: option.Owned(vec.Vec(i64)) = option.Owned.some([5, 6]);
+const IN: vec.Table(R2, _) = [R2.r(([1, 2])), (R2.r((([3, 4])))), R2.r(xs = ([5, 6]))];
+const NONE: vec.Table(vec.Vec(Str), _) = [];
+const D: vec.Table(vec.Table(vec.Table(Str, 1), 2), _) = [[["a"], ["b"]], [["c"], ["d"]]];
+const NAMED: vec.Table(vec.Vec(i64), _) = [[F2, F2 + 1], [F2]];
+fn m(i: i64, j: i64) -> i64 where i in 0..2, j in 0..3 { M[i][j] }
+fn n(i: i64, j: i64) -> i64 where i in 0..2, j in 0..3 { N[i][j] }
+fn f(i: i64) -> i64 where i in 0..4 { F[i] }
+fn sum(ref v: vec.Vec(i64)) -> i64 { vec.fold(v, 0, fn(s, ref x) => s + x) }
+fn known() -> Eq(vec.Vec(vec.Vec(i64)), J, J) { ghost let _ = J.unfold(); refl(vec.Vec(vec.Vec(i64)), J) }
+proc add(i: i64) -> i64 { F[1] + i }
+proc main() {
+  print_line($"{m(1, 2)} {n(1, 2)} {f(3)} {G[2]}");
+  for r in J { print($" {vec.len(r)}:{sum(r)}"); }
+  for r in RS { print($" {r.name}"); for x in r.xs { print($",{x}"); } }
+  for r in AS { print($" {r.n} {r.xs[0]}{r.xs[1]}{r.xs[2]}"); for t in r.deep { print("/"); for s in t { print(s); } } }
+  print($" {ONE.name}{vec.len(ONE.xs)}");
+  for p in PS { print($" {sum(p.x)} {p.y}"); }
+  match O { some(v) => print($" {sum(v)}"), none => {} }
+  for x in D { for y in x { for z in y { print(z); } } }
+  for r in IN { print($" {r.xs[0]}{r.xs[1]}"); }
+  let c = vec.clone(J[3], fn(ref x) => x);
+  let c = vec.push(c, 1);
+  print($" {sum(c)}");
+  vec.drop(c);
+  par let a = add(1), b = add(2);
+  let twice = vec.clone(J, fn(ref r) => vec.clone(r, fn(ref x) => x * 2));
+  for r in twice { print($" {sum(r)}"); }
+  print_line($" {a + b} {vec.len(NONE)}");
+  vec.free_all(twice, fn(r) => vec.drop(r));
+}
+"#,
+        "6 255 40 200\n 2:3 1:3 0:0 3:15 a,1,2 b c,1,2,3,4,5,6,7,8,9 1 789/xy//zz one1 3 3 11abcd 12 34 56 16 6 6 0 30 43 0\n",
+    );
+}
+
+/// A field of a constructor says what the lists in it are, however deep, also in a list that is made of several parts.
+#[test]
+fn lists_in_fields() {
+    let rows = |n: i64| (0..n).map(|i| format!("[{i}, 255]")).collect::<Vec<_>>().join(", ");
+    prints(
+        &format!(
+            r#"import "std/vec.vow";
+import "std/u8.vow";
+import "std/f32.vow";
+import "std/option.vow";
+type S : Own {{ s(xs: vec.Vec(Array(i64, 2))) }}
+type D : Own {{ d(n: i64, xs: vec.Vec(vec.Table(Array(u8, 3), 2)), fs: vec.Vec(f32), gs: vec.Vec(Array(f32, 2))) }}
+type P(T: Own) : Own {{ p(x: T, ys: vec.Vec(Array(i64, 1)), zs: vec.Vec(T)) }}
+const A: S = S.s([[5, 255]]);
+const LONG: S = S.s([{}]);
+const D1: vec.Table(D, _) = [D.d(1, [[[1, 2, 3], ([4, 5, 6])], [[7, 8, 9], [10, 11, 12]]], [0.5, 1.5], [[0.5, 0.25]]), D.d(2, [], [], [])];
+const P1: P(vec.Vec(i64)) = P.p([1], [[2], [3]], [[4, 5], []]);
+const P2: P(S) = P.p(S.s([[1, 2]]), [], [S.s([]), S.s([[3, 4]])]);
+const O: option.Owned(vec.Vec(f32)) = option.Owned.some([2.5]);
+fn Row() -> Own {{ Array(i64, 2) }}
+type N : Own {{ n(xs: vec.Vec(Row())) }}
+const N1: N = N.n([vec.table_array([1, 2])]);
+const P3: P(Array(i64, 2)) = P.p(vec.table_array([1, 2]), [], [vec.table_array([3, 4])]);
+proc main() {{
+  for x in A.xs {{ print($"{{x[0]}} {{x[1]}}"); }}
+  let sum = for x in LONG.xs with sum: i64 = 0 {{ i64.rem(sum * 3, 1000003) + x[0] + x[1] }};
+  print_line($" {{vec.len(LONG.xs)}} {{sum}}");
+  for d in D1 {{
+    for t in d.xs {{ for a in t {{ print($" {{a[0]}},{{a[1]}},{{a[2]}}"); }} }}
+    for f in d.fs {{ print($" {{f}}"); }}
+    for a in d.gs {{ print($" {{a[0]}} {{a[1]}}"); }}
+  }}
+  print($" {{vec.len(P1.x)}}");
+  for y in P1.ys {{ print($" {{y[0]}}"); }}
+  for z in P1.zs {{ print($" {{vec.len(z)}}"); }}
+  for s in P2.zs {{ for a in s.xs {{ print($" {{a[1]}}"); }} }}
+  for a in N1.xs {{ print($" {{a[1]}}"); }}
+  for a in P3.zs {{ print($" {{P3.x[1]}} {{a[1]}}"); }}
+  match O {{ some(v) => for f in v {{ print_line($" {{f}}"); }}, none => {{}} }}
+}}
+"#,
+            rows(207)
+        ),
+        &format!(
+            "5 255 207 {}\n 1,2,3 4,5,6 7,8,9 10,11,12 0.5 1.5 0.5 0.25 1 2 3 2 0 4 2 2 4 2.5\n",
+            (0..207).fold(0, |sum, i| sum * 3 % 1_000_003 + i + 255)
+        ),
+    );
+}
+
+#[test]
+fn wrong_lists_in_lists() {
+    wrong(
+        "import \"std/vec.vow\";\nimport \"std/u8.vow\";\ntype R : Own { r(name: Str, xs: vec.Vec(i64)) }\n\
+         const J: vec.Table(vec.Vec(i64), _) = [[1, 2], [3]];\nconst A: Array(i64, 2) = [1, 2];\nconst M: vec.Table(vec.Table(i64, _), _) = [[1, 2], [3, 4]];\n\
+         const S: R = R.r(\"s\", [1]);\n",
+        &[
+            ("const U: vec.Table(vec.Table(i64, _), _) = [[1, 2], [3]];", "E0127", "expected 2 elements in the list, as its type says, found 1"),
+            ("const U: vec.Table(vec.Table(i64, 3), _) = [[1, 2]];", "E0127", "lists of different lengths in a list are of the type `vec.Vec(T)`"),
+            ("const U: Array(i64, 3) = [1, 2];", "E0127", "expected 3 elements"),
+            ("const U: Array(i64, _) = [];", "E0127", "expected at least one element for an `Array`"),
+            ("const U: vec.Table(Array(i64, _), _) = [[1], []];", "E0127", "expected 1 element in the list"),
+            ("const U: vec.Table(i64, _) = [[1, 2]];", "E2002", "expected: i64"),
+            ("const U: vec.Table(vec.Vec(i64), _) = [1, 2];", "E2002", "expected: vec.Vec(i64)"),
+            ("const U: vec.Table(vec.Vec(i64), _) = [[1], [\"a\"]];", "E2002", "actual: Str"),
+            ("const U: vec.Table(vec.Vec(u8), _) = [[1], [2, 256]];", "E1104", "256 is no `u8`"),
+            ("const U: Array(u8, _) = [1, 256];", "E1104", "256 is no `u8`"),
+            ("const U: vec.Table(R, _) = [R.r(\"a\", [1, \"b\"])];", "E2002", "expected: i64"),
+            ("type Q : Own { q(xs: vec.Vec(Array(i64, 2))) }\nconst U: Q = Q.q([[5, 255], [5]]);", "E1104", "to be a `vec.Table(i64, 2)`"),
+            ("type Q : Own { q(xs: vec.Vec(Array(i64, 2))) }\nconst U: Q = Q.q([5]);", "E2002", "expected: Array(i64, 2)"),
+            ("type Q : Own { q(xs: vec.Vec(Array(i64, 2))) }\nconst U: Q = Q.q([vec.table_2(5, 6)]);", "E2002", "expected: Array(i64, 2)"),
+            ("fn f() -> i64 { vec.len([1, 2]) }", "E0100", "expected an expression, found `[`"),
+            ("fn f() -> i64 { let v = [1, 2]; 1 }", "E0100", "expected an expression, found `[`"),
+            // Every index is proved, and nobody owns a part.
+            ("fn f() -> i64 { J[1][1] }", "E2035", "1 < vec.len(i64"),
+            ("fn f() -> i64 { J[2][0] }", "E2035", "2 < vec.len(vec.Vec(i64), J)"),
+            ("fn f() -> i64 { M[1][2] }", "E2035", ""),
+            ("fn f() -> i64 { A[2] }", "E2035", "2 < 2"),
+            ("fn f() -> 3 == A[0] { ghost let _ = A.unfold(); auto }", "E2035", ""),
+            ("proc f() { Array.drop(A); }", "E2050", "the constant `A` belongs"),
+            ("fn f() -> Array(i64, 2) { Array.set(A, 0, 1) }", "E2050", "the constant `A` belongs"),
+            ("proc f() { vec.drop(J[0]); }", "E2050", ""),
+            ("proc f() { let r = J[0]; vec.drop(r); }", "E2505", "borrowed variable `r`"),
+            ("proc f() { vec.drop(S.xs); }", "E2050", ""),
+            ("proc f() { match S { r(n, xs) => vec.drop(xs) } }", "E2505", "borrowed variable `xs`"),
+        ],
+    );
+}
+
+/// A type of a list, with its length if it is written, and a value for it.
+enum Shape {
+    Number,
+    Vector(Box<Shape>),
+    Table(Box<Shape>, Option<usize>),
+    Array(Option<usize>),
+}
+
+enum Element {
+    Number,
+    List(Vec<Element>),
+    /// A call that makes a table of so many numbers.
+    Made(usize),
+}
+
+struct Draw(u64);
+
+impl Draw {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E_F767_814F);
+        (self.0 >> 33) as usize % n
+    }
+
+    fn length(&mut self) -> Option<usize> {
+        (self.below(4) == 0).then(|| 1 + self.below(2))
+    }
+
+    fn shape(&mut self, depth: usize) -> Shape {
+        match self.below(if depth == 0 { 1 } else { 6 }) {
+            0 => Shape::Number,
+            1 => Shape::Array(self.length()),
+            2 | 3 => Shape::Vector(Box::new(self.shape(depth - 1))),
+            _ => Shape::Table(Box::new(self.shape(depth - 1)), self.length()),
+        }
+    }
+
+    fn element(&mut self, of: &Shape) -> Element {
+        let inner = match of {
+            Shape::Number => return Element::Number,
+            Shape::Table(of, _) if matches!(**of, Shape::Number) && self.below(4) == 0 => return Element::Made(1 + self.below(2)),
+            Shape::Vector(of) | Shape::Table(of, _) => of,
+            Shape::Array(_) => &Shape::Number,
+        };
+        // Often two, so that many are right.
+        let n = [2, 2, 2, 2, 1, 0][self.below(6)];
+        Element::List((0..n).map(|_| self.element(inner)).collect())
+    }
+
+    /// The text of the type, at times with the names of its arguments.
+    fn ty(&mut self, of: &Shape) -> String {
+        let (t, n) = if self.below(4) == 0 { ("T = ", "n = ") } else { ("", "") };
+        let length = |l: &Option<usize>| l.map_or("_".to_string(), |l| l.to_string());
+        match of {
+            Shape::Number => "i64".into(),
+            Shape::Vector(of) => format!("vec.Vec({t}{})", self.ty(of)),
+            Shape::Table(of, l) => format!("vec.Table({t}{}, {n}{})", self.ty(of), length(l)),
+            Shape::Array(l) => format!("Array({t}i64, {n}{})", length(l)),
+        }
+    }
+
+    fn value(&mut self, e: &Element) -> String {
+        let text = match e {
+            Element::Number => return self.below(100).to_string(),
+            Element::Made(1) => return "vec.table_one(7)".into(),
+            Element::Made(_) => return "vec.table_2(7, 8)".into(),
+            Element::List(all) => format!("[{}]", all.iter().map(|e| self.value(e)).collect::<Vec<_>>().join(", ")),
+        };
+        match self.below(5) {
+            0 => format!("({text})"),
+            1 => format!("(({text}))"),
+            _ => text,
+        }
+    }
+}
+
+/// The rule of LANGUAGE.md 3.7: the first list that is written for a type gives the length.
+fn fill(ty: &mut Shape, e: &Element) {
+    let Element::List(all) = e else { return };
+    match ty {
+        Shape::Number => {}
+        Shape::Array(l) => _ = l.get_or_insert(all.len()),
+        Shape::Vector(of) => all.iter().for_each(|e| fill(of, e)),
+        Shape::Table(of, l) => {
+            l.get_or_insert(all.len());
+            all.iter().for_each(|e| fill(of, e));
+        }
+    }
+}
+
+/// Whether all lengths are known.
+fn filled(ty: &Shape) -> bool {
+    match ty {
+        Shape::Number => true,
+        Shape::Array(l) => l.is_some(),
+        Shape::Vector(of) => filled(of),
+        Shape::Table(of, l) => l.is_some() && filled(of),
+    }
+}
+
+fn fits(ty: &Shape, e: &Element) -> bool {
+    match (ty, e) {
+        (Shape::Number, Element::Number) => true,
+        (Shape::Array(l), Element::List(all)) => *l == Some(all.len()) && !all.is_empty(),
+        (Shape::Vector(of), Element::List(all)) => all.iter().all(|e| fits(of, e)),
+        (Shape::Table(of, l), Element::List(all)) => *l == Some(all.len()) && all.iter().all(|e| fits(of, e)),
+        (Shape::Table(_, l), Element::Made(n)) => *l == Some(*n),
+        _ => false,
+    }
+}
+
+/// Both checkers read the text of a constant for themselves, and count the elements for a `_` by the same rule.
+#[test]
+fn both_checkers_count_alike() {
+    const IMPORT: &str = "import \"std/vec.vow\";\n";
+    let fixed = [
+        "vec.Table(T = vec.Table(i64, _), n = _) = [[1, 2], [3, 4]]",
+        "vec.Table(vec.Table(T = i64, n = _), n = 2) = [[1, 2], [3, 4]]",
+        "vec.Table(vec.Table(i64, _), _) = [vec.table_2(1, 2), [3, 4]]",
+        "vec.Table(vec.Vec(vec.Table(i64, _)), _) = [[], [[1]], [[2], [3]]]",
+        "vec.Table(vec.Vec(T = vec.Vec(vec.Table(i64, _))), _) = [[[]], [], [[], [[1, 2]]]]",
+        "vec.Table(i64, _) = ([1, 2])",
+        "Array(T = i64, n = _) = (([1, 2]))",
+        "vec.Table(vec.Table(i64, _), _) = [(([1, 2])), ([3, 4])]",
+    ];
+    let mut right: Vec<String> = fixed.iter().map(|t| t.to_string()).collect();
+    let (mut wrong, mut draw) = (Vec::new(), Draw(7));
+    while right.len() < 150 || wrong.len() < 25 {
+        let mut ty = Shape::Table(Box::new(draw.shape(3)), draw.length());
+        let e = draw.element(&ty);
+        // The value of the constant itself is a list.
+        if matches!(e, Element::Made(_)) {
+            continue;
+        }
+        let text = format!("{} = {}", draw.ty(&ty), draw.value(&e));
+        fill(&mut ty, &e);
+        match filled(&ty) && fits(&ty, &e) {
+            true if right.len() < 150 => right.push(text),
+            false if wrong.len() < 25 => wrong.push(text),
+            _ => {}
+        }
+    }
+    let all: String = right.iter().enumerate().map(|(i, t)| format!("const C{i}: {t};\n")).collect();
+    assert_eq!(errors(&format!("{IMPORT}{all}")), []);
+    for t in wrong {
+        let found = errors(&format!("{IMPORT}const C: {t};\n"));
+        assert!(!found.is_empty() && found.iter().all(|(_, code, _)| !code.starts_with("E4")), "{t}: {found:?}");
+    }
+}
+
+/// The message about an element deep in a long table names its place.
+#[test]
+fn a_wrong_element_among_thousands() {
+    let numbers = |wrong: &str| {
+        let rows = (0..500).map(|i| format!("  {},\n", if i == 437 { wrong } else { "1, 2, 3, 4" }));
+        format!("import \"std/vec.vow\";\nimport \"std/u8.vow\";\nconst T: vec.Table(u8, _) = [\n{}];\n", rows.collect::<String>())
+    };
+    assert_eq!(errors(&numbers("1, 2, 3, 4")), []);
+    for (wrong, code) in [("1, 256, 3, 4", "E1104"), ("1, 2, -1, 4", "E1104"), ("1, 2, 3, \"a\"", "E2002")] {
+        let all = errors(&numbers(wrong));
+        assert_eq!(all.iter().map(|(line, code, _)| (*line, &**code)).collect::<Vec<_>>(), [(441, code)], "{all:?}");
+    }
+}
+
+/// The elements of a table are the ones that its functions make, however many they are. The first 16 KiB of
+/// constants are copied when a program starts, and what is behind that is mapped.
 #[test]
 fn a_table_is_what_its_functions_make() {
     let list = |n: i64| (0..n).map(|i| (i * 7919 % 100_003 - 50_000).to_string()).collect::<Vec<_>>().join(", ");
-    for n in [1, 2, 7, 5000] {
+    for n in [1, 2, 3, 4, 7, 8, 63, 64, 65, 200, 2045, 5000] {
         let sum: i64 = (0..n).map(|i| (i + 1) * (i * 7919 % 100_003 - 50_000)).sum();
         prints(
             &format!(
@@ -1180,6 +1489,24 @@ fn a_table_is_what_its_functions_make() {
          for x in v { print_line(x); }\n  vec.free_all(v, fn(s) => Str.drop(s));\n}\n",
         "4\n5\n6\na\nb\n",
     );
+}
+
+/// The checkers take no more than a few steps for each element, whatever its type. The four lists are declarations of their own.
+#[test]
+fn long_constants() {
+    let list = |n: i64, of: &dyn Fn(i64) -> String| (0..n).map(of).collect::<Vec<_>>().join(", ");
+    let text = format!(
+        "import \"std/vec.vow\";\nimport \"std/u8.vow\";\ntype Row : Own {{ row(name: Str, n: i64) }}\n\
+         const NUMBERS: vec.Table(i64, _) = [{}];\nconst BYTES: vec.Table(u8, _) = [{}];\nconst ROWS: vec.Table(vec.Vec(i64), _) = [{}];\n\
+         const NAMES: vec.Table(Row, _) = [{}];\n\
+         proc main() {{\n  print_line(NUMBERS[99999] + vec.len(NUMBERS));\n  let b: i64 = BYTES[99999];\n  print_line(b);\n  \
+         let sum = for r in ROWS with sum: i64 = 0 {{ sum + vec.len(r) }};\n  print_line(sum);\n  print_line(NAMES[9999].name);\n}}\n",
+        list(100_000, &|i| (i * 3).to_string()),
+        list(100_000, &|i| (i % 251).to_string()),
+        list(10_000, &|i| if i % 2 == 0 { "[1, 2, 3]".into() } else { format!("[{i}]") }),
+        list(10_000, &|i| format!("Row.row(\"n{i}\", {i})")),
+    );
+    prints(&text, "399997\n101\n20000\nn9999\n");
 }
 
 #[test]
@@ -1204,7 +1531,7 @@ fn wrong_constants() {
             ("fn f() -> i64 { H.size }", "E2053", "`P` has no field `size`"),
             ("fn f() -> i64 { T.len() }", "E1007", "there are no methods"),
             ("const U: vec.Table(i64, 3) = [1, 2];", "E0127", "expected 3 elements in the list, as its type says, found 2"),
-            ("const U: vec.Vec(i64) = [1, 2];", "E0127", "expected the type `vec.Table(T, 2)` for a list of 2 elements"),
+            ("const U: vec.Vec(i64) = [1, 2];", "E0127", "expected the type `vec.Table(T, 2)` or `Array(T, 2)` for a list of 2 elements"),
             ("const U: vec.Table(i64, _) = [1, g()];", "E0127", "found a call of `g`"),
             ("const U: i64 = if 1 < 2 { 3 } else { 4 };", "E0127", "found a choice"),
             ("const U: i64 = T[0];", "E0127", "found a part of another value"),

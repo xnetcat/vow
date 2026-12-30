@@ -7,6 +7,7 @@ dll kernel32 {
   u64 AddVectoredExceptionHandler(first, handler);
   u32 SetThreadStackGuarantee(size);
   u64 VirtualAlloc(at, size, kind, protection);
+  u32 VirtualProtect(at, size, protection, before);
   u32 DiscardVirtualMemory(at, size);
   u64 GetModuleHandleW(name);
   u64 GetCurrentProcess();
@@ -199,6 +200,7 @@ const RESERVE = 0x2000;
 const COMMIT = 0x1000;
 const READ_WRITE = 4;
 const NO_ACCESS = 1;
+const READ_ONLY = 2;
 const SLOT = 0x1000 - 3072;       // `SLOT` of `x86win.rs`, from the memory downwards
 
 state heap[8];
@@ -278,6 +280,12 @@ fn map(at, size) {
 fn commit(at, size) {
   if VirtualAlloc(at, size, COMMIT, READ_WRITE) { return 0; }
   return -ENOMEM;
+}
+
+// If Windows refuses, what is there can be written to, and all goes on.
+fn protect(at, size) {
+  let before[8];
+  return VirtualProtect(at, size, READ_ONLY, before);
 }
 
 fn sys_discard(at, size, advice) {

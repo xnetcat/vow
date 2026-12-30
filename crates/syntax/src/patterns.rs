@@ -592,6 +592,7 @@ pub fn size(e: &Expr) -> (usize, usize) {
             ExprKind::Binary { operands, .. } | ExprKind::Logic { operands, .. } | ExprKind::Text(operands) => todo.extend(operands),
             ExprKind::Neg { operand, .. } | ExprKind::Not { operand, .. } => todo.push(operand),
             ExprKind::Field { scrut: e, .. } | ExprKind::Try { value: e, .. } | ExprKind::Condition(e) | ExprKind::Holds(e) => todo.push(e),
+            ExprKind::List(e) => todo.push(e),
             ExprKind::At { base, index } => todo.extend([&**base, &**index]),
             ExprKind::Pi { dom, cod, .. } => todo.extend([&**dom, &**cod]),
             ExprKind::Lam { params, body, .. } => {
