@@ -459,6 +459,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("u32.vow", include_str!("../../../std/u32.vow")),
     ("u64.vow", include_str!("../../../std/u64.vow")),
     ("f32.vow", include_str!("../../../std/f32.vow")),
+    ("ptr.vow", include_str!("../../../std/ptr.vow")),
     ("box.vow", include_str!("../../../std/box.vow")),
     ("arc.vow", include_str!("../../../std/arc.vow")),
     ("i8.vow", include_str!("../../../std/i8.vow")),

@@ -396,7 +396,7 @@ pub fn usage(child: &Child) -> (Duration, u32) {
 /// Writes an executable that no other thread's child process holds open for writing: a
 /// child forked between the write and the close would make starting it fail with `ETXTBSY`.
 #[cfg(unix)]
-fn write_executable(path: &Path, bytes: &[u8]) {
+pub fn write_executable(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     let temp = path.with_extension("tmp");
     std::fs::write(&temp, bytes).expect("write");
@@ -407,7 +407,7 @@ fn write_executable(path: &Path, bytes: &[u8]) {
 }
 
 #[cfg(windows)]
-fn write_executable(path: &Path, bytes: &[u8]) {
+pub fn write_executable(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).expect("write");
 }
 

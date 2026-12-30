@@ -319,6 +319,38 @@ type Pair = t.S where 0 < self.a
     p("extern \"C\" type t.Q { q(m: Month) }\nproc main() { }").refused("E4042", "field");
 }
 
+/// A `size_t` from 2^63 on is no size in Vow. In a struct, whose type says that it is none, it ends the program however C gives the struct.
+/// Alone it is an `i64` of which nothing is said. C writes to no array whose elements are more than numbers.
+#[test]
+fn a_size_of_c_that_is_no_number() {
+    let types = r#"
+extern "C" type t.S { s(n: c.size, m: i64) }
+extern "C" proc t.out(s: c.out(t.S)) = "test" "sized_out";
+extern "C" proc t.change(s: c.inout(t.S)) = "test" "sized_change";
+extern "C" proc t.give() -> t.S = "test" "sized_give";
+extern "C" proc t.point(f: proc(s: c.in(t.S)) -> c.int) = "test" "sized_point";
+extern "C" proc t.pass(f: proc(s: t.S) -> c.int) = "test" "sized_pass";
+extern "C" proc t.size() -> c.size = "test" "size_give";
+extern "C" proc t.size_out(n: c.out(c.size)) = "test" "size_out";
+extern "C" proc t.size_pass(f: proc(n: c.size) -> c.int) = "test" "size_pass";
+proc see(s: t.S) -> i64 { let s(n, m, fits) = s; print_line(n); 0 }
+"#;
+    let p = |main: &str| Project::with_library(&format!("{types}proc main() {{ print_line(\"before\"); {main} }}"));
+    for main in ["see(t.out());", "see(t.change(t.S.s(1, 2)));", "see(t.give());", "t.point(see);", "t.pass(see);"] {
+        p(main).gives(Some(133), "before\n", "C gave a struct with a size of 2^63 or more\n");
+    }
+    p("print_line(t.size()); print_line(t.size_out()); t.size_pass(proc(n: i64) => { print_line(n); 0 });").gives(
+        Some(0),
+        "before\n-1\n-1\n-1\n",
+        "",
+    );
+    for of in ["t.S", "Bool", "u8", "Even"] {
+        let types = format!("import \"std/u8.vow\";\ntype Even = i64 where i64.rem(self, 2) == 0\n{types}");
+        let src = format!("{types}extern \"C\" proc t.f(ghost n: i64, a: c.inout(Array({of}, n))) = \"c\" \"abs\";\nproc main() {{ }}");
+        Project::with_library(&src).refused("E4042", "expected numbers as in C in the array");
+    }
+}
+
 /// The number has to fit in the type of C, and the range in the buffer.
 #[test]
 fn the_caller_proves_what_c_needs() {

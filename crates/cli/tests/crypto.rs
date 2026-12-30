@@ -203,6 +203,10 @@ fn the_same_work_for_all_secrets() {
         ("aes128-plain", 1516),
         ("aes256-plain", 1532),
         ("sha256-plain", 128),
+        ("sha512", 500),
+        ("sha512-plain", 128),
+        ("sha1", 500),
+        ("sha1-plain", 64),
         ("x25519", 64),
         ("ed25519", 32),
         ("mlkem", 64),
@@ -256,7 +260,7 @@ fn same_work(what: &str, inputs: &[Vec<u8>]) {
 fn instructions_of_the_processor_stay_inside() {
     let check = |body: &str| {
         let text = format!(
-            "import \"std/crypto/hard.vow\";\nproc f(n: i64, b: Bytes(n), ref k: Bytes(240), ref c: Bytes(16), ref p: Bytes(128), s: Bytes(32), z: Bytes(16), ref t: Str, at: i64, len: i64) -> Unit {{\n{body}\n}}\nproc main() -> i64 {{ 0 }}\n"
+            "import \"std/crypto/hard.vow\";\nimport \"std/crypto/sha1.vow\";\nimport \"std/crypto/sha2.vow\";\nproc f(n: i64, b: Bytes(n), ref k: Bytes(240), ref c: Bytes(16), ref p: Bytes(128), s: Bytes(32), z: Bytes(16), ref t: Str, at: i64, len: i64) -> Unit {{\n{body}\n}}\nproc main() -> i64 {{ 0 }}\n"
         );
         let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "hard_t.vow", &text);
         checked.diags.iter().map(|d| d.code.to_string()).collect::<Vec<_>>()
@@ -264,8 +268,13 @@ fn instructions_of_the_processor_stay_inside() {
     let rest = [
         ("Bytes.drop(hard.done(CALL)); Bytes.drop(s); Bytes.drop(z);", "hard.cipher_once(k, 10, c, b, AT, LEN)", "n"),
         ("Bytes.drop(hard.done(CALL)); Bytes.drop(s); Bytes.drop(b);", "hard.multiply_once(z, p, b, AT, LEN)", "n"),
-        ("Bytes.drop(hard.done(CALL)); Bytes.drop(z); Bytes.drop(b);", "hard.digest_once(s, b, AT, LEN)", "n"),
-        ("Bytes.drop(hard.done(CALL)); Bytes.drop(z); Bytes.drop(b);", "hard.digest_text_once(s, t, AT, LEN)", "Str.len(t)"),
+        (
+            "Bytes.drop(CALL); Bytes.drop(s); Bytes.drop(z); Bytes.drop(b);",
+            "sha2.text256(sha2.pack256(Bytes.new(64, 0), sha2.start(256)), t, AT, LEN)",
+            "Str.len(t)",
+        ),
+        ("Bytes.drop(CALL); Bytes.drop(s); Bytes.drop(z); Bytes.drop(b);", "sha2.text512(Bytes.new(64, 0), t, AT, LEN)", "Str.len(t)"),
+        ("Bytes.drop(CALL); Bytes.drop(s); Bytes.drop(z); Bytes.drop(b);", "sha1.blocks(Bytes.new(20, 0), t, AT, LEN)", "Str.len(t)"),
     ];
     for (body, call, size) in rest {
         let with = |guard: &str| {
@@ -291,7 +300,9 @@ fn instructions_of_the_processor_stay_inside() {
         "Bytes.drop(hard.done(hard.cipher_once(p, 10, c, z, 0, 16))); Bytes.drop(s); Bytes.drop(b);",
         "Bytes.drop(hard.done(hard.cipher_once(k, 10, p, z, 0, 16))); Bytes.drop(s); Bytes.drop(b);",
         "Bytes.drop(hard.done(hard.multiply_once(z, c, s, 0, 32))); Bytes.drop(b);",
-        "Bytes.drop(hard.done(hard.digest_once(z, s, 0, 32))); Bytes.drop(b);",
+        "Bytes.drop(sha2.text256(z, t, 0, 0)); Bytes.drop(s); Bytes.drop(b);",
+        "Bytes.drop(sha2.text512(s, t, 0, 0)); Bytes.drop(z); Bytes.drop(b);",
+        "Bytes.drop(sha1.blocks(z, t, 0, 0)); Bytes.drop(s); Bytes.drop(b);",
     ] {
         assert!(!check(wrong).is_empty(), "{wrong}");
     }

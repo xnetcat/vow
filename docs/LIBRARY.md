@@ -478,6 +478,13 @@ A `box.Box(T)` is a value of any type `T: Own` in a block of its own. It takes 8
 [the cookbook](COOKBOOK.md#keep-a-large-value-out-of-the-others) has an example. It is a data type like others, and nothing is trusted for it.
 A value with several owners is an `arc.Arc` ([`THREADS.md`](THREADS.md#stdarcvow)).
 
+### `std/ptr.vow`
+
+`ptr.To(T)`, with the constructor `ptr.To.to(value)`, is a number or a struct that an `export` of a library for C gets as a pointer: `ref p: ptr.To(T)` is `const T *p`, and `p: ptr.To(T)`,
+which the function gives back, is `T *p`. [`FFI.md`](FFI.md#what-a-function-looks-like) has the forms. In a program it is a record with one field.
+
+`ptr.Parts(R)`, with the constructor `ptr.Parts.parts(value)`, is the result of an `export` whose fields C gets [one by one](FFI.md#results-in-parts).
+
 ### `std/soa.vow`
 
 `derive (soa)` makes a second container for the records of a type, with one array for each field. A loop that reads one field of many records then reads only that, and the compiler

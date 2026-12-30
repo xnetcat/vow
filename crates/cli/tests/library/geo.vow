@@ -1,0 +1,203 @@
+// What an `export` for C can take and give besides numbers and texts (`exports.rs` calls it from `geo.c`).
+import "std/vec.vow";
+import "std/ptr.vow";
+import "std/fun.vow";
+import "std/f32.vow";
+import "std/text.vow";
+import "std/u8.vow";
+import "std/i8.vow";
+import "std/i16.vow";
+import "std/i32.vow";
+import "std/u64.vow";
+import "std/i128.vow";
+
+type Even = i64 where i64.rem(self, 2) == 0
+
+type geo.Point { point(x: f64, y: f64) }
+type geo.Small { small(a: u8, b: f32, c: Bool) }
+type geo.Big { big(p: geo.Point, n: i64, even: Even) }
+type geo.Range { range(from: i64, to: i64, ghost ok: Eq(Bool, from <= to, true)) }
+
+export fn geo.add(a: geo.Point, b: geo.Point) -> geo.Point {
+  let point(x, y) = a;
+  let point(u, v) = b;
+  geo.Point.point(x +. u, y +. v)
+}
+export fn geo.mix(n: i64, s: geo.Small, b: geo.Big, ref name: Str, r: geo.Range) -> geo.Big {
+  let small(a, f, c) = s;
+  let big(p, m, e) = b;
+  let point(x, y) = p;
+  let range(from, to, ok) = r;
+  let k = if c { 1 } else { 0 };
+  geo.Big.big(geo.Point.point(x +. f32.to_f64(f), y), m + a + n + k + to - from, e)
+}
+export fn geo.small(n: i64) -> geo.Small where 0 <= n, n < 100 { geo.Small.small(n + 1, f32.of(0.5), n < 50) }
+export fn geo.even(e: Even) -> Even { e }
+
+export fn geo.length(ref p: ptr.To(geo.Point)) -> f64 { match p { to(q) => { let point(x, y) = q; x *. x +. y *. y } } }
+export fn geo.move(p: ptr.To(geo.Point), dx: f64) -> ptr.To(geo.Point) {
+  let to(q) = p;
+  let point(x, y) = q;
+  ptr.To.to(geo.Point.point(x +. dx, y))
+}
+
+proc sum(n: i64, ref a: Array(i64, n)) -> i64 {
+  let n = Array.len(a);
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i {
+    if i < n { continue(i + 1, s + a[i]) } else { break(s) }
+  }
+}
+export proc geo.sum(n: i64, ref a: Array(i64, n)) -> i64 { sum(n, a) }
+export proc geo.fill(n: i64, a: Array(i64, n), v: i64) -> Array(i64, n) {
+  loop (i: i64 = 0, a: Array(i64, n) = a) -> Array(i64, n) where 0 <= i {
+    if i < n { continue(i + 1, Array.set(a, i, v)) } else { break(a) }
+  }
+}
+
+// ----- Handles -----
+
+type geo.Path : Own { path(points: vec.Vec(geo.Point), closed: Bool) } derive (free)
+type geo.Popped : Own { popped(path: geo.Path, point: geo.Point, left: i64, name: Str) }
+type geo.Halves : Own { halves(path: geo.Path, rest: geo.Path) }
+
+export fn geo.path() -> geo.Path { geo.Path.path(vec.new(geo.Point), false) }
+export fn geo.points(ref p: geo.Path) -> i64 { vec.len(p.points) }
+export fn geo.free(p: geo.Path) -> Unit { geo.Path.free(p) }
+export fn geo.joined(a: geo.Path, b: geo.Path, ref c: geo.Path) -> i64 {
+  let n = vec.len(a.points) + vec.len(b.points) + vec.len(c.points);
+  geo.Path.free(a);
+  geo.Path.free(b);
+  n
+}
+type geo.Pushed : Own { pushed(path: geo.Path, count: i64) }
+export fn geo.push(path: geo.Path, point: geo.Point) -> ptr.Parts(geo.Pushed) {
+  let path(points, closed) = path;
+  let points = vec.push(points, point);
+  let n = vec.len(points);
+  ptr.Parts.parts(geo.Pushed.pushed(geo.Path.path(points, closed), n))
+}
+export proc geo.squares(n: i64) -> vec.Vec(i64) where 0 <= n, n < 1000 {
+  let v = vec.new(i64);
+  loop (i: i64 = 0, v: vec.Vec(i64) = v) -> vec.Vec(i64) where 0 <= i { if i < n { continue(i + 1, vec.push(v, i * i)) } else { break(v) } }
+}
+export fn geo.pop(path: geo.Path) -> ptr.Parts(geo.Popped) where 0 < vec.len(path.points) {
+  let path(points, closed) = path;
+  let taken(points, point) = vec.pop(points);
+  let left = vec.len(points);
+  ptr.Parts.parts(geo.Popped.popped(geo.Path.path(points, closed), point, left, $"{left} left"))
+}
+// The path becomes another one, and what it was is a result.
+export fn geo.renew(path: geo.Path) -> ptr.Parts(geo.Halves) { ptr.Parts.parts(geo.Halves.halves(geo.path(), path)) }
+// Without `ptr.Parts` the result is one value, whatever is in it.
+type geo.Wrap : Own { wrap(v: vec.Vec(i64)) }
+export fn geo.wrap(v: vec.Vec(i64)) -> geo.Wrap { geo.Wrap.wrap(v) }
+export fn geo.unwrap(w: geo.Wrap) -> vec.Vec(i64) { let wrap(v) = w; v }
+export fn geo.both_of(path: geo.Path, rest: geo.Path) -> geo.Halves { geo.Halves.halves(path, rest) }
+export fn geo.count(ref h: geo.Halves) -> i64 { vec.len(h.path.points) * 10 + vec.len(h.rest.points) }
+export fn geo.drop(h: geo.Halves) -> Unit { let halves(a, b) = h; geo.Path.free(a); geo.Path.free(b) }
+export fn geo.turn(x: f64) -> ptr.Parts(geo.Point) { ptr.Parts.parts(geo.Point.point(x, 0.0 -. x)) }
+
+// ----- Arrays -----
+
+type geo.Two(n: i64) : Own { two(a: Array(i64, n), b: Array(i64, n)) }
+
+export proc geo.scale(n: i64, a: Array(geo.Point, n), by: f64) -> Array(geo.Point, n) {
+  loop (i: i64 = 0, a: Array(geo.Point, n) = a) -> Array(geo.Point, n) where 0 <= i {
+    if i < n { let point(x, y) = a[i]; continue(i + 1, Array.set(a, i, geo.Point.point(x *. by, y))) } else { break(a) }
+  }
+}
+export fn geo.text(n: i64, ref b: Bytes(n), from: i64) -> Str where 0 <= from, from <= n { text.append_bytes("", n, b, from, n - from) }
+export proc geo.xor(n: i64, b: Bytes(n), with_: u8) -> Bytes(n) {
+  loop (i: i64 = 0, b: Bytes(n) = b) -> Bytes(n) where 0 <= i {
+    if i < n { continue(i + 1, Bytes.set(b, i, i64.and(i64.xor(b[i], with_), 255))) } else { break(b) }
+  }
+}
+export proc geo.ints(n: i64, ref a: I32s(n)) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i { if i < n { continue(i + 1, s + a[i]) } else { break(s) } }
+}
+export proc geo.shorts(n: i64, ref a: I16s(n)) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i { if i < n { continue(i + 1, s + a[i]) } else { break(s) } }
+}
+export proc geo.floats(n: i64, ref a: F32s(n)) -> f64 {
+  loop (i: i64 = 0, s: f64 = 0.0) -> f64 where 0 <= i { if i < n { continue(i + 1, s +. a[i]) } else { break(s) } }
+}
+export proc geo.levels(n: i64, ref a: Array(u8, n)) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i { if i < n { continue(i + 1, s + a[i]) } else { break(s) } }
+}
+export proc geo.evens(n: i64, ref a: Array(Even, n)) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i { if i < n { continue(i + 1, s + a[i]) } else { break(s) } }
+}
+export proc geo.truths(n: i64, ref a: Array(Bool, n)) -> i64 {
+  loop (i: i64 = 0, s: i64 = 0) -> i64 where 0 <= i { if i < n { continue(i + 1, if a[i] { s + 1 } else { s }) } else { break(s) } }
+}
+// The first `k` that is there: a loop that ends before its last turn.
+export proc geo.find(n: i64, ref a: Array(i64, n), k: i64) -> i64 {
+  loop (i: i64 = 0) -> i64 where 0 <= i { if i < n { if a[i] == k { break(i) } else { continue(i + 1) } } else { break(-1) } }
+}
+export proc geo.matrix(rows: i64, cols: i64, ref a: Array(f64, rows * cols)) -> f64 where 0 <= rows, rows < 1000, 0 <= cols, cols < 1000 {
+  let n = Array.len(a);
+  loop (i: i64 = 0, s: f64 = 0.0) -> f64 where 0 <= i { if i < n { continue(i + 1, s +. a[i]) } else { break(s) } }
+}
+export proc geo.add_to(n: i64, ref a: Array(i64, n), b: Array(i64, n)) -> Array(i64, n) {
+  loop (i: i64 = 0, b: Array(i64, n) = b) -> Array(i64, n) where 0 <= i {
+    if i < n { continue(i + 1, Array.set(b, i, a[i] + b[i])) } else { break(b) }
+  }
+}
+export fn geo.both(n: i64, ref a: Array(i64, n), m: i64, ref b: Array(i64, m)) -> i64 { Array.len(a) * 1000 + Array.len(b) }
+export fn geo.same(n: i64, a: Array(i64, n), b: Array(i64, n)) -> geo.Two(n) { geo.Two.two(a, b) }
+export fn geo.swap(n: i64, a: Array(i64, n), b: Array(i64, n)) -> geo.Two(n) { geo.Two.two(b, a) }
+export fn geo.lose(n: i64, a: Array(i64, n)) -> Array(i64, n) where 0 <= n { Array.drop(a); Array.new(n, 5) }
+export fn geo.to_text(n: i64, a: Bytes(n)) -> Bytes(n) where 0 <= n { Str.drop(Bytes.to_str(a)); Bytes.new(n, 0) }
+// It keeps a copy, as it may not keep what C lends.
+export proc geo.keep(n: i64, ref a: Array(i64, n)) -> vec.Vec(i64) {
+  loop (i: i64 = 0, v: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) where 0 <= i {
+    if i < n { continue(i + 1, vec.push(v, a[i])) } else { break(v) }
+  }
+}
+
+// Two kinds of arrays, whose elements are not in the same place of a block.
+export proc geo.mask(n: i64, ref by: Bytes(n), m: i64, b: Bytes(m), k: i64, ref c: Array(i64, k)) -> Bytes(m) {
+  let more = Bytes.len(by) * 16 + Array.len(c);
+  let m = Bytes.len(b);
+  if 0 < m { Bytes.set(b, 0, i64.and(more, 255)) } else { b }
+}
+export fn geo.lengths(n: i64, ref a: Array(i64, n), m: i64, ref b: Bytes(m)) -> i64 { Array.len(a) * 1000 + Bytes.len(b) }
+
+// ----- Small numbers in memory, and results that C has the place for -----
+
+type geo.Narrow { narrow(a: i32, b: i32, c: i8, d: i16, e: i32) }
+export fn geo.narrow(ref p: ptr.To(geo.Narrow)) -> i64 {
+  match p { to(s) => { let narrow(a, b, c, d, e) = s; a + b * 10 + c * 100 + d * 1000 + e * 10000 } }
+}
+export fn geo.swapped(p: ptr.To(geo.Narrow)) -> ptr.To(geo.Narrow) {
+  let to(s) = p;
+  let narrow(a, b, c, d, e) = s;
+  ptr.To.to(geo.Narrow.narrow(e, b, c, d, a))
+}
+type geo.Twenty { twenty(a: i32, b: i32, c: i32, d: i32, e: i32) }
+export fn geo.twenty(n: i64) -> geo.Twenty where 0 <= n, n < 100 { geo.Twenty.twenty(n, n + 1, n + 2, n + 3, n + 4) }
+
+// What docs/FFI.md says of wide numbers.
+export fn geo.wide(a: u64, b: i128) -> i128 { b + i128.of_words(0, a.bits) }
+
+// ----- Calls back -----
+
+// A function of C while an array is lent.
+export proc geo.during(n: i64, a: Array(i64, n), run: proc(i: i64) -> Unit) -> Array(i64, n) { run(n); a }
+export proc geo.lent(ref path: geo.Path, run: proc(i: i64) -> Unit) -> Unit { run(vec.len(path.points)); }
+
+export proc geo.lent_row(ref v: vec.Vec(i64), run: proc(i: i64) -> Unit) -> Unit { run(vec.len(v)); }
+// A value that is changed, and a function of C meanwhile.
+export proc geo.change(path: geo.Path, run: proc(i: i64) -> Unit) -> ptr.Parts(geo.Pushed) { run(1); ptr.Parts.parts(geo.Pushed.pushed(path, 1)) }
+
+export proc geo.each(n: i64, step: proc(i: i64, p: geo.Point, ref name: Str) -> geo.Point) -> geo.Point {
+  loop (i: i64 = 0, p: geo.Point = geo.Point.point(0.0, 1.0)) -> geo.Point {
+    if i < n { let p = step(i, p, "abc"); continue(i + 1, p) } else { break(p) }
+  }
+}
+export proc geo.check(give: proc(i: i64) -> Even) -> i64 { let e = give(3); e }
+
+// A function of C that the library keeps, as a value that C gives back.
+export proc geo.hook(run: proc(i: i64) -> i64) -> fun.Proc(i64, i64) { fun.new("", proc(ref s: Str, a: i64) => run(a), Str.drop) }
+export proc geo.call(ref f: fun.Proc(i64, i64), i: i64) -> i64 { fun.call(f, i) }
+export proc geo.unhook(f: fun.Proc(i64, i64)) -> Unit { fun.drop(f); }

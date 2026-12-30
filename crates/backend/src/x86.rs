@@ -122,6 +122,8 @@ pub(crate) struct Asm {
     pub(crate) windows: Option<x86win::Windows>,
     /// In a library: each distance to its data, by its place in the code, and which byte of the data it is.
     pub(crate) data_refs: Vec<(usize, u64)>,
+    /// [`crate::library::is_lent_memory`].
+    pub(crate) anywhere: bool,
     /// What looks at the code once everything has its address.
     pub(crate) watch: Option<Watch>,
 }
@@ -202,6 +204,13 @@ impl Asm {
     pub(crate) fn jcc(&mut self, cc: u8, l: Label) {
         self.bytes(&[0x0F, 0x80 | cc]);
         self.rel32(l);
+    }
+
+    /// Jumps to `fault` if an address was found outside of the memory, unless it may be there.
+    pub(crate) fn outside(&mut self, cc: u8, fault: Label) {
+        if !self.anywhere {
+            self.jcc(cc, fault);
+        }
     }
 
     pub(crate) fn call(&mut self, l: Label) {
@@ -338,7 +347,7 @@ pub(crate) fn emit(
     let mac = system.mac();
     let layout = &validated.layout;
     let uses = validated.uses;
-    let mut asm = Asm::default();
+    let mut asm = Asm { anywhere: crate::library::is_lent_memory(program), ..Asm::default() };
     if let System::Windows(settings) = system {
         x86win::start(&mut asm, &uses, settings, program.initial_memory());
     }
@@ -705,10 +714,10 @@ pub(crate) fn emit_fill(asm: &mut Asm, fault: Label, load_size: impl FnOnce(&mut
     asm.jcc(CC_LE, done);
     load_size(asm); // mov rax, size
     asm.bytes(&[0x48, 0x29, 0xF8]); // sub rax, rdi
-    asm.jcc(CC_B, fault); // addr > size (unsigned: negative too)
+    asm.outside(CC_B, fault); // addr > size (unsigned: negative too)
     asm.bytes(&[0x48, 0xC1, 0xE8, 0x03]); // shr rax, 3  (whole words from addr on)
     asm.bytes(&[0x48, 0x39, 0xC6]); // cmp rsi, rax
-    asm.jcc(CC_A, fault);
+    asm.outside(CC_A, fault);
     base(asm); // rdi = the address of the first word
     asm.bytes(&[0x48, 0x81, 0xFE]); // cmp rsi, REP_WORDS
     asm.bytes(&REP_WORDS.to_le_bytes());
@@ -1307,11 +1316,11 @@ impl<'a> FuncGen<'a> {
                 self.asm.load(RAX, a);
                 if op != PrimOp::Load8 {
                     self.asm.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13
-                    self.asm.jcc(CC_AE, self.rt.fault);
+                    self.asm.outside(CC_AE, self.rt.fault);
                     self.asm.bytes(&[0x49, 0x8B, 0x04, 0x07]); // mov rax, [r15 + rax]
                 } else {
                     self.asm.bytes(&[0x4C, 0x39, 0xF0]); // cmp rax, r14
-                    self.asm.jcc(CC_AE, self.rt.fault);
+                    self.asm.outside(CC_AE, self.rt.fault);
                     self.asm.bytes(&[0x41, 0x0F, 0xB6, 0x04, 0x07]); // movzx eax, byte [r15 + rax]
                 }
                 self.asm.store(a, RAX);
@@ -1396,13 +1405,13 @@ impl<'a> FuncGen<'a> {
         match op {
             PrimOp::Store64 | PrimOp::FStore | PrimOp::StoreWord => {
                 self.asm.bytes(&[0x4C, 0x39, 0xE8]); // cmp rax, r13
-                self.asm.jcc(CC_AE, self.rt.fault);
+                self.asm.outside(CC_AE, self.rt.fault);
                 self.asm.bytes(&[0x49, 0x89, 0x0C, 0x07]); // mov [r15 + rax], rcx
                 return Ok(());
             }
             PrimOp::Store8 => {
                 self.asm.bytes(&[0x4C, 0x39, 0xF0]); // cmp rax, r14
-                self.asm.jcc(CC_AE, self.rt.fault);
+                self.asm.outside(CC_AE, self.rt.fault);
                 self.asm.bytes(&[0x41, 0x88, 0x0C, 0x07]); // mov [r15 + rax], cl
                 return Ok(());
             }
@@ -1529,10 +1538,10 @@ impl<'a> FuncGen<'a> {
     /// Stops the program unless the `width` bytes at the address in `rax` lie in the memory.
     fn check_narrow(&mut self, width: u8) {
         self.asm.bytes(&[0x4C, 0x39, 0xF0]); // cmp rax, r14
-        self.asm.jcc(CC_AE, self.rt.fault);
+        self.asm.outside(CC_AE, self.rt.fault);
         self.asm.bytes(&[0x48, 0x8D, 0x50, width - 1]); // lea rdx, [rax + width - 1]
         self.asm.bytes(&[0x4C, 0x39, 0xF2]); // cmp rdx, r14
-        self.asm.jcc(CC_AE, self.rt.fault);
+        self.asm.outside(CC_AE, self.rt.fault);
     }
 
     /// `op xmm<reg>, qword [m]` for the scalar double instruction `F2 0F op`.

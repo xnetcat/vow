@@ -392,7 +392,7 @@ The library, 25 December 2026:
 - **Appending digits** loads and stores the length of the text for each one, 5 cycles that the next digit waits for. It is a third of the time of
   writing a float.
 - Room for a record of `csv` like the one before: 14% fewer instructions than growing, and 10 to 18% more cycles.
-- **`shuffle`** made base64 fastest with AVX2 and 2.5 times slower than plain words without it. Range checks as sums and shifts of `i64x4`, with eight
+- **`shuffle`** made base64 fastest with AVX2 and 2.5 times slower than plain words without it, so it runs only where it is one instruction (11). Range checks as sums and shifts of `i64x4`, with eight
   bytes in a word, cost one instruction for each word in every mode. The same for hexadecimal digits and UTF-8.
 - **Vectors with `--no-simd`** were taken apart byte by byte. `crates/backend/src/simd/scalar.rs` now computes sums, comparisons, bits and choices of `u8`
   lanes eight at once, and calls a function whose words do not depend on each other once for each word, so its values stay in registers.
@@ -544,3 +544,55 @@ What was tried and left out:
   and 1.22 times the instructions for a million. By sixteens before the halves: 1.07 times the cycles.
 - Key and value of a hash table side by side, measured once more in a C model: 1.00, 0.80 and 0.93 of the cycles for 30,000, 250,000 and 1,500,000
   numbers. `m.values[i]` is a place that programs and `std/laws/map.vow` name, so the layout stays.
+
+## 11. Instructions made for one function
+
+`checksum.run`, `sha1.blocks`, `sha2.text256`, `sha2.text512`, `encoding.base64_from` and `encoding.unbase64_from` have bodies in Vow. The checkers, the interpreter and
+a processor without special instructions use the body. On other processors something else runs in its place: an operation of `crates/backend/src/crypt`, or for base64 a second function
+in Vow that uses `shuffle`. The table is in `crates/lower/src/quick.rs`. The function asks the processor each time it is called:
+
+```text
+if processor() & (UPPER | FOLD) == FOLD { the operation } else { the body }
+```
+
+`UPPER` is all bits from 31 on. A number below 0 is an error, and those have bits in them: `-38 & 2` is 2.
+
+The value is the same, so a program cannot see which one ran, and a proof about the body holds for both. Nothing checks this: it is trusted ([`TRUST.md`](../TRUST.md)). `crates/cli/tests/quick.rs`
+compares the two for every length from 0 to 300 and some up to 70,000, at each start modulo 32, from any state, and a CRC also with a loop over its bits. It compares whole buffers, which are not
+empty before. It also has known answers for every target. `crates/backend/tests/crypt.rs` compares the operations with a model in Rust. A new row needs a body with a name of its own to compare with (`checksum.plain`), and has to give the same for every argument that the type allows.
+
+| | x86-64 | ARM64 |
+|---|---|---|
+| CRC-32, CRC-32C, CRC-64 | PCLMULQDQ, 64 bytes at once | PMULL |
+| SHA-1, SHA-256 | SHA | SHA1, SHA2 |
+| SHA-512, SHA-384 | AVX2 and BMI2: the schedule of two blocks at once | SHA512 |
+| base64 | AVX2 | NEON |
+
+WebAssembly has `shuffle`, and the bodies for the rest. A module for WASI and a component have the same: the backend says so, and no host is asked. The three CRCs are one operation: a CRC-32 is a CRC-64 whose polynomial is multiplied by x^32. From 32 KB on, CRC-32 and CRC-32C take four words at once
+without products, which is faster than folding with AVX2 from about 30 KB.
+
+Cycles for each byte on x86-64 (EPYC with AVX2 and SHA, one thread, the least of 60 runs, four times, on a machine with other work; time multiplied by 4.15 GHz), for 64 bytes, 1 KB and 1 MB:
+
+| | before | now | C |
+|---|---|---|---|
+| CRC-32 | 13.8 / 1.4 / 0.11 | 0.48 / 0.26 / 0.12 | libdeflate 0.40 / 0.26 / 0.25, zlib 5.6 / 0.99 / 0.60 |
+| CRC-32C | 6.3 / 1.2 / 0.15 | 0.49 / 0.26 / 0.14 | |
+| CRC-64 | 13.0 / 5.7 / 1.7 | 0.38 / 0.25 / 0.25 | |
+| SHA-1 | 20.3 / 9.5 / 8.5 | 6.3 / 2.1 / 1.9 | OpenSSL 3.0 17.6 / 2.9 / 1.9 |
+| SHA-256 | 7.7 / 2.4 / 2.1 | 5.8 / 2.4 / 2.1 | OpenSSL 18.0 / 3.0 / 2.1 |
+| SHA-512 | 20.2 / 10.7 / 9.2 | 16.7 / 6.8 / 5.0 | OpenSSL 23.8 / 4.8 / 3.5 |
+| BLAKE3 | 19.7 / 17.1 / 2.3 | 8.7 / 7.3 / 2.2 | its C library 5.4 / 5.8 / 1.0 |
+| base64 | 1.7 / 0.90 / 0.76 | 1.3 / 0.51 / 0.36 | OpenSSL 2.2 / 1.5 / 1.5 |
+| base64, read | 1.4 / 1.0 / 0.87 | 1.1 / 0.64 / 0.53 | |
+
+The numbers of OpenSSL are those of `openssl speed -evp`, with what its interface costs. `gzip.decompress` takes 0.49 cycles for each byte of a text of 256 KB (0.67 before) and 1.4 for 16 KB (1.6 before).
+
+BLAKE3 has eight blocks in vectors of 32 bytes, as before. A block that is alone (up to 1 KB, and the end of longer data) was computed in all eight lanes. Now its state is four vectors of four numbers.
+
+Left out:
+
+- Hexadecimal digits from a table with `shuffle`: 0.24 cycles in place of 0.41 for 48 KB, and no difference for 64 bytes, 1 KB and 1 MB.
+- BLAKE3 with its seven rounds written out: 14.6 cycles for each byte in place of 2.4. The inliner stops, and its small functions are called with vectors in memory.
+- The counters of eight chunks of BLAKE3 computed once: 6%. The places of its words from a table of bytes: slower.
+- `crc32x` of ARM64 and `crc32` of SSE4.2: folding serves all three CRCs with one operation. An ARM64 processor with `crc32x` and without PMULL (Raspberry Pi 4) runs the body.
+- VPCLMULQDQ, and SHA512 of x86-64: no machine here has them.

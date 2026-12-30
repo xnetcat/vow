@@ -453,9 +453,9 @@ fn emit_output(asm: &mut Asm, rt: &Labels, holds: bool) {
 pub(crate) fn emit_check(asm: &mut Asm, reg: u8, place: Place, fault: Label) {
     place.size(asm, RCX);
     enc(asm, true, false, &[0x2B], RCX, Rm::R(RAX)); // sub rcx, rax
-    asm.jcc(CC_B, fault); // more than there is (unsigned: a negative count, too)
+    asm.outside(CC_B, fault); // more than there is (unsigned: a negative count, too)
     cmp(asm, reg, Rm::R(RCX));
-    asm.jcc(CC_A, fault);
+    asm.outside(CC_A, fault);
 }
 
 /// `print_bytes(rdi = addr, rsi = len)`

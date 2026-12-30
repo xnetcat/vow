@@ -43,6 +43,13 @@ pub(crate) struct FuncTy {
     pub(crate) effects: bool,
 }
 
+impl FuncTy {
+    /// The representation of what it gives.
+    pub(crate) fn result(&self) -> Rt {
+        self.ret
+    }
+}
+
 /// A function value: a template and the locals that hold its captures.
 pub(crate) struct FuncVal {
     pub(crate) template: usize,
@@ -54,12 +61,12 @@ pub(crate) struct Template {
     /// The entries the lambda depends on. The captures are the locals from 0 on, in the
     /// order of the entries.
     pub(crate) entries: Vec<Entry>,
-    captured: Vec<Ty>,
-    params: Vec<(Mult, Name, TermRef)>,
-    body: TermRef,
-    ret: Rt,
+    pub(crate) captured: Vec<Ty>,
+    pub(crate) params: Vec<(Mult, Name, TermRef)>,
+    pub(crate) body: TermRef,
+    pub(crate) ret: Rt,
     pub(crate) span: Span,
-    name: String,
+    pub(crate) name: String,
     /// A variable from outside that it borrows, if it does ([`crate::kept`]).
     pub(crate) borrows: Option<Name>,
 }

@@ -11,6 +11,7 @@
 //
 // Proved: that all places are in bounds and that every call ends. Tested: the hashes, against the vectors of the authors.
 
+import "std/simd.vow";
 import "std/simd32.vow";
 import "std/text.vow";
 
@@ -159,6 +160,130 @@ fn blake3.fold(v: I32s(128), k: i64) -> I32s(128) where 0 <= k decreases 8 - k {
   } else {
     v
   }
+}
+
+// ----- One block -----
+//
+// The state of a single block is four rows of four numbers, and each row is one vector.
+
+type blake3.Rows { rows(a: simd.i32x4, b: simd.i32x4, c: simd.i32x4, d: simd.i32x4) }
+// The bytes of `v` that `at` names; one above 15 is 0.
+fn blake3.placed(v: simd.i32x4, ref at: Str) -> simd.i32x4 where 16 <= Str.len(at) {
+  simd.i32x4.of_bytes(simd.u8x16.shuffle(simd.i32x4.bytes(v), simd.u8x16.load_str(at, 0)))
+}
+// All numbers turned right by `k` bits.
+fn blake3.turned(x: simd.i32x4, k: i64) -> simd.i32x4 {
+  simd.i32x4.or(simd.i32x4.shr_u(x, k), simd.i32x4.shl(x, 32 -% k))
+}
+// Four quarters of a round at once, one in each lane.
+fn blake3.columns(
+  a: simd.i32x4, b: simd.i32x4, c: simd.i32x4, d: simd.i32x4, x: simd.i32x4, y: simd.i32x4
+) -> blake3.Rows {
+  let a = simd.i32x4.add(simd.i32x4.add(a, x), b);
+  let d = blake3.placed(
+    simd.i32x4.xor(d, a), "\x02\x03\x00\x01\x06\x07\x04\x05\x0a\x0b\x08\x09\x0e\x0f\x0c\x0d"
+  );
+  let c = simd.i32x4.add(c, d);
+  let b = blake3.turned(simd.i32x4.xor(b, c), 12);
+  let a = simd.i32x4.add(simd.i32x4.add(a, y), b);
+  let d = blake3.placed(
+    simd.i32x4.xor(d, a), "\x01\x02\x03\x00\x05\x06\x07\x04\x09\x0a\x0b\x08\x0d\x0e\x0f\x0c"
+  );
+  let c = simd.i32x4.add(c, d);
+  let b = blake3.turned(simd.i32x4.xor(b, c), 7);
+  blake3.Rows.rows(a, b, c, d)
+}
+// `r` rounds. `x0` has the words 0, 2, 4 and 6 of the block, `y0` 1, 3, 5 and 7, and `x1` and `y1` the same of the second half; the next round has
+// them in another order.
+fn blake3.rounds_of_one(
+  r: i64, a: simd.i32x4, b: simd.i32x4, c: simd.i32x4, d: simd.i32x4, x0: simd.i32x4,
+  y0: simd.i32x4, x1: simd.i32x4, y1: simd.i32x4
+) -> blake3.Rows decreases r {
+  let rows(a, b, c, d) = blake3.columns(a, b, c, d, x0, y0);
+  // The diagonals become columns, and columns again.
+  let b = blake3.placed(b, "\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x00\x01\x02\x03");
+  let c = blake3.placed(c, "\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x00\x01\x02\x03\x04\x05\x06\x07");
+  let d = blake3.placed(d, "\x0c\x0d\x0e\x0f\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b");
+  let rows(a, b, c, d) = blake3.columns(a, b, c, d, x1, y1);
+  let b = blake3.placed(b, "\x0c\x0d\x0e\x0f\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b");
+  let c = blake3.placed(c, "\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x00\x01\x02\x03\x04\x05\x06\x07");
+  let d = blake3.placed(d, "\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x00\x01\x02\x03");
+  if 1 < r {
+    blake3.rounds_of_one(
+      r - 1, a, b, c, d,
+      simd.i32x4.or(
+        blake3.placed(x0, "\x04\x05\x06\x07\xff\xff\xff\xff\xff\xff\xff\xff\x08\x09\x0a\x0b"),
+        blake3.placed(y0, "\xff\xff\xff\xff\x04\x05\x06\x07\x0c\x0d\x0e\x0f\xff\xff\xff\xff")
+      ),
+      simd.i32x4.or(
+        simd.i32x4.or(
+          blake3.placed(x0, "\x0c\x0d\x0e\x0f\xff\xff\xff\xff\x00\x01\x02\x03\xff\xff\xff\xff"),
+          blake3.placed(x1, "\xff\xff\xff\xff\x04\x05\x06\x07\xff\xff\xff\xff\xff\xff\xff\xff")
+        ),
+        blake3.placed(y1, "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x08\x09\x0a\x0b")
+      ),
+      simd.i32x4.or(
+        simd.i32x4.or(
+          blake3.placed(y0, "\x00\x01\x02\x03\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"),
+          blake3.placed(x1, "\xff\xff\xff\xff\x08\x09\x0a\x0b\xff\xff\xff\xff\xff\xff\xff\xff")
+        ),
+        blake3.placed(y1, "\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x03\x0c\x0d\x0e\x0f")
+      ),
+      simd.i32x4.or(
+        simd.i32x4.or(
+          blake3.placed(y0, "\xff\xff\xff\xff\x08\x09\x0a\x0b\xff\xff\xff\xff\xff\xff\xff\xff"),
+          blake3.placed(x1, "\xff\xff\xff\xff\xff\xff\xff\xff\x0c\x0d\x0e\x0f\x00\x01\x02\x03")
+        ),
+        blake3.placed(y1, "\x04\x05\x06\x07\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff")
+      ),
+    )
+  } else {
+    blake3.Rows.rows(a, b, c, d)
+  }
+}
+fn blake3.four_at(ref s: Str, i: i64) -> simd.i32x4 where 0 <= i, i <= Str.len(s) - 16 {
+  simd.i32x4.of_bytes(simd.u8x16.load_str(s, i))
+}
+// Appends the value of the node with the block of 64 bytes at `i`, of which `size` count.
+fn blake3.one(
+  ref before: Str, ref block: Str, i: i64, count: i64, size: i64, flags: i64, out: Str
+) -> Str
+  where 32 <= Str.len(before), 0 <= i, i <= Str.len(block) - 64 {
+  let p = blake3.four_at(block, i);
+  let q = blake3.four_at(block, i + 16);
+  let r = blake3.four_at(block, i + 32);
+  let s = blake3.four_at(block, i + 48);
+  let x0 = simd.i32x4.or(
+    blake3.placed(p, "\x00\x01\x02\x03\x08\x09\x0a\x0b\xff\xff\xff\xff\xff\xff\xff\xff"),
+    blake3.placed(q, "\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x03\x08\x09\x0a\x0b")
+  );
+  let y0 = simd.i32x4.or(
+    blake3.placed(p, "\x04\x05\x06\x07\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff"),
+    blake3.placed(q, "\xff\xff\xff\xff\xff\xff\xff\xff\x04\x05\x06\x07\x0c\x0d\x0e\x0f")
+  );
+  let x1 = simd.i32x4.or(
+    blake3.placed(r, "\x00\x01\x02\x03\x08\x09\x0a\x0b\xff\xff\xff\xff\xff\xff\xff\xff"),
+    blake3.placed(s, "\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x03\x08\x09\x0a\x0b")
+  );
+  let y1 = simd.i32x4.or(
+    blake3.placed(r, "\x04\x05\x06\x07\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff"),
+    blake3.placed(s, "\xff\xff\xff\xff\xff\xff\xff\xff\x04\x05\x06\x07\x0c\x0d\x0e\x0f")
+  );
+  let c = simd.i32x4.of_bytes(
+    simd.u8x16.load_str("\x67\xe6\x09\x6a\x85\xae\x67\xbb\x72\xf3\x6e\x3c\x3a\xf5\x4f\xa5", 0)
+  );
+  let d = simd.i32x4.of_bytes(
+    simd.i64x2.bytes(
+      simd.i64x2.with_lane(simd.i64x2.splat(count), 1, i64.or(size, i64.shl(flags, 32)))
+    ),
+  );
+  let rows(a, b, c, d) = blake3.rounds_of_one(
+    7, blake3.four_at(before, 0), blake3.four_at(before, 16), c, d, x0, y0, x1, y1
+  );
+  let a = simd.i64x2.of_bytes(simd.i32x4.bytes(simd.i32x4.xor(a, c)));
+  let b = simd.i64x2.of_bytes(simd.i32x4.bytes(simd.i32x4.xor(b, d)));
+  let out = text.push_word(text.push_word(out, simd.i64x2.lane(a, 0)), simd.i64x2.lane(a, 1));
+  text.push_word(text.push_word(out, simd.i64x2.lane(b, 0)), simd.i64x2.lane(b, 1))
 }
 
 // ----- Eight blocks from the input -----
@@ -480,14 +605,14 @@ fn blake3.free_node(n: blake3.Node) -> Unit {
   Str.drop(block)
 }
 
-// The block of `size` bytes at `i` in all lanes; lane `j` counts `count + j * step`. The second half of the state is only for the
-// root.
+// The block of `size` bytes at `i` in all lanes; lane `j` counts `count + j`. For more than 32 bytes of the root, which has the second half of the
+// state too.
 fn blake3.once(
-  ref before: Str, ref block: Str, i: i64, count: i64, step: i64, size: i64, flags: i64
+  ref before: Str, ref block: Str, i: i64, count: i64, size: i64, flags: i64
 ) -> I32s(128)
   where 32 <= Str.len(before), 0 <= i, i <= Str.len(block) - 64 {
   let m = blake3.fill(blake3.fill(blake3.memory(), 0, block, i), 8, block, i + 32);
-  let v = blake3.begin(blake3.fill(blake3.memory(), 0, before, 0), count, step, size, flags);
+  let v = blake3.begin(blake3.fill(blake3.memory(), 0, before, 0), count, 1, size, flags);
   let v = blake3.fold(blake3.rounds(m, 0, v), 0);
   let _ = I32s.drop(m);
   v
@@ -497,8 +622,7 @@ fn blake3.once(
 fn blake3.push_value(out: Str, n: blake3.Node) -> Str {
   let node(before, block, count, size, flags) = n;
   let out = if 32 <= Str.len(before) && 64 <= Str.len(block) {
-    let v = blake3.once(before, block, 0, count, 0, size, flags);
-    blake3.push_values(out, v, 1)
+    blake3.one(before, block, 0, count, size, flags, out)
   } else {
     out
   };
@@ -514,8 +638,9 @@ fn blake3.chunk(
   where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
   let flags2 = if first { i64.or(flags, blake3.chunk_start()) } else { flags };
   if 64 < end - i && i < end && 32 <= Str.len(before) {
-    let v = blake3.once(before, s, i, count, 0, 64, flags2);
-    blake3.chunk(s, i + 64, end, blake3.push_values(text.clear(before), v, 1), false, count, flags)
+    let value = blake3.one(before, s, i, count, 64, flags2, text.with_capacity(32));
+    let _ = Str.drop(before);
+    blake3.chunk(s, i + 64, end, value, false, count, flags)
   } else {
     let block = blake3.push_zeros(text.slice(s, i, end), 64);
     blake3.Node.node(before, block, count, end - i, i64.or(flags2, blake3.chunk_end()))
@@ -734,10 +859,11 @@ fn blake3.add_before(v: I32s(128), ref before: Str, k: i64) -> I32s(128)
 fn blake3.push_root(out: Str, ref n: blake3.Node, count: i64, left: i64) -> Str
   decreases left + 512 {
   if 0 < left && left <= 0x1000000000000000 && 32 <= Str.len(n.before) && 64 <= Str.len(n.block) {
-    let v = blake3.once(n.before, n.block, 0, count, 1, n.size, i64.or(n.flags, blake3.root()));
+    let flags = i64.or(n.flags, blake3.root());
     if left <= 32 {
-      blake3.push_values(out, v, 1)
+      blake3.one(n.before, n.block, 0, count, n.size, flags, out)
     } else {
+      let v = blake3.once(n.before, n.block, 0, count, n.size, flags);
       let v = blake3.add_before(v, n.before, 0);
       let a = blake3.push_rows("", v, 0, 8);
       let b = blake3.push_rows("", v, 8, 8);

@@ -28,7 +28,7 @@ const ADDRESS_LENGTH: i64 = 32;
 
 /// One operand of an operation, from the builtin's runtime arguments.
 #[derive(Clone, Copy)]
-enum A {
+pub(crate) enum A {
     /// This number.
     K(i64),
     /// The argument, a number or a handle.
@@ -230,8 +230,6 @@ const BUILTINS: &[Builtin] = &[
     op("hard.processor_once", 0, 0, No, SysOp::Processor, &[], Value),
     op("hard.cipher_once", 10, 6, No, SysOp::Cipher, &[Data(0, 0), V(1), Data(2, 0), At(3, 4), V(5)], Filled(3)),
     op("hard.multiply_once", 9, 5, No, SysOp::Multiply, &[Data(0, 0), Data(1, 0), At(2, 3), V(4)], Filled(0)),
-    op("hard.digest_once", 8, 4, No, SysOp::Digest, &[Data(0, 0), At(1, 2), V(3)], Filled(0)),
-    op("hard.digest_text_once", 7, 4, No, SysOp::Digest, &[Data(0, 0), At(1, 2), V(3)], Filled(0)),
     op("task.mask_once", 2, 2, No, SysOp::Sigmask, &[V(0), Data(1, 0), K(0), K(8)], Done),
     op("task.signal_once", 1, 1, Outside, SysOp::Sigwait, &[Data(0, 0), K(0), K(0), K(8)], Value),
     op("net.blocking_once", 2, 2, No, SysOp::Nonblock, &[V(0), K(NONBLOCK), Data(1, 0)], Done),
@@ -287,7 +285,7 @@ fn data(block: &Expr, offset: Expr) -> Expr {
     add(add(block.clone(), int(STR_BYTES)), offset)
 }
 
-fn operand(a: A, v: &[Expr]) -> Expr {
+pub(crate) fn operand(a: A, v: &[Expr]) -> Expr {
     match a {
         K(n) => int(n),
         V(i) => v[i].clone(),

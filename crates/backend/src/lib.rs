@@ -148,7 +148,7 @@ pub use stack::StackUse;
 pub use vow_core::workers::Workers;
 
 pub use interp::{interpret, Exit, HostCall, Interpreter, Run, ValidProgram, DEFAULT_MAX_MEMORY, DEFAULT_SECRET};
-pub use library::{Kind, Library};
+pub use library::{lent_memory, Kind, Library};
 pub use world::{Connection, Event, World};
 
 /// Why a program was rejected or could not be run or compiled.
@@ -311,7 +311,8 @@ pub struct Options {
     /// 32 bits. With checks, optimised code traps for one that does not fit; without, it is cut
     /// to 32 bits, so such an access may reach other data of the program, but nothing else.
     ///
-    /// Has no effect with `optimize: false`: that code always checks.
+    /// Has no effect with `optimize: false`: that code always checks. A library to which C lends memory ([`lent_memory`]) has no
+    /// checks, whatever this says.
     pub bounds_checks: bool,
     /// The vector instructions that optimised code may use. None with `bounds_checks`, as a
     /// vector loop makes one access of many.
@@ -451,7 +452,7 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
     options.nothing_compared();
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::Wasm, options.workers)?;
-        let bare = validated.uses.crypt().then(|| crypt::without(program));
+        let bare = validated.uses.crypt().then(|| crypt::without(program, keeps_vectors(options)));
         let program = bare.as_ref().unwrap_or(program);
         if bare.is_some() {
             validated = check::validate_for(program, Target::Wasm, options.workers)?;
@@ -587,6 +588,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         counts: options.counts,
         workers: options.workers,
         memory: None,
+        shuffle: keeps_vectors(options),
     };
     let arm = |origin: Vec<u32>, emit: &dyn Fn(&Nested) -> Result<Native, BackendError>| match os {
         a64rt::Os::Linux => nested(origin, options).emit(emit),
@@ -696,11 +698,15 @@ fn as_given(program: &Program) -> Vec<u32> {
     (0..program.funcs.len() as u32).collect()
 }
 
+/// Whether an operation on vectors that is written in the program becomes instructions on vectors, and no loop.
+fn keeps_vectors(options: &Options) -> bool {
+    options.optimize && !options.bounds_checks && matches!(options.vectors, Vectors::Base | Vectors::Auto | Vectors::Avx2)
+}
+
 /// `program` without the operations on vectors that are written in it, where its code must not have any: when it is
 /// not optimised, without vectors, and with a check of every access. `None`: it stays as it is.
 fn vectors_go_first(program: &Program, validated: &check::Validated, options: &Options) -> Option<Program> {
-    let vectors = options.optimize && !options.bounds_checks && matches!(options.vectors, Vectors::Base | Vectors::Auto | Vectors::Avx2);
-    if validated.uses.simd && !vectors {
+    if validated.uses.simd && !keeps_vectors(options) {
         simd::scalar::scalar(program)
     } else {
         None
