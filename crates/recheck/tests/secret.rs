@@ -1,4 +1,4 @@
-//! The secret of the maps (`table.secret0` to `table.secret4` in `std/table.vow`) is a `builtin fn`
+//! The secret of the maps (`table.secret0` to `table.secret4` in `std/table/key.vow`) is a `builtin fn`
 //! without a body and without a law: both checkers let a proof say that two calls are equal, and
 //! neither lets one say what a call is, so what is proved holds for any numbers the process draws.
 
@@ -19,7 +19,7 @@ fn elaborate(src: &str) -> Result<(Vec<Decl>, Rechecker), (&'static str, String)
     let mut env = Env::new();
     let mut rc = Rechecker::new();
     let mut files = std_sources();
-    for f in ["std/eq.vow", "std/vec.vow", "std/option.vow", "std/table.vow"] {
+    for f in ["std/eq.vow", "std/vec.vow", "std/option.vow", "std/table/key.vow", "std/table.vow"] {
         files.push((std::fs::read_to_string(common::repo().join(f)).expect(f), true));
     }
     for (i, (s, b)) in files.iter().enumerate() {

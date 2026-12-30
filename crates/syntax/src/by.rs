@@ -56,6 +56,11 @@ impl Defaults {
 }
 
 impl Globals {
+    /// Whether a file of the program has the function `what` that stands behind a `by`.
+    pub(crate) fn has(&self, what: &str) -> bool {
+        self.interface_function(what).is_some() || self.file_of(what).is_some()
+    }
+
     /// The declarations with a parameter that has a `by`, in the order of their names: the function behind each, and the most
     /// arguments of a call that leaves these out, when it begins with a type and when it does not. For the test of
     /// [`crate::ASKING`].

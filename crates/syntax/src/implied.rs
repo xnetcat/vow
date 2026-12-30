@@ -814,8 +814,18 @@ impl Completer<'_> {
             let (_, facts, first) = i.counts();
             left = d.left_out(args.len(), (first, facts), by_type && (first == 0 || i.first_is_type)).unwrap_or(left);
         }
+        // Where the first ones are left out and all others are there, those of the first that have a `by` take it when nothing shows
+        // them. No file needs to have what is behind it as long as something does.
+        let all_there = first > 0;
+        let by: Vec<(usize, String)> = defaults
+            .iter()
+            .flat_map(|d| &d.by)
+            .filter(|(at, what)| if all_there { *at < first && self.globals.has(what) } else { left.by })
+            .cloned()
+            .collect();
+        left.by = !by.is_empty();
         args.splice(0..0, (0..left.first).map(|_| Expr { kind: ExprKind::LeftOut, span: callee }));
-        for (at, what) in defaults.iter().flat_map(|d| &d.by).filter(|_| left.by) {
+        for (at, what) in &by {
             let e = self.by_instance(what, callee);
             if *at < left.first {
                 args[*at] = e;
@@ -827,7 +837,6 @@ impl Completer<'_> {
         args.extend((0..left.last).map(|_| Expr { kind: ExprKind::Auto, span: Span::new(whole.file, at, at) }));
         // Who writes the names of arguments wants to see them.
         let could = if names.is_empty() { i.first as usize } else { 0 };
-        let by = defaults.filter(|_| left.by).map(|d| d.by.as_slice()).unwrap_or_default();
         self.notes.arguments(args, callee, left, could, whole.end, &|at| {
             by.iter().find(|(i, _)| *i == at).map_or_else(String::new, |(_, what)| by::text(what, self.globals))
         });

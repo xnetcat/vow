@@ -161,7 +161,7 @@ in one word, at most three quarters full; removing a key moves later entries of 
 there are no marks for removed keys.
 
 *The hash* takes a secret: five numbers that the process draws once, before `main` and before any other
-thread starts (`table.secret0` to `table.secret4` in `std/table.vow`). Strings are hashed with
+thread starts (`table.secret0` to `table.secret4` in `std/table/key.vow`). Strings are hashed with
 SipHash-1-3 keyed by words 3 and 4; a number `x` with `a = x + s0; b = (a ^ a >>> 32) * (s1 | 1);
 h = (b ^ b >>> 32) * (s2 | 1)`, which is a bijection, so different numbers have different hashes. The
 search for a key starts at the slot that the high half of the hash gives. Someone who chooses keys and

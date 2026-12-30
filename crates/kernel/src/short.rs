@@ -24,7 +24,7 @@ use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
-use crate::instances::{about, asked_of, by_instance, instance, mark, Ready};
+use crate::instances::{about, asked, asked_of, by_instance, instance, mark, Ready};
 use crate::laws::{Of, Param};
 use crate::needed::mentions;
 use crate::operators::{operand, operands, place_of, Before, EQUAL, SHOW};
@@ -72,6 +72,8 @@ pub(crate) struct Asking<'a> {
     pub args: &'a [(&'a TermRef, Span)],
     /// Which of the arguments left out the expected type said.
     pub by_goal: &'a [bool],
+    /// Which of the arguments left out are functions of an instance for a parameter with a `by`.
+    pub instances: &'a [bool],
 }
 
 /// A call whose first arguments are being found.
@@ -103,6 +105,8 @@ pub(crate) struct Followed {
     pub rest: Vec<(TermRef, (Mult, V))>,
     /// Which of those left out the expected type says.
     pub by_goal: Vec<bool>,
+    /// Which of them are functions of an instance for a parameter with a `by`.
+    pub instances: Vec<bool>,
 }
 
 /// A parameter of a function type.
@@ -393,7 +397,7 @@ impl Checker<'_> {
                 }
             }
         }
-        Ok(Followed { first, rest, by_goal: call.by_goal })
+        Ok(Followed { first, rest, by_goal: call.by_goal, instances: call.instances })
     }
 
     /// Finds the members of instances among the arguments left out of `call` whose types are known.
@@ -491,8 +495,19 @@ impl Checker<'_> {
         let mut mentioned = Vec::new();
         self.mentioned_in(d, &dom.ty, m, &mut mentioned);
         mentioned.retain(|k| *k < m && mark(call.args[*k].0).is_none());
-        let asked = (0..m).filter_map(|k| Some((about(call.args, k)?, mark(call.args[k].0)?)));
-        for (_, member) in asked.filter(|(of, _)| mentioned.contains(of) && !call.by_goal.get(*of).copied().unwrap_or(false)) {
+        let mut asked: Vec<(usize, Name)> = (0..m).filter_map(|k| Some((about(call.args, k)?, mark(call.args[k].0)?.clone()))).collect();
+        // A parameter with a `by` takes the function of the type that is in its own.
+        for (k, (arg, _)) in call.args.iter().enumerate() {
+            let Some(of) = by_instance(arg).filter(|_| k >= m || call.instances.get(k).copied().unwrap_or(false)) else { continue };
+            let members = self.members_behind(of);
+            let mut about = Vec::new();
+            if let Some(p) = self.parameter(call.ty, places(k)).filter(|_| !members.is_empty()) {
+                self.mentioned_in(d, &p.ty, m, &mut about);
+            }
+            about.retain(|k| mark(call.args[*k].0).is_none() && by_instance(call.args[*k].0).is_none());
+            asked.extend(about.iter().flat_map(|k| members.iter().map(|member| (*k, member.clone()))));
+        }
+        for (_, member) in asked.iter().filter(|(of, _)| mentioned.contains(of) && !call.by_goal.get(*of).copied().unwrap_or(false)) {
             let Some(c) = converted.iter().find(|c| self.has_own(ctx, &c.from, member) && self.has_own(ctx, &c.to, member)) else {
                 continue;
             };
@@ -514,6 +529,23 @@ impl Checker<'_> {
             self.converted.extend(converted.into_iter().map(|c| Converted { at: call.span, ..c }));
         }
         Ok(())
+    }
+
+    /// The members that `of`, which stands for an argument with a `by`, takes for the type of the parameter: the one that it
+    /// calls, or those that the function behind `by` asks for.
+    fn members_behind(&self, of: &TermRef) -> Vec<Name> {
+        let mut called = of;
+        while let Term::Lam { body, .. } = &**called {
+            called = body;
+        }
+        let Term::Global { name, .. } = spine(called).0 else { return Vec::new() };
+        let f = self.ev.g.get(name).and_then(|g| g.decl.as_deref()).and_then(|d| d.fns().find(|f| f.name == *name).cloned());
+        let asked: Vec<Name> = f.iter().flat_map(|f| &f.params).filter_map(|p| asked(&p.name).map(Name::from)).collect();
+        if asked.is_empty() {
+            vec![name.clone()]
+        } else {
+            asked
+        }
     }
 
     /// Checks `t`, a member of an instance, as an argument. One of a type with parameters is written as
@@ -1240,7 +1272,7 @@ impl Checker<'_> {
 
 impl Call<'_> {
     fn asking(&self) -> Asking<'_> {
-        Asking { span: self.span, head: self.head, ty: &self.ty, args: self.args, by_goal: &self.by_goal }
+        Asking { span: self.span, head: self.head, ty: &self.ty, args: self.args, by_goal: &self.by_goal, instances: &self.instances }
     }
 
     /// The values of the arguments before number `i`: a place for one that is not known.

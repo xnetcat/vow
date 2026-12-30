@@ -166,6 +166,8 @@ pub(crate) struct Members<'a> {
     ready: Vec<Option<Ready>>,
     /// Which of the arguments left out the expected type said, and no argument.
     by_goal: Vec<bool>,
+    /// Which of them are functions of an instance for a parameter with a `by`.
+    instances: Vec<bool>,
     /// For each argument that is a mark the argument whose type it is about; empty when there is no mark.
     about: Vec<Option<usize>>,
     /// The type that the marks after it are about.
@@ -179,18 +181,19 @@ impl<'a> Members<'a> {
     pub(crate) fn new((span, head, ty): (Span, &'a Term, &V), args: &'a [(&'a TermRef, Span)], ready: Vec<Option<Ready>>) -> Self {
         let marks = args.iter().any(|(a, _)| mark(a).is_some());
         let about = if marks { (0..args.len()).map(|i| mark(args[i].0).and_then(|_| about(args, i))).collect() } else { Vec::new() };
-        Members { span, head, ty: ty.clone(), args, ready, by_goal: Vec::new(), about, of: None, type_before: None }
+        Members { span, head, ty: ty.clone(), args, ready, by_goal: Vec::new(), instances: Vec::new(), about, of: None, type_before: None }
     }
 
     /// Takes what [`Checker::follow`] found.
     #[inline(never)]
     pub(crate) fn follow(&mut self, found: Followed) {
         let ready = found.first.into_iter().chain(found.rest.into_iter().map(|(t, _)| t));
-        (self.ready, self.by_goal) = (ready.map(|term| Some(Ready { term, taken_as: None })).collect(), found.by_goal);
+        self.ready = ready.map(|term| Some(Ready { term, taken_as: None })).collect();
+        (self.by_goal, self.instances) = (found.by_goal, found.instances);
     }
 
     pub(crate) fn call(&self) -> Asking<'_> {
-        Asking { span: self.span, head: self.head, ty: &self.ty, args: self.args, by_goal: &self.by_goal }
+        Asking { span: self.span, head: self.head, ty: &self.ty, args: self.args, by_goal: &self.by_goal, instances: &self.instances }
     }
 
     /// Whether the marks after argument `i` are about it.
@@ -563,6 +566,25 @@ impl Checker<'_> {
         matches!(&*rest, Val::Pi(Mult::Ghost, ..))
     }
 
+    /// The functions of the interface `name` without its laws, as they are written there.
+    fn functions_of(&self, name: &str) -> Vec<String> {
+        let mut own: Vec<(u32, String)> = self
+            .ev
+            .g
+            .names()
+            .filter_map(|n| {
+                let member = n.strip_prefix(name)?.strip_prefix('.').filter(|m| !m.contains('.'))?;
+                let g = self.ev.g.get(n)?;
+                let Decl::Fn(f) = g.decl.as_deref()? else { return None };
+                let proves = matches!(&*f.ret, Term::Eq { .. });
+                (!proves).then(|| (f.span.start, member.to_string()))
+            })
+            .collect();
+        own.sort();
+        own.dedup();
+        own.into_iter().map(|(_, m)| m).collect()
+    }
+
     fn no_instance<T>(&mut self, ctx: &Ctx, ty: &V, member: &str, span: Span) -> R<T> {
         let interface = member.rsplit_once('.').map_or(member, |(i, _)| i);
         let shown = self.show(ctx, ty);
@@ -583,9 +605,24 @@ impl Checker<'_> {
             }
             Val::Neu(Head::Global(d), sp) => {
                 let of = if sp.is_empty() { d.to_string() } else { format!("{d}(..)") };
-                format!(
-                    "hint: write `instance {interface}({of}) by derive`, or with the functions between `{{` and `}}`, in the file of `{d}` or in that of `{interface}`, before this"
-                )
+                let file = |name: &str| Some(self.ev.g.get(name)?.decl.as_ref()?.span().file);
+                if file(d) != Some(span.file) && file(member) != Some(span.file) {
+                    format!(
+                        "hint: `instance {interface}({of})` stands in the file of `{d}` or in that of `{interface}`; where neither is yours, declare a type of your own around `{of}`"
+                    )
+                } else if OPERATED.contains(&interface) {
+                    format!(
+                        "hint: write `instance {interface}({of}) by derive`, or with the functions between `{{` and `}}`, in the file of `{d}` or in that of `{interface}`, before this"
+                    )
+                } else {
+                    let own = self.functions_of(interface);
+                    let has: Vec<String> = own.iter().map(|m| format!("`{d}.{m}`")).collect();
+                    format!(
+                        "hint: write `instance {interface}({of}) {{ .. }}` before this, or `instance {interface}({of}) by derive` if there is {}; `derive ({})` after the type writes those that it knows",
+                        has.join(", "),
+                        own.join(", ")
+                    )
+                }
             }
             _ => "hint: only a type with a name has instances; declare one around this".to_string(),
         };

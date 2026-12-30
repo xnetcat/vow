@@ -683,7 +683,7 @@ A proc can reach the system it runs on only through procs of the library, an `ex
 A proc reaches what every proc reaches that its text mentions: called, given to
 another proc or stored, also in a branch that is never taken. So the answer can say too much, but never too little. A proc that
 comes in as an argument counts where it is mentioned, not where it is called. A file or connection counts where it is opened, not
-where it is used; `fs.open_with` with flags that are not a number in the call counts as reading and writing. The secret of the maps (`std/table.vow`),
+where it is used; `fs.open_with` with flags that are not a number in the call counts as reading and writing. The secret of the maps (`std/table/key.vow`),
 which each process draws when it starts, does not count.
 
 **Limits.** With a line `allow KIND..` in `vow.pkg`, `vow check`, `build` and `run` refuse a program of this package that
@@ -1592,12 +1592,15 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
    - A call leaves out all parameters with `by` or none. What it says already goes first: with `g` arguments it means what 3.7 says when that fits. Otherwise, for `n` parameters, `k` facts,
      the first `m` that follow and `d` with a `by`, it leaves those out when `n - d - k <= g <= n - d` and `m` is 0 or the first argument is a type, as in `sort.vec(Str, v)`. When the first
      argument is no type, it leaves out the first `m`, too, and `d` are the ones behind these.
+   - `T` is found where the member has it in the type of a parameter or of its result: `c: (ref v: vec.Vec(T)) -> Bool by All.all` takes that of `Bool` for a `vec.Vec(Bool)`. When the arguments are of two types with an
+     instance each, such as a refinement and its base, the call is `E1127` as with `where T: Rank`.
    - A parameter with `by` among the first `m` comes from the other arguments where they show it, so `ordmap.right_new()` takes the instance and a law about `m` the order of `m`. What the call is
      expected to give decides it only for a `ghost` one. `ordmap.new()` where a map in another order is expected is an error (`E2002`), and never takes that order without a word.
    - What stands there is checked like an argument that the program writes. A type without the instance is `E1128`. The parameter is no condition: `fn all(ghost T: Own, v: vec.Vec(T))` needs
      `where T: std.Ord` to call `sort.vec(v)`.
    - It is no default value (3.7): only the type of the parameter decides it, and there is one instance for a type. After `by` anything else is `E1122`. The files that call such a function do not need to
-     import the module of the interface; a file that calls one of the library `by` an interface of the operators has their module.
+     import the module of the interface; a file that calls one of the library `by` an interface of the operators has their module. The file is searched for such calls before it is
+     read, so one with a type of another file in small letters in front, `sort.vec(app.id, v)`, is not seen, and is `E1121` if nothing else needs the module: write `sort.vec(v)`, or `import "std/operators.vow";`.
 
 ```vow
 import "std/ordmap.vow";
@@ -2784,6 +2787,10 @@ statement is compared.
 Where a first argument is left out (3.7), the text does not say its value. The comparison does not look at the value that the
 elaborator found. It appears in the types of the other arguments, and both checkers check those.
 
+A function that a call leaves to an instance (5.14) is in no text and in no type, so it is compared wherever its parameter stands: with the function that the
+instance has for the type in the parameter, or, for one of the first arguments that another argument shows, with the one that is shown. A `ghost` one that no argument
+shows can be what the call was expected to give. If it is not that of the instance, or if its type is not found, `vow check` lists the statement as not compared.
+
 Whether `a.b` is a field or a function `a.b` of another file depends on the imports (3.5), which this parser does not follow. Where both
 are there, the path is listed as not compared.
 
@@ -3793,6 +3800,13 @@ fn std.cmp_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) ->
 fn std.cmp_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(i64, std.cmp_str_from(a, b, i, lo), if i < Str.len(b) { -1 } else if i < Str.len(a) { 1 } else { 0 }) where !(i < Str.len(a) && i < Str.len(b))  // `std.cmp_str_from` where one of the two ends at `i`
 fn std.cmp_str_from_sign(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, b, i, lo) == -std.cmp_str_from(b, a, i, lo) decreases Str.len(a) - i  // the other way round `std.cmp_str` has the other sign
 fn std.cmp_str_from_trans(ref a: Str, ref b: Str, ref c: Str, i: i64, ghost lo: 0 <= i) -> std.cmp_str_from(a, c, i, lo) <= 0 where ab: std.cmp_str_from(a, b, i, lo) <= 0, bc: std.cmp_str_from(b, c, i, lo) <= 0 decreases Str.len(a) - i  // `std.cmp_str` is transitive
+fn std.le_str_from(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> Bool decreases Str.len(a) - i  // `a <= b` from byte `i` on, without three results
+fn std.le_step(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(Bool, std.le_str_from(a, b, i, lo), std.le_str_from(a, b, i + 1, auto)) where ha: i < Str.len(a), hb: i < Str.len(b), Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb)  // `std.le_str_from` where the bytes are equal
+fn std.le_differ(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(Bool, std.le_str_from(a, b, i, lo), Str.byte(a, i, lo, ha) < Str.byte(b, i, lo, hb)) where ha: i < Str.len(a), hb: i < Str.len(b), !(Str.byte(a, i, lo, ha) == Str.byte(b, i, lo, hb))  // where they differ
+fn std.le_ends(ghost a: Str, ghost b: Str, ghost i: i64, ghost lo: 0 <= i) -> Eq(Bool, std.le_str_from(a, b, i, lo), !(i < Str.len(a))) where !(i < Str.len(a) && i < Str.len(b))  // and at the end of one
+fn std.le_str_from_is(ref a: Str, ref b: Str, i: i64, ghost lo: 0 <= i) -> Eq(Bool, std.cmp_str_from(a, b, i, lo) <= 0, std.le_str_from(a, b, i, lo)) decreases Str.len(a) - i  // the two agree
+fn std.le_str_short(ref a: Str, ref b: Str) -> Bool  // what runs for `std.le_str` where this module is
+compile fn std.le_str_is(ref a: Str, ref b: Str) -> Eq(Bool, std.le_str(a, b), std.le_str_short(a, b))  // why it may
 fn std.or_true(ghost p: Bool) -> p || true  // a part of the proofs of `by derive` (5.14), like those that follow
 fn std.clause(ghost goal: Bool, ghost x: Bool, ghost y: Bool, ghost p: !x || !y || goal, ghost h: x, ghost k: y) -> goal  // a law from its clause and its conditions
 fn std.order_by(ab: Bool, ba: Bool, rest: Bool) -> Bool  // the order of two values from that of their first fields, both ways, and that of the rest

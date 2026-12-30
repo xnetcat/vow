@@ -226,14 +226,16 @@ pub const HASHES: &[&str] = &[
     "table.hash_",
     "table.probe",
     "table.slot_of",
-    "i64.table.Key.hash",
-    "Bool.table.Key.hash",
-    "Str.table.Key.hash",
     "ui.slot",
     "html.key_text",
     "draw.home",
     "dom.hash",
 ];
+
+/// Whether the function `n` of the library is one of [`HASHES`], or gives the hash of a key: `i64.table.Key.hash`.
+pub fn gives_hash(n: &str) -> bool {
+    HASHES.iter().any(|h| n.starts_with(h)) || n.ends_with(".table.Key.hash")
+}
 
 /// Types of the library in whose values such a number is, besides `table.Table`: whoever opens one can read it.
 pub const HOLDERS: &[&str] = &["draw.Kid", "draw.Local", "draw.Back", "dom.Out", "parts.Page", "parts.Entry"];
@@ -263,7 +265,7 @@ fn hashes(effects: &Effects, checked: &Checked, name: &Name) -> Hashes {
     }
     let makes_one = |n: &str| match of(n) {
         Some(g) if !effects.is_library(g.span.file) => n.ends_with(".hash"),
-        _ => HASHES.iter().any(|h| n.starts_with(h)),
+        _ => gives_hash(n),
     };
     let global = |t: &Term| match t {
         Term::Global { name, .. } => Some(name.clone()),

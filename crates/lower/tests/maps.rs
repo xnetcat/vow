@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use std::collections::HashMap;
 
-const FILES: [&str; 5] = ["std/vec.vow", "std/option.vow", "std/table.vow", "std/map.vow", "std/intmap.vow"];
+const FILES: [&str; 6] = ["std/vec.vow", "std/option.vow", "std/table/key.vow", "std/table.vow", "std/map.vow", "std/intmap.vow"];
 
 /// The sizes to go to, one after the other. The index is full at 3/4 of a power of two, a
 /// vector at one.

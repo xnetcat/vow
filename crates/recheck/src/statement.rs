@@ -1277,11 +1277,13 @@ where
         let fits = args.len() == first + given.len() + facts;
         // With a type in front none of the first ones is left out.
         match left {
-            Some(left) if !fits || first > left.first => return self.by_instances(&name, &left, (&names, &given), &args),
+            Some(left) if !fits || first > left.first => {
+                return self.by_instances(&name, &left, (&names, &given), (&args, wrapped));
+            }
             None if !fits => return false,
             _ => {}
         }
-        if !self.fit(&names, &name, first) {
+        if !self.fit(&names, &name, first) || !self.first_by((&name, first, wrapped), (&given, &[]), &args) {
             return false;
         }
         let (rest, last) = args[first..].split_at(given.len());
@@ -1435,7 +1437,7 @@ where
     }
 
     /// Whether a value of the type `ty` shows the variable `name`.
-    fn shows(&self, ty: &Expr, name: &str) -> bool {
+    pub(crate) fn shows(&self, ty: &Expr, name: &str) -> bool {
         let arrows = |params: &[Written], to: Option<&Expr>| {
             for p in params {
                 if self.shows(&p.ty, name) {

@@ -124,7 +124,7 @@ impl<'s> Statements<'s> {
         out
     }
 
-    fn member(&self, name: &str) -> Option<Full<'_, 's>> {
+    pub(crate) fn member(&self, name: &str) -> Option<Full<'_, 's>> {
         let (interface, m) = name.rsplit_once('.')?;
         let of = self.interface(interface)?;
         let member = of.members.iter().find(|x| x.name == m)?;
@@ -444,7 +444,7 @@ where
             return Some(self.is_noted(answer, || is_open_for(&full.name)));
         }
         let first = self.parameters(&full.name)?.checked_sub(own.len())?;
-        let call = Short { name: &full.name, first, given, core: own, wrapped };
+        let call = Short { name: &full.name, first, given, by: &[], core: own, wrapped };
         Some(self.shows_left_out(&call, 0, &want, || is_open_for(&full.name)))
     }
 
@@ -472,7 +472,7 @@ where
                 }
                 None => return true,
             };
-            let call = Short { name, first: all, given, core: &args[all..], wrapped };
+            let call = Short { name, first: all, given, by: &[], core: &args[all..], wrapped };
             self.shows_left_out(&call, *i, &args[*i], note)
         })
     }

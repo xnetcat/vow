@@ -26,7 +26,8 @@ proc total(r: chan.Receiver(i64)) -> i64 {
 }
 ";
 
-const LIBRARY: [&str; 7] = ["std/option.vow", "std/vec.vow", "std/u8.vow", "std/chan.vow", "std/shared.vow", "std/arc.vow", "std/box.vow"];
+const LIBRARY: [&str; 8] =
+    ["std/option.vow", "std/vec.vow", "std/table/key.vow", "std/u8.vow", "std/chan.vow", "std/shared.vow", "std/arc.vow", "std/box.vow"];
 
 fn files(body: &str) -> Vec<&str> {
     LIBRARY.into_iter().chain([body]).collect()

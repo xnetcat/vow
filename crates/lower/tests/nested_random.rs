@@ -469,10 +469,11 @@ const NUMBERS: &str = "
 type Under(n: i64) = i64 where self in 0..n
 type Around(n: i64) = i64 where -n <= self && self <= n
 ";
-const FILES: [&str; 9] = [
+const FILES: [&str; 10] = [
     "std/option.vow",
     "std/vec.vow",
     "std/fun.vow",
+    "std/table/key.vow",
     "std/u8.vow",
     "std/i8.vow",
     "std/u16.vow",

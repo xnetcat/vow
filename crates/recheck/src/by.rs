@@ -3,11 +3,13 @@
 //! call does not show it, so it is compared with the declaration: the checked term has to have that function there, for the
 //! type in the parameter, and no other one.
 
-use vow_core::{Term, TermRef};
+use vow_core::{Mult, Term, TermRef};
 
 use crate::env::spine;
+use crate::machine::Entry;
 use crate::read::Expr;
-use crate::statement::Look;
+use crate::shown::Short;
+use crate::statement::{at_variable, Look};
 
 /// What a call leaves out that takes what an instance has.
 pub(crate) struct Left {
@@ -47,7 +49,7 @@ where
         name: &str,
         left: &Left,
         (names, given): (&[(usize, &str)], &[&'p Expr<'s>]),
-        args: &[TermRef],
+        (args, wrapped): (&[TermRef], Option<bool>),
     ) -> bool {
         let places: Vec<usize> = (left.first..args.len() - left.facts).filter(|i| left.by.iter().all(|(k, _)| k != i)).collect();
         let Some((params, ..)) = self.written(name) else { return false };
@@ -56,12 +58,50 @@ where
             && places.len() == given.len()
             && args[args.len() - left.facts..].iter().all(|a| self.proved(a))
             && left.by.iter().all(|(i, what)| self.is_instance(what, &args[*i]))
+            && self.first_by((name, left.first, wrapped), (given, &left.by), args)
             && given.iter().zip(&places).all(|(e, i)| self.same(e, &args[*i]));
         // A value was read through a refinement, or a literal is no `i64`: the text does not show the types that are left out.
         if same && left.first > 0 && (self.passed != before || self.wide != wide) {
             self.unsure.push(format!("the type that a call of `{name}` leaves out, which its arguments do not say"));
         }
         same
+    }
+
+    /// Whether those of the `first` arguments that a call of `name` leaves out which have a `by` are what the text says: what
+    /// another argument shows, and the function of the instance where none does. `args` are those of the checked call without
+    /// the ones for members, and `wrapped` is that of [`Short`].
+    pub(crate) fn first_by(
+        &mut self,
+        (name, first, wrapped): (&str, usize, Option<bool>),
+        (given, left): (&[&'p Expr<'s>], &[(usize, String)]),
+        args: &[TermRef],
+    ) -> bool {
+        if first == 0 {
+            return true;
+        }
+        let Some((params, ..)) = self.written(name) else { return false };
+        let by: Vec<_> = params.iter().take(first).enumerate().filter_map(|(i, p)| Some((i, p.by.clone()?))).collect();
+        by.into_iter().all(|(i, what)| {
+            let note = || format!("the function that a call of `{name}` leaves out, which its text does not say");
+            let written = &params[first..params.len() - self.facts_of(name)];
+            if written.iter().any(|p| self.shows(&p.ty, params[i].name)) {
+                // In the checked call those for members stand between the others.
+                let places = self.written_places(name, self.parameters(name).unwrap_or(args.len()));
+                let (Some(all), Some(at)) = (places.get(first), places.get(i)) else { return false };
+                let by: Vec<usize> = left.iter().filter_map(|(k, _)| places.get(*k).copied()).collect();
+                let call = Short { name, first: *all, given, by: &by, core: &args[first..], wrapped };
+                return self.shows_left_out(&call, *at, &args[i], note);
+            }
+            if self.is_instance(&what, &args[i]) {
+                return true;
+            }
+            // An expected type can say what exists only for proofs. What runs is never read off that.
+            let ghost = params[i].mult == Mult::Ghost;
+            if ghost {
+                self.unsure.push(note());
+            }
+            ghost
+        })
     }
 
     /// Whether a call of `name` with `given` arguments, one list, can leave one out that an instance gives. `typed` says that
@@ -78,10 +118,43 @@ where
 
     /// Whether `t` is what the function `what` is for the type that it is about.
     pub(crate) fn is_instance(&mut self, what: &str, t: &TermRef) -> bool {
-        if let Term::Lam { dom, .. } = &**t {
-            return self.is_member_value(t, dom, what);
-        }
         let (head, args) = spine(t);
-        matches!(&*head, Term::Global { name, .. } if **name == *what) && self.without_members(what, args).is_some()
+        if matches!(&*head, Term::Global { name, .. } if **name == *what) {
+            return self.without_members(what, args).is_some();
+        }
+        let Some(of) = self.type_of_instance(what, t) else {
+            self.unsure.push(format!("for which type a call takes `{what}`, which is not found in the types of its parameters"));
+            return true;
+        };
+        self.is_member_value(t, &of, what)
+    }
+
+    /// The type for which `t` is the member `what`: the part of its type that stands where the member has the type parameter,
+    /// `T` in `fn conv(n: i64, ref a: vec.Vec(T)) -> i64`.
+    fn type_of_instance(&mut self, what: &str, t: &TermRef) -> Option<TermRef> {
+        let n = self.parameters(what)?;
+        let first = n.checked_sub(self.all.member(what)?.written().len().checked_sub(1)?)?;
+        let (doms, ret) = self.parts_of(what, n)?;
+        let mut ty = self.type_of(t)?;
+        self.computing(&ty.clone(), None, |_, m, ctx| {
+            for (j, part) in doms[first..].iter().chain([&ret]).enumerate() {
+                let is_last = j + first == n;
+                let whole = m.whnf(ctx, &ty).ok()?;
+                let (dom, cod) = match &*whole {
+                    _ if is_last => (ty.clone(), None),
+                    Term::Pi { dom, cod, .. } => (dom.clone(), Some(cod.clone())),
+                    _ => return None,
+                };
+                let plain = m.whnf(ctx, &dom).ok()?;
+                let idx = u32::try_from(j + first - 1).ok()?;
+                let found = [&dom, &plain].into_iter().find_map(|ty| at_variable(part, idx, ty, 0));
+                if let Some((of, inside)) = found {
+                    return m.outside(of, u32::try_from(inside + j).ok()?).ok()?;
+                }
+                ctx.e.push(Entry { name: "_".into(), ty: dom, mult: Mult::Many, def: None });
+                ty = cod?;
+            }
+            None
+        })?
     }
 }

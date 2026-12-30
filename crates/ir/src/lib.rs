@@ -141,7 +141,7 @@
 //! value: folding it to a number would put the secret into the file. Each word is drawn on
 //! its own, from the system's source for keys (`getrandom`, or the host in WebAssembly, below); without one the program
 //! does not start. The reference interpreter takes fixed numbers unless it is given others.
-//! They are there for hash functions (`std/table.vow`), and what a program does must not depend on them but in time:
+//! They are there for hash functions (`std/table/key.vow`), and what a program does must not depend on them but in time:
 //! that is up to the producer.
 //!
 //! # Host interface

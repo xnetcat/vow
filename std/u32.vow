@@ -8,6 +8,7 @@
 // gets smaller by that (docs/LANGUAGE.md 9.3). In a variable it has 64 bits.
 
 import "std/option.vow";
+import "std/table/key.vow";
 
 type u32 = i64 where self in 0..=4294967295
 
@@ -29,4 +30,11 @@ fn u32.swap(x: u32) -> u32 {
 fn u32.turn(x: u32, n: i64) -> u32 {
   let n = i64.and(n, 31);
   i64.and(i64.or(i64.shl(x, n), i64.shr_u(x, 32 - n)), 4294967295)
+}
+
+// As a key of a hash table it is the number that it is as an `i64`.
+instance table.Key(u32) {
+  fn eq(a, b) { table.same(a, b) }
+  fn hash(a) { table.mix(a) }
+  fn clone(a) { a }
 }

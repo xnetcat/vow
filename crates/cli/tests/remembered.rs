@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use vow_core::Overflow;
 
-use vow_cli::remember::{Contents, Key, Passed, Store, HASHES};
+use vow_cli::remember::{Contents, Key, Passed, Store};
 use vow_cli::{build_test, check_tests, load, new_checker, Target, CACHE_DIR_VAR, FIRST_USER_FILE};
 
 /// `vow test ARGS` in `dir`, which has a cache of its own.
@@ -612,7 +612,7 @@ fn hashes_do_not_leave_the_library_unseen() {
     let loaded = load::load("t.vow", Some(modules), FIRST_USER_FILE).expect("a program");
     let checked = check_tests(new_checker(false, false), &loaded);
     assert!(checked.ok(), "{:?}", checked.diags.first());
-    let is_hash = |n: &str| HASHES.iter().any(|h| n.starts_with(h));
+    let is_hash = vow_cli::remember::gives_hash;
     let mut using = BTreeSet::new();
     for d in checked.checker.env().decls() {
         for f in d.fns() {

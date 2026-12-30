@@ -404,3 +404,180 @@ fn the_module_of_the_operators_is_loaded_when_a_call_asks() {
         assert!(load_module(module, text, 2).files.iter().all(|f| !f.path.ends_with("operators.vow")), "{module}");
     }
 }
+
+/// Two arguments with an instance each: neither order of them decides which one sorts, as with `where T: Rank`.
+#[test]
+fn the_order_of_the_arguments_does_not_choose() {
+    let given = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+type M = i64 where 0 <= self
+instance Rank(i64) { fn le(a, b) { a <= b } }
+instance Rank(M) { fn le(a, b) { b <= a } }
+type Laws(T: Own, le: (ref a: T, ref b: T) -> Bool) { laws(n: i64) }
+fn laws(ghost T: Own) -> Laws(T, fn(ref a, ref b) => Rank.le(a, b)) where T: Rank { Laws.laws(1) }
+fn last(ghost T: Type, a: T, b: T, le: (ref a: T, ref b: T) -> Bool by Rank.le) -> T { if le(a, b) { b } else { a } }
+fn known(ghost T: Type, a: T, b: T, ghost l: Laws(T, fn(ref a, ref b) => Rank.le(a, b)) by laws) -> T where T: Rank { a }
+fn asked(ghost T: Type, a: T, b: T) -> T where T: Rank { if Rank.le(a, b) { b } else { a } }
+fn id(ghost T: Type, a: T) -> T { a }
+";
+    let of = |body: &str| format!("{given}fn f(m: M, b: i64) -> i64 {{ {body} }}");
+    for call in [
+        "last(m, b)",
+        "last(b, m)",
+        "last(id(m), b)",
+        "last(b, { let k = m; k })",
+        "known(m, b)",
+        "known(b, m)",
+        "asked(m, b)",
+        "asked(b, m)",
+    ] {
+        let (_dir, main) = file(&[("main.vow", &of(call))]);
+        let out = vow(&["check", &main]).stderr;
+        assert!(out.contains("E1127") && out.contains("each has its own `Rank`"), "{call}: {out}");
+    }
+    // Which one is meant can be written, and a function that is given decides nothing.
+    let main = "proc main() {
+  let m: M = 3;
+  let b: i64 = 9;
+  print_line(last(i64, m, b));
+  print_line(last(i64, b, m));
+  print_line(last(m, b, fn(a, b) => a <= b));
+  print_line(last(b, m, fn(a, b) => a <= b));
+  print_line(last(m, m));
+}
+";
+    assert_eq!(runs(&format!("{given}{main}")), "9\n9\n9\n9\n3\n");
+}
+
+const TAGS: &str = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; }
+instance Rank(i64) { fn le(a, b) { a <= b } }
+fn down(a: i64, b: i64) -> Bool { b <= a }
+type Tag(T: Type, le: (ref a: T, ref b: T) -> Bool) { tag(x: T, y: T) }
+fn tag(ghost T: Type, ghost le: (ref a: T, ref b: T) -> Bool by Rank.le, x: T, y: T) -> Tag(T, le) { Tag.tag(x, y) }
+fn ask(ghost T: Type, le: (ref a: T, ref b: T) -> Bool by Rank.le, t: Tag(T, le)) -> Bool { match t { tag(x, y) => le(x, y) } }
+";
+
+/// A parameter with a `by` among the first ones: an argument that shows it decides, then for what is `ghost` the type that is expected,
+/// and then the instance.
+#[test]
+fn what_decides_a_first_argument() {
+    let main = "fn thm(ghost x: i64) -> ask(tag(2, 3)) { auto }
+fn reversed() -> Tag(i64, down) { tag(2, 3) }
+proc main() {
+  let t = tag(2, 3);
+  print_line(ask(t));
+  let u: Tag(i64, down) = tag(2, 3);
+  print_line(ask(u));
+  print_line(ask(reversed()));
+  print_line(ask(i64, down, reversed()));
+}
+";
+    assert_eq!(runs(&format!("{TAGS}{main}")), "true\nfalse\nfalse\nfalse\n");
+    let (_dir, main) = file(&[("main.vow", &format!("{TAGS}fn thm() -> ask(tag(3, 2)) {{ auto }}"))]);
+    let out = vow(&["check", &main]).stderr;
+    assert!(out.contains("E2035"), "{out}");
+}
+
+/// The member can have the type inside of the type of a parameter, behind another one, or in its result alone.
+#[test]
+fn where_a_member_has_its_type() {
+    let text = "import \"std/vec.vow\";
+interface Conv(T: Own) { fn conv(n: i64, ref a: T) -> i64; }
+instance Conv(i64) { fn conv(n, a) { n + a } }
+interface All(T: Own) { fn all(ref v: vec.Vec(T)) -> Bool; }
+instance All(i64) { fn all(v) { 1 < vec.len(v) } }
+interface Make(T: Own) { fn make(n: i64) -> T; }
+instance Make(i64) { fn make(n) { n } }
+fn f(ghost T: Own, ref a: T, c: (n: i64, ref a: T) -> i64 by Conv.conv) -> i64 { c(1, a) }
+fn g(ghost T: Own, ref v: vec.Vec(T), c: (ref v: vec.Vec(T)) -> Bool by All.all) -> Bool { c(v) }
+fn m(ghost T: Own, ref a: T, c: (n: i64) -> T by Make.make) -> T { c(1) }
+fn tf(x: i64) -> i64 where f(x) == 1 + x { 1 }
+fn tg(ref v: vec.Vec(i64)) -> i64 where g(v) { 1 }
+fn tm(x: i64) -> i64 where m(x) == 1 { 1 }
+proc main() { let v = vec.push(vec.new(i64), 1); print_line($\"{f(4)} {g(v)} {m(8)} {tf(3)} {tm(3)}\"); vec.drop(v); }
+";
+    assert_eq!(runs(text), "5 false 1 1 1\n");
+    let (_dir, main) = file(&[("main.vow", text)]);
+    let out = vow(&["check", &main]);
+    assert!(out.status == Some(0) && !out.stdout.contains("not compared"), "{}{}", out.stdout, out.stderr);
+}
+
+/// Every type of whole numbers is a key, and what a message says to write is right.
+#[test]
+fn types_of_keys() {
+    for of in ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i128"] {
+        let text = format!(
+            "import \"std/{of}.vow\";\nimport \"std/table.vow\";\nimport \"std/vec.vow\";
+proc main() {{
+  let a: {of} = 7;
+  let b: {of} = 100;
+  let t = table.set(table.set(table.set(table.new({of}, i64), a, 1), b, 2), a, 3);
+  let at = match table.find(t, a, table.Key.hash(a)) {{ absent => 0, at(i) => t.values[i] }};
+  print_line($\"{{table.len(t)}} {{at}} {{table.Key.hash(a) == table.Key.hash(b)}}\");
+  table.free(t, fn(k) => Unit.unit, fn(n) => Unit.unit);
+}}
+"
+        );
+        assert_eq!(runs(&text), "2 3 false\n", "{of}");
+    }
+    let table = "import \"std/hash.vow\";\nimport \"std/table.vow\";\nimport \"std/vec.vow\";\n";
+    let set = |of: &str| format!("fn f(t: table.Table({of}, i64), k: {of}) -> table.Table({of}, i64) {{ table.set(t, k, 1) }}\n");
+    let says = |text: &str| {
+        let (_dir, main) = file(&[("main.vow", &format!("{table}{text}"))]);
+        vow(&["check", &main]).stderr
+    };
+    let out = says(&format!("type P {{ p(a: i64) }}\n{}", set("P")));
+    let hint = "or `instance table.Key(P) by derive` if there is `P.eq`, `P.hash`, `P.clone`; `derive (eq, hash, clone)` after the type";
+    assert!(out.contains("E1128") && out.contains(hint), "{out}");
+    assert_eq!(says(&format!("type P {{ p(a: i64) }} derive (eq, hash, clone)\ninstance table.Key(P) by derive\n{}", set("P"))), "");
+    let out = says(&set("vec.Vec(i64)"));
+    assert!(out.contains("E1128") && out.contains("where neither is yours, declare a type of your own around `vec.Vec(..)`"), "{out}");
+    // The order of a type of the program is one line, and no other hint is needed.
+    let (_dir, main) =
+        file(&[("main.vow", "import \"std/sort.vow\";\ntype P { p(a: i64) }\nfn f(v: vec.Vec(P)) -> vec.Vec(P) { sort.vec(v) }")]);
+    let out = vow(&["check", &main]).stderr;
+    assert!(out.contains("write `instance std.Ord(P) by derive`"), "{out}");
+}
+
+/// A `Str` is compared as `sort.str_le` does it, and as `std.cmp_str` says.
+#[test]
+fn the_order_of_strings() {
+    let texts = ["", "a", "ab", "abc", "b", "\u{e9}"];
+    let pairs: Vec<(&str, &str)> = texts.iter().flat_map(|a| texts.iter().map(|b| (*a, *b))).collect();
+    let calls: String = pairs.iter().map(|(a, b)| format!("  line(\"{a}\", \"{b}\");\n")).collect();
+    let text = format!(
+        "import \"std/sort.vow\";
+import \"std/operators.vow\";
+fn is(ref a: Str, ref b: Str) -> Eq(Bool, a <= b, std.cmp_str(a, b) <= 0) {{ auto }}
+fn before() -> \"ab\" <= \"abc\" {{ auto }}
+proc line(ref a: Str, ref b: Str) {{ print_line($\"{{a <= b}} {{sort.str_le(a, b)}} {{std.cmp_str(a, b) <= 0}} {{std.Ord.le(a, b)}}\") }}
+proc main() {{
+{calls}}}
+"
+    );
+    let want: String = pairs.iter().map(|(a, b)| format!("{0} {0} {0} {0}\n", a <= b)).collect();
+    assert_eq!(runs(&text), want);
+}
+
+/// What a sort of texts runs with the instance is what it runs with `sort.str_le`: the call without a comparison costs nothing.
+#[test]
+fn the_order_of_strings_costs_no_more() {
+    let counts = |le: &str| {
+        let text = format!(
+            "import \"std/vec.vow\";
+import \"std/sort.vow\";
+proc main() {{
+  let v = sort.vec(vec.push(vec.push(vec.new(Str), \"b\"), \"a\"){le});
+  vec.free_all(v, fn(x) => Str.drop(x));
+}}
+"
+        );
+        let (dir, main) = file(&[("main.vow", &text)]);
+        let out = vow(&["build", &main, "-o", s(&dir.path("out")), "--counts", "--target", "linux-x86_64"]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        let all = out.stdout + &out.stderr;
+        all.lines().filter(|l| l.starts_with("compared ")).map(str::to_string).collect::<Vec<_>>()
+    };
+    let given = counts(", sort.str_le");
+    assert_eq!(given.len(), 1);
+    assert_eq!(counts(""), given);
+}

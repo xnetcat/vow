@@ -28,10 +28,19 @@ pub(crate) struct Short<'p, 's, 'a> {
     /// How many of all the parameters stand before the first given argument.
     pub first: usize,
     pub given: &'a [&'p Expr<'s>],
+    /// The places behind the first ones that an instance gives, so that no given argument stands there.
+    pub by: &'a [usize],
     /// The checked arguments behind the first ones. Facts at the end need not be given.
     pub core: &'a [TermRef],
     /// Whether the result goes into a refinement (`true`) or its value is taken out of one (`false`), which the text does not show.
     pub wrapped: Option<bool>,
+}
+
+impl Short<'_, '_, '_> {
+    /// The places behind the first ones, up to `n`, that no instance gives.
+    fn behind(&self, n: usize) -> impl Iterator<Item = usize> + '_ {
+        (self.first..n).filter(|j| !self.by.contains(j))
+    }
 }
 
 /// Whether the types of its parameters are left out of a lambda in `given`.
@@ -62,7 +71,7 @@ where
         let n = s.first + s.core.len();
         let Some((doms, ret)) = self.parts_of(s.name, n) else { return Answer::Unknown };
         let is_result = matches!(&*ret, Term::Var { idx, .. } if *idx as usize == n - i - 1);
-        if !(s.first..n).any(|j| mentions(&doms[j], j - i - 1)) {
+        if !s.behind(n).any(|j| mentions(&doms[j], j - i - 1)) {
             // The type that is expected shows it. That is the type of the call where nothing was looked through around it.
             return if s.wrapped.is_some() { Answer::Unknown } else { Answer::Same };
         }
@@ -114,7 +123,7 @@ where
 
     /// The types of the first `n` parameters of the function or constructor `name`, each in the scope of those before it, and that of
     /// the result.
-    fn parts_of(&mut self, name: &str, n: usize) -> Option<(Vec<TermRef>, TermRef)> {
+    pub(crate) fn parts_of(&mut self, name: &str, n: usize) -> Option<(Vec<TermRef>, TermRef)> {
         let mut ty = self.computing(&global(name), None, |_, m, _| m.g.get(name).map(|g| g.ty.clone()))??;
         let mut doms = Vec::new();
         for _ in 0..n {
@@ -127,8 +136,8 @@ where
 
     /// The type that the first argument of `s` whose parameter mentions the parameter `i` shows for it.
     fn shown(&mut self, s: &Short<'p, 's, '_>, doms: &[TermRef], i: usize) -> Option<TermRef> {
-        let j = (s.first..doms.len()).find(|j| mentions(&doms[*j], j - i - 1))?;
-        let ty = self.written_type(s.given.get(j - s.first)?, s.core.get(j - s.first)?)?;
+        let j = s.behind(doms.len()).find(|j| mentions(&doms[*j], j - i - 1))?;
+        let ty = self.written_type(s.given.get(s.behind(j).count())?, s.core.get(j - s.first)?)?;
         let ty = self.with_head(&ty, &doms[j])?;
         let idx = u32::try_from(j - i - 1).ok()?;
         self.computing(&ty, None, |_, m, ctx| {
@@ -251,7 +260,7 @@ where
                 return None;
             }
             let core = args.get(args.len().checked_sub(n)?..)?;
-            let ty = self.shown(&Short { name: &full, first, given: &given, core, wrapped: None }, &doms, 0)?;
+            let ty = self.shown(&Short { name: &full, first, given: &given, by: &[], core, wrapped: None }, &doms, 0)?;
             // Only the type itself can be in there: no type mentions a member, and what mentions a value is not looked for.
             return self.computing(&ty, None, |_, m, _| {
                 let ret = m.outside(&ret, u32::try_from(doms.len() - 1).ok()?).ok()??;
@@ -278,7 +287,7 @@ where
         let mut args = args;
         for i in places.into_iter().take(first).filter(|i| mentions(&ret, doms.len() - i - 1)) {
             let core: Vec<TermRef> = args[all..].to_vec();
-            args[i] = self.shown(&Short { name: &name, first: all, given: &given, core: &core, wrapped: None }, &doms, i)?;
+            args[i] = self.shown(&Short { name: &name, first: all, given: &given, by: &[], core: &core, wrapped: None }, &doms, i)?;
         }
         self.computing(t, None, |_, m, _| m.rebind(&ret, &args, 0).ok())?
     }
