@@ -2249,7 +2249,9 @@ impl<'g> Checker<'g> {
             // So may one of a condition in the goal itself, such as `0 <= len(l)` for `f(l, len(l))`.
             let inside = std::iter::once_with(|| {
                 let numbers = own.numbers_with_laws(ctx, goal, span);
-                let laws = Checker::with_budget(self.ev.g, false, budget.clone()).laws(ctx, &numbers, false, span);
+                let mut finds = Checker::with_budget(self.ev.g, false, budget.clone());
+                finds.told = self.told.clone();
+                let laws = finds.laws(ctx, &numbers, false, span);
                 (!laws.is_empty()).then(|| under_laws(&laws, t.clone(), span))
             });
             std::iter::once(t.clone()).chain(known).chain(inside.flatten()).find_map(|t| {
