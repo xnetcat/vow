@@ -231,6 +231,30 @@ jobs:
       # What a system cannot run prints a line that begins with `skipped:`.
       - run: python3 ci/test.py --shard ${{ matrix.shard }}/${{ matrix.shards }} --require node,git
 
+  # GitHub has no FreeBSD, so the tests run there in a virtual machine with the image of the FreeBSD project. They are built here.
+  freebsd:
+    name: FreeBSD ${{ matrix.release }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["14.5", "15.2"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache: freebsd
+          targets: x86_64-unknown-freebsd
+      - run: |
+          ci/apt.sh qemu-system-x86 qemu-utils genisoimage
+          sudo chmod 666 /dev/kvm
+      - run: cargo build --release -p vow-cli
+      - run: python3 ci/freebsd.py build
+      - run: python3 ci/freebsd.py run ${{ matrix.release }}
+
   # The browser tests once more in the Firefox of the machine, which they drive over WebDriver BiDi. The other jobs run them in Chrome.
   firefox:
     name: firefox (${{ matrix.part }})

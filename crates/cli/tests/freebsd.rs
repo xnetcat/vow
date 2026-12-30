@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{root, run_cmd, s, vow, TempDir, PATIENCE};
+use common::{root, s, vow, TempDir};
 use std::process::Command;
 
 fn built(file: &str, options: &[&str]) -> (TempDir, Vec<u8>) {
@@ -66,21 +66,62 @@ fn linux_gets_a_message() {
     for options in [&[][..], &["--no-opt"]] {
         // It would print something, and has a memory and threads.
         let (dir, _) = built("examples/parallel.vow", options);
-        let out = run_cmd(&mut Command::new(dir.path("program")), PATIENCE);
+        let out = common::run_cmd(&mut Command::new(dir.path("program")), common::PATIENCE);
         assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(126), "", "this program is for FreeBSD\n"), "{options:?}");
     }
 }
 
-/// 3,000 threads one after the other, and a file of more than 4 GiB, of which most is a hole. Every system runs this.
+/// 3,000 threads one after the other, and a file of more than 4 GiB, of which most is a hole. (Windows would write the hole.)
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[test]
 fn what_another_kernel_does_wrong() {
     let dir = TempDir::new("edges");
     let main = root().join("crates/cli/tests/outside/edges.vow");
     for options in [&[][..], &["--no-opt"]] {
         let mut run = Command::new(common::vow_bin());
-        let out = run_cmd(run.arg("run").args(options).arg(&main).current_dir(&dir.0), PATIENCE);
+        let out = common::run_cmd(run.arg("run").args(options).arg(&main).current_dir(&dir.0), common::PATIENCE);
         let want = "4498500\nmoved: 5368709127\nwritten\nsize: 5368709139\nback: 5368709134\n4 GiB\n";
         assert_eq!((&out.stdout[..], out.status), (want, Some(0)), "{options:?}: {}", out.stderr);
         std::fs::remove_file(dir.path("far")).expect("the file");
+    }
+}
+
+/// Stopped and continued every few milliseconds, a program waits as long as it should, for a time, a thread, a connection and its input.
+/// The kernel ends a call that waits for each of these, and Linux begins some of them again by itself.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn a_wait_that_is_disturbed() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = TempDir::new("waits");
+    let (main, program) = (root().join("crates/cli/tests/outside/waits.vow"), dir.path("program"));
+    for options in [&[][..], &["--no-opt"]] {
+        let out = vow(&[&["build", s(&main), "-o", s(&program)], options].concat());
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        let mut child =
+            Command::new(&program).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("start");
+        let id = child.id();
+        // Until the output has ended: nobody else gets the number of the process before `wait`.
+        let over = std::sync::atomic::AtomicBool::new(false);
+        let mut lines = Vec::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                    let send = format!("kill -STOP {id} && sleep 0.002; kill -CONT {id} && sleep 0.005");
+                    assert!(Command::new("sh").args(["-c", &send]).status().expect("sh").success());
+                }
+            });
+            let mut input = child.stdin.take();
+            for line in BufReader::new(child.stdout.take().expect("the output")).lines() {
+                lines.push(line.expect("a line"));
+                if lines.len() == 4 {
+                    // It waits for this for a while.
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    input.take().expect("the input").write_all(b"the input").expect("write");
+                }
+            }
+            over.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert_eq!(child.wait().expect("the end").code(), Some(0), "{options:?}: {lines:?}");
+        assert_eq!(lines, ["begins", "a sleep: true", "a thread: true", "a connection: true", "the input"], "{options:?}");
     }
 }

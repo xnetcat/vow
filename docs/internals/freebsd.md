@@ -12,6 +12,10 @@ A program does the same as on the other targets. What of FreeBSD shows through:
 | Attributes of files (`fs.attribute` and others) | are those of the namespace `user`. Other names give the error 95. |
 | `fs.copy_access` | copies the lists of POSIX.1e (UFS) and of NFSv4 (ZFS), between two files that have the same kind. |
 | `dir.rename_new` on 14.x and 15.0 | has no call of the kernel. A file gets its second name with a hard link and loses the first one after that; for a moment it has both. A directory first becomes an empty one with the new name. |
+| Paths | have 1,023 bytes at most, and Linux takes 4,095. A longer one is the error 36. |
+| A listener | has 128 connections waiting at most unless the system says otherwise (`kern.ipc.soacceptqueue`), whatever the program asks for. More of them are reset. A listener that was shut down cannot listen again. |
+| `kill -9` of a program that leads its session | leaves the terminal as it is, as on macOS ([TERMINAL.md](../TERMINAL.md)). |
+| `tls.system_roots` on 14.x | finds nothing until there is an `/etc/ssl/cert.pem` ([TLS.md](../TLS.md)). |
 | Locks of files (`fs.lock`) | belong to an open file, as on Linux. FreeBSD has only locks of a process, so the runtime keeps a list of its own. |
 | `SIGPWR`, `SIGSTKFLT` | do not exist: `process.send` gives the error 22 for them |
 | `localhost` and other names | are looked up as on Linux: `/etc/hosts` and the servers in `/etc/resolv.conf` |
@@ -68,8 +72,11 @@ so the block can be used again. `_umtx_op` with the operations 15 and 16 waits a
 program by `SIGSEGV` (status 139 in a shell) in both cases. FreeBSD throws away a signal that is ignored even while it is held back, and `task.on_signals` would never see it; so such a signal has a handler
 that does nothing for as long.
 
+**Names.** Both systems refuse the same names, but not with the same error where there are several reasons. When a call failed with such an error, the runtime walks the path as Linux does and
+gives the error that comes first there (`place` in `system.rt`). A call that works costs nothing more.
+
 **Sockets.** An address begins with a byte for its length, and `AF_INET6` and all options have other numbers. `accept` and `connect` know no time limits there, so the runtime waits with `poll` first.
-Sockets for version 6 also take version 4, as on Linux. What `epoll` does on Linux is `poll` in std on every system.
+Sockets for version 6 also take version 4, as on Linux, and who connects to 0.0.0.0 or `::` gets this machine, which FreeBSD refuses since 15.0. What `epoll` does on Linux is `poll` in std on every system.
 
 **Processes.** `vfork` and `execve`, with the errors of the start given back through the memory that both share. Standard files are `dup2`, and `close_range` closes the rest at the `execve`.
 
