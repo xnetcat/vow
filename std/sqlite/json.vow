@@ -104,7 +104,10 @@ type sqlite.Ended : Own { ended(open: Str, i: i64) }
 // Behind the value that begins at `i`; -1 when it is no JSON, or more than 1000 deep.
 proc sqlite.json_end(ref s: Str, i: i64) -> i64 {
   // `open`: the brackets that are open. `state`: 0 a value is next, 1 one was there.
-  let ended(open, i) = loop (open: Str = "", i: i64 = i, state: i64 = 0) -> sqlite.Ended {
+  let ended(open, i) = loop (
+    open: Str = "", i: i64 = i, state: i64 = 0, rounds: i64 = 0
+  ) -> sqlite.Ended {
+    let round = rounds + 1;
     let b = text.byte_at(s, i);
     if state == 0 {
       if b == '{' || b == '[' {
@@ -114,18 +117,18 @@ proc sqlite.json_end(ref s: Str, i: i64) -> i64 {
           break(sqlite.Ended.ended(open, -1))
         } else if next == b + 2 {
           // `{}` and `[]`: the closing sign comes two behind the opening one.
-          continue(open, first + 1, 1)
+          continue(open, first + 1, 1, round)
         } else {
           let at = if b == '{' { sqlite.json_member(s, first) } else { first };
           if at < 0 {
             break(sqlite.Ended.ended(open, -1))
           } else {
-            continue(text.push_byte(open, b), at, 0)
+            continue(text.push_byte(open, b), at, 0, round)
           }
         }
       } else {
         let to = sqlite.json_atom_end(s, i);
-        if to < 0 { break(sqlite.Ended.ended(open, -1)) } else { continue(open, to, 1) }
+        if to < 0 { break(sqlite.Ended.ended(open, -1)) } else { continue(open, to, 1, round) }
       }
     } else {
       let depth = Str.len(open);
@@ -135,11 +138,11 @@ proc sqlite.json_end(ref s: Str, i: i64) -> i64 {
       if depth == 0 {
         break(sqlite.Ended.ended(open, i))
       } else if c == sign + 2 {
-        continue(text.truncate(open, depth - 1), at + 1, 1)
+        continue(text.truncate(open, depth - 1), at + 1, 1, round)
       } else if c == ',' {
         let next = sqlite.json_space(s, at + 1);
         let next = if sign == '{' { sqlite.json_member(s, next) } else { next };
-        if next < 0 { break(sqlite.Ended.ended(open, -1)) } else { continue(open, next, 0) }
+        if next < 0 { break(sqlite.Ended.ended(open, -1)) } else { continue(open, next, 0, round) }
       } else {
         break(sqlite.Ended.ended(open, -1))
       }
@@ -151,14 +154,15 @@ proc sqlite.json_end(ref s: Str, i: i64) -> i64 {
 
 // The value from `from` to `to` without the spaces between its parts.
 proc sqlite.json_tight(ref s: Str, from: i64, to: i64) -> Str {
-  loop (i: i64 = from, out: Str = "") -> Str {
+  loop (i: i64 = from, out: Str = "", rounds: i64 = 0) -> Str {
+    let round = rounds + 1;
     let at = sqlite.json_space(s, i);
     if to <= at {
       break(out)
     } else {
       let atom = sqlite.json_atom_end(s, at);
       let next = if atom < 0 { at + 1 } else { atom };
-      continue(next, text.append_range(out, s, at, next))
+      continue(next, text.append_range(out, s, at, next), round)
     }
   }
 }
@@ -227,7 +231,8 @@ proc sqlite.json_letters(ref s: Str, from: i64, to: i64) -> Str {
 //
 // The value of the member `key` of the object at `i`. The first of two with one name counts.
 proc sqlite.json_find(ref s: Str, i: i64, ref key: Str) -> i64 {
-  loop (i: i64 = sqlite.json_space(s, i + 1)) -> i64 {
+  loop (i: i64 = sqlite.json_space(s, i + 1), rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     let at = sqlite.json_member(s, i);
     if at < 0 {
       break(-1)
@@ -240,7 +245,7 @@ proc sqlite.json_find(ref s: Str, i: i64, ref key: Str) -> i64 {
       } else {
         let end = sqlite.json_space(s, sqlite.json_end(s, at));
         if text.byte_at(s, end) == ',' {
-          continue(sqlite.json_space(s, end + 1))
+          continue(sqlite.json_space(s, end + 1), round)
         } else {
           break(-1)
         }
@@ -278,7 +283,8 @@ proc sqlite.json_count(ref s: Str, i: i64) -> i64 {
 
 // Follows `path`, from behind its `$` on, from the value at `i` of `s`.
 proc sqlite.json_follow(ref s: Str, i: i64, ref path: Str) -> i64 {
-  loop (k: i64 = 0, i: i64 = i) -> i64 {
+  loop (k: i64 = 0, i: i64 = i, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     let b = text.byte_at(path, k);
     if b < 0 {
       break(i)
@@ -305,7 +311,7 @@ proc sqlite.json_follow(ref s: Str, i: i64, ref path: Str) -> i64 {
         };
         let at = sqlite.json_find(s, i, key);
         Str.drop(key);
-        if at < 0 { break(-1) } else { continue(if quoted { to + 1 } else { to }, at) }
+        if at < 0 { break(-1) } else { continue(if quoted { to + 1 } else { to }, at, round) }
       }
     } else if b == '[' {
       if text.byte_at(s, i) != '[' {
@@ -326,7 +332,7 @@ proc sqlite.json_follow(ref s: Str, i: i64, ref path: Str) -> i64 {
           break(-2)
         } else {
           let at = sqlite.json_item(s, i, n);
-          if at < 0 { break(-1) } else { continue(to + 1, at) }
+          if at < 0 { break(-1) } else { continue(to + 1, at, round) }
         }
       }
     } else {

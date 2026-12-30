@@ -354,13 +354,14 @@ proc zip.bytes(ref x: zip.Source, at: i64, n: i64) -> io.Text {
     memory(s) => io.Text.ok(text.slice(s, at, at + n)),
     file(h) => match fs.seek(h, at) {
       error(code) => io.Text.error(code),
-      ok(_) => loop (s: Str = "") -> io.Text {
+      ok(_) => loop (s: Str = "", rounds: i64 = 0) -> io.Text {
+        let round = rounds + 1;
         let want = n - Str.len(s);
         if 0 < want {
           match io.read_text_once(h, s, if want < 1048576 { want } else { 1048576 }) {
-            ok(s, count) => if count == 0 { break(io.Text.ok(s)) } else { continue(s) },
+            ok(s, count) => if count == 0 { break(io.Text.ok(s)) } else { continue(s, round) },
             error(s, code) => if code == io.interrupted() {
-              continue(s)
+              continue(s, round)
             } else {
               Str.drop(s);
               break(io.Text.error(code))
@@ -563,8 +564,9 @@ proc zip.each(
       let stored = a.entries[i].method == 0;
       loop (
         u: gzip.Stream = gzip.unpacking(gzip.Format.raw), s: S = s, at: i64 = at,
-        left: i64 = packed, crc: i64 = 0, n: i64 = 0, ended: Bool = false
+        left: i64 = packed, crc: i64 = 0, n: i64 = 0, ended: Bool = false, rounds: i64 = 0
       ) -> stream.Ended(S) {
+        let round = rounds + 1;
         // Stored bytes go around the stream.
         let step = if stored {
           if left == 0 {
@@ -591,7 +593,7 @@ proc zip.each(
             gzip.free(u);
             break(stream.Ended.bad(s, "the data ends too early"))
           } else if left <= 0 {
-            continue(gzip.end(u), s, at, 0, crc, n, true)
+            continue(gzip.end(u), s, at, 0, crc, n, true, round)
           } else {
             match zip.bytes(a.from, at, if left < 131072 { left } else { 131072 }) {
               error(code) => {
@@ -612,7 +614,7 @@ proc zip.each(
                     break(stream.Ended.bad(s, "it has more bytes than the directory says"))
                   } else {
                     match take(s, more) {
-                      on(s) => continue(u, s, at + k, left - k, crc, n + k, false),
+                      on(s) => continue(u, s, at + k, left - k, crc, n + k, false, round),
                       stop(s) => {
                         gzip.free(u);
                         break(stream.Ended.stopped(s))
@@ -620,7 +622,7 @@ proc zip.each(
                     }
                   }
                 } else {
-                  continue(gzip.feed(u, more), s, at + k, left - k, crc, n, false)
+                  continue(gzip.feed(u, more), s, at + k, left - k, crc, n, false, round)
                 }
               },
             }
@@ -634,7 +636,7 @@ proc zip.each(
             } else {
               let crc = checksum.crc32_more(crc, piece, 0, k);
               match take(s, piece) {
-                on(s) => continue(u, s, at, left, crc, n + k, ended),
+                on(s) => continue(u, s, at, left, crc, n + k, ended, round),
                 stop(s) => {
                   gzip.free(u);
                   break(stream.Ended.stopped(s))

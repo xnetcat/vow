@@ -196,7 +196,9 @@ proc placed.broken(ref s: Str, width: i64, one: Bool, kept: Bool, most: i64) -> 
     let end = if kept { n } else { placed.trim_end(s, 0, n) };
     vec.push(vec.push(vec.new(i64), from), std.max(from, end))
   } else {
-    loop (v: vec.Vec(i64) = vec.new(), from: i64 = 0) -> vec.Vec(i64) where 0 <= from {
+    loop (v: vec.Vec(i64) = vec.new(), from: i64 = 0, rounds: i64 = 0) -> vec.Vec(i64)
+      where 0 <= from {
+      let round = rounds + 1;
       let from = std.max(from, if kept { from } else { placed.skip_spaces(s, from) });
       let line(end, next) = placed.line_from(s, from, width, kept);
       let last = 0 < most && 2 * most <= vec.len(v) + 2;
@@ -208,7 +210,7 @@ proc placed.broken(ref s: Str, width: i64, one: Bool, kept: Bool, most: i64) -> 
         if next <= from || (n <= next && !(kept && text.byte_at(s, n - 1) == 10)) {
           break(v)
         } else {
-          continue(v, next)
+          continue(v, next, round)
         }
       }
     }
@@ -599,20 +601,23 @@ proc placed.wants(
     12 => placed.Widths.widths(1, 1),
     2 => {
       let all = loop (
-        j: i64 = i + 1, lo: i64 = 0, hi: i64 = 0, n: i64 = 0, one: i64 = 0
+        j: i64 = i + 1, lo: i64 = 0, hi: i64 = 0, n: i64 = 0, one: i64 = 0, rounds: i64 = 0
       ) -> placed.Wide {
+        let round = rounds + 1;
         if j < me.next && i < j {
           let c = placed.at(b, j);
           let next = std.max(j + 1, c.next);
           if placed.stands(c) {
             if mode == 2 {
               let wraps = look.bits(me.l.flow, 9, 1) == 1;
-              continue(next, if wraps { std.max(lo, c.lo) } else { lo + c.lo }, hi + c.hi, n + 1, 0)
+              continue(
+                next, if wraps { std.max(lo, c.lo) } else { lo + c.lo }, hi + c.hi, n + 1, 0, round
+              )
             } else {
-              continue(next, std.max(lo, c.lo), std.max(hi, c.hi), n + 1, 0)
+              continue(next, std.max(lo, c.lo), std.max(hi, c.hi), n + 1, 0, round)
             }
           } else {
-            continue(next, lo, hi, n, one)
+            continue(next, lo, hi, n, one, round)
           }
         } else {
           break(placed.Wide.wide(n, lo, hi))
@@ -693,7 +698,8 @@ proc placed.line_sum(
   ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, k: i64, room: i64, window: i64
 ) -> placed.Sum {
   let me = placed.at(b, i);
-  loop (j: i64 = i + 1, s: placed.Sum = placed.Sum.sum(0, 0, 0, 0)) -> placed.Sum {
+  loop (j: i64 = i + 1, s: placed.Sum = placed.Sum.sum(0, 0, 0, 0), rounds: i64 = 0) -> placed.Sum {
+    let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
       let next = std.max(j + 1, c.next);
@@ -705,9 +711,10 @@ proc placed.line_sum(
             s.wide + c.w, s.n + 1, s.shares + placed.share(c.l),
             s.slack + c.w - placed.floor(c, w, c.w)
           ),
+          round
         )
       } else {
-        continue(next, s)
+        continue(next, s, round)
       }
     } else {
       break(s)
@@ -723,9 +730,10 @@ proc placed.row_widths(
   let room = std.max(0, me.w - me.left - me.right);
   let wraps = look.bits(me.l.flow, 9, 1) == 1;
   // What each wants, and its line.
-  let b = loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, at: i64 = 0, k: i64 = 0) -> vec.Vec(
-    placed.Box
-  ) {
+  let b = loop (
+    b: vec.Vec(placed.Box) = b, j: i64 = i + 1, at: i64 = 0, k: i64 = 0, rounds: i64 = 0
+  ) -> vec.Vec(placed.Box) {
+    let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
       let next = std.max(j + 1, c.next);
@@ -740,9 +748,9 @@ proc placed.row_widths(
         let over = wraps && 0 < at && room < at + me.gap + n;
         let c = c with { w = n, on = if over { k + 1 } else { k } };
         let at = if over || at == 0 { n } else { at + me.gap + n };
-        continue(placed.put(b, j, c), next, std.max(1, at), c.on)
+        continue(placed.put(b, j, c), next, std.max(1, at), c.on, round)
       } else {
-        continue(b, next, at, k)
+        continue(b, next, at, k, round)
       }
     } else {
       break(b)
@@ -754,9 +762,10 @@ proc placed.row_widths(
       break(b)
     } else {
       let free = room - s.wide - (s.n - 1) * me.gap;
-      let b = loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, done: i64 = 0) -> vec.Vec(
-        placed.Box
-      ) {
+      let b = loop (
+        b: vec.Vec(placed.Box) = b, j: i64 = i + 1, done: i64 = 0, rounds: i64 = 0
+      ) -> vec.Vec(placed.Box) {
+        let round = rounds + 1;
         if j < me.next && i < j && free != 0 {
           let c = placed.at(b, j);
           let next = std.max(j + 1, c.next);
@@ -768,18 +777,18 @@ proc placed.row_widths(
                 placed.wide_of(own, j, c, room, window),
                 c.w + to - placed.div(free * done, s.shares)
               );
-              continue(placed.put(b, j, c with { w = w }), next, done + part)
+              continue(placed.put(b, j, c with { w = w }), next, done + part, round)
             } else {
               let cut = std.min(0 - free, s.slack);
               let part = c.w - placed.floor(c, placed.wide_of(own, j, c, room, window), c.w);
               let to = placed.div(cut * (done + part), s.slack);
               continue(
                 placed.put(b, j, c with { w = c.w - to + placed.div(cut * done, s.slack) }), next,
-                done + part
+                done + part, round
               )
             }
           } else {
-            continue(b, next, done)
+            continue(b, next, done, round)
           }
         } else {
           break(b)
@@ -846,14 +855,17 @@ proc placed.widths(b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, window
     0
   };
   let b = if row { placed.row_widths(b, own, i, window) } else { b };
-  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, k: i64 = 0) -> vec.Vec(placed.Box) {
+  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, k: i64 = 0, rounds: i64 = 0) -> vec.Vec(
+    placed.Box
+  ) {
+    let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
       let w = placed.width_in(own, j, me, c, k, window);
       let on = if 0 < columns { placed.div(k, columns) } else { c.on };
       continue(
         placed.put(b, j, c with { w = if w < 0 { c.w } else { w }, on = on }),
-        std.max(j + 1, c.next), if placed.stands(c) { k + 1 } else { k }
+        std.max(j + 1, c.next), if placed.stands(c) { k + 1 } else { k }, round
       )
     } else {
       break(b)
@@ -893,10 +905,11 @@ fn placed.tall_of(
 // How many boxes stand directly in box `i`.
 proc placed.count(ref b: vec.Vec(placed.Box), i: i64) -> i64 {
   let me = placed.at(b, i);
-  loop (j: i64 = i + 1, n: i64 = 0) -> i64 {
+  loop (j: i64 = i + 1, n: i64 = 0, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
-      continue(std.max(j + 1, c.next), if placed.stands(c) { n + 1 } else { n })
+      continue(std.max(j + 1, c.next), if placed.stands(c) { n + 1 } else { n }, round)
     } else {
       break(n)
     }
@@ -909,18 +922,24 @@ proc placed.long(b: vec.Vec(placed.Box), i: i64, high: i64, top: i64) -> vec.Vec
   let me = placed.at(b, i);
   let p = placed.at(b, me.parent);
   let lines = placed.at(b, i + 1);
-  let per = loop (j: i64 = i + 2, n: i64 = 1) -> i64 {
+  let per = loop (j: i64 = i + 2, n: i64 = 1, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     if j < lines.next && i < j {
       let c = placed.at(b, j);
-      continue(std.max(j + 1, c.next), std.max(n, if placed.stands(c) { c.inner } else { 0 }))
+      continue(
+        std.max(j + 1, c.next), std.max(n, if placed.stands(c) { c.inner } else { 0 }), round
+      )
     } else {
       break(n)
     }
   };
-  let b = loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 2) -> vec.Vec(placed.Box) {
+  let b = loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 2, rounds: i64 = 0) -> vec.Vec(
+    placed.Box
+  ) {
+    let round = rounds + 1;
     if j < lines.next && i < j {
       let c = placed.at(b, j);
-      continue(placed.put(b, j, c with { must = per, tall = per }), std.max(j + 1, c.next))
+      continue(placed.put(b, j, c with { must = per, tall = per }), std.max(j + 1, c.next), round)
     } else {
       break(b)
     }
@@ -962,20 +981,23 @@ proc placed.high(
     // Rows and grids have lines, whose heights are added up; the others count each child as a line, and a stack as one.
     let lines = mode == 2 || mode == 4;
     let gap = if lines { me.between } else { me.gap };
-    loop (j: i64 = i + 1, all: i64 = 0, line: i64 = 0, on: i64 = 0, n: i64 = 0) -> i64 {
+    loop (
+      j: i64 = i + 1, all: i64 = 0, line: i64 = 0, on: i64 = 0, n: i64 = 0, rounds: i64 = 0
+    ) -> i64 {
+      let round = rounds + 1;
       if j < me.next && i < j {
         let c = placed.at(b, j);
         let next = std.max(j + 1, c.next);
         if !placed.stands(c) {
-          continue(next, all, line, on, n)
+          continue(next, all, line, on, n, round)
         } else if mode == 3 {
-          continue(next, 0, std.max(line, c.tall), 0, n + 1)
+          continue(next, 0, std.max(line, c.tall), 0, n + 1, round)
         } else if lines && c.on == on {
-          continue(next, all, std.max(line, c.tall), on, n + 1)
+          continue(next, all, std.max(line, c.tall), on, n + 1, round)
         } else if n == 0 {
-          continue(next, 0, c.tall, c.on, 1)
+          continue(next, 0, c.tall, c.on, 1, round)
         } else {
-          continue(next, all + line + gap, c.tall, c.on, n + 1)
+          continue(next, all + line + gap, c.tall, c.on, n + 1, round)
         }
       } else {
         break(all + line)
@@ -1038,8 +1060,9 @@ proc placed.stand_column(
   let wide = std.max(0, me.w - me.left - me.right);
   let room = std.max(0, me.h - me.top - me.bottom);
   let s = loop (
-    j: i64 = i + 1, s: placed.Column = placed.Column.column(0, 0, 0, 0, 0)
+    j: i64 = i + 1, s: placed.Column = placed.Column.column(0, 0, 0, 0, 0), rounds: i64 = 0
   ) -> placed.Column {
+    let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
       let next = std.max(j + 1, c.next);
@@ -1052,9 +1075,10 @@ proc placed.stand_column(
             if share == 0 { s.fixed + h } else { s.fixed }, s.n + 1, s.shares + share, s.wants + h,
             if share == 0 && placed.gives_way(c) { s.slack + h } else { s.slack }
           ),
+          round
         )
       } else {
-        continue(next, s)
+        continue(next, s, round)
       }
     } else {
       break(s)
@@ -1086,8 +1110,9 @@ proc placed.stand_column(
   let top = me.y + me.top;
   loop (
     b: vec.Vec(placed.Box) = b, j: i64 = i + 1, y: i64 = top + begin - me.scrolled, k: i64 = 0,
-    shared: i64 = 0, given: i64 = 0
+    shared: i64 = 0, given: i64 = 0, rounds: i64 = 0
   ) -> vec.Vec(placed.Box) {
+    let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
       let next = std.max(j + 1, c.next);
@@ -1119,9 +1144,9 @@ proc placed.stand_column(
         // What stays at the top of what scrolls.
         let at = if look.bits(c.l.flow, 21, 1) == 1 && scrolls { std.max(y, top) } else { y };
         let b = placed.put(b, j, placed.stand(me, c, x, at, c.w, h));
-        continue(b, next, y + h + gap + space, k + 1, shared + share, given + gives)
+        continue(b, next, y + h + gap + space, k + 1, shared + share, given + gives, round)
       } else {
-        continue(b, next, y, k, shared, given)
+        continue(b, next, y, k, shared, given, round)
       }
     } else {
       break(b)
@@ -1134,15 +1159,16 @@ proc placed.line_height(
   ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, k: i64, room: i64, window: i64
 ) -> i64 {
   let me = placed.at(b, i);
-  loop (j: i64 = i + 1, h: i64 = -1) -> i64 {
+  loop (j: i64 = i + 1, h: i64 = -1, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
       let next = std.max(j + 1, c.next);
       if placed.stands(c) && c.on == k {
         let w = placed.tall_of(own, j, c, room, window);
-        continue(next, std.max(h, placed.clamp(w, if w.is < 0 { c.tall } else { w.is })))
+        continue(next, std.max(h, placed.clamp(w, if w.is < 0 { c.tall } else { w.is })), round)
       } else {
-        continue(next, h)
+        continue(next, h, round)
       }
     } else {
       break(h)
@@ -1158,7 +1184,8 @@ proc placed.unyielding(
   ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, room: i64, window: i64
 ) -> i64 {
   let me = placed.at(b, i);
-  loop (j: i64 = i + 1, h: i64 = 0) -> i64 {
+  loop (j: i64 = i + 1, h: i64 = 0, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
       let next = std.max(j + 1, c.next);
@@ -1169,6 +1196,7 @@ proc placed.unyielding(
         } else {
           h
         },
+        round
       )
     } else {
       break(h)
@@ -1228,8 +1256,9 @@ proc placed.stand_lines(
         0
       };
       let b = loop (
-        b: vec.Vec(placed.Box) = b, j: i64 = i + 1, x: i64 = begin, at: i64 = 0
+        b: vec.Vec(placed.Box) = b, j: i64 = i + 1, x: i64 = begin, at: i64 = 0, rounds: i64 = 0
       ) -> vec.Vec(placed.Box) {
+        let round = rounds + 1;
         if j < me.next && i < j {
           let c = placed.at(b, j);
           let next = std.max(j + 1, c.next);
@@ -1259,9 +1288,9 @@ proc placed.stand_lines(
             } else {
               0
             };
-            continue(b, next, x + c.w + me.gap + space, at + 1)
+            continue(b, next, x + c.w + me.gap + space, at + 1, round)
           } else {
-            continue(b, next, x, at)
+            continue(b, next, x, at, round)
           }
         } else {
           break(b)
@@ -1294,12 +1323,14 @@ proc placed.stand_stack(
   let room = std.max(0, me.h - me.top - me.bottom);
   let scrolls = placed.scrolls(me.l);
   let least = fn(c: placed.Box) => if scrolls && !placed.yields(c) { c.tall } else { 0 };
-  let content = loop (j: i64 = i + 1, all: i64 = 0) -> i64 {
+  let content = loop (j: i64 = i + 1, all: i64 = 0, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     if (scrolls || me.parent < 0) && j < me.next && i < j {
       let c = placed.at(b, j);
       let s = placed.stacked(own, j, c, room, least(c), window);
       continue(
-        std.max(j + 1, c.next), if placed.stands(c) { std.max(all, s.from + s.high) } else { all }
+        std.max(j + 1, c.next), if placed.stands(c) { std.max(all, s.from + s.high) } else { all },
+        round
       )
     } else {
       break(all)
@@ -1308,7 +1339,8 @@ proc placed.stand_stack(
   let most = std.max(0, content - room);
   let me = me with { most = most, scrolled = cells.between(0, me.scrolled, most) };
   let b = placed.put(b, i, me);
-  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1) -> vec.Vec(placed.Box) {
+  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, rounds: i64 = 0) -> vec.Vec(placed.Box) {
+    let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
       let next = std.max(j + 1, c.next);
@@ -1319,9 +1351,9 @@ proc placed.stand_stack(
         let s = placed.stacked(own, j, c, room, least(c), window);
         let x = me.x + me.left + placed.begins(wide, c.w, across) + placed.across(dx);
         let y = me.y + me.top - me.scrolled + s.from;
-        continue(placed.put(b, j, placed.stand(me, c, x, y, c.w, s.high)), next)
+        continue(placed.put(b, j, placed.stand(me, c, x, y, c.w, s.high)), next, round)
       } else {
-        continue(b, next)
+        continue(b, next, round)
       }
     } else {
       break(b)

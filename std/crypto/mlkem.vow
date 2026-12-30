@@ -190,14 +190,15 @@ proc mlkem.even(w: Array(i64, 4096), a: i64, ref seed: Str, i: i64, j: i64) -> A
   Str.drop(m);
   loop (
     s: sha3.State = s, b: Bytes(200) = sha3.stored(s, Bytes.new(200, 0)), at: i64 = 0, n: i64 = 0,
-    w: Array(i64, 4096) = w
+    w: Array(i64, 4096) = w, rounds: i64 = 0
   ) -> Array(i64, 4096) where 0 <= at, 0 <= n, n <= 256 {
+    let round = rounds + 1;
     if 256 <= n {
       Bytes.drop(b);
       break(w)
     } else if 165 < at {
       let s = sha3.mix(s);
-      continue(s, sha3.stored(s, b), 0, n, w)
+      continue(s, sha3.stored(s, b), 0, n, w, round)
     } else {
       let x = b[at] + 256 * i64.and(b[at + 1], 15);
       let y = i64.shr_u(b[at + 1], 4) + 16 * b[at + 2];
@@ -207,9 +208,9 @@ proc mlkem.even(w: Array(i64, 4096), a: i64, ref seed: Str, i: i64, j: i64) -> A
         mlkem.Layer.mk(w, n)
       };
       if y < 3329 && 0 <= n && n < 256 {
-        continue(s, b, at + 3, n + 1, Array.set(w, a + n, y))
+        continue(s, b, at + 3, n + 1, Array.set(w, a + n, y), round)
       } else {
-        continue(s, b, at + 3, if 0 <= n && n <= 256 { n } else { 256 }, w)
+        continue(s, b, at + 3, if 0 <= n && n <= 256 { n } else { 256 }, w, round)
       }
     }
   }
@@ -243,9 +244,11 @@ proc mlkem.small(w: Array(i64, 4096), a: i64, ref seed: Str, n: i64) -> Array(i6
 proc mlkem.pack(r: Str, ref w: Array(i64, 4096), a: i64, bits: i64) -> Str
   where mlkem.poly(a), 0 < bits && bits <= 12 {
   let mask = i64.shl(1, bits) - 1;
-  loop (i: i64 = 0, x: i64 = 0, have: i64 = 0, r: Str = r) -> Str where 0 <= i, i <= 256 {
+  loop (i: i64 = 0, x: i64 = 0, have: i64 = 0, r: Str = r, rounds: i64 = 0) -> Str
+    where 0 <= i, i <= 256 {
+    let round = rounds + 1;
     if 8 <= have {
-      continue(i, i64.shr_u(x, 8), have - 8, text.push_byte(r, i64.and(x, 255)))
+      continue(i, i64.shr_u(x, 8), have - 8, text.push_byte(r, i64.and(x, 255)), round)
     } else if i < 256 {
       let y = w[a + i];
       let y = if bits == 12 {
@@ -254,7 +257,7 @@ proc mlkem.pack(r: Str, ref w: Array(i64, 4096), a: i64, bits: i64) -> Str
         // y * 2^bits / 3329, rounded, without a division.
         i64.and(i64.shr_u((i64.shl(y, bits) + 1664) * 330282857, 40), mask)
       };
-      continue(i + 1, i64.or(x, i64.shl(y, have)), have + bits, r)
+      continue(i + 1, i64.or(x, i64.shl(y, have)), have + bits, r, round)
     } else {
       break(r)
     }
@@ -265,18 +268,18 @@ proc mlkem.pack(r: Str, ref w: Array(i64, 4096), a: i64, bits: i64) -> Str
 proc mlkem.unpack(w: Array(i64, 4096), a: i64, bits: i64, ref s: Str, from: i64) -> Array(i64, 4096)
   where mlkem.poly(a), 0 < bits && bits <= 12 {
   let mask = i64.shl(1, bits) - 1;
-  loop (i: i64 = 0, at: i64 = from, x: i64 = 0, have: i64 = 0, w: Array(i64, 4096) = w) -> Array(
-    i64, 4096
-  )
-    where 0 <= i {
+  loop (
+    i: i64 = 0, at: i64 = from, x: i64 = 0, have: i64 = 0, w: Array(i64, 4096) = w, rounds: i64 = 0
+  ) -> Array(i64, 4096) where 0 <= i {
+    let round = rounds + 1;
     if i < 256 {
       if have < bits {
         let b = i64.and(text.byte_at(s, at), 255);
-        continue(i, at + 1, i64.or(x, i64.shl(b, have)), have + 8, w)
+        continue(i, at + 1, i64.or(x, i64.shl(b, have)), have + 8, w, round)
       } else {
         let y = i64.and(x, mask);
         let y = if bits == 12 { y } else { i64.shr_u(y * 3329 + i64.shl(1, bits - 1), bits) };
-        continue(i + 1, at, i64.shr_u(x, bits), have - bits, Array.set(w, a + i, y))
+        continue(i + 1, at, i64.shr_u(x, bits), have - bits, Array.set(w, a + i, y), round)
       }
     } else {
       break(w)

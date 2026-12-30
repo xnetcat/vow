@@ -238,20 +238,28 @@ fn gen.go_back(s: gen.State, m: gen.Mark) -> shared.Did(gen.State, Bool) {
   }
 }
 
-// What `once` makes. When it refuses, its choices are forgotten and it is asked again, some hundred times for one
-// case; given choices are tried once.
-proc gen.again(ghost T: Own, ref t: gen.Tape, once: proc(ref t: gen.Tape) -> gen.Of(T)) -> gen.Of(
-  T
-) {
+proc gen.again_at(
+  ghost T: Own, ref t: gen.Tape, once: proc(ref t: gen.Tape) -> gen.Of(T), levels: i64
+) -> gen.Of(T)
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   let m = gen.mark(t);
   match once(t) {
     made(x) => gen.Of.made(x),
     refused => {
       let tape(cell) = t;
       let more = shared.use(cell, m, proc(s, m) => gen.go_back(s, m));
-      if more { gen.again(t, once) } else { gen.Of.refused() }
+      if more { gen.again_at(t, once, deeper) } else { gen.Of.refused() }
     },
   }
+}
+
+// What `once` makes. When it refuses, its choices are forgotten and it is asked again, some hundred times for one
+// case; given choices are tried once.
+proc gen.again(ghost T: Own, ref t: gen.Tape, once: proc(ref t: gen.Tape) -> gen.Of(T)) -> gen.Of(
+  T
+) {
+  gen.again_at(t, once, 0)
 }
 
 // A value for which `test` holds. It should hold for a good part of them: otherwise make such values at once.
@@ -993,7 +1001,8 @@ proc gen.serve(
       false
     },
   };
-  loop (r: io.Reader = io.reader(from)) -> Unit {
+  loop (r: io.Reader = io.reader(from), rounds: i64 = 0) -> Unit {
+    let round = rounds + 1;
     match io.read_line(r) {
       end(r) => {
         io.close_reader(r);
@@ -1029,7 +1038,7 @@ proc gen.serve(
             some(a) => gen.show_all(to, show(a)),
           },
         }
-        continue(r)
+        continue(r, round)
       },
     }
   }

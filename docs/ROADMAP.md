@@ -64,9 +64,14 @@ links. The order within a part is not a schedule. Times compared with other lang
 - **A test is a fact only in a `proc`.** A `fn` can be called in a proof, where no test runs, so nothing is known there behind `a + b`. A loop that adds up numbers which may be
   anything keeps its test in each round, and so does a sum of values that were read from an array, also where the program never puts a large one there.
 - **A `proc` may loop for ever unless it says `ends`, may deadlock, and recursion without a bound may overflow the stack.** `vow check --ends`,
-  `--waits` and `--stack` name what has no reason. Locks and channels of `std/order.vow` cannot be waited for in a circle; `std/chan.vow`, cells and tokens have no order. More than half of the procs of the library have no
-  known end: many, most in parsers (Markdown, HTTP, SQL, YAML, XML), have a loop without a measure or call themselves, and others call these. Freeing a channel is among them, so no program with channels ends by proof, and nothing says that a
-  waiting thread is woken. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
+  `--waits` and `--stack` name what has no reason. Locks and channels of `std/order.vow` cannot be waited for in a circle; `std/chan.vow`, cells and tokens have no order, and a program
+  that wants one for its channels takes `order.channel`. `vow test --schedules` looks for deadlocks in tests, in many orders of the threads or all.
+- **473 of the 3,973 procs of the library have no known end**, 77 of them for a reason of their own ([the list](../crates/cli/tests/library_ends/left.txt)); the others call these. They are TLS and certificates, whose loops have
+  no measure yet, and so all that may read from a connection with TLS (HTTP, Redis, WebSocket); what runs a stored function (drivers of databases, tools of MCP, typefaces, and so the layout of pages); what calls the page; and servers.
+- **"It ends" does not say when.** Many loops of the library end because they count their rounds, so what is proved is at most 2^63 of them. And it says nothing about waiting: that a thread which waits for a channel is woken is a
+  property of `crates/lower/src/rt`, whose waits and wakes would have to be modelled and proved.
+- **`derive (free, clone, eq, show)` of a type with itself in a vector has no known end**, as in `type T : Own { t(inner: vec.Vec(T)) }`. The kernel and the second checker would need the rule that an element of a vector is
+  smaller than the value with the vector in it. The library writes these procs out and counts the levels.
 
 ## Targets
 

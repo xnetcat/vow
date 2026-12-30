@@ -118,7 +118,7 @@ fn protobuf.little(ref s: Str, i: i64, n: i64) -> i64 decreases n {
 }
 
 rec {
-  proc protobuf.field_in(ref s: Str, i: i64, end: i64, depth: i64) -> protobuf.Field {
+  proc protobuf.field_in(ref s: Str, i: i64, end: i64, depth: i64) -> protobuf.Field ends by depth {
     let varint(tag, next) = protobuf.varint(s, i, end);
     let number = i64.shr_u(tag, 3);
     let wire = i64.and(tag, 7);
@@ -143,13 +143,18 @@ rec {
       }
     } else if wire == 3 && 0 < depth {
       let first = next;
-      loop (i: i64 = next) -> protobuf.Field {
+      loop (i: i64 = next, rounds: i64 = 0) -> protobuf.Field {
         let varint(tag, after) = protobuf.varint(s, i, end);
         if 0 <= after && tag == i64.or(i64.shl(number, 3), 4) {
           break(protobuf.Field.field(number, wire, first, after))
         } else {
           let inner = protobuf.field_in(s, i, end, depth - 1);
-          if inner.next < 0 { break(inner) } else { continue(inner.next) }
+          if inner.next < 0 {
+            break(inner)
+          } else {
+            let round = rounds + 1;
+            continue(inner.next, round)
+          }
         }
       }
     } else {
@@ -272,57 +277,79 @@ proc protobuf.is_name(ref s: Str, t: protobuf.Token, points: Bool) -> Bool {
   }
 }
 
+// The place behind the comments and the blanks from the `/` at `i` on, or that of a comment without an end.
+proc protobuf.behind_comments(ref s: Str, i: i64) -> i64 {
+  loop (i: i64 = i, rounds: i64 = 0) -> i64 {
+    let c = if text.byte_at(s, i) == '/' { text.byte_at(s, i + 1) } else { 0 };
+    let end = if c == '/' {
+      option.or(text.find_byte(s, '\n', i), Str.len(s))
+    } else if c == '*' {
+      match text.find(s, "*/", i + 2) {
+        some(end) => end + 2,
+        none => -1,
+      }
+    } else {
+      -1
+    };
+    if end < 0 {
+      break(i)
+    } else {
+      let round = rounds + 1;
+      continue(text.skip(s, end, false), round)
+    }
+  }
+}
+
+// Where a token begins, and its first two bytes.
+type protobuf.Start { start(i: i64, b: i64, c: i64) }
+
 proc protobuf.next(ref s: Str, i: i64) -> protobuf.Token {
   // A byte order mark is no part of the text.
   let i = if i == 0 && text.starts_with(s, "\u{feff}") { 3 } else { i };
-  loop (i: i64 = i) -> protobuf.Token {
-    let i = text.skip(s, i, false);
-    let b = text.byte_at(s, i);
-    let c = text.byte_at(s, i + 1);
-    if b < 0 {
-      break(protobuf.Token.token(0, i, i))
-    } else if b == '/' && c == '/' {
-      continue(option.or(text.find_byte(s, '\n', i), Str.len(s)))
-    } else if b == '/' && c == '*' {
-      match text.find(s, "*/", i + 2) {
-        some(end) => continue(end + 2),
-        none => break(protobuf.Token.token(5, i, Str.len(s))),
+  let i = text.skip(s, i, false);
+  let b = text.byte_at(s, i);
+  let start(i, b, c) = if b == '/' {
+    let i = protobuf.behind_comments(s, i);
+    protobuf.Start.start(i, text.byte_at(s, i), text.byte_at(s, i + 1))
+  } else {
+    protobuf.Start.start(i, b, text.byte_at(s, i + 1))
+  };
+  if b < 0 {
+    protobuf.Token.token(0, i, i)
+  } else if b == '/' && c == '*' {
+    protobuf.Token.token(5, i, Str.len(s))
+  } else if b == '"' || b == '\'' {
+    loop (k: i64 = i + 1) -> protobuf.Token {
+      let c = text.byte_at(s, k);
+      if c == b {
+        break(protobuf.Token.token(3, i, k + 1))
+      } else if c < 0 || c == '\n' {
+        break(protobuf.Token.token(5, i, k))
+      } else if c == '\\' {
+        continue(k + 2)
+      } else {
+        continue(k + 1)
       }
-    } else if b == '"' || b == '\'' {
-      break(
-        loop (k: i64 = i + 1) -> protobuf.Token {
-          let c = text.byte_at(s, k);
-          if c == b {
-            break(protobuf.Token.token(3, i, k + 1))
-          } else if c < 0 || c == '\n' {
-            break(protobuf.Token.token(5, i, k))
-          } else {
-            continue(if c == '\\' { k + 2 } else { k + 1 })
-          }
-        }
-      )
-    } else if protobuf.is_letter(b) {
-      let end = loop (k: i64 = i) -> i64 {
-        let d = text.byte_at(s, k);
-        // The sign in `1e-5` belongs to the number.
-        if protobuf.is_letter(d)
-          || (
-            (d == '-' || d == '+') && text.is_digit(b) && i64.or(text.byte_at(s, k - 1), 32) == 'e'
-              && text.byte_at(s, i + 1) != 'x'
-          ) {
-          continue(k + 1)
-        } else {
-          break(k)
-        }
-      };
-      break(
-        protobuf.Token.token(
-          if text.is_digit(b) || (b == '.' && text.is_digit(c)) { 2 } else { 1 }, i, end
-        )
-      )
-    } else {
-      break(protobuf.Token.token(4, i, i + 1))
     }
+  } else if protobuf.is_letter(b) {
+    let end = loop (k: i64 = i) -> i64 {
+      let d = text.byte_at(s, k);
+      // The sign in `1e-5` belongs to the number.
+      if protobuf.is_letter(d)
+        || (
+          (d == '-' || d == '+') && text.is_digit(b) && i64.or(text.byte_at(s, k - 1), 32) == 'e'
+            && text.byte_at(s, i + 1) != 'x'
+        ) {
+        continue(k + 1)
+      } else {
+        break(k)
+      }
+    };
+    protobuf.Token.token(
+      if text.is_digit(b) || (b == '.' && text.is_digit(c)) { 2 } else { 1 }, i, end
+    )
+  } else {
+    protobuf.Token.token(4, i, i + 1)
   }
 }
 
@@ -344,18 +371,25 @@ fn protobuf.is_word(ref s: Str, t: protobuf.Token, word: Str) -> Bool {
 
 // The place after the `;` or the `}` that ends what stands at `i`, or -1.
 proc protobuf.skip(ref s: Str, i: i64) -> i64 {
-  loop (i: i64 = i, depth: i64 = 0) -> i64 {
+  loop (i: i64 = i, depth: i64 = 0, rounds: i64 = 0) -> i64 {
     let t = protobuf.next(s, i);
     if t.kind == 0 || t.kind == 5 {
       break(-1)
     } else if protobuf.is_sign(s, t, '{') {
-      continue(t.to, depth + 1)
+      let round = rounds + 1;
+      continue(t.to, depth + 1, round)
     } else if protobuf.is_sign(s, t, '}') {
-      if depth <= 1 { break(t.to) } else { continue(t.to, depth - 1) }
+      if depth <= 1 {
+        break(t.to)
+      } else {
+        let round = rounds + 1;
+        continue(t.to, depth - 1, round)
+      }
     } else if protobuf.is_sign(s, t, ';') && depth == 0 {
       break(t.to)
     } else {
-      continue(t.to, depth)
+      let round = rounds + 1;
+      continue(t.to, depth, round)
     }
   }
 }
@@ -410,12 +444,13 @@ fn protobuf.octal(ref s: Str, i: i64) -> i64 {
 
 // The bytes of a string in quotes, its escapes read.
 proc protobuf.unquoted(ref s: Str, from: i64, to: i64) -> Str {
-  loop (out: Str = "", i: i64 = from + 1) -> Str {
+  loop (out: Str = "", i: i64 = from + 1, rounds: i64 = 0) -> Str {
     let b = text.byte_at(s, i);
     if to - 1 <= i {
       break(out)
     } else if b != '\\' {
-      continue(text.push_byte(out, b), i + 1)
+      let round = rounds + 1;
+      continue(text.push_byte(out, b), i + 1, round)
     } else {
       let c = text.byte_at(s, i + 1);
       if '0' <= c && c <= '7' {
@@ -428,14 +463,19 @@ proc protobuf.unquoted(ref s: Str, from: i64, to: i64) -> Str {
         } else {
           64 * (c - 48) + 8 * second + third
         };
-        continue(text.push_byte(out, n), i + if second < 0 { 2 } else if third < 0 { 3 } else { 4 })
+        let round = rounds + 1;
+        continue(
+          text.push_byte(out, n), i + if second < 0 { 2 } else if third < 0 { 3 } else { 4 }, round
+        )
       } else if c == 'x' {
         let first = text.hex_value(text.byte_at(s, i + 2));
         let second = text.hex_value(text.byte_at(s, i + 3));
         if second < 0 {
-          continue(text.push_byte(out, first), i + 3)
+          let round = rounds + 1;
+          continue(text.push_byte(out, first), i + 3, round)
         } else {
-          continue(text.push_byte(out, 16 * first + second), i + 4)
+          let round = rounds + 1;
+          continue(text.push_byte(out, 16 * first + second), i + 4, round)
         }
       } else {
         let n = match c {
@@ -448,14 +488,15 @@ proc protobuf.unquoted(ref s: Str, from: i64, to: i64) -> Str {
           'v' => 11,
           _ => c,
         };
-        continue(text.push_byte(out, n), i + 2)
+        let round = rounds + 1;
+        continue(text.push_byte(out, n), i + 2, round)
       }
     }
   }
 }
 
 proc protobuf.options(ref s: Str, i: i64) -> protobuf.Options {
-  loop (packed: i64 = -1, other: Str = "", i: i64 = i) -> protobuf.Options {
+  loop (packed: i64 = -1, other: Str = "", i: i64 = i, rounds: i64 = 0) -> protobuf.Options {
     let name = protobuf.next(s, i);
     if name.kind == 0 || name.kind == 5 {
       break(protobuf.Options.options(packed, other, -1))
@@ -467,7 +508,8 @@ proc protobuf.options(ref s: Str, i: i64) -> protobuf.Options {
       let minus = protobuf.is_sign(s, first, '-');
       let value = if minus { protobuf.next(s, first.to) } else { first };
       if protobuf.is_sign(s, equal, '=') && protobuf.is_word(s, name, "packed") {
-        continue(if protobuf.is_word(s, value, "true") { 1 } else { 0 }, other, value.to)
+        let round = rounds + 1;
+        continue(if protobuf.is_word(s, value, "true") { 1 } else { 0 }, other, value.to, round)
       } else if protobuf.is_sign(s, equal, '=') && protobuf.is_word(s, name, "default") {
         Str.drop(other);
         let other = if value.kind == 3 {
@@ -475,9 +517,11 @@ proc protobuf.options(ref s: Str, i: i64) -> protobuf.Options {
         } else {
           text.append_range(if minus { "-" } else { "" }, s, value.from, value.to)
         };
-        continue(packed, other, value.to)
+        let round = rounds + 1;
+        continue(packed, other, value.to, round)
       } else {
-        continue(packed, other, name.to)
+        let round = rounds + 1;
+        continue(packed, other, name.to, round)
       }
     }
   }
@@ -662,7 +706,7 @@ proc protobuf.in_order(ref members: vec.Vec(protobuf.Member)) -> vec.Vec(i64) {
 proc protobuf.read_enum(p: protobuf.Schema, ref s: Str, i: i64, name: Str) -> protobuf.Step {
   loop (
     p: protobuf.Schema = p, names: vec.Vec(Str) = vec.new(), numbers: vec.Vec(i64) = vec.new(),
-    i: i64 = i, name: Str = name
+    i: i64 = i, name: Str = name, rounds: i64 = 0
   ) -> protobuf.Step {
     let word = protobuf.next(s, i);
     let equal = protobuf.next(s, word.to);
@@ -690,9 +734,10 @@ proc protobuf.read_enum(p: protobuf.Schema, ref s: Str, i: i64, name: Str) -> pr
         protobuf.free_enum(protobuf.Enum.values(names, numbers));
         break(protobuf.Step.failed(p, 5, number.to))
       } else {
+        let round = rounds + 1;
         continue(
           p, vec.push(names, text.slice(s, word.from, word.to)),
-          vec.push(numbers, if minus { -n } else { n }), end, name
+          vec.push(numbers, if minus { -n } else { n }), end, name, round
         )
       }
     } else {
@@ -713,7 +758,7 @@ proc protobuf.read_enum(p: protobuf.Schema, ref s: Str, i: i64, name: Str) -> pr
           )
         )
       } else {
-        continue(p, names, numbers, end, name)
+        continue(p, names, numbers, end, name, rounds + 1)
       }
     }
   }
@@ -723,7 +768,8 @@ rec {
   // Reads `message Name {` or `enum Name {` at `i`, and what is inside.
   proc protobuf.read_type(
     p: protobuf.Schema, ref s: Str, i: i64, ref scope: Str, is_enum: Bool, proto3: Bool, depth: i64
-  ) -> protobuf.Step {
+  ) -> protobuf.Step
+    where 0 <= depth, depth <= 1000000000000 ends by 2 * depth {
     let name = protobuf.next(s, i);
     let open = protobuf.next(s, name.to);
     if !protobuf.is_name(s, name, false) {
@@ -745,11 +791,12 @@ rec {
 
   proc protobuf.read_message(
     p: protobuf.Schema, ref s: Str, i: i64, name: Str, proto3: Bool, depth: i64
-  ) -> protobuf.Step {
+  ) -> protobuf.Step
+    where 0 <= depth, depth <= 1000000000000 ends by 2 * depth + 1 {
     // `choice`: the number of the `oneof` that is open, or -1 minus how many there were.
     let r = loop (
       p: protobuf.Schema = p, members: vec.Vec(protobuf.Member) = vec.new(), i: i64 = i,
-      choice: i64 = -1
+      choice: i64 = -1, rounds: i64 = 0
     ) -> protobuf.Members {
       let t = protobuf.next(s, i);
       let second = protobuf.next(s, t.to);
@@ -759,10 +806,12 @@ rec {
         if choice < 0 {
           break(protobuf.Members.step(p, members, t.to))
         } else {
-          continue(p, members, t.to, -2 - choice)
+          let round = rounds + 1;
+          continue(p, members, t.to, -2 - choice, round)
         }
       } else if protobuf.is_sign(s, t, ';') {
-        continue(p, members, t.to, choice)
+        let round = rounds + 1;
+        continue(p, members, t.to, choice, round)
       } else if t.kind != 1 {
         break(
           protobuf.fail_members(
@@ -772,14 +821,15 @@ rec {
       } else if declares && (protobuf.is_word(s, t, "message") || protobuf.is_word(s, t, "enum")) {
         match protobuf.read_type(p, s, t.to, name, protobuf.is_word(s, t, "enum"), proto3, depth) {
           failed(p, what, at) => break(protobuf.fail_members(p, members, what, at)),
-          step(p, i) => continue(p, members, i, choice),
+          step(p, i) => continue(p, members, i, choice, rounds + 1),
         }
       } else if declares && protobuf.is_word(s, t, "oneof") && protobuf.is_name(s, second, false) {
         let schema(messages, enums, names, choices) = p;
         let word = text.slice(s, second.from, second.to);
         let choices = vec.push(choices, protobuf.Choice.choice(Str.clone(name), word, -1 - choice));
         let p = protobuf.Schema.schema(messages, enums, names, choices);
-        continue(p, members, third.to, -1 - choice)
+        let round = rounds + 1;
+        continue(p, members, third.to, -1 - choice, round)
       } else if declares && protobuf.is_word(s, t, "extend") {
         break(protobuf.fail_members(p, members, 11, t.from))
       } else if (
@@ -794,12 +844,12 @@ rec {
         if end < 0 {
           break(protobuf.fail_members(p, members, 5, t.to))
         } else {
-          continue(p, members, end, choice)
+          continue(p, members, end, choice, rounds + 1)
         }
       } else {
         match protobuf.read_member(p, s, i, name, members, choice, proto3) {
           failed(p, what, at) => break(protobuf.Members.failed(p, what, at)),
-          step(p, members, i) => continue(p, members, i, choice),
+          step(p, members, i) => continue(p, members, i, choice, rounds + 1),
         }
       }
     };
@@ -821,7 +871,7 @@ rec {
 // Reads a whole file.
 proc protobuf.read_file(p: protobuf.Schema, ref s: Str) -> protobuf.Step {
   loop (
-    p: protobuf.Schema = p, i: i64 = 0, scope: Str = "", proto3: Bool = false
+    p: protobuf.Schema = p, i: i64 = 0, scope: Str = "", proto3: Bool = false, rounds: i64 = 0
   ) -> protobuf.Step {
     let t = protobuf.next(s, i);
     let second = protobuf.next(s, t.to);
@@ -830,7 +880,8 @@ proc protobuf.read_file(p: protobuf.Schema, ref s: Str) -> protobuf.Step {
       Str.drop(scope);
       break(protobuf.Step.step(p, i))
     } else if protobuf.is_sign(s, t, ';') {
-      continue(p, t.to, scope, proto3)
+      let round = rounds + 1;
+      continue(p, t.to, scope, proto3, round)
     } else if protobuf.is_word(s, t, "syntax") {
       let new = text.slice(s, third.from + 1, third.to - 1);
       let is_new = Str.eq(new, "proto3");
@@ -838,21 +889,22 @@ proc protobuf.read_file(p: protobuf.Schema, ref s: Str) -> protobuf.Step {
       Str.drop(new);
       let end = protobuf.skip(s, third.to);
       if good && 0 <= end {
-        continue(p, end, scope, is_new)
+        continue(p, end, scope, is_new, rounds + 1)
       } else {
         Str.drop(scope);
         break(protobuf.Step.failed(p, if good { 5 } else { 13 }, third.from))
       }
     } else if protobuf.is_word(s, t, "package") && protobuf.is_name(s, second, true) {
       Str.drop(scope);
-      continue(p, second.to, text.slice(s, second.from, second.to), proto3)
+      let round = rounds + 1;
+      continue(p, second.to, text.slice(s, second.from, second.to), proto3, round)
     } else if protobuf.is_word(s, t, "message") || protobuf.is_word(s, t, "enum") {
       match protobuf.read_type(p, s, t.to, scope, protobuf.is_word(s, t, "enum"), proto3, 32) {
         failed(p, what, at) => {
           Str.drop(scope);
           break(protobuf.Step.failed(p, what, at))
         },
-        step(p, i) => continue(p, i, scope, proto3),
+        step(p, i) => continue(p, i, scope, proto3, rounds + 1),
       }
     } else if protobuf.is_word(s, t, "import") || protobuf.is_word(s, t, "option")
       || protobuf.is_word(s, t, "service") {
@@ -861,7 +913,7 @@ proc protobuf.read_file(p: protobuf.Schema, ref s: Str) -> protobuf.Step {
         Str.drop(scope);
         break(protobuf.Step.failed(p, 5, t.to))
       } else {
-        continue(p, end, scope, proto3)
+        continue(p, end, scope, proto3, rounds + 1)
       }
     } else {
       Str.drop(scope);
@@ -887,7 +939,7 @@ proc protobuf.resolve(ref names: map.Map(i64), ref scope: Str, ref name: Str) ->
     Str.drop(full);
     r
   } else {
-    loop (end: i64 = Str.len(scope)) -> i64 {
+    loop (end: i64 = Str.len(scope), rounds: i64 = 0) -> i64 {
       let full = if 0 < end {
         std.append(Str.push(text.slice(scope, 0, end), '.'), Str.clone(name))
       } else {
@@ -899,7 +951,8 @@ proc protobuf.resolve(ref names: map.Map(i64), ref scope: Str, ref name: Str) ->
         break(found)
       } else {
         let point = if end <= Str.len(scope) { protobuf.last_point(scope, end) } else { -1 };
-        continue(if point < 0 { 0 } else { point })
+        let round = rounds + 1;
+        continue(if point < 0 { 0 } else { point }, round)
       }
     }
   }
@@ -913,10 +966,10 @@ proc protobuf.find_all(
 ) -> protobuf.Found {
   loop (
     left: vec.Vec(protobuf.Member) = members, out: vec.Vec(protobuf.Member) = vec.new()
-  ) -> protobuf.Found {
+  ) -> protobuf.Found ends by vec.len(left) {
     if 0 < vec.len(left) {
       // The order turns around, and again below.
-      let taken(left, m) = vec.pop(left);
+      let removed(left, m) = vec.take_last(left);
       let member(
         name, number, kind, of, _, repeated, packed, shown, required, is_map, choice, other
       ) = m;
@@ -944,9 +997,9 @@ proc protobuf.find_all(
         protobuf.Found.ok(
           loop (
             out: vec.Vec(protobuf.Member) = out, back: vec.Vec(protobuf.Member) = vec.new()
-          ) -> vec.Vec(protobuf.Member) {
+          ) -> vec.Vec(protobuf.Member) ends by vec.len(out) {
             if 0 < vec.len(out) {
-              let taken(out, m) = vec.pop(out);
+              let removed(out, m) = vec.take_last(out);
               continue(out, vec.push(back, m))
             } else {
               vec.free_all(out, protobuf.free_member);
@@ -1352,7 +1405,9 @@ proc protobuf.row(
   items: vec.Vec(json.Value)
 ) -> option.Owned(vec.Vec(json.Value)) {
   let wire = protobuf.wire(m.kind);
-  loop (items: vec.Vec(json.Value) = items, i: i64 = from) -> option.Owned(vec.Vec(json.Value)) {
+  loop (items: vec.Vec(json.Value) = items, i: i64 = from, rounds: i64 = 0) -> option.Owned(
+    vec.Vec(json.Value)
+  ) {
     let size = if wire == 1 { 8 } else { 4 };
     let varint(n, next) = if wire == 0 {
       protobuf.varint(s, i, to)
@@ -1367,7 +1422,8 @@ proc protobuf.row(
       vec.drain(items, json.free);
       break(option.Owned.none())
     } else {
-      continue(vec.push(items, protobuf.number_value(p, m.kind, m.target, n)), next)
+      let round = rounds + 1;
+      continue(vec.push(items, protobuf.number_value(p, m.kind, m.target, n)), next, round)
     }
   }
 }
@@ -1421,9 +1477,9 @@ proc protobuf.last_ones(names: vec.Vec(Str), values: vec.Vec(json.Value)) -> jso
       names: vec.Vec(Str) = names, values: vec.Vec(json.Value) = values,
       out: vec.Vec(Str) = vec.new(), kept: vec.Vec(json.Value) = vec.new(),
       seen: map.Map(Unit) = map.new(Unit)
-    ) -> json.Value {
+    ) -> json.Value ends by vec.len(names) {
       if 0 < vec.len(names) && 0 < vec.len(values) {
-        let taken(names, name) = vec.pop(names);
+        let removed(names, name) = vec.take_last(names);
         let taken(values, value) = vec.pop(values);
         if map.has(seen, name) {
           Str.drop(name);
@@ -1443,9 +1499,9 @@ proc protobuf.last_ones(names: vec.Vec(Str), values: vec.Vec(json.Value)) -> jso
       object(names, values) => loop (
         names: vec.Vec(Str) = names, values: vec.Vec(json.Value) = values,
         out: vec.Vec(Str) = vec.new(), kept: vec.Vec(json.Value) = vec.new()
-      ) -> json.Value {
+      ) -> json.Value ends by vec.len(names) {
         if 0 < vec.len(names) && 0 < vec.len(values) {
-          let taken(names, name) = vec.pop(names);
+          let removed(names, name) = vec.take_last(names);
           let taken(values, value) = vec.pop(values);
           continue(names, values, vec.push(out, name), vec.push(kept, value))
         } else {
@@ -1485,11 +1541,10 @@ proc protobuf.has_field(ref s: Str, from: i64, to: i64, number: i64) -> Bool {
   }
 }
 
-// `left` less the values that `protobuf.message` would add for fields that are not in the bytes; it stops below 0. Two bytes are enough for a message
-// with all its fields missing.
-proc protobuf.less_missing(
-  ref p: protobuf.Schema, m: i64, ref s: Str, from: i64, to: i64, depth: i64, left: i64
-) -> i64 {
+proc protobuf.less_missing_at(
+  ref p: protobuf.Schema, m: i64, ref s: Str, from: i64, to: i64, depth: i64, left: i64, levels: i64
+) -> i64
+  where 0 <= levels ends by 9223372036854775807 - levels {
   if depth < 1 || !(m in 0..vec.len(p.messages)) || left < 0 {
     left
   } else {
@@ -1506,7 +1561,10 @@ proc protobuf.less_missing(
         if m in 0..vec.len(p.messages) && k in 0..vec.len(p.messages[m].members) {
           let target = p.messages[m].members[k].target;
           let left = if x.wire == 2 && p.messages[m].members[k].kind == 11 {
-            let left = protobuf.less_missing(p, target, s, x.value, x.next, depth - 1, left);
+            let deeper = levels + 1;
+            let left = protobuf.less_missing_at(
+              p, target, s, x.value, x.next, depth - 1, left, deeper
+            );
             if p.messages[m].members[k].map && !protobuf.has_field(s, x.value, x.next, 2) {
               left - protobuf.size_of(p, protobuf.value_of(p, target))
             } else {
@@ -1524,11 +1582,20 @@ proc protobuf.less_missing(
   }
 }
 
+// `left` less the values that `protobuf.message` would add for fields that are not in the bytes; it stops below 0. Two bytes are enough for a message
+// with all its fields missing.
+proc protobuf.less_missing(
+  ref p: protobuf.Schema, m: i64, ref s: Str, from: i64, to: i64, depth: i64, left: i64
+) -> i64 {
+  protobuf.less_missing_at(p, m, s, from, to, depth, left, 0)
+}
+
 rec {
   // The message `m` in the bytes from `from` to `to`.
-  proc protobuf.message(
-    ref p: protobuf.Schema, m: i64, ref s: Str, from: i64, to: i64, depth: i64
-  ) -> json.As(json.Value) {
+  proc protobuf.message_at(
+    ref p: protobuf.Schema, m: i64, ref s: Str, from: i64, to: i64, depth: i64, levels: i64
+  ) -> json.As(json.Value)
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if depth < 1 {
       json.As.error("too many levels inside each other")
     } else if 0 <= m && m < vec.len(p.messages) {
@@ -1541,8 +1608,9 @@ rec {
           break(slots)
         }
       };
-      match protobuf.fill(p, p.messages[m], s, from, to, slots, depth) {
-        ok(slots) => protobuf.finish(p, p.messages[m], s, slots, depth),
+      let deeper = levels + 1;
+      match protobuf.fill(p, p.messages[m], s, from, to, slots, depth, deeper) {
+        ok(slots) => protobuf.finish(p, p.messages[m], s, slots, depth, deeper),
         error(why) => json.As.error(why),
       }
     } else {
@@ -1553,9 +1621,12 @@ rec {
   // Reads all fields into their slots.
   proc protobuf.fill(
     ref p: protobuf.Schema, ref m: protobuf.Message, ref s: Str, from: i64, to: i64,
-    slots: vec.Vec(protobuf.Slot), depth: i64
-  ) -> protobuf.Filled {
-    loop (slots: vec.Vec(protobuf.Slot) = slots, i: i64 = from, near: i64 = 0) -> protobuf.Filled {
+    slots: vec.Vec(protobuf.Slot), depth: i64, levels: i64
+  ) -> protobuf.Filled
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    loop (
+      slots: vec.Vec(protobuf.Slot) = slots, i: i64 = from, near: i64 = 0, rounds: i64 = 0
+    ) -> protobuf.Filled {
       if to <= i {
         break(protobuf.Filled.ok(slots))
       } else {
@@ -1572,24 +1643,29 @@ rec {
               none => break(
                 protobuf.fail(slots, $"byte {value}: the numbers of a row do not end with it")
               ),
-              some(items) => continue(
-                protobuf.put_slot(slots, k, protobuf.Slot.list(items)), next, k
-              ),
+              some(items) => {
+                let round = rounds + 1;
+                continue(protobuf.put_slot(slots, k, protobuf.Slot.list(items)), next, k, round)
+              },
             }
           } else if wire != wanted {
             // The file must have changed: this is not known here.
-            continue(slots, next, near)
+            continue(slots, next, near, rounds + 1)
           } else {
             let slots = protobuf.only(m.members, slots, k);
             let taken(slots, x) = protobuf.take_slot(slots, k);
-            let r = protobuf.one(p, m.members[k], m.strict, s, wire, value, next, x, depth);
+            let deeper = levels + 1;
+            let r = protobuf.one(p, m.members[k], m.strict, s, wire, value, next, x, depth, deeper);
             match r {
-              ok(x) => continue(protobuf.put_slot(slots, k, x), next, k),
+              ok(x) => {
+                let round = rounds + 1;
+                continue(protobuf.put_slot(slots, k, x), next, k, round)
+              },
               error(why) => break(protobuf.fail(slots, json.within($".{m.members[k].name}", why))),
             }
           }
         } else {
-          continue(slots, next, near)
+          continue(slots, next, near, rounds + 1)
         }
       }
     }
@@ -1598,16 +1674,19 @@ rec {
   // The slot `x` of the member `m` after one more field for it.
   proc protobuf.one(
     ref p: protobuf.Schema, ref m: protobuf.Member, strict: Bool, ref s: Str, wire: i64, value: i64,
-    next: i64, x: protobuf.Slot, depth: i64
-  ) -> json.As(protobuf.Slot) {
+    next: i64, x: protobuf.Slot, depth: i64, levels: i64
+  ) -> json.As(protobuf.Slot)
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if m.map {
-      protobuf.entry(p, m, s, value, next, x, depth)
+      let deeper = levels + 1;
+      protobuf.entry(p, m, s, value, next, x, depth, deeper)
     } else if m.kind == 11 && std.not(m.repeated) {
       // A second part of a message is added to the first.
       json.As.ok(protobuf.add_part(x, s, value, next))
     } else {
       let r = if m.kind == 11 {
-        protobuf.message(p, m.target, s, value, next, depth - 1)
+        let deeper = levels + 1;
+        protobuf.message_at(p, m.target, s, value, next, depth - 1, deeper)
       } else if wire == 2 {
         protobuf.string(s, value, next, strict && m.kind == 9)
       } else {
@@ -1631,9 +1710,11 @@ rec {
   // Adds the entry of a map.
   proc protobuf.entry(
     ref p: protobuf.Schema, ref m: protobuf.Member, ref s: Str, from: i64, to: i64,
-    x: protobuf.Slot, depth: i64
-  ) -> json.As(protobuf.Slot) {
-    match protobuf.message(p, m.target, s, from, to, depth - 1) {
+    x: protobuf.Slot, depth: i64, levels: i64
+  ) -> json.As(protobuf.Slot)
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
+    match protobuf.message_at(p, m.target, s, from, to, depth - 1, deeper) {
       error(why) => {
         protobuf.free_slot(x);
         json.As.error(why)
@@ -1647,7 +1728,10 @@ rec {
         let value = match value {
           some(v) => json.As.ok(v),
           // A message that is missing is an empty one.
-          none => protobuf.message(p, protobuf.value_of(p, m.target), s, 0, 0, depth - 1),
+          none => {
+            let deeper = levels + 1;
+            protobuf.message_at(p, protobuf.value_of(p, m.target), s, 0, 0, depth - 1, deeper)
+          },
         };
         match value {
           error(why) => {
@@ -1664,8 +1748,9 @@ rec {
   // Makes the object of what the slots have.
   proc protobuf.finish(
     ref p: protobuf.Schema, ref m: protobuf.Message, ref s: Str, slots: vec.Vec(protobuf.Slot),
-    depth: i64
-  ) -> json.As(json.Value) {
+    depth: i64, levels: i64
+  ) -> json.As(json.Value)
+    where 0 <= levels ends by 9223372036854775807 - levels {
     let r = loop (
       slots: vec.Vec(protobuf.Slot) = slots, names: vec.Vec(Str) = vec.new(),
       values: vec.Vec(json.Value) = vec.new(), k: i64 = 0
@@ -1678,11 +1763,17 @@ rec {
           entries(names, values) => json.As.ok(
             option.Owned.some(protobuf.last_ones(names, values))
           ),
-          range(from, to) => protobuf.some_value(
-            protobuf.message(p, m.members[k].target, s, from, to, depth - 1)
-          ),
+          range(from, to) => {
+            let deeper = levels + 1;
+            protobuf.some_value(
+              protobuf.message_at(p, m.members[k].target, s, from, to, depth - 1, deeper)
+            )
+          },
           joined(t) => {
-            let r = protobuf.message(p, m.members[k].target, t, 0, Str.len(t), depth - 1);
+            let deeper = levels + 1;
+            let r = protobuf.message_at(
+              p, m.members[k].target, t, 0, Str.len(t), depth - 1, deeper
+            );
             Str.drop(t);
             protobuf.some_value(r)
           },
@@ -1714,6 +1805,12 @@ rec {
     };
     r
   }
+}
+
+proc protobuf.message(
+  ref p: protobuf.Schema, m: i64, ref s: Str, from: i64, to: i64, depth: i64
+) -> json.As(json.Value) {
+  protobuf.message_at(p, m, s, from, to, depth, 0)
 }
 
 // The message `name` in the bytes `s`, with at most `most` values for fields that are missing.
@@ -1888,7 +1985,10 @@ fn protobuf.has_name(ref members: vec.Vec(protobuf.Member), ref name: Str, i: i6
 
 rec {
   // Appends the message `m` that `v` says.
-  proc protobuf.push(out: Str, ref p: protobuf.Schema, m: i64, ref v: json.Value) -> json.As(Str) {
+  proc protobuf.push_at(
+    out: Str, ref p: protobuf.Schema, m: i64, ref v: json.Value, levels: i64
+  ) -> json.As(Str)
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if 0 <= m && m < vec.len(p.messages) {
       match v {
         object(names, values) => {
@@ -1911,7 +2011,8 @@ rec {
               out, json.within($".{names[stranger]}", "the message has no such field")
             )
           } else {
-            protobuf.push_members(out, p, p.messages[m], names, values)
+            let deeper = levels + 1;
+            protobuf.push_members(out, p, p.messages[m], names, values, deeper)
           }
         },
         _ => protobuf.failed(out, "an object is expected"),
@@ -1923,8 +2024,9 @@ rec {
 
   proc protobuf.push_members(
     out: Str, ref p: protobuf.Schema, ref m: protobuf.Message, ref names: vec.Vec(Str),
-    ref values: vec.Vec(json.Value)
-  ) -> json.As(Str) {
+    ref values: vec.Vec(json.Value), levels: i64
+  ) -> json.As(Str)
+    where 0 <= levels ends by 9223372036854775807 - levels {
     loop (out: Str = out, i: i64 = 0) -> json.As(Str) where 0 <= i {
       if i < vec.len(m.order) {
         let k = m.order[i];
@@ -1940,7 +2042,8 @@ rec {
           } else if protobuf.has_two(m, names, values, k) {
             protobuf.failed(out, "another field of its `oneof` has a value, too")
           } else if 0 <= at && at < vec.len(values) {
-            protobuf.push_member(out, p, m.members[k], m.strict, values[at])
+            let deeper = levels + 1;
+            protobuf.push_member(out, p, m.members[k], m.strict, values[at], deeper)
           } else {
             json.As.ok(out)
           };
@@ -1959,13 +2062,16 @@ rec {
 
   // Appends all of the member `m`.
   proc protobuf.push_member(
-    out: Str, ref p: protobuf.Schema, ref m: protobuf.Member, strict: Bool, ref v: json.Value
-  ) -> json.As(Str) {
+    out: Str, ref p: protobuf.Schema, ref m: protobuf.Member, strict: Bool, ref v: json.Value,
+    levels: i64
+  ) -> json.As(Str)
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if m.map {
       match v {
         object(names, values) => loop (out: Str = out, i: i64 = 0) -> json.As(Str) where 0 <= i {
           if i < vec.len(names) && i < vec.len(values) {
-            match protobuf.push_entry("", p, m, names[i], values[i]) {
+            let deeper = levels + 1;
+            match protobuf.push_entry("", p, m, names[i], values[i], deeper) {
               ok(entry) => {
                 let out = protobuf.push_bytes(out, m.number, entry);
                 Str.drop(entry);
@@ -1982,7 +2088,8 @@ rec {
     } else if m.repeated {
       match v {
         list(items) => if m.packed && 0 < vec.len(items) {
-          match protobuf.push_items("", p, m, strict, items, true) {
+          let deeper = levels + 1;
+          match protobuf.push_items("", p, m, strict, items, true, deeper) {
             ok(row) => {
               let out = protobuf.push_bytes(out, m.number, row);
               Str.drop(row);
@@ -1991,22 +2098,26 @@ rec {
             error(why) => protobuf.failed(out, why),
           }
         } else {
-          protobuf.push_items(out, p, m, strict, items, false)
+          let deeper = levels + 1;
+          protobuf.push_items(out, p, m, strict, items, false, deeper)
         },
         _ => protobuf.failed(out, "a list is expected"),
       }
     } else {
-      protobuf.push_one(out, p, m, strict, v, false, m.shown)
+      let deeper = levels + 1;
+      protobuf.push_one(out, p, m, strict, v, false, m.shown, deeper)
     }
   }
   // Appends one field for each of `items`, or only the numbers if `bare`.
   proc protobuf.push_items(
     out: Str, ref p: protobuf.Schema, ref m: protobuf.Member, strict: Bool,
-    ref items: vec.Vec(json.Value), bare: Bool
-  ) -> json.As(Str) {
+    ref items: vec.Vec(json.Value), bare: Bool, levels: i64
+  ) -> json.As(Str)
+    where 0 <= levels ends by 9223372036854775807 - levels {
     loop (out: Str = out, i: i64 = 0) -> json.As(Str) where 0 <= i {
       if i < vec.len(items) {
-        match protobuf.push_one(out, p, m, strict, items[i], bare, true) {
+        let deeper = levels + 1;
+        match protobuf.push_one(out, p, m, strict, items[i], bare, true, deeper) {
           ok(out) => continue(out, i + 1),
           error(why) => break(json.As.error(json.within($"[{i}]", why))),
         }
@@ -2019,10 +2130,12 @@ rec {
   // Appends one value; `always`: also one that is 0 or empty.
   proc protobuf.push_one(
     out: Str, ref p: protobuf.Schema, ref m: protobuf.Member, strict: Bool, ref v: json.Value,
-    bare: Bool, always: Bool
-  ) -> json.As(Str) {
+    bare: Bool, always: Bool, levels: i64
+  ) -> json.As(Str)
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if m.kind == 11 {
-      match protobuf.push("", p, m.target, v) {
+      let deeper = levels + 1;
+      match protobuf.push_at("", p, m.target, v, deeper) {
         error(why) => protobuf.failed(out, why),
         ok(inner) => {
           let out = protobuf.push_bytes(out, m.number, inner);
@@ -2060,8 +2173,10 @@ rec {
 
   // Appends the entry of a map with the key `name`.
   proc protobuf.push_entry(
-    out: Str, ref p: protobuf.Schema, ref m: protobuf.Member, ref name: Str, ref v: json.Value
-  ) -> json.As(Str) {
+    out: Str, ref p: protobuf.Schema, ref m: protobuf.Member, ref name: Str, ref v: json.Value,
+    levels: i64
+  ) -> json.As(Str)
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if 0 <= m.target && m.target < vec.len(p.messages) {
       if 1 < vec.len(p.messages[m.target].members) {
         let key = if p.messages[m.target].members[0].kind == 8
@@ -2071,13 +2186,14 @@ rec {
           json.of_str(name)
         };
         let strict = p.messages[m.target].strict;
+        let deeper = levels + 1;
         let r = protobuf.push_one(
-          out, p, p.messages[m.target].members[0], strict, key, false, true
+          out, p, p.messages[m.target].members[0], strict, key, false, true, deeper
         );
         json.free(key);
         match r {
           ok(out) => protobuf.push_one(
-            out, p, p.messages[m.target].members[1], strict, v, false, true
+            out, p, p.messages[m.target].members[1], strict, v, false, true, deeper
           ),
           error(why) => json.As.error(why),
         }
@@ -2088,6 +2204,10 @@ rec {
       json.As.ok(out)
     }
   }
+}
+
+proc protobuf.push(out: Str, ref p: protobuf.Schema, m: i64, ref v: json.Value) -> json.As(Str) {
+  protobuf.push_at(out, p, m, v, 0)
 }
 
 // `v` as the message `name`. A value that does not fit, a name that the message does not have, and two values for one `oneof` are errors.
@@ -2168,12 +2288,12 @@ fn protobuf.see(w: protobuf.Seen, number: i64, from: i64, to: i64) -> protobuf.S
 
 // "", or what is wrong with the bytes from `from` to `to`: they have to be whole fields. What is in a message among them is not looked at.
 proc protobuf.no_fields(ref s: Str, from: i64, to: i64) -> Str {
-  loop (i: i64 = from) -> Str {
+  loop (i: i64 = from, rounds: i64 = 0) -> Str {
     if to <= i {
       break("")
     } else {
       let next = protobuf.field(s, i, to).next;
-      if next < 0 { break("this is no field") } else { continue(next) }
+      if next < 0 { break("this is no field") } else { continue(next, rounds + 1) }
     }
   }
 }
@@ -2188,7 +2308,9 @@ proc protobuf.pieces(ref s: Str, w: protobuf.Seen, end: i64) -> Str {
     r
   };
   let first = text.slice(s, w.from, w.to);
-  loop (out: Str = first, i: i64 = if is_whole(w.from, w.to) { w.to } else { end }) -> Str {
+  loop (
+    out: Str = first, i: i64 = if is_whole(w.from, w.to) { w.to } else { end }, rounds: i64 = 0
+  ) -> Str {
     let field(number, wire, value, next) = protobuf.field(s, i, end);
     if end <= i || next < 0 {
       break(out)
@@ -2197,13 +2319,13 @@ proc protobuf.pieces(ref s: Str, w: protobuf.Seen, end: i64) -> Str {
       if is_whole(value, next) {
         let out = Str.concat(out, piece);
         Str.drop(piece);
-        continue(out, next)
+        continue(out, next, rounds + 1)
       } else {
         Str.drop(out);
         break(piece)
       }
     } else {
-      continue(out, next)
+      continue(out, next, rounds + 1)
     }
   }
 }
@@ -2289,7 +2411,7 @@ proc protobuf.take_all(
     protobuf.Got.got(vec.push(v, make(protobuf.meaning(kind, f.value))), "")
   } else {
     let size = if wire == 1 { 8 } else { 4 };
-    loop (v: vec.Vec(T) = v, i: i64 = f.value) -> protobuf.Got(vec.Vec(T)) {
+    loop (v: vec.Vec(T) = v, i: i64 = f.value, rounds: i64 = 0) -> protobuf.Got(vec.Vec(T)) {
       let varint(n, next) = if wire == 0 {
         protobuf.varint(s, i, f.next)
       } else if f.next - i < size {
@@ -2302,7 +2424,8 @@ proc protobuf.take_all(
       } else if next < 0 {
         break(protobuf.Got.got(v, "the numbers in a row are cut off"))
       } else {
-        continue(vec.push(v, make(protobuf.meaning(kind, n))), next)
+        let round = rounds + 1;
+        continue(vec.push(v, make(protobuf.meaning(kind, n))), next, round)
       }
     }
   }

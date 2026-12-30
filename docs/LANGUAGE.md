@@ -1393,7 +1393,8 @@ thread is no step: a proc that reads from a socket or a channel ends as soon as 
    leads back is as one of any other proc. In both cases the member that is called has to say, or to be known, that it ends.
 3. **Loops.** A loop ends if in every round
    - one of its `i64` variables gets smaller, or larger; the kernel tries each. `i + 1` alone is not larger, since it wraps: what is around the
-     `continue` has to say that `i` is less than something, as in `if i < n { .. continue(i + 1) }`;
+     `continue` has to say that `i` is less than something, as in `if i < n { .. continue(i + 1) }`. Under `overflow trap` (5.13) the sum is tested in
+     front of its statement, so there `continue(i + 1)` is enough, and a loop that counts its rounds ends: at the latest when the number has no room left;
    - or one of its variables is a data value and the next round gets a field of it, as in a walk along a list, also one that is lent (7.5);
    - or the measure after `ends by` gets smaller (`E2703`). It is in the scope of the body. It need not stay above 0: no `i64` gets smaller for ever.
 

@@ -386,13 +386,18 @@ proc face.shape_built(ref b: built.Built, s: Str, style: i64) -> face.Answer {
     // Bold letters stand a little further apart.
     let track = layout.track_of(style)
       + i64.div(std.max(face.weight(style) - 400, 0) * size, 12000);
-    let r = loop (i: i64 = 0, x: i64 = 0, v: vec.Vec(face.Glyph) = vec.new()) -> face.Answer {
+    let r = loop (
+      i: i64 = 0, x: i64 = 0, v: vec.Vec(face.Glyph) = vec.new(), rounds: i64 = 0
+    ) -> face.Answer {
+      let round = rounds + 1;
       if n <= i {
         break(face.Answer.shaped(v, x))
       } else {
         let c = face.code(s, i);
         let w = i64.div(built.width(b, c, code) * size + 100, 200);
-        continue(layout.after_sign(s, i, n), x + w + track, vec.push(v, face.Glyph.glyph(0, c, x)))
+        continue(
+          layout.after_sign(s, i, n), x + w + track, vec.push(v, face.Glyph.glyph(0, c, x)), round
+        )
       }
     };
     Str.drop(s);
@@ -501,8 +506,9 @@ proc face.shape_files(ref f: face.Files, s: Str, style: i64) -> face.Answer {
     // The signs of the word, each with its typeface.
     let got = loop (
       i: i64 = 0, fonts: vec.Vec(i64) = vec.new(), signs: vec.Vec(i64) = vec.new(),
-      codes: vec.Vec(i64) = vec.new()
+      codes: vec.Vec(i64) = vec.new(), rounds: i64 = 0
     ) -> face.Signs {
+      let round = rounds + 1;
       if n <= i {
         break(face.Signs.signs(fonts, signs, codes))
       } else {
@@ -510,7 +516,7 @@ proc face.shape_files(ref f: face.Files, s: Str, style: i64) -> face.Answer {
         let p = face.place(f, first, c);
         continue(
           layout.after_sign(s, i, n), vec.push(fonts, p.font), vec.push(signs, p.sign),
-          vec.push(codes, c)
+          vec.push(codes, c), round
         )
       }
     };
@@ -519,8 +525,10 @@ proc face.shape_files(ref f: face.Files, s: Str, style: i64) -> face.Answer {
       signs(fonts, signs, codes) => {
         let figures = look.bits(style, 29, 1) == 1;
         let r = loop (
-          i: i64 = 0, x: i64 = 0, v: vec.Vec(face.Glyph) = vec.new(), last: i64 = -1
+          i: i64 = 0, x: i64 = 0, v: vec.Vec(face.Glyph) = vec.new(), last: i64 = -1,
+          rounds: i64 = 0
         ) -> face.Answer where 0 <= i {
+          let round = rounds + 1;
           if i < vec.len(signs) && i < vec.len(fonts) {
             let k = fonts[i];
             let g = signs[i];
@@ -554,11 +562,11 @@ proc face.shape_files(ref f: face.Files, s: Str, style: i64) -> face.Answer {
               let next = if i < vec.len(fonts) - many { fonts[i + many] } else { -1 };
               continue(
                 i + many, x + w + track, vec.push(v, face.Glyph.glyph(k, g, x)),
-                if next == k { g } else { -1 }
+                if next == k { g } else { -1 }, round
               )
             } else {
               let w = i64.div(built.width(f.spare, g, false) * size + 100, 200);
-              continue(i + 1, x + w + track, vec.push(v, face.Glyph.glyph(-1, g, x)), -1)
+              continue(i + 1, x + w + track, vec.push(v, face.Glyph.glyph(-1, g, x)), -1, round)
             }
           } else {
             break(face.Answer.shaped(v, x))

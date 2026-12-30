@@ -27,19 +27,24 @@ type shared.Cell(S: Own) : Own { cell(back: chan.Sender(S), out: chan.Receiver(S
 // What a function on the value leaves in the cell, and what it found out.
 type shared.Did(S: Own, R: Own) : Own { did(s: S, r: R) }
 
-proc shared.put_back(ghost S: Own, ref back: chan.Sender(S), s: S) {
-  match chan.send(back, s) {
-    sent => Unit.unit,
-    // Never: whoever calls this has a receiver of the channel.
-    refused(s) => shared.put_back(back, s),
+proc shared.put_back(ghost S: Own, ref back: chan.Sender(S), s: S) ends {
+  loop (s: S = s) -> Unit ends by 0 {
+    match chan.send(back, s) {
+      sent => break(Unit.unit),
+      // Never: whoever calls this has a receiver of the channel. It would end the program, as `chan.never` does.
+      refused(s) => {
+        let never = i64.add_must_fit(9223372036854775807, 1);
+        continue(s)
+      },
+    }
   }
 }
 
-proc shared.take_out(ghost S: Own, ref out: chan.Receiver(S)) -> S {
+proc shared.take_out(ghost S: Own, ref out: chan.Receiver(S)) -> S ends {
   match chan.recv(out) {
     got(s) => s,
     // Never: whoever calls this has a sender of the channel.
-    closed => shared.take_out(out),
+    closed => chan.never(Unit.unit),
   }
 }
 

@@ -14,7 +14,7 @@ use vow_syntax::comments::keeps_comments;
 use vow_syntax::{item_spans, parse_file, parse_file_changing, parse_file_expanding, Globals, ParseOptions, Wanted};
 
 use super::FormatError;
-use crate::{derives, disk_cache, load, new_checker, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
+use crate::{derives, disk_cache, library_overflow, load, new_checker, FIRST_USER_FILE, STD_FILES, STD_PREFIX};
 
 /// How often short forms are looked for in what the last time made.
 pub(super) const MOST_TIMES: usize = 20;
@@ -61,7 +61,8 @@ impl Before {
         let mut globals = Globals::with_builtins();
         globals.run_derives_with(derives::Runner::of(loaded, disk_cache));
         let mut decls = Vec::new();
-        for (i, (_, text)) in STD_FILES.iter().enumerate().take(always) {
+        for (i, (path, text)) in STD_FILES.iter().enumerate().take(always) {
+            globals.set_overflow(i as u32, library_overflow(path));
             decls.extend(parse_file(&mut globals, i as u32, text, &ParseOptions { allow_builtin: true, visible: None })?);
         }
         if always == STD_FILES.len() {
@@ -71,7 +72,11 @@ impl Before {
         let sees = |n: u32| (0..FIRST_USER_FILE).chain(loaded.transitive_imports(n)).collect::<HashSet<u32>>();
         for n in loaded.order.iter().filter(|n| **n != file) {
             let Some(f) = loaded.file(*n) else { continue };
+            globals.set_overflow(*n, f.overflow());
             decls.extend(parse_file(&mut globals, *n, &f.text, &ParseOptions { allow_builtin: f.library, visible: Some(&sees(*n)) })?);
+        }
+        if let Some(f) = loaded.file(file) {
+            globals.set_overflow(file, f.overflow());
         }
         let mut checker = new_checker(false, true);
         for d in &decls {

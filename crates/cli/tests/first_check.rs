@@ -65,7 +65,7 @@ fn alone(text: String) -> Work {
 #[test]
 fn a_module_is_checked_with_little_work() {
     let mut too_much = Vec::new();
-    for (module, blocks, solved) in [("vec", 2_500_000, 800), ("map", 3_100_000, 1_100), ("site", 36_500_000, 12_500)] {
+    for (module, blocks, solved) in [("vec", 2_500_000, 800), ("map", 3_100_000, 1_100), ("site", 36_500_000, 14_000)] {
         let w = alone(format!("import \"std/{module}.vow\";\n"));
         assert_eq!(w.errors, 0);
         // The second checker asks what the kernel asked before.

@@ -490,7 +490,7 @@ proc linux.orders(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
             );
             let h = loop (
               h: linux.Host(S, M) = h, v: vec.Vec(stage.Todo) = socket.back_first(orders)
-            ) -> linux.Host(S, M) {
+            ) -> linux.Host(S, M) ends by vec.len(v) {
               if 0 < vec.len(v) {
                 match vec.take_last(v) { removed(v, t) => continue(linux.order(h, t), v) }
               } else {
@@ -677,7 +677,7 @@ proc linux.events(ghost S: Own, ghost M: Type, h: linux.Host(S, M)) -> linux.Hos
           );
           loop (h: linux.Host(S, M) = h, v: vec.Vec(Str) = socket.back_first(out)) -> linux.Host(
             S, M
-          ) {
+          ) ends by vec.len(v) {
             if 0 < vec.len(v) {
               match vec.take_last(v) {
                 removed(v, e) => continue(linux.orders(linux.event(h, e)), v),

@@ -1,0 +1,257 @@
+// Every parser of the library with input that is deep, long, cut off anywhere or broken anywhere. All of it says `ends`.
+
+import "std/cbor.vow";
+import "std/csv.vow";
+import "std/grammar.vow";
+import "std/html.vow";
+import "std/json.vow";
+import "std/md.vow";
+import "std/msgpack.vow";
+import "std/protobuf.vow";
+import "std/regex.vow";
+import "std/toml.vow";
+import "std/xml.vow";
+import "std/yaml.vow";
+import "std/encoding.vow";
+
+proc many(ref s: Str, n: i64) -> Str ends {
+  loop (i: i64 = 0, out: Str = "") -> Str {
+    if i < n { continue(i + 1, Str.concat(out, s)) } else { break(out) }
+  }
+}
+
+// Whether the text was read. What was read is copied, written, compared and freed too.
+type Format { json, yaml, toml, xml, md, cbor, msgpack, grammar, protobuf, regex } derive (eq, show)
+
+proc reads(f: Format, ref s: Str) -> Bool ends {
+  match f {
+    json => match json.parse(s) {
+      ok(v) => {
+        let w = json.clone(v);
+        Str.drop(json.to_str(v));
+        Str.drop(yaml.to_str(w));
+        true
+      },
+      error(e) => {
+        Str.drop(json.message(s, e));
+        false
+      },
+    },
+    yaml => match yaml.parse(s) {
+      ok(v) => {
+        Str.drop(yaml.to_str(v));
+        true
+      },
+      error(e) => {
+        Str.drop(yaml.message(s, e));
+        false
+      },
+    },
+    toml => match toml.parse(s) {
+      ok(v) => {
+        Str.drop(toml.to_str(v));
+        true
+      },
+      error(e) => {
+        Str.drop(toml.message(s, e));
+        false
+      },
+    },
+    xml => match xml.parse(s) {
+      ok(v) => {
+        let w = xml.Node.clone(v);
+        let same = xml.Node.eq(v, w);
+        Str.drop(xml.Node.show(v));
+        Str.drop(xml.to_str(v));
+        xml.Node.free(v);
+        xml.Node.free(w);
+        same
+      },
+      error(e) => {
+        Str.drop(xml.message(s, e));
+        false
+      },
+    },
+    md => {
+      let d = md.parse(s);
+      Str.drop(md.to_html(d));
+      Str.drop(md.to_text(d));
+      md.free(d);
+      true
+    },
+    cbor => match cbor.parse(s) {
+      ok(v) => {
+        pack.free(v);
+        true
+      },
+      error(e) => { false },
+    },
+    msgpack => match msgpack.parse(s) {
+      ok(v) => {
+        pack.free(v);
+        true
+      },
+      error(e) => { false },
+    },
+    grammar => match grammar.read(s) {
+      ok(g) => {
+        grammar.free(g);
+        true
+      },
+      wrong(at, why) => {
+        Str.drop(why);
+        false
+      },
+    },
+    protobuf => match protobuf.schema(s) {
+      ok(p) => {
+        protobuf.free(p);
+        true
+      },
+      error(why) => {
+        Str.drop(why);
+        false
+      },
+    },
+    regex => match regex.compile(s) {
+      ok(r) => {
+        regex.free(r);
+        true
+      },
+      bad(at, why) => {
+        Str.drop(why);
+        false
+      },
+    },
+  }
+}
+
+// The text itself, each beginning of it, and it with each byte left out or doubled in turn.
+proc broken(f: Format, s: Str) ends {
+  let whole = reads(f, s);
+  let n = for i in 0..Str.len(s) with n: i64 = 0 {
+    let a = text.slice(s, 0, i);
+    let b = text.append_range(Str.clone(a), s, i + 1, Str.len(s));
+    let c = text.append_range(text.slice(s, 0, i + 1), s, i, Str.len(s));
+    let x = reads(f, a);
+    let y = reads(f, b);
+    let z = reads(f, c);
+    Str.drop(a);
+    Str.drop(b);
+    Str.drop(c);
+    n + (if x { 1 } else { 0 }) + (if y { 1 } else { 0 }) + (if z { 1 } else { 0 })
+  };
+  print_line(
+    $"{f}: {if whole { "read" } else { "refused" }}, {n} of {3 * Str.len(s)} broken ones too"
+  );
+  Str.drop(s)
+}
+
+// `a` n times, `inner`, and `b` n times.
+proc deep(f: Format, a: Str, inner: Str, b: Str, n: i64) ends {
+  let open = many(a, n);
+  let close = many(b, n);
+  let s = Str.concat(Str.concat(open, inner), close);
+  let whole = reads(f, s);
+  Str.drop(close);
+  let half = many(a, n);
+  let cut = reads(f, half);
+  print_line(
+    $"{f} {a}{inner}{b}: {if whole { "read" } else { "refused" }}, {if cut { "read" } else { "refused" }} without an end",
+  );
+  Str.drop(half);
+  Str.drop(s);
+  Str.drop(a);
+  Str.drop(b);
+  Str.drop(inner)
+}
+
+// Bytes that are written in hexadecimal.
+proc bytes(s: Str) -> Str ends {
+  let r = match encoding.unhex(s) {
+    ok(b) => b,
+    bad(_) => "",
+  };
+  Str.drop(s);
+  r
+}
+
+// The same for formats that are no text.
+proc deep_bytes(f: Format, a: Str, inner: Str, n: i64) ends {
+  let name = Str.clone(a);
+  let one = bytes(a);
+  let half = many(one, n);
+  let last = bytes(inner);
+  let few = Str.concat(many(one, 100), last);
+  let s = Str.concat(Str.clone(half), last);
+  let some = reads(f, few);
+  let whole = reads(f, s);
+  let cut = reads(f, half);
+  print_line($"{f} {name}: {some} for 100 in each other, {whole} for {n}, {cut} without an end");
+  Str.drop(name);
+  Str.drop(one);
+  Str.drop(half);
+  Str.drop(last);
+  Str.drop(few);
+  Str.drop(s)
+}
+
+proc main() -> i64 ends {
+  let n = 200000;
+  deep(Format.json, "[", "1", "]", n);
+  deep(Format.json, "{\"a\":", "1", "}", n);
+  deep(Format.yaml, "[", "1", "]", n);
+  deep(Format.yaml, "{a: ", "1", "}", n);
+  deep(Format.yaml, "- ", "1", "", n);
+  deep(Format.toml, "a.", "a = 1", "", n);
+  deep(Format.xml, "<a>", "1", "</a>", n);
+  deep(Format.md, "> ", "a", "", n);
+  deep(Format.md, "- ", "a", "", n);
+  deep(Format.md, "[", "a", "](b)", 20000);
+  deep(Format.md, "*a _b ", "c", " b_ a*", 20000);
+  deep_bytes(Format.cbor, "81", "01", n);
+  deep_bytes(Format.cbor, "a16161", "01", n);
+  deep_bytes(Format.cbor, "9f", "01", n);
+  deep_bytes(Format.cbor, "c1", "01", n);
+  deep_bytes(Format.msgpack, "91", "01", n);
+  deep_bytes(Format.msgpack, "81a161", "01", n);
+  deep(Format.grammar, "(", "'a'", ")", n);
+  deep(Format.protobuf, "message A {", "", "}", n);
+  deep(Format.regex, "(", "a", ")", 20000);
+  deep(Format.regex, "[a&&", "b", "]", 20000);
+  broken(
+    Format.json,
+    "{\"a\": [1, -2.5e3, \"\\u00e9\\n\\ud83d\\ude00\"], \"b\": {\"c\": null, \"d\": true}}"
+  );
+  broken(
+    Format.yaml,
+    "---\na: &x [1, 'two', \"thr\\x65e\"]\nb: *x\nc: |\n  text\n  more\n? d\n: - e\n  - <<: {f: 1}\n",
+  );
+  broken(
+    Format.toml,
+    "a = [1, 2.5, \"\\u00e9\", '''x\ny''']\n[b.c]\nd = {e = 1979-05-27T07:32:00Z, f.g = 1}\n[[h]]\n"
+  );
+  broken(
+    Format.xml,
+    "<?xml version=\"1.0\"?><!DOCTYPE a [<!ENTITY b \"c\">]><a b='&lt;'><!-- d --><![CDATA[e]]><f/>\r\n&#233;</a>",
+  );
+  broken(
+    Format.md,
+    "# A *b* `c`\n\n1. [d](e \"f\") ![g](h)\n   > i\n\n| j | k |\n|---|:-:|\n| ~~l~~ | \\| |\n\n```m\nn\n```\n[^1]: <b>o</b> &amp;\n",
+  );
+  broken(Format.grammar, "a = (b / 'c')* !\"d\" [^e-f] .+\nb := &\"g\"? 'g\\n'\n_ := [ ]*\n");
+  broken(
+    Format.protobuf,
+    "syntax = \"proto3\"; package p; message A { oneof x { int32 a = 1; B b = 2; } map<string, B> c = 3; message B {} enum E { Z = 0; } }",
+  );
+  broken(
+    Format.cbor,
+    bytes("a56161830122f93e00616244deadbeef61639f01f6ff6164c1fb41d452d9e800000061657f6178626162ff")
+  );
+  broken(
+    Format.msgpack,
+    bytes("84a1619301fdcb3ff8000000000000a162c404deadbeefa16381a16490a165d6ff00000001")
+  );
+  broken(Format.regex, "^(a|b)*?[^\\w&&[c-f]]{2,3}(?i:g)\\b(?<n>h)$");
+  0
+}

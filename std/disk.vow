@@ -77,7 +77,7 @@ proc disk.put(s: Str, at: i64, ref data: Str) -> Str {
   if n == at {
     Str.concat(s, data)
   } else if n < at {
-    let s = loop (s: Str = s) -> Str {
+    let s = loop (s: Str = s) -> Str ends by at - Str.len(s) {
       if Str.len(s) < at { continue(Str.push(s, 0)) } else { break(s) }
     };
     Str.concat(s, data)
@@ -166,7 +166,7 @@ proc disk.crash(ref w: disk.World, seed: i64) {
     let rest(kept, _) = loop (
       files: vec.Vec(disk.File) = files, kept: vec.Vec(disk.File) = vec.new(),
       r: random.Rng = random.from(seed)
-    ) -> disk.Rest {
+    ) -> disk.Rest ends by vec.len(files) {
       if 0 < vec.len(files) {
         let removed(files, f) = vec.take_last(files);
         let dice(k, r) = disk.dice(r, 2);
@@ -599,13 +599,13 @@ proc disk.read_real(ref h: io.Handle, at: i64, n: i64) -> io.Text {
   fs.seek(h, at)?;
   // One read takes no more than this. The end of the file is where a read finds nothing, and nowhere else.
   let most = 1073741824;
-  loop (s: Str = text.with_capacity(std.min(n, most))) -> io.Text {
+  loop (s: Str = text.with_capacity(std.min(n, most)), rounds: i64 = 0) -> io.Text {
     let room = std.min(n - Str.len(s), most);
     if 0 < room {
       match io.read_text_once(h, s, room) {
-        ok(s, count) => if count == 0 { break(io.Text.ok(s)) } else { continue(s) },
+        ok(s, count) => if count == 0 { break(io.Text.ok(s)) } else { continue(s, rounds + 1) },
         error(s, code) => if code == io.interrupted() {
-          continue(s)
+          continue(s, rounds + 1)
         } else {
           Str.drop(s);
           break(io.Text.error(code))

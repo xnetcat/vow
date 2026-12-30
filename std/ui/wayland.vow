@@ -184,7 +184,7 @@ proc wayland.copied(from: i64, n: i64) -> Str {
   Bytes.to_str(wayland.fetch(n, Bytes.new(n, 0), from, n))
 }
 proc wayland.turned(v: vec.Vec(i64)) -> vec.Vec(i64) {
-  loop (v: vec.Vec(i64) = v, out: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) {
+  loop (v: vec.Vec(i64) = v, out: vec.Vec(i64) = vec.new(i64)) -> vec.Vec(i64) ends by vec.len(v) {
     if 0 < vec.len(v) {
       match vec.take_last(v) { removed(v, x) => continue(v, vec.push(out, x)) }
     } else {
@@ -229,7 +229,9 @@ proc wayland.read(l: wayland.Link) -> wayland.Link {
     Str.drop(files);
     let rest = text.slice(l.got, l.at, Str.len(l.got));
     let l = l with { got = socket.instead(l.got, socket.join(rest, s)), at = 0 };
-    loop (l: wayland.Link = l, v: vec.Vec(i64) = wayland.turned(fds)) -> wayland.Link {
+    loop (
+      l: wayland.Link = l, v: vec.Vec(i64) = wayland.turned(fds)
+    ) -> wayland.Link ends by vec.len(v) {
       if 0 < vec.len(v) {
         match vec.take_last(v) { removed(v, f) => continue(l with { fds = vec.push(l.fds, f) }, v) }
       } else {

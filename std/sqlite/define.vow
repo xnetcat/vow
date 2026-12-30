@@ -228,7 +228,8 @@ proc sqlite.put_sorted(
   ref name: Str
 ) {
   let v = sort.stable(v, fn(ref a, ref b) => sqlite.entry_le(a, b, x.orders, 0));
-  loop (i: i64 = 0) -> Unit {
+  loop (i: i64 = 0, rounds: i64 = 0) -> Unit {
+    let round = rounds + 1;
     if i in 0..vec.len(v) && sqlite.fine(w.db) {
       if x.unique {
         let key = vec.truncate(sqlite.clone_values(v[i]), vec.len(x.terms), sql.Value.free);
@@ -241,7 +242,7 @@ proc sqlite.put_sorted(
         }
         sqlite.free_values(key)
       }
-      continue(sqlite.put_run(w.db, x, v, i))
+      continue(sqlite.put_run(w.db, x, v, i), round)
     } else {
       break(Unit.unit)
     }
@@ -255,8 +256,9 @@ proc sqlite.fill_index(
 ) {
   loop (
     c: sqlite.Cursor = sqlite.first(w.db, rel.root), v: vec.Vec(vec.Vec(sql.Value)) = vec.new(),
-    size: i64 = 0
+    size: i64 = 0, rounds: i64 = 0
   ) -> Unit {
+    let round = rounds + 1;
     if sqlite.is_past(c) || !sqlite.fine(w.db) {
       sqlite.drop_cursor(c);
       break(sqlite.put_sorted(w, x, v, rel.name, name))
@@ -277,9 +279,9 @@ proc sqlite.fill_index(
       let c = sqlite.next(w.db, c);
       if 67108864 < size + more {
         sqlite.put_sorted(w, x, v, rel.name, name);
-        continue(c, vec.new(), 0)
+        continue(c, vec.new(), 0, round)
       } else {
-        continue(c, v, size + more)
+        continue(c, v, size + more, round)
       }
     }
   }
@@ -386,7 +388,8 @@ proc sqlite.drop_named(
         let done = sqlite.Done.done(
           0, 0, sqlite.no_set(), vec.new(), true, 0, true, false, vec.new()
         );
-        let done = loop (done: sqlite.Done = done) -> sqlite.Done {
+        let done = loop (done: sqlite.Done = done, rounds: i64 = 0) -> sqlite.Done {
+          let round = rounds + 1;
           let c = sqlite.first(w.db, s.rels[k].root);
           let end = sqlite.is_past(c) || !sqlite.fine(w.db);
           let row = if end { 0 } else { sqlite.row_here(c) };
@@ -394,7 +397,7 @@ proc sqlite.drop_named(
           if end {
             break(done)
           } else {
-            continue(sqlite.remove_row(w, s, k, sqlite.read_row(w.db, s.rels[k], row), done))
+            continue(sqlite.remove_row(w, s, k, sqlite.read_row(w.db, s.rels[k], row), done), round)
           }
         };
         let result(rows, changed, last, later) = sqlite.finished(w, s, done, false);
@@ -845,7 +848,10 @@ proc sqlite.add_column_to(
           } else if !none && foreign && 0 < vec.len(t.foreign) {
             sqlite.wrong(w, "a new column that refers to another table is null at first")
           } else if 0 < vec.len(t.checks) {
-            loop (c: sqlite.Cursor = sqlite.first(w.db, now.rels[m].root)) -> Unit {
+            loop (
+              c: sqlite.Cursor = sqlite.first(w.db, now.rels[m].root), rounds: i64 = 0
+            ) -> Unit {
+              let round = rounds + 1;
               if sqlite.is_past(c) || !sqlite.fine(w.db) {
                 break(sqlite.drop_cursor(c))
               } else {
@@ -854,7 +860,7 @@ proc sqlite.add_column_to(
                   w, now.rels[m], cells, sqlite.Clash.abort
                 );
                 sqlite.free_values(cells);
-                continue(sqlite.next(w.db, c))
+                continue(sqlite.next(w.db, c), round)
               }
             }
           }
@@ -916,7 +922,8 @@ proc sqlite.drop_column_of(
       let now = sqlite.verified(w, s, table, n - 1, vec.len(s.rels[k].indexes));
       let m = sqlite.rel_named(now, table);
       if m in 0..vec.len(now.rels) {
-        loop (at: sqlite.Cursor = sqlite.first(w.db, s.rels[k].root)) -> Unit {
+        loop (at: sqlite.Cursor = sqlite.first(w.db, s.rels[k].root), rounds: i64 = 0) -> Unit {
+          let round = rounds + 1;
           if sqlite.is_past(at) || !sqlite.fine(w.db) {
             break(sqlite.drop_cursor(at))
           } else {
@@ -929,7 +936,7 @@ proc sqlite.drop_column_of(
             if row == 9223372036854775807 {
               break(Unit.unit)
             } else {
-              continue(sqlite.seek_row(w.db, s.rels[k].root, row + 1))
+              continue(sqlite.seek_row(w.db, s.rels[k].root, row + 1), round)
             }
           }
         }

@@ -174,16 +174,17 @@ proc truetype.sign(ref t: truetype.Font, c: i64) -> i64 {
   let at = t.cmap;
   if t.wide == 12 {
     let n = truetype.u32(t.data, at + 12);
-    loop (lo: i64 = 0, hi: i64 = n) -> i64 {
+    loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+      let round = rounds + 1;
       if hi <= lo {
         break(0)
       } else {
         let mid = i64.shr_u(lo + hi, 1);
         let g = at + 16 + 12 * mid;
         if c < truetype.u32(t.data, g) {
-          continue(lo, mid)
+          continue(lo, mid, round)
         } else if truetype.u32(t.data, g + 4) < c {
-          continue(mid + 1, hi)
+          continue(mid + 1, hi, round)
         } else {
           break(truetype.u32(t.data, g + 8) + c - truetype.u32(t.data, g))
         }
@@ -192,15 +193,16 @@ proc truetype.sign(ref t: truetype.Font, c: i64) -> i64 {
   } else if t.wide == 4 && c < 65536 {
     let twice = truetype.u16(t.data, at + 6);
     let n = i64.shr_u(twice, 1);
-    let k = loop (lo: i64 = 0, hi: i64 = n) -> i64 {
+    let k = loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+      let round = rounds + 1;
       if hi <= lo {
         break(lo)
       } else {
         let mid = i64.shr_u(lo + hi, 1);
         if truetype.u16(t.data, at + 14 + 2 * mid) < c {
-          continue(mid + 1, hi)
+          continue(mid + 1, hi, round)
         } else {
-          continue(lo, mid)
+          continue(lo, mid, round)
         }
       }
     };
@@ -232,20 +234,27 @@ fn truetype.width(ref t: truetype.Font, g: i64) -> i64 {
 proc truetype.covered(ref s: Str, at: i64, g: i64) -> i64 {
   let format = truetype.u16(s, at);
   let n = truetype.u16(s, at + 2);
-  loop (lo: i64 = 0, hi: i64 = n) -> i64 {
+  loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
     if hi <= lo {
       break(-1)
     } else {
       let mid = i64.shr_u(lo + hi, 1);
       if format == 1 {
         let x = truetype.u16(s, at + 4 + 2 * mid);
-        if x == g { break(mid) } else if x < g { continue(mid + 1, hi) } else { continue(lo, mid) }
+        if x == g {
+          break(mid)
+        } else if x < g {
+          continue(mid + 1, hi, round)
+        } else {
+          continue(lo, mid, round)
+        }
       } else {
         let r = at + 4 + 6 * mid;
         if g < truetype.u16(s, r) {
-          continue(lo, mid)
+          continue(lo, mid, round)
         } else if truetype.u16(s, r + 2) < g {
-          continue(mid + 1, hi)
+          continue(mid + 1, hi, round)
         } else {
           break(truetype.u16(s, r + 4) + g - truetype.u16(s, r))
         }
@@ -260,16 +269,17 @@ proc truetype.class(ref s: Str, at: i64, g: i64) -> i64 {
     if 0 <= k && k < truetype.u16(s, at + 4) { truetype.u16(s, at + 6 + 2 * k) } else { 0 }
   } else {
     let n = truetype.u16(s, at + 2);
-    loop (lo: i64 = 0, hi: i64 = n) -> i64 {
+    loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+      let round = rounds + 1;
       if hi <= lo {
         break(0)
       } else {
         let mid = i64.shr_u(lo + hi, 1);
         let r = at + 4 + 6 * mid;
         if g < truetype.u16(s, r) {
-          continue(lo, mid)
+          continue(lo, mid, round)
         } else if truetype.u16(s, r + 2) < g {
-          continue(mid + 1, hi)
+          continue(mid + 1, hi, round)
         } else {
           break(truetype.u16(s, r + 4))
         }
@@ -303,7 +313,8 @@ proc truetype.pair_in(ref s: Str, at: i64, a: i64, b: i64) -> truetype.Pair {
     if truetype.u16(s, at) == 1 {
       let set = at + truetype.u16(s, at + 10 + 2 * place);
       let n = truetype.u16(s, set);
-      loop (lo: i64 = 0, hi: i64 = n) -> truetype.Pair {
+      loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> truetype.Pair {
+        let round = rounds + 1;
         if hi <= lo {
           break(truetype.Pair.pair(0, false))
         } else {
@@ -313,9 +324,9 @@ proc truetype.pair_in(ref s: Str, at: i64, a: i64, b: i64) -> truetype.Pair {
           if x == b {
             break(truetype.Pair.pair(if has { truetype.i16(s, r + 2 + skip) } else { 0 }, true))
           } else if x < b {
-            continue(mid + 1, hi)
+            continue(mid + 1, hi, round)
           } else {
-            continue(lo, mid)
+            continue(lo, mid, round)
           }
         }
       }
@@ -336,7 +347,8 @@ proc truetype.kerning(ref t: truetype.Font, a: i64, b: i64) -> i64 {
     } else {
       let n = truetype.u16(t.data, t.kern + 10);
       let want = a * 65536 + b;
-      loop (lo: i64 = 0, hi: i64 = n) -> i64 {
+      loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+        let round = rounds + 1;
         if hi <= lo {
           break(0)
         } else {
@@ -346,9 +358,9 @@ proc truetype.kerning(ref t: truetype.Font, a: i64, b: i64) -> i64 {
           if x == want {
             break(truetype.i16(t.data, r + 4))
           } else if x < want {
-            continue(mid + 1, hi)
+            continue(mid + 1, hi, round)
           } else {
-            continue(lo, mid)
+            continue(lo, mid, round)
           }
         }
       }
@@ -507,7 +519,8 @@ type truetype.Flags : Own { flags(v: vec.Vec(i64), at: i64) }
 proc truetype.points(ref s: Str, at: i64, end: i64, n: i64) -> truetype.Read {
   // The flags, then all x and then all y, each as the difference from the one before.
   let flags = vec.with_capacity(i64, std.max(std.min(n, 65536), 0));
-  let got = loop (v: vec.Vec(i64) = flags, at: i64 = at) -> truetype.Flags {
+  let got = loop (v: vec.Vec(i64) = flags, at: i64 = at, rounds: i64 = 0) -> truetype.Flags {
+    let round = rounds + 1;
     if n <= vec.len(v) || end <= at {
       break(truetype.Flags.flags(v, at))
     } else {
@@ -516,7 +529,7 @@ proc truetype.points(ref s: Str, at: i64, end: i64, n: i64) -> truetype.Read {
       let v = loop (v: vec.Vec(i64) = v, k: i64 = 0) -> vec.Vec(i64) {
         if again <= k || n <= vec.len(v) { break(v) } else { continue(vec.push(v, f), k + 1) }
       };
-      continue(v, if i64.and(f, 8) == 0 { at + 1 } else { at + 2 })
+      continue(v, if i64.and(f, 8) == 0 { at + 1 } else { at + 2 }, round)
     }
   };
   match got {
@@ -576,9 +589,11 @@ type truetype.Outline : Own { outline(p: paint.Path, left: i64) }
 
 rec {
   // Adds the outline of sign `g`. `deep`: how often a sign of a sign may still be made of others.
-  proc truetype.add_sign(
-    o: truetype.Outline, ref t: truetype.Font, g: i64, m: paint.Turn, deep: i64
-  ) -> truetype.Outline {
+  proc truetype.add_sign_at(
+    o: truetype.Outline, ref t: truetype.Font, g: i64, m: paint.Turn, deep: i64, levels: i64
+  ) -> truetype.Outline
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let at = fn(k: i64) => if t.long {
       truetype.u32(t.data, t.loca + 4 * k)
     } else {
@@ -592,7 +607,7 @@ rec {
       let end = t.glyf + at(g + 1);
       let outlines = truetype.i16(t.data, from);
       if outlines < 0 {
-        if deep <= 0 { o } else { truetype.add_parts(o, t, from + 10, m, deep) }
+        if deep <= 0 { o } else { truetype.add_parts(o, t, from + 10, m, deep, deeper) }
       } else {
         let points = truetype.u16(t.data, from + 10 + 2 * (outlines - 1)) + 1;
         let skip = truetype.u16(t.data, from + 10 + 2 * outlines);
@@ -627,8 +642,10 @@ rec {
 
   // Adds the signs that a sign is made of.
   proc truetype.add_parts(
-    o: truetype.Outline, ref t: truetype.Font, at: i64, m: paint.Turn, deep: i64
-  ) -> truetype.Outline {
+    o: truetype.Outline, ref t: truetype.Font, at: i64, m: paint.Turn, deep: i64, levels: i64
+  ) -> truetype.Outline
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let deeper = levels + 1;
     let flags = truetype.u16(t.data, at);
     let g = truetype.u16(t.data, at + 2);
     let words = i64.and(flags, 1) != 0;
@@ -655,9 +672,19 @@ rec {
       m.a *. a +. m.c *. b, m.b *. a +. m.d *. b, m.a *. c +. m.c *. d, m.b *. c +. m.d *. d,
       m.a *. fx +. m.c *. fy +. m.e, m.b *. fx +. m.d *. fy +. m.f
     );
-    let o = truetype.add_sign(o, t, g, n, deep - 1);
-    if i64.and(flags, 32) != 0 && 0 < o.left { truetype.add_parts(o, t, next, m, deep) } else { o }
+    let o = truetype.add_sign_at(o, t, g, n, deep - 1, deeper);
+    if i64.and(flags, 32) != 0 && 0 < o.left {
+      truetype.add_parts(o, t, next, m, deep, deeper)
+    } else {
+      o
+    }
   }
+}
+
+proc truetype.add_sign(
+  o: truetype.Outline, ref t: truetype.Font, g: i64, m: paint.Turn, deep: i64
+) -> truetype.Outline {
+  truetype.add_sign_at(o, t, g, m, deep, 0)
 }
 
 // Sign `g`, `size` pixels large, with its base line at 0 and its left end at `dx`. `more`: how many pixels thicker than the file says; `slanted`: leaning, for a typeface that has no such letters.

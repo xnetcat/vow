@@ -573,14 +573,15 @@ proc ui.look_up(
 ) -> i64 {
   if html.has(html.flags(html.word(b, j)), 2) {
     let key = ui.key(b, j);
-    loop (h: i64 = ui.slot(key, mask)) -> i64 {
+    loop (h: i64 = ui.slot(key, mask), rounds: i64 = 0) -> i64 {
+      let round = rounds + 1;
       let k = ui.get(table, h) - 1;
       if k < 0 {
         break(0 - 1)
       } else if ui.key(a, ui.get(olds, k)) == key {
         break(if ui.get(used, k) == 0 && ui.alike(a, ui.get(olds, k), b, j) { k } else { 0 - 1 })
       } else {
-        continue(i64.and(h + 1, mask))
+        continue(i64.and(h + 1, mask), round)
       }
     }
   } else {
@@ -591,12 +592,18 @@ proc ui.look_up(
 // The least number of children are moved: the others are a longest sequence that is in the same order before and after
 // (found with the tails of the best sequences of each length, in n log n steps).
 proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64) -> ui.Plan {
-  let olds = loop (at: i64 = i, v: vec.Vec(i64) = vec.new()) -> vec.Vec(i64) {
-    if at < ie { continue(at + html.size(html.word(a, at)), vec.push(v, at)) } else { break(v) }
+  let olds = loop (at: i64 = i, v: vec.Vec(i64) = vec.new(), rounds: i64 = 0) -> vec.Vec(i64) {
+    let round = rounds + 1;
+    if at < ie {
+      continue(at + html.size(html.word(a, at)), vec.push(v, at), round)
+    } else {
+      break(v)
+    }
   };
   let n = vec.len(olds);
-  let size = loop (size: i64 = 8) -> i64 {
-    if size < n * 2 { continue(size * 2) } else { break(size) }
+  let size = loop (size: i64 = 8, rounds: i64 = 0) -> i64 {
+    let round = rounds + 1;
+    if size < n * 2 { continue(size * 2, round) } else { break(size) }
   };
   let mask = size - 1;
   // Of children with the same key only the first is in the table, and only the first new one with that key can be
@@ -608,14 +615,15 @@ proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64
       let at = ui.get(olds, k);
       if html.has(html.flags(html.word(a, at)), 2) {
         let key = ui.key(a, at);
-        let free = loop (h: i64 = ui.slot(key, mask)) -> i64 {
+        let free = loop (h: i64 = ui.slot(key, mask), rounds: i64 = 0) -> i64 {
+          let round = rounds + 1;
           let e = ui.get(table, h);
           if e == 0 {
             break(h)
           } else if ui.key(a, ui.get(olds, e - 1)) == key {
             break(0 - 1)
           } else {
-            continue(i64.and(h + 1, mask))
+            continue(i64.and(h + 1, mask), round)
           }
         };
         // -1 when the key is there already: `ui.set` leaves the table as it is.
@@ -628,22 +636,24 @@ proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64
   // `ends[l]`: the new child at which the best sequence of l + 1 ends; `before`: the one before it in its sequence.
   match loop (
     at: i64 = j, steps: vec.Vec(i64) = vec.new(), used: vec.Vec(i64) = ui.filled(n, 0),
-    ends: vec.Vec(i64) = vec.new(), before: vec.Vec(i64) = vec.new()
+    ends: vec.Vec(i64) = vec.new(), before: vec.Vec(i64) = vec.new(), rounds: i64 = 0
   ) -> ui.Found {
+    let round = rounds + 1;
     if at < je {
       let k = ui.look_up(table, used, olds, a, b, at, mask);
       let next = at + html.size(html.word(b, at));
       let c = vec.len(steps);
       if k < 0 {
-        continue(next, vec.push(steps, 0 - 1), used, ends, vec.push(before, 0 - 1))
+        continue(next, vec.push(steps, 0 - 1), used, ends, vec.push(before, 0 - 1), round)
       } else {
-        let l = loop (lo: i64 = 0, hi: i64 = vec.len(ends)) -> i64 {
+        let l = loop (lo: i64 = 0, hi: i64 = vec.len(ends), rounds: i64 = 0) -> i64 {
+          let round = rounds + 1;
           if lo < hi {
             let mid = i64.shr_u(lo + hi, 1);
             if ui.get(steps, ui.get(ends, mid)) < k {
-              continue(mid + 1, hi)
+              continue(mid + 1, hi, round)
             } else {
-              continue(lo, mid)
+              continue(lo, mid, round)
             }
           } else {
             break(lo)
@@ -651,7 +661,7 @@ proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64
         };
         let p = ui.get(ends, l - 1);
         let ends = if l < vec.len(ends) { ui.set(ends, l, c) } else { vec.push(ends, c) };
-        continue(next, vec.push(steps, k), ui.set(used, k, 1), ends, vec.push(before, p))
+        continue(next, vec.push(steps, k), ui.set(used, k, 1), ends, vec.push(before, p), round)
       }
     } else {
       break(ui.Found.found(steps, used, ends, before))
@@ -755,18 +765,20 @@ fn ui.copyable(ref s: Str, i: i64, j: i64) -> Bool {
   }
 }
 
-// The operations that turn the children between `i` and `ie` of `a` into those between `j` and `je` of `b`, for the element
-// that is open and the place before the first of them. `copy`: new elements can be made by copying.
-proc ui.children(
-  o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64, copy: Bool
-) -> ui.Out {
+proc ui.children_at(
+  o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64, copy: Bool, levels: i64
+) -> ui.Out
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   // `skip`: unchanged children that the place in the document has still to pass. `before`: the child of `b` before the one
   // at `j`, or -1. `c`: -1, or once the order has changed the number of the step in `steps`; `last`: the old child that is
   // right before the place.
   loop (
     o: ui.Out = o, i: i64 = i, j: i64 = j, skip: i64 = 0, before: i64 = 0 - 1, c: i64 = 0 - 1,
-    last: i64 = 0 - 2, olds: vec.Vec(i64) = vec.new(), steps: vec.Vec(i64) = vec.new()
+    last: i64 = 0 - 2, olds: vec.Vec(i64) = vec.new(), steps: vec.Vec(i64) = vec.new(),
+    rounds: i64 = 0
   ) -> ui.Out {
+    let round = rounds + 1;
     if j < je {
       let step = if c < 0 { 0 - 2 } else { ui.get(steps, c) };
       let k = if step < 0 { 0 - 2 } else { i64.shr_u(step, 1) };
@@ -794,7 +806,8 @@ proc ui.children(
       let last2 = if stay { k } else { 0 - 2 };
       if how == 5 {
         continue(
-          o, if k < 0 { i + (next - j) } else { i }, next, skip + 1, j, c2, last2, olds, steps
+          o, if k < 0 { i + (next - j) } else { i }, next, skip + 1, j, c2, last2, olds, steps,
+          round
         )
       } else {
         let o = ui.skip(o, skip);
@@ -804,29 +817,29 @@ proc ui.children(
             plan(o, new_olds, new_steps) => {
               vec.drop(olds);
               vec.drop(steps);
-              continue(o, ie, j, 0, before, 0, 0 - 2, new_olds, new_steps)
+              continue(o, ie, j, 0, before, 0, 0 - 2, new_olds, new_steps, round)
             },
           }
         } else if how == 1 {
-          continue(ui.op(o, 11, 0, 1), i2, j, 0, before, c, last, olds, steps)
+          continue(ui.op(o, 11, 0, 1), i2, j, 0, before, c, last, olds, steps, round)
         } else if html.flags(html.word(b, j)) == 0 {
           let o = ui.op_text(
             o, if how == 0 { 4 } else { 9 }, 0, ui.units(b, j + 8, next), b, j + 8, next
           );
           let o = if how == 3 { ui.op(o, 11, 0, 1) } else { o };
-          continue(o, if how == 2 { i } else { i2 }, next, 0, j, c2, last2, olds, steps)
+          continue(o, if how == 2 { i } else { i2 }, next, 0, j, c2, last2, olds, steps, round)
         } else {
           let f = ui.element(b, j);
           if how == 0 {
             let e = ui.element(a, i);
             let o = ui.attrs(ui.op(o, 2, 0, 0), a, e.attrs, e.inside, b, f.attrs, f.inside);
-            let o = ui.children(o, a, e.inside, e.end, b, f.inside, f.end, copy);
+            let o = ui.children_at(o, a, e.inside, e.end, b, f.inside, f.end, copy, deeper);
             let o = if html.has(f.flags, 4) {
               ui.live(o, a, e.attrs, e.inside, b, f.attrs, f.inside)
             } else {
               o
             };
-            continue(ui.op(o, 3, 0, 0), i2, next, 0, j, c2, last2, olds, steps)
+            continue(ui.op(o, 3, 0, 0), i2, next, 0, j, c2, last2, olds, steps, round)
           } else {
             let like = if copy { ui.copyable(b, before, j) } else { false };
             let e = if like { ui.element(b, before) } else { ui.Element.element(0, 0, 0, 0, 0, 0) };
@@ -836,7 +849,7 @@ proc ui.children(
               ui.op_text(o, 7, f.attrs - f.tag, 0, b, f.tag, f.attrs)
             };
             let o = ui.attrs(o, b, e.attrs, e.inside, b, f.attrs, f.inside);
-            let o = ui.children(o, b, e.inside, e.end, b, f.inside, f.end, copy);
+            let o = ui.children_at(o, b, e.inside, e.end, b, f.inside, f.end, copy, deeper);
             let o = if html.has(f.flags, 4) {
               ui.live(o, b, 0, 0, b, f.attrs, f.inside)
             } else {
@@ -844,7 +857,7 @@ proc ui.children(
             };
             let o = ui.op(o, 8, 0, 0);
             let o = if how == 3 { ui.op(o, 11, 0, 1) } else { o };
-            continue(o, if how == 2 { i } else { i2 }, next, 0, j, c2, last2, olds, steps)
+            continue(o, if how == 2 { i } else { i2 }, next, 0, j, c2, last2, olds, steps, round)
           }
         }
       }
@@ -859,6 +872,14 @@ proc ui.children(
       }
     }
   }
+}
+
+// The operations that turn the children between `i` and `ie` of `a` into those between `j` and `je` of `b`, for the element
+// that is open and the place before the first of them. `copy`: new elements can be made by copying.
+proc ui.children(
+  o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64, copy: Bool
+) -> ui.Out {
+  ui.children_at(o, a, i, ie, b, j, je, copy, 0)
 }
 
 // ----- The page -----
@@ -1115,14 +1136,16 @@ proc ui.find_handler(
   ) -> ui.Handler {
     if level < depth {
       let found = loop (
-        k: i64 = html.word(event, 32 + (level * 8)), at: i64 = at, first: i64 = first
+        k: i64 = html.word(event, 32 + (level * 8)), at: i64 = at, first: i64 = first,
+        rounds: i64 = 0
       ) -> ui.Place {
+        let round = rounds + 1;
         if at < end {
           let w = html.word(s, at);
           if k == 0 {
             break(ui.Place.place(at, first))
           } else {
-            continue(k -% 1, at + html.size(w), first + html.handlers(w))
+            continue(k -% 1, at + html.size(w), first + html.handlers(w), round)
           }
         } else {
           break(ui.Place.place(0 - 1, 0))

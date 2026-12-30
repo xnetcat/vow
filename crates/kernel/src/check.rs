@@ -1983,7 +1983,8 @@ impl<'g> Checker<'g> {
                 let (now, next) = less(self, m);
                 // Most variables stay what they are.
                 !matches!((&*now, &*next), (Val::Neu(Head::Var(a), _), Val::Neu(Head::Var(b), _)) if a == b)
-                    && self.proved_shortly(ctx, &holds(I64_LT, next, now))
+                    // Behind a sum that is tested when the program runs it is known that it fitted (ran.rs), so `i + 1` is larger.
+                    && self.folding(ctx, || self.proved_computed(ctx, &holds(I64_LT, next, now), true))
             };
             frame.found.borrow_mut().retain(gets_smaller);
             return Ok(Vec::new());

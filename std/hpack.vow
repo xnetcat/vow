@@ -201,15 +201,16 @@ proc hpack.packed_size(ref s: Str) -> i64 {
 
 // The codes of the bytes of `s`, and ones up to the end of the last byte.
 proc hpack.pack(onto: Str, ref s: Str) -> Str {
-  loop (i: i64 = 0, onto: Str = onto, x: i64 = 0, n: i64 = 0) -> Str {
+  loop (i: i64 = 0, onto: Str = onto, x: i64 = 0, n: i64 = 0, rounds: i64 = 0) -> Str {
+    let round = rounds + 1;
     if 8 <= n {
       let n = n - 8;
       let b = i64.shr_u(x, n);
-      continue(i, text.push_byte(onto, b), x - i64.shl(b, n), n)
+      continue(i, text.push_byte(onto, b), x - i64.shl(b, n), n, round)
     } else if i < Str.len(s) {
       let rank = hpack.rank(text.byte_at(s, i));
       let group(size, first, from) = hpack.group_of(rank);
-      continue(i + 1, onto, i64.shl(x, size) + first + rank - from, n + size)
+      continue(i + 1, onto, i64.shl(x, size) + first + rank - from, n + size, round)
     } else if 0 < n {
       break(text.push_byte(onto, i64.shl(x + 1, 8 - n) - 1))
     } else {
@@ -222,9 +223,10 @@ type hpack.Text : Own { ok(s: Str), bad }
 
 // The bytes whose codes are in `s[from .. to]`.
 proc hpack.unpack(ref s: Str, from: i64, to: i64) -> hpack.Text {
-  loop (i: i64 = from, x: i64 = 0, n: i64 = 0, out: Str = "") -> hpack.Text {
+  loop (i: i64 = from, x: i64 = 0, n: i64 = 0, out: Str = "", rounds: i64 = 0) -> hpack.Text {
+    let round = rounds + 1;
     if n < 30 && i < to {
-      continue(i + 1, 256 * x + text.byte_at(s, i), n + 8, out)
+      continue(i + 1, 256 * x + text.byte_at(s, i), n + 8, out, round)
     } else {
       // The next 30 bits, with ones where there are none.
       let next = if n < 30 { i64.shl(x + 1, 30 - n) - 1 } else { i64.shr_u(x, n - 30) };
@@ -241,7 +243,9 @@ proc hpack.unpack(ref s: Str, from: i64, to: i64) -> hpack.Text {
         let code = i64.shr_u(x, n - size);
         let rank = from + code - first;
         if rank < 256 {
-          continue(i, x - i64.shl(code, n - size), n - size, text.push_byte(out, hpack.byte(rank)))
+          continue(
+            i, x - i64.shl(code, n - size), n - size, text.push_byte(out, hpack.byte(rank)), round
+          )
         } else {
           // The code for the end is never in a text.
           Str.drop(out);
@@ -747,8 +751,9 @@ proc hpack.text(ref s: Str, at: i64) -> hpack.Word {
 proc hpack.read(t: hpack.Table, ref s: Str, room: i64, count: i64, most: i64) -> hpack.Read {
   loop (
     at: i64 = 0, t: hpack.Table = t, fs: hpack.Fields = hpack.Fields.nil, room: i64 = room,
-    count: i64 = count, begun: Bool = false
+    count: i64 = count, begun: Bool = false, rounds: i64 = 0
   ) -> hpack.Read {
+    let round = rounds + 1;
     let b = text.byte_at(s, at);
     if b < 0 {
       if room < 0 || count < 0 {
@@ -766,11 +771,11 @@ proc hpack.read(t: hpack.Table, ref s: Str, room: i64, count: i64, most: i64) ->
         break(hpack.Read.bad(t))
       } else if room < n || count <= 0 {
         // What does not fit is not copied: a block of a few bytes could else fill the memory.
-        continue(to, t, fs, -1, count, true)
+        continue(to, t, fs, -1, count, true, round)
       } else {
         let name = hpack.name_at(t, i);
         let value = hpack.value_at(t, i);
-        continue(to, t, hpack.Fields.cons(name, value, fs), room - n, count - 1, true)
+        continue(to, t, hpack.Fields.cons(name, value, fs), room - n, count - 1, true, round)
       }
     } else if 32 <= b && b < 64 {
       let number(n, to) = hpack.number(s, at, 31);
@@ -779,7 +784,7 @@ proc hpack.read(t: hpack.Table, ref s: Str, room: i64, count: i64, most: i64) ->
         break(hpack.Read.bad(t))
       } else {
         let mk(s, v, first, size, limit, least) = hpack.shrink(t, n);
-        continue(to, hpack.Table.mk(s, v, first, size, n, least), fs, room, count, false)
+        continue(to, hpack.Table.mk(s, v, first, size, n, least), fs, room, count, false, round)
       }
     } else {
       let keeps = 64 <= b;
@@ -811,9 +816,9 @@ proc hpack.read(t: hpack.Table, ref s: Str, room: i64, count: i64, most: i64) ->
       if room < n || count <= 0 {
         Str.drop(name);
         Str.drop(value);
-        continue(to, t, fs, -1, count, true)
+        continue(to, t, fs, -1, count, true, round)
       } else {
-        continue(to, t, hpack.Fields.cons(name, value, fs), room - n, count - 1, true)
+        continue(to, t, hpack.Fields.cons(name, value, fs), room - n, count - 1, true, round)
       }
     }
   }

@@ -68,8 +68,10 @@ fn query.with_top(v: vec.Vec(query.Bracket), b: query.Bracket) -> vec.Vec(query.
 proc query.wide(ref q: Str, ref kinds: vec.Vec(i64)) -> Str {
   loop (
     i: i64 = 0, out: Str = "", open: vec.Vec(query.Bracket) = vec.new(query.Bracket),
-    last: query.Last = query.Last.other
+    last: query.Last = query.Last.other, rounds: i64 = 0
   ) -> Str {
+    let fits = i64.add_must_fit(rounds, 1);
+    let round = i64.add_exact(rounds, 1, fits);
     if i in 0..Str.len(q) {
       let b = q[i];
       let next = text.byte_at(q, i + 1);
@@ -91,7 +93,7 @@ proc query.wide(ref q: Str, ref kinds: vec.Vec(i64)) -> Str {
         } else {
           'w'
         };
-        continue(i + 1, Str.push(out, letter), open, query.Last.other)
+        continue(i + 1, Str.push(out, letter), open, query.Last.other, round)
       } else if b == '(' {
         let is = if last == query.Last.name {
           query.Bracket.bracket(query.Part.first, counts || top.deep)
@@ -100,14 +102,14 @@ proc query.wide(ref q: Str, ref kinds: vec.Vec(i64)) -> Str {
         } else {
           query.Bracket.bracket(query.Part.other, counts || top.deep)
         };
-        continue(i + 1, out, vec.push(open, is), query.Last.start)
+        continue(i + 1, out, vec.push(open, is), query.Last.start, round)
       } else if b == ',' {
         let open = if top.part == query.Part.first {
           query.with_top(open, query.Bracket.bracket(query.Part.counts, top.deep))
         } else {
           open
         };
-        continue(i + 1, out, open, query.Last.start)
+        continue(i + 1, out, open, query.Last.start, round)
       } else if b == ')' {
         let open = if 0 < vec.len(open) {
           let removed(open, _) = vec.take_last(open);
@@ -115,24 +117,24 @@ proc query.wide(ref q: Str, ref kinds: vec.Vec(i64)) -> Str {
         } else {
           open
         };
-        continue(i + 1, out, open, query.Last.other)
+        continue(i + 1, out, open, query.Last.other, round)
       } else if b == '-' && next == '-' {
-        continue(query.line_end(q, i), out, open, last)
+        continue(query.line_end(q, i), out, open, last, round)
       } else if b == '/' && next == '*' {
         let to = match text.find(q, "*/", i + 2) {
           some(to) => std.sat_add(to, 2),
           none => Str.len(q),
         };
-        continue(to, out, open, last)
+        continue(to, out, open, last, round)
       } else if b == '\'' || b == '"' {
-        continue(query.quoted_end(q, i + 1, b), out, open, query.Last.other)
+        continue(query.quoted_end(q, i + 1, b), out, open, query.Last.other, round)
       } else {
         let to = query.name_end(q, i);
         if i < to {
           let is = query.wants_small(q, i, to);
-          continue(to, out, open, if is { query.Last.name } else { query.Last.other })
+          continue(to, out, open, if is { query.Last.name } else { query.Last.other }, round)
         } else {
-          continue(i + 1, out, open, if b <= 32 { last } else { query.Last.other })
+          continue(i + 1, out, open, if b <= 32 { last } else { query.Last.other }, round)
         }
       }
     } else {

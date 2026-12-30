@@ -722,7 +722,7 @@ proc http2.is_too_wide(ref v: vec.Vec(http2.Stream), by: i64) -> Bool {
 proc http2.widen(v: vec.Vec(http2.Stream), by: i64) -> vec.Vec(http2.Stream) {
   loop (v: vec.Vec(http2.Stream) = v, w: vec.Vec(http2.Stream) = vec.new()) -> vec.Vec(
     http2.Stream
-  ) {
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
       let removed(v, x) = vec.take_last(v);
       let mk(id, in, out) = x;
@@ -831,16 +831,16 @@ proc http2.on_goodbye(c: http2.State, last: i64) -> http2.State {
   let last = if 0 <= old && old < last { old } else { last };
   let c = http2.with_theirs(c, http2.Theirs.mk(first, frame, many, room, last));
   if c.ours.client {
-    loop (c: http2.State = c, i: i64 = 0) -> http2.State where 0 <= i {
+    loop (c: http2.State = c, i: i64 = 0, rounds: i64 = 0) -> http2.State where 0 <= i {
       if i < vec.len(c.v) {
         let id = vec.at(c.v, i).id;
         if last < id && !http2.is_cut(vec.at(c.v, i).in.phase) {
           match http2.pick(c, id) {
             none(c) => break(c),
-            some(c, x) => continue(http2.cut_by(c, x, http2.refused()), 0),
+            some(c, x) => continue(http2.cut_by(c, x, http2.refused()), 0, rounds + 1),
           }
         } else {
-          continue(c, i + 1)
+          continue(c, i + 1, rounds + 1)
         }
       } else {
         break(c)
@@ -1035,7 +1035,7 @@ proc http2.retime(c: http2.State, f: proc(p: http2.Phase) -> http2.Phase) -> htt
   let mk(v, theirs, ours, in, out, s, block, open, flags, patience, fault, room, count, part) = c;
   let v = loop (v: vec.Vec(http2.Stream) = v, w: vec.Vec(http2.Stream) = vec.new()) -> vec.Vec(
     http2.Stream
-  ) {
+  ) ends by vec.len(v) {
     if 0 < vec.len(v) {
       let removed(v, x) = vec.take_last(v);
       let mk(id, in, out) = x;
@@ -1278,7 +1278,8 @@ proc http2.push_block(s: Str, id: i64, ref block: Str, ends: Bool, most: i64) ->
     let flags = (if at == 0 && ends { 1 } else { 0 }) + (if at + len == n { 4 } else { 0 });
     let kind = if at == 0 { http2.headers() } else { http2.continuation() };
     let s = text.append_range(http2.push_frame(s, len, kind, flags, id), block, at, at + len);
-    if at + len < n { continue(s, at + len) } else { break(s) }
+    let next = at + len;
+    if next < n && at < next { continue(s, next) } else { break(s) }
   }
 }
 
@@ -1462,17 +1463,17 @@ proc http2.push_head(c: http2.State, id: i64, fs: hpack.Fields, ends: Bool) -> h
 // Moves into `s` what can be sent, one frame from each stream in turn, until `s` has 256 KiB. After that `s` is to be sent and to be emptied; when it is
 // empty, nothing can be sent before something comes.
 proc http2.flow(c: http2.State) -> http2.State {
-  loop (c: http2.State = c, i: i64 = 0) -> http2.State where 0 <= i {
+  loop (c: http2.State = c, i: i64 = 0, rounds: i64 = 0) -> http2.State where 0 <= i {
     if i < vec.len(c.v) && Str.len(c.s) < 262144 && c.fault < 0 {
       if http2.can(vec.at(c.v, i), c.theirs.room, c.theirs.frame) {
         // The stream goes to the end, and another comes to its place.
         let id = vec.at(c.v, i).id;
         match http2.pick(c, id) {
           none(c) => break(c),
-          some(c, x) => continue(http2.next_frame(c, x), i),
+          some(c, x) => continue(http2.next_frame(c, x), i, rounds + 1),
         }
       } else {
-        continue(c, i + 1)
+        continue(c, i + 1, rounds + 1)
       }
     } else {
       break(c)
@@ -1559,7 +1560,7 @@ proc http2.answered(c: http2.State) -> http2.State {
 
 // Gives back the requests that nobody has taken, so that the client can ask them elsewhere.
 proc http2.give_back(c: http2.State) -> http2.State {
-  loop (c: http2.State = c) -> http2.State {
+  loop (c: http2.State = c, rounds: i64 = 0) -> http2.State {
     let id = if c.ours.client { 0 } else { http2.untaken(c) };
     if id == 0 {
       break(c)
@@ -1568,7 +1569,7 @@ proc http2.give_back(c: http2.State) -> http2.State {
         none(c) => break(c),
         some(c, x) => {
           http2.drop_stream(x);
-          continue(http2.say(c, 4, http2.reset(), 0, id, http2.refused(), 0))
+          continue(http2.say(c, 4, http2.reset(), 0, id, http2.refused(), 0), rounds + 1)
         },
       }
     }

@@ -63,7 +63,7 @@ fn cbor.is_utf8(ref s: Str, from: i64, to: i64) -> Bool {
 
 // A string without a length: parts of the same kind, up to a byte 255.
 proc cbor.parts(ref s: Str, i: i64, major: i64) -> pack.Read {
-  loop (out: Str = "", i: i64 = i, start: i64 = i) -> pack.Read {
+  loop (out: Str = "", i: i64 = i, start: i64 = i, rounds: i64 = 0) -> pack.Read {
     let b = text.byte_at(s, i);
     let head(n, next) = cbor.head(s, i, b);
     let bad = if b < 0 {
@@ -86,21 +86,23 @@ proc cbor.parts(ref s: Str, i: i64, major: i64) -> pack.Read {
     } else if b == 255 {
       break(cbor.string(out, major == 3, start, i + 1))
     } else {
-      continue(text.append_range(out, s, next, next + n), next + n, start)
+      let round = rounds + 1;
+      continue(text.append_range(out, s, next, next + n), next + n, start, round)
     }
   }
 }
 
 rec {
   // `n` values from `i` on, or as many as there are up to a byte 255 if `n` is -1; pairs of them if `map`.
-  proc cbor.many(ref s: Str, i: i64, n: i64, map: Bool, depth: i64) -> pack.Read {
+  proc cbor.many(ref s: Str, i: i64, n: i64, map: Bool, depth: i64) -> pack.Read
+    where - 1 <= depth, depth <= 1000000000000 ends by 2 * depth + 3 {
     if depth < 1 {
       cbor.fail(5, i)
     } else {
       // `count`: how many were read, keys and values.
       loop (
         keys: vec.Vec(pack.Value) = vec.new(), items: vec.Vec(pack.Value) = vec.new(), i: i64 = i,
-        count: i64 = 0
+        count: i64 = 0, rounds: i64 = 0
       ) -> pack.Read {
         let even = i64.and(count, 1) == 0;
         let whole = std.not(map) || even;
@@ -118,15 +120,17 @@ rec {
             )
           )
         } else {
-          match cbor.value(s, i, depth) {
+          match cbor.value_at(s, i, depth) {
             failed(what, at) => {
               pack.free(pack.Value.map(keys, items));
               break(cbor.fail(what, at))
             },
             read(v, next) => if map && even {
-              continue(vec.push(keys, v), items, next, count + 1)
+              let round = rounds + 1;
+              continue(vec.push(keys, v), items, next, count + 1, round)
             } else {
-              continue(keys, vec.push(items, v), next, count + 1)
+              let round = rounds + 1;
+              continue(keys, vec.push(items, v), next, count + 1, round)
             },
           }
         }
@@ -135,7 +139,8 @@ rec {
   }
 
   // The value at `i`, with at most `depth` levels inside each other.
-  proc cbor.value(ref s: Str, i: i64, depth: i64) -> pack.Read {
+  proc cbor.value_at(ref s: Str, i: i64, depth: i64) -> pack.Read
+    where 0 <= depth, depth <= 1000000000000 ends by 2 * depth + 2 {
     let b = text.byte_at(s, i);
     let major = i64.shr_u(b, 5);
     let info = i64.and(b, 31);
@@ -163,7 +168,7 @@ rec {
         6 => if depth < 1 {
           cbor.fail(5, i)
         } else {
-          match cbor.value(s, next, depth - 1) {
+          match cbor.value_at(s, next, depth - 1) {
             failed(what, at) => cbor.fail(what, at),
             read(v, next) => pack.Read.read(pack.Value.tagged(n, v), next),
           }
@@ -193,6 +198,10 @@ rec {
       }
     }
   }
+}
+
+proc cbor.value(ref s: Str, i: i64, depth: i64) -> pack.Read {
+  cbor.value_at(s, i, std.max(std.min(depth, 1000000000000), 0))
 }
 
 // The value at the byte `i`, and where the next one begins.
@@ -246,8 +255,8 @@ type cbor.Member : Own { member(key: Str, value: Str) }
 
 fn cbor.before(ref a: cbor.Member, ref b: cbor.Member) -> Bool { text.compare(a.key, b.key) <= 0 }
 
-// Appends `v`; the members of each map by their keys if `sorted`. An `ext`, which CBOR does not have, is written as bytes.
-proc cbor.push(out: Str, ref v: pack.Value, sorted: Bool) -> Str {
+proc cbor.push_at(out: Str, ref v: pack.Value, sorted: Bool, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
   match v {
     null => text.push_byte(out, 246),
     simple(n) => if n < 24 { text.push_byte(out, 224 + n) } else { pack.push_head(out, 248, n, 1) },
@@ -258,13 +267,18 @@ proc cbor.push(out: Str, ref v: pack.Value, sorted: Bool) -> Str {
     text(s) => Str.concat(cbor.push_head(out, 3, Str.len(s)), s),
     bytes(s) => Str.concat(cbor.push_head(out, 2, Str.len(s)), s),
     ext(_, s) => Str.concat(cbor.push_head(out, 2, Str.len(s)), s),
-    tagged(tag, v) => cbor.push(cbor.push_head(out, 6, tag), v, sorted),
-    list(items) => loop (out: Str = cbor.push_head(out, 4, vec.len(items)), i: i64 = 0) -> Str
-      where 0 <= i {
-      if i < vec.len(items) {
-        continue(cbor.push(out, items[i], sorted), i + 1)
-      } else {
-        break(out)
+    tagged(tag, v) => {
+      let deeper = levels + 1;
+      cbor.push_at(cbor.push_head(out, 6, tag), v, sorted, deeper)
+    },
+    list(items) => {
+      loop (out: Str = cbor.push_head(out, 4, vec.len(items)), i: i64 = 0) -> Str where 0 <= i {
+        if i < vec.len(items) {
+          let deeper = levels + 1;
+          continue(cbor.push_at(out, items[i], sorted, deeper), i + 1)
+        } else {
+          break(out)
+        }
       }
     },
     map(keys, values) => {
@@ -276,10 +290,13 @@ proc cbor.push(out: Str, ref v: pack.Value, sorted: Bool) -> Str {
         )
           where 0 <= i {
           if i < vec.len(keys) && i < vec.len(values) {
+            let deeper = levels + 1;
             continue(
               vec.push(
                 all,
-                cbor.Member.member(cbor.push("", keys[i], true), cbor.push("", values[i], true))
+                cbor.Member.member(
+                  cbor.push_at("", keys[i], true, deeper), cbor.push_at("", values[i], true, deeper)
+                ),
               ),
               i + 1
             )
@@ -303,7 +320,11 @@ proc cbor.push(out: Str, ref v: pack.Value, sorted: Bool) -> Str {
       } else {
         loop (out: Str = out, i: i64 = 0) -> Str where 0 <= i {
           if i < vec.len(keys) && i < vec.len(values) {
-            continue(cbor.push(cbor.push(out, keys[i], false), values[i], false), i + 1)
+            let deeper = levels + 1;
+            continue(
+              cbor.push_at(cbor.push_at(out, keys[i], false, deeper), values[i], false, deeper),
+              i + 1
+            )
           } else {
             break(out)
           }
@@ -312,6 +333,9 @@ proc cbor.push(out: Str, ref v: pack.Value, sorted: Bool) -> Str {
     },
   }
 }
+
+// Appends `v`; the members of each map by their keys if `sorted`. An `ext`, which CBOR does not have, is written as bytes.
+proc cbor.push(out: Str, ref v: pack.Value, sorted: Bool) -> Str { cbor.push_at(out, v, sorted, 0) }
 
 // `v` as CBOR. Frees `v`.
 proc cbor.to_str(v: pack.Value) -> Str {

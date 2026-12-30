@@ -656,10 +656,10 @@ fn sqlite.code_at(ref s: Str, i: i64) -> i64 {
 // `escape` is -1 when there is none.
 proc sqlite.like(ref p: Str, ref s: Str, escape: i64) -> Bool {
   // `star`: the pattern behind the last `%`, and where the text went on there.
-  loop (i: i64 = 0, j: i64 = 0, star: i64 = -1, from: i64 = 0) -> Bool {
+  loop (i: i64 = 0, j: i64 = 0, star: i64 = -1, from: i64 = 0, rounds: i64 = 0) -> Bool {
     let a = text.byte_at(p, i);
     if a == '%' && escape != '%' {
-      continue(i + 1, j, i + 1, j)
+      continue(i + 1, j, i + 1, j, rounds + 1)
     } else if a < 0 && text.byte_at(s, j) < 0 {
       break(true)
     } else {
@@ -676,12 +676,13 @@ proc sqlite.like(ref p: Str, ref s: Str, escape: i64) -> Bool {
       };
       if fits {
         let any = a == '_' && !literal;
-        continue(i + 1, if any { sqlite.letter_end(s, j) } else { j + 1 }, star, from)
+        let round = rounds + 1;
+        continue(i + 1, if any { sqlite.letter_end(s, j) } else { j + 1 }, star, from, round)
       } else if star < 0 || text.byte_at(s, from) < 0 {
         break(false)
       } else {
         let next = sqlite.letter_end(s, from);
-        continue(star, next, star, next)
+        continue(star, next, star, next, rounds + 1)
       }
     }
   }
@@ -693,7 +694,7 @@ type sqlite.Class { class(fits: Bool, next: i64) }
 proc sqlite.class(ref p: Str, i: i64, c: i64) -> sqlite.Class {
   let not = text.byte_at(p, i) == '^';
   let from = if not { i + 1 } else { i };
-  loop (i: i64 = from, fits: Bool = false, last: i64 = -1) -> sqlite.Class {
+  loop (i: i64 = from, fits: Bool = false, last: i64 = -1, rounds: i64 = 0) -> sqlite.Class {
     let b = text.byte_at(p, i);
     if b < 0 {
       break(sqlite.Class.class(false, -1))
@@ -704,20 +705,22 @@ proc sqlite.class(ref p: Str, i: i64, c: i64) -> sqlite.Class {
         && 0 <= text.byte_at(p, i + 1);
       if range {
         let hi = sqlite.code_at(p, i + 1);
-        continue(sqlite.letter_end(p, i + 1), fits || last <= c && c <= hi, -1)
+        let round = rounds + 1;
+        continue(sqlite.letter_end(p, i + 1), fits || last <= c && c <= hi, -1, round)
       } else {
         let x = sqlite.code_at(p, i);
-        continue(sqlite.letter_end(p, i), fits || x == c, x)
+        let round = rounds + 1;
+        continue(sqlite.letter_end(p, i), fits || x == c, x, round)
       }
     }
   }
 }
 
 proc sqlite.glob(ref p: Str, ref s: Str) -> Bool {
-  loop (i: i64 = 0, j: i64 = 0, star: i64 = -1, from: i64 = 0) -> Bool {
+  loop (i: i64 = 0, j: i64 = 0, star: i64 = -1, from: i64 = 0, rounds: i64 = 0) -> Bool {
     let a = text.byte_at(p, i);
     if a == '*' {
-      continue(i + 1, j, i + 1, j)
+      continue(i + 1, j, i + 1, j, rounds + 1)
     } else if a < 0 && text.byte_at(s, j) < 0 {
       break(true)
     } else {
@@ -732,14 +735,16 @@ proc sqlite.glob(ref p: Str, ref s: Str) -> Bool {
         sqlite.Class.class(a == b, i + 1)
       };
       if fits {
+        let round = rounds + 1;
         continue(
-          next, if a == '?' || a == '[' { sqlite.letter_end(s, j) } else { j + 1 }, star, from
+          next, if a == '?' || a == '[' { sqlite.letter_end(s, j) } else { j + 1 }, star, from,
+          round
         )
       } else if star < 0 || text.byte_at(s, from) < 0 {
         break(false)
       } else {
         let next = sqlite.letter_end(s, from);
-        continue(star, next, star, next)
+        continue(star, next, star, next, rounds + 1)
       }
     }
   }
@@ -757,8 +762,13 @@ proc sqlite.letter_place(ref s: Str, i: i64, n: i64) -> i64 {
 }
 
 proc sqlite.letters(ref s: Str) -> i64 {
-  loop (i: i64 = 0, n: i64 = 0) -> i64 {
-    if text.byte_at(s, i) < 1 { break(n) } else { continue(sqlite.letter_end(s, i), n + 1) }
+  loop (i: i64 = 0, n: i64 = 0, rounds: i64 = 0) -> i64 {
+    if text.byte_at(s, i) < 1 {
+      break(n)
+    } else {
+      let round = rounds + 1;
+      continue(sqlite.letter_end(s, i), n + 1, round)
+    }
   }
 }
 
@@ -933,13 +943,14 @@ fn sqlite.upper_from(out: Str, ref s: Str, i: i64) -> Str where 0 <= i decreases
 // Whether the letter from `i` to `j` of `s` is one of `set`.
 proc sqlite.is_one_of(ref s: Str, i: i64, j: i64, ref set: Str) -> Bool {
   let w = text.slice(s, i, j);
-  let r = loop (k: i64 = 0) -> Bool {
+  let r = loop (k: i64 = 0, rounds: i64 = 0) -> Bool {
     if Str.len(set) <= k {
       break(false)
     } else if text.matches_at(set, w, k) {
       break(true)
     } else {
-      continue(sqlite.letter_end(set, k))
+      let round = rounds + 1;
+      continue(sqlite.letter_end(set, k), round)
     }
   };
   Str.drop(w);
@@ -947,14 +958,15 @@ proc sqlite.is_one_of(ref s: Str, i: i64, j: i64, ref set: Str) -> Bool {
 }
 
 proc sqlite.trimmed(ref s: Str, ref set: Str, left: Bool, right: Bool) -> Str {
-  let from = loop (i: i64 = 0) -> i64 {
+  let from = loop (i: i64 = 0, rounds: i64 = 0) -> i64 {
     if left && i < Str.len(s) && sqlite.is_one_of(s, i, sqlite.letter_end(s, i), set) {
-      continue(sqlite.letter_end(s, i))
+      let round = rounds + 1;
+      continue(sqlite.letter_end(s, i), round)
     } else {
       break(i)
     }
   };
-  let to = loop (j: i64 = Str.len(s)) -> i64 {
+  let to = loop (j: i64 = Str.len(s), rounds: i64 = 0) -> i64 {
     if right && from < j {
       let i = loop (i: i64 = j - 1) -> i64 {
         if from < i && text.is_tail(std.max(0, text.byte_at(s, i))) {
@@ -963,7 +975,7 @@ proc sqlite.trimmed(ref s: Str, ref set: Str, left: Bool, right: Bool) -> Str {
           break(i)
         }
       };
-      if sqlite.is_one_of(s, i, j, set) { continue(i) } else { break(j) }
+      if sqlite.is_one_of(s, i, j, set) { continue(i, rounds + 1) } else { break(j) }
     } else {
       break(j)
     }
@@ -997,12 +1009,13 @@ proc sqlite.substr(ref v: sql.Value, at: i64, n: i64) -> sql.Value {
 }
 
 proc sqlite.replaced_text(ref s: Str, ref what: Str, ref by: Str) -> Str {
-  loop (i: i64 = 0, out: Str = "") -> Str {
+  loop (i: i64 = 0, out: Str = "", rounds: i64 = 0) -> Str {
     match text.find(s, what, i) {
       some(at) => if Str.len(what) == 0 {
         break(text.append_range(out, s, i, Str.len(s)))
       } else {
-        continue(at + Str.len(what), Str.concat(text.append_range(out, s, i, at), by))
+        let round = rounds + 1;
+        continue(at + Str.len(what), Str.concat(text.append_range(out, s, i, at), by), round)
       },
       none => break(text.append_range(out, s, i, Str.len(s))),
     }
@@ -1122,7 +1135,7 @@ proc sqlite.whole_text(before: Str, digits: Str, x: sqlite.Flags) -> Str {
 
 // `n` without a sign, in base 8, 10 or 16.
 proc sqlite.in_base(n: i64, base: i64, big: Bool) -> Str {
-  loop (n: i64 = n, out: Str = "") -> Str {
+  loop (n: i64 = n, out: Str = "", rounds: i64 = 0) -> Str {
     // The half of it is not negative.
     let half = i64.shr_u(n, 1);
     let up = i64.div(half, std.max(1, i64.shr_s(base, 1)));
@@ -1135,7 +1148,7 @@ proc sqlite.in_base(n: i64, base: i64, big: Bool) -> Str {
       'a' - 10 + digit
     };
     let out = std.append(text.push_byte("", letter), out);
-    if up == 0 { break(out) } else { continue(up, out) }
+    if up == 0 { break(out) } else { continue(up, out, rounds + 1) }
   }
 }
 
@@ -1168,14 +1181,15 @@ proc sqlite.rounded_to(x: sqlite.Rounded, n: i64) -> sqlite.Rounded {
   let up = 0 <= n && '5' <= text.byte_at(s, n);
   let s = text.truncate(s, std.max(0, n));
   let r = if up {
-    loop (s: Str = s) -> sqlite.Rounded {
+    loop (s: Str = s, rounds: i64 = 0) -> sqlite.Rounded {
       let last = Str.len(s) - 1;
       let b = text.byte_at(s, last);
       if last < 0 {
         Str.drop(s);
         break(sqlite.Rounded.rounded("1", point + 1))
       } else if b == '9' {
-        continue(text.truncate(s, last))
+        let round = rounds + 1;
+        continue(text.truncate(s, last), round)
       } else {
         break(sqlite.Rounded.rounded(text.push_byte(text.truncate(s, last), b + 1), point))
       }
@@ -1184,10 +1198,11 @@ proc sqlite.rounded_to(x: sqlite.Rounded, n: i64) -> sqlite.Rounded {
     sqlite.Rounded.rounded(s, point)
   };
   let rounded(s, point) = r;
-  loop (s: Str = s) -> sqlite.Rounded {
+  loop (s: Str = s, rounds: i64 = 0) -> sqlite.Rounded {
     let last = Str.len(s) - 1;
     if text.byte_at(s, last) == '0' {
-      continue(text.truncate(s, last))
+      let round = rounds + 1;
+      continue(text.truncate(s, last), round)
     } else {
       break(sqlite.Rounded.rounded(s, point))
     }
@@ -1224,9 +1239,14 @@ proc sqlite.real_format(value: f64, c: i64, x: sqlite.Flags) -> Str {
   let out = std.append(out, sqlite.repeated("0", places - known));
   let cut = dot && (if short { !x.other } else { x.full });
   let out = if cut {
-    let out = loop (out: Str = out) -> Str {
+    let out = loop (out: Str = out, rounds: i64 = 0) -> Str {
       let last = Str.len(out) - 1;
-      if text.byte_at(out, last) == '0' { continue(text.truncate(out, last)) } else { break(out) }
+      if text.byte_at(out, last) == '0' {
+        let round = rounds + 1;
+        continue(text.truncate(out, last), round)
+      } else {
+        break(out)
+      }
     };
     let last = Str.len(out) - 1;
     if text.byte_at(out, last) != '.' {
@@ -1410,7 +1430,7 @@ proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
   let f = sqlite.some_of(sqlite.arg_text(args, 0), -1, false);
   // The C library has a zero behind the text, and gives null for one that is too long.
   let most = sqlite.most_bytes() - 1;
-  let r = loop (i: i64 = 0, k: i64 = 1, out: Str = "") -> sql.Value {
+  let r = loop (i: i64 = 0, k: i64 = 1, out: Str = "", rounds: i64 = 0) -> sql.Value {
     let b = text.byte_at(f, i);
     if most < Str.len(out) {
       Str.drop(out);
@@ -1419,7 +1439,8 @@ proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
       break(sql.Value.text(out))
     } else if b != '%' {
       let next = option.or(text.find_byte(f, '%', i), Str.len(f));
-      continue(next, k, text.append_range(out, f, i, next))
+      let round = rounds + 1;
+      continue(next, k, text.append_range(out, f, i, next), round)
     } else if text.byte_at(f, i + 1) < 0 {
       break(sql.Value.text(Str.push(out, '%')))
     } else {
@@ -1456,7 +1477,8 @@ proc sqlite.format(ref args: vec.Vec(sql.Value)) -> sql.Value {
         let directive(s, good, used) = sqlite.directive(args, k, text.byte_at(f, e), x);
         let out = std.append(out, s);
         if good {
-          continue(e + 1, if used { k + 1 } else { k }, out)
+          let round = rounds + 1;
+          continue(e + 1, if used { k + 1 } else { k }, out, round)
         } else {
           // SQLite ends here.
           break(sql.Value.text(out))

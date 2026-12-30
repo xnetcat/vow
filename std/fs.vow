@@ -505,11 +505,11 @@ proc fs.sync(ref h: io.Handle) -> io.Done {
 // Cuts the file off after `size` bytes, or makes it longer with zeros. The position stays.
 proc fs.resize(ref h: io.Handle, size: i64) -> io.Done {
   if 0 <= size {
-    loop () -> io.Done {
+    loop (tries: i64 = io.tries()) -> io.Done {
       match fs.resize_once(h, size) {
         ok => break(io.Done.ok),
-        error(code) => if code == io.interrupted() {
-          continue()
+        error(code) => if code == io.interrupted() && 0 < tries {
+          continue(tries - 1)
         } else {
           break(io.Done.error(code))
         },
@@ -558,11 +558,11 @@ fn fs.lock_bytes(kind: fs.Lock, first: i64, count: i64) -> Bytes(32) {
 // lock is given back for a moment while it becomes `write`; if somebody else takes the bytes just then the error is 37, and the `read` lock is lost, too.
 proc fs.lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Done {
   let b = fs.lock_bytes(kind, first, count);
-  let r = loop () -> io.Done {
+  let r = loop (tries: i64 = io.tries()) -> io.Done {
     match fs.lock_once(h, b) {
       ok => break(io.Done.ok),
-      error(code) => if code == io.interrupted() {
-        continue()
+      error(code) => if code == io.interrupted() && 0 < tries {
+        continue(tries - 1)
       } else {
         // Some systems say EACCES for this.
         break(io.Done.error(if code == io.denied() { io.timed_out() } else { code }))
@@ -576,7 +576,7 @@ proc fs.lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Done
 // 1 when another open file has a lock that `fs.lock` with the same arguments would fail for, else 0. It takes no lock, but on Windows for a moment, in which
 // others do not get it. There it cannot say whether others have a `read` lock where this file has one: `io.unsupported()`.
 proc fs.find_lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io.Value {
-  loop () -> io.Value {
+  loop (tries: i64 = io.tries()) -> io.Value {
     match fs.find_lock_once(h, fs.lock_bytes(kind, first, count)) {
       ok(b) => {
         let free = b[0] == 2;
@@ -585,7 +585,11 @@ proc fs.find_lock(ref h: io.Handle, kind: fs.Lock, first: i64, count: i64) -> io
       },
       error(b, code) => {
         Bytes.drop(b);
-        if code == io.interrupted() { continue() } else { break(io.Value.error(code)) }
+        if code == io.interrupted() && 0 < tries {
+          continue(tries - 1)
+        } else {
+          break(io.Value.error(code))
+        }
       },
     }
   }
@@ -597,11 +601,11 @@ proc fs.set_mode(ref h: io.Handle, mode: i64) -> io.Done {
   if mode < 0 || 4095 < mode {
     io.Done.error(io.invalid())
   } else {
-    loop () -> io.Done {
+    loop (tries: i64 = io.tries()) -> io.Done {
       match fs.set_mode_once(h, mode) {
         ok => break(io.Done.ok),
-        error(code) => if code == io.interrupted() {
-          continue()
+        error(code) => if code == io.interrupted() && 0 < tries {
+          continue(tries - 1)
         } else {
           break(io.Done.error(code))
         },
@@ -615,11 +619,11 @@ proc fs.set_owner(ref h: io.Handle, uid: i64, gid: i64) -> io.Done {
   if uid < -1 || 4294967294 < uid || gid < -1 || 4294967294 < gid {
     io.Done.error(io.invalid())
   } else {
-    loop () -> io.Done {
+    loop (tries: i64 = io.tries()) -> io.Done {
       match fs.set_owner_once(h, uid, gid) {
         ok => break(io.Done.ok),
-        error(code) => if code == io.interrupted() {
-          continue()
+        error(code) => if code == io.interrupted() && 0 < tries {
+          continue(tries - 1)
         } else {
           break(io.Done.error(code))
         },
@@ -796,15 +800,16 @@ proc fs.without_links(dir: Str, disk: i64, left: Str) -> io.Text {
   loop (
     // The directory so far, without a `/` at its end: the root of `disk` is `disk` bytes long. `left` begins at `i`.
     done: Str = if text.byte_at(dir, n - 1) == '/' { text.truncate(dir, n - 1) } else { dir },
-    root: i64 = disk, left: Str = left, i: i64 = 0, links: i64 = 0
+    root: i64 = disk, left: Str = left, i: i64 = 0, links: i64 = 0, rounds: i64 = 0
   ) -> io.Text {
+    let round = rounds + 1;
     let n = Str.len(left);
     let other = if i == 0 && 0 < disk { fs.disk_end(left) } else { 0 };
     if 0 < other {
       Str.drop(done);
-      continue(text.slice(left, 0, other), other, left, other, links)
+      continue(text.slice(left, 0, other), other, left, other, links, round)
     } else if i == 0 && text.byte_at(left, 0) == '/' {
-      continue(text.truncate(done, root), root, left, 1, links)
+      continue(text.truncate(done, root), root, left, 1, links, round)
     } else if n <= i {
       Str.drop(left);
       break(io.Text.ok(if Str.len(done) <= root { Str.push(done, '/') } else { done }))
@@ -813,11 +818,11 @@ proc fs.without_links(dir: Str, disk: i64, left: Str) -> io.Text {
       let name = text.slice(left, i, end);
       if Str.len(name) == 0 || name == "." {
         Str.drop(name);
-        continue(done, root, left, end + 1, links)
+        continue(done, root, left, end + 1, links, round)
       } else if name == ".." {
         Str.drop(name);
         let k = std.max(root, fs.last_slash(done, Str.len(done)));
-        continue(text.truncate(done, k), root, left, end + 1, links)
+        continue(text.truncate(done, k), root, left, end + 1, links, round)
       } else {
         let here = Str.concat(Str.push(Str.clone(done), '/'), name);
         Str.drop(name);
@@ -834,13 +839,13 @@ proc fs.without_links(dir: Str, disk: i64, left: Str) -> io.Text {
               break(io.Text.error(40))
             } else {
               let left = if 0 < disk { fs.for_windows(left) } else { left };
-              continue(done, root, left, 0, links + 1)
+              continue(done, root, left, 0, links + 1, round)
             }
           },
           error(code) => {
             Str.drop(done);
             if code == io.invalid() {
-              continue(here, root, left, end + 1, links)
+              continue(here, root, left, end + 1, links, round)
             } else {
               Str.drop(here);
               Str.drop(left);
@@ -900,7 +905,11 @@ proc fs.create_dir_all(ref path: Str) -> io.Done {
       Str.drop(part);
       match there {
         error(code) => break(io.Done.error(code)),
-        ok => if end < Str.len(path) { continue(end + 1) } else { break(io.Done.ok) },
+        ok => if from <= end && end < Str.len(path) {
+          continue(end + 1)
+        } else {
+          break(io.Done.ok)
+        },
       }
     }
   }
@@ -995,7 +1004,7 @@ proc fs.entry_names(ref b: Bytes(32768), count: i64, names: text.List) -> text.L
 // The names in an open directory, from the place on at which reading it goes on, in byte order, without `.` and `..`.
 proc fs.names_of(ref h: io.Handle) -> fs.Names {
   let b = Bytes.new(32768, 0);
-  loop (b: Bytes(32768) = b, names: text.List = text.List.nil) -> fs.Names {
+  loop (b: Bytes(32768) = b, names: text.List = text.List.nil, n: i64 = 0) -> fs.Names {
     let ok(b, count) = fs.entries_once(h, b, 32768) else {
       error(b, code) => {
         Bytes.drop(b);
@@ -1008,7 +1017,7 @@ proc fs.names_of(ref h: io.Handle) -> fs.Names {
       break(fs.Names.ok(text.sort(names)))
     } else {
       let more = fs.entry_names(b, count, names);
-      continue(b, more)
+      continue(b, more, n + 1)
     }
   }
 }
@@ -1066,7 +1075,11 @@ proc fs.attributes(ref h: io.Handle) -> fs.Names {
       Bytes.drop(b);
       let r = loop (at: i64 = 0, names: text.List = text.List.nil) -> text.List {
         match text.find_byte(s, 0, at) {
-          some(end) => continue(end + 1, text.List.cons(text.slice(s, at, end), names)),
+          some(end) => if at <= end {
+            continue(end + 1, text.List.cons(text.slice(s, at, end), names))
+          } else {
+            break(names)
+          },
           none => break(names),
         }
       };

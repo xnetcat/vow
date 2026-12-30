@@ -36,7 +36,267 @@ type sqlite.Code : Own {
   held,
   // `(a, ..) < (b, ..)`: `rest` counts when `a` and `b` are equal.
   before(op: sqlite.Op, by: sqlite.Collation, a: sqlite.Code, b: sqlite.Code, rest: sqlite.Code),
-} derive (free, clone, eq)
+}
+
+proc sqlite.Code.free_at(x: sqlite.Code, levels: i64) -> Unit
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let fits = i64.add_must_fit(levels, 1);
+  let deeper = i64.add_exact(levels, 1, fits);
+  match x {
+    lit(x_v) => sql.Value.free(x_v),
+    param(_) => Unit.unit,
+    field(_, _, _, _) => Unit.unit,
+    outer(_, _, _) => Unit.unit,
+    agg(_) => Unit.unit,
+    bare(_, _, _) => Unit.unit,
+    each(_) => Unit.unit,
+    un(_, x_a) => sqlite.Code.free_at(x_a, deeper),
+    math(_, x_a, x_b) => {
+      sqlite.Code.free_at(x_a, deeper);
+      sqlite.Code.free_at(x_b, deeper)
+    },
+    concat(x_a, x_b) => {
+      sqlite.Code.free_at(x_a, deeper);
+      sqlite.Code.free_at(x_b, deeper)
+    },
+    test(_, _, x_a, x_b) => {
+      sqlite.Code.free_at(x_a, deeper);
+      sqlite.Code.free_at(x_b, deeper)
+    },
+    both(x_a, x_b) => {
+      sqlite.Code.free_at(x_a, deeper);
+      sqlite.Code.free_at(x_b, deeper)
+    },
+    either(x_a, x_b) => {
+      sqlite.Code.free_at(x_a, deeper);
+      sqlite.Code.free_at(x_b, deeper)
+    },
+    fit(x_a, _) => sqlite.Code.free_at(x_a, deeper),
+    list(x_a, x_items, _) => {
+      vec.drain(sqlite.Code, x_items, proc(x) => sqlite.Code.free_at(x, deeper));
+      sqlite.Code.free_at(x_a, deeper)
+    },
+    within(x_a, _, _, _) => sqlite.Code.free_at(x_a, deeper),
+    case(x_whens, x_other) => {
+      vec.drain(sqlite.Code, x_whens, proc(x) => sqlite.Code.free_at(x, deeper));
+      vec.drain(sqlite.Code, x_other, proc(x) => sqlite.Code.free_at(x, deeper))
+    },
+    call(_, x_args) => vec.drain(sqlite.Code, x_args, proc(x) => sqlite.Code.free_at(x, deeper)),
+    cast(x_a, _) => sqlite.Code.free_at(x_a, deeper),
+    collate(x_a, _) => sqlite.Code.free_at(x_a, deeper),
+    query(_, _) => Unit.unit,
+    exists(_) => Unit.unit,
+    once(x_a, x_c) => {
+      sqlite.Code.free_at(x_a, deeper);
+      sqlite.Code.free_at(x_c, deeper)
+    },
+    held => Unit.unit,
+    before(_, _, x_a, x_b, x_rest) => {
+      sqlite.Code.free_at(x_a, deeper);
+      sqlite.Code.free_at(x_b, deeper);
+      sqlite.Code.free_at(x_rest, deeper)
+    },
+  }
+}
+
+// As `derive` writes them, but for the level, with which it is known that they end.
+proc sqlite.Code.free(x: sqlite.Code) -> Unit { sqlite.Code.free_at(x, 0) }
+
+proc sqlite.Code.clone_at(ref x: sqlite.Code, levels: i64) -> sqlite.Code
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let fits = i64.add_must_fit(levels, 1);
+  let deeper = i64.add_exact(levels, 1, fits);
+  match x {
+    lit(x_v) => sqlite.Code.lit(sql.Value.clone(x_v)),
+    param(x_i) => sqlite.Code.param(x_i),
+    field(x_slot, x_k, x_affinity, x_collation) => sqlite.Code.field(
+      x_slot, x_k, x_affinity, x_collation
+    ),
+    outer(x_k, x_affinity, x_collation) => sqlite.Code.outer(x_k, x_affinity, x_collation),
+    agg(x_k) => sqlite.Code.agg(x_k),
+    bare(x_k, x_affinity, x_collation) => sqlite.Code.bare(x_k, x_affinity, x_collation),
+    each(x_slot) => sqlite.Code.each(x_slot),
+    un(x_op, x_a) => sqlite.Code.un(x_op, sqlite.Code.clone_at(x_a, deeper)),
+    math(x_op, x_a, x_b) => sqlite.Code.math(
+      x_op, sqlite.Code.clone_at(x_a, deeper), sqlite.Code.clone_at(x_b, deeper)
+    ),
+    concat(x_a, x_b) => sqlite.Code.concat(
+      sqlite.Code.clone_at(x_a, deeper), sqlite.Code.clone_at(x_b, deeper)
+    ),
+    test(x_op, x_by, x_a, x_b) => sqlite.Code.test(
+      x_op, x_by, sqlite.Code.clone_at(x_a, deeper), sqlite.Code.clone_at(x_b, deeper)
+    ),
+    both(x_a, x_b) => sqlite.Code.both(
+      sqlite.Code.clone_at(x_a, deeper), sqlite.Code.clone_at(x_b, deeper)
+    ),
+    either(x_a, x_b) => sqlite.Code.either(
+      sqlite.Code.clone_at(x_a, deeper), sqlite.Code.clone_at(x_b, deeper)
+    ),
+    fit(x_a, x_to) => sqlite.Code.fit(sqlite.Code.clone_at(x_a, deeper), x_to),
+    list(x_a, x_items, x_by) => {
+      let y_items = vec.clone_with(
+        sqlite.Code, x_items, proc(ref x) => sqlite.Code.clone_at(x, deeper)
+      );
+      sqlite.Code.list(sqlite.Code.clone_at(x_a, deeper), y_items, x_by)
+    },
+    within(x_a, x_plan, x_to, x_by) => sqlite.Code.within(
+      sqlite.Code.clone_at(x_a, deeper), x_plan, x_to, x_by
+    ),
+    case(x_whens, x_other) => sqlite.Code.case(
+      vec.clone_with(sqlite.Code, x_whens, proc(ref x) => sqlite.Code.clone_at(x, deeper)),
+      vec.clone_with(sqlite.Code, x_other, proc(ref x) => sqlite.Code.clone_at(x, deeper))
+    ),
+    call(x_f, x_args) => sqlite.Code.call(
+      x_f, vec.clone_with(sqlite.Code, x_args, proc(ref x) => sqlite.Code.clone_at(x, deeper))
+    ),
+    cast(x_a, x_to) => sqlite.Code.cast(sqlite.Code.clone_at(x_a, deeper), x_to),
+    collate(x_a, x_by) => sqlite.Code.collate(sqlite.Code.clone_at(x_a, deeper), x_by),
+    query(x_plan, x_affinity) => sqlite.Code.query(x_plan, x_affinity),
+    exists(x_plan) => sqlite.Code.exists(x_plan),
+    once(x_a, x_c) => sqlite.Code.once(
+      sqlite.Code.clone_at(x_a, deeper), sqlite.Code.clone_at(x_c, deeper)
+    ),
+    held => sqlite.Code.held,
+    before(x_op, x_by, x_a, x_b, x_rest) => sqlite.Code.before(
+      x_op, x_by, sqlite.Code.clone_at(x_a, deeper), sqlite.Code.clone_at(x_b, deeper),
+      sqlite.Code.clone_at(x_rest, deeper)
+    ),
+  }
+}
+
+proc sqlite.Code.clone(ref x: sqlite.Code) -> sqlite.Code { sqlite.Code.clone_at(x, 0) }
+
+proc sqlite.Code.eq_at(ref a: sqlite.Code, ref b: sqlite.Code, levels: i64) -> Bool
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let fits = i64.add_must_fit(levels, 1);
+  let deeper = i64.add_exact(levels, 1, fits);
+  match a {
+    lit(a_v) => match b {
+      lit(b_v) => sql.Value.eq(a_v, b_v),
+      _ => false,
+    },
+    param(a_i) => match b {
+      param(b_i) => a_i == b_i,
+      _ => false,
+    },
+    field(a_slot, a_k, a_affinity, a_collation) => match b {
+      field(b_slot, b_k, b_affinity, b_collation) => a_slot == b_slot && a_k == b_k
+        && sqlite.Affinity.eq(a_affinity, b_affinity)
+        && sqlite.Collation.eq(a_collation, b_collation),
+      _ => false,
+    },
+    outer(a_k, a_affinity, a_collation) => match b {
+      outer(b_k, b_affinity, b_collation) => a_k == b_k
+        && sqlite.Affinity.eq(a_affinity, b_affinity)
+        && sqlite.Collation.eq(a_collation, b_collation),
+      _ => false,
+    },
+    agg(a_k) => match b {
+      agg(b_k) => a_k == b_k,
+      _ => false,
+    },
+    bare(a_k, a_affinity, a_collation) => match b {
+      bare(b_k, b_affinity, b_collation) => a_k == b_k && sqlite.Affinity.eq(a_affinity, b_affinity)
+        && sqlite.Collation.eq(a_collation, b_collation),
+      _ => false,
+    },
+    each(a_slot) => match b {
+      each(b_slot) => a_slot == b_slot,
+      _ => false,
+    },
+    un(a_op, a_a) => match b {
+      un(b_op, b_a) => sqlite.Unary.eq(a_op, b_op) && sqlite.Code.eq_at(a_a, b_a, deeper),
+      _ => false,
+    },
+    math(a_op, a_a, a_b) => match b {
+      math(b_op, b_a, b_b) => sqlite.Op.eq(a_op, b_op) && sqlite.Code.eq_at(a_a, b_a, deeper)
+        && sqlite.Code.eq_at(a_b, b_b, deeper),
+      _ => false,
+    },
+    concat(a_a, a_b) => match b {
+      concat(b_a, b_b) => sqlite.Code.eq_at(a_a, b_a, deeper)
+        && sqlite.Code.eq_at(a_b, b_b, deeper),
+      _ => false,
+    },
+    test(a_op, a_by, a_a, a_b) => match b {
+      test(b_op, b_by, b_a, b_b) => sqlite.Op.eq(a_op, b_op) && sqlite.Collation.eq(a_by, b_by)
+        && sqlite.Code.eq_at(a_a, b_a, deeper) && sqlite.Code.eq_at(a_b, b_b, deeper),
+      _ => false,
+    },
+    both(a_a, a_b) => match b {
+      both(b_a, b_b) => sqlite.Code.eq_at(a_a, b_a, deeper) && sqlite.Code.eq_at(a_b, b_b, deeper),
+      _ => false,
+    },
+    either(a_a, a_b) => match b {
+      either(b_a, b_b) => sqlite.Code.eq_at(a_a, b_a, deeper)
+        && sqlite.Code.eq_at(a_b, b_b, deeper),
+      _ => false,
+    },
+    fit(a_a, a_to) => match b {
+      fit(b_a, b_to) => sqlite.Affinity.eq(a_to, b_to) && sqlite.Code.eq_at(a_a, b_a, deeper),
+      _ => false,
+    },
+    list(a_a, a_items, a_by) => match b {
+      list(b_a, b_items, b_by) => vec.eq_with(
+        sqlite.Code, a_items, b_items, proc(ref a, ref b) => sqlite.Code.eq_at(a, b, deeper)
+      ) && sqlite.Collation.eq(a_by, b_by) && sqlite.Code.eq_at(a_a, b_a, deeper),
+      _ => false,
+    },
+    within(a_a, a_plan, a_to, a_by) => match b {
+      within(b_a, b_plan, b_to, b_by) => a_plan == b_plan && sqlite.Affinity.eq(a_to, b_to)
+        && sqlite.Collation.eq(a_by, b_by) && sqlite.Code.eq_at(a_a, b_a, deeper),
+      _ => false,
+    },
+    case(a_whens, a_other) => match b {
+      case(b_whens, b_other) => vec.eq_with(
+        sqlite.Code, a_whens, b_whens, proc(ref a, ref b) => sqlite.Code.eq_at(a, b, deeper)
+      )
+        && vec.eq_with(
+          sqlite.Code, a_other, b_other, proc(ref a, ref b) => sqlite.Code.eq_at(a, b, deeper)
+        ),
+      _ => false,
+    },
+    call(a_f, a_args) => match b {
+      call(b_f, b_args) => sqlite.F.eq(a_f, b_f)
+        && vec.eq_with(
+          sqlite.Code, a_args, b_args, proc(ref a, ref b) => sqlite.Code.eq_at(a, b, deeper)
+        ),
+      _ => false,
+    },
+    cast(a_a, a_to) => match b {
+      cast(b_a, b_to) => sqlite.Affinity.eq(a_to, b_to) && sqlite.Code.eq_at(a_a, b_a, deeper),
+      _ => false,
+    },
+    collate(a_a, a_by) => match b {
+      collate(b_a, b_by) => sqlite.Collation.eq(a_by, b_by) && sqlite.Code.eq_at(a_a, b_a, deeper),
+      _ => false,
+    },
+    query(a_plan, a_affinity) => match b {
+      query(b_plan, b_affinity) => a_plan == b_plan && sqlite.Affinity.eq(a_affinity, b_affinity),
+      _ => false,
+    },
+    exists(a_plan) => match b {
+      exists(b_plan) => a_plan == b_plan,
+      _ => false,
+    },
+    once(a_a, a_c) => match b {
+      once(b_a, b_c) => sqlite.Code.eq_at(a_a, b_a, deeper) && sqlite.Code.eq_at(a_c, b_c, deeper),
+      _ => false,
+    },
+    held => match b {
+      held => true,
+      _ => false,
+    },
+    before(a_op, a_by, a_a, a_b, a_rest) => match b {
+      before(b_op, b_by, b_a, b_b, b_rest) => sqlite.Op.eq(a_op, b_op)
+        && sqlite.Collation.eq(a_by, b_by) && sqlite.Code.eq_at(a_a, b_a, deeper)
+        && sqlite.Code.eq_at(a_b, b_b, deeper) && sqlite.Code.eq_at(a_rest, b_rest, deeper),
+      _ => false,
+    },
+  }
+}
+
+proc sqlite.Code.eq(ref a: sqlite.Code, ref b: sqlite.Code) -> Bool { sqlite.Code.eq_at(a, b, 0) }
 
 fn sqlite.is_plain(ref c: sqlite.Code, slot: i64, k: i64) -> Bool {
   match c {
@@ -84,43 +344,57 @@ fn sqlite.of_two(a: sqlite.Wish, b: sqlite.Wish) -> sqlite.Wish {
 }
 
 rec {
-  proc sqlite.wish(ref c: sqlite.Code) -> sqlite.Wish {
+  proc sqlite.wish_at(ref c: sqlite.Code, levels: i64) -> sqlite.Wish
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let fits = i64.add_must_fit(levels, 1);
+    let deeper = i64.add_exact(levels, 1, fits);
     match c {
       field(slot, k, affinity, collation) => sqlite.Wish.wish(if k < 0 { 0 } else { 1 }, collation),
       outer(k, affinity, collation) => sqlite.Wish.wish(1, collation),
       bare(k, affinity, collation) => sqlite.Wish.wish(1, collation),
       collate(a, by) => sqlite.Wish.wish(2, by),
-      cast(a, to) => sqlite.wish(a),
-      fit(a, to) => sqlite.wish(a),
+      cast(a, to) => sqlite.wish_at(a, deeper),
+      fit(a, to) => sqlite.wish_at(a, deeper),
       un(op, a) => {
-        let w = sqlite.wish(a);
+        let w = sqlite.wish_at(a, deeper);
         if op == sqlite.Unary.plus { w } else { sqlite.only_said(w) }
       },
-      math(op, a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
-      concat(a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
-      test(op, by, a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
-      both(a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
-      either(a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
-      once(a, b) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
-      before(op, by, a, b, rest) => sqlite.of_two(sqlite.wish(a), sqlite.wish(b)),
-      list(a, items, by) => sqlite.wish_in(sqlite.wish(a), items),
-      within(a, plan, to, by) => sqlite.only_said(sqlite.wish(a)),
+      math(op, a, b) => sqlite.of_two(sqlite.wish_at(a, deeper), sqlite.wish_at(b, deeper)),
+      concat(a, b) => sqlite.of_two(sqlite.wish_at(a, deeper), sqlite.wish_at(b, deeper)),
+      test(op, by, a, b) => sqlite.of_two(sqlite.wish_at(a, deeper), sqlite.wish_at(b, deeper)),
+      both(a, b) => sqlite.of_two(sqlite.wish_at(a, deeper), sqlite.wish_at(b, deeper)),
+      either(a, b) => sqlite.of_two(sqlite.wish_at(a, deeper), sqlite.wish_at(b, deeper)),
+      once(a, b) => sqlite.of_two(sqlite.wish_at(a, deeper), sqlite.wish_at(b, deeper)),
+      before(op, by, a, b, rest) => sqlite.of_two(
+        sqlite.wish_at(a, deeper), sqlite.wish_at(b, deeper)
+      ),
+      list(a, items, by) => sqlite.wish_in(sqlite.wish_at(a, deeper), items, deeper),
+      within(a, plan, to, by) => sqlite.only_said(sqlite.wish_at(a, deeper)),
       case(whens, other) => {
-        let w = sqlite.wish_in(sqlite.Wish.wish(0, sqlite.Collation.binary), whens);
-        sqlite.wish_in(w, other)
+        let w = sqlite.wish_in(sqlite.Wish.wish(0, sqlite.Collation.binary), whens, deeper);
+        sqlite.wish_in(w, other, deeper)
       },
-      call(f, args) => sqlite.wish_in(sqlite.Wish.wish(0, sqlite.Collation.binary), args),
+      call(f, args) => sqlite.wish_in(sqlite.Wish.wish(0, sqlite.Collation.binary), args, deeper),
       _ => sqlite.Wish.wish(0, sqlite.Collation.binary),
     }
   }
 
   // What `w` or one of `v` says for all of them.
-  proc sqlite.wish_in(w: sqlite.Wish, ref v: vec.Vec(sqlite.Code)) -> sqlite.Wish {
+  proc sqlite.wish_in(w: sqlite.Wish, ref v: vec.Vec(sqlite.Code), levels: i64) -> sqlite.Wish
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let fits = i64.add_must_fit(levels, 1);
+    let deeper = i64.add_exact(levels, 1, fits);
     loop (i: i64 = 0, w: sqlite.Wish = sqlite.only_said(w)) -> sqlite.Wish where 0 <= i {
-      if i < vec.len(v) { continue(i + 1, sqlite.of_two(w, sqlite.wish(v[i]))) } else { break(w) }
+      if i < vec.len(v) {
+        continue(i + 1, sqlite.of_two(w, sqlite.wish_at(v[i], deeper)))
+      } else {
+        break(w)
+      }
     }
   }
 }
+
+proc sqlite.wish(ref c: sqlite.Code) -> sqlite.Wish { sqlite.wish_at(c, 0) }
 
 // How a function of several values compares them: as the first of them wishes that says something.
 proc sqlite.wish_of(ref v: vec.Vec(sqlite.Code)) -> sqlite.Collation {
@@ -301,7 +575,10 @@ fn sqlite.captured(ref plans: vec.Vec(sqlite.Plan), n: i64) -> i64 {
 
 rec {
   // A bit for each slot that is used.
-  proc sqlite.mask(ref plans: vec.Vec(sqlite.Plan), ref c: sqlite.Code) -> i64 {
+  proc sqlite.mask_at(ref plans: vec.Vec(sqlite.Plan), ref c: sqlite.Code, levels: i64) -> i64
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let fits = i64.add_must_fit(levels, 1);
+    let deeper = i64.add_exact(levels, 1, fits);
     match c {
       lit(v) => 0,
       param(i) => 0,
@@ -310,38 +587,71 @@ rec {
       agg(k) => 0,
       bare(k, affinity, collation) => 0,
       each(slot) => 0,
-      un(op, a) => sqlite.mask(plans, a),
-      math(op, a, b) => i64.or(sqlite.mask(plans, a), sqlite.mask(plans, b)),
-      concat(a, b) => i64.or(sqlite.mask(plans, a), sqlite.mask(plans, b)),
-      test(op, by, a, b) => i64.or(sqlite.mask(plans, a), sqlite.mask(plans, b)),
-      both(a, b) => i64.or(sqlite.mask(plans, a), sqlite.mask(plans, b)),
-      either(a, b) => i64.or(sqlite.mask(plans, a), sqlite.mask(plans, b)),
-      fit(a, to) => sqlite.mask(plans, a),
-      list(a, items, by) => i64.or(sqlite.mask(plans, a), sqlite.mask_all(plans, items)),
-      within(a, plan, to, by) => i64.or(sqlite.mask(plans, a), sqlite.mask_plan(plans, plan)),
-      case(whens, other) => i64.or(sqlite.mask_all(plans, whens), sqlite.mask_all(plans, other)),
-      call(f, args) => sqlite.mask_all(plans, args),
-      cast(a, to) => sqlite.mask(plans, a),
-      collate(a, by) => sqlite.mask(plans, a),
-      query(plan, affinity) => sqlite.mask_plan(plans, plan),
-      exists(plan) => sqlite.mask_plan(plans, plan),
-      once(a, b) => i64.or(sqlite.mask(plans, a), sqlite.mask(plans, b)),
+      un(op, a) => sqlite.mask_at(plans, a, deeper),
+      math(op, a, b) => i64.or(sqlite.mask_at(plans, a, deeper), sqlite.mask_at(plans, b, deeper)),
+      concat(a, b) => i64.or(sqlite.mask_at(plans, a, deeper), sqlite.mask_at(plans, b, deeper)),
+      test(op, by, a, b) => i64.or(
+        sqlite.mask_at(plans, a, deeper), sqlite.mask_at(plans, b, deeper)
+      ),
+      both(a, b) => i64.or(sqlite.mask_at(plans, a, deeper), sqlite.mask_at(plans, b, deeper)),
+      either(a, b) => i64.or(sqlite.mask_at(plans, a, deeper), sqlite.mask_at(plans, b, deeper)),
+      fit(a, to) => sqlite.mask_at(plans, a, deeper),
+      list(a, items, by) => i64.or(
+        sqlite.mask_at(plans, a, deeper), sqlite.mask_all_at(plans, items, deeper)
+      ),
+      within(a, plan, to, by) => i64.or(
+        sqlite.mask_at(plans, a, deeper), sqlite.mask_plan_at(plans, plan, deeper)
+      ),
+      case(whens, other) => i64.or(
+        sqlite.mask_all_at(plans, whens, deeper), sqlite.mask_all_at(plans, other, deeper)
+      ),
+      call(f, args) => sqlite.mask_all_at(plans, args, deeper),
+      cast(a, to) => sqlite.mask_at(plans, a, deeper),
+      collate(a, by) => sqlite.mask_at(plans, a, deeper),
+      query(plan, affinity) => sqlite.mask_plan_at(plans, plan, deeper),
+      exists(plan) => sqlite.mask_plan_at(plans, plan, deeper),
+      once(a, b) => i64.or(sqlite.mask_at(plans, a, deeper), sqlite.mask_at(plans, b, deeper)),
       held => 0,
       before(op, by, a, b, rest) => i64.or(
-        sqlite.mask(plans, a), i64.or(sqlite.mask(plans, b), sqlite.mask(plans, rest))
+        sqlite.mask_at(plans, a, deeper),
+        i64.or(sqlite.mask_at(plans, b, deeper), sqlite.mask_at(plans, rest, deeper))
       ),
     }
   }
 
-  proc sqlite.mask_all(ref plans: vec.Vec(sqlite.Plan), ref v: vec.Vec(sqlite.Code)) -> i64 {
+  proc sqlite.mask_all_at(
+    ref plans: vec.Vec(sqlite.Plan), ref v: vec.Vec(sqlite.Code), levels: i64
+  ) -> i64
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let fits = i64.add_must_fit(levels, 1);
+    let deeper = i64.add_exact(levels, 1, fits);
     loop (i: i64 = 0, m: i64 = 0) -> i64 where 0 <= i {
-      if i < vec.len(v) { continue(i + 1, i64.or(m, sqlite.mask(plans, v[i]))) } else { break(m) }
+      if i < vec.len(v) {
+        continue(i + 1, i64.or(m, sqlite.mask_at(plans, v[i], deeper)))
+      } else {
+        break(m)
+      }
     }
   }
 
-  proc sqlite.mask_plan(ref plans: vec.Vec(sqlite.Plan), n: i64) -> i64 {
-    if n in 0..vec.len(plans) { sqlite.mask_all(plans, plans[n].captures) } else { 0 }
+  proc sqlite.mask_plan_at(ref plans: vec.Vec(sqlite.Plan), n: i64, levels: i64) -> i64
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let fits = i64.add_must_fit(levels, 1);
+    let deeper = i64.add_exact(levels, 1, fits);
+    if n in 0..vec.len(plans) { sqlite.mask_all_at(plans, plans[n].captures, deeper) } else { 0 }
   }
+}
+
+proc sqlite.mask(ref plans: vec.Vec(sqlite.Plan), ref c: sqlite.Code) -> i64 {
+  sqlite.mask_at(plans, c, 0)
+}
+
+proc sqlite.mask_all(ref plans: vec.Vec(sqlite.Plan), ref v: vec.Vec(sqlite.Code)) -> i64 {
+  sqlite.mask_all_at(plans, v, 0)
+}
+
+proc sqlite.mask_plan(ref plans: vec.Vec(sqlite.Plan), n: i64) -> i64 {
+  sqlite.mask_plan_at(plans, n, 0)
 }
 
 // `v` with each code turned by `f`.
@@ -351,7 +661,7 @@ proc sqlite.map_codes(v: vec.Vec(sqlite.Code), f: proc(c: sqlite.Code) -> sqlite
   loop (
     v: vec.Vec(sqlite.Code) = sqlite.poured(vec.new(sqlite.Code), v),
     out: vec.Vec(sqlite.Code) = vec.new()
-  ) -> vec.Vec(sqlite.Code) {
+  ) -> vec.Vec(sqlite.Code) ends by vec.len(v) {
     if 0 < vec.len(v) {
       let removed(v, c) = vec.take_last(v);
       continue(v, vec.push(out, f(c)))
@@ -364,38 +674,63 @@ proc sqlite.map_codes(v: vec.Vec(sqlite.Code), f: proc(c: sqlite.Code) -> sqlite
 
 rec {
   // The terms of an index are about slot 0: this makes them about another one.
-  proc sqlite.moved(c: sqlite.Code, to: i64) -> sqlite.Code {
+  proc sqlite.moved_at(c: sqlite.Code, to: i64, levels: i64) -> sqlite.Code
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let fits = i64.add_must_fit(levels, 1);
+    let deeper = i64.add_exact(levels, 1, fits);
     match c {
       field(slot, k, affinity, collation) => sqlite.Code.field(to, k, affinity, collation),
-      un(op, a) => sqlite.Code.un(op, sqlite.moved(a, to)),
-      math(op, a, b) => sqlite.Code.math(op, sqlite.moved(a, to), sqlite.moved(b, to)),
-      concat(a, b) => sqlite.Code.concat(sqlite.moved(a, to), sqlite.moved(b, to)),
-      test(op, by, a, b) => sqlite.Code.test(op, by, sqlite.moved(a, to), sqlite.moved(b, to)),
-      both(a, b) => sqlite.Code.both(sqlite.moved(a, to), sqlite.moved(b, to)),
-      either(a, b) => sqlite.Code.either(sqlite.moved(a, to), sqlite.moved(b, to)),
-      fit(a, by) => sqlite.Code.fit(sqlite.moved(a, to), by),
-      list(a, items, by) => sqlite.Code.list(sqlite.moved(a, to), sqlite.moved_all(items, to), by),
-      case(whens, other) => sqlite.Code.case(
-        sqlite.moved_all(whens, to), sqlite.moved_all(other, to)
+      un(op, a) => sqlite.Code.un(op, sqlite.moved_at(a, to, deeper)),
+      math(op, a, b) => sqlite.Code.math(
+        op, sqlite.moved_at(a, to, deeper), sqlite.moved_at(b, to, deeper)
       ),
-      call(f, args) => sqlite.Code.call(f, sqlite.moved_all(args, to)),
-      cast(a, by) => sqlite.Code.cast(sqlite.moved(a, to), by),
-      collate(a, by) => sqlite.Code.collate(sqlite.moved(a, to), by),
-      once(a, b) => sqlite.Code.once(sqlite.moved(a, to), sqlite.moved(b, to)),
+      concat(a, b) => sqlite.Code.concat(
+        sqlite.moved_at(a, to, deeper), sqlite.moved_at(b, to, deeper)
+      ),
+      test(op, by, a, b) => sqlite.Code.test(
+        op, by, sqlite.moved_at(a, to, deeper), sqlite.moved_at(b, to, deeper)
+      ),
+      both(a, b) => sqlite.Code.both(
+        sqlite.moved_at(a, to, deeper), sqlite.moved_at(b, to, deeper)
+      ),
+      either(a, b) => sqlite.Code.either(
+        sqlite.moved_at(a, to, deeper), sqlite.moved_at(b, to, deeper)
+      ),
+      fit(a, by) => sqlite.Code.fit(sqlite.moved_at(a, to, deeper), by),
+      list(a, items, by) => sqlite.Code.list(
+        sqlite.moved_at(a, to, deeper), sqlite.moved_all(items, to, deeper), by
+      ),
+      case(whens, other) => sqlite.Code.case(
+        sqlite.moved_all(whens, to, deeper), sqlite.moved_all(other, to, deeper)
+      ),
+      call(f, args) => sqlite.Code.call(f, sqlite.moved_all(args, to, deeper)),
+      cast(a, by) => sqlite.Code.cast(sqlite.moved_at(a, to, deeper), by),
+      collate(a, by) => sqlite.Code.collate(sqlite.moved_at(a, to, deeper), by),
+      once(a, b) => sqlite.Code.once(
+        sqlite.moved_at(a, to, deeper), sqlite.moved_at(b, to, deeper)
+      ),
       before(op, by, a, b, rest) => sqlite.Code.before(
-        op, by, sqlite.moved(a, to), sqlite.moved(b, to), sqlite.moved(rest, to)
+        op, by, sqlite.moved_at(a, to, deeper), sqlite.moved_at(b, to, deeper),
+        sqlite.moved_at(rest, to, deeper)
       ),
       other => other,
     }
   }
 
-  proc sqlite.moved_all(v: vec.Vec(sqlite.Code), to: i64) -> vec.Vec(sqlite.Code) {
-    sqlite.map_codes(v, proc(c) => sqlite.moved(c, to))
+  proc sqlite.moved_all(v: vec.Vec(sqlite.Code), to: i64, levels: i64) -> vec.Vec(sqlite.Code)
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    let fits = i64.add_must_fit(levels, 1);
+    let deeper = i64.add_exact(levels, 1, fits);
+    sqlite.map_codes(v, proc(c) => sqlite.moved_at(c, to, deeper))
   }
 }
 
-// Whether an expression is the same each time it is asked about the same rows. `simple`: and no work.
-proc sqlite.is_steady(ref c: sqlite.Code, simple: Bool) -> Bool {
+proc sqlite.moved(c: sqlite.Code, to: i64) -> sqlite.Code { sqlite.moved_at(c, to, 0) }
+
+proc sqlite.is_steady_at(ref c: sqlite.Code, simple: Bool, levels: i64) -> Bool
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let fits = i64.add_must_fit(levels, 1);
+  let deeper = i64.add_exact(levels, 1, fits);
   match c {
     lit(v) => true,
     param(i) => true,
@@ -403,21 +738,28 @@ proc sqlite.is_steady(ref c: sqlite.Code, simple: Bool) -> Bool {
     outer(k, affinity, collation) => true,
     agg(k) => true,
     bare(k, affinity, collation) => true,
-    collate(a, by) => sqlite.is_steady(a, simple),
-    un(op, a) => !simple && sqlite.is_steady(a, simple),
-    cast(a, to) => !simple && sqlite.is_steady(a, simple),
-    math(op, a, b) => !simple && sqlite.is_steady(a, simple) && sqlite.is_steady(b, simple),
-    concat(a, b) => !simple && sqlite.is_steady(a, simple) && sqlite.is_steady(b, simple),
+    collate(a, by) => sqlite.is_steady_at(a, simple, deeper),
+    un(op, a) => !simple && sqlite.is_steady_at(a, simple, deeper),
+    cast(a, to) => !simple && sqlite.is_steady_at(a, simple, deeper),
+    math(op, a, b) => !simple && sqlite.is_steady_at(a, simple, deeper)
+      && sqlite.is_steady_at(b, simple, deeper),
+    concat(a, b) => !simple && sqlite.is_steady_at(a, simple, deeper)
+      && sqlite.is_steady_at(b, simple, deeper),
     call(f, args) => !simple && f != sqlite.F.random && f != sqlite.F.randomblob
       && loop (i: i64 = 0) -> Bool where 0 <= i {
         if i < vec.len(args) {
-          if sqlite.is_steady(args[i], simple) { continue(i + 1) } else { break(false) }
+          if sqlite.is_steady_at(args[i], simple, deeper) { continue(i + 1) } else { break(false) }
         } else {
           break(true)
         }
       },
     _ => false,
   }
+}
+
+// Whether an expression is the same each time it is asked about the same rows. `simple`: and no work.
+proc sqlite.is_steady(ref c: sqlite.Code, simple: Bool) -> Bool {
+  sqlite.is_steady_at(c, simple, 0)
 }
 
 // `c`, a test about `a`, about what is held instead of `a`.

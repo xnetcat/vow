@@ -164,13 +164,13 @@ proc order.both(
 // ----- Small helps -----
 
 // For what cannot come.
-proc order.never(ghost T: Own, x: T) { order.never(x) }
+proc order.never(ghost T: Own, x: T) ends { chan.never(x) }
 
 // The part of a thread. There is one for each.
 proc order.part(ghost P: Own, ref parts: chan.Receiver(P)) -> P {
   match chan.recv(parts) {
     got(p) => p,
-    closed => order.part(parts),
+    closed => chan.never(Unit.unit),
   }
 }
 
@@ -713,7 +713,9 @@ proc order.produce(
   where - 100 <= room, value < 0 {
   let to = order.hold(order.Out(A, value, room), value, -100, to);
   let turn = order.Turn.turn(order.above(-100, value));
-  loop (s: S = s) -> Unit {
+  loop (s: S = s, rounds: i64 = 0) -> Unit {
+    let fits = i64.add_must_fit(rounds, 1);
+    let round = i64.add_exact(rounds, 1, fits);
     match make(s) {
       end => break(Unit.unit),
       made(s, x) => {
@@ -721,7 +723,7 @@ proc order.produce(
           sent => Unit.unit,
           refused(x) => order.never(x),
         }
-        continue(s)
+        continue(s, round)
       },
     }
   }
@@ -739,7 +741,9 @@ proc order.step(
   let from = order.hold(order.In(A, value, room), room, -100, from);
   let to = order.hold(order.Out(B, value2, room2), value2, order.above(-100, room), to);
   let turn = order.Turn.turn(order.above(order.above(-100, room), value2));
-  loop () -> Unit {
+  loop (rounds: i64 = 0) -> Unit {
+    let fits = i64.add_must_fit(rounds, 1);
+    let round = i64.add_exact(rounds, 1, fits);
     match order.recv(
       A, value, room, -100, order.above(order.above(-100, room), value2), from, turn
     ) {
@@ -752,7 +756,7 @@ proc order.step(
           sent => Unit.unit,
           refused(x) => order.never(x),
         }
-        continue()
+        continue(round)
       },
     }
   }
@@ -769,10 +773,12 @@ proc order.reduce(
   where - 100 <= value, room < 0 {
   let from = order.hold(order.In(A, value, room), room, -100, from);
   let turn = order.Turn.turn(order.above(-100, room));
-  let r = loop (r: R = r) -> R {
+  let r = loop (r: R = r, rounds: i64 = 0) -> R {
+    let fits = i64.add_must_fit(rounds, 1);
+    let round = i64.add_exact(rounds, 1, fits);
     match order.recv(A, value, room, -100, order.above(-100, room), from, turn) {
       closed => break(r),
-      got(x) => continue(read(r, x)),
+      got(x) => continue(read(r, x), round),
     }
   };
   match order.stop(A, value, room, -100, from, turn, proc(x) => order.never(x)) {
@@ -890,7 +896,9 @@ proc order.serve(
   task.give(hand, order.ServePart.ask(S, Q, A, X, R, x, to, out));
   task.start(2, proc(i) => match order.part(parts) {
     answer(s, from) => {
-      let s = loop (s: S = s) -> S {
+      let s = loop (s: S = s, rounds: i64 = 0) -> S {
+        let fits = i64.add_must_fit(rounds, 1);
+        let round = i64.add_exact(rounds, 1, fits);
         match chan.recv(from) {
           closed => break(s),
           got(m) => {
@@ -898,7 +906,7 @@ proc order.serve(
             let answer(s, a) = handle(s, q);
             task.give(to, a);
             chan.close(to);
-            continue(s)
+            continue(s, round)
           },
         }
       };

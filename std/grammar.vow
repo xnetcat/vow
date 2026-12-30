@@ -325,7 +325,8 @@ type grammar.Row : Own { row(x: grammar.Reader, v: vec.Vec(i64)) }
 
 rec {
   // A name, a text, a set, `.` or something in parentheses.
-  proc grammar.read_one(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader {
+  proc grammar.read_one(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader
+    where 0 <= depth, depth <= 1000000000000 ends by 4 * depth + 0 {
     let i = grammar.blanks(s, std.max(x.at, 0));
     let b = text.byte_at(s, i);
     if b == '"' || b == 39 {
@@ -360,7 +361,8 @@ rec {
   }
 
   // The same with what can stand before and behind it.
-  proc grammar.read_item(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader {
+  proc grammar.read_item(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader
+    where 0 <= depth, depth <= 1000000000000 ends by 4 * depth + 1 {
     let i = grammar.blanks(s, std.max(x.at, 0));
     let b = text.byte_at(s, i);
     if b == '&' || b == '!' {
@@ -397,8 +399,11 @@ rec {
   }
 
   // Parts one after the other, up to `/`, `)`, the next rule or the end.
-  proc grammar.read_row(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader {
-    let row(x, v) = loop (x: grammar.Reader = x, v: vec.Vec(i64) = vec.new()) -> grammar.Row {
+  proc grammar.read_row(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader
+    where 0 <= depth, depth <= 1000000000000 ends by 4 * depth + 2 {
+    let row(x, v) = loop (
+      x: grammar.Reader = x, v: vec.Vec(i64) = vec.new(), rounds: i64 = 0
+    ) -> grammar.Row {
       let i = grammar.blanks(s, std.max(x.at, 0));
       let b = text.byte_at(s, i);
       if grammar.is_wrong(x) || b < 0 || b == '/' || b == ')' || 0 <= grammar.defines(s, i) {
@@ -406,7 +411,8 @@ rec {
       } else {
         let x = grammar.read_item(s, x, depth);
         let last = x.last;
-        continue(x, vec.push(v, last))
+        let round = rounds + 1;
+        continue(x, vec.push(v, last), round)
       }
     };
     let x = if vec.len(v) == 0 { grammar.with_part(x, grammar.Part.empty) } else { x };
@@ -415,14 +421,18 @@ rec {
     x
   }
 
-  proc grammar.read_choice(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader {
-    let row(x, v) = loop (x: grammar.Reader = x, v: vec.Vec(i64) = vec.new()) -> grammar.Row {
+  proc grammar.read_choice(ref s: Str, x: grammar.Reader, depth: i64) -> grammar.Reader
+    where 0 <= depth, depth <= 1000000000000 ends by 4 * depth + 3 {
+    let row(x, v) = loop (
+      x: grammar.Reader = x, v: vec.Vec(i64) = vec.new(), rounds: i64 = 0
+    ) -> grammar.Row {
       let x = grammar.read_row(s, x, depth);
       let last = x.last;
       let v = vec.push(v, last);
       let i = grammar.blanks(s, std.max(x.at, 0));
       if !grammar.is_wrong(x) && text.byte_at(s, i) == '/' {
-        continue(grammar.at(x, i + 1), v)
+        let round = rounds + 1;
+        continue(grammar.at(x, i + 1), v, round)
       } else {
         break(grammar.Row.row(x, v))
       }
@@ -594,7 +604,9 @@ fn grammar.endless(ref g: grammar.Grammar) -> i64 {
 // Reads a grammar. `wrong(at, why)` has the byte where the error is.
 proc grammar.read(ref s: Str) -> grammar.Read {
   let none = grammar.Grammar.grammar(vec.new(), vec.new(), vec.new(), "", vec.new(), -1);
-  let x = loop (x: grammar.Reader = grammar.Reader.reader(none, 0, -1, "")) -> grammar.Reader {
+  let x = loop (
+    x: grammar.Reader = grammar.Reader.reader(none, 0, -1, ""), rounds: i64 = 0
+  ) -> grammar.Reader {
     let i = std.max(grammar.blanks(s, std.max(x.at, 0)), 0);
     let begin = grammar.defines(s, i);
     if grammar.is_wrong(x) || i == Str.len(s) {
@@ -623,7 +635,7 @@ proc grammar.read(ref s: Str) -> grammar.Read {
         if text.byte_at(s, i) == ')' {
           break(grammar.fail(x, i, "`)` without `(`"))
         } else {
-          continue(x)
+          continue(x, rounds + 1)
         }
       }
     }
@@ -797,7 +809,10 @@ fn grammar.called(
 
 rec {
   // Goes on behind what the rule `_` takes, as often as it fits.
-  proc grammar.skip(ref g: grammar.Grammar, ref s: Str, x: grammar.State) -> grammar.State {
+  proc grammar.skip_at(
+    ref g: grammar.Grammar, ref s: Str, x: grammar.State, levels: i64
+  ) -> grammar.State
+    where 0 <= levels ends by 9223372036854775807 - levels {
     if g.space < 0 || 0 <= x.word || x.at == x.blank_end || Str.len(s) <= x.at {
       x
     } else if x.at == x.blank {
@@ -808,11 +823,12 @@ rec {
       let quiet = x.quiet;
       let part = grammar.rule_at(g, g.space).part;
       let x = loop (
-        x: grammar.State = x with { word = g.space, word_at = from, quiet = true }
+        x: grammar.State = x with { word = g.space, word_at = from, quiet = true }, rounds: i64 = 0
       ) -> grammar.State {
         let at = x.at;
-        let x = grammar.run(g, s, part, x);
-        if x.good && at < x.at { continue(x) } else { break(x) }
+        let deeper = levels + 1;
+        let x = grammar.run(g, s, part, x, deeper);
+        if x.good && at < x.at { continue(x, rounds + 1) } else { break(x) }
       };
       let end = x.at;
       x with { good = true, word = -1, quiet = quiet, blank = from, blank_end = end }
@@ -821,46 +837,58 @@ rec {
 
   // Something was there that must not be there.
   proc grammar.unwanted(
-    ref g: grammar.Grammar, ref s: Str, part: i64, x: grammar.State
-  ) -> grammar.State {
-    if x.good { grammar.miss(grammar.skip(g, s, x), part) } else { x with { good = true } }
+    ref g: grammar.Grammar, ref s: Str, part: i64, x: grammar.State, levels: i64
+  ) -> grammar.State
+    where 0 <= levels ends by 9223372036854775807 - levels {
+    if x.good {
+      let deeper = levels + 1;
+      grammar.miss(grammar.skip_at(g, s, x, deeper), part)
+    } else {
+      x with { good = true }
+    }
   }
 
   // Tries part `part` at the place of the state. If it does not fit, place and nodes are as before.
   proc grammar.run(
-    ref g: grammar.Grammar, ref s: Str, part: i64, x: grammar.State
-  ) -> grammar.State {
+    ref g: grammar.Grammar, ref s: Str, part: i64, x: grammar.State, levels: i64
+  ) -> grammar.State
+    where 0 <= levels ends by 9223372036854775807 - levels {
     let from = x.at;
     let below = x.below;
     let depth = x.depth;
     let x = loop (
-      part: i64 = part, x: grammar.State = x with { depth = depth + 1 }
+      part: i64 = part, x: grammar.State = x with { depth = depth + 1 }, rounds: i64 = 0
     ) -> grammar.State {
       match if depth < x.most { grammar.part(g, part) } else { grammar.Part.empty } {
         empty => break(x with { good = true, too_deep = x.too_deep || x.most <= depth }),
         both(a, b) => {
-          let x = grammar.run(g, s, a, x);
-          if x.good { continue(b, x) } else { break(x) }
+          let deeper = levels + 1;
+          let x = grammar.run(g, s, a, x, deeper);
+          if x.good { continue(b, x, rounds + 1) } else { break(x) }
         },
         either(a, b) => {
-          let x = grammar.run(g, s, a, x);
-          if x.good { break(x) } else { continue(b, x) }
+          let deeper = levels + 1;
+          let x = grammar.run(g, s, a, x, deeper);
+          if x.good { break(x) } else { continue(b, x, rounds + 1) }
         },
         rule_and(rule, b) => {
-          let x = grammar.call(g, s, rule, x);
-          if x.good { continue(b, x) } else { break(x) }
+          let deeper = levels + 1;
+          let x = grammar.call_at(g, s, rule, x, deeper);
+          if x.good { continue(b, x, rounds + 1) } else { break(x) }
         },
         rule_or(rule, b) => {
-          let x = grammar.call(g, s, rule, x);
-          if x.good { break(x) } else { continue(b, x) }
+          let deeper = levels + 1;
+          let x = grammar.call_at(g, s, rule, x, deeper);
+          if x.good { break(x) } else { continue(b, x, rounds + 1) }
         },
         many(a) => break(
-          loop (x: grammar.State = x) -> grammar.State {
+          loop (x: grammar.State = x, rounds: i64 = 0) -> grammar.State {
             let at = x.at;
             let kept = x.below;
-            let x = grammar.run(g, s, a, x);
+            let deeper = levels + 1;
+            let x = grammar.run(g, s, a, x, deeper);
             if x.good && at < x.at {
-              continue(x)
+              continue(x, rounds + 1)
             } else {
               break(x with { good = true, at = at, below = kept })
             }
@@ -869,19 +897,27 @@ rec {
         ahead(a) => {
           let at = x.at;
           let kept = x.below;
-          let x = grammar.run(g, s, a, x);
+          let deeper = levels + 1;
+          let x = grammar.run(g, s, a, x, deeper);
           break(x with { at = at, below = kept })
         },
         unless(a) => {
           let at = x.at;
           let kept = x.below;
           let quiet = x.quiet;
-          let x = grammar.run(g, s, a, x with { quiet = true });
-          break(grammar.unwanted(g, s, part, x with { at = at, below = kept, quiet = quiet }))
+          let deeper = levels + 1;
+          let x = grammar.run(g, s, a, x with { quiet = true }, deeper);
+          break(
+            grammar.unwanted(g, s, part, x with { at = at, below = kept, quiet = quiet }, deeper)
+          )
         },
-        call(rule) => break(grammar.call(g, s, rule, x)),
+        call(rule) => {
+          let deeper = levels + 1;
+          break(grammar.call_at(g, s, rule, x, deeper))
+        },
         literal(a, b) => {
-          let x = grammar.skip(g, s, x);
+          let deeper = levels + 1;
+          let x = grammar.skip_at(g, s, x, deeper);
           let at = x.at;
           if grammar.same(s, at, g.letters, std.max(a, 0), b) {
             break(x with { good = true, at = at + b - a })
@@ -890,7 +926,8 @@ rec {
           }
         },
         any => {
-          let x = grammar.skip(g, s, x);
+          let deeper = levels + 1;
+          let x = grammar.skip_at(g, s, x, deeper);
           let at = x.at;
           if at in 0..Str.len(s) {
             break(x with { good = true, at = unicode.at(s, at).next })
@@ -899,7 +936,8 @@ rec {
           }
         },
         set(a, b, other) => {
-          let x = grammar.skip(g, s, x);
+          let deeper = levels + 1;
+          let x = grammar.skip_at(g, s, x, deeper);
           let at = x.at;
           if at in 0..Str.len(s) {
             let c = unicode.at(s, at);
@@ -922,11 +960,13 @@ rec {
     }
   }
 
-  proc grammar.call(
-    ref g: grammar.Grammar, ref s: Str, rule: i64, x: grammar.State
-  ) -> grammar.State {
+  proc grammar.call_at(
+    ref g: grammar.Grammar, ref s: Str, rule: i64, x: grammar.State, levels: i64
+  ) -> grammar.State
+    where 0 <= levels ends by 9223372036854775807 - levels {
     let from = x.at;
-    let x = grammar.skip(g, s, x);
+    let deeper = levels + 1;
+    let x = grammar.skip_at(g, s, x, deeper);
     let at = x.at;
     let inside = 0 <= x.word;
     let key = (at * vec.len(g.rules) + rule) * 2 + (if inside { 1 } else { 0 });
@@ -944,11 +984,21 @@ rec {
       let starts = r.word && !inside;
       let x = x with { below = -1 };
       let x = grammar.run(
-        g, s, r.part, if starts { x with { word = rule, word_at = at } } else { x }
+        g, s, r.part, if starts { x with { word = rule, word_at = at } } else { x }, deeper
       );
       grammar.called(x, rule, r.word, starts, silent, inside, from, at, key, below)
     }
   }
+}
+
+proc grammar.call(
+  ref g: grammar.Grammar, ref s: Str, rule: i64, x: grammar.State
+) -> grammar.State {
+  grammar.call_at(g, s, rule, x, 0)
+}
+
+proc grammar.skip(ref g: grammar.Grammar, ref s: Str, x: grammar.State) -> grammar.State {
+  grammar.skip_at(g, s, x, 0)
 }
 
 fn grammar.behind(ref v: vec.Vec(grammar.Cell), list: i64, left: i64, out: vec.Vec(i64)) -> vec.Vec(
@@ -961,10 +1011,10 @@ fn grammar.behind(ref v: vec.Vec(grammar.Cell), list: i64, left: i64, out: vec.V
   }
 }
 
-// Adds the node and all below it to the tree. Of a hidden one only what is below it.
-proc grammar.lay_out(
-  ref g: grammar.Grammar, ref x: grammar.State, node: i64, out: vec.Vec(grammar.Node)
-) -> vec.Vec(grammar.Node) {
+proc grammar.lay_out_at(
+  ref g: grammar.Grammar, ref x: grammar.State, node: i64, out: vec.Vec(grammar.Node), levels: i64
+) -> vec.Vec(grammar.Node)
+  where 0 <= levels ends by 9223372036854775807 - levels {
   if node in 0..vec.len(x.nodes) {
     let r = x.nodes[node];
     let hidden = grammar.rule_at(g, r.rule).hidden;
@@ -975,7 +1025,8 @@ proc grammar.lay_out(
     let out = for i in 0..n with out: vec.Vec(grammar.Node) = out {
       let k = n - 1 - i;
       let next = if k in 0..vec.len(below) { below[k] } else { -1 };
-      grammar.lay_out(g, x, next, out)
+      let deeper = levels + 1;
+      grammar.lay_out_at(g, x, next, out, deeper)
     };
     vec.drop(below);
     let end = vec.len(out);
@@ -987,6 +1038,13 @@ proc grammar.lay_out(
   } else {
     out
   }
+}
+
+// Adds the node and all below it to the tree. Of a hidden one only what is below it.
+proc grammar.lay_out(
+  ref g: grammar.Grammar, ref x: grammar.State, node: i64, out: vec.Vec(grammar.Node)
+) -> vec.Vec(grammar.Node) {
+  grammar.lay_out_at(g, x, node, out, 0)
 }
 
 // What is wrong with a text: at byte `at` one of these was missing. Nothing is in `wanted` if the text is nested too deeply.
@@ -1008,9 +1066,10 @@ proc grammar.parse_deep(
   ref g: grammar.Grammar, rule: i64, ref s: Str, depth: i64
 ) -> grammar.Parsed {
   // A place for each rule at each byte, or 65536: then what is kept is that of the last few thousand bytes.
-  let size = loop (n: i64 = 16) -> i64 {
+  let size = loop (n: i64 = 16, rounds: i64 = 0) -> i64 {
     if n < 65536 && i64.div(n, vec.len(g.rules) * 2 + 1) <= Str.len(s) {
-      continue(n * 2)
+      let round = rounds + 1;
+      continue(n * 2, round)
     } else {
       break(n)
     }
@@ -1188,9 +1247,10 @@ fn grammar.message(ref g: grammar.Grammar, ref s: Str, ref e: grammar.Error) -> 
   }
 }
 
-proc grammar.show_from(
-  ref g: grammar.Grammar, ref t: grammar.Tree, ref s: Str, i: i64, out: Str
-) -> Str {
+proc grammar.show_from_at(
+  ref g: grammar.Grammar, ref t: grammar.Tree, ref s: Str, i: i64, out: Str, levels: i64
+) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
   if i in 0..vec.len(t.nodes) {
     let n = t.nodes[i];
     let out = std.append(std.append(out, "("), grammar.name(g, n.rule));
@@ -1198,10 +1258,12 @@ proc grammar.show_from(
       let out = grammar.put_literal(std.append(out, " \""), s, std.max(n.from, 0), n.to);
       std.append(out, "\")")
     } else {
-      let out = loop (k: i64 = i + 1, out: Str = out) -> Str {
+      let out = loop (k: i64 = i + 1, out: Str = out, rounds: i64 = 0) -> Str {
         if k < n.next && k in i + 1..vec.len(t.nodes) {
-          let out = grammar.show_from(g, t, s, k, Str.push(out, ' '));
-          continue(t.nodes[k].next, out)
+          let deeper = levels + 1;
+          let out = grammar.show_from_at(g, t, s, k, Str.push(out, ' '), deeper);
+          let round = rounds + 1;
+          continue(t.nodes[k].next, out, round)
         } else {
           break(out)
         }
@@ -1211,6 +1273,12 @@ proc grammar.show_from(
   } else {
     out
   }
+}
+
+proc grammar.show_from(
+  ref g: grammar.Grammar, ref t: grammar.Tree, ref s: Str, i: i64, out: Str
+) -> Str {
+  grammar.show_from_at(g, t, s, i, out, 0)
 }
 
 // The tree as a text, for tests and for looking at it: `(sum (number "1") (number "2"))`.
