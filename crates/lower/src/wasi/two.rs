@@ -274,6 +274,23 @@ mod place {
     pub const BYTES: usize = 160 + 112 + 8;
 }
 
+/// What looks for a file by its name: a program without any of these, and without `Open`, has no use for the directories of the host.
+const BY_NAME: [SysOp; 13] = [
+    SysOp::OpenAt,
+    SysOp::Stat,
+    SysOp::StatAt,
+    SysOp::Lstat,
+    SysOp::Rename,
+    SysOp::RenameAt,
+    SysOp::Mkdir,
+    SysOp::MkdirAt,
+    SysOp::Rmdir,
+    SysOp::Unlink,
+    SysOp::UnlinkAt,
+    SysOp::Readlink,
+    SysOp::ReadlinkAt,
+];
+
 /// What is known of a program for WASI 0.2.
 #[derive(Clone, Copy)]
 pub(crate) struct Two {
@@ -282,7 +299,8 @@ pub(crate) struct Two {
     /// The parts of the outside world that it can have a handle for: only for these there is code, and imports.
     streams: [bool; 3],
     pub files: bool,
-    sockets: bool,
+    tcp: bool,
+    udp: bool,
     names: bool,
     /// The clocks that it asks for.
     wall: bool,
@@ -295,7 +313,8 @@ impl Two {
     /// Looks through the program. `said`: the paths among its texts that mean something here.
     pub(crate) fn new(fns: &mut FnTable, command: bool) -> Two {
         let has = |fns: &FnTable, path: &str| command || fns.said.contains(path.as_bytes());
-        let (mut streams, mut files, mut sockets, mut opens) = ([false; 3], false, false, false);
+        let (mut streams, mut files, mut opens) = ([false; 3], false, false);
+        let (mut tcp, mut udp) = (false, false);
         let (mut wall, mut steady) = (false, false);
         // Out of the table, which says where the texts of the program are.
         let mut funcs = std::mem::take(&mut fns.funcs);
@@ -315,8 +334,12 @@ impl Two {
                     (PrimOp::PrintI64 | PrimOp::PrintBytes, _) => streams[1] = true,
                     (PrimOp::Sys(SysOp::Open), _) if number.is_some_and(is_text) => {}
                     (PrimOp::Sys(SysOp::Open), _) => (files, opens) = (true, true),
-                    (PrimOp::Sys(SysOp::OpenAt), _) => files = true,
-                    (PrimOp::Sys(SysOp::Socket), _) => sockets = true,
+                    (PrimOp::Sys(op), _) if BY_NAME.contains(&op) => files = true,
+                    (PrimOp::Sys(SysOp::Socket), _) => {
+                        let kind = args.get(1).and_then(|a| self::number(a, &known)).map(|n| n & 15);
+                        tcp |= kind != Some(2);
+                        udp |= kind != Some(1);
+                    }
                     (PrimOp::Sys(SysOp::ClockGettime), which) => {
                         wall |= which != Some(&Expr::Int(1));
                         steady |= which != Some(&Expr::Int(0));
@@ -337,14 +360,18 @@ impl Two {
         }
         let tables = fns.static_block(&[&FILE_ERRORS[..], &FILE_KINDS[..], &SOCKET_ERRORS[..]].concat());
         let names = fns.resolver.is_some();
-        Two { command, streams, files, sockets, names, wall, steady, at: fns.static_block(&[0; place::BYTES]), tables }
+        Two { command, streams, files, tcp, udp, names, wall, steady, at: fns.static_block(&[0; place::BYTES]), tables }
     }
 }
 
 impl Two {
     /// Whether a handle can have a time after which reading and writing end: only sockets and names do.
     fn has_limits(self) -> bool {
-        self.sockets || self.names
+        self.sockets() || self.names
+    }
+
+    fn sockets(self) -> bool {
+        self.tcp || self.udp
     }
 }
 
@@ -433,6 +460,10 @@ impl Wasi<'_> {
     fn wasi(&mut self, module: &str, name: &str, args: Vec<Expr>) -> Expr {
         let row = FUNCTIONS.iter().find(|(m, n, ..)| *m == module && *n == name);
         let (_, _, params, ret) = row.unwrap_or_else(|| panic!("`{name}` of `{module}` is not in the list"));
+        // The program has no such socket, so this is never reached, and is no import.
+        if module.starts_with("sockets/tcp") && !self.t().tcp || module.starts_with("sockets/udp") && !self.t().udp {
+            return if ret.is_empty() { Expr::Unit } else { int(0) };
+        }
         Expr::CallImport { import: canonical_import(self.imports, &interface(module), name, params, ret), args }
     }
 
@@ -914,7 +945,7 @@ impl Wasi<'_> {
                 });
                 r = word(w.is_kind(&d, A_FILE), file, r);
             }
-            if t.sockets {
+            if t.sockets() {
                 let stream = w.read_stream("two.receive_some", RESET);
                 let tcp = b.branch(|b| {
                     let until = b.set(call(w.until(), vec![d.clone(), int(READS)]));
@@ -989,7 +1020,7 @@ impl Wasi<'_> {
                 });
                 r = word(w.is_kind(&d, A_FILE), file, r);
             }
-            if t.sockets {
+            if t.sockets() {
                 let stream = w.write_stream("two.send_some", false, RESET);
                 let tcp = b.branch(|b| {
                     let until = b.set(call(w.until(), vec![d.clone(), int(WRITES)]));
@@ -1077,7 +1108,7 @@ impl Wasi<'_> {
                     });
                     b.run(if1(w.is_kind(&d, A_FILE), drop));
                 }
-                if t.sockets {
+                if t.sockets() {
                     let drop = b.branch(|b| {
                         b.set(call(w.sweep_all(), vec![]));
                         let free = w.forget(b, &d);
@@ -1948,13 +1979,13 @@ impl Wasi<'_> {
 
     /// Whether one call of the host may wait for as long as it takes.
     fn may_block(&self, until: &Expr) -> Expr {
-        let alone = if self.t().sockets { is(&load(self.cell(place::CLOSED)), 0) } else { is(&int(0), 0) };
+        let alone = if self.t().sockets() { is(&load(self.cell(place::CLOSED)), 0) } else { is(&int(0), 0) };
         both(is(until, -1), alone)
     }
 
     /// The longest that a wait may take: less while there are such connections, so that the other side hears soon that they are over.
     fn pause(&mut self) -> Expr {
-        match self.t().sockets {
+        match self.t().sockets() {
             true => ne0(call(self.sweep_all(), vec![]), int(SOON), int(PAUSE), Ty::I64),
             false => int(PAUSE),
         }
@@ -1962,7 +1993,7 @@ impl Wasi<'_> {
 
     /// Before a program ends: what was written to connections and is not with the system yet has some more time.
     pub(super) fn finish(&mut self) -> Expr {
-        if !self.t().sockets {
+        if !self.t().sockets() {
             return Expr::Unit;
         }
         let wait = self.func("two.finish_until", 1, Ty::Unit, |w, b, me| {
@@ -2330,7 +2361,7 @@ impl Wasi<'_> {
                 let p = w.wasi("sockets/ip-name-lookup", "[method]resolve-address-stream.subscribe", vec![field(&d, RESOURCE)]);
                 r = word(w.is_kind(&d, NAMES), p, r);
             }
-            if t.sockets {
+            if t.sockets() {
                 let (reads, sends) = (child(w, IN, "io/streams", "input-stream"), child(w, OUT, "io/streams", "output-stream"));
                 let open = ne0(writes.clone(), sends, reads, Ty::I64);
                 let itself = w.wasi("sockets/tcp", "[method]tcp-socket.subscribe", vec![field(&d, RESOURCE)]);
@@ -2341,7 +2372,7 @@ impl Wasi<'_> {
                 let sends = child(w, OUT, "sockets/udp", "outgoing-datagram-stream");
                 r = word(w.is_kind(&d, UDP), ne0(writes, sends, reads, Ty::I64), r);
             }
-            let r = if t.sockets { word(both(either(w.is_kind(&d, TCP), w.is_kind(&d, UDP)), ahead), int(NOW), r) } else { r };
+            let r = if t.sockets() { word(both(either(w.is_kind(&d, TCP), w.is_kind(&d, UDP)), ahead), int(NOW), r) } else { r };
             word(w.is_kind(&d, PIPE), int(NEVER), word(w.is_kind(&d, A_FILE), int(NOW), r))
         });
         // `two.behind(h)`: where the fields of the handle `h` are, which may be any number, or 0.
@@ -2425,7 +2456,7 @@ impl Wasi<'_> {
             if1(lt(p, end), one)
         });
         // `two.check(p, end)`: takes back that a socket can be read if there is nothing after all.
-        let check = self.t().sockets.then(|| {
+        let check = self.t().sockets().then(|| {
             let look = self.look();
             self.func("two.check", 2, Ty::Unit, |w, b, me| {
                 let (p, end) = (b.p(0), b.p(1));

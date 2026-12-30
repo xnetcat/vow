@@ -19,8 +19,8 @@ const load = async (name) => {
   return c.api ?? c;
 };
 
-const [now, steady, sleep, rand, say, warn, environment, files, talk] = await Promise.all(
-  ["now", "steady", "sleep", "random", "say", "warn", "environment", "files", "talk"].map(load),
+const [now, steady, sleep, rand, say, warn, environment, files, talk, names, datagrams] = await Promise.all(
+  ["now", "steady", "sleep", "random", "say", "warn", "environment", "files", "talk", "names", "datagrams"].map(load),
 );
 const near = Math.abs(Number(now.f() / 1000000n) - Date.now()) < 5000;
 console.log(`${near} ${steady.f() <= steady.f()} ${rand.f() !== rand.f()}`);
@@ -37,3 +37,4 @@ let rounds = 0;
 for (; rounds < 2000 && files.put("a", "one") === 0n && files.add("a", "two") === 0n && files.get("a") === "onetwo"; rounds++);
 console.log(rounds, "rounds");
 console.log(`${talk.f("twelve bytes")} ${talk.f("twelve bytes")}`);
+console.log(`${names.f()} ${datagrams.f("twelve bytes")}`);

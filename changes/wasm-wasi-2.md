@@ -7,4 +7,4 @@
 
 ### The standard library
 
-- New names, which a program cannot use for its own: `env.entries`, `net.lookup_here`, `net.resolve_once`, `net.resolved`, `time.read`.
+- New names, which a program cannot use for its own: `env.entries`, `net.lookup_here`, `net.resolve_once`, `net.resolved`, `net.tcp_socket`, `net.udp_socket`, `time.read`.

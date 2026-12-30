@@ -433,11 +433,13 @@ fn links_and_no_directory_to_run_in() {
         std::os::unix::fs::symlink(to, dir.path(name)).expect("a link");
     }
     let p = program("crates/cli/tests/outside/paths.vow");
-    let mut c = p.command(Target::Wasi);
-    c.env("WASI_DIRS", "/=.,.=.").env("PWD", "/a").args(["l", "/l", "/l/f", "/a/up", "/a/up/l", "/none", "a"]).current_dir(&dir.0);
-    let ran = run(&mut c, b"");
     let want = "error 38\nerror 38\na/b\n/a/b\na/b\n/a/b/f\nerror 22\n/\n..\n/a/b\na/b\nerror 2\nerror 2\nerror 38\nerror 22\n";
-    assert_eq!((ran.text(), ran.status), (want, Some(0)), "{}", String::from_utf8_lossy(&ran.stderr));
+    for target in hosts() {
+        let mut c = with(p, target, "/=.,.=.");
+        c.env("PWD", "/a").args(["l", "/l", "/l/f", "/a/up", "/a/up/l", "/none", "a"]).current_dir(&dir.0);
+        let ran = run(&mut c, b"");
+        assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
 }
 
 /// The examples print what they print elsewhere, and end with the same status.

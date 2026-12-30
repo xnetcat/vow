@@ -92,7 +92,11 @@ proc time.sleep_until(at: i64) -> io.Done {
 
 // Waits for this many nanoseconds, or not at all when it is not positive.
 proc time.sleep(ns: i64) -> io.Done {
-  if ns <= 0 { io.Done.ok } else { time.sleep_until(time.after(time.read(time.clock_once(1, Bytes.new(16, 0)))?, ns)) }
+  if ns <= 0 {
+    io.Done.ok
+  } else {
+    time.sleep_until(time.after(time.read(time.clock_once(1, Bytes.new(16, 0)))?, ns))
+  }
 }
 
 // ----- Dates -----

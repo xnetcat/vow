@@ -603,7 +603,7 @@ fn no_resources_no_destructors() {
 }
 
 /// What the exports of these reach of the outside world is what the component imports, and nothing else.
-const OUTSIDE: [(&str, &str, &[&str]); 9] = [
+const OUTSIDE: [(&str, &str, &[&str]); 11] = [
     ("now", "import \"std/time.vow\";\nexport proc f() -> i64 { time.now() }\n", &["clocks/wall-clock"]),
     ("steady", "import \"std/time.vow\";\nexport proc f() -> i64 { time.monotonic() }\n", &["clocks/monotonic-clock"]),
     ("sleep", "import \"std/time.vow\";\nexport proc f(ns: i64) { time.sleep(ns); }\n", &["io/poll", "clocks/monotonic-clock"]),
@@ -641,6 +641,37 @@ const OUTSIDE: [(&str, &str, &[&str]); 9] = [
             "sockets/instance-network",
             "sockets/tcp",
             "sockets/tcp-create-socket",
+        ],
+    ),
+    // It opens nothing, and uses the directories of the host all the same.
+    (
+        "names",
+        "import \"std/fs.vow\";\n\
+         proc code(d: io.Done) -> i64 { match d { ok => 0, error(code) => code } }\n\
+         export proc f() -> i64 {\n\
+         \x20 let a = if fs.exists(\"dir\") { 1 } else { 0 };\n\
+         \x20 let b = code(fs.create_dir(\"dir\"));\n  let c = code(fs.rename(\"dir\", \"other\"));\n\
+         \x20 let d = if fs.exists(\"other\") { 0 } else { 1 };\n\
+         \x20 let e = code(fs.remove_dir(\"other\"));\n  let g = code(fs.remove(\"other\"));\n\
+         \x20 a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 50 + g\n}\n",
+        &["clocks/wall-clock", "filesystem/types", "filesystem/preopens"],
+    ),
+    (
+        "datagrams",
+        "import \"std/net.vow\";\n\
+         export proc f(ref s: Str) -> i64 {\n\
+         \x20 let ok(u) = net.udp(net.local(0)) else { error(code) => 0 - code };\n\
+         \x20 let ok(a) = net.udp_address(u) else { error(code) => { net.close_udp(u); 0 - code } };\n\
+         \x20 net.send_to(u, a, s);\n\
+         \x20 let r = match net.receive_from(u) { error(code) => 0 - code, ok(from, t) => { let n = Str.len(t); Str.drop(t); n } };\n\
+         \x20 net.close_udp(u);\n  r\n}\n",
+        &[
+            "io/poll",
+            "clocks/monotonic-clock",
+            "sockets/network",
+            "sockets/instance-network",
+            "sockets/udp",
+            "sockets/udp-create-socket",
         ],
     ),
 ];
@@ -738,6 +769,7 @@ fn exports_that_reach_the_outside() {
         assert_eq!((invoke("files", "get(\"a\")").0, invoke("files", "get(\"b\")").0), ("\"one two\"".into(), "\"error 2\"".into()));
         assert_ne!(invoke("files", "put(\"../a\", \"one\")").0, "0");
         assert_eq!(invoke("talk", "f(\"twelve bytes\")").0, "12");
+        assert_eq!((invoke("names", "f()").0, invoke("datagrams", "f(\"twelve bytes\")").0), ("2".into(), "12".into()));
     }
     let Some(jco) = std::env::var_os("VOW_JCO") else {
         println!("skipped: VOW_JCO is not set");
@@ -751,7 +783,7 @@ fn exports_that_reach_the_outside() {
     std::fs::write(dir.path("test.mjs"), include_str!("component_outside.mjs")).expect("write");
     let shim = Path::new(&jco).parent().and_then(Path::parent).expect("a directory").join("@bytecodealliance/preview2-shim");
     let ran = run(Command::new("node").arg("test.mjs").arg(shim).env("WHO", "me").current_dir(&dir.0), b"");
-    let want = "true true true\nhello\ntrue\nme none\n0 0 one two error 2 true\n2000 rounds\n12 12\n";
+    let want = "true true true\nhello\ntrue\nme none\n0 0 one two error 2 true\n2000 rounds\n12 12\n2 12\n";
     let said = String::from_utf8_lossy(&ran.stderr);
     assert_eq!((ran.status, ran.text(), &*said), (Some(0), want, "hello\n"));
 }
