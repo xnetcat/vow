@@ -42,7 +42,8 @@ static void at_the_edge(void) {
 #define FILL(type, value) type *a = (type *)edge((size_t)n * sizeof(type), end); want = 0; \
             for (int i = 0; i < n; i++) { a[i] = (type)(value); want += (int64_t)a[i]; }
 #define SAME(got) if ((int64_t)(got) != want) { printf("%s: %d\n", #got, n); abort(); }
-            { FILL(int64_t, i * 5 - 100) SAME(geo_sum(n, a)) SAME(geo_find(n, a, 1) * 0 + want)
+            { FILL(int64_t, i * 5 - 100) SAME(geo_sum(n, a))
+              if (geo_find(n, a, 1) != -1 || (n && geo_find(n, a, a[n - 1]) != n - 1)) { printf("find: %d\n", n); abort(); }
               geo_fill(n, a, 3); want = 3 * n; SAME(geo_sum(n, a)) }
             { FILL(int32_t, i * 1000003) SAME(geo_ints(n, a)) }
             { FILL(int16_t, i * 1009 - 30000) SAME(geo_shorts(n, a)) }

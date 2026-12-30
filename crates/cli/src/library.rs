@@ -79,15 +79,15 @@ pub fn build(
         )
         .note("write `export` in front of a `fn` or `proc`; docs/FFI.md says which types it can have")]);
     }
-    // An axiom may be false, so each address of such a program is tested, and nothing knows where the memory of C ends.
-    let lent = |s: &&CSig| s.params.iter().any(|p| matches!(p.what, CWhat::Array { .. }));
-    if let Some(sig) = interface.exports.iter().find(lent).filter(|_| checked.declares_axioms()) {
-        let msg = format!("`export {}`: a program with an `axiom` of its own can have no array of C", sig.name);
-        return Err(vec![Diag::new(vow_lower::codes::E_EXPORT_SIG, span(checked, &sig.name), msg)
-            .note("each address of such a program is tested, and nothing knows where the memory of C ends")
-            .note("prove the axiom as a `lemma`, or leave the array out")]);
-    }
     let (program, nesting) = vow_lower::lower_library_counted(checked.given())?;
+    // An axiom may be false, so each address of such a program is tested, and nothing knows where the memory of C ends. The code would be
+    // made without the tests: what decides that is asked here, too.
+    if checked.declares_axioms() || options.bounds_checks {
+        let sig = vow_backend::lent_memory(&program).first().and_then(|k| of_export(functions.get(*k)?));
+        if let Some((sig, _)) = sig {
+            return Err(vec![no_memory_of_c(sig, span(checked, &sig.name))]);
+        }
+    }
     let used: Vec<&str> = program.imports.iter().filter(|i| i.c.is_some()).map(|i| &i.name[..]).collect();
     let exports: Vec<(&CSig, bool)> = functions.iter().filter_map(of_export).collect();
     let mut symbols = symbols(checked, name, &exports, &used)?;
@@ -103,6 +103,33 @@ pub fn build(
     let options = vow_backend::Options { library: Some(library), ..options.clone() };
     let bytes = crate::native_code(checked, program, &nesting, target, &options)?;
     Ok(Built { bytes, header: header(name, &interface, &functions, &symbols, &types) })
+}
+
+/// The error for an export to which C lends memory, in a program whose addresses are all tested.
+fn no_memory_of_c(sig: &CSig, span: Span) -> Diag {
+    let named = |f: &dyn Fn(&CWhat) -> bool| sig.params.iter().find(|p| f(&p.what)).map(|p| format!("`{}`", p.name));
+    let array = named(&|w| matches!(w, CWhat::Array { .. }));
+    let pointer = named(&|w| matches!(w, CWhat::Pointer(_)));
+    let part = sig.result.iter().find(|p| p.how == How::Out).map(|p| format!("`{}` of the result", p.name));
+    let all: Vec<String> = [&array, &pointer, &part].into_iter().flatten().cloned().collect();
+    let msg = format!(
+        "`export {}`: a program with an `axiom` of its own can use no memory of C, which it would for {}",
+        sig.name,
+        if all.is_empty() { "this function".into() } else { all.join(", ") }
+    );
+    let mut d = Diag::new(vow_lower::codes::E_EXPORT_SIG, span, msg)
+        .note("each address of such a program is tested, and nothing knows where the memory of C ends")
+        .note("prove the axiom as a `lemma`, or do without that memory:");
+    for (there, instead) in [
+        (array, "in place of an array, a `Str`, which is copied, or a value of the library that C fills with calls"),
+        (pointer, "in place of a `ptr.To(T)`, a `T`"),
+        (part, "in place of a result in parts, a struct, or the value itself without `ptr.Parts`, and functions that read it"),
+    ] {
+        if there.is_some() {
+            d = d.note(instead);
+        }
+    }
+    d
 }
 
 /// `name` with the name of the library in front, unless that is there. A function `pthread.mutex_lock` would otherwise take
@@ -445,7 +472,8 @@ fn declare_parameter(p: &CParam, tests: bool, types: &TypeNames, taken: &mut BTr
         CWhat::Call { args, ret } => {
             let data = parameter(&format!("{c}_data"), taken);
             notes.push(format!("calls {c}, which gets {data} as its first argument, and must return: no longjmp, no exception"));
-            let mut inner = BTreeSet::new();
+            // A name hides the type with this name from those behind it.
+            let mut inner = types.all();
             let mut all = vec![format!("void *{}", parameter("data", &mut inner))];
             for (name, what) in args {
                 let name = parameter(name, &mut inner);

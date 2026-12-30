@@ -684,7 +684,7 @@ fn plain(sig: &CSig) -> Option<ExportSig> {
         _ => None,
     };
     let known = |ty: &str| [I64, F64, BOOL, STR].contains(&ty);
-    if sig.record || !sig.params.iter().all(|p| known(&p.ty)) || !sig.result.iter().all(|p| known(&p.ty)) {
+    if sig.record || sig.wrapped || !sig.params.iter().all(|p| known(&p.ty)) || !sig.result.iter().all(|p| known(&p.ty)) {
         return None;
     }
     let ret = match &sig.result[..] {

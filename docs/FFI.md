@@ -380,7 +380,8 @@ A `bool` of C is 0 or 1. C makes no other one, and nothing tests memory that som
 
 A linear type with several fields is one value, to which C has a pointer. With `ptr.Parts(..)` around it (`std/ptr.vow`) C gets its fields one by one. A field with the name and the
 type of a parameter that the function took is that parameter, given back: C keeps its pointer. The first of the other fields is what the function returns in C, and each one after it goes
-to a pointer at the end of the parameters, which must not be null.
+to a pointer at the end of the parameters, which must not be null. A field that is a new `ptr.To(T)`, and no parameter, always goes to such a pointer, also if it is the first: the function
+returns the next one. If no field is left to return, or there is none, the function is `void`.
 
 ```text
 type geo.Popped : Own { popped(path: geo.Path, point: geo.Point, left: i64) }
@@ -405,7 +406,8 @@ The type of the array names its length, which can be computed: `ref a: Array(f64
 - The process ends if two arrays of one call share memory and one of them is changed. The same holds for an array of a call that has not returned yet, because it called C. Two that are only read may be the same.
 - A function that changes an array has to give it back: `-> Array(T, n)`, or a field of the result. If it gives back another one, the process ends. If it gives none back, it does not compile (`E3055`).
 - A function keeps nothing of an array. It copies what it needs later, into a `vec.Vec` for example.
-- A program that declares an `axiom` of its own can have no such array (`E3015`): each of its addresses is tested, and nothing knows where the memory of C ends.
+- A program that declares an `axiom` of its own can have no such array (`E3015`): each of its addresses is tested, and nothing knows where the memory of C ends. The same holds for a
+  `ptr.To(T)` and for a part of a result that goes to a pointer.
 - Vow puts the fields of a struct in an order that leaves few gaps, and C keeps them as they are. An array of a struct is refused (`E3055`) where the two differ: put the larger fields first, and leave no gap.
 
 ### Values that C holds
@@ -485,8 +487,8 @@ When all arguments are numbers in registers, a call costs a few moves more than 
 
 For a library, `library.rs` says what happens before and after each of its functions, and `object.rs` writes object files and archives.
 `crates/lower/src/side.rs` says what an `export` is in C, and `cross.rs` writes the tests and the conversions around it.
-A pointer of C is an address of the program: the distance from the start of its memory, which can be negative. So an array of C is read with the instructions for one of Vow. A library that takes arrays has no
-bounds tests in the code of `--no-opt` either.
+A pointer of C is an address of the program: the distance from the start of its memory, which can be negative. So an array of C is read with the instructions for one of Vow. A library that uses memory of C (an
+array, a `ptr.To`, a part of a result that goes to a pointer) has no bounds tests in the code of `--no-opt` either. A program that needs them, one with an `axiom`, is refused as such a library.
 On x86-64 the code of a function reaches the memory through `gs`. `segment` in `x86opt.rs` ends the compiler with an error if an access does not say that it is one
 to the memory, in every program. The tests that make up programs also build some of them as a library, load it, and compare what it prints with the interpreter
 (`crates/backend/tests/common/library.rs`).

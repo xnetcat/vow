@@ -2716,7 +2716,8 @@ ends with a stack overflow. One without an end that puts its result under a cons
 Do not count on any of this.
 
 Loops become vector loops on their own ([`VECTORS.md`](VECTORS.md)). Optimised code has no bounds
-checks, since every index is proved; a program with axioms of its own gets them back.
+checks, since every index is proved; a program with axioms of its own gets them back. As a library that
+uses memory of C, where they would say nothing, such a program is `E3015` ([`FFI.md`](FFI.md#arrays)).
 
 ### 9.6 Checking and trust
 

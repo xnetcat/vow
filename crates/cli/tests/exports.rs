@@ -9,6 +9,7 @@ use common::*;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 const TIME: Duration = Duration::from_secs(120);
@@ -258,17 +259,78 @@ fn what_c_cannot_have() {
         ),
         ("proc t.f(n: i64, f: proc(k: i64, ghost p: Eq(Bool, 0 < k, true)) -> i64) -> i64 { 1 }", "E3015", "C proves nothing"),
     ];
-    let axiom = "proc t.g() -> Unit { }\naxiom t.a: (n: i64) -> Eq(Bool, n < n, false);\nexport fn t.f(n: i64, ref a: Array(i64, n)) -> i64 { Array.len(a) }\n";
-    let more = [(axiom, "E3015", "a program with an `axiom` of its own can have no array of C")];
+    // The addresses of a program with an axiom are tested, which is not possible for memory of C, whichever way it comes in.
+    let axiom = [
+        ("export fn t.f(n: i64, ref a: Array(i64, n)) -> i64 { Array.len(a) }", "which it would for `a`"),
+        ("export fn t.f(n: i64, a: Bytes(n)) -> Bytes(n) { a }", "in place of an array, a `Str`"),
+        ("export fn t.f(ref p: ptr.To(i64)) -> i64 { match p { to(n) => n } }", "which it would for `p`"),
+        ("export fn t.f(p: ptr.To(i64)) -> ptr.To(i64) { p }", "in place of a `ptr.To(T)`, a `T`"),
+        ("export fn t.f(n: i64) -> ptr.Parts(t.Gap) { ptr.Parts.parts(t.Gap.gap(1, n, 2)) }", "which it would for `b` of the result"),
+        (
+            "export fn t.g(n: i64) -> i64 { n }\nexport fn t.f(n: i64) -> ptr.Parts(t.New) { ptr.Parts.parts(t.New.new(ptr.To.to(n))) }",
+            "`export t.f`: a",
+        ),
+    ];
+    let axiom = axiom.map(|(f, says)| {
+        (format!("type t.New : Own {{ new(p: ptr.To(i64)) }}\naxiom t.a: (n: i64) -> Eq(Bool, n < n, false);\n{f}\n"), "E3015", says)
+    });
     let cases = cases.iter().map(|(f, code, says)| (format!("export {f}\n"), code, says));
-    for (f, code, says) in cases.chain(more.iter().map(|(f, code, says)| (f.to_string(), code, says))) {
+    static TARGET: OnceLock<&str> = OnceLock::new();
+    let target = TARGET.get_or_init(|| if none_here() { "macos-arm64" } else { native() });
+    for (f, code, says) in cases.chain(axiom.iter().map(|(f, code, says)| (f.clone(), code, says))) {
         let dir = TempDir::new("no-export");
         std::fs::write(dir.path("t.vow"), format!("{types}{f}")).expect("write");
-        let out = vow(&["build", s(&dir.path("t.vow")), "--emit", "obj"]);
+        let out = vow(&["build", s(&dir.path("t.vow")), "--emit", "obj", "--target", target]);
         assert_eq!(out.status, Some(1), "{f}: {}{}", out.stdout, out.stderr);
         assert!(out.stderr.contains(*code) && out.stderr.contains(*says), "{f}: {}", out.stderr);
         assert!(!dir.path("t.o").exists() && !dir.path("t.h").exists(), "{f}");
     }
+    // Without memory of C it is a library, and has its tests.
+    let dir = TempDir::new("axiom");
+    let fine = "axiom t.a: (n: i64, k: i64) -> Eq(Bool, 0 <= k && k < n, true);\n\
+                fn t.get(n: i64, ref a: Array(i64, n), k: i64) -> i64 { let h = t.a(n, k); a[k] }\n\
+                export fn t.f(k: i64) -> ptr.Parts(t.One) { let a = Array.new(4, 7); let r = t.get(4, a, k); Array.drop(a); ptr.Parts.parts(t.One.one(r)) }\n";
+    std::fs::write(dir.path("t.vow"), format!("{types}type t.One {{ one(a: i64) }}\n{fine}")).expect("write");
+    let out = vow(&["build", s(&dir.path("t.vow")), "--emit", "obj", "--target", target]);
+    assert_eq!(out.status, Some(0), "{}{}", out.stdout, out.stderr);
+    if none_here() {
+        return;
+    }
+    let c = "#include \"t.h\"\n#include <stdio.h>\nint main(int n, char **v) { (void)v; printf(\"%ld\\n\", (long)t_f(n > 1 ? -1000000000 : 2)); }\n";
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    let exe = compile(&dir, &dir.path("main.c"), &dir.path("t.o"), "main", &[]);
+    assert_eq!(done(&mut Command::new(&exe)).stdout, "7\n");
+    let status = Command::new(&exe).arg("far").output().expect("run").status;
+    // An instruction that stops the program, and no access.
+    assert!([4, 5].contains(&std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)), "{status:?}");
+}
+
+/// A result in parts of which nothing is left, and one with a new value behind a pointer.
+#[test]
+fn a_result_without_parts() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("no-parts");
+    let vow_source = "import \"std/ptr.vow\";\ntype t.None : Own { none }\ntype t.Ghost : Own { ghost_(ghost n: i64) }\n\
+                      type t.New : Own { new(p: ptr.To(i64), a: i64, b: i64) }\n\
+                      export fn t.unit() -> ptr.Parts(Unit) { ptr.Parts.parts(Unit.unit) }\n\
+                      export fn t.none() -> ptr.Parts(t.None) { ptr.Parts.parts(t.None.none) }\n\
+                      export fn t.ghost_() -> ptr.Parts(t.Ghost) { ptr.Parts.parts(t.Ghost.ghost_(1)) }\n\
+                      export fn t.new(n: i64) -> ptr.Parts(t.New) { ptr.Parts.parts(t.New.new(ptr.To.to(n), i64.xor(n, 1), i64.xor(n, 2))) }\n";
+    std::fs::write(dir.path("t.vow"), vow_source).expect("write");
+    let object = emit(&dir, "t.vow", &[]);
+    let header = std::fs::read_to_string(dir.path("t.h")).expect("read");
+    for name in ["unit", "none", "ghost_"] {
+        assert!(header.contains(&format!("\nvoid t_{name}(void);\n")), "{header}");
+    }
+    // A new `ptr.To` is never what the function returns.
+    assert!(header.contains("\nint64_t t_new(int64_t n, int64_t *p, int64_t *b);\n"), "{header}");
+    let c = "#include \"t.h\"\n#include <stdio.h>\nint main(void) {\n    int64_t p, b;\n    t_unit(); t_none(); t_ghost_();\n\
+             \x20   int64_t a = t_new(8, &p, &b);\n    printf(\"%d %d %d\\n\", (int)a, (int)p, (int)b);\n}\n";
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    let exe = compile(&dir, &dir.path("main.c"), &object, "main", &["-O2"]);
+    assert_eq!(done(&mut Command::new(exe)).stdout, "9 8 10\n");
 }
 
 struct Rng(u64);
@@ -562,7 +624,8 @@ fn names_that_c_has() {
     let vow_source = format!(
         "type name.Point {{ point(x: f64) }}\ntype name.All {{ all({fields}) }}\ntype name.Held {{ held(name_Point: name.Point, name_All: i64, name_Held: i64) }}\n\
          export fn name.all(a: name.All) -> i64 {{ a.errno }}\nexport fn name.each({fields}) -> i64 {{ errno }}\n\
-         export fn name.own(o: name.Held, name_Point: i64) -> i64 {{ o.name_All + name_Point }}\n"
+         export fn name.own(o: name.Held, name_Point: i64) -> i64 {{ o.name_All + name_Point }}\n\
+         export proc name.back(f: proc(name_Point: i64, p: name.Point, errno: i64) -> i64) -> i64 {{ f(1, name.Point.point(2.0), 3) }}\n"
     );
     std::fs::write(dir.path("name.vow"), vow_source).expect("write");
     let object = emit(&dir, "name.vow", &[]);

@@ -12,7 +12,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 8,941 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 5,133 lines | read or write anywhere, in a program that calls C or in a library |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 5,137 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 487 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 
@@ -69,7 +69,8 @@ Also trusted:
 A third checker, [`apps/vcheck`](internals/self.md), is written in Vow, with written rules and a proof that it follows them. It knows a part of the core language, and `vow check` does not
 use it: nothing above is trusted less because of it. It is compared with the second checker in the tests.
 
-`vow check FILE` lists the `axiom`s that your own files declare and the laws of the library that the program uses.
+`vow check FILE` lists the `axiom`s that your own files declare and the laws of the library that the program uses. A program with an `axiom` of its own is built with bounds tests. A library for C that uses memory of C
+cannot have them, not even with `--no-opt`, so there an `axiom` is an error (`E3015`).
 
 ## What is remembered
 
