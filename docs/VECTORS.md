@@ -395,8 +395,8 @@ A function with vectors is compiled two times for x86-64, and its first instruct
 program runs on every x86-64. `vow build --cpu avx2` leaves the first one out, and `--cpu native` does when this machine has AVX2: the
 file is smaller, all code of numbers may use the instructions of AVX, and on a processor without AVX2 the program says so and
 ends with status 134. Without AVX2, a search that needs `shuffle` can be slower than one
-byte at a time; in the library only the search for four words or more, or for some of one or two bytes (`std/search.vow`), does. `std/encoding.vow` works without `shuffle`: base64
-from `i64x4`, whose sums, shifts and bits are one instruction for each word also with `--no-simd`. `--no-opt`, and a program with `axiom`s of its
+byte at a time; in the library only the search for four words or more, or for some of one or two bytes (`std/search.vow`), does. `std/encoding.vow` uses `shuffle` for base64 only where it is one instruction
+([`internals/speed.md`](internals/speed.md), 11), and otherwise `i64x4`, whose sums, shifts and bits are one instruction for each word also with `--no-simd`. `--no-opt`, and a program with `axiom`s of its
 own, whose accesses are checked when it runs, have no vector instructions.
 
 ## What it brings

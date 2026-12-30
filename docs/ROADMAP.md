@@ -97,11 +97,9 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 ## Speed
 
-- **SHA-1, SHA-512, BLAKE3 and the CRCs use no instruction made for them**, though most processors have some. SHA-1 and SHA-512 take about four and two
-  times what OpenSSL takes. `hard.multiply_once` multiplies without carries, but only as GHASH needs it, and is a `proc`, while `checksum.crc32` is a `fn`:
-  folding needs the plain product of two words as a `fn`.
-- **A `fn` cannot ask what the processor has.** Base64 with a table of 16 bytes (`shuffle`) would take half as long with AVX2 and several times as long without
-  vectors, so `std/encoding.vow` does without.
+- **BLAKE3 takes 2.2 times the cycles of its C library with AVX2 on 1 MB**, SHA-512 1.5 times those of OpenSSL ([`internals/speed.md`](internals/speed.md), 11). The eight states of BLAKE3 are read from memory
+  and written again in every round, because vectors of 32 bytes that a loop carries are split. AVX-512, VPCLMULQDQ and the x86-64 instructions for SHA-512 are not used.
+- **Which functions run in another way on some processors** is a table in the compiler ([`internals/speed.md`](internals/speed.md), 11). A program cannot add its own.
 - **gzip packs texts under 10 KB** at `usual` in 1.0 to 1.5 times the cycles of 0.2, up to 13% smaller. `Level.fast` packs as well as libdeflate's first level in 1.2 to 1.6 times its cycles.
 - **The code generator** does not keep the length of a vector in a register while a loop appends or pops, takes `min(a, min(b, c) + 1)` in a loop
   two steps longer than needed, and uses one instruction more than clang to multiply four numbers by one factor ([`internals/speed.md`](internals/speed.md), 9).
