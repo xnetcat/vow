@@ -102,8 +102,8 @@ rec {
       // `count`: how many were read, keys and values.
       loop (
         keys: vec.Vec(pack.Value) = vec.new(), items: vec.Vec(pack.Value) = vec.new(), i: i64 = i,
-        count: i64 = 0, rounds: i64 = 0
-      ) -> pack.Read {
+        count: i64 = 0
+      ) -> pack.Read ends by - 1 - count {
         let even = i64.and(count, 1) == 0;
         let whole = std.not(map) || even;
         let ended = n < 0 && whole && text.byte_at(s, i) == 255;
@@ -126,11 +126,11 @@ rec {
               break(cbor.fail(what, at))
             },
             read(v, next) => if map && even {
-              let round = rounds + 1;
-              continue(vec.push(keys, v), items, next, count + 1, round)
+              let more = count + 1;
+              continue(vec.push(keys, v), items, next, more)
             } else {
-              let round = rounds + 1;
-              continue(keys, vec.push(items, v), next, count + 1, round)
+              let more = count + 1;
+              continue(keys, vec.push(items, v), next, more)
             },
           }
         }

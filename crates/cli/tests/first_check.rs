@@ -65,12 +65,56 @@ fn alone(text: String) -> Work {
 #[test]
 fn a_module_is_checked_with_little_work() {
     let mut too_much = Vec::new();
-    for (module, blocks, solved) in [("vec", 2_500_000, 800), ("map", 3_100_000, 1_100), ("site", 36_500_000, 14_000)] {
+    for (module, blocks, solved) in [
+        ("vec", 2_500_000, 800),
+        ("map", 3_100_000, 1_100),
+        ("site", 36_500_000, 13_500),
+        ("ui", 5_700_000, 2_450),
+        ("xml", 5_000_000, 2_350),
+    ] {
         let w = alone(format!("import \"std/{module}.vow\";\n"));
         assert_eq!(w.errors, 0);
         // The second checker asks what the kernel asked before.
         if w.blocks > blocks || w.solved > solved || w.asked < 2 * w.solved {
             too_much.push(format!("std/{module}.vow: {w:?}, and {blocks} blocks and {solved} solved are allowed"));
+        }
+    }
+    assert!(too_much.is_empty(), "{too_much:#?}");
+}
+
+/// The measure of a loop follows from the test of a sum, or from a law about the name of a `let`. Both were found only after all that is
+/// known at the `continue` had been worked out: this length took 740,000 blocks, and the counter was refused, because there is a limit.
+#[test]
+fn a_measure_costs_little() {
+    const BEFORE: &str = "import \"std/vec.vow\";
+        fn step(i: i64) -> i64 { if i < 3 { i + 1 } else if i < 9 { i + 2 } else { i - 1 } }\n";
+    const TESTS: i64 = 5;
+    let program = |head: &str, last: &str, next: &str| {
+        let ifs: String = (0..TESTS).map(|k| format!("let a{} = step(a{k}); if a{0} == {k} {{ break(v) }} else {{\n", k + 1)).collect();
+        format!(
+            "{BEFORE}proc go(v: vec.Vec(i64)) -> vec.Vec(i64) ends {{ loop (v: vec.Vec(i64) = v, i: i64 = 0{head} {{\nlet a0 = i;\n{ifs}{last} \
+             continue({next}){} }} }}\n",
+            "}".repeat(TESTS as usize)
+        )
+    };
+    let before = alone(BEFORE.to_string()).blocks;
+    let mut too_much = Vec::new();
+    for (name, text, blocks) in [
+        (
+            "a counter",
+            program(", rounds: i64 = 0) -> vec.Vec(i64) ends by - 1 - rounds", "let round = rounds + 1;", "v, a3, round"),
+            10_000,
+        ),
+        (
+            "a length",
+            program(") -> vec.Vec(i64) ends by - vec.len(v)", "let more = vec.len(v) + 1; let v = vec.push(v, i);", "v, a3"),
+            30_000,
+        ),
+    ] {
+        let w = alone(text);
+        assert_eq!(w.errors, 0, "{name}");
+        if w.blocks - before > blocks {
+            too_much.push(format!("{name}: {} blocks, and {blocks} are allowed", w.blocks - before));
         }
     }
     assert!(too_much.is_empty(), "{too_much:#?}");

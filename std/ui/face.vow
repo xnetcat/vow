@@ -388,7 +388,7 @@ proc face.shape_built(ref b: built.Built, s: Str, style: i64) -> face.Answer {
       + i64.div(std.max(face.weight(style) - 400, 0) * size, 12000);
     let r = loop (
       i: i64 = 0, x: i64 = 0, v: vec.Vec(face.Glyph) = vec.new(), rounds: i64 = 0
-    ) -> face.Answer {
+    ) -> face.Answer ends by - 1 - rounds {
       let round = rounds + 1;
       if n <= i {
         break(face.Answer.shaped(v, x))
@@ -507,7 +507,7 @@ proc face.shape_files(ref f: face.Files, s: Str, style: i64) -> face.Answer {
     let got = loop (
       i: i64 = 0, fonts: vec.Vec(i64) = vec.new(), signs: vec.Vec(i64) = vec.new(),
       codes: vec.Vec(i64) = vec.new(), rounds: i64 = 0
-    ) -> face.Signs {
+    ) -> face.Signs ends by - 1 - rounds {
       let round = rounds + 1;
       if n <= i {
         break(face.Signs.signs(fonts, signs, codes))
@@ -527,7 +527,7 @@ proc face.shape_files(ref f: face.Files, s: Str, style: i64) -> face.Answer {
         let r = loop (
           i: i64 = 0, x: i64 = 0, v: vec.Vec(face.Glyph) = vec.new(), last: i64 = -1,
           rounds: i64 = 0
-        ) -> face.Answer where 0 <= i {
+        ) -> face.Answer where 0 <= i ends by - 1 - rounds {
           let round = rounds + 1;
           if i < vec.len(signs) && i < vec.len(fonts) {
             let k = fonts[i];

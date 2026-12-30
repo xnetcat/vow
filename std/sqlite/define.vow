@@ -257,7 +257,7 @@ proc sqlite.fill_index(
   loop (
     c: sqlite.Cursor = sqlite.first(w.db, rel.root), v: vec.Vec(vec.Vec(sql.Value)) = vec.new(),
     size: i64 = 0, rounds: i64 = 0
-  ) -> Unit {
+  ) -> Unit ends by - 1 - rounds {
     let round = rounds + 1;
     if sqlite.is_past(c) || !sqlite.fine(w.db) {
       sqlite.drop_cursor(c);
@@ -850,7 +850,7 @@ proc sqlite.add_column_to(
           } else if 0 < vec.len(t.checks) {
             loop (
               c: sqlite.Cursor = sqlite.first(w.db, now.rels[m].root), rounds: i64 = 0
-            ) -> Unit {
+            ) -> Unit ends by - 1 - rounds {
               let round = rounds + 1;
               if sqlite.is_past(c) || !sqlite.fine(w.db) {
                 break(sqlite.drop_cursor(c))

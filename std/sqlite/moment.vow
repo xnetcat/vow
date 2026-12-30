@@ -332,7 +332,7 @@ proc sqlite.to_utc(m: sqlite.Moment, ref z: zone.Zone) -> sqlite.Moment {
     m
   } else {
     let want = sqlite.with_jd(m).jd;
-    loop (guess: i64 = want, n: i64 = 0, rounds: i64 = 0) -> sqlite.Moment {
+    loop (guess: i64 = want, n: i64 = 0, rounds: i64 = 0) -> sqlite.Moment ends by - 1 - rounds {
       let round = rounds + 1;
       let off = sqlite.with_jd(sqlite.to_local(sqlite.at_jd(guess), z)).jd - want;
       if off == 0 || n == 3 {

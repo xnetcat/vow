@@ -1290,7 +1290,8 @@ proc html.write_children_at(out: Str, ref s: Str, at: i64, end: i64, levels: i64
       let next = at + html.size(w);
       let flags = html.flags(w);
       if flags == 0 {
-        continue(html.escape_range(out, s, at + 8, next), std.max(at + 1, next))
+        let grown = html.escape_range(out, s, at + 8, next);
+        if at < next { continue(grown, next) } else { continue(grown, at + 1) }
       } else {
         let words = html.word(s, at + 8);
         let tag = html.tag_at(at, w);
@@ -1303,7 +1304,7 @@ proc html.write_children_at(out: Str, ref s: Str, at: i64, end: i64, levels: i64
           head(out, content) => {
             let out = text.push_byte(out, 62);
             if html.has(flags, 16) {
-              continue(out, std.max(at + 1, next))
+              if at < next { continue(out, next) } else { continue(out, at + 1) }
             } else {
               let out = if html.has(flags, 32) { text.push_byte(out, 10) } else { out };
               let out: Str = match content {
@@ -1316,7 +1317,8 @@ proc html.write_children_at(out: Str, ref s: Str, at: i64, end: i64, levels: i64
               let deeper = levels + 1;
               let out = html.write_children_at(out, s, inside, html.within(s, next), deeper);
               let out = text.append_range(html.push_all(out, "</"), s, tag, attrs);
-              continue(text.push_byte(out, 62), std.max(at + 1, next))
+              let written = text.push_byte(out, 62);
+              if at < next { continue(written, next) } else { continue(written, at + 1) }
             }
           },
         }

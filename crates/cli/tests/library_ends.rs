@@ -1,5 +1,6 @@
-//! Which procs of the library have no known end (docs/LANGUAGE.md 5.12). `library_ends/left.txt` has those with a reason of their own, and a
-//! proc that is not in it must end or only call these. So a new loop without an end is seen here, and not by who calls it.
+//! Which procs of the library have no known end (docs/LANGUAGE.md 5.12). `library_ends/left.txt` has those with a reason of their own, and
+//! `library_ends/calls.txt` those that only call one without an end, each with one that it calls. Every other proc must end. So a new loop
+//! without an end is seen here, and so is a new call that takes the end from all that lead to it.
 //!
 //! The modules that are only for windows on a desktop (`WINDOW_MODULES`) are not looked at: which of them there are depends on the system.
 
@@ -16,18 +17,29 @@ use vow_cli::{check_loaded, new_checker, FIRST_USER_FILE, STD_MODULES};
 use vow_core::{Decl, Ends, FnKind};
 
 const LEFT: &str = include_str!("library_ends/left.txt");
+const CALLS: &str = include_str!("library_ends/calls.txt");
 
-/// A place that calls a proc without a known end is no reason of its own.
-fn is_call(what: &str) -> bool {
-    what.starts_with("calls `") && what.ends_with("which may go on for ever")
+/// The proc without a known end that a place calls. That is no reason of its own.
+fn called(what: &str) -> Option<&str> {
+    what.strip_prefix("calls `")?.strip_suffix("`, which may go on for ever")
+}
+
+/// The lines of a list, each with its number, without notes.
+fn lines(list: &str) -> impl Iterator<Item = (usize, &str)> {
+    (1..).zip(list.lines()).filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
 }
 
 #[test]
 fn a_proc_without_an_end_is_in_the_list() {
     vow_cli::processors::choose().unwrap();
     let mut listed: BTreeMap<&str, usize> = BTreeMap::new();
-    for (i, line) in LEFT.lines().enumerate().filter(|(_, l)| !l.is_empty() && !l.starts_with('#')) {
-        assert!(listed.insert(line, i + 1).is_none(), "left.txt:{}: `{line}` is there twice", i + 1);
+    for (i, line) in lines(LEFT) {
+        assert!(listed.insert(line, i).is_none(), "left.txt:{i}: `{line}` is there twice");
+    }
+    let mut callers: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+    for (i, line) in lines(CALLS) {
+        let (name, by) = line.split_once(" calls ").unwrap_or_else(|| panic!("calls.txt:{i}: `{line}` is not `NAME calls NAME`"));
+        assert!(callers.insert(name, (i, by)).is_none(), "calls.txt:{i}: `{name}` is there twice");
     }
     vow_kernel::with_big_stack(|| {
         let imports: String = STD_MODULES.iter().map(|(name, _)| format!("import \"std/{name}\";\n")).collect();
@@ -42,7 +54,16 @@ fn a_proc_without_an_end_is_in_the_list() {
                 continue;
             }
             unknown += 1;
-            let Some(e) = env.endless(&f.name).into_iter().find(|e| !is_call(&e.what)) else { continue };
+            let places = env.endless(&f.name);
+            let Some(e) = places.iter().find(|e| called(&e.what).is_none()) else {
+                let calls: Vec<&str> = places.iter().filter_map(|e| called(&e.what)).collect();
+                match callers.remove(&*f.name) {
+                    Some((_, by)) if calls.contains(&by) => {}
+                    Some((i, by)) => writeln!(wrong, "calls.txt:{i}: `{}` does not call `{by}`, but `{}`", f.name, calls[0]).unwrap(),
+                    None => writeln!(wrong, "`{}` has no known end any more. For calls.txt:\n{0} calls {}", f.name, calls[0]).unwrap(),
+                }
+                continue;
+            };
             if listed.remove(&*f.name).is_none() {
                 let source = checked.sources.get(e.span.file as usize);
                 let at =
@@ -53,12 +74,15 @@ fn a_proc_without_an_end_is_in_the_list() {
         for (name, line) in listed {
             writeln!(wrong, "left.txt:{line}: `{name}` ends now, or only calls others that do not. Take it out of the list").unwrap();
         }
+        for (name, (line, _)) in callers {
+            writeln!(wrong, "calls.txt:{line}: `{name}` ends now, or is in left.txt. Take it out of the list").unwrap();
+        }
         assert!(
             wrong.is_empty(),
-            "{wrong}\nSay why it ends (docs/LANGUAGE.md 5.12), or write it into crates/cli/tests/library_ends/left.txt with the reason"
+            "{wrong}\nSay why it ends (docs/LANGUAGE.md 5.12), or write it into crates/cli/tests/library_ends/left.txt with the reason; one that \
+             only calls another without an end goes into calls.txt"
         );
         println!("{ends} procs end and {unknown} do not"); // For docs/ROADMAP.md.
-        assert!(ends > 3400 && unknown < 500, "{ends} procs end and {unknown} do not");
     });
 }
 

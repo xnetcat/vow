@@ -826,7 +826,7 @@ rec {
         let w = loop (
           w: layout.Work(F) = w, k: i64 = i + 1, least: i64 = 0, most: i64 = 0, n: i64 = 0,
           rounds: i64 = 0
-        ) -> layout.Work(F) {
+        ) -> layout.Work(F) ends by - 1 - rounds {
           let round = rounds + 1;
           if k < end && 0 <= k {
             let next = layout.next_of(v, k);
@@ -1103,7 +1103,7 @@ rec {
     loop (
       w: layout.Work(F) = layout.based(w, i, -1), k: i64 = head, y: i64 = 0, most: i64 = 0,
       rounds: i64 = 0
-    ) -> layout.Work(F) {
+    ) -> layout.Work(F) ends by - 1 - rounds {
       let round = rounds + 1;
       if end <= k {
         break(w with { out = y, out2 = most })
@@ -1134,7 +1134,7 @@ rec {
     // First how high the highest is, then where each stands.
     let w = loop (
       w: layout.Work(F) = layout.based(w, i, -1), k: i64 = head, high: i64 = 0, rounds: i64 = 0
-    ) -> layout.Work(F) {
+    ) -> layout.Work(F) ends by - 1 - rounds {
       let round = rounds + 1;
       if end <= k {
         break(w with { out = high })
@@ -1149,7 +1149,9 @@ rec {
       }
     };
     let high = if along < 0 { w.out } else { along };
-    loop (w: layout.Work(F) = w, k: i64 = head, most: i64 = 0, rounds: i64 = 0) -> layout.Work(F) {
+    loop (w: layout.Work(F) = w, k: i64 = head, most: i64 = 0, rounds: i64 = 0) -> layout.Work(
+      F
+    ) ends by - 1 - rounds {
       let round = rounds + 1;
       if end <= k {
         break(w with { out = high, out2 = most })
@@ -1281,7 +1283,7 @@ rec {
     let r = loop (
       w: layout.Work(F) = w, k: i64 = head, y: i64 = 0, grows: Bool = false, most: i64 = 0,
       rounds: i64 = 0
-    ) -> layout.Work(F) {
+    ) -> layout.Work(F) ends by - 1 - rounds {
       let round = rounds + 1;
       if end <= k {
         break(w with { out = if grows { -1 - y } else { y }, out2 = most })
@@ -1311,7 +1313,7 @@ rec {
       // The room is another one than the sum: it is shared.
       let items = loop (
         items: vec.Vec(layout.Item) = vec.new(), k: i64 = head, rounds: i64 = 0
-      ) -> vec.Vec(layout.Item) {
+      ) -> vec.Vec(layout.Item) ends by - 1 - rounds {
         let round = rounds + 1;
         if end <= k {
           break(items)
@@ -1408,7 +1410,7 @@ rec {
         let got = loop (
           w: layout.Work(F) = w, items: vec.Vec(layout.Item) = vec.new(), j: i64 = k, sum: i64 = 0,
           rounds: i64 = 0
-        ) -> layout.Taken(F) {
+        ) -> layout.Taken(F) ends by - 1 - rounds {
           let round = rounds + 1;
           if end <= j {
             break(layout.Taken.taken(w, items, j, sum))

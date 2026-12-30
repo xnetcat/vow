@@ -830,7 +830,9 @@ proc process.skip(h: option.Owned(io.Handle), ref s: task.Stop) -> process.Skipp
 // `process.wait`: a full pipe would keep it from ending. Asks again and again, 50 times a second in the end: no system has another
 // way that all of them have.
 proc process.wait_until(c: process.Child, ref s: task.Stop) -> process.Asked {
-  loop (c: process.Child = c, ns: i64 = 200000, n: i64 = 0, rounds: i64 = 0) -> process.Asked {
+  loop (
+    c: process.Child = c, ns: i64 = 200000, n: i64 = 0, rounds: i64 = 0
+  ) -> process.Asked ends by - 1 - rounds {
     let round = rounds + 1;
     match process.try_wait(c) {
       ended(end) => break(process.Asked.ended(end)),

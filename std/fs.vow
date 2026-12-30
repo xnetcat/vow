@@ -801,7 +801,7 @@ proc fs.without_links(dir: Str, disk: i64, left: Str) -> io.Text {
     // The directory so far, without a `/` at its end: the root of `disk` is `disk` bytes long. `left` begins at `i`.
     done: Str = if text.byte_at(dir, n - 1) == '/' { text.truncate(dir, n - 1) } else { dir },
     root: i64 = disk, left: Str = left, i: i64 = 0, links: i64 = 0, rounds: i64 = 0
-  ) -> io.Text {
+  ) -> io.Text ends by - 1 - rounds {
     let round = rounds + 1;
     let n = Str.len(left);
     let other = if i == 0 && 0 < disk { fs.disk_end(left) } else { 0 };

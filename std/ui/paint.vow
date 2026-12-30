@@ -683,7 +683,9 @@ type paint.Turn { turn(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) }
 
 // Reads a path written as in SVG with `M L C Q Z` and absolute places. What cannot be read ends it.
 proc paint.read_path(ref s: Str, t: paint.Turn) -> paint.Path {
-  loop (p: paint.Path = paint.path(), i: i64 = 0, cmd: i64 = 0, rounds: i64 = 0) -> paint.Path {
+  loop (
+    p: paint.Path = paint.path(), i: i64 = 0, cmd: i64 = 0, rounds: i64 = 0
+  ) -> paint.Path ends by - 1 - rounds {
     let round = rounds + 1;
     let i = loop (i: i64 = i) -> i64 {
       let b = text.byte_at(s, i);
@@ -1069,7 +1071,7 @@ proc paint.trim(c: paint.Canvas, k: paint.Kept, s: paint.Shape) -> paint.Canvas 
       canvas(w, h, n, px) => {
         let px = loop (y: i64 = r.y0, x: i64 = r.x0, px: Bytes(n) = px, rounds: i64 = 0) -> Bytes(
           n
-        ) {
+        ) ends by - 1 - rounds {
           let round = rounds + 1;
           if r.y1 <= y {
             break(px)

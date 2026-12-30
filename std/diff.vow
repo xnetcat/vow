@@ -900,7 +900,7 @@ proc diff.unified(ref a: Str, ref b: Str, ref old: Str, ref new: Str, context: i
     let out = Str.concat(diff.push_name("--- ", old), "\n+++ ");
     Str.push(diff.push_name(out, new), '\n')
   };
-  let out = loop (k: i64 = 0, out: Str = out, rounds: i64 = 0) -> Str {
+  let out = loop (k: i64 = 0, out: Str = out, rounds: i64 = 0) -> Str ends by - 1 - rounds {
     let round = rounds + 1;
     if count <= k {
       break(out)
@@ -1034,7 +1034,7 @@ proc diff.hunk_lines(
   loop (
     out: Str = out, at: i64 = at, line: i64 = line, closed: Bool = closed, next: i64 = next,
     number: i64 = number, old: i64 = old, new: i64 = new, rounds: i64 = 0
-  ) -> diff.State {
+  ) -> diff.State ends by - 1 - rounds {
     let round = rounds + 1;
     if old == 0 && new == 0 {
       break(diff.State.state(out, at, line, closed, next, number))

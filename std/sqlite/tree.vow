@@ -109,7 +109,7 @@ proc sqlite.read_chain(ref db: sqlite.Db(), s: Str, n: i64, size: i64, usable: i
   } else {
     loop (
       s: Str = s, n: i64 = n, mark: i64 = 0, steps: i64 = 1, turn: i64 = 1, rounds: i64 = 0
-    ) -> Str {
+    ) -> Str ends by - 1 - rounds {
       let left = size - Str.len(s);
       if left <= 0 {
         break(s)
@@ -498,7 +498,9 @@ proc sqlite.entry_in(
   ref db: sqlite.Db(), ref page: Str, usable: i64, ref key: vec.Vec(sql.Value),
   ref by: vec.Vec(sqlite.Order), after: Bool
 ) -> i64 {
-  loop (lo: i64 = 0, hi: i64 = sqlite.cells(page, sqlite.top_of(page)), rounds: i64 = 0) -> i64 {
+  loop (
+    lo: i64 = 0, hi: i64 = sqlite.cells(page, sqlite.top_of(page)), rounds: i64 = 0
+  ) -> i64 ends by - 1 - rounds {
     if lo < hi {
       let mid = lo + i64.shr_u(hi - lo, 1);
       let c = sqlite.compare_cell(db, page, usable, mid, key, by);
@@ -766,7 +768,7 @@ proc sqlite.divide(ref cells: vec.Vec(Str), kind: i64, room: i64, goal: i64) -> 
   loop (
     v: vec.Vec(i64) = vec.push(vec.new(i64), 0), from: i64 = 0, i: i64 = 0, full: i64 = 0,
     rounds: i64 = 0
-  ) -> vec.Vec(i64) where 0 <= i {
+  ) -> vec.Vec(i64) where 0 <= i ends by - 1 - rounds {
     if i < n && i < vec.len(cells) {
       let need = 2 + sqlite.room_for(cells[i]);
       if from < i && (room < full + need || from == 0 && goal <= full) && (!moves || from + 1 < i) {
@@ -1149,7 +1151,7 @@ proc sqlite.free_chain(ref db: sqlite.Db(), c: sqlite.Cell, usable: i64) {
   let most = sqlite.page_count(db);
   let v = loop (
     n: i64 = c.next, left: i64 = c.size - c.local, v: vec.Vec(i64) = vec.new(), rounds: i64 = 0
-  ) -> vec.Vec(i64) {
+  ) -> vec.Vec(i64) ends by - 1 - rounds {
     if 0 < left && sqlite.fine(db) {
       if n == 0 || most < vec.len(v) {
         sqlite.damaged(db, n);

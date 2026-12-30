@@ -957,7 +957,8 @@ proc sqlite.param(ref s: Str, p: sqlite.Parser, t: sqlite.Token) -> sqlite.Got {
     }
   } else {
     Str.drop(w);
-    let params = loop (v: vec.Vec(Str) = params, rounds: i64 = 0) -> vec.Vec(Str) {
+    let params = loop (v: vec.Vec(Str) = params, rounds: i64 = 0) -> vec.Vec(Str) ends by - 1
+      - rounds {
       if vec.len(v) < number && number <= 32766 {
         let round = rounds + 1;
         continue(vec.push(v, ""), round)
@@ -1285,7 +1286,9 @@ type sqlite.Typed : Own { typed(p: sqlite.Parser, name: Str, odd: Bool) }
 
 // The name of a type: words, and perhaps numbers in brackets.
 proc sqlite.type_name(ref s: Str, p: sqlite.Parser) -> sqlite.Typed {
-  let named(p, out) = loop (p: sqlite.Parser = p, out: Str = "", rounds: i64 = 0) -> sqlite.Named {
+  let named(p, out) = loop (
+    p: sqlite.Parser = p, out: Str = "", rounds: i64 = 0
+  ) -> sqlite.Named ends by - 1 - rounds {
     let quoted = sqlite.peek_token(p, 0).kind == 3;
     if (quoted || sqlite.at_name(s, p)) && !sqlite.at2(s, p, "generated", "always") {
       let named(p, w) = sqlite.name(s, sqlite.no_joining(s, p));
@@ -1302,7 +1305,7 @@ proc sqlite.type_name(ref s: Str, p: sqlite.Parser) -> sqlite.Typed {
     let typed(p, none, odd) = loop (
       p: sqlite.Parser = sqlite.skip(p, 1), state: i64 = 0, n: i64 = 0, odd: Bool = false,
       rounds: i64 = 0
-    ) -> sqlite.Typed {
+    ) -> sqlite.Typed ends by - 1 - rounds {
       let t = sqlite.peek_token(p, 0);
       if t.kind == 4 || t.kind == 5 {
         let round = rounds + 1;

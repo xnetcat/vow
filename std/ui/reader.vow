@@ -161,7 +161,7 @@ proc reader.parts(ghost M: Type, ref d: draw.Draw(M), ref v: view.View) -> vec.V
   loop (
     out: vec.Vec(reader.Part) = vec.new(reader.Part), i: i64 = from,
     around: vec.Vec(i64) = vec.new(i64), ends: vec.Vec(i64) = vec.new(i64), rounds: i64 = 0
-  ) -> vec.Vec(reader.Part) where 0 <= i {
+  ) -> vec.Vec(reader.Part) where 0 <= i ends by - 1 - rounds {
     let round = rounds + 1;
     if end <= i || vec.len(v.nodes) <= i {
       vec.drop(around);

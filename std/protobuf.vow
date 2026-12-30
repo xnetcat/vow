@@ -143,7 +143,7 @@ rec {
       }
     } else if wire == 3 && 0 < depth {
       let first = next;
-      loop (i: i64 = next, rounds: i64 = 0) -> protobuf.Field {
+      loop (i: i64 = next, rounds: i64 = 0) -> protobuf.Field ends by - 1 - rounds {
         let varint(tag, after) = protobuf.varint(s, i, end);
         if 0 <= after && tag == i64.or(i64.shl(number, 3), 4) {
           break(protobuf.Field.field(number, wire, first, after))
@@ -279,7 +279,7 @@ proc protobuf.is_name(ref s: Str, t: protobuf.Token, points: Bool) -> Bool {
 
 // The place behind the comments and the blanks from the `/` at `i` on, or that of a comment without an end.
 proc protobuf.behind_comments(ref s: Str, i: i64) -> i64 {
-  loop (i: i64 = i, rounds: i64 = 0) -> i64 {
+  loop (i: i64 = i, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
     let c = if text.byte_at(s, i) == '/' { text.byte_at(s, i + 1) } else { 0 };
     let end = if c == '/' {
       option.or(text.find_byte(s, '\n', i), Str.len(s))

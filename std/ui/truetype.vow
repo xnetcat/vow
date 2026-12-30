@@ -174,7 +174,7 @@ proc truetype.sign(ref t: truetype.Font, c: i64) -> i64 {
   let at = t.cmap;
   if t.wide == 12 {
     let n = truetype.u32(t.data, at + 12);
-    loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+    loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
       let round = rounds + 1;
       if hi <= lo {
         break(0)
@@ -193,7 +193,7 @@ proc truetype.sign(ref t: truetype.Font, c: i64) -> i64 {
   } else if t.wide == 4 && c < 65536 {
     let twice = truetype.u16(t.data, at + 6);
     let n = i64.shr_u(twice, 1);
-    let k = loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+    let k = loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
       let round = rounds + 1;
       if hi <= lo {
         break(lo)
@@ -234,7 +234,7 @@ fn truetype.width(ref t: truetype.Font, g: i64) -> i64 {
 proc truetype.covered(ref s: Str, at: i64, g: i64) -> i64 {
   let format = truetype.u16(s, at);
   let n = truetype.u16(s, at + 2);
-  loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+  loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
     let round = rounds + 1;
     if hi <= lo {
       break(-1)
@@ -269,7 +269,7 @@ proc truetype.class(ref s: Str, at: i64, g: i64) -> i64 {
     if 0 <= k && k < truetype.u16(s, at + 4) { truetype.u16(s, at + 6 + 2 * k) } else { 0 }
   } else {
     let n = truetype.u16(s, at + 2);
-    loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+    loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
       let round = rounds + 1;
       if hi <= lo {
         break(0)
@@ -313,7 +313,7 @@ proc truetype.pair_in(ref s: Str, at: i64, a: i64, b: i64) -> truetype.Pair {
     if truetype.u16(s, at) == 1 {
       let set = at + truetype.u16(s, at + 10 + 2 * place);
       let n = truetype.u16(s, set);
-      loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> truetype.Pair {
+      loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> truetype.Pair ends by - 1 - rounds {
         let round = rounds + 1;
         if hi <= lo {
           break(truetype.Pair.pair(0, false))
@@ -347,7 +347,7 @@ proc truetype.kerning(ref t: truetype.Font, a: i64, b: i64) -> i64 {
     } else {
       let n = truetype.u16(t.data, t.kern + 10);
       let want = a * 65536 + b;
-      loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 {
+      loop (lo: i64 = 0, hi: i64 = n, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
         let round = rounds + 1;
         if hi <= lo {
           break(0)
@@ -519,7 +519,8 @@ type truetype.Flags : Own { flags(v: vec.Vec(i64), at: i64) }
 proc truetype.points(ref s: Str, at: i64, end: i64, n: i64) -> truetype.Read {
   // The flags, then all x and then all y, each as the difference from the one before.
   let flags = vec.with_capacity(i64, std.max(std.min(n, 65536), 0));
-  let got = loop (v: vec.Vec(i64) = flags, at: i64 = at, rounds: i64 = 0) -> truetype.Flags {
+  let got = loop (v: vec.Vec(i64) = flags, at: i64 = at, rounds: i64 = 0) -> truetype.Flags ends by
+    - 1 - rounds {
     let round = rounds + 1;
     if n <= vec.len(v) || end <= at {
       break(truetype.Flags.flags(v, at))

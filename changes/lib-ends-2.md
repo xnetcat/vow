@@ -2,6 +2,8 @@
 
 - Under `overflow trap`, which is the default, a loop ends where one of its variables is counted up by a sum: `loop (i: i64 = 0) { .. continue(i + 1) }`. The program ends at the latest when `i + 1` does
   not fit. It was `E2702`, unless the body compared `i` with something. With `overflow wrap` and `+%` nothing has changed. Programs that said `ends` and were refused for this alone are accepted.
+- A measure that follows from the test of a sum, or from the length of a vector after a `push`, is found before everything that is known at the `continue` is worked out. A loop behind five `if`s about a function
+  that unfolds took 740,000 blocks of memory to check, and takes 22,000; others were refused with `E2703`.
 
 ### The library
 
@@ -14,8 +16,8 @@
 - New names, which no program can declare any more (`E1003`): `chan.never`, `io.read_text_part`, `http.write_on`, `http.wire_bye`, `http.respond_with`, `json.free_values`, `md.free_nodes`, `toml.free_values`,
   `xml.free_nodes`, `protobuf.behind_comments`, `protobuf.Start`, and names with `_at` behind that of a proc of the library, such as `json.push_at`, `md.build_at`, `sqlite.eval_at` and `yaml.block_at`. The inner procs of these
   parsers that call each other have one parameter more.
-- Reading grammars takes 1.3% fewer instructions, JSON, TOML, XML, YAML, Protocol Buffers and Markdown to HTML 0.2 to 0.9% more, and an answer of an HTTP server 0.4% fewer. Statements in SQLite take 1.7% more.
-- Checking a program with SQLite, YAML, Markdown, Protocol Buffers and HTTP from an empty cache takes 15% more processor time (13.7 s, it was 11.8 s): there is more to prove.
+- Reading grammars takes 2.3% fewer instructions, JSON, TOML, XML, YAML, Protocol Buffers and Markdown to HTML 0.2 to 0.9% more, and an answer of an HTTP server 0.4% fewer. SQLite, CBOR and MessagePack take as long as before.
+- Checking the whole library from an empty cache takes 0.7% more work, counted in blocks of memory, although three times as many procs are shown to end.
 
 ### Tools
 

@@ -851,7 +851,7 @@ proc toml.value_at(x: toml.Work, ref s: Str, i: i64, outer: i64, name: Str, dept
     toml.Step.failed(x, 21, i)
   } else if b == '[' {
     let added(x, list) = toml.add(x, outer, name, toml.Kind.list);
-    loop (x: toml.Work = x, i: i64 = i + 1, rounds: i64 = 0) -> toml.Step {
+    loop (x: toml.Work = x, i: i64 = i + 1, rounds: i64 = 0) -> toml.Step ends by - 1 - rounds {
       let place(what, at) = toml.lines(s, i);
       if what != 0 {
         break(toml.Step.failed(x, what, at))
@@ -878,7 +878,7 @@ proc toml.value_at(x: toml.Work, ref s: Str, i: i64, outer: i64, name: Str, dept
     }
   } else if b == '{' {
     let added(x, table) = toml.add(x, outer, name, toml.Kind.braces);
-    loop (x: toml.Work = x, i: i64 = i + 1, rounds: i64 = 0) -> toml.Step {
+    loop (x: toml.Work = x, i: i64 = i + 1, rounds: i64 = 0) -> toml.Step ends by - 1 - rounds {
       let place(what, at) = toml.lines(s, i);
       if what != 0 {
         break(toml.Step.failed(x, what, at))

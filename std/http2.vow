@@ -831,7 +831,8 @@ proc http2.on_goodbye(c: http2.State, last: i64) -> http2.State {
   let last = if 0 <= old && old < last { old } else { last };
   let c = http2.with_theirs(c, http2.Theirs.mk(first, frame, many, room, last));
   if c.ours.client {
-    loop (c: http2.State = c, i: i64 = 0, rounds: i64 = 0) -> http2.State where 0 <= i {
+    loop (c: http2.State = c, i: i64 = 0, rounds: i64 = 0) -> http2.State
+      where 0 <= i ends by - 1 - rounds {
       if i < vec.len(c.v) {
         let id = vec.at(c.v, i).id;
         if last < id && !http2.is_cut(vec.at(c.v, i).in.phase) {

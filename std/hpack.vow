@@ -201,7 +201,8 @@ proc hpack.packed_size(ref s: Str) -> i64 {
 
 // The codes of the bytes of `s`, and ones up to the end of the last byte.
 proc hpack.pack(onto: Str, ref s: Str) -> Str {
-  loop (i: i64 = 0, onto: Str = onto, x: i64 = 0, n: i64 = 0, rounds: i64 = 0) -> Str {
+  loop (i: i64 = 0, onto: Str = onto, x: i64 = 0, n: i64 = 0, rounds: i64 = 0) -> Str ends by - 1
+    - rounds {
     let round = rounds + 1;
     if 8 <= n {
       let n = n - 8;
@@ -223,7 +224,8 @@ type hpack.Text : Own { ok(s: Str), bad }
 
 // The bytes whose codes are in `s[from .. to]`.
 proc hpack.unpack(ref s: Str, from: i64, to: i64) -> hpack.Text {
-  loop (i: i64 = from, x: i64 = 0, n: i64 = 0, out: Str = "", rounds: i64 = 0) -> hpack.Text {
+  loop (i: i64 = from, x: i64 = 0, n: i64 = 0, out: Str = "", rounds: i64 = 0) -> hpack.Text ends by
+    - 1 - rounds {
     let round = rounds + 1;
     if n < 30 && i < to {
       continue(i + 1, 256 * x + text.byte_at(s, i), n + 8, out, round)

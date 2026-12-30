@@ -170,9 +170,12 @@ proc yaml.blank(ref s: Str, i: i64, line: i64) -> yaml.Place {
       continue(i + 1, line, indent, true, fresh)
     } else if b == '#'
       && (i == line || text.byte_at(s, i - 1) == ' ' || text.byte_at(s, i - 1) == '\t') {
-      continue(
-        std.max(i + 1, option.or(text.find_byte(s, '\n', i), Str.len(s))), line, indent, tab, fresh
-      )
+      let next = option.or(text.find_byte(s, '\n', i), Str.len(s));
+      if i < next {
+        continue(next, line, indent, tab, fresh)
+      } else {
+        continue(i + 1, line, indent, tab, fresh)
+      }
     } else {
       break(yaml.Place.place(i, line, indent, tab, fresh))
     }
@@ -264,7 +267,7 @@ proc yaml.single(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
       if Str.len(s) <= p.i {
         break(yaml.no_string(out, 2, p.i))
       } else if yaml.inside(s, p, n) {
-        continue(out, p.i, std.max(i + 1, p.i), p.line)
+        if i < p.i { continue(out, p.i, p.i, p.line) } else { continue(out, p.i, i + 1, p.line) }
       } else {
         break(yaml.no_string(out, 5, p.i))
       }
@@ -324,7 +327,12 @@ proc yaml.double(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
         if Str.len(s) <= p.i {
           break(yaml.no_string(out, 2, p.i))
         } else if yaml.inside(s, p, n) {
-          continue(yaml.newlines(out, count - 1), p.i, std.max(i + 1, p.i), p.line)
+          let grown = yaml.newlines(out, count - 1);
+          if i < p.i {
+            continue(grown, p.i, p.i, p.line)
+          } else {
+            continue(grown, p.i, i + 1, p.line)
+          }
         } else {
           break(yaml.no_string(out, 5, p.i))
         }
@@ -348,17 +356,25 @@ proc yaml.double(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
               -1
             };
             if digits == 4 && c < 56320 && 56320 <= low && low < 57344 {
-              continue(
-                text.push_char(out, 65536 + i64.shl(c - 55296, 10) + (low - 56320)), next + 6,
-                std.max(i + 1, next + 6), line
-              )
+              let written = text.push_char(out, 65536 + i64.shl(c - 55296, 10) + (low - 56320));
+              let on = next + 6;
+              if i < on {
+                continue(written, on, on, line)
+              } else {
+                continue(written, on, i + 1, line)
+              }
             } else {
               break(yaml.no_string(out, 8, i))
             }
           } else if c < 0 || 1114111 < c {
             break(yaml.no_string(out, 8, i))
           } else {
-            continue(text.push_char(out, c), next, std.max(i + 1, next), line)
+            let made = text.push_char(out, c);
+            if i < next {
+              continue(made, next, next, line)
+            } else {
+              continue(made, next, i + 1, line)
+            }
           }
         }
       }
@@ -368,7 +384,7 @@ proc yaml.double(ref s: Str, i: i64, line: i64, n: i64) -> yaml.String {
       if Str.len(s) <= p.i {
         break(yaml.no_string(out, 2, p.i))
       } else if yaml.inside(s, p, n) {
-        continue(out, p.i, std.max(i + 1, p.i), p.line)
+        if i < p.i { continue(out, p.i, p.i, p.line) } else { continue(out, p.i, i + 1, p.line) }
       } else {
         break(yaml.no_string(out, 5, p.i))
       }
@@ -426,7 +442,7 @@ proc yaml.plain(ref s: Str, i: i64, line: i64, n: i64, flow: Bool) -> yaml.Strin
   loop (
     out: Str = text.slice(s, i, trimmed), last: i64 = trimmed, end: i64 = end, line: i64 = line,
     rounds: i64 = 0
-  ) -> yaml.String {
+  ) -> yaml.String ends by - 1 - rounds {
     if text.byte_at(s, end) == '\n' {
       let fold(count, p) = yaml.lines(s, end, line);
       let end = if yaml.inside(s, p, n) && text.byte_at(s, p.i) != '#' {
@@ -567,7 +583,7 @@ proc yaml.colon(ref s: Str, i: i64) -> i64 {
     if b == '&' || b == '!' {
       let end = yaml.word_end(s, i);
       let next = yaml.blanks(s, end);
-      if next == end { break(-1) } else { continue(std.max(i + 1, next)) }
+      if next == end { break(-1) } else { if i < next { continue(next) } else { continue(i + 1) } }
     } else {
       let end = if b == '"' || b == '\'' || b == '[' || b == '{' {
         yaml.closed(s, i)
@@ -662,7 +678,7 @@ rec {
     let x = yaml.push(x, if object { yaml.Kind.object } else { yaml.Kind.list }, p.i);
     loop (
       x: yaml.Work = x, p: yaml.Place = yaml.blank(s, p.i + 1, p.line), rounds: i64 = 0
-    ) -> yaml.Step {
+    ) -> yaml.Step ends by - 1 - rounds {
       let b = text.byte_at(s, p.i);
       let wrong = yaml.wrong(s, p, n);
       if wrong != 0 {
@@ -758,7 +774,8 @@ proc yaml.find_depth(ref s: Str, i: i64) -> yaml.Depth {
     let n = end - i;
     let most = if most < n && (b == '\n' || b < 0) { n } else { most };
     if b == '\n' && 0 <= end {
-      continue(std.max(i + 1, end + 1), most)
+      let next = end + 1;
+      if i < next { continue(next, most) } else { continue(i + 1, most) }
     } else {
       break(
         if b < 0 {
@@ -801,7 +818,7 @@ proc yaml.block_text(x: yaml.Work, ref s: Str, p: yaml.Place, n: i64) -> yaml.St
         loop (
           x: yaml.Work = x, out: Str = "", i: i64 = first, count: i64 = 0, wide: Bool = false,
           some: Bool = false, rounds: i64 = 0
-        ) -> yaml.Step {
+        ) -> yaml.Step ends by - 1 - rounds {
           let start = if 0 <= i { yaml.spaces(s, i, d) } else { i };
           let b = text.byte_at(s, start);
           if b == '\n' {
@@ -1291,7 +1308,8 @@ rec {
         break(i + 1)
       } else {
         let deeper = levels + 1;
-        continue(std.max(i + 1, yaml.skip_value_at(e, i, deeper)))
+        let next = yaml.skip_value_at(e, i, deeper);
+        if i < next { continue(next) } else { continue(i + 1) }
       }
     }
   }
@@ -1362,7 +1380,7 @@ rec {
     // What a `<<` adds comes after all members of the object itself, which are stronger.
     let r = loop (
       m: yaml.Members = m, i: i64 = i, left: i64 = left, merges: i64 = 0, rounds: i64 = 0
-    ) -> yaml.Filled {
+    ) -> yaml.Filled ends by - 1 - rounds {
       if left < 0 {
         break(yaml.fail_members(m, 16, yaml.at(e, i)))
       } else if yaml.is_end(e, i) {
@@ -1416,7 +1434,9 @@ rec {
         yaml.Filled.filled(m, end, left)
       } else {
         // Once more, now for the `<<`.
-        loop (m: yaml.Members = m, i: i64 = i, left: i64 = left, rounds: i64 = 0) -> yaml.Filled {
+        loop (
+          m: yaml.Members = m, i: i64 = i, left: i64 = left, rounds: i64 = 0
+        ) -> yaml.Filled ends by - 1 - rounds {
           if left < 0 {
             break(yaml.fail_members(m, 16, yaml.at(e, i)))
           } else if yaml.is_end(e, i) || (single && -1 - end <= i) {
@@ -1473,7 +1493,7 @@ rec {
         list => if lists {
           loop (
             m: yaml.Members = m, i: i64 = i + 1, left: i64 = left, rounds: i64 = 0
-          ) -> yaml.Filled {
+          ) -> yaml.Filled ends by - 1 - rounds {
             if yaml.is_end(e, i) {
               break(yaml.Filled.filled(m, i, left))
             } else {
@@ -1664,7 +1684,12 @@ proc yaml.bad_byte(ref s: Str) -> i64 {
       continue(i + 1)
     } else {
       let n = text.utf8_at(s, i);
-      if n < 0 { break(i) } else { continue(std.max(i + 1, i + n)) }
+      if n < 0 {
+        break(i)
+      } else {
+        let next = i + n;
+        if i < next { continue(next) } else { continue(i + 1) }
+      }
     }
   }
 }
@@ -1786,7 +1811,7 @@ proc yaml.documents(ref s: Str, one: Bool) -> yaml.Documents {
 
 // `s` with `\n` for `\r\n` and `\r`.
 proc yaml.with_newlines(ref s: Str) -> Str {
-  loop (out: Str = "", from: i64 = 0, rounds: i64 = 0) -> Str {
+  loop (out: Str = "", from: i64 = 0, rounds: i64 = 0) -> Str ends by - 1 - rounds {
     match text.find_byte(s, '\r', from) {
       none => break(text.append_range(out, s, from, Str.len(s))),
       some(i) => {
@@ -1899,7 +1924,9 @@ proc yaml.push_quoted(out: Str, ref s: Str) -> Str {
     } else {
       let n = text.utf8_at(s, i);
       if n < 0 {
-        continue(Str.concat(out, "\u{fffd}"), std.max(i + 1, i - n))
+        let grown = Str.concat(out, "\u{fffd}");
+        let next = i - n;
+        if i < next { continue(grown, next) } else { continue(grown, i + 1) }
       } else {
         // Some readers take these for line ends, and U+FEFF for the mark of a file; U+0080 to U+009F have no form.
         let second = text.byte_at(s, i + 1);
@@ -1916,7 +1943,8 @@ proc yaml.push_quoted(out: Str, ref s: Str) -> Str {
         } else {
           text.append_range(out, s, i, i + n)
         };
-        continue(escaped, std.max(i + 1, i + n))
+        let next = i + n;
+        if i < next { continue(escaped, next) } else { continue(escaped, i + 1) }
       }
     }
   }
@@ -1939,7 +1967,8 @@ proc yaml.printable(ref s: Str, lines: Bool) -> Bool {
         || (b == 239 && second == 187 && third == 191) {
         break(false)
       } else {
-        continue(std.max(i + 1, i + n))
+        let next = i + n;
+        if i < next { continue(next) } else { continue(i + 1) }
       }
     }
   }
@@ -1993,10 +2022,11 @@ proc yaml.push_text(out: Str, ref s: Str, n: i64) -> Str {
       } else {
         let end = option.or(text.find_byte(s, '\n', i), len);
         let out = Str.push(out, '\n');
-        continue(
-          text.append_range(if i < end { yaml.push_spaces(out, n) } else { out }, s, i, end),
-          std.max(i + 1, end + 1)
-        )
+        let grown = text.append_range(
+          if i < end { yaml.push_spaces(out, n) } else { out }, s, i, end
+        );
+        let next = end + 1;
+        if i < next { continue(grown, next) } else { continue(grown, i + 1) }
       }
     }
   } else {

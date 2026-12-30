@@ -1117,7 +1117,7 @@ proc sqlite.keyed(
 ) -> sqlite.Keyed {
   let keys = loop (
     row: i64 = 0, k: i64 = 0, key: Str = "", keys: vec.Vec(Str) = vec.new(), rounds: i64 = 0
-  ) -> vec.Vec(Str) where 0 <= k {
+  ) -> vec.Vec(Str) where 0 <= k ends by - 1 - rounds {
     if row < count {
       let at = row * width + k;
       if k < width && at in 0..vec.len(cells) {
@@ -1596,7 +1596,7 @@ rec {
       },
       case(whens, other) => {
         let deeper = levels + 1;
-        let k = loop (i: i64 = 0, rounds: i64 = 0) -> i64 where 0 <= i {
+        let k = loop (i: i64 = 0, rounds: i64 = 0) -> i64 where 0 <= i ends by - 1 - rounds {
           if i < vec.len(whens) - 1 {
             if sqlite.asked_at(w, plans, f, whens[i], deeper) == 1 {
               break(i + 1)
@@ -1723,7 +1723,7 @@ rec {
       },
       case(whens, other) => {
         let deeper = levels + 1;
-        let k = loop (i: i64 = 0, rounds: i64 = 0) -> i64 where 0 <= i {
+        let k = loop (i: i64 = 0, rounds: i64 = 0) -> i64 where 0 <= i ends by - 1 - rounds {
           if i < vec.len(whens) - 1 {
             if sqlite.asked_held(w, plans, f, whens[i], held, deeper) == 1 {
               break(i + 1)
@@ -2190,7 +2190,7 @@ rec {
       let out = sqlite.Held.clone(start);
       let out = loop (
         last: sqlite.Held = start, out: sqlite.Held = out, rounds: i64 = 0
-      ) -> sqlite.Held {
+      ) -> sqlite.Held ends by - 1 - rounds {
         if last.count == 0 || 0 <= most && most <= out.count || !sqlite.fine(w.db) {
           sqlite.Held.free(last);
           break(out)
@@ -2420,7 +2420,7 @@ rec {
           Str.drop(key);
           loop (
             i: i64 = first, r: sqlite.Run = r, hit: Bool = false, rounds: i64 = 0
-          ) -> sqlite.Run {
+          ) -> sqlite.Run ends by - 1 - rounds {
             if 0 <= i && !r.stop {
               let next = sqlite.next_row(r, slot, i);
               let r = sqlite.visit(w, plans, x, k, sqlite.at_row(r, slot, i), deeper);
@@ -2458,7 +2458,7 @@ rec {
     let slot = if k in 0..vec.len(x.scans) { x.scans[k].slot } else { 0 };
     loop (
       c: sqlite.Cursor = start, r: sqlite.Run = r, hit: Bool = false, rounds: i64 = 0
-    ) -> sqlite.Run {
+    ) -> sqlite.Run ends by - 1 - rounds {
       let row = if sqlite.is_past(c) { 0 } else { sqlite.row_here(c) };
       if sqlite.is_past(c) || r.stop || row < lo || hi < row {
         sqlite.drop_cursor(c);
@@ -2527,7 +2527,7 @@ rec {
     loop (
       c: sqlite.Cursor = start, r: sqlite.Run = r, hit: Bool = false, z: sqlite.Buffers2 = buffers,
       rounds: i64 = 0
-    ) -> sqlite.Run {
+    ) -> sqlite.Run ends by - 1 - rounds {
       let buffers(s, head) = z;
       if sqlite.is_past(c) || r.stop {
         Str.drop(s);

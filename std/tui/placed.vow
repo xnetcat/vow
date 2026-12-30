@@ -602,7 +602,7 @@ proc placed.wants(
     2 => {
       let all = loop (
         j: i64 = i + 1, lo: i64 = 0, hi: i64 = 0, n: i64 = 0, one: i64 = 0, rounds: i64 = 0
-      ) -> placed.Wide {
+      ) -> placed.Wide ends by - 1 - rounds {
         let round = rounds + 1;
         if j < me.next && i < j {
           let c = placed.at(b, j);
@@ -732,7 +732,7 @@ proc placed.row_widths(
   // What each wants, and its line.
   let b = loop (
     b: vec.Vec(placed.Box) = b, j: i64 = i + 1, at: i64 = 0, k: i64 = 0, rounds: i64 = 0
-  ) -> vec.Vec(placed.Box) {
+  ) -> vec.Vec(placed.Box) ends by - 1 - rounds {
     let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
@@ -764,7 +764,7 @@ proc placed.row_widths(
       let free = room - s.wide - (s.n - 1) * me.gap;
       let b = loop (
         b: vec.Vec(placed.Box) = b, j: i64 = i + 1, done: i64 = 0, rounds: i64 = 0
-      ) -> vec.Vec(placed.Box) {
+      ) -> vec.Vec(placed.Box) ends by - 1 - rounds {
         let round = rounds + 1;
         if j < me.next && i < j && free != 0 {
           let c = placed.at(b, j);
@@ -1061,7 +1061,7 @@ proc placed.stand_column(
   let room = std.max(0, me.h - me.top - me.bottom);
   let s = loop (
     j: i64 = i + 1, s: placed.Column = placed.Column.column(0, 0, 0, 0, 0), rounds: i64 = 0
-  ) -> placed.Column {
+  ) -> placed.Column ends by - 1 - rounds {
     let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
@@ -1111,7 +1111,7 @@ proc placed.stand_column(
   loop (
     b: vec.Vec(placed.Box) = b, j: i64 = i + 1, y: i64 = top + begin - me.scrolled, k: i64 = 0,
     shared: i64 = 0, given: i64 = 0, rounds: i64 = 0
-  ) -> vec.Vec(placed.Box) {
+  ) -> vec.Vec(placed.Box) ends by - 1 - rounds {
     let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
@@ -1159,7 +1159,7 @@ proc placed.line_height(
   ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, k: i64, room: i64, window: i64
 ) -> i64 {
   let me = placed.at(b, i);
-  loop (j: i64 = i + 1, h: i64 = -1, rounds: i64 = 0) -> i64 {
+  loop (j: i64 = i + 1, h: i64 = -1, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
     let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
@@ -1184,7 +1184,7 @@ proc placed.unyielding(
   ref b: vec.Vec(placed.Box), ref own: vec.Vec(i64), i: i64, room: i64, window: i64
 ) -> i64 {
   let me = placed.at(b, i);
-  loop (j: i64 = i + 1, h: i64 = 0, rounds: i64 = 0) -> i64 {
+  loop (j: i64 = i + 1, h: i64 = 0, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
     let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);
@@ -1257,7 +1257,7 @@ proc placed.stand_lines(
       };
       let b = loop (
         b: vec.Vec(placed.Box) = b, j: i64 = i + 1, x: i64 = begin, at: i64 = 0, rounds: i64 = 0
-      ) -> vec.Vec(placed.Box) {
+      ) -> vec.Vec(placed.Box) ends by - 1 - rounds {
         let round = rounds + 1;
         if j < me.next && i < j {
           let c = placed.at(b, j);
@@ -1323,7 +1323,7 @@ proc placed.stand_stack(
   let room = std.max(0, me.h - me.top - me.bottom);
   let scrolls = placed.scrolls(me.l);
   let least = fn(c: placed.Box) => if scrolls && !placed.yields(c) { c.tall } else { 0 };
-  let content = loop (j: i64 = i + 1, all: i64 = 0, rounds: i64 = 0) -> i64 {
+  let content = loop (j: i64 = i + 1, all: i64 = 0, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
     let round = rounds + 1;
     if (scrolls || me.parent < 0) && j < me.next && i < j {
       let c = placed.at(b, j);
@@ -1339,7 +1339,8 @@ proc placed.stand_stack(
   let most = std.max(0, content - room);
   let me = me with { most = most, scrolled = cells.between(0, me.scrolled, most) };
   let b = placed.put(b, i, me);
-  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, rounds: i64 = 0) -> vec.Vec(placed.Box) {
+  loop (b: vec.Vec(placed.Box) = b, j: i64 = i + 1, rounds: i64 = 0) -> vec.Vec(placed.Box) ends by
+    - 1 - rounds {
     let round = rounds + 1;
     if j < me.next && i < j {
       let c = placed.at(b, j);

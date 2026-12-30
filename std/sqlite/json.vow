@@ -106,7 +106,7 @@ proc sqlite.json_end(ref s: Str, i: i64) -> i64 {
   // `open`: the brackets that are open. `state`: 0 a value is next, 1 one was there.
   let ended(open, i) = loop (
     open: Str = "", i: i64 = i, state: i64 = 0, rounds: i64 = 0
-  ) -> sqlite.Ended {
+  ) -> sqlite.Ended ends by - 1 - rounds {
     let round = rounds + 1;
     let b = text.byte_at(s, i);
     if state == 0 {
@@ -283,7 +283,7 @@ proc sqlite.json_count(ref s: Str, i: i64) -> i64 {
 
 // Follows `path`, from behind its `$` on, from the value at `i` of `s`.
 proc sqlite.json_follow(ref s: Str, i: i64, ref path: Str) -> i64 {
-  loop (k: i64 = 0, i: i64 = i, rounds: i64 = 0) -> i64 {
+  loop (k: i64 = 0, i: i64 = i, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
     let round = rounds + 1;
     let b = text.byte_at(path, k);
     if b < 0 {

@@ -101,7 +101,7 @@ proc built.apart(ref b: built.Built, c: i64) -> built.Parts {
   if c < 192 {
     built.Parts.parts(c, 0)
   } else {
-    loop (i: i64 = 0, rounds: i64 = 0) -> built.Parts {
+    loop (i: i64 = 0, rounds: i64 = 0) -> built.Parts ends by - 1 - rounds {
       let round = rounds + 1;
       if Str.len(b.marked) - 4 <= i || i < 0 {
         break(built.Parts.parts(c, 0))

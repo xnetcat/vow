@@ -656,7 +656,8 @@ fn sqlite.code_at(ref s: Str, i: i64) -> i64 {
 // `escape` is -1 when there is none.
 proc sqlite.like(ref p: Str, ref s: Str, escape: i64) -> Bool {
   // `star`: the pattern behind the last `%`, and where the text went on there.
-  loop (i: i64 = 0, j: i64 = 0, star: i64 = -1, from: i64 = 0, rounds: i64 = 0) -> Bool {
+  loop (i: i64 = 0, j: i64 = 0, star: i64 = -1, from: i64 = 0, rounds: i64 = 0) -> Bool ends by - 1
+    - rounds {
     let a = text.byte_at(p, i);
     if a == '%' && escape != '%' {
       continue(i + 1, j, i + 1, j, rounds + 1)
@@ -694,7 +695,8 @@ type sqlite.Class { class(fits: Bool, next: i64) }
 proc sqlite.class(ref p: Str, i: i64, c: i64) -> sqlite.Class {
   let not = text.byte_at(p, i) == '^';
   let from = if not { i + 1 } else { i };
-  loop (i: i64 = from, fits: Bool = false, last: i64 = -1, rounds: i64 = 0) -> sqlite.Class {
+  loop (i: i64 = from, fits: Bool = false, last: i64 = -1, rounds: i64 = 0) -> sqlite.Class ends by
+    - 1 - rounds {
     let b = text.byte_at(p, i);
     if b < 0 {
       break(sqlite.Class.class(false, -1))

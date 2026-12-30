@@ -592,7 +592,9 @@ proc ui.look_up(
 // The least number of children are moved: the others are a longest sequence that is in the same order before and after
 // (found with the tails of the best sequences of each length, in n log n steps).
 proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64) -> ui.Plan {
-  let olds = loop (at: i64 = i, v: vec.Vec(i64) = vec.new(), rounds: i64 = 0) -> vec.Vec(i64) {
+  let olds = loop (at: i64 = i, v: vec.Vec(i64) = vec.new(), rounds: i64 = 0) -> vec.Vec(
+    i64
+  ) ends by - 1 - rounds {
     let round = rounds + 1;
     if at < ie {
       continue(at + html.size(html.word(a, at)), vec.push(v, at), round)
@@ -601,7 +603,7 @@ proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64
     }
   };
   let n = vec.len(olds);
-  let size = loop (size: i64 = 8, rounds: i64 = 0) -> i64 {
+  let size = loop (size: i64 = 8, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
     let round = rounds + 1;
     if size < n * 2 { continue(size * 2, round) } else { break(size) }
   };
@@ -615,7 +617,7 @@ proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64
       let at = ui.get(olds, k);
       if html.has(html.flags(html.word(a, at)), 2) {
         let key = ui.key(a, at);
-        let free = loop (h: i64 = ui.slot(key, mask), rounds: i64 = 0) -> i64 {
+        let free = loop (h: i64 = ui.slot(key, mask), rounds: i64 = 0) -> i64 ends by - 1 - rounds {
           let round = rounds + 1;
           let e = ui.get(table, h);
           if e == 0 {
@@ -637,7 +639,7 @@ proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64
   match loop (
     at: i64 = j, steps: vec.Vec(i64) = vec.new(), used: vec.Vec(i64) = ui.filled(n, 0),
     ends: vec.Vec(i64) = vec.new(), before: vec.Vec(i64) = vec.new(), rounds: i64 = 0
-  ) -> ui.Found {
+  ) -> ui.Found ends by - 1 - rounds {
     let round = rounds + 1;
     if at < je {
       let k = ui.look_up(table, used, olds, a, b, at, mask);
@@ -646,7 +648,8 @@ proc ui.plan(o: ui.Out, ref a: Str, i: i64, ie: i64, ref b: Str, j: i64, je: i64
       if k < 0 {
         continue(next, vec.push(steps, 0 - 1), used, ends, vec.push(before, 0 - 1), round)
       } else {
-        let l = loop (lo: i64 = 0, hi: i64 = vec.len(ends), rounds: i64 = 0) -> i64 {
+        let l = loop (lo: i64 = 0, hi: i64 = vec.len(ends), rounds: i64 = 0) -> i64 ends by - 1
+          - rounds {
           let round = rounds + 1;
           if lo < hi {
             let mid = i64.shr_u(lo + hi, 1);
@@ -777,7 +780,7 @@ proc ui.children_at(
     o: ui.Out = o, i: i64 = i, j: i64 = j, skip: i64 = 0, before: i64 = 0 - 1, c: i64 = 0 - 1,
     last: i64 = 0 - 2, olds: vec.Vec(i64) = vec.new(), steps: vec.Vec(i64) = vec.new(),
     rounds: i64 = 0
-  ) -> ui.Out {
+  ) -> ui.Out ends by - 1 - rounds {
     let round = rounds + 1;
     if j < je {
       let step = if c < 0 { 0 - 2 } else { ui.get(steps, c) };
@@ -1138,7 +1141,7 @@ proc ui.find_handler(
       let found = loop (
         k: i64 = html.word(event, 32 + (level * 8)), at: i64 = at, first: i64 = first,
         rounds: i64 = 0
-      ) -> ui.Place {
+      ) -> ui.Place ends by - 1 - rounds {
         let round = rounds + 1;
         if at < end {
           let w = html.word(s, at);

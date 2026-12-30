@@ -1645,7 +1645,7 @@ proc tui.edited(
     let x = placed.width(s, start, at);
     let from = std.max(0, cells.get(v, 2 * to));
     let stop = cells.get(v, 2 * to + 1);
-    loop (i: i64 = from, rounds: i64 = 0) -> i64 {
+    loop (i: i64 = from, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
       let round = rounds + 1;
       if i < stop && placed.width(s, from, i) < x {
         continue(std.max(i + 1, tui.after_char(s, i)), round)
@@ -2156,7 +2156,7 @@ proc tui.put_cursor(
     let from = std.max(0, cells.get(v, 2 * line));
     let end = cells.get(v, 2 * line + 1);
     vec.drop(v);
-    let at = loop (at: i64 = from, w: i64 = 0, rounds: i64 = 0) -> i64 {
+    let at = loop (at: i64 = from, w: i64 = 0, rounds: i64 = 0) -> i64 ends by - 1 - rounds {
       let round = rounds + 1;
       if at < end {
         let next = std.max(at + 1, tui.after_char(a.fields[k].text, at));
