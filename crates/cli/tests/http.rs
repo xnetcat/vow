@@ -1366,6 +1366,26 @@ fn silent_clients_hold_no_thread() {
     }
 }
 
+/// What each handle of `child` is, on Linux.
+fn files_of(child: &std::process::Child) -> Vec<std::path::PathBuf> {
+    let all = std::fs::read_dir(format!("/proc/{}/fd", child.id())).into_iter().flatten().flatten();
+    all.filter_map(|e| std::fs::read_link(e.path()).ok()).collect()
+}
+
+/// How many handles beside the standard streams every program gets that this process starts, on Linux: those that it was given
+/// itself. The machines of GitHub hand on some of their own. What Rust opens is closed for others.
+#[cfg(unix)]
+fn handed_on() -> usize {
+    let closed = |flags: &str| i64::from_str_radix(flags.trim(), 8).expect("flags") & 0o2000000 != 0;
+    let given = |e: std::fs::DirEntry| {
+        let number: usize = e.file_name().to_str()?.parse().ok()?;
+        // Another test may close it meanwhile.
+        let about = std::fs::read_to_string(e.path()).ok()?;
+        (number > 2 && !closed(about.lines().find_map(|l| l.strip_prefix("flags:"))?)).then_some(())
+    };
+    std::fs::read_dir("/proc/self/fdinfo").map_or(0, |all| all.flatten().filter_map(given).count())
+}
+
 /// A server on several threads: all but one of them wait for clients that do not go on, and
 /// the others are served; many clients at the same time get their own answers; and the end.
 #[test]
@@ -1414,14 +1434,15 @@ fn a_server_on_several_threads() {
             }
         });
         // Every connection was closed: what is open is as much as at the start, the standard
-        // streams, the listener and the bell that wakes the thread that waits for all of them. On Windows threads and the system's own
+        // streams, the listener and the bell that wakes the thread that waits for all of them, and what whoever started the tests handed
+        // on. On Windows threads and the system's own
         // libraries have handles, too, so it is compared with how many there were before, and 48 connections would show.
         #[cfg(windows)]
         let (open, most) = (|| outside::usage(&s.child).1, before + 20);
         #[cfg(unix)]
         let id = s.child.id();
         #[cfg(unix)]
-        let most = 3 + 2;
+        let most = 3 + 2 + handed_on();
         #[cfg(unix)]
         let open = || match std::fs::read_dir(format!("/proc/{id}/fd")) {
             Ok(files) => files.count(),
@@ -1433,7 +1454,7 @@ fn a_server_on_several_threads() {
         };
         let start = Instant::now();
         while open() > most {
-            assert!(start.elapsed() < PATIENCE, "{target:?}: {} handles are open", open());
+            assert!(start.elapsed() < PATIENCE, "{target:?}: {} handles are open, not {most}: {:?}", open(), files_of(&s.child));
             std::thread::sleep(Duration::from_millis(5));
         }
         // A client that is there when the server is told to stop is served to its end.
