@@ -14,6 +14,7 @@
  *
  * The compiler is in one worker, and every program that runs in another, which is stopped when its time is
  * over. This file only passes on what they say; it starts a worker again when it has ended or does not answer.
+ * The threads of a program are workers that the page starts itself, see `inPage`.
  *
  * You may use, copy and change this file for any purpose, without conditions: web/LICENSE.
  * SPDX-License-Identifier: 0BSD
@@ -166,6 +167,26 @@ export function startPlay({ base = new URL("./", import.meta.url), patience = 20
     mine.worker.idle(true);
     return mine;
   };
+  /**
+   * The same for a program with threads, without a worker between them and the page: its `main` runs in a worker anyway, and the thread that
+   * starts the workers does nothing that takes long. In a Firefox that a WebDriver watches, `new Worker` in a worker may never return: until the
+   * new worker is registered for the debugger the old one sleeps, on a condition variable on which the new one sleeps too, and only one
+   * of the two is woken (`WaitForIsDebuggerRegistered` in its dom/workers/WorkerPrivate.h). The thread of a page does not wait there.
+   */
+  const inPage = () => {
+    const mine = { heard: () => {}, failed: () => {} };
+    let end = null, stopped = false;
+    mine.worker = {
+      post: (m) => {
+        import(at("play-run.js")).then(({ runProgram }) => { if (!stopped) end = runProgram(m, (said) => mine.heard(said)); }).catch((e) => mine.failed(e));
+      },
+      stop: () => { stopped = true; end?.(); },
+      idle: () => {},
+    };
+    return mine;
+  };
+  // A page may have threads. Node has them in every worker.
+  const isolated = globalThis.crossOriginIsolated === true && !threads;
   const running = new Set();
 
   async function run(files, { input = "", args = [], env = {}, onOutput = () => {}, seconds = 10, most = 1 << 20, megabytes, vectors, signal } = {}) {
@@ -174,8 +195,14 @@ export function startPlay({ base = new URL("./", import.meta.url), patience = 20
     const result = { ...said, code: 125, output: "", errors: "", stopped: null };
     if (!wasm) return { ...result, ms: performance.now() - start };
     const built = performance.now();
-    const mine = spare ?? runner();
-    spare = null;
+    // A module that the engine refuses goes on as it is: what runs it says why.
+    const module = isolated ? await WebAssembly.compile(wasm).catch(() => wasm) : wasm;
+    let mine;
+    if (module !== wasm && WebAssembly.Module.customSections(module, "vow.threads").length > 0) mine = inPage();
+    else {
+      mine = spare ?? runner();
+      spare = null;
+    }
     running.add(mine);
     mine.worker.idle(false);
     const end = await new Promise((resolve) => {
@@ -199,7 +226,7 @@ export function startPlay({ base = new URL("./", import.meta.url), patience = 20
         if (text) onOutput(text, m.stream);
         if (length >= most) stop({ stopped: "output" });
       };
-      mine.worker.post({ wasm, input, args, env });
+      mine.worker.post({ wasm: module, input, args, env });
     });
     signal?.removeEventListener("abort", mine.stop);
     mine.heard = mine.failed = () => {};
