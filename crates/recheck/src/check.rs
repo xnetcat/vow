@@ -1,10 +1,11 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 to 8 on elaborated terms.
 
 use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, OVERFLOWING, STR};
+use vow_core::written::Reason;
 use vow_core::{Diag, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
 
 use crate::codes::*;
-use crate::decide::follows;
+use crate::decide::{certificate, follows};
 use crate::env::*;
 use crate::facts::{Atoms, Written};
 use crate::known::Types;
@@ -74,6 +75,17 @@ pub(crate) struct Frame {
     gives: Pos,
     /// In scope of the outer context and the variables.
     measure: Option<TermRef>,
+}
+
+/// Why a goal holds.
+enum Why {
+    /// It is not about numbers.
+    NoFact,
+    Unproved,
+    /// Its sides are equal by definition.
+    Equal,
+    /// It follows from the types of the variables at these places in the context, in this form.
+    Facts(Written, Vec<usize>),
 }
 
 pub(crate) struct Checker<'g> {
@@ -386,7 +398,7 @@ impl<'g> Checker<'g> {
             }
             Term::Let { .. } => return self.let_(ctx, t, Some(goal), mode, pos).map(|_| ()),
             Term::Match { .. } => return self.match_(ctx, t, Some(goal), mode, pos).map(|_| ()),
-            Term::Auto { span } => return self.auto(ctx, goal, *span),
+            Term::Auto { span } => return self.auto(ctx, t, goal, *span),
             Term::Continue { .. } | Term::Break { .. } => return self.jump(ctx, t, mode),
             _ => {}
         }
@@ -820,13 +832,14 @@ impl<'g> Checker<'g> {
     }
 
     /// Whether the facts among the types of the variables in scope prove `goal`, all written in
-    /// this form. `None` when the goal is not a fact. `fewer`: from less than all of them, as in `proved_from_fewer`.
-    fn proved_in(&self, ctx: &mut Ctx, goal: &TermRef, form: Written, fewer: bool) -> R<Option<bool>> {
+    /// this form. `fewer`: from less than all of them, as in `proved_from_fewer`.
+    fn proved_in(&self, ctx: &mut Ctx, goal: &TermRef, form: Written, fewer: bool) -> R<Why> {
         let mut atoms = Atoms::default();
-        let Some(goal) = atoms.fact_in(&self.m, ctx, goal, form)? else { return Ok(None) };
+        let Some(goal) = atoms.fact_in(&self.m, ctx, goal, form)? else { return Ok(Why::NoFact) };
         let d = ctx.len();
         let mut hyps = Vec::new();
         let mut tests = Vec::new();
+        let mut places = Vec::new();
         for l in 0..d {
             if self.is_named_type(&ctx.e[l].ty) {
                 continue;
@@ -837,54 +850,120 @@ impl<'g> Checker<'g> {
                     tests.push(hyps.len());
                 }
                 hyps.push(fact);
+                places.push(l);
             }
         }
+        let why = |from: Option<Vec<usize>>| from.map_or(Why::Unproved, |f| Why::Facts(form, f.into_iter().map(|i| places[i]).collect()));
         if fewer {
-            return Ok(Some(proved_from_fewer(&hyps, &tests, &goal)));
+            return Ok(why(proved_from_fewer(&hyps, &tests, &goal)));
         }
         // Where no call was opened these are the short forms, which were tried.
         let tried = form == Written::Open && !self.m.opened_a_call();
-        Ok(Some(!tried && prove(&hyps, &goal)))
+        Ok(if tried { Why::Unproved } else { why(prove(&hyps, &goal)) })
     }
 
     /// Whether the facts in scope prove `goal` in one of the forms of `facts.rs`, or its two
     /// sides are equal by definition (8.1; the kernel elaborates such an `auto` to `refl`).
     /// `None` when it is not a fact.
     pub(crate) fn proved(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Option<bool>> {
+        Ok(match self.why(ctx, goal)? {
+            Why::NoFact => None,
+            Why::Unproved => Some(false),
+            Why::Equal | Why::Facts(..) => Some(true),
+        })
+    }
+
+    fn why(&self, ctx: &mut Ctx, goal: &TermRef) -> R<Why> {
         self.m.left_a_call();
         for form in [Written::Light, Written::Short] {
-            if self.proved_in(ctx, goal, form, false)? == Some(true) {
-                return Ok(Some(true));
+            let why = self.proved_in(ctx, goal, form, false)?;
+            if matches!(why, Why::Facts(..)) {
+                return Ok(why);
             }
         }
-        if let Term::Eq { ty, lhs, rhs, .. } = &*self.m.whnf(ctx, goal)? {
-            let t = self.m.whnf(ctx, ty)?;
-            let arith = matches!(&*t, Term::Global { name, .. } if &**name == I64 || &**name == BOOL);
-            if arith && self.m.conv(ctx, lhs, rhs)? {
-                return Ok(Some(true));
-            }
+        if self.equal(ctx, goal)? {
+            return Ok(Why::Equal);
         }
-        if self.m.left_a_call() && self.proved_in(ctx, goal, Written::Open, false)? == Some(true) {
-            return Ok(Some(true));
+        if self.m.left_a_call() {
+            let why = self.proved_in(ctx, goal, Written::Open, false)?;
+            if matches!(why, Why::Facts(..)) {
+                return Ok(why);
+            }
         }
         let all = self.proved_in(ctx, goal, Written::Normal, false)?;
-        if all != Some(false) || self.tests.is_empty() {
+        if !matches!(all, Why::Unproved) || self.tests.is_empty() {
             return Ok(all);
         }
         for form in [Written::Light, Written::Short, Written::Normal] {
-            if self.proved_in(ctx, goal, form, true)? == Some(true) {
-                return Ok(Some(true));
+            let why = self.proved_in(ctx, goal, form, true)?;
+            if matches!(why, Why::Facts(..)) {
+                return Ok(why);
             }
         }
-        Ok(Some(false))
+        Ok(Why::Unproved)
     }
 
-    fn auto(&mut self, ctx: &mut Ctx, goal: &TermRef, span: Span) -> R<()> {
-        match self.proved(ctx, goal)? {
-            Some(true) => Ok(()),
-            Some(false) => err(E_AUTO_UNPROVED, span, "the solver did not prove the goal of `auto`"),
-            None => err(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact"),
+    /// Whether `goal` is an equation of numbers or of truth values whose sides are equal by definition.
+    fn equal(&self, ctx: &mut Ctx, goal: &TermRef) -> R<bool> {
+        if let Term::Eq { ty, lhs, rhs, .. } = &*self.m.whnf(ctx, goal)? {
+            let t = self.m.whnf(ctx, ty)?;
+            let arith = matches!(&*t, Term::Global { name, .. } if &**name == I64 || &**name == BOOL);
+            return Ok(arith && self.m.conv(ctx, lhs, rhs)?);
         }
+        Ok(false)
+    }
+
+    /// The `auto` `t`.
+    fn auto(&mut self, ctx: &mut Ctx, t: &TermRef, goal: &TermRef, span: Span) -> R<()> {
+        let why = self.why(ctx, goal)?;
+        match why {
+            Why::Equal | Why::Facts(..) => {}
+            Why::Unproved => return err(E_AUTO_UNPROVED, span, "the solver did not prove the goal of `auto`"),
+            Why::NoFact => return err(E_AUTO_GOAL, span, "the goal of `auto` is not an arithmetic fact"),
+        }
+        if let Some(all) = &self.m.g.reasons {
+            let reason = match why {
+                Why::Facts(form, from) => self.reason(ctx, goal, form, from)?,
+                _ => Some(Reason::Equal),
+            };
+            if let (Some(reason), Ok(scope)) = (reason, u32::try_from(ctx.len())) {
+                all.borrow_mut().insert((vow_core::written::address(t), scope), reason);
+            }
+        }
+        Ok(())
+    }
+
+    /// That its sides are equal, or the certificate for the goal from the types of the variables at these places, in this form, or from those of them that it needs.
+    fn reason(&self, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut from: Vec<usize>) -> R<Option<Reason>> {
+        let d = ctx.len();
+        let mut found = None;
+        loop {
+            // Numbered as in the goal and these facts alone.
+            let mut atoms = Atoms::default();
+            let Some(goal) = atoms.fact_in(&self.m, ctx, goal_type, form)? else { break };
+            let mut hyps = Vec::new();
+            for l in &from {
+                let ty = self.m.shift(&ctx.e[*l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
+                hyps.extend(atoms.fact_in(&self.m, ctx, &ty, form)?);
+            }
+            let Some((certificate, used)) = certificate(&hyps, &goal) else { break };
+            let form = match form {
+                Written::Light => 0,
+                Written::Short => 1,
+                Written::Open => 2,
+                Written::Normal => 3,
+            };
+            let facts = from.iter().map(|l| u32::try_from(d - 1 - l).unwrap_or(u32::MAX)).collect();
+            found = Some(Reason::Facts { form, facts, certificate });
+            if used.is_empty() && self.equal(ctx, goal_type)? {
+                return Ok(Some(Reason::Equal));
+            }
+            if used.len() == from.len() {
+                break;
+            }
+            from = used.into_iter().filter_map(|i| from.get(i).copied()).collect();
+        }
+        Ok(found)
     }
 
     /// At a call of `name`, which is the function itself or one on a circle of calls with it: `m' < m` and `0 <= m'` (8.1), each a
@@ -926,24 +1005,27 @@ const LAST_TESTS: usize = 16;
 /// Whether `goal` follows from `hyps` without `tests`, some of them, or with one or two of those. The kernel writes the tests of sums in
 /// front of a statement after it has proved what stands behind it, each because some proof needs it. So another proof may have been
 /// found without it, and the solver can lose a proof when it gets one more fact. What follows from some of the facts follows from all.
-fn proved_from_fewer(hyps: &[Fact], tests: &[usize], goal: &Fact) -> bool {
+fn proved_from_fewer(hyps: &[Fact], tests: &[usize], goal: &Fact) -> Option<Vec<usize>> {
     let with = |some: &[usize]| {
-        let taken = hyps.iter().enumerate().filter(|(i, _)| !tests.contains(i) || some.contains(i));
-        prove(&taken.map(|(_, h)| h.clone()).collect::<Vec<_>>(), goal)
+        let taken: Vec<usize> = (0..hyps.len()).filter(|i| !tests.contains(i) || some.contains(i)).collect();
+        let from = prove(&taken.iter().map(|i| hyps[*i].clone()).collect::<Vec<_>>(), goal)?;
+        Some(from.into_iter().map(|i| taken[i]).collect())
     };
     let last = &tests[tests.len().saturating_sub(LAST_TESTS)..];
-    !tests.is_empty()
-        && (with(&[])
-            || last.iter().rev().any(|t| with(&[*t]))
-            || (0..last.len()).rev().any(|i| last[..i].iter().rev().any(|t| with(&[*t, last[i]]))))
+    if tests.is_empty() {
+        return None;
+    }
+    with(&[])
+        .or_else(|| last.iter().rev().find_map(|t| with(&[*t])))
+        .or_else(|| (0..last.len()).rev().find_map(|i| last[..i].iter().rev().find_map(|t| with(&[*t, last[i]]))))
 }
 
 /// Asks the solver, first with the hypotheses nearest to the goal, then with about four
 /// times as many, and so on, last with all of them. The distance of a hypothesis is the
 /// number of steps from the goal through hypotheses that share an unknown. Dropping
 /// hypotheses only weakens what is assumed, so a proof from some of them is a proof; and
-/// the last attempt is the solver on all of them, so no proof is lost.
-fn prove(hyps: &[Fact], goal: &Fact) -> bool {
+/// the last attempt is the solver on all of them, so no proof is lost. The places of those that it was proved from.
+fn prove(hyps: &[Fact], goal: &Fact) -> Option<Vec<usize>> {
     let dist = distances(hyps, goal);
     let reach = |limit: usize| dist.iter().filter(|d| **d <= limit).count();
     let farthest = dist.iter().copied().filter(|d| *d != usize::MAX).max().unwrap_or(0);
@@ -958,9 +1040,9 @@ fn prove(hyps: &[Fact], goal: &Fact) -> bool {
             if n == hyps.len() {
                 break;
             }
-            let near: Vec<_> = hyps.iter().zip(&dist).filter(|(_, d)| **d <= limit).map(|(h, _)| h.clone()).collect();
-            if follows(&near, goal) {
-                return true;
+            let near: Vec<usize> = (0..hyps.len()).filter(|i| dist[*i] <= limit).collect();
+            if follows(&near.iter().map(|i| hyps[*i].clone()).collect::<Vec<_>>(), goal) {
+                return Some(near);
             }
             if limit == farthest {
                 break;
@@ -968,7 +1050,7 @@ fn prove(hyps: &[Fact], goal: &Fact) -> bool {
             wanted = n.saturating_mul(4);
         }
     }
-    follows(hyps, goal)
+    follows(hyps, goal).then(|| (0..hyps.len()).collect())
 }
 
 /// The distance of each hypothesis from the goal: 0 without unknowns, 1 when it shares one
@@ -1050,15 +1132,15 @@ mod tests {
     fn proofs_survive_the_selection() {
         let a = Number::Unknown;
         let chain: Vec<Fact> = (0..60).map(|i| lt(a(i), a(i + 1))).collect();
-        assert!(prove(&chain, &lt(a(20), a(23))));
-        assert!(prove(&chain, &lt(a(0), a(60))));
-        assert!(!prove(&chain, &lt(a(5), a(2))));
+        assert!(prove(&chain, &lt(a(20), a(23))).is_some());
+        assert!(prove(&chain, &lt(a(0), a(60))).is_some());
+        assert!(prove(&chain, &lt(a(5), a(2))).is_none());
         let apart: Vec<Fact> = (0..500).map(|i| lt(a(i), Number::Const(100))).collect();
         assert!(!follows(&apart, &lt(a(499), Number::Const(200))));
-        assert!(prove(&apart, &lt(a(499), Number::Const(200))));
-        assert!(!prove(&apart, &lt(a(499), Number::Const(50))));
+        assert!(prove(&apart, &lt(a(499), Number::Const(200))).is_some());
+        assert!(prove(&apart, &lt(a(499), Number::Const(50))).is_none());
         let mut absurd = chain;
         absurd.extend([lt(a(80), a(81)), lt(a(81), a(80))]);
-        assert!(prove(&absurd, &lt(a(90), a(91))));
+        assert!(prove(&absurd, &lt(a(90), a(91))).is_some());
     }
 }

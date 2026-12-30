@@ -698,7 +698,7 @@ fn every_step_says_only_what_follows() {
         }
         // Some of them are enough to find what is wrong.
         let some = left.iter().step_by(1 + left.len() / 24).copied().collect();
-        let r = Reader { bits, bytes: &[], given: given.iter().collect(), decided: vec![], vars: vec![], facts: vec![] };
+        let r = Reader { bits, bytes: &[], given: given.iter().collect(), decided: vec![], vars: vec![], facts: vec![], used: vec![] };
         let mut steps = Steps { r, random, worlds: some, count: [0; 64] };
         for i in 0..given.len() {
             steps.step(&[0, i as u8]);
@@ -723,7 +723,7 @@ fn every_step_says_only_what_follows() {
 fn a_step_needs_all_that_it_names() {
     let goal = Fact { rel: Rel::Lt, lhs: Number::Unknown(0), rhs: Number::Const(0), holds: true };
     let step = |vars: Vec<Var>, facts: Vec<Form>, bytes: &'static [u8]| {
-        let mut r = Reader { bits: 8, bytes, given: vec![&goal], decided: vec![], vars, facts };
+        let mut r = Reader { bits: 8, bytes, given: vec![&goal], decided: vec![], vars, facts, used: vec![] };
         r.step(0) == Some(false) && r.bytes.is_empty()
     };
     let x = Poly::var(0).expect("few");

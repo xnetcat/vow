@@ -17,6 +17,7 @@ use std::time::Duration;
 use common::{run_cmd, s, vow, Out, TempDir};
 use real::damage::{mutate, pools, rename, Rng, OPS};
 use real::terms::*;
+use vow_core::written::{Reason, Reasons};
 use vow_core::{Arm, AxiomDecl, CtorDecl, DataDecl, Decl, Ends, FnDecl, FnKind, Motive, Mult, Param, Sort, Span, Term, TermRef};
 use vow_recheck::Rechecker;
 
@@ -56,10 +57,20 @@ fn verdicts(out: &str) -> Vec<(String, String, String)> {
     out.lines().filter_map(one).collect()
 }
 
+/// Why each `auto` holds in those of `decls` that the second checker accepts.
+fn reasons(decls: &[Decl]) -> Reasons {
+    let mut second = Rechecker::new();
+    second.note_reasons();
+    for d in decls {
+        let _ = second.add(d);
+    }
+    second.reasons()
+}
+
 fn judge(tag: &str, decls: &[Decl]) -> Vec<(String, String, String)> {
     let dir = TempDir::new(tag);
     let file = dir.path("text.core");
-    let (bytes, left_out) = vow_core::written::write(decls);
+    let (bytes, left_out) = vow_core::written::write(decls, &reasons(decls));
     assert!(left_out.is_empty(), "{left_out:?}");
     std::fs::write(&file, bytes).expect("write");
     let r = check_file(&file);
@@ -501,7 +512,7 @@ fn large_and_deep_terms_end() {
 #[test]
 fn any_bytes_end() {
     let dir = TempDir::new("bytes");
-    let good = vow_core::written::write(&attacks()).0;
+    let good = vow_core::written::write(&attacks(), &Reasons::new()).0;
     let mut texts: Vec<Vec<u8>> = vec![Vec::new(), good[..11].to_vec(), b"vow-core 2\n".to_vec()];
     let mut rng = Rng(0xB17E);
     for i in 0..120 {
@@ -548,6 +559,45 @@ fn core_writes_a_file() {
     let bad = vow(&["core", s(&file), "-o", s(&dir.path("bad.core"))]);
     assert_eq!(bad.status, Some(1));
     assert!(bad.stderr.contains("E2002") && !dir.path("bad.core").exists(), "{}", bad.stderr);
+}
+
+/// The declarations of a program as the second checker gets them.
+fn declarations(file: &str) -> Vec<Decl> {
+    let p = real::Program { name: file.into(), sources: vec![real::read(&repo(file))], file: true };
+    real::elaborate(&p).unwrap_or_else(|| panic!("{file} does not parse")).decls
+}
+
+/// `vow core` has a reason for each `auto` that somebody can meet: the second checker found it on its way.
+#[test]
+fn every_auto_has_its_reason() {
+    fn autos(t: &TermRef, all: &mut HashSet<usize>) {
+        if matches!(**t, Term::Auto { .. }) {
+            all.insert(vow_core::written::address(t));
+        }
+        children(t).iter().for_each(|c| autos(c, all));
+    }
+    for file in ["examples/nat.vow", "examples/bank.vow"] {
+        let decls = declarations(file);
+        let mut all = HashSet::new();
+        decls.iter().for_each(|d| {
+            map_terms(d, &mut |t| {
+                autos(t, &mut all);
+                t.clone()
+            });
+        });
+        let reasons = reasons(&decls);
+        let known: HashSet<usize> = reasons.keys().map(|(at, _)| *at).filter(|at| all.contains(at)).collect();
+        let equal = reasons.values().filter(|r| **r == Reason::Equal).count();
+        let forms = |f: u8| reasons.values().filter(|r| matches!(r, Reason::Facts { form, .. } if *form == f)).count();
+        println!(
+            "{file}: {} of {} with a reason; {equal} equal, by form {:?}",
+            known.len(),
+            all.len(),
+            [forms(0), forms(1), forms(2), forms(3)]
+        );
+        assert!(all.len() > 100 && known.len() == all.len(), "{file}: {} of {} have a reason", known.len(), all.len());
+        assert!(equal > 0 && forms(0) > 0);
+    }
 }
 
 // ----- The rules -----
@@ -638,7 +688,7 @@ fn place(bytes: &[u8], what: &[u8]) -> usize {
 /// A declaration that cannot be read keeps its number, so that no later one gets it, and what a later one rests on is still said.
 #[test]
 fn an_unreadable_declaration_moves_nothing() {
-    let (mut bytes, _) = vow_core::written::write(&from_nothing());
+    let (mut bytes, _) = vow_core::written::write(&from_nothing(), &Reasons::new());
     let whole = verdicts(&report("whole", &bytes).stdout);
     assert!(whole.iter().any(|v| v.1 == "bad" && v.0 == "proved" && v.2 == "uses axioms"), "{whole:?}");
     // Past the first line and the names, then past the first declaration.
@@ -664,7 +714,7 @@ fn an_unreadable_declaration_moves_nothing() {
 /// A name stands for one declaration, and is no line of the report.
 #[test]
 fn names_that_mislead_are_refused() {
-    let (bytes, _) = vow_core::written::write(&from_nothing());
+    let (bytes, _) = vow_core::written::write(&from_nothing(), &Reasons::new());
     let mut twice = bytes.clone();
     let (at, no) = (place(&bytes, b"\x01\0\0\0P"), place(&bytes, b"\x02\0\0\0No"));
     twice.splice(at..at + 5, bytes[no..no + 6].iter().copied());
@@ -672,7 +722,7 @@ fn names_that_mislead_are_refused() {
     assert_eq!(r.status, Some(2), "{}", r.stdout);
     assert!(!r.stdout.contains("proved bad"), "{}", r.stdout);
     for bad in ["bad\nproved x", "bad: uses axioms", "a b", "a\r", "a\u{7f}", "a\u{85}", "\u{202e}a"] {
-        let (bytes, _) = vow_core::written::write(&[data(bad, vec![], Sort::Type(0), vec![])]);
+        let (bytes, _) = vow_core::written::write(&[data(bad, vec![], Sort::Type(0), vec![])], &Reasons::new());
         let r = report("name", &bytes);
         assert_eq!(r.status, Some(2), "{bad:?}: {}", r.stdout);
         assert!(!r.stdout.contains("proved x") && !r.stdout.contains("proved bad"), "{bad:?}: {}", r.stdout);

@@ -78,6 +78,21 @@ type tt.Got : Own { got(t: tt.Tree, at: i64) }
 fn tt.Got.bad() -> tt.Got { tt.Got.got(tt.Tree.done, -1) }
 // What the rules here do not know.
 fn tt.Got.alien(what: i64, at: i64) -> tt.Got { tt.Got.got(tt.Tree.alien(what), at) }
+// The place behind the reason of an `auto`.
+fn tt.behind_reason(ref s: Str, at: i64) -> i64 {
+  let kind = tt.u8(s, at);
+  if kind == 0 || kind == 1 {
+    at +% 1
+  } else if kind == 2 {
+    let form = tt.u8(s, tt.move(at, 1));
+    let facts = tt.u32(s, tt.move(at, 2));
+    let bytes = if form < 0 || 3 < form || facts < 0 { -1 } else { tt.move(at, 6 +% facts * 4) };
+    let length = tt.u32(s, bytes);
+    if length < 0 { -1 } else { tt.move(bytes, 4 +% length) }
+  } else {
+    -1
+  }
+}
 
 rec {
   fn tt.Names.term(depth: i64, ref s: Str, ref n: tt.Names, at: i64) -> tt.Got decreases depth {
@@ -165,6 +180,8 @@ rec {
         tt.Got.alien(13, tt.move(tt.move(a, 4), l))
       } else if tag == 14 {
         tt.Got.alien(14, tt.move(a, 8))
+      } else if tag == 15 {
+        tt.Got.alien(15, tt.behind_reason(s, a))
       } else if tag == 16 {
         let b = tt.Names.pass(depth - 1, s, n, tt.move(a, 4), tt.u32(s, a), 5, 2);
         let b = tt.Names.pass(depth - 1, s, n, b, 1, 0, 1);
@@ -607,7 +624,7 @@ fn tt.starts(ref s: Str, ref with_: Str, i: i64) -> Bool where 0 <= i decreases 
 }
 fn tt.header(ref s: Str) -> tt.Header {
   let n = tt.Names.names(vec.new(Str), vec.new(i64));
-  if tt.starts(s, "vow-core 1\n", 0) {
+  if tt.starts(s, "vow-core 2\n", 0) {
     tt.read_names(s, n, map.new(), 15, tt.u32(s, 11))
   } else {
     tt.Header.header(n, -1)

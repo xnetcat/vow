@@ -221,7 +221,7 @@ Both checkers have accepted them then. Nothing in the file refers to another fil
 
 | What | Bytes |
 |---|---|
-| file | `vow-core 1` and a line feed; `u32 n, name..`; `u32 n, declaration..` |
+| file | `vow-core 2` and a line feed; `u32 n, name..`; `u32 n, declaration..` |
 | name | `u32 n`, and the bytes. The reader in Vow refuses a file with a name twice, or with a name that has a byte outside of `!` to `~`, or `:`. Elsewhere `name` is a `u32`, a place in this table |
 | declaration | `u32` length of the rest, a byte for the kind, and what follows below |
 | 0 data | name, params, sort, 0 or 1 and two `i64` (the ends of its numbers), `u32 n`, and for each constructor its name `T.c` and params |
@@ -250,10 +250,22 @@ Terms are a byte and their parts. Variables are numbers: 0 is the innermost.
 | 11 | `Eq.elim` | type, left, right, motive, proof, base |
 | 12 | `match` | bits (1 `with h`, 2 borrows), name of `h`, value, its type, name and type of the motive, `u32 n`, and for each constructor in order: its name, `u32 n` marks and names, body |
 | 13, 14 | text, floating-point number | `u32 n` and bytes; `u64` |
-| 15 to 20 | `auto`, a loop, `continue`, `break`, a field, an argument that was left out | see `crates/core/src/written.rs`; the reader in Vow skips such a declaration by its length |
+| 15 | `auto` | its reason |
+| 16 to 20 | a loop, `continue`, `break`, a field, an argument that was left out | see `crates/core/src/written.rs`; the reader in Vow skips such a declaration by its length |
 | 21 | not finished by the kernel | nothing |
 
-A change of the format changes the number in the first line. A test in `crates/core` compares version 1 byte by byte.
+The reason of an `auto` is what the second checker found (`crates/recheck/src/decide.rs`):
+
+| Byte | The goal holds because | What follows |
+|---:|---|---|
+| 0 | this is not known: the second checker did not get here, or the declaration is a builtin | nothing |
+| 1 | its two sides are equal by definition | nothing |
+| 2 | it follows from the types of some variables, by arithmetic | the form in which types are read, `u32 n` and as many `u32` variables, `u32 n` and as many bytes of certificate |
+
+The form is 0 for a type as it stands, 1 and 2 for a type that is computed but for some calls, 3 for the normal form. The certificate counts the variables from 1; 0 is the
+opposite of the goal. Its steps are the table in `crates/recheck/src/certificate.rs`.
+
+A change of the format changes the number in the first line. Version 1 had no reasons. A test in `crates/core` compares version 2 byte by byte.
 
 ## Where the language stood in the way
 

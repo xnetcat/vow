@@ -109,6 +109,7 @@ use std::rc::Rc;
 
 use vow_core::builtins::*;
 use vow_core::later::Later;
+use vow_core::written::Reasons;
 use vow_core::{
     AxiomDecl, CtorDecl, DataDecl, Decl, Diag, Ends, ExternDecl, FnDecl, FnKind, Lends, Link, Mult, Name, Param, RecDecl, Sort, Span, Term,
     TermRef, TypeConstDecl,
@@ -266,6 +267,16 @@ impl Rechecker {
     /// The builtins of LANGUAGE.md 5.2.
     pub fn new() -> Self {
         Rechecker { core: Core::new() }
+    }
+
+    /// From here on this rechecker notes why each `auto` that it accepts holds, for [`Rechecker::reasons`].
+    pub fn note_reasons(&mut self) {
+        self.core.globals.reasons = Some(Default::default());
+    }
+
+    /// The reasons that were noted so far. The addresses in them are those of terms in the declarations that [`Rechecker::add`] was given.
+    pub fn reasons(&mut self) -> Reasons {
+        self.core.globals.reasons.as_ref().map(|r| r.take()).unwrap_or_default()
     }
 
     /// How many steps the body of the last function took, for tests.

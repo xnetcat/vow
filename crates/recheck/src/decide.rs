@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
-use crate::certificate::proves;
+use crate::certificate::{proves, proves_from};
 use crate::env::Fast;
 use crate::numbers::Fact;
 
@@ -51,6 +51,14 @@ pub(crate) fn follows(hyps: &[Fact], goal: &Fact) -> bool {
         d.answers.entry(key).or_default().push(Answer { hyps: hyps.into(), goal: goal.clone(), follows });
     });
     follows
+}
+
+/// A certificate for `goal`, and the places of the facts in `hyps` that it names.
+pub(crate) fn certificate(hyps: &[Fact], goal: &Fact) -> Option<(Vec<u8>, Vec<usize>)> {
+    let asked: Vec<vow_arith::Fact> = hyps.iter().map(Fact::asked).collect();
+    let certificate = vow_arith::certificate(&asked, &goal.asked())?;
+    let used = proves_from(64, hyps, goal, &certificate)?;
+    Some((certificate, used))
 }
 
 #[cfg(test)]

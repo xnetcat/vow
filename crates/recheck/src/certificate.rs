@@ -108,16 +108,26 @@ struct Reader<'a> {
     decided: Vec<(Fact, bool)>,
     vars: Vec<Var>,
     facts: Vec<Form>,
+    /// The places of the facts that it named.
+    used: Vec<usize>,
 }
 
 /// Whether `certificate` shows that `goal` holds for all numbers of `bits` bits for which `facts` do.
 pub fn proves(bits: u32, facts: &[Fact], goal: &Fact, certificate: &[u8]) -> bool {
+    proves_from(bits, facts, goal, certificate).is_some()
+}
+
+/// [`proves`], with the places of the facts that the certificate names.
+pub(crate) fn proves_from(bits: u32, facts: &[Fact], goal: &Fact, certificate: &[u8]) -> Option<Vec<usize>> {
     if !(2..=64).contains(&bits) {
-        return false;
+        return None;
     }
     let given = [goal].into_iter().chain(facts).collect();
-    let mut r = Reader { bits, bytes: certificate, given, decided: Vec::new(), vars: Vec::new(), facts: Vec::new() };
-    r.whole(0).is_some() && r.bytes.is_empty()
+    let mut r = Reader { bits, bytes: certificate, given, decided: Vec::new(), vars: Vec::new(), facts: Vec::new(), used: Vec::new() };
+    r.whole(0).filter(|()| r.bytes.is_empty())?;
+    r.used.sort_unstable();
+    r.used.dedup();
+    Some(r.used)
 }
 
 impl Reader<'_> {
@@ -278,7 +288,8 @@ impl Reader<'_> {
         match self.byte()? {
             GOAL => {
                 let i = self.size()?;
-                (i > 0 && self.given.get(i) == self.given.first()).then_some(())
+                self.used.push(i.checked_sub(1)?);
+                (self.given.get(i) == self.given.first()).then_some(())
             }
             CASE => {
                 let i = self.size()?;
@@ -309,9 +320,12 @@ impl Reader<'_> {
     }
 
     /// What fact `i` says in this case: the goal, that it does not hold, for 0, and behind the facts the conditions that were decided.
-    fn given_form(&self, i: usize) -> Option<Said> {
+    fn given_form(&mut self, i: usize) -> Option<Said> {
         let (mut said, after) = match self.given.get(i) {
-            Some(f) => (says(self.bits, f, i > 0)?, 0),
+            Some(f) => {
+                self.used.extend(i.checked_sub(1));
+                (says(self.bits, f, i > 0)?, 0)
+            }
             None => {
                 let n = i.checked_sub(self.given.len())?;
                 let (c, value) = self.decided.get(n)?;
