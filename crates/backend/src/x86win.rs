@@ -633,7 +633,7 @@ mod tests {
     fn a_program_calls_only_libraries() {
         let mut asm = Asm::default();
         asm.bytes(&[0x0F, 0x05]);
-        start(&mut asm, &Uses::default(), Settings { most_memory: None }, 0);
+        start(&mut asm, &Uses::default(), Settings { most_memory: None }, 0, false);
         asm.bytes(&[0x0F, 0x05]);
     }
 
@@ -661,7 +661,7 @@ mod tests {
         for has in [lang::Has::NOTHING, lang::Has::ALL] {
             let mut asm = Asm::default();
             let uses = Uses::default();
-            start(&mut asm, &uses, Settings { most_memory: None }, 0);
+            start(&mut asm, &uses, Settings { most_memory: None }, 0, false);
             let w = used(&mut asm);
             let module = lang::Module::read(text(), has);
             let names = module.names();

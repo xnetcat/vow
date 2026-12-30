@@ -1,5 +1,7 @@
 //! Programs as libraries for C (docs/FFI.md): `vow build --emit obj|lib|shared`. The callers are compiled and linked by the
 //! tools of the system, which so also read the files.
+// Some tests are for the tools of Unix.
+#![cfg_attr(windows, allow(dead_code))]
 
 mod common;
 use common::*;
@@ -202,7 +204,9 @@ fn other_languages_call_the_example_on_windows() {
     let cl = |arguments: &str| {
         let lines = format!("@call \"{}\" >nul\r\n@cl /nologo /W4 /WX /MD {arguments} /link /WX\r\n", start.display());
         std::fs::write(dir.path("cl.bat"), lines).expect("write");
-        done(Command::new("cmd").args(["/d", "/c", "cl.bat"]).current_dir(dir.path("")));
+        // With the PATH of Cargo the one that this makes would be longer than a line for `cmd` may be.
+        let system = std::env::var("SystemRoot").expect("a directory of the system");
+        done(Command::new("cmd").args(["/d", "/c", "cl.bat"]).current_dir(dir.path("")).env("PATH", format!("{system}\\System32")));
     };
     std::fs::copy(example("main.c"), dir.path("main.c")).expect("copy");
     for (kind, with) in [("obj", "series.obj"), ("lib", "series.lib"), ("shared", "series.dll.lib")] {
@@ -233,6 +237,36 @@ for _ in range(3000):
     rustc.args(["--edition", "2021", "-l", "static=series", "-L"]).arg(dir.path("")).arg(example("main.rs"));
     done(rustc.arg("-o").arg(&rust));
     says(&mut Command::new(rust));
+}
+
+/// An exception of C++ from a function that a library calls ends the process at the library: nobody could go on with a lock that stays closed.
+#[cfg(windows)]
+#[test]
+fn an_exception_does_not_pass_through_a_library() {
+    let dir = TempDir::new("exception");
+    std::fs::write(dir.path("throw.cpp"), "extern \"C\" void thrower(void) { throw 1; }\n").expect("write");
+    let line = beside(&dir, "throw", &dir.path("throw.cpp"));
+    std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\n{line}")).expect("write");
+    let src =
+        "extern \"C\" proc t.thrower() = \"throw\" \"thrower\";\nexport proc t.go() -> i64 { print_line(\"goes\"); t.thrower(); 1 }\n";
+    std::fs::write(dir.path("t.vow"), src).expect("write");
+    let main = "#include \"t.h\"\n#include <stdio.h>\nint main() { try { t_go(); } catch (...) { puts(\"caught\"); } return 0; }\n";
+    std::fs::write(dir.path("main.cpp"), main).expect("write");
+    for kind in ["obj", "shared"] {
+        for options in [&[][..], &["--no-opt"]] {
+            let library = emit("windows-x86_64", &dir, "t.vow", kind, options);
+            let exe = c::program(
+                "windows-x86_64",
+                &dir.path(""),
+                kind,
+                &[&dir.path("main.cpp"), &library, &dir.path("throw.dll")],
+                &["-fexceptions"],
+            );
+            let out = run_cmd(&mut Command::new(exe), TIME);
+            let says = "an exception or a longjmp of C reached a call of the program\n";
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "goes\n", says), "{kind} {options:?}");
+        }
+    }
 }
 
 /// Two libraries in one process have nothing to do with each other, also where one is called while the other runs. The

@@ -139,7 +139,7 @@ fn mixed(types: &[Type]) -> Vec<(String, bool)> {
 
 /// One library and one program with `count` signatures, and what the program prints.
 fn case(seed: u64, count: usize) -> (String, String, String) {
-    let r = &mut Random(seed * 0x9E37_79B9_7F4A_7C15 + 1);
+    let r = &mut Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1));
     let mut c = String::from("static long long seen;\nstatic void see(long long n) { n %= 1000003; if (n < 0) n += 1000003; seen = (seen * 31 + n) % 1000003; }\nlong long told(void) { return seen; }\n");
     let mut vow = String::from("import \"std/float.vow\";\nextern \"C\" proc t.told() -> i64 = \"test\" \"told\";\nfn see(h: i64, n: i64) -> i64 {\n  let n = i64.rem(n, 1000003);\n  i64.rem(i64.add(i64.mul(h, 31), if n < 0 { i64.add(n, 1000003) } else { n }), 1000003)\n}\n");
     let (mut main, mut expected) = (String::new(), String::new());
@@ -240,11 +240,11 @@ fn check(seed: u64) {
     std::fs::write(dir.path("test.c"), source).expect("write");
     std::fs::write(dir.path("p.vow"), src).expect("write");
     // Without optimisation C keeps all in memory, and with it in registers.
-    let line = c::library(&dir.0, "test", &dir.path("test.c"), &[if seed % 2 == 0 { "-O0" } else { "-O2" }, "-w"]);
+    let line = c::library(&dir.0, "test", &dir.path("test.c"), &[if seed.is_multiple_of(2) { "-O0" } else { "-O2" }, "-w"]);
     std::fs::write(dir.path("vow.pkg"), format!("package t\nversion 0.1.0\nffi\n{line}")).expect("write");
     for target in c::targets() {
         let exe = dir.path(&format!("p-{target}"));
-        let options: &[&str] = if seed % 3 == 0 { &["--no-opt"] } else { &[] };
+        let options: &[&str] = if seed.is_multiple_of(3) { &["--no-opt"] } else { &[] };
         let out = vow(&[&["build", "--target", target, "-o", s(&exe), s(&dir.path("p.vow"))], options].concat());
         assert_eq!(out.status, Some(0), "{target} {seed}: {}{}", out.stdout, out.stderr);
         let out = run_cmd(&mut c::command(target, &exe), Duration::from_secs(60));

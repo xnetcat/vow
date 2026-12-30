@@ -34,11 +34,11 @@ $ vow run count.vow
 
 `examples/sqlite` uses the SQLite of the system, and `examples/cocoa` opens a window on macOS.
 
-| | macOS | Linux | WebAssembly |
-|---|---|---|---|
-| Functions of C | yes | with the C library of GNU | `E3900` |
-| Messages of Objective-C | yes | refused | `E3900` |
-| Together with `spawn`, `par let` and channels | yes | refused | |
+| | macOS | Linux | Windows | WebAssembly |
+|---|---|---|---|---|
+| Functions of C | yes | with the C library of GNU | yes | `E3900` |
+| Messages of Objective-C | yes | refused | refused | `E3900` |
+| Together with `spawn`, `par let` and channels | yes | refused | yes | |
 
 ## What is assumed
 

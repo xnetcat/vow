@@ -702,7 +702,15 @@ fn the_example_of_the_guide() {
     let guide = std::fs::read_to_string(root().join("docs/FFI.md")).expect("read");
     let blocks: Vec<&str> = guide.split("```").skip(1).step_by(2).filter_map(|b| b.strip_prefix("text\n")).collect();
     let dir = TempDir::new("ffi");
-    std::fs::write(dir.path("vow.pkg"), blocks[0]).expect("write");
+    // Windows has no zlib.
+    let crc =
+        "unsigned long crc32(unsigned long h, const unsigned char *p, unsigned n) {\n    h = ~h;\n    while (n--) {\n        h ^= *p++;\n\
+               \x20       for (int k = 0; k < 8; k++) h = h >> 1 ^ (h & 1 ? 0xEDB88320u : 0);\n    }\n    return ~h;\n}\n";
+    std::fs::write(dir.path("z.c"), crc).expect("write");
+    let line = if cfg!(windows) { c::library(&dir.0, "z", &dir.path("z.c"), &[]) } else { String::new() };
+    let manifest =
+        if cfg!(windows) { blocks[0].replace(blocks[0].lines().last().expect("a line"), line.trim_end()) } else { blocks[0].to_string() };
+    std::fs::write(dir.path("vow.pkg"), manifest).expect("write");
     std::fs::write(dir.path("count.vow"), blocks[1]).expect("write");
     let out = vow(&["run", s(&dir.path("count.vow"))]);
     assert_eq!((out.status, &out.stderr[..]), (Some(0), ""));
@@ -769,7 +777,7 @@ fn the_example_with_sqlite() {
 #[test]
 fn the_example_with_a_window() {
     let main = root().join("examples/cocoa/main.vow");
-    if SYSTEM == "linux" {
+    if SYSTEM != "macos" {
         let out = vow(&["check", s(&main)]);
         assert_eq!(out.status, Some(0), "{}", out.stderr);
         return;
