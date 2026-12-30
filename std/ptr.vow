@@ -5,3 +5,8 @@
 // `ref p: ptr.To(T)` is `const T *p` in C. `p: ptr.To(T)` that the function gives back is `T *p`, and C finds the new value there.
 
 type ptr.To(T: Type) : Own { to(value: T) }
+
+// A result that C gets in parts: `-> ptr.Parts(R)` for a type `R` with one constructor (docs/FFI.md, "Results in parts"). A value that the
+// function took and gives back, in a field with the name and the type of the parameter, stays valid in C.
+
+type ptr.Parts(T: Own) : Own { parts(value: T) }

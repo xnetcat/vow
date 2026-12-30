@@ -17,6 +17,8 @@ static geo_Path *held;
 static void taker(void *data, int64_t i) { (void)data; (void)i; geo_free(held); }
 static void pusher(void *data, int64_t i) { (void)data; (void)i; geo_push(held, (geo_Point){0, 0}); }
 static void reader(void *data, int64_t i) { *(int64_t *)data = i * 100 + geo_points(held); }
+static void looker(void *data, int64_t i) { (void)data; (void)i; geo_points(held); }
+static void freer(void *data, int64_t i) { (void)i; geo_vec_Vec_i64_free(data); }
 static void writer(void *data, int64_t i) { geo_fill(i, data, 0); }
 static void summer(void *data, int64_t i) { printf("%ld\n", (long)geo_sum(i, data)); }
 static void other(void *data, int64_t i) { (void)i; int64_t v[2] = {1, 2}; *(int64_t *)data = geo_sum(2, v); }
@@ -62,6 +64,44 @@ static void at_the_edge(void) {
     }
 }
 
+/* A result over 16 bytes is written to a place of the caller. There the function writes no more than the result, and on x86-64 it
+   returns where that is, which a compiler may rely on. */
+static void places(void) {
+    struct { int64_t before; geo_Twenty r; int32_t after; } s = {-1, {0, 0, 0, 0, 0}, -1};
+#ifdef __x86_64__
+    void *(*twenty)(void *, int64_t);
+    memcpy(&twenty, &(geo_Twenty (*)(int64_t)){geo_twenty}, sizeof twenty);
+    if (twenty(&s.r, 5) != &s.r) puts("the place is lost");
+#else
+    s.r = geo_twenty(5);
+#endif
+    if (s.before != -1 || s.after != -1 || s.r.a != 5 || s.r.e != 9) puts("written beside a result");
+}
+
+/* Numbers of fewer bytes behind a pointer have their sign, and nothing beside them is written. */
+static void narrow(void) {
+    struct { geo_Narrow n; int32_t after[2]; } s = {{-1, -2, -3, -4, -5}, {-7, -8}};
+    printf("%ld ", (long)geo_narrow(&s.n));
+    s.n = (geo_Narrow){1, 2, 3, 4, 5};
+    geo_swapped(&s.n);
+    printf("%d %d %d %d %d %d %d\n", s.n.a, s.n.b, s.n.c, s.n.d, s.n.e, s.after[0], s.after[1]);
+}
+
+/* Arrays that are beside each other share nothing, and each has its own length. */
+static void neighbours(void) {
+    struct { int64_t len[1]; uint8_t data[5]; uint8_t more[3]; } s = {{7}, {0, 0, 0, 0, 0}, {1, 2, 3}};
+    printf("%ld ", (long)geo_lengths(1, s.len, 5, s.data));
+    geo_mask(3, s.more, 5, s.data, 1, s.len);
+    printf("%d %d\n", s.data[0], s.more[0]);
+}
+
+static void wide(void) {
+    __int128 b = -((__int128)3 << 70) + 5;
+    uint64_t a = UINT64_MAX;
+    geo_i128 r = geo_wide((geo_u64){(int64_t)a}, (geo_i128){(int64_t)(b >> 64), (int64_t)b});
+    if ((__int128)((unsigned __int128)r.high << 64 | (uint64_t)r.low) != b + a) puts("a wide number is another one");
+}
+
 int main(int argc, char **argv) {
     const char *wrong = argc > 1 ? argv[1] : "";
 #define WRONG(name) if (strcmp(wrong, name) == 0)
@@ -88,6 +128,12 @@ int main(int argc, char **argv) {
     WRONG("odd element") { v[0] = 2; v[1] = 4; v[2] = 5; geo_evens(3, v); }
     WRONG("overlap") geo_add_to(3, v, v + 2);
     WRONG("array read twice inside") geo_during(3, v, summer, v);
+    WRONG("overlap of a byte") { uint8_t *u = (uint8_t *)v; geo_mask(3, u, 4, u + 2, 0, NULL); }
+    WRONG("overlap of a byte at the end") { uint8_t *u = (uint8_t *)v; geo_mask(3, u + 3, 4, u, 0, NULL); }
+    WRONG("overlap of two kinds") { geo_mask(0, NULL, 5, (uint8_t *)v + 7, 1, v); }
+    WRONG("used while it is changed") { held = geo_path(); geo_change(held, looker, NULL); }
+    WRONG("freed inside") { geo_vec_Vec_i64 *u = geo_squares(3); geo_lent_row(u, freer, u); }
+    WRONG("wrapped") { geo_vec_Vec_i64 *u = geo_squares(3); geo_wrap(u); geo_vec_Vec_i64_size(u); }
     WRONG("swap") { int64_t u[3]; geo_swap(3, v, u); }
     WRONG("lose") geo_lose(3, v);
     WRONG("lose nothing") geo_lose(0, v);
@@ -171,6 +217,22 @@ int main(int argc, char **argv) {
     printf("%ld %d\n", (long)geo_vec_Vec_i64_size(none), geo_vec_Vec_i64_data(none) != NULL);
     geo_vec_Vec_i64_free(none);
     at_the_edge();
+    places();
+    narrow();
+    neighbours();
+    wide();
+    /* Without its test, a function takes what is wrong. */
+    printf("%ld %d\n", (long)geo_even_unchecked(-3), geo_small_unchecked(120).a);
+    geo_Wrap *wrap = geo_wrap(geo_squares(4));
+    sq = geo_unwrap(wrap);
+    p = geo_path();
+    geo_push(p, a);
+    geo_Halves *halves = geo_both_of(p, geo_path());
+    double back = 0;
+    printf("%ld %ld %g ", (long)geo_vec_Vec_i64_size(sq), (long)geo_count(halves), geo_turn(3, &back));
+    printf("%g\n", back);
+    geo_vec_Vec_i64_free(sq);
+    geo_drop(halves);
     int fourth = 4;
     if (geo_even(-4) != -4) abort();
     geo_fun_Proc_i64_i64 *hook = geo_hook(odd, &fourth);

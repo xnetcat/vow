@@ -70,6 +70,8 @@ pub fn build(
     let interface = vow_lower::c_interface(env);
     let functions = library_functions(&interface);
     if functions.is_empty() {
+        // An `export` that C cannot have is not in the interface, and this says why.
+        vow_lower::lower_library_counted(checked.given())?;
         return Err(vec![Diag::new(
             codes::E_NO_EXPORTS,
             Span::NONE,
@@ -192,6 +194,15 @@ private protected public register reinterpret_cast requires restrict return shor
 struct switch template this thread_local throw true try typedef typeid typename typeof typeof_unqual union unsigned using virtual \
 void volatile wchar_t while xor xor_eq NULL EOF char8_t char16_t char32_t contract_assert linux unix i386 ";
 
+/// The macros with small letters that stand for something in the headers of C and POSIX, wherever they stand (`errno` is a call, `si_pid`
+/// a way through a union), and are no words. From `cc -dM -E` for all of them.
+const MACROS: &str = " alignas alignof basename complex imaginary d_fileno environ errno h_addr h_errno ifa_broadaddr ifa_dstaddr ifc_buf \
+ifc_req ifr_addr ifr_bandwidth ifr_broadaddr ifr_data ifr_dstaddr ifr_flags ifr_hwaddr ifr_ifindex ifr_map ifr_metric ifr_mtu ifr_name \
+ifr_netmask ifr_newname ifr_qlen ifr_slave math_errhandling msg_cbytes noreturn s6_addr s6_addr16 s6_addr32 sa_handler sa_sigaction \
+sched_priority si_addr si_addr_lsb si_arch si_band si_call_addr si_fd si_int si_lower si_overrun si_pid si_pkey si_ptr si_status \
+si_stime si_syscall si_timerid si_uid si_upper si_utime si_value sigev_notify_attributes sigev_notify_function signgam st_atime st_ctime \
+st_mtime st_birthtime stderr stdin stdout ";
+
 /// What the headers define that the one of a library includes.
 const HEADERS: &str = " size_t ptrdiff_t max_align_t nullptr_t offsetof \
 int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t intptr_t uintptr_t intmax_t uintmax_t \
@@ -204,14 +215,20 @@ fn is_in_a_header(name: &str) -> bool {
     limit && !name.contains(|c: char| c.is_ascii_lowercase()) || HEADERS.split_whitespace().any(|n| n == name)
 }
 
-/// `name` for a parameter in C that no other of the same function has.
+/// Whether some header of C may define `name` as a macro. A name without small letters is one by custom (`I`, `M_PI`, `EOF`, `BUFSIZ`),
+/// and the host may have its own.
+fn may_be_a_macro(name: &str) -> bool {
+    !name.contains(|c: char| c.is_ascii_lowercase()) || MACROS.contains(&format!(" {name} "))
+}
+
+/// `name` for a parameter or a field in C that nothing else there has.
 fn parameter(name: &str, taken: &mut BTreeSet<String>) -> String {
     let mut c: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     // Names that start with `_` belong to the compilers, and Apple's defines two dozen numbers that start with `TARGET_`.
     if !c.starts_with(|c: char| c.is_ascii_alphabetic()) || c.starts_with("TARGET_") {
         c.insert(0, 'p');
     }
-    while WORDS.contains(&format!(" {c} ")) || is_in_a_header(&c) || !taken.insert(c.clone()) {
+    while WORDS.contains(&format!(" {c} ")) || is_in_a_header(&c) || may_be_a_macro(&c) && !c.ends_with('_') || !taken.insert(c.clone()) {
         c.push('_');
     }
     c
@@ -264,6 +281,10 @@ impl TypeNames {
         }
         interface.types.iter().filter_map(|(_, t)| t.as_ref()).for_each(|t| structs(t, &mut all));
         TypeNames { handles, structs: all.into_iter().map(|s| (s.clone(), name(&s.name))).collect() }
+    }
+
+    fn all(&self) -> BTreeSet<String> {
+        self.handles.iter().chain(self.structs.iter().map(|(_, n)| n)).cloned().collect()
     }
 
     fn handle(&self, n: usize) -> &str {
@@ -356,12 +377,13 @@ fn declare_structs(guard: &str, types: &TypeNames, out: &mut String) {
     );
     for (s, name) in &types.structs {
         let _ = write!(out, "\n/* {} */\ntypedef struct {name} {{\n", quoted(&s.name));
-        // A field hides nothing, but must not be a word of C or a macro.
-        let mut taken = BTreeSet::new();
+        // A field must not be a word of C or a macro, and in C++ not have the name of a type of another one.
+        let mut taken = types.all();
         let fields: Vec<(String, u32)> =
             s.fields.iter().zip(s.offsets()).map(|((field, _), (at, _))| (parameter(field, &mut taken), at)).collect();
-        for ((_, t), (field, _)) in s.fields.iter().zip(&fields) {
-            let _ = writeln!(out, "    {};", types.declare(t, field));
+        for ((vow, t), (field, _)) in s.fields.iter().zip(&fields) {
+            let other = if **vow == **field { String::new() } else { format!(" /* `{}` */", quoted(vow)) };
+            let _ = writeln!(out, "    {};{other}", types.declare(t, field));
         }
         let size = CType::Struct(s.clone()).size_align().0;
         let _ = write!(out, "}} {name};\n{check}(sizeof({name}) == {size});\n");
@@ -441,7 +463,7 @@ fn declare_parameter(p: &CParam, tests: bool, types: &TypeNames, taken: &mut BTr
 /// The declaration of one function, below a comment with what the caller has to know.
 fn prototype(sig: &CSig, tests: bool, symbol: &str, types: &TypeNames) -> String {
     // A parameter hides the type with its name from those behind it.
-    let mut taken: BTreeSet<String> = types.handles.iter().chain(types.structs.iter().map(|(_, n)| n)).cloned().collect();
+    let mut taken = types.all();
     let mut notes = vec![format!("`{}`", sig.name)];
     let mut params: Vec<String> = sig.params.iter().map(|p| declare_parameter(p, tests, types, &mut taken, &mut notes)).collect();
     let mut ret = "void ".to_string();
@@ -498,8 +520,8 @@ mod tests {
         let names = ["int", "int_", "x'", "_a", "n", "n", "ü"].map(|n| parameter(n, &mut taken));
         assert_eq!(names, ["int_", "int__", "x_", "p_a", "n", "n_", "p_"]);
         assert_eq!(
-            ["linux", "size_t", "INT8_MAX", "INT_FAST16_WIDTH", "max"].map(|n| parameter(n, &mut taken)),
-            ["linux_", "size_t_", "INT8_MAX_", "INT_FAST16_WIDTH_", "max"]
+            ["linux", "size_t", "INT8_MAX", "INT_FAST16_WIDTH", "max", "I", "M_PI", "errno", "X_"].map(|n| parameter(n, &mut taken)),
+            ["linux_", "size_t_", "INT8_MAX_", "INT_FAST16_WIDTH_", "max", "I_", "M_PI_", "errno_", "X_"]
         );
     }
 

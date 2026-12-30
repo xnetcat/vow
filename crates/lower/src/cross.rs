@@ -344,7 +344,13 @@ impl Lowerer<'_> {
         }
 
         let ret = ir(inner.ret);
-        let made = s.bind(ret, call(target, args));
+        let (mut made, mut ret) = (s.bind(ret, call(target, args)), ret);
+        if sig.wrapped {
+            let (parts, inside) = self.pointed(ret, span)?;
+            let v = s.cx.fresh(inside);
+            s.open(vec![(made, parts, vec![v])]);
+            (made, ret) = (Expr::Local(v), inside);
+        }
         let values: Vec<(Expr, Ty)> = if sig.record {
             let Ty::Data(tid) = ret else { return Err(internal(span, "a result in several parts has another representation")) };
             if self.insts[tid.0 as usize].boxed.iter().flatten().any(|b| *b) {
@@ -456,13 +462,13 @@ impl Lowerer<'_> {
         Ok(out)
     }
 
-    /// The instance of `ptr.To` that `ty` is, and the type of what is inside.
+    /// The instance of `ptr.To` or `ptr.Parts` that `ty` is, and the type of what is inside.
     fn pointed(&self, ty: Ty, span: Span) -> LResult<(TypeId, Ty)> {
         match ty {
             Ty::Data(t) if self.types[t.0 as usize].ctors.len() == 1 && self.types[t.0 as usize].ctors[0].fields.len() == 1 => {
                 Ok((t, self.types[t.0 as usize].ctors[0].fields[0]))
             }
-            _ => Err(internal(span, "a `ptr.To` has another representation")),
+            _ => Err(internal(span, "a type of `std/ptr.vow` has another representation")),
         }
     }
 
@@ -721,7 +727,7 @@ impl FnTable {
                             fb.seqs(steps, block.clone())
                         });
                         let ours = both(lt(p.clone(), prim(PrimOp::MemSize, Vec::new())), lt(int(0), end.clone()));
-                        let clashes = call(clash, vec![load(int(head)), p.clone(), end, block, n.clone(), int(changed.into())]);
+                        let clashes = call(clash, vec![load(int(head)), p.clone(), end, n.clone(), int(changed.into()), int(0)]);
                         let found = fb.let_(Ty::I64, if_(ours, int(2), clashes, Ty::I64), |_, k| {
                             let shared = if_(eq(k.clone(), int(1)), int(0), copied, Ty::I64);
                             if_(eq(k, int(0)), listed, shared, Ty::I64)
@@ -734,21 +740,21 @@ impl FnTable {
         })
     }
 
-    /// `rt.c_clash(node, start, end, block, n, changed) -> I64`: 1 if an array from `node` on shares memory with this one and one of
-    /// the two is changed, otherwise 2 if one is at the same place with another length, and otherwise 0.
+    /// `rt.c_clash(node, start, end, n, changed, 0) -> I64`: 1 if an array from `node` on shares memory with this one and one of the two
+    /// is changed, otherwise 2 if one starts at the same place with another length, and otherwise 0. The addresses of the blocks say
+    /// nothing: the elements of a `Bytes` are further behind that than others, so two arrays beside each other can have the same.
     fn c_clash(&mut self) -> FuncId {
         self.memo("rt.c_clash", |_, me| {
-            let mut fb = Fb::new(&[Ty::I64; 6]);
-            let [node, start, end, block, n, changed] = [0, 1, 2, 3, 4, 5].map(|i| fb.p(i));
+            let fb = Fb::new(&[Ty::I64; 6]);
+            let [node, start, end, n, changed, so_far] = [0, 1, 2, 3, 4, 5].map(|i| fb.p(i));
             let of = |k: i64| load(add(node.clone(), int(8 * k)));
             let touches = both(lt(start.clone(), of(4)), lt(of(3), end.clone()));
             let written = lt(int(0), add(changed.clone(), of(5)));
-            let longer = both(eq(of(1), block.clone()), if_(eq(of(2), n.clone()), Expr::Bool(false), Expr::Bool(true), Ty::Bool));
-            let next = fb.let_(Ty::I64, call(me, vec![of(0), start, end, block, n, changed]), |_, k| {
-                if_(eq(k.clone(), int(1)), k.clone(), if_(longer, int(2), k, Ty::I64), Ty::I64)
-            });
+            let longer = both(eq(of(3), start.clone()), if_(eq(of(2), n.clone()), Expr::Bool(false), Expr::Bool(true), Ty::Bool));
+            // The call is the last thing that it does, so that the stack has a bound.
+            let next = call(me, vec![of(0), start, end, n, changed, if_(longer, int(2), so_far.clone(), Ty::I64)]);
             let some = if_(both(touches, written), int(1), next, Ty::I64);
-            let body = if_(eq(node.clone(), int(0)), int(0), some, Ty::I64);
+            let body = if_(eq(node.clone(), int(0)), so_far, some, Ty::I64);
             fb.finish("rt.c_clash", Ty::I64, body)
         })
     }
@@ -791,23 +797,24 @@ impl FnTable {
         })
     }
 
-    /// The length in front of the array `a`, which may be one of C.
-    pub(crate) fn c_len(&mut self, a: Expr) -> Expr {
+    /// The length in front of the array `a`, which may be one of C. `at`: where its elements are in a block, by which the list knows it.
+    pub(crate) fn c_len(&mut self, a: Expr, at: i64) -> Expr {
         let Some(head) = self.lent_by_c else { return prim(PrimOp::LoadLen, vec![a]) };
-        let f = self.memo("rt.c_len", |t, _| {
+        let name = format!("rt.c_len.{at}");
+        let f = self.memo(&name, |t, _| {
             let lost = t.never(Ty::I64);
             let find = t.memo("rt.c_find", |_, me| {
                 let fb = Fb::new(&[Ty::I64, Ty::I64]);
-                let (node, block) = (fb.p(0), fb.p(1));
-                let found = eq(load(add(node.clone(), int(8))), block.clone());
-                let some = if_(found, load(add(node.clone(), int(16))), call(me, vec![load(node.clone()), block]), Ty::I64);
+                let (node, start) = (fb.p(0), fb.p(1));
+                let found = eq(load(add(node.clone(), int(24))), start.clone());
+                let some = if_(found, load(add(node.clone(), int(16))), call(me, vec![load(node.clone()), start]), Ty::I64);
                 let body = if_(eq(node, int(0)), call(lost, Vec::new()), some, Ty::I64);
                 fb.finish("rt.c_find", Ty::I64, body)
             });
             let fb = Fb::new(&[Ty::I64]);
             let a = fb.p(0);
-            let body = if_(inside(&a), load(a.clone()), call(find, vec![load(int(head)), a]), Ty::I64);
-            fb.finish("rt.c_len", Ty::I64, body)
+            let body = if_(inside(&a), load(a.clone()), call(find, vec![load(int(head)), add(a, int(at))]), Ty::I64);
+            fb.finish(&name, Ty::I64, body)
         });
         call(f, vec![a])
     }

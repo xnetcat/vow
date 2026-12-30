@@ -113,6 +113,12 @@ fn wrong_values_end_the_process() {
         ("overlap", shared("add_to", "b")),
         ("array read twice inside", shared("sum", "a")),
         ("in the library", shared("fill", "a")),
+        ("overlap of a byte", shared("mask", "b")),
+        ("overlap of a byte at the end", shared("mask", "b")),
+        ("overlap of two kinds", shared("mask", "c")),
+        ("used while it is changed", gone("points", "p", path)),
+        ("freed inside", "free of vec.Vec(i64): a function has not returned yet to which the value is lent\n".into()),
+        ("wrapped", "size of vec.Vec(i64): C gave no `vec.Vec(i64)`, or one that a function took or is working with\n".into()),
         ("swap", other("swap", "a")),
         ("lose", kept.clone()),
         ("lose nothing", kept.clone()),
@@ -240,6 +246,16 @@ fn what_c_cannot_have() {
             "a function of C can give a number, a `Bool`, a struct or nothing",
         ),
         ("proc t.f(f: proc(n: i64, ref v: vec.Vec(i64)) -> i64) -> i64 { 1 }", "E3015", "and `v` is something else"),
+        (
+            "fn t.f(p: ptr.Parts(t.Held)) -> i64 { let parts(h) = p; let held(n) = h; n }",
+            "E3015",
+            "which is only for the result of a function",
+        ),
+        (
+            "fn t.f(v: vec.Vec(i64)) -> ptr.Parts(Str) { vec.drop(v); ptr.Parts.parts(\"\") }",
+            "E3015",
+            "`Str` has no parts: `ptr.Parts` takes a type with one constructor",
+        ),
         ("proc t.f(n: i64, f: proc(k: i64, ghost p: Eq(Bool, 0 < k, true)) -> i64) -> i64 { 1 }", "E3015", "C proves nothing"),
     ];
     let axiom = "proc t.g() -> Unit { }\naxiom t.a: (n: i64) -> Eq(Bool, n < n, false);\nexport fn t.f(n: i64, ref a: Array(i64, n)) -> i64 { Array.len(a) }\n";
@@ -475,5 +491,115 @@ fn random_shapes() {
         let exe = compile(&dir, &dir.path("shape.c"), &object, "shape", how);
         let out = run_cmd(&mut Command::new(exe), TIME);
         assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "fine\n", ""), "{options:?} {how:?}");
+    }
+}
+
+/// A `size_t` in a struct that C gives is no number of Vow from 2^63 on, wherever the struct is.
+#[test]
+fn a_size_that_is_no_number() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("sizes");
+    std::fs::write(dir.path("vow.pkg"), "package sz\nversion 0.1.0\nffi\n").expect("write");
+    let look = "let s(k, m) = s; if k < 4 { m + k } else { 100 }";
+    let vow_source = format!(
+        "import \"std/ptr.vow\";\n\
+         extern \"C\" type sz.S {{ s(n: c.size, m: i64) }}\nextern \"C\" type sz.T {{ t(a: c.ulong, b: c.long, s: sz.S) }}\n\
+         extern \"C\" proc sz.none(t: sz.T) = \"c\" \"abort\";\ntype sz.W {{ w(a: i64, t: sz.T) }}\n\
+         fn look(s: sz.S) -> i64 {{ {look} }}\nfn inner(t: sz.T) -> i64 {{ let t(a, b, s) = t; look(s) }}\n\
+         fn outer(w: sz.W) -> i64 {{ let w(a, t) = w; inner(t) }}\n\
+         export proc sz.row(n: i64, ref a: Array(sz.S, n)) -> i64 {{ if 1 < n {{ look(a[1]) }} else {{ 0 }} }}\n\
+         export proc sz.nested(n: i64, ref a: Array(sz.T, n)) -> i64 {{ if 1 < n {{ inner(a[1]) }} else {{ 0 }} }}\n\
+         export proc sz.mixed(n: i64, a: Array(sz.W, n)) -> Array(sz.W, n) {{ a }}\n\
+         export proc sz.value(w: sz.W) -> i64 {{ outer(w) }}\n\
+         export proc sz.behind(ref p: ptr.To(sz.W)) -> i64 {{ match p {{ to(w) => outer(w) }} }}\n\
+         export proc sz.given(give: proc(n: i64) -> sz.W) -> i64 {{ let w = give(1); outer(w) }}\n"
+    );
+    std::fs::write(dir.path("sz.vow"), vow_source).expect("write");
+    let c = "#include \"sz.h\"\n#include <stdio.h>\n#include <stdlib.h>\n\
+        static sz_W give(void *data, int64_t n) { (void)n; return *(sz_W *)data; }\n\
+        int main(int argc, char **argv) {\n    size_t n = argc > 2 ? (size_t)1 << 63 : 2;\n    int64_t r = 0;\n\
+        \x20   sz_S s[2] = {{1, 1}, {n, 5}};\n    sz_T t[2] = {{1, 1, s[0]}, {2, 2, s[1]}};\n    sz_W w[2] = {{1, t[0]}, {2, t[1]}};\n\
+        \x20   switch (atoi(argv[1])) {\n        case 0: r = sz_row(2, s); break;\n        case 1: r = sz_nested(2, t); break;\n\
+        \x20       case 2: sz_mixed(2, w); r = 7; break;\n        case 3: r = sz_value(w[1]); break;\n\
+        \x20       case 4: r = sz_behind(&w[1]); break;\n        case 5: r = sz_given(give, &w[1]); break;\n    }\n\
+        \x20   printf(\"%ld\\n\", (long)r);\n}\n";
+    std::fs::write(dir.path("main.c"), c).expect("write");
+    let one = "C gave a struct with a size of 2^63 or more\n";
+    let says = [
+        "sz.row: what C gave for `a` is no `Array(sz.S, n)`\n",
+        "sz.nested: what C gave for `a` is no `Array(sz.T, n)`\n",
+        "sz.mixed: what C gave for `a` is no `Array(sz.W, n)`\n",
+        one,
+        one,
+        one,
+    ];
+    for options in [&[][..], &["--no-opt"]] {
+        let object = emit(&dir, "sz.vow", options);
+        let exe = compile(&dir, &dir.path("main.c"), &object, "main", &["-O1"]);
+        for (k, says) in says.iter().enumerate() {
+            let out = run_cmd(Command::new(&exe).arg(k.to_string()), TIME);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(0), "7\n", ""), "{k} {options:?}");
+            let out = run_cmd(Command::new(&exe).args([&k.to_string(), "large"]), TIME);
+            assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "", *says), "{k} {options:?}");
+        }
+    }
+    let header = std::fs::read_to_string(dir.path("sz.h")).expect("read");
+    assert!(header.contains("ends the process unless a makes a `Array(sz.S, n)`"), "{header}");
+}
+
+/// Names of fields and parameters that are macros in some header of C, or the name of a type, in a program that includes them all.
+#[test]
+fn names_that_c_has() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("names");
+    let names = ["errno", "I", "M_PI", "stdin", "stdout", "si_pid", "st_atime", "s6_addr", "sa_handler", "h_errno", "EOF", "complex", "N"];
+    let fields: Vec<String> = names.iter().map(|n| format!("{n}: i64")).collect();
+    let fields = fields.join(", ");
+    let vow_source = format!(
+        "type name.Point {{ point(x: f64) }}\ntype name.All {{ all({fields}) }}\ntype name.Held {{ held(name_Point: name.Point, name_All: i64, name_Held: i64) }}\n\
+         export fn name.all(a: name.All) -> i64 {{ a.errno }}\nexport fn name.each({fields}) -> i64 {{ errno }}\n\
+         export fn name.own(o: name.Held, name_Point: i64) -> i64 {{ o.name_All + name_Point }}\n"
+    );
+    std::fs::write(dir.path("name.vow"), vow_source).expect("write");
+    let object = emit(&dir, "name.vow", &[]);
+    let mut c = String::new();
+    let headers = "assert complex ctype errno fenv float inttypes iso646 limits locale math setjmp signal stdarg stdio stdlib string time wchar wctype \
+                   fcntl netdb netinet/in poll pthread pwd sched sys/mman sys/socket sys/stat sys/time sys/types sys/wait termios unistd";
+    for h in headers.split_whitespace() {
+        let _ = writeln!(c, "#include <{h}.h>");
+    }
+    c.push_str("#include \"name.h\"\nint main(void) {\n    name_All a = {7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};\n");
+    c.push_str("    name_Held o = {{1}, 2, 3};\n    printf(\"%d %d\\n\", (int)name_all(a), (int)name_own(o, 5));\n}\n");
+    std::fs::write(dir.path("main.c"), &c).expect("write");
+    let exe = compile(&dir, &dir.path("main.c"), &object, "main", &["-D_GNU_SOURCE"]);
+    assert_eq!(done(&mut Command::new(exe)).stdout, "7 7\n");
+    // C++ has another `<complex.h>`, and with it the names of types matter.
+    std::fs::write(dir.path("main.cc"), c.replace("#include <complex.h>\n", "")).expect("write");
+    let mut cc = Command::new("cc");
+    done(cc.args(["-Wall", "-Wextra", "-Werror", "-fsyntax-only", "-x", "c++"]).arg(dir.path("main.cc")));
+}
+
+/// What a result is in C can be seen at the export: `ptr.Parts`, or an array that has to come back. No other export changes it.
+#[test]
+fn a_result_has_parts_if_the_export_says_so() {
+    if none_here() {
+        return;
+    }
+    let dir = TempDir::new("parts");
+    let types = "import \"std/vec.vow\";\nimport \"std/ptr.vow\";\ntype t.P : Own { p(v: vec.Vec(i64), closed: Bool) }\ntype t.W : Own { w(v: vec.Vec(i64)) }\n";
+    let wrap = "export fn t.wrap(v: vec.Vec(i64)) -> t.W { t.W.w(v) }\nexport fn t.path(v: vec.Vec(i64), closed: Bool) -> t.P { t.P.p(v, closed) }\n";
+    let parts = "export fn t.parts(v: vec.Vec(i64), closed: Bool) -> ptr.Parts(t.P) { ptr.Parts.parts(t.P.p(v, closed)) }\n";
+    for more in ["", parts] {
+        std::fs::write(dir.path("t.vow"), format!("{types}{wrap}{more}")).expect("write");
+        emit(&dir, "t.vow", &[]);
+        let header = std::fs::read_to_string(dir.path("t.h")).expect("read");
+        for prototype in ["\nt_W *t_wrap(t_vec_Vec_i64 *v);\n", "\nt_P *t_path(t_vec_Vec_i64 *v, bool closed);\n"] {
+            assert!(header.contains(prototype), "{prototype}{header}");
+        }
+        assert_eq!(header.contains("\nbool t_parts(t_vec_Vec_i64 *v, bool closed);\n"), !more.is_empty(), "{header}");
     }
 }

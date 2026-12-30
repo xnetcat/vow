@@ -10,6 +10,8 @@ use vow_core::foreign::{CArg, CStruct, CType, Foreign, MAX_NESTING};
 
 /// The type of `std/ptr.vow` for a value behind a pointer.
 const POINTER: &str = "ptr.To";
+/// The type of `std/ptr.vow` for a result that C gets in parts.
+const PARTS: &str = "ptr.Parts";
 
 /// How C has a value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +73,8 @@ pub struct CSig {
     pub result: Vec<CPart>,
     /// The parts are the fields of a value; otherwise there is one at most, which is the result itself.
     pub(crate) record: bool,
+    /// The value is in a `ptr.Parts`.
+    pub(crate) wrapped: bool,
     /// Numbers and texts only: `host.rs` has a function for it already.
     pub(crate) plain: Option<ExportSig>,
 }
@@ -126,6 +130,15 @@ fn in_cell(cell: Cell) -> CType {
         Cell::I32 => int(4, true),
         Cell::Word => int(8, true),
         Cell::F32 => CType::Float,
+    }
+}
+
+/// Whether there is a `size_t` in `t`, whose upper half is no number of the program.
+fn has_size(t: &CType) -> bool {
+    match t {
+        CType::Size => true,
+        CType::Struct(s) => s.fields.iter().any(|(_, t)| has_size(t)),
+        _ => false,
     }
 }
 
@@ -214,7 +227,9 @@ impl Lowerer<'_> {
             params.push(CParam { name: p.name.to_string(), ty: nf.show(), what, lent: p.mult == Mult::Ref, back: false, tested });
         }
         let ret = self.normalize_in(&entries, &f.ret, f.ret.span().to(f.span))?;
-        let (record, result) = self.c_result(f, &ret, &mut params, &keys).map_err(|why| bad(f.span, why))?;
+        let wrapped = parts_of(&ret);
+        let (record, result) =
+            self.c_result(f, wrapped.as_ref().unwrap_or(&ret), wrapped.is_some(), &mut params, &keys).map_err(|why| bad(f.span, why))?;
         if let Some(p) = params.iter().find(|p| matches!(p.what, CWhat::Array { .. }) && !p.lent && !p.back) {
             let text = format!("`{}` is memory of C, which the function cannot keep or free, and it is no part of the result", p.name);
             return Err(bad(f.span, text).note("lend it with `ref`, or give it back"));
@@ -224,7 +239,7 @@ impl Lowerer<'_> {
                 self.closed_handle(f, &ret, f.span, "the result")?;
             }
         }
-        let mut sig = CSig { name: f.name.to_string(), params, conditions, result, record, plain: None };
+        let mut sig = CSig { name: f.name.to_string(), params, conditions, result, record, wrapped: wrapped.is_some(), plain: None };
         sig.plain = plain(&sig);
         Ok(sig)
     }
@@ -241,6 +256,9 @@ impl Lowerer<'_> {
         }
         if **name == *POINTER && args.len() == 1 {
             return Ok(CWhat::Pointer(self.c_type(args[0], false, 0).map_err(|why| format!(": {why}"))?));
+        }
+        if **name == *PARTS {
+            return Err(", which is only for the result of a function".into());
         }
         let array = matches!((&**name, args.len()), (BYTES | I32S | I16S | F32S, 1) | (ARRAY, 2));
         if array && args.last().is_some_and(|n| !is_closed(n)) {
@@ -436,9 +454,9 @@ impl Lowerer<'_> {
     pub(crate) fn takes_all(&mut self, t: &TermRef, whole: bool) -> bool {
         let Some(Shape::Data(decl)) = self.shape(t) else { return true };
         let Term::Global { name, .. } = &**spine(t).0 else { return false };
-        if self.known_struct(name).is_some() {
-            // Its numbers have the types of C, and `put_together` tests a `size_t`.
-            return true;
+        if let Some(s) = self.known_struct(name) {
+            // Its numbers have the types of C, and only a `size_t` can be one that the program has not.
+            return !has_size(&CType::Struct(s));
         }
         if self.is_rounded(t) {
             return true;
@@ -542,12 +560,26 @@ impl Lowerer<'_> {
     }
 
     /// The parts of the result `nf` of `f`, and whether they are fields. Marks the parameters that come back. `keys`: their types.
-    fn c_result(&mut self, f: &FnDecl, nf: &Nf, params: &mut [CParam], keys: &[String]) -> Result<(bool, Vec<CPart>), String> {
+    ///
+    /// A result has parts if the program says so (`wrapped`), or if there is no other way: C has the memory of an array and of a
+    /// `ptr.To`, so one that the function takes has to come back. That can be seen at the export, and no other export changes it.
+    fn c_result(
+        &mut self,
+        f: &FnDecl,
+        nf: &Nf,
+        wrapped: bool,
+        params: &mut [CParam],
+        keys: &[String],
+    ) -> Result<(bool, Vec<CPart>), String> {
         if matches!(&*nf.term, Term::Global { name, .. } if &**name == UNIT) {
             return Ok((false, Vec::new()));
         }
         let is_back = |p: &CParam| !p.lent && matches!(p.what, CWhat::Array { .. } | CWhat::Pointer(_));
-        if let Some(fields) = self.c_record(f, nf, params) {
+        let fields = self.c_record(f, nf, wrapped, params);
+        if wrapped && fields.is_none() {
+            return Err(format!("`{}` has no parts: `ptr.Parts` takes a type with one constructor", nf.show()));
+        }
+        if let Some(fields) = fields {
             let mut parts = Vec::new();
             let mut returned = false;
             for (name, field) in fields {
@@ -596,8 +628,8 @@ impl Lowerer<'_> {
         Ok((false, vec![CPart { name: "result".into(), ty: nf.show(), what, how }]))
     }
 
-    /// The fields of the result, when it is a value with one constructor in which a parameter comes back: each with its type.
-    fn c_record(&mut self, f: &FnDecl, nf: &Nf, params: &[CParam]) -> Option<Vec<(String, Nf)>> {
+    /// The fields of the result, each with its type, when it is a value with one constructor and is `wrapped` or has memory of C in it.
+    fn c_record(&mut self, f: &FnDecl, nf: &Nf, wrapped: bool, params: &[CParam]) -> Option<Vec<(String, Nf)>> {
         let (head, args) = spine(&nf.term);
         let Term::Global { name, .. } = &**head else { return None };
         let Some(Decl::Data(d)) = self.env.decl(name) else { return None };
@@ -617,11 +649,20 @@ impl Lowerer<'_> {
             scope.push(Entry::new(&field.name, &ty, Def::Abstract, Slot::Erased));
         }
         let back = |(name, nf): &(String, Nf)| {
-            params.iter().any(|p| {
-                !p.lent && p.name == *name && p.ty == nf.show() && !matches!(p.what, CWhat::Value(_) | CWhat::Text | CWhat::Call { .. })
-            })
+            params
+                .iter()
+                .any(|p| !p.lent && p.name == *name && p.ty == nf.show() && matches!(p.what, CWhat::Array { .. } | CWhat::Pointer(_)))
         };
-        fields.iter().any(back).then_some(fields)
+        (wrapped || fields.iter().any(back)).then_some(fields)
+    }
+}
+
+/// What is in a `ptr.Parts`.
+fn parts_of(nf: &Nf) -> Option<Nf> {
+    let (head, args) = spine(&nf.term);
+    match (&**head, &args[..]) {
+        (Term::Global { name, .. }, [of]) if **name == *PARTS => Some(Nf { term: (*of).clone(), scope: nf.scope.clone() }),
+        _ => None,
     }
 }
 

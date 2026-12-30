@@ -2681,7 +2681,8 @@ impl<'e> Lowerer<'e> {
                 }
                 // An array whose elements take no memory may have any length.
                 ARRAY_LEN if l.fns.lent_by_c.is_none() => return Ok(rt::prim(PrimOp::Load64, v)),
-                ARRAY_LEN | BYTES_LEN => return Ok(l.fns.c_len(v[0].clone())),
+                ARRAY_LEN => return Ok(l.fns.c_len(v[0].clone(), 8)),
+                BYTES_LEN => return Ok(l.fns.c_len(v[0].clone(), rt::STR_BYTES)),
                 STR_LEN => return Ok(rt::prim(PrimOp::LoadLen, v)),
                 BYTES_GET | STR_BYTE => return Ok(rt::load8(byte_at(v[0].clone(), v[1].clone()))),
                 BYTES_SET => {

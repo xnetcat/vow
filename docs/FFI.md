@@ -283,7 +283,8 @@ A `const` in the `where` has its value there. The tables and texts of a library 
   with it. `-o` changes only the name of the file that is written. Otherwise the linker reports the same function twice, or, with shared libraries, one of the two is
   called in place of the other.
 - A program without an `export` is `E4050`.
-- A parameter whose name is a word or a macro in C or C++ has another one in the header (`linux_` for `linux`), and the comment says so.
+- A parameter or a field whose name is a word of C or C++ or may be a macro there has another one in the header (`linux_` for `linux`, `errno_`, and `N_`: a name without small letters),
+  and the comment says so. A field with the name of a type in the header has one, too.
 - No function gives C a part of what it was lent: an `export` with the result `-> ref T` is `E2550`, because C would not know how long it may use
   it. Give a copy (`Str.clone`). The same holds for a proc that C calls (`E2050`) and for the result of an `extern "C" proc` (`E2550`).
 
@@ -370,19 +371,27 @@ The function tests the conditions of the fields when it is called, and `ghost` f
 
 A `ptr.To(T)` (`std/ptr.vow`) is a struct or a number behind a pointer of C. A null pointer ends the process.
 
+The wide numbers of the library are structs with their words: a `u64` is `struct { int64_t bits; }`, so `(uint64_t)x.bits` in C, and an `i128` is `struct { int64_t high, low; }`, the high word first and `low`
+without a sign. That is no `__int128`, which has the low word first: `(__int128)((unsigned __int128)x.high << 64 | (uint64_t)x.low)`.
+
+A `bool` of C is 0 or 1. C makes no other one, and nothing tests memory that something else has filled.
+
 ### Results in parts
 
-A result can be a type with several fields. A field with the name and the type of a parameter that the function took is that parameter, given back: C keeps its pointer.
-The first of the other fields is what the function returns in C, and each one after it goes to a pointer at the end of the parameters, which must not be null.
+A linear type with several fields is one value, to which C has a pointer. With `ptr.Parts(..)` around it (`std/ptr.vow`) C gets its fields one by one. A field with the name and the
+type of a parameter that the function took is that parameter, given back: C keeps its pointer. The first of the other fields is what the function returns in C, and each one after it goes
+to a pointer at the end of the parameters, which must not be null.
 
 ```text
 type geo.Popped : Own { popped(path: geo.Path, point: geo.Point, left: i64) }
-export fn geo.pop(path: geo.Path) -> geo.Popped where 0 < vec.len(path.points)
+export fn geo.pop(path: geo.Path) -> ptr.Parts(geo.Popped) where 0 < vec.len(path.points)
 
 geo_Point geo_pop(geo_Path *path, int64_t *left);
 ```
 
-A type of this kind in which no field is a parameter is one value, to which C has a pointer.
+The function ends with `ptr.Parts.parts(geo.Popped.popped(..))`.
+
+A result with an array or a `ptr.To` that the function took has parts without that word. C has this memory, so there is no other way.
 
 ### Arrays
 
@@ -390,8 +399,9 @@ The type of the array names its length, which can be computed: `ref a: Array(f64
 `Bytes(n)`, `I32s(n)`, `I16s(n)` and `F32s(n)` are arrays of `uint8_t`, `int32_t`, `int16_t` and `float`.
 
 - A null pointer is right for no elements. With another length, or if the length is negative or larger than any memory, the process ends.
-- Elements with a condition in their type are all tested when the function is called.
-- C promises that there are as many elements as it says, and that nobody else writes to them before the function returns, or uses them if the function changes them.
+- Elements with a condition in their type are all tested when the function is called, and so are those with a `c.size` in them, which must be below 2^63.
+- C promises that there are as many elements as it says, and that nobody else writes to them before the function returns, or uses them if the function changes them. That is also true
+  for a function of C that is called meanwhile: what it writes there is not tested.
 - The process ends if two arrays of one call share memory and one of them is changed. The same holds for an array of a call that has not returned yet, because it called C. Two that are only read may be the same.
 - A function that changes an array has to give it back: `-> Array(T, n)`, or a field of the result. If it gives back another one, the process ends. If it gives none back, it does not compile (`E3055`).
 - A function keeps nothing of an array. It copies what it needs later, into a `vec.Vec` for example.
@@ -400,8 +410,9 @@ The type of the array names its length, which can be computed: `ref a: Array(f64
 
 ### Values that C holds
 
-C has a pointer to a value of a linear type and cannot look inside. A function with `T` takes the value: the pointer is not valid any more. One with `ref T` leaves it, and one that
-gives the value back in its result changes it, so the pointer stays valid. There can be several of them in one call.
+C has a pointer to a value of a linear type and cannot look inside. A function with `T` takes the value: the pointer is not valid any more, also if the result is of the same type, for
+which C gets another pointer. One with `ref T` leaves it, and one that gives the value back as a [part of its result](#results-in-parts) changes it, so the pointer stays valid.
+There can be several of them in one call.
 
 The process ends with a message when C passes
 
@@ -411,7 +422,7 @@ The process ends with a message when C passes
 One mistake is not found: the pointer to a value that was taken, when the library has made a new value of the same type in the same place since then. It is that value.
 
 A `vec.Vec(T)`, or an `Array` whose length is in its type, of numbers or structs, has three functions more: `.._data` gives a pointer to the elements without a copy, `.._size` their number, and
-`.._free` frees it. The pointer is good until a function changes or takes the value. Any other type needs an `export` that frees it.
+`.._free` frees it. The pointer is good until a function changes or takes the value. C must not write there: the elements are not tested again. Any other type needs an `export` that frees it.
 
 ### Functions of C
 
@@ -422,6 +433,7 @@ A function without effects, `(x: f64) -> f64`, is refused, since one of C may gi
 - It may call the library again.
 - It has to return: `longjmp`, an exception, `pthread_exit` and the cancellation of the thread are not found, and leave the library locked and its values half changed.
 - It must not wait for another thread that calls the library, since that one waits for the lock.
+- `exit` in it ends the process without what the library has printed since C called it, which is written when the function returns.
 - It is called on the thread that called the library, before that call returns. If the library puts it into a value that it gives to C, it can be called as long as that value is there, and the `void *` has to be good for as long.
 - A text that it gets is there until it returns.
 
