@@ -235,7 +235,7 @@ fn parse_args(mut argv: Vec<OsString>) -> Result<Args, String> {
     if let (Some(_), Some(target)) = (args.emit, args.target) {
         if web || !library::possible(target) {
             let name = if web { "web" } else { target.name() };
-            return Err(format!("--emit makes libraries for linux-x86_64, linux-arm64 and macos-arm64, not for {name}"));
+            return Err(format!("--emit makes libraries for linux-x86_64, linux-arm64, macos-arm64 and windows-x86_64, not for {name}"));
         }
     }
     if (args.no_simd || args.no_opt) && args.cpu.is_some() {
@@ -838,7 +838,12 @@ fn make(args: &Args, c: &mut Checked, page: Option<&(Part, Part)>) -> Result<Res
     if let Some(kind) = args.emit {
         let name = library_name(args);
         let built = library::build(c, target, kind, (&name, &library_file(args, target)), &options(args));
-        return Ok(built.map(|b| vec![(String::new(), b.bytes), (format!("{name}.h"), b.header.into_bytes())]));
+        // The import library stands beside the DLL as `NAME.dll.lib`, since `NAME.lib` is the static one.
+        let import = format!("{}.lib", library_file(args, target));
+        return Ok(built.map(|b| {
+            let import = b.import.map(|bytes| (import, bytes));
+            [(String::new(), b.bytes), (format!("{name}.h"), b.header.into_bytes())].into_iter().chain(import).collect()
+        }));
     }
     let Some((site, (style, script))) = args.site.as_ref().zip(page) else {
         return Ok(program(args, c, target));

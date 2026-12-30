@@ -172,7 +172,7 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif streams_like_one_call pieces }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path paths_of_windows_like_node winpath uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif streams_like_one_call pieces }
 
 /// Uses of the library that its types are there to refuse: each file in `tests/std/rejected` fails with the code in its first line only.
 #[test]

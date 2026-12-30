@@ -510,7 +510,7 @@ impl Module {
         assert_eq!(frame, again);
         // What is pushed, too.
         super::used(asm).frames.entry(name.into()).or_default().0 = frame as u64 + 16;
-        super::used(asm).unwind.push(Unwind { start, end, steps: vec![(pushed, Step::Push(RBP)), (framed, Step::Frame)] });
+        super::used(asm).unwind.push(Unwind { start, end, steps: vec![(pushed, Step::Push(RBP)), (framed, Step::Frame)], guard: false });
     }
 }
 

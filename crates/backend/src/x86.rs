@@ -349,7 +349,7 @@ pub(crate) fn emit(
     let uses = validated.uses;
     let mut asm = Asm { anywhere: crate::library::is_lent_memory(program), ..Asm::default() };
     if let System::Windows(settings) = system {
-        x86win::start(&mut asm, &uses, settings, program.initial_memory());
+        x86win::start(&mut asm, &uses, settings, program.initial_memory(), library.is_some());
     }
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     if program.calls_c() {
@@ -491,7 +491,7 @@ pub(crate) fn emit(
     let need = nested.need(&frames, program, crate::x86opt::routines(&asm, library.is_some()));
     crate::x86opt::emit_thread_stack(&mut asm, &need, threads);
     if asm.windows.is_some() {
-        return Ok((x86win::finish(asm, &need)?, need));
+        return Ok((x86win::finish(asm, &need, library)?, need));
     }
     if let Some(library) = library {
         return Ok((x86c::finish_library(asm, library)?, need));

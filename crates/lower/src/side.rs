@@ -90,9 +90,11 @@ pub struct CInterface {
 }
 
 /// The exports of a checked program for a library. One with an error is left out: `check_interface` reports it.
-pub fn c_interface(env: &Env) -> CInterface {
+pub fn c_interface<'a>(p: impl Into<Given<'a>>) -> CInterface {
+    let Given { env, c_long, .. } = p.into();
     on_big_stack(|| {
         let mut l = Lowerer::new(env);
+        l.c_long = c_long;
         l.c_signatures();
         l.c_interface()
     })
@@ -442,7 +444,7 @@ impl Lowerer<'_> {
             let mut all = Vec::new();
             for d in self.env.linked() {
                 if let Decl::Extern(ExternDecl { link: Link::C(f), .. }) = d {
-                    structs(f, &mut all);
+                    structs(&f.with_long(self.c_long), &mut all);
                 }
             }
             self.c_structs = Some(all);

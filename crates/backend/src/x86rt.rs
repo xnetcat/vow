@@ -277,7 +277,11 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
             // C may have output of its own. The host of a library may, too, but what it does at its end can wait for a thread that
             // waits for this one: that has the lock.
             alu_imm(asm, 4, Rm::R(RSP), -16);
-            x86c::libc(asm, "exit");
+            if asm.windows.is_some() {
+                x86win::exit_of_c(asm);
+            } else {
+                x86c::libc(asm, "exit");
+            }
         }
         emit_exit(asm);
     }

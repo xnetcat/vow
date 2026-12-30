@@ -1,0 +1,241 @@
+// Names of files as Windows reads them, as text: with a disk, a machine, `\` and `/`. Nothing here looks at the disk, and it is the same on
+// every system. `import "std/winpath.vow";`
+//
+// A program that opens files wants `fs.name`, `fs.parent`, `fs.resolve` and the others of `std/fs.vow`: they read a name as the system does on
+// which the program runs, with these functions on Windows and with those of `std/path.vow` elsewhere.
+//
+// All take `\` and `/`. What they give has `/` between the names, as all of the library: `C:/a/b`, and `\\server/share/a` on another machine.
+// A name begins in one of these ways:
+//
+//   C:/a             a disk and its root: absolute
+//   \\server/share/a another machine, or `\\?/..` and `\\./..`, which are names of Windows itself: absolute
+//   C:a              the directory that the disk C has at the moment
+//   /a               the root of the disk that the program is on
+//   a                the directory that the program is in
+//
+// Every function takes time linear in the length of its arguments. Proved: that all places are in bounds and that every call ends. Tested,
+// against `path.win32` of Node: what comes out.
+
+import "std/path.vow";
+import "std/text.vow";
+
+fn winpath.slash(c: i64) -> Bool { c == '/' || c == '\\' }
+
+// `r` and `p` from byte `i` on, with a `/` for each `\`.
+fn winpath.turned(ref p: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(p) - i {
+  if i < Str.len(p) {
+    winpath.turned(p, i + 1, text.push_byte(r, if p[i] == '\\' { '/' } else { p[i] }))
+  } else {
+    r
+  }
+}
+
+// `p` with `/` between the names, and without a `\\?\` in front that says nothing: `C:/a` for `\\?\C:\a`. What begins with a machine keeps
+// `\\` in front.
+fn winpath.slashes(ref p: Str) -> Str {
+  let machine = winpath.slash(text.byte_at(p, 0)) && winpath.slash(text.byte_at(p, 1))
+    && !winpath.slash(text.byte_at(p, 2)) && 2 < Str.len(p);
+  let q = if machine { winpath.turned(p, 2, "\\\\") } else { winpath.turned(p, 0, "") };
+  let n = Str.len(q);
+  if text.starts_with(q, "\\\\?/UNC/") {
+    let r = text.append_range("\\\\", q, 8, n);
+    let _ = Str.drop(q);
+    r
+  } else if text.starts_with(q, "\\\\?/") {
+    let r = text.slice(q, 4, n);
+    // Before anything but a disk it says where to look.
+    if path.has_disk(r) {
+      let _ = Str.drop(q);
+      r
+    } else {
+      let _ = Str.drop(r);
+      q
+    }
+  } else {
+    q
+  }
+}
+
+// The end of the disk or the machine with which `p` begins, a path with `/`: 2 for `C:/a`, and for `\\server/share/a` the last `/`. 0 for any
+// other.
+fn winpath.disk_end(ref p: Str) -> i64 {
+  if path.has_disk(p) {
+    2
+  } else if text.starts_with(p, "\\\\") {
+    let n = Str.len(p);
+    option.or(text.find_byte(p, '/', option.or(text.find_byte(p, '/', 2), n) + 1), n)
+  } else {
+    0
+  }
+}
+
+// Whether `q` with its disk to `end` begins at a root. One of a machine does so without a `/`, too.
+fn winpath.rooted(ref q: Str, end: i64) -> Bool { 2 < end || text.byte_at(q, end) == '/' }
+
+// The names of `q` after its disk, which ends at `end`, clean. They begin with `/` if `q` begins at a root.
+fn winpath.names(ref q: Str, end: i64) -> Str {
+  let rest = text.append_range(if winpath.rooted(q, end) { "/" } else { "" }, q, end, Str.len(q));
+  let r = path.normal(rest);
+  let _ = Str.drop(rest);
+  r
+}
+
+// `names` in the directory that the program is in: `C:/a` there is `./C:/a`.
+fn winpath.no_disk(names: Str) -> Str {
+  if path.has_disk(names) {
+    let r = Str.concat("./", names);
+    let _ = Str.drop(names);
+    r
+  } else {
+    names
+  }
+}
+
+// Whether `p` says the disk or the machine and begins at its root. `C:a` and `\a` do not: they mean another place when the program is elsewhere.
+fn winpath.is_absolute(ref p: Str) -> Bool {
+  let q = winpath.slashes(p);
+  let end = winpath.disk_end(q);
+  let r = 0 < end && winpath.rooted(q, end);
+  let _ = Str.drop(q);
+  r
+}
+
+// The shortest path that means the same: `C:/b` for `C:\a\..\b\`, `\\server/share/` for `\\server\share`, `C:.` for `C:`. The parent of a root
+// is the root. The disk keeps its letter as it is.
+fn winpath.normal(ref p: Str) -> Str {
+  let q = winpath.slashes(p);
+  let end = winpath.disk_end(q);
+  let names = winpath.names(q, end);
+  if end == 0 {
+    let _ = Str.drop(q);
+    winpath.no_disk(names)
+  } else {
+    let r = text.append_range(text.truncate(q, end), names, 0, Str.len(names));
+    let _ = Str.drop(names);
+    r
+  }
+}
+
+// `r` and `p` from byte `i` on without the `\` and `/` in front, with a `/` for each `\`.
+fn winpath.under(ref p: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(p) - i {
+  if i < Str.len(p) {
+    if winpath.slash(p[i]) { winpath.under(p, i + 1, r) } else { winpath.turned(p, i, r) }
+  } else {
+    r
+  }
+}
+
+// `name` under `dir`, clean. `name` is taken as relative, also if it begins with a `\` or a disk; `..` in it can lead out of `dir`, so ask
+// `path.is_local` first when it comes from elsewhere.
+fn winpath.join(ref dir: Str, ref name: Str) -> Str {
+  if Str.len(dir) == 0 {
+    winpath.normal(name)
+  } else {
+    let d = winpath.slashes(dir);
+    // In the directory of the disk, and not at its root. Two `/` in front would be a machine.
+    let bare = path.has_disk(d) && Str.len(d) == 2;
+    let s = if text.ends_with(d, "/") { d } else { Str.concat(d, if bare { "./" } else { "/" }) };
+    let s = winpath.under(name, 0, s);
+    let r = winpath.normal(s);
+    let _ = Str.drop(s);
+    r
+  }
+}
+
+// What `p` means in the directory `dir`: `C:/w/a` for `a` in `C:\w`, `C:/a` for `\a`, `D:/a` for `D:\a`. `D:a` stays `D:a` in a directory of
+// another disk, since only the system knows where on `D:` it is.
+fn winpath.resolve(ref dir: Str, ref p: Str) -> Str {
+  let q = winpath.slashes(p);
+  let end = winpath.disk_end(q);
+  let d = winpath.slashes(dir);
+  let r = if 0 < end && winpath.rooted(q, end) {
+    winpath.normal(q)
+  } else if 0 < end {
+    if path.has_disk(d) && text.lower_byte(text.byte_at(d, 0)) == text.lower_byte(text.byte_at(q, 0)) {
+      let rest = text.slice(q, end, Str.len(q));
+      let r = winpath.join(d, rest);
+      let _ = Str.drop(rest);
+      r
+    } else {
+      winpath.normal(q)
+    }
+  } else if text.byte_at(q, 0) == '/' {
+    let s = Str.concat(text.slice(d, 0, winpath.disk_end(d)), q);
+    let r = winpath.normal(s);
+    let _ = Str.drop(s);
+    r
+  } else {
+    winpath.join(d, q)
+  };
+  let _ = Str.drop(q);
+  let _ = Str.drop(d);
+  r
+}
+
+// ----- Parts -----
+
+// The last name: `c.txt` of `C:\a\c.txt` and of `C:c.txt`, empty for `C:\` and `\\server\share`. `path.stem` and `path.extension` take it further
+// apart.
+fn winpath.name(ref p: Str) -> Str {
+  let q = winpath.slashes(p);
+  let rest = text.slice(q, winpath.disk_end(q), Str.len(q));
+  let r = path.name(rest);
+  let _ = Str.drop(q);
+  let _ = Str.drop(rest);
+  r
+}
+
+// All before the last name: `C:/a` of `C:\a\c.txt`, `C:/` of `C:\a` and of `C:\`, `C:.` of `C:a`, `.` of `a`.
+fn winpath.parent(ref p: Str) -> Str {
+  let q = winpath.slashes(p);
+  let end = winpath.disk_end(q);
+  let rest = text.append_range(if 2 < end { "/" } else { "" }, q, end, Str.len(q));
+  let above = path.parent(rest);
+  let _ = Str.drop(rest);
+  let r = text.append_range(text.truncate(q, end), above, 0, Str.len(above));
+  let _ = Str.drop(above);
+  r
+}
+
+// ----- From one place to another -----
+
+// `s` with small letters for the large ones from A to Z.
+fn winpath.lower(ref s: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(s) - i {
+  if i < Str.len(s) { winpath.lower(s, i + 1, text.push_byte(r, text.lower_byte(s[i]))) } else { r }
+}
+
+// The way from the directory `from` to `to`: `../c` from `C:\a\b` to `c:/A/c`. None between two disks, between a path from a root and one from
+// elsewhere, and if it would need the name of a directory above that `from` does not tell.
+//
+// Letters from A to Z are the same large and small, as they are for Windows. It holds others for the same, too; here `É` and `é` are two names, and the
+// way goes up and down again, to the same place. In a directory in which Windows tells large from small, ask `path.relative`.
+fn winpath.relative(ref from: Str, ref to: Str) -> option.Owned(Str) {
+  let a = winpath.slashes(from);
+  let b = winpath.slashes(to);
+  let x = winpath.disk_end(a);
+  let y = winpath.disk_end(b);
+  let disk = text.slice(a, 0, x);
+  let other = text.slice(b, 0, y);
+  let same = text.same_ignoring_case(disk, other) && winpath.rooted(a, x) == winpath.rooted(b, y);
+  let _ = Str.drop(disk);
+  let _ = Str.drop(other);
+  let names = winpath.names(a, x);
+  let others = winpath.names(b, y);
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  if same {
+    let small = winpath.lower(names, 0, "");
+    let little = winpath.lower(others, 0, "");
+    let at = path.shared(small, little, 0, 0);
+    let _ = Str.drop(small);
+    let _ = Str.drop(little);
+    match path.way(names, others, at) {
+      none => option.Owned.none(),
+      some(way) => option.Owned.some(winpath.no_disk(way)),
+    }
+  } else {
+    let _ = Str.drop(names);
+    let _ = Str.drop(others);
+    option.Owned.none()
+  }
+}

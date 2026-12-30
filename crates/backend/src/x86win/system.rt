@@ -7,10 +7,12 @@ dll kernel32 {
   u64 AddVectoredExceptionHandler(first, handler);
   u32 SetThreadStackGuarantee(size);
   u64 VirtualAlloc(at, size, kind, protection);
+  u32 VirtualFree(at, size, kind);
   u32 DiscardVirtualMemory(at, size);
   u64 GetModuleHandleW(name);
   u64 GetCurrentProcess();
   u64 GetCurrentThread();
+  u32 GetCurrentThreadId();
   u32 TerminateProcess(process, status);
   u32 ExitProcess(status);
   u32 GetLastError();
@@ -63,6 +65,7 @@ dll kernel32 {
   u32 Sleep(milliseconds);
   u64 LoadLibraryExW(name, zero, flags);
   u64 GetProcAddress(library, name);
+  u32 SearchPathW(paths, name, ending, room, to, part);
   u64 GetCommandLineW();
   u64 GetEnvironmentStringsW();
   u32 GetEnvironmentVariableW(name, to, room);
@@ -197,6 +200,7 @@ const EINPROGRESS = 115;
 const FRONT = 0x20000;            // in front of the memory: what `x86rt.rs` holds back, and the state page
 const RESERVE = 0x2000;
 const COMMIT = 0x1000;
+const RELEASE = 0x8000;
 const READ_WRITE = 4;
 const NO_ACCESS = 1;
 const SLOT = 0x1000 - 3072;       // `SLOT` of `x86win.rs`, from the memory downwards
@@ -209,6 +213,11 @@ state room[8];
 fn start(most, least) {
   AddVectoredExceptionHandler(1, &fault);
   keep_stack();
+  return memory(most, least);
+}
+
+// Room for a memory of `most` bytes, or less, of which `least` can be used at once.
+fn memory(most, least) {
   let base = VirtualAlloc(0, FRONT + most, RESERVE, NO_ACCESS);
   while base == 0 {
     most = most >> 1 & -0x10000;
@@ -264,6 +273,157 @@ fn fault(info) {
   if code == ACCESS_VIOLATION { flush_held(); }
   if TERMINAL { leave_terminal(); }
   TerminateProcess(GetCurrentProcess(), code);
+}
+
+// An exception of C, or a `longjmp` in it, has got to a function of the program that called C, whose frames nothing would take apart.
+fn uncaught(record, frame, context, dispatch) {
+  flush_held();
+  if TERMINAL { leave_terminal(); }
+  let code = u32[record];
+  // What the processor or the system says is the status, as for a fault of the program.
+  if code >> 28 != 0xC { complain("an exception or a longjmp of C reached a call of the program\n"); code = 133; }
+  TerminateProcess(GetCurrentProcess(), code);
+}
+
+// ---------------------------------------------------------------------------------------
+// A library for C
+
+state gate[8];                    // one thread at a time is in the library
+state inside[8];                  // which one, or 0
+state depth[8];                   // how many of its calls have not returned
+state ready[8];                   // whether the memory and what else the library needs is there
+
+// Before each function that C calls. No other thread writes the number of this one there.
+fn enter_library() {
+  let thread = GetCurrentThreadId();
+  if u32[inside] != thread {
+    AcquireSRWLockExclusive(gate);
+    u32[inside] = thread;
+    if u32[ready] == 0 {
+      set_up();
+      u32[ready] = 1;
+    }
+  }
+  u64[depth] = u64[depth] + 1;
+}
+
+// Behind each of them.
+fn leave_library() {
+  u64[depth] = u64[depth] - 1;
+  if u64[depth] == 0 {
+    u32[inside] = 0;
+    ReleaseSRWLockExclusive(gate);
+  }
+}
+
+const UNLOADED = 0;
+
+// What Windows calls when it loads and unloads the library, and when a thread starts or ends. `ending`: the whole process ends.
+fn loaded(library, why, ending) {
+  // A process can load the library again and again: its memory does not stay behind.
+  if why & 0xFFFFFFFF == UNLOADED && ending == 0 && u64[heap] { VirtualFree(u64[heap] - FRONT, 0, RELEASE); }
+  return 1;
+}
+
+// ---------------------------------------------------------------------------------------
+// Functions of C
+
+const BESIDE_ITSELF = 0x100;      // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: also where the library itself is, for what it needs
+const USUAL = 0x1000;             // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: beside the program, and in the directory of the system
+
+// Fills the table at `to`. In `list` is the name of each library, and behind it its functions: the place in the table plus 1 in 16 bits, and the name.
+// A number 0 is behind the last function, and an empty name behind the last library.
+fn bind(list, to) {
+  while u8[list] {
+    let name = list;
+    let library = open_library(name);
+    list = list + length(list) + 1;
+    while u16[list] {
+      let at = GetProcAddress(library, list + 2);
+      if at == 0 {
+        complain("the library ");
+        complain(name);
+        complain(" has no function ");
+        complain(list + 2);
+        no_library();
+      }
+      u64[to + 8 * (u16[list] - 1)] = at;
+      list = list + 2;
+      list = list + length(list) + 1;
+    }
+    list = list + 2;
+  }
+}
+
+fn no_library() {
+  complain("\n");
+  ExitProcess(127);
+}
+
+// A name with a directory is that file. Any other one is looked for beside the program, in the directory of the system and in those of `PATH`.
+fn open_library(name) {
+  let units[8200];
+  if !units_of(name, length(name) + 1, units, 4096) {
+    complain("the name of the library ");
+    complain(name);
+    complain(" is not UTF-8");
+    no_library();
+  }
+  let k = 0;
+  let path = 0;
+  while u16[units + 2 * k] {
+    if slash(u16[units + 2 * k]) { path = 1; }
+    k = k + 1;
+  }
+  let library = 0;
+  let to = allocate(65536);
+  if to == 0 { no_memory(); }
+  if path {
+    let size = GetFullPathNameW(units, 32768, to, 0);
+    if size && size < 32768 { library = LoadLibraryExW(to, 0, USUAL | BESIDE_ITSELF); }
+  } else {
+    library = LoadLibraryExW(units, 0, USUAL);
+    if library == 0 && GetLastError() == 126 {
+      let room = GetEnvironmentVariableW(L"PATH", 0, 0);
+      let size = 0;
+      if room {
+        let paths = allocate(2 * room);
+        if paths == 0 { no_memory(); }
+        u16[paths] = 0;
+        GetEnvironmentVariableW(L"PATH", paths, room);
+        size = SearchPathW(paths, units, L".dll", 32768, to, 0);
+        free(paths);
+      }
+      // A failure of these two says nothing about the library.
+      if size && size < 32768 { library = LoadLibraryExW(to, 0, USUAL | BESIDE_ITSELF); } else { SetLastError(126); }
+    }
+  }
+  if library == 0 {
+    let code = GetLastError();
+    complain("the library ");
+    complain(name);
+    if code == 126 { complain(" is not there, or one that it needs"); }
+    else if code == 193 { complain(" is not for this processor"); }
+    else {
+      complain(" cannot be loaded: error ");
+      complain_number(code);
+    }
+    no_library();
+  }
+  free(to);
+  return library;
+}
+
+fn complain_number(n) {
+  let digits[24];
+  let at = digits + 23;
+  u8[at] = 0;
+  while at == digits + 23 || n {
+    at = at - 1;
+    u8[at] = '0' + n % 10;
+    n = n / 10;
+  }
+  complain(at);
 }
 
 // ---------------------------------------------------------------------------------------

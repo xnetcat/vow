@@ -17,6 +17,8 @@ pub const MARK: &str = "/* Made by `vow build`. */";
 pub struct Built {
     pub bytes: Vec<u8>,
     pub header: String,
+    /// What a program for Windows is linked with that uses a shared library.
+    pub import: Option<Vec<u8>>,
 }
 
 /// The kind of library that `--emit` names.
@@ -29,14 +31,27 @@ pub fn kind(name: &str) -> Option<Kind> {
     })
 }
 
-/// Whether there are libraries for `target`. The memory of a program for x86-64 is below 4 GiB, which macOS keeps for
+/// Whether there are libraries for `target`. The memory of a program for x86-64 macOS is below 4 GiB, which that keeps for
 /// itself in programs that are not Vow's.
 pub fn possible(target: Target) -> bool {
-    matches!(target, Target::LinuxX86_64 | Target::LinuxArm64 | Target::MacosArm64)
+    matches!(target, Target::LinuxX86_64 | Target::LinuxArm64 | Target::MacosArm64 | Target::WindowsX86_64)
 }
 
 /// The usual name of the file of the library `name`.
 pub fn file_name(name: &str, kind: Kind, target: Target) -> String {
+    if target == Target::WindowsX86_64 {
+        // As its linkers call them, which look for `NAME.lib` where it says `NAME`.
+        return format!(
+            "{name}.{}",
+            if kind == Kind::Object {
+                "obj"
+            } else if kind == Kind::Archive {
+                "lib"
+            } else {
+                "dll"
+            }
+        );
+    }
     match kind {
         Kind::Object => format!("{name}.o"),
         Kind::Archive => format!("lib{name}.a"),
@@ -66,12 +81,11 @@ pub fn build(
     if !checked.ok() {
         return Err(checked.diags.clone());
     }
-    let env = checked.checker.env();
-    let interface = vow_lower::c_interface(env);
+    let interface = vow_lower::c_interface(checked.given_for(target));
     let functions = library_functions(&interface);
     if functions.is_empty() {
         // An `export` that C cannot have is not in the interface, and this says why.
-        vow_lower::lower_library_counted(checked.given())?;
+        vow_lower::lower_library_counted(checked.given_for(target))?;
         return Err(vec![Diag::new(
             codes::E_NO_EXPORTS,
             Span::NONE,
@@ -79,7 +93,7 @@ pub fn build(
         )
         .note("write `export` in front of a `fn` or `proc`; docs/FFI.md says which types it can have")]);
     }
-    let (program, nesting) = vow_lower::lower_library_counted(checked.given())?;
+    let (program, nesting) = vow_lower::lower_library_counted(checked.given_for(target))?;
     // An axiom may be false, so each address of such a program is tested, and nothing knows where the memory of C ends. The code would be
     // made without the tests: what decides that is asked here, too.
     if checked.declares_axioms() || options.bounds_checks {
@@ -98,11 +112,15 @@ pub fn build(
         }
     }
     // Programs that are linked with it look for it in the places that they list, as is usual for each system.
+    let import = (target == Target::WindowsX86_64 && kind == Kind::Shared).then(|| vow_backend::import_library(file, &symbols));
+    let import = import
+        .transpose()
+        .map_err(|e| vec![Diag::new(codes::E_UNSUPPORTED_ON_TARGET, Span::NONE, format!("not supported on this target: {}", e.message))])?;
     let file = if target == Target::MacosArm64 { format!("@rpath/{file}") } else { file.to_string() };
     let library = vow_backend::Library { kind, name: file, symbols: symbols.clone() };
     let options = vow_backend::Options { library: Some(library), ..options.clone() };
     let bytes = crate::native_code(checked, program, &nesting, target, &options)?;
-    Ok(Built { bytes, header: header(name, &interface, &functions, &symbols, &types) })
+    Ok(Built { bytes, header: header(name, &interface, &functions, &symbols, &types), import })
 }
 
 /// The error for an export to which C lends memory, in a program whose addresses are all tested.

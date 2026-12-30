@@ -55,7 +55,7 @@ Such a number never becomes the length of a buffer: in `size: c.inout(c.size), b
 $ vow check count.vow
 ok: 204 declarations, 202 reused from cache, 2 re-checked by the second checker; axioms used: none
 assumed of C by package count: 1 function
-  count.crc is "z" uint64_t crc32(uint64_t, const void * /* lent */, uint32_t)
+  count.crc is "z" unsigned long crc32(unsigned long, const void * /* lent */, uint32_t)
 ```
 
 It is the prototype to compare with the one in the header of C. Behind each pointer is what the declaration says of it:

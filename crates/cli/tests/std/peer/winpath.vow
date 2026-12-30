@@ -1,0 +1,28 @@
+import "cases.vow";
+import "std/winpath.vow";
+
+fn answer(ref op: Str, a: Str, b: Str) -> Str {
+  let r = if Str.eq(op, "normal") {
+    winpath.normal(a)
+  } else if Str.eq(op, "join") {
+    winpath.join(a, b)
+  } else if Str.eq(op, "resolve") {
+    winpath.resolve(a, b)
+  } else if Str.eq(op, "name") {
+    winpath.name(a)
+  } else if Str.eq(op, "parent") {
+    winpath.parent(a)
+  } else if Str.eq(op, "absolute") {
+    if winpath.is_absolute(a) { "yes" } else { "no" }
+  } else {
+    match winpath.relative(a, b) {
+      none => "none",
+      some(s) => s,
+    }
+  };
+  let _ = Str.drop(a);
+  let _ = Str.drop(b);
+  r
+}
+
+proc main() -> i64 { cases.run(answer) }

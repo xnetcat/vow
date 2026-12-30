@@ -1181,7 +1181,7 @@ impl Engine {
                 // The same call as in `vow check`.
                 let own = loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect();
                 let packages = loaded.files.iter().filter(|f| !f.library).map(|f| (f.file, f.package.clone())).collect();
-                let given = vow_lower::Given { env: &state, own: Some(&own), packages: Some(&packages), at: None };
+                let given = vow_lower::Given { env: &state, own: Some(&own), packages: Some(&packages), at: None, c_long: 8 };
                 diags = vow_lower::check_whole(given, None);
                 if diags.is_empty() {
                     let derived: Vec<&Derived> = stages.iter().flat_map(|s| &*s.report.derived).collect();
