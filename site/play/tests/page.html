@@ -82,6 +82,22 @@ proc main() -> i64 { spawn square(1000000000000); loop () -> i64 { continue() } 
     } finally { globalThis.Worker = Page; }
     equal((await play.run("proc main() -> i64 { 7 }")).code, 7, "the next program");
   },
+
+  async "threads and an onOutput that throws"({ play }) {
+    const lines = 'std.print_line("one"); std.print_line("two"); 5 }\n', thrown = [];
+    const caught = (e) => { if (e.message.includes("of the page")) { thrown.push(e.message); e.preventDefault(); } };
+    addEventListener("error", caught);
+    try {
+      const alone = `proc main() -> i64 { ${lines}`, spawns = `proc one() -> Unit { Unit.unit }\nproc main() -> i64 { spawn one(); ${lines}`;
+      for (const source of crossOriginIsolated ? [alone, spawns] : [alone]) {
+        const said = [];
+        const ran = await play.run(source, { seconds: 10, onOutput: (text) => { said.push(text); throw new Error("of the page"); } });
+        equal([ran.diagnostics.map((d) => d.text), ran.stopped, ran.code, ran.errors, ran.output, said.join("")], [[], null, 5, "", "one\ntwo\n", "one\ntwo\n"]);
+        assert(thrown.length === said.length && said.length > 0, `${thrown.length} of ${said.length}`);
+        thrown.length = 0;
+      }
+    } finally { removeEventListener("error", caught); }
+  },
 };
 
 globalThis.lines = [];

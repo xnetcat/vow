@@ -178,7 +178,9 @@ export function startPlay({ base = new URL("./", import.meta.url), patience = 20
     let end = null, stopped = false;
     mine.worker = {
       post: (m) => {
-        import(at("play-run.js")).then(({ runProgram }) => { if (!stopped) end = runProgram(m, (said) => mine.heard(said)); }).catch((e) => mine.failed(e));
+        // Each message comes on its own, as from a worker: what `onOutput` throws is the page's, and does not end the program.
+        const post = (said) => queueMicrotask(() => mine.heard(said));
+        import(at("play-run.js")).then(({ runProgram }) => { if (!stopped) end = runProgram(m, post); }).catch((e) => mine.failed(e));
       },
       stop: () => { stopped = true; end?.(); },
       idle: () => {},
