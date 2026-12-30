@@ -133,12 +133,12 @@ proc main() {
 /// text gets a zero into its own block when there is room. The program also starts itself again, which maps the pages once more.
 #[test]
 fn texts_in_pages_that_nobody_can_write_to() {
-    if native() == "linux-x86_64" {
-        // To start a program takes a lock, and there none is for programs that call C.
+    if native().starts_with("macos-") {
+        texts_in_read_only_pages(true, true);
+    } else {
+        // To start a program takes a lock, which a program that calls C has only on macOS.
         texts_in_read_only_pages(true, false);
         texts_in_read_only_pages(false, true);
-    } else {
-        texts_in_read_only_pages(true, true);
     }
 }
 
