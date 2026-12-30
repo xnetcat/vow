@@ -89,7 +89,7 @@ use crate::x86opt::{
 };
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
-use crate::{x86c, x86mac, x86win, BackendError, Library};
+use crate::{x86bsd, x86c, x86mac, x86win, BackendError, Library};
 use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty};
 
 /// The address space reserved for the linear memory when the kernel allows it.
@@ -120,6 +120,8 @@ pub(crate) struct Asm {
     pub(crate) mac: Option<x86mac::Mac>,
     /// Only in a program for Windows.
     pub(crate) windows: Option<x86win::Windows>,
+    /// Only in a program for FreeBSD.
+    pub(crate) bsd: Option<x86bsd::Bsd>,
     /// In a library: each distance to its data, by its place in the code, and which byte of the data it is.
     pub(crate) data_refs: Vec<(usize, u64)>,
     /// [`crate::library::is_lent_memory`].
@@ -163,6 +165,8 @@ impl Asm {
     pub(crate) fn bytes(&mut self, b: &[u8]) {
         // Windows would take the numbers of Linux for calls of its own, which are others in every version.
         assert!(self.windows.is_none() || b != [0x0F, 0x05], "a `syscall` in a program for Windows");
+        // The numbers of Linux are other calls on FreeBSD: see `x86bsd::enter_kernel`.
+        assert!(self.bsd.is_none() || b != [0x0F, 0x05], "a `syscall` of Linux in a program for FreeBSD");
         self.code.extend_from_slice(b);
     }
 
@@ -323,6 +327,7 @@ pub(crate) enum System {
     Linux,
     Mac(x86mac::Settings),
     Windows(x86win::Settings),
+    FreeBsd(x86bsd::Settings),
 }
 
 impl System {
@@ -350,6 +355,9 @@ pub(crate) fn emit(
     let mut asm = Asm { anywhere: crate::library::is_lent_memory(program), ..Asm::default() };
     if let System::Windows(settings) = system {
         x86win::start(&mut asm, &uses, settings, program.initial_memory());
+    }
+    if let System::FreeBsd(settings) = system {
+        x86bsd::start(&mut asm, &uses, settings);
     }
     let mut func_labels: Vec<Label> = program.funcs.iter().map(|_| asm.label()).collect();
     if program.calls_c() {
@@ -380,7 +388,7 @@ pub(crate) fn emit(
     let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
-    let moves = asm.foreign.is_none() && mac.is_none() && asm.windows.is_none();
+    let moves = asm.foreign.is_none() && mac.is_none() && asm.windows.is_none() && asm.bsd.is_none();
 
     if library.is_some() {
         x86c::setup(&mut asm, &uses, &rt.io, None);
@@ -396,6 +404,8 @@ pub(crate) fn emit(
             x86mac::memory_setup(&mut asm, Place::Registers, abort_134, program.initial_memory());
         } else if asm.windows.is_some() {
             x86win::memory_setup(&mut asm, Place::Registers, program.initial_memory());
+        } else if asm.bsd.is_some() {
+            x86bsd::memory_setup(&mut asm, Place::Registers, abort_134, program.initial_memory());
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
@@ -485,6 +495,16 @@ pub(crate) fn emit(
     }
     if asm.windows.is_some() {
         x86win::routines(&mut asm, &uses, &rt.io, threads.map(|t| (t, &around)));
+    }
+    if asm.bsd.is_some() {
+        x86bsd::routines(&mut asm);
+    }
+    if asm.bsd.is_some() {
+        emit_data_bytes(&mut asm, program, &data, None);
+        let need = nested.need(&frames, program, x86bsd::needs(&asm));
+        crate::x86opt::emit_thread_stack(&mut asm, &need, threads);
+        let segment = x86bsd::segment(&asm);
+        return Ok((x86bsd::executable(&asm.finish()?, segment), need));
     }
     let segment = x86rt::segment(&uses, uses.crypt() || uses.secret != 0 || threads.is_some());
     emit_data_bytes(&mut asm, program, &data, moves.then(|| code_address(segment.is_some())));
