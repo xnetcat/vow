@@ -49,24 +49,23 @@ It says of each declaration one of five things:
 Not judged are linear values and `ref`, an `auto` without a plan, functions with `decreases`, procs, loops, texts, floating-point numbers, and data types
 that have themselves inside another type, such as a tree with a list of trees. The reason stands behind the name.
 
-On the 60 programs of `examples/`, each with all that it imports, together:
+On the 61 programs of `examples/`, each with all that it imports, together:
 
 | | Declarations |
 |---|---:|
-| proved | 13,622 |
-| proved, using axioms and functions without a body | 3,284 |
-| proved, using what was not judged | 821 |
-| believed | 8,725 |
-| not judged beyond their types | 14,125 |
-| not judged at all | 12,881 |
+| proved | 15,024 |
+| proved, using axioms and functions without a body | 3,556 |
+| proved, using what was not judged | 855 |
+| believed | 9,191 |
+| not judged beyond their types | 14,968 |
+| not judged at all | 14,413 |
 | refused | 0 |
 
-Of the 14,125 there are 6,912 with linear values, 2,095 with `auto`, 2,777 with `decreases`, 2,080 that failed at something which was not judged, 196 with
+Of the 14,968 there are 7,513 with linear values, 2,160 with `auto`, 2,910 with `decreases`, 2,118 that failed at something which was not judged, 202 with
 texts, and the others with floating-point numbers or such data types. The library counts once for each program that imports it. Before the checker followed plans there were
-3,700 with `auto` on the same programs.
+3,700 with `auto`, on 60 of these programs.
 
-Of its own 1,194 declarations it proves 758, of which 171 use an axiom or something that was not judged. It does not judge 373, most of them for linear values, 61 are `out`, and it refuses the two
-lemmas above.
+Of its own 1,202 declarations it proves 768, of which 179 use an axiom or something that was not judged. It does not judge 372, most of them for linear values, and 62 are `out`.
 
 ## What is proved
 
@@ -159,7 +158,7 @@ A second review found that the rules took a type that is not positive, which the
 for `D` in the fields as they are written, and `F` does not show it. Nothing false is known to follow: a `match` on `D` had no right arms, because one of its constructors was missing. Now, as long as a data type lacks constructors, the next declaration
 has to be one, or one of which only the type is known, or nothing (`tt.due`, `tt.Def.fills`).
 
-These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 21. It also takes the condition on steps out of the rules, and then four of them are accepted,
+These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 25. It also takes the condition on steps out of the rules, and then four of them are accepted,
 the condition on what follows a data type, and then two others are, and the condition that an `auto` has a plan, and then eight others are.
 
 ### Why evaluation should be confluent
@@ -204,8 +203,8 @@ program, with written rules, looks at the same declarations.
 - all programs in `examples/` and parts of `std/`: nothing is refused;
 - declarations of four programs, damaged at random as in `crates/recheck/tests/fuzz.rs`. What the third proves, the second has to accept;
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
-- small programs with one kind of step in each plan, and 1,120 copies of their plans, most with changed bytes and most for the opposite of the goal: none of the opposites is proved;
-- 21 derivations made by hand that the rules must not allow, and `laws.vow`, which the program does not need;
+- small programs with one kind of step in each plan, and 1,520 copies of their plans, most with changed bytes and most for the opposite of the goal: none of the opposites is proved;
+- 25 derivations made by hand that the rules must not allow, and `laws.vow`, which the program does not need;
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
@@ -226,7 +225,7 @@ The last three make the third checker refuse what the second takes: 38 of the da
 
 The comparison found one mistake: the rules allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
-The 60 programs of `examples/` take the third checker 3 to 11 s together, from the file to the verdicts, depending on what else runs, and none more than 0.5 s. The second checker takes about 16 s for them, and judges all: that is how much longer
+The 61 programs of `examples/` take the third checker 2 to 11 s together, from the file to the verdicts, depending on what else runs, and none more than 0.5 s. The second checker takes about 16 s for them, and judges all: that is how much longer
 `vow check --no-cache` takes than with `--no-recheck`, on one thread. Both on the same busy machine with eight processors.
 
 ## The format
@@ -370,5 +369,5 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 
 Most to gain from Vow have the parts that decide: checkers, and the program that follows a certificate. Parts that only search or make things faster can stay as they are if something small checks what they make.
 
-Step 2 is arithmetic, and a part of it is there. Next in it is that a sum fits: a fact of its own beside comparisons. 2,095 declarations of `examples/` are not judged for `auto`. Then come types that have to be
+Step 2 is arithmetic, and a part of it is there. Next in it is that a sum fits: a fact of its own beside comparisons. 2,160 declarations of `examples/` are not judged for `auto`. Then come types that have to be
 computed first. After that `decreases`, which mostly asks for the same inequalities, and then linear values.

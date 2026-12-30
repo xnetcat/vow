@@ -385,8 +385,8 @@ impl Trace {
             };
             out.nodes.push(node);
         }
-        out.terms = self.terms.drain(..).collect();
-        out.vars = self.vars.drain(..).collect();
+        out.terms.append(&mut self.terms);
+        out.vars.append(&mut self.vars);
         out
     }
 

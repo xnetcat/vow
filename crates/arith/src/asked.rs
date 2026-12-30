@@ -268,6 +268,9 @@ impl Names {
     }
 }
 
+/// An expression of two parts.
+type Pair = fn(Box<Expr>, Box<Expr>) -> Expr;
+
 /// The question that [`answer_from`] has the key of.
 fn numbered(hyps: &[&Fact], goal: &Fact) -> (Vec<Fact>, Fact) {
     fn fact(f: &Fact, names: &mut [Names; 2]) -> Fact {
@@ -275,7 +278,7 @@ fn numbered(hyps: &[&Fact], goal: &Fact) -> (Vec<Fact>, Fact) {
     }
     fn expr(e: &Expr, names: &mut [Names; 2]) -> Expr {
         let [atoms, flags] = &mut *names;
-        let (mk, a, b): (fn(Box<Expr>, Box<Expr>) -> Expr, _, _) = match e {
+        let (mk, a, b): (Pair, _, _) = match e {
             Expr::Const(c) => return Expr::Const(*c),
             Expr::Atom(a) => return Expr::Atom(atoms.of(*a)),
             Expr::Flag(a) => return Expr::Flag(flags.of(*a)),

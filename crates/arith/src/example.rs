@@ -62,8 +62,9 @@ impl Numbers {
             Expr::Add(..) => x.wrapping_add(y),
             Expr::Sub(..) => x.wrapping_sub(y),
             Expr::Mul(..) => x.wrapping_mul(y),
-            Expr::Div(..) if y != 0 => x.wrapping_div(y),
-            Expr::Rem(..) if y != 0 => x.wrapping_rem(y),
+            // The smallest number by -1 is itself, with the rest 0.
+            Expr::Div(..) if y != 0 => x.checked_div(y).unwrap_or(x),
+            Expr::Rem(..) if y != 0 => x.checked_rem(y).unwrap_or(0),
             Expr::And(..) => x & y,
             Expr::Or(..) => x | y,
             Expr::Xor(..) => x ^ y,
@@ -95,12 +96,11 @@ impl Numbers {
             (Rel::Fits(_), true) => (0, 0),
             (Rel::Fits(op), false) => return self.too_large(f, op, y).then_some(true),
         };
-        let changed = if self.right_first {
-            self.set(&f.rhs, right) || self.set(&f.lhs, left)
-        } else {
-            self.set(&f.lhs, left) || self.set(&f.rhs, right)
-        };
-        changed.then_some(true)
+        let mut sides = [(&f.lhs, left), (&f.rhs, right)];
+        if self.right_first {
+            sides.reverse();
+        }
+        sides.into_iter().any(|(e, to)| self.set(e, to)).then_some(true)
     }
 
     /// Makes the exact result of `op` too large or too small.
