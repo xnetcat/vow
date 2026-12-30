@@ -12,6 +12,7 @@ use std::rc::Rc;
 use vow_core::builtins::GlobalKind;
 use vow_core::foreign::{CType, Foreign};
 
+use crate::by::Defaults;
 use crate::derive::{ParamSort, Shape, TypeInfo};
 use crate::foreign::Known;
 use crate::implied::{Gives, Implied};
@@ -223,6 +224,14 @@ impl Globals {
                     put_str(out, member);
                 }
             });
+            put_option(&mut out, self.defaults.get(name), |out, d| {
+                put(out, d.params);
+                put(out, d.by.len());
+                for (at, what) in &d.by {
+                    put(out, *at);
+                    put_str(out, what);
+                }
+            });
             put_option(&mut out, self.members.get(name), |out, note| put_option(out, note.as_deref(), put_str));
         }
         let mut instances: Vec<_> = self.instances.iter().filter(|(_, d)| d.file == file).map(|(of, _)| of).collect();
@@ -273,6 +282,11 @@ impl Globals {
                 self.bounds.insert(name.clone(), Rc::new(Bounds { given }));
             }
             if r.u8()? == 1 {
+                let params = r.u32()? as usize;
+                let by = r.list(|r| Some((r.u32()? as usize, r.str()?.to_string())))?;
+                self.defaults.insert(name.clone(), Rc::new(Defaults { params, by }));
+            }
+            if r.u8()? == 1 {
                 let note = if r.u8()? == 1 { Some(r.str()?.to_string()) } else { None };
                 self.members.insert(name.clone(), note);
             }
@@ -315,6 +329,7 @@ impl Globals {
             self.constants.remove(&n);
             self.foreign.remove(&n);
             self.bounds.remove(&n);
+            self.defaults.remove(&n);
             self.members.remove(&n);
         }
         self.interfaces.retain(|_, i| i.file != file);

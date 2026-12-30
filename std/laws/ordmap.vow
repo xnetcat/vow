@@ -4,7 +4,8 @@
 // `ordmap.items(m)` is a `lawseq.Seq` (`std/laws/lawseq.vow`) with the entries of `m`. `ordmap.Right(m)` says that `m` was made by
 // the functions of `std/ordmap.vow`: `right_new` gives it for an empty map, `set_right` and `update_right` for the
 // next one. A proof has it as an argument, like `order`, which says that `le` is an order (`sort.i64_order`,
-// `sort.str_order`). With them:
+// `sort.str_order`). For a map in the order of the type of its keys a call leaves `order` out, and it is `sort.type_order`,
+// from the laws of `std.Ord`. With them:
 //
 // - `items_sorted`: of two entries of a map the first has the smaller key, so no key is there twice;
 // - `len_is`, `first_is`, `last_is`: `len` is the number of the entries, and `first` and `last` are the places of the first
@@ -178,7 +179,8 @@ fn ordmap.items_in_is(
 
 // `m` is in order and made as the functions of `std/ordmap.vow` make it: every map that they give is, and this says so.
 type ordmap.Right(
-  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool, m: ordmap.Map(K, V, le)
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool by std.Ord.le,
+  m: ordmap.Map(K, V, le)
 ) {
   right(
     ghost low: 0 <= m.height, ghost high: m.height <= 100,
@@ -269,7 +271,7 @@ fn ordmap.items_new(ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -
   ordmap.items_none(K, V, le, ordmap.new(K, V, le), ordmap.no_nodes(K, V, le))
 }
 fn ordmap.right_new(
-  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool
+  ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool by std.Ord.le
 ) -> ordmap.Right(K, V, le, ordmap.new(K, V, le)) {
   ghost let a = vec.len_new(ordmap.Node(K, V));
   ghost let b = vec.len_new(i64);
@@ -715,7 +717,7 @@ fn ordmap.empty_size(
 
 fn ordmap.insert_some(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost nodes: vec.Vec(ordmap.Node(K, V)),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost nodes: vec.Vec(ordmap.Node(K, V)),
   ghost spare: vec.Vec(i64), ghost root: i64, ghost height: i64, ghost count: i64, ghost key: K,
   ghost value: V, ghost all: lawseq.Seq(ordtree.Entry(K, V)),
   ghost tree: ordtree.Rooted(K, V, le, nodes, spare, root, height, all), ghost high: height < 100,
@@ -839,7 +841,7 @@ fn ordmap.insert_some(
 
 fn ordmap.insert_first(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost nodes: vec.Vec(ordmap.Node(K, V)),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost nodes: vec.Vec(ordmap.Node(K, V)),
   ghost spare: vec.Vec(i64), ghost root: i64, ghost height: i64, ghost count: i64, ghost key: K,
   ghost value: V, ghost none: vec.len(nodes) == 0, ghost r0: root == 0, ghost h0: height == 0,
   ghost empty: vec.len(spare) == 0, ghost counted: Eq(i64, count, 0)
@@ -937,8 +939,8 @@ fn ordmap.map_is(
 // What `ordmap.insert` does.
 fn ordmap.insert_is(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
 ) -> ordmap.Insert(
   K, V, le, ordmap.items(K, V, le, m), key, value, ordmap.insert(K, V, le, m, key, value)
 ) {
@@ -1058,7 +1060,7 @@ fn ordmap.look_same(
 // The key is entry `i` of the node.
 fn ordmap.look_found(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost key: K, ghost n: ordmap.Node(K, V),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost key: K, ghost n: ordmap.Node(K, V),
   ghost has: (ghost x: i64) -> lawseq.Seq(ordtree.Entry(K, V)), ghost i: i64,
   ghost sorted: ordtree.Sorted(K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has)),
   ghost div: ordtree.Div(K, V, le, key, n, i), ghost here: ordtree.at_most(K, le, n.keys, key, i),
@@ -1100,7 +1102,7 @@ fn ordmap.look_found(
 // The key is not in the node, and nothing is below the place for it.
 fn ordmap.look_gone(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost key: K, ghost n: ordmap.Node(K, V),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost key: K, ghost n: ordmap.Node(K, V),
   ghost has: (ghost x: i64) -> lawseq.Seq(ordtree.Entry(K, V)), ghost i: i64,
   ghost sorted: ordtree.Sorted(K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has)),
   ghost div: ordtree.Div(K, V, le, key, n, i), ghost not: !ordtree.at_most(K, le, n.keys, key, i),
@@ -1150,7 +1152,7 @@ fn ordmap.look_gone(
 // The key is where it is below child `i`.
 fn ordmap.look_kid(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost key: K, ghost n: ordmap.Node(K, V),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost key: K, ghost n: ordmap.Node(K, V),
   ghost has: (ghost x: i64) -> lawseq.Seq(ordtree.Entry(K, V)), ghost i: i64,
   ghost sorted: ordtree.Sorted(K, V, le, ordtree.holds(K, V, n.keys, n.values, n.kids, has)),
   ghost div: ordtree.Div(K, V, le, key, n, i), ghost not: !ordtree.at_most(K, le, n.keys, key, i),
@@ -1351,7 +1353,7 @@ fn ordmap.find_step(
 // What the search finds.
 fn ordmap.find_in_is(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
   ghost s: ordtree.Plan(K, V), ghost top: i64,
   ghost good: ordtree.Good(K, V, m.nodes, m.spare, s, top), ghost node: i64, ghost left: i64,
   ghost low: 0 <= s.level(node), ghost high: s.level(node) <= top,
@@ -1500,7 +1502,7 @@ fn ordmap.find_none(
 // `ordmap.find` finds the key that the map has.
 fn ordmap.find_at(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
   ghost right: ordmap.Right(K, V, le, m)
 ) -> ordmap.Look(
   K, V, le, ordmap.items(K, V, le, m), key,
@@ -2394,7 +2396,7 @@ fn ordmap.pick_look(
 
 fn ordmap.alike_other(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost k: K, ghost key: K, ghost other: K,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost k: K, ghost key: K, ghost other: K,
   ghost is: ordmap.alike(K, le, k, key), ghost no: !ordmap.alike(K, le, key, other)
 ) -> !ordmap.alike(K, le, k, other) {
   ghost let kl: le(k, key) = auto;
@@ -2414,10 +2416,10 @@ fn ordmap.alike_other(
 // Another entry at `key` is the same for every other key.
 fn ordmap.pick_beside(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost key: K, ghost value: V, ghost left: ordmap.Left(K, V),
-  ghost a: lawseq.Seq(ordtree.Entry(K, V)), ghost b: lawseq.Seq(ordtree.Entry(K, V)),
-  ghost other: K, ghost ok: ordtree.left_ok(K, V, le, key, left),
-  ghost no: !ordmap.alike(K, le, key, other)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost key: K, ghost value: V,
+  ghost left: ordmap.Left(K, V), ghost a: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost b: lawseq.Seq(ordtree.Entry(K, V)), ghost other: K,
+  ghost ok: ordtree.left_ok(K, V, le, key, left), ghost no: !ordmap.alike(K, le, key, other)
 ) -> Eq(
   ordmap.Left(K, V),
   ordmap.pick(
@@ -2487,7 +2489,7 @@ fn ordmap.pick_beside(
 
 fn ordmap.alike_self(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost key: K
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost key: K
 ) -> ordmap.alike(K, le, key, key) {
   ghost let t: le(key, key) = if le(key, key) with yes {
     auto
@@ -2500,9 +2502,9 @@ fn ordmap.alike_self(
 // The key that was put in is there with its value.
 fn ordmap.put_pick(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost s: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K,
-  ghost value: V, ghost left: ordmap.Left(K, V), ghost t: lawseq.Seq(ordtree.Entry(K, V)),
-  ghost put: ordtree.Put(K, V, le, s, key, value, left, t)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost s: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost key: K, ghost value: V, ghost left: ordmap.Left(K, V),
+  ghost t: lawseq.Seq(ordtree.Entry(K, V)), ghost put: ordtree.Put(K, V, le, s, key, value, left, t)
 ) -> Eq(ordmap.Left(K, V), ordmap.pick(K, V, le, t, key).left, ordmap.Left.some(K, V, key, value)) {
   eq.trans(
     eq.cong(
@@ -2521,8 +2523,9 @@ fn ordmap.put_pick(
 }
 fn ordmap.put_pick_other(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost s: lawseq.Seq(ordtree.Entry(K, V)), ghost key: K,
-  ghost value: V, ghost left: ordmap.Left(K, V), ghost t: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost s: lawseq.Seq(ordtree.Entry(K, V)),
+  ghost key: K, ghost value: V, ghost left: ordmap.Left(K, V),
+  ghost t: lawseq.Seq(ordtree.Entry(K, V)),
   ghost put: ordtree.Put(K, V, le, s, key, value, left, t), ghost other: K,
   ghost no: !ordmap.alike(K, le, key, other)
 ) -> Eq(
@@ -2568,8 +2571,8 @@ fn ordmap.some_left(ghost K: Own, ghost V: Own, ref left: ordmap.Left(K, V)) -> 
 // `ordmap.get` gives the value of the entry of `m` with the key `key`.
 fn ordmap.get_is(
   ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost other: V,
-  ghost right: ordmap.Right(K, V, le, m)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost other: V, ghost right: ordmap.Right(K, V, le, m)
 ) -> Eq(
   V, ordmap.get(K, V, le, m, key, other),
   ordmap.value_or(K, V, ordmap.pick(K, V, le, ordmap.items(K, V, le, m), key).left, other)
@@ -2605,7 +2608,7 @@ fn ordmap.get_is(
 // `ordmap.has` tells whether `m` has an entry with the key `key`.
 fn ordmap.has_is(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
   ghost right: ordmap.Right(K, V, le, m)
 ) -> Eq(
   Bool, ordmap.has(K, V, le, m, key),
@@ -2641,8 +2644,9 @@ fn ordmap.has_is(
 
 fn ordmap.set_insert(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V, ghost order: sort.Preorder(K, le),
-  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+  ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost right: ordmap.Right(K, V, le, m),
+  ghost room: ordmap.room(K, V, le, m)
 ) -> ordmap.Insert(
   K, V, le, ordmap.items(K, V, le, m), key, value, ordmap.insert(K, V, le, m, key, value)
 ) {
@@ -2651,8 +2655,8 @@ fn ordmap.set_insert(
 
 fn ordmap.set_right(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
 ) -> ordmap.Right(K, V, le, ordmap.set(K, V, le, m, key, value)) {
   ghost let r: ordmap.Right(K, V, le, ordmap.set(K, V, le, m, key, value)) = ordmap.insert_is(
     K, V, le, order, m, key, value, right, room
@@ -2665,8 +2669,8 @@ fn ordmap.set_right(
 // Where `ordmap.set` puts the entry: `put.a` comes before the key, `put.b` behind it.
 fn ordmap.set_put(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
 ) -> ordtree.Put(
   K, V, le, ordmap.items(K, V, le, m), key, value,
   ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).old,
@@ -2687,8 +2691,9 @@ fn ordmap.set_put(
 
 fn ordmap.get_set(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost start: V, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost start: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost room: ordmap.room(K, V, le, m)
 ) -> Eq(V, ordmap.get(K, V, le, ordmap.set(K, V, le, m, key, value), key, start), value) {
   ghost let p = ordmap.set_put(K, V, le, order, m, key, value, right, room);
   eq.trans(
@@ -2711,8 +2716,8 @@ fn ordmap.get_set(
 
 fn ordmap.get_set_other(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost other: K, ghost start: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost other: K, ghost start: V, ghost right: ordmap.Right(K, V, le, m),
   ghost room: ordmap.room(K, V, le, m), ghost no: !(le(key, other) && le(other, key))
 ) -> Eq(
   V, ordmap.get(K, V, le, ordmap.set(K, V, le, m, key, value), other, start),
@@ -2744,8 +2749,8 @@ fn ordmap.get_set_other(
 
 fn ordmap.has_set(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
 ) -> ordmap.has(K, V, le, ordmap.set(K, V, le, m, key, value), key) {
   ghost let p = ordmap.set_put(K, V, le, order, m, key, value, right, room);
   eq.trans(
@@ -2768,9 +2773,9 @@ fn ordmap.has_set(
 
 fn ordmap.has_set_other(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost other: K, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m),
-  ghost no: !(le(key, other) && le(other, key))
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost other: K, ghost right: ordmap.Right(K, V, le, m),
+  ghost room: ordmap.room(K, V, le, m), ghost no: !(le(key, other) && le(other, key))
 ) -> Eq(
   Bool, ordmap.has(K, V, le, ordmap.set(K, V, le, m, key, value), other),
   ordmap.has(K, V, le, m, other)
@@ -2801,7 +2806,7 @@ fn ordmap.has_set_other(
 
 fn ordmap.get_new(
   ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost key: K, ghost start: V
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost key: K, ghost start: V
 ) -> Eq(V, ordmap.get(K, V, le, ordmap.new(K, V, le), key, start), start) {
   eq.trans(
     ordmap.get_is(K, V, le, order, ordmap.new(K, V, le), key, start, ordmap.right_new(K, V, le)),
@@ -2818,8 +2823,8 @@ fn ordmap.get_new(
 
 fn ordmap.get_update(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost start: V,
-  ghost f: (value: V) -> V, ghost none: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost start: V, ghost f: (value: V) -> V, ghost none: V, ghost right: ordmap.Right(K, V, le, m),
   ghost room: ordmap.room(K, V, le, m)
 ) -> Eq(
   V, ordmap.get(K, V, le, ordmap.update(K, V, le, m, key, start, f), key, none),
@@ -2829,9 +2834,10 @@ fn ordmap.get_update(
 }
 fn ordmap.get_update_other(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost start: V,
-  ghost f: (value: V) -> V, ghost other: K, ghost none: V, ghost right: ordmap.Right(K, V, le, m),
-  ghost room: ordmap.room(K, V, le, m), ghost no: !(le(key, other) && le(other, key))
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost start: V, ghost f: (value: V) -> V, ghost other: K, ghost none: V,
+  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m),
+  ghost no: !(le(key, other) && le(other, key))
 ) -> Eq(
   V, ordmap.get(K, V, le, ordmap.update(K, V, le, m, key, start, f), other, none),
   ordmap.get(K, V, le, m, other, none)
@@ -2842,8 +2848,8 @@ fn ordmap.get_update_other(
 }
 fn ordmap.update_right(
   ghost K: Type, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost start: V,
-  ghost f: (value: V) -> V, ghost right: ordmap.Right(K, V, le, m),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost start: V, ghost f: (value: V) -> V, ghost right: ordmap.Right(K, V, le, m),
   ghost room: ordmap.room(K, V, le, m)
 ) -> ordmap.Right(K, V, le, ordmap.update(K, V, le, m, key, start, f)) {
   ordmap.set_right(K, V, le, order, m, key, f(ordmap.get(K, V, le, m, key, start)), right, room)
@@ -2854,8 +2860,9 @@ fn ordmap.update_right(
 // The map after an `insert` is `ordmap.done(ordmap.insert(m, key, value)).m`, and `.old` is the entry that was there.
 fn ordmap.get_insert(
   ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost start: V, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost start: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost room: ordmap.room(K, V, le, m)
 ) -> Eq(
   V,
   ordmap.get(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m, key, start),
@@ -2885,8 +2892,8 @@ fn ordmap.get_insert(
 
 fn ordmap.get_insert_other(
   ghost K: Own, ghost V: Type, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost other: K, ghost start: V, ghost right: ordmap.Right(K, V, le, m),
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost other: K, ghost start: V, ghost right: ordmap.Right(K, V, le, m),
   ghost room: ordmap.room(K, V, le, m), ghost no: !(le(key, other) && le(other, key))
 ) -> Eq(
   V,
@@ -2924,8 +2931,8 @@ fn ordmap.get_insert_other(
 
 fn ordmap.has_insert(
   ghost K: Own, ghost V: Own, ghost le: (ref x: K, ref y: K) -> Bool,
-  ghost order: sort.Preorder(K, le), ghost m: ordmap.Map(K, V, le), ghost key: K, ghost value: V,
-  ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
+  ghost order: sort.Preorder(K, le) by sort.type_order, ghost m: ordmap.Map(K, V, le), ghost key: K,
+  ghost value: V, ghost right: ordmap.Right(K, V, le, m), ghost room: ordmap.room(K, V, le, m)
 ) -> ordmap.has(K, V, le, ordmap.done(K, V, le, ordmap.insert(K, V, le, m, key, value)).m, key) {
   ghost let p = ordmap.insert_is(K, V, le, order, m, key, value, right, room).put;
   eq.trans(

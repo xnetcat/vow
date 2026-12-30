@@ -369,7 +369,7 @@ proc vps.all(ref dir: Str, status: Bool, args: Bool, wchan: Bool) -> vps.All {
         }
       };
       vec.free_all(names, Str.drop);
-      let ids = sort.vec(ids, fn(a, b) => a <= b);
+      let ids = sort.vec(ids);
       let all = for pid in ids with v: vec.Vec(vps.Process) = vec.new() {
         let name = std.push_i64("", pid);
         let v = match vps.process(dir, pid, name, status, args, wchan) {

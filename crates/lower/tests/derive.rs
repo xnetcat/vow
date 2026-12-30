@@ -7,13 +7,14 @@ use common::*;
 use vow_backend::{Exit, Options, Target};
 
 /// The modules that derived functions call, in the order of their imports.
-const LIBRARY: [&str; 12] = [
+const LIBRARY: [&str; 13] = [
     "std/option.vow",
     "std/vec.vow",
     "std/text.vow",
     "std/simd.vow",
     "std/float.vow",
     "std/list.vow",
+    "std/table/key.vow",
     "std/table.vow",
     "std/map.vow",
     "std/intmap.vow",

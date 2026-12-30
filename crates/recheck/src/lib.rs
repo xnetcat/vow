@@ -72,6 +72,7 @@
 //! a declaration accepted earlier (by a proof cache entry both checkers verified) without
 //! checking it, leaving the state `add` would.
 
+mod by;
 mod check;
 pub mod codes;
 mod compile;

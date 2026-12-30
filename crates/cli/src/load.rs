@@ -477,7 +477,7 @@ impl Loader<'_> {
                 // The module itself, and what comes before every module.
                 let before = path.strip_prefix("<std>/") == vow_syntax::OPERATORS.strip_prefix(LIBRARY)
                     || crate::STD_FILES.iter().any(|(p, _)| *p == path);
-                if let Some(at) = vow_syntax::names_operators(&text).filter(|_| !(library && before)) {
+                if let Some(at) = vow_syntax::names_operators(&text, library).filter(|_| !(library && before)) {
                     let span = Span::new(file, at.start as u32, at.end as u32);
                     is.push(vow_syntax::Import { path: vow_syntax::OPERATORS.to_string(), span });
                 }
@@ -983,7 +983,10 @@ mod tests {
         let module = |name: &str, text: &str| load_module(name, text.to_string(), crate::FIRST_USER_FILE).files.len();
         assert_eq!(module("std.vow", "// As `std.Ord` has it.\n"), 1);
         assert_eq!(module("operators.vow", "// As `std.Ord` has it.\n"), 1);
-        assert_eq!(module("vec.vow", "// As `std.Ord` has it.\n"), 2);
+        // In another module a comment needs nothing, and nor does a declaration that a call may leave to an instance.
+        assert_eq!(module("vec.vow", "// As `std.Ord` has it.\n"), 1);
+        assert_eq!(module("vec.vow", "fn vec.f(ghost T: Own, le: (ref a: T, ref b: T) -> Bool by std.Ord.le) -> i64 { 0 }\n"), 1);
+        assert_eq!(module("vec.vow", "fn vec.f(ghost T: Own) -> i64 where T: std.Ord { 0 }\n"), 2);
     }
 
     /// The table of names that no program may declare is that of the parser, for the programs that `declared` reads. It is made by the
@@ -1070,6 +1073,31 @@ mod tests {
             (l, globals, decls)
         };
         vec![read(crate::STD_MODULES), read(crate::WINDOW_MODULES)]
+    }
+
+    /// A file of the library may name an interface behind `by` that it does not import, so a wrong name is no error there. Each
+    /// is one, and the table by which a file gets the module of the operators has exactly the functions that take from it.
+    #[test]
+    fn what_the_library_leaves_to_instances() {
+        let mut most = 0;
+        for (program, (_, globals, decls)) in read_library().into_iter().enumerate() {
+            let all = globals.left_to_instances();
+            let mut source = String::new();
+            // The modules of a window do not have those that the names are from.
+            for (n, by) in all.iter().flat_map(|(_, by, ..)| by).enumerate().filter(|_| program == 0) {
+                source += &format!("fn my.f{n}(ghost T: Own, x: i64 by {by}) -> i64 {{ x }}\n");
+            }
+            assert!(!decls.is_empty() && source.is_empty() == (program > 0));
+            let options = vow_syntax::ParseOptions { allow_builtin: false, visible: None };
+            if let Err(e) = vow_syntax::parse_file(&mut globals.clone(), 9999, &source, &options) {
+                panic!("{e:?}");
+            }
+            let asks = all.iter().filter(|(_, by, ..)| by.iter().any(|b| b.starts_with("std.")));
+            let asks: Vec<(&str, usize, usize)> = asks.map(|(name, _, typed, short)| (name.as_str(), *typed, *short)).collect();
+            assert!(asks.iter().all(|a| vow_syntax::ASKING.contains(a)), "crates/syntax/src/operators.rs lacks some of {asks:?}");
+            most = most.max(asks.len());
+        }
+        assert_eq!(vow_syntax::ASKING.len(), most, "crates/syntax/src/operators.rs has more functions than the library");
     }
 
     /// The files of the library and the names that each declares.

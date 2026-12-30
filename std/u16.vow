@@ -8,6 +8,7 @@
 // gets smaller by that (docs/LANGUAGE.md 9.3). In a variable it has 64 bits.
 
 import "std/option.vow";
+import "std/table/key.vow";
 
 type u16 = i64 where self in 0..=65535
 
@@ -19,3 +20,10 @@ fn u16.sat(x: i64) -> u16 { if x < 0 { 0 } else if 65535 < x { 65535 } else { x 
 
 // The two bytes of `x` in the other order: from the order of the network to that of the machine, and back.
 fn u16.swap(x: u16) -> u16 { i64.or(i64.shl(i64.and(x, 255), 8), i64.shr_u(x, 8)) }
+
+// As a key of a hash table it is the number that it is as an `i64`.
+instance table.Key(u16) {
+  fn eq(a, b) { table.same(a, b) }
+  fn hash(a) { table.mix(a) }
+  fn clone(a) { a }
+}

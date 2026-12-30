@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use crate::ast::*;
+use crate::by::Stands;
 use crate::long;
 use crate::short;
 use crate::shorter;
@@ -403,35 +404,62 @@ impl Notes<'_> {
 
     // ---- calls ----
 
-    /// The arguments `args` of the function at `at`, of which the first `first` and the last `last` were left
-    /// out, and the first `could` could be. `end` is the byte after the `)`.
-    pub fn arguments(&mut self, args: &[Expr], at: Span, (first, last): (usize, usize), could: usize, end: u32) {
+    /// A call of the function at `at`, which could leave out the first `could`. `plan` says what stands for each parameter, and
+    /// `given` the arguments that it has, each with the number of its parameter. `end` is the byte after the `)`. `by` gives the text
+    /// for an argument that an instance gives, and `hidden` says that a variable hides one: that has no text here.
+    pub fn arguments(
+        &mut self,
+        plan: &[Stands],
+        at: Span,
+        given: &[(usize, Span)],
+        (could, hidden): (usize, bool),
+        end: u32,
+        by: &dyn Fn(usize) -> String,
+    ) {
         let file = at.file;
-        let given = args.get(first..args.len().saturating_sub(last)).unwrap_or(&[]);
-        let mut change = Change::default();
-        if self.full() && first + last > 0 {
+        let mut change = Change { may_stay: hidden, ..Change::default() };
+        let first = plan.first().is_some_and(|s| *s != Stands::Given);
+        if self.full() && given.len() < plan.len() {
             let Some(inside) = self.next(at.end, '(') else { return };
-            let mut new = Vec::new();
-            for k in 0..first {
-                let comma = k > 0;
-                new.extend(comma.then(|| Piece::from(", ")));
-                new.push(Piece::Found(at, Slot::Argument(k)));
+            // Each after the argument before it, or in front of all.
+            let (mut new, mut before) = (Vec::new(), None);
+            let mut spans = given.iter();
+            // The first ones that are left out.
+            let mut front = true;
+            for (k, s) in plan.iter().enumerate() {
+                front &= *s != Stands::Given;
+                let piece = match s {
+                    Stands::Follows => Piece::Found(at, Slot::Argument(k)),
+                    // Another argument can show it, or the expected type.
+                    Stands::By if front => Piece::FoundOr(at, Slot::Argument(k), by(k)),
+                    Stands::By => by(k).as_str().into(),
+                    Stands::Proof => "auto".into(),
+                    Stands::Given => {
+                        match before {
+                            _ if new.is_empty() => {}
+                            Some(before) => {
+                                change.after(before, file, std::mem::take(&mut new));
+                            }
+                            None => {
+                                new.push(", ".into());
+                                change.after(inside, file, std::mem::take(&mut new));
+                            }
+                        }
+                        before = spans.next().map(|(_, s)| s.end);
+                        continue;
+                    }
+                };
+                new.extend((before.is_some() || !new.is_empty()).then(|| Piece::from(", ")));
+                new.push(piece);
             }
             if !new.is_empty() {
-                new.extend((!given.is_empty() || last > 0).then(|| Piece::from(", ")));
-                change.after(inside, file, new);
+                change.after(before.unwrap_or(inside), file, new);
             }
-            if last > 0 {
-                let autos = vec!["auto"; last].join(", ");
-                match given.last() {
-                    Some(g) => change.after(g.span.end, file, vec![format!(", {autos}").as_str().into()]),
-                    None => change.before(end - 1, file, vec![autos.as_str().into()]),
-                };
-            }
-        } else if self.wanted == Wanted::Arguments && first == 0 && could > 0 && could <= given.len() {
+        } else if self.wanted == Wanted::Arguments && !first && could > 0 {
             // Up to the next argument, or to the `)`.
-            let to = given.get(could).map_or(end - 1, |a| a.span.start);
-            change.replace(given[0].span.start, to, file, vec![]);
+            let Some((_, from)) = given.first().filter(|_| could <= given.len()) else { return };
+            let to = given.iter().find(|(k, _)| *k >= could).map_or(end - 1, |(_, s)| s.start);
+            change.replace(from.start, to, file, vec![]);
         } else {
             return;
         }
