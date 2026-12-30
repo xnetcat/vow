@@ -2694,7 +2694,7 @@ fn law(ghost T: Own, ghost le: (ref a: T, ref b: T) -> Bool by Rank.le, ghost l:
             "law(i64, x), law(i64, x)) {",
             "law(i64, x), law(i64, 3)) {",
         )]),
-        ("fn f(x: i64) -> i64 { let b: Box(i64) = Box.box(vec.new()); let box(v) = b; vec.drop(v); x }", &[]),
+        ("fn f(x: i64) -> i64 { let b: Box(i64) = Box.box(vec.new(i64)); let box(v) = b; vec.drop(v); x }", &[]),
     ];
     for (tail, others) in cases {
         changes(&with(tail), others);

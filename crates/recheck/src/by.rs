@@ -64,9 +64,16 @@ where
         same
     }
 
-    /// Whether a call of `name` with `given` arguments, one list, leaves one out that an instance gives.
-    pub(crate) fn may_leave_to_instance(&self, name: &str, given: usize) -> bool {
-        self.written(name).is_some_and(|(params, ..)| given < params.len() && params.iter().any(|p| p.by.is_some()))
+    /// Whether a call of `name` with `given` arguments, one list, can leave one out that an instance gives. `typed` says that
+    /// the first one is seen to be a type. Then none of the first parameters is left out, unless the type is for a later one.
+    pub(crate) fn may_leave_to_instance(&self, name: &str, given: usize, typed: bool) -> bool {
+        let Some((params, ..)) = self.written(name) else { return false };
+        let by = params.iter().filter(|p| p.by.is_some()).count();
+        let facts = self.facts_of(name);
+        let first = self.follow(name, params.len(), facts);
+        let later = params.get(first).is_some_and(|p| matches!(p.ty, Expr::Type(_) | Expr::Own));
+        let first = if typed && !later { 0 } else { first };
+        by > 0 && given < params.len() && params.len() <= given + first + by + facts
     }
 
     /// Whether `t` is what the function `what` is for the type that it is about.

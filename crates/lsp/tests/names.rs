@@ -138,7 +138,9 @@ fn same_when_renamed(path: &Path, text: &str) -> Rc<Names> {
         let service = names.services.iter().rfind(|s| s.end <= from).map(|s| text[s.end..from].trim());
         let begins = service.is_some_and(|between| between == "=" || between.starts_with('(') && between.ends_with(") ="));
         let special = special || names.c_word(u).is_some() || globals.is_interface(&u.path) || operation(&names, &u.path);
-        assert!(special || begins || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
+        // A file of the library does not import what a parameter leaves to an instance.
+        let left = text[..from].trim_end().ends_with(" by");
+        assert!(special || begins || left || globals.kind(&u.path).is_some(), "{}: `{}` is unknown", path.display(), u.path);
     }
     names
 }
