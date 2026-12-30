@@ -481,6 +481,8 @@ pub(crate) struct FnTable {
     pub gives_back: i64,
     /// Nobody is there who could read what a failure says: a component has no standard error.
     pub silent: bool,
+    /// Where the list of the arrays starts that C has lent to a library, if one can (`cross.rs`).
+    pub lent_by_c: Option<i64>,
     /// The functions of [`FnTable::box_fn`].
     boxes: HashMap<FuncId, TypeId>,
     /// The types of the values that are written to memory or read from it, without those of their fields. There is no other way into

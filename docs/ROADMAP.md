@@ -79,8 +79,8 @@ links. The order within a part is not a schedule. Times compared with other lang
   ([the list](internals/windows.md#what-is-missing)).
 - **No BSD.** It needs WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
   translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
-- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) have no threads, and there are none for Intel Macs and Windows.
-  An `export` has no structs, arrays or calls back. For more than one linear parameter there is no form either.
+- **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) start no threads, and there are none for Intel Macs and Windows. Several threads of C can call one, and it runs one at a time.
+  On x86-64 Linux a thread of Vow has its block at `fs`, which belongs to the C library in a process of C. An array of structs needs fields in the order in which Vow stores them.
 - **32 GiB of memory at most on Intel Macs** ([`internals/macos-x86.md`](internals/macos-x86.md)).
 - **Programs for WASI have neither threads nor sockets**, because preview 1 has no way to start or open them, and **components have no
   streams, files or clocks**: they are for functions. Both would come with the interfaces of WASI 0.2 and 0.3.

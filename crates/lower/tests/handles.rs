@@ -163,27 +163,28 @@ fn types_that_look_alike_are_different_handles() {
 #[test]
 fn what_the_host_could_break_is_refused() {
     let main = "proc main() -> i64 { 0 }\n";
-    for (code, decl) in [
+    for (code, for_c, decl) in [
         // The host could name a length that is not that of the array.
-        (E_EXPORT_OPEN_TYPE, "export fn f(n: i64, a: Array(i64, n)) -> Unit { Array.drop(i64, n, a) }"),
-        (E_EXPORT_OPEN_TYPE, "export fn f(n: i64, ref a: Bytes(n)) -> i64 { Bytes.len(n, a) }"),
-        (E_EXPORT_OPEN_TYPE, "export proc f(n: i64) -> Bytes(i64.and(n, 7)) { Bytes.new(i64.and(n, 7), 0, auto, auto, auto) }"),
-        (E_EXPORT_OPEN_TYPE, "type T(n: i64) : Own { t(s: Str) }\nexport fn f(n: i64, s: Str) -> T(n) { T.t(n, s) }"),
-        // One handle for two owners.
-        (E_EXPORT_HANDLES, "type T : Own { t(s: Str) }\nexport fn f(a: T, b: T) -> Unit { match a { t(s) => { let u = Str.drop(s); match b { t(s) => Str.drop(s) } } } }"),
-        (E_EXPORT_HANDLES, "type T : Own { t(s: Str) }\nexport fn f(a: T, ref b: T) -> T { a }"),
-        (E_EXPORT_NAME, "export fn vow.str_new(n: i64) -> i64 { 16 }"),
-        (E_EXPORT_NAME, "export fn vow(n: i64) -> i64 { 16 }"),
+        (E_EXPORT_OPEN_TYPE, false, "export fn f(n: i64, a: Array(i64, n)) -> Unit { Array.drop(i64, n, a) }"),
+        (E_EXPORT_OPEN_TYPE, true, "export fn f(n: i64, ref a: Bytes(n)) -> i64 { Bytes.len(n, a) }"),
+        (E_EXPORT_OPEN_TYPE, false, "export proc f(n: i64) -> Bytes(i64.and(n, 7)) { Bytes.new(i64.and(n, 7), 0, auto, auto, auto) }"),
+        (E_EXPORT_OPEN_TYPE, false, "type T(n: i64) : Own { t(s: Str) }\nexport fn f(n: i64, s: Str) -> T(n) { T.t(n, s) }"),
+        // One handle for two owners. A library for C tells them apart when it is called.
+        (E_EXPORT_HANDLES, true, "type T : Own { t(s: Str) }\nexport fn f(a: T, b: T) -> Unit { match a { t(s) => { let u = Str.drop(s); match b { t(s) => Str.drop(s) } } } }"),
+        (E_EXPORT_HANDLES, true, "type T : Own { t(s: Str) }\nexport fn f(a: T, ref b: T) -> T { a }"),
+        (E_EXPORT_NAME, false, "export fn vow.str_new(n: i64) -> i64 { 16 }"),
+        (E_EXPORT_NAME, false, "export fn vow(n: i64) -> i64 { 16 }"),
         // Values that may be copied are not handles.
-        (E_EXPORT_SIG, "type P { mk(a: i64) }\nexport fn f(x: i64) -> P { P.mk(x) }"),
-        (E_EXPORT_SIG, "type P { mk(a: i64) }\nexport fn f(p: P) -> i64 { p.a }"),
+        (E_EXPORT_SIG, true, "type P { mk(a: i64) }\nexport fn f(x: i64) -> P { P.mk(x) }"),
+        (E_EXPORT_SIG, true, "type P { mk(a: i64) }\nexport fn f(p: P) -> i64 { p.a }"),
         // A type parameter has no representation.
-        (E_EXPORT_SIG, "export fn f(ghost T: Own, x: T) -> T { x }"),
+        (E_EXPORT_SIG, false, "export fn f(ghost T: Own, x: T) -> T { x }"),
     ] {
         let src = format!("{decl}\n{main}");
         rejects(&src, code);
         let d = check_interface(&check(&src));
-        assert!(d.len() == 1 && d[0].code == code, "{decl}: {d:#?}");
+        // What a library for C can have is an error only where a module for WebAssembly is made.
+        assert!(if for_c { d.is_empty() } else { d.len() == 1 && d[0].code == code }, "{decl}: {d:#?}");
         // For Linux, `export` has no effect.
         assert!(vow_lower::lower_for(&check(&src), vow_backend::Target::X86_64Linux).is_ok(), "{decl}");
     }

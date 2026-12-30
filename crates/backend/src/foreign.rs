@@ -13,7 +13,7 @@ use crate::mir::{Class, Fun, Inst, RtFn, Term};
 use crate::x86par::Records;
 use crate::{library, BackendError, Options, Target};
 use vow_core::foreign::{message, Message};
-use vow_ir::foreign::{CNumber, Foreign, Pass};
+use vow_ir::foreign::{CNumber, Foreign, Pass, POINTER};
 use vow_ir::{Import, Program, Ty};
 
 /// The library of the functions that all code for messages of Objective-C needs.
@@ -47,7 +47,12 @@ pub(crate) fn class(n: CNumber) -> Class {
 
 /// The numbers that a stub gives: when there are several, behind the 0 that a value of a data type starts with.
 pub(crate) fn results(c: &Foreign) -> Vec<Class> {
-    let numbers: Vec<Class> = c.gives().map(class).collect();
+    given(c.gives())
+}
+
+/// The same for a function of the program that gives these numbers to C.
+pub(crate) fn given(numbers: impl Iterator<Item = CNumber>) -> Vec<Class> {
+    let numbers: Vec<Class> = numbers.map(class).collect();
     if numbers.len() > 1 {
         [vec![Class::Int], numbers].concat()
     } else {
@@ -93,6 +98,13 @@ pub(crate) fn check(program: &Program, layout: &Layout) -> Result<(), BackendErr
             return Err(BackendError::new("the functions of a library are not all functions"));
         }
         let bad = |what: &str| Err(BackendError::new(format!("import {i} ({}): {what}", import.name)));
+        let targets = c.args.iter().filter(|a| matches!(a, Pass::Target)).count();
+        if targets != usize::from(import.name == POINTER) || targets == 1 && c.args.first() != Some(&Pass::Target) {
+            return bad("the pointer to the function is not its first parameter");
+        }
+        if c.args.contains(&Pass::Memory) {
+            return bad("a pointer of C goes to C as an address of the program");
+        }
         let values = c.args.iter().filter_map(|a| match a {
             Pass::Value(v) | Pass::In(v) | Pass::Out(v) | Pass::InOut(v) => Some(v),
             _ => None,
@@ -112,8 +124,8 @@ pub(crate) fn check(program: &Program, layout: &Layout) -> Result<(), BackendErr
         if c.takes().count() != import.params.len() || !c.takes().zip(&import.params).all(|(n, t)| number(n, *t)) {
             return bad("its parameters are not the numbers that C gets");
         }
-        let gives: Vec<CNumber> = c.gives().collect();
-        let fits = match (&gives[..], import.ret) {
+        // Whether a result of this type is these numbers.
+        let fits = |gives: &[CNumber], ret: Ty| match (gives, ret) {
             ([], Ty::Unit) => true,
             ([n], ty) => number(*n, ty),
             (ns, Ty::Data(t)) => match program.types.get(t.0 as usize).map(|t| &t.ctors[..]) {
@@ -122,7 +134,7 @@ pub(crate) fn check(program: &Program, layout: &Layout) -> Result<(), BackendErr
             },
             _ => false,
         };
-        if !fits {
+        if !fits(&c.gives().collect::<Vec<_>>(), import.ret) {
             return bad("its result is not the numbers that C gives");
         }
         if matches!(import.ret, Ty::Data(_)) && u64::from(layout.slots(import.ret)) > MAX_PARAM_SLOTS {
@@ -130,13 +142,14 @@ pub(crate) fn check(program: &Program, layout: &Layout) -> Result<(), BackendErr
         }
         for e in c.entries() {
             let Some(f) = program.funcs.get(e.func.0 as usize) else { return bad("a function for C does not exist") };
-            let plain = e.args.iter().all(|a| matches!(a, Pass::Value(_) | Pass::Address | Pass::In(_)));
+            let plain = e.args.iter().all(|a| matches!(a, Pass::Value(_) | Pass::Address | Pass::Memory | Pass::In(_)));
             let takes: Vec<CNumber> = e.args.iter().flat_map(|a| a.takes().iter().map(|(_, n)| *n)).collect();
             let params = &f.locals[..f.params as usize];
-            let ret = match &e.ret {
-                None => f.ret == Ty::Unit,
-                Some(v) => !v.structure && number(v.numbers[0].1, f.ret),
-            };
+            let numbers: Vec<CNumber> = e.ret.iter().flat_map(|v| v.numbers.iter().map(|(_, n)| *n)).collect();
+            let ret = fits(&numbers, f.ret) && (!matches!(f.ret, Ty::Data(_)) || u64::from(layout.slots(f.ret)) <= MAX_PARAM_SLOTS);
+            if e.args.contains(&Pass::Memory) && !library::is_list(import) {
+                return bad("only a function of a library gets a pointer as an address of the program");
+            }
             if !plain || !ret || takes.len() != params.len() || !takes.iter().zip(params).all(|(n, t)| number(*n, *t)) {
                 return bad("a function for C has another type");
             }

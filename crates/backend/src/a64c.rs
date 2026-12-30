@@ -15,7 +15,7 @@ use crate::a64low::{ARM64, FTEMP, MEMORY};
 use crate::a64par::BLOCK;
 use crate::a64rt::Runtime;
 use crate::cabi::{image, only_numbers, plan, shape, Abi, Back, Given, Piece, Plan, Shape, To};
-use crate::foreign::{class, message_of, results, NO_VALUE, OBJC};
+use crate::foreign::{self, class, message_of, results, NO_VALUE, OBJC};
 use crate::library::{self, DEPTH, LOCK, OWNER, STARTED};
 use crate::ra::{on_stack, Place};
 use vow_core::foreign::Message;
@@ -232,7 +232,7 @@ impl<'b> Stub<'_, 'b> {
         }
         let shapes: Vec<Shape> = args.iter().map(|a| if let Arg::Pass(p) = a { shape(p) } else { Shape::Word }).collect();
         let plan = plan(abi(self.rt), &shapes, c.ret.as_ref());
-        args.retain(|a| !matches!(a, Arg::Pass(Pass::Rest)));
+        args.retain(|a| !matches!(a, Arg::Pass(Pass::Rest | Pass::Target)));
         let places = ARM64.places(c.takes().map(class));
         let results = ARM64.places(results(c));
         if only_numbers(c) && plan.stack == 0 && on_stack(&places) == 0 {
@@ -251,6 +251,8 @@ impl<'b> Stub<'_, 'b> {
         };
         let images: Vec<i64> = args.iter().map(|a| take(value(a).map_or(8, image))).collect();
         let result = take(c.ret.as_ref().map_or(0, image));
+        // The pointer to the function, if the program has it.
+        let target = (c.args.first() == Some(&Pass::Target)).then(|| take(8));
         let frame = i64::from((room + 8).next_multiple_of(16));
         let asm = &mut *self.asm;
         asm.add_imm(SP, SP, -frame);
@@ -267,6 +269,10 @@ impl<'b> Stub<'_, 'b> {
             }
             None => unreachable!("a place for each number"),
         };
+        if let Some(at) = target {
+            let r = next(asm, false);
+            at_sp(asm, false, Mem::X, r, at);
+        }
         for (a, at) in args.iter().zip(&images) {
             let Arg::Pass(p) = a else { continue };
             if let (Some(v), true) = (value(a), !matches!(p, Pass::Value(v) if !v.structure)) {
@@ -306,7 +312,10 @@ impl<'b> Stub<'_, 'b> {
         if plan.back == Back::Memory {
             self.asm.add_imm(8, SP, result);
         }
-        self.function(&import.module, &import.name, message.is_some());
+        match target {
+            Some(at) => at_sp(self.asm, true, Mem::X, X16, at),
+            None => self.function(&import.module, &import.name, message.is_some()),
+        }
         let asm = &mut *self.asm;
         asm.put(a64::blr(X16));
         usual_mode(asm);
@@ -425,13 +434,58 @@ pub(crate) fn enter(rt: &mut Runtime, asm: &mut Asm) {
     asm.bind(main);
 }
 
+/// Puts the numbers that the function has just given, in the places `gives`, into the struct `v` at `sp + at`. Those on the
+/// stack are behind its `given` arguments there.
+fn take_struct(asm: &mut Asm, v: &CValue, gives: &[Place], given: i64, at: i64) {
+    // What lies between the numbers is 0: C sees nothing else of the program.
+    (0..image(v)).step_by(8).for_each(|k| at_sp(asm, false, Mem::X, ZR, at + i64::from(k)));
+    let numbers = || v.numbers.iter().zip(&gives[gives.len() - v.numbers.len()..]);
+    for ((k, n), place) in numbers() {
+        let r = match place {
+            Place::Reg(r) => *r,
+            Place::Stack(i) => {
+                let r = if n.float { FTEMP } else { X16 };
+                at_sp(asm, true, bits(8, n.float), r, 8 * (given + i64::from(*i)));
+                r
+            }
+        };
+        store_number(asm, *n, true, r, at + i64::from(*k));
+    }
+}
+
+/// Gives the struct `v` at `sp + at` to C, just before the function returns. `wanted`: where the address is at which C wants it.
+fn give_struct(asm: &mut Asm, v: &CValue, back: &Back, at: i64, wanted: Option<i64>) {
+    if let Back::Pieces(pieces) = back {
+        for p in pieces {
+            match p.to {
+                To::Int(r) => at_sp(asm, true, Mem::X, r, at + i64::from(p.at)),
+                To::Float(r) => at_sp(asm, true, bits(p.bytes, true), V0 + r, at + i64::from(p.at)),
+                To::Stack(_) => unreachable!("a result is in registers"),
+            }
+        }
+        return;
+    }
+    at_sp(asm, true, Mem::X, 9, wanted.expect("the place for the result"));
+    // Not one byte more than it has.
+    let mut done = 0;
+    while done < v.size {
+        let bytes = [8, 4, 2, 1].into_iter().find(|b| u32::from(*b) <= v.size - done).unwrap_or(1);
+        at_sp(asm, true, bits(bytes, false), X16, at + i64::from(done));
+        near(asm, false, bits(bytes, false), X16, 9, done.into());
+        done += u32::from(bytes);
+    }
+}
+
 /// What C calls for a function of the program, whose code is at `to`.
 fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
     let shapes: Vec<Shape> = e.args.iter().map(shape).collect();
     let plan = plan(abi(rt), &shapes, e.ret.as_ref());
     let kinds: Vec<_> = e.args.iter().flat_map(|a| a.takes().iter().map(|(_, n)| class(*n))).collect();
     let places = ARM64.places(kinds);
-    let mut room = (8 * on_stack(&places) as u32).next_multiple_of(16);
+    let given = on_stack(&places) as i64;
+    let structure = e.ret.as_ref().filter(|v| v.structure);
+    let gives = ARM64.places(foreign::given(structure.iter().flat_map(|v| v.numbers.iter().map(|(_, n)| *n))));
+    let mut room = (8 * (on_stack(&places) + on_stack(&gives)) as u32).next_multiple_of(16);
     let by_value = |a: &Pass| if let Pass::Value(v) = a { image(v) } else { 8 };
     let images: Vec<i64> = e
         .args
@@ -443,11 +497,18 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
             i64::from(room - bytes)
         })
         .collect();
+    // A struct that the function gives, and behind it where C wants it, if that is in memory.
+    let result = i64::from(room);
+    room += structure.map_or(0, |v| image(v) + 8);
+    let wanted = structure.filter(|_| plan.back == Back::Memory).map(|v| result + i64::from(image(v)));
     let frame = i64::from((room + 32).next_multiple_of(16));
     asm.add_imm(SP, SP, -frame);
     at_sp(asm, false, Mem::X, LR, frame - 8);
     at_sp(asm, false, Mem::X, BLOCK, frame - 16);
     at_sp(asm, false, Mem::X, MEMORY, frame - 24);
+    if let Some(at) = wanted {
+        at_sp(asm, false, Mem::X, 8, at);
+    }
 
     // What C gave goes to the frame, since the next call destroys the registers.
     for (given, at) in plan.given.iter().zip(&images) {
@@ -514,13 +575,21 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
             } else {
                 load_number(asm, *n, r, SP, at + i64::from(*offset));
             }
+            if *a == Pass::Memory {
+                let null = asm.label();
+                asm.jump_zero(r, null);
+                asm.put(a64::sub(r, r, MEMORY));
+                asm.bind(null);
+            }
             if let Place::Stack(i) = to {
                 at_sp(asm, false, bits(8, n.float), r, 8 * i64::from(*i));
             }
         }
     }
     asm.call(to);
-    if let Some(CValue { numbers, .. }) = &e.ret {
+    if let Some(v) = structure {
+        take_struct(asm, v, &gives, given, result);
+    } else if let Some(CValue { numbers, .. }) = &e.ret {
         if numbers[0].1.float && numbers[0].1.bytes == 4 {
             asm.put(a64::float1(F1::Narrow, V0, V0));
         }
@@ -533,6 +602,9 @@ fn entry(rt: &mut Runtime, asm: &mut Asm, e: &Entry, to: Label) {
     asm.jump_zero(9, usual);
     set_mode(asm, 9);
     asm.bind(usual);
+    if let Some(v) = structure {
+        give_struct(asm, v, &plan.back, result, wanted);
+    }
     at_sp(asm, true, Mem::X, MEMORY, frame - 24);
     at_sp(asm, true, Mem::X, BLOCK, frame - 16);
     at_sp(asm, true, Mem::X, LR, frame - 8);

@@ -22,10 +22,10 @@ use crate::{err, internal, ir, ArgPos, Cx, LResult, Lowerer, Rt};
 const MISUSE_STATUS: i64 = 133;
 
 /// The library whose functions the code here calls itself.
-const LIBC: &str = "c";
+pub(crate) const LIBC: &str = "c";
 
 /// How C sees the scalar `t`.
-fn number(t: &CType) -> CNumber {
+pub(crate) fn number(t: &CType) -> CNumber {
     match t {
         CType::Int { bytes, signed } => CNumber { bytes: *bytes, signed: *signed, float: false, truth: false },
         CType::Bool => CNumber::TRUTH,
@@ -35,7 +35,7 @@ fn number(t: &CType) -> CNumber {
     }
 }
 
-fn value(t: &CType) -> CValue {
+pub(crate) fn value(t: &CType) -> CValue {
     let mut parts = Vec::new();
     t.scalars(0, &mut parts);
     let (size, align) = t.size_align();
@@ -51,7 +51,7 @@ fn scalar(t: &CType) -> Ty {
     }
 }
 
-fn numbers(t: &CType) -> Vec<Ty> {
+pub(crate) fn numbers(t: &CType) -> Vec<Ty> {
     let mut parts = Vec::new();
     t.scalars(0, &mut parts);
     parts.iter().map(|(_, t)| scalar(t)).collect()
@@ -59,7 +59,7 @@ fn numbers(t: &CType) -> Vec<Ty> {
 
 /// Matches that have to stand around an expression, outermost first: the value, its type, and the
 /// variables for the fields of its one constructor.
-type Opened = Vec<(Expr, TypeId, Vec<LocalId>)>;
+pub(crate) type Opened = Vec<(Expr, TypeId, Vec<LocalId>)>;
 
 fn inside(opened: Opened, body: Expr, result: Ty) -> Expr {
     opened.into_iter().rev().fold(body, |body, (scrut, ty, binders)| Expr::Match {
@@ -97,8 +97,23 @@ impl Lowerer<'_> {
     /// The numbers that `v`, of the type `ty` and the C type `t`, consists of. What is opened on the
     /// way goes to `opened`.
     #[allow(clippy::too_many_arguments)]
-    fn take_apart(&mut self, cx: &mut Cx, t: &CType, ty: Ty, v: Expr, opened: &mut Opened, out: &mut Vec<Expr>, span: Span) -> LResult<()> {
+    pub(crate) fn take_apart(
+        &mut self,
+        cx: &mut Cx,
+        t: &CType,
+        ty: Ty,
+        v: Expr,
+        opened: &mut Opened,
+        out: &mut Vec<Expr>,
+        span: Span,
+    ) -> LResult<()> {
         let CType::Struct(s) = t else {
+            if let Some((tid, k, inside)) = self.with_condition(ty) {
+                let fields = self.types[tid.0 as usize].ctors[0].fields.clone();
+                let binders: Vec<LocalId> = fields.into_iter().map(|t| cx.fresh(t)).collect();
+                opened.push((v, tid, binders.clone()));
+                return self.take_apart(cx, t, inside, Expr::Local(binders[k]), opened, out, span);
+            }
             if ty != scalar(t) {
                 return Err(internal(span, "a number of C has another representation"));
             }
@@ -113,6 +128,17 @@ impl Lowerer<'_> {
             self.take_apart(cx, t, ty, Expr::Local(binders[k]), opened, out, span)?;
         }
         Ok(())
+    }
+
+    /// If `ty` is a number with a condition: which field the number is, and its type.
+    fn with_condition(&self, ty: Ty) -> Option<(TypeId, usize, Ty)> {
+        let Ty::Data(tid) = ty else { return None };
+        let [ctor] = &self.types[tid.0 as usize].ctors[..] else { return None };
+        let mut real = ctor.fields.iter().enumerate().filter(|(_, t)| **t != Ty::Unit);
+        match (real.next(), real.next()) {
+            (Some((k, t)), None) => Some((tid, k, *t)),
+            _ => None,
+        }
     }
 
     /// The fields that exist at run time of the type of a struct with `n` of them: each with its place
@@ -130,8 +156,21 @@ impl Lowerer<'_> {
     }
 
     /// The value of the type `ty` from the next `numbers`.
-    fn put_together(&mut self, cx: &mut Cx, t: &CType, ty: Ty, numbers: &mut impl Iterator<Item = Expr>, span: Span) -> LResult<Expr> {
+    pub(crate) fn put_together(
+        &mut self,
+        cx: &mut Cx,
+        t: &CType,
+        ty: Ty,
+        numbers: &mut impl Iterator<Item = Expr>,
+        span: Span,
+    ) -> LResult<Expr> {
         let CType::Struct(s) = t else {
+            if let Some((tid, k, inside)) = self.with_condition(ty) {
+                self.check_built(tid, 0, span)?;
+                let mut args = vec![Expr::Unit; self.types[tid.0 as usize].ctors[0].fields.len()];
+                args[k] = self.put_together(cx, t, inside, numbers, span)?;
+                return Ok(Expr::Ctor { ty: tid, ctor: 0, args });
+            }
             if ty != scalar(t) {
                 return Err(internal(span, "a number of C has another representation"));
             }
@@ -522,7 +561,7 @@ impl Lowerer<'_> {
     }
 
     /// A type for `tys`: what an import gives.
-    fn numbers_type(&mut self, tys: &[Ty], span: Span) -> LResult<TypeId> {
+    pub(crate) fn numbers_type(&mut self, tys: &[Ty], span: Span) -> LResult<TypeId> {
         let key = ("<results of C>".to_string(), vec![tys.iter().map(|t| Some(*t)).collect::<Vec<Rt>>()]);
         if let Some(t) = self.type_by_layout.get(&key) {
             return Ok(*t);

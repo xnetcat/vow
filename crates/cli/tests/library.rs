@@ -111,7 +111,7 @@ fn wrong_calls_end_the_process() {
             ("div", 133, "t.div: the caller has to make sure of `b != 0`\n"),
             ("div2", 133, "t.div: the caller has to make sure of `0 <= a`\n"),
             ("top", 133, "t.top: the caller has to make sure of `0 < vec.len(i64, s.v)`\n"),
-            ("null", 133, "C gave a null pointer in place of a value\n"),
+            ("null", 133, "t.depth: `s` is no `t.Stack`, or one that a function took or is working with\n"),
             ("text", 133, "C gave a null pointer to a text that is not empty\n"),
             ("size", 134, "out of memory\n"),
         ] {
@@ -824,8 +824,6 @@ fn what_is_no_library() {
     refused("export fn f(ref s: Str) -> ref Str { s }", "E2550", "no Vow program");
     refused("export fn f(ghost n: i64) -> i64 { 1 }", "E3015", "ghost");
     let month = "type Month = i64 where 1 <= self && self <= 12\n";
-    refused(&format!("{month}export fn f(m: Month) -> i64 {{ m }}"), "E3015", "with the condition in a `where`");
-    refused(&format!("{month}export fn f(n: i64) -> Month {{ 3 }}"), "E3015", "`Month`");
     refused(&format!("{month}export fn f(n: i64) -> i64 {{ let m: Month = n; m }}"), "E1104", "`Month`");
 
     let dir = TempDir::new("refused");

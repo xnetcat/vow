@@ -52,6 +52,7 @@ mod chan;
 mod compile;
 pub mod component;
 mod constant;
+mod cross;
 mod foreign;
 mod funcs;
 mod holes;
@@ -67,6 +68,7 @@ mod overflow;
 mod par;
 mod rt;
 mod schedule;
+mod side;
 mod simd;
 mod small;
 mod stored;
@@ -100,9 +102,11 @@ use vow_kernel::{pretty, Binding, Env};
 
 pub use blame::explain_levels;
 pub use component::{resources, Resource, World};
+pub use cross::Part;
 pub use host::{interface, Condition, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};
 pub use library::{library_functions, LibraryFunction};
 pub use schedule::Site;
+pub use side::{c_interface, CInterface, CParam, CPart, CSig, CWhat, How};
 
 use built::Built;
 use compile::Replaced;
@@ -645,8 +649,13 @@ pub fn check_interface<'a>(p: impl Into<Given<'a>>) -> Vec<Diag> {
         l.diags.extend(packages.map_or(Vec::new(), |p| compile::others(env, p)));
         l.diags.extend(compile::Replaced::of(env, packages).1);
         for f in l.export_decls() {
+            // What a module for WebAssembly cannot have, a library for C may.
             if let Err(d) = l.export_sig(&f) {
-                l.push_diag(d);
+                match l.c_sig(&f) {
+                    Ok(_) => {}
+                    Err(c) if c.message == d.message => l.push_diag(d),
+                    Err(c) => l.push_diag(d.note(format!("in a library for C: {}", c.message))),
+                }
             }
         }
         l.diags
@@ -733,7 +742,7 @@ fn lower_with(
         Start::Test(t) => l.test_main(t),
         Start::Page | Start::Exports => Ok(l.define_main(Expr::Int(0))),
         Start::Library => {
-            l.signatures();
+            l.c_signatures();
             l.library_main()
         }
     };
@@ -1047,6 +1056,10 @@ struct Lowerer<'e> {
     handle_types: host::HandleTypes,
     /// The types themselves, by their numbers.
     handle_terms: Vec<TermRef>,
+    /// The signatures of the exports of a library ([`side`]).
+    c_exports: Vec<CSig>,
+    /// The structs of C in the declarations of the program, once somebody asked.
+    c_structs: Option<Vec<Rc<vow_core::foreign::CStruct>>>,
     /// What a host of components calls to drop a value of each of them.
     destructors: Vec<FuncId>,
     diags: Vec<Diag>,
@@ -1397,6 +1410,8 @@ impl<'e> Lowerer<'e> {
             interface: Interface::default(),
             handle_types: HashMap::new(),
             handle_terms: Vec::new(),
+            c_exports: Vec::new(),
+            c_structs: None,
             destructors: Vec::new(),
             diags: Vec::new(),
             seen_diags: HashSet::new(),
@@ -2672,22 +2687,26 @@ impl<'e> Lowerer<'e> {
                     return Ok(cx.seq(st, v[0].clone()));
                 }
                 // An array whose elements take no memory may have any length.
-                ARRAY_LEN => return Ok(rt::prim(PrimOp::Load64, v)),
-                BYTES_LEN | STR_LEN => return Ok(rt::prim(PrimOp::LoadLen, v)),
+                ARRAY_LEN if l.fns.lent_by_c.is_none() => return Ok(rt::prim(PrimOp::Load64, v)),
+                ARRAY_LEN => return Ok(l.fns.c_len(v[0].clone(), 8)),
+                BYTES_LEN => return Ok(l.fns.c_len(v[0].clone(), rt::STR_BYTES)),
+                STR_LEN => return Ok(rt::prim(PrimOp::LoadLen, v)),
                 BYTES_GET | STR_BYTE => return Ok(rt::load8(byte_at(v[0].clone(), v[1].clone()))),
                 BYTES_SET => {
                     let st = rt::store8(byte_at(v[0].clone(), v[1].clone()), v[2].clone());
                     return Ok(cx.seq(st, v[0].clone()));
                 }
                 // The owner changes the type it sees the block at; the block is the same.
-                BYTES_TO_STR | STR_TO_BYTES => return v.into_iter().next().ok_or_else(|| internal(span, "no argument")),
+                BYTES_TO_STR => return Ok(l.fns.c_owned(v[0].clone(), true)),
+                STR_TO_BYTES => return v.into_iter().next().ok_or_else(|| internal(span, "no argument")),
                 IO_PRINT_STR => {
                     let bytes = rt::add(v[0].clone(), rt::int(rt::STR_BYTES));
                     return Ok(rt::prim(PrimOp::PrintBytes, vec![bytes, rt::load(v[0].clone())]));
                 }
                 BYTES_NEW => l.fns.bytes_new(),
-                ARRAY_DROP => l.fns.free(),
-                BYTES_DROP | STR_DROP => l.fns.str_drop(),
+                ARRAY_DROP => return Ok(rt::call(l.fns.free(), vec![l.fns.c_owned(v[0].clone(), false)])),
+                BYTES_DROP => return Ok(rt::call(l.fns.str_drop(), vec![l.fns.c_owned(v[0].clone(), true)])),
+                STR_DROP => l.fns.str_drop(),
                 STR_PUSH => l.fns.str_push(),
                 STR_CONCAT => l.fns.str_concat(),
                 STR_EQ => l.fns.str_eq(),

@@ -144,6 +144,8 @@ pub(crate) struct Runtime {
     pub(crate) way: Way,
     pub(crate) uses: Uses,
     checks: bool,
+    /// [`crate::library::is_lent_memory`].
+    pub(crate) anywhere: bool,
     pub(crate) labels: Labels,
     pub(crate) shared: a64mac::Shared,
     /// The functions of libraries used so far, in the order of their pointers: of libSystem, and those that the
@@ -201,7 +203,7 @@ impl Runtime {
         };
         let imports = foreign::imports(if way.os == Os::Mac { Target::Arm64Macos } else { Target::Arm64Linux });
         let (shared, foreign, thread_stack) = (a64mac::Shared::new(asm), a64c::Foreign::new(asm), asm.label());
-        Runtime { way, uses: *uses, checks, labels, shared, imports, foreign, thread_stack }
+        Runtime { way, uses: *uses, checks, anywhere: false, labels, shared, imports, foreign, thread_stack }
     }
 
     /// The code for threads.
@@ -988,9 +990,9 @@ impl Runtime {
         asm.jump_if(Cc::Le, done);
         asm.put(load(Mem::X, 9, MEMORY, SIZE));
         asm.put(a64::addsub(true, true, 9, 9, 0, Shift::Lsl, 0));
-        asm.jump_if(Cc::Lo, self.labels.fault); // the address is over the size (or negative)
+        self.outside(asm, Cc::Lo); // the address is over the size (or negative)
         asm.put(a64::addsub(true, true, ZR, 1, 9, Shift::Lsr, 3)); // against the whole words from there on
-        asm.jump_if(Cc::Hi, self.labels.fault);
+        self.outside(asm, Cc::Hi);
         asm.put(a64::add(0, 0, MEMORY));
         asm.put(addsub_imm(true, true, 1, 1, 4));
         asm.jump_if(Cc::Lo, rest);
@@ -1012,14 +1014,21 @@ impl Runtime {
         asm.put(a64::RET);
     }
 
+    /// Ends the program if an address was found outside of the memory, unless it may be there.
+    fn outside(&self, asm: &mut Asm, cc: Cc) {
+        if !self.anywhere {
+            asm.jump_if(cc, self.labels.fault);
+        }
+    }
+
     /// Checks that the bytes at the address in `reg` lie inside the memory; `x9` says how many.
     /// Destroys `x10`.
     pub(crate) fn check(&self, asm: &mut Asm, reg: u8) {
         asm.put(load(Mem::X, 10, MEMORY, SIZE));
         asm.put(a64::addsub(true, true, 10, 10, 9, Shift::Lsl, 0));
-        asm.jump_if(Cc::Lo, self.labels.fault); // more than there is (unsigned: a negative count, too)
+        self.outside(asm, Cc::Lo); // more than there is (unsigned: a negative count, too)
         asm.put(a64::cmp(reg, 10));
-        asm.jump_if(Cc::Hi, self.labels.fault);
+        self.outside(asm, Cc::Hi);
     }
 
     // -----------------------------------------------------------------------------------

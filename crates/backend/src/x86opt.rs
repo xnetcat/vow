@@ -2649,6 +2649,7 @@ pub(crate) fn emit(
     let ready: Vec<Versions> = ready.into_iter().map(|(number, f, (frame, wide))| Versions { number, f: (f, frame), wide }).collect();
     let detect = detect || only || ready.iter().any(|v| v.wide.is_some());
     let mut asm = Asm::default();
+    asm.anywhere = crate::library::is_lent_memory(program);
     if let System::Windows(settings) = system {
         x86win::start(&mut asm, &uses, settings, program.initial_memory());
     }

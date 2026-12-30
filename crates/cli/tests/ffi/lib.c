@@ -140,3 +140,14 @@ bool in_mode(int32_t what, double x, double (*f)(double, float)) {
 }
 struct pair { int32_t a; int64_t b; };
 void no_pair(int32_t none, void (*f)(const struct pair *)) { struct pair p = {1, 2}; f(&p); f(none ? 0 : &p); }
+
+// Sizes that are no `i64`: in a struct in each way that C can give one, and in memory that the program lent.
+typedef struct { size_t n; int64_t m; } sized;
+void sized_out(sized *s) { s->n = SIZE_MAX; s->m = 1; }
+void sized_change(sized *s) { s->n = SIZE_MAX; }
+sized sized_give(void) { return (sized){SIZE_MAX, 1}; }
+void sized_point(int32_t (*f)(const sized *)) { sized s = {SIZE_MAX, 1}; f(&s); }
+void sized_pass(int32_t (*f)(sized)) { f((sized){SIZE_MAX, 1}); }
+size_t size_give(void) { return SIZE_MAX; }
+void size_out(size_t *n) { *n = SIZE_MAX; }
+void size_pass(int32_t (*f)(size_t)) { f(SIZE_MAX); }
