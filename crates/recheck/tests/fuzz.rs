@@ -13,7 +13,8 @@
 //!   8.3). The rechecker does not search, so it rejects the `auto` itself, and accepts the
 //!   proof that the kernel wrote in its place.
 //! - `kernel-other-proof`: the mutation left a proof of the right equation, but for the proofs in its calls. The kernel writes
-//!   `{ ghost let _ = proof; auto }` there (LANGUAGE.md 5.4), and the rechecker accepts that. Nothing else may differ.
+//!   `{ ghost let _ = proof; auto }` there (LANGUAGE.md 5.4), or a proof that it found instead of the `auto`, and the rechecker accepts
+//!   that. Nothing else may differ.
 //! - `ownership-only`: the kernel rejects only with ownership errors (E25xx, 7.2), which
 //!   the rechecker does not re-check by design.
 //! - `kernel-accepts-only` (unexplained) and `rechecker-accepts-only`: real
@@ -41,8 +42,19 @@ use vow_recheck::Rechecker;
 /// The rechecker solves without looking for laws, so it can miss the first `auto`; it must
 /// accept the second one, which `campaign` asks it. The kernel also writes the steps between a
 /// refinement type and what it refines: `x.self` for `x`, and `T.of(x, proof)`.
-fn same_term(a: &TermRef, b: &TermRef) -> bool {
-    same_shape(a, b) || converted(b).is_some_and(|x| same_term(a, x))
+///
+/// With `proofs` the proof `a` of an equation may be `{ ghost let _ = a; .. }`: with another proof behind it, which the kernel writes
+/// where `a` proves the same only with other proofs in its calls. The rechecker has to accept that one, so it is not compared.
+fn same(a: &TermRef, b: &TermRef, proofs: bool) -> bool {
+    same_shape(a, b, proofs)
+        || converted(b).is_some_and(|x| same(a, x, proofs))
+        || (proofs && in_front(b).is_some_and(|x| same(a, x, proofs)))
+}
+
+/// The proof `t` of an equation in `{ ghost let _ = t; .. }`.
+fn in_front(t: &TermRef) -> Option<&TermRef> {
+    let Term::Let { mult: Mult::Ghost, name, ty: Some(ty), val, .. } = &**t else { return None };
+    (&**name == "_" && matches!(**ty, Term::Eq { .. })).then_some(val)
 }
 
 /// The `x` in `x.self` and in `T.of(x, proof)`.
@@ -75,43 +87,43 @@ fn without_members(mut t: &TermRef) -> Option<&TermRef> {
     None
 }
 
-fn same_shape(a: &TermRef, b: &TermRef) -> bool {
+fn same_shape(a: &TermRef, b: &TermRef, proofs: bool) -> bool {
     match (&**a, &**b) {
         // The kernel writes the members that a law rests on itself.
         (Term::Field { scrut: x, field: f, .. }, Term::Field { scrut: y, field: g, .. }) if f == g && f.contains('.') => {
             let (x, y) = (without_members(x), without_members(y));
-            x.is_some() == y.is_some() && x.zip(y).is_none_or(|(x, y)| same_term(x, y))
+            x.is_some() == y.is_some() && x.zip(y).is_none_or(|(x, y)| same(x, y, proofs))
         }
         (Term::Auto { .. }, Term::Refl { .. }) => true,
-        (Term::Auto { .. }, Term::Let { mult: Mult::Ghost, body, .. }) => same_term(a, body),
+        (Term::Auto { .. }, Term::Let { mult: Mult::Ghost, body, .. }) => same(a, body, proofs),
         (
             Term::Match { scrut: s1, eq_name: q1, motive: m1, arms: a1, .. },
             Term::Match { scrut: s2, eq_name: q2, motive: m2, arms: a2, .. },
         ) => {
-            same_term(s1, s2)
+            same(s1, s2, proofs)
                 && q1.is_some() == q2.is_some()
                 && match (m1, m2) {
-                    (Some(x), Some(y)) => same_term(&x.body, &y.body),
+                    (Some(x), Some(y)) => same(&x.body, &y.body, proofs),
                     (None, None) => true,
                     _ => false,
                 }
                 && a1.len() == a2.len()
-                && a1.iter().zip(a2).all(|(x, y)| x.ctor == y.ctor && x.binders.len() == y.binders.len() && same_term(&x.body, &y.body))
+                && a1.iter().zip(a2).all(|(x, y)| x.ctor == y.ctor && x.binders.len() == y.binders.len() && same(&x.body, &y.body, proofs))
         }
         (Term::Pi { .. }, Term::Pi { .. }) | (Term::Lam { .. }, Term::Lam { .. }) | (Term::Let { .. }, Term::Let { .. }) => {
             let (ca, cb) = (children(a), children(b));
-            ca.len() == cb.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
+            ca.len() == cb.len() && ca.iter().zip(&cb).all(|(x, y)| same(x, y, proofs))
         }
         (Term::Loop { vars: v1, .. }, Term::Loop { vars: v2, .. }) => {
             let (ca, cb) = (children(a), children(b));
-            v1.len() == v2.len() && ca.len() == cb.len() && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
+            v1.len() == v2.len() && ca.len() == cb.len() && ca.iter().zip(&cb).all(|(x, y)| same(x, y, proofs))
         }
         _ => {
             let (ca, cb) = (children(a), children(b));
             std::mem::discriminant(&**a) == std::mem::discriminant(&**b)
                 && ca.len() == cb.len()
                 && leaf_eq(a, b)
-                && ca.iter().zip(&cb).all(|(x, y)| same_term(x, y))
+                && ca.iter().zip(&cb).all(|(x, y)| same(x, y, proofs))
         }
     }
 }
@@ -129,6 +141,10 @@ fn leaf_eq(a: &Term, b: &Term) -> bool {
 }
 
 fn same_modulo_annotations(a: &Decl, b: &Decl) -> bool {
+    same_decl(a, b, false)
+}
+
+fn same_decl(a: &Decl, b: &Decl, proofs: bool) -> bool {
     let mut ta = Vec::new();
     let mut tb = Vec::new();
     map_terms(a, &mut |t| {
@@ -139,16 +155,7 @@ fn same_modulo_annotations(a: &Decl, b: &Decl) -> bool {
         tb.push(t.clone());
         t.clone()
     });
-    ta.len() == tb.len() && ta.iter().zip(&tb).all(|(x, y)| same_term(x, y))
-}
-
-/// `d` with `t` for each `{ ghost let _ = t; auto }`.
-fn without_other_proofs(d: &Decl) -> Decl {
-    fn out(t: &TermRef) -> Option<TermRef> {
-        let Term::Let { mult: Mult::Ghost, name, val, body, .. } = &**t else { return None };
-        (&**name == "_" && matches!(**body, Term::Auto { .. })).then(|| rewrite(val, &mut out))
-    }
-    map_terms(d, &mut |t| rewrite(t, &mut out))
+    ta.len() == tb.len() && ta.iter().zip(&tb).all(|(x, y)| same(x, y, proofs))
 }
 
 #[derive(Default)]
@@ -180,6 +187,19 @@ fn codes(r: &Result<(), Vec<vow_core::Diag>>) -> String {
             c.dedup();
             c.join(",")
         }
+    }
+}
+
+/// The class of the mutant `m` by `op` that the kernel accepts as `elab`, and the rechecker not, as `mine` says.
+fn only_the_kernel(m: &Decl, elab: &Decl, op: &str, mine: &Result<(), Vec<vow_core::Diag>>, rc: &mut Rechecker) -> &'static str {
+    if same_modulo_annotations(m, elab) && rc.add(elab).is_ok() {
+        "kernel-recomputes"
+    } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(mine)) && rc.add(elab).is_ok() {
+        "kernel-proves"
+    } else if codes(mine) == "E2602" && same_decl(m, elab, true) && rc.add(elab).is_ok() {
+        "kernel-other-proof"
+    } else {
+        "kernel-accepts-only"
     }
 }
 
@@ -242,18 +262,7 @@ fn campaign_of(programs: Vec<Program>, ops: &'static [&'static str], n: usize, s
                             // Justified only when the kernel changed nothing but annotations
                             // and the rechecker accepts the kernel's version. It keeps that by
                             // the same name, which the kernel may use in a later proof.
-                            let class = if same_modulo_annotations(&m, elab) && rc.add(elab).is_ok() {
-                                "kernel-recomputes"
-                            } else if op == "proof-to-auto" && ["E2630", "E2631"].contains(&&*codes(&mine)) && rc.add(elab).is_ok() {
-                                "kernel-proves"
-                            } else if codes(&mine) == "E2602"
-                                && same_modulo_annotations(&without_other_proofs(&m), &without_other_proofs(elab))
-                                && rc.add(elab).is_ok()
-                            {
-                                "kernel-other-proof"
-                            } else {
-                                "kernel-accepts-only"
-                            };
+                            let class = only_the_kernel(&m, elab, op, &mine, &mut rc);
                             rep.note(format!("{class} [{op}] rechecker:{}", codes(&mine)), format!("{} {:?}", sample(), mine));
                         }
                         (Err(k), Ok(())) => {
@@ -387,6 +396,53 @@ fn a_type_where_one_that_is_owned_was_asked_for() {
         assert!(kernel.iter().all(type_for_own) && mine, "{kernel:?}");
         let (kernel, mine) = both("G", Term::Type { level: 0, span: Span::NONE }, "Str");
         assert!(!kernel.iter().any(type_for_own) && !mine, "{kernel:?}");
+    });
+}
+
+/// An `auto` for each part of the laws of arrays in turn. In the statement of `Array.get_new` it stands for the proof `lo`, so the value there
+/// is another one than in the law that proves it, and the kernel needs a proof of its own that they are equal.
+#[test]
+fn auto_for_each_part_of_the_laws_of_arrays() {
+    const LAWS: [&str; 3] = ["Array.get_new", "Array.get_set_same", "Array.get_set_other"];
+    let programs: Vec<Program> = corpus().into_iter().filter(|p| p.name == "std").collect();
+    vow_kernel::with_big_stack(move || {
+        let (mut env, mut rc) = (Env::new(), Rechecker::new());
+        let (mut laws, mut other_proofs) = (0, 0);
+        for d in &elaborate(&programs[0]).expect("std is right").decls {
+            if LAWS.contains(&&**d.name()) {
+                laws += 1;
+                for nth in 0.. {
+                    let mut seen = 0;
+                    let m = map_terms(d, &mut |t| {
+                        rewrite(t, &mut |x| {
+                            if !matches!(&**x, Term::App { .. } | Term::Var { .. }) {
+                                return None;
+                            }
+                            seen += 1;
+                            (seen == nth + 1).then(|| mk(Term::Auto { span: Span::NONE }))
+                        })
+                    });
+                    if seen <= nth {
+                        break;
+                    }
+                    let m = rename(&m, &format!("{}~m{nth}", d.name()));
+                    let (kernel, mine) = (env.check_decl(&m), rc.add(&m));
+                    match kernel {
+                        Ok(elab) if mine.is_err() => {
+                            let class = only_the_kernel(&m, &elab, "proof-to-auto", &mine, &mut rc);
+                            assert_ne!(class, "kernel-accepts-only", "part {nth} of `{}`: {mine:?}", d.name());
+                            other_proofs += usize::from(class == "kernel-other-proof");
+                        }
+                        Ok(_) => {}
+                        Err(k) => assert!(mine.is_err(), "part {nth} of `{}`, only the rechecker takes it: {k:?}", d.name()),
+                    }
+                }
+            }
+            env.check_decl(d).expect("the kernel accepts it");
+            rc.add(d).expect("the rechecker accepts it");
+        }
+        assert_eq!(laws, LAWS.len());
+        assert!(other_proofs > 0, "no `auto` made the kernel write another proof");
     });
 }
 
