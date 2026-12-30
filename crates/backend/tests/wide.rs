@@ -216,10 +216,11 @@ fn the_instruction_takes_the_place_of_the_body() {
     without.funcs[1].name = "another".into();
     let divides = |code: &[u8]| code.windows(3).filter(|w| matches!(w[0], 0x48 | 0x49) && w[1] == 0xF7 && w[2] & 0xF8 == 0xF0).count();
     let (code, body) = (native(&single(), Vectors::Base), native(&without, Vectors::Base));
-    assert_eq!((divides(&code), divides(&body)), (1, 0));
+    // The runtime of a system may have some of its own.
+    assert_eq!(divides(&code), divides(&body) + 1);
     let plain =
         |p: &Program| vow_backend::emit_native(p, &Options { optimize: false, ..Options::default() }, Target::X86_64Linux).expect("emit");
-    assert_eq!((divides(&plain(&single())), divides(&plain(&without))), (1, 0));
+    assert_eq!(divides(&plain(&single())), divides(&plain(&without)) + 1);
     assert_eq!(neon(&single(), Vectors::Auto), neon(&without, Vectors::Auto));
 }
 
