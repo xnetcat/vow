@@ -154,6 +154,8 @@ pub enum Meaning {
         small: bool,
         zero: bool,
     },
+    /// `(a * 2^64 + b) / c` without the fraction, all without a sign. The compiler knows that `a < c`.
+    DivideWide,
     /// The upper half of the product, with a sign or without.
     High {
         signed: bool,
@@ -568,6 +570,8 @@ impl Meaning {
             Meaning::Divide { small: true, .. } if (a | b) >> 32 != 0 => Gives::Anything,
             Meaning::Divide { rest: false, .. } => word((a as i64).wrapping_div(b as i64) as u64),
             Meaning::Divide { .. } => word((a as i64).wrapping_rem(b as i64) as u64),
+            Meaning::DivideWide if c <= a => Gives::Anything,
+            Meaning::DivideWide => word(((u128::from(a) << 64 | u128::from(b)) / u128::from(c)) as u64),
             Meaning::HighOf(k) => word(((i128::from(a as i64) * i128::from(k)) >> 64) as u64),
             Meaning::High { signed: true } => word(((i128::from(a as i64) * i128::from(b as i64)) >> 64) as u64),
             Meaning::High { .. } => word(((u128::from(a) * u128::from(b)) >> 64) as u64),

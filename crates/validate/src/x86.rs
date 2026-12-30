@@ -472,7 +472,7 @@ impl Decoder<'_, '_> {
                     3 => (work::SUB | width(bytes), None),
                     4 if self.p.w => (work::MUL | whole, Some(work::HIGH_U | whole)),
                     5 if self.p.w => (work::MUL | whole, Some(work::HIGH | whole)),
-                    6 if short != 0 => (work::DIV_U | short, Some(work::REM_U | short)),
+                    6 if short != 0 || self.p.w => (work::DIV_U | whole | short, Some(work::REM_U | whole | short)),
                     7 if self.p.w => (work::DIV | whole, Some(work::REM | whole)),
                     _ => (0, Some(0)),
                 };

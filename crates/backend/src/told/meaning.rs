@@ -75,6 +75,7 @@ pub(super) fn of(i: &Inst, test: Option<Test>, zero: bool, small: bool) -> Meani
         Inst::Bin { op, .. } | Inst::Exact { op, .. } | Inst::Fits { op, .. } => Meaning::Whole(whole(*op)),
         Inst::BinMem { op, .. } | Inst::Update { op, .. } => Meaning::Whole(whole(*op)),
         Inst::Div { rem, .. } => Meaning::Divide { rest: *rem, small, zero },
+        Inst::DivWide { .. } => Meaning::DivideWide,
         Inst::MulHi { k, .. } => Meaning::HighOf(*k),
         Inst::MulHigh { .. } => Meaning::High { signed: false },
         Inst::Ctz { zero, .. } => Meaning::ZerosBelow { zero: *zero },

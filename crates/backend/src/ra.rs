@@ -425,7 +425,7 @@ fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until)
         Inst::FUn { op: FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc, .. } => (1 << FTEMP | 1 << RAX, Until::End),
         Inst::Bin { op, b: Op::V(_), .. } if op.is_shift() => (1 << RCX, Until::End),
         Inst::Fits { op, .. } if *op != BinOp::Sub => (1 << RAX, Until::Clobber),
-        Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
+        Inst::Div { .. } | Inst::DivWide { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
         Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
         Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
         Inst::Wide { op: WideOp::Float(FBinOp::Min | FBinOp::Max) | WideOp::Join(Kind::Int) | WideOp::Lane(Kind::Int, 1), .. } => {
@@ -620,6 +620,11 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
                 Inst::Div { rem, dst, a, .. } => {
                     hint(*a, Hint::Reg(RAX));
                     hint(Op::V(*dst), Hint::Reg(if *rem { RDX } else { RAX }));
+                }
+                Inst::DivWide { dst, high, low, .. } => {
+                    hint(*high, Hint::Reg(RDX));
+                    hint(*low, Hint::Reg(RAX));
+                    hint(Op::V(*dst), Hint::Reg(RAX));
                 }
                 Inst::MulHi { dst, .. } => hint(Op::V(*dst), Hint::Reg(RDX)),
                 Inst::MulHigh { dst, a, .. } => {

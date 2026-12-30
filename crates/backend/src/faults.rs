@@ -373,6 +373,8 @@ pub(crate) fn instruction(i: &Inst) -> Option<Inst> {
         {
             std::mem::swap(a, b);
         }
+        Inst::DivWide { high, low, .. } if high != low && here(Fault::Swap) => std::mem::swap(high, low),
+        Inst::DivWide { high, by, .. } if high != by && here(Fault::Operand) => *high = Op::I(0),
         Inst::Single { op: SingleOp::Bin(op), dst, a, b } if matches!((&*a, &*b), (Op::V(_), Op::V(_))) && here(Fault::Width) => {
             i = Inst::FBin { op: *op, dst: *dst, a: *a, b: *b };
         }

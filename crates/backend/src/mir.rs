@@ -434,6 +434,13 @@ pub(crate) enum Inst {
         a: Op,
         b: Op,
     },
+    /// `(high * 2^64 + low) / by` without the fraction, all without sign, where `high < by` (x86-64 only).
+    DivWide {
+        dst: V,
+        high: Op,
+        low: Op,
+        by: Op,
+    },
     /// How many zeros are below the lowest bit of `a` that is set. For 0 it is 64 if `zero`; otherwise `a` is
     /// not 0 where the result is used, and what comes out for 0 is any number.
     Ctz {
@@ -813,6 +820,11 @@ impl Inst {
                 f(*a, Until::Start, true);
                 f(*b, Until::Clobber, true);
             }
+            Inst::DivWide { high, low, by, .. } => {
+                f(*high, Until::Start, true);
+                f(*low, Until::Start, true);
+                f(*by, Until::Clobber, true);
+            }
             Inst::MulHi { a, .. } => f(*a, Until::Clobber, true),
             Inst::Ctz { a, .. } => f(*a, Until::Start, true),
             Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } | Inst::LoadShared { addr: a, .. } => {
@@ -925,6 +937,11 @@ impl Inst {
                 f(a);
                 f(b);
             }
+            Inst::DivWide { high, low, by, .. } => {
+                f(high);
+                f(low);
+                f(by);
+            }
             Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => f(a),
             Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } | Inst::LoadShared { addr: a, .. } => {
                 addr(a, &mut f)
@@ -988,6 +1005,7 @@ impl Inst {
             Inst::Bin { dst, .. }
             | Inst::Exact { dst, .. }
             | Inst::Div { dst, .. }
+            | Inst::DivWide { dst, .. }
             | Inst::MulHi { dst, .. }
             | Inst::MulHigh { dst, .. }
             | Inst::Ctz { dst, .. }
@@ -1029,6 +1047,7 @@ impl Inst {
             Inst::Bin { dst, .. }
             | Inst::Exact { dst, .. }
             | Inst::Div { dst, .. }
+            | Inst::DivWide { dst, .. }
             | Inst::MulHi { dst, .. }
             | Inst::MulHigh { dst, .. }
             | Inst::Ctz { dst, .. }
@@ -1275,6 +1294,8 @@ pub(crate) struct Fun {
     /// Results of divisions by a variable whose operands both are in 0..2^32. This holds at the division, which
     /// is not moved to where less is known; a copy of it under another name is not here.
     pub(crate) narrow: Vec<V>,
+    /// Results of loads of a length, for `lengths.rs`. A copy of a load is not here.
+    pub(crate) lengths: Vec<V>,
 }
 
 impl Fun {
@@ -1294,8 +1315,6 @@ impl Fun {
 
     /// A new vreg that holds what `v` does.
     pub(crate) fn fresh_like(&mut self, v: V) -> V {
-    /// Results of loads of a length, for `lengths.rs`. A copy of a load is not here.
-    pub(crate) lengths: Vec<V>,
         self.fresh_of(self.class(v))
     }
 
@@ -2066,6 +2085,7 @@ impl Builder<'_> {
             PrimOp::Own => Inst::Own { dst },
             PrimOp::Secret(word) => Inst::Secret { dst, word },
             PrimOp::MulHigh => Inst::MulHigh { dst, a: a[0], b: a[1] },
+            PrimOp::DivWide => Inst::DivWide { dst, high: a[0], low: a[1], by: a[2] },
             PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => {
                 let op = match op {
                     PrimOp::AddOrStop => BinOp::Add,
@@ -2550,6 +2570,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::Bin { a, b, .. } | Inst::Exact { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => {
             is(a, Int) && is(b, Int) && dst(Int)
         }
+        Inst::DivWide { high, low, by, .. } => is(high, Int) && is(low, Int) && is(by, Int) && dst(Int),
         Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => is(a, Int) && dst(Int),
         Inst::Lea { addr: a, .. } => addr(a) && dst(Int),
         Inst::Set { cond, .. } => cond_classed(f, cond) && dst(Int),

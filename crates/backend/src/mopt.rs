@@ -1274,7 +1274,7 @@ impl Numberer<'_> {
                 Inst::MemSize { .. } => self.size,
                 Inst::Fits { op, a, b, .. } if surely_fits(*op, *a, *b) => Some(Op::I(0)),
                 // Divisors are never zero, so an equal division before this one is as good.
-                Inst::Check { .. } | Inst::Fits { .. } | Inst::Div { .. } => self.find(&key(&inst)),
+                Inst::Check { .. } | Inst::Fits { .. } | Inst::Div { .. } | Inst::DivWide { .. } => self.find(&key(&inst)),
                 _ => None,
             };
             if let Some(op) = replacement {
@@ -3297,6 +3297,8 @@ fn legalize(f: &mut Fun) {
                 }
                 // A constant divisor is zero here, in code that never runs, or 1 or -1.
                 Inst::Div { b, .. } => x.register(b),
+                // The others are moved anyway.
+                Inst::DivWide { by, .. } => x.register(by),
                 Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => x.register(a),
                 Inst::MulHigh { a, b, .. } => {
                     if matches!(b, Op::I(_)) {
@@ -3838,12 +3840,12 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
         check(f, "rotate");
         simplify_as(f, funcs, true, ROUNDS);
     }
-    if crate::strength::run(f) {
-        check(f, "strength");
     if !traits.small && crate::lengths::run(f, funcs) {
         check(f, "lengths");
         simplify_as(f, funcs, true, 1);
     }
+    if crate::strength::run(f) {
+        check(f, "strength");
         simplify_as(f, funcs, true, ROUNDS);
     }
     if traits.free_jumps && past_dispatch(f) {

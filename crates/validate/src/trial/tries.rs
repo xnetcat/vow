@@ -226,6 +226,19 @@ impl Meaning {
                 };
                 all.get(round).map(|two| v.two(*two)).is_some()
             }
+            Meaning::DivideWide => {
+                let (r, s, t) = (noise(1), noise(2), noise(3));
+                let all = [
+                    (r >> 3, s, t | MIN),
+                    (s >> 12, t, r >> 9),
+                    (0, r | MIN, 10),
+                    (6, u64::MAX, 7),
+                    (u64::MAX - 1, u64::MAX, u64::MAX),
+                    (MIN - 1, t, MIN),
+                    (0, 5, 9),
+                ];
+                all.get(round).map(|&(high, low, by)| [(2, by), (1, low), (0, high)].map(|(k, n)| v.number(k, n))).is_some()
+            }
             Meaning::ZerosBelow { .. } => [noise(3) << 5 | 32, MIN, 1, 0].get(round).map(|n| v.number(0, *n)).is_some(),
             Meaning::Ask(asks) | Meaning::Choose(asks, _) => asks.operands(round, v).map(|two| v.two(two)).is_some(),
             Meaning::Pick { .. } => {

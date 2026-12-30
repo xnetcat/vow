@@ -36,6 +36,7 @@ pub(super) fn of(i: &Inst, known: bool, arm64: bool) -> Steps {
             (false, false) => &[DIV | DIV_U | SUB],
             (false, true) => &[REM | REM_U | CONST],
         },
+        Inst::DivWide { .. } => &[DIV_U | W64],
         Inst::MulHi { .. } => &[HIGH | W64],
         Inst::MulHigh { .. } => &[HIGH_U | W64],
         Inst::Ctz { .. } if arm64 => &[REVERSE | W64, CLZ | W64],

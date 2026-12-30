@@ -1778,6 +1778,24 @@ impl Gen<'_> {
                 enc(&mut self.a, true, false, &[0xF7], 4, rm); // mul rm (rdx:rax)
                 mov_r_rm(&mut self.a, d, Rm::R(RDX));
             }
+            Inst::DivWide { dst, high, low, by } => {
+                let Some(d) = self.dst(*dst) else { return };
+                let (high, low, rm) = (self.src(*high), self.src(*low), self.src(*by).rm());
+                // Both move at once.
+                match (high, low) {
+                    (Src::R(RAX), Src::R(RDX)) => enc(&mut self.a, true, false, &[0x87], RAX, Rm::R(RDX)), // xchg rdx, rax
+                    (_, Src::R(RDX)) => {
+                        self.load(RAX, low, false);
+                        self.load(RDX, high, false);
+                    }
+                    _ => {
+                        self.load(RDX, high, false);
+                        self.load(RAX, low, false);
+                    }
+                }
+                enc(&mut self.a, true, false, &[0xF7], 6, rm); // div rm (rdx:rax)
+                mov_r_rm(&mut self.a, d, Rm::R(RAX));
+            }
             Inst::Ctz { dst, a, zero } => {
                 debug_assert!(!zero, "`mopt::lower` takes the zero apart");
                 let Some(d) = self.dst(*dst) else { return };
@@ -3049,6 +3067,15 @@ pub(crate) fn layout(f: &Fun, cfg: &Cfg) -> Vec<B> {
     order
 }
 
+/// Puts the blocks that make room in a container behind all others, so that a loop which fills one jumps over nothing.
+pub(crate) fn rooms_last(order: &mut Vec<B>, rooms: &[bool]) {
+    if !rooms.is_empty() {
+        let (mut first, late): (Vec<B>, Vec<B>) = order.iter().partition(|b| !rooms[**b as usize]);
+        first.extend(late);
+        *order = first;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn function(
     mut f: Fun,
@@ -3068,15 +3095,6 @@ fn function(
     let (freq, rooms) = freq::with_rooms(&f, &cfg, asks);
     rooms_last(&mut order, &rooms);
     place::turn_loops(&f, &cfg, &freq, &mut order);
-/// Puts the blocks that make room in a container behind all others, so that a loop which fills one jumps over nothing.
-pub(crate) fn rooms_last(order: &mut Vec<B>, rooms: &[bool]) {
-    if !rooms.is_empty() {
-        let (mut first, late): (Vec<B>, Vec<B>) = order.iter().partition(|b| !rooms[**b as usize]);
-        first.extend(late);
-        *order = first;
-    }
-}
-
     let its_asks = freq::of_function(&f, &cfg, &freq, asks);
     if rt.reach == Reach::R15 {
         one_register(&mut f);
@@ -3122,7 +3140,7 @@ pub(crate) fn rooms_last(order: &mut Vec<B>, rooms: &[bool]) {
             Inst::Rt { .. } => writes |= CALLER_SAVED,
             // Also a sum whose result nothing reads (`ra::tested_only`).
             Inst::Fits { .. } | Inst::Exact { .. } | Inst::BinMem { text: Some(_), .. } => writes |= 1 << RAX,
-            Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
+            Inst::Div { .. } | Inst::DivWide { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => writes |= 1 << RAX | 1 << RDX,
             Inst::Bin { op, .. } if op.is_shift() => writes |= 1 << RCX,
             Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::StoreAs { elem: Elem::F32, .. } | Inst::Wide { .. } => {
                 writes |= 1 << FTEMP

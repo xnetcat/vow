@@ -547,7 +547,9 @@ pub(crate) fn legalize(f: &mut Fun) {
                     }
                     _ => args.iter_mut().for_each(|a| x.register(a)),
                 },
-                Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("only made for x86-64"),
+                Inst::BinMem { .. } | Inst::DivWide { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => {
+                    unreachable!("only made for x86-64")
+                }
                 // Numbers that are put together; pairs are never constants here, and what is not there is 0.
                 Inst::Wide { a, b, .. } => {
                     x.register(a);

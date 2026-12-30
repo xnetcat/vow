@@ -957,6 +957,7 @@ impl Gen<'_> {
                     ConvOp::FromBits => a64::from_bits(d, a),
                 });
             }
+            Inst::DivWide { .. } => unreachable!("only made for x86-64"),
             Inst::MulHi { .. } | Inst::Lea { .. } => unreachable!("`legalize` takes them apart"),
             Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("only made for x86-64"),
             Inst::Own { .. } => self.a.put(a64::load(Mem::X, d, a64par::BLOCK, a64par::OWN)),

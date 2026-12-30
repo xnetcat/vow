@@ -1077,6 +1077,7 @@ impl Select<'_> {
             Inst::Wide { op, dst, a, b } => self.pair(*op, *dst, *a, *b),
             Inst::Lanes { op, dst, args } => self.lanes(*op, *dst, *args),
             Inst::MulHi { .. }
+            | Inst::DivWide { .. }
             | Inst::MulHigh { .. }
             | Inst::BinMem { .. }
             | Inst::Update { .. }
