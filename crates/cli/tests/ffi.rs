@@ -133,24 +133,44 @@ proc main() {
 /// text gets a zero into its own block when there is room. The program also starts itself again, which maps the pages once more.
 #[test]
 fn texts_in_pages_that_nobody_can_write_to() {
+    if native() == "linux-x86_64" {
+        // To start a program takes a lock, and there none is for programs that call C.
+        texts_in_read_only_pages(true, false);
+        texts_in_read_only_pages(false, true);
+    } else {
+        texts_in_read_only_pages(true, true);
+    }
+}
+
+fn texts_in_read_only_pages(for_c: bool, starts_again: bool) {
     let word = |n: usize| "abcdefgh".chars().cycle().take(n).collect::<String>();
     let words: Vec<String> = (1..=70).map(|n| format!("{:?}", word(n))).collect();
     let literals: String = (71..=250).map(|n| format!("      let sum = sum + t.len({:?});\n", word(n))).collect();
+    let len = if for_c {
+        "extern \"C\" proc t.len(ref s: c.string) -> c.ulong = \"c\" \"strlen\";"
+    } else {
+        "proc t.len(ref s: Str) -> i64 { Str.len(s) }"
+    };
+    let again = if starts_again {
+        r#"proc again(me: Str) {
+  let c = process.env(process.command(me), "IN_HERE", "a value");
+  match process.run(process.arg(c, "one argument")) {
+    exited(code) => print_line($"ended with {code}"),
+    _ => print_line("did not end"),
+  }
+}"#
+    } else {
+        "proc again(me: Str) { Str.drop(me); }"
+    };
+    let process = if starts_again { "import \"std/process.vow\";" } else { "" };
     let src = format!(
         r#"import "std/env.vow";
 import "std/fs.vow";
-import "std/process.vow";
 import "std/vec.vow";
-extern "C" proc t.len(ref s: c.string) -> c.ulong = "c" "strlen";
+{process}
+{again}
+{len}
 const WORDS: vec.Table(Str, _) = [{}];
-
-proc again(me: Str) {{
-  let c = process.env(process.command(me), "IN_HERE", "a value");
-  match process.run(process.arg(c, "one argument")) {{
-    exited(code) => print_line($"ended with {{code}}"),
-    _ => print_line("did not end"),
-  }}
-}}
 
 proc here(value: Str) {{
   print_line(value);
@@ -181,7 +201,8 @@ proc main() {{
         words.join(", ")
     );
     let sum = 250 * 251 / 2;
-    Project::new("ffi\n", &src).gives(Some(0), &format!("{sum}\na value\none argument\nended with 0\n"), "");
+    let rest = if starts_again { "a value\none argument\nended with 0\n" } else { "" };
+    Project::new("ffi\n", &src).gives(Some(0), &format!("{sum}\n{rest}"), "");
 }
 
 #[test]
