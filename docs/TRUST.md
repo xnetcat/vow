@@ -46,6 +46,9 @@ Also trusted:
 - What that check does not compare. It tries the code of an instruction with 2 to 14 choices of numbers, so a mistake for other numbers only passes
   ([the whole list](internals/validate.md#what-it-does-not-check)). It believes the program that a `match` without a last arm gets no other number, and it takes any end of the program as that of a bounds check. It does not check that an address is
   in bounds, what vector loops compute and do with memory, the runtime, nor the passes before the allocation. Tests alone stand behind all of these.
+- That nothing writes to a constant or a text of the program: the checkers lend them, and the rest rests on the compiler. The first 16 KiB of them are copied when
+  a native program starts and can be written like any other memory. The others are pages of the program file, or a copy on Windows and where the system refuses to map
+  them, and a write to one ends the program. The code that maps them (`map_constants` in `crates/backend/src/x86.rs` and `a64rt.rs`) is a part of the runtime.
 - That no vector, string or `Bytes` has more than 2^40 elements. The allocator gives no block above 2^40 bytes, and each element takes one or more. The laws of
   the library do not say it: `vec.push_is` allows a length up to the largest `i64`. The code generators use it to tell which sums of lengths fit. The interpreter in the tests looks at each length
   that is read.

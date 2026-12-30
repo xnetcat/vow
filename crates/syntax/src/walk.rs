@@ -55,6 +55,7 @@ pub fn parts(p: &mut impl Pass, e: &mut Expr) {
         | ExprKind::Field { scrut: e, .. }
         | ExprKind::Try { value: e, .. }
         | ExprKind::Condition(e)
+        | ExprKind::List(e)
         | ExprKind::Holds(e) => p.expr(e),
         ExprKind::At { base, index } => {
             p.expr(base);

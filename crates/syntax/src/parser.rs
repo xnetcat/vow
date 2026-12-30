@@ -210,6 +210,21 @@ fn not_counted(at: Span, text: String) -> Diag {
     Diag::new(codes::CONST_VALUE, at, text).note("hint: `const PRIMES: vec.Table(i64, _) = [2, 3, 5];`")
 }
 
+/// A `_` in `ty`, the type of the list `items`, or in the type of its elements, is the number of elements of the first list that is
+/// written there. The second checker reads it the same way (`counted` in `read.rs` there), and LANGUAGE.md 3.7 says it.
+fn counted(ty: &mut Expr, items: &[Listed], at: Span) {
+    let Some((_, args)) = type_of_list(ty) else { return };
+    if let Some(count) = args.get_mut(1).filter(|c| matches!(&c.kind, ExprKind::Name(w) if w == "_")) {
+        count.kind = length(items.len(), at).kind;
+    }
+    let Some(of) = args.first_mut() else { return };
+    for item in items {
+        if let Listed::List(items, at) = item {
+            counted(of, items, *at);
+        }
+    }
+}
+
 /// `vec.table_F(args)`.
 fn make(f: &str, args: Vec<Expr>, span: Span) -> Expr {
     let callee = Box::new(Expr { kind: ExprKind::Name(format!("vec.table_{f}")), span });
@@ -1368,7 +1383,7 @@ impl<'a> Parser<'a> {
         let mut ret = self.expr()?;
         self.expect(Tok::Assign, "`=`")?;
         self.lists = Some(false);
-        let value = if self.at(&Tok::LBracket) {
+        let value = if self.at_list() {
             self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Const { table: true } });
             self.table(&mut ret)
         } else {
@@ -1407,16 +1422,29 @@ impl<'a> Parser<'a> {
             self.diags.push(not_counted(of, found));
             return Err(());
         }
+        counted(ty, &items, at);
         self.listed(items, Some(ty), at)
     }
 
-    /// `[a, b]` with its place. A list that is an element by itself stays one.
+    /// Whether a list is next, which may be in parentheses.
+    fn at_list(&self) -> bool {
+        let inner = (0..).find(|n| *self.peek(*n) != Tok::LParen);
+        inner.is_some_and(|n| *self.peek(n) == Tok::LBracket)
+    }
+
+    /// `[a, b]` with its place, also in parentheses. A list that is an element by itself stays one.
     fn items(&mut self) -> P<(Vec<Listed>, Span)> {
         self.lists = Some(true);
-        let start = self.bump();
+        let start = self.span();
+        let mut around = 0;
+        while self.eat(Tok::LParen) {
+            self.enter()?;
+            around += 1;
+        }
+        self.bump();
         let mut items = Vec::new();
         while !self.at(&Tok::RBracket) {
-            items.push(if self.at(&Tok::LBracket) {
+            items.push(if self.at_list() {
                 self.enter()?;
                 let (items, at) = self.items()?;
                 self.leave();
@@ -1429,20 +1457,23 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(Tok::RBracket, "`,` or `]`")?;
+        for _ in 0..around {
+            self.expect(Tok::RParen, "`)`")?;
+            self.leave();
+        }
         Ok((items, self.since(start)))
     }
 
     /// The value of a list of the type `ty`. Where that is not written, the kernel finds the type of the elements.
     fn listed(&mut self, items: Vec<Listed>, ty: Option<&mut Expr>, at: Span) -> P<Expr> {
         let (n, mut of) = (items.len(), ty.and_then(type_of_list));
-        if let Some((_, [_, count])) = &mut of {
+        if let Some((_, [_, count])) = &of {
             match count.kind {
-                ExprKind::Name(ref w) if w == "_" => count.kind = length(n, at).kind,
                 ExprKind::Int(want) if i64::try_from(n) != Ok(want) => {
                     let s = if want == 1 { "" } else { "s" };
                     let text = format!("expected {want} element{s} in the list, as its type says, found {n}");
                     self.diags.push(not_counted(at, text).note(format!(
-                        "lists of different lengths in a list are of the type `{VECTOR}(T)`; a `_` for their length is that of the first"
+                        "lists of different lengths in a list are of the type `{VECTOR}(T)`; a `_` for their length is that of the first list"
                     )));
                     return Err(());
                 }
@@ -1459,7 +1490,8 @@ impl<'a> Parser<'a> {
                 Listed::One(e) => e,
                 Listed::List(items, at) => {
                     let ty = of.as_mut().and_then(|(_, args)| args.first_mut());
-                    self.listed(items, ty, at)?
+                    let made = self.listed(items, ty, at)?;
+                    Expr { kind: ExprKind::List(Box::new(made)), span: at }
                 }
             });
         }
@@ -2207,7 +2239,8 @@ impl<'a> Parser<'a> {
                 self.enter()?;
                 let (items, at) = self.items()?;
                 self.leave();
-                self.listed(items, None, at)
+                let made = self.listed(items, None, at)?;
+                Ok(Expr { kind: ExprKind::List(Box::new(made)), span: at })
             }
             _ => self.fail("an expression"),
         }

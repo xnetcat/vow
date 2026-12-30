@@ -325,6 +325,10 @@ export fn word(i: i64) -> Str where i in 0..SIZE - 1 {{ $\"{{NAME}}{{WORDS[i]}}\
             let bytes = std::fs::read(&out).expect("read");
             let with = |flags: u8| bytes.windows(13).any(|w| w == [0x41, 0xBA, flags, 0, 0, 0, 0xB8, 25, 0, 0, 0, 0x0F, 0x05]);
             assert_eq!([with(3), with(7)], moves, "{file} {target} {more:?}");
+            // On ARM64: `mov x3, FLAGS; mov x4, x21`.
+            let with =
+                |flags: u32| bytes.windows(8).any(|w| w == [(0xD280_0003 | flags << 5).to_le_bytes(), [0xE4, 0x03, 0x15, 0xAA]].concat());
+            assert_eq!([with(3), with(7)], [false, target == "linux-arm64"], "{file} {target} {more:?}");
         }
     }
     if none_here() {

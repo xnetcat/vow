@@ -280,10 +280,11 @@ impl Checker<'_> {
         }
         let mut from_goal = vec![None; m];
         if let Some(g) = goal {
-            // A value of a refinement also goes where one of the type under it is expected.
+            // In a constant a list is a `vec.Table`, which also goes where a `vec.Vec` is expected. Elsewhere the type is not looked
+            // through: what follows there is a rule of the language (E2070).
             let head = |ty: &V| if let Val::Neu(Head::Global(n), _) = &**ty { Some(n.clone()) } else { None };
             let mut of = t.clone();
-            while head(g).is_some() && head(&of) != head(g) {
+            while self.in_constant && head(g).is_some() && head(&of) != head(g) {
                 let Some(under) = self.refined(&of) else { break };
                 of = under;
             }
@@ -296,11 +297,10 @@ impl Checker<'_> {
         }
         let goal = goal.filter(|g| self.known(ctx, g).is_some());
         // `option.Option.some(3)` where an `option.Option(Month)` is expected: the argument alone would say `i64`.
-        // An argument that leaves something out itself has to know what is expected: `option.Owned.some(vec.table_one(3))`
-        // where an `option.Owned(vec.Vec(i64))` is.
-        let asks = args.iter().skip(m).any(|(a, _)| leaves_out(a));
+        // A constant always goes by what is expected: `option.Owned.some([3])` where an `option.Owned(vec.Vec(i64))` is, and `[0.5]`
+        // where a `vec.Vec(f32)` is.
         for (k, v) in from_goal.iter().enumerate().filter(|(k, _)| shown[*k]) {
-            call.found[k] = v.clone().filter(|v| asks || self.mentions_refinement(v));
+            call.found[k] = v.clone().filter(|v| self.in_constant || self.mentions_refinement(v));
             call.by_goal[k] = call.found[k].is_some();
         }
         if shown.contains(&false) {

@@ -1421,25 +1421,30 @@ impl<'s> Reader<'s> {
     }
 }
 
-/// `n` for the `_` in `vec.Table(T, _)` and `Array(T, _)`, the types of the list `value` of `n` elements (3.7). In `T` it is the number
-/// of elements that the first list in it has.
+/// `n` for the `_` in `vec.Table(T, _)` and `Array(T, _)`, the types of the list `value` of `n` elements (3.7). For one in `T` the first
+/// element that is a list counts, and one that is written in another way does not.
 fn counted(ty: &mut Expr, value: &Expr) {
-    let (Expr::Call(f, args), Expr::List(elements)) = (ty, value) else { return };
+    let (Expr::Call(f, args), Expr::List(elements)) = (unnamed(ty), value) else { return };
     let Expr::Name(path) = &**f else { return };
-    let (of, count) = match (path.as_slice(), args.as_mut_slice()) {
-        (["vec", "Table"] | ["Array"], [of, count]) => (of, count),
-        (["vec", "Vec"], [of]) => return elements.first().into_iter().for_each(|e| counted(of, e)),
+    let of = match (path.as_slice(), args.as_mut_slice()) {
+        (["vec", "Table"] | ["Array"], [of, count]) => {
+            let count = unnamed(count);
+            if matches!(count, Expr::Name(p) if p.as_slice() == ["_"]) {
+                *count = Expr::Int(i64::try_from(elements.len()).unwrap_or(i64::MAX));
+            }
+            of
+        }
+        (["vec", "Vec"], [of]) => of,
         _ => return,
     };
-    if let Some(e) = elements.first() {
-        counted(of, e);
-    }
-    let count = match count {
-        Expr::Named(_, e) => &mut **e,
+    elements.iter().for_each(|e| counted(of, e));
+}
+
+/// `e` for the argument `x = e`.
+fn unnamed<'e, 's>(e: &'e mut Expr<'s>) -> &'e mut Expr<'s> {
+    match e {
+        Expr::Named(_, e) => e,
         e => e,
-    };
-    if matches!(count, Expr::Name(p) if p.as_slice() == ["_"]) {
-        *count = Expr::Int(i64::try_from(elements.len()).unwrap_or(i64::MAX));
     }
 }
 

@@ -470,10 +470,13 @@ proc main() {
 // prints: 34
 ```
 
-Lists of different lengths in a list are `vec.Vec(T)`, and their lengths have to be tested before an index. As `vec.Table(T, _)` they all have the length of the
-first, and `auto` knows it. An `Array` has at least one element. A list stands only in the value of a constant. One constant can have about 400,000
+Lists of different lengths in a list are `vec.Vec(T)`, and their lengths have to be tested before an index. As `vec.Table(T, _)` they all have the same length,
+and `auto` knows it. A `_` in the type of the elements is the number of elements of the first list that is written for that type. An
+element that is written in another way does not count: the first `_` is 3 in `const G: vec.Table(vec.Vec(vec.Table(i64, _)), _) = [[], [vec.table_3(1, 2, 3), [4, 5, 6]]];`, because of
+`[4, 5, 6]`. If no list is written for the type, the length has to be: `vec.Table(vec.Table(i64, 3), _)`. A list in parentheses is a list.
+An `Array` has at least one element. A list stands only in the value of a constant. One constant can have about 400,000
 numbers of the type `i64`, 250,000 of a type with a condition such as `u8`, or 100,000 rows of three; with more the checkers give up (`E2038`). In a field whose type is a
-parameter, an array is written `vec.table_array([1, 2])`.
+parameter or another name for the type of an array, an array is written `vec.table_array([1, 2])`.
 
 *Constants belong to the program.* A constant whose type is linear, such as a table, a `Str` or a `Planet`, has no owner, so it can only be
 lent: it is a view (7.5) that is a part of nothing else, and where a value is needed it is `E2050`. `vec.clone` and `Str.clone` make a copy that a function owns. Such a constant is a part of the program file

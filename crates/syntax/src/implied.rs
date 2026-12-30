@@ -966,7 +966,7 @@ impl Completer<'_> {
             | ExprKind::Global(_)
             | ExprKind::Float(_) => {}
             ExprKind::Str(bytes) => self.notes.string(span, bytes),
-            ExprKind::Condition(e) | ExprKind::Holds(e) => self.expr(e),
+            ExprKind::Condition(e) | ExprKind::Holds(e) | ExprKind::List(e) => self.expr(e),
             ExprKind::Loop { vars, ret, ends, body } => {
                 let short = self.notes.counted(vars, ret, body, span).filter(|_| matches!(ends, Rounds::Unsaid));
                 for v in vars.iter_mut() {

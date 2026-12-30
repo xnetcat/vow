@@ -610,12 +610,17 @@ fn map_constants(asm: &mut Asm, bytes: usize) {
         asm.bytes(&[0x5E, 0x5F]); // pop rsi; pop rdi
         asm.bytes(&[0x85, 0xC0]); // test eax, eax
         asm.jcc(CC_E, done);
+        x86mac::renew(asm, u32::from_le_bytes(len));
+        asm.bytes(&[0x57]); // push rdi
         copy(asm, bytes);
+        asm.bytes(&[0x5F]); // pop rdi
+        x86mac::protect(asm, u32::from_le_bytes(len));
         return asm.bind(done);
     }
     // A library leaves a copy of the mapping behind, which has the same pages: the host could get other memory in the hole, and `dlclose` would
     // take that away. That needs Linux 5.13.
     let flags = if x86c::is_library(asm) { 7 } else { 3 }; // MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP
+    let flags = if planted!(Refused) { 0x40 } else { flags };
     asm.bytes(&[0x49, 0x89, 0xF8]); // mov r8, rdi
     asm.bytes(&[0x48, 0x89, 0xF7]); // mov rdi, rsi
     asm.bytes(&[0xBE]); // mov esi, len

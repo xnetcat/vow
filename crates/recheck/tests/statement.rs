@@ -499,6 +499,33 @@ fn a_long_table() {
     pairs(&[(&text, &[&other])]);
 }
 
+/// No element is skipped: one other number is found at every place of a list, also where the functions that take several elements begin
+/// and end.
+#[test]
+fn every_element_of_a_table() {
+    let table = |n: usize, wrong: Option<usize>| {
+        let numbers: Vec<String> = (0..n).map(|i| if Some(i) == wrong { "-1".into() } else { i.to_string() }).collect();
+        format!("const T: vec.Table(i64, _) = [{}];", numbers.join(", "))
+    };
+    vow_kernel::with_big_stack(|| {
+        let base = base();
+        for (n, places) in [(207, (0..207).collect::<Vec<_>>()), (4_200, [4_031, 4_032, 4_094, 4_095, 4_096, 4_097, 4_199].to_vec())] {
+            let mut c = base.clone();
+            c.add(&table(n, None), false);
+            let mut texts = c.texts.clone();
+            assert_eq!(c.against(&texts), Vec::<String>::new());
+            for i in places {
+                *texts.last_mut().expect("one") = table(n, Some(i));
+                let found = c.against(&texts);
+                assert!(
+                    matches!(&found[..], [d] if d.starts_with("E4109") && d.contains(&format!("the element {i}"))),
+                    "{i} of {n}: {found:?}"
+                );
+            }
+        }
+    });
+}
+
 /// 3.5: a function or a type comes before a variable, and a constant after it.
 /// The parts of a statement stand beside each other, too. One that is different among thousands is found.
 #[test]

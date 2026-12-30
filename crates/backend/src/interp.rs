@@ -1005,6 +1005,14 @@ where
             HostCall { import: id, module: &import.module, name: &import.name, args, memory: &mut state.memory, output: &mut state.output };
         let result = host(call)
             .map_err(|message| BackendError::runtime(format!("host import {}.{} failed: {}", import.module, import.name, message)))?;
+        if let Some(bytes) = self.program.constants() {
+            let now = state.memory.get(CONSTANTS as usize..).and_then(|m| m.get(..bytes.len()));
+            if now != Some(bytes) {
+                let text =
+                    format!("the host import {}.{} writes to a constant (the IR promises that nothing does)", import.module, import.name);
+                return Err(BackendError::runtime(text).into());
+            }
+        }
         Ok(match import.ret {
             Ty::I64 => Value::Int(result),
             // As in the Wasm module: any non-zero result is true.
@@ -1014,17 +1022,21 @@ where
         })
     }
 
+    /// The range as [`Interp::range`] gives it, for an operation that writes to it. There must be no byte of a constant in it.
+    fn writes(&self, op: PrimOp, addr: i64, len: i64) -> Result<std::ops::Range<usize>, BackendError> {
+        let end = CONSTANTS + self.program.constants().map_or(0, |c| c.len() as i64);
+        if len > 0 && addr < end && addr.saturating_add(len) > CONSTANTS && end > CONSTANTS {
+            return Err(BackendError::runtime(format!(
+                "{op:?} writes to a constant at address {addr} (the IR promises that nothing does)"
+            )));
+        }
+        self.range(op, addr, len)
+    }
+
     /// The memory range `addr..addr + len`, checked against the memory's size.
     fn range(&self, op: PrimOp, addr: i64, len: i64) -> Result<std::ops::Range<usize>, BackendError> {
         if let Some(watch) = &self.state.watch {
             watch.touch(addr, len)?;
-        }
-        let writes =
-            matches!(op, PrimOp::Store64 | PrimOp::StoreWord | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::Fill64);
-        if writes && self.program.constants().is_some_and(|c| addr < CONSTANTS + c.len() as i64 && addr.saturating_add(len) > CONSTANTS) {
-            return Err(BackendError::runtime(format!(
-                "{op:?} writes to a constant at address {addr} (the IR promises that nothing does)"
-            )));
         }
         let size = self.state.memory.len();
         match (usize::try_from(addr), usize::try_from(len)) {
@@ -1125,14 +1137,14 @@ where
             PrimOp::FStore => {
                 let [a, v] = args else { return Err(bug("primitive arity").into()) };
                 let (a, v) = (self.int(fid, a, env)?, self.float(fid, v, env)?);
-                let r = self.range(op, a, 8)?;
+                let r = self.writes(op, a, 8)?;
                 self.state.memory[r].copy_from_slice(&v.to_le_bytes());
                 Value::Unit
             }
             PrimOp::FStore32 => {
                 let [a, v] = args else { return Err(bug("primitive arity").into()) };
                 let (a, v) = (self.int(fid, a, env)?, self.float(fid, v, env)?);
-                let r = self.range(op, a, 4)?;
+                let r = self.writes(op, a, 4)?;
                 self.state.memory[r].copy_from_slice(&float::to_f32(v).to_le_bytes());
                 Value::Unit
             }
@@ -1165,7 +1177,10 @@ where
                     i64::from(u32::from_le_bytes([m[0], m[1], m[2], m[3]]))
                 }
             };
-            self.range(prim, addr, len)?;
+            match arg {
+                SysArg::Writes(_) | SysArg::Updates(_) => self.writes(prim, addr, len)?,
+                _ => self.range(prim, addr, len)?,
+            };
         }
         let state = &mut *self.state;
         Ok(state.world.perform(op, args, &mut state.memory, &mut state.output))
@@ -1179,7 +1194,12 @@ where
             let r = match simd.op {
                 SimdOp::Load | SimdOp::Store => {
                     self.state.preempt()?;
-                    self.range(op, *addr, if simd.wide { 32 } else { 16 })?
+                    let len = if simd.wide { 32 } else { 16 };
+                    if simd.op == SimdOp::Store {
+                        self.writes(op, *addr, len)?
+                    } else {
+                        self.range(op, *addr, len)?
+                    }
                 }
                 _ => 0..0,
             };
@@ -1255,7 +1275,12 @@ where
         }
         Ok(match op {
             PrimOp::Lock | PrimOp::Unlock | PrimOp::Wait | PrimOp::Wake => {
-                self.range(op, a, 8)?;
+                // Taking a lock and giving it back write to its word, though not here.
+                if matches!(op, PrimOp::Lock | PrimOp::Unlock) {
+                    self.writes(op, a, 8)?
+                } else {
+                    self.range(op, a, 8)?
+                };
                 if a % 8 != 0 {
                     return Err(bug("a lock or an event at an address that is not a multiple of 8").into());
                 }
@@ -1324,12 +1349,12 @@ where
                 Value::Int(i64::from(self.state.memory[r.start]))
             }
             PrimOp::Store64 | PrimOp::StoreWord => {
-                let r = self.range(op, a, 8)?;
+                let r = self.writes(op, a, 8)?;
                 self.state.memory[r].copy_from_slice(&b.to_le_bytes());
                 Value::Unit
             }
             PrimOp::Store8 => {
-                let r = self.range(op, a, 1)?;
+                let r = self.writes(op, a, 1)?;
                 self.state.memory[r.start] = b as u8;
                 Value::Unit
             }
@@ -1350,12 +1375,12 @@ where
                 Value::Int(if op == PrimOp::Load32 { i64::from(x as i32) } else { i64::from(x) })
             }
             PrimOp::Store16 => {
-                let r = self.range(op, a, 2)?;
+                let r = self.writes(op, a, 2)?;
                 self.state.memory[r].copy_from_slice(&(b as i16).to_le_bytes());
                 Value::Unit
             }
             PrimOp::Store32 => {
-                let r = self.range(op, a, 4)?;
+                let r = self.writes(op, a, 4)?;
                 self.state.memory[r].copy_from_slice(&(b as i32).to_le_bytes());
                 Value::Unit
             }
@@ -1365,7 +1390,7 @@ where
                     self.state.fuel = self.state.fuel.saturating_sub(b as u64 / 1024);
                     self.state.step((b as u64).saturating_mul(8) / BYTES_IN_A_STEP)?;
                     // Too many words for an `i64` of bytes are outside every memory.
-                    let r = self.range(op, a, b.saturating_mul(8))?;
+                    let r = self.writes(op, a, b.saturating_mul(8))?;
                     self.state.memory[r].as_chunks_mut::<8>().0.fill(c.to_le_bytes());
                 }
                 Value::Unit

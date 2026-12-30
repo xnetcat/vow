@@ -77,10 +77,8 @@ fn app(fun: TermRef, arg: TermRef, span: Span) -> TermRef {
     Rc::new(Term::App { fun, arg, span })
 }
 
-/// Whether the parser wrote `e` for a list `[a, b]`.
 fn is_list(e: &Expr) -> bool {
-    let ExprKind::Call { callee, .. } = &e.kind else { return false };
-    callee.span == e.span && matches!(&callee.kind, ExprKind::Name(n) if n.starts_with("vec.table_"))
+    matches!(e.kind, ExprKind::List(_))
 }
 
 /// The `Array` with the elements of the list `t`.
@@ -90,12 +88,16 @@ fn array_of(t: TermRef) -> TermRef {
     [left_out(), left_out(), t, Rc::new(Term::Auto { span })].into_iter().fold(global("vec.table_array", span), |f, x| app(f, x, span))
 }
 
-/// Whether `ty` is `Array(..)`.
-fn is_array(ty: &Term) -> bool {
-    match ty {
-        Term::App { fun, .. } => is_array(fun),
-        Term::Global { name, .. } => **name == *ARRAY,
-        _ => false,
+/// In how many vectors the type `ty` has an `Array(..)`: 0 for one itself, 1 for `vec.Vec(Array(..))`.
+fn array_in(ty: &Term) -> Option<usize> {
+    let (mut head, mut first) = (ty, None);
+    while let Term::App { fun, arg, .. } = head {
+        (head, first) = (fun, Some(arg));
+    }
+    match (head, first) {
+        (Term::Global { name, .. }, Some(_)) if **name == *ARRAY => Some(0),
+        (Term::Global { name, .. }, Some(of)) if matches!(&**name, "vec.Vec" | "vec.Table") => array_in(of).map(|n| n + 1),
+        _ => None,
     }
 }
 
@@ -1001,8 +1003,8 @@ impl<'a> Resolver<'a> {
                     let fields = self.params(&c.fields);
                     self.locals.truncate(params.len());
                     if ok {
-                        let arrays = fields.iter().enumerate().filter(|(_, f)| is_array(&f.ty));
-                        let arrays = arrays.map(|(i, _)| (format!("{}.{}", id.name, c.name.name), params.len() + i));
+                        let arrays = fields.iter().enumerate().filter_map(|(i, f)| Some((i, array_in(&f.ty)?)));
+                        let arrays = arrays.map(|(i, n)| ((format!("{}.{}", id.name, c.name.name), params.len() + i), n));
                         self.globals.arrays.extend(arrays);
                     }
                     core_ctors.push(CtorDecl { name: name(&c.name.name), fields, span: c.span });
@@ -1458,9 +1460,13 @@ impl<'a> Resolver<'a> {
             {
                 let mut head = global(path, span);
                 for (i, a) in g0.args.iter().enumerate() {
+                    // Only the declaration of the field says which of the lists are arrays.
+                    if let Some(within) = self.globals.arrays.get(&(path.clone(), i)).copied() {
+                        let x = self.with_arrays(a, within);
+                        head = app(head, x, g0.span);
+                        continue;
+                    }
                     for x in self.args(std::slice::from_ref(a)) {
-                        // Only the declaration of the field says that the list is an array.
-                        let x = if is_list(a) && self.globals.arrays.contains(&(path.clone(), i)) { array_of(x) } else { x };
                         head = app(head, x, g0.span);
                     }
                 }
@@ -1484,6 +1490,34 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// The element or field `e`, where the lists that are in `within` other lists are arrays.
+    fn with_arrays(&mut self, e: &Expr, within: usize) -> TermRef {
+        match (&e.kind, within.checked_sub(1)) {
+            (ExprKind::List(made), None) => array_of(self.expr(made)),
+            (ExprKind::List(made), Some(within)) => self.elements_with_arrays(made, within),
+            _ => self.expr(e),
+        }
+    }
+
+    /// The same for each element of a list. `made` is how the parser made it: `vec.table_join(T, a, b, v, w)` of two parts, or
+    /// `vec.table_4(T, ..)` and such of its elements.
+    fn elements_with_arrays(&mut self, made: &Expr, within: usize) -> TermRef {
+        let ExprKind::Call { callee, groups } = &made.kind else { return self.expr(made) };
+        let joined = matches!(&callee.kind, ExprKind::Name(f) if f == "vec.table_join");
+        let mut head = self.expr(callee);
+        for g in groups {
+            for (i, a) in g.args.iter().enumerate() {
+                let x = match i {
+                    3.. if joined => self.elements_with_arrays(a, within),
+                    1.. if !joined => self.with_arrays(a, within),
+                    _ => self.expr(a),
+                };
+                head = app(head, x, g.span);
+            }
+        }
+        head
+    }
+
     // ---- expressions ----
 
     fn expr(&mut self, e: &Expr) -> TermRef {
@@ -1499,6 +1533,7 @@ impl<'a> Resolver<'a> {
             ExprKind::Auto => Rc::new(Term::Auto { span }),
             ExprKind::LeftOut => Rc::new(Term::LeftOut { span }),
             ExprKind::Global(name) => global(name, span),
+            ExprKind::List(e) => self.expr(e),
             ExprKind::Condition(e) | ExprKind::Holds(e) => {
                 Rc::new(Term::Eq { ty: global(BOOL, span), lhs: self.expr(e), rhs: boolean(true, span), span })
             }

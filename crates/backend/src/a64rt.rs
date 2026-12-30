@@ -761,7 +761,7 @@ impl Runtime {
         let constants = program.constants();
         let pieces = program.data.len() - usize::from(constants.is_some());
         if pieces > 0 {
-            copy_pieces(asm, data, pieces);
+            copy_pieces(asm, data, &program.data[..pieces]);
         }
         if let Some(bytes) = constants {
             let from = asm.label();
@@ -786,7 +786,8 @@ impl Runtime {
             asm.put(mov(0, 20));
             asm.mov_imm(1, bytes as i64);
             asm.mov_imm(2, bytes as i64);
-            asm.mov_imm(3, if self.way.library { 7 } else { 3 });
+            let flags = if self.way.library { 7 } else { 3 };
+            asm.mov_imm(3, if planted!(Refused) { 0x40 } else { flags });
             asm.put(mov(4, 21));
             self.svc(asm, 216);
             asm.put(a64::cmp(0, 21));
@@ -811,7 +812,7 @@ impl Runtime {
             asm.add_imm(9, SP, 32);
             asm.add_imm(10, SP, 40);
             asm.put(pair(false, 9, 10, SP, 0, Step::None));
-            asm.mov_imm(9, 1);
+            asm.mov_imm(9, if planted!(Refused) { 99 } else { 1 });
             asm.put(store(Mem::X, 9, SP, 16));
             self.function(asm, "_mach_vm_remap");
             asm.add_imm(SP, SP, 48);
@@ -827,9 +828,10 @@ impl Runtime {
         asm.mov_imm(4, -1);
         asm.mov_imm(5, 0);
         self.sys(asm, MMAP);
-        asm.mov_imm(12, bytes as i64);
+        // Whole words: behind the last byte there are zeros up to the end of the page.
+        asm.mov_imm(12, bytes.next_multiple_of(8) as i64);
         asm.bind(word);
-        asm.add_imm(12, 12, -8); // the blocks are whole words
+        asm.add_imm(12, 12, -8);
         asm.put(a64::add(13, 20, 12));
         asm.put(load(Mem::X, 13, 13, 0));
         asm.put(a64::add(14, 21, 12));
@@ -1555,24 +1557,26 @@ impl Runtime {
 
 /// Copies the `pieces` at `data` into the memory: for each its address there, its length, and
 /// its bytes, with zeros up to a multiple of 8.
-fn copy_pieces(asm: &mut Asm, data: Label, pieces: usize) {
+fn copy_pieces(asm: &mut Asm, data: Label, pieces: &[(i64, Vec<u8>)]) {
     let (piece, two, words, word, next) = (asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
     asm.address(9, data);
-    asm.mov_imm(10, pieces as i64);
+    asm.mov_imm(10, pieces.len() as i64);
     asm.bind(piece);
     asm.put(pair(true, 11, 12, 9, 16, Step::After));
     asm.put(a64::add(11, 11, MEMORY));
-    // x12 bytes are left. Two words at once, a word, then single bytes: nothing behind the piece changes.
+    // x12 bytes are left. Two words at once if that is worth its code, a word, then single bytes: nothing behind the piece changes.
     let (bytes, byte) = (asm.label(), asm.label());
-    asm.put(addsub_imm(true, true, 12, 12, 16));
-    asm.jump_if(Cc::Lo, words);
-    asm.bind(two);
-    asm.put(pair(true, 13, 14, 9, 16, Step::After));
-    asm.put(pair(false, 13, 14, 11, 16, Step::After));
-    asm.put(addsub_imm(true, true, 12, 12, 16));
-    asm.jump_if(Cc::Hs, two);
-    asm.bind(words);
-    asm.add_imm(12, 12, 16);
+    if pieces.iter().any(|(_, bytes)| bytes.len() >= 256) {
+        asm.put(addsub_imm(true, true, 12, 12, 16));
+        asm.jump_if(Cc::Lo, words);
+        asm.bind(two);
+        asm.put(pair(true, 13, 14, 9, 16, Step::After));
+        asm.put(pair(false, 13, 14, 11, 16, Step::After));
+        asm.put(addsub_imm(true, true, 12, 12, 16));
+        asm.jump_if(Cc::Hs, two);
+        asm.bind(words);
+        asm.add_imm(12, 12, 16);
+    }
     asm.bind(word);
     asm.put(a64::cmp_imm(12, 8));
     asm.jump_if(Cc::Lo, bytes);

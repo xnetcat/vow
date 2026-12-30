@@ -205,6 +205,8 @@ pub enum ExprKind {
     /// An argument that a call leaves out, or the type of a parameter of a lambda that has none.
     /// The kernel finds it ([`vow_core::Term::LeftOut`]).
     LeftOut,
+    /// A list `[a, b]` in the value of a constant, as the call of the functions of `std/vec.vow` that make it.
+    List(Box<Expr>),
     /// A builtin global, whatever the names in scope are.
     Global(&'static str),
     /// A condition of a `where`, which becomes a [`ExprKind::Holds`] or, when it is written as an
