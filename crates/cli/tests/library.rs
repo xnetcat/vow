@@ -203,15 +203,9 @@ fn other_languages_call_the_example_on_windows() {
     // Every warning of the compiler and of the linker is an error.
     let cl = |arguments: &str| {
         let lines = format!("@call \"{}\" >nul\r\n@cl /nologo /W4 /WX /MD {arguments} /link /WX\r\n", start.display());
-        std::fs::write(dir.path("cl.bat"), lines).expect("write");
-        // `cmd` has room for 8191 letters in a line, and the script of Visual Studio puts what it sets in front of what is there. So it gets little.
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/d", "/c", "cl.bat"]).current_dir(dir.path("")).env_clear();
-        for name in ["SystemRoot", "SystemDrive", "ComSpec", "TEMP", "TMP", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "PATHEXT"] {
-            cmd.envs(std::env::var_os(name).map(|v| (name, v)));
-        }
-        let system = std::env::var("SystemRoot").expect("a directory of the system");
-        done(cmd.env("PATH", format!("{system}\\System32")));
+        // Not `cl.bat`: `cl` would be this file, which is in the directory where it runs.
+        std::fs::write(dir.path("build.bat"), lines).expect("write");
+        done(Command::new("cmd").args(["/d", "/c", "build.bat"]).current_dir(dir.path("")));
     };
     std::fs::copy(example("main.c"), dir.path("main.c")).expect("copy");
     for (kind, with) in [("obj", "series.obj"), ("lib", "series.lib"), ("shared", "series.dll.lib")] {
