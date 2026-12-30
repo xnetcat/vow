@@ -447,7 +447,11 @@ proc gcm.apply(
   ghost let _ = Bytes.len_nonneg(b);
   loop (
     b: Bytes(n) = b, s: aes.Work = s, at: i64 = from, left: i64 = len, i: i64 = 1, count: i64 = 2
-  ) -> gcm.Mixed(n) where 0 <= at, 0 <= left, left <= n - at {
+  ) -> gcm.Mixed(n)
+    where 0 <= at, 0 <= left, left <= n - at
+    // Fewer bytes are left, or as many and new words to mix them with.
+    ends by 2
+      * (left - 4611686018427387904) + (if i < 256 { 0 } else { 1 }) {
     if left == 0 {
       break(gcm.Mixed.mk(b, s))
     } else if i < 256 {

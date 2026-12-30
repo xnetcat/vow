@@ -199,7 +199,11 @@ proc chacha.apply(
   loop (
     b: Bytes(n) = b, x: I32s(512) = x, at: i64 = from, left: i64 = len, j: i64 = first,
     count: i64 = count
-  ) -> chacha.Mixed(n) where 0 <= at, 0 <= left, left <= n - at, 0 <= j {
+  ) -> chacha.Mixed(n)
+    where 0 <= at, 0 <= left, left <= n - at, 0 <= j
+    // Fewer bytes are left, or as many and new words to mix them with.
+    ends by 2
+      * (left - 4611686018427387904) + (if j < 32 { 0 } else { 1 }) {
     if left == 0 {
       break(chacha.Mixed.mk(b, x))
     } else if j < 32 {

@@ -58,15 +58,19 @@ proc api.refusal(status: i64, why: Str) -> api.Reply {
 
 // ----- What JSON cannot say -----
 
-// Whether every number in `v` is finite. Of others `json.to_str` makes `null`, which would be read as a value that is missing.
-proc api.sayable(ref v: json.Value) -> Bool {
+proc api.sayable_at(ref v: json.Value, levels: i64) -> Bool
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match v {
     num(x) => f64.abs(x) <=. 1.7976931348623157e308,
-    list(items) => for x in items with r: Bool = true { r && api.sayable(x) },
-    object(names, values) => for x in values with r: Bool = true { r && api.sayable(x) },
+    list(items) => for x in items with r: Bool = true { r && api.sayable_at(x, deeper) },
+    object(names, values) => for x in values with r: Bool = true { r && api.sayable_at(x, deeper) },
     _ => true,
   }
 }
+
+// Whether every number in `v` is finite. Of others `json.to_str` makes `null`, which would be read as a value that is missing.
+proc api.sayable(ref v: json.Value) -> Bool { api.sayable_at(v, 0) }
 
 // `s` with the byte 1, which nothing else puts into a URL or into JSON: `api.asking` sees that something could not be said.
 fn api.mark(s: Str) -> Str { text.push_byte(s, 1) }
@@ -395,14 +399,14 @@ proc api.fields(
   }
 }
 
-// The name of a member that an object in `v` has twice, or nothing. The readers would take one of the two, and something in front of the
-// server perhaps the other one.
-proc api.doubled(ref v: json.Value) -> Str {
+proc api.doubled_at(ref v: json.Value, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match v {
     list(items) => for x in items with r: Str = "" {
       if Str.len(r) == 0 {
         Str.drop(r);
-        api.doubled(x)
+        api.doubled_at(x, deeper)
       } else {
         r
       }
@@ -424,7 +428,7 @@ proc api.doubled(ref v: json.Value) -> Str {
       for x in values with r: Str = twice {
         if Str.len(r) == 0 {
           Str.drop(r);
-          api.doubled(x)
+          api.doubled_at(x, deeper)
         } else {
           r
         }
@@ -433,6 +437,10 @@ proc api.doubled(ref v: json.Value) -> Str {
     _ => "",
   }
 }
+
+// The name of a member that an object in `v` has twice, or nothing. The readers would take one of the two, and something in front of the
+// server perhaps the other one.
+proc api.doubled(ref v: json.Value) -> Str { api.doubled_at(v, 0) }
 
 // The body of a request as JSON. An empty one is `empty`.
 proc api.body(ref body: Str, empty: json.Value) -> json.As(json.Value) {
@@ -699,8 +707,9 @@ proc api.inner(ref t: derive.Term, f: proc(ref t: derive.Term) -> Str) -> Str {
   if 0 < vec.len(t.args) { f(t.args[0]) } else { "" }
 }
 
-// What is wrong with a type as that of a value in JSON, or nothing.
-proc api.unfit(ref d: derive.Data, ref t: derive.Term) -> Str {
+proc api.unfit_at(ref d: derive.Data, ref t: derive.Term, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match t.name {
     "i64" => "",
     "u64" => "",
@@ -710,10 +719,10 @@ proc api.unfit(ref d: derive.Data, ref t: derive.Term) -> Str {
     "Bool" => "",
     "Str" => "",
     "Unit" => "",
-    "vec.Vec" => api.inner(t, proc(ref t) => api.unfit(d, t)),
-    "option.Option" => api.inner(t, proc(ref t) => api.unfit(d, t)),
-    "option.Owned" => api.inner(t, proc(ref t) => api.unfit(d, t)),
-    "map.Map" => api.inner(t, proc(ref t) => api.unfit(d, t)),
+    "vec.Vec" => api.inner(t, proc(ref t) => api.unfit_at(d, t, deeper)),
+    "option.Option" => api.inner(t, proc(ref t) => api.unfit_at(d, t, deeper)),
+    "option.Owned" => api.inner(t, proc(ref t) => api.unfit_at(d, t, deeper)),
+    "map.Map" => api.inner(t, proc(ref t) => api.unfit_at(d, t, deeper)),
     "" => $"a value of `{t.text}` is no JSON",
     _ => if 0 < vec.len(t.args) || !derive.can(d, t.name, "to_json")
       || !derive.can(d, t.name, "from_json") {
@@ -726,8 +735,12 @@ proc api.unfit(ref d: derive.Data, ref t: derive.Term) -> Str {
   }
 }
 
-// A proc that writes a value of the type.
-proc api.to(ref t: derive.Term) -> Str {
+// What is wrong with a type as that of a value in JSON, or nothing.
+proc api.unfit(ref d: derive.Data, ref t: derive.Term) -> Str { api.unfit_at(d, t, 0) }
+
+proc api.to_at(ref t: derive.Term, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match t.name {
     "i64" => "json.Value.int",
     // A text, as in `derive (json)`: not every one is a `json.Value.int`.
@@ -739,7 +752,7 @@ proc api.to(ref t: derive.Term) -> Str {
     "Str" => "json.of_str",
     "Unit" => "proc(ref x: Unit) => json.Value.null",
     _ => if 0 < vec.len(t.args) {
-      let of = api.inner(t, api.to);
+      let of = api.inner(t, proc(ref t) => api.to_at(t, deeper));
       let of_text = api.inner(t, proc(ref t) => Str.clone(t.text));
       let how = match t.name {
         "vec.Vec" => "json.of_vec",
@@ -758,14 +771,18 @@ proc api.to(ref t: derive.Term) -> Str {
   }
 }
 
-// A proc that frees a value of the type.
-proc api.free(ref t: derive.Term) -> Str {
+// A proc that writes a value of the type.
+proc api.to(ref t: derive.Term) -> Str { api.to_at(t, 0) }
+
+proc api.free_at(ref t: derive.Term, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   if !t.owned {
     $"proc(x: {t.text}) => Unit.unit"
   } else if t.name == "Str" {
     "Str.drop"
   } else if 0 < vec.len(t.args) {
-    let of = api.inner(t, api.free);
+    let of = api.inner(t, proc(ref t) => api.free_at(t, deeper));
     let of_text = api.inner(t, proc(ref t) => Str.clone(t.text));
     let how = match t.name {
       "vec.Vec" => "vec.drain",
@@ -782,8 +799,12 @@ proc api.free(ref t: derive.Term) -> Str {
   }
 }
 
-// A proc that reads a value of the type.
-proc api.from(ref t: derive.Term) -> Str {
+// A proc that frees a value of the type.
+proc api.free(ref t: derive.Term) -> Str { api.free_at(t, 0) }
+
+proc api.from_at(ref t: derive.Term, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match t.name {
     "i64" => "json.read_int",
     "u64" => "proc(ref v: json.Value) => json.read_digits(u64, v, u64.parse)",
@@ -794,7 +815,7 @@ proc api.from(ref t: derive.Term) -> Str {
     "Str" => "json.read_str",
     "Unit" => "json.read_unit",
     _ => if 0 < vec.len(t.args) {
-      let of = api.inner(t, api.from);
+      let of = api.inner(t, proc(ref t) => api.from_at(t, deeper));
       let of_text = api.inner(t, proc(ref t) => Str.clone(t.text));
       let free = if t.name == "option.Option" {
         ""
@@ -819,8 +840,12 @@ proc api.from(ref t: derive.Term) -> Str {
   }
 }
 
-// The schema of the type.
-proc api.shape(ref t: derive.Term) -> Str {
+// A proc that reads a value of the type.
+proc api.from(ref t: derive.Term) -> Str { api.from_at(t, 0) }
+
+proc api.shape_at(ref t: derive.Term, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match t.name {
     "i64" => "api.simple(\"integer\")",
     "u64" => "json.schema_digits(false)",
@@ -830,10 +855,10 @@ proc api.shape(ref t: derive.Term) -> Str {
     "Bool" => "api.simple(\"boolean\")",
     "Str" => "api.simple(\"string\")",
     "Unit" => "api.simple(\"null\")",
-    "vec.Vec" => $"api.list_schema({api.inner(t, api.shape)})",
-    "map.Map" => $"api.map_schema({api.inner(t, api.shape)})",
-    "option.Option" => $"api.maybe({api.inner(t, api.shape)})",
-    "option.Owned" => $"api.maybe({api.inner(t, api.shape)})",
+    "vec.Vec" => $"api.list_schema({api.inner(t, proc(ref t) => api.shape_at(t, deeper))})",
+    "map.Map" => $"api.map_schema({api.inner(t, proc(ref t) => api.shape_at(t, deeper))})",
+    "option.Option" => $"api.maybe({api.inner(t, proc(ref t) => api.shape_at(t, deeper))})",
+    "option.Owned" => $"api.maybe({api.inner(t, proc(ref t) => api.shape_at(t, deeper))})",
     _ => if t.kind == derive.Kind.name && vec.len(t.args) == 0 {
       $"api.named(\"{t.name}\")"
     } else {
@@ -842,8 +867,12 @@ proc api.shape(ref t: derive.Term) -> Str {
   }
 }
 
-// What adds the schemas to `all` that `api.shape` names.
-proc api.shapes(ref d: derive.Data, ref t: derive.Term, ref all: Str) -> Str {
+// The schema of the type.
+proc api.shape(ref t: derive.Term) -> Str { api.shape_at(t, 0) }
+
+proc api.shapes_at(ref d: derive.Data, ref t: derive.Term, ref all: Str, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match t.name {
     "i64" => "",
     "u64" => "",
@@ -853,10 +882,10 @@ proc api.shapes(ref d: derive.Data, ref t: derive.Term, ref all: Str) -> Str {
     "Bool" => "",
     "Str" => "",
     "Unit" => "",
-    "vec.Vec" => api.inner(t, proc(ref t) => api.shapes(d, t, all)),
-    "map.Map" => api.inner(t, proc(ref t) => api.shapes(d, t, all)),
-    "option.Option" => api.inner(t, proc(ref t) => api.shapes(d, t, all)),
-    "option.Owned" => api.inner(t, proc(ref t) => api.shapes(d, t, all)),
+    "vec.Vec" => api.inner(t, proc(ref t) => api.shapes_at(d, t, all, deeper)),
+    "map.Map" => api.inner(t, proc(ref t) => api.shapes_at(d, t, all, deeper)),
+    "option.Option" => api.inner(t, proc(ref t) => api.shapes_at(d, t, all, deeper)),
+    "option.Owned" => api.inner(t, proc(ref t) => api.shapes_at(d, t, all, deeper)),
     _ => if t.kind != derive.Kind.name || 0 < vec.len(t.args) {
       ""
     } else if derive.can(d, t.name, "to_schema") {
@@ -865,6 +894,11 @@ proc api.shapes(ref d: derive.Data, ref t: derive.Term, ref all: Str) -> Str {
       $"  let {all} = api.any_schema({all}, \"{t.name}\");\n"
     },
   }
+}
+
+// What adds the schemas to `all` that `api.shape` names.
+proc api.shapes(ref d: derive.Data, ref t: derive.Term, ref all: Str) -> Str {
+  api.shapes_at(d, t, all, 0)
 }
 
 fn api.is_maybe(ref t: derive.Term) -> Bool {
@@ -1311,14 +1345,15 @@ proc api.tail(ref d: derive.Data) -> Str {
     if n < vec.len(c.fields) { vec.len(c.fields) } else { n }
   };
   let list = for j in 0..most with v: vec.Vec(Str) = list { vec.push(v, $"x{j}") };
-  let r = loop (t: Str = "") -> Str {
+  let r = loop (t: Str = "", rounds: i64 = 0) -> Str {
+    let round = rounds + 1;
     let used = for n in list with r: Bool = false {
       let name = $"{n}{t}";
       let u = derive.is_used(d, name);
       Str.drop(name);
       r || u
     };
-    if used { continue(Str.push(t, '_')) } else { break(t) }
+    if used { continue(Str.push(t, '_'), round) } else { break(t) }
   };
   vec.free_all(list, Str.drop);
   r
@@ -1338,14 +1373,15 @@ proc api.pattern(ref c: derive.Ctor, ref t: Str) -> Str {
 
 // Whether the expression `code` uses the name `word`, by itself and not as a part of another name.
 proc api.uses(ref code: Str, ref word: Str) -> Bool {
-  loop (i: i64 = 0) -> Bool {
+  loop (i: i64 = 0, rounds: i64 = 0) -> Bool {
+    let round = rounds + 1;
     match text.find(code, word, i) {
       none => break(false),
       some(at) => if text.starts_with(code, "\"") {
         break(false)
       } else if text.byte_at(code, at - 1) == '.' || derive.is_word(text.byte_at(code, at - 1))
         || derive.is_word(text.byte_at(code, at + Str.len(word))) {
-        continue(at + 1)
+        continue(at + 1, round)
       } else {
         break(true)
       },

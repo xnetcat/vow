@@ -341,7 +341,7 @@ fn sqlite.row_item(ref table: Str, ref alias: Str) -> sqlite.Item {
 proc sqlite.set_items(v: vec.Vec(sqlite.Item), sets: vec.Vec(sqlite.Set)) -> vec.Vec(sqlite.Item) {
   loop (
     v: vec.Vec(sqlite.Item) = v, w: vec.Vec(sqlite.Set) = sqlite.poured(vec.new(sqlite.Set), sets)
-  ) -> vec.Vec(sqlite.Item) {
+  ) -> vec.Vec(sqlite.Item) ends by vec.len(w) {
     if 0 < vec.len(w) {
       let removed(w, x) = vec.take_last(w);
       let set(column, e) = x;

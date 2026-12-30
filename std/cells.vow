@@ -260,16 +260,8 @@ proc cells.fill(
   let left = std.max(x, 0);
   let right = std.min(x + width, g.columns);
   let bottom = std.min(y + height, g.rows);
-  loop (g: cells.Grid = g, x: i64 = left, y: i64 = std.max(y, 0)) -> cells.Grid {
-    if y < bottom && left < right {
-      if x < right {
-        continue(cells.put(g, x, y, c, 1, l), x + 1, y)
-      } else {
-        continue(g, left, y + 1)
-      }
-    } else {
-      break(g)
-    }
+  for y in std.max(y, 0)..bottom with g: cells.Grid = g {
+    for x in left..right with g: cells.Grid = g { cells.put(g, x, y, c, 1, l) }
   }
 }
 
@@ -286,11 +278,11 @@ proc cells.shade(
   } else {
     left
   };
-  let top = std.max(y, 0);
-  let first = begin(g, top);
-  loop (g: cells.Grid = g, x: i64 = first, y: i64 = top) -> cells.Grid {
-    if y < bottom && left < right {
+  for y in std.max(y, 0)..(if left < right { bottom } else { 0 }) with g: cells.Grid = g {
+    let first = begin(g, y);
+    loop (g: cells.Grid = g, x: i64 = first) -> cells.Grid {
       if x < right || cells.char(g, x, y) == -1 {
+        let next = x + 1;
         let i = y * g.columns + x;
         let look(ink0, paper0, marks0) = cells.look(g, x, y);
         let paint = cells.paint(
@@ -299,13 +291,10 @@ proc cells.shade(
           ),
         );
         let c = cells.get(g.chars, i);
-        continue(cells.raw(g, i, c, paint, i64.or(marks0, marks)), x + 1, y)
+        continue(cells.raw(g, i, c, paint, i64.or(marks0, marks)), next)
       } else {
-        let next = begin(g, y + 1);
-        continue(g, next, y + 1)
+        break(g)
       }
-    } else {
-      break(g)
     }
   }
 }
@@ -392,27 +381,18 @@ proc cells.resized(g: cells.Grid, columns: i64, rows: i64, up: i64, l: cells.Loo
   let columns = r.columns;
   let rows = r.rows;
   let paint = cells.paint(l);
-  let r = loop (r: cells.Grid = r, x: i64 = 0, y: i64 = 0) -> cells.Grid {
-    if y < rows {
-      if x < columns {
-        let i = y * columns + x;
-        let j = (y + up) * g.columns + x;
-        let r = if cells.inside(g, x, y + up) {
-          let c = cells.get(g.chars, j);
-          // The first half of a wide character that loses the second one.
-          let whole = x + 1 < columns || !(x + 1 < g.columns && cells.get(g.chars, j + 1) == -1);
-          cells.raw(
-            r, i, if whole { c } else { ' ' }, cells.get(g.paints, j), cells.get(g.marks, j)
-          )
-        } else {
-          cells.raw(r, i, ' ', paint, l.marks)
-        };
-        continue(r, x + 1, y)
+  let r = for y in 0..rows with r: cells.Grid = r {
+    for x in 0..columns with r: cells.Grid = r {
+      let i = y * columns + x;
+      let j = (y + up) * g.columns + x;
+      if cells.inside(g, x, y + up) {
+        let c = cells.get(g.chars, j);
+        // The first half of a wide character that loses the second one.
+        let whole = x + 1 < columns || !(x + 1 < g.columns && cells.get(g.chars, j + 1) == -1);
+        cells.raw(r, i, if whole { c } else { ' ' }, cells.get(g.paints, j), cells.get(g.marks, j))
       } else {
-        continue(r, 0, y + 1)
+        cells.raw(r, i, ' ', paint, l.marks)
       }
-    } else {
-      break(r)
     }
   };
   let grid(c0, r0, chars, paints, marks, more) = g;

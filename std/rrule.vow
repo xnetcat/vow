@@ -626,7 +626,8 @@ type rrule.Next : Own { end, at(w: rrule.Walk, m: calendar.Moment) }
 
 // The next time, with the walk for the one after it. The walk is freed at the end.
 proc rrule.next(w: rrule.Walk) -> rrule.Next {
-  loop (w: rrule.Walk = w) -> rrule.Next {
+  loop (w: rrule.Walk = w, rounds: i64 = 0) -> rrule.Next {
+    let round = rounds + 1;
     let i = w.i;
     if w.left == 0 {
       rrule.free_walk(w);
@@ -635,7 +636,7 @@ proc rrule.next(w: rrule.Walk) -> rrule.Next {
       let t = rrule.time_at(w, i);
       let left = w.left;
       if t < w.from {
-        continue(w with { i = i + 1 })
+        continue(w with { i = i + 1 }, round)
       } else if w.bound < t {
         rrule.free_walk(w);
         break(rrule.Next.end)
@@ -649,7 +650,7 @@ proc rrule.next(w: rrule.Walk) -> rrule.Next {
         };
         // Where the clock jumps, 2:30 and 3:30 are one moment, and 3:00 comes before 2:30.
         if m.seconds <= w.last || (w.rule.utc && w.rule.until < m.seconds) {
-          continue(w with { i = i + 1 })
+          continue(w with { i = i + 1 }, round)
         } else {
           let left = if 0 < left { left - 1 } else { left };
           break(rrule.Next.at(w with { i = i + 1, left = left, last = m.seconds }, m))
@@ -676,7 +677,8 @@ proc rrule.next(w: rrule.Walk) -> rrule.Next {
           || rule.unit == rrule.Unit.week;
         let left = if 0 < count && placed && vec.len(places) == 0 && !long { 0 } else { left };
         continue(
-          rrule.Walk.walk(rule, z, start, from, bound, next, days, clock, places, 0, left, last)
+          rrule.Walk.walk(rule, z, start, from, bound, next, days, clock, places, 0, left, last),
+          round
         )
       }
     }

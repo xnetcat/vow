@@ -1983,13 +1983,21 @@ impl<'g> Checker<'g> {
         };
         let less = |me: &Self, m: &TermRef| (me.ev.eval(now, m), me.ev.eval(next, m));
         let Some(m) = &frame.measure else {
+            // The facts in scope are the same for each of them.
+            let (mut atoms, mut facts) = (Atoms::new(self.ev.g), None);
             let gets_smaller = |m: &TermRef| {
                 let (now, next) = less(self, m);
                 // Most variables stay what they are.
-                !matches!((&*now, &*next), (Val::Neu(Head::Var(a), _), Val::Neu(Head::Var(b), _)) if a == b)
-                    && self.proved_shortly(ctx, &holds(I64_LT, next, now))
+                if matches!((&*now, &*next), (Val::Neu(Head::Var(a), _), Val::Neu(Head::Var(b), _)) if a == b) {
+                    return false;
+                }
+                let goal = self.ev.quote(ctx.depth(), &holds(I64_LT, next, now)).and_then(|t| auto::fact(&t, &mut atoms));
+                let Some(goal) = goal else { return false };
+                let facts = facts.get_or_insert_with(|| self.hypotheses(ctx, &mut atoms));
+                // Behind a sum that is tested when the program runs it is known that it fitted (ran.rs), so `i + 1` is larger.
+                self.follows_nearby(ctx, facts, &goal, &mut atoms)
             };
-            frame.found.borrow_mut().retain(gets_smaller);
+            self.folding(ctx, || frame.found.borrow_mut().retain(gets_smaller));
             return Ok(Vec::new());
         };
         let (now, next) = less(self, m);
@@ -2374,7 +2382,9 @@ impl<'g> Checker<'g> {
     /// Returns the laws that the proofs need in scope; `failed` is the error if there is none.
     fn gets_smaller(&mut self, ctx: &Ctx, goals: &[V], (now, next): (&V, &V), failed: (&'static str, String), span: Span) -> R<Vec<Law>> {
         let (code, message) = failed;
-        let proved = |me: &Self, ctx: &Ctx| goals.iter().position(|g| !me.proved_shortly(ctx, g));
+        // With the sums that were tested: a number of rounds or levels gets larger because of its test alone, and in normal form, which is
+        // the last way, everything in scope can be very long.
+        let proved = |me: &Self, ctx: &Ctx| goals.iter().position(|g| !me.folding(ctx, || me.proved_computed(ctx, g, true)));
         if proved(self, ctx).is_none() {
             return Ok(Vec::new());
         }
@@ -2382,6 +2392,11 @@ impl<'g> Checker<'g> {
         let known = extended(ctx, &laws);
         if !laws.is_empty() && proved(self, &known).is_none() {
             return Ok(laws);
+        }
+        // The laws about calls, such as the length after a `push`, with the names that the calls have in the short form.
+        let more = self.laws(ctx, goals, true, span);
+        if more.len() > laws.len() && proved(self, &told(ctx, &more)).is_none() {
+            return Ok(more);
         }
         let mut atoms = Atoms::new(self.ev.g);
         let d = ctx.depth();
@@ -2402,7 +2417,7 @@ impl<'g> Checker<'g> {
         if !laws.is_empty() && goals.iter().all(|g| self.proved_computed(&known, g, true)) {
             return Ok(laws);
         }
-        let laws = self.laws(ctx, goals, true, span);
+        let laws = more;
         let known = extended(ctx, &laws);
         if proved(self, &known).is_none() || goals.iter().all(|g| self.proved_computed(&known, g, true)) {
             return Ok(laws);

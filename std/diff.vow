@@ -565,8 +565,9 @@ proc diff.search(
   loop (
     boxes: vec.Vec(diff.Box) = vec.push(diff.Box, vec.new(), diff.Box.box(0, n, 0, m)),
     kept: diff.Kept = kept, ahead: vec.Vec(i64) = diff.zeros(n + m + 5),
-    back: vec.Vec(i64) = diff.zeros(n + m + 5)
+    back: vec.Vec(i64) = diff.zeros(n + m + 5), rounds: i64 = 0
   ) -> diff.Kept {
+    let round = rounds + 1;
     if vec.len(boxes) == 0 {
       vec.drop(boxes);
       vec.drop(ahead);
@@ -581,13 +582,13 @@ proc diff.search(
       let j_end = b.j_end - (b.i_end - i_end);
       let kept = diff.mark(kept, px, py, i_end, j_end, b.i_end - i_end);
       if i_end <= i || j_end <= j {
-        continue(boxes, kept, ahead, back)
+        continue(boxes, kept, ahead, back, round)
       } else {
         let cut(ahead, back, ci, cj) = diff.middle(
           x, y, diff.Box.box(i, i_end, j, j_end), m + 2, ahead, back
         );
         let boxes = vec.push(boxes, diff.Box.box(i, ci, j, cj));
-        continue(vec.push(boxes, diff.Box.box(ci, i_end, cj, j_end)), kept, ahead, back)
+        continue(vec.push(boxes, diff.Box.box(ci, i_end, cj, j_end)), kept, ahead, back, round)
       }
     }
   }
@@ -629,8 +630,9 @@ proc diff.edits(k: diff.Kept) -> vec.Vec(diff.Edit) {
   let kept(x, y) = k;
   loop (
     i: i64 = 0, j: i64 = 0, x: vec.Vec(i64) = x, y: vec.Vec(i64) = y,
-    out: vec.Vec(diff.Edit) = vec.new()
+    out: vec.Vec(diff.Edit) = vec.new(), rounds: i64 = 0
   ) -> vec.Vec(diff.Edit) {
+    let round = rounds + 1;
     let same = std.min(diff.run_end(x, 1, i) - i, diff.run_end(y, 1, j) - j);
     let i = i + same;
     let j = j + same;
@@ -641,7 +643,7 @@ proc diff.edits(k: diff.Kept) -> vec.Vec(diff.Edit) {
       vec.drop(y);
       break(out)
     } else {
-      continue(i + old, j + new, x, y, vec.push(out, diff.Edit.edit(i, old, j, new)))
+      continue(i + old, j + new, x, y, vec.push(out, diff.Edit.edit(i, old, j, new)), round)
     }
   }
 }
@@ -749,8 +751,9 @@ fn diff.word_end(ref s: Str, i: i64) -> i64 {
 proc diff.cut(ref s: Str, words: Bool, known: map.Map(i64)) -> diff.Pieces {
   loop (
     i: i64 = 0, starts: vec.Vec(i64) = vec.new(), numbers: vec.Vec(i64) = vec.new(),
-    known: map.Map(i64) = known
+    known: map.Map(i64) = known, rounds: i64 = 0
   ) -> diff.Pieces {
+    let round = rounds + 1;
     if Str.len(s) <= i {
       break(diff.Pieces.pieces(vec.push(starts, i), numbers, known))
     } else {
@@ -760,7 +763,7 @@ proc diff.cut(ref s: Str, words: Bool, known: map.Map(i64)) -> diff.Pieces {
       let n = map.get(known, piece, next);
       let known = if n == next { map.set(known, piece, next) } else { known };
       Str.drop(piece);
-      continue(end, vec.push(starts, i), vec.push(numbers, n), known)
+      continue(end, vec.push(starts, i), vec.push(numbers, n), known, round)
     }
   }
 }
@@ -897,7 +900,8 @@ proc diff.unified(ref a: Str, ref b: Str, ref old: Str, ref new: Str, context: i
     let out = Str.concat(diff.push_name("--- ", old), "\n+++ ");
     Str.push(diff.push_name(out, new), '\n')
   };
-  let out = loop (k: i64 = 0, out: Str = out) -> Str {
+  let out = loop (k: i64 = 0, out: Str = out, rounds: i64 = 0) -> Str ends by - 1 - rounds {
+    let round = rounds + 1;
     if count <= k {
       break(out)
     } else {
@@ -930,7 +934,7 @@ proc diff.unified(ref a: Str, ref b: Str, ref old: Str, ref new: Str, context: i
           continue(k + 1, e.at + e.old, diff.push_lines(out, b, ys, e.to, e.to + e.new, '+'))
         }
       };
-      continue(last + 1, out)
+      continue(last + 1, out, round)
     }
   };
   vec.drop(edits);
@@ -1029,8 +1033,9 @@ proc diff.hunk_lines(
 ) -> diff.State {
   loop (
     out: Str = out, at: i64 = at, line: i64 = line, closed: Bool = closed, next: i64 = next,
-    number: i64 = number, old: i64 = old, new: i64 = new
-  ) -> diff.State {
+    number: i64 = number, old: i64 = old, new: i64 = new, rounds: i64 = 0
+  ) -> diff.State ends by - 1 - rounds {
+    let round = rounds + 1;
     if old == 0 && new == 0 {
       break(diff.State.state(out, at, line, closed, next, number))
     } else {
@@ -1070,7 +1075,7 @@ proc diff.hunk_lines(
         continue(
           out, if takes { at + stop - from } else { at }, if takes { line + 1 } else { line },
           closed, after, number + count, if takes { old - 1 } else { old },
-          if gives { new - 1 } else { new }
+          if gives { new - 1 } else { new }, round
         )
       }
     }
@@ -1082,8 +1087,9 @@ proc diff.hunk_lines(
 proc diff.apply(ref a: Str, ref patch: Str) -> diff.Applied {
   loop (
     out: Str = "", at: i64 = 0, line: i64 = 0, closed: Bool = false, next: i64 = 0, number: i64 = 1,
-    any: Bool = false
+    any: Bool = false, rounds: i64 = 0
   ) -> diff.Applied {
+    let round = rounds + 1;
     if Str.len(patch) <= next {
       if !any && 0 < Str.len(patch) {
         Str.drop(out);
@@ -1121,7 +1127,7 @@ proc diff.apply(ref a: Str, ref patch: Str) -> diff.Applied {
             ) {
               failed(number, why) => break(diff.Applied.error(number, why)),
               state(out, at, line, closed, next, number) => continue(
-                out, at, line, closed, next, number, true
+                out, at, line, closed, next, number, true, round
               ),
             }
           }
@@ -1132,7 +1138,7 @@ proc diff.apply(ref a: Str, ref patch: Str) -> diff.Applied {
       Str.drop(out);
       break(diff.Applied.error(number, "a patch for a second file"))
     } else {
-      continue(out, at, line, closed, diff.line_end(patch, next), number + 1, any)
+      continue(out, at, line, closed, diff.line_end(patch, next), number + 1, any, round)
     }
   }
 }

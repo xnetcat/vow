@@ -580,17 +580,19 @@ fn stage.free_wait(ghost M: Type, w: stage.Wait(M)) -> Unit {
 proc stage.without(ghost M: Type, v: vec.Vec(stage.Wait(M)), ref name: Str) -> vec.Vec(
   stage.Wait(M)
 ) {
-  loop (i: i64 = 0, v: vec.Vec(stage.Wait(M)) = v) -> vec.Vec(stage.Wait(M)) where 0 <= i {
+  loop (i: i64 = 0, v: vec.Vec(stage.Wait(M)) = v, rounds: i64 = 0) -> vec.Vec(stage.Wait(M))
+    where 0 <= i {
+    let round = rounds + 1;
     if i < vec.len(v) {
       if 0 < Str.len(name) && Str.eq(v[i].name, name) {
         match vec.remove(v, i) {
           removed(v, w) => {
             stage.free_wait(w);
-            continue(i, v)
+            continue(i, v, round)
           },
         }
       } else {
-        continue(i + 1, v)
+        continue(i + 1, v, round)
       }
     } else {
       break(v)
@@ -1234,10 +1236,10 @@ proc stage.redraw(
       let left = loop (
         i: i64 = 0, backs: vec.Vec(vec.Vec(i64)) = backs,
         back: stage.Way = stage.Way.way(vec.new(), false)
-      ) -> stage.Left {
+      ) -> stage.Left ends by vec.len(backs) {
         if i < gone && 0 < vec.len(backs) {
-          match vec.pop(backs) {
-            taken(backs, b) => {
+          match vec.take_last(backs) {
+            removed(backs, b) => {
               match back { way(p, all) => vec.drop(p) }
               continue(i + 1, backs, stage.Way.way(b, true))
             },
@@ -1737,7 +1739,6 @@ fn stage.fire(ghost M: Type, v: vec.Vec(stage.Wait(M)), i: i64, good: Bool) -> s
   }
 }
 
-// `number`, `x` and `y` come with the result.
 proc stage.finish_at(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), i: i64, good: Bool, now: i64, answer: Str,
   number: i64, x: i64, y: i64, update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),
@@ -1755,6 +1756,7 @@ proc stage.finish_at(
   }
 }
 
+// `number`, `x` and `y` come with the result.
 proc stage.finish(
   ghost S: Own, ghost M: Type, s: stage.Stage(S, M), i: i64, good: Bool, now: i64, answer: Str,
   update: proc(s: S, m: M, ref input: draw.Input) -> ui.Step(S, M),

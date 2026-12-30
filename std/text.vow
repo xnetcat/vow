@@ -674,10 +674,11 @@ proc text.reverse(l: text.List) -> text.List { text.reverse_onto(l, text.List.ni
 proc text.split(ref s: Str, ref separator: Str) -> text.List {
   let wide = Str.len(separator);
   loop (from: i64 = 0, parts: text.List = text.List.nil) -> text.List {
-    let next = if wide == 0 { option.Option.none(i64) } else { text.find(s, separator, from) };
-    match next {
-      some(at) => continue(at + wide, text.List.cons(text.slice(s, from, at), parts)),
-      none => break(text.reverse(text.List.cons(text.slice(s, from, Str.len(s)), parts))),
+    let at = if 0 < wide { option.or(text.find(s, separator, from), -1) } else { -1 };
+    if from <= at && 0 < wide {
+      continue(at + wide, text.List.cons(text.slice(s, from, at), parts))
+    } else {
+      break(text.reverse(text.List.cons(text.slice(s, from, Str.len(s)), parts)))
     }
   }
 }
@@ -686,9 +687,11 @@ proc text.split(ref s: Str, ref separator: Str) -> text.List {
 proc text.lines(ref s: Str) -> text.List {
   loop (from: i64 = 0, parts: text.List = text.List.nil) -> text.List {
     if from < Str.len(s) {
-      match text.find_byte(s, '\n', from) {
-        some(at) => continue(at + 1, text.List.cons(text.slice(s, from, at), parts)),
-        none => break(text.reverse(text.List.cons(text.slice(s, from, Str.len(s)), parts))),
+      let at = option.or(text.find_byte(s, '\n', from), -1);
+      if from <= at {
+        continue(at + 1, text.List.cons(text.slice(s, from, at), parts))
+      } else {
+        break(text.reverse(text.List.cons(text.slice(s, from, Str.len(s)), parts)))
       }
     } else {
       break(text.reverse(parts))
@@ -701,7 +704,9 @@ proc text.words(ref s: Str) -> text.List {
   loop (from: i64 = text.skip(s, 0, false), parts: text.List = text.List.nil) -> text.List {
     if from < Str.len(s) {
       let end = text.skip(s, from, true);
-      continue(text.skip(s, end, false), text.List.cons(text.slice(s, from, end), parts))
+      let parts = text.List.cons(text.slice(s, from, end), parts);
+      let next = text.skip(s, end, false);
+      if from < next { continue(next, parts) } else { break(text.reverse(parts)) }
     } else {
       break(text.reverse(parts))
     }
@@ -932,15 +937,15 @@ proc text.groups(
 // number of a place that is done is -1.
 proc text.arrange(v: vec.Vec(Str), order: vec.Vec(text.Key)) -> vec.Vec(Str) {
   loop (
-    start: i64 = 0, i: i64 = 0, v: vec.Vec(Str) = v, order: vec.Vec(text.Key) = order
+    start: i64 = 0, i: i64 = 0, n: i64 = 0, v: vec.Vec(Str) = v, order: vec.Vec(text.Key) = order
   ) -> vec.Vec(Str) {
     if 0 <= i && i < vec.len(order) {
       let from = order[i].number;
       let order = vec.set(order, i, text.Key.key(0, -1));
       if from != start && 0 <= from && from < vec.len(v) && i < vec.len(v) {
-        continue(start, from, vec.exchange(v, i, from), order)
+        continue(start, from, n + 1, vec.exchange(v, i, from), order)
       } else {
-        continue(start + 1, start + 1, v, order)
+        continue(start + 1, start + 1, n + 1, v, order)
       }
     } else {
       vec.drop(order);
@@ -959,9 +964,9 @@ proc text.to_vec(l: text.List) -> vec.Vec(Str) {
 }
 
 proc text.of_vec(v: vec.Vec(Str)) -> text.List {
-  loop (v: vec.Vec(Str) = v, l: text.List = text.List.nil) -> text.List {
+  loop (v: vec.Vec(Str) = v, l: text.List = text.List.nil) -> text.List ends by vec.len(v) {
     if 0 < vec.len(v) {
-      let taken(v, x) = vec.pop(v);
+      let removed(v, x) = vec.take_last(v);
       continue(v, text.List.cons(x, l))
     } else {
       vec.free(v);
@@ -980,14 +985,14 @@ proc text.sort(l: text.List) -> text.List {
   let first = text.Group.group(n, 0, n, 0);
   let k = loop (
     k: text.Keys(n) = text.keys_of(v), g: text.Group(n) = first,
-    more: vec.Vec(text.Group(n)) = vec.new()
+    more: vec.Vec(text.Group(n)) = vec.new(), sorted: i64 = 0
   ) -> text.Keys(n) {
     let group(lo, hi, at, l0, lh, hn) = g;
     let k = if text.in_order(k, lo, hi) { k } else { text.sort_keys(k, lo, hi) };
     let more = text.groups(k, lo, hi, at + 7, more);
     if 0 < vec.len(more) {
       let taken(more, g) = vec.pop(more);
-      continue(text.refill(v, n, k, g.lo, g.hi, g.at, g.l0, g.hn), g, more)
+      continue(text.refill(v, n, k, g.lo, g.hi, g.at, g.l0, g.hn), g, more, sorted + 1)
     } else {
       vec.free(more);
       break(k)

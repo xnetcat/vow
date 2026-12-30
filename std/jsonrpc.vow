@@ -379,9 +379,9 @@ proc jsonrpc.three(v: json.Value, ref a: Str, ref b: Str, ref c: Str) -> jsonrpc
       loop (
         names: vec.Vec(Str) = names, values: vec.Vec(json.Value) = values,
         t: jsonrpc.Three = nothing
-      ) -> jsonrpc.Three {
+      ) -> jsonrpc.Three ends by vec.len(names) {
         if 0 < vec.len(names) && 0 < vec.len(values) {
-          let taken(names, name) = vec.pop(names);
+          let removed(names, name) = vec.take_last(names);
           let taken(values, x) = vec.pop(values);
           let three(p, q, r) = t;
           let t = if name == a {
@@ -472,9 +472,9 @@ proc jsonrpc.read_all(ref s: Str) -> vec.Vec(jsonrpc.Response) {
       list(items) => {
         let backwards = loop (
           items: vec.Vec(json.Value) = items, out: vec.Vec(json.Value) = vec.new()
-        ) -> vec.Vec(json.Value) {
+        ) -> vec.Vec(json.Value) ends by vec.len(items) {
           if 0 < vec.len(items) {
-            let taken(items, x) = vec.pop(items);
+            let removed(items, x) = vec.take_last(items);
             continue(items, vec.push(out, x))
           } else {
             vec.free(items);
@@ -483,9 +483,9 @@ proc jsonrpc.read_all(ref s: Str) -> vec.Vec(jsonrpc.Response) {
         };
         loop (
           left: vec.Vec(json.Value) = backwards, out: vec.Vec(jsonrpc.Response) = vec.new()
-        ) -> vec.Vec(jsonrpc.Response) {
+        ) -> vec.Vec(jsonrpc.Response) ends by vec.len(left) {
           if 0 < vec.len(left) {
-            let taken(left, x) = vec.pop(left);
+            let removed(left, x) = vec.take_last(left);
             continue(left, vec.push(out, jsonrpc.response(x)))
           } else {
             vec.free(left);

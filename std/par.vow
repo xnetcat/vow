@@ -21,18 +21,50 @@ fn par.middle(lo: i64, hi: i64) -> i64 { lo +% i64.shr_u(hi -% lo, 1) }
 
 // ----- Ranges -----
 
+proc par.parts_at(
+  ghost C: Own, ghost T: Own, ref c: C, lo: i64, hi: i64, grain: i64,
+  run: proc(ref c: C, lo: i64, hi: i64) -> T, join: proc(a: T, b: T) -> T, levels: i64
+) -> T
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let fits = i64.add_must_fit(levels, 1);
+  let deeper = i64.add_exact(levels, 1, fits);
+  if par.whole(lo, hi, grain) {
+    run(c, lo, hi)
+  } else {
+    let mid = par.middle(lo, hi);
+    par let a = par.parts_at(c, lo, mid, grain, run, join, deeper),
+      b = par.parts_at(c, mid, hi, grain, run, join, deeper);
+    join(a, b)
+  }
+}
+
 // `par.blocks`, below, where `hi - lo` is right and not negative, so that it is for every part, too.
 proc par.parts(
   ghost C: Own, ghost T: Own, ref c: C, lo: i64, hi: i64, grain: i64,
   run: proc(ref c: C, lo: i64, hi: i64) -> T, join: proc(a: T, b: T) -> T
 ) -> T {
-  if par.whole(lo, hi, grain) {
-    run(c, lo, hi)
+  par.parts_at(c, lo, hi, grain, run, join, 0)
+}
+
+proc par.blocks_at(
+  ghost C: Own, ghost T: Own, ref c: C, lo: i64, hi: i64, grain: i64,
+  run: proc(ref c: C, lo: i64, hi: i64) -> T, join: proc(a: T, b: T) -> T, levels: i64
+) -> T
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let fits = i64.add_must_fit(levels, 1);
+  let deeper = i64.add_exact(levels, 1, fits);
+  if lo < hi {
+    // A range that begins before 0 can have more indexes than the largest number.
+    if hi -% lo < 0 {
+      let mid = par.middle(lo, hi);
+      par let a = par.blocks_at(c, lo, mid, grain, run, join, deeper),
+        b = par.blocks_at(c, mid, hi, grain, run, join, deeper);
+      join(a, b)
+    } else {
+      par.parts(c, lo, hi, grain, run, join)
+    }
   } else {
-    let mid = par.middle(lo, hi);
-    par let a = par.parts(c, lo, mid, grain, run, join),
-      b = par.parts(c, mid, hi, grain, run, join);
-    join(a, b)
+    run(c, lo, hi)
   }
 }
 
@@ -46,19 +78,7 @@ proc par.blocks(
   ghost C: Own, ghost T: Own, ref c: C, lo: i64, hi: i64, grain: i64,
   run: proc(ref c: C, lo: i64, hi: i64) -> T, join: proc(a: T, b: T) -> T
 ) -> T {
-  if lo < hi {
-    // A range that begins before 0 can have more indexes than the largest number.
-    if hi -% lo < 0 {
-      let mid = par.middle(lo, hi);
-      par let a = par.blocks(c, lo, mid, grain, run, join),
-        b = par.blocks(c, mid, hi, grain, run, join);
-      join(a, b)
-    } else {
-      par.parts(c, lo, hi, grain, run, join)
-    }
-  } else {
-    run(c, lo, hi)
-  }
+  par.blocks_at(c, lo, hi, grain, run, join, 0)
 }
 
 // `join(.. join(join(start, at(c, lo)), at(c, lo + 1)) .., at(c, hi - 1))`, if `join` is
@@ -100,6 +120,25 @@ proc par.each(ghost C: Own, ref c: C, lo: i64, hi: i64, grain: i64, run: proc(re
 
 // ----- Vectors -----
 
+proc par.pieces_at(
+  ghost C: Own, ghost T: Own, ghost n: i64, ref c: C, lo: i64, hi: i64, grain: i64,
+  run: proc(ref d: C, a: i64, b: i64, ghost is: Eq(C, d, c), ghost l: 0 <= a, ghost m: a <= b) -> T
+    where b <= n,
+  join: proc(a: T, b: T) -> T, levels: i64
+) -> T
+  where l: 0 <= lo, m: lo <= hi, h: hi <= n, 0 <= levels ends by 9223372036854775807 - levels {
+  let fits = i64.add_must_fit(levels, 1);
+  let deeper = i64.add_exact(levels, 1, fits);
+  if par.whole(lo, hi, grain) {
+    run(c, lo, hi, refl(C, c), l, m, h)
+  } else {
+    let mid = lo + i64.div(hi - lo, 2);
+    par let a = par.pieces_at(C, T, n, c, lo, mid, grain, run, join, deeper, l),
+      b = par.pieces_at(C, T, n, c, mid, hi, grain, run, join, deeper, auto, auto, h);
+    join(a, b)
+  }
+}
+
 // `par.blocks` for a part of `0..n`, with what `run` needs to know to use an index without
 // checking it: that it gets `c`, and that `a..b` lies in `0..n`.
 proc par.pieces(
@@ -109,14 +148,7 @@ proc par.pieces(
   join: proc(a: T, b: T) -> T
 ) -> T
   where l: 0 <= lo, m: lo <= hi, h: hi <= n {
-  if par.whole(lo, hi, grain) {
-    run(c, lo, hi, refl(C, c), l, m, h)
-  } else {
-    let mid = lo + i64.div(hi - lo, 2);
-    par let a = par.pieces(C, T, n, c, lo, mid, grain, run, join, l),
-      b = par.pieces(C, T, n, c, mid, hi, grain, run, join, auto, auto, h);
-    join(a, b)
-  }
+  par.pieces_at(C, T, n, c, lo, hi, grain, run, join, 0, l, m, h)
 }
 
 // `join(.. join(join(start, at(0, v[0])), at(1, v[1])) .., at(n - 1, v[n - 1]))` for a vector of
@@ -148,7 +180,7 @@ proc par.pour(ghost B: Own, ghost n: i64, a: vec.Vec(B), b: vec.Vec(B)) -> vec.S
   loop (
     a: vec.Vec(B) = a, b: vec.Vec(B) = b, ghost sum: Eq(i64, vec.len(a) + vec.len(b), n) = sum,
     ghost fits: vec.len(a) <= n = fits
-  ) -> vec.Sized(B, n) {
+  ) -> vec.Sized(B, n) ends by vec.len(b) {
     if 0 < vec.len(b) with some {
       match vec.take_last(B, b, some) {
         removed(rest, x, len) => { continue(vec.push(a, x), rest) },
@@ -160,14 +192,13 @@ proc par.pour(ghost B: Own, ghost n: i64, a: vec.Vec(B), b: vec.Vec(B)) -> vec.S
   }
 }
 
-// The vector of `f(c, i)` for `i` from `lo` to `hi - 1`, or in the opposite order when `down`.
-// The second half is made the other way round, so that its elements, taken off its end, come
-// in order.
-proc par.fill(
+proc par.fill_at(
   ghost C: Own, ghost B: Own, ghost n: i64, ref c: C, lo: i64, hi: i64, grain: i64, down: Bool,
-  f: proc(ref d: C, i: i64, ghost is: Eq(C, d, c), ghost l: 0 <= i) -> B where i < n
+  f: proc(ref d: C, i: i64, ghost is: Eq(C, d, c), ghost l: 0 <= i) -> B where i < n, levels: i64
 ) -> vec.Sized(B, hi - lo)
-  where l: 0 <= lo, m: lo <= hi, h: hi <= n {
+  where l: 0 <= lo, m: lo <= hi, h: hi <= n, 0 <= levels ends by 9223372036854775807 - levels {
+  let fits = i64.add_must_fit(levels, 1);
+  let deeper = i64.add_exact(levels, 1, fits);
   if par.whole(lo, hi, grain) {
     let v: vec.Vec(B) = vec.with_capacity(hi - lo);
     if down {
@@ -196,15 +227,26 @@ proc par.fill(
   } else {
     let mid = lo + i64.div(hi - lo, 2);
     if down {
-      par let a = par.fill(C, B, n, c, mid, hi, grain, true, f, auto, auto, h),
-        b = par.fill(C, B, n, c, lo, mid, grain, false, f, l);
+      par let a = par.fill_at(C, B, n, c, mid, hi, grain, true, f, deeper, auto, auto, h),
+        b = par.fill_at(C, B, n, c, lo, mid, grain, false, f, deeper, l);
       match a { sized(a, na) => match b { sized(b, nb) => par.pour(B, hi - lo, a, b) } }
     } else {
-      par let a = par.fill(C, B, n, c, lo, mid, grain, false, f, l),
-        b = par.fill(C, B, n, c, mid, hi, grain, true, f, auto, auto, h);
+      par let a = par.fill_at(C, B, n, c, lo, mid, grain, false, f, deeper, l),
+        b = par.fill_at(C, B, n, c, mid, hi, grain, true, f, deeper, auto, auto, h);
       match a { sized(a, na) => match b { sized(b, nb) => par.pour(B, hi - lo, a, b) } }
     }
   }
+}
+
+// The vector of `f(c, i)` for `i` from `lo` to `hi - 1`, or in the opposite order when `down`.
+// The second half is made the other way round, so that its elements, taken off its end, come
+// in order.
+proc par.fill(
+  ghost C: Own, ghost B: Own, ghost n: i64, ref c: C, lo: i64, hi: i64, grain: i64, down: Bool,
+  f: proc(ref d: C, i: i64, ghost is: Eq(C, d, c), ghost l: 0 <= i) -> B where i < n
+) -> vec.Sized(B, hi - lo)
+  where l: 0 <= lo, m: lo <= hi, h: hi <= n {
+  par.fill_at(C, B, n, c, lo, hi, grain, down, f, 0, l, m, h)
 }
 
 // The vector of `f(0), f(1), .., f(n - 1)`.
@@ -276,7 +318,7 @@ proc par.merge(
   let out: vec.Vec(T) = vec.with_capacity(room);
   loop (a: vec.Vec(T) = a, b: vec.Vec(T) = b, out: vec.Vec(T) = out) -> vec.Sized(T, n)
     where 0 <= vec.len(out), vec.len(out) <= n, rest: vec.len(a) <= n - vec.len(out),
-      Eq(i64, vec.len(out) + vec.len(a) + vec.len(b), n) {
+      Eq(i64, vec.len(out) + vec.len(a) + vec.len(b), n) ends by n - vec.len(out) {
     ghost let na = vec.len_nonneg(a);
     let i = vec.len(a) - 1;
     let j = vec.len(b) - 1;
@@ -308,9 +350,12 @@ proc par.merge(
   }
 }
 
-proc par.sort_part(
-  ghost T: Own, v: vec.Vec(T), grain: i64, down: Bool, le: sort.Compare(T)
-) -> vec.Sized(T, vec.len(v)) {
+proc par.sort_part_at(
+  ghost T: Own, v: vec.Vec(T), grain: i64, down: Bool, le: sort.Compare(T), levels: i64
+) -> vec.Sized(T, vec.len(v))
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let fits = i64.add_must_fit(levels, 1);
+  let deeper = i64.add_exact(levels, 1, fits);
   ghost let n = vec.len(v);
   if par.whole(0, vec.len(v), grain) {
     match sort.sorted(v, fn(ref x, ref y) => par.before(down, le, x, y)) {
@@ -321,11 +366,18 @@ proc par.sort_part(
     let half = i64.div(vec.len(v), 2);
     match par.halve(T, v, half) {
       halves(a, b, sum, fits) => {
-        par let a = par.sort_part(a, grain, up, le), b = par.sort_part(b, grain, up, le);
+        par let a = par.sort_part_at(a, grain, up, le, deeper),
+          b = par.sort_part_at(b, grain, up, le, deeper);
         match a { sized(a, la) => match b { sized(b, lb) => par.merge(T, n, a, b, down, le) } }
       },
     }
   }
+}
+
+proc par.sort_part(
+  ghost T: Own, v: vec.Vec(T), grain: i64, down: Bool, le: sort.Compare(T)
+) -> vec.Sized(T, vec.len(v)) {
+  par.sort_part_at(v, grain, down, le, 0)
 }
 
 // The elements of `v` in order, if `le` is a total preorder (`sort.Preorder`). Elements that may

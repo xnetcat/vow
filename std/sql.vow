@@ -343,14 +343,15 @@ proc sql.name_at(ref s: Str, from: i64) -> sql.Named where 0 <= from {
 
 // The names in the text of `T.columns()`: what each part begins with.
 proc sql.names(ref columns: Str) -> vec.Vec(Str) {
-  loop (i: i64 = 0, out: vec.Vec(Str) = vec.new()) -> vec.Vec(Str) where 0 <= i {
+  loop (i: i64 = 0, out: vec.Vec(Str) = vec.new(), rounds: i64 = 0) -> vec.Vec(Str) where 0 <= i {
+    let round = rounds + 1;
     let from = text.skip(columns, i, false);
     if from in 0..Str.len(columns) {
       let named(name, next) = sql.name_at(columns, from);
       let out = vec.push(out, name);
       match text.find_byte(columns, ',', next) {
         some(at) => if 0 <= at && at < Str.len(columns) {
-          continue(at + 1, out)
+          continue(at + 1, out, round)
         } else {
           break(out)
         },
@@ -772,7 +773,8 @@ proc sql.run_step(ref c: sql.Conn, i: i64, ref s: sql.Step) -> sql.Count {
 // Makes the table of the migrations. When two processes do it at the same time, Postgres refuses one of them although it says
 // `if not exists`. By then the other has made the table, so the second try finds it.
 proc sql.make_history(ref c: sql.Conn) -> sql.Count {
-  loop (again: Bool = true) -> sql.Count {
+  loop (again: Bool = true, rounds: i64 = 0) -> sql.Count {
+    let round = rounds + 1;
     match sql.exec(
       c,
       "create table if not exists vow_migrations (id bigint primary key, name text not null, body text not null)",
@@ -781,7 +783,7 @@ proc sql.make_history(ref c: sql.Conn) -> sql.Count {
       ok(n) => break(sql.Count.ok(n)),
       error(e) => if again && e.kind != sql.Kind.lost {
         sql.Error.free(e);
-        continue(false)
+        continue(false, round)
       } else {
         break(sql.Count.error(e))
       },
@@ -828,13 +830,17 @@ type sql.Pool : Own {
   ),
 }
 
-proc sql.put_slot(ref back: chan.Sender(sql.Slot), s: sql.Slot) {
+proc sql.put_slot_at(ref back: chan.Sender(sql.Slot), s: sql.Slot, levels: i64)
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  let deeper = levels + 1;
   match chan.send(back, s) {
     sent => Unit.unit,
     // Never: whoever has a pool has a receiver of its channel.
-    refused(s) => sql.put_slot(back, s),
+    refused(s) => sql.put_slot_at(back, s, deeper),
   }
 }
+
+proc sql.put_slot(ref back: chan.Sender(sql.Slot), s: sql.Slot) { sql.put_slot_at(back, s, 0) }
 
 // The connections are opened by `open` when they are needed.
 proc sql.pool_new(size: i64, open: fun.Proc(Unit, sql.Opened)) -> sql.Pool {

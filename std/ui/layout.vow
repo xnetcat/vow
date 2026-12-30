@@ -416,7 +416,8 @@ proc layout.fitting(
   ghost F: Own, w: layout.Work(F), ref s: Str, from: i64, to: i64, room: i64, one: Bool, style: i64,
   measure: proc(f: F, ref s: Str, from: i64, to: i64, style: i64) -> layout.Width(F)
 ) -> layout.Work(F) {
-  loop (w: layout.Work(F) = w, i: i64 = from, wide: i64 = 0) -> layout.Work(F) {
+  loop (w: layout.Work(F) = w, i: i64 = from, wide: i64 = 0, rounds: i64 = 0) -> layout.Work(F) {
+    let round = rounds + 1;
     if to <= i || i < 0 {
       break(w with { out = wide, out2 = i })
     } else {
@@ -426,7 +427,7 @@ proc layout.fitting(
         break(w with { out = wide, out2 = i })
       } else {
         let wide = w.out;
-        continue(w, next, wide)
+        continue(w, next, wide, round)
       }
     }
   }
@@ -519,8 +520,9 @@ proc layout.lines(
   // Bold and slanted words in a paragraph may have a style of their own, but all lines have the height of the paragraph.
   let done = loop (
     w: layout.Work(F) = w, j: i64 = start, i: i64 = -1, x: i64 = 0, y: i64 = 0, gap: i64 = 0,
-    begin: i64 = first, line: i64 = 1
+    begin: i64 = first, line: i64 = 1, rounds: i64 = 0
   ) -> layout.Work(F) {
+    let round = rounds + 1;
     let t = layout.text_of(d, v, j);
     if j < 0 || t.scope < 0 || vec.len(d.back.store) <= t.scope {
       break(layout.end_line(w, begin, x, width, k.how) with { out2 = y + k.line })
@@ -529,28 +531,28 @@ proc layout.lines(
       let style = layout.get_words(w.words, j).style;
       let p = layout.piece(d.back.store[t.scope].body, i, t.to, written);
       if p.kind == 0 {
-        continue(w, layout.next_text(v, w.nodes, j + 1, end), -1, x, y, gap, begin, line)
+        continue(w, layout.next_text(v, w.nodes, j + 1, end), -1, x, y, gap, begin, line, round)
       } else if p.kind == 3 {
         if line < most {
           let w = layout.end_line(w, begin, x, width, k.how);
           let runs = vec.len(w.runs);
-          continue(w, j, p.end, 0, y + k.line, 0, runs, line + 1)
+          continue(w, j, p.end, 0, y + k.line, 0, runs, line + 1, round)
         } else {
           break(layout.end_line(w, begin, x, width, k.how) with { out2 = y + k.line })
         }
       } else if p.kind == 2 {
         // Spaces at the beginning of a line are none, unless they are to be seen.
         if x == 0 && !written {
-          continue(w, j, p.end, x, y, 0, begin, line)
+          continue(w, j, p.end, x, y, 0, begin, line, round)
         } else {
           let b = text.byte_at(d.back.store[t.scope].body, p.from);
           let w = layout.ask_for(w, layout.blank(if written { b } else { 32 }), style, measure);
           let wide = w.out;
           if written {
             let w = w with { runs = layout.add_run(w.runs, begin, j, p.from, p.end, x, y, wide) };
-            continue(w, j, p.end, x + wide, y, 0, begin, line)
+            continue(w, j, p.end, x + wide, y, 0, begin, line, round)
           } else {
-            continue(w, j, p.end, x, y, std.max(gap, wide), begin, line)
+            continue(w, j, p.end, x, y, std.max(gap, wide), begin, line, round)
           }
         }
       } else {
@@ -561,7 +563,7 @@ proc layout.lines(
           let w = w with {
             runs = layout.add_run(w.runs, begin, j, p.from, p.end, x + gap, y, wide),
           };
-          continue(w, j, p.end, x + gap + wide, y, 0, begin, line)
+          continue(w, j, p.end, x + gap + wide, y, 0, begin, line, round)
         } else if last {
           // The rest does not fit: as many signs as leave room for the dots.
           let w = layout.ask_for(w, "\u{2026}", style, measure);
@@ -594,14 +596,14 @@ proc layout.lines(
           if some < p.end {
             let w = layout.end_line(w, begin, part, width, k.how);
             let runs = vec.len(w.runs);
-            continue(w, j, some, 0, y + k.line, 0, runs, line + 1)
+            continue(w, j, some, 0, y + k.line, 0, runs, line + 1, round)
           } else {
-            continue(w, j, p.end, part, y, 0, begin, line)
+            continue(w, j, p.end, part, y, 0, begin, line, round)
           }
         } else {
           let w = layout.end_line(w, begin, x, width, k.how);
           let runs = vec.len(w.runs);
-          continue(w, j, p.from, 0, y + k.line, 0, runs, line + 1)
+          continue(w, j, p.from, 0, y + k.line, 0, runs, line + 1, round)
         }
       }
     }
@@ -629,8 +631,9 @@ proc layout.text_extent(
   let start = layout.next_text(v, w.nodes, if alone { c } else { c + 1 }, end);
   loop (
     w: layout.Work(F) = w, j: i64 = start, i: i64 = -1, x: i64 = 0, gap: i64 = 0, least: i64 = 0,
-    most: i64 = 0
+    most: i64 = 0, rounds: i64 = 0
   ) -> layout.Work(F) {
+    let round = rounds + 1;
     let t = layout.text_of(d, v, j);
     if j < 0 || t.scope < 0 || vec.len(d.back.store) <= t.scope {
       let most = std.max(most, x);
@@ -640,22 +643,22 @@ proc layout.text_extent(
       let style = layout.get_words(w.words, j).style;
       let p = layout.piece(d.back.store[t.scope].body, i, t.to, written);
       if p.kind == 0 {
-        continue(w, layout.next_text(v, w.nodes, j + 1, end), -1, x, gap, least, most)
+        continue(w, layout.next_text(v, w.nodes, j + 1, end), -1, x, gap, least, most, round)
       } else if p.kind == 3 {
-        continue(w, j, p.end, 0, 0, least, std.max(most, x))
+        continue(w, j, p.end, 0, 0, least, std.max(most, x), round)
       } else if p.kind == 2 {
         let b = text.byte_at(d.back.store[t.scope].body, p.from);
         let w = layout.ask_for(w, layout.blank(if written { b } else { 32 }), style, measure);
         let wide = w.out;
         if written {
-          continue(w, j, p.end, x + wide, 0, least, most)
+          continue(w, j, p.end, x + wide, 0, least, most, round)
         } else {
-          continue(w, j, p.end, x, if x == 0 { 0 } else { wide }, least, most)
+          continue(w, j, p.end, x, if x == 0 { 0 } else { wide }, least, most, round)
         }
       } else {
         let w = layout.ask(w, d.back.store[t.scope].body, p.from, p.end, style, measure);
         let wide = w.out;
-        continue(w, j, p.end, x + gap + wide, 0, std.max(least, wide), most)
+        continue(w, j, p.end, x + gap + wide, 0, std.max(least, wide), most, round)
       }
     }
   }
@@ -821,12 +824,14 @@ rec {
         let end = layout.next_of(v, i);
         // The sum of a row, and the widest of the others.
         let w = loop (
-          w: layout.Work(F) = w, k: i64 = i + 1, least: i64 = 0, most: i64 = 0, n: i64 = 0
-        ) -> layout.Work(F) {
+          w: layout.Work(F) = w, k: i64 = i + 1, least: i64 = 0, most: i64 = 0, n: i64 = 0,
+          rounds: i64 = 0
+        ) -> layout.Work(F) ends by - 1 - rounds {
+          let round = rounds + 1;
           if k < end && 0 <= k {
             let next = layout.next_of(v, k);
             if i64.and(layout.get_node(w.nodes, k).fact, 1) == 1 {
-              continue(w, next, least, most, n)
+              continue(w, next, least, most, n, round)
             } else {
               let w = layout.extent(d, v, w, k, measure);
               let a = w.out;
@@ -835,10 +840,10 @@ rec {
                 let g = if n == 0 { 0 } else { gap };
                 continue(
                   w, next, if breaks { std.max(least, a) } else { least + g + a }, most + g + b,
-                  n + 1
+                  n + 1, round
                 )
               } else {
-                continue(w, next, std.max(least, a), std.max(most, b), n + 1)
+                continue(w, next, std.max(least, a), std.max(most, b), n + 1, round)
               }
             }
           } else if flow == 4 && 0 < columns {
@@ -1096,8 +1101,10 @@ rec {
     let top = layout.edge(w, l, 0);
     let left = layout.edge(w, l, 3);
     loop (
-      w: layout.Work(F) = layout.based(w, i, -1), k: i64 = head, y: i64 = 0, most: i64 = 0
-    ) -> layout.Work(F) {
+      w: layout.Work(F) = layout.based(w, i, -1), k: i64 = head, y: i64 = 0, most: i64 = 0,
+      rounds: i64 = 0
+    ) -> layout.Work(F) ends by - 1 - rounds {
+      let round = rounds + 1;
       if end <= k {
         break(w with { out = y, out2 = most })
       } else {
@@ -1109,7 +1116,7 @@ rec {
         let h = w.out;
         let w = layout.base_from(layout.stand(w, k, left, top + y), i, k);
         let next = layout.child(v, w.nodes, layout.next_of(v, k), end);
-        continue(w, next, y + h, std.max(most, wide))
+        continue(w, next, y + h, std.max(most, wide), round)
       }
     }
   }
@@ -1126,8 +1133,9 @@ rec {
     let left = layout.edge(w, l, 3);
     // First how high the highest is, then where each stands.
     let w = loop (
-      w: layout.Work(F) = layout.based(w, i, -1), k: i64 = head, high: i64 = 0
-    ) -> layout.Work(F) {
+      w: layout.Work(F) = layout.based(w, i, -1), k: i64 = head, high: i64 = 0, rounds: i64 = 0
+    ) -> layout.Work(F) ends by - 1 - rounds {
+      let round = rounds + 1;
       if end <= k {
         break(w with { out = high })
       } else {
@@ -1137,11 +1145,14 @@ rec {
         let tall = layout.tall_in(w, k, along);
         let w = layout.place(d, v, w, k, wide, tall, along, measure);
         let h = w.out;
-        continue(w, layout.child(v, w.nodes, layout.next_of(v, k), end), std.max(high, h))
+        continue(w, layout.child(v, w.nodes, layout.next_of(v, k), end), std.max(high, h), round)
       }
     };
     let high = if along < 0 { w.out } else { along };
-    loop (w: layout.Work(F) = w, k: i64 = head, most: i64 = 0) -> layout.Work(F) {
+    loop (w: layout.Work(F) = w, k: i64 = head, most: i64 = 0, rounds: i64 = 0) -> layout.Work(
+      F
+    ) ends by - 1 - rounds {
+      let round = rounds + 1;
       if end <= k {
         break(w with { out = high, out2 = most })
       } else {
@@ -1165,7 +1176,9 @@ rec {
         let x = layout.offset(look.bits(own.area, 60, 2), across, b.w);
         let y = layout.offset(down, high, b.h);
         let w = layout.base_from(layout.stand(w, k, left + x + dx, top + y + dy), i, k);
-        continue(w, layout.child(v, w.nodes, layout.next_of(v, k), end), std.max(most, x + b.w))
+        continue(
+          w, layout.child(v, w.nodes, layout.next_of(v, k), end), std.max(most, x + b.w), round
+        )
       }
     }
   }
@@ -1268,8 +1281,10 @@ rec {
     let w = layout.based(w, i, -1);
     // Each with the height of its content. `sum` has the gaps, and `moves` says whether anybody can grow or has to shrink.
     let r = loop (
-      w: layout.Work(F) = w, k: i64 = head, y: i64 = 0, grows: Bool = false, most: i64 = 0
-    ) -> layout.Work(F) {
+      w: layout.Work(F) = w, k: i64 = head, y: i64 = 0, grows: Bool = false, most: i64 = 0,
+      rounds: i64 = 0
+    ) -> layout.Work(F) ends by - 1 - rounds {
+      let round = rounds + 1;
       if end <= k {
         break(w with { out = if grows { -1 - y } else { y }, out2 = most })
       } else {
@@ -1285,7 +1300,8 @@ rec {
         let w = layout.stand(w, k, left + x, top + at);
         let g = grows || 0 < look.bits(own.flow, 13, 4);
         continue(
-          w, layout.child(v, w.nodes, layout.next_of(v, k), end), at + h, g, std.max(most, wide)
+          w, layout.child(v, w.nodes, layout.next_of(v, k), end), at + h, g, std.max(most, wide),
+          round
         )
       }
     };
@@ -1295,9 +1311,10 @@ rec {
     let begin = look.bits(l.flow, 6, 3);
     let w = if 0 <= along && (sum != along) && (grows || along < sum || begin != 0) {
       // The room is another one than the sum: it is shared.
-      let items = loop (items: vec.Vec(layout.Item) = vec.new(), k: i64 = head) -> vec.Vec(
-        layout.Item
-      ) {
+      let items = loop (
+        items: vec.Vec(layout.Item) = vec.new(), k: i64 = head, rounds: i64 = 0
+      ) -> vec.Vec(layout.Item) ends by - 1 - rounds {
+        let round = rounds + 1;
         if end <= k {
           break(items)
         } else {
@@ -1318,7 +1335,9 @@ rec {
             if high < 0 { 4611686018427387904 } else { std.max(high, low) }, h, share,
             if look.bits(own.flow, 17, 1) == 1 { 0 } else { 1 }, false
           );
-          continue(vec.push(items, item), layout.child(v, r.nodes, layout.next_of(v, k), end))
+          continue(
+            vec.push(items, item), layout.child(v, r.nodes, layout.next_of(v, k), end), round
+          )
         }
       };
       let n = vec.len(items);
@@ -1389,8 +1408,10 @@ rec {
         let y = if first { y } else { y + below };
         // The children of one line, with the width that each wants.
         let got = loop (
-          w: layout.Work(F) = w, items: vec.Vec(layout.Item) = vec.new(), j: i64 = k, sum: i64 = 0
-        ) -> layout.Taken(F) {
+          w: layout.Work(F) = w, items: vec.Vec(layout.Item) = vec.new(), j: i64 = k, sum: i64 = 0,
+          rounds: i64 = 0
+        ) -> layout.Taken(F) ends by - 1 - rounds {
+          let round = rounds + 1;
           if end <= j {
             break(layout.Taken.taken(w, items, j, sum))
           } else {
@@ -1425,7 +1446,8 @@ rec {
                 if look.bits(own.flow, 17, 1) == 1 { 0 } else { 1 }, false
               );
               continue(
-                w, vec.push(items, item), layout.child(v, w.nodes, layout.next_of(v, j), end), more
+                w, vec.push(items, item), layout.child(v, w.nodes, layout.next_of(v, j), end), more,
+                round
               )
             }
           }

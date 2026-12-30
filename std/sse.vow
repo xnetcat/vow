@@ -44,11 +44,12 @@ proc sse.put_field(out: Str, name: Str, ref s: Str) -> Str {
 proc sse.event(ref name: Str, ref id: Str, ref data: Str) -> Str {
   let out = if Str.len(name) == 0 { "" } else { sse.put_field("", "event: ", name) };
   let out = if Str.len(id) == 0 { out } else { sse.put_field(out, "id: ", id) };
-  let out = loop (out: Str = out, at: i64 = 0) -> Str {
+  let out = loop (out: Str = out, at: i64 = 0, rounds: i64 = 0) -> Str {
+    let round = rounds + 1;
     let end = sse.line_end(data, at);
     let line = http.put(out, "data: ");
     let line = text.push_byte(text.append_range(line, data, at, end), '\n');
-    if end < Str.len(data) { continue(line, sse.after_line(data, end)) } else { break(line) }
+    if end < Str.len(data) { continue(line, sse.after_line(data, end), round) } else { break(line) }
   };
   text.push_byte(out, '\n')
 }
@@ -98,8 +99,9 @@ proc sse.go_on(ref s: Str, p: sse.Part, at: i64, seen: i64) -> sse.Step {
   let part(name, id, data, lines, retry) = p;
   loop (
     at: i64 = at, seen: i64 = seen, name: Str = name, id: Str = id, data: Str = data,
-    lines: i64 = lines, retry: i64 = retry
+    lines: i64 = lines, retry: i64 = retry, rounds: i64 = 0
   ) -> sse.Step {
+    let round = rounds + 1;
     let end = sse.line_end(s, seen);
     // A CR at the very end may have its LF still to come. Behind the end of an event that would be an empty line, which says nothing.
     let half = end != at && text.byte_at(s, end) == '\r' && end + 1 == Str.len(s);
@@ -112,7 +114,7 @@ proc sse.go_on(ref s: Str, p: sse.Part, at: i64, seen: i64) -> sse.Step {
         if lines == 0 {
           Str.drop(name);
           Str.drop(data);
-          continue(next, next, "", id, "", 0, retry)
+          continue(next, next, "", id, "", 0, retry, round)
         } else {
           let name = if Str.len(name) == 0 { http.put(name, "message") } else { name };
           break(sse.Step.some(name, id, data, retry, next))
@@ -124,20 +126,20 @@ proc sse.go_on(ref s: Str, p: sse.Part, at: i64, seen: i64) -> sse.Step {
         if sse.names(s, at, colon, "data") {
           let data = if lines == 0 { data } else { text.push_byte(data, '\n') };
           let data = http.put(data, value);
-          continue(next, next, name, id, data, lines + 1, retry)
+          continue(next, next, name, id, data, lines + 1, retry, round)
         } else if sse.names(s, at, colon, "event") {
           Str.drop(name);
-          continue(next, next, value, id, data, lines, retry)
+          continue(next, next, value, id, data, lines, retry, round)
         } else if sse.names(s, at, colon, "id") {
           Str.drop(id);
-          continue(next, next, name, value, data, lines, retry)
+          continue(next, next, name, value, data, lines, retry, round)
         } else if sse.names(s, at, colon, "retry") {
           let n = option.or(text.parse_i64(value), retry);
           Str.drop(value);
-          continue(next, next, name, id, data, lines, if n < 0 { retry } else { n })
+          continue(next, next, name, id, data, lines, if n < 0 { retry } else { n }, round)
         } else {
           Str.drop(value);
-          continue(next, next, name, id, data, lines, retry)
+          continue(next, next, name, id, data, lines, retry, round)
         }
       }
     }
@@ -178,7 +180,8 @@ proc sse.stop(t: sse.Source) {
 
 // Waits for the next event. For all of them together `http.with_body` is the limit, and nothing may come for as long as `http.with_times` says.
 proc sse.hear(t: sse.Source) -> sse.Heard {
-  loop (t: sse.Source = t) -> sse.Heard {
+  loop (t: sse.Source = t, rounds: i64 = 0) -> sse.Heard {
+    let round = rounds + 1;
     let mk(d, s, p, at, seen) = t;
     match sse.go_on(s, p, at, seen) {
       some(name, id, data, retry, next) => break(
@@ -194,7 +197,7 @@ proc sse.hear(t: sse.Source) -> sse.Heard {
           rest
         };
         match http.pull(d) {
-          some(d, more) => continue(sse.Source.mk(d, http.put(rest, more), p, 0, seen - at)),
+          some(d, more) => continue(sse.Source.mk(d, http.put(rest, more), p, 0, seen - at), round),
           end(c, trailers) => {
             Str.drop(rest);
             sse.drop_part(p);

@@ -239,14 +239,20 @@ proc client.is_named(ref one: Str, ref host: Str, port: i64) -> Bool {
 
 // Whether `host` with this port is in the list `s` of `client.via`.
 proc client.is_direct(ref s: Str, ref host: Str, port: i64) -> Bool {
-  loop (at: i64 = 0) -> Bool {
+  loop (at: i64 = 0, rounds: i64 = 0) -> Bool {
     let end = option.or(text.find_byte(s, ',', at), Str.len(s));
     let raw = text.slice(s, at, end);
     let one = text.trim(raw);
     Str.drop(raw);
     let hit = client.is_named(one, host, port);
     Str.drop(one);
-    if hit { break(true) } else if end < Str.len(s) { continue(end + 1) } else { break(false) }
+    if hit {
+      break(true)
+    } else if end < Str.len(s) {
+      continue(end + 1, rounds + 1)
+    } else {
+      break(false)
+    }
   }
 }
 
@@ -276,9 +282,11 @@ type client.Found : Own {
 // Takes a connection to `to` out of those that wait, and closes those that are too old or that the other side has closed.
 proc client.find(idle: vec.Vec(client.Idle), ref to: Str, again: Bool) -> client.Found {
   let now = time.monotonic();
-  loop (from: vec.Vec(client.Idle) = idle, onto: vec.Vec(client.Idle) = vec.new()) -> client.Found {
+  loop (
+    from: vec.Vec(client.Idle) = idle, onto: vec.Vec(client.Idle) = vec.new()
+  ) -> client.Found ends by vec.len(from) {
     if 0 < vec.len(from) {
-      let taken(from, one) = vec.pop(from);
+      let removed(from, one) = vec.take_last(from);
       let idle(at, c, since) = one;
       let old = client.waits() < now - since || http.is_stale(c);
       if old {
@@ -289,9 +297,9 @@ proc client.find(idle: vec.Vec(client.Idle), ref to: Str, again: Bool) -> client
         // The others keep their order, but for being turned: only their age counts.
         let all = loop (
           from: vec.Vec(client.Idle) = from, onto: vec.Vec(client.Idle) = onto
-        ) -> vec.Vec(client.Idle) {
+        ) -> vec.Vec(client.Idle) ends by vec.len(from) {
           if 0 < vec.len(from) {
-            let taken(from, one) = vec.pop(from);
+            let removed(from, one) = vec.take_last(from);
             continue(from, vec.push(onto, one))
           } else {
             vec.free(from);

@@ -1282,14 +1282,16 @@ proc html.write_attrs(out: Str, ref s: Str, at: i64, end: i64, area: Bool) -> ht
   }
 }
 
-proc html.write_children(out: Str, ref s: Str, at: i64, end: i64) -> Str {
-  loop (out: Str = out, at: i64 = at) -> Str {
+proc html.write_children_at(out: Str, ref s: Str, at: i64, end: i64, levels: i64) -> Str
+  where 0 <= levels ends by 9223372036854775807 - levels {
+  loop (out: Str = out, at: i64 = at) -> Str ends by - 1 - at {
     if at < end {
       let w = html.word(s, at);
       let next = at + html.size(w);
       let flags = html.flags(w);
       if flags == 0 {
-        continue(html.escape_range(out, s, at + 8, next), next)
+        let grown = html.escape_range(out, s, at + 8, next);
+        if at < next { continue(grown, next) } else { continue(grown, at + 1) }
       } else {
         let words = html.word(s, at + 8);
         let tag = html.tag_at(at, w);
@@ -1302,7 +1304,7 @@ proc html.write_children(out: Str, ref s: Str, at: i64, end: i64) -> Str {
           head(out, content) => {
             let out = text.push_byte(out, 62);
             if html.has(flags, 16) {
-              continue(out, next)
+              if at < next { continue(out, next) } else { continue(out, at + 1) }
             } else {
               let out = if html.has(flags, 32) { text.push_byte(out, 10) } else { out };
               let out: Str = match content {
@@ -1312,9 +1314,11 @@ proc html.write_children(out: Str, ref s: Str, at: i64, end: i64) -> Str {
                   html.escape_range(out, s, from, to)
                 },
               };
-              let out = html.write_children(out, s, inside, html.within(s, next));
+              let deeper = levels + 1;
+              let out = html.write_children_at(out, s, inside, html.within(s, next), deeper);
               let out = text.append_range(html.push_all(out, "</"), s, tag, attrs);
-              continue(text.push_byte(out, 62), next)
+              let written = text.push_byte(out, 62);
+              if at < next { continue(written, next) } else { continue(written, at + 1) }
             }
           },
         }
@@ -1323,6 +1327,10 @@ proc html.write_children(out: Str, ref s: Str, at: i64, end: i64) -> Str {
       break(out)
     }
   }
+}
+
+proc html.write_children(out: Str, ref s: Str, at: i64, end: i64) -> Str {
+  html.write_children_at(out, s, at, end, 0)
 }
 
 // The whole tree as one frame.
@@ -1376,7 +1384,7 @@ proc html.form_text(ref s: Str, from: i64, to: i64) -> Str {
 // The value of the first field `name` of a form in the format `a=1&b=2`: the text of a "submit" message, or the body
 // that a browser sends for a form with `method` "post" when no script runs. `none`: there is no such field.
 proc html.field(ref form: Str, name: Str) -> option.Owned(Str) {
-  let found = loop (at: i64 = 0) -> option.Owned(Str) {
+  let found = loop (at: i64 = 0, rounds: i64 = 0) -> option.Owned(Str) {
     if Str.len(form) <= at {
       break(option.Owned.none())
     } else {
@@ -1388,7 +1396,7 @@ proc html.field(ref form: Str, name: Str) -> option.Owned(Str) {
       if same {
         break(option.Owned.some(html.form_text(form, equals + 1, end)))
       } else {
-        continue(end + 1)
+        continue(end + 1, rounds + 1)
       }
     }
   };

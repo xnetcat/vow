@@ -741,13 +741,14 @@ proc fake.survives(
     false
   } else {
     // 0 to 2 are crashes, and 3 to 11 the three errors with the three ends; without a fault only the ends.
-    loop (n: i64 = 0, kind: i64 = 3) -> Bool {
+    loop (n: i64 = 0, kind: i64 = 3, rounds: i64 = 0) -> Bool {
+      let round = rounds + 1;
       if count < n {
         break(true)
       } else if 11 < kind || n == 0 && 5 < kind {
-        continue(n + 1, 0)
+        continue(n + 1, 0, round)
       } else if fake.trial(start, run, sound, n, kind) {
-        continue(n, kind + 1)
+        continue(n, kind + 1, round)
       } else {
         break(false)
       }
