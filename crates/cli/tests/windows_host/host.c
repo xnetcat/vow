@@ -237,6 +237,15 @@ static char *plain(char *s) {
 static int whole(const char *s) { return (s[0] == '\\' && s[1] == '\\') || (s[0] && s[1] == ':' && (s[2] == '/' || s[2] == '\\')); }
 
 static struct { W int (*f)(void *); } on_fault[16];
+// How much of its stack each thread keeps for the time after it is full. Windows writes the registers there before it calls any handler: up to
+// 11,567 bytes on a processor with AMX. Where there is no room, the process ends with 0xC0000005.
+static __thread u32 kept;
+static W int SetThreadStackGuarantee_(u32 *n) {
+    u32 before = kept;
+    if (*n > kept) kept = *n;
+    *n = before;
+    return 1;
+}
 static void fault(int signal, siginfo_t *info, void *context) {
     ucontext_t *c = context;
     u64 at = c->uc_mcontext.gregs[REG_RIP];
@@ -249,6 +258,10 @@ static void fault(int signal, siginfo_t *info, void *context) {
         fprintf(stderr, "host: int 29h with %d\n", (int)c->uc_mcontext.gregs[REG_RCX]);
         _exit(98);
     }
+    if (overflow && kept < 16384) {
+        fprintf(stderr, "host: the stack keeps %u bytes, and the exception does not fit\n", kept);
+        _exit(98);
+    }
     for (int k = 0; k < 16; k++) if (on_fault[k].f) on_fault[k].f(both);
     fprintf(stderr, "host: signal %d at %lx\n", signal, at);
     _exit(98);
@@ -258,7 +271,6 @@ static W void *AddVectoredExceptionHandler_(u32 first, void *f) {
     fail("has no room", "for more handlers");
 }
 static W u32 RemoveVectoredExceptionHandler_(void **one) { *one = 0; return 1; }
-static W int SetThreadStackGuarantee_(u32 *n) { return 1; }
 // Memory goes back as a whole, whose size is in this table.
 static struct { void *at; u64 size; } reserved[64];
 static W void *VirtualAlloc_(void *at, u64 size, u32 kind, u32 protection) {

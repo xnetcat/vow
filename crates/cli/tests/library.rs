@@ -256,30 +256,95 @@ fn a_header_goes_with_that_of_windows() {
 }
 
 /// C can catch a full stack on Windows, with `__except`, as `ctypes` of Python does around every call. It would go on with a library that is locked for
-/// ever, so the process ends, wherever the stack ran out: in a function of Vow, in its allocator, or in C that it called.
+/// ever, so the process ends with 0xC00000FD, wherever the stack ran out: in a function of Vow, in its allocator, in C that it called or in what C calls. The
+/// thread may be any: a new one, one with 64 KiB, one whose stack was full once before, and one with little left of it. In which place of a page the
+/// stack ends is different in each run. On a processor with AMX Windows needs 12 KiB there, and calls no handler if they are not kept.
 #[cfg(windows)]
 #[test]
 fn nobody_catches_a_full_stack() {
     let dir = TempDir::new("full");
-    let hook = "#include <stdint.h>\nint64_t large(int64_t n) { volatile char room[200000]; room[0] = (char)n; room[199999] = 1; return room[0] + room[199999]; }\n";
+    let hook = "#include <stdint.h>\nint64_t large(int64_t n) { volatile char room[200000]; room[0] = (char)n; room[199999] = 1; return room[0] + room[199999]; }\n\
+        int64_t ask(int64_t (*f)(int64_t), int64_t n) { return f(n) + 1; }\n";
     std::fs::write(dir.path("hook.c"), hook).expect("write");
     let line = beside(&dir, "hook", &dir.path("hook.c"));
     std::fs::write(dir.path("vow.pkg"), format!("package r\nversion 0.1.0\nffi\n{line}")).expect("write");
-    let src = "extern \"C\" proc r.large(n: i64) -> i64 = \"hook\" \"large\";\n\
+    let row = |name: &str, of: &str| {
+        let fields: Vec<String> = (0..8).map(|i| format!("f{i}: {of}")).collect();
+        format!("extern \"C\" type r.{name} {{ {}({}) }}\n", name.to_lowercase(), fields.join(", "))
+    };
+    let src = row("A", "i64")
+        + &row("B", "r.A")
+        + &row("C", "r.B")
+        + "extern \"C\" proc r.large(n: i64) -> i64 = \"hook\" \"large\";\n\
+        extern \"C\" proc r.ask(f: proc(n: i64) -> i64, n: i64) -> i64 = \"hook\" \"ask\";\n\
         proc deep(n: i64) -> i64 { if n == 0 { 1 } else { let r = deep(n + 1); if r < n { n - r } else { r - n } } }\n\
+        proc big(n: i64, c: r.C) -> i64 { if n == 0 { c.f7.f7.f7 } else { let r = big(n + 1, c); if r < c.f1.f1.f1 { n - r } else { r - c.f3.f4.f5 } } }\n\
         proc text(n: i64, s: Str) -> i64 { if n == 0 { Str.drop(s); 1 } else { let r = text(n + 1, Str.concat(Str.clone(s), \"a\")); Str.drop(s); if r < n { n - r } else { r - n } } }\n\
         proc through(n: i64) -> i64 { if n == 0 { r.large(1) } else { let r = through(n + 1); let k = r.large(n); if r < k { k - r } else { r - k } } }\n\
         proc down(n: i64) -> i64 { if n == 0 { 1 } else { let k = r.large(n); let r = down(n + 1); if r < k { k - r } else { r - k } } }\n\
+        proc circle(n: i64) -> i64 { if n == 0 { 1 } else { let k = r.ask(circle, n + 1); if k < n { n - k } else { k - n } } }\n\
         export proc r.deep(n: i64) -> i64 { deep(n) }\n\
+        export proc r.big(n: i64, c: r.C) -> i64 { big(n, c) }\n\
         export proc r.text(n: i64) -> i64 { text(n, \"\") }\n\
         export proc r.through(n: i64) -> i64 { through(n) }\n\
-        export proc r.down(n: i64) -> i64 { down(n) }\n";
+        export proc r.down(n: i64) -> i64 { down(n) }\n\
+        export proc r.circle(n: i64) -> i64 { circle(n) }\n";
     std::fs::write(dir.path("r.vow"), src).expect("write");
-    let main = "#include \"r.h\"\n#include <windows.h>\n#include <stdio.h>\n#include <string.h>\n\
-        int main(int argc, char **argv) {\n    const char *what = argc > 1 ? argv[1] : \"\";\n    __try {\n        \
-        if (!strcmp(what, \"deep\")) r_deep(1);\n        if (!strcmp(what, \"text\")) r_text(1);\n        \
-        if (!strcmp(what, \"through\")) r_through(1);\n        if (!strcmp(what, \"down\")) r_down(1);\n    \
-        } __except (EXCEPTION_EXECUTE_HANDLER) { puts(\"caught\"); }\n    puts(\"goes on\");\n    return 0;\n}\n";
+    // The arguments: what to call, on which thread, and how many bytes further down the stack.
+    let main = r#"#include "r.h"
+#include <windows.h>
+#include <malloc.h>
+#include <stdio.h>
+#include <string.h>
+static const char *what, *thread;
+static int more;
+static r_C zero;
+static DWORD caught;
+static __declspec(noinline) long long again(long long n) { volatile long long k = n; return n == -1 ? 0 : again(n + 1) + k; }
+static __declspec(noinline) void call(void) {
+    __try {
+        if (!strcmp(what, "deep")) r_deep(1);
+        if (!strcmp(what, "big")) r_big(1, zero);
+        if (!strcmp(what, "text")) r_text(1);
+        if (!strcmp(what, "through")) r_through(1);
+        if (!strcmp(what, "down")) r_down(1);
+        if (!strcmp(what, "circle")) r_circle(1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { caught = GetExceptionCode(); }
+}
+static __declspec(noinline) int until(ULONG_PTR to) {
+    volatile char here = 1;
+    if ((ULONG_PTR)&here <= to) { call(); return 1; }
+    return until(to) + here;
+}
+static DWORD WINAPI run(void *none) {
+    (void)none;
+    if (!strcmp(thread, "again")) {
+        __try { again(1); } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    }
+    if (!strcmp(thread, "little")) {
+        ULONG_PTR low, high;
+        GetCurrentThreadStackLimits(&low, &high);
+        until(low + 24 * 1024 + 8 * (ULONG_PTR)more);
+    } else {
+        volatile char *room = _alloca(16 + more);
+        room[0] = 1;
+        call();
+    }
+    printf("caught %lx, and goes on
+", caught);
+    return 0;
+}
+int main(int argc, char **argv) {
+    if (argc < 4) return 2;
+    what = argv[1];
+    thread = argv[2];
+    more = atoi(argv[3]);
+    if (!strcmp(thread, "main")) return (int)run(NULL);
+    HANDLE t = CreateThread(NULL, strcmp(thread, "small") ? 0 : 65536, run, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    WaitForSingleObject(t, INFINITE);
+    return 0;
+}
+"#;
     std::fs::write(dir.path("main.c"), main).expect("write");
     let full = Some(0xC000_00FD_u32 as i32);
     for options in [&[][..], &["--no-opt"]] {
@@ -292,13 +357,23 @@ fn nobody_catches_a_full_stack() {
                 &[&dir.path("main.c"), &library, &dir.path("hook.dll")],
                 &["-fms-extensions", "-Wno-language-extension-token"],
             );
-            for what in ["deep", "text", "through", "down"] {
-                let out = run_cmd(Command::new(&exe).arg(what), TIME);
-                assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (full, "", ""), "{kind} {what} {options:?}");
-            }
+            std::thread::scope(|s| {
+                for thread in ["main", "new", "small", "again", "little"] {
+                    let exe = &exe;
+                    s.spawn(move || {
+                        for what in ["deep", "big", "text", "through", "down", "circle"] {
+                            for more in (0..4096).step_by(1024 - 16) {
+                                let out = run_cmd(Command::new(exe).args([what, thread, &more.to_string()]), TIME);
+                                let got = (out.status, &out.stdout[..], &out.stderr[..]);
+                                assert_eq!(got, (full, "", ""), "{kind} {options:?} {what} {thread} {more}");
+                            }
+                        }
+                    });
+                }
+            });
         }
         let call = "import sys, ctypes\nlib = ctypes.CDLL(sys.argv[1])\ntry:\n    getattr(lib, sys.argv[2])(ctypes.c_int64(1))\nexcept OSError as e:\n    print('caught', e)\nprint('goes on')";
-        for what in ["r_deep", "r_text", "r_through", "r_down"] {
+        for what in ["r_deep", "r_text", "r_through", "r_down", "r_circle"] {
             let out = run_cmd(Command::new("python").args(["-c", call]).arg(dir.path("r.dll")).arg(what), TIME);
             assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (full, "", ""), "ctypes {what} {options:?}");
         }
@@ -355,55 +430,19 @@ int64_t walk(int64_t n) {
 static long long result;
 int main(void) {
     __asm__ volatile(
-        "subq $96, %%rsp
- andq $-16, %%rsp
-"
-        "movl $0x100, %%eax
-"
-        ".irp k, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
- movq %%rax, %%xmm\k
- punpcklqdq %%xmm\k, %%xmm\k
- incq %%rax
- .endr
-"
-        "movl $0x1111, %%ebx
- movl $0x2222, %%esi
- movl $0x3333, %%edi
- movl $0x5555, %%r12d
-"
-        "movl $0x6666, %%r13d
- movl $0x7777, %%r14d
- movl $0x8888, %%r15d
-"
-        "movq $5, 32(%%rsp)
- movq $6, 40(%%rsp)
- movq $0, 48(%%rsp)
- movabsq $0x3FF0000000000000, %%rax
- movq %%rax, 56(%%rsp)
-"
-        "movl $1, %%ecx
- movl $2, %%edx
- movl $3, %%r8d
- movl $4, %%r9d
-"
-        "callq t_go
- movq %%rax, %0
-"
+        "subq $96, %%rsp\n andq $-16, %%rsp\n"
+        "movl $0x100, %%eax\n"
+        ".irp k, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n movq %%rax, %%xmm\\k\n punpcklqdq %%xmm\\k, %%xmm\\k\n incq %%rax\n .endr\n"
+        "movl $0x1111, %%ebx\n movl $0x2222, %%esi\n movl $0x3333, %%edi\n movl $0x5555, %%r12d\n"
+        "movl $0x6666, %%r13d\n movl $0x7777, %%r14d\n movl $0x8888, %%r15d\n"
+        "movq $5, 32(%%rsp)\n movq $6, 40(%%rsp)\n movq $0, 48(%%rsp)\n movabsq $0x3FF0000000000000, %%rax\n movq %%rax, 56(%%rsp)\n"
+        "movl $1, %%ecx\n movl $2, %%edx\n movl $3, %%r8d\n movl $4, %%r9d\n"
+        "callq t_go\n movq %%rax, %0\n"
         // And they are back after it.
-        "xorl $0x1111, %%ebx
- xorl $0x2222, %%esi
- xorl $0x3333, %%edi
- xorl $0x8888, %%r15d
-"
-        "orl %%esi, %%ebx
- orl %%edi, %%ebx
- orl %%r15d, %%ebx
- movl %%ebx, %%eax
- orq %%rax, %0
-"
+        "xorl $0x1111, %%ebx\n xorl $0x2222, %%esi\n xorl $0x3333, %%edi\n xorl $0x8888, %%r15d\n"
+        "orl %%esi, %%ebx\n orl %%edi, %%ebx\n orl %%r15d, %%ebx\n movl %%ebx, %%eax\n orq %%rax, %0\n"
         : "=m"(result) : : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory");
-    printf("%lld
-", result);
+    printf("%lld\n", result);
     fflush(stdout);
     _Exit(0);
 }

@@ -688,12 +688,19 @@ proc fs.current_dir() -> io.Text {
   }
 }
 
-// Whether paths from the root on begin with a disk or a machine here: on Windows. The system says so by its answer to a name with a `:` in it,
-// which only Windows has none for. Nothing is in `/dev/null` elsewhere, so nobody can put a file there.
+// Whether paths from the root on begin with a disk or a machine here, as `fs.current_dir` says: on Windows. Where that has no answer the system says
+// it by what it answers to a name with a `:` in it, which only Windows has none for. Nothing is in `/dev/null` elsewhere, so nobody can put a file there.
 proc fs.has_disks() -> Bool {
-  match fs.metadata("/dev/null/a:b") {
-    ok(_, _, _, _) => false,
-    error(code) => code == io.invalid(),
+  match fs.current_dir() {
+    ok(dir) => {
+      let has = 0 < fs.disk_end(dir);
+      Str.drop(dir);
+      has
+    },
+    error(_) => match fs.metadata("/dev/null/a:b") {
+      ok(_, _, _, _) => false,
+      error(code) => code == io.invalid(),
+    },
   }
 }
 

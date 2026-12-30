@@ -213,7 +213,7 @@ state room[8];
 // The result is where it starts.
 fn start(most, least) {
   AddVectoredExceptionHandler(1, &fault);
-  keep_stack();
+  keep_stack(0x10000);
   return memory(most, least);
 }
 
@@ -236,11 +236,18 @@ fn no_memory() {
   quit(134);
 }
 
-// After the stack ran out there are so many bytes left to say so.
-fn keep_stack() {
+// So many bytes of the stack are left when it is full. Windows writes the registers there before it calls anybody: 3 KiB, and 12 KiB on a processor with
+// AMX, which is more than a thread keeps of its own. Without room for them the process ends with 0xC0000005 and no handler runs. Windows refuses what
+// does not lie below the part that is in use, so this asks for less then. A thread keeps the most that anybody asked for. Where the guard of the stack is used up,
+// since somebody caught a full stack, this makes a new one.
+fn keep_stack(bytes) {
   let size[8];
-  u32[size] = 0x10000;
-  SetThreadStackGuarantee(size);
+  while bytes >= 0x3000 {
+    u32[size] = bytes;
+    if SetThreadStackGuarantee(size) { return 1; }
+    bytes = bytes - 0x1000;
+  }
+  return 0;
 }
 
 fn quit(status) {
@@ -305,6 +312,7 @@ fn enter_library() {
   if u32[inside] != thread {
     AcquireSRWLockExclusive(gate);
     u32[inside] = thread;
+    keep_stack(0x8000);
     if u32[ready] == 0 {
       set_up();
       u32[ready] = 1;
@@ -2693,7 +2701,7 @@ fn found(library, name) {
 
 // The page with the state of the runtime, right below the memory, says where a thread has the address of its block.
 fn own_block(block) {
-  keep_stack();
+  keep_stack(0x10000);
   let gs = u64[u64[heap] - SLOT];
   TlsSetValue((gs - 0x1480) / 8, block);
   return u64[heap];
