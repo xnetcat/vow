@@ -100,6 +100,8 @@ pub(crate) enum Step {
     Lower(i32),
     /// `mov rbp, rsp`: from here on `rbp` says where the frame is.
     Frame,
+    /// `movups [rsp + at], xmm`: where the frame keeps a float register of the caller.
+    Float(u8, i32),
 }
 
 /// A piece of the code that has a frame: from where to where, and what its prologue did. The numbers are where in the piece each
@@ -207,6 +209,7 @@ pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings, initial: i64
         locks: uses.has_sys(SysOp::Lock),
         terminal: uses.holds(),
         terminals: uses.has_sys(SysOp::Pty),
+        library,
     };
     let module = lang::Module::read(text(), has);
     let names: Vec<String> = module.names().into_iter().chain(OWN.map(String::from)).collect();
@@ -259,6 +262,16 @@ pub(crate) fn framed_for_c(asm: &mut Asm, start: usize) {
         called_by_windows(asm, "uncaught");
         framed_with(asm, start, true);
     }
+}
+
+/// The same with other `steps`, for a part of a function. Gives where the next one starts.
+pub(crate) fn framed_for_c_as(asm: &mut Asm, start: usize, steps: &[(u8, Step)]) -> usize {
+    let end = asm.code.len();
+    if asm.windows.is_some() {
+        called_by_windows(asm, "uncaught");
+        used(asm).unwind.push(Unwind { start, end, steps: steps.to_vec(), guard: true });
+    }
+    end
 }
 
 fn framed_with(asm: &mut Asm, start: usize, guard: bool) {

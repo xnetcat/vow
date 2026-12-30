@@ -88,6 +88,7 @@ static void *trap(const char *library, const char *name) {
 }
 
 static struct module *load(const char *path);
+static char places[8][4096];
 
 static void *exported(u8 *at, const char *name) {
     u32 table = directory(at, 0);
@@ -178,9 +179,12 @@ static struct module *load(const char *path) {
     for (u8 *t = at + directory(at, 1); directory(at, 1) && word(t + 12); t += 20) {
         const char *library = (char *)at + word(t + 12);
         if (!of_the_system(library)) {
-            char beside[8192];
-            snprintf(beside, sizeof beside, "%.*s%s", (int)(name - path), path, library);
-            if (!load(beside)) {
+            char file[8192] = "";
+            for (int k = 0; k < 8 && places[k][0]; k++) {
+                snprintf(file, sizeof file, "%s%s", places[k], library);
+                if (access(file, R_OK) == 0) break;
+            }
+            if (!load(file)) {
                 last_error = 126;
                 return 0;
             }
@@ -225,7 +229,14 @@ static int widen(const char *s, int count, u16 *to, int room) {
     return n;
 }
 
-static W int (*on_fault)(void *);
+// The files of this system are on the disk `Z:`, as Wine has them. `\\a` is no name for Windows that says all, and none here.
+static char *plain(char *s) {
+    for (char *p = s; *p; p++) if (*p == '\\') *p = '/';
+    return s[0] == 'Z' && s[1] == ':' ? s + 2 : s;
+}
+static int whole(const char *s) { return (s[0] == '\\' && s[1] == '\\') || (s[0] && s[1] == ':' && (s[2] == '/' || s[2] == '\\')); }
+
+static struct { W int (*f)(void *); } on_fault[16];
 static void fault(int signal, siginfo_t *info, void *context) {
     ucontext_t *c = context;
     u64 at = c->uc_mcontext.gregs[REG_RIP];
@@ -238,11 +249,15 @@ static void fault(int signal, siginfo_t *info, void *context) {
         fprintf(stderr, "host: int 29h with %d\n", (int)c->uc_mcontext.gregs[REG_RCX]);
         _exit(98);
     }
-    if (on_fault) on_fault(both);
+    for (int k = 0; k < 16; k++) if (on_fault[k].f) on_fault[k].f(both);
     fprintf(stderr, "host: signal %d at %lx\n", signal, at);
     _exit(98);
 }
-static W void *AddVectoredExceptionHandler_(u32 first, void *f) { on_fault = f; return f; }
+static W void *AddVectoredExceptionHandler_(u32 first, void *f) {
+    for (int k = 0; k < 16; k++) if (!on_fault[k].f) { on_fault[k].f = f; return &on_fault[k]; }
+    fail("has no room", "for more handlers");
+}
+static W u32 RemoveVectoredExceptionHandler_(void **one) { *one = 0; return 1; }
 static W int SetThreadStackGuarantee_(u32 *n) { return 1; }
 // Memory goes back as a whole, whose size is in this table.
 static struct { void *at; u64 size; } reserved[64];
@@ -303,7 +318,16 @@ static W u16 *GetCommandLineW_(void) {
 }
 static W u64 GetCurrentProcess_(void) { return -1; }
 static W u64 GetCurrentThread_(void) { return -2; }
-static W void ExitProcess_(u32 status) { _exit(status); }
+// The other threads are gone, and every library is told.
+static W void ExitProcess_(u32 status) {
+    for (struct module *m = modules; m; m = m->next) {
+        u32 start = word(header(m->at) + 16);
+        u16 kind;
+        memcpy(&kind, header(m->at) - 2, 2);
+        if (start && kind & 0x2000) ((W int (*)(void *, u32, void *))(m->at + start))(m->at, 0, (void *)1);
+    }
+    _exit(status);
+}
 static W int TerminateProcess_(u64 process, u32 status) {
     int as = status == 0xC000001D ? SIGILL : status >> 28 == 0xC ? SIGSEGV : 0;
     if (as) { signal(as, SIG_DFL); raise(as); }
@@ -346,12 +370,26 @@ static W int WideCharToMultiByte_(u32 page, u32 flags, const u16 *from, int n, c
     return size;
 }
 static W u32 GetFullPathNameW_(const u16 *from, u32 room, u16 *to, void *part) {
-    char s[4096], all[8192];
+    char s[4096], now[4096], all[8300];
     narrow(from, s, sizeof s);
-    for (char *p = s; *p; p++) if (*p == '\\') *p = '/';
-    snprintf(all, sizeof all, "%s%s", s[0] == '/' ? "" : here, s);
-    int n = widen(all, -1, to, room);
-    return n - 1;
+    int as_it_is = whole(s);
+    snprintf(all, sizeof all, "%s%s%s", as_it_is ? "" : "Z:", as_it_is ? "" : getcwd(now, sizeof now), as_it_is ? "" : "/");
+    snprintf(all + strlen(all), sizeof all - strlen(all), "%s", s);
+    for (char *p = all; *p; p++) if (*p == '/') *p = '\\';
+    return widen(all, -1, to, room) - 1;
+}
+static W u32 GetModuleFileNameW_(void *module, u16 *to, u32 room) {
+    char s[4200];
+    snprintf(s, sizeof s, "Z:%sprogram.exe", here);
+    for (char *p = s; *p; p++) if (*p == '/') *p = '\\';
+    return widen(s, -1, to, room) - 1;
+}
+static W u32 GetFileAttributesW_(const u16 *name) {
+    char s[4096];
+    struct stat about;
+    narrow(name, s, sizeof s);
+    if (stat(plain(s), &about)) { last_error = 2; return 0xFFFFFFFF; }
+    return S_ISDIR(about.st_mode) ? 0x10 : 0x80;
 }
 static W u32 GetEnvironmentVariableW_(const u16 *name, u16 *to, u32 room) {
     char s[256];
@@ -361,17 +399,6 @@ static W u32 GetEnvironmentVariableW_(const u16 *name, u16 *to, u32 room) {
     if (!v) { last_error = 203; return 0; }
     int n = widen(v, -1, 0, 0);
     return room < (u32)n ? n : (u32)widen(v, -1, to, room) - 1;
-}
-static W u32 SearchPathW_(const u16 *paths, const u16 *name, const u16 *end, u32 room, u16 *to, void *part) {
-    char all[65536], s[4096], file[8192];
-    narrow(paths, all, sizeof all);
-    narrow(name, s, sizeof s);
-    for (char *dir = strtok(all, ";"); dir; dir = strtok(0, ";")) {
-        snprintf(file, sizeof file, "%s/%s", dir, s);
-        if (access(file, R_OK) == 0) return widen(file, -1, to, room) - 1;
-    }
-    last_error = 2;
-    return 0;
 }
 static W u32 GetCurrentDirectoryW_(u32 room, u16 *to) {
     // As Windows writes one, so that `fs.has_disks` finds a disk.
@@ -386,19 +413,38 @@ static W int QueryPerformanceCounter_(int64_t *to) {
 }
 static W int QueryPerformanceFrequency_(int64_t *to) { *to = 10000000; return 1; }
 static struct module system_library = {"ucrtbase.dll", 0, 0, 0};
+// Where a library is looked for, each with a `/` at the end: with the flags of `LoadLibraryExW` beside the one that needs it, if they say so, and
+// beside the program. Without flags beside the program, where the program is at the moment, and in `PATH`.
+static char places[8][4096];
+static void look_in(u32 flags, const char *library) {
+    int n = 0;
+    memset(places, 0, sizeof places);
+    if (flags & 0x100) snprintf(places[n++], 4096, "%.*s", (int)(strrchr(library, '/') + 1 - library), library);
+    snprintf(places[n++], 4096, "%s", here);
+    if (flags) return;
+    char now[4000], *path = getenv("WINDOWS_PATH");
+    snprintf(places[n++], 4096, "%s/", getcwd(now, sizeof now));
+    if (path) snprintf(places[n++], 4096, "%s/", path[0] == 'Z' ? path + 2 : path);
+}
 static W void *LoadLibraryExW_(const u16 *name, u64 zero, u32 flags) {
     char s[4096], file[8192];
     narrow(name, s, sizeof s);
     if (of_the_system(s)) return same(s, "ucrtbase.dll") ? &system_library : 0;
-    int whole = s[0] == '/' || s[0] == '\\';
-    for (char *p = s; *p; p++) if (*p == '\\') *p = '/';
-    if (!whole && (flags & 0x100)) { last_error = 87; return 0; }
-    snprintf(file, sizeof file, "%s%s", whole ? "" : here, s);
+    int all = whole(s);
+    if (!all && (flags & 0x100)) { last_error = 87; return 0; }
+    char *at = plain(s);
+    look_in(flags, all ? at : here);
     last_error = 126;
+    if (all) snprintf(file, sizeof file, "%s", at);
+    for (int k = 0; !all && k < 8 && places[k][0]; k++) {
+        snprintf(file, sizeof file, "%s%s", places[k], at);
+        if (access(file, R_OK) == 0) break;
+    }
     struct module *m = load(file);
     return m ? m->at : 0;
 }
 static W void *LoadLibraryA_(const char *name) {
+    look_in(0x100, strchr(name, '/') ? name : here);
     struct module *m = load(name);
     return m ? m->at : 0;
 }
@@ -491,7 +537,7 @@ static W int _crt_atexit_(W void (*f)(void)) { at_end[ends++] = f; return 0; }
 static W void exit_(int status) {
     while (ends) at_end[--ends]();
     fflush(0);
-    _exit(status);
+    ExitProcess_(status);
 }
 static W void qsort_(void *all, u64 n, u64 size, W int (*f)(const void *, const void *)) {
     char *a = all, t[256];
@@ -547,12 +593,12 @@ static W int vsscanf_(u64 options, const char *from, u64 room, const char *text,
 #define F(library, name) {library ".dll", #name, name##_},
 #define G(library, name, at) {library ".dll", #name, at},
 static const struct function functions[] = {
-    F("kernel32", AddVectoredExceptionHandler) F("kernel32", SetThreadStackGuarantee) F("kernel32", VirtualAlloc) F("kernel32", VirtualFree)
+    F("kernel32", AddVectoredExceptionHandler) F("kernel32", RemoveVectoredExceptionHandler) F("kernel32", SetThreadStackGuarantee) F("kernel32", VirtualAlloc) F("kernel32", VirtualFree)
     F("kernel32", DiscardVirtualMemory) F("kernel32", GetModuleHandleW) F("kernel32", GetModuleHandleExW) F("kernel32", GetCurrentProcess)
     F("kernel32", GetCurrentThread) F("kernel32", ExitProcess) F("kernel32", TerminateProcess) F("kernel32", GetLastError)
     F("kernel32", SetLastError) F("kernel32", GetStdHandle) F("kernel32", GetConsoleMode) F("kernel32", GetFileType) F("kernel32", WriteFile)
     F("kernel32", GetProcessHeap) F("kernel32", HeapAlloc) F("kernel32", HeapFree) F("kernel32", CloseHandle) F("kernel32", MultiByteToWideChar)
-    F("kernel32", GetFullPathNameW) F("kernel32", GetEnvironmentVariableW) F("kernel32", SearchPathW) F("kernel32", LoadLibraryExW)
+    F("kernel32", GetFullPathNameW) F("kernel32", GetEnvironmentVariableW) F("kernel32", GetModuleFileNameW) F("kernel32", GetFileAttributesW) F("kernel32", LoadLibraryExW)
     F("kernel32", GetProcAddress) G("kernel32", AcquireSRWLockExclusive, Acquire_) G("kernel32", ReleaseSRWLockExclusive, Release_)
     F("kernel32", CreateThread) F("kernel32", ExitThread) F("kernel32", WaitForSingleObject) F("kernel32", Sleep) F("kernel32", TlsAlloc)
     F("kernel32", GetCurrentDirectoryW) F("kernel32", QueryPerformanceCounter) F("kernel32", QueryPerformanceFrequency)
@@ -589,6 +635,7 @@ int main(int argc, char **argv) {
     munmap(program, size);
     program = 0;
     // Libraries that it needs are started before it.
+    look_in(0x1000, here);
     struct module *m = load(path);
     if (!m) fail("a library is missing for", path);
     program = m->at;

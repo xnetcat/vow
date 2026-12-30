@@ -12,6 +12,11 @@ fn answer(ref op: Str, a: Str, b: Str) -> Str {
     winpath.name(a)
   } else if Str.eq(op, "parent") {
     winpath.parent(a)
+  } else if Str.eq(op, "above") {
+    let above = winpath.parent(a);
+    let r = winpath.normal(above);
+    let _ = Str.drop(above);
+    r
   } else if Str.eq(op, "absolute") {
     if winpath.is_absolute(a) { "yes" } else { "no" }
   } else {

@@ -684,15 +684,12 @@ proc fs.current_dir() -> io.Text {
   }
 }
 
-// Whether paths from the root on begin with a disk or a machine here, as `fs.current_dir` says: on Windows.
+// Whether paths from the root on begin with a disk or a machine here: on Windows. The system says so by its answer to a name with a `:` in it,
+// which only Windows has none for. Nothing is in `/dev/null` elsewhere, so nobody can put a file there.
 proc fs.has_disks() -> Bool {
-  match fs.current_dir() {
-    ok(dir) => {
-      let has = 0 < fs.disk_end(dir);
-      Str.drop(dir);
-      has
-    },
-    error(code) => false,
+  match fs.metadata("/dev/null/a:b") {
+    ok(_, _, _, _) => false,
+    error(code) => code == io.invalid(),
   }
 }
 
@@ -747,7 +744,9 @@ proc fs.is_absolute(ref p: Str) -> Bool {
 }
 
 // The shortest path that means the same, by its text alone.
-proc fs.normal(ref p: Str) -> Str { if fs.has_disks() { winpath.normal(p) } else { path.normal(p) } }
+proc fs.normal(ref p: Str) -> Str {
+  if fs.has_disks() { winpath.normal(p) } else { path.normal(p) }
+}
 
 // What `p` means in the directory `dir`: `p` itself if it is absolute.
 proc fs.resolve(ref dir: Str, ref p: Str) -> Str {
@@ -758,7 +757,9 @@ proc fs.resolve(ref dir: Str, ref p: Str) -> Str {
 proc fs.name(ref p: Str) -> Str { if fs.has_disks() { winpath.name(p) } else { path.name(p) } }
 
 // All before the last name: `/a` of `/a/c.txt`, and `C:/a` of `C:\a\c.txt` on Windows.
-proc fs.parent(ref p: Str) -> Str { if fs.has_disks() { winpath.parent(p) } else { path.parent(p) } }
+proc fs.parent(ref p: Str) -> Str {
+  if fs.has_disks() { winpath.parent(p) } else { path.parent(p) }
+}
 
 // The way from the directory `from` to `to`, or none, as between two disks. On Windows large and small letters from A to Z are the same.
 proc fs.relative(ref from: Str, ref to: Str) -> option.Owned(Str) {

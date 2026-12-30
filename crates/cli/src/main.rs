@@ -506,8 +506,11 @@ fn repeat(args: &Args, again: &Again) -> Option<ExitCode> {
 /// Whether `vow build` would write over the root or a file that it imports. Then it says so.
 fn replaces_an_input(args: &Args, inputs: &[PathBuf]) -> bool {
     let (Cmd::Build, Some(target)) = (args.cmd, args.target) else { return false };
-    let out = output_path(args, target);
-    let input = std::iter::once(Path::new(&args.file)).chain(inputs.iter().map(PathBuf::as_path)).find(|i| same_file(i, &out));
+    replaces(args, inputs, &output_path(args, target))
+}
+
+fn replaces(args: &Args, inputs: &[PathBuf], out: &Path) -> bool {
+    let input = std::iter::once(Path::new(&args.file)).chain(inputs.iter().map(PathBuf::as_path)).find(|i| same_file(i, out));
     if let Some(input) = input {
         complain!("vow: the output {} is the input file {}; choose another -o\n{}", out.display(), input.display(), help::usage("build"));
     }
@@ -881,6 +884,13 @@ fn deliver(args: &Args, ran: &Ran, there: Option<usize>) -> ExitCode {
     if let (Cmd::Build, Some(target), None) = (args.cmd, args.target, &args.out) {
         if let Err(why) = own_place(&output_path(args, target)) {
             complain!("vow: {why}");
+            return ExitCode::from(2);
+        }
+    }
+    // What is written beside the output has names of its own. The files of `--site` go into a directory that has nothing else in it.
+    if let (Cmd::Build, Some(target), None) = (args.cmd, args.target, &args.site) {
+        let out = output_path(args, target);
+        if ran.files.iter().skip(1).any(|(name, _)| replaces(args, &ran.inputs, &out.with_file_name(name))) {
             return ExitCode::from(2);
         }
     }

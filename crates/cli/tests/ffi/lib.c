@@ -184,3 +184,13 @@ int32_t long_in(const long *n) { return *n == -8; }
 void long_change(long *n) { *n -= 1; }
 long ask_long(long (*f)(long)) { return f(-5); }
 void leave(int32_t status) { exit(status); }
+
+// 18, and in Windows more if one of the copies is not at a multiple of 16.
+typedef struct { int64_t a, b, c; } three_words;
+int64_t places(three_words a, int n, three_words b, three_words c) {
+    int64_t sum = a.a + a.b + a.c + b.a + b.b + b.c + c.a + c.b + c.c + n - 1;
+#ifdef _WIN32
+    sum += 100 * (((uintptr_t)&a | (uintptr_t)&b | (uintptr_t)&c) % 16);
+#endif
+    return sum;
+}

@@ -8,9 +8,11 @@
 // A name begins in one of these ways:
 //
 //   C:/a             a disk and its root: absolute
-//   \\server/share/a another machine, or `\\?/..` and `\\./..`, which are names of Windows itself: absolute
+//   \\server/share/a another machine, or `\\?/..` and `\\./..`, which are names of Windows itself: absolute.
+//                    Only two `\` begin such a name
 //   C:a              the directory that the disk C has at the moment
-//   /a               the root of the disk that the program is on
+//   /a               the root of the disk that the program is on. `//a` is the same: it comes from two paths that were put together, and
+//                    must not lead to a machine in the network
 //   a                the directory that the program is in
 //
 // Every function takes time linear in the length of its arguments. Proved: that all places are in bounds and that every call ends. Tested,
@@ -30,12 +32,37 @@ fn winpath.turned(ref p: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.
   }
 }
 
+// The first byte of `p` from `i` on that is no `\` or `/`, or its length.
+fn winpath.past(ref p: Str, i: i64) -> i64 decreases Str.len(p) - i {
+  if 0 <= i && i < Str.len(p) {
+    if winpath.slash(p[i]) { winpath.past(p, i + 1) } else { i }
+  } else {
+    i
+  }
+}
+
 // `p` with `/` between the names, and without a `\\?\` in front that says nothing: `C:/a` for `\\?\C:\a`. What begins with a machine keeps
-// `\\` in front.
+// `\\` in front, and has one `/` before its share.
 fn winpath.slashes(ref p: Str) -> Str {
-  let machine = winpath.slash(text.byte_at(p, 0)) && winpath.slash(text.byte_at(p, 1))
+  let machine = text.byte_at(p, 0) == '\\' && text.byte_at(p, 1) == '\\'
     && !winpath.slash(text.byte_at(p, 2)) && 2 < Str.len(p);
-  let q = if machine { winpath.turned(p, 2, "\\\\") } else { winpath.turned(p, 0, "") };
+  let q = if machine {
+    let whole = winpath.turned(p, 2, "\\\\");
+    let at = option.or(text.find_byte(whole, '/', 2), Str.len(whole));
+    let share = winpath.past(whole, at);
+    if text.starts_with(whole, "\\\\?/") || share == at + 1 && share < Str.len(whole) {
+      whole
+    } else {
+      let r = text.append_range(
+        text.slice(whole, 0, at), whole, if share < Str.len(whole) { share - 1 } else { share },
+        Str.len(whole)
+      );
+      let _ = Str.drop(whole);
+      r
+    }
+  } else {
+    winpath.turned(p, 0, "")
+  };
   let n = Str.len(q);
   if text.starts_with(q, "\\\\?/UNC/") {
     let r = text.append_range("\\\\", q, 8, n);
@@ -129,10 +156,13 @@ fn winpath.under(ref p: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.l
 // `path.is_local` first when it comes from elsewhere.
 fn winpath.join(ref dir: Str, ref name: Str) -> Str {
   if Str.len(dir) == 0 {
-    winpath.normal(name)
+    let s = winpath.under(name, 0, "");
+    let r = path.normal(s);
+    let _ = Str.drop(s);
+    winpath.no_disk(r)
   } else {
     let d = winpath.slashes(dir);
-    // In the directory of the disk, and not at its root. Two `/` in front would be a machine.
+    // In the directory of the disk, and not at its root.
     let bare = path.has_disk(d) && Str.len(d) == 2;
     let s = if text.ends_with(d, "/") { d } else { Str.concat(d, if bare { "./" } else { "/" }) };
     let s = winpath.under(name, 0, s);
@@ -151,7 +181,8 @@ fn winpath.resolve(ref dir: Str, ref p: Str) -> Str {
   let r = if 0 < end && winpath.rooted(q, end) {
     winpath.normal(q)
   } else if 0 < end {
-    if path.has_disk(d) && text.lower_byte(text.byte_at(d, 0)) == text.lower_byte(text.byte_at(q, 0)) {
+    if path.has_disk(d)
+      && text.lower_byte(text.byte_at(d, 0)) == text.lower_byte(text.byte_at(q, 0)) {
       let rest = text.slice(q, end, Str.len(q));
       let r = winpath.join(d, rest);
       let _ = Str.drop(rest);

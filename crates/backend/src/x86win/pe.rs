@@ -243,21 +243,28 @@ fn unwinding(out: &mut Vec<u8>, p: &Program, at: u32) -> (u32, u32) {
 /// `UNWIND_INFO`: the steps of a prologue, the last one first, and what is called when an exception or a `longjmp` gets there.
 fn unwind_info(steps: &[(u8, Step)], guard: Option<u32>) -> Vec<u8> {
     let mut codes: Vec<u8> = Vec::new();
+    // What does not fit into 16 bits has a form of its own, with all 32.
+    let short = |n: i32, unit: i32| u16::try_from(n / unit).map_or((1, n.to_le_bytes().to_vec()), |n| (0, n.to_le_bytes().to_vec()));
     let mut frame = 0;
     for (at, step) in steps.iter().rev() {
         let (op, more) = match step {
-            Step::Push(r) => (r << 4, None),
+            Step::Push(r) => (r << 4, Vec::new()),
             Step::Frame => {
                 frame = RBP;
-                (3, None)
+                (3, Vec::new())
             }
-            Step::Lower(bytes) if *bytes <= 128 => (((*bytes / 8 - 1) as u8) << 4 | 2, None),
-            Step::Lower(bytes) => (1, Some((*bytes / 8) as u16)),
+            Step::Lower(bytes) if *bytes <= 128 => (((*bytes / 8 - 1) as u8) << 4 | 2, Vec::new()),
+            Step::Lower(bytes) => {
+                let (long, n) = short(*bytes, 8);
+                (long << 4 | 1, n)
+            }
+            Step::Float(r, at) => {
+                let (long, n) = short(*at, 16);
+                (r << 4 | (8 + long), n)
+            }
         };
         codes.extend([*at, op]);
-        if let Some(more) = more {
-            half(&mut codes, more);
-        }
+        codes.extend(more);
     }
     let count = (codes.len() / 2) as u8;
     let size = steps.iter().map(|s| s.0).max().unwrap_or(0);
@@ -378,4 +385,18 @@ fn file(sections: &[Section], directories: &[(u32, u32); 16], stack: u64, librar
     }
     align(&mut out, FILE as usize);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What does not fit into 16 bits is written with 32, and the steps are in the order in which they are undone.
+    #[test]
+    fn the_steps_of_a_large_frame() {
+        let small = unwind_info(&[(1, Step::Push(RBP)), (0, Step::Lower(4096)), (0, Step::Float(6, 32))], None);
+        assert_eq!(small, [1, 1, 5, 0, 0, 0x68, 2, 0, 0, 0x01, 0, 2, 1, 0x50, 0, 0]);
+        let large = unwind_info(&[(0, Step::Lower(0x90000)), (0, Step::Float(15, 0x110010))], None);
+        assert_eq!(large, [1, 0, 6, 0, 0, 0xF9, 0x10, 0, 0x11, 0, 0, 0x11, 0, 0, 9, 0]);
+    }
 }

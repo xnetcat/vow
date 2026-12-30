@@ -1644,7 +1644,18 @@ Names of files as Windows reads them: with a disk, a machine, `\` and `/`. It is
 | `winpath.join(dir, name)`, `winpath.resolve(dir, p)` | As in `std/path.vow`. In `C:\w`, `\a` is `C:/a`, `C:a` is `C:/w/a`, and `D:\a` is `D:/a`. |
 | `winpath.name(p)`, `winpath.parent(p)` | `c.txt` and `C:/a` of `C:\a\c.txt`. |
 | `winpath.relative(from, to)` | The way from one directory to another. None between two disks. Letters from A to Z are the same large and small. |
-| `winpath.slashes(p)` | `p` with `/` for each `\`, and nothing else changed but a `\\?\` in front that says nothing. |
+| `winpath.slashes(p)` | `p` with `/` for each `\`, without a `\\?\` in front that says nothing, and with one `/` between a machine and its share. |
+
+`path.win32` of Node and `ntpath` of Python read some names in another way:
+
+| | here | Node and Python |
+|---|---|---|
+| `//server/share/a` | `/server/share/a`, on the disk of the program: only two `\` begin a machine, as for `fs.open` | on the machine `server` |
+| `winpath.join(dir, name)` with `C:\x` or `\x` as `name` | under `dir`; `winpath.resolve` leaves `dir` | Python leaves `dir` |
+| `winpath.is_absolute("\\a")` | no | Node and Python before 3.13: yes |
+| `winpath.normal("\\\\s\\t")` | `\\s/t/`, with the root | Python: `\\s\t` |
+| `winpath.normal("\\\\?\\C:\\a")` | `C:/a` | with `\\?\` |
+| `winpath.name("a\\b\\")` | `b` | Python: nothing |
 
 ```vow
 import "std/winpath.vow";

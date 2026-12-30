@@ -5,6 +5,7 @@
 
 dll kernel32 {
   u64 AddVectoredExceptionHandler(first, handler);
+  u32 RemoveVectoredExceptionHandler(handler);
   u32 SetThreadStackGuarantee(size);
   u64 VirtualAlloc(at, size, kind, protection);
   u32 VirtualFree(at, size, kind);
@@ -65,7 +66,7 @@ dll kernel32 {
   u32 Sleep(milliseconds);
   u64 LoadLibraryExW(name, zero, flags);
   u64 GetProcAddress(library, name);
-  u32 SearchPathW(paths, name, ending, room, to, part);
+  u32 GetModuleFileNameW(module, to, room);
   u64 GetCommandLineW();
   u64 GetEnvironmentStringsW();
   u32 GetEnvironmentVariableW(name, to, room);
@@ -232,7 +233,7 @@ fn memory(most, least) {
 
 fn no_memory() {
   complain("out of memory\n");
-  ExitProcess(134);
+  quit(134);
 }
 
 // After the stack ran out there are so many bytes left to say so.
@@ -244,6 +245,8 @@ fn keep_stack() {
 
 fn quit(status) {
   if TERMINAL { leave_terminal(); }
+  // `ExitProcess` ends the other threads and then calls every DLL of the process, whose code may wait for one of them, or for this library.
+  if LIBRARY { TerminateProcess(GetCurrentProcess(), status & 255); }
   ExitProcess(status & 255);
 }
 
@@ -277,9 +280,12 @@ fn fault(info) {
 
 // An exception of C, or a `longjmp` in it, has got to a function of the program that called C, whose frames nothing would take apart.
 fn uncaught(record, frame, context, dispatch) {
-  flush_held();
-  if TERMINAL { leave_terminal(); }
   let code = u32[record];
+  // Of a full stack there is not enough left for more.
+  if code != STACK_OVERFLOW {
+    flush_held();
+    if TERMINAL { leave_terminal(); }
+  }
   // What the processor or the system says is the status, as for a fault of the program.
   if code >> 28 != 0xC { complain("an exception or a longjmp of C reached a call of the program\n"); code = 133; }
   TerminateProcess(GetCurrentProcess(), code);
@@ -316,18 +322,39 @@ fn leave_library() {
   }
 }
 
+// A full stack ends the process while its thread is in the library. Whoever called could catch it, and would go on with a library that is locked
+// for ever. `uncaught` does not see all of them: Windows looks for it by the unwind data, which the routines of `x86rt.rs` do not have.
+state watcher[8];
+
+fn watch_stack() { u64[watcher] = AddVectoredExceptionHandler(1, &full_stack); }
+
+fn unwatch_stack() {
+  if u64[watcher] { RemoveVectoredExceptionHandler(u64[watcher]); }
+  u64[watcher] = 0;
+}
+
+fn full_stack(info) {
+  if u32[u64[info]] == STACK_OVERFLOW && u32[inside] == GetCurrentThreadId() { TerminateProcess(GetCurrentProcess(), STACK_OVERFLOW); }
+  return 0;
+}
+
 const UNLOADED = 0;
 
 // What Windows calls when it loads and unloads the library, and when a thread starts or ends. `ending`: the whole process ends.
 fn loaded(library, why, ending) {
   // A process can load the library again and again: its memory does not stay behind.
-  if why & 0xFFFFFFFF == UNLOADED && ending == 0 && u64[heap] { VirtualFree(u64[heap] - FRONT, 0, RELEASE); }
+  if why & 0xFFFFFFFF == UNLOADED && ending == 0 {
+    unwatch_stack();
+    if u64[heap] { VirtualFree(u64[heap] - FRONT, 0, RELEASE); }
+  }
   return 1;
 }
 
 // ---------------------------------------------------------------------------------------
 // Functions of C
 
+const UNITS = 8192;               // what a path may have in UTF-16, and twice that in bytes
+const IS_DIRECTORY = 0x10;
 const BESIDE_ITSELF = 0x100;      // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: also where the library itself is, for what it needs
 const USUAL = 0x1000;             // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: beside the program, and in the directory of the system
 
@@ -360,7 +387,9 @@ fn no_library() {
   ExitProcess(127);
 }
 
-// A name with a directory is that file. Any other one is looked for beside the program, in the directory of the system and in those of `PATH`.
+// A name with a directory is that file, from the directory of the program on if it does not say the disk. Any other one is looked for beside the
+// program, in the directory of the system and in those of `PATH`. The directory that the program is in at the moment is nowhere among them:
+// a file in a directory that somebody else can write to is no library of this program.
 fn open_library(name) {
   let units[8200];
   if !units_of(name, length(name) + 1, units, 4096) {
@@ -379,8 +408,18 @@ fn open_library(name) {
   let to = allocate(65536);
   if to == 0 { no_memory(); }
   if path {
-    let size = GetFullPathNameW(units, 32768, to, 0);
-    if size && size < 32768 { library = LoadLibraryExW(to, 0, USUAL | BESIDE_ITSELF); }
+    if is_whole(units) { library = open_file(units, to); } else {
+      let at = own_directory(to, UNITS);
+      let count = wide_length(units);
+      SetLastError(126);
+      // `C:a` and `\a` are where the system has a place of its own for them.
+      if at && at + count < UNITS && !slash(u16[units]) && u16[units + 2] != ':' {
+        let joined[16400];
+        copy(joined, to, 2 * at);
+        copy(joined + 2 * at, units, 2 * count + 2);
+        library = open_file(joined, to);
+      }
+    }
   } else {
     library = LoadLibraryExW(units, 0, USUAL);
     if library == 0 && GetLastError() == 126 {
@@ -391,11 +430,11 @@ fn open_library(name) {
         if paths == 0 { no_memory(); }
         u16[paths] = 0;
         GetEnvironmentVariableW(L"PATH", paths, room);
-        size = SearchPathW(paths, units, L".dll", 32768, to, 0);
+        size = in_path(paths, units, to);
         free(paths);
       }
-      // A failure of these two says nothing about the library.
-      if size && size < 32768 { library = LoadLibraryExW(to, 0, USUAL | BESIDE_ITSELF); } else { SetLastError(126); }
+      // A failure of these says nothing about the library.
+      if size { library = LoadLibraryExW(to, 0, USUAL | BESIDE_ITSELF); } else { SetLastError(126); }
     }
   }
   if library == 0 {
@@ -412,6 +451,53 @@ fn open_library(name) {
   }
   free(to);
   return library;
+}
+
+// Whether a path says the disk or the machine, and all from its root on.
+fn is_whole(units) {
+  return slash(u16[units]) && slash(u16[units + 2]) || letter(u16[units]) && u16[units + 2] == ':' && slash(u16[units + 4]);
+}
+
+// Windows wants `\` between the names here.
+fn open_file(units, to) {
+  let size = GetFullPathNameW(units, 32768, to, 0);
+  if size == 0 || size >= 32768 { return 0; }
+  return LoadLibraryExW(to, 0, USUAL | BESIDE_ITSELF);
+}
+
+// The directory of the program with a `\` behind it, in `room` units at `to`: how many it has, or 0.
+fn own_directory(to, room) {
+  let size = GetModuleFileNameW(0, to, room);
+  if size >= room { return 0; }
+  while size && !slash(u16[to + 2 * size - 2]) { size = size - 1; }
+  return size;
+}
+
+// The first file `name` in the directories of `paths`, as text at `to`: 1, or 0 if there is none. What is empty or not whole there would be in the
+// directory that the program is in, and is left out.
+fn in_path(paths, name, to) {
+  let count = wide_length(name);
+  let ending = 1;
+  let k = 0;
+  while k < count {
+    if u16[name + 2 * k] == '.' { ending = 0; }
+    k = k + 1;
+  }
+  while u16[paths] {
+    let size = 0;
+    while u16[paths + 2 * size] && u16[paths + 2 * size] != ';' { size = size + 1; }
+    if is_whole(paths) && size + count < 32000 {
+      copy(to, paths, 2 * size);
+      u16[to + 2 * size] = '\';
+      copy(to + 2 * size + 2, name, 2 * count + 2);
+      if ending { copy(to + 2 * (size + 1 + count), L".dll", 10); }
+      // Not a directory with this name.
+      if GetFileAttributesW(to) & IS_DIRECTORY == 0 { return 1; }
+    }
+    paths = paths + 2 * size;
+    if u16[paths] { paths = paths + 2; }
+  }
+  return 0;
 }
 
 fn complain_number(n) {
@@ -971,10 +1057,8 @@ fn sys_nonblock(number, request, on) {
 // ---------------------------------------------------------------------------------------
 // Paths
 
-const UNITS = 8192;               // what a path may have in UTF-16, and twice that in bytes
 const NO_FILE = 0xFFFFFFFF;
 const IS_READ_ONLY = 1;
-const IS_DIRECTORY = 0x10;
 const IS_LINK = 0x400;
 const SYMBOLIC = 0xA000000C;
 const STANDS_FOR_ANOTHER = 0x20000000; // in a tag

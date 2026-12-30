@@ -115,7 +115,11 @@ directions (`crates/cli/tests/c_signatures.rs`).
 
 - There is no register for the memory as `gs` on Linux is. Each function of the library loads `r15` from its own data and gives C its value back, so two libraries in a process do not know of each other.
 - `enter_library` and `leave_library` in `system.rt` hold the lock: an `SRWLOCK`, the number of the thread that has it and how often. The first call makes the memory.
-- `loaded` is the `DllMain`. When the library is unloaded, it gives the memory back. A library installs no handler of exceptions.
+- `loaded` is the `DllMain`. When the library is unloaded, it gives the memory back.
+- Each function for C, and each stub that calls C, has unwind data with all that it saves and with a handler (`uncaught` in `system.rt`) that ends the process: C could catch the exception, and the library would stay locked.
+  For a full stack there is a vectored handler as well (`full_stack`), since the routines of `x86rt.rs` have no unwind data. It acts only on a thread that is in the library. `loaded` removes it, and in a library
+  that is a part of another file `atexit` of that file does.
+- A library ends the process with `TerminateProcess`. `ExitProcess` would stop the other threads and then call every `DllMain`, which may wait for one of them or for the library.
 - What a DLL calls is in its import table. In an object file each function of C is an external name, and `.drectve` names the libraries of the system for the linker.
 - The object says that it knows Control Flow Guard (`@feat.00`, `.gfids$y`), so a program with `/guard:cf` can be linked with it.
 

@@ -101,7 +101,7 @@ that C gives and that is so large ends the program.
 `long` has 64 bits on Linux and macOS and 32 on Windows. `c.long` and `c.ulong` are numbers of 64 bits in Vow on every system, so the same program checks and builds for all of them.
 On Windows a number that does not fit ends the program where it goes to C, with status 133 and `a number does not fit into a `long` of C, which has 32 bits on Windows`. No proof says that it
 fits: ask with `if` where it matters, or use `i64` for a `long long` or an `int64_t`. An `extern "C" type` with a `c.long` in it has the layout of the system.
-Only memory that a library reads in place cannot have one there: an `export` with an `Array(T, n)` or a `ptr.To(T)` of such a `T` is refused for Windows (`E3015`).
+Only an array that a library reads in place cannot have one there: an `export` with an `Array(T, n)` of such a `T` is refused for Windows (`E3015`).
 
 ### Pointers to one value
 
@@ -152,7 +152,7 @@ Lifetimes between two handles are not in the types. If a query must be freed bef
 
 ### Constants, and `...`
 
-`p: c.is(5)` always passes 5, which has to be a literal, and `p: c.null` a null pointer; the caller does not see them. `rest: c.rest` stands where the `...` of
+`p: c.is(5)` always passes 5, which has to be a literal (C takes as many of its bits as its parameter has: `c.is(5000000000)` for a `long` is cut on Windows, and for an `int` everywhere), and `p: c.null` a null pointer; the caller does not see them. `rest: c.rest` stands where the `...` of
 a variadic function begins, and the parameters behind it are the arguments for this declaration. A function can be declared several times.
 
 ```text
@@ -197,7 +197,7 @@ Without a line for it:
 - on Windows `"c"` and `"m"` are `ucrtbase.dll`, the C library of Windows 10 and later, and any other name is `NAME.dll`.
 
 On Windows a `FILE` without a directory is looked for beside the program, then in the directory of the system, then in those of `PATH`, and never in the current directory. One with a directory
-(`"C:/sdk/bin/foo.dll"`, with `/`) is that file. If a library or a function is missing, the program ends before `main` with status 127 and says which:
+(`"C:/sdk/bin/foo.dll"`, with `/`) is that file, and `"lib/foo.dll"` is beside the program. What is empty or relative in `PATH` is left out. If a library or a function is missing, the program ends before `main` with status 127 and says which:
 `the library foo.dll is not there, or one that it needs`.
 
 All functions are looked up before the program starts. If a library or a function is missing, the loader says which, and
@@ -311,7 +311,7 @@ A `const` in the `where` has its value there. The tables and texts of a library 
   with it. `-o` changes only the name of the file that is written. Otherwise the linker reports the same function twice, or, with shared libraries, one of the two is
   called in place of the other.
 - A program without an `export` is `E4050`.
-- A parameter or a field whose name is a word of C or C++ or may be a macro there has another one in the header (`linux_` for `linux`, `errno_`, and `N_`: a name without small letters),
+- A parameter or a field whose name is a word of C or C++ or may be a macro there has another one in the header (`linux_` for `linux`, `errno_`, `small_`, and any name with a capital, `N_` or `LoadImage_`),
   and the comment says so. A field with the name of a type in the header has one, too.
 - No function gives C a part of what it was lent: an `export` with the result `-> ref T` is `E2550`, because C would not know how long it may use
   it. Give a copy (`Str.clone`). The same holds for a proc that C calls (`E2050`) and for the result of an `extern "C" proc` (`E2550`).
@@ -502,7 +502,9 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 - On Linux the process needs the C library of GNU.
 - A DLL that another program loads and lets go of again and again leaves no memory behind: `FreeLibrary` gives all of it back. No thread may be in the library then.
 - A library for Windows names the DLLs that it calls without a directory, and Windows looks for them where the program looks for its own. A `link` with a directory is an error there.
-- A full stack in a DLL ends the process with `0xC00000FD`: the library has no handler that says more.
+- A full stack in a library for Windows ends the process with `0xC00000FD` and without a message.
+- On Windows a library that ends the process does so at once, with `TerminateProcess`: no `DllMain` runs. A full stack ends it as long as its thread is in the library, also in C that the library
+  called, and nobody can catch it.
 - On Windows a check that fails in a library ends the process with `0xC0000409`, as `abort` of C does, and no `__except` or handler of the process is asked.
 - A process can have any number of libraries made by Vow, and they can call each other through C. Each has a memory of its own.
 - The memory is where the system finds room. On x86-64 Linux a library reaches it through the segment register `gs`. Each function sets it, and gives back

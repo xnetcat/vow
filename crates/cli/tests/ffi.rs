@@ -972,7 +972,9 @@ fn a_dll_is_found_or_the_program_says_what_is_missing() {
         let mut c = c::command(target, exe);
         // `host.c` has a name of its own for it, since its own libraries are looked for in `PATH`, too.
         if let Some(path) = path {
-            c.env(if cfg!(windows) { "PATH" } else { "WINDOWS_PATH" }, path);
+            // The files of Linux are on the disk `Z:` there.
+            let (name, disk) = if cfg!(windows) { ("PATH", "") } else { ("WINDOWS_PATH", "Z:") };
+            c.env(name, format!("{disk}{}", s(path)));
         }
         run_cmd(&mut c, Duration::from_secs(60))
     };
@@ -996,11 +998,93 @@ fn a_dll_is_found_or_the_program_says_what_is_missing() {
     }
     let (_p, exe) = built("link my windows \"C:/no/such/directory/my.dll\"\n", src);
     missing(&run(&exe, None), "the library C:/no/such/directory/my.dll is not there, or one that it needs\n");
-    let line = format!("link my windows \"{}\"\n", s(&dll).replace('\\', "/"));
+    let named = c::linked(target, &dll);
+    let line = format!("link my windows \"{named}\"\n");
     let (_p, exe) = built(&line, &src.replace("\"same_long\"", "\"no_such_function\""));
-    missing(&run(&exe, None), &format!("the library {} has no function no_such_function\n", s(&dll).replace('\\', "/")));
+    missing(&run(&exe, None), &format!("the library {named} has no function no_such_function\n"));
     let (_p, exe) = built("", &src.replace("\"my\"", "\"c\"").replace("same_long", "getpid"));
     missing(&run(&exe, None), "the library ucrtbase.dll has no function getpid\n");
+}
+
+/// A file in the directory where the program is started is no library of it: anybody may have put it there. Neither an entry of `PATH` that is empty or
+/// relative leads there nor a `link` without a disk, and not what a library needs itself.
+#[test]
+fn no_dll_comes_from_the_current_directory() {
+    if !on_windows() {
+        println!("skipped: no program for Windows runs here");
+        return;
+    }
+    let target = "windows-x86_64";
+    let disk = if cfg!(windows) { "" } else { "Z:" };
+    let src = "extern \"C\" proc t.which() -> c.int = \"my\" \"which\";\nproc main() { print_line(t.which()); }";
+    let made = TempDir::new("dlls");
+    let dll = |name: &str, source: &str| {
+        let file = made.path(&format!("{name}.c"));
+        std::fs::write(&file, source).expect("write");
+        c::shared(target, &made.path(""), name, &file, &["-O1"])
+    };
+    let (good, bad) = (dll("good", "int which(void) { return 1; }\n"), dll("bad", "int which(void) { return 2; }\n"));
+    // Where somebody else can write, with the same names.
+    let here = TempDir::new("here");
+    std::fs::create_dir(here.path("lib")).expect("directory");
+    std::fs::copy(&bad, here.path("my.dll")).expect("copy");
+    std::fs::copy(&bad, here.path("lib/my.dll")).expect("copy");
+    let run = |exe: &Path, path: &str| {
+        let mut c = c::command(target, exe);
+        run_cmd(c.current_dir(&here.0).env(if cfg!(windows) { "PATH" } else { "WINDOWS_PATH" }, path), Duration::from_secs(60))
+    };
+    let missing = |out: &Out, name: &str| {
+        let says = format!("the library {name} is not there, or one that it needs\n");
+        assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(127), "", &says[..]));
+    };
+    let built = |line: &str| {
+        let p = Project::new(&format!("ffi\n{line}"), src);
+        let exe = p.0.path("p.exe");
+        let out = p.vow(&["build", "--target", target, "-o", s(&exe)]);
+        assert_eq!(out.status, Some(0), "{}", out.stderr);
+        (p, exe)
+    };
+
+    let (p, exe) = built("");
+    let elsewhere = p.0.path("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("directory");
+    for path in ["", ";", ";;", ".", "lib", ".;lib;;", "/lib", "\\lib"] {
+        missing(&run(&exe, path), "my.dll");
+    }
+    let last = format!(";.;lib;{disk}{};", s(&elsewhere));
+    missing(&run(&exe, &last), "my.dll");
+    std::fs::create_dir(elsewhere.join("my.dll")).expect("directory");
+    missing(&run(&exe, &last), "my.dll");
+    std::fs::remove_dir(elsewhere.join("my.dll")).expect("remove");
+    std::fs::copy(&good, elsewhere.join("my.dll")).expect("copy");
+    assert_eq!(run(&exe, &last).stdout, "1\n");
+
+    // What a library from `PATH` needs is beside it, and not where the program was started.
+    let part = dll("part", "int part(void) { return 3; }\n");
+    let import = s(&part.with_extension("lib")).replace('\\', "/");
+    let whole =
+        format!("#pragma comment(lib, \"{import}\")\n__declspec(dllimport) int part(void);\nint which(void) {{ return part(); }}\n");
+    std::fs::copy(dll("whole", &whole), elsewhere.join("my.dll")).expect("copy");
+    std::fs::copy(&part, here.path("part.dll")).expect("copy");
+    missing(&run(&exe, &last), "my.dll");
+    std::fs::copy(&part, elsewhere.join("part.dll")).expect("copy");
+    assert_eq!(run(&exe, &last).stdout, "3\n");
+
+    // A `link` with a directory and without a disk.
+    let (p, exe) = built("link my windows \"lib/my.dll\"\n");
+    missing(&run(&exe, ""), "lib/my.dll");
+    std::fs::create_dir(p.0.path("lib")).expect("directory");
+    std::fs::copy(&good, p.0.path("lib/my.dll")).expect("copy");
+    assert_eq!(run(&exe, "").stdout, "1\n");
+}
+
+/// Windows wants the copy of a struct at a multiple of 16: C may read it with an instruction that needs that.
+#[test]
+fn the_copy_of_a_struct_is_at_a_multiple_of_16() {
+    let src = "extern \"C\" type t.Three { three(a: i64, b: i64, c: i64) }\n\
+        extern \"C\" proc t.places(a: t.Three, n: c.int, b: t.Three, c: t.Three) -> i64 = \"test\" \"places\";\n\
+        proc main() { let a = t.Three.three(1, 2, 3); print_line(t.places(a, 1, a, a)); }";
+    Project::with_library(src).gives(Some(0), "18\n", "");
 }
 
 /// What `printf` and the others get is what they get in C, and `sscanf` writes where it is told.

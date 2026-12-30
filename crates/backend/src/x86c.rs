@@ -31,6 +31,7 @@ use crate::state::c as state;
 use crate::x86::{self, Asm, Label, BASE};
 use crate::x86opt::{alu_imm, based, emit_complain, enc, mov_r_imm, mov_r_rm, mov_rm_r, Code as _, Reach, Rm, COMMITTED, HEAP, LEA, SIZE};
 use crate::x86rt::Labels;
+use crate::x86win::Step;
 use crate::{macho, object, x86mac, x86rt, x86win, BackendError, Target};
 use vow_core::foreign::Message;
 use vow_ir::foreign::{CNumber, CValue, Entry, Foreign as Import, Pass};
@@ -81,6 +82,7 @@ pub(crate) struct Foreign {
 }
 
 struct Lib {
+    shared: bool,
     /// Where the code starts: in a file at a multiple of the size of a page.
     start: u64,
     enter: Label,
@@ -825,20 +827,37 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     room += structure.map_or(0, |v| image(v) + 8);
     let wanted = structure.filter(|_| plan.back == Back::Memory).map(|v| result + image(v));
     let windows = abi == Abi::Microsoft;
-    let floats = room;
-    room += if windows { 16 * WINDOWS_FLOATS.len() as u32 } else { 0 };
+    // Unwind data says only multiples of 16.
+    let floats = if windows { room.next_multiple_of(16) } else { room };
+    room = floats + if windows { 16 * WINDOWS_FLOATS.len() as u32 } else { 0 };
+    let mut steps = Vec::new();
     x86rt::push(asm, RBP);
+    steps.push((1, Step::Push(RBP)));
     mov_r_rm(asm, RBP, Rm::R(RSP));
     let more = if windows { &WINDOWS_SAVED[..] } else { &[] };
     let saved = CALLEE_SAVED.iter().filter(|r| **r != RBP).chain(more);
-    saved.clone().for_each(|r| x86rt::push(asm, *r));
-    touch(asm, room as i32);
-    alu_imm(asm, 5, Rm::R(RSP), room as i32);
-    alu_imm(asm, 4, Rm::R(RSP), -16);
-
+    for r in saved.clone() {
+        x86rt::push(asm, *r);
+        steps.push(((asm.code.len() - start) as u8, Step::Push(*r)));
+    }
+    let mut start = start;
     if windows {
+        // C may look for its callers through this function, and finds all that it keeps by `rsp`, which stays where it is from here on.
+        let above = 8 * (steps.len() as u32 + 1);
+        room = (room + above).next_multiple_of(16) - above;
+        touch(asm, room as i32);
+        alu_imm(asm, 5, Rm::R(RSP), room as i32);
+        start = x86win::framed_for_c_as(asm, start, &steps);
+        steps.push((0, Step::Lower(room as i32)));
         // movups
         WINDOWS_FLOATS.zip(0..).for_each(|(r, k)| enc(asm, false, false, &[0x0F, 0x11], r, sp(floats + 16 * k)));
+        steps.iter_mut().for_each(|s| s.0 = 0);
+        start = x86win::framed_for_c_as(asm, start, &steps);
+        steps.extend(WINDOWS_FLOATS.zip(0..).map(|(r, k)| (0, Step::Float(r - XMM0, (floats + 16 * k) as i32))));
+    } else {
+        touch(asm, room as i32);
+        alu_imm(asm, 5, Rm::R(RSP), room as i32);
+        alu_imm(asm, 4, Rm::R(RSP), -16);
     }
 
     // What C gave goes to the frame, since the next call destroys the registers.
@@ -948,11 +967,15 @@ fn entry(asm: &mut Asm, e: &Entry, to: Label) {
     if windows {
         WINDOWS_FLOATS.zip(0..).for_each(|(r, k)| enc(asm, false, false, &[0x0F, 0x10], r, sp(floats + 16 * k)));
     }
-    lea(asm, RSP, based(RBP, -8 * saved.clone().count() as i32));
+    if windows {
+        alu_imm(asm, 0, Rm::R(RSP), room as i32);
+    } else {
+        lea(asm, RSP, based(RBP, -8 * saved.clone().count() as i32));
+    }
     saved.rev().for_each(|r| x86rt::pop(asm, *r));
     x86rt::pop(asm, RBP);
     asm.bytes(&[0xC3]);
-    x86win::framed(asm, start);
+    x86win::framed_for_c_as(asm, start, &steps);
 }
 
 /// The entry point of an executable for Linux that uses the C library, which wants to call the program itself:
@@ -996,7 +1019,8 @@ pub(crate) fn start(asm: &mut Asm, program: &Program, (plain, macos): (bool, boo
     let mut f = Foreign::new(asm, imports, plain, macos);
     if let Some(l) = library {
         let start = if l.kind == Kind::Shared { elfdyn::code_start(0) } else { 0 };
-        f.library = Some(Lib { start, enter: asm.label(), leave: asm.label(), functions: Vec::new(), count: 0 });
+        f.library =
+            Some(Lib { shared: l.kind == Kind::Shared, start, enter: asm.label(), leave: asm.label(), functions: Vec::new(), count: 0 });
     }
     asm.foreign = Some(f);
     if !macos && !windows && library.is_none() {
@@ -1199,6 +1223,11 @@ fn this_thread(asm: &mut Asm) {
 /// Whether the program is a library.
 pub(crate) fn is_library(asm: &Asm) -> bool {
     asm.foreign.as_ref().is_some_and(|f| f.library.is_some())
+}
+
+/// Whether it is a shared one, a file of its own.
+pub(crate) fn is_shared(asm: &Asm) -> bool {
+    asm.foreign.as_ref().and_then(|f| f.library.as_ref()).is_some_and(|l| l.shared)
 }
 
 /// In a library and on Windows: the address in `r` becomes the real one. Destroys the flags.

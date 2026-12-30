@@ -14,7 +14,15 @@ fn windows_host() -> Option<&'static Path> {
             println!("skipped: no program for Windows runs here without clang and lld-link");
             return None;
         }
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("windows-host-{}", std::process::id()));
+        // Nothing removes a static at the end, so each run removes those of the runs that are over.
+        let all = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        for old in std::fs::read_dir(all).into_iter().flatten().flatten() {
+            let process = old.file_name().to_str().and_then(|n| n.strip_prefix("windows-host-")?.parse::<u32>().ok());
+            if process.is_some_and(|p| !Path::new(&format!("/proc/{p}")).exists()) {
+                let _ = std::fs::remove_dir_all(old.path());
+            }
+        }
+        let dir = all.join(format!("windows-host-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("directory");
         let (host, source) = (dir.join("host"), root().join("crates/cli/tests/windows_host/host.c"));
         let out = run_cmd(Command::new("cc").args(["-O1", "-w", "-pthread", "-o"]).arg(&host).arg(source), Duration::from_secs(60));
@@ -83,9 +91,15 @@ fn exports(source: &str) -> Vec<String> {
 pub fn library(dir: &Path, name: &str, source: &Path, options: &[&str]) -> String {
     let mut line = format!("link {name}");
     for target in targets().into_iter().filter(|t| *t != "macos-x86_64" || *t == native()) {
-        line += &format!(" {} \"{}\"", system(target), s(&shared(target, dir, name, source, options)).replace('\\', "/"));
+        line += &format!(" {} \"{}\"", system(target), linked(target, &shared(target, dir, name, source, options)));
     }
     line + "\n"
+}
+
+/// How a `link` line names the file. `host.c` has the files of this machine on a disk `Z:`, for a path without a disk is relative there.
+pub fn linked(target: &str, file: &Path) -> String {
+    let disk = if system(target) == "windows" && !cfg!(windows) { "Z:" } else { "" };
+    format!("{disk}{}", s(file).replace('\\', "/"))
 }
 
 /// The file of the shared library.
@@ -121,7 +135,8 @@ pub fn shared(target: &str, dir: &Path, name: &str, source: &Path, options: &[&s
     let (object, system) = (dir.join(format!("{name}.obj")), ucrt());
     let include = root().join("crates/cli/tests/windows_host/include");
     let mut c = Command::new(clang().expect("clang"));
-    c.args(["--target=x86_64-pc-windows-msvc", "-c", "-isystem"])
+    // A stack of Linux grows wherever it is touched: no `__chkstk`.
+    c.args(["--target=x86_64-pc-windows-msvc", "-mno-stack-arg-probe", "-c", "-isystem"])
         .arg(include)
         .args(["-include", "stdlib.h"])
         .args(options)

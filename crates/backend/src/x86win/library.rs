@@ -8,6 +8,7 @@ use crate::check::Uses;
 use crate::library::{Kind, Library};
 use crate::ra::{R15, RAX, RBP, RCX, RDX, RSP, XMM0};
 use crate::x86::{Asm, Label};
+use crate::x86c;
 use crate::x86opt::{alu_imm, based, mov_r_imm, mov_r_rm, mov_rm_r, Rm};
 use crate::x86rt::{pop, push, Labels};
 use crate::BackendError;
@@ -70,6 +71,14 @@ pub(crate) fn setup(asm: &mut Asm, uses: &Uses, io: &Labels, (enter, leave): (La
     let l = routine(asm, "memory");
     asm.call(l);
     mov_r_rm(asm, R15, Rm::R(RAX));
+    let l = routine(asm, "watch_stack");
+    asm.call(l);
+    // `loaded` is called for a DLL that Vow made. Where the library is a part of another file, the C library of that one says when it goes.
+    if !x86c::is_shared(asm) {
+        let l = called_by_windows(asm, "unwatch_stack");
+        asm.address(RCX, l);
+        x86c::call_on_windows(asm, None, "atexit");
+    }
 }
 
 pub(crate) fn end_of_setup(asm: &mut Asm) {

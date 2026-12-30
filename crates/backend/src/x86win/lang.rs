@@ -26,8 +26,8 @@
 //!   `u64` that all of it does.
 //! - `swap(p, v)` and `cas(p, old, new)` change 32 bits at once and give what was there.
 //! - `invoke(f, a, ..)` calls the function at the address `f`, which Windows checks first (Control Flow Guard).
-//! - `if` with a condition that is known to be 0 leaves nothing behind. `SOCKETS`, `LOCKS`, `TERMINAL` and `TERMINALS` are such constants: whether the
-//!   program has them ([`Has`]).
+//! - `if` with a condition that is known to be 0 leaves nothing behind. `SOCKETS`, `LOCKS`, `TERMINAL`, `TERMINALS` and `LIBRARY` are such constants: what
+//!   the program has or is ([`Has`]).
 //! - A function without a `return` gives 0. A constant is above its first use; functions are in any order.
 //!
 //! Functions here have the calling convention of Windows, so Windows can call them, too. The translation is the plainest there
@@ -448,12 +448,14 @@ pub(crate) struct Has {
     pub terminal: bool,
     /// Whether it makes some for others.
     pub terminals: bool,
+    /// The code is one of a library in the process of somebody else.
+    pub library: bool,
 }
 
 #[cfg(test)]
 impl Has {
-    pub(crate) const ALL: Has = Has { sockets: true, locks: true, terminal: true, terminals: true };
-    pub(crate) const NOTHING: Has = Has { sockets: false, locks: false, terminal: false, terminals: false };
+    pub(crate) const ALL: Has = Has { sockets: true, locks: true, terminal: true, terminals: true, library: false };
+    pub(crate) const NOTHING: Has = Has { sockets: false, locks: false, terminal: false, terminals: false, library: false };
 }
 
 impl Module {
@@ -467,6 +469,7 @@ impl Module {
                 ("LOCKS".into(), has.locks.into()),
                 ("TERMINAL".into(), has.terminal.into()),
                 ("TERMINALS".into(), has.terminals.into()),
+                ("LIBRARY".into(), has.library.into()),
             ]),
             state: HashMap::new(),
             state_size: 0,
