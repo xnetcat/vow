@@ -158,7 +158,7 @@ fn every_lowering_code_has_a_rejected_program() {
         // Checking succeeds: these are lowering errors, except the type of `main` (9.1), the host
         // interface rules (9.4), the values of constants (3.7), `compile fn` (5.15) and turns (docs/THREADS.md 4), which `check` applies too.
         let c = vow(&["check", s(p)]);
-        if ["E1105", "E2708", "E2709", "E2710", "E3002", "E3014", "E3015", "E3055", "E3056", "E3057", "E3070", "E3071", "E3072"]
+        if ["E1105", "E2708", "E2709", "E2710", "E3002", "E3014", "E3015", "E3055", "E3057", "E3070", "E3071", "E3072"]
             .contains(&code.as_str())
         {
             assert_eq!(c.status, Some(1), "{}", p.display());
@@ -172,11 +172,11 @@ fn every_lowering_code_has_a_rejected_program() {
             if code == "E3060" && ["wasi", "component"].contains(&target) {
                 continue;
             }
-            // Only a page must not wait, and only an export of WebAssembly cannot test every condition:
-            // everywhere else the program builds.
+            // Only a page must not wait, and only an export of WebAssembly cannot test every condition
+            // and has one linear value: everywhere else the program builds.
             let only = match code.as_str() {
                 "E3060" => Some("web"),
-                "E4048" if !["wasi", "component"].contains(&target) => Some("wasm"),
+                "E3056" | "E4048" if !["wasi", "component"].contains(&target) => Some("wasm"),
                 _ => None,
             };
             let target = if let Some(only) = only.filter(|only| *only != target) {
@@ -200,7 +200,7 @@ fn every_lowering_code_has_a_rejected_program() {
             assert!(!out_file.exists());
         }
         // It is neither a page nor WebAssembly.
-        if ["E3060", "E4048"].contains(&code.as_str()) {
+        if ["E3056", "E3060", "E4048"].contains(&code.as_str()) {
             assert_eq!(vow(&["run", s(p)]).status, Some(0), "{}", p.display());
             covered.insert(code);
             continue;

@@ -1,14 +1,16 @@
 // expect: E3015
-// An exported function taking a data type: exports take i64 or Bool. `vow check` rejects
-// it, so it builds for no target.
+// An exported function taking a type with two constructors: no host has such a type, and
+// neither has C. `vow check` rejects it, so it builds for no target.
 
 type P {
-  mk(a: i64),
+  one(a: i64),
+  two(a: i64, b: i64),
 }
 
 export fn get(p: P) -> i64 {
   match p {
-    mk(a) => a,
+    one(a) => a,
+    two(a, b) => a,
   }
 }
 
