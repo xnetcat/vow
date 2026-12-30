@@ -992,11 +992,14 @@ It has what a module for WASI has, and sockets:
 
 ```sh
 vow build examples/fetch.vow --target wasi2
-wasmtime run -S inherit-network -S allow-ip-name-lookup fetch.wasm https://example.com/
+wasmtime run -S inherit-network -S allow-ip-name-lookup --dir . --dir /etc/ssl fetch.wasm https://example.com/ page.html
 ```
 
+`/etc/ssl` has the certificates that this machine trusts, on most Linux systems.
+
 - `net`, `http` and `tls` work with deadlines and tokens, and the errors are those of Linux. The host decides about the network: wasmtime gives a program none
-  without `-S inherit-network`, and no names without `-S allow-ip-name-lookup`. Then `net.connect` is the error 13, "permission denied".
+  without `-S inherit-network`, and no names without `-S allow-ip-name-lookup`. Without the first, `net.connect` is the error
+  13, "permission denied", and without the second a name is the error 5, "input or output error".
 - WASI 0.2 cannot start a thread. A program that reaches `spawn` or `task.threads` does not build (`E3900`), and with it `http.serve` and
   what else answers several connections at once. Channels, tokens and `par let` work in the one thread. A server that takes one connection after the
   other uses `net.accept` and `http.next`.
@@ -1005,7 +1008,6 @@ wasmtime run -S inherit-network -S allow-ip-name-lookup fetch.wasm https://examp
 - Paths, the names of the streams, permissions and the current directory are as in a module for WASI, and a time before 1970 is what the host makes of it: 0 in
   wasmtime.
 - Names of files, arguments and the environment are UTF-8. Another name is the error 84.
-- A named pipe cannot be opened with `fs.open_at_once` and the like, because opening waits for the other side: the error is 22.
 - When a connection is closed before the other side has taken everything, the rest is sent while the program waits for something else or ends, for at most
   10 seconds then.
 - jco 1.44.0 ends the program when a file system is full, and says of a closed standard output that everything was written.
