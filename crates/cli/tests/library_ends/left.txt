@@ -1,12 +1,10 @@
 # The procs of the library that have no known end for a reason of their own: `vow check --ends` says which. One name in a line, under why.
 
-# TLS, certificates, SHA-1 and SHA-2: loops and calls that have no measure yet.
+# TLS, certificates and SHA-1: loops and calls that have no measure yet.
 crl.add_at
 crl.numbers
 crl.put
 sha1.of
-sha2.finish
-sha2.wipe
 tls.called
 tls.connect_by
 tls.extensions

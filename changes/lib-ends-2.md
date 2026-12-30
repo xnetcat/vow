@@ -7,7 +7,7 @@
 
 ### The library
 
-- 3,395 of its 3,978 procs are known to end; it was 1,348 of 3,800. A program whose `main` says `ends` can read JSON, YAML, TOML, XML, Markdown, CBOR, MessagePack, Protocol Buffers, CSV, a grammar and
+- 3,505 of its 3,978 procs are known to end; it was 1,348 of 3,800. A program whose `main` says `ends` can read JSON, YAML, TOML, XML, Markdown, CBOR, MessagePack, Protocol Buffers, CSV, a grammar and
   regular expressions, and use channels, tasks, `std/shared.vow` and `std/par.vow`. For most of them the reason is a limit on how deep the input is or a number of rounds that is counted: at most 2^63.
 - `chan.finish` and `chan.drop` end, so a program with channels can say `ends`.
 - `task.jobs` says `forever`. A proc with `ends` that calls it is refused; before, nothing was known about it and it was refused as well.
