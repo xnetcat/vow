@@ -74,3 +74,52 @@ fn invalid_data() {
     refused(&[(i64::MAX, b"xy")], ErrorKind::Limit, "implementation limit");
     vow_backend::validate(&with_data(show(&[0]), &[(0, b"abc"), (3, b"d"), (4, b"")])).unwrap();
 }
+
+/// The last piece from `CONSTANTS` on is never written. A native program maps its pages from its own file instead of copying them, and a page
+/// can be 4 or 16 KiB.
+#[test]
+fn constants_are_there_whatever_their_length() {
+    for n in [1, 8, 4095, 4096, 4097, 16_383, 16_384, 16_385, 65_536, 65_537, 200_000i64] {
+        let bytes: Vec<u8> = (0..n).map(|i| (i % 251) as u8 + 1).collect();
+        let end = CONSTANTS + n;
+        let size = (end + INITIAL_MEMORY - 1) / INITIAL_MEMORY * INITIAL_MEMORY;
+        let p = main_only(|fb| {
+            let stmts = [
+                print(load8(int(CONSTANTS))),
+                print(load8(int(CONSTANTS + n / 2))),
+                print(load8(int(end - 1))),
+                print(if end < size { load8(int(end)) } else { int(0) }),
+                print(load8(int(size - 1))),
+                // What is in front of it and behind it stays memory like any other.
+                store8(int(CONSTANTS - 1), int(7)),
+                print(load8(int(CONSTANTS - 1))),
+                print(mem_grow(int(100_000))),
+                store64(int(size), int(-5)),
+                print(load64(int(size))),
+                print(load8(int(end - 1))),
+            ];
+            stmts.into_iter().rev().fold(mem_size(), |rest, s| fb.seq(s, rest))
+        });
+        let at = |i: i64| i64::from(bytes[i as usize]);
+        let last = if end == size { at(n - 1) } else { 0 };
+        let want = [at(0), at(n / 2), at(n - 1), 0, last, 7, size, -5, at(n - 1)];
+        expect(&format!("{n} bytes"), with_data(p, &[(100, b"near"), (CONSTANTS, &bytes)]), &want, size + 100_000);
+    }
+}
+
+/// A write to a constant ends the program, natively and in the interpreter.
+#[test]
+fn a_constant_cannot_be_written() {
+    in_both_modes(|| {
+        let bytes = vec![3; 40_000];
+        for at in [CONSTANTS, CONSTANTS + 20_000, CONSTANTS + 39_999] {
+            for write in [store8(int(at), int(1)), store64(int(at & -8), int(1)), fill64(int(at & -8), int(1), int(1))] {
+                let p = with_data(main_only(|fb| fb.seq(write, load8(int(at)))), &[(CONSTANTS, &bytes)]);
+                let e = vow_backend::interpret(&p, FUEL).unwrap_err();
+                assert!(e.kind == ErrorKind::Runtime && e.message.contains("constant"), "{e:?}");
+                let elf = run_elf(&emit_executable(&p).unwrap());
+                assert!(elf.as_ref().is_err_and(|e| e.contains("signal")), "{at}: {elf:?}");
+            }
+        }
+    });
+}

@@ -77,6 +77,28 @@ fn app(fun: TermRef, arg: TermRef, span: Span) -> TermRef {
     Rc::new(Term::App { fun, arg, span })
 }
 
+/// Whether the parser wrote `e` for a list `[a, b]`.
+fn is_list(e: &Expr) -> bool {
+    let ExprKind::Call { callee, .. } = &e.kind else { return false };
+    callee.span == e.span && matches!(&callee.kind, ExprKind::Name(n) if n.starts_with("vec.table_"))
+}
+
+/// The `Array` with the elements of the list `t`.
+fn array_of(t: TermRef) -> TermRef {
+    let span = t.span();
+    let left_out = || Rc::new(Term::LeftOut { span });
+    [left_out(), left_out(), t, Rc::new(Term::Auto { span })].into_iter().fold(global("vec.table_array", span), |f, x| app(f, x, span))
+}
+
+/// Whether `ty` is `Array(..)`.
+fn is_array(ty: &Term) -> bool {
+    match ty {
+        Term::App { fun, .. } => is_array(fun),
+        Term::Global { name, .. } => **name == *ARRAY,
+        _ => false,
+    }
+}
+
 fn boolean(value: bool, span: Span) -> TermRef {
     global(if value { BOOL_TRUE } else { BOOL_FALSE }, span)
 }
@@ -978,6 +1000,11 @@ impl<'a> Resolver<'a> {
                     }
                     let fields = self.params(&c.fields);
                     self.locals.truncate(params.len());
+                    if ok {
+                        let arrays = fields.iter().enumerate().filter(|(_, f)| is_array(&f.ty));
+                        let arrays = arrays.map(|(i, _)| (format!("{}.{}", id.name, c.name.name), params.len() + i));
+                        self.globals.arrays.extend(arrays);
+                    }
                     core_ctors.push(CtorDecl { name: name(&c.name.name), fields, span: c.span });
                 }
                 self.locals.clear();
@@ -986,7 +1013,7 @@ impl<'a> Resolver<'a> {
                         self.insert(full, GlobalKind::Ctor { params: n_params, fields });
                     }
                 }
-                Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, ends: None, span }))
+                Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, ends: Vec::new(), span }))
             }
             // `resolve_items` has replaced it.
             ast::Decl::Service { .. } | ast::Decl::Interface { .. } | ast::Decl::Instance(_) | ast::Decl::Foreign { .. } => None,
@@ -1425,6 +1452,19 @@ impl<'a> Resolver<'a> {
                     a.into_iter().fold(global(path, span), |f, x| app(f, x, g0.span))
                 };
                 self.apply(head, rest, None)
+            }
+            Head::Global(GlobalKind::Ctor { params, fields })
+                if rest.is_empty() && g0.args.len() == (params + fields) as usize && g0.args.iter().any(is_list) =>
+            {
+                let mut head = global(path, span);
+                for (i, a) in g0.args.iter().enumerate() {
+                    for x in self.args(std::slice::from_ref(a)) {
+                        // Only the declaration of the field says that the list is an array.
+                        let x = if is_list(a) && self.globals.arrays.contains(&(path.clone(), i)) { array_of(x) } else { x };
+                        head = app(head, x, g0.span);
+                    }
+                }
+                head
             }
             Head::Global(kind) => {
                 let hint = matches!(kind, GlobalKind::Ctor { .. }).then_some(path.as_str());

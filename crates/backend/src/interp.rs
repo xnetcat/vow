@@ -23,7 +23,9 @@ use std::rc::Rc;
 use std::sync::{Mutex, PoisonError};
 use std::thread::Scope;
 use std::time::Instant;
-use vow_ir::{Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, Simd, SimdOp, SysArg, SysOp, Ty, MAX_SYS_ARGS, SECRET_WORDS};
+use vow_ir::{
+    Expr, Extent, Func, FuncId, ImportId, ParCall, PrimOp, Program, Simd, SimdOp, SysArg, SysOp, Ty, CONSTANTS, MAX_SYS_ARGS, SECRET_WORDS,
+};
 
 /// Bounds the interpreter's own recursion (one level per nested expression or call).
 /// The caller runs it on a thread with `STACK_BYTES` of stack, enough for this many.
@@ -1016,6 +1018,13 @@ where
     fn range(&self, op: PrimOp, addr: i64, len: i64) -> Result<std::ops::Range<usize>, BackendError> {
         if let Some(watch) = &self.state.watch {
             watch.touch(addr, len)?;
+        }
+        let writes =
+            matches!(op, PrimOp::Store64 | PrimOp::StoreWord | PrimOp::Store8 | PrimOp::Store16 | PrimOp::Store32 | PrimOp::Fill64);
+        if writes && self.program.constants().is_some_and(|c| addr < CONSTANTS + c.len() as i64 && addr.saturating_add(len) > CONSTANTS) {
+            return Err(BackendError::runtime(format!(
+                "{op:?} writes to a constant at address {addr} (the IR promises that nothing does)"
+            )));
         }
         let size = self.state.memory.len();
         match (usize::try_from(addr), usize::try_from(len)) {

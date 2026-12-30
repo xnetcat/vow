@@ -143,10 +143,11 @@ impl Writer {
                 self.name(&d.name);
                 self.params(&d.params);
                 self.sort(d.sort);
-                self.u8(u8::from(d.ends.is_some()));
-                if let Some((from, to)) = d.ends {
-                    self.out.extend_from_slice(&from.to_le_bytes());
-                    self.out.extend_from_slice(&to.to_le_bytes());
+                // Those of the first field that has some: a reader learns that the layout depends on something that it has to prove.
+                self.u8(u8::from(!d.ends.is_empty()));
+                if let Some(b) = d.ends.first() {
+                    self.out.extend_from_slice(&b.from.to_le_bytes());
+                    self.out.extend_from_slice(&b.to.to_le_bytes());
                 }
                 let names: Vec<Name> = d.ctors.iter().map(|c| c.name.clone()).collect();
                 self.ctors.insert(d.name.clone(), names);
@@ -352,7 +353,7 @@ mod tests {
 
     fn axiom(name: &str, ty: TermRef) -> Decl {
         let params = vec![Param { mult: Mult::Ghost, name: "p".into(), ty, span: Span::NONE }];
-        Decl::Data(DataDecl { name: name.into(), params, sort: Sort::Type(0), ctors: Vec::new(), ends: None, span: Span::NONE })
+        Decl::Data(DataDecl { name: name.into(), params, sort: Sort::Type(0), ctors: Vec::new(), ends: Vec::new(), span: Span::NONE })
     }
 
     /// The first version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.

@@ -32,12 +32,12 @@ use crate::a64opt::{Way, COMMITTED, RESERVED, SECRET, SIZE, SIZE_7};
 use crate::cabi::Imports;
 use crate::check::Uses;
 use crate::elfdyn::{self, Machine};
-use crate::library::{Code, Data, Kind, Library, Ref};
+use crate::library::{Code, Data, Kind, Library, Ref, ALIGN};
 use crate::stack::StackUse;
 use crate::state::arm::FRONT;
 use crate::x86par::Records;
 use crate::{a64c, a64mac, a64par, a64proc, crypt, elf, foreign, large, macho, object, BackendError, Target};
-use vow_ir::{Extent, Program, Row, SysArg, SysOp, SECRET_WORDS, SYS_TABLE};
+use vow_ir::{Extent, Program, Row, SysArg, SysOp, CONSTANTS, SECRET_WORDS, SYS_TABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Os {
@@ -447,9 +447,7 @@ impl Runtime {
         if self.memory() {
             self.reserve(asm, program.initial_memory());
         }
-        if !program.data.is_empty() {
-            self.copy_data(asm, data, program.data.len());
-        }
+        self.put_data(asm, data, program);
         if self.uses.secret != 0 {
             self.draw_secret(asm);
         }
@@ -489,9 +487,7 @@ impl Runtime {
         if self.memory() {
             self.reserve(asm, program.initial_memory());
         }
-        if !program.data.is_empty() {
-            self.copy_data(asm, data, program.data.len());
-        }
+        self.put_data(asm, data, program);
         if self.uses.secret != 0 {
             self.draw_secret(asm);
         }
@@ -535,9 +531,10 @@ impl Runtime {
         if !self.linux() {
             a64mac::shared(self, asm);
         }
-        if !program.data.is_empty() {
+        let copied = &program.data[..program.data.len() - usize::from(program.constants().is_some())];
+        if !copied.is_empty() {
             asm.bind(data);
-            for (at, bytes) in &program.data {
+            for (at, bytes) in copied {
                 asm.bytes(&at.to_le_bytes());
                 asm.bytes(&(bytes.len() as u64).to_le_bytes());
                 asm.bytes(bytes);
@@ -759,39 +756,90 @@ impl Runtime {
         asm.put(store(Mem::X, 10, MEMORY, SIZE_7));
     }
 
-    /// Copies the `pieces` at `data` into the memory: for each its address there, its length, and
-    /// its bytes, with zeros up to a multiple of 8.
-    fn copy_data(&self, asm: &mut Asm, data: Label, pieces: usize) {
-        let (piece, word, next) = (asm.label(), asm.label(), asm.label());
-        asm.address(9, data);
-        asm.mov_imm(10, pieces as i64);
-        asm.bind(piece);
-        asm.put(pair(true, 11, 12, 9, 16, Step::After));
-        asm.put(a64::add(11, 11, MEMORY));
-        // x12 bytes are left. Whole words, then single bytes: nothing behind the piece changes.
-        let (bytes, byte) = (asm.label(), asm.label());
+    /// Puts the program's data into the memory. `data`: where the code has the pieces that are copied (see [`Runtime::routines`]).
+    fn put_data(&mut self, asm: &mut Asm, data: Label, program: &Program) {
+        let constants = program.constants();
+        let pieces = program.data.len() - usize::from(constants.is_some());
+        if pieces > 0 {
+            copy_pieces(asm, data, pieces);
+        }
+        if let Some(bytes) = constants {
+            let from = asm.label();
+            // On Linux the kernel may have any of these sizes, and what is moved is gone where it was: the tables of a file that uses
+            // libraries are behind the code.
+            let page = if self.linux() { 1 << 16 } else { 1 << 14 };
+            asm.pages(from, page, bytes, self.linux() && self.uses.foreign);
+            self.map_constants(asm, from, bytes.len() as u64, page);
+        }
+    }
+
+    /// The pages with the `bytes` at `from`, which are a part of the code, become those of their place in the memory. Nobody can write to
+    /// them. If the system refuses, they are copied and protected.
+    fn map_constants(&mut self, asm: &mut Asm, from: Label, bytes: u64, page: u64) {
+        let (copy, word, done) = (asm.label(), asm.label(), asm.label());
+        let size = bytes.next_multiple_of(page) as i64;
+        asm.address(20, from);
+        asm.add_imm(21, MEMORY, CONSTANTS);
+        if self.linux() {
+            // mremap(from, bytes, bytes, MREMAP_MAYMOVE | MREMAP_FIXED, to). A library leaves its own mapping behind (MREMAP_DONTUNMAP, from
+            // Linux 5.13 on): the host could get other memory in the hole.
+            asm.put(mov(0, 20));
+            asm.mov_imm(1, bytes as i64);
+            asm.mov_imm(2, bytes as i64);
+            asm.mov_imm(3, if self.way.library { 7 } else { 3 });
+            asm.put(mov(4, 21));
+            self.svc(asm, 216);
+            asm.put(a64::cmp(0, 21));
+            asm.jump_if(Cc::Eq, done);
+        } else {
+            // A library may have been put together by a linker that knows nothing of pages.
+            asm.mov_imm(9, page as i64 - 1);
+            asm.put(a64::logic(Logic::And, false, 9, 20, 9, Shift::Lsl, 0));
+            asm.jump_not_zero(9, copy);
+            // mach_vm_remap(this process, &to, size, 0, fixed and in place of what is there, this process, from, no copy, &now, &most, a copy
+            // for a child)
+            asm.add_imm(SP, SP, -48);
+            asm.put(store(Mem::X, 21, SP, 24));
+            self.function(asm, "_mach_task_self");
+            asm.put(mov(5, 0));
+            asm.add_imm(1, SP, 24);
+            asm.mov_imm(2, size);
+            asm.mov_imm(3, 0);
+            asm.mov_imm(4, 0x4000);
+            asm.put(mov(6, 20));
+            asm.mov_imm(7, 0);
+            asm.add_imm(9, SP, 32);
+            asm.add_imm(10, SP, 40);
+            asm.put(pair(false, 9, 10, SP, 0, Step::None));
+            asm.mov_imm(9, 1);
+            asm.put(store(Mem::X, 9, SP, 16));
+            self.function(asm, "_mach_vm_remap");
+            asm.add_imm(SP, SP, 48);
+            asm.put(a64::extract(true, 0, 0, 0, 32)); // sxtw x0, w0
+            asm.jump_zero(0, done);
+        }
+        asm.bind(copy);
+        // The place may be without pages now.
+        asm.put(mov(0, 21));
+        asm.mov_imm(1, size);
+        asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
+        asm.mov_imm(3, if self.linux() { 0x32 } else { 0x1012 }); // MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE
+        asm.mov_imm(4, -1);
+        asm.mov_imm(5, 0);
+        self.sys(asm, MMAP);
+        asm.mov_imm(12, bytes as i64);
         asm.bind(word);
-        asm.put(a64::cmp_imm(12, 8));
-        asm.jump_if(Cc::Lo, bytes);
-        asm.put(load(Mem::X, 13, 9, 0));
-        asm.put(store(Mem::X, 13, 11, 0));
-        asm.add_imm(9, 9, 8);
-        asm.add_imm(11, 11, 8);
-        asm.add_imm(12, 12, -8);
-        asm.jump(word);
-        asm.bind(bytes);
-        asm.jump_zero(12, next);
-        asm.put(load(Mem::X, 13, 9, 0));
-        asm.add_imm(9, 9, 8);
-        asm.bind(byte);
-        asm.put(store(Mem::B, 13, 11, 0));
-        asm.put(a64::shift_imm(Shift::Lsr, 13, 13, 8));
-        asm.add_imm(11, 11, 1);
-        asm.add_imm(12, 12, -1);
-        asm.jump_not_zero(12, byte);
-        asm.bind(next);
-        asm.add_imm(10, 10, -1);
-        asm.jump_not_zero(10, piece);
+        asm.add_imm(12, 12, -8); // the blocks are whole words
+        asm.put(a64::add(13, 20, 12));
+        asm.put(load(Mem::X, 13, 13, 0));
+        asm.put(a64::add(14, 21, 12));
+        asm.put(store(Mem::X, 13, 14, 0));
+        asm.jump_not_zero(12, word);
+        asm.put(mov(0, 21));
+        asm.mov_imm(1, size);
+        asm.mov_imm(2, 1); // PROT_READ
+        self.protect(asm);
+        asm.bind(done);
     }
 
     /// Draws the secret. It is not written again.
@@ -1486,6 +1534,7 @@ impl Runtime {
             let place = elfdyn::Place { machine, base: 0, pointers: at, room: POINTERS, state, zeros: &[] };
             return Ok(elfdyn::library(&made.code, &self.imports, &place, &library.name, &symbols));
         }
+        let align = asm.page().unwrap_or(0).max(ALIGN);
         let mut made = asm.finish_with(0, most, |_| 0, labels)?;
         for (at, _) in &made.refs {
             // The linker writes the distances.
@@ -1498,8 +1547,52 @@ impl Runtime {
         let symbols: Vec<(String, u64)> = names.zip(made.labels).collect();
         let refs = made.refs.iter().map(|(at, to)| Ref { at: *at, to: Data::of(*to, POINTERS) }).collect();
         let mac = !self.linux();
-        let code = Code { bytes: made.code, symbols, refs, imports: self.imports, state };
+        let code = Code { bytes: made.code, align, symbols, refs, imports: self.imports, state };
         let object = if mac { object::macho(&code) } else { object::elf(machine, &code) };
         Ok(if library.kind == Kind::Archive { object::archive(&object, &code.symbols, mac) } else { object })
     }
+}
+
+/// Copies the `pieces` at `data` into the memory: for each its address there, its length, and
+/// its bytes, with zeros up to a multiple of 8.
+fn copy_pieces(asm: &mut Asm, data: Label, pieces: usize) {
+    let (piece, two, words, word, next) = (asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
+    asm.address(9, data);
+    asm.mov_imm(10, pieces as i64);
+    asm.bind(piece);
+    asm.put(pair(true, 11, 12, 9, 16, Step::After));
+    asm.put(a64::add(11, 11, MEMORY));
+    // x12 bytes are left. Two words at once, a word, then single bytes: nothing behind the piece changes.
+    let (bytes, byte) = (asm.label(), asm.label());
+    asm.put(addsub_imm(true, true, 12, 12, 16));
+    asm.jump_if(Cc::Lo, words);
+    asm.bind(two);
+    asm.put(pair(true, 13, 14, 9, 16, Step::After));
+    asm.put(pair(false, 13, 14, 11, 16, Step::After));
+    asm.put(addsub_imm(true, true, 12, 12, 16));
+    asm.jump_if(Cc::Hs, two);
+    asm.bind(words);
+    asm.add_imm(12, 12, 16);
+    asm.bind(word);
+    asm.put(a64::cmp_imm(12, 8));
+    asm.jump_if(Cc::Lo, bytes);
+    asm.put(load(Mem::X, 13, 9, 0));
+    asm.put(store(Mem::X, 13, 11, 0));
+    asm.add_imm(9, 9, 8);
+    asm.add_imm(11, 11, 8);
+    asm.add_imm(12, 12, -8);
+    asm.jump(word);
+    asm.bind(bytes);
+    asm.jump_zero(12, next);
+    asm.put(load(Mem::X, 13, 9, 0));
+    asm.add_imm(9, 9, 8);
+    asm.bind(byte);
+    asm.put(store(Mem::B, 13, 11, 0));
+    asm.put(a64::shift_imm(Shift::Lsr, 13, 13, 8));
+    asm.add_imm(11, 11, 1);
+    asm.add_imm(12, 12, -1);
+    asm.jump_not_zero(12, byte);
+    asm.bind(next);
+    asm.add_imm(10, 10, -1);
+    asm.jump_not_zero(10, piece);
 }

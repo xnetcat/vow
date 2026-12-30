@@ -453,6 +453,44 @@ fn tables() {
     ]);
 }
 
+/// Each element of a list in a list is compared, and so is the number that a `_` stands for in the type of the inner one.
+#[test]
+fn tables_in_tables() {
+    pairs(&[
+        (
+            "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [], [5]];",
+            &[
+                "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [], [6]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [5]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[2], [3], [5]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [], [5, 5]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[], [2, 3], [5]];",
+            ],
+        ),
+        (
+            "const T: vec.Table(vec.Table(i64, _), _) = [[2, 3], [5, 7]];",
+            &[
+                "const T: vec.Table(vec.Table(i64, _), _) = [[2], [5]];",
+                "const T: vec.Table(vec.Vec(i64), _) = [[2, 3], [5, 7]];",
+                "const T: vec.Table(vec.Table(i64, _), _) = [[2, 3], [7, 5]];",
+                "const T: vec.Table(Array(i64, _), _) = [[2, 3], [5, 7]];",
+            ],
+        ),
+        (
+            "const T: Array(i64, _) = [2, 3, 5];",
+            &["const T: Array(i64, _) = [2, 3];", "const T: Array(i64, _) = [2, 3, 6];", "const T: vec.Table(i64, _) = [2, 3, 5];"],
+        ),
+        (
+            "type R : Own { r(s: Str, xs: vec.Vec(i64), a: Array(i64, 2)) }\nconst T: R = R.r(\"a\", [1, 2], [3, 4]);",
+            &[
+                "type R : Own { r(s: Str, xs: vec.Vec(i64), a: Array(i64, 2)) }\nconst T: R = R.r(\"a\", [1, 3], [3, 4]);",
+                "type R : Own { r(s: Str, xs: vec.Vec(i64), a: Array(i64, 2)) }\nconst T: R = R.r(\"a\", [1, 2], [3, 5]);",
+                "type R : Own { r(s: Str, xs: vec.Vec(i64), a: Array(i64, 2)) }\nconst T: R = R.r(\"a\", [1], [3, 4]);",
+            ],
+        ),
+    ]);
+}
+
 /// What is long is not unread: the elements stand beside each other.
 #[test]
 fn a_long_table() {

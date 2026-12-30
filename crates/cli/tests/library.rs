@@ -307,23 +307,24 @@ export fn word(i: i64) -> Str where i in 0..SIZE - 1 {{ $\"{{NAME}}{{WORDS[i]}}\
     };
     std::fs::write(dir.path("one.vow"), source(7919, "\"zero\", \"one\", \"two\"")).expect("write");
     std::fs::write(dir.path("two.vow"), source(31, "\"null\", \"eins\", \"zwei\"")).expect("write");
-    // `mremap` would take the pages from under the library, which the host could then not let go, and macOS has none:
-    // `mov eax, 25; syscall`. A program for Linux uses it.
+    // A program for Linux moves the pages of its constants with `mremap`. From a library it would take them away, and the host could
+    // not let it go: there a copy of the mapping stays (`mov r10d, FLAGS; mov eax, 25; syscall`). macOS has no such call.
     std::fs::write(dir.path("three.vow"), source(7919, "\"\", \"\", \"\"") + "proc main() { print_line(at(1)); }\n").expect("write");
     let shared = ["--emit", "shared"];
     for (file, target, how, moves) in [
-        ("one.vow", "linux-x86_64", &shared[..], false),
-        ("one.vow", "linux-arm64", &shared, false),
-        ("one.vow", "macos-arm64", &shared, false),
-        ("three.vow", "linux-x86_64", &[], true),
-        ("three.vow", "macos-x86_64", &[], false),
+        ("one.vow", "linux-x86_64", &shared[..], [false, true]),
+        ("one.vow", "linux-arm64", &shared, [false, false]),
+        ("one.vow", "macos-arm64", &shared, [false, false]),
+        ("three.vow", "linux-x86_64", &[], [true, false]),
+        ("three.vow", "macos-x86_64", &[], [false, false]),
     ] {
         for more in [&[][..], &["--no-opt"]] {
             let out = dir.path("other");
             let built = vow(&[&["build", s(&dir.path(file)), "--target", target, "-o", s(&out)], how, more].concat());
             assert_eq!(built.status, Some(0), "{target}: {}", built.stderr);
             let bytes = std::fs::read(&out).expect("read");
-            assert_eq!(bytes.windows(7).any(|w| w == [0xB8, 25, 0, 0, 0, 0x0F, 0x05]), moves, "{file} {target} {more:?}");
+            let with = |flags: u8| bytes.windows(13).any(|w| w == [0x41, 0xBA, flags, 0, 0, 0, 0xB8, 25, 0, 0, 0, 0x0F, 0x05]);
+            assert_eq!([with(3), with(7)], moves, "{file} {target} {more:?}");
         }
     }
     if none_here() {

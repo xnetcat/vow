@@ -2,7 +2,7 @@
 //! bytes than they need, so a wrong answer would cut numbers off. The first checker says which numbers, and here they are proved again.
 
 use vow_core::builtins::{I64, I64_LE, REFINED_VALUE};
-use vow_core::{DataDecl, Mult, Span, Term, TermRef};
+use vow_core::{Between, DataDecl, Mult, Span, Term, TermRef};
 
 use crate::check::{err, is_true, Checker};
 use crate::codes::E_AUTO_UNPROVED;
@@ -14,16 +14,21 @@ use crate::statement::is_refinement;
 const MOST_LAYERS: usize = 16;
 
 impl Checker<'_> {
-    /// `ctx` has the parameters of `d` and the two fields of its constructor.
-    pub(crate) fn ends_hold(&self, ctx: &mut Ctx, d: &DataDecl) -> R<()> {
-        let Some((from, to)) = d.ends else { return Ok(()) };
-        let bad =
-            |what: &str| err(E_AUTO_UNPROVED, d.span, format!("`{}` was said to have the numbers {from} to {to} only, {what}", d.name));
-        if !is_refinement(d) {
-            return bad("but it is no refinement");
-        }
-        let mut number: TermRef = mk(Term::Var { idx: 1, span: Span::NONE });
-        let mut ty = self.m.shift(&d.ctors[0].fields[0].ty, 2)?;
+    /// The answer `of` about a field of `d`. `ctx` has the parameters of `d` and the fields of the constructor up to this one, and
+    /// in a refinement the proof about it, too.
+    pub(crate) fn ends_hold(&self, ctx: &Ctx, d: &DataDecl, of: &Between) -> R<()> {
+        let (mut ctx, Between { ctor, field, from, to }) = (ctx.clone(), *of);
+        let ctx = &mut ctx;
+        let Some(f) = d.ctors.get(ctor as usize).and_then(|c| c.fields.get(field as usize)) else {
+            return err(E_AUTO_UNPROVED, d.span, format!("`{}` was said to have the ends of a field that it does not have", d.name));
+        };
+        let bad = |what: &str| {
+            let text = format!("the field `{}` of `{}` was said to have the numbers {from} to {to} only, {what}", f.name, d.name);
+            err(E_AUTO_UNPROVED, d.span, text)
+        };
+        let behind = u32::from(is_refinement(d));
+        let mut number: TermRef = mk(Term::Var { idx: behind, span: Span::NONE });
+        let mut ty = self.m.shift(&f.ty, behind + 1)?;
         for _ in 0..MOST_LAYERS {
             ty = self.m.whnf(ctx, &ty)?;
             let Some((of, args)) = data_of(&self.m, &ty).filter(|(of, _)| is_refinement(of)) else { break };

@@ -80,6 +80,8 @@ pub struct Globals {
     names: HashMap<String, Names>,
     /// The types, for derived code. The builtin ones without a declaration may be copied.
     types: HashMap<String, TypeInfo>,
+    /// The fields that are arrays, as the constructor and which of its arguments they are.
+    arrays: HashSet<(String, usize)>,
     /// First path segments that later files may not declare names under.
     reserved: Vec<String>,
     /// The services. Each is also a proc of the same name ([`services`]).
@@ -145,6 +147,7 @@ impl Globals {
             implied: known.map(|(n, i)| (n.to_string(), i)).collect(),
             names: names.collect(),
             types: HashMap::new(),
+            arrays: HashSet::new(),
             reserved: Vec::new(),
             services: HashMap::new(),
             operations: HashMap::new(),

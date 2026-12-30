@@ -25,7 +25,7 @@ use crate::env::{global, spine, var};
 use crate::foreign::{is_word, RESULT};
 use crate::interfaces::{is_hidden, About, Full, Hidden, Made};
 use crate::machine::Machine;
-use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement, Value};
+use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement};
 use crate::single::{begins_with_float, float_of, single, SINGLE};
 use crate::wide::{begins_with_number, is_literal, is_number, is_wrapping};
 use crate::FUEL;
@@ -47,7 +47,7 @@ pub struct Statements<'s> {
 
 /// The names of the library that this checker looks for: they mean something in a statement or for a proof, so no file of a program may
 /// declare one (docs/LANGUAGE.md 4.1). Those of the compiler (`f64.add`) and all under `std` cannot be declared at all.
-pub const KNOWN: [&str; 24] = [
+pub const KNOWN: [&str; 30] = [
     "arc.Arc",
     "f32",
     "f32.add",
@@ -69,6 +69,12 @@ pub const KNOWN: [&str; 24] = [
     "vec.Vec",
     "vec.at",
     "vec.part_at",
+    "vec.table_2",
+    "vec.table_3",
+    "vec.table_4",
+    "vec.table_64",
+    "vec.table_8",
+    "vec.table_array",
     "vec.table_join",
     "vec.table_none",
     "vec.table_one",
@@ -667,7 +673,7 @@ where
         let w = match &s.says {
             Says::Function(w) => w,
             Says::Service { params, ops } => return self.service(f, params, ops),
-            Says::Constant { ty, value } => return self.constant(f, ty, value),
+            Says::Constant { ty, value, listed } => return self.constant(f, ty, value, !listed),
             _ => return Err("the kind of the declaration".into()),
         };
         if f.constant
@@ -701,21 +707,21 @@ where
     }
 
     /// Its value is compared, too, because proofs know it.
-    fn constant(&mut self, f: &FnDecl, ty: &'p Expr<'s>, value: &'p Value<'s>) -> Said {
+    fn constant(&mut self, f: &FnDecl, ty: &'p Expr<'s>, value: &'p Expr<'s>, unfolds: bool) -> Said {
         if !f.constant || f.kind != FnKind::Total || f.export || f.compile || !f.params.is_empty() {
             return Err("the kind of the declaration".into());
         }
         if !self.same(ty, &f.ret) {
             return Err("its type".into());
         }
-        // A table does not unfold by itself (8.1): it has a measure, as a function that calls itself.
-        let (same, unfolds) = match value {
-            Value::One(e) => (self.same(e, &f.body), true),
-            Value::Table(elements) => (self.table(elements, &f.body)?, false),
+        let same = match value {
+            Expr::List(elements) => self.table(elements, &f.body)?,
+            e => self.same(e, &f.body),
         };
         if !same {
             return Err("its value".into());
         }
+        // One with a list in it does not unfold by itself (8.1): it has a measure, as a function that calls itself.
         match &f.decreases {
             None if unfolds => Ok(()),
             Some(n) if !unfolds && matches!(**n, Term::Int { value: 0, .. }) => Ok(()),
@@ -723,7 +729,8 @@ where
         }
     }
 
-    /// Whether `t` is the table of `elements`: `vec.table_one(T, x)` for each, put together by `vec.table_join` in their order.
+    /// Whether `t` is the table of `elements`: calls of `vec.table_one` and of those for more at once with all of them, put
+    /// together by `vec.table_join` in their order. An array is one of `vec.table_array` with that.
     fn table(&mut self, elements: &'p [Expr<'s>], t: &TermRef) -> Result<bool, String> {
         let mut written = elements.iter().enumerate();
         let mut rest = vec![t.clone()];
@@ -732,12 +739,15 @@ where
             let Term::Global { name, .. } = &*head else { return Ok(false) };
             match (&**name, args.as_slice()) {
                 ("vec.table_none", [_]) => {}
-                ("vec.table_one", [_, x]) => {
-                    let Some((i, e)) = written.next() else { return Err(format!("it has more than {} elements", elements.len())) };
-                    // Each is a statement of its own for what is counted.
-                    self.looked = 0;
-                    if !self.same(e, x) {
-                        return Err(format!("the element {i}"));
+                ("vec.table_array", [_, _, list, facts @ ..]) if facts.iter().all(|f| self.proved(f)) => rest.push(list.clone()),
+                ("vec.table_one" | "vec.table_2" | "vec.table_3" | "vec.table_4" | "vec.table_8" | "vec.table_64", [_, some @ ..]) => {
+                    for x in some {
+                        let Some((i, e)) = written.next() else { return Err(format!("it has more than {} elements", elements.len())) };
+                        // Each is a statement of its own for what is counted.
+                        self.looked = 0;
+                        if !self.same(e, x) {
+                            return Err(format!("the element {i}"));
+                        }
                     }
                 }
                 ("vec.table_join", [_, _, _, v, w, facts @ ..]) if facts.iter().all(|f| self.proved(f)) => {
@@ -936,6 +946,7 @@ where
             Expr::Own => matches!(&**t, Term::Own { .. }),
             Expr::Auto => self.proved(t),
             Expr::Unit => is_global(t, UNIT_UNIT),
+            Expr::List(elements) => self.table(elements, t).unwrap_or(false),
             Expr::Call(..) => self.call(e, t),
             // Only [`Self::call`] knows what the names are.
             Expr::Named(..) => false,

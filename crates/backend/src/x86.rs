@@ -90,7 +90,7 @@ use crate::x86opt::{
 use crate::x86par::{self, Around, Records, Routine, Threads};
 use crate::x86rt::{self, Labels, Place};
 use crate::{x86c, x86mac, x86win, BackendError, Library};
-use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty};
+use vow_ir::{Expr, Func, FuncId, ParCall, PrimOp, Program, Ty, CONSTANTS};
 
 /// The address space reserved for the linear memory when the kernel allows it.
 pub(crate) const RESERVE: u64 = 1 << 40;
@@ -371,7 +371,6 @@ pub(crate) fn emit(
     let around = Around { uses: &uses, io: &rt.io, place: Place::Registers, fault: rt.fault, handler: true, records: &records };
     let (on_fault, end_of_handler) = (asm.label(), asm.label());
     let mut data = Vec::new();
-    let moves = asm.foreign.is_none() && mac.is_none() && asm.windows.is_none();
 
     if library.is_some() {
         x86c::setup(&mut asm, &uses, &rt.io, None);
@@ -391,7 +390,7 @@ pub(crate) fn emit(
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
         // lea rdi, [r15 + at]
-        data = emit_data(&mut asm, program, moves, |asm, at| {
+        data = emit_data(&mut asm, program, |asm, at| {
             asm.bytes(&[0x49, 0x8D, 0xBF]);
             asm.bytes(&(at as i32).to_le_bytes());
         });
@@ -478,7 +477,8 @@ pub(crate) fn emit(
         x86win::routines(&mut asm, &uses, &rt.io, threads.map(|t| (t, &around)));
     }
     let segment = x86rt::segment(&uses, uses.crypt() || uses.secret != 0 || threads.is_some());
-    emit_data_bytes(&mut asm, program, &data, moves.then(|| code_address(segment.is_some())));
+    let origin = if asm.foreign.is_some() { x86c::code_address(&asm, segment.is_some()) } else { code_address(segment.is_some()) };
+    emit_data_bytes(&mut asm, program, &data, origin);
     let need = nested.need(&frames, program, crate::x86opt::routines(&asm, library.is_some()));
     crate::x86opt::emit_thread_stack(&mut asm, &need, threads);
     if asm.windows.is_some() {
@@ -556,100 +556,113 @@ fn emit_memory_setup(asm: &mut Asm, abort_134: Label, initial: i64) {
     asm.bytes(&[0x4D, 0x8D, 0x6E, 0xF9]); // lea r13, [r14 - 7]
 }
 
-/// The size of a page of memory and of the file.
-const PAGE: i64 = 4096;
-
-/// From how many bytes on whole pages of data are moved into the memory instead of copied: two
-/// system calls take as long as a copy of about this many.
-const MOVED: i64 = 32 << 10;
-
-/// The whole pages in a piece of data at the address `at`, as offsets in it, if they are moved.
-fn pages(at: i64, len: usize) -> Option<(usize, usize)> {
-    let end = at + len as i64;
-    let (from, to) = ((at + PAGE - 1) / PAGE * PAGE, end - end % PAGE);
-    (to - from >= MOVED).then_some(((from - at) as usize, (to - at) as usize))
+/// The size of a page of memory and of the file. On an ARM64 Mac, which runs such programs too, pages have 16 KiB.
+fn page(asm: &Asm) -> u64 {
+    if x86mac::is_mac(asm) {
+        1 << 14
+    } else {
+        1 << 12
+    }
 }
 
 /// Puts the program's data into the memory; [`emit_data_bytes`] puts it at the labels in the
-/// result, one for each piece. The whole pages of a long piece are not copied: they are mapped from
-/// the file already, and that mapping moves to its place in the memory. A program may write to it like to all of its
-/// memory: the mapping is private, so the kernel copies a page when that happens, and a constant is never written.
-/// `to(asm, at)` sets `rdi` to the place of the address `at`. Clobbers `rax`, `rcx`, `rdx`, `rsi`,
-/// `rdi`, `r8`, `r10` and `r11`.
-///
-/// Only if `moves`: what else is in the file has to be there for the program alone. A library would have a hole then, where the
-/// host can get other memory, and `dlclose` would take that away. macOS and Windows have no such call.
-pub(crate) fn emit_data(asm: &mut Asm, program: &Program, moves: bool, to: impl Fn(&mut Asm, i64)) -> Vec<Label> {
-    let copy = |asm: &mut Asm, bytes: usize| {
-        asm.bytes(&[0xB9]); // mov ecx, length
-        asm.bytes(&(bytes as u32).to_le_bytes());
-        asm.bytes(&[0xF3, 0xA4]); // rep movsb
-    };
+/// result, one for each piece. The constants (`Program::constants`) are not copied: they are mapped from
+/// the file already, and that mapping becomes the one of their place in the memory. Nobody can write to it, as to the code that it is
+/// a part of. `to(asm, at)` sets `rdi` to the place of the address `at`. Clobbers what a call may.
+pub(crate) fn emit_data(asm: &mut Asm, program: &Program, to: impl Fn(&mut Asm, i64)) -> Vec<Label> {
     let mut labels = Vec::new();
     for (at, bytes) in &program.data {
         let label = asm.label();
         labels.push(label);
         asm.address(6, label); // rsi
         to(asm, *at);
-        let Some((from, end)) = pages(*at, bytes.len()).filter(|_| moves) else {
+        if *at == CONSTANTS && program.constants().is_some() {
+            map_constants(asm, bytes.len());
+        } else {
             copy(asm, bytes.len());
-            continue;
-        };
-        copy(asm, from);
-        let len = ((end - from) as u32).to_le_bytes();
-        let (moved, done) = (asm.label(), asm.label());
-        // rsi and rdi are at the pages now: mremap(rsi, len, len, MREMAP_MAYMOVE | MREMAP_FIXED, rdi)
-        asm.bytes(&[0x49, 0x89, 0xF8]); // mov r8, rdi
-        asm.bytes(&[0x48, 0x89, 0xF7]); // mov rdi, rsi
-        asm.bytes(&[0xBE]); // mov esi, len
-        asm.bytes(&len);
-        asm.bytes(&[0x89, 0xF2]); // mov edx, esi
-        asm.bytes(&[0x41, 0xBA, 0x03, 0x00, 0x00, 0x00]); // mov r10d, 3
-        asm.bytes(&[0xB8, 0x19, 0x00, 0x00, 0x00]); // mov eax, 25 (mremap)
-        asm.bytes(&[0x0F, 0x05]); // syscall
-        asm.bytes(&[0x4C, 0x39, 0xC0]); // cmp rax, r8
-        asm.jcc(CC_E, moved);
-        // Refused, as a sandbox may: a copy does as well.
-        asm.bytes(&[0x48, 0x89, 0xFE]); // mov rsi, rdi
-        asm.bytes(&[0x4C, 0x89, 0xC7]); // mov rdi, r8
-        copy(asm, end - from);
-        asm.jmp(done);
-        asm.bind(moved);
-        // It is a part of the code's mapping. mprotect(r8, len, PROT_READ | PROT_WRITE)
-        asm.bytes(&[0x4C, 0x89, 0xC7]); // mov rdi, r8
-        asm.bytes(&[0xBE]); // mov esi, len
-        asm.bytes(&len);
-        asm.bytes(&[0xBA, 0x03, 0x00, 0x00, 0x00]); // mov edx, 3
-        asm.bytes(&[0xB8, 0x0A, 0x00, 0x00, 0x00]); // mov eax, 10 (mprotect)
-        asm.bytes(&[0x0F, 0x05]); // syscall
-        asm.bind(done);
-        let rest = asm.label();
-        labels.push(rest);
-        asm.address(6, rest); // rsi
-        to(asm, *at + end as i64);
-        copy(asm, bytes.len() - end);
+        }
     }
     labels
 }
 
-/// The program's data after all code: each piece at its label. If pages are moved, the code starts at the address `moved`,
-/// and those are pages here too.
-pub(crate) fn emit_data_bytes(asm: &mut Asm, program: &Program, labels: &[Label], moved: Option<u64>) {
-    let mut labels = labels.iter();
-    let mut bind = |asm: &mut Asm| labels.next().into_iter().for_each(|l| asm.bind(*l));
-    for (at, bytes) in &program.data {
-        let (Some((_, end)), Some(origin)) = (pages(*at, bytes.len()), moved) else {
-            bind(asm);
-            asm.bytes(bytes);
-            continue;
+fn copy(asm: &mut Asm, bytes: usize) {
+    asm.bytes(&[0xB9]); // mov ecx, length
+    asm.bytes(&(bytes as u32).to_le_bytes());
+    asm.bytes(&[0xF3, 0xA4]); // rep movsb
+}
+
+/// Makes the pages with these `bytes` at `rsi` those at `rdi`, which are new and can be written to.
+fn map_constants(asm: &mut Asm, bytes: usize) {
+    let len = ((bytes as u64).next_multiple_of(page(asm)) as u32).to_le_bytes();
+    let done = asm.label();
+    if asm.windows.is_some() {
+        // Windows has no call that does it. What is copied can be protected.
+        asm.bytes(&[0x57]); // push rdi
+        copy(asm, bytes);
+        asm.bytes(&[0x5F]); // pop rdi
+        asm.bytes(&[0xBE]); // mov esi, len
+        asm.bytes(&len);
+        return x86win::protect(asm);
+    }
+    if x86mac::is_mac(asm) {
+        asm.bytes(&[0x57, 0x56]); // push rdi; push rsi
+        x86mac::remap(asm, u32::from_le_bytes(len));
+        asm.bytes(&[0x5E, 0x5F]); // pop rsi; pop rdi
+        asm.bytes(&[0x85, 0xC0]); // test eax, eax
+        asm.jcc(CC_E, done);
+        copy(asm, bytes);
+        return asm.bind(done);
+    }
+    // A library leaves a copy of the mapping behind, which has the same pages: the host could get other memory in the hole, and `dlclose` would
+    // take that away. That needs Linux 5.13.
+    let flags = if x86c::is_library(asm) { 7 } else { 3 }; // MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP
+    asm.bytes(&[0x49, 0x89, 0xF8]); // mov r8, rdi
+    asm.bytes(&[0x48, 0x89, 0xF7]); // mov rdi, rsi
+    asm.bytes(&[0xBE]); // mov esi, len
+    asm.bytes(&len);
+    asm.bytes(&[0x89, 0xF2]); // mov edx, esi
+    asm.bytes(&[0x41, 0xBA, flags, 0x00, 0x00, 0x00]); // mov r10d, flags
+    asm.bytes(&[0xB8, 0x19, 0x00, 0x00, 0x00]); // mov eax, 25 (mremap)
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    asm.bytes(&[0x4C, 0x39, 0xC0]); // cmp rax, r8
+    asm.jcc(CC_E, done);
+    // Refused, as a sandbox or an old kernel may: a copy does as well. The place may be without pages now.
+    asm.bytes(&[0x57, 0x41, 0x50]); // push rdi; push r8
+    asm.bytes(&[0x4C, 0x89, 0xC7]); // mov rdi, r8
+    asm.bytes(&[0xBA, 0x03, 0x00, 0x00, 0x00]); // mov edx, 3 (PROT_READ | PROT_WRITE)
+    asm.bytes(&[0x41, 0xBA, 0x32, 0x00, 0x00, 0x00]); // mov r10d, MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS
+    asm.bytes(&[0x49, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF]); // mov r8, -1
+    asm.bytes(&[0x45, 0x31, 0xC9]); // xor r9d, r9d
+    asm.bytes(&[0xB8, 0x09, 0x00, 0x00, 0x00]); // mov eax, 9 (mmap)
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    asm.bytes(&[0x5F, 0x5E, 0x57]); // pop rdi; pop rsi; push rdi
+    copy(asm, bytes);
+    asm.bytes(&[0x5F]); // pop rdi
+    asm.bytes(&[0xBE]); // mov esi, len
+    asm.bytes(&len);
+    asm.bytes(&[0xBA, 0x01, 0x00, 0x00, 0x00]); // mov edx, 1 (PROT_READ)
+    asm.bytes(&[0xB8, 0x0A, 0x00, 0x00, 0x00]); // mov eax, 10 (mprotect)
+    asm.bytes(&[0x0F, 0x05]); // syscall
+    asm.bind(done);
+}
+
+/// The program's data after all code: each piece at its label, and the constants in pages of their own. The code starts at the address
+/// `origin`, or as far into a page.
+pub(crate) fn emit_data_bytes(asm: &mut Asm, program: &Program, labels: &[Label], origin: u64) {
+    for ((at, bytes), label) in program.data.iter().zip(labels) {
+        let whole = *at == CONSTANTS && program.constants().is_some() && asm.windows.is_none();
+        let fill = |asm: &mut Asm| {
+            let here = origin + asm.code.len() as u64;
+            asm.bytes(&vec![0; (here.next_multiple_of(page(asm)) - here) as usize]);
         };
-        let here = (origin + asm.code.len() as u64) as i64;
-        let gap = (*at - here).rem_euclid(PAGE) as usize;
-        asm.bytes(&vec![0; gap]);
-        bind(asm);
-        asm.bytes(&bytes[..end]);
-        bind(asm);
-        asm.bytes(&bytes[end..]);
+        if whole {
+            fill(asm);
+        }
+        asm.bind(*label);
+        asm.bytes(bytes);
+        if whole {
+            fill(asm);
+        }
     }
 }
 

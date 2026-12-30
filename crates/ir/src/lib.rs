@@ -219,6 +219,9 @@ pub struct Program {
 /// The size in bytes of the linear memory when a program starts, unless its data needs more.
 pub const INITIAL_MEMORY: i64 = 65536;
 
+/// Where the constants begin that have pages for themselves ([`Program::constants`]). No system has larger pages.
+pub const CONSTANTS: i64 = INITIAL_MEMORY;
+
 impl Program {
     /// The message of a program that ended itself with one, which is at this address ([`PrimOp::AddOrStop`]).
     pub fn message(&self, at: i64) -> String {
@@ -264,6 +267,12 @@ impl Program {
     /// Whether it calls C.
     pub fn calls_c(&self) -> bool {
         self.imports.iter().any(|i| i.c.is_some())
+    }
+
+    /// The data that nothing writes to: the last piece, if it begins at [`CONSTANTS`]. Nothing uses the addresses between it and the
+    /// piece before, and none behind it up to the next multiple of [`INITIAL_MEMORY`]. So these pages can be those of the file.
+    pub fn constants(&self) -> Option<&[u8]> {
+        self.data.last().filter(|(at, bytes)| *at == CONSTANTS && !bytes.is_empty()).map(|(_, bytes)| bytes.as_slice())
     }
 
     /// The size in bytes of the linear memory when the program starts: a multiple of

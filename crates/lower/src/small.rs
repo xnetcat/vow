@@ -10,7 +10,8 @@
 //! works on an `Array(Below(n), k)` is compiled once, for the `Array(Below(3), k)` of one caller and the
 //! `Array(Below(9999), k)` of another. So the conditions are looked at with nothing known about the
 //! parameters. What the condition computes, as in `self * 2 in 0..256`, is a question for the solver: the kernel asks it when the type is declared,
-//! the second checker asks again, and the declaration has the answer (`DataDecl::ends`). A field that is declared as `x: Below(3)` is another matter: everybody who has the type around it sees the 3.
+//! the second checker asks again, and the declaration has the answer (`DataDecl::ends`). A field that is declared as `x: Below(3)` is another
+//! matter: everybody who has the type around it sees the 3. The declaration around it has the answer for a `x: Half(100)` then.
 
 use std::rc::Rc;
 
@@ -125,16 +126,16 @@ impl Lowerer<'_> {
         }
         let params: Vec<Entry> = d.params.iter().map(|p| Entry::new(&p.name, &p.ty, Def::Abstract, Slot::Erased)).collect();
         let mut all = Vec::new();
-        for c in &d.ctors {
+        for (at, c) in d.ctors.iter().enumerate() {
             let mut entries = params.clone();
             let mut cells = Vec::new();
             for (i, f) in c.fields.iter().enumerate() {
                 let range = match f.mult {
                     Mult::Ghost => None,
                     _ if i == 0 && is_refinement(d) => {
-                        self.refined(&mut entries, &f.ty, &c.fields[1].ty, 0).map(|r| both(r, d.ends.unwrap_or(ALL)))
+                        self.refined(&mut entries, &f.ty, &c.fields[1].ty, 0).map(|r| both(r, d.between(0, 0).unwrap_or(ALL)))
                     }
-                    _ => self.numbers(&mut entries, &f.ty, 0),
+                    _ => self.numbers(&mut entries, &f.ty, 0).map(|r| both(r, d.between(at, i).unwrap_or(ALL))),
                 };
                 if f.mult != Mult::Ghost && self.is_f32(&entries, c, i) {
                     cells.push(Cell::F32);
@@ -197,7 +198,7 @@ impl Lowerer<'_> {
         if !is_refinement(d) || d.params.len() != args.len() || layers == MAX_LAYERS {
             return None;
         }
-        let ends = d.ends.unwrap_or(ALL);
+        let ends = d.between(0, 0).unwrap_or(ALL);
         let args: Vec<TermRef> = args.into_iter().cloned().collect();
         let [value, cond] = [0, 1].map(|i| subst_params(&d.ctors[0].fields[i].ty, &args, i as u32));
         let mut scope = nf.scope;

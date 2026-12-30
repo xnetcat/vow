@@ -138,6 +138,8 @@ struct Parser<'a> {
     spent: Spent,
     /// Whether the next block is the body of `proc main() { .. }`.
     exit: bool,
+    /// In the value of a constant: whether there is a list in it.
+    lists: Option<bool>,
 }
 
 fn count(n: usize) -> u32 {
@@ -182,31 +184,73 @@ fn is_decl_start(t: &Tok) -> bool {
     matches!(t, Tok::Type | Tok::Fn | Tok::Proc | Tok::Axiom | Tok::Extern | Tok::Export | Tok::Builtin)
 }
 
-/// The type of a list in a `const`, and the functions of `std/vec.vow` that make a value of it.
+/// The types of a list in a `const`. Functions of `std/vec.vow` make a value of it.
 const TABLE: &str = "vec.Table";
+const VECTOR: &str = "vec.Vec";
+const ARRAY: &str = "Array";
 
-/// The table of `elements`, all of the type `ty`: halves put together, so that its term is not deep.
-fn list(ty: &Expr, mut elements: Vec<Expr>, span: Span) -> Expr {
-    let call = |f: &str, args: Vec<Expr>, span: Span| {
-        let callee = Box::new(Expr { kind: ExprKind::Name(format!("vec.table_{f}")), span });
-        Expr { kind: ExprKind::Call { callee, groups: vec![ArgGroup::new(args, span)] }, span }
-    };
-    let count = |n: usize| Expr { kind: ExprKind::Int(i64::try_from(n).unwrap_or(i64::MAX)), span };
-    let n = elements.len();
-    match elements.pop() {
-        None => call("none", vec![ty.clone()], span),
-        Some(only) if n == 1 => {
-            let at = only.span;
-            call("one", vec![ty.clone(), only], at)
-        }
-        Some(last) => {
-            elements.push(last);
-            let right = elements.split_off(n / 2);
-            let sizes = [count(n / 2), count(n - n / 2)];
-            let halves = [list(ty, elements, span), list(ty, right, span)];
-            call("join", [ty.clone()].into_iter().chain(sizes).chain(halves).collect(), span)
-        }
+/// An element of a list in a `const`: a list again, or another expression.
+enum Listed {
+    List(Vec<Listed>, Span),
+    One(Expr),
+}
+
+/// `TYPE(..)` with one of the three types above: which one, and its arguments.
+fn type_of_list(ty: &mut Expr) -> Option<(&'static str, &mut [Expr])> {
+    let ExprKind::Call { callee, groups } = &mut ty.kind else { return None };
+    let ExprKind::Name(name) = &callee.kind else { return None };
+    let (of, n) = [(TABLE, 2), (VECTOR, 1), (ARRAY, 2)].into_iter().find(|(t, _)| t == name)?;
+    match groups.as_mut_slice() {
+        [g] if g.args.len() == n => Some((of, &mut g.args)),
+        _ => None,
     }
+}
+
+fn not_counted(at: Span, text: String) -> Diag {
+    Diag::new(codes::CONST_VALUE, at, text).note("hint: `const PRIMES: vec.Table(i64, _) = [2, 3, 5];`")
+}
+
+/// `vec.table_F(args)`.
+fn make(f: &str, args: Vec<Expr>, span: Span) -> Expr {
+    let callee = Box::new(Expr { kind: ExprKind::Name(format!("vec.table_{f}")), span });
+    Expr { kind: ExprKind::Call { callee, groups: vec![ArgGroup::new(args, span)] }, span }
+}
+
+fn length(n: usize, span: Span) -> Expr {
+    Expr { kind: ExprKind::Int(i64::try_from(n).unwrap_or(i64::MAX)), span }
+}
+
+/// How many elements the functions of `std/vec.vow` take that make a table at once.
+const AT_ONCE: [usize; 5] = [64, 8, 4, 3, 2];
+
+/// The table of `elements`, all of the type `ty`: as many at once as there is a function for, and those put together in
+/// halves, so that the term is neither large nor deep.
+fn list(ty: &Expr, elements: Vec<Expr>, span: Span) -> Expr {
+    if elements.is_empty() {
+        return make("none", vec![ty.clone()], span);
+    }
+    let (mut parts, mut left) = (Vec::new(), elements.len());
+    let mut elements = elements.into_iter();
+    while left > 0 {
+        let n = AT_ONCE.into_iter().find(|n| *n <= left).unwrap_or(1);
+        let some: Vec<Expr> = elements.by_ref().take(n).collect();
+        let at = some.first().map_or(span, |first| some.last().map_or(first.span, |last| first.span.to(last.span)));
+        let name = if n == 1 { "one".to_string() } else { n.to_string() };
+        parts.push((n, make(&name, [ty.clone()].into_iter().chain(some).collect(), at)));
+        left -= n;
+    }
+    while parts.len() > 1 {
+        let mut halves = Vec::with_capacity(parts.len().div_ceil(2));
+        let mut rest = parts.into_iter();
+        while let Some((a, v)) = rest.next() {
+            halves.push(match rest.next() {
+                Some((b, w)) => (a + b, make("join", vec![ty.clone(), length(a, span), length(b, span), v, w], span)),
+                None => (a, v),
+            });
+        }
+        parts = halves;
+    }
+    parts.pop().map_or_else(|| make("none", vec![ty.clone()], span), |(_, all)| all)
 }
 
 /// What stays known of a declaration that is given up after it was parsed.
@@ -308,6 +352,7 @@ impl<'a> Parser<'a> {
             names: Vec::new(),
             spent: Spent::default(),
             exit: false,
+            lists: None,
         }
     }
 
@@ -1322,13 +1367,16 @@ impl<'a> Parser<'a> {
         self.expect(Tok::Colon, "`:` and the type of the constant")?;
         let mut ret = self.expr()?;
         self.expect(Tok::Assign, "`=`")?;
-        let (body, decreases) = if self.at(&Tok::LBracket) {
+        self.lists = Some(false);
+        let value = if self.at(&Tok::LBracket) {
             self.header = Some(Header { name: name.name.clone(), kind: HeaderKind::Const { table: true } });
-            // A table does not unfold: its type says how many elements it has.
-            (self.table(&mut ret)?, Some(Expr { kind: ExprKind::Int(0), span: start }))
+            self.table(&mut ret)
         } else {
-            (self.expr()?, None)
+            self.expr()
         };
+        // A value with a list in it does not unfold: that could be long.
+        let listed = self.lists.take() == Some(true);
+        let (body, decreases) = (value?, listed.then_some(Expr { kind: ExprKind::Int(0), span: start }));
         self.expect(Tok::Semi, "`;`")?;
         let (kind, params, span) = (FnKind::Total, Vec::new(), self.since(start));
         Ok(Decl::Fn {
@@ -1348,43 +1396,78 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `[a, b, c]`, the value of a constant of the type `ty`, `vec.Table(T, n)`. An `n` that is `_`
-    /// is replaced by the number of elements.
+    /// `[a, b, c]`, the value of a constant of the type `ty`: `vec.Table(T, n)` or `Array(T, n)`. An `n` that is `_`
+    /// is replaced by the number of elements, in the types of the lists in it, too.
     fn table(&mut self, ty: &mut Expr) -> P<Expr> {
+        let of = ty.span;
+        let (items, at) = self.items()?;
+        if !matches!(type_of_list(ty), Some((TABLE | ARRAY, _))) {
+            let n = items.len();
+            let found = format!("expected the type `{TABLE}(T, {n})` or `{ARRAY}(T, {n})` for a list of {n} elements, found another type");
+            self.diags.push(not_counted(of, found));
+            return Err(());
+        }
+        self.listed(items, Some(ty), at)
+    }
+
+    /// `[a, b]` with its place. A list that is an element by itself stays one.
+    fn items(&mut self) -> P<(Vec<Listed>, Span)> {
+        self.lists = Some(true);
         let start = self.bump();
-        let mut elements = Vec::new();
+        let mut items = Vec::new();
         while !self.at(&Tok::RBracket) {
-            elements.push(self.expr()?);
+            items.push(if self.at(&Tok::LBracket) {
+                self.enter()?;
+                let (items, at) = self.items()?;
+                self.leave();
+                Listed::List(items, at)
+            } else {
+                Listed::One(self.expr()?)
+            });
             if !self.eat(Tok::Comma) {
                 break;
             }
         }
         self.expect(Tok::RBracket, "`,` or `]`")?;
-        let (n, at, of) = (elements.len(), self.since(start), ty.span);
-        let counted = |text: String| Diag::new(codes::CONST_VALUE, at, text).note("hint: `const PRIMES: vec.Table(i64, _) = [2, 3, 5];`");
-        let args = match &mut ty.kind {
-            ExprKind::Call { callee, groups } if matches!(&callee.kind, ExprKind::Name(n) if n == TABLE) => match groups.as_mut_slice() {
-                [g] if g.args.len() == 2 => Some(&mut g.args),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some([element, count]) = args.map(Vec::as_mut_slice) else {
-            let found = format!("expected the type `{TABLE}(T, {n})` for a list of {n} elements, found another type");
-            self.diags.push(Diag { span: of, ..counted(found) });
-            return Err(());
-        };
-        let size = i64::try_from(n).unwrap_or(i64::MAX);
-        match count.kind {
-            ExprKind::Name(ref w) if w == "_" => count.kind = ExprKind::Int(size),
-            ExprKind::Int(want) if want != size => {
-                let s = if want == 1 { "" } else { "s" };
-                self.diags.push(counted(format!("expected {want} element{s} in the list, as its type says, found {n}")));
-                return Err(());
+        Ok((items, self.since(start)))
+    }
+
+    /// The value of a list of the type `ty`. Where that is not written, the kernel finds the type of the elements.
+    fn listed(&mut self, items: Vec<Listed>, ty: Option<&mut Expr>, at: Span) -> P<Expr> {
+        let (n, mut of) = (items.len(), ty.and_then(type_of_list));
+        if let Some((_, [_, count])) = &mut of {
+            match count.kind {
+                ExprKind::Name(ref w) if w == "_" => count.kind = length(n, at).kind,
+                ExprKind::Int(want) if i64::try_from(n) != Ok(want) => {
+                    let s = if want == 1 { "" } else { "s" };
+                    let text = format!("expected {want} element{s} in the list, as its type says, found {n}");
+                    self.diags.push(not_counted(at, text).note(format!(
+                        "lists of different lengths in a list are of the type `{VECTOR}(T)`; a `_` for their length is that of the first"
+                    )));
+                    return Err(());
+                }
+                _ => {}
             }
-            _ => {}
         }
-        Ok(list(element, elements, at))
+        if n == 0 && matches!(of, Some((ARRAY, _))) {
+            self.diags.push(not_counted(at, format!("expected at least one element for an `{ARRAY}`, found an empty list")));
+            return Err(());
+        }
+        let mut elements = Vec::with_capacity(n);
+        for item in items {
+            elements.push(match item {
+                Listed::One(e) => e,
+                Listed::List(items, at) => {
+                    let ty = of.as_mut().and_then(|(_, args)| args.first_mut());
+                    self.listed(items, ty, at)?
+                }
+            });
+        }
+        Ok(match of {
+            Some((ARRAY, [element, count])) => make("array", vec![element.clone(), count.clone(), list(element, elements, at)], at),
+            Some((_, [element, ..])) => list(element, elements, at),
+            _ => list(&Expr { kind: ExprKind::LeftOut, span: at }, elements, at),
+        })
     }
 
     /// `"bench" STRING block`: a proc with the name `bench "STRING"`, without parameters and with the result `Bool`, which `vow bench` runs. It does what the block does, if that calls
@@ -2120,6 +2203,12 @@ impl<'a> Parser<'a> {
             }
             Tok::Fn => self.lambda(),
             Tok::Proc => self.proc_expr(),
+            Tok::LBracket if self.lists.is_some() => {
+                self.enter()?;
+                let (items, at) = self.items()?;
+                self.leave();
+                self.listed(items, None, at)
+            }
             _ => self.fail("an expression"),
         }
     }

@@ -266,13 +266,11 @@ proc update(s: Model, m: Msg, ref input: draw.Input) -> ui.Step(Model, Msg) {
 
 // ----- The picture -----
 
-fn columns() -> vec.Vec(kit.Column) {
-  let v = vec.push(vec.new(kit.Column), kit.Column.column("Number", 90, true, true));
-  let v = vec.push(v, kit.Column.column("Program", 0, false, true));
-  let v = vec.push(v, kit.Column.column("User", 120, false, true));
-  let v = vec.push(v, kit.Column.column("CPU", 90, true, true));
-  vec.push(v, kit.Column.column("Memory", 110, true, true))
-}
+const COLUMNS: vec.Table(kit.Column, _) = [
+  kit.Column.column("Number", 90, true, true), kit.Column.column("Program", 0, false, true),
+  kit.Column.column("User", 120, false, true), kit.Column.column("CPU", 90, true, true),
+  kit.Column.column("Memory", 110, true, true)
+];
 
 fn size(kib: i64) -> Str {
   if kib < 10240 {
@@ -296,10 +294,9 @@ fn cell(d: draw.Draw(Msg), ref j: Job, column: i64) -> draw.Draw(Msg) {
 
 fn table(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
   let id = "jobs";
-  let cols = columns();
   let chosen = line_of(s, s.chosen, 0);
   let d = kit.table(
-    d, "jobs", "Programs", cols, s.sorted, fn(i) => Msg.sort(i), vec.len(s.shown), 36, 0, chosen,
+    d, "jobs", "Programs", COLUMNS, s.sorted, fn(i) => Msg.sort(i), vec.len(s.shown), 36, 0, chosen,
     fn(x) => Msg.choose(x.i),
     fn(d, from, to) => draw.each_in(
       d, "jobs", s.shown, from, to,
@@ -307,7 +304,7 @@ fn table(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
       fn(i, ref k) => (s.round * 1048576 + i) * 2 + (if i == chosen { 1 } else { 0 }),
       fn(d, i, ref k) => if 0 <= k && k < vec.len(s.jobs) {
         kit.row(
-          d, id, cols, i, 36, i == chosen, Msg.choose(i),
+          d, id, COLUMNS, i, 36, i == chosen, Msg.choose(i),
           fn(d, column) => cell(d, s.jobs[k], column)
         )
       } else {
@@ -316,7 +313,6 @@ fn table(d: draw.Draw(Msg), ref s: Model) -> draw.Draw(Msg) {
     ),
   );
   Str.drop(id);
-  kit.free_columns(cols);
   d
 }
 

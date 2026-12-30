@@ -1075,11 +1075,33 @@ fn vec.append(ghost T: Own, v: vec.Vec(T), w: vec.Vec(T)) -> vec.Sized(T, vec.le
   }
 }
 
-// A list `[a, b, c]` as the value of a `const` is made of these three. They are not run: the
-// compiler puts the elements into the program.
+// A list `[a, b, c]` as the value of a `const` is made of these. They are not run: the
+// compiler puts the elements into the program. Those with several elements are there because each call costs the
+// checkers memory, and the longest have a measure because they would unfold otherwise.
 fn vec.table_none(ghost T: Own) -> vec.Table(T, 0) { vec.new(T) }
 
 fn vec.table_one(ghost T: Own, x: T) -> vec.Table(T, 1) { vec.push(vec.new(T), x) }
+
+// `v` and `x` behind it. The type says the length after each element, so that nobody proves it from all pushes before.
+fn vec.table_and(ghost T: Own, ghost n: i64, v: vec.Table(T, n), x: T) -> vec.Table(T, n + 1)
+  where n < 4611686018427387904 {
+  vec.push(v, x)
+}
+
+fn vec.table_2(ghost T: Own, a: T, b: T) -> vec.Table(T, 2) { vec.table_and(vec.table_one(a), b) }
+
+fn vec.table_3(ghost T: Own, a: T, b: T, c: T) -> vec.Table(T, 3) {
+  vec.table_and(vec.table_2(a, b), c)
+}
+
+fn vec.table_4(ghost T: Own, a: T, b: T, c: T, d: T) -> vec.Table(T, 4) {
+  vec.table_and(vec.table_3(a, b, c), d)
+}
+
+fn vec.table_8(ghost T: Own, a: T, b: T, c: T, d: T, e: T, f: T, g: T, h: T) -> vec.Table(T, 8)
+  decreases 0 {
+  vec.table_and(vec.table_and(vec.table_and(vec.table_and(vec.table_4(a, b, c, d), e), f), g), h)
+}
 
 fn vec.table_join(
   ghost T: Own, ghost a: i64, ghost b: i64, v: vec.Table(T, a), w: vec.Table(T, b)
@@ -1087,6 +1109,37 @@ fn vec.table_join(
   where a < 4611686018427387904, b < 4611686018427387904 {
   let sized(out) = vec.append(v, w);
   out
+}
+
+fn vec.table_64(
+  ghost T: Own, a0: T, a1: T, a2: T, a3: T, a4: T, a5: T, a6: T, a7: T, b0: T, b1: T, b2: T, b3: T,
+  b4: T, b5: T, b6: T, b7: T, c0: T, c1: T, c2: T, c3: T, c4: T, c5: T, c6: T, c7: T, d0: T, d1: T,
+  d2: T, d3: T, d4: T, d5: T, d6: T, d7: T, e0: T, e1: T, e2: T, e3: T, e4: T, e5: T, e6: T, e7: T,
+  f0: T, f1: T, f2: T, f3: T, f4: T, f5: T, f6: T, f7: T, g0: T, g1: T, g2: T, g3: T, g4: T, g5: T,
+  g6: T, g7: T, h0: T, h1: T, h2: T, h3: T, h4: T, h5: T, h6: T, h7: T
+) -> vec.Table(T, 64) decreases 0 {
+  let v = vec.table_8(a0, a1, a2, a3, a4, a5, a6, a7);
+  let v = vec.table_join(v, vec.table_8(b0, b1, b2, b3, b4, b5, b6, b7));
+  let v = vec.table_join(v, vec.table_8(c0, c1, c2, c3, c4, c5, c6, c7));
+  let v = vec.table_join(v, vec.table_8(d0, d1, d2, d3, d4, d5, d6, d7));
+  let v = vec.table_join(v, vec.table_8(e0, e1, e2, e3, e4, e5, e6, e7));
+  let v = vec.table_join(v, vec.table_8(f0, f1, f2, f3, f4, f5, f6, f7));
+  let v = vec.table_join(v, vec.table_8(g0, g1, g2, g3, g4, g5, g6, g7));
+  vec.table_join(v, vec.table_8(h0, h1, h2, h3, h4, h5, h6, h7))
+}
+
+fn vec.table_array_from(
+  ghost T: Type, ghost n: i64, ref v: vec.Table(T, n), a: Array(T, n), i: i64
+) -> Array(T, n)
+  where 0 <= i, i <= n decreases n - i {
+  if i < vec.len(v) { vec.table_array_from(v, Array.set(a, i, v[i]), i + 1) } else { a }
+}
+
+// The same list as the value of a `const` that is an `Array`.
+fn vec.table_array(ghost T: Type, n: i64, v: vec.Table(T, n)) -> Array(T, n) where 0 < n {
+  let a = vec.table_array_from(v, Array.new(n, v[0]), 1);
+  vec.drop(v);
+  a
 }
 
 proc vec.clone_sized_with(ghost T: Own, ref v: vec.Vec(T), clone: proc(ref x: T) -> T) -> vec.Sized(
