@@ -1120,7 +1120,7 @@ fn vec.eq_from(
 }
 
 fn vec.eq(
-  ghost T: Own, ref a: vec.Vec(T), ref b: vec.Vec(T), eq: (ref a: T, ref b: T) -> Bool
+  ghost T: Own, ref a: vec.Vec(T), ref b: vec.Vec(T), eq: (ref a: T, ref b: T) -> Bool by std.Equal.eq
 ) -> Bool {
   if vec.len(a) == vec.len(b) { vec.eq_from(a, b, eq, 0) } else { false }
 }

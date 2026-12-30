@@ -159,7 +159,8 @@ proc list.clone_with(ghost T: Own, ref l: list.List(T), clone: proc(ref x: T) ->
 }
 
 fn list.eq(
-  ghost T: Own, ref a: list.List(T), ref b: list.List(T), eq: (ref a: T, ref b: T) -> Bool
+  ghost T: Own, ref a: list.List(T), ref b: list.List(T),
+  eq: (ref a: T, ref b: T) -> Bool by std.Equal.eq
 ) -> Bool {
   match a {
     nil => list.is_empty(b),

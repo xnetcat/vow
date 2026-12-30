@@ -1,8 +1,10 @@
 // Maps that keep their keys in order. `import "std/ordmap.vow";`
 //
-// `le(x, y)` says whether `x` comes before `y` or is the same key, as for `std/sort.vow`:
-// `sort.str_le` for strings. It is part of the type. Two keys are the same when each comes before the
-// other. It must be a total order; with another function nothing breaks, but keys are not found.
+// `ordmap.Map(K, V)`, which `ordmap.new()` gives, has its keys in the order of their type, the `std.Ord` of `K`
+// (LANGUAGE.md 5.14). `ordmap.Map(K, V, le)` and `ordmap.new(le)` have another order: `le(x, y)` says whether `x` comes
+// before `y` or is the same key, as for `std/sort.vow`. It is part of the type, and every other function reads it there:
+// `ordmap.set(m, key, value)`. Two keys are the same when each comes before the other. It must be a total order; with
+// another function nothing breaks, but keys are not found.
 //
 // Finding, adding and removing take O(log n) comparisons, whoever chose the keys. For keys that need no
 // order `std/map.vow` is faster.
@@ -130,7 +132,7 @@ type ordmap.Node(K: Own, V: Own) : Own {
   ),
 }
 
-type ordmap.Map(K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool) : Own {
+type ordmap.Map(K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool by std.Ord.le) : Own {
   map(
     nodes: vec.Vec(ordmap.Node(K, V)),
     // Numbers of nodes that are not in use, which are empty.
@@ -147,9 +149,9 @@ fn ordmap.empty(ghost K: Own, ghost V: Own) -> ordmap.Node(K, V) {
 }
 
 // An empty map, which has no memory yet.
-fn ordmap.new(ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool) -> ordmap.Map(
-  K, V, le
-) {
+fn ordmap.new(
+  ghost K: Own, ghost V: Own, le: (ref x: K, ref y: K) -> Bool by std.Ord.le
+) -> ordmap.Map(K, V, le) {
   ordmap.Map.map(K, V, le, vec.new(), vec.new(), 0, 0, 0)
 }
 
@@ -260,7 +262,9 @@ fn ordmap.upper(
 // The key at place `i` of node `j`, and its value: with
 // `n = vec.at(ordmap.Node(K, V), m.nodes, j)`, which is a place itself, they are `vec.at(K, n.keys, i)`
 // and `vec.at(V, n.values, i)`. `ordmap.read` gives them to a function.
-type ordmap.Place(K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool, m: ordmap.Map(K, V, le)) {
+type ordmap.Place(
+  K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool by std.Ord.le, m: ordmap.Map(K, V, le)
+) {
   absent,
   at(
     j: i64, i: i64, ghost jlo: 0 <= j, ghost jhi: j < vec.len(m.nodes), ghost lo: 0 <= i,
@@ -293,7 +297,7 @@ fn ordmap.is_at(
 
 // A place where `key` is.
 type ordmap.Found(
-  K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool, m: ordmap.Map(K, V, le), key: K
+  K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool by std.Ord.le, m: ordmap.Map(K, V, le), key: K
 ) {
   found(p: ordmap.Place(K, V, le, m), ghost is: ordmap.is_at(K, V, le, m, key, p)),
 }
@@ -421,7 +425,7 @@ fn ordmap.beside(
 
 // A place of which that is true.
 type ordmap.Beside(
-  K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool, m: ordmap.Map(K, V, le),
+  K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool by std.Ord.le, m: ordmap.Map(K, V, le),
   side: (ref x: K, ref key: K) -> Bool, next: Bool, key: K
 ) {
   beside(p: ordmap.Place(K, V, le, m), ghost is: ordmap.beside(K, V, le, m, side, next, key, p)),
@@ -930,7 +934,7 @@ fn ordmap.put_in(
 }
 
 // The map after `ordmap.insert`. `replaced`: the key was there, and comes back with the value it had.
-type ordmap.Inserted(K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool) : Own {
+type ordmap.Inserted(K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool by std.Ord.le) : Own {
   fresh(m: ordmap.Map(K, V, le)),
   replaced(m: ordmap.Map(K, V, le), key: K, old: V),
 }
@@ -1110,7 +1114,7 @@ fn ordmap.take_in(
   }
 }
 
-type ordmap.Removed(K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool) : Own {
+type ordmap.Removed(K: Own, V: Own, le: (ref x: K, ref y: K) -> Bool by std.Ord.le) : Own {
   missing(m: ordmap.Map(K, V, le)),
   removed(m: ordmap.Map(K, V, le), key: K, value: V),
 }

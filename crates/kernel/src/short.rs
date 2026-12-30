@@ -24,7 +24,7 @@ use vow_core::{Decl, Diag, FnKind, Form, Link, Mult, Name, Span, Term, TermRef};
 use crate::check::{Checker, Ctx, Mode, Pos, R};
 use crate::codes::*;
 use crate::globals::Kind;
-use crate::instances::{about, asked_of, instance, mark, Ready};
+use crate::instances::{about, asked_of, by_instance, instance, mark, Ready};
 use crate::laws::{Of, Param};
 use crate::needed::mentions;
 use crate::operators::{operand, operands, place_of, Before, EQUAL, SHOW};
@@ -44,7 +44,7 @@ pub(crate) fn left_out(args: &[(&TermRef, Span)]) -> usize {
     if !args.first().is_some_and(|(a, _)| matches!(&***a, Term::LeftOut { .. })) {
         return 0;
     }
-    args.iter().take_while(|(a, _)| matches!(&***a, Term::LeftOut { .. }) || mark(a).is_some()).count()
+    args.iter().take_while(|(a, _)| matches!(&***a, Term::LeftOut { .. }) || mark(a).is_some() || by_instance(a).is_some()).count()
 }
 
 /// Whether `t` is a call that leaves arguments out.
@@ -84,6 +84,8 @@ struct Call<'a> {
     found: Vec<Option<V>>,
     /// The terms for those that are members of an instance ([`crate::instances`]).
     members: Vec<Option<TermRef>>,
+    /// Which of them are functions of an instance for a parameter with a `by`.
+    instances: Vec<bool>,
     /// Which of them the type says that the call is expected to have.
     by_goal: Vec<bool>,
     /// The values of the arguments after them, as far as they were checked.
@@ -253,13 +255,14 @@ impl Checker<'_> {
             args,
             found: vec![None; m],
             members: vec![None; m],
+            instances: vec![false; m],
             by_goal: vec![false; m],
             rest: Vec::new(),
             mode,
             assembles,
         };
         // Which are shown by the type of an argument, and what the whole call has as its type.
-        // A member of an instance follows from the type before it, and from nothing else.
+        // A member of an instance follows from the type before it, or from that of its parameter, and from nothing else.
         let mut shown: Vec<bool> = args.iter().take(m).map(|(a, _)| mark(a).is_some()).collect();
         let mut t = ty.clone();
         for (i, (arg, _)) in args.iter().enumerate() {
@@ -287,6 +290,13 @@ impl Checker<'_> {
             *v = v.take().filter(|v| self.known(ctx, v).is_some());
         }
         let goal = goal.filter(|g| self.known(ctx, g).is_some());
+        // One with a `by` is what the others say, and the function of the instance when none of them says it. What runs is
+        // never read off the expected type.
+        for k in (0..m).filter(|k| by_instance(args[*k].0).is_some()) {
+            let ghost = self.parameter(ty, call.before(k)).is_some_and(|p| p.mult == Mult::Ghost);
+            call.instances[k] = !shown[k] && !(ghost && from_goal[k].is_some());
+            shown[k] |= call.instances[k];
+        }
         // `option.Option.some(3)` where an `option.Option(Month)` is expected: the argument alone would say `i64`.
         for (k, v) in from_goal.iter().enumerate().filter(|(k, _)| shown[*k]) {
             call.found[k] = v.clone().filter(|v| self.mentions_refinement(v));
@@ -332,7 +342,8 @@ impl Checker<'_> {
             let (span, am) = (args[k].0.span(), if dom.mult == Mult::Ghost { Mode::Ghost } else { mode });
             if let Some(member) = call.members.get(k).cloned().flatten() {
                 // A call of the member itself is replaced by one of what it is.
-                let e = if of_member { member } else { self.check_member(ctx, &member, &dom.ty, am)? };
+                let checked = of_member || by_instance(args[k].0).is_some();
+                let e = if checked { member } else { self.check_member(ctx, &member, &dom.ty, am)? };
                 first.push(e);
                 continue;
             }
@@ -346,7 +357,8 @@ impl Checker<'_> {
             }
             let written = self.quote(ctx, &v, span)?;
             // Nor does a program compute anything that its text does not say.
-            if am == Mode::Runtime && self.computes(&written) {
+            let function = matches!(&*dom.ty, Val::Pi(..));
+            if am == Mode::Runtime && self.computes(&written) && !(function && self.waits(&written)) {
                 let (name, shown) = (&dom.name, render(&written, &ctx.names));
                 let d = Diag::new(E_LEFT_OUT, span, format!("this call leaves out `{name}` and would compute it again: `{shown}`")).note(
                     format!("hint: {}, or give the value a name with a `let` before the first use of it", self.in_full(head, args.len())),
@@ -385,8 +397,22 @@ impl Checker<'_> {
     }
 
     /// Finds the members of instances among the arguments left out of `call` whose types are known.
-    fn members_of(&mut self, ctx: &Ctx, call: &mut Call) -> R<()> {
+    fn members_of(&mut self, ctx: &mut Ctx, call: &mut Call) -> R<()> {
         for k in 0..call.found.len() {
+            if let Some(of) = by_instance(call.args[k].0).filter(|_| call.instances[k]) {
+                if call.members[k].is_some() {
+                    continue;
+                }
+                call.found[k] = None;
+                let Some(p) = self.parameter(&call.ty, call.before(k)) else { return Err(()) };
+                if self.known(ctx, &p.ty).is_some() {
+                    let am = if p.mult == Mult::Ghost { Mode::Ghost } else { call.mode };
+                    let t = self.instance_argument(ctx, of, &p.ty, am)?;
+                    call.found[k] = Some(self.eval(ctx, &t));
+                    call.members[k] = Some(t);
+                }
+                continue;
+            }
             let Some(name) = mark(call.args[k].0) else { continue };
             if call.members[k].is_some() {
                 continue;
@@ -514,6 +540,40 @@ impl Checker<'_> {
             }
         });
         found
+    }
+
+    /// Whether the function `t` computes nothing before it is called, and nothing in a call that is the same in every call:
+    /// a comparison such as `sort.str_le` that the type of a map has can be passed again.
+    fn waits(&self, t: &TermRef) -> bool {
+        let mut body = t;
+        let mut own = 0;
+        while let Term::Lam { body: inner, .. } = &**body {
+            (body, own) = (inner, own + 1);
+        }
+        if own == 0 {
+            let (head, args) = spine(t);
+            return self.is_whole(head, args.len()) == Some(false) && args.iter().all(|(a, _)| !self.computes(a) || self.waits(a));
+        }
+        let mut waits = true;
+        walk(body, 0, &mut |n, depth| {
+            let whole = match n {
+                Term::Match { .. } => true,
+                Term::App { .. } => {
+                    let (head, args) = spine(n);
+                    self.is_whole(head, args.len()) == Some(true)
+                }
+                _ => false,
+            };
+            waits &= !whole || has_var_below(n, own + depth);
+        });
+        waits
+    }
+
+    /// Whether `args` arguments are all that the declared function `head` takes. `None` for anything else.
+    fn is_whole(&self, head: &Term, args: usize) -> Option<bool> {
+        let Term::Global { name, .. } = head else { return None };
+        let f = self.ev.g.get(name)?.decl.as_deref()?.fns().find(|f| *f.name == **name)?;
+        Some(f.params.len() <= args)
     }
 
     /// The parameter `name` of the proof that is argument `i` of `call`.
@@ -1195,4 +1255,11 @@ fn global_at(name: &str, span: Span) -> Term {
         Term::Global { name, .. } => Term::Global { name: name.clone(), span },
         t => t.clone(),
     }
+}
+
+/// Whether `t` mentions one of the `n` innermost variables.
+fn has_var_below(t: &Term, n: u32) -> bool {
+    let mut found = false;
+    walk(t, 0, &mut |t, k| found |= matches!(t, Term::Var { idx, .. } if idx.checked_sub(k).is_some_and(|j| j < n)));
+    found
 }

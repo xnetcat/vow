@@ -1096,6 +1096,10 @@ impl Scan<'_> {
                     self.i += 1;
                     self.bind(self.i - 1, role);
                 }
+                Tok::Ident(_) if !lambda && self.word(0, "by") && matches!(self.ahead(1), Tok::Ident(_)) => {
+                    self.contextual();
+                    self.path(UseKind::Path { variable: None });
+                }
                 _ => {
                     let start = self.i;
                     self.expr(false);

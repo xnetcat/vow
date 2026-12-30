@@ -237,17 +237,37 @@ Each has another one that ends in `_with` and takes a proc. `option.Option` and 
 `option.Owned.clone` and so on, which `derive` wrote.
 
 `std/hash.vow` has the hashes: `hash.add(h, x)` is the hash of what gave `h` and then the number `x`, and `hash.of_bool`, `of_float`,
-`of_vec`, `of_list`, `of_option` and `of_owned` those of values; a string has `table.hash_str`. They are made for keys of
-`table.Table(K, V)`, with `K.eq` and `K.hash` of a type `K` of your own, and depend on the secret of the process, so they are no use in
+`of_vec`, `of_list`, `of_option` and `of_owned` those of values; a string has `table.hash_str`. They depend on the secret of the process, so they are no use in
 a file. There is none for a map.
+
+`table.Table(K, V)` of `std/table.vow` is the hash map for keys of any type. `instance table.Key(K) by derive` says once how two keys are compared, hashed and copied, with the
+functions of `derive (eq, hash, clone)`, and `table.set`, `update`, `change`, `insert`, `remove`, `find` and `eq` take them from it. `i64`, `Bool` and `Str` have an instance.
+
+```vow
+import "std/hash.vow";
+import "std/table.vow";
+
+type Seat { of(row: i64, number: i64) } derive (eq, hash, clone)
+instance table.Key(Seat) by derive
+
+// prints: 2 12
+proc main() {
+  let t = table.set(table.new(Seat, i64), Seat.of(3, 4), 7);
+  let t = table.update(table.set(t, Seat.of(3, 5), 9), Seat.of(3, 4), 0, fn(n) => n + 5);
+  let found = match table.find(t, Seat.of(3, 4), table.Key.hash(Seat.of(3, 4))) { absent => 0, at(i) => t.values[i] };
+  print_line($"{table.len(t)} {found}");
+  table.free(t, fn(k) => Unit.unit, fn(n) => Unit.unit);
+}
+```
 
 ### `std/sort.vow`
 
-`sort.vec(T, v, le)` sorts a vector and `sort.array(T, n, a, le)` an `Array(T, n)`, in place, with a
+`sort.vec(v)` sorts a vector and `sort.array(a)` an `Array(T, n)` in the order of the type, its `std.Ord` (`instance std.Ord(D) by derive`), and
+`sort.vec(v, le)` by the comparison `le`. So do the other functions here that have an `le`. They sort in place, with a
 quicksort that turns into a heapsort when it makes no progress: O(n log n) comparisons whatever
 the input is, no memory but the stack, O(log n) of it. `le(x, y)` says whether `x` may stand before
 `y`, and borrows both. The order of elements that may stand before each other is not specified (the
-sort is not *stable*). `sort.stable(T, v, le)` keeps their order. It allocates nothing either and takes
+sort is not *stable*). `sort.stable(v)` keeps their order. It allocates nothing either and takes
 several times as long, because it merges in place: O(n log n) comparisons, O(n log n log n) exchanges. (To
 have both, sort with `sort.vec` by a number of the place last, with `sort.both`.) `sort.stable_sorted`
 gives the same proofs as `sort.sorted`.
@@ -268,7 +288,23 @@ sorts: `sort.vec_ordered(T, v, le, order, i, j)`, that `le(w[i], w[j])` for `w =
 `sort.vec_moves(T, v, le)`, that `w` has the length of `v` and its element at `i` is the one that `v` has at
 `place(i)`, no two from the same place; `sort.stable_ordered` and `sort.stable_moves`; and
 `sort.stable_keeps(T, v, le, order, i, j)`, that of two elements which may both stand before the other the one in
-front was in front, for up to 2^40 elements.
+front was in front, for up to 2^40 elements. For the order of the type they leave out `le` and `order`, which is `sort.type_order(T)`:
+
+```vow
+import "std/laws/sort.vow";
+import "std/sort.vow";
+import "std/vec.vow";
+
+// The elements are in order,
+fn in_order(ghost v: vec.Vec(Str), ghost i: i64, ghost j: i64) -> std.Ord.le(sort.vec(v)[i], sort.vec(v)[j])
+  where 0 <= i, i <= j, j < vec.len(sort.vec(v)) {
+  sort.vec_ordered(v, i, j)
+}
+// and each comes from a place of its own in `v`.
+fn same_ones(ref v: vec.Vec(Str)) -> sort.Moves(Str, v, sort.vec(v), fn(i) => sort.place(vec.len(v), sort.sorted(v).swaps, i)) {
+  sort.vec_moves(v)
+}
+```
 
 ```vow
 import "std/sort.vow";
@@ -346,9 +382,9 @@ proc main() {
 | Module | What it is | A step takes |
 |---|---|---|
 | `std/deque.vow` | `deque.Deque(T)`: a sequence with two open ends. | constant time, on average over many |
-| `std/heap.vow` | `heap.Heap(T, le)`: a queue that gives out the first one by an order. | O(log n) |
+| `std/heap.vow` | `heap.Heap(T)`, `heap.Heap(T, le)`: a queue that gives out the first one by the order of `T`, or by `le`. | O(log n) |
 | `std/set.vow`, `std/intset.vow` | `set.Set` of strings, `intset.Set` of numbers, on the table of the maps. | constant time, expected |
-| `std/ordmap.vow` | `ordmap.Map(K, V, le)`: a map in the order of its keys, a B-tree. | O(log n) |
+| `std/ordmap.vow` | `ordmap.Map(K, V)`, `ordmap.Map(K, V, le)`: a map in the order of its keys, a B-tree. | O(log n) |
 
 **`std/deque.vow`.** `push_back`, `push_front`, `pop_back` and `pop_front` (a `Popped` with the rest, the
 value and the new length, proved), `len`, `get`, `look`, `swap`, `fold`, `each`, `of_vec`, `to_vec`, `free`.
@@ -373,7 +409,8 @@ something), `union`, `intersection`, `difference`, `subset`, `same`, `fold`, `ea
 the key at the place that `find` gives is the one looked for (`ordmap.find_is`) and that the other four give one on their side of `k`
 (`ordmap.floor_is` and so on). For an `le` that is an order (`sort.i64_order`, `sort.str_order`) `std/laws/ordmap.vow` proves that no key is overlooked:
 `ordmap.items(m)` is a `lawseq.Seq` with the entries, and `ordmap.Right(m)` says that `m` was made by these functions. A law takes a `Right`; `right_new`, `set_right` and
-`update_right` give the one for the next map, as does the field `right` of `insert_is` and `ordcut.Without`.
+`update_right` give the one for the next map, as does the field `right` of `insert_is` and `ordcut.Without`. For a map in the order of the type of its keys the laws take
+what they need to know of the order from the instance, so `ordmap.get_set(m, key, value, start, right)` is a whole proof.
 
 | Function | Laws |
 |---|---|
@@ -396,8 +433,6 @@ import "std/heap.vow";
 import "std/intset.vow";
 import "std/ordmap.vow";
 
-fn le(a: i64, b: i64) -> Bool { a <= b }
-
 // prints: 9
 // prints: 3
 // prints: 2
@@ -409,21 +444,21 @@ proc main() {
   deque.free(d, fn(x) => Unit.unit);
 
   // The smallest first.
-  let h = heap.push(i64, le, heap.push(i64, le, heap.new(le), 7), 3);
+  let h = heap.push(heap.push(heap.new(i64), 7), 3);
   if 0 < vec.len(h.items) { print_line(h.items[0]) } else { Unit.unit };
-  heap.free(i64, le, h, fn(x) => Unit.unit);
+  heap.free(h, fn(x) => Unit.unit);
 
   let s = intset.add(intset.add(intset.add(intset.new(), 5), 6), 5);
   print_line(intset.len(s));
   intset.free(s);
 
   // From which amount on which price: the last step that is not above 70.
-  let m = ordmap.set(i64, i64, le, ordmap.new(le), 1, 2000);
-  let m = ordmap.set(i64, i64, le, ordmap.set(i64, i64, le, m, 50, 1500), 100, 1200);
+  let m = ordmap.set(ordmap.new(i64, i64), 1, 2000);
+  let m = ordmap.set(ordmap.set(m, 50, 1500), 100, 1200);
   let amount = 70;
-  let price = ordmap.read(i64, i64, i64, le, m, ordmap.floor(i64, i64, le, m, amount), fn(from, price) => price);
+  let price = ordmap.read(m, ordmap.floor(m, amount), fn(from, price) => price);
   match price { none => Unit.unit, some(p) => print_line(p) };
-  ordmap.free(i64, i64, le, m, fn(k) => Unit.unit, fn(v) => Unit.unit);
+  ordmap.free(m, fn(k) => Unit.unit, fn(v) => Unit.unit);
 }
 ```
 

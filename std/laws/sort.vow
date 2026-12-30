@@ -15,6 +15,24 @@ import "std/eq.vow";
 import "std/sort.vow";
 import "std/vec.vow";
 
+// The order of a type, `std.Ord`, is one for `sort.Preorder`. The laws here and in `std/laws/ordmap.vow` take it when a call
+// gives no other.
+fn sort.type_total(
+  ghost T: Own, ghost x: T, ghost y: T, ghost no: Eq(Bool, std.Ord.le(x, y), false)
+) -> Eq(Bool, std.Ord.le(y, x), true)
+  where T: std.Ord {
+  ghost let _ = std.Ord.le_total(x, y);
+  auto
+}
+
+fn sort.type_order(ghost T: Own) -> sort.Preorder(T, fn(ref x, ref y) => std.Ord.le(x, y))
+  where T: std.Ord {
+  sort.Preorder.preorder(
+    T, fn(ref x, ref y) => std.Ord.le(x, y), fn(x, y, ghost no) => sort.type_total(T, x, y, no),
+    fn(x, y, z, ghost xy, ghost yz) => std.Ord.le_trans(T, x, y, z, xy, yz)
+  )
+}
+
 // ----- Where an element came from -----
 
 // The position before the exchange of `i` and `j`, among `n`, of what is at `k` after it.
@@ -2994,13 +3012,17 @@ fn sort.sorted_moves(
   )
 }
 
-fn sort.vec_moves(ghost T: Own, ref v: vec.Vec(T), ghost le: sort.Compare(T)) -> sort.Moves(
+fn sort.vec_moves(
+  ghost T: Own, ref v: vec.Vec(T), ghost le: sort.Compare(T) by std.Ord.le
+) -> sort.Moves(
   T, v, sort.vec(T, v, le), fn(i) => sort.place(vec.len(v), sort.sorted(T, v, le).swaps, i)
 ) {
   sort.sorted_moves(T, v, le, sort.sorted(T, v, le))
 }
 
-fn sort.stable_moves(ghost T: Own, ref v: vec.Vec(T), ghost le: sort.Compare(T)) -> sort.Moves(
+fn sort.stable_moves(
+  ghost T: Own, ref v: vec.Vec(T), ghost le: sort.Compare(T) by std.Ord.le
+) -> sort.Moves(
   T, v, sort.stable(T, v, le),
   fn(i) => sort.place(vec.len(v), sort.stable_sorted(T, v, le).swaps, i)
 ) {
@@ -3009,8 +3031,8 @@ fn sort.stable_moves(ghost T: Own, ref v: vec.Vec(T), ghost le: sort.Compare(T))
 
 // The elements are in order,
 fn sort.vec_ordered(
-  ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T), ghost order: sort.Preorder(T, le),
-  ghost i: i64, ghost j: i64
+  ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T) by std.Ord.le,
+  ghost order: sort.Preorder(T, le) by sort.type_order, ghost i: i64, ghost j: i64
 ) -> Eq(
   Bool, le(vec.at(T, sort.vec(T, v, le), i, ilo, ihi), vec.at(T, sort.vec(T, v, le), j, jlo, jhi)),
   true
@@ -3026,8 +3048,8 @@ fn sort.vec_ordered(
 }
 
 fn sort.stable_ordered(
-  ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T), ghost order: sort.Preorder(T, le),
-  ghost i: i64, ghost j: i64
+  ghost T: Own, ghost v: vec.Vec(T), ghost le: sort.Compare(T) by std.Ord.le,
+  ghost order: sort.Preorder(T, le) by sort.type_order, ghost i: i64, ghost j: i64
 ) -> Eq(
   Bool,
   le(vec.at(T, sort.stable(T, v, le), i, ilo, ihi), vec.at(T, sort.stable(T, v, le), j, jlo, jhi)),
@@ -3180,8 +3202,8 @@ fn sort.sorted_keeps(
 
 // and `sort.stable` leaves of two elements that may both stand before the other the one in front that was in front.
 fn sort.stable_keeps(
-  ghost T: Own, ref v: vec.Vec(T), le: sort.Compare(T), ghost order: sort.Preorder(T, le), i: i64,
-  j: i64
+  ghost T: Own, ref v: vec.Vec(T), le: sort.Compare(T) by std.Ord.le,
+  ghost order: sort.Preorder(T, le) by sort.type_order, i: i64, j: i64
 ) -> sort.place(vec.len(v), sort.stable_sorted(T, v, le).swaps, i)
   < sort.place(vec.len(v), sort.stable_sorted(T, v, le).swaps, j)
   where ilo: 0 <= i, ihi: i < vec.len(sort.stable(T, v, le)), jlo: 0 <= j,

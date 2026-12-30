@@ -1,8 +1,8 @@
 // The hash table behind `std/map.vow` and `std/intmap.vow`, over any type of keys. A program
 // imports one of those; what it sees of this module are the names in the type of a map.
 //
-// A key is given together with its hash, and a comparison `eq` that says whether two keys are
-// the same. The hash functions take a secret that the process draws when it starts (see "The
+// `hash` gives the hash of a key, `eq` says whether two keys are the same and `copy` makes a key that is the same. A call
+// takes them from the type of the keys, its `table.Key`, when it does not give them: `table.set(t, key, value)`. The hash functions take a secret that the process draws when it starts (see "The
 // secret" below), so that whoever chooses the keys cannot choose ones that share a slot.
 //
 // What is proved: no access is out of bounds, everything is freed once, every function ends,
@@ -27,7 +27,7 @@ type table.Table(K: Own, V: Own) : Own {
 }
 
 // Where a key is: at `i`, or nowhere.
-type table.Place(K: Own, V: Own, eq: (ref a: K, ref b: K) -> Bool, t: table.Table(K, V), key: K) {
+type table.Place(K: Own, V: Own, eq: (ref a: K, ref b: K) -> Bool by table.Key.eq, t: table.Table(K, V), key: K) {
   absent,
   at(
     i: i64, ghost lo: 0 <= i, ghost khi: i < vec.len(t.keys), ghost vhi: i < vec.len(t.values),
@@ -139,7 +139,7 @@ fn table.slot_of(
 
 // Where `key` is, whose hash is `h`.
 fn table.find(
-  ghost K: Own, ghost V: Own, eq: (ref a: K, ref b: K) -> Bool, ref t: table.Table(K, V),
+  ghost K: Own, ghost V: Own, eq: (ref a: K, ref b: K) -> Bool by table.Key.eq, ref t: table.Table(K, V),
   ref key: K, h: i64
 ) -> table.Place(K, V, eq, t, key) {
   match table.slot_of(eq, t.keys, t.index, key, h) {
@@ -260,8 +260,8 @@ fn table.renumber(index: vec.Vec(i64), from: i64, to: i64, pos: i64, left: i64) 
 // Puts `value` at `key`, for values that may be copied. `copy` makes the key to keep when it
 // is a new one.
 fn table.set(
-  ghost K: Own, ghost V: Type, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool,
-  copy: (ref key: K) -> K, t: table.Table(K, V), ref key: K, value: V
+  ghost K: Own, ghost V: Type, hash: (ref key: K) -> i64 by table.Key.hash, eq: (ref a: K, ref b: K) -> Bool by table.Key.eq,
+  copy: (ref key: K) -> K by table.Key.clone, t: table.Table(K, V), ref key: K, value: V
 ) -> table.Table(K, V) {
   let h = hash(key);
   match table.slot_of(eq, t.keys, t.index, key, h) {
@@ -272,8 +272,8 @@ fn table.set(
 
 // Puts what `f` makes of the value at `key`, or of `start` when there is none, at `key`.
 fn table.update(
-  ghost K: Own, ghost V: Type, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool,
-  copy: (ref key: K) -> K, t: table.Table(K, V), ref key: K, start: V, f: (value: V) -> V
+  ghost K: Own, ghost V: Type, hash: (ref key: K) -> i64 by table.Key.hash, eq: (ref a: K, ref b: K) -> Bool by table.Key.eq,
+  copy: (ref key: K) -> K by table.Key.clone, t: table.Table(K, V), ref key: K, start: V, f: (value: V) -> V
 ) -> table.Table(K, V) {
   let h = hash(key);
   let used(pos, plo, phi, i) = table.slot_of(eq, t.keys, t.index, key, h) else {
@@ -285,8 +285,8 @@ fn table.update(
 
 // The same for values of any type: `f` gets the old value, if there is one.
 fn table.change(
-  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool,
-  copy: (ref key: K) -> K, t: table.Table(K, V), ref key: K, f: (old: option.Owned(V)) -> V
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64 by table.Key.hash, eq: (ref a: K, ref b: K) -> Bool by table.Key.eq,
+  copy: (ref key: K) -> K by table.Key.clone, t: table.Table(K, V), ref key: K, f: (old: option.Owned(V)) -> V
 ) -> table.Table(K, V) {
   let h = hash(key);
   match table.slot_of(eq, t.keys, t.index, key, h) {
@@ -303,7 +303,7 @@ type table.Inserted(K: Own, V: Own) : Own {
 
 // Puts `value` at `key`. When the key is there already, the one given goes to `drop`.
 fn table.insert(
-  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool,
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64 by table.Key.hash, eq: (ref a: K, ref b: K) -> Bool by table.Key.eq,
   drop: (key: K) -> Unit, t: table.Table(K, V), key: K, value: V
 ) -> table.Inserted(K, V) {
   let h = hash(key);
@@ -389,7 +389,7 @@ fn table.some_left(
 
 // Takes out key `i`, which the slot at `pos` is for. The last key takes its place.
 fn table.take(
-  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, t: table.Table(K, V), pos: i64, i: i64
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64 by table.Key.hash, t: table.Table(K, V), pos: i64, i: i64
 ) -> table.Removed(K, V)
   where 0 <= pos, pos < vec.len(t.index), ilo: 0 <= i, i < vec.len(t.keys) {
   let table(keys, values, index) = t;
@@ -411,7 +411,7 @@ fn table.take(
 }
 
 fn table.remove(
-  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool,
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64 by table.Key.hash, eq: (ref a: K, ref b: K) -> Bool by table.Key.eq,
   t: table.Table(K, V), ref key: K
 ) -> table.Removed(K, V) {
   match table.slot_of(eq, t.keys, t.index, key, hash(key)) {
@@ -601,8 +601,8 @@ fn table.eq_from(
 
 // Whether both have the same keys with the same values, in whatever order.
 fn table.eq(
-  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64, eq: (ref a: K, ref b: K) -> Bool,
-  same: (ref a: V, ref b: V) -> Bool, ref a: table.Table(K, V), ref b: table.Table(K, V)
+  ghost K: Own, ghost V: Own, hash: (ref key: K) -> i64 by table.Key.hash, eq: (ref a: K, ref b: K) -> Bool by table.Key.eq,
+  same: (ref a: V, ref b: V) -> Bool by std.Equal.eq, ref a: table.Table(K, V), ref b: table.Table(K, V)
 ) -> Bool {
   if table.len(a) == table.len(b) { table.eq_from(hash, eq, same, a, b, 0) } else { false }
 }
@@ -666,4 +666,31 @@ proc table.clone_with(
       table.Table.table(k, v, vec.clone(index, table.id))
     },
   }
+}
+
+// ----- What a type of keys has -----
+
+// Whether two keys are the same, the hash of a key, and another key that is the same. The functions with these parameters take
+// them from the type of the keys. Keys that are the same need the same hash: with others nothing breaks, but keys are not
+// found. `derive (eq, hash, clone)` gives such functions (LANGUAGE.md 5.8), and `instance table.Key(D) by derive` takes them.
+interface table.Key(K: Own) {
+  fn eq(ref a: K, ref b: K) -> Bool;
+  fn hash(ref a: K) -> i64;
+  fn clone(ref a: K) -> K;
+}
+
+instance table.Key(i64) {
+  fn eq(a, b) { table.same(a, b) }
+  fn hash(a) { table.mix(a) }
+  fn clone(a) { a }
+}
+instance table.Key(Bool) {
+  fn eq(a, b) { if a { b } else { !b } }
+  fn hash(a) { table.mix(if a { 1 } else { 0 }) }
+  fn clone(a) { a }
+}
+instance table.Key(Str) {
+  fn eq(a, b) { Str.eq(a, b) }
+  fn hash(a) { table.hash_str(a) }
+  fn clone(a) { Str.clone(a) }
 }

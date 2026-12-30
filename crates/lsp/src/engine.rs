@@ -798,7 +798,7 @@ impl Engine {
                 Some(d) if Rc::ptr_eq(&d.text, &file.text) || d.text == file.text => Some(None),
                 Some(d) => {
                     let same = import_section(&d.text) == import_section(&file.text)
-                        && names_operators(&d.text).is_some() == names_operators(&file.text).is_some();
+                        && names_operators(&d.text, file.library).is_some() == names_operators(&file.text, file.library).is_some();
                     same.then(|| Some(d.text.clone()))
                 }
                 // It was open, or it changed on disk.

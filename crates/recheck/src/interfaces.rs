@@ -613,7 +613,7 @@ where
 
     /// Whether `t` is the member `full` of the type `ty`: a parameter, or the function of an instance, which gets
     /// what it needs for the parameters of the type first. When the text does not say which type `ty` is, that is noted.
-    fn is_member_value(&mut self, t: &TermRef, ty: &TermRef, full: &str) -> bool {
+    pub(crate) fn is_member_value(&mut self, t: &TermRef, ty: &TermRef, full: &str) -> bool {
         let values = if is_of_values(full) { self.values_of(ty) } else { None };
         if matches!(&**t, Term::Lam { .. }) {
             // What is called is the member: `fn(a, b) => f(a, b)`, and for a refinement `f(a.self, b.self)` with that of the

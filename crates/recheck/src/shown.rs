@@ -267,7 +267,11 @@ where
         if args.len() == given.len() {
             return self.type_of(t);
         }
-        let (first, _) = self.left_out(&name, lists.len(), given.len());
+        let (first, facts) = self.left_out(&name, lists.len(), given.len());
+        let typed = first > 0 && given.first().zip(args.first()).is_some_and(|(e, ty)| self.same(e, ty));
+        if (typed || (first, facts) == (0, 0)) && self.may_leave_to_instance(&name, given.len()) {
+            return None;
+        }
         let places = self.written_places(&name, args.len());
         let (doms, ret) = self.parts_of(&name, args.len())?;
         let all = places.get(first).copied().unwrap_or(args.len());

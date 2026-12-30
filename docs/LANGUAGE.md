@@ -121,7 +121,7 @@ bench_decl   := "bench" STRING block
 where        := "where" condition,+
 condition    := (IDENT ":")? expr
 params       := "(" param,+ ")"
-param        := ("ghost" | "ref")? IDENT ":" expr
+param        := ("ghost" | "ref")? IDENT ":" expr ("by" PATH)?     -- `by` in a `fn`, `proc` or `type`: 5.14
 path         := IDENT ("." IDENT)*
 ```
 
@@ -404,7 +404,7 @@ other. `E2070` says what does not follow, and how the call is written in full. I
 arguments that would be right but hide something: one that is owned, which the call would take
 without a word, and one that exists at run time and whose value calls a function. With
 `size(n: i64, b: Box(n))` and `make(n: i64) -> Box(n)`, the call `size(make(slow(k)))` would compute
-`slow(k)` twice. Fields, arithmetic and variables are fine.
+`slow(k)` twice. Fields, arithmetic, variables and functions are fine: `ordmap.get(m, k, 0)` takes the comparison off the type of `m`.
 
 A lambda that is passed to a function may leave out the types of its parameters when the arguments
 before it say them, `vec.fold(v, 0, fn(sum, ref x) => sum + x)`; `ghost` and `ref` stay (`E2071`).
@@ -417,6 +417,7 @@ are written. Each argument of the first list may have one, those with a name and
 
 There are no default values. A default would be a value of the call that is not written there, a change of it would change calls without a word, and a
 call with fewer arguments already means that these follow from the others or are proved. A record of them does it: `Options.new() with { width = 80 }`.
+An argument that the *type* of the parameter decides is no such choice, and a call can leave it to the instance (5.14, `by`): `sort.vec(v)`.
 
 **Constants.** `const LIMIT: i64 = 4 * 1024;` declares a value with a name, which is used without `()`. The value is made of
 literals, operators, the numeric functions of `i64`, constructors and other constants (`E0127`), so it is known when the program is compiled, and `auto`
@@ -1584,6 +1585,47 @@ proc main() { print_line($"{least(4, 3)} {least(Seat.at(1, 2), Seat.at(0, 5)).ro
    checked in the same way. The function of another instance cannot stand there: it is for its own type and member only (`E1128`, `E2661`). A
    function of an instance is called without members, `Pair.Rank.le(p, q)`. Without
    `where` a function takes its operations as before, as named parameters (5.5): that is better where a second order is common.
+7. **Left to the instance.** `le: (ref a: T, ref b: T) -> Bool by std.Ord.le` in the parameters of a `fn`, `proc` or `type` takes an argument like any other, and a call
+   without it means `fn(ref a, ref b) => std.Ord.le(a, b)`. So `sort.vec(v)` sorts by the order of the type, `sort.vec(v, fn(a, b) => b <= a)` by another one, and
+   `ordmap.Map(Str, i64)` is the type of a map in the order of `Str`. After `by` stands a function of an interface, or a `fn` whose arguments all follow from its result, which the call
+   means then: `order: sort.Preorder(T, le) by sort.type_order` gives a law the laws of the order.
+   - A call leaves out all parameters with `by` or none. What it says already goes first: with `g` arguments it means what 3.7 says when that fits. Otherwise, for `n` parameters, `k` facts,
+     the first `m` that follow and `d` with a `by`, it leaves those out when `n - d - k <= g <= n - d` and `m` is 0 or the first argument is a type, as in `sort.vec(Str, v)`. When the first
+     argument is no type, it leaves out the first `m`, too, and `d` are the ones behind these.
+   - A parameter with `by` among the first `m` comes from the other arguments where they show it, so `ordmap.right_new()` takes the instance and a law about `m` the order of `m`. What the call is
+     expected to give decides it only for a `ghost` one. `ordmap.new()` where a map in another order is expected is an error (`E2002`), and never takes that order without a word.
+   - What stands there is checked like an argument that the program writes. A type without the instance is `E1128`. The parameter is no condition: `fn all(ghost T: Own, v: vec.Vec(T))` needs
+     `where T: std.Ord` to call `sort.vec(v)`.
+   - It is no default value (3.7): only the type of the parameter decides it, and there is one instance for a type. After `by` anything else is `E1122`. The files that call such a function do not need to
+     import the module of the interface; a file that calls one of the library `by` an interface of the operators has their module.
+
+```vow
+import "std/ordmap.vow";
+import "std/sort.vow";
+import "std/vec.vow";
+
+type Card { of(suit: i64, number: i64) } derive (cmp)
+instance std.Ord(Card) by derive
+
+fn count(cards: ordmap.Map(Card, i64), c: Card) -> ordmap.Map(Card, i64) {
+  ordmap.set(cards, c, ordmap.get(cards, c, 0) + 1)
+}
+
+// prints: 1 9
+// prints: 2 3
+// prints: 2 9
+// prints: 1 of 9
+// prints: 2 of 3
+proc main() {
+  let v = vec.push(vec.push(vec.push(vec.new(Card), Card.of(2, 9)), Card.of(1, 9)), Card.of(2, 3));
+  let v = sort.vec(v);
+  for c in v { print_line($"{c.suit} {c.number}"); }
+  vec.drop(v);
+  let m = count(count(count(ordmap.new(), Card.of(2, 3)), Card.of(1, 9)), Card.of(2, 3));
+  ordmap.each(m, proc(c, n) => print_line($"{n} of {c.number}"));
+  ordmap.free(m, fn(c) => Unit.unit, fn(n) => Unit.unit);
+}
+```
 
 **The interfaces of the library** are what operators call when the first operand is not a number. They are in `std/operators.vow`. A file that names one of
 them has that module without an import, so a program that needs none of them does not check their laws:
@@ -1630,7 +1672,7 @@ proc main() {
 }
 ```
 
-`interface`, `instance` and `law` are words only before a name at these places. `E1128` says that a type has no instance, and where to write it.
+`interface`, `instance`, `law` and `by` are words only at these places. `E1128` says that a type has no instance, and where to write it.
 
 ### 5.15 A function that runs as another
 
@@ -3283,7 +3325,7 @@ code is missing here):
 | `E1105` | A `const` with a value that is not known when the program is compiled |
 | `E1120` | An interface that is not about one type, asks for nothing, or has a member twice, without a name or without parameters, or a parameter twice |
 | `E1121` | Something that is no interface after `instance`, or after `T:` in a `where` |
-| `E1122` | `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it |
+| `E1122` | `where T: Name` for something that is no type parameter, or in a declaration that cannot ask for it; after `by` something else than the function of an interface or one whose arguments follow from its result |
 | `E1123` | An instance for something that is no type, for only some of the types that a type with parameters makes, or for an owned type when the interface is for `T: Type`; one of `std.Ord` and the like for a refinement |
 | `E1124` | An instance that is neither in the file of its interface nor in that of its type |
 | `E1125` | A second instance of an interface for a type |

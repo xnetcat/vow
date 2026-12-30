@@ -921,7 +921,9 @@ fn every_changed_word_is_a_difference() {
                 let lambda = before.rfind(['(', ')']).is_some_and(|i| before[i..].starts_with('(') && before[..i].ends_with("fn"));
                 // What `derive` writes is compared as declarations of its own.
                 let derive = before.trim_end_matches(|c| c != '(').trim_end_matches(['(', ' ']).ends_with("derive");
-                if after.starts_with(':') || lambda || derive {
+                // Nor is the function behind `by` in the declaration: it is compared where a call leaves it to the instance.
+                let by = before.rfind(" by ").is_some_and(|i| before[i + 4..].chars().all(|c| c.is_alphanumeric() || "._".contains(c)));
+                if after.starts_with(':') || lambda || derive || by {
                     continue;
                 }
                 let Some(to) = changed(word, &words, i) else { continue };
@@ -2657,4 +2659,44 @@ fn numbers_of_32_bits() {
     }
     let others: Vec<Vec<&str>> = cases.iter().map(|c| c.1.iter().map(String::as_str).collect()).collect();
     pairs_in(library, &cases.iter().zip(&others).map(|(c, o)| (c.0.as_str(), o.as_slice())).collect::<Vec<_>>());
+}
+
+/// A call that leaves an argument to the instance: the text does not say which function that is, so it is compared with what
+/// stands behind `by` and with the type in the parameter.
+#[test]
+fn arguments_that_an_instance_gives() {
+    let given = "interface Rank(T: Own) { fn le(ref a: T, ref b: T) -> Bool; fn ge(ref a: T, ref b: T) -> Bool; law self(a: T) -> le(a, a); }
+instance Rank(i64) { fn le(a, b) { a <= b } fn ge(a, b) { b <= a } }
+instance Rank(Bool) { fn le(a, b) { true } fn ge(a, b) { true } }
+type Box(T: Own, le: (ref a: T, ref b: T) -> Bool by Rank.le) : Own { box(v: vec.Vec(T)) }
+type Laws(T: Own, le: (ref a: T, ref b: T) -> Bool) { laws(ghost self: (a: T) -> le(a, a)) }
+fn laws(ghost T: Own) -> Laws(T, fn(ref a, ref b) => Rank.le(a, b)) where T: Rank { Laws.laws(T, fn(ref a, ref b) => Rank.le(a, b), fn(a) => Rank.self(a)) }
+fn first(ghost T: Own, ref v: vec.Vec(T), i: i64, le: (ref a: T, ref b: T) -> Bool by Rank.le) -> Bool { 0 <= i && 0 < vec.len(v) && le(v[0], v[0]) }
+fn law(ghost T: Own, ghost le: (ref a: T, ref b: T) -> Bool by Rank.le, ghost l: Laws(T, le) by laws, ghost x: T) -> le(x, x) { ghost let h = l.self(x); auto }
+";
+    let with = |tail: &str| format!("{given}{tail}");
+    let cases: [(&str, &[(&str, &str)]); 6] = [
+        ("fn f(b: Box(i64)) -> Box(i64) { b }", &[
+            ("fn f(b: Box(i64)) -> Box(i64) { b }", "fn f(b: Box(Bool)) -> Box(i64) { b }"),
+            ("fn f(b: Box(i64)) -> Box(i64) { b }", "fn f(b: Box(i64, fn(a, b) => b <= a)) -> Box(i64) { b }"),
+            ("Bool by Rank.le) : Own", "Bool by Rank.ge) : Own"),
+        ]),
+        ("fn f(ghost T: Own, b: Box(T)) -> Box(T) where T: Rank { b }", &[("b: Box(T)) -> Box(T)", "b: Box(T)) -> Box(i64)")]),
+        // A call in a statement, with the type of the elements and without.
+        ("fn f(ref v: vec.Vec(i64)) -> i64 where first(v, 1) { 1 }", &[
+            ("first(v, 1) {", "first(v, 2) {"),
+            ("first(v, 1) {", "first(v, 1, fn(a, b) => b <= a) {"),
+            ("i: i64, le: (ref a: T, ref b: T) -> Bool by Rank.le", "i: i64, le: (ref a: T, ref b: T) -> Bool by Rank.ge"),
+        ]),
+        ("fn f(ref v: vec.Vec(i64)) -> i64 where first(i64, v, 1) { 1 }", &[("first(i64, v, 1) {", "first(Bool, v, 1) {")]),
+        // A function whose arguments follow from the parameter.
+        ("fn f(x: i64) -> Eq(Eq(Bool, Rank.le(x, x), true), law(i64, x), law(i64, x)) { refl(Eq(Bool, Rank.le(x, x), true), law(i64, x)) }", &[(
+            "law(i64, x), law(i64, x)) {",
+            "law(i64, x), law(i64, 3)) {",
+        )]),
+        ("fn f(x: i64) -> i64 { let b: Box(i64) = Box.box(vec.new()); let box(v) = b; vec.drop(v); x }", &[]),
+    ];
+    for (tail, others) in cases {
+        changes(&with(tail), others);
+    }
 }

@@ -436,6 +436,11 @@ where
         }
         if let Term::Global { name, .. } = &*f {
             let (first, facts) = self.left_out(name, lists.len(), args.len());
+            let typed = first > 0 && args.first().is_some_and(|a| may_be_type(m, ctx, a));
+            if (typed || (first, facts) == (0, 0)) && self.may_leave_to_instance(name, args.len()) {
+                // Which function that is depends on the types.
+                return Some(hole());
+            }
             if !self.fit(&names, name, first) {
                 return None;
             }
@@ -453,6 +458,16 @@ where
             }
         }
         Some(apps(f, &args))
+    }
+}
+
+/// Whether `t` can be a type: everything but a value that is seen to be one.
+fn may_be_type(m: &Machine, ctx: &Ctx, t: &TermRef) -> bool {
+    match &*spine(t).0 {
+        Term::Global { name, .. } => m.g.get(name).is_none_or(|g| !matches!(g.kind, Kind::Ctor { .. })),
+        Term::Var { idx, .. } => ctx.get(*idx).is_none_or(|e| matches!(&*e.ty, Term::Type { .. } | Term::Own { .. } | Term::Hole { .. })),
+        Term::Lam { .. } | Term::Int { .. } | Term::Str { .. } => false,
+        _ => true,
     }
 }
 

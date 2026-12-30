@@ -23,6 +23,7 @@
 
 use std::rc::Rc;
 
+use vow_core::builtins::LEFT_BY;
 use vow_core::{Decl, Diag, FnDecl, FnKind, MemberOf, Mult, Name, Span, Term, TermRef};
 
 use crate::check::{Checker, Ctx, Mode, Pos, R};
@@ -45,6 +46,14 @@ const MOST_SHOWN: usize = 60;
 pub(crate) fn mark(t: &Term) -> Option<&Name> {
     match t {
         Term::Field { scrut, field, .. } if matches!(**scrut, Term::LeftOut { .. }) => Some(field),
+        _ => None,
+    }
+}
+
+/// What stands for the argument `t` that a call leaves to an instance: a parameter with a `by`.
+pub(crate) fn by_instance(t: &Term) -> Option<&TermRef> {
+    match t {
+        Term::Field { scrut, field, .. } if **field == *LEFT_BY => Some(scrut),
         _ => None,
     }
 }
@@ -383,6 +392,24 @@ impl Checker<'_> {
         Ok(t)
     }
 
+    /// Checks `of`, which stands for an argument that a call leaves to an instance, for a parameter of the type `dom`. The
+    /// text of the program does not have it, so what is wrong with it is said of the call.
+    #[inline(never)]
+    pub(crate) fn instance_argument(&mut self, ctx: &mut Ctx, of: &TermRef, dom: &V, mode: Mode) -> R<TermRef> {
+        let before = self.diags.len();
+        let checked = self.apart(|me| me.check(ctx, of, dom, mode, Pos::Other));
+        if checked.is_err() {
+            let mut called = of;
+            while let Term::Lam { body, .. } = &**called {
+                called = body;
+            }
+            if let (Term::Global { name, .. }, Some(d)) = (spine(called).0, self.diags.get_mut(before)) {
+                d.notes.push(format!("the call leaves an argument out, which is what `{name}` is for its type; hint: give another one"));
+            }
+        }
+        checked
+    }
+
     /// Argument `i` of a call, whose parameter is `(mult, name, dom)`, when it is elaborated already or a member.
     #[inline(never)]
     pub(crate) fn member_argument(
@@ -556,7 +583,9 @@ impl Checker<'_> {
             }
             Val::Neu(Head::Global(d), sp) => {
                 let of = if sp.is_empty() { d.to_string() } else { format!("{d}(..)") };
-                format!("hint: write `instance {interface}({of}) {{ .. }}` in the file of `{d}` or in that of `{interface}`, before this")
+                format!(
+                    "hint: write `instance {interface}({of}) by derive`, or with the functions between `{{` and `}}`, in the file of `{d}` or in that of `{interface}`, before this"
+                )
             }
             _ => "hint: only a type with a name has instances; declare one around this".to_string(),
         };
