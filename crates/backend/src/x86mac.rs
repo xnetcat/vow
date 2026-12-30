@@ -570,6 +570,7 @@ fn translated(asm: &mut Asm, uses: &Uses, records: &Records, threads: Option<&Th
         counts: None,
         workers: crate::Workers::default(),
         memory: Some((HEAP.into(), SPACE as i64)),
+        shuffle: false,
     };
     let mut rt = a64rt::Runtime::new(&mut code, way, uses, false, records);
     for (op, _) in &operations {

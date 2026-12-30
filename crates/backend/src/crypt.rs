@@ -22,19 +22,8 @@ pub(crate) mod a64;
 pub(crate) mod x86;
 
 use crate::opt::for_each_child_mut;
-use vow_ir::processor::{AES, FOLD, SHA1, SHA256, SHA512, SHUFFLE};
+use vow_ir::processor::SHUFFLE;
 use vow_ir::{Expr, PrimOp, Program, SysOp};
-
-/// The bit that `op` needs.
-fn needs(op: SysOp) -> i64 {
-    match op {
-        SysOp::Digest => SHA256,
-        SysOp::Digest1 => SHA1,
-        SysOp::Digest512 => SHA512,
-        SysOp::Fold => FOLD,
-        _ => AES,
-    }
-}
 
 /// The rounds of AES with a key of 32 bytes.
 const MOST_ROUNDS: i64 = 14;

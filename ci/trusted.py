@@ -114,7 +114,7 @@ def main():
     print(f"axioms: {len(axioms)} {by_file}")
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     table = (ROOT / "crates/lower/src/quick.rs").read_text().split("const TABLE: &[Quick] = &[\n")[1].split("\n];")[0]
-    quick = len(re.findall(r'"[\w.]+"(?:, runtime:|, \w+, SysOp::)', table))
+    quick = len(re.findall(r'(?:Quick \{ name: |hash\()"[\w.]+"', table))
     print(f"functions that run in another way on some processors: {quick}")
     wanted = {
         "docs/TRUST.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]

@@ -151,6 +151,19 @@ impl SysOp {
     pub fn is_instruction(self) -> bool {
         self >= SysOp::Processor
     }
+
+    /// The bit of [`processor`] that says whether there are the instructions this is made of. 0 for one that needs none. Who asks before
+    /// the operation and the operation itself both take it from here.
+    pub fn needs(self) -> i64 {
+        match self {
+            SysOp::Cipher | SysOp::Multiply => processor::AES,
+            SysOp::Digest => processor::SHA256,
+            SysOp::Digest1 => processor::SHA1,
+            SysOp::Digest512 => processor::SHA512,
+            SysOp::Fold => processor::FOLD,
+            _ => 0,
+        }
+    }
 }
 
 /// The description of a program for [`SysOp::Spawn`], in words of 8 bytes: the number of words; the index `e` of the first one for

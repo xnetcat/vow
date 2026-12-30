@@ -1,6 +1,8 @@
 //! The operations that are instructions for cryptography: the interpreter's against published examples, and native code against the interpreter.
 
 mod common;
+#[path = "common/processor.rs"]
+mod processor_here;
 use common::*;
 use vow_ir::processor;
 
@@ -11,7 +13,7 @@ const STATE: i64 = 4432;
 const DATA: i64 = 8192;
 
 /// What the processor has when it has all of these instructions.
-const ALL: i64 = processor::AES | processor::SHA256 | processor::SHA1 | processor::SHA512 | processor::FOLD;
+const ALL: i64 = processor::AES | processor::SHA256 | processor::SHA1 | processor::SHA512 | processor::FOLD | processor::SHUFFLE;
 
 /// Bytes in the memory before the operation, the operation, and which bytes are printed after its result.
 struct Case {
@@ -61,6 +63,11 @@ impl Case {
         (self.shows.1 as usize).div_ceil(8)
     }
 
+    /// How many steps of the program it takes, each of which is inside of the one before.
+    fn steps(&self) -> usize {
+        1 + 2 * self.words() + self.before.iter().map(|(_, b)| b.len().div_ceil(8)).sum::<usize>()
+    }
+
     /// The result and the words of a processor without the instructions: an error, and nothing has changed.
     fn refused(&self) -> Vec<i64> {
         let mut shown = vec![OLD; 8 * self.words()];
@@ -79,7 +86,7 @@ impl Case {
     }
 }
 
-/// The operations, and the bit that says whether the processor has them.
+/// The operations, and the bit that says whether the processor has them: written here again, and compared with `SysOp::needs`.
 const OPS: [(SysOp, i64); 6] = [
     (SysOp::Cipher, processor::AES),
     (SysOp::Multiply, processor::AES),
@@ -220,7 +227,10 @@ fn published_examples() {
 fn same(what: &str, cases: &[Case], got: &[i64], want: &[i64]) {
     assert_eq!(got.len(), want.len(), "{what}");
     let names = |there: bool| {
-        let of = OPS.iter().filter(|(_, bit)| (got[0] & bit != 0) == there).map(|(op, _)| format!("{op:?}"));
+        let of = OPS
+            .iter()
+            .filter(|(op, bit)| (got[0] & bit != 0) == there && cases.iter().any(|c| c.op == *op))
+            .map(|(op, _)| format!("{op:?}"));
         let names = of.collect::<Vec<_>>().join(", ");
         if names.is_empty() {
             "none".to_string()
@@ -301,12 +311,39 @@ fn native_code_does_what_the_interpreter_does() {
     for kind in [-1, 3, i64::MIN, i64::MAX] {
         cases.push(fold(1, 0, some(64), kind));
     }
-    let p = program(&cases);
+    for (op, bit) in OPS {
+        assert_eq!(op.needs(), bit, "{op:?}");
+    }
+    // One program for all of them would be an expression so deep that the thread of a test on Windows has no stack left to free it.
+    const MOST: usize = 1000;
+    let mut rest = &cases[..];
+    while !rest.is_empty() {
+        let mut steps = 0;
+        let fits = |c: &&Case| {
+            steps += c.steps();
+            steps <= MOST
+        };
+        let n = rest.iter().take_while(fits).count().max(1);
+        let (some, more) = rest.split_at(n);
+        the_same_everywhere(some);
+        rest = more;
+    }
+}
+
+fn the_same_everywhere(cases: &[Case]) {
+    let p = program(cases);
     let want = here(&p);
     assert_eq!(want[0], 0, "the interpreter's processor has none");
     for mode in NATIVE_MODES {
         let got = lines(&run_elf(&emit_native(&p, mode).expect("emit")).expect("run").0);
-        same(&format!("{mode:?}"), &cases, &got, &want);
+        // A program without vectors does not ask x86-64 for AVX2. `crates/cli/tests/quick.rs` looks at `SHUFFLE`.
+        let has = processor_here::has(&vow_backend::Options { optimize: mode.0, bounds_checks: mode.1, ..Default::default() });
+        assert_eq!(
+            got[0] & !processor::SHUFFLE,
+            has & !processor::SHUFFLE,
+            "{mode:?}: the program and the system say what the processor has"
+        );
+        same(&format!("{mode:?}"), cases, &got, &want);
     }
     // The other processor in an emulator, which has all of the instructions.
     if !host().arm64() {
@@ -318,8 +355,8 @@ fn native_code_does_what_the_interpreter_does() {
                 break;
             };
             let got = lines(&out);
-            assert_eq!(got[0] & ALL, ALL, "the emulator has the instructions");
-            same(&format!("ARM64, optimize: {optimize}"), &cases, &got, &want);
+            assert_eq!(got[0], if optimize { ALL } else { ALL & !processor::SHUFFLE }, "the emulator has the instructions");
+            same(&format!("ARM64, optimize: {optimize}"), cases, &got, &want);
         }
     }
     // In WebAssembly nobody has them, but for `shuffle` where vectors are vectors, and the module asks nobody.
@@ -331,7 +368,7 @@ fn native_code_does_what_the_interpreter_does() {
             let out = lines(&run_wasm_batch(&[module])[0].as_ref().expect("run").output);
             let has = if optimize && vectors != vow_backend::Vectors::Off { processor::SHUFFLE } else { 0 };
             assert_eq!(out[0], has);
-            same(&format!("WebAssembly, optimize: {optimize}, vectors: {vectors:?}"), &cases, &out, &want);
+            same(&format!("WebAssembly, optimize: {optimize}, vectors: {vectors:?}"), cases, &out, &want);
         }
     }
 }

@@ -104,10 +104,16 @@ fn halve(asm: &mut Asm, reg: u8, by: u8) {
 
 /// Before `main` and any other thread. `cpuid` writes `rbx`, where `x86.rs` has how far the memory can grow.
 pub(crate) fn emit_detect(asm: &mut Asm) {
+    detect(asm, &|asm| asm.bytes(&[0x0F, 0xA2]));
+}
+
+/// `cpuid`: the instruction, or what a test has in its place.
+fn detect(asm: &mut Asm, cpuid: &dyn Fn(&mut Asm)) {
     let no = asm.label();
     mov_r_rm(asm, R9, Rm::R(RBX));
     asm.bytes(&[0x45, 0x31, 0xC0]); // xor r8d, r8d: the answer
-    asm.bytes(&[0xB8, 1, 0, 0, 0, 0x0F, 0xA2]); // mov eax, 1 ; cpuid
+    asm.bytes(&[0xB8, 1, 0, 0, 0]); // mov eax, 1
+    cpuid(asm);
     asm.bytes(&[0x89, 0xC8]); // mov eax, ecx
     let need = 1 << 1 | 1 << 9 | 1 << 19; // PCLMULQDQ, SSSE3 and SSE4.1
     asm.bytes(&[0x25]); // and eax, need
@@ -117,10 +123,12 @@ pub(crate) fn emit_detect(asm: &mut Asm) {
     asm.jcc(CC_NE, no);
     asm.bytes(&[0xC1, 0xE9, 25, 0x83, 0xE1, 1]); // shr ecx, 25 ; and ecx, 1: AES
     asm.bytes(&[0x44, 0x8D, 0x41, FOLD as u8]); // lea r8d, [rcx + FOLD]
-    asm.bytes(&[0x31, 0xC0, 0x0F, 0xA2]); // xor eax, eax ; cpuid: the highest leaf
+    asm.bytes(&[0x31, 0xC0]); // xor eax, eax: the highest leaf
+    cpuid(asm);
     asm.bytes(&[0x83, 0xF8, 7]); // cmp eax, 7
     asm.jcc(CC_L, no);
-    asm.bytes(&[0xB8, 7, 0, 0, 0, 0x31, 0xC9, 0x0F, 0xA2]); // mov eax, 7 ; xor ecx, ecx ; cpuid
+    asm.bytes(&[0xB8, 7, 0, 0, 0, 0x31, 0xC9]); // mov eax, 7 ; xor ecx, ecx
+    cpuid(asm);
     asm.bytes(&[0x89, 0xD8]); // mov eax, ebx
     asm.bytes(&[0xC1, 0xE8, 29, 0x83, 0xE0, 1]); // shr eax, 29 ; and eax, 1: SHA
     asm.bytes(&[0x6B, 0xC0, (SHA1 | SHA256) as u8]); // imul eax, eax, ..
@@ -131,7 +139,8 @@ pub(crate) fn emit_detect(asm: &mut Asm) {
     asm.bytes(&[0x81, 0xFB]); // cmp ebx, both
     asm.bytes(&both.to_le_bytes());
     asm.jcc(CC_NE, no);
-    asm.bytes(&[0xB8, 1, 0, 0, 0, 0x0F, 0xA2]); // mov eax, 1 ; cpuid
+    asm.bytes(&[0xB8, 1, 0, 0, 0]); // mov eax, 1
+    cpuid(asm);
     asm.bytes(&[0x0F, 0xBA, 0xE1, 27]); // bt ecx, 27: OSXSAVE
     asm.jcc(CC_AE, no);
     asm.bytes(&[0x31, 0xC9, 0x0F, 0x01, 0xD0]); // xor ecx, ecx ; xgetbv
@@ -155,7 +164,7 @@ pub(crate) fn emit_operation(asm: &mut Asm, op: SysOp) {
     }
     let there = asm.label();
     enc(asm, false, false, &[0xF6], 0, HAS); // test byte [HAS], ..
-    asm.bytes(&[super::needs(op) as u8]);
+    asm.bytes(&[op.needs() as u8]);
     asm.jcc(CC_NE, there);
     mov_r_imm(asm, RAX, -ENOSYS, false);
     asm.bytes(&[RET]);
@@ -741,6 +750,43 @@ fn fold(asm: &mut Asm) {
 mod tests {
     use super::*;
     use crate::x86::elf_with_bss;
+    use vow_ir::processor::AES;
+
+    /// Ends the program with 0, or at `bad` with 1, and says which it was. `after`: how many bytes of memory there are behind the page of the runtime.
+    fn passes(name: &str, mut asm: Asm, bad: Label, after: u64) -> bool {
+        for status in [0, 1] {
+            mov_r_imm(&mut asm, RDI, status, false);
+            mov_r_imm(&mut asm, RAX, 60, false); // exit
+            asm.bytes(&[0x0F, 0x05]);
+            if status == 0 {
+                asm.bind(bad);
+            }
+        }
+        let page = PROCESSOR as u64 & !0xFFF;
+        let file = std::env::temp_dir().join(format!("vow-{name}-{}", std::process::id()));
+        std::fs::write(&file, elf_with_bss(&asm.finish().unwrap(), Some((page, 0x1000 + after)))).unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // Another test may start a process while the file is open for writing.
+        let status = loop {
+            match std::process::Command::new(&file).status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::yield_now(),
+                other => break other.unwrap(),
+            }
+        };
+        std::fs::remove_file(&file).unwrap();
+        match status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            _ => panic!("{name}: {status}"),
+        }
+    }
+
+    /// Goes to `bad` when `reg` is another number.
+    fn is(asm: &mut Asm, reg: Rm, want: i64, bad: Label) {
+        mov_r_imm(asm, RAX, want, false);
+        enc(asm, true, false, &[0x39], RAX, reg);
+        asm.jcc(CC_NE, bad);
+    }
 
     /// What `x86.rs` keeps in registers all the time is there after the question what the processor has.
     #[test]
@@ -753,30 +799,93 @@ mod tests {
         emit_detect(&mut asm);
         let bad = asm.label();
         for (r, k) in KEPT.into_iter().zip(1..) {
-            mov_r_imm(&mut asm, RAX, k << 40, false);
-            enc(&mut asm, true, false, &[0x39], RAX, Rm::R(r));
+            is(&mut asm, Rm::R(r), k << 40, bad);
+        }
+        assert!(passes("question", asm, bad, 0));
+    }
+
+    /// The answer for every processor that has some of these and lacks others, which no single machine shows.
+    #[test]
+    fn what_is_missing_is_not_said_to_be_there() {
+        if !std::is_x86_feature_detected!("avx2") {
+            eprintln!("skipped: the processor has no AVX2, and `xgetbv` is asked for real");
+            return;
+        }
+        // The bits of leaf 1 in ecx, and of leaf 7 in ebx.
+        const FIRST: [u8; 5] = [1, 9, 19, 25, 27]; // PCLMULQDQ, SSSE3, SSE4.1, AES, OSXSAVE
+        const SEVENTH: [u8; 3] = [5, 8, 29]; // AVX2, BMI2, SHA
+        let mut asm = Asm::default();
+        let bad = asm.label();
+        for case in 0..512_u32 {
+            let bit = |i: usize| case >> i & 1 != 0;
+            let sum = |bits: &[u8], from: usize| bits.iter().enumerate().fold(0_i64, |s, (i, b)| s | i64::from(bit(from + i)) << b);
+            let highest = if bit(8) { 7 } else { 1 };
+            detect(&mut asm, &|asm| {
+                let (other, zero, end) = (asm.label(), asm.label(), asm.label());
+                number(asm, COMPARE, RAX, 1);
+                asm.jcc(CC_NE, other);
+                mov_r_imm(asm, RCX, sum(&FIRST, 0), false);
+                mov_r_imm(asm, RBX, -1, false);
+                asm.jmp(end);
+                asm.bind(other);
+                number(asm, COMPARE, RAX, 7);
+                asm.jcc(CC_NE, zero);
+                mov_r_imm(asm, RCX, -1, false);
+                mov_r_imm(asm, RBX, sum(&SEVENTH, 5), false);
+                asm.jmp(end);
+                asm.bind(zero);
+                mov_r_imm(asm, RAX, highest, false);
+                asm.bind(end);
+            });
+            let [carries, bytes, blends, aes, saved, avx2, bmi2, sha] = std::array::from_fn(bit);
+            let some = carries && bytes && blends;
+            let more = some && highest == 7;
+            let has = [(some, FOLD), (some && aes, AES), (more && sha, SHA1 | SHA256), (more && avx2 && bmi2 && saved, SHA512)];
+            let want = has.iter().filter(|(there, _)| *there).fold(0, |all, (_, bit)| all | bit);
+            is(&mut asm, HAS, want, bad);
+        }
+        assert!(passes("missing", asm, bad, 0));
+    }
+
+    /// The words of SHA-512 say what the message was. They stay neither on the stack nor in registers.
+    #[test]
+    fn nothing_of_a_message_stays() {
+        if !(std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("bmi2")) {
+            eprintln!("skipped: the processor has no instructions for this");
+            return;
+        }
+        let memory = (PROCESSOR as i64 & !0xFFF) + 0x1000;
+        // Three blocks: two at once, and one alone.
+        let data: Vec<u8> = (0..384_u32).map(|i| (i * 7 + 3) as u8).collect();
+        let mut state: Vec<u8> = (0..64_u32).map(|i| (i * 11 + 5) as u8).collect();
+        let mut asm = Asm::default();
+        let bad = asm.label();
+        let word = |b: &[u8]| i64::from_le_bytes(b.try_into().unwrap());
+        for (i, b) in state.chunks(8).chain(data.chunks(8)).enumerate() {
+            mov_r_imm(&mut asm, RAX, word(b), false);
+            mov_r_imm(&mut asm, RDI, memory + 8 * i as i64, false);
+            mov_rm_r(&mut asm, based(RDI, 0), RAX);
+        }
+        mov_r_imm(&mut asm, RDI, memory, false);
+        mov_r_imm(&mut asm, RSI, memory + 64, false);
+        mov_r_imm(&mut asm, RDX, data.len() as i64, false);
+        digest512(&mut asm);
+        for i in 0..16 {
+            avx(&mut asm, Form(1, 2, 0x17), i, 0, Rm::R(i)); // vptest
             asm.jcc(CC_NE, bad);
         }
-        for status in [0, 1] {
-            mov_r_imm(&mut asm, RDI, status, false);
-            mov_r_imm(&mut asm, RAX, 60, false); // exit
-            asm.bytes(&[0x0F, 0x05]);
-            if status == 0 {
-                asm.bind(bad);
-            }
+        // Where the words were: the frame begins at a multiple of 64 below the six registers.
+        mov_r_rm(&mut asm, R8, Rm::R(RSP));
+        number(&mut asm, MINUS, R8, 48 + FRAME512);
+        number(&mut asm, AND, R8, -64);
+        for i in 0..WORDS512 / 8 {
+            is(&mut asm, based(R8, 8 * i), 0, bad);
         }
-        let page = PROCESSOR as u64 & !0xFFF;
-        let file = std::env::temp_dir().join(format!("vow-question-{}", std::process::id()));
-        std::fs::write(&file, elf_with_bss(&asm.finish().unwrap(), Some((page, 0x1000)))).unwrap();
-        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        // Another test may start a process while the file is open for writing.
-        let status = loop {
-            match std::process::Command::new(&file).status() {
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::yield_now(),
-                other => break other.unwrap(),
-            }
-        };
-        std::fs::remove_file(&file).unwrap();
-        assert_eq!(status.code(), Some(0));
+        super::super::digest512(&mut state, &data);
+        mov_r_imm(&mut asm, RDI, memory, false);
+        for (i, b) in state.chunks(8).enumerate() {
+            is(&mut asm, based(RDI, 8 * i as i32), word(b), bad);
+        }
+        assert!(passes("stays", asm, bad, 0x1000));
     }
 }

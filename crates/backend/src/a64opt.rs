@@ -1518,6 +1518,8 @@ pub(crate) struct Way {
     pub(crate) library: bool,
     /// The linear memory and its size, if it is not where the register `MEMORY` points: in the routines that `x86mac.rs` translates.
     pub(crate) memory: Option<(i64, i64)>,
+    /// `shuffle` is an instruction ([`crate::keeps_vectors`]).
+    pub(crate) shuffle: bool,
 }
 
 /// An executable that does what `program` does, optimised.
@@ -1566,6 +1568,7 @@ pub(crate) fn emit_plain(
         Ok((i, f, None))
     });
     let imports: Vec<usize> = (0..foreign::stubs(program)).collect();
+    let way = Way { shuffle: false, ..way };
     executable(program, validated, (way, library), true, false, (&records, nested), &imports, functions)
 }
 

@@ -3,6 +3,8 @@
 
 mod common;
 mod outside;
+#[path = "../../backend/tests/common/processor.rs"]
+mod processor_here;
 
 use common::*;
 
@@ -50,9 +52,9 @@ fn lowered(text: String) -> vow_ir::Program {
 fn every_function_of_the_table() {
     let text = text();
     let program = lowered(text.clone());
-    let quick: Vec<(&str, String)> = vow_lower::quick_functions().collect();
+    let quick: Vec<(&str, String, i64)> = vow_lower::quick_functions().collect();
     assert!(!quick.is_empty());
-    for (name, way) in quick {
+    for (name, way, _) in quick {
         assert!(text.contains(&format!("{name}(")), "`quick.vow` does not compare `{name}`");
         let of = |f: &&vow_ir::Func| f.name == name || f.name.starts_with(&format!("{name}<"));
         let f = program.funcs.iter().find(of).unwrap_or_else(|| panic!("`{name}` is not in the program"));
@@ -89,12 +91,49 @@ fn vectors_of_16_bytes() {
 #[test]
 fn nobody_else_has_these_names() {
     let quick = vow_lower::quick_functions();
-    let names = quick.flat_map(|(name, way)| [name.to_string(), way]).filter(|n| !n.starts_with("Sys("));
+    let names = quick.flat_map(|(name, way, _)| [name.to_string(), way]).filter(|n| !n.starts_with("Sys("));
     for name in names {
         let text = format!("fn {name}(a: i64) -> i64 {{ a }}\nproc main() -> i64 {{ {name}(0) }}\n");
         let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "t.vow", &text);
         let codes: Vec<String> = checked.diags.iter().map(|d| d.code.to_string()).collect();
         assert_eq!(codes, ["E1003"], "{name}");
+    }
+}
+
+/// The comparison says nothing where the body is all that runs. So a program has to see what the processor has, here as Rust and the kernel say
+/// it, and with it goes the other way (`every_function_of_the_table`, and `quick.rs` in `vow-lower`). Prints which of the functions do.
+#[test]
+fn the_other_ways_run_where_they_can() {
+    use vow_backend::{Options, Vectors};
+    // With base64, as only a program with vectors asks for AVX2.
+    let text = "import \"std/crypto/hard.vow\";\nimport \"std/encoding.vow\";\nproc main() {\n  let t = encoding.base64(\"0123456789012345678901234567890123456789\");\n  \
+                match hard.processor_once() { ok(all) => std.print_line($\"{all} {t}\"), error(code) => std.print_line(\"nobody knows\") };\n  Str.drop(t)\n}\n";
+    let program = lowered(text.to_string());
+    let dir = TempDir::new("quick-has");
+    let compare = |what: &str, out: Out, has: i64| {
+        let ways = |there: bool| {
+            let some = vow_lower::quick_functions().filter(|(_, _, bit)| (has & bit != 0) == there).map(|(name, ..)| name);
+            some.collect::<Vec<_>>().join(", ")
+        };
+        eprintln!("{what}: the other way for [{}], the body for [{}]", ways(true), ways(false));
+        let want = format!("{has} MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OQ==\n");
+        assert_eq!((out.stdout.strip_suffix("main: 0\n").unwrap_or(&out.stdout), out.status), (&*want, Some(0)), "{what}: {}", out.stderr);
+    };
+    let plain = Options { optimize: false, ..Default::default() };
+    let with = |vectors| Options { vectors, ..Default::default() };
+    for (what, options) in
+        [("as built", with(Vectors::Auto)), ("16 bytes", with(Vectors::Base)), ("--no-simd", with(Vectors::Off)), ("--no-opt", plain)]
+    {
+        let code = vow_backend::emit_native(&program, &options, vow_backend::Target::host().expect("a machine")).expect("builds");
+        let exe = dir.path(&format!("main{}", std::env::consts::EXE_SUFFIX));
+        outside::write_executable(&exe, &code);
+        compare(what, run_cmd(&mut std::process::Command::new(&exe), LONG), processor_here::has(&options));
+        let module = dir.path("m.wasm");
+        std::fs::write(&module, vow_backend::emit_wasm(&program, &options).expect("builds")).expect("write");
+        let runner = root().join("crates/cli/tests/run_wasm.mjs");
+        let vectors = options.optimize && options.vectors != Vectors::Off;
+        let has = if vectors { vow_ir::processor::SHUFFLE } else { 0 };
+        compare(&format!("WebAssembly, {what}"), run_cmd(std::process::Command::new("node").arg(runner).arg(&module), LONG), has);
     }
 }
 

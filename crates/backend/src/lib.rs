@@ -451,7 +451,7 @@ pub fn emit_wasm(program: &Program, options: &Options) -> Result<Vec<u8>, Backen
     options.nothing_compared();
     on_big_stack(|| {
         let mut validated = check::validate_for(program, Target::Wasm, options.workers)?;
-        let bare = validated.uses.crypt().then(|| crypt::without(program, options.optimize && options.vectors != Vectors::Off));
+        let bare = validated.uses.crypt().then(|| crypt::without(program, keeps_vectors(options)));
         let program = bare.as_ref().unwrap_or(program);
         if bare.is_some() {
             validated = check::validate_for(program, Target::Wasm, options.workers)?;
@@ -587,6 +587,7 @@ fn emit_arm64(program: &Program, options: &Options, os: a64rt::Os, reach: a64::R
         counts: options.counts,
         workers: options.workers,
         memory: None,
+        shuffle: keeps_vectors(options),
     };
     let arm = |origin: Vec<u32>, emit: &dyn Fn(&Nested) -> Result<Native, BackendError>| match os {
         a64rt::Os::Linux => nested(origin, options).emit(emit),
@@ -696,11 +697,15 @@ fn as_given(program: &Program) -> Vec<u32> {
     (0..program.funcs.len() as u32).collect()
 }
 
+/// Whether an operation on vectors that is written in the program becomes instructions on vectors, and no loop.
+fn keeps_vectors(options: &Options) -> bool {
+    options.optimize && !options.bounds_checks && matches!(options.vectors, Vectors::Base | Vectors::Auto | Vectors::Avx2)
+}
+
 /// `program` without the operations on vectors that are written in it, where its code must not have any: when it is
 /// not optimised, without vectors, and with a check of every access. `None`: it stays as it is.
 fn vectors_go_first(program: &Program, validated: &check::Validated, options: &Options) -> Option<Program> {
-    let vectors = options.optimize && !options.bounds_checks && matches!(options.vectors, Vectors::Base | Vectors::Auto | Vectors::Avx2);
-    if validated.uses.simd && !vectors {
+    if validated.uses.simd && !keeps_vectors(options) {
         simd::scalar::scalar(program)
     } else {
         None

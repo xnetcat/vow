@@ -78,3 +78,31 @@ proc test.every_length() -> Bool {
   Str.drop(none);
   good
 }
+
+// The block of `s` at 32 with what is before it as the value in front.
+proc far(ref s: Str) -> Bool where 96 <= Str.len(s) {
+  let last = blake3.one(s, s, 32, 81985529216486895, 64, 2, "");
+  let good = is(last, "d14ac5ad5592d784460021b0e6d62e22b1dcf43063396d3ae323d61086a5db0e");
+  loop (k: i64 = 0, good: Bool = good) -> Bool {
+    if k < 62 {
+      let count = i64.shl(1, k) -% 1 +% i64.and(k, 1);
+      let a = blake3.one(s, s, 32, count, 64 - k, k, "");
+      let b = blake3.push_values("", blake3.once(s, s, 32, count, 64 - k, k), 1);
+      let same = Str.eq(a, b);
+      Str.drop(a);
+      Str.drop(b);
+      continue(k + 1, good && same)
+    } else {
+      break(good)
+    }
+  }
+}
+
+// One node alone gives what it gives in eight lanes, also with the numbers of chunks that have an upper half, which no text here is long enough
+// for. The first is known from an implementation in Python.
+proc test.far_chunks() -> Bool {
+  let s = counted(96, 0, "");
+  let good = if 96 <= Str.len(s) { far(s) } else { false };
+  Str.drop(s);
+  good
+}

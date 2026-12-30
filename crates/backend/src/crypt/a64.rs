@@ -89,7 +89,7 @@ fn store(t: u8, n: u8, i: i64) -> u32 {
 pub(crate) fn detect(rt: &mut Runtime, asm: &mut Asm) {
     const AT_HWCAP: u64 = 16;
     if !rt.linux() {
-        asm.mov_imm(9, AES | SHA256 | SHA1 | SHA512 | FOLD | SHUFFLE);
+        asm.mov_imm(9, AES | SHA256 | SHA1 | SHA512 | FOLD | if rt.way.shuffle { SHUFFLE } else { 0 });
     } else {
         if rt.way.library {
             // The stack is that of whoever calls the library.
@@ -107,8 +107,10 @@ pub(crate) fn detect(rt: &mut Runtime, asm: &mut Asm) {
             asm.put(a64::extract(false, 12, 11, from, 1));
             asm.put(a64::logic(Logic::Orr, false, 9, 9, 12, Shift::Lsl, bit.trailing_zeros() as u8));
         }
-        // Each one has `tbl`.
-        asm.put(a64::logic_imm(Logic::Orr, 9, 9, SHUFFLE as u64));
+        // Each one has `tbl`, but not every program.
+        if rt.way.shuffle {
+            asm.put(a64::logic_imm(Logic::Orr, 9, 9, SHUFFLE as u64));
+        }
     }
     rt.state(asm, 10, HAS);
     asm.put(a64::store(Mem::X, 9, 10, 0));
@@ -145,7 +147,7 @@ pub(crate) fn operation(rt: &Runtime, asm: &mut Asm, op: SysOp) {
         asm.put(a64::mov(0, 9));
         return;
     }
-    asm.jump_bit(false, 9, super::needs(op).trailing_zeros() as u8, missing);
+    asm.jump_bit(false, 9, op.needs().trailing_zeros() as u8, missing);
     match op {
         SysOp::Cipher => cipher(asm),
         SysOp::Multiply => multiply(asm),

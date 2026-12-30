@@ -499,6 +499,7 @@ mod tests {
                 counts: None,
                 workers: Default::default(),
                 memory: Some((0x2000_0000, 1 << 30)),
+                shuffle: false,
             };
             let mut rt = Runtime::new(&mut arm, way, &uses, false, &records);
             for op in &ops {
