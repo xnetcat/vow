@@ -78,7 +78,7 @@ fn sys(op: SysOp, args: Vec<Expr>) -> Expr {
 }
 
 /// The time in nanoseconds of the monotonic clock, by way of the two words at `at`.
-fn clock(fb: &mut Fb, at: Expr) -> Expr {
+pub(super) fn clock(fb: &mut Fb, at: Expr) -> Expr {
     const MONOTONIC: i64 = 1;
     let read = sys(SysOp::ClockGettime, vec![int(MONOTONIC), at.clone()]);
     fb.let_(Ty::I64, read, |_, _| add(mul(load(at.clone()), int(1_000_000_000)), load(add(at, int(8)))))

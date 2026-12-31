@@ -201,6 +201,12 @@ const SAME: &[&str] = &[
     "proc f(n: i64) -> Bool { (p(1) && p(2)) && ((p(3) || p(4)) && (p(5) && n < 3)) }",
     "proc f(n: i64) -> Bool { p(1) && { let m = q(2); p(m) && (m < 3 && p(n)) } }",
     "fn f(a: Eq(Bool, true && (true && true), true)) -> Bool { true && (true && true) }",
+    // Nothing of a law runs, so nothing in front of it has to be found.
+    "fn f(a: By, b: By, h: a <= b) -> a in mean(a, b)..=b || true { let k = mean(a, b) in a..b; auto }",
+    // A type of the program with a name of the library.
+    "type set.Set : Own { set(t: Str) }
+     proc set.free(s: set.Set) -> Unit { let set(t) = s; Str.drop(t); print_line(1); }
+     proc f(n: i64) -> E { let a = set.Set.set(Str.from_i64(n)); let k = e(n)?; set.free(a); E.ok(k) }",
     // The value of a `with`.
     "proc f(u: u64, r: P) -> i64 { let a = (if u < 3 { r } else { P.p(1, 2) }) with { x = 1 }; a.x }",
     "proc f(a: i64) -> P { mk(q(a)) with { x = 1, y = 2 } }",
@@ -221,6 +227,7 @@ type E { ok(n: i64), bad(w: i64) }
 type By { of(n: i64) }
 instance std.Ord(By) { fn le(a, b) { a.n <= b.n } }
 instance std.Equal(By) { fn eq(a, b) { a.n == b.n } }
+fn mean(a: By, b: By) -> By { By.of(a.n + b.n) }
 fn mk(a: i64) -> P { P.p(a + 1, 2) }
 proc p(n: i64) -> Bool { print_line(n); n < 9 }
 proc q(n: i64) -> i64 { print_line(n); n }
@@ -328,6 +335,28 @@ fn another_shape_is_no_difference() {
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    });
+}
+
+/// A value whose type has a function that frees it is not taken apart, unless that function stands further down.
+#[test]
+fn a_function_that_frees_counts_from_its_place_on() {
+    const TYPES: &str = "type V : Own { ok(t: Str), bad }
+type E { ok(n: i64), bad(w: i64) }
+proc v(n: i64) -> V { if n < 3 { V.ok(Str.from_i64(n)) } else { V.bad } }
+proc e(n: i64) -> E { if n < 0 { E.bad(n) } else { E.ok(n) } }
+proc gone(v: V) -> i64 { match v { ok(t) => { Str.drop(t); 1 }, bad => 0 } }\n";
+    const FREE: &str = "proc V.free(v: V) -> Unit { let n = gone(v); print_line(n); }\n";
+    const F: &str = "proc f(n: i64) -> E { let a = v(n); let k = e(n)?; E.ok(gone(a) +% k) }\n";
+    vow_kernel::with_big_stack(|| {
+        let library = library();
+        let [first, last] = [format!("{TYPES}{FREE}{F}"), format!("{TYPES}{F}{FREE}")]
+            .map(|text| with(&library, &text, Overflow::Trap).unwrap_or_else(|e| panic!("{e}")));
+        for c in [&first, &last] {
+            assert_eq!(compared(c, &c.texts, Overflow::Trap, false), [""; 0]);
+        }
+        let said = compared(&last, &first.texts, Overflow::Trap, true);
+        assert!(said.iter().any(|m| m.starts_with("E4109: the checked body of `f`")), "{said:?}");
     });
 }
 

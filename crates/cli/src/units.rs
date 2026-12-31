@@ -2,8 +2,8 @@
 //! and after the same declarations, is not even parsed (`vow_cache::Units`).
 //!
 //! What is said about a program is the same as [`crate::check_loaded`] says. In what seldom happens, this gives up and
-//! leaves it to that: when a file does not parse, when two files declare one name, when a unit turns out to be damaged,
-//! when a file calls C and may not, and when a package has limits, for which all effects of the program are needed.
+//! leaves it to that: when a file does not parse, when two files declare one name, when a unit turns out to be damaged
+//! and when a file calls C and may not.
 //!
 //! The key of a unit ([`Known::key`]) covers all that parsing a file depends on: the text, the compiler, whether the file is
 //! the library's or a package's, what its `vow.pkg` says about sums that do not fit, and what the files it imports add to the names (`vow_syntax::Globals::part`), directly or
@@ -25,7 +25,7 @@ use vow_core::{Decl, Name, Overflow, Span};
 use vow_syntax::{derives_by_function, parse_file_expanding, Derived, Derives, Globals, ParseOptions, DERIVE_MODULE};
 
 use crate::derives::Runner;
-use crate::effects::{made_by, MadeBy};
+use crate::effects::{check_limits, made_by, Effects, MadeBy};
 use crate::foreign::{assumed, undeclared, Assumed};
 use crate::library_names::LIBRARY_NAMES;
 use crate::load::Loaded;
@@ -253,8 +253,8 @@ enum Own {
 /// Checks `loaded` with the units in the cache directory `dir`, and keeps new ones there. An error when this cannot say what
 /// there is to say: why. Nothing has been said then.
 pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, String> {
-    if !loaded.diags.is_empty() || !loaded.limits.is_empty() {
-        return Err("a file is missing, or a package has limits".into());
+    if !loaded.diags.is_empty() {
+        return Err("a file is missing".into());
     }
     const NO_CACHE: &str = "there is no cache";
     const TWICE: &str = "two files declare one name";
@@ -429,6 +429,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     if diags.is_empty() {
         diags.extend(crate::check_whole(checker.env(), &own_files, &loaded.packages(), loaded.is_window()));
     }
+    let replaced = if diags.is_empty() { vow_lower::replacements(checker.env(), &loaded.packages()) } else { Vec::new() };
     if let Some(d) = units.damaged() {
         folder.forget(&d.unit);
         return Err(format!("what is kept of `{}` is damaged", d.name));
@@ -443,7 +444,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     };
     let text = |names: Vec<Name>| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     library_axioms.retain(|a| used.contains(a));
-    Ok(Checked {
+    let mut checked = Checked {
         checker: Box::new(checker),
         sources,
         diags,
@@ -453,13 +454,23 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         user_decls: crate::UserDecls::new(Box::new(all)),
         own_files,
         packages: packages.into_values().collect(),
+        replaced,
         derived: made,
         made_by: made_here,
         foreign,
         libraries: loaded.ffi.clone(),
         code: None,
         said,
-    })
+    };
+    // What is reached is read from the units, and what is damaged there [`damaged`] says.
+    if checked.ok() {
+        checked.diags = check_limits(&Effects::new(&checked, loaded));
+        // As in `check_loaded`.
+        if !checked.ok() {
+            checked.replaced.clear();
+        }
+    }
+    Ok(checked)
 }
 
 /// The functions of C among `decls`, of the file `number`. Whether it may have any is in the manifest, which no unit knows.

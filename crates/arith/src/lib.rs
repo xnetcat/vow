@@ -169,7 +169,7 @@ mod solver;
 mod trace;
 mod write;
 
-pub use asked::questions;
+pub use asked::{certificates, questions};
 pub use explain::{explain, Explanation, Unknown};
 use form::Problem;
 use solver::Solver;
@@ -315,7 +315,7 @@ pub fn certificate(hyps: &[Fact], goal: &Fact) -> Option<Vec<u8>> {
 
 /// [`certificate`] for integers of `bits` bits.
 pub fn certificate_width(bits: u32, hyps: &[Fact], goal: &Fact) -> Option<Vec<u8>> {
-    let mut told = Told { only: true, ..Told::default() };
+    let mut told = Told::new(true, usize::MAX);
     if worked_out(bits, hyps, goal, MAX_STEPS, Some(&mut told)).0 {
         told.written()
     } else {
@@ -339,6 +339,9 @@ struct Told {
     later: Vec<Steps>,
     /// Whether a proof that cannot be told does not count. Else the answer is what it is without a certificate.
     only: bool,
+    /// The nodes that the trace of a part of the proof may have, and whether one had more. Then nothing here says anything.
+    most: usize,
+    lost: bool,
 }
 
 /// Steps that are not written yet.
@@ -352,8 +355,16 @@ struct Steps {
 }
 
 impl Told {
+    fn new(only: bool, most: usize) -> Told {
+        Told { only, most, ..Told::default() }
+    }
+
     /// Adds the steps to the contradiction `end`, and gives whether the proof counts.
     fn steps(&mut self, bits: u32, trace: &mut trace::Trace, given: Vec<(usize, form::Form)>, end: trace::Id) -> bool {
+        if self.lost || trace.lost {
+            *self = Told { lost: true, ..Told::default() };
+            return true;
+        }
         let before = self.bytes.len();
         self.bytes.push(STEPS);
         if self.only {
@@ -467,7 +478,7 @@ fn refuted(bits: u32, problem: &Problem, depth: usize, link: bool, budget: &mut 
 /// Runs the solver on `problem` as it is.
 fn unsplit(bits: u32, problem: &Problem, link: bool, budget: &mut Budget, mut out: Out) -> Option<bool> {
     let run = |link: bool, budget: &mut Budget, out: Out| {
-        let mut solver = Solver::new(bits, link, out.is_some(), budget)?;
+        let mut solver = Solver::new(bits, link, out.as_deref().map_or(0, |out| out.most), budget)?;
         let found = solver.contradiction(&problem.facts)?;
         let (Some(end), Some(out)) = (found, out) else { return Some(found.is_some()) };
         Some(out.steps(bits, &mut solver.trace, problem.facts.clone(), end))
@@ -533,15 +544,47 @@ impl Budget {
 
 #[cfg(test)]
 mod told_tests {
-    use super::{trace, Told};
+    use super::*;
 
     /// The solver may find another proof when one cannot be told, and its steps come after nothing of the first.
     #[test]
     fn a_proof_that_cannot_be_told_leaves_nothing_behind() {
-        let mut told = Told { only: true, bytes: vec![7], ..Told::default() };
-        let mut trace = trace::Trace::new(true);
+        let mut told = Told { bytes: vec![7], ..Told::new(true, usize::MAX) };
+        let mut trace = trace::Trace::new(usize::MAX);
         let end = trace.add(|| trace::Node::Missing);
         assert!(!told.steps(64, &mut trace, Vec::new(), end));
         assert_eq!(told.written(), Some(vec![7]));
+    }
+
+    /// A question is answered in the same steps while they are written down, also when they become too many. Then nothing is left of them, and
+    /// the certificate is made when somebody asks.
+    #[test]
+    fn a_proof_with_many_steps_is_written_when_somebody_asks() {
+        let b = |e: Expr| Box::new(e);
+        let fact = |rel, lhs, rhs| Fact { rel, lhs, rhs, holds: true };
+        let (mut kept, mut lost) = (0, 0);
+        for n in 1..9u32 {
+            // How many of n pairs are in order.
+            let one = |i: u32| {
+                let c = fact(Rel::Lt, Expr::Atom(2 * i), Expr::Atom(2 * i + 1));
+                Expr::If(Box::new(c), b(Expr::Const(1)), b(Expr::Const(0)))
+            };
+            let sum = (0..n).fold(Expr::Const(0), |e, i| Expr::Add(b(e), b(one(i))));
+            let none: Vec<Fact> = (0..n).map(|i| fact(Rel::Lt, one(i), Expr::Const(1))).collect();
+            for (hyps, most) in [(&[][..], n), (&[][..], n - 1), (&none[..], 0)] {
+                let goal = fact(Rel::Le, sum.clone(), Expr::Const(i64::from(most)));
+                let plain = worked_out(64, hyps, &goal, MAX_STEPS, None);
+                let whole = certificate_width(64, hyps, &goal);
+                for nodes in [1, 2, 7, 40, 150, trace::FEW_NODES] {
+                    let mut told = Told::new(false, nodes);
+                    assert_eq!(worked_out(64, hyps, &goal, MAX_STEPS, Some(&mut told)), plain);
+                    if plain.0 {
+                        (kept, lost) = (kept + u32::from(!told.lost), lost + u32::from(told.lost));
+                        assert!(told.lost && told.size() == 0 || told.written() == whole);
+                    }
+                }
+            }
+        }
+        assert!(kept > 20 && lost > 20, "{kept} {lost}");
     }
 }

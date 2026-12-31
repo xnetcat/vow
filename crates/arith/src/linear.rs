@@ -39,10 +39,9 @@ pub(crate) enum Answer {
     Open,
 }
 
-/// `form <= 0` divided by the greatest common divisor of its coefficients, the constant
+/// `form <= 0` divided by `g`, the greatest common divisor of its coefficients ([`divisor`]), the constant
 /// rounded up: every integer solution of the one is a solution of the other.
-fn tighten(c: Lin) -> Option<Lin> {
-    let g = i128::try_from(c.gcd()).ok()?;
+fn tighten(c: Lin, g: i128) -> Option<Lin> {
     if g <= 1 {
         return Some(c);
     }
@@ -60,9 +59,9 @@ fn substitute(c: &Row, eq: &Row, v: usize, tr: &mut Trace) -> Option<Row> {
     Some(Row { lin, deps: c.deps | eq.deps, why: Beside(tr.sum(|| [(c.why.0, 1), (eq.why.0, times)])) })
 }
 
-/// The number that `tighten` divides by.
-fn divisor(l: &Lin) -> i128 {
-    i128::try_from(l.gcd()).unwrap_or(1).max(1)
+/// The number that `tighten` divides by, 1 for a constant. `None` when it is too large.
+fn divisor(l: &Lin) -> Option<i128> {
+    Some(i128::try_from(l.gcd()).ok()?.max(1))
 }
 
 /// Constraints that all hold, without the unknowns that equations determine.
@@ -133,12 +132,14 @@ impl Linear {
     }
 
     /// `row` without the unknowns that equations determine. `None` when numbers become too large.
-    pub fn reduced(&self, row: &Row, tr: &mut Trace) -> Option<Row> {
-        let mut row = row.clone();
-        for (v, _) in row.lin.terms.clone() {
-            if let Some(eq) = self.solved.get(&v) {
-                row = substitute(&row, eq, v, tr)?;
-            }
+    pub fn reduced(&self, mut row: Row, tr: &mut Trace) -> Option<Row> {
+        if self.solved.is_empty() {
+            return Some(row);
+        }
+        // What stands for one of them has none of them.
+        let determined: Vec<(usize, &Row)> = row.lin.terms.iter().filter_map(|(v, _)| Some((*v, self.solved.get(v)?))).collect();
+        for (v, eq) in determined {
+            row = substitute(&row, eq, v, tr)?;
         }
         Some(row)
     }
@@ -146,9 +147,9 @@ impl Linear {
     /// Adds `row <= 0`. `None` when the budget runs out.
     pub fn add(&mut self, row: Row, budget: &mut Budget, tr: &mut Trace) -> Option<()> {
         budget.charge(row.lin.terms.len())?;
-        let Some(row) = self.reduced(&row, tr) else { return Some(()) };
-        let by = divisor(&row.lin);
-        let Some(lin) = tighten(row.lin) else { return Some(()) };
+        let Some(row) = self.reduced(row, tr) else { return Some(()) };
+        let Some(by) = divisor(&row.lin) else { return Some(()) };
+        let Some(lin) = tighten(row.lin, by) else { return Some(()) };
         let why = Beside(tr.tight(Tight::By(by), || [(row.why.0, 1)]));
         if lin.terms.is_empty() {
             if lin.k > 0 {
@@ -182,9 +183,9 @@ impl Linear {
     /// The decisions with which `l <= 0` cannot hold (`Err`) or has to (`Ok`), as far as one
     /// constraint says so. `why` says `l <= 0`; with `Err` comes the fact that is false then.
     pub fn says(&self, l: &Lin, why: Id, tr: &mut Trace) -> Option<Result<(), (Deps, Why)>> {
-        let row = self.reduced(&Row::always(l.clone(), why), tr)?;
-        let by = divisor(&row.lin);
-        let (lin, deps) = (tighten(row.lin)?, row.deps);
+        let row = self.reduced(Row::always(l.clone(), why), tr)?;
+        let by = divisor(&row.lin)?;
+        let (lin, deps) = (tighten(row.lin, by)?, row.deps);
         let why = tr.tight(Tight::By(by), || [(row.why.0, 1)]);
         let Some(first) = lin.terms.first() else {
             return Some(if lin.k > 0 { Err((deps, Beside(why))) } else { Ok(()) });
@@ -219,7 +220,7 @@ impl Linear {
 
     /// The value of `l` in the solution that [`Linear::solve`] found, as a reduced fraction.
     pub fn value(&self, l: &Lin) -> Option<(i128, i128)> {
-        let row = self.reduced(&Row::always(l.clone(), PLAIN), &mut Trace::default())?;
+        let row = self.reduced(Row::always(l.clone(), PLAIN), &mut Trace::default())?;
         let (mut n, mut d) = (row.lin.k, 1i128);
         for (v, a) in row.lin.terms {
             let (x, y) = self.table.value(v)?;
@@ -283,6 +284,7 @@ mod tests {
     /// Dividing by the common divisor rounds towards what whole numbers satisfy.
     #[test]
     fn constraints_are_tightened_for_whole_numbers() {
+        let tighten = |l: Lin| tighten(l.clone(), divisor(&l).expect("a small number"));
         // 3 x <= 7: x <= 2; -3 x <= -7: x >= 3.
         assert_eq!(tighten(Lin { terms: [(0, 3)].into(), k: -7 }), Some(Lin { terms: [(0, 1)].into(), k: -2 }));
         assert_eq!(tighten(Lin { terms: [(0, -3)].into(), k: 7 }), Some(Lin { terms: [(0, -1)].into(), k: 3 }));

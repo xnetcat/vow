@@ -194,3 +194,45 @@ fn a_copy_under_the_name_of_the_file() {
         assert_eq!(sorted(), ["f", "f2", "fl"], "{args:?}");
     }
 }
+
+/// Where few files may be open, the text that stands there is whole, the error says so, and a link in the directory of its file needs no more than
+/// the file.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_link_where_few_files_may_be_open() {
+    let (top, files) = place("vsed_few");
+    let exe = top.path("vsed");
+    build("vsed", &exe, &[]);
+    let path = |name: &str| files.join(name);
+    // The arguments, and how many files may be open so that it works.
+    let work: [(&[&str], usize); 5] =
+        [(&["f"], 7), (&["l"], 7), (&["--follow-symlinks", "l"], 7), (&["far/l"], 8), (&["--follow-symlinks", "far/l"], 8)];
+    for most in 5..11 {
+        for (args, enough) in work {
+            let name = args[args.len() - 1];
+            for old in ["f", "l", "far/l"] {
+                let _ = std::fs::remove_file(path(old));
+            }
+            std::fs::create_dir_all(path("far")).expect("a directory");
+            std::fs::write(path("f"), "x\n").expect("a file");
+            std::os::unix::fs::symlink("f", path("l")).expect("a link");
+            std::os::unix::fs::symlink("../f", path("far/l")).expect("a link");
+            let script = format!("ulimit -n {most}; exec \"$0\" -i s/x/y/ {}", args.join(" "));
+            let ran = say(Command::new("sh").arg("-c").arg(script).arg(&exe), &[], b"", &files);
+            let read = |name: &str| std::fs::read_to_string(path(name)).expect("a file");
+            if enough <= most {
+                assert_eq!((ran.1.as_str(), ran.2, read(name).as_str()), ("", Some(0), "y\n"), "{args:?} {most}");
+            } else {
+                assert!(ran.1.contains("Too many open files") && ran.2 != Some(0), "{args:?} {most}: {}", ran.1);
+                assert_eq!((read("f"), read(name)), ("x\n".into(), "x\n".into()), "{args:?} {most}");
+            }
+            let count = |dir: &str| std::fs::read_dir(path(dir)).expect("a directory").count();
+            assert_eq!((count("."), count("far")), (3, 1), "{args:?} {most}: a file is left");
+        }
+    }
+    // The output of the program is opened for a script that names it, and only for that.
+    for (script, out) in [("w /dev/stdout", "y\n"), ("W /dev/stdout", "y\n"), ("s/y/z/w /dev/stdout", "z\n"), ("p", "")] {
+        std::fs::write(path("f"), "y\n").expect("a file");
+        assert_eq!(say(&mut Command::new(&exe), &["-i", script, "f"], b"", &files), (out.into(), String::new(), Some(0)), "{script}");
+    }
+}

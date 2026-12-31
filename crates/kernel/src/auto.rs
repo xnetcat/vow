@@ -41,7 +41,7 @@
 //! numbers, a flag is 0 or 1, and a `match` on a `Bool` is one of its two arms, chosen by
 //! whether the number of the scrutinee is 1.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -50,7 +50,7 @@ use vow_core::builtins::{
     BOOL, BOOL_FALSE, BOOL_TRUE, I64, I64_ADD, I64_ADD_FITS, I64_AND, I64_DIV, I64_EQ, I64_LE, I64_LT, I64_MUL, I64_MUL_FITS, I64_OR,
     I64_REM, I64_SHL, I64_SHR_S, I64_SHR_U, I64_SUB, I64_SUB_FITS, I64_XOR,
 };
-use vow_core::{Name, Term, TermRef};
+use vow_core::{Term, TermRef};
 
 use crate::globals::{Fast, Globals};
 use crate::hash::term_bytes_without;
@@ -63,8 +63,6 @@ use crate::value::{vvar, Ev, Head, Val, V};
 pub struct Atoms<'g> {
     /// The globals that the terms mention.
     globals: Option<&'g Globals>,
-    /// Which parameters of a global are proofs (`proof_params`).
-    proofs: RefCell<HashMap<Name, Rc<[bool]>, Fast>>,
     ids: HashMap<Vec<u8>, u32, Fast>,
     flags: HashMap<Vec<u8>, u32, Fast>,
     /// What each stands for, by number, for diagnostics and laws.
@@ -96,13 +94,9 @@ impl<'g> Atoms<'g> {
         Atoms { globals: Some(globals), ..Atoms::default() }
     }
 
+    /// Which parameters of the global `name` are proofs.
     pub(crate) fn proofs(&self, name: &str) -> Rc<[bool]> {
-        if let Some(known) = self.proofs.borrow().get(name) {
-            return known.clone();
-        }
-        let found = self.globals.and_then(|g| Some(proof_params(&Ev::new(g), &g.get(name)?.ty))).unwrap_or_else(|| Rc::from([]));
-        self.proofs.borrow_mut().insert(name.into(), found.clone());
-        found
+        self.globals.map_or_else(|| Rc::from([]), |g| g.proofs(name, |of| proof_params(&Ev::new(g), &of.ty)))
     }
 
     /// The unknown for `t`, a term in scope of `under` more variables than the fact, all of
@@ -286,10 +280,15 @@ fn condition(t: &TermRef, holds: bool, under: u32, atoms: &mut Atoms<'_>) -> Opt
 
 /// The fact that `t`, a type in normal form, states, if it is one.
 pub(crate) fn fact(t: &Term, atoms: &mut Atoms<'_>) -> Option<Fact> {
-    let Term::Eq { ty, lhs, rhs, .. } = t else { return None };
-    if has_hole(t) {
+    if !matches!(t, Term::Eq { .. }) || has_hole(t) {
         return None;
     }
+    whole_fact(t, atoms)
+}
+
+/// The same for a type without a hole.
+pub(crate) fn whole_fact(t: &Term, atoms: &mut Atoms<'_>) -> Option<Fact> {
+    let Term::Eq { ty, lhs, rhs, .. } = t else { return None };
     let kind = if is_global(ty, I64) {
         Kind::Int
     } else if is_global(ty, BOOL) {

@@ -1,5 +1,7 @@
 //! The bidirectional typing judgement of LANGUAGE.md 5 to 8 on elaborated terms.
 
+use std::cell::RefCell;
+
 use vow_core::builtins::{BOOL, BOOL_TRUE, F64, I64, I64_LE, I64_LT, OVERFLOWING, STR};
 use vow_core::written::Reason;
 use vow_core::{Diag, Mult, Name, Rounds, Run, Sort, Span, Term, TermRef};
@@ -8,6 +10,7 @@ use crate::codes::*;
 use crate::decide::{certificate, follows, untold};
 use crate::env::*;
 use crate::facts::{Atoms, Written};
+use crate::given::{Given, Question};
 use crate::known::Types;
 use crate::machine::{arm_binders, Ctx, Entry, Machine, R};
 use crate::member::{asked, asked_of, Known};
@@ -100,6 +103,8 @@ pub(crate) struct Checker<'g> {
     pub effects: u64,
     /// The places in the context of the results of `i64.add_must_fit` and its like.
     tests: Vec<usize>,
+    /// What the types of the variables in scope say.
+    given: RefCell<Given>,
     /// The laws of instances whose types are known (member.rs).
     pub laws: Vec<Known>,
     /// The types that were checked (known.rs).
@@ -138,6 +143,7 @@ impl<'g> Checker<'g> {
             loops: Vec::new(),
             effects: 0,
             tests: Vec::new(),
+            given: RefCell::default(),
             laws: Vec::new(),
             types: Types::default(),
         }
@@ -848,27 +854,12 @@ impl<'g> Checker<'g> {
     /// Whether the facts among the types of the variables in scope prove `goal`, all written in
     /// this form. `fewer`: from less than all of them, as in `proved_from_fewer`.
     fn proved_in(&self, ctx: &mut Ctx, goal: &TermRef, form: Written, fewer: bool) -> R<Why> {
-        let mut atoms = Atoms::default();
-        let Some(goal) = atoms.fact_in(&self.m, ctx, goal, form)? else { return Ok(Why::NoFact) };
-        let d = ctx.len();
-        let mut hyps = Vec::new();
-        let mut tests = Vec::new();
-        let mut places = Vec::new();
-        for l in 0..d {
-            if self.is_named_type(&ctx.e[l].ty) {
-                continue;
-            }
-            let ty = self.m.shift(&ctx.e[l].ty, u32::try_from(d - l).unwrap_or(u32::MAX))?;
-            if let Some(fact) = atoms.fact_in(&self.m, ctx, &ty, form)? {
-                if self.tests.contains(&l) {
-                    tests.push(hyps.len());
-                }
-                hyps.push(fact);
-                places.push(l);
-            }
-        }
+        let mut given = self.given.borrow_mut();
+        let Some(question) = given.question(&self.m, ctx, goal, form, |ty| !self.is_named_type(ty))? else { return Ok(Why::NoFact) };
+        let Question { hyps, places, goal } = question;
         let why = |from: Option<Vec<usize>>| from.map_or(Why::Unproved, |f| Why::Facts(form, f.into_iter().map(|i| places[i]).collect()));
         if fewer {
+            let tests: Vec<usize> = (0..hyps.len()).filter(|i| self.tests.contains(&places[*i])).collect();
             return Ok(why(proved_from_fewer(&hyps, &tests, &goal)));
         }
         // Where no call was opened these are the short forms, which were tried.
@@ -944,7 +935,7 @@ impl<'g> Checker<'g> {
                 Why::Facts(form, from) => {
                     let own = Machine::new(self.m.g, self.for_reasons, span);
                     own.depth.set(self.m.depth.get());
-                    let found = unless_too_much(reason(&own, ctx, goal, form, from));
+                    let found = unless_too_much(ctx, |ctx| reason(&own, ctx, goal, form, from));
                     self.for_reasons = own.fuel();
                     found?
                 }
@@ -1004,7 +995,11 @@ fn equal(m: &Machine, ctx: &mut Ctx, goal: &TermRef) -> R<bool> {
 }
 
 /// What is only looked for to say why something holds that is proved. When that is too much work, there is nothing to say.
-fn unless_too_much<T: Default>(found: R<T>) -> R<T> {
+/// Work that gives up below binders leaves their variables in `ctx`. They are taken out again: the check goes on with it.
+fn unless_too_much<T: Default>(ctx: &mut Ctx, find: impl FnOnce(&mut Ctx) -> R<T>) -> R<T> {
+    let scope = ctx.len();
+    let found = find(ctx);
+    ctx.e.truncate(scope);
     match found {
         Err(e) if [E_GAVE_UP, E_TOO_DEEP].contains(&e.code) => Ok(T::default()),
         found => found,
@@ -1033,7 +1028,7 @@ fn reason(m: &Machine, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut fr
         };
         let facts = from.iter().map(|l| u32::try_from(d - 1 - l).unwrap_or(u32::MAX)).collect();
         found = Some(Reason::Facts { form, facts, certificate, plan: None });
-        if used.is_empty() && unless_too_much(equal(m, ctx, goal_type))? {
+        if used.is_empty() && unless_too_much(ctx, |ctx| equal(m, ctx, goal_type))? {
             return Ok(Some(Reason::Equal));
         }
         if used.len() == from.len() {
@@ -1042,7 +1037,7 @@ fn reason(m: &Machine, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut fr
         from = used.into_iter().filter_map(|i| from.get(i).copied()).collect();
     }
     if let Some(Reason::Facts { plan, .. }) = &mut found {
-        *plan = unless_too_much(planned(m, ctx, goal_type, &from))?;
+        *plan = unless_too_much(ctx, |ctx| planned(m, ctx, goal_type, &from))?;
     }
     Ok(found)
 }
@@ -1050,10 +1045,10 @@ fn reason(m: &Machine, ctx: &mut Ctx, goal_type: &TermRef, form: Written, mut fr
 /// Whether `goal` follows from `hyps` without `tests`, some of them, or with one or two of those. The kernel writes the tests of sums in
 /// front of a statement after it has proved what stands behind it, each because some proof needs it. So another proof may have been
 /// found without it, and the solver can lose a proof when it gets one more fact. What follows from some of the facts follows from all.
-fn proved_from_fewer(hyps: &[Fact], tests: &[usize], goal: &Fact) -> Option<Vec<usize>> {
+fn proved_from_fewer(hyps: &[&Fact], tests: &[usize], goal: &Fact) -> Option<Vec<usize>> {
     let with = |some: &[usize]| {
         let taken: Vec<usize> = (0..hyps.len()).filter(|i| !tests.contains(i) || some.contains(i)).collect();
-        let from = prove(&taken.iter().map(|i| hyps[*i].clone()).collect::<Vec<_>>(), goal)?;
+        let from = prove(&taken.iter().map(|i| hyps[*i]).collect::<Vec<_>>(), goal)?;
         Some(from.into_iter().map(|i| taken[i]).collect())
     };
     let last = &tests[tests.len().saturating_sub(LAST_TESTS)..];
@@ -1070,10 +1065,10 @@ fn proved_from_fewer(hyps: &[Fact], tests: &[usize], goal: &Fact) -> Option<Vec<
 /// through hypotheses that share an unknown. Dropping hypotheses only weakens what is assumed, so
 /// a proof from some of them is a proof. Those that nothing connects with the goal say something about it
 /// only when they contradict each other, which is asked last. The places of those that it was proved from.
-fn prove(hyps: &[Fact], goal: &Fact) -> Option<Vec<usize>> {
+fn prove(hyps: &[&Fact], goal: &Fact) -> Option<Vec<usize>> {
     // A fact that is there twice is taken once.
     let mut seen: std::collections::HashSet<&Fact, crate::env::Fast> = Default::default();
-    let own: Vec<usize> = (0..hyps.len()).filter(|i| seen.insert(&hyps[*i])).collect();
+    let own: Vec<usize> = (0..hyps.len()).filter(|i| seen.insert(hyps[*i])).collect();
     let dist = distances(hyps, goal);
     let within = |limit: usize| own.iter().copied().filter(|i| dist[*i] <= limit).collect::<Vec<usize>>();
     let farthest = own.iter().map(|i| dist[*i]).filter(|d| *d != usize::MAX).max().unwrap_or(0);
@@ -1084,7 +1079,7 @@ fn prove(hyps: &[Fact], goal: &Fact) -> Option<Vec<usize>> {
             limit += 1;
             near = within(limit);
         }
-        if follows(near.iter().map(|i| &hyps[*i]), goal) {
+        if follows(near.iter().map(|i| hyps[*i]), goal) {
             return Some(near);
         }
         if limit == farthest {
@@ -1094,13 +1089,13 @@ fn prove(hyps: &[Fact], goal: &Fact) -> Option<Vec<usize>> {
     }
     let rest: Vec<usize> = own.into_iter().filter(|i| dist[*i] == usize::MAX).collect();
     let never = Fact { rel: Rel::Eq, lhs: Number::Const(0), rhs: Number::Const(1), holds: true };
-    (!rest.is_empty() && follows(rest.iter().map(|i| &hyps[*i]), &never)).then_some(rest)
+    (!rest.is_empty() && follows(rest.iter().map(|i| hyps[*i]), &never)).then_some(rest)
 }
 
 /// The distance of each hypothesis from the goal: 0 without unknowns, 1 when it shares one
 /// with the goal, one more than the nearest hypothesis it shares one with otherwise, and
 /// `usize::MAX` when nothing connects them.
-fn distances(hyps: &[Fact], goal: &Fact) -> Vec<usize> {
+fn distances(hyps: &[&Fact], goal: &Fact) -> Vec<usize> {
     let unknowns = |f: &Fact| {
         let mut out = Vec::new();
         let mut stack = vec![&f.lhs, &f.rhs];
@@ -1116,7 +1111,7 @@ fn distances(hyps: &[Fact], goal: &Fact) -> Vec<usize> {
         }
         out
     };
-    let per: Vec<Vec<u32>> = hyps.iter().map(unknowns).collect();
+    let per: Vec<Vec<u32>> = hyps.iter().map(|h| unknowns(h)).collect();
     let mut users: std::collections::HashMap<u32, Vec<usize>, crate::env::Fast> = Default::default();
     for (i, us) in per.iter().enumerate() {
         for u in us {
@@ -1155,9 +1150,41 @@ fn finds_type(t: &Term) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{distances, follows, prove};
+    use super::*;
 
-    use crate::numbers::{Fact, Number, Rel};
+    use crate::numbers::{Number, Rel};
+
+    /// What looks for a reason may give up below a binder. The context is then what it was before.
+    #[test]
+    fn what_gives_up_leaves_no_variable() {
+        let mut ctx = Ctx::default();
+        ctx.push("n".into(), global(I64), Mult::Many);
+        for code in [Some(E_GAVE_UP), Some(E_TOO_DEEP), Some(E_INTERNAL), None] {
+            let found = unless_too_much(&mut ctx, |ctx| {
+                ctx.push("x".into(), global(BOOL), Mult::Many);
+                match code {
+                    Some(code) => err(code, Span::NONE, "no more"),
+                    None => {
+                        ctx.pop(1);
+                        Ok(7)
+                    }
+                }
+            });
+            assert_eq!(ctx.len(), 1);
+            assert_eq!(
+                found.map_err(|d| d.code),
+                if code == Some(E_INTERNAL) { Err(E_INTERNAL) } else { Ok(if code.is_none() { 7 } else { 0 }) }
+            );
+        }
+    }
+
+    fn prove(hyps: &[Fact], goal: &Fact) -> Option<Vec<usize>> {
+        super::prove(&hyps.iter().collect::<Vec<_>>(), goal)
+    }
+
+    fn distances(hyps: &[Fact], goal: &Fact) -> Vec<usize> {
+        super::distances(&hyps.iter().collect::<Vec<_>>(), goal)
+    }
 
     fn lt(a: Number, b: Number) -> Fact {
         Fact { rel: Rel::Lt, lhs: a, rhs: b, holds: true }

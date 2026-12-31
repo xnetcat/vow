@@ -175,14 +175,16 @@ struct Eval<'m, 'g> {
     none: Rc<[Later]>,
     /// Globals that were asked for, each at a place that its name has by its address, which no other name can get while it is held here.
     recent: RefCell<Vec<Option<(Name, &'g Global)>>>,
+    /// How many were not found there since it has its size.
+    missed: Cell<usize>,
     /// Whether an argument that is a number or a truth value is computed before the call. Put off, `f(f(f(x)))` is one argument in the other,
     /// and the innermost one is as deep as there are calls. Computed at once it may be one that nobody needs, so this is only for a
     /// term that is too deep the other way.
     eager: bool,
 }
 
-/// The places of `Eval::recent`, a power of two.
-const RECENT: usize = 1024;
+/// The places of `Eval::recent` at first and at most, both a power of two. Most evaluations ask for a few globals only.
+const RECENT: (usize, usize) = (16, 1024);
 
 /// The value of `t`, a call of a function or a `match` that gives a whole number or a truth value, if all variables in it have
 /// known values. `None` if it is no such term or if something in it is not computed here.
@@ -192,7 +194,7 @@ pub(crate) fn value(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<Option<TermRef>> {
     }
     let run = |eager| {
         let (outer, recent) = (RefCell::default(), RefCell::default());
-        let e = Eval { m, ctx, outer, truth: Default::default(), none: Rc::new([]), recent, eager };
+        let e = Eval { m, ctx, outer, truth: Default::default(), none: Rc::new([]), recent, missed: Cell::new(0), eager };
         e.eval(Scope { bound: None, outer: ctx.len() }, t.clone())
     };
     let first = match run(false) {
@@ -261,15 +263,23 @@ fn known(m: &Machine, ctx: &Ctx, t: &TermRef) -> R<bool> {
 
 impl<'g> Eval<'_, 'g> {
     fn global(&self, name: &Name) -> Option<&'g Global> {
-        let place = (Rc::as_ptr(name).cast::<u8>() as usize >> 4) % RECENT;
-        if let Some(Some((n, g))) = self.recent.borrow().get(place) {
+        let number = Rc::as_ptr(name).cast::<u8>() as usize >> 4;
+        let mut recent = self.recent.borrow_mut();
+        // No place while it is empty.
+        if let Some(Some((n, g))) = recent.get(number & recent.len().wrapping_sub(1)) {
             if Rc::ptr_eq(n, name) {
                 return Some(g);
             }
         }
         let g = self.m.g.get(name)?;
-        let mut recent = self.recent.borrow_mut();
-        recent.resize(RECENT, None);
+        let missed = self.missed.replace(self.missed.get() + 1);
+        if missed >= recent.len() && recent.len() < RECENT.1 {
+            let more = (recent.len() * 4).max(RECENT.0);
+            recent.clear();
+            recent.resize(more, None);
+            self.missed.set(0);
+        }
+        let place = number & (recent.len() - 1);
         recent[place] = Some((name.clone(), g));
         Some(g)
     }
@@ -656,6 +666,7 @@ impl<'g> Eval<'_, 'g> {
             truth: Default::default(),
             none: Rc::new([]),
             recent: RefCell::default(),
+            missed: Cell::new(0),
             eager: self.eager,
         };
         let parts = Cell::new(0);
@@ -747,7 +758,7 @@ mod tests {
         let g = Globals::default();
         let (m, ctx) = (Machine::new(&g, 1_000, Span::NONE), Ctx::default());
         let (outer, recent) = (RefCell::default(), RefCell::default());
-        let e = Eval { m: &m, ctx: &ctx, outer, truth: Default::default(), none: Rc::new([]), recent, eager: false };
+        let e = Eval { m: &m, ctx: &ctx, outer, truth: Default::default(), none: Rc::new([]), recent, missed: Cell::new(0), eager: false };
         let (mut scope, mut all, mut next) = (Scope::default(), Vec::new(), 1_u32);
         for place in 0..700 {
             next = next.wrapping_mul(1_103_515_245).wrapping_add(12_345);

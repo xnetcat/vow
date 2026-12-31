@@ -1394,6 +1394,7 @@ impl Runtime {
             SysOp::Getsockname => self.svc(asm, 204),
             SysOp::Getpeername => self.svc(asm, 205),
             SysOp::Setsockopt => self.svc(asm, 208),
+            SysOp::Getsockopt => self.svc(asm, 209),
             SysOp::Poll => {
                 // ppoll(x0, x1, struct timespec, no signals)
                 asm.mov_imm(9, 1000);

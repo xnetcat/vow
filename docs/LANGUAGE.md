@@ -1745,6 +1745,8 @@ Without `compile` this program would need a place on the stack for each of the t
 - One `f` can have one such lemma. A second one is `E3070`. If `g` has one, too, the last function in the row is called.
 - `g` must not call `f` while it runs, itself or through others: that call would be one of `g` again. This is `E3070`. The types, proofs and `ghost` values of
   `g`, such as the invariant of a loop, may name `f`.
+- `vow check` lists the functions of the program and its packages that are replaced, each with the one that runs and the lemma (10). `vow check --json` has
+  those of the library, too.
 - If no sum of `f` can end the program, then none of `g` may, or it is `E3072`: write `+%` in `g`, or prove that its sums fit. A sum, difference or product can end the
   program if it has a test when it runs (5.13), in the function or in one that it calls. Both functions are taken as they are written, also if a function that they call is
   replaced. What a function does that is given to them as an argument does not count. An instance
@@ -2048,7 +2050,7 @@ proc main() -> i64 { match both(2) { ok(n) => n, error(code) => 10 + code } }
    have a `?` itself: `let all = loop (..) -> Texts { let t = read(i)?; .. }?;`.
 6. **What is freed.** Every owned variable that is alive there (7.2), the last one first, and what earlier parts of the same expression made. The function
    that does it is the one that `derive (free)` calls (5.8): `Str.drop`, `T.free`, `vec.free_all` with what frees the elements. The value of a type that
-   itself fits rule 1 needs none: what it holds is freed. If there is none, or only a proc and this is a `fn`, it is `E2062`, which names the variable. An `io.Handle`
+   itself fits rule 1 needs none: what it holds is freed. A `T.free` counts if it stands before this function, in this file or in one that it imports; one in another file counts only if that file was checked first. If there is none, or only a proc and this is a `fn`, it is `E2062`, which names the variable. An `io.Handle`
    has none, because closing a file can fail, and neither has a type parameter. A type that must not get lost simply has no `T.free`.
    A failure with an owned field cannot be taken out of a value that is only borrowed (`E2063`).
 
@@ -2947,7 +2949,18 @@ ok: 204 declarations, 0 reused from cache, 204 re-checked by the second checker;
 export fn area(w: i64, h: i64) -> i64
 ```
 
-With `--json` they are in `exports`, each as `{"name": .., "says": ..}`, and what was not compared is in `unread` as
+Between the two are the functions of C that are assumed to do what a declaration says ([`FFI.md`](FFI.md)), and those that a `compile fn` replaces (5.15), for
+the program and for each package: the function, the one that runs, and the lemma about the function.
+
+```text
+replaced by `compile fn` of the program: 1 function
+  sum runs as sum.fast (sum.fast_is)
+```
+
+With `--json` they are in `replaced`, each as `{"package", "name", "runs", "lemma", "file", "line"}`. `package` is `""` for the files of a program without a
+`vow.pkg`. Those of the parts of the library that the program loads have `"std"` there; the text leaves them out.
+
+With `--json` the exported functions are in `exports`, each as `{"name": .., "says": ..}`, and what was not compared is in `unread` as
 `{"name": .., "why": ..}`.
 
 ### `vow check --ends`

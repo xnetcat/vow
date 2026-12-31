@@ -2410,7 +2410,12 @@ fn the_names_that_this_checker_knows_are_listed() {
         .collect();
     let mut found = std::collections::BTreeSet::new();
     for e in std::fs::read_dir(repo().join("crates/recheck/src")).expect("the sources") {
-        let text = read(&e.expect("an entry").path());
+        let path = e.expect("an entry").path();
+        // What frees a type is found by its name, and a type of a program with the same name has the same functions (6.9).
+        if path.ends_with("freeing.rs") {
+            continue;
+        }
+        let text = read(&path);
         // The list itself is none of the places that look for a name.
         let (before, list) = text.split_once("pub const KNOWN").unwrap_or((&text, ""));
         let text = format!("{before}{}", list.split_once("];").map_or(list, |(_, after)| after));

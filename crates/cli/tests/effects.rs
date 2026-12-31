@@ -315,6 +315,8 @@ fn a_library_is_held_to_its_own_limits() {
         got.starts_with("E5050,lib.vow,4,") && got.ends_with("vow.pkg:3 says `allow clock`; add `read-files` there if it is meant"),
         "{got}"
     );
+    // Nothing runs, so nothing is replaced either, in the library or here.
+    assert_eq!(node_json(&out.stdout, "j.replaced.length"), "0", "{}", out.stdout);
     // A file that is in no package has no limits.
     put(&dir, "app/vow.pkg", &format!("package app\nversion 0.1.0\nallow none\n{LIB}\n"));
     put(&dir, "alone.vow", "proc main() -> i64 { io.print_i64(1); 0 }\n");
@@ -502,4 +504,35 @@ fn programs_and_windows_are_two_kinds() {
     let said = vow(&["effects", "--window", "both.vow"]).stdout;
     assert!(said.contains("\n  programs: page.step -> update -> process.send -> process.signal_once\n"), "{said}");
     assert!(said.ends_with("std.window.start: window\n  window: std.window.start\n"), "{said}");
+}
+
+/// What is kept of whole files says the same about the limits of packages as a check of everything, the first time and when nothing is
+/// parsed again.
+#[test]
+fn what_is_kept_of_files_knows_the_limits() {
+    let cases = [
+        (format!("allow clock output\n{LIB}"), "", true),
+        (format!("allow output\n{LIB}"), "", false),
+        (format!("{LIB} allow none"), "", false),
+        (LIB.to_string(), "allow none", false),
+    ];
+    for (app, deep, fine) in &cases {
+        let dir = packages(app, DEEP, deep);
+        let main = dir.path("app/main.vow");
+        let more = "fn one(n: i64) -> i64 { n + 0 }\nfn same(n: i64) -> i64 { n }\ncompile fn same.is(n: i64) -> Eq(i64, one(n), same(n)) { auto }\n";
+        put(&dir, "app/main.vow", &(std::fs::read_to_string(&main).expect("read") + more));
+        vow_kernel::with_big_stack(|| {
+            let loaded = vow_cli::load::load(&main.to_string_lossy(), None, vow_cli::FIRST_USER_FILE).expect("it loads");
+            assert!(loaded.diags.is_empty() && !loaded.limits.is_empty(), "{:?}", loaded.diags);
+            let all = vow_cli::check_loaded(Box::new(vow_cache::CachedEnv::with_recheck(None)), &loaded);
+            assert_eq!(all.diags.is_empty(), *fine, "{:?}", all.diags);
+            assert!(all.diags.iter().all(|d| d.code == "E5050"), "{:?}", all.diags);
+            // Of a program that is refused nothing runs instead of anything.
+            assert_eq!(all.replaced.len(), usize::from(*fine));
+            for _ in 0..2 {
+                let kept = vow_cli::units::check(&dir.path("cache"), &loaded, true).expect("it is checked from the units");
+                assert_eq!((&kept.said, &kept.diags, &kept.replaced), (&all.said, &all.diags, &all.replaced), "{app} | {deep}");
+            }
+        });
+    }
 }

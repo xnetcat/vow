@@ -295,21 +295,37 @@ proc watch.drop(ghost T: Own, s: watch.Set(T), free: proc(value: T)) {
   })
 }
 
-// Whether there is something to read on `h`, or it is over, within `ns` nanoseconds.
-proc watch.readable(ref h: io.Handle, ns: i64) -> Bool {
-  let ns = if ns < 0 { 0 } else { ns };
+// Whether there is something to read on `h`, asked once: a number above 0 if so.
+proc watch.look_once(ref h: io.Handle, ns: i64) -> io.Value {
   let b = word.store(Bytes.new(24, 0), 0, i64.div(ns, 1000000000));
   let b = word.store(b, 8, i64.rem(ns, 1000000000));
   let b = word.store(b, 16, i64.and(net.number(h), 4294967295) + 4294967296);
   match net.watch_once(b, 8) {
     ok(b) => {
-      let r = 0 < i64.shr_u(word.load(b, 16), 48);
+      let r = i64.shr_u(word.load(b, 16), 48);
       Bytes.drop(b);
-      r
+      io.Value.ok(r)
     },
     error(b, code) => {
       Bytes.drop(b);
-      false
+      io.Value.error(code)
     },
+  }
+}
+
+// Whether there is something to read on `h`, or it is over, within `ns` nanoseconds.
+proc watch.readable(ref h: io.Handle, ns: i64) -> Bool {
+  let end = if ns <= 0 { 0 } else { time.after(time.monotonic(), ns) };
+  // `rounds` only grows, so the loop ends.
+  loop (ns: i64 = std.max(0, ns), rounds: i64 = 0) -> Bool {
+    match watch.look_once(h, ns) {
+      ok(count) => break(0 < count),
+      error(code) => if code == io.interrupted() && 0 < ns {
+        // A signal came. There is one look more when the time is over.
+        continue(std.max(0, end - time.monotonic()), rounds + 1)
+      } else {
+        break(false)
+      },
+    }
   }
 }

@@ -65,7 +65,7 @@ struct Body<'s> {
 
 /// The names of the library that this checker looks for: they mean something in a statement or for a proof, so no file of a program may
 /// declare one (docs/LANGUAGE.md 4.1). Those of the compiler (`f64.add`) and all under `std` cannot be declared at all.
-pub const KNOWN: [&str; 31] = [
+pub const KNOWN: [&str; 35] = [
     "arc.Arc",
     "f32",
     "f32.add",
@@ -84,10 +84,14 @@ pub const KNOWN: [&str; 31] = [
     "option.Option",
     "option.Owned",
     "text.part_at",
+    "text.part_len",
     "vec.Table",
     "vec.Vec",
     "vec.at",
+    "vec.drop",
+    "vec.len",
     "vec.part_at",
+    "vec.part_len",
     "vec.table_2",
     "vec.table_3",
     "vec.table_4",
@@ -1317,6 +1321,11 @@ where
             return Some(true);
         }
         Some(self.all.imports.get(&here)?.contains(&at))
+    }
+
+    /// Whether the function `name` stands before this one, in its file or in one that this imports, so that it was known here for certain.
+    pub(crate) fn is_before(&self, name: &str) -> bool {
+        self.is_seen(name) != Some(false) && !self.is_later(name)
     }
 
     /// The statement that declares `name`, which can be a constructor.

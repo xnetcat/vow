@@ -47,7 +47,7 @@ where
             // A value that could stand before a `?` itself needs no function: what it holds is freed.
             let level = self.level_of(scrut)?;
             let (of, _) = self.owned_type(level)?;
-            let has_function = functions(&of).iter().any(|f| (self.declared)(f).is_some());
+            let has_function = functions(&of).iter().any(|f| (self.declared)(f).is_some() && self.is_before(f));
             let Some(Decl::Data(d)) = (self.declared)(&of) else { return None };
             if has_function || !d.ctors.iter().any(|c| is_success(&c.name)) {
                 return None;

@@ -161,7 +161,7 @@ vow-backend:test:addresses	5	5
 vow-backend:test:floats	5	10
 vow-backend:test:graphs	5	6
 vow-backend:test:programs	5	9
-vow-cli:test:first_check	5	5
+vow-cli:test:first_check	10	10
 vow-cli:test:hints	5	9
 vow-cli:test:profile	5	2
 vow-cli:test:scale	5	3

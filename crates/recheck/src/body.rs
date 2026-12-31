@@ -593,7 +593,7 @@ where
             self.depth -= 1;
             let does = match self.does(val) {
                 _ if mult == Mult::Ghost => Does::Nothing,
-                Does::Stops if is_proof => Does::Nothing,
+                Does::Stops if is_proof || !self.inside.runs => Does::Nothing,
                 does => does,
             };
             self.depth += 1;

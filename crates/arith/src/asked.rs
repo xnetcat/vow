@@ -12,12 +12,13 @@
 use std::cell::RefCell;
 
 use crate::num::Map;
+use crate::trace::FEW_NODES;
 use crate::{worked_out, Exact, Expr, Fact, Rel, Told, MAX_STEPS};
 
 /// The bytes of all keys and certificates together. When they would be more, everything is forgotten.
 const MOST: usize = 4 << 20;
 /// The bytes of a question that is remembered.
-const LONGEST: usize = 1 << 13;
+const LONGEST: usize = 1 << 15;
 
 /// The bytes of all proofs that are not written yet. When they would be more, these are forgotten.
 const MOST_LATER: usize = 16 << 20;
@@ -46,6 +47,8 @@ struct Known {
     wanted: bool,
     /// The questions that were asked, and how many of them were worked out.
     count: (u64, u64),
+    /// How often somebody asked for a certificate.
+    certificates: u64,
 }
 
 thread_local! {
@@ -57,6 +60,12 @@ thread_local! {
 #[doc(hidden)]
 pub fn questions() -> (u64, u64) {
     KNOWN.with(|k| std::mem::take(&mut k.borrow_mut().count))
+}
+
+/// How often this thread asked for a certificate since the last call of this. The second checker reads each that it gets.
+#[doc(hidden)]
+pub fn certificates() -> u64 {
+    KNOWN.with(|k| std::mem::take(&mut k.borrow_mut().certificates))
 }
 
 /// Whether the solver proves `goal` in this many steps, and those it took. This depends on nothing else, whatever was asked before.
@@ -89,9 +98,9 @@ fn found(key: Option<&[u8]>, hyps: &[Fact], goal: &Fact, steps: u64) -> (bool, u
     let wanted = KNOWN.with(|k| k.borrow().wanted);
     // If this panics, nothing is kept. A certificate is for a question with all steps only ([`certificate`]).
     let tell = wanted && key.is_some() && steps == MAX_STEPS;
-    let mut told = Told::default();
+    let mut told = Told::new(false, FEW_NODES);
     let (proved, taken) = worked_out(64, hyps, goal, steps, tell.then_some(&mut told));
-    let proof = if tell && proved { Proof::Later(Box::new(told)) } else { Proof::None };
+    let proof = if tell && proved && !told.lost { Proof::Later(Box::new(told)) } else { Proof::None };
     KNOWN.with(|k| k.borrow_mut().keep(key, Answer { proved, steps: taken, proof }));
     (proved, taken)
 }
@@ -144,7 +153,10 @@ impl Known {
 
 /// A certificate for `goal`, if the solver proves it. The solver does not work again on what it was asked before.
 pub(crate) fn certificate(hyps: &[Fact], goal: &Fact) -> Option<Vec<u8>> {
-    KNOWN.with(|k| k.borrow_mut().wanted = true);
+    KNOWN.with(|k| {
+        let mut k = k.borrow_mut();
+        (k.wanted, k.certificates) = (true, k.certificates.saturating_add(1));
+    });
     if let Some(key) = write(hyps, goal, MAX_STEPS, |_, a| a) {
         if !known(Some(&key)).unwrap_or_else(|| found(Some(&key), hyps, goal, MAX_STEPS)).0 {
             return None;
@@ -153,7 +165,8 @@ pub(crate) fn certificate(hyps: &[Fact], goal: &Fact) -> Option<Vec<u8>> {
             return Some(told);
         }
     }
-    // A question that is too long to be remembered, a proof that was forgotten, or one that cannot be told: there may be another one that can.
+    // A question that is too long to be remembered, a proof that was forgotten or has many steps, or one that cannot be told: there may be
+    // another one that can.
     KNOWN.with(|k| {
         let mut k = k.borrow_mut();
         k.count = (k.count.0.saturating_add(1), k.count.1.saturating_add(1));
@@ -161,7 +174,7 @@ pub(crate) fn certificate(hyps: &[Fact], goal: &Fact) -> Option<Vec<u8>> {
     crate::certificate_width(64, hyps, goal)
 }
 
-/// The question as bytes: a tag for each node in front of its parts, whose number the tag says, and numbers of a fixed length.
+/// The question as bytes: a tag for each node in front of its parts, whose number the tag says, and numbers that say where they end.
 /// So they can be read back in one way only, and two questions with the same bytes are the same. `None` if they are too many.
 /// `name` says which number an unknown has, or a truth value if its first argument is `true`: another number for each.
 fn write<'f>(
@@ -175,7 +188,7 @@ fn write<'f>(
         Expr(&'a Expr),
     }
     let mut out = Vec::with_capacity(256);
-    out.extend_from_slice(&steps.to_le_bytes());
+    short(steps, &mut out);
     // The goal is first, and what follows a fact is another one, so the number of hypotheses is known from the end.
     let mut todo: Vec<Part> = Vec::with_capacity(16);
     for fact in [goal].into_iter().chain(hyps) {
@@ -200,17 +213,18 @@ fn write<'f>(
             let (tag, parts) = match e {
                 Expr::Const(c) => {
                     out.push(16);
-                    out.extend_from_slice(&c.to_le_bytes());
+                    // The sign is the last bit, so that a small number is a short one.
+                    short((*c << 1 ^ *c >> 63) as u64, &mut out);
                     continue;
                 }
                 Expr::Atom(a) => {
                     out.push(17);
-                    out.extend_from_slice(&name(false, *a).to_le_bytes());
+                    short(name(false, *a).into(), &mut out);
                     continue;
                 }
                 Expr::Flag(a) => {
                     out.push(18);
-                    out.extend_from_slice(&name(true, *a).to_le_bytes());
+                    short(name(true, *a).into(), &mut out);
                     continue;
                 }
                 Expr::If(c, a, b) => {
@@ -238,6 +252,15 @@ fn write<'f>(
         }
     }
     Some(out)
+}
+
+/// Seven bits in each byte, the lowest first. All but the last byte have the highest bit set.
+fn short(mut n: u64, out: &mut Vec<u8>) {
+    while n >= 0x80 {
+        out.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
 }
 
 /// New numbers in the order in which the old ones come. Two of them never get the same.
@@ -508,6 +531,6 @@ mod tests {
             assert!(k.bytes <= MOST && k.bytes == k.answers.iter().map(|(key, a)| key.len() + written(a)).sum::<usize>());
             assert!(k.answers.len() > 100);
         });
-        assert!(write(&[], &fact(Rel::Lt, long(5_000), Expr::Const(0)), 1, |_, a| a).is_none());
+        assert!(write(&[], &fact(Rel::Lt, long(10_000), Expr::Const(0)), 1, |_, a| a).is_none());
     }
 }

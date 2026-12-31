@@ -94,6 +94,7 @@ mod foreign;
 mod forms;
 /// What an `e?` frees.
 pub mod freeing;
+mod given;
 mod hidden;
 mod interfaces;
 mod known;

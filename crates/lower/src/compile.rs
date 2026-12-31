@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use vow_core::{Decl, Diag, FnDecl, FnKind, Mult, Name, Term, TermRef};
+use vow_core::{Decl, Diag, FnDecl, FnKind, Mult, Name, Span, Term, TermRef};
 use vow_kernel::Env;
 
 use crate::codes::{E_COMPILE_ENDS, E_COMPILE_OTHERS, E_COMPILE_WHICH};
@@ -94,6 +94,34 @@ impl Replaced {
         }
         false
     }
+}
+
+/// What one `compile fn` of a program says, for a reader of the program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replacement {
+    /// The package with the function and the lemma: `""` for the files of a program that is no package, `None` for the library.
+    pub package: Option<String>,
+    /// The function that the program names.
+    pub function: Name,
+    /// The one that runs: of a row of lemmas the last.
+    pub by: Name,
+    /// The one about `function`.
+    pub lemma: Name,
+    pub at: Span,
+}
+
+/// Every `compile fn` of a program without errors, by package and function.
+pub fn replacements(env: &Env, packages: &Packages) -> Vec<Replacement> {
+    let one = |d: &Decl| {
+        let Decl::Fn(f) = d else { return None };
+        let (function, by) = f.replaces().filter(|_| f.compile)?;
+        Some(Replacement { package: packages.get(&f.span.file).cloned(), function, by, lemma: f.name.clone(), at: f.span })
+    };
+    let mut all: Vec<Replacement> = env.linked().into_iter().filter_map(one).collect();
+    let next = Replaced(all.iter().map(|r| (r.function.clone(), r.by.clone())).collect());
+    all.iter_mut().for_each(|r| r.by = next.get(&r.function).clone());
+    all.sort_by(|a, b| (&a.package, &*a.function).cmp(&(&b.package, &*b.function)));
+    all
 }
 
 /// What is wrong with the lemmas because of who declares what. `packages`: see [`crate::Given`].
