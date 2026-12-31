@@ -250,6 +250,17 @@ def gen(seed, mean):
         name = 'k%d' % kn
         src, py, kinds, nc, rt = kernel(r, name, mean)
         out += src
+        call = name
+        if mean:
+            call = 'n_' + name
+            tys = {'f64': 'Array(f64, n)', 'f32': 'F32s(n)', 'i64': 'Array(i64, n)'}
+            cs = ''.join(', c%d' % k for k in range(nc))
+            out += ('proc %s(n: i64, ref a: %s, ref b: %s, w: Array(f64, n), s0: f64, s1: f64) -> %s(n) where 0 <= n {\n'
+                    '  loop (q: i64 = 0, w: Array(f64, n) = w, s0: f64 = s0%s) -> %s(n) where 0 <= q {\n    if q < 3 {\n'
+                    '      let %s(w2%s) = %s(n, a, b, w, s0, s1);\n      continue(q + 1, w2, c0%s)\n'
+                    '    } else { break(%s.%s(w%s)) }\n  }\n}\n') % (
+                call, tys[kinds[0]], tys[kinds[1]], rt, ''.join(', d%d: f64 = 0.0' % k for k in range(nc)), rt,
+                rt.lower(), cs, name, cs, rt, rt.lower(), ''.join(', d%d' % k for k in range(nc)))
         for ci in range(4):
             tag = '%s_%d' % (name, ci)
             n = r.choice([0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 64, 100, 200]) if ci else r.choice([200, 333, 100])
@@ -263,14 +274,17 @@ def gen(seed, mean):
             s0, s1 = r.randrange(SIZE), r.randrange(SIZE)
             rs = ''.join(', r%d_%s' % (k, tag) for k in range(nc))
             main_ += ('  let %s(w2%s) = %s(n_%s, a_%s, b_%s, w_%s, f64.from_bits(bits_at(BITS, %d, z)), f64.from_bits(bits_at(BITS, %d, z)));\n'
-                      % (rt.lower(), rs, name, tag, tag, tag, tag, s0, s1))
+                      % (rt.lower(), rs, call, tag, tag, tag, tag, s0, s1))
             main_ += '  let h = for i in 0..n_%s with h: i64 = 0 { h *%% 1000003 +%% f64.to_bits(w2[i]) };\n' % tag
             fmt = ' '.join(['{h}'] + ['{f64.to_bits(r%d_%s)}' % (k, tag) for k in range(nc)])
             main_ += '  print_line($"%s");\n  Array.drop(w2);\n' % fmt
             for nm, k in zip('ab', kinds):
                 main_ += '  %s.drop(%s_%s);\n' % ('F32s' if k == 'f32' else 'Array', nm, tag)
             a, b, w = data
-            v = py(n, a, b, w, number(t[s0]), number(t[s1]))
+            start = number(t[s0])
+            for q in range(3 if mean else 1):
+                v = py(n, a, b, w, start, number(t[s1]))
+                start = v[0]
             h = 0
             for x in w:
                 h = s64(h * 1000003 + bits(x))

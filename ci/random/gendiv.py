@@ -73,7 +73,7 @@ class G:
         if kind == 'wrap':
             a, fa = self.expr(depth - 1)
             w, bits = r.choice([('i32', 32), ('i16', 16)])
-            return ('%s.wrap(%s)' % (w, a), lambda e: wrapn(fa(e), bits))
+            return ('(%s.wrap(%s) +%% 0)' % (w, a), lambda e: wrapn(fa(e), bits))
         if kind == 'mask':
             a, fa = self.expr(depth - 1)
             k = (1 << r.choice([8, 15, 16, 20, 21, 22, 23, 24, 31, 32])) - 1
@@ -172,10 +172,10 @@ class G:
             return ('i64.%s(%s, %d)' % (op, a, n), lambda e: shift(op, fa(e), n))
         if kind == 'wrap':
             w, bits, signed = r.choice([('i32', 32, True), ('i16', 16, True), ('u8', 8, False)])
-            return ('%s.wrap(%s)' % (w, a), lambda e: wrapn(fa(e), bits) if signed else fa(e) & 255)
+            return ('(%s.wrap(%s) +%% 0)' % (w, a), lambda e: wrapn(fa(e), bits) if signed else fa(e) & 255)
         b, fb = self.expr(depth - 1)
         if kind == 'bin':
-            op = r.choice(['+%', '-%', '+%', '-%', 'and', 'or', 'xor'] + ([] if self.tiny else ['*%'] * 3))
+            op = r.choice(['+%', '-%', '+%', '-%', 'and', 'or', 'xor'] + ([] if self.tiny or self.mean or self.style == 'fits' and r.random() < 0.9 else ['*%'] * 3))
             if op in ('+%', '-%', '*%'):
                 f = {'+%': lambda x, y: x + y, '-%': lambda x, y: x - y, '*%': lambda x, y: x * y}[op]
                 return ('(%s %s %s)' % (a, op, b), lambda e: s64(f(fa(e), fb(e))))
@@ -230,7 +230,7 @@ def kernel(r, name, mean):
         leaves += [('%s[i]' % nm, lambda e, nm=nm: e[nm][e['i']])] * 5
     g = G(r, leaves, mean)
     g.tiny = not mean and r.random() < 0.7
-    g.style = r.choice(['fits', 'fits', 'wide'])
+    g.style = 'fits' if mean else r.choice(['fits', 'fits', 'wide'])
     g.small = []
     for nm, t in inputs:
         if t in ('i32', 'i16', 'u8'):
@@ -241,15 +241,15 @@ def kernel(r, name, mean):
     lets = []
     # Most loops are small: vectors are made only where they pay, and one operation that has none keeps a loop scalar.
     tiny = g.tiny
-    for k in range(r.randint(8, 24) if mean else 0 if tiny else r.randint(0, 2)):
-        t, f = g.expr(r.randint(1, 2 if mean else 3))
+    for k in range(r.choice([3, 6, 12, 24]) if mean else 0 if tiny else r.randint(0, 2)):
+        t, f = g.fits(2) if mean else g.expr(r.randint(1, 3))
         lets.append(('t%d' % k, t, f))
         leaves += [('t%d' % k, lambda e, k=k: e['t%d' % k])] * (2 if mean else 4)
     ex, fx = g.expr(r.randint(1, 2 if tiny else 4))
     if mean:
         for nm, _, _ in r.sample(lets, min(len(lets), 6)):
-            ex = '(%s *%% 3 +%% %s)' % (ex, nm)
-            fx = lambda e, fx=fx, nm=nm: s64(fx(e) * 3 + e[nm])
+            ex = '(i64.shl(%s, 1) +%% %s)' % (ex, nm)
+            fx = lambda e, fx=fx, nm=nm: s64(fx(e) * 2 + e[nm])
     conv = r.choice(['wrap', 'wrap', 'clamp']) if out != 'i64' else 'none'
     if out == 'i64':
         cex, cf = ex, lambda v: v
@@ -339,6 +339,20 @@ def gen(seed, mean):
         name = 'k%d' % kn
         src, py, inputs, ot, nred, rt = kernel(r, name, mean)
         out += src
+        call, grow = name, r.choice([0, 1, 31, 49, 61])
+        if mean:
+            call = 'n_' + name
+            params = ''.join(', ref %s: %s' % (nm, TY[t]) for nm, t in inputs)
+            s_ = ''.join(', s%d' % k for k in range(nred))
+            a_ = ''.join(', c%d' % k for k in range(nred))
+            out += ('proc %s(n: i64%s, w: %s, dv: i64, du: i64, sh: i64) -> %s(n) where 0 <= n, dv != 0, du != 0 {\n'
+                    '  loop (q: i64 = 0, w: %s = w%s) -> %s(n) where 0 <= q {\n    if q < 3 {\n'
+                    '      let dq = dv +%% i64.shl(q, %d);\n      if dq != 0 {\n'
+                    '        let %s(w2%s) = %s(n%s, w, dq, du, sh +%% q);\n        continue(q + 1, w2%s)\n'
+                    '      } else { continue(q + 1, w%s) }\n    } else { break(%s.%s(w%s)) }\n  }\n}\n') % (
+                call, params, TY[ot], rt, TY[ot], ''.join(', c%d: i64 = 0' % k for k in range(nred)), rt, grow,
+                rt.lower(), s_, name, ''.join(', ' + nm for nm, _ in inputs),
+                ''.join(', c%d *%% 31 +%% s%d' % (k, k) for k in range(nred)), a_, rt, rt.lower(), a_)
         ns = r.sample([0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 64, 65, 100, 131, 200, 257, 300], 4) + [r.choice([100, 263, 400])]
         for ci, n in enumerate(ns):
             tag = '%s_%d' % (name, ci)
@@ -359,14 +373,21 @@ def gen(seed, mean):
             args = ''.join(', %s_%s' % (nm, tag) for nm, t in inputs)
             rs = ''.join(', r%d_%s' % (k, tag) for k in range(nred))
             main_ += ('  if dv_%s != 0 && du_%s != 0 {\n    let %s(w2%s) = %s(n_%s%s, w_%s, dv_%s, du_%s, %s +%% z);\n'
-                      % (tag, tag, rt.lower(), rs, name, tag, args, tag, tag, tag, lit(sh)))
+                      % (tag, tag, rt.lower(), rs, call, tag, args, tag, tag, tag, lit(sh)))
             main_ += '    let h = for i in 0..n_%s with h: i64 = 0 { h *%% 1000003 +%% w2[i] };\n' % tag
             fmt = ' '.join(['{h}'] + ['{r%d_%s}' % (k, tag) for k in range(nred)])
             main_ += '    print_line($"%s");\n    %s.drop(w2);\n' % (fmt, MOD[ot])
             main_ += '  } else { %s.drop(w_%s); }\n' % (MOD[ot], tag)
             main_ += ''.join('  %s.drop(%s_%s);\n' % (MOD[t], nm, tag) for nm, t in inputs)
             w = data.pop('w')
-            s = py(n, data, w, dv, du, sh)
+            if mean:
+                s = [0] * nred
+                for q in range(3):
+                    dq = s64(dv + (q << grow))
+                    if dq != 0:
+                        s = [s64(c * 31 + x) for c, x in zip(s, py(n, data, w, dq, du, s64(sh + q)))]
+            else:
+                s = py(n, data, w, dv, du, sh)
             h = 0
             for v in w:
                 h = s64(h * 1000003 + v)

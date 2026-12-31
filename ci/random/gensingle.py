@@ -415,10 +415,15 @@ def gen(seed, mean):
                 main_ += '  let %s_%s = %s(n_%s, BITS, %d, %d, z);\n' % (nm, tag, fill_, tag, off, st)
             s0, s1 = r.choice([r.randrange(SIZE), r.randrange(SIZE)]), r.randrange(SIZE)
             second = 'a' if same else 'b'
-            main_ += '  let w2 = %s(n_%s, a_%s, %s_%s, w_%s, bits_at(BITS, %d +%% z, z), bits_at(BITS, %d +%% z, z));\n' % (
-                name, tag, tag, second, tag, tag, s0, s1)
+            call_ = '%s(n_%s, a_%s, %s_%s, WW, bits_at(BITS, %d +%% z, z), bits_at(BITS, %d +%% z, z))' % (name, tag, tag, second, tag, s0, s1)
+            if mean:
+                ty_ = 'Array(V4, n_%s)' % tag if kind == 'records' else 'F32s(n_%s)' % tag
+                main_ += '  let w2 = for q in 0..3 with w: %s = w_%s { %s };\n' % (ty_, tag, call_.replace('WW', 'w'))
+            else:
+                main_ += '  let w2 = %s;\n' % call_.replace('WW', 'w_' + tag)
             a, b, w = data
-            py(n, a, a if same else b, w, get(s0, 0, 0), get(s1, 0, 0))
+            for q in range(3 if mean else 1):
+                py(n, a, a if same else b, w, get(s0, 0, 0), get(s1, 0, 0))
             if kind == 'records':
                 main_ += ('  let h = for i in 0..n_%s with h: i64 = 0 { let v = w2[i];\n'
                           '    (((h *%% 1000003 +%% f32.to_bits(v.x)) *%% 1000003 +%% f32.to_bits(v.y)) *%% 1000003 +%% f32.to_bits(v.z)) *%% 1000003 +%% f32.to_bits(v.w) };\n') % tag
