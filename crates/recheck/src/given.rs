@@ -158,8 +158,11 @@ mod tests {
         Entry { name: "x".into(), ty: ty.clone(), mult: Mult::Many, def: def.cloned() }
     }
 
-    /// The question in all forms, with new numbers, and what it told about calls.
-    fn asked(given: &mut Given, m: &Machine, ctx: &mut Ctx, goal: &TermRef) -> Vec<(Box<[Fact]>, Fact, Vec<usize>, bool, bool)> {
+    /// Hypotheses and goal with new numbers, the places of the hypotheses, and whether it left a call or opened one.
+    type Asked = (Box<[Fact]>, Fact, Vec<usize>, bool, bool);
+
+    /// The question in all forms.
+    fn asked(given: &mut Given, m: &Machine, ctx: &mut Ctx, goal: &TermRef) -> Vec<Asked> {
         let all = FORMS.map(|form| {
             m.told(false, false);
             let (left, opened) = (m.left_a_call(), m.opened_a_call());
