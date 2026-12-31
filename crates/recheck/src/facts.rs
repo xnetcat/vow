@@ -315,7 +315,10 @@ fn look(m: &Machine, t: &TermRef, scope: usize, under: u32, left: &mut u32, h: &
 fn same(m: &Machine, (n, a): (usize, &TermRef), (k, b): (usize, &TermRef)) -> R<bool> {
     let up = |t: &TermRef, by: usize| m.shift(t, u32::try_from(by).unwrap_or(u32::MAX));
     match (&**a, &**b) {
-        (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) => Ok(n.checked_sub(*i as usize) == k.checked_sub(*j as usize)),
+        (Term::Var { idx: i, .. }, Term::Var { idx: j, .. }) => {
+            // One that is not in scope is no other, and there is none in what is checked.
+            Ok(n.checked_sub(*i as usize).is_some_and(|level| k.checked_sub(*j as usize) == Some(level)))
+        }
         _ if n < k => m.equal_but_proofs(&up(a, k - n)?, b),
         _ => m.equal_but_proofs(a, &up(b, n - k)?),
     }
@@ -431,5 +434,25 @@ impl Atoms {
         };
         let (lhs, rhs) = (write(lhs)?, write(rhs)?);
         self.fact(m, &mk(Term::Eq { ty, lhs, rhs, span: *span }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vow_core::Span;
+
+    /// A variable is the same one in a larger scope by its place from the outside, and one that is in no scope is none.
+    #[test]
+    fn a_variable_is_known_by_its_place_from_the_outside() {
+        let globals = Default::default();
+        let m = Machine::new(&globals, 1_000, Span::NONE);
+        let one = |(n, i): (usize, u32), (k, j): (usize, u32)| {
+            let var = |idx| mk(Term::Var { idx, span: Span::NONE });
+            same(&m, (n, &var(i)), (k, &var(j))).expect("enough fuel")
+        };
+        assert!(one((3, 0), (3, 0)) && one((3, 0), (5, 2)) && one((5, 4), (1, 0)));
+        assert!(!one((3, 0), (3, 1)) && !one((3, 0), (5, 0)) && !one((3, 2), (5, 2)));
+        assert!(!one((1, 2), (1, 2)) && !one((1, 2), (1, 5)) && !one((1, 5), (3, 0)));
     }
 }
