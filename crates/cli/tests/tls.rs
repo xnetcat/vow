@@ -108,6 +108,30 @@ fn https_with_curl_and_node() {
     talk("web", 1, 1, 1);
 }
 
+/// The client over TLS as a component of WASI 0.2 says of right and wrong servers what the native one says.
+#[cfg(unix)]
+#[test]
+fn https_from_a_component() {
+    use std::os::unix::fs::PermissionsExt;
+    needs_openssl_3();
+    let fetch = program("examples/fetch.vow");
+    for target in hosts_of_two() {
+        let dir = Dir::new(&format!("fetching-{target:?}"));
+        let host = two(&fetch.build(target), target, &["/", "."]);
+        let word = |w: &std::ffi::OsStr| format!("'{}'", w.to_str().expect("text"));
+        let of_the_environment = host.get_envs().filter_map(|(k, v)| Some(format!("{}={} ", k.to_str()?, word(v?)))).collect::<String>();
+        let line: Vec<String> = std::iter::once(host.get_program()).chain(host.get_args()).map(word).collect();
+        let script = dir.path("fetch");
+        std::fs::write(&script, format!("#!/bin/sh\n{of_the_environment}exec {} \"$@\"\n", line.join(" "))).expect("write");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut cmd = Command::new("node");
+        cmd.arg(root().join("crates/cli/tests/tls/talk.mjs")).arg("none").arg(&dir.0).args(["1", "1"]);
+        let ran = node(cmd.env("PARTS", "fetching").env("FETCH", &script), 120);
+        assert!(ran.status == Some(0), "{target:?}: {}{}", ran.lossy(), String::from_utf8_lossy(&ran.stderr));
+        eprint!("{target:?}: {}", ran.lossy());
+    }
+}
+
 /// Runs a part of `several.mjs`.
 fn several(part: &str) {
     needs_openssl_3();

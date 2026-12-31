@@ -40,6 +40,7 @@ pub mod statements;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod units;
 pub mod web;
+mod wit;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -1225,7 +1226,9 @@ pub enum Target {
     Wasm,
     /// WebAssembly for a host of WASI preview 1.
     Wasi,
-    /// A component of WebAssembly.
+    /// A component that a host of WASI 0.2 runs.
+    Wasi2,
+    /// A component of WebAssembly with the exports.
     Component,
     LinuxX86_64,
     LinuxArm64,
@@ -1236,9 +1239,10 @@ pub enum Target {
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 8] = [
+    pub const ALL: [(&str, Target); 9] = [
         ("wasm", Target::Wasm),
         ("wasi", Target::Wasi),
+        ("wasi2", Target::Wasi2),
         ("component", Target::Component),
         ("linux-x86_64", Target::LinuxX86_64),
         ("linux-arm64", Target::LinuxArm64),
@@ -1265,7 +1269,7 @@ impl Target {
 
     fn backend(self) -> vow_backend::Target {
         match self {
-            Target::Wasm | Target::Wasi | Target::Component => vow_backend::Target::Wasm,
+            Target::Wasm | Target::Wasi | Target::Wasi2 | Target::Component => vow_backend::Target::Wasm,
             Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
             Target::LinuxArm64 => vow_backend::Target::Arm64Linux,
             Target::MacosArm64 => vow_backend::Target::Arm64Macos,
@@ -1288,7 +1292,7 @@ pub const NO_HOST: &str =
 /// an access outside the program's memory then stops it. (The checks know nothing about
 /// single blocks: a false axiom can still let a program overwrite its own data.)
 ///
-/// [`component::build`] makes components, for which it adds to the program.
+/// [`component::build`] and [`component::build_program`] make components.
 pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) -> Result<Vec<u8>, Vec<Diag>> {
     if !checked.ok() {
         return Err(checked.diags.clone());
@@ -1296,8 +1300,8 @@ pub fn build(checked: &Checked, target: Target, options: &vow_backend::Options) 
     if target == Target::Wasm {
         return build_wasm(checked, options);
     }
-    if target == Target::Component {
-        let msg = "internal error: a component is built by `component::build`, which declares what frees its resources";
+    if matches!(target, Target::Component | Target::Wasi2) {
+        let msg = "internal error: a component is built by `component::build` or `component::build_program`, which say what it needs, too";
         return Err(vec![Diag::new(vow_lower::codes::E_INTERNAL, Span::NONE, msg)]);
     }
     if target == Target::Wasi {

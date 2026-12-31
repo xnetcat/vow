@@ -1,0 +1,108 @@
+// Connections of which one side ends its half while the other does not read yet: every byte arrives, and then the end.
+import "std/net.vow";
+import "std/time.vow";
+
+proc h.big(n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "x") -> Str {
+    if i < n {
+      let t = $"{s}{s}";
+      Str.drop(s);
+      continue(i + 1, t)
+    } else {
+      break(s)
+    }
+  }
+}
+// Writes until there is no more room.
+proc h.fill(ref h: io.Handle, ref t: Str) -> i64 {
+  loop (sum: i64 = 0) -> i64 {
+    match io.write_text_once(h, t, 0, Str.len(t)) {
+      ok(k) => continue(sum + k),
+      error(code) => break(sum),
+    }
+  }
+}
+proc h.count(ref h: io.Handle) -> i64 {
+  loop (b: Bytes(65536) = Bytes.new(65536, 0), sum: i64 = 0) -> i64 {
+    match io.read(h, b, 0, 65536) {
+      ok(b, k) => if k == 0 {
+        Bytes.drop(b);
+        break(sum)
+      } else {
+        continue(b, sum + k)
+      },
+      error(b, code) => {
+        Bytes.drop(b);
+        break(0 - code)
+      },
+    }
+  }
+}
+proc h.code(d: io.Done) -> i64 {
+  match d {
+    ok => 0,
+    error(code) => code,
+  }
+}
+proc h.one(ref l: net.Listener, a: net.Address, ref t: Str, how: i64, limit: Bool) {
+  let ok(c) = net.connect(a, 1000000000) else { error(code) => print_line($"connect: {code}") };
+  let ok(s) = net.accept(l) else {
+    error(code) => {
+      io.close(c);
+      print_line($"accept: {code}")
+    },
+  };
+  net.set_timeouts(s, 0, 20000000);
+  let sent = h.fill(s, t);
+  if limit {} else {
+    net.set_timeouts(s, 0, 0);
+  }
+  let from = time.monotonic();
+  let ended = h.code(net.shutdown_once(s, how));
+  let again = h.code(net.shutdown_once(s, 1));
+  let soon = time.monotonic() - from < 1000000000;
+  let more = h.code(io.write_all(s, "more"));
+  net.set_timeouts(c, 5000000000, 0);
+  let got = h.count(c);
+  let whole = 0 < sent && got == sent;
+  // The other half is open, unless both were ended.
+  let back = if how == 1 {
+    io.write_all(c, "answer");
+    net.finish_writing(c);
+    h.count(s)
+  } else {
+    h.count(s)
+  };
+  io.close(s);
+  io.close(c);
+  print_line($"{how}: {ended} {again} soon {soon}, more {more}, whole {whole}, back {back}");
+  if whole {} else { print_line($"{sent} sent, {got} came") }
+}
+proc main() -> i64 {
+  let ok(l) = net.listen(net.local(0)) else { error(code) => code };
+  let ok(a) = net.listener_address(l) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  let t = h.big(17);
+  h.one(l, a, t, 1, true);
+  h.one(l, a, t, 1, false);
+  h.one(l, a, t, 2, true);
+  h.one(l, a, t, 2, false);
+  let ok(c) = net.connect(a, 1000000000) else {
+    error(code) => {
+      Str.drop(t);
+      net.close_listener(l);
+      code
+    },
+  };
+  print_line(
+    $"other numbers: {h.code(net.shutdown_once(c, 3))} {h.code(net.shutdown_once(c, 0 - 1))}"
+  );
+  io.close(c);
+  Str.drop(t);
+  net.close_listener(l);
+  0
+}
