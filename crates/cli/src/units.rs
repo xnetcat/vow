@@ -30,7 +30,7 @@ use crate::foreign::{assumed, undeclared, Assumed};
 use crate::library_names::LIBRARY_NAMES;
 use crate::load::Loaded;
 use crate::remember::COMPILER;
-use crate::statements::Said;
+use crate::statements::{Around, Said};
 use crate::{
     assumption, compared, library_overflow, outside_package, point_inside, record_assumptions, Checked, Checking, PackageAssumptions,
     Source, STD_FILES, STD_PREFIX,
@@ -409,7 +409,9 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         const NOT_COMPARED: &str = "a file is not known to say what was checked";
         let of = |(i, f): (usize, &File)| {
             let unit = fresh[i].as_ref().or_else(|| taken[i].map(|u| units.unit(u)))?;
-            Some(compared::Checked { number: f.number, user: !f.library, unit, parsed: fresh[i].is_some() || f.derives })
+            let imports = names.seen_by(i).into_iter().map(|j| files[j].number).collect();
+            let around = Around { overflow: f.overflow, imports };
+            Some(compared::Checked { number: f.number, user: !f.library, unit, parsed: fresh[i].is_some() || f.derives, around })
         };
         let all = files.iter().enumerate().map(of);
         let all: Vec<compared::Checked> = all.collect::<Option<_>>().ok_or(NOT_COMPARED)?;

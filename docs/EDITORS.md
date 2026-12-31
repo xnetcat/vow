@@ -121,7 +121,8 @@ In `initializationOptions` of the request `initialize`:
 ## How long things take
 
 Measured on 25 December 2026 in `std/tls.vow`, then 2,740 lines and 30 files with what it imports, on a busy machine with twelve
-threads, in milliseconds. The server checks again only what changed and what is built on it.
+threads, in milliseconds. The server checks again only what changed and what is built on it. The comparison of the
+bodies with the text ([`LANGUAGE.md` 9.6](LANGUAGE.md#96-checking-and-trust)) waits until nothing has come in for 300 ms.
 
 | | Median | Nine of ten below |
 |---|---|---|

@@ -4,10 +4,10 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 14,299 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 14,300 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,878 lines | miss a proof; the kernel and the second checker check each proof that it finds |
-| what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
-| `crates/recheck`, the second checker | 11,098 lines | written separately; it checks every declaration that the first one accepts |
+| what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field, if the comparison with the text (below) misses it. No false proof gets through, because both checkers check what it writes |
+| `crates/recheck`, the second checker | 15,166 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 5,113 lines | accept a false fact, if the reader of certificates does too |
 | what writes certificates, in `crates/arith` too (not trusted) | 2,449 lines | give a proof that the second checker does not follow, which refuses the program |
 | the reader of certificates, in `crates/recheck` (`READER` in `ci/trusted.py`) | 1,104 lines | nothing alone: the solver has to claim the same false fact |
@@ -23,17 +23,16 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 The other short forms are part of the first row. For types like `i64 where 0 <= self`, named arguments and `==`, the first checker builds finished terms and compares the types itself. If it left out
 a comparison, only the second checker would find it.
 `crates/kernel/src/ran.rs` and `sure.rs` belong there too. They write the test of a sum in front of the statement that needs it (LANGUAGE.md 5.13). The second checker sees that the proof
-comes from a call that ran before. That the statement computes the sum, and that nothing in front of it could end the program first, is found by `sure.rs` and checked by `crates/cli/tests/tested.rs` alone.
+comes from a call that ran before, and the comparison with the text that the statement computes the sum. That nothing in front of it could end the program first is found by `sure.rs`
+and checked by `crates/cli/tests/tested.rs` alone.
 
 Also trusted:
 
-- The parser and what it rewrites, for the bodies of functions. Both checkers see its output, so a mistake there is a mistake for both. The
-  statement of each declaration is read again by a second parser and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)).
-  In a statement, `Rank.le(a, b)` and a call `least(a, b)` of a function with `where T: Rank` are compared with the type that is written in front or, without
-  one, with the type that the arguments show.
-  In a body such a call is the call of a function like any other: that it is the one of the right type
-  rests on the first checker, as far as the types do not say it. What a function gets for `where T: Rank` is checked by both.
-- What a statement says about a member of an interface for a type that has to be computed, `Rank.le` for `Op(true)`, or that the type which is expected can
+- What the two parsers have in common: the reading of [`LANGUAGE.md`](LANGUAGE.md) by those who wrote them. The statement and the body of each declaration are read again by a second parser
+  and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)). A mistake in the parser, in what it rewrites or in elaboration is found there if the second one does not make
+  it, too. `bodies.rs` and `wrong_bodies.rs` in `crates/recheck/tests`, and `crates/cli/tests/statements.rs`, damage terms or put another program in their place, and want each fault to be told of.
+- Which files a file imports and what its package says about sums (LANGUAGE.md 5.13): the comparison takes both from the loader.
+- What a declaration says about a member of an interface for a type that has to be computed, `Rank.le` for `Op(true)`, or that the type which is expected can
   have decided ([Language](LANGUAGE.md#96-checking-and-trust)). It is not compared with its file, and `vow check` lists it as such.
 - What the solver keeps of its answers while `vow` runs (`asked.rs` in `crates/arith`), as far as the first checker uses it. An answer counts for a question that is the same in every byte.
   The second checker takes the certificate from there, reads it, and remembers for the same facts and goal that it did (`decide.rs`). Nothing of this is written to a file.

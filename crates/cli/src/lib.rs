@@ -820,7 +820,8 @@ pub struct Parsed {
     /// In order, each with whether it is the user's.
     pub decls: Vec<(bool, Decl)>,
     /// The files that hold declarations, each with whether it is the user's. The `vow.pkg` of a package is another one of `sources`.
-    files: Vec<(u32, bool)>,
+    pub files: Vec<(u32, bool)>,
+    around: HashMap<u32, statements::Around>,
     /// What each `derive` stands for, in the files' order.
     pub derived: Vec<Derived>,
     /// The functions that the instances of interfaces stand for, each with what is said of an error in
@@ -852,10 +853,13 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
     let mut decls: Vec<(bool, Decl)> = Vec::new();
     let mut packages: BTreeMap<String, PackageAssumptions> = BTreeMap::new();
     let mut foreign = Vec::new();
+    let mut around = HashMap::new();
     if diags.is_empty() {
         for (i, (path, text)) in STD_FILES.iter().enumerate() {
             let options = ParseOptions { allow_builtin: true, visible: None };
-            globals.set_overflow(i as u32, library_overflow(path));
+            let overflow = library_overflow(path);
+            globals.set_overflow(i as u32, overflow);
+            around.insert(i as u32, statements::Around { overflow, imports: (0..i as u32).collect() });
             match parse_file_expanding(&mut globals, i as u32, text, &options) {
                 Ok((ds, texts)) => {
                     derived.extend(texts);
@@ -881,6 +885,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
             let visible: HashSet<u32> = (0..STD_FILES.len() as u32).chain(loaded.transitive_imports(file)).collect();
             let options = ParseOptions { allow_builtin: f.library, visible: Some(&visible) };
             globals.set_overflow(file, f.overflow());
+            around.insert(file, statements::Around { overflow: f.overflow(), imports: visible.iter().copied().collect() });
             match parse_file_expanding(&mut globals, file, &f.text, &options) {
                 Ok((ds, texts)) => {
                     derived.extend(texts);
@@ -914,6 +919,7 @@ fn parse_for(loaded: &load::Loaded, tests: bool, cache: Option<vow_cache::Cache>
         diags,
         decls,
         files,
+        around,
         derived,
         members: globals.members(),
         packages,
@@ -964,7 +970,7 @@ fn point_inside(diags: &mut [Diag], sources: &[Source]) {
 }
 
 fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
-    let Parsed { sources, diags, decls, files, derived, members, packages, foreign, libraries, window, package_of } = parsed;
+    let Parsed { sources, diags, decls, files, around, derived, members, packages, foreign, libraries, window, package_of } = parsed;
     let made_by = effects::made_by(&derived);
     let mut checking = Checking { diags, members, ..Checking::default() };
     if checking.diags.is_empty() {
@@ -981,7 +987,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     let mut said = statements::Said::default();
     if diags.is_empty() && checker.rechecked().is_some() {
         let env = checker.env();
-        match statements::compare_all(&sources, derived.values().flat_map(Derived::all), &files, &decls, &|n| env.decl(n)) {
+        match statements::compare_all((&sources, &around), derived.values().flat_map(Derived::all), &files, &decls, &|n| env.decl(n)) {
             Ok(all) => said = all,
             Err(wrong) => diags = wrong,
         }

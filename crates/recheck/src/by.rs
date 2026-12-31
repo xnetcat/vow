@@ -6,6 +6,7 @@
 use vow_core::{Mult, Term, TermRef};
 
 use crate::env::spine;
+use crate::interfaces::Made;
 use crate::machine::Entry;
 use crate::read::Expr;
 use crate::shown::Short;
@@ -84,9 +85,15 @@ where
         if first == 0 {
             return true;
         }
-        let Some((params, ..)) = self.written(name) else { return false };
+        // That of an instance has no parameter with a `by`.
+        let Some((params, of_data, _)) = self.written(name) else { return matches!(self.all.made(name), Some((Made::Instance(..), _))) };
         let by: Vec<_> = params.iter().take(first).enumerate().filter_map(|(i, p)| Some((i, p.by.clone()?))).collect();
         by.into_iter().all(|(i, what)| {
+            // An expected type can say what exists only for proofs. What runs is never read off that.
+            // The parameters of a data type are none of what its constructors hold.
+            let ghost = params[i].mult == Mult::Ghost || i < of_data;
+            // Such a one changes nothing that a body does, and its type was checked. In a statement it is a part of what is said.
+            let silent = ghost && self.inside.text.is_some();
             let note = || format!("the function that a call of `{name}` leaves out, which its text does not say");
             // One that is left out, too, shows nothing.
             let mut written = (first..params.len() - self.facts_of(name)).filter(|j| left.iter().all(|(k, _)| k != j));
@@ -96,13 +103,19 @@ where
                 let (Some(all), Some(at)) = (places.get(first), places.get(i)) else { return false };
                 let by: Vec<usize> = left.iter().filter_map(|(k, _)| places.get(*k).copied()).collect();
                 let call = Short { name, first: *all, given, by: &by, core: &args[first..], wrapped };
-                return self.shows_left_out(&call, *at, &args[i], note);
+                let noted = self.unsure.len();
+                let same = self.shows_left_out(&call, *at, &args[i], note);
+                if silent {
+                    self.unsure.truncate(noted);
+                }
+                return same;
+            }
+            if silent {
+                return true;
             }
             if self.is_instance(&what, &args[i]) {
                 return true;
             }
-            // An expected type can say what exists only for proofs. What runs is never read off that.
-            let ghost = params[i].mult == Mult::Ghost;
             if ghost {
                 self.unsure.push(note());
             }

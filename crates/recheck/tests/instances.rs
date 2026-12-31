@@ -784,7 +784,7 @@ fn check(text: &str) -> Result<(), String> {
     written.iter().for_each(|d| statements.read_derived(d.span, &d.text));
     let declared = |n: &str| env.decl(n);
     for d in &decls {
-        statements.compare(d, &declared).map_err(|e| format!("the second reader: {}", codes(e)))?;
+        statements.compare(d, &declared).map_err(|e| format!("the second reader: {} {}", e[0].message.clone(), codes(e)))?;
     }
     Ok(())
 }

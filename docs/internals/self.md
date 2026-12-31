@@ -404,7 +404,7 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 | groups with a measure, types inside types | in `recheck` | 1,000 | proved, in this checker |
 | linear values, `ref` | 1,331 | 3,000 | proved, in this checker |
 | procs, loops, `ends` | in `recheck` | 2,500 | proved, in this checker |
-| parser and elaboration | 17,128, and `kernel` 13,090 | 25,000 | checked afterwards: the core terms are checked, and statements are compared with the text |
+| parser and elaboration | 17,128, and `kernel` 13,090 | 25,000 | checked afterwards: the core terms are checked, and statements and bodies are compared with the text |
 | lowering | 13,921 | 20,000 | a proof would gain most here: a mistake changes what a program does, and only tests look for it |
 | optimiser passes, code generators | 58,405 | not all | checked afterwards, as [`crates/validate`](validate.md) does with registers: one checker for many passes, which may stay in Rust |
 

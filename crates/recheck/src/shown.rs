@@ -8,11 +8,12 @@
 
 use std::rc::Rc;
 
-use vow_core::builtins::{BOOL, F64, I64, REFINED_VALUE};
+use vow_core::builtins::{BOOL, F64, I64, PROC, REFINED_VALUE};
 use vow_core::{Span, Term, TermRef};
 
 use crate::computed::{alike, Answer};
-use crate::env::{any_node, global, spine};
+use crate::env::{any_node, global, head_of, spine};
+use crate::forms::Runs;
 use crate::own::type_of;
 use crate::read::Expr;
 use crate::single::{is_float, SINGLE};
@@ -103,6 +104,15 @@ where
         ty.map_or(Answer::Unknown, |ty| self.is_type(&ty, want))
     }
 
+    /// Whether the value `e` of a `with`, which is the checked term `t`, has a type `data`, or a refinement of it.
+    pub(crate) fn is_changed(&mut self, e: &'p Expr<'s>, t: &TermRef, data: &str) -> Answer {
+        match self.written_type(e, t) {
+            Some(ty) if self.with_head(&ty, &global(data)).is_some() => Answer::Same,
+            Some(_) => Answer::Different,
+            None => Answer::Unknown,
+        }
+    }
+
     /// The same, for the operand of an operator with a literal in it: when the text says `i64`, `want` is another type and no refinement.
     pub(crate) fn is_operand(&mut self, e: &'p Expr<'s>, t: &TermRef, want: &TermRef) -> Answer {
         let Some(ty) = self.written_type(e, t) else { return Answer::Unknown };
@@ -138,18 +148,20 @@ where
     fn shown(&mut self, s: &Short<'p, 's, '_>, doms: &[TermRef], i: usize) -> Option<TermRef> {
         let j = s.behind(doms.len()).find(|j| mentions(&doms[*j], j - i - 1))?;
         let ty = self.written_type(s.given.get(s.behind(j).count())?, s.core.get(j - s.first)?)?;
-        let ty = self.with_head(&ty, &doms[j])?;
+        // In a body a lambda and a proc have the type of what they give.
+        let (ty, dom) = if self.inside.on { (bare(&ty), bare(&doms[j])) } else { (ty, doms[j].clone()) };
+        let ty = self.with_head(&ty, &dom)?;
         let idx = u32::try_from(j - i - 1).ok()?;
         self.computing(&ty, None, |_, m, ctx| {
             let whole = m.whnf(ctx, &ty).ok()?;
-            let (part, inside) = [&ty, &whole].into_iter().find_map(|ty| at_variable(&doms[j], idx, ty, 0))?;
+            let (part, inside) = [&ty, &whole].into_iter().find_map(|ty| at_variable(&dom, idx, ty, 0))?;
             m.outside(part, u32::try_from(inside).ok()?).ok()?
         })?
     }
 
     /// `ty`, or the type of its values, of the values of these and so on, up to one that has the head of `want`.
     fn with_head(&mut self, ty: &TermRef, want: &TermRef) -> Option<TermRef> {
-        let Term::Global { name: head, .. } = &*spine(want).0 else { return Some(ty.clone()) };
+        let Term::Global { name: head, .. } = head_of(want) else { return Some(ty.clone()) };
         let mut ty = ty.clone();
         for _ in 0..MOST_LAYERS {
             ty = self.computing(&ty, None, |_, m, ctx| m.whnf(ctx, &ty).ok())??;
@@ -168,33 +180,57 @@ where
     fn written_type(&mut self, e: &'p Expr<'s>, t: &TermRef) -> Option<TermRef> {
         self.typed = self.typed.checked_add(1).filter(|n| *n <= MOST_TYPES)?;
         let is_field = matches!(e, Expr::Name(p) if p.last() == Some(&REFINED_VALUE)) || matches!(e, Expr::Field(_, REFINED_VALUE));
+        // The value of a variable that was made up can start with one of its own.
+        if let Some(value) = self.made_up_variable(t).and_then(|level| self.value_of(level)) {
+            if self.inside.on && matches!(&*value, Term::Let { name, .. } if name.starts_with('%')) {
+                return self.written_type(e, &value);
+            }
+        }
+        if let Term::Let { name, val, ty, body, .. } = &**t {
+            if self.inside.on && self.is_made(name, val, e) {
+                // The type is that of the body, which is one variable further in.
+                let level = self.depth;
+                self.bind("_", ty.as_ref());
+                self.values[level] = Some(val.clone());
+                self.invented.push(level);
+                let of = self.written_type(e, body);
+                self.invented.retain(|l| *l != level);
+                self.equal.retain(|(of, ..)| *of != level);
+                self.unbind(1);
+                let of = of?;
+                return self.computing(t, None, |_, m, _| m.outside(&of, 1).ok().flatten())?;
+            }
+        }
         let t = if is_field { t.clone() } else { self.unwrapped(t)? };
         match e {
             // The type is that of the operation, whatever is in there. The operands of one are taken out of all refinements.
-            Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) => Some(global(BOOL)),
+            Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) | Expr::Apart(_) => Some(global(BOOL)),
             Expr::Two(op, ..) if !op.starts_with(['+', '-', '*', '/']) => Some(global(BOOL)),
             // Alone it is no `u64` (5.13).
             _ if is_number(e) => Some(global(I64)),
             // Nor an `f32`.
             _ if is_float(e) => Some(global(F64)),
-            Expr::Text(_) | Expr::Minus(_) | Expr::Two(..) => self.type_of(&t),
+            Expr::Text(..) | Expr::Minus(_) | Expr::Two(..) => self.type_of(&t),
             Expr::At(a, _) if matches!(**a, Expr::Name(_)) => self.type_of(&t),
             Expr::If { .. } | Expr::Match { .. } | Expr::Let { .. } => {
                 let depth = self.depth;
                 let mut types = Vec::new();
                 let mut starts_with_number = false;
-                let known = self.ends(e, &t, &mut |l, e, t| {
-                    let ty = l.written_type(e, t).and_then(|ty| {
-                        let n = u32::try_from(l.depth - depth).ok()?;
-                        l.computing(&ty, None, |_, m, _| m.outside(&ty, n).ok().flatten())?
-                    });
-                    // Behind another arm a literal has the type of that one.
-                    let is_literal = is_number(e) || is_float(e);
-                    if types.is_empty() || !is_literal {
-                        starts_with_number |= types.is_empty() && is_literal;
-                        types.extend(ty.clone());
-                    }
-                    ty.is_some()
+                // The text was compared already, so nothing in front of the statement has to be found again.
+                let known = self.once_more(|l| {
+                    l.ends(e, &t, &mut |l, e, t| {
+                        let ty = l.written_type(e, t).and_then(|ty| {
+                            let n = u32::try_from(l.depth - depth).ok()?;
+                            l.computing(&ty, None, |_, m, _| m.outside(&ty, n).ok().flatten())?
+                        });
+                        // Behind another arm a literal has the type of that one.
+                        let is_literal = is_number(e) || is_float(e);
+                        if types.is_empty() || !is_literal {
+                            starts_with_number |= types.is_empty() && is_literal;
+                            types.extend(ty.clone());
+                        }
+                        ty.is_some()
+                    })
                 });
                 // So has the first one if that is a `u64`: alone it would be an `i64`, and the arms would have two types. It is that of the
                 // first constructor which says the type (6.3), and that can stand further down.
@@ -208,6 +244,36 @@ where
                 types[1..].iter().all(|ty| self.is_type(ty, &first) == Answer::Same).then_some(first)
             }
             Expr::Call(..) => self.type_of_call(e, &t),
+            // The type stays what it was.
+            Expr::With(value, _) if self.inside.on && !matches!(**value, Expr::Name(_)) => {
+                let old = match &*t {
+                    // An owned value was taken apart.
+                    Term::Match { scrut, arms, .. } if arms.len() == 1 => scrut.clone(),
+                    _ => self.old_value(value)?,
+                };
+                let ty = self.written_type(value, &old)?;
+                let of = self.type_of(&t)?;
+                self.with_head(&ty, &of)
+            }
+            // The text of a loop has its type, and that was compared.
+            Expr::Runs(r) if matches!(**r, Runs::Loop { .. } | Runs::For { .. } | Runs::Values(_)) => self.type_of(&t),
+            Expr::Lambda(_, body) if self.inside.on => {
+                let depth = self.depth;
+                let (mut inner, mut lams) = (t.clone(), Vec::new());
+                while let Term::Lam { dom, body, .. } = &*inner.clone() {
+                    lams.push(inner.clone());
+                    self.bind("_", Some(dom));
+                    inner = body.clone();
+                }
+                let of = self.written_type(body, &inner);
+                self.unbind(self.depth - depth);
+                Some(lams.iter().rev().fold(of?, |cod, l| match &**l {
+                    Term::Lam { mult, name, dom, .. } => {
+                        Rc::new(Term::Pi { mult: *mult, name: name.clone(), dom: dom.clone(), cod, span: Span::NONE })
+                    }
+                    _ => cod,
+                }))
+            }
             _ => self.computing(&t, Some(e), |l, m, ctx| {
                 let t = l.term(m, ctx, e)?;
                 type_of(m, ctx, &t).ok()
@@ -270,11 +336,12 @@ where
         let name = match self.means(path) {
             (Path::Global, None) => path.join("."),
             // What a variable is does not depend on its arguments, and a call of it leaves nothing out.
-            (Path::Variable(_), None) => return self.type_of(t),
+            (Path::Variable(_), None) => return self.type_of(t).map(|ty| bare(&ty)),
             _ => return None,
         };
         if args.len() == given.len() {
-            return self.type_of(t);
+            let (_, ret) = self.parts_of(&name, args.len())?;
+            return self.computing(t, None, |_, m, _| m.rebind(&ret, &args, 0).ok())?;
         }
         let (first, facts) = self.left_out(&name, lists.len(), given.len());
         let typed = given.first().zip(args.first()).is_some_and(|(e, ty)| self.same(e, ty));
@@ -290,6 +357,17 @@ where
             args[i] = self.shown(&Short { name: &name, first: all, given: &given, by: &[], core: &core, wrapped: None }, &doms, i)?;
         }
         self.computing(t, None, |_, m, _| m.rebind(&ret, &args, 0).ok())?
+    }
+}
+
+/// The type `ty` where a proc has that of the function with the same parameters and the same result.
+fn bare(ty: &TermRef) -> TermRef {
+    match &**ty {
+        Term::App { fun, arg, .. } if matches!(&**fun, Term::Global { name, .. } if &**name == PROC) => arg.clone(),
+        Term::Pi { mult, name, dom, cod, .. } => {
+            Rc::new(Term::Pi { mult: *mult, name: name.clone(), dom: dom.clone(), cod: bare(cod), span: Span::NONE })
+        }
+        _ => ty.clone(),
     }
 }
 

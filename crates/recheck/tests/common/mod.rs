@@ -9,6 +9,7 @@ use vow_syntax::{parse_file, Globals, ParseOptions};
 
 pub mod damage;
 pub mod terms;
+pub mod texts;
 
 pub fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
