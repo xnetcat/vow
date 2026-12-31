@@ -140,7 +140,8 @@ fn a_constant_cannot_be_written() {
 }
 
 /// The pages of large constants are those of the file: a copy would work as well, but takes memory and time in every process.
-#[cfg(unix)]
+/// (FreeBSD has no call that makes them so.)
+#[cfg(all(unix, not(target_os = "freebsd")))]
 #[test]
 fn large_constants_are_not_copied() {
     use std::io::{Read, Write};
@@ -184,14 +185,14 @@ fn large_constants_are_not_copied() {
 #[test]
 fn constants_that_the_system_does_not_map() {
     use vow_backend::faults::{with, Fault};
-    use vow_backend::Target::X86_64Windows;
+    use vow_backend::Target::{X86_64FreeBsd, X86_64Windows};
     in_both_modes(|| {
         for (n, target) in [1, 16_384, 40_000i64].into_iter().flat_map(|n| targets().into_iter().map(move |t| (n, t))) {
             let bytes: Vec<u8> = (0..n).map(|i| (i % 251) as u8 + 1).collect();
             let made = |p: Program| {
                 let (program, places) = with(Fault::Refused, 0, || emitted(&with_data(p, &[(CONSTANTS, &bytes)]), target));
-                // Windows has no such call.
-                assert_eq!(places, usize::from(target != X86_64Windows), "{target:?}");
+                // Windows and FreeBSD have no such call.
+                assert_eq!(places, usize::from(!matches!(target, X86_64Windows | X86_64FreeBsd)), "{target:?}");
                 run_elf(&program)
             };
             let ends = [CONSTANTS, CONSTANTS + n / 2, CONSTANTS + n - 1];

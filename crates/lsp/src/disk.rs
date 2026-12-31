@@ -578,7 +578,7 @@ mod real {
 }
 
 /// Opens the file at a path without links, and nothing else.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod exact {
     use std::ffi::{c_char, c_int, CString};
     use std::fs::File;
@@ -591,12 +591,22 @@ mod exact {
         fn openat(dir: c_int, name: *const c_char, how: c_int, ...) -> c_int;
     }
 
-    const O_NONBLOCK: c_int = 0o4_000;
-    const O_CLOEXEC: c_int = 0o2_000_000;
+    const ARM: bool = cfg!(any(target_arch = "aarch64", target_arch = "arm"));
+    const FREEBSD: bool = cfg!(target_os = "freebsd");
+    const O_NONBLOCK: c_int = if FREEBSD { 0x4 } else { 0o4_000 };
+    const O_CLOEXEC: c_int = if FREEBSD { 0x10_0000 } else { 0o2_000_000 };
     /// A directory that is only passed through need not be readable.
-    const O_PATH: c_int = 0o10_000_000;
-    const O_DIRECTORY: c_int = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) { 0o40_000 } else { 0o200_000 };
-    const O_NOFOLLOW: c_int = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) { 0o100_000 } else { 0o400_000 };
+    const O_PATH: c_int = if FREEBSD { 0x40_0000 } else { 0o10_000_000 };
+    const O_DIRECTORY: c_int = match (FREEBSD, ARM) {
+        (true, _) => 0x2_0000,
+        (_, true) => 0o40_000,
+        _ => 0o200_000,
+    };
+    const O_NOFOLLOW: c_int = match (FREEBSD, ARM) {
+        (true, _) => 0x100,
+        (_, true) => 0o100_000,
+        _ => 0o400_000,
+    };
 
     /// Each part of the path in the directory that the part before gave, so that no link is followed at any time.
     pub fn open(whole: &Path) -> Result<File> {

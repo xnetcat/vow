@@ -172,7 +172,7 @@ const CAREFUL: i32 = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     0o400_000 | 0o4_000
 } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
     0o100_000 | 0o4_000
-} else if cfg!(target_os = "macos") {
+} else if cfg!(any(target_os = "macos", target_os = "freebsd")) {
     0x100 | 0x4
 } else {
     0

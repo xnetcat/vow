@@ -112,6 +112,17 @@ proc holds(ref held: Str) {
   print_line(pty.finish(p, LONG))
 }
 
+// `hold.vow` again, while Ctrl-C comes all the time. The shell hears it, too, and goes on.
+proc signals(ref held: Str) {
+  let p = sh(
+    "trap : INT; \"$1\" signals && echo \"signals good\" || echo \"signals BAD $?\"; read -r x; echo over",
+    Str.clone(held)
+  );
+  let p = said(p, "signals");
+  let p = pty.wait_text(p, "over", LONG);
+  print_line(pty.finish(p, LONG))
+}
+
 // A terminal of one cell, and bytes that are nothing.
 proc small(ref held: Str) {
   // The program is told of as many columns and rows as `vt.Screen` has.
@@ -179,6 +190,7 @@ proc main() -> i64 {
           "events" => events(v[1]),
           "ends" => ends(v[1]),
           "holds" => holds(v[1]),
+          "signals" => signals(v[1]),
           "small" => small(v[1]),
           "gone" => gone(v[1]),
           _ => Unit.unit,

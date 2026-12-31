@@ -1,7 +1,7 @@
 # Programs and terminals
 
 Starting other programs, asking the person at the keyboard, and programs that fill the terminal. All of it works on Linux (x86-64, ARM64), on macOS
-(ARM64, Intel) and on Windows, where [some things differ](internals/windows.md). In WebAssembly everything here is the error `io.unsupported()`, except `std/vt.vow` and
+(ARM64, Intel), on FreeBSD, and on Windows, where [some things differ](internals/windows.md). In WebAssembly everything here is the error `io.unsupported()`, except `std/vt.vow` and
 `std/cells.vow`, which need no system.
 
 | Import | Has |
@@ -176,7 +176,7 @@ After `term.open` every key arrives at once, and `Ctrl+c` is a key like others. 
 error of the system, a full stack, a signal. `kill -9` too, because a small process waits for the end of the program and does it. If that one is killed as well, `reset` helps: `killall -9 NAME`
 does that, because both have the same name.
 
-There is one exception to `kill -9`: on macOS, a program that leads its session, as under `std/pty.vow`, `ssh -t HOST PROGRAM` or in a window that a terminal opens for it alone. The system takes the
+There is one exception to `kill -9`: on macOS and FreeBSD, a program that leads its session, as under `std/pty.vow`, `ssh -t HOST PROGRAM` or in a window that a terminal opens for it alone. The system takes the
 terminal away from everybody when that one ends. Started from a shell, a program does not lead the session.
 
 On Windows no small process waits. The program restores the console itself at every end but one: when another program ends it with `TerminateProcess`, as the task manager does.

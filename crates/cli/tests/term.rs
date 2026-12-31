@@ -185,6 +185,20 @@ fn a_terminal_is_held_by_threads_and_without_a_reader() {
     terminal_with("hold", "holds", "race true\nfull true\nbroken true\nexited(0)\n");
 }
 
+/// A signal for a program that is just being started does not take the terminal of the one that starts it.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn a_terminal_is_held_while_programs_begin() {
+    terminal_with("hold", "signals", "signals true\nexited(0)\n");
+}
+
+/// Linux has two signals that the others have not. They are an error there, and no other signal.
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn signals_that_are_not_there() {
+    processes("strangers", "22\n22\nstill here\n", 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_terminal_of_one_cell_and_bytes_that_are_nothing() {
@@ -341,9 +355,9 @@ fn an_interface_that_is_disturbed() {
     let signals = if cfg!(windows) { &[][..] } else { &[("!9", "killed(9)\n"), ("!15", "killed(15)\n"), ("!1", "killed(1)\n")] };
     for &(signal, end) in signals {
         let shown = driven("60x14", &["+file0", signal], &files, &[at], &dir);
-        // This program leads its session. When such a one ends, macOS takes the terminal away from everybody, and nobody can do
+        // This program leads its session. When such a one ends, macOS and FreeBSD take the terminal away from everybody, and nobody can do
         // anything between that and `kill -9`.
-        if cfg!(target_os = "macos") && signal == "!9" {
+        if cfg!(any(target_os = "macos", target_os = "freebsd")) && signal == "!9" {
             assert!(shown.ends_with(end), "{shown}");
         } else {
             assert_eq!(shown, format!("{AS_BEFORE}{end}"));
@@ -461,7 +475,12 @@ fn the_example_that_stops_a_program() {
     let dir = folder("processes");
     let name = format!("nap{}", std::process::id());
     let sleeps = source("nap.vow", "import \"std/time.vow\";\nproc main() -> i64 { time.sleep(300000000000); 0 }\n").build(Target::Native);
-    std::os::unix::fs::symlink(sleeps, dir.join(&name)).expect("link");
+    // The name of a program is that of the link on Linux and macOS, and that of the file on FreeBSD.
+    if cfg!(target_os = "freebsd") {
+        std::fs::copy(sleeps, dir.join(&name)).expect("copy");
+    } else {
+        std::os::unix::fs::symlink(sleeps, dir.join(&name)).expect("link");
+    }
     let mut child = Command::new(dir.join(&name)).spawn().expect("start");
     let processes = program("examples/tui/processes.vow").build(Target::Native);
     let (search, asks) = (format!("={name}"), format!("+Stop {name}?"));

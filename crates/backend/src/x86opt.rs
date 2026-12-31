@@ -98,7 +98,7 @@ use crate::told::{self, Told};
 use crate::x86::{self, Asm, Label, System};
 use crate::x86par::{self, Around, Records, Threads};
 use crate::x86rt::{self, Labels};
-use crate::{foreign, large, slp, split, symbols, vector, x86c, x86mac, x86win, BackendError, Options, Vectors};
+use crate::{foreign, large, slp, split, symbols, vector, x86bsd, x86c, x86mac, x86win, BackendError, Options, Vectors};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use vow_core::workers::{self, Results};
@@ -2665,7 +2665,7 @@ pub(crate) fn emit(
     system: System,
     nested: &Nested,
 ) -> Result<Native, BackendError> {
-    let (mac, windows) = (system.mac(), matches!(system, System::Windows(_)));
+    let (mac, windows, bsd) = (system.mac(), matches!(system, System::Windows(_)), matches!(system, System::FreeBsd(_)));
     let library = options.library.as_ref();
     mopt::start_checks();
     symbols::restart();
@@ -2717,6 +2717,9 @@ pub(crate) fn emit(
     if let System::Windows(settings) = system {
         x86win::start(&mut asm, &uses, settings, program.initial_memory(), library.is_some());
     }
+    if let System::FreeBsd(settings) = system {
+        x86bsd::start(&mut asm, &uses, settings);
+    }
     if program.calls_c() || mac.is_some() {
         x86c::start(&mut asm, program, (false, mac.is_some()), library);
     }
@@ -2733,7 +2736,7 @@ pub(crate) fn emit(
     func_labels.extend((0..foreign::stubs(program)).map(|_| asm.label()));
     let rt = Runtime {
         io: Labels::new(&mut asm, threads.is_some()),
-        prints: uses.prints() || uses.holds() || uses.foreign || mac.is_some() || windows,
+        prints: uses.prints() || uses.holds() || uses.foreign || mac.is_some() || windows || bsd,
         mac: mac.is_some(),
         reach: asm.reach(),
         grow: asm.label(),
@@ -2750,6 +2753,8 @@ pub(crate) fn emit(
     let segment = x86rt::segment(&uses, uses.memory || uses.crypt() || uses.secret != 0 || threads.is_some());
     let origin = if windows {
         x86win::ORIGIN
+    } else if bsd {
+        x86bsd::ORIGIN
     } else if asm.foreign.is_some() {
         x86c::code_address(&asm, segment.is_some())
     } else {
@@ -2770,6 +2775,8 @@ pub(crate) fn emit(
             x86mac::memory_setup(&mut asm, x86rt::Place::Fixed, abort_134, program.initial_memory());
         } else if windows {
             x86win::memory_setup(&mut asm, x86rt::Place::Fixed, program.initial_memory());
+        } else if bsd {
+            x86bsd::memory_setup(&mut asm, x86rt::Place::Fixed, abort_134, program.initial_memory());
         } else {
             emit_memory_setup(&mut asm, abort_134, program.initial_memory());
         }
@@ -2944,6 +2951,9 @@ pub(crate) fn emit(
     if windows {
         x86win::routines(&mut asm, &uses, &rt.io, threads.map(|t| (t, &around)));
     }
+    if bsd {
+        x86bsd::routines(&mut asm);
+    }
     // Functions no longer called have no code; nothing refers to them either.
     x86::emit_data_bytes(&mut asm, program, &data, origin);
     if options.validate {
@@ -2994,6 +3004,10 @@ pub(crate) fn emit(
     emit_thread_stack(&mut asm, &need, threads);
     if windows {
         return Ok((x86win::finish(asm, &need, library)?, need));
+    }
+    if bsd {
+        let segment = x86bsd::segment(&asm);
+        return Ok((x86bsd::executable(&asm.finish()?, segment), need));
     }
     if let Some(library) = library {
         return Ok((x86c::finish_library(asm, library)?, need));
@@ -3359,6 +3373,9 @@ pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, thre
     if x86mac::is_mac(asm) {
         return x86mac::handle_faults(asm, handler, threads);
     }
+    if asm.bsd.is_some() {
+        return x86bsd::handle_faults(asm, handler, threads);
+    }
     alu_imm(asm, 5, Rm::R(RSP), HANDLER_STACK); // sub rsp, HANDLER_STACK
     mov_r_rm(asm, RAX, Rm::R(RSP));
     // sigaltstack(&{ rax, 0, HANDLER_STACK }, NULL)
@@ -3393,6 +3410,8 @@ pub(crate) fn emit_handle_faults(asm: &mut Asm, handler: Label, end: Label, thre
 pub(crate) fn routines(asm: &Asm, library: bool) -> u64 {
     if asm.windows.is_some() {
         x86win::needs(asm)
+    } else if asm.bsd.is_some() {
+        x86bsd::needs(asm)
     } else if library || x86mac::is_mac(asm) {
         stack::ROUTINES_SYSTEM
     } else {
@@ -3417,7 +3436,7 @@ pub(crate) fn emit_main_stack(asm: &mut Asm, size: u64) {
     mov_r_imm(asm, RDI, 3, false); // RLIMIT_STACK
     mov_r_rm(asm, RSI, Rm::R(RSP));
     mov_r_imm(asm, RAX, 97, false); // getrlimit
-    asm.bytes(&[0x0F, 0x05]); // syscall
+    x86mac::kernel(asm, 97);
     mov_r_rm(asm, RAX, based(RSP, 0));
     alu_imm(asm, 0, Rm::R(RSP), 16);
     enc(asm, true, false, &[0xD1], 5, Rm::R(RAX)); // shr rax, 1
@@ -3430,14 +3449,14 @@ pub(crate) fn emit_main_stack(asm: &mut Asm, size: u64) {
     mov_r_imm(asm, R8, -1, false);
     mov_r_imm(asm, R9, 0, false);
     mov_r_imm(asm, RAX, 9, false); // mmap
-    asm.bytes(&[0x0F, 0x05]); // syscall
+    x86mac::kernel(asm, 9);
     alu_imm(asm, 7, Rm::R(RAX), -4096);
     asm.jcc(CC_A, stay);
     enc(asm, true, false, &[LEA], RDI, based(RAX, x86par::GUARD));
     mov_r_rm(asm, RSI, Rm::R(RBX));
     mov_r_imm(asm, RDX, 3, false); // PROT_READ | PROT_WRITE
     mov_r_imm(asm, RAX, 10, false); // mprotect
-    asm.bytes(&[0x0F, 0x05]); // syscall
+    x86mac::kernel(asm, 10);
     enc(asm, true, false, &[0x85], RAX, Rm::R(RAX));
     asm.jcc(CC_NE, stay);
     enc(asm, true, false, &[LEA], RSP, Rm::M { base: Some(RDI), index: Some((RBX, 0)), disp: 0 });
@@ -3460,6 +3479,9 @@ pub(crate) fn emit_fault_handler(
     }
     if x86mac::is_mac(asm) {
         return x86mac::fault_handler(asm, handler, uses, io, threads);
+    }
+    if asm.bsd.is_some() {
+        return x86bsd::fault_handler(asm, handler, uses, io, threads);
     }
     asm.bind(handler);
     // The interrupted registers come back from the ucontext_t, so any may be used here.
@@ -3605,7 +3627,7 @@ fn emit_grow(asm: &mut Asm) {
     mov_r_rm(asm, R10, COMMITTED);
     enc(asm, true, false, &[CMP], R8, Rm::R(R10));
     asm.jcc(CC_BE, set_size);
-    let ahead = !x86mac::is_mac(asm) && asm.windows.is_none();
+    let ahead = !x86mac::is_mac(asm) && asm.windows.is_none() && asm.bsd.is_none();
     let (commit, failed) = (asm.label(), asm.label());
     // How much more than needed: a part of the size, so that this happens seldom, and pages of 2 MB fit in. What nobody touches costs nothing.
     mov_r_imm(asm, RSI, 0, false);
