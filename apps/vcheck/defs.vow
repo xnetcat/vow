@@ -9,6 +9,9 @@ type tt.Def {
   prim(op: i64, ty: tt.Term), // a function of `i64` that computes on numbers (5.2)
   // A `fn` with the body `b` in the scope of its `n` parameters. `on`: the one it recurses on, or -1.
   fun(ty: tt.Term, b: tt.Term, n: i64, on: i64),
+  // One with the measure `m`, in the same scope. In the body it is a variable, the innermost one (`tt.again`). It never unfolds.
+  falls(ty: tt.Term, b: tt.Term, n: i64, m: tt.Term),
+  unfold(ty: tt.Term, of: i64), // that the function number `of`, which has a measure, is equal to its body
   data(ty: tt.Term, n: i64, m: i64), // a type with `n` parameters; the next `m` declarations are its constructors
   ctor(ty: tt.Term, of: i64, n: i64, m: i64), // of the type number `of`, with `n` parameters and `m` fields
 } derive (eq)
@@ -40,6 +43,8 @@ fn tt.Def.says(d: tt.Def) -> tt.Term {
     given(ty) => ty,
     prim(_, ty) => ty,
     fun(ty, _, _, _) => ty,
+    falls(ty, _, _, _) => ty,
+    unfold(ty, _) => ty,
     data(ty, _, _) => ty,
     ctor(ty, _, _, _) => ty,
   }

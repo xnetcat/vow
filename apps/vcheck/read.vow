@@ -332,11 +332,12 @@ fn tt.Names.function(
     s, n, vec.new(tt.Param), tt.move(at, 10), tt.u32(s, tt.move(at, 6))
   );
   let got(ret, a) = tt.Names.term(tt.deep(), s, n, a);
-  let measured = tt.u8(s, a) == 1;
-  let a = if measured {
-    tt.Names.pass(tt.deep(), s, n, tt.move(a, 1), 1, 0, 1)
+  // 1: a measure, and the calls in the body as they are in the program. 2: the calls are those of a variable (`tt.again`).
+  let measured = tt.u8(s, a);
+  let got(m, a) = if measured == 1 || measured == 2 {
+    tt.Names.term(tt.deep(), s, n, tt.move(a, 1))
   } else {
-    tt.move(a, 1)
+    tt.Got.got(tt.Tree.done, tt.move(a, 1))
   };
   let got(b, a) = tt.Names.term(tt.deep(), s, n, a);
   let np = vec.len(ps);
@@ -344,7 +345,7 @@ fn tt.Names.function(
     40
   } else if i64.and(bits, 2) == 2 {
     41
-  } else if measured {
+  } else if measured == 1 {
     42
   } else if i64.and(bits, 8) == 8 {
     43
@@ -356,11 +357,14 @@ fn tt.Names.function(
     0
   };
   let ty = tt.wrap(ps, np, false, tt.Tree.clone(ret));
-  let v = vec.push(
-    v, tt.Item.item(k, tt.Entry.fun(ty, tt.Tree.clone(b), np, -1), how, how == 40 || how == 41)
-  );
+  let d = if measured == 2 {
+    tt.Entry.falls(ty, tt.Tree.clone(b), np, tt.Tree.clone(m))
+  } else {
+    tt.Entry.fun(ty, tt.Tree.clone(b), np, -1)
+  };
+  let v = vec.push(v, tt.Item.item(k, d, how, how == 40 || how == 41));
   // The library may say of a function with a measure that it is equal to its body: `f.unfold`.
-  if how == 42 && 0 <= k0 && k0 < vec.len(n.texts) {
+  if (measured == 1 || measured == 2) && 0 <= k0 && k0 < vec.len(n.texts) {
     let name = Str.concat(Str.clone(n.texts[k0]), ".unfold");
     let u = tt.find_name(n.texts, name, 0);
     Str.drop(name);
@@ -368,16 +372,31 @@ fn tt.Names.function(
     if u < 0 {
       tt.Tree.free(ret);
       tt.Tree.free(b);
+      tt.Tree.free(m);
       tt.Params.free(ps);
       tt.Items.items(n, v, a)
+    } else if measured == 2 {
+      let ty = tt.wrap(ps, np, false, ret);
+      let i = if tt.Tree.unfolded_room(ty, b, np, m) < 0 {
+        tt.Item.item(u, tt.Entry.missing, 46, true)
+      } else {
+        tt.Item.item(u, tt.Entry.unfold(tt.Tree.unfolded(ty, b, np, m, next), next), how, false)
+      };
+      tt.Tree.free(ty);
+      tt.Tree.free(b);
+      tt.Tree.free(m);
+      tt.Params.free(ps);
+      tt.Items.items(n, vec.push(v, i), a)
     } else {
       let ty = tt.wrap(ps, np, true, tt.Tree.eqn(ret, tt.call(tt.Tree.glob(next), np, 0), b));
+      tt.Tree.free(m);
       tt.Params.free(ps);
-      tt.Items.items(n, vec.push(v, tt.Item.item(u, tt.Entry.given(ty), 42, false)), a)
+      tt.Items.items(n, vec.push(v, tt.Item.item(u, tt.Entry.given(ty), how, false)), a)
     }
   } else {
     tt.Tree.free(ret);
     tt.Tree.free(b);
+    tt.Tree.free(m);
     tt.Params.free(ps);
     tt.Items.items(n, v, a)
   }
@@ -605,7 +624,7 @@ fn tt.starts(ref s: Str, ref with_: Str, i: i64) -> Bool where 0 <= i decreases 
 }
 fn tt.header(ref s: Str) -> tt.Header {
   let n = tt.Names.names(vec.new(Str), vec.new(i64));
-  if tt.starts(s, "vow-core 2\n", 0) {
+  if tt.starts(s, "vow-core 3\n", 0) {
     tt.read_names(s, n, map.new(), 15, tt.u32(s, 11))
   } else {
     tt.Header.header(n, -1)

@@ -32,8 +32,8 @@ No part of `vow check` or `vow build` uses this checker. It is a first step, and
 ## What it knows
 
 Universes, `Pi`, `fn`, calls, `let`, variables, declarations, numbers and the arithmetic of `i64` on them, `Eq`, `refl`, `Eq.elim`, data
-types, `match` with and without `with h`, `fn`s that recurse on parts of a parameter, equality by evaluation, and `auto` where both sides of the goal are equal by definition or the file has a
-[plan](#plans) for it.
+types, `match` with and without `with h`, `fn`s that recurse on parts of a parameter or have [a measure that falls](#recursion-on-a-measure), equality by evaluation, and `auto` where both sides of the goal are
+equal by definition or the file has a [plan](#plans) for it.
 
 The language also has [`f` equal to `fn(x) => f(x)`](../LANGUAGE.md#54-equality). The rules here do not, and nothing in `examples/` or `std/` that was tried asks for it.
 
@@ -47,26 +47,29 @@ It says of each declaration one of five things:
 | `out` | it is not judged at all, and what mentions it is not either |
 | `refused` | it breaks a rule, or cannot be read. What mentions it is `out` |
 
-Not judged are linear values and `ref`, an `auto` with neither equal sides nor a plan, functions with `decreases`, procs, loops, texts, floating-point numbers, and data types
+Not judged are linear values and `ref`, an `auto` with neither equal sides nor a plan, functions that call each other and have a measure, procs, loops, texts, floating-point numbers, and data types
 that have themselves inside another type, such as a tree with a list of trees. The reason stands behind the name.
 
 On the 61 programs of `examples/`, each with all that it imports, together:
 
 | | Declarations |
 |---|---:|
-| proved | 15,030 |
-| proved, using axioms and functions without a body | 3,556 |
-| proved, using what was not judged | 855 |
-| believed | 9,191 |
-| not judged beyond their types | 15,197 |
-| not judged at all | 14,603 |
+| proved | 16,059 |
+| proved, using axioms and functions without a body | 3,771 |
+| proved, using what was not judged | 1,034 |
+| believed | 9,251 |
+| not judged beyond their types | 14,539 |
+| not judged at all | 14,772 |
 | refused | 0 |
 
-Of the 15,197 there are 7,514 with linear values, 2,167 with `auto`, 2,914 with `decreases`, 2,124 that failed at something which was not judged, 210 members of instances, 202 with
-texts, and the others with floating-point numbers or such data types. The library counts once for each program that imports it. Before the checker followed plans there were
-3,700 with `auto`, on 60 of these programs.
+Of the 14,539 there are 10,946 with linear values, 2,795 that use something which was not judged, 306 with `auto`, 210 members of instances, 190 with texts, 65 with floating-point numbers, 25 types inside another type and 2 functions that run at compile time. The library counts once for each
+program that imports it. Before the checker knew that a sum fits, types that are computed first, and measures, it proved 15,159 of the same declarations outright, and the first reason was linear values for 7,955, `decreases` for
+3,111 and `auto` for 2,167. Most functions with `decreases` have a linear value too, and that is the reason that is left.
 
-Of its own 1,201 declarations it proves 768, of which 179 use an axiom or something that was not judged. It does not judge 372, most of them for linear values, and 61 are `out`.
+A function that is not judged has its `f.unfold` left out, and what uses that is not judged either.
+
+The file with the checker itself has 2,086 declarations, which are 2,525 with each constructor and each `f.unfold` counted. It proves 1,381 of them: 1,202 outright, 66 with axioms and 113 with something that was not judged. 112 are believed,
+725 are not judged beyond their types, 609 of these for linear values, and 307 are not judged at all.
 
 ## What is proved
 
@@ -78,8 +81,10 @@ Of its own 1,201 declarations it proves 768, of which 179 use an axiom or someth
 | `reduce.vow`, `same.vow`, `infer.vow`, `program.vow` | the checker, with its proofs |
 | `facts.vow`, `defs.vow` | what a type says about numbers: a comparison, or an equation of numbers |
 | `number.vow`, `row.vow`, `steps.vow` | sums of natural numbers, and what follows from them |
+| `bits.vow` | how large `&`, shifts, quotients and remainders by a constant get |
 | `certain.vow`, `plan.vow`, `follow.vow` | what a plan is, and that a goal with a plan holds |
-| `bytes.vow`, `certify.vow`, `obey.vow` | the program that follows a plan from the bytes in the file |
+| `again.vow` | the types that a function with a measure has in its own body, as the program has them in memory |
+| `bytes.vow`, `certify.vow`, `learn.vow`, `obey.vow` | the program that follows a plan from the bytes in the file |
 | `laws.vow` | laws about the rules |
 | `read.vow`, `run.vow` | the reader of the format and the program |
 
@@ -104,7 +109,8 @@ Proved, without an axiom of its own:
   only with a proof of `tt.stands`. So the declarations that the program holds always satisfy `tt.right`.
 - **What that means for one declaration**: `tt.each_stands` in `laws.vow`. Each declaration of a right program that is not left out stands after those before it.
 - **A goal with a plan holds for all numbers**: `tt.follows_true` in `follow.vow`. Give each term that is not arithmetic any `i64`, and each condition that is not a comparison any truth value. If the facts
-  hold for them, so does the goal, with arithmetic that wraps as in `i64`. The rule for `auto` asks for two sides that are equal by definition, or for such a plan (`tt.follows`). `tt.Env.argue` returns a plan only with a proof that it is one, whatever the bytes are.
+  hold for them, so does the goal, with arithmetic that wraps as in `i64`. `&`, shifts, `i64.div` and `i64.rem` have their own meaning there if the right side is a number in the program. A quotient by 0 counts as 0: the program needs a proof
+  that there is none. The rule for `auto` asks for two sides that are equal by definition, or for such a plan (`tt.follows`). `tt.Env.argue` returns a plan only with a proof that it is one, whatever the bytes are.
 - **Evaluation follows the rules**, and so does the test that a function ends and that a data type may exist.
 - **Equality by definition keeps constructors apart**: `tt.apart` in `laws.vow`. If `tt.equal` relates two terms, and both are calls of constructors, numbers, universes, function types, calls of
   data types, equations or `refl`, then they are of the same kind, with the same constructor or number. This holds in every scope and for all terms, also those without a type.
@@ -116,8 +122,27 @@ Proved, without an axiom of its own:
 - **The reader and the checker end on every input** and touch no memory that is not theirs, like each `fn` in Vow. The reader takes any bytes. `main`, which gets the file and prints, is a `proc`.
   How much stack and memory they take is not proved. Limits keep the stack small: terms are at most 6,000 deep, a plan has at most 2,000 steps in a row and fewer far down in a term, and at most 64 plans stand in one another.
   Tests try each limit. A file can still name facts and terms that need more memory than there is, and then the program ends with an error and no verdict.
+  A step of a plan can take as long as its terms are large, and the limits do not count that: 1,000 steps over a goal of 1.6 MB took 27 s.
 
 The proofs use nine laws of the library, which `vow check apps/vcheck/run.vow` lists: six on `vec.Vec`, two on `std.mem` and one on `Bytes`.
+
+### Recursion on a measure
+
+[A `fn` with `decreases m`](../LANGUAGE.md#65-functions-and-recursion) ends if `m` is less at each call of itself, and not below 0. The rule in `rules.vow` (`tt.Def.falls`) says it with types. The body of `f : (x) -> R(x)` is checked with one more variable in scope,
+which stands for `f`:
+
+```text
+rec : (y) -> (ghost _: m(y) < m(x)) -> (ghost _: 0 <= m(y)) -> R(y)
+```
+
+`f` itself is not in scope. So each call brings two proofs, wherever it stands: in an argument, a type, a proof, or a `fn` that is called later. Nothing has to look for calls. The file has the calls in this form, with an `auto` and its plan for each of the
+two proofs.
+
+A function with a measure never unfolds by evaluation, as in the language. Instead there is `f.unfold : (ghost x) -> Eq(R(x), f(x), b)`, where `b` is the body with `f` in the place of `rec` and without the proofs. It is a declaration of its own
+(`tt.Def.unfold`), and stands if its type is this one for a function that stands before it. The reader makes both of one function in the file.
+
+Why this is right: the numbers that are at least 0 have no chain that falls for ever, so the body gives one value for each `x`, by induction on `m(x)`, and this value satisfies the equation. If `m(x)` is not above 0 there is no `y` to call `rec` with. The body cannot
+see which proof it hands over, because proofs are `ghost`. This is an argument in words; the rules are written, and not proved consistent.
 
 ## What is not proved
 
@@ -127,10 +152,12 @@ The proofs use nine laws of the library, which `vow check apps/vcheck/run.vow` l
   `Eq(Bool, true, false)` could go through types in between, if evaluation were not confluent. [Below](#why-evaluation-should-be-confluent) is an argument that it is, and no proof.
 - **That types stay when a term computes**, that derivations survive a shift or a substitution, and that evaluation ends for every term that has a type. The checker does not
   need this for its proof, because it counts its steps. Nobody has shown it for these rules.
-- **That arithmetic in the rules is the arithmetic of the program.** `tt.follows_true` is about `+%`, `-%`, `*%` and comparisons in Vow, and `tt.prim.compute` in the rules uses the same ones. That a type which says something true about all
+- **That arithmetic in the rules is the arithmetic of the program.** `tt.follows_true` is about `+%`, `-%`, `*%`, comparisons, `&`, shifts, quotients and remainders in Vow, and `tt.prim.compute` in the rules uses the same ones. That a type which says something true about all
   numbers has a proof is the rule for `auto` itself; no proof term is built from a plan.
+- **That a term keeps its meaning when it is flattened.** `tt.follows_true` is about goals and facts after `tt.flatten` (`facts.vow`), which writes a `match` on a `Bool` as a plain `if`: without its motive, and without the equation of `with h` if no arm uses it.
+  Numbers and the values of `let`s go through it as well as conditions.
 - **That there is a plan for what the solver proves.** `crates/recheck` writes the plan, and nothing is proved of it. A wrong plan is not followed. Below stands for which goals there is none.
-- **That everything right is accepted.** The checker gives up after 200,000 steps for a comparison, below a depth of 6,000, and with terms above 2^21 nodes. It says `not judged` then.
+- **That everything right is accepted.** The checker gives up after 200,000 steps for a comparison, below a depth of 6,000, and with terms above 2^21 nodes. It says `not judged` then. An `f.unfold` that would be larger is left out as `too large`, and what uses it is not judged.
 - **That the printed line is the verdict**, that the counts are right, and which declarations a proved one uses. That is ordinary code in `run.vow`.
 - **That the reader reads what the compiler meant**, and that `vow core` writes what the kernel checked. Tests alone stand behind both. The reader decides
   what is not judged, but a mistake in it cannot make a declaration `proved` that breaks the rules: it can make it another declaration.
@@ -159,8 +186,8 @@ A second review found that the rules took a type that is not positive, which the
 for `D` in the fields as they are written, and `F` does not show it. Nothing false is known to follow: a `match` on `D` had no right arms, because one of its constructors was missing. Now, as long as a data type lacks constructors, the next declaration
 has to be one, or one of which only the type is known, or nothing (`tt.due`, `tt.Def.fills`).
 
-These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 25. It also takes the condition on steps out of the rules, and then four of them are accepted,
-the condition on what follows a data type, and then two others are, and the condition that an `auto` whose sides are not equal has a plan, and then eight others are.
+These derivations are in `crates/cli/tests/vcheck/forged.txt`, written for the rules of today, with others. A test asks that `vow check` refuses each of the 30. It also takes the condition on steps out of the rules, and then four of them are accepted,
+the condition on what follows a data type, and then two others are, the condition that an `auto` whose sides are not equal has a plan, and then eight others are, and the condition that `f.unfold` says what the body is, and then one other is.
 
 ### Why evaluation should be confluent
 
@@ -203,14 +230,18 @@ program, with written rules, looks at the same declarations.
 
 - all programs in `examples/` and parts of `std/`: nothing is refused;
 - declarations of four programs, damaged at random as in `crates/recheck/tests/fuzz.rs`. What the third proves, the second has to accept;
+- 9 functions with measures, damaged at random. Each keeps the reasons of the calls that it had, so it lies about why it ends. Of 1,164, 222 were accepted by both, 814 by neither and 128 only by the second;
+- 16 functions with a measure and without an end: it stays, grows, falls below 0, wraps at the smallest number, is no number, or the call is in a function value, a proof, a type or the function's own type. Each is tried with every reason that a call in the test has.
+  The second checker refuses them and the third proves none;
 - 45 attacks made by hand: universes, wrong motives, recursion without an end, types that contain functions from themselves, a proof that uses itself, names twice;
-- small programs with one kind of step in each plan, and 1,520 copies of their plans, most with changed bytes and most for the opposite of the goal: none of the opposites is proved;
-- 25 derivations made by hand that the rules must not allow, and `laws.vow`, which the program does not need;
+- small programs with one kind of step in each plan, and copies of their plans, most with changed bytes and 3,540 of them for the opposite of the goal: none of these is proved;
+- bounds of `&`, shifts, quotients and remainders by 16 numbers, with the ends of `i64` among them. The plan for each true bound is tried on all six operations and on a bound that is wrong by one: 709 of these are false for some number, and none is proved;
+- 30 derivations made by hand that the rules must not allow, and `laws.vow`, which the program does not need;
 - a declaration that cannot be read among others, and files with a name twice or a line feed in a name;
 - damaged files, files with a depth of 40,000, and terms of 2^60 nodes in a small file.
 
-Of 1,383 damaged declarations of the test in the CI 148 were accepted by both, 696 refused by both, and 532 not judged; 7 had other marks in an arm. In a long run before the checker knew `auto` (20 seeds, 207,745
-damaged declarations: 35,536, 128,853, 42,466 and 852) the third accepted none that the second refuses, but for those marks. The other 38 only the second accepted.
+Of 1,488 damaged declarations of the test in the CI 166 were accepted by both, 668 refused by both, and 649 not judged; 5 had other marks in an arm. In a long run (20 seeds, 256,637 damaged declarations: 35,035, 119,356, 101,610 and 607)
+the third accepted none that the second refuses, but for those marks. The other 29 only the second accepted.
 
 Differences that remain:
 
@@ -222,11 +253,11 @@ Differences that remain:
 
 - **Two `fn` that differ only in `ghost` or `ref` on a parameter** are equal for the second checker, as arguments of a type for example. For the third they are not.
 
-The last three make the third checker refuse what the second takes: 38 of the damaged declarations of the long run, 30 of them by the last one, and none of the library or the examples.
+The last three make the third checker refuse what the second takes: 29 of the damaged declarations of the long run, and none of the library or the examples.
 
 The comparison found one mistake: the rules allowed `let ref` for a value that is copied, and `ref` parameters of data types, which are `E2625` in the language. Nothing false followed from it. The rules say so now.
 
-The 61 programs of `examples/` take the third checker 2 to 11 s together, from the file to the verdicts, depending on what else runs, and none more than 0.5 s. The second checker takes about 15 s for them, and judges all: that is how much longer
+The 61 programs of `examples/` take the third checker 3.2 to 3.6 s together, from the file to the verdicts, and 2.3 to 2.6 s before it knew measures and all plans of today, measured in turn. The second checker takes about 15 s for them, and judges all: that is how much longer
 `vow check --no-cache` takes than with `--no-recheck`, on one thread. Both on the same busy machine with eight processors.
 
 ## The format
@@ -236,11 +267,11 @@ Both checkers have accepted them then. Nothing in the file refers to another fil
 
 | What | Bytes |
 |---|---|
-| file | `vow-core 2` and a line feed; `u32 n, name..`; `u32 n, declaration..` |
+| file | `vow-core 3` and a line feed; `u32 n, name..`; `u32 n, declaration..` |
 | name | `u32 n`, and the bytes. The reader in Vow refuses a file with a name twice, or with a name that has a byte outside of `!` to `~`, or `:`. Elsewhere `name` is a `u32`, a place in this table |
 | declaration | `u32` length of the rest, a byte for the kind, and what follows below |
 | 0 data | name, params, sort, 0 or 1 and two `i64` (the ends of the first field that has some, `DataDecl::ends`), `u32 n`, and for each constructor its name `T.c` and params |
-| 1 function | name, bits (1 proc, 2 lends, 4 compile, 8 member, 16 export, 32 constant), ends (0 unsaid, 1 `ends`, 2 `forever`), params, type of the result, 0 or 1 and the measure, body |
+| 1 function | name, bits (1 proc, 2 lends, 4 compile, 8 member, 16 export, 32 constant), ends (0 unsaid, 1 `ends`, 2 `forever`), params, type of the result, 0, or 1 or 2 and the measure, body. With 2 the body has one more variable behind the parameters, which stands for the function: its calls are calls of the variable, with two more arguments behind the parameters, the reasons that [the measure](#recursion-on-a-measure) is less and at least 0. Members of a group have 1, and their calls as they stand |
 | 2 group | `u32 n`, and functions without their kind |
 | 3 axiom | name, type |
 | 4 extern | name, 0 `fn` or 1 `proc`, 0 builtin or 1 import or 2 C, params, type of the result, whether it lends |
@@ -278,10 +309,12 @@ The reason of an `auto` is what the second checker found (`crates/recheck/src/de
 | 2 | it follows from the types of some variables, by arithmetic | the form in which types are read, `u32 n` and as many `u32` variables, `u32 n` and as many bytes of certificate |
 | 3 | the same | the same, and then `u32 n` and as many bytes of [plan](#plans) |
 
+If a goal has a plan only for what the types compute to, the file has a term in the place of the `auto`: `let ghost h1: F1 = x1; .. let g: G = auto; g`. `F1` is what the type of the variable `x1` computes to, and `G` what the goal does. Any checker of terms sees that the types are equal. If one `auto` in memory stands at several places that need other terms, the file has byte 0 for it.
+
 The form is 0 for a type as it stands, 1 and 2 for a type that is computed but for some calls, 3 for the normal form. The certificate counts the variables from 1; 0 is the
 opposite of the goal. Its steps are the table in `crates/recheck/src/certificate.rs`.
 
-A change of the format changes the number in the first line. Version 1 had no reasons. A test in `crates/core` compares version 2 byte by byte.
+A change of the format changes the number in the first line. Version 1 had no reasons, and version 2 no measures with 2. A test in `crates/core` compares version 3 byte by byte.
 
 ## Plans
 
@@ -309,19 +342,26 @@ multiple of 2^64. Each side has natural numbers for up to 11 terms, for 2^62, an
 | 8 | a row divided by a number, rounded | `u32`, `i64` |
 | 9 | ends: this row cannot be | `u32` |
 | 10, 11 | ends: `true` is `false`; two facts are opposites | `u32`; `u32`, `u32` |
-| 12, 13 | a fact is an `if`: its condition holds, or not; a fact is `x != y`: `x < y`, or `y < x` | `u32`, two plans |
+| 12, 13 | a fact is an `if` or `c == d` for two conditions: the first condition holds, or not; a fact is `x != y`: `x < y`, or `y < x` | `u32`, two plans |
 | 14 | `left <= right`, or not | row, two plans |
 | 15 | a condition in a fact holds, or not | `u32`, `u8 n` and as many bytes of the way to it, two plans |
+| 16 | a fact says that `x + y`, `x - y` or `x * y` fits: it is at least the smallest `i64` (0), or at most the largest (1) | `u32`, `u8` 0 or 1 |
+| 17 | a term is an `if`: its condition holds and it is the first arm, or not and it is the second | `u32` term, two plans |
+| 18 | a fact says that a sum, difference or product does not fit: it is too small, or too large | `u32`, two plans |
+| 19 | a term is `x & k`, a shift of `x` by `k`, or its quotient or remainder by `k`, for a number `k`; this follows: 0 the least number that it can be, 1 the largest one, 2 it is at least 0, since `x` is, 3 it is `x`, 4 `x / k` is less than `x` | `u8` term, `u8` which, and `u32`, `u32`, the facts that say what `x` is |
 
 A row is `u8 n`, and for each number `u8` place (0 for 2^62, 1 to 11 for a term, 12 for the number alone), `u8` side and `i64`. Rows are counted from the last one, which is 0.
 
+In steps 16 and 18 the sum is the one without a wrap. A constant at the end of `i64` is a number of 2^62s.
+
+Step 19 gives a new fact, which counts among the facts from there on. For `x & 255`, `x & 65535`, `x & 4294967295`, `x & 9223372036854775807` and `i64.shr_s(i64.shl(x, k), k)` with `k` 32, 48 or 56 it says that they are `x` if `x` is in the range.
+
 There is no plan yet, and `not judged` is what the checker says, for
 
-- a goal that does not follow from the types as they stand, but from what they compute to;
-- whether `x + y`, `x - y` or `x * y` fits into an `i64`, which `+`, `-` and `*` ask: the largest group;
-- `i64.div`, `i64.rem`, shifts and the operations on bits, products of two unknown numbers, and numbers that are an `if`;
-- some sums that wrap, such as `x -% y <= x`, and constants at the ends of `i64`;
-- more than 11 terms, more than 1,500 steps, or more than 64 plans in one another. In `examples/` it is at most 12.
+- what needs `k * (x / k) <= x`, or the same of a shift: an index in the upper half of a heap;
+- products of two unknown numbers, `|`, `^`, bounds of `shl` alone, and quotients by a number below 0;
+- numbers that are equal only because a call has another proof as an argument: `Bytes.to_str_byte` and `Str.to_bytes_get`, 122 of the 306 in `examples/`. The solver takes such numbers as one, and these rules do not;
+- more than 11 terms, more than 1,500 steps, or more than 64 plans in one another.
 
 ## Where the language stood in the way
 
@@ -360,8 +400,8 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 
 | Part | Today | In Vow | Better proved, or checked afterwards |
 |---|---:|---:|---|
-| arithmetic | 4,872 | 6,697 lines are here, for a part | checked afterwards: the solver writes down why, and a program in Vow, with a proof, follows it |
-| `decreases`, groups, types inside types | in `recheck` | 1,000 | proved, in this checker |
+| arithmetic | 4,872 | 10,097 lines are here, for most of it | checked afterwards: the solver writes down why, and a program in Vow, with a proof, follows it |
+| groups with a measure, types inside types | in `recheck` | 1,000 | proved, in this checker |
 | linear values, `ref` | 1,331 | 3,000 | proved, in this checker |
 | procs, loops, `ends` | in `recheck` | 2,500 | proved, in this checker |
 | parser and elaboration | 17,128, and `kernel` 13,090 | 25,000 | checked afterwards: the core terms are checked, and statements and bodies are compared with the text |
@@ -370,5 +410,17 @@ The sizes of today's parts are lines of Rust without comments and tests. The siz
 
 Most to gain from Vow have the parts that decide: checkers, and the program that follows a certificate. Parts that only search or make things faster can stay as they are if something small checks what they make.
 
-Step 2 is arithmetic, and a part of it is there. Next in it is that a sum fits: a fact of its own beside comparisons. 2,167 declarations of `examples/` are not judged for `auto`. Then come types that have to be
-computed first. After that `decreases`, which mostly asks for the same inequalities, and then linear values.
+Arithmetic and `decreases` are there for nearly all that `examples/` and `std/` ask. Linear values come next: 10,946 declarations of `examples/` wait for them, and most of the 2,795 that use what was not judged, since the laws on `std.mem.load` and
+`vec.at` name functions that borrow.
+
+What is ready for them, and what is not:
+
+- The rule for a measure, the reasons of the calls and the plans do not depend on how a parameter is owned. Functions with `decreases` that were left for linear values are judged as soon as their bodies are, and their `f.unfold` with them.
+- The type of `rec` keeps the mark of each parameter. The variable itself is copied, and `tt.caller` passes each argument once.
+- A typing rule for linear values has to split the scope between the parts of a term, or say what each part has used. `tt.holds` has one scope for all parts. The types in it do not change, so the second way leaves the derivations of today as they are:
+  a judgement beside `tt.holds`, on terms that have a type.
+- A `ref` parameter and `lends` need a rule about what a result may still borrow. The second checker has it apart from typing too (`own.rs`, `hidden.rs`).
+- The reader takes the marks of an arm from the constructor and ignores those in the file. They have to be compared then.
+
+A group with a measure needs one variable for each member in the body of each, with the measure of the member that is called against the measure of the one that calls. No declaration of `examples/` or `std/` waits for that alone; 5 functions of
+`apps/vcheck` do.

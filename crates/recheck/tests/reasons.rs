@@ -3,6 +3,7 @@
 mod common;
 
 use common::std_sources;
+use vow_core::written::Reason;
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -31,7 +32,9 @@ fn said(text: &str, wanted: bool) -> (Vec<&'static str>, usize) {
                 let d = env.check_decl(&d).unwrap_or_else(|e| panic!("{e:?}"));
                 let codes: Vec<_> = second.add(&d).err().unwrap_or_default().iter().map(|e| e.code).collect();
                 assert!(!builtin || codes.is_empty(), "{codes:?}");
-                out = (codes, second.reasons().len());
+                // A term that is written for an `auto` has one in it with its own reason. They count as one.
+                let reasons = second.reasons();
+                out = (codes, reasons.values().filter(|r| !matches!(r, Reason::Term(_))).count());
             }
         }
         out

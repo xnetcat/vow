@@ -7,8 +7,8 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 - **The comparison of a body with its text believes the loader.** Which files a file imports and what its `vow.pkg` says about sums is found once,
   and [the comparison](LANGUAGE.md#96-checking-and-trust) takes it as given. That `derive` writes the right text for a type is for the reader of `vow expand`.
-- **The checker in Vow knows a part of the core.** [`apps/vcheck`](internals/self.md) is proved to follow written rules for functions, data types and equality.
-  Arithmetic by `auto` is there in part: what has [no plan](internals/self.md#plans) is not judged. `decreases`, linear values, procs and loops are open, in this order, and `vow check` does not use it.
+- **The checker in Vow knows a part of the core.** [`apps/vcheck`](internals/self.md) is proved to follow written rules for functions, data types, equality,
+  arithmetic by `auto` and `decreases`. A goal without [a plan](internals/self.md#plans) is not judged, and neither are functions that call each other and have a measure. Linear values, procs and loops are open, in this order, and `vow check` does not use it.
 - **Lowering and the optimiser are tested, not proved.** They are tested against a reference interpreter
   with random programs; optimised code has no bounds checks, so a mistake can corrupt memory. The allocation of registers, the addresses in memory and the conditions are
   [checked in nearly all builds](internals/validate.md#the-check-of-the-machine-code), and the code of each instruction is tried with some numbers. The passes before it, what the code computes for all numbers, what vector loops compute, and that each load and store is in bounds are not yet.

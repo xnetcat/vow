@@ -56,6 +56,10 @@ fn tt.Entry.rests(ref d: tt.Entry, ref levels: vec.Vec(i64)) -> i64 {
     given(ty) => tt.Tree.rests(ty, levels),
     prim(_, ty) => tt.Tree.rests(ty, levels),
     fun(ty, b, _, _) => std.max(tt.Tree.rests(ty, levels), tt.Tree.rests(b, levels)),
+    falls(ty, b, _, m) => std.max(
+      tt.Tree.rests(ty, levels), std.max(tt.Tree.rests(b, levels), tt.Tree.rests(m, levels))
+    ),
+    unfold(ty, _) => tt.Tree.rests(ty, levels),
     data(ty, _, _) => tt.Tree.rests(ty, levels),
     ctor(ty, _, _, _) => tt.Tree.rests(ty, levels),
   }
@@ -69,6 +73,12 @@ fn tt.Entry.only_type(d: tt.Entry) -> tt.Entry {
       tt.Tree.free(b);
       tt.Entry.given(ty)
     },
+    falls(ty, b, _, m) => {
+      tt.Tree.free(b);
+      tt.Tree.free(m);
+      tt.Entry.given(ty)
+    },
+    unfold(ty, _) => tt.Entry.given(ty),
     data(ty, _, _) => tt.Entry.given(ty),
     ctor(ty, _, _, _) => tt.Entry.given(ty),
   }

@@ -22,8 +22,101 @@ fn flag(b: Bool, x: i64) -> x < 5 where if b { x < 3 } else { x < 4 } { auto }
 fn stopped(x: i64) -> 1 <= i64.sub_or_stop(x, 1) where 2 <= x, x <= 100 { auto }
 fn exact(x: i64) -> 1 <= x - 1 where 2 <= x { auto }
 
-// For these the second checker writes no plan yet, and `apps/vcheck` says that it does not judge them.
-fn unplanned_minus(x: i64, y: i64) -> x -% y <= x where 0 <= y, y <= x { auto }
-fn unplanned_range(x: i64) -> x <= 9223372036854775807 { auto }
-fn unplanned_fits(x: i64) -> x < x + 1 where 0 <= x, x < 100 { auto }
+// Whether arithmetic fits, at both ends of `i64`.
+fn next(x: i64) -> x < x + 1 where 0 <= x, x < 100 { auto }
+fn fits_up(x: i64) -> i64.add_fits(x, 1) where x < 9223372036854775807 { auto }
+fn fits_down(x: i64) -> i64.add_fits(x, -1) where - 9223372036854775808 < x { auto }
+fn fits_two(x: i64, y: i64) -> i64.add_fits(x, y)
+  where 0 <= x, x <= 4611686018427387903, 0 <= y, y <= 4611686018427387904 {
+  auto
+}
+fn fits_less(x: i64, y: i64) -> i64.sub_fits(x, y) where 0 <= x, 0 <= y { auto }
+fn fits_from(y: i64) -> i64.sub_fits(-1, y) { auto }
+fn fits_most(x: i64) -> i64.mul_fits(x, 3)
+  where - 3074457345618258602 <= x, x <= 3074457345618258602 {
+  auto
+}
+fn fits_turned(x: i64) -> i64.mul_fits(-1, x) where - 9223372036854775808 < x { auto }
+fn fits_below(x: i64) -> i64.mul_fits(x, -3)
+  where - 3074457345618258602 <= x, x <= 3074457345618258602 {
+  auto
+}
+fn over_up(x: i64) -> !i64.add_fits(x, 1) where 9223372036854775807 <= x { auto }
+fn over_down(x: i64) -> !i64.sub_fits(x, 1) where x <= -9223372036854775808 { auto }
+fn over_turned(x: i64) -> !i64.mul_fits(-1, x) where x <= -9223372036854775808 { auto }
+fn over_times(x: i64) -> !i64.mul_fits(x, -3) where 3074457345618258603 <= x { auto }
+fn grows(x: i64, y: i64) -> x <= x +% y where i64.add_fits(x, y), 0 <= y { auto }
+fn shrinks(x: i64, y: i64) -> x -% y < x where i64.sub_fits(x, y), 0 < y { auto }
+fn turns(x: i64) -> 0 <= -5 *% x where i64.mul_fits(-5, x), x <= 0 { auto }
+fn last(x: i64) -> 9223372036854775807 <= x where !i64.add_fits(x, 1) { auto }
+fn first(x: i64) -> x <= -9223372036854775808 where !i64.mul_fits(x, -1) { auto }
+fn beyond(x: i64, y: i64) -> 0 < y where 0 <= x, !i64.add_fits(x, y) { auto }
+fn again(x: i64, y: i64) -> i64.add_fits(x, y) where y == 3, i64.add_fits(x, 3) { auto }
+
+// Numbers that are an `if`, and conditions that are equal.
+fn least(x: i64, y: i64) -> (if x < y { x } else { y }) <= x { auto }
+fn grown(
+  n: i64, ghost m: i64, ghost h: Eq(i64, m, if n < 9223372036854775807 { n + 1 } else { n })
+) -> n <= m {
+  auto
+}
+fn least_of(x: i64, y: i64, z: i64) -> z <= (if x < y { x } else { y }) where z <= x, z <= y {
+  auto
+}
+fn size(x: i64) -> 0 <= (if x < 0 { 0 - x } else { x }) where - 9223372036854775808 < x { auto }
+fn ladder(x: i64) -> 1 <= (if x < 1 { 1 } else if x < 9 { x } else { 9 }) { auto }
+fn part(x: i64, y: i64) -> (if x < y { x } else { y }) +% 1 <= x +% 1 where x < 100 { auto }
+fn twin(x: i64, y: i64) -> Eq(Bool, x < y, x +% 1 <= y) where x < 100 { auto }
+fn swap(x: i64, y: i64) -> Eq(Bool, x == y, y == x) { auto }
+fn carried(x: i64, b: Bool) -> x < 5 where Eq(Bool, x < 5, b), b { auto }
+fn joined(b: Bool, c: Bool) -> Eq(Bool, b && c, c && b) { auto }
+
+// `&`, shifts, quotients and remainders by a number in the program.
+fn low_byte(x: i64) -> i64.and(x, 255) < 256 { auto }
+fn no_sign(x: i64) -> 0 <= i64.and(x, 9223372036854775807) { auto }
+fn mask_kept(x: i64) -> Eq(i64, i64.and(x, 255), x) where 0 <= x, x < 256 { auto }
+fn half_word(x: i64) -> i64.shr_s(x, 48) <= 32767 { auto }
+fn half_word_least(x: i64) -> -32768 <= i64.shr_s(x, 48) { auto }
+fn brought_back(x: i64) -> Eq(i64, i64.shr_s(i64.shl(x, 48), 48), x) where - 32768 <= x, x < 32768 {
+  auto
+}
+fn top_byte(x: i64) -> i64.shr_u(x, 56) < 256 { auto }
+fn top_bit(x: i64) -> i64.shr_u(x, 63) <= 1 { auto }
+fn halved(x: i64) -> i64.shr_s(x, 1) < 4611686018427387904 { auto }
+fn digit(x: i64) -> i64.add_fits(48, i64.rem(x, 10)) { auto }
+fn digit_least(x: i64) -> 48 <= 48 + i64.rem(x, 10) where 0 <= x { auto }
+fn shorter(x: i64) -> i64.div(x, 10) < x where 9 < x { auto }
+fn not_negative(x: i64) -> 0 <= i64.div(x, 10) where 9 < x { auto }
+fn tenth(x: i64) -> i64.mul_fits(i64.div(x, 10), 10) { auto }
+
+fn minus(x: i64, y: i64) -> x -% y <= x where 0 <= y, y <= x { auto }
+fn range(x: i64) -> x <= 9223372036854775807 { auto }
+
+// A number that is known because it is at most and at least that.
+fn at_zero(x: i64, y: i64) -> (x +% y) +% y < (x +% y) +% 5
+  where 0 <= x, x <= 1000, y <= 0, 0 <= y {
+  auto
+}
+fn at_least_number(x: i64) -> 0 <= (if x < 0 { 0 -% x } else { x })
+  where x != -9223372036854775808 {
+  auto
+}
+
+// Types that say something about numbers once they are computed. Some of these variables are `ghost`.
+fn Under(x: i64, y: i64) -> Type { Eq(Bool, x < y, true) }
+fn computed_fact(x: i64, y: i64, ghost h: Under(x, y)) -> x <= y { auto }
+fn computed_goal(x: i64, y: i64) -> Under(x, y +% 1) where x <= y, y < 100 { auto }
+fn computed_both(ghost x: i64, ghost y: i64, h: Under(x, y), ghost k: Under(y, 9)) -> Under(x, 8) {
+  auto
+}
+
+// A row has room for eleven numbers, so there is no plan for this, and `apps/vcheck` does not judge it.
+fn unplanned_chain(
+  a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64, k: i64, l: i64,
+  m: i64
+) -> a <= m
+  where a <= b, b <= c, c <= d, d <= e, e <= f, f <= g, g <= h, h <= i, i <= j, j <= k, k <= l,
+    l <= m {
+  auto
+}
 proc main() -> i64 { 0 }

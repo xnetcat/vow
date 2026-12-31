@@ -7,11 +7,11 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/kernel`, the type checker | 14,299 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,878 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field, if the comparison with the text (below) misses it. No false proof gets through, because both checkers check what it writes |
-| `crates/recheck`, the second checker | 15,077 lines | written separately; it checks every declaration that the first one accepts |
+| `crates/recheck`, the second checker | 15,156 lines | written separately; it checks every declaration that the first one accepts |
 | `crates/arith`, the solver behind `auto` | 5,113 lines | accept a false fact, if the reader of certificates does too |
 | what writes certificates, in `crates/arith` too (not trusted) | 2,449 lines | give a proof that the second checker does not follow, which refuses the program |
 | the reader of certificates, in `crates/recheck` (`READER` in `ci/trusted.py`) | 1,104 lines | nothing alone: the solver has to claim the same false fact |
-| what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,300 lines | nothing in `vow check`, which does not use it |
+| what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,718 lines | nothing in `vow check`, which does not use it |
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 9,055 lines | miss a mistake in the allocation of registers; it only ever refuses programs |

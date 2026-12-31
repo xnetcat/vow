@@ -559,7 +559,7 @@ fn tt.Local.says(d: tt.Local, i: i64) -> tt.Lit {
 fn tt.Local.value(d: tt.Local, i: i64) -> tt.Lit {
   match d {
     set(_, a, v) => if tt.Term.eq(a, tt.i64()) {
-      tt.Lit.same(tt.Term.var(i), tt.up(v, i + 1), true)
+      tt.Lit.same(tt.Term.var(i), tt.flatten(tt.up(v, i + 1)), true)
     } else {
       tt.Lit.other
     },
@@ -877,6 +877,76 @@ fn tt.ends(b: tt.Term, me: i64, n: i64, on: i64) -> Bool {
   }
 }
 
+// ----- Recursion on a measure (6.5) -----
+
+// `x < y` and `x <= y` as types.
+fn tt.less(x: tt.Term, y: tt.Term) -> tt.Term {
+  tt.Term.eqn(tt.bool(), tt.Term.app(tt.Term.app(tt.Term.glob(16), x), y), tt.truth(true))
+}
+fn tt.upto(x: tt.Term, y: tt.Term) -> tt.Term {
+  tt.Term.eqn(tt.bool(), tt.Term.app(tt.Term.app(tt.Term.glob(17), x), y), tt.truth(true))
+}
+// The type of the function in its own body. For `f : (x) -> R(x)` with the measure `m(x)` it is `(y) -> m(y) < m(x) -> 0 <= m(y) -> R(y)`, so
+// that each call has to say why it ends, wherever it stands. `ty` is what is left of the type of `f`, `m` stands in the scope of `y`, and `now` is
+// the measure of `x` there.
+fn tt.again(ty: tt.Term, n: i64, m: tt.Term, now: tt.Term) -> tt.Term {
+  let end = tt.Term.pi(
+    tt.Mark.erased, tt.less(m, now),
+    tt.Term.pi(tt.Mark.erased, tt.upto(tt.Term.int(0), tt.shift(m, 1, 0)), tt.shift(ty, 2, 0))
+  );
+  match ty {
+    pi(k, a, c) => if n <= 0 { end } else { tt.Term.pi(k, a, tt.again(c, n - 1, m, now)) },
+    _ => end,
+  }
+}
+// `(x) -> a -> R(x)` for `ty`, which is `(x) -> R(x)`: the type of a body that is handed its function.
+fn tt.handed(ty: tt.Term, n: i64, a: tt.Term) -> tt.Term {
+  let end = tt.Term.pi(tt.Mark.many, a, tt.shift(ty, 1, 0));
+  match ty {
+    pi(k, x, c) => if n <= 0 { end } else { tt.Term.pi(k, x, tt.handed(c, n - 1, a)) },
+    _ => end,
+  }
+}
+// `fn(y, _, _) => f(y)` for the type `a` of `tt.again`.
+fn tt.caller(a: tt.Term, n: i64, f: tt.Term) -> tt.Term {
+  match a {
+    pi(k, x, c) => if n <= -2 {
+      f
+    } else {
+      tt.Term.lam(
+        k, x,
+        tt.caller(
+          c, n - 1,
+          if 0 < n { tt.Term.app(tt.shift(f, 1, 0), tt.Term.var(0)) } else { tt.shift(f, 1, 0) }
+        ),
+      )
+    },
+    _ => f,
+  }
+}
+// `(ghost x) -> Eq(R(x), f(x), b)`.
+fn tt.unfolding(ty: tt.Term, n: i64, f: tt.Term, b: tt.Term) -> tt.Term {
+  match ty {
+    pi(_, x, c) => if n <= 0 {
+      tt.Term.eqn(ty, f, b)
+    } else {
+      tt.Term.pi(
+        tt.Mark.erased, x, tt.unfolding(c, n - 1, tt.Term.app(tt.shift(f, 1, 0), tt.Term.var(0)), b)
+      )
+    },
+    _ => tt.Term.eqn(ty, f, b),
+  }
+}
+fn tt.itself_as(ty: tt.Term, n: i64, m: tt.Term) -> tt.Term {
+  tt.again(ty, n, m, tt.shift(m, n, 0))
+}
+// What the function number `of` is equal to, with itself in the place of the variable.
+fn tt.unfolded(ty: tt.Term, b: tt.Term, n: i64, m: tt.Term, of: i64) -> tt.Term {
+  tt.unfolding(
+    ty, n, tt.Term.glob(of), tt.put(b, tt.caller(tt.itself_as(ty, n, m), n, tt.Term.glob(of)))
+  )
+}
+
 // ----- Data types (5.3) -----
 
 // Whether `t` is the data type `of` with its own parameters, of which the last is the variable `i`.
@@ -941,6 +1011,22 @@ fn tt.stands(l: tt.Defs, d: tt.Def, w: tt.Proof) -> Bool {
           tt.Defs.more(tt.Def.given(ty), l), q, false, tt.Scope.empty,
           tt.Claim.has(tt.closed(ty, b, n), ty)
         ) && tt.ends(b, tt.size(l), n, on),
+      // The calls in it are those that fall. That the measure is a number is part of `tt.itself_as` being a type.
+      falls(ty, b, n, m) => tt.is_sort(s) && tt.fine(ty, 0)
+        && tt.fine(tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n), 0)
+        && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && 0 <= n && n <= tt.pis(ty)
+        && tt.holds(
+          l, q, false, tt.Scope.empty,
+          tt.Claim.has(
+            tt.closed(ty, tt.Term.lam(tt.Mark.many, tt.itself_as(ty, n, m), b), n),
+            tt.handed(ty, n, tt.itself_as(ty, n, m))
+          ),
+        ),
+      // It is a type because the function stands: `tt.caller` has the type of the variable whose place it takes.
+      unfold(ty, of) => match tt.find(l, of) {
+        falls(fty, b, n, m) => tt.fine(ty, 0) && tt.Term.eq(ty, tt.unfolded(fty, b, n, m, of)),
+        _ => false,
+      },
       data(ty, n, m) => tt.is_sort(s) && tt.fine(ty, 0)
         && tt.holds(l, p, true, tt.Scope.empty, tt.Claim.has(ty, s)) && n == tt.pis(ty)
         && tt.is_sort(tt.after(ty, n)) && tt.none_lent(ty) && 0 <= m && m < tt.most(),
@@ -1021,6 +1107,8 @@ fn tt.due(l: tt.Defs) -> i64 {
     more(d, rest) => match d {
       data(_, _, m) => m,
       fun(_, _, _, _) => 0,
+      falls(_, _, _, _) => 0,
+      unfold(_, _) => 0,
       prim(_, _) => 0,
       _ => if 0 < tt.due(rest) { tt.due(rest) - 1 } else { 0 },
     },

@@ -1,0 +1,42 @@
+// Functions that end because a measure falls. `apps/vcheck` proves each of them.
+fn sum(n: i64) -> i64 decreases n { if n <= 0 { 0 } else { n +% sum(n - 1) } }
+fn up(i: i64, n: i64, a: i64) -> i64 where 0 <= i, i <= n decreases n - i {
+  if i < n { up(i + 1, n, a +% i) } else { a }
+}
+fn no_call(n: i64) -> i64 decreases n { 7 }
+// The call is in a proof, in a function value, and behind another call.
+fn in_proof(n: i64) -> 0 <= n where 0 <= n decreases n {
+  if n < 1 {
+    auto
+  } else {
+    ghost let _ = in_proof(n - 1);
+    auto
+  }
+}
+fn in_ghost(n: i64) -> i64 where 0 <= n decreases n {
+  if 0 < n {
+    ghost let e: Eq(i64, in_ghost(n - 1), in_ghost(n - 1)) = refl(i64, in_ghost(n - 1));
+    1
+  } else {
+    0
+  }
+}
+fn in_function(n: i64) -> i64 where 0 <= n decreases n {
+  let g = fn(k: i64) => if 0 <= k && k < n { in_function(k) } else { 0 };
+  g(3)
+}
+fn nested(n: i64) -> i64 where 0 <= n decreases n {
+  if 10 < n { nested(n - 7) +% nested(i64.and(nested(n - 9), 7)) } else { n }
+}
+fn halves(n: i64) -> i64 decreases n { if 1 < n { 1 +% halves(i64.div(n, 2)) } else { 0 } }
+fn two(a: i64, b: i64) -> i64 where 0 <= a, a <= 1000, 0 <= b, b <= 1000 decreases a + b {
+  if 0 < a { two(a - 1, b) } else if 0 < b { two(a, b - 1) } else { 0 }
+}
+// What the library says of them: that a call is equal to the body.
+fn first(n: i64) -> Eq(i64, sum(0), 0) { sum.unfold(0) }
+fn second(n: i64) -> Eq(i64, sum(1), 1) {
+  ghost let _ = sum.unfold(1);
+  ghost let _ = sum.unfold(0);
+  auto
+}
+proc main() -> i64 { 0 }
