@@ -145,14 +145,18 @@ pub(crate) fn lines(text: &str, at: usize, hashes: usize, is_raw: bool) -> Optio
 /// The end of the text with values whose first `"` is at `at`: a brace in it opens an expression, in which there
 /// can be texts again.
 pub(crate) fn end_of_values(text: &str, at: usize) -> Option<usize> {
-    let src = text.as_bytes();
-    if has_lines(src, at) {
+    if has_lines(text.as_bytes(), at) {
         // A value is on one line and does not start it, so it has no part in finding the end.
         return lines(text, at, 0, true).map(|(_, end)| end);
     }
+    end_inside(text, at + 1, true)
+}
+
+/// Where the text (`is_text`) or the expression in braces ends that `i` is in: behind its last `"` or `}`.
+fn end_inside(text: &str, mut i: usize, is_text: bool) -> Option<usize> {
+    let src = text.as_bytes();
     // `true` for a text, `false` for an expression in braces.
-    let mut inside = vec![true];
-    let mut i = at + 1;
+    let mut inside = vec![is_text];
     while let Some(is_text) = inside.last().copied() {
         let c = *src.get(i)?;
         let after_word = src[i - 1] == b'_' || src[i - 1].is_ascii_alphanumeric();
@@ -178,4 +182,98 @@ pub(crate) fn end_of_values(text: &str, at: usize) -> Option<usize> {
         }
     }
     Some(i)
+}
+
+/// A part of a text with values.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Part {
+    Bytes(Vec<u8>),
+    /// The value between these two places.
+    Value(usize, usize),
+}
+
+/// The parts of `text`, a text with values from its `$` to its last quote. No two of them are bytes that stand beside each other.
+pub(crate) fn pieces(text: &str) -> Option<Vec<Part>> {
+    let mut out = vec![Part::Bytes(Vec::new())];
+    if !has_lines(text.as_bytes(), 1) {
+        line(text, 2, text.len().checked_sub(1)?, &mut out)?;
+        return Some(out);
+    }
+    let mut from = text.find('\n')? + 1;
+    let last = text.rfind('\n')? + 1;
+    let indent = text[last..].strip_suffix("\"\"\"")?;
+    while from < last {
+        let end = from + text[from..].find('\n')?;
+        let shown = &text[from..end];
+        let to = end - usize::from(shown.ends_with('\r'));
+        let joined = match shown.starts_with(indent) {
+            true => line(text, from + indent.len(), to, &mut out)?,
+            false if shown.trim().is_empty() => false,
+            false => return None,
+        };
+        if !joined && end + 1 < last {
+            add(&mut out, b"\n");
+        }
+        from = end + 1;
+    }
+    Some(out)
+}
+
+fn add(out: &mut Vec<Part>, bytes: &[u8]) {
+    match out.last_mut() {
+        Some(Part::Bytes(b)) => b.extend(bytes),
+        _ => out.push(Part::Bytes(bytes.to_vec())),
+    }
+}
+
+/// Adds the parts of `text[at..to]`. Whether a `\` at its end joins it with the next line.
+fn line(text: &str, mut at: usize, to: usize, out: &mut Vec<Part>) -> Option<bool> {
+    let src = text.as_bytes();
+    while at < to {
+        match src[at] {
+            b'\\' if at + 1 == to => return Some(true),
+            b'\\' => {
+                let (bytes, end) = escape(text, at)?;
+                add(out, &bytes);
+                at = end;
+            }
+            c @ (b'{' | b'}') if src.get(at + 1) == Some(&c) => {
+                add(out, &[c]);
+                at += 2;
+            }
+            b'{' => {
+                let end = end_inside(text, at + 1, false)?;
+                out.push(Part::Value(at + 1, end - 1));
+                at = end;
+            }
+            b'}' => return None,
+            c => {
+                add(out, &[c]);
+                at += 1;
+            }
+        }
+    }
+    Some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Vec<String> {
+        let parts = pieces(text).unwrap_or_else(|| panic!("{text}"));
+        let shown = |p: Part| match p {
+            Part::Bytes(b) => format!("{:?}", String::from_utf8_lossy(&b)),
+            Part::Value(a, b) => text[a..b].to_string(),
+        };
+        parts.into_iter().map(shown).collect()
+    }
+
+    #[test]
+    fn a_text_with_values_has_its_parts() {
+        assert_eq!(read(r#"$"a {x} b{f("}", '{')}{{c}}""#), [r#""a ""#, "x", r#"" b""#, r#"f("}", '{')"#, r#""{c}""#]);
+        assert_eq!(read(r#"$"{$"{a}{{"}\n""#), [r#""""#, r#"$"{a}{{""#, r#""\n""#]);
+        let lines = "$\"\"\"\n    a {x}\n\n      b \\\n    c{y}\n    \"\"\"";
+        assert_eq!(read(lines), [r#""a ""#, "x", r#""\n\n  b c""#, "y"]);
+    }
 }

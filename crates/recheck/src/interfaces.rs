@@ -67,6 +67,8 @@ pub(crate) struct About<'p, 's> {
     own: Rc<Vec<Full<'p, 's>>>,
     /// What those are that are known, of this and of other interfaces.
     known: Rc<Vec<(String, Head)>>,
+    /// Whether the text is that of an instance.
+    is_body: bool,
 }
 
 /// What a type is called.
@@ -250,7 +252,7 @@ where
                 own
             }
         };
-        About { own, known: known.clone() }
+        About { own, known: known.clone(), is_body: false }
     }
 
     /// Whether `f` is what the member stands for.
@@ -346,13 +348,21 @@ where
         if !self.same(&full.member.ret, &f.ret) {
             return Err("its result".into());
         }
-        // The measure is a text of the instance: its names, and not those of the interface.
-        self.about = None;
+        // The measure and the body are a text of the instance: its names, and not those of the interface. A default is written in that.
+        if matches!(made, Made::Instance(..)) {
+            // Only itself has a short name there.
+            let known = vec![(full.name.clone(), Head::Function(f.name.to_string()))];
+            self.about = Some(About { own: Rc::new(vec![full.clone()]), known: Rc::new(known), is_body: true });
+        }
         if let Some((around, written)) = names {
             self.names.truncate(around);
             self.names.extend(written.iter().enumerate().map(|(k, n)| (*n, Means::Variable(first + k))));
         }
-        self.measure(decreases, f)
+        // In a measure it has none.
+        let about = if matches!(made, Made::Instance(..)) { self.about.take() } else { None };
+        let same = self.measure(decreases, f);
+        self.about = about.or(self.about.take());
+        same
     }
 
     /// The member that `path` means here, `I.m`, and what it has to be where the text says it by its last part alone.
@@ -361,13 +371,20 @@ where
         let name = path.join(".");
         if let Some(about) = &self.about {
             // In the types that are given to an interface its members have no short names.
-            let inside = self.names.iter().any(|(_, m)| matches!(m, Means::Barrier));
+            let inside = about.is_body || self.names.iter().any(|(_, m)| matches!(m, Means::Barrier));
             if inside && path.len() == 1 && self.variable(path[0]).is_none() {
                 let mut named = about.own.iter().filter(|f| f.member.name == name);
                 return named.find_map(|f| about.known.iter().find(|(n, _)| *n == f.name).map(|(_, head)| (f.clone(), Some(head.clone()))));
             }
         }
         (path.len() > 1).then(|| all.member(&name)).flatten().map(|full| (full, None))
+    }
+
+    /// Whether the variable `t` is the function for the member `name` that the declaration gets.
+    pub(crate) fn is_member_variable(&self, t: &Term, name: &str) -> bool {
+        let Term::Var { idx, .. } = t else { return false };
+        let level = self.depth.checked_sub(*idx as usize + 1);
+        self.members.iter().any(|h| Some(h.level) == level && h.member == name)
     }
 
     /// Whether `path` is a member of an interface.
@@ -673,7 +690,7 @@ where
     }
 
     /// The type of the values of `ty`, when that is a refinement (5.11), or a refinement of one.
-    fn values_of(&self, ty: &TermRef) -> Option<TermRef> {
+    pub(crate) fn values_of(&self, ty: &TermRef) -> Option<TermRef> {
         let mut values = None;
         let mut at = ty.clone();
         for _ in 0..MOST_LAYERS {

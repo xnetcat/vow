@@ -27,8 +27,8 @@ pub(crate) fn single(name: &str) -> Option<&'static str> {
 /// Whether the text `e` is a number with a point, `0.5` or `-0.5`.
 pub(crate) fn is_float(e: &Expr) -> bool {
     match e {
-        Expr::Float(_) => true,
-        Expr::Minus(of) => matches!(**of, Expr::Float(_)),
+        Expr::Float(..) => true,
+        Expr::Minus(of) => matches!(**of, Expr::Float(..)),
         _ => false,
     }
 }

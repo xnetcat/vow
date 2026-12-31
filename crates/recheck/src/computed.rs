@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use vow_core::builtins::*;
-use vow_core::{Arm, Decl, Motive, Mult, Name, Span, Term, TermRef};
+use vow_core::{Arm, Decl, FnKind, Motive, Mult, Name, Span, Term, TermRef};
 
 use crate::env::*;
 use crate::machine::{Ctx, Entry, Machine, R};
@@ -64,6 +64,20 @@ fn learn(core: &mut Core, seen: &mut HashSet<Name>, declared: crate::statement::
         }
         let Some(d) = declared(&name) else { continue };
         seen.extend(d.names().cloned());
+        if let Decl::Fn(f) = d {
+            if f.kind == FnKind::Proc || f.decreases.is_some() {
+                // Nothing that is computed looks into it, and those of a group (5.9) mention each other.
+                for t in f.params.iter().map(|p| &p.ty).chain([&f.ret]) {
+                    learn(core, seen, declared, t);
+                }
+                core.declare_member(f);
+                if f.has_unfold() {
+                    learn(core, seen, declared, &f.body);
+                    core.declare_lemma(f);
+                }
+                continue;
+            }
+        }
         for t in decl_terms(d) {
             learn(core, seen, declared, t);
         }
@@ -240,9 +254,9 @@ where
         let Ok(_deep) = m.enter() else { return Some(hole()) };
         Some(match e {
             Expr::Name(path) => return self.name_term(m, ctx, path),
-            Expr::Int(n) => mk(Term::Int { value: *n, span: Span::NONE }),
-            Expr::Float(x) => mk(Term::Float { bits: x.to_bits(), span: Span::NONE }),
-            Expr::Text(b) => mk(Term::Str { bytes: b.as_slice().into(), span: Span::NONE }),
+            Expr::Int(n, _) => mk(Term::Int { value: *n, span: Span::NONE }),
+            Expr::Float(x, _) => mk(Term::Float { bits: x.to_bits(), span: Span::NONE }),
+            Expr::Text(b, _) => mk(Term::Str { bytes: b.as_slice().into(), span: Span::NONE }),
             Expr::Type(n) => mk(Term::Type { level: *n, span: Span::NONE }),
             Expr::Own => mk(Term::Own { span: Span::NONE }),
             Expr::Auto => mk(Term::Auto { span: Span::NONE }),
@@ -254,8 +268,8 @@ where
             Expr::Call(..) => return self.call_term(m, ctx, e),
             Expr::Not(a) => choice(self.value(m, ctx, a)?, None, boolean(false), boolean(true)),
             Expr::Minus(a) => match &**a {
-                Expr::Int(n) => mk(Term::Int { value: n.wrapping_neg(), span: Span::NONE }),
-                Expr::Float(x) => mk(Term::Float { bits: (-x).to_bits(), span: Span::NONE }),
+                Expr::Int(n, _) => mk(Term::Int { value: n.wrapping_neg(), span: Span::NONE }),
+                Expr::Float(x, _) => mk(Term::Float { bits: (-x).to_bits(), span: Span::NONE }),
                 a => apps(global(I64_SUB), &[mk(Term::Int { value: 0, span: Span::NONE }), self.value(m, ctx, a)?]),
             },
             Expr::Two(op, a, b) => {
@@ -311,7 +325,7 @@ where
                 let of = self.term(m, ctx, of)?;
                 field_term(m, ctx, of, name)
             }
-            Expr::Named(..) | Expr::At(..) | Expr::Match { .. } => hole(),
+            Expr::Named(..) | Expr::At(..) | Expr::Match { .. } | Expr::Runs(_) => hole(),
         })
     }
 
@@ -363,6 +377,7 @@ where
             [name] => match self.variable(name) {
                 Some(Means::Variable(level)) => Path::Variable(level),
                 Some(Means::Given(e, scope)) => Path::Given(e, scope),
+                Some(Means::Whole(_)) => return Some(hole()),
                 Some(Means::Barrier) | None => Path::Global,
             },
             _ => match self.means(path) {
@@ -385,6 +400,7 @@ where
                 self.names.extend(hidden);
                 Some(fields(t?, ctx, 1))
             }
+            Path::Whole(_) => Some(hole()),
             Path::Constant(n) => Some(fields(global(&path[..n].join(".")), ctx, n)),
             Path::Global => match path {
                 ["true"] => Some(boolean(true)),

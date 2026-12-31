@@ -14,8 +14,8 @@ pub(crate) const WIDE: [&str; 2] = [U64.0, I128.0];
 /// Whether the text `e` is a number, `5` or `-5`.
 pub(crate) fn is_number(e: &Expr) -> bool {
     match e {
-        Expr::Int(_) => true,
-        Expr::Minus(of) => matches!(**of, Expr::Int(_)),
+        Expr::Int(..) => true,
+        Expr::Minus(of) => matches!(**of, Expr::Int(..)),
         _ => false,
     }
 }

@@ -9,6 +9,7 @@ use vow_core::builtins::{REFINED, REFINED_VALUE};
 use vow_core::{Ends, Mult, Span};
 
 use crate::foreign::{structure, Procedure};
+use crate::forms::{BodyText, Pattern, Runs};
 use crate::interfaces::instance_name;
 use crate::text;
 
@@ -19,9 +20,9 @@ pub(crate) enum Expr<'s> {
     Name(Vec<&'s str>),
     /// `[a, b]`, in the value of a constant.
     List(Vec<Expr<'s>>),
-    Int(i64),
-    Float(f64),
-    Text(Vec<u8>),
+    Int(i64, At),
+    Float(f64, At),
+    Text(Vec<u8>, At),
     Type(u32),
     Own,
     Auto,
@@ -71,6 +72,18 @@ pub(crate) enum Expr<'s> {
     },
     /// The value of a block that ends with a statement, and of an `else` that is left out.
     Unit,
+    /// One that only a body has.
+    Runs(Box<Runs<'s>>),
+}
+
+/// Where a literal starts, as a place in its text. It says nothing about the literal, so it is not in what `Debug` shows.
+#[derive(Clone, Copy)]
+pub(crate) struct At(pub usize);
+
+impl std::fmt::Debug for At {
+    fn fmt(&self, _: &mut std::fmt::Formatter) -> std::fmt::Result {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +110,8 @@ pub(crate) struct Binder<'s> {
 pub(crate) struct Arm<'s> {
     pub ctor: Option<&'s str>,
     pub fields: Vec<&'s str>,
+    /// Of an arm in a body the whole pattern, if it is more than that.
+    pub pattern: Option<Pattern<'s>>,
     pub body: Expr<'s>,
 }
 
@@ -173,6 +188,7 @@ pub(crate) struct Instance<'s> {
     pub asks: Vec<Asked<'s>>,
     /// None of them with `by derive`.
     pub members: Vec<Given<'s>>,
+    pub derived: bool,
 }
 
 /// `fn name(x, y) { .. }` or `law ..` in an instance.
@@ -227,6 +243,8 @@ pub(crate) enum Says<'s> {
 pub(crate) struct Statement<'s> {
     pub name: String,
     pub says: Says<'s>,
+    /// The bodies in it, which are read when they are compared.
+    pub bodies: Vec<BodyText<'s>>,
     /// From its first word to the end of what it says, or the word of a `derive`.
     pub span: Span,
     /// A `derive` wrote it.
@@ -247,7 +265,7 @@ pub struct Unread {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Tok<'s> {
+pub(crate) enum Tok<'s> {
     Word(&'s str),
     /// Up to 2^63, the absolute value of the smallest number.
     Int(u64),
@@ -261,10 +279,10 @@ enum Tok<'s> {
     End,
 }
 
-struct Token<'s> {
-    tok: Tok<'s>,
-    start: usize,
-    end: usize,
+pub(crate) struct Token<'s> {
+    pub tok: Tok<'s>,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// Longer ones first.
@@ -385,10 +403,17 @@ const DEEPEST: u32 = 256;
 /// as it likes.
 const LONGEST: u32 = 20_000;
 
-struct Reader<'s> {
+pub(crate) struct Reader<'s> {
     of: Origin,
-    toks: Vec<Token<'s>>,
-    at: usize,
+    pub text: &'s str,
+    /// Where `text` starts in its file.
+    pub from: usize,
+    pub toks: Vec<Token<'s>>,
+    pub at: usize,
+    /// What is read is a body, which has more forms.
+    pub body: bool,
+    /// The bodies of the declaration that is read.
+    bodies: Vec<BodyText<'s>>,
     depth: u32,
     /// The parts around the one that is read.
     above: u32,
@@ -400,7 +425,7 @@ struct Reader<'s> {
     name: String,
 }
 
-type R<T> = Result<T, Unread>;
+pub(crate) type R<T> = Result<T, Unread>;
 
 /// Where a text is from.
 #[derive(Clone, Copy)]
@@ -435,7 +460,7 @@ pub(crate) fn statements(of: Origin, text: &str) -> (Vec<Statement<'_>>, Vec<Unr
         // Nothing of it is compared, so that a declaration of the file has no statement (E4110).
         return (Vec::new(), vec![Unread { span, name: String::new(), what: what.to_string() }]);
     }
-    let mut r = Reader { of, toks: tokens(text), at: 0, depth: 0, above: 0, reach: 0, listed: false, name: String::new() };
+    let mut r = Reader::new(of, text, 0, String::new());
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     let mut group = None;
     while *r.peek() != Tok::End {
@@ -463,8 +488,32 @@ pub(crate) fn statements(of: Origin, text: &str) -> (Vec<Statement<'_>>, Vec<Unr
 }
 
 impl<'s> Reader<'s> {
-    fn peek(&self) -> &Tok<'s> {
+    pub(crate) fn new(of: Origin, text: &'s str, from: usize, name: String) -> Self {
+        let (toks, bodies) = (tokens(text), Vec::new());
+        Reader { of, text, from, toks, at: 0, body: false, bodies, depth: 0, above: 0, reach: 0, listed: false, name }
+    }
+
+    pub(crate) fn peek(&self) -> &Tok<'s> {
         &self.toks[self.at].tok
+    }
+
+    pub(crate) fn origin(&self) -> Origin {
+        self.of
+    }
+
+    pub(crate) fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    /// Goes on as deep as `outer` is.
+    pub(crate) fn deep_as(&mut self, outer: &Self) {
+        (self.depth, self.above, self.reach) = (outer.depth, outer.above, outer.above);
+    }
+
+    /// Counts `n` parts that stand in each other around what was read.
+    pub(crate) fn adds(&mut self, n: usize) -> R<()> {
+        self.reach = self.reach.saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+        self.within(self.reach)
     }
 
     fn derives(&self) -> bool {
@@ -477,39 +526,39 @@ impl<'s> Reader<'s> {
             Origin::Derive(span) => return span,
         };
         let to = self.at.max(from + 1) - 1;
-        let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
+        let n = |x: usize| u32::try_from(self.from + x).unwrap_or(u32::MAX);
         Span { file, start: n(self.toks[from].start), end: n(self.toks[to].end) }
     }
 
-    fn unread<T>(&self, what: &str) -> R<T> {
+    pub(crate) fn unread<T>(&self, what: &str) -> R<T> {
         Err(Unread { span: self.span(self.at), name: self.name.clone(), what: what.to_string() })
     }
 
-    fn is_sign(&self, s: &str) -> bool {
+    pub(crate) fn is_sign(&self, s: &str) -> bool {
         matches!(self.peek(), Tok::Sign(x) if *x == s)
     }
 
-    fn sign_after(&self, s: &str) -> bool {
+    pub(crate) fn sign_after(&self, s: &str) -> bool {
         matches!(self.toks.get(self.at + 1), Some(Token { tok: Tok::Sign(x), .. }) if *x == s)
     }
 
-    fn is_word(&self, w: &str) -> bool {
+    pub(crate) fn is_word(&self, w: &str) -> bool {
         matches!(self.peek(), Tok::Word(x) if *x == w)
     }
 
-    fn sign(&mut self, s: &str) -> bool {
+    pub(crate) fn sign(&mut self, s: &str) -> bool {
         let is = self.is_sign(s);
         self.at += usize::from(is);
         is
     }
 
-    fn word(&mut self, w: &str) -> bool {
+    pub(crate) fn word(&mut self, w: &str) -> bool {
         let is = self.is_word(w);
         self.at += usize::from(is);
         is
     }
 
-    fn need(&mut self, s: &str) -> R<()> {
+    pub(crate) fn need(&mut self, s: &str) -> R<()> {
         if self.sign(s) {
             Ok(())
         } else {
@@ -517,7 +566,7 @@ impl<'s> Reader<'s> {
         }
     }
 
-    fn identifier(&mut self) -> R<&'s str> {
+    pub(crate) fn identifier(&mut self) -> R<&'s str> {
         match self.peek() {
             Tok::Word(w) => {
                 let w = *w;
@@ -528,7 +577,7 @@ impl<'s> Reader<'s> {
         }
     }
 
-    fn path(&mut self) -> R<Vec<&'s str>> {
+    pub(crate) fn path(&mut self) -> R<Vec<&'s str>> {
         let mut path = vec![self.identifier()?];
         while self.is_sign(".") && matches!(self.toks.get(self.at + 1), Some(Token { tok: Tok::Word(_), .. })) {
             self.at += 1;
@@ -549,7 +598,7 @@ impl<'s> Reader<'s> {
     }
 
     /// Items up to `close`, with commas between them.
-    fn list<T>(&mut self, close: &str, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+    pub(crate) fn list<T>(&mut self, close: &str, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
         let mut out = Vec::new();
         while !self.sign(close) {
             out.push(item(self)?);
@@ -562,7 +611,7 @@ impl<'s> Reader<'s> {
     }
 
     /// Past the bracket that is opened here and everything in it.
-    fn skip(&mut self) -> R<()> {
+    pub(crate) fn skip(&mut self) -> R<()> {
         let mut depth = 0u32;
         loop {
             match self.peek() {
@@ -621,6 +670,7 @@ impl<'s> Reader<'s> {
     fn declaration(&mut self) -> R<Option<Statement<'s>>> {
         let from = self.at;
         self.name.clear();
+        self.bodies.clear();
         (self.above, self.reach) = (0, 0);
         if self.word("import") {
             self.text()?;
@@ -636,8 +686,8 @@ impl<'s> Reader<'s> {
                 let name = self.named()?;
                 let f = Function { compile, ..self.function(word == "proc", export)? };
                 let span = self.span(from);
-                self.skip_body()?;
-                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives(), group: None }));
+                self.skip_body("")?;
+                return Ok(Some(self.stated(name, Says::Function(f), span)));
             }
             // `bench "name" { .. }` is a proc with this name (docs/TOOLS.md).
             "bench" => {
@@ -657,8 +707,8 @@ impl<'s> Reader<'s> {
                     link: Link::Body,
                 };
                 let (name, span) = (self.name.clone(), self.span(from));
-                self.skip_body()?;
-                return Ok(Some(Statement { name, says: Says::Function(f), span, derived: self.derives(), group: None }));
+                self.skip_body("")?;
+                return Ok(Some(self.stated(name, Says::Function(f), span)));
             }
             "type" => {
                 let name = self.named()?;
@@ -731,7 +781,12 @@ impl<'s> Reader<'s> {
                 return self.unread("no declaration");
             }
         };
-        Ok(Some(Statement { name, says, span: self.span(from), derived: self.derives(), group: None }))
+        let span = self.span(from);
+        Ok(Some(self.stated(name, says, span)))
+    }
+
+    fn stated(&mut self, name: String, says: Says<'s>, span: Span) -> Statement<'s> {
+        Statement { name, says, bodies: std::mem::take(&mut self.bodies), span, derived: self.derives(), group: None }
     }
 
     /// After `extern "C"` (docs/FFI.md).
@@ -769,11 +824,16 @@ impl<'s> Reader<'s> {
         Ok(self.name.clone())
     }
 
-    fn skip_body(&mut self) -> R<()> {
+    /// Past the body of the function, or of the member `of` of an interface or an instance.
+    fn skip_body(&mut self, of: &'s str) -> R<()> {
         if !self.is_sign("{") {
             return self.unread("a function without a body");
         }
-        self.skip()
+        let from = self.toks[self.at].start;
+        self.skip()?;
+        let text = &self.text[from..self.toks[self.at - 1].end];
+        self.bodies.push(BodyText { of, text, from: self.from + from });
+        Ok(())
     }
 
     /// The `(a, b)` of `-> ref(a, b) T`. In `-> ref (T)` the parentheses belong to the type: it ends there.
@@ -835,7 +895,7 @@ impl<'s> Reader<'s> {
     }
 
     /// `where lo: a, b`: ghost parameters.
-    fn conditions(&mut self, params: &mut Vec<Param<'s>>) -> R<()> {
+    pub(crate) fn conditions(&mut self, params: &mut Vec<Param<'s>>) -> R<()> {
         if self.word("where") {
             params.push(self.condition()?);
             while self.sign(",") && !self.after_conditions() {
@@ -858,7 +918,7 @@ impl<'s> Reader<'s> {
         }
     }
 
-    fn condition(&mut self) -> R<Param<'s>> {
+    pub(crate) fn condition(&mut self) -> R<Param<'s>> {
         let name = if self.sign_after(":") {
             let name = self.identifier()?;
             self.at += 1;
@@ -869,7 +929,7 @@ impl<'s> Reader<'s> {
         Ok(Param { mult: Mult::Ghost, name, ty: self.expr()?, condition: true, by: None })
     }
 
-    fn mult(&mut self) -> Mult {
+    pub(crate) fn mult(&mut self) -> Mult {
         if self.word("ghost") {
             Mult::Ghost
         } else if self.word("ref") {
@@ -1010,7 +1070,7 @@ impl<'s> Reader<'s> {
             }
             let default = self.is_sign("{");
             if default {
-                self.skip()?;
+                self.skip_body(name)?;
             } else {
                 self.need(";")?;
             }
@@ -1035,7 +1095,8 @@ impl<'s> Reader<'s> {
         self.name = instance_name(&interface, &of);
         let asks = self.asks()?;
         let mut members = Vec::new();
-        if self.word("by") {
+        let derived = self.word("by");
+        if derived {
             if !self.word("derive") {
                 return self.unread("something else than `derive`");
             }
@@ -1048,11 +1109,11 @@ impl<'s> Reader<'s> {
                 self.need("(")?;
                 let params = self.list(")", Self::identifier)?;
                 let decreases = if self.word("decreases") { Some(self.expr()?) } else { None };
-                self.skip_body()?;
+                self.skip_body(name)?;
                 members.push(Given { law, name, params, decreases });
             }
         }
-        Ok(Instance { interface, of, params, whole, asks, members })
+        Ok(Instance { interface, of, params, whole, asks, members, derived })
     }
 
     fn operation(&mut self) -> R<Operation<'s>> {
@@ -1069,7 +1130,7 @@ impl<'s> Reader<'s> {
 
     // ----- expressions --------------------------------------------------------------
 
-    fn expr(&mut self) -> R<Expr<'s>> {
+    pub(crate) fn expr(&mut self) -> R<Expr<'s>> {
         self.depth += 1;
         if self.depth > DEEPEST {
             return self.unread("an expression that is nested too deep");
@@ -1088,7 +1149,7 @@ impl<'s> Reader<'s> {
     }
 
     /// Reads a part that is one deeper than what is read now.
-    fn below<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+    pub(crate) fn below<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         self.above += 1;
         self.within(self.above)?;
         let r = self.part(f);
@@ -1210,7 +1271,7 @@ impl<'s> Reader<'s> {
         }
     }
 
-    fn sum(&mut self) -> R<Expr<'s>> {
+    pub(crate) fn sum(&mut self) -> R<Expr<'s>> {
         let mut a = self.product()?;
         while let Some(op) = self.operator(&["+", "-", "+%", "-%", "+.", "-."]) {
             a = Expr::Two(op, Box::new(a), Box::new(self.part(Self::product)?));
@@ -1237,7 +1298,7 @@ impl<'s> Reader<'s> {
         // The smallest number is the only one whose digits need their sign.
         let mut e = if signs.last() == Some(&"-") && *self.peek() == Tok::Int(1 << 63) {
             self.at += 1;
-            Expr::Int(i64::MIN)
+            Expr::Int(i64::MIN, At(self.from + self.toks[self.at - 2].start))
         } else {
             self.postfix()?
         };
@@ -1269,7 +1330,11 @@ impl<'s> Reader<'s> {
                 })?;
                 e = Expr::With(Box::new(e), new);
             } else if self.is_sign("?") {
-                return self.unread("a `?`");
+                if !self.body {
+                    return self.unread("a `?`");
+                }
+                self.at += 1;
+                e = Expr::Runs(Box::new(Runs::Try(e)));
             } else {
                 return Ok(e);
             }
@@ -1277,7 +1342,7 @@ impl<'s> Reader<'s> {
     }
 
     /// `value` or `name = value`
-    fn argument(&mut self) -> R<Expr<'s>> {
+    pub(crate) fn argument(&mut self) -> R<Expr<'s>> {
         if !matches!(self.peek(), Tok::Word(_)) || !self.sign_after("=") {
             return self.expr();
         }
@@ -1287,13 +1352,19 @@ impl<'s> Reader<'s> {
     }
 
     fn primary(&mut self) -> R<Expr<'s>> {
+        if self.body {
+            if let Some(e) = self.form()? {
+                return Ok(e);
+            }
+        }
+        let at = At(self.from + self.toks[self.at].start);
         let e = match self.peek() {
             Tok::Int(n) => match i64::try_from(*n) {
-                Ok(n) => Expr::Int(n),
+                Ok(n) => Expr::Int(n, at),
                 Err(_) => return self.unread("a number over 9223372036854775807"),
             },
-            Tok::Float(x) => Expr::Float(*x),
-            Tok::Text(b) => Expr::Text(b.clone()),
+            Tok::Float(x) => Expr::Float(*x, at),
+            Tok::Text(b) => Expr::Text(b.clone(), at),
             Tok::Values => return self.unread("a text with values"),
             Tok::Sign("(") => {
                 self.at += 1;
@@ -1339,7 +1410,10 @@ impl<'s> Reader<'s> {
     }
 
     /// `{ let x = a; b }`
-    fn block(&mut self) -> R<Expr<'s>> {
+    pub(crate) fn block(&mut self) -> R<Expr<'s>> {
+        if self.body {
+            return self.sequence(false);
+        }
         self.need("{")?;
         let mut lets = Vec::new();
         let last = loop {
@@ -1375,8 +1449,7 @@ impl<'s> Reader<'s> {
             }
             lets.push((false, "_", None, Box::new(e)));
         };
-        self.reach = self.reach.saturating_add(u32::try_from(lets.len()).unwrap_or(u32::MAX));
-        self.within(self.reach)?;
+        self.adds(lets.len())?;
         let wrap = |body: Expr<'s>, (ghost, name, ty, val)| Expr::Let { ghost, name, ty, val, body: Box::new(body) };
         Ok(lets.into_iter().rev().fold(last, wrap))
     }
@@ -1402,6 +1475,10 @@ impl<'s> Reader<'s> {
         let named = if self.word("as") { Some(self.identifier()?) } else { None };
         let with = if self.word("with") { Some(self.identifier()?) } else { None };
         let returns = if self.word("returns") { Some((named, Box::new(self.expr()?))) } else { None };
+        if self.body {
+            let arms = self.arms()?;
+            return Ok(Expr::Match { on, with, returns, arms });
+        }
         self.need("{")?;
         let mut arms = Vec::new();
         while !self.sign("}") {
@@ -1422,7 +1499,7 @@ impl<'s> Reader<'s> {
                 })?;
             }
             self.need("=>")?;
-            arms.push(Arm { ctor, fields, body: self.expr()? });
+            arms.push(Arm { ctor, fields, pattern: None, body: self.expr()? });
             let block = matches!(self.toks[self.at - 1].tok, Tok::Sign("}"));
             if !self.sign(",") && !block && !self.is_sign("}") {
                 return self.unread("something else than the end of an arm");
@@ -1441,7 +1518,7 @@ fn counted(ty: &mut Expr, value: &Expr) {
         (["vec", "Table"] | ["Array"], [of, count]) => {
             let count = unnamed(count);
             if matches!(count, Expr::Name(p) if p.as_slice() == ["_"]) {
-                *count = Expr::Int(i64::try_from(elements.len()).unwrap_or(i64::MAX));
+                *count = Expr::Int(i64::try_from(elements.len()).unwrap_or(i64::MAX), At(0));
             }
             of
         }
@@ -1464,7 +1541,7 @@ pub(crate) fn names(e: &Expr, f: &mut dyn FnMut(&[&str])) {
     let params = |ps: &[Param], f: &mut dyn FnMut(&[&str])| ps.iter().for_each(|p| names(&p.ty, f));
     match e {
         Expr::Name(path) => f(path),
-        Expr::Int(_) | Expr::Float(_) | Expr::Text(_) | Expr::Type(_) | Expr::Own | Expr::Auto | Expr::Unit => {}
+        Expr::Int(..) | Expr::Float(..) | Expr::Text(..) | Expr::Type(_) | Expr::Own | Expr::Auto | Expr::Unit => {}
         Expr::Call(g, args) => {
             names(g, f);
             args.iter().for_each(|a| names(a, f));
@@ -1504,5 +1581,6 @@ pub(crate) fn names(e: &Expr, f: &mut dyn FnMut(&[&str])) {
             returns.iter().for_each(|(_, ty)| names(ty, f));
             arms.iter().for_each(|a| names(&a.body, f));
         }
+        Expr::Runs(form) => form.parts(&mut |e| names(e, f)),
     }
 }

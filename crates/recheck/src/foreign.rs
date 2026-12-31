@@ -12,7 +12,7 @@ use vow_core::foreign::{CArg, CFunction, CStruct, CType, Foreign, MAX_NESTING};
 use vow_core::{DataDecl, ExternDecl, FnKind, Mult, Sort, Term, TermRef};
 
 use crate::env::spine;
-use crate::read::{Expr, Param as Written, Says};
+use crate::read::{At, Expr, Param as Written, Says};
 use crate::statement::{same_mult, Look, Means, Said, Statements};
 
 /// The type of what a function with more than one result gives, after its name, and the constructor and the first field.
@@ -135,9 +135,9 @@ fn fits<'s>(x: &'s str, e: &Expr<'s>) -> Vec<Expr<'s>> {
     let of = ["c.in", "c.inout"].iter().find_map(|w| only(e, w)).unwrap_or(e);
     let Some((.., Some((lo, hi)))) = word(of) else { return Vec::new() };
     let least = |a, b| Expr::Two("<=", Box::new(a), Box::new(b));
-    let mut out = vec![least(Expr::Int(*lo), name(x))];
+    let mut out = vec![least(Expr::Int(*lo, At(0)), name(x))];
     if *hi != i64::MAX {
-        out.push(least(name(x), Expr::Int(*hi)));
+        out.push(least(name(x), Expr::Int(*hi, At(0))));
     }
     out
 }
@@ -257,9 +257,9 @@ impl Statements<'_> {
             _ if is(e, "c.rest") => CArg::Rest,
             Expr::Proc(..) | Expr::Arrow(..) => CArg::Function(Rc::new(self.called(e)?)),
             _ => match (only(e, "c.is"), only(e, "c.in"), only(e, "c.out")) {
-                (Some(Expr::Int(n)), ..) => CArg::Is(*n),
+                (Some(Expr::Int(n, _)), ..) => CArg::Is(*n),
                 (Some(Expr::Minus(n)), ..) => match **n {
-                    Expr::Int(n) => CArg::Is(n.wrapping_neg()),
+                    Expr::Int(n, _) => CArg::Is(n.wrapping_neg()),
                     _ => return Err(Unknown::No),
                 },
                 (_, Some(of), _) => CArg::In(self.in_c(of, 0)?),
