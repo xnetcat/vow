@@ -20,7 +20,7 @@ impl Random {
 
 /// The faults. Two others are the same program too often to be told of each time: neighbours without effects exchanged, and `b` for `a && b` where
 /// `b` is only true if `a` is. `crates/recheck/tests/bodies.rs` has them where they are not.
-pub const KINDS: [&str; 11] = [
+pub const KINDS: [&str; 12] = [
     "another variable",
     "two arguments exchanged",
     "another function of the type",
@@ -32,6 +32,7 @@ pub const KINDS: [&str; 11] = [
     "ghost or not",
     "beside the next or not",
     "an argument for the call",
+    "another ghost argument",
 ];
 
 /// What is around a node.
@@ -125,7 +126,8 @@ impl<'e> Faults<'e> {
                     return None;
                 }
                 let mut arms = arms.clone();
-                let first = std::mem::replace(&mut arms[i].body, arms[k].body.clone());
+                let first = arms[i].body.clone();
+                arms[i].body = arms[k].body.clone();
                 arms[k].body = first;
                 let (scrut, scrut_ty, eq_name, motive) = (scrut.clone(), scrut_ty.clone(), eq_name.clone(), motive.clone());
                 mk(Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow: *borrow, span: *span })
@@ -153,6 +155,29 @@ impl<'e> Faults<'e> {
                 mk(Term::Let { mult: *mult, name: name.clone(), ty: ty.clone(), val: val.clone(), body: body.clone(), run, span: *span })
             }
             ("an argument for the call", Term::App { arg, .. }) if !is_proof(arg) => arg.clone(),
+            // A type, or a number in a type, that the text says or leaves out.
+            ("another ghost argument", Term::App { fun, arg, span }) => {
+                let (mut head, mut before) = (fun, 0);
+                while let Term::App { fun, .. } = &**head {
+                    (head, before) = (fun, before + 1);
+                }
+                if !matches!(&**head, Term::Global { name, .. } if self.is_ghost(name, before)) || is_proof(arg) {
+                    return None;
+                }
+                let new = match &**arg {
+                    Term::Var { idx, span } => {
+                        let new = u32::try_from(random.below(s.names.len().min(8))).ok()?;
+                        (new != *idx).then(|| mk(Term::Var { idx: new, span: *span }))?
+                    }
+                    Term::Global { name, span } => {
+                        let new = ["i64", "Bool", "Str", "Unit"][random.below(4)];
+                        (**name != *new).then(|| mk(Term::Global { name: new.into(), span: *span }))?
+                    }
+                    Term::Int { value, span } => mk(Term::Int { value: value.wrapping_add(1), span: *span }),
+                    _ => return None,
+                };
+                mk(Term::App { fun: fun.clone(), arg: new, span: *span })
+            }
             _ => return None,
         })
     }
@@ -183,11 +208,8 @@ impl<'e> Faults<'e> {
                 while let Term::App { fun, .. } = &**head {
                     (head, before) = (fun, before + 1);
                 }
-                let ghost = match &**head {
-                    Term::Global { name, .. } => self.is_ghost(name, before),
-                    _ => is_proof(arg),
-                };
-                vec![here(true), here(!ghost)]
+                let ghost = matches!(&**head, Term::Global { name, .. } if self.is_ghost(name, before));
+                vec![here(true), here(!ghost && !is_proof(arg))]
             }
             Term::Let { mult, name, ty, .. } => {
                 let ty = ty.iter().map(|_| None);

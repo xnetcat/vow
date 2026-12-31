@@ -1,4 +1,4 @@
-//! What was checked is what is written: the statement of each declaration in core terms, which the kernel
+//! What was checked is what is written: each declaration in core terms, which the kernel
 //! made and both checkers looked at, against the text of the file, read again by [`crate::read`].
 //!
 //! The parser, the desugaring and the elaboration run once. A mistake there would make both checkers prove
@@ -6,10 +6,10 @@
 //! `decreases`, `needs`, fields, laws) is compared with its text by the meaning that docs/LANGUAGE.md gives to
 //! the form. Nothing is elaborated a second time. Where the text leaves something out, the core term may have
 //! there only what the reference allows: an `auto` for a fact (3.6), and for a first argument (3.7) or the type of a
-//! binder of a lambda what the types say. The second checker has verified that these have the right types. Which value
-//! of the right type was put there is not looked at again.
+//! binder of a lambda what the types say. The second checker has verified that these have the right types, and
+//! [`crate::shown`] reads the type off the text where a refinement hides another one.
 //!
-//! Not compared: the bodies of functions. The text that `derive` writes is compared like a file; that it is the
+//! The bodies of functions are walked in [`crate::body`]. The text that `derive` writes is compared like a file; that it is the
 //! right text for the type is for the reader of `vow expand`.
 
 use std::cell::RefCell;
@@ -489,6 +489,19 @@ pub(crate) fn is_global(t: &Term, want: &str) -> bool {
     matches!(t, Term::Global { name, .. } if &**name == want)
 }
 
+/// The names of the parameters of a function of the kernel, which is in no file (5.2). The third one is a condition.
+fn of_the_kernel(name: &str) -> Option<&'static [&'static str]> {
+    let params = BUILTINS.iter().find(|(n, _)| *n == name)?.1;
+    Some(match params {
+        GlobalKind::Fn { params: 3 } if matches!(name, I64_DIV | I64_REM) => &["a", "b", "nz"],
+        GlobalKind::Fn { params: 3 } => &["a", "b", "fits"],
+        GlobalKind::Fn { params: 2 } => &["a", "b"],
+        GlobalKind::Fn { .. } => &["a"],
+        GlobalKind::Proc { .. } => &["x"],
+        _ => return None,
+    })
+}
+
 /// The constants `true` and `false`.
 fn bool_name(b: bool) -> &'static str {
     if b {
@@ -927,6 +940,16 @@ where
             if let Some(same) = self.bound_by_passing(e, t) {
                 return same;
             }
+            // The variable that a match looks at is its value, which was found where the match begins.
+            if let Expr::Name(path) = e {
+                let inner = self.refined(t);
+                if let ([name], Some(_)) = (path.as_slice(), self.made_up_variable(inner.as_ref().unwrap_or(t))) {
+                    if let Some(Means::Whole(w)) = self.variable(name) {
+                        self.passed += u32::from(inner.is_some());
+                        return self.is_whole(&w, t);
+                    }
+                }
+            }
         }
         if !matches!(e, Expr::Let { name: "proof", .. }) && self.is_law(e, t) {
             return true;
@@ -1132,7 +1155,8 @@ where
             Expr::With(value, new) => self.changed(value, new, t),
             Expr::Not(a) => self.not(t, |l, s| l.same(a, s)),
             Expr::Minus(a) => match (&**a, &**t) {
-                (Expr::Int(n, _), _) => self.literal(t, n.wrapping_neg()),
+                // `-(7)` is `0 - 7`.
+                (Expr::Int(n, _), _) if self.literal(t, n.wrapping_neg()) => true,
                 (Expr::Float(x, _), _) => self.float(t, -x),
                 _ => sum(t, I64_SUB).is_some_and(|(z, b, how)| {
                     self.may_sum(how) && matches!(&**z, Term::Int { value: 0, .. }) && self.same(a, b) && self.is_tested(t, how)
@@ -1227,11 +1251,13 @@ where
             Means::Whole(w) => Path::Whole(w),
             Means::Barrier => Path::Global,
         });
-        let part = || (1..path.len()).rev().find(|n| self.is_constant(&path[..*n].join(".")));
+        // The name of the first `n` parts.
+        let first = |n: usize| &name[..path[..n].iter().map(|p| p.len() + 1).sum::<usize>() - 1];
+        let part = || (1..path.len()).rev().find(|n| self.is_constant(first(*n)));
         if self.is_constant(&name) {
             return match (variable, part()) {
                 (Some(v), _) => (v, None),
-                (None, Some(n)) => match self.is_seen(&path[..n].join(".")) {
+                (None, Some(n)) => match self.is_seen(first(n)) {
                     Some(true) => (Path::Constant(n), None),
                     Some(false) => (Path::Global, None),
                     None => (Path::Constant(n), Some(Path::Global)),
@@ -1262,6 +1288,11 @@ where
     pub(crate) fn variable(&self, name: &str) -> Option<Means<'p, 's>> {
         let mut near = self.names.iter().rev().take_while(|(_, m)| !matches!(m, Means::Barrier));
         near.find(|(n, _)| *n == name && *n != "_").map(|(_, m)| m.clone())
+    }
+
+    /// Whether `name` alone means nothing yet.
+    pub(crate) fn is_new(&self, name: &str) -> bool {
+        self.variable(name).is_none() && (self.all.find(name).is_none() || self.is_seen(name) == Some(false))
     }
 
     fn is_constant(&self, name: &str) -> bool {
@@ -1485,6 +1516,12 @@ where
                 return same;
             }
         }
+        // With its types alone a function is passed on, as it is by its name (5.5).
+        if let (Expr::Name(path), true, Term::Lam { .. }) = (head, self.inside.on, &**t) {
+            let Some(f) = self.passed_on(t) else { return false };
+            let ghosts = self.ghost_places(&path.join("."));
+            return (0..given.len()).all(|i| !self.inside.runs || ghosts.get(i) == Some(&true)) && self.call(e, &f);
+        }
         let wrapped = self.wrapped_at(t);
         let (core, args) = spine(t);
         // The result of a proc that is called again has a `let` of its own.
@@ -1560,6 +1597,12 @@ where
         if names.is_empty() {
             return true;
         }
+        if let Some(own) = of_the_kernel(name) {
+            return names.iter().all(|(i, n)| own.get(first + i) == Some(n));
+        }
+        if let Some((Made::Instance(full, _), _)) = self.all.made(name) {
+            return names.iter().all(|(i, n)| *n != "_" && full.member.params.get(*i).is_some_and(|p| p.name == *n));
+        }
         let Some((params, ..)) = self.written(name) else { return false };
         names.iter().all(|(i, n)| *n != "_" && params.get(first + i).is_some_and(|p| p.name == *n))
     }
@@ -1595,6 +1638,10 @@ where
 
     /// `Eq`, `refl` and `Eq.elim` (3.6).
     fn special(&mut self, path: &[&str], given: &[&'p Expr<'s>], t: &TermRef) -> Option<bool> {
+        // In an instance the short name of a member comes first (5.14).
+        if self.inside.on && path == ["refl"] && self.is_member(path) {
+            return None;
+        }
         // What `Eq.elim` gives can be a function, which is called at once.
         if let ([SPECIAL_EQ, "elim"], Some((first, more @ [_, ..]))) = (path, given.split_at_checked(6)) {
             let (head, args) = spine(t);
@@ -1621,9 +1668,17 @@ where
     /// How many first arguments and how many facts a call of `name` leaves out that has `lists` lists of
     /// arguments, `given` arguments in all (3.6, 3.7).
     pub(crate) fn left_out(&self, name: &str, lists: usize, given: usize) -> (usize, usize) {
-        // The two functions of the kernel that have a condition are not in a file (5.2).
-        if matches!(name, I64_DIV | I64_REM) && given == 2 {
-            return (0, 1);
+        if let Some(names) = of_the_kernel(name) {
+            return (0, usize::from(names.len() == 3 && given == 2));
+        }
+        // The function of an instance is in no file. It has the parameters of the type first, which the values show, and then those of
+        // the member.
+        if let Some((Made::Instance(full, _), _)) = self.all.made(name) {
+            let own = &full.member.params;
+            let facts = own.iter().rev().take_while(|p| p.condition).count();
+            let first = self.parameters(name).map_or(0, |n| self.written_places(name, n).len()).saturating_sub(own.len());
+            let left = own.len().checked_sub(given).filter(|left| lists == 1 && (*left == 0 || *left == facts));
+            return left.map_or((0, 0), |facts| (first, facts));
         }
         let params = self.ghosts_of(name);
         let n = params.len();
@@ -1693,11 +1748,12 @@ where
         let is_lemma = self.unfolded(name).is_some();
         let follows = |m: usize| {
             (0..m).all(|i| {
-                // Another parameter of the same name hides it.
-                let hidden = params[i].name == "_" || params[i + 1..n - facts].iter().any(|p| p.name == params[i].name);
+                // Another parameter of the same name hides it from those behind that one.
+                let next = params[i + 1..n - facts].iter().position(|p| p.name == params[i].name).map_or(n - facts, |k| i + 1 + k);
+                let hidden = params[i].name == "_" || next < m;
                 let ghost = i < of_data || is_lemma || params[i].mult == Mult::Ghost;
-                let result = i < of_data || ret.is_some_and(|r| shows(r, i));
-                !hidden && ((ghost && result) || written[m..].iter().any(|p| shows(&p.ty, i)))
+                let result = i < of_data || (next == n - facts && ret.is_some_and(|r| shows(r, i)));
+                !hidden && ((ghost && result) || written[m..].iter().take((next + 1).saturating_sub(m)).any(|p| shows(&p.ty, i)))
             })
         };
         (types.max(1)..=written.len()).rev().find(|m| follows(*m)).unwrap_or(0)
@@ -1796,8 +1852,7 @@ where
         if matches!(self.all.find(name).map(|s| &s.says), Some(Says::Data { .. } | Says::BuiltinType { .. })) {
             return true;
         }
-        // The body is not read a second time. It says here only what a call may leave out, and the arguments that were
-        // found for that are checked by their types.
+        // This says only what a call may leave out, and the arguments that were found for that are checked by their types.
         let Some(Decl::Fn(f)) = (self.declared)(name) else { return false };
         *f.name == *name
             && f.decreases.is_none()

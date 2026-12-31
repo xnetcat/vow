@@ -1,9 +1,8 @@
-//! A reader of statements: what the declarations of a file say, without the bodies of its functions. Written
-//! from docs/LANGUAGE.md 2 to 5; it shares nothing with `vow-syntax`. [`crate::statement`] compares what it
-//! reads with the core terms that were checked.
+//! A reader of declarations: what a file says. Written from docs/LANGUAGE.md 2 to 5; it shares nothing with
+//! `vow-syntax`. [`crate::statement`] compares what it reads with the core terms that were checked.
 //!
-//! It reads the expressions of 3.2 as far as a statement can have them. A loop, a `provide`, a nested pattern
-//! or a text with values in a statement is [`Unread`], which is reported and never taken for equal.
+//! It reads the expressions of 3.2. Those that only a body can have, such as a loop, are in [`crate::forms`]. In a
+//! statement they are [`Unread`], which is reported and never taken for equal.
 
 use std::rc::Rc;
 

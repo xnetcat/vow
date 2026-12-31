@@ -147,8 +147,8 @@ pub(crate) struct Inside<'p, 's> {
     pub runs: bool,
     pub end: End,
     lets: Vec<Made>,
-    /// The levels of those whose value is compared around this.
-    open: Vec<usize>,
+    /// The levels of those whose value is compared around this, each with the number of `lets` there.
+    open: Vec<(usize, usize)>,
     /// The first of `lets` that belongs to the innermost branch, statement or function.
     base: usize,
     /// The innermost statement, and the first of `lets` that is not in front of its block.
@@ -554,8 +554,11 @@ where
         if inside.lets[i].does == Does::Nothing {
             return true;
         }
-        let before = |m: &Made| m.met || inside.open.contains(&m.level);
-        let in_order = inside.unordered || inside.lets[inside.base.min(i)..i].iter().all(before);
+        // In the value of one of them its own come before those that stand behind it.
+        let before = |(k, m): (usize, &Made)| {
+            m.met || inside.open.iter().any(|(level, n)| m.level == *level || (k < *n && *n <= i && m.level > *level))
+        };
+        let in_order = inside.unordered || (0..i).skip(inside.base).all(|k| before((k, &inside.lets[k])));
         if i < inside.base || inside.lets[i].met || !in_order {
             return false;
         }
@@ -566,7 +569,8 @@ where
     /// Whether `of` accepts the value of the variable at `level`, which the text does not show, and its text may stand here.
     pub(crate) fn meets_value(&mut self, level: usize, of: impl FnOnce(&mut Self, &TermRef) -> bool) -> bool {
         let Some(value) = self.value_of(level) else { return false };
-        self.inside.open.push(level);
+        let n = self.inside.lets.len();
+        self.inside.open.push((level, n));
         let same = of(self, &value);
         self.inside.open.pop();
         same && self.meets(level)
@@ -1142,6 +1146,8 @@ where
         let Some(round) = self.inside.rounds.last() else { return false };
         let (value, is_for) = (round.each.as_ref().is_some_and(|e| e.value), round.each.is_some());
         let form = if let Expr::Runs(r) = e { Some(&**r) } else { None };
+        // `continue(sum = e)` in a `for` with a value.
+        let carried = |l: &Self, n: &str| l.inside.rounds.last().is_some_and(|r| l.is_level_named(r.first + 1, n));
         match form {
             Some(Runs::Break(of)) => {
                 let Term::Break { value: core, .. } = &**t else { return false };
@@ -1156,6 +1162,7 @@ where
             }
             Some(Runs::Continue(args)) => match (args.as_slice(), value) {
                 ([], false) => self.goes_on(None, t),
+                ([Expr::Named(n, e)], true) => carried(self, n) && self.goes_on(Some(e), t),
                 ([e], true) => self.goes_on(Some(e), t),
                 _ => false,
             },
@@ -1177,6 +1184,11 @@ where
         }
     }
 
+    /// Whether the variable at `level` has the name `n` in the text.
+    fn is_level_named(&self, level: usize, n: &str) -> bool {
+        self.names.iter().any(|(m, means)| *m == n && matches!(means, Means::Variable(l) if *l == level))
+    }
+
     /// The arguments of a `continue`: those that are carried, the written ones, and proofs.
     fn next(&mut self, args: &'p [Expr<'s>], core: &[TermRef]) -> bool {
         let Some(round) = self.inside.rounds.last() else { return false };
@@ -1187,11 +1199,7 @@ where
             return false;
         }
         let depth = self.depth;
-        let is_named = |l: &Self, i: usize, n: &str| {
-            let level = first + i;
-            l.names.iter().any(|(m, means)| *m == n && matches!(means, Means::Variable(l) if *l == level))
-        };
-        if !names.iter().all(|(i, n)| is_named(self, *i, n)) {
+        if !names.iter().all(|(i, n)| self.is_level_named(first + i, n)) {
             return false;
         }
         let (before, own) = core.split_at(carried.len());
@@ -1514,7 +1522,7 @@ where
             let Term::Global { name, .. } = &*head else { return false };
             let [.., before, x] = args.as_slice() else { return false };
             match step {
-                Step::Bytes(b) => {
+                Step::Bytes(b) | Step::Ended(b) => {
                     if **name != *STR_CONCAT || !matches!(&**x, Term::Str { bytes, .. } if bytes[..] == b[..]) {
                         return false;
                     }
@@ -1567,8 +1575,24 @@ where
         let (head, args) = spine(t);
         let [text] = args.as_slice() else { return Some(false) };
         let end = || Step::Bytes(if line { b"\n".to_vec() } else { Vec::new() });
-        if let Expr::Text(b, _) = e {
-            let all: Vec<u8> = b.iter().copied().chain(line.then_some(b'\n')).collect();
+        // `$"text"` without values is a text like any other.
+        let texts = |pieces: &[Piece<'s>]| {
+            let bytes = pieces.iter().map(|p| if let Piece::Text(b) = p { Some(b.as_slice()) } else { None });
+            bytes.collect::<Option<Vec<_>>>().map(|all| all.concat())
+        };
+        let bytes = match e {
+            Expr::Text(b, _) => Some(b.clone()),
+            Expr::Runs(r) => {
+                if let Runs::Values(pieces) = &**r {
+                    texts(pieces)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(mut all) = bytes {
+            all.extend(line.then_some(b'\n'));
             return Some(is_global(&head, "io.print_str") && matches!(&**text, Term::Str { bytes, .. } if bytes[..] == all[..]));
         }
         if !is_global(&head, STD_PRINT) {
@@ -1581,7 +1605,15 @@ where
             },
             e => vec![Step::Value(e)],
         };
-        steps.push(end());
+        // A literal as the last value ends the line itself.
+        match steps.last() {
+            Some(Step::Value(Expr::Text(b, _))) if line => {
+                let all = [b, &b"\n"[..]].concat();
+                steps.pop();
+                steps.push(Step::Ended(all));
+            }
+            _ => steps.push(end()),
+        }
         Some(self.text_of(&mut steps, text))
     }
 
@@ -1724,7 +1756,7 @@ where
     /// The level of the operation `op` of the service `of`, if one is given here: what the nearest `provide` gives, or what the function got.
     /// The real one has none.
     pub(crate) fn operation_level(&self, of: &[&str], op: &str) -> Option<Option<usize>> {
-        if of.is_empty() {
+        if of.is_empty() || self.inside.services.is_empty() {
             return None;
         }
         let of = of.join(".");
@@ -1865,6 +1897,8 @@ pub(crate) enum Sum {
 /// A part of a text.
 enum Step<'p, 's> {
     Bytes(Vec<u8>),
+    /// A literal as the last value, with the end of the line after it.
+    Ended(Vec<u8>),
     Value(&'p Expr<'s>),
 }
 

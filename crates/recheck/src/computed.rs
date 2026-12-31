@@ -180,6 +180,21 @@ where
 
     /// Whether the type of `t` is that of a fact, so that `t`, which the second checker has verified, is a proof.
     pub(crate) fn is_proof(&mut self, t: &TermRef) -> Answer {
+        // A variable with an equation, and all arguments of a lemma: nothing has to be computed.
+        let is_seen = match head_of(t) {
+            Term::Var { idx, .. } if matches!(**t, Term::Var { .. }) => {
+                let ty = self.depth.checked_sub(*idx as usize + 1).and_then(|l| self.types[l].as_deref());
+                matches!(ty, Some(Term::Eq { .. }))
+            }
+            Term::Global { name, .. } => match (self.declared)(name) {
+                Some(Decl::Fn(f)) => matches!(*f.ret, Term::Eq { .. }) && *f.name == **name && spine(t).1.len() == f.params.len(),
+                _ => false,
+            },
+            _ => false,
+        };
+        if is_seen {
+            return Answer::Same;
+        }
         self.computing(t, None, |_, m, ctx| of_fact(m, ctx, t).unwrap_or(Answer::Unknown)).unwrap_or(Answer::Unknown)
     }
 

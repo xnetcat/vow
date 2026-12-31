@@ -56,6 +56,9 @@ fn deep(n: i64) -> i64 { if n < 0 { -1 } else if n == 0 { 0 } else { 1 } }
 interface Size(T: Own) { fn size(ref a: T) -> i64; fn twice(ref a: T) -> i64 { Size.size(a) * 2 } }
 instance Size(P) { fn size(a) { a.x } }
 instance std.Ord(P) by derive
+proc before(n: i64) -> i64 where 0 <= n needs Clock { Clock.now() - n }
+proc either(ghost T: Type, a: T, b: T, n: i64) -> T where T: Size, 0 <= n needs Clock { if Clock.now() - Size.size(a) == n { a } else { b } }
+proc asks(p: P) -> P { provide Clock { now() => 7 } { let n = before(3); print_line(n); either(p, P.p(1, 2), 1) } }
 fn big(p: P) -> i64 { Size.twice(p) + Size.size(p) }
 proc is_low(n: i64) -> Bool { n < 3 }
 proc careful(n: i64) -> Bool { n < 9 && is_low(n) }
@@ -66,6 +69,42 @@ fn slow(n: i64) -> i64 { n + 0 }
 fn fast(n: i64) -> i64 { n }
 compile fn slow_is(n: i64) -> Eq(i64, slow(n), fast(n)) { auto }
 rec { proc even(n: i64) -> Bool { if n <= 0 { true } else { odd(n - 1) } } proc odd(n: i64) -> Bool { if n <= 0 { false } else { even(n - 1) } } }
+type Any = i64 where true
+type W { up(n: i64), down, left }
+proc of(ghost A: Type, x: A) -> A { x }
+proc other_of(ghost A: Type, x: A) -> A { x }
+proc apply(ghost A: Own, f: proc(x: A) -> A, a: A) -> A { f(a) }
+proc passed(n: i64) -> i64 { apply(of(i64), n) }
+fn halves(n: i64) -> i64 { i64.div(a = n, b = 2) - i64.rem(n, b = 3) }
+fn rest(w: W) -> W { match w { up(1) => W.left, down => down } }
+proc any(n: i64) -> Any { double(n) }
+proc read(n: i64) -> i64 { match any(n) { 1 => 5, n => n } }
+proc rounds(n: i64) -> i64 { (for i in 0..double(n) with s: i64 = 6 { s + i }) - (for i in 0..double(n + 1) with s: i64 = 7 { s - i }) }
+fn minus(n: i64) -> i64 { n -% -(7) *% -n }
+fn kernel(a: i64, b: i64) -> i64 where a in 0..9, b in 0..9 { i64.add_exact(a, b) *% i64.sub_exact(a, b = b) +% i64.and(a, b = 3) }
+proc again(n: i64) -> i64 { io.print_i64(x = n); for k in 0..5 with sum: i64 = 0 { if k == 2 { continue(sum = sum) } else { sum + k } } }
+fn picked(w: W) -> W { match rest(match rest(match rest(w) { left => W.up(1), other => other }) { left => W.up(2), other => other }) { left => W.up(3), other => other } }
+fn hides(double: i64) -> i64 { let next = double - 2; next - 3 }
+rec { proc here(n: i64) -> i64 { if n <= 0 { 1 } else { there(n - 1) - here(n - 1) } } proc there(n: i64) -> i64 { if n <= 0 { 2 } else { here(n - 1) } } }
+interface Rank(T: Type) {
+  fn le(a: T, b: T) -> Bool;
+  fn lt(a: T, b: T) -> Bool { !le(b, a) }
+  law refl(a: T) -> le(a, a);
+  law irrefl(a: T) -> !lt(a, a);
+  fn near(a: T, b: T) -> Bool where 0 <= 1, 0 <= 2;
+}
+type Q(A: Type, B: Type) { q(a: A, b: B) }
+instance Rank(i64) { fn le(a, b) { a <= b } fn near(_, _) { true } }
+instance Rank(Q(A: Type, B: Type)) where A: Rank, B: Rank {
+  fn le(p, q) { Rank.lt(p.a, q.a) || Rank.le(p.a, q.a) && Rank.le(p.b, q.b) }
+  law refl(p) { Rank.refl(p.a); Rank.refl(p.b); auto }
+  law irrefl(p) { refl(p); auto }
+  fn near(a, b) { le(a, b) }
+}
+fn direct(a: Q(i64, i64), b: Q(i64, i64)) -> Bool { Q.Rank.lt(a, b) && Q.Rank.near(a = b, b = a) }
+proc texts() { print_line($"{""}"); print($"{""}"); print_line($"a{"b"}"); print_line($""); print($"{{"); print_line($"{1}{"c"}"); }
+fn alike(a: i64, a: i64) -> i64 { a }
+fn unlike(b: i64) -> i64 { alike(b, 7) }
 proc main() { print_line($"{diff(1, 2, 3)} {sums(4)}"); let k = 5; let f = fn(a: i64) => a + k; print_line(f(2)); }
 "#;
 
@@ -159,7 +198,7 @@ fn moved(t: &TermRef, by: i64) -> TermRef {
         match &**t {
             Term::Var { idx, .. } if *idx >= at => var(u32::try_from(i64::from(*idx) + by).expect("not mentioned")),
             Term::App { fun, arg, span } => mk(Term::App { fun: go(fun, at, by), arg: go(arg, at, by), span: *span }),
-            Term::Var { .. } | Term::Global { .. } | Term::Int { .. } | Term::Str { .. } => t.clone(),
+            Term::Var { .. } | Term::Global { .. } | Term::Auto { .. } | Term::Int { .. } | Term::Str { .. } => t.clone(),
             Term::Let { mult, name, ty, val, body, run, span } => {
                 let (ty, val, body) = (ty.as_ref().map(|ty| go(ty, at, by)), go(val, at, by), go(body, at + 1, by));
                 mk(Term::Let { mult: *mult, name: name.clone(), ty, val, body, run: *run, span: *span })
@@ -427,6 +466,48 @@ fn faults() -> Vec<(&'static str, &'static str, Fault)> {
         // What exists only for a proof.
         ("a ghost value that is computed", "proved", let_as(0, "m", |m, _| *m = Mult::Many)),
         ("a value that is a ghost", "proved", let_as(0, "k", |m, _| *m = Mult::Ghost)),
+        // Forms that a term has in another shape than the text.
+        ("another function that is passed on", "passed", other("of", "other_of")),
+        ("the named arguments of `i64.div` exchanged", "halves", call("i64.div", 3, |a| ap("i64.div", &[&a[1], &a[0], &a[2]]))),
+        (
+            "a minus left out",
+            "minus",
+            node(0, |t| {
+                let (head, a) = args_of(t);
+                (is(&head, "i64.sub_or_stop") && matches!(a.first().map(|a| &**a), Some(Term::Int { value: 0, .. }))).then(|| a[1].clone())
+            }),
+        ),
+        ("an argument behind which there are conditions and services", "asks", number(3, 4)),
+        ("the arguments of `i64.sub_exact` exchanged", "kernel", call("i64.sub_exact", 3, |a| ap("i64.sub_exact", &[&a[1], &a[0], &a[2]]))),
+        ("`continue` with a name and another value", "again", continued(|a| a[1] = var(2))),
+        ("the value of a match for that of the one in it", "picked", number(2, 1)),
+        ("another arm for the rest", "rest", arm(0, "up", |t| arm(0, "false", |_| gl("W.down"))(t))),
+        ("the rest of a constructor", "rest", arm(0, "down", |_| gl("W.left"))),
+        ("the rest of a number", "read", arm(0, "false", |_| int(1))),
+        (
+            "two loops exchanged",
+            "rounds",
+            node(0, move |t| {
+                let (head, a) = args_of(t);
+                (is(&head, sub) && format!("{a:?}").matches("Var { idx: 1").count() == 1 && matches!(*a[1], Term::Var { idx: 0, .. }))
+                    .then(|| ap(sub, &[&a[1], &a[0]]))
+            }),
+        ),
+        ("the end of a later loop for that of an earlier one", "rounds", number(6, 7)),
+        ("the function behind a variable with its name", "hides", number(3, 2)),
+        ("two calls in a group exchanged", "here", node(0, exchanged)),
+        ("the short name of another member", "Q.Rank.near", other("Q.Rank.le", "Q.Rank.lt")),
+        ("another function of an instance", "direct", other("Q.Rank.lt", "Q.Rank.le")),
+        (
+            "the arguments of such a function exchanged",
+            "direct",
+            node(0, |t| {
+                let (head, a) = args_of(t);
+                let [first @ .., x, y, p, q] = &a[..] else { return None };
+                let new: Vec<&TermRef> = first.iter().chain([y, x, p, q]).collect();
+                is(&head, "Q.Rank.near").then(|| ap("Q.Rank.near", &new))
+            }),
+        ),
         // What no person has written.
         ("the default of an interface", "Size.twice.default", number(2, 3)),
         ("an instance that does not take the default", "P.Size.twice", other("Size.twice.default", "Size.size.default")),
@@ -474,7 +555,7 @@ fn each_fault_of_a_body_is_told_of() {
         let all = c.names.iter().chain(&c.members).filter_map(|n| c.env.decl(n));
         let mut bad: Vec<String> = all.flat_map(|d| said(&c, &s, d)).map(|m| format!("without a fault: {m}")).collect();
         let faults = faults();
-        assert!(faults.len() >= 70, "{}", faults.len());
+        assert!(faults.len() >= 103, "{}", faults.len());
         for (what, of, fault) in &faults {
             let d = c.env.decl(of).unwrap_or_else(|| panic!("`{of}`"));
             let new = fault(&body(d));

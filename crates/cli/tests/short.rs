@@ -1937,3 +1937,19 @@ fn a_function_that_takes_too_little() {
         prints(&format!("{before}proc main() {{ print_line(each(3, {word}(i, ghost _, ghost _) => {f}(i))); }}\n"), "0\n");
     }
 }
+
+/// A new name alone as the last arm is the value, and that of a constructor only beside a nested pattern (3.4).
+#[test]
+fn a_constructor_as_a_name_for_the_rest() {
+    let says = "but this arm uses it as the name of the value";
+    let up = "fn f(w: W) -> W { match w { down => w, up => up } }";
+    wrong("type W { up(n: i64), down, left }\n", &[(up, "E1102", says), (&up.replace("down =>", "left =>"), "E1102", says)]);
+    prints(
+        "type W { up(n: i64), down, left }\n\
+         fn f(w: W) -> W { match w { up(1) => W.left, down => down } }\n\
+         fn g(w: W) -> W { match w { up(1) => W.left, up => up } }\n\
+         fn h(w: W) -> i64 { match w { up(1) => 10, up(n) => n, down => 2, left => 3 } }\n\
+         proc main() { print_line($\"{h(f(W.up(1)))} {h(f(W.up(5)))} {h(f(W.down))} {h(g(W.left))} {h(g(W.up(7)))}\"); }\n",
+        "3 5 2 3 7\n",
+    );
+}

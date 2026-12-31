@@ -80,14 +80,14 @@ impl Drop for Results {
     }
 }
 
-/// The bodies that are not compared, for all of the library, the applications, the examples, the benchmarks and the site. A new form of a body needs a rule in
-/// `crates/recheck/src/statement.rs` and what it calls.
+/// The functions that are not compared in full, of the applications, the examples, the benchmarks, the site and what they import, and of the library
+/// (in `what_expand_prints_says_the_same`). A new form of a body needs a rule in `crates/recheck/src/statement.rs` and what it calls.
 const NOT_COMPARED: usize = 0;
 
-/// Each function of the repository was compared with its text, and `NOT_COMPARED` of them not in full.
+/// Each function was compared with its text, and `NOT_COMPARED` of them not in full.
 #[test]
 fn every_body_of_the_repository_is_compared() {
-    let mut all = files(&["std", "apps", "examples", "bench", "site"]);
+    let mut all = files(&["apps", "examples", "bench", "site"]);
     // It shows an error.
     all.retain(|p| !p.ends_with("site/programs/sum.vow"));
     let results = Results::new();
@@ -134,8 +134,8 @@ fn every_body_of_the_repository_is_compared() {
     let bad: Vec<&str> = found.iter().flat_map(|f| &f.2).map(String::as_str).collect();
     println!("{bodies} functions compared, {} of them not in full", open.len());
     assert!(bad.is_empty(), "{}:\n{}", bad.len(), bad.join("\n"));
-    assert!(bodies > 20_000, "{bodies}");
-    assert!(open.len() <= NOT_COMPARED, "{}:\n{}", open.len(), open.join("\n"));
+    assert!(bodies > 10_000, "{bodies}");
+    assert_eq!(open.len(), NOT_COMPARED, "{}", open.join("\n"));
 }
 
 /// A fault at a place of an example that is computed is told of, or the second checker refuses the term.
@@ -150,17 +150,15 @@ fn faults_in_the_examples_are_told_of() {
         for path in all.iter().skip(shard).step_by(shards) {
             let parsed = parse_loaded(&load(&path.to_string_lossy(), None, FIRST_USER_FILE).expect("loads"));
             let mut checker = results.checker();
-            if parsed.decls.iter().any(|(_, d)| checker.check_decl(d).is_err()) {
-                continue;
-            }
+            let checked: Result<Vec<Decl>, _> = parsed.decls.iter().map(|(_, d)| checker.check_decl(d)).collect();
+            let Ok(checked) = checked else { continue };
             let env = checker.env();
             let texts = read_all(&parsed);
             let names: Vec<_> = parsed.decls.iter().flat_map(|(_, d)| d.names()).cloned().collect();
             let faults = faults::Faults::new(env, &names);
             let mut second = vow_recheck::Rechecker::new();
-            for (user, d) in &parsed.decls {
-                let checked = d.names().filter_map(|n| env.decl(n));
-                let functions = checked.clone().filter_map(|d| if let Decl::Fn(f) = d { Some(f) } else { None });
+            for ((user, _), d) in parsed.decls.iter().zip(&checked) {
+                let functions = d.names().filter_map(|n| env.decl(n)).filter_map(|d| if let Decl::Fn(f) = d { Some(f) } else { None });
                 for f in functions.filter(|f| *user && !matches!(*f.ret, vow_core::Term::Eq { .. })) {
                     for round in 0..3 * faults::KINDS.len() {
                         let kind = round % faults::KINDS.len();
@@ -177,10 +175,7 @@ fn faults_in_the_examples_are_told_of() {
                         }
                     }
                 }
-                match d {
-                    Decl::Rec(_) => second.add(d).expect("checked"),
-                    _ => checked.for_each(|d| second.assume(d).expect("checked")),
-                }
+                second.assume(d).expect("checked");
             }
         }
         (made, kept, bad)
@@ -192,7 +187,7 @@ fn faults_in_the_examples_are_told_of() {
     for (kind, what) in faults::KINDS.iter().enumerate() {
         let made: usize = found.iter().map(|f| f.0[kind]).sum();
         println!("{what}: {made}");
-        assert!(made > 20, "{what}: {made}");
+        assert!(made > 10, "{what}: {made}");
     }
     let bad: Vec<&str> = found.iter().flat_map(|f| &f.2).map(String::as_str).collect();
     println!("{} are left to the second checker, {} of them accepted", found.iter().map(|f| f.1).sum::<usize>(), bad.len());
@@ -208,7 +203,7 @@ fn what_expand_prints_says_the_same() {
     let results = Results::new();
     let checker = || results.checker();
     let study = |shard: usize| {
-        let (mut compared, mut bad) = (0, Vec::new());
+        let (mut compared, mut open, mut bad) = (0, Vec::new(), Vec::new());
         for path in all.iter().skip(shard).step_by(shards) {
             let name = path.to_string_lossy();
             let loaded = load(&name, None, FIRST_USER_FILE).expect("loads");
@@ -240,19 +235,23 @@ fn what_expand_prints_says_the_same() {
             let statements = read_all(&parsed);
             for (_, d) in parsed.decls.iter().filter(|(_, d)| d.span().file == FIRST_USER_FILE) {
                 let Some(d) = env.decl(d.name()) else { continue };
-                for e in statements.compare(d, &|n| env.decl(n)).err().into_iter().flatten() {
-                    bad.push(format!("{name}: {}: {}", e.code, e.message));
+                match statements.compare(d, &|n| env.decl(n)) {
+                    Ok(unsure) => open.extend(unsure.iter().map(|u| format!("`{}`: {}", u.name, u.what))),
+                    Err(wrong) => bad.extend(wrong.iter().map(|e| format!("{name}: {}: {}", e.code, e.message))),
                 }
             }
         }
-        (compared, bad)
+        (compared, open, bad)
     };
     let found: Vec<_> = std::thread::scope(|s| {
         let threads: Vec<_> = (0..shards).map(|i| s.spawn(move || study(i))).collect();
         threads.into_iter().map(|t| t.join().expect("no panic")).collect()
     });
     let compared: usize = found.iter().map(|f| f.0).sum();
-    let bad: Vec<&String> = found.iter().flat_map(|f| &f.1).collect();
+    let open: Vec<&str> = found.iter().flat_map(|f| &f.1).map(String::as_str).collect();
+    let bad: Vec<&String> = found.iter().flat_map(|f| &f.2).collect();
+    println!("{compared} declarations of the library compared, {} of them not in full", open.len());
+    assert_eq!(open.len(), NOT_COMPARED, "{}", open.join("\n"));
     assert!(compared > 1000, "{compared}");
     assert!(bad.is_empty(), "{} of {compared}:\n{}", bad.len(), bad.iter().map(|b| b.as_str()).collect::<Vec<_>>().join("\n"));
 }

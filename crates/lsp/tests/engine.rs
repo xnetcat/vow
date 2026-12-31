@@ -92,6 +92,33 @@ fn edits_in_examples() {
     at_once(&files, |seed, name| edit_one(name, seed as u64 + 1, 60));
 }
 
+/// What was checked is compared with the text (9.6): each file that changed, and what comes behind it.
+#[test]
+fn a_file_is_compared_when_it_changed() {
+    let dir = directory("compared");
+    let (main, part) = (dir.join("main.vow"), dir.join("part.vow"));
+    std::fs::write(&part, "fn part.two(n: i64) -> i64 { n *% 2 }\n").expect("a file");
+    let text = "import \"part.vow\";\nproc main() -> i64 { part.two(3) }\n";
+    let mut session = Session::new();
+    let mut after = |path: &Path, text: &str, errors: usize| {
+        session.set(path, text);
+        let said = session.said(&main);
+        assert_eq!(said.len(), errors, "{said:?}");
+        assert_eq!(session.engine.uncompared().is_some(), errors == 0);
+        session.engine.compare(&main);
+        assert_eq!(session.engine.uncompared(), None);
+        assert!(session.engine.analysis(&main).expect("it is finished").diags.len() == errors);
+        session.engine.compared()
+    };
+    assert_eq!(after(&main, text, 0), 2);
+    assert_eq!(after(&main, text, 0), 2);
+    assert_eq!(after(&main, &text.replace('3', "4"), 0), 3);
+    // One that has another error is not compared.
+    assert_eq!(after(&main, &text.replace('3', "true"), 1), 3);
+    assert_eq!(after(&part, "fn part.two(n: i64) -> i64 { n *% 3 }\n", 1), 3);
+    assert_eq!(after(&main, text, 0), 5);
+}
+
 /// Groups, whose procs are checked together, and types with derived functions, which are in no text.
 const FORMS: &str = "import \"std/option.vow\";
 

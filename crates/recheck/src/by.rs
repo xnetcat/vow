@@ -6,6 +6,7 @@
 use vow_core::{Mult, Term, TermRef};
 
 use crate::env::spine;
+use crate::interfaces::Made;
 use crate::machine::Entry;
 use crate::read::Expr;
 use crate::shown::Short;
@@ -84,7 +85,8 @@ where
         if first == 0 {
             return true;
         }
-        let Some((params, of_data, _)) = self.written(name) else { return false };
+        // That of an instance has no parameter with a `by`.
+        let Some((params, of_data, _)) = self.written(name) else { return matches!(self.all.made(name), Some((Made::Instance(..), _))) };
         let by: Vec<_> = params.iter().take(first).enumerate().filter_map(|(i, p)| Some((i, p.by.clone()?))).collect();
         by.into_iter().all(|(i, what)| {
             // An expected type can say what exists only for proofs. What runs is never read off that.

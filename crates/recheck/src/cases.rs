@@ -142,10 +142,19 @@ where
         if !fields.is_empty() {
             return false;
         }
+        let mut t = t;
+        while let Term::Let { name, body, .. } = &**t {
+            if !name.starts_with('%') {
+                return false;
+            }
+            t = body;
+        }
         match &**t {
-            // Behind a pattern that takes it apart the name of a constructor is one for the value, too (3.4).
+            // Beside a nested pattern a new name is one for the value, also if a constructor has it, and so is any name behind a pattern
+            // that takes this constructor apart (3.4).
             Term::Match { scrut_ty: Some(ty), .. } => {
                 self.fields_of(ty, name).is_none()
+                    || (arms.iter().any(|a| a.pattern.is_some()) && self.is_new(name))
                     || arms.iter().any(|a| matches!(&a.pattern, Some(Pattern::Ctor(c, of)) if c == name && !of.is_empty()))
             }
             _ => false,
@@ -238,7 +247,14 @@ where
             return Some(at);
         }
         if self.given(&[], (tree.on, tree.scope), t) {
-            tree.places[0].levels.extend(level);
+            // The variable can be of a refinement type, whose value is compared.
+            let mut of = t.clone();
+            while let Some(inner) = self.refined(&of) {
+                of = inner;
+            }
+            if let Term::Var { idx, .. } = &*of {
+                tree.places[0].levels.extend(self.depth.checked_sub(*idx as usize + 1));
+            }
             return Some(0);
         }
         if let Some(level) = self.made_up_variable(t) {

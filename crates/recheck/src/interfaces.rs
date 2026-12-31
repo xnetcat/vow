@@ -350,9 +350,12 @@ where
         }
         // The measure and the body are a text of the instance: its names, and not those of the interface. A default is written in that.
         if matches!(made, Made::Instance(..)) {
-            // Only itself has a short name there.
-            let known = vec![(full.name.clone(), Head::Function(f.name.to_string()))];
-            self.about = Some(About { own: Rc::new(vec![full.clone()]), known: Rc::new(known), is_body: true });
+            // It and those before it have short names there, for the type of the instance.
+            let of = f.name.strip_suffix(&*full.name).unwrap_or_default();
+            let before = members.iter().take_while(|m| m.name != full.name).cloned();
+            let own: Vec<Full> = before.chain([full.clone()]).collect();
+            let known = own.iter().map(|m| (m.name.clone(), Head::Function(format!("{of}{}", m.name)))).collect();
+            self.about = Some(About { own: Rc::new(own), known: Rc::new(known), is_body: true });
         }
         if let Some((around, written)) = names {
             self.names.truncate(around);
@@ -368,16 +371,15 @@ where
     /// The member that `path` means here, `I.m`, and what it has to be where the text says it by its last part alone.
     fn meant_member(&self, path: &[&str]) -> Option<(Full<'p, 's>, Option<Head>)> {
         let all = self.all;
-        let name = path.join(".");
         if let Some(about) = &self.about {
             // In the types that are given to an interface its members have no short names.
             let inside = about.is_body || self.names.iter().any(|(_, m)| matches!(m, Means::Barrier));
             if inside && path.len() == 1 && self.variable(path[0]).is_none() {
-                let mut named = about.own.iter().filter(|f| f.member.name == name);
+                let mut named = about.own.iter().filter(|f| f.member.name == path[0]);
                 return named.find_map(|f| about.known.iter().find(|(n, _)| *n == f.name).map(|(_, head)| (f.clone(), Some(head.clone()))));
             }
         }
-        (path.len() > 1).then(|| all.member(&name)).flatten().map(|full| (full, None))
+        (path.len() > 1).then(|| all.member(&path.join("."))).flatten().map(|full| (full, None))
     }
 
     /// Whether the variable `t` is the function for the member `name` that the declaration gets.
@@ -774,9 +776,14 @@ where
         self.parameter_names(name).is_some_and(|p| p.iter().any(|n| is_hidden(n)))
     }
 
+    /// The names of the parameters of the function `name`, without those at the end for the services that it needs (5.10).
     fn parameter_names(&self, name: &str) -> Option<Vec<vow_core::Name>> {
         let f = (self.declared)(name)?.fns().find(|f| &*f.name == name)?;
-        Some(f.params.iter().map(|p| p.name.clone()).collect())
+        let needed = match self.all.says(name) {
+            Some(Says::Function(w)) => w.needs.iter().map(|(of, _)| self.all.service(of).map_or(0, |(_, ops)| ops.len())).sum(),
+            _ => 0,
+        };
+        Some(f.params.iter().take(f.params.len().saturating_sub(needed)).map(|p| p.name.clone()).collect())
     }
 
     pub(crate) fn parameters(&self, name: &str) -> Option<usize> {

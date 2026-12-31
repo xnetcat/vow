@@ -10,7 +10,10 @@ use crate::env::{head_of, spine, var};
 use crate::interfaces::Made;
 use crate::member::is_of_values;
 use crate::read::{Instance, Says, Statement};
-use crate::statement::{is_global, operands, two_arms, Look};
+use crate::statement::{found, is_global, operands, two_arms, Look};
+
+/// What accepts an arm for the constructor with this number, given the levels of its fields and what it gives.
+type OfCtor<'f, L> = &'f mut dyn FnMut(&mut L, usize, &[usize], &TermRef) -> bool;
 
 /// The member that `by derive` makes from the fields of the type.
 const ORDER: &str = "std.Ord.le";
@@ -38,7 +41,9 @@ where
                     return false;
                 };
                 let (head, args) = spine(&f.body);
-                self.is_level(&head, member) && self.are_levels(&args, member + 1..self.depth)
+                // `auto` can prove a condition of its own.
+                let passed = |(a, l): (&TermRef, usize)| self.is_level(a, l) || (f.params[l].mult == Mult::Ghost && found(a));
+                self.is_level(&head, member) && args.len() == self.depth - member - 1 && args.iter().zip(member + 1..).all(passed)
             }
             Some((Made::Instance(full, i), _)) => {
                 let own = f.params.len() - full.member.params.len();
@@ -143,7 +148,7 @@ where
 
     /// Whether `t` is a `match` of the variable of the level `of` with an arm for each constructor, for each of which `arm`
     /// gets its number, the levels of its fields and what it gives.
-    fn of_each_ctor(&mut self, t: &TermRef, of: usize, arm: &mut dyn FnMut(&mut Self, usize, &[usize], &TermRef) -> bool) -> bool {
+    fn of_each_ctor(&mut self, t: &TermRef, of: usize, arm: OfCtor<Self>) -> bool {
         let Term::Match { scrut, eq_name, arms, .. } = &**t else { return false };
         let Some(ty) = self.type_of(scrut).filter(|_| self.is_level(scrut, of)) else { return false };
         let Term::Global { name, .. } = head_of(&ty) else { return false };
