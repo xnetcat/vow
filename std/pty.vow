@@ -225,13 +225,16 @@ proc pty.finish(p: pty.Pty, ns: i64) -> process.End {
   let s = task.new_for(std.max(1, end - time.monotonic()));
   let r = process.wait_until(child, s);
   task.drop(s);
-  let r = match r {
-    ended(end) => end,
+  match r {
+    ended(end) => {
+      io.close(outside);
+      end
+    },
     running(child) => {
       process.signal_group(child, process.kill());
+      // Before the wait: on macOS a shell whose words nobody has read ends only when nobody can.
+      io.close(outside);
       process.stop(child, 1)
     },
-  };
-  io.close(outside);
-  r
+  }
 }

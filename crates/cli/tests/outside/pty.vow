@@ -178,6 +178,14 @@ proc late() {
       print_line(time.monotonic() - begin < 10000000000)
     },
   }
+  // A shell that has ended, and that nobody has read.
+  match pty.start(process.shell("echo unread; exit 3"), 40, 5) {
+    error(code) => print_line(code),
+    ok(p) => {
+      time.sleep(1000000000);
+      print_line(pty.finish(p, 1))
+    },
+  }
 }
 
 // The terminal goes away.
