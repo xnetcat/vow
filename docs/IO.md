@@ -283,7 +283,7 @@ A connection is an `io.Handle`, so everything of `io` works on it.
   gives each thread a handle of the same listener ([`THREADS.md`](THREADS.md), section 4).
 
 In a component of WASI 0.2 ([`WEB.md`](WEB.md#a-program-as-a-component)) all of this is there but the servers with several threads. The host looks up names,
-IPv4 first, and `/etc/hosts` and `/etc/resolv.conf` are not read.
+and the program gets the IPv4 addresses first. It does not read `/etc/hosts` and `/etc/resolv.conf` of its own directories. The host may use those of its machine.
 
 ### Waiting that can be stopped
 

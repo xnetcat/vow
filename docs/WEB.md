@@ -986,20 +986,25 @@ jco run prog.wasm a b
 
 `--target wasi2` makes a component for hosts of WASI 0.2, such as wasmtime and jco: `main` is `wasi:cli/run`. It needs no adapter. The interfaces are those of
 version 0.2.0, which every later 0.2 has, too. `prog.wit` names the ones that this program imports: a program that prints needs `wasi:cli/stdout`,
-`wasi:cli/exit`, `wasi:io/streams` and `wasi:io/error`, and one that opens no file does not ask for files.
+`wasi:cli/exit`, `wasi:io/streams` and `wasi:io/error`, and one without files does not ask for them. A call that only has a path, such as `fs.exists`, needs the files, too.
 
 It has what a module for WASI has, and sockets:
 
 ```sh
-vow build examples/fetch.vow --target wasi2
+vow build examples/fetch.vow --target wasi2 -o fetch.wasm
 wasmtime run -S inherit-network -S allow-ip-name-lookup --dir . --dir /etc/ssl fetch.wasm https://example.com/ page.html
 ```
 
 `/etc/ssl` has the certificates that this machine trusts, on most Linux systems.
 
-- `net`, `http` and `tls` work with deadlines and tokens, and the errors are those of Linux. The host decides about the network: wasmtime gives a program none
-  without `-S inherit-network`, and no names without `-S allow-ip-name-lookup`. Without the first, `net.connect` is the error
-  13, "permission denied", and without the second a name is the error 5, "input or output error".
+- `net`, `http` and `tls` work with deadlines and tokens. The host decides about the network: wasmtime gives a program none without `-S inherit-network`, and no names
+  without `-S allow-ip-name-lookup`. Without the first, `net.connect` is the error 13, "permission denied", and without the second a name is the error 5,
+  "input or output error".
+- The errors are those of Linux, but for these:
+  - An IPv4 address that is written as one of IPv6 (`::ffff:127.0.0.1`) is the error 22. Use the IPv4 address.
+  - Writing to the standard output is the error 5 when its disk is full, because hosts do not say why a stream failed. A file is the error 28.
+  - After the other side has reset a connection, each further call may be 104 again, where Linux says it once. `net.finish_writing` is no error then.
+  - A file has less than 2⁵³ bytes: to seek behind that is the error 22, and to give a file such a size 27.
 - WASI 0.2 cannot start a thread. A program that reaches `spawn` or `task.threads` does not build (`E3900`), and with it `http.serve` and
   what else answers several connections at once. Channels, tokens and `par let` work in the one thread. A server that takes one connection after the
   other uses `net.accept` and `http.next`.
@@ -1008,9 +1013,9 @@ wasmtime run -S inherit-network -S allow-ip-name-lookup --dir . --dir /etc/ssl f
 - Paths, the names of the streams, permissions and the current directory are as in a module for WASI, and a time before 1970 is what the host makes of it: 0 in
   wasmtime.
 - Names of files, arguments and the environment are UTF-8. Another name is the error 84.
-- When a connection is closed before the other side has taken everything, the rest is sent while the program waits for something else or ends, for at most
-  10 seconds then.
-- jco 1.44.0 ends the program when a file system is full, and says of a closed standard output that everything was written.
+- When a connection is closed, or its writing is finished, before the other side has taken everything, the rest is sent while the program waits for something
+  else or ends, for at most 10 seconds then.
+- jco 1.44.0 ends the program when a write to a file fails, for instance because the disk is full, and says of a closed standard output that everything was written.
 
 ## A component
 

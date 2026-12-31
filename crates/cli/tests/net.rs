@@ -572,3 +572,53 @@ fn closing_loses_nothing() {
         assert_eq!((ran.status, ran.text()), (Some(0), "20 whole\n"), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
 }
+
+/// The hosts of WASI 0.2, and Linux to compare them with.
+fn hosts_and_linux() -> Vec<Target> {
+    targets().into_iter().filter(|t| t.is_two() || cfg!(target_os = "linux") && *t == Target::Native).collect()
+}
+
+/// `net.watch_once` takes any number, also one that is the address of something the program wrote. Only those of open handles mean anything.
+#[test]
+fn numbers_that_a_program_made_up() {
+    let want = "quiet: 0\nmade up: 0 known, 0 bytes changed\nnegative: 0 0 0\nlarge: 32 32 32\nclosed: 32\nused again: true 0\nwith a connection: 1\n\
+                many: 300\nafter many: 1\naccepted: 0 0\nafter a write: 1 1\n3 bytes, 99\n";
+    let dir = Dir::new("numbers");
+    for target in hosts_and_linux() {
+        let ran = program("crates/cli/tests/outside/numbers.vow").run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// The library always passes 28 bytes of an address, and a program may pass fewer: nothing behind them is read. Linux wants 16 for one family and 28
+/// for the other (it takes 24 to 27, too, which has no scope).
+#[test]
+fn addresses_of_every_size() {
+    let short = "22 22 22";
+    let mut want = String::new();
+    for (family, sizes) in [(2, [0, 1, 15].as_slice()), (10, &[0, 1, 15, 16, 27])] {
+        for n in [0, 1, 15, 16, 27, 28, 40] {
+            want += &format!("{family} {family} {n}: {}\n", if sizes.contains(&n) { short } else { "0 0 -4" });
+        }
+        want += &format!("{family} {} 28: 97 97 97\n{family} 258 28: 97 97 97\n", 12 - family);
+        want += &format!("{family} 0 28: 97 97 97\n");
+    }
+    want += "kind 0: 22\nkind 3: 22\nkind 4097: 22\nkind 2050: 0 11\n";
+    let dir = Dir::new("sizes");
+    for target in targets().into_iter().filter(|t| t.is_two()) {
+        let ran = program("crates/cli/tests/outside/sizes.vow").run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (&*want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// The end of one half of a connection comes behind the last byte, however slowly the other side reads, and nobody waits for that.
+#[test]
+fn ending_a_half_loses_nothing() {
+    let one = "0 0 soon true, more 32, whole true, back";
+    let want = format!("1: {one} 6\n1: {one} 6\n2: {one} 0\n2: {one} 0\nother numbers: 22 22\n");
+    let dir = Dir::new("half");
+    for target in hosts_and_linux() {
+        let ran = program("crates/cli/tests/outside/half.vow").run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (&*want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}

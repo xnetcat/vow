@@ -350,7 +350,14 @@ pub fn lower_wasi2<'a>(p: impl Into<Given<'a>>, name: &str) -> Result<(Program, 
     let p = p.into();
     let outside = Outside::Wasi2 { name };
     let view = View { exports: false, threads: Threads::Alone, holes: true, outside, own: p.own, packages: p.packages, at: p.at };
-    component_of(on_big_stack(|| lower_places(p.env, view, Start::Main, None, false))?)
+    let lowered = on_big_stack(|| lower_places(p.env, view, Start::Main, None, false)).map_err(|diags| {
+        let what = |d: Diag| match d.code == E_NO_MAIN {
+            true => d.note("a component of what a program exports is made with `--target component`"),
+            false => d,
+        };
+        diags.into_iter().map(what).collect::<Vec<Diag>>()
+    });
+    component_of(lowered?)
 }
 
 fn component_of(l: Lowered) -> Result<(Program, World), Vec<Diag>> {

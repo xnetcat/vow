@@ -64,8 +64,9 @@ Also trusted:
   no checker says whether `g` can end a program where `f` does not. The lowering does (`E3072`), and it lets nobody replace a function of another package (`E3071`).
 - In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,385 lines that do there what the kernel does on Linux.
 - In a component and in a program for WASI 0.2: `crates/lower/src/wasi/two.rs`, which calls the host for files, streams, clocks and sockets, and
-  `crates/cli/src/component.rs` and `wit.rs`, which describe the module. A mistake in the first can give a wrong answer or write outside of a buffer, but not outside of the memory of the
-  module, which the engine keeps. A mistake in the others is a component that the host refuses or that reads an argument wrongly. The host itself is trusted, too, and so is the text of
+  `crates/cli/src/component.rs` and `wit.rs`, which describe the module. A mistake in the first can give a wrong answer, use the file or connection of
+  another handle, or write outside of a buffer, but not outside of the memory of the module, which the engine keeps. It relies on the conditions of the builtins in `std/` for the ranges of
+  buffers. What they leave open it tests: the numbers in `net.watch_once`, which it looks up among the open handles, the sizes and families of addresses, options, and places in files. A mistake in the others is a component that the host refuses or that reads an argument wrongly. The host itself is trusted, too, and so is the text of
   its interfaces, `wasi.wit`.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the

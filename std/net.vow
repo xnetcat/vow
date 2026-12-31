@@ -91,7 +91,8 @@ builtin proc net.number(ref h: io.Handle) -> i64;
 
 // `ppoll` for the entries in the `size` bytes of `b` from 16 on. An entry has eight bytes: a number of `net.number` in four, what is
 // asked in two (1: whether there is something to read), and what is so in two. The first sixteen bytes say for how long to wait:
-// seconds and nanoseconds. Safe: the kernel changes these bytes and no others, and checks each number.
+// seconds and nanoseconds. Safe: the system changes these bytes and no others, and looks each number up, so one that is of no open
+// file is only that (32 in what is so).
 builtin proc net.watch_once(ghost n: i64, b: Bytes(n), size: i64) -> io.Filled(n)
   where 0 <= size, size <= n - 16;
 

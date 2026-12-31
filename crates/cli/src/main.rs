@@ -930,7 +930,9 @@ fn write(args: &Args, ran: &Ran, target: Target, there: Option<usize>) -> ExitCo
             complain!("vow: {} is the name of the file that is written beside it; choose another one", out.display());
             return ExitCode::from(2);
         }
-        let second = |text: &[u8]| String::from_utf8_lossy(text).lines().nth(1).map(str::to_string);
+        // The second line says who wrote it. Two targets write a `.wit` file, each with its own name in that line.
+        let second =
+            |text: &[u8]| String::from_utf8_lossy(text).lines().nth(1).map(|l| l.replace(Target::Wasi2.name(), Target::Component.name()));
         let ours = |old: &[u8]| second(old) == second(text);
         if path.symlink_metadata().is_ok_and(|m| !m.is_file() || !std::fs::read(&path).is_ok_and(|old| ours(&old))) {
             complain!("vow: {} is there already and is not from `vow build`; move it, or write the module elsewhere", path.display());

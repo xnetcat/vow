@@ -510,11 +510,12 @@ impl Wasi<'_> {
 
     /// `wasi.file(h)`: the file of the host for a handle.
     fn file(&mut self, h: Expr) -> Expr {
-        let f = self.func("wasi.file", 1, Ty::I64, |_, b, _| {
+        let f = self.func("wasi.file", 1, Ty::I64, |w, b, _| {
             let h = b.p(0);
             let stream = word(lt(h.clone(), int(FIRST_HANDLE)), h.clone(), sub(h.clone(), int(FIRST_HANDLE)));
             let block = load(add(h.clone(), int(FILE - BLOCKS)));
-            let file = word(lt(h.clone(), int(BLOCKS)), sub(h.clone(), int(FILES)), block);
+            let own = if w.two.is_some() { w.behind(&h) } else { sub(h.clone(), int(FILES)) };
+            let file = word(lt(h.clone(), int(BLOCKS)), own, block);
             word(lt(h, int(FILES)), stream, file)
         });
         call(f, vec![h])
@@ -996,6 +997,10 @@ impl Wasi<'_> {
             });
             let e = b.set(word(odd, there, e.clone()));
             let file = b.set(load32(w.room.out(0)));
+            if w.two.is_some() {
+                // A directory needs no more than a file.
+                return w.then(e, w.handle(&file));
+            }
             let directory = b.branch(|b| {
                 let block = b.set(call(w.fns.str_with_cap(), vec![int(END - FILE)]));
                 b.run(store(add(block.clone(), int(FILE)), file.clone()));

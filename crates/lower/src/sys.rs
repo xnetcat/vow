@@ -109,13 +109,13 @@ enum How {
     SetWord,
     /// The number of the handle `args[0]`.
     Number,
-    /// Opens the addresses of the machine whose name is in the first `args[1]` bytes of `args[0]`, or is the error [`NO_RESOLVER`] where the
+    /// Opens the addresses of the machine whose name is in the first `args[1]` bytes of `args[0]`, or is the error [`NOT_THERE`] where the
     /// system does not have them.
     Resolve,
 }
 
 /// `ENOSYS`: there is no such operation.
-const NO_RESOLVER: i64 = 38;
+const NOT_THERE: i64 = 38;
 
 pub(crate) struct Builtin {
     name: &'static str,
@@ -439,7 +439,7 @@ impl Lowerer<'_> {
                 Resolve => {
                     let result = match l.fns.host_of_two {
                         true => call(l.fns.resolver(), vec![data(&v[0], int(0)), v[1].clone()]),
-                        false => int(-NO_RESOLVER),
+                        false => int(-NOT_THERE),
                     };
                     let handle = l.fns.handle();
                     given(cx, call(handle, vec![result]), Handle, None, &out, &v)
@@ -499,7 +499,12 @@ impl Lowerer<'_> {
         let ty = Ty::Data(out.ty);
         let close = |h: Expr| prim(PrimOp::Sys(SysOp::Close), vec![h]);
         let error = |r: Expr| out.error(vec![buffer.clone(), sub(int(0), r)]);
-        Ok(cx.bind(prim(PrimOp::Sys(op), args), |cx, r| {
+        // Who waits for a token there has a pipe in which nothing ever comes. One for a program would need another program at its end.
+        let made = match self.fns.host_of_two && op == SysOp::Pipe {
+            true => int(-NOT_THERE),
+            false => prim(PrimOp::Sys(op), args),
+        };
+        Ok(cx.bind(made, |cx, r| {
             let both = cx.bind(load(data(buffer, int(0))), |cx, both| {
                 let low = prim(PrimOp::And, vec![both.clone(), int(0xFFFF_FFFF)]);
                 cx.bind(call(handle, vec![low]), |cx, first| {

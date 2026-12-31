@@ -153,6 +153,7 @@ const SOCKET_ERRORS: [u8; 21] = [5, 13, 95, 22, 12, 110, 114, 22, 11, 22, 24, 99
 /// Errors of preview 1.
 mod one {
     pub const BAD_FILE: i64 = 8;
+    pub const TOO_LARGE: i64 = 22;
     pub const NOT_TEXT: i64 = 25;
     pub const INVALID: i64 = 28;
     pub const NOT_A_DIRECTORY: i64 = 54;
@@ -167,9 +168,11 @@ const IS_A_DIRECTORY: i64 = 21;
 const FAILED: i64 = 5;
 const AGAIN: i64 = 11;
 const BROKEN: i64 = 32;
+const NO_NUMBER: i64 = 33;
 const NO_SOCKET: i64 = 88;
 const NO_OPTION: i64 = 92;
 const NO_FAMILY: i64 = 97;
+const NO_WAY: i64 = 101;
 const ABORTED: i64 = 103;
 const RESET: i64 = 104;
 const CONNECTED: i64 = 106;
@@ -177,6 +180,10 @@ const NOT_CONNECTED: i64 = 107;
 const REFUSED: i64 = 111;
 const ALREADY: i64 = 114;
 const IN_PROGRESS: i64 = 115;
+
+/// The number of the first handle that is not a standard stream. All of them are odd, and the addresses of [`BLOCKS`] are not, so that the lower half of
+/// such a one is no handle either.
+const NUMBERS: i64 = FILES + 1;
 
 /// The fields of what is behind a handle.
 /// [`MAGIC`] and one of the kinds below.
@@ -199,6 +206,10 @@ const FLAGS: i64 = 64;
 const STATE: i64 = 72;
 /// Whether a socket is for IPv6.
 const SIX: i64 = 80;
+/// The most that a connection has ever taken for one write: when it takes as much again, the system has everything that was written.
+const MOST: i64 = 144;
+/// Where the number of a handle is in the table of all.
+const PLACE: i64 = 152;
 /// The name of an entry that did not fit, how long it is and what it is. Without one the address is 0.
 const NAME: i64 = 88;
 const LENGTH: i64 = 96;
@@ -209,11 +220,11 @@ const WRONG: i64 = 112;
 const AHEAD: i64 = 120;
 const FROM: i64 = 128;
 const MANY: i64 = 136;
-/// Of a connection that was closed too early for what was written to it: the next one, or 0.
+/// Of a connection in the list of those with something left to be sent: the next one, or 0.
 const FOLLOWING: i64 = LENGTH;
-const SIZE: i64 = 144;
+const SIZE: i64 = 160;
 
-/// A program may put any number into the list of what it waits for (`net.watch_once`), so what is there has to say that it is one of these.
+/// Tells what is behind a handle from everything else. Nothing that a program says is taken for an address, so it only finds mistakes.
 const MAGIC: i64 = 0x5677_6f77_6861_6e00;
 const A_FILE: i64 = 1;
 const TCP: i64 = 2;
@@ -222,12 +233,23 @@ const UDP: i64 = 3;
 const PIPE: i64 = 4;
 /// The addresses of a machine: each read gives the next one as a `sockaddr` of [`ADDRESS`] bytes.
 const NAMES: i64 = 5;
+/// Standard input, in a program that waits for several things: what was read ahead of it.
+const INPUT: i64 = 6;
 
 /// Nothing on it waits.
 const AT_ONCE: i64 = 1;
 const APPENDS: i64 = 2;
 /// Bytes were written of which nobody knows yet whether the system has them.
 const LEFT: i64 = 4;
+/// Nothing more is to be written, and the other side is told so when everything before is sent.
+const SHUT: i64 = 8;
+/// It is in the list of connections with something left to be sent, and no handle of the program is left for it.
+const LISTED: i64 = 16;
+const GONE: i64 = 32;
+/// What a file was opened for.
+const TO_READ: i64 = 64;
+const TO_WRITE: i64 = 128;
+const NO_DIRECTORY: i64 = 256;
 
 const NEW: i64 = 0;
 const CONNECTING: i64 = 1;
@@ -239,6 +261,8 @@ const STOPPED: i64 = 5;
 const ADDRESS: i64 = 28;
 /// The most bytes that go to the host, or come from it, in one call.
 const PIECE: i64 = 1 << 20;
+/// The last place in a file that every host can say: jco has numbers of 53 bits, and writes to the start of the file for some that are larger.
+const LAST_PLACE: i64 = (1 << 53) - 2 * PIECE;
 /// How much of a connection is read to see whether there is something.
 const LOOK: i64 = 1 << 16;
 /// How long until somebody asks again for what no host tells.
@@ -269,9 +293,13 @@ mod place {
     pub const TARGET: i64 = 80;
     pub const DATAGRAM: i64 = 112;
     pub const RET: i64 = 160;
-    /// The first of the connections that were closed too early for what was written to them, or 0.
+    /// The first of the connections that were closed, or are to be ended, too early for what was written to them, or 0.
     pub const CLOSED: i64 = 160 + 112;
-    pub const BYTES: usize = 160 + 112 + 8;
+    /// The table of the handles: where it is, how many bytes it has, and the first place that is free with 1 added, or a number that is not positive.
+    pub const TABLE: i64 = CLOSED + 8;
+    pub const ROOM: i64 = CLOSED + 16;
+    pub const FREE: i64 = CLOSED + 24;
+    pub const BYTES: usize = 160 + 112 + 32;
 }
 
 /// What looks for a file by its name: a program without any of these, and without `Open`, has no use for the directories of the host.
@@ -305,6 +333,8 @@ pub(crate) struct Two {
     /// The clocks that it asks for.
     wall: bool,
     steady: bool,
+    /// [`INPUT`], or 0.
+    input: i64,
     at: i64,
     tables: i64,
 }
@@ -315,7 +345,7 @@ impl Two {
         let has = |fns: &FnTable, path: &str| command || fns.said.contains(path.as_bytes());
         let (mut streams, mut files, mut opens) = ([false; 3], false, false);
         let (mut tcp, mut udp) = (false, false);
-        let (mut wall, mut steady) = (false, false);
+        let (mut wall, mut steady, mut waits) = (false, false, false);
         // Out of the table, which says where the texts of the program are.
         let mut funcs = std::mem::take(&mut fns.funcs);
         let texts = &*fns;
@@ -340,6 +370,7 @@ impl Two {
                         tcp |= kind != Some(2);
                         udp |= kind != Some(1);
                     }
+                    (PrimOp::Sys(SysOp::Poll | SysOp::Watch), _) => waits = true,
                     (PrimOp::Sys(SysOp::ClockGettime), which) => {
                         wall |= which != Some(&Expr::Int(1));
                         steady |= which != Some(&Expr::Int(0));
@@ -360,7 +391,15 @@ impl Two {
         }
         let tables = fns.static_block(&[&FILE_ERRORS[..], &FILE_KINDS[..], &SOCKET_ERRORS[..]].concat());
         let names = fns.resolver.is_some();
-        Two { command, streams, files, tcp, udp, names, wall, steady, at: fns.static_block(&[0; place::BYTES]), tables }
+        let input = match streams[0] && waits {
+            true => {
+                let mut block = [0; SIZE as usize];
+                block[..8].copy_from_slice(&(MAGIC + INPUT).to_le_bytes());
+                fns.static_block(&block)
+            }
+            false => 0,
+        };
+        Two { command, streams, files, tcp, udp, names, wall, steady, input, at: fns.static_block(&[0; place::BYTES]), tables }
     }
 }
 
@@ -531,8 +570,11 @@ impl Wasi<'_> {
             "fd_fdstat_get" => self.kind2(),
             "fd_filestat_get" => self.stat2(),
             "fd_filestat_set_size" => self.of_file("set_size", 2, one::INVALID, |w, b, f| {
-                b.run(w.wasi("filesystem/types", "[method]descriptor.set-size", vec![f, b.p(1), w.ret(0)]));
-                w.file_result(b, 1)
+                let set = b.branch(|b| {
+                    b.run(w.wasi("filesystem/types", "[method]descriptor.set-size", vec![f, b.p(1), w.ret(0)]));
+                    w.file_result(b, 1)
+                });
+                word(le(b.p(1), int(LAST_PLACE)), set, int(one::TOO_LARGE))
             }),
             "fd_sync" => self.of_file("sync", 1, one::INVALID, |w, b, f| {
                 b.run(w.wasi("filesystem/types", "[method]descriptor.sync", vec![f, w.ret(0)]));
@@ -558,10 +600,10 @@ impl Wasi<'_> {
     pub(super) fn operation2(&mut self, op: SysOp) -> Option<FuncId> {
         use SysOp::*;
         Some(match op {
-            Dup => self.func("two.dup", 3, Ty::I64, |_, b, _| {
+            Dup => self.func("two.dup", 3, Ty::I64, |w, b, _| {
                 let h = b.p(0);
                 let more = b.branch(|b| {
-                    let d = b.set(sub(h.clone(), int(FILES)));
+                    let d = b.set(w.behind(&h));
                     b.run(set_field(&d, COUNT, add(field(&d, COUNT), int(1))));
                     h.clone()
                 });
@@ -631,7 +673,7 @@ impl Wasi<'_> {
                 let new = w.new_handle();
                 for i in [0, 4] {
                     let d = b.set(call(new, vec![int(PIPE), int(0)]));
-                    b.run(store32(add(b.p(0), int(i)), add(d, int(FILES))));
+                    b.run(store32(add(b.p(0), int(i)), w.handle(&d)));
                 }
                 int(0)
             }),
@@ -933,15 +975,19 @@ impl Wasi<'_> {
                         });
                         w.then(e, some)
                     });
-                    // Not every host gives an error for a directory: jco ends the program. A directory is never read further than the start.
-                    let start = b.branch(|b| {
+                    // Not every host gives an error for a directory: jco ends the program. So each file is asked once what it is.
+                    let ask = b.branch(|b| {
                         b.run(w.wasi("filesystem/types", "[method]descriptor.get-type", vec![field(&d, RESOURCE), w.ret(0)]));
                         let directory = is(&w.file_kind(w.ret(1)), DIRECTORY);
-                        ne0(load8(w.ret(0)), int(0), word(directory, int(1), int(0)), Ty::I64)
+                        let directory = b.set(ne0(load8(w.ret(0)), int(0), word(directory, int(1), int(0)), Ty::I64));
+                        b.run(ne0(directory.clone(), Expr::Unit, set_field(&d, FLAGS, or(field(&d, FLAGS), NO_DIRECTORY)), Ty::Unit));
+                        directory
                     });
-                    let read = ne0(ne0(from.clone(), int(0), start, Ty::I64), int(-IS_A_DIRECTORY), read, Ty::I64);
+                    let directory = ne0(and(field(&d, FLAGS), NO_DIRECTORY), int(0), ask, Ty::I64);
+                    let read = ne0(directory, int(-IS_A_DIRECTORY), read, Ty::I64);
                     let failed = call(w.error(), vec![sub(int(0), from.clone())]);
-                    word(lt(from, int(0)), failed, read)
+                    let read = word(lt(from, int(0)), failed, read);
+                    ne0(and(field(&d, FLAGS), TO_READ), read, int(-BAD_HANDLE), Ty::I64)
                 });
                 r = word(w.is_kind(&d, A_FILE), file, r);
             }
@@ -949,25 +995,7 @@ impl Wasi<'_> {
                 let stream = w.read_stream("two.receive_some", RESET);
                 let tcp = b.branch(|b| {
                     let until = b.set(call(w.until(), vec![d.clone(), int(READS)]));
-                    let read = call(stream, vec![sub(field(&d, IN), int(1)), at.clone(), n.clone(), until]);
-                    let read = ne0(field(&d, IN), read, int(-NOT_CONNECTED), Ty::I64);
-                    let ahead = b.branch(|b| {
-                        let (list, from, many) = (b.set(field(&d, AHEAD)), b.set(field(&d, FROM)), b.set(field(&d, MANY)));
-                        let left = b.set(sub(many.clone(), from.clone()));
-                        let k = b.set(word(lt(left.clone(), n.clone()), left.clone(), n.clone()));
-                        let first = b.set(add(list.clone(), from.clone()));
-                        b.run(call(w.fns.copy_bytes(), vec![at.clone(), first.clone(), add(first, k.clone())]));
-                        b.run(set_field(&d, FROM, add(from, k.clone())));
-                        let free = w.free_list(list, many);
-                        let free = b.branch(|b| {
-                            b.run(free);
-                            set_field(&d, AHEAD, int(0))
-                        });
-                        b.run(if1(eq(left, k.clone()), free));
-                        k
-                    });
-                    let some = ne0(field(&d, AHEAD), ahead, w.wrong(b, &d, read), Ty::I64);
-                    ne0(n.clone(), some, int(0), Ty::I64)
+                    w.read_ahead(b, &d, &at, &n, stream, until)
                 });
                 r = word(w.is_kind(&d, TCP), tcp, r);
             }
@@ -981,13 +1009,49 @@ impl Wasi<'_> {
             }
             let stdin = if t.streams[0] {
                 let f = w.read_stream("two.read_stream", FAILED);
-                let stream = w.stream(0);
-                call(f, vec![stream, at, n, int(-1)])
+                match t.input {
+                    0 => call(f, vec![w.stream(0), at, n, int(-1)]),
+                    _ => b.branch(|b| {
+                        let d = w.input(b);
+                        w.read_ahead(b, &d, &at, &n, f, int(-1))
+                    }),
+                }
             } else {
                 int(-BAD_HANDLE)
             };
             word(lt(d.clone(), int(FIRST_HANDLE)), word(is(&d, 0), stdin, int(-BAD_HANDLE)), r)
         })
+    }
+
+    /// Reads from the stream of `d` with the function `stream` of [`Wasi::read_stream`], but first what was read ahead.
+    fn read_ahead(&mut self, b: &mut Steps, d: &Expr, at: &Expr, n: &Expr, stream: FuncId, until: Expr) -> Expr {
+        let read = call(stream, vec![sub(field(d, IN), int(1)), at.clone(), n.clone(), until]);
+        let read = ne0(field(d, IN), read, int(-NOT_CONNECTED), Ty::I64);
+        let ahead = b.branch(|b| {
+            let (list, from, many) = (b.set(field(d, AHEAD)), b.set(field(d, FROM)), b.set(field(d, MANY)));
+            let left = b.set(sub(many.clone(), from.clone()));
+            let k = b.set(word(lt(left.clone(), n.clone()), left.clone(), n.clone()));
+            let first = b.set(add(list.clone(), from.clone()));
+            b.run(call(self.fns.copy_bytes(), vec![at.clone(), first.clone(), add(first, k.clone())]));
+            b.run(set_field(d, FROM, add(from, k.clone())));
+            let free = self.free_list(list, many);
+            let free = b.branch(|b| {
+                b.run(free);
+                set_field(d, AHEAD, int(0))
+            });
+            b.run(if1(eq(left, k.clone()), free));
+            k
+        });
+        let some = ne0(field(d, AHEAD), ahead, self.wrong(b, d, read), Ty::I64);
+        ne0(n.clone(), some, int(0), Ty::I64)
+    }
+
+    /// Where [`INPUT`] is, with its stream in it.
+    fn input(&mut self, b: &mut Steps) -> Expr {
+        let d = int(self.t().input);
+        let stream = self.stream(0);
+        b.run(set_field(&d, IN, add(stream, int(1))));
+        d
     }
 
     /// `two.write(file, at, n)`: the same for `fd_write`.
@@ -1016,7 +1080,8 @@ impl Wasi<'_> {
                         let failed = call(w.error(), vec![sub(int(0), from.clone())]);
                         word(lt(from, int(0)), failed, write)
                     });
-                    ne0(and(field(&d, FLAGS), APPENDS), at_end, there, Ty::I64)
+                    let write = ne0(and(field(&d, FLAGS), APPENDS), at_end, there, Ty::I64);
+                    ne0(and(field(&d, FLAGS), TO_WRITE), write, int(-BAD_HANDLE), Ty::I64)
                 });
                 r = word(w.is_kind(&d, A_FILE), file, r);
             }
@@ -1025,12 +1090,18 @@ impl Wasi<'_> {
                 let tcp = b.branch(|b| {
                     let until = b.set(call(w.until(), vec![d.clone(), int(WRITES)]));
                     let write = b.branch(|b| {
+                        let full = b.branch(|b| {
+                            b.set(call(w.takes(), vec![d.clone()]));
+                            Expr::Unit
+                        });
+                        b.run(ne0(field(&d, MOST), Expr::Unit, full, Ty::Unit));
                         let done = b.set(call(stream, vec![sub(field(&d, OUT), int(1)), at.clone(), n.clone(), until.clone()]));
                         let left = set_field(&d, FLAGS, or(field(&d, FLAGS), LEFT));
                         b.run(if1(lt(int(0), done.clone()), left));
                         done
                     });
-                    ne0(field(&d, OUT), write, int(-BROKEN), Ty::I64)
+                    let open = both(lt(int(0), field(&d, OUT)), is(&and(field(&d, FLAGS), SHUT), 0));
+                    word(open, write, int(-BROKEN))
                 });
                 r = word(w.is_kind(&d, TCP), tcp, r);
             }
@@ -1044,27 +1115,25 @@ impl Wasi<'_> {
                 };
                 r = word(is(&d, which), stream, r);
             }
-            word(is(&d, 0), int(-BAD_HANDLE), r)
+            // A text of the host has no number.
+            word(lt(d, int(1)), int(-BAD_HANDLE), r)
         })
     }
 
-    /// Writes to the end of the file `d`, wherever that is by now, through a stream that the file keeps.
+    /// Writes to the end of the file `d`. Each time through a new stream: there are hosts for which a stream goes on where it began, and not at the
+    /// end that the file has by now.
     fn append(&mut self, b: &mut Steps, d: &Expr, at: &Expr, n: &Expr) -> Expr {
-        let stream = self.write_stream("two.append", true, FAILED);
-        let e = b.branch(|b| {
-            b.run(self.wasi("filesystem/types", "[method]descriptor.append-via-stream", vec![field(d, RESOURCE), self.ret(0)]));
-            let e = self.file_result(b, 4);
-            let keep = set_field(d, OUT, add(load32(self.ret(4)), int(1)));
-            b.run(ne0(e.clone(), Expr::Unit, keep, Ty::Unit));
-            e
-        });
-        let e = b.set(ne0(field(d, OUT), int(0), e, Ty::I64));
-        let write = b.branch(|b| {
-            let done = b.set(call(stream, vec![sub(field(d, OUT), int(1)), at.clone(), n.clone(), int(-1)]));
+        let write = self.write_stream("two.append", true, FAILED);
+        b.run(self.wasi("filesystem/types", "[method]descriptor.append-via-stream", vec![field(d, RESOURCE), self.ret(0)]));
+        let e = self.file_result(b, 4);
+        let some = b.branch(|b| {
+            let stream = b.set(load32(self.ret(4)));
+            let done = b.set(call(write, vec![stream.clone(), at.clone(), n.clone(), int(-1)]));
+            b.run(self.drop_resource("io/streams", "output-stream", stream));
             b.run(if1(lt(int(0), done.clone()), set_field(d, AT, int(-1))));
             done
         });
-        self.then(e, write)
+        self.then(e, some)
     }
 
     // ----- Handles -----
@@ -1073,16 +1142,82 @@ impl Wasi<'_> {
         eq(field(d, KIND), int(MAGIC + kind))
     }
 
+    /// Where the fields of the handle `h` of the program are, which is one from [`FILES`] up to [`BLOCKS`].
+    pub(super) fn behind(&self, h: &Expr) -> Expr {
+        load(add(load(self.cell(place::TABLE)), sub(h.clone(), int(NUMBERS))))
+    }
+
+    /// The handle for `d`: where it is in the table, which is a multiple of 8, and [`NUMBERS`].
+    pub(super) fn handle(&self, d: &Expr) -> Expr {
+        add(field(d, PLACE), int(NUMBERS))
+    }
+
+    /// `two.behind(n)`: the same as [`Wasi::behind`] for a number that may be any from 0 on, or 0 if there is no such handle.
+    fn behind_any(&mut self) -> FuncId {
+        self.func("two.behind", 1, Ty::I64, |w, b, _| {
+            let n = b.p(0);
+            let at = b.set(sub(n.clone(), int(NUMBERS)));
+            let inside = both(le(int(0), at.clone()), lt(at.clone(), load(w.cell(place::ROOM))));
+            let some = b.branch(|b| {
+                // One that is free has an odd number.
+                let d = b.set(w.behind(&n));
+                ne0(and(d.clone(), 1), int(0), d, Ty::I64)
+            });
+            word(both(inside, is(&and(at, 7), 0)), some, int(0))
+        })
+    }
+
     /// `two.new(kind, resource)`: a handle with nothing else.
     fn new_handle(&mut self) -> FuncId {
+        // `two.link(table, from, end)`: makes the places between `from` and `end` free. Each has the next one with 1 added, and the last one -1.
+        let link = self.func("two.link", 3, Ty::Unit, |_, b, me| {
+            let [table, from, end] = [0, 1, 2].map(|i| b.p(i));
+            let next = b.set(add(from.clone(), int(8)));
+            let after = word(lt(next.clone(), end.clone()), add(from.clone(), int(9)), int(-1));
+            b.run(store(add(table.clone(), from), after));
+            if1(lt(next.clone(), end.clone()), call(me, vec![table, next, end]))
+        });
+        let grow = self.func("two.grow", 0, Ty::Unit, |w, b, _| {
+            let (table, room) = (w.cell(place::TABLE), w.cell(place::ROOM));
+            let (old, had) = (b.set(load(table.clone())), b.set(load(room.clone())));
+            let has = b.set(ne0(had.clone(), mul(had.clone(), int(2)), int(64), Ty::I64));
+            let new = b.set(add(call(w.fns.str_with_cap(), vec![has.clone()]), int(STR_BYTES)));
+            let copy = b.branch(|b| {
+                b.run(call(w.fns.copy(), vec![new.clone(), old.clone(), add(old.clone(), had.clone())]));
+                call(w.fns.str_drop(), vec![sub(old.clone(), int(STR_BYTES))])
+            });
+            b.run(ne0(had.clone(), copy, Expr::Unit, Ty::Unit));
+            b.run(call(link, vec![new.clone(), had.clone(), has.clone()]));
+            b.run(store(table, new));
+            b.run(store(room, has));
+            store(w.cell(place::FREE), add(had, int(1)))
+        });
         self.func("two.new", 2, Ty::I64, |w, b, _| {
             let d = b.set(add(call(w.fns.str_with_cap(), vec![int(SIZE)]), int(STR_BYTES)));
             b.run(prim(PrimOp::Fill64, vec![d.clone(), int(SIZE / 8), int(0)]));
             b.run(set_field(&d, KIND, add(int(MAGIC), b.p(0))));
             b.run(set_field(&d, COUNT, int(1)));
             b.run(set_field(&d, RESOURCE, b.p(1)));
+            let free = w.cell(place::FREE);
+            b.run(if_(lt(int(0), load(free.clone())), Expr::Unit, call(grow, vec![]), Ty::Unit));
+            let at = b.set(sub(load(free.clone()), int(1)));
+            let slot = b.set(add(load(w.cell(place::TABLE)), at.clone()));
+            b.run(store(free, load(slot.clone())));
+            b.run(store(slot, d.clone()));
+            b.run(set_field(&d, PLACE, at));
             d
         })
+    }
+
+    /// Takes `d` out of the table: from now on its number is that of nothing, and later of another.
+    fn release(&mut self, d: &Expr) -> Expr {
+        let f = self.func("two.release", 1, Ty::Unit, |w, b, _| {
+            let at = b.set(field(&b.p(0), PLACE));
+            let free = w.cell(place::FREE);
+            b.run(store(add(load(w.cell(place::TABLE)), at.clone()), load(free.clone())));
+            store(free, add(at, int(1)))
+        });
+        call(f, vec![d.clone()])
     }
 
     fn close2(&mut self) -> FuncId {
@@ -1092,6 +1227,7 @@ impl Wasi<'_> {
             let left = b.set(sub(field(&d, COUNT), int(1)));
             b.run(set_field(&d, COUNT, left.clone()));
             let end = b.branch(|b| {
+                b.run(w.release(&d));
                 // The resource in a field that has 1 added.
                 let child = |w: &mut Wasi, at: i64, module: &str, resource: &str| {
                     let drop = w.drop_resource(module, resource, sub(field(&d, at), int(1)));
@@ -1101,7 +1237,6 @@ impl Wasi<'_> {
                 if t.files {
                     let drop = b.branch(|b| {
                         b.run(child(w, IN, "filesystem/types", "directory-entry-stream"));
-                        b.run(child(w, OUT, "io/streams", "output-stream"));
                         let name = w.free_list(field(&d, NAME), field(&d, NAME));
                         b.run(name);
                         w.drop_resource("filesystem/types", "descriptor", field(&d, RESOURCE))
@@ -1122,13 +1257,14 @@ impl Wasi<'_> {
                         // The other side does not read. Linux would send the rest behind the back of the program; here, whoever waits or closes
                         // another connection looks after it, and the end of the program.
                         let later = b.branch(|b| {
-                            let closed = w.cell(place::CLOSED);
-                            b.run(set_field(&d, FOLLOWING, load(closed.clone())));
+                            b.run(set_field(&d, IN, int(0)));
                             b.run(set_field(&d, KIND, int(0)));
-                            b.run(store(closed, d.clone()));
+                            b.run(w.keep(&d, GONE));
                             int(1)
                         });
-                        ne0(call(w.settled(), vec![d.clone()]), over, later, Ty::I64)
+                        let listed = and(field(&d, FLAGS), LISTED);
+                        let settled = ne0(listed, int(0), call(w.settled(), vec![d.clone()]), Ty::I64);
+                        ne0(settled, over, later, Ty::I64)
                     });
                     later = b.set(word(w.is_kind(&d, TCP), drop, int(0)));
                 }
@@ -1277,8 +1413,8 @@ impl Wasi<'_> {
     fn open2(&mut self) -> FuncId {
         self.of_file("open", 9, one::NOT_A_DIRECTORY, |w, b, f| {
             const DIRECTORY: i64 = 2;
-            const TO_READ: i64 = 1 << 1;
-            const TO_WRITE: i64 = 1 << 6;
+            const RIGHT_TO_READ: i64 = 1 << 1;
+            const RIGHT_TO_WRITE: i64 = 1 << 6;
             const APPEND: i64 = 1;
             // Flags of a descriptor. Below a directory with the last one names can be made and removed.
             const READ: i64 = 1;
@@ -1289,19 +1425,22 @@ impl Wasi<'_> {
                 let rights = b.p(5);
                 let bit = |of: i64, to: i64| ne0(and(rights.clone(), of), int(to), int(0), Ty::I64);
                 let directory = b.set(and(b.p(4), DIRECTORY));
-                let how = b.set(ne0(directory.clone(), int(READ | CHANGE), add(bit(TO_READ, READ), bit(TO_WRITE, WRITE)), Ty::I64));
+                let how =
+                    b.set(ne0(directory.clone(), int(READ | CHANGE), add(bit(RIGHT_TO_READ, READ), bit(RIGHT_TO_WRITE, WRITE)), Ty::I64));
                 let open = |w: &mut Wasi, b: &mut Steps, how: Expr| {
                     let args = vec![f.clone(), b.p(1), b.p(2), b.p(3), b.p(4), how, w.ret(0)];
                     b.run(w.wasi("filesystem/types", "[method]descriptor.open-at", args));
                     w.file_result(b, 4)
                 };
-                let e = open(w, b, how);
+                let e = open(w, b, how.clone());
                 // A directory of a host that lets nobody write there.
                 let again = b.branch(|b| open(w, b, int(READ)));
                 let e = b.set(word(both(lt(int(0), directory), lt(int(0), e.clone())), again, e));
                 let some = b.branch(|b| {
                     let d = b.set(call(new, vec![int(A_FILE), load32(w.ret(4))]));
-                    b.run(set_field(&d, FLAGS, ne0(and(b.p(7), APPEND), int(APPENDS), int(0), Ty::I64)));
+                    let mode = |of: i64, to: i64| ne0(and(how.clone(), of), int(to), int(0), Ty::I64);
+                    let mode = add(mode(READ, TO_READ), mode(WRITE, TO_WRITE));
+                    b.run(set_field(&d, FLAGS, add(mode, ne0(and(b.p(7), APPEND), int(APPENDS), int(0), Ty::I64))));
                     b.run(store32(b.p(8), d));
                     int(0)
                 });
@@ -1358,7 +1497,8 @@ impl Wasi<'_> {
                 b.run(store(b.p(3), to.clone()));
                 int(0)
             });
-            word(lt(start.clone(), int(0)), sub(int(0), start), word(lt(to, int(0)), int(one::INVALID), set))
+            let there = both(le(int(0), to.clone()), le(to, int(LAST_PLACE)));
+            word(lt(start.clone(), int(0)), sub(int(0), start), word(there, set, int(one::INVALID)))
         })
     }
 
@@ -1561,12 +1701,14 @@ impl Wasi<'_> {
                 });
                 let e = b.set(ne0(field(&d, IN), int(0), open, Ty::I64));
                 let some = b.branch(|b| {
-                    let end = b.set(call(fill, vec![d, to.clone(), to.clone(), add(to.clone(), n)]));
+                    let end = b.set(call(fill, vec![d.clone(), to.clone(), to.clone(), add(to.clone(), n)]));
                     word(lt(end.clone(), int(0)), end.clone(), sub(end, to))
                 });
-                w.then(e, some)
+                let read = w.then(e, some);
+                word(w.is_kind(&d, A_FILE), read, int(-NOT_A_DIRECTORY))
             });
-            word(lt(h, int(BLOCKS)), int(-NOT_A_DIRECTORY), read)
+            // Neither a standard stream nor a text of the host.
+            word(both(le(int(FILES), h.clone()), lt(h, int(BLOCKS))), read, int(-NOT_A_DIRECTORY))
         })
     }
 
@@ -1619,11 +1761,12 @@ impl Wasi<'_> {
     fn is_socket(&mut self) -> FuncId {
         self.func("two.is_socket", 2, Ty::I64, |w, b, _| {
             let (h, kind) = (b.p(0), b.p(1));
-            let d = b.set(sub(h.clone(), int(FILES)));
-            let inside = both(le(int(FILES), h.clone()), lt(h, int(BLOCKS)));
+            let inside = both(le(int(FILES), h.clone()), lt(h.clone(), int(BLOCKS)));
+            let inside = b.set(word(inside, int(1), int(0)));
+            let d = b.set(ne0(inside.clone(), w.behind(&h), int(0), Ty::I64));
             let any = either(w.is_kind(&d, TCP), either(w.is_kind(&d, UDP), w.is_kind(&d, NAMES)));
             let good = if_(is(&kind, 0), any, eq(field(&d, KIND), add(int(MAGIC), kind.clone())), Ty::Bool);
-            word(both(inside, good), d.clone(), int(-NO_SOCKET))
+            ne0(inside, word(good, d.clone(), int(-NO_SOCKET)), int(-NO_SOCKET), Ty::I64)
         })
     }
 
@@ -1651,7 +1794,10 @@ impl Wasi<'_> {
     fn socket2(&mut self) -> FuncId {
         self.func("two.socket", 3, Ty::I64, |w, b, _| {
             let six = b.set(word(is(&b.p(0), 10), int(1), int(0)));
-            let kind = b.set(and(b.p(1), 15));
+            const AT_ONCE_FROM_THE_START: i64 = 0o4000;
+            const CLOSED_FOR_OTHERS: i64 = 0o2_000_000;
+            let asked = b.p(1);
+            let kind = b.set(and(asked.clone(), 15));
             let new = w.new_handle();
             let mut make = |b: &mut Steps, own: i64, name: &str| {
                 b.branch(|b| {
@@ -1660,13 +1806,15 @@ impl Wasi<'_> {
                     let some = b.branch(|b| {
                         let d = b.set(call(new, vec![int(own), load32(w.ret(4))]));
                         b.run(set_field(&d, SIX, six.clone()));
-                        add(d, int(FILES))
+                        b.run(set_field(&d, FLAGS, ne0(and(asked.clone(), AT_ONCE_FROM_THE_START), int(AT_ONCE), int(0), Ty::I64)));
+                        w.handle(&d)
                     });
                     ne0(e.clone(), e, some, Ty::I64)
                 })
             };
             let (tcp, udp) = (make(b, TCP, "tcp"), make(b, UDP, "udp"));
             let some = word(is(&kind, 1), tcp, word(is(&kind, 2), udp, int(-INVALID)));
+            let some = ne0(and(asked, !(AT_ONCE_FROM_THE_START | CLOSED_FOR_OTHERS | 15)), int(-INVALID), some, Ty::I64);
             word(either(is(&b.p(0), 2), is(&b.p(0), 10)), some, int(-NO_FAMILY))
         })
     }
@@ -1689,19 +1837,47 @@ impl Wasi<'_> {
         eq(field(d, SIX), six)
     }
 
-    /// `two.target(a)`: the `sockaddr` at `a`, but this machine for the address of all: Linux takes it for that, and WASI refuses it.
+    /// `two.given(a, size)`: a copy of the `sockaddr` in the `size` bytes at `a`, or minus an error. It has [`ADDRESS`] bytes, of which those are 0
+    /// that its family does not have: nothing behind `size` is read.
+    fn given(&mut self) -> FuncId {
+        self.func("two.given", 2, Ty::I64, |w, b, _| {
+            const FOUR: i64 = 16;
+            let (a, size) = (b.p(0), b.p(1));
+            let to = w.cell(place::TARGET);
+            let word_at = |i: i64| store(add(to.clone(), int(i)), load(add(a.clone(), int(i))));
+            let some = b.branch(|b| {
+                let family = b.set(load16(a.clone()));
+                b.run(word_at(0));
+                b.run(word_at(8));
+                b.run(store(add(to.clone(), int(16)), int(0)));
+                b.run(store32(add(to.clone(), int(24)), int(0)));
+                let six = b.branch(|b| {
+                    b.run(word_at(16));
+                    b.run(store32(add(to.clone(), int(24)), load32(add(a.clone(), int(24)))));
+                    to.clone()
+                });
+                let six = word(lt(size.clone(), int(ADDRESS)), int(-INVALID), six);
+                word(is(&family, 2), to.clone(), word(is(&family, 10), six, int(-NO_FAMILY)))
+            });
+            word(lt(size, int(FOUR)), int(-INVALID), some)
+        })
+    }
+
+    /// Does what `then` says with the copy of an address, or gives the error.
+    fn with_address(&mut self, b: &mut Steps, a: Expr, size: Expr, then: impl FnOnce(&mut Wasi, &mut Steps, Expr) -> Expr) -> Expr {
+        let a = b.set(call(self.given(), vec![a, size]));
+        let body = b.branch(|b| then(self, b, a.clone()));
+        word(lt(a.clone(), int(0)), a, body)
+    }
+
+    /// `two.target(a)`: makes this machine of the address of all in such a copy: Linux takes it for that, and WASI refuses it.
     fn target(&mut self) -> FuncId {
-        self.func("two.target", 1, Ty::I64, |w, b, _| {
-            let (a, to) = (b.p(0), w.cell(place::TARGET));
-            for i in 0..3 {
-                b.run(store(add(to.clone(), int(8 * i)), load(add(a.clone(), int(8 * i)))));
-            }
-            b.run(store32(add(to.clone(), int(24)), load32(add(a.clone(), int(24)))));
+        self.func("two.target", 1, Ty::Unit, |_, b, _| {
+            let a = b.p(0);
             let none = eq(prim(PrimOp::Or, vec![load(add(a.clone(), int(8))), load(add(a.clone(), int(16)))]), int(0));
-            let six = if1(none, store8(add(to.clone(), int(23)), int(1)));
-            let four = if1(eq(load32(add(a.clone(), int(4))), int(0)), store32(add(to.clone(), int(4)), int(0x0100_007F)));
-            b.run(if_(is(&byte(&a, 0), 10), six, four, Ty::Unit));
-            to
+            let six = if1(none, store8(add(a.clone(), int(23)), int(1)));
+            let four = if1(eq(load32(add(a.clone(), int(4))), int(0)), store32(add(a.clone(), int(4)), int(0x0100_007F)));
+            if_(is(&byte(&a, 0), 10), six, four, Ty::Unit)
         })
     }
 
@@ -1756,8 +1932,8 @@ impl Wasi<'_> {
     /// `Bind(h, address, size)`. A socket for datagrams gets its two streams then.
     fn bind2(&mut self) -> FuncId {
         self.func("two.bind", 3, Ty::I64, |w, b, _| {
-            let a = b.p(1);
-            w.with_socket(b, b.p(0), 0, |w, b, d| {
+            let (given, size) = (b.p(1), b.p(2));
+            let bind = |w: &mut Wasi, b: &mut Steps, d: Expr, a: Expr| {
                 let mut bind = |b: &mut Steps, kind: &str| {
                     b.branch(|b| {
                         let s = field(&d, RESOURCE);
@@ -1792,7 +1968,8 @@ impl Wasi<'_> {
                 });
                 let any = word(w.is_kind(&d, TCP), tcp, word(w.is_kind(&d, UDP), udp, int(-NO_SOCKET)));
                 word(w.fits(&d, &a), any, int(-NO_FAMILY))
-            })
+            };
+            w.with_socket(b, b.p(0), 0, |w, b, d| w.with_address(b, given, size, |w, b, a| bind(w, b, d, a)))
         })
     }
 
@@ -1819,12 +1996,12 @@ impl Wasi<'_> {
             ne0(e.clone(), word(is(&e, -AGAIN), wait, failed), some, Ty::I64)
         });
         self.func("two.connect", 3, Ty::I64, |w, b, _| {
-            let given = b.p(1);
-            w.with_socket(b, b.p(0), TCP, |w, b, d| {
+            let (given, size) = (b.p(1), b.p(2));
+            let connect = |w: &mut Wasi, b: &mut Steps, d: Expr, a: Expr| {
                 let until = b.set(call(w.until(), vec![d.clone(), int(WRITES)]));
                 let state = b.set(field(&d, STATE));
                 let start = b.branch(|b| {
-                    let a = b.set(call(w.target(), vec![given.clone()]));
+                    b.run(call(w.target(), vec![a.clone()]));
                     let mut args = vec![field(&d, RESOURCE), w.network()];
                     args.extend(w.address(&a));
                     args.push(w.ret(0));
@@ -1833,13 +2010,19 @@ impl Wasi<'_> {
                     b.run(set_field(&d, STATE, ne0(e.clone(), int(OVER), int(CONNECTING), Ty::I64)));
                     ne0(e.clone(), e, call(connected, vec![d.clone(), until.clone(), int(IN_PROGRESS)]), Ty::I64)
                 });
-                // Nobody listens at the port 0, which WASI takes for a mistake.
-                let start = word(eq(port(&given, 2), int(0)), int(-REFUSED), start);
-                let start = word(w.fits(&d, &given), start, int(-NO_FAMILY));
+                // Nobody listens at the port 0, and there is no way to many at once: WASI takes both for a mistake.
+                let start = word(eq(port(&a, 2), int(0)), int(-REFUSED), start);
+                let first = byte(&a, 4);
+                let many =
+                    either(both(le(int(224), first.clone()), lt(first, int(240))), eq(load32(add(a.clone(), int(4))), int(0xFFFF_FFFF)));
+                let many = if_(is(&byte(&a, 0), 10), is(&byte(&a, 8), 0xFF), many, Ty::Bool);
+                let start = word(many, int(-NO_WAY), start);
+                let start = word(w.fits(&d, &a), start, int(-NO_FAMILY));
                 let goes_on = call(connected, vec![d, until.clone(), ne0(until, int(IN_PROGRESS), int(ALREADY), Ty::I64)]);
                 let other = word(is(&state, OPEN), int(-CONNECTED), word(is(&state, OVER), int(-ABORTED), int(-INVALID)));
                 word(is(&state, NEW), start, word(is(&state, CONNECTING), goes_on, other))
-            })
+            };
+            w.with_socket(b, b.p(0), TCP, |w, b, d| w.with_address(b, given, size, |w, b, a| connect(w, b, d, a)))
         })
     }
 
@@ -1877,7 +2060,7 @@ impl Wasi<'_> {
                 for at in [READS, WRITES, SIX] {
                     b.run(set_field(&c, at, field(&d, at)));
                 }
-                add(c, int(FILES))
+                w.handle(&c)
             });
             let p = w.wasi("sockets/tcp", "[method]tcp-socket.subscribe", vec![field(&d, RESOURCE)]);
             let again = call(me, vec![d.clone(), until.clone()]);
@@ -1898,30 +2081,20 @@ impl Wasi<'_> {
     /// `two.settled(d) -> 1`: whether the system has what was written to a connection. Dropping the stream before that would lose it, or wait
     /// for the other side for ever: hosts do both.
     fn settled(&mut self) -> FuncId {
-        // `two.sent(stream) -> 1`: when there is room, or nothing more will be sent.
-        let sent = self.func("two.sent", 1, Ty::I64, |w, b, _| {
-            b.run(w.wasi("io/streams", "[method]output-stream.check-write", vec![b.p(0), w.ret(0)]));
-            let over = b.branch(|b| {
-                let e = w.stream_error(b, 8, 0, false, 0);
-                b.set(e);
-                int(1)
-            });
-            word(w.is_error(), over, ne0(load(w.ret(8)), int(1), int(0), Ty::I64))
-        });
         self.func("two.settled", 1, Ty::I64, |w, b, _| {
             let d = b.p(0);
             let ask = b.branch(|b| {
-                let stream = b.set(sub(field(&d, OUT), int(1)));
+                // `flush` does not return in every host before everything is sent: so not while something waits.
                 let flush = b.branch(|b| {
-                    b.run(w.wasi("io/streams", "[method]output-stream.flush", vec![stream.clone(), w.ret(0)]));
+                    b.run(w.wasi("io/streams", "[method]output-stream.flush", vec![sub(field(&d, OUT), int(1)), w.ret(0)]));
                     let over = b.branch(|b| {
                         let e = w.stream_error(b, 4, 0, false, 0);
                         b.set(e);
                         int(1)
                     });
-                    word(w.is_error(), over, call(sent, vec![stream.clone()]))
+                    word(w.is_error(), over, call(w.takes(), vec![d.clone()]))
                 });
-                let done = b.set(ne0(call(sent, vec![stream]), flush, int(0), Ty::I64));
+                let done = b.set(ne0(call(w.takes(), vec![d.clone()]), flush, int(0), Ty::I64));
                 b.run(ne0(done.clone(), set_field(&d, FLAGS, and(field(&d, FLAGS), !LEFT)), Expr::Unit, Ty::Unit));
                 done
             });
@@ -1929,30 +2102,59 @@ impl Wasi<'_> {
         })
     }
 
-    /// `two.settle(d, until)`: waits until that is so, or it is `until`.
-    fn settle(&mut self) -> FuncId {
-        self.func("two.settle", 2, Ty::Unit, |w, b, me| {
-            let (d, until) = (b.p(0), b.p(1));
-            let wait = b.branch(|b| {
-                b.run(call(w.nap(), vec![int(SOON)]));
-                call(me, vec![d.clone(), until.clone()])
+    /// `two.takes(d) -> 1`: whether a connection takes as much as it ever has, or nothing more will be sent.
+    fn takes(&mut self) -> FuncId {
+        self.func("two.takes", 1, Ty::I64, |w, b, _| {
+            let d = b.p(0);
+            b.run(w.wasi("io/streams", "[method]output-stream.check-write", vec![sub(field(&d, OUT), int(1)), w.ret(0)]));
+            let over = b.branch(|b| {
+                let e = w.stream_error(b, 8, 0, false, 0);
+                b.set(e);
+                int(1)
             });
-            let late = word(lt(w.now(), until), int(0), int(1));
-            ne0(call(w.settled(), vec![d]), Expr::Unit, ne0(late, Expr::Unit, wait, Ty::Unit), Ty::Unit)
+            let some = b.branch(|b| {
+                // The host says it without a sign.
+                let k = b.set(prim(PrimOp::And, vec![load(w.ret(8)), int(i64::MAX)]));
+                b.run(if1(lt(field(&d, MOST), k.clone()), set_field(&d, MOST, k.clone())));
+                word(both(lt(int(0), k.clone()), eq(k, field(&d, MOST))), int(1), int(0))
+            });
+            word(w.is_error(), over, some)
         })
     }
 
-    /// `two.sweep(d, kept)`: drops the connections of the list from `d` on for which the system has everything by now. Returns the list of the
-    /// others, in front of `kept`.
+    /// Puts `d` into the list of those with something left to be sent, unless it is there, with this flag.
+    fn keep(&mut self, d: &Expr, flag: i64) -> Expr {
+        let f = self.func("two.keep", 2, Ty::Unit, |w, b, _| {
+            let (d, flag) = (b.p(0), b.p(1));
+            let closed = w.cell(place::CLOSED);
+            let put = b.branch(|b| {
+                b.run(set_field(&d, FOLLOWING, load(closed.clone())));
+                store(closed, d.clone())
+            });
+            b.run(ne0(and(field(&d, FLAGS), LISTED), Expr::Unit, put, Ty::Unit));
+            set_field(&d, FLAGS, prim(PrimOp::Or, vec![field(&d, FLAGS), prim(PrimOp::Or, vec![flag, int(LISTED)])]))
+        });
+        call(f, vec![d.clone(), int(flag)])
+    }
+
+    /// `two.sweep(d, kept)`: ends or drops the connections of the list from `d` on for which the system has everything by now. Returns the list of
+    /// the others, in front of `kept`.
     fn sweep(&mut self) -> FuncId {
         self.func("two.sweep", 2, Ty::I64, |w, b, me| {
             let (d, kept) = (b.p(0), b.p(1));
             let one = b.branch(|b| {
                 let next = b.set(field(&d, FOLLOWING));
                 let over = b.branch(|b| {
-                    b.run(w.drop_resource("io/streams", "output-stream", sub(field(&d, OUT), int(1))));
-                    b.run(w.drop_resource("sockets/tcp", "tcp-socket", field(&d, RESOURCE)));
-                    b.run(call(w.fns.str_drop(), vec![sub(d.clone(), int(STR_BYTES))]));
+                    let flags = b.set(field(&d, FLAGS));
+                    b.run(set_field(&d, FLAGS, and(flags.clone(), !(LISTED | SHUT))));
+                    let end = w.wasi("sockets/tcp", "[method]tcp-socket.shutdown", vec![field(&d, RESOURCE), int(1), w.ret(0)]);
+                    b.run(ne0(and(flags.clone(), SHUT), end, Expr::Unit, Ty::Unit));
+                    let drop = b.branch(|b| {
+                        b.run(w.drop_resource("io/streams", "output-stream", sub(field(&d, OUT), int(1))));
+                        b.run(w.drop_resource("sockets/tcp", "tcp-socket", field(&d, RESOURCE)));
+                        call(w.fns.str_drop(), vec![sub(d.clone(), int(STR_BYTES))])
+                    });
+                    b.run(ne0(and(flags, GONE), drop, Expr::Unit, Ty::Unit));
                     kept.clone()
                 });
                 let keep = b.branch(|b| {
@@ -1966,7 +2168,7 @@ impl Wasi<'_> {
         })
     }
 
-    /// `two.sweep_all() -> 1` when connections are left that were closed too early for what was written to them.
+    /// `two.sweep_all() -> 1` when connections are left that have something to be sent.
     fn sweep_all(&mut self) -> FuncId {
         self.func("two.sweep_all", 0, Ty::I64, |w, b, _| {
             let closed = w.cell(place::CLOSED);
@@ -2023,14 +2225,14 @@ impl Wasi<'_> {
         ne0(field(d, WRONG), wrong, other, Ty::I64)
     }
 
-    /// `two.look(d) -> 1`: whether reading from a socket would not wait. A host may say so of one that has nothing, until somebody reads from it
+    /// `two.look(d) -> 1`: whether reading from a socket, or [`INPUT`], would not wait. A host may say so of one that has nothing, until somebody reads from it
     /// (wasmtime does for each new connection), and what is read after a wait has no limit of time. So this reads, and keeps what comes.
     fn look(&mut self) -> FuncId {
-        let receive = self.receive_one();
+        let receive = self.t().udp.then(|| self.receive_one());
         self.func("two.look", 1, Ty::I64, |w, b, _| {
             let d = b.p(0);
             let stream = b.branch(|b| {
-                if !w.t().tcp {
+                if !w.t().tcp && w.t().input == 0 {
                     return int(0);
                 }
                 let stream = sub(field(&d, IN), int(1));
@@ -2039,6 +2241,7 @@ impl Wasi<'_> {
                     // The end is said again.
                     let e = w.stream_error(b, 4, 0, false, RESET);
                     let e = b.set(e);
+                    let e = b.set(word(both(lt(e.clone(), int(0)), w.is_kind(&d, INPUT)), int(-FAILED), e));
                     b.run(set_field(&d, WRONG, sub(int(0), e)));
                     int(1)
                 });
@@ -2055,6 +2258,7 @@ impl Wasi<'_> {
                 word(w.is_error(), error, some)
             });
             let datagram = b.branch(|b| {
+                let Some(receive) = receive else { return int(0) };
                 let r = b.set(call(receive, vec![d.clone(), int(0)]));
                 let error = b.branch(|b| {
                     b.run(set_field(&d, WRONG, sub(int(0), r.clone())));
@@ -2067,7 +2271,7 @@ impl Wasi<'_> {
                 word(is(&r, -AGAIN), int(0), word(lt(r, int(0)), error, some))
             });
             let known = either(lt(int(0), field(&d, AHEAD)), either(lt(int(0), field(&d, WRONG)), is(&field(&d, IN), 0)));
-            word(known, int(1), word(w.is_kind(&d, TCP), stream, word(w.is_kind(&d, UDP), datagram, int(1))))
+            word(known, int(1), word(either(w.is_kind(&d, TCP), w.is_kind(&d, INPUT)), stream, word(w.is_kind(&d, UDP), datagram, int(1))))
         })
     }
 
@@ -2092,14 +2296,23 @@ impl Wasi<'_> {
             let how = b.p(1);
             w.with_socket(b, b.p(0), TCP, |w, b, d| {
                 let state = b.set(field(&d, STATE));
-                let open = b.branch(|b| {
-                    let limit = b.set(call(w.until(), vec![d.clone(), int(WRITES)]));
-                    let settle = call(w.settle(), vec![d.clone(), limit]);
-                    b.run(ne0(how.clone(), settle, Expr::Unit, Ty::Unit));
-                    b.run(w.wasi("sockets/tcp", "[method]tcp-socket.shutdown", vec![field(&d, RESOURCE), how.clone(), w.ret(0)]));
+                let end = |w: &mut Wasi, b: &mut Steps, how: Expr| {
+                    b.run(w.wasi("sockets/tcp", "[method]tcp-socket.shutdown", vec![field(&d, RESOURCE), how, w.ret(0)]));
                     let e = w.socket_result(b, 1);
                     // The only thing that can be wrong is that the connection is over.
                     word(is(&e, -INVALID), int(-NOT_CONNECTED), e)
+                };
+                let open = b.branch(|b| {
+                    let now = b.branch(|b| end(w, b, how.clone()));
+                    // As on Linux nobody waits, and nothing is lost: the other side hears of it behind the last byte.
+                    let later = b.branch(|b| {
+                        let read = b.branch(|b| end(w, b, int(0)));
+                        let e = b.set(word(is(&how, 2), read, int(0)));
+                        b.run(w.keep(&d, SHUT));
+                        e
+                    });
+                    let settled = ne0(and(field(&d, FLAGS), SHUT), int(0), call(w.settled(), vec![d.clone()]), Ty::I64);
+                    ne0(ne0(how.clone(), settled, int(1), Ty::I64), now, later, Ty::I64)
                 });
                 // A socket of WASI listens until it is dropped, so this one only stops to take what comes.
                 let listening = b.branch(|b| {
@@ -2153,10 +2366,16 @@ impl Wasi<'_> {
                     // More than 100 years are no limit.
                     const LONG: i64 = 3_153_600_000;
                     let seconds = b.set(load(value.clone()));
-                    let ns = add(mul(seconds.clone(), int(NS)), mul(load(add(value.clone(), int(8))), int(1000)));
-                    let ns = b.set(word(both(le(int(0), seconds.clone()), lt(seconds, int(LONG))), ns, int(0)));
-                    b.run(store(add(d.clone(), word(is(&name, 20), int(READS), int(WRITES))), ns));
-                    int(0)
+                    let micro = b.set(load(add(value.clone(), int(8))));
+                    let ns = add(mul(seconds.clone(), int(NS)), mul(micro.clone(), int(1000)));
+                    let ns = word(lt(seconds.clone(), int(LONG)), ns, int(0));
+                    // A time below 0 is over at once.
+                    let ns = b.set(word(lt(seconds, int(0)), int(1), ns));
+                    let set = b.branch(|b| {
+                        b.run(store(add(d.clone(), word(is(&name, 20), int(READS), int(WRITES))), ns));
+                        int(0)
+                    });
+                    word(both(le(int(0), micro.clone()), lt(micro, int(1_000_000))), set, int(-NO_NUMBER))
                 });
                 let alive = b.branch(|b| {
                     let on = ne0(load32(value.clone()), int(1), int(0), Ty::I64);
@@ -2195,11 +2414,11 @@ impl Wasi<'_> {
             word(is(&e, -AGAIN), wait, e)
         });
         self.func("two.send", 6, Ty::I64, |w, b, _| {
-            let [at, n, _, given] = [1, 2, 3, 4].map(|i| b.p(i));
-            w.with_socket(b, b.p(0), UDP, |w, b, d| {
+            let [at, n, _, given, size] = [1, 2, 3, 4, 5].map(|i| b.p(i));
+            let send = |w: &mut Wasi, b: &mut Steps, d: Expr, a: Expr| {
                 let body = b.branch(|b| {
                     let until = b.set(call(w.until(), vec![d.clone(), int(WRITES)]));
-                    let a = b.set(call(w.target(), vec![given.clone()]));
+                    b.run(call(w.target(), vec![a.clone()]));
                     let place = |i: i64| w.cell(place::DATAGRAM + i);
                     b.run(store32(place(0), at));
                     b.run(store32(place(4), n.clone()));
@@ -2218,9 +2437,10 @@ impl Wasi<'_> {
                     let e = b.set(call(send, vec![d.clone(), until]));
                     ne0(e.clone(), e, n, Ty::I64)
                 });
-                let bound = ne0(field(&d, OUT), body, int(-INVALID), Ty::I64);
-                word(w.fits(&d, &given), bound, int(-NO_FAMILY))
-            })
+                let bound = word(both(lt(int(0), field(&d, OUT)), lt(int(0), port(&a, 2))), body, int(-INVALID));
+                word(w.fits(&d, &a), bound, int(-NO_FAMILY))
+            };
+            w.with_socket(b, b.p(0), UDP, |w, b, d| w.with_address(b, given, size, |w, b, a| send(w, b, d, a)))
         })
     }
 
@@ -2293,7 +2513,10 @@ impl Wasi<'_> {
                 let args = vec![w.network(), b.p(0), n.clone(), w.ret(0)];
                 b.run(w.wasi("sockets/ip-name-lookup", "resolve-addresses", args));
                 let e = w.socket_result(b, 4);
-                let some = b.branch(|b| add(b.set(call(new, vec![int(NAMES), load32(w.ret(4))])), int(FILES)));
+                let some = b.branch(|b| {
+                    let d = b.set(call(new, vec![int(NAMES), load32(w.ret(4))]));
+                    w.handle(&d)
+                });
                 // A text that is no name is not that of a machine.
                 ne0(e.clone(), word(is(&e, -INVALID), int(-NO_ENTRY), e), some, Ty::I64)
             });
@@ -2338,8 +2561,8 @@ impl Wasi<'_> {
     /// `two.poll(from, end, until)`: waits for one of the entries of `poll` between `from` and `end`, until that time, and says in each what is so.
     /// Returns for how many something is, which is 0 only when it is `until`.
     fn poll2(&mut self) -> FuncId {
-        const TO_READ: i64 = 1;
-        const TO_WRITE: i64 = 4;
+        const READABLE: i64 = 1;
+        const WRITABLE: i64 = 4;
         const NO_FILE: i64 = 32;
         const NEVER: i64 = -1;
         const NOW: i64 = -2;
@@ -2382,12 +2605,7 @@ impl Wasi<'_> {
             let r = if t.sockets() { word(both(either(w.is_kind(&d, TCP), w.is_kind(&d, UDP)), ahead), int(NOW), r) } else { r };
             word(w.is_kind(&d, PIPE), int(NEVER), word(w.is_kind(&d, A_FILE), int(NOW), r))
         });
-        // `two.behind(h)`: where the fields of the handle `h` are, which may be any number, or 0.
-        let behind = self.func("two.behind", 1, Ty::I64, |_, b, _| {
-            let h = b.p(0);
-            let inside = both(le(int(FILES), h.clone()), le(h.clone(), sub(prim(PrimOp::MemSize, vec![]), int(SIZE))));
-            word(inside, sub(h, int(FILES)), int(0))
-        });
+        let behind = self.behind_any();
         // `two.wish(h, writes)`: the same for the handle `h`, which may be any number.
         let wish = self.func("two.wish", 2, Ty::I64, |w, b, _| {
             let (h, writes) = (b.p(0), b.p(1));
@@ -2396,10 +2614,16 @@ impl Wasi<'_> {
             let other = ne0(d.clone(), call(of, vec![d, writes.clone()]), int(NONE), Ty::I64);
             let stream = b.set(word(lt(h.clone(), int(FIRST_HANDLE)), h.clone(), sub(h.clone(), int(FIRST_HANDLE))));
             let mut of = |which: i64, name: &str| match t.streams[which as usize] {
-                true => {
+                true => b.branch(|b| {
                     let s = w.stream(which);
-                    w.wasi("io/streams", &format!("[method]{name}-stream.subscribe"), vec![s])
-                }
+                    let wait = w.wasi("io/streams", &format!("[method]{name}-stream.subscribe"), vec![s]);
+                    if which != 0 {
+                        return wait;
+                    }
+                    let d = w.input(b);
+                    let ahead = either(lt(int(0), field(&d, AHEAD)), lt(int(0), field(&d, WRONG)));
+                    word(ahead, int(NOW), wait)
+                }),
                 false => int(NONE),
             };
             let (stdin, stdout, stderr) = (of(0, "input"), of(1, "output"), of(2, "output"));
@@ -2417,13 +2641,13 @@ impl Wasi<'_> {
             let [p, end, list, whose, k] = [0, 1, 2, 3, 4].map(|i| b.p(i));
             let one = b.branch(|b| {
                 b.run(prim(PrimOp::Store16, vec![add(p.clone(), int(6)), int(0)]));
-                // -1 stands for no file, and nothing is said of it.
-                const NOBODY: i64 = 0xFFFF_FFFF;
+                // A number below 0 stands for no file, and nothing is said of it.
+                const NOBODY: i64 = 1 << 31;
                 let h = b.set(load32(p.clone()));
                 let mut k = k.clone();
-                for (writes, bit) in [(0, TO_READ), (1, TO_WRITE)] {
+                for (writes, bit) in [(0, READABLE), (1, WRITABLE)] {
                     let asked = and(load16(add(p.clone(), int(4))), bit);
-                    let wish = word(is(&h, NOBODY), int(NEVER), call(wish, vec![h.clone(), int(writes)]));
+                    let wish = word(le(int(NOBODY), h.clone()), int(NEVER), call(wish, vec![h.clone(), int(writes)]));
                     let r = b.set(ne0(asked, wish, int(NEVER), Ty::I64));
                     let put = b.branch(|b| {
                         b.run(store32(add(list.clone(), mul(k.clone(), int(4))), r.clone()));
@@ -2447,7 +2671,7 @@ impl Wasi<'_> {
                 let say = b.branch(|b| {
                     let of = b.set(load(add(whose.clone(), mul(i.clone(), int(8)))));
                     let writes = b.set(and(of.clone(), 1));
-                    mark(&sub(of, writes.clone()), ne0(writes, int(TO_WRITE), int(TO_READ), Ty::I64))
+                    mark(&sub(of, writes.clone()), ne0(writes, int(WRITABLE), int(READABLE), Ty::I64))
                 });
                 b.run(if1(lt(i, n.clone()), say));
                 call(me, vec![add(p.clone(), int(4)), end.clone(), whose, n])
@@ -2462,19 +2686,26 @@ impl Wasi<'_> {
             });
             if1(lt(p, end), one)
         });
-        // `two.check(p, end)`: takes back that a socket can be read if there is nothing after all.
-        let check = self.t().sockets().then(|| {
+        // `two.check(p, end)`: takes back that something can be read if there is nothing after all.
+        let check = (self.t().sockets() || self.t().input != 0).then(|| {
             let look = self.look();
             self.func("two.check", 2, Ty::Unit, |w, b, me| {
                 let (p, end) = (b.p(0), b.p(1));
                 let one = b.branch(|b| {
                     let says = b.set(load16(add(p.clone(), int(6))));
-                    let d = b.set(call(behind, vec![load32(p.clone())]));
-                    let there = word(w.is_kind(&d, TCP), int(1), word(w.is_kind(&d, UDP), int(1), int(0)));
+                    let h = b.set(load32(p.clone()));
+                    let d = call(behind, vec![h.clone()]);
+                    let d = match w.t().input {
+                        0 => d,
+                        input => word(either(is(&h, 0), is(&h, FIRST_HANDLE)), int(input), d),
+                    };
+                    let d = b.set(d);
+                    let there = either(w.is_kind(&d, TCP), either(w.is_kind(&d, UDP), w.is_kind(&d, INPUT)));
+                    let there = word(there, int(1), int(0));
                     let there = ne0(d.clone(), there, int(0), Ty::I64);
                     let nothing = ne0(there, ne0(call(look, vec![d]), int(0), int(1), Ty::I64), int(0), Ty::I64);
-                    let nothing = ne0(and(says.clone(), TO_READ), nothing, int(0), Ty::I64);
-                    let back = prim(PrimOp::Store16, vec![add(p.clone(), int(6)), and(says, !TO_READ)]);
+                    let nothing = ne0(and(says.clone(), READABLE), nothing, int(0), Ty::I64);
+                    let back = prim(PrimOp::Store16, vec![add(p.clone(), int(6)), and(says, !READABLE)]);
                     b.run(ne0(nothing, back, Expr::Unit, Ty::Unit));
                     call(me, vec![add(p.clone(), int(8)), end.clone()])
                 });

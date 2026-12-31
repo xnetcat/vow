@@ -106,8 +106,14 @@ its `main` as `wasi:cli/run`.
   what is imported. A test compares each function of the lowering with it: the numbers of the canonical ABI, in their order.
 - `crates/lower/src/wasi.rs` replaces the operations of the system by functions that call the host, and `wasi/two.rs` has what is different with 0.2. It
   first looks for what the program can reach. Only that has code, and what has no code is not imported.
-- A handle is the address of a block in the memory of the program that holds the resource and what came out of it. Children are dropped before their parents. A handle that is closed is
-  free at once, but for a connection whose other side does not read yet: it goes into a list that every wait looks at.
+- A handle is a number of a table, whose entry is the address of a block that holds the resource and what came out of it. A program can put any number into the entries of
+  `net.watch_once`, so a number is looked up: it has to be inside of the table and its entry in use. The handle that was closed last is the next one that is given, as on Linux.
+  Children are dropped before their parents.
+- A connection that is closed or whose writing is finished while its other side does not read yet goes into a list. Every wait looks at the list and sends the end when the
+  rest has left. So `shutdown` neither waits nor loses anything.
+- Each write to a file that was opened to append has a new `append-via-stream`: the stream of wasmtime keeps the place where the file ended when it was made.
+- A write with a deadline does not call `flush`, and neither does a read after it. `flush` of jco 1.44.0 blocks until the other side has taken everything, so the deadline would not
+  hold, and two sides that both read last would wait for each other. Neither wasmtime 52 nor jco keeps bytes back until a `flush`.
 - A host may say that a connection can be read when it cannot (wasmtime 52 does for a new one). So `poll` reads a piece before it believes it, and keeps the piece for the next read.
 - `cabi_realloc` is `rt.realloc` of the program. The lists that a host puts there are given back when they were read.
 - `wasm-component-ld` of the Rust toolchain makes the same bytes from the module and the `.wit` file. The tests compare them.

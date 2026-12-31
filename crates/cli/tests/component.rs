@@ -293,6 +293,26 @@ fn refusals() {
     }
 }
 
+/// Both targets write a `.wit` file, and one may take the place of the other's. A program without a `main` is told which of them is for it.
+#[test]
+fn two_targets_in_turn() {
+    let dir = Dir::new("turns");
+    std::fs::write(dir.path("p.vow"), "export fn f(n: i64) -> i64 { n }\nproc main() -> i64 { 0 }\n").expect("write");
+    std::fs::write(dir.path("only.vow"), "export fn f(n: i64) -> i64 { n }\n").expect("write");
+    let vow = |file: &str, target: &str| {
+        let ran = run(Command::new(env!("CARGO_BIN_EXE_vow")).args(["build", file, "--target", target]).current_dir(&dir.0), b"");
+        (ran.status, String::from_utf8_lossy(&ran.stderr).into_owned() + ran.text())
+    };
+    for target in ["component", "wasi2", "component"] {
+        let (status, said) = vow("p.vow", target);
+        assert_eq!(status, Some(0), "{target}: {said}");
+        let wit = std::fs::read_to_string(dir.path("p.wit")).expect("read");
+        assert!(wit.contains(&format!("`vow build --target {target}`")), "{wit}");
+    }
+    let (status, said) = vow("only.vow", "wasi2");
+    assert!(status == Some(1) && said.contains("E3001") && said.contains("--target component"), "{said}");
+}
+
 /// The command writes the `.wit` file beside the component, under its name, and not over somebody's own.
 #[test]
 fn the_command() {

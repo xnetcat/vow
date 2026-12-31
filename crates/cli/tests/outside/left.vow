@@ -58,7 +58,7 @@ proc s.one(ref l: net.Listener, a: net.Address, ref t: Str, n: i64) -> i64 {
     io.close(s);
     let r = s.one(l, a, t, n - 1);
     let got = s.count(c);
-    if got == sent {
+    if 0 < sent && got == sent {
       r + 1
     } else {
       print_line($"{n}: {sent} sent, {got} came");

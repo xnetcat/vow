@@ -52,8 +52,8 @@ proc main() -> i64 {
     },
   };
   let ns = 60000000;
-  let t = task.new_for(ns);
   let from = time.monotonic();
+  let t = task.new_for(ns);
   let code = match net.accept_until(l, t) {
     ok(h) => {
       io.close(h);
@@ -76,8 +76,8 @@ proc main() -> i64 {
       code
     },
   };
-  let t = task.new_for(ns);
   let from = time.monotonic();
+  let t = task.new_for(ns);
   let code = match task.ready(t, s, false, 0) {
     ok => 0,
     error(code) => code,

@@ -523,12 +523,75 @@ fn the_outside_world_of_two() {
 #[test]
 fn nothing_is_left_with_the_host() {
     let p = program("crates/cli/tests/outside/given_back.vow");
-    if hosts_of_two().is_empty() {
+    // Only this host can be told how many it may hold.
+    let Some(wasmtime) = std::env::var_os("VOW_WASMTIME") else {
+        println!("skipped: VOW_WASMTIME is not set");
         return;
-    }
+    };
     let dir = Dir::new("given-back");
-    let mut c = Command::new(std::env::var_os("VOW_WASMTIME").expect("wasmtime"));
+    let mut c = Command::new(wasmtime);
     c.args(["run", "--allow-precompiled", "--dir", ".", "-S", "inherit-network,max-resources=20", "-S", "max-component-handles=20"]);
     let ran = run(c.arg(p.build(Target::Wasmtime)).current_dir(&dir.0), b"");
     assert_eq!((ran.status, ran.text()), (Some(0), "500"), "{}", String::from_utf8_lossy(&ran.stderr));
+}
+
+/// Files used for something else than what they were opened for, two handles that append to one file, places that not every host can say, and handles
+/// that are no files.
+#[test]
+fn what_a_file_was_opened_for() {
+    let want = "log: from-a B from-a B from-a B \ncut: 0\nlog: from+a+b\nappend: error 9\nwrite: 0\nto write: error 9\nfar: 22\nlarge: 27\nwrite: 0\n\
+                far: startx\nto read: 9\nresize: 22\nentries of a file: error 20\ndirectory: error 21\ndirectory at 3: error 21\nentries: true\n\
+                to a directory: 9\nentries of a text: error 20\nto a text: 9\nentries of the input: error 20\nnew: hello\n";
+    let own = if cfg!(target_os = "linux") { vec![Target::Native] } else { vec![] };
+    for target in own.into_iter().chain(hosts_of_two()) {
+        let dir = Dir::new(&format!("modes-{target:?}"));
+        let ran = program("crates/cli/tests/outside/modes.vow").run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// A wait for standard input ends when it should, although a host may say at once that there is something, and what came is read afterwards.
+#[test]
+fn a_deadline_for_the_input() {
+    use std::io::Write;
+    let text = "import \"std/task.vow\";\nproc main() -> i64 {\n  let ok(h) = io.stdin() else { error(code) => code };\n  \
+                let from = time.monotonic();\n  let k = task.new_for(200000000);\n  \
+                let first = match task.ready(k, h, false, 0) { ok => 0, error(code) => code };\n  \
+                print_line($\"{first} {200000000 <= time.monotonic() - from}\");\n  task.drop(k);\n  let k = task.new_for(60000000000);\n  \
+                let second = match task.ready(k, h, false, 0) { ok => 0, error(code) => code };\n  task.drop(k);\n  \
+                match io.read_all(h) {\n    ok(s) => { print_line($\"{second} {s}\"); Str.drop(s) },\n    error(code) => print_line($\"error {code}\"),\n  };\n  \
+                io.close(h);\n  0\n}\n";
+    let p = source("quiet.vow", text);
+    let dir = Dir::new("quiet");
+    for target in hosts_of_two() {
+        let mut command = with(p, target, ".=.");
+        let pipe = std::process::Stdio::piped;
+        let mut child = command.current_dir(&dir.0).stdin(pipe()).stdout(pipe()).stderr(pipe()).spawn().expect("start");
+        let mut to = child.stdin.take().expect("stdin");
+        // It has given up by then, also on a slow machine, or it would say 0.
+        let mut from = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut from, &mut line).expect("read");
+        assert_eq!(line, "125 true\n", "{target:?}");
+        to.write_all(b"late").expect("write");
+        drop(to);
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut from, &mut rest).expect("read");
+        assert_eq!((&*rest, child.wait().expect("wait").code()), ("0 late\n", Some(0)), "{target:?}");
+    }
+}
+
+/// A pipe leads to another program, and there is none: the public call says so. The one behind a token is not that of a program.
+#[test]
+fn there_are_no_pipes() {
+    let text = "import \"std/process.vow\";\nimport \"std/task.vow\";\nproc main() -> i64 {\n  let t = task.new_for(1000000);\n  \
+                task.wait(t);\n  task.drop(t);\n  match process.pipe_once(Bytes.new(8, 0)) {\n    \
+                ok(b, r, w) => { Bytes.drop(b); io.close(r); io.close(w); print_line(\"there\") },\n    \
+                error(b, code) => { Bytes.drop(b); print_line($\"error {code}\") },\n  };\n  0\n}\n";
+    let p = source("pipes.vow", text);
+    let dir = Dir::new("pipes");
+    for target in hosts_of_two() {
+        let ran = run(with(p, target, "").current_dir(&dir.0), b"");
+        assert_eq!((ran.text(), ran.status), ("error 38\n", Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
 }
