@@ -169,7 +169,8 @@ fn every_lowering_code_has_a_rejected_program() {
         let tmp = TempDir::new("rejected");
         for (target, _) in vow_cli::Target::ALL {
             let out_file = tmp.path("out");
-            if code == "E3060" && ["wasi", "component"].contains(&target) {
+            // These have no threads at all, which is another error.
+            if code == "E3060" && ["wasi", "wasi2", "component"].contains(&target) {
                 continue;
             }
             // Only a page must not wait, and only an export of WebAssembly cannot test every condition
