@@ -132,8 +132,9 @@ The operators are those of `f64`, by the type of the first operand. A literal is
 functions of `std/math.vow`: `f32.of(math.sin(f32.to_f64(a)))` can be the neighbour of the nearest `f32`. A literal in a program is read as an `f64` and then
 rounded, which can differ from the nearest `f32` when it has more than 16 digits. `f32.parse` does not have this.
 
-**Time.** Loops over an `Array(f32, n)` become vector loops with 4 or 8 floats at once, like those over `F32s(n)` ([`VECTORS.md`](VECTORS.md)). Everywhere else each operation is one on
-64 bits with a conversion on both sides: a sum in which each step waits for the last one takes about three times as long as with `f64`.
+**Time.** Loops over an `Array(f32, n)` become vector loops with 4 or 8 floats at once, like those over `F32s(n)` ([`VECTORS.md`](VECTORS.md)). Everywhere else
+`+.`, `-.`, `*.`, `/.`, `f32.sqrt`, `f32.min` and `f32.max` are one instruction for 32 bits on x86-64 and ARM64, and take as long as those of `f64`. A parameter and a result of a function that stays
+a function of its own, and a comparison, are converted to 64 bits. In WebAssembly each operation is one on 64 bits with a conversion on both sides.
 
 `f32` is a data type of the library, `{ exact(value: f64, ghost rounded: Eq(f64, F32s.round(value), value)) }`, and nothing is trusted for it but `F32s.round`, which was there before.
 In a variable it is an `f64`. A field takes 4 bytes because of the proof in it: any type with an `f64` and such a proof about it is stored in this way.

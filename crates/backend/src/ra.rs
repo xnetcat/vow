@@ -421,10 +421,11 @@ fn clobbers(i: &Inst, m: &Machine, calls: &dyn Fn(&Inst) -> Set) -> (Set, Until)
     match i {
         _ if m.arm64 => a64low::clobbers(i, calls),
         Inst::FBin { op: FBinOp::Min | FBinOp::Max, .. } | Inst::FUn { op: FUnOp::Nearest, .. } => (1 << FTEMP, Until::End),
+        Inst::Single { op, .. } if op.twice() => (1 << FTEMP, Until::End),
         Inst::FUn { op: FUnOp::Floor | FUnOp::Ceil | FUnOp::Trunc, .. } => (1 << FTEMP | 1 << RAX, Until::End),
         Inst::Bin { op, b: Op::V(_), .. } if op.is_shift() => (1 << RCX, Until::End),
         Inst::Fits { op, .. } if *op != BinOp::Sub => (1 << RAX, Until::Clobber),
-        Inst::Div { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
+        Inst::Div { .. } | Inst::DivWide { .. } | Inst::MulHi { .. } | Inst::MulHigh { .. } => (1 << RAX | 1 << RDX, Until::Clobber),
         Inst::Call { .. } | Inst::Rt { .. } | Inst::Vector { .. } => (calls(i), Until::Clobber),
         Inst::StoreAs { elem: Elem::F32, .. } => (1 << FTEMP, Until::Clobber),
         Inst::Wide { op: WideOp::Float(FBinOp::Min | FBinOp::Max) | WideOp::Join(Kind::Int) | WideOp::Lane(Kind::Int, 1), .. } => {
@@ -584,6 +585,14 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
                         hint(Op::V(*dst), Hint::Same(*x));
                     }
                 }
+                Inst::Single { op, dst, a, b } => {
+                    for (o, tied) in [(a, true), (b, op.commutes())] {
+                        if let (Op::V(x), true) = (o, tied) {
+                            hint(*o, Hint::Same(*dst));
+                            hint(Op::V(*dst), Hint::Same(*x));
+                        }
+                    }
+                }
                 Inst::Wide { op, dst, a, b } => {
                     for (o, tied) in [(a, true), (b, op.commutes())] {
                         if let (Op::V(x), true) = (o, tied) {
@@ -611,6 +620,11 @@ pub(crate) fn allocate(f: &Fun, cfg: &Cfg, order: &[B], freq: &[u64], m: &'stati
                 Inst::Div { rem, dst, a, .. } => {
                     hint(*a, Hint::Reg(RAX));
                     hint(Op::V(*dst), Hint::Reg(if *rem { RDX } else { RAX }));
+                }
+                Inst::DivWide { dst, high, low, .. } => {
+                    hint(*high, Hint::Reg(RDX));
+                    hint(*low, Hint::Reg(RAX));
+                    hint(Op::V(*dst), Hint::Reg(RAX));
                 }
                 Inst::MulHi { dst, .. } => hint(Op::V(*dst), Hint::Reg(RDX)),
                 Inst::MulHigh { dst, a, .. } => {

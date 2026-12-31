@@ -87,6 +87,26 @@ fn vectors_of_16_bytes() {
     }
 }
 
+/// `u64.quotient` is the instruction `div` on x86-64, which the backend finds by the name (`crates/backend/src/wide.rs`): nothing of its body
+/// is left there. That both give the same is what `widths.vow` says, whose numbers are Python's, as WebAssembly and the interpreter run the body.
+#[test]
+fn the_quotient_of_128_bits_is_one_instruction() {
+    let text =
+        "import \"std/i128.vow\";\nimport \"std/option.vow\";\nimport \"std/time.vow\";\nproc main() -> i64 {\n  let n = time.now();\n  \
+                if n != 0 { option.or(i128.mul_div(n *% 6364136223846793005, n +% 97000000679, n), 0) } else { 0 }\n}\n";
+    let program = lowered(text.into());
+    let mut other = program.clone();
+    other.funcs.iter_mut().find(|f| f.name == "u64.quotient").expect("the function").name = "another".into();
+    // `div` of a register, with 64 bits.
+    let divides = |p: &vow_ir::Program| {
+        let code = vow_backend::emit_native(p, &vow_backend::Options::default(), vow_backend::Target::X86_64Linux).expect("builds");
+        let there = code.windows(3).filter(|w| matches!(w[0], 0x48 | 0x49) && w[1] == 0xF7 && w[2] & 0xF8 == 0xF0).count();
+        (there, code.len())
+    };
+    let (with, without) = (divides(&program), divides(&other));
+    assert!(with.0 > without.0 && with.1 + 200 < without.1, "{with:?} {without:?}");
+}
+
 /// The table goes by names, so a program must not have a function with one of them.
 #[test]
 fn nobody_else_has_these_names() {

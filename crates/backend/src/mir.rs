@@ -28,6 +28,7 @@ pub(crate) use crate::layout::Class;
 use crate::layout::Layout;
 use crate::range::calls::Given;
 use crate::simd::lanewise::{self, Lanewise};
+use crate::single::SingleOp;
 use crate::vector::Kernel;
 use crate::x86par::{self, Records, Routine};
 use crate::BackendError;
@@ -433,6 +434,13 @@ pub(crate) enum Inst {
         a: Op,
         b: Op,
     },
+    /// `(high * 2^64 + low) / by` without the fraction, all without sign, where `high < by` (x86-64 only).
+    DivWide {
+        dst: V,
+        high: Op,
+        low: Op,
+        by: Op,
+    },
     /// How many zeros are below the lowest bit of `a` that is set. For 0 it is 64 if `zero`; otherwise `a` is
     /// not 0 where the result is used, and what comes out for 0 is any number.
     Ctz {
@@ -615,6 +623,13 @@ pub(crate) enum Inst {
         dst: V,
         args: [Op; 3],
     },
+    /// An operation on floats of 32 bits (`single.rs`, just before registers are given out). Pure.
+    Single {
+        op: SingleOp,
+        dst: V,
+        a: Op,
+        b: Op,
+    },
 }
 
 /// What an [`Inst::Wide`] does. The two numbers of a pair are called lanes, and lane 0 is the
@@ -688,6 +703,8 @@ pub(crate) enum Elem {
     Pair,
     /// Two pairs, for a [`Class::Quad`].
     Quad,
+    /// The lowest 32 bits of a register for floats, whose other bits mean nothing (`single.rs`).
+    Single,
     /// A word that is a length (`PrimOp::LoadLen`), from 0 to [`vow_ir::MAX_LEN`]. Only until the tests of sums are looked at:
     /// [`crate::range::plain_lengths`] makes ordinary loads of them, so that the emitters do not see them.
     Length,
@@ -698,7 +715,7 @@ impl Elem {
         match self {
             Elem::U8 | Elem::I8 => 1,
             Elem::U16 | Elem::I16 => 2,
-            Elem::U32 | Elem::I32 | Elem::F32 => 4,
+            Elem::U32 | Elem::I32 | Elem::F32 | Elem::Single => 4,
             Elem::Word | Elem::Length => 8,
             Elem::Pair => 16,
             Elem::Quad => 32,
@@ -708,7 +725,7 @@ impl Elem {
     /// What is loaded or stored by [`Inst::LoadAs`] and [`Inst::StoreAs`].
     pub(crate) fn class(self) -> Class {
         match self {
-            Elem::F32 => Class::Float,
+            Elem::F32 | Elem::Single => Class::Float,
             Elem::Pair => Class::Pair,
             Elem::Quad => Class::Quad,
             _ => Class::Int,
@@ -748,7 +765,7 @@ impl Elem {
             Elem::I16 => (i16::MIN.into(), i16::MAX.into()),
             Elem::I32 => (i32::MIN.into(), i32::MAX.into()),
             Elem::Length => (0, vow_ir::MAX_LEN),
-            Elem::F32 | Elem::Word | Elem::Pair | Elem::Quad => (i64::MIN, i64::MAX),
+            Elem::F32 | Elem::Single | Elem::Word | Elem::Pair | Elem::Quad => (i64::MIN, i64::MAX),
         }
     }
 }
@@ -802,6 +819,11 @@ impl Inst {
             Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => {
                 f(*a, Until::Start, true);
                 f(*b, Until::Clobber, true);
+            }
+            Inst::DivWide { high, low, by, .. } => {
+                f(*high, Until::Start, true);
+                f(*low, Until::Start, true);
+                f(*by, Until::Clobber, true);
             }
             Inst::MulHi { a, .. } => f(*a, Until::Clobber, true),
             Inst::Ctz { a, .. } => f(*a, Until::Start, true),
@@ -881,6 +903,12 @@ impl Inst {
                 f(*b, if one && (op.commutes() || a == b) { Until::Start } else { Until::End }, false);
                 f(*c, Until::End, false);
             }
+            Inst::Single { op, a, b, .. } => {
+                f(*a, if op.twice() { Until::End } else { Until::Start }, true);
+                if op.two() {
+                    f(*b, if !op.twice() && (op.commutes() || a == b) { Until::Start } else { Until::End }, true);
+                }
+            }
         }
     }
 
@@ -904,9 +932,15 @@ impl Inst {
             | Inst::Exact { a, b, .. }
             | Inst::Div { a, b, .. }
             | Inst::MulHigh { a, b, .. }
-            | Inst::Wide { a, b, .. } => {
+            | Inst::Wide { a, b, .. }
+            | Inst::Single { a, b, .. } => {
                 f(a);
                 f(b);
+            }
+            Inst::DivWide { high, low, by, .. } => {
+                f(high);
+                f(low);
+                f(by);
             }
             Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => f(a),
             Inst::Lea { addr: a, .. } | Inst::Load { addr: a, .. } | Inst::LoadAs { addr: a, .. } | Inst::LoadShared { addr: a, .. } => {
@@ -971,6 +1005,7 @@ impl Inst {
             Inst::Bin { dst, .. }
             | Inst::Exact { dst, .. }
             | Inst::Div { dst, .. }
+            | Inst::DivWide { dst, .. }
             | Inst::MulHi { dst, .. }
             | Inst::MulHigh { dst, .. }
             | Inst::Ctz { dst, .. }
@@ -993,6 +1028,7 @@ impl Inst {
             | Inst::Wide { dst, .. }
             | Inst::Arm { dst, .. }
             | Inst::Lanes { dst, .. }
+            | Inst::Single { dst, .. }
             | Inst::MemSize { dst } => Some(*dst),
             Inst::Store { .. }
             | Inst::StoreAs { .. }
@@ -1011,6 +1047,7 @@ impl Inst {
             Inst::Bin { dst, .. }
             | Inst::Exact { dst, .. }
             | Inst::Div { dst, .. }
+            | Inst::DivWide { dst, .. }
             | Inst::MulHi { dst, .. }
             | Inst::MulHigh { dst, .. }
             | Inst::Ctz { dst, .. }
@@ -1033,6 +1070,7 @@ impl Inst {
             | Inst::Wide { dst, .. }
             | Inst::Arm { dst, .. }
             | Inst::Lanes { dst, .. }
+            | Inst::Single { dst, .. }
             | Inst::MemSize { dst } => f(dst),
             Inst::Store { .. }
             | Inst::StoreAs { .. }
@@ -1065,6 +1103,7 @@ impl Inst {
             | Inst::Wide { .. }
             | Inst::Arm { .. }
             | Inst::Lanes { .. }
+            | Inst::Single { .. }
             | Inst::Copy { .. } => true,
             Inst::Div { b, .. } => matches!(b, Op::I(k) if *k != 0),
             _ => false,
@@ -1255,6 +1294,8 @@ pub(crate) struct Fun {
     /// Results of divisions by a variable whose operands both are in 0..2^32. This holds at the division, which
     /// is not moved to where less is known; a copy of it under another name is not here.
     pub(crate) narrow: Vec<V>,
+    /// Results of loads of a length, for `lengths.rs`. A copy of a load is not here.
+    pub(crate) lengths: Vec<V>,
 }
 
 impl Fun {
@@ -2044,6 +2085,7 @@ impl Builder<'_> {
             PrimOp::Own => Inst::Own { dst },
             PrimOp::Secret(word) => Inst::Secret { dst, word },
             PrimOp::MulHigh => Inst::MulHigh { dst, a: a[0], b: a[1] },
+            PrimOp::DivWide => Inst::DivWide { dst, high: a[0], low: a[1], by: a[2] },
             PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => {
                 let op = match op {
                     PrimOp::AddOrStop => BinOp::Add,
@@ -2528,6 +2570,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::Bin { a, b, .. } | Inst::Exact { a, b, .. } | Inst::Div { a, b, .. } | Inst::MulHigh { a, b, .. } => {
             is(a, Int) && is(b, Int) && dst(Int)
         }
+        Inst::DivWide { high, low, by, .. } => is(high, Int) && is(low, Int) && is(by, Int) && dst(Int),
         Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => is(a, Int) && dst(Int),
         Inst::Lea { addr: a, .. } => addr(a) && dst(Int),
         Inst::Set { cond, .. } => cond_classed(f, cond) && dst(Int),
@@ -2548,6 +2591,7 @@ fn well_classed(f: &Fun, i: &Inst) -> bool {
         Inst::Rt { args, ret, .. } => args.iter().all(|a| is(a, Int)) && ret.is_none_or(|r| f.class(r) == Int),
         Inst::FBin { a, b, .. } => is(a, Float) && is(b, Float) && dst(Float),
         Inst::FUn { a, .. } => is(a, Float) && dst(Float),
+        Inst::Single { a, b, .. } => is(a, Float) && is(b, Float) && dst(Float),
         Inst::Conv { op, a, .. } => is(a, op.classes().0) && dst(op.classes().1),
         Inst::FConst { .. } => dst(Float),
         Inst::FBinMem { a, addr: m, .. } => is(a, Float) && addr(m) && dst(Float),

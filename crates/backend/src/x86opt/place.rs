@@ -28,9 +28,12 @@ pub(super) fn turn_loops(f: &Fun, cfg: &Cfg, freq: &[u64], order: &mut [B]) {
     }
     for (l, lp) in cfg.loops.iter().enumerate().filter(|(l, _)| innermost[*l]) {
         let first = place[lp.header as usize];
-        let end = first + lp.blocks.len();
         let inside = |b: B| cfg.in_loop(b, l as u32);
-        if lp.header == 0 || end > order.len() || !order[first..end].iter().all(|b| inside(*b)) {
+        // Blocks of the loop that seldom run may stand at the end of the function.
+        let n = order[first..].iter().take_while(|b| inside(**b)).count();
+        let end = first + n;
+        let far = lp.blocks.iter().filter(|b| place[**b as usize] >= end);
+        if lp.header == 0 || n < lp.blocks.len() && far.map(|b| freq[*b as usize]).max() > Some(freq[lp.header as usize] / 8) {
             continue;
         }
         let last = order[end - 1];
@@ -38,8 +41,8 @@ pub(super) fn turn_loops(f: &Fun, cfg: &Cfg, freq: &[u64], order: &mut [B]) {
             continue;
         }
         let order = &mut order[first..];
-        if !end_first(f, cfg, freq, l as u32, order, lp.blocks.len()) {
-            test_last(f, cfg, freq, l as u32, order, lp.blocks.len());
+        if !end_first(f, cfg, freq, l as u32, order, n) {
+            test_last(f, cfg, freq, l as u32, order, n);
         }
     }
 }

@@ -1505,7 +1505,12 @@ impl<'a> Follower<'a> {
         for (v, place) in i.results.iter().zip(&p.results) {
             let words = 0..self.words(Arg::Value(*v));
             match *place {
-                Place::Reg(r) if words.end == 1 && made.every >> r & 1 == 1 && made.shape(r) != Shape::Whole => {
+                Place::Reg(r)
+                    if words.end == 1
+                        && made.every >> r & 1 == 1
+                        && made.shape(r) != Shape::Whole
+                        && !(made.shape(r) == Shape::Single && i.meaning.short()) =>
+                {
                     return Err(format!("what it leaves in {} is not a whole word yet", register(self.p.image.arch, r)));
                 }
                 Place::Reg(r) if made.every >> r & 1 == 1 => {

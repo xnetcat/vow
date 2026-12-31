@@ -443,6 +443,9 @@ pub enum PrimOp {
     /// `(I64, I64) -> I64`: the high 64 bits of the 128-bit product of the two numbers without
     /// sign
     MulHigh,
+    /// `(high: I64, low: I64, d: I64) -> I64`: `(high * 2^64 + low) / d` without the fraction, all without sign. `high < d`, so it is below 2^64.
+    /// Only x86-64 has it, and only the backend makes one.
+    DivWide,
     /// `(addr: I64) -> I64`: as `Load64`, of a word at a multiple of 8 that another thread may
     /// be writing with `StoreWord`
     LoadWord,
@@ -467,6 +470,16 @@ pub enum PrimOp {
 
 /// The most elements that a block of memory holds, each of a byte or more: no program gets a larger block than that.
 pub const MAX_LEN: i64 = 1 << 40;
+
+/// The function that makes room in a text that is full, and the beginning of the names of those that do it for vectors.
+pub const STR_GROW: &str = "rt.str_grow";
+pub const VEC_GROW: &str = "Vec.grow";
+
+/// Whether the function of this name makes room in a container that is full. A program calls it seldom and from loops that fill
+/// one, so the code generators leave it a function: as a part of the loop it would take the registers of what runs in every turn.
+pub fn makes_room(name: &str) -> bool {
+    name == STR_GROW || name.strip_prefix(VEC_GROW).is_some_and(|n| n.is_empty() || n.starts_with('.'))
+}
 
 /// How many words the secret of a process has.
 pub const SECRET_WORDS: u8 = 5;

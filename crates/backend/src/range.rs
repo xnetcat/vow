@@ -306,11 +306,12 @@ pub(crate) fn drop_checks(f: &mut Fun, written: bool) -> bool {
     !found.is_empty() || !ways.is_empty()
 }
 
-/// Makes ordinary loads of those of lengths, once nobody asks any more between which numbers they lie.
+/// Makes ordinary loads of those of lengths, once nobody asks any more between which numbers they lie. `f.lengths` keeps which.
 pub(crate) fn plain_lengths(f: &mut Fun) {
     for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
         if let Inst::LoadAs { elem: Elem::Length, dst, addr } = *i {
             *i = Inst::Load { wide: true, dst, addr };
+            f.lengths.push(dst);
         }
     }
 }

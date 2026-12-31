@@ -17,3 +17,106 @@ proc test.an_index_that_is_none() -> Bool {
     && nth_is(-9223372036854775808, "other") && nth_is(-9223372036854775807, "other")
     && nth_is(9223372036854775807, "other")
 }
+
+// ----- Numbers -----
+
+fn zeros(s: Str, n: i64) -> Str decreases n {
+  if 0 < n { zeros(Str.push(s, '0'), n - 1) } else { s }
+}
+
+// Whether `n` is written as `Str.from_i64` does it, which goes from the last digit to the first, behind texts of several lengths, and
+// read again, also with zeros in front of it.
+proc there_and_back(n: i64) -> Bool {
+  let want = Str.from_i64(n);
+  let digits = if n < 0 { text.slice(want, 1, Str.len(want)) } else { Str.clone(want) };
+  let good = for k in 0..10 with good: Bool = true {
+    let whole = Str.concat(zeros("", k), want);
+    let got = std.push_i64(zeros("", k), n);
+    let same = Str.eq(got, whole);
+    Str.drop(got);
+    Str.drop(whole);
+    let t = Str.concat(zeros(if n < 0 { "-" } else { "" }, 3 * k), digits);
+    let back = match text.parse_i64(t) {
+      some(m) => m == n,
+      none => false,
+    };
+    Str.drop(t);
+    good && same && back
+  };
+  Str.drop(digits);
+  Str.drop(want);
+  good
+}
+
+type Pair { of(n: i64, good: Bool) }
+
+// The numbers on both sides of each power of ten and of two, and of -(2^63), where they start again.
+proc test.numbers_at_the_borders_are_written_and_read() -> Bool {
+  let tens = for k in 0..19 with r: Pair = Pair.of(1, true) {
+    let of(p, good) = r;
+    let now = for d in - 2..3 with good: Bool = good {
+      let a = there_and_back(p +% d);
+      let b = there_and_back(0 -% p +% d);
+      good && a && b
+    };
+    Pair.of(p *% 10, now)
+  };
+  let of(_, good) = tens;
+  for k in 0..64 with good: Bool = good {
+    for d in - 2..3 with good: Bool = good {
+      let a = there_and_back(i64.shl(1, k) +% d);
+      good && a
+    }
+  }
+}
+
+proc test.numbers_of_every_length_are_written_and_read() -> Bool {
+  let of(_, good) = for i in 0..4000 with r: Pair = Pair.of(88172645463325252, true) {
+    let of(x, good) = r;
+    let now = there_and_back(i64.shr_s(x, i64.and(i, 63)));
+    Pair.of(x *% 6364136223846793005 +% 1442695040888963407, good && now)
+  };
+  good
+}
+
+fn refused(ref s: Str) -> Bool {
+  match text.parse_i64(s) {
+    some(_) => false,
+    none => true,
+  }
+}
+
+// A byte that is no digit is found at every place of a text of every length.
+proc test.a_byte_that_is_no_digit_is_found() -> Bool {
+  for n in 1..26 with good: Bool = true {
+    for at in 0..n with good: Bool = good {
+      for b in 0..256 with good: Bool = good {
+        let s = text.push_byte(zeros("", at), b);
+        let t = zeros(s, n - 1 - at);
+        let found = refused(t);
+        Str.drop(t);
+        let wanted = !(48 <= b && b < 58) && !(b == '-' && at == 0 && 1 < n);
+        // The digit may make a number that is too large.
+        good && (found == wanted || 48 < b && b < 58 && 18 <= n - 1 - at)
+      }
+    }
+  }
+}
+
+proc test.numbers_that_do_not_fit_are_refused() -> Bool {
+  let all = text.split(
+    "9223372036854775808 -9223372036854775809 9223372036854775810 9223372036900000000 9223372036955775808 9223372037000000000 10000000000000000000 18446744073709551616 18446744073709551617 -18446744073709551616 99999999999999999999 100000000000000000000000000000001 340282366920938463463374607431768211456 - -- --1 -+1 +1 1- 12345678- -12345678- 1234567812345678x",
+    " "
+  );
+  let good = for i in 0..text.length(all) with good: Bool = true {
+    let t = text.nth(all, i, "");
+    let no = refused(t);
+    Str.drop(t);
+    good && no
+  };
+  text.drop_list(all);
+  let empty = refused("");
+  let fits = there_and_back(9223372036854775807);
+  let least = there_and_back(-9223372036854775808);
+  good && empty && fits && least
+}

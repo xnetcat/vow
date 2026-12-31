@@ -14,7 +14,7 @@
 //! A count the host gives is checked against the number asked for before the `ok` that says
 //! it is not larger is made, so that promise rests on no host.
 
-use crate::rt::{add, call, if_, int, le, load, lt, prim, store, sub, Fb, FnTable, STR_BYTES};
+use crate::rt::{add, call, if_, int, le, len_of, load, lt, prim, store, sub, Fb, FnTable, STR_BYTES};
 use crate::{ArgPos, Cx, LResult, Lowerer, Rt};
 use vow_core::{Diag, ExternDecl, Mult, Span, TermRef};
 use vow_ir::{Expr, FuncId, PrimOp, SysOp, Ty, FIRST_HANDLE, GET_LOCK, LINK_ITSELF, NONBLOCK, SET_LOCK};
@@ -362,7 +362,7 @@ impl Lowerer<'_> {
                     return Ok(call(l.fns.str_with_cap(), vec![some]));
                 }
                 PushWord => {
-                    return Ok(cx.bind(load(v[0].clone()), |cx, len| {
+                    return Ok(cx.bind(len_of(v[0].clone()), |cx, len| {
                         let need = add(len.clone(), int(8));
                         cx.bind(l.fns.str_reserve(v[0].clone(), need.clone()), |cx, s| {
                             let longer = cx.seq(store(s.clone(), need), s.clone());
@@ -379,7 +379,7 @@ impl Lowerer<'_> {
                 }
                 Number => return Ok(v[0].clone()),
                 How::Secret(k) => return Ok(prim(PrimOp::Secret(k), vec![])),
-                Tail => return Ok(cx.bind(load(v[0].clone()), |_, len| tail(&v[0], &len))),
+                Tail => return Ok(cx.bind(len_of(v[0].clone()), |_, len| tail(&v[0], &len))),
                 Common => {
                     let f = l.fns.common();
                     return Ok(call(f, vec![data(&v[0], v[1].clone()), data(&v[2], v[3].clone()), int(0), v[4].clone()]));
