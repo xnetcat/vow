@@ -396,8 +396,8 @@ fn jpeg.refine(
     // A new number that found no place is one too many.
     jpeg.Block.block(b, if new != 0 { -7 } else { p }, if 0 < left { left - 1 } else { 0 })
   } else {
-    let w = jpeg.peek(d, p);
     if skip == -1 {
+      let w = jpeg.peek(d, p);
       let e = jpeg.symbol(t, h, w);
       let len = i64.and(e, 31);
       let run = i64.and(i64.shr_u(e, 9), 15);
@@ -417,7 +417,7 @@ fn jpeg.refine(
       let i = at + jpeg.place(k);
       let v = b[i];
       if v != 0 {
-        let more = w < 0 && i64.and(if v < 0 { -v } else { v }, bit) == 0;
+        let more = jpeg.peek(d, p) < 0 && i64.and(if v < 0 { -v } else { v }, bit) == 0;
         let b = if more {
           I16s.set(b, i, jpeg.wrap(if v < 0 { v - bit } else { v + bit }))
         } else {
@@ -849,6 +849,17 @@ fn jpeg.clear(ghost n: i64, b: I16s(n), i: i64, left: i64) -> I16s(n)
   }
 }
 
+// Whether all numbers of a block but the first are 0.
+fn jpeg.has_nothing(ghost n: i64, ref b: I16s(n), at: i64) -> Bool where 0 <= at && at <= n - 64 {
+  let x = simd32.i16x16.or(
+    simd32.i16x16.or(
+      simd32.i16x16.with_lane(simd32.i16x16.load(b, at), 0, 0), simd32.i16x16.load(b, at + 16)
+    ),
+    simd32.i16x16.or(simd32.i16x16.load(b, at + 32), simd32.i16x16.load(b, at + 48))
+  );
+  simd32.i16x16.bits(simd32.i16x16.eq(x, simd32.i16x16.splat(0))) == 65535
+}
+
 // One block of a progressive scan.
 fn jpeg.step(
   ref d: Str, ref t: jpeg.Tables, ref c: jpeg.Scan, k: i64, first: i64, others: i64, ghost n: i64,
@@ -875,7 +886,9 @@ fn jpeg.step(
     jpeg.Block.block(b, -10, 0)
   } else if c.again {
     let skip = if 0 < x.left { -2 } else { -1 };
-    if from <= 64 {
+    if 0 < x.left && jpeg.has_nothing(n, b, at) {
+      jpeg.Block.block(b, p, x.left - 1)
+    } else if from <= 64 {
       jpeg.refine(d, p, t, others, n, b, at, from, end, i64.shl(1, low), skip, 0, x.left)
     } else {
       jpeg.Block.block(b, -10, 0)
@@ -1380,8 +1393,8 @@ fn jpeg.begin(ref s: Str, i: i64, t: jpeg.Tables) -> jpeg.Begun
   let n = jpeg.two(s, j);
   if kind < 0 {
     jpeg.fails(t, -kind)
-  } else if kind == 1 && i < j && j <= Str.len(s) {
-    // A marker alone, which means nothing here.
+  } else if (kind == 1 || i64.and(kind, 0xf8) == 0xd0) && i < j && j <= Str.len(s) {
+    // A marker alone, or one for a restart, which mean nothing here.
     jpeg.begin(s, j, t)
   } else if j < i || Str.len(s) - j < 2 || n < 2 || Str.len(s) - j < n {
     jpeg.fails(t, if n < 2 && 2 <= Str.len(s) - j { 3 } else { 2 })

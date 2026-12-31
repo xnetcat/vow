@@ -81,7 +81,7 @@ proc vsed.start(x: vsed.Script, o: vsed.Options, how: vsed.How, names: vec.Vec(S
     let r = for i in 0..vec.len(p.files) with r: vsed.Opened = vsed.Opened.opened(vec.new(), 0) {
       let opened(outs, status) = r;
       let h = if i == 0 {
-        if o.edit { io.stdout() } else { io.Open.error(0) }
+        if o.edit && vsed.writes_to(p, 0) { io.stdout() } else { io.Open.error(0) }
       } else if i == 1 {
         if 2 < vec.len(p.files) || o.edit { io.Open.error(0) } else { io.stderr() }
       } else {

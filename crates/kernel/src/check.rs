@@ -2422,6 +2422,9 @@ impl<'g> Checker<'g> {
         if proved(self, &known).is_none() || goals.iter().all(|g| self.proved_computed(&known, g, true)) {
             return Ok(laws);
         }
+        // The laws can prove one of the goals, and the message is about one that they do not.
+        let open = |g: &&V| !self.proved_computed(&known, g, true) && !self.folding(ctx, || self.proved_computed(&known, g, true));
+        let failed = goals.iter().find(open).unwrap_or(failed);
         let d = Diag::new(code, span, message);
         let d = [(next, "<", now), (&Rc::new(Val::Int(0)), "<=", next)]
             .into_iter()

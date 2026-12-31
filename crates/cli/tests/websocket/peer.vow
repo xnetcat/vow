@@ -89,19 +89,22 @@ proc peer.push(s: websocket.Sender, name: i64) {
         time.sleep(1000000);
         continue(i + 1)
       },
-      error(code) => break(peer.ended("pushed until", code)),
+      error(code) => {
+        io.eprint_line($"thread {name} sent {i}.");
+        break(peer.ended("pushed until", code))
+      },
     }
   }
   websocket.drop_sender(s)
 }
 
-proc peer.pushes(c: websocket.Conn(true), ref seen: shared.Cell(i64)) {
+proc peer.pushes(c: websocket.Conn(true), pieces: Bool, ref seen: shared.Cell(i64)) {
   match websocket.sender(c) {
     error(code) => peer.ended("no sender", code),
     ok(c, s) => {
       spawn peer.push(websocket.clone_sender(s), 1);
       spawn peer.push(s, 2);
-      peer.echo(c, false, seen)
+      peer.echo(c, pieces, seen)
     },
   }
 }
@@ -137,7 +140,9 @@ proc peer.talk(seen: peer.Seen(), ref path: Str, c: websocket.Conn(true)) -> htt
   if Str.eq(path, "/pieces") {
     peer.echo(c, true, seen)
   } else if Str.eq(path, "/push") {
-    peer.pushes(c, seen)
+    peer.pushes(c, false, seen)
+  } else if Str.eq(path, "/mixed") {
+    peer.pushes(c, true, seen)
   } else if Str.eq(path, "/leave") {
     peer.leaves(c)
   } else {

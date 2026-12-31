@@ -358,6 +358,7 @@ pub static STD_MODULES: &[(&str, &str)] = &[
     ("laws/encoding.vow", include_str!("../../../std/laws/encoding.vow")),
     ("laws/bigmul.vow", include_str!("../../../std/laws/bigmul.vow")),
     ("laws/bigdiv.vow", include_str!("../../../std/laws/bigdiv.vow")),
+    ("laws/sorted.vow", include_str!("../../../std/laws/sorted.vow")),
     ("crypto/ct.vow", include_str!("../../../std/crypto/ct.vow")),
     ("crypto/sha2.vow", include_str!("../../../std/crypto/sha2.vow")),
     ("crypto/sha1.vow", include_str!("../../../std/crypto/sha1.vow")),
@@ -722,6 +723,8 @@ pub struct Checked {
     /// What the dependencies make the program assume: their axioms (also in
     /// [`Checked::axioms`]) and `extern proc`s, by package, sorted by name.
     pub packages: Vec<PackageAssumptions>,
+    /// What runs instead of what, by a `compile fn`. Empty when something is wrong with the program.
+    pub replaced: Vec<vow_lower::Replacement>,
     /// What `derive` made in the user's files.
     pub derived: HashSet<vow_core::Name>,
     /// Where the code that is made of the program is kept, and looked for first.
@@ -938,6 +941,10 @@ pub fn check_loaded(checker: Box<dyn DeclChecker>, loaded: &load::Loaded) -> Che
     let mut checked = check_parsed(checker, parsed);
     if checked.ok() {
         checked.diags = effects::check_limits(&effects::Effects::new(&checked, loaded));
+        // Of a program with errors nothing runs instead of anything.
+        if !checked.ok() {
+            checked.replaced.clear();
+        }
     }
     checked
 }
@@ -987,6 +994,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     if diags.is_empty() {
         diags.extend(check_whole(checker.env(), &own_files, &package_of, window));
     }
+    let replaced = if diags.is_empty() { vow_lower::replacements(checker.env(), &package_of) } else { Vec::new() };
     let (axioms, laws) = axioms_used(checker.env(), &own);
     let packages = packages.into_values().collect();
     Checked {
@@ -999,6 +1007,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
         user_decls: user_decls(own),
         own_files,
         packages,
+        replaced,
         derived: made,
         made_by,
         foreign,

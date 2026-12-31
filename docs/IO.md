@@ -273,7 +273,10 @@ A connection is an `io.Handle`, so everything of `io` works on it.
 - **Listening.** `net.listen(net.local(port))` listens on 127.0.0.1, which only this machine can reach, `net.any(port)` on every address. Port 0 is
   any free one, and `net.listener_address` says which. `net.accept` waits for the next connection, `net.close_listener` ends it.
 - **Limits of time.** `net.set_timeouts(h, reading, writing)` limits each single read and write; then the error is `io.timed_out()`. Set it on every
-  connection with someone you do not trust. 0 is no limit.
+  connection with someone you do not trust. 0 is no limit. A signal that comes meanwhile does not end the operation: the limit is counted once more from
+  the first signal on, and the others do not change it. So a read or `net.accept` ends within twice its limit, and a write within three times: when there is
+  room for a part of it, it waits for more with its limit again. Where several threads wait for the same listener or connection, the limit is counted once more
+  also when another one took what came.
 - **Ports** are 0 to 65535. With another number every operation is `io.invalid()`, and `net.parse_ip` gives `none`.
 - **Half closed.** `net.finish_writing(h)` tells the other side that nothing more comes, and lets it still answer.
 - **Datagrams.** `net.udp(address)`, `net.send_to`, `net.receive_from`.
@@ -421,7 +424,7 @@ proc main() -> i64 {
   one from a server, a length that is not in its shortest form, bits that nothing has given a meaning, text that is not UTF-8.
 - **Long messages.** `websocket.start`, `piece` and `done` send one in pieces.
 - **Other threads.** `websocket.sender(c)` gives a connection that reads and a `websocket.Sender` for other threads, which
-  `websocket.clone_sender` copies and `websocket.post_text` sends with. `examples/chat.vow` sends what one writes to all.
+  `websocket.clone_sender` copies and `websocket.post_text` sends with. While the connection sends a message in pieces, up to 16 MiB from them wait for its end. `examples/chat.vow` sends what one writes to all.
 - Each connection keeps a thread of `http.serve`: give it as many as there may be connections.
 - `wss://` works as `https://` does. There is no compression (`permessage-deflate`), and no WebSocket over HTTP/2.
 
