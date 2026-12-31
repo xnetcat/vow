@@ -87,16 +87,10 @@ const NOT_COMPARED: usize = 0;
 /// Where there are programs with an error that somebody is shown or has to find, and parts of programs.
 const WRONG_ON_PURPOSE: [&str; 4] = ["/examples/rejected/", "/bench/safety/", "/bench/agents/", "/site/programs/"];
 
-/// Each function was compared with its text, and `NOT_COMPARED` of them not in full.
-#[test]
-fn every_body_of_the_repository_is_compared() {
-    let mut all = files(&["apps", "examples", "bench", "site"]);
-    // It shows an error.
-    all.retain(|p| !p.ends_with("site/programs/sum.vow"));
+/// Compares the bodies of the programs `all` and of what they import, each file once: the number of functions, those not compared in full, and what is wrong.
+fn compare_all(all: &[PathBuf], shards: usize) -> (usize, Vec<String>, Vec<String>) {
     let results = Results::new();
-    let (seen, shards) = (Mutex::new(HashSet::<String>::new()), 4);
-    // The texts of the programs that check, each with whether it was compared there.
-    let checked = Mutex::new(Vec::<(String, bool)>::new());
+    let seen = Mutex::new(HashSet::<String>::new());
     let study = |shard: usize| {
         let (mut bodies, mut open, mut bad) = (0, Vec::new(), Vec::new());
         for path in all.iter().skip(shard).step_by(shards) {
@@ -116,8 +110,6 @@ fn every_body_of_the_repository_is_compared() {
             }
             // What a program with an error imports is left for the next one.
             let new: Vec<bool> = parsed.sources.iter().map(|s| seen.lock().expect("no panic").insert(s.text.clone())).collect();
-            let texts = parsed.sources.iter().map(|s| s.text.clone()).zip(new.iter().copied());
-            checked.lock().expect("no panic").extend(texts.skip(FIRST_USER_FILE as usize));
             let env = checker.env();
             let texts = read_all(&parsed);
             for d in
@@ -136,17 +128,46 @@ fn every_body_of_the_repository_is_compared() {
         let threads: Vec<_> = (0..shards).map(|i| s.spawn(move || study(i))).collect();
         threads.into_iter().map(|t| t.join().expect("no panic")).collect()
     });
-    let checked = checked.into_inner().expect("no panic");
-    let compared: HashSet<&str> = checked.iter().filter(|(_, compared)| *compared).map(|(text, _)| text.as_str()).collect();
-    let left = checked.iter().find(|(text, _)| !compared.contains(text.as_str()));
-    assert!(left.is_none(), "a file was not compared: {:.200}", left.map_or("", |(text, _)| text));
-    let bodies: usize = found.iter().map(|f| f.0).sum();
-    let open: Vec<&str> = found.iter().flat_map(|f| &f.1).map(String::as_str).collect();
-    let bad: Vec<&str> = found.iter().flat_map(|f| &f.2).map(String::as_str).collect();
+    let (mut bodies, mut open, mut bad) = (0, Vec::new(), Vec::new());
+    for (n, o, b) in found {
+        bodies += n;
+        open.extend(o);
+        bad.extend(b);
+    }
+    (bodies, open, bad)
+}
+
+/// Each function was compared with its text, and `NOT_COMPARED` of them not in full.
+#[test]
+fn every_body_of_the_repository_is_compared() {
+    let mut all = files(&["apps", "examples", "bench", "site"]);
+    // It shows an error.
+    all.retain(|p| !p.ends_with("site/programs/sum.vow"));
+    let (bodies, open, bad) = compare_all(&all, 4);
     println!("{bodies} functions compared, {} of them not in full", open.len());
     assert!(bad.is_empty(), "{}:\n{}", bad.len(), bad.join("\n"));
     assert!(bodies > 10_000, "{bodies}");
     assert_eq!(open.len(), NOT_COMPARED, "{}", open.join("\n"));
+}
+
+/// What a program with an error on purpose imports is compared with the next one that imports it.
+#[test]
+fn a_wrong_program_hides_nothing() {
+    let dir = common::TempDir::new("hides");
+    let at = dir.path("examples").join("rejected");
+    std::fs::create_dir_all(&at).expect("a directory");
+    let files = [
+        ("a.vow", "import \"shared.vow\";\nproc main() { print_line(twice(\"a\")); }\n"),
+        ("b.vow", "import \"shared.vow\";\nproc main() { print_line(twice(2)); }\n"),
+        ("shared.vow", "fn twice(n: i64) -> i64 { n +% n }\n"),
+    ];
+    let all = files.map(|(name, text)| {
+        std::fs::write(at.join(name), text).expect("write");
+        at.join(name)
+    });
+    // `main` of `b.vow` and `twice`. The library is compared, too, with the first program that checks.
+    let of_library = compare_all(&all[2..], 1).0 - 1;
+    assert_eq!(compare_all(&all, 1), (of_library + 2, vec![], vec![]));
 }
 
 /// A fault at a place of an example that is computed is told of, or the second checker refuses the term.

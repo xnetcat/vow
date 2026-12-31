@@ -65,7 +65,7 @@ struct Body<'s> {
 
 /// The names of the library that this checker looks for: they mean something in a statement or for a proof, so no file of a program may
 /// declare one (docs/LANGUAGE.md 4.1). Those of the compiler (`f64.add`) and all under `std` cannot be declared at all.
-pub const KNOWN: [&str; 35] = [
+pub const KNOWN: [&str; 37] = [
     "arc.Arc",
     "f32",
     "f32.add",
@@ -83,8 +83,10 @@ pub const KNOWN: [&str; 35] = [
     "fun.run",
     "option.Option",
     "option.Owned",
+    "text.Part",
     "text.part_at",
     "text.part_len",
+    "vec.Part",
     "vec.Table",
     "vec.Vec",
     "vec.at",

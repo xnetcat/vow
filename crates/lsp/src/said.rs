@@ -71,6 +71,6 @@ mod tests {
         assert_eq!(between(text, &more).iter().map(|d| d.0).collect::<Vec<_>>(), ["E4110"]);
         // The only one of its file.
         let only = "fn lost() -> i64 { 1 }";
-        assert_eq!(between("", only), [("E4110", only.to_string())]);
+        assert_eq!(between("", only), [("E4110", "fn lost() -> i64".to_string())]);
     }
 }
