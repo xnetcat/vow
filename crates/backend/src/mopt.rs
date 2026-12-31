@@ -153,7 +153,7 @@ pub(crate) struct Effects {
 pub(crate) const ANY_EFFECT: Effects = Effects { writes: true, grows: true };
 
 /// The effects of `i`, given those of the functions.
-fn effects(i: &Inst, funcs: &[Effects]) -> Effects {
+pub(crate) fn effects(i: &Inst, funcs: &[Effects]) -> Effects {
     match i {
         Inst::Store { .. } | Inst::StoreAs { .. } | Inst::StoreShared { .. } | Inst::Update { .. } => {
             Effects { writes: true, grows: false }
@@ -255,10 +255,10 @@ impl Defs {
 }
 
 /// Replacements of vregs by operands, followed transitively.
-struct Rep(Vec<Op>);
+pub(crate) struct Rep(Vec<Op>);
 
 impl Rep {
-    fn new(n: V) -> Rep {
+    pub(crate) fn new(n: V) -> Rep {
         Rep((0..n).map(Op::V).collect())
     }
 
@@ -284,11 +284,11 @@ impl Rep {
         root
     }
 
-    fn set(&mut self, v: V, op: Op) {
+    pub(crate) fn set(&mut self, v: V, op: Op) {
         self.0[v as usize] = op;
     }
 
-    fn apply(&mut self, f: &mut Fun) {
+    pub(crate) fn apply(&mut self, f: &mut Fun) {
         for b in &mut f.blocks {
             for i in &mut b.insts {
                 i.ops_mut(|o| *o = self.get(*o));
@@ -1274,7 +1274,7 @@ impl Numberer<'_> {
                 Inst::MemSize { .. } => self.size,
                 Inst::Fits { op, a, b, .. } if surely_fits(*op, *a, *b) => Some(Op::I(0)),
                 // Divisors are never zero, so an equal division before this one is as good.
-                Inst::Check { .. } | Inst::Fits { .. } | Inst::Div { .. } => self.find(&key(&inst)),
+                Inst::Check { .. } | Inst::Fits { .. } | Inst::Div { .. } | Inst::DivWide { .. } => self.find(&key(&inst)),
                 _ => None,
             };
             if let Some(op) = replacement {
@@ -3297,6 +3297,8 @@ fn legalize(f: &mut Fun) {
                 }
                 // A constant divisor is zero here, in code that never runs, or 1 or -1.
                 Inst::Div { b, .. } => x.register(b),
+                // The others are moved anyway.
+                Inst::DivWide { by, .. } => x.register(by),
                 Inst::MulHi { a, .. } | Inst::Ctz { a, .. } => x.register(a),
                 Inst::MulHigh { a, b, .. } => {
                     if matches!(b, Op::I(_)) {
@@ -3369,6 +3371,8 @@ fn legalize(f: &mut Fun) {
                     x.float(b);
                 }
                 Inst::FUn { a, .. } | Inst::Conv { a, .. } => x.register(a),
+                // As `single.rs` left it, and seen here after `tails`.
+                Inst::Single { .. } => {}
                 Inst::Wide { op: WideOp::Splat(_), a, .. } => x.register(a),
                 Inst::Wide { op: WideOp::Join(_), a, b, .. } => {
                     x.register(a);
@@ -3836,6 +3840,10 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
         check(f, "rotate");
         simplify_as(f, funcs, true, ROUNDS);
     }
+    if !traits.small && crate::lengths::run(f, funcs) {
+        check(f, "lengths");
+        simplify_as(f, funcs, true, 1);
+    }
     if crate::strength::run(f) {
         check(f, "strength");
         simplify_as(f, funcs, true, ROUNDS);
@@ -3847,6 +3855,10 @@ pub(crate) fn begin(f: &mut Fun, funcs: &[Effects], traits: &Traits) {
     if traits.free_jumps && spread_dispatch(f) {
         check(f, "spread_dispatch");
         simplify_as(f, funcs, true, ROUNDS);
+    }
+    // Behind the last pass that makes choices of branches.
+    if !traits.small && (traits.x86_forms || traits.arm64_forms) && crate::chain::run(f) {
+        check(f, "chain");
     }
     hoist(f, funcs, !bounds_checks);
     check(f, "hoist");
@@ -3900,6 +3912,10 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
     }
     if traits.arm64_forms {
         a64low::legalize(f);
+    }
+    if (traits.x86_forms || traits.arm64_forms) && crate::single::run(f) {
+        remove_dead(f);
+        check(f, "single");
     }
     split_exits(f);
     sink(f);

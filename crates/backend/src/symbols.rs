@@ -62,7 +62,7 @@ pub(crate) fn function(program: &Program, index: usize, start: usize, end: usize
 
 /// Which functions of `program` are to stay functions, and not to become parts of those that call them.
 pub(crate) fn apart(program: &Program) -> Vec<bool> {
-    APART.with_borrow(|a| program.funcs.iter().map(|f| a.contains(&f.name)).collect())
+    APART.with_borrow(|a| program.funcs.iter().map(|f| vow_ir::makes_room(&f.name) || a.contains(&f.name)).collect())
 }
 
 /// The declaration that function `name` was made of: itself, `f` for the instance `f(I64)`, `f` for its loop `f.loop1`.

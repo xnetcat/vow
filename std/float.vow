@@ -217,34 +217,39 @@ fn float.shortest(c: i64, q: i64, power: Bool) -> float.Decimal {
 
 // ----- Writing digits -----
 
-// `v / 10^8` with 57 bits after the point, for `v` below 10^9. The factor is 2^57 / 10^8
-// rounded up; the error stays below one unit of the ninth digit.
-fn float.point(v: i64) -> i64 { v *% 1441151881 }
+// Appends the `n` lowest bytes of the 24 of `a`, `b` and `c`. The text has all of them for a moment.
+fn float.push_words(s: Str, a: i64, b: i64, c: i64, n: i64) -> Str {
+  let s = text.push_word(text.push_word(text.push_word(s, a), b), c);
+  let end = Str.len(s) -% (24 -% n);
+  if 0 <= end && end <= Str.len(s) { text.cut(s, end) } else { s }
+}
 
-// Appends the digits `i..to` of a number of 18 digits, with a point in front of digit `point`.
-// `t` holds digit `i` and those after it in the same half, as a fixed point number below
-// 10 with 57 bits after the point; `next` is the lower half.
-fn float.digits(s: Str, t: i64, next: i64, i: i64, point: i64, to: i64) -> Str
-  where 0 <= i decreases to - i {
-  if i < to {
-    let s = if i == point { Str.push(s, '.') } else { s };
-    let s = Str.push(s, 48 + i64.shr_u(t, 57));
-    if i == 8 {
-      float.digits(s, float.point(next), 0, i + 1, point, to)
-    } else {
-      float.digits(s, i64.and(t, 144115188075855871) * 10, next, i + 1, point, to)
-    }
-  } else {
-    s
-  }
+// The word that begins `k` bits behind the start of `a`, where `b` comes next: a multiple of 8 below 64.
+fn float.window(a: i64, b: i64, k: i64) -> i64 {
+  i64.or(i64.shr_u(a, k), i64.shl(i64.shl(b, 63 -% k), 1))
 }
 
 // Appends the first `to` digits of `v`, a number of 18 digits with its zeros, with a point in front of digit `point` (digit 0
 // is the first) if that is one of them.
 fn float.push_digits(s: Str, v: i64, point: i64, to: i64) -> Str {
-  let high = i64.div(v, 1000000000);
-  let low = i64.rem(v, 1000000000);
-  float.digits(s, float.point(high), low, 0, point, to)
+  let zeros = 0x3030303030303030;
+  let a = std.eight_digits(i64.div(v, 10000000000)) +% zeros;
+  let b = std.eight_digits(i64.rem(i64.div(v, 100), 100000000)) +% zeros;
+  let c = std.eight_digits(i64.rem(v, 100) *% 1000000) +% zeros;
+  if 0 <= point && point < to {
+    let s = Str.push(float.push_words(s, a, b, c, point), '.');
+    let k = i64.and(point, 7) *% 8;
+    let n = to -% point;
+    if point < 8 {
+      float.push_words(s, float.window(a, b, k), float.window(b, c, k), i64.shr_u(c, k), n)
+    } else if point < 16 {
+      float.push_words(s, float.window(b, c, k), i64.shr_u(c, k), 0, n)
+    } else {
+      float.push_words(s, i64.shr_u(c, k), 0, 0, n)
+    }
+  } else {
+    float.push_words(s, a, b, c, to)
+  }
 }
 
 fn float.push_point(s: Str) -> Str { Str.push(s, '.') }
@@ -280,15 +285,21 @@ fn float.wide(d: i64, exp: i64) -> float.Decimal {
   float.widen(float.widen(b, 10000000000000000, 100, 2), 100000000000000000, 10, 1)
 }
 
-// How many of the `n` digits of `v` are left without the zeros at its end (at least one).
-fn float.trim(v: i64, n: i64) -> i64 decreases n {
-  if 1 < n { if i64.rem(v, 10) == 0 { float.trim(i64.div(v, 10), n - 1) } else { n } } else { n }
+// `x` without its last `n` digits, if `by`, which is 10^n, divides it. `exp` counts the digits.
+fn float.trim(x: float.Decimal, by: i64, n: i64) -> float.Decimal where by != 0 {
+  let mk(d, e) = x;
+  if i64.rem(d, by) == 0 {
+    float.Decimal.mk(i64.div(d, by), e -% n)
+  } else {
+    float.Decimal.mk(d, e)
+  }
 }
 
-// The same for a number of 18 digits.
+// How many of the 18 digits of `v`, which is not 0, are left without the zeros at its end.
 fn float.length(v: i64) -> i64 {
-  let low = i64.rem(v, 1000000000);
-  if low == 0 { float.trim(i64.div(v, 1000000000), 9) } else { 9 +% float.trim(low, 9) }
+  let x = float.trim(float.trim(float.Decimal.mk(v, 18), 100000000, 8), 100000000, 8);
+  let mk(_, n) = float.trim(float.trim(float.trim(x, 10000, 4), 100, 2), 10, 1);
+  n
 }
 
 // The magnitude `c * 2^q` of a finite value.

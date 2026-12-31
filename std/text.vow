@@ -20,10 +20,6 @@ builtin fn text.append(s: Str, ref b: Str, from: i64, len: i64) -> Str
 builtin fn text.append_bytes(s: Str, ghost n: i64, ref b: Bytes(n), from: i64, len: i64) -> Str
   where 0 <= from, 0 <= len, len <= n - from;
 
-// The first `n` bytes of `s`, without a copy. Safe: it only lowers the length, and every
-// byte below it is one that `s` had.
-builtin fn text.cut(s: Str, n: i64) -> Str where 0 <= n, n <= Str.len(s);
-
 // The empty string, in a block of its own with memory for `n` bytes (as little as there is when `n <= 0`). Safe: it is a
 // string like any other. No law says that it is `""`, since none is needed.
 builtin fn text.with_capacity(n: i64) -> Str;
@@ -32,9 +28,6 @@ builtin fn text.with_capacity(n: i64) -> Str;
 //
 // For binary formats and for looking at eight bytes at once. No law says what they give, so no proof
 // depends on it.
-
-// Appends the eight bytes of `x`, the lowest first. Safe as `Str.push`: `s` grows when it has no room.
-builtin fn text.push_word(s: Str, x: i64) -> Str;
 
 // The number whose eight bytes are those of `s` from `i` on, the lowest first. Safe: the proofs put
 // all eight inside `s` (`i <= Str.len(s) - 8` is false for every `i >= 0` in a shorter string).
@@ -438,35 +431,70 @@ fn text.part_trim(ref p: text.Part) -> ref text.Part decreases text.part_len(p) 
 
 // ----- Numbers -----
 
-// `m` is minus the number read so far: there is one negative number more.
-fn text.digits(
-  ref s: Str, i: i64, end: i64, m: i64, negative: Bool, first: Bool
-) -> option.Option(i64)
+// The number that the eight bytes of `x` write, the first one in the lowest byte, or -1 if one of them is no digit. It puts two digits
+// together, then two numbers of two, then two of four.
+fn text.eight(x: i64) -> i64 {
+  let d = i64.xor(x, 0x3030303030303030);
+  // A byte that is 10 or more has a bit in its upper half, or gets one when 6 is added.
+  // -1085102592571150096 is 0xf0f0f0f0f0f0f0f0.
+  if i64.and(i64.or(d, d +% 0x0606060606060606), -1085102592571150096) != 0 {
+    -1
+  } else {
+    let d = i64.and(d *% 10 +% i64.shr_u(d, 8), 0x00ff00ff00ff00ff);
+    let d = i64.and(d *% 100 +% i64.shr_u(d, 16), 0x0000ffff0000ffff);
+    i64.and(d *% 10000 +% i64.shr_u(d, 32), 0xffffffff)
+  }
+}
+
+// Reads the digits from `i` to `end`, fewer than eight, to `m`. -1: there is another byte.
+fn text.few(ref s: Str, i: i64, end: i64, m: i64) -> i64
   where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
   if i < end {
     let d = s[i] - 48;
-    if d < 0 {
-      option.Option.none()
-    } else if 9 < d {
-      option.Option.none()
-    } else if m < 0 - 922337203685477580 {
-      option.Option.none()
+    if d < 0 || 9 < d { -1 } else { text.few(s, i + 1, end, m *% 10 +% d) }
+  } else {
+    m
+  }
+}
+
+// Reads the digits from `i` to `end`, a multiple of eight, to minus the number `m` that was read before: there is one negative
+// number more. 1: there is another byte, or the number does not fit.
+fn text.eights(ref s: Str, i: i64, end: i64, m: i64) -> i64
+  where 0 <= i, 0 <= end, end <= Str.len(s) decreases end - i {
+  if i <= end - 8 {
+    let n = text.eight(text.word(s, i));
+    // The least number is -92233720368 times 10^8, minus 54775808.
+    if n < 0 || m < -92233720368 || m == -92233720368 && 54775808 < n {
+      1
     } else {
-      let t = m * 10;
-      if t < 0 - 9223372036854775807 + (d - 1) {
-        option.Option.none()
-      } else {
-        text.digits(s, i + 1, end, t - d, negative, false)
-      }
+      text.eights(s, i + 8, end, m *% 100000000 -% n)
     }
-  } else if first {
-    option.Option.none()
-  } else if negative {
-    option.Option.some(m)
-  } else if m < 0 - 9223372036854775807 {
+  } else {
+    m
+  }
+}
+
+fn text.digits(ref s: Str, i: i64, end: i64, negative: Bool) -> option.Option(i64)
+  where 0 <= i, 0 <= end, end <= Str.len(s) {
+  let n = end -% i;
+  let m = if n < 8 {
+    if n <= 0 { 1 } else { 0 -% text.few(s, i, end, 0) }
+  } else if i <= Str.len(s) - 8 {
+    // First those that are left over by eights, with zeros in front of them.
+    let k = i64.and(n, 7);
+    let first = if k == 0 {
+      0
+    } else {
+      text.eight(i64.or(i64.shl(text.word(s, i), 64 - 8 * k), i64.shr_u(0x3030303030303030, 8 * k)))
+    };
+    if first < 0 { 1 } else if i + k <= end { text.eights(s, i + k, end, -first) } else { 1 }
+  } else {
+    1
+  };
+  if 0 < m || m < -9223372036854775807 && !negative {
     option.Option.none()
   } else {
-    option.Option.some(-m)
+    option.Option.some(if negative { m } else { -m })
   }
 }
 
@@ -474,9 +502,9 @@ fn text.digits(
 // nothing else. `none`: it is not one, or it does not fit an `i64`.
 fn text.parse_i64(ref s: Str) -> option.Option(i64) {
   if text.byte_at(s, 0) == '-' {
-    text.digits(s, 1, Str.len(s), 0, true, true)
+    text.digits(s, 1, Str.len(s), true)
   } else {
-    text.digits(s, 0, Str.len(s), 0, false, true)
+    text.digits(s, 0, Str.len(s), false)
   }
 }
 
@@ -484,9 +512,9 @@ fn text.parse_i64(ref s: Str) -> option.Option(i64) {
 fn text.part_i64(ref p: text.Part) -> option.Option(i64) {
   match p {
     part(s, from, to) => if from < to && s[from] == '-' {
-      text.digits(s, from + 1, to, 0, true, true)
+      text.digits(s, from + 1, to, true)
     } else {
-      text.digits(s, from, to, 0, false, true)
+      text.digits(s, from, to, false)
     },
   }
 }

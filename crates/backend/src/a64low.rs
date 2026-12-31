@@ -182,7 +182,7 @@ pub(crate) fn mem(elem: Elem, class: Class, load: bool) -> Mem {
                 Mem::W
             }
         }
-        (Elem::F32, _) => Mem::S,
+        (Elem::F32 | Elem::Single, _) => Mem::S,
         (Elem::Word | Elem::Length, Class::Int) => Mem::X,
         (Elem::Word, Class::Float) => Mem::D,
         // At any address: this needs no multiple of 16.
@@ -530,6 +530,12 @@ pub(crate) fn legalize(f: &mut Fun) {
                     x.register(b);
                 }
                 Inst::FUn { a, .. } | Inst::Conv { a, .. } => x.register(a),
+                Inst::Single { op, a, b, .. } => {
+                    x.register(a);
+                    if op.two() {
+                        x.register(b);
+                    }
+                }
                 Inst::Arm { op, args, .. } => match op {
                     ArmOp::Pointer => x.unless(&mut args[1], sum_holds),
                     ArmOp::Choose { test, cc, .. } => {
@@ -541,7 +547,9 @@ pub(crate) fn legalize(f: &mut Fun) {
                     }
                     _ => args.iter_mut().for_each(|a| x.register(a)),
                 },
-                Inst::BinMem { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => unreachable!("only made for x86-64"),
+                Inst::BinMem { .. } | Inst::DivWide { .. } | Inst::FBinMem { .. } | Inst::Update { .. } => {
+                    unreachable!("only made for x86-64")
+                }
                 // Numbers that are put together; pairs are never constants here, and what is not there is 0.
                 Inst::Wide { a, b, .. } => {
                     x.register(a);
