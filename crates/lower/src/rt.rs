@@ -511,6 +511,11 @@ impl FnTable {
         self.memo.values().copied().collect()
     }
 
+    /// The function that [`FnTable::memo`] made for `key`, if something needs it.
+    pub(crate) fn made(&self, key: &str) -> Option<FuncId> {
+        self.memo.get(key).copied()
+    }
+
     /// The runtime function named `key`, built by `build` (given its own id, for self
     /// tail calls) the first time it is needed.
     pub(crate) fn memo(&mut self, key: &str, build: impl FnOnce(&mut FnTable, FuncId) -> Func) -> FuncId {

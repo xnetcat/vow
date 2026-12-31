@@ -1,0 +1,50 @@
+// A component whose exports write to a server that reads slowly, and close the connection.
+import "std/net.vow";
+
+type Talk : Own { mk(h: io.Handle, sent: i64), none(code: i64) }
+
+proc Talk.free(t: Talk) {
+  match t {
+    mk(h, sent) => {
+      io.close(h);
+
+    },
+    none(code) => Unit.unit,
+  }
+}
+proc l.fill(ref h: io.Handle, ref t: Str) -> i64 {
+  loop (sum: i64 = 0) -> i64 {
+    match io.write_text_once(h, t, 0, Str.len(t)) {
+      ok(k) => continue(sum + k),
+      error(code) => break(sum),
+    }
+  }
+}
+export proc open(port: i64) -> Talk {
+  let ok(h) = net.connect(net.local(port), 1000000000) else { error(code) => Talk.none(code) };
+  net.set_timeouts(h, 0, 20000000);
+  let t = loop (i: i64 = 0, s: Str = "x") -> Str {
+    if i < 17 {
+      let t = $"{s}{s}";
+      Str.drop(s);
+      continue(i + 1, t)
+    } else {
+      break(s)
+    }
+  };
+  let sent = l.fill(h, t);
+  Str.drop(t);
+  Talk.mk(h, sent)
+}
+export proc sent(ref t: Talk) -> i64 {
+  match t {
+    mk(h, sent) => sent,
+    none(code) => 0 - code,
+  }
+}
+export proc send(port: i64) -> Str {
+  let t = open(port);
+  let n = sent(t);
+  Talk.free(t);
+  $"{n}"
+}

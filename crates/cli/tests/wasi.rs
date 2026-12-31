@@ -568,16 +568,26 @@ fn a_deadline_for_the_input() {
         let pipe = std::process::Stdio::piped;
         let mut child = command.current_dir(&dir.0).stdin(pipe()).stdout(pipe()).stderr(pipe()).spawn().expect("start");
         let mut to = child.stdin.take().expect("stdin");
+        let from = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+        let (told, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(from).map_while(Result::ok) {
+                let _ = told.send(line);
+            }
+        });
+        let mut line = || {
+            said.recv_timeout(std::time::Duration::from_secs(60)).unwrap_or_else(|_| {
+                let _ = child.kill();
+                let ended = child.wait();
+                panic!("{target:?} says nothing: {ended:?}")
+            })
+        };
         // It has given up by then, also on a slow machine, or it would say 0.
-        let mut from = std::io::BufReader::new(child.stdout.take().expect("stdout"));
-        let mut line = String::new();
-        std::io::BufRead::read_line(&mut from, &mut line).expect("read");
-        assert_eq!(line, "125 true\n", "{target:?}");
+        let first = line();
         to.write_all(b"late").expect("write");
         drop(to);
-        let mut rest = String::new();
-        std::io::Read::read_to_string(&mut from, &mut rest).expect("read");
-        assert_eq!((&*rest, child.wait().expect("wait").code()), ("0 late\n", Some(0)), "{target:?}");
+        let second = line();
+        assert_eq!((&*first, &*second, child.wait().expect("wait").code()), ("125 true", "0 late", Some(0)), "{target:?}");
     }
 }
 
@@ -593,5 +603,35 @@ fn there_are_no_pipes() {
     for target in hosts_of_two() {
         let ran = run(with(p, target, "").current_dir(&dir.0), b"");
         assert_eq!((ran.text(), ran.status), ("error 38\n", Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// No host writes behind the last place that all of them can say. Few file systems have files of that size, and the one in memory is one.
+#[test]
+fn the_far_end_of_a_file() {
+    let four = "error 27\nerror 27\nerror 27\n";
+    let want = format!("at 9007199252643840\nwrote 1048576\n{four}first 115\n{four}error 27\n");
+    let at = std::path::PathBuf::from(format!("/dev/shm/vow-far-{}", std::process::id()));
+    if std::fs::create_dir(&at).is_err() {
+        println!("skipped: there is no /dev/shm");
+        return;
+    }
+    let ran: Vec<_> = (hosts_of_two().into_iter())
+        .map(|target| (target, program("crates/cli/tests/outside/far_end.vow").run::<&str>(target, &[], b"", &at)))
+        .collect();
+    std::fs::remove_dir_all(&at).expect("remove");
+    for (target, ran) in ran {
+        assert_eq!((ran.text(), ran.status), (&*want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// A function of a program with the name of one of the runtime is one of the program.
+#[test]
+fn a_name_of_the_runtime() {
+    let p = source("rt.vow", "proc rt.handle() { print_line(\"mine\") }\nproc main() -> i64 {\n  rt.handle();\n  0\n}\n");
+    let dir = Dir::new("rt");
+    for target in outside::with_wasi() {
+        let ran = p.run::<&str>(target, &[], b"", &dir.0);
+        assert_eq!((ran.text(), ran.status), ("mine\n", Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
 }

@@ -622,3 +622,35 @@ fn ending_a_half_loses_nothing() {
         assert_eq!((ran.text(), ran.status), (&*want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
     }
 }
+
+/// While the other side of a closed connection still has something to read, lines are in a file when the call that wrote them returns, and each
+/// handle is behind its own last one.
+#[test]
+fn files_beside_a_connection_with_a_rest() {
+    let dir = Dir::new("behind");
+    for target in hosts_and_linux() {
+        let _ = std::fs::remove_file(dir.path("log"));
+        let ran = program("crates/cli/tests/outside/behind.vow").run::<&str>(target, &[], b"", &dir.0);
+        let want = "missing 0, places 5000 5004\nwhole true\n";
+        assert_eq!((ran.text(), ran.status), (want, Some(0)), "{target:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+}
+
+/// A program that ends, also with `process.end` and an open connection, has sent and printed everything that it wrote.
+#[test]
+fn the_last_words_of_a_program() {
+    let p = program("crates/cli/tests/outside/last_words.vow");
+    for target in hosts_and_linux() {
+        for how in ["open", "closed", "print"] {
+            let dir = Dir::new(&format!("last-{how}-{target:?}"));
+            let (port, came) = slow_server();
+            let ran = p.run(target, &[&port.to_string(), how], b"", &dir.0);
+            let text = if how == "print" { "the last line\n" } else { "" };
+            let said = String::from_utf8_lossy(&ran.stderr);
+            assert_eq!((ran.text(), ran.status), (text, Some(status_on(target, 3))), "{how} {target:?}: {said}");
+            let sent = std::fs::read_to_string(dir.path("sent")).expect("read").parse::<u64>().expect("a number");
+            let came = came.recv_timeout(Duration::from_secs(60)).expect("a connection").expect("the end");
+            assert!(0 < sent && came == sent, "{how} {target:?}: {came} of {sent}");
+        }
+    }
+}

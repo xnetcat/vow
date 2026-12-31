@@ -391,7 +391,7 @@ impl Lowerer<'_> {
         }
         if outside {
             let two = wasi::two::Two::new(&mut self.fns, false);
-            let exports = wasi::adapt(&mut self.fns, &mut self.imports, None, self.concurrency.opens, Some(two));
+            let exports = wasi::adapt(&mut self.fns, &mut self.imports, None, self.concurrency.opens, Some(two), &mut self.exports);
             for e in exports {
                 if self.exports.iter().all(|other| other.name != e.name) {
                     self.exports.push(e);

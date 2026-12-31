@@ -860,14 +860,14 @@ fn lower_with(
         Outside::Vow => None,
         Outside::Wasi => {
             let main = matches!(start, Start::Main).then_some(main);
-            let exports = wasi::adapt(&mut l.fns, &mut l.imports, main, l.concurrency.opens, None);
+            let exports = wasi::adapt(&mut l.fns, &mut l.imports, main, l.concurrency.opens, None, &mut []);
             l.exports.extend(exports);
             None
         }
         Outside::Wasi2 { name } => {
             let world = l.command(name).map_err(|what| vec![lacks(&what)])?;
             let two = wasi::two::Two::new(&mut l.fns, true);
-            l.exports = wasi::adapt(&mut l.fns, &mut l.imports, Some(main), l.concurrency.opens, Some(two));
+            l.exports = wasi::adapt(&mut l.fns, &mut l.imports, Some(main), l.concurrency.opens, Some(two), &mut []);
             Some(world)
         }
         Outside::Component { name, .. } => Some(l.component(name).map_err(|what| vec![lacks(&what)])?),

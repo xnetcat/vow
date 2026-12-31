@@ -564,3 +564,20 @@ pub fn with_faults(
     }
     good
 }
+
+/// A server for one connection, from which it reads nothing for a while. Its port, and how many bytes came until the end.
+pub fn slow_server() -> (u16, std::sync::mpsc::Receiver<std::io::Result<u64>>) {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("listen");
+    let port = listener.local_addr().expect("address").port();
+    let (told, came) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let count = || {
+            let (mut c, _) = listener.accept()?;
+            std::thread::sleep(Duration::from_millis(300));
+            c.set_read_timeout(Some(Duration::from_secs(20)))?;
+            std::io::copy(&mut c, &mut std::io::sink())
+        };
+        let _ = told.send(count());
+    });
+    (port, came)
+}

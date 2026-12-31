@@ -207,12 +207,22 @@ pub(crate) fn rewrite(e: &mut Expr, by: &mut dyn FnMut(PrimOp, &mut Vec<Expr>) -
 
 /// Makes a lowered program one for WASI and returns its exports: `_start`, which calls `main` and ends the program with its
 /// status, and [`STOP`] if the program has sums that end it. With `two` it is one for WASI 0.2, and the first export is
-/// `wasi:cli/run`.
-pub(crate) fn adapt(fns: &mut FnTable, imports: &mut Vec<Import>, main: Option<FuncId>, opens: bool, two: Option<two::Two>) -> Vec<Export> {
+/// `wasi:cli/run`. `there`: the exports that it has already.
+pub(crate) fn adapt(
+    fns: &mut FnTable,
+    imports: &mut Vec<Import>,
+    main: Option<FuncId>,
+    opens: bool,
+    two: Option<two::Two>,
+    there: &mut [Export],
+) -> Vec<Export> {
     let room = Room(fns.static_block(&[0; ROOM]));
     let errors = fns.static_block(&[&ERRORS[..], &KINDS[..]].concat());
     let mut w = Wasi { fns, imports, room: &room, errors, opens, two };
     w.resolver();
+    if two.is_some() {
+        w.finish_exports(there);
+    }
     // Without a program that may end itself, what would end it is a trap.
     let ends = two.is_none_or(|t| t.command);
     // Also those that this adds, which may allocate.

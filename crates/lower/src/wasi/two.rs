@@ -167,6 +167,7 @@ const DIRECTORY: i64 = 3;
 const IS_A_DIRECTORY: i64 = 21;
 const FAILED: i64 = 5;
 const AGAIN: i64 = 11;
+const TOO_LARGE: i64 = 27;
 const BROKEN: i64 = 32;
 const NO_NUMBER: i64 = 33;
 const NO_SOCKET: i64 = 88;
@@ -192,7 +193,7 @@ const KIND: i64 = 0;
 const COUNT: i64 = 8;
 /// The resource itself.
 const RESOURCE: i64 = 16;
-/// Where the next bytes of a file are, or -1 for its end.
+/// Where the next bytes of a file are.
 const AT: i64 = 24;
 /// The resources that came out of it, each with 1 added, or 0: to read from (of a directory, its entries), and to write to.
 const IN: i64 = 32;
@@ -261,6 +262,15 @@ const STOPPED: i64 = 5;
 const ADDRESS: i64 = 28;
 /// The most bytes that go to the host, or come from it, in one call.
 const PIECE: i64 = 1 << 20;
+/// What a stream leads to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum To {
+    File,
+    Connection,
+    /// The standard output or error.
+    Output,
+}
+
 /// The last place in a file that every host can say: jco has numbers of 53 bits, and writes to the start of the file for some that are larger.
 const LAST_PLACE: i64 = (1 << 53) - 2 * PIECE;
 /// How much of a connection is read to see whether there is something.
@@ -349,9 +359,10 @@ impl Two {
         // Out of the table, which says where the texts of the program are.
         let mut funcs = std::mem::take(&mut fns.funcs);
         let texts = &*fns;
-        for f in funcs.iter_mut().flatten() {
-            // It gives what was opened another number than those of the streams, which nothing has here.
-            if f.name == "rt.handle" {
+        // It gives what was opened another number than those of the streams, which nothing has here. A function of the program may have the same name.
+        let other_number = fns.made("rt.handle");
+        for (i, f) in funcs.iter_mut().enumerate().filter_map(|(i, f)| Some((i, f.as_mut()?))) {
+            if other_number.is_some_and(|id| id.0 as usize == i) {
                 continue;
             }
             let known = numbers(&f.body);
@@ -557,6 +568,7 @@ impl Wasi<'_> {
             return match self.t().command {
                 true => {
                     let end = self.func("two.exit", 1, Ty::Unit, |w, b, _| {
+                        b.run(w.finish_open());
                         b.run(w.finish());
                         w.wasi("cli/exit", "exit", vec![ne0(and(b.p(0), 0xFF), int(1), int(0), Ty::I64)])
                     });
@@ -904,7 +916,8 @@ impl Wasi<'_> {
 
     /// `two.{name}(stream, at, n, until)`: how many bytes were written, or minus the error of Linux. Without a limit of time it returns
     /// when the system has them.
-    fn write_stream(&mut self, name: &str, of_file: bool, failed: i64) -> FuncId {
+    fn write_stream(&mut self, name: &str, to: To, failed: i64) -> FuncId {
+        let of_file = to == To::File;
         self.func(name, 4, Ty::I64, |w, b, me| {
             let [stream, at, n, until] = [0, 1, 2, 3].map(|i| b.p(i));
             let ask =
@@ -939,10 +952,24 @@ impl Wasi<'_> {
                             let error = b.branch(|b| w.stream_error(b, 4, BROKEN, of_file, failed));
                             word(w.is_error(), error, k.clone())
                         });
-                        // Not every host returns from `flush` at once: jco waits until the bytes are sent. So that is left for the end.
-                        match w.t().has_limits() {
-                            true => word(w.may_block(&until), sent, k),
-                            false => sent,
+                        match to {
+                            // A file waits for no other side, and its stream is dropped now: a host forgets what it has not written then.
+                            To::File => sent,
+                            _ if !w.t().has_limits() => sent,
+                            // Not every host returns from `flush` at once: jco waits until the bytes are sent. So that is left for the end.
+                            To::Connection => word(w.may_block(&until), sent, k),
+                            To::Output if !w.t().tcp => sent,
+                            // Whoever reads this may wait for the end of a connection that was closed, so those go on meanwhile.
+                            To::Output => {
+                                let wait = b.branch(|b| {
+                                    let flush = ask(w, "flush");
+                                    b.run(flush);
+                                    let refused = b.branch(|b| w.stream_error(b, 4, BROKEN, false, failed));
+                                    let e = b.set(word(w.is_error(), refused, call(w.written(failed), vec![stream.clone()])));
+                                    word(lt(e.clone(), int(0)), e, k.clone())
+                                });
+                                word(w.may_block(&until), sent, wait)
+                            }
                         }
                     });
                     word(w.is_error(), error, flush)
@@ -954,6 +981,22 @@ impl Wasi<'_> {
         })
     }
 
+    /// `two.written(stream)`: waits until the stream has done what `flush` asked for: 0, or minus the error of Linux.
+    fn written(&mut self, failed: i64) -> FuncId {
+        self.func("two.written", 1, Ty::I64, |w, b, me| {
+            let stream = b.p(0);
+            b.run(w.wasi("io/streams", "[method]output-stream.check-write", vec![stream.clone(), w.ret(0)]));
+            let refused = b.branch(|b| w.stream_error(b, 8, BROKEN, false, failed));
+            let wait = b.branch(|b| {
+                let p = w.wasi("io/streams", "[method]output-stream.subscribe", vec![stream.clone()]);
+                b.set(call(w.await2(), vec![p, int(-1)]));
+                call(me, vec![stream])
+            });
+            let most = ne0(load(w.ret(8)), int(0), wait, Ty::I64);
+            word(w.is_error(), refused, most)
+        })
+    }
+
     /// `two.read(file, at, n)`: `fd_read` for one piece, but with the number of bytes or minus the error of Linux.
     pub(super) fn read2(&mut self) -> FuncId {
         self.func("two.read", 3, Ty::I64, |w, b, _| {
@@ -962,7 +1005,7 @@ impl Wasi<'_> {
             let mut r = int(-BAD_HANDLE);
             if t.files {
                 let file = b.branch(|b| {
-                    let from = b.set(call(w.place2(), vec![d.clone()]));
+                    let from = b.set(field(&d, AT));
                     let read = b.branch(|b| {
                         let n = b.set(word(lt(n.clone(), int(PIECE)), n.clone(), int(PIECE)));
                         let args = vec![field(&d, RESOURCE), n.clone(), from.clone(), w.ret(0)];
@@ -985,8 +1028,6 @@ impl Wasi<'_> {
                     });
                     let directory = ne0(and(field(&d, FLAGS), NO_DIRECTORY), int(0), ask, Ty::I64);
                     let read = ne0(directory, int(-IS_A_DIRECTORY), read, Ty::I64);
-                    let failed = call(w.error(), vec![sub(int(0), from.clone())]);
-                    let read = word(lt(from, int(0)), failed, read);
                     ne0(and(field(&d, FLAGS), TO_READ), read, int(-BAD_HANDLE), Ty::I64)
                 });
                 r = word(w.is_kind(&d, A_FILE), file, r);
@@ -1064,7 +1105,7 @@ impl Wasi<'_> {
                 let file = b.branch(|b| {
                     let at_end = b.branch(|b| w.append(b, &d, &at, &n));
                     let there = b.branch(|b| {
-                        let from = b.set(call(w.place2(), vec![d.clone()]));
+                        let from = b.set(field(&d, AT));
                         let write = b.branch(|b| {
                             let k = b.set(word(lt(n.clone(), int(PIECE)), n.clone(), int(PIECE)));
                             let args = vec![field(&d, RESOURCE), at.clone(), k, from.clone(), w.ret(0)];
@@ -1077,8 +1118,7 @@ impl Wasi<'_> {
                             });
                             w.then(e, some)
                         });
-                        let failed = call(w.error(), vec![sub(int(0), from.clone())]);
-                        word(lt(from, int(0)), failed, write)
+                        word(lt(int(LAST_PLACE), from), int(-TOO_LARGE), write)
                     });
                     let write = ne0(and(field(&d, FLAGS), APPENDS), at_end, there, Ty::I64);
                     ne0(and(field(&d, FLAGS), TO_WRITE), write, int(-BAD_HANDLE), Ty::I64)
@@ -1086,7 +1126,7 @@ impl Wasi<'_> {
                 r = word(w.is_kind(&d, A_FILE), file, r);
             }
             if t.tcp {
-                let stream = w.write_stream("two.send_some", false, RESET);
+                let stream = w.write_stream("two.send_some", To::Connection, RESET);
                 let tcp = b.branch(|b| {
                     let until = b.set(call(w.until(), vec![d.clone(), int(WRITES)]));
                     let write = b.branch(|b| {
@@ -1107,7 +1147,7 @@ impl Wasi<'_> {
             }
             for which in [2, 1] {
                 let stream = if t.streams[which as usize] {
-                    let f = w.write_stream("two.write_stream", false, FAILED);
+                    let f = w.write_stream("two.write_stream", To::Output, FAILED);
                     let stream = w.stream(which);
                     call(f, vec![stream, at.clone(), n.clone(), int(-1)])
                 } else {
@@ -1120,20 +1160,26 @@ impl Wasi<'_> {
         })
     }
 
-    /// Writes to the end of the file `d`. Each time through a new stream: there are hosts for which a stream goes on where it began, and not at the
-    /// end that the file has by now.
+    /// Writes to the end of the file `d`, and its place is the end of that then. Each time through a new stream: there are hosts for which a stream
+    /// goes on where it began, and not at the end that the file has by now.
     fn append(&mut self, b: &mut Steps, d: &Expr, at: &Expr, n: &Expr) -> Expr {
-        let write = self.write_stream("two.append", true, FAILED);
-        b.run(self.wasi("filesystem/types", "[method]descriptor.append-via-stream", vec![field(d, RESOURCE), self.ret(0)]));
-        let e = self.file_result(b, 4);
-        let some = b.branch(|b| {
-            let stream = b.set(load32(self.ret(4)));
-            let done = b.set(call(write, vec![stream.clone(), at.clone(), n.clone(), int(-1)]));
-            b.run(self.drop_resource("io/streams", "output-stream", stream));
-            b.run(if1(lt(int(0), done.clone()), set_field(d, AT, int(-1))));
-            done
+        let write = self.write_stream("two.append", To::File, FAILED);
+        let from = b.set(call(self.size2(), vec![field(d, RESOURCE)]));
+        let there = b.branch(|b| {
+            b.run(self.wasi("filesystem/types", "[method]descriptor.append-via-stream", vec![field(d, RESOURCE), self.ret(0)]));
+            let e = self.file_result(b, 4);
+            let some = b.branch(|b| {
+                let stream = b.set(load32(self.ret(4)));
+                let done = b.set(call(write, vec![stream.clone(), at.clone(), n.clone(), int(-1)]));
+                b.run(self.drop_resource("io/streams", "output-stream", stream));
+                b.run(if1(lt(int(0), done.clone()), set_field(d, AT, add(from.clone(), done.clone()))));
+                done
+            });
+            self.then(e, some)
         });
-        self.then(e, some)
+        let failed = call(self.error(), vec![sub(int(0), from.clone())]);
+        let there = word(lt(int(LAST_PLACE), from.clone()), int(-TOO_LARGE), there);
+        word(lt(from, int(0)), failed, there)
     }
 
     // ----- Handles -----
@@ -1471,24 +1517,11 @@ impl Wasi<'_> {
         })
     }
 
-    /// `two.place(d)`: where the next bytes of a file are, or minus the error of preview 1.
-    fn place2(&mut self) -> FuncId {
-        self.func("two.place", 1, Ty::I64, |w, b, _| {
-            let d = b.p(0);
-            let end = b.branch(|b| {
-                let end = b.set(call(w.size2(), vec![field(&d, RESOURCE)]));
-                b.run(if1(le(int(0), end.clone()), set_field(&d, AT, end.clone())));
-                end
-            });
-            word(lt(field(&d, AT), int(0)), end, field(&d, AT))
-        })
-    }
-
     /// `fd_seek(file, by, from, out)`
     fn seek2(&mut self) -> FuncId {
         self.of_file("seek", 4, one::NO_PLACE, |w, b, f| {
             let [d, by, from] = [0, 1, 2].map(|i| b.p(i));
-            let here = call(w.place2(), vec![d.clone()]);
+            let here = field(&d, AT);
             let end = call(w.size2(), vec![f]);
             let start = b.set(ne0(from.clone(), word(is(&from, 1), here, word(is(&from, 2), end, int(-one::INVALID))), int(0), Ty::I64));
             let to = b.set(add(start.clone(), by));
@@ -2213,6 +2246,51 @@ impl Wasi<'_> {
             ne0(load(w.cell(place::CLOSED)), call(wait, vec![add(w.now(), int(LINGER))]), Expr::Unit, Ty::Unit)
         });
         call(f, vec![])
+    }
+
+    /// The exports of a component wait at their end as a program does: nobody knows when the next call comes, and until then the other side of a
+    /// connection that was closed would hear nothing. What runs after an export must not call the host, and has nothing to close.
+    pub(super) fn finish_exports(&mut self, exports: &mut [Export]) {
+        if self.t().command || !self.t().tcp {
+            return;
+        }
+        for e in exports.iter_mut().filter(|e| !e.name.contains("cabi_post_")) {
+            let Some((name, types, ret)) = self.fns.funcs[e.func.0 as usize].as_ref().map(|f| {
+                let types = f.locals[..f.params as usize].to_vec();
+                (f.name.clone(), types, f.ret)
+            }) else {
+                continue;
+            };
+            let id = self.fns.reserve();
+            let mut steps = Steps::new(&types);
+            let args = (0..types.len() as u32).map(|i| steps.p(i)).collect();
+            let result = steps.fb.fresh(ret);
+            let last = self.finish();
+            let body = steps.fb.seq(last, Expr::Local(result));
+            let body = Expr::Let { local: result, val: Box::new(call(e.func, args)), body: Box::new(body) };
+            self.fns.define(id, steps.fb.finish(&format!("{name} and its end"), ret, body));
+            e.func = id;
+        }
+    }
+
+    /// Before a program ends itself: the connections that are still open are among those that [`Wasi::finish`] waits for, too.
+    fn finish_open(&mut self) -> Expr {
+        if !self.t().tcp {
+            return Expr::Unit;
+        }
+        let f = self.func("two.finish_open", 1, Ty::Unit, |w, b, me| {
+            let at = b.p(0);
+            let one = b.branch(|b| {
+                let d = b.set(load(add(load(w.cell(place::TABLE)), at.clone())));
+                let keep = w.keep(&d, 0);
+                let keep = if1(both(w.is_kind(&d, TCP), lt(int(0), and(field(&d, FLAGS), LEFT))), keep);
+                // A free place has an odd number.
+                b.run(ne0(and(d, 1), Expr::Unit, keep, Ty::Unit));
+                call(me, vec![add(at.clone(), int(8))])
+            });
+            if1(lt(at, load(w.cell(place::ROOM))), one)
+        });
+        call(f, vec![int(0)])
     }
 
     /// Minus the error that is left for the next call, or `other`.

@@ -2,7 +2,7 @@
 
 mod outside;
 
-use outside::{run, Dir};
+use outside::{run, slow_server, Dir};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use vow_backend::Options;
@@ -806,4 +806,48 @@ fn exports_that_reach_the_outside() {
     let want = "true true true\nhello\ntrue\nme none\n0 0 one two error 2 true\n2000 rounds\n12 12\n2 12\n";
     let said = String::from_utf8_lossy(&ran.stderr);
     assert_eq!((ran.status, ran.text(), &*said), (Some(0), want, "hello\n"));
+}
+
+/// An export that closes a connection returns when the other side has everything and its end, although nobody calls the component again. So does the
+/// destructor of a value that has a connection.
+#[test]
+fn an_export_that_leaves_a_connection() {
+    let dir = Dir::new("leaves");
+    std::fs::write(dir.path("leaves.wasm"), made("leaves", include_str!("outside/leaves.vow")).bytes).expect("write");
+    let wait = std::time::Duration::from_secs(60);
+    if let Some(wasmtime) = std::env::var_os("VOW_WASMTIME") {
+        let (port, came) = slow_server();
+        let mut c = Command::new(wasmtime);
+        c.args(["run", "-S", "inherit-network", "--invoke", &format!("send({port})"), "leaves.wasm"]);
+        let ran = run(c.current_dir(&dir.0), b"");
+        let came = came.recv_timeout(wait).expect("a connection").expect("the end");
+        assert_eq!(ran.text().trim(), format!("\"{came}\""), "{}", String::from_utf8_lossy(&ran.stderr));
+    }
+    let Some(jco) = std::env::var_os("VOW_JCO") else {
+        println!("skipped: VOW_JCO is not set");
+        return;
+    };
+    let args = ["transpile", "leaves.wasm", "--name", "prog", "--instantiation", "sync", "-q", "-o", "leaves"];
+    let ran = run(Command::new(&jco).args(args).current_dir(&dir.0), b"");
+    assert_eq!(ran.status, Some(0), "{}", String::from_utf8_lossy(&ran.stderr));
+    let test = include_str!("component_outside.mjs").split("const [now,").next().expect("how to load one");
+    let last = "const c = await load(\"leaves\");\nconst port = BigInt(process.argv[3]);\nlet n;\n\
+                if (process.argv[4] === \"drop\") {\n  const t = c.open(port);\n  n = c.sent(t);\n  t[Symbol.dispose]();\n} else {\n  n = c.send(port);\n}\n\
+                console.log(`${n}`);\n// Whoever started this has seen the end of the connection when this ends.\nreadFileSync(0);\n";
+    std::fs::write(dir.path("test.mjs"), format!("{test}{last}")).expect("write");
+    let shim = Path::new(&jco).parent().and_then(Path::parent).expect("a directory").join("@bytecodealliance/preview2-shim");
+    for how in ["send", "drop"] {
+        let (port, came) = slow_server();
+        let pipe = std::process::Stdio::piped;
+        let mut node = Command::new("node");
+        node.arg("test.mjs").arg(&shim).args([&port.to_string(), how]).current_dir(&dir.0);
+        let mut child = node.stdin(pipe()).stdout(pipe()).stderr(pipe()).spawn().expect("start");
+        let input = child.stdin.take();
+        let came = came.recv_timeout(wait);
+        drop(input);
+        let ran = child.wait_with_output().expect("wait");
+        let (sent, said) = (String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+        let came = came.expect("a connection").unwrap_or_else(|e| panic!("{how}: no end: {e}; {sent} {said}"));
+        assert!(0 < came && sent.trim() == came.to_string(), "{how}: {came} came, {sent} {said}");
+    }
 }

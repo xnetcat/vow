@@ -1004,7 +1004,7 @@ wasmtime run -S inherit-network -S allow-ip-name-lookup --dir . --dir /etc/ssl f
   - An IPv4 address that is written as one of IPv6 (`::ffff:127.0.0.1`) is the error 22. Use the IPv4 address.
   - Writing to the standard output is the error 5 when its disk is full, because hosts do not say why a stream failed. A file is the error 28.
   - After the other side has reset a connection, each further call may be 104 again, where Linux says it once. `net.finish_writing` is no error then.
-  - A file has less than 2⁵³ bytes: to seek behind that is the error 22, and to give a file such a size 27.
+  - A file has less than 2⁵³ bytes: to seek behind that is the error 22, and to write there or to give a file such a size 27.
 - WASI 0.2 cannot start a thread. A program that reaches `spawn` or `task.threads` does not build (`E3900`), and with it `http.serve` and
   what else answers several connections at once. Channels, tokens and `par let` work in the one thread. A server that takes one connection after the
   other uses `net.accept` and `http.next`.
@@ -1015,7 +1015,7 @@ wasmtime run -S inherit-network -S allow-ip-name-lookup --dir . --dir /etc/ssl f
 - Names of files, arguments and the environment are UTF-8. Another name is the error 84.
 - When a connection is closed, or its writing is finished, before the other side has taken everything, the rest is sent while the program waits for something
   else or ends, for at most 10 seconds then.
-- jco 1.44.0 ends the program when a write to a file fails, for instance because the disk is full, and says of a closed standard output that everything was written.
+- jco 1.44.0 ends the program when a write to a file fails, for instance because the disk is full, and says of a closed or full standard output that everything was written.
 
 ## A component
 
@@ -1073,6 +1073,7 @@ world tally {
   export proc now() -> i64 { time.now() }      // import wasi:clocks/wall-clock@0.2.0;
   ```
 
+  An export that closed a connection returns when the other side has taken everything, or after 10 seconds: nobody may call the component again.
   A component whose exports only compute imports nothing. Files bring in `wasi:clocks/wall-clock`, too, whose type their times have.
 - Threads are `E3900`, and so are more than 16 parameters (a string counts as two) and an `extern proc` with a string.
 - What would end a program is a trap, without a message.

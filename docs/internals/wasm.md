@@ -110,8 +110,11 @@ its `main` as `wasi:cli/run`.
   `net.watch_once`, so a number is looked up: it has to be inside of the table and its entry in use. The handle that was closed last is the next one that is given, as on Linux.
   Children are dropped before their parents.
 - A connection that is closed or whose writing is finished while its other side does not read yet goes into a list. Every wait looks at the list and sends the end when the
-  rest has left. So `shutdown` neither waits nor loses anything.
-- Each write to a file that was opened to append has a new `append-via-stream`: the stream of wasmtime keeps the place where the file ended when it was made.
+  rest has left. So `shutdown` neither waits nor loses anything. The end of a program and of each export of a component waits for the list, for at most 10 seconds,
+  and `process.end` puts the connections that are still open into it.
+- Each write to a file that was opened to append has a new `append-via-stream`: the stream of wasmtime keeps the place where the file ended when it was made. It ends with
+  `blocking-flush`, always: a stream that is dropped before forgets what was not written, and its error.
+- While the list has a connection, the standard output is flushed with `flush` and `poll` instead of `blocking-flush`, so that the end of the connection is sent meanwhile.
 - A write with a deadline does not call `flush`, and neither does a read after it. `flush` of jco 1.44.0 blocks until the other side has taken everything, so the deadline would not
   hold, and two sides that both read last would wait for each other. Neither wasmtime 52 nor jco keeps bytes back until a `flush`.
 - A host may say that a connection can be read when it cannot (wasmtime 52 does for a new one). So `poll` reads a piece before it believes it, and keeps the piece for the next read.
