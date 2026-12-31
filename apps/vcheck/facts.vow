@@ -13,7 +13,8 @@ fn tt.prim_of(l: tt.Defs, t: tt.Term) -> i64 {
     _ => 0,
   }
 }
-// The arithmetic that a certificate speaks of, by how many arguments it is written with: 1 `+`, 2 `-`, 3 `*`.
+// The arithmetic that a certificate speaks of, by how many arguments it is written with: 1 `+`, 2 `-`, 3 `*`, and the number of the
+// operation itself for `&`, shifts, quotients and remainders.
 fn tt.arith_two(op: i64) -> i64 {
   if op == 1 || op == 16 {
     1
@@ -21,15 +22,53 @@ fn tt.arith_two(op: i64) -> i64 {
     2
   } else if op == 3 || op == 18 {
     3
+  } else if op == 4 || 7 <= op && op <= 9 {
+    op
   } else {
     0
   }
 }
 fn tt.arith_three(op: i64) -> i64 {
-  if op == 22 { 1 } else if op == 23 { 2 } else if op == 24 { 3 } else { 0 }
+  if op == 22 {
+    1
+  } else if op == 23 {
+    2
+  } else if op == 24 {
+    3
+  } else if op == 20 || op == 21 {
+    op
+  } else {
+    0
+  }
+}
+// Nothing is divided by 0: that needs a proof that it is another number.
+fn tt.bits(op: i64, x: i64, y: i64) -> i64 {
+  if op == 4 {
+    i64.and(x, y)
+  } else if op == 7 {
+    i64.shl(x, y)
+  } else if op == 8 {
+    i64.shr_u(x, y)
+  } else if op == 9 {
+    i64.shr_s(x, y)
+  } else if y == 0 {
+    0
+  } else if op == 20 {
+    i64.div(x, y)
+  } else {
+    i64.rem(x, y)
+  }
 }
 fn tt.arith(op: i64, x: i64, y: i64) -> i64 {
-  if op == 1 { x +% y } else if op == 2 { x -% y } else { x *% y }
+  if op == 1 {
+    x +% y
+  } else if op == 2 {
+    x -% y
+  } else if op == 3 {
+    x *% y
+  } else {
+    tt.bits(op, x, y)
+  }
 }
 
 // `t` as arithmetic on two terms.

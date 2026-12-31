@@ -4,7 +4,7 @@
 use vow_core::builtins::*;
 use vow_core::{Arm, Term, TermRef};
 
-use crate::certificate::plan::{plan, Cond, Lit, Num, Planned, Question};
+use crate::certificate::plan::{plan, Bits, Cond, Lit, Num, Planned, Question};
 use crate::env::{mk, spine};
 use crate::facts::{choice, global_name, truth};
 use crate::machine::{Ctx, Machine, R};
@@ -118,11 +118,23 @@ impl Asked<'_, '_> {
             (Some(I64_SUB | I64_SUB_OR_STOP), 2) | (Some(I64_SUB_EXACT), 3) => Op::Sub,
             (Some(I64_MUL | I64_MUL_OR_STOP), 2) | (Some(I64_MUL_EXACT), 3) => Op::Mul,
             _ => {
-                if let Term::Int { value, .. } = &**t {
+                let bits = match (global_name(&h), args.len()) {
+                    (Some(I64_AND), 2) => Some(Bits::And),
+                    (Some(I64_SHL), 2) => Some(Bits::Shl),
+                    (Some(I64_SHR_U), 2) => Some(Bits::ShrU),
+                    (Some(I64_SHR_S), 2) => Some(Bits::ShrS),
+                    (Some(I64_DIV), 3) => Some(Bits::Div),
+                    (Some(I64_REM), 3) => Some(Bits::Rem),
+                    _ => None,
+                };
+                let own = u32::try_from(i).unwrap_or(u32::MAX);
+                if let Some(op) = bits {
+                    self.q.nums[i] = Num::Bits(own, op, self.num(&args[0])?, self.num(&args[1])?);
+                } else if let Term::Int { value, .. } = &**t {
                     self.q.nums[i] = Num::Const(*value);
                 } else if let Some(c) = choice(t).filter(|c| !c.proof) {
                     let (s, yes, no) = (self.cond(&c.scrut)?, self.num(&c.yes)?, self.num(&c.no)?);
-                    self.q.nums[i] = Num::If(u32::try_from(i).unwrap_or(u32::MAX), Box::new(s), yes, no);
+                    self.q.nums[i] = Num::If(own, Box::new(s), yes, no);
                 }
                 return Ok(i);
             }

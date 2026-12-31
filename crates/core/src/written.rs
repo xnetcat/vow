@@ -486,9 +486,9 @@ mod tests {
         Decl::Data(DataDecl { name: name.into(), params, sort: Sort::Type(0), ctors: Vec::new(), ends: Vec::new(), span: Span::NONE })
     }
 
-    /// The second version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.
+    /// The third version of the format, byte by byte: a reader that somebody wrote must not find another one under the same number.
     #[test]
-    fn version_2() {
+    fn version_3() {
         let sort: TermRef = Rc::new(Term::Type { level: 7, span: Span::NONE });
         let (bytes, left_out) = write(&[axiom("D", sort)], &Reasons::new());
         assert!(left_out.is_empty());
@@ -524,6 +524,46 @@ mod tests {
         assert_eq!(bytes, want);
         // Without reasons each says 0.
         assert_eq!(write([&d], &Reasons::new()).0.len() + 15, bytes.len());
+    }
+
+    /// The body of a function with a measure calls the variable behind its parameters, with the two reasons that the call has. What stands in
+    /// the scope of the parameters counts one more, in terms, facts and plans; the measure stands outside. A reason that is a term is that term.
+    #[test]
+    fn calls_of_a_function_with_a_measure() {
+        let term = |t: Term| -> TermRef { Rc::new(t) };
+        let var = |idx: u32| term(Term::Var { idx, span: Span::NONE });
+        let own = || term(Term::Own { span: Span::NONE });
+        let call = term(Term::App { fun: term(Term::Global { name: "f".into(), span: Span::NONE }), arg: var(1), span: Span::NONE });
+        let body = term(Term::Lam { mult: Mult::Many, name: "p".into(), dom: own(), body: call.clone(), span: Span::NONE });
+        let f = FnDecl {
+            member: None,
+            kind: FnKind::Total,
+            name: "f".into(),
+            params: vec![Param { mult: Mult::Many, name: "p".into(), ty: own(), span: Span::NONE }],
+            ret: own(),
+            body,
+            export: false,
+            compile: false,
+            constant: false,
+            lends: None,
+            decreases: Some(var(0)),
+            ends: Ends::Unsaid,
+            span: Span::NONE,
+        };
+        // The type of the variable 1, and of the variable 0, which the `fn` has.
+        let plan = vec![2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0];
+        let less = Reason::Facts { form: 0, facts: vec![1], certificate: vec![], plan: Some(plan) };
+        let reasons = Reasons::from([((address(&call), 2), Reason::Falls(Box::new([Some(less), Some(Reason::Term(var(1)))])))]);
+        let whole = write([&Decl::Fn(f.clone())], &reasons).0;
+        // The measure, and the body: the `fn`, three calls, the variable for `f`, and the argument.
+        let mut want = vec![2, 0, 0, 0, 0, 0, 5, 1, 1, 0, 0, 0, 3, 6, 6, 6, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0];
+        want.extend([15, 3, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
+        want.extend([17, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0]);
+        want.extend([0, 2, 0, 0, 0]);
+        assert!(whole.ends_with(&want), "{whole:?}");
+        // In a group the calls are as they stand, and the byte before the measure says so.
+        let group = write([&Decl::Rec(crate::RecDecl { first: f, rest: Vec::new(), span: Span::NONE })], &reasons).0;
+        assert!(group.ends_with(&[1, 0, 0, 0, 0, 0, 5, 1, 1, 0, 0, 0, 3, 6, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0]));
     }
 
     /// A term that shares its parts has more nodes than memory: its declaration is left out by name, and the next one is there.

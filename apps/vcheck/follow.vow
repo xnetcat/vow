@@ -1,5 +1,6 @@
 // Plans: a certificate as this program follows it. `tt.follows` checks one, step by step, and `tt.follows_true` says what a yes means: whatever
 // numbers and truth values the terms have that are not arithmetic, if all facts hold, so does the goal.
+import "bits.vow";
 import "bound.vow";
 
 // ----- The facts so far -----
@@ -41,6 +42,7 @@ type tt.Step {
   close(i: i64, j: i64, k: i64), // near, and less than 2^64 apart, is equal
   divide(i: i64, d: i64, q: tt.num.Row, r: i64, s: i64), // a common divisor, rounded
   fits(i: i64, high: Bool), // the literal number `i` says that arithmetic fits: at least the smallest number, or at most the largest
+  known(t: tt.Term, how: i64, i: i64, j: i64), // of `x & k`, a shift, a quotient or a remainder, by what the literals `i` and `j` say (`tt.known_of`)
 }
 fn tt.num.Fact.turned(x: tt.num.Fact, b: Bool) -> tt.num.Fact {
   if b { tt.num.Fact.turn(x) } else { x }
@@ -117,6 +119,9 @@ fn tt.Step.fact(s: tt.Step, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts)
     close(i, _, _) => tt.num.Fact.fact(tt.num.Sort.equal, tt.Facts.at(fs, i).row),
     divide(_, _, q, _, _) => tt.num.Fact.fact(tt.num.Sort.at_most, q),
     fits(i, high) => tt.Fits.fact(tt.Lit.fits(tt.Lits.at(ls, i), l), ts, high),
+    known(t, how, i, j) => tt.Told.fact(
+      tt.known(l, t, how, tt.told(l, tt.Lits.at(ls, i)), tt.told(l, tt.Lits.at(ls, j))), ts
+    ),
   }
 }
 fn tt.Step.ok(s: tt.Step, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts) -> Bool {
@@ -131,6 +136,9 @@ fn tt.Step.ok(s: tt.Step, l: tt.Defs, ts: tt.Terms, ls: tt.Lits, fs: tt.Facts) -
     close(i, j, k) => tt.num.closes(tt.Facts.at(fs, i), tt.Facts.at(fs, j), tt.Facts.at(fs, k)),
     divide(i, d, q, r, s) => tt.num.divides(d, q, r, s, tt.Facts.at(fs, i)),
     fits(i, high) => tt.Fits.ok(tt.Lit.fits(tt.Lits.at(ls, i), l), ts, high),
+    known(t, how, i, j) => tt.Told.ok(
+      tt.known(l, t, how, tt.told(l, tt.Lits.at(ls, i)), tt.told(l, tt.Lits.at(ls, j))), ts
+    ),
   }
 }
 fn tt.Step.holds(
@@ -176,6 +184,18 @@ fn tt.Step.holds(
       tt.Lit.fits(tt.Lits.at(ls, i), l), ts, high, l, w, v,
       tt.Lit.fits_is(tt.Lits.at(ls, i), l, w, v, tt.Lits.at_holds(ls, i, l, w, v, hold)), ok
     ),
+    known(t, how, i, j) => fn(ok) => {
+      let f = tt.told(l, tt.Lits.at(ls, i));
+      let g = tt.told(l, tt.Lits.at(ls, j));
+      tt.Told.fact_holds(
+        tt.known(l, t, how, f, g), ts, l, w, v, ok,
+        tt.known_is(
+          l, w, v, t, how, f, g,
+          tt.told_is(l, w, v, tt.Lits.at(ls, i), tt.Lits.at_holds(ls, i, l, w, v, hold)),
+          tt.told_is(l, w, v, tt.Lits.at(ls, j), tt.Lits.at_holds(ls, j, l, w, v, hold))
+        ),
+      )
+    },
   } (ok)
 }
 

@@ -1,0 +1,656 @@
+// What is known of `x & k`, of shifts by `k` and of quotients and remainders by `k`, where `k` is a number in the program.
+import "certain.vow";
+
+fn tt.limited(op: i64, k: i64) -> Bool {
+  if op == 4 {
+    0 <= k
+  } else if op == 8 || op == 9 {
+    1 <= k && k <= 63
+  } else {
+    (op == 20 || op == 21) && 0 < k
+  }
+}
+// The least and the largest number that it can be.
+fn tt.span_low(op: i64, k: i64) -> i64 {
+  if op == 9 || op == 20 {
+    tt.bits(op, -9223372036854775808, k)
+  } else if op == 21 {
+    1 -% k
+  } else {
+    0
+  }
+}
+fn tt.span_high(op: i64, k: i64) -> i64 {
+  if op == 4 {
+    k
+  } else if op == 8 {
+    i64.shr_u(-1, k)
+  } else if op == 21 {
+    k -% 1
+  } else {
+    tt.bits(op, 9223372036854775807, k)
+  }
+}
+fn tt.unsigned_shift(x: i64, k: i64) -> 0 <= i64.shr_u(x, k) && i64.shr_u(x, k) <= i64.shr_u(-1, k)
+  where 1 <= k, k <= 63 {
+  if k == 1 {
+    auto
+  } else if k == 2 {
+    auto
+  } else if k == 3 {
+    auto
+  } else if k == 4 {
+    auto
+  } else if k == 5 {
+    auto
+  } else if k == 6 {
+    auto
+  } else if k == 7 {
+    auto
+  } else if k == 8 {
+    auto
+  } else if k == 9 {
+    auto
+  } else if k == 10 {
+    auto
+  } else if k == 11 {
+    auto
+  } else if k == 12 {
+    auto
+  } else if k == 13 {
+    auto
+  } else if k == 14 {
+    auto
+  } else if k == 15 {
+    auto
+  } else if k == 16 {
+    auto
+  } else if k == 17 {
+    auto
+  } else if k == 18 {
+    auto
+  } else if k == 19 {
+    auto
+  } else if k == 20 {
+    auto
+  } else if k == 21 {
+    auto
+  } else if k == 22 {
+    auto
+  } else if k == 23 {
+    auto
+  } else if k == 24 {
+    auto
+  } else if k == 25 {
+    auto
+  } else if k == 26 {
+    auto
+  } else if k == 27 {
+    auto
+  } else if k == 28 {
+    auto
+  } else if k == 29 {
+    auto
+  } else if k == 30 {
+    auto
+  } else if k == 31 {
+    auto
+  } else if k == 32 {
+    auto
+  } else if k == 33 {
+    auto
+  } else if k == 34 {
+    auto
+  } else if k == 35 {
+    auto
+  } else if k == 36 {
+    auto
+  } else if k == 37 {
+    auto
+  } else if k == 38 {
+    auto
+  } else if k == 39 {
+    auto
+  } else if k == 40 {
+    auto
+  } else if k == 41 {
+    auto
+  } else if k == 42 {
+    auto
+  } else if k == 43 {
+    auto
+  } else if k == 44 {
+    auto
+  } else if k == 45 {
+    auto
+  } else if k == 46 {
+    auto
+  } else if k == 47 {
+    auto
+  } else if k == 48 {
+    auto
+  } else if k == 49 {
+    auto
+  } else if k == 50 {
+    auto
+  } else if k == 51 {
+    auto
+  } else if k == 52 {
+    auto
+  } else if k == 53 {
+    auto
+  } else if k == 54 {
+    auto
+  } else if k == 55 {
+    auto
+  } else if k == 56 {
+    auto
+  } else if k == 57 {
+    auto
+  } else if k == 58 {
+    auto
+  } else if k == 59 {
+    auto
+  } else if k == 60 {
+    auto
+  } else if k == 61 {
+    auto
+  } else if k == 62 {
+    auto
+  } else if k == 63 {
+    auto
+  } else {
+    auto
+  }
+}
+fn tt.signed_shift(x: i64, k: i64) -> i64.shr_s(-9223372036854775808, k) <= i64.shr_s(x, k)
+  && i64.shr_s(x, k) <= i64.shr_s(9223372036854775807, k)
+  where 1 <= k, k <= 63 {
+  if k == 1 {
+    auto
+  } else if k == 2 {
+    auto
+  } else if k == 3 {
+    auto
+  } else if k == 4 {
+    auto
+  } else if k == 5 {
+    auto
+  } else if k == 6 {
+    auto
+  } else if k == 7 {
+    auto
+  } else if k == 8 {
+    auto
+  } else if k == 9 {
+    auto
+  } else if k == 10 {
+    auto
+  } else if k == 11 {
+    auto
+  } else if k == 12 {
+    auto
+  } else if k == 13 {
+    auto
+  } else if k == 14 {
+    auto
+  } else if k == 15 {
+    auto
+  } else if k == 16 {
+    auto
+  } else if k == 17 {
+    auto
+  } else if k == 18 {
+    auto
+  } else if k == 19 {
+    auto
+  } else if k == 20 {
+    auto
+  } else if k == 21 {
+    auto
+  } else if k == 22 {
+    auto
+  } else if k == 23 {
+    auto
+  } else if k == 24 {
+    auto
+  } else if k == 25 {
+    auto
+  } else if k == 26 {
+    auto
+  } else if k == 27 {
+    auto
+  } else if k == 28 {
+    auto
+  } else if k == 29 {
+    auto
+  } else if k == 30 {
+    auto
+  } else if k == 31 {
+    auto
+  } else if k == 32 {
+    auto
+  } else if k == 33 {
+    auto
+  } else if k == 34 {
+    auto
+  } else if k == 35 {
+    auto
+  } else if k == 36 {
+    auto
+  } else if k == 37 {
+    auto
+  } else if k == 38 {
+    auto
+  } else if k == 39 {
+    auto
+  } else if k == 40 {
+    auto
+  } else if k == 41 {
+    auto
+  } else if k == 42 {
+    auto
+  } else if k == 43 {
+    auto
+  } else if k == 44 {
+    auto
+  } else if k == 45 {
+    auto
+  } else if k == 46 {
+    auto
+  } else if k == 47 {
+    auto
+  } else if k == 48 {
+    auto
+  } else if k == 49 {
+    auto
+  } else if k == 50 {
+    auto
+  } else if k == 51 {
+    auto
+  } else if k == 52 {
+    auto
+  } else if k == 53 {
+    auto
+  } else if k == 54 {
+    auto
+  } else if k == 55 {
+    auto
+  } else if k == 56 {
+    auto
+  } else if k == 57 {
+    auto
+  } else if k == 58 {
+    auto
+  } else if k == 59 {
+    auto
+  } else if k == 60 {
+    auto
+  } else if k == 61 {
+    auto
+  } else if k == 62 {
+    auto
+  } else if k == 63 {
+    auto
+  } else {
+    auto
+  }
+}
+fn tt.quotient_span(x: i64, k: i64) -> i64.div(-9223372036854775808, k) <= i64.div(x, k)
+  && i64.div(x, k) <= i64.div(9223372036854775807, k)
+  where 0 < k {
+  auto
+}
+// What holds for the operation `c` holds for `op`, which is that one.
+fn tt.at(op: i64, c: i64, p: i64 -> Type, h: op == c, x: p(c)) -> p(op) {
+  eq.subst(i64, p, c, op, auto, x)
+}
+fn tt.Spanned(op: i64, x: i64, k: i64) -> Type {
+  (h: Eq(Bool, tt.limited(op, k), true))
+    -> tt.span_low(op, k) <= tt.arith(op, x, k) && tt.arith(op, x, k) <= tt.span_high(op, k)
+}
+fn tt.span_is(op: i64, x: i64, k: i64, h: Eq(Bool, tt.limited(op, k), true)) -> tt.span_low(op, k)
+  <= tt.arith(op, x, k) && tt.arith(op, x, k) <= tt.span_high(op, k) {
+  let p = fn(o: i64) => tt.Spanned(o, x, k);
+  let of: tt.Spanned(op, x, k) = if op == 4 {
+    tt.at(op, 4, p, auto, fn(h) => auto)
+  } else if op == 8 {
+    tt.at(op, 8, p, auto, fn(h) => tt.unsigned_shift(x, k))
+  } else if op == 9 {
+    tt.at(op, 9, p, auto, fn(h) => tt.signed_shift(x, k))
+  } else if op == 20 {
+    tt.at(op, 20, p, auto, fn(h) => {
+      ghost let _ = tt.quotient_span(x, k);
+      auto
+    })
+  } else if op == 21 {
+    tt.at(op, 21, p, auto, fn(h) => auto)
+  } else {
+    fn(h) => auto
+  };
+  of(h)
+}
+
+// Whether a fact says that `x` is at least `low`, or at most `high`.
+fn tt.Told.floor(f: tt.Told, x: tt.Term, low: i64) -> Bool {
+  match f {
+    most(a, b) => tt.is_int(a) && low <= tt.int_of(a) && tt.Term.eq(b, x),
+    less(a, b) => tt.is_int(a) && low <= tt.int_of(a) && tt.Term.eq(b, x),
+    _ => false,
+  }
+}
+fn tt.Told.roof(f: tt.Told, x: tt.Term, high: i64) -> Bool {
+  match f {
+    most(a, b) => tt.is_int(b) && tt.int_of(b) <= high && tt.Term.eq(a, x),
+    less(a, b) => tt.is_int(b) && tt.int_of(b) -% 1 <= high && tt.Term.eq(a, x),
+    _ => false,
+  }
+}
+fn tt.Told.floor_is(
+  f: tt.Told, x: tt.Term, low: i64, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool
+) -> low <= tt.value(l, w, v, x)
+  where tt.Told.floor(f, x, low), tt.Told.holds(f, l, w, v) {
+  match f {
+    most(a, b) => {
+      ghost let _ = tt.int_is(l, w, v, a);
+      ghost let _ = tt.Term.eq_true(b, x);
+      auto
+    },
+    less(a, b) => {
+      ghost let _ = tt.int_is(l, w, v, a);
+      ghost let _ = tt.Term.eq_true(b, x);
+      auto
+    },
+    _ => auto,
+  }
+}
+fn tt.Told.roof_is(
+  f: tt.Told, x: tt.Term, high: i64, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool
+) -> tt.value(l, w, v, x) <= high
+  where tt.Told.roof(f, x, high), tt.Told.holds(f, l, w, v) {
+  match f {
+    most(a, b) => {
+      ghost let _ = tt.int_is(l, w, v, b);
+      ghost let _ = tt.Term.eq_true(a, x);
+      auto
+    },
+    less(a, b) => {
+      ghost let _ = tt.int_is(l, w, v, b);
+      ghost let _ = tt.Term.eq_true(a, x);
+      auto
+    },
+    _ => auto,
+  }
+}
+
+// Masks that leave a number from 0 to `k` as it is, and widths that a number is brought back from: `x << k >> k`.
+fn tt.ones(k: i64) -> Bool { k == 255 || k == 65535 || k == 4294967295 || k == 9223372036854775807 }
+fn tt.brought(k: i64) -> Bool { k == 32 || k == 48 || k == 56 }
+fn tt.ones_keep(x: i64, k: i64, h: tt.ones(k)) -> Eq(i64, i64.and(x, k), x) where 0 <= x, x <= k {
+  let h: k == 255 || k == 65535 || k == 4294967295 || k == 9223372036854775807 = h;
+  if k == 255 {
+    auto
+  } else if k == 65535 {
+    auto
+  } else if k == 4294967295 {
+    auto
+  } else {
+    ghost let _: k == 9223372036854775807 = auto;
+    auto
+  }
+}
+fn tt.brought_back(x: i64, k: i64, h: tt.brought(k)) -> Eq(i64, i64.shr_s(i64.shl(x, k), k), x)
+  where i64.shr_s(-9223372036854775808, k) <= x, x <= i64.shr_s(9223372036854775807, k) {
+  let h: k == 32 || k == 48 || k == 56 = h;
+  if k == 32 {
+    auto
+  } else if k == 48 {
+    auto
+  } else {
+    ghost let _: k == 56 = auto;
+    auto
+  }
+}
+fn tt.NotBelow(op: i64, x: i64, k: i64) -> Type {
+  (h: Eq(Bool, tt.limited(op, k), true)) -> 0 <= tt.arith(op, x, k)
+}
+fn tt.not_below(op: i64, x: i64, k: i64, h: Eq(Bool, tt.limited(op, k), true)) -> 0
+  <= tt.arith(op, x, k)
+  where op == 9 || op == 20 || op == 21, 0 <= x {
+  let p = fn(o: i64) => tt.NotBelow(o, x, k);
+  let of: tt.NotBelow(op, x, k) = if op == 9 {
+    tt.at(op, 9, p, auto, fn(h) => {
+      ghost let _ = tt.signed_shift(x, k);
+      auto
+    })
+  } else if op == 20 {
+    tt.at(op, 20, p, auto, fn(h) => auto)
+  } else {
+    tt.at(op, 21, p, auto, fn(h) => auto)
+  };
+  of(h)
+}
+
+// What `t` is, whose parts are `a`, by the facts `f` and `g`. `how`: 0 the least number, 1 the largest one, 2 at least 0 since `x` is, 3 `x` itself,
+// 4 less than `x`.
+fn tt.brought_in(a: tt.Arith, k: i64, t: tt.Term, f: tt.Told, g: tt.Told) -> tt.Told {
+  match a {
+    none => tt.Told.none,
+    some(q, z, u) => if q == 7 && tt.is_int(u) && tt.int_of(u) == k
+      && tt.Told.floor(f, z, tt.span_low(9, k)) && tt.Told.roof(g, z, tt.span_high(9, k)) {
+      tt.Told.same(t, z)
+    } else {
+      tt.Told.none
+    },
+  }
+}
+fn tt.kept(l: tt.Defs, op: i64, x: tt.Term, k: i64, t: tt.Term, f: tt.Told, g: tt.Told) -> tt.Told {
+  if op == 4 && tt.ones(k) && tt.Told.floor(f, x, 0) && tt.Told.roof(g, x, k) {
+    tt.Told.same(t, x)
+  } else if op == 9 && tt.brought(k) {
+    tt.brought_in(tt.parts(l, x), k, t, f, g)
+  } else {
+    tt.Told.none
+  }
+}
+fn tt.known_of(
+  l: tt.Defs, op: i64, x: tt.Term, k: i64, t: tt.Term, how: i64, f: tt.Told, g: tt.Told
+) -> tt.Told {
+  if how == 3 {
+    tt.kept(l, op, x, k, t, f, g)
+  } else if how == 0 && tt.limited(op, k) {
+    tt.Told.most(tt.Term.int(tt.span_low(op, k)), t)
+  } else if how == 1 && tt.limited(op, k) {
+    tt.Told.most(t, tt.Term.int(tt.span_high(op, k)))
+  } else if how == 2 && tt.limited(op, k) && (op == 9 || op == 20 || op == 21)
+    && tt.Told.floor(f, x, 0) {
+    tt.Told.most(tt.Term.int(0), t)
+  } else if how == 4 && op == 20 && 1 < k && tt.Told.floor(f, x, 1) {
+    tt.Told.less(t, x)
+  } else {
+    tt.Told.none
+  }
+}
+fn tt.known_in(l: tt.Defs, a: tt.Arith, t: tt.Term, how: i64, f: tt.Told, g: tt.Told) -> tt.Told {
+  match a {
+    none => tt.Told.none,
+    some(op, x, y) => if tt.is_int(y) {
+      tt.known_of(l, op, x, tt.int_of(y), t, how, f, g)
+    } else {
+      tt.Told.none
+    },
+  }
+}
+fn tt.known(l: tt.Defs, t: tt.Term, how: i64, f: tt.Told, g: tt.Told) -> tt.Told {
+  tt.known_in(l, tt.parts(l, t), t, how, f, g)
+}
+fn tt.told_if(
+  b: Bool, p: tt.Told, q: tt.Told, l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool,
+  yes: (h: Eq(Bool, b, true)) -> tt.Told.holds(p, l, w, v),
+  no: (h: Eq(Bool, b, false)) -> tt.Told.holds(q, l, w, v)
+) -> tt.Told.holds(if b { p } else { q }, l, w, v) {
+  match b as b
+    returns (
+      yes: (h: Eq(Bool, b, true)) -> tt.Told.holds(p, l, w, v),
+      no: (h: Eq(Bool, b, false)) -> tt.Told.holds(q, l, w, v)
+    ) -> tt.Told.holds(if b { p } else { q }, l, w, v) {
+    true => fn(yes, no) => yes(auto),
+    false => fn(yes, no) => no(auto),
+  } (yes, no)
+}
+fn tt.brought_in_is(
+  l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, x: tt.Term, k: i64, t: tt.Term, f: tt.Told,
+  g: tt.Told, a: tt.Arith, h: Eq(tt.Arith, tt.parts(l, x), a), wide: tt.brought(k),
+  is: Eq(i64, tt.value(l, w, v, t), i64.shr_s(tt.value(l, w, v, x), k)),
+  hf: tt.Told.holds(f, l, w, v), hg: tt.Told.holds(g, l, w, v)
+) -> tt.Told.holds(tt.brought_in(a, k, t, f, g), l, w, v) {
+  match a as a returns (h: Eq(tt.Arith, tt.parts(l, x), a)) -> tt.Told.holds(
+    tt.brought_in(a, k, t, f, g), l, w, v
+  ) {
+    none => fn(h) => auto,
+    some(q, z, u) => fn(h) => tt.told_if(
+      q == 7 && tt.is_int(u) && tt.int_of(u) == k && tt.Told.floor(f, z, tt.span_low(9, k))
+        && tt.Told.roof(g, z, tt.span_high(9, k)),
+      tt.Told.same(t, z), tt.Told.none, l, w, v, fn(c) => {
+        let vz: i64 = tt.value(l, w, v, z);
+        ghost let low: i64.shr_s(-9223372036854775808, k)
+          <= vz = tt.Told.floor_is(f, z, tt.span_low(9, k), l, w, v);
+        ghost let high: vz
+          <= i64.shr_s(9223372036854775807, k) = tt.Told.roof_is(g, z, tt.span_high(9, k), l, w, v);
+        ghost let iu = tt.int_is(l, w, v, u);
+        ghost let ix: Eq(
+          i64, tt.value(l, w, v, x), tt.arith(q, vz, tt.value(l, w, v, u))
+        ) = tt.value_is(l, w, v, x, q, z, u, h);
+        ghost let shl: Eq(i64, tt.value(l, w, v, x), i64.shl(vz, k)) = tt.at(
+          q, 7,
+          fn(o: i64) => (e: Eq(i64, tt.value(l, w, v, x), tt.arith(o, vz, k))) -> Eq(
+            i64, tt.value(l, w, v, x), i64.shl(vz, k)
+          ),
+          auto, fn(e) => e
+        )(
+          eq.subst(
+            i64, fn(m: i64) => Eq(i64, tt.value(l, w, v, x), tt.arith(q, vz, m)),
+            tt.value(l, w, v, u), k, auto, ix
+          ),
+        );
+        ghost let back = tt.brought_back(vz, k, wide);
+        auto
+      },
+      fn(c) => auto
+    ),
+  } (h)
+}
+fn tt.kept_is(
+  l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, op: i64, x: tt.Term, k: i64, t: tt.Term,
+  f: tt.Told, g: tt.Told, is: Eq(i64, tt.value(l, w, v, t), tt.arith(op, tt.value(l, w, v, x), k)),
+  hf: tt.Told.holds(f, l, w, v), hg: tt.Told.holds(g, l, w, v)
+) -> tt.Told.holds(tt.kept(l, op, x, k, t, f, g), l, w, v) {
+  let vx: i64 = tt.value(l, w, v, x);
+  let vt: i64 = tt.value(l, w, v, t);
+  tt.told_if(
+    op == 4 && tt.ones(k) && tt.Told.floor(f, x, 0) && tt.Told.roof(g, x, k), tt.Told.same(t, x),
+    if op == 9 && tt.brought(k) { tt.brought_in(tt.parts(l, x), k, t, f, g) } else { tt.Told.none },
+    l, w, v, fn(c) => {
+      ghost let low: 0 <= vx = tt.Told.floor_is(f, x, 0, l, w, v);
+      ghost let high: vx <= k = tt.Told.roof_is(g, x, k, l, w, v);
+      ghost let and: Eq(i64, vt, i64.and(vx, k)) = tt.at(
+        op, 4, fn(o: i64) => (e: Eq(i64, vt, tt.arith(o, vx, k))) -> Eq(i64, vt, i64.and(vx, k)),
+        auto, fn(e) => e
+      )(is);
+      ghost let same = tt.ones_keep(vx, k, auto);
+      auto
+    },
+    fn(c) => tt.told_if(
+      op == 9 && tt.brought(k), tt.brought_in(tt.parts(l, x), k, t, f, g), tt.Told.none, l, w, v,
+      fn(d) => tt.brought_in_is(
+        l, w, v, x, k, t, f, g, tt.parts(l, x), refl(tt.Arith, tt.parts(l, x)), auto,
+        tt.at(
+          op, 9,
+          fn(o: i64) => (e: Eq(i64, vt, tt.arith(o, vx, k))) -> Eq(i64, vt, i64.shr_s(vx, k)), auto,
+          fn(e) => e
+        )(is),
+        hf, hg
+      ),
+      fn(d) => auto
+    ),
+  )
+}
+fn tt.smaller(op: i64, x: i64, k: i64, h: op == 20) -> tt.arith(op, x, k) < x where 1 < k, 1 <= x {
+  tt.at(op, 20, fn(o: i64) => Eq(Bool, tt.arith(o, x, k) < x, true), h, auto)
+}
+fn tt.known_of_is(
+  l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, op: i64, x: tt.Term, k: i64, t: tt.Term,
+  how: i64, f: tt.Told, g: tt.Told,
+  is: Eq(i64, tt.value(l, w, v, t), tt.arith(op, tt.value(l, w, v, x), k)),
+  hf: tt.Told.holds(f, l, w, v), hg: tt.Told.holds(g, l, w, v)
+) -> tt.Told.holds(tt.known_of(l, op, x, k, t, how, f, g), l, w, v) {
+  let vx: i64 = tt.value(l, w, v, x);
+  let n = tt.Told.none;
+  let e = if how == 4 && op == 20 && 1 < k && tt.Told.floor(f, x, 1) {
+    tt.Told.less(t, x)
+  } else {
+    n
+  };
+  let big = how == 2 && tt.limited(op, k) && (op == 9 || op == 20 || op == 21)
+    && tt.Told.floor(f, x, 0);
+  let d = if big { tt.Told.most(tt.Term.int(0), t) } else { e };
+  let high = tt.Told.most(t, tt.Term.int(tt.span_high(op, k)));
+  let c = if how == 1 && tt.limited(op, k) { high } else { d };
+  let low = tt.Told.most(tt.Term.int(tt.span_low(op, k)), t);
+  let b = if how == 0 && tt.limited(op, k) { low } else { c };
+  tt.told_if(
+    how == 3, tt.kept(l, op, x, k, t, f, g), b, l, w, v,
+    fn(h) => tt.kept_is(l, w, v, op, x, k, t, f, g, is, hf, hg), fn(h) => tt.told_if(
+      how == 0 && tt.limited(op, k), low, c, l, w, v, fn(h) => {
+        ghost let _ = tt.span_is(op, vx, k, auto);
+        auto
+      },
+      fn(h) => tt.told_if(
+        how == 1 && tt.limited(op, k), high, d, l, w, v, fn(h) => {
+          ghost let _ = tt.span_is(op, vx, k, auto);
+          auto
+        },
+        fn(h) => tt.told_if(
+          big, tt.Told.most(tt.Term.int(0), t), e, l, w, v, fn(h) => {
+            ghost let _ = tt.Told.floor_is(f, x, 0, l, w, v);
+            ghost let _ = tt.not_below(op, vx, k, auto);
+            auto
+          },
+          fn(h) => tt.told_if(
+            how == 4 && op == 20 && 1 < k && tt.Told.floor(f, x, 1), tt.Told.less(t, x), n, l, w, v,
+            fn(h) => {
+              ghost let _ = tt.Told.floor_is(f, x, 1, l, w, v);
+              ghost let _ = tt.smaller(op, vx, k, auto);
+              auto
+            },
+            fn(h) => auto
+          ),
+        ),
+      ),
+    ),
+  )
+}
+fn tt.known_is(
+  l: tt.Defs, w: tt.Term -> i64, v: tt.Term -> Bool, t: tt.Term, how: i64, f: tt.Told, g: tt.Told,
+  hf: tt.Told.holds(f, l, w, v), hg: tt.Told.holds(g, l, w, v)
+) -> tt.Told.holds(tt.known(l, t, how, f, g), l, w, v) {
+  let a = tt.parts(l, t);
+  match a as a returns (h: Eq(tt.Arith, tt.parts(l, t), a)) -> tt.Told.holds(
+    tt.known_in(l, a, t, how, f, g), l, w, v
+  ) {
+    none => fn(h) => auto,
+    some(op, x, y) => fn(h) => tt.told_if(
+      tt.is_int(y), tt.known_of(l, op, x, tt.int_of(y), t, how, f, g), tt.Told.none, l, w, v,
+      fn(c) => tt.known_of_is(
+        l, w, v, op, x, tt.int_of(y), t, how, f, g,
+        eq.subst(
+          i64, fn(m: i64) => Eq(i64, tt.value(l, w, v, t), tt.arith(op, tt.value(l, w, v, x), m)),
+          tt.value(l, w, v, y), tt.int_of(y), tt.int_is(l, w, v, y),
+          tt.value_is(l, w, v, t, op, x, y, h)
+        ),
+        hf, hg
+      ),
+      fn(c) => auto
+    ),
+  } (refl(tt.Arith, tt.parts(l, t)))
+}

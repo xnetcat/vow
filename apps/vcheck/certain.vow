@@ -1066,8 +1066,10 @@ fn tt.Terms.rows(ts: tt.Terms, t: tt.Term, op: i64, x: tt.Term, y: tt.Term) -> t
     tt.Terms.plus_rows(ts, t, x, y)
   } else if op == 2 {
     tt.Terms.minus_rows(ts, t, x, y)
-  } else {
+  } else if op == 3 {
     tt.Terms.product_rows(ts, t, x, y)
+  } else {
+    tt.no_pair()
   }
 }
 // The two rows, as numbers that differ by a multiple of 2^64.

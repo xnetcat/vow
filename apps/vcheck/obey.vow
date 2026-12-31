@@ -1,5 +1,5 @@
 // The loop that reads a plan from the bytes behind an `auto`. What it hands back is a proof that the plan is one (`tt.Plan.ok`).
-import "certify.vow";
+import "learn.vow";
 
 // ----- Copies -----
 
@@ -338,6 +338,58 @@ fn tt.Env.step_fits(
     tt.fits_may(e.l, T, u, tt.Lits.at(L, i), high, is)
   )
 }
+fn tt.known_same(
+  l: tt.Defs, T: tt.Terms, t: tt.Term, how: i64, u: tt.Lit, f: tt.Lit, v: tt.Lit, g: tt.Lit,
+  p: Eq(tt.Lit, u, f), q: Eq(tt.Lit, v, g)
+) -> Eq(
+  tt.num.Fact, tt.Told.fact(tt.known(l, t, how, tt.told(l, u), tt.told(l, v)), T),
+  tt.Told.fact(tt.known(l, t, how, tt.told(l, f), tt.told(l, g)), T)
+) {
+  auto
+}
+fn tt.known_may(
+  l: tt.Defs, T: tt.Terms, t: tt.Term, how: i64, u: tt.Lit, f: tt.Lit, v: tt.Lit, g: tt.Lit,
+  p: Eq(tt.Lit, u, f), q: Eq(tt.Lit, v, g)
+) -> Eq(
+  Bool, tt.Told.ok(tt.known(l, t, how, tt.told(l, u), tt.told(l, v)), T),
+  tt.Told.ok(tt.known(l, t, how, tt.told(l, f), tt.told(l, g)), T)
+) {
+  auto
+}
+fn tt.Env.step_known(
+  ref e: tt.Env, ref ts: tt.TreeList, ref ls: tt.LitList, ref fs: tt.FactList, n: i64, how: i64,
+  i: i64, j: i64, at: i64
+) -> tt.Added(e.l, tt.terms_of(ts), tt.lits_of(ls), tt.facts_of(fs)) {
+  ghost let T = tt.terms_of(ts);
+  ghost let L = tt.lits_of(ls);
+  let t = tt.TreeList.at(ts, n);
+  let a = tt.LitList.at(ls, i);
+  let b = tt.LitList.at(ls, j);
+  ghost let is = tt.LitList.at_is(ls, i);
+  ghost let js = tt.LitList.at_is(ls, j);
+  ghost let m = tt.of(t);
+  ghost let u = tt.lit_of(a);
+  ghost let v = tt.lit_of(b);
+  ghost let F = tt.told(e.l, u);
+  ghost let G = tt.told(e.l, v);
+  let f = tt.Env.heard(e, a, F, refl(tt.Told, F));
+  let g = tt.Env.heard(e, b, G, refl(tt.Told, G));
+  ghost let k = tt.known(e.l, m, how, F, G);
+  let h = tt.Env.known(e, t, how, F, f, G, g);
+  let x = tt.TreeList.heard(ts, k, h);
+  tt.Heard.free(k, h);
+  tt.Heard.free(F, f);
+  tt.Heard.free(G, g);
+  tt.LitTree.free(a);
+  tt.LitTree.free(b);
+  tt.Tree.free(t);
+  tt.Fit.added(
+    e.l, T, L, tt.facts_of(fs), tt.Told.fact(k, T), tt.Told.ok(k, T), x, at,
+    tt.Step.known(m, how, i, j),
+    tt.known_same(e.l, T, m, how, u, tt.Lits.at(L, i), v, tt.Lits.at(L, j), is, js),
+    tt.known_may(e.l, T, m, how, u, tt.Lits.at(L, i), v, tt.Lits.at(L, j), is, js)
+  )
+}
 fn tt.Env.step(
   ref e: tt.Env, ref s: Str, at: i64, ref ts: tt.TreeList, ref ls: tt.LitList, ref fs: tt.FactList
 ) -> tt.Added(e.l, tt.terms_of(ts), tt.lits_of(ls), tt.facts_of(fs)) {
@@ -381,6 +433,11 @@ fn tt.Env.step(
     )
   } else if tag == 16 {
     tt.Env.step_fits(e, ts, ls, fs, tt.u32(s, a), tt.u8(s, tt.move(a, 4)) == 1, tt.move(a, 5))
+  } else if tag == 19 {
+    tt.Env.step_known(
+      e, ts, ls, fs, tt.u8(s, a), tt.u8(s, tt.move(a, 1)), tt.u32(s, tt.move(a, 2)),
+      tt.u32(s, tt.move(a, 6)), tt.move(a, 10)
+    )
   } else {
     tt.Env.step_divide(e, ts, ls, fs, tt.u32(s, a), tt.word(s, tt.move(a, 4)), tt.move(a, 12))
   }
@@ -669,7 +726,7 @@ rec {
     if depth <= 0 || tag < 0 {
       tt.FactList.free(fs);
       tt.Went.no(e.l, T, L, F)
-    } else if tag <= 8 || tag == 16 {
+    } else if tag <= 8 || tag == 16 || tag == 19 {
       match tt.Env.step(e, s, at, ts, ls, fs) {
         no => {
           tt.FactList.free(fs);

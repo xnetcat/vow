@@ -829,7 +829,7 @@ fn damaged_plans_prove_nothing_false() {
                         let at = rng.below(plan.len());
                         match rng.below(4) {
                             0 => plan[at] = plan[at].wrapping_add(1),
-                            1 => plan[at] = u8::try_from(rng.below(16)).expect("small"),
+                            1 => plan[at] = u8::try_from(rng.below(21)).expect("small"),
                             2 => plan[at] = 255,
                             _ => plan.truncate(at + 1),
                         }
@@ -1020,6 +1020,73 @@ fn a_plan_reads_each_operation_as_the_language_says() {
     assert!(no.len() == 54 && no.iter().all(|v| v.0 == "not judged" && v.2 == "`auto`"), "{no:?}");
 }
 
+/// How small and how large `&`, shifts, quotients and remainders by a number get. The plan for one of them is tried on all of them, and on bounds
+/// that are wrong by one: what is proved has no counterexample among numbers at the ends of `i64` and around each power of 2.
+#[test]
+fn bounds_of_bits_and_quotients_are_true() {
+    const OPS: [&str; 6] = ["and", "shl", "shr_u", "shr_s", "div", "rem"];
+    let near = |n: i64| [n.wrapping_sub(1), n, n.wrapping_add(1)];
+    let mut numbers: Vec<i64> = (0..64).flat_map(|i| near(1 << i)).chain((0..64).flat_map(|i| near(-(1i64 << i).wrapping_abs()))).collect();
+    numbers.extend((0..30).flat_map(|i| [i, -i, i64::MAX - i, i64::MIN + i]));
+    let ends = |op: &str, k: i64| {
+        let all = numbers.iter().filter_map(|x| match &*by_the_language(op, *x, k)? {
+            Term::Int { value, .. } => Some(*value),
+            _ => None,
+        });
+        all.fold(None, |e: Option<(i64, i64)>, n| Some(e.map_or((n, n), |(a, b)| (a.min(n), b.max(n)))))
+    };
+    let goal = |name: String, op: &str, k: i64, bound: i64, low: bool| {
+        let mut args = vec![var(0), int(k)];
+        args.extend(["div", "rem"].contains(&op).then(|| refl(gl("Bool"), gl("Bool.false"))));
+        let (n, b) = (app(gl(&format!("i64.{op}")), &args), int(bound));
+        let said = app(gl("i64.le"), &if low { [b, n] } else { [n, b] });
+        function(&name, vec![param(Mult::Many, gl("i64"))], eq(gl("Bool"), said, gl("Bool.true")), mk(Term::Auto { span: Span::NONE }))
+    };
+    let auto_of = |d: &Decl| match d {
+        Decl::Fn(f) => (vow_core::written::address(&f.body), 1),
+        _ => panic!("a function"),
+    };
+    let (mut all, mut said, mut want) = (Vec::new(), Reasons::new(), BTreeMap::new());
+    for k in [i64::MIN, -255, -10, -1, 1, 2, 7, 10, 48, 56, 63, 64, 65, 255, 65535, i64::MAX] {
+        for low in [true, false] {
+            let end = |op: &str| ends(op, k).map(|(a, b)| if low { a } else { b }).expect("a number");
+            let right: Vec<Decl> = OPS.iter().map(|op| goal(format!("{op}.{k}.{low}"), op, k, end(op), low)).collect();
+            let known = reasons(&right);
+            for (from, d) in OPS.iter().zip(&right) {
+                let Some(plan) = known.get(&auto_of(d)) else { continue };
+                if !matches!(plan, Reason::Facts { plan: Some(_), .. }) {
+                    // The writer has none for `shl` alone, for a number below 0, and for shifts by more than 63.
+                    assert!(k < 0 || *from == "shl" || k > 63 && from.starts_with("sh"), "no plan for {}: {plan:?}", d.name());
+                    continue;
+                }
+                for op in OPS {
+                    for by in [0, 1] {
+                        let name = format!("{op}.{k}.{low}.{from}.{by}");
+                        let bound = end(from).wrapping_add(if low { by } else { -by });
+                        let truth = if low { bound <= end(op) } else { end(op) <= bound };
+                        let d = goal(name.clone(), op, k, bound, low);
+                        said.insert(auto_of(&d), plan.clone());
+                        all.push(d);
+                        want.insert(name, (truth, op == *from && by == 0));
+                    }
+                }
+            }
+        }
+    }
+    let r = report("bits", &vow_core::written::write(&all, &said).0);
+    let (mut own, mut no) = (0, 0);
+    for (kind, name, why) in verdicts(&r.stdout) {
+        let Some((truth, is)) = want.get(&name) else { continue };
+        assert!(kind == "proved" || kind == "not judged" && why == "`auto`", "{kind} {name}: {why}");
+        assert!(kind != "proved" || *truth, "{name} is false and was proved");
+        assert!(kind == "proved" || !is, "{name} has a plan and was not proved");
+        own += usize::from(*is);
+        no += usize::from(!truth);
+    }
+    println!("{own} bounds proved, {no} false ones not judged");
+    assert!(own > 100 && no > 500, "{own} {no}");
+}
+
 /// Plans in plans: up to 64 the checker follows them, and beyond it says that it does not judge them, however many there are.
 #[test]
 fn plans_in_plans_end() {
@@ -1097,4 +1164,228 @@ fn long_plans_in_deep_terms_end() {
     };
     // Writing such a term and giving it back takes stack, too.
     std::thread::Builder::new().stack_size(1 << 30).spawn(run).expect("thread").join().expect("no panic");
+}
+
+// ----- Measures -----
+
+/// The places of what `t` has a reason for, from left to right: each `auto`, and each call of `name`.
+fn marks(t: &TermRef, name: &str, all: &mut Vec<usize>) {
+    let mut head = t;
+    while let Term::App { fun, .. } = &**head {
+        head = fun;
+    }
+    let called = !std::ptr::eq(head, t) && matches!(&**head, Term::Global { name: f, .. } if **f == *name);
+    if called || matches!(**t, Term::Auto { .. }) {
+        all.push(vow_core::written::address(t));
+    }
+    if called {
+        let mut t = t;
+        while let Term::App { fun, arg, .. } = &**t {
+            marks(arg, name, all);
+            t = fun;
+        }
+    } else {
+        children(t).iter().for_each(|c| marks(c, name, all));
+    }
+}
+
+/// `m`, with the reasons that were found for `d`, each in the place that it had.
+fn with_reasons_of(d: &FnDecl, m: &FnDecl, known: &Reasons, said: &mut Reasons) -> Option<FnDecl> {
+    let mut m = m.clone();
+    m.body = fresh(&m.body);
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    marks(&d.body, &d.name, &mut old);
+    marks(&m.body, &m.name, &mut new);
+    if old.len() != new.len() {
+        return None;
+    }
+    for ((at, scope), reason) in known {
+        if let Some(n) = old.iter().position(|a| a == at) {
+            said.insert((new[n], *scope), reason.clone());
+        }
+    }
+    Some(m)
+}
+
+const FALLS: &str = "crates/cli/tests/vcheck/falls.vow";
+
+fn falling() -> HashSet<&'static str> {
+    include_str!("vcheck/falls.vow").lines().filter_map(|l| l.strip_prefix("fn ")?.split('(').next()).collect()
+}
+
+fn judge_with(tag: &str, decls: &[Decl], said: &Reasons) -> Vec<(String, String, String)> {
+    let dir = TempDir::new(tag);
+    let file = dir.path("text.core");
+    std::fs::write(&file, vow_core::written::write(decls, said).0).expect("write");
+    let r = check_file(&file);
+    assert!(matches!(r.status, Some(0 | 1)), "{tag}: {:?} {}", r.status, r.stderr);
+    verdicts(&r.stdout)
+}
+
+#[test]
+fn measures_that_fall_are_followed() {
+    let all = falling();
+    let said: Vec<_> = judge("falls", &declarations(FALLS)).into_iter().filter(|v| all.contains(&*v.1)).collect();
+    assert_eq!(said.len(), all.len());
+    for (kind, name, why) in &said {
+        assert_eq!((&**kind, &**why), ("proved", ""), "{name}");
+    }
+    // The functions of the library that say what these are equal to.
+    let whole = judge("unfold", &declarations(FALLS));
+    assert!(whole.iter().any(|v| v.1 == "sum.unfold" && v.0 == "proved"), "{whole:?}");
+}
+
+/// Functions with a measure that were damaged at random, with the reasons that hold for what they were: a program that lies about why it ends.
+/// Those that the third checker takes, the second takes too.
+#[test]
+fn damaged_measures_prove_nothing_false() {
+    let decls = declarations(FALLS);
+    let known = reasons(&decls);
+    let (pools, names) = (pools(&decls), falling());
+    let mut rng = Rng(0xDEC5);
+    let (mut second, mut all, mut said, mut made) = (Rechecker::new(), Vec::new(), known.clone(), Vec::new());
+    for d in &decls {
+        let of = |d: &Decl| if let Decl::Fn(f) = d { Some(f.clone()).filter(|f| f.decreases.is_some()) } else { None };
+        if let Some(f) = of(d).filter(|f| names.contains(&*f.name)) {
+            for i in 0..150 {
+                let op = ["change-int", "change-int", "swap-args", "perturb-measure", "replace-subterm", "change-global"][i % 6];
+                let Some(m) = mutate(&mut rng, d, &pools, op).as_ref().and_then(of) else { continue };
+                let Decl::Fn(m) = rename(&Decl::Fn(m), &format!("{}~{i}", f.name)) else { unreachable!() };
+                let Some(m) = with_reasons_of(&f, &m, &known, &mut said) else { continue };
+                let m = Decl::Fn(m);
+                made.push((m.name().to_string(), second.add(&m).is_ok(), format!("{m:?}")));
+                all.push(m);
+            }
+        }
+        let _ = second.add(d);
+        all.push(d.clone());
+    }
+    let third: BTreeMap<_, _> = judge_with("measures", &all, &said).into_iter().map(|v| (v.1, v.0)).collect();
+    let (mut both, mut neither, mut only_second) = (0, 0, 0);
+    for (name, right, text) in made {
+        match (third[&name] == "proved", right) {
+            (true, false) => panic!("the third checker takes `{name}`: {}", &text[..text.len().min(3000)]),
+            (true, true) => both += 1,
+            (false, false) => neither += 1,
+            (false, true) => only_second += 1,
+        }
+    }
+    println!("both accept {both}, neither {neither}, only the second {only_second}");
+    assert!(both > 50 && neither > 300, "{both} {neither}");
+}
+
+/// Functions without an end that have a measure. Each is written with every reason that some call in falls.vow has, and with
+/// `refl` in the place of a plan.
+#[test]
+fn measures_that_do_not_fall_are_refused() {
+    let (many, ghost) = (Mult::Many, Mult::Ghost);
+    let (no, i64t) = (|| gl("No"), || gl("i64"));
+    let is = |op: &str, a: TermRef, b: TermRef| eq(gl("Bool"), app(gl(op), &[a, b]), gl("Bool.true"));
+    let sub = |a: TermRef, b: i64| app(gl("i64.sub"), &[a, int(b)]);
+    let with = |name: &str, params: Vec<Param>, ret: TermRef, measure: TermRef, body: TermRef| {
+        let Decl::Fn(mut f) = function(name, params, ret, body) else { unreachable!() };
+        f.decreases = Some(measure);
+        f
+    };
+    let n = || vec![param(many, i64t())];
+    // `n` and that it is at least 0.
+    let from_0 = || vec![param(many, i64t()), param(ghost, is("i64.le", int(0), var(0)))];
+    let auto = || Rc::new(Term::Auto { span: Span::NONE });
+    let on = |f: &str, x: TermRef| app(gl(f), &[x]);
+    let bad = vec![
+        with("bad_same", n(), no(), var(0), on("bad_same", var(0))),
+        with("bad_up", n(), no(), var(0), on("bad_up", sub(var(0), -1))),
+        // The measure falls for ever, and wraps at the smallest number.
+        with("bad_negative", n(), no(), var(0), on("bad_negative", sub(var(0), 1))),
+        with("bad_wraps", n(), no(), app(gl("i64.sub"), &[int(0), var(0)]), on("bad_wraps", sub(var(0), -1))),
+        with("bad_constant", n(), no(), int(5), on("bad_constant", sub(var(0), 1))),
+        with("bad_other_variable", from_0(), no(), var(1), app(gl("bad_other_variable"), &[var(1), auto()])),
+        with("bad_at_0", from_0(), no(), var(1), app(gl("bad_at_0"), &[sub(var(1), 1), auto()])),
+        with("bad_measure", n(), no(), gl("Bool.true"), on("bad_measure", sub(var(0), 1))),
+        with("bad_measure_outside", n(), no(), var(1), on("bad_measure_outside", sub(var(0), 1))),
+        with("bad_nothing", vec![], no(), int(0), gl("bad_nothing")),
+        // As a value, in a function, in a proof, in a type.
+        with("bad_as_value", n(), no(), var(0), app(lam(many, pi(many, i64t(), no()), app(var(0), &[var(1)])), &[gl("bad_as_value")])),
+        with("bad_in_function", n(), no(), var(0), app(lam(many, i64t(), on("bad_in_function", var(0))), &[var(0)])),
+        with("bad_in_proof", n(), no(), var(0), app(lam(ghost, no(), var(0)), &[on("bad_in_proof", var(0))])),
+        with(
+            "bad_in_type",
+            n(),
+            no(),
+            var(0),
+            app(
+                lam(many, eq(no(), on("bad_in_type", var(0)), on("bad_in_type", var(0))), on("bad_in_type", var(1))),
+                &[refl(no(), on("bad_in_type", var(0)))],
+            ),
+        ),
+        with("bad_in_its_type", n(), eq(i64t(), on("bad_in_its_type", var(0)), int(1)), var(0), on("bad_in_its_type", var(0))),
+        with(
+            "bad_in_its_parameter",
+            vec![param(many, eq(no(), gl("bad_in_its_parameter"), gl("bad_in_its_parameter")))],
+            no(),
+            int(0),
+            on("bad_in_its_parameter", var(0)),
+        ),
+    ];
+    let decls = declarations(FALLS);
+    let known = reasons(&decls);
+    let mut whys: Vec<Reason> = known.values().filter(|r| matches!(r, Reason::Falls(_))).cloned().collect();
+    assert!(whys.len() >= 10, "{}", whys.len());
+    whys.push(Reason::Falls(Box::new([Some(Reason::Equal), Some(Reason::Equal)])));
+    // Each is right about one of the two.
+    let one = whys.clone();
+    whys.extend(one.iter().filter_map(|r| {
+        if let Reason::Falls(two) = r {
+            Some(Reason::Falls(Box::new([two[1].clone(), two[0].clone()])))
+        } else {
+            None
+        }
+    }));
+    let (mut all, mut said) = (decls, known);
+    all.push(data("No", vec![], Sort::Type(0), vec![]));
+    let mut second = Rechecker::new();
+    for d in &all {
+        let _ = second.add(d);
+    }
+    let mut count = 0;
+    for f in &bad {
+        assert!(second.add(&Decl::Fn(f.clone())).is_err(), "the second checker takes `{}`", f.name);
+        for (i, why) in whys.iter().enumerate() {
+            let Decl::Fn(mut twin) = rename(&Decl::Fn(f.clone()), &format!("{}~{i}", f.name)) else { unreachable!() };
+            twin.body = fresh(&twin.body);
+            let mut calls = Vec::new();
+            marks(&twin.body, &twin.name, &mut calls);
+            for at in calls {
+                (0..8).for_each(|scope| _ = said.insert((at, scope), why.clone()));
+            }
+            all.push(Decl::Fn(twin));
+            count += 1;
+        }
+    }
+    let third = judge_with("no_end", &all, &said);
+    let of: Vec<_> = third.iter().filter(|v| v.1.starts_with("bad")).collect();
+    assert_eq!(of.len(), count);
+    for v in of {
+        assert_ne!(v.0, "proved", "{v:?}");
+    }
+}
+
+/// Of functions that call each other nothing is said yet, whether each falls or only one.
+#[test]
+fn a_group_with_measures_is_not_judged() {
+    let member = |name: &str, other: &str, by: i64| {
+        let call = app(gl(other), &[app(gl("i64.sub"), &[var(0), int(by)])]);
+        let Decl::Fn(mut f) = function(name, vec![param(Mult::Many, gl("i64"))], gl("No"), call) else { unreachable!() };
+        f.decreases = Some(var(0));
+        f
+    };
+    let group = |a: &str, b: &str, by: i64| {
+        let (first, rest) = (member(a, b, 1), vec![member(b, a, by)]);
+        Decl::Rec(vow_core::RecDecl { first, rest, span: Span::NONE })
+    };
+    let decls = [data("No", vec![], Sort::Type(0), vec![]), group("bad_a", "bad_b", 0), group("bad_c", "bad_d", 1)];
+    let said = judge("groups", &decls);
+    let of: Vec<_> = said.iter().filter(|v| v.1.starts_with("bad")).collect();
+    assert_eq!(of.len(), 4, "{said:?}");
+    assert!(of.iter().all(|v| v.0 != "proved"), "{said:?}");
 }

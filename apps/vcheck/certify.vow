@@ -760,10 +760,9 @@ fn tt.TreeList.product(
     tt.Paired.no(q)
   }
 }
-fn tt.third(
-  op: i64, a: tt.Pair, b: tt.Pair, c: tt.Pair, h: Eq(Bool, op == 1, false),
-  k: Eq(Bool, op == 2, false)
-) -> Eq(tt.Pair, c, if op == 1 { a } else if op == 2 { b } else { c }) {
+fn tt.third(op: i64, a: tt.Pair, b: tt.Pair, c: tt.Pair, d: tt.Pair, h: op == 3) -> Eq(
+  tt.Pair, c, if op == 1 { a } else if op == 2 { b } else if op == 3 { c } else { d }
+) {
   auto
 }
 fn tt.TreeList.rows(
@@ -779,15 +778,17 @@ fn tt.TreeList.rows(
     tt.Paired.turn(
       tt.Terms.minus_rows(us, tt.of(t), tt.of(x), tt.of(y)), tt.TreeList.minus(ts, t, x, y), q, auto
     )
-  } else {
+  } else if op == 3 {
     tt.Paired.turn(
       tt.Terms.product_rows(us, tt.of(t), tt.of(x), tt.of(y)), tt.TreeList.product(ts, t, x, y), q,
       tt.third(
         op, tt.Terms.plus_rows(us, tt.of(t), tt.of(x), tt.of(y)),
         tt.Terms.minus_rows(us, tt.of(t), tt.of(x), tt.of(y)),
-        tt.Terms.product_rows(us, tt.of(t), tt.of(x), tt.of(y)), auto, auto
+        tt.Terms.product_rows(us, tt.of(t), tt.of(x), tt.of(y)), tt.no_pair(), auto
       ),
     )
+  } else {
+    tt.Paired.no(q)
   }
 }
 // A term of arithmetic.

@@ -122,9 +122,7 @@ fn tt.arith_minus(op: i64, x: i64, y: i64, g: Eq(Bool, op == 1, false), h: op ==
 ) {
   auto
 }
-fn tt.arith_times(
-  op: i64, x: i64, y: i64, g: Eq(Bool, op == 1, false), h: Eq(Bool, op == 2, false)
-) -> Eq(i64, tt.arith(op, x, y), x *% y) {
+fn tt.arith_times(op: i64, x: i64, y: i64, h: op == 3) -> Eq(i64, tt.arith(op, x, y), x *% y) {
   auto
 }
 fn tt.Terms.rows_is(
@@ -142,19 +140,23 @@ fn tt.Terms.rows_is(
   let c = tt.Terms.product_rows(ts, t, x, y);
   let r: i64 = tt.arith(op, vx, vy);
   tt.pair_if(
-    op == 1, a, if op == 2 { b } else { c }, us, ok,
+    op == 1, a, if op == 2 { b } else if op == 3 { c } else { tt.no_pair() }, us, ok,
     fn(h, ok) => tt.Terms.plus_is(
       ts, l, w, v, t, x, y, eq.trans(i64, vt, r, vx +% vy, is, tt.arith_plus(op, vx, vy, h)), ok
     ),
     fn(h, ok) => tt.pair_if(
-      op == 2, b, c, us, ok,
+      op == 2, b, if op == 3 { c } else { tt.no_pair() }, us, ok,
       fn(h2, ok) => tt.Terms.minus_is(
         ts, l, w, v, t, x, y, eq.trans(i64, vt, r, vx -% vy, is, tt.arith_minus(op, vx, vy, h, h2)),
         ok
       ),
-      fn(h2, ok) => tt.Terms.product_is(
-        ts, l, w, v, t, x, y, eq.trans(i64, vt, r, vx *% vy, is, tt.arith_times(op, vx, vy, h, h2)),
-        ok
+      fn(h2, ok) => tt.pair_if(
+        op == 3, c, tt.no_pair(), us, ok,
+        fn(h3, ok) => tt.Terms.product_is(
+          ts, l, w, v, t, x, y, eq.trans(i64, vt, r, vx *% vy, is, tt.arith_times(op, vx, vy, h3)),
+          ok
+        ),
+        fn(h3, ok) => tt.num.absurd(tt.PairIs(tt.no_pair(), us), eq.sym(Bool, false, true, ok))
       ),
     ),
   )
