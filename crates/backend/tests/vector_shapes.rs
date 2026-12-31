@@ -777,10 +777,6 @@ fn the_loops_that_stay_as_they_are() {
             let say = if_(eq(load(w, &p[3], p[0].clone()), int(50)), print(p[4].clone()), Expr::Unit, Ty::Unit);
             turn(vec![say], vec![add(p[4].clone(), load(w, &p[2], p[0].clone()))])
         }),
-        shape("a divisor that may be zero", 8, (C, B), &[i64s(0)], |_, p| {
-            let by = prim(PrimOp::Or, vec![load(w, &p[2], p[0].clone()), int(1)]);
-            turn(vec![], vec![add(p[4].clone(), div(load(w, &p[3], p[0].clone()), by))])
-        }),
         shape("a write before what the way out reads", 8, (A, B), &[], |fb, p| {
             let x = load(w, &p[2], p[0].clone());
             let mut t = turn(vec![], vec![]);
@@ -1143,5 +1139,131 @@ fn floats_in_the_order_of_the_turns() {
     let missing: Vec<_> =
         all.iter().zip(parallel(&all, |(_, p)| vectors(p))).filter(|(_, v)| !v[0] || !v[2]).map(|(s, v)| (&s.0, v)).collect();
     assert!(missing.is_empty(), "loops without vectors: {missing:?}");
+    compare(&all);
+}
+
+/// Quotients and remainders through floats. The numbers lie where one of the ways ends (2^21, 2^31, 2^50) or a sign or a multiple
+/// changes the result, and in some turns there is one that is too large for every way, or a divisor of 0 that nothing divides by.
+#[test]
+fn quotients_and_remainders() {
+    let small = |rng: &mut Rng, most: i64| {
+        let near = [most, most - 1, most / 2, most / 3, 7 * 1009, 3 * 1009, 1009, 1008, 10, 7, 3, 2, 1, 0, 0];
+        let x = if rng.chance(40) { (rng.next() >> 1) as i64 % most } else { near[rng.below(near.len())] };
+        if rng.chance(40) {
+            -x
+        } else {
+            x
+        }
+    };
+    // Arrays at `A` and `B`, and what is done with them is written to `C`.
+    let data = |e: Elem, most: i64, large: i64| {
+        let mut rng = Rng(e.bytes() as u64 + most as u64);
+        let mut of = |from: i64, seldom: usize| {
+            let n = 512;
+            let bytes = (0..n).flat_map(|_| {
+                let x = if large != 0 && rng.below(seldom) == 0 {
+                    [large, -large, i64::MIN, i64::MAX, 1 << 62][rng.below(5)]
+                } else {
+                    small(&mut rng, most)
+                };
+                x.to_le_bytes()[..e.bytes() as usize].to_vec()
+            });
+            (from, bytes.collect::<Vec<u8>>())
+        };
+        vec![of(A, 60), of(B, 200), (C, vec![0; 4096])]
+    };
+    let kinds: Vec<(Elem, i64, i64)> = vec![
+        (Elem::U8, 255, 0),
+        (Elem::I16, 1 << 15, 0),
+        (Elem::I32, 1 << 21, 0),
+        (Elem::I32, 1 << 31, 0),
+        (Elem::I64, 1 << 21, 0),
+        (Elem::I64, 1 << 31, 0),
+        (Elem::I64, 1 << 50, 0),
+        (Elem::I64, 1 << 50, (1 << 50) + 1),
+    ];
+    let mut all = Vec::new();
+    for (e, most, large) in kinds {
+        let mut one = |what: &str, d: &[i64], body: &dyn Fn(&mut Fb, &[Expr]) -> Turn| {
+            let mut pb = ProgramBuilder::new();
+            let f = counted(&mut pb, 1, &[Ty::I64], |fb, p| body(fb, p));
+            let mut calls: Vec<_> = d.iter().flat_map(|d| all_counts(A, B, e.bytes(), &[int(*d)])).collect();
+            // Not over the end of what is there.
+            calls.iter_mut().enumerate().for_each(|(k, c)| c[2] = int(A + e.bytes() * 3 * (k as i64 % 2)));
+            all.push((format!("{what}, {e:?} up to {most} and {large}"), runs_with(pb, f, &calls, data(e, most, large))));
+        };
+        let to = |p: &[Expr], x: Expr| store(Elem::I64, &int(C), p[0].clone(), x);
+        let both = |x: Expr, d: Expr| add(div(x.clone(), d.clone()), mul(rem(x, d), int(3)));
+        for d in [3, -7, 10, 1009, 1 << 20, (1 << 21) + 1, i64::from(i32::MIN), -(1 << 50)] {
+            one(&format!("by {d}"), &[0], &|_, p| turn(vec![to(p, both(load(e, &p[2], p[0].clone()), int(d)))], vec![p[4].clone()]));
+        }
+        // By something that is the same in every turn, which nobody knows before.
+        let some = [1, -1, 3, -10, 1009, 1 << 21, i64::from(i32::MIN), (1 << 31) + 1, 1 << 50, -(1 << 50) - 1, i64::MIN, i64::MAX];
+        one("by the argument", &some, &|_, p| {
+            turn(vec![to(p, both(load(e, &p[2], p[0].clone()), prim(PrimOp::Or, vec![p[4].clone(), int(1)])))], vec![p[4].clone()])
+        });
+        one("the argument by an element", &some, &|_, p| {
+            let d = load(e, &p[3], p[0].clone());
+            let x = if_(eq(d.clone(), int(0)), int(-1), both(p[4].clone(), d), Ty::I64);
+            turn(vec![to(p, x)], vec![p[4].clone()])
+        });
+        one("by an element", &[0], &|_, p| {
+            let (x, d) = (load(e, &p[2], p[0].clone()), load(e, &p[3], p[0].clone()));
+            turn(vec![], vec![add(p[4].clone(), if_(eq(d.clone(), int(0)), x.clone(), both(x, d), Ty::I64))])
+        });
+        one("up to a quotient", &[0], &|_, p| {
+            let (x, d) = (load(e, &p[2], p[0].clone()), prim(PrimOp::Or, vec![load(e, &p[3], p[0].clone()), int(1)]));
+            let q = div(x.clone(), d.clone());
+            Turn { leave: Some(eq(q, int(1009))), ..turn(vec![to(p, rem(x, d))], vec![add(p[4].clone(), int(1))]) }
+        });
+    }
+    for ((name, _), v) in all.iter().zip(parallel(&all, |(_, p)| vectors(p))) {
+        // Large numbers need lanes of 64 bits: SSE2 cuts no fraction off them, and on ARM64 two are no faster than its division.
+        let all = ["by 3, I16", "by 3, I32", "by the argument, I16", "by the argument, I32", "by an element, U8", "by an element, I16"];
+        let small = all.iter().any(|n| name.starts_with(n));
+        assert!(v[0] && v[2] && (!small || v[1] && v[3]), "{name}: {v:?}");
+    }
+    compare(&all);
+}
+
+/// A shift takes its number modulo 64, whatever the lanes are: in vectors of 32 bits one by 32 to 63 is not one by 0 to 31, and one
+/// by 64 changes nothing.
+#[test]
+fn shifts_by_numbers_that_nobody_knows() {
+    let mut all = Vec::new();
+    let to = |p: &[Expr], x: Expr| store(Elem::I64, &int(C), p[0].clone(), x);
+    let from = |rng: &mut Rng, at: i64, e: Elem| {
+        let numbers = [0, 1, 7, 31, 32, 33, 62, 63, 64, 65, 127, 128, -1, -64, i64::MIN, i64::MAX, 1 << 31];
+        let bytes = (0..512).flat_map(|_| {
+            let x = if rng.chance(30) { rng.next() as i64 } else { numbers[rng.below(numbers.len())] };
+            x.to_le_bytes()[..e.bytes() as usize].to_vec()
+        });
+        (at, bytes.collect::<Vec<u8>>())
+    };
+    for e in INTS {
+        for op in [PrimOp::Shl, PrimOp::ShrU, PrimOp::ShrS] {
+            for (narrow, known) in [(false, false), (true, false), (false, true)] {
+                let mut rng = Rng(5);
+                let data = vec![from(&mut rng, A, e), from(&mut rng, B, e), (C, vec![0; 4096])];
+                let mut pb = ProgramBuilder::new();
+                let f = counted(&mut pb, 1, &[Ty::I64], |_, p| {
+                    let by = if known { p[4].clone() } else { load(e, &p[3], p[0].clone()) };
+                    let x = prim(op, vec![load(e, &p[2], p[0].clone()), by]);
+                    turn(vec![to(p, if narrow { wrapped(Elem::I32, x) } else { x })], vec![p[4].clone()])
+                });
+                let by: &[i64] = if known { &[0, 5, 31, 32, 40, 63, 64, 69, -1] } else { &[0] };
+                let mut calls: Vec<_> = by.iter().flat_map(|k| all_counts(A, B, e.bytes(), &[int(*k)])).collect();
+                calls.iter_mut().enumerate().for_each(|(k, c)| c[2] = int(A + e.bytes() * 3 * (k as i64 % 2)));
+                all.push((format!("{op:?} {e:?} {known} {narrow}"), runs_with(pb, f, &calls, data)));
+            }
+        }
+    }
+    for ((name, _), v) in all.iter().zip(parallel(&all, |(_, p)| vectors(p))) {
+        // With SSE2 and in WebAssembly only by one number for all lanes.
+        assert!(v[0] && v[3], "{name}: no vectors, {v:?}");
+        if name.contains("true false") {
+            assert!(v[1] && v[2], "{name}: no vectors, {v:?}");
+        }
+    }
     compare(&all);
 }

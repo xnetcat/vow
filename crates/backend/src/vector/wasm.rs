@@ -8,7 +8,7 @@
 //! have locals, which are used again when their value is no longer needed.
 
 use super::{Kernel, Lane, ReduceOp, Reg, Version, Vi, Vop, NO};
-use crate::mir::Map;
+use crate::mir::{BinOp, Map};
 use crate::wasm::{op, sleb, uleb, Shared};
 use std::sync::Arc;
 
@@ -195,7 +195,7 @@ impl<'a> Gen<'a> {
         self.free = (self.first..self.first + self.count).rev().collect();
         self.consts = &v.consts;
         self.run(v, &v.setup, n > 0, &|_| true);
-        let leaves = v.body.iter().any(|i| matches!(i.op, Vop::Leave { .. }));
+        let leaves = v.body.iter().any(|i| matches!(i.op, Vop::Leave { .. } | Vop::LeaveAny));
         if leaves {
             self.out.extend_from_slice(&[op::BLOCK, op::BLOCK_EMPTY]);
         }
@@ -433,6 +433,16 @@ impl<'a> Gen<'a> {
                 self.i32(k.into());
                 self.simd(0x6D + 0x20 * l as u32);
             }
+            Vop::All(op, l) => {
+                self.simd(0x1B); // i32x4.extract_lane 0
+                self.out.push(0);
+                let code = match op {
+                    BinOp::Shl => 0x6B,
+                    BinOp::ShrS => 0x6C,
+                    _ => 0x6D,
+                };
+                self.simd(code + 0x20 * l as u32);
+            }
             Vop::Eq(l) => self.simd([0x23, 0x2D, 0x37, 0xD6][l as usize]),
             Vop::Greater(l) => self.simd([0x27, 0x31, 0x3B, 0xD9][l as usize]),
             Vop::Best { lane, signed, max } => self.simd(0x76 + 0x20 * lane as u32 + 2 * u32::from(max) + u32::from(!signed)),
@@ -468,6 +478,12 @@ impl<'a> Gen<'a> {
             Vop::FLe(l) => self.float(l, 0x45, 0x4B),
             Vop::Round(l, k) => self.float(l, [0x6A, 0x68, 0x67, 0x69][k as usize], [0x94, 0x75, 0x74, 0x7A][k as usize]),
             Vop::FromI32(l) => self.float(l, 0xFA, 0xFE),
+            Vop::ToI32(l) => self.simd(if l == Lane::W8 { 0xFC } else { 0xF8 }),
+            Vop::LeaveAny => {
+                self.simd(0x4E);
+                self.simd(0x53);
+                self.out.extend_from_slice(&[op::BR_IF, 1]);
+            }
             Vop::FromF32 => self.simd(0x5F),
             Vop::ToF32 => self.simd(0x5E),
             Vop::Leave { exact: false, .. } => {

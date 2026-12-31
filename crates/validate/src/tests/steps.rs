@@ -228,6 +228,12 @@ fn what_no_processor_has_is_refused() {
         ("c4 e3 7d 00 c1 00", false),
         ("c4 e2 79 59 c1", true),
         ("c4 e2 f9 59 c1", false),
+        // vptest ymm0, ymm1, and one without VEX, which some processors lack
+        ("c4 e2 7d 17 c1", true),
+        ("66 0f 38 17 c1", false),
+        // vpsravd, and the same for 64 bits, which only AVX-512 has
+        ("c4 e2 75 46 c2", true),
+        ("c4 e2 f5 46 c2", false),
         // Tables that nothing is in
         ("c4 e0 78 57 c1", false),
         ("c4 e4 78 57 c1", false),

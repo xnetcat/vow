@@ -35,7 +35,7 @@ use super::{words, Half, Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop
 use crate::a64::neon::{self, Bits, Pick, VLong, V2, V3, VF2, VF3};
 use crate::a64::{self, Asm, Cc, Else, Label, Logic, Shift, Step, SP, V0, X16, X17};
 use crate::a64low::MEMORY;
-use crate::mir::{FBinOp, Fun, Inst, Map};
+use crate::mir::{BinOp, FBinOp, Fun, Inst, Map};
 use crate::ra::Set;
 use std::sync::Arc;
 
@@ -774,6 +774,7 @@ impl Gen<'_> {
             Vop::ShrU(_, 0) | Vop::ShrS(_, 0) => neon::mov(d, a),
             Vop::ShrU(l, k) => neon::shr(false, of(l), d, a, k),
             Vop::ShrS(l, k) => neon::shr(true, of(l), d, a, k),
+            Vop::By(op, l) => neon::three(if op == BinOp::ShrS { V3::ShiftS } else { V3::ShiftU }, of(l), d, a, b),
             Vop::Eq(l) => neon::three(V3::Eq, of(l), d, a, b),
             Vop::Greater(l) => neon::three(V3::Greater, of(l), d, a, b),
             Vop::GreaterU(l) => neon::three(V3::GreaterU, of(l), d, a, b),
@@ -841,6 +842,12 @@ impl Gen<'_> {
                 neon::float2(VF2::FromInt, false, d, a)
             }
             Vop::FromI64 => neon::float2(VF2::FromInt, true, d, a),
+            Vop::ToI32(l) => {
+                debug_assert_eq!(l, Lane::W4);
+                neon::float2(VF2::ToInt, false, d, a)
+            }
+            Vop::ToI64 => neon::float2(VF2::ToInt, true, d, a),
+            Vop::LeaveAny => unreachable!("see `Lower::quotient`"),
             Vop::FromF32 => neon::widen_float(false, d, a),
             Vop::FromF32High => neon::widen_float(true, d, a),
             Vop::ToF32 => neon::narrow_float(false, d, a),

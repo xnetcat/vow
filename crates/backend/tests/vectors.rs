@@ -87,6 +87,10 @@ enum Kind {
     Any,
     /// Floats that go into a variable in the order of the turns, and much else in a turn.
     Sums,
+    /// Quotients and remainders by constants, by what stays the same in a loop, and by what is read.
+    Quotients,
+    /// Shifts by numbers that are no constants.
+    Shifts,
 }
 
 fn local(k: usize) -> Expr {
@@ -124,6 +128,20 @@ impl Gen {
     }
 
     fn int(&mut self, depth: u32) -> Expr {
+        if depth > 0 && self.kind == Kind::Quotients && self.rng.chance(45) {
+            return self.quotient(depth - 1);
+        }
+        if depth > 0 && self.kind == Kind::Shifts && self.rng.chance(45) {
+            let x = self.small(depth - 1);
+            let by = if self.rng.chance(50) {
+                let v = self.invariant[0].clone();
+                self.pick(&v)
+            } else {
+                self.small(0)
+            };
+            let by = if self.rng.chance(40) { prim(PrimOp::And, vec![by, int(self.pick(&[7, 15, 31, 63]))]) } else { by };
+            return prim(self.pick(&[PrimOp::Shl, PrimOp::ShrU, PrimOp::ShrS]), vec![x, by]);
+        }
         if depth == 0 || self.rng.chance(15) {
             return match self.rng.below(10) {
                 0 => self.index.clone(),
@@ -246,6 +264,42 @@ impl Gen {
                 if_(c, self.float(d), self.float(d), Ty::F64)
             }
         }
+    }
+
+    /// A number that is mostly small, of any sign, and now and then any number.
+    fn small(&mut self, depth: u32) -> Expr {
+        let x = self.int(depth);
+        match self.rng.below(8) {
+            0 => x,
+            1 | 2 => prim(PrimOp::ShrS, vec![x, int(self.pick(&[13, 14, 32, 40, 43, 48, 56]))]),
+            3 => sub(prim(PrimOp::And, vec![x, int(0xFFFF_FFFF)]), int(1 << 31)),
+            4 => rem(x, int(self.pick(&[1000, 65536, 1 << 31, (1 << 50) + 1]))),
+            5 => prim(PrimOp::And, vec![x, int(self.pick(&[0xFF, 0xFFFF, 0x7FFF_FFFF, (1 << 50) - 1]))]),
+            _ => self.read(false).unwrap_or(x),
+        }
+    }
+
+    /// A quotient or a remainder, by a divisor that is not 0 or under the condition that it is not.
+    fn quotient(&mut self, depth: u32) -> Expr {
+        let x = self.small(depth);
+        let ops = |r: &mut Rng, x: Expr, d: Expr| if r.chance(50) { div(x, d) } else { rem(x, d) };
+        if self.rng.chance(35) {
+            let d = self.pick(&[1, 2, 3, 7, 10, 641, 1000003, 1 << 31, 1 << 50, (1 << 50) + 1, -1, -2, -3, -10, -(1 << 31), i64::MIN]);
+            return ops(&mut self.rng, x, int(d));
+        }
+        let d = if self.rng.chance(50) {
+            let v = self.invariant[0].clone();
+            self.pick(&v)
+        } else {
+            self.small(0)
+        };
+        if self.rng.chance(30) {
+            let d = prim(PrimOp::Or, vec![d, int(1)]);
+            return ops(&mut self.rng, x, d);
+        }
+        let both = ops(&mut self.rng, x.clone(), d.clone());
+        let y = if self.rng.chance(20) { add(both, ops(&mut self.rng, x.clone(), d.clone())) } else { both };
+        if_(eq(d, int(0)), x, y, Ty::I64)
     }
 
     /// `a` with a few floats put to it, one after the other.
@@ -726,6 +780,16 @@ fn random_sums_in_their_order() {
 }
 
 #[test]
+fn random_quotients() {
+    run(Kind::Quotients, 0..300);
+}
+
+#[test]
+fn random_shifts() {
+    run(Kind::Shifts, 0..200);
+}
+
+#[test]
 fn random_loops_0() {
     run_batch(0);
 }
@@ -756,6 +820,18 @@ fn chosen_seeds() {
 #[ignore]
 fn chosen_sums() {
     chosen(Kind::Sums);
+}
+
+#[test]
+#[ignore]
+fn chosen_quotients() {
+    chosen(Kind::Quotients);
+}
+
+#[test]
+#[ignore]
+fn chosen_shifts() {
+    chosen(Kind::Shifts);
 }
 
 fn chosen(kind: Kind) {

@@ -748,6 +748,12 @@ impl Decoder<'_, '_> {
         if x.map == 2 {
             let (reg, rm) = self.modrm(0)?;
             self.s.work = computes(op, x, self.p.w, reg & 7, 0);
+            // `vptest` has flags for its result.
+            if op == 0x17 {
+                self.s.read(XMM + reg);
+                self.wide_read(rm, all);
+                return Ok(());
+            }
             let bytes = match op {
                 0x78 => 1,
                 0x79 => 2,
@@ -1008,7 +1014,7 @@ fn exists(op: u8, x: Vex, w: bool, field: u8, reg: bool) -> bool {
         (1, 0x50) => (both && reg, false, true, true),
         (1, 0x51 | 0x5A) => (true, single, both, true),
         (1, 0x58 | 0x59 | 0x5C..=0x5F | 0xC2) => (true, true, both, true),
-        (1, 0x5B) => (x.pp == 0, false, true, true),
+        (1, 0x5B) => (matches!(x.pp, 0 | 2), false, true, true),
         (1, 0x6E | 0xD6) => (x.pp == 1, false, false, true),
         (1, 0x6F | 0x7F) => (matches!(x.pp, 1 | 2), false, true, true),
         (1, 0x70) => (x.pp > 0, false, true, true),
@@ -1018,12 +1024,17 @@ fn exists(op: u8, x: Vex, w: bool, field: u8, reg: bool) -> bool {
         (1, 0x7E) => (matches!(x.pp, 1 | 2), false, false, true),
         (1, 0xC4) => (x.pp == 1, true, false, true),
         (1, 0xD7) => (x.pp == 1 && reg, false, true, true),
-        (1, 0xE6) => (x.pp == 2, false, true, true),
+        (1, 0xE6) => (matches!(x.pp, 1 | 2), false, true, true),
         (1, 0x60..=0x6D | 0x74..=0x76 | 0xD1..=0xD5 | 0xD8..=0xE5 | 0xE8..=0xEF | 0xF1..=0xF6 | 0xF8..=0xFE) => {
             (x.pp == 1, true, true, true)
         }
         (2, 0x00 | 0x28 | 0x29 | 0x2B | 0x37..=0x40) => (x.pp == 1, true, true, true),
+        // `vptest`: only with VEX, as a processor without it may have none.
+        (2, 0x17) => (x.pp == 1 && !x.legacy, false, true, true),
         (2, 0x19) => (x.pp == 1 && !w, false, true, false),
+        // Each lane by its own number.
+        (2, 0x45 | 0x47) => (x.pp == 1 && !x.legacy, true, true, true),
+        (2, 0x46) => (x.pp == 1 && !x.legacy && !w, true, true, true),
         (2, 0x5A) => (x.pp == 1 && !w && !reg, false, true, false),
         (2, 0x58 | 0x59 | 0x78 | 0x79) => (x.pp == 1 && !w, false, true, true),
         (2, 0x20..=0x25 | 0x30..=0x35) => (x.pp == 1, false, true, true),
@@ -1067,7 +1078,8 @@ fn computes(op: u8, x: Vex, w: bool, field: u8, k: u8) -> Works {
         // From the width that it says to the other one.
         (1, 0x5A) if x.pp & 1 == 0 => work::DOUBLE,
         (1, 0x5A) => work::SINGLE,
-        (1, 0x5B) => work::FROM_INT | work::W32,
+        (1, 0x5B | 0xE6) if x.pp == 2 && op == 0x5B || x.pp == 1 => work::TO_INT | work::W32,
+        (1, 0x5B | 0xE6) => work::FROM_INT | work::W32,
         (1, 0x63) => work::NARROW | work::W8,
         (1, 0x67) => work::NARROW_U | work::W8,
         (1, 0x6B) => work::NARROW | work::W16,
@@ -1111,6 +1123,9 @@ fn computes(op: u8, x: Vex, w: bool, field: u8, k: u8) -> Works {
         (2, 0x3E) => work::MAX_U | work::W16,
         (2, 0x3F) => work::MAX_U | work::W32,
         (2, 0x40) => work::MUL | work::W32,
+        (2, 0x45) => work::SHR_U | int,
+        (2, 0x46) => work::SHR_S | int,
+        (2, 0x47) => work::SHL | int,
         (2, 0x19 | 0x58 | 0x59 | 0x5A | 0x78 | 0x79) | (3, 0x00) => work::ORDER,
         // As the constant says, and not as a register for all of them.
         (3, 0x08 | 0x09 | 0x0B) if k & 4 == 0 => {
@@ -1231,6 +1246,7 @@ pub(crate) fn decode(bytes: &[u8], here: u64, gs: bool, s: &mut Step) -> Result<
     (d.s.flags, d.s.tests) = match op {
         0x0F => flags_of_two(behind(0)),
         // The opcode is behind one byte more, or two.
+        0xC4 if behind(0) & 31 != 1 => (if (behind(0) & 31, behind(2)) == (2, 0x17) { Flags::Compare } else { Flags::Keep }, false),
         0xC4 | 0xC5 => (if matches!(behind(if op == 0xC4 { 2 } else { 1 }), 0x2E | 0x2F) { Flags::Compare } else { Flags::Keep }, false),
         _ => flags_of_one(op, behind(0) >> 3 & 7),
     };

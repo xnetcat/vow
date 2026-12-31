@@ -26,13 +26,14 @@
 //!
 //! - `first.rs`: the first turns of a search, which stay scalar.
 //! - `graph.rs`: the loop's body as an expression graph.
-//! - `lower.rs`: from that to vector instructions.
+//! - `lower.rs`: from that to vector instructions; `quotient.rs`: divisions of integers.
 //! - `x86.rs`, `arm.rs` with `words.rs`, `wasm.rs`: registers and encodings.
 
 pub(crate) mod arm;
 mod first;
 mod graph;
 mod lower;
+mod quotient;
 pub(crate) mod wasm;
 mod words;
 pub(crate) mod x86;
@@ -43,7 +44,7 @@ use crate::mopt::disp_ok;
 use crate::range::{self, Range, ALL};
 use crate::{BackendError, Vectors, Workers};
 use first::First;
-use graph::{add_value, Body, Linear, ReduceOp, Sym, Update, DIVISION, FALSE, TRUE};
+use graph::{add_value, Body, Linear, ReduceOp, Sym, Update, DIVISION, FALSE, QUOTIENT, TRUE};
 use lower::Place;
 use std::sync::Arc;
 
@@ -170,6 +171,12 @@ enum Vop {
     Shl(Lane, u8),
     ShrU(Lane, u8),
     ShrS(Lane, u8),
+    /// `Shl`, `ShrU` or `ShrS` of each lane by its own number, which is below 64: one that no bit is left of gives 0, or the sign (AVX2).
+    /// On ARM64 the lowest byte of `b` counts, and there is only `Shl` and `ShrS`, which go to the right by a negative number.
+    By(BinOp, Lane),
+    /// The same with one number for all lanes, the integer in the lower half of `b` (SSE2), or in its lowest lane (Wasm, below the
+    /// bits of a lane).
+    All(BinOp, Lane),
     Eq(Lane),
     /// Signed.
     Greater(Lane),
@@ -302,6 +309,10 @@ enum Vop {
     Round(Lane, u8),
     /// Signed numbers of 32 bits to floats; to binary64 those in the low half.
     FromI32(Lane),
+    /// Floats to signed integers of 32 bits, towards 0; from binary64 in the low half, and zeros above.
+    ToI32(Lane),
+    /// The same from binary64 to 64 bits (ARM64).
+    ToI64,
     /// From the low half: binary32 to binary64.
     FromF32,
     /// To binary32, in the low half.
@@ -314,6 +325,8 @@ enum Vop {
         exact: bool,
         before: u32,
     },
+    /// Ends the vector loop, with whole rounds done, if `a & b` has any bit (AVX2 and Wasm).
+    LeaveAny,
     /// Puts the lowest lane of `a` together with what the reduction is so far. For floats, which
     /// began with that, and for `ReduceOp::Last` it is the result.
     Out(Out),
@@ -478,7 +491,7 @@ fn hopeless(f: &Fun, blocks: &[B]) -> bool {
             return true;
         }
         // Also a word that threads share.
-        if !i.pure() && i.access().is_none() {
+        if !i.pure() && i.access().is_none() && !matches!(i, Inst::Div { .. }) {
             return true;
         }
     }
@@ -604,6 +617,13 @@ impl Front {
     }
 
     /// Goes on only if `c` holds; `None` if it never does.
+    /// A constant in a register, for those that an instruction has no room for.
+    fn constant(&mut self, val: i64) -> Op {
+        let dst = self.fresh();
+        self.insts.push(Inst::Const { dst, val });
+        Op::V(dst)
+    }
+
     fn test(&mut self, c: Cond) -> Option<()> {
         match c.known() {
             Some(true) => {}
@@ -785,6 +805,7 @@ fn plan(
 
     // The vector loops.
     let widths = lower::plan(&body)?;
+    let limits = quotient::limits(&body, &widths, &body.late)?;
     let mut values = Vec::new();
     // The best loop for each kind of vector, and the plain one for what that leaves.
     let mut found: Vec<(Option<Version>, Version)> = Vec::new();
@@ -796,7 +817,7 @@ fn plan(
         if *isa == Isa::Words && (!found.is_empty() || !widths.whole()) {
             continue;
         }
-        let Some(one) = lower::lower(&body, &widths, &places, *isa, 1, &mut values) else { continue };
+        let Some(one) = lower::lower(&body, &widths, &limits, &places, *isa, 1, &mut values) else { continue };
         if !fits(&one) || !always && saving(&body, &one).is_none() || on_arm(*isa) && !arm::fits(&one) {
             continue;
         }
@@ -815,7 +836,7 @@ fn plan(
         // The narrower loop of x86 only takes what the wide one leaves.
         let copies = if found.is_empty() { copies } else { 1 };
         let more = [4, 2].into_iter().filter(|c| *c <= copies).find_map(|c| {
-            lower::lower(&body, &widths, &places, *isa, c, &mut values)
+            lower::lower(&body, &widths, &limits, &places, *isa, c, &mut values)
                 .filter(|v| fits(v) && 2 * u128::from(v.turns) <= most && (!on_arm(*isa) || arm::fits(v)))
         });
         found.push((more, one));
@@ -841,7 +862,11 @@ fn plan(
     let gain = saving(&body, last).unwrap_or(f64::from(body.cost) - f64::from(weight(last)) / f64::from(last.turns));
     let pairs = groups.iter().enumerate().map(|(k, a)| groups[k + 1..].iter().filter(|b| a.store || b.store).count()).sum::<usize>();
     let setup = (last.setup.len() + last.flush.len() + last.finish.len() + 12 + 2 * groups.len() + 5 * pairs) as f64;
-    let least = ((setup / gain).ceil() as i64).max(last.turns.into());
+    let mut least = ((setup / gain).ceil() as i64).max(last.turns.into());
+    if !limits.each.is_empty() {
+        // The first number may be one that ends the vector loop at once. Then what it has cost has to be little beside the scalar loop.
+        least = least.max((16.0 * setup / f64::from(body.cost)).ceil() as i64);
+    }
     if rounds > most || least as u128 > most {
         return None;
     }
@@ -919,6 +944,13 @@ fn plan(
         front.bin(BinOp::Add, others, Op::I(1))
     };
     front.insts.extend(later);
+    // Such a value may be one of those that the loop computes in every turn.
+    for (v, r) in &limits.once {
+        let least = front.constant(r.lo);
+        let x = front.bin(BinOp::Sub, Op::V(*v), least);
+        let count = front.constant(r.hi - r.lo + 1);
+        front.test(Cond::cmp(Cc::UL, x, count))?;
+    }
 
     let ptrs: Vec<Op> = groups.iter().zip(&bases).map(|(g, b)| front.sum(&g.terms, *b)).collect();
     in_memory(&body, &groups, &bases, &ptrs, count, &mut front)?;
@@ -997,6 +1029,7 @@ fn weight(v: &Version) -> u32 {
         op if v.isa == Isa::Words => words::cost(op),
         // `movmskpd`, a test and a jump.
         Vop::Leave { .. } => 3,
+        Vop::LeaveAny => 2,
         Vop::MulHigh16 | Vop::MulHigh32 if v.isa == Isa::Neon => 3,
         // The address is one more.
         Vop::LoadLane(..) | Vop::Reverse(_) if v.isa == Isa::Neon => 2,
@@ -1012,7 +1045,9 @@ fn saving(body: &Body, v: &Version) -> Option<f64> {
     if let Some((scalar, vector)) = in_order(body, v) {
         return (scalar > 1.25 * vector).then_some((scalar - vector) * PER_CYCLE);
     }
-    (5 * weight(v) < 4 * body.cost * v.turns).then(|| f64::from(body.cost) - f64::from(weight(v)) / turns)
+    // ARM64 divides integers faster than most others do.
+    let cost = body.cost - if on_arm(v.isa) { body.quotients * (QUOTIENT - 6) } else { 0 };
+    (5 * weight(v) < 4 * cost * v.turns).then(|| f64::from(cost) - f64::from(weight(v)) / turns)
 }
 
 /// Instructions in a cycle, where nothing waits.

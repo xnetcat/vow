@@ -4,6 +4,7 @@
 //! A [`Body`] says what one turn of the scalar loop does, in terms of values at the start of
 //! the turn. Its nodes come after those they use. Equal nodes are one.
 
+use super::quotient;
 use crate::mir::{Addr, BinOp, Cc, Cfg, Class, Cond, ConvOp, Elem, FBinOp, FUnOp, Fun, Inst, Map, Op, Term, B, NONE, V};
 use crate::range::{self, Range, Walk, ALL};
 
@@ -24,6 +25,12 @@ pub(super) enum Node {
         rem: bool,
         a: N,
         d: i64,
+    },
+    /// The same for any divisor but 0, which it may be in a turn that does not divide.
+    Quot {
+        rem: bool,
+        a: N,
+        d: N,
     },
     /// What access `k` reads.
     Load(u32),
@@ -54,6 +61,10 @@ pub(super) enum Sym {
 /// How long a division or a square root of floats keeps its unit busy, in instructions. That of
 /// two lanes takes as long, that of four twice as long.
 pub(super) const DIVISION: u32 = 5;
+
+/// How long the scalar loop takes for a quotient of integers by what is no constant, in instructions. Processors have needed 6
+/// to 20 cycles for one of small numbers.
+pub(super) const QUOTIENT: u32 = 20;
 
 /// The sum of `terms`, each times its factor, and `c`, wrapping.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -203,6 +214,12 @@ pub(super) struct Body {
     pub(super) cost: u32,
     /// How many of these are divisions and roots of floats, and roundings to binary32.
     pub(super) divisions: u32,
+    /// Divisions of integers by what is no constant.
+    pub(super) quotients: u32,
+    /// What one test in front of the loop has to say of a value from outside, as its interval here already does.
+    pub(super) asked: Vec<(V, Range)>,
+    /// Whether a node needs what is read behind a write of the same turn.
+    pub(super) late: Vec<bool>,
     pub(super) roundings: u32,
     pub(super) nv: V,
     /// The new names that hold floats.
@@ -280,6 +297,8 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
         fixed: Vec::new(),
         cost: 0,
         divisions: 0,
+        quotients: 0,
+        asked: Vec::new(),
         roundings: 0,
         nv: f.nv,
         floats: Vec::new(),
@@ -381,6 +400,12 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
     let stepping = |k: u32| matches!(updates[k as usize], Update::Step(_));
     let old = r.depends(|k| !stepping(k));
     let first = r.accesses.iter().position(|a| a.store).unwrap_or(r.accesses.len()) as u32;
+    // Each use of a value has joined what was known of it before.
+    for (v, asked) in &r.asked {
+        if let Some(n) = r.numbers.get(&Node::Inv(Op::V(*v))) {
+            r.range[*n as usize] = meet(r.range[*n as usize], *asked);
+        }
+    }
     let late = r.reads(|a| a >= first);
     if updates.iter().any(|u| matches!(u, Update::Last(n) if old[*n as usize] || late[*n as usize])) {
         return None;
@@ -427,6 +452,9 @@ pub(super) fn read(f: &Fun, cfg: &Cfg, l: u32, at: &[Range], tested: &Map<V, Ran
         fixed: r.fixed,
         cost: r.cost,
         divisions: r.divisions,
+        quotients: r.quotients,
+        asked: r.asked,
+        late,
         roundings: r.roundings,
         nv: r.nv,
         floats: r.floats,
@@ -450,6 +478,8 @@ struct Reader<'a> {
     fixed: Vec<(Linear, Elem)>,
     cost: u32,
     divisions: u32,
+    quotients: u32,
+    asked: Vec<(V, Range)>,
     roundings: u32,
     nv: V,
     floats: Vec<V>,
@@ -932,10 +962,32 @@ impl Reader<'_> {
                 }
                 (*dst, self.bin(*op, a, b, r))
             }
-            Inst::Div { rem, dst, a, b: Op::I(d) } if !matches!(d, 0 | -1) => {
-                self.cost += 6;
-                let a = self.op(*a);
-                (*dst, self.node(Node::Div { rem: *rem, a, d: *d }, r))
+            Inst::Div { rem, dst, a, b } => {
+                let (a, d) = (self.op(*a), self.op(*b));
+                let by = if let Node::Inv(Op::I(k)) = self.get(d) { Some(k) } else { None };
+                let x = self.r(a);
+                match by {
+                    Some(0 | -1) => return None,
+                    Some(k) if k > 1 && x.lo >= 0 && x.hi <= u32::MAX.into() => {
+                        self.cost += 6;
+                        (*dst, self.node(Node::Div { rem: *rem, a, d: k }, r))
+                    }
+                    Some(k) if k.unsigned_abs() > quotient::MOST as u64 => return None,
+                    _ => {
+                        if let Some((first, r)) = quotient::asked(x, self.r(d)) {
+                            let n = if first { a } else { d };
+                            if let Node::Inv(Op::V(v)) = self.get(n) {
+                                self.asked.push((v, r));
+                                self.range[n as usize] = r;
+                            }
+                        }
+                        let x = self.r(a);
+                        self.cost += if by.is_some() { 6 } else { QUOTIENT };
+                        self.quotients += u32::from(by.is_none());
+                        let r = meet(r, quotient::result(x, self.r(d)));
+                        (*dst, self.node(Node::Quot { rem: *rem, a, d }, r))
+                    }
+                }
             }
             Inst::Lea { dst, addr } => {
                 let sum = self.address(addr)?;
@@ -1365,6 +1417,10 @@ pub(super) fn children(n: &Node, mut f: impl FnMut(N)) {
     match *n {
         Node::Mask(_) | Node::Inv(_) | Node::Param(_) | Node::Load(_) => {}
         Node::Div { a, .. } | Node::Not(a) | Node::FUn(_, a) | Node::Conv(_, a) => f(a),
+        Node::Quot { a, d, .. } => {
+            f(a);
+            f(d);
+        }
         Node::Bin(_, a, b) | Node::Cmp(_, a, b) | Node::And(a, b) | Node::Or(a, b) | Node::FBin(_, a, b) => {
             f(a);
             f(b);

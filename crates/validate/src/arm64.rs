@@ -735,6 +735,8 @@ impl Decoder<'_> {
                 (0b01111, _) | (0b11111, true) => upper && (all || !wide),
                 (0b11000 | 0b11001, false) => all || !wide,
                 (0b11101, _) => !upper && (all || !wide),
+                // `fcvtzs`.
+                (0b11011, false) => upper && (all || !wide),
                 _ => false,
             },
             // Lanes twice as wide as those of an operand, or half as wide.
@@ -1036,6 +1038,7 @@ impl Decoder<'_> {
                 (0b11000, false, _) => double | pick(upper, work::UP, work::NEAREST),
                 (0b11001, false, _) => double | pick(upper, work::CUT, work::DOWN),
                 (0b11101, false, _) => double | work::FROM_INT,
+                (0b11011, false, _) => double | work::TO_INT,
                 _ => 0,
             },
             (1, 0) => 0,

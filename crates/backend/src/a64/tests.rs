@@ -700,6 +700,7 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
             (VF2::Up, "frintp"),
             (VF2::Zero, "frintz"),
             (VF2::FromInt, "scvtf"),
+            (VF2::ToInt, "fcvtzs"),
         ];
         for wide in [false, true] {
             let l = 2 + u8::from(wide);

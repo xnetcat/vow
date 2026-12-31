@@ -563,6 +563,11 @@ impl Processor {
                     let mode = [[0, 2], [1, 3]][bits(w, 12, 1) as usize][usize::from(upper)];
                     each(double, bytes, |j| round(double, get(a, double, j), mode))
                 }
+                // Without the fraction, and the nearest number that there is. `as` does the same.
+                (0b11011, false) if upper => each(double, bytes, |j| match double {
+                    32 => (f32::from_bits(get(a, 32, j) as u32) as i32) as u64,
+                    _ => (f64::from_bits(a[j]) as i64) as u64,
+                }),
                 (0b11101, false) => each(double, bytes, |j| match double {
                     32 => (signed(a, 32, j) as f32).to_bits().into(),
                     _ => (a[j] as i64 as f64).to_bits(),

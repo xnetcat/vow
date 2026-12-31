@@ -30,7 +30,7 @@
 //! with `vzeroupper`, and moves between register files have the prefix, too.
 
 use super::{Isa, Kernel, Lane, Mem, ReduceOp, Reg, Version, Vi, Vop, NO};
-use crate::mir::{FBinOp, Fun, Inst, Map};
+use crate::mir::{BinOp, FBinOp, Fun, Inst, Map};
 use crate::ra::*;
 use crate::state::x86 as state;
 use crate::x86::{Asm, Label};
@@ -140,6 +140,15 @@ fn binary(op: Vop) -> Option<(Form, bool, Option<u8>)> {
         Vop::Or => (POR, true, None),
         Vop::Xor => (PXOR, true, None),
         Vop::AndNot => (int(0xDF), false, None),
+        Vop::By(op, _) => (form(1, 2, if op == BinOp::Shl { 0x47 } else { 0x45 + u8::from(op == BinOp::ShrS) }), false, None),
+        Vop::All(op, l) => {
+            let code = match op {
+                BinOp::Shl => 0xF0,
+                BinOp::ShrU => 0xD0,
+                _ => 0xE0,
+            };
+            (int(code | l as u8), false, None)
+        }
         Vop::Eq(Lane::W8) => (form(1, 2, 0x29), true, None),
         Vop::Eq(l) => (int(of(l, [0x74, 0x75, 0x76, 0])), true, None),
         Vop::Greater(Lane::W8) => (form(1, 2, 0x37), false, None),
@@ -193,6 +202,8 @@ fn unary(op: Vop) -> Option<(Form, Option<u8>, bool)> {
         Vop::Round(l, k) => (form(1, 3, 0x08 | u8::from(l == Lane::W8)), Some(8 | k), false),
         Vop::FromI32(Lane::W8) => (form(2, 1, 0xE6), None, false),
         Vop::FromI32(_) => (form(0, 1, 0x5B), None, false),
+        Vop::ToI32(Lane::W8) => (form(1, 1, 0xE6), None, false),
+        Vop::ToI32(_) => (form(2, 1, 0x5B), None, false),
         Vop::FromF32 => (form(0, 1, 0x5A), None, false),
         Vop::ToF32 => (form(1, 1, 0x5A), None, false),
         _ => return None,
@@ -788,6 +799,12 @@ impl Gen<'_> {
                 self.b.put(&[0x85, 0xD2]); // test edx, edx
                 self.b.jcc(CC_NE, out);
             }
+            Vop::LeaveAny => {
+                let a = self.reg(i.a);
+                let b = self.rm(i.b, true);
+                insn(self.b, true, true, false, form(1, 2, 0x17), a, 0, b); // vptest
+                self.b.jcc(CC_NE, out);
+            }
             Vop::Out(o) => {
                 let a = self.reg(i.a);
                 let to = VECTOR_ARGS[1 + self.k.ptrs.len() + self.k.values.len() + o.reduction as usize];
@@ -828,7 +845,8 @@ impl Gen<'_> {
                 x
             }
         };
-        insn(self.b, self.vex, self.vex && !matches!(i.op, Vop::First(..)), false, f, x, v, b);
+        let whole = matches!(i.op, Vop::By(_, Lane::W8));
+        insn(self.b, self.vex, self.vex && !matches!(i.op, Vop::First(..)), whole, f, x, v, b);
         imm.into_iter().for_each(|k| self.b.put(&[k]));
         if x != home {
             self.mov(home, Rm::R(x));
