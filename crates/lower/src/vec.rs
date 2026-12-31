@@ -83,7 +83,7 @@ impl Lowerer<'_> {
                     let body = taken(at(0), Expr::Local(old))?;
                     let body = cx.seq(rt::store(at(0), Expr::Local(last)), body);
                     let body = Expr::Let { local: old, val: Box::new(load), body: Box::new(body) };
-                    Expr::Let { local: last, val: Box::new(rt::sub(rt::load(at(0)), rt::int(1))), body: Box::new(body) }
+                    Expr::Let { local: last, val: Box::new(rt::sub(rt::len_of(at(0)), rt::int(1))), body: Box::new(body) }
                 }
                 VEC_WITH_CAPACITY => rt::call(l.fns.vec_with_capacity(&l.types, elem), v),
                 VEC_PUSH => rt::call(l.fns.vec_push(&l.types, elem), v),

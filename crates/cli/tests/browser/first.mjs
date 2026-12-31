@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { inflateSync } from "node:zlib";
 
 const [, , PROGRAM, SITE, EXAMPLES, DIR] = process.argv;
 const EMPTY = { words: "Berths", address: "/", picture: "data:image/gif;base64,R0lGODlhAQABAAAAACw=", typed: "", heard: 0, asked: false, more: false, secret: "", found: "" };
@@ -71,6 +72,51 @@ async function open(made, { from = SITE, width = 1000, dark = false } = {}) {
   return page;
 }
 
+/** The lines of a PNG of 8 bits without interlace, as browsers write them, and the bytes of a pixel. */
+function pixels(png) {
+  const data = [];
+  for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") data.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  }
+  const all = inflateSync(Buffer.concat(data)), wide = { 2: 3, 6: 4 }[png[25]], width = png.readUInt32BE(16) * wide, lines = [];
+  for (let y = 0, above = Buffer.alloc(width); y < png.readUInt32BE(20); y++) {
+    const kind = all[y * (width + 1)], line = Buffer.from(all.subarray(y * (width + 1) + 1, (y + 1) * (width + 1)));
+    for (let x = 0; x < width; x++) {
+      const a = x < wide ? 0 : line[x - wide], b = above[x], c = x < wide ? 0 : above[x - wide], p = a + b - c;
+      const [far, high, both] = [Math.abs(p - a), Math.abs(p - b), Math.abs(p - c)];
+      line[x] += [0, a, b, (a + b) >> 1, far <= high && far <= both ? a : high <= both ? b : c][kind];
+    }
+    lines.push(line);
+    above = line;
+  }
+  return { lines, wide };
+}
+
+/** Where two pictures differ: how many pixels, in which rectangle, and the first of them in both. */
+function difference(a, b) {
+  const [one, two] = [pixels(a), pixels(b)];
+  if (one.lines.length !== two.lines.length || one.lines[0].length !== two.lines[0].length) return "two sizes";
+  let [n, left, right, top, bottom, said] = [0, Infinity, -1, Infinity, -1, ""];
+  for (const [y, line] of one.lines.entries()) {
+    for (let x = 0; x < line.length; x += one.wide) {
+      const [p, q] = [line, two.lines[y]].map((l) => l.toString("hex", x, x + one.wide));
+      if (p === q) continue;
+      said ||= `${p} and ${q}`;
+      [n, left, right, top, bottom] = [n + 1, Math.min(left, x / one.wide), Math.max(right, x / one.wide), Math.min(top, y), Math.max(bottom, y)];
+    }
+  }
+  return n ? `${n} pixels from (${left}, ${top}) to (${right}, ${bottom}), the first is ${said}` : "only in how they are packed";
+}
+
+/** The page still looks as in `picture`. If not, this says where, and whether it goes on changing. */
+async function looks(page, picture, name) {
+  const now = await page.screenshot();
+  if (picture.equals(now)) return;
+  await new Promise((r) => setTimeout(r, 500));
+  const later = await page.screenshot(), again = later.equals(now) ? "as the second" : later.equals(picture) ? "as the first" : difference(now, later);
+  assert.fail(`${name}: the picture before the program runs is another one than after: ${difference(picture, now)}. Half a second later it is ${again}`);
+}
+
 /** The elements of the page, each as a line, without what only a running program can say. */
 const tree = () => {
   const out = [];
@@ -114,7 +160,7 @@ try {
     alike(drawn.tree, before, name);
     const [same, all, changed] = drawn.kept;
     assert.ok(all > 30 && same === all && changed === 0, `${name}: ${same} of ${all} elements kept, ${changed} came or went`);
-    assert.ok(picture.equals(await page.screenshot()), `${name}: the picture before the program runs is another one than after`);
+    await looks(page, picture, name);
     assert.deepEqual(page.errors, [], name);
     await page.close();
   }
@@ -207,7 +253,7 @@ try {
   {
     const page = await open(first({}), { dark: true }), picture = await page.screenshot();
     await page.run();
-    assert.ok(picture.equals(await page.screenshot()), "in the dark");
+    await looks(page, picture, "in the dark");
     await page.close();
   }
 

@@ -84,6 +84,7 @@ mod a64rt;
 mod a64twins;
 pub mod abi;
 mod cabi;
+mod chain;
 mod check;
 mod crypt;
 mod elf;
@@ -98,6 +99,7 @@ mod heapwatch;
 mod interp;
 mod large;
 mod layout;
+mod lengths;
 mod library;
 mod macho;
 mod middle;
@@ -115,6 +117,7 @@ mod resources;
 mod same;
 pub mod schedule;
 mod simd;
+mod single;
 mod slp;
 mod split;
 pub mod stack;
@@ -682,6 +685,11 @@ fn emit_x86_64(program: &Program, options: &Options, target: Target) -> Result<N
         let worth_it = par::worth_it(program);
         let program = worth_it.as_ref().unwrap_or(program);
         if worth_it.is_some() {
+            validated = check::validate_for(program, target, options.workers)?;
+        }
+        let divides = wide::by_instruction(program);
+        let program = divides.as_ref().unwrap_or(program);
+        if divides.is_some() {
             validated = check::validate_for(program, target, options.workers)?;
         }
         foreign::library(program, &validated.uses, target, options)?;

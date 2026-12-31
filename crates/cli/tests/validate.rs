@@ -399,9 +399,21 @@ fn it_finds_another_address_of_a_constant() {
         ),
     )
     .expect("write");
+    // Numbers of more than 32 bits, which are made again behind each call: the first program has few of them on x86-64.
+    let calls = dir.path("calls.vow");
+    let lines: String = (1..5i64)
+        .map(|k| format!("    print_line(i64.xor(T[i], {}));\n    print_line(T[2999 - i] *% {});\n", k << 40 | 0x1234, k << 50 | 0x777))
+        .collect();
+    std::fs::write(
+        &calls,
+        format!(
+            "import \"std/vec.vow\";\nconst T: vec.Table(i64, _) = [{numbers}];\nproc main() {{\n  for i in 0..3000 {{\n{lines}  }}\n}}\n"
+        ),
+    )
+    .expect("write");
     let kinds = [Fault::Address, Fault::Immediate, Fault::Constant];
     let all: Vec<_> = kinds.iter().flat_map(|f| vow_backend::Target::NATIVE.map(|t| (*f, t))).collect();
-    finds(&[path], 1, 30, &all, 4);
+    finds(&[path, calls], 1, 30, &all, 4);
 }
 
 /// The same for single steps of an instruction, in a program that has all of them.

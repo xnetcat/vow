@@ -1313,6 +1313,10 @@ where
                 Value::Int(exact.ok_or(Halt::Abort(134 + 256 * c))?)
             }
             PrimOp::MulHigh => Value::Int(crate::wide::mul_high(a, b)),
+            PrimOp::DivWide => Value::Int(
+                crate::wide::div_wide(a, b, c)
+                    .ok_or_else(|| BackendError::runtime("a quotient of more than 64 bits (the IR promises that it fits)"))?,
+            ),
             PrimOp::Ctz => Value::Int(i64::from(a.trailing_zeros())),
             // Truncating division; `wrapping_*` gives MIN / -1 = MIN and MIN % -1 = 0.
             PrimOp::Div | PrimOp::Rem if b == 0 => {

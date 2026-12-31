@@ -45,8 +45,8 @@ links. The order within a part is not a schedule. Times compared with other lang
   list, 5 KB for each `u8` and 11 KB for a row of three numbers. An
   empty `Array` cannot be written, a list stands only in a constant, and `T.unfold()` says what a table is, but `auto` does not read an element off it. On Windows the constants behind the first 16 KiB
   are copied when the program starts.
-- **An `f32` outside of vector loops is computed with 64 bits** and a conversion on both sides of each operation. A sum in which each step waits for the last one takes three times as long as with `f64`.
-  The code generators have instructions for 32 bits in vectors only.
+- **An `f32` that is a parameter or a result** of a function that is not made part of its caller is converted to 64 bits and back, and so is one
+  in a comparison. In WebAssembly every operation on an `f32` outside of vector loops is one on 64 bits with a conversion on both sides.
 - **A type argument `Half(100)` takes 8 bytes** with `type Half(n: i64) = i64 where 0 <= self && self * 2 in 0..n`: a field `x: Half(100)` takes one, but the elements of a `vec.Vec(Half(100))` have the
   layout for all `n`.
 
@@ -56,9 +56,6 @@ links. The order within a part is not a schedule. Times compared with other lang
   Rust's crate in `regex`: a match may begin at every letter. `is_match` of a short text takes 130 to 560 instructions.
 - **`deque` is two vectors back to back**, not a ring, and takes 1.2 to 1.4 times what Rust's takes for a queue. A ring has empty places, and
   `vec` has no value for one. With an `option.Owned` in each place a ring took 1.35 times the cycles of the two vectors and 1.5 times their memory.
-- **Digits are appended one at a time**, and the length of the text goes through memory for each. Writing numbers as JSON takes 1.5 (whole) to
-  2.3 times (floats) what `serde_json` takes. A builtin that appends eight bytes at once would help: eight digits made at once and copied with the
-  builtins of today take fewer instructions and as many cycles.
 - **`sort.vec` takes 1.1 to 1.7 times what `sort_unstable` of Rust takes for numbers.** It gets the order as a function and may not copy an element, so
   for each pair it reads the place that the comparison has just chosen. `sorted.vec` copies the numbers and is as fast as Rust or faster for random ones up to
   80 and from 256 on. Around 100, and for few numbers that are almost in order, Rust is faster: 10 cycles for each of 48 with the last out of place, 23 here.
@@ -104,18 +101,15 @@ links. The order within a part is not a schedule. Times compared with other lang
   and written again in every round, because vectors of 32 bytes that a loop carries are split. AVX-512, VPCLMULQDQ and the x86-64 instructions for SHA-512 are not used.
 - **Which functions run in another way on some processors** is a table in the compiler ([`internals/speed.md`](internals/speed.md), 11). A program cannot add its own.
 - **gzip packs texts under 10 KB** at `usual` in 1.0 to 1.5 times the cycles of 0.2, up to 13% smaller. `Level.fast` packs as well as libdeflate's first level in 1.2 to 1.6 times its cycles.
-- **The code generator** does not keep the length of a vector in a register while a loop appends or pops, takes `min(a, min(b, c) + 1)` in a loop
-  two steps longer than needed, and uses one instruction more than clang to multiply four numbers by one factor ([`internals/speed.md`](internals/speed.md), 9).
-  On ARM64 two operations on vectors that a program names take several instructions ([`internals/arm64.md`](internals/arm64.md#vectors-that-a-program-names)).
+- **On ARM64 two operations on vectors that a program names take several instructions** ([`internals/arm64.md`](internals/arm64.md#vectors-that-a-program-names)).
 - **Maps lose to C**, because keys and values are kept apart from the index: a lookup is two dependent
   memory accesses.
 - **Straight-line code is vectorised four numbers at a time only with AVX2.** AVX-512 is not used. Divisions by unknown numbers are
   not vectorised, and floats are only added in another order by `std/sums.vow`.
-- **A quotient of 128 bits takes two divisions of 64 bits, three when it has more than 64 bits itself, and their corrections** (`i128.divided`, also for `i128.mul_div`), about 130 cycles, where
-  x86-64 has one instruction for 128 bits by 64.
-- **The register allocator parts a value's life only at calls.** Between them a value is in one place, and
-  what memory holds is read again where two ways meet, if only one of them knows it: the length of a
-  string after an append that may have made room.
+- **A quotient of 128 bits takes two divisions of 64 bits and their corrections on ARM64 and in WebAssembly** (`u64.div_wide`, for `i128.mul_div` and `i128.show`), which have no instruction for
+  128 bits by 64. x86-64 has one. By a constant, as in `i128.show`, two products would do.
+- **The register allocator parts a value's life only at calls** and around loops. Between them a value is in one place.
+- **What memory holds is read again where two ways meet**, if only one of them knows it. The length of a text or a vector is an exception, in loops that change it.
 - **`trees` gains less from four processors than C and Rust do** (on x86-64). It waits at the ends of its 13 parallel steps and for memory; the lock of the heap is 1 to 2% of it
   ([`internals/threads.md`](internals/threads.md)). Another way to share out the work would help, a change to the allocator would not.
 - **Blocks under 1 KB go back to the system only when the program waits**, and only from 16 MiB on. A program that computes for hours after a peak keeps them until it allocates more than it ever had,

@@ -596,6 +596,11 @@ pub(crate) fn float1(op: F1, d: u8, n: u8) -> u32 {
     0x1E60_4000 | (op as u32) << 15 | v(n) << 5 | v(d)
 }
 
+/// The same between numbers of 32 bits: an operation of two, of one but `Narrow`, a comparison or a choice.
+pub(crate) fn short(word: u32) -> u32 {
+    word & !(1 << 22)
+}
+
 /// `fcvt d, s`: from 32 bits.
 pub(crate) fn widen(d: u8, n: u8) -> u32 {
     0x1E22_C000 | v(n) << 5 | v(d)
