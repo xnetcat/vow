@@ -112,6 +112,9 @@ pub enum Fault {
     /// The code for AVX2 runs where the processor does not have it, or its test has no jump behind it.
     Unable,
     Unasked,
+    /// No mistake of the compiler: the system refuses to map the pages of the constants, because the program asks for something that
+    /// there is not. It has to run as always.
+    Refused,
 }
 
 /// Those that are made in programs.

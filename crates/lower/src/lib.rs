@@ -762,6 +762,7 @@ fn lower_with(
     // Another program with exports than a library is a WebAssembly module, which has no way to do it.
     let module = view.exports && !matches!(start, Start::Library) || matches!(view.outside, Outside::Wasi2 { .. });
     l.fns.gives_back = if module { 0 } else { rt::back::PAGE };
+    l.fns.apart = l.fns.gives_back != 0;
     l.built = Some(built.clone());
     let entry = match start {
         Start::Main => l.main(),
@@ -1067,6 +1068,8 @@ struct Lowerer<'e> {
     nf_memo: HashMap<String, TermRef>,
     /// The values of the constants that were used (`constant.rs`).
     constants: HashMap<Name, Expr>,
+    /// The addresses of the lists in them.
+    lists: Vec<Expr>,
     /// Whether such a value is being lowered: its texts and blocks are static data.
     constant: bool,
     type_by_args: HashMap<String, TypeId>,
@@ -1423,6 +1426,7 @@ impl<'e> Lowerer<'e> {
             type_by_layout: HashMap::new(),
             nf_memo: HashMap::new(),
             constants: HashMap::new(),
+            lists: Vec::new(),
             constant: false,
             type_by_args: HashMap::new(),
             layout_params: HashMap::new(),
@@ -2319,6 +2323,9 @@ impl<'e> Lowerer<'e> {
             Term::Float { bits, .. } => Ok(Expr::F64(vow_core::canonical_f64(*bits))),
             Term::Let { .. } => self.lower_let(cx, t, want, lent),
             Term::Match { .. } => self.lower_match(cx, t, want, lent),
+            Term::Global { name, .. } if self.constant && name.starts_with(constant::LIST) => {
+                self.listed(name, want).ok_or_else(|| internal(span, "a list without a value"))
+            }
             Term::Global { .. } | Term::App { .. } => self.lower_spine(cx, t, want, lent),
             Term::Loop { .. } => self.lower_loop(cx, t, want, lent),
             Term::Continue { args, .. } => {

@@ -259,7 +259,7 @@ fn param(mult: Mult, ty: TermRef) -> Param {
 
 fn data(name: &str, params: Vec<Param>, sort: Sort, ctors: Vec<(&str, Vec<Param>)>) -> Decl {
     let ctors = ctors.into_iter().map(|(n, fields)| CtorDecl { name: n.into(), fields, span: Span::NONE }).collect();
-    Decl::Data(DataDecl { name: name.into(), params, sort, ctors, ends: None, span: Span::NONE })
+    Decl::Data(DataDecl { name: name.into(), params, sort, ctors, ends: Vec::new(), span: Span::NONE })
 }
 
 fn function(name: &str, params: Vec<Param>, ret: TermRef, body: TermRef) -> Decl {

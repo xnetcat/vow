@@ -78,6 +78,30 @@ fn app(fun: TermRef, arg: TermRef, span: Span) -> TermRef {
     Rc::new(Term::App { fun, arg, span })
 }
 
+fn is_list(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::List(_))
+}
+
+/// The `Array` with the elements of the list `t`.
+fn array_of(t: TermRef) -> TermRef {
+    let span = t.span();
+    let left_out = || Rc::new(Term::LeftOut { span });
+    [left_out(), left_out(), t, Rc::new(Term::Auto { span })].into_iter().fold(global("vec.table_array", span), |f, x| app(f, x, span))
+}
+
+/// In how many vectors the type `ty` has an `Array(..)`: 0 for one itself, 1 for `vec.Vec(Array(..))`.
+fn array_in(ty: &Term) -> Option<usize> {
+    let (mut head, mut first) = (ty, None);
+    while let Term::App { fun, arg, .. } = head {
+        (head, first) = (fun, Some(arg));
+    }
+    match (head, first) {
+        (Term::Global { name, .. }, Some(_)) if **name == *ARRAY => Some(0),
+        (Term::Global { name, .. }, Some(of)) if matches!(&**name, "vec.Vec" | "vec.Table") => array_in(of).map(|n| n + 1),
+        _ => None,
+    }
+}
+
 fn boolean(value: bool, span: Span) -> TermRef {
     global(if value { BOOL_TRUE } else { BOOL_FALSE }, span)
 }
@@ -983,6 +1007,11 @@ impl<'a> Resolver<'a> {
                     }
                     let fields = self.params(&c.fields);
                     self.locals.truncate(params.len());
+                    if ok {
+                        let arrays = fields.iter().enumerate().filter_map(|(i, f)| Some((i, array_in(&f.ty)?)));
+                        let arrays = arrays.map(|(i, n)| ((format!("{}.{}", id.name, c.name.name), params.len() + i), n));
+                        self.globals.arrays.extend(arrays);
+                    }
                     core_ctors.push(CtorDecl { name: name(&c.name.name), fields, span: c.span });
                 }
                 self.locals.clear();
@@ -991,7 +1020,7 @@ impl<'a> Resolver<'a> {
                         self.insert(full, GlobalKind::Ctor { params: n_params, fields });
                     }
                 }
-                Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, ends: None, span }))
+                Some(Decl::Data(DataDecl { name: name(&id.name), params: core_params, sort, ctors: core_ctors, ends: Vec::new(), span }))
             }
             // `resolve_items` has replaced it.
             ast::Decl::Service { .. } | ast::Decl::Interface { .. } | ast::Decl::Instance(_) | ast::Decl::Foreign { .. } => None,
@@ -1431,6 +1460,23 @@ impl<'a> Resolver<'a> {
                 };
                 self.apply(head, rest, None)
             }
+            Head::Global(GlobalKind::Ctor { params, fields })
+                if rest.is_empty() && g0.args.len() == (params + fields) as usize && g0.args.iter().any(is_list) =>
+            {
+                let mut head = global(path, span);
+                for (i, a) in g0.args.iter().enumerate() {
+                    // Only the declaration of the field says which of the lists are arrays.
+                    if let Some(within) = self.globals.arrays.get(&(path.clone(), i)).copied() {
+                        let x = self.with_arrays(a, within);
+                        head = app(head, x, g0.span);
+                        continue;
+                    }
+                    for x in self.args(std::slice::from_ref(a)) {
+                        head = app(head, x, g0.span);
+                    }
+                }
+                head
+            }
             Head::Global(kind) => {
                 let hint = matches!(kind, GlobalKind::Ctor { .. }).then_some(path.as_str());
                 self.apply(global(path, span), groups, hint)
@@ -1449,6 +1495,34 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// The element or field `e`, where the lists that are in `within` other lists are arrays.
+    fn with_arrays(&mut self, e: &Expr, within: usize) -> TermRef {
+        match (&e.kind, within.checked_sub(1)) {
+            (ExprKind::List(made), None) => array_of(self.expr(made)),
+            (ExprKind::List(made), Some(within)) => self.elements_with_arrays(made, within),
+            _ => self.expr(e),
+        }
+    }
+
+    /// The same for each element of a list. `made` is how the parser made it: `vec.table_join(T, a, b, v, w)` of two parts, or
+    /// `vec.table_4(T, ..)` and such of its elements.
+    fn elements_with_arrays(&mut self, made: &Expr, within: usize) -> TermRef {
+        let ExprKind::Call { callee, groups } = &made.kind else { return self.expr(made) };
+        let joined = matches!(&callee.kind, ExprKind::Name(f) if f == "vec.table_join");
+        let mut head = self.expr(callee);
+        for g in groups {
+            for (i, a) in g.args.iter().enumerate() {
+                let x = match i {
+                    3.. if joined => self.elements_with_arrays(a, within),
+                    1.. if !joined => self.with_arrays(a, within),
+                    _ => self.expr(a),
+                };
+                head = app(head, x, g.span);
+            }
+        }
+        head
+    }
+
     // ---- expressions ----
 
     fn expr(&mut self, e: &Expr) -> TermRef {
@@ -1464,6 +1538,7 @@ impl<'a> Resolver<'a> {
             ExprKind::Auto => Rc::new(Term::Auto { span }),
             ExprKind::LeftOut => Rc::new(Term::LeftOut { span }),
             ExprKind::Global(name) => global(name, span),
+            ExprKind::List(e) => self.expr(e),
             ExprKind::Condition(e) | ExprKind::Holds(e) => {
                 Rc::new(Term::Eq { ty: global(BOOL, span), lhs: self.expr(e), rhs: boolean(true, span), span })
             }

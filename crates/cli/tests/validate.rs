@@ -380,6 +380,28 @@ fn counted(
     })
 }
 
+/// A constant is read at another address, or its address is another number: one more, or 8 bytes further.
+#[cfg(debug_assertions)]
+#[test]
+fn it_finds_another_address_of_a_constant() {
+    use vow_backend::faults::Fault;
+    let dir = TempDir::new("addresses");
+    let numbers = (0..3000).map(|i| (i * 7919 % 100_003).to_string()).collect::<Vec<_>>().join(", ");
+    let path = dir.path("p.vow");
+    std::fs::write(
+        &path,
+        format!(
+            "import \"std/vec.vow\";\nconst T: vec.Table(i64, _) = [{numbers}];\nconst R: vec.Table(vec.Vec(i64), _) = [[1, 2], [3], [4, 5, 6]];\n\
+             const A: Array(i64, _) = [7, 8, 9];\nproc main() {{\n  print_line(T[0] + T[2999] + A[1] + vec.len(R[1]));\n  \
+             for r in R {{ for x in r {{ print_line(T[1500] + x); }} }}\n  for x in A {{ print_line(x); }}\n}}\n"
+        ),
+    )
+    .expect("write");
+    let kinds = [Fault::Address, Fault::Immediate, Fault::Constant];
+    let all: Vec<_> = kinds.iter().flat_map(|f| vow_backend::Target::NATIVE.map(|t| (*f, t))).collect();
+    finds(&[path], 1, 30, &all, 4);
+}
+
 /// The same for single steps of an instruction, in a program that has all of them.
 #[cfg(debug_assertions)]
 #[test]

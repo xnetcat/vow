@@ -5,7 +5,7 @@
 //! instructions that refer to the last two, and of the pointers, each of which it fills with the address of a function.
 
 use crate::elfdyn::Machine;
-use crate::library::{Code, Data, ALIGN};
+use crate::library::{Code, Data};
 
 /// Little-endian numbers.
 fn u16s(out: &mut Vec<u8>, k: &[u16]) {
@@ -110,7 +110,7 @@ pub(crate) fn elf(machine: Machine, code: &Code) -> Vec<u8> {
     let list = |name, bytes, of| Section { link: symbol_table, info: of, entry: 24, ..section(name, 4, info, bytes, 8) };
     let mut sections = vec![
         section("", 0, 0, Vec::new(), 0),
-        section(".text", 1, alloc | execute, code.bytes.clone(), ALIGN),
+        section(".text", 1, alloc | execute, code.bytes.clone(), code.align),
         // Read-only once the loader has filled it.
         section(".data.rel.ro", 1, alloc | write, vec![0; code.table() as usize], 8),
         Section { size: code.state, ..section(".bss", 8, alloc | write, Vec::new(), 64) },
@@ -204,7 +204,7 @@ pub(crate) fn macho(code: &Code) -> Vec<u8> {
     }
 
     let sections: [Part; 3] = [
-        ("__text", "__TEXT", 0, code.bytes.len() as u64, &code_list, ALIGN.trailing_zeros(), 0x8000_0400),
+        ("__text", "__TEXT", 0, code.bytes.len() as u64, &code_list, code.align.trailing_zeros(), 0x8000_0400),
         ("__const", "__DATA", table, code.table(), &table_list, 3, 0),
         ("__bss", "__DATA", zeros, code.state, &[], 6, 1), // zeros
     ];

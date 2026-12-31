@@ -4,7 +4,7 @@
 mod common;
 
 use common::std_sources;
-use vow_core::{DataDecl, Decl};
+use vow_core::{Between, DataDecl, Decl};
 use vow_kernel::Env;
 use vow_recheck::Rechecker;
 use vow_syntax::{parse_file, Globals, ParseOptions};
@@ -39,7 +39,7 @@ impl Checkers {
         for d in &types {
             self.2.add(&Decl::Data(d.clone())).unwrap_or_else(|e| panic!("{src}\n{e:?}"));
         }
-        types.last().and_then(|d| d.ends)
+        types.last().and_then(|d| d.between(0, 0))
     }
 }
 
@@ -102,6 +102,62 @@ fn what_follows_from_a_condition() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A field whose type is a refinement with arguments has an answer for these.
+#[test]
+fn a_field_has_the_ends_for_its_arguments() {
+    let half = "type Half(n: i64) = i64 where 0 <= self && self * 2 in 0..n\n";
+    let ends = |src: &str| {
+        let mut c = Checkers::new();
+        let types = c.elaborated(&format!("{half}{src}"));
+        for d in &types {
+            c.2.add(&Decl::Data(d.clone())).unwrap_or_else(|e| panic!("{src}\n{e:?}"));
+        }
+        types.last().expect("a type").ends.iter().map(|b| (b.ctor, b.field, b.from, b.to)).collect::<Vec<_>>()
+    };
+    assert_eq!(ends("type P { p(x: Half(100)) }"), [(0, 0, 0, 255)]);
+    assert_eq!(ends("type P { none, p(a: i64, x: Half(1000), y: Half(100)) }"), [(1, 1, 0, 65535), (1, 2, 0, 255)]);
+    assert_eq!(ends("type P(n: i64) { p(x: Half(n), y: Half(100)) }"), [(0, 1, 0, 255)]);
+    assert_eq!(ends("type P { p(n: i64, x: Half(n)) }"), []);
+    assert_eq!(ends("type P { p(x: Half(9000000000)) }"), []);
+    assert_eq!(ends("type P { p(x: i64, ghost y: Half(100)) }"), []);
+    assert_eq!(ends("type P = Half(100) where 3 < self"), [(0, 0, 0, 255)]);
+    assert_eq!(ends("type P(n: i64) = Half(n) where 3 < self"), []);
+}
+
+/// Whatever is said of a field is proved again, and nothing can be said of one that is not there.
+#[test]
+fn wrong_ends_of_a_field_are_refused() {
+    let half = "type Half(n: i64) = i64 where 0 <= self && self * 2 in 0..n\n";
+    let refused = |src: &str, of: &[(u32, u32, i64, i64)]| {
+        let mut c = Checkers::new();
+        let types = c.elaborated(&format!("{half}{src}"));
+        let (last, before) = types.split_last().expect("a type");
+        for d in before {
+            c.2.add(&Decl::Data(d.clone())).expect("the second checker takes it");
+        }
+        let ends = of.iter().map(|&(ctor, field, from, to)| Between { ctor, field, from, to }).collect();
+        let d = c.2.add(&Decl::Data(DataDecl { ends, ..last.clone() })).expect_err(src);
+        assert_eq!(d[0].code, "E2631", "{src}: {d:?}");
+    };
+    let p = "type P { none, p(a: i64, x: Half(1000), y: Half(100)) }";
+    refused(p, &[(1, 1, 0, 255)]);
+    refused(p, &[(1, 2, 0, 48)]);
+    refused(p, &[(1, 2, 1, 49)]);
+    refused(p, &[(1, 0, 0, 255)]);
+    refused(p, &[(1, 2, 0, 255), (1, 1, 0, 255)]);
+    // The first of two answers would be the one that counts.
+    refused(p, &[(1, 2, 0, 255), (1, 2, 0, 3)]);
+    for (ctor, field) in [(0, 0), (1, 3), (2, 0), (u32::MAX, u32::MAX)] {
+        refused(p, &[(ctor, field, i64::MIN, i64::MAX)]);
+    }
+    refused("type P(n: i64) { p(x: Half(n)) }", &[(0, 0, 0, 255)]);
+    refused("type P { p(n: i64, x: Half(n)) }", &[(0, 1, 0, 255)]);
+    // The proof in a refinement has no numbers, and its value is known behind it.
+    refused("type P = Half(100) where 3 < self", &[(0, 1, 0, 255)]);
+    refused("type P = Half(1000) where 3 < self", &[(0, 0, 0, 255)]);
+    refused("type P { p(x: Bool) }", &[(0, 0, 0, 1)]);
+}
+
 /// The second checker does not take the word of the first one.
 #[test]
 fn wrong_ends_are_refused() {
@@ -112,7 +168,7 @@ fn wrong_ends_are_refused() {
         for d in before {
             c.2.add(&Decl::Data(d.clone())).expect("the second checker takes it");
         }
-        let wrong = Decl::Data(DataDecl { ends: Some(ends), ..last.clone() });
+        let wrong = Decl::Data(DataDecl { ends: vec![Between { ctor: 0, field: 0, from: ends.0, to: ends.1 }], ..last.clone() });
         let d = c.2.add(&wrong).expect_err(src);
         assert_eq!(d[0].code, "E2631", "{src}: {d:?}");
     };
