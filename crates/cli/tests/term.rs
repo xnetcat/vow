@@ -211,6 +211,13 @@ fn a_terminal_that_goes_away_ends_the_program() {
     terminal("gone", "true\n");
 }
 
+/// macOS throws away what nobody has read half a second after the end of a program, if nobody else has the terminal open. FreeBSD does it after a second.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_last_words_in_a_terminal_wait_for_a_reader() {
+    terminal("late", "true false\nexited(0)\nkilled(9)\ntrue\n");
+}
+
 /// Without a terminal, in the world in memory and in WebAssembly there is an error, and nothing else happens.
 #[cfg(unix)]
 #[test]

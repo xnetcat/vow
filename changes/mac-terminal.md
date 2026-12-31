@@ -1,0 +1,5 @@
+### The library
+
+- `pty.start` on macOS: what a program wrote last is still there when nobody has read it half a second after its end. The system threw it away. There the program ends when it was read,
+  and `p.over` is not true yet when a program has only closed its terminal.
+- New names, which no program can declare any more (`E1003`): `pty.keep` and `pty.loses_unread`.

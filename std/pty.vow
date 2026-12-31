@@ -14,6 +14,8 @@
 // `pty.open`. Works in native programs; elsewhere it is the error `io.unsupported()`.
 
 import "std/cells.vow";
+import "std/fs.vow";
+import "std/option.vow";
 import "std/process.vow";
 import "std/task.vow";
 import "std/term.vow";
@@ -42,6 +44,23 @@ proc pty.open(columns: i64, rows: i64) -> pty.Pair {
 
 type pty.Pty : Own { pty(outside: io.Handle, child: process.Child, screen: vt.Screen, over: Bool) }
 
+// Whether the system waits for half a second when the last one closes a terminal, and then throws away what nobody has read: macOS, which has this file.
+// Elsewhere nobody may keep the inner end open, because the outer one finds no end then.
+proc pty.loses_unread() -> Bool {
+  let path = "/System/Library/CoreServices/SystemVersion.plist";
+  let so = fs.exists(path);
+  Str.drop(path);
+  so
+}
+
+// The child with an inner end of its terminal as its input, which is closed with it. While that is open, macOS lets the program end only when all that
+// it wrote was read, and takes the terminal away then, which is the end for who reads.
+proc pty.keep(c: process.Child, held: option.Owned(io.Handle)) -> process.Child {
+  let child(pid, input, output, errors) = c;
+  process.close_some(input);
+  process.Child.child(pid, held, output, errors)
+}
+
 type pty.Started : Own { ok(p: pty.Pty), error(code: i64) }
 
 // Starts the program with a terminal of this size, in a session of its own. Its three streams are that terminal, and `TERM` is `xterm-256color`
@@ -66,16 +85,27 @@ proc pty.start(c: process.Command, columns: i64, rows: i64) -> pty.Started {
           pty.Started.error(code)
         },
         ok(second) => {
+          let held = if pty.loses_unread() {
+            match process.share(second) {
+              ok(h) => option.Owned.some(h),
+              error(code) => option.Owned.none(),
+            }
+          } else {
+            option.Owned.none()
+          };
           let c = process.input(c, process.Stream.file(inside));
           let c = process.output_to(c, process.Stream.file(second));
           // A session, whose terminal is the input.
           let c = process.with_how(process.errors_to(c, process.Stream.with_output), 5);
           match process.start(c) {
             error(code) => {
+              process.close_some(held);
               io.close(outside);
               pty.Started.error(code)
             },
-            ok(child) => pty.Started.ok(pty.Pty.pty(outside, child, vt.new(columns, rows), false)),
+            ok(child) => pty.Started.ok(
+              pty.Pty.pty(outside, pty.keep(child, held), vt.new(columns, rows), false)
+            ),
           }
         },
       }
@@ -129,7 +159,7 @@ proc pty.resize(p: pty.Pty, columns: i64, rows: i64) -> pty.Pty {
   pty.answer(p with { screen = vt.resize(p.screen, columns, rows) })
 }
 
-// Takes what the program has written, and waits for it at most `ns` nanoseconds. `p.over`: it has ended, or closed the terminal.
+// Takes what the program has written, and waits for it at most `ns` nanoseconds. `p.over`: it has ended, or, but not on macOS, closed the terminal.
 proc pty.step(p: pty.Pty, ns: i64) -> pty.Pty {
   if p.over {
     p
