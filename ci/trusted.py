@@ -132,6 +132,8 @@ def main():
     print(f"builtins: {len(builtins) - len(types)} functions, {len(types)} types")
     table = (ROOT / "crates/lower/src/quick.rs").read_text().split("const TABLE: &[Quick] = &[\n")[1].split("\n];")[0]
     quick = len(re.findall(r'(?:Quick \{ name: |hash\()"[\w.]+"', table))
+    # And the one that the backend knows by its name.
+    quick += len(re.findall(r'^const \w+: &str = "u64\.\w+";', (ROOT / "crates/backend/src/wide.rs").read_text(), re.M))
     print(f"functions that run in another way on some processors: {quick}")
     wanted = {
         "docs/TRUST.md": [(rf"(\| `crates/{crate}`[^|]*\| )[\d,]+( lines)", size) for crate, size in sizes.items()]

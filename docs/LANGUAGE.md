@@ -1513,7 +1513,7 @@ proc main() {
 - Under `trap` only a proof that is quick to find saves the test. Under `prove` all of `auto` (8.1) is asked.
 
 **`u64` and `i128`** (`std/u64.vow`, `std/i128.vow`) are types of the library with the same operators. A sum, difference or product that does not fit into the type of the operands ends
-the program with status 134, also with `overflow prove`: ``std/u64.vow:127:34: the sum does not fit into a `u64` ``. The place is the line of the library, not that of the program. With `overflow wrap` it wraps around.
+the program with status 134, also with `overflow prove`: ``std/u64.vow:197:34: the sum does not fit into a `u64` ``. The place is the line of the library, not that of the program. With `overflow wrap` it wraps around.
 
 ```vow
 import "std/i128.vow";
@@ -1541,6 +1541,7 @@ proc main() {
   The arm of the first constructor says the type of a `match` (6.3). For an `option.Option(u64)` that is `none`, so `let n = match o { some(v) => v, none => 0 };` is `E2002`: write `let n: u64 = ..` or `none => u64.of(0)`.
 - `a +% b`, `a -% b` and `a *% b` wrap around modulo 2^64 or 2^128. They are `u64.add_wraps(a, b)`, `sub_wraps` and `mul_wraps`. `u64.try_add(a, b)` and so on give `none` for a result that does not fit.
 - For a proof `a + b` and `a +% b` are the same by definition, as for `i64`, so `a <= a + b` is not provable. `u64.sum_is(a, b)` says so, with `difference_is` and `product_is`, and all three for `i128`.
+- `u64.div_wide(high, low, d)` is the quotient of the 128 bits `high * 2^64 + low` by `d`, for `high` below `d` (`where u64.lt(high, d)`). x86-64 has one instruction for it. `i128.mul_div(a, b, d)` is `a * b / d` for every `d` that is not 0, as an `option.Option(i64)`: the product may need 128 bits, and it is `none` if the quotient does.
 - A condition in a type means the result that wraps around, and `T.check`, `from_json`, `gen`, a command line and a test with parameters compute that one. `type Below = u64 where self + 10 <= 100` has the
   values 0 to 90 and the ten largest, 18446744073709551606 to 18446744073709551615, whose sums are 0 to 9. `where self <= 90` has only the first. For an `i128`, `self - 1` of the least number is the largest one.
 - There is no `-x` for them, and no operator of them in a `const` (`E1105`).
@@ -2771,8 +2772,11 @@ Lowering (`crates/lower`) does this:
 as `wasm` in Node does. A program that reaches a socket, a `spawn` or a channel is `E3900` there, and a `par let` runs in order
 ([`WEB.md`](WEB.md#a-module-for-wasi)).
 
-`--target component` makes a component of the exports, with a `.wit` file beside it. A program whose exports reach the streams, files,
-clocks, `spawn` or a channel is `E3900` there; hash maps are allowed. A host may drop a value of an owned type at any time, which frees it as a `?` would
+`--target wasi2` makes a component of a program with a `main`, for hosts of WASI 0.2. It has what `wasi` has, and sockets and channels; `spawn` is
+`E3900` ([`WEB.md`](WEB.md#a-program-as-a-component)).
+
+`--target component` makes a component of the exports, with a `.wit` file beside it, which names the interfaces of WASI 0.2 that they need. `spawn` is
+`E3900` there, too. A host may drop a value of an owned type at any time, which frees it as a `?` would
 (6.9), so an export with an owned type that no function frees is `E3900`, too ([`WEB.md`](WEB.md#a-component)).
 
 Every target can be built on every machine. Without `--target`, `vow build` makes a program for the
@@ -2867,7 +2871,7 @@ unless `VOW_THREADS` is set. `vow lsp` uses one thread.
 
 ```sh
 vow check FILE|URL [--window] [--ends] [--waits] [--stack [--most BYTES] [--no-validate]] [--json] [--watch] [--no-cache] [--no-recheck]
-vow build FILE [--target wasm|wasi|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
+vow build FILE [--target wasm|wasi|wasi2|component|linux-x86_64|linux-arm64|macos-arm64|macos-x86_64|windows-x86_64] [-o OUT] [--window] [--json] [--no-opt] [--no-simd] [--no-validate] [--counts] [--cpu native|avx2] [--threads] [--small] [--stoppable] [--loader] [--symbols] [--no-cache] [--no-recheck]
 vow build FILE --emit obj|lib|shared [--target linux-x86_64|linux-arm64|macos-arm64|windows-x86_64] [-o OUT] [--json] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2]
 vow build FILE --target web [-o DIR] [--title TEXT] [--lang TAG] [--style FILE] [--script FILE] [--base PATH] [--threads] [--small]
 vow run FILE|URL [--window] [--no-opt] [--no-simd] [--no-validate] [--cpu native|avx2] [--no-cache] [--no-recheck] [-- ARG...]
@@ -3542,7 +3546,7 @@ code is missing here):
 | `E3070` | Two `compile fn`s for one function, or one whose second function needs the first while it runs (5.15) |
 | `E3071` | A `compile fn` that replaces a function of another package or of the library (5.15) |
 | `E3072` | A `compile fn` whose second function has a sum that can end the program, where the first has none (5.15) |
-| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket or thread for WASI, the outside world or a type that nothing frees in a component |
+| `E3900` | Something that the target does not have: an `extern proc` in a native program, an `extern "C" proc` in WebAssembly, a socket for WASI preview 1, a thread for WASI and in a component, a type that nothing frees in a component |
 | `E3999` | Lowering produced an invalid program (a compiler bug) |
 | `E4001` | An import cycle |
 | `E4002` | An imported file that does not exist or cannot be read |
@@ -3708,6 +3712,8 @@ fn Str.eq(ref a: Str, ref b: Str) -> Bool  // byte equality
 fn Str.clone(ref s: Str) -> Str  // a copy
 fn Str.from_i64(n: i64) -> Str  // decimal text of `n`
 fn Str.drop(s: Str) -> Unit  // frees the string
+fn text.cut(s: Str, n: i64) -> Str where 0 <= n, n <= Str.len(s)  // the first `n` bytes, without a copy
+fn text.push_word(s: Str, x: i64) -> Str  // appends the eight bytes of `x`, the lowest first
 fn Str.to_bytes(s: Str) -> Bytes(Str.len(s))  // the buffer with the bytes of `s`; no copy
 proc io.print_str(ref s: Str) -> Unit  // writes the bytes, no newline
 fn Str.len_nonneg(ghost s: Str) -> 0 <= Str.len(s)  // law: a length is never negative
@@ -3798,9 +3804,10 @@ fn std.le_min(c: i64, a: i64, b: i64, ghost ha: Eq(Bool, c <= a, true), ghost hb
 fn std.le_max_left(a: i64, b: i64) -> Eq(Bool, a <= std.max(a, b), true)  // `a <= max(a, b)`
 fn std.le_max_right(a: i64, b: i64) -> Eq(Bool, b <= std.max(a, b), true)  // `b <= max(a, b)`
 fn std.abs_nonneg(a: i64, ghost h: Eq(Bool, a == -9223372036854775808, false)) -> Eq(Bool, 0 <= std.abs(a), true)  // not negative, but for `MIN`
-fn std.push_first(s: Str, t: i64, left: i64) -> Str decreases left  // a part of `std.push_i64`: the first `left` of nine digits, `t` being the number divided by 10^8 with 57 bits after the point
-fn std.push_short(s: Str, v: i64) -> Str  // a part of `std.push_i64`: appends `v`, above 0 and below 10^9
-fn std.push_above(s: Str, v: i64) -> Str  // a part of `std.push_i64`: appends `v`, above 0
+fn std.eight_digits(v: i64) -> i64  // the eight digits of `v`, 0 to 99999999, as the bytes 0 to 9 of a word, the first one lowest
+fn std.push_low(s: Str, x: i64, n: i64) -> Str  // appends the `n` lowest bytes of `x`, at most 8
+fn std.push_short(s: Str, v: i64) -> Str  // a part of `std.push_i64`: appends `v`, 1 to 99999999
+fn std.push_above(s: Str, v: i64) -> Str decreases v  // a part of `std.push_i64`: appends `v`, above 0
 fn std.push_i64(s: Str, n: i64) -> Str  // appends the decimal text of `n`
 fn std.push_newline(s: Str) -> Str  // appends a newline
 proc std.print(s: Str) -> Unit  // prints `s` and frees it

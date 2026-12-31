@@ -340,21 +340,47 @@ pub fn lower_wasm<'a>(p: impl Into<Given<'a>>, parallel: bool) -> Result<Program
 /// (`wasi.rs`), and a program with a `main` exports `_start`.
 pub fn lower_wasi<'a>(p: impl Into<Given<'a>>) -> Result<Program, Vec<Diag>> {
     let p = p.into();
-    let view = View {
-        exports: true,
-        threads: ALONE,
-        holes: true,
-        outside: Outside::Wasi,
-        own: p.own,
-        packages: p.packages,
-        at: p.at,
-        c_long: p.c_long,
-    };
+    let threads = Threads::Module { parallel: false, sockets: false };
+    let view =
+        View { exports: true, threads, holes: true, outside: Outside::Wasi, own: p.own, packages: p.packages, at: p.at, c_long: p.c_long };
     let Lowered { program, has, .. } = on_big_stack(|| lower_places(p.env, view, Start::Main, None, false))?;
     match has {
         Concurrency { spawn: false, channel: false, socket: false, .. } => Ok(program),
         Concurrency { socket: true, spawn: false, channel: false, .. } => Err(vec![lacks(wasi::NO_SOCKETS)]),
         _ => Err(vec![lacks(wasi::NO_THREADS)]),
+    }
+}
+
+/// Lowers a program with a `main` as a component with this name for a host of WASI 0.2 (`wasi/two.rs`), and says what it needs. An
+/// `export` has no effect, as on a native target.
+pub fn lower_wasi2<'a>(p: impl Into<Given<'a>>, name: &str) -> Result<(Program, World), Vec<Diag>> {
+    let p = p.into();
+    let outside = Outside::Wasi2 { name };
+    let view = View {
+        exports: false,
+        threads: Threads::Alone,
+        holes: true,
+        outside,
+        own: p.own,
+        packages: p.packages,
+        at: p.at,
+        c_long: p.c_long,
+    };
+    let lowered = on_big_stack(|| lower_places(p.env, view, Start::Main, None, false)).map_err(|diags| {
+        let what = |d: Diag| match d.code == E_NO_MAIN {
+            true => d.note("a component of what a program exports is made with `--target component`"),
+            false => d,
+        };
+        diags.into_iter().map(what).collect::<Vec<Diag>>()
+    });
+    component_of(lowered?)
+}
+
+fn component_of(l: Lowered) -> Result<(Program, World), Vec<Diag>> {
+    match l.has.spawn {
+        true => Err(vec![lacks("WASI 0.2 cannot start a thread, which `spawn` needs")
+            .note("channels, tokens, `par let` and one connection at a time (`http.next`) need none")]),
+        false => Ok((l.program, l.world.unwrap_or_default())),
     }
 }
 
@@ -364,7 +390,7 @@ pub fn lower_component<'a>(p: impl Into<Given<'a>>, name: &str, drops: &[Name]) 
     let p = p.into();
     let view = View {
         exports: true,
-        threads: ALONE,
+        threads: Threads::Alone,
         holes: true,
         outside: Outside::Component { name, drops },
         own: p.own,
@@ -372,15 +398,8 @@ pub fn lower_component<'a>(p: impl Into<Given<'a>>, name: &str, drops: &[Name]) 
         at: p.at,
         c_long: p.c_long,
     };
-    let Lowered { program, has, world, .. } = on_big_stack(|| lower_places(p.env, view, Start::Exports, None, false))?;
-    if has.spawn || has.channel {
-        return Err(vec![lacks("a component has no threads, which `spawn` and channels need")]);
-    }
-    Ok((program, world.unwrap_or_default()))
+    component_of(on_big_stack(|| lower_places(p.env, view, Start::Exports, None, false))?)
 }
-
-/// A module that starts no threads.
-const ALONE: Threads = Threads::Module { parallel: false, sockets: false };
 
 fn lacks(what: &str) -> Diag {
     Diag::new(E_NOT_THERE, Span::NONE, format!("not supported on this target: {what}"))
@@ -639,6 +658,8 @@ enum Outside<'a> {
     Vow,
     /// A host of WASI ([`wasi`]).
     Wasi,
+    /// One of WASI 0.2 that runs a component with this name.
+    Wasi2 { name: &'a str },
     /// One of components ([`component`]), with this name for it, and what it calls to drop a value of each type.
     Component { name: &'a str, drops: &'a [Name] },
 }
@@ -647,7 +668,7 @@ impl<'a> Outside<'a> {
     fn drops(self) -> &'a [Name] {
         match self {
             Outside::Component { drops, .. } => drops,
-            Outside::Vow | Outside::Wasi => &[],
+            Outside::Vow | Outside::Wasi | Outside::Wasi2 { .. } => &[],
         }
     }
 }
@@ -663,6 +684,8 @@ enum Threads {
     Module { parallel: bool, sockets: bool },
     /// In a library for C, which has no threads. (The backend refuses a `spawn`.)
     None,
+    /// In a component, whose host calls it once at a time: a channel stays with the one thread. (A `spawn` is refused.)
+    Alone,
 }
 
 /// What a lowered program has of the things that threads are for.
@@ -683,6 +706,7 @@ impl Threads {
             Threads::Process => has.par || has.spawn,
             Threads::Module { parallel, sockets } => has.spawn || has.channel || (parallel && has.par) || (sockets && has.socket),
             Threads::None => has.spawn || has.channel,
+            Threads::Alone => false,
         }
     }
 }
@@ -795,9 +819,11 @@ fn lower_with(
     l.sites = sites;
     l.wasi = view.outside == Outside::Wasi;
     l.fns.threaded = threaded;
+    l.fns.host_of_two = matches!(view.outside, Outside::Component { .. } | Outside::Wasi2 { .. });
     l.fns.silent = matches!(view.outside, Outside::Component { .. });
     // Another program with exports than a library is a WebAssembly module, which has no way to do it.
-    l.fns.gives_back = if view.exports && !matches!(start, Start::Library) { 0 } else { rt::back::PAGE };
+    let module = view.exports && !matches!(start, Start::Library) || matches!(view.outside, Outside::Wasi2 { .. });
+    l.fns.gives_back = if module { 0 } else { rt::back::PAGE };
     l.fns.apart = l.fns.gives_back != 0;
     l.built = Some(built.clone());
     let entry = match start {
@@ -833,9 +859,16 @@ fn lower_with(
     let world = match view.outside {
         Outside::Vow => None,
         Outside::Wasi => {
-            let exports = wasi::adapt(&mut l.fns, &mut l.imports, matches!(start, Start::Main).then_some(main), l.concurrency.opens);
+            let main = matches!(start, Start::Main).then_some(main);
+            let exports = wasi::adapt(&mut l.fns, &mut l.imports, main, l.concurrency.opens, None, &mut []);
             l.exports.extend(exports);
             None
+        }
+        Outside::Wasi2 { name } => {
+            let world = l.command(name).map_err(|what| vec![lacks(&what)])?;
+            let two = wasi::two::Two::new(&mut l.fns, true);
+            l.exports = wasi::adapt(&mut l.fns, &mut l.imports, Some(main), l.concurrency.opens, Some(two), &mut []);
+            Some(world)
         }
         Outside::Component { name, .. } => Some(l.component(name).map_err(|what| vec![lacks(&what)])?),
     };

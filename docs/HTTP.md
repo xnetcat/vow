@@ -14,6 +14,9 @@ besides its address, forms with files, cookies, bodies in pieces, and a client t
 | `std/sse.vow` | events that a server sends as they happen |
 | `std/websocket.vow` | WebSocket: [`IO.md`](IO.md#websocket) |
 
+As a component of WASI 0.2 ([`WEB.md`](WEB.md#a-program-as-a-component)) a program can be a client, also over TLS, and a server that takes one connection after
+the other with `net.accept` and `http.next`. `http.serve` needs threads, which WASI 0.2 does not have.
+
 ## An answer that fits the request
 
 `content.fit(q, r)` turns the answer `r` into what the request `q` asks for.

@@ -216,6 +216,7 @@ impl Uses {
             | PrimOp::FFromBits
             | PrimOp::FToBits
             | PrimOp::MulHigh
+            | PrimOp::DivWide
             | PrimOp::Ctz => {}
         }
     }
@@ -236,7 +237,7 @@ pub(crate) fn prim_signature(op: PrimOp) -> (&'static [Ty], Ty) {
         | PrimOp::ShrU
         | PrimOp::ShrS
         | PrimOp::MulHigh => (&[Ty::I64, Ty::I64], Ty::I64),
-        PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop => (&[Ty::I64, Ty::I64, Ty::I64], Ty::I64),
+        PrimOp::AddOrStop | PrimOp::SubOrStop | PrimOp::MulOrStop | PrimOp::DivWide => (&[Ty::I64, Ty::I64, Ty::I64], Ty::I64),
         PrimOp::Eq | PrimOp::Lt | PrimOp::Le => (&[Ty::I64, Ty::I64], Ty::Bool),
         PrimOp::PrintI64 | PrimOp::Abort => (&[Ty::I64], Ty::Unit),
         PrimOp::Load64 | PrimOp::LoadLen | PrimOp::Load8 | PrimOp::Load16 | PrimOp::Load32 | PrimOp::MemGrow | PrimOp::Ctz => {

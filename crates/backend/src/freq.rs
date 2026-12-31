@@ -63,17 +63,39 @@ pub(crate) fn of_function(f: &Fun, cfg: &Cfg, freq: &[u64], asks: &[Asks]) -> As
 /// How often each block runs for `ENTRY` runs of the function, 1 at least: what flows into a
 /// block is divided among the ways out of it, and what flows into a loop leaves it.
 pub(crate) fn frequencies(f: &Fun, cfg: &Cfg, asks: &[Asks]) -> Vec<u64> {
+    with_rooms(f, cfg, asks).0
+}
+
+/// The same, and which blocks only run to make room in a container. There are none in most functions, and then the list is empty.
+pub(crate) fn with_rooms(f: &Fun, cfg: &Cfg, asks: &[Asks]) -> (Vec<u64>, Vec<bool>) {
     let kernel = |b: &Block| b.insts.iter().any(|i| matches!(i, Inst::Vector { .. }));
     let kernels = f.blocks.iter().map(kernel).collect();
-    let mut flow = Flow { f, cfg, below: below(f, cfg, asks), kernels, freq: vec![0.0; f.blocks.len()], leave: vec![1.0; cfg.loops.len()] };
+    let mut flow = Flow {
+        f,
+        cfg,
+        below: below(f, cfg, asks),
+        kernels,
+        freq: vec![0.0; f.blocks.len()],
+        leave: vec![1.0; cfg.loops.len()],
+        rooms: vec![false; f.blocks.len()],
+    };
     // Inner loops first: what they pass on counts for the loops around them.
     for l in (0..cfg.loops.len()).rev() {
         let left = flow.pass(&cfg.loops[l].blocks, l as u32);
         flow.leave[l] = if left > 0.0 { 1.0 / left } else { 1.0 };
     }
     flow.pass(&cfg.rpo, NONE);
+    let mut rooms = Vec::new();
+    if flow.rooms.contains(&true) {
+        rooms = std::mem::take(&mut flow.rooms);
+        // And what only comes behind them.
+        for b in &cfg.rpo[1..] {
+            rooms[*b as usize] |= rooms[cfg.idom[*b as usize] as usize];
+        }
+    }
     // Blocks that end the program run at most once.
-    flow.freq.iter().zip(&f.blocks).map(|(w, b)| if ends(&b.term) { 1 } else { ((w * ENTRY) as u64).max(1) }).collect()
+    let freq = flow.freq.iter().zip(&f.blocks).map(|(w, b)| if ends(&b.term) { 1 } else { ((w * ENTRY) as u64).max(1) });
+    (freq.collect(), rooms)
 }
 
 fn ends(t: &Term) -> bool {
@@ -97,6 +119,8 @@ struct Flow<'a> {
     /// For each loop, what has to be multiplied to the flow over the edges that leave it, so
     /// that it leaves as often as it is entered.
     leave: Vec<f64>,
+    /// The blocks that begin to make room in a container.
+    rooms: Vec<bool>,
 }
 
 impl Flow<'_> {
@@ -111,7 +135,10 @@ impl Flow<'_> {
             if is_header(self.cfg, b) && self.cfg.depth[b as usize] <= MAX_DEPTH {
                 self.freq[b as usize] *= TURNS;
             }
-            let weights = self.weights(b);
+            let (weights, room) = self.weights(b);
+            if let Some(to) = room {
+                self.rooms[to as usize] = true;
+            }
             let sum: f64 = weights.iter().map(|w| w.1).sum();
             for (to, w) in weights {
                 let mut flow = if sum > 0.0 { self.freq[b as usize] * w / sum } else { 0.0 };
@@ -131,8 +158,8 @@ impl Flow<'_> {
         left
     }
 
-    /// The blocks after `b` and how likely each is, relative to the others.
-    fn weights(&self, b: B) -> Vec<(B, f64)> {
+    /// The blocks after `b` and how likely each is, relative to the others, and the one of them that makes room.
+    fn weights(&self, b: B) -> (Vec<(B, f64)>, Option<B>) {
         let term = &self.f.blocks[b as usize].term;
         let l = self.cfg.loop_of[b as usize];
         let depth = self.cfg.depth[b as usize];
@@ -176,7 +203,8 @@ impl Flow<'_> {
             let seldom = if marked(to) && !marked(b) { SELDOM } else { 1.0 };
             (to, ends * leaves * rare * room * skips * seldom * single)
         };
-        next.iter().enumerate().map(weight).collect()
+        let room = next.iter().copied().find(|t| plain && copies(*t));
+        (next.iter().enumerate().map(weight).collect(), room)
     }
 }
 

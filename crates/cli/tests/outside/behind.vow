@@ -1,0 +1,113 @@
+// What a program writes while the other side of a connection that it closed still has something to read: lines at the end of a file are there when the
+// call returns, and each handle keeps its own place.
+import "std/fs.vow";
+import "std/net.vow";
+
+proc b.big(n: i64) -> Str {
+  loop (i: i64 = 0, s: Str = "x") -> Str {
+    if i < n {
+      let t = $"{s}{s}";
+      Str.drop(s);
+      continue(i + 1, t)
+    } else {
+      break(s)
+    }
+  }
+}
+// Writes until there is no more room.
+proc b.fill(ref h: io.Handle, ref t: Str) -> i64 {
+  loop (sum: i64 = 0) -> i64 {
+    match io.write_text_once(h, t, 0, Str.len(t)) {
+      ok(k) => continue(sum + k),
+      error(code) => break(sum),
+    }
+  }
+}
+proc b.count(ref h: io.Handle) -> i64 {
+  loop (b: Bytes(65536) = Bytes.new(65536, 0), sum: i64 = 0) -> i64 {
+    match io.read(h, b, 0, 65536) {
+      ok(b, k) => if k == 0 {
+        Bytes.drop(b);
+        break(sum)
+      } else {
+        continue(b, sum + k)
+      },
+      error(b, code) => {
+        Bytes.drop(b);
+        break(0 - code)
+      },
+    }
+  }
+}
+proc b.place(ref h: io.Handle, by: i64, from: i64) -> i64 {
+  match fs.seek_once(h, by, from) {
+    ok(n) => n,
+    error(code) => 0 - code,
+  }
+}
+proc b.lines() {
+  let ok(h) = fs.append("log") else { error(code) => print_line($"append: {code}") };
+  let ok(other) = fs.append("log") else {
+    error(code) => {
+      io.close(h);
+      print_line($"append: {code}")
+    },
+  };
+  let ok(r) = fs.open("log") else {
+    error(code) => {
+      io.close(h);
+      io.close(other);
+      print_line($"open: {code}")
+    },
+  };
+  let missing = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+    if i < 1000 {
+      let wrong = match io.write_all(h, "line\n") {
+        ok => if b.place(r, 0, 2) == 5 * i + 5 { 0 } else { 1 },
+        error(code) => 1,
+      };
+      continue(i + 1, sum + wrong)
+    } else {
+      break(sum)
+    }
+  };
+  io.write_all(other, "more");
+  print_line($"missing {missing}, places {b.place(h, 0, 1)} {b.place(other, 0, 1)}");
+  io.close(h);
+  io.close(other);
+  io.close(r);
+
+}
+proc main() -> i64 {
+  let ok(l) = net.listen(net.local(0)) else { error(code) => code };
+  let ok(a) = net.listener_address(l) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  let ok(c) = net.connect(a, 1000000000) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  let ok(s) = net.accept(l) else {
+    error(code) => {
+      io.close(c);
+      net.close_listener(l);
+      code
+    },
+  };
+  net.set_timeouts(s, 0, 20000000);
+  let t = b.big(17);
+  let sent = b.fill(s, t);
+  Str.drop(t);
+  io.close(s);
+  b.lines();
+  let got = b.count(c);
+  print_line($"whole {0 < sent && got == sent}");
+  io.close(c);
+  net.close_listener(l);
+  0
+}

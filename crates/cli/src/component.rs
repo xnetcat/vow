@@ -1,8 +1,9 @@
-//! `vow build --target component`: the module of `vow_lower::lower_component` inside of a component, and the `.wit` file that says what
-//! this has. (<https://github.com/WebAssembly/component-model>: `Binary.md`, `CanonicalABI.md`, `WIT.md`.)
+//! `vow build --target component` and `--target wasi2`: the module of `vow_lower::lower_component` or `lower_wasi2` inside of a component,
+//! and the `.wit` file that says what this has and needs. (<https://github.com/WebAssembly/component-model>: `Binary.md`, `CanonicalABI.md`, `WIT.md`.)
 
-use vow_lower::component::{destructor_of, Wit, WitFunc, World, RANDOM};
+use vow_lower::component::{destructor_of, Wit, WitFunc, World};
 
+use crate::wit::{self, Encoder, Flat, Interface};
 use crate::{emit_module, Checked, Target};
 use std::collections::HashMap;
 use vow_core::{Diag, Name};
@@ -23,9 +24,35 @@ pub fn build(checked: &mut Checked, name: &str, options: &vow_backend::Options) 
     }
     let drops = destructors(checked)?;
     let (program, world) = vow_lower::lower_component(checked.given(), name, &drops)?;
-    let module = emit_module(checked, &program, Target::Component, options)?;
-    let bytes = encode(&module, &world);
-    Ok(Component { module, bytes, wit: wit(&world) })
+    around(emit_module(checked, &program, Target::Component, options)?, &world)
+}
+
+/// Builds a checked program with a `main` as the component `name`, which a host of WASI 0.2 runs.
+pub fn build_program(checked: &Checked, name: &str, options: &vow_backend::Options) -> Result<Component, Vec<Diag>> {
+    if !checked.ok() {
+        return Err(checked.diags.clone());
+    }
+    let (program, world) = vow_lower::lower_wasi2(checked.given(), name)?;
+    around(emit_module(checked, &program, Target::Wasi2, options)?, &world)
+}
+
+fn around(module: Vec<u8>, world: &World) -> Result<Component, Vec<Diag>> {
+    let (imports, _) = outside(&module);
+    let used: Vec<_> = imports.iter().filter(|(module, _)| module.starts_with("wasi:")).cloned().collect();
+    // Those of one interface together: `wit-component` looks at them in this order.
+    let first = |module: &str| used.iter().position(|(m, _)| m == module);
+    let mut grouped = used.clone();
+    grouped.sort_by_key(|(module, _)| first(module));
+    let all = wit::wasi();
+    let wasi = Wasi { part: wit::part(&all, &grouped), all };
+    let bytes = encode(&module, world, &wasi);
+    Ok(Component { module, bytes, wit: text(world, &wasi) })
+}
+
+/// The interfaces of WASI 0.2, and what of them the module needs.
+struct Wasi {
+    all: Vec<Interface>,
+    part: Vec<Interface>,
 }
 
 /// Declares a proc for each resource that frees a value of it, as `?` would.
@@ -117,16 +144,17 @@ const WORDS: [&str; 44] = [
     "async",
 ];
 
-fn id(name: &str) -> String {
+pub(crate) fn id(name: &str) -> String {
     format!("{}{name}", if WORDS.contains(&name) { "%" } else { "" })
 }
 
-fn wit(world: &World) -> String {
+fn text(world: &World, wasi: &Wasi) -> String {
     let ty = |t: Wit| match t {
         Wit::S64 => "s64".into(),
         Wit::F64 => "f64".into(),
         Wit::Bool => "bool".into(),
         Wit::String => "string".into(),
+        Wit::Outcome => "result".into(),
         Wit::Own(r) => id(&world.resources[r]),
         Wit::Borrow(r) => format!("borrow<{}>", id(&world.resources[r])),
     };
@@ -141,10 +169,11 @@ fn wit(world: &World) -> String {
         )
     };
     let mut text = format!(
-        "// What a component of Vow has and needs.\n// Written by `vow build --target component`, anew each time.\npackage vow:{};\n\n",
+        "// What a component of Vow has and needs.\n// Written by `vow build --target {}`, anew each time.\npackage vow:{};\n\n",
+        if world.command { Target::Wasi2.name() } else { Target::Component.name() },
         id(&world.name)
     );
-    if let Some(name) = &world.interface {
+    if let Some(name) = world.interface.as_ref().filter(|_| !world.command) {
         text += &format!("interface {} {{\n", id(name));
         for r in &world.resources {
             text += &format!("  resource {};\n", id(r));
@@ -162,10 +191,11 @@ fn wit(world: &World) -> String {
         }
         text += "  }\n";
     }
-    if world.random {
-        text += &format!("  import {};\n", RANDOM.0);
+    for i in &wasi.part {
+        text += &format!("  import {};\n", i.path);
     }
     match &world.interface {
+        Some(name) if world.command => text += &format!("  export {name};\n"),
         Some(name) => text += &format!("  export {};\n", id(name)),
         None => {
             for f in &world.functions {
@@ -174,12 +204,12 @@ fn wit(world: &World) -> String {
         }
     }
     text += "}\n";
-    if world.random {
-        let (package, rest) = RANDOM.0.split_once('/').expect("a package");
-        let (interface, version) = rest.split_once('@').expect("a version");
-        text += &format!("\npackage {package}@{version} {{\n  interface {interface} {{\n    {}: func() -> u64;\n  }}\n}}\n", RANDOM.1);
+    let mut interfaces = wasi.part.clone();
+    if world.command {
+        let functions: Vec<_> = world.functions.iter().map(|f| (world.path().unwrap_or_default(), f.name.clone())).collect();
+        interfaces.extend(wit::part(&wasi.all, &functions));
     }
-    text
+    text + &wit::text(&interfaces)
 }
 
 // ----- Bytes -----
@@ -200,11 +230,11 @@ mod section {
 /// The kinds of things that have numbers of their own. Those of the module inside have a zero before them.
 const CORE_FUNC: [u8; 2] = [0, 0];
 const CORE_MEMORY: [u8; 2] = [0, 2];
-const FUNC: u8 = 1;
-const TYPE: u8 = 3;
+pub(crate) const FUNC: u8 = 1;
+pub(crate) const TYPE: u8 = 3;
 const INSTANCE: u8 = 5;
 
-fn uleb(out: &mut Vec<u8>, mut n: usize) {
+pub(crate) fn uleb(out: &mut Vec<u8>, mut n: usize) {
     while n >= 128 {
         out.push((n % 128) as u8 | 128);
         n /= 128;
@@ -212,13 +242,13 @@ fn uleb(out: &mut Vec<u8>, mut n: usize) {
     out.push(n as u8);
 }
 
-fn name(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn name(out: &mut Vec<u8>, s: &str) {
     uleb(out, s.len());
     out.extend_from_slice(s.as_bytes());
 }
 
 /// The name of an import or export: a zero comes first.
-fn outer_name(s: &str) -> Vec<u8> {
+pub(crate) fn outer_name(s: &str) -> Vec<u8> {
     let mut out = vec![0];
     name(&mut out, s);
     out
@@ -249,6 +279,17 @@ impl Writer {
         self.item(section::TYPE, bytes);
         self.types += 1;
         self.types - 1
+    }
+
+    /// The type or function that an instance outside of the module exports under this name.
+    fn alias(&mut self, sort: u8, instance: usize, field: &str) -> usize {
+        let mut b = vec![sort, 0];
+        uleb(&mut b, instance);
+        name(&mut b, field);
+        self.item(section::ALIAS, &b);
+        let count = if sort == TYPE { &mut self.types } else { &mut self.funcs };
+        *count += 1;
+        *count - 1
     }
 
     /// An export of the instance `instance` of the module inside.
@@ -286,6 +327,15 @@ impl Writer {
         self.item(section::CANON, &b);
     }
 
+    /// The function `func` of the component as one that a module can call.
+    fn lower(&mut self, func: usize, options: &[(u8, Option<usize>)]) -> usize {
+        let mut b = vec![1, 0];
+        uleb(&mut b, func);
+        self.item(section::CANON, &with_options(b, options));
+        self.core_funcs += 1;
+        self.core_funcs - 1
+    }
+
     fn finish(self) -> Vec<u8> {
         let mut out = b"\0asm\x0d\0\x01\0".to_vec();
         for (kind, n, bytes) in self.sections {
@@ -301,6 +351,16 @@ impl Writer {
         }
         out
     }
+}
+
+/// Each option is a kind, and what it needs.
+fn with_options(mut b: Vec<u8>, options: &[(u8, Option<usize>)]) -> Vec<u8> {
+    uleb(&mut b, options.len());
+    for (option, value) in options {
+        b.push(*option);
+        value.iter().for_each(|v| uleb(&mut b, *v));
+    }
+    b
 }
 
 /// The types of functions, each written once, for resources with these numbers.
@@ -324,6 +384,7 @@ impl Types {
             Wit::F64 => return vec![0x75],
             Wit::Bool => return vec![0x7F],
             Wit::String => return vec![0x73],
+            Wit::Outcome => return number_of_type(self.once(w, vec![0x6A, 0, 0])),
             Wit::Own(r) => (0x69, r),
             Wit::Borrow(r) => (0x68, r),
         };
@@ -351,7 +412,7 @@ impl Types {
 }
 
 /// The number of a type where a type itself could stand: with a sign, so that it takes a byte more from 64 on.
-fn number_of_type(n: usize) -> Vec<u8> {
+pub(crate) fn number_of_type(n: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let mut n = n;
     while n >= 64 {
@@ -408,7 +469,7 @@ fn outside(module: &[u8]) -> (Vec<(String, String)>, bool) {
 /// The name of the table between the functions of [`through_table`] and those that [`fill_table`] puts there.
 const TABLE: &str = "$imports";
 /// What [`fill_table`] calls the modules that it imports the functions and the table from.
-const DESTRUCTORS: &str = "actual";
+const ACTUAL: &str = "actual";
 const SHIM: &str = "shim";
 
 /// A module of these sections, each with its kind, how many things are in it, and these.
@@ -425,8 +486,29 @@ fn core_module(sections: &[(u8, usize, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-/// The type of a destructor in a module: `(func (param i32))`.
-const DESTRUCTOR: [u8; 4] = [0x60, 1, 0x7F, 0];
+/// The kinds of the parameters and of the result of a function in a module (`vow_backend::abi`).
+type Kinds = (String, String);
+
+/// The types of these functions, each once, and the number of each function's.
+fn core_types(functions: &[Kinds]) -> (Vec<&Kinds>, Vec<usize>, Vec<u8>) {
+    let mut types: Vec<&Kinds> = Vec::new();
+    let of = |f| {
+        types.iter().position(|t| *t == f).unwrap_or_else(|| {
+            types.push(f);
+            types.len() - 1
+        })
+    };
+    let numbers = functions.iter().map(of).collect();
+    let mut bytes = Vec::new();
+    for (params, ret) in &types {
+        bytes.push(0x60);
+        for kinds in [params, ret] {
+            uleb(&mut bytes, kinds.len());
+            bytes.extend(kinds.bytes().map(|k| if k == b'8' { 0x7E } else { 0x7F }));
+        }
+    }
+    (types, numbers, bytes)
+}
 
 /// The type of a table of `n` functions.
 fn table_of(n: usize) -> Vec<u8> {
@@ -436,66 +518,74 @@ fn table_of(n: usize) -> Vec<u8> {
     b
 }
 
-/// A module with `n` functions called `0`, `1`, .. Each calls the one at its place in the table [`TABLE`].
-fn through_table(n: usize) -> Vec<u8> {
-    let (mut exports, mut code) = (Vec::new(), Vec::new());
-    for i in 0..n {
+/// A module with these functions, called `0`, `1`, .. Each calls the one at its place in the table [`TABLE`].
+fn through_table(functions: &[Kinds]) -> Vec<u8> {
+    let n = functions.len();
+    let (types, numbers, bytes) = core_types(functions);
+    let (mut exports, mut code, mut of) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, ty) in numbers.into_iter().enumerate() {
+        uleb(&mut of, ty);
         name(&mut exports, &i.to_string());
         exports.push(0);
         uleb(&mut exports, i);
-        // No locals; local.get 0, i32.const i, call_indirect of the type 0 in the table 0.
-        let mut body = vec![0, 0x20, 0, 0x41];
+        // No locals; local.get of each parameter, i32.const i, call_indirect of the type in the table 0.
+        let mut body = vec![0];
+        (0..functions[i].0.len()).for_each(|p| body.extend([0x20, p as u8]));
+        body.push(0x41);
         body.extend(number_of_type(i));
-        body.extend([0x11, 0, 0, 0x0B]);
+        body.push(0x11);
+        uleb(&mut body, ty);
+        body.extend([0, 0x0B]);
         uleb(&mut code, body.len());
         code.extend(body);
     }
     name(&mut exports, TABLE);
     exports.extend([1, 0]);
-    core_module(&[(1, 1, DESTRUCTOR.to_vec()), (3, n, vec![0; n]), (4, 1, table_of(n)), (7, n + 1, exports), (10, n, code)])
+    core_module(&[(1, types.len(), bytes), (3, n, of), (4, 1, table_of(n)), (7, n + 1, exports), (10, n, code)])
 }
 
-/// A module that puts the `n` functions that it gets into the table [`TABLE`].
-fn fill_table(n: usize) -> Vec<u8> {
+/// A module that puts the functions that it gets into the table [`TABLE`].
+fn fill_table(functions: &[Kinds]) -> Vec<u8> {
+    let n = functions.len();
+    let (types, numbers, bytes) = core_types(functions);
     let mut imports = Vec::new();
     // In the table 0, from `i32.const 0` on.
     let mut elements = vec![0, 0x41, 0, 0x0B];
     uleb(&mut elements, n);
-    for i in 0..n {
-        name(&mut imports, DESTRUCTORS);
+    for (i, ty) in numbers.into_iter().enumerate() {
+        name(&mut imports, ACTUAL);
         name(&mut imports, &i.to_string());
-        imports.extend([0, 0]);
+        imports.push(0);
+        uleb(&mut imports, ty);
         uleb(&mut elements, i);
     }
     name(&mut imports, SHIM);
     name(&mut imports, TABLE);
     imports.push(1);
     imports.extend(table_of(n));
-    core_module(&[(1, 1, DESTRUCTOR.to_vec()), (2, n + 1, imports), (9, 1, elements)])
+    core_module(&[(1, types.len(), bytes), (2, n + 1, imports), (9, 1, elements)])
 }
 
 /// The component around `module`: it gets the functions that it imports, and its exports become functions of the component. That
 /// is laid out as `wit-component` of the Bytecode Alliance does it, so that the two can be compared.
-fn encode(module: &[u8], world: &World) -> Vec<u8> {
+fn encode(module: &[u8], world: &World, wasi: &Wasi) -> Vec<u8> {
     let mut w = Writer::default();
     // What the component has from outside: an instance for each interface.
-    let random = || WitFunc { conditions: vec![], name: RANDOM.1.into(), params: vec![], ret: None };
-    let mut hosts: Vec<(&str, Vec<WitFunc>)> = world.imports.iter().map(|(m, f)| (&m[..], f.clone())).collect();
-    if world.random {
-        hosts.push((RANDOM.0, vec![random()]));
-    }
-    for (module, functions) in &hosts {
+    let import = |w: &mut Writer, module: &str, ty: &[u8]| {
+        let ty = w.ty(ty);
+        let mut import = outer_name(module);
+        import.push(INSTANCE);
+        uleb(&mut import, ty);
+        w.item(section::IMPORT, &import);
+    };
+    for (module, functions) in &world.imports {
         let mut inner = Writer::default();
         let mut types = Types::new(Vec::new());
         let mut b = Vec::new();
         let mut count = 0;
         for f in functions {
             let before = inner.types;
-            let ty = if *module == RANDOM.0 {
-                inner.ty(&[0x40, 0, 0, 0x77]) // a number without a sign
-            } else {
-                types.func(&mut inner, f)
-            };
+            let ty = types.func(&mut inner, f);
             if inner.types > before {
                 b.push(1);
                 b.extend(inner.sections.drain(..).flat_map(|(_, _, bytes)| bytes));
@@ -510,27 +600,18 @@ fn encode(module: &[u8], world: &World) -> Vec<u8> {
         let mut ty = vec![0x42];
         uleb(&mut ty, count);
         ty.extend(b);
-        let ty = w.ty(&ty);
-        let mut import = outer_name(module);
-        import.push(INSTANCE);
-        uleb(&mut import, ty);
-        w.item(section::IMPORT, &import);
+        import(&mut w, module, &ty);
+    }
+    let hosts: Vec<&str> = world.imports.iter().map(|(m, _)| &**m).chain(wasi.part.iter().map(|i| &*i.path)).collect();
+    let host = |path: &str| hosts.iter().position(|h| *h == path);
+    for i in &wasi.part {
+        let ty = Encoder::instance(&wasi.part, i, &mut |from, name| {
+            let instance = host(from).expect("an interface comes behind those that it uses");
+            w.alias(TYPE, instance, name)
+        });
+        import(&mut w, &i.path, &ty);
     }
     w.sections.push((section::MODULE, 1, module.to_vec()));
-    // A resource needs its destructor before there is the instance of the module that has it, because that imports functions for the
-    // resource. So a small module comes first, whose functions call through a table, and another one fills the table at the end.
-    let shim = (!world.resources.is_empty()).then(|| {
-        w.sections.push((section::MODULE, 1, through_table(world.resources.len())));
-        w.core_instance(1, &[])
-    });
-    let mut resources: Vec<usize> = Vec::new();
-    for i in 0..world.resources.len() {
-        let mut b = vec![0x3F, 0x7F, 1];
-        let destructor = w.core_func(shim.unwrap_or_default(), &i.to_string());
-        uleb(&mut b, destructor);
-        resources.push(w.ty(&b));
-    }
-
     // What the module imports, by its modules.
     let (imports, memory) = outside(module);
     let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -540,21 +621,49 @@ fn encode(module: &[u8], world: &World) -> Vec<u8> {
             None => groups.push((from, vec![field])),
         }
     }
+    // The functions of the host that read or write memory.
+    let flat = |from: &str, field: &str| {
+        let i = wasi.part.iter().find(|i| i.path == from)?;
+        Some(i.functions().find(|f| f.name == field)?.flat(&wasi.all, i))
+    };
+    let indirect: Vec<(&str, &str, Flat)> = (groups.iter())
+        .flat_map(|(from, fields)| fields.iter().filter_map(|field| Some((*from, *field, flat(from, field)?))))
+        .filter(|(.., f)| f.memory)
+        .collect();
+    // They, and the destructor of a resource, are needed before there is the instance of the module that has the memory and the destructor,
+    // because that imports functions for them. So a small module comes first, whose functions call through a table, and another one
+    // fills the table at the end.
+    let mut shims: Vec<Kinds> = indirect.iter().map(|(.., f)| (f.params.clone(), f.ret.clone())).collect();
+    shims.extend(world.resources.iter().map(|_| ("4".into(), String::new())));
+    let shim = (!shims.is_empty()).then(|| {
+        w.sections.push((section::MODULE, 1, through_table(&shims)));
+        w.core_instance(1, &[])
+    });
+    let mut resources: Vec<usize> = Vec::new();
+    for i in 0..world.resources.len() {
+        let mut b = vec![0x3F, 0x7F, 1];
+        let destructor = w.core_func(shim.unwrap_or_default(), &(indirect.len() + i).to_string());
+        uleb(&mut b, destructor);
+        resources.push(w.ty(&b));
+    }
+
     let mut given = Vec::new();
     for (from, fields) in &groups {
-        let host = hosts.iter().position(|(m, _)| m == from);
         let mut b = vec![1];
         uleb(&mut b, fields.len());
         for field in fields {
-            if let Some(host) = host {
-                let mut alias = vec![FUNC, 0];
-                uleb(&mut alias, host);
-                name(&mut alias, field);
-                w.item(section::ALIAS, &alias);
-                let mut lower = vec![1, 0];
-                uleb(&mut lower, w.funcs);
-                w.canon(&lower, 0);
-                w.funcs += 1;
+            let through = indirect.iter().position(|(f, n, _)| (f, n) == (from, field));
+            let of = field.strip_prefix("[resource-drop]").zip(host(from));
+            let func = if let (Some(i), Some(shim)) = (through, shim) {
+                w.core_func(shim, &i.to_string())
+            } else if let Some((resource, instance)) = of {
+                let ty = w.alias(TYPE, instance, resource);
+                w.canon(&[3], ty);
+                w.core_funcs += 1;
+                w.core_funcs - 1
+            } else if let Some(instance) = host(from) {
+                let func = w.alias(FUNC, instance, field);
+                w.lower(func, &[])
             } else {
                 let (what, resource) = field.trim_start_matches('[').split_once(']').unwrap_or_default();
                 let at = world.resources.iter().position(|r| r == resource).unwrap_or_default();
@@ -564,11 +673,12 @@ fn encode(module: &[u8], world: &World) -> Vec<u8> {
                     _ => 4,
                 };
                 w.canon(&[kind], resources[at]);
-            }
+                w.core_funcs += 1;
+                w.core_funcs - 1
+            };
             name(&mut b, field);
             b.extend(CORE_FUNC[1..].iter());
-            uleb(&mut b, w.core_funcs);
-            w.core_funcs += 1;
+            uleb(&mut b, func);
         }
         w.item(section::CORE_INSTANCE, &b);
         given.push((*from, w.core_instances));
@@ -579,25 +689,39 @@ fn encode(module: &[u8], world: &World) -> Vec<u8> {
         w.core_alias(CORE_MEMORY, main, "memory");
     }
     let place = world.path().map_or(String::new(), |p| p + "#");
+    let mut realloc = None;
     if let Some(shim) = shim {
-        w.sections.push((section::MODULE, 1, fill_table(world.resources.len())));
+        w.sections.push((section::MODULE, 1, fill_table(&shims)));
+        let mut actual = Vec::new();
+        for (from, field, f) in &indirect {
+            let func = w.alias(FUNC, host(from).unwrap_or_default(), field);
+            let mut options = vec![(3, Some(0))];
+            if f.realloc {
+                options.push((4, Some(*realloc.get_or_insert_with(|| w.core_func(main, "cabi_realloc")))));
+            }
+            if f.text {
+                options.push((0, None)); // UTF-8
+            }
+            actual.push(w.lower(func, &options));
+        }
+        for r in &world.resources {
+            actual.push(w.core_func(main, &format!("{place}{}", destructor_of(r))));
+        }
         let mut b = vec![1];
-        uleb(&mut b, world.resources.len());
-        for (i, r) in world.resources.iter().enumerate() {
-            let destructor = w.core_func(main, &format!("{place}{}", destructor_of(r)));
+        uleb(&mut b, actual.len());
+        for (i, func) in actual.into_iter().enumerate() {
             name(&mut b, &i.to_string());
             b.push(CORE_FUNC[1]);
-            uleb(&mut b, destructor);
+            uleb(&mut b, func);
         }
         w.item(section::CORE_INSTANCE, &b);
         w.core_instances += 1;
-        let destructors = w.core_instances - 1;
-        w.core_instance(2, &[(DESTRUCTORS, destructors), (SHIM, shim)]);
+        let actual = w.core_instances - 1;
+        w.core_instance(2, &[(ACTUAL, actual), (SHIM, shim)]);
     }
 
     // The functions.
     let mut types = Types::new(resources.clone());
-    let mut realloc = None;
     let mut lifted = Vec::new();
     for f in &world.functions {
         let ty = types.func(&mut w, f);
@@ -621,12 +745,7 @@ fn encode(module: &[u8], world: &World) -> Vec<u8> {
         }
         let mut lift = vec![0, 0];
         uleb(&mut lift, func);
-        uleb(&mut lift, options.len());
-        for (option, value) in options {
-            lift.push(option);
-            value.into_iter().for_each(|v| uleb(&mut lift, v));
-        }
-        w.canon(&lift, ty);
+        w.canon(&with_options(lift, &options), ty);
         lifted.push(w.funcs);
         w.funcs += 1;
         if world.interface.is_none() {

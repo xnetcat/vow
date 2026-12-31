@@ -163,6 +163,7 @@ const BUILTIN_PROCS: &[(&str, &[Kind])] = &[
     ("fs.rmdir_once", &[Kind::WriteFiles]),
     ("fs.unlink_once", &[Kind::WriteFiles]),
     ("net.socket_once", &[Kind::Network]),
+    ("net.resolve_once", &[Kind::Network]),
     ("net.bind_once", &[Kind::Network]),
     ("net.connect_once", &[Kind::Network]),
     ("net.listen_once", &[Kind::Network]),

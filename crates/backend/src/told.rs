@@ -177,7 +177,9 @@ fn memory(i: &Inst) -> Memory {
             Elem::U8 | Elem::U16 | Elem::U32 => Extend::Zero,
             Elem::I8 | Elem::I16 | Elem::I32 => Extend::Sign,
             Elem::F32 => Extend::Single,
-            Elem::Word | Elem::Length | Elem::Pair | Elem::Quad => Extend::Whole,
+            // What is stored is there already.
+            Elem::Single if load => Extend::Single,
+            Elem::Word | Elem::Length | Elem::Pair | Elem::Quad | Elem::Single => Extend::Whole,
         };
         Memory::Access(Box::new(Access { bytes, extend, load, store: store.is_some(), value, ..address(a) }))
     };

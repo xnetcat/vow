@@ -111,7 +111,7 @@ vow effects main.vow
 
 ```text
 main: clock output wait
-  clock: main -> time.Clock.now -> time.now -> time.clock -> time.clock_once
+  clock: main -> time.Clock.now -> time.now -> time.clock_once
   output: main -> std.print -> io.print_str
   wait: main -> time.Clock.sleep -> time.sleep -> time.sleep_until -> time.wait_once
 ```

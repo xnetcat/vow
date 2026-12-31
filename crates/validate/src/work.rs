@@ -23,7 +23,7 @@ kinds! {
     /// A product twice as wide as what is multiplied.
     MUL_LONG
     MUL_ADD MUL_SUB
-    /// The quotient and the rest, of 64 bits with a sign and of 32 without.
+    /// The quotient and the rest, with a sign and without.
     DIV REM DIV_U REM_U
     AND OR XOR
     /// The same with the second operand inverted, or on x86-64 with the first one.

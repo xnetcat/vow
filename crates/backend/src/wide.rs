@@ -1,11 +1,32 @@
-//! The high half of a product, `PrimOp::MulHigh`. x86-64 has an instruction for it; for
-//! WebAssembly it is made of products of halves here, before either emitter sees the program.
+//! The high half of a product, `PrimOp::MulHigh`, and the quotient of a number twice as wide, `PrimOp::DivWide`. x86-64 has an instruction for
+//! each. For WebAssembly the first is made of products of halves here, before either emitter sees the program. The second is only made here, of a
+//! function of the library, and only for x86-64.
 
 use vow_ir::{Expr, Func, FuncId, LocalId, PrimOp, Program, Ty};
 
 /// The high 64 bits of the 128-bit product of two numbers without sign.
 pub(crate) fn mul_high(a: i64, b: i64) -> i64 {
     ((u128::from(a as u64) * u128::from(b as u64)) >> 64) as i64
+}
+
+/// The function of the library (`std/u64.vow`) for which x86-64 has an instruction.
+const DIVISION: &str = "u64.quotient";
+
+/// The quotient of a number of 128 bits, without sign, if it has at most 64.
+pub(crate) fn div_wide(high: i64, low: i64, by: i64) -> Option<i64> {
+    let n = u128::from(high as u64) << 64 | u128::from(low as u64);
+    Some(u64::try_from(n.checked_div(u128::from(by as u64))?).ok()? as i64)
+}
+
+/// `program` for x86-64: [`DIVISION`] is that instruction and no longer its body in Vow, about which the proofs are. `None` if the program does
+/// not have it. The instruction ends the program where the quotient does not fit, which `where u64.lt(high, d)` of the function excludes.
+pub(crate) fn by_instruction(program: &Program) -> Option<Program> {
+    let words = |f: &Func| f.params == 3 && f.ret == Ty::I64 && f.locals.iter().take(3).all(|t| *t == Ty::I64);
+    let at = program.funcs.iter().position(|f| f.name == DIVISION && words(f))?;
+    let mut p = program.clone();
+    p.funcs[at].locals.truncate(3);
+    p.funcs[at].body = Expr::Prim { op: PrimOp::DivWide, args: (0..3).map(|n| Expr::Local(LocalId(n))).collect() };
+    Some(p)
 }
 
 /// `program` with every `MulHigh` replaced by a call of a function that does without, or `None`

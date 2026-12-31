@@ -283,6 +283,9 @@ A connection is an `io.Handle`, so everything of `io` works on it.
 - **Several threads.** `http.serve` has several and keeps up to 10,000 connections open besides (see [slow clients](#http)). For a server of your own, `net.share_listener`
   gives each thread a handle of the same listener ([`THREADS.md`](THREADS.md), section 4).
 
+In a component of WASI 0.2 ([`WEB.md`](WEB.md#a-program-as-a-component)) all of this is there but the servers with several threads. The host looks up names,
+and the program gets the IPv4 addresses first. It does not read `/etc/hosts` and `/etc/resolv.conf` of its own directories. The host may use those of its machine.
+
 ### Waiting that can be stopped
 
 `net.accept_until`, `connect_until`, `dial_until`, `lookup_until`, `fill_until`, `write_until` and `receive_until` take a `task.Stop` as their last
@@ -441,7 +444,7 @@ On macOS the error numbers are those of Linux. What the system does differently 
 
 ## What is trusted
 
-The declarations with `builtin` in the modules are believed, not proved. There are 61 and the type `io.Handle`. Each does one operation of the system
+The declarations with `builtin` in the modules are believed, not proved. There are 60 and the type `io.Handle`. Each does one operation of the system
 or one step on a string, and its comment says why it is safe:
 
 - The system gets the start of a `Bytes` or `Str` that the program holds, and an offset. The declaration demands proofs that the offset and the
