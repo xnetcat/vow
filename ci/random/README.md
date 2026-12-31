@@ -14,3 +14,11 @@ It works in `./work` of the directory where it is started, so two that run at th
 | `genscalar`, `genargs`, `genrec`, `genpat` | expressions with many live values, calls with many arguments, records, patterns |
 | `genfloat` | loops and expressions of `f64` and of 32-bit floats in arrays |
 | `genover` | sums that end the program where they do not fit |
+| `gendiv` | loops that divide by numbers that are not constants and by constants, and shift by numbers that are not, over all of `i64` |
+| `gensingle` | `f32` of `std/f32.vow` in and outside of loops, four computed alike side by side |
+| `gensums` | sums and products of floats in the order of the loop |
+| `gennarrow` | fields of one, two and four bytes in arrays, vectors, records and lists |
+| `genappend` | loops that append, `min(a, min(b, old) + 1)`, numbers to text and back, `u64.div_wide`, `i128.mul_div` |
+| `genbytes` | hashes and encodings against Python's, every length up to 300 and around 4096; named vectors and byte shuffles |
+
+The last six share the loop in `drive.py`; their modes are `native,noopt,wasm` unless named, and `MEAN=1` gives the harder programs (more live values).

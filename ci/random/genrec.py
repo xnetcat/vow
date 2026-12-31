@@ -88,7 +88,7 @@ def gen(seed):
 if __name__ == '__main__':
     os.makedirs('work', exist_ok=True)
     seed, budget = int(sys.argv[1]), float(sys.argv[2])
-    modes = ['native', 'noopt', 'avx2', 'wasm']
+    modes = sys.argv[3].split(',') if len(sys.argv) > 3 else ['native', 'noopt', 'avx2', 'wasm']
     t0 = time.time(); n = found = rejected = 0
     while time.time() - t0 < budget:
         src, want = gen(seed)
