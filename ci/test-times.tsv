@@ -173,7 +173,7 @@ vow-recheck:test:forms	5	5
 vow-arith:test:asked	4	5
 vow-backend:test:ends	4	5
 vow-backend:test:halves	4	5
-vow-cli:test:component	4	5
+vow-cli:test:component	20	20
 vow-cli:test:interfaces	4	5
 vow-cli:test:owners	4	4
 vow-linear:test:random	4	4

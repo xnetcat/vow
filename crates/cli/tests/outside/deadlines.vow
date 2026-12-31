@@ -1,0 +1,117 @@
+// What waits with a token that has a deadline, in one thread.
+import "std/http.vow";
+import "std/task.vow";
+
+proc w.timed(name: Str, code: i64, from: i64, ns: i64) -> Unit {
+  let took = time.monotonic() - from;
+  let how = if took < ns {
+    "too soon"
+  } else if ns + 3000000000 < took {
+    "too late"
+  } else {
+    "in time"
+  };
+  print_line($"{name} {code} {how}");
+  Str.drop(name);
+  Str.drop(how)
+}
+proc w.code(r: io.Done) -> i64 {
+  match r {
+    ok => 0,
+    error(code) => code,
+  }
+}
+proc w.text(r: io.Text) -> i64 {
+  match r {
+    ok(s) => {
+      Str.drop(s);
+      0
+    },
+    error(code) => code,
+  }
+}
+
+proc w.big(n: i64, s: Str) -> Str {
+  loop (i: i64 = 0, s: Str = s) -> Str {
+    if i < n {
+      let t = $"{s}{s}";
+      Str.drop(s);
+      continue(i + 1, t)
+    } else {
+      break(s)
+    }
+  }
+}
+
+proc main() -> i64 {
+  let ok(l) = net.listen(net.local(0)) else { error(code) => code };
+  let ok(a) = net.listener_address(l) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  let ns = 60000000;
+  let from = time.monotonic();
+  let t = task.new_for(ns);
+  let code = match net.accept_until(l, t) {
+    ok(h) => {
+      io.close(h);
+      0
+    },
+    error(code) => code,
+  };
+  task.drop(t);
+  w.timed("accept", code, from, ns);
+  let ok(c) = net.connect(a, 1000000000) else {
+    error(code) => {
+      net.close_listener(l);
+      code
+    },
+  };
+  let ok(s) = net.accept(l) else {
+    error(code) => {
+      io.close(c);
+      net.close_listener(l);
+      code
+    },
+  };
+  let from = time.monotonic();
+  let t = task.new_for(ns);
+  let code = match task.ready(t, s, false, 0) {
+    ok => 0,
+    error(code) => code,
+  };
+  w.timed("read", code, from, ns);
+  task.drop(t);
+  let from = time.monotonic();
+  let t = task.new();
+  let code = match task.ready(t, s, false, ns) {
+    ok => 0,
+    error(code) => code,
+  };
+  w.timed("limit", code, from, ns);
+  let from = time.monotonic();
+  print_line(
+    match task.ready(t, s, true, 0) {
+      ok => "writable",
+      error(code) => "not writable",
+    },
+  );
+  // Fills the connection.
+  net.set_timeouts(s, 0, ns);
+  let big = w.big(20, "x");
+  let r = loop (n: i64 = 0) -> i64 {
+    match io.write_all(s, big) {
+      ok => if n < 100 { continue(n + 1) } else { break(0) },
+      error(code) => break(code),
+    }
+  };
+  Str.drop(big);
+  w.timed("write", r, from, ns);
+  task.drop(t);
+  io.close(s);
+  io.close(c);
+  net.close_listener(l);
+  0
+}
