@@ -42,7 +42,7 @@ pub(super) struct Program {
     /// Where in the code the functions start that may be called through a pointer.
     pub(super) targets: Vec<u64>,
     pub(super) unchecked: u64,
-    pub(super) unwind: Vec<Unwind>,
+    pub(super) unwind: Unwinding,
     /// What Windows calls for an exception that gets to an [`Unwind::guard`].
     pub(super) guard: Option<u64>,
     pub(super) state: u64,
@@ -52,6 +52,13 @@ pub(super) struct Program {
     pub(super) library: Option<Dll>,
     /// Whether its libraries may be elsewhere than in the directory of the system.
     pub(super) anywhere: bool,
+}
+
+/// Where functions have their return addresses, in the form of each processor, whose code the file then has.
+pub(super) enum Unwinding {
+    X86_64(Vec<Unwind>),
+    /// Where each piece starts and ends, and what `.xdata` says of it.
+    Arm64(Vec<(u64, u64, Vec<u8>)>),
 }
 
 pub(super) struct Dll {
@@ -212,12 +219,12 @@ fn exports(out: &mut Vec<u8>, l: &Dll, at: u32, text: impl Fn(u64) -> u32) -> (u
 
 /// For each piece of code where it starts and ends and where `add` has put what its prologue did, in the order of the code, which starts at `text`.
 /// `add` gets each text once, and whether its last four bytes say where [`Program::guard`] is.
-pub(super) fn pieces(p: &Program, text: u32, mut add: impl FnMut(&[u8], bool) -> u32) -> Vec<(u32, u32, u32)> {
+pub(super) fn pieces(unwind: &[Unwind], guard: Option<u64>, text: u32, mut add: impl FnMut(&[u8], bool) -> u32) -> Vec<(u32, u32, u32)> {
     let mut known: HashMap<Vec<u8>, u32> = HashMap::new();
-    let mut pieces: Vec<&Unwind> = p.unwind.iter().collect();
+    let mut pieces: Vec<&Unwind> = unwind.iter().collect();
     pieces.sort_by_key(|u| u.start);
     let one = |u: &Unwind| {
-        let guard = if u.guard { p.guard } else { None };
+        let guard = if u.guard { guard } else { None };
         let info = unwind_info(&u.steps, guard.map(|g| text + g as u32));
         let info = *known.entry(info).or_insert_with_key(|bytes| add(bytes, guard.is_some()));
         (text + u.start as u32, text + u.end as u32, info)
@@ -225,16 +232,44 @@ pub(super) fn pieces(p: &Program, text: u32, mut add: impl FnMut(&[u8], bool) ->
     pieces.into_iter().map(one).collect()
 }
 
+/// The same for either processor. The table for ARM64 has no ends: they are in the texts.
+pub(super) fn all_pieces(
+    unwind: &Unwinding,
+    guard: Option<u64>,
+    text: u32,
+    mut add: impl FnMut(&[u8], bool) -> u32,
+) -> Vec<(u32, Option<u32>, u32)> {
+    let all = match unwind {
+        Unwinding::X86_64(unwind) => return pieces(unwind, guard, text, add).into_iter().map(|(a, b, info)| (a, Some(b), info)).collect(),
+        Unwinding::Arm64(all) => all,
+    };
+    let mut known: HashMap<Vec<u8>, u32> = HashMap::new();
+    let mut all: Vec<_> = all.iter().collect();
+    all.sort_by_key(|e| e.0);
+    // Bit 20 of the first word: the last one says what is called for an exception.
+    let mut one = |(start, _, bytes): &'_ (u64, u64, Vec<u8>)| {
+        let info = known.get(bytes).copied().unwrap_or_else(|| {
+            let info = add(bytes, bytes[2] >> 4 & 1 == 1);
+            known.insert(bytes.clone(), info);
+            info
+        });
+        (text + *start as u32, None, info)
+    };
+    all.into_iter().map(&mut one).collect()
+}
+
 /// What the unwinder reads: for each piece of code what its prologue did, and a sorted table of the pieces.
 fn unwinding(out: &mut Vec<u8>, p: &Program, at: u32) -> (u32, u32) {
     let mut table = Vec::new();
     align(out, 4);
-    let all = pieces(p, TEXT, |bytes, _| {
+    let all = all_pieces(&p.unwind, p.guard, TEXT, |bytes, _| {
         let here = at + out.len() as u32;
         out.extend(bytes);
         here
     });
-    all.iter().for_each(|(start, end, info)| [start, end, info].iter().for_each(|v| word(&mut table, **v)));
+    for (start, end, info) in all {
+        [Some(start), end, Some(info)].iter().flatten().for_each(|v| word(&mut table, *v));
+    }
     let start = at + out.len() as u32;
     out.extend(&table);
     (start, table.len() as u32)
@@ -291,6 +326,15 @@ fn relocations(addresses: &[u32]) -> Vec<u8> {
     out
 }
 
+/// Has `adrp` at `here` and the `add` behind it give the address `to`.
+fn far_address(code: &mut [u8], here: u32, to: u32) {
+    let pages = (to >> 12).wrapping_sub(here >> 12);
+    for (at, field, value) in [(0, 0x60FF_FFE0, (pages & 3) << 29 | (pages >> 2 & 0x7_FFFF) << 5), (4, 0x003F_FC00, (to & 0xFFF) << 10)] {
+        let word = u32::from_le_bytes([code[at], code[at + 1], code[at + 2], code[at + 3]]);
+        code[at..at + 4].copy_from_slice(&(word & !field | value).to_le_bytes());
+    }
+}
+
 struct Section {
     name: &'static [u8; 8],
     at: u32,
@@ -316,7 +360,11 @@ pub(super) fn file_of(p: &Program) -> Result<Vec<u8>, BackendError> {
             to if to >= STATE => data_at + BEHIND + (to - STATE) as u32,
             to => rdata.pointers[to as usize / 8],
         };
-        code[*at..*at + 4].copy_from_slice(&(to.wrapping_sub(TEXT + *at as u32 + 4)).to_le_bytes());
+        let here = TEXT + *at as u32;
+        match p.unwind {
+            Unwinding::X86_64(_) => code[*at..*at + 4].copy_from_slice(&(to.wrapping_sub(here + 4)).to_le_bytes()),
+            Unwinding::Arm64(_) => far_address(&mut code[*at..*at + 8], here, to),
+        }
     }
     let reloc_at = (data_at + state).next_multiple_of(PAGE);
     let relocs = relocations(&rdata.addresses);
@@ -330,18 +378,19 @@ pub(super) fn file_of(p: &Program) -> Result<Vec<u8>, BackendError> {
         Section { name: b".data\0\0\0", at: data_at, size: state, bytes: COOKIE.to_le_bytes().to_vec(), flags: 0xC000_0040 }, // data: read, write
         whole(b".reloc\0\0", reloc_at, relocs, 0x4200_0040), // data: read, and not needed later
     ];
-    Ok(file(&sections, &directories, p.stack, p.library.as_ref().map(|l| TEXT + l.main as u32)))
+    let machine = if matches!(p.unwind, Unwinding::Arm64(_)) { 0xAA64 } else { 0x8664 };
+    Ok(file(machine, &sections, &directories, p.stack, p.library.as_ref().map(|l| TEXT + l.main as u32)))
 }
 
 /// `library`: this is one, and what Windows calls when it loads it.
-fn file(sections: &[Section], directories: &[(u32, u32); 16], stack: u64, library: Option<u32>) -> Vec<u8> {
+fn file(machine: u16, sections: &[Section], directories: &[(u32, u32); 16], stack: u64, library: Option<u32>) -> Vec<u8> {
     let on_disk = |s: &Section| (s.bytes.len() as u32).next_multiple_of(FILE);
     let last = sections.last().expect("there are four");
     let mut out = b"MZ".to_vec();
     out.resize(60, 0);
     word(&mut out, 64); // where the real header is
     out.extend(b"PE\0\0");
-    half(&mut out, 0x8664);
+    half(&mut out, machine);
     half(&mut out, sections.len() as u16);
     [0, 0, 0].iter().for_each(|v| word(&mut out, *v)); // no date, so that the same program is the same file; no symbols
     half(&mut out, 240);

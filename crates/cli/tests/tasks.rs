@@ -467,9 +467,13 @@ fn the_crawler() {
 fn the_other_targets() {
     let dir = Dir::new("task-targets");
     for file in ["crates/cli/tests/outside/tasks.vow", "examples/crawl.vow"] {
-        for (target, magic) in
-            [("linux-arm64", &b"\x7fELF"[..]), ("macos-arm64", b"\xcf\xfa\xed\xfe"), ("windows-x86_64", b"MZ"), ("wasm", b"\0asm")]
-        {
+        for (target, magic) in [
+            ("linux-arm64", &b"\x7fELF"[..]),
+            ("macos-arm64", b"\xcf\xfa\xed\xfe"),
+            ("windows-x86_64", b"MZ"),
+            ("wasm", b"\0asm"),
+            ("windows-arm64", b"MZ"),
+        ] {
             let out = dir.path(target);
             let mut build = Command::new(env!("CARGO_BIN_EXE_vow"));
             let built = run(build.arg("build").arg(root().join(file)).args(["--target", target, "-o"]).arg(&out), b"");

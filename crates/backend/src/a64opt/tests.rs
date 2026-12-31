@@ -150,14 +150,29 @@ fn operations_on_pairs_do_what_they_should_in_any_registers() {
     assert!(wide(WideOp::Lane(Class::Float, 0), V0 + 4, V0 + 4, ZR).is_empty());
 }
 
+/// On Windows `v8` is saved with `v9`, `x20` with `x19`. Whoever calls the function has to know of both, since a load of the lower half
+/// clears the upper one.
+#[test]
+fn a_register_is_saved_with_the_one_beside_it() {
+    let (v8, v9, x19, x20) = (1 << (V0 + 8), 1 << (V0 + 9), 1 << 19, 1 << 20);
+    for (saved, windows, restored) in
+        [(v8, true, v8 | v9), (v9, true, v8 | v9), (x20 | v9, true, x19 | x20 | v8 | v9), (v9, false, v9), (1 << LR, true, 1 << LR)]
+    {
+        let frame = Frame::new(saved, 0, 0, 0, windows);
+        let stored = frame.saved.iter().flat_map(|(r, other)| [Some(*r), *other]).flatten().fold(0, |all, r| all | 1 << r);
+        assert_eq!((frame.restored, stored), (restored, restored), "{saved:x}");
+    }
+}
+
 /// Slots for pairs are at multiples of 16 from `sp`, whatever else is in the frame.
 #[test]
 fn pairs_on_the_stack_are_aligned() {
-    for saved in [0, 1 << LR, 1 << LR | 7 << 19, 1 << LR | 1 << (V0 + 8)] {
+    let sets = [0, 1 << LR, 1 << LR | 7 << 19, 1 << LR | 1 << (V0 + 8)];
+    for (saved, windows) in sets.into_iter().flat_map(|s| [(s, false), (s, true)]) {
         for out in 0..5 {
             for others in 0..5 {
                 for pairs in 0..3 {
-                    let frame = Frame::new(saved, out, others + 2 * pairs, others);
+                    let frame = Frame::new(saved, out, others + 2 * pairs, others, windows);
                     for k in 0..pairs {
                         let at = frame.slot(others + 2 * k);
                         assert!(at % 16 == 0 && at >= 8 * out as i64 && at + 16 <= frame.size(), "{saved:x} {out} {others} {pairs}: {at}");

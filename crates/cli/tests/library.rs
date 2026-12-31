@@ -210,7 +210,8 @@ fn other_languages_call_the_example_on_windows() {
     let says = |cmd: &mut Command| assert_eq!(done(cmd).stdout.replace("\r\n", "\n"), want, "{cmd:?}");
     let studio = Path::new("C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe");
     let found = done(Command::new(studio).args(["-latest", "-products", "*", "-property", "installationPath"]));
-    let start = Path::new(found.stdout.trim()).join("VC/Auxiliary/Build/vcvars64.bat");
+    let tools = if cfg!(target_arch = "aarch64") { "vcvarsarm64.bat" } else { "vcvars64.bat" };
+    let start = Path::new(found.stdout.trim()).join("VC/Auxiliary/Build").join(tools);
     // Every warning of the compiler and of the linker is an error.
     let cl = |arguments: &str| {
         let lines = format!("@call \"{}\" >nul\r\n@cl /nologo /W4 /WX /MD {arguments} /link /WX\r\n", start.display());
@@ -221,7 +222,7 @@ fn other_languages_call_the_example_on_windows() {
     std::fs::copy(example("main.c"), dir.path("main.c")).expect("copy");
     for (kind, with) in [("obj", "series.obj"), ("lib", "series.lib"), ("shared", "series.dll.lib")] {
         for options in [&[][..], &["--no-opt"]] {
-            emit("windows-x86_64", &dir, "series.vow", kind, options);
+            emit(native(), &dir, "series.vow", kind, options);
             // What a program is protected with has to fit to the library, too.
             for more in ["", "/guard:cf", "/Od /Zi"] {
                 cl(&format!("{more} main.c {with} /Fe{kind}.exe"));
@@ -258,14 +259,14 @@ fn a_header_goes_with_that_of_windows() {
                export fn t.sum(p: ptr.To(t.S), hyper: i64, pascal: i64, s_addr: i64) -> i64 {\n  \
                  match p { to(s) => match s { s(a, b, c, d, e) => i64.add(hyper, i64.add(a, e)) } }\n}\n";
     std::fs::write(dir.path("t.vow"), src).expect("write");
-    let object = emit("windows-x86_64", &dir, "t.vow", "obj", &[]);
+    let object = emit(native(), &dir, "t.vow", "obj", &[]);
     for (name, first, second) in [("before", "t.h", "windows.h"), ("behind", "windows.h", "t.h")] {
         let main = format!(
             "#include <winsock2.h>\n#include <commdlg.h>\n#include \"{first}\"\n#include \"{second}\"\n#include <stdio.h>\n\
              int main(void) {{ t_S s = {{ .near_ = 1, .far_ = 2, .small_ = 3, .interface_ = 4, .rad1_ = 5 }}; printf(\"%d\\n\", (int)t_sum(&s, 10, 0, 0)); }}\n"
         );
         std::fs::write(dir.path("main.c"), main).expect("write");
-        let exe = link("windows-x86_64", &dir, &dir.path("main.c"), &object, name);
+        let exe = link(native(), &dir, &dir.path("main.c"), &object, name);
         assert_eq!(done(&mut Command::new(exe)).stdout, "16\n", "{name}");
     }
 }
@@ -369,9 +370,9 @@ int main(int argc, char **argv) {
     let full = Some(0xC000_00FD_u32 as i32);
     for options in [&[][..], &["--no-opt"]] {
         for kind in ["obj", "shared"] {
-            let library = emit("windows-x86_64", &dir, "r.vow", kind, options);
+            let library = emit(native(), &dir, "r.vow", kind, options);
             let exe = c::program(
-                "windows-x86_64",
+                native(),
                 &dir.path(""),
                 kind,
                 &[&dir.path("main.c"), &library, &dir.path("hook.dll")],
@@ -422,8 +423,15 @@ int main(void) {
     const ULONG_PTR mine[3] = {top, low, low};
     ULONG_PTR old[3];
     for (int k = 0; k < 3; k++) { old[k] = of_thread[fields[k]]; of_thread[fields[k]] = mine[k]; }
+#ifdef __aarch64__
+    __asm__ volatile("mov x19, sp\n mov sp, %0\n blr %1\n mov sp, x19\n"
+                     : : "r"(top), "r"(call) : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+                         "x14", "x15", "x16", "x17", "x19", "x30", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18",
+                         "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "memory", "cc");
+#else
     __asm__ volatile("movq %%rsp, %%rbx\n movq %0, %%rsp\n subq $32, %%rsp\n callq *%1\n movq %%rbx, %%rsp\n"
                      : : "r"(top), "r"(call) : "rax", "rbx", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory");
+#endif
     for (int k = 0; k < 3; k++) of_thread[fields[k]] = old[k];
     int guards = 0;
     for (ULONG_PTR at = low; at < top; at += 4096) {
@@ -435,8 +443,8 @@ int main(void) {
 }
 "#;
     std::fs::write(dir.path("main.c"), main).expect("write");
-    let library = emit("windows-x86_64", &dir, "s.vow", "obj", &[]);
-    let exe = c::program("windows-x86_64", &dir.path(""), "main", &[&dir.path("main.c"), &library], &["-O1", "-fms-extensions"]);
+    let library = emit(native(), &dir, "s.vow", "obj", &[]);
+    let exe = c::program(native(), &dir.path(""), "main", &[&dir.path("main.c"), &library], &["-O1", "-fms-extensions"]);
     assert_eq!(done(&mut Command::new(&exe)).stdout.replace('\r', ""), "7 0\n");
 }
 
@@ -452,6 +460,24 @@ fn the_unwind_data_has_all_registers() {
 int64_t walk(int64_t n) {
     CONTEXT c;
     RtlCaptureContext(&c);
+#ifdef __aarch64__
+    for (int k = 0; k < 40; k++) {
+        DWORD64 base;
+        // Behind a call the place may be that of the next function already.
+        DWORD64 at = c.Pc - (c.ContextFlags & CONTEXT_UNWOUND_TO_CALL ? 4 : 0);
+        PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(at, &base, NULL);
+        if (!f) return -1 - k;
+        void *data;
+        DWORD64 frame;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at, f, &c, &data, &frame, NULL);
+        if (c.X[19] == 0x1113 && c.X[23] == 0x1117) {
+            int64_t wrong = 0;
+            for (int i = 19; i < 29; i++) if (c.X[i] != 0x1100u + i) wrong |= 1 << (i - 19);
+            for (int i = 8; i < 16; i++) if (c.V[i].Low != 0xF8u + i) wrong |= 1024 << (i - 8);
+            return wrong + 1000000 * (n - 1);
+        }
+    }
+#else
     for (int k = 0; k < 40; k++) {
         DWORD64 base;
         PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, NULL);
@@ -471,6 +497,7 @@ int64_t walk(int64_t n) {
             return wrong + 1000000 * (n - 1);
         }
     }
+#endif
     return -100;
 }
 "#;
@@ -489,6 +516,22 @@ int64_t walk(int64_t n) {
 #include <stdlib.h>
 static long long result;
 int main(void) {
+#ifdef __aarch64__
+    register long long x0 __asm__("x0");
+    __asm__ volatile(
+        "mov x9, #0x100\n .irp k, 8, 9, 10, 11, 12, 13, 14, 15\n fmov d\\k, x9\n add x9, x9, #1\n .endr\n"
+        ".irp k, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28\n mov x\\k, #(0x1100 + \\k)\n .endr\n"
+        "mov x0, #1\n mov x1, #2\n mov x2, #3\n mov x3, #4\n mov x4, #5\n mov x5, #6\n fmov d0, xzr\n fmov d1, #1.0\n"
+        "bl t_go\n mov x10, #0\n"
+        // And they are back after it.
+        ".irp k, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28\n mov x9, #(0x1100 + \\k)\n eor x9, x9, x\\k\n orr x10, x10, x9\n .endr\n"
+        ".irp k, 8, 9, 10, 11, 12, 13, 14, 15\n fmov x9, d\\k\n sub x9, x9, #(0xF8 + \\k)\n orr x10, x10, x9\n .endr\n"
+        "orr x0, x0, x10\n"
+        : "=r"(x0) : : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
+          "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30", "memory", "cc",
+          "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15");
+    result = x0;
+#else
     __asm__ volatile(
         "subq $96, %%rsp\n andq $-16, %%rsp\n"
         "movl $0x100, %%eax\n"
@@ -502,6 +545,7 @@ int main(void) {
         "xorl $0x1111, %%ebx\n xorl $0x2222, %%esi\n xorl $0x3333, %%edi\n xorl $0x8888, %%r15d\n"
         "orl %%esi, %%ebx\n orl %%edi, %%ebx\n orl %%r15d, %%ebx\n movl %%ebx, %%eax\n orq %%rax, %0\n"
         : "=m"(result) : : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory");
+#endif
     printf("%lld\n", result);
     fflush(stdout);
     _Exit(0);
@@ -509,15 +553,9 @@ int main(void) {
 "#;
     std::fs::write(dir.path("main.c"), main).expect("write");
     for options in [&[][..], &["--no-opt"]] {
-        let library = emit("windows-x86_64", &dir, "t.vow", "obj", options);
+        let library = emit(native(), &dir, "t.vow", "obj", options);
         let hook = dir.path("hook.dll");
-        let exe = c::program(
-            "windows-x86_64",
-            &dir.path(""),
-            "main",
-            &[&dir.path("main.c"), &library, &hook],
-            &["-O0", "-fno-omit-frame-pointer"],
-        );
+        let exe = c::program(native(), &dir.path(""), "main", &[&dir.path("main.c"), &library, &hook], &["-O0", "-fno-omit-frame-pointer"]);
         assert_eq!(done(&mut Command::new(&exe)).stdout.trim_end(), "0", "{options:?}");
     }
 }
@@ -537,14 +575,9 @@ fn an_exception_does_not_pass_through_a_library() {
     std::fs::write(dir.path("main.cpp"), main).expect("write");
     for kind in ["obj", "shared"] {
         for options in [&[][..], &["--no-opt"]] {
-            let library = emit("windows-x86_64", &dir, "t.vow", kind, options);
-            let exe = c::program(
-                "windows-x86_64",
-                &dir.path(""),
-                kind,
-                &[&dir.path("main.cpp"), &library, &dir.path("throw.dll")],
-                &["-fexceptions"],
-            );
+            let library = emit(native(), &dir, "t.vow", kind, options);
+            let exe =
+                c::program(native(), &dir.path(""), kind, &[&dir.path("main.cpp"), &library, &dir.path("throw.dll")], &["-fexceptions"]);
             let out = run_cmd(&mut Command::new(exe), TIME);
             let says = "an exception or a longjmp of C reached a call of the program\n";
             assert_eq!((out.status, &out.stdout[..], &out.stderr[..]), (Some(133), "goes\n", says), "{kind} {options:?}");
@@ -1340,7 +1373,7 @@ fn libraries_for_other_systems() {
     let dir = TempDir::new("cross");
     let src = "export proc f(n: i64) -> i64 { if n < 2 { n } else { par let a = f(n - 1), b = f(n - 2); a + b } }";
     std::fs::write(dir.path("p.vow"), src).expect("write");
-    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "windows-x86_64"] {
+    for target in ["linux-x86_64", "linux-arm64", "macos-arm64", "windows-x86_64", "windows-arm64"] {
         for kind in ["obj", "lib", "shared"] {
             let read = |name: &str| {
                 let out = dir.path(name);
@@ -1353,12 +1386,39 @@ fn libraries_for_other_systems() {
                 ("lib", _) => b"!<arch>\n",
                 (_, "macos-arm64") => &[0xCF, 0xFA, 0xED, 0xFE],
                 ("obj", "windows-x86_64") => &[0x64, 0x86],
-                (_, "windows-x86_64") => b"MZ",
+                ("obj", "windows-arm64") => &[0x64, 0xAA],
+                (_, "windows-x86_64" | "windows-arm64") => b"MZ",
                 _ => b"\x7FELF",
             };
             assert!(bytes.starts_with(start), "{target} {kind}");
             assert_eq!(bytes, read("a"), "{target} {kind}");
         }
+    }
+}
+
+/// A linker adds to the address what an instruction for ARM64 has in its field already. So `adrp` and the `add` behind it have nothing there.
+#[test]
+fn an_object_for_arm64_adds_nothing_to_its_symbols() {
+    let dir = TempDir::new("addends");
+    std::fs::write(dir.path("p.vow"), "export proc p.say(n: i64) { print_line(n) }").expect("write");
+    let built = vow(&["build", s(&dir.path("p.vow")), "--emit", "obj", "--target", "windows-arm64"]);
+    assert_eq!(built.status, Some(0), "{}", built.stderr);
+    let file = std::fs::read(dir.path("p.obj")).expect("read");
+    let half = |at: usize| u16::from_le_bytes([file[at], file[at + 1]]);
+    let word = |at: usize| u32::from(half(at)) | u32::from(half(at + 2)) << 16;
+    // The code is the first section, behind the header of the file: where it is, its fields, and how many they are.
+    assert_eq!(&file[20..28], b".text\0\0\0");
+    let (code, fields, count) = (word(40) as usize, word(44) as usize, half(52) as usize);
+    assert!(count > 100, "{count} fields");
+    for at in (0..count).map(|k| fields + 10 * k) {
+        let instruction = word(code + word(at) as usize);
+        let (what, bits) = match half(at + 8) {
+            // PAGEBASE_REL21 and PAGEOFFSET_12A
+            4 => (0x9000_0000, 0x60FF_FFE0),
+            6 => (0x9100_0000, 0x003F_FC00),
+            kind => panic!("a field of kind {kind}"),
+        };
+        assert_eq!(instruction & (0x9F00_0000 | bits), what, "{instruction:08x} at {:#x}", word(at));
     }
 }
 

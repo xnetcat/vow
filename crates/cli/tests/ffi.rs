@@ -913,7 +913,7 @@ fn other_targets() {
     let build = |target: &str| p.vow(&["build", "--target", target, "-o", s(&p.0.path("other"))]);
     let out = build("wasm");
     assert!(out.status == Some(1) && out.stderr.contains("error[E3900]"), "{}", out.stderr);
-    for target in ["windows-x86_64", "linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
+    for target in ["windows-x86_64", "windows-arm64", "linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"] {
         let out = build(target);
         assert_eq!(out.status, Some(0), "{target}: {}", out.stderr);
     }
@@ -959,9 +959,9 @@ proc main() {
     assert_eq!(Project::with_library(src).run().stdout, "0.05 8388608.0 -0.0 inf 1.0e-45 true\n");
 }
 
-/// The programs for Windows that run here: all on Windows, and on Linux where `common/c.rs` can.
-fn on_windows() -> bool {
-    c::targets().contains(&"windows-x86_64")
+/// The target of the programs for Windows that run here: that of a machine with Windows, and on Linux where `common/c.rs` can run them.
+fn on_windows() -> Option<&'static str> {
+    c::targets().into_iter().find(|t| c::system(t) == "windows")
 }
 
 const LONGS: &str = r#"
@@ -991,7 +991,7 @@ fn a_long_is_as_wide_as_that_of_c() {
     );
     let p = Project::with_library(&src);
     for target in c::targets() {
-        let (size, largest) = if target == "windows-x86_64" { (12403, "4294967295") } else { (24803, "-1") };
+        let (size, largest) = if c::system(target) == "windows" { (12403, "4294967295") } else { (24803, "-1") };
         let out = p.run_on(target);
         let want = format!("2 -2147483647 1 {size}\n-2147483648 2147483647 {largest} 1 -2147483648\n-7 4000000000 -10\n");
         assert_eq!((out.status, &out.stdout[..]), (Some(0), &want[..]), "{target}: {}", out.stderr);
@@ -1016,7 +1016,7 @@ fn a_number_that_does_not_fit_into_a_long_ends_the_program() {
         let p = Project::with_library(&src);
         for target in c::targets() {
             let out = p.run_on(target);
-            if target == "windows-x86_64" {
+            if c::system(target) == "windows" {
                 assert_eq!((out.status, &out.stdout[..]), (Some(133), "before\n"), "{call}: {}", out.stderr);
                 let says = if call.contains("ask") {
                     "a proc that C called gave a number that does not fit the type in C\n"
@@ -1041,11 +1041,10 @@ fn c_ends_the_process() {
 /// Where a program for Windows looks for a DLL, and what it says when that or a function in it is not there. `main` does not begin then.
 #[test]
 fn a_dll_is_found_or_the_program_says_what_is_missing() {
-    if !on_windows() {
+    let Some(target) = on_windows() else {
         println!("skipped: no program for Windows runs here");
         return;
-    }
-    let target = "windows-x86_64";
+    };
     let src = "extern \"C\" proc t.same(n: c.long) -> c.long = \"my\" \"same_long\";\nproc main() { print_line(t.same(5)); }";
     let dll = library().0.join("test.dll");
     let built = |line: &str, src: &str| {
@@ -1097,11 +1096,10 @@ fn a_dll_is_found_or_the_program_says_what_is_missing() {
 /// relative leads there nor a `link` without a disk, and not what a library needs itself.
 #[test]
 fn no_dll_comes_from_the_current_directory() {
-    if !on_windows() {
+    let Some(target) = on_windows() else {
         println!("skipped: no program for Windows runs here");
         return;
-    }
-    let target = "windows-x86_64";
+    };
     let disk = if cfg!(windows) { "" } else { "Z:" };
     let src = "extern \"C\" proc t.which() -> c.int = \"my\" \"which\";\nproc main() { print_line(t.which()); }";
     let made = TempDir::new("dlls");
@@ -1165,7 +1163,8 @@ fn no_dll_comes_from_the_current_directory() {
     assert_eq!(run(&exe, "").stdout, "1\n");
 }
 
-/// Windows wants the copy of a struct at a multiple of 16: C may read it with an instruction that needs that.
+/// Windows on x86-64 wants the copy of a struct at a multiple of 16: C may read it with an instruction that needs that. On ARM64 the
+/// alignment of the struct is enough, and C itself gives no more.
 #[test]
 fn the_copy_of_a_struct_is_at_a_multiple_of_16() {
     let src = "extern \"C\" type t.Three { three(a: i64, b: i64, c: i64) }\n\

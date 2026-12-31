@@ -5,7 +5,8 @@
 //! show a window with a message, or on a machine where nobody looks end the program with a number and no message.
 
 use super::{align, data, framed, load_state, routine, used};
-use crate::ra::{R8, R9, RAX, RBP, RCX, RDI, RDX, RSP};
+use crate::cabi::Imports;
+use crate::ra::{R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSP};
 use crate::x86::{Asm, Label};
 use crate::x86c;
 use crate::x86opt::{alu_imm, based, enc, mov_r_imm, mov_r_rm, mov_rm_r, Rm, LEA};
@@ -16,7 +17,7 @@ pub(super) const TABLE: u64 = 2 << 32;
 
 /// The functions that write and read by a format. In the headers of Windows they are made of one that gets the arguments as a pointer, so the library has
 /// only that one. Each with it, the first of its parameters, `options`, and what the others are.
-const FORMATS: [(&str, &str, i64, From); 7] = [
+pub(super) const FORMATS: [(&str, &str, i64, From); 7] = [
     ("printf", "__stdio_common_vfprintf", 0, From::Standard(1)),
     ("fprintf", "__stdio_common_vfprintf", 0, From::File),
     // _CRT_INTERNAL_PRINTF_LEGACY_VSPRINTF_NULL_TERMINATION, and ..STANDARD_SNPRINTF_BEHAVIOR.
@@ -29,7 +30,7 @@ const FORMATS: [(&str, &str, i64, From); 7] = [
 
 /// What stands in front of the format.
 #[derive(Clone, Copy)]
-enum From {
+pub(super) enum From {
     /// Nothing: it is this standard file.
     Standard(i64),
     File,
@@ -47,6 +48,21 @@ const NAMES: [(&str, &str); 6] = [
     ("localtime", "_localtime64"),
     ("ctime", "_ctime64"),
 ];
+
+/// What `bind` in `system.rt` reads: every library that has functions here, each with their places in the table.
+pub(crate) fn list_of(imports: &Imports) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (l, library) in imports.libraries.iter().enumerate() {
+        out.extend(library.bytes().chain([0]));
+        for (k, (_, name)) in imports.functions.iter().enumerate().filter(|(_, (of, _))| *of == l) {
+            out.extend((k as u16 + 1).to_le_bytes());
+            out.extend(name.bytes().chain([0]));
+        }
+        out.extend([0; 2]);
+    }
+    out.push(0);
+    out
+}
 
 /// Whether [`functions_of_c`] has the function of the C library.
 pub(crate) fn is_made(name: &str) -> bool {
@@ -79,9 +95,15 @@ pub(crate) fn this_thread(asm: &mut Asm) {
     asm.bytes(&[0x65, 0x48, 0x8B, 0x04, 0x25, 0x48, 0, 0, 0]); // mov rax, gs:[0x48]
 }
 
-/// Ends the program with the status in `rdi`, and with what C does then: its output is written. The stack pointer is a multiple of 16.
-pub(crate) fn exit_of_c(asm: &mut Asm) {
+/// Ends the program with the status in `rbx`, and with what C does then: its output is written. The stack pointer is a multiple of 16.
+/// `holds`: the program may have a terminal, which is given back first, as `quit` in `system.rt` does.
+pub(crate) fn exit_of_c(asm: &mut Asm, holds: bool) {
     alu_imm(asm, 5, Rm::R(RSP), 32);
+    if holds {
+        let leave = routine(asm, "leave_terminal");
+        asm.call(leave);
+        mov_r_rm(asm, RDI, Rm::R(RBX));
+    }
     enc(asm, false, true, &[0x0F, 0xB6], RCX, Rm::R(RDI)); // movzx
     x86c::call_on_windows(asm, None, "exit");
 }

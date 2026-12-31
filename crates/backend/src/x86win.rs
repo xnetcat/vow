@@ -40,8 +40,9 @@ use crate::x86par::{self, Around, Threads};
 use crate::x86rt::{self, pop, push, Labels, Place};
 use crate::{BackendError, Options};
 use std::collections::{BTreeMap, BTreeSet};
-use vow_ir::{Row, SysOp};
+use vow_ir::Row;
 
+pub(crate) mod arm64;
 mod coff;
 #[cfg(test)]
 mod eval;
@@ -55,7 +56,7 @@ mod pe;
 mod started;
 
 pub use coff::import_library;
-pub(crate) use foreign::{call_pointer, called_by_c, exit_of_c, functions_of_c, is_made, load_memory, name_of_c, this_thread};
+pub(crate) use foreign::{call_pointer, called_by_c, exit_of_c, functions_of_c, is_made, list_of, load_memory, name_of_c, this_thread};
 pub(crate) use library::{end_of_setup, setup};
 
 /// What the functions of this system are, in the language of [`lang`].
@@ -130,7 +131,7 @@ pub(crate) struct Windows {
     imports: Imports,
     unwind: Vec<Unwind>,
     /// The bytes that each function of `system.rt` takes on the stack, with the return address, and which others it calls.
-    frames: BTreeMap<String, (u64, BTreeSet<String>)>,
+    frames: lang::Frames,
     /// What C may call through a pointer.
     entries: Vec<Label>,
     /// The bytes that the memory may have, and that it has at the start.
@@ -204,14 +205,7 @@ fn load_state(asm: &mut Asm, r: u8, name: &str) {
 
 /// The first instructions of the program; those of a `library` are in `library.rs`. `initial`: the bytes of the memory at the start.
 pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings, initial: i64, library: bool) {
-    let has = lang::Has {
-        sockets: uses.has_sys(SysOp::Socket) || uses.has_sys(SysOp::Pipe),
-        locks: uses.has_sys(SysOp::Lock),
-        terminal: uses.holds(),
-        terminals: uses.has_sys(SysOp::Pty),
-        library,
-    };
-    let module = lang::Module::read(text(), has);
+    let module = lang::Module::read(text(), lang::Has::of(uses, library));
     let names: Vec<String> = module.names().into_iter().chain(OWN.map(String::from)).collect();
     let (first, unchecked) = (asm.labels(names.len()), asm.label());
     let most = settings.most_memory.unwrap_or(crate::x86::RESERVE).min(crate::x86::RESERVE) as i64 & !0xFFFF;
@@ -536,22 +530,11 @@ pub(crate) fn routines(asm: &mut Asm, uses: &Uses, io: &Labels, threads: Option<
 /// What the runtime takes below a function of the program that calls it, once [`routines`] has made it. `bridge` calls
 /// `system.rt`, which calls Windows, and every routine that takes a lock first makes sure of [`PROBE`] bytes.
 pub(crate) fn needs(asm: &Asm) -> u64 {
-    fn deepest(w: &Windows, name: &str, known: &mut BTreeMap<String, Option<u64>>) -> u64 {
-        match known.get(name) {
-            Some(Some(bytes)) => return *bytes,
-            Some(None) => panic!("{name} of system.rt calls itself"),
-            None => known.insert(name.into(), None),
-        };
-        let (frame, calls) = w.frames.get(name).unwrap_or_else(|| panic!("{name} is not in system.rt, or has no code"));
-        let bytes = frame + calls.iter().map(|c| deepest(w, c, known)).max().unwrap_or(0);
-        known.insert(name.into(), Some(bytes));
-        bytes
-    }
     // What `bridge` pushes, and what it has for the function that it calls.
     const BRIDGE: u64 = 8 * 6 + 16 + 48;
     let w = asm.windows.as_ref().expect("a program for Windows");
     let mut known = BTreeMap::new();
-    let own = w.bridges.iter().map(|(name, _)| BRIDGE + deepest(w, name, &mut known)).max().unwrap_or(0);
+    let own = w.bridges.iter().map(|(name, _)| BRIDGE + lang::deepest(&w.frames, name, &mut known)).max().unwrap_or(0);
     stack::PUSHED + (own + SYSTEM).max(PROBE as u64)
 }
 
@@ -590,7 +573,7 @@ pub(crate) fn finish(mut asm: Asm, need: &StackUse, library: Option<&Library>) -
             imports: w.imports,
             targets,
             unchecked,
-            unwind: w.unwind,
+            unwind: pe::Unwinding::X86_64(w.unwind),
             guard,
             state,
             stack,
@@ -612,7 +595,7 @@ pub(crate) fn finish(mut asm: Asm, need: &StackUse, library: Option<&Library>) -
         imports: w.imports,
         targets,
         unchecked,
-        unwind: w.unwind,
+        unwind: pe::Unwinding::X86_64(w.unwind),
         guard,
         state,
         stack,
@@ -625,6 +608,7 @@ pub(crate) fn finish(mut asm: Asm, need: &StackUse, library: Option<&Library>) -
 mod tests {
     use super::*;
     use crate::x86opt::HEAP;
+    use vow_ir::SysOp;
 
     /// `system.rt` counts from the memory downwards to the same word.
     #[test]

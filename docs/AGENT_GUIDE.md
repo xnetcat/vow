@@ -858,5 +858,5 @@ E2001, E2002, E2011, E2012, E2014, E2035, E2037, E2050, E2070, E2501 to E2506, E
 - **Not caught:** a condition whose sum wraps (`start + nights <= 365` holds for the largest `start`: bound each number first), a loop or `proc` that never ends, recursion that is too deep (the program stops with `stack overflow`), deadlock.
 - **Not there:** assignment, exceptions, `return`, tuples, two functions with one name, methods.
 - **Strings** are bytes. Keys of hash maps are `Str` or `i64`; `std/ordmap.vow` takes any.
-- **Targets:** Linux and macOS, each on x86-64 and ARM64, Windows on x86-64, and WebAssembly. Sockets and `extern "C"` only natively, `extern` without `"C"` only in WebAssembly.
+- **Targets:** Linux, macOS and Windows, each on x86-64 and ARM64, and WebAssembly. Sockets and `extern "C"` only natively, `extern` without `"C"` only in WebAssembly.
 - **TLS** is 1.3 only, and nobody outside has audited its cryptography.

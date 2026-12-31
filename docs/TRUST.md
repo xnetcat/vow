@@ -15,7 +15,7 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 | `crates/linear`, ownership | 1,555 lines | use after free, double free, a leak, if the second ownership checker does too |
 | the second ownership checker, in `crates/recheck` too | 1,331 lines | nothing alone; both have to accept a program |
 | `crates/validate`, the check of the machine code | 8,941 lines | miss a mistake in the allocation of registers; it only ever refuses programs |
-| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 5,887 lines | read or write anywhere, in a program that calls C or in a library |
+| the code between a program and C: calls, libraries, the tables of the loader (`TO_C` in `ci/trusted.py`) | 6,228 lines | read or write anywhere, in a program that calls C or in a library |
 | `axiom`s in `std/` | 38 | 6 on what memory does, 7 on strings, 9 on `vec.Vec`, 3 on `i64.ctz`; 13 on vector instructions, in a file that only programs with proofs about them import |
 | trusted `builtin`s in `std/` | 485 functions, 27 types; 295 and 12 of them are vectors, about which only the 13 axioms of `std/laws/simd.vow` say something | a signature that promises more than the code does |
 | functions that run in another way on some processors (`crates/lower/src/quick.rs`): CRC, SHA-1, SHA-2, base64 | 6 | another result than the body that the proofs are about. Four of them are, on such a processor, machine code written by hand (`crates/backend/src/crypt`), and a mistake there can also read or write memory that is not its own |
@@ -65,7 +65,9 @@ Also trusted:
 - Which function runs instead of which, after `compile fn` ([Language](LANGUAGE.md#515-a-function-that-runs-as-another)): both checkers accept the proof and compare
   the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so
   no checker says whether `g` can end a program where `f` does not. The lowering does (`E3072`), and it lets nobody replace a function of another package (`E3071`).
-- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,611 lines that do there what the kernel does on Linux.
+- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,627 lines that do there what the kernel does on Linux, and the two translations of it to
+  machine code (`x86win/lang.rs`, and `x86win/arm64` for ARM64 with the code around it). The check of the registers does not follow these, nor any other part of the runtime. A test runs random
+  texts through both and compares what they do, and another one the unwind data with the instructions.
 - In a program that calls C ([FFI](FFI.md)): each `extern "C"` declaration, which `vow check` lists, and the C library itself. A program with `--window` calls C, too: the declarations are those of
   the library, and `vow check --window` lists them. (That the program calls C as the
   declaration says is compared a second time, too.) A mistake in one of them can read or write

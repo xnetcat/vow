@@ -397,8 +397,9 @@ fn code_is_made_again_only_for_another_program() {
 /// from the entry of another line is what the compiler makes, byte for byte (`same_without_cache`), also in a signed file for macOS.
 #[test]
 fn code_is_not_made_again_for_another_line() {
-    let programs = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "wasm"].map(|t| (t, vec![]));
-    let libraries = ["linux-x86_64", "macos-arm64", "windows-x86_64"]
+    let programs =
+        ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "windows-arm64", "wasm"].map(|t| (t, vec![]));
+    let libraries = ["linux-x86_64", "macos-arm64", "windows-x86_64", "windows-arm64"]
         .iter()
         .flat_map(|t| ["obj", "lib", "shared"].map(|kind| (*t, vec!["--emit", kind])));
     let all: Vec<_> = programs.into_iter().chain(libraries).collect();

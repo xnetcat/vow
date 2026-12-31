@@ -84,7 +84,7 @@ fn system(target: Target) -> Option<&'static str> {
         Target::Wasm | Target::Wasi | Target::Component => None,
         Target::LinuxX86_64 | Target::LinuxArm64 => Some("linux"),
         Target::MacosArm64 | Target::MacosX86_64 => Some("macos"),
-        Target::WindowsX86_64 => Some("windows"),
+        Target::WindowsX86_64 | Target::WindowsArm64 => Some("windows"),
     }
 }
 

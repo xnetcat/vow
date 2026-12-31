@@ -1,6 +1,7 @@
 //! Threads on ARM64: `Par`, `Spawn` and the operations that synchronise, for Linux and macOS.
 //! `x86par.rs` says how all of it works, the blocks, the records and their queues, the pool, and why
-//! nothing is lost and nothing deadlocks. The routines here are the same, step by step. This
+//! nothing is lost and nothing deadlocks. The routines here are the same, step by step, also on Windows
+//! (`x86win/arm64.rs` says how a thread starts there, sleeps and ends). This
 //! file says what is different: the order of memory, which x86-64 gives for free, how a thread sleeps, and
 //! how it starts and ends. A program without threads has none of the code here.
 //!
@@ -44,6 +45,7 @@ use crate::a64::{
 use crate::a64low::MEMORY;
 use crate::a64rt::{back, keep, Runtime, HANDLER_STACK};
 use crate::x86par::{Records, Routine, CODE, DONE, OWNER_SLEEPS, RECORDS, ROUTINES, STATUS, THIEF};
+use crate::x86win::arm64;
 
 /// The register with the address of the thread's block.
 pub(crate) const BLOCK: u8 = 29;
@@ -85,7 +87,7 @@ pub(crate) const ROOM: i64 = 16 << 10;
 // and words that threads change often, each in a cache line of its own.
 const BLOCKS: u64 = 1024;
 const POOL: u64 = 1032;
-/// On Linux, not 0 if the processor has the atomic instructions of ARMv8.1.
+/// On Linux and Windows, not 0 if the processor has the atomic instructions of ARMv8.1.
 const SINGLE: u64 = 1040;
 const IDLE: u64 = 1152;
 const TOKENS: u64 = 1280;
@@ -191,12 +193,12 @@ impl Threads {
 // Atomic instructions
 
 // ARMv8.1 has instructions for them, and each Mac does. On an Apple M4 a lock that is taken and given back takes 8 cycles with
-// them, and 28 with a loop of a load and a store that fails if another thread wrote the word in between. On Linux
+// them, and 28 with a loop of a load and a store that fails if another thread wrote the word in between. On Linux and Windows
 // [`SINGLE`] says at each of them whether the processor has the instructions; if not, it is the loop.
 
 /// One of the two.
 fn atomic(rt: &Runtime, asm: &mut Asm, single: impl FnOnce(&mut Asm), by_loop: impl FnOnce(&mut Asm)) {
-    if !rt.linux() {
+    if rt.mac() {
         return single(asm);
     }
     let (old, done) = (asm.label(), asm.label());
@@ -251,7 +253,10 @@ fn add_shared(rt: &Runtime, asm: &mut Asm, wide: bool, k: i64, order: Order) {
 // Parts of routines
 
 /// Fails here, before a lock is taken, if the stack is nearly full. Destroys `x16`.
-pub(crate) fn probe(asm: &mut Asm) {
+pub(crate) fn probe(rt: &Runtime, asm: &mut Asm) {
+    if rt.windows() {
+        return arm64::probe(asm);
+    }
     asm.add_imm(X16, SP, -ROOM);
     asm.put(load(Mem::X, ZR, X16, 0));
 }
@@ -330,7 +335,7 @@ pub(crate) fn unlock(rt: &Runtime, asm: &mut Asm, at: u64) {
 /// `outer` calls `inner`, with the same operands and result, while it has the lock.
 fn with_lock(rt: &Runtime, asm: &mut Asm, at: u64, outer: Label, inner: Label) {
     asm.bind(outer);
-    probe(asm);
+    probe(rt, asm);
     asm.put(pair(false, LR, ZR, SP, -16, Step::Before));
     lock(rt, asm, at);
     asm.call(inner);
@@ -354,7 +359,7 @@ pub(crate) fn start(rt: &mut Runtime, asm: &mut Asm) {
     rt.map(asm, 3); // PROT_READ | PROT_WRITE
     asm.jump_if(Cc::Hs, t.no_thread);
     asm.put(mov(BLOCK, 0));
-    if !rt.linux() {
+    if rt.mac() {
         // The buckets, then the condition variable of the block.
         let bucket = asm.label();
         rt.state(asm, 19, BUCKETS);
@@ -379,10 +384,16 @@ pub(crate) fn start(rt: &mut Runtime, asm: &mut Asm) {
 }
 
 /// Sets [`SINGLE`] from what the kernel put above the stack: the number of the arguments, these, 0, the environment, 0, and then
-/// pairs of a number and a value up to one with the number 0. `sp` is as it was when the program began.
-pub(crate) fn single_instructions(rt: &Runtime, asm: &mut Asm) {
+/// pairs of a number and a value up to one with the number 0. `sp` is as it was when the program began. Windows is asked.
+pub(crate) fn single_instructions(rt: &mut Runtime, asm: &mut Asm) {
     const AT_HWCAP: u64 = 16;
     const HWCAP_ATOMICS: u64 = 1 << 8;
+    if rt.windows() {
+        arm64::features(rt, asm);
+        asm.put(a64::logic_imm(Logic::And, 11, 11, HWCAP_ATOMICS));
+        rt.state(asm, 9, SINGLE);
+        return asm.put(store(Mem::X, 11, 9, 0));
+    }
     let (environment, pairs, done) = (asm.label(), asm.label(), asm.label());
     asm.put(load(Mem::X, 9, SP, 0));
     asm.add_imm(10, SP, 16);
@@ -422,6 +433,8 @@ pub(crate) fn routines(rt: &mut Runtime, asm: &mut Asm) {
     locks(rt, asm);
     if rt.linux() {
         futex(rt, asm);
+    } else if rt.windows() {
+        address(rt, asm);
     } else {
         parking(rt, asm);
     }
@@ -551,6 +564,30 @@ fn futex(rt: &Runtime, asm: &mut Asm) {
     asm.put(a64::RET);
 }
 
+/// `wait` and `wake` on Windows, which has calls that do it (`park` in `system.rt`).
+fn address(rt: &mut Runtime, asm: &mut Asm) {
+    let t = rt.threads();
+    asm.bind(t.wait);
+    probe(rt, asm);
+    asm.mov_imm(9, 1_000_000_000);
+    asm.put(a64::udiv(10, 2, 9));
+    asm.put(a64::madd(true, 11, 10, 9, 2));
+    asm.put(pair(false, LR, ZR, SP, -32, Step::Before));
+    keep(asm, 10, 11, 16); // struct timespec
+    asm.add_imm(3, SP, 16);
+    asm.put(a64::cmp_imm(2, 0));
+    asm.put(a64::select(Else::Same, 3, 3, ZR, Cc::Ne));
+    asm.put(mov(2, 1));
+    arm64::call(rt, asm, "park");
+    asm.put(pair(true, LR, ZR, SP, 32, Step::After));
+    asm.put(a64::RET);
+    asm.bind(t.wake);
+    probe(rt, asm);
+    asm.put(mov(2, 1));
+    let l = arm64::bridged(rt, "wake");
+    asm.jump(l);
+}
+
 /// `wait` and `wake` on macOS; see "Sleeping" above.
 pub(crate) fn parking(rt: &mut Runtime, asm: &mut Asm) {
     let t = rt.threads();
@@ -580,7 +617,7 @@ pub(crate) fn parking(rt: &mut Runtime, asm: &mut Asm) {
 
     let (sleep, limited, slept, find, other, out) = (asm.label(), asm.label(), asm.label(), asm.label(), asm.label(), asm.label());
     asm.bind(t.wait);
-    probe(asm);
+    probe(rt, asm);
     enter(asm, 16, &regs);
     asm.put(mov(19, 0));
     asm.put(mov(20, 1));
@@ -644,7 +681,7 @@ pub(crate) fn parking(rt: &mut Runtime, asm: &mut Asm) {
 
     let (each, other, last) = (asm.label(), asm.label(), asm.label());
     asm.bind(t.wake);
-    probe(asm);
+    probe(rt, asm);
     enter(asm, 0, &regs);
     asm.put(mov(19, 0));
     asm.put(mov(20, 1));
@@ -734,7 +771,7 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     let (taken, out) = (asm.label(), asm.label());
     let regs = [(19, 20), (21, LR)];
     asm.bind(t.block);
-    probe(asm);
+    probe(rt, asm);
     enter(asm, 16, &regs);
     rt.state(asm, 9, BLOCKS);
     asm.put(load_acquire(true, 19, 9));
@@ -750,6 +787,9 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
         asm.put(load(Mem::W, 9, 19, THREAD));
         asm.jump_zero(9, taken);
         not_busy(asm, 19);
+    } else if rt.windows() {
+        // It has a stack of its own from Windows, and has left this block to others when it says so.
+        asm.jump(taken);
     } else {
         asm.put(load(Mem::X, 0, 19, THREAD));
         asm.jump_zero(0, taken);
@@ -767,8 +807,82 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(mov(0, 19));
     asm.jump(out);
 
-    // The stack: as large as it has to be, if that is known, else as that of the first thread may become.
     asm.bind(new);
+    if rt.windows() {
+        asm.mov_imm(1, t.bytes());
+        rt.map(asm, 3); // PROT_READ | PROT_WRITE
+        asm.jump_if(Cc::Hs, failed);
+        asm.put(mov(19, 0));
+    } else {
+        block_with_stack(rt, asm, failed);
+    }
+    asm.mov_imm(9, 1);
+    asm.put(store(Mem::X, 9, 19, BUSY));
+    rt.state(asm, 9, BLOCKS);
+    asm.put(load(Mem::X, 10, 9, 0));
+    asm.bind(insert);
+    asm.put(store(Mem::X, 10, 19, NEXT));
+    exchange(rt, asm, true, 9, 10, 19, 11, Order::Release);
+    asm.put(mov(10, 11));
+    asm.jump_if(Cc::Ne, insert);
+    asm.put(mov(0, 19));
+    asm.jump(out);
+    asm.bind(failed);
+    asm.mov_imm(0, 0);
+    asm.bind(out);
+    leave(asm, 16, &regs);
+
+    if rt.windows() {
+        return on_windows(rt, asm);
+    }
+    launch(rt, asm);
+}
+
+/// `launch`, and what a thread does, on Windows.
+fn on_windows(rt: &mut Runtime, asm: &mut Asm) {
+    let t = rt.threads();
+    let regs = [(19, LR)];
+    let started = asm.label();
+    asm.bind(t.launch);
+    probe(rt, asm);
+    enter(asm, 0, &regs);
+    asm.put(mov(19, 0));
+    arm64::launch_thread(rt, asm);
+    asm.jump_zero(0, started);
+    not_busy(asm, 19);
+    asm.bind(started);
+    leave(asm, 0, &regs);
+
+    let pieces = arm64::child(rt, asm);
+    run_task(rt, asm);
+    if rt.uses.spawn {
+        arm64::exit_thread(rt, asm);
+    }
+    asm.put(a64::UDF);
+    arm64::end_of_start(rt, asm, pieces);
+}
+
+/// The first call of a new thread, whose block is in `x29`: the pool, or that of a spawned thread, behind which nobody needs the block.
+fn run_task(rt: &mut Runtime, asm: &mut Asm) {
+    let t = rt.threads();
+    asm.put(pair(true, 0, MEMORY, BLOCK, TASK, Step::None));
+    if rt.uses.par {
+        asm.jump_zero(0, t.search);
+    }
+    if rt.uses.spawn {
+        asm.put(a64::sub(1, 0, MEMORY));
+        asm.put(load(Mem::W, 0, 0, i64::from(CODE)));
+        asm.call(t.run);
+        not_busy(asm, BLOCK);
+        asm.mov_imm(0, 0);
+    }
+}
+
+/// `x19` = a new block with a stack below it, on Linux and macOS. `x20` and `x21` and 16 bytes at `sp` are free. Goes to `failed` if there is no
+/// memory.
+fn block_with_stack(rt: &mut Runtime, asm: &mut Asm, failed: Label) {
+    let t = rt.threads();
+    // The stack: as large as it has to be, if that is known, else as that of the first thread may become.
     let known = asm.label();
     asm.address(9, rt.thread_stack);
     asm.put(load(Mem::X, 20, 9, 0));
@@ -808,26 +922,15 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     if !rt.linux() {
         condition(rt, asm, 19);
     }
-    asm.mov_imm(9, 1);
-    asm.put(store(Mem::X, 9, 19, BUSY));
-    rt.state(asm, 9, BLOCKS);
-    asm.put(load(Mem::X, 10, 9, 0));
-    asm.bind(insert);
-    asm.put(store(Mem::X, 10, 19, NEXT));
-    exchange(rt, asm, true, 9, 10, 19, 11, Order::Release);
-    asm.put(mov(10, 11));
-    asm.jump_if(Cc::Ne, insert);
-    asm.put(mov(0, 19));
-    asm.jump(out);
-    asm.bind(failed);
-    asm.mov_imm(0, 0);
-    asm.bind(out);
-    leave(asm, 16, &regs);
+}
 
+/// `launch`, and what a thread does, on Linux and macOS.
+fn launch(rt: &mut Runtime, asm: &mut Asm) {
+    let t = rt.threads();
     let (child, started) = (asm.label(), asm.label());
     const ATTRIBUTES: i64 = 64; // pthread_attr_t
     asm.bind(t.launch);
-    probe(asm);
+    probe(rt, asm);
     let regs = [(19, LR)];
     enter(asm, ATTRIBUTES + 16, &regs);
     asm.put(mov(19, 0));
@@ -877,16 +980,8 @@ fn blocks(rt: &mut Runtime, asm: &mut Asm) {
     if rt.uses.foreign {
         asm.call(rt.foreign.thread);
     }
-    asm.put(pair(true, 0, MEMORY, BLOCK, TASK, Step::None));
-    if rt.uses.par {
-        asm.jump_zero(0, t.search);
-    }
+    run_task(rt, asm);
     if rt.uses.spawn {
-        asm.put(a64::sub(1, 0, MEMORY));
-        asm.put(load(Mem::W, 0, 0, i64::from(CODE)));
-        asm.call(t.run);
-        not_busy(asm, BLOCK);
-        asm.mov_imm(0, 0);
         if rt.linux() {
             // Nothing uses the stack from here on.
             rt.svc(asm, 93); // exit, of this thread
@@ -1118,6 +1213,9 @@ fn pool(rt: &mut Runtime, asm: &mut Asm) {
         asm.jump(words);
         asm.bind(counted);
         asm.add_imm(SP, SP, MASK);
+    } else if rt.windows() {
+        arm64::call(rt, asm, "processors");
+        asm.put(a64::add(19, 19, 0));
     } else {
         asm.mov_imm(0, 58); // _SC_NPROCESSORS_ONLN
         rt.function(asm, "_sysconf");

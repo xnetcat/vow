@@ -3,14 +3,14 @@
 //! a program. It does what `x86rt.rs` and `x86opt.rs` do on x86-64, whose documentation says
 //! why; only how differs.
 //!
-//! # Two systems
+//! # Three systems
 //!
 //! On Linux the runtime makes system calls. ARM64 has fewer of them than x86-64 (`openat` and no
 //! `open`), a shorter `struct stat`, and four flags of `open` with other values. On macOS only
 //! the functions of libSystem are a stable interface, so there the runtime calls these
 //! ([`Runtime::sys`] gives both the same form), and `a64mac.rs` turns what they take and give into what
 //! the table describes: numbers, flags and layouts of x86-64 Linux, which the standard
-//! library knows on every target.
+//! library knows on every target. On Windows it calls the functions of `system.rt` (`x86win/arm64.rs`), which do the same there.
 //!
 //! # State
 //!
@@ -36,6 +36,7 @@ use crate::library::{Code, Data, Kind, Library, Ref, ALIGN};
 use crate::stack::StackUse;
 use crate::state::arm::FRONT;
 use crate::x86par::Records;
+use crate::x86win::arm64::{self, Windows};
 use crate::{a64c, a64mac, a64par, a64proc, crypt, elf, foreign, large, macho, object, BackendError, Target};
 use vow_ir::{Extent, Program, Row, SysArg, SysOp, CONSTANTS, SECRET_WORDS, SYS_TABLE};
 
@@ -43,6 +44,7 @@ use vow_ir::{Extent, Program, Row, SysArg, SysOp, CONSTANTS, SECRET_WORDS, SYS_T
 pub(crate) enum Os {
     Linux,
     Mac,
+    Windows,
 }
 
 /// The memory grows by multiples of this, which is a multiple of the size of a page.
@@ -155,6 +157,8 @@ pub(crate) struct Runtime {
     pub(crate) foreign: a64c::Foreign,
     /// Where the bytes are that the stack of each thread but the first needs, or 0 (`stack.rs`). In a program with threads.
     pub(crate) thread_stack: Label,
+    /// On Windows.
+    pub(crate) windows: Option<Windows>,
 }
 
 /// `x` rounded up to a multiple of `to`, a power of two.
@@ -201,9 +205,14 @@ impl Runtime {
             release,
             sys,
         };
-        let imports = foreign::imports(if way.os == Os::Mac { Target::Arm64Macos } else { Target::Arm64Linux });
+        let imports = match way.os {
+            Os::Linux => foreign::imports(Target::Arm64Linux),
+            Os::Mac => foreign::imports(Target::Arm64Macos),
+            Os::Windows => arm64::no_functions(),
+        };
+        let windows = (way.os == Os::Windows).then(|| Windows::new(asm, uses, way.most_memory, way.library));
         let (shared, foreign, thread_stack) = (a64mac::Shared::new(asm), a64c::Foreign::new(asm), asm.label());
-        Runtime { way, uses: *uses, checks, anywhere: false, labels, shared, imports, foreign, thread_stack }
+        Runtime { way, uses: *uses, checks, anywhere: false, labels, shared, imports, foreign, thread_stack, windows }
     }
 
     /// The code for threads.
@@ -221,6 +230,14 @@ impl Runtime {
 
     pub(crate) fn linux(&self) -> bool {
         self.way.os == Os::Linux
+    }
+
+    pub(crate) fn mac(&self) -> bool {
+        self.way.os == Os::Mac
+    }
+
+    pub(crate) fn windows(&self) -> bool {
+        self.way.os == Os::Windows
     }
 
     /// Whether no library is loaded with the program.
@@ -247,6 +264,10 @@ impl Runtime {
 
     /// The same for one of the C library, by its name in C.
     pub(crate) fn libc(&mut self, asm: &mut Asm, name: &str) {
+        if self.windows() {
+            arm64::function_of_c(self, asm, None, name);
+            return asm.put(a64::blr(a64::X16));
+        }
         self.pointer(asm, a64::X16, None, &self.symbol(name));
         asm.put(a64::blr(a64::X16));
     }
@@ -309,6 +330,16 @@ impl Runtime {
         if self.linux() {
             return self.svc(asm, number);
         }
+        if self.windows() {
+            let name = match name {
+                "_write" => "say",
+                "_mmap" => "map",
+                "_mprotect" => "commit",
+                "__exit" => "quit",
+                _ => unreachable!("{name} has no counterpart on Windows"),
+            };
+            return arm64::call(self, asm, name);
+        }
         self.function(asm, name);
         // `mprotect` and `munmap` return an `int`, the others 64 bits; each is -1 for an error.
         if matches!(name, "_mprotect" | "_munmap") {
@@ -325,6 +356,15 @@ impl Runtime {
     pub(crate) fn exit(&mut self, asm: &mut Asm) {
         if self.uses.foreign && !self.way.library {
             // What a host does at its end can wait for a thread that waits for the lock, which this one has.
+            if self.windows() {
+                asm.put(a64::extract(false, 0, 0, 0, 8));
+                if self.uses.holds() {
+                    // As `quit` in `system.rt` does. Nothing of the program needs `x19` any more.
+                    asm.put(a64::mov(19, 0));
+                    arm64::call(self, asm, "leave_terminal");
+                    asm.put(a64::mov(0, 19));
+                }
+            }
             self.libc(asm, EXIT_OF_C);
         } else {
             self.leave(asm);
@@ -338,6 +378,8 @@ impl Runtime {
         let Call::Both(number, name) = EXIT;
         if self.linux() {
             self.svc(asm, number);
+        } else if self.windows() {
+            self.sys(asm, EXIT);
         } else {
             self.function(asm, name);
         }
@@ -399,8 +441,11 @@ impl Runtime {
         asm.put(a64::logic(Logic::And, false, 0, 0, 0, Shift::Asr, 63));
     }
 
-    /// `mprotect`
+    /// `mprotect`. On Windows: nobody can write to these pages from here on.
     pub(crate) fn protect(&mut self, asm: &mut Asm) {
+        if self.windows() {
+            return arm64::call(self, asm, "protect");
+        }
         self.sys(asm, MPROTECT);
     }
 
@@ -414,6 +459,9 @@ impl Runtime {
         if self.way.library {
             self.start_library(asm, program, data);
             return self.routines(asm, program, handler, data);
+        }
+        if self.windows() {
+            return self.start_on_windows(asm, program, main, handler, data);
         }
         if self.uses.crypt() && self.linux() {
             crypt::a64::detect(self, asm);
@@ -467,9 +515,45 @@ impl Runtime {
         self.routines(asm, program, handler, data);
     }
 
+    fn start_on_windows(&mut self, asm: &mut Asm, program: &Program, main: Label, handler: Label, data: Label) {
+        let pieces = arm64::start(self, asm, program.initial_memory());
+        if self.uses.crypt() {
+            crypt::a64::detect(self, asm);
+        }
+        if self.has_threads() {
+            a64par::single_instructions(self, asm);
+        }
+        self.put_data(asm, data, program);
+        if self.uses.secret != 0 {
+            self.draw_secret(asm);
+        }
+        if self.has_threads() {
+            a64par::start(self, asm);
+        }
+        if self.uses.foreign {
+            asm.call(self.foreign.start);
+        }
+        asm.call(main);
+        asm.jump(self.labels.abort);
+        arm64::end_of_start(self, asm, pieces);
+        self.routines(asm, program, handler, data);
+    }
+
     /// `enter` and `leave` (`library.rs`) and the function that they call once. It gives back all registers that
     /// belong to the caller. Signals are left to the program that uses the library.
     fn start_library(&mut self, asm: &mut Asm, program: &Program, data: Label) {
+        if self.windows() {
+            let pieces = arm64::start_library(self, asm, program.initial_memory());
+            self.put_data(asm, data, program);
+            if self.uses.secret != 0 {
+                self.draw_secret(asm);
+            }
+            if self.uses.crypt() {
+                crypt::a64::detect(self, asm);
+            }
+            asm.call(self.foreign.start);
+            return arm64::end_of_library_start(self, asm, pieces);
+        }
         let setup = asm.label();
         a64c::guard(self, asm, setup);
         asm.bind(setup);
@@ -506,7 +590,8 @@ impl Runtime {
     /// The code that a program calls, and its data.
     fn routines(&mut self, asm: &mut Asm, program: &Program, handler: Label, data: Label) {
         self.end(asm);
-        if !self.way.library {
+        // On Windows it is in `system.rt`.
+        if !self.way.library && !self.windows() {
             self.fault_handler(asm, handler);
         }
         self.output(asm);
@@ -525,12 +610,17 @@ impl Runtime {
         }
         if uses.holds() {
             asm.bind(self.labels.release);
-            a64proc::emit_release(self, asm);
+            if self.windows() {
+                let l = arm64::bridged(self, "sys_release");
+                asm.jump(l);
+            } else {
+                a64proc::emit_release(self, asm);
+            }
         }
         if self.has_threads() {
             a64par::routines(self, asm);
         }
-        if !self.linux() {
+        if self.mac() {
             a64mac::shared(self, asm);
         }
         let copied = &program.data[..program.data.len() - usize::from(program.constants().is_some())];
@@ -752,7 +842,7 @@ impl Runtime {
     }
 
     /// The size of the memory is `size` from here on. Destroys `x10`.
-    fn set_size(&self, asm: &mut Asm, size: u8) {
+    pub(crate) fn set_size(&self, asm: &mut Asm, size: u8) {
         asm.put(store(Mem::X, size, MEMORY, SIZE));
         asm.add_imm(10, size, -7);
         asm.put(store(Mem::X, 10, MEMORY, SIZE_7));
@@ -769,7 +859,11 @@ impl Runtime {
             let from = asm.label();
             // On Linux the kernel may have any of these sizes, and what is moved is gone where it was: the tables of a file that uses
             // libraries are behind the code.
-            let page = if self.linux() { 1 << 16 } else { 1 << 14 };
+            let page = match self.way.os {
+                Os::Linux => 1 << 16,
+                Os::Mac => 1 << 14,
+                Os::Windows => 1 << 12,
+            };
             asm.pages(from, page, bytes, self.linux() && self.uses.foreign);
             self.map_constants(asm, from, bytes.len() as u64, page);
         }
@@ -794,7 +888,7 @@ impl Runtime {
             self.svc(asm, 216);
             asm.put(a64::cmp(0, 21));
             asm.jump_if(Cc::Eq, done);
-        } else {
+        } else if self.mac() {
             // A library may have been put together by a linker that knows nothing of pages.
             asm.mov_imm(9, page as i64 - 1);
             asm.put(a64::logic(Logic::And, false, 9, 20, 9, Shift::Lsl, 0));
@@ -822,14 +916,16 @@ impl Runtime {
             asm.jump_zero(0, done);
         }
         asm.bind(copy);
-        // The place may be without pages now.
-        asm.put(mov(0, 21));
-        asm.mov_imm(1, size);
-        asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
-        asm.mov_imm(3, if self.linux() { 0x32 } else { 0x1012 }); // MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE
-        asm.mov_imm(4, -1);
-        asm.mov_imm(5, 0);
-        self.sys(asm, MMAP);
+        if !self.windows() {
+            // The place may be without pages now.
+            asm.put(mov(0, 21));
+            asm.mov_imm(1, size);
+            asm.mov_imm(2, 3); // PROT_READ | PROT_WRITE
+            asm.mov_imm(3, if self.linux() { 0x32 } else { 0x1012 }); // MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE
+            asm.mov_imm(4, -1);
+            asm.mov_imm(5, 0);
+            self.sys(asm, MMAP);
+        }
         // Whole words: behind the last byte there are zeros up to the end of the page.
         asm.mov_imm(12, bytes.next_multiple_of(8) as i64);
         asm.bind(word);
@@ -857,6 +953,10 @@ impl Runtime {
             // getrandom(.., .., 0): all of so few bytes, or an error.
             asm.mov_imm(2, 0);
             self.svc(asm, 278);
+            asm.put(a64::cmp_imm(0, bytes as u64));
+        } else if self.windows() {
+            asm.mov_imm(2, 0);
+            arm64::call(self, asm, "sys_getrandom");
             asm.put(a64::cmp_imm(0, bytes as u64));
         } else {
             self.checked(asm, "_getentropy");
@@ -903,7 +1003,13 @@ impl Runtime {
             }
             asm.bind(self.labels.fault);
             self.flush_last(asm, false);
-            asm.put(a64::UDF);
+            if self.windows() && self.is_library() {
+                // As `emit_stop` of `x86rt.rs`: nobody is asked before the process ends.
+                asm.mov_imm(0, 7);
+                asm.put(a64::FAST_FAIL);
+            } else {
+                asm.put(a64::UDF);
+            }
         }
         if self.checks {
             asm.bind(self.labels.no_divisor);
@@ -912,6 +1018,8 @@ impl Runtime {
                 self.svc(asm, 172); // getpid
                 asm.mov_imm(1, SIGFPE);
                 self.svc(asm, 129); // kill
+            } else if self.windows() {
+                arm64::call(self, asm, "divided");
             } else {
                 asm.mov_imm(0, SIGFPE);
                 self.function(asm, "_raise");
@@ -1113,6 +1221,8 @@ impl Runtime {
             asm.mov_imm(2, 0);
             asm.mov_imm(3, 0);
             self.svc(asm, 73); // ppoll
+        } else if self.windows() {
+            arm64::call(self, asm, "pause");
         } else {
             asm.mov_imm(2, -1);
             self.function(asm, "_poll");
@@ -1190,6 +1300,9 @@ impl Runtime {
             asm.add_imm(2, SP, 32);
             self.svc(asm, 29);
             asm.put(a64::cmp_imm(0, 0));
+        } else if self.windows() {
+            arm64::call(self, asm, "terminal");
+            asm.put(a64::cmp_imm(0, 0));
         } else {
             self.function(asm, "_isatty");
             asm.put(a64::extract(false, 0, 0, 0, 32));
@@ -1246,7 +1359,7 @@ impl Runtime {
         asm.put(pair(false, LR, ZR, SP, -16, Step::Before));
         if self.has_threads() {
             // The functions of libSystem take locks.
-            a64par::probe(asm);
+            a64par::probe(self, asm);
         }
         if !row.quiet && self.uses.prints() {
             let nothing = asm.label();
@@ -1295,6 +1408,8 @@ impl Runtime {
             crypt::a64::operation(self, asm, row.op);
         } else if self.linux() {
             self.linux_operation(asm, row.op);
+        } else if self.windows() {
+            arm64::operation(self, asm, row);
         } else {
             a64mac::operation(self, asm, row.op);
         }
@@ -1477,9 +1592,14 @@ impl Runtime {
         BYTES + if self.uses.prints() { BUFFER as u64 } else { 0 }
     }
 
+    /// Where the state of `system.rt` is, on Windows, where no handler needs a stack.
+    pub(crate) fn system_state(&self) -> u64 {
+        self.handler_stack()
+    }
+
     /// Where the state of `a64c.rs` is, behind everything else.
     pub(crate) fn foreign_state(&self) -> u64 {
-        self.handler_stack() + HANDLER_STACK as u64
+        self.handler_stack() + self.windows.as_ref().map_or(HANDLER_STACK as u64, |w| w.state)
     }
 
     /// The whole executable: `asm` has all code. `Err`: this is more than `most` bytes.
@@ -1492,6 +1612,9 @@ impl Runtime {
         let state = self.foreign_state() + self.foreign.state();
         if 8 * self.imports.functions.len() as u64 + elfdyn::dynamic_size(&self.imports) > POINTERS || self.imports.libraries.len() > 200 {
             return Err(BackendError::limit(format!("the program uses more than {} functions of C", POINTERS / 8)));
+        }
+        if self.windows() {
+            return arm64::finish(self, asm, most, need, state, library);
         }
         if let Some(library) = library {
             return self.finish_library(asm, most, state, library);
@@ -1520,6 +1643,7 @@ impl Runtime {
                 let code = asm.finish_with(macho::code_address(libraries), most, |size| macho::data_address(libraries, size), &[])?.code;
                 Ok(macho::executable(&code, &self.imports, state, need.for_main()))
             }
+            Os::Windows => unreachable!("it is done"),
         }
     }
 

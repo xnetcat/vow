@@ -1,6 +1,6 @@
 //! The locks of files in `system.rt`, compared with those of `fcntl`, on the rules of `LockFileEx`.
 
-use super::eval::{Machine, Memory};
+use super::eval::{translated, Machine, Memory};
 use super::lang::{Has, Module};
 use std::cell::RefCell;
 
@@ -193,4 +193,10 @@ fn locks_that_are_none() {
         assert_eq!(set(both, READ, first, count), want, "{first} {count}");
     }
     assert!(locks.borrow().contains(&(70, 10, 11, false)));
+}
+
+/// The tests above, with the translation to ARM64.
+pub(super) fn on_arm64() {
+    let all: &[fn()] = &[the_locks_of_linux, a_lock_that_is_lost, locks_that_are_none];
+    all.iter().for_each(translated);
 }

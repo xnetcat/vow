@@ -40,9 +40,10 @@ To try Vow without installing it, use the [playground](https://xnetcat.github.io
 | Linux on ARM64 | `vow-aarch64-unknown-linux-musl.tar.gz` | any distribution |
 | macOS on Apple processors | `vow-aarch64-apple-darwin.tar.gz` | from macOS 11 |
 | macOS on Intel processors | `vow-x86_64-apple-darwin.tar.gz` | from macOS 11; a program can use 32 GiB of memory at most |
-| Windows on x86-64 | `vow-x86_64-pc-windows-msvc.tar.gz` | from Windows 10, version 1809; on ARM64 from Windows 11, which runs programs for x86-64 |
+| Windows on x86-64 | `vow-x86_64-pc-windows-msvc.tar.gz` | from Windows 10, version 1809 |
+| Windows on ARM64 | `vow-aarch64-pc-windows-msvc.tar.gz` | Windows 11; releases up to 0.3.1 do not have it, and `install.ps1` takes the one for x86-64 there, which Windows 11 runs, too |
 
-On Windows a program cannot call C and has no windows of its own yet ([the list](internals/windows.md#what-is-missing)).
+On Windows a program has no windows of its own yet ([the list](internals/windows.md#what-is-missing)).
 
 ## Other ways
 

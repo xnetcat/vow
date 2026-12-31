@@ -84,6 +84,7 @@ dll kernel32 {
   u32 GetProcessAffinityMask(process, own, all);
   u32 GetActiveProcessorCount(group);
   u64 CreateThread(security, stack, start, argument, flags, number);
+  u32 IsProcessorFeaturePresent(number);
   u32 TlsAlloc();
   u32 TlsSetValue(slot, value);
   u32 SetHandleInformation(handle, mask, flags);
@@ -304,6 +305,12 @@ fn fault(info) {
   if code == ACCESS_VIOLATION { flush_held(); }
   if TERMINAL { leave_terminal(); }
   TerminateProcess(GetCurrentProcess(), code);
+}
+
+// On ARM64, where a division by zero gives 0: the program ends as x86-64 would end it. What it held back is written out before.
+fn divided() {
+  if TERMINAL { leave_terminal(); }
+  TerminateProcess(GetCurrentProcess(), 0xC0000094);
 }
 
 // An exception of C, or a `longjmp` in it, has got to a function of the program that called C, whose frames nothing would take apart.
@@ -2712,11 +2719,11 @@ state random[8];
 // numbers does not load the library.
 fn sys_getrandom(to, count, flags) {
   if below(7, flags) { return -EINVAL; }
-  let f = u64[random];
+  let f = shared u64[random];
   if f == 0 {
     f = found(L"bcryptprimitives.dll", "ProcessPrng");
     if f == 0 { return -EIO; }
-    u64[random] = f;
+    shared u64[random] = f;
   }
   if !(invoke(f, to, count) & 0xFFFFFFFF) { return -EIO; }
   return count;
@@ -2731,6 +2738,20 @@ fn found(library, name) {
 
 // ---------------------------------------------------------------------------------------
 // Threads
+
+// On ARM64, whose code has the address of the block in a register: what a new thread does first.
+fn begin_thread() {
+  keep_stack(0x10000);
+}
+
+// On ARM64: what the processor has beyond the first ARMv8, in the bits in which Linux says it (`AT_HWCAP`).
+fn features() {
+  let has = 0;
+  if IsProcessorFeaturePresent(30) { has = 0x78; }                 // AES and PMULL, SHA-1, SHA-256
+  if IsProcessorFeaturePresent(34) { has = has | 0x100; }          // atomic instructions
+  if IsProcessorFeaturePresent(65) { has = has | 0x200000; }       // SHA-512
+  return has;
+}
 
 // The page with the state of the runtime, right below the memory, says where a thread has the address of its block.
 fn own_block(block) {
@@ -2833,6 +2854,8 @@ fn hear_signals() {
 
 // Windows calls this on a thread of its own.
 fn on_signal(event) {
+  // It has 32 bits, and nobody says what the others of the register are.
+  if ARM64 { event = event & 0xFFFFFFFF; }
   let signal = 15;
   if event < 2 { signal = 2; }
   if !raise(signal) {
@@ -3407,7 +3430,7 @@ fn create(c, d, room, variables, handles, how) {
   u64[c + PROCESS] = u64[made];
   u64[c + JOB] = u64[job];
   u32[c + HOW] = how;
-  u32[c + PID] = u32[made + 16];
+  shared u32[c + PID] = u32[made + 16];
   ReleaseSRWLockExclusive(family);
   let_go(c);
   return u32[made + 16];
@@ -3483,7 +3506,8 @@ fn sys_wait(pid, to, options, zero) {
     let some = 0;
     let k = 0;
     while k < CHILDREN {
-      let who = i32[children + ENTRY * k + PID];
+      // What `create` wrote before it is there, too: `in_group` looks at it without the lock.
+      let who = shared i32[children + ENTRY * k + PID];
       if who > 0 && in_group(children + ENTRY * k, pid) {
         let c = child_with(who);
         if c {
@@ -4359,10 +4383,10 @@ const STOPPED = 0x20000000;       // in the flags
 state started[8];
 
 fn start_sockets() {
-  if u32[started] == 0 {
+  if shared u32[started] == 0 {
     let info[512];
     WSAStartup(0x202, info);
-    u32[started] = 1;
+    shared u32[started] = 1;
   }
 }
 

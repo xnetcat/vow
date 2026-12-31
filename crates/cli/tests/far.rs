@@ -157,7 +157,7 @@ fn archive(dir: &Path, version: &str) -> Vec<u8> {
 fn says(what: &str) -> Vec<u8> {
     let text = format!("proc main() {{ print_line(\"{what}\") }}\n");
     let checked = vow_cli::check_program(vow_cli::new_checker(true, false), "p.vow", &text);
-    let exe = vow_cli::build(&checked, vow_cli::Target::WindowsX86_64, &vow_backend::Options::default());
+    let exe = vow_cli::build(&checked, vow_cli::Target::host().expect("a target"), &vow_backend::Options::default());
     exe.unwrap_or_else(|d| panic!("{d:?}"))
 }
 

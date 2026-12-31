@@ -154,7 +154,7 @@ hundred thousand.
 
 A program calls the C library and others with `extern "C"`, and `vow build --emit` makes a library for C ([FFI](FFI.md)).
 
-Missing: inline assembly, pointer arithmetic, unsigned numbers of 128 bits, calls of C on Windows. The compiler finds what valgrind and
+Missing: inline assembly, pointer arithmetic, unsigned numbers of 128 bits. The compiler finds what valgrind and
 the sanitizers find, except an overflow that only makes a number wrong ([Safety](../bench/safety/README.md)).
 
 ## Blood
@@ -179,5 +179,5 @@ is that Vow proves an index and a divisor where Blood traps at run time.
 | Tests | `test "name" (seed: u64, mut random: std.Tape) { assert .. }` | `proc test.name(n: i64) -> Bool { .. }`; the values are made from the types |
 | Names | `namespace shop.cart`, no imports | `import "cart.vow";`, names such as `cart.total` |
 
-Missing: assignment, methods, operators on other integers than `i64`, `defer`, and on Windows, windows and calls of C. SQL is in the library ([Databases](DATABASES.md)). The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
+Missing: assignment, methods, operators on other integers than `i64`, `defer`, and windows on Windows. SQL is in the library ([Databases](DATABASES.md)). The [benchmarks](../bench/RESULTS.md) compare Vow with C and Rust,
 not with Blood.

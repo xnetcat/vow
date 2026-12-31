@@ -28,6 +28,8 @@
 
 use crate::BackendError;
 
+mod names;
+
 pub(crate) mod neon;
 
 /// The zero register, as the operand of most instructions.
@@ -674,6 +676,8 @@ pub(crate) const RET: u32 = 0xD65F_0000 | (LR as u32) << 5;
 pub(crate) const NOP: u32 = 0xD503_201F;
 /// Never an instruction: the program is ended by `SIGILL`.
 pub(crate) const UDF: u32 = 0;
+/// `brk #0xF003`, with which a program for Windows ends at once. `x0` says why.
+pub(crate) const FAST_FAIL: u32 = 0xD43E_0060;
 
 /// `svc #0`
 pub(crate) const SVC: u32 = 0xD400_0001;
@@ -1125,6 +1129,7 @@ impl Asm {
         data: impl FnOnce(u64) -> u64,
         labels: &[Label],
     ) -> Result<Finished, BackendError> {
+        self.leaves_the_system_alone(self.words.len())?;
         self.put_pool();
         let too_large = || BackendError::limit("the program exceeds the code size limit");
         if self.len() > most {

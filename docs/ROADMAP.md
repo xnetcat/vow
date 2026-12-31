@@ -81,9 +81,7 @@ links. The order within a part is not a schedule. Times compared with other lang
 
 ## Targets
 
-- **Windows** ([`internals/windows.md`](internals/windows.md)): there is no target for ARM64: `x28` or another register would have to hold the start of
-  the memory, and `system.rt` a second translation. Windows 11 on ARM64 runs the programs for x86-64
-  ([what else is missing](internals/windows.md#what-is-missing)).
+- **Windows** ([`internals/windows.md`](internals/windows.md)): [what is missing there](internals/windows.md#what-is-missing).
 - **No BSD.** It needs WebAssembly and a host. FreeBSD has its own numbers, structs and errors of system calls and no futex, so it needs a
   translation as macOS has (`a64mac.rs`), and a machine for the tests: GitHub has none.
 - **Libraries for C** ([`FFI.md`](FFI.md#calling-vow-from-c)) start no threads, and there are none for Intel Macs. Several threads of C can call one, and it runs one at a time.

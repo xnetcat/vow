@@ -195,20 +195,9 @@ pub(crate) fn made(asm: &mut Asm, k: usize) -> Option<(String, Label)> {
     used(asm).made.get(k).cloned()
 }
 
-/// What `bind` in `system.rt` reads: every library that has functions here, each with their places in the table.
+/// What `bind` in `system.rt` reads.
 pub(crate) fn list_of_functions(asm: &mut Asm) -> Vec<u8> {
-    let f = used(asm);
-    let mut out = Vec::new();
-    for (l, library) in f.imports.libraries.iter().enumerate() {
-        out.extend(library.bytes().chain([0]));
-        for (k, (_, name)) in f.imports.functions.iter().enumerate().filter(|(_, (of, _))| *of == l) {
-            out.extend((k as u16 + 1).to_le_bytes());
-            out.extend(name.bytes().chain([0]));
-        }
-        out.extend([0; 2]);
-    }
-    out.push(0);
-    out
+    x86win::list_of(&used(asm).imports)
 }
 
 /// At the start, in a program of `x86.rs` that has threads or is a library: from now on the state has what it knows of the memory.
