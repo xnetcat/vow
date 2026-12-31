@@ -102,6 +102,7 @@ use vow_ir::{
 use vow_kernel::{pretty, Binding, Env};
 
 pub use blame::explain_levels;
+pub use compile::{replacements, Replacement};
 pub use component::{resources, Resource, World};
 pub use cross::Part;
 pub use host::{interface, Condition, ExportSig, HostType, Interface, STR_DROP as HOST_STR_DROP, STR_NEW as HOST_STR_NEW};

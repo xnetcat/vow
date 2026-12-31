@@ -1743,6 +1743,7 @@ Without `compile` this program would need a place on the stack for each of the t
 - One `f` can have one such lemma. A second one is `E3070`. If `g` has one, too, the last function in the row is called.
 - `g` must not call `f` while it runs, itself or through others: that call would be one of `g` again. This is `E3070`. The types, proofs and `ghost` values of
   `g`, such as the invariant of a loop, may name `f`.
+- `vow check` lists every function that is replaced, with the lemma (10).
 - If no sum of `f` can end the program, then none of `g` may, or it is `E3072`: write `+%` in `g`, or prove that its sums fit. A sum, difference or product can end the
   program if it has a test when it runs (5.13), in the function or in one that it calls. Both functions are taken as they are written, also if a function that they call is
   replaced. What a function does that is given to them as an argument does not count. An instance
@@ -2913,7 +2914,18 @@ ok: 204 declarations, 0 reused from cache, 204 re-checked by the second checker;
 export fn area(w: i64, h: i64) -> i64
 ```
 
-With `--json` they are in `exports`, each as `{"name": .., "says": ..}`, and what was not compared is in `unread` as
+Below it are the functions of C that are assumed to do what a declaration says ([`FFI.md`](FFI.md)), and those that a `compile fn` replaces (5.15), for the
+program and for each package: the function, the one that runs, and the lemma.
+
+```text
+replaced by `compile fn` of the program: 1 function
+  sum runs as sum.fast (sum.fast_is)
+```
+
+With `--json` they are in `replaced`, each as `{"package", "name", "runs", "lemma", "file", "line"}`. `package` is `""` for the files of a program without a
+`vow.pkg`. Those of the parts of the library that the program loads have `"std"` there; the text leaves them out.
+
+With `--json` the exported functions are in `exports`, each as `{"name": .., "says": ..}`, and what was not compared is in `unread` as
 `{"name": .., "why": ..}`.
 
 ### `vow check --ends`

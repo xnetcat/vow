@@ -721,6 +721,8 @@ pub struct Checked {
     /// What the dependencies make the program assume: their axioms (also in
     /// [`Checked::axioms`]) and `extern proc`s, by package, sorted by name.
     pub packages: Vec<PackageAssumptions>,
+    /// What runs instead of what, by a `compile fn`. Empty when something is wrong with the program.
+    pub replaced: Vec<vow_lower::Replacement>,
     /// What `derive` made in the user's files.
     pub derived: HashSet<vow_core::Name>,
     /// Where the code that is made of the program is kept, and looked for first.
@@ -986,6 +988,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
     if diags.is_empty() {
         diags.extend(check_whole(checker.env(), &own_files, &package_of, window));
     }
+    let replaced = if diags.is_empty() { vow_lower::replacements(checker.env(), &package_of) } else { Vec::new() };
     let (axioms, laws) = axioms_used(checker.env(), &own);
     let packages = packages.into_values().collect();
     Checked {
@@ -998,6 +1001,7 @@ fn check_parsed(mut checker: Box<dyn DeclChecker>, parsed: Parsed) -> Checked {
         user_decls: user_decls(own),
         own_files,
         packages,
+        replaced,
         derived: made,
         made_by,
         foreign,
