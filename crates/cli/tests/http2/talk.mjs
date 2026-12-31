@@ -909,7 +909,12 @@ if (parts.includes("away")) {
       let k = 0, first = false, t;
       const r = await hand(slowly.port, [...wide, start(1), frame(0, 0, 1, Buffer.from("a"))], {
         ...more, enough: upTo(1, 3),
-        then: (x, c) => { if (x.kind === 3 && x.id === 1) first = k < f.length; waited((c) => { t = setTimeout(() => { t = setInterval(() => { if (k < f.length) c.write(f.subarray(k, ++k)); else clearInterval(t); }, 1600 / f.length); }, 1200); })(x, c); },
+        then: (x, c) => { if (x.kind === 3 && x.id === 1) first = k < f.length; waited((c) => { t = setTimeout(() => { const from = performance.now(); t = setInterval(() => {
+          // All of it takes 1.6 s, also where each pause is longer than it should be.
+          const due = Math.min(f.length, Math.ceil((performance.now() - from) / 1600 * f.length));
+          if (k < due) c.write(f.subarray(k, k = due));
+          if (k === f.length) clearInterval(t);
+        }, 1600 / f.length); }, 1200); })(x, c); },
       });
       clearInterval(t);
       return [r.why === "enough" && texts(r, 1) === late && first && goodbye(r) === undefined, [r.why, ended(r), texts(r, 1), first, goodbye(r)]];
