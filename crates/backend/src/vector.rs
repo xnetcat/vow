@@ -616,7 +616,6 @@ impl Front {
         all.map_or(Op::I(c), |a| self.bin(BinOp::Add, a, Op::I(c)))
     }
 
-    /// Goes on only if `c` holds; `None` if it never does.
     /// A constant in a register, for those that an instruction has no room for.
     fn constant(&mut self, val: i64) -> Op {
         let dst = self.fresh();
@@ -624,6 +623,7 @@ impl Front {
         Op::V(dst)
     }
 
+    /// Goes on only if `c` holds; `None` if it never does.
     fn test(&mut self, c: Cond) -> Option<()> {
         match c.known() {
             Some(true) => {}

@@ -896,7 +896,10 @@ impl Decoder<'_, '_> {
                 if op == 0xC4 {
                     self.read(rm, 2);
                 } else {
-                    let narrow = matches!(op, 0x12 | 0x16) || matches!(op, 0x51..=0x5F) && matches!(x.pp, 2 | 3) || op == 0x5A && x.pp == 0;
+                    // `movddup` of 32 bytes reads them all, and 0x5B, the conversions of whole registers, has no form for one number.
+                    let narrow = matches!(op, 0x12 | 0x16) && !x.wide
+                        || matches!(op, 0x51..=0x5A | 0x5C..=0x5F) && matches!(x.pp, 2 | 3)
+                        || op == 0x5A && x.pp == 0;
                     self.wide_read(rm, if narrow { one(8, x.pp).max(if op == 0x12 { 8 } else { 4 }) } else { all });
                 }
                 // What such an instruction leaves of its result counts as read, but for scalars that take one operand: they

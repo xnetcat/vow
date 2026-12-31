@@ -79,8 +79,8 @@ Nanoseconds for one, on the same machine as above:
 | product of two matrices | 13.1 | 4.4 | 1.6 |
 
 It is done where it is estimated to pay: two floats that come from different places first have to be put
-into one register. Four at a time also needs a second copy of the function, for processors with AVX2, and has to save more
-than choosing between the copies costs. ARM64 and WebAssembly have registers of 16 bytes, so there it stays at two.
+into one register. Four numbers of 8 bytes at a time also need a second copy of the function, for processors with AVX2, and have to save more
+than choosing between the copies costs. ARM64 and WebAssembly have registers of 16 bytes, so there it stays at two of them.
 
 A loop that is entered with constants and ends after a few turns is written out, one turn after the
 other, if that gives at most about 500 instructions; loops inside it too. The turns can then be pairs of

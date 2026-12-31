@@ -47,6 +47,10 @@ counter round, run no turn at all) it still does itself. What has to be shown is
 of the steps, takes the lanes out one after the other, and does each turn's steps with scalar instructions on a scalar variable. A step under a condition is a
 choice between the old and the new value. So the same operations run in the same order as in the scalar loop, and a NaN or a `-0.0` goes the same way.
 
+A step on `f32` is a step on `float` that is rounded. It becomes one instruction for binary32, without a rounding, only if the running value is a number of binary32 in
+front of the loop and after the steps of every path through the turn. If one path leaves it unrounded, or it begins as any other `float`, the roundings stay where
+the program has them (`links` in `graph.rs`).
+
 This pays only if the rest of the turn takes longer than the steps, which wait for each other in both loops. `in_order` in
 `vector.rs` estimates the cycles of both and wants a clear gain. `sum +. a[i]`, `sum +. a[i] *. b[i]` and the like stay scalar for that reason.
 
@@ -59,6 +63,10 @@ of floats do not trap, so a divisor of 0 in a turn that does not divide does no 
 An operand that nothing is known about is compared with these limits: once in front of the loop if it stays the same, else in each round (`Vop::LeaveAny`, with
 AVX2 and in WebAssembly). If one is too large, the vector loop ends before the round has written anything, and the scalar loop goes on. Because the first number may be such a one, the loop
 has to be long enough that what stands in front is less than about a sixteenth of it.
+
+After the first number that is too large the scalar loop does all the rest, so the vector loop is not tried again. A short loop with such numbers in it still loses:
+`sum +% a[i] / 1000` with every second number above 2^50 takes 0.70 ns instead of 0.35 for each of 40 numbers and 0.82 instead of 0.39 for each of 70. From 200 numbers on it takes
+as long as without the vector loop. The scalar loop has the same instructions in both; only its short runs are slower behind the test.
 
 A multiplication by a constant with the upper half of a product (what a scalar division by a constant is) takes about 20 instructions for four lanes, because AVX2 has only products
 of 32 bits. So constants go through floats too, with the test.
