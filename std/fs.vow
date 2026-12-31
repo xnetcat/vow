@@ -6,6 +6,7 @@
 
 import "std/io.vow";
 import "std/path.vow";
+import "std/winpath.vow";
 
 // ----- Paths -----
 
@@ -660,16 +661,7 @@ proc fs.create_dir(ref path: Str) -> io.Done {
 
 // The end of the disk or the machine with which a path from the root on begins on Windows: 2 for `C:/a`, and for `\\server/share/a` the last
 // `/`. 0 for any other path, and so for all that `fs.current_dir` and `fs.real_path` give elsewhere.
-fn fs.disk_end(ref p: Str) -> i64 {
-  if path.has_disk(p) {
-    2
-  } else if text.starts_with(p, "\\\\") {
-    let n = Str.len(p);
-    option.or(text.find_byte(p, '/', option.or(text.find_byte(p, '/', 2), n) + 1), n)
-  } else {
-    0
-  }
-}
+fn fs.disk_end(ref p: Str) -> i64 { winpath.disk_end(p) }
 
 // The directory in which the program runs, from the root on and without links. It comes from the system and not from the variable `PWD`,
 // which whoever started the program may have left as it was. On Windows it begins with the disk, as in `C:/a`, or with the machine, as in
@@ -696,7 +688,8 @@ proc fs.current_dir() -> io.Text {
   }
 }
 
-// Whether paths from the root on begin with a disk or a machine here, as `fs.current_dir` says: on Windows.
+// Whether paths from the root on begin with a disk or a machine here, as `fs.current_dir` says: on Windows. Where that has no answer the system says
+// it by what it answers to a name with a `:` in it, which only Windows has none for. Nothing is in `/dev/null` elsewhere, so nobody can put a file there.
 proc fs.has_disks() -> Bool {
   match fs.current_dir() {
     ok(dir) => {
@@ -704,7 +697,10 @@ proc fs.has_disks() -> Bool {
       Str.drop(dir);
       has
     },
-    error(code) => false,
+    error(_) => match fs.metadata("/dev/null/a:b") {
+      ok(_, _, _, _) => false,
+      error(code) => code == io.invalid(),
+    },
   }
 }
 
@@ -736,53 +732,55 @@ proc fs.read_link(ref path: Str) -> io.Text {
   }
 }
 
-// `r` and `p` from byte `i` on, with a `/` for each `\`.
-fn fs.turned(ref p: Str, i: i64, r: Str) -> Str where 0 <= i decreases Str.len(p) - i {
-  if i < Str.len(p) {
-    fs.turned(p, i + 1, text.push_byte(r, if p[i] == '\\' { '/' } else { p[i] }))
-  } else {
-    r
-  }
-}
-
-// `p`, which Windows wrote, with `/` between the names and without a `\\?\` in front that says nothing. `\\server` keeps its two.
-fn fs.with_slashes(p: Str) -> Str {
-  let q = if text.starts_with(p, "\\\\") { fs.turned(p, 2, "\\\\") } else { fs.turned(p, 0, "") };
-  let _ = Str.drop(p);
-  let n = Str.len(q);
-  if text.starts_with(q, "\\\\?/UNC/") {
-    let r = text.append_range("\\\\", q, 8, n);
-    let _ = Str.drop(q);
-    r
-  } else if text.starts_with(q, "\\\\?/") {
-    let r = text.slice(q, 4, n);
-    // Before anything but a disk it says where to look.
-    if path.has_disk(r) {
-      let _ = Str.drop(q);
-      r
-    } else {
-      let _ = Str.drop(r);
-      q
-    }
-  } else {
-    q
-  }
-}
-
 // A path that did not come from this library, such as an argument or a variable, as the library writes paths. On Windows `src\a` is `src/a`, `\\?\C:\a` is
 // `C:/a` and `\\server\share\a` is `\\server/share/a`, so that `std/path.vow` finds the names in it. Elsewhere it is `p`, since a `\` is a character of a name.
 // `fs.open` and all others take both forms.
-proc fs.from_system(p: Str) -> Str { if fs.has_disks() { fs.with_slashes(p) } else { p } }
+proc fs.from_system(p: Str) -> Str {
+  if fs.has_disks() {
+    let r = winpath.slashes(p);
+    Str.drop(p);
+    r
+  } else {
+    p
+  }
+}
+
+// The functions of `std/path.vow` and of `std/winpath.vow`, by the system on which the program runs: for names of files here, from an argument, a
+// setting or a user. On Windows they know disks, machines and `\`, and elsewhere they are those of `std/path.vow`. For a name that means the same
+// on every system, as in an archive or on a page, ask `std/path.vow`.
+
+// Whether `p` means the same place wherever the program runs: `/a`, but on Windows only `C:\a` and `\\server\share\a`, not `/a` or `C:a`.
+proc fs.is_absolute(ref p: Str) -> Bool {
+  if fs.has_disks() { winpath.is_absolute(p) } else { path.is_absolute(p) }
+}
+
+// The shortest path that means the same, by its text alone.
+proc fs.normal(ref p: Str) -> Str {
+  if fs.has_disks() { winpath.normal(p) } else { path.normal(p) }
+}
+
+// What `p` means in the directory `dir`: `p` itself if it is absolute.
+proc fs.resolve(ref dir: Str, ref p: Str) -> Str {
+  if fs.has_disks() { winpath.resolve(dir, p) } else { path.resolve(dir, p) }
+}
+
+// The last name: `c.txt` of `/a/c.txt`, and on Windows of `C:\a\c.txt`, too.
+proc fs.name(ref p: Str) -> Str { if fs.has_disks() { winpath.name(p) } else { path.name(p) } }
+
+// All before the last name: `/a` of `/a/c.txt`, and `C:/a` of `C:\a\c.txt` on Windows.
+proc fs.parent(ref p: Str) -> Str {
+  if fs.has_disks() { winpath.parent(p) } else { path.parent(p) }
+}
+
+// The way from the directory `from` to `to`, or none, as between two disks. On Windows large and small letters from A to Z are the same.
+proc fs.relative(ref from: Str, ref to: Str) -> option.Owned(Str) {
+  if fs.has_disks() { winpath.relative(from, to) } else { path.relative(from, to) }
+}
 
 // `p` as Windows reads it: `a/..` is nothing, whatever `a` is.
 fn fs.for_windows(p: Str) -> Str {
-  let r = fs.with_slashes(p);
-  let end = fs.disk_end(r);
-  let names = text.slice(r, end, Str.len(r));
-  let clean = path.normal(names);
-  let _ = Str.drop(names);
-  let r = Str.concat(text.truncate(r, end), clean);
-  let _ = Str.drop(clean);
+  let r = winpath.normal(p);
+  let _ = Str.drop(p);
   r
 }
 

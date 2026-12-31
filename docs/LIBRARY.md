@@ -1641,7 +1641,8 @@ proc main() -> i64 {
 
 ### `std/path.vow`
 
-Names of files as text; nothing here looks at the disk.
+Names of files as text; nothing here looks at the disk. `/` stands between the names, on every system: use it for names that mean the same everywhere, as in an archive or on a page. For files that a
+program opens, `fs.resolve`, `fs.name` and the others of [`std/fs.vow`](IO.md) read a name as the system does, on Windows with [`std/winpath.vow`](#stdwinpathvow).
 
 | Function | What it does |
 |---|---|
@@ -1664,6 +1665,43 @@ proc serve(ref name: Str) {
 proc main() {
   serve("./x/../a.txt");
   serve("x/../../secret");
+}
+```
+
+### `std/winpath.vow`
+
+Names of files as Windows reads them: with a disk, a machine, `\` and `/`. It is the same on every system, so a server on Linux can take a name from Windows apart, and what comes out has `/` between the names.
+
+| Function | What it does |
+|---|---|
+| `winpath.is_absolute(p)` | Whether `p` has a disk or a machine and begins at its root: `C:\a`, `\\server\share\a`. `\a` and `C:a` do not: what they mean depends on where the program is. |
+| `winpath.normal(p)` | The shortest path that means the same: `C:/b` for `C:\a\..\b\`. |
+| `winpath.join(dir, name)`, `winpath.resolve(dir, p)` | As in `std/path.vow`. In `C:\w`, `\a` is `C:/a`, `C:a` is `C:/w/a`, and `D:\a` is `D:/a`. |
+| `winpath.name(p)`, `winpath.parent(p)` | `c.txt` and `C:/a` of `C:\a\c.txt`. |
+| `winpath.relative(from, to)` | The way from one directory to another. None between two disks. Letters from A to Z are the same large and small. |
+| `winpath.slashes(p)` | `p` with `/` for each `\`, without a `\\?\` in front that says nothing, and with one `/` between a machine and its share. |
+
+Node (`win32` of its module `path`) and `ntpath` of Python read some names in another way:
+
+| | here | Node and Python |
+|---|---|---|
+| `//server/share/a` | `/server/share/a`, on the disk of the program: only two `\` begin a machine, as for `fs.open` | on the machine `server` |
+| `winpath.join(dir, name)` with `C:\x` or `\x` as `name` | under `dir`; `winpath.resolve` leaves `dir` | Python leaves `dir` |
+| `winpath.is_absolute("\\a")` | no | Node and Python before 3.13: yes |
+| `winpath.normal("\\\\s\\t")` | `\\s/t/`, with the root | Python: `\\s\t` |
+| `winpath.normal("\\\\?\\C:\\a")` | `C:/a` | with `\\?\` |
+| `winpath.name("a\\b\\")` | `b` | Python: nothing |
+
+```vow
+import "std/winpath.vow";
+
+// prints: C:/work/notes/a.txt
+// prints: a.txt
+// prints: \\server/share/b
+proc main() {
+  print_line(winpath.resolve("C:\\work\\src", "..\\notes\\a.txt"));
+  print_line(winpath.name("C:\\work\\a.txt"));
+  print_line(winpath.normal("\\\\server\\share\\a\\..\\b"));
 }
 ```
 

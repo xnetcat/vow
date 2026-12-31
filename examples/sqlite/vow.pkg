@@ -1,4 +1,4 @@
 package notes
 version 0.1.0
 ffi
-link sqlite3 macos "/usr/lib/libsqlite3.dylib" linux "libsqlite3.so.0"
+link sqlite3 macos "/usr/lib/libsqlite3.dylib" linux "libsqlite3.so.0" windows "winsqlite3.dll"

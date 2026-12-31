@@ -68,8 +68,6 @@ pub const E_NO_LIBRARY: &str = "E4046";
 pub const E_NO_EXPORTS: &str = "E4050";
 /// `vow build --emit` of an `export` whose name cannot be one in C, or is that of another one there.
 pub const E_NAME_IN_C: &str = "E4051";
-/// A program that calls C and is built for Windows.
-pub const E_NO_C_ON_WINDOWS: &str = "E4070";
 /// A `test.` declaration that is not a `proc` returning `Bool`.
 pub const E_NOT_A_TEST: &str = "E4028";
 /// Fetching a git dependency failed.

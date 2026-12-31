@@ -64,7 +64,7 @@ macro_rules! modules {
     };
 }
 
-modules! { cookie deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort sorted map api soa cells vt tui arena }
+modules! { cookie deque heap set intset ordmap encoding url args cli row regex bigint decimal csv log path uuid semver gzip calendar md toml diff fake fake_http model search sums json zone dates cron unicode yaml msgpack cbor protobuf xml jwt rational matrix stats fft graph lru trie bloom fuzzy rrule grammar jsonrpc checksum blake3 inflate deflate lz4 snappy zstd brotli xz archive tar zip image png jpeg gif sort sorted map api soa cells vt tui arena winpath }
 
 /// A hash of more bytes than there is room for ends at once, as `sha3.shake` does: it gives no text of no bytes, and does
 /// not fill the memory first.
@@ -172,7 +172,7 @@ macro_rules! peers {
     )*};
 }
 
-peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif streams_like_one_call pieces }
+peers! { encoding_like_node encoding url_like_node url args_like_node args regex_like_node regex bigint_like_node bigint decimal_like_node decimal csv_like_node csv log_like_node log path_like_node path paths_of_windows_like_node winpath uuid_like_node uuid semver_like_node semver gzip_like_node gzip calendar_like_node calendar unicode_like_node unicode checksum_like_node checksum blake3_like_reference blake3 lz4_like_reference lz4 zstd_like_node zstd brotli_like_node brotli xz_like_liblzma xz archives_like_reference archive image_like_floating_point image png_like_reference png jpeg_like_floating_point jpeg gif_like_reference gif streams_like_one_call pieces }
 
 /// Uses of the library that its types are there to refuse: each file in `tests/std/rejected` fails with the code in its first line only.
 #[test]

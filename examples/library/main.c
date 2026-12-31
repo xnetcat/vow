@@ -1,4 +1,5 @@
 // cc main.c libseries.a -o main       (on Linux also: -lc -lpthread)
+// cl /MD main.c series.lib            (on Windows)
 #include "series.h"
 #include <stdio.h>
 #include <stdlib.h>

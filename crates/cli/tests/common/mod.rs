@@ -2,6 +2,8 @@
 //! temporary directories, and the reference pipeline through the library.
 #![allow(dead_code)]
 
+pub mod c;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
