@@ -281,6 +281,12 @@ const TRAP: &[Case] = &[
         "proc f(n: i64, m: i64) -> i64 { par let a = say(n), b = say(g(m, n)); a -% b }",
         &["proc f(n: i64, m: i64) -> i64 { let made_q = g(m, n); par let a = say(n), b = say(made_q); a -% b }"],
     ),
+    case(
+        "another computed type",
+        "fn P(n: i64) -> Type { (h: n < 3) -> n < 5 }\nfn Q(n: i64) -> Type { (h: n < 3) -> n < 7 }\n",
+        "fn f(n: i64) -> i64 { let g: P(n) = fn(h) => auto; n }",
+        &["fn f(n: i64) -> i64 { let g: Q(n) = fn(h) => auto; n }"],
+    ),
     // A name in a last arm.
     case(
         "the constructor for the name of the value",
@@ -377,6 +383,13 @@ const SAME: &[&str] = &[
     "proc f(n: i64) -> i64 { let y = q({ par let b = q(n), c = s(mk(n + 1)), d = s(mk(3) with { x = n }); b -% c -% d }); y }",
     "proc f(n: i64) -> E { par let a = q(n), c = s(mk(n) with { x = n + 1, y = 3 + e(n)? }), d = q(if n < 3 { q(n) } else { n + 1 }); E.ok(a -% c -% d) }",
     "proc f(n: i64) -> i64 { par let a = q(n), c = s(mk(n) with { x = 3 + provide O { go(x) => { let y = e(x)?; E.ok(y + 1) } } { ask(n) } }); a -% c }",
+    // A computed type of a variable is written out where it is that of a function, and its sums are not computed when the program runs.
+    "fn F(n: i64) -> Type { i64 -> i64 }
+     fn G(n: i64) -> Type { (h: 3 <= n) -> 2 <= n + 1 - 1 }
+     fn K(n: i64) -> Type { let m = n + 1; if m * m < 3 { i64 -> i64 } else { i64 } }
+     fn h(n: i64) -> i64 { let g: G(n) = if n < 9 { fn(h) => auto } else { fn(h) => auto }; let k: K(0) = fn(x: i64) => x; k(n) }
+     fn c(n: i64) -> F(n) { fn(x) => x + n }
+     proc f(n: i64) -> i64 { let g: F(n) = if n < 3 { fn(x) => x +% n } else { fn(x) => 2 }; par let a = q(n), k: F(n) = c(n); let r = loop (i: i64 = 0, l: F(n) = g) -> i64 where 0 <= i { if i < 3 { continue(i + 1, l, auto) } else { break(l(i)) } }; r +% k(a) }",
     // An old value in front of a statement that belongs to a part behind a block.
     "proc f(n: i64) -> i64 { { let h = mk(n) with { x = 1, y = 2 }; let k = mk(n) with { x = n }; h.x -% k.x } *% (mk(n) with { x = n } with { y = 4 }).y }",
 ];

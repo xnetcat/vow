@@ -1070,7 +1070,7 @@ where
             let (of, tried) = b.value();
             let same_ty = tried
                 || match (&b.ty, ty) {
-                    (Some(e), Some(ty)) => self.computed_if(false, |l| l.same(e, ty)),
+                    (Some(e), Some(ty)) => self.same_bound(e, ty, *mult, b.name),
                     (e, _) => e.is_none(),
                 };
             // No branch sees the ones before it.
@@ -1121,7 +1121,7 @@ where
                     matches!(&**val, Term::Var { idx, .. } if *idx as usize + field + 1 == l.depth)
                 };
                 let same_ty = match (&b.ty, ty) {
-                    (Some(e), Some(ty)) => l.computed_if(false, |l| l.same(e, ty)),
+                    (Some(e), Some(ty)) => l.same_bound(e, ty, Mult::Many, b.name),
                     (e, _) => e.is_none(),
                 };
                 if !is_it || !same_ty {
@@ -1267,7 +1267,7 @@ where
         for (i, v) in vars.iter().enumerate() {
             let own = i.checked_sub(outer.len());
             if let Some(e) = own.and_then(|i| types.get(i)) {
-                same = same && self.computed_if(false, |l| l.same(e, &v.ty));
+                same = same && self.same_bound(e, &v.ty, v.mult, names.get(i - outer.len()).copied().unwrap_or("_"));
             }
             match own {
                 Some(i) => self.bind(names.get(i).copied().unwrap_or("_"), Some(&v.ty)),
@@ -1485,7 +1485,7 @@ where
                 });
                 let carried_type = carried.is_none_or(|(_, ty, _)| {
                     let of = deeper(&vars[more + 1].ty, level(more + 1));
-                    of.is_some_and(|of| l.computed_if(false, |l| l.same(ty, &of)))
+                    of.is_some_and(|of| l.same_bound(ty, &of, Mult::Many, ""))
                 });
                 if !is_low || !conditions_hold || !carried_type {
                     return false;
@@ -2108,6 +2108,15 @@ where
         }
         let passed = |(i, a): (usize, &TermRef)| matches!(&**a, Term::Var { idx, .. } if *idx as usize + i + 1 == n) || found(a);
         (args.len() == n || n == 1 && args.is_empty()) && args.iter().enumerate().all(passed)
+    }
+
+    /// Whether a function whose result has the type `ty` is one for proofs or types, in which nothing is computed when the program runs (5.13).
+    pub(crate) fn is_type_of_nothing(&self, ty: &TermRef) -> bool {
+        match &**ty {
+            Term::Type { .. } | Term::Own { .. } => true,
+            Term::Pi { cod, .. } => self.is_type_of_nothing(cod),
+            _ => self.is_type_of_proof(ty),
+        }
     }
 
     /// Whether a value of the type `ty` is a proof or a function that gives one, so that nothing of it is computed.

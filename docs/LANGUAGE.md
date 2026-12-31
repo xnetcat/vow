@@ -2861,11 +2861,10 @@ Two sums or calls of a `fn` with no proc between them can stand in the other ord
 the program ends all the same; which one is named, and whether what is further right has run by then, can differ from the order of the text. Which files a file imports, and what its package says about sums, is what the loader found; the comparison takes it as given. The proof of a law is checked against the law,
 and what else its term says is not compared.
 
-A parameter whose type is computed, as `f: Op(true)` with a type function `Op`, was checked with the function type
+A parameter, a `let` or a loop variable whose type is computed, as `f: Op(true)` with a type function `Op`, was checked with the function type
 that comes out (5.5). For it the second checker computes the type from the text, and the two have to be equal by definition
 (5.4). In such a type it does not compute a `match`, an `a[i]`, or a first argument that is left out and does not follow
-from the types of the others. If the result depends on one of these, `vow check` lists the parameter as not compared; the rest of the
-statement is compared.
+from the types of the others. If the result depends on one of these, `vow check` lists it as not compared; the rest is compared.
 
 **A first argument that a call leaves out** (3.7) is not in the text. In most calls the types decide it: its parameter stands in the type of an argument, both checkers check
 that type, and another value would give another type. A refinement type hides that, because the comparison looks through it. There the comparison reads the type off the text by the rule of 3.7 and compares it, if something

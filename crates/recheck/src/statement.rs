@@ -607,6 +607,11 @@ where
         Ok(())
     }
 
+    /// The same for a variable in a body.
+    pub(crate) fn same_bound(&mut self, e: &'p Expr<'s>, t: &TermRef, mult: Mult, name: &str) -> bool {
+        self.computed_if(false, |l| l.same_binder(e, t, mult, name))
+    }
+
     /// Whether `t` is the type `e` of a parameter that is called `name`. One that exists at run time and whose type is
     /// computed has the function type that comes out (5.5).
     fn same_binder(&mut self, e: &'p Expr<'s>, t: &TermRef, mult: Mult, name: &str) -> bool {
@@ -831,7 +836,7 @@ where
                 return Ok(());
             }
         };
-        if self.body((e, body.text), &f.body, f.kind == FnKind::Proc || !self.is_type_of_proof(&f.ret)) {
+        if self.body((e, body.text), &f.body, f.kind == FnKind::Proc || !self.is_type_of_nothing(&f.ret)) {
             return Ok(());
         }
         let (mut span, mut written, mut checked) = (s.span, String::new(), String::new());
@@ -1193,7 +1198,7 @@ where
                 let Expr::Let { body, .. } = e else { return false };
                 let Term::Let { mult, ty: ty2, val: val2, run: Run::Here, body: rest, .. } = &**t else { return false };
                 let same_ty = match (ty, ty2) {
-                    (Some(ty), Some(ty2)) => self.computed_if(false, |l| l.same(ty, ty2)),
+                    (Some(ty), Some(ty2)) => self.same_bound(ty, ty2, *mult, name),
                     // The type of the value, which the second checker has compared.
                     (None, _) => true,
                     (Some(_), None) => false,
@@ -1515,7 +1520,7 @@ where
     fn lambda(&mut self, binders: &'p [Binder<'s>], body: &'p Expr<'s>, t: &TermRef) -> bool {
         let Some((b, rest)) = binders.split_first() else { return self.lambda_body(|l| l.same(body, t)) };
         let Term::Lam { mult, dom, body: inner, .. } = &**t else { return false };
-        if !same_mult(b.mult, *mult) || !b.ty.as_ref().is_none_or(|ty| self.computed_if(false, |l| l.same_binder(ty, dom, *mult, b.name))) {
+        if !same_mult(b.mult, *mult) || !b.ty.as_ref().is_none_or(|ty| self.same_bound(ty, dom, *mult, b.name)) {
             return false;
         }
         self.bind(b.name, Some(dom));

@@ -308,6 +308,8 @@ fn what_a_function_cannot_do() {
         // Chosen at run time.
         ("fn pick(b: Bool) -> i64 { let f = if b { id } else { neg }; f(1) }\nproc main() -> i64 { pick(true) }", "E3003"),
         ("proc main() -> i64 { call(if 1 < 2 { id } else { neg }) }", "E3003"),
+        // Also one whose type is computed. It was an internal error.
+        ("fn F(n: i64) -> Type { (x: i64) -> i64 }\nproc main() -> i64 { loop (i: i64 = 0, f: F(1) = id) -> i64 where 0 <= i { if i < 3 { continue(i + 1, f, auto) } else { break(f(i)) } } }", "E3003"),
         // Returned.
         ("fn get(b: Bool) -> (x: i64) -> i64 { id }\nproc main() -> i64 { call(get(true)) }", "E3003"),
         ("fn get(b: Bool) -> (x: i64) -> i64 { id }\nproc main() -> i64 { get(true)(3) }", "E3004"),

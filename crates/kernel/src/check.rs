@@ -1936,6 +1936,7 @@ impl<'g> Checker<'g> {
             let ie = self.or_hole(ie, v.span)?;
             init_env.push(self.eval(ctx, &ie));
             let tv = self.eval(&inner, &te);
+            let te = self.written_out(&inner, te, &tv, m, v.span)?;
             inner.push_var(v.name.clone(), m, tv);
             tys.push(te.clone());
             mults.push(m);
