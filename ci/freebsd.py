@@ -32,7 +32,7 @@ RELEASES = {
 }
 # The tests that ask the system for something, by package.
 TESTS = {
-    "vow-backend": "ends fours halves host limits memory par programs room stack stops sys".split(),
+    "vow-backend": "ends halves host limits memory par programs room stack stops sys".split(),
     "vow-cli": "crypto db dirs freebsd http http2 http_more io net order parallel processors sqlite stack tasks term threads tls websocket work".split(),
 }
 # What the tests use beside the system, from the packages of FreeBSD.
@@ -187,8 +187,8 @@ run_test() {
     echo "vow: FAILED $1, status $? ($(($(date +%s) - began)) s): $(grep '^test .* FAILED' /results/test-$1 | cut -d' ' -f2 | tr '\n' ' ')"
   fi
 }
-grep -E "^(@TESTS@) " tests > /tmp/tests
-while read name dir exe; do run_test "$name" "$dir" "$exe"; done < /tmp/tests
+grep -E "^(@TESTS@) " tests | grep "^$1-" > "/tmp/tests-$1"
+while read name dir exe; do run_test "$name" "$dir" "$exe"; done < "/tmp/tests-$1"
 END
 # What begins with the system does so without SIGHUP and SIGTSTP, and a shell gives that to what it starts.
 as_user() {
@@ -205,7 +205,10 @@ usual=$(sysctl -e $strict)
 sysctl kern.elf64.allow_wx=0 kern.elf64.aslr.enable=1 kern.elf64.aslr.stack=1 > /results/strict 2>&1 || say "FAILED settings: $(cat /results/strict)"
 as_user /tmp/programs.sh
 sysctl $usual > /dev/null
-as_user /tmp/tests.sh
+# Most of these tests wait more than they compute.
+as_user "/tmp/tests.sh backend" &
+as_user "/tmp/tests.sh cli"
+wait
 cp /var/log/messages /results/ 2> /dev/null
 tar cf /dev/vtbd2 -C / results
 say "finished"

@@ -62,8 +62,11 @@ const ERRORS: [u8; 98] = [
     130, 5, // EOWNERDEAD, EINTEGRITY
 ];
 
-/// What `system.rt` calls by its name and that is written here: tables, each a byte for a number.
-pub(crate) const OWN: [&str; 3] = ["errors", "linux_signals", "own_signals"];
+/// What `system.rt` calls by its name and that is written here: tables, each a byte for a number, and [`LET_GO`].
+pub(crate) const OWN: [&str; 4] = ["errors", "linux_signals", "own_signals", LET_GO];
+
+/// The handler of a signal that gives the terminal back: the system has the signal in `rdi`, where a function of `system.rt` does not look for it.
+const LET_GO: &str = "on_end";
 
 fn table(name: &str) -> Option<&'static [u8]> {
     // The signals have the numbers of macOS.
@@ -369,6 +372,11 @@ pub(crate) fn routines(asm: &mut Asm) {
         asm.bind(l);
         if let Some(bytes) = table(&name) {
             asm.code.extend(bytes);
+            continue;
+        }
+        if name == LET_GO {
+            request(asm, "let_go");
+            asm.bytes(&[0xC3]);
             continue;
         }
         let module = used(asm).module.take().expect("one at a time");

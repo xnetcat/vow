@@ -2248,7 +2248,7 @@ state waiter[4];
 state its_pipe[4];
 
 // When a program that leads its session ends, the system takes the terminal away from everybody, and the process that waits comes too late. So the usual
-// signals give it back first. The handler is gone then, and the signal comes once more when this returns.
+// signals give it back first, by `on_end` of `x86bsd.rs`, which calls this. The handler is gone then, and the signal comes once more when this returns.
 fn let_go(signal) {
   sys_release();
   kill(getpid(), signal);
@@ -2263,7 +2263,7 @@ fn sys_hold(file, how, text, count, output) {
   while n < 16 {
     if n < 4 || n == 15 {
       let old[sizeof__sigaction];
-      if sigaction(n, 0, old) == 0 && u64[old] == SIG_DFL { on_signal(n, &let_go, SA_ONSTACK | SA_RESETHAND); }
+      if sigaction(n, 0, old) == 0 && u64[old] == SIG_DFL { on_signal(n, &on_end, SA_ONSTACK | SA_RESETHAND); }
     }
     n = n + 1;
   }
