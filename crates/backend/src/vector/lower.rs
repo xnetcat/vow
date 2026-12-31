@@ -207,6 +207,9 @@ pub(super) fn plan(b: &Body) -> Option<Plan> {
                         let full = if op == BinOp::ShrU && r(x).lo < 0 { 8 } else { narrowest(r(x)) };
                         own.max(2).max(full)
                     }
+                    // Bits taken out of a wide number stay in its lanes if they are used in such: else they would become narrow and
+                    // wide again.
+                    BinOp::And if matches!(b.nodes[y as usize], Node::Inv(Op::I(_))) => own.max(need[k].min(narrowest(r(x)))),
                     _ => own,
                 };
                 // No processor shifts lanes of 16 bits each by its own number.

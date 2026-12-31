@@ -219,6 +219,8 @@ pub enum Meaning {
     /// The nearest one to a float of 64 bits, and the float of 64 bits that has the same value.
     Shorten,
     Lengthen,
+    /// Two numbers of 32 bits next to each other, the first one in the lowest bits.
+    Zip,
     /// The same for each word of a pair.
     PairWhole(Whole),
     PairShift(Whole, u8),
@@ -620,6 +622,7 @@ impl Meaning {
             Meaning::LoadShort => word(c & u64::from(u32::MAX)),
             Meaning::Shorten => word((f64::from_bits(a) as f32).to_bits().into()),
             Meaning::Lengthen => word(f64::from(f32::from_bits(a as u32)).to_bits()),
+            Meaning::Zip => word(a & u64::from(u32::MAX) | b << 32),
             Meaning::PairWhole(op) => pair(&|k| whole(op, x[0][k], x[1][k])),
             Meaning::PairShift(op, by) => pair(&|k| whole(op, x[0][k], by.into())),
             Meaning::PairReal(op) => pair(&|k| double(op, x[0][k], x[1][k])),

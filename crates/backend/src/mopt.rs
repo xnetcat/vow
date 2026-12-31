@@ -3914,8 +3914,14 @@ pub(crate) fn complete(f: &mut Fun, funcs: &[Effects], traits: &Traits) -> Optio
         a64low::legalize(f);
     }
     if (traits.x86_forms || traits.arm64_forms) && crate::single::run(f) {
+        // A number that is written and also used is rounded for each of these.
+        number_values(f, funcs, true);
         remove_dead(f);
         check(f, "single");
+        if traits.pairs && crate::slp::short::run(f, traits.arm64_forms) {
+            remove_dead(f);
+            check(f, "four floats");
+        }
     }
     split_exits(f);
     sink(f);

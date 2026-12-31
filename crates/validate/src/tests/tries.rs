@@ -279,3 +279,20 @@ fn whole_numbers_of_lanes_are_those_of_the_floats() {
     // fcvtzs v0.4s
     fails(whole("00 b8 a1 4e 00 3c 08 4e"), OTHER);
 }
+
+#[test]
+fn two_short_floats_are_put_next_to_each_other() {
+    // movd xmm0, edi; movd xmm1, esi; unpcklps xmm0, xmm1; movq rax, xmm0
+    let zip = |text: &str| x86(Meaning::Zip, &format!("66 0f 6e c7 66 0f 6e ce {text}"));
+    zip("0f 14 c1 66 48 0f 7e c0").unwrap();
+    // The other way round, two of 64 bits, and the first one alone.
+    fails(zip("0f 14 c8 66 48 0f 7e c8"), OTHER);
+    fails(zip("66 0f 14 c1 66 48 0f 7e c0"), "the code does not use operand 1");
+    fails(zip("66 48 0f 7e c0"), "the code does not use operand 1");
+    // zip1 v0.2s, v0.2s, v1.2s; umov x0, v0.d[0]
+    let zip = |text: &str| means(Arch::Arm64, Meaning::Zip, &[32, 33, 0], 1, &format!("{text} 00 3c 08 4e"));
+    zip("00 38 81 0e").unwrap();
+    // With its operands exchanged, and zip2, which takes the upper ones.
+    fails(zip("20 38 80 0e"), OTHER);
+    fails(zip("00 78 81 0e"), OTHER);
+}

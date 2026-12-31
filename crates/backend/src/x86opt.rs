@@ -1471,6 +1471,17 @@ impl Gen<'_> {
                 let m = self.a.mask(bits);
                 self.three(0, opcode, d, a, m);
             }
+            SingleOp::Zip => {
+                // The instruction would read 16 bytes of memory.
+                let b = match b {
+                    Src::R(r) if is_float(r) => Rm::R(r),
+                    b => {
+                        self.load(FTEMP, b, true);
+                        Rm::R(FTEMP)
+                    }
+                };
+                self.three(0, 0x14, d, a, b); // unpcklps
+            }
             SingleOp::Shorten | SingleOp::Lengthen => {
                 self.load(d, a, true);
                 let from = if op == SingleOp::Shorten { SD } else { SS };

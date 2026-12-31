@@ -176,6 +176,7 @@ fn single(op: SingleOp, arm64: bool) -> Steps {
         },
         SingleOp::Shorten => &[SINGLE],
         SingleOp::Lengthen => &[DOUBLE],
+        SingleOp::Zip => &[ORDER],
     }
 }
 

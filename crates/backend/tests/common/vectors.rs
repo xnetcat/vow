@@ -188,14 +188,16 @@ pub fn wasm(programs: &[(String, Program)], wants: &[Outcome], vectors: Vectors,
             vow_backend::emit_wasm(p, &options).unwrap_or_else(|e| panic!("{}: emit Wasm: {}", name, e))
         };
         let module = emit(vectors);
-        (all || module != emit(Vectors::Off)).then_some(module)
+        let has = module != emit(Vectors::Off);
+        (all || has).then_some((module, has))
     });
     let some: Vec<usize> = (0..programs.len()).filter(|k| modules[*k].is_some()).collect();
-    let jobs: Vec<(Vec<u8>, Vec<Call>)> = some.iter().filter_map(|k| Some((modules[*k].clone()?, vec![("main", vec![])]))).collect();
+    let have = modules.iter().flatten().filter(|m| m.1).count();
+    let jobs: Vec<(Vec<u8>, Vec<Call>)> = some.iter().filter_map(|k| Some((modules[*k].clone()?.0, vec![("main", vec![])]))).collect();
     if jobs.is_empty() {
         return;
     }
-    on_the_race_machine(programs, wants, &some);
+    on_the_race_machine(programs, wants, &some, have);
     parallel(&engines(), |engine| {
         for (k, run) in some.iter().zip(run_wasm_sessions_in(engine, &jobs)) {
             let (name, want) = (&programs[*k].0, &wants[*k]);
@@ -214,7 +216,7 @@ pub fn first_difference(got: &[u8], want: &[u8]) -> String {
 
 /// The same as modules with threads on the machine that finds races, which has its own idea of what each vector instruction
 /// does and to which bytes. These programs have one thread; for more there is `par.rs`.
-fn on_the_race_machine(programs: &[(String, Program)], wants: &[Outcome], some: &[usize]) {
+fn on_the_race_machine(programs: &[(String, Program)], wants: &[Outcome], some: &[usize], have: usize) {
     let ran = parallel(some, |k| {
         let (name, mut p) = (&programs[*k].0, programs[*k].1.clone());
         // An operation that only a program with threads has, where it does nothing.
@@ -242,5 +244,5 @@ fn on_the_race_machine(programs: &[(String, Program)], wants: &[Outcome], some: 
         !m.vectors.is_empty()
     });
     // A loop may be there for more turns than it ever makes, in a few programs in every one.
-    assert!(ran.len() < 20 || ran.iter().any(|yes| *yes), "none of {} programs with vectors used them", ran.len());
+    assert!(have < 20 || ran.iter().any(|yes| *yes), "none of {have} programs with vectors used them");
 }

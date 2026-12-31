@@ -938,6 +938,7 @@ impl Gen<'_> {
                     SingleOp::Un(op) => a64::short(a64::float1(one_float(*op), d, a)),
                     SingleOp::Shorten => a64::float1(F1::Narrow, d, a),
                     SingleOp::Lengthen => a64::widen(d, a),
+                    SingleOp::Zip => neon::zip_low(d, a, self.reg(*b)),
                     SingleOp::Pick(more) => {
                         let b = self.reg(*b);
                         let (x, y) = if *more { (b, a) } else { (a, b) };
