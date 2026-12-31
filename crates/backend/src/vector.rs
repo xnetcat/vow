@@ -867,6 +867,11 @@ fn plan(
         // The first number may be one that ends the vector loop at once. Then what it has cost has to be little beside the scalar loop.
         least = least.max((16.0 * setup / f64::from(body.cost)).ceil() as i64);
     }
+    let shifts = |v: &Version| v.body.iter().any(|i| matches!(i.op, Vop::By(..) | Vop::All(..)));
+    if shifts(last) {
+        // Bytes that become one word are up to seven turns. One round and what is left over took longer than the scalar loop for them.
+        least = least.max(2 * i64::from(last.turns));
+    }
     if rounds > most || least as u128 > most {
         return None;
     }

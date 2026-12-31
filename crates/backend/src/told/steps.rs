@@ -300,7 +300,7 @@ fn neon(what: Lanewise, args: &[Op; 3]) -> Steps {
         Act::Spread => return lanes!(lanes, SHR_S),
         Act::Blend => return &[BLEND],
         Act::AndNot => return &[AND_NOT],
-        Act::Sum => return lanes!(lanes, PAIRS),
+        Act::Sum | Act::SumBoth => return lanes!(lanes, PAIRS),
         Act::Repeat | Act::Table | Act::Steps => return &[],
     };
     if let Some(steps) = simple(op, lanes) {
@@ -364,7 +364,7 @@ fn sse(what: Lanewise) -> Steps {
         Act::Blend => return &[BLEND],
         Act::AndNot => return &[AND_NOT],
         Act::Table => return &[TABLE],
-        Act::Repeat | Act::Steps | Act::Sum => return &[],
+        Act::Repeat | Act::Steps | Act::Sum | Act::SumBoth => return &[],
     };
     if let Some(steps) = simple(op, lanes) {
         return steps;

@@ -13,7 +13,7 @@ vow-cli:test:lsp	248	139
 vow-lower:lib:vow_lower	227	177
 vow-cli:test:units	208	230
 vow-syntax:test:robust	199	225
-vow-backend:test:vector_shapes	196	137
+vow-backend:test:vector_shapes	207	145
 vow-backend:test:random	195	220
 vow-cli:test:db	193	93
 vow-cli:test:lint	169	145
@@ -57,7 +57,7 @@ vow-cli:test:tls	46	92
 vow-cli:test:websocket	25	14
 vow-cli:test:properties	24	24
 vow-backend:test:limits	23	23
-vow-backend:test:vectors	22	17
+vow-backend:test:vectors	88	68
 vow-backend:test:shorts	22	22
 vow-backend:test:lengths	16	16
 vow-backend:test:wide	30	30
@@ -302,3 +302,4 @@ vow-cli:test:told	10	10
 vow-cli:test:vcheck	65
 vow-cli:test:library_ends	60	60
 vow-recheck:test:certificates	8
+vow-backend:test:short	12	9

@@ -138,6 +138,8 @@ pub enum LaneOp {
     Repeat,
     /// The sum of all lanes; of bytes for each half, that of the upper one 256 times.
     Total,
+    /// The same for the bytes of two vectors, those of the second one in the next two bytes.
+    TotalOfBoth,
 }
 
 /// What an instruction computes from its operands `a`, `b`, `c` and `d`, in their order. If it reads memory, the word there is one
@@ -540,11 +542,12 @@ fn lanes(op: LaneOp, lane: Lane, wide: bool, [x, y, z]: &[Words; 3]) -> Words {
         LaneOp::Join => [x[0], x[1], y[0], y[1]],
         LaneOp::Spread => each(&|k| if lane.raw(x, k) >> (8 * lane.bytes() - 1) == 1 { u64::MAX } else { 0 }),
         LaneOp::Repeat => [x[0], y[0], x[0], y[0]],
-        LaneOp::Total if lane == Lane::U8 => {
+        LaneOp::Total | LaneOp::TotalOfBoth if lane == Lane::U8 => {
             let of = |w: u64| w.to_le_bytes().iter().fold(0u8, |s, b| s.wrapping_add(*b));
-            [u64::from(of(x[0])) | u64::from(of(x[1])) << 8, 0, 0, 0]
+            let words = if op == LaneOp::Total { &x[..2] } else { &[x[0], x[1], y[0], y[1]] };
+            [words.iter().rev().fold(0, |sum, w| sum << 8 | u64::from(of(*w))), 0, 0, 0]
         }
-        LaneOp::Total => {
+        LaneOp::Total | LaneOp::TotalOfBoth => {
             let sum = (0..n).fold(0, |s: i64, k| s.wrapping_add(lane.get(x, k)));
             [sum as u64 & (u64::MAX >> (64 - 8 * lane.bytes())), 0, 0, 0]
         }

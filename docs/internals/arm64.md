@@ -292,8 +292,16 @@ Tried and left out: `ldp q, q` and `stp q, q` (no program in `bench/` has a plac
 ## Vectors that a program names
 
 The operations of `std/simd.vow` and `std/simd32.vow` ([`vectors.md`](vectors.md#vectors-of-the-program)) become instructions of NEON in
-`a64opt/lanes.rs`. A `V256` is two registers. Two things are missing in NEON: a shift to the right by a number that is not known is one to the left by the
-negative number, and the highest bits of all lanes are put together from several instructions. No register keeps a whole vector across a
+`a64opt/lanes.rs`. A `V256` is two registers. Two things are missing in NEON.
+
+A shift to the right by a number that is not known takes three instructions: `neg`, `dup` and `sshl` or `ushl`. The only shifts of NEON by a register go to the left by the
+signed lowest byte of each lane (`SSHL`, `USHL` and their forms that round or stop at the ends), so the number has to be negated, spread and used, and no instruction does two of these:
+that is the shortest there is. (`LSR` by a vector is SVE, which Apple's processors do not have for this.) By a constant it is one instruction.
+
+The highest bits of all lanes have no instruction like `pmovmskb` either. `sshr` fills each lane with its highest bit, `and` leaves another bit in each, and sums of neighbours (`addp`) bring
+them together: three for bytes, then `umov`. Behind a comparison the lanes are full already, and `sshr` is left out. The 32 bytes of a `V256` have their sums in common: the first `addp` takes both
+registers, so the 32 bits need two `and`, three `addp` and one `umov`, where it were 13 instructions with each half for itself. A shorter one, `shrn` by 4, gives four bits for each lane, which is another
+number than the program asks for. No register keeps a whole vector across a
 call, as for a pair ([above](#values-around-rare-calls)).
 
 ## Tests

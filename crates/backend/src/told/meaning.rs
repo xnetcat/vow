@@ -166,6 +166,7 @@ fn lanes(what: Lanewise) -> Meaning {
         Act::Table => LaneOp::Table,
         Act::Steps => LaneOp::Table,
         Act::Sum => LaneOp::Total,
+        Act::SumBoth => LaneOp::TotalOfBoth,
         Act::Ir(op) => match op {
             SimdOp::Splat => LaneOp::Splat,
             SimdOp::Add => LaneOp::Add,

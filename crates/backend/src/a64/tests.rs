@@ -765,6 +765,7 @@ fn operations_of_vectors_are_encoded_as_clang_does() {
                 forms.push((pick(p, l, a, b, c), format!("{} {}, {}, {}", name, vt(a, l, false), vt(b, l, false), vt(c, l, false))));
             }
         }
+        forms.push((neon::zip_low(a, b, c), format!("zip1 {}, {}, {}", vt(a, 2, true), vt(b, 2, true), vt(c, 2, true))));
         for k in [0, 1, 5, 10, 15] {
             forms.push((ext(a, b, c, k), format!("ext {}, {}, {}, #{}", vt(a, 0, false), vt(b, 0, false), vt(c, 0, false), k)));
         }
