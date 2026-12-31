@@ -1130,6 +1130,13 @@ fn floats_in_the_order_of_the_turns() {
                 turn(vec![], vec![if_(prim(PrimOp::FLt, vec![load(e, &p[2], p[0].clone()), float(9.0)]), some, other, Ty::F64)])
             }));
         }
+        // No turn takes its step, so a zero keeps its sign.
+        all.push(shape(&format!("a sum of nothing {e:?}"), z, from, &[(Ty::F64, float(-0.0))], |_, p| {
+            let heavy = (0..14).fold(work(p), |x, k| step(f2(PrimOp::FAdd, step(f2(PrimOp::FMul, x, float(0.5))), float(f64::from(k)))));
+            let some = step(f2(PrimOp::FAdd, p[4].clone(), heavy));
+            let never = prim(PrimOp::FLt, vec![load(e, &p[2], p[0].clone()), float(f64::NEG_INFINITY)]);
+            turn(vec![], vec![if_(never, some, p[4].clone(), Ty::F64)])
+        }));
         // The loop ends somewhere in the middle.
         all.push(shape(&format!("a sum up to an infinity {e:?}"), z, from, &[(Ty::F64, float(0.0))], |_, p| Turn {
             leave: Some(prim(PrimOp::FEq, vec![load(e, &p[2], p[0].clone()), float(f64::INFINITY)])),
@@ -1170,7 +1177,7 @@ fn quotients_and_remainders() {
             });
             (from, bytes.collect::<Vec<u8>>())
         };
-        vec![of(A, 60), of(B, 200), (C, vec![0; 4096])]
+        vec![of(A, 25), of(B, 70), (C, vec![0; 4096])]
     };
     let kinds: Vec<(Elem, i64, i64)> = vec![
         (Elem::U8, 255, 0),
@@ -1223,6 +1230,174 @@ fn quotients_and_remainders() {
         let small = all.iter().any(|n| name.starts_with(n));
         assert!(v[0] && v[2] && (!small || v[1] && v[3]), "{name}: {v:?}");
     }
+    compare(&all);
+}
+
+/// A running sum of binary64 that is rounded to binary32 in front of a step, behind one, or on one side of a condition only. That it starts
+/// as a number of binary32 says nothing of the next turn.
+#[test]
+fn sums_that_are_rounded_here_and_there() {
+    let round = |x: Expr| prim(PrimOp::FRound32, vec![x]);
+    let two = |op, x: Expr, y: Expr| prim(op, vec![x, y]);
+    // The numbers stay small: one that is none would hide a rounding that is missing.
+    let numbers: Vec<u8> = (0..512).flat_map(|k| f64::from(k * 37 % 101).to_le_bytes()).collect();
+    let work = |p: &[Expr]| {
+        let y = two(PrimOp::FMul, prim(PrimOp::FSqrt, vec![load(Elem::F64, &p[2], p[0].clone())]), float(0.5));
+        (0..10).fold(y.clone(), |x, k| {
+            prim(PrimOp::FSqrt, vec![two(PrimOp::FAdd, two(PrimOp::FMul, x, y.clone()), float(f64::from(k) + 0.3))])
+        })
+    };
+    type Body<'a> = &'a dyn Fn(Expr, Expr, Expr) -> Expr;
+    let plus = |x: Expr, y: Expr| prim(PrimOp::FAdd, vec![x, y]);
+    let choose = |c: Expr, t: Expr, f: Expr| if_(c, t, f, Ty::F64);
+    let bodies: [(&str, Body); 9] = [
+        ("in front", &|s, y, _| plus(round(s), y)),
+        ("in front of a product", &|s, y, _| two(PrimOp::FMul, round(s), plus(two(PrimOp::FMul, y, float(0.0001)), float(1.0)))),
+        ("one more step", &|s, y, c| choose(c, round(plus(plus(s.clone(), y.clone()), y.clone())), plus(s, y))),
+        ("instead of a step", &|s, y, c| choose(c, round(s.clone()), plus(s, y))),
+        ("a step or nothing, and then one", &|s, y, c| {
+            plus(choose(c, round(plus(s.clone(), y.clone())), s), two(PrimOp::FMul, y, float(-0.3)))
+        }),
+        ("a step or nothing", &|s, y, c| choose(c, round(plus(s.clone(), y)), s)),
+        ("behind and on both sides", &|s, y, c| {
+            let t = round(plus(s, y.clone()));
+            choose(c, plus(t.clone(), y), round(t))
+        }),
+        ("the smaller one", &|s, y, c| {
+            plus(choose(c, round(two(PrimOp::FMin, s.clone(), float(90.1))), two(PrimOp::FMin, s, float(90.1))), y)
+        }),
+        ("always, and from binary32", &|s, y, c| round(plus(choose(c, round(s.clone()), s), round(y)))),
+    ];
+    let mut all = Vec::new();
+    for (name, body) in bodies {
+        for start in [0.0, 0.1, -2.5] {
+            let mut pb = ProgramBuilder::new();
+            let f = counted(&mut pb, 1, &[Ty::F64], |_, p| {
+                let c = prim(PrimOp::FLt, vec![load(Elem::F64, &p[2], p[0].clone()), float(50.0)]);
+                turn(vec![], vec![body(p[4].clone(), work(p), c)])
+            });
+            // Known where the loop begins, and read from memory.
+            all.push((
+                format!("{name}, from {start}"),
+                runs_with(pb, f, &all_counts(A, B, 8, &[float(start)]), vec![(A, numbers.clone())]),
+            ));
+            let mut pb = ProgramBuilder::new();
+            let run = counted(&mut pb, 1, &[Ty::F64], |_, p| {
+                let c = prim(PrimOp::FLt, vec![load(Elem::F64, &p[2], p[0].clone()), float(50.0)]);
+                turn(vec![], vec![body(p[4].clone(), work(p), c)])
+            });
+            let f = pb.func("known", &[Ty::I64; 4], Ty::I64, |_, p| call(run, p.iter().cloned().chain([float(start)]).collect()));
+            all.push((format!("{name}, known from {start}"), runs_with(pb, f, &all_counts(A, B, 8, &[]), vec![(A, numbers.clone())])));
+        }
+    }
+    compare(&all);
+}
+
+/// Quotients where the floats are only just long enough, or are not: multiples of divisors whose reciprocal is rounded down, numbers around
+/// each limit, and one number that is too large in the turns that vectors do, in the dividends or in the divisors.
+#[test]
+fn quotients_at_their_limits() {
+    let to = |p: &[Expr], x: Expr| store(Elem::I64, &int(C), p[0].clone(), x);
+    let both = |x: Expr, d: Expr| add(div(x.clone(), d.clone()), mul(rem(x, d), int(3)));
+    let bytes =
+        |e: Elem, x: &dyn Fn(i64) -> i64| (0..512).flat_map(|k| x(k).to_le_bytes()[..e.bytes() as usize].to_vec()).collect::<Vec<u8>>();
+    // The low `n` bits of `x`, with a sign.
+    let bits = |x: Expr, n: i64| prim(PrimOp::ShrS, vec![prim(PrimOp::Shl, vec![x, int(64 - n)]), int(64 - n)]);
+    let calls = |e: Elem, d: i64| {
+        let mut calls = all_counts(A, B, e.bytes(), &[int(d)]);
+        calls.extend([150, 300].map(|n| vec![int(0), int(n), int(A), int(B), int(d)]));
+        calls
+    };
+    let mut all = Vec::new();
+    let mut one = |name: String, e: Elem, d: i64, a: &dyn Fn(i64) -> i64, b: &dyn Fn(i64) -> i64, body: &dyn Fn(&[Expr]) -> Turn| {
+        let mut pb = ProgramBuilder::new();
+        let f = counted(&mut pb, 1, &[Ty::I64], |_, p| body(p));
+        all.push((name, runs_with(pb, f, &calls(e, d), vec![(A, bytes(e, a)), (B, bytes(e, b)), (C, vec![0; 4096])])));
+    };
+    let a = |e: Elem, p: &[Expr]| load(e, &p[2], p[0].clone());
+    let b = |e: Elem, p: &[Expr]| load(e, &p[3], p[0].clone());
+    let not_zero = |d: &Expr, x: Expr| if_(eq(d.clone(), int(0)), int(-1), x, Ty::I64);
+    // 25 bits are too many for floats of 32.
+    for (e, n) in [(Elem::I32, 22), (Elem::I32, 25), (Elem::I32, 32), (Elem::I64, 51)] {
+        let top = (1i64 << (n - 1)) - 1;
+        for d in [3i64, 41, 47, 49, 55, 61, 97, 107, -49] {
+            // Small multiples and the largest ones, with their neighbours.
+            let near = move |k: i64| {
+                let x = d.abs() * if k % 2 == 0 { k / 2 + 1 } else { top / d.abs() - k } + [0, -1, 0, 1][k as usize / 2 % 4];
+                x.min(top) * if k % 5 == 0 { -1 } else { 1 }
+            };
+            let divisors = move |k: i64| [d, d, -d, 1, top, top - 1][k as usize % 6];
+            one(format!("{n} bits by {d}"), e, 0, &near, &divisors, &|p| {
+                turn(vec![to(p, both(bits(a(e, p), n), int(d)))], vec![p[4].clone()])
+            });
+            one(format!("{n} bits by the argument {d}"), e, d, &near, &divisors, &|p| {
+                turn(vec![to(p, not_zero(&p[4], both(bits(a(e, p), n), p[4].clone())))], vec![p[4].clone()])
+            });
+            one(format!("{n} bits by an element like {d}"), e, 0, &near, &divisors, &|p| {
+                let d = bits(b(e, p), n);
+                turn(vec![to(p, not_zero(&d, both(bits(a(e, p), n), d.clone())))], vec![p[4].clone()])
+            });
+        }
+    }
+    // The least number of 32 bits by -1 is no number of 32 bits.
+    let least = |k: i64| if k % 3 == 0 { i64::from(i32::MIN) } else { k - 200 };
+    let ones = |k: i64| if k % 7 == 6 { 3 } else { -1 };
+    let e = Elem::I32;
+    one("the least number by -1".into(), e, 0, &least, &ones, &|p| turn(vec![to(p, both(a(e, p), int(-1)))], vec![p[4].clone()]));
+    one("the least number by the argument".into(), e, -1, &least, &ones, &|p| {
+        turn(vec![to(p, not_zero(&p[4], both(a(e, p), p[4].clone())))], vec![p[4].clone()])
+    });
+    one("the least number by an element".into(), e, 0, &least, &ones, &|p| {
+        turn(vec![to(p, not_zero(&b(e, p), both(a(e, p), b(e, p))))], vec![p[4].clone()])
+    });
+    let e = Elem::I64;
+    let small = |k: i64| (k * 7919 % 1000 + 1) * if k % 3 == 0 { -1 } else { 1 };
+    for large in [
+        (1 << 50) - 1,
+        1 << 50,
+        (1 << 50) + 1,
+        (1 << 51) + 3,
+        -(1 << 51) - 3,
+        (1 << 52) + 5,
+        (1 << 53) + 1,
+        (1 << 62) + 7,
+        i64::MIN,
+        i64::MAX,
+    ] {
+        // In the middle of the vector loop, and from its first round on.
+        for (place, last) in [(45, 45), (0, 12)] {
+            let some = move |k: i64| if (place..=last).contains(&k) { large } else { small(k) };
+            let name = |what: &str| format!("{what}, {large} at {place}");
+            one(name("the dividend by 7"), e, 0, &some, &small, &|p| turn(vec![to(p, both(a(e, p), int(7)))], vec![p[4].clone()]));
+            one(name("the dividend by the argument"), e, 7, &some, &small, &|p| {
+                turn(vec![to(p, not_zero(&p[4], both(a(e, p), p[4].clone())))], vec![p[4].clone()])
+            });
+            for (which, x, d) in [("dividend", &some as &dyn Fn(i64) -> i64, &small as &dyn Fn(i64) -> i64), ("divisor", &small, &some)] {
+                one(name(&format!("the {which} of two elements")), e, 0, x, d, &|p| {
+                    turn(vec![to(p, not_zero(&b(e, p), both(a(e, p), b(e, p))))], vec![p[4].clone()])
+                });
+            }
+            // What is smaller than all numbers of 32 bits or has bits that they have not, where no round may be done at all.
+            for (op, start) in [("min", 1 << 40), ("max", -(1 << 40)), ("and", 0x0123_4567_89AB_CDEF)] {
+                one(name(&format!("a {op} beside a quotient")), e, start, &some, &small, &|p| {
+                    let x = load(Elem::I32, &p[3], p[0].clone());
+                    let next = match op {
+                        "min" => if_(lt(x.clone(), p[4].clone()), x, p[4].clone(), Ty::I64),
+                        "max" => if_(lt(p[4].clone(), x.clone()), x, p[4].clone(), Ty::I64),
+                        _ => prim(PrimOp::And, vec![p[4].clone(), x]),
+                    };
+                    turn(vec![to(p, both(a(e, p), int(7)))], vec![next])
+                });
+            }
+        }
+    }
+    let few: Vec<_> = all
+        .iter()
+        .zip(parallel(&all, |(_, p)| vectors(p)))
+        .filter(|((n, _), v)| !v[0] && !n.contains(" beside "))
+        .map(|x| &x.0 .0)
+        .collect();
+    assert!(few.is_empty(), "loops without vectors: {few:?}");
     compare(&all);
 }
 

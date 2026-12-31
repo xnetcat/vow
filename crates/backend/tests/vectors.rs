@@ -78,6 +78,8 @@ struct Gen {
     known: [Vec<Expr>; 2],
     /// Most floats are rounded to binary32.
     single: bool,
+    /// Sums that stay finite and are rounded here and there: one that is no number would hide what comes behind it.
+    tame: bool,
     kind: Kind,
 }
 
@@ -302,10 +304,20 @@ impl Gen {
         if_(eq(d, int(0)), x, y, Ty::I64)
     }
 
-    /// `a` with a few floats put to it, one after the other.
+    /// `a` with a few floats put to it, one after the other. What there is may be rounded to binary32 at any place: in front of a step,
+    /// behind it, or on one side of a condition only.
     fn steps(&mut self, a: &Expr) -> Expr {
         let mut x = a.clone();
+        let round = |x: Expr| prim(PrimOp::FRound32, vec![x]);
+        let (apart, behind) = match (self.single, self.tame) {
+            (true, _) => (5, 90),
+            (_, true) => self.pick(&[(40, 5), (20, 50)]),
+            _ => (0, 5),
+        };
         for _ in 0..1 + self.rng.below(3) {
+            if self.rng.chance(apart) {
+                x = round(x);
+            }
             let op = self.pick(&[
                 PrimOp::FAdd,
                 PrimOp::FAdd,
@@ -322,18 +334,32 @@ impl Gen {
                 let z = prim(PrimOp::FSqrt, vec![self.float(1)]);
                 y = prim(self.pick(&[PrimOp::FAdd, PrimOp::FMul, PrimOp::FDiv]), vec![z, y]);
             }
+            if self.tame {
+                let small = prim(PrimOp::FLt, vec![prim(PrimOp::FAbs, vec![y.clone()]), float(1000.0)]);
+                y = if_(small, y, float(0.3), Ty::F64);
+                if matches!(op, PrimOp::FMul | PrimOp::FDiv) {
+                    y = prim(PrimOp::FAdd, vec![prim(PrimOp::FMul, vec![y, float(0.0001)]), float(1.0)]);
+                }
+            }
             if self.single {
                 y = prim(PrimOp::FRound32, vec![y]);
             }
             let commutes = !matches!(op, PrimOp::FSub | PrimOp::FDiv);
             let mut new = prim(op, if commutes && self.rng.chance(50) { vec![y.clone(), x.clone()] } else { vec![x.clone(), y] });
-            if self.rng.chance(if self.single { 90 } else { 5 }) {
-                new = prim(PrimOp::FRound32, vec![new]);
+            if self.rng.chance(behind) {
+                new = round(new);
             }
-            x = match self.rng.below(6) {
-                0 => if_(self.condition(1), new, x, Ty::F64),
-                1 => {
-                    let y = self.float(1);
+            x = match self.rng.below(7) {
+                0 => if_(self.condition(1), new, if self.rng.chance(apart) { round(x) } else { x }, Ty::F64),
+                // The same step on both sides, and one more or a rounding on one of them.
+                1 if apart > 0 => {
+                    let more = if self.rng.chance(50) { prim(op, vec![new.clone(), float(1.1)]) } else { new.clone() };
+                    let more = if self.rng.chance(70) { round(more) } else { more };
+                    let sides = if self.rng.chance(50) { (more, new) } else { (new, more) };
+                    if_(self.condition(1), sides.0, sides.1, Ty::F64)
+                }
+                2 => {
+                    let y = if self.tame { float(1.3) } else { self.float(1) };
                     let other = prim(op, vec![x, y]);
                     if_(self.condition(1), new, other, Ty::F64)
                 }
@@ -392,8 +418,9 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool, kind: Kind) ->
     params.extend([Ty::I64, Ty::I64, Ty::F64, Ty::F64]);
     let acc = params.len();
     let mut acc_types = Vec::new();
-    for _ in 0..rng.below(4).max(usize::from(kind == Kind::Sums)) {
-        acc_types.push(if rng.chance(if kind == Kind::Sums { 80 } else { 25 }) { Ty::F64 } else { Ty::I64 });
+    let tame = kind == Kind::Sums && rng.chance(50);
+    for _ in 0..if tame { 1 + rng.below(2) } else { rng.below(4).max(usize::from(kind == Kind::Sums)) } {
+        acc_types.push(if tame || rng.chance(if kind == Kind::Sums { 80 } else { 25 }) { Ty::F64 } else { Ty::I64 });
     }
     params.extend(&acc_types);
 
@@ -407,9 +434,10 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool, kind: Kind) ->
         invariant: [vec![local(first), local(first + 1), local(2)], vec![local(first + 2), local(first + 3)]],
         known: [Vec::new(), Vec::new()],
         single: false,
+        tame,
         kind,
     };
-    g.single = g.rng.chance(40);
+    g.single = !tame && g.rng.chance(40);
     let kinds =
         [Elem::U8, Elem::U8, Elem::I16, Elem::I32, Elem::I64, Elem::I64, Elem::F32, Elem::F64, Elem::F64, Elem::I8, Elem::U16, Elem::U32];
     let main_kind = if kind == Kind::Sums { g.pick(&[Elem::F64, Elem::F64, Elem::F32, Elem::I32, Elem::I16]) } else { g.pick(&kinds) };
@@ -648,6 +676,7 @@ fn random_loop(rng: &mut Rng, funcs: &mut Vec<Func>, exits: bool, kind: Kind) ->
         args.extend([int(INTS[rng.below(INTS.len())]), int(rng.next() as i64), float(FLOATS[rng.below(FLOATS.len())]), float(1.25)]);
         for ty in &acc_types {
             args.push(match ty {
+                Ty::F64 if tame => float([0.0, 1.5, -20.0, 0.1][rng.below(4)]),
                 Ty::F64 => float(FLOATS[rng.below(FLOATS.len())]),
                 _ => int(if rng.chance(50) { 0 } else { INTS[rng.below(INTS.len())] }),
             });
@@ -726,7 +755,8 @@ fn program_of(seed: u64, kind: Kind) -> Program {
         let exits = rng.chance(35);
         // Arguments that are read from memory: with constants, the compiler does the tests of
         // whether arrays overlap itself, once the call is part of its caller.
-        let known = rng.chance(20);
+        // A sum that starts with a constant is known to be binary32 then, or not to be.
+        let known = rng.chance(if kind == Kind::Sums { 40 } else { 20 });
         for mut c in random_loop(&mut rng, &mut funcs, exits, kind) {
             for x in c.args.iter_mut().filter(|_| !known) {
                 let at = int(ARGS + table.len() as i64);

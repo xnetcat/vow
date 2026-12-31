@@ -1268,19 +1268,22 @@ impl Reader<'_> {
         }
         let depends = self.depends(|p| p == k);
         let cost = self.cost;
+        let before = self.singles();
         // The choices that this makes are for the vector loop.
-        let found = self.links(k, n, &depends, true, 24);
+        let found = self.links(k, n, &depends, &before, true, 24);
         self.cost = cost;
-        let links = found?;
+        // `ends`: if a turn begins with a number of binary32, it ends with one, so the next turn begins with one as well. Only then may a
+        // rounding be left out because of how a turn begins.
+        let (links, ends) = found?;
         if links.is_empty() {
             return None;
         }
         let (known, starts) = (self.singles(), single(k));
         let is = |l: &Link| known[l.of as usize] && (l.round || matches!(l.op, FBinOp::Min | FBinOp::Max));
-        if links.iter().all(is) {
+        if ends && links.iter().all(is) {
             return Some(Chain { links, single: true, test: !starts });
         }
-        let links = if starts { Some(links) } else { self.links(k, n, &depends, false, 24) };
+        let links = if starts && ends { Some(links) } else { self.links(k, n, &depends, &before, false, 24).map(|(links, _)| links) };
         self.cost = cost;
         Some(Chain { links: links?, single: false, test: false })
     }
@@ -1294,35 +1297,38 @@ impl Reader<'_> {
         single
     }
 
-    /// The steps from parameter `k` to `n`, the first one first. `single`: the parameter starts as a number of binary32.
-    fn links(&mut self, k: u32, n: N, depends: &[bool], single: bool, fuel: u32) -> Option<Vec<Link>> {
+    /// The steps from parameter `k` to `n`, the first one first, and whether `n` is a number of binary32 whichever way the turn takes.
+    /// `single`: the parameter is one. `known`: which nodes are.
+    fn links(&mut self, k: u32, n: N, depends: &[bool], known: &[bool], single: bool, fuel: u32) -> Option<(Vec<Link>, bool)> {
         let fuel = fuel.checked_sub(1)?;
         let dep = |n: N| depends.get(n as usize).copied().unwrap_or(false);
-        let links = match self.get(n) {
-            Node::Param(p) if p == k => Vec::new(),
+        let (links, is) = match self.get(n) {
+            Node::Param(p) if p == k => (Vec::new(), single),
             Node::FBin(op, a, b) => {
                 let (x, of) = match (dep(a), dep(b)) {
                     (true, false) => (a, b),
                     (false, true) if op.commutes() => (b, a),
                     _ => return None,
                 };
-                let mut links = self.links(k, x, depends, single, fuel)?;
+                let (mut links, is) = self.links(k, x, depends, known, single, fuel)?;
                 links.push(Link { op, of, round: false, always: true });
-                links
+                // The smaller or larger one of two such numbers is one of them.
+                (links, is && matches!(op, FBinOp::Min | FBinOp::Max) && known.get(of as usize) == Some(&true))
             }
             Node::FUn(FUnOp::Narrow, x) if dep(x) => {
-                let mut links = self.links(k, x, depends, single, fuel)?;
+                let (mut links, is) = self.links(k, x, depends, known, single, fuel)?;
                 match links.last_mut() {
                     Some(last) => last.round = true,
                     // It has that number already.
-                    None if single => {}
+                    None if is => {}
                     None => return None,
                 }
-                links
+                (links, true)
             }
             // The two sides take their steps together, so that no turn waits for more of them than the longer side has.
             Node::Select(m, t, f) if !dep(m) => {
-                let (t, f) = (self.links(k, t, depends, single, fuel)?, self.links(k, f, depends, single, fuel)?);
+                let (t, t_is) = self.links(k, t, depends, known, single, fuel)?;
+                let (f, f_is) = self.links(k, f, depends, known, single, fuel)?;
                 let mut links = Vec::new();
                 for i in 0..t.len().max(f.len()) {
                     let (a, b) = (t.get(i).copied(), f.get(i).copied());
@@ -1330,8 +1336,8 @@ impl Reader<'_> {
                     if [a, b].into_iter().flatten().any(|l| (l.op, l.round) != (either.op, either.round)) {
                         return None;
                     }
-                    // A step that changes nothing, but it rounds what there is.
-                    if (a.is_none() || b.is_none()) && either.round && !single {
+                    // A step that changes nothing, but it rounds what the shorter side has made: that has to be rounded already.
+                    if either.round && (a.is_none() && !t_is || b.is_none() && !f_is) {
                         return None;
                     }
                     let nothing = self.inv(Op::F(nothing(either.op)));
@@ -1339,11 +1345,11 @@ impl Reader<'_> {
                     let always = a.zip(b).is_some_and(|(a, b)| a.always && b.always);
                     links.push(Link { of, always, ..either });
                 }
-                links
+                (links, t_is && f_is)
             }
             _ => return None,
         };
-        (links.len() <= MAX_LINKS).then_some(links)
+        (links.len() <= MAX_LINKS).then_some((links, is))
     }
 
     fn count(&mut self, test: Cond, updates: &[Update]) -> Option<Count> {

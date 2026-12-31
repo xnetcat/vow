@@ -906,7 +906,9 @@ impl Inst {
             Inst::Single { op, a, b, .. } => {
                 f(*a, if op.twice() { Until::End } else { Until::Start }, true);
                 if op.two() {
-                    f(*b, if !op.twice() && (op.commutes() || a == b) { Until::Start } else { Until::End }, true);
+                    // From memory `unpcklps` would read 16 bytes.
+                    let memory = *op != SingleOp::Zip;
+                    f(*b, if !op.twice() && (op.commutes() || a == b) { Until::Start } else { Until::End }, memory);
                 }
             }
         }

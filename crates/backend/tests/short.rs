@@ -220,7 +220,8 @@ impl Gen {
                 std::array::from_fn(|_| x.clone())
             }
             3 => {
-                let all: Vec<Expr> = self.fours.iter().flatten().cloned().collect();
+                let mut all: Vec<Expr> = self.fours.iter().flatten().cloned().collect();
+                all.extend(self.single.iter().cloned());
                 std::array::from_fn(|_| self.pick(&all))
             }
             _ => {
@@ -238,6 +239,30 @@ impl Gen {
         }
         let array = self.pick(p);
         let from = self.rng.below(9) as i64;
+        if self.single.len() > 5 && self.rng.chance(25) {
+            // Long enough to be worth it that single numbers are put together first.
+            let single = self.single.clone();
+            let mut x: Four = std::array::from_fn(|_| self.pick(&single));
+            for _ in 0..4 + self.rng.below(3) {
+                let (op, other, at) = (self.pick(&[PrimOp::FAdd, PrimOp::FSub, PrimOp::FMul]), self.pick(p), self.rng.below(12) as i64);
+                let y: Four = if self.rng.chance(15) {
+                    std::array::from_fn(|_| self.pick(&single))
+                } else {
+                    std::array::from_fn(|k| load(&other, at + k as i64))
+                };
+                x = std::array::from_fn(|k| two(op, x[k].clone(), y[k].clone()));
+            }
+            return four(
+                fb,
+                |k| x[k as usize].clone(),
+                |fb, x| {
+                    self.fours.push(x.clone());
+                    let rest = self.go(fb, p, depth - 1);
+                    let write = put(fb, &array, x, [0, 1, 2, 3]);
+                    fb.seq(write, rest)
+                },
+            );
+        }
         match self.rng.below(12) {
             0..=2 => {
                 // Now and then not next to each other.
@@ -316,7 +341,19 @@ fn random_program(seed: u64) -> Program {
     on_arrays(ProgramBuilder::new(), rounds, &places, |fb, p| {
         let mut g = Gen { rng, fours: Vec::new(), single: Vec::new() };
         let first = p[g.rng.below(3)].clone();
-        g.name(fb, p, depth, |k| load(&first, k))
+        // In every second one so many numbers that are needed again at the end that the registers may not be enough.
+        let more = if g.rng.chance(50) { 6 + g.rng.below(25) } else { 0 };
+        let held: Vec<(LocalId, Expr)> = (0..more)
+            .map(|_| {
+                let of = |g: &mut Gen| load(&p[g.rng.below(3)], g.rng.below(16) as i64);
+                (fb.fresh(Ty::F64), two(PrimOp::FMul, of(&mut g), of(&mut g)))
+            })
+            .collect();
+        g.single = held.iter().map(|(l, _)| Expr::Local(*l)).collect();
+        let all = g.single.iter().cloned().reduce(|a, b| two(PrimOp::FAdd, a, b));
+        let body = g.name(fb, p, depth, |k| load(&first, k));
+        let body = if let Some(all) = all { fb.seq(body, store(&first, 9, all)) } else { body };
+        held.into_iter().rev().fold(body, |body, (local, val)| Expr::Let { local, val: Box::new(val), body: Box::new(body) })
     })
 }
 
