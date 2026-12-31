@@ -369,3 +369,52 @@ fn groups_of_functions() {
     let said = refused(&two("fn up(n: i64) -> i64 decreases n { down(n + 1) }", down));
     assert!(said.contains("E2037") && !said.contains("2 * n"), "{said}");
 }
+
+/// Whatever a message says is missing is not among the facts that it lists, and with it in the condition the program checks.
+#[test]
+fn a_hint_names_what_is_not_known() {
+    let part = "type Part(n: i64) { part(from: i64, to: i64) where ok: 0 <= from && from <= to && to <= n }\n";
+    let work = [
+        // The law about the length proves the first goal of the measure, and the message is about the second.
+        ("fn f(ref s: Str, i: i64, j: i64) -> i64 where 0 <= i && i <= jMORE decreases Str.len(s) - i { if i < j { f(s, i + 1, j) } else { 0 } }", "j <= Str.len(s)"),
+        ("fn f(ref s: Str, i: i64, j: i64) -> i64 where 0 <= i && i <= jMORE decreases Str.len(s) - i { if i < j { s[i] + f(s, i + 1, j) } else { 0 } }", ""),
+        ("fn f(ref s: Str, i: i64, j: i64) -> Part(Str.len(s)) where 0 <= i && i <= jMORE { Part.part(i, j) }", "j <= Str.len(s)"),
+        ("fn f(ref s: Str, i: i64) -> i64 where 0 <= iMORE { s[i] }", ""),
+        ("fn f(ref s: Str, i: i64, k: i64) -> i64 where 0 <= i && i < Str.len(s)MORE { if k < Str.len(s) - i { s[i + k] } else { 0 } }", "0 <= k"),
+        ("fn f(ref s: Str, i: i64, k: i64) -> i64 where 0 <= i && i <= Str.len(s) && 0 <= kMORE { ghost let _: i + k <= Str.len(s) = auto; 0 }", ""),
+        ("import \"std/vec.vow\"; proc f(ref v: vec.Vec(i64), n: i64) -> i64 where 0 <= nMORE { for k in 0..n - 1 with t: i64 = 0 { t + v[k] + v[k + 1] } }", ""),
+        ("fn f(a: i64, b: i64) -> i64 where 0 <= aMORE decreases a + b { if 0 < a { f(a - 1, b) } else { 0 } }", ""),
+        ("fn f(a: i64, b: i64) -> i64 where 0 <= a && a <= 1000 && 0 <= bMORE decreases a + b { if 0 < a { f(a - 1, b) } else { 0 } }", ""),
+    ];
+    let mut said = 0;
+    for (src, wanted) in work {
+        let text = |more: &str| {
+            let (imports, rest) = src.split_once("; ").filter(|(a, _)| a.starts_with("import")).unwrap_or(("", src));
+            let imports = if imports.is_empty() { String::new() } else { format!("{imports};\n") };
+            format!("{imports}{part}{}\n", rest.replace("MORE", more))
+        };
+        let e = refused(&text(""));
+        // Of the first error: with its fact there may be another one.
+        let first = e.split("\n\n").next().unwrap_or_default().split("error[").nth(1).unwrap_or_default();
+        let facts: Vec<&str> = first.lines().filter_map(|l| l.trim().strip_prefix("= fact: ")).collect();
+        let hint = first.lines().find_map(|l| l.trim().strip_prefix("= it would follow from `")?.strip_suffix('`'));
+        assert!(wanted.is_empty() || hint == Some(wanted), "{src}\n{e}");
+        let Some(hint) = hint else { continue };
+        said += 1;
+        let known = facts.iter().flat_map(|f| f.rsplit(": ").next().unwrap_or(f).split(" && ")).any(|f| hint.split(" && ").any(|h| h == f));
+        assert!(!known, "`{hint}` is a fact already:\n{e}");
+        let dir = TempDir::new("hints-enough");
+        std::fs::write(dir.path("main.vow"), text(&format!(" && {hint}"))).expect("write");
+        let out = vow(&["check", s(&dir.path("main.vow")), "--no-cache"]);
+        // Right, or what is wrong now stands behind it. The condition with the hint is longer.
+        let place = |e: &str| {
+            let mut at = e.lines().next().unwrap_or_default().split("main.vow:").nth(1).unwrap_or_default().split(':');
+            let mut number = || at.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or_else(|| panic!("no place:\n{e}"));
+            (number(), number())
+        };
+        let (line, column) = place(&e);
+        let enough = out.status == Some(0) || (line, column + hint.len() + 4) < place(&out.stderr);
+        assert!(enough, "`{hint}` is not enough:\n{e}\n{}", out.stderr);
+    }
+    assert!(4 <= said, "{said}");
+}

@@ -372,7 +372,8 @@ impl Lowerer<'_> {
                 }
                 Word => return Ok(load(data(&v[0], v[1].clone()))),
                 SetWord => return Ok(cx.seq(store(data(&v[0], v[1].clone()), v[2].clone()), v[0].clone())),
-                End => return Ok(prim(PrimOp::Abort, vec![v[0].clone()])),
+                // Above the lowest eight bits `Abort` takes the address of a message.
+                End => return Ok(prim(PrimOp::Abort, vec![prim(PrimOp::And, vec![v[0].clone(), int(255)])])),
                 Pair(op, args) => {
                     let e = l.pair(cx, b.name, op, args.iter().map(|a| operand(*a, &v)).collect(), &v[0], want, span)?;
                     return Ok(e);
@@ -400,7 +401,8 @@ impl Lowerer<'_> {
                         Frees(b) => After::Free(call(l.fns.str_drop(), vec![v[*b].clone()])),
                         _ => After::Nothing,
                     };
-                    let e = perform(cx, *op, args, *give, after, &out, &v);
+                    let failed = l.failed(*op, &args);
+                    let e = perform(cx, *op, args, *give, after, &out, &v, failed);
                     let e = match rest {
                         Some(rest) => cx.bind(rest, |_, _| e),
                         None => e,
@@ -409,11 +411,13 @@ impl Lowerer<'_> {
                 }
                 Address(at, op, args, give) => {
                     let room = store(add(v[*at].clone(), int(STR_BYTES + ADDRESS_LENGTH)), int(ADDRESS_BYTES));
-                    let args = args.iter().map(|a| operand(*a, &v)).collect();
-                    let rest = perform(cx, *op, args, *give, After::Nothing, &out, &v);
+                    let args: Vec<Expr> = args.iter().map(|a| operand(*a, &v)).collect();
+                    let failed = l.failed(*op, &args);
+                    let rest = perform(cx, *op, args, *give, After::Nothing, &out, &v, failed);
                     cx.seq(room, rest)
                 }
                 ReadText => cx.bind(load(v[1].clone()), |cx, len| {
+                    let failed = l.fns.failed();
                     // The rest comes first: a reservation can put the small blocks together and give back a part, and the others are then too few for a rest.
                     // There will be no room if none is asked for and none is there.
                     let now = sub(load(add(v[1].clone(), int(8))), len.clone());
@@ -425,7 +429,7 @@ impl Lowerer<'_> {
                                 let to = data(&s, len.clone());
                                 let read = prim(PrimOp::Sys(SysOp::Read), vec![v[0].clone(), to, room.clone()]);
                                 cx.bind(read, |cx, r| {
-                                    let error = out.error(vec![s.clone(), sub(int(0), r.clone())]);
+                                    let error = out.error(vec![s.clone(), call(failed, vec![v[0].clone(), r.clone(), Expr::Bool(false)])]);
                                     let bad = out.error(vec![s.clone(), int(BAD_ANSWER)]);
                                     let longer = store(s.clone(), add(len, r.clone()));
                                     let ok = cx.seq(longer, out.ok(vec![s, r.clone()]));
@@ -442,13 +446,23 @@ impl Lowerer<'_> {
                         false => int(-NOT_THERE),
                     };
                     let handle = l.fns.handle();
-                    given(cx, call(handle, vec![result]), Handle, None, &out, &v)
+                    given(cx, call(handle, vec![result]), Handle, None, &out, &v, None)
                 }
                 Append | Cut | WithCapacity | PushWord | Word | Common | How::Secret(_) | Tail | SetWord | Number | End | Pair(..) => {
                     return Err(internal(span, b.name, "has no result type"))
                 }
             })
         })
+    }
+
+    /// For the operations that a socket has a time limit for.
+    fn failed(&mut self, op: SysOp, args: &[Expr]) -> Option<Failed> {
+        let writing = match op {
+            SysOp::Read | SysOp::Accept | SysOp::Recvfrom => false,
+            SysOp::Write | SysOp::Sendto | SysOp::Connect => true,
+            _ => return None,
+        };
+        Some(Failed { f: self.fns.failed(), handle: args[0].clone(), writing })
     }
 
     /// What comes before an operation that may take long because nothing happens outside of the program (`rt/rest.rs`).
@@ -522,6 +536,13 @@ impl Lowerer<'_> {
     }
 }
 
+/// Who says what the error of an operation is that may have a time limit.
+struct Failed {
+    f: FuncId,
+    handle: Expr,
+    writing: bool,
+}
+
 /// What is done right after an operation.
 enum After {
     Nothing,
@@ -530,22 +551,26 @@ enum After {
     Free(Expr),
 }
 
-/// Performs `op` and gives its result the form the library sees.
-fn perform(cx: &mut Cx, op: SysOp, args: Vec<Expr>, give: Give, after: After, out: &Outcome, v: &[Expr]) -> Expr {
+/// Performs `op` and gives its result the form the library sees. `failed`: from [`Lowerer::failed`].
+#[allow(clippy::too_many_arguments)]
+fn perform(cx: &mut Cx, op: SysOp, args: Vec<Expr>, give: Give, after: After, out: &Outcome, v: &[Expr], failed: Option<Failed>) -> Expr {
     let result = prim(PrimOp::Sys(op), args);
     let (result, free) = match after {
         After::Handle(f) => (call(f, vec![result]), None),
         After::Free(e) => (result, Some(e)),
         After::Nothing => (result, None),
     };
-    given(cx, result, give, free, out, v)
+    given(cx, result, give, free, out, v, failed)
 }
 
-/// Gives the result of an operation the form the library sees. `free`: what is done with it before that.
-fn given(cx: &mut Cx, result: Expr, give: Give, free: Option<Expr>, out: &Outcome, v: &[Expr]) -> Expr {
+/// Gives the result of an operation the form the library sees. `free`: what is done with it before that. `failed`: from [`Lowerer::failed`].
+fn given(cx: &mut Cx, result: Expr, give: Give, free: Option<Expr>, out: &Outcome, v: &[Expr], failed: Option<Failed>) -> Expr {
     cx.bind(result, |cx, r| {
         let ty = Ty::Data(out.ty);
-        let code = sub(int(0), r.clone());
+        let code = match failed {
+            Some(Failed { f, handle, writing }) => call(f, vec![handle, r.clone(), Expr::Bool(writing)]),
+            None => sub(int(0), r.clone()),
+        };
         let buffer = match give {
             Filled(b) | Read(b, _) | With(b) => Some(v[b].clone()),
             _ => None,

@@ -1,0 +1,38 @@
+// What the sorts of `std/sorted.vow` do to a vector. `import "std/laws/sorted.vow";`
+//
+// `sorted.vec_len` and `sorted.u64_len` say that the result is as long as the vector was, and `sorted.vec_ordered` that each element
+// may stand before those behind it. That the elements are the same is in what `sorted.sort` gives: `swaps` and `same` of `sort.Sorted`.
+
+import "std/eq.vow";
+import "std/laws/sort.vow";
+import "std/sort.vow";
+import "std/sorted.vow";
+import "std/vec.vow";
+
+fn sorted.vec_len(
+  ghost T: Own, ghost v: vec.Vec(T)
+) -> Eq(i64, vec.len(sorted.vec(T, v)), vec.len(v))
+  where T: sorted.Order {
+  sort.len_kept(T, v, fn(ref x, ref y) => std.Ord.le(x, y), sorted.sort(T, v))
+}
+
+fn sorted.u64_len(ghost v: vec.Vec(u64)) -> Eq(i64, vec.len(sorted.u64(v)), vec.len(v)) {
+  sort.len_kept(u64, v, fn(x, y) => u64.le(x, y), sorted.u64_sort(v))
+}
+
+fn sorted.vec_ordered(
+  ghost T: Own, ghost v: vec.Vec(T), ghost i: i64, ghost j: i64
+) -> Eq(
+  Bool,
+  std.Ord.le(vec.at(T, sorted.vec(T, v), i, ilo, ihi), vec.at(T, sorted.vec(T, v), j, jlo, jhi)),
+  true
+)
+  where T: sorted.Order, ilo: 0 <= i, ihi: i < vec.len(sorted.vec(T, v)), jlo: 0 <= j,
+    jhi: j < vec.len(sorted.vec(T, v)), ij: i <= j {
+  ghost let is = (sorted.sort(T, v)).ordered(sorted.order(T), i, j, ilo, ihi, jlo, jhi, ij);
+  eq.trans(
+    Bool,
+    std.Ord.le(vec.at(T, sorted.vec(T, v), i, ilo, ihi), vec.at(T, sorted.vec(T, v), j, jlo, jhi)),
+    true, true, is, refl(Bool, true)
+  )
+}

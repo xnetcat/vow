@@ -427,6 +427,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
     if diags.is_empty() {
         diags.extend(crate::check_whole(checker.env(), &own_files, &loaded.packages(), loaded.is_window()));
     }
+    let replaced = if diags.is_empty() { vow_lower::replacements(checker.env(), &loaded.packages()) } else { Vec::new() };
     if let Some(d) = units.damaged() {
         folder.forget(&d.unit);
         return Err(format!("what is kept of `{}` is damaged", d.name));
@@ -451,6 +452,7 @@ pub fn check(dir: &Path, loaded: &Loaded, recheck: bool) -> Result<Checked, Stri
         user_decls: crate::UserDecls::new(Box::new(all)),
         own_files,
         packages: packages.into_values().collect(),
+        replaced,
         derived: made,
         made_by: made_here,
         foreign,

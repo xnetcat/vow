@@ -344,6 +344,54 @@ compile fn lib.fast_is(n: i64) -> Eq(i64, lib.slow(n), lib.fast(n)) { lib.same(n
     }
 }
 
+/// `vow check` tells what runs instead of what: of the program, of each package, and in JSON also of the library. Kept or checked now, it
+/// is the same.
+#[test]
+fn the_reader_sees_them() {
+    let dir = TempDir::new("compile-as-listed");
+    let own = format!("{SUM}{FAST}proc main() {{ print_line(sum(3)); }}\n");
+    put(&dir, "app/main.vow", &own);
+    let listed = "\nreplaced by `compile fn` of the program: 1 function\n  sum runs as sum.fast (sum.fast_is)\n";
+    for _ in 0..3 {
+        let out = vow_at(&dir, "app", &["check", "main.vow"]);
+        assert!(out.status == Some(0) && out.stdout.ends_with(listed), "{}{}", out.stdout, out.stderr);
+        // Something else changes, so that the file with the lemma is not checked again.
+        put(&dir, "app/more.vow", "fn more() -> i64 { 1 }\n");
+        put(&dir, "app/main.vow", "import \"own.vow\";\nimport \"more.vow\";\nproc main() { print_line(sum(more())); }\n");
+        put(&dir, "app/own.vow", &format!("{SUM}{FAST}"));
+    }
+    let out = vow_at(&dir, "app", &["build", "main.vow", "-o", "main"]);
+    let count = "\nreplaced by `compile fn` of the program: 1 function, which `vow check` lists\n";
+    assert!(out.status == Some(0) && out.stdout.contains(count) && !out.stdout.contains("sum runs as"), "{}{}", out.stdout, out.stderr);
+    let json = vow_at(&dir, "app", &["check", "--json", "main.vow"]).stdout;
+    let mine = "{\"package\":\"\",\"name\":\"sum\",\"runs\":\"sum.fast\",\"lemma\":\"sum.fast_is\",\"file\":\"";
+    assert!(json.contains(mine) && json.contains("own.vow\",\"line\":6}"), "{json}");
+    // In a row of lemmas the last function runs, for each of those before it.
+    let row = "fn sum.last(n: i64) -> i64 { if n <= 0 { 0 } else { sum.onto(n, 0) } }\n\
+        compile fn sum.last_is(n: i64) -> Eq(i64, sum.fast(n), sum.last(n)) { auto }\nproc main() { print_line(sum(3)); }\n";
+    put(&dir, "app/main.vow", &format!("{SUM}{FAST}{row}"));
+    let out = vow_at(&dir, "app", &["check", "main.vow"]);
+    let both = "program: 2 functions\n  sum runs as sum.last (sum.fast_is)\n  sum.fast runs as sum.last (sum.last_is)\n";
+    assert!(out.status == Some(0) && out.stdout.ends_with(both), "{}{}", out.stdout, out.stderr);
+    // Without a `compile fn` there is no line, and JSON has those of the parts of the library that the program loads.
+    put(&dir, "app/main.vow", "proc main() { print_line(std.Ord.le(\"a\", \"b\")); }\n");
+    let out = vow_at(&dir, "app", &["check", "main.vow"]);
+    assert!(out.status == Some(0) && !out.stdout.contains("replaced"), "{}", out.stdout);
+    let json = vow_at(&dir, "app", &["check", "--json", "main.vow"]).stdout;
+    assert!(json.contains("{\"package\":\"std\",\"name\":\"std.le_str\",") && !json.contains("\"package\":\"\""), "{json}");
+    // Those of a package, for a program that has one, too.
+    put(&dir, "lib/vow.pkg", "package lib\nversion 0.1.0\n");
+    let slow = SUM.replace("sum", "lib.sum");
+    put(&dir, "lib/lib.vow", &format!("{slow}{}", FAST.replace("sum", "lib.sum")));
+    put(&dir, "app/vow.pkg", "package app\nversion 0.1.0\ndep lib path \"../lib\"\n");
+    let app = format!("{}{}", SUM.replace("sum", "app.sum"), FAST.replace("sum", "app.sum"));
+    put(&dir, "app/main.vow", &format!("import \"pkg:lib/lib.vow\";\n{app}proc main() {{ print_line(lib.sum(3)); }}\n"));
+    assert_eq!(vow_at(&dir, "app", &["fetch"]).status, Some(0));
+    let both = "\nreplaced by `compile fn` of package app: 1 function\n  app.sum runs as app.sum.fast (app.sum.fast_is)\nreplaced by `compile fn` of package lib: 1 function\n  lib.sum runs as lib.sum.fast (lib.sum.fast_is)\n";
+    let out = vow_at(&dir, "app", &["check", "main.vow"]);
+    assert!(out.status == Some(0) && out.stdout.ends_with(both), "{}{}", out.stdout, out.stderr);
+}
+
 /// The file with the lemma stays as it is, and what it is about changes. The cache knows the lemma, and hides nothing.
 #[test]
 fn the_cache_hides_nothing() {

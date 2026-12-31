@@ -164,17 +164,23 @@ proc websocket.mask(m: websocket.Masks) -> websocket.Mask {
   }
 }
 
-// What is needed to write. `live`: no goodbye was sent, and nothing has failed.
-type websocket.Out : Own { out(i: http.In, m: websocket.Masks, live: Bool) }
+// What is needed to write. `live`: no goodbye was sent, and nothing has failed. `begun`: a message has begun that is sent in pieces, and no
+// other may stand between them (RFC 6455, 5.4). `later`: the frames that go out after its last piece, from other threads.
+type websocket.Out : Own {
+  out(i: http.In, m: websocket.Masks, live: Bool, begun: Bool, later: Str),
+}
+
+// So many bytes wait at most for the end of a message in pieces: whole frames, whose heads take up to 14 bytes.
+fn websocket.most_later() -> i64 { 16777216 }
 
 type websocket.Put : Own { put(o: websocket.Out, code: i64) }
 
 // Writes one frame. After a goodbye there is none.
 proc websocket.put(o: websocket.Out, kind: i64, last: Bool, ref s: Str) -> websocket.Put {
-  let out(i, m, live) = o;
+  let out(i, m, live, begun, later) = o;
   if live {
     let ok(m, mask) = websocket.mask(m) else {
-      error(m, code) => websocket.Put.put(websocket.Out.out(i, m, false), code),
+      error(m, code) => websocket.Put.put(websocket.Out.out(i, m, false, begun, later), code),
     };
     let sent = if mask < 0 && 65536 <= Str.len(s) {
       // The content goes out from where it is.
@@ -188,11 +194,44 @@ proc websocket.put(o: websocket.Out, kind: i64, last: Bool, ref s: Str) -> webso
       r
     };
     match sent {
-      ok(i) => websocket.Put.put(websocket.Out.out(i, m, kind != 8), 0),
-      error(i, code) => websocket.Put.put(websocket.Out.out(i, m, false), code),
+      ok(i) => {
+        // The frames from 8 on are about the connection, and may stand anywhere.
+        let begun = if kind < 8 { !last } else { begun };
+        if begun || Str.len(later) == 0 {
+          websocket.Put.put(websocket.Out.out(i, m, kind != 8, begun, later), 0)
+        } else {
+          let r = http.write_in(i, later);
+          Str.drop(later);
+          match r {
+            ok(i) => websocket.Put.put(websocket.Out.out(i, m, kind != 8, false, ""), 0),
+            error(i, code) => websocket.Put.put(websocket.Out.out(i, m, false, false, ""), code),
+          }
+        }
+      },
+      error(i, code) => websocket.Put.put(websocket.Out.out(i, m, false, begun, later), code),
     }
   } else {
-    websocket.Put.put(websocket.Out.out(i, m, live), io.broken_pipe())
+    websocket.Put.put(websocket.Out.out(i, m, live, begun, later), io.broken_pipe())
+  }
+}
+
+// The same for another thread: while a message is sent in pieces, the frame waits for its end.
+proc websocket.put_between(o: websocket.Out, kind: i64, ref s: Str) -> websocket.Put {
+  let out(i, m, live, begun, later) = o;
+  if !live || !begun {
+    websocket.put(websocket.Out.out(i, m, live, begun, later), kind, true, s)
+  } else if websocket.most_later() - Str.len(later) - 14 < Str.len(s) {
+    websocket.Put.put(websocket.Out.out(i, m, live, begun, later), io.too_long())
+  } else {
+    match websocket.mask(m) {
+      error(m, code) => websocket.Put.put(websocket.Out.out(i, m, false, begun, later), code),
+      ok(m, mask) => {
+        let f = websocket.frame(kind, true, mask, s);
+        let later = Str.concat(later, f);
+        Str.drop(f);
+        websocket.Put.put(websocket.Out.out(i, m, live, begun, later), 0)
+      },
+    }
   }
 }
 
@@ -231,7 +270,8 @@ fn websocket.new(
 }
 
 proc websocket.drop_out(o: websocket.Out) {
-  let out(i, m, live) = o;
+  let out(i, m, live, begun, later) = o;
+  Str.drop(later);
   websocket.drop_masks(m);
   http.drop_half(i)
 }
@@ -242,8 +282,9 @@ proc websocket.drop_way(w: websocket.Way) {
     shared(c) => {
       // Whoever still has a handle hears that it is over.
       shared.use(c, Unit.unit, proc(o, u) => {
-        let out(i, m, live) = o;
-        shared.Did.did(websocket.Out.out(http.end_half(i), m, false), u)
+        let out(i, m, live, begun, later) = o;
+        Str.drop(later);
+        shared.Did.did(websocket.Out.out(http.end_half(i), m, false, begun, ""), u)
       });
       shared.drop(c, websocket.drop_out)
     },
@@ -258,8 +299,9 @@ proc websocket.write(
   let mk(i, l, way, client, protocol, begun, part, asked) = c;
   match way {
     own(m) => {
-      let put(o, code) = websocket.put(websocket.Out.out(i, m, true), kind, last, s);
-      let out(i, m, live) = o;
+      let put(o, code) = websocket.put(websocket.Out.out(i, m, true, false, ""), kind, last, s);
+      let out(i, m, _, _, later) = o;
+      Str.drop(later);
       let way = websocket.Way.own(m);
       websocket.Wrote.wrote(
         websocket.Conn.mk(open, i, l, way, client, protocol, begun, part, asked), code
@@ -350,8 +392,8 @@ proc websocket.ping(c: websocket.Conn(true)) -> websocket.Sent {
   websocket.send_as(c, websocket.ping_frame(), true, "")
 }
 
-// A message that is sent in pieces, because it is long or not known yet. Nothing else can be sent before
-// `websocket.done`: the connection is in here.
+// A message that is sent in pieces, because it is long or not known yet. Nothing else is sent between the first
+// piece and `websocket.done`: the connection is in here, and what a `websocket.Sender` sends waits.
 type websocket.Piece : Own {
   piece(c: websocket.Conn(true), text: Bool, first: Bool),
   failed(code: i64),
@@ -670,10 +712,10 @@ proc websocket.renewed(ghost open: Bool, c: websocket.Conn(open)) -> websocket.C
       own(m) => websocket.Conn.mk(i, l, websocket.Way.own(m), client, protocol, kind, part, asked),
       shared(c) => {
         shared.use(c, Unit.unit, proc(o, u) => {
-          let out(i, m, live) = o;
+          let out(i, m, live, begun, later) = o;
           let mk(r, until, total, w) = i;
           let i = http.In.mk(r, until, total, http.renew(w));
-          shared.Did.did(websocket.Out.out(i, m, live), u)
+          shared.Did.did(websocket.Out.out(i, m, live, begun, later), u)
         });
         websocket.Conn.mk(i, l, websocket.Way.shared(c), client, protocol, kind, part, asked)
       },
@@ -747,7 +789,8 @@ proc websocket.close(c: websocket.Conn(true)) -> io.Done {
 // ----- Sending from other threads -----
 
 // A handle with which any thread can send on a connection, while another waits in `websocket.next`. When the connection is
-// closed every use of it is the error `io.broken_pipe()`.
+// closed every use of it is the error `io.broken_pipe()`. What it sends after the first piece of a `websocket.Piece` goes out after
+// `websocket.done`; when more than 16 MiB would wait for that, it is the error `io.too_long()`.
 type websocket.Sender : Own { sender(c: shared.Cell(websocket.Out)) }
 
 type websocket.Shared : Own {
@@ -774,7 +817,7 @@ proc websocket.sender(c: websocket.Conn(true)) -> websocket.Shared {
         websocket.Shared.error(code)
       },
       ok(i, o) => {
-        let c = shared.new(websocket.Out.out(o, m, true));
+        let c = shared.new(websocket.Out.out(o, m, true, false, ""));
         let s = websocket.Sender.sender(shared.clone(c));
         let way = websocket.Way.shared(c);
         websocket.Shared.ok(
@@ -797,7 +840,7 @@ proc websocket.drop_sender(s: websocket.Sender) {
 
 proc websocket.post_as(ref s: websocket.Sender, kind: i64, ref t: Str) -> io.Done {
   let code = shared.use(s.c, Unit.unit, proc(o, u) => {
-    let put(o, code) = websocket.put(o, kind, true, t);
+    let put(o, code) = websocket.put_between(o, kind, t);
     shared.Did.did(o, code)
   });
   if code == 0 { io.Done.ok } else { io.Done.error(code) }

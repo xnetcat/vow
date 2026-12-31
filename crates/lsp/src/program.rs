@@ -485,12 +485,17 @@ impl Types {
         out
     }
 
-    /// The types with an arm for `ctor` whose pattern is around `at`: those of the innermost arm.
+    /// The types with an arm for `ctor` whose pattern is around `at`: those of the innermost arm. Several patterns for one constructor, `ok(0)` and
+    /// `ok(n)`, are one arm with the place of the first: for the others it is the innermost match with such an arm.
     fn of_arm(&self, at: &Range<usize>, ctor: &str) -> Vec<Name> {
         let around = |s: &Span| s.start as usize <= at.start && at.end <= s.end as usize;
         let mut found: Vec<(u32, &Name)> = Vec::new();
         for (_, data, arms) in &self.matches {
             found.extend(arms.iter().filter(|(c, s)| **c == *ctor && around(s)).map(|(_, s)| (s.end - s.start, data)));
+        }
+        if found.is_empty() {
+            let has = |arms: &Arms| arms.iter().any(|(c, _)| **c == *ctor);
+            found.extend(self.matches.iter().filter(|(s, _, arms)| around(s) && has(arms)).map(|(s, data, _)| (s.end - s.start, data)));
         }
         let least = found.iter().map(|f| f.0).min();
         let mut out: Vec<Name> = found.into_iter().filter(|f| Some(f.0) == least).map(|f| f.1.clone()).collect();

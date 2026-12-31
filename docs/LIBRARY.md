@@ -306,6 +306,24 @@ fn same_ones(ref v: vec.Vec(Str)) -> sort.Moves(Str, v, sort.vec(v), fn(i) => so
 }
 ```
 
+`sort.by_key_ordered(T, v, key, i, j)` and `sort.by_key_moves(T, v, key)` are those of `sort.by_key`.
+`sort.vec_len(v, le)`, `sort.stable_len(v, le)`, `sort.by_key_len(v, key)`, and `sorted.vec_len(v)` and `sorted.u64_len(v)` of `std/laws/sorted.vow`
+are the length alone. `auto` does not find them by itself; with one line a program need not test an index again:
+
+```vow
+import "std/laws/sorted.vow";
+import "std/sorted.vow";
+import "std/vec.vow";
+
+fn least(v: vec.Vec(i64)) -> i64 where 0 < vec.len(v) {
+  let w = sorted.vec(v);
+  ghost let len: Eq(i64, vec.len(w), vec.len(v)) = sorted.vec_len(v);
+  let x = w[0];
+  let _ = vec.drop(w);
+  x
+}
+```
+
 ```vow
 import "std/sort.vow";
 
@@ -341,7 +359,7 @@ uses one.
 `instance sorted.Order(D) {}` beside its `std.Ord`. `sorted.u64(v)` sorts a `vec.Vec(u64)`. `sorted.order(T)` is the `sort.Preorder` that
 `ordered` asks for.
 
-Whole numbers are placed by their digits, and fewer than 80 go through a network of pairs. Per number that takes, in cycles (random numbers, x86-64):
+Whole numbers are placed by their digits, and fewer than 80 go through a network of pairs. Per number that takes, in cycles (random numbers, an AMD EPYC server):
 
 | numbers | `sort.vec` | `sorted.vec` | `sort_unstable` of Rust |
 |---:|---:|---:|---:|
@@ -353,9 +371,20 @@ Whole numbers are placed by their digits, and fewer than 80 go through a network
 | 10,000 | 66 | 21 | 41 |
 | 1,000,000 | 90 | 34 | 65 |
 
-It takes up to 512 KiB of memory for the time of the call. Take `sort.vec` for numbers with few different values: random zeros and ones
-cost it 6 to 9 cycles each and `sorted.vec` 12 to 29. Numbers that spread like powers of two (`1 << r` for random `r`) are the worst case of
-`sorted.vec`, with up to about 125 cycles each, several times those of `sort.vec`. For equal values that can be told apart it does not keep the order; `sort.stable` does.
+It takes up to 512 KiB of memory for the time of the call. Numbers of which there are few different ones, 1,000,000 of them, in ms on
+the same machine:
+
+| 1,000,000 of | `sort.vec` | `sorted.vec` |
+|---|---:|---:|
+| one value | 0.2 | 0.2 |
+| 2 values | 1.9 | 3.0 |
+| 10 values side by side | 2.6 | 2.4 |
+| 100 values side by side | 5.2 | 2.5 |
+| 7 values far apart, `1 << 9 * k` | 2.8 | 14 |
+| `1 << r` for 63 different `r` | 5 | 16 |
+
+The last two are the worst case of `sorted.vec`: each round looks at the eight highest bits in which the numbers differ, and there
+only the largest value is told from the others. Take `sort.vec` for such numbers. For equal values that can be told apart it does not keep the order; `sort.stable` does.
 
 ```vow
 import "std/sorted.vow";
@@ -2440,6 +2469,8 @@ Samples of 16 bits become the nearest of 8. Gamma, colour profiles, animation an
 picture of any size: `most` is compared with the claim, and memory is only taken once all rows are there, or for JPEG once the file is long enough for its blocks.
 A GIF file may lay a small picture on a large canvas, so `gif.open` takes four bytes for each pixel of the canvas at once: `most` is the only limit there.
 
+A picture of 2000 by 1500 pixels takes 24 ms as a baseline file and 55 ms as a progressive one of ten scans, on an AMD EPYC server; libjpeg-turbo takes 20 and 38 ms without its vector code
+and 9 and 29 ms with it. Two thirds of the time of a progressive file go into its Huffman codes.
 A progressive JPEG file brings each bit of a number once, which are at most 882 scans for each component, and each scan goes over the whole picture: 12 kB took
 2.5 s for 1000 by 1000 pixels. A JPEG file that is cut or damaged is an error, where other programs show half a picture: also one whose restarts are out of order, or that has data behind the last
 block of a scan. Up to seven bytes may be left there, and any number of zeros. Arithmetic coding, 12 bits and lossless JPEG are not read, and how the camera was held (Exif) is not looked at. JPEG has no alpha: `jpeg.write` lays a

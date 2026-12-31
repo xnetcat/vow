@@ -781,6 +781,16 @@ impl World {
                 }
                 Ok(0)
             }
+            SysOp::Getsockopt => {
+                let (Kind::Socket { .. } | Kind::Datagram { .. } | Kind::Listener { .. } | Kind::Stream { .. }) = self.kind(a[0])? else {
+                    return Err(ENOTSOCK);
+                };
+                let limit = if (a[1], a[2]) == (1, 20) { self.limits.get(&self.handles[&a[0]]).copied().unwrap_or(0) } else { 0 };
+                memory[at(3)..][..8].copy_from_slice(&(limit / NS).to_le_bytes());
+                memory[at(3) + 8..][..8].copy_from_slice(&(limit % NS / 1000).to_le_bytes());
+                memory[at(4)..][..4].copy_from_slice(&16u32.to_le_bytes());
+                Ok(0)
+            }
             SysOp::Poll => {
                 let limit = (a[2] >= 0).then(|| a[2].saturating_mul(1_000_000));
                 self.poll(&mut memory[at(0)..][..16], limit)

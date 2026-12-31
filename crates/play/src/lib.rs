@@ -197,7 +197,8 @@ impl Play {
     }
 
     /// `analysis` in the form that the driver has it. The library's declarations are counted, but not
-    /// among `user_decls`, and what `derive` wrote is not told apart: only `vow test` asks for that.
+    /// among `user_decls`, and what `derive` wrote is not told apart: only `vow test` asks for that. What
+    /// a program trusts besides axioms (packages, C, `compile fn`) is left empty: no answer to a page has it.
     fn checked(&self, analysis: &Analysis) -> Checked {
         let engine = &self.session.engine;
         let diags: Vec<Diag> = analysis.diags[..analysis.as_check].to_vec();
@@ -232,6 +233,7 @@ impl Play {
             user_decls: vow_cli::user_decls(user_decls),
             own_files: analysis.loaded.files.iter().filter(|f| !f.library).map(|f| f.file).collect(),
             packages: Vec::new(),
+            replaced: Vec::new(),
             derived: Default::default(),
             code: None,
             made_by: vow_cli::effects::made_by(decls().flat_map(|r| r.derived.iter())),

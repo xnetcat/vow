@@ -4,11 +4,11 @@ A program that `vow check` accepts is right as far as these parts are right. Lin
 
 | Part | Size | What a mistake in it can do |
 |---|---:|---|
-| `crates/kernel`, the type checker | 14,205 lines | accept a false proof, if the second checker does too |
+| `crates/kernel`, the type checker | 14,207 lines | accept a false proof, if the second checker does too |
 | the search for proofs, in `crates/kernel` too (not trusted) | 2,878 lines | miss a proof; the kernel and the second checker check each proof that it finds |
 | what writes out `x with { .. }`, `match ref x` and a last arm `other => ..`, in `crates/kernel` too | 444 lines | change what a program means, such as copy the wrong field: neither checker notices. No false proof gets through, because both check what it writes |
 | `crates/recheck`, the second checker | 10,808 lines | written separately; it checks every declaration that the first one accepts |
-| `crates/arith`, the solver behind `auto` | 5,049 lines | accept a false fact, if the reader of certificates does too |
+| `crates/arith`, the solver behind `auto` | 5,064 lines | accept a false fact, if the reader of certificates does too |
 | what writes certificates, in `crates/arith` too (not trusted) | 2,436 lines | give a proof that the second checker does not follow, which refuses the program |
 | the reader of certificates, in `crates/recheck` (`READER` in `ci/trusted.py`) | 1,092 lines | nothing alone: the solver has to claim the same false fact |
 | what writes plans for `apps/vcheck`, in `crates/recheck` too (`PLANS` in `ci/trusted.py`, not trusted) | 1,300 lines | nothing in `vow check`, which does not use it |
@@ -65,10 +65,11 @@ Also trusted:
 - Which function runs instead of which, after `compile fn` ([Language](LANGUAGE.md#515-a-function-that-runs-as-another)): both checkers accept the proof and compare
   the types, and the lowering reads the two names from the statement that they checked. For a proof a sum that ends the program is the one that wraps around, so
   no checker says whether `g` can end a program where `f` does not. The lowering does (`E3072`), and it lets nobody replace a function of another package (`E3071`).
-- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,676 lines that do there what the kernel does on Linux, and the two translations of it to
+  `vow check` lists them for the program and each package, and with `--json` also those of the parts of the library that the program loads.
+- In a program for Windows, `system.rt` in `crates/backend/src/x86win`: 4,677 lines that do there what the kernel does on Linux, and the two translations of it to
   machine code (`x86win/lang.rs`, and `x86win/arm64` for ARM64 with the code around it). The check of the registers does not follow these, nor any other part of the runtime. A test runs random
   texts through both and compares what they do, and another one the unwind data with the instructions.
-- In a program for FreeBSD, `system.rt` in `crates/backend/src/x86bsd`: 2,022 lines that turn the calls, structs, flags, signals and errors of Linux into those of FreeBSD, and
+- In a program for FreeBSD, `system.rt` in `crates/backend/src/x86bsd`: 2,026 lines that turn the calls, structs, flags, signals and errors of Linux into those of FreeBSD, and
   `x86bsd.rs`, which starts the program and its threads. A C compiler has compared their numbers with the headers of FreeBSD 14.5 and 15.2 (`ci/freebsd_constants.py`).
 - In a component and in a program for WASI 0.2: `crates/lower/src/wasi/two.rs`, which calls the host for files, streams, clocks and sockets, and
   `crates/cli/src/component.rs` and `wit.rs`, which describe the module. A mistake in the first can give a wrong answer, use the file or connection of

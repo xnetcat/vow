@@ -2000,6 +2000,12 @@ fn own_option(name) {
   return 0;
 }
 
+// What a signal ended asks for the time limits of a socket: two words, as on Linux. Nothing asks for the other options.
+fn sys_getsockopt(socket, level, name, value, size) {
+  if level != 1 || name != 20 && name != 21 { return -L_ENOPROTOOPT; }
+  return getsockopt(socket, SOL_SOCKET, own_option(name), value, size);
+}
+
 fn sys_setsockopt(socket, level, name, value, size) {
   if level == 6 {
     if name == 1 { name = TCP_NODELAY; }

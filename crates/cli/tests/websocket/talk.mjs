@@ -283,6 +283,30 @@ const newKeys = async (s, roots) => {
   check("new keys while others send", begun && goes && updates === 3, `${begun} ${goes} ${updates} ${text().slice(-200)} ${s.err.slice(-200)}`);
 };
 
+// Two threads send while the third answers in pieces: between the pieces of a message there is no other one, and nothing that was sent is lost.
+const mixed = async () => {
+  const s = await server({ total: 20000 });
+  const count = 200, long = "x".repeat(3000);
+  const texts = Array.from({ length: count }, (_, i) => `t${i}${long}`);
+  const r = await raw(s.port, [hello("/mixed", {}, s.port), ...texts.map((t) => frame(0x81, t)), frame(0x88, goodbye(4000, "enough"))], { gap: 1, limit: 30000 });
+  const got = { t: [], 1: [], 2: [] };
+  let part = null, pieces = 0, between = 0;
+  for (const f of r.frames) {
+    if (f.first === undefined || f.first >= 0x88 || (f.first & 0x7f) >= 8) continue;
+    if ((f.first & 15) === 0) { part += f.content; pieces++; } else { if (part !== null) between++; part = String(f.content); }
+    if (f.first >= 0x80) { got[part[0]]?.push(part); part = null; }
+  }
+  check("messages were sent in pieces beside others", pieces > count && got[1].length > 10 && got[2].length > 10, `${pieces} ${got[1].length} ${got[2].length}`);
+  same("messages between the pieces of another", between, 0);
+  same("answers in pieces beside other senders", got.t, texts);
+  for (const name of ["1", "2"]) {
+    // As many as the thread says, also those that waited for the last answer.
+    let sent;
+    for (let i = 0; i < 4000 && !sent; i++) { sent = new RegExp(`thread ${name} sent (\\d+)\\.`).exec(s.err)?.[1]; await sleep(5); }
+    same(`what thread ${name} sent beside pieces`, got[name], Array.from({ length: Number(sent) }, (_, i) => `${name}:${i}`));
+  }
+};
+
 // Two threads send while the one that reads answers pings and messages, and then the goodbye: every frame is whole, each sender's are in order,
 // and behind the goodbye there is none. The senders hear that it is over, also when the other side is gone without a word.
 const beside = async (path = "/push") => {
@@ -466,6 +490,7 @@ if (parts.includes("plain")) {
   // On its own: the megabytes of the others keep this program from answering pings.
   await silence();
   await beside();
+  await mixed();
   await Promise.all([handshakes(s), wrongFrames(s)]);
   await rightFrames(s);
   await withNode(s, "ws");
