@@ -94,8 +94,8 @@ fn fours(p: &Program) -> [usize; 2] {
         matches!(op, 0x51 | 0x58 | 0x59 | 0x5C | 0x5E) && !scalar(&before[1]) && !(before[1] >> 4 == 4 && scalar(&before[0]))
     });
     let words = neon(p, Vectors::Auto);
-    let arm64 = words.chunks_exact(4).filter(|w| {
-        let w = u32::from_le_bytes((*w).try_into().expect("four bytes"));
+    let arm64 = words.as_chunks::<4>().0.iter().filter(|w| {
+        let w = u32::from_le_bytes(**w);
         // fadd, fsub, fmul, fdiv and fsqrt with the lanes 4s
         [0x4E20_D400, 0x4EA0_D400, 0x6E20_DC00, 0x6E20_FC00].contains(&(w & 0xFFE0_FC00)) || w & 0xFFFF_FC00 == 0x6EA1_F800
     });
