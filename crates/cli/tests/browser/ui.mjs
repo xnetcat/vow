@@ -322,6 +322,15 @@ await part("effects", async () => {
   await act("f/slow"); await act("xf"); answer(); await page.eval("new Promise((r) => setTimeout(r, 300))"); assert.deepEqual(await log(), []);
   await act("a"); await until(1); await page.eval("new Promise((r) => setTimeout(r, 60))"); assert.deepEqual(await log(), [[-2, "", 0]]);
   await act("e"); await until(3); await act("xe"); await log(); await page.eval("new Promise((r) => setTimeout(r, 60))"); assert.deepEqual(await log(), []);
+  // The timers of a browser take 31 bits, and are over at once with more.
+  await page.eval("window.timers = []; window.real = setTimeout; window.setTimeout = (f, ms) => { timers.push([f, ms]); return real(f, ms); }; 0");
+  await act("A"); await page.eval("new Promise((r) => real(r, 60))"); assert.deepEqual(await log(), []);
+  const asked = "timers.filter(([, ms]) => ms > 10000).map(([, ms]) => ms)";
+  assert.deepEqual(await page.eval(asked), [2 ** 31 - 1, 2 ** 31 - 1]);
+  await page.eval("timers.find(([, ms]) => ms > 10000)[0](); 0"); assert.deepEqual(await log(), []);
+  assert.deepEqual(await page.eval(asked), [2 ** 31 - 1, 2 ** 31 - 1, 3000000000 - (2 ** 31 - 1)]);
+  await page.eval("timers.findLast(([, ms]) => ms > 10000)[0](); 0"); await until(1); assert.deepEqual(await log(), [[-2, "", 0]]);
+  await act("xnever"); await page.eval("window.setTimeout = real; 0");
   await act("cgood"); await until(1); assert.deepEqual(await log(), [[-4, "text!", 0]]);
   await act("cbad"); await until(1); assert.deepEqual(await log(), [[-3, "no", 0]]);
   await act("cother"); await until(1); assert.deepEqual(await log(), [[-3, 'mount was given no effect "other"', 0]]);

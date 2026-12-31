@@ -2457,6 +2457,96 @@ fn redis_with_tls() {
     thread.join().expect("server");
 }
 
+/// Between a client and the server at `server`: what the server says arrives in pieces of `size` bytes, with a rest after each.
+fn in_pieces(server: u16, size: usize, rest: Duration) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    std::thread::spawn(move || {
+        let mut client = accept(&listener);
+        let mut server = TcpStream::connect(("127.0.0.1", server)).expect("connect");
+        client.set_nodelay(true).expect("no delay");
+        let (mut from, mut to) = (client.try_clone().expect("clone"), server.try_clone().expect("clone"));
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut from, &mut to);
+            let _ = to.shutdown(std::net::Shutdown::Write);
+        });
+        let mut some = vec![0; size];
+        let mut due = Instant::now();
+        while let Ok(n @ 1..) = server.read(&mut some) {
+            if client.write_all(&some[..n]).is_err() {
+                return;
+            }
+            // A rest that took too long, as they do on macOS, makes the next ones shorter: hundreds of them have to end before the client gives up.
+            let now = Instant::now();
+            due = (due + rest).max(now.checked_sub(Duration::from_millis(20)).unwrap_or(now));
+            std::thread::sleep(due.saturating_duration_since(now));
+        }
+    });
+    port
+}
+
+/// The time of a wait is over in the middle of a record of TLS, again and again, also in its first bytes and between two of one message. What came
+/// stays, the messages arrive whole and in order, and so does an answer of many records after them.
+#[test]
+fn waits_that_end_inside_a_record() {
+    let long = "x".repeat(1500);
+    let dir = Dir::new("pieces");
+    let waits = |n: usize| "\\wait\t25\n".repeat(n);
+    for size in [3, 41] {
+        let says = long.clone();
+        let (server, thread) = serve(move |mut c| {
+            let mut some = [0; 200];
+            let mut hears = |c: &mut TcpStream| c.read(&mut some).expect("read");
+            hears(&mut c);
+            c.write_all(b"+PONG\r\n").expect("write");
+            hears(&mut c);
+            let mut text = "*3\r\n$9\r\nsubscribe\r\n$1\r\nc\r\n:1\r\n".to_string();
+            for message in ["one", &says, "three", "four", "five", "six"] {
+                text += &format!("*3\r\n$7\r\nmessage\r\n$1\r\nc\r\n${}\r\n{message}\r\n", message.len());
+            }
+            c.write_all(text.as_bytes()).expect("write");
+            while c.read(&mut [0; 200]).is_ok_and(|n| 0 < n) {}
+        });
+        let safe = Safe::new("redis", server, &dir);
+        let port = in_pieces(safe.1, size, Duration::from_millis(if size == 3 { 2 } else { 9 }));
+        let text = format!("\\listen\tc\n{}\\wait\t20000\n\\wait\t20000\n\\wait\t20000\n", waits(12));
+        let ran = db("redis").run(Target::Native, &[&port.to_string(), "root.pem"], text.as_bytes(), &dir.0);
+        let all = ran.text();
+        // How many of the messages come in the short waits depends on the machine; the long ones hear the next three.
+        let (nothing, heard): (Vec<&str>, Vec<&str>) = all.lines().partition(|l| *l == "heard nothing");
+        let want = [
+            "ok".to_string(),
+            "heard c: one".into(),
+            format!("heard c: {long}"),
+            "heard c: three".into(),
+            "heard c: four".into(),
+            "heard c: five".into(),
+            "heard c: six".into(),
+        ];
+        assert!(
+            4 <= heard.len() && want.starts_with(&heard.iter().map(|l| l.to_string()).collect::<Vec<_>>()) && 3 <= nothing.len(),
+            "{size}: {} times nothing\n{}",
+            nothing.len(),
+            all.replace(&long, "LONG")
+        );
+        drop(safe);
+        thread.join().expect("server");
+    }
+    let says = long.clone();
+    let (server, thread) =
+        serve(move |mut c| postgres(&mut c, |q| Ok(if q.starts_with("select") { vec![says.clone(); 3] } else { vec![] })));
+    let safe = Safe::new("postgres", server, &dir);
+    let port = in_pieces(safe.1, 41, Duration::from_millis(3));
+    let address = format!("postgres://ada:secret@127.0.0.1:{port}/shop?sslmode=require&sslrootcert=root.pem");
+    let text = format!("{w}select long from t\n{w}select long from t\n", w = waits(3));
+    let ran = db("postgres").run(Target::Native, &[&address], text.as_bytes(), &dir.0);
+    let answer = format!("{}3 rows, 0 changed\n", format!("text(\"{long}\")\n").repeat(3));
+    let nothing = "heard nothing\n".repeat(3);
+    assert_eq!(ran.text().replace(&long, "LONG"), format!("{nothing}{answer}{nothing}{answer}").replace(&long, "LONG"));
+    drop(safe);
+    thread.join().expect("server");
+}
+
 // ----- std/query.vow --------------------------------------------------------------------
 
 /// Checked queries with a schema, parameters and rows as types; what the check says of queries is in `sql_check.rs`.

@@ -1,7 +1,9 @@
-// Programs that prove something about what they sort with the laws of `std/laws/sort.vow`.
+// Programs that prove something about what they sort with the laws of `std/laws/sort.vow` and `std/laws/sorted.vow`.
 
 import "std/sort.vow";
 import "std/laws/sort.vow";
+import "std/laws/sorted.vow";
+import "std/sorted.vow";
 import "std/vec.vow";
 import "std/eq.vow";
 
@@ -75,4 +77,91 @@ proc test.short_ways() -> Bool {
   vec.free_all(up, fn(p) => match p { player(score, id) => Unit.unit });
   vec.free_all(down, fn(p) => match p { player(score, id) => Unit.unit });
   good
+}
+
+// The smallest and the largest of a vector that is not empty. What is sorted is as long as it was, so nothing has to test it.
+fn laws.ends(v: vec.Vec(i64), way: i64) -> i64 where some: 0 < vec.len(v) {
+  if way == 0 {
+    let w = sort.vec(v);
+    ghost let len: Eq(i64, vec.len(w), vec.len(v)) = sort.vec_len(v);
+    let x = w[vec.len(w) - 1] - w[0];
+    let _ = vec.drop(w);
+    x
+  } else if way == 1 {
+    let w = sort.stable(v);
+    ghost let len: Eq(i64, vec.len(w), vec.len(v)) = sort.stable_len(v);
+    let x = w[vec.len(w) - 1] - w[0];
+    let _ = vec.drop(w);
+    x
+  } else if way == 2 {
+    let w = sort.by_key(v, fn(x) => -1 - x);
+    ghost let len: Eq(i64, vec.len(w), vec.len(v)) = sort.by_key_len(v, fn(x) => -1 - x);
+    let x = w[0] - w[vec.len(w) - 1];
+    let _ = vec.drop(w);
+    x
+  } else {
+    let w = sorted.vec(v);
+    ghost let len: Eq(i64, vec.len(w), vec.len(v)) = sorted.vec_len(v);
+    let x = w[vec.len(w) - 1] - w[0];
+    let _ = vec.drop(w);
+    x
+  }
+}
+
+fn laws.least(v: vec.Vec(u64)) -> u64 where some: 0 < vec.len(v) {
+  let w = sorted.u64(v);
+  ghost let len: Eq(i64, vec.len(w), vec.len(v)) = sorted.u64_len(v);
+  let x = w[0];
+  let _ = vec.drop(w);
+  x
+}
+
+// Each element of the result was in the vector, and none of them stands before the first.
+fn laws.held(
+  ghost T: Own, ghost v: vec.Vec(T), ghost w: vec.Vec(T), ghost place: (i: i64) -> i64,
+  ghost m: sort.Moves(T, v, w, place), ghost i: i64
+) -> Eq(T, vec.at(w, i), vec.at(v, place(i)))
+  where 0 <= i, i < vec.len(w), 0 <= place(i), place(i) < vec.len(v) {
+  ghost let is = m.from(i, auto, auto, auto, auto);
+  auto
+}
+fn laws.was_player(
+  ref v: vec.Vec(Player), key: (ref p: Player) -> i64, ghost i: i64
+) -> Eq(
+  Player, vec.at(sort.by_key(v, key), i),
+  vec.at(v, sort.place(vec.len(v), sort.sorted_by_key(v, key).swaps, i))
+)
+  where 0 <= i, i < vec.len(sort.by_key(v, key)),
+    0 <= sort.place(vec.len(v), sort.sorted_by_key(v, key).swaps, i),
+    sort.place(vec.len(v), sort.sorted_by_key(v, key).swaps, i) < vec.len(v) {
+  laws.held(
+    Player, v, sort.by_key(v, key),
+    fn(i) => sort.place(vec.len(v), sort.sorted_by_key(v, key).swaps, i), sort.by_key_moves(v, key),
+    i
+  )
+}
+fn laws.first(
+  ghost v: vec.Vec(i64), ghost i: i64
+) -> std.Ord.le(vec.at(sorted.vec(v), 0), vec.at(sorted.vec(v), i))
+  where 0 <= i, i < vec.len(sorted.vec(v)) {
+  sorted.vec_ordered(v, 0, i)
+}
+fn laws.highest(ghost v: vec.Vec(Player), ghost i: i64) -> -1
+  - vec.at(sort.by_key(v, fn(ref p) => -1 - p.score), 0).score
+  <= -1 - vec.at(sort.by_key(v, fn(ref p) => -1 - p.score), i).score
+  where 0 <= i, i < vec.len(sort.by_key(v, fn(ref p) => -1 - p.score)) {
+  sort.by_key_ordered(Player, v, fn(ref p) => -1 - p.score, 0, i)
+}
+
+proc test.ends() -> Bool {
+  for way in 0..4 with good: Bool = true {
+    let v = vec.push(vec.push(vec.push(vec.new(i64), 30), -12), 7);
+    ghost let len: Eq(i64, vec.len(v), 3) = auto;
+    good && laws.ends(v, way) == 42
+  }
+    && {
+      let v = vec.push(vec.push(vec.new(u64), u64.of(3)), u64.of(2));
+      ghost let len: Eq(i64, vec.len(v), 2) = auto;
+      laws.least(v) == u64.of(2)
+    }
 }

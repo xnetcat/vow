@@ -6,7 +6,7 @@ const { loadVow, VowAbort } = await import(web ? pathToFileURL(`${web}/vow.js`) 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import workerThreads from "node:worker_threads";
 
 // The end of a program whose stack is full: the words of a native one, and the engine's own error behind it.
@@ -18,19 +18,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const engine = globalThis.Bun ? "bun" : globalThis.Deno ? "deno" : "node";
 
 // Counts the workers that are there.
-const workers = { started: 0, now: 0 };
+const workers = { started: 0, now: 0, start: null };
 const Worker = workerThreads.Worker;
 const builtin = process.getBuiltinModule;
 const counted = { ...workerThreads, Worker: class extends Worker {
   constructor(...args) { super(...args); workers.started++; workers.now++; this.on("exit", () => { workers.now--; }); }
+  postMessage(m, ...more) { if (m.start !== undefined || m.common) workers.start?.(m.start ?? m); super.postMessage(m, ...more); }
 } };
 process.getBuiltinModule = (name) => (name === "node:worker_threads" ? counted : builtin.call(process, name));
 
 /** The program, with what it printed, and what it told the host, which takes `late` milliseconds for each `half`. */
-async function load({ late = 0, ...options } = {}) {
+async function load({ late = 0, ...options } = {}, loadVow_ = loadVow) {
   const seen = { out: "", errors: "", notes: [], names: [], halves: 0, ended: [] };
   const text = [new TextDecoder(), new TextDecoder()];
-  const app = await loadVow(bytes, {
+  const app = await loadVow_(bytes, {
     output: (stream, b) => { seen[stream === 1 ? "out" : "errors"] += text[stream - 1].decode(b, { stream: true }); },
     ended: (error) => { seen.ended.push(error); },
     imports: { host: {
@@ -55,6 +56,45 @@ const threads = () => {
   // One line for each, and one above them.
   return process.platform === "darwin" ? execFileSync("ps", ["-M", String(process.pid)]).toString().trim().split("\n").length - 1 : 0;
 };
+
+/**
+ * `load` with workers that have a clock of their own. In each it goes on by a quarter of a millisecond when somebody looks at it, by as many as `nap` sleeps,
+ * by 1000 before a wait for another thread, and by as many as `pass` says here for all of them. The words 9 to 11 of what the threads of a program
+ * share are free: what passed here, how often a thread looked whether the program is over, which it does all the time while it computes, and the latest time.
+ */
+function withClock() {
+  const { cpSync, mkdtempSync, rmSync, writeFileSync } = process.getBuiltinModule("node:fs");
+  const from = web ?? fileURLToPath(new URL("../../../web/", import.meta.url));
+  const dir = mkdtempSync(`${process.getBuiltinModule("node:os").tmpdir()}/vow-clock-`);
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["vow.js", "vow-threads.js", "vow-net.js"]) cpSync(`${from}/${name}`, `${dir}/${name}`);
+  const own = `
+    let mine = 0, all = null;
+    const { load, wait, store } = Atomics;
+    const now = () => { mine += 0.25; const time = mine + (all ? load(all, 9) : 0); if (all && time > load(all, 11)) store(all, 11, Math.floor(time)); return time; };
+    Object.defineProperty(globalThis, "performance", { configurable: true, value: { now, timeOrigin: 0 } });
+    process.hrtime.bigint = () => BigInt(now() * 1000000);
+    Atomics.load = (words, i) => { if (words === all && i === 6) Atomics.add(words, 10, 1); return load(words, i); };
+    Atomics.wait = (words, i, value, ms) => { const r = wait(words, i, value, ms); if (ms !== undefined) mine += ms; return r; };
+    Atomics.store = (words, i, value) => { if (words !== all && i === 1) mine += 1000; return store(words, i, value); };
+  `;
+  const text = readFileSync(`${from}/vow-worker.js`, "utf8"), begun = "({ common, answer, memory, base } = m);";
+  assert.equal(text.split(begun).length, 2);
+  writeFileSync(`${dir}/vow-worker.js`, own + text.replace(begun, `${begun} all = common;`));
+  return async (options) => {
+    let shared;
+    workers.start = (m) => { shared ??= m.common; };
+    const { loadVow } = await import(pathToFileURL(`${dir}/vow.js`));
+    const r = await load(options, loadVow);
+    const clock = {
+      now: () => Atomics.load(shared, 11),
+      pass: (ms) => { Atomics.add(shared, 9, ms); },
+      /** Until a thread has computed for a while. */
+      goesOn: () => { const from = Atomics.load(shared, 10); return until(() => Atomics.load(shared, 10) - from > 20, "a thread that computes"); },
+    };
+    return Object.assign(r, { clock });
+  };
+}
 const total = (n) => Array.from({ length: n }, (_, i) => (i + 1) * 1002).reduce((a, b) => a + b, 0);
 
 const cases = {
@@ -350,52 +390,64 @@ const cases = {
     assert(part < 0.4, `${part} processors are in use after the end`);
   },
 
-  // `patience` is for `main` and the calls, which may wait as long as they like.
+  // `patience` is for `main` and the calls, which may wait as long as they like. The workers have the clock of `withClock`, so nothing depends on how
+  // busy the machine is.
   async patience_in_workers() {
     const late = { name: "VowPatience", message: /did not end within 200 milliseconds/ };
+    const start = withClock();
     for (const [name, ...args] of [["search", 1], ["nags"], ["fib", 80]]) {
-      const { app, seen } = await load({ patience: 200, processors: 1 });
-      const from = performance.now(), other = app.call("never").catch((e) => e);
+      const { app, seen, clock } = await start({ patience: 200, processors: 1 });
+      const other = app.call("never").catch((e) => e);
       await assert.rejects(app.call(name, ...args), late, name);
-      assert(performance.now() - from >= 200);
+      const time = clock.now();
+      assert(time >= 200 && time < 300, `${name} ended at ${time}`);
       assert.equal((await other).name, "VowPatience");
       await assert.rejects(app.call("plain", 1, 2), /has stopped/);
       assert.deepEqual(seen.ended, []);
       await gone();
     }
-    // A loop that spends its time in the host ends too, and one long call of the host is no such loop.
-    const block = (ms) => { for (const from = performance.now(); performance.now() - from < ms;); };
-    const slow = (ms) => load({ patience: 200, imports: { host: {
-      half: { params: ["i64"], result: "f64", fn: () => 0 }, name: { params: ["str", "i64", "bool"], result: "i64", fn: () => 0 },
-      note: { params: ["i64"], result: "unit", fn: () => { block(ms); } },
-    } } });
-    const { app: nagged } = await slow(30);
+    // A loop that spends its time in the host ends too, and one long call of the host is no such loop: each counts for 10 at most.
+    const slow = async (ms) => {
+      const r = await start({ patience: 200, imports: { host: {
+        half: { params: ["i64"], result: "f64", fn: () => 0 }, name: { params: ["str", "i64", "bool"], result: "i64", fn: () => 0 },
+        note: { params: ["i64"], result: "unit", fn: (n) => { r.seen.notes.push(n); r.clock.pass(ms); } },
+      } } });
+      return r;
+    };
+    const { app: nagged, seen: { notes } } = await slow(30);
     await assert.rejects(nagged.call("nags"), late);
+    assert(notes.length > 5 && notes.length <= 21, `${notes.length} calls of the host`);
     const { app: asked } = await slow(500);
-    assert.equal(await asked.call("tell", 1, 1), 0);
+    await asked.call("tells", 1);
     await asked.stop();
     await gone();
-    const { app, seen } = await load({ patience: 200 });
-    // On this thread as before, and what threads of the program do has no limit.
-    app.exports.busy();
+    const { app, seen, clock } = await start({ patience: 200 });
+    // What threads of the program do has no limit.
+    await app.call("busy");
+    clock.pass(1000);
+    await clock.goesOn();
+    // Neither does time in which a call waits count: 25 times 20 milliseconds, with a wait after each, and one long wait.
     assert.equal(await app.call("works", 25), 25);
     assert.equal(await app.call("naps", 400), 2);
     const waits = app.call("never").catch((e) => e);
-    await sleep(500);
+    assert.equal(await app.call("plain", 1, 2), 3);
+    clock.pass(500);
     assert.equal(await app.call("plain", 1, 2), 3);
     // A worker that is used again begins anew.
     await app.call("tells", 1);
-    await sleep(300);
+    clock.pass(300);
     for (let i = 0; i < 20; i++) await app.call("works", 1);
     assert.deepEqual(seen.ended, []);
     await app.stop();
     assert.match((await waits).message, /was stopped/);
     await gone();
     // Without a limit it goes on.
-    const { app: free } = await load();
+    const { app: free, clock: its } = await start();
     let ended = false;
     free.call("search", 1).catch(() => { ended = true; });
-    await sleep(600);
+    await its.goesOn();
+    its.pass(100000);
+    await its.goesOn();
     assert(!ended);
     await free.stop();
     await gone();

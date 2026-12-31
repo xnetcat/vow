@@ -243,6 +243,12 @@ proc vsed.file(p: vsed.Program, name: Str) -> vsed.File {
   }
 }
 
+// Whether a command of the script writes to the file `n`.
+proc vsed.writes_to(ref p: vsed.Program, n: i64) -> Bool {
+  let r = for c in p.cmds with r: Bool = false { r || (c.op == 'w' || c.op == 'W') && c.x == n };
+  for s in p.subs with r: Bool = r { r || s.file == n }
+}
+
 // ----- Expressions -----
 
 type vsed.Regex : Own { regex(p: vsed.Program, n: i64), wrong(p: vsed.Program, why: Str) }

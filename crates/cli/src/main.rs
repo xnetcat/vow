@@ -604,7 +604,42 @@ fn summary(args: &Args, c: &Checked, (reused, rechecked): Counts) -> String {
         }
     }
     let foreign = vow_cli::foreign::listed(&c.foreign, args.cmd == Cmd::Check);
-    format!("ok: {} declarations, {reused} reused from cache, {second}; axioms used: {axioms}{laws}{packages}{foreign}", c.declarations)
+    format!(
+        "ok: {} declarations, {reused} reused from cache, {second}; axioms used: {axioms}{laws}{packages}{foreign}{}",
+        c.declarations,
+        replaced(&c.replaced, args.cmd == Cmd::Check)
+    )
+}
+
+/// The lines about what runs instead of what: each function, or how many. Those of the library only `--json` has.
+fn replaced(all: &[vow_lower::Replacement], each: bool) -> String {
+    let mut out = String::new();
+    for of in all.chunk_by(|a, b| a.package == b.package) {
+        let Some(package) = &of[0].package else { continue };
+        let by = if package.is_empty() { "the program".to_string() } else { format!("package {package}") };
+        out.push_str(&format!("\nreplaced by `compile fn` of {by}: {} function{}", of.len(), if of.len() == 1 { "" } else { "s" }));
+        if each {
+            out.extend(of.iter().map(|r| format!("\n  {} runs as {} ({})", r.function, r.by, r.lemma)));
+        } else {
+            out.push_str(", which `vow check` lists");
+        }
+    }
+    out
+}
+
+/// A function that runs as another one. The library counts as a package `std`, which no other can be called.
+fn replacement(r: &vow_lower::Replacement, sources: &[vow_cli::Source]) -> Json {
+    let source = sources.get(r.at.file as usize);
+    let package = r.package.as_deref().unwrap_or(vow_cli::STD_PREFIX);
+    let text = |s: &str| Json::str(s.to_string());
+    Json::Obj(vec![
+        ("package", text(package)),
+        ("name", text(&r.function)),
+        ("runs", text(&r.by)),
+        ("lemma", text(&r.lemma)),
+        ("file", text(source.map_or("", |s| &s.path))),
+        ("line", Json::Num(source.map_or(0, |s| render::position(&s.text, r.at.start as usize).line as i64))),
+    ])
 }
 
 /// A function of C that is assumed to do what its declaration says.
@@ -650,6 +685,7 @@ fn report(args: &Args, c: &Checked, diags: &[Diag], counts: Counts, found: &Foun
                 ),
             ),
             ("foreign", Json::Arr(c.foreign.iter().map(assumed).collect())),
+            ("replaced", Json::Arr(c.replaced.iter().map(|r| replacement(r, &c.sources)).collect())),
         ];
         if args.ends && c.ok() {
             doc.push(("ends", ends::Report::of(c).json(c)));
