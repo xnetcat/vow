@@ -327,12 +327,19 @@ fn a_division_by_zero_ends_the_plain_program() {
                 fb.let_(Ty::I64, prim(op, vec![int(7), call(zero, vec![])]), |fb, q| fb.seq(print(int(2)), if used { q } else { int(0) }));
             fb.seq(print(int(1)), q)
         });
-        run_elf(&emit_executable_with(&pb.finish(m), false).expect("emit")).expect_err("a signal")
+        let file = emit_executable_with(&pb.finish(m), false).expect("emit");
+        match run_elf(&file) {
+            // Windows has no signals: the status is the one of the trap, STATUS_INTEGER_DIVIDE_BY_ZERO.
+            Ok(end) if host() == Target::Arm64Windows => assert_eq!(end, (b"1\n".to_vec(), 0xC000_0094_u32 as i32), "{op:?}"),
+            Ok(end) => panic!("it ended by itself: {end:?}"),
+            Err(e) => {
+                assert!(e.contains("signal 8;") && e.contains(r#""1\n""#), "SIGFPE after what was printed before: {e}")
+            }
+        }
     };
     for used in [false, true] {
         for op in [PrimOp::Div, PrimOp::Rem] {
-            let e = ends(used, op);
-            assert!(e.contains("signal 8;") && e.contains(r#""1\n""#), "SIGFPE after what was printed before: {e}");
+            ends(used, op);
         }
     }
 }

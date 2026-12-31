@@ -778,7 +778,6 @@ fn names_that_c_has() {
 }
 
 /// What a result is in C can be seen at the export: `ptr.Parts`, or an array that has to come back. No other export changes it.
-#[cfg(unix)]
 #[test]
 fn a_result_has_parts_if_the_export_says_so() {
     if none_here() {

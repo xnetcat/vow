@@ -293,7 +293,7 @@ pub(crate) fn emit_runtime(asm: &mut Asm, uses: &Uses, rt: &Labels, place: Place
             // waits for this one: that has the lock.
             alu_imm(asm, 4, Rm::R(RSP), -16);
             if asm.windows.is_some() {
-                x86win::exit_of_c(asm);
+                x86win::exit_of_c(asm, uses.holds());
             } else {
                 x86c::libc(asm, "exit");
             }

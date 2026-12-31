@@ -773,7 +773,7 @@ impl Checked {
 
     /// The same for code for `target`.
     pub fn given_for(&self, target: Target) -> vow_lower::Given<'_> {
-        vow_lower::Given { c_long: if target == Target::WindowsX86_64 { 4 } else { 8 }, ..self.given() }
+        vow_lower::Given { c_long: if target.is_windows() { 4 } else { 8 }, ..self.given() }
     }
 
     pub fn ok(&self) -> bool {
@@ -1244,12 +1244,13 @@ pub enum Target {
     MacosArm64,
     MacosX86_64,
     WindowsX86_64,
+    WindowsArm64,
     FreebsdX86_64,
 }
 
 impl Target {
     /// Every target with the name that `--target` takes.
-    pub const ALL: [(&str, Target); 10] = [
+    pub const ALL: [(&str, Target); 11] = [
         ("wasm", Target::Wasm),
         ("wasi", Target::Wasi),
         ("wasi2", Target::Wasi2),
@@ -1259,6 +1260,7 @@ impl Target {
         ("macos-arm64", Target::MacosArm64),
         ("macos-x86_64", Target::MacosX86_64),
         ("windows-x86_64", Target::WindowsX86_64),
+        ("windows-arm64", Target::WindowsArm64),
         ("freebsd-x86_64", Target::FreebsdX86_64),
     ];
 
@@ -1273,12 +1275,16 @@ impl Target {
         Target::ALL.iter().map(|(_, t)| *t).find(|t| t.backend() == host)
     }
 
+    pub fn is_windows(self) -> bool {
+        matches!(self, Target::WindowsX86_64 | Target::WindowsArm64)
+    }
+
     /// Whether what is built is a WebAssembly module.
     pub fn is_wasm(self) -> bool {
         self.backend() == vow_backend::Target::Wasm
     }
 
-    fn backend(self) -> vow_backend::Target {
+    pub(crate) fn backend(self) -> vow_backend::Target {
         match self {
             Target::Wasm | Target::Wasi | Target::Wasi2 | Target::Component => vow_backend::Target::Wasm,
             Target::LinuxX86_64 => vow_backend::Target::X86_64Linux,
@@ -1286,6 +1292,7 @@ impl Target {
             Target::MacosArm64 => vow_backend::Target::Arm64Macos,
             Target::MacosX86_64 => vow_backend::Target::X86_64Macos,
             Target::WindowsX86_64 => vow_backend::Target::X86_64Windows,
+            Target::WindowsArm64 => vow_backend::Target::Arm64Windows,
             Target::FreebsdX86_64 => vow_backend::Target::X86_64FreeBsd,
         }
     }
@@ -1293,7 +1300,7 @@ impl Target {
 
 /// What `vow run` and `vow test` say where they cannot build a program.
 pub const NO_HOST: &str =
-    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64 and freebsd-x86_64)";
+    "there is no native target for this machine and system (vow has linux-x86_64, linux-arm64, macos-arm64, macos-x86_64, windows-x86_64, windows-arm64 and freebsd-x86_64)";
 
 /// Lowers and emits a checked program. Errors are `E3xxx` diagnostics; a program that
 /// did not check (or that either checker rejected) is never emitted: its diagnostics are

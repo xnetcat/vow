@@ -275,7 +275,7 @@ cl /MD main.c series.lib
 `cl /MD` and `clang -fms-runtime-lib=dll` use the C library that a DLL of Vow takes its memory from. With another one (`/MT`, or `/MDd` for tests) `free` belongs to another library than the `malloc` of a
 result: link `series.lib` or `series.obj` there, which take both from the program.
 
-`--target` can be `linux-x86_64`, `linux-arm64`, `macos-arm64` or `windows-x86_64`, on any machine. `examples/library` has a library and programs in C, Rust, Python and Swift that
+`--target` can be `linux-x86_64`, `linux-arm64`, `macos-arm64`, `windows-x86_64` or `windows-arm64`, on any machine. `examples/library` has a library and programs in C, Rust, Python and Swift that
 use it.
 
 ### What a function looks like
@@ -517,7 +517,7 @@ Rust, Python and Swift need the same care, so wrap the functions in a type of th
 ## How a call is made
 
 The compiler makes a small function, a *stub*, for each declared one that is reached. It moves the arguments from the registers of Vow's
-own convention to those of C (AAPCS64, Apple's variant of it, System V for x86-64, or that of Microsoft on Windows), aligns the stack, calls through a pointer that the loader has filled in, and turns the result back.
+own convention to those of C (AAPCS64, the variants of it by Apple and Microsoft, System V for x86-64, or that of Microsoft for x86-64), aligns the stack, calls through a pointer that the loader has filled in, and turns the result back.
 When all arguments are numbers in registers, a call costs a few moves more than one in C, and the look at the register with the mode for floats
 (`mxcsr`, `fpcr`): about half a nanosecond on ARM64, and up to four on x86-64.
 `crates/backend/src/cabi.rs` says which part of a value goes where, `a64c.rs` and `x86c.rs` write the code, and `macho.rs`, `elfdyn.rs` and `x86win/pe.rs` the tables of the loader.
@@ -527,6 +527,6 @@ For a library, `library.rs` says what happens before and after each of its funct
 `crates/lower/src/side.rs` says what an `export` is in C, and `cross.rs` writes the tests and the conversions around it.
 A pointer of C is an address of the program: the distance from the start of its memory, which can be negative. So an array of C is read with the instructions for one of Vow. A library that uses memory of C (an
 array, a `ptr.To`, a part of a result that goes to a pointer) has no bounds tests in the code of `--no-opt` either. A program that needs them, one with an `axiom`, is refused as such a library.
-On x86-64 Linux the code of a function reaches the memory through `gs`, and on Windows through `r15` ([how](internals/windows.md#calls-of-c)). `segment` in `x86opt.rs` ends the compiler with an error if an access does not say that it is one
+On x86-64 Linux the code of a function reaches the memory through `gs`, and on Windows on x86-64 through `r15` ([how](internals/windows.md#calls-of-c)). `segment` in `x86opt.rs` ends the compiler with an error if an access does not say that it is one
 to the memory, in every program. The tests that make up programs also build some of them as a library, load it, and compare what it prints with the interpreter
 (`crates/backend/tests/common/library.rs`).

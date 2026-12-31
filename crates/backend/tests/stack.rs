@@ -342,8 +342,8 @@ fn a_file_for_windows_asks_for_the_stack_of_main() {
     const BESIDE: u64 = 128 << 10;
     for (depth, known) in [(100, true), (DEEP / 4, true), (DEEP, false), (4 * DEEP, true), (400 * DEEP, true)] {
         let (p, f) = in_main(depth);
-        for optimize in [true, false] {
-            let (bytes, need) = emit(&p, nested(&p, f, if known { depth + 1 } else { 0 }), optimize, Target::X86_64Windows);
+        for (optimize, target) in [Target::X86_64Windows, Target::Arm64Windows].into_iter().flat_map(|t| [(true, t), (false, t)]) {
+            let (bytes, need) = emit(&p, nested(&p, f, if known { depth + 1 } else { 0 }), optimize, target);
             assert_eq!(need.main.is_some(), known);
             let (asked, need) = (reserved(&bytes), need.main.unwrap_or(0));
             assert!(asked.is_multiple_of(64 << 10), "{depth}: {asked}");
@@ -365,8 +365,16 @@ fn what_windows_takes_of_a_stack() {
     use std::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
     fn taken() -> u64 {
         let (base, last): (u64, u64);
-        // SAFETY: both words are in the block that every thread has at `gs`.
-        unsafe { std::arch::asm!("mov {}, gs:[8]", "mov {}, gs:[16]", out(reg) base, out(reg) last, options(nostack, readonly)) };
+        // SAFETY: both words are in the block that every thread has, at `gs` or at `x18`.
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            std::arch::asm!("mov {}, gs:[8]", "mov {}, gs:[16]", out(reg) base, out(reg) last, options(nostack, readonly));
+        }
+        // SAFETY: the same.
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            std::arch::asm!("ldp {}, {}, [x18, 8]", out(reg) base, out(reg) last, options(nostack, readonly));
+        }
         base - last
     }
     let dir = scratch_path("taken", "d");

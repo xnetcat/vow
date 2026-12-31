@@ -174,7 +174,7 @@ pub(crate) fn supported(program: &Program, uses: &Uses, target: Target) -> Resul
         return Err(BackendError::unsupported(format!("{} is a message of Objective-C, which {} does not have", m.name, target.name())));
     }
     // [`library`] says it of a library.
-    let linux = !macos && target != Target::X86_64Windows;
+    let linux = !macos && !target.windows();
     if linux && (uses.threads() || uses.sync) && library::functions(program).is_none() {
         // They are made without the C library, which has to know every thread that calls it.
         return Err(BackendError::unsupported(format!("on {} a program that calls C cannot use threads or locks", target.name())));
@@ -206,7 +206,7 @@ pub(crate) fn library(program: &Program, uses: &Uses, target: Target, options: &
 /// The pointers of an executable that calls C, with the library of the runtime's own functions in front.
 pub(crate) fn imports(target: Target) -> Imports {
     let runtime = match target {
-        Target::X86_64Windows => UCRT,
+        _ if target.windows() => UCRT,
         _ if target.macos() => "/usr/lib/libSystem.B.dylib",
         _ => "libc.so.6",
     };

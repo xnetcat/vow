@@ -126,7 +126,7 @@ fn compare_in(programs: &[(String, Program)], all: bool) -> usize {
         let mut library = library::emit(p, options.clone(), Target::X86_64Linux);
         if !runs_x86() {
             // On Windows there are no libraries yet.
-            if matches!(host(), Target::X86_64Macos | Target::X86_64Windows | Target::X86_64FreeBsd) || k % 16 != 7 {
+            if matches!(host(), Target::X86_64Macos | Target::X86_64Windows | Target::Arm64Windows | Target::X86_64FreeBsd) || k % 16 != 7 {
                 return;
             }
             library = library::emit(p, options.clone(), host());

@@ -1,0 +1,120 @@
+// Calls the operations of the system with everything that they allow and that the library never gives them: addresses that are cut off or far too long,
+// numbers of files that nothing has, entries that are cut off. A block behind each buffer must stay as it was.
+import "std/crypto/word.vow";
+import "std/net.vow";
+
+fn whole(ref b: Bytes(64), i: i64) -> Bool where 0 <= i, i <= 64 decreases i {
+  if i <= 0 { true } else { Bytes.get(b, i - 1) == 165 && whole(b, i - 1) }
+}
+
+proc intact(what: Str, b: Bytes(64)) {
+  if !whole(b, 64) { print_line($"{what}: written behind the buffer") }
+  Str.drop(what);
+  Bytes.drop(b)
+}
+
+proc shut(h: io.Handle) {
+  match io.close(h) {
+    ok => Unit.unit,
+    error(code) => Unit.unit,
+  }
+}
+
+proc done(d: io.Done) -> i64 {
+  match d {
+    ok => 0,
+    error(code) => code,
+  }
+}
+
+// A socket of the family, asked for everything with an address of `size` bytes that begins with `first`.
+proc address(family: i64, kind: i64, first: i64, size: i64) -> i64
+  where 0 <= size, size <= 1000, 0 <= first, first < 256 {
+  match net.socket_once(family, kind) {
+    ok(h) => {
+      let b = Bytes.set(Bytes.new(1002, 0), 0, first);
+      let beside = Bytes.new(64, 165);
+      let r = done(net.bind_once(h, b, size));
+      let r = r + done(net.connect_once(h, b, size));
+      let s = "text";
+      let r = r + match net.send_to_once(h, b, size, s, 0, 4) {
+        ok(n) => n,
+        error(code) => code,
+      };
+      Str.drop(s);
+      Bytes.drop(b);
+      let near = match net.near_once(h, Bytes.new(40, 255)) {
+        ok(b) => b,
+        error(b, code) => b,
+      };
+      let far = match net.far_once(h, Bytes.new(40, 255)) {
+        ok(b) => b,
+        error(b, code) => b,
+      };
+      Bytes.drop(near);
+      Bytes.drop(far);
+      intact($"an address of {size} bytes", beside);
+      shut(h);
+      r
+    },
+    error(code) => code,
+  }
+}
+
+proc addresses(size: i64) -> i64 where 0 <= size {
+  if size <= 1000 {
+    let a = address(2, 2, 2, size);
+    let b = address(10, 2, 10, size);
+    let c = address(2, 1, 10, size);
+    let step = if size < 30 || 120 < size && size < 132 { 1 } else { 29 };
+    a + b + c + addresses(size + step)
+  } else {
+    0
+  }
+}
+
+// `size` bytes of entries, each for the file `number`, and all that may be asked.
+proc watch(number: i64, size: i64, nanoseconds: i64) where 0 <= size, size <= 100000 {
+  let b = word.store(Bytes.new(size + 16, 255), 0, 0);
+  let b = word.store(b, 8, nanoseconds);
+  let b = loop (b: Bytes(size + 16) = b, at: i64 = 16) -> Bytes(size + 16) where 16 <= at {
+    if at <= size + 8 {
+      continue(word.store(b, at, number + 65535 * 4294967296), at + 8)
+    } else {
+      break(b)
+    }
+  };
+  let beside = Bytes.new(64, 165);
+  match net.watch_once(b, size) {
+    ok(b) => Bytes.drop(b),
+    error(b, code) => Bytes.drop(b),
+  }
+  intact($"{size} bytes of entries", beside)
+}
+
+proc each(size: i64) {
+  if 0 <= size && size <= 100000 {
+    watch(1, size, 0);
+    watch(4294967295, size, 0);
+    watch(2147483647, size, 1);
+    watch(1023, size, -1);
+    watch(65536, size, 1000000000)
+  }
+}
+
+proc main() {
+  let sum = addresses(0);
+  if sum == 0 { print_line("nothing was refused") }
+  loop (size: i64 = 0) -> Unit {
+    if size <= 24 {
+      each(size);
+      continue(size + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+  each(4096);
+  each(8191);
+  each(99999);
+  print_line("done")
+}

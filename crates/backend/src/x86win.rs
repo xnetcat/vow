@@ -40,9 +40,12 @@ use crate::x86par::{self, Around, Threads};
 use crate::x86rt::{self, pop, push, Labels, Place};
 use crate::{BackendError, Options};
 use std::collections::{BTreeMap, BTreeSet};
-use vow_ir::{Row, SysOp};
+use vow_ir::Row;
 
+pub(crate) mod arm64;
 mod coff;
+#[cfg(test)]
+mod ended;
 #[cfg(test)]
 mod eval;
 mod foreign;
@@ -55,7 +58,7 @@ mod pe;
 mod started;
 
 pub use coff::import_library;
-pub(crate) use foreign::{call_pointer, called_by_c, exit_of_c, functions_of_c, is_made, load_memory, name_of_c, this_thread};
+pub(crate) use foreign::{call_pointer, called_by_c, exit_of_c, functions_of_c, is_made, list_of, load_memory, name_of_c, this_thread};
 pub(crate) use library::{end_of_setup, setup};
 
 /// What the functions of this system are, in the language of [`lang`].
@@ -204,14 +207,7 @@ fn load_state(asm: &mut Asm, r: u8, name: &str) {
 
 /// The first instructions of the program; those of a `library` are in `library.rs`. `initial`: the bytes of the memory at the start.
 pub(crate) fn start(asm: &mut Asm, uses: &Uses, settings: Settings, initial: i64, library: bool) {
-    let has = lang::Has {
-        sockets: uses.has_sys(SysOp::Socket) || uses.has_sys(SysOp::Pipe),
-        locks: uses.has_sys(SysOp::Lock),
-        terminal: uses.holds(),
-        terminals: uses.has_sys(SysOp::Pty),
-        library,
-    };
-    let module = lang::Module::read(text(), has);
+    let module = lang::Module::read(text(), lang::Has::of(uses, library));
     let names: Vec<String> = module.names().into_iter().chain(OWN.map(String::from)).collect();
     let (first, unchecked) = (asm.labels(names.len()), asm.label());
     let most = settings.most_memory.unwrap_or(crate::x86::RESERVE).min(crate::x86::RESERVE) as i64 & !0xFFFF;
@@ -579,7 +575,7 @@ pub(crate) fn finish(mut asm: Asm, need: &StackUse, library: Option<&Library>) -
             imports: w.imports,
             targets,
             unchecked,
-            unwind: w.unwind,
+            unwind: pe::Unwinding::X86_64(w.unwind),
             guard,
             state,
             stack,
@@ -601,7 +597,7 @@ pub(crate) fn finish(mut asm: Asm, need: &StackUse, library: Option<&Library>) -
         imports: w.imports,
         targets,
         unchecked,
-        unwind: w.unwind,
+        unwind: pe::Unwinding::X86_64(w.unwind),
         guard,
         state,
         stack,
@@ -614,6 +610,7 @@ pub(crate) fn finish(mut asm: Asm, need: &StackUse, library: Option<&Library>) -
 mod tests {
     use super::*;
     use crate::x86opt::HEAP;
+    use vow_ir::SysOp;
 
     /// `system.rt` counts from the memory downwards to the same word.
     #[test]

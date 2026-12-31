@@ -36,7 +36,7 @@ impl Image<'_> {
         let mut i = Image { file, sections: Vec::new(), directories: Vec::new() };
         let h = i.header();
         assert_eq!((&file[..2], &file[h..h + 4]), (&b"MZ"[..], &b"PE\0\0"[..]));
-        assert_eq!((i.u16(h + 4), i.u16(h + 24)), (0x8664, 0x20B), "x86-64, PE32+");
+        assert!([0x8664, 0xAA64].contains(&i.u16(h + 4)) && i.u16(h + 24) == 0x20B, "x86-64 or ARM64, PE32+");
         let optional = h + 24;
         i.directories = (0..i.u32(optional + 108) as usize).map(|d| [0, 4].map(|k| i.u32(optional + 112 + 8 * d + k))).collect();
         let table = optional + usize::from(i.u16(h + 20));
@@ -114,25 +114,221 @@ const PROGRAMS: [&str; 6] = [
     "examples/floats.vow",
 ];
 
-fn built(path: &str, optimize: bool) -> Vec<u8> {
+fn built(path: &str, target: vow_cli::Target, optimize: bool) -> Vec<u8> {
     let path = outside::root().join(path);
     let loaded = vow_cli::load::load(path.to_str().expect("path"), None, vow_cli::FIRST_USER_FILE).expect("read");
     let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
     let options = Options { optimize, ..Default::default() };
-    let build =
-        || vow_cli::build(&checked, vow_cli::Target::WindowsX86_64, &options).unwrap_or_else(|d| panic!("{}: {d:?}", path.display()));
+    let build = || vow_cli::build(&checked, target, &options).unwrap_or_else(|d| panic!("{}: {d:?}", path.display()));
     let file = build();
     assert!(file == build(), "{}: the same program gives the same file", path.display());
     file
 }
 
+/// How a program for ARM64 says what its prologues and epilogues do.
+mod arm64 {
+    use super::Image;
+
+    fn lower(bytes: u32) -> Vec<u8> {
+        match bytes / 16 {
+            n @ 0..=31 => vec![n as u8],
+            n @ 32..=2047 => vec![0xC0 | (n >> 8) as u8, n as u8],
+            n => vec![0xE0, (n >> 16) as u8, (n >> 8) as u8, n as u8],
+        }
+    }
+
+    /// The constant in `x16` behind the instructions that load it: `movz` or `movn`, and any number of `movk`. `before(1)` is the last of them.
+    fn constant(before: &dyn Fn(u32) -> u32) -> i64 {
+        let mut later = Vec::new();
+        for k in 1.. {
+            let word = before(k);
+            let (part, at) = (i64::from(word >> 5 & 0xFFFF), word >> 21 & 3);
+            let first = match word & 0xFF80_001F {
+                0xF280_0010 => {
+                    later.push((part, at));
+                    continue;
+                }
+                0xD280_0010 => part << (16 * at),
+                0x9280_0010 => !(part << (16 * at)),
+                _ => panic!("{word:08x} loads no constant into x16"),
+            };
+            return later.iter().rev().fold(first, |all, (part, at)| all & !(0xFFFF << (16 * at)) | part << (16 * at));
+        }
+        unreachable!("a constant has an end")
+    }
+
+    /// The same for the instruction `before(0)`, with those in front of it: a frame that is no immediate comes from `x16`.
+    fn code_at(before: &dyn Fn(u32) -> u32) -> Vec<u8> {
+        match before(0) {
+            // `add sp, sp, x16` and `sub sp, sp, x16`
+            0x8B30_63FF | 0xCB30_63FF => lower(u32::try_from(constant(before).unsigned_abs()).expect("a frame")),
+            word => code(word),
+        }
+    }
+
+    /// The code for what this instruction does to the stack pointer or to a register that the caller wants back. Two registers
+    /// together have the number of the first. An epilogue has the same code for what undoes it.
+    fn code(word: u32) -> Vec<u8> {
+        let (first, base, second) = (word & 31, word >> 5 & 31, word >> 10 & 31);
+        let pair = (word >> 15 & 0x7F) as i32;
+        let pair = if pair > 63 { pair - 128 } else { pair };
+        let one = (word >> 12 & 0x1FF) as i32;
+        let one = if one > 255 { one - 512 } else { one };
+        let two = |start: u32, x: u32, z: u32| (start | x << 6 | z).to_be_bytes()[2..].to_vec();
+        let one_of = |start: u32, x: u32, z: u32| (start | x << 5 | z).to_be_bytes()[2..].to_vec();
+        // `mov sp, x29`
+        if word == 0x9100_03BF {
+            return vec![0xE1];
+        }
+        if base != 31 {
+            return vec![0xE3];
+        }
+        match word {
+            // `sub sp, sp, #n` and `add sp, sp, #n`
+            w if [0xD100_03FF, 0x9100_03FF].contains(&(w & 0xFF80_03FF)) => lower((w >> 10 & 0xFFF) << (12 * (w >> 22 & 1))),
+            // `mov x29, sp`
+            0x9100_03FD => vec![0xE1],
+            // `stp` and `ldp`: at a place, below `sp`, and what goes back up from there.
+            w if w >> 23 == 0x152 && (first, second) == (29, 30) => vec![0x40 | pair as u8],
+            w if w >> 22 == 0x2A6 && (first, second) == (29, 30) => vec![0x80 | (-pair - 1) as u8],
+            w if w >> 22 == 0x2A3 && (first, second) == (29, 30) => vec![0x80 | (pair - 1) as u8],
+            w if w >> 23 == 0x152 && (19..30).contains(&first) && second == first + 1 => two(0xC800, first - 19, pair as u32),
+            w if w >> 22 == 0x2A6 && (19..30).contains(&first) && second == first + 1 => two(0xCC00, first - 19, (-pair - 1) as u32),
+            w if w >> 22 == 0x2A3 && (19..30).contains(&first) && second == first + 1 => two(0xCC00, first - 19, (pair - 1) as u32),
+            w if w >> 23 == 0xDA && (8..16).contains(&first) && second == first + 1 => two(0xD800, first - 8, pair as u32),
+            w if w >> 22 == 0x1B6 && (8..16).contains(&first) && second == first + 1 => two(0xDA00, first - 8, (-pair - 1) as u32),
+            w if w >> 22 == 0x1B3 && (8..16).contains(&first) && second == first + 1 => two(0xDA00, first - 8, (pair - 1) as u32),
+            // One register is saved with `xzr` beside it.
+            w if w >> 23 == 0x152 && (19..31).contains(&first) && second == 31 => two(0xD000, first - 19, pair as u32),
+            w if w >> 22 == 0x2A6 && (19..31).contains(&first) && second == 31 => one_of(0xD400, first - 19, (-pair - 1) as u32),
+            w if w >> 22 == 0x2A3 && (19..31).contains(&first) && second == 31 => one_of(0xD400, first - 19, (pair - 1) as u32),
+            // `str` and `ldr`
+            w if w >> 23 == 0x1F2 && (19..31).contains(&first) => two(0xD000, first - 19, w >> 10 & 0xFFF),
+            w if w >> 21 == 0x7C0 && w >> 10 & 3 == 3 && (19..31).contains(&first) => one_of(0xD400, first - 19, (-one / 8 - 1) as u32),
+            w if w >> 21 == 0x7C2 && w >> 10 & 3 == 1 && (19..31).contains(&first) => one_of(0xD400, first - 19, (one / 8 - 1) as u32),
+            w if w >> 23 == 0x1FA && (8..16).contains(&first) => two(0xDC00, first - 8, w >> 10 & 0xFFF),
+            w if w >> 21 == 0x7E0 && w >> 10 & 3 == 3 && (8..16).contains(&first) => one_of(0xDE00, first - 8, (-one / 8 - 1) as u32),
+            w if w >> 21 == 0x7E2 && w >> 10 & 3 == 1 && (8..16).contains(&first) => one_of(0xDE00, first - 8, (one / 8 - 1) as u32),
+            _ => vec![0xE3],
+        }
+    }
+
+    #[test]
+    fn some_codes() {
+        for (word, bytes) in [
+            (0xD101_03FF, &[4][..]),      // sub sp, sp, #64
+            (0xA9BF_7BFD, &[0x81]),       // stp x29, x30, [sp, #-16]!
+            (0xA942_53F3, &[0xC8, 4]),    // ldp x19, x20, [sp, #32]
+            (0xF900_0BFE, &[0xD2, 0xC2]), // str x30, [sp, #16]
+            (0xF81F_0FFE, &[0xD5, 0x61]), // str x30, [sp, #-16]!
+            (0x9100_03BF, &[0xE1]),       // mov sp, x29
+            (0xA9BF_7FFE, &[0xD5, 0x61]), // stp x30, xzr, [sp, #-16]!
+            (0x6D01_27E8, &[0xD8, 2]),    // stp d8, d9, [sp, #16]
+            (0xD140_07FF, &[0xC1, 0]),    // sub sp, sp, #1, lsl #12
+            (0xF900_0BE0, &[0xE3]),       // str x0, [sp, #16]
+        ] {
+            assert_eq!(code(word), bytes, "{word:#x}");
+        }
+    }
+
+    #[test]
+    fn a_frame_from_a_register_is_compared() {
+        // 16 MiB and 16 bytes: movz x16, #0x10; movk x16, #0x100, lsl #16; add sp, sp, x16
+        let up = [0xD280_0210, 0xF2A0_2010, 0x8B30_63FF];
+        // The same down: movn x16, #0xf; movk x16, #0xfeff, lsl #16; add sp, sp, x16
+        let down = [0x9280_01F0, 0xF2BF_DFF0, 0x8B30_63FF];
+        for words in [up, down] {
+            let says = code_at(&|k| words[2 - k as usize]);
+            assert_eq!(says, [0xE0, 0x10, 0, 1]);
+            for wrong in [vec![0xE0, 0x10, 0, 2], vec![0xE0, 0x10, 0, 0], vec![0xC0, 0x20], vec![1], vec![0xE3]] {
+                assert_ne!(says, wrong);
+            }
+        }
+        let other = [0xD280_0210, 0xF2A0_4010, 0x8B30_63FF];
+        assert_eq!(code_at(&|k| other[2 - k as usize]), [0xE0, 0x20, 0, 1]);
+    }
+
+    /// Each entry: in order, no place twice, and one code for each instruction of a prologue and of an epilogue, which are what that instruction does. Gives how
+    /// many epilogues end with a jump to a function that is far away.
+    pub fn unwinds(i: &Image, what: &str) -> usize {
+        let [text, text_size, ..] = i.section(".text");
+        let [start, bytes] = i.directories[3];
+        assert_eq!(bytes % 8, 0, "{what}");
+        let (mut last, mut prologues, mut epilogues, mut far) = (text, 0, 0, 0);
+        for k in 0..bytes / 8 {
+            let at = i.at(start + 8 * k);
+            let (from, record) = (i.u32(at), i.at(i.u32(at + 4)));
+            let head = i.u32(record);
+            let size = 4 * (head & 0x3_FFFF);
+            assert!(last <= from && from % 4 == 0 && size > 0 && from + size <= text + text_size, "{what}: {from:#x}, {size:#x} bytes");
+            last = from + size;
+            assert_eq!(head >> 18 & 3, 0, "{what}: the version");
+            let (alone, count, words) = (head >> 21 & 1 == 1, head >> 22 & 31, head >> 27);
+            let (count, words, mut at) = if count == 0 && words == 0 {
+                (i.u32(record + 4) & 0xFFFF, i.u32(record + 4) >> 16 & 0xFF, record + 8)
+            } else {
+                (count, words, record + 4)
+            };
+            let mut ends = Vec::new();
+            for _ in 0..if alone { 0 } else { count } {
+                ends.push((Some(i.u32(at) & 0x3_FFFF), i.u32(at) >> 22));
+                at += 4;
+            }
+            if alone {
+                ends.push((None, count));
+            }
+            // The codes from one of them to the end of the row.
+            let row = |from: usize| {
+                let (mut k, mut all) = (at + from, Vec::new());
+                loop {
+                    assert!(k < at + 4 * words as usize, "{what}: codes without an end");
+                    let b = i.file[k];
+                    let n = match b {
+                        0xE4 | 0xE5 => return (all, b == 0xE5),
+                        0xC0..=0xDF => 2,
+                        0xE0 => 4,
+                        _ => 1,
+                    };
+                    all.push(i.file[k..k + n].to_vec());
+                    k += n;
+                }
+            };
+            let same = |rva: u32, c: &[u8]| {
+                let word = |k: u32| i.u32(i.at(rva - 4 * k));
+                assert!(code_at(&word) == c, "{what}: {:08x} at {rva:#x} is said to be {c:x?}", word(0));
+            };
+            let (codes, _) = row(0);
+            for (k, c) in codes.iter().rev().enumerate() {
+                same(from + 4 * k as u32, c);
+                prologues += 1;
+            }
+            for (start, index) in ends {
+                let (codes, _) = row(index as usize);
+                let start = from + 4 * start.unwrap_or(size / 4 - codes.len() as u32 - 1);
+                for (k, c) in codes.iter().enumerate() {
+                    same(start + 4 * k as u32, c);
+                    epilogues += 1;
+                }
+                // `br x16`
+                far += usize::from(i.u32(i.at(start + 4 * codes.len() as u32)) == 0xD61F_0200);
+            }
+        }
+        assert!(prologues > 20 && epilogues > 20, "{what}: {prologues} and {epilogues}");
+        far
+    }
+}
+
 #[test]
 fn a_program_says_what_the_system_should_know() {
-    for (path, optimize) in PROGRAMS.iter().flat_map(|p| [(p, true), (p, false)]) {
-        let file = built(path, optimize);
+    use vow_cli::Target::{WindowsArm64, WindowsX86_64};
+    for (path, target, optimize) in
+        PROGRAMS.iter().flat_map(|p| [WindowsX86_64, WindowsArm64].map(|t| (p, t))).flat_map(|(p, t)| [(p, t, true), (p, t, false)])
+    {
+        let file = built(path, target, optimize);
         let i = Image::new(&file);
-        let what = format!("{path}, optimised: {optimize}");
+        let what = format!("{path} for {}, optimised: {optimize}", target.name());
         let optional = i.header() + 24;
+        assert_eq!(i.u16(i.header() + 4), if target == WindowsArm64 { 0xAA64 } else { 0x8664 }, "{what}");
 
         // Any address, all 64 bits of it, no code in data, checked calls, and knows about terminal servers.
         assert_eq!(i.u16(optional + 70), 0x8000 | 0x4000 | 0x100 | 0x40 | 0x20, "{what}");
@@ -163,8 +359,12 @@ fn a_program_says_what_the_system_should_know() {
         // How to unwind: in order, no function twice, and a prologue that is inside of its function.
         let [start, bytes] = i.directories[3];
         let mut last = text;
-        assert!(bytes > 12 && bytes % 12 == 0);
-        for k in 0..bytes / 12 {
+        if target == WindowsArm64 {
+            arm64::unwinds(&i, &what);
+        }
+        let entries = if target == WindowsArm64 { 0 } else { bytes / 12 };
+        assert!(bytes > 12 && (entries == 0 || bytes % 12 == 0));
+        for k in 0..entries {
             let at = i.at(start + 12 * k);
             let [from, to, info] = [0, 4, 8].map(|o| i.u32(at + o));
             assert!(last <= from && from < to && to <= text + text_size, "{what}: {from:#x} to {to:#x} after {last:#x}");
@@ -209,6 +409,66 @@ fn a_program_says_what_the_system_should_know() {
     }
 }
 
+/// Every program of `examples/` with a known output and every tool of `apps/`, for ARM64: how each function is unwound is what its instructions do. The
+/// compiler looks through the instructions itself and makes no program with one that names `x18`, so that is seen for all of these, too.
+#[test]
+fn every_program_for_arm64_can_be_unwound() {
+    let files = |dir: &str| std::fs::read_dir(root().join(dir)).expect("a directory").map(|e| e.expect("an entry").path());
+    let examples = files("examples").filter(|p| p.extension().is_some_and(|e| e == "vow") && p.with_extension("expected").exists());
+    let apps = files("apps").map(|p| p.join("main.vow")).filter(|p| p.exists());
+    let programs: Vec<_> = examples.chain(apps).collect();
+    assert!(programs.len() > 55, "{}", programs.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get().min(4)) {
+            scope.spawn(|| {
+                while let Some(path) = programs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let loaded = vow_cli::load::load(path.to_str().expect("path"), None, vow_cli::FIRST_USER_FILE).expect("read");
+                    let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+                    assert!(checked.ok(), "{}: {:?}", path.display(), checked.diags);
+                    let program = vow_lower::lower(checked.checker.env()).expect("lower");
+                    for optimize in [true, false] {
+                        let options = Options { optimize, ..Default::default() };
+                        let made = vow_backend::emit_native(&program, &options, vow_backend::Target::Arm64Windows);
+                        let file = made.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                        arm64::unwinds(&Image::new(&file), &format!("{}, optimised: {optimize}", path.display()));
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Frames of more than 4 KiB that are no multiple of it, which takes two instructions: in the prologue, and in each epilogue. Both with branches that are near, and
+/// as if every function were too far away for one instruction, so that a call in the last place is three behind the epilogue.
+#[test]
+fn a_large_frame_for_arm64_can_be_unwound() {
+    let mut text = String::from("proc g(x: i64) -> i64 { if x <= 0 { 1 } else { i64.rem(g(x - 1), 1000) } }\nproc many(x: i64) -> i64 {\n");
+    let all = |line: &dyn Fn(usize) -> String| (0..600).map(line).collect::<String>();
+    text += &all(&|k| format!("  let a{k} = g(i64.xor(x, {k}));\n"));
+    text += "  let s0 = g(3);\n";
+    text += &all(&|k| format!("  let s{} = i64.xor(s{k}, a{k});\n", k + 1));
+    text += "  g(s600)\n}\nproc main() { print_line(many(2)); print_line(many(3)); }\n";
+    let loaded = vow_cli::load::load("large.vow", Some(text), vow_cli::FIRST_USER_FILE).expect("read");
+    let checked = vow_cli::check_loaded(vow_cli::new_checker(true, false), &loaded);
+    assert!(checked.ok(), "{:?}", checked.diags);
+    let program = vow_lower::lower(checked.checker.env()).expect("lower");
+    let target = vow_backend::Target::Arm64Windows;
+    for optimize in [true, false] {
+        let options = Options { optimize, ..Default::default() };
+        let near = vow_backend::emit_native(&program, &options, target).expect("emit");
+        let far = vow_backend::emit_arm64_with_long_branches(&program, &options, target).expect("emit");
+        for (file, what) in [(near, "near"), (far, "far")] {
+            // `add sp, sp, #4096`, which such an epilogue begins with.
+            let up = file.as_chunks::<4>().0.iter().filter(|w| **w == 0x9140_07FF_u32.to_le_bytes()).count();
+            assert!(up > 0, "{what}, optimised: {optimize}");
+            let jumps = arm64::unwinds(&Image::new(&file), &format!("{what}, optimised: {optimize}"));
+            // The plain code has only calls.
+            assert_eq!(jumps > 0, what == "far" && optimize);
+        }
+    }
+}
+
 /// Every machine builds a program for Windows that calls C. The file of a library is its name with `.dll`, or the one in the manifest.
 #[test]
 fn a_program_that_calls_c_names_its_libraries() {
@@ -219,14 +479,14 @@ fn a_program_that_calls_c_names_its_libraries() {
         "extern \"C\" proc t.abs(x: c.int) -> c.int = \"msvcrt\" \"abs\";\nextern \"C\" proc t.f(x: c.long) -> c.long = \"other\" \"f\";\n\
                 proc main() -> i64 { t.abs(7) + t.f(1) }\n";
     std::fs::write(&main, text).expect("write");
-    for more in [&[][..], &["--no-opt"]] {
+    for (target, more) in ["windows-x86_64", "windows-arm64"].into_iter().flat_map(|t| [(t, &[][..]), (t, &["--no-opt"])]) {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
-        c.arg("build").arg(&main).args(["--target", "windows-x86_64", "--no-cache", "-o"]).arg(dir.path("out")).args(more);
+        c.arg("build").arg(&main).args(["--target", target, "--no-cache", "-o"]).arg(dir.path("out")).args(more);
         let out = c.output().expect("run");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let bytes = std::fs::read(dir.path("out")).expect("read");
         for name in ["msvcrt.dll\0", "some/where.dll\0", "abs\0"] {
-            assert!(bytes.windows(name.len()).any(|w| w == name.as_bytes()), "{name} {more:?}");
+            assert!(bytes.windows(name.len()).any(|w| w == name.as_bytes()), "{name} {target} {more:?}");
         }
     }
 }
@@ -1208,10 +1468,12 @@ proc main() -> i64 {
         std::fs::write(tools.join("vow_tool"), "no program").expect("write");
         let path = format!("\"{}\";{}", tools.display(), std::env::var("PATH").expect("PATH"));
         let root = std::env::var("SystemRoot").expect("SystemRoot");
+        // Windows on ARM64 adds this one itself.
+        let own = if cfg!(target_arch = "aarch64") { "PROCESSOR_ARCHITECTURE=ARM64;" } else { "" };
         for target in [Target::Native, Target::Plain] {
             let ran = started(target, &dir, "variables", &[], &[("VOW_SET", "yes"), ("PATH", &path)]);
             let want = format!(
-                "exited(0) [new ü] []\nexited(0) [yes] []\nexited(0) [missing] []\nexited(0) [ONLY=this one;SystemRoot={root};SYSTEMROOT={root}] []\n\
+                "exited(0) [new ü] []\nexited(0) [yes] []\nexited(0) [missing] []\nexited(0) [ONLY=this one;{own}SystemRoot={root};SYSTEMROOT={root}] []\n\
                  exited(0) [C:/Windows] []\nexited(0) [found x] []\n"
             );
             assert_eq!(ran.text(), want, "{target:?}");
@@ -1313,8 +1575,22 @@ proc main() -> i64 {
     /// part of the program runs then.
     #[test]
     fn a_console_is_what_it_was() {
-        for target in [Target::Native, Target::Plain] {
-            let held = program("crates/cli/tests/outside/held.vow").build(target);
+        // A program that calls C ends with `exit` of C.
+        let dir = Dir::new("held");
+        std::fs::write(dir.path("vow.pkg"), "package t\nversion 0.1.0\nffi\n").expect("write");
+        let text = std::fs::read_to_string(root().join("crates/cli/tests/outside/held.vow")).expect("read");
+        let main = "proc main() -> i64 {\n";
+        assert_eq!(text.matches(main).count(), 1);
+        let with_c = format!("extern \"C\" proc t.abs(n: c.int) -> c.int = \"c\" \"abs\";\n\n{main}  t.abs(0);\n");
+        std::fs::write(dir.path("held.vow"), text.replace(main, &with_c)).expect("write");
+        let calls_c = [("c.exe", &[][..]), ("c-plain.exe", &["--no-opt"])].map(|(name, options)| {
+            let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_vow"));
+            let out = run(c.arg("build").arg(dir.path("held.vow")).args(options).arg("-o").arg(dir.path(name)), b"");
+            assert_eq!(out.status, Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+            dir.path(name)
+        });
+        let plain = [Target::Native, Target::Plain].map(|target| program("crates/cli/tests/outside/held.vow").build(target));
+        for held in plain.into_iter().chain(calls_c) {
             let before = program("crates/cli/tests/outside/before.vow").build(Target::Native);
             let mut c = console::Console::start(&before, &format!("\"{}\" close end deep break", held.display()));
             // A program that ends itself with 9, one whose stack is full, and one that gets Ctrl-Break.
@@ -1458,6 +1734,58 @@ proc main() -> i64 {
         let exe = program("crates/cli/tests/outside/started.vow").build(Target::Native);
         let ran = run(p.command(Target::Native).arg(exe), b"");
         assert_eq!(ran.lossy(), "killed(1) true true\n".repeat(10), "{}", String::from_utf8_lossy(&ran.stderr));
+    }
+
+    /// Windows on ARM64 runs programs for x86-64 as well, and each kind starts the other. Windows on x86-64 refuses one for ARM64.
+    #[test]
+    fn programs_for_the_other_processor() {
+        let dir = Dir::new("both processors");
+        let own = program("crates/cli/tests/outside/started.vow").build(Target::Native);
+        let of = if cfg!(target_arch = "aarch64") { vow_cli::Target::WindowsX86_64 } else { vow_cli::Target::WindowsArm64 };
+        let other = dir.path("other.exe");
+        std::fs::write(&other, super::built("crates/cli/tests/outside/started.vow", of, true)).expect("write");
+        let start = |program: &std::path::Path, starts: &std::path::Path| {
+            run(std::process::Command::new(program).arg("several").arg(starts).current_dir(&dir.0), b"").lossy()
+        };
+        if cfg!(target_arch = "x86_64") {
+            let refused = std::process::Command::new(&other).output().expect_err("it does not start");
+            // ERROR_EXE_MACHINE_TYPE_MISMATCH
+            assert_eq!(refused.raw_os_error(), Some(216), "{refused}");
+            assert_eq!(start(&own, &other), "error 8\n".repeat(12) + "error 84\nerror 22\n");
+            return;
+        }
+        let want = start(&own, &own);
+        assert!(want.starts_with("exited(0) [[plain]] []\n"), "{want}");
+        for (program, starts) in [(&own, &other), (&other, &own), (&other, &other)] {
+            assert_eq!(start(program, starts), want, "{} starts {}", program.display(), starts.display());
+        }
+    }
+
+    /// The library gives a `builtin` only what is right, but a program can call it with all that its conditions allow: addresses of 0 to 1000
+    /// bytes, numbers that no file has, half an entry. Nothing behind a buffer changes.
+    #[test]
+    fn operations_with_what_they_allow() {
+        let p = program("crates/cli/tests/outside/allowed.vow");
+        for target in [Target::Native, Target::Plain] {
+            let dir = Dir::new("edges");
+            let ran = p.run::<&str>(target, &[], b"", &dir.0);
+            assert_eq!((ran.text(), ran.status), ("done\n", Some(0)), "{target:?}");
+        }
+    }
+
+    /// 100,000 rounds of two threads that wake each other, as many of four that wait for one lock, 1,000 threads one after the other, and
+    /// threads that open files at the same time.
+    #[test]
+    fn threads_that_meet_very_often() {
+        let p = program("crates/cli/tests/outside/rounds.vow");
+        for target in [Target::Native, Target::Plain] {
+            for round in 0..3 {
+                let dir = Dir::new("rounds");
+                let ran = p.run(target, &[&dir.0], b"", &dir.0);
+                assert_eq!(ran.text(), "100000\n100000\n499500\n600\n499999500000\n", "{target:?}, run {round}");
+                assert_eq!(ran.status, Some(0));
+            }
+        }
     }
 
     /// Others that read bytes with a `write` lock get an error, and a part of one cannot be given back. A `read` lock can be split.

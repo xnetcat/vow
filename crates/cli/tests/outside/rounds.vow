@@ -1,0 +1,183 @@
+// Threads that meet very often: each wake-up that is lost stops the program, and each store that another thread sees too late changes a sum. The
+// argument is the directory for the files.
+import "std/chan.vow";
+import "std/env.vow";
+import "std/fs.vow";
+
+proc give(ref s: chan.Sender(i64), n: i64) {
+  if chan.put(s, n) {} else { print_line("nobody is there") }
+}
+
+proc take(ref r: chan.Receiver(i64)) -> i64 {
+  match chan.recv(r) {
+    got(n) => n,
+    closed => -1000000000000,
+  }
+}
+
+// Sends back what comes, with 1 more.
+proc echo(r: chan.Receiver(i64), s: chan.Sender(i64)) {
+  loop () -> Unit {
+    match chan.recv(r) {
+      got(n) => {
+        give(s, n + 1);
+        continue()
+      },
+      closed => break(Unit.unit),
+    }
+  }
+  chan.drop(r);
+  chan.close(s)
+}
+
+// Each value wakes the one that waits for it, and that one waits before the next.
+proc turns(rounds: i64) -> i64 {
+  let ends(there, r) = chan.new(i64, 1);
+  let ends(s, back) = chan.new(i64, 1);
+  spawn echo(r, s);
+  let n = loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    if i < rounds {
+      give(there, n);
+      continue(i + 1, take(back))
+    } else {
+      break(n)
+    }
+  };
+  chan.close(there);
+  chan.drop(back);
+  n
+}
+
+// Who has the one value adds to it: a lock.
+proc add(r: chan.Receiver(i64), s: chan.Sender(i64), done: chan.Sender(i64), rounds: i64) {
+  loop (i: i64 = 0) -> Unit {
+    if i < rounds {
+      give(s, take(r) + 1);
+      continue(i + 1)
+    } else {
+      break(Unit.unit)
+    }
+  }
+  give(done, 1);
+  chan.drop(r);
+  chan.close(s);
+  chan.close(done)
+}
+
+proc locked(threads: i64, rounds: i64) -> i64 {
+  let ends(s, r) = chan.new(i64, 1);
+  let ends(done, all) = chan.new(i64, 8);
+  give(s, 0);
+  for i in 0..threads {
+    spawn add(chan.clone_receiver(r), chan.clone_sender(s), chan.clone_sender(done), rounds);
+  }
+  for i in 0..threads { take(all) }
+  let n = take(r);
+  chan.close(s);
+  chan.drop(r);
+  chan.close(done);
+  chan.drop(all);
+  n
+}
+
+proc once(s: chan.Sender(i64), n: i64) {
+  give(s, n);
+  chan.close(s)
+}
+
+// One after the other: the place of one that ended is for the next.
+proc one_by_one(threads: i64) -> i64 {
+  let ends(s, r) = chan.new(i64, 1);
+  let sum = loop (i: i64 = 0, sum: i64 = 0) -> i64 {
+    if i < threads {
+      spawn once(chan.clone_sender(s), i);
+      continue(i + 1, sum + take(r))
+    } else {
+      break(sum)
+    }
+  };
+  chan.close(s);
+  chan.drop(r);
+  sum
+}
+
+// Files of its own, whose numbers all threads take from one table.
+proc files(name: Str, me: i64, done: chan.Sender(i64), rounds: i64) {
+  let right = loop (i: i64 = 0, right: i64 = 0) -> i64 {
+    if i < rounds {
+      let text = $"{me} {i}";
+      let wrote = match fs.write(name, text) {
+        ok => true,
+        error(code) => false,
+      };
+      let same = match fs.read(name) {
+        ok(s) => {
+          let same = Str.eq(s, text);
+          Str.drop(s);
+          same
+        },
+        error(code) => false,
+      };
+      Str.drop(text);
+      continue(i + 1, if wrote && same { right + 1 } else { right })
+    } else {
+      break(right)
+    }
+  };
+  let gone = fs.remove(name);
+  Str.drop(name);
+  give(done, right);
+  chan.close(done)
+}
+
+proc with_files(ref dir: Str, threads: i64, rounds: i64) -> i64 {
+  let ends(s, r) = chan.new(i64, 8);
+  for i in 0..threads {
+    spawn files($"{dir}/{i}", i, chan.clone_sender(s), rounds);
+  }
+  let right = loop (i: i64 = 0, n: i64 = 0) -> i64 {
+    if i < threads { continue(i + 1, n + take(r)) } else { break(n) }
+  };
+  chan.close(s);
+  chan.drop(r);
+  right
+}
+
+proc sum(lo: i64, hi: i64) -> i64 {
+  if hi - lo <= 1 {
+    lo
+  } else {
+    let mid = lo + i64.div(hi - lo, 2);
+    par let a = sum(lo, mid), b = sum(mid, hi);
+    a + b
+  }
+}
+
+proc rounds(ref dir: Str) {
+  print_line(turns(100000));
+  print_line(locked(4, 25000));
+  print_line(one_by_one(1000));
+  print_line(with_files(dir, 6, 100));
+  print_line(sum(0, 1000000))
+}
+
+proc main() -> i64 {
+  let ok(all) = env.args() else { error(code) => code };
+  // The first is the name of the program, and the last the directory.
+  loop (l: text.List = all) -> i64 {
+    match l {
+      nil => break(1),
+      cons(dir, rest) => match rest {
+        nil => {
+          rounds(dir);
+          Str.drop(dir);
+          break(0)
+        },
+        cons(next, more) => {
+          Str.drop(dir);
+          continue(text.List.cons(next, more))
+        },
+      },
+    }
+  }
+}
