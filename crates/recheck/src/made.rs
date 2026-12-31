@@ -4,7 +4,7 @@
 //! A law has only a proof, and that computes nothing: both checkers compare it with what the law says.
 
 use vow_core::builtins::{BOOL_FALSE, BOOL_TRUE, I64_LE, UNIT, UNIT_UNIT};
-use vow_core::{Arm, CtorDecl, Decl, FnDecl, Mult, Term, TermRef};
+use vow_core::{Arm, CtorDecl, Decl, FnDecl, FnKind, Mult, Term, TermRef};
 
 use crate::env::{head_of, spine, var};
 use crate::interfaces::Made;
@@ -28,7 +28,7 @@ where
 {
     /// Whether the body of `f`, after its parameters, is the one that `s` stands for without a text of it.
     pub(crate) fn is_made_body(&mut self, f: &FnDecl, s: &Statement<'s>) -> bool {
-        if self.is_type_of_proof(&f.ret) {
+        if f.kind == FnKind::Total && self.is_type_of_proof(&f.ret) {
             return true;
         }
         if let Says::Service { .. } = s.says {

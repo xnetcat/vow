@@ -35,6 +35,8 @@ pub(crate) enum Expr<'s> {
     At(Box<Expr<'s>>, Box<Expr<'s>>),
     /// An operator of 3.3 between two operands.
     Two(&'s str, Box<Expr<'s>>, Box<Expr<'s>>),
+    /// `(b && c)` or `{ b && c }` as the last operand of `a && ..`, or the same with `||`: one operand, and not two (7.3).
+    Apart(Box<Expr<'s>>),
     /// `value in lo..hi`, or with `..=` when `closed`.
     Within {
         value: Box<Expr<'s>>,
@@ -1250,25 +1252,22 @@ impl<'s> Reader<'s> {
     }
 
     fn or(&mut self) -> R<Expr<'s>> {
-        let a = self.and()?;
-        match self.operator(&["||"]) {
-            Some(op) => {
-                self.link()?;
-                Ok(Expr::Two(op, Box::new(a), Box::new(self.below(Self::or)?)))
-            }
-            None => Ok(a),
-        }
+        self.joined("||", Self::and).map(|(e, _)| e)
     }
 
     fn and(&mut self) -> R<Expr<'s>> {
-        let a = self.comparison()?;
-        match self.operator(&["&&"]) {
-            Some(op) => {
-                self.link()?;
-                Ok(Expr::Two(op, Box::new(a), Box::new(self.below(Self::and)?)))
-            }
-            None => Ok(a),
-        }
+        self.joined("&&", Self::comparison).map(|(e, _)| e)
+    }
+
+    /// Operands of `op`, and whether there was more than one.
+    fn joined(&mut self, op: &str, operand: fn(&mut Self) -> R<Expr<'s>>) -> R<(Expr<'s>, bool)> {
+        let a = operand(self)?;
+        let Some(op) = self.operator(&[op]) else { return Ok((a, false)) };
+        self.link()?;
+        let (b, goes_on) = self.below(|r| r.joined(op, operand))?;
+        let is_apart = !goes_on && matches!(&b, Expr::Two(of, ..) if *of == op);
+        let b = if is_apart { Expr::Apart(Box::new(b)) } else { b };
+        Ok((Expr::Two(op, Box::new(a), Box::new(b)), true))
     }
 
     fn comparison(&mut self) -> R<Expr<'s>> {
@@ -1568,7 +1567,7 @@ pub(crate) fn names(e: &Expr, f: &mut dyn FnMut(&[&str])) {
             args.iter().for_each(|a| names(a, f));
         }
         Expr::List(elements) => elements.iter().for_each(|e| names(e, f)),
-        Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) => names(a, f),
+        Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) | Expr::Apart(a) => names(a, f),
         Expr::At(a, b) | Expr::Two(_, a, b) => {
             names(a, f);
             names(b, f);

@@ -2836,20 +2836,21 @@ as nested too deeply (`E0103`).
 
 **Bodies** are not elaborated a second time. The comparison walks the text along the checked term. Each node of the term is the one that the text says, by the rules of this document:
 the operator and its order, the function or the variable that a name means, each constant and byte of a text, the arm for a pattern, what a `break` or a `continue` carries, which
-operation of a service is meant. Or it is one of these, which the text leaves out:
+operation of a service is meant. For an operator, `a[i]`, `for x in a` and `$"{a}"` it is the one function that they mean for the type of the value (3.7), and for a sum also the one of its package:
+`a + b` of two `u64` is another function than `a +% b`, unless the package has `overflow wrap` (5.13). Or it is one of these, which the text leaves out:
 
 | In the term | Why it can stand there |
 |---|---|
-| a `let` with a name that begins with `%`, for a call or a loop in an expression | its value is the text at the place where the name is used. Each such value is found once, in the order of the text (7.3), and in the branch where the text has it: `a && f()` calls `f` only behind the test |
+| a `let` with a name that begins with `%`, for a call, a loop or a sum in an expression | its value is the text at the place where the name is used, and it stands in the branch where the text has it: `a && f()` calls `f` only behind the test. Each call of a proc and each `e?` is found once, in the order of the text. A sum that can end the program and a call of a `fn`, in which there can be one, are found as well, and none stands in front of a proc or an `e?` that is further left (7.3). So what is printed, and whether the program ends there, is as in the text |
 | a proof, a `ghost let` with a fact | nothing of it runs, and both checkers check that it proves what is asked |
-| the test of a sum (5.13) | it is found for each sum that says it needs it, with the same operands, and only where the file has `overflow trap` |
+| the test of a sum (5.13) | it is found for each sum that says it needs it, with the same operands, in the same branch, and only where the file has `overflow trap` |
 | a value into a refinement type or out of it (5.11) | it is the same value, and both checkers check the types |
 | a first argument (3.7), a type of a variable | see below |
-| what an `e?` and a loop free when they are left | both checkers check that everything is freed exactly once (7.2) |
+| what an `e?` frees when it leaves the function or the loop | each call is that of the function which frees the type of its variable, the last variable first (6.9). That none is left out both checkers check (7.2) |
 | the name of the value of a match, the equation of an arm | it is another name for what the text matches on |
 
-Two neighbours without effects can stand in the other order in the term: nothing that the program does depends on it, but for which of two sums that do not fit
-ends it (5.13). Which files a file imports, and what its package says about sums, is what the loader found; the comparison takes it as given. The proof of a law is checked against the law,
+Two sums or calls of a `fn` with no proc between them can stand in the other order in the term, and either can stand behind a proc that is further right in the text (7.3). If one of them does not fit,
+the program ends all the same; which one is named, and whether what is further right has run by then, can differ from the order of the text. Which files a file imports, and what its package says about sums, is what the loader found; the comparison takes it as given. The proof of a law is checked against the law,
 and what else its term says is not compared.
 
 A parameter whose type is computed, as `f: Op(true)` with a type function `Op`, was checked with the function type

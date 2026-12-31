@@ -104,6 +104,15 @@ where
         ty.map_or(Answer::Unknown, |ty| self.is_type(&ty, want))
     }
 
+    /// Whether the value `e` of a `with`, which is the checked term `t`, has a type `data`, or a refinement of it.
+    pub(crate) fn is_changed(&mut self, e: &'p Expr<'s>, t: &TermRef, data: &str) -> Answer {
+        match self.written_type(e, t) {
+            Some(ty) if self.with_head(&ty, &global(data)).is_some() => Answer::Same,
+            Some(_) => Answer::Different,
+            None => Answer::Unknown,
+        }
+    }
+
     /// The same, for the operand of an operator with a literal in it: when the text says `i64`, `want` is another type and no refinement.
     pub(crate) fn is_operand(&mut self, e: &'p Expr<'s>, t: &TermRef, want: &TermRef) -> Answer {
         let Some(ty) = self.written_type(e, t) else { return Answer::Unknown };
@@ -171,6 +180,12 @@ where
     fn written_type(&mut self, e: &'p Expr<'s>, t: &TermRef) -> Option<TermRef> {
         self.typed = self.typed.checked_add(1).filter(|n| *n <= MOST_TYPES)?;
         let is_field = matches!(e, Expr::Name(p) if p.last() == Some(&REFINED_VALUE)) || matches!(e, Expr::Field(_, REFINED_VALUE));
+        // The value of a variable that was made up can start with one of its own.
+        if let Some(value) = self.made_up_variable(t).and_then(|level| self.value_of(level)) {
+            if self.inside.on && matches!(&*value, Term::Let { name, .. } if name.starts_with('%')) {
+                return self.written_type(e, &value);
+            }
+        }
         if let Term::Let { name, val, ty, body, .. } = &**t {
             if self.inside.on && self.is_made(name, val, e) {
                 // The type is that of the body, which is one variable further in.
@@ -189,7 +204,7 @@ where
         let t = if is_field { t.clone() } else { self.unwrapped(t)? };
         match e {
             // The type is that of the operation, whatever is in there. The operands of one are taken out of all refinements.
-            Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) => Some(global(BOOL)),
+            Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) | Expr::Apart(_) => Some(global(BOOL)),
             Expr::Two(op, ..) if !op.starts_with(['+', '-', '*', '/']) => Some(global(BOOL)),
             // Alone it is no `u64` (5.13).
             _ if is_number(e) => Some(global(I64)),
@@ -201,18 +216,21 @@ where
                 let depth = self.depth;
                 let mut types = Vec::new();
                 let mut starts_with_number = false;
-                let known = self.ends(e, &t, &mut |l, e, t| {
-                    let ty = l.written_type(e, t).and_then(|ty| {
-                        let n = u32::try_from(l.depth - depth).ok()?;
-                        l.computing(&ty, None, |_, m, _| m.outside(&ty, n).ok().flatten())?
-                    });
-                    // Behind another arm a literal has the type of that one.
-                    let is_literal = is_number(e) || is_float(e);
-                    if types.is_empty() || !is_literal {
-                        starts_with_number |= types.is_empty() && is_literal;
-                        types.extend(ty.clone());
-                    }
-                    ty.is_some()
+                // The text was compared already, so nothing in front of the statement has to be found again.
+                let known = self.once_more(|l| {
+                    l.ends(e, &t, &mut |l, e, t| {
+                        let ty = l.written_type(e, t).and_then(|ty| {
+                            let n = u32::try_from(l.depth - depth).ok()?;
+                            l.computing(&ty, None, |_, m, _| m.outside(&ty, n).ok().flatten())?
+                        });
+                        // Behind another arm a literal has the type of that one.
+                        let is_literal = is_number(e) || is_float(e);
+                        if types.is_empty() || !is_literal {
+                            starts_with_number |= types.is_empty() && is_literal;
+                            types.extend(ty.clone());
+                        }
+                        ty.is_some()
+                    })
                 });
                 // So has the first one if that is a `u64`: alone it would be an `i64`, and the arms would have two types. It is that of the
                 // first constructor which says the type (6.3), and that can stand further down.
@@ -226,6 +244,17 @@ where
                 types[1..].iter().all(|ty| self.is_type(ty, &first) == Answer::Same).then_some(first)
             }
             Expr::Call(..) => self.type_of_call(e, &t),
+            // The type stays what it was.
+            Expr::With(value, _) if self.inside.on && !matches!(**value, Expr::Name(_)) => {
+                let old = match &*t {
+                    // An owned value was taken apart.
+                    Term::Match { scrut, arms, .. } if arms.len() == 1 => scrut.clone(),
+                    _ => self.old_value(value)?,
+                };
+                let ty = self.written_type(value, &old)?;
+                let of = self.type_of(&t)?;
+                self.with_head(&ty, &of)
+            }
             // The text of a loop has its type, and that was compared.
             Expr::Runs(r) if matches!(**r, Runs::Loop { .. } | Runs::For { .. } | Runs::Values(_)) => self.type_of(&t),
             Expr::Lambda(_, body) if self.inside.on => {

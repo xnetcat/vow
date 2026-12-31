@@ -223,7 +223,7 @@ where
     fn type_term(&mut self, m: &Machine, ctx: &mut Ctx, e: &'p Expr<'s>) -> Option<TermRef> {
         let t = self.term(m, ctx, e)?;
         let condition = match e {
-            Expr::Two(..) | Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) => true,
+            Expr::Two(..) | Expr::Apart(_) | Expr::Not(_) | Expr::Within { .. } | Expr::Among(..) => true,
             Expr::Arrow(..) | Expr::Proc(..) | Expr::Type(_) | Expr::Own | Expr::Lambda(..) => false,
             // Whether it is one or a type is not looked for in there. What is computed is a type.
             Expr::If { .. } | Expr::Let { .. } | Expr::Match { .. } | Expr::With(..) => false,
@@ -265,6 +265,23 @@ where
         Some(mk(Term::Pi { mult: p.mult, name: p.name.into(), dom, cod, span: Span::NONE }))
     }
 
+    /// `a == b`, by the type of `a` (3.7).
+    fn equality_term(&self, m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
+        let (a, b) = of_one_type(m, ctx, a, b);
+        let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
+        let Term::Global { name: of, .. } = head_of(&ty) else { return hole() };
+        let f = match &**of {
+            I64 => I64_EQ.into(),
+            BOOL => STD_EQ_BOOL.into(),
+            STR => STR_EQ.into(),
+            of => match recorded(m.g, of, "std.Equal.eq") {
+                Some(f) if !self.has_equality(of) => f,
+                _ => Name::from(format!("{of}.eq")),
+            },
+        };
+        by_values(m, ctx, &f, &[a, b])
+    }
+
     pub(crate) fn term(&mut self, m: &Machine, ctx: &mut Ctx, e: &'p Expr<'s>) -> Option<TermRef> {
         let Ok(_deep) = m.enter() else { return Some(hole()) };
         Some(match e {
@@ -295,13 +312,14 @@ where
                     None => match *op {
                         "&&" => choice(a, None, b, boolean(false)),
                         "||" => choice(a, None, boolean(true), b),
-                        "==" => equality(m, ctx, a, b),
-                        "!=" => choice(equality(m, ctx, a, b), None, boolean(false), boolean(true)),
+                        "==" => self.equality_term(m, ctx, a, b),
+                        "!=" => choice(self.equality_term(m, ctx, a, b), None, boolean(false), boolean(true)),
                         "!=." => choice(of_floats(m, ctx, F64_EQ, a, b), None, boolean(false), boolean(true)),
                         _ => hole(),
                     },
                 }
             }
+            Expr::Apart(e) => return self.term(m, ctx, e),
             Expr::Within { value, lo, hi, closed } => {
                 let (x, lo, hi) = (self.value(m, ctx, value)?, self.value(m, ctx, lo)?, self.value(m, ctx, hi)?);
                 let to = operation(m, ctx, if *closed { I64_LE } else { I64_LT }, x.clone(), hi);
@@ -309,7 +327,7 @@ where
             }
             Expr::Among(value, bytes) => {
                 let x = self.value(m, ctx, value)?;
-                let mut is = |b: &u8| equality(m, ctx, x.clone(), mk(Term::Int { value: i64::from(*b), span: Span::NONE }));
+                let mut is = |b: &u8| self.equality_term(m, ctx, x.clone(), mk(Term::Int { value: i64::from(*b), span: Span::NONE }));
                 let Some((last, before)) = bytes.split_last() else { return Some(boolean(false)) };
                 before.iter().rfold(is(last), |rest, b| choice(is(b), None, boolean(true), rest))
             }
@@ -637,23 +655,6 @@ fn by_values(m: &Machine, ctx: &mut Ctx, f: &str, args: &[TermRef]) -> TermRef {
     let mut all = following(m, ctx, f, n.saturating_sub(args.len()), args);
     all.extend_from_slice(args);
     apps(global(f), &all)
-}
-
-/// `a == b`, by the type of `a` (3.7).
-fn equality(m: &Machine, ctx: &mut Ctx, a: TermRef, b: TermRef) -> TermRef {
-    let (a, b) = of_one_type(m, ctx, a, b);
-    let Ok(ty) = type_of(m, ctx, &a).and_then(|ty| m.whnf(ctx, &ty)) else { return hole() };
-    let Term::Global { name: of, .. } = head_of(&ty) else { return hole() };
-    let f = match &**of {
-        I64 => I64_EQ.into(),
-        BOOL => STD_EQ_BOOL.into(),
-        STR => STR_EQ.into(),
-        of => match recorded(m.g, of, "std.Equal.eq") {
-            Some(f) if !m.g.contains_key(format!("{of}.eq").as_str()) => f,
-            _ => Name::from(format!("{of}.eq")),
-        },
-    };
-    by_values(m, ctx, &f, &[a, b])
 }
 
 /// The field `name` of `of`: a match with one arm that is this field (6.4). Its type can mention the fields before it.

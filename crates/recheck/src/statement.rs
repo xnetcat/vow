@@ -22,6 +22,7 @@ use vow_core::{
 };
 
 use crate::body::{End, Given, Inside, Operand, Sum, Whole};
+use crate::chosen::has_operators;
 use crate::codes::*;
 use crate::computed::*;
 use crate::env::{global, head_of, spine, var, Fast};
@@ -32,7 +33,7 @@ use crate::machine::Machine;
 use crate::print::print;
 use crate::read::{self, Binder, Expr, Function, Operation, Origin, Says, Statement};
 use crate::single::{begins_with_float, float_of, single, SINGLE};
-use crate::wide::{begins_with_number, is_literal, is_number, is_wrapping};
+use crate::wide::{begins_with_number, is_literal, is_number, wide_sum};
 use crate::FUEL;
 
 pub use crate::read::{words, Unread};
@@ -550,8 +551,13 @@ where
             members: Vec::new(),
             about: None,
             listed: HashMap::new(),
-            inside: Inside::default(),
+            inside: Inside::of(all.overflow.get(&of.span.file).copied().unwrap_or(Overflow::Wrap)),
         }
+    }
+
+    /// The file of the text that is compared.
+    pub(crate) fn file(&self) -> u32 {
+        self.of.span.file
     }
 
     pub(crate) fn bind(&mut self, name: &'p str, ty: Option<&TermRef>) {
@@ -812,8 +818,7 @@ where
                 return Ok(());
             }
         };
-        self.inside.overflow = self.all.overflow.get(&s.span.file).copied().unwrap_or(Overflow::Wrap);
-        if self.body((e, body.text), &f.body, !self.is_type_of_proof(&f.ret)) {
+        if self.body((e, body.text), &f.body, f.kind == FnKind::Proc || !self.is_type_of_proof(&f.ret)) {
             return Ok(());
         }
         let (mut span, mut written, mut checked) = (s.span, String::new(), String::new());
@@ -850,10 +855,13 @@ where
         if !self.same(ty, &f.ret) {
             return Err("its type".into());
         }
+        // The compiler computes it, and then its sums do what the file says (5.13).
+        self.inside.runs = true;
         let same = match value {
             Expr::List(elements) => self.table(elements, &f.body)?,
             e => self.same(e, &f.body),
         };
+        self.inside.runs = false;
         if !same {
             return Err("its value".into());
         }
@@ -1072,12 +1080,13 @@ where
     /// Whether `of` accepts the body of `t`, a `let` that a short form has made up.
     pub(crate) fn under_made_up(&mut self, t: &TermRef, of: &mut dyn FnMut(&mut Self, &TermRef) -> bool) -> bool {
         // Only a `par let` and a `spawn` of the text run beside something.
-        let Term::Let { ty, val, body, run: Run::Here, .. } = &**t else { return false };
+        let Term::Let { mult, ty, val, body, run: Run::Here, .. } = &**t else { return false };
+        let is_proof = ty.as_ref().is_some_and(|ty| self.is_type_of_proof(ty));
         let level = self.depth;
         self.bind("_", ty.as_ref());
         self.values[level] = Some(val.clone());
         self.invented.push(level);
-        let same = self.with_made(level, val, |l| of(l, body));
+        let same = self.with_made(level, (*mult, is_proof, val), |l| of(l, body));
         self.invented.retain(|l| *l != level);
         self.equal.retain(|(of, ..)| *of != level);
         self.unbind(1);
@@ -1150,6 +1159,7 @@ where
             Expr::Field(of, name) => self.field(t, name, |l, s| l.same(of, s)),
             Expr::At(a, i) => self.element(a, i, t),
             Expr::Two(op, a, b) => self.operator(op, a, b, t),
+            Expr::Apart(e) => self.same(e, t),
             Expr::Within { value, lo, hi, closed } => self.within_range(value, (lo, hi, *closed), t),
             Expr::Among(value, bytes) => self.among(value, bytes, t),
             Expr::With(value, new) => self.changed(value, new, t),
@@ -1223,6 +1233,7 @@ where
                 self.under_equation(equation, *with, |l| of(l, yes, of_true))
                     && self.under_equation(equation, *with, |l| of(l, no, of_false))
             }
+            (Expr::Match { on, with, arms, .. }, _) if self.is_tree(arms, t) => self.tree((on, *with), arms, t, of),
             (Expr::Match { on, with, arms, .. }, _) => self.cases(on, *with, arms, t, of),
             (Expr::Let { name, body, .. }, Term::Let { ty, val, body: core, .. }) => {
                 self.bind(name, ty.as_ref());
@@ -1885,27 +1896,9 @@ where
         self.same(a, of) && self.same(i, at) && facts.iter().all(|f| self.proved(f))
     }
 
-    /// The number of arguments before the array in a call of `name`, if it is a function that `a[i]` can be.
-    pub(crate) fn element_of(&self, name: &str) -> Option<usize> {
-        Some(match name {
-            "Array.get" => 2,
-            "vec.at" | "vec.part_at" | "Bytes.get" | "I32s.get" | "I16s.get" | "F32s.get" => 1,
-            "Str.byte" | "text.part_at" => 0,
-            _ => return self.is_element(name),
-        })
-    }
-
-    /// Whether `name` is `D.at` for a type `D`, the function of `a[i]` for its values (3.7), and how many parameters `D` has.
-    fn is_element(&self, name: &str) -> Option<usize> {
-        let of = name.strip_suffix(".at")?;
-        let Some(Decl::Data(d)) = (self.declared)(of) else { return None };
-        let before = d.params.len();
-        (self.declared)(name)?.fns().find(|f| &*f.name == name && f.kind == FnKind::Total)?;
-        Some(before)
-    }
-
     /// The call `member(a, b)` of an interface of the library, which an operator stands for (5.14). `turned` says that `b` is its first operand.
-    fn by_instance(&mut self, member: [&str; 3], a: &'p Expr<'s>, b: &'p Expr<'s>, turned: bool, t: &TermRef) -> bool {
+    /// `op` is the operator in the text.
+    fn by_instance(&mut self, (op, member): (&str, [&str; 3]), a: &'p Expr<'s>, b: &'p Expr<'s>, turned: bool, t: &TermRef) -> bool {
         let (head, args) = spine(t);
         // Those of `Str` and `Bool` have names of their own.
         if let (["std", "Ord", "le"], Term::Global { name, .. }, [x, y]) = (member, &*head, args.as_slice()) {
@@ -1913,12 +1906,23 @@ where
                 return self.same(a, x) && self.same(b, y);
             }
         }
+        if matches!(&*head, Term::Global { name, .. } if matches!(self.all.made(name), Some((Made::Instance(_, i), _)) if has_operators(&i.of)))
+        {
+            return false;
+        }
         let wide = self.wide;
-        // `a +% b` of a `u64` is `u64.add_wraps(a, b)`. So is `a + b` in a package where sums wrap around, and elsewhere the two are equal
-        // by definition.
-        let wraps = matches!((member, &*head), (["std", "Add" | "Sub" | "Mul", op], Term::Global { name, .. }) if is_wrapping(name, op));
+        // `a +% b` of a `u64` is `u64.add_wraps(a, b)`, and so is `a + b` in a package where sums wrap around. Elsewhere `a + b` is the
+        // function of the instance, which ends the program (5.13).
+        let of_sum = match (member, &*head) {
+            (["std", "Add" | "Sub" | "Mul", f], Term::Global { name, .. }) => wide_sum(name, member[1], f),
+            _ => None,
+        };
+        let has_to_wrap = op.ends_with('%') || self.inside.overflow == Overflow::Wrap;
+        if of_sum.is_some_and(|wraps| wraps != has_to_wrap) {
+            return false;
+        }
         let same = match args.as_slice() {
-            [x, y] if wraps => self.same(a, x) && self.same(b, y),
+            [x, y] if of_sum == Some(true) => self.same(a, x) && self.same(b, y),
             _ => self.member_call(&member, (&[], &[a, b]), (&head, &args), None, true) == Some(true),
         };
         let [.., x, y] = args.as_slice() else { return false };
@@ -1928,10 +1932,10 @@ where
     }
 
     /// The same with the operands in the other order. The one that stands first in the text runs first.
-    fn turned_instance(&mut self, member: [&str; 3], a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
+    fn turned_instance(&mut self, (op, member): (&str, [&str; 3]), a: &'p Expr<'s>, b: &'p Expr<'s>, t: &TermRef) -> bool {
         let (_, args) = spine(t);
         let [.., x, y] = args.as_slice() else { return false };
-        self.in_order(&[(b, y), (a, x)], &mut |l| l.by_instance(member, a, b, true, t))
+        self.in_order(&[(b, y), (a, x)], &mut |l| l.by_instance((op, member), a, b, true, t))
     }
 
     /// Whether the text of the two operands of an operator, with a literal of a `u64` or an `i128` in them, shows that type. The first one
@@ -1960,6 +1964,7 @@ where
                     es.push(Operand::Value(a));
                     rest = b;
                 }
+                // What stands in brackets is one operand.
                 es.push(Operand::Value(rest));
                 return self.chain(op == "&&", &es, t);
             }
@@ -1990,14 +1995,14 @@ where
         const LE: [&str; 3] = ["std", "Ord", "le"];
         match op {
             // `+%` of a type with an instance of its own is its `+`, except for `u64` and `i128`.
-            "+" | "+%" => self.by_instance(["std", "Add", "add"], a, b, false, t),
-            "-" | "-%" => self.by_instance(["std", "Sub", "sub"], a, b, false, t),
-            "*" | "*%" => self.by_instance(["std", "Mul", "mul"], a, b, false, t),
-            "<=" => self.by_instance(LE, a, b, false, t),
-            ">=" => self.turned_instance(LE, b, a, t),
+            "+" | "+%" => self.by_instance((op, ["std", "Add", "add"]), a, b, false, t),
+            "-" | "-%" => self.by_instance((op, ["std", "Sub", "sub"]), a, b, false, t),
+            "*" | "*%" => self.by_instance((op, ["std", "Mul", "mul"]), a, b, false, t),
+            "<=" => self.by_instance((op, LE), a, b, false, t),
+            ">=" => self.turned_instance((op, LE), b, a, t),
             // `a < b` is `!(b <= a)`.
-            "<" => turned(t).is_some_and(|le| self.turned_instance(LE, b, a, le)),
-            ">" => turned(t).is_some_and(|le| self.by_instance(LE, a, b, false, le)),
+            "<" => turned(t).is_some_and(|le| self.turned_instance((op, LE), b, a, le)),
+            ">" => turned(t).is_some_and(|le| self.by_instance((op, LE), a, b, false, le)),
             _ => false,
         }
     }
@@ -2035,21 +2040,9 @@ where
                 return self.same(a, x) && self.same(b, y) && (self.wide == wide || self.of_operands((a, x), (b, y), true));
             }
         }
-        self.by_instance(["std", "Equal", "eq"], a, b, false, t)
-    }
-
-    /// Whether `name` is `D.eq` for a data type or a builtin type `D`, whose last two of `n` parameters are values of `D`. Of a
-    /// refinement the values are compared.
-    pub(crate) fn is_equality(&self, name: &str, n: usize) -> bool {
-        let Some(of) = name.strip_suffix(".eq").filter(|of| ![F64, SINGLE].contains(of) && self.refinement(of).is_none()) else {
-            return false;
-        };
-        let Some(d @ (Decl::Fn(_) | Decl::Rec(_))) = (self.declared)(name) else { return false };
-        let is_of = |p: &Param| is_global(head_of(&p.ty), of);
-        d.fns().any(|f| {
-            let last = f.params.len().checked_sub(2).map(|i| &f.params[i..]);
-            &*f.name == name && f.kind == FnKind::Total && f.params.len() == n && last.is_some_and(|two| two.iter().all(is_of))
-        })
+        // Without a `D.eq` an instance has it.
+        let is_it = !matches!(&*head, Term::Global { name, .. } if !self.is_of_instance(name, "std.Equal.eq"));
+        is_it && self.by_instance(("==", ["std", "Equal", "eq"]), a, b, false, t)
     }
 
     /// `value in lo..hi`: `lo <= value && value < hi`, each what it is for the type of the values.
@@ -2100,8 +2093,8 @@ where
             return false;
         }
         let mut is_read = false;
-        // What the old value calls runs also if nothing of it is left.
-        self.first_call_of(value);
+        // The old value is computed also if nothing of it is left.
+        let old = if self.inside.on { self.old_value(value) } else { None };
         let own = &args[d.params.len()..];
         // The old value comes first, and then the new ones in the order of the text.
         let is_new = |f: &Param| new.iter().position(|(field, _)| *field == &*f.name);
@@ -2123,8 +2116,15 @@ where
         if is_read {
             return true;
         }
+        if old.is_none() && self.inside.on && self.inside.runs && !matches!(value, Expr::Name(_)) {
+            return false;
+        }
         // Nothing of the old value is left, so only its type says which constructor it is.
-        match self.is_value_of(value, &d.name) {
+        let answer = match old {
+            Some(t) => self.is_changed(value, &t, &d.name),
+            None => self.is_value_of(value, &d.name),
+        };
+        match answer {
             Answer::Same => true,
             Answer::Different => false,
             Answer::Unknown => {

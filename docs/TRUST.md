@@ -30,7 +30,7 @@ Also trusted:
 
 - What the two parsers have in common: the reading of [`LANGUAGE.md`](LANGUAGE.md) by those who wrote them. The statement and the body of each declaration are read again by a second parser
   and compared with what was checked ([Language](LANGUAGE.md#96-checking-and-trust)). A mistake in the parser, in what it rewrites or in elaboration is found there if the second one does not make
-  it, too. `crates/recheck/tests/bodies.rs` and `crates/cli/tests/statements.rs` damage terms and want each fault to be told of.
+  it, too. `bodies.rs` and `wrong_bodies.rs` in `crates/recheck/tests`, and `crates/cli/tests/statements.rs`, damage terms or put another program in their place, and want each fault to be told of.
 - Which files a file imports and what its package says about sums (LANGUAGE.md 5.13): the comparison takes both from the loader.
 - What a declaration says about a member of an interface for a type that has to be computed, `Rank.le` for `Op(true)`, or that the type which is expected can
   have decided ([Language](LANGUAGE.md#96-checking-and-trust)). It is not compared with its file, and `vow check` lists it as such.

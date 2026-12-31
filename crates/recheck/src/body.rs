@@ -15,8 +15,9 @@ use std::rc::Rc;
 use vow_core::builtins::*;
 use vow_core::{Decl, Ends, FnKind, Mult, Name, Overflow, Rounds, Run, Span, Term, TermRef};
 
-use crate::env::{any_node, head_of, spine};
+use crate::env::{head_of, spine};
 use crate::forms::{BodyText, Branch, Piece, Provided, Runs, State, Through};
+use crate::freeing::{is_result, is_success};
 use crate::machine::Machine;
 use crate::print::print;
 use crate::read::{At, Expr, Param, Says};
@@ -32,6 +33,8 @@ pub(crate) enum Does {
     Runs,
     /// It ends the program if a sum does not fit (5.13).
     Tests,
+    /// It computes a sum or calls a function, which can end the program. No proc sees that it does, but where it does is seen.
+    Stops,
     /// The value of an `e?`: what is behind it runs only after a success.
     Passes,
 }
@@ -165,6 +168,13 @@ pub(crate) struct Inside<'p, 's> {
     pub text: Option<BodyText<'s>>,
 }
 
+impl Inside<'_, '_> {
+    /// In a file whose sums do `overflow` when they do not fit.
+    pub fn of(overflow: Overflow) -> Self {
+        Inside { overflow, ..Inside::default() }
+    }
+}
+
 /// A value that has more than one form in a term: one that was taken apart to look at it, and is put together again.
 #[derive(Debug)]
 pub(crate) enum Whole<'p, 's> {
@@ -238,7 +248,7 @@ fn leaves(e: &Expr, text: &BodyText, add: &mut dyn FnMut(usize, usize)) {
             leaves(b, text, add);
         }
         Expr::Within { value, lo, hi, .. } => [value, lo, hi].into_iter().for_each(|e| leaves(e, text, add)),
-        Expr::Among(a, _) => leaves(a, text, add),
+        Expr::Among(a, _) | Expr::Apart(a) => leaves(a, text, add),
         Expr::Not(a) | Expr::Minus(a) => {
             // The sign has no place of its own: it is the one in front.
             let mut first = usize::MAX;
@@ -268,7 +278,7 @@ fn tries(e: &Expr) -> usize {
     let all = |es: &[&Expr]| es.iter().map(|e| tries(e)).sum();
     match e {
         Expr::Call(f, args) => tries(f) + args.iter().map(tries).sum::<usize>(),
-        Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) | Expr::Among(a, _) => tries(a),
+        Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) | Expr::Among(a, _) | Expr::Apart(a) => tries(a),
         Expr::At(a, b) => all(&[a, b]),
         Expr::Two("&&" | "||", a, _) => tries(a),
         Expr::Two(_, a, b) => all(&[a, b]),
@@ -311,7 +321,7 @@ fn has_try(e: &Expr) -> bool {
             r.parts(&mut |e| found = found || has_try(e));
         }
         Expr::Call(f, args) => found = has_try(f) || args.iter().any(has_try),
-        Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) | Expr::Among(a, _) => found = has_try(a),
+        Expr::Named(_, a) | Expr::Field(a, _) | Expr::Not(a) | Expr::Minus(a) | Expr::Among(a, _) | Expr::Apart(a) => found = has_try(a),
         Expr::At(a, b) | Expr::Two(_, a, b) => found = has_try(a) || has_try(b),
         Expr::Within { value, lo, hi, .. } => found = has_try(value) || has_try(lo) || has_try(hi),
         Expr::With(of, new) => found = has_try(of) || new.iter().any(|(_, e)| has_try(e)),
@@ -325,7 +335,7 @@ fn has_try(e: &Expr) -> bool {
 }
 
 /// `t` where `n` variables more are around it.
-fn deeper(t: &TermRef, n: usize) -> Option<TermRef> {
+pub(crate) fn deeper(t: &TermRef, n: usize) -> Option<TermRef> {
     if n == 0 {
         return Some(t.clone());
     }
@@ -469,6 +479,8 @@ where
             Does::Tests
         } else if self.calls(t, 0) {
             Does::Runs
+        } else if self.may_stop(t) {
+            Does::Stops
         } else {
             Does::Nothing
         }
@@ -502,8 +514,50 @@ where
         }
     }
 
+    /// Whether computing `t`, which calls no proc, can end the program. Each call of a function is taken for one that can: whether its body
+    /// has a sum is not looked for, since no rule of the language depends on that. What a lambda does it does when it is called.
+    fn may_stop(&self, t: &TermRef) -> bool {
+        match &**t {
+            Term::Global { .. } | Term::App { .. } => {
+                let (head, args) = spine(t);
+                let Term::Global { name, .. } = &*head else {
+                    // A variable that is a function, or what a match gives.
+                    return !args.is_empty() || !matches!(&*head, Term::Var { .. } | Term::Lam { .. }) && self.may_stop(&head);
+                };
+                let of_args = |ghosts: &[bool]| args.iter().enumerate().any(|(i, a)| ghosts.get(i) != Some(&true) && self.may_stop(a));
+                if OVERFLOWING.iter().any(|o| [o.or_stop, o.must_fit].contains(&&**name)) {
+                    return true;
+                }
+                if BUILTINS.iter().any(|(b, _)| *b == &**name) {
+                    // The third argument is a proof.
+                    return of_args(&[false, false, true]);
+                }
+                match (self.declared)(name) {
+                    // A constant is computed by the compiler, and a function without its arguments is only passed on.
+                    Some(d @ (Decl::Fn(_) | Decl::Rec(_))) => d.fns().any(|f| f.name == *name && !f.constant) && !args.is_empty(),
+                    Some(Decl::Extern(_)) => !args.is_empty(),
+                    Some(Decl::Data(d)) => {
+                        let ctor = d.ctors.iter().find(|c| name.strip_prefix(&*d.name).and_then(|n| n.strip_prefix('.')) == Some(&*c.name));
+                        ctor.is_some_and(|c| {
+                            let fields = c.fields.iter().map(|f| f.mult == Mult::Ghost);
+                            of_args(&vec![true; d.params.len()].into_iter().chain(fields).collect::<Vec<_>>())
+                        })
+                    }
+                    _ => false,
+                }
+            }
+            Term::Let { mult, val, body, .. } => (*mult != Mult::Ghost && self.may_stop(val)) || self.may_stop(body),
+            Term::Match { scrut, arms, .. } => self.may_stop(scrut) || arms.iter().any(|a| self.may_stop(&a.body)),
+            Term::EqElim { base, .. } => self.may_stop(base),
+            _ => false,
+        }
+    }
+
     /// The number of parameters of the proc `name`.
     fn is_proc(&self, name: &str) -> Option<usize> {
+        if let Some((_, GlobalKind::Proc { params })) = BUILTINS.iter().find(|(b, _)| *b == name) {
+            return Some(*params as usize);
+        }
         match (self.declared)(name)? {
             d @ (Decl::Fn(_) | Decl::Rec(_)) => d.fns().find(|f| *f.name == *name && f.kind == FnKind::Proc).map(|f| f.params.len()),
             Decl::Extern(e) => (e.kind == FnKind::Proc).then_some(e.params.len()),
@@ -523,8 +577,13 @@ where
     }
 
     /// Whether `of` accepts what is under the variable at `level`, which was just bound to `val`: it has to find the text of a value that does
-    /// something.
-    pub(crate) fn with_made(&mut self, level: usize, val: &TermRef, of: impl FnOnce(&mut Self) -> bool) -> bool {
+    /// something. A ghost one is not computed, and of one that is a proof only procs and the test of a sum are.
+    pub(crate) fn with_made(
+        &mut self,
+        level: usize,
+        (mult, is_proof, val): (Mult, bool, &TermRef),
+        of: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
         if !self.inside.on {
             return of(self);
         }
@@ -532,7 +591,11 @@ where
         let does = {
             let (ty, value) = (self.types.pop(), self.values.pop());
             self.depth -= 1;
-            let does = self.does(val);
+            let does = match self.does(val) {
+                _ if mult == Mult::Ghost => Does::Nothing,
+                Does::Stops if is_proof => Does::Nothing,
+                does => does,
+            };
             self.depth += 1;
             self.types.extend(ty);
             self.values.extend(value);
@@ -547,12 +610,16 @@ where
         self.inside.lets.pop().is_some_and(|m| m.met) && same
     }
 
-    /// Notes that the text of the variable at `level` was found. Whether it may stand there: what a value does happens once, and in the order of the text.
+    /// Notes that the text of the variable at `level` was found. Whether it may stand there: what a value does happens once, and in the order
+    /// of the text. One that can only end the program does so in the same branch, and not before something that stands to the left of it. It
+    /// may come after what stands to the right of it (7.3).
     pub(crate) fn meets(&mut self, level: usize) -> bool {
         let inside = &self.inside;
         let Some(i) = inside.lets.iter().position(|m| m.level == level) else { return true };
-        if inside.lets[i].does == Does::Nothing {
-            return true;
+        match inside.lets[i].does {
+            Does::Nothing => return true,
+            Does::Stops => return self.meets_stop(i),
+            _ => {}
         }
         // In the value of one of them its own come before those that stand behind it.
         let before = |(k, m): (usize, &Made)| {
@@ -564,6 +631,17 @@ where
         }
         self.inside.lets[i].met = true;
         true
+    }
+
+    /// The same for the `i`th one, which can only end the program. Its text can stand in more than one place, and the first of them counts. A
+    /// text of which nothing is computed is none of them. That no effect to the left of it comes later is seen when that one is met.
+    fn meets_stop(&mut self, i: usize) -> bool {
+        let inside = &mut self.inside;
+        if inside.lets[i].met || !inside.runs {
+            return true;
+        }
+        inside.lets[i].met = i >= inside.base;
+        inside.lets[i].met
     }
 
     /// Whether `of` accepts the value of the variable at `level`, which the text does not show, and its text may stand here.
@@ -586,19 +664,29 @@ where
         self.equal.truncate(met.equal);
     }
 
+    /// Runs `f`, which looks at a text that was compared, and keeps what was met before.
+    pub(crate) fn once_more(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
+        let met = self.met();
+        self.inside.lets.iter_mut().for_each(|m| m.met = false);
+        let unordered = std::mem::replace(&mut self.inside.unordered, true);
+        let same = f(self);
+        self.inside.unordered = unordered;
+        self.forget(&met);
+        same
+    }
+
     /// The proof of a sum that is computed: the test in front of the statement, or one that was found. The test can stand behind a proc that comes
     /// later in the text (7.3), but not in front of one that comes before.
     pub(crate) fn fits(&mut self, proof: &TermRef) -> bool {
         let Term::Var { idx, .. } = &**proof else { return true };
         let Some(level) = self.depth.checked_sub(*idx as usize + 1) else { return false };
         let Some(i) = self.inside.lets.iter().position(|m| m.level == level && m.does == Does::Tests) else { return true };
-        self.inside.lets[i].met = true;
-        true
+        self.meets_stop(i)
     }
 
     /// Whether the term `t` may stand for a sum of the text that is computed with `how` of [`Sum`].
     pub(crate) fn may_sum(&self, how: Sum) -> bool {
-        if !self.inside.on || !self.inside.runs {
+        if !self.inside.runs {
             return true;
         }
         match how {
@@ -610,7 +698,7 @@ where
 
     /// Runs `f`, which compares `pairs` in another order than that of the text, in which they stand here. What they do is compared in this order.
     pub(crate) fn in_order(&mut self, pairs: &[(&'p Expr<'s>, &TermRef)], f: &mut dyn FnMut(&mut Self) -> bool) -> bool {
-        let waits = self.inside.lets[self.inside.base..].iter().any(|m| !m.met && m.does != Does::Tests);
+        let waits = self.inside.lets[self.inside.base..].iter().any(|m| !m.met && matches!(m.does, Does::Runs | Does::Passes));
         if !waits || self.inside.unordered {
             return f(self);
         }
@@ -633,11 +721,7 @@ where
         if more.is_empty() {
             return self.link(*first, t);
         }
-        // An operand that consumes something runs in any case (7.3): `let a = ..; let b = ..; a && b`.
-        if let Term::Let { val, .. } = &**t {
-            if self.depth > 0 && self.may_stop(val) && !self.uses_owned(val) {
-                return false;
-            }
+        if let Term::Let { .. } = &**t {
             return self.under_made_up(t, &mut |l, t| l.chain(and, es, t));
         }
         if let Some(level) = self.made_up_variable(t) {
@@ -661,8 +745,16 @@ where
                 self.forget(&met);
             }
         }
-        // What a proc in the others does happens only behind the test. Without one, both sides can be computed (7.3).
-        self.link(*first, known) && self.branch(|l| l.under_equation(equation, None, |l| l.chain(and, more, second)))
+        // What the others do happens only behind the test, but for one that consumes something, which runs in any case (7.3):
+        // `let a = ..; let b = ..; a && b`.
+        self.link(*first, known)
+            && self.under_equation(equation, None, |l| {
+                let value = l.made_up_variable(second).and_then(|level| l.value_of(level));
+                match value.is_some_and(|val| l.uses_owned(&val)) {
+                    true => l.chain(and, more, second),
+                    false => l.branch(|l| l.chain(and, more, second)),
+                }
+            })
     }
 
     /// The operands `es`, all that the variable `t` stands for.
@@ -696,7 +788,8 @@ where
     }
 
     fn link(&mut self, e: Operand<'p, 's>, t: &TermRef) -> bool {
-        if matches!(&**t, Term::Let { name, .. } if name.starts_with('%')) && !matches!(e, Operand::Value(_)) {
+        // The text of a comparison has no `let` of its own.
+        if matches!(&**t, Term::Let { .. }) && !matches!(e, Operand::Value(_)) {
             return self.under_made_up(t, &mut |l, t| l.link(e, t));
         }
         match e {
@@ -722,7 +815,7 @@ where
             return false;
         }
         let Term::Match { arms, .. } = &**t else { return false };
-        if !arms.iter().any(|a| matches!(&*a.ctor, "ok" | "some")) {
+        if !is_result(arms.iter().map(|a| &a.ctor)) {
             return false;
         }
         let open = inside.lets[inside.base..].iter().filter(|m| m.does == Does::Passes && !m.met).count();
@@ -732,7 +825,11 @@ where
     /// Whether `of` accepts the arm for the success of the match `t`, and every other arm passes its failure on.
     pub(crate) fn passing(&mut self, t: &TermRef, of: &mut dyn FnMut(&mut Self, &TermRef) -> bool) -> bool {
         let Term::Match { scrut, scrut_ty, eq_name, arms, .. } = &**t else { return false };
-        let Some(success) = arms.iter().find(|a| matches!(&*a.ctor, "ok" | "some")) else { return false };
+        let Some(success) = arms.iter().find(|a| is_success(&a.ctor)) else { return false };
+        // The value has at most one field (6.9).
+        if success.mults.iter().filter(|m| **m != Mult::Ghost).count() > 1 {
+            return false;
+        }
         let around = self.depth;
         for a in arms.iter().filter(|a| a.ctor != success.ctor) {
             let first = self.depth;
@@ -760,13 +857,19 @@ where
         same
     }
 
-    /// Whether `t` frees what is alive and gives the constructor `ctor` with the fields from the level `first` on.
+    /// Whether `t` frees owned variables, the last one first, and gives the constructor `ctor` with the fields from the level `first` on. That
+    /// it is the one of the result says the type of the function, or of the loop.
     fn fails(&mut self, ctor: &str, first: usize, fields: usize, t: &TermRef) -> bool {
         let mut t = t.clone();
         let mut bound = 0;
-        while let Term::Let { val, body, .. } = &*t.clone() {
-            if !frees(val) {
-                break;
+        let mut last = first;
+        while let Term::Let { val, body, run: Run::Here, .. } = &*t.clone() {
+            match self.frees(val) {
+                Some(level) if level < last => last = level,
+                _ => {
+                    self.unbind(bound);
+                    return false;
+                }
             }
             self.bind("_", None);
             bound += 1;
@@ -792,17 +895,25 @@ where
         same
     }
 
-    /// Notes the next call in front of the statement as that of `e`, if it is.
-    pub(crate) fn first_call_of(&mut self, e: &'p Expr<'s>) {
-        let next = self.inside.lets[self.inside.base..].iter().find(|m| !m.met && m.does == Does::Runs);
-        let Some(idx) = next.and_then(|m| u32::try_from(self.depth.checked_sub(m.level + 1)?).ok()) else { return };
-        let met = self.met();
-        if !self.same(e, &crate::env::var(idx)) {
+    /// The variable in front of the statement whose value is that of `e`, the old value of a `with`. It is computed there also if nothing of it
+    /// is left. A name needs none.
+    pub(crate) fn old_value(&mut self, e: &'p Expr<'s>) -> Option<TermRef> {
+        let levels: Vec<usize> = self.invented.iter().copied().filter(|l| *l < self.depth && self.values[*l].is_some()).collect();
+        for level in levels {
+            let var = crate::env::var(u32::try_from(self.depth - level - 1).ok()?);
+            let (met, furthest, unsure) = (self.met(), self.inside.furthest.take(), self.unsure.len());
+            let same = self.same(e, &var);
+            self.inside.furthest = furthest;
+            if same {
+                return Some(var);
+            }
+            self.unsure.truncate(unsure);
             self.forget(&met);
         }
+        None
     }
 
-    /// The same for the form `r`, if it is that.
+    /// Whether `t` is the value of the form `r`, if that is an `e?`.
     pub(crate) fn tried_there(&mut self, r: &'p Runs<'s>, t: &TermRef) -> bool {
         matches!(r, Runs::Try(e) if self.tried(e, t))
     }
@@ -827,7 +938,7 @@ where
         let Some(i) = (base..lets.len()).find(|i| lets[*i].does == Does::Passes && !lets[*i].met && lets[*i].level == level) else {
             return false;
         };
-        if !lets[base..i].iter().all(|m| m.met) {
+        if !self.inside.unordered && !lets[base..i].iter().all(|m| m.met) {
             return false;
         }
         lets[i].met = true;
@@ -1384,8 +1495,8 @@ where
         }
         let (head, args) = spine(t);
         let Term::Global { name, .. } = &*head else { return false };
-        // Which one it is for the type of `v` is seen where an element is read: the two are of one type.
-        (name.ends_with(".len") || name.ends_with(".part_len")) && args.last().is_some_and(|a| self.same(v, a))
+        let Some(first) = self.length_of(name) else { return false };
+        args.get(first).is_some_and(|a| self.same(v, a)) && args[first + 1..].iter().all(|f| self.proved(f))
     }
 
     // ----- services -----------------------------------------------------------------
@@ -1516,7 +1627,7 @@ where
             steps.pop();
         }
         let mut t = t.clone();
-        let mut values: Vec<(&'p Expr<'s>, TermRef)> = Vec::new();
+        let mut values: Vec<(&'p Expr<'s>, TermRef, bool)> = Vec::new();
         for step in steps.iter().skip(1).rev() {
             let (head, args) = spine(&t);
             let Term::Global { name, .. } = &*head else { return false };
@@ -1529,27 +1640,22 @@ where
                 }
                 Step::Value(e) => match &**name {
                     // A number, and a text that somebody else owns.
-                    STD_PUSH_I64 | FLOAT_PUSH | STR_CONCAT => values.push((e, x.clone())),
-                    STD_APPEND => values.push((e, x.clone())),
+                    STD_PUSH_I64 | FLOAT_PUSH | STR_CONCAT => values.push((e, x.clone(), false)),
+                    // A text that was made for this.
+                    STD_APPEND => values.push((e, x.clone(), true)),
                     _ => return false,
                 },
             }
             t = before.clone();
         }
         let first = matches!((&steps[0], &*t), (Step::Bytes(b), Term::Str { bytes, .. }) if bytes[..] == b[..]);
-        first && values.into_iter().rev().all(|(e, x)| self.is_shown(e, &x))
+        first && values.into_iter().rev().all(|(e, x, is_made)| if is_made { self.is_shown(e, &x) } else { self.same(e, &x) })
     }
 
-    /// Whether `t` is the text of the value `e`: `D.show(e)` for a value of the type `D`, which is what both checkers have compared, or an
-    /// owned text itself.
+    /// Whether `t` is the text of the value `e`: `D.show(e)` for a value of the type `D`, or an owned text itself.
     fn is_shown(&mut self, e: &'p Expr<'s>, t: &TermRef) -> bool {
         let (head, args) = spine(t);
-        let shows = match &*head {
-            Term::Global { name, .. } => **name == *STD_SHOW_BOOL || name.ends_with(".show"),
-            Term::Var { .. } => self.is_member_variable(&head, "std.Show.show"),
-            _ => false,
-        };
-        let Some(of) = args.last().filter(|_| shows) else { return self.same(e, t) };
+        let Some(of) = args.last().filter(|_| self.is_show(&head)) else { return self.same(e, t) };
         // The text can call such a function, too.
         let calls = matches!(e, Expr::Call(f, _) if matches!(&**f, Expr::Name(p) if p.last() == Some(&"show")));
         let met = self.met();
@@ -1713,14 +1819,6 @@ where
             return None;
         }
         outside(&body, n)
-    }
-
-    /// Whether a sum in `t` can end the program.
-    fn may_stop(&self, t: &TermRef) -> bool {
-        any_node(
-            t,
-            &mut |n| matches!(n, Term::Global { name, .. } if OVERFLOWING.iter().any(|o| [o.or_stop, o.must_fit].contains(&&**name))),
-        )
     }
 
     /// Whether `t` mentions an owned variable.
@@ -1925,30 +2023,6 @@ fn short_cut(and: bool, t: &TermRef) -> Option<(&TermRef, Option<&Name>, &TermRe
     let (scrut, equation, yes, no) = two_arms(t)?;
     let (second, constant, is) = if and { (yes, no, BOOL_FALSE) } else { (no, yes, BOOL_TRUE) };
     is_global(constant, is).then_some((scrut, equation, second))
-}
-
-/// Whether `t` frees a variable, as a failure that is passed on does (6.9).
-fn frees(t: &Term) -> bool {
-    let is_free = |name: &str| {
-        let last = name.rsplit('.').next().unwrap_or(name);
-        ["drop", "free", "drain", "close", "finish"].iter().any(|w| last == *w || last.strip_prefix(w).is_some_and(|r| r.starts_with('_')))
-    };
-    match t {
-        Term::App { .. } => {
-            let (head, args) = spine(&Rc::new(t.clone()));
-            matches!(&*head, Term::Global { name, .. } if is_free(name)) && args.iter().any(|a| matches!(&**a, Term::Var { .. }))
-        }
-        // What a value holds that has a success itself.
-        Term::Match { scrut, arms, .. } => matches!(&**scrut, Term::Var { .. }) && arms.iter().all(|a| frees_all(&a.body)),
-        _ => false,
-    }
-}
-
-fn frees_all(t: &Term) -> bool {
-    match t {
-        Term::Let { val, body, .. } => frees(val) && frees_all(body),
-        t => is_global(t, UNIT_UNIT) || frees(t),
-    }
 }
 
 /// Whether two terms are the same, node by node.

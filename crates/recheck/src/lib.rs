@@ -79,6 +79,7 @@ mod cases;
 #[doc(hidden)]
 pub mod certificate;
 mod check;
+mod chosen;
 pub mod codes;
 mod compile;
 mod computed;
@@ -91,6 +92,8 @@ mod eval;
 mod facts;
 mod foreign;
 mod forms;
+/// What an `e?` frees.
+pub mod freeing;
 mod hidden;
 mod interfaces;
 mod known;

@@ -108,7 +108,7 @@ fn every_body_of_the_repository_is_compared() {
             let wrong =
                 parsed.diags.iter().cloned().chain(parsed.decls.iter().flat_map(|(_, d)| checker.check_decl(d).err().unwrap_or_default()));
             if let Some(d) = wrong.collect::<Vec<_>>().first() {
-                if !WRONG_ON_PURPOSE.iter().any(|w| name.contains(w)) {
+                if !WRONG_ON_PURPOSE.iter().any(|w| name.replace('\\', "/").contains(w)) {
                     bad.push(format!("{name}: {}: {}", d.code, d.message));
                 }
                 continue;

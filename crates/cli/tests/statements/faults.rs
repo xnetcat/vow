@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use vow_core::{Decl, FnDecl, FnKind, Mult, Name, Run, Term, TermRef};
+use vow_core::{Arm, Decl, FnDecl, FnKind, Motive, Mult, Name, Run, Term, TermRef};
 use vow_kernel::Env;
 
 use crate::terms::{children, mk, with_children};
@@ -20,7 +20,7 @@ impl Random {
 
 /// The faults. Two others are the same program too often to be told of each time: neighbours without effects exchanged, and `b` for `a && b` where
 /// `b` is only true if `a` is. `crates/recheck/tests/bodies.rs` has them where they are not.
-pub const KINDS: [&str; 12] = [
+pub const KINDS: [&str; 13] = [
     "another variable",
     "two arguments exchanged",
     "another function of the type",
@@ -33,6 +33,7 @@ pub const KINDS: [&str; 12] = [
     "beside the next or not",
     "an argument for the call",
     "another ghost argument",
+    "a call out of its arm",
 ];
 
 /// What is around a node.
@@ -155,6 +156,28 @@ impl<'e> Faults<'e> {
                 mk(Term::Let { mult: *mult, name: name.clone(), ty: ty.clone(), val: val.clone(), body: body.clone(), run, span: *span })
             }
             ("an argument for the call", Term::App { arg, .. }) if !is_proof(arg) => arg.clone(),
+            // As elaboration could name it, and in front of the match: it runs also if another arm is taken.
+            ("a call out of its arm", Term::Match { scrut, scrut_ty, eq_name, motive, arms, borrow, span }) => {
+                let i = random.below(arms.len());
+                let call = &arms[i].body;
+                let binders = places(&arms[i], eq_name);
+                let mut head = call;
+                while let Term::App { fun, .. } = &**head {
+                    head = fun;
+                }
+                let Term::Global { name, .. } = &**head else { return None };
+                let is_fn = self.env.decl(name).is_some_and(|d| d.fns().any(|f| f.name == *name && !f.constant));
+                if !matches!(**call, Term::App { .. }) || !(is_fn || name.ends_with("_or_stop")) {
+                    return None;
+                }
+                let outside = (0..binders).try_fold(call.clone(), |t, _| without_first(&t, 0))?;
+                let mut arms: Vec<_> = arms.iter().map(|a| Arm { body: shifted(&a.body, places(a, eq_name)), ..a.clone() }).collect();
+                arms[i].body = mk(Term::Var { idx: binders, span: *span });
+                let (scrut, scrut_ty) = (shifted(scrut, 0), scrut_ty.as_ref().map(|t| shifted(t, 0)));
+                let motive = motive.as_ref().map(|m| Motive { body: shifted(&m.body, 1), ..m.clone() });
+                let body = mk(Term::Match { scrut, scrut_ty, eq_name: eq_name.clone(), motive, arms, borrow: *borrow, span: *span });
+                mk(Term::Let { mult: Mult::Many, name: "%call".into(), ty: None, val: outside, body, run: Run::Here, span: *span })
+            }
             // A type, or a number in a type, that the text says or leaves out.
             ("another ghost argument", Term::App { fun, arg, span }) => {
                 let (mut head, mut before) = (fun, 0);
@@ -250,6 +273,21 @@ impl<'e> Faults<'e> {
     }
 }
 
+/// `t` in the scope with one more variable in front of its variable number `at`.
+fn shifted(t: &TermRef, at: u32) -> TermRef {
+    if let Term::Var { idx, span } = &**t {
+        return mk(Term::Var { idx: if *idx >= at { idx + 1 } else { *idx }, span: *span });
+    }
+    let parts = children(t);
+    let more = binders(t, parts.len());
+    with_children(t, parts.iter().zip(more).map(|(part, more)| shifted(part, at + more)).collect())
+}
+
+/// How many variables the body of `a` has that are not around the match.
+fn places(a: &Arm, equation: &Option<Name>) -> u32 {
+    u32::try_from(a.binders.len() + usize::from(equation.is_some())).expect("few")
+}
+
 /// `t` in the scope without its variable number `at`, if it does not mention that.
 fn without_first(t: &TermRef, at: u32) -> Option<TermRef> {
     if let Term::Var { idx, span } = &**t {
@@ -272,7 +310,7 @@ fn binders(t: &Term, n: usize) -> Vec<u32> {
                 more[before] = 1;
             }
             for (more, a) in more[n - arms.len()..].iter_mut().zip(arms) {
-                *more = u32::try_from(a.binders.len() + usize::from(eq_name.is_some())).expect("few");
+                *more = places(a, eq_name);
             }
         }
         Term::Loop { vars, ends, .. } => {
