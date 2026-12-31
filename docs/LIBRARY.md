@@ -353,9 +353,19 @@ Whole numbers are placed by their digits, and fewer than 80 go through a network
 | 10,000 | 66 | 21 | 41 |
 | 1,000,000 | 90 | 34 | 65 |
 
-It takes up to 512 KiB of memory for the time of the call. Take `sort.vec` for numbers with few different values: random zeros and ones
-cost it 6 to 9 cycles each and `sorted.vec` 12 to 29. Numbers that spread like powers of two (`1 << r` for random `r`) are the worst case of
-`sorted.vec`, with up to about 125 cycles each, several times those of `sort.vec`. For equal values that can be told apart it does not keep the order; `sort.stable` does.
+It takes up to 512 KiB of memory for the time of the call. Numbers of which there are few different ones, 1,000,000 of them, in ms:
+
+| 1,000,000 of | `sort.vec` | `sorted.vec` |
+|---|---:|---:|
+| one value | 0.2 | 0.2 |
+| 2 values | 1.9 | 3.0 |
+| 10 values side by side | 2.6 | 2.4 |
+| 100 values side by side | 5.2 | 2.5 |
+| 7 values far apart, `1 << 9 * k` | 2.8 | 14 |
+| `1 << r` for 63 different `r` | 5 | 16 |
+
+The last two are the worst case of `sorted.vec`: each round looks at the eight highest bits in which the numbers differ, and there
+only the largest value is told from the others. Take `sort.vec` for such numbers. For equal values that can be told apart it does not keep the order; `sort.stable` does.
 
 ```vow
 import "std/sorted.vow";
