@@ -834,7 +834,8 @@ pub(crate) fn operation(rt: &mut Runtime, asm: &mut Asm, op: SysOp) {
             asm.put(pair(true, 1, 2, SP, 16, Step::After));
             linux_address(asm);
         }
-        SysOp::Setsockopt => set_option(rt, asm),
+        SysOp::Setsockopt => option(rt, asm, "_setsockopt"),
+        SysOp::Getsockopt => option(rt, asm, "_getsockopt"),
         SysOp::Poll => poll(rt, asm),
         SysOp::Pipe => {
             // Both ends are always closed when the program runs another. [16]: the ends, [24]: the flags
@@ -1997,28 +1998,46 @@ fn time_limit(rt: &mut Runtime, asm: &mut Asm, option: i64, [handle, time, lengt
     asm.jump_bit(true, 0, O_NONBLOCK.trailing_zeros() as u8, no_limit);
 }
 
+/// `x0` = the time in nanoseconds, of a clock that nobody sets.
+fn uptime(rt: &mut Runtime, asm: &mut Asm) {
+    asm.mov_imm(0, 8); // CLOCK_UPTIME_RAW
+    rt.function(asm, "_clock_gettime_nsec_np");
+}
+
 /// Waits until something of `events` holds for the socket at `sp + handle`: `x0` > 0 then, and
-/// 0 when the time at `sp + time` (`struct timeval`) is over. Uses 8 bytes at `sp + poll`.
-fn wait(rt: &mut Runtime, asm: &mut Asm, events: i64, [handle, time, poll]: [i64; 3]) {
-    /// Seconds; `poll` takes milliseconds in 32 bits.
+/// 0 when the time at `sp + time` (`struct timeval`) is over, however many signals come meanwhile. Uses 8 bytes at `sp + poll`
+/// and at `sp + end`.
+fn wait(rt: &mut Runtime, asm: &mut Asm, events: i64, [handle, time, poll, end]: [i64; 4]) {
+    /// Seconds; `poll` takes milliseconds in 32 bits. A longer limit is this one.
     const LONGEST: i64 = 2_000_000;
-    let again = asm.label();
+    let (again, left) = (asm.label(), asm.label());
+    uptime(rt, asm);
+    asm.put(load(Mem::X, 9, SP, time));
+    asm.put(load(Mem::W, 10, SP, time + 8));
+    asm.mov_imm(11, LONGEST);
+    asm.put(a64::cmp(9, 11));
+    asm.put(a64::select(a64::Else::Same, 9, 9, 11, Cc::Lo));
+    asm.mov_imm(11, 1_000_000);
+    asm.put(a64::madd(false, 9, 9, 11, 10));
+    asm.mov_imm(11, 1000);
+    asm.put(a64::madd(false, 9, 9, 11, 0));
+    asm.put(store(Mem::X, 9, SP, end));
     asm.bind(again);
+    uptime(rt, asm);
+    asm.put(load(Mem::X, 9, SP, end));
+    asm.put(a64::addsub(true, true, 9, 9, 0, Shift::Lsl, 0));
+    asm.jump_if(Cc::Hi, left);
+    asm.mov_imm(9, 0);
+    asm.bind(left);
+    asm.mov_imm(10, 1_000_000);
+    asm.add_imm(9, 9, 999_999);
+    asm.put(a64::udiv(2, 9, 10));
     asm.put(load(Mem::W, 9, SP, handle));
     asm.mov_imm(10, events << 32);
     asm.put(a64::logic(Logic::Orr, false, 9, 9, 10, Shift::Lsl, 0));
     asm.put(store(Mem::X, 9, SP, poll));
     asm.add_imm(0, SP, poll);
     asm.mov_imm(1, 1);
-    asm.put(load(Mem::X, 9, SP, time));
-    asm.put(load(Mem::W, 10, SP, time + 8));
-    asm.mov_imm(11, LONGEST);
-    asm.put(a64::cmp(9, 11));
-    asm.put(a64::select(a64::Else::Same, 9, 9, 11, Cc::Lo));
-    asm.mov_imm(11, 1000);
-    asm.add_imm(10, 10, 999);
-    asm.put(a64::udiv(10, 10, 11));
-    asm.put(a64::madd(false, 2, 9, 11, 10));
     rt.function(asm, "_poll");
     asm.put(a64::extract(true, 0, 0, 0, 32));
     asm.jump_bit(true, 0, 63, again); // a signal
@@ -2027,7 +2046,7 @@ fn wait(rt: &mut Runtime, asm: &mut Asm, events: i64, [handle, time, poll]: [i64
 fn connect(rt: &mut Runtime, asm: &mut Asm) {
     let [valid, at_once, waiting, over, restore, connected, out] = std::array::from_fn(|_| asm.label());
     // [16]: the address, [144]: the socket, [152]: the length of the address, [160]: a time,
-    // [176]: a length or `struct pollfd`, [184]: the flags of the socket, [192]: the result
+    // [176]: a length or `struct pollfd`, [184]: the flags of the socket, [192]: the result, [200]: when the time is over
     asm.add_imm(SP, SP, -208);
     asm.put(store(Mem::X, 0, SP, 144));
     asm.add_imm(6, SP, 16);
@@ -2056,7 +2075,7 @@ fn connect(rt: &mut Runtime, asm: &mut Asm) {
     asm.put(addsub_imm(false, true, ZR, 0, EALREADY));
     asm.jump_if(Cc::Ne, restore);
     asm.bind(waiting);
-    wait(rt, asm, POLLOUT, [144, 160, 176]);
+    wait(rt, asm, POLLOUT, [144, 160, 176, 200]);
     asm.jump_zero(0, over);
     asm.put(load(Mem::X, 0, SP, 144));
     asm.mov_imm(1, SOL_SOCKET);
@@ -2231,8 +2250,7 @@ fn accept(rt: &mut Runtime, asm: &mut Asm) {
         asm.jump_not_zero(0, now); // no socket: `accept` says so
     };
     let clock = |rt: &mut Runtime, asm: &mut Asm| {
-        asm.mov_imm(0, 8); // CLOCK_UPTIME_RAW
-        rt.function(asm, "_clock_gettime_nsec_np");
+        uptime(rt, asm);
         asm.put(load(Mem::X, 9, SP, 64));
     };
     option(rt, asm, SO_RCVTIMEO, 16);
@@ -2391,7 +2409,8 @@ fn linux_address(asm: &mut Asm) {
     asm.bind(out);
 }
 
-fn set_option(rt: &mut Runtime, asm: &mut Asm) {
+/// `setsockopt` or `getsockopt`
+fn option(rt: &mut Runtime, asm: &mut Asm, function: &'static str) {
     /// (level, option) on Linux, and the same on macOS.
     const OPTIONS: [[u16; 4]; 12] = [
         [1, 2, 0xFFFF, 0x4],     // SO_REUSEADDR
@@ -2427,6 +2446,6 @@ fn set_option(rt: &mut Runtime, asm: &mut Asm) {
     asm.bind(found);
     asm.put(load(Mem::H, 1, 10, 4));
     asm.put(load(Mem::H, 2, 10, 6));
-    rt.checked(asm, "_setsockopt");
+    rt.checked(asm, function);
     asm.bind(out);
 }

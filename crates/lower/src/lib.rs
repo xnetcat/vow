@@ -828,6 +828,9 @@ fn lower_with(
     if !l.diags.is_empty() {
         return Err(l.diags);
     }
+    if !l.concurrency.socket {
+        l.fns.without_limits();
+    }
     let mut filled = if view.holes { holes::fill(&mut l.fns, &l.types, &l.imports) } else { Vec::new() };
     l.sources.made.extend(l.fns.tries().map(|(id, n)| (id, nest::Made::Runtime(n))));
     let world = match view.outside {

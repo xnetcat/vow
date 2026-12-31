@@ -593,6 +593,10 @@ fn a_connection_works_in_the_world_and_on_linux() {
     s.sys(SysOp::Getpeername, &[4, BUF + 64, length]);
     s.push(print(load8(int(BUF + 64))));
     s.sys(SysOp::Setsockopt, &[4, 1, 20, time, 16]); // SO_RCVTIMEO: one second
+    s.sys(SysOp::Getsockopt, &[4, 1, 20, BUF + 64, length]);
+    s.push(print(load64(int(BUF + 64)))); // the second
+    s.sys(SysOp::Getsockopt, &[4, 1, 21, BUF + 64, length]);
+    s.push(print(load64(int(BUF + 64)))); // no limit for writing
     s.sys(SysOp::Read, &[4, BUF, 100]);
     s.push(print(sys(SysOp::Write, vec![int(4), int(BUF), int(5)])));
     s.sys(SysOp::Read, &[4, BUF, 100]); // EAGAIN after the second
@@ -602,7 +606,7 @@ fn a_connection_works_in_the_world_and_on_linux() {
     s.sys(SysOp::Close, &[3]);
     s.sys(SysOp::Close, &[3]);
     let p = s.program(int(7));
-    let want = |port: &str| format!("3\n0\n0\n0\n16\nport {}\n4\n0\n2\n0\n5\n5\n-11\n0\n-32\n0\n0\n-9\n", port);
+    let want = |port: &str| format!("3\n0\n0\n0\n16\nport {}\n4\n0\n2\n0\n0\n1\n0\n0\n5\n5\n-11\n0\n-32\n0\n0\n-9\n", port);
 
     let mut it = Interpreter::new(&p).expect("valid");
     it.world_mut().add_incoming(vec![Event::Data(b"hello".to_vec()), Event::Silence]);

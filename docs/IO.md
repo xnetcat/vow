@@ -273,7 +273,8 @@ A connection is an `io.Handle`, so everything of `io` works on it.
 - **Listening.** `net.listen(net.local(port))` listens on 127.0.0.1, which only this machine can reach, `net.any(port)` on every address. Port 0 is
   any free one, and `net.listener_address` says which. `net.accept` waits for the next connection, `net.close_listener` ends it.
 - **Limits of time.** `net.set_timeouts(h, reading, writing)` limits each single read and write; then the error is `io.timed_out()`. Set it on every
-  connection with someone you do not trust. 0 is no limit.
+  connection with someone you do not trust. 0 is no limit. A signal that comes meanwhile does not end the operation: the limit is counted once more from
+  the first signal on, and the others do not change it, so an operation ends within twice its limit.
 - **Ports** are 0 to 65535. With another number every operation is `io.invalid()`, and `net.parse_ip` gives `none`.
 - **Half closed.** `net.finish_writing(h)` tells the other side that nothing more comes, and lets it still answer.
 - **Datagrams.** `net.udp(address)`, `net.send_to`, `net.receive_from`.

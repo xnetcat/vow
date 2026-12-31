@@ -456,7 +456,8 @@ impl Wasi<'_> {
             // Each one by its name, so that nobody forgets one that WASI has.
             Socket | Connect | Accept | Sendto | Recvfrom | Shutdown | Bind | Listen | Getsockname | Getpeername | Setsockopt | Poll
             | Pipe | Nonblock | Sigmask | Sigwait | Watch | Discard | Lock | FindLock | Spawn | Wait | Kill | Getpid | Screen | Pty
-            | Hold | Release | Getcwd | Fchmod | Fchown | Getxattr | Setxattr | Listxattr | Removexattr | CopyAccess | Flags => {
+            | Hold | Release | Getcwd | Fchmod | Fchown | Getxattr | Setxattr | Listxattr | Removexattr | CopyAccess | Flags
+            | Getsockopt => {
                 let n = op.row().args.len();
                 self.func(&format!("wasi.none{n}"), n, Ty::I64, |_, _, _| int(-NOT_THERE))
             }

@@ -135,6 +135,9 @@ pub enum SysOp {
     Flags,
     /// `readlinkat`: as `Readlink`, for a name in an open directory.
     ReadlinkAt,
+    /// `getsockopt`. The program asks for the time limits of a socket with it, `SO_RCVTIMEO` and `SO_SNDTIMEO`, when a signal ended a wait. On Windows,
+    /// where no signal does, `ENOSYS`.
+    Getsockopt,
     /// This and the six after it are no system calls but instructions of the processor; `crypt.rs` in the backend says what
     /// they do. They come last: whatever is before them is a call of the system. Which of the others there are: a sum of bits.
     Processor,
@@ -374,6 +377,7 @@ pub const SYS_TABLE: &[Row] = &[
     row(SysOp::RenameAt, "renameat2", 316, &[Int, Text, Int, Text, Int]),
     quiet(SysOp::Flags, "fcntl", 72, &[Int, Is(GET_FLAGS)]),
     row(SysOp::ReadlinkAt, "readlinkat", 267, &[Int, Text, Writes(Operand(3)), Int]),
+    quiet(SysOp::Getsockopt, "getsockopt", 55, &[Int, Int, Int, Writes(Bytes(16)), Updates(Bytes(4))]),
     // The numbers are none that Linux has.
     quiet(SysOp::Processor, "processor", 100_000, &[]),
     quiet(SysOp::Cipher, "cipher", 100_001, &[Reads(Bytes(ROUND_KEYS)), Int, Reads(Bytes(16)), Updates(Operand(4)), Int]),

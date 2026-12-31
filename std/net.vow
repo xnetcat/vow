@@ -621,8 +621,8 @@ proc net.connect(a: net.Address, wait: i64) -> io.Open {
     },
     error(code) => {
       io.close(h);
-      // EINPROGRESS: the time was up.
-      io.Open.error(if code == 115 { io.timed_out() } else { code })
+      // EINPROGRESS: the time was up. EALREADY: that of the same call again.
+      io.Open.error(if code == 115 || code == 114 { io.timed_out() } else { code })
     },
   }
 }

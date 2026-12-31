@@ -481,6 +481,9 @@ pub fn makes_room(name: &str) -> bool {
     name == STR_GROW || name.strip_prefix(VEC_GROW).is_some_and(|n| n.is_empty() || n.starts_with('.'))
 }
 
+/// The function that waits after a signal for what is left of a time limit. It runs seldom, too, and stays a function for the same reason.
+pub const IO_WAIT: &str = "Io.wait";
+
 /// How many words the secret of a process has.
 pub const SECRET_WORDS: u8 = 5;
 

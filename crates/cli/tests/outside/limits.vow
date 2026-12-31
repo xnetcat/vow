@@ -1,0 +1,167 @@
+// Every operation with a time limit of 300 ms that nothing ends but the limit: its error, and whether it took as long. The test sends
+// signals meanwhile. With the argument `full` also connecting to a listener that has no room, which Linux leaves without an answer.
+import "std/net.vow";
+import "std/env.vow";
+import "std/watch.vow";
+import "std/stream.vow";
+
+fn l.limit() -> i64 { 300000000 }
+
+fn l.code(d: io.Done) -> i64 {
+  match d {
+    ok => 0,
+    error(code) => code,
+  }
+}
+
+proc l.say(what: Str, start: i64, code: i64) {
+  let long = l.limit() <= time.monotonic() - start;
+  std.print_line($"{what} {code} {long}");
+  Str.drop(what);
+}
+
+proc l.opened(o: io.Open) -> i64 {
+  match o {
+    ok(h) => {
+      io.close(h);
+      0
+    },
+    error(code) => code,
+  }
+}
+
+proc l.connected(ref s: io.Handle) {
+  net.set_timeouts(s, l.limit(), l.limit());
+  let start = time.monotonic();
+  let code = match io.read_all(s) {
+    ok(t) => {
+      Str.drop(t);
+      0
+    },
+    error(code) => code,
+  };
+  l.say("read_all", start, code);
+  let start = time.monotonic();
+  let code = match io.read(s, Bytes.new(16, 0), 0, 16) {
+    ok(b, n) => {
+      Bytes.drop(b);
+      0
+    },
+    error(b, code) => {
+      Bytes.drop(b);
+      code
+    },
+  };
+  l.say("read", start, code);
+  let start = time.monotonic();
+  let code = match stream.read(s) {
+    ok(t, n) => {
+      Str.drop(t);
+      0
+    },
+    error(t, code) => {
+      Str.drop(t);
+      code
+    },
+  };
+  l.say("stream", start, code);
+  let start = time.monotonic();
+  l.say("readable", start, if watch.readable(s, l.limit()) { 0 } else { io.timed_out() });
+  // 16 MB: more than a connection has room for.
+  let much = for i in 0..20 with t: Str = "0123456789abcdef" {
+    let same = Str.clone(t);
+    std.append(t, same)
+  };
+  let start = time.monotonic();
+  l.say("write_all", start, l.code(io.write_all(s, much)));
+  Str.drop(much);
+}
+
+proc l.door(ref door: net.Listener, to: net.Address) {
+  net.set_accept_timeout(door, l.limit());
+  let start = time.monotonic();
+  l.say("accept", start, l.opened(net.accept(door)));
+  match net.connect(to, 0) {
+    error(code) => print_line(code),
+    ok(c) => {
+      match net.accept(door) {
+        error(code) => print_line(code),
+        ok(s) => {
+          l.connected(s);
+          io.close(s);
+        },
+      }
+      io.close(c);
+    },
+  }
+}
+
+proc l.datagrams() {
+  match net.udp(net.local(0)) {
+    error(code) => print_line(code),
+    ok(u) => {
+      net.set_udp_timeout(u, l.limit());
+      let start = time.monotonic();
+      let code = match net.receive_from(u) {
+        ok(from, t) => {
+          Str.drop(t);
+          0
+        },
+        error(code) => code,
+      };
+      l.say("receive", start, code);
+      net.close_udp(u);
+    },
+  }
+}
+
+proc l.full() {
+  match net.socket(net.local(0), 1) {
+    error(code) => print_line(code),
+    ok(h) => {
+      net.bind(h, net.local(0));
+      net.listen_once(h, 0);
+      match net.near_address(h) {
+        error(code) => print_line(code),
+        ok(to) => {
+          let s = task.new();
+          let some = loop (some: vec.Vec(io.Handle) = vec.new(io.Handle)) -> vec.Vec(io.Handle) {
+            match net.connect_until(to, 200000000, s) {
+              ok(c) => continue(vec.push(some, c)),
+              error(code) => break(some),
+            }
+          };
+          task.drop(s);
+          let start = time.monotonic();
+          l.say("connect", start, l.opened(net.connect(to, l.limit())));
+          vec.drain(some, proc(c) => {
+            io.close(c);
+          });
+        },
+      }
+      io.close(h);
+    },
+  }
+}
+
+proc main() {
+  match net.listen(net.local(0)) {
+    error(code) => print_line(code),
+    ok(door) => {
+      match net.listener_address(door) {
+        error(code) => print_line(code),
+        ok(to) => l.door(door, to),
+      }
+      net.close_listener(door);
+    },
+  }
+  l.datagrams();
+  match env.args() {
+    error(code) => print_line(code),
+    ok(args) => {
+      let some = text.length(args) != 0;
+      text.drop_list(args);
+      if some { l.full() }
+    },
+  }
+}

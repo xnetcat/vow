@@ -4792,6 +4792,9 @@ fn name_of(number, to, room, other) {
   return e;
 }
 
+// Only what a signal ended asks for the limits of a socket.
+fn sys_getsockopt(number, level, name, value, size) { return -ENOSYS; }
+
 fn sys_setsockopt(number, level, name, value, size) {
   if size < 4 { return -EINVAL; }
   let d = take_socket(number);
